@@ -4,4 +4,5 @@ Repo-specific decisions for the `math-proofs` repository. Cross-cutting decision
 
 | ADR          | Title | Date | Status |
 | ------------ | ----- | ---- | ------ |
-| _(none yet)_ | —     | —    | —      |
+| [0001](0001-lean-4-and-mathlib-toolchain-pin-policy.md) | Lean 4 with Mathlib, the toolchain pin policy, and `--wfail` as the proof check | 2026-12-04 | Accepted |
+| [0002](0002-project-layout-and-readme-standard.md) | One project per headline theorem, the README standard and its two-stage checker | 2026-12-04 | Accepted |

@@ -1,0 +1,37 @@
+# ADR-0002: One project per headline theorem, the README standard and its two-stage checker
+
+**Date:** 2026-12-04
+**Status:** Accepted
+
+## Context
+
+The operator's requirement is that math-proofs look like `math` structurally, with the same README structure and the same rigor. The bootstrap scaffold was a generic single-library repo: one root `MathProofs.lean`, one `ci.yml`, no project tables, no README checker and no CLAUDE.md budget. Sub-project A of four (layout, harness parity, Lean rigor, first proof) closes that gap. The design is in the spec; this ADR records the decisions that later work depends on.
+
+## Decision
+
+1. **One project is one headline theorem** (`euclid/`, `fermat-little/`), a top-level kebab-case directory holding `<Lib>.lean` (the directory name in UpperCamelCase) plus `README.md` and `CLAUDE.md`. The root README groups projects by topic.
+2. **The `[[lean_lib]]` entries in `lakefile.toml` are the only project list**, each with `srcDir = "<project>"`, and `defaultTargets` names exactly those libraries, so a plain `make build` builds every project. The checker derives the list from them and fails when a directory, README, CLAUDE.md, workflow or root README row disagrees.
+3. **Eight-section project README**, math's nine adapted for proofs: What it proves, Quick start, The mathematics, The proof in Lean, Axioms, Statement fidelity, Build and test, References. Usage is dropped; Performance becomes Axioms; Correctness becomes Statement fidelity. The root README has five sections: Projects, Quick Reference, Development Setup, Architectural Decisions, License.
+4. **The checker asks Lean to resolve math-to-Lean cells.** `scripts/check_project_readmes.py` runs in two stages:
+   - Stage 1 is structural and never needs lake: headings and order, badge, links, references, the project list, cell grammar and the import rule.
+   - Stage 2 runs after `make build LIB=<Lib>` and `lake build --wfail <Module>` for each cited module, so stale artifacts never resolve. It generates `.lake/readme-check/Check.lean` and has Lean bind each declaration to its module with `Environment.getModuleIdxFor?`. A non-zero exit, or an error line mapping to no cell, fails the check.
+   - The checker never parses Lean declarations; reading `import` header lines is its only Lean-source parsing.
+   - Flags: `--root`, `--stage`, `--project`, `--list-libs`, `--manifest-has-mathlib`.
+5. **No cross-project imports.** A project imports only Mathlib, Lean core and its own modules. The checker rejects an import of another project's library in every module-system form (`public`, `meta`, `private` modifiers, optional `all`). A project's workflow does not run when another project changes, so a cross-project import would let an edit break a project whose CI never ran.
+6. **Per-project workflows are rendered** from `scripts/templates/project.yml` by `scripts/render_project_files.py`; without `--write` it reports drift and exits 1. Each workflow is `pull_request`-only, path-filtered, with one `test` job. Real-tree stage 2 runs there, where the Mathlib cache and build already exist.
+7. **CLAUDE.md is capped at 30,000 bytes**, enforced by `scripts/claude_md_budget.py` and the pre-push hook. The script names this ADR as its amendment path: raising the ceiling needs an amendment here.
+8. **`ci.yml`'s `auto-merge` job is removed.** A job cannot `needs:` a job in another workflow file, and no required status check covers the project workflows until sub-project B adds ci-gate, so an auto-merge could land a PR whose project build failed. Between A and B the operator merges by hand; B restores auto-merge behind ci-gate.
+
+## Consequences
+
+- A README table cannot cite a declaration that does not exist or lives in another module; the check is Lean's, not a text scan.
+- A new project is one directory, one `[[lean_lib]]`, one rendered workflow and one root README row, all cross-checked.
+- Stage 2 costs a Mathlib cache fetch on a fresh checkout; pushes touching only docs never need lake.
+- Between A and B no PR merges automatically.
+- Isolating projects by import rule trades away sharing a lemma between projects until it is promoted into a project that owns it.
+
+## Related
+
+- [Design spec](../superpowers/specs/2026-12-03-project-layout-and-readme-standard-design.md)
+- [Implementation plan](../superpowers/plans/2026-12-04-project-layout-and-readme-standard.md)
+- [ADR-0001](0001-lean-4-and-mathlib-toolchain-pin-policy.md)

@@ -30,6 +30,7 @@
 
 # Lean / Lake build output and fetched dependencies
 .lake/
+.venv/
 
 # Claude Code: track settings.json only; everything else is machine-local
 .claude/*

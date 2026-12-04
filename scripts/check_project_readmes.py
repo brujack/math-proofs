@@ -1,0 +1,1029 @@
+#!/usr/bin/env python3
+"""Check the project layout and README standard of math-proofs.
+
+Usage: check_project_readmes.py [--root DIR] [--stage {1,2}] [--project NAME]
+                                [--list-libs] [--manifest-has-mathlib]
+
+The `[[lean_lib]]` entries of `lakefile.toml` are the only project list; every
+project directory, README, CLAUDE.md and workflow must correspond to one.
+Stage 1 is structural and never needs lake; stage 2 resolves README cells.
+
+Exit codes: 0 clean, 1 findings or a failed cell resolution, 2 usage error, a
+malformed lakefile or manifest, or lake missing with cells. `--manifest-has-mathlib`
+is the exception: there 0 means mathlib is listed and 1 means it is not. Findings
+from stage 1 skip stage 2: they can flag the very paths stage 2 would build.
+
+Standard library only.
+"""
+
+import argparse
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import traceback
+from pathlib import Path
+from typing import NamedTuple
+from urllib.parse import unquote
+
+import tomllib
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+PROJECT_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+# Workflows that belong to the repo rather than to a project.
+REPO_WORKFLOWS = frozenset({"ci", "scripts"})
+TABLE_HEADING = "### From math to Lean"
+
+LINK_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
+SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+REFERENCE_ID_RE = re.compile(
+    r"\bA\d{6}\b"  # OEIS
+    r"|10\.\d{4,}/"  # DOI
+    r"|(?i:arxiv:\s*|arxiv\.org/abs/)"  # arXiv needs its context marker
+    r"(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?/\d{7})\b"
+    r"|ISBN[\s:-]*\d"
+)
+GITHUB_RELATIVE_RE = re.compile(r"\.\./\.\./(?:issues|pulls)(?:[/?#]|$)")
+DEFINITION_RE = re.compile(
+    r"^ {0,3}\[(?!\^)[^\]]+\]:\s*<?([^\s>]+)>?"
+    r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*$"
+)
+LIST_ITEM_RE = re.compile(r" {0,3}(?:[-*+]|\d+[.)])\s")
+SEPARATOR_CELL_RE = re.compile(r":?-+:?")
+DASH = "—"
+
+PROJECT_HEADINGS = (
+    "What it proves",
+    "Quick start",
+    "The mathematics",
+    "The proof in Lean",
+    "Axioms",
+    "Statement fidelity",
+    "Build and test",
+    "References",
+)
+REQUIRED_SUBHEADINGS = {
+    "The mathematics": "What it rests on",
+    "The proof in Lean": "From math to Lean",
+}
+ROOT_HEADINGS = (
+    "Projects",
+    "Quick Reference",
+    "Development Setup",
+    "Architectural Decisions",
+    "License",
+)
+CI_BADGE = (
+    "https://github.com/brujack/math-proofs/actions/workflows/{p}.yml"
+    "/badge.svg?event=pull_request"
+)
+TABLE_COLUMNS = ["Step", "Mathematics", "Lean"]
+ROOT_COLUMNS = ["Project", "Theorem", "CI"]
+# Exactly one backticked `<path>.lean:<dotted identifier>`; an identifier starts
+# with a Unicode letter or `_`.
+CELL_RE = re.compile(r"^`([^`:\s]+\.lean):([^\W\d][\w']*(?:\.[^\W\d][\w']*)*)`$")
+PROJECT_LINK_RE = re.compile(r"([^/]+)/README\.md")
+# A module name: dotted components, each of word characters or guillemet-escaped.
+MODULE_NAME = r"(?:[\w.']|\u00ab[^\u00bb]*\u00bb)+"
+FIRST_COMPONENT_RE = re.compile(r"(?:[\w']|\u00ab[^\u00bb]*\u00bb)+")
+# One header command: `module`, `prelude` or an import; several may share a line.
+HEADER_COMMAND_RE = re.compile(
+    r"\s*(?:(?:module|prelude)(?![\w.'])"
+    r"|(?:(?:public|meta|private)\s+)*import\s+(?:all\s+)?(" + MODULE_NAME + "))"
+)
+
+
+# --- naming and project list -----------------------------------------------
+
+
+def lib_name(project: str) -> str:
+    """UpperCamelCase library of a kebab-case project: `fermat-little` -> `FermatLittle`."""
+    return "".join(part.capitalize() for part in project.split("-"))
+
+
+class InputError(Exception):
+    """A repository file is unreadable or malformed; `main` reports it as exit 2."""
+
+
+def _entries(data: object, key: str, what: str, file: str) -> list[dict[str, object]]:
+    """The table entries under `key`, each required to be a table holding a `name`."""
+    if not isinstance(data, dict):
+        raise InputError(f"{file}: top level is not an object")
+    entries = data.get(key, [])
+    if not isinstance(entries, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("name"), str)
+        for entry in entries
+    ):
+        raise InputError(f"{file}: {what} entry has no name")
+    return entries
+
+
+def _lakefile(root: Path) -> dict[str, object]:
+    """The parsed `lakefile.toml`; empty when absent."""
+    try:
+        with (root / "lakefile.toml").open("rb") as handle:
+            return tomllib.load(handle)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as err:
+        raise InputError(f"lakefile.toml: {err}") from err
+
+
+def declared_libs(root: Path) -> list[tuple[str, str]]:
+    """`(lib, srcDir)` for each `[[lean_lib]]`; Lake's default srcDir is `.`."""
+    libs = []
+    for entry in _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml"):
+        src = entry.get("srcDir", ".")
+        if not isinstance(src, str):
+            raise InputError("lakefile.toml: srcDir is not a string")
+        libs.append((str(entry["name"]), src))
+    return libs
+
+
+def default_targets(root: Path) -> list[str]:
+    """The lakefile's `defaultTargets`; empty when the key is absent."""
+    targets = _lakefile(root).get("defaultTargets", [])
+    if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+        raise InputError("lakefile.toml: defaultTargets is not a list of names")
+    return targets
+
+
+def _target_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """`make build` with no LIB builds the default targets; Lake warns when there
+    are none and `--wfail` turns that into a failure, so they must be exactly the
+    declared libraries."""
+    declared = [lib for lib, _ in libs]
+    targets = default_targets(root)
+    findings = [
+        f"lakefile.toml: defaultTargets is missing library {lib}"
+        for lib in declared
+        if lib not in targets
+    ]
+    findings += [
+        f"lakefile.toml: defaultTargets names {name}, which is not a declared library"
+        for name in targets
+        if name not in declared
+    ]
+    return findings
+
+
+def manifest_has_mathlib(root: Path) -> bool:
+    """True when `lake-manifest.json` lists a package named `mathlib`."""
+    try:
+        text = (root / "lake-manifest.json").read_text(encoding="utf-8")
+        data = json.loads(text)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as err:
+        raise InputError(f"lake-manifest.json: {err}") from err
+    packages = _entries(data, "packages", "package", "lake-manifest.json")
+    return any(pkg["name"] == "mathlib" for pkg in packages)
+
+
+def valid_projects(libs: list[tuple[str, str]]) -> list[str]:
+    """The srcDirs of libraries whose srcDir is a kebab-case project directory
+    with `lib` as its UpperCamelCase; the srcDir, not the lib, names the project."""
+    return sorted(src for lib, src in libs if _valid_lib(lib, src))
+
+
+def _valid_lib(lib: str, src: str) -> bool:
+    return PROJECT_RE.fullmatch(src) is not None and lib_name(src) == lib
+
+
+def _undeclared_dirs(root: Path, projects: set[str]) -> list[str]:
+    findings = []
+    for path in sorted(root.iterdir()):
+        if not path.is_dir() or not PROJECT_RE.fullmatch(path.name):
+            continue
+        lib = lib_name(path.name)
+        if (path / f"{lib}.lean").is_file() and path.name not in projects:
+            findings.append(f"{path.name}/{lib}.lean: no [[lean_lib]] declares {lib}")
+    return findings
+
+
+def _workflow_findings(root: Path, projects: set[str]) -> list[str]:
+    workflows = root / ".github" / "workflows"
+    if not workflows.is_dir():
+        return []
+    findings = []
+    for path in sorted(workflows.iterdir()):
+        stem = path.stem
+        if (
+            path.suffix not in (".yml", ".yaml")
+            or not PROJECT_RE.fullmatch(stem)
+            or stem in REPO_WORKFLOWS
+        ):
+            continue
+        if path.suffix == ".yaml":
+            findings.append(
+                f".github/workflows/{path.name}: project workflows use .yml"
+            )
+        elif stem not in projects:
+            findings.append(f".github/workflows/{path.name} has no project {stem}")
+    return findings
+
+
+def check_project_list(root: Path) -> list[str]:
+    """Findings where the lakefile, directories, READMEs, CLAUDE.md files and
+    workflows do not correspond one to one."""
+    libs = declared_libs(root)
+    findings = [
+        f"lakefile.toml: library {lib} has srcDir {src}, expected a kebab-case "
+        f"directory whose UpperCamelCase is {lib}"
+        for lib, src in libs
+        if not _valid_lib(lib, src)
+    ]
+    findings += _target_findings(root, libs)
+    projects = valid_projects(libs)
+    for project in projects:
+        for rel in (
+            f"{project}/{lib_name(project)}.lean",
+            f"{project}/README.md",
+            f"{project}/CLAUDE.md",
+            f".github/workflows/{project}.yml",
+        ):
+            if not (root / rel).is_file():
+                findings.append(f"{rel} is missing")
+    findings += _undeclared_dirs(root, set(projects))
+    findings += _workflow_findings(root, set(projects))
+    return findings
+
+
+# --- markdown helpers ------------------------------------------------------
+
+
+def _lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines()
+
+
+def _fence_flags(lines: list[str]) -> list[bool]:
+    """True for every line inside (or opening or closing) a fenced code block."""
+    flags: list[bool] = []
+    fence = ""
+    for line in lines:
+        marker = line.lstrip()[:3]
+        if fence:
+            flags.append(True)
+            if marker == fence:
+                fence = ""
+        elif marker in ("```", "~~~"):
+            fence = marker
+            flags.append(True)
+        else:
+            flags.append(False)
+    return flags
+
+
+def _prose(lines: list[str]) -> list[tuple[int, str]]:
+    """(index, line) pairs outside fenced code blocks."""
+    flags = _fence_flags(lines)
+    return [(i, line) for i, line in enumerate(lines) if not flags[i]]
+
+
+def _headings(lines: list[str], prefix: str = "## ") -> list[tuple[int, str]]:
+    return [
+        (i, line[len(prefix) :].strip())
+        for i, line in _prose(lines)
+        if line.startswith(prefix)
+    ]
+
+
+def _section(lines: list[str], title: str) -> list[str]:
+    """Body lines of the `## <title>` section, empty when absent."""
+    marks = _headings(lines)
+    for pos, (start, name) in enumerate(marks):
+        if name == title:
+            end = marks[pos + 1][0] if pos + 1 < len(marks) else len(lines)
+            return lines[start + 1 : end]
+    return []
+
+
+def _raw_links(lines: list[str]) -> list[str]:
+    """Inline `](target)` links and reference-style `[label]: target` definitions."""
+    links = []
+    for _, line in _prose(lines):
+        links += [m.group(1) for m in LINK_RE.finditer(line)]
+        definition = DEFINITION_RE.match(line)
+        if definition:
+            links.append(definition.group(1))
+    return links
+
+
+def _link_failure(root: Path, readme: Path, raw: str, skip_github: bool) -> str | None:
+    if SCHEME_RE.match(raw) or raw.startswith("#"):
+        return None
+    if skip_github and GITHUB_RELATIVE_RE.match(raw):
+        return None
+    target = unquote(raw).split("#")[0].split("?")[0]
+    if not target:
+        return None
+    where = readme.relative_to(root).as_posix()
+    resolved = (readme.parent / target).resolve()
+    if not resolved.is_relative_to(root.resolve()):
+        return f"{where}: link {raw} leaves the repository"
+    if not resolved.exists():
+        return f"{where}: link {raw} does not exist"
+    return None
+
+
+def _check_links(root: Path, readme: Path, skip_github: bool = False) -> list[str]:
+    failures = []
+    for raw in _raw_links(_lines(readme)):
+        message = _link_failure(root, readme, raw, skip_github)
+        if message:
+            failures.append(message)
+    return failures
+
+
+def _split_row(line: str) -> list[str]:
+    """Cells of a table row; a backslash-escaped pipe is literal text (GFM)."""
+    text = line.strip()
+    text = text.removeprefix("|")
+    text = text[:-1] if text.endswith("|") and not text.endswith("\\|") else text
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", text)]
+
+
+def _is_separator_row(line: str) -> bool:
+    return all(SEPARATOR_CELL_RE.fullmatch(c) for c in _split_row(line))
+
+
+def _table_rows(lines: list[str]) -> list[list[str]] | None:
+    """Rows (header first, separator dropped) of the `### From math to Lean` table."""
+    flags = _fence_flags(lines)
+    for i, line in _prose(lines):
+        if line.strip() != TABLE_HEADING:
+            continue
+        rows: list[list[str]] = []
+        for j in range(i + 1, len(lines)):
+            follow = lines[j]
+            if flags[j]:
+                if rows:
+                    break
+            elif re.match(r"#{1,6}\s", follow):
+                break
+            elif follow.lstrip().startswith("|"):
+                cells = _split_row(follow)
+                if not all(SEPARATOR_CELL_RE.fullmatch(c) for c in cells):
+                    rows.append(cells)
+            elif rows:
+                break
+        return rows or None
+    return None
+
+
+class _EntryCollector:
+    """Collects the CommonMark blocks of a References section.
+
+    A paragraph, a list item (with its indented and lazy continuation lines) and a
+    table body row are one entry each.
+    """
+
+    def __init__(self) -> None:
+        self.entries: list[str] = []
+        self.open_block = False
+        self.header_pending = False
+
+    def end_block(self) -> None:
+        self.open_block = self.header_pending = False
+
+    def table_row(self, line: str, text: str) -> None:
+        if _is_separator_row(text):
+            if self.header_pending:
+                self.entries.pop()
+            self.end_block()
+        else:
+            self.entries.append(line)
+            self.end_block()
+            self.header_pending = True
+
+    def list_item(self, line: str) -> None:
+        self.entries.append(line)
+        self.open_block, self.header_pending = True, False
+
+    def text(self, line: str, text: str) -> None:
+        if self.open_block:
+            self.entries[-1] += " " + text
+        else:
+            self.list_item(line)
+
+
+def _reference_entries(body: list[str]) -> list[str]:
+    """Entries of a References section; HTML comments are not entries and a lone
+    `Not applicable:` line is the empty-section marker."""
+    collector = _EntryCollector()
+    in_comment = False
+    for line, fenced in zip(body, _fence_flags(body), strict=True):
+        text = line.strip()
+        if in_comment or text.startswith("<!--"):
+            in_comment = "-->" not in text
+        elif fenced or not text or text.startswith("#"):
+            collector.end_block()
+        elif text.startswith("|"):
+            collector.table_row(line, text)
+        elif LIST_ITEM_RE.match(line):
+            collector.list_item(line)
+        else:
+            collector.text(line, text)
+    entries = collector.entries
+    if len(entries) == 1 and entries[0].strip().startswith("Not applicable:"):
+        return []
+    return entries
+
+
+# --- project README --------------------------------------------------------
+
+
+def _check_headings(
+    where: str, lines: list[str], expected: tuple[str, ...]
+) -> list[str]:
+    found = [name for _, name in _headings(lines)]
+    if found == list(expected):
+        return []
+    return [f"{where}: ## headings differ: expected {list(expected)}, found {found}"]
+
+
+def _check_subheadings(project: str, lines: list[str]) -> list[str]:
+    """Each required `###` must sit inside its `##` section; a section that is
+    itself missing is the heading finding's business, not reported twice."""
+    findings = []
+    present = {name for _, name in _headings(lines)}
+    for parent, child in REQUIRED_SUBHEADINGS.items():
+        body = _section(lines, parent)
+        if parent in present and child not in [
+            name for _, name in _headings(body, "### ")
+        ]:
+            findings.append(
+                f"{project}/README.md: missing ### {child} under ## {parent}"
+            )
+    return findings
+
+
+def _check_badge(project: str, lines: list[str]) -> list[str]:
+    marks = _headings(lines)
+    head = "\n".join(lines[: marks[0][0]] if marks else lines)
+    badge = CI_BADGE.format(p=project)
+    if re.search(r"!\[[^\]]*\]\(" + re.escape(badge) + r"\)", head):
+        return []
+    return [f"{project}/README.md: CI badge for {project} missing before first ##"]
+
+
+def _check_root_link(project: str, lines: list[str]) -> list[str]:
+    """The README links `../README.md` before its first `##` heading."""
+    marks = _headings(lines)
+    head = lines[: marks[0][0]] if marks else lines
+    if any(raw.split("#")[0] == "../README.md" for raw in _raw_links(head)):
+        return []
+    return [f"{project}/README.md: no link to ../README.md"]
+
+
+def _check_references(project: str, lines: list[str]) -> list[str]:
+    return [
+        f"{project}/README.md: reference without an OEIS, DOI, arXiv or ISBN "
+        f"identifier: {entry.strip()}"
+        for entry in _reference_entries(_section(lines, "References"))
+        if not REFERENCE_ID_RE.search(entry)
+    ]
+
+
+def _lean_rows(lines: list[str]) -> tuple[list[list[str]], list[str]]:
+    """The body rows of the From math to Lean table and its structural findings:
+    a wrong header, or a row whose cell count is not the header's."""
+    rows = _table_rows(lines)
+    if not rows:
+        return [], []
+    if rows[0] != TABLE_COLUMNS:
+        return [], [
+            "From math to Lean table header is not " + " | ".join(TABLE_COLUMNS)
+        ]
+    findings = [
+        f"From math to Lean row has {len(row)} cells, expected {len(TABLE_COLUMNS)}: "
+        f"| {' | '.join(row)} |"
+        for row in rows[1:]
+        if len(row) != len(TABLE_COLUMNS)
+    ]
+    return [row for row in rows[1:] if len(row) == len(TABLE_COLUMNS)], findings
+
+
+def _cell_failures(root: Path, project: str, cell: str) -> list[str]:
+    """Why a non-dash Lean cell fails: its grammar, or its path."""
+    match = CELL_RE.fullmatch(cell)
+    if match is None:
+        return [f"From math to Lean cell is neither {DASH} nor `<path>:<Name>`: {cell}"]
+    base = (root / project).resolve()
+    target = (base / match.group(1)).resolve()
+    if target.is_relative_to(base) and target.is_file():
+        return []
+    return [
+        f"From math to Lean cell path {match.group(1)} is not a file under {project}/"
+    ]
+
+
+def _check_table(root: Path, project: str, lines: list[str]) -> list[str]:
+    rows, findings = _lean_rows(lines)
+    lean_cells = [row[2] for row in rows if row[2] != DASH]
+    for cell in lean_cells:
+        findings += _cell_failures(root, project, cell)
+    if not lean_cells and not findings:
+        findings.append("From math to Lean table cites no Lean declaration")
+    return [f"{project}/README.md: {text}" for text in findings]
+
+
+def cells(root: Path, project: str) -> list[tuple[str, str]]:
+    """`(path, Name)` of each well-formed non-`—` cell, in table order."""
+    readme = root / project / "README.md"
+    if not readme.is_file():
+        return []
+    found = []
+    for row in _lean_rows(_lines(readme))[0]:
+        match = CELL_RE.fullmatch(row[2])
+        if match:
+            found.append((match.group(1), match.group(2)))
+    return found
+
+
+# --- imports ---------------------------------------------------------------
+
+
+def _strip_comments(text: str) -> str:
+    """`text` with Lean comments blanked: `--` to end of line, and `/- ... -/`,
+    which nests; inside a block comment `--` is inert, so `--/` closes it. An
+    unterminated block comment swallows the rest of the file."""
+    out: list[str] = []
+    depth = i = 0
+    while i < len(text):
+        pair = text[i : i + 2]
+        if depth == 0 and pair == "--":
+            end = text.find("\n", i)
+            i = len(text) if end == -1 else end
+        elif pair == "/-":
+            depth, i = depth + 1, i + 2
+            out.append(" ")
+        elif pair == "-/" and depth > 0:
+            depth, i = depth - 1, i + 2
+        else:
+            if depth == 0:
+                out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def _header_imports(text: str) -> list[str]:
+    """Modules named by the header's `import` commands: the leading run of
+    `module`, `prelude` and import commands, with comments and whitespace between
+    them; the first other token ends the header."""
+    code = _strip_comments(text)
+    modules: list[str] = []
+    pos = 0
+    while match := HEADER_COMMAND_RE.match(code, pos):
+        if match.group(1) is not None:
+            modules.append(match.group(1))
+        pos = match.end()
+    return modules
+
+
+def _first_component(module: str) -> str:
+    """The module's first dotted component, with guillemet escapes removed."""
+    match = FIRST_COMPONENT_RE.match(module)
+    first = match.group() if match else module
+    return first.replace("\u00ab", "").replace("\u00bb", "")
+
+
+def _lean_files(project_dir: Path) -> list[Path]:
+    return sorted(
+        path
+        for path in project_dir.rglob("*.lean")
+        if path.is_file()
+        and not any(
+            part.startswith(".") for part in path.relative_to(project_dir).parts
+        )
+    )
+
+
+def _check_imports(root: Path, project: str, projects: list[str]) -> list[str]:
+    """An import naming another project's library, or a module under it."""
+    others = {lib_name(other): other for other in projects if other != project}
+    findings = []
+    for path in _lean_files(root / project):
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(root / project).as_posix()
+        for module in _header_imports(text):
+            other = others.get(_first_component(module))
+            if other is not None:
+                findings.append(
+                    f"{project}/{rel}: imports {module} from project {other}"
+                )
+    return findings
+
+
+def check_project(root: Path, project: str) -> list[str]:
+    """Every stage-1 finding for one project; a missing README is reported by
+    `check_project_list`, not here."""
+    readme = root / project / "README.md"
+    if not readme.is_file():
+        return []
+    lines = _lines(readme)
+    findings = _check_headings(f"{project}/README.md", lines, PROJECT_HEADINGS)
+    findings += _check_subheadings(project, lines)
+    findings += _check_badge(project, lines)
+    findings += _check_links(root, readme)
+    findings += _check_root_link(project, lines)
+    findings += _check_references(project, lines)
+    findings += _check_table(root, project, lines)
+    findings += _check_imports(root, project, valid_projects(declared_libs(root)))
+    return findings
+
+
+# --- root README -----------------------------------------------------------
+
+
+def _project_rows(body: list[str]) -> tuple[list[str], list[list[str]]]:
+    """Structural findings of the `## Projects` tables and their body rows."""
+    findings: list[str] = []
+    rows: list[list[str]] = []
+    in_table, topic = False, False
+    for line, fenced in zip(body, _fence_flags(body), strict=True):
+        text = line.strip()
+        if fenced or not text.startswith("|"):
+            in_table = False
+            topic = topic or (not fenced and text.startswith("### "))
+            continue
+        cells_ = _split_row(line)
+        if not in_table:
+            in_table = True
+            if cells_ != ROOT_COLUMNS:
+                findings.append(
+                    "README.md: ## Projects table header is not "
+                    + " | ".join(ROOT_COLUMNS)
+                )
+            if not topic:
+                findings.append(
+                    "README.md: ## Projects table is not under a ### topic heading"
+                )
+        elif not _is_separator_row(line):
+            rows.append(cells_)
+    return findings, rows
+
+
+def _row_project(cell: str) -> str | None:
+    """The project a row's first cell links as `<project>/README.md`."""
+    for link in LINK_RE.finditer(cell):
+        target = link.group(1).split("#")[0].removeprefix("./")
+        match = PROJECT_LINK_RE.fullmatch(target)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _row_findings(rows: list[list[str]], projects: list[str]) -> list[str]:
+    findings, seen = [], []
+    for row in rows:
+        project = _row_project(row[0])
+        if project is None:
+            findings.append(
+                f"README.md: ## Projects row has no <project>/README.md link: {row[0]}"
+            )
+        elif project not in projects:
+            findings.append(f"README.md: row names undeclared project {project}")
+        elif project in seen:
+            findings.append(
+                f"README.md: project {project} has more than one row under ## Projects"
+            )
+        else:
+            seen.append(project)
+    findings += [
+        f"README.md: project {project} has no row under ## Projects"
+        for project in projects
+        if project not in seen
+    ]
+    return findings
+
+
+def check_root(root: Path) -> list[str]:
+    """Stage-1 findings for the root README: headings, links, and a one-to-one
+    correspondence between its project rows and the declared projects."""
+    readme = root / "README.md"
+    if not readme.is_file():
+        return ["README.md is missing"]
+    lines = _lines(readme)
+    findings = _check_headings("README.md", lines, ROOT_HEADINGS)
+    table_findings, rows = _project_rows(_section(lines, "Projects"))
+    findings += table_findings
+    findings += _row_findings(rows, valid_projects(declared_libs(root)))
+    return findings + _check_links(root, readme, skip_github=True)
+
+
+# --- stage 2: cell resolution -----------------------------------------------
+
+GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+# Generous: a Mathlib build in a project's CI can be long.
+BUILD_TIMEOUT = 1800
+CHECK_FILE = Path(".lake") / "readme-check" / "Check.lean"
+DIAGNOSTIC_RE = re.compile(r"\b(?:error|warning)\b")
+# `path:line:col: kind: message`, the first line of a Lean diagnostic; the lines after
+# it, up to the next one, continue its message.
+DIAGNOSTIC_HEADER_RE = re.compile(r"^(\S.*?):(\d+):\d+: ([a-z]+): (.*)$")
+# Lean decides where a declaration lives: `getModuleIdxFor?` is the whole check.
+CHECK_PRELUDE = """\
+import Lean
+{imports}
+set_option autoImplicit false
+
+open Lean in
+def expectModule (cell : String) (decl mod : Name) : CoreM Unit := do
+  let env ← getEnv
+  match env.getModuleIdxFor? decl with
+  | none => throwError "cell {{cell}}: unknown declaration"
+  | some idx =>
+    let actual := env.header.moduleNames[idx.toNat]!
+    if actual != mod then
+      throwError "cell {{cell}}: declared in {{actual}}"
+"""
+
+# (project, path, name) of one README cell.
+Cell = tuple[str, str, str]
+
+
+class ResolutionError(Exception):
+    """A build or Lean run failed; `main` reports it as exit 1, after printing any
+    `findings` already collected, so none is dropped."""
+
+    def __init__(self, message: str, findings: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.findings = findings or []
+
+
+def _module(path: str) -> str:
+    """`Probe/A.lean` -> `Probe.A`: the path is relative to the project directory,
+    which is the library's srcDir, so it spells Lake's module name."""
+    return path.removesuffix(".lean").replace("/", ".")
+
+
+def _first_error_line(output: str) -> str | None:
+    """The first Lean or Lake diagnostic (a line naming an error or warning; under
+    `--wfail` a warning such as `declaration uses `sorry`` is what failed the build,
+    and it precedes the closing `error: build failed`), else the first non-empty
+    line. Lake's `trace:` command echo is never a diagnostic."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    diagnostic = (
+        line
+        for line in lines
+        if DIAGNOSTIC_RE.search(line) and not line.startswith("trace:")
+    )
+    return next(diagnostic, lines[0] if lines else None)
+
+
+def _kill_group(proc: "subprocess.Popen[str]") -> None:
+    """SIGKILL the child's process group and reap it."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # the group exited before the kill
+    proc.communicate()
+
+
+def _exec(root: Path, argv: list[str]) -> tuple[int, str]:
+    """Run `argv` in `root` without git's repository variables (lake runs git on its
+    packages, and a worktree hook exports `GIT_DIR`); returns the exit code and
+    the combined output. The child leads its own process group, so a timeout or an
+    interrupt kills what make and lake spawned, not just the direct child."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+    try:
+        proc = subprocess.Popen(
+            argv,
+            cwd=root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+    except OSError as err:
+        raise ResolutionError(f"cannot run {argv[0]}: {err}") from err
+    with proc:
+        try:
+            output, _ = proc.communicate(timeout=BUILD_TIMEOUT)
+        except BaseException as err:
+            # Timeout, Ctrl-C or any other exit: the child leads its own session, so
+            # nothing else would stop it and it would outlive the checker.
+            _kill_group(proc)
+            if isinstance(err, subprocess.TimeoutExpired):
+                raise ResolutionError(
+                    f"`{' '.join(argv)}` timed out after {BUILD_TIMEOUT} s"
+                ) from err
+            raise
+    return proc.returncode, output
+
+
+def _exec_checked(root: Path, argv: list[str]) -> None:
+    code, output = _exec(root, argv)
+    if code != 0:
+        detail = _first_error_line(output) or f"`{' '.join(argv)}` exited {code}"
+        raise ResolutionError(detail)
+
+
+def _build(root: Path, project: str, found: list[tuple[str, str]]) -> None:
+    """Build the library through `make build` (Mathlib cache rules included), then
+    each cited module: a module outside the library's import closure is not built
+    by the library target and could otherwise resolve against a stale artifact."""
+    makefile = REPO_ROOT / "Makefile"
+    lib = f"LIB={lib_name(project)}"
+    _exec_checked(root, ["make", "-C", str(root), "-f", str(makefile), "build", lib])
+    for module in dict.fromkeys(_module(path) for path, _ in found):
+        _exec_checked(root, ["lake", "build", "--wfail", module])
+
+
+def _check_source(wanted: list[Cell]) -> tuple[str, dict[int, Cell]]:
+    """The Check.lean text and the line of each `#eval` mapped to its cell."""
+    modules = list(dict.fromkeys(_module(path) for _, path, _ in wanted))
+    imports = "\n".join(f"import {module}" for module in modules)
+    lines = [*CHECK_PRELUDE.format(imports=imports).splitlines(), ""]
+    by_line = {}
+    for cell in wanted:
+        _, path, name = cell
+        module = _module(path)
+        lines.append(f'#eval expectModule "{module}:{name}" `{name} `{module}')
+        by_line[len(lines)] = cell
+    return "\n".join(lines) + "\n", by_line
+
+
+class LeanError(NamedTuple):
+    """One Lean error: where it is, its first line, its message, its continuation."""
+
+    path: str
+    line: int
+    header: str
+    text: str
+    rest: list[str]
+
+    def message(self) -> str:
+        return "; ".join([self.text, *self.rest])
+
+    def raw(self) -> str:
+        return "; ".join([self.header, *self.rest])
+
+
+def _lean_errors(output: str) -> list[LeanError]:
+    """The errors in `output`; lines after an error header, up to the next
+    diagnostic, continue it."""
+    errors: list[LeanError] = []
+    inside = False
+    for raw in output.splitlines():
+        match = DIAGNOSTIC_HEADER_RE.match(raw)
+        if match:
+            inside = match.group(3) == "error"
+            if inside:
+                errors.append(
+                    LeanError(
+                        match.group(1),
+                        int(match.group(2)),
+                        raw.strip(),
+                        match.group(4),
+                        [],
+                    )
+                )
+        elif inside and raw.strip():
+            errors[-1].rest.append(raw.strip())
+    return errors
+
+
+def _lean_findings(root: Path, wanted: list[Cell]) -> list[str]:
+    """Run the generated Check.lean; each Lean error in it maps back to its cell,
+    one finding per cell (the first error's full text). An error that maps to no
+    cell, in another file or on a line no cell owns, is a resolution failure, raised
+    after the mapped findings so none is dropped."""
+    source, by_line = _check_source(wanted)
+    target = root / CHECK_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(source, encoding="utf-8")
+    code, output = _exec(root, ["lake", "env", "lean", str(CHECK_FILE)])
+    findings: dict[int, str] = {}
+    unmapped = []
+    for error in _lean_errors(output):
+        cell = by_line.get(error.line) if error.path == CHECK_FILE.as_posix() else None
+        if cell is None:
+            unmapped.append(error.raw())
+        elif error.line not in findings:
+            project, cell_path, name = cell
+            findings[error.line] = (
+                f"{project}/README.md: From math to Lean cell {cell_path}:{name} "
+                f"does not resolve: {error.message()}"
+            )
+    ordered = [findings[line] for line in sorted(findings)]
+    if unmapped:
+        raise ResolutionError("; ".join(unmapped), ordered)
+    if code != 0 and not ordered:
+        raise ResolutionError(
+            _first_error_line(output) or f"`lake env lean` exited {code}"
+        )
+    return ordered
+
+
+def resolve_cells(root: Path, projects: list[str]) -> tuple[list[str], int]:
+    """Stage 2 for `projects`: `(findings, cells checked)`. Never touches lake
+    or make when no project has a cell."""
+    per_project = [(project, cells(root, project)) for project in projects]
+    per_project = [(project, found) for project, found in per_project if found]
+    if not per_project:
+        return [], 0
+    if shutil.which("lake") is None:
+        raise InputError("lake not found; cells cannot be resolved")
+    for project, found in per_project:
+        _build(root, project, found)
+    wanted = [(p, path, name) for p, found in per_project for path, name in found]
+    return _lean_findings(root, wanted), len(wanted)
+
+
+# --- entry point -----------------------------------------------------------
+
+
+def _parser(root: Path) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Check the project layout and READMEs."
+    )
+    parser.add_argument("--root", type=Path, default=root, help="repository root")
+    parser.add_argument(
+        "--stage",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        help="1: structural checks only; 2: cell resolution (default: both)",
+    )
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--project", help="run stage 2 for this project only")
+    only.add_argument(
+        "--list-libs", action="store_true", help="print one declared library per line"
+    )
+    only.add_argument(
+        "--manifest-has-mathlib",
+        action="store_true",
+        help="exit 0 when lake-manifest.json lists mathlib, else 1",
+    )
+    return parser
+
+
+def _report(findings: list[str]) -> bool:
+    """Print one finding per line; True when there were any."""
+    for message in findings:
+        print(message)
+    return bool(findings)
+
+
+def _run(args: argparse.Namespace) -> int:
+    if not args.root.is_dir():
+        raise InputError(f"{args.root}: not a directory")
+    if args.manifest_has_mathlib:
+        return 0 if manifest_has_mathlib(args.root) else 1
+    libs = declared_libs(args.root)
+    if args.list_libs:
+        for lib, _ in libs:
+            print(lib)
+        return 0
+    projects = valid_projects(libs)
+    if args.project is not None and args.project not in projects:
+        raise InputError(f"--project {args.project} is not a declared project")
+    findings = check_project_list(args.root) + check_root(args.root)
+    for project in projects:
+        findings += check_project(args.root, project)
+    if _report(findings):
+        return 1
+    resolved = 0
+    if args.stage != 1:
+        scope = projects if args.project is None else [args.project]
+        findings, resolved = resolve_cells(args.root, scope)
+        if _report(findings):
+            return 1
+    print(f"{len(projects)} projects checked, {resolved} cells resolved")
+    return 0
+
+
+def main(argv: list[str], root: Path = REPO_ROOT) -> int:
+    args = _parser(root).parse_args(argv)
+    try:
+        return _run(args)
+    except InputError as err:
+        print(f"check_project_readmes: {err}", file=sys.stderr)
+        return 2
+    except ResolutionError as err:
+        for finding in err.findings:
+            print(finding)
+        print(f"check_project_readmes: cell resolution failed: {err}", file=sys.stderr)
+        return 1
+    except Exception:
+        # Fail closed: an uncaught crash exits 1, which `--manifest-has-mathlib`
+        # defines as "no mathlib", so `make build` would skip the cache and pass.
+        # The last traceback line is "<Type>: <msg>"; the logger adds the full traceback.
+        summary = traceback.format_exc().splitlines()[-1]
+        logging.getLogger(__name__).exception(
+            "check_project_readmes: internal error: %s", summary
+        )
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

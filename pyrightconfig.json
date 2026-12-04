@@ -1,0 +1,8 @@
+{
+  "include": ["scripts", "tests"],
+  "exclude": ["**/node_modules", "**/__pycache__"],
+  "pythonVersion": "3.11",
+  "typeCheckingMode": "standard",
+  "reportMissingImports": true,
+  "reportMissingModuleSource": false
+}

@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Map the paths a push changes to the checks `scripts/pre-push` must run.
+
+Usage: pre_push_plan.py [-z] --lakefile <file>   (changed paths on stdin)
+
+Paths are one per line, or NUL-separated with `-z` (git's `-z` output, which never
+quotes a path). Prints one deduplicated action per line, in this order: `stage1`,
+then `stage2 <project>` sorted, then `lint`, then `test-python`. Projects are the srcDirs that
+the given lakefile declares (through the checker's `declared_libs` and
+`valid_projects`), never names inverted from a library. Exit 2 on a missing or
+malformed lakefile, so the hook fails the push rather than guessing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.checker_api import Checker
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+_STAGE1_NAMES = ("README.md", "CLAUDE.md")
+_STAGE1_EXACT = ("lakefile.toml", "LICENSE")
+_STAGE1_PREFIXES = ("docs/", ".github/workflows/")
+_ALL_PROJECTS_TRIGGERS = ("lakefile.toml", "lake-manifest.json", "lean-toolchain")
+_PYTHON_PREFIXES = ("scripts/", "tests/")
+_PYTHON_EXACT = ("Makefile", "requirements-dev.txt")
+# Lint covers every Python file, its config, the workflows and the hooks (scripts/ is
+# shellchecked), and runs whenever the Python tests do (code-standards-001).
+_LINT_EXACT = ("ruff.toml", "pyrightconfig.json")
+_LINT_PREFIXES = (".github/workflows/", "scripts/")
+
+
+def _load_checker() -> Checker:
+    """The checker, reached by repository path so `python3 -I` finds it."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts.checker_api import load_checker
+
+    return load_checker()
+
+
+def plan(paths: list[str], projects: list[str]) -> list[str]:
+    """The actions for `paths`, given the declared `projects`."""
+    stage1 = False
+    python = False
+    lint = False
+    all_projects = False
+    touched: set[str] = set()
+    for path in paths:
+        name = path.rsplit("/", 1)[-1]
+        is_lean = path.endswith(".lean")
+        stage1 = stage1 or (
+            name in _STAGE1_NAMES
+            or is_lean
+            or path in _STAGE1_EXACT
+            or path.startswith(_STAGE1_PREFIXES)
+        )
+        all_projects = all_projects or path in _ALL_PROJECTS_TRIGGERS
+        python = python or (path.startswith(_PYTHON_PREFIXES) or path in _PYTHON_EXACT)
+        lint = lint or (
+            path.endswith(".py")
+            or path in _LINT_EXACT
+            or path.startswith(_LINT_PREFIXES)
+        )
+        if "/" in path and (is_lean or name == "README.md"):
+            touched.add(path.split("/", 1)[0])
+    chosen = projects if all_projects else [p for p in projects if p in touched]
+    actions = ["stage1"] if stage1 else []
+    actions += [f"stage2 {p}" for p in sorted(set(chosen))]
+    if lint or python:
+        actions.append("lint")
+    return actions + (["test-python"] if python else [])
+
+
+def _declared(checker: Checker, lakefile: Path) -> list[str]:
+    """The declared projects of `lakefile`, which may have any file name."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            shutil.copyfile(lakefile, Path(tmp) / "lakefile.toml")
+        except OSError as err:
+            raise checker.InputError(f"{lakefile}: {err}") from err
+        return checker.valid_projects(checker.declared_libs(Path(tmp)))
+
+
+def main(argv: list[str], stdin: str) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-z", action="store_true", help="NUL-separated paths")
+    parser.add_argument("--lakefile", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        checker = _load_checker()
+    except ImportError as err:
+        print(f"pre_push_plan: cannot import the checker: {err}", file=sys.stderr)
+        return 2
+    try:
+        projects = _declared(checker, args.lakefile)
+    except checker.InputError as err:
+        print(f"pre_push_plan: {err}", file=sys.stderr)
+        return 2
+    items = stdin.split("\0") if args.z else stdin.splitlines()
+    paths = [item for item in items if item]
+    for action in plan(paths, projects):
+        print(action)
+    return 0
+
+
+if __name__ == "__main__":
+    # surrogateescape: a path that is not UTF-8 must not crash the planner.
+    sys.exit(
+        main(
+            sys.argv[1:],
+            sys.stdin.buffer.read().decode("utf-8", errors="surrogateescape"),
+        )
+    )

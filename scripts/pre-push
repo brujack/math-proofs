@@ -1,15 +1,220 @@
 #!/usr/bin/env bash
-# pre-push hook: runs the full suite (lint, then every proof) before a push reaches GitHub.
-# Permanent: fast local feedback, and CI minutes are spent only on checked proofs.
+# pre-push hook: maps the pushed range to the checks it needs (scripts/pre_push_plan.py),
+# so a docs push does not pay for a proof build. Permanent: fast local feedback, and CI
+# minutes are spent only on checked proofs.
+# git passes the remote's name and URL as $1 and $2, and one line per pushed ref on stdin.
 set -e
 
-real_push=0
-while read -r _local_ref local_sha _remote_ref _remote_sha; do
-    [[ "${local_sha}" != "0000000000000000000000000000000000000000" ]] && real_push=1
-done
-[[ "${real_push}" -eq 0 ]] && exit 0
+readonly ZERO_SHA="0000000000000000000000000000000000000000"
+remote="$1"
+
+# Hooks run inside a worktree export GIT_DIR (and friends); a child that inherits it
+# edits the shared .git config (make/lake once rewrote remote.origin.url this way).
+# Only make, the checkers and lake are wrapped: the hook's own git calls want the repo.
+nogit() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE "$@"
+}
+
+# Refuse a pushed commit that takes CLAUDE.md past the byte ceiling (ADR-0002). Ported
+# from math's pre-push: it checks a commit that changes CLAUDE.md against its merge-base
+# with the remote's default branch (refs/remotes/<remote>/HEAD, per git-workflow-038;
+# the root commit when that ref is absent), so a rebase onto an over-ceiling default
+# branch is not counted as this branch's own change. A failed diff, an unreadable tree
+# or an unreadable checker refuse too; only a tree that lists no checker is skipped.
+# Returns 1 to refuse.
+check_claude_md_budget() {
+    local sha="$1" base rc=0 listing tree_rc=0
+    base="$(git merge-base "${sha}" "refs/remotes/${remote}/HEAD" 2>/dev/null \
+        || git rev-list --max-parents=0 "${sha}" 2>/dev/null)" || base=""
+    base="${base%%$'\n'*}"
+    if [[ -z "${base}" ]]; then
+        printf 'refusing %s: cannot determine a base to test whether it changes CLAUDE.md\n' "${sha}" >&2
+        return 1
+    fi
+    git diff --quiet "${base}" "${sha}" -- CLAUDE.md 2>/dev/null || rc=$?
+    case "${rc}" in
+        0) return 0 ;;
+        1) ;;
+        *)
+            printf 'refusing %s: cannot determine whether it changes CLAUDE.md (git diff exited %s)\n' "${sha}" "${rc}" >&2
+            return 1
+            ;;
+    esac
+
+    # Status is captured apart from the output: an ls-tree failure must not read
+    # as "this commit has no checker", which skips the check.
+    listing="$(git ls-tree "${sha}" -- scripts/claude_md_budget.py 2>/dev/null)" || tree_rc=$?
+    if [[ "${tree_rc}" -ne 0 ]]; then
+        printf 'refusing %s: cannot read tree of %s (git ls-tree exited %s)\n' "${sha}" "${sha}" "${tree_rc}" >&2
+        return 1
+    fi
+    if [[ -z "${listing}" ]]; then
+        printf 'skipping CLAUDE.md byte ceiling for %s: that commit has no scripts/claude_md_budget.py\n' "${sha}"
+        return 0
+    fi
+    # The checker is read from the pushed commit and run against that commit. The
+    # subshell owns the temp file; its EXIT trap is installed only after mktemp
+    # succeeded (shell-010).
+    (
+        tmp="$(mktemp)" || {
+            printf 'refusing %s: cannot create a temp file for the CLAUDE.md checker\n' "${sha}" >&2
+            exit 1
+        }
+        trap 'rm -f "${tmp}"' EXIT
+        git show "${sha}:scripts/claude_md_budget.py" > "${tmp}" || {
+            printf 'refusing %s: cannot read scripts/claude_md_budget.py from %s\n' "${sha}" "${sha}" >&2
+            exit 1
+        }
+        # -I: the temp file lives in a shared directory, and without it Python puts that
+        # directory first on sys.path, so a planted subprocess.py runs.
+        nogit python3 -I "${tmp}" "${sha}" < /dev/null || {
+            printf 'refusing %s: CLAUDE.md byte ceiling check failed\n' "${sha}" >&2
+            exit 1
+        }
+        printf 'CLAUDE.md byte ceiling OK for %s\n' "${sha}"
+    )
+}
+
+# Every commit of a pushed ref, one per line. Existing ref: remote_sha..local_sha. New
+# branch: the commits no ref of *this remote* holds (`--remotes=<name>`, so a project
+# change that only another remote has still counts for this push).
+pushed_commits() {
+    local local_sha="$1" remote_sha="$2"
+    if [[ "${remote_sha}" == "${ZERO_SHA}" ]]; then
+        git rev-list "${local_sha}" --not --remotes="${remote}"
+    else
+        git rev-list "${remote_sha}..${local_sha}"
+    fi
+}
+
+# Changed paths of one pushed ref, NUL-separated (-z: git otherwise quotes a path that
+# holds `"` or a tab, and the quoted form matches no trigger); deleted paths count.
+# Existing ref: the diff of remote_sha..local_sha. New branch: `git log` over the same
+# commits as pushed_commits, not a diff against a merge-base: it needs no default-branch
+# name and reports a path a branch touched and later reverted, which errs toward running
+# a check. -m reports merge commits too; --no-renames lists both sides of a rename.
+changed_paths() {
+    local local_sha="$1" remote_sha="$2"
+    if [[ "${remote_sha}" == "${ZERO_SHA}" ]]; then
+        git log -z -m --no-renames --format= --name-only "${local_sha}" --not --remotes="${remote}"
+    else
+        git diff -z --no-renames --name-only "${remote_sha}" "${local_sha}"
+    fi
+}
+
+# Print the planner's actions for one pushed ref. The subshell owns a temp directory
+# (EXIT trap installed only after mktemp succeeded, shell-010) holding the lakefile at
+# the pushed tip and the changed paths. `git ls-tree` with its status captured tells an
+# absent lakefile (empty output: zero projects, so an empty file stands in) from an
+# unreadable one (non-zero status: the push fails; `git cat-file -e` returns 128 for both).
+plan_actions() {
+    local local_sha="$1" remote_sha="$2"
+    (
+        tmp="$(mktemp -d)" || exit 1
+        trap 'rm -rf "${tmp}"' EXIT
+        listing="$(git ls-tree "${local_sha}" -- lakefile.toml)" || {
+            printf 'pre-push: cannot read the tree of %s\n' "${local_sha}" >&2
+            exit 1
+        }
+        : > "${tmp}/lakefile.toml"
+        if [[ -n "${listing}" ]]; then
+            git show "${local_sha}:lakefile.toml" > "${tmp}/lakefile.toml" || {
+                printf 'pre-push: cannot read lakefile.toml from %s\n' "${local_sha}" >&2
+                exit 1
+            }
+        fi
+        changed_paths "${local_sha}" "${remote_sha}" > "${tmp}/paths" || {
+            printf 'pre-push: cannot list the changed paths of %s\n' "${local_sha}" >&2
+            exit 1
+        }
+        nogit python3 -I scripts/pre_push_plan.py -z --lakefile "${tmp}/lakefile.toml" < "${tmp}/paths"
+    )
+}
+
+# The checker and make read the working tree, the plan reads the pushed sha: they agree
+# only when the push is the checked-out HEAD and no tracked file differs from it
+# (untracked files are ignored).
+require_matching_tree() {
+    local local_sha="$1" head_sha
+    head_sha="$(git rev-parse HEAD)" || return 1
+    if [[ "${local_sha}" != "${head_sha}" ]] || ! git diff --quiet HEAD --; then
+        printf 'pre-push: checks run on the working tree; push the checked-out HEAD with a clean tree\n' >&2
+        return 1
+    fi
+}
+
+run_action() {
+    local action="$1" project
+    case "${action}" in
+        stage1)
+            printf 'pre-push: stage 1 (structure)\n'
+            nogit python3 scripts/check_project_readmes.py --stage 1 </dev/null || return 1
+            ;;
+        "stage2 "*)
+            project="${action#stage2 }"
+            if ! command -v lake >/dev/null 2>&1; then
+                printf 'pre-push: stage 2 skipped: lake not found (install elan); %s.yml checks it in CI\n' "${project}"
+                return 0
+            fi
+            printf 'pre-push: stage 2 (%s)\n' "${project}"
+            nogit python3 scripts/check_project_readmes.py --project "${project}" </dev/null || return 1
+            ;;
+        lint)
+            printf 'pre-push: make lint\n'
+            nogit make lint </dev/null || return 1
+            ;;
+        test-python)
+            printf 'pre-push: make test-python\n'
+            nogit make test-python </dev/null || return 1
+            ;;
+        *)
+            printf 'pre-push: unknown planner action: %s\n' "${action}" >&2
+            return 1
+            ;;
+    esac
+}
 
 # --show-toplevel first: in a worktree it names the worktree, not the shared checkout.
-root="$(git rev-parse --show-toplevel)"
-printf 'Running make test locally (pre-push)...\n'
-make -C "${root}" test </dev/null
+root="$(git rev-parse --show-toplevel)" || exit 1
+cd "${root}" || exit 1
+
+refs="$(cat)"
+while read -r _local_ref pushed_sha _remote_ref remote_sha; do
+    [[ -z "${pushed_sha}" || "${pushed_sha}" == "${ZERO_SHA}" ]] && continue
+
+    # An annotated tag's sha is the tag object, which is never HEAD and has no tree of
+    # its own to diff: peel every pushed sha to its commit (a branch or a lightweight
+    # tag peels to itself) and use that commit from here on.
+    local_sha="$(git rev-parse --verify "${pushed_sha}^{commit}")" || {
+        printf 'pre-push: cannot resolve %s to a commit\n' "${pushed_sha}" >&2
+        exit 1
+    }
+
+    commits="$(pushed_commits "${local_sha}" "${remote_sha}")" || {
+        printf 'pre-push: cannot list the commits of %s\n' "${local_sha}" >&2
+        exit 1
+    }
+    refused=()
+    while read -r commit; do
+        [[ -z "${commit}" ]] && continue
+        check_claude_md_budget "${commit}" || refused+=("${commit}")
+    done <<< "${commits}"
+    if [[ "${#refused[@]}" -gt 0 ]]; then
+        printf 'pre-push: push refused: CLAUDE.md byte ceiling (ADR-0002) failed for %s\n' "${refused[*]}" >&2
+        exit 1
+    fi
+
+    actions="$(plan_actions "${local_sha}" "${remote_sha}")" || {
+        printf 'pre-push: push refused: the planner failed for %s\n' "${local_sha}" >&2
+        exit 1
+    }
+    [[ -z "${actions}" ]] && continue
+    require_matching_tree "${local_sha}" || exit 1
+    while read -r action; do
+        [[ -z "${action}" ]] && continue
+        run_action "${action}" || {
+            printf 'pre-push: push refused: "%s" failed for %s\n' "${action}" "${local_sha}" >&2
+            exit 1
+        }
+    done <<< "${actions}"
+done <<< "${refs}"

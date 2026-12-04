@@ -4,21 +4,43 @@
 
 Formal proofs in [Lean 4](https://lean-lang.org/) with [Mathlib](https://github.com/leanprover-community/mathlib4), starting simple and working up. The sibling repository [math](https://github.com/brujack/math) computes; this one proves.
 
-## Overview
+Every proof is checked by Lean's kernel, and none uses `sorry`, an added axiom or `native_decide`. A proof that type-checks is correct only relative to its statement, so each theorem also carries checks that the statement means what it claims.
 
-Every proof is checked by Lean's kernel. A proof that type-checks is correct, but only relative to its statement, so each theorem also carries checks that the statement means what it claims: concrete examples, a counterexample showing each hypothesis is needed, and, where Mathlib already has the result, a proof that the two statements agree.
+## Projects
 
-No proof here uses `sorry`, an added axiom or `native_decide`.
+The first project arrives with sub-project D.
 
 ## Quick Reference
 
 ```bash
-make install-hooks   # once per checkout
-make build           # check every proof (needs elan)
-make test            # lint, then build
+make install-hooks   # install the pre-commit, pre-push and commit-msg hooks (once per checkout)
+make lint            # shellcheck the hooks, then ruff on the Python tooling
+make lint-python     # ruff check and format --check only
+make test-python     # the Python test suite (the layout checker, the planner, the Makefile)
+make build           # lake build --wfail over every declared library; build LIB=<Lib> builds one
+make test            # lint, test-python, then build
 ```
 
-The Lean version is pinned in `lean-toolchain` and Mathlib to a commit in `lakefile.toml`; [elan](https://github.com/leanprover/elan) installs the toolchain on first build.
+`make build` with no declared library prints `make build: 0 libraries; nothing to build`. Once a library exists it needs `lake` and fails closed without it.
+
+## Development Setup
+
+1. Install [elan](https://github.com/leanprover/elan), through dotfiles or the upstream installer. It reads `lean-toolchain` and installs that Lean version on first use. CI installs elan 4.4.0 with a verified checksum.
+2. Create the Python environment for the tooling:
+
+   ```bash
+   python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+   ```
+
+3. Run the gates and commit with `.venv/bin` first on `PATH`, for example `PATH="$PWD/.venv/bin:$PATH" make test`. `make lint-python` refuses any ruff other than the pinned 0.17.4.
+4. Install the git hooks once per checkout with `make install-hooks`.
+
+The Lean version is pinned in `lean-toolchain` and Mathlib to a commit in `lakefile.toml`.
+
+## Architectural Decisions
+
+- [ADR-0001](docs/adr/0001-lean-4-and-mathlib-toolchain-pin-policy.md): Lean 4 and Mathlib, and how the pins move.
+- [ADR-0002](docs/adr/0002-project-layout-and-readme-standard.md): the project layout, the README standard and the checker that enforces it.
 
 ## License
 

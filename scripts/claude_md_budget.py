@@ -23,7 +23,7 @@ ADR_PATH = "docs/adr/0002-project-layout-and-readme-standard.md"
 
 _REGULAR_MODES = ("100644", "100755")
 _REMEDY = (
-    "move detail behind a pointer to ai-config/docs/knowledge/math-*.md, "
+    "move detail behind a pointer to ai-config/docs/knowledge/math-proofs-*.md, "
     f"or amend {ADR_PATH}"
 )
 

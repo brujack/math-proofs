@@ -2,7 +2,6 @@
 
 <!-- Mirrors CLAUDE.md. Keep in sync. -->
 
-
 ## Repository Overview
 
 Formal proofs in Lean 4 with Mathlib. Sibling of the `math` repo: `math` computes, this repo proves. It is held to the same rigor as `math`, with gates that fit proofs instead of programs.
@@ -10,14 +9,17 @@ Formal proofs in Lean 4 with Mathlib. Sibling of the `math` repo: `math` compute
 ## Layout
 
 ```
-lean-toolchain        Lean version, read by elan (pinned, bumped with Mathlib)
-lakefile.toml         Lake project; Mathlib pinned to a commit
-lake-manifest.json    resolved dependency revisions (committed)
-MathProofs.lean       root module: imports every proof, so `lake build` checks them all
-MathProofs/           one file per theorem
-scripts/              git hooks (pre-commit, pre-push, commit-msg)
-docs/adr/             repo decisions
-docs/superpowers/     specs, plans and the Backlog
+lean-toolchain         Lean version, read by elan (pinned, bumped with Mathlib)
+lakefile.toml          Lake project; Mathlib pinned to a commit; one [[lean_lib]] per project
+lake-manifest.json     resolved dependency revisions (committed)
+<project>/             one per project, kebab-case: <Lib>.lean, README.md, CLAUDE.md (none yet)
+scripts/               check_project_readmes.py (checker), render_project_files.py (renderer),
+                       claude_md_budget.py, pre_push_plan.py (planner), hooks (pre-commit, pre-push, commit-msg)
+scripts/templates/     project.yml, the per-project workflow template
+.github/actions/       install-elan, the shared elan install step
+tests/                 tests of the tooling; tests/fixtures/lean-probe/ is the only Lean source outside a project
+docs/adr/              repo decisions
+docs/superpowers/      specs, plans and the Backlog
 ```
 
 ## Knowledge Directory
@@ -28,25 +30,45 @@ Reference material lives in `ai-config/docs/knowledge/math-proofs-<topic>.md` (A
 
 ```bash
 make install-hooks   # install pre-commit, pre-push and commit-msg hooks (once per checkout)
-make lint            # shellcheck the hooks
-make build           # lake exe cache get, then lake build --wfail
-make test            # lint, then build
+make lint            # lint-shell (shellcheck on the hooks) and lint-python (ruff)
+make lint-python     # ruff check and format --check; refuses a ruff that is not the pin
+make test-python     # unittest discover over tests/, GIT_* stripped
+make build           # lake exe cache get (when the manifest has mathlib), then lake build --wfail [LIB=<Lib>]
+make test            # lint, test-python, then build
 ```
 
-`make build` needs elan; it fails closed without it. The toolchain comes from `lean-toolchain`.
+`make build` with no declared library prints `make build: 0 libraries; nothing to build`. Otherwise it needs elan and fails closed without it; the toolchain comes from `lean-toolchain`.
+
+Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.1.411, pyyaml 6.0.3). Create `.venv` with `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`, and run gates and commits with `.venv/bin` first on `PATH`.
 
 ## Rigor rules
 
 - `lake build --wfail` is the proof check. `--wfail` is load-bearing: a plain `lake build` passes a proof containing `sorry` (measured at bootstrap: exit 0 plain, exit 1 with `--wfail`). Never drop it.
 - No `sorry`, `admit`, `axiom` declaration, `native_decide` or `implemented_by` in a merged proof. `--wfail` catches only `sorry`; the rest wait for the proof-integrity gate (Backlog P1), and no proof merges before it exists.
 - Statement fidelity is the main risk: the kernel checks the proof, not the statement. Every theorem carries sanity `example`s, a counterexample for each hypothesis it needs, and, where Mathlib has the result, a proved equivalence to Mathlib's statement. A headline theorem's statement is signed off by the operator.
+- Every `lake` call strips `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE` (the Makefile's `LAKE`, the checker, the hooks): a hook run from a worktree exports them and lake rewrote this repo's origin once (ADR-0001).
+- Layout and READMEs follow the standard in ADR-0002: `python3 scripts/check_project_readmes.py` (stage 1 structure, stage 2 resolves README cells through lake) is the checker, and a project is a `[[lean_lib]]` with a `srcDir`. The root README has five fixed headings.
 - `autoImplicit` is off project-wide (`lakefile.toml`): an auto-bound implicit can change what a statement means.
 - `lean-toolchain` and the Mathlib rev move together, in one PR; Mathlib is pinned to a commit, not a tag. Renovate has no Lean manager, so these bumps are by hand, and they respect the 14-day release cooldown.
 - Coverage and mutation testing have no meaning for proofs and are not used.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on PRs to `master` only: `lint` (pinned shellcheck), `test` (pinned, checksum-verified elan, then `make build`), `secret-scan` (pinned gitleaks) and `auto-merge` (needs `test` and `secret-scan`; holds drafts and any bot PR without the `automerge-ok` label). Every `uses:` pins a 40-hex SHA.
+Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Every checkout sets `persist-credentials: false`.
+
+- `ci.yml`: `lint` (pinned shellcheck, the pinned Python tools, then `make lint`) and `secret-scan` (pinned gitleaks).
+- `scripts.yml`: after `.github/actions/install-elan` and the pinned tools, `make lint` and `make test-python` with `CI=true`, so a missing lake or pyright fails instead of skipping.
+- `<project>.yml`: one per project, rendered from `scripts/templates/project.yml`. Edit the template and run `python3 scripts/render_project_files.py --write`, never one copy; without `--write` the renderer reports drift.
+- There is no auto-merge until sub-project B: the operator merges.
+
+## Pre-push
+
+`scripts/pre-push` asks `scripts/pre_push_plan.py` which checks the pushed paths need, and runs them with the four `GIT_*` variables stripped:
+
+- `stage1` (the checker's structure stage) on a change to any `README.md`, `CLAUDE.md`, `.lean` file, `lakefile.toml`, `LICENSE`, or anything under `docs/` or `.github/workflows/`.
+- `stage2 <project>` (the checker with `--project`) for each project whose `.lean` or `README.md` changed, or for every project when `lakefile.toml`, `lake-manifest.json` or `lean-toolchain` changed. It skips with a message when `lake` is absent; the project's workflow checks it in CI.
+- `make test-python` on a change under `scripts/` or `tests/`, or to `Makefile` or `requirements-dev.txt`.
+- The 30,000-byte ceiling on `CLAUDE.md` (`scripts/claude_md_budget.py`, ADR-0002), for any pushed commit that changes it. Raising it needs an amendment to ADR-0002.
 
 ## Branch Workflow
 
@@ -56,7 +78,7 @@ Never commit proofs or tooling directly to `master`: use a feature branch in a w
 
 The universal DoD in `behavior.md` applies. math-proofs adds:
 
-- [ ] `make test` passes (paste the `lake build --wfail` result line)
+- [ ] `make test` passes (paste the unittest `Ran N tests ... OK` line and the `make build` output line)
 - [ ] No forbidden construct (`sorry`, `admit`, `axiom`, `native_decide`, `implemented_by`)
 - [ ] Each new theorem has sanity examples, hypothesis counterexamples and, where Mathlib has it, a statement-match proof
 - [ ] Headline theorem statements signed off by the operator

@@ -87,7 +87,7 @@ class BudgetTest(unittest.TestCase):
         self.assertIn("30001", result.stderr)
         self.assertIn("30000", result.stderr)
         self.assertIn(ADR_PATH, result.stderr)
-        self.assertIn("ai-config/docs/knowledge/math-", result.stderr)
+        self.assertIn("ai-config/docs/knowledge/math-proofs-", result.stderr)
 
     def test_no_claude_md_allowed(self) -> None:
         self.commit(None)
@@ -179,7 +179,7 @@ class BudgetTest(unittest.TestCase):
         self.assertIn("Commit CLAUDE.md as a regular file.", result.stderr)
         # A mode refusal must not offer the size remedy: shrinking does not help.
         self.assertNotIn(ADR_PATH, result.stderr)
-        self.assertNotIn("ai-config/docs/knowledge/math-", result.stderr)
+        self.assertNotIn("ai-config/docs/knowledge/math-proofs-", result.stderr)
 
     def test_symlink_to_big_file_refused(self) -> None:
         self.commit_symlink(b"a" * (CEILING + 5000))

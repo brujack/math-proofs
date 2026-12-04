@@ -189,6 +189,9 @@ fi
 for v in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; do
     [[ -n "${!v+set}" ]] && printf 'ENV %s %s=%s\\n' "$(basename "$0")" "${v}" "${!v}" >> "${STUB_LOG}"
 done
+if [[ -n "${STUB_MAKE_FAIL:-}" && " $* " == *" ${STUB_MAKE_FAIL} "* ]]; then
+    exit 1
+fi
 exit "${STUB_EXIT:-0}"
 """
 
@@ -200,7 +203,11 @@ case "$*" in
         for v in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; do
             [[ -n "${!v+set}" ]] && printf 'ENV checker %s=%s\\n' "${v}" "${!v}" >> "${STUB_LOG}"
         done
-        exit "${STUB_CHECKER_EXIT:-0}"
+        case "$*" in
+            *"--stage 1"*) exit "${STUB_CHECKER_EXIT_STAGE1:-0}" ;;
+            *"--project"*) exit "${STUB_CHECKER_EXIT_PROJECT:-0}" ;;
+        esac
+        exit 0
         ;;
 esac
 exec "${REAL_PYTHON3}" "$@"
@@ -286,14 +293,18 @@ class HookIntegration(unittest.TestCase):
         lake: bool = True,
         refs: list[tuple[str, str]] | None = None,
         path_prefix: Path | None = None,
-        checker_exit: int = 0,
+        stage1_exit: int = 0,
+        project_exit: int = 0,
+        extra_stub_env: dict[str, str] | None = None,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         env = _clean_env()
         env["STUB_LOG"] = str(self.log)
         env["STUB_STDIN_LOG"] = str(self.stdin_log)
         env["REAL_PYTHON3"] = self.real_python
-        env["STUB_CHECKER_EXIT"] = str(checker_exit)
+        env["STUB_CHECKER_EXIT_STAGE1"] = str(stage1_exit)
+        env["STUB_CHECKER_EXIT_PROJECT"] = str(project_exit)
+        env.update(extra_stub_env or {})
         if lake:
             env["PATH"] = os.pathsep.join(
                 [str(self.bin), str(self.lakebin), os.environ["PATH"]]
@@ -360,10 +371,37 @@ class HookIntegration(unittest.TestCase):
         )
         self.assertNotIn("stage 2 skipped", result.stdout + result.stderr)
 
-    def test_lake_present_checker_exit2_fails_push(self) -> None:
+    def test_stage2_checker_failure_fails_push(self) -> None:
         sha = self._commit({"euclid/Euclid.lean": "-- x\n"})
-        result = self._run(sha, self.base, checker_exit=2)
-        self.assertNotEqual(result.returncode, 0)
+        result = self._run(sha, self.base, project_exit=2)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"stage2 euclid" failed for', result.stderr)
+        self.assertNotIn('"stage1" failed', result.stderr)
+
+    def test_stage1_checker_failure_fails_push_before_stage2(self) -> None:
+        sha = self._commit({"euclid/Euclid.lean": "-- x\n"})
+        result = self._run(sha, self.base, stage1_exit=2)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"stage1" failed for', result.stderr)
+        self.assertFalse(any("--project" in c for c in self._calls()), self._calls())
+
+    def test_lint_failure_fails_push_before_test_python(self) -> None:
+        sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})
+        result = self._run(sha, self.base, extra_stub_env={"STUB_EXIT": "1"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"lint" failed for', result.stderr)
+        makes = [c for c in self._calls() if c.startswith("make ")]
+        self.assertEqual(makes, ["make lint"])
+
+    def test_test_python_failure_fails_push(self) -> None:
+        sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})
+        result = self._run(
+            sha, self.base, extra_stub_env={"STUB_MAKE_FAIL": "test-python"}
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"test-python" failed for', result.stderr)
+        makes = [c for c in self._calls() if c.startswith("make ")]
+        self.assertEqual(makes, ["make lint", "make test-python"])
 
     def test_test_python_runs_make(self) -> None:
         sha = self._commit({"tests/t.py": "x = 1\n"})

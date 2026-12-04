@@ -74,12 +74,18 @@ CI_BADGE = (
 )
 TABLE_COLUMNS = ["Step", "Mathematics", "Lean"]
 ROOT_COLUMNS = ["Project", "Theorem", "CI"]
-# Exactly one backticked `<path>.lean:<dotted identifier>`.
-CELL_RE = re.compile(r"^`([^`:\s]+\.lean):([A-Za-z_][\w']*(?:\.[A-Za-z_][\w']*)*)`$")
+# Exactly one backticked `<path>.lean:<dotted identifier>`; an identifier starts
+# with a Unicode letter or `_`.
+CELL_RE = re.compile(r"^`([^`:\s]+\.lean):([^\W\d][\w']*(?:\.[^\W\d][\w']*)*)`$")
 PROJECT_LINK_RE = re.compile(r"([^/]+)/README\.md")
-IMPORT_RE = re.compile(r"^\s*((?:public|meta|private)\s+)*import\s+(all\s+)?([\w.']+)")
-MODULE_RE = re.compile(r"^\s*module\s*$")
-COMMENT_TOKEN_RE = re.compile(r"/-|-/|--")
+# A module name: dotted components, each of word characters or guillemet-escaped.
+MODULE_NAME = r"(?:[\w.']|\u00ab[^\u00bb]*\u00bb)+"
+FIRST_COMPONENT_RE = re.compile(r"(?:[\w']|\u00ab[^\u00bb]*\u00bb)+")
+# One header command: `module`, `prelude` or an import; several may share a line.
+HEADER_COMMAND_RE = re.compile(
+    r"\s*(?:(?:module|prelude)(?![\w.'])"
+    r"|(?:(?:public|meta|private)\s+)*import\s+(?:all\s+)?(" + MODULE_NAME + "))"
+)
 
 
 # --- naming and project list -----------------------------------------------
@@ -420,6 +426,15 @@ def _check_badge(project: str, lines: list[str]) -> list[str]:
     return [f"{project}/README.md: CI badge for {project} missing before first ##"]
 
 
+def _check_root_link(project: str, lines: list[str]) -> list[str]:
+    """The README links `../README.md` before its first `##` heading."""
+    marks = _headings(lines)
+    head = lines[: marks[0][0]] if marks else lines
+    if any(raw.split("#")[0] == "../README.md" for raw in _raw_links(head)):
+        return []
+    return [f"{project}/README.md: no link to ../README.md"]
+
+
 def _check_references(project: str, lines: list[str]) -> list[str]:
     return [
         f"{project}/README.md: reference without an OEIS, DOI, arXiv or ISBN "
@@ -488,40 +503,48 @@ def cells(root: Path, project: str) -> list[tuple[str, str]]:
 # --- imports ---------------------------------------------------------------
 
 
-def _code_outside_comments(line: str, depth: int) -> tuple[str, int]:
-    """`line` without block comments and a `--` tail, and the nesting depth left
-    open at its end (Lean block comments nest; `--` is inert inside one)."""
-    out, pos = [], 0
-    for token in COMMENT_TOKEN_RE.finditer(line):
-        text = token.group()
-        if text == "--" and depth == 0:
-            out.append(line[pos : token.start()])
-            return "".join(out), depth
-        if text == "/-":
+def _strip_comments(text: str) -> str:
+    """`text` with Lean comments blanked: `--` to end of line, and `/- ... -/`,
+    which nests; inside a block comment `--` is inert, so `--/` closes it. An
+    unterminated block comment swallows the rest of the file."""
+    out: list[str] = []
+    depth = i = 0
+    while i < len(text):
+        pair = text[i : i + 2]
+        if depth == 0 and pair == "--":
+            end = text.find("\n", i)
+            i = len(text) if end == -1 else end
+        elif pair == "/-":
+            depth, i = depth + 1, i + 2
+            out.append(" ")
+        elif pair == "-/" and depth > 0:
+            depth, i = depth - 1, i + 2
+        else:
             if depth == 0:
-                out.append(line[pos : token.start()])
-            depth += 1
-        elif text == "-/" and depth > 0:
-            depth -= 1
-            pos = token.end()
-    if depth == 0:
-        out.append(line[pos:])
-    return "".join(out), depth
+                out.append(text[i])
+            i += 1
+    return "".join(out)
 
 
 def _header_imports(text: str) -> list[str]:
-    """Modules named by the import header: the lines before the first one that is
-    not blank, a comment, `module` or an import."""
-    modules, depth = [], 0
-    for line in text.splitlines():
-        code, depth = _code_outside_comments(line, depth)
-        if not code.strip() or MODULE_RE.match(code):
-            continue
-        match = IMPORT_RE.match(code)
-        if match is None:
-            break
-        modules.append(match.group(3))
+    """Modules named by the header's `import` commands: the leading run of
+    `module`, `prelude` and import commands, with comments and whitespace between
+    them; the first other token ends the header."""
+    code = _strip_comments(text)
+    modules: list[str] = []
+    pos = 0
+    while match := HEADER_COMMAND_RE.match(code, pos):
+        if match.group(1) is not None:
+            modules.append(match.group(1))
+        pos = match.end()
     return modules
+
+
+def _first_component(module: str) -> str:
+    """The module's first dotted component, with guillemet escapes removed."""
+    match = FIRST_COMPONENT_RE.match(module)
+    first = match.group() if match else module
+    return first.replace("\u00ab", "").replace("\u00bb", "")
 
 
 def _lean_files(project_dir: Path) -> list[Path]:
@@ -543,7 +566,7 @@ def _check_imports(root: Path, project: str, projects: list[str]) -> list[str]:
         text = path.read_text(encoding="utf-8")
         rel = path.relative_to(root / project).as_posix()
         for module in _header_imports(text):
-            other = others.get(module.split(".")[0])
+            other = others.get(_first_component(module))
             if other is not None:
                 findings.append(
                     f"{project}/{rel}: imports {module} from project {other}"
@@ -562,6 +585,7 @@ def check_project(root: Path, project: str) -> list[str]:
     findings += _check_subheadings(project, lines)
     findings += _check_badge(project, lines)
     findings += _check_links(root, readme)
+    findings += _check_root_link(project, lines)
     findings += _check_references(project, lines)
     findings += _check_table(root, project, lines)
     findings += _check_imports(root, project, valid_projects(declared_libs(root)))
@@ -602,7 +626,8 @@ def _project_rows(body: list[str]) -> tuple[list[str], list[list[str]]]:
 def _row_project(cell: str) -> str | None:
     """The project a row's first cell links as `<project>/README.md`."""
     for link in LINK_RE.finditer(cell):
-        match = PROJECT_LINK_RE.fullmatch(link.group(1).split("#")[0])
+        target = link.group(1).split("#")[0].removeprefix("./")
+        match = PROJECT_LINK_RE.fullmatch(target)
         if match:
             return match.group(1)
     return None

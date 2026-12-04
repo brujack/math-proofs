@@ -856,7 +856,9 @@ class ProjectLinkTests(ProjectCase):
         self.assertEqual(self.findings(), [])
 
     def test_link_in_a_code_fence_is_not_checked(self) -> None:
-        self.edit("euclid/README.md", "A summary.", "```\n[x](gone.md)\n```")
+        self.edit(
+            "euclid/README.md", "A summary.", "```\n[x](gone.md)\n```\n\nA summary."
+        )
         self.assertEqual(self.findings(), [])
 
     def test_existing_target_outside_repo_fails_as_leaving(self) -> None:
@@ -1071,6 +1073,126 @@ class CellsTests(ProjectCase):
         self.assertEqual(cpr.cells(self.root, "euclid"), [])
 
 
+class RootLinkRuleTests(ProjectCase):
+    missing = "euclid/README.md: no link to ../README.md"
+
+    def test_link_before_first_section_passes(self) -> None:
+        self.assertEqual(self.findings(), [])
+
+    def test_missing_link_fails(self) -> None:
+        self.edit("euclid/README.md", " Back to the [root](../README.md).", "")
+        self.assertEqual(self.findings(), [self.missing])
+
+    def test_anchor_on_the_link_still_counts(self) -> None:
+        self.edit("euclid/README.md", "(../README.md)", "(../README.md#top)")
+        self.assertEqual(self.findings(), [])
+
+    def test_link_after_the_first_section_does_not_count(self) -> None:
+        self.edit("euclid/README.md", " Back to the [root](../README.md).", "")
+        self.edit(
+            "euclid/README.md", "## Axioms\n", "## Axioms\n\n[root](../README.md)\n"
+        )
+        self.assertEqual(self.findings(), [self.missing])
+
+    def test_other_target_does_not_count(self) -> None:
+        self.write("euclid/README2.md")
+        self.edit("euclid/README.md", "(../README.md)", "(README2.md)")
+        self.assertEqual(self.findings(), [self.missing])
+
+    def test_lookalike_target_does_not_count(self) -> None:
+        self.write("README.mdx")
+        self.edit("euclid/README.md", "(../README.md)", "(../README.mdx)")
+        self.assertEqual(self.findings(), [self.missing])
+
+    def test_link_in_a_code_fence_does_not_count(self) -> None:
+        self.edit(
+            "euclid/README.md",
+            " Back to the [root](../README.md).",
+            "\n\n```\n[root](../README.md)\n```",
+        )
+        self.assertEqual(self.findings(), [self.missing])
+
+
+class UnicodeCellAndContainmentTests(ProjectCase):
+    def lean_cell(self, cell: str) -> None:
+        self.edit("euclid/README.md", "`Euclid.lean:Euclid.thm`", cell)
+
+    def test_unicode_letter_start_passes(self) -> None:
+        self.lean_cell("`Euclid.lean:Foo.\u03c6`")
+        self.assertEqual(self.findings(), [])
+
+    def test_unicode_letter_first_segment_passes(self) -> None:
+        self.lean_cell("`Euclid.lean:\u03c6.thm`")
+        self.assertEqual(self.findings(), [])
+
+    def test_digit_start_fails(self) -> None:
+        self.lean_cell("`Euclid.lean:Foo.1x`")
+        self.assertEqual(self.findings(), [cell_msg("`Euclid.lean:Foo.1x`")])
+
+    def test_unicode_digit_start_fails(self) -> None:
+        cell = "`Euclid.lean:Foo.\u0661x`"
+        self.lean_cell(cell)
+        self.assertEqual(self.findings(), [cell_msg(cell)])
+
+    def test_absolute_path_is_a_finding(self) -> None:
+        target = self.write("other/X.lean")
+        self.lean_cell(f"`{target}:Other.thm`")
+        self.assertEqual(
+            self.findings(),
+            [
+                (
+                    "euclid/README.md: From math to Lean cell path "
+                    f"{target} is not a file under euclid/"
+                )
+            ],
+        )
+
+    def test_symlink_out_of_the_project_is_a_finding(self) -> None:
+        target = self.write("other/X.lean")
+        (self.root / "euclid/Link.lean").symlink_to(target)
+        self.lean_cell("`Link.lean:Other.thm`")
+        self.assertEqual(
+            self.findings(),
+            [
+                (
+                    "euclid/README.md: From math to Lean cell path Link.lean "
+                    "is not a file under euclid/"
+                )
+            ],
+        )
+
+    def test_symlink_inside_the_project_passes(self) -> None:
+        (self.root / "euclid/Link.lean").symlink_to(self.root / "euclid/Euclid.lean")
+        self.lean_cell("`Link.lean:Euclid.thm`")
+        self.assertEqual(self.findings(), [])
+
+
+class ReferenceBoundaryTests(ProjectCase):
+    def refs(self, entry: str) -> None:
+        self.edit(
+            "euclid/README.md",
+            "- A paper, https://doi.org/10.1234/example\n",
+            f"{entry}\n",
+        )
+
+    def no_id(self, entry: str) -> str:
+        return (
+            "euclid/README.md: reference without an OEIS, DOI, arXiv or ISBN "
+            f"identifier: {entry}"
+        )
+
+    def test_a_number_inside_a_longer_token_is_not_an_id(self) -> None:
+        for entry in ("- xA000040", "- A0000401", "- A00004"):
+            with self.subTest(entry=entry):
+                self.refs(entry)
+                self.assertEqual(self.findings(), [self.no_id(entry)])
+                self.write("euclid/README.md", good_readme("euclid"))
+
+    def test_doi_prefix_needs_its_slash(self) -> None:
+        self.refs("- doi 10.1234")
+        self.assertEqual(self.findings(), [self.no_id("- doi 10.1234")])
+
+
 class RootTests(RepoCase):
     def findings(self) -> list[str]:
         return cpr.check_root(self.root)
@@ -1212,6 +1334,25 @@ class RootTests(RepoCase):
         self.project("euclid")
         self.edit("README.md", "(euclid/README.md)", "(euclid/README.md#top)")
         self.assertEqual(self.findings(), [])
+
+    def test_dot_slash_prefix_is_still_the_project_link(self) -> None:
+        self.project("euclid")
+        self.edit("README.md", "(euclid/README.md)", "(./euclid/README.md)")
+        self.assertEqual(self.findings(), [])
+
+    def test_dot_slash_with_anchor_is_still_the_project_link(self) -> None:
+        self.project("euclid")
+        self.edit("README.md", "(euclid/README.md)", "(./euclid/README.md#top)")
+        self.assertEqual(self.findings(), [])
+
+    def test_parent_prefix_is_not_the_project_link(self) -> None:
+        self.project("euclid")
+        self.edit("README.md", "(euclid/README.md)", "(../euclid/README.md)")
+        self.assertEqual(
+            self.findings()[0],
+            "README.md: ## Projects row has no <project>/README.md link: "
+            "[euclid](../euclid/README.md)",
+        )
 
     def test_wrong_table_header_fails(self) -> None:
         self.project("euclid")
@@ -1420,6 +1561,61 @@ class ImportHeaderRegionTests(ImportCase):
 
     def test_unterminated_block_comment_passes(self) -> None:
         self.src(lean_with("/- never closed", "import FermatLittle.A"))
+        self.assertEqual(self.findings(), [])
+
+
+class ImportScannerBypassTests(ImportCase):
+    def test_comment_closed_by_dash_dash_slash_does_not_hide_imports(self) -> None:
+        self.src(lean_with("/- x --/", "import FermatLittle.A"))
+        self.assertEqual(self.findings(), [self.cross("FermatLittle.A")])
+
+    def test_dash_dash_inside_a_block_comment_is_not_a_line_comment(self) -> None:
+        self.src(lean_with("/- a -- b -/ import FermatLittle.A"))
+        self.assertEqual(self.findings(), [self.cross("FermatLittle.A")])
+
+    def test_prelude_is_a_header_keyword(self) -> None:
+        self.src(lean_with("prelude", "import FermatLittle.A"))
+        self.assertEqual(self.findings(), [self.cross("FermatLittle.A")])
+
+    def test_prelude_lookalike_ends_the_header(self) -> None:
+        self.src(lean_with("preludes", "import FermatLittle.A"))
+        self.assertEqual(self.findings(), [])
+
+    def test_module_lookalike_ends_the_header(self) -> None:
+        self.src(lean_with("modules", "import FermatLittle.A"))
+        self.assertEqual(self.findings(), [])
+
+    def test_several_imports_on_one_line_are_all_checked(self) -> None:
+        self.src(lean_with("import Lean import FermatLittle.A"))
+        self.assertEqual(self.findings(), [self.cross("FermatLittle.A")])
+
+    def test_several_imports_on_one_line_report_each(self) -> None:
+        self.src(lean_with("import FermatLittle.A public import FermatLittle.B"))
+        self.assertEqual(
+            self.findings(),
+            [self.cross("FermatLittle.A"), self.cross("FermatLittle.B")],
+        )
+
+    def test_import_split_across_lines_is_checked(self) -> None:
+        self.src(lean_with("import", "  FermatLittle.A"))
+        self.assertEqual(self.findings(), [self.cross("FermatLittle.A")])
+
+    def test_one_module_per_import_command(self) -> None:
+        self.src(lean_with("import Lean FermatLittle.A"))
+        self.assertEqual(self.findings(), [])
+
+    def test_guillemet_escaped_names(self) -> None:
+        for module in ("\u00abFermatLittle\u00bb.Bar", "Fermat\u00abLittle\u00bb.X"):
+            with self.subTest(module=module):
+                self.src(lean_with(f"import {module}"))
+                self.assertEqual(self.findings(), [self.cross(module)])
+
+    def test_guillemet_component_with_a_dot_is_one_component(self) -> None:
+        self.src(lean_with("import \u00abFermatLittle.A\u00bb"))
+        self.assertEqual(self.findings(), [])
+
+    def test_hidden_lean_file_is_not_scanned(self) -> None:
+        self.src(lean_with("import FermatLittle.A"), "euclid/.Hidden.lean")
         self.assertEqual(self.findings(), [])
 
 

@@ -1619,6 +1619,43 @@ class ImportScannerBypassTests(ImportCase):
         self.assertEqual(self.findings(), [])
 
 
+class ImportScannerPinTests(ImportCase):
+    def test_comment_between_commands_is_a_separator(self) -> None:
+        self.assertEqual(cpr._header_imports("import A/- c -/import B\n"), ["A", "B"])
+
+    def test_command_glued_to_a_comment_is_flagged(self) -> None:
+        self.src(lean_with("import Lean/- c -/import FermatLittle.A"))
+        self.assertEqual(self.findings(), [self.cross("FermatLittle.A")])
+
+    def test_dot_inside_guillemets_is_not_a_component_boundary(self) -> None:
+        self.src(lean_with("import \u00abFermatLittle.X\u00bb"))
+        self.assertEqual(self.findings(), [])
+        self.src(lean_with("import FermatLittle\u00ab.X\u00bb"))
+        self.assertEqual(self.findings(), [])
+
+    def test_guillemet_name_with_a_dot_does_not_end_the_header(self) -> None:
+        self.src(lean_with("import \u00abFoo.Bar\u00bb", "import FermatLittle.A"))
+        self.assertEqual(self.findings(), [self.cross("FermatLittle.A")])
+
+    def test_guillemet_first_component_then_dot_is_flagged(self) -> None:
+        self.src(lean_with("import \u00abFermatLittle\u00bb.X"))
+        self.assertEqual(self.findings(), [self.cross("\u00abFermatLittle\u00bb.X")])
+
+    def test_unterminated_comment_hides_every_later_import(self) -> None:
+        self.src(lean_with("/- open", "import FermatLittle.A"))
+        self.assertEqual(cpr._header_imports("/- open\nimport A\n"), [])
+        self.assertEqual(self.findings(), [])
+
+    def test_unterminated_comment_after_an_import_keeps_the_earlier_one(
+        self,
+    ) -> None:
+        self.src(lean_with("import FermatLittle.A", "/- open", "import FermatLittle.B"))
+        self.assertEqual(self.findings(), [self.cross("FermatLittle.A")])
+
+    def test_nested_unterminated_comment_stays_open(self) -> None:
+        self.assertEqual(cpr._header_imports("/- a /- b -/\nimport A\n"), [])
+
+
 class Stage1MainTests(RepoCase):
     def test_findings_from_every_check_one_per_line(self) -> None:
         self.project("euclid")

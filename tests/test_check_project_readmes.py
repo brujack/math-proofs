@@ -377,6 +377,25 @@ class MainTests(RepoCase):
             code, err, "lakefile.toml: [[lean_lib]] entry has no name"
         )
 
+    def test_non_string_src_dir_exits_2(self) -> None:
+        self.write("lakefile.toml", '[[lean_lib]]\nname = "Euclid"\nsrcDir = 1\n')
+        code, _, err = self.run_main("--list-libs")
+        self.assert_input_error(code, err, "lakefile.toml: srcDir is not a string")
+
+    def test_non_string_lib_name_exits_2(self) -> None:
+        self.write("lakefile.toml", "[[lean_lib]]\nname = 1\n")
+        code, _, err = self.run_main("--list-libs")
+        self.assert_input_error(
+            code, err, "lakefile.toml: [[lean_lib]] entry has no name"
+        )
+
+    def test_non_string_package_name_exits_2(self) -> None:
+        self.write("lake-manifest.json", json.dumps({"packages": [{"name": 1}]}))
+        code, _, err = self.run_main("--manifest-has-mathlib")
+        self.assert_input_error(
+            code, err, "lake-manifest.json: package entry has no name"
+        )
+
     def test_malformed_manifest_exits_2_not_1(self) -> None:
         self.write("lake-manifest.json", "{not json")
         code, out, err = self.run_main("--manifest-has-mathlib")

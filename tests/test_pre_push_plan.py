@@ -1,5 +1,7 @@
 """Tests for scripts/pre_push_plan.py and the scripts/pre-push hook that runs it."""
 
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -8,6 +10,7 @@ import tempfile
 import unittest
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 PLANNER = ROOT / "scripts" / "pre_push_plan.py"
@@ -75,6 +78,37 @@ class LoadChecker(unittest.TestCase):
         self.assertIs(checker, check_project_readmes)
         self.assertEqual(checker.valid_projects([("Euclid", "euclid")]), ["euclid"])
         self.assertTrue(issubclass(checker.InputError, Exception))
+
+
+class LoaderPath(unittest.TestCase):
+    def test_repeated_loads_do_not_grow_sys_path(self) -> None:
+        from scripts import pre_push_plan
+
+        saved = list(sys.path)
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), saved))
+        sys.path[:] = [p for p in sys.path if p != str(ROOT)]
+        pre_push_plan._load_checker()
+        after_first = len(sys.path)
+        pre_push_plan._load_checker()
+        self.assertEqual(len(sys.path), after_first)
+
+    def test_import_failure_exits_2_with_message(self) -> None:
+        from scripts import pre_push_plan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lakefile = Path(tmp) / "lakefile.toml"
+            lakefile.write_text(LAKEFILE, encoding="utf-8")
+            with (
+                mock.patch.object(
+                    pre_push_plan, "_load_checker", side_effect=ImportError("boom")
+                ),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                code = pre_push_plan.main(["--lakefile", str(lakefile)], "")
+        self.assertEqual(code, 2)
+        self.assertEqual(
+            err.getvalue(), "pre_push_plan: cannot import the checker: boom\n"
+        )
 
 
 class PlannerTable(unittest.TestCase):

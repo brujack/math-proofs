@@ -173,6 +173,15 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out.getvalue(), "drift: .github/workflows/euclid.yml\n")
 
+    def test_repeated_loads_do_not_grow_sys_path(self) -> None:
+        saved = list(sys.path)
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), saved))
+        sys.path[:] = [p for p in sys.path if p != str(REPO_ROOT)]
+        rpf._load_checker()
+        after_first = len(sys.path)
+        rpf._load_checker()
+        self.assertEqual(len(sys.path), after_first)
+
     def test_import_failure_exits_2_not_drift(self) -> None:
         with (
             mock.patch.object(rpf, "_load_checker", side_effect=ImportError("boom")),

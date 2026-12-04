@@ -33,7 +33,8 @@ _PLACEHOLDER = re.compile(r"@[A-Z]+@")
 
 def _load_checker() -> Checker:
     """The checker; `python3 -I` has no script directory on sys.path."""
-    sys.path.insert(0, str(REPO_ROOT))
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
     from scripts.checker_api import load_checker
 
     return load_checker()

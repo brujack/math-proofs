@@ -39,7 +39,8 @@ _LINT_PREFIXES = (".github/workflows/", "scripts/")
 
 def _load_checker() -> Checker:
     """The checker, reached by repository path so `python3 -I` finds it."""
-    sys.path.insert(0, str(REPO_ROOT))
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
     from scripts.checker_api import load_checker
 
     return load_checker()
@@ -93,7 +94,11 @@ def main(argv: list[str], stdin: str) -> int:
     parser.add_argument("-z", action="store_true", help="NUL-separated paths")
     parser.add_argument("--lakefile", type=Path, required=True)
     args = parser.parse_args(argv)
-    checker = _load_checker()
+    try:
+        checker = _load_checker()
+    except ImportError as err:
+        print(f"pre_push_plan: cannot import the checker: {err}", file=sys.stderr)
+        return 2
     try:
         projects = _declared(checker, args.lakefile)
     except checker.InputError as err:

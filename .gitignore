@@ -34,3 +34,6 @@
 # Claude Code: track settings.json only; everything else is machine-local
 .claude/*
 !.claude/settings.json
+
+# Git worktrees (project-local)
+.worktrees/

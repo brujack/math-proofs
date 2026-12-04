@@ -12,7 +12,8 @@ lakefile.toml          Lake project; Mathlib pinned to a commit; one [[lean_lib]
 lake-manifest.json     resolved dependency revisions (committed)
 <project>/             one per project, kebab-case: <Lib>.lean, README.md, CLAUDE.md (none yet)
 scripts/               check_project_readmes.py (checker), render_project_files.py (renderer),
-                       claude_md_budget.py, pre_push_plan.py (planner), hooks (pre-commit, pre-push, commit-msg)
+                       claude_md_budget.py, pre_push_plan.py (planner), checker_api.py (typed checker
+                       loader for the renderer and planner), hooks (pre-commit, pre-push, commit-msg)
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 tests/                 tests of the tooling; tests/fixtures/lean-probe/ is the only Lean source outside a project

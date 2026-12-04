@@ -14,11 +14,16 @@ exit 1. With --write, rewrite them and exit 0. A malformed lakefile, an I/O erro
 or an unimportable checker exits 2, so 1 always means drift.
 """
 
+from __future__ import annotations
+
 import argparse
 import re
 import sys
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.checker_api import Checker
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = Path("scripts") / "templates" / "project.yml"
@@ -26,24 +31,12 @@ WORKFLOW = ".github/workflows/{project}.yml"
 _PLACEHOLDER = re.compile(r"@[A-Z]+@")
 
 
-class Checker(Protocol):
-    """The part of `scripts/check_project_readmes.py` the renderer uses."""
-
-    InputError: type[Exception]
-
-    def declared_libs(self, root: Path) -> list[tuple[str, str]]: ...
-
-    def valid_projects(self, libs: list[tuple[str, str]]) -> list[str]: ...
-
-
 def _load_checker() -> Checker:
-    """Import the checker by repository path, so `python3 -I` (no script dir on
-    sys.path) and in-process imports behave the same."""
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
-    from scripts import check_project_readmes
+    """The checker; `python3 -I` has no script directory on sys.path."""
+    sys.path.insert(0, str(REPO_ROOT))
+    from scripts.checker_api import load_checker
 
-    return cast(Checker, check_project_readmes)
+    return load_checker()
 
 
 def render(template: str, project: str, lib: str) -> str:

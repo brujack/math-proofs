@@ -11,12 +11,17 @@ the given lakefile declares (through the checker's `declared_libs` and
 malformed lakefile, so the hook fails the push rather than guessing.
 """
 
+from __future__ import annotations
+
 import argparse
 import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scripts.checker_api import Checker
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -32,24 +37,12 @@ _LINT_EXACT = ("ruff.toml", "pyrightconfig.json")
 _LINT_PREFIXES = (".github/workflows/", "scripts/")
 
 
-class Checker(Protocol):
-    """The part of `scripts/check_project_readmes.py` the planner uses."""
-
-    InputError: type[Exception]
-
-    def declared_libs(self, root: Path) -> list[tuple[str, str]]: ...
-
-    def valid_projects(self, libs: list[tuple[str, str]]) -> list[str]: ...
-
-
 def _load_checker() -> Checker:
-    """Import the checker by repository path, so `python3 -I` (no script dir on
-    sys.path) and in-process imports behave the same."""
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
-    from scripts import check_project_readmes
+    """The checker, reached by repository path so `python3 -I` finds it."""
+    sys.path.insert(0, str(REPO_ROOT))
+    from scripts.checker_api import load_checker
 
-    return cast(Checker, check_project_readmes)
+    return load_checker()
 
 
 def plan(paths: list[str], projects: list[str]) -> list[str]:

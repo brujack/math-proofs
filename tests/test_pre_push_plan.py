@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,6 +63,18 @@ def _plan(
             check=False,
             env=_clean_env(),
         )
+
+
+class LoadChecker(unittest.TestCase):
+    def test_load_checker_returns_the_checker_module(self) -> None:
+        sys.path.insert(0, str(ROOT))
+        self.addCleanup(sys.path.remove, str(ROOT))
+        from scripts import check_project_readmes, checker_api
+
+        checker = checker_api.load_checker()
+        self.assertIs(checker, check_project_readmes)
+        self.assertEqual(checker.valid_projects([("Euclid", "euclid")]), ["euclid"])
+        self.assertTrue(issubclass(checker.InputError, Exception))
 
 
 class PlannerTable(unittest.TestCase):
@@ -214,6 +227,18 @@ exec "${REAL_PYTHON3}" "$@"
 """
 
 
+@dataclass(frozen=True)
+class Stubs:
+    """How the stubbed tools behave in one hook run."""
+
+    lake: bool = True
+    stage1_exit: int = 0
+    project_exit: int = 0
+    path_prefix: Path | None = None
+    stub_env: dict[str, str] = field(default_factory=dict)
+    extra_env: dict[str, str] = field(default_factory=dict)
+
+
 class HookIntegration(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -235,7 +260,11 @@ class HookIntegration(unittest.TestCase):
         )
         (self.repo / "scripts").mkdir()
         shutil.copy(HOOK, self.repo / "scripts" / "pre-push")
-        for name in ("pre_push_plan.py", "check_project_readmes.py"):
+        for name in (
+            "pre_push_plan.py",
+            "check_project_readmes.py",
+            "checker_api.py",
+        ):
             shutil.copy(ROOT / "scripts" / name, self.repo / "scripts" / name)
         shutil.copy(
             ROOT / "scripts" / "claude_md_budget.py",
@@ -290,30 +319,26 @@ class HookIntegration(unittest.TestCase):
         self,
         local_sha: str,
         remote_sha: str | None = None,
-        lake: bool = True,
         refs: list[tuple[str, str]] | None = None,
-        path_prefix: Path | None = None,
-        stage1_exit: int = 0,
-        project_exit: int = 0,
-        extra_stub_env: dict[str, str] | None = None,
-        extra_env: dict[str, str] | None = None,
+        stubs: Stubs | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        stubs = stubs or Stubs()
         env = _clean_env()
         env["STUB_LOG"] = str(self.log)
         env["STUB_STDIN_LOG"] = str(self.stdin_log)
         env["REAL_PYTHON3"] = self.real_python
-        env["STUB_CHECKER_EXIT_STAGE1"] = str(stage1_exit)
-        env["STUB_CHECKER_EXIT_PROJECT"] = str(project_exit)
-        env.update(extra_stub_env or {})
-        if lake:
+        env["STUB_CHECKER_EXIT_STAGE1"] = str(stubs.stage1_exit)
+        env["STUB_CHECKER_EXIT_PROJECT"] = str(stubs.project_exit)
+        env.update(stubs.stub_env)
+        if stubs.lake:
             env["PATH"] = os.pathsep.join(
                 [str(self.bin), str(self.lakebin), os.environ["PATH"]]
             )
         else:
             env["PATH"] = self._path_without_lake()
-        if path_prefix is not None:
-            env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
-        env.update(extra_env or {})
+        if stubs.path_prefix is not None:
+            env["PATH"] = f"{stubs.path_prefix}{os.pathsep}{env['PATH']}"
+        env.update(stubs.extra_env)
         pushed = refs or [(local_sha, remote_sha or ZERO)]
         line = "".join(
             f"refs/heads/topic{i} {loc} refs/heads/topic{i} {rem}\n"
@@ -349,7 +374,7 @@ class HookIntegration(unittest.TestCase):
 
     def test_lake_absent_skips_stage2_with_exact_message(self) -> None:
         sha = self._commit({"euclid/Euclid.lean": "-- x\n"})
-        real_lake_free = self._run(sha, self.base, lake=False)
+        real_lake_free = self._run(sha, self.base, stubs=Stubs(lake=False))
         self.assertEqual(real_lake_free.returncode, 0, real_lake_free.stderr)
         self.assertIn(
             "pre-push: stage 2 skipped: lake not found (install elan); "
@@ -373,21 +398,21 @@ class HookIntegration(unittest.TestCase):
 
     def test_stage2_checker_failure_fails_push(self) -> None:
         sha = self._commit({"euclid/Euclid.lean": "-- x\n"})
-        result = self._run(sha, self.base, project_exit=2)
+        result = self._run(sha, self.base, stubs=Stubs(project_exit=2))
         self.assertEqual(result.returncode, 1)
         self.assertIn('"stage2 euclid" failed for', result.stderr)
         self.assertNotIn('"stage1" failed', result.stderr)
 
     def test_stage1_checker_failure_fails_push_before_stage2(self) -> None:
         sha = self._commit({"euclid/Euclid.lean": "-- x\n"})
-        result = self._run(sha, self.base, stage1_exit=2)
+        result = self._run(sha, self.base, stubs=Stubs(stage1_exit=2))
         self.assertEqual(result.returncode, 1)
         self.assertIn('"stage1" failed for', result.stderr)
         self.assertFalse(any("--project" in c for c in self._calls()), self._calls())
 
     def test_lint_failure_fails_push_before_test_python(self) -> None:
         sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})
-        result = self._run(sha, self.base, extra_stub_env={"STUB_EXIT": "1"})
+        result = self._run(sha, self.base, stubs=Stubs(stub_env={"STUB_EXIT": "1"}))
         self.assertEqual(result.returncode, 1)
         self.assertIn('"lint" failed for', result.stderr)
         makes = [c for c in self._calls() if c.startswith("make ")]
@@ -396,7 +421,7 @@ class HookIntegration(unittest.TestCase):
     def test_test_python_failure_fails_push(self) -> None:
         sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})
         result = self._run(
-            sha, self.base, extra_stub_env={"STUB_MAKE_FAIL": "test-python"}
+            sha, self.base, stubs=Stubs(stub_env={"STUB_MAKE_FAIL": "test-python"})
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn('"test-python" failed for', result.stderr)
@@ -654,7 +679,7 @@ class HookIntegration(unittest.TestCase):
             encoding="utf-8",
         )
         wrapper.chmod(0o755)
-        result = self._run(sha, self.base, path_prefix=wrapper_dir)
+        result = self._run(sha, self.base, stubs=Stubs(path_prefix=wrapper_dir))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cannot read the tree of", result.stderr)
         self.assertEqual(self._calls(), [])
@@ -685,7 +710,7 @@ class HookIntegration(unittest.TestCase):
             "GIT_COMMON_DIR": git_dir,
             "GIT_INDEX_FILE": str(self.repo / ".git" / "index"),
         }
-        result = self._run(sha, self.base, extra_env=decoy)
+        result = self._run(sha, self.base, stubs=Stubs(extra_env=decoy))
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self._calls()
         self.assertTrue(any(c.startswith("make ") for c in calls), calls)

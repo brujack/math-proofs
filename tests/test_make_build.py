@@ -25,12 +25,14 @@ LAKEFILE_FOO = LAKEFILE_NO_LIBS + '\n[[lean_lib]]\nname = "Foo"\nsrcDir = "foo"\
 MANIFEST_MATHLIB = '{"version": "1.3.0", "packages": [{"name": "mathlib"}]}\n'
 MANIFEST_PLAIN = '{"version": "1.3.0", "packages": [{"name": "plausible"}]}\n'
 
-# The stub records one `argv` line per call and one `env` line naming each GIT_* variable
-# it inherited, so a test can tell "lake ran and saw nothing" from "lake never ran".
+# The stub records one `call` marker per invocation, then one `arg` line per argument, so
+# `build --wfail Foo` as one argument differs from three. It names each GIT_* variable that
+# is set, even to the empty string (`printenv` exits 0 on presence, not on a non-empty value).
 LAKE_STUB = """#!/bin/sh
-printf 'argv %s\\n' "$*" >> "$STUB_LOG"
+printf 'call\\n' >> "$STUB_LOG"
+for a in "$@"; do printf 'arg %s\\n' "$a" >> "$STUB_LOG"; done
 for v in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; do
-  if [ -n "$(printenv "$v")" ]; then printf 'env %s\\n' "$v" >> "$STUB_LOG"; fi
+  if printenv "$v" >/dev/null; then printf 'env %s\\n' "$v" >> "$STUB_LOG"; fi
 done
 exit 0
 """
@@ -85,8 +87,13 @@ class MakeBuildCase(unittest.TestCase):
         )
 
     def argv_calls(self):
-        lines = self.log.read_text(encoding="utf-8").splitlines()
-        return [line[len("argv ") :] for line in lines if line.startswith("argv ")]
+        calls = []
+        for line in self.log.read_text(encoding="utf-8").splitlines():
+            if line == "call":
+                calls.append([])
+            elif line.startswith("arg "):
+                calls[-1].append(line[len("arg ") :])
+        return calls
 
     def leaked(self):
         lines = self.log.read_text(encoding="utf-8").splitlines()
@@ -117,25 +124,27 @@ class BuildPathsTest(MakeBuildCase):
         self.write(LAKEFILE_FOO, MANIFEST_MATHLIB)
         result = self.build("LIB=Foo")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.argv_calls(), ["exe cache get", "build --wfail Foo"])
+        self.assertEqual(
+            self.argv_calls(), [["exe", "cache", "get"], ["build", "--wfail", "Foo"]]
+        )
 
     def test_no_mathlib_skips_cache_get(self):
         self.write(LAKEFILE_FOO, MANIFEST_PLAIN)
         result = self.build("LIB=Foo")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.argv_calls(), ["build --wfail Foo"])
+        self.assertEqual(self.argv_calls(), [["build", "--wfail", "Foo"]])
 
     def test_missing_manifest_skips_cache_get(self):
         self.write(LAKEFILE_FOO)
         result = self.build("LIB=Foo")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.argv_calls(), ["build --wfail Foo"])
+        self.assertEqual(self.argv_calls(), [["build", "--wfail", "Foo"]])
 
     def test_lib_unset_builds_with_no_target(self):
         self.write(LAKEFILE_FOO, MANIFEST_PLAIN)
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.argv_calls(), ["build --wfail"])
+        self.assertEqual(self.argv_calls(), [["build", "--wfail"]])
 
     def test_no_lake_on_path_fails_with_remedy(self):
         self.write(LAKEFILE_FOO, MANIFEST_PLAIN)
@@ -152,22 +161,38 @@ class BuildPathsTest(MakeBuildCase):
         (self.bin / "lake").write_text(failing, encoding="utf-8")
         result = self.build("LIB=Foo", stub=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.argv_calls(), ["exe cache get"])
+        self.assertEqual(self.argv_calls(), [["exe", "cache", "get"]])
 
 
 class MalformedInputTest(MakeBuildCase):
+    """GNU make exits 2 for any failing recipe, so the exit code cannot tell `exit 1` from
+    `exit 2`. The checker's own stderr message proves the checker ran and failed, and make's
+    `Error N` line carries the recipe's real status, which pins N to the checker's exit 2."""
+
+    def assert_checker_failed_with_2(self, result):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("check_project_readmes:", result.stderr)
+        self.assertIn("Error 2", result.stderr)
+        self.assertNotIn("Error 1", result.stderr)
+        self.assertFalse(self.log.exists(), "lake must not run on a checker failure")
+
     def test_malformed_lakefile_fails_the_build(self):
         self.write("this is = not [valid toml\n", MANIFEST_PLAIN)
         result = self.build()
-        self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(ZERO_LIBS_LINE, result.stdout)
-        self.assertFalse(self.log.exists())
+        self.assert_checker_failed_with_2(result)
 
     def test_malformed_manifest_fails_rather_than_meaning_no_mathlib(self):
         self.write(LAKEFILE_FOO, "{not json")
+        self.assert_checker_failed_with_2(self.build("LIB=Foo"))
+
+    def test_checker_crash_fails_rather_than_meaning_no_mathlib(self):
+        # 200k-deep nesting makes json.loads raise RecursionError: a crash, not bad input.
+        depth = 200_000
+        self.write(LAKEFILE_FOO, "[" * depth + "]" * depth)
         result = self.build("LIB=Foo")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(self.log.exists(), "lake must not run on a malformed manifest")
+        self.assertIn("internal error", result.stderr)
+        self.assert_checker_failed_with_2(result)
 
 
 class GitEnvIsolationTest(MakeBuildCase):
@@ -178,6 +203,8 @@ class GitEnvIsolationTest(MakeBuildCase):
     def test_lake_inherits_no_git_repository_variables(self):
         self.write(LAKEFILE_FOO, MANIFEST_MATHLIB)
         decoys = {name: str(self.tmp / f"decoy-{name}") for name in GIT_VARS}
+        # Set-but-empty is still set: `env GIT_DIR= lake` would leave it in lake's environment.
+        decoys["GIT_DIR"] = ""
         result = self.build("LIB=Foo", env_extra=decoys)
         self.assertEqual(result.returncode, 0, result.stderr)
         # Positive control: an empty leak list means nothing unless the stub really ran.

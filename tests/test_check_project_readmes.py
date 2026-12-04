@@ -9,6 +9,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -511,6 +512,29 @@ class MainTests(RepoCase):
         code, _, err = self.run_main("--manifest-has-mathlib")
         self.assert_input_error(
             code, err, "lake-manifest.json: top level is not an object"
+        )
+
+    def test_unexpected_crash_exits_2_not_1(self) -> None:
+        # Exit 1 means "no mathlib" to `make build`; a crash must never read as that.
+        with mock.patch.object(
+            cpr, "manifest_has_mathlib", side_effect=RuntimeError("boom")
+        ):
+            code, out, err = self.run_main("--manifest-has-mathlib")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(
+            err.startswith(
+                "check_project_readmes: internal error: RuntimeError: boom\n"
+            ),
+            err,
+        )
+
+    def test_deeply_nested_manifest_exits_2_not_1(self) -> None:
+        depth = 200_000
+        self.write("lake-manifest.json", "[" * depth + "]" * depth)
+        code, out, err = self.run_main("--manifest-has-mathlib")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(
+            err.startswith("check_project_readmes: internal error: RecursionError"), err
         )
 
     def test_missing_root_exits_2(self) -> None:

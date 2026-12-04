@@ -15,8 +15,10 @@ Standard library only.
 
 import argparse
 import json
+import logging
 import re
 import sys
+import traceback
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -729,6 +731,15 @@ def main(argv: list[str], root: Path = REPO_ROOT) -> int:
         return _run(args)
     except InputError as err:
         print(f"check_project_readmes: {err}", file=sys.stderr)
+        return 2
+    except Exception:
+        # Fail closed: an uncaught crash exits 1, which `--manifest-has-mathlib`
+        # defines as "no mathlib", so `make build` would skip the cache and pass.
+        # The last traceback line is "<Type>: <msg>"; the logger adds the full traceback.
+        summary = traceback.format_exc().splitlines()[-1]
+        logging.getLogger(__name__).exception(
+            "check_project_readmes: internal error: %s", summary
+        )
         return 2
 
 

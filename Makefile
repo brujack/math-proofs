@@ -57,7 +57,7 @@ lint-python:
 CHECKER := python3 -I $(REPO_DIR)scripts/check_project_readmes.py --root .
 LAKE := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE lake
 build:
-	@libs="$$($(CHECKER) --list-libs)" || exit 1; \
+	@libs="$$($(CHECKER) --list-libs)" || exit $$?; \
 	if [[ -z "$${libs}" ]]; then printf 'make build: 0 libraries; nothing to build\n'; exit 0; fi; \
 	command -v lake >/dev/null 2>&1 || { printf 'build: lake not found; install elan (the toolchain comes from lean-toolchain)\n' >&2; exit 1; }; \
 	$(CHECKER) --manifest-has-mathlib; mathlib_rc=$$?; \

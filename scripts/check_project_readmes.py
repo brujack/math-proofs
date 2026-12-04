@@ -242,6 +242,7 @@ def check_project_list(root: Path) -> list[str]:
     projects = valid_projects(libs)
     for project in projects:
         for rel in (
+            f"{project}/{lib_name(project)}.lean",
             f"{project}/README.md",
             f"{project}/CLAUDE.md",
             f".github/workflows/{project}.yml",

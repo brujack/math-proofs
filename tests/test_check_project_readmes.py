@@ -404,6 +404,53 @@ class ProjectListTests(RepoCase):
         self.write("other/Unrelated.lean", "")
         self.assertEqual(cpr.check_project_list(self.root), [])
 
+    def test_project_writes_the_lib_file(self) -> None:
+        self.project("euclid")
+        self.assertTrue((self.root / "euclid/Euclid.lean").is_file())
+
+    def test_declared_library_without_its_lean_file(self) -> None:
+        self.project("euclid")
+        (self.root / "euclid/Euclid.lean").unlink()
+        self.assertEqual(
+            cpr.check_project_list(self.root), ["euclid/Euclid.lean is missing"]
+        )
+
+    def test_directory_named_like_the_lean_file_is_missing(self) -> None:
+        self.project("euclid")
+        (self.root / "euclid/Euclid.lean").unlink()
+        (self.root / "euclid/Euclid.lean").mkdir()
+        self.assertEqual(
+            cpr.check_project_list(self.root), ["euclid/Euclid.lean is missing"]
+        )
+
+    def test_lean_file_missing_beside_every_other_missing_file(self) -> None:
+        self.project("euclid")
+        for rel in (
+            "euclid/Euclid.lean",
+            "euclid/README.md",
+            "euclid/CLAUDE.md",
+            ".github/workflows/euclid.yml",
+        ):
+            (self.root / rel).unlink()
+        self.assertEqual(
+            cpr.check_project_list(self.root),
+            [
+                "euclid/Euclid.lean is missing",
+                "euclid/README.md is missing",
+                "euclid/CLAUDE.md is missing",
+                ".github/workflows/euclid.yml is missing",
+            ],
+        )
+
+    def test_lean_file_is_looked_up_per_project(self) -> None:
+        self.project("euclid")
+        self.project("fermat-little")
+        (self.root / "fermat-little/FermatLittle.lean").unlink()
+        self.assertEqual(
+            cpr.check_project_list(self.root),
+            ["fermat-little/FermatLittle.lean is missing"],
+        )
+
     def test_missing_readme(self) -> None:
         self.project("euclid")
         (self.root / "euclid/README.md").unlink()

@@ -28,6 +28,7 @@ The operator's requirement is that math-proofs look like `math` structurally, wi
 - A new project is one directory, one `[[lean_lib]]`, one rendered workflow and one root README row, all cross-checked.
 - Stage 2 costs a Mathlib cache fetch on a fresh checkout; pushes touching only docs never need lake.
 - Between A and B no PR merges automatically.
+- Between A and B branch protection on `master` requires only `lint` and `secret-scan` (operator decision, 2026-12-04). `test` comes only from path-filtered workflows, so a required `test` would leave a PR outside those paths pending forever. The operator reads the project and `scripts` results before merging. B makes ci-gate required, or restores `test` (Backlog P1).
 - Isolating projects by import rule trades away sharing a lemma between projects until it is promoted into a project that owns it.
 
 ## Related

@@ -26,20 +26,37 @@ srcDir = "sum-2-squares"
 """
 
 
+_HOME = tempfile.TemporaryDirectory()
+
+
+def tearDownModule() -> None:
+    _HOME.cleanup()
+
+
 def _clean_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in _GIT_VARS}
+    env["HOME"] = _HOME.name
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_SYSTEM"] = "/dev/null"
     return env
 
 
-def _plan(lakefile_text: str, paths: list[str]) -> subprocess.CompletedProcess[str]:
+def _plan(
+    lakefile_text: str, paths: list[str], nul: bool = False
+) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory() as tmp:
         lakefile = Path(tmp) / "lakefile.toml"
         lakefile.write_text(lakefile_text, encoding="utf-8")
         return subprocess.run(
-            [sys.executable, "-I", str(PLANNER), "--lakefile", str(lakefile)],
-            input="".join(f"{p}\n" for p in paths),
+            [
+                sys.executable,
+                "-I",
+                str(PLANNER),
+                *(["-z"] if nul else []),
+                "--lakefile",
+                str(lakefile),
+            ],
+            input="".join(f"{p}\0" if nul else f"{p}\n" for p in paths),
             capture_output=True,
             text=True,
             check=False,
@@ -57,7 +74,10 @@ class PlannerTable(unittest.TestCase):
                 ["lakefile.toml"],
                 ["stage1", "stage2 euclid", "stage2 sum-2-squares"],
             ),
-            ("workflow", [".github/workflows/x.yml"], ["stage1"]),
+            ("workflow", [".github/workflows/x.yml"], ["stage1", "lint"]),
+            ("root python", ["conftest.py"], ["lint"]),
+            ("ruff config", ["ruff.toml"], ["lint"]),
+            ("pyright config", ["pyrightconfig.json"], ["lint"]),
             ("root claude", ["CLAUDE.md"], ["stage1"]),
             (
                 "lean in declared project",
@@ -84,10 +104,10 @@ class PlannerTable(unittest.TestCase):
                 ["lake-manifest.json"],
                 ["stage2 euclid", "stage2 sum-2-squares"],
             ),
-            ("python test", ["tests/x.py"], ["test-python"]),
-            ("scripts", ["scripts/x.sh"], ["test-python"]),
-            ("makefile", ["Makefile"], ["test-python"]),
-            ("requirements", ["requirements-dev.txt"], ["test-python"]),
+            ("python test", ["tests/x.py"], ["lint", "test-python"]),
+            ("scripts", ["scripts/x.sh"], ["lint", "test-python"]),
+            ("makefile", ["Makefile"], ["lint", "test-python"]),
+            ("requirements", ["requirements-dev.txt"], ["lint", "test-python"]),
             (
                 "order and dedup",
                 [
@@ -97,7 +117,13 @@ class PlannerTable(unittest.TestCase):
                     "euclid/C.lean",
                     "docs/a.md",
                 ],
-                ["stage1", "stage2 euclid", "stage2 sum-2-squares", "test-python"],
+                [
+                    "stage1",
+                    "stage2 euclid",
+                    "stage2 sum-2-squares",
+                    "lint",
+                    "test-python",
+                ],
             ),
             ("empty", [], []),
             ("unrelated", ["renovate.json"], []),
@@ -107,6 +133,11 @@ class PlannerTable(unittest.TestCase):
                 result = _plan(LAKEFILE, paths)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), want)
+
+    def test_nul_separated_paths_with_quote_and_tab(self) -> None:
+        result = _plan(LAKEFILE, ['euclid/we"ird\t.lean'], nul=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["stage1", "stage2 euclid"])
 
     def test_empty_lakefile_means_no_projects(self) -> None:
         result = _plan("", ["lean-toolchain", "euclid/Euclid.lean"])
@@ -241,6 +272,7 @@ class HookIntegration(unittest.TestCase):
         local_sha: str,
         remote_sha: str | None = None,
         lake: bool = True,
+        refs: list[tuple[str, str]] | None = None,
         checker_exit: int = 0,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
@@ -255,7 +287,11 @@ class HookIntegration(unittest.TestCase):
         else:
             env["PATH"] = self._path_without_lake()
         env.update(extra_env or {})
-        line = f"refs/heads/topic {local_sha} refs/heads/topic {remote_sha or ZERO}\n"
+        pushed = refs or [(local_sha, remote_sha or ZERO)]
+        line = "".join(
+            f"refs/heads/topic{i} {loc} refs/heads/topic{i} {rem}\n"
+            for i, (loc, rem) in enumerate(pushed)
+        )
         return subprocess.run(
             [str(self.repo / "scripts" / "pre-push"), "origin", str(self.origin)],
             input=line,
@@ -369,6 +405,178 @@ class HookIntegration(unittest.TestCase):
         result = self._run(ZERO, self.base)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self._calls(), [])
+
+    def test_lint_runs_before_test_python(self) -> None:
+        sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        makes = [c for c in self._calls() if c.startswith("make ")]
+        self.assertEqual(makes, ["make lint", "make test-python"])
+
+    def test_lint_only_for_root_python(self) -> None:
+        sha = self._commit({"conftest.py": "x = 1\n"})
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._calls(), ["make lint"])
+
+    def test_path_with_quote_and_tab_still_triggers(self) -> None:
+        weird = 'euclid/we"ird\t.lean'
+        sha = self._commit({weird: "-- x\n"})
+        for remote_sha in (self.base, None):
+            with self.subTest(remote_sha=remote_sha):
+                self.log.write_text("", encoding="utf-8")
+                result = self._run(sha, remote_sha)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = self._calls()
+                self.assertTrue(any("--stage 1" in c for c in calls), calls)
+                self.assertTrue(any("--project euclid" in c for c in calls), calls)
+
+    def test_unreadable_lakefile_blob_fails_push(self) -> None:
+        sha = self._commit(
+            {"lakefile.toml": LAKEFILE + "# unique\n", "docs/a.md": "x\n"}
+        )
+        blob = _git(self.repo, "rev-parse", f"{sha}:lakefile.toml")
+        (self.repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        result = self._run(sha, self.base)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot read lakefile.toml", result.stderr)
+        self.assertEqual(self._calls(), [])
+
+    def test_unreadable_tree_fails_push(self) -> None:
+        result = self._run("1" * 40, self.base)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self._calls(), [])
+
+    def test_push_of_non_head_sha_refused_when_action_needed(self) -> None:
+        sha = self._commit({"docs/a.md": "x\n"})
+        self._commit({"docs/b.md": "y\n"})
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("checks run on the working tree", result.stderr)
+        self.assertEqual(self._calls(), [])
+
+    def test_dirty_tracked_file_refused_when_action_needed(self) -> None:
+        sha = self._commit({"docs/a.md": "x\n"})
+        (self.repo / "docs" / "a.md").write_text("dirty\n", encoding="utf-8")
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("checks run on the working tree", result.stderr)
+
+    def test_untracked_file_does_not_refuse(self) -> None:
+        sha = self._commit({"docs/a.md": "x\n"})
+        (self.repo / "scratch.txt").write_text("u\n", encoding="utf-8")
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_dirty_tree_ignored_when_no_action_needed(self) -> None:
+        sha = self._commit({"renovate.json": "{}\n"})
+        (self.repo / "renovate.json").write_text("dirty\n", encoding="utf-8")
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._calls(), [])
+
+    def test_budget_checked_on_every_commit_not_just_tip(self) -> None:
+        self._commit({"CLAUDE.md": "x" * 30_001})
+        sha = self._commit({"CLAUDE.md": "small\n"})
+        result = self._run(sha, self.base)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CLAUDE.md byte ceiling", result.stderr)
+
+    def test_new_branch_counts_commits_only_another_remote_has(self) -> None:
+        other = Path(self._tmp.name) / "other.git"
+        subprocess.run(
+            ["git", "init", "--bare", "-b", "master", str(other)],
+            check=True,
+            capture_output=True,
+            env=_clean_env(),
+        )
+        _git(self.repo, "remote", "add", "other", str(other))
+        sha = self._commit({"euclid/Euclid.lean": "-- x\n"})
+        _git(self.repo, "push", "other", "HEAD:refs/heads/x")
+        result = self._run(sha, None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(
+            any("--project euclid" in c for c in self._calls()), self._calls()
+        )
+
+    def test_existing_ref_covers_only_remote_to_local(self) -> None:
+        first = self._commit({"euclid/Euclid.lean": "-- x\n"})
+        sha = self._commit({"docs/b.md": "y\n"})
+        result = self._run(sha, first)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self._calls()
+        self.assertTrue(any("--stage 1" in c for c in calls), calls)
+        self.assertFalse(any("--project" in c for c in calls), calls)
+
+    def test_rename_between_projects_triggers_both(self) -> None:
+        first = self._commit({"euclid/E.lean": "-- same content for rename\n"})
+        (self.repo / "sum-2-squares").mkdir()
+        _git(self.repo, "mv", "euclid/E.lean", "sum-2-squares/E.lean")
+        _git(self.repo, "commit", "-m", "mv")
+        sha = _git(self.repo, "rev-parse", "HEAD")
+        result = self._run(sha, first)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self._calls()
+        self.assertTrue(any("--project euclid" in c for c in calls), calls)
+        self.assertTrue(any("--project sum-2-squares" in c for c in calls), calls)
+
+    def test_every_pushed_ref_is_read(self) -> None:
+        sha = self._commit({"docs/a.md": "x\n"})
+        # The first ref needs nothing (a new branch at the base); the second does.
+        result = self._run(sha, refs=[(self.base, ZERO), (sha, self.base)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any("--stage 1" in c for c in self._calls()), self._calls())
+
+    def test_unknown_planner_action_refuses(self) -> None:
+        sha = self._commit(
+            {
+                "scripts/pre_push_plan.py": "#!/usr/bin/env python3\nprint('bogus')\n",
+            }
+        )
+        result = self._run(sha, self.base)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown planner action: bogus", result.stderr)
+
+    def test_new_branch_rename_of_a_pushed_file_triggers_both(self) -> None:
+        self._commit({"euclid/E.lean": "-- same content for rename\n"})
+        _git(self.repo, "push", "origin", "HEAD:master")
+        (self.repo / "sum-2-squares").mkdir()
+        _git(self.repo, "mv", "euclid/E.lean", "sum-2-squares/E.lean")
+        _git(self.repo, "commit", "-m", "mv")
+        sha = _git(self.repo, "rev-parse", "HEAD")
+        result = self._run(sha, None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self._calls()
+        self.assertTrue(any("--project euclid" in c for c in calls), calls)
+        self.assertTrue(any("--project sum-2-squares" in c for c in calls), calls)
+
+    def test_second_ref_is_read_after_a_first_that_needs_a_check(self) -> None:
+        sha = self._commit({"docs/a.md": "x\n"})
+        result = self._run(sha, refs=[(sha, self.base), (sha, self.base)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stage1 = [c for c in self._calls() if "--stage 1" in c]
+        self.assertEqual(len(stage1), 2, self._calls())
+
+    def test_existing_ref_budget_skips_commits_the_remote_already_has(self) -> None:
+        old = self._commit({"CLAUDE.md": "x" * 30_001})
+        sha = self._commit({"CLAUDE.md": "small\n"})
+        result = self._run(sha, old)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_new_branch_budget_counts_commits_only_another_remote_has(self) -> None:
+        other = Path(self._tmp.name) / "other.git"
+        subprocess.run(
+            ["git", "init", "--bare", "-b", "master", str(other)],
+            check=True,
+            capture_output=True,
+            env=_clean_env(),
+        )
+        _git(self.repo, "remote", "add", "other", str(other))
+        sha = self._commit({"CLAUDE.md": "x" * 30_001})
+        _git(self.repo, "push", "other", "HEAD:refs/heads/x")
+        result = self._run(sha, None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CLAUDE.md byte ceiling", result.stderr)
 
     def test_git_dir_decoy_never_reaches_make_or_checker(self) -> None:
         sha = self._commit({"euclid/Euclid.lean": "-- x\n", "tests/t.py": "x = 1\n"})

@@ -61,12 +61,15 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 
 ## Pre-push
 
-`scripts/pre-push` asks `scripts/pre_push_plan.py` which checks the pushed paths need, and runs them with the four `GIT_*` variables stripped:
+`scripts/pre-push` asks `scripts/pre_push_plan.py` which checks the pushed paths need, and runs them with the four `GIT_*` variables stripped. Changed paths come from `git diff -z` (existing ref, `remote..local`) or `git log -z` (new branch: commits no ref of the pushed remote holds), renames split, deleted paths counted. The lakefile is read at the pushed sha; a missing one means no projects, an unreadable one fails the push. Actions run in this order:
 
 - `stage1` (the checker's structure stage) on a change to any `README.md`, `CLAUDE.md`, `.lean` file, `lakefile.toml`, `LICENSE`, or anything under `docs/` or `.github/workflows/`.
-- `stage2 <project>` (the checker with `--project`) for each project whose `.lean` or `README.md` changed, or for every project when `lakefile.toml`, `lake-manifest.json` or `lean-toolchain` changed. It skips with a message when `lake` is absent; the project's workflow checks it in CI.
+- `stage2 <project>` (the checker with `--project`) for each project whose `.lean` or `README.md` changed, or for every project when `lakefile.toml`, `lake-manifest.json` or `lean-toolchain` changed. It skips with a message when `lake` is absent; the project's workflow checks it in CI. With `lake` present any non-zero checker exit fails the push.
+- `lint` (`make lint`) on any `.py`, `ruff.toml`, `pyrightconfig.json`, `.github/workflows/*` or `scripts/*` change, and whenever `test-python` runs.
 - `make test-python` on a change under `scripts/` or `tests/`, or to `Makefile` or `requirements-dev.txt`.
-- The 30,000-byte ceiling on `CLAUDE.md` (`scripts/claude_md_budget.py`, ADR-0002), for any pushed commit that changes it. Raising it needs an amendment to ADR-0002.
+- The 30,000-byte ceiling on `CLAUDE.md` (`scripts/claude_md_budget.py`, ADR-0002), checked first for every commit of each pushed ref that changes it. Raising it needs an amendment to ADR-0002.
+
+The checks read the working tree, so when any action is needed the hook refuses (`checks run on the working tree; push the checked-out HEAD with a clean tree`) unless the pushed sha is `HEAD` and no tracked file differs from it. A push needing no action is unaffected. An unknown planner action fails the push.
 
 ## Branch Workflow
 

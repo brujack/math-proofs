@@ -68,8 +68,10 @@ lint-python:   # ruff absent: CI set -> exit 1, else print skip line naming `pip
 	ruff check . && $(NOGIT) git ls-files -z '*.py' | xargs -0 -r ruff format --check
 test-python:
 	$(NOGIT) python3 -m unittest discover -s tests -p 'test_*.py'
-test: lint test-python build
+test: lint test-make test-python build   # PR #1's test-make stays until Task 3 ports it
 ```
+
+PR #1 defines `LAKE := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE lake` and `test-make` (runs `tests/make-build-git-env.sh`); keep both untouched here.
 
 **Interfaces:** Produces `make lint-python`, `make test-python`, `.venv` with the pinned tools, `NOGIT` make variable.
 
@@ -141,7 +143,7 @@ acceptance:
   - cmd: 'test ! -e MathProofs.lean'
     exit_code: 0
 max_retries: 3
-files_touched: [Makefile, lakefile.toml, MathProofs.lean, tests/test_make_build.py]
+files_touched: [Makefile, lakefile.toml, MathProofs.lean, tests/test_make_build.py, tests/make-build-git-env.sh]
 depends_on: [2]
 ```
 
@@ -156,8 +158,8 @@ build:
 	@libs="$$($(CHECKER) --list-libs)" || exit 1; \
 	if [[ -z "$${libs}" ]]; then printf 'make build: 0 libraries; nothing to build\n'; exit 0; fi; \
 	command -v lake >/dev/null 2>&1 || { printf 'build: lake not found; install elan (the toolchain comes from lean-toolchain)\n' >&2; exit 1; }; \
-	if $(CHECKER) --manifest-has-mathlib; then $(NOGIT) lake exe cache get || exit 1; fi; \
-	$(NOGIT) lake build --wfail $(LIB)
+	if $(CHECKER) --manifest-has-mathlib; then $(LAKE) exe cache get || exit 1; fi; \
+	$(LAKE) build --wfail $(LIB)
 ```
 
 `tests/test_make_build.py`: each case writes a fixture tree (lakefile, manifest) to a temp dir and copies `scripts/check_project_readmes.py` beside it. Use a `lake` stub at `<tmp>/bin/lake` that appends `argv` and the sorted names of any set `GIT_*` variable to a log. Run `make -C <fixture> -f <repo>/Makefile build` with `PATH=<tmp>/bin:/usr/bin:/bin`. Cases, all from R27:
@@ -168,9 +170,9 @@ build:
 - `LIB` unset: `build --wfail` with no target;
 - no lake on PATH: exit 1, stderr `build: lake not found; install elan`.
 
-R28: run with `GIT_DIR=/nonexistent/decoy` and the other three set too. The log must show no `GIT_*`. RED first: the case must fail against a recipe without `$(NOGIT)`.
+R28: port PR #1's `tests/make-build-git-env.sh` into this file and delete the bash file and the `test-make` target in this task (`test: lint test-python build`), never keeping both. Keep its semantics: decoys for all four `GIT_*` variables, a one-library mathlib fixture so the stub must run at least 2 times (positive control), and failure naming each variable that reached the stub. Every `lake` call stays on `$(LAKE)`. RED first: the case must fail when any single `-u` is removed from `LAKE` (check each of the four).
 
-**Interfaces:** Consumes `--list-libs`, `--manifest-has-mathlib` (Task 2), `NOGIT` (Task 1). Produces `make build [LIB=<Lib>]`.
+**Interfaces:** Consumes `--list-libs`, `--manifest-has-mathlib` (Task 2), `LAKE` (PR #1). Produces `make build [LIB=<Lib>]`.
 
 ### Task 4: Checker stage 1 — README structure, cells, imports
 
@@ -360,7 +362,7 @@ depends_on: [6]
   6. `make lint`;
   7. `make test-python` with `env: CI: "true"`.
 
-`ci.yml`: delete the `test` and `auto-merge` jobs. Keep `lint` and `secret-scan` byte-identical.
+`ci.yml`: delete the `test` and `auto-merge` jobs, and the lint job's `make test-make` step that PR #1 added (Task 3 moved that test into `make test-python`, which `scripts.yml` runs). Keep the rest of `lint` and all of `secret-scan` byte-identical.
 
 **`tests/test_workflows.py`** (pyyaml; note that YAML loads the `on` key as `True`):
 

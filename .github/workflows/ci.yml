@@ -33,6 +33,8 @@ jobs:
           shellcheck --version | grep -q "version: ${SC_VER}"
       - name: Lint
         run: make lint
+      - name: Makefile tests
+        run: make test-make
 
   test:
     needs: [lint]

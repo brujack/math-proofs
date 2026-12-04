@@ -1,7 +1,7 @@
 SHELL := /bin/bash
-SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg
+SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg tests/make-build-git-env.sh
 
-.PHONY: lint lint-shell build test install-hooks
+.PHONY: lint lint-shell build test test-make install-hooks
 
 lint: lint-shell
 
@@ -17,12 +17,20 @@ lint-shell:
 # --wfail is load-bearing: without it a proof containing `sorry` builds green
 # (measured at bootstrap: plain `lake build` exit 0, `--wfail` exit 1).
 # lake is required and fails closed: a proof repo that cannot check proofs must not pass.
+# lake runs git on its packages, so it must not inherit git's repository variables: a
+# pre-push from a worktree exports GIT_DIR, and lake then rewrote this repo's origin to
+# mathlib4 (2026-12-04). tests/make-build-git-env.sh pins this.
+LAKE := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE lake
 build:
 	@command -v lake >/dev/null 2>&1 || { printf 'build: lake not found; install elan (the toolchain comes from lean-toolchain)\n' >&2; exit 1; }
-	lake exe cache get
-	lake build --wfail
+	$(LAKE) exe cache get
+	$(LAKE) build --wfail
 
-test: lint build
+# The Makefile's own tests: fast, no Lean toolchain needed.
+test-make:
+	bash tests/make-build-git-env.sh
+
+test: lint test-make build
 
 install-hooks:
 	cp scripts/pre-commit .git/hooks/pre-commit

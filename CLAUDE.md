@@ -13,6 +13,7 @@ lake-manifest.json    resolved dependency revisions (committed)
 MathProofs.lean       root module: imports every proof, so `lake build` checks them all
 MathProofs/           one file per theorem
 scripts/              git hooks (pre-commit, pre-push, commit-msg)
+tests/                tests of the Makefile itself (no Lean needed)
 docs/adr/             repo decisions
 docs/superpowers/     specs, plans and the Backlog
 ```
@@ -25,9 +26,10 @@ Reference material lives in `ai-config/docs/knowledge/math-proofs-<topic>.md` (A
 
 ```bash
 make install-hooks   # install pre-commit, pre-push and commit-msg hooks (once per checkout)
-make lint            # shellcheck the hooks
+make lint            # shellcheck the hooks and tests
+make test-make       # Makefile tests: lake must not inherit GIT_DIR and friends
 make build           # lake exe cache get, then lake build --wfail
-make test            # lint, then build
+make test            # lint, Makefile tests, then build
 ```
 
 `make build` needs elan; it fails closed without it. The toolchain comes from `lean-toolchain`.

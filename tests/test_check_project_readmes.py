@@ -842,6 +842,49 @@ class HeadingTests(ProjectCase):
         self.assertEqual(self.findings(), [headings_msg("euclid", found)])
 
 
+class EmptySectionSubheadingTests(ProjectCase):
+    """A parent `##` with a zero-line body still needs its required `###`."""
+
+    def test_empty_mathematics_section_needs_rests_on(self) -> None:
+        self.edit(
+            "euclid/README.md",
+            "## The mathematics\n\n### What it rests on\n\n",
+            "## The mathematics\n",
+        )
+        self.assertEqual(
+            self.findings(),
+            ["euclid/README.md: missing ### What it rests on under ## The mathematics"],
+        )
+
+    def test_empty_proof_section_needs_from_math_to_lean(self) -> None:
+        text = (self.root / "euclid/README.md").read_text(encoding="utf-8")
+        start = text.index("## The proof in Lean\n")
+        end = text.index("## Axioms")
+        self.write(
+            "euclid/README.md",
+            text[:start] + "## The proof in Lean\n" + text[end:],
+        )
+        self.assertEqual(
+            self.findings(),
+            [
+                (
+                    "euclid/README.md: missing ### From math to Lean under "
+                    "## The proof in Lean"
+                ),
+                "euclid/README.md: From math to Lean table cites no Lean declaration",
+            ],
+        )
+
+    def test_absent_parent_section_is_left_to_the_heading_finding(self) -> None:
+        self.edit(
+            "euclid/README.md",
+            "## The mathematics\n\n### What it rests on\n\n",
+            "",
+        )
+        found = [h for h in cpr.PROJECT_HEADINGS if h != "The mathematics"]
+        self.assertEqual(self.findings(), [headings_msg("euclid", found)])
+
+
 class BadgeTests(ProjectCase):
     missing = "euclid/README.md: CI badge for euclid missing before first ##"
 

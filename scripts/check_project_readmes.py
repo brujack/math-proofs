@@ -450,9 +450,12 @@ def _check_subheadings(project: str, lines: list[str]) -> list[str]:
     """Each required `###` must sit inside its `##` section; a section that is
     itself missing is the heading finding's business, not reported twice."""
     findings = []
+    present = {name for _, name in _headings(lines)}
     for parent, child in REQUIRED_SUBHEADINGS.items():
         body = _section(lines, parent)
-        if body and child not in [name for _, name in _headings(body, "### ")]:
+        if parent in present and child not in [
+            name for _, name in _headings(body, "### ")
+        ]:
             findings.append(
                 f"{project}/README.md: missing ### {child} under ## {parent}"
             )

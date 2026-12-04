@@ -122,22 +122,53 @@ def _entries(data: object, key: str, what: str, file: str) -> list[dict[str, obj
     return entries
 
 
-def declared_libs(root: Path) -> list[tuple[str, str]]:
-    """`(lib, srcDir)` for each `[[lean_lib]]`; Lake's default srcDir is `.`."""
+def _lakefile(root: Path) -> dict[str, object]:
+    """The parsed `lakefile.toml`; empty when absent."""
     try:
         with (root / "lakefile.toml").open("rb") as handle:
-            data = tomllib.load(handle)
+            return tomllib.load(handle)
     except FileNotFoundError:
-        return []
+        return {}
     except (OSError, ValueError) as err:
         raise InputError(f"lakefile.toml: {err}") from err
+
+
+def declared_libs(root: Path) -> list[tuple[str, str]]:
+    """`(lib, srcDir)` for each `[[lean_lib]]`; Lake's default srcDir is `.`."""
     libs = []
-    for entry in _entries(data, "lean_lib", "[[lean_lib]]", "lakefile.toml"):
+    for entry in _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml"):
         src = entry.get("srcDir", ".")
         if not isinstance(src, str):
             raise InputError("lakefile.toml: srcDir is not a string")
         libs.append((str(entry["name"]), src))
     return libs
+
+
+def default_targets(root: Path) -> list[str]:
+    """The lakefile's `defaultTargets`; empty when the key is absent."""
+    targets = _lakefile(root).get("defaultTargets", [])
+    if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+        raise InputError("lakefile.toml: defaultTargets is not a list of names")
+    return targets
+
+
+def _target_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """`make build` with no LIB builds the default targets; Lake warns when there
+    are none and `--wfail` turns that into a failure, so they must be exactly the
+    declared libraries."""
+    declared = [lib for lib, _ in libs]
+    targets = default_targets(root)
+    findings = [
+        f"lakefile.toml: defaultTargets is missing library {lib}"
+        for lib in declared
+        if lib not in targets
+    ]
+    findings += [
+        f"lakefile.toml: defaultTargets names {name}, which is not a declared library"
+        for name in targets
+        if name not in declared
+    ]
+    return findings
 
 
 def manifest_has_mathlib(root: Path) -> bool:
@@ -206,6 +237,7 @@ def check_project_list(root: Path) -> list[str]:
         for lib, src in libs
         if not _valid_lib(lib, src)
     ]
+    findings += _target_findings(root, libs)
     projects = valid_projects(libs)
     for project in projects:
         for rel in (
@@ -740,6 +772,15 @@ def _first_error_line(output: str) -> str | None:
     return next(diagnostic, lines[0] if lines else None)
 
 
+def _kill_group(proc: "subprocess.Popen[str]") -> None:
+    """SIGKILL the child's process group and reap it."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # the group exited before the kill
+    proc.communicate()
+
+
 def _exec(root: Path, argv: list[str]) -> tuple[int, str]:
     """Run `argv` in `root` without git's repository variables (lake runs git on its
     packages, and a worktree hook exports `GIT_DIR`); returns the exit code and
@@ -762,15 +803,15 @@ def _exec(root: Path, argv: list[str]) -> tuple[int, str]:
     with proc:
         try:
             output, _ = proc.communicate(timeout=BUILD_TIMEOUT)
-        except subprocess.TimeoutExpired as err:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass  # the group exited between the timeout and the kill
-            proc.communicate()
-            raise ResolutionError(
-                f"`{' '.join(argv)}` timed out after {BUILD_TIMEOUT} s"
-            ) from err
+        except BaseException as err:
+            # Timeout, Ctrl-C or any other exit: the child leads its own session, so
+            # nothing else would stop it and it would outlive the checker.
+            _kill_group(proc)
+            if isinstance(err, subprocess.TimeoutExpired):
+                raise ResolutionError(
+                    f"`{' '.join(argv)}` timed out after {BUILD_TIMEOUT} s"
+                ) from err
+            raise
     return proc.returncode, output
 
 

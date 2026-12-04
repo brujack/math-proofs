@@ -39,6 +39,8 @@ rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
 name = "MathProofs"
 """
 
+FIXTURE = REPO_ROOT / "tests" / "fixtures" / "lean-probe"
+
 BADGE_URL = (
     "https://github.com/brujack/math-proofs/actions/workflows/{p}.yml"
     "/badge.svg?event=pull_request"
@@ -142,7 +144,8 @@ class RepoCase(unittest.TestCase):
         return path
 
     def write_lakefile(self) -> None:
-        body = 'name = "Fixture"\n'
+        names = ", ".join(f'"{lib}"' for lib, _ in self.libs)
+        body = f'name = "Fixture"\ndefaultTargets = [{names}]\n'
         for lib, src in self.libs:
             body += f'\n[[lean_lib]]\nname = "{lib}"\nsrcDir = "{src}"\n'
         self.write("lakefile.toml", body)
@@ -168,6 +171,90 @@ class RepoCase(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = cpr.main([*argv], root=self.root)
         return code, out.getvalue(), err.getvalue()
+
+
+class DefaultTargetsTests(RepoCase):
+    """`make build` with no LIB runs `lake build --wfail` on the default targets, so
+    they must be exactly the declared libraries: Lake warns on none, and --wfail
+    turns that warning into a failed build."""
+
+    MISSING = "lakefile.toml: defaultTargets is missing library Euclid"
+
+    def test_matching_targets_pass(self) -> None:
+        self.project("euclid")
+        self.assertEqual(cpr.check_project_list(self.root), [])
+
+    def test_empty_targets_miss_the_library(self) -> None:
+        self.project("euclid")
+        self.edit("lakefile.toml", 'defaultTargets = ["Euclid"]', "defaultTargets = []")
+        self.assertEqual(cpr.check_project_list(self.root), [self.MISSING])
+
+    def test_absent_key_misses_the_library(self) -> None:
+        self.project("euclid")
+        self.edit("lakefile.toml", 'defaultTargets = ["Euclid"]\n', "")
+        self.assertEqual(cpr.check_project_list(self.root), [self.MISSING])
+
+    def test_one_missing_of_two(self) -> None:
+        self.project("euclid")
+        self.project("fermat-little")
+        self.edit(
+            "lakefile.toml",
+            'defaultTargets = ["Euclid", "FermatLittle"]',
+            'defaultTargets = ["Euclid"]',
+        )
+        self.assertEqual(
+            cpr.check_project_list(self.root),
+            ["lakefile.toml: defaultTargets is missing library FermatLittle"],
+        )
+
+    def test_stray_name_is_not_a_declared_library(self) -> None:
+        self.project("euclid")
+        self.edit("lakefile.toml", '["Euclid"]', '["Euclid", "Ghost"]')
+        self.assertEqual(
+            cpr.check_project_list(self.root),
+            [
+                (
+                    "lakefile.toml: defaultTargets names Ghost, "
+                    "which is not a declared library"
+                )
+            ],
+        )
+
+    def test_absent_key_with_no_libraries_is_fine(self) -> None:
+        self.write("lakefile.toml", 'name = "X"\n')
+        self.assertEqual(cpr.check_project_list(self.root), [])
+
+    def test_empty_targets_with_no_libraries_is_fine(self) -> None:
+        self.write("lakefile.toml", 'name = "X"\ndefaultTargets = []\n')
+        self.assertEqual(cpr.check_project_list(self.root), [])
+
+    def test_non_list_value_is_a_usage_error(self) -> None:
+        self.project("euclid")
+        self.edit("lakefile.toml", '["Euclid"]', '"Euclid"')
+        code, _, err = self.run_main("--stage", "1")
+        self.assertEqual(code, 2)
+        self.assertIn("lakefile.toml: defaultTargets is not a list of names", err)
+
+    def test_non_string_entry_is_a_usage_error(self) -> None:
+        self.project("euclid")
+        self.edit("lakefile.toml", '["Euclid"]', "[1]")
+        self.assertEqual(self.run_main("--stage", "1")[0], 2)
+
+    def test_finding_reaches_main(self) -> None:
+        self.project("euclid")
+        self.edit("lakefile.toml", '["Euclid"]', "[]")
+        self.assertEqual(self.run_main("--stage", "1")[:2], (1, self.MISSING + "\n"))
+
+    def test_real_tree_passes(self) -> None:
+        self.assertEqual(cpr.check_project_list(REPO_ROOT), [])
+
+    def test_probe_fixture_with_empty_targets_is_reported(self) -> None:
+        lakefile = (FIXTURE / "lakefile.toml").read_text(encoding="utf-8")
+        self.write("lakefile.toml", mutate(lakefile, '["Probe"]', "[]"))
+        self.assertIn(
+            "lakefile.toml: defaultTargets is missing library Probe",
+            cpr.check_project_list(self.root),
+        )
 
 
 class LibNameTests(unittest.TestCase):
@@ -268,6 +355,7 @@ class ProjectListTests(RepoCase):
     def test_lib_not_camel_of_src_dir_fails(self) -> None:
         self.write(
             "lakefile.toml",
+            'defaultTargets = ["fermatLittle"]\n'
             '[[lean_lib]]\nname = "fermatLittle"\nsrcDir = "fermat-little"\n',
         )
         self.assertEqual(
@@ -1751,7 +1839,6 @@ class Stage1MainTests(RepoCase):
 
 # --- stage 2 -----------------------------------------------------------------
 
-FIXTURE = REPO_ROOT / "tests" / "fixtures" / "lean-probe"
 SKIP_LINE = "stage-2 tests skipped: lake not found (install elan)"
 GIT_DECOYS = {
     "GIT_DIR": "/decoy/git-dir",
@@ -1811,11 +1898,11 @@ class FakeProc:
         self,
         kwargs: dict[str, Any],
         outcome: tuple[int, str],
-        timeout_error: subprocess.TimeoutExpired | None,
+        raised: BaseException | None,
     ) -> None:
         self.kwargs = kwargs
         self.returncode, self.output = outcome
-        self.timeout_error = timeout_error
+        self.raised = raised
 
     def __enter__(self) -> Self:
         return self
@@ -1826,15 +1913,16 @@ class FakeProc:
     def communicate(self, timeout: int | None = None) -> tuple[str, None]:
         if timeout is not None:
             self.kwargs["timeout"] = timeout
-            if self.timeout_error is not None:
-                raise self.timeout_error
+        if self.raised is not None:
+            raised, self.raised = self.raised, None  # raised once; the reap succeeds
+            raise raised
         return self.output, None
 
 
 class FakeRun:
     """Stands in for `subprocess.Popen`: records each call, answers from `answer`.
-    An `answer` returns `(exit code, output)`, raises `TimeoutExpired` (raised by the
-    first timed `communicate`) or raises `OSError` (the spawn fails)."""
+    An `answer` returns `(exit code, output)`, raises `TimeoutExpired` or `KeyboardInterrupt` (raised by the
+    first `communicate`) or raises `OSError` (the spawn fails)."""
 
     def __init__(self, answer=None) -> None:
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
@@ -1843,13 +1931,13 @@ class FakeRun:
     def __call__(self, argv, **kwargs):
         self.calls.append((list(argv), kwargs))
         outcome = (0, "")
-        timeout_error = None
+        raised = None
         if self.answer is not None:
             try:
                 outcome = self.answer(list(argv), kwargs)
-            except subprocess.TimeoutExpired as err:
-                timeout_error = err
-        return FakeProc(kwargs, outcome, timeout_error)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as err:
+                raised = err
+        return FakeProc(kwargs, outcome, raised)
 
     @property
     def argvs(self) -> list[list[str]]:
@@ -2103,6 +2191,25 @@ class FakeStageTwoTests(RepoCase):
             )
         )
         self.assertIn("No such file or directory", err)
+
+    def test_interrupt_kills_the_process_group_and_propagates(self) -> None:
+        self.project("euclid")
+
+        def answer(argv: list[str], kwargs: dict[str, Any]):
+            raise KeyboardInterrupt
+
+        with (
+            mock.patch.object(cpr.os, "killpg") as killpg,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.run_stage_two(FakeRun(answer))
+        killpg.assert_called_once_with(FakeProc.pid, signal.SIGKILL)
+
+    def test_normal_completion_kills_nothing(self) -> None:
+        self.project("euclid")
+        with mock.patch.object(cpr.os, "killpg") as killpg:
+            self.run_stage_two(FakeRun())
+        killpg.assert_not_called()
 
     def test_every_call_has_a_timeout(self) -> None:
         self.project("euclid")

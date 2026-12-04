@@ -111,6 +111,24 @@ class LoaderPath(unittest.TestCase):
         )
 
 
+class PathFarm(unittest.TestCase):
+    def test_duplicate_and_dangling_names_do_not_collide(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp) / "first", Path(tmp) / "second"
+            first.mkdir()
+            second.mkdir()
+            (first / "tool").write_text("first\n", encoding="utf-8")
+            (first / "lake").write_text("lake\n", encoding="utf-8")
+            (first / "ghost").symlink_to(Path(tmp) / "missing")
+            (second / "tool").write_text("second\n", encoding="utf-8")
+            (second / "ghost").symlink_to(Path(tmp) / "also-missing")
+            farm = Path(tmp) / "farm"
+            _link_path_entries_except_lake(f"{first}{os.pathsep}{second}", farm)
+            self.assertEqual((farm / "tool").resolve(), (first / "tool").resolve())
+            self.assertEqual(os.readlink(farm / "ghost"), str(first / "ghost"))
+            self.assertFalse(os.path.lexists(farm / "lake"))
+
+
 class PlannerTable(unittest.TestCase):
     def test_table(self) -> None:
         cases: list[tuple[str, list[str], list[str]]] = [
@@ -261,6 +279,18 @@ exec "${REAL_PYTHON3}" "$@"
 """
 
 
+def _link_path_entries_except_lake(path: str, farm: Path) -> None:
+    """Symlink every executable on `path` except `lake` into `farm`, first directory
+    winning. The guard is `lexists`, not `exists`: on a usrmerge host /bin and
+    /usr/bin are both on PATH, and a dangling symlink (/bin/grub-ntldr-img) reads as
+    absent through `exists`, so the second link of that name collided."""
+    farm.mkdir()
+    for directory in path.split(os.pathsep):
+        for entry in Path(directory).glob("*") if directory else []:
+            if entry.name != "lake" and not os.path.lexists(farm / entry.name):
+                (farm / entry.name).symlink_to(entry)
+
+
 @dataclass(frozen=True)
 class Stubs:
     """How the stubbed tools behave in one hook run."""
@@ -333,11 +363,7 @@ class HookIntegration(unittest.TestCase):
         """A PATH with the stubs first and no `lake`, even where a real one is
         installed: every other executable on PATH is symlinked into one directory."""
         farm = Path(self._tmp.name) / "nolake"
-        farm.mkdir()
-        for directory in os.environ["PATH"].split(os.pathsep):
-            for entry in Path(directory).glob("*") if directory else []:
-                if entry.name != "lake" and not (farm / entry.name).exists():
-                    (farm / entry.name).symlink_to(entry)
+        _link_path_entries_except_lake(os.environ["PATH"], farm)
         return f"{self.bin}{os.pathsep}{farm}"
 
     def _commit(self, files: dict[str, str]) -> str:

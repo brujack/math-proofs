@@ -6,6 +6,7 @@ fixture in tests/fixtures/lean-probe."""
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -567,14 +568,14 @@ class MainTests(RepoCase):
 
     def test_default_runs_both_stages(self) -> None:
         self.project("euclid")
-        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+        run = FakeRun()
         with (
-            mock.patch.object(cpr.subprocess, "run", run),
+            mock.patch.object(cpr.subprocess, "Popen", run),
             mock.patch.object(cpr.shutil, "which", return_value="/fake/lake"),
         ):
             result = self.run_main()[:2]
         self.assertEqual(result, (0, "1 projects checked, 1 cells resolved\n"))
-        self.assertEqual(run.call_count, 3)
+        self.assertEqual(len(run.calls), 3)
 
 
 class MarkdownHelperTests(unittest.TestCase):
@@ -1801,8 +1802,39 @@ def set_cells(case: RepoCase, project: str, *cell_texts: str) -> None:
     )
 
 
+class FakeProc:
+    """Stands in for a `Popen`: answers `communicate` from a canned outcome."""
+
+    pid = 4242
+
+    def __init__(
+        self,
+        kwargs: dict[str, Any],
+        outcome: tuple[int, str],
+        timeout_error: subprocess.TimeoutExpired | None,
+    ) -> None:
+        self.kwargs = kwargs
+        self.returncode, self.output = outcome
+        self.timeout_error = timeout_error
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def communicate(self, timeout: int | None = None) -> tuple[str, None]:
+        if timeout is not None:
+            self.kwargs["timeout"] = timeout
+            if self.timeout_error is not None:
+                raise self.timeout_error
+        return self.output, None
+
+
 class FakeRun:
-    """Stands in for `subprocess.run`: records each call, answers from `answer`."""
+    """Stands in for `subprocess.Popen`: records each call, answers from `answer`.
+    An `answer` returns `(exit code, output)`, raises `TimeoutExpired` (raised by the
+    first timed `communicate`) or raises `OSError` (the spawn fails)."""
 
     def __init__(self, answer=None) -> None:
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
@@ -1810,12 +1842,14 @@ class FakeRun:
 
     def __call__(self, argv, **kwargs):
         self.calls.append((list(argv), kwargs))
+        outcome = (0, "")
+        timeout_error = None
         if self.answer is not None:
-            result = self.answer(list(argv), kwargs)
-            if isinstance(result, tuple):
-                return subprocess.CompletedProcess(argv, result[0], result[1], "")
-            return result
-        return subprocess.CompletedProcess(argv, 0, "", "")
+            try:
+                outcome = self.answer(list(argv), kwargs)
+            except subprocess.TimeoutExpired as err:
+                timeout_error = err
+        return FakeProc(kwargs, outcome, timeout_error)
 
     @property
     def argvs(self) -> list[list[str]]:
@@ -1827,7 +1861,7 @@ class FakeStageTwoTests(RepoCase):
 
     def run_stage_two(self, fake: FakeRun, *argv: str) -> tuple[int, str, str]:
         with (
-            mock.patch.object(cpr.subprocess, "run", fake),
+            mock.patch.object(cpr.subprocess, "Popen", fake),
             mock.patch.object(cpr.shutil, "which", return_value="/fake/lake"),
         ):
             return self.run_main(*argv)
@@ -1870,6 +1904,7 @@ class FakeStageTwoTests(RepoCase):
         )
         self.assertEqual({str(k["cwd"]) for _, k in fake.calls}, {str(self.root)})
         self.assertFalse(any(k.get("shell") for _, k in fake.calls))
+        self.assertTrue(all(k["start_new_session"] for _, k in fake.calls))
         self.assertEqual(
             self.check_lean(),
             "import Lean\nimport Euclid\nset_option autoImplicit false\n\n"
@@ -1956,7 +1991,7 @@ class FakeStageTwoTests(RepoCase):
         self.project("euclid")
         fake = FakeRun()
         with (
-            mock.patch.object(cpr.subprocess, "run", fake),
+            mock.patch.object(cpr.subprocess, "Popen", fake),
             mock.patch.dict(os.environ, {"PATH": NO_LAKE_PATH}),
         ):
             result = self.run_main()
@@ -1974,7 +2009,7 @@ class FakeStageTwoTests(RepoCase):
         self.write("README.md", root_readme([]))
         fake = FakeRun()
         with (
-            mock.patch.object(cpr.subprocess, "run", fake),
+            mock.patch.object(cpr.subprocess, "Popen", fake),
             mock.patch.dict(os.environ, {"PATH": NO_LAKE_PATH}),
         ):
             result = self.run_main()
@@ -2041,6 +2076,34 @@ class FakeStageTwoTests(RepoCase):
         self.assertIn("cell resolution failed: ", err)
         self.assertIn("timed out after 1800", err)
 
+    def test_timeout_kills_the_whole_process_group(self) -> None:
+        self.project("euclid")
+
+        def answer(argv: list[str], kwargs: dict[str, Any]):
+            raise subprocess.TimeoutExpired(argv, 1800)
+
+        with mock.patch.object(cpr.os, "killpg") as killpg:
+            code, _, err = self.run_stage_two(FakeRun(answer))
+        killpg.assert_called_once_with(FakeProc.pid, signal.SIGKILL)
+        self.assertEqual(code, 1)
+        self.assertIn("timed out after 1800", err)
+
+    def test_missing_executable_is_a_one_line_resolution_failure(self) -> None:
+        self.project("euclid")
+
+        def answer(argv: list[str], kwargs: dict[str, Any]):
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+        code, out, err = self.run_stage_two(FakeRun(answer))
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertTrue(
+            err.startswith(
+                "check_project_readmes: cell resolution failed: cannot run make: "
+            )
+        )
+        self.assertIn("No such file or directory", err)
+
     def test_every_call_has_a_timeout(self) -> None:
         self.project("euclid")
         fake = FakeRun()
@@ -2069,6 +2132,93 @@ class FakeStageTwoTests(RepoCase):
                 ),
                 "",
             ),
+        )
+
+    def test_trace_line_is_never_the_reported_diagnostic(self) -> None:
+        self.project("euclid")
+        out = (
+            "trace: .> lean Euclid.lean --error-limit\n"
+            "warning: Euclid.lean:5:8: declaration uses `sorry`\n"
+            "error: build failed\n"
+        )
+        fake = FakeRun(lambda argv, _k: (1, out))
+        err = self.run_stage_two(fake)[2]
+        self.assertEqual(
+            err,
+            "check_project_readmes: cell resolution failed: "
+            "warning: Euclid.lean:5:8: declaration uses `sorry`\n",
+        )
+
+    def test_mapped_and_unmapped_errors_are_both_reported(self) -> None:
+        self.project("euclid")
+        self.write("euclid/Euclid/Deep.lean", "")
+        set_cells(
+            self, "euclid", "Euclid.lean:Euclid.ok", "Euclid/Deep.lean:Euclid.bad"
+        )
+
+        def answer(argv: list[str], _kwargs: object):
+            if argv[:3] != ["lake", "env", "lean"]:
+                return (0, "")
+            lines = self.check_lean().splitlines()
+            bad = next(i for i, t in enumerate(lines, 1) if "Euclid.bad" in t)
+            return (
+                1,
+                (
+                    f"{CHECK_FILE}:{bad}:0: error: cell Euclid.Deep:Euclid.bad: "
+                    "unknown declaration\n"
+                    f"{CHECK_FILE}:2:0: error: unknown module Euclid.Deep\n"
+                ),
+            )
+
+        code, out, err = self.run_stage_two(FakeRun(answer))
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out,
+            "euclid/README.md: From math to Lean cell Euclid/Deep.lean:Euclid.bad "
+            "does not resolve: cell Euclid.Deep:Euclid.bad: unknown declaration\n",
+        )
+        self.assertEqual(
+            err,
+            f"check_project_readmes: cell resolution failed: {CHECK_FILE}:2:0: "
+            "error: unknown module Euclid.Deep\n",
+        )
+
+    def test_error_from_another_check_lean_does_not_map(self) -> None:
+        self.project("euclid")
+
+        def answer(argv: list[str], _kwargs: object):
+            if argv[:3] != ["lake", "env", "lean"]:
+                return (0, "")
+            lines = self.check_lean().splitlines()
+            line = next(i for i, t in enumerate(lines, 1) if "Euclid.thm" in t)
+            return (1, f"elsewhere/Check.lean:{line}:0: error: foreign\n")
+
+        code, out, err = self.run_stage_two(FakeRun(answer))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("elsewhere/Check.lean", err)
+
+    def test_multiline_error_is_one_finding_with_its_continuation(self) -> None:
+        self.project("euclid")
+
+        def answer(argv: list[str], _kwargs: object):
+            if argv[:3] != ["lake", "env", "lean"]:
+                return (0, "")
+            lines = self.check_lean().splitlines()
+            line = next(i for i, t in enumerate(lines, 1) if "Euclid.thm" in t)
+            return (
+                1,
+                (
+                    f"{CHECK_FILE}:{line}:0: error: first\n  second\n  third\n"
+                    f"{CHECK_FILE}:{line}:0: error: duplicate\n"
+                ),
+            )
+
+        code, out, _ = self.run_stage_two(FakeRun(answer))
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out,
+            "euclid/README.md: From math to Lean cell Euclid.lean:Euclid.thm "
+            "does not resolve: first; second; third\n",
         )
 
     def test_unmapped_lean_error_is_a_resolution_failure(self) -> None:
@@ -2110,6 +2260,16 @@ class FakeStageTwoTests(RepoCase):
         self.assertEqual(self.run_stage_two(fake)[0], 0)
 
 
+class FixtureTests(unittest.TestCase):
+    """Needs no lake, so it never skips."""
+
+    def test_fixture_toolchain_equals_roots(self) -> None:
+        self.assertEqual(
+            (FIXTURE / "lean-toolchain").read_bytes(),
+            (REPO_ROOT / "lean-toolchain").read_bytes(),
+        )
+
+
 class StageTwoLeanTests(RepoCase):
     """Stage 2 against real Lean on a temporary copy of the lean-probe fixture."""
 
@@ -2132,12 +2292,6 @@ class StageTwoLeanTests(RepoCase):
 
     def cite(self, *cell_texts: str) -> None:
         set_cells(self, "probe", *cell_texts)
-
-    def test_fixture_toolchain_equals_roots(self) -> None:
-        self.assertEqual(
-            (FIXTURE / "lean-toolchain").read_bytes(),
-            (REPO_ROOT / "lean-toolchain").read_bytes(),
-        )
 
     def test_ordinary_and_protected_cells_resolve(self) -> None:
         self.cite(
@@ -2208,6 +2362,7 @@ class StageTwoLeanTests(RepoCase):
         )
         self.assertEqual(len(err.splitlines()), 1)
         self.assertIn("Broken.lean", err)
+        self.assertIn("Not a definitional equality", err)
         self.assertIn("error", err)
 
     def test_sorry_after_a_successful_run_is_rejected(self) -> None:

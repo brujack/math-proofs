@@ -21,10 +21,12 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import traceback
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote
 
 import tomllib
@@ -685,7 +687,9 @@ GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 BUILD_TIMEOUT = 1800
 CHECK_FILE = Path(".lake") / "readme-check" / "Check.lean"
 DIAGNOSTIC_RE = re.compile(r"\b(?:error|warning)\b")
-LEAN_ERROR_RE = re.compile(r"Check\.lean:(\d+):\d+: error: (.*)")
+# `path:line:col: kind: message`, the first line of a Lean diagnostic; the lines after
+# it, up to the next one, continue its message.
+DIAGNOSTIC_HEADER_RE = re.compile(r"^(\S.*?):(\d+):\d+: ([a-z]+): (.*)$")
 # Lean decides where a declaration lives: `getModuleIdxFor?` is the whole check.
 CHECK_PRELUDE = """\
 import Lean
@@ -708,7 +712,12 @@ Cell = tuple[str, str, str]
 
 
 class ResolutionError(Exception):
-    """A build or Lean run failed; `main` reports it as exit 1."""
+    """A build or Lean run failed; `main` reports it as exit 1, after printing any
+    `findings` already collected, so none is dropped."""
+
+    def __init__(self, message: str, findings: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.findings = findings or []
 
 
 def _module(path: str) -> str:
@@ -734,10 +743,11 @@ def _first_error_line(output: str) -> str | None:
 def _exec(root: Path, argv: list[str]) -> tuple[int, str]:
     """Run `argv` in `root` without git's repository variables (lake runs git on its
     packages, and a worktree hook exports `GIT_DIR`); returns the exit code and
-    the combined output."""
+    the combined output. The child leads its own process group, so a timeout kills
+    what make and lake spawned, not just the direct child."""
     env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
     try:
-        done = subprocess.run(
+        proc = subprocess.Popen(
             argv,
             cwd=root,
             env=env,
@@ -745,14 +755,23 @@ def _exec(root: Path, argv: list[str]) -> tuple[int, str]:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            timeout=BUILD_TIMEOUT,
-            check=False,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired as err:
-        raise ResolutionError(
-            f"`{' '.join(argv)}` timed out after {BUILD_TIMEOUT} s"
-        ) from err
-    return done.returncode, done.stdout
+    except OSError as err:
+        raise ResolutionError(f"cannot run {argv[0]}: {err}") from err
+    with proc:
+        try:
+            output, _ = proc.communicate(timeout=BUILD_TIMEOUT)
+        except subprocess.TimeoutExpired as err:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # the group exited between the timeout and the kill
+            proc.communicate()
+            raise ResolutionError(
+                f"`{' '.join(argv)}` timed out after {BUILD_TIMEOUT} s"
+            ) from err
+    return proc.returncode, output
 
 
 def _exec_checked(root: Path, argv: list[str]) -> None:
@@ -787,31 +806,76 @@ def _check_source(wanted: list[Cell]) -> tuple[str, dict[int, Cell]]:
     return "\n".join(lines) + "\n", by_line
 
 
+class LeanError(NamedTuple):
+    """One Lean error: where it is, its first line, its message, its continuation."""
+
+    path: str
+    line: int
+    header: str
+    text: str
+    rest: list[str]
+
+    def message(self) -> str:
+        return "; ".join([self.text, *self.rest])
+
+    def raw(self) -> str:
+        return "; ".join([self.header, *self.rest])
+
+
+def _lean_errors(output: str) -> list[LeanError]:
+    """The errors in `output`; lines after an error header, up to the next
+    diagnostic, continue it."""
+    errors: list[LeanError] = []
+    inside = False
+    for raw in output.splitlines():
+        match = DIAGNOSTIC_HEADER_RE.match(raw)
+        if match:
+            inside = match.group(3) == "error"
+            if inside:
+                errors.append(
+                    LeanError(
+                        match.group(1),
+                        int(match.group(2)),
+                        raw.strip(),
+                        match.group(4),
+                        [],
+                    )
+                )
+        elif inside and raw.strip():
+            errors[-1].rest.append(raw.strip())
+    return errors
+
+
 def _lean_findings(root: Path, wanted: list[Cell]) -> list[str]:
-    """Run the generated Check.lean; each Lean error maps back to its cell."""
+    """Run the generated Check.lean; each Lean error in it maps back to its cell,
+    one finding per cell (the first error's full text). An error that maps to no
+    cell, in another file or on a line no cell owns, is a resolution failure, raised
+    after the mapped findings so none is dropped."""
     source, by_line = _check_source(wanted)
     target = root / CHECK_FILE
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(source, encoding="utf-8")
     code, output = _exec(root, ["lake", "env", "lean", str(CHECK_FILE)])
-    findings = []
-    for line in output.splitlines():
-        match = LEAN_ERROR_RE.search(line)
-        if match is None:
-            continue
-        cell = by_line.get(int(match.group(1)))
+    findings: dict[int, str] = {}
+    unmapped = []
+    for error in _lean_errors(output):
+        cell = by_line.get(error.line) if error.path == CHECK_FILE.as_posix() else None
         if cell is None:
-            raise ResolutionError(line.strip())
-        project, path, name = cell
-        findings.append(
-            f"{project}/README.md: From math to Lean cell {path}:{name} "
-            f"does not resolve: {match.group(2)}"
-        )
-    if code != 0 and not findings:
+            unmapped.append(error.raw())
+        elif error.line not in findings:
+            project, cell_path, name = cell
+            findings[error.line] = (
+                f"{project}/README.md: From math to Lean cell {cell_path}:{name} "
+                f"does not resolve: {error.message()}"
+            )
+    ordered = [findings[line] for line in sorted(findings)]
+    if unmapped:
+        raise ResolutionError("; ".join(unmapped), ordered)
+    if code != 0 and not ordered:
         raise ResolutionError(
             _first_error_line(output) or f"`lake env lean` exited {code}"
         )
-    return findings
+    return ordered
 
 
 def resolve_cells(root: Path, projects: list[str]) -> tuple[list[str], int]:
@@ -900,6 +964,8 @@ def main(argv: list[str], root: Path = REPO_ROOT) -> int:
         print(f"check_project_readmes: {err}", file=sys.stderr)
         return 2
     except ResolutionError as err:
+        for finding in err.findings:
+            print(finding)
         print(f"check_project_readmes: cell resolution failed: {err}", file=sys.stderr)
         return 1
     except Exception:

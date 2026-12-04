@@ -1,12 +1,17 @@
 """Tests for scripts/render_project_files.py over a two-library fixture."""
 
+import contextlib
+import io
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
+
+from scripts import render_project_files as rpf
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RENDERER = REPO_ROOT / "scripts" / "render_project_files.py"
@@ -31,9 +36,11 @@ def expected(project: str, lib: str) -> str:
     return text.replace("@PROJECT@", project).replace("@LIB@", lib)
 
 
-def run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run(
+    root: Path, *args: str, flags: tuple[str, ...] = ()
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(RENDERER), "--root", str(root), *args],
+        [sys.executable, *flags, str(RENDERER), "--root", str(root), *args],
         capture_output=True,
         text=True,
         check=False,
@@ -150,6 +157,78 @@ class RenderTests(unittest.TestCase):
         )
         self.assertEqual(run(self.root, "--write").returncode, 0)
         self.assertFalse(self.workflow("euclid").exists())
+
+    def test_isolated_interpreter_runs(self) -> None:
+        # `-I` drops the script directory from sys.path; the Makefile uses it.
+        result = run(self.root, "--write", flags=("-I",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.workflow("euclid").is_file())
+
+    def test_in_process_import_and_main(self) -> None:
+        self.assertEqual(rpf.main(["--root", str(self.root), "--write"]), 0)
+        self.assertEqual(rpf.main(["--root", str(self.root)]), 0)
+
+    def test_import_failure_exits_2_not_drift(self) -> None:
+        with (
+            mock.patch.object(rpf, "_load_checker", side_effect=ImportError("boom")),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = rpf.main(["--root", str(self.root)])
+        self.assertEqual(code, 2)
+        self.assertIn("boom", err.getvalue())
+
+    def test_crlf_workflow_is_drift(self) -> None:
+        run(self.root, "--write")
+        path = self.workflow("euclid")
+        with path.open(encoding="utf-8", newline="") as handle:
+            text = handle.read()
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(text.replace("\n", "\r\n"))
+        result = run(self.root)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "drift: .github/workflows/euclid.yml\n")
+
+    def test_write_keeps_lf(self) -> None:
+        run(self.root, "--write")
+        self.assertNotIn(b"\r", self.workflow("euclid").read_bytes())
+
+    def test_real_tree_has_no_drift(self) -> None:
+        # Zero projects today, so trivially 0; catches drift once projects exist.
+        result = run(REPO_ROOT)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_unknown_placeholder_exits_2(self) -> None:
+        # Seam: module-level REPO_ROOT, patched to a root holding a bad template.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "scripts" / "templates").mkdir(parents=True)
+            (repo / rpf.TEMPLATE).write_text("name: @PROJECT@\nx: @FOO@\n")
+            with (
+                mock.patch.object(rpf, "REPO_ROOT", repo),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                code = rpf.main(["--root", str(self.root)])
+        self.assertEqual(code, 2)
+        self.assertIn("@FOO@", err.getvalue())
+
+    def test_drift_lines_sorted(self) -> None:
+        (self.root / "lakefile.toml").write_text(
+            '[[lean_lib]]\nname = "FermatLittle"\nsrcDir = "fermat-little"\n\n'
+            '[[lean_lib]]\nname = "Euclid"\nsrcDir = "euclid"\n',
+            encoding="utf-8",
+        )
+        result = run(self.root)
+        self.assertEqual(
+            result.stdout,
+            "drift: .github/workflows/euclid.yml\n"
+            "drift: .github/workflows/fermat-little.yml\n",
+        )
+
+    def test_oserror_exits_2(self) -> None:
+        (self.root / ".github").write_text("a file, not a directory")
+        result = run(self.root, "--write")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("render_project_files:", result.stderr)
 
 
 class ActionTests(unittest.TestCase):

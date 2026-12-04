@@ -12,7 +12,7 @@ spec: docs/superpowers/specs/2026-12-03-project-layout-and-readme-standard-desig
 
 ## Global Constraints
 
-- Prerequisite: math-proofs PR #1 (`ci/harden-checkout`, owned by the math-proofs session) is merged before Phase 2 starts. Branch `feat/project-layout` from that `origin/master` in worktree `.worktrees/project-layout`. Until R28 is in the branch, never push from the worktree: a worktree pre-push exports `GIT_DIR` and `lake` rewrote the shared `.git` config on 2026-12-04.
+- Prerequisite: math-proofs PR #2 (`ci/harden-checkout`, owned by the math-proofs session) is merged before Phase 2 starts. Branch `feat/project-layout` from that `origin/master` in worktree `.worktrees/project-layout`. Until R28 is in the branch, never push from the worktree: a worktree pre-push exports `GIT_DIR` and `lake` rewrote the shared `.git` config on 2026-12-04.
 - Port sources are math at commit `ab38252` (`/home/bruce/git-repos/personal/math`): read the file there, copy what the task names, change only what the task names.
 - Root Python runs from `.venv` (created in Task 1): prefix every gate with `PATH="$PWD/.venv/bin:$HOME/.elan/bin:$PATH"`. Host pyright is 1.1.414 and host ruff 0.17.5, which differ from the pins: never use them.
 - Pins: `ruff==0.17.4`, `pyright==1.1.411`, `pyyaml==6.0.3`; elan 4.4.0, sha256 `0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2`; `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7`; `actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7` with `python-version: "3.14"`.
@@ -58,7 +58,7 @@ depends_on: []
 
 `tests/test_root_pyright_scope.py`: port math's file. Keep the engine-pin check reading `requirements-dev.txt`, the `SKIP_LINE` skip when pyright is absent and `CI` is unset, and the presence rule (`"CI" in os.environ` fails). Drop assertions about math-only paths (`typings/`, sub-project configs). Run its RED step first: with the venv off PATH and `CI=true` it must fail.
 
-Makefile (keep PR #1's `GIT_*` changes and every existing target):
+Makefile (keep PR #2's `GIT_*` changes and every existing target):
 
 ```make
 RUFF := $(shell command -v ruff 2>/dev/null)
@@ -68,10 +68,10 @@ lint-python:   # ruff absent: CI set -> exit 1, else print skip line naming `pip
 	ruff check . && $(NOGIT) git ls-files -z '*.py' | xargs -0 -r ruff format --check
 test-python:
 	$(NOGIT) python3 -m unittest discover -s tests -p 'test_*.py'
-test: lint test-make test-python build   # PR #1's test-make stays until Task 3 ports it
+test: lint test-make test-python build   # PR #2's test-make stays until Task 3 ports it
 ```
 
-PR #1 defines `LAKE := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE lake` and `test-make` (runs `tests/make-build-git-env.sh`); keep both untouched here.
+PR #2 defines `LAKE := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE lake` and `test-make` (runs `tests/make-build-git-env.sh`); keep both untouched here.
 
 **Interfaces:** Produces `make lint-python`, `make test-python`, `.venv` with the pinned tools, `NOGIT` make variable.
 
@@ -170,9 +170,9 @@ build:
 - `LIB` unset: `build --wfail` with no target;
 - no lake on PATH: exit 1, stderr `build: lake not found; install elan`.
 
-R28: port PR #1's `tests/make-build-git-env.sh` into this file and delete the bash file and the `test-make` target in this task (`test: lint test-python build`), never keeping both. Keep its semantics: decoys for all four `GIT_*` variables, a one-library mathlib fixture so the stub must run at least 2 times (positive control), and failure naming each variable that reached the stub. Every `lake` call stays on `$(LAKE)`. RED first: the case must fail when any single `-u` is removed from `LAKE` (check each of the four).
+R28: port PR #2's `tests/make-build-git-env.sh` into this file and delete the bash file and the `test-make` target in this task (`test: lint test-python build`), never keeping both. Keep its semantics: decoys for all four `GIT_*` variables, a one-library mathlib fixture so the stub must run at least 2 times (positive control), and failure naming each variable that reached the stub. Every `lake` call stays on `$(LAKE)`. RED first: the case must fail when any single `-u` is removed from `LAKE` (check each of the four).
 
-**Interfaces:** Consumes `--list-libs`, `--manifest-has-mathlib` (Task 2), `LAKE` (PR #1). Produces `make build [LIB=<Lib>]`.
+**Interfaces:** Consumes `--list-libs`, `--manifest-has-mathlib` (Task 2), `LAKE` (PR #2). Produces `make build [LIB=<Lib>]`.
 
 ### Task 4: Checker stage 1 — README structure, cells, imports
 
@@ -362,7 +362,7 @@ depends_on: [6]
   6. `make lint`;
   7. `make test-python` with `env: CI: "true"`.
 
-`ci.yml`: delete the `test` and `auto-merge` jobs, and the lint job's `make test-make` step that PR #1 added (Task 3 moved that test into `make test-python`, which `scripts.yml` runs). Keep the rest of `lint` and all of `secret-scan` byte-identical.
+`ci.yml`: delete the `test` and `auto-merge` jobs, and the lint job's `make test-make` step that PR #2 added (Task 3 moved that test into `make test-python`, which `scripts.yml` runs). Keep the rest of `lint` and all of `secret-scan` byte-identical.
 
 **`tests/test_workflows.py`** (pyyaml; note that YAML loads the `on` key as `True`):
 
@@ -533,7 +533,7 @@ ADR-0002 records the spec's decisions 1–4, the two-stage checker with Lean-res
 
 ## Orchestrator steps
 
-1. Before Task 1: confirm PR #1 is merged (`gh pr list --state merged --head ci/harden-checkout`), then create the worktree from `origin/master`.
+1. Before Task 1: confirm PR #2 is merged (`gh pr view 2 --json state` is MERGED), then create the worktree from `origin/master`.
 2. Close each wave (2, 3, 4) with one `PATH="$PWD/.venv/bin:$HOME/.elan/bin:$PATH" CI=true make test` in the worktree.
 3. When Phase 2 starts: set `docs/superpowers/README.md` row A to In Progress (a docs commit on master from the main checkout).
 4. Phase 3 (`finishing-a-development-branch`). Then push from the worktree (safe once R28 and Task 9 are in) and run `gh pr create --draft`.

@@ -18,7 +18,7 @@ import argparse
 import re
 import sys
 from pathlib import Path
-from types import ModuleType
+from typing import Protocol, cast
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = Path("scripts") / "templates" / "project.yml"
@@ -26,14 +26,24 @@ WORKFLOW = ".github/workflows/{project}.yml"
 _PLACEHOLDER = re.compile(r"@[A-Z]+@")
 
 
-def _load_checker() -> ModuleType:
+class Checker(Protocol):
+    """The part of `scripts/check_project_readmes.py` the renderer uses."""
+
+    InputError: type[Exception]
+
+    def declared_libs(self, root: Path) -> list[tuple[str, str]]: ...
+
+    def valid_projects(self, libs: list[tuple[str, str]]) -> list[str]: ...
+
+
+def _load_checker() -> Checker:
     """Import the checker by repository path, so `python3 -I` (no script dir on
     sys.path) and in-process imports behave the same."""
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     from scripts import check_project_readmes
 
-    return check_project_readmes
+    return cast(Checker, check_project_readmes)
 
 
 def render(template: str, project: str, lib: str) -> str:
@@ -45,7 +55,7 @@ def render(template: str, project: str, lib: str) -> str:
     return text
 
 
-def expected(root: Path, checker: ModuleType) -> list[tuple[str, str]]:
+def expected(root: Path, checker: Checker) -> list[tuple[str, str]]:
     """`(relative workflow path, rendered text)` for every valid project."""
     libs = checker.declared_libs(root)
     lib_of = {src: lib for lib, src in libs}

@@ -167,6 +167,11 @@ class RenderTests(unittest.TestCase):
     def test_in_process_import_and_main(self) -> None:
         self.assertEqual(rpf.main(["--root", str(self.root), "--write"]), 0)
         self.assertEqual(rpf.main(["--root", str(self.root)]), 0)
+        self.workflow("euclid").unlink()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = rpf.main(["--root", str(self.root)])
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "drift: .github/workflows/euclid.yml\n")
 
     def test_import_failure_exits_2_not_drift(self) -> None:
         with (

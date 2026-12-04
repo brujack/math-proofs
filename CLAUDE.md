@@ -22,7 +22,7 @@ docs/superpowers/      specs, plans and the Backlog
 
 ## Knowledge Directory
 
-Reference material lives in `ai-config/docs/knowledge/math-proofs-<topic>.md` (ADR-0020); save web-research findings there, not here.
+Reference material lives in `ai-config/docs/knowledge/math-proofs-<topic>.md` (ai-config ADR-0020); save web-research findings there, not here.
 
 ## Quick Reference
 
@@ -70,7 +70,7 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 
 ## Branch Workflow
 
-Never commit proofs or tooling directly to `master`: use a feature branch in a worktree under `.worktrees/` and a PR. Docs-only changes (specs, plans, Backlog rows, ADRs) may go straight to `master`. Open PRs as drafts and run Phase 3 (`finishing-a-development-branch`) before marking ready, since auto-merge lands a green PR.
+Never commit proofs or tooling directly to `master`: use a feature branch in a worktree under `.worktrees/` and a PR. Docs-only changes (specs, plans, Backlog rows, ADRs) may go straight to `master`. Open PRs as drafts and run Phase 3 (`finishing-a-development-branch`) before marking ready; until sub-project B restores auto-merge behind ci-gate, the operator merges.
 
 ## Definition of Done
 

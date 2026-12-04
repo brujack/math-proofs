@@ -1,0 +1,18 @@
+name = "MathProofs"
+defaultTargets = ["MathProofs"]
+
+# Every implicit argument is declared: an auto-bound implicit can silently change
+# what a theorem statement means, and statement fidelity is this repo's main risk.
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+# Pinned to the commit behind Mathlib's v4.36.0 tag, not the tag name: a tag can move.
+# Bump with lean-toolchain in one PR (Mathlib bumps break proofs).
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
+
+[[lean_lib]]
+name = "MathProofs"

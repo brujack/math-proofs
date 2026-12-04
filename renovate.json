@@ -1,0 +1,98 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "The shared preset is INLINED rather than extended: github>brujack/ai-config//renovate-presets/default.json lives in a PRIVATE repo, and an unfetchable preset makes Renovate abandon a public repository at config-validation (measured in math). ai-config's renovate-presets/default.json remains the canonical text; re-sync by hand when it changes.",
+    "packageRules must BEGIN with the five canonical rules (renovate_preset_sync.py tests prefix equality).",
+    "Only github-actions is managed. Renovate has no Lean or Lake manager, so lean-toolchain and the Mathlib rev in lakefile.toml are bumped by hand, together, in one PR."
+  ],
+  "extends": [
+    "config:recommended"
+  ],
+  "enabledManagers": [
+    "github-actions"
+  ],
+  "pinDigests": true,
+  "schedule": [
+    "at any time"
+  ],
+  "labels": [
+    "renovate"
+  ],
+  "minimumReleaseAge": "14 days",
+  "packageRules": [
+    {
+      "matchManagers": [
+        "!terraform",
+        "!gomod"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "matchDepNames": [
+        "!python",
+        "!library/python",
+        "!docker.io/library/python"
+      ],
+      "matchPackageNames": [
+        "!actions/python-versions",
+        "!ruff",
+        "!zizmor"
+      ],
+      "groupName": "all non-major dependencies",
+      "automerge": true,
+      "automergeType": "pr",
+      "addLabels": [
+        "automerge-ok"
+      ]
+    },
+    {
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false
+    },
+    {
+      "matchManagers": [
+        "!terraform",
+        "!gomod"
+      ],
+      "matchUpdateTypes": [
+        "pin",
+        "pinDigest",
+        "digest"
+      ],
+      "matchDepNames": [
+        "!python",
+        "!library/python",
+        "!docker.io/library/python"
+      ],
+      "matchPackageNames": [
+        "!actions/python-versions",
+        "!ruff",
+        "!zizmor"
+      ],
+      "automerge": true,
+      "automergeType": "pr",
+      "addLabels": [
+        "automerge-ok"
+      ]
+    },
+    {
+      "description": "Python interpreter versions (any manager: setup-python, requires-python, .python-version, mise/asdf, poetry, FROM python) are never automerged; a human moves the related pins together (dotfiles#350).",
+      "matchDepNames": [
+        "python",
+        "library/python",
+        "docker.io/library/python"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "setup-python's interpreter source, matched by package name in case a Renovate version names its dependency differently.",
+      "matchPackageNames": [
+        "actions/python-versions"
+      ],
+      "automerge": false
+    }
+  ]
+}

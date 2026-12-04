@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# pre-push hook: runs the full suite (lint, then every proof) before a push reaches GitHub.
+# Permanent: fast local feedback, and CI minutes are spent only on checked proofs.
+set -e
+
+real_push=0
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    [[ "${local_sha}" != "0000000000000000000000000000000000000000" ]] && real_push=1
+done
+[[ "${real_push}" -eq 0 ]] && exit 0
+
+# --show-toplevel first: in a worktree it names the worktree, not the shared checkout.
+root="$(git rev-parse --show-toplevel)"
+printf 'Running make test locally (pre-push)...\n'
+make -C "${root}" test </dev/null

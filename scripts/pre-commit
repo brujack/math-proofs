@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# pre-commit hook: lint, then the ggshield secret scan.
+set -e
+make lint
+if command -v ggshield >/dev/null 2>&1; then
+    ggshield secret scan pre-commit
+else
+    printf 'SECRET SCAN DID NOT RUN: ggshield not found\n' >&2
+fi

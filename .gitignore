@@ -1,0 +1,36 @@
+# macOS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+.AppleDouble
+.LSOverride
+
+# Linux
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+
+# AI tool caches (Claude Code, Cursor, Firecrawl)
+.claude/cache/
+.claude/sessions/
+.claude/history.jsonl
+.claude/backups/
+.claude/projects/
+.claude/settings.local.json
+.firecrawl/
+
+# Secrets and credentials
+*.env
+.env.*
+!.env.example
+
+# Lean / Lake build output and fetched dependencies
+.lake/
+
+# Claude Code: track settings.json only; everything else is machine-local
+.claude/*
+!.claude/settings.json

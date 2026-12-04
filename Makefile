@@ -20,17 +20,28 @@ lint-shell:
 # ruff is pinned in requirements-dev.txt. Absent: CI fails closed; a local machine
 # degrades with the remedy named so it can still commit. The file list comes from
 # git (never `.`), so format --check cannot touch untracked or ignored files.
+#
+# A pyenv shim can pass `command -v` with no ruff behind it, so ruff must answer
+# `--version`; one whose version differs from the pin fails everywhere, since a
+# different ruff enforces a different rule set. pipefail is recipe-local: without it a
+# failed `git ls-files` hands xargs empty input and the lint passes having checked
+# nothing.
 lint-python:
-ifndef RUFF
-	@if [ -n "$${CI+set}" ]; then \
-		printf 'lint-python: ruff not found in CI; install it with pip install -r requirements-dev.txt\n' >&2; exit 1; \
-	else \
-		printf 'lint-python: ruff not found, skipped (pip install -r requirements-dev.txt)\n'; \
-	fi
-else
-	ruff check .
-	$(NOGIT) git ls-files -z '*.py' | xargs -0 -r ruff format --check
-endif
+	@set -o pipefail; \
+	ruff_bin='$(RUFF)'; \
+	if [[ -n "$$ruff_bin" ]] && ! "$$ruff_bin" --version >/dev/null 2>&1; then ruff_bin=''; fi; \
+	if [[ -z "$$ruff_bin" ]]; then \
+		if [[ -n "$${CI+set}" ]]; then \
+			printf 'lint-python: ruff not found in CI; install it with pip install -r requirements-dev.txt\n' >&2; exit 1; \
+		fi; \
+		printf 'lint-python: ruff not found, skipped (pip install -r requirements-dev.txt)\n'; exit 0; \
+	fi; \
+	want=$$(sed -n 's/^ruff==\(.*\)$$/\1/p' requirements-dev.txt); \
+	have=$$("$$ruff_bin" --version | awk '{print $$2}'); \
+	if [[ "$$have" != "$$want" ]]; then \
+		printf 'lint-python: ruff %s (%s) but requirements-dev.txt pins ruff==%s; put the repo .venv/bin first on PATH (pip install -r requirements-dev.txt in it)\n' "$$have" "$$ruff_bin" "$$want" >&2; exit 1; \
+	fi; \
+	"$$ruff_bin" check . && $(NOGIT) git ls-files -z '*.py' | xargs -0 -r "$$ruff_bin" format --check
 
 # --wfail is load-bearing: without it a proof containing `sorry` builds green
 # (measured at bootstrap: plain `lake build` exit 0, `--wfail` exit 1).

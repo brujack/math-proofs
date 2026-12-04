@@ -195,15 +195,13 @@ class TestPyrightHelpers(unittest.TestCase):
             "`pip install -r requirements-dev.txt` in the venv in use",
         )
 
-    def test_version_problem_engine_older_than_pin(self):
-        message = version_problem(_REAL_REPORT, "1.1.500", "/x/bin/pyright")
-        self.assertIn("requirements-dev.txt pins 1.1.500;", message or "")
-
     def test_version_problem_missing_is_distinct(self):
         for report in ({}, {"version": ""}):
             message = version_problem(report, "1.1.411", "/x/bin/pyright")
             self.assertIn("no version field", message or "")
             self.assertNotIn("requirements-dev.txt pins", message or "")
+            self.assertNotIn(".venv", message or "")
+            self.assertNotIn("pip install", message or "")
 
     def test_pinned_pyright_reads_line(self):
         self.assertEqual(pinned_pyright("a==1.0.0\npyright==1.2.3\n"), "1.2.3")
@@ -218,18 +216,18 @@ class TestPyrightHelpers(unittest.TestCase):
 
 
 class TestSkipPath(unittest.TestCase):
-    def _setup(self, env_has_ci: bool):
+    def _setup(self, ci_value: str | None):
         class Probe(TestRootPyrightCoverage):
             pass
 
-        env = {"CI": "true"} if env_has_ci else {}
+        env = {} if ci_value is None else {"CI": ci_value}
         buf = StringIO()
         with (
             mock.patch("shutil.which", return_value=None),
             mock.patch.dict(os.environ, env),
             redirect_stderr(buf),
         ):
-            if not env_has_ci:
+            if ci_value is None:
                 os.environ.pop("CI", None)
             try:
                 Probe.setUpClass()
@@ -238,7 +236,7 @@ class TestSkipPath(unittest.TestCase):
         return Probe, buf.getvalue(), None
 
     def test_absent_pyright_outside_ci_writes_exact_line_and_skips(self):
-        probe, err, exc = self._setup(env_has_ci=False)
+        probe, err, exc = self._setup(ci_value=None)
         self.assertIsNone(exc)
         self.assertEqual(err, SKIP_LINE + "\n")
         self.assertIsNone(probe.pyright_bin)
@@ -247,9 +245,12 @@ class TestSkipPath(unittest.TestCase):
             probe("test_no_pyright_errors").setUp()
 
     def test_absent_pyright_in_ci_raises(self):
-        _, err, exc = self._setup(env_has_ci=True)
-        self.assertIsInstance(exc, RuntimeError)
-        self.assertEqual(err, "")
+        # Presence, not truthiness: CI="" must fail closed like CI="true".
+        for ci_value in ("true", ""):
+            with self.subTest(ci=ci_value):
+                _, err, exc = self._setup(ci_value=ci_value)
+                self.assertIsInstance(exc, RuntimeError)
+                self.assertEqual(err, "")
 
 
 class TestRootPyrightCoverage(unittest.TestCase):

@@ -10,8 +10,8 @@ Stage 1 is structural and never needs lake; stage 2 resolves README cells.
 
 Exit codes: 0 clean, 1 findings or a failed cell resolution, 2 usage error, a
 malformed lakefile or manifest, or lake missing with cells. `--manifest-has-mathlib`
-is the exception: there 0 means mathlib is listed and 1 means it is not. Findings from stage 1 skip stage 2: they can flag the very paths
-stage 2 would build.
+is the exception: there 0 means mathlib is listed and 1 means it is not. Findings
+from stage 1 skip stage 2: they can flag the very paths stage 2 would build.
 
 Standard library only.
 """

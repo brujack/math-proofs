@@ -1,0 +1,36 @@
+name: @PROJECT@
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "@PROJECT@/**"
+      - "lakefile.toml"
+      - "lake-manifest.json"
+      - "lean-toolchain"
+      - "Makefile"
+      - "scripts/templates/project.yml"
+      - "scripts/check_project_readmes.py"
+      - ".github/actions/install-elan/**"
+      - ".github/workflows/@PROJECT@.yml"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-elan
+      - name: Check every proof
+        run: make build LIB=@LIB@
+      - name: Check the README
+        run: python3 scripts/check_project_readmes.py --project @PROJECT@

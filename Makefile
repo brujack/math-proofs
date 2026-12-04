@@ -1,9 +1,12 @@
 SHELL := /bin/bash
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg tests/make-build-git-env.sh
 
-.PHONY: lint lint-shell build test test-make install-hooks
+.PHONY: lint lint-shell lint-python build test test-make test-python install-hooks
 
-lint: lint-shell
+RUFF := $(shell command -v ruff 2>/dev/null)
+NOGIT := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE
+
+lint: lint-shell lint-python
 
 # A missing shellcheck degrades with the remedy named, so a machine without it
 # can still commit; CI installs a pinned, checksum-verified shellcheck.
@@ -13,6 +16,21 @@ lint-shell:
 	else \
 		printf 'lint-shell: shellcheck not found, skipped (install it, e.g. apt-get install shellcheck)\n'; \
 	fi
+
+# ruff is pinned in requirements-dev.txt. Absent: CI fails closed; a local machine
+# degrades with the remedy named so it can still commit. The file list comes from
+# git (never `.`), so format --check cannot touch untracked or ignored files.
+lint-python:
+ifndef RUFF
+	@if [ -n "$${CI+set}" ]; then \
+		printf 'lint-python: ruff not found in CI; install it with pip install -r requirements-dev.txt\n' >&2; exit 1; \
+	else \
+		printf 'lint-python: ruff not found, skipped (pip install -r requirements-dev.txt)\n'; \
+	fi
+else
+	ruff check .
+	$(NOGIT) git ls-files -z '*.py' | xargs -0 -r ruff format --check
+endif
 
 # --wfail is load-bearing: without it a proof containing `sorry` builds green
 # (measured at bootstrap: plain `lake build` exit 0, `--wfail` exit 1).
@@ -30,7 +48,10 @@ build:
 test-make:
 	bash tests/make-build-git-env.sh
 
-test: lint test-make build
+test-python:
+	$(NOGIT) python3 -m unittest discover -s tests -p 'test_*.py'
+
+test: lint test-make test-python build
 
 install-hooks:
 	cp scripts/pre-commit .git/hooks/pre-commit

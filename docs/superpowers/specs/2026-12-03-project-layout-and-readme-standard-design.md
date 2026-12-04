@@ -286,5 +286,5 @@ Stopped: reviewer recommended stopping in round 1
 
 ### Verifications
 
-- V1: no evidence recorded
-- V2: no evidence recorded
+- V1: PASS. Red: `scripts` run 47446459892 at 10e4c3b (a deliberately broken lean-probe fixture cell) concluded `failure`; `StageTwoLeanTests` failed with `check_project_readmes: cell resolution failed: error: ...` (test_ordinary_and_protected_cells_resolve, test_project_flag_resolves_the_one_project, test_sorry_after_a_successful_run_is_rejected, test_wrong_module_names_the_actual_one). Green: run 47446762123 at 90fa340 (the revert) concluded `success` with a real `lake`. Both run URLs are in PR #3's body; https://github.com/brujack/math-proofs/actions/runs/47446459892 and https://github.com/brujack/math-proofs/actions/runs/47446762123
+- V2: PASS (2026-12-04, master 4fc04e1, after PR #3 merged). With `command -v lake` empty (PATH `/usr/local/bin:/usr/bin:/bin`), `python3 scripts/check_project_readmes.py` printed `0 projects checked, 0 cells resolved` and exited 0.

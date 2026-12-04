@@ -1,5 +1,7 @@
 # Project Layout and README Standard (sub-project A) Implementation Plan
 
+> **Status: DONE** — merged as 4fc04e1 (PR #3, 2026-12-04).
+
 spec: docs/superpowers/specs/2026-12-03-project-layout-and-readme-standard-design.md
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -13,7 +15,7 @@ spec: docs/superpowers/specs/2026-12-03-project-layout-and-readme-standard-desig
 ## Global Constraints
 
 - Prerequisite: math-proofs PR #2 (`ci/harden-checkout`, owned by the math-proofs session) is merged before Phase 2 starts. Branch `feat/project-layout` from that `origin/master` in worktree `.worktrees/project-layout`. Until R28 is in the branch, never push from the worktree: a worktree pre-push exports `GIT_DIR` and `lake` rewrote the shared `.git` config on 2026-12-04.
-- Port sources are math at commit `ab38252` (`/home/bruce/git-repos/personal/math`): read the file there, copy what the task names, change only what the task names.
+- Port sources are math at commit `ab38252` (the sibling `math` checkout): read the file there, copy what the task names, change only what the task names.
 - Root Python runs from `.venv` (created in Task 1): prefix every gate with `PATH="$PWD/.venv/bin:$HOME/.elan/bin:$PATH"`. Host pyright is 1.1.414 and host ruff 0.17.5, which differ from the pins: never use them.
 - Pins: `ruff==0.17.4`, `pyright==1.1.411`, `pyyaml==6.0.3`; elan 4.4.0, sha256 `0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2`; `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7`; `actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7` with `python-version: "3.14"`.
 - Every subprocess that runs `lake` or `make build` strips `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE` (R28 for the Makefile; the same rule for the checker and the hook).

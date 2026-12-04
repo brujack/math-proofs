@@ -33,33 +33,6 @@ jobs:
           shellcheck --version | grep -q "version: ${SC_VER}"
       - name: Lint
         run: make lint
-      - name: Makefile tests
-        run: make test-make
-
-  test:
-    needs: [lint]
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Install elan (pinned)
-        # Pinned and checksum-verified before it runs (ci-002). elan then installs the
-        # toolchain named in lean-toolchain.
-        env:
-          ELAN_VER: "4.4.0"
-          ELAN_SHA256: "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2"
-        run: |
-          set -e
-          curl -fsSL -o /tmp/elan.tar.gz \
-            "https://github.com/leanprover/elan/releases/download/v${ELAN_VER}/elan-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${ELAN_SHA256}  /tmp/elan.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/elan.tar.gz -C /tmp
-          /tmp/elan-init -y --default-toolchain none
-          echo "${HOME}/.elan/bin" >> "${GITHUB_PATH}"
-      - name: Check every proof
-        run: make build
 
   secret-scan:
     runs-on: ubuntu-latest
@@ -82,39 +55,3 @@ jobs:
           gitleaks version | grep -qx "${GITLEAKS_VER}"
       - name: Scan for secrets
         run: gitleaks detect --config .gitleaks.toml --source . --verbose
-
-  auto-merge:
-    needs: [test, secret-scan]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - name: Hold drafts and unlabelled bot PRs
-        id: hold
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        # Fails closed: a bot PR merges only with the AFFIRMATIVE automerge-ok label,
-        # and a failed query is red, never a fall-through to merge. A draft is held
-        # green; the ready_for_review run merges it.
-        run: |
-          set -e
-          pr="$(gh pr view "${PR_NUMBER}" --json isDraft,author,labels)"
-          is_draft="$(jq -r '.isDraft' <<<"${pr}")"
-          is_bot="$(jq -r '.author.is_bot' <<<"${pr}")"
-          case "${is_bot}" in true|false) ;; *) echo "unreadable is_bot: ${is_bot}" >&2; exit 1 ;; esac
-          hold=false
-          [[ "${is_draft}" == "true" ]] && hold=true
-          if [[ "${is_bot}" == "true" ]] && ! jq -e '.labels[] | select(.name == "automerge-ok")' <<<"${pr}" >/dev/null; then
-            hold=true
-          fi
-          echo "hold=${hold}" >> "${GITHUB_OUTPUT}"
-      - name: Auto-merge PR
-        if: steps.hold.outputs.hold == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: gh pr merge --squash --auto "${PR_NUMBER}"

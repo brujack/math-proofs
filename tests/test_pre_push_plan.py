@@ -176,6 +176,16 @@ def _git(repo: Path, *args: str) -> str:
 
 _STUB = """#!/bin/bash
 printf '%s %s\\n' "$(basename "$0")" "$*" >> "${STUB_LOG}"
+# Portable (no /proc): fd 0 is /dev/null when device, inode and rdev match. The real
+# python3 is used, not this directory's logging wrapper; it inherits the stub's stdin.
+if "${REAL_PYTHON3}" -c 'import os, sys
+a = os.fstat(0)
+b = os.stat("/dev/null")
+sys.exit(0 if (a.st_dev, a.st_ino, a.st_rdev) == (b.st_dev, b.st_ino, b.st_rdev) else 1)'; then
+    printf '%s devnull\\n' "$(basename "$0")" >> "${STUB_STDIN_LOG}"
+else
+    printf '%s open-stdin\\n' "$(basename "$0")" >> "${STUB_STDIN_LOG}"
+fi
 for v in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; do
     [[ -n "${!v+set}" ]] && printf 'ENV %s %s=%s\\n' "$(basename "$0")" "${v}" "${!v}" >> "${STUB_LOG}"
 done
@@ -245,6 +255,8 @@ class HookIntegration(unittest.TestCase):
             stub.chmod(0o755)
         self.log = tmp / "log"
         self.log.write_text("", encoding="utf-8")
+        self.stdin_log = tmp / "stdin-log"
+        self.stdin_log.write_text("", encoding="utf-8")
         self.real_python = shutil.which("python3") or sys.executable
 
     def _path_without_lake(self) -> str:
@@ -273,11 +285,13 @@ class HookIntegration(unittest.TestCase):
         remote_sha: str | None = None,
         lake: bool = True,
         refs: list[tuple[str, str]] | None = None,
+        path_prefix: Path | None = None,
         checker_exit: int = 0,
         extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         env = _clean_env()
         env["STUB_LOG"] = str(self.log)
+        env["STUB_STDIN_LOG"] = str(self.stdin_log)
         env["REAL_PYTHON3"] = self.real_python
         env["STUB_CHECKER_EXIT"] = str(checker_exit)
         if lake:
@@ -286,6 +300,8 @@ class HookIntegration(unittest.TestCase):
             )
         else:
             env["PATH"] = self._path_without_lake()
+        if path_prefix is not None:
+            env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
         env.update(extra_env or {})
         pushed = refs or [(local_sha, remote_sha or ZERO)]
         line = "".join(
@@ -577,6 +593,48 @@ class HookIntegration(unittest.TestCase):
         result = self._run(sha, None)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CLAUDE.md byte ceiling", result.stderr)
+
+    def test_make_runs_with_stdin_from_dev_null(self) -> None:
+        sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        seen = self.stdin_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(seen, ["make devnull", "make devnull"])
+
+    def test_failed_lakefile_ls_tree_fails_push(self) -> None:
+        sha = self._commit({"docs/a.md": "x\n"})
+        wrapper_dir = Path(self._tmp.name) / "gitwrap"
+        wrapper_dir.mkdir()
+        real_git = shutil.which("git")
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            "#!/bin/bash\n"
+            'if [[ " $* " == *" ls-tree "* && " $* " == *" lakefile.toml"* ]]; then\n'
+            "    exit 128\n"
+            "fi\n"
+            f'exec "{real_git}" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        result = self._run(sha, self.base, path_prefix=wrapper_dir)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot read the tree of", result.stderr)
+        self.assertEqual(self._calls(), [])
+
+    def test_annotated_tag_pushed_with_its_commit_passes(self) -> None:
+        sha = self._commit({"docs/a.md": "x\n"})
+        _git(self.repo, "tag", "-a", "v1", "-m", "release", sha)
+        tag_object = _git(self.repo, "rev-parse", "v1")
+        self.assertNotEqual(tag_object, sha)
+        result = self._run(sha, refs=[(sha, self.base), (tag_object, ZERO)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any("--stage 1" in c for c in self._calls()), self._calls())
+
+    def test_unpeelable_sha_fails_push(self) -> None:
+        tree = _git(self.repo, "rev-parse", "HEAD^{tree}")
+        result = self._run(tree, self.base)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self._calls(), [])
 
     def test_git_dir_decoy_never_reaches_make_or_checker(self) -> None:
         sha = self._commit({"euclid/Euclid.lean": "-- x\n", "tests/t.py": "x = 1\n"})

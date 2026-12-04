@@ -179,8 +179,16 @@ root="$(git rev-parse --show-toplevel)" || exit 1
 cd "${root}" || exit 1
 
 refs="$(cat)"
-while read -r _local_ref local_sha _remote_ref remote_sha; do
-    [[ -z "${local_sha}" || "${local_sha}" == "${ZERO_SHA}" ]] && continue
+while read -r _local_ref pushed_sha _remote_ref remote_sha; do
+    [[ -z "${pushed_sha}" || "${pushed_sha}" == "${ZERO_SHA}" ]] && continue
+
+    # An annotated tag's sha is the tag object, which is never HEAD and has no tree of
+    # its own to diff: peel every pushed sha to its commit (a branch or a lightweight
+    # tag peels to itself) and use that commit from here on.
+    local_sha="$(git rev-parse --verify "${pushed_sha}^{commit}")" || {
+        printf 'pre-push: cannot resolve %s to a commit\n' "${pushed_sha}" >&2
+        exit 1
+    }
 
     commits="$(pushed_commits "${local_sha}" "${remote_sha}")" || {
         printf 'pre-push: cannot list the commits of %s\n' "${local_sha}" >&2

@@ -16,7 +16,7 @@ Master status index for all specs and implementation plans in this directory.
 
 | Date         | Plan | Spec | Status |
 | ------------ | ---- | ---- | ------ |
-| 2026-12-03 | A: project layout and README standard (plan pending) | [spec](specs/2026-12-03-project-layout-and-readme-standard-design.md) | Pending |
+| 2026-12-03 | [A: project layout and README standard](plans/2026-12-04-project-layout-and-readme-standard.md) | [spec](specs/2026-12-03-project-layout-and-readme-standard-design.md) | Pending |
 
 ## Backlog
 

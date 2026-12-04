@@ -8,8 +8,9 @@ The `[[lean_lib]]` entries of `lakefile.toml` are the only project list; every
 project directory, README, CLAUDE.md and workflow must correspond to one.
 Stage 1 is structural and never needs lake; stage 2 resolves README cells.
 
-Exit codes: 0 clean, 1 findings or a failed cell resolution, 2 usage error or lake
-missing with cells. Findings from stage 1 skip stage 2: they can flag the very paths
+Exit codes: 0 clean, 1 findings or a failed cell resolution, 2 usage error, a
+malformed lakefile or manifest, or lake missing with cells. `--manifest-has-mathlib`
+is the exception: there 0 means mathlib is listed and 1 means it is not. Findings from stage 1 skip stage 2: they can flag the very paths
 stage 2 would build.
 
 Standard library only.
@@ -784,8 +785,8 @@ def _kill_group(proc: "subprocess.Popen[str]") -> None:
 def _exec(root: Path, argv: list[str]) -> tuple[int, str]:
     """Run `argv` in `root` without git's repository variables (lake runs git on its
     packages, and a worktree hook exports `GIT_DIR`); returns the exit code and
-    the combined output. The child leads its own process group, so a timeout kills
-    what make and lake spawned, not just the direct child."""
+    the combined output. The child leads its own process group, so a timeout or an
+    interrupt kills what make and lake spawned, not just the direct child."""
     env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
     try:
         proc = subprocess.Popen(

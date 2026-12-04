@@ -10,7 +10,7 @@ The operator's requirement is that math-proofs look like `math` structurally, wi
 ## Decision
 
 1. **One project is one headline theorem** (`euclid/`, `fermat-little/`), a top-level kebab-case directory holding `<Lib>.lean` (the directory name in UpperCamelCase) plus `README.md` and `CLAUDE.md`. The root README groups projects by topic.
-2. **The `[[lean_lib]]` entries in `lakefile.toml` are the only project list**, each with `srcDir = "<project>"`. The checker derives the list from them and fails when a directory, README, CLAUDE.md, workflow or root README row disagrees.
+2. **The `[[lean_lib]]` entries in `lakefile.toml` are the only project list**, each with `srcDir = "<project>"`, and `defaultTargets` names exactly those libraries, so a plain `make build` builds every project. The checker derives the list from them and fails when a directory, README, CLAUDE.md, workflow or root README row disagrees.
 3. **Eight-section project README**, math's nine adapted for proofs: What it proves, Quick start, The mathematics, The proof in Lean, Axioms, Statement fidelity, Build and test, References. Usage is dropped; Performance becomes Axioms; Correctness becomes Statement fidelity. The root README has five sections: Projects, Quick Reference, Development Setup, Architectural Decisions, License.
 4. **The checker asks Lean to resolve math-to-Lean cells.** `scripts/check_project_readmes.py` runs in two stages:
    - Stage 1 is structural and never needs lake: headings and order, badge, links, references, the project list, cell grammar and the import rule.

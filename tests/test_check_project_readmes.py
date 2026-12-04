@@ -1,14 +1,19 @@
 """Tests for scripts/check_project_readmes.py: lakefile and manifest parsing, the
 naming rule, the project-list correspondence check, the stage-1 README, root README
-and import checks, and the CLI flags."""
+and import checks, the CLI flags, and stage-2 cell resolution against the core-Lean
+fixture in tests/fixtures/lean-probe."""
 
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -562,9 +567,14 @@ class MainTests(RepoCase):
 
     def test_default_runs_both_stages(self) -> None:
         self.project("euclid")
-        self.assertEqual(
-            self.run_main()[:2], (0, "1 projects checked, 0 cells resolved\n")
-        )
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+        with (
+            mock.patch.object(cpr.subprocess, "run", run),
+            mock.patch.object(cpr.shutil, "which", return_value="/fake/lake"),
+        ):
+            result = self.run_main()[:2]
+        self.assertEqual(result, (0, "1 projects checked, 1 cells resolved\n"))
+        self.assertEqual(run.call_count, 3)
 
 
 class MarkdownHelperTests(unittest.TestCase):
@@ -1736,6 +1746,479 @@ class Stage1MainTests(RepoCase):
             self.run_main("--stage", "1"),
             (0, "1 projects checked, 0 cells resolved\n", ""),
         )
+
+
+# --- stage 2 -----------------------------------------------------------------
+
+FIXTURE = REPO_ROOT / "tests" / "fixtures" / "lean-probe"
+SKIP_LINE = "stage-2 tests skipped: lake not found (install elan)"
+GIT_DECOYS = {
+    "GIT_DIR": "/decoy/git-dir",
+    "GIT_WORK_TREE": "/decoy/work-tree",
+    "GIT_COMMON_DIR": "/decoy/common-dir",
+    "GIT_INDEX_FILE": "/decoy/index",
+}
+CHECK_FILE = ".lake/readme-check/Check.lean"
+NO_LAKE_PATH = "/nonexistent-path-without-lake"
+
+EXPECT_MODULE = """\
+open Lean in
+def expectModule (cell : String) (decl mod : Name) : CoreM Unit := do
+  let env ← getEnv
+  match env.getModuleIdxFor? decl with
+  | none => throwError "cell {cell}: unknown declaration"
+  | some idx =>
+    let actual := env.header.moduleNames[idx.toNat]!
+    if actual != mod then
+      throwError "cell {cell}: declared in {actual}"
+"""
+
+_skip_announced = False
+
+
+def lake_or_skip(case: unittest.TestCase) -> None:
+    """Math's presence rule: lake absent and `CI` unset skips, announced once;
+    `CI` set to any value (presence, not truthiness) with lake absent fails."""
+    global _skip_announced
+    if shutil.which("lake") is not None:
+        return
+    if "CI" in os.environ:
+        case.fail("lake not found but CI is set; install elan")
+    if not _skip_announced:
+        _skip_announced = True
+        print(SKIP_LINE, file=sys.stderr)
+    case.skipTest(SKIP_LINE)
+
+
+def set_cells(case: RepoCase, project: str, *cell_texts: str) -> None:
+    """Replace the README's single generated Lean row with one row per cell."""
+    lib = cpr.lib_name(project)
+    rows = "\n".join(
+        f"| {n} | Step {n} | `{text}` |" for n, text in enumerate(cell_texts, 1)
+    )
+    case.edit(
+        f"{project}/README.md", f"| 1 | The theorem | `{lib}.lean:{lib}.thm` |", rows
+    )
+
+
+class FakeRun:
+    """Stands in for `subprocess.run`: records each call, answers from `answer`."""
+
+    def __init__(self, answer=None) -> None:
+        self.calls: list[tuple[list[str], dict[str, Any]]] = []
+        self.answer = answer
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append((list(argv), kwargs))
+        if self.answer is not None:
+            result = self.answer(list(argv), kwargs)
+            if isinstance(result, tuple):
+                return subprocess.CompletedProcess(argv, result[0], result[1], "")
+            return result
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    @property
+    def argvs(self) -> list[list[str]]:
+        return [argv for argv, _ in self.calls]
+
+
+class FakeStageTwoTests(RepoCase):
+    """Stage 2's orchestration with `subprocess.run` and `lake` faked."""
+
+    def run_stage_two(self, fake: FakeRun, *argv: str) -> tuple[int, str, str]:
+        with (
+            mock.patch.object(cpr.subprocess, "run", fake),
+            mock.patch.object(cpr.shutil, "which", return_value="/fake/lake"),
+        ):
+            return self.run_main(*argv)
+
+    def check_lean(self) -> str:
+        return (self.root / CHECK_FILE).read_text(encoding="utf-8")
+
+    def lean_error_for(self, needle: str, message: str):
+        """An `answer` that fails `lake env lean` on the Check.lean line holding `needle`."""
+
+        def answer(argv: list[str], _kwargs: object):
+            if argv[:3] != ["lake", "env", "lean"]:
+                return (0, "")
+            lines = self.check_lean().splitlines()
+            line = next(i for i, text in enumerate(lines, 1) if needle in text)
+            return (1, f"{CHECK_FILE}:{line}:0: error: {message}\n")
+
+        return answer
+
+    def test_command_sequence_and_check_file(self) -> None:
+        self.project("euclid")
+        fake = FakeRun()
+        result = self.run_stage_two(fake)
+        self.assertEqual(result, (0, "1 projects checked, 1 cells resolved\n", ""))
+        self.assertEqual(
+            fake.argvs,
+            [
+                [
+                    "make",
+                    "-C",
+                    str(self.root),
+                    "-f",
+                    str(REPO_ROOT / "Makefile"),
+                    "build",
+                    "LIB=Euclid",
+                ],
+                ["lake", "build", "--wfail", "Euclid"],
+                ["lake", "env", "lean", CHECK_FILE],
+            ],
+        )
+        self.assertEqual({str(k["cwd"]) for _, k in fake.calls}, {str(self.root)})
+        self.assertFalse(any(k.get("shell") for _, k in fake.calls))
+        self.assertEqual(
+            self.check_lean(),
+            "import Lean\nimport Euclid\nset_option autoImplicit false\n\n"
+            + EXPECT_MODULE
+            + '\n#eval expectModule "Euclid:Euclid.thm" `Euclid.thm `Euclid\n',
+        )
+
+    def test_module_name_and_one_build_per_module(self) -> None:
+        self.project("euclid")
+        self.write("euclid/Euclid/Deep.lean", "")
+        set_cells(
+            self,
+            "euclid",
+            "Euclid/Deep.lean:Euclid.a",
+            "Euclid/Deep.lean:Euclid.b",
+            "Euclid.lean:Euclid.c",
+        )
+        fake = FakeRun()
+        self.assertEqual(
+            self.run_stage_two(fake)[:2], (0, "1 projects checked, 3 cells resolved\n")
+        )
+        builds = [a for a in fake.argvs if a[:3] == ["lake", "build", "--wfail"]]
+        self.assertEqual(
+            builds,
+            [
+                ["lake", "build", "--wfail", "Euclid.Deep"],
+                ["lake", "build", "--wfail", "Euclid"],
+            ],
+        )
+        self.assertIn("import Euclid.Deep\n", self.check_lean())
+
+    def test_git_variables_never_reach_a_subprocess(self) -> None:
+        self.project("euclid")
+        fake = FakeRun()
+        with mock.patch.dict(os.environ, GIT_DECOYS):
+            self.run_stage_two(fake)
+        self.assertEqual(len(fake.calls), 3)
+        for argv, kwargs in fake.calls:
+            env = kwargs["env"]
+            self.assertIsInstance(env, dict)
+            self.assertEqual(set(GIT_DECOYS) & set(env), set(), argv)
+            self.assertIn("PATH", env)
+
+    def test_stage_1_flag_never_invokes_anything(self) -> None:
+        self.project("euclid")
+        fake = FakeRun()
+        result = self.run_stage_two(fake, "--stage", "1")
+        self.assertEqual(result, (0, "1 projects checked, 0 cells resolved\n", ""))
+        self.assertEqual(fake.calls, [])
+
+    def test_project_scopes_stage_two_only(self) -> None:
+        self.project("euclid")
+        self.project("fermat-little")
+        fake = FakeRun()
+        result = self.run_stage_two(fake, "--project", "fermat-little")
+        self.assertEqual(result, (0, "2 projects checked, 1 cells resolved\n", ""))
+        self.assertEqual(fake.argvs[0][-1], "LIB=FermatLittle")
+        self.assertNotIn("Euclid", self.check_lean())
+
+    def test_project_still_checks_whole_tree(self) -> None:
+        self.project("euclid")
+        self.project("fermat-little")
+        (self.root / "euclid/CLAUDE.md").unlink()
+        fake = FakeRun()
+        code, out, _ = self.run_stage_two(fake, "--project", "fermat-little")
+        self.assertEqual((code, out), (1, "euclid/CLAUDE.md is missing\n"))
+
+    def test_no_cells_never_invokes_lake_or_make(self) -> None:
+        self.write("README.md", root_readme([]))
+        fake = FakeRun()
+        result = self.run_stage_two(fake)
+        self.assertEqual(result, (0, "0 projects checked, 0 cells resolved\n", ""))
+        self.assertEqual(fake.calls, [])
+        self.assertFalse((self.root / CHECK_FILE).exists())
+
+    def test_stage_1_findings_skip_stage_two(self) -> None:
+        self.project("euclid")
+        self.edit("euclid/README.md", "## Axioms\n\n", "")
+        fake = FakeRun()
+        self.assertEqual(self.run_stage_two(fake)[0], 1)
+        self.assertEqual(fake.calls, [])
+
+    def test_lake_absent_with_cells_exits_2(self) -> None:
+        self.project("euclid")
+        fake = FakeRun()
+        with (
+            mock.patch.object(cpr.subprocess, "run", fake),
+            mock.patch.dict(os.environ, {"PATH": NO_LAKE_PATH}),
+        ):
+            result = self.run_main()
+        self.assertEqual(
+            result,
+            (
+                2,
+                "",
+                "check_project_readmes: lake not found; cells cannot be resolved\n",
+            ),
+        )
+        self.assertEqual(fake.calls, [])
+
+    def test_lake_absent_without_cells_exits_0(self) -> None:
+        self.write("README.md", root_readme([]))
+        fake = FakeRun()
+        with (
+            mock.patch.object(cpr.subprocess, "run", fake),
+            mock.patch.dict(os.environ, {"PATH": NO_LAKE_PATH}),
+        ):
+            result = self.run_main()
+        self.assertEqual(result, (0, "0 projects checked, 0 cells resolved\n", ""))
+        self.assertEqual(fake.calls, [])
+
+    def test_lake_absent_stage_1_is_not_an_error(self) -> None:
+        self.project("euclid")
+        with mock.patch.dict(os.environ, {"PATH": NO_LAKE_PATH}):
+            result = self.run_main("--stage", "1")
+        self.assertEqual(result, (0, "1 projects checked, 0 cells resolved\n", ""))
+
+    def test_build_failure_reports_first_error_line(self) -> None:
+        self.project("euclid")
+        fake = FakeRun(
+            lambda argv, _k: (2, "info: starting\nerror: boom\nerror: later\n")
+        )
+        code, out, err = self.run_stage_two(fake)
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "check_project_readmes: cell resolution failed: error: boom\n"),
+        )
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_failure_without_error_word_reports_first_nonempty_line(self) -> None:
+        self.project("euclid")
+        fake = FakeRun(lambda argv, _k: (2, "\n  odd failure  \nsecond\n"))
+        err = self.run_stage_two(fake)[2]
+        self.assertEqual(
+            err, "check_project_readmes: cell resolution failed: odd failure\n"
+        )
+
+    def test_failure_with_no_output_still_fails(self) -> None:
+        self.project("euclid")
+        fake = FakeRun(lambda argv, _k: (3, ""))
+        code, _, err = self.run_stage_two(fake)
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            err.startswith("check_project_readmes: cell resolution failed: ")
+        )
+        self.assertIn("exited 3", err)
+
+    def test_module_build_failure_fails(self) -> None:
+        self.project("euclid")
+        fake = FakeRun(
+            lambda argv, _k: (
+                (1, "error: bad module\n") if argv[:2] == ["lake", "build"] else (0, "")
+            )
+        )
+        code, _, err = self.run_stage_two(fake)
+        self.assertEqual(
+            (code, err),
+            (1, "check_project_readmes: cell resolution failed: error: bad module\n"),
+        )
+
+    def test_timeout_fails_closed(self) -> None:
+        self.project("euclid")
+
+        def answer(argv: list[str], kwargs: dict[str, Any]):
+            raise subprocess.TimeoutExpired(argv, 1800)
+
+        code, _, err = self.run_stage_two(FakeRun(answer))
+        self.assertEqual(code, 1)
+        self.assertIn("cell resolution failed: ", err)
+        self.assertIn("timed out after 1800", err)
+
+    def test_every_call_has_a_timeout(self) -> None:
+        self.project("euclid")
+        fake = FakeRun()
+        self.run_stage_two(fake)
+        self.assertEqual({k["timeout"] for _, k in fake.calls}, {1800})
+
+    def test_lean_error_maps_to_its_cell(self) -> None:
+        self.project("euclid")
+        self.write("euclid/Euclid/Deep.lean", "")
+        set_cells(
+            self, "euclid", "Euclid.lean:Euclid.ok", "Euclid/Deep.lean:Euclid.bad"
+        )
+        fake = FakeRun(
+            self.lean_error_for(
+                "Euclid.bad", "cell Euclid.Deep:Euclid.bad: unknown declaration"
+            )
+        )
+        code, out, err = self.run_stage_two(fake)
+        self.assertEqual(
+            (code, out, err),
+            (
+                1,
+                (
+                    "euclid/README.md: From math to Lean cell Euclid/Deep.lean:Euclid.bad "
+                    "does not resolve: cell Euclid.Deep:Euclid.bad: unknown declaration\n"
+                ),
+                "",
+            ),
+        )
+
+    def test_unmapped_lean_error_is_a_resolution_failure(self) -> None:
+        self.project("euclid")
+        fake = FakeRun(self.lean_error_for("import Lean", "unknown module prefix"))
+        code, out, err = self.run_stage_two(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertEqual(
+            err,
+            f"check_project_readmes: cell resolution failed: {CHECK_FILE}:1:0: "
+            "error: unknown module prefix\n",
+        )
+
+    def test_nonzero_lean_exit_without_error_line_fails(self) -> None:
+        self.project("euclid")
+        fake = FakeRun(
+            lambda argv, _k: (
+                (1, "lean crashed\n")
+                if argv[:3] == ["lake", "env", "lean"]
+                else (0, "")
+            )
+        )
+        code, out, err = self.run_stage_two(fake)
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "check_project_readmes: cell resolution failed: lean crashed\n"),
+        )
+
+    def test_zero_lean_exit_with_stray_output_passes(self) -> None:
+        self.project("euclid")
+        fake = FakeRun(
+            lambda argv, _k: (
+                (0, "warning: noise\n")
+                if argv[:3] == ["lake", "env", "lean"]
+                else (0, "")
+            )
+        )
+        self.assertEqual(self.run_stage_two(fake)[0], 0)
+
+
+class StageTwoLeanTests(RepoCase):
+    """Stage 2 against real Lean on a temporary copy of the lean-probe fixture."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        lake_or_skip(self)
+        self.project("probe")
+        shutil.rmtree(self.root / "probe")
+        shutil.copytree(
+            FIXTURE,
+            self.root / "probe",
+            ignore=shutil.ignore_patterns(
+                ".lake", "lakefile.toml", "lake-manifest.json", "lean-toolchain"
+            ),
+        )
+        self.write("probe/README.md", good_readme("probe"))
+        self.write("probe/CLAUDE.md", "# probe\n")
+        for name in ("lake-manifest.json", "lean-toolchain"):
+            shutil.copy(FIXTURE / name, self.root / name)
+
+    def cite(self, *cell_texts: str) -> None:
+        set_cells(self, "probe", *cell_texts)
+
+    def test_fixture_toolchain_equals_roots(self) -> None:
+        self.assertEqual(
+            (FIXTURE / "lean-toolchain").read_bytes(),
+            (REPO_ROOT / "lean-toolchain").read_bytes(),
+        )
+
+    def test_ordinary_and_protected_cells_resolve(self) -> None:
+        self.cite(
+            "Probe/A.lean:Probe.a",
+            "Probe/A.lean:Probe.A.p",
+            "Probe/B.lean:Probe.b",
+        )
+        self.assertEqual(
+            self.run_main(), (0, "1 projects checked, 3 cells resolved\n", "")
+        )
+
+    def test_project_flag_resolves_the_one_project(self) -> None:
+        self.cite("Probe/A.lean:Probe.a")
+        code, out, err = self.run_main("--project", "probe")
+        self.assertEqual((code, err), (0, ""))
+        self.assertRegex(out, r"^1 projects checked, [1-9]\d* cells resolved\n$")
+
+    def test_undeclared_project_exits_2(self) -> None:
+        self.cite("Probe/A.lean:Probe.a")
+        code, _, err = self.run_main("--project", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn("--project nope is not a declared project", err)
+
+    def test_missing_name_is_unknown_declaration(self) -> None:
+        self.cite("Probe/A.lean:Probe.nope")
+        self.assertEqual(
+            self.run_main(),
+            (
+                1,
+                (
+                    "probe/README.md: From math to Lean cell Probe/A.lean:Probe.nope "
+                    "does not resolve: cell Probe.A:Probe.nope: unknown declaration\n"
+                ),
+                "",
+            ),
+        )
+
+    def test_wrong_module_names_the_actual_one(self) -> None:
+        self.cite("Probe/B.lean:Probe.a")
+        self.assertEqual(
+            self.run_main(),
+            (
+                1,
+                (
+                    "probe/README.md: From math to Lean cell Probe/B.lean:Probe.a "
+                    "does not resolve: cell Probe.B:Probe.a: declared in Probe.A\n"
+                ),
+                "",
+            ),
+        )
+
+    def test_missing_path_is_a_stage_1_finding(self) -> None:
+        self.cite("Probe/Nope.lean:Probe.a")
+        code, out, err = self.run_main()
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(
+            out,
+            "probe/README.md: From math to Lean cell path Probe/Nope.lean "
+            "is not a file under probe/\n",
+        )
+
+    def test_broken_module_fails_the_build_with_leans_text(self) -> None:
+        self.cite("Probe/Broken.lean:Probe.broken")
+        code, out, err = self.run_main()
+        self.assertEqual((code, out), (1, ""))
+        self.assertTrue(
+            err.startswith("check_project_readmes: cell resolution failed: "), err
+        )
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertIn("Broken.lean", err)
+        self.assertIn("error", err)
+
+    def test_sorry_after_a_successful_run_is_rejected(self) -> None:
+        self.cite("Probe/A.lean:Probe.a")
+        self.assertEqual(self.run_main()[0], 0)
+        with (self.root / "probe/Probe/A.lean").open("a", encoding="utf-8") as handle:
+            handle.write("\ntheorem Probe.s : 1 = 1 := sorry\n")
+        code, out, err = self.run_main()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("cell resolution failed: ", err)
+        self.assertIn("declaration uses `sorry`", err)
 
 
 if __name__ == "__main__":

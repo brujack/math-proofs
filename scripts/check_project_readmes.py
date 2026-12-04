@@ -8,7 +8,9 @@ The `[[lean_lib]]` entries of `lakefile.toml` are the only project list; every
 project directory, README, CLAUDE.md and workflow must correspond to one.
 Stage 1 is structural and never needs lake; stage 2 resolves README cells.
 
-Exit codes: 0 clean, 1 findings, 2 usage error or lake missing with cells.
+Exit codes: 0 clean, 1 findings or a failed cell resolution, 2 usage error or lake
+missing with cells. Findings from stage 1 skip stage 2: they can flag the very paths
+stage 2 would build.
 
 Standard library only.
 """
@@ -16,7 +18,10 @@ Standard library only.
 import argparse
 import json
 import logging
+import os
 import re
+import shutil
+import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -673,6 +678,157 @@ def check_root(root: Path) -> list[str]:
     return findings + _check_links(root, readme, skip_github=True)
 
 
+# --- stage 2: cell resolution -----------------------------------------------
+
+GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+# Generous: a Mathlib build in a project's CI can be long.
+BUILD_TIMEOUT = 1800
+CHECK_FILE = Path(".lake") / "readme-check" / "Check.lean"
+DIAGNOSTIC_RE = re.compile(r"\b(?:error|warning)\b")
+LEAN_ERROR_RE = re.compile(r"Check\.lean:(\d+):\d+: error: (.*)")
+# Lean decides where a declaration lives: `getModuleIdxFor?` is the whole check.
+CHECK_PRELUDE = """\
+import Lean
+{imports}
+set_option autoImplicit false
+
+open Lean in
+def expectModule (cell : String) (decl mod : Name) : CoreM Unit := do
+  let env ← getEnv
+  match env.getModuleIdxFor? decl with
+  | none => throwError "cell {{cell}}: unknown declaration"
+  | some idx =>
+    let actual := env.header.moduleNames[idx.toNat]!
+    if actual != mod then
+      throwError "cell {{cell}}: declared in {{actual}}"
+"""
+
+# (project, path, name) of one README cell.
+Cell = tuple[str, str, str]
+
+
+class ResolutionError(Exception):
+    """A build or Lean run failed; `main` reports it as exit 1."""
+
+
+def _module(path: str) -> str:
+    """`Probe/A.lean` -> `Probe.A`: the path is relative to the project directory,
+    which is the library's srcDir, so it spells Lake's module name."""
+    return path.removesuffix(".lean").replace("/", ".")
+
+
+def _first_error_line(output: str) -> str | None:
+    """The first Lean or Lake diagnostic (a line naming an error or warning; under
+    `--wfail` a warning such as `declaration uses `sorry`` is what failed the build,
+    and it precedes the closing `error: build failed`), else the first non-empty
+    line. Lake's `trace:` command echo is never a diagnostic."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    diagnostic = (
+        line
+        for line in lines
+        if DIAGNOSTIC_RE.search(line) and not line.startswith("trace:")
+    )
+    return next(diagnostic, lines[0] if lines else None)
+
+
+def _exec(root: Path, argv: list[str]) -> tuple[int, str]:
+    """Run `argv` in `root` without git's repository variables (lake runs git on its
+    packages, and a worktree hook exports `GIT_DIR`); returns the exit code and
+    the combined output."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+    try:
+        done = subprocess.run(
+            argv,
+            cwd=root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=BUILD_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as err:
+        raise ResolutionError(
+            f"`{' '.join(argv)}` timed out after {BUILD_TIMEOUT} s"
+        ) from err
+    return done.returncode, done.stdout
+
+
+def _exec_checked(root: Path, argv: list[str]) -> None:
+    code, output = _exec(root, argv)
+    if code != 0:
+        detail = _first_error_line(output) or f"`{' '.join(argv)}` exited {code}"
+        raise ResolutionError(detail)
+
+
+def _build(root: Path, project: str, found: list[tuple[str, str]]) -> None:
+    """Build the library through `make build` (Mathlib cache rules included), then
+    each cited module: a module outside the library's import closure is not built
+    by the library target and could otherwise resolve against a stale artifact."""
+    makefile = REPO_ROOT / "Makefile"
+    lib = f"LIB={lib_name(project)}"
+    _exec_checked(root, ["make", "-C", str(root), "-f", str(makefile), "build", lib])
+    for module in dict.fromkeys(_module(path) for path, _ in found):
+        _exec_checked(root, ["lake", "build", "--wfail", module])
+
+
+def _check_source(wanted: list[Cell]) -> tuple[str, dict[int, Cell]]:
+    """The Check.lean text and the line of each `#eval` mapped to its cell."""
+    modules = list(dict.fromkeys(_module(path) for _, path, _ in wanted))
+    imports = "\n".join(f"import {module}" for module in modules)
+    lines = [*CHECK_PRELUDE.format(imports=imports).splitlines(), ""]
+    by_line = {}
+    for cell in wanted:
+        _, path, name = cell
+        module = _module(path)
+        lines.append(f'#eval expectModule "{module}:{name}" `{name} `{module}')
+        by_line[len(lines)] = cell
+    return "\n".join(lines) + "\n", by_line
+
+
+def _lean_findings(root: Path, wanted: list[Cell]) -> list[str]:
+    """Run the generated Check.lean; each Lean error maps back to its cell."""
+    source, by_line = _check_source(wanted)
+    target = root / CHECK_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(source, encoding="utf-8")
+    code, output = _exec(root, ["lake", "env", "lean", str(CHECK_FILE)])
+    findings = []
+    for line in output.splitlines():
+        match = LEAN_ERROR_RE.search(line)
+        if match is None:
+            continue
+        cell = by_line.get(int(match.group(1)))
+        if cell is None:
+            raise ResolutionError(line.strip())
+        project, path, name = cell
+        findings.append(
+            f"{project}/README.md: From math to Lean cell {path}:{name} "
+            f"does not resolve: {match.group(2)}"
+        )
+    if code != 0 and not findings:
+        raise ResolutionError(
+            _first_error_line(output) or f"`lake env lean` exited {code}"
+        )
+    return findings
+
+
+def resolve_cells(root: Path, projects: list[str]) -> tuple[list[str], int]:
+    """Stage 2 for `projects`: `(findings, cells checked)`. Never touches lake
+    or make when no project has a cell."""
+    per_project = [(project, cells(root, project)) for project in projects]
+    per_project = [(project, found) for project, found in per_project if found]
+    if not per_project:
+        return [], 0
+    if shutil.which("lake") is None:
+        raise InputError("lake not found; cells cannot be resolved")
+    for project, found in per_project:
+        _build(root, project, found)
+    wanted = [(p, path, name) for p, found in per_project for path, name in found]
+    return _lean_findings(root, wanted), len(wanted)
+
+
 # --- entry point -----------------------------------------------------------
 
 
@@ -701,6 +857,13 @@ def _parser(root: Path) -> argparse.ArgumentParser:
     return parser
 
 
+def _report(findings: list[str]) -> bool:
+    """Print one finding per line; True when there were any."""
+    for message in findings:
+        print(message)
+    return bool(findings)
+
+
 def _run(args: argparse.Namespace) -> int:
     if not args.root.is_dir():
         raise InputError(f"{args.root}: not a directory")
@@ -717,11 +880,15 @@ def _run(args: argparse.Namespace) -> int:
     findings = check_project_list(args.root) + check_root(args.root)
     for project in projects:
         findings += check_project(args.root, project)
-    for message in findings:
-        print(message)
-    if findings:
+    if _report(findings):
         return 1
-    print(f"{len(projects)} projects checked, 0 cells resolved")
+    resolved = 0
+    if args.stage != 1:
+        scope = projects if args.project is None else [args.project]
+        findings, resolved = resolve_cells(args.root, scope)
+        if _report(findings):
+            return 1
+    print(f"{len(projects)} projects checked, {resolved} cells resolved")
     return 0
 
 
@@ -732,6 +899,9 @@ def main(argv: list[str], root: Path = REPO_ROOT) -> int:
     except InputError as err:
         print(f"check_project_readmes: {err}", file=sys.stderr)
         return 2
+    except ResolutionError as err:
+        print(f"check_project_readmes: cell resolution failed: {err}", file=sys.stderr)
+        return 1
     except Exception:
         # Fail closed: an uncaught crash exits 1, which `--manifest-has-mathlib`
         # defines as "no mathlib", so `make build` would skip the cache and pass.

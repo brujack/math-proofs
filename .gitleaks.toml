@@ -8,5 +8,5 @@ useDefault = true
 [allowlist]
 description = "Allowlist for math-proofs repo"
 paths = [
-  '''.gitleaks.toml''',
+  '''^\.gitleaks\.toml$''',
 ]

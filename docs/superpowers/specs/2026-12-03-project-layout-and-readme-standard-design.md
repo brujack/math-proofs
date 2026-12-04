@@ -243,3 +243,7 @@ Report: [round1.md](2026-12-03-project-layout-and-readme-standard-design.externa
 | F1.11 | Rebutted | `git -C <round1 clone> log --oneline` ends `4cc1914`, `203a947 chore: initial repo scaffold`: the commit is the clone's root. The reviewer's `git log --all` claim does not match the clone. | unjudged | accepted (operator, 2026-12-04: "all approved") |
 
 Stopped: reviewer recommended stopping in round 1
+
+## Amendments
+
+- R9 -> In stage 2 the checker runs `make -C <root> -f <repository>/Makefile build LIB=<Lib>` for each library with cells and `lake build --wfail <Module>` for each cited module, and a non-zero exit of either, of `lake env lean`, or an error line that maps to no cell, makes it exit 1 with `check_project_readmes: cell resolution failed: <line>`, where `<line>` is the first output line naming `error` or `warning` that is not a Lake `trace:` line, else the first non-empty line. — Under `--wfail` the failing diagnostic is a warning (``declaration uses `sorry` ``) printed before Lake's generic `error: build failed`, so the first literal error line would drop Lean's cause (measured on Lean 4.36.0 in Phase 2, Task 5).

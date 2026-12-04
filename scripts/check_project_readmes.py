@@ -47,6 +47,40 @@ LIST_ITEM_RE = re.compile(r" {0,3}(?:[-*+]|\d+[.)])\s")
 SEPARATOR_CELL_RE = re.compile(r":?-+:?")
 DASH = "—"
 
+PROJECT_HEADINGS = (
+    "What it proves",
+    "Quick start",
+    "The mathematics",
+    "The proof in Lean",
+    "Axioms",
+    "Statement fidelity",
+    "Build and test",
+    "References",
+)
+REQUIRED_SUBHEADINGS = {
+    "The mathematics": "What it rests on",
+    "The proof in Lean": "From math to Lean",
+}
+ROOT_HEADINGS = (
+    "Projects",
+    "Quick Reference",
+    "Development Setup",
+    "Architectural Decisions",
+    "License",
+)
+CI_BADGE = (
+    "https://github.com/brujack/math-proofs/actions/workflows/{p}.yml"
+    "/badge.svg?event=pull_request"
+)
+TABLE_COLUMNS = ["Step", "Mathematics", "Lean"]
+ROOT_COLUMNS = ["Project", "Theorem", "CI"]
+# Exactly one backticked `<path>.lean:<dotted identifier>`.
+CELL_RE = re.compile(r"^`([^`:\s]+\.lean):([A-Za-z_][\w']*(?:\.[A-Za-z_][\w']*)*)`$")
+PROJECT_LINK_RE = re.compile(r"([^/]+)/README\.md")
+IMPORT_RE = re.compile(r"^\s*((?:public|meta|private)\s+)*import\s+(all\s+)?([\w.']+)")
+MODULE_RE = re.compile(r"^\s*module\s*$")
+COMMENT_TOKEN_RE = re.compile(r"/-|-/|--")
+
 
 # --- naming and project list -----------------------------------------------
 
@@ -352,6 +386,266 @@ def _reference_entries(body: list[str]) -> list[str]:
     return entries
 
 
+# --- project README --------------------------------------------------------
+
+
+def _check_headings(
+    where: str, lines: list[str], expected: tuple[str, ...]
+) -> list[str]:
+    found = [name for _, name in _headings(lines)]
+    if found == list(expected):
+        return []
+    return [f"{where}: ## headings differ: expected {list(expected)}, found {found}"]
+
+
+def _check_subheadings(project: str, lines: list[str]) -> list[str]:
+    """Each required `###` must sit inside its `##` section; a section that is
+    itself missing is the heading finding's business, not reported twice."""
+    findings = []
+    for parent, child in REQUIRED_SUBHEADINGS.items():
+        body = _section(lines, parent)
+        if body and child not in [name for _, name in _headings(body, "### ")]:
+            findings.append(
+                f"{project}/README.md: missing ### {child} under ## {parent}"
+            )
+    return findings
+
+
+def _check_badge(project: str, lines: list[str]) -> list[str]:
+    marks = _headings(lines)
+    head = "\n".join(lines[: marks[0][0]] if marks else lines)
+    badge = CI_BADGE.format(p=project)
+    if re.search(r"!\[[^\]]*\]\(" + re.escape(badge) + r"\)", head):
+        return []
+    return [f"{project}/README.md: CI badge for {project} missing before first ##"]
+
+
+def _check_references(project: str, lines: list[str]) -> list[str]:
+    return [
+        f"{project}/README.md: reference without an OEIS, DOI, arXiv or ISBN "
+        f"identifier: {entry.strip()}"
+        for entry in _reference_entries(_section(lines, "References"))
+        if not REFERENCE_ID_RE.search(entry)
+    ]
+
+
+def _lean_rows(lines: list[str]) -> tuple[list[list[str]], list[str]]:
+    """The body rows of the From math to Lean table and its structural findings:
+    a wrong header, or a row whose cell count is not the header's."""
+    rows = _table_rows(lines)
+    if not rows:
+        return [], []
+    if rows[0] != TABLE_COLUMNS:
+        return [], [
+            "From math to Lean table header is not " + " | ".join(TABLE_COLUMNS)
+        ]
+    findings = [
+        f"From math to Lean row has {len(row)} cells, expected {len(TABLE_COLUMNS)}: "
+        f"| {' | '.join(row)} |"
+        for row in rows[1:]
+        if len(row) != len(TABLE_COLUMNS)
+    ]
+    return [row for row in rows[1:] if len(row) == len(TABLE_COLUMNS)], findings
+
+
+def _cell_failures(root: Path, project: str, cell: str) -> list[str]:
+    """Why a non-dash Lean cell fails: its grammar, or its path."""
+    match = CELL_RE.fullmatch(cell)
+    if match is None:
+        return [f"From math to Lean cell is neither {DASH} nor `<path>:<Name>`: {cell}"]
+    base = (root / project).resolve()
+    target = (base / match.group(1)).resolve()
+    if target.is_relative_to(base) and target.is_file():
+        return []
+    return [
+        f"From math to Lean cell path {match.group(1)} is not a file under {project}/"
+    ]
+
+
+def _check_table(root: Path, project: str, lines: list[str]) -> list[str]:
+    rows, findings = _lean_rows(lines)
+    lean_cells = [row[2] for row in rows if row[2] != DASH]
+    for cell in lean_cells:
+        findings += _cell_failures(root, project, cell)
+    if not lean_cells and not findings:
+        findings.append("From math to Lean table cites no Lean declaration")
+    return [f"{project}/README.md: {text}" for text in findings]
+
+
+def cells(root: Path, project: str) -> list[tuple[str, str]]:
+    """`(path, Name)` of each well-formed non-`—` cell, in table order."""
+    readme = root / project / "README.md"
+    if not readme.is_file():
+        return []
+    found = []
+    for row in _lean_rows(_lines(readme))[0]:
+        match = CELL_RE.fullmatch(row[2])
+        if match:
+            found.append((match.group(1), match.group(2)))
+    return found
+
+
+# --- imports ---------------------------------------------------------------
+
+
+def _code_outside_comments(line: str, depth: int) -> tuple[str, int]:
+    """`line` without block comments and a `--` tail, and the nesting depth left
+    open at its end (Lean block comments nest; `--` is inert inside one)."""
+    out, pos = [], 0
+    for token in COMMENT_TOKEN_RE.finditer(line):
+        text = token.group()
+        if text == "--" and depth == 0:
+            out.append(line[pos : token.start()])
+            return "".join(out), depth
+        if text == "/-":
+            if depth == 0:
+                out.append(line[pos : token.start()])
+            depth += 1
+        elif text == "-/" and depth > 0:
+            depth -= 1
+            pos = token.end()
+    if depth == 0:
+        out.append(line[pos:])
+    return "".join(out), depth
+
+
+def _header_imports(text: str) -> list[str]:
+    """Modules named by the import header: the lines before the first one that is
+    not blank, a comment, `module` or an import."""
+    modules, depth = [], 0
+    for line in text.splitlines():
+        code, depth = _code_outside_comments(line, depth)
+        if not code.strip() or MODULE_RE.match(code):
+            continue
+        match = IMPORT_RE.match(code)
+        if match is None:
+            break
+        modules.append(match.group(3))
+    return modules
+
+
+def _lean_files(project_dir: Path) -> list[Path]:
+    return sorted(
+        path
+        for path in project_dir.rglob("*.lean")
+        if path.is_file()
+        and not any(
+            part.startswith(".") for part in path.relative_to(project_dir).parts
+        )
+    )
+
+
+def _check_imports(root: Path, project: str, projects: list[str]) -> list[str]:
+    """An import naming another project's library, or a module under it."""
+    others = {lib_name(other): other for other in projects if other != project}
+    findings = []
+    for path in _lean_files(root / project):
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(root / project).as_posix()
+        for module in _header_imports(text):
+            other = others.get(module.split(".")[0])
+            if other is not None:
+                findings.append(
+                    f"{project}/{rel}: imports {module} from project {other}"
+                )
+    return findings
+
+
+def check_project(root: Path, project: str) -> list[str]:
+    """Every stage-1 finding for one project; a missing README is reported by
+    `check_project_list`, not here."""
+    readme = root / project / "README.md"
+    if not readme.is_file():
+        return []
+    lines = _lines(readme)
+    findings = _check_headings(f"{project}/README.md", lines, PROJECT_HEADINGS)
+    findings += _check_subheadings(project, lines)
+    findings += _check_badge(project, lines)
+    findings += _check_links(root, readme)
+    findings += _check_references(project, lines)
+    findings += _check_table(root, project, lines)
+    findings += _check_imports(root, project, valid_projects(declared_libs(root)))
+    return findings
+
+
+# --- root README -----------------------------------------------------------
+
+
+def _project_rows(body: list[str]) -> tuple[list[str], list[list[str]]]:
+    """Structural findings of the `## Projects` tables and their body rows."""
+    findings: list[str] = []
+    rows: list[list[str]] = []
+    in_table, topic = False, False
+    for line, fenced in zip(body, _fence_flags(body), strict=True):
+        text = line.strip()
+        if fenced or not text.startswith("|"):
+            in_table = False
+            topic = topic or (not fenced and text.startswith("### "))
+            continue
+        cells_ = _split_row(line)
+        if not in_table:
+            in_table = True
+            if cells_ != ROOT_COLUMNS:
+                findings.append(
+                    "README.md: ## Projects table header is not "
+                    + " | ".join(ROOT_COLUMNS)
+                )
+            if not topic:
+                findings.append(
+                    "README.md: ## Projects table is not under a ### topic heading"
+                )
+        elif not _is_separator_row(line):
+            rows.append(cells_)
+    return findings, rows
+
+
+def _row_project(cell: str) -> str | None:
+    """The project a row's first cell links as `<project>/README.md`."""
+    for link in LINK_RE.finditer(cell):
+        match = PROJECT_LINK_RE.fullmatch(link.group(1).split("#")[0])
+        if match:
+            return match.group(1)
+    return None
+
+
+def _row_findings(rows: list[list[str]], projects: list[str]) -> list[str]:
+    findings, seen = [], []
+    for row in rows:
+        project = _row_project(row[0])
+        if project is None:
+            findings.append(
+                f"README.md: ## Projects row has no <project>/README.md link: {row[0]}"
+            )
+        elif project not in projects:
+            findings.append(f"README.md: row names undeclared project {project}")
+        elif project in seen:
+            findings.append(
+                f"README.md: project {project} has more than one row under ## Projects"
+            )
+        else:
+            seen.append(project)
+    findings += [
+        f"README.md: project {project} has no row under ## Projects"
+        for project in projects
+        if project not in seen
+    ]
+    return findings
+
+
+def check_root(root: Path) -> list[str]:
+    """Stage-1 findings for the root README: headings, links, and a one-to-one
+    correspondence between its project rows and the declared projects."""
+    readme = root / "README.md"
+    if not readme.is_file():
+        return ["README.md is missing"]
+    lines = _lines(readme)
+    findings = _check_headings("README.md", lines, ROOT_HEADINGS)
+    table_findings, rows = _project_rows(_section(lines, "Projects"))
+    findings += table_findings
+    findings += _row_findings(rows, valid_projects(declared_libs(root)))
+    return findings + _check_links(root, readme, skip_github=True)
+
+
 # --- entry point -----------------------------------------------------------
 
 
@@ -393,7 +687,9 @@ def _run(args: argparse.Namespace) -> int:
     projects = valid_projects(libs)
     if args.project is not None and args.project not in projects:
         raise InputError(f"--project {args.project} is not a declared project")
-    findings = check_project_list(args.root)
+    findings = check_project_list(args.root) + check_root(args.root)
+    for project in projects:
+        findings += check_project(args.root, project)
     for message in findings:
         print(message)
     if findings:

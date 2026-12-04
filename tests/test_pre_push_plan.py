@@ -280,7 +280,7 @@ exec "${REAL_PYTHON3}" "$@"
 
 
 def _link_path_entries_except_lake(path: str, farm: Path) -> None:
-    """Symlink every executable on `path` except `lake` into `farm`, first directory
+    """Symlink every entry on `path` except `lake` into `farm`, first directory
     winning. The guard is `lexists`, not `exists`: on a usrmerge host /bin and
     /usr/bin are both on PATH, and a dangling symlink (/bin/grub-ntldr-img) reads as
     absent through `exists`, so the second link of that name collided."""

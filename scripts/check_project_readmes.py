@@ -56,68 +56,108 @@ def lib_name(project: str) -> str:
     return "".join(part.capitalize() for part in project.split("-"))
 
 
-def kebab_name(lib: str) -> str:
-    """Inverse of `lib_name`: `FermatLittle` -> `fermat-little`."""
-    return re.sub(r"(?<!^)(?=[A-Z])", "-", lib).lower()
+class InputError(Exception):
+    """A repository file is unreadable or malformed; `main` reports it as exit 2."""
+
+
+def _entries(data: object, key: str, what: str, file: str) -> list[dict[str, object]]:
+    """The table entries under `key`, each required to be a table holding a `name`."""
+    if not isinstance(data, dict):
+        raise InputError(f"{file}: top level is not an object")
+    entries = data.get(key, [])
+    if not isinstance(entries, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("name"), str)
+        for entry in entries
+    ):
+        raise InputError(f"{file}: {what} entry has no name")
+    return entries
 
 
 def declared_libs(root: Path) -> list[tuple[str, str]]:
     """`(lib, srcDir)` for each `[[lean_lib]]`; Lake's default srcDir is `.`."""
-    lakefile = root / "lakefile.toml"
-    if not lakefile.is_file():
+    try:
+        with (root / "lakefile.toml").open("rb") as handle:
+            data = tomllib.load(handle)
+    except FileNotFoundError:
         return []
-    with lakefile.open("rb") as handle:
-        data = tomllib.load(handle)
-    return [
-        (entry["name"], entry.get("srcDir", ".")) for entry in data.get("lean_lib", [])
-    ]
+    except (OSError, ValueError) as err:
+        raise InputError(f"lakefile.toml: {err}") from err
+    libs = []
+    for entry in _entries(data, "lean_lib", "[[lean_lib]]", "lakefile.toml"):
+        src = entry.get("srcDir", ".")
+        if not isinstance(src, str):
+            raise InputError("lakefile.toml: srcDir is not a string")
+        libs.append((str(entry["name"]), src))
+    return libs
 
 
 def manifest_has_mathlib(root: Path) -> bool:
     """True when `lake-manifest.json` lists a package named `mathlib`."""
-    manifest = root / "lake-manifest.json"
-    if not manifest.is_file():
+    try:
+        text = (root / "lake-manifest.json").read_text(encoding="utf-8")
+        data = json.loads(text)
+    except FileNotFoundError:
         return False
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    return any(pkg.get("name") == "mathlib" for pkg in data.get("packages", []))
+    except (OSError, ValueError) as err:
+        raise InputError(f"lake-manifest.json: {err}") from err
+    packages = _entries(data, "packages", "package", "lake-manifest.json")
+    return any(pkg["name"] == "mathlib" for pkg in packages)
 
 
-def _undeclared_dirs(root: Path, declared: set[str]) -> list[str]:
+def valid_projects(libs: list[tuple[str, str]]) -> list[str]:
+    """The srcDirs of libraries whose srcDir is a kebab-case project directory
+    with `lib` as its UpperCamelCase; the srcDir, not the lib, names the project."""
+    return sorted(src for lib, src in libs if _valid_lib(lib, src))
+
+
+def _valid_lib(lib: str, src: str) -> bool:
+    return PROJECT_RE.fullmatch(src) is not None and lib_name(src) == lib
+
+
+def _undeclared_dirs(root: Path, projects: set[str]) -> list[str]:
     findings = []
     for path in sorted(root.iterdir()):
         if not path.is_dir() or not PROJECT_RE.fullmatch(path.name):
             continue
         lib = lib_name(path.name)
-        if (path / f"{lib}.lean").is_file() and lib not in declared:
+        if (path / f"{lib}.lean").is_file() and path.name not in projects:
             findings.append(f"{path.name}/{lib}.lean: no [[lean_lib]] declares {lib}")
     return findings
 
 
-def _orphan_workflows(root: Path, projects: set[str]) -> list[str]:
+def _workflow_findings(root: Path, projects: set[str]) -> list[str]:
     workflows = root / ".github" / "workflows"
     if not workflows.is_dir():
         return []
-    return [
-        f".github/workflows/{path.name} has no project {path.stem}"
-        for path in sorted(workflows.glob("*.yml"))
-        if PROJECT_RE.fullmatch(path.stem)
-        and path.stem not in REPO_WORKFLOWS
-        and path.stem not in projects
-    ]
+    findings = []
+    for path in sorted(workflows.iterdir()):
+        stem = path.stem
+        if (
+            path.suffix not in (".yml", ".yaml")
+            or not PROJECT_RE.fullmatch(stem)
+            or stem in REPO_WORKFLOWS
+        ):
+            continue
+        if path.suffix == ".yaml":
+            findings.append(
+                f".github/workflows/{path.name}: project workflows use .yml"
+            )
+        elif stem not in projects:
+            findings.append(f".github/workflows/{path.name} has no project {stem}")
+    return findings
 
 
 def check_project_list(root: Path) -> list[str]:
     """Findings where the lakefile, directories, READMEs, CLAUDE.md files and
     workflows do not correspond one to one."""
     libs = declared_libs(root)
-    findings = []
-    for lib, src in libs:
-        expected = kebab_name(lib)
-        if src != expected:
-            findings.append(
-                f"lakefile.toml: library {lib} has srcDir {src}, expected {expected}"
-            )
-    projects = sorted(kebab_name(lib) for lib, _ in libs)
+    findings = [
+        f"lakefile.toml: library {lib} has srcDir {src}, expected a kebab-case "
+        f"directory whose UpperCamelCase is {lib}"
+        for lib, src in libs
+        if not _valid_lib(lib, src)
+    ]
+    projects = valid_projects(libs)
     for project in projects:
         for rel in (
             f"{project}/README.md",
@@ -126,8 +166,8 @@ def check_project_list(root: Path) -> list[str]:
         ):
             if not (root / rel).is_file():
                 findings.append(f"{rel} is missing")
-    findings += _undeclared_dirs(root, {lib for lib, _ in libs})
-    findings += _orphan_workflows(root, set(projects))
+    findings += _undeclared_dirs(root, set(projects))
+    findings += _workflow_findings(root, set(projects))
     return findings
 
 
@@ -327,11 +367,12 @@ def _parser(root: Path) -> argparse.ArgumentParser:
         default=None,
         help="1: structural checks only; 2: cell resolution (default: both)",
     )
-    parser.add_argument("--project", help="run stage 2 for this project only")
-    parser.add_argument(
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--project", help="run stage 2 for this project only")
+    only.add_argument(
         "--list-libs", action="store_true", help="print one declared library per line"
     )
-    parser.add_argument(
+    only.add_argument(
         "--manifest-has-mathlib",
         action="store_true",
         help="exit 0 when lake-manifest.json lists mathlib, else 1",
@@ -339,22 +380,19 @@ def _parser(root: Path) -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str], root: Path = REPO_ROOT) -> int:
-    args = _parser(root).parse_args(argv)
+def _run(args: argparse.Namespace) -> int:
+    if not args.root.is_dir():
+        raise InputError(f"{args.root}: not a directory")
+    if args.manifest_has_mathlib:
+        return 0 if manifest_has_mathlib(args.root) else 1
     libs = declared_libs(args.root)
     if args.list_libs:
         for lib, _ in libs:
             print(lib)
         return 0
-    if args.manifest_has_mathlib:
-        return 0 if manifest_has_mathlib(args.root) else 1
-    projects = [kebab_name(lib) for lib, _ in libs]
+    projects = valid_projects(libs)
     if args.project is not None and args.project not in projects:
-        print(
-            f"check_project_readmes: --project {args.project} is not a declared project",
-            file=sys.stderr,
-        )
-        return 2
+        raise InputError(f"--project {args.project} is not a declared project")
     findings = check_project_list(args.root)
     for message in findings:
         print(message)
@@ -362,6 +400,15 @@ def main(argv: list[str], root: Path = REPO_ROOT) -> int:
         return 1
     print(f"{len(projects)} projects checked, 0 cells resolved")
     return 0
+
+
+def main(argv: list[str], root: Path = REPO_ROOT) -> int:
+    args = _parser(root).parse_args(argv)
+    try:
+        return _run(args)
+    except InputError as err:
+        print(f"check_project_readmes: {err}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -32,8 +32,11 @@ name = "MathProofs"
 """
 
 
-def kebab_to_lib(project: str) -> str:
-    return "".join(part.capitalize() for part in project.split("-"))
+def bad_src(lib: str, src: str) -> str:
+    return (
+        f"lakefile.toml: library {lib} has srcDir {src}, expected a kebab-case "
+        f"directory whose UpperCamelCase is {lib}"
+    )
 
 
 class RepoCase(unittest.TestCase):
@@ -57,8 +60,8 @@ class RepoCase(unittest.TestCase):
             body += f'\n[[lean_lib]]\nname = "{lib}"\nsrcDir = "{src}"\n'
         self.write("lakefile.toml", body)
 
-    def project(self, name: str) -> None:
-        lib = kebab_to_lib(name)
+    def project(self, name: str, lib: str | None = None) -> None:
+        lib = lib or cpr.lib_name(name)
         self.libs.append((lib, name))
         self.write_lakefile()
         self.write(f"{name}/{lib}.lean", "")
@@ -91,9 +94,12 @@ class LibNameTests(unittest.TestCase):
         for bad in ("", "Euclid", "-a", "a-", "a--b", "a_b", "a b", "MathProofs"):
             self.assertIsNone(cpr.PROJECT_RE.fullmatch(bad), bad)
 
-    def test_kebab_inverts_lib_name(self) -> None:
-        self.assertEqual(cpr.kebab_name("FermatLittle"), "fermat-little")
-        self.assertEqual(cpr.kebab_name("Euclid"), "euclid")
+    def test_digit_parts(self) -> None:
+        self.assertEqual(cpr.lib_name("a1-b2"), "A1B2")
+        self.assertEqual(cpr.lib_name("x-2"), "X2")
+
+    def test_lib_name_is_not_injective(self) -> None:
+        self.assertEqual(cpr.lib_name("sum2-squares"), cpr.lib_name("sum-2-squares"))
 
 
 class DeclaredLibsTests(RepoCase):
@@ -154,8 +160,53 @@ class ProjectListTests(RepoCase):
         self.write_lakefile()
         self.assertEqual(
             cpr.check_project_list(self.root),
-            ["lakefile.toml: library Euclid has srcDir elsewhere, expected euclid"],
+            [
+                bad_src("Euclid", "elsewhere"),
+                "euclid/Euclid.lean: no [[lean_lib]] declares Euclid",
+                ".github/workflows/euclid.yml has no project euclid",
+            ],
         )
+
+    def test_digit_project_passes(self) -> None:
+        self.project("sum-2-squares", "Sum2Squares")
+        self.assertEqual(cpr.check_project_list(self.root), [])
+
+    def test_lib_not_camel_of_src_dir_fails(self) -> None:
+        self.write(
+            "lakefile.toml",
+            '[[lean_lib]]\nname = "fermatLittle"\nsrcDir = "fermat-little"\n',
+        )
+        self.assertEqual(
+            cpr.check_project_list(self.root),
+            [
+                bad_src("fermatLittle", "fermat-little"),
+            ],
+        )
+
+    def test_lib_without_src_dir_fails(self) -> None:
+        self.write("lakefile.toml", SCAFFOLD_LAKEFILE)
+        self.assertEqual(
+            cpr.check_project_list(self.root),
+            [bad_src("MathProofs", ".")],
+        )
+
+    def test_non_kebab_dir_is_not_flagged(self) -> None:
+        self.project("euclid")
+        self.write("Other/Other.lean", "")
+        self.assertEqual(cpr.check_project_list(self.root), [])
+
+    def test_yaml_workflow_is_a_finding(self) -> None:
+        self.project("euclid")
+        self.write(".github/workflows/other.yaml")
+        self.assertEqual(
+            cpr.check_project_list(self.root),
+            [".github/workflows/other.yaml: project workflows use .yml"],
+        )
+
+    def test_repo_yaml_workflows_are_not_findings(self) -> None:
+        self.project("euclid")
+        self.write(".github/workflows/ci.yaml")
+        self.assertEqual(cpr.check_project_list(self.root), [])
 
     def test_undeclared_project_dir(self) -> None:
         self.project("euclid")
@@ -292,6 +343,84 @@ class MainTests(RepoCase):
     def test_declared_project_accepted(self) -> None:
         self.project("euclid")
         self.assertEqual(self.run_main("--stage", "1", "--project", "euclid")[0], 0)
+
+    def test_digit_project_selectable(self) -> None:
+        self.project("sum-2-squares", "Sum2Squares")
+        self.assertEqual(
+            self.run_main("--stage", "1", "--project", "sum-2-squares"),
+            (0, "1 projects checked, 0 cells resolved\n", ""),
+        )
+
+    def assert_input_error(self, code: int, err: str, expected: str) -> None:
+        self.assertEqual((code, err), (2, f"check_project_readmes: {expected}\n"))
+
+    def test_malformed_toml_exits_2(self) -> None:
+        self.write("lakefile.toml", "name = = 1\n")
+        for flag in ("--list-libs", "--stage"):
+            argv = ["--list-libs"] if flag == "--list-libs" else ["--stage", "1"]
+            code, out, err = self.run_main(*argv)
+            self.assertEqual(out, "")
+            self.assertEqual(code, 2)
+            self.assertTrue(err.startswith("check_project_readmes: lakefile.toml: "))
+
+    def test_lib_without_name_exits_2(self) -> None:
+        self.write("lakefile.toml", '[[lean_lib]]\nsrcDir = "euclid"\n')
+        code, _, err = self.run_main("--list-libs")
+        self.assert_input_error(
+            code, err, "lakefile.toml: [[lean_lib]] entry has no name"
+        )
+
+    def test_lean_lib_not_a_table_array_exits_2(self) -> None:
+        self.write("lakefile.toml", 'lean_lib = ["x"]\n')
+        code, _, err = self.run_main("--list-libs")
+        self.assert_input_error(
+            code, err, "lakefile.toml: [[lean_lib]] entry has no name"
+        )
+
+    def test_malformed_manifest_exits_2_not_1(self) -> None:
+        self.write("lake-manifest.json", "{not json")
+        code, out, err = self.run_main("--manifest-has-mathlib")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith("check_project_readmes: lake-manifest.json: "))
+
+    def test_package_without_name_exits_2(self) -> None:
+        self.write("lake-manifest.json", json.dumps({"packages": [{"url": "x"}]}))
+        code, _, err = self.run_main("--manifest-has-mathlib")
+        self.assert_input_error(
+            code, err, "lake-manifest.json: package entry has no name"
+        )
+
+    def test_package_not_an_object_exits_2(self) -> None:
+        self.write("lake-manifest.json", json.dumps({"packages": ["mathlib"]}))
+        code, _, err = self.run_main("--manifest-has-mathlib")
+        self.assert_input_error(
+            code, err, "lake-manifest.json: package entry has no name"
+        )
+
+    def test_manifest_not_an_object_exits_2(self) -> None:
+        self.write("lake-manifest.json", "[]")
+        code, _, err = self.run_main("--manifest-has-mathlib")
+        self.assert_input_error(
+            code, err, "lake-manifest.json: top level is not an object"
+        )
+
+    def test_missing_root_exits_2(self) -> None:
+        missing = self.root / "nope"
+        code, out, err = self.run_main("--root", str(missing), "--manifest-has-mathlib")
+        self.assertEqual((code, out), (2, ""))
+        self.assert_input_error(code, err, f"{missing}: not a directory")
+
+    def test_unreadable_lakefile_exits_2(self) -> None:
+        (self.root / "lakefile.toml").mkdir()
+        code, _, err = self.run_main("--list-libs")
+        self.assertEqual(code, 2)
+        self.assertTrue(err.startswith("check_project_readmes: lakefile.toml: "))
+
+    def test_mutually_exclusive_flags(self) -> None:
+        self.project("euclid")
+        with self.assertRaises(SystemExit) as ctx, redirect_stderr(StringIO()):
+            cpr.main(["--list-libs", "--project", "euclid"], root=self.root)
+        self.assertEqual(ctx.exception.code, 2)
 
     def test_bad_stage_is_usage_error(self) -> None:
         with self.assertRaises(SystemExit) as ctx, redirect_stderr(StringIO()):

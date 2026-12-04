@@ -1,7 +1,8 @@
 # math-proofs project layout and README standard (sub-project A)
 
 **Date:** 2026-12-03
-**Status:** Draft
+**Status:** Approved
+- **Approved:** 2026-12-04
 
 ## Context
 
@@ -155,6 +156,7 @@ All in a throwaway `ubuntu:24.04` container with elan 4.4.0 (checksum-verified) 
 - **R25.** A project whose `### From math to Lean` table has no row, or no non-`—` cell, makes the checker exit 1 with `<project>/README.md: From math to Lean table cites no Lean declaration`.
 - **R26.** `check_project_readmes.py` accepts `--root <dir>` (default the repository root), `--stage 1` (structural checks only, never invoking `lake` or `make build`), `--project <project>` (stage 2 for that project only, while stage 1 still checks the whole tree; exit 2 with `check_project_readmes: --project <name> is not a declared project` when `<name>` is not a declared project), `--list-libs` (one declared library per line, parsed with `tomllib`) and `--manifest-has-mathlib` (exit 0 when `lake-manifest.json` lists `mathlib`, else 1).
 - **R27.** `tests/test_make_build.py` runs `make -C <fixture> -f Makefile build` with an argv-logging `lake` stub and asserts: zero libraries (exit 0, `make build: 0 libraries; nothing to build`, stub not called); one library with `mathlib` in the manifest (`exe cache get` then `build --wfail <Lib>`); one library without it (no `cache get`); `LIB` unset (`build --wfail` with no target); no `lake` on PATH (exit 1, `build: lake not found; install elan`).
+- **R28.** Every `lake` invocation in the `Makefile` runs under `env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE`, and `tests/test_make_build.py` runs `make build` with `GIT_DIR` set to a decoy path and asserts the `lake` stub's logged environment has none of the four variables. (A pre-push from a worktree exports `GIT_DIR`; on 2026-12-04 `lake` inherited it and rewrote the shared `.git` config's `remote.origin.url` to `leanprover-community/mathlib4`.)
 - **V1.** On the A PR, `scripts.yml` runs the fixture tests with a real `lake` and passes; a deliberately broken fixture cell, pushed once and reverted, turns it red. Both run URLs go in the PR body.
 - **V2.** After A merges, `python3 scripts/check_project_readmes.py` over the real tree exits 0 and prints `0 projects checked, 0 cells resolved`, on a host without `lake`.
 - **N1.** No proof, no project directory, and no `.lean` file outside `tests/fixtures/lean-probe/` lands in A.
@@ -228,16 +230,16 @@ Report: [round1.md](2026-12-03-project-layout-and-readme-standard-design.externa
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | Section 3 and R15: library list and Mathlib test come from `check_project_readmes.py --list-libs` / `--manifest-has-mathlib` (tomllib, json), located via `$(dir $(lastword $(MAKEFILE_LIST)))`; R27 adds argv-logging stub cases for every `make build` path. | unjudged | |
-| F1.2 | Measured | `gh api repos/leanprover-community/mathlib4/contents/Mathlib/Data/Nat/Prime/Basic.lean?ref=fc4f59e…` returned a header of `module` then `public import Mathlib.Algebra.GroupWithZero.Associated` (2026-12-03). Fixed: section 1 and R11 define the header grammar (`public`/`meta`/`private`, `import`, optional `all`) with a fixture case per form. | unjudged | |
-| F1.3 | Fixed | R26: `--project` scopes stage 2 only; stage 1 always checks the whole tree. R14 adds `**/CLAUDE.md`, `docs/**`, `LICENSE`; R21 adds `CLAUDE.md` and `.github/workflows/` to stage-1 triggers. | unjudged | |
-| F1.4 | Fixed | R21: touched top-level directories are kept only when declared at the pushed HEAD; the hook tests `command -v lake` itself; with lake present any non-zero checker exit, 2 included, fails. | unjudged | |
-| F1.5 | Fixed | Section 6, R17: every stage-2 case runs on a temporary copy of the fixture. | unjudged | |
-| F1.6 | Fixed | Section 6, R17: a test asserts the fixture's `lean-toolchain` equals the root's. | unjudged | |
-| F1.7 | Fixed | Section 3, R15: the recipe locates the script through `$(dir $(lastword $(MAKEFILE_LIST)))`. | unjudged | |
-| F1.8 | Fixed | Section 6, R17: the two lake-absent cases run with no `lake` on PATH and are never skipped. | unjudged | |
-| F1.9 | Fixed | Section 6, R22: pyright runs through a ported `tests/test_root_pyright_scope.py`. | unjudged | |
-| F1.10 | Fixed | Section 6, R22: `make test` runs `lint`, `test-python`, `build`. | unjudged | |
-| F1.11 | Rebutted | `git -C <round1 clone> log --oneline` ends `4cc1914`, `203a947 chore: initial repo scaffold`: the commit is the clone's root. The reviewer's `git log --all` claim does not match the clone. | unjudged | |
+| F1.1 | Fixed | Section 3 and R15: library list and Mathlib test come from `check_project_readmes.py --list-libs` / `--manifest-has-mathlib` (tomllib, json), located via `$(dir $(lastword $(MAKEFILE_LIST)))`; R27 adds argv-logging stub cases for every `make build` path. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.2 | Measured | `gh api repos/leanprover-community/mathlib4/contents/Mathlib/Data/Nat/Prime/Basic.lean?ref=fc4f59e…` returned a header of `module` then `public import Mathlib.Algebra.GroupWithZero.Associated` (2026-12-03). Fixed: section 1 and R11 define the header grammar (`public`/`meta`/`private`, `import`, optional `all`) with a fixture case per form. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.3 | Fixed | R26: `--project` scopes stage 2 only; stage 1 always checks the whole tree. R14 adds `**/CLAUDE.md`, `docs/**`, `LICENSE`; R21 adds `CLAUDE.md` and `.github/workflows/` to stage-1 triggers. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.4 | Fixed | R21: touched top-level directories are kept only when declared at the pushed HEAD; the hook tests `command -v lake` itself; with lake present any non-zero checker exit, 2 included, fails. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.5 | Fixed | Section 6, R17: every stage-2 case runs on a temporary copy of the fixture. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.6 | Fixed | Section 6, R17: a test asserts the fixture's `lean-toolchain` equals the root's. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.7 | Fixed | Section 3, R15: the recipe locates the script through `$(dir $(lastword $(MAKEFILE_LIST)))`. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.8 | Fixed | Section 6, R17: the two lake-absent cases run with no `lake` on PATH and are never skipped. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.9 | Fixed | Section 6, R22: pyright runs through a ported `tests/test_root_pyright_scope.py`. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.10 | Fixed | Section 6, R22: `make test` runs `lint`, `test-python`, `build`. | unjudged | accepted (operator, 2026-12-04: "all approved") |
+| F1.11 | Rebutted | `git -C <round1 clone> log --oneline` ends `4cc1914`, `203a947 chore: initial repo scaffold`: the commit is the clone's root. The reviewer's `git log --all` claim does not match the clone. | unjudged | accepted (operator, 2026-12-04: "all approved") |
 
 Stopped: reviewer recommended stopping in round 1

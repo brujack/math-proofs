@@ -1,7 +1,8 @@
 SHELL := /bin/bash
-SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg tests/make-build-git-env.sh
+REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
+SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg
 
-.PHONY: lint lint-shell lint-python build test test-make test-python install-hooks
+.PHONY: lint lint-shell lint-python build test test-python install-hooks
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 NOGIT := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE
@@ -45,24 +46,29 @@ lint-python:
 
 # --wfail is load-bearing: without it a proof containing `sorry` builds green
 # (measured at bootstrap: plain `lake build` exit 0, `--wfail` exit 1).
-# lake is required and fails closed: a proof repo that cannot check proofs must not pass.
+# The library list and the Mathlib test come from the checker, so the lakefile and the
+# manifest are parsed once, by tomllib and json. A checker failure (exit 2: malformed
+# input) fails the build; it never reads as zero libraries or as no mathlib.
+# lake is required once there is something to build and fails closed: a proof repo that
+# cannot check proofs must not pass.
 # lake runs git on its packages, so it must not inherit git's repository variables: a
 # pre-push from a worktree exports GIT_DIR, and lake then rewrote this repo's origin to
-# mathlib4 (2026-12-04). tests/make-build-git-env.sh pins this.
+# mathlib4 (2026-12-04). tests/test_make_build.py pins this.
+CHECKER := python3 -I $(REPO_DIR)scripts/check_project_readmes.py --root .
 LAKE := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE lake
 build:
-	@command -v lake >/dev/null 2>&1 || { printf 'build: lake not found; install elan (the toolchain comes from lean-toolchain)\n' >&2; exit 1; }
-	$(LAKE) exe cache get
-	$(LAKE) build --wfail
-
-# The Makefile's own tests: fast, no Lean toolchain needed.
-test-make:
-	bash tests/make-build-git-env.sh
+	@libs="$$($(CHECKER) --list-libs)" || exit 1; \
+	if [[ -z "$${libs}" ]]; then printf 'make build: 0 libraries; nothing to build\n'; exit 0; fi; \
+	command -v lake >/dev/null 2>&1 || { printf 'build: lake not found; install elan (the toolchain comes from lean-toolchain)\n' >&2; exit 1; }; \
+	$(CHECKER) --manifest-has-mathlib; mathlib_rc=$$?; \
+	if [[ "$${mathlib_rc}" -eq 0 ]]; then $(LAKE) exe cache get || exit 1; \
+	elif [[ "$${mathlib_rc}" -ne 1 ]]; then exit "$${mathlib_rc}"; fi; \
+	$(LAKE) build --wfail $(LIB)
 
 test-python:
 	$(NOGIT) python3 -m unittest discover -s tests -p 'test_*.py'
 
-test: lint test-make test-python build
+test: lint test-python build
 
 install-hooks:
 	cp scripts/pre-commit .git/hooks/pre-commit

@@ -112,6 +112,15 @@ class TestRuffPresent(LintPythonCase):
         result = self._make(stub, ci="1")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_failing_ruff_check_fails_make(self):
+        stub = _write_exe(
+            self.tmp / "ruff",
+            f'if [ "$1" = "--version" ]; then echo "ruff {_pinned_ruff()}"; exit 0; fi\n'
+            '[ "$1" = "check" ] && exit 1\nexit 0\n',
+        )
+        result = self._make(stub, ci="1")
+        self.assertEqual(result.returncode, 2, result.stderr)
+
     def test_failed_git_listing_fails_instead_of_checking_nothing(self):
         bindir = self.tmp / "bin"
         bindir.mkdir()

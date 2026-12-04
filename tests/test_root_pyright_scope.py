@@ -195,6 +195,12 @@ class TestPyrightHelpers(unittest.TestCase):
             "`pip install -r requirements-dev.txt` in the venv in use",
         )
 
+    def test_version_problem_engine_older_than_pin(self):
+        # Pin above the engine: a `>` comparison instead of `!=` passes the case above only.
+        message = version_problem(_REAL_REPORT, "1.1.500", "/x/bin/pyright")
+        self.assertIn("pyright engine is 1.1.411", message or "")
+        self.assertIn("requirements-dev.txt pins 1.1.500;", message or "")
+
     def test_version_problem_missing_is_distinct(self):
         for report in ({}, {"version": ""}):
             message = version_problem(report, "1.1.411", "/x/bin/pyright")

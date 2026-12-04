@@ -31,6 +31,7 @@ R14_PATHS = [
     ".github/workflows/**",
     ".github/actions/**",
 ]
+PIP_INSTALL = "pip install -r requirements-dev.txt"
 PINNED_SHA = re.compile(r"@[0-9a-f]{40}(\s|$)")
 
 
@@ -42,12 +43,59 @@ def steps_of(workflow: dict[Any, Any], job: str) -> list[dict[str, Any]]:
     return workflow["jobs"][job]["steps"]
 
 
-def index_of(steps: list[dict[str, Any]], key: str, needle: str) -> int:
-    """Index of the first step whose `key` value contains `needle`; fail if none."""
+def index_exact(steps: list[dict[str, Any]], key: str, value: str) -> int:
+    """Index of the first step whose `key` value equals `value` exactly."""
     for i, step in enumerate(steps):
-        if needle in str(step.get(key, "")):
+        if str(step.get(key, "")).strip() == value:
             return i
-    raise AssertionError(f"no step with {key} containing {needle!r}")
+    raise AssertionError(f"no step with {key} == {value!r}")
+
+
+def all_steps(wf: dict[Any, Any]) -> list[dict[str, Any]]:
+    return [step for job in wf["jobs"].values() for step in job["steps"]]
+
+
+def workflow_steps() -> list[tuple[str, list[dict[str, Any]]]]:
+    return [(n, all_steps(load(n))) for n in ("scripts.yml", "ci.yml")]
+
+
+class HardeningTest(unittest.TestCase):
+    """Checks that apply to every step of both workflows."""
+
+    def test_no_continue_on_error_or_if(self) -> None:
+        for name, steps in workflow_steps():
+            with self.subTest(workflow=name):
+                for step in steps:
+                    self.assertNotIn("continue-on-error", step, step)
+                    self.assertNotIn("if", step, step)
+
+    def test_no_run_swallows_failure(self) -> None:
+        for name, steps in workflow_steps():
+            with self.subTest(workflow=name):
+                for step in steps:
+                    self.assertNotIn("|| true", str(step.get("run", "")), step)
+
+    def test_every_checkout_drops_credentials(self) -> None:
+        for name, steps in workflow_steps():
+            with self.subTest(workflow=name):
+                checkouts = [
+                    s for s in steps if "actions/checkout@" in s.get("uses", "")
+                ]
+                self.assertTrue(checkouts)
+                for step in checkouts:
+                    with_ = step.get("with", {})
+                    self.assertIs(with_.get("persist-credentials"), False)
+
+    def test_pinned_shellcheck_step_present(self) -> None:
+        for name, steps in workflow_steps():
+            with self.subTest(workflow=name):
+                shell = [
+                    s for s in steps if s.get("name") == "Install shellcheck (pinned)"
+                ]
+                self.assertEqual(len(shell), 1)
+                self.assertEqual(shell[0]["env"]["SC_VER"], "0.11.0")
+                self.assertRegex(shell[0]["env"]["SC_SHA256"], r"^[0-9a-f]{64}$")
+                self.assertIn("sha256sum -c", shell[0]["run"])
 
 
 class ScriptsWorkflowTest(unittest.TestCase):
@@ -64,11 +112,11 @@ class ScriptsWorkflowTest(unittest.TestCase):
         self.assertEqual(trigger["pull_request"]["branches"], ["master"])
 
     def test_install_elan_precedes_test_python(self) -> None:
-        elan = index_of(self.steps, "uses", "./.github/actions/install-elan")
-        self.assertLess(elan, index_of(self.steps, "run", "make test-python"))
+        elan = index_exact(self.steps, "uses", "./.github/actions/install-elan")
+        self.assertLess(elan, index_exact(self.steps, "run", "make test-python"))
 
     def test_test_python_runs_with_ci_set(self) -> None:
-        step = self.steps[index_of(self.steps, "run", "make test-python")]
+        step = self.steps[index_exact(self.steps, "run", "make test-python")]
         env = {
             **self.wf.get("env", {}),
             **self.wf["jobs"]["test"].get("env", {}),
@@ -77,9 +125,9 @@ class ScriptsWorkflowTest(unittest.TestCase):
         self.assertEqual(str(env.get("CI")).lower(), "true")
 
     def test_pip_install_precedes_lint_and_test_python(self) -> None:
-        pip = index_of(self.steps, "run", "pip install -r requirements-dev.txt")
-        self.assertLess(pip, index_of(self.steps, "run", "make lint"))
-        self.assertLess(pip, index_of(self.steps, "run", "make test-python"))
+        pip = index_exact(self.steps, "run", PIP_INSTALL)
+        self.assertLess(pip, index_exact(self.steps, "run", "make lint"))
+        self.assertLess(pip, index_exact(self.steps, "run", "make test-python"))
 
     def test_every_uses_is_local_or_sha_pinned(self) -> None:
         uses = [s["uses"] for s in self.steps if "uses" in s]
@@ -108,11 +156,17 @@ class CiWorkflowTest(unittest.TestCase):
     def test_jobs_are_exactly_lint_and_secret_scan(self) -> None:
         self.assertEqual(set(self.wf["jobs"]), {"lint", "secret-scan"})
 
+    def test_lint_installs_pinned_tools_before_make_lint(self) -> None:
+        steps = steps_of(self.wf, "lint")
+        pip = index_exact(steps, "run", PIP_INSTALL)
+        self.assertLess(pip, index_exact(steps, "run", "make lint"))
+
     def test_no_step_merges_or_runs_make_test_make(self) -> None:
         for name, job in self.wf["jobs"].items():
             for step in job["steps"]:
                 run = str(step.get("run", ""))
                 self.assertNotIn("gh pr merge", run, name)
+                self.assertNotRegex(run, r"(?s)gh api.*/merge", name)
                 self.assertNotIn("make test-make", run, name)
 
 

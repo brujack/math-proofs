@@ -140,7 +140,7 @@ acceptance:
   - cmd: 'env PATH="$PWD/.venv/bin:$HOME/.elan/bin:$PATH" make test'
     exit_code: 0
 max_retries: 3
-files_touched: [.github/workflows/ci-gate.yml, .github/required-status-checks, .github/workflows/ci.yml, .github/workflows/scripts.yml, tests/test_workflows.py]
+files_touched: [.github/workflows/ci-gate.yml, .github/required-status-checks, .github/workflows/ci.yml, .github/workflows/scripts.yml, tests/test_workflows.py, scripts/check_project_readmes.py, tests/test_check_project_readmes.py]
 depends_on: [2, 3]
 ```
 
@@ -233,3 +233,4 @@ One fresh reviewer (2026-12-04) checked the plan against N1-N7: 0 CONFLICT, 0 UN
 - Task 2 also edits `Makefile`: `tests/helpers/common.bash` joins `SHELL_SOURCES`.
 - Task 3 also adds `tests/scripts/install_actionlint.bats` (R9's checksum-before-extract had no test) and adds `GNUMAKEFLAGS` to the env scrub in `tests/test_make_test_hooks.py` and `tests/test_lint_python.py`. `WORKFLOWS` lints tracked `*.yml` and `*.yaml` (GitHub runs both).
 - Spec R13 is amended on this branch (`74e4662`) for the R5-ordering, input-validation, usage and repo-fallback cases.
+- Task 4 also edits `scripts/check_project_readmes.py` (`REPO_WORKFLOWS` gains `ci-gate`) and `tests/test_check_project_readmes.py`: the README checker treated `ci-gate.yml` as an orphan project workflow (re-plan 1 of Task 4).

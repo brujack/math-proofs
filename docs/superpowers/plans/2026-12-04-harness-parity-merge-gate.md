@@ -49,7 +49,7 @@ acceptance:
   - cmd: 'env PATH="$PWD/.venv/bin:$HOME/.elan/bin:$PATH" make test'
     exit_code: 0
 max_retries: 3
-files_touched: [Makefile, tests/test_make_test_hooks.py, tests/scripts/smoke.bats]
+files_touched: [Makefile, tests/test_make_test_hooks.py, tests/scripts/smoke.bats, tests/test_lint_python.py]
 depends_on: []
 ```
 
@@ -82,7 +82,7 @@ acceptance:
   - cmd: 'env PATH="$PWD/.venv/bin:$HOME/.elan/bin:$PATH" make test'
     exit_code: 0
 max_retries: 3
-files_touched: [scripts/ci-gate.sh, tests/mocks/gh, tests/helpers/common.bash, tests/scripts/ci_gate.bats, tests/scripts/smoke.bats]
+files_touched: [scripts/ci-gate.sh, tests/mocks/gh, tests/helpers/common.bash, tests/scripts/ci_gate.bats, tests/scripts/smoke.bats, Makefile]
 depends_on: [1]
 ```
 
@@ -110,7 +110,7 @@ acceptance:
   - cmd: 'env PATH="$PWD/.venv/bin:$HOME/.elan/bin:$PATH" make test'
     exit_code: 0
 max_retries: 3
-files_touched: [scripts/install-actionlint.sh, Makefile, tests/test_lint_workflows.py]
+files_touched: [scripts/install-actionlint.sh, Makefile, tests/test_lint_workflows.py, tests/scripts/install_actionlint.bats, tests/test_make_test_hooks.py, tests/test_lint_python.py]
 depends_on: [1]
 ```
 
@@ -226,3 +226,10 @@ One fresh reviewer (2026-12-04) checked the plan against N1-N7: 0 CONFLICT, 0 UN
 - **N5:** CLEAR
 - **N6:** CLEAR
 - **N7:** CLEAR
+
+## Phase 2 scope changes
+
+- Task 1 also edits `tests/test_lint_python.py`: review found its test env inherited `MAKEFLAGS`, the same isolation hole as the new tests.
+- Task 2 also edits `Makefile`: `tests/helpers/common.bash` joins `SHELL_SOURCES`.
+- Task 3 also adds `tests/scripts/install_actionlint.bats` (R9's checksum-before-extract had no test) and adds `GNUMAKEFLAGS` to the env scrub in `tests/test_make_test_hooks.py` and `tests/test_lint_python.py`. `WORKFLOWS` lints tracked `*.yml` and `*.yaml` (GitHub runs both).
+- Spec R13 is amended on this branch (`74e4662`) for the R5-ordering, input-validation, usage and repo-fallback cases.

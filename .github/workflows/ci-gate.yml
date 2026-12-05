@@ -1,0 +1,52 @@
+name: ci-gate
+on:
+  pull_request:
+    branches:
+      - master
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  ci-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check PR title (Conventional Commits)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          title="$(gh pr view "${PR_NUMBER}" --json title --jq .title)" || exit 1
+          if printf '%s\n' "${title}" | grep -qE '^(feat|fix|docs|ci|refactor|test|chore|perf|build|style|revert)(\([^)]+\))?(!)?: .+'; then
+            exit 0
+          fi
+          if printf '%s\n' "${title}" | grep -qE '^Revert ".+"$'; then
+            exit 0
+          fi
+          printf 'PR title is not a Conventional Commit: %s\n' "${title}" >&2
+          exit 1
+      - name: Wait for required checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CI_GATE_DEADLINE_SECONDS: "4200"
+          CI_GATE_POLL_INTERVAL: "60"
+        run: ./scripts/ci-gate.sh "${PR_NUMBER}"

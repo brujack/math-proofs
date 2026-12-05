@@ -1,0 +1,6 @@
+# Mirrors the required status checks in branch protection; scripts/ci-gate.sh reads it.
+# One check name per line.
+lint
+secret-scan
+GitGuardian Security Checks
+ci-gate

@@ -1,7 +1,8 @@
 # math-proofs harness parity, part 1: the merge gate (sub-project B1)
 
 **Date:** 2026-12-04
-**Status:** Draft
+**Status:** Approved
+- **Approved:** 2026-12-04
 
 ## Context
 
@@ -260,17 +261,17 @@ Report: [round1.md](2026-12-04-harness-parity-merge-path-design.external-review/
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | Design 2 weighs the `pull_request_target` base-ref alternative; ADR-0003 records it (Design 9); R19's C Backlog row requires the move before any merge job. N3 unchanged. | unjudged | |
-| F1.2 | Fixed | Design 7 and R14 require every job-level `permissions` to be absent or all `read`/`none`, rejecting `write-all`/`read-all`; the merge-command rule is kept as a tripwire. | unjudged | |
-| F1.3 | Fixed | R2 and Design 2 accept `^Revert ".+"$`; new R20 checks six titles, including `Revert "feat: x"`. | unjudged | |
-| F1.4 | Fixed | R14 uniqueness rule now includes `ci-gate`; R18 and ADR-0003 state protection drops `ci-gate` before B1 is reverted. | unjudged | |
-| F1.5 | Fixed | R14 and Design 7 compare against the check name (`name:` if set, else job id). | unjudged | |
-| F1.6 | Fixed | V4 adds the decision: a late-registered context is added to protection and the mirror, or the spec is reopened. | unjudged | |
-| F1.7 | Fixed | R11 and Design 6: locally any bats >= 1.13.0 runs, older or absent skips; CI requires exactly 1.14.0. | unjudged | |
-| F1.8 | Fixed | Design 3 states the drop is unreachable under N3 and kept for port fidelity; `actions/runs` stays for the workflow key. | unjudged | |
-| F1.9 | Fixed | R18 and Design 9 name Renovate's self-merge of `automerge-ok` PRs behind the required ci-gate. | unjudged | |
-| F1.10 | Fixed | R9 and R11 define CI set as `${CI+set}` non-empty, matching `lint-python`. | unjudged | |
-| F1.11 | Fixed | Design 3 states the risk is accepted: no retry path; a transient `gh` error fails closed and the recovery applies. | unjudged | |
-| F1.12 | Fixed | R13's superseded-`cancelled` case puts the two runs in different check suites with the same `workflow_id`. | unjudged | |
+| F1.1 | Fixed | Design 2 weighs the `pull_request_target` base-ref alternative; ADR-0003 records it (Design 9); R19's C Backlog row requires the move before any merge job. N3 unchanged. | unjudged | "Spec approved" (2026-12-04) |
+| F1.2 | Fixed | Design 7 and R14 require every job-level `permissions` to be absent or all `read`/`none`, rejecting `write-all`/`read-all`; the merge-command rule is kept as a tripwire. | unjudged | "Spec approved" (2026-12-04) |
+| F1.3 | Fixed | R2 and Design 2 accept `^Revert ".+"$`; new R20 checks six titles, including `Revert "feat: x"`. | unjudged | "Spec approved" (2026-12-04) |
+| F1.4 | Fixed | R14 uniqueness rule now includes `ci-gate`; R18 and ADR-0003 state protection drops `ci-gate` before B1 is reverted. | unjudged | "Spec approved" (2026-12-04) |
+| F1.5 | Fixed | R14 and Design 7 compare against the check name (`name:` if set, else job id). | unjudged | "Spec approved" (2026-12-04) |
+| F1.6 | Fixed | V4 adds the decision: a late-registered context is added to protection and the mirror, or the spec is reopened. | unjudged | "Spec approved" (2026-12-04) |
+| F1.7 | Fixed | R11 and Design 6: locally any bats >= 1.13.0 runs, older or absent skips; CI requires exactly 1.14.0. | unjudged | "Spec approved" (2026-12-04) |
+| F1.8 | Fixed | Design 3 states the drop is unreachable under N3 and kept for port fidelity; `actions/runs` stays for the workflow key. | unjudged | "Spec approved" (2026-12-04) |
+| F1.9 | Fixed | R18 and Design 9 name Renovate's self-merge of `automerge-ok` PRs behind the required ci-gate. | unjudged | "Spec approved" (2026-12-04) |
+| F1.10 | Fixed | R9 and R11 define CI set as `${CI+set}` non-empty, matching `lint-python`. | unjudged | "Spec approved" (2026-12-04) |
+| F1.11 | Fixed | Design 3 states the risk is accepted: no retry path; a transient `gh` error fails closed and the recovery applies. | unjudged | "Spec approved" (2026-12-04) |
+| F1.12 | Fixed | R13's superseded-`cancelled` case puts the two runs in different check suites with the same `workflow_id`. | unjudged | "Spec approved" (2026-12-04) |
 
 Stopped: reviewer recommended stopping in round 1

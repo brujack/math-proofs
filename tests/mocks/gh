@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Mock gh for ci_gate.bats. Records every call, then serves canned data for the three
-# endpoints scripts/ci-gate.sh reads. The canned check-run and workflow-run data are
-# the already-flattened JSON lines the script's --jq filter would emit, except in the
-# *_RAW / *_PAGES forms, which run the caller's real --jq filter over raw API JSON.
+# endpoints scripts/ci-gate.sh reads. The plain MOCK_GH_CHECK_RUNS*, MOCK_GH_WORKFLOW_RUNS
+# and MOCK_GH_PR_SHA data are the already-flattened lines the script's --jq filter would
+# emit. The MOCK_GH_CHECK_RUNS_PAGES, MOCK_GH_WORKFLOW_RUNS_RAW and MOCK_GH_PULLS_RAW
+# forms hold raw API-shaped JSON and run the caller's real --jq filter over it, so a
+# wrong field name in the filter fails a test.
 printf "gh %s\n" "$*" >> "${MOCK_CALLS_FILE:-/tmp/mock_calls}"
 
 # The --jq filter of the current call, for the raw-JSON forms.
@@ -25,7 +27,14 @@ if [[ "$*" == *"pulls/"* && "${MOCK_GH_FAIL_PULLS:-0}" -ne 0 ]]; then
     exit "${MOCK_GH_FAIL_PULLS}"
 fi
 
-if [[ "$*" == *"check-runs"* ]]; then
+if [[ "$1" == "repo" && "$2" == "view" ]]; then
+    printf '%s\n' "${MOCK_GH_REPO_NAME:-fallback-owner/fallback-repo}"
+elif [[ "$*" == *"check-runs"* ]]; then
+    # Every check-runs call is one poll, whichever form serves it.
+    _counter_file="${MOCK_GH_COUNTER_FILE:-/tmp/gh_counter}"
+    _count=$(cat "${_counter_file}" 2>/dev/null || printf "0")
+    _count=$((_count + 1))
+    printf "%d\n" "${_count}" > "${_counter_file}"
     if [[ -n "${MOCK_GH_CHECK_RUNS_PAGES:-}" ]]; then
         # One API page per line, as gh --paginate would fetch them.
         while IFS= read -r _page; do
@@ -33,18 +42,22 @@ if [[ "$*" == *"check-runs"* ]]; then
         done <<< "${MOCK_GH_CHECK_RUNS_PAGES}"
     else
         # Poll n serves MOCK_GH_CHECK_RUNS_<n>, falling back to MOCK_GH_CHECK_RUNS.
-        _counter_file="${MOCK_GH_COUNTER_FILE:-/tmp/gh_counter}"
-        _count=$(cat "${_counter_file}" 2>/dev/null || printf "0")
-        _count=$((_count + 1))
-        printf "%d\n" "${_count}" > "${_counter_file}"
         _var="MOCK_GH_CHECK_RUNS_${_count}"
         _fallback="MOCK_GH_CHECK_RUNS"
         printf '%s\n' "${!_var:-${!_fallback:-}}"
     fi
 elif [[ "$*" == *"actions/runs"* ]]; then
-    printf '%s\n' "${MOCK_GH_WORKFLOW_RUNS:-}"
+    if [[ -n "${MOCK_GH_WORKFLOW_RUNS_RAW:-}" ]]; then
+        printf '%s\n' "${MOCK_GH_WORKFLOW_RUNS_RAW}" | jq -r "${_filter}"
+    else
+        printf '%s\n' "${MOCK_GH_WORKFLOW_RUNS:-}"
+    fi
 elif [[ "$*" == *"pulls/"* ]]; then
-    printf '%s\n' "${MOCK_GH_PR_SHA:-abc123def456}"
+    if [[ -n "${MOCK_GH_PULLS_RAW:-}" ]]; then
+        printf '%s\n' "${MOCK_GH_PULLS_RAW}" | jq -r "${_filter}"
+    else
+        printf '%s\n' "${MOCK_GH_PR_SHA:-abc123def456}"
+    fi
 else
     printf '%s\n' "${MOCK_GH_OUTPUT:-}"
 fi

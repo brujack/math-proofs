@@ -5,6 +5,8 @@
 readonly SELF_CHECKS=("ci-gate")
 readonly DEFAULT_DEADLINE_SECONDS=4200
 readonly DEFAULT_POLL_INTERVAL=30
+# jq prelude: the one definition of "is this a self check"; $excl is the SELF_CHECKS array.
+readonly JQ_DEFS='def excluded($n): $excl | any(. == $n);'
 
 # Names, one per line on stdin, joined with ", ".
 join_names() {
@@ -20,6 +22,15 @@ ci_gate() {
 
     local deadline="${CI_GATE_DEADLINE_SECONDS:-${DEFAULT_DEADLINE_SECONDS}}"
     local poll_interval="${CI_GATE_POLL_INTERVAL:-${DEFAULT_POLL_INTERVAL}}"
+    # Digits only: the values reach arithmetic and sleep, so anything else fails closed.
+    if [[ ! "${deadline}" =~ ^[0-9]+$ ]]; then
+        printf "CI_GATE_DEADLINE_SECONDS must be a whole number of seconds, got '%s'; failing closed.\n" "${deadline}" >&2
+        return 1
+    fi
+    if [[ ! "${poll_interval}" =~ ^[0-9]+$ ]]; then
+        printf "CI_GATE_POLL_INTERVAL must be a whole number of seconds, got '%s'; failing closed.\n" "${poll_interval}" >&2
+        return 1
+    fi
 
     local excluded_json
     excluded_json=$(printf '"%s",' "${SELF_CHECKS[@]}")
@@ -39,7 +50,7 @@ ci_gate() {
     # ci-gate is never waited for: it is the job running this script.
     local awaited_json
     awaited_json=$(printf '%s\n' "${protection_contexts}" | jq -R -s -c --argjson excl "${excluded_json}" \
-        'split("\n") | map(select(length > 0)) | map(select(. as $n | $excl | any(. == $n) | not))') || return 1
+        "${JQ_DEFS}"' split("\n") | map(select(length > 0)) | map(select(excluded(.) | not))') || return 1
     if [[ "${awaited_json}" == "[]" ]]; then
         printf "The required-checks file %s lists no context other than ci-gate; failing closed.\n" "${required_file}" >&2
         return 1
@@ -53,10 +64,10 @@ ci_gate() {
     local sha
     sha=$(gh api "repos/${repo}/pulls/${pr}" --jq '.head.sha') || return 1
 
-    local check_runs workflow_runs non_terminal missing waiting
+    local check_runs workflow_runs suite_maps non_terminal missing waiting
     local poll=0
-    local start
-    start=$(date +%s)
+    local start now
+    start=$(date +%s) || return 1
 
     while true; do
         poll=$((poll + 1))
@@ -76,14 +87,16 @@ ci_gate() {
         # while every workflow is pull_request-only (spec N3); kept for port fidelity.
         # Only those two exact events are dropped; any other event, or a suite with no
         # workflow run, stays gated.
+        suite_maps=$(printf '%s' "${workflow_runs}" | jq -c -s \
+            '{wf: (map({key: (.suite | tostring), value: .wf}) | from_entries),
+              ev: (map({key: (.suite | tostring), value: .event}) | from_entries)}') || return 1
         check_runs=$(printf '%s' "${check_runs}" | jq -c -s \
-            --argjson wf "$(printf '%s' "${workflow_runs}" | jq -s 'map({key: (.suite | tostring), value: .wf}) | from_entries')" \
-            --argjson ev "$(printf '%s' "${workflow_runs}" | jq -s 'map({key: (.suite | tostring), value: .event}) | from_entries')" \
-            'map(select(($ev[.suite | tostring] // "") as $e | ["workflow_dispatch", "schedule"] | any(. == $e) | not))
-             | group_by([($wf[.suite | tostring] // (if .suite == null then "id:\(.id)" else "suite:\(.suite)" end) | tostring), .name])
+            --argjson maps "${suite_maps}" \
+            'map(select(($maps.ev[.suite | tostring] // "") as $e | ["workflow_dispatch", "schedule"] | any(. == $e) | not))
+             | group_by([($maps.wf[.suite | tostring] // (if .suite == null then "id:\(.id)" else "suite:\(.suite)" end) | tostring), .name])
              | map(([.[] | select(.conclusion != "skipped")] | max_by(.id)) // max_by(.id)) | .[]') || return 1
         non_terminal=$(printf '%s' "${check_runs}" | jq -r --argjson excl "${excluded_json}" \
-            'select(.name as $n | $excl | any(. == $n) | not) | select(.status != "completed") | .name') || return 1
+            "${JQ_DEFS}"' select(excluded(.name) | not) | select(.status != "completed") | .name') || return 1
         missing=$(printf '%s' "${check_runs}" | jq -r -s --argjson awaited "${awaited_json}" \
             '(map(.name)) as $seen | $awaited | map(select(. as $n | $seen | any(. == $n) | not)) | .[]') || return 1
 
@@ -93,7 +106,8 @@ ci_gate() {
 
         # The first poll is judged above before the deadline is read here, so a run
         # already terminal at poll 1 is never lost to a short deadline.
-        if (( $(date +%s) - start >= deadline )); then
+        now=$(date +%s) || return 1
+        if (( now - start >= deadline )); then
             printf "Deadline of %s seconds reached after %d polls\n" "${deadline}" "${poll}" >&2
             if [[ -n "${missing}" ]]; then
                 printf "Required checks that never registered:\n%s\n" "${missing}" >&2
@@ -104,12 +118,12 @@ ci_gate() {
         fi
         waiting=$(printf '%s\n%s\n' "${non_terminal}" "${missing}" | join_names)
         printf "poll %d: waiting on %s\n" "${poll}" "${waiting}"
-        sleep "${poll_interval}"
+        sleep "${poll_interval}" || return 1
     done
 
     local failures
     failures=$(printf '%s' "${check_runs}" | jq -r --argjson excl "${excluded_json}" \
-        'select(.name as $n | $excl | any(. == $n) | not) | select(.conclusion != "success" and .conclusion != "skipped") | .name') || return 1
+        "${JQ_DEFS}"' select(excluded(.name) | not) | select(.conclusion != "success" and .conclusion != "skipped") | .name') || return 1
     if [[ -n "${failures}" ]]; then
         printf "Required checks failed:\n%s\n" "${failures}" >&2
         return 1

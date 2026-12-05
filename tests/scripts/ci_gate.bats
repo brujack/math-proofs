@@ -3,12 +3,15 @@
 # scripts/ci-gate.sh against tests/mocks/gh. CI_GATE_POLL_INTERVAL=0 everywhere;
 # CI_GATE_DEADLINE_SECONDS=2 only in the cases marked (deadline).
 
+# A mutant that spins under CI_GATE_POLL_INTERVAL=0 and the 4200 s default deadline must
+# fail a case, not hang it. Bats reads this at file scope; inside setup() it is ignored.
+export BATS_TEST_TIMEOUT=30
+
 setup() {
     unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
     export HOME="${BATS_TEST_TMPDIR}"
-    REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
+    source "${BATS_TEST_DIRNAME}/../helpers/common.bash"
     export REPO_ROOT
-    source "${REPO_ROOT}/tests/helpers/common.bash"
     load_mocks
     export MOCK_CALLS_FILE="${BATS_TEST_TMPDIR}/calls"
     export MOCK_GH_COUNTER_FILE="${BATS_TEST_TMPDIR}/gh_counter"
@@ -55,8 +58,7 @@ $(cr 4 4 test completed success)"
 }
 
 @test "superseded cancelled run followed by success, same workflow, two suites -> exit 0" {
-    export MOCK_GH_WORKFLOW_RUNS='{"suite":10,"wf":7,"event":"pull_request"}
-{"suite":11,"wf":7,"event":"pull_request"}'
+    export MOCK_GH_WORKFLOW_RUNS_RAW='{"workflow_runs":[{"check_suite_id":10,"workflow_id":7,"event":"pull_request"},{"check_suite_id":11,"workflow_id":7,"event":"pull_request"}]}'
     MOCK_GH_CHECK_RUNS_1="$(listed_green)
 $(cr 100 10 test completed cancelled)
 $(cr 200 11 test completed success)"
@@ -98,6 +100,7 @@ $(cr 5 5 ci-gate in_progress "")"
     export MOCK_GH_WORKFLOW_RUNS=""
     export MOCK_GH_CHECK_RUNS_PAGES='{"check_runs":[{"id":1,"check_suite":{"id":1},"name":"lint","status":"completed","conclusion":"success"},{"id":2,"check_suite":{"id":2},"name":"secret-scan","status":"completed","conclusion":"success"}]}
 {"check_runs":[{"id":3,"check_suite":{"id":3},"name":"GitGuardian Security Checks","status":"completed","conclusion":"success"}]}'
+    export MOCK_GH_PULLS_RAW='{"head":{"sha":"abc123def456","ref":"feat"}}'
     run_gate
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"All required checks passed."* ]]
@@ -127,8 +130,7 @@ $(cr 4 4 test completed failure)"
 }
 
 @test "two test runs from different workflows, newer green and older red -> exit 1" {
-    export MOCK_GH_WORKFLOW_RUNS='{"suite":10,"wf":7,"event":"pull_request"}
-{"suite":11,"wf":8,"event":"pull_request"}'
+    export MOCK_GH_WORKFLOW_RUNS_RAW='{"workflow_runs":[{"check_suite_id":10,"workflow_id":7,"event":"pull_request"},{"check_suite_id":11,"workflow_id":8,"event":"pull_request"}]}'
     MOCK_GH_CHECK_RUNS_1="$(listed_green)
 $(cr 100 10 test completed failure)
 $(cr 200 11 test completed success)"
@@ -245,4 +247,50 @@ $(cr 4 4 test completed success)"
     [ "${status}" -eq 1 ]
     [[ "${output}" != *"never registered"* ]]
     assert_rerun_line
+}
+
+# --- R5 ordering, input validation, usage, repo fallback ---------------------------
+
+@test "everything green at poll 1 with a zero deadline (deadline) -> exit 0" {
+    export CI_GATE_DEADLINE_SECONDS=0
+    MOCK_GH_CHECK_RUNS_1="$(listed_green)"
+    run_gate
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"All required checks passed."* ]]
+}
+
+@test "non-numeric CI_GATE_DEADLINE_SECONDS -> failing closed naming the variable" {
+    export CI_GATE_DEADLINE_SECONDS="soon"
+    MOCK_GH_CHECK_RUNS_1="$(listed_green)"
+    run_gate
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"CI_GATE_DEADLINE_SECONDS"* ]]
+    [[ "${output}" == *"failing closed"* ]]
+    assert_rerun_line
+}
+
+@test "non-numeric CI_GATE_POLL_INTERVAL -> failing closed naming the variable" {
+    export CI_GATE_POLL_INTERVAL="1; true"
+    MOCK_GH_CHECK_RUNS_1="$(listed_green)"
+    run_gate
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"CI_GATE_POLL_INTERVAL"* ]]
+    [[ "${output}" == *"failing closed"* ]]
+    assert_rerun_line
+}
+
+@test "no PR number argument -> usage message, exit 1" {
+    run bash -c '"${REPO_ROOT}/scripts/ci-gate.sh" 2>&1'
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"Usage: ci-gate.sh <PR_NUMBER>"* ]]
+    assert_rerun_line
+}
+
+@test "GITHUB_REPOSITORY unset falls back to gh repo view" {
+    unset GITHUB_REPOSITORY
+    export MOCK_GH_REPO_NAME="viewed-owner/viewed-repo"
+    MOCK_GH_CHECK_RUNS_1="$(listed_green)"
+    run_gate
+    [ "${status}" -eq 0 ]
+    grep -q -- 'repos/viewed-owner/viewed-repo/pulls/42' "${MOCK_CALLS_FILE}"
 }

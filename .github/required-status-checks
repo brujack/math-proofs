@@ -4,3 +4,4 @@ lint
 secret-scan
 GitGuardian Security Checks
 ci-gate
+# V3 probe (throwaway PR, closed unmerged): checks that branch protection reads the newest ci-gate run.

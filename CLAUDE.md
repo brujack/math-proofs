@@ -14,9 +14,15 @@ lake-manifest.json     resolved dependency revisions (committed)
 scripts/               check_project_readmes.py (checker), render_project_files.py (renderer),
                        claude_md_budget.py, pre_push_plan.py (planner), checker_api.py (typed checker
                        loader for the renderer and planner), hooks (pre-commit, pre-push, commit-msg)
+scripts/ci-gate.sh     the merge gate: waits for every check run on a PR head (ci-gate.yml runs it)
+scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (make lint-workflows)
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
+.github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
 tests/                 tests of the tooling; tests/fixtures/lean-probe/ is the only Lean source outside a project
+tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats), run by make test-hooks
+tests/mocks/           the gh mock the bats tests put on PATH
+tests/helpers/         shared bats helpers
 docs/adr/              repo decisions
 docs/superpowers/      specs, plans and the Backlog
 ```
@@ -29,12 +35,16 @@ Reference material lives in `ai-config/docs/knowledge/math-proofs-<topic>.md` (a
 
 ```bash
 make install-hooks   # install pre-commit, pre-push and commit-msg hooks (once per checkout)
-make lint            # lint-shell (shellcheck on the hooks) and lint-python (ruff)
+make lint            # lint-shell (shellcheck), lint-python (ruff) and lint-workflows (actionlint)
 make lint-python     # ruff check and format --check; refuses a ruff that is not the pin
+make lint-workflows  # actionlint over the tracked workflow files
+make test-hooks      # bats over tests/scripts (the ci-gate and actionlint-install tests), GIT_* stripped
 make test-python     # unittest discover over tests/, GIT_* stripped
 make build           # lake exe cache get (when the manifest has mathlib), then lake build --wfail [LIB=<Lib>]
-make test            # lint, test-python, then build
+make test            # lint, test-hooks, test-python, then build
 ```
+
+`make test-hooks` runs with a local bats of 1.13.0 or later and skips with the remedy named when bats is absent or older; CI pins 1.14.0. `make lint-workflows` uses actionlint 1.7.12 (`scripts/install-actionlint.sh` installs it with a checksum check).
 
 `make build` with no declared library prints `make build: 0 libraries; nothing to build`. Otherwise it needs elan and fails closed without it; the toolchain comes from `lean-toolchain`.
 
@@ -55,10 +65,11 @@ Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.
 
 Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Every checkout sets `persist-credentials: false`.
 
-- `ci.yml`: `lint` (pinned shellcheck, the pinned Python tools, then `make lint`) and `secret-scan` (pinned gitleaks).
-- `scripts.yml`: after `.github/actions/install-elan` and the pinned tools, `make lint` and `make test-python` with `CI=true`, so a missing lake or pyright fails instead of skipping.
+- `ci.yml` (types `opened, synchronize, reopened`): `lint` (pinned shellcheck, the pinned Python tools, pinned actionlint, then `make lint`) and `secret-scan` (pinned gitleaks).
+- `scripts.yml`: after `.github/actions/install-elan` and the pinned tools (including bats and actionlint), `make lint`, `make test-hooks` and `make test-python` with `CI=true`, so a missing lake, pyright, bats or actionlint fails instead of skipping.
 - `<project>.yml`: one per project, rendered from `scripts/templates/project.yml`. Edit the template and run `python3 scripts/render_project_files.py --write`, never one copy; without `--write` the renderer reports drift.
-- There is no auto-merge until sub-project B: the operator merges.
+- `ci-gate.yml` (types `opened, synchronize, reopened, edited`; runs on drafts and bot PRs): one job, `ci-gate`. It checks the PR title is a Conventional Commit, then runs `scripts/ci-gate.sh`, which waits for every check run on the PR head SHA and for each context in `.github/required-status-checks`, and fails closed (ADR-0003). It runs the head's own copy of the script and merges nothing; no workflow holds a write token. It is the only workflow that fires on `edited`, and none fires on `ready_for_review` or `labeled`.
+- Required contexts (branch protection, set by the operator, never an agent): `lint`, `secret-scan`, `GitGuardian Security Checks` and `ci-gate`. `.github/required-status-checks` mirrors them, and `tests/test_workflows.py` checks each against a workflow job name.
 
 ## Pre-push
 
@@ -66,15 +77,22 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 
 - `stage1` (the checker's structure stage) on a change to any `README.md`, `CLAUDE.md`, `.lean` file, `lakefile.toml`, `LICENSE`, or anything under `docs/` or `.github/workflows/`.
 - `stage2 <project>` (the checker with `--project`) for each project whose `.lean` or `README.md` changed, or for every project when `lakefile.toml`, `lake-manifest.json` or `lean-toolchain` changed. It skips with a message when `lake` is absent; the project's workflow checks it in CI. With `lake` present any non-zero checker exit fails the push.
-- `lint` (`make lint`) on any `.py`, `ruff.toml`, `pyrightconfig.json`, `.github/workflows/*` or `scripts/*` change, and whenever `test-python` runs.
-- `make test-python` on a change under `scripts/` or `tests/`, or to `Makefile` or `requirements-dev.txt`.
+- `lint` (`make lint`) on any `.py`, `ruff.toml`, `pyrightconfig.json`, `.github/workflows/*` or `scripts/*` change, and whenever `test-hooks` or `test-python` runs.
+- `make test-hooks` on a change under `scripts/`, `tests/scripts/`, `tests/mocks/` or `tests/helpers/`, or to `Makefile`; after `lint`, before `test-python`. It needs bats 1.13.0 or later and skips with a message without it.
+- `make test-python` on a change under `scripts/`, `tests/`, `.github/workflows/` or `.github/actions/`, or to `Makefile`, `requirements-dev.txt` or `.github/required-status-checks`.
 - The 30,000-byte ceiling on `CLAUDE.md` (`scripts/claude_md_budget.py`, ADR-0002), checked first for every commit of each pushed ref that changes it. Raising it needs an amendment to ADR-0002.
 
 The checks read the working tree, so when any action is needed the hook refuses (`checks run on the working tree; push the checked-out HEAD with a clean tree`) unless the pushed sha is `HEAD` and no tracked file differs from it. A push needing no action is unaffected. An unknown planner action fails the push.
 
 ## Branch Workflow
 
-Never commit proofs or tooling directly to `master`: use a feature branch in a worktree under `.worktrees/` and a PR. Docs-only changes (specs, plans, Backlog rows, ADRs) may go straight to `master`. Open PRs as drafts and run Phase 3 (`finishing-a-development-branch`) before marking ready; until sub-project B restores auto-merge behind ci-gate, the operator merges.
+Never commit proofs or tooling directly to `master`: use a feature branch in a worktree under `.worktrees/` and a PR. Docs-only changes (specs, plans, Backlog rows, ADRs) may go straight to `master`. Open PRs as drafts and run Phase 3 (`finishing-a-development-branch`) before marking ready.
+
+The operator merges every PR by hand until sub-project C restores an auto-merge job, except Renovate's `automerge-ok` PRs, which Renovate merges itself behind the required ci-gate.
+
+A red ci-gate outlives its cause: re-running a failed job does not re-run the gate. Re-run the failed job, then immediately `gh run rerun <gate run id>` (the gate waits for the job's new run). GitGuardian posts once per pushed head and cannot be re-requested that way: for a missing GitGuardian run, push `git commit --allow-empty` or bypass as admin.
+
+Branch protection must drop `ci-gate` before B1 is reverted: a revert deletes `ci-gate.yml`, the required context would never report, and every PR would stay pending (ADR-0003).
 
 ## Definition of Done
 

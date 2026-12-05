@@ -284,3 +284,27 @@ Report: [round1.md](2026-12-04-harness-parity-merge-path-design.external-review/
 | F1.12 | Fixed | R13's superseded-`cancelled` case puts the two runs in different check suites with the same `workflow_id`. | unjudged | "Spec approved" (2026-12-04) |
 
 Stopped: reviewer recommended stopping in round 1
+
+## Spec alignment (2026-12-05)
+
+- spec: docs/superpowers/specs/2026-12-04-harness-parity-merge-path-design.md
+- anchor: 4b7c2726dd6f2de40150d83052713922b425c2b3
+- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19, R20
+- out of scope: none
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+
+### Reviewed
+
+- R9 reviewed: fixed by "fix(spec-alignment): empty workflow list fails before skips"
+
+### Verifications
+
+- V1: no evidence recorded
+- V2: no evidence recorded
+- V3: no evidence recorded
+- V4: no evidence recorded
+- V5: actionlint 1.7.12 exit 0 over .github/workflows/ci.yml, scripts.yml, ci-gate.yml on the branch (make lint-workflows, claude, 2026-12-05). Platform: make test rc 0 on claude (Ubuntu 26.04) and Studio (macOS 27.2, GNU make 4.4.1, bash 5.3, interactive shell): 45 bats, 490 Python tests, 0 skips. V1-V4 run after merge.

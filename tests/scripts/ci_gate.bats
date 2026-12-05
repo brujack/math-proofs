@@ -241,7 +241,7 @@ $(cr 4 4 test completed success)"
     rm "${REQUIRED_CHECKS_FILE}"
     run_gate
     [ "${status}" -eq 1 ]
-    [[ "${output}" == *"failing closed"* ]]
+    [[ "${output}" == *"Cannot read required-checks file"* ]]
     assert_rerun_line
 }
 
@@ -259,6 +259,16 @@ $(cr 4 4 test completed success)"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"failing closed"* ]]
     assert_rerun_line
+}
+
+@test "gh repo view failure with GITHUB_REPOSITORY unset -> exit 1 before any pulls/ call" {
+    unset GITHUB_REPOSITORY
+    export MOCK_GH_FAIL_REPO_VIEW=1
+    run_gate
+    [ "${status}" -eq 1 ]
+    assert_rerun_line
+    [[ "$(cat "${MOCK_CALLS_FILE}")" == *"gh repo view"* ]]
+    [[ "$(cat "${MOCK_CALLS_FILE}")" != *"pulls/"* ]]
 }
 
 @test "gh failure on pulls/<n> -> exit 1, nothing reported missing" {

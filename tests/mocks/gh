@@ -27,6 +27,9 @@ fi
 if [[ "$*" == *"pulls/"* && "${MOCK_GH_FAIL_PULLS:-0}" -ne 0 ]]; then
     exit "${MOCK_GH_FAIL_PULLS}"
 fi
+if [[ "$1" == "repo" && "$2" == "view" && "${MOCK_GH_FAIL_REPO_VIEW:-0}" -ne 0 ]]; then
+    exit "${MOCK_GH_FAIL_REPO_VIEW}"
+fi
 
 if [[ "$1" == "repo" && "$2" == "view" ]]; then
     _repo_json="${MOCK_GH_REPO_RAW:-}"

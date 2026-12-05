@@ -98,10 +98,31 @@ run_with_fixture_sha() {
     grep -q 'releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz' "${CURL_LOG}"
 }
 
+@test "uname pairs map to the release platform in the requested URL" {
+    local rows=(
+        "Linux x86_64 linux_amd64"
+        "Linux aarch64 linux_arm64"
+        "Darwin x86_64 darwin_amd64"
+        "Darwin arm64 darwin_arm64"
+    )
+    local row os arch want ran=0
+    for row in "${rows[@]}"; do
+        read -r os arch want <<< "${row}"
+        rm -f "${CURL_LOG}"
+        rm -rf "${XDG_BIN_HOME}"
+        MOCK_UNAME_S="${os}" MOCK_UNAME_M="${arch}" run_with_fixture_sha
+        [ "${status}" -eq 0 ]
+        grep -q "releases/download/v1.7.12/actionlint_1.7.12_${want}.tar.gz" "${CURL_LOG}"
+        ran=$((ran + 1))
+    done
+    [ "${ran}" -eq 4 ]
+}
+
 @test "wrong checksum fails nonzero and installs nothing" {
     run bash "${SCRIPT}"
     [ "${status}" -ne 0 ]
-    [[ "${output}" == *"checksum"* ]]
+    [[ "${output}" == *"checksum mismatch for actionlint_1.7.12_linux_amd64.tar.gz"* ]]
+    [[ "${output}" != *"no pinned checksum"* ]]
     [[ "$output" != *"installed binary reports"* ]]
     [ ! -e "${XDG_BIN_HOME}/actionlint" ]
     [ ! -e "${TAR_LOG}" ]

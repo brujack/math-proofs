@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Mock gh for ci_gate.bats. Records every call, then serves canned data for the three
-# endpoints scripts/ci-gate.sh reads. The plain MOCK_GH_CHECK_RUNS*, MOCK_GH_WORKFLOW_RUNS
+# Mock gh for ci_gate.bats. Records every call, then serves canned data for the four
+# calls scripts/ci-gate.sh makes (check-runs, actions/runs, pulls/<n>, repo view). The plain MOCK_GH_CHECK_RUNS*, MOCK_GH_WORKFLOW_RUNS
 # and MOCK_GH_PR_SHA data are the already-flattened lines the script's --jq filter would
 # emit. The MOCK_GH_CHECK_RUNS_PAGES, MOCK_GH_WORKFLOW_RUNS_RAW and MOCK_GH_PULLS_RAW
 # forms hold raw API-shaped JSON and run the caller's real --jq filter over it, so a

@@ -7,8 +7,9 @@
 # tests/scripts/install_actionlint.bats mirrors the four checksums as an independent
 # check on this table. The version is also pinned as ACTIONLINT_PIN in the Makefile
 # (lint-workflows checks the installed binary against it), in the tests and in
-# CLAUDE.md. A bump replaces every 1.7.12 and every checksum literal in the repo:
-# find them with `git grep -n 1.7.12` and `git grep -n <old checksum>`.
+# CLAUDE.md. A bump replaces every 1.7.12 and every checksum literal outside
+# docs/superpowers/ (specs and plans are dated records): find them with
+# `git grep -n 1.7.12 -- . ':!docs/superpowers'` and the same for each old checksum.
 #
 # Usage: scripts/install-actionlint.sh   (exit 0 installed or already current)
 

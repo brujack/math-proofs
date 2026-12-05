@@ -484,6 +484,7 @@ class ProjectListTests(RepoCase):
     def test_ci_and_scripts_workflows_are_not_orphans(self) -> None:
         self.project("euclid")
         self.write(".github/workflows/ci.yml")
+        self.write(".github/workflows/ci-gate.yml")
         self.write(".github/workflows/scripts.yml")
         self.assertEqual(cpr.check_project_list(self.root), [])
 

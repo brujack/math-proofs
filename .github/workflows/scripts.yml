@@ -18,6 +18,7 @@ on:
       - "requirements-dev.txt"
       - ".github/workflows/**"
       - ".github/actions/**"
+      - ".github/required-status-checks"
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 permissions: {}
@@ -49,8 +50,34 @@ jobs:
           python-version: "3.14"
       - name: Install Python tools (pinned)
         run: pip install -r requirements-dev.txt
+      - name: Install actionlint (pinned)
+        run: |
+          scripts/install-actionlint.sh
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+      - name: Install bats (pinned)
+        env:
+          BATS_VER: "1.14.0"
+          BATS_SHA256: "bb537b70b15b732f6d8827dd6578e3d8ce166636ce1f18ea9a074184fcce9177"
+        run: |
+          set -e
+          bats_dir="$(mktemp -d)"
+          curl -fsSL -o "${bats_dir}/bats.tar.gz" \
+            "https://github.com/bats-core/bats-core/archive/refs/tags/v${BATS_VER}.tar.gz"
+          echo "${BATS_SHA256}  ${bats_dir}/bats.tar.gz" | sha256sum -c -
+          tar -xzf "${bats_dir}/bats.tar.gz" -C "${bats_dir}"
+          "${bats_dir}/bats-core-${BATS_VER}/install.sh" "${HOME}/.local/bats"
+          echo "${HOME}/.local/bats/bin" >> "${GITHUB_PATH}"
+      - name: Assert bats version
+        run: |
+          set -e
+          first="$(bats --version | head -n1)"
+          test "${first}" = "Bats 1.14.0"
       - name: Lint
         run: make lint
+      - name: Hook tests
+        env:
+          CI: "true"
+        run: make test-hooks
       - name: Python tests
         env:
           CI: "true"

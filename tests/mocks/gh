@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Mock gh for ci_gate.bats. Records every call, then serves canned data for the four
+# calls scripts/ci-gate.sh makes (check-runs, actions/runs, pulls/<n>, repo view). The plain MOCK_GH_CHECK_RUNS*, MOCK_GH_WORKFLOW_RUNS
+# and MOCK_GH_PR_SHA data are the already-flattened lines the script's --jq filter would
+# emit. The MOCK_GH_CHECK_RUNS_PAGES, MOCK_GH_WORKFLOW_RUNS_RAW and MOCK_GH_PULLS_RAW
+# forms hold raw API-shaped JSON and run the caller's real --jq filter over it, so a
+# wrong field name in the filter fails a test. MOCK_GH_REPO_RAW does the same for
+# `gh repo view`.
+printf "gh %s\n" "$*" >> "${MOCK_CALLS_FILE:-/tmp/mock_calls}"
+
+# The --jq filter of the current call, for the raw-JSON forms.
+_filter=""
+for ((_i = 1; _i <= $#; _i++)); do
+    if [[ "${!_i}" == "--jq" ]]; then
+        _j=$((_i + 1))
+        _filter="${!_j}"
+    fi
+done
+
+# One failure switch per endpoint, so a case can break exactly one call.
+if [[ "$*" == *"check-runs"* && "${MOCK_GH_FAIL_CHECK_RUNS:-0}" -ne 0 ]]; then
+    exit "${MOCK_GH_FAIL_CHECK_RUNS}"
+fi
+if [[ "$*" == *"actions/runs"* && "${MOCK_GH_FAIL_ACTIONS_RUNS:-0}" -ne 0 ]]; then
+    exit "${MOCK_GH_FAIL_ACTIONS_RUNS}"
+fi
+if [[ "$*" == *"pulls/"* && "${MOCK_GH_FAIL_PULLS:-0}" -ne 0 ]]; then
+    exit "${MOCK_GH_FAIL_PULLS}"
+fi
+if [[ "$1" == "repo" && "$2" == "view" && "${MOCK_GH_FAIL_REPO_VIEW:-0}" -ne 0 ]]; then
+    exit "${MOCK_GH_FAIL_REPO_VIEW}"
+fi
+
+if [[ "$1" == "repo" && "$2" == "view" ]]; then
+    _repo_json="${MOCK_GH_REPO_RAW:-}"
+    if [[ -z "${_repo_json}" ]]; then
+        _repo_json='{"nameWithOwner":"fallback-owner/fallback-repo"}'
+    fi
+    printf '%s\n' "${_repo_json}" | jq -r "${_filter}"
+elif [[ "$*" == *"check-runs"* ]]; then
+    # Every check-runs call is one poll, whichever form serves it.
+    _counter_file="${MOCK_GH_COUNTER_FILE:-/tmp/gh_counter}"
+    _count=$(cat "${_counter_file}" 2>/dev/null || printf "0")
+    _count=$((_count + 1))
+    printf "%d\n" "${_count}" > "${_counter_file}"
+    if [[ -n "${MOCK_GH_CHECK_RUNS_PAGES:-}" ]]; then
+        # One API page per line, as gh --paginate would fetch them. A jq error on any
+        # page fails the call, as it does for real gh.
+        _rc=0
+        while IFS= read -r _page; do
+            printf '%s\n' "${_page}" | jq -r "${_filter}" || _rc=1
+        done <<< "${MOCK_GH_CHECK_RUNS_PAGES}"
+        exit "${_rc}"
+    else
+        # Poll n serves MOCK_GH_CHECK_RUNS_<n>, falling back to MOCK_GH_CHECK_RUNS.
+        _var="MOCK_GH_CHECK_RUNS_${_count}"
+        _fallback="MOCK_GH_CHECK_RUNS"
+        printf '%s\n' "${!_var:-${!_fallback:-}}"
+    fi
+elif [[ "$*" == *"actions/runs"* ]]; then
+    if [[ -n "${MOCK_GH_WORKFLOW_RUNS_RAW:-}" ]]; then
+        printf '%s\n' "${MOCK_GH_WORKFLOW_RUNS_RAW}" | jq -r "${_filter}"
+    else
+        printf '%s\n' "${MOCK_GH_WORKFLOW_RUNS:-}"
+    fi
+elif [[ "$*" == *"pulls/"* ]]; then
+    if [[ -n "${MOCK_GH_PULLS_RAW:-}" ]]; then
+        printf '%s\n' "${MOCK_GH_PULLS_RAW}" | jq -r "${_filter}"
+    else
+        printf '%s\n' "${MOCK_GH_PR_SHA:-abc123def456}"
+    fi
+else
+    printf '%s\n' "${MOCK_GH_OUTPUT:-}"
+fi

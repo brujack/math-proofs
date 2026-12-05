@@ -163,6 +163,10 @@ run_action() {
             printf 'pre-push: make lint\n'
             nogit make lint </dev/null || return 1
             ;;
+        test-hooks)
+            printf 'pre-push: make test-hooks\n'
+            nogit make test-hooks </dev/null || return 1
+            ;;
         test-python)
             printf 'pre-push: make test-python\n'
             nogit make test-python </dev/null || return 1

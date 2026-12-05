@@ -6,16 +6,20 @@ a case sets CI to a value, or leaves it unset, never inherits it.
 """
 
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 SKIP_FRAGMENT = "test-hooks: bats >= 1.13.0 not found, skipped (CI pins 1.14.0:"
+# MAKEFLAGS and friends carry an outer make's command-line variables (CI=true) into ours.
+_DROPPED_ENV = ("CI", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")
 PIN_FRAGMENT = "test-hooks: CI requires exactly Bats 1.14.0"
 
 
@@ -33,7 +37,7 @@ class TestHooksCase(unittest.TestCase):
         self.record = self.tmp / "record"
 
     def _env(self, ci: str | None) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items() if k != "CI"}
+        env = {k: v for k, v in os.environ.items() if k not in _DROPPED_ENV}
         if ci is not None:
             env["CI"] = ci
         return env
@@ -52,10 +56,10 @@ class TestHooksCase(unittest.TestCase):
             check=False,
         )
 
-    def _stub(self, version: str) -> str:
+    def _stub(self, version: str, version_rc: int = 0, name: str = "Bats") -> str:
         return _write_exe(
             self.tmp / "bats",
-            f'if [ "$1" = "--version" ]; then echo "Bats {version}"; exit 0; fi\n'
+            f'if [ "$1" = "--version" ]; then echo "{name} {version}"; exit {version_rc}; fi\n'
             f'{{ echo "ARGS $*"; env; }} > "{self.record}"\nexit 0\n',
         )
 
@@ -100,6 +104,45 @@ class TestBatsPresent(TestHooksCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ARGS --recursive tests/scripts", self.record.read_text())
 
+    def test_old_numeric_version_is_not_newer_by_string_order(self):
+        result = self._make(self._stub("1.9.0"), ci=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(SKIP_FRAGMENT, result.stdout)
+        self.assertFalse(self.record.exists())
+
+    def test_prerelease_of_minimum_skips_outside_ci(self):
+        result = self._make(self._stub("1.13.0-rc1"), ci=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(SKIP_FRAGMENT, result.stdout)
+        self.assertFalse(self.record.exists())
+
+    def test_version_command_failing_counts_as_absent_outside_ci(self):
+        result = self._make(self._stub("1.14.0", version_rc=1), ci=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(SKIP_FRAGMENT, result.stdout)
+        self.assertFalse(self.record.exists())
+
+    def test_version_command_failing_fails_in_ci(self):
+        result = self._make(self._stub("1.14.0", version_rc=1), ci="true")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(PIN_FRAGMENT, result.stderr)
+        self.assertFalse(self.record.exists())
+
+    def test_wrong_program_name_fails_in_ci(self):
+        for name in ("Foo", "bats"):
+            with self.subTest(name=name):
+                result = self._make(self._stub("1.14.0", name=name), ci="true")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(PIN_FRAGMENT, result.stderr)
+
+    def test_outer_make_ci_variable_does_not_leak(self):
+        patcher = mock.patch.dict(os.environ, {"MAKEFLAGS": " -- CI=true"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        result = self._make("", ci=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(SKIP_FRAGMENT, result.stdout)
+
     def test_failing_bats_fails_make(self):
         stub = _write_exe(
             self.tmp / "bats",
@@ -118,6 +161,7 @@ class TestBatsPresent(TestHooksCase):
 
 class TestMakefileWiring(unittest.TestCase):
     def test_test_runs_hooks_after_lint_and_before_python(self):
+        makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
         result = subprocess.run(
             ["make", "-C", str(REPO_ROOT), "-n", "test"],
             capture_output=True,
@@ -126,12 +170,24 @@ class TestMakefileWiring(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        prereqs = re.search(r"^test:(.*)$", makefile, re.MULTILINE)
+        if prereqs is None:
+            self.fail("Makefile has no test: rule")
+        self.assertEqual(
+            prereqs.group(1).split(), ["lint", "test-hooks", "test-python", "build"]
+        )
+        # The recipes really are reached in that order: lint, hooks, python, build.
         out = result.stdout
-        lint = out.index("lint-python:")
-        hooks = out.index("test-hooks:")
-        python = out.index("unittest discover")
-        self.assertLess(lint, hooks)
-        self.assertLess(hooks, python)
+        positions = [
+            out.index(marker)
+            for marker in (
+                "lint-python:",
+                "test-hooks:",
+                "unittest discover",
+                "--list-libs",
+            )
+        ]
+        self.assertEqual(positions, sorted(positions))
 
     def test_lint_shell_covers_new_shell_sources(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -43,7 +43,10 @@ class LintPythonCase(unittest.TestCase):
         self, ruff: str, ci: str | None, path_prefix: str | None = None
     ) -> subprocess.CompletedProcess[str]:
         env = {
-            k: v for k, v in os.environ.items() if k != "CI" and k not in _GIT_ENV_STRIP
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("CI", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")
+            and k not in _GIT_ENV_STRIP
         }
         if ci is not None:
             env["CI"] = ci

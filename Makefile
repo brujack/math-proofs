@@ -69,20 +69,28 @@ build:
 test-python:
 	$(NOGIT) python3 -m unittest discover -s tests -p 'test_*.py'
 
-# Outside CI a missing or pre-1.13.0 bats degrades with the remedy named, so a machine
-# without it can still commit. In CI the version must be exactly the pin: a different
-# bats would make the hook suite's result mean something else. CI is "set" by presence,
-# not truthiness, so CI="" counts. A shim that fails --version counts as absent.
-BATS_PIN_URL := https://github.com/bats-core/bats-core/archive/refs/tags/v1.14.0.tar.gz
+# Outside CI a missing, broken or pre-BATS_MIN bats degrades with the remedy named, so a
+# machine without it can still commit. In CI the first `--version` line must be exactly
+# "Bats BATS_PIN": a different bats would make the hook suite's result mean something
+# else. CI is "set" by presence, not truthiness, so CI="" counts. A bats whose
+# `--version` fails (a shim) counts as absent. Pre-release suffixes are stripped before
+# the minimum check, so 1.13.0-rc1 does not count as 1.13.0.
+BATS_PIN := 1.14.0
+BATS_MIN := 1.13.0
+BATS_PIN_URL := https://github.com/bats-core/bats-core/archive/refs/tags/v$(BATS_PIN).tar.gz
 test-hooks:
-	@bats_bin='$(BATS)'; have=''; \
-	if [[ -n "$$bats_bin" ]]; then have=$$("$$bats_bin" --version 2>/dev/null | awk '{print $$2}'); fi; \
+	@bats_bin='$(BATS)'; first=''; \
+	if [[ -n "$$bats_bin" ]] && ! "$$bats_bin" --version >/dev/null 2>&1; then bats_bin=''; fi; \
+	if [[ -n "$$bats_bin" ]]; then first=$$("$$bats_bin" --version 2>/dev/null | head -n1); fi; \
 	if [[ -n "$${CI+set}" ]]; then \
-		if [[ "$$have" != "1.14.0" ]]; then \
-			printf 'test-hooks: CI requires exactly Bats 1.14.0 (found: %s); install the pin from $(BATS_PIN_URL)\n' "$${have:-none}" >&2; exit 1; \
+		if [[ "$$first" != "Bats $(BATS_PIN)" ]]; then \
+			printf 'test-hooks: CI requires exactly Bats %s (found: %s); install the pin from %s\n' '$(BATS_PIN)' "$${first:-none}" '$(BATS_PIN_URL)' >&2; exit 1; \
 		fi; \
-	elif [[ -z "$$have" ]] || [[ "$$(printf '%s\n1.13.0\n' "$$have" | sort -V | head -n1)" != "1.13.0" ]]; then \
-		printf 'test-hooks: bats >= 1.13.0 not found, skipped (CI pins 1.14.0: $(BATS_PIN_URL))\n'; exit 0; \
+	else \
+		have=$$(printf '%s\n' "$$first" | awk 'NR==1{print $$2; exit}'); have=$${have%%-*}; \
+		if [[ -z "$$have" ]] || [[ "$$(printf '%s\n%s\n' "$$have" '$(BATS_MIN)' | sort -V | head -n1)" != '$(BATS_MIN)' ]] || [[ "$$first" == *-* ]]; then \
+			printf 'test-hooks: bats >= %s not found, skipped (CI pins %s: %s)\n' '$(BATS_MIN)' '$(BATS_PIN)' '$(BATS_PIN_URL)'; exit 0; \
+		fi; \
 	fi; \
 	$(NOGIT) "$$bats_bin" --recursive tests/scripts
 

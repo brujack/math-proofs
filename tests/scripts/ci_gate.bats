@@ -60,6 +60,32 @@ assert_rerun_line() {
     [[ "${output}" == *"Re-run this gate after fixing the cause: gh run rerun 999"* ]]
 }
 
+# --- HEAD_SHA binding ---------------------------------------------------------
+
+@test "HEAD_SHA equal to the live head sha -> normal verdict" {
+    export HEAD_SHA="abc123def456"
+    MOCK_GH_CHECK_RUNS_1="$(listed_green)"
+    run_gate
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"All required checks passed."* ]]
+}
+
+@test "HEAD_SHA differing from the live head sha -> exit 1 with the moved line and rerun line" {
+    export HEAD_SHA="0000000000aa"
+    MOCK_GH_CHECK_RUNS_1="$(listed_green)"
+    run_gate
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"head moved from 0000000000aa to abc123def456; failing closed"* ]]
+    assert_rerun_line
+}
+
+@test "HEAD_SHA unset -> unchanged behaviour" {
+    unset HEAD_SHA
+    MOCK_GH_CHECK_RUNS_1="$(listed_green)"
+    run_gate
+    [ "${status}" -eq 0 ]
+}
+
 # --- exit 0 -------------------------------------------------------------------
 
 @test "every listed context and an unlisted test green -> exit 0" {

@@ -5,7 +5,10 @@ RepoWideWorkflowPolicyTest checks every file in .github/workflows/.
 PyYAML loads the YAML key `on` as the boolean True, so triggers are read through TRIGGER_KEY.
 """
 
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -35,7 +38,8 @@ R14_PATHS = [
 ]
 REQUIRED_CHECKS_FILE = ROOT / ".github" / "required-status-checks"
 GITGUARDIAN = "GitGuardian Security Checks"
-BATS_VER = "1.14.0"
+MAKEFILE = ROOT / "Makefile"
+ACTIONS = ROOT / ".github" / "actions"
 BATS_SHA256 = "bb537b70b15b732f6d8827dd6578e3d8ce166636ce1f18ea9a074184fcce9177"
 PIP_INSTALL = "pip install -r requirements-dev.txt"
 PINNED_SHA = re.compile(r"@[0-9a-f]{40}(\s|$)")
@@ -90,6 +94,23 @@ def every_workflow_steps() -> list[tuple[str, list[dict[str, Any]]]]:
 def required_contexts() -> list[str]:
     lines = REQUIRED_CHECKS_FILE.read_text(encoding="utf-8").splitlines()
     return [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def makefile_bats_pin() -> str:
+    match = re.search(
+        r"(?m)^BATS_PIN\s*:=\s*(\S+)\s*$", MAKEFILE.read_text(encoding="utf-8")
+    )
+    assert match, "BATS_PIN not found in Makefile"
+    return match.group(1)
+
+
+BATS_VER = makefile_bats_pin()
+
+
+def assert_path_append(tc: unittest.TestCase, run: str, directory: str) -> None:
+    """`run` holds the exact line that appends `directory` to the job's PATH."""
+    want = f'echo "{directory}" >> "${{GITHUB_PATH}}"'
+    tc.assertIn(want, [ln.strip() for ln in run.splitlines()])
 
 
 def pull_request_types(wf: dict[Any, Any]) -> list[str]:
@@ -166,15 +187,6 @@ class ScriptsWorkflowTest(unittest.TestCase):
         self.assertLess(pip, index_exact(self.steps, "run", "make lint"))
         self.assertLess(pip, index_exact(self.steps, "run", "make test-python"))
 
-    def test_every_uses_is_local_or_sha_pinned(self) -> None:
-        uses = [s["uses"] for s in self.steps if "uses" in s]
-        self.assertTrue(uses)
-        for ref in uses:
-            self.assertTrue(
-                ref.startswith("./") or PINNED_SHA.search(ref + "\n"),
-                f"unpinned: {ref}",
-            )
-
     def test_job_is_least_privilege_with_timeout(self) -> None:
         self.assertEqual(self.wf["permissions"], {})
         job = self.wf["jobs"]["test"]
@@ -184,28 +196,24 @@ class ScriptsWorkflowTest(unittest.TestCase):
     def test_actionlint_installed_before_make_lint(self) -> None:
         i = index_containing(self.steps, "scripts/install-actionlint.sh")
         self.assertLess(i, index_exact(self.steps, "run", "make lint"))
-        self.assertIn("${HOME}/.local/bin", self.steps[i]["run"])
-        self.assertIn("GITHUB_PATH", self.steps[i]["run"])
+        assert_path_append(self, self.steps[i]["run"], "${HOME}/.local/bin")
 
     def test_bats_pinned_install_then_version_assert_then_test_hooks(self) -> None:
-        install = next(
-            i for i, s in enumerate(self.steps) if "install.sh" in str(s.get("run", ""))
-        )
+        install = index_containing(self.steps, "install.sh")
         step = self.steps[install]
         run = step["run"]
         env = step.get("env", {})
-        text = run.replace("${BATS_VER}", env["BATS_VER"]) + str(env)
-        url = f"https://github.com/bats-core/bats-core/archive/refs/tags/v{BATS_VER}.tar.gz"
-        self.assertIn(url, text)
-        self.assertIn(BATS_SHA256, text)
-        self.assertIn("sha256sum -c", run)
-        self.assertLess(run.index("sha256sum -c"), run.index("install.sh"))
-        self.assertIn("GITHUB_PATH", run)
-        check = next(
-            i
-            for i, s in enumerate(self.steps)
-            if "bats --version" in str(s.get("run", ""))
+        self.assertEqual(env["BATS_VER"], BATS_VER)
+        self.assertEqual(env["BATS_SHA256"], BATS_SHA256)
+        self.assertIn(
+            f"https://github.com/bats-core/bats-core/archive/refs/tags/v{BATS_VER}.tar.gz",
+            run.replace("${BATS_VER}", env["BATS_VER"]),
         )
+        self.assertIn("${BATS_SHA256}", run)
+        self.assertLess(run.index("sha256sum -c"), run.index("tar -xzf"))
+        self.assertLess(run.index("tar -xzf"), run.index("install.sh"))
+        assert_path_append(self, run, "${HOME}/.local/bats/bin")
+        check = index_containing(self.steps, "bats --version")
         self.assertIn(f"Bats {BATS_VER}", self.steps[check]["run"])
         hooks = index_exact(self.steps, "run", "make test-hooks")
         self.assertLess(install, check)
@@ -239,8 +247,7 @@ class CiWorkflowTest(unittest.TestCase):
     def test_lint_installs_actionlint_before_make_lint(self) -> None:
         steps = steps_of(self.wf, "lint")
         i = index_containing(steps, "scripts/install-actionlint.sh")
-        self.assertIn("${HOME}/.local/bin", steps[i]["run"])
-        self.assertIn("GITHUB_PATH", steps[i]["run"])
+        assert_path_append(self, steps[i]["run"], "${HOME}/.local/bin")
         self.assertLess(i, index_exact(steps, "run", "make lint"))
 
     def test_no_step_merges_or_runs_make_test_make(self) -> None:
@@ -303,9 +310,13 @@ class CiGateWorkflowTest(unittest.TestCase):
         self.assertEqual(env["CI_GATE_POLL_INTERVAL"], "60")
         self.assertIn("GH_TOKEN", env)
 
-    def test_no_expression_inside_run(self) -> None:
-        for step in self.job["steps"]:
-            self.assertNotIn("${{", str(step.get("run", "")), step)
+    def test_title_and_gate_steps_bind_repo_and_event_sha(self) -> None:
+        title, gate = self.job["steps"][1], self.job["steps"][2]
+        self.assertEqual(title["env"]["GH_REPO"], "${{ github.repository }}")
+        self.assertEqual(
+            gate["env"]["HEAD_SHA"], "${{ github.event.pull_request.head.sha }}"
+        )
+        self.assertEqual(gate["env"]["GITHUB_REPOSITORY"], "${{ github.repository }}")
 
     def test_checkout_sha_matches_ci_yml(self) -> None:
         ci = steps_of(load("ci.yml"), "lint")[0]["uses"]
@@ -335,14 +346,51 @@ class TitleRuleTest(unittest.TestCase):
                 self.assertFalse(self.accepts(title))
 
 
+class TitleStepExecutionTest(unittest.TestCase):
+    """Run the title step's script against a stub gh: its exit status is the gate."""
+
+    ACCEPTED = ("feat: x", "fix(ci)!: x", 'Revert "feat: x"')
+    REJECTED = ("Feat: x", "feat x", "Revert feat: x")
+
+    def exit_status(self, title: str) -> int:
+        run = load("ci-gate.yml")["jobs"]["ci-gate"]["steps"][1]["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "gh"
+            stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "${STUB_TITLE}"\n')
+            stub.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "STUB_TITLE": title,
+                "PR_NUMBER": "7",
+            }
+            result = subprocess.run(
+                ["bash", "-c", run],
+                env=env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        return result.returncode
+
+    def test_accepted_titles_exit_zero(self) -> None:
+        for title in self.ACCEPTED:
+            with self.subTest(title=title):
+                self.assertEqual(self.exit_status(title), 0)
+
+    def test_rejected_titles_exit_nonzero(self) -> None:
+        for title in self.REJECTED:
+            with self.subTest(title=title):
+                self.assertNotEqual(self.exit_status(title), 0)
+
+
 class RepoWideWorkflowPolicyTest(unittest.TestCase):
     """R7, R8, R14 and R15 over every workflow file."""
 
     def setUp(self) -> None:
         self.files = workflow_files()
-        self.loaded = {
-            p.name: yaml.safe_load(p.read_text(encoding="utf-8")) for p in self.files
-        }
+        self.loaded = {p.name: load(p.name) for p in self.files}
 
     def test_workflows_exist(self) -> None:
         for name in ("ci-gate.yml", "ci.yml", "scripts.yml"):
@@ -399,6 +447,19 @@ class RepoWideWorkflowPolicyTest(unittest.TestCase):
                     self.assertIsInstance(perms, dict)
                     for scope, value in perms.items():
                         self.assertIn(value, ("read", "none"), scope)
+
+    def test_no_expression_inside_any_run(self) -> None:
+        action_files = sorted(ACTIONS.glob("*/action.yml"))
+        self.assertTrue(action_files)
+        for name, steps in every_workflow_steps():
+            for step in steps:
+                with self.subTest(workflow=name):
+                    self.assertNotIn("${{", str(step.get("run", "")), step)
+        for path in action_files:
+            action = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for step in action["runs"]["steps"]:
+                with self.subTest(action=str(path.relative_to(ROOT))):
+                    self.assertNotIn("${{", str(step.get("run", "")), step)
 
     def test_no_run_merges(self) -> None:
         for name, steps in every_workflow_steps():

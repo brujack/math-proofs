@@ -66,6 +66,13 @@ ci_gate() {
     fi
     local sha
     sha=$(gh api "repos/${repo}/pulls/${pr}" --jq '.head.sha') || return 1
+    # The workflow passes the SHA of the event that started it. A push since then has
+    # its own ci-gate run; judging the newer head here would bind this verdict to a SHA
+    # this run was not started for.
+    if [[ -n "${HEAD_SHA:-}" && "${HEAD_SHA}" != "${sha}" ]]; then
+        printf "head moved from %s to %s; failing closed\n" "${HEAD_SHA}" "${sha}" >&2
+        return 1
+    fi
 
     local check_runs workflow_runs suite_maps non_terminal missing waiting
     local poll=0

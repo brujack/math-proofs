@@ -69,12 +69,14 @@ build:
 test-python:
 	$(NOGIT) python3 -m unittest discover -s tests -p 'test_*.py'
 
-# Outside CI a missing, broken or pre-BATS_MIN bats degrades with the remedy named, so a
+# Outside CI a missing, broken or too-old bats degrades with the remedy named, so a
 # machine without it can still commit. In CI the first `--version` line must be exactly
 # "Bats BATS_PIN": a different bats would make the hook suite's result mean something
 # else. CI is "set" by presence, not truthiness, so CI="" counts. A bats whose
-# `--version` fails (a shim) counts as absent. Pre-release suffixes are stripped before
-# the minimum check, so 1.13.0-rc1 does not count as 1.13.0.
+# `--version` fails (a shim) counts as absent. Locally (R11: 1.13.0 or later runs) the
+# suffix after "-" is stripped to a base version; the hooks are skipped when base sorts
+# below BATS_MIN under sort -V, or when base equals BATS_MIN and the version had a suffix
+# (1.13.0-rc1 precedes 1.13.0). Everything else runs, including 1.14.0-rc1.
 BATS_PIN := 1.14.0
 BATS_MIN := 1.13.0
 BATS_PIN_URL := https://github.com/bats-core/bats-core/archive/refs/tags/v$(BATS_PIN).tar.gz
@@ -87,8 +89,9 @@ test-hooks:
 			printf 'test-hooks: CI requires exactly Bats %s (found: %s); install the pin from %s\n' '$(BATS_PIN)' "$${first:-none}" '$(BATS_PIN_URL)' >&2; exit 1; \
 		fi; \
 	else \
-		have=$$(printf '%s\n' "$$first" | awk 'NR==1{print $$2; exit}'); have=$${have%%-*}; \
-		if [[ -z "$$have" ]] || [[ "$$(printf '%s\n%s\n' "$$have" '$(BATS_MIN)' | sort -V | head -n1)" != '$(BATS_MIN)' ]] || [[ "$$first" == *-* ]]; then \
+		have=$$(printf '%s\n' "$$first" | awk 'NR==1{print $$2; exit}'); base=$${have%%-*}; \
+		lowest=$$(printf '%s\n%s\n' "$$base" '$(BATS_MIN)' | sort -V | head -n1); \
+		if [[ "$$lowest" != '$(BATS_MIN)' ]] || [[ "$$base" == '$(BATS_MIN)' && "$$have" != "$$base" ]]; then \
 			printf 'test-hooks: bats >= %s not found, skipped (CI pins %s: %s)\n' '$(BATS_MIN)' '$(BATS_PIN)' '$(BATS_PIN_URL)'; exit 0; \
 		fi; \
 	fi; \

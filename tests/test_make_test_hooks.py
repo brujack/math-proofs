@@ -56,10 +56,18 @@ class TestHooksCase(unittest.TestCase):
             check=False,
         )
 
-    def _stub(self, version: str, version_rc: int = 0, name: str = "Bats") -> str:
+    def _stub(
+        self,
+        version: str,
+        version_rc: int = 0,
+        name: str = "Bats",
+        banner: str | None = None,
+    ) -> str:
+        # `banner` replaces the whole --version output (default: "<name> <version>").
+        text = banner if banner is not None else f"{name} {version}"
         return _write_exe(
             self.tmp / "bats",
-            f'if [ "$1" = "--version" ]; then echo "{name} {version}"; exit {version_rc}; fi\n'
+            f'if [ "$1" = "--version" ]; then printf \'%b\' "{text}"; exit {version_rc}; fi\n'
             f'{{ echo "ARGS $*"; env; }} > "{self.record}"\nexit 0\n',
         )
 
@@ -115,6 +123,36 @@ class TestBatsPresent(TestHooksCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(SKIP_FRAGMENT, result.stdout)
         self.assertFalse(self.record.exists())
+
+    def test_prerelease_above_minimum_runs_outside_ci(self):
+        for version in ("1.14.0-rc1", "2.0.0-dev"):
+            with self.subTest(version=version):
+                self.record.unlink(missing_ok=True)
+                result = self._make(self._stub(version), ci=None)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.record.exists())
+
+    def test_prerelease_of_pin_fails_in_ci(self):
+        result = self._make(self._stub("1.14.0-rc1"), ci="true")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(PIN_FRAGMENT, result.stderr)
+        self.assertFalse(self.record.exists())
+
+    def test_only_first_version_line_is_read_in_ci(self):
+        result = self._make(
+            self._stub("", banner="Bats 1.14.0\\nextra line"), ci="true"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.record.exists())
+
+    def test_empty_version_output_skips_outside_ci_and_fails_in_ci(self):
+        stub = self._stub("", banner="")
+        result = self._make(stub, ci=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(SKIP_FRAGMENT, result.stdout)
+        result = self._make(stub, ci="true")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(PIN_FRAGMENT, result.stderr)
 
     def test_version_command_failing_counts_as_absent_outside_ci(self):
         result = self._make(self._stub("1.14.0", version_rc=1), ci=None)

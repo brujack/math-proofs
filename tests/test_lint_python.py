@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _GIT_ENV_STRIP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
@@ -82,6 +83,13 @@ class TestRuffAbsent(LintPythonCase):
 
     def test_ci_unset_skips_with_remedy(self):
         result = self._make("", ci=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(SKIP_LINE, result.stdout)
+
+    def test_outer_make_ci_variable_does_not_leak(self):
+        # An outer make hands CI=true down through MAKEFLAGS; it must not reach a CI-unset case.
+        with mock.patch.dict(os.environ, {"MAKEFLAGS": " -- CI=true"}):
+            result = self._make("", ci=None)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(SKIP_LINE, result.stdout)
 

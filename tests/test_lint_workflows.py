@@ -138,6 +138,17 @@ class TestLintWorkflows(unittest.TestCase):
                 self.assertIn(FAIL_EMPTY, result.stderr)
                 self.assertFalse(self.record.exists())
 
+    def test_empty_workflows_fails_whatever_the_tool(self):
+        # R9: an empty list exits 1 even when actionlint is absent or off the pin,
+        # so the guard must run before the skip paths.
+        tools = {"absent": "", "wrong version": self._stub("1.7.11")}
+        for label, tool in tools.items():
+            for ci in (None, "true"):
+                with self.subTest(tool=label, ci=ci):
+                    result = self._make(tool, ci=ci, workflows="")
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(FAIL_EMPTY, result.stderr)
+
     def test_failing_actionlint_fails_make(self):
         result = self._make(self._stub(run_rc=1), ci=None)
         self.assertEqual(result.returncode, 2, result.stderr)

@@ -56,10 +56,12 @@ lint-python:
 ACTIONLINT_PIN := 1.7.12
 ACTIONLINT_URL := https://github.com/rhysd/actionlint/releases/tag/v$(ACTIONLINT_PIN)
 # File names travel in the environment, never in the recipe text: the shell would parse
-# `$(...)` or a quote in a name. The empty-list guard runs at make level for the same reason.
+# `$(...)` or a quote in a name. The empty-list guard runs at make level for the same reason,
+# and first, so an empty list fails even where a missing or off-pin actionlint would skip (R9).
 lint-workflows: export AL_WORKFLOWS = $(WORKFLOWS)
 lint-workflows:
-	@al_bin='$(ACTIONLINT)'; first=''; \
+	@$(if $(strip $(WORKFLOWS)),,printf 'lint-workflows: no workflow files found; refusing to report a pass having linted nothing\n' >&2; exit 1;) \
+	al_bin='$(ACTIONLINT)'; first=''; \
 	if [[ -n "$$al_bin" ]] && ! "$$al_bin" --version >/dev/null 2>&1; then al_bin=''; fi; \
 	if [[ -z "$$al_bin" ]]; then \
 		if [[ -n "$${CI+set}" ]]; then \
@@ -74,7 +76,6 @@ lint-workflows:
 		fi; \
 		printf 'lint-workflows: actionlint is not the pinned %s (found: %s), skipped; run scripts/install-actionlint.sh\n' '$(ACTIONLINT_PIN)' "$${first:-none}"; exit 0; \
 	fi; \
-	$(if $(strip $(WORKFLOWS)),,printf 'lint-workflows: no workflow files found; refusing to report a pass having linted nothing\n' >&2; exit 1;) \
 	set -f; "$$al_bin" $$AL_WORKFLOWS
 
 # --wfail is load-bearing: without it a proof containing `sorry` builds green

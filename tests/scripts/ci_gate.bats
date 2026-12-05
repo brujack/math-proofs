@@ -242,6 +242,7 @@ $(cr 4 4 test completed success)"
     run_gate
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"Cannot read required-checks file"* ]]
+    [[ "${output}" == *"failing closed"* ]]
     assert_rerun_line
 }
 

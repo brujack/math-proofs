@@ -1,13 +1,17 @@
 SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
-SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg
+SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python build test test-python install-hooks
+.PHONY: lint lint-shell lint-python lint-workflows build test test-python test-hooks install-hooks
 
 RUFF := $(shell command -v ruff 2>/dev/null)
+BATS := $(shell command -v bats 2>/dev/null)
+ACTIONLINT := $(shell command -v actionlint 2>/dev/null)
 NOGIT := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE
+# Tracked files, as CI sees them; untracked drafts are not linted. Both extensions.
+WORKFLOWS := $(shell $(NOGIT) git ls-files -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
 
-lint: lint-shell lint-python
+lint: lint-shell lint-python lint-workflows
 
 # A missing shellcheck degrades with the remedy named, so a machine without it
 # can still commit; CI installs a pinned, checksum-verified shellcheck.
@@ -44,6 +48,36 @@ lint-python:
 	fi; \
 	"$$ruff_bin" check . && $(NOGIT) git ls-files -z '*.py' | xargs -0 -r "$$ruff_bin" format --check
 
+# actionlint is pinned (scripts/install-actionlint.sh holds the checksums). Absent, or a
+# shim whose `--version` fails: CI fails closed, a local machine degrades with the remedy
+# named so it can still commit. A version other than the pin lints against a different
+# rule set, so it skips locally and fails in CI. CI is "set" by presence, so CI="" counts.
+# An empty workflow list fails: a pass having linted nothing is not a pass.
+ACTIONLINT_PIN := 1.7.12
+ACTIONLINT_URL := https://github.com/rhysd/actionlint/releases/tag/v$(ACTIONLINT_PIN)
+# File names travel in the environment, never in the recipe text: the shell would parse
+# `$(...)` or a quote in a name. The empty-list guard runs at make level for the same reason,
+# and first, so an empty list fails even where a missing or off-pin actionlint would skip (R9).
+lint-workflows: export AL_WORKFLOWS = $(WORKFLOWS)
+lint-workflows:
+	@$(if $(strip $(WORKFLOWS)),,printf 'lint-workflows: no workflow files found; refusing to report a pass having linted nothing\n' >&2; exit 1;) \
+	al_bin='$(ACTIONLINT)'; first=''; \
+	if [[ -n "$$al_bin" ]] && ! "$$al_bin" --version >/dev/null 2>&1; then al_bin=''; fi; \
+	if [[ -z "$$al_bin" ]]; then \
+		if [[ -n "$${CI+set}" ]]; then \
+			printf 'lint-workflows: actionlint not found in CI; install actionlint %s from %s\n' '$(ACTIONLINT_PIN)' '$(ACTIONLINT_URL)' >&2; exit 1; \
+		fi; \
+		printf 'lint-workflows: actionlint not found, skipped (install: %s)\n' '$(ACTIONLINT_URL)'; exit 0; \
+	fi; \
+	first=$$("$$al_bin" --version 2>/dev/null | head -n1); \
+	if [[ "$$first" != '$(ACTIONLINT_PIN)' ]]; then \
+		if [[ -n "$${CI+set}" ]]; then \
+			printf 'lint-workflows: actionlint is not the pinned %s (found: %s); run scripts/install-actionlint.sh\n' '$(ACTIONLINT_PIN)' "$${first:-none}" >&2; exit 1; \
+		fi; \
+		printf 'lint-workflows: actionlint is not the pinned %s (found: %s), skipped; run scripts/install-actionlint.sh\n' '$(ACTIONLINT_PIN)' "$${first:-none}"; exit 0; \
+	fi; \
+	set -f; "$$al_bin" $$AL_WORKFLOWS
+
 # --wfail is load-bearing: without it a proof containing `sorry` builds green
 # (measured at bootstrap: plain `lake build` exit 0, `--wfail` exit 1).
 # The library list and the Mathlib test come from the checker, so the lakefile and the
@@ -68,7 +102,35 @@ build:
 test-python:
 	$(NOGIT) python3 -m unittest discover -s tests -p 'test_*.py'
 
-test: lint test-python build
+# Outside CI a missing, broken or too-old bats degrades with the remedy named, so a
+# machine without it can still commit. In CI the first `--version` line must be exactly
+# "Bats BATS_PIN": a different bats would make the hook suite's result mean something
+# else. CI is "set" by presence, not truthiness, so CI="" counts. A bats whose
+# `--version` fails (a shim) counts as absent. Locally (R11: 1.13.0 or later runs) the
+# suffix after "-" is stripped to a base version; the hooks are skipped when base sorts
+# below BATS_MIN under sort -V, or when base equals BATS_MIN and the version had a suffix
+# (1.13.0-rc1 precedes 1.13.0). Everything else runs, including 1.14.0-rc1.
+BATS_PIN := 1.14.0
+BATS_MIN := 1.13.0
+BATS_PIN_URL := https://github.com/bats-core/bats-core/archive/refs/tags/v$(BATS_PIN).tar.gz
+test-hooks:
+	@bats_bin='$(BATS)'; first=''; \
+	if [[ -n "$$bats_bin" ]] && ! "$$bats_bin" --version >/dev/null 2>&1; then bats_bin=''; fi; \
+	if [[ -n "$$bats_bin" ]]; then first=$$("$$bats_bin" --version 2>/dev/null | head -n1); fi; \
+	if [[ -n "$${CI+set}" ]]; then \
+		if [[ "$$first" != "Bats $(BATS_PIN)" ]]; then \
+			printf 'test-hooks: CI requires exactly Bats %s (found: %s); install the pin from %s\n' '$(BATS_PIN)' "$${first:-none}" '$(BATS_PIN_URL)' >&2; exit 1; \
+		fi; \
+	else \
+		have=$$(printf '%s\n' "$$first" | awk 'NR==1{print $$2; exit}'); base=$${have%%-*}; \
+		lowest=$$(printf '%s\n%s\n' "$$base" '$(BATS_MIN)' | sort -V | head -n1); \
+		if [[ "$$lowest" != '$(BATS_MIN)' ]] || [[ "$$base" == '$(BATS_MIN)' && "$$have" != "$$base" ]]; then \
+			printf 'test-hooks: bats >= %s not found, skipped (CI pins %s: %s)\n' '$(BATS_MIN)' '$(BATS_PIN)' '$(BATS_PIN_URL)'; exit 0; \
+		fi; \
+	fi; \
+	$(NOGIT) "$$bats_bin" --recursive tests/scripts
+
+test: lint test-hooks test-python build
 
 install-hooks:
 	cp scripts/pre-commit .git/hooks/pre-commit

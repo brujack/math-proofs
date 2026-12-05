@@ -36,7 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 PROJECT_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # Workflows that belong to the repo rather than to a project.
-REPO_WORKFLOWS = frozenset({"ci", "scripts"})
+REPO_WORKFLOWS = frozenset({"ci", "ci-gate", "scripts"})
 TABLE_HEADING = "### From math to Lean"
 
 LINK_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")

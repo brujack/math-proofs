@@ -52,6 +52,7 @@ Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.
 
 ## Rigor rules
 
+- Read `~/.claude/standards/lean.md` (the fleet Lean standard: trust base, statement fidelity, Lake) before writing or changing a `.lean` file, `lakefile.toml` or `lean-toolchain`. Where a rule below is stricter, the rule below wins.
 - `lake build --wfail` is the proof check. `--wfail` is load-bearing: a plain `lake build` passes a proof containing `sorry` (measured at bootstrap: exit 0 plain, exit 1 with `--wfail`). Never drop it.
 - No `sorry`, `admit`, `axiom` declaration, `native_decide` or `implemented_by` in a merged proof. `--wfail` catches only `sorry`; the rest wait for the proof-integrity gate (Backlog P1), and no proof merges before it exists.
 - Statement fidelity is the main risk: the kernel checks the proof, not the statement. Every theorem carries sanity `example`s, a counterexample for each hypothesis it needs, and, where Mathlib has the result, a proved equivalence to Mathlib's statement. A headline theorem's statement is signed off by the operator.

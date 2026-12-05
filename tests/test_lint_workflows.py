@@ -6,15 +6,17 @@ built from scratch for CI: a case sets CI to a value, or leaves it unset, never 
 """
 
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # MAKEFLAGS and friends carry an outer make's command-line variables (CI=true) into ours.
-_DROPPED_ENV = ("CI", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")
+_DROPPED_ENV = ("CI", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKELEVEL")
 SKIP_ABSENT = (
     "lint-workflows: actionlint not found, skipped "
     "(install: https://github.com/rhysd/actionlint/releases/tag/v1.7.12)"
@@ -40,27 +42,33 @@ class TestLintWorkflows(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.record = self.tmp / "record"
 
-    def _make(
-        self, tool: str, ci: str | None, workflows: str = "a.yml b.yml"
-    ) -> subprocess.CompletedProcess[str]:
+    def _env(self, ci: str | None) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if k not in _DROPPED_ENV}
         if ci is not None:
             env["CI"] = ci
+        return env
+
+    def _run(
+        self, args: list[str], ci: str | None, root: Path = REPO_ROOT
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [
-                "make",
-                "-C",
-                str(REPO_ROOT),
-                f"ACTIONLINT={tool}",
-                f"WORKFLOWS={workflows}",
-                "lint-workflows",
-            ],
+            ["make", "-C", str(root), *args],
             capture_output=True,
             text=True,
-            env=env,
+            env=self._env(ci),
             stdin=subprocess.DEVNULL,
             check=False,
         )
+
+    def _make(
+        self, tool: str, ci: str | None, workflows: str = "a.yml b.yml"
+    ) -> subprocess.CompletedProcess[str]:
+        return self._run(
+            [f"ACTIONLINT={tool}", f"WORKFLOWS={workflows}", "lint-workflows"], ci
+        )
+
+    def _args(self) -> list[str]:
+        return self.record.read_text(encoding="utf-8").splitlines()
 
     def _stub(
         self, version: str = "1.7.12", version_rc: int = 0, run_rc: int = 0
@@ -69,7 +77,7 @@ class TestLintWorkflows(unittest.TestCase):
             self.tmp / "actionlint",
             f'if [ "$1" = "--version" ]; then printf \'%s\\nbuilt\\n\' "{version}"; '
             f"exit {version_rc}; fi\n"
-            f'echo "ARGS $*" > "{self.record}"\nexit {run_rc}\n',
+            f'printf \'%s\\n\' "$@" > "{self.record}"\nexit {run_rc}\n',
         )
 
     def test_absent_outside_ci_skips_naming_release(self):
@@ -111,14 +119,10 @@ class TestLintWorkflows(unittest.TestCase):
                 self.assertIn(FAIL_VERSION, result.stderr)
                 self.assertFalse(self.record.exists())
 
-    def test_only_first_version_line_is_read(self):
-        result = self._make(self._stub("1.7.12"), ci="true")
-        self.assertEqual(result.returncode, 0, result.stderr)
-
     def test_pinned_version_lints_the_workflows(self):
         result = self._make(self._stub(), ci="true")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.record.read_text().strip(), "ARGS a.yml b.yml")
+        self.assertEqual(self._args(), ["a.yml", "b.yml"])
 
     def test_pinned_version_runs_outside_ci(self):
         result = self._make(self._stub(), ci=None)
@@ -139,26 +143,89 @@ class TestLintWorkflows(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
 
     def test_lint_runs_lint_workflows(self):
-        result = subprocess.run(
-            ["make", "-C", str(REPO_ROOT), "-n", "lint"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
+        result = self._run(["-n", "lint"], ci=None)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("lint-workflows:", result.stdout)
 
     def test_default_workflows_cover_the_repo_workflows(self):
-        result = subprocess.run(
-            ["make", "-C", str(REPO_ROOT), "-n", "lint-workflows", "ACTIONLINT=/x"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
+        # No WORKFLOWS override: the Makefile's own file set reaches actionlint.
+        result = self._run([f"ACTIONLINT={self._stub()}", "lint-workflows"], ci=None)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(".github/workflows/ci.yml", result.stdout)
+        self.assertIn(".github/workflows/ci.yml", self._args())
+
+    def test_outer_makeflags_ci_variable_does_not_leak(self):
+        for var in ("MAKEFLAGS", "GNUMAKEFLAGS"):
+            with self.subTest(var=var):
+                with mock.patch.dict(os.environ, {var: " -- CI=true"}):
+                    result = self._make("", ci=None)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(SKIP_ABSENT, result.stdout)
+
+    def test_hostile_names_reach_actionlint_literally(self):
+        # `$$` survives the command line as a literal `$`: the shell must never parse it.
+        cases = {
+            "$$(touch PWNED_SUB).yml": ["$(touch", "PWNED_SUB).yml"],
+            "a' ]] ; touch PWNED2 ; [[ -z 'b.yml": [
+                "a'",
+                "]]",
+                ";",
+                "touch",
+                "PWNED2",
+                ";",
+                "[[",
+                "-z",
+                "'b.yml",
+            ],
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                self.record.unlink(missing_ok=True)
+                result = self._run(
+                    [
+                        f"ACTIONLINT={self._stub()}",
+                        f"WORKFLOWS={name}",
+                        "lint-workflows",
+                    ],
+                    ci=None,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((REPO_ROOT / "PWNED_SUB").exists())
+                self.assertFalse((REPO_ROOT / "PWNED2").exists())
+                self.assertEqual(self._args(), expected)
+
+    def _tracked_repo(self, names: list[str], untracked: list[str]) -> Path:
+        root = self.tmp / "repo"
+        (root / ".github" / "workflows").mkdir(parents=True)
+        shutil.copy(REPO_ROOT / "Makefile", root / "Makefile")
+        for name in names + untracked:
+            (root / ".github" / "workflows" / name).write_text("", encoding="utf-8")
+        subprocess.run(
+            ["git", "init", "-q"], cwd=root, check=True, stdin=subprocess.DEVNULL
+        )
+        for name in names:
+            subprocess.run(
+                ["git", "add", f".github/workflows/{name}"],
+                cwd=root,
+                check=True,
+                stdin=subprocess.DEVNULL,
+            )
+        return root
+
+    def test_tracked_yml_and_yaml_are_linted_untracked_are_not(self):
+        root = self._tracked_repo(["x.yaml", "y.yml"], untracked=["z.yml"])
+        result = self._run([f"ACTIONLINT={self._stub()}", "lint-workflows"], None, root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self._args(), [".github/workflows/x.yaml", ".github/workflows/y.yml"]
+        )
+
+    def test_tracked_hostile_filename_is_not_executed(self):
+        hostile = "$(touch${IFS}PWNED_TRACKED).yml"
+        root = self._tracked_repo([hostile], untracked=[])
+        result = self._run([f"ACTIONLINT={self._stub()}", "lint-workflows"], None, root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((root / "PWNED_TRACKED").exists())
+        self.assertEqual(self._args(), [f".github/workflows/{hostile}"])
 
 
 if __name__ == "__main__":

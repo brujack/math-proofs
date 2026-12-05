@@ -46,7 +46,7 @@ class LintPythonCase(unittest.TestCase):
         env = {
             k: v
             for k, v in os.environ.items()
-            if k not in ("CI", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")
+            if k not in ("CI", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKELEVEL")
             and k not in _GIT_ENV_STRIP
         }
         if ci is not None:
@@ -89,6 +89,12 @@ class TestRuffAbsent(LintPythonCase):
     def test_outer_make_ci_variable_does_not_leak(self):
         # An outer make hands CI=true down through MAKEFLAGS; it must not reach a CI-unset case.
         with mock.patch.dict(os.environ, {"MAKEFLAGS": " -- CI=true"}):
+            result = self._make("", ci=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(SKIP_LINE, result.stdout)
+
+    def test_outer_gnumakeflags_ci_variable_does_not_leak(self):
+        with mock.patch.dict(os.environ, {"GNUMAKEFLAGS": " -- CI=true"}):
             result = self._make("", ci=None)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(SKIP_LINE, result.stdout)

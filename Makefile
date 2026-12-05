@@ -7,8 +7,9 @@ SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildca
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
 ACTIONLINT := $(shell command -v actionlint 2>/dev/null)
-WORKFLOWS := $(wildcard .github/workflows/*.yml)
 NOGIT := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE
+# Tracked files, as CI sees them; untracked drafts are not linted. Both extensions.
+WORKFLOWS := $(shell $(NOGIT) git ls-files -- '.github/workflows/*.yml' '.github/workflows/*.yaml')
 
 lint: lint-shell lint-python lint-workflows
 
@@ -54,6 +55,9 @@ lint-python:
 # An empty workflow list fails: a pass having linted nothing is not a pass.
 ACTIONLINT_PIN := 1.7.12
 ACTIONLINT_URL := https://github.com/rhysd/actionlint/releases/tag/v$(ACTIONLINT_PIN)
+# File names travel in the environment, never in the recipe text: the shell would parse
+# `$(...)` or a quote in a name. The empty-list guard runs at make level for the same reason.
+lint-workflows: export AL_WORKFLOWS = $(WORKFLOWS)
 lint-workflows:
 	@al_bin='$(ACTIONLINT)'; first=''; \
 	if [[ -n "$$al_bin" ]] && ! "$$al_bin" --version >/dev/null 2>&1; then al_bin=''; fi; \
@@ -70,10 +74,8 @@ lint-workflows:
 		fi; \
 		printf 'lint-workflows: actionlint is not the pinned %s (found: %s), skipped; run scripts/install-actionlint.sh\n' '$(ACTIONLINT_PIN)' "$${first:-none}"; exit 0; \
 	fi; \
-	if [[ -z '$(strip $(WORKFLOWS))' ]]; then \
-		printf 'lint-workflows: no workflow files found; refusing to report a pass having linted nothing\n' >&2; exit 1; \
-	fi; \
-	"$$al_bin" $(WORKFLOWS)
+	$(if $(strip $(WORKFLOWS)),,printf 'lint-workflows: no workflow files found; refusing to report a pass having linted nothing\n' >&2; exit 1;) \
+	set -f; "$$al_bin" $$AL_WORKFLOWS
 
 # --wfail is load-bearing: without it a proof containing `sorry` builds green
 # (measured at bootstrap: plain `lake build` exit 0, `--wfail` exit 1).

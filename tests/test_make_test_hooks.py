@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 _GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 SKIP_FRAGMENT = "test-hooks: bats >= 1.13.0 not found, skipped (CI pins 1.14.0:"
 # MAKEFLAGS and friends carry an outer make's command-line variables (CI=true) into ours.
-_DROPPED_ENV = ("CI", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")
+_DROPPED_ENV = ("CI", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKELEVEL")
 PIN_FRAGMENT = "test-hooks: CI requires exactly Bats 1.14.0"
 
 
@@ -175,6 +175,14 @@ class TestBatsPresent(TestHooksCase):
 
     def test_outer_make_ci_variable_does_not_leak(self):
         patcher = mock.patch.dict(os.environ, {"MAKEFLAGS": " -- CI=true"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        result = self._make("", ci=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(SKIP_FRAGMENT, result.stdout)
+
+    def test_outer_gnumakeflags_ci_variable_does_not_leak(self):
+        patcher = mock.patch.dict(os.environ, {"GNUMAKEFLAGS": " -- CI=true"})
         patcher.start()
         self.addCleanup(patcher.stop)
         result = self._make("", ci=None)

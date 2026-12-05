@@ -118,6 +118,7 @@ run_with_fixture_sha() {
 @test "unknown architecture fails nonzero before any download" {
     MOCK_UNAME_M=riscv64 run bash "${SCRIPT}"
     [ "${status}" -ne 0 ]
+    [[ "${output}" == *"unsupported platform"* ]]
     [ ! -e "${CURL_LOG}" ]
 }
 
@@ -164,6 +165,7 @@ run_with_fixture_sha() {
 @test "refuses when neither XDG_BIN_HOME nor HOME is set" {
     run env -u XDG_BIN_HOME -u HOME PATH="${PATH}" bash "${SCRIPT}"
     [ "${status}" -ne 0 ]
+    [[ "${output}" == *"set XDG_BIN_HOME or HOME"* ]]
     [ ! -e "${CURL_LOG}" ]
 }
 
@@ -179,4 +181,54 @@ run_with_fixture_sha() {
     [[ "${output}" == *"linux_arm64 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"* ]]
     [[ "${output}" == *"darwin_amd64 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644"* ]]
     [[ "${output}" == *"darwin_arm64 aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f"* ]]
+}
+
+# A PATH holding only the tools the installer needs, so a checksum tool can be left out.
+# The curl/uname/tar mocks from setup() are copied in; each is `#!/usr/bin/env bash`,
+# hence env and bash.
+make_sandbox() {
+    SANDBOX="${BATS_TEST_TMPDIR}/sandbox"
+    mkdir -p "${SANDBOX}"
+    local tool
+    for tool in bash env mktemp install head rm mkdir cp cat gzip; do
+        ln -s "$(command -v "${tool}")" "${SANDBOX}/${tool}"
+    done
+    cp "${MOCKS}/curl" "${MOCKS}/uname" "${MOCKS}/tar" "${SANDBOX}/"
+}
+
+run_sandboxed() {
+    run env PATH="${SANDBOX}" "$(command -v bash)" -c '
+        source "$1"
+        FIXTURE="$2"
+        al_expected_sha256() { printf "%s\n" "${FIXTURE}"; }
+        install_actionlint
+    ' _ "${SCRIPT}" "${FIXTURE_SHA}"
+}
+
+@test "falls back to shasum when sha256sum is absent" {
+    make_sandbox
+    export REAL_SHA256SUM
+    REAL_SHA256SUM="$(command -v sha256sum)"
+    cat > "${SANDBOX}/shasum" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${SHASUM_LOG}"
+[[ "$1 $2 $3 $4" == "-a 256 -c -" ]] || exit 2
+exec "${REAL_SHA256SUM}" -c -
+MOCK
+    chmod 755 "${SANDBOX}/shasum"
+    export SHASUM_LOG="${BATS_TEST_TMPDIR}/shasum.log"
+    run_sandboxed
+    [ "${status}" -eq 0 ]
+    grep -q -- '-a 256 -c -' "${SHASUM_LOG}"
+    [ -x "${XDG_BIN_HOME}/actionlint" ]
+}
+
+@test "neither sha256sum nor shasum fails nonzero and installs nothing" {
+    make_sandbox
+    run_sandboxed
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"neither sha256sum nor shasum found"* ]]
+    [[ "${output}" == *"checksum mismatch"* ]]
+    [ ! -e "${XDG_BIN_HOME}/actionlint" ]
+    [ ! -e "${TAR_LOG}" ]
 }

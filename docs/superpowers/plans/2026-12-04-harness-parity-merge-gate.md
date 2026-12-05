@@ -12,7 +12,7 @@ spec: docs/superpowers/specs/2026-12-04-harness-parity-merge-path-design.md
 
 ## Global Constraints
 
-- All work happens in the worktree `/home/bruce/git-repos/personal/math-proofs/.worktrees/b1-merge-gate` on branch `feat/b1-merge-gate`, created from `origin/master` at or after `4b7c272`.
+- All work happens in the worktree `.worktrees/b1-merge-gate` (in the math-proofs checkout) on branch `feat/b1-merge-gate`, created from `origin/master` at or after `4b7c272`.
 - Every gate and every `git commit`/`git push` runs with `PATH="$PWD/.venv/bin:$HOME/.elan/bin:$PATH"`; create `.venv` there with `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`. Host ruff 0.17.5 and pyright 1.1.414 are off-pin and refused.
 - Every `lake`, `make` and `git` call that a test or hook makes strips `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE` (ADR-0001).
 - "CI set" means `${CI+set}` is non-empty, so `CI=""` counts (as `lint-python` does).
@@ -86,7 +86,7 @@ files_touched: [scripts/ci-gate.sh, tests/mocks/gh, tests/helpers/common.bash, t
 depends_on: [1]
 ```
 
-**Start from** `/home/bruce/git-repos/personal/math/scripts/ci-gate.sh`, `tests/mocks/gh`, `tests/helpers/common.bash` and `tests/scripts/ci_gate.bats` (read them; do not edit math). Write each case's failing test first, one behaviour at a time.
+**Start from** `../math/scripts/ci-gate.sh`, `tests/mocks/gh`, `tests/helpers/common.bash` and `tests/scripts/ci_gate.bats` (read them; do not edit math). Write each case's failing test first, one behaviour at a time.
 
 **Changes from math (spec Design 3):** excluded set is only `ci-gate`; no advisory checks; contexts from `.github/required-status-checks` or `REQUIRED_CHECKS_FILE`; missing file, empty file, or an awaited set empty after excluding `ci-gate` → exit 1 with `failing closed` (delete math's `No required checks triggered. Proceeding.` path); check runs from `repos/<repo>/commits/<sha>/check-runs` with `--paginate` and no `filter`; wall-clock deadline `CI_GATE_DEADLINE_SECONDS` (default 4200) instead of a poll count; each poll prints `poll <n>: waiting on <names>`; the first poll is judged before the deadline is checked; at the deadline print `Required checks that never registered:` (when any) or `Deadline reached with checks still running:`; success prints `All required checks passed.`; every exit 1 prints `Re-run this gate after fixing the cause: gh run rerun ${GITHUB_RUN_ID}`. Keep latest-per-(workflow, name) with the newer-`skipped` rule, and the `workflow_dispatch`/`schedule` drop with a comment that it is unreachable under N3 and kept for port fidelity.
 
@@ -114,7 +114,7 @@ files_touched: [scripts/install-actionlint.sh, Makefile, tests/test_lint_workflo
 depends_on: [1]
 ```
 
-**Start from** `/home/bruce/git-repos/personal/math/scripts/install-actionlint.sh` (pin `AL_VERSION="1.7.12"` and its sha256) and math's `lint-workflows` recipe.
+**Start from** `../math/scripts/install-actionlint.sh` (pin `AL_VERSION="1.7.12"` and its sha256) and math's `lint-workflows` recipe.
 
 **Makefile:** `ACTIONLINT := $(shell command -v actionlint 2>/dev/null)`, `WORKFLOWS := $(wildcard .github/workflows/*.yml)`, `lint: lint-shell lint-python lint-workflows`. `lint-workflows`: CI not set and actionlint missing → skip line naming the release URL, exit 0; CI set and missing → exit 1; version from `--version` not `1.7.12` → skip naming the pin when CI is not set, exit 1 when set; empty `WORKFLOWS` → exit 1 (`refusing to report a pass having linted nothing`); else `actionlint $(WORKFLOWS)`.
 

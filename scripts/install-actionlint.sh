@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Install the pinned actionlint into ${XDG_BIN_HOME:-${HOME}/.local/bin}.
 #
-# Single source of the version and checksums: CI workflows and local setups
-# run this script. The checksums are
-# the official values from actionlint_1.7.12_checksums.txt on the v1.7.12 release,
-# hard-coded on purpose: a checksum fetched at install time proves nothing
-# (core.md ci-002). Bumping the version means replacing all four values together.
+# Single source of the checksums: CI workflows and local setups run this script.
+# The checksums are the official values from actionlint_1.7.12_checksums.txt on
+# the v1.7.12 release, hard-coded on purpose: a checksum fetched at install time
+# proves nothing (core.md ci-002). The version is also pinned as ACTIONLINT_PIN in
+# the Makefile (lint-workflows checks the installed binary against it) and in
+# tests/test_lint_workflows.py and tests/scripts/install_actionlint.bats. A bump
+# replaces AL_VERSION, all four checksums and those pins together.
 #
 # Usage: scripts/install-actionlint.sh   (exit 0 installed or already current)
 

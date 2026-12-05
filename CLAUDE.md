@@ -90,7 +90,7 @@ Never commit proofs or tooling directly to `master`: use a feature branch in a w
 
 The operator merges every PR by hand until sub-project C restores an auto-merge job, except Renovate's `automerge-ok` PRs, which Renovate merges itself behind the required ci-gate.
 
-A red ci-gate outlives its cause: re-running a failed job does not re-run the gate. Re-run the failed job, then immediately `gh run rerun <gate run id>` (the gate waits for the job's new run). GitGuardian posts once per pushed head and cannot be re-requested that way: for a missing GitGuardian run, push `git commit --allow-empty` or bypass as admin.
+A red ci-gate outlives its cause: re-running a failed job does not re-run the gate. Re-run the failed job, then immediately `gh run rerun <gate run id>` (the gate waits for the job's new run). GitGuardian posts once per pushed head and cannot be re-requested that way: for a missing GitGuardian run, push `git commit --allow-empty`, or the operator merges with an admin bypass. An agent never bypasses branch protection (`gh pr merge --admin`, or merging past a red or pending required check): it reports the stuck PR to the operator.
 
 Branch protection must drop `ci-gate` before B1 is reverted: a revert deletes `ci-gate.yml`, the required context would never report, and every PR would stay pending (ADR-0003).
 

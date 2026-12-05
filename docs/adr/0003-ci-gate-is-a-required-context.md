@@ -23,12 +23,12 @@ ADR-0002 says "B makes ci-gate required". In `math`, ci-gate is not a status che
 - **The gate judges itself.** It runs the PR head's own `scripts/ci-gate.sh`, `ci-gate.yml` and `.github/required-status-checks`, so a PR that edits them is judged by its edit. Contexts are matched by name, so a job renamed to `lint` in a changed workflow would satisfy that context.
 - **Why this is acceptable in B1.** No workflow holds a write token, so a green ci-gate cannot merge anything by itself, and the operator reviews every hand merge. The same holds for a fork PR. Renovate's `automerge-ok` PRs touch only `github-actions` pins, and Renovate's own branch-status check reads every check run on the commit.
 - **The alternative.** A `pull_request_target` gate that checks out the base ref and runs no head code, as `math`'s `mutation-gate-items` does, so a gate change takes effect only after it merges. B1 keeps `pull_request` because B1's own PR would otherwise get no gate run. Sub-project C must adopt the `pull_request_target` form before any merge job exists (Backlog P2, "auto-merge job (sub-project C)").
-- **Admin bypass remains.** `enforce_admins` stays `false` because docs-only commits go straight to `master`.
+- **Admin bypass remains, for the operator only.** `enforce_admins` stays `false` because docs-only commits go straight to `master`. No agent uses it (`gh pr merge --admin`).
 
 ## Consequences
 
 - Every PR waits for `lint`, `secret-scan`, `GitGuardian Security Checks` and every other check run on its head SHA, including the path-filtered `test` runs, and for a Conventional Commit title.
-- A red ci-gate outlives its cause, because re-running a failed job does not re-run the gate. The recovery is to re-run the failed job and then immediately `gh run rerun <gate run id>`; the gate waits for the job's new run. GitGuardian posts once per pushed head and cannot be re-requested that way: push `git commit --allow-empty`, or bypass as admin.
+- A red ci-gate outlives its cause, because re-running a failed job does not re-run the gate. The recovery is to re-run the failed job and then immediately `gh run rerun <gate run id>`; the gate waits for the job's new run. GitGuardian posts once per pushed head and cannot be re-requested that way: push `git commit --allow-empty`, or the operator bypasses as admin. An agent never bypasses branch protection; it reports the stuck PR to the operator.
 - If GitGuardian is down, every PR waits on it until the operator bypasses.
 - A gate that hits the GITHUB_TOKEN rate limit, or a transient `gh` error, fails closed and prints the recovery. That is accepted over an untested retry path.
 - **Protection must drop `ci-gate` before B1 is reverted.** A revert deletes `ci-gate.yml`, the required context would never report, and every PR would stay pending forever.

@@ -5,9 +5,9 @@ Usage: pre_push_plan.py [-z] --lakefile <file>   (changed paths on stdin)
 
 Paths are one per line, or NUL-separated with `-z` (git's `-z` output, which never
 quotes a path). Prints one deduplicated action per line, in this order: `stage1`,
-then `stage2 <project>` sorted, then `lint`, then `test-hooks`, then `test-python`. Projects are the srcDirs that
-the given lakefile declares (through the checker's `declared_libs` and
-`valid_projects`), never names inverted from a library. Exit 2 on a missing or
+then `stage2 <project>` sorted, then `lint`, then `test-hooks`, then `test-python`.
+Projects are the srcDirs that the given lakefile declares (through the checker's
+`declared_libs` and `valid_projects`), never names inverted from a library. Exit 2 on a missing or
 malformed lakefile, so the hook fails the push rather than guessing.
 """
 
@@ -34,8 +34,8 @@ _PYTHON_EXACT = ("Makefile", "requirements-dev.txt")
 # Bats infrastructure: the hooks, the bats tests, their mocks and shared helpers.
 _HOOKS_PREFIXES = ("scripts/", "tests/scripts/", "tests/mocks/", "tests/helpers/")
 _HOOKS_EXACT = ("Makefile",)
-# The workflow files and the required-checks list are exercised by the Python tests.
-_WORKFLOW_PREFIXES = (".github/workflows/",)
+# Workflows, composite actions and the required-checks list are read by the Python tests.
+_WORKFLOW_PREFIXES = (".github/workflows/", ".github/actions/")
 _WORKFLOW_EXACT = (".github/required-status-checks",)
 # Lint covers every Python file, its config, the workflows and the hooks (scripts/ is
 # shellchecked), and runs whenever the Python tests do (code-standards-001).

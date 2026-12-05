@@ -150,6 +150,11 @@ class PlannerTable(unittest.TestCase):
                 ["stage1", "lint", "test-python"],
             ),
             (
+                "install-elan action",
+                [".github/actions/install-elan/action.yml"],
+                ["lint", "test-python"],
+            ),
+            (
                 "required status checks",
                 [".github/required-status-checks"],
                 ["lint", "test-python"],
@@ -810,7 +815,13 @@ class HookIntegration(unittest.TestCase):
         self.assertEqual(self._calls(), [])
 
     def test_git_dir_decoy_never_reaches_make_or_checker(self) -> None:
-        sha = self._commit({"euclid/Euclid.lean": "-- x\n", "tests/t.py": "x = 1\n"})
+        sha = self._commit(
+            {
+                "euclid/Euclid.lean": "-- x\n",
+                "tests/t.py": "x = 1\n",
+                "scripts/x.sh": "#!/bin/bash\n",
+            }
+        )
         # Values that keep the hook's own git calls working, so only an unstripped
         # child can show them: a nonexistent path would break the hook itself.
         git_dir = str(self.repo / ".git")
@@ -825,6 +836,8 @@ class HookIntegration(unittest.TestCase):
         calls = self._calls()
         self.assertTrue(any(c.startswith("make ") for c in calls), calls)
         self.assertTrue(any(c.startswith("checker ") for c in calls), calls)
+        for target in ("lint", "test-hooks", "test-python"):
+            self.assertIn(f"make {target}", calls)
         self.assertEqual([c for c in calls if c.startswith("ENV ")], [])
 
 

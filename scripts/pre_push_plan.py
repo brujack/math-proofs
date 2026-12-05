@@ -5,7 +5,7 @@ Usage: pre_push_plan.py [-z] --lakefile <file>   (changed paths on stdin)
 
 Paths are one per line, or NUL-separated with `-z` (git's `-z` output, which never
 quotes a path). Prints one deduplicated action per line, in this order: `stage1`,
-then `stage2 <project>` sorted, then `lint`, then `test-python`. Projects are the srcDirs that
+then `stage2 <project>` sorted, then `lint`, then `test-hooks`, then `test-python`. Projects are the srcDirs that
 the given lakefile declares (through the checker's `declared_libs` and
 `valid_projects`), never names inverted from a library. Exit 2 on a missing or
 malformed lakefile, so the hook fails the push rather than guessing.
@@ -31,6 +31,12 @@ _STAGE1_PREFIXES = ("docs/", ".github/workflows/")
 _ALL_PROJECTS_TRIGGERS = ("lakefile.toml", "lake-manifest.json", "lean-toolchain")
 _PYTHON_PREFIXES = ("scripts/", "tests/")
 _PYTHON_EXACT = ("Makefile", "requirements-dev.txt")
+# Bats infrastructure: the hooks, the bats tests, their mocks and shared helpers.
+_HOOKS_PREFIXES = ("scripts/", "tests/scripts/", "tests/mocks/", "tests/helpers/")
+_HOOKS_EXACT = ("Makefile",)
+# The workflow files and the required-checks list are exercised by the Python tests.
+_WORKFLOW_PREFIXES = (".github/workflows/",)
+_WORKFLOW_EXACT = (".github/required-status-checks",)
 # Lint covers every Python file, its config, the workflows and the hooks (scripts/ is
 # shellchecked), and runs whenever the Python tests do (code-standards-001).
 _LINT_EXACT = ("ruff.toml", "pyrightconfig.json")
@@ -50,6 +56,7 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
     """The actions for `paths`, given the declared `projects`."""
     stage1 = False
     python = False
+    hooks = False
     lint = False
     all_projects = False
     touched: set[str] = set()
@@ -63,7 +70,11 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
             or path.startswith(_STAGE1_PREFIXES)
         )
         all_projects = all_projects or path in _ALL_PROJECTS_TRIGGERS
-        python = python or (path.startswith(_PYTHON_PREFIXES) or path in _PYTHON_EXACT)
+        python = python or (
+            path.startswith(_PYTHON_PREFIXES + _WORKFLOW_PREFIXES)
+            or path in _PYTHON_EXACT + _WORKFLOW_EXACT
+        )
+        hooks = hooks or (path.startswith(_HOOKS_PREFIXES) or path in _HOOKS_EXACT)
         lint = lint or (
             path.endswith(".py")
             or path in _LINT_EXACT
@@ -74,8 +85,10 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
     chosen = projects if all_projects else [p for p in projects if p in touched]
     actions = ["stage1"] if stage1 else []
     actions += [f"stage2 {p}" for p in sorted(set(chosen))]
-    if lint or python:
+    if lint or python or hooks:
         actions.append("lint")
+    if hooks:
+        actions.append("test-hooks")
     return actions + (["test-python"] if python else [])
 
 

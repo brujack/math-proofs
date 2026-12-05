@@ -139,7 +139,41 @@ class PlannerTable(unittest.TestCase):
                 ["lakefile.toml"],
                 ["stage1", "stage2 euclid", "stage2 sum-2-squares"],
             ),
-            ("workflow", [".github/workflows/x.yml"], ["stage1", "lint"]),
+            (
+                "workflow",
+                [".github/workflows/x.yml"],
+                ["stage1", "lint", "test-python"],
+            ),
+            (
+                "ci-gate workflow",
+                [".github/workflows/ci-gate.yml"],
+                ["stage1", "lint", "test-python"],
+            ),
+            (
+                "required status checks",
+                [".github/required-status-checks"],
+                ["lint", "test-python"],
+            ),
+            (
+                "ci-gate script",
+                ["scripts/ci-gate.sh"],
+                ["lint", "test-hooks", "test-python"],
+            ),
+            (
+                "gh mock",
+                ["tests/mocks/gh"],
+                ["lint", "test-hooks", "test-python"],
+            ),
+            (
+                "bats scripts dir",
+                ["tests/scripts/x.bats"],
+                ["lint", "test-hooks", "test-python"],
+            ),
+            (
+                "bats helper",
+                ["tests/helpers/common.bash"],
+                ["lint", "test-hooks", "test-python"],
+            ),
             ("root python", ["conftest.py"], ["lint"]),
             ("ruff config", ["ruff.toml"], ["lint"]),
             ("pyright config", ["pyrightconfig.json"], ["lint"]),
@@ -170,8 +204,8 @@ class PlannerTable(unittest.TestCase):
                 ["stage2 euclid", "stage2 sum-2-squares"],
             ),
             ("python test", ["tests/x.py"], ["lint", "test-python"]),
-            ("scripts", ["scripts/x.sh"], ["lint", "test-python"]),
-            ("makefile", ["Makefile"], ["lint", "test-python"]),
+            ("scripts", ["scripts/x.sh"], ["lint", "test-hooks", "test-python"]),
+            ("makefile", ["Makefile"], ["lint", "test-hooks", "test-python"]),
             ("requirements", ["requirements-dev.txt"], ["lint", "test-python"]),
             (
                 "order and dedup",
@@ -478,6 +512,22 @@ class HookIntegration(unittest.TestCase):
         makes = [c for c in self._calls() if c.startswith("make ")]
         self.assertEqual(makes, ["make lint"])
 
+    def test_test_hooks_failure_fails_push_before_test_python(self) -> None:
+        sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})
+        result = self._run(
+            sha, self.base, stubs=Stubs(stub_env={"STUB_MAKE_FAIL": "test-hooks"})
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"test-hooks" failed for', result.stderr)
+        makes = [c for c in self._calls() if c.startswith("make ")]
+        self.assertEqual(makes, ["make lint", "make test-hooks"])
+
+    def test_hook_has_a_test_hooks_arm_running_make(self) -> None:
+        text = HOOK.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^\s*test-hooks\)\s*$")
+        self.assertIn("nogit make test-hooks </dev/null || return 1", text)
+        self.assertIn("pre-push: make test-hooks", text)
+
     def test_test_python_failure_fails_push(self) -> None:
         sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})
         result = self._run(
@@ -486,7 +536,7 @@ class HookIntegration(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('"test-python" failed for', result.stderr)
         makes = [c for c in self._calls() if c.startswith("make ")]
-        self.assertEqual(makes, ["make lint", "make test-python"])
+        self.assertEqual(makes, ["make lint", "make test-hooks", "make test-python"])
 
     def test_test_python_runs_make(self) -> None:
         sha = self._commit({"tests/t.py": "x = 1\n"})
@@ -550,7 +600,7 @@ class HookIntegration(unittest.TestCase):
         result = self._run(sha, self.base)
         self.assertEqual(result.returncode, 0, result.stderr)
         makes = [c for c in self._calls() if c.startswith("make ")]
-        self.assertEqual(makes, ["make lint", "make test-python"])
+        self.assertEqual(makes, ["make lint", "make test-hooks", "make test-python"])
 
     def test_lint_only_for_root_python(self) -> None:
         sha = self._commit({"conftest.py": "x = 1\n"})
@@ -722,7 +772,7 @@ class HookIntegration(unittest.TestCase):
         result = self._run(sha, self.base)
         self.assertEqual(result.returncode, 0, result.stderr)
         seen = self.stdin_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(seen, ["make devnull", "make devnull"])
+        self.assertEqual(seen, ["make devnull"] * 3)
 
     def test_failed_lakefile_ls_tree_fails_push(self) -> None:
         sha = self._commit({"docs/a.md": "x\n"})

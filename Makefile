@@ -1,10 +1,11 @@
 SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
-SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg
+SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python build test test-python install-hooks
+.PHONY: lint lint-shell lint-python build test test-python test-hooks install-hooks
 
 RUFF := $(shell command -v ruff 2>/dev/null)
+BATS := $(shell command -v bats 2>/dev/null)
 NOGIT := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE
 
 lint: lint-shell lint-python
@@ -68,7 +69,24 @@ build:
 test-python:
 	$(NOGIT) python3 -m unittest discover -s tests -p 'test_*.py'
 
-test: lint test-python build
+# Outside CI a missing or pre-1.13.0 bats degrades with the remedy named, so a machine
+# without it can still commit. In CI the version must be exactly the pin: a different
+# bats would make the hook suite's result mean something else. CI is "set" by presence,
+# not truthiness, so CI="" counts. A shim that fails --version counts as absent.
+BATS_PIN_URL := https://github.com/bats-core/bats-core/archive/refs/tags/v1.14.0.tar.gz
+test-hooks:
+	@bats_bin='$(BATS)'; have=''; \
+	if [[ -n "$$bats_bin" ]]; then have=$$("$$bats_bin" --version 2>/dev/null | awk '{print $$2}'); fi; \
+	if [[ -n "$${CI+set}" ]]; then \
+		if [[ "$$have" != "1.14.0" ]]; then \
+			printf 'test-hooks: CI requires exactly Bats 1.14.0 (found: %s); install the pin from $(BATS_PIN_URL)\n' "$${have:-none}" >&2; exit 1; \
+		fi; \
+	elif [[ -z "$$have" ]] || [[ "$$(printf '%s\n1.13.0\n' "$$have" | sort -V | head -n1)" != "1.13.0" ]]; then \
+		printf 'test-hooks: bats >= 1.13.0 not found, skipped (CI pins 1.14.0: $(BATS_PIN_URL))\n'; exit 0; \
+	fi; \
+	$(NOGIT) "$$bats_bin" --recursive tests/scripts
+
+test: lint test-hooks test-python build
 
 install-hooks:
 	cp scripts/pre-commit .git/hooks/pre-commit

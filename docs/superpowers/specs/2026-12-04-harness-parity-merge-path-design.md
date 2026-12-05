@@ -158,3 +158,29 @@ All taken 2026-12-04 on `claude`.
 - **N4.** B1 does not enable the repository's `allow_auto_merge` setting.
 - **N5.** No agent changes branch protection; the operator applies V1.
 - **N6.** B1 resolves none of the P2 Backlog rows.
+
+## Multi-Lens Review
+
+Reviewed at commit: `294db2c` (Step 7 self-review commit, before Step 8 dispatch)
+
+### Goal-Fit
+
+Finding: Worth building: path-filtered jobs all named `test` cannot be required directly, so an aggregator is the right shape. Three defects. (1) The Measurements row "Renovate in math-proofs: none" is false. `renovate.json` exists since 203a947 (github-actions manager, `automerge: true`, `automergeType: pr`, adds `automerge-ok`), and the Dependency Dashboard issue is live. The author's `ls renovate.json* .github/renovate*` aborted under zsh on `no matches found` for the second glob (verified by the author). With `allow_auto_merge` false, Renovate merges its own green PRs today on `lint` + `secret-scan`, so "the operator merges by hand" is already untrue for bots; the hold step decides nothing for them; Renovate and the `auto-merge` job race on every `automerge-ok` PR; Renovate body edits and label bursts fire `edited`/`labeled` gate runs. (2) "Hand merges gated alike" is overstated: `enforce_admins` is false and must stay false (docs-only direct pushes), so a required `ci-gate` makes a hand merge an explicit admin bypass, not a block. (3) `edited`/`labeled` fire on merged or closed PRs; the hold step never checks PR state, so they produce red runs.
+Assumption: Branch protection judges only the latest `ci-gate` check run on a SHA (cancelled, then red, then green). Settled by V3 run after V1: two `ci-gate` runs on the SHA (`failure`, `success`) and `gh pr view <n> --json mergeStateStatus` = `CLEAN`.
+Disposition:
+
+### Ergonomics
+
+Finding: (F1, load-bearing) A red ci-gate outlives its cause. Nothing re-runs it when a failed check is re-run (N3 forbids `check_run`/`workflow_dispatch`), and once required it blocks hand merges too. Ordinary cases: a flaky Mathlib cache or gitleaks download fixed by "Re-run failed jobs"; a queued project `test` pushing past the 75-min budget; the `edited` title-fix race where ci-gate polls before the new `PR Title Lint` run registers and judges the stale failure. Recovery needs a second manual step (re-run the `auto-merge.yml` run or edit the PR body), documented nowhere. (F2) `ci.yml` triggers on `ready_for_review` (line 7); the ready event's ci-gate can pass on the draft-phase green `lint`/`secret-scan` before their new runs register, then `gh pr merge` is refused by protection with `lint` in progress, `auto-merge` goes red, and the PR sits ready and unmerged, on the operator's standard path. (F3) The pre-push planner runs no `test-python` for a change only to `.github/workflows/auto-merge.yml` or `.github/required-status-checks`, so R15/R16 do not run locally on an edit to the hold logic. R13 lacks a `gh api` non-zero-exit case and should require `CI_GATE_POLL_INTERVAL=0`.
+Assumption: On a same-SHA event (`edited`, `ready_for_review`, `labeled`), every workflow the event fires registers its check run before ci-gate's first poll. Refuted by any `lint`, `secret-scan` or `PR Title Lint` `created_at` later than ci-gate's first poll timestamp across several such events; V4 samples only one `synchronize`.
+Disposition:
+
+### Risk
+
+Finding: (1, load-bearing) Auto-merge removes the only enforcement of the rigor rules: "no proof merges before the proof-integrity gate" and operator sign-off of headline statements both rest today on the hand merge. After B1 a ready human PR adding a `.lean` file with `axiom`, `native_decide` or `implemented_by`, or a misstated headline, merges with no human. Fix: hold (green, `merge=false`) any PR touching `*.lean`, `lakefile.toml` or `lean-toolchain` until C or an operator label. (2) The gate judges itself: `pull_request` runs the head's `auto-merge.yml`, `ci-gate.sh` and `required-status-checks`, so a PR loosening them is gated by the loosened copy and merged by the write job; on a public repo a fork PR can turn the required `ci-gate` green for a hand merge. Hold PRs touching `.github/**` or `scripts/ci-gate.sh`. (3) Fail-open in the port: emptiness is checked before self-exclusion, so a file listing only `ci-gate` gives an empty awaited set and a first poll with no other runs exits 0 ("No required checks triggered. Proceeding."). Fail closed on an empty awaited set; add that case and a `gh` non-zero case to R13. (4) R15 forbids step `if:` but not job-level `if:`, which yields `skipped`, a pass for ci-gate and protection. (5) 150 polls × 30 s counts sleep only; per-poll API and jq overhead can reach the 80-min job timeout first. Use a wall-clock deadline. (6) Rate limit: about 240 requests/h per live ci-gate against 1000/h per repo; a few concurrent Lean builds exhaust it and ci-gate goes red with no re-trigger. (7) Minor: V1 should pin `ci-gate` to the GitHub Actions app id; re-running a passing job that then fails leaves an earlier green `ci-gate` standing.
+Assumption: Protection reads only the most recent `ci-gate` run on the head SHA. If an older green run still satisfies the context while a newer one is red or in progress, a hand merge passes a red gate. V3 cannot see it (its title is bad from the start). Probe: valid title, `ci-gate` green; edit to invalid, new `ci-gate` red; `mergeStateStatus` must be `BLOCKED`.
+Disposition:
+
+### Adversarial Spec Review (comparison/judge designs only)
+
+N/A — spec has no comparison/evaluator/ambiguous-criteria trigger.

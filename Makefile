@@ -2,13 +2,15 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python build test test-python test-hooks install-hooks
+.PHONY: lint lint-shell lint-python lint-workflows build test test-python test-hooks install-hooks
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
+ACTIONLINT := $(shell command -v actionlint 2>/dev/null)
+WORKFLOWS := $(wildcard .github/workflows/*.yml)
 NOGIT := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE
 
-lint: lint-shell lint-python
+lint: lint-shell lint-python lint-workflows
 
 # A missing shellcheck degrades with the remedy named, so a machine without it
 # can still commit; CI installs a pinned, checksum-verified shellcheck.
@@ -44,6 +46,34 @@ lint-python:
 		printf 'lint-python: ruff %s (%s) but requirements-dev.txt pins ruff==%s; put the repo .venv/bin first on PATH (pip install -r requirements-dev.txt in it)\n' "$$have" "$$ruff_bin" "$$want" >&2; exit 1; \
 	fi; \
 	"$$ruff_bin" check . && $(NOGIT) git ls-files -z '*.py' | xargs -0 -r "$$ruff_bin" format --check
+
+# actionlint is pinned (scripts/install-actionlint.sh holds the checksums). Absent, or a
+# shim whose `--version` fails: CI fails closed, a local machine degrades with the remedy
+# named so it can still commit. A version other than the pin lints against a different
+# rule set, so it skips locally and fails in CI. CI is "set" by presence, so CI="" counts.
+# An empty workflow list fails: a pass having linted nothing is not a pass.
+ACTIONLINT_PIN := 1.7.12
+ACTIONLINT_URL := https://github.com/rhysd/actionlint/releases/tag/v$(ACTIONLINT_PIN)
+lint-workflows:
+	@al_bin='$(ACTIONLINT)'; first=''; \
+	if [[ -n "$$al_bin" ]] && ! "$$al_bin" --version >/dev/null 2>&1; then al_bin=''; fi; \
+	if [[ -z "$$al_bin" ]]; then \
+		if [[ -n "$${CI+set}" ]]; then \
+			printf 'lint-workflows: actionlint not found in CI; install actionlint %s from %s\n' '$(ACTIONLINT_PIN)' '$(ACTIONLINT_URL)' >&2; exit 1; \
+		fi; \
+		printf 'lint-workflows: actionlint not found, skipped (install: %s)\n' '$(ACTIONLINT_URL)'; exit 0; \
+	fi; \
+	first=$$("$$al_bin" --version 2>/dev/null | head -n1); \
+	if [[ "$$first" != '$(ACTIONLINT_PIN)' ]]; then \
+		if [[ -n "$${CI+set}" ]]; then \
+			printf 'lint-workflows: actionlint is not the pinned %s (found: %s); run scripts/install-actionlint.sh\n' '$(ACTIONLINT_PIN)' "$${first:-none}" >&2; exit 1; \
+		fi; \
+		printf 'lint-workflows: actionlint is not the pinned %s (found: %s), skipped; run scripts/install-actionlint.sh\n' '$(ACTIONLINT_PIN)' "$${first:-none}"; exit 0; \
+	fi; \
+	if [[ -z '$(strip $(WORKFLOWS))' ]]; then \
+		printf 'lint-workflows: no workflow files found; refusing to report a pass having linted nothing\n' >&2; exit 1; \
+	fi; \
+	"$$al_bin" $(WORKFLOWS)
 
 # --wfail is load-bearing: without it a proof containing `sorry` builds green
 # (measured at bootstrap: plain `lake build` exit 0, `--wfail` exit 1).

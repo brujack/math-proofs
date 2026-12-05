@@ -22,12 +22,15 @@ ci_gate() {
 
     local deadline="${CI_GATE_DEADLINE_SECONDS:-${DEFAULT_DEADLINE_SECONDS}}"
     local poll_interval="${CI_GATE_POLL_INTERVAL:-${DEFAULT_POLL_INTERVAL}}"
-    # Digits only: the values reach arithmetic and sleep, so anything else fails closed.
-    if [[ ! "${deadline}" =~ ^[0-9]+$ ]]; then
+    # Whole seconds, no leading zero (bash arithmetic reads 08 and 09 as bad octal and
+    # the deadline would never fire) and at most 9 digits (no 64-bit overflow). 0 is
+    # legal for CI_GATE_POLL_INTERVAL: the tests use it; the workflow pins 60.
+    local number_re='^(0|[1-9][0-9]{0,8})$'
+    if [[ ! "${deadline}" =~ ${number_re} ]]; then
         printf "CI_GATE_DEADLINE_SECONDS must be a whole number of seconds, got '%s'; failing closed.\n" "${deadline}" >&2
         return 1
     fi
-    if [[ ! "${poll_interval}" =~ ^[0-9]+$ ]]; then
+    if [[ ! "${poll_interval}" =~ ${number_re} ]]; then
         printf "CI_GATE_POLL_INTERVAL must be a whole number of seconds, got '%s'; failing closed.\n" "${poll_interval}" >&2
         return 1
     fi

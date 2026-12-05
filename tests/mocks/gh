@@ -4,7 +4,8 @@
 # and MOCK_GH_PR_SHA data are the already-flattened lines the script's --jq filter would
 # emit. The MOCK_GH_CHECK_RUNS_PAGES, MOCK_GH_WORKFLOW_RUNS_RAW and MOCK_GH_PULLS_RAW
 # forms hold raw API-shaped JSON and run the caller's real --jq filter over it, so a
-# wrong field name in the filter fails a test.
+# wrong field name in the filter fails a test. MOCK_GH_REPO_RAW does the same for
+# `gh repo view`.
 printf "gh %s\n" "$*" >> "${MOCK_CALLS_FILE:-/tmp/mock_calls}"
 
 # The --jq filter of the current call, for the raw-JSON forms.
@@ -28,7 +29,11 @@ if [[ "$*" == *"pulls/"* && "${MOCK_GH_FAIL_PULLS:-0}" -ne 0 ]]; then
 fi
 
 if [[ "$1" == "repo" && "$2" == "view" ]]; then
-    printf '%s\n' "${MOCK_GH_REPO_NAME:-fallback-owner/fallback-repo}"
+    _repo_json="${MOCK_GH_REPO_RAW:-}"
+    if [[ -z "${_repo_json}" ]]; then
+        _repo_json='{"nameWithOwner":"fallback-owner/fallback-repo"}'
+    fi
+    printf '%s\n' "${_repo_json}" | jq -r "${_filter}"
 elif [[ "$*" == *"check-runs"* ]]; then
     # Every check-runs call is one poll, whichever form serves it.
     _counter_file="${MOCK_GH_COUNTER_FILE:-/tmp/gh_counter}"
@@ -36,10 +41,13 @@ elif [[ "$*" == *"check-runs"* ]]; then
     _count=$((_count + 1))
     printf "%d\n" "${_count}" > "${_counter_file}"
     if [[ -n "${MOCK_GH_CHECK_RUNS_PAGES:-}" ]]; then
-        # One API page per line, as gh --paginate would fetch them.
+        # One API page per line, as gh --paginate would fetch them. A jq error on any
+        # page fails the call, as it does for real gh.
+        _rc=0
         while IFS= read -r _page; do
-            printf '%s\n' "${_page}" | jq -r "${_filter}"
+            printf '%s\n' "${_page}" | jq -r "${_filter}" || _rc=1
         done <<< "${MOCK_GH_CHECK_RUNS_PAGES}"
+        exit "${_rc}"
     else
         # Poll n serves MOCK_GH_CHECK_RUNS_<n>, falling back to MOCK_GH_CHECK_RUNS.
         _var="MOCK_GH_CHECK_RUNS_${_count}"

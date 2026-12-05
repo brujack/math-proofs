@@ -1,7 +1,9 @@
 #!/usr/bin/env bats
 
-# scripts/ci-gate.sh against tests/mocks/gh. CI_GATE_POLL_INTERVAL=0 everywhere;
-# CI_GATE_DEADLINE_SECONDS=2 only in the cases marked (deadline).
+# scripts/ci-gate.sh against tests/mocks/gh. CI_GATE_POLL_INTERVAL=0 everywhere except
+# the poll-interval validation case; CI_GATE_DEADLINE_SECONDS=2 only in the (deadline)
+# cases; the R5-ordering case sets 0; the deadline validation cases set non-numeric or
+# leading-zero values.
 
 # A mutant that spins under CI_GATE_POLL_INTERVAL=0 and the 4200 s default deadline must
 # fail a case, not hang it. Bats reads this at file scope; inside setup() it is ignored.
@@ -20,7 +22,7 @@ setup() {
     export GITHUB_RUN_ID="999"
     export CI_GATE_POLL_INTERVAL=0
     # Declared once so the cases below assign them from command substitution.
-    export MOCK_GH_CHECK_RUNS="" MOCK_GH_CHECK_RUNS_1="" MOCK_GH_CHECK_RUNS_2=""
+    export MOCK_GH_CHECK_RUNS="" MOCK_GH_CHECK_RUNS_1="" MOCK_GH_CHECK_RUNS_2="" MOCK_GH_CHECK_RUNS_PAGES=""
     export REQUIRED_CHECKS_FILE="${BATS_TEST_TMPDIR}/required-status-checks"
     printf '# mirrors branch protection\nlint\nsecret-scan\nGitGuardian Security Checks\nci-gate\n' \
         > "${REQUIRED_CHECKS_FILE}"
@@ -37,6 +39,17 @@ listed_green() {
     cr 1 1 lint completed success
     cr 2 2 secret-scan completed success
     cr 3 3 "GitGuardian Security Checks" completed success
+}
+
+# rr <id> <suite> <name> <status> <conclusion>: one raw check-run object, API-shaped.
+rr() {
+    printf '{"id":%s,"check_suite":{"id":%s},"name":"%s","status":"%s","conclusion":"%s"}' "${1}" "${2}" "${3}" "${4}" "${5}"
+}
+
+# page <rr objects...>: one raw check-runs API page, one per line of the pages mock.
+page() {
+    local IFS=,
+    printf '{"check_runs":[%s]}\n' "${*}"
 }
 
 run_gate() {
@@ -58,10 +71,10 @@ $(cr 4 4 test completed success)"
 }
 
 @test "superseded cancelled run followed by success, same workflow, two suites -> exit 0" {
+    # The newer success (id 200) is listed before the older cancelled run (id 100), so
+    # only max_by(.id) picks it.
+    MOCK_GH_CHECK_RUNS_PAGES="$(page "$(rr 1 1 lint completed success)" "$(rr 2 2 secret-scan completed success)" "$(rr 3 3 "GitGuardian Security Checks" completed success)" "$(rr 200 11 test completed success)" "$(rr 100 10 test completed cancelled)")"
     export MOCK_GH_WORKFLOW_RUNS_RAW='{"workflow_runs":[{"check_suite_id":10,"workflow_id":7,"event":"pull_request"},{"check_suite_id":11,"workflow_id":7,"event":"pull_request"}]}'
-    MOCK_GH_CHECK_RUNS_1="$(listed_green)
-$(cr 100 10 test completed cancelled)
-$(cr 200 11 test completed success)"
     run_gate
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"All required checks passed."* ]]
@@ -77,12 +90,10 @@ $(cr 3 3 "GitGuardian Security Checks" completed success)"
 }
 
 @test "workflow_dispatch failure alongside green PR runs -> exit 0" {
-    export MOCK_GH_WORKFLOW_RUNS='{"suite":1,"wf":7,"event":"pull_request"}
-{"suite":2,"wf":8,"event":"pull_request"}
-{"suite":3,"wf":9,"event":"pull_request"}
-{"suite":50,"wf":7,"event":"workflow_dispatch"}'
-    MOCK_GH_CHECK_RUNS_1="$(listed_green)
-$(cr 300 50 lint completed failure)"
+    # The dispatch failure (id 300) shares lint's workflow and would supersede it, so only
+    # the event drop keeps the gate green.
+    export MOCK_GH_WORKFLOW_RUNS_RAW='{"workflow_runs":[{"check_suite_id":1,"workflow_id":7,"event":"pull_request"},{"check_suite_id":2,"workflow_id":8,"event":"pull_request"},{"check_suite_id":3,"workflow_id":9,"event":"pull_request"},{"check_suite_id":50,"workflow_id":7,"event":"workflow_dispatch"}]}'
+    MOCK_GH_CHECK_RUNS_PAGES="$(page "$(rr 1 1 lint completed success)" "$(rr 2 2 secret-scan completed success)" "$(rr 3 3 "GitGuardian Security Checks" completed success)" "$(rr 300 50 lint completed failure)")"
     run_gate
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"All required checks passed."* ]]
@@ -251,7 +262,7 @@ $(cr 4 4 test completed success)"
 
 # --- R5 ordering, input validation, usage, repo fallback ---------------------------
 
-@test "everything green at poll 1 with a zero deadline (deadline) -> exit 0" {
+@test "everything green at poll 1 with a zero deadline -> exit 0" {
     export CI_GATE_DEADLINE_SECONDS=0
     MOCK_GH_CHECK_RUNS_1="$(listed_green)"
     run_gate
@@ -261,6 +272,16 @@ $(cr 4 4 test completed success)"
 
 @test "non-numeric CI_GATE_DEADLINE_SECONDS -> failing closed naming the variable" {
     export CI_GATE_DEADLINE_SECONDS="soon"
+    MOCK_GH_CHECK_RUNS_1="$(listed_green)"
+    run_gate
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"CI_GATE_DEADLINE_SECONDS"* ]]
+    [[ "${output}" == *"failing closed"* ]]
+    assert_rerun_line
+}
+
+@test "leading-zero CI_GATE_DEADLINE_SECONDS (bad octal) -> failing closed naming the variable" {
+    export CI_GATE_DEADLINE_SECONDS="09"
     MOCK_GH_CHECK_RUNS_1="$(listed_green)"
     run_gate
     [ "${status}" -eq 1 ]
@@ -288,7 +309,7 @@ $(cr 4 4 test completed success)"
 
 @test "GITHUB_REPOSITORY unset falls back to gh repo view" {
     unset GITHUB_REPOSITORY
-    export MOCK_GH_REPO_NAME="viewed-owner/viewed-repo"
+    export MOCK_GH_REPO_RAW='{"nameWithOwner":"viewed-owner/viewed-repo"}'
     MOCK_GH_CHECK_RUNS_1="$(listed_green)"
     run_gate
     [ "${status}" -eq 0 ]

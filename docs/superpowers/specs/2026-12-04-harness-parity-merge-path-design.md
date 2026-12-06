@@ -308,3 +308,25 @@ Stopped: reviewer recommended stopping in round 1
 - V3: no evidence recorded
 - V4: no evidence recorded
 - V5: actionlint 1.7.12 exit 0 over .github/workflows/ci.yml, scripts.yml, ci-gate.yml on the branch (make lint-workflows, claude, 2026-12-05). Platform: make test rc 0 on claude (Ubuntu 26.04) and Studio (macOS 27.2, GNU make 4.4.1, bash 5.3, interactive shell): 45 bats, 490 Python tests, 0 skips. V1-V4 run after merge.
+
+## Post-merge verification (2026-12-05)
+
+B1 merged as PR #4 (955cd89). The operator directed the session to apply V1 and drive V3 (an explicit exception to N5 for this verification).
+
+- **V1** met. `gh api repos/brujack/math-proofs/branches/master/protection --jq '[.required_status_checks.checks[]|"\(.context) \(.app_id)"]|sort'` returns `GitGuardian Security Checks 46505`, `ci-gate 15368`, `lint 15368`, `secret-scan 15368`, matching `.github/required-status-checks`. Before: `lint` and `secret-scan`, `app_id` null.
+- **V2** met on PR #4. `ci-gate` run 47476050630 logged `poll 1: waiting on lint, test` at 03:57:51Z, then `All required checks passed.` at 03:58:52Z, 2 s after `test` completed.
+- **V3** met on throwaway PR #5 (closed unmerged, branch deleted). The PR's only change was a `#` comment line in `.github/required-status-checks`.
+  - (a) The title `V3 probe: bad title on purpose` gave `ci-gate` 145876413050 = failure, and `mergeStateStatus` read `BLOCKED`.
+  - (b) After the title was fixed, the edited run 145876843864 = success. The SHA then carried one failure and one success, and `mergeStateStatus` read `CLEAN`.
+  - (c) After the title was broken again, run 145876988636 = failure and `mergeStateStatus` read `BLOCKED`. An older green run does not satisfy the context.
+  - (d) After a close and reopen, gate run 145877262393 started at 23:53:31Z and completed at 23:54:39Z. That is after the re-run `secret-scan` (23:53:37Z), `lint` (23:53:49Z) and `test` (23:54:35Z) completed. Its log read `poll 1: waiting on lint, secret-scan, test`. GitGuardian also re-ran on the reopen.
+- **V4** met. Across 5 events, every check run other than `ci-gate` had started before the gate's first poll, and that poll named the runs still in progress. No context needs adding to protection.
+
+| Event | Other check runs started | First poll |
+| --- | --- | --- |
+| PR #4 opened | at or before 03:57:46Z | 03:57:51Z (`lint, test`) |
+| PR #5 reopened | at or before 23:53:32Z | 23:53:36Z (`lint, secret-scan, test`) |
+| PR #5 synchronize fc551c9 | at or before 23:55:14Z | 23:55:18Z (`lint, secret-scan, test`) |
+| PR #5 synchronize 423f119 | at or before 23:57:36Z | 23:57:44Z (`lint, test`) |
+| PR #5 synchronize 457f5c9 | at or before 23:59:34Z | 23:59:40Z (`lint, secret-scan, test`) |
+

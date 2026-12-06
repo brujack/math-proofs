@@ -1,5 +1,7 @@
 # B1 Harness Parity: Merge Gate Implementation Plan
 
+> **Status: DONE** — merged as PR #4 (955cd89) on 2026-12-05; post-merge V1–V4 verified the same day (see the spec's "Post-merge verification").
+
 spec: docs/superpowers/specs/2026-12-04-harness-parity-merge-path-design.md
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

@@ -18,6 +18,7 @@ Master status index for all specs and implementation plans in this directory.
 | ---------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ----------- |
 | 2026-12-03 | [A: project layout and README standard](plans/2026-12-04-project-layout-and-readme-standard.md) | [spec](specs/2026-12-03-project-layout-and-readme-standard-design.md) | Done        |
 | 2026-12-04 | [B1: harness parity, merge gate](plans/2026-12-04-harness-parity-merge-gate.md)                 | [spec](specs/2026-12-04-harness-parity-merge-path-design.md)          | Done |
+| 2026-12-06 | C1: proof-integrity gate (plan pending) | [spec](specs/2026-12-06-proof-integrity-gate-design.md) | In Progress |
 
 ## Backlog
 

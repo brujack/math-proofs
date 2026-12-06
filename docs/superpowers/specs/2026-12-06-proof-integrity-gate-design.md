@@ -50,13 +50,15 @@ The gate, as one script, so the Makefile, tests and a later harness run the same
 2. It lists the libraries (`--list-libs`). With none, it prints `check-proofs: 0 libraries; nothing to check` and exits 0.
 3. It needs `lake` and fails closed without it (`check-proofs: lake not found; install elan`). It needs the libraries built: it runs `lake build --wfail <Lib>...` itself, so it never reads a stale or missing `.olean`.
 4. It lists every module of each library: `<Lib>` for `<srcDir>/<Lib>.lean` and `<Lib>.<A>.<B>` for each `<srcDir>/<Lib>/<A>/<B>.lean`, from `git ls-files`.
-5. For each module it runs `lake env leanchecker <Module>`. Any non-zero exit fails the gate and names the module.
+5. For each module it runs `lake env leanchecker <Module>`, one module per call (two modules in one call crashed with rc 139 in round 2). Any non-zero exit fails the gate and names the module.
 6. It runs `lake env lean --run scripts/CheckAxioms.lean <Module>...` (section 2). Any non-zero exit fails the gate.
 7. Every `lake` call strips the four `GIT_*` variables. It prints one summary line on success: `check-proofs: <N> modules replayed, <D> declarations, axioms within {propext, Classical.choice, Quot.sound}`.
 
 ### 2. `scripts/CheckAxioms.lean`
 
-A Lean program run with `lean --run`. It imports the given modules and, for every constant whose defining module is one of them (skipping compiler-generated names that `Lean.Name.isInternal` flags, but not auxiliary theorems such as `_native` axioms' users), it collects axioms with `Lean.collectAxioms` and fails if any axiom is outside the allow-list `propext`, `Classical.choice`, `Quot.sound`.
+A Lean program run with `lean --run`. It imports the given modules and, for **every** constant in each module's `constNames`, with no name skipped, collects axioms with `Lean.collectAxioms` and fails if any axiom is outside the allow-list `propext`, `Classical.choice`, `Quot.sound`. Nothing is skipped: under the module system every non-`public` theorem is private (`_private.<Mod>.0.<n>`), and `Lean.Name.isInternal` is true for it and for any user name starting `_`, so round 2 measured a private `decide +native` theorem passing a collector that skipped internal names (both lenses). Compiler-generated auxiliaries carry only the axioms of what they were generated from, so collecting them adds no false positive.
+
+Round 2 measured the collector on a `module` file whose private `decide +native` helper was used by a public instance and a mutual pair: `inst`, `ev`, `od` and `pubT` each reported `_private.Probe.X.0.lem._native.decide.ax_1_1` (rc 1). `collectAxioms` on imported constants reads the axiom sets the elaborator recorded in the `.olean` (`exportedAxiomsExt`), which `leanchecker` does not re-derive; under the trust model that is accepted and ADR-0004 records it, and the `module_private_*` probes pin the behaviour across toolchain bumps.
 
 - It prints each offending declaration and its extra axioms: `<decl>: axiom <name> not permitted`.
 - It exits 1 on any offence, and 1 when the modules define zero declarations, so an empty run never reads as clean: `check-proofs: 0 declarations found in <modules>; refusing to pass`.
@@ -69,8 +71,8 @@ A Lean program run with `lean --run`. It imports the given modules and, for ever
 1. **Globs.** Every `[[lean_lib]]` declares `globs = ["<Lib>.*"]` exactly. Message: `lakefile.toml: library <Lib> must declare globs = ["<Lib>.*"]`.
 2. **Orphan sources.** Every tracked `.lean` file outside `tests/fixtures/`, except `scripts/CheckAxioms.lean`, is `<srcDir>/<Lib>.lean` or under `<srcDir>/<Lib>/` for some library. Message: `<path>: .lean file outside every library; it would never be compiled or checked`.
 3. **Forbidden text.** No tracked `.lean` file covered by rule 2 contains, as a whole word:
-   - trust base, because `example`s and unused declarations escape replay and axiom collection: `axiom`, `native_decide`, `prelude`;
-   - kernel and native escapes, as defence in depth: `debug.skipKernelTC`, `implemented_by`, `extern`, and `unsafe` when the next word is `def`, `instance`, `abbrev`, `opaque` or `axiom` (Aesop's `unsafe` rule phase is ordinary proof syntax: 74 lines in the pinned Mathlib);
+   - trust base, because `example`s and unused declarations escape replay and axiom collection: `axiom`, `prelude`, and native evaluation in every spelling round 2 found passing all four layers in an `example`: `native_decide`, `+native`, `native :=`, `bv_decide`, `bv_check`;
+   - kernel and native escapes, as defence in depth: `skipKernelTC` (matching `debug.skipKernelTC` and `debug.«skipKernelTC»`), `implemented_by`, `extern`, and `unsafe` when the next word is `def`, `instance`, `abbrev`, `opaque` or `axiom` (Aesop's `unsafe` rule phase is ordinary proof syntax: 74 lines in the pinned Mathlib);
    - hygiene, per `lean.md` Proof craft: `exact?`, `apply?`, `simp?`, `simp_all?`, `rw?`, `aesop?`.
 
    A `?` token ends at its `?`. Matching covers comments too, because `axiom` and `prelude` do not need a declaration position to matter in a later edit; an author rewords such a comment. Message: `<path>:<line>: forbidden token <token>`.
@@ -89,18 +91,20 @@ A Lean program run with `lean --run`. It imports the given modules and, for ever
 
 ### 7. Probe tests
 
-`tests/fixtures/integrity-probes/` holds a core-only Lake project (`lakefile.toml` with one library `Probe` and `globs = ["Probe.*"]`, a committed `lake-manifest.json`, `lean-toolchain` equal to the root's) and one source file per case. `tests/test_check_proofs.py` copies the project into a temp dir per case, adds that case's files, runs `scripts/check-proofs.sh <tempdir>`, and asserts:
+`tests/fixtures/integrity-probes/` holds a core-only Lake project (`lakefile.toml` with one library `Probe`, `srcDir = "probe"` and `globs = ["Probe.*"]`, a committed `lake-manifest.json`, `lean-toolchain` equal to the root's) and one file set per case. `tests/test_check_proofs.py` copies the project into a temp dir per case, adds that case's files under `probe/`, runs `git init -q` and `git add -A` there (the module listing reads `git ls-files`), and runs `scripts/check-proofs.sh --no-stage1 <tempdir>`. `--no-stage1` skips step 1 only: a probe fixture is not a full project (no README, no workflow), and its forbidden tokens are the point of each case. Stage 1 is tested by the checker's own unit tests, and step 1's ordering by a test with a stubbed checker. A later harness must not pass `--no-stage1`. Each rc-1 case asserts its own layer's text, so a case failing for another reason does not pass. The probes assert:
 
 | Case             | Content                                                                             | Expect                                     |
 | ---------------- | ----------------------------------------------------------------------------------- | ------------------------------------------ |
 | `clean`          | `theorem good : 1 + 1 = 2 := rfl` in `Probe.lean`                                   | rc 0, summary line                         |
 | `axiom_used`     | `axiom bad : False` + `theorem t : 1 = 2 := bad.elim`                               | rc 1, `t: axiom bad not permitted`         |
 | `native`         | `theorem t : 2 + 2 = 4 := by native_decide`                                         | rc 1, the `_native` axiom named            |
-| `sorry`          | `theorem t : 1 = 2 := sorry`                                                        | rc 1 (`lake build --wfail`)                |
+| `sorry` | `theorem t : 1 = 2 := sorry` | rc 1, `declaration uses 'sorry'` |
 | `kernel_bypass`  | ai-config's `addDecl` probe, no `sorry`                                             | rc 1, the `leanchecker` type-mismatch text |
 | `submodule`      | `axiom` use in `Probe/Sub.lean`, imported by no root                                | rc 1, names the submodule's theorem        |
 | `empty`          | `Probe.lean` holding only a comment                                                 | rc 1, `0 declarations found`               |
-| `prelude_shadow` | `prelude` + own `False` + `axiom propext : False` + `theorem rh : False := propext` | rc 1                                       |
+| `prelude_shadow` | `prelude` + own `False` + `axiom propext : False` + `theorem rh : False := propext` | rc 1, `rh: axiom propext not permitted` |
+| `module_private_axiom` | `module` file: `axiom bad : False` + non-public `theorem oops : 1 = 2 := bad.elim` + a trivial `public theorem ok` | rc 1, `axiom bad not permitted` |
+| `module_private_native` | `module` file: non-public `theorem big : 2 ^ 20 = 1048576 := by decide +native` + a trivial `public theorem ok` | rc 1, a `_native` axiom named |
 
 The stage-1 rules that the probes would trip (`axiom`, `native_decide`, `prelude`) are off for this fixture because it sits under `tests/fixtures/`; each case still fails on the replay or collector layer, which is what it pins. The checker rules get their own unit tests in `tests/test_check_project_readmes.py`: one passing and one failing case per rule, `@[aesop unsafe ...]` not tripping the `unsafe` rule, and a `tests/fixtures/` file holding a forbidden token that must not trip rule 3. Each case is core-only and takes seconds; the cases run in parallel.
 
@@ -110,24 +114,24 @@ ADR-0004 records the mechanism (module replay plus axiom collection), why `lake 
 
 ## Requirements
 
-- **R1.** `[PR1]` `scripts/check-proofs.sh <root> [<Lib>]` runs checker stage 1 on `<root>` first and exits non-zero on any stage-1 finding without running `lake`.
+- **R1.** `[PR1]` `scripts/check-proofs.sh [--no-stage1] <root> [<Lib>]` runs checker stage 1 on `<root>` first, unless `--no-stage1` is given, and exits non-zero on any stage-1 finding without running `lake`.
 - **R2.** `[PR1]` With no declared library, `scripts/check-proofs.sh` prints `check-proofs: 0 libraries; nothing to check` and exits 0 without running `lake`.
 - **R3.** `[PR1]` With at least one library and no `lake` on `PATH`, `scripts/check-proofs.sh` prints `check-proofs: lake not found; install elan` and exits 1.
-- **R4.** `[PR1]` `scripts/check-proofs.sh` runs `lake build --wfail` on the libraries, then `lake env leanchecker <Module>` for every module of every selected library (the root module and every tracked file under `<srcDir>/<Lib>/`), then `lake env lean --run scripts/CheckAxioms.lean` over those modules, with `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE` unset for every `lake` call, and exits 1 naming the module if any step fails.
-- **R5.** `[PR1]` `scripts/CheckAxioms.lean` exits 1 and prints `<decl>: axiom <name> not permitted` for any declaration of the given modules that depends on an axiom other than `propext`, `Classical.choice` and `Quot.sound` whose defining module is `Init.Core` for `propext` and `Init.Prelude` for `Quot.sound` and `Classical.choice` (a same-named axiom from any other module is not permitted); it exits 1 with `check-proofs: 0 declarations found in <modules>; refusing to pass` when the modules define no declaration.
+- **R4.** `[PR1]` `scripts/check-proofs.sh` runs `lake build --wfail` on the libraries, then `lake env leanchecker <Module>`, one module per call, for every module of every selected library (the root module and every tracked file under `<srcDir>/<Lib>/`), then `lake env lean --run scripts/CheckAxioms.lean` over those modules, with `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE` unset for every `lake` call, and exits 1 naming the module if any step fails.
+- **R5.** `[PR1]` `scripts/CheckAxioms.lean` examines every constant in each given module's `constNames`, skipping none (private and `_`-prefixed names included), and exits 1 and prints `<decl>: axiom <name> not permitted` for any of them that depends on an axiom other than `propext`, `Classical.choice` and `Quot.sound` whose defining module is `Init.Core` for `propext` and `Init.Prelude` for `Quot.sound` and `Classical.choice` (a same-named axiom from any other module is not permitted); it exits 1 with `check-proofs: 0 declarations found in <modules>; refusing to pass` when the modules define no declaration.
 - **R6.** `[PR1]` Checker stage 1 fails when `defaultTargets` omits a declared library or names an undeclared one, fails on a library named `Init`, `Std`, `Lean`, `Lake` or `Mathlib` with `lakefile.toml: library name <Lib> is reserved`, and fails on a `[[lean_lib]]` whose `globs` is not exactly `["<Lib>.*"]`, with `lakefile.toml: library <Lib> must declare globs = ["<Lib>.*"]`.
 - **R7.** `[PR1]` Checker stage 1 fails on a tracked `.lean` file outside `tests/fixtures/`, other than `scripts/CheckAxioms.lean`, that is neither `<srcDir>/<Lib>.lean` nor under `<srcDir>/<Lib>/` for some library, with `<path>: .lean file outside every library; it would never be compiled or checked`.
-- **R8.** `[PR1]` Checker stage 1 fails, with `<path>:<line>: forbidden token <token>`, on a library `.lean` file containing as a whole word `axiom`, `native_decide`, `prelude`, `debug.skipKernelTC`, `implemented_by`, `extern`, `exact?`, `apply?`, `simp?`, `simp_all?`, `rw?` or `aesop?`, or `unsafe` followed by `def`, `instance`, `abbrev`, `opaque` or `axiom`; it does not fail on `@[aesop unsafe 50%]`, `aesop (add unsafe foo)`, `external` or `axioms`, nor on any file under `tests/fixtures/`.
+- **R8.** `[PR1]` Checker stage 1 fails, with `<path>:<line>: forbidden token <token>`, on a library `.lean` file containing as a whole word `axiom`, `native_decide`, `+native`, `native :=`, `bv_decide`, `bv_check`, `prelude`, `skipKernelTC` (so `debug.«skipKernelTC»` matches too), `implemented_by`, `extern`, `exact?`, `apply?`, `simp?`, `simp_all?`, `rw?` or `aesop?`, or `unsafe` followed by `def`, `instance`, `abbrev`, `opaque` or `axiom`; it does not fail on `@[aesop unsafe 50%]`, `aesop (add unsafe foo)`, `external` or `axioms`, nor on any file under `tests/fixtures/`.
 - **R9.** `[PR1]` `make check-proofs` runs `scripts/check-proofs.sh . $(LIB)`, and `make test` runs `check-proofs` after `build`.
 - **R10.** `[PR1]` `scripts/pre_push_plan.py` emits a `check-proofs` action, after every `stage2` action and before `lint`, when the pushed paths include a `.lean` file, `lakefile.toml`, `lake-manifest.json`, `lean-toolchain`, `scripts/check-proofs.sh` or `scripts/CheckAxioms.lean`; `scripts/pre-push` runs it as `make check-proofs` with the four `GIT_*` variables stripped.
 - **R11.** `[PR1]` `scripts/templates/project.yml` runs `make check-proofs LIB=@LIB@` after `make build LIB=@LIB@`, and the renderer reports no drift.
-- **R12.** `[PR1]` `tests/fixtures/integrity-probes/` holds a core-only Lake project with library `Probe`, `globs = ["Probe.*"]` and a committed `lake-manifest.json`, and `tests/test_check_proofs.py` runs `scripts/check-proofs.sh` on a temp copy per case and asserts: `clean` rc 0; `axiom_used` rc 1 with `axiom bad not permitted`; `native` rc 1 with a `_native` axiom named; `sorry` rc 1; `kernel_bypass` (the `addDecl` probe with no `sorry`) rc 1 with `leanchecker`'s type-mismatch output; `submodule` rc 1 naming the submodule's theorem; `empty` rc 1 with `0 declarations found`; `prelude_shadow` rc 1.
+- **R12.** `[PR1]` `tests/fixtures/integrity-probes/` holds a core-only Lake project with library `Probe`, `globs = ["Probe.*"]` and a committed `lake-manifest.json`, and `tests/test_check_proofs.py` runs `scripts/check-proofs.sh` on a temp copy per case and asserts: `clean` rc 0; `axiom_used` rc 1 with `axiom bad not permitted`; `native` rc 1 with a `_native` axiom named; `sorry` rc 1 with `declaration uses 'sorry'`; `kernel_bypass` (the `addDecl` probe with no `sorry`) rc 1 with `leanchecker`'s type-mismatch output; `submodule` rc 1 naming the submodule's theorem; `empty` rc 1 with `0 declarations found`; `prelude_shadow` rc 1 with `rh: axiom propext not permitted`; `module_private_axiom` (a `module` file whose non-public theorem uses `axiom bad`, beside a trivial public theorem) rc 1 with `axiom bad not permitted`; `module_private_native` (a non-public `decide +native` theorem beside a trivial public theorem) rc 1 with a `_native` axiom named. The test copies each case into a temp dir, runs `git init` and `git add -A` there, and calls `scripts/check-proofs.sh --no-stage1 <tempdir>`.
 - **R13.** `[PR1]` `docs/adr/0004-*.md` records module replay plus axiom collection as the integrity gate, why `lake check` was rejected (3253 s and 10.4 GB for `import Mathlib`; Linux only; reuses a host build), and the trust model; `docs/adr/README.md` indexes it.
 - **R14.** `[PR1]` CLAUDE.md's Rigor rules, Quick Reference and Pre-push sections name `make check-proofs` and the three stage-1 rules; the proof-integrity half of the rule "no proof merges before it exists" is removed, and the statement-fidelity half (C part 2) stays.
-- **V1.** On `claude`, `make test` passes on the branch and `tests/test_check_proofs.py` runs all 8 cases (none skipped).
-- **V2.** On the PR, `scripts.yml` runs `tests/test_check_proofs.py` on `ubuntu-latest` with all 8 cases passing.
-- **V3.** On the Studio in an interactive shell, `tests/test_check_proofs.py` runs all 8 cases and passes, showing the gate needs no Linux-only tool.
-- **V4.** `scripts/check-proofs.sh` on a scratch copy of a project whose module does `import Mathlib` finishes in under 60 s on `claude`; record the time.
+- **V1.** On `claude`, `make test` passes on the branch and `tests/test_check_proofs.py` runs all 10 cases (none skipped).
+- **V2.** On the PR, `scripts.yml` runs `tests/test_check_proofs.py` on `ubuntu-latest` with all 10 cases passing.
+- **V3.** On the Studio in an interactive shell, `tests/test_check_proofs.py` runs all 10 cases and passes, showing the gate needs no Linux-only tool.
+- **V4.** `scripts/check-proofs.sh --no-stage1` on a scratch copy of a one-module project whose module does `import Mathlib` exits 0 in under 60 s on `claude`, and the same copy with a private `decide +native` theorem added exits 1; record both times (predicted from round 2: about 5 s no-op build, 9 s and 6.4 GB per module, 6 s and 8.5 GB for the collector).
 - **N1.** No `lake check`, bwrap or other sandbox in the gate; the worker harness owns sandboxing.
 - **N2.** No worker loop, model call or harness code.
 - **N3.** No `lake comparator`, challenge file or statement-fidelity check.
@@ -160,3 +164,20 @@ Three lenses (goal-fit, ergonomics, risk) and ai-config's two-reviewer lens (ris
 | `<srcDir>/<Lib>/` must exist for the glob; R2 non-Linux branch dead | ai-config 10 | Platform branch dropped; glob directory noted for the plan |
 
 Disposition: operator, 2026-12-06: "Module replay + axiom collector". Round 2 re-reviews the whole rewritten body.
+
+### Round 2 (reviewed at `7a03e80`)
+
+Two lenses (risk; goal-fit and ergonomics), plus a module-origin question from ai-config answered at `7d47cef`.
+
+| Finding | Source | Where it went |
+| --- | --- | --- |
+| The `isInternal` skip drops private and `_`-named theorems; a trivial public theorem then satisfies the zero guard | both lenses | No skip (§2, R5); `module_private_*` probes |
+| `decide +native`, `native :=` and `bv_decide` pass all four layers in an `example` | risk 2, goal-fit 1 | Rule 3 tokens (R8) |
+| The probe harness cannot run: the fixture fails stage 1, there is no git repo, and two cases assert only rc | risk 1 | `--no-stage1`, `git init`, per-layer text (§7, R12) |
+| `debug.«skipKernelTC»` evades the token | risk 4 | Token is `skipKernelTC` |
+| Two modules in one `leanchecker` call crash (rc 139) | goal-fit 2 | One module per call (R4) |
+| Cost is about 5 + 9N + 6 s and 6.4-8.5 GB | goal-fit 2 | V4 records it |
+| `collectAxioms` trusts `.olean` axiom metadata | risk assumption | Measured holding for an instance and a mutual pair (§2); accepted under the trust model, ADR-0004 |
+| Allowed names must be pinned to their module | ai-config | `Init.Core` / `Init.Prelude` (R5); reserved library names (R6) |
+
+Stopping: round 2's one design finding was fixed by deleting a mechanism (the skip); the rest fixed the test apparatus. Further findings belong to Phase 2's first red test.

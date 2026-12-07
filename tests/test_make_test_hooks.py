@@ -220,7 +220,8 @@ class TestMakefileWiring(unittest.TestCase):
         if prereqs is None:
             self.fail("Makefile has no test: rule")
         self.assertEqual(
-            prereqs.group(1).split(), ["lint", "test-hooks", "test-python", "build"]
+            prereqs.group(1).split(),
+            ["lint", "test-hooks", "test-python", "build", "check-proofs"],
         )
         # The recipes really are reached in that order: lint, hooks, python, build.
         out = result.stdout

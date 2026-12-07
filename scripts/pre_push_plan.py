@@ -37,6 +37,8 @@ _PROOFS_EXACT = (
     "lean-toolchain",
     "scripts/check-proofs.sh",
     "scripts/CheckProofs.lean",
+    "scripts/check_project_readmes.py",
+    "Makefile",
 )
 _PYTHON_PREFIXES = ("scripts/", "tests/")
 _PYTHON_EXACT = ("Makefile", "requirements-dev.txt")

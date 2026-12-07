@@ -226,7 +226,16 @@ class PlannerTable(unittest.TestCase):
             ),
             ("python test", ["tests/x.py"], ["lint", "test-python"]),
             ("scripts", ["scripts/x.sh"], ["lint", "test-hooks", "test-python"]),
-            ("makefile", ["Makefile"], ["lint", "test-hooks", "test-python"]),
+            (
+                "makefile",
+                ["Makefile"],
+                ["check-proofs", "lint", "test-hooks", "test-python"],
+            ),
+            (
+                "checker script",
+                ["scripts/check_project_readmes.py"],
+                ["check-proofs", "lint", "test-hooks", "test-python"],
+            ),
             ("requirements", ["requirements-dev.txt"], ["lint", "test-python"]),
             (
                 "order and dedup",
@@ -555,7 +564,7 @@ class HookIntegration(unittest.TestCase):
     def test_hook_has_a_check_proofs_arm_running_make(self) -> None:
         text = HOOK.read_text(encoding="utf-8")
         self.assertRegex(text, r"(?m)^\s*check-proofs\)\s*$")
-        self.assertIn("nogit make check-proofs </dev/null || return 1", text)
+        self.assertIn("nogit make check-proofs LIB= </dev/null || return 1", text)
 
     def test_lake_present_runs_check_proofs_after_stage2_before_lint(self) -> None:
         sha = self._commit(
@@ -566,7 +575,7 @@ class HookIntegration(unittest.TestCase):
         calls = self._calls()
         order = [
             next(i for i, c in enumerate(calls) if c.endswith(tail))
-            for tail in ("--project euclid", "make check-proofs", "make lint")
+            for tail in ("--project euclid", "make check-proofs LIB=", "make lint")
         ]
         self.assertEqual(order, sorted(order), calls)
 
@@ -578,7 +587,7 @@ class HookIntegration(unittest.TestCase):
             "pre-push: check-proofs skipped: lake not found; CI enforces it",
             result.stdout + result.stderr,
         )
-        self.assertNotIn("make check-proofs", self._calls())
+        self.assertNotIn("make check-proofs LIB=", self._calls())
 
     def test_check_proofs_failure_fails_push_before_lint(self) -> None:
         sha = self._commit(
@@ -590,7 +599,7 @@ class HookIntegration(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('"check-proofs" failed for', result.stderr)
         makes = [c for c in self._calls() if c.startswith("make ")]
-        self.assertEqual(makes, ["make check-proofs"])
+        self.assertEqual(makes, ["make check-proofs LIB="])
 
     def test_test_python_failure_fails_push(self) -> None:
         sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})

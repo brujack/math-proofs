@@ -165,7 +165,8 @@ run_action() {
                 return 0
             fi
             printf 'pre-push: make check-proofs\n'
-            nogit make check-proofs </dev/null || return 1
+            # `LIB=` clears an exported LIB, which would narrow the check to one library.
+            nogit make check-proofs LIB= </dev/null || return 1
             ;;
         lint)
             printf 'pre-push: make lint\n'

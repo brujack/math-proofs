@@ -18,7 +18,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
@@ -109,6 +109,11 @@ class Case:
     summary: str | None = None
     # Files of a sibling path package `dep/` the project requires (R18).
     dep: dict[str, str] | None = None
+    # Files outside `probe/` (project-root relative), tracked symlinks (path -> target) and
+    # files written after `git add`, so they stay untracked.
+    outside: dict[str, str] = field(default_factory=dict)
+    symlinks: dict[str, str] = field(default_factory=dict)
+    untracked: dict[str, str] = field(default_factory=dict)
 
 
 # A path-required package whose library has the project library's own root name: Lake puts it
@@ -118,7 +123,31 @@ DEP_LAKEFILE = (
 )
 REQUIRE_DEP = '\n[[require]]\nname = "dep"\npath = "dep"\n'
 
+NOT_TRACKED = (
+    "is not a tracked, non-symlink module; commit it as a regular file or remove it"
+)
+
 CASES = {
+    "dir_symlink_module": Case(
+        files={"Probe.lean": "import Probe.Fx.Evil\n"},
+        rc=1,
+        wants=(f"probe/Probe/Fx/Evil.lean {NOT_TRACKED}",),
+        outside={"tests/fx/Evil.lean": KERNEL_BYPASS},
+        symlinks={"probe/Probe/Fx": "../../tests/fx"},
+    ),
+    "file_symlink_module": Case(
+        files={"Probe.lean": "theorem ok : True := trivial\n"},
+        rc=1,
+        wants=(f"probe/Probe/S.lean {NOT_TRACKED}",),
+        outside={"other/S.lean": "theorem s : True := trivial\n"},
+        symlinks={"probe/Probe/S.lean": "../../other/S.lean"},
+    ),
+    "untracked_module": Case(
+        files={"Probe.lean": "theorem ok : True := trivial\n"},
+        rc=1,
+        wants=(f"probe/Probe/U.lean {NOT_TRACKED}",),
+        untracked={"probe/Probe/U.lean": "theorem u : True := trivial\n"},
+    ),
     "shadowed_by_dep": Case(
         files={"Probe.lean": "axiom bad : False\ntheorem t : False := bad\n"},
         extra=REQUIRE_DEP,
@@ -280,8 +309,17 @@ def run_case(name):
             run(["lake", "update"], project)
             # The package's olean must exist for the name lookup to find it.
             run(["lake", "build", "@dep/Probe"], project)
+        for rel, text in spec.outside.items():
+            path = project / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        for rel, target in spec.symlinks.items():
+            (project / rel).parent.mkdir(parents=True, exist_ok=True)
+            (project / rel).symlink_to(target)
         run(["git", "init", "-q"], project)
         run(["git", "add", "-A"], project)
+        for rel, text in spec.untracked.items():
+            (project / rel).write_text(text, encoding="utf-8")
         prebuild = None
         if spec.prebuild_rc is not None:
             prebuild = run(["lake", "build", "--wfail"], project)
@@ -393,6 +431,7 @@ class CheckProofsStubs(unittest.TestCase):
         run(["git", "init", "-q"], self.root, self.stub_env())
         run(["git", "add", "-A"], self.root, self.stub_env())
         for rel in untracked:
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.root / rel).write_text("theorem b : True := trivial\n")
 
     def lake_calls(self):
@@ -476,11 +515,11 @@ class CheckProofsStubs(unittest.TestCase):
         self.assertIn("Foo replay failed", out + err)
 
     def test_untracked_module_fails_before_build(self):
-        self.git_root(untracked=["foo/Extra.lean"])
+        self.git_root(untracked=["foo/Foo/Extra.lean"])
         rc, out, err = self.run_script("--no-stage1")
         self.assertEqual(rc, 1, out + err)
         self.assertIn(
-            "check-proofs: untracked module foo/Extra.lean; commit or remove it",
+            f"check-proofs: foo/Foo/Extra.lean {NOT_TRACKED}",
             out + err,
         )
         self.assertEqual(self.lake_calls(), [])

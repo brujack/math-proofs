@@ -105,26 +105,82 @@ declaration_count() {
   return 1
 }
 
-# Fails on an untracked `.lean` file under a selected library's srcDir: the module list comes
-# from tracked files, so an untracked module would be built by a glob yet never checked.
-check_untracked() {
+# Prints the rel path (to the root) of every `.lean` file Lake can see under a library:
+# `<srcDir>/<Lib>.lean` and everything under `<srcDir>/<Lib>/`, symlinks followed as Lake
+# follows them (a symlinked directory is walked, a symlinked file is listed).
+lake_visible_files() {
+  local root="$1" lib="$2" srcdir="$3"
+  local base="${root}"
+  if [[ "${srcdir}" != "." ]]; then
+    base="${root}/${srcdir%/}"
+  fi
+  local found path
+  if [[ -e "${base}/${lib}.lean" ]]; then
+    printf '%s\n' "${base#"${root}"/}/${lib}.lean"
+  fi
+  if [[ -d "${base}/${lib}" ]]; then
+    found="$(find -L "${base}/${lib}" -name '*.lean' -type f)" || return 1
+    while IFS= read -r path; do
+      if [[ -n "${path}" ]]; then
+        printf '%s\n' "${path#"${root}"/}"
+      fi
+    done <<<"${found}"
+  fi
+}
+
+# Succeeds when `rel` is tracked as a regular file at exactly that path.
+is_tracked_regular() {
+  local root="$1" rel="$2" entry
+  entry="$(run_nogit git -c core.quotePath=false -C "${root}" ls-files -s -- ":(literal)${rel}")" || return 1
+  [[ "${entry}" != *$'\n'* ]] || return 1
+  [[ "${entry}" == "100644 "*" 0"$'\t'"${rel}" || "${entry}" == "100755 "*" 0"$'\t'"${rel}" ]]
+}
+
+# Succeeds when no component of `rel`, from `srcdir` down, is a symlink.
+has_no_symlink_component() {
+  local root="$1" rel="$2" srcdir="$3"
+  local walked="" part start="${srcdir%/}"
+  if [[ "${srcdir}" == "." ]]; then
+    start=""
+  fi
+  local below="${rel}"
+  if [[ -n "${start}" ]]; then
+    [[ -L "${root}/${start}" ]] && return 1
+    below="${rel#"${start}"/}"
+    walked="${start}/"
+  fi
+  while [[ -n "${below}" ]]; do
+    part="${below%%/*}"
+    walked="${walked}${part}"
+    [[ -L "${root}/${walked}" ]] && return 1
+    if [[ "${below}" == */* ]]; then
+      below="${below#*/}"
+      walked="${walked}/"
+    else
+      below=""
+    fi
+  done
+  return 0
+}
+
+# Fails on any `.lean` file Lake can see that is not tracked as a regular file or is reached
+# through a symlink: the module list comes from tracked files, so such a module would be built
+# yet never checked (a tracked directory symlink lists only the link, not what it points at).
+check_lake_visible() {
   local root="$1"
   shift
-  local lib settings srcdir prefix others path
-  others="$(run_nogit git -c core.quotePath=false -C "${root}" ls-files --others --exclude-standard)" || return 1
+  local lib settings srcdir files rel
   for lib in "$@"; do
     settings="$(lib_settings "${root}" "${lib}")" || return 1
     srcdir="${settings%%$'\n'*}"
-    prefix=""
-    if [[ "${srcdir}" != "." ]]; then
-      prefix="${srcdir%/}/"
-    fi
-    while IFS= read -r path; do
-      if [[ "${path}" == *.lean && "${path}" == "${prefix}"* ]]; then
-        printf 'check-proofs: untracked module %s; commit or remove it\n' "${path}" >&2
+    files="$(lake_visible_files "${root}" "${lib}" "${srcdir}")" || return 1
+    while IFS= read -r rel; do
+      [[ -n "${rel}" ]] || continue
+      if ! is_tracked_regular "${root}" "${rel}" || ! has_no_symlink_component "${root}" "${rel}" "${srcdir}"; then
+        printf 'check-proofs: %s is not a tracked, non-symlink module; commit it as a regular file or remove it\n' "${rel}" >&2
         return 1
       fi
-    done <<<"${others}"
+    done <<<"${files}"
   done
 }
 
@@ -239,7 +295,7 @@ main() {
     return 0
   fi
 
-  check_untracked "${root}" "${libs[@]}" || return 1
+  check_lake_visible "${root}" "${libs[@]}" || return 1
 
   command -v lake >/dev/null 2>&1 || {
     printf 'check-proofs: lake not found; install elan\n' >&2

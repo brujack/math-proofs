@@ -36,7 +36,7 @@
 
 - `make test` runs `check-proofs` after `build`; the pre-push hook runs the `check-proofs` action after `stage2` and before `lint`; each project workflow runs `make check-proofs LIB=<Lib>` after `make build`.
 - Sanity checks and hypothesis counterexamples are written as named `theorem`s, because `example` is refused and a named theorem is covered by replay and the axiom check.
-- Cost: each of the three modes re-imports the dependency closure, so a check takes about three times the import time and 8.5 GB per mode on `import Mathlib` (Backlog P3, "check-proofs cost").
+- Cost: each of the three modes re-imports the dependency closure, so a check takes about three times the import time and 8.5 GB per mode on `import Mathlib` (Backlog P3, "check-proofs cost"). Measured on `claude` at the pinned Mathlib (spec V4, V5, with `module` files and `public import Mathlib`, since a plain `import Mathlib` file fails `--wfail` at this pin): one module 34 s and 8.5 GB peak RSS (rc 0), with a private `decide +native` rc 1; two modules 52.5-56 s and 8.53 GB (rc 0), with a private kernel bypass rc 1 at 8.95 GB, 50 MB under V5's 9 GB bound.
 - Out of scope, still open: a statement-fidelity check for headline theorems (C part 2).
 
 ## Related

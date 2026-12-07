@@ -563,6 +563,35 @@ class ForbiddenTokenTests(StructureCase):
         text = "example : 1 = 1 := rfl\naxiom a : False\nunsafe def f := 1\nprelude\n"
         self.assertEqual(self.lib_file(text), [])
 
+    def test_token_after_a_digit_or_unicode_letter_is_reported(self) -> None:
+        # Lean's identifiers start with a letter or `_`, so `1native_decide` is the
+        # tactic `native_decide` after the numeral `1`.
+        cases = (
+            ("theorem a1 : 2 + 2 = 4 := by iterate 1native_decide", "native_decide"),
+            ("theorem a1 : 2 + 2 = 4 := by iterate 2exact?", "exact?"),
+            ("theorem a1 : 2 + 2 = 4 := by \u03bbnative_decide", "native_decide"),
+            ("x 1native := true", "native :="),
+        )
+        for text, token in cases:
+            with self.subTest(text=text):
+                self.assertIn(self.token(token), self.lib_file(text + "\n"))
+
+    def test_token_inside_a_longer_identifier_passes(self) -> None:
+        for text in (
+            "def xextern := 1",
+            "def my_native_decide := 1",
+            "def foo_native := 1",
+            "def x := foo_native := 1",
+            "theorem t : 1 = 1 := by dsimp?",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.lib_file(text + "\n"), [])
+
+    def test_token_in_a_string_literal_is_reported(self) -> None:
+        self.assertIn(
+            self.token("native_decide"), self.lib_file('def s := "native_decide"\n')
+        )
+
     def test_near_miss_words_pass(self) -> None:
         for text in ("external", "native_decides", "extern_c", "bv_decider"):
             with self.subTest(text=text):

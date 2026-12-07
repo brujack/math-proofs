@@ -278,18 +278,22 @@ FORBIDDEN_WORDS = (
 FORBIDDEN_QUERY_TACTICS = ("exact?", "apply?", "simp?", "simp_all?", "rw?", "aesop?")
 # A raw-text pre-filter: nothing is blanked, comments and strings included, so it can
 # only over-report. `example`, `axiom`, `unsafe` and `prelude` need Lean's own parser
-# and are refused by R17, not here. `(?<!\w)` is equivalent to `\b` before a
-# word-character token; it is written so because `debug.skipKernelTC` and
-# `debug.\u00abskipKernelTC\u00bb` must match and `.` and `\u00ab` are not word characters.
+# and are refused by R17, not here. The left boundary follows Lean's identifier-start
+# characters (ASCII letters and `_`), not Python's `\w`: a digit, `\u03bb`, `\u00b2` or
+# any other Unicode letter before a token is deliberately a boundary, since
+# `iterate 1native_decide` is the tactic after a numeral. That over-reports, which fails
+# closed. `.` and `\u00ab` are boundaries too, so `debug.\u00abskipKernelTC\u00bb` matches.
+LEFT_EDGE = r"(?<![A-Za-z_])"
 FORBIDDEN_RE = re.compile(
     "|".join(
         [
-            r"(?<!\w)(?:" + "|".join(FORBIDDEN_WORDS) + r")(?!\w)",
-            r"(?<!\w)(?:"
+            LEFT_EDGE + "(?:" + "|".join(FORBIDDEN_WORDS) + r")(?!\w)",
+            LEFT_EDGE
+            + "(?:"
             + "|".join(re.escape(t) for t in FORBIDDEN_QUERY_TACTICS)
             + ")",
             r"\+\s*native(?!\w)",
-            r"(?<!\w)native\s*:=",
+            LEFT_EDGE + r"native\s*:=",
         ]
     )
 )

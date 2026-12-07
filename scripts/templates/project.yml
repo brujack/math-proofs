@@ -12,6 +12,9 @@ on:
       - "Makefile"
       - "scripts/templates/project.yml"
       - "scripts/check_project_readmes.py"
+      - "scripts/check-proofs.sh"
+      - "scripts/CheckProofs.lean"
+      - "tests/fixtures/integrity-probes/**"
       - ".github/actions/install-elan/**"
       - ".github/workflows/@PROJECT@.yml"
 
@@ -32,5 +35,7 @@ jobs:
       - uses: ./.github/actions/install-elan
       - name: Check every proof
         run: make build LIB=@LIB@
+      - name: Check proof integrity
+        run: make check-proofs LIB=@LIB@
       - name: Check the README
         run: python3 scripts/check_project_readmes.py --project @PROJECT@

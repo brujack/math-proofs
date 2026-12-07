@@ -29,6 +29,14 @@ _STAGE1_NAMES = ("README.md", "CLAUDE.md")
 _STAGE1_EXACT = ("lakefile.toml", "LICENSE")
 _STAGE1_PREFIXES = ("docs/", ".github/workflows/")
 _ALL_PROJECTS_TRIGGERS = ("lakefile.toml", "lake-manifest.json", "lean-toolchain")
+# Anything that changes what a proof says or how the integrity gate reads it.
+_PROOFS_EXACT = (
+    "lakefile.toml",
+    "lake-manifest.json",
+    "lean-toolchain",
+    "scripts/check-proofs.sh",
+    "scripts/CheckProofs.lean",
+)
 _PYTHON_PREFIXES = ("scripts/", "tests/")
 _PYTHON_EXACT = ("Makefile", "requirements-dev.txt")
 # Bats infrastructure: the hooks, the bats tests, their mocks and shared helpers.
@@ -59,6 +67,7 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
     hooks = False
     lint = False
     all_projects = False
+    proofs = False
     touched: set[str] = set()
     for path in paths:
         name = path.rsplit("/", 1)[-1]
@@ -70,6 +79,7 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
             or path.startswith(_STAGE1_PREFIXES)
         )
         all_projects = all_projects or path in _ALL_PROJECTS_TRIGGERS
+        proofs = proofs or is_lean or path in _PROOFS_EXACT
         python = python or (
             path.startswith(_PYTHON_PREFIXES + _WORKFLOW_PREFIXES)
             or path in _PYTHON_EXACT + _WORKFLOW_EXACT
@@ -85,6 +95,8 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
     chosen = projects if all_projects else [p for p in projects if p in touched]
     actions = ["stage1"] if stage1 else []
     actions += [f"stage2 {p}" for p in sorted(set(chosen))]
+    if proofs:
+        actions.append("check-proofs")
     if lint or python or hooks:
         actions.append("lint")
     if hooks:

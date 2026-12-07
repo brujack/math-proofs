@@ -159,6 +159,14 @@ run_action() {
             printf 'pre-push: stage 2 (%s)\n' "${project}"
             nogit python3 scripts/check_project_readmes.py --project "${project}" </dev/null || return 1
             ;;
+        check-proofs)
+            if ! command -v lake >/dev/null 2>&1; then
+                printf 'pre-push: check-proofs skipped: lake not found; CI enforces it\n'
+                return 0
+            fi
+            printf 'pre-push: make check-proofs\n'
+            nogit make check-proofs </dev/null || return 1
+            ;;
         lint)
             printf 'pre-push: make lint\n'
             nogit make lint </dev/null || return 1

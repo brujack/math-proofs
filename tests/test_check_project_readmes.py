@@ -48,6 +48,60 @@ scope = "leanprover-community"
 rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
 """
 
+REV = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
+MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
+
+
+def mathlib_entry(**changes: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "name": "mathlib",
+        "type": "git",
+        "url": MATHLIB_URL,
+        "rev": REV,
+        "inputRev": REV,
+        "scope": "leanprover-community",
+        "subDir": None,
+        "manifestFile": "lake-manifest.json",
+        "inherited": False,
+        "configFile": "lakefile.lean",
+    }
+    return {**entry, **changes}
+
+
+def dep_entry(name: str = "batteries", **changes: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "name": name,
+        "type": "git",
+        "url": f"https://github.com/leanprover-community/{name}",
+        "rev": "b4b25a3886a16daacaf6615c2eea7170a6e8f458",
+        "inputRev": "main",
+        "scope": "leanprover-community",
+        "subDir": None,
+        "manifestFile": "lake-manifest.json",
+        "inherited": True,
+        "configFile": "lakefile.toml",
+    }
+    return {**entry, **changes}
+
+
+MISMATCH_MESSAGE = (
+    "lake-manifest.json: mathlib entry does not match the pinned requirement"
+)
+
+
+def manifest_text(*packages: dict[str, Any], **top: Any) -> str:
+    """A `lake-manifest.json` with Lake's top-level layout, `top` overriding fields."""
+    data: dict[str, Any] = {
+        "version": "1.3.0",
+        "packagesDir": ".lake/packages",
+        "packages": list(packages),
+        "name": "Fixture",
+        "lakeDir": ".lake",
+        "fixedToolchain": False,
+    }
+    return json.dumps({**data, **top})
+
+
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "lean-probe"
 
 BADGE_URL = (
@@ -180,6 +234,7 @@ class RepoCase(unittest.TestCase):
                 f'globs = ["{lib}.*"]\n'
             )
         self.write("lakefile.toml", body)
+        self.write("lake-manifest.json", manifest_text(mathlib_entry()))
 
     def project(self, name: str, lib: str | None = None) -> None:
         lib = lib or cpr.lib_name(name)
@@ -252,10 +307,12 @@ class DefaultTargetsTests(RepoCase):
         )
 
     def test_absent_key_with_no_libraries_is_fine(self) -> None:
+        self.write("lake-manifest.json", manifest_text(mathlib_entry()))
         self.write("lakefile.toml", 'name = "X"\n' + MATHLIB_REQUIRE)
         self.assertEqual(cpr.check_project_list(self.root), [])
 
     def test_empty_targets_with_no_libraries_is_fine(self) -> None:
+        self.write("lake-manifest.json", manifest_text(mathlib_entry()))
         self.write(
             "lakefile.toml", 'name = "X"\ndefaultTargets = []\n' + MATHLIB_REQUIRE
         )
@@ -306,6 +363,7 @@ class StructureCase(RepoCase):
             "lakefile.toml",
             'name = "X"\ndefaultTargets = ["Euclid"]\n' + requires + libs,
         )
+        self.write("lake-manifest.json", manifest_text(mathlib_entry()))
 
     def findings(self) -> list[str]:
         return cpr.check_project_list(self.root)
@@ -500,7 +558,8 @@ class RequireTests(StructureCase):
         )
 
     def test_missing_lakefile_fails_closed(self) -> None:
-        self.assertEqual(self.findings(), [self.ONLY])
+        self.write("lake-manifest.json", manifest_text(mathlib_entry()))
+        self.assertEqual(self.findings(), [self.ONLY, MISMATCH_MESSAGE])
 
     def test_non_string_rev_fails(self) -> None:
         self.refused(
@@ -518,63 +577,53 @@ class RequireTests(StructureCase):
         self.refused(MATHLIB_REQUIRE.replace("fc4f59e577", "gc4f59e577"))
 
 
-REV = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
-MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
-
-
-def mathlib_entry(**changes: Any) -> dict[str, Any]:
-    entry: dict[str, Any] = {
-        "name": "mathlib",
-        "type": "git",
-        "url": MATHLIB_URL,
-        "rev": REV,
-        "inputRev": REV,
-        "inherited": False,
-    }
-    return {**entry, **changes}
-
-
-def dep_entry(name: str = "batteries", **changes: Any) -> dict[str, Any]:
-    entry: dict[str, Any] = {
-        "name": name,
-        "type": "git",
-        "url": f"https://github.com/leanprover-community/{name}",
-        "rev": "b4b25a3886a16daacaf6615c2eea7170a6e8f458",
-        "inputRev": "main",
-        "inherited": True,
-    }
-    return {**entry, **changes}
-
-
 class ManifestInheritedTests(StructureCase):
     MISMATCH = "lake-manifest.json: mathlib entry does not match the pinned requirement"
-
-    def manifest(self, *packages: dict[str, Any]) -> None:
-        self.write("lake-manifest.json", json.dumps({"packages": list(packages)}))
+    TOP = "lake-manifest.json: top-level fields do not match the expected layout"
 
     def refused(self, name: str) -> str:
         return f"lake-manifest.json: package {name} is not inherited from mathlib"
 
-    def check(self, *packages: dict[str, Any]) -> list[str]:
+    def check(self, *packages: dict[str, Any], **top: Any) -> list[str]:
         self.project("euclid")
-        self.manifest(*packages)
+        self.write("lake-manifest.json", manifest_text(*packages, **top))
         return self.findings()
 
-    def test_pinned_mathlib_and_inherited_packages_pass(self) -> None:
+    def only_refused(self, name: str, **changes: Any) -> None:
         self.assertEqual(
-            self.check(
-                mathlib_entry(),
-                dep_entry(),
-                dep_entry("Cli", url="https://github.com/leanprover/lean4-cli"),
-            ),
-            [],
+            self.check(mathlib_entry(), dep_entry(name, **changes)),
+            [self.refused(name)],
         )
 
-    def test_non_inherited_package_fails(self) -> None:
+    def test_pinned_mathlib_and_inherited_packages_pass(self) -> None:
+        cli = dep_entry("Cli", url="https://github.com/leanprover/lean4-cli")
+        self.assertEqual(self.check(mathlib_entry(), dep_entry(), cli), [])
+
+    def test_missing_manifest_fails(self) -> None:
+        self.project("euclid")
+        (self.root / "lake-manifest.json").unlink()
+        self.assertEqual(self.findings(), [self.TOP])
+
+    def test_extra_top_level_key_fails(self) -> None:
+        self.assertEqual(self.check(mathlib_entry(), extra=1), [self.TOP])
+
+    def test_missing_top_level_key_fails(self) -> None:
+        self.project("euclid")
+        data = json.loads(manifest_text(mathlib_entry()))
+        del data["fixedToolchain"]
+        self.write("lake-manifest.json", json.dumps(data))
+        self.assertEqual(self.findings(), [self.TOP])
+
+    def test_packages_dir_elsewhere_fails(self) -> None:
         self.assertEqual(
-            self.check(mathlib_entry(), dep_entry("evil", inherited=False)),
-            [self.refused("evil")],
+            self.check(mathlib_entry(), packagesDir="../elsewhere"), [self.TOP]
         )
+
+    def test_lake_dir_elsewhere_fails(self) -> None:
+        self.assertEqual(self.check(mathlib_entry(), lakeDir="elsewhere"), [self.TOP])
+
+    def test_non_inherited_package_fails(self) -> None:
+        self.only_refused("evil", inherited=False)
 
     def test_absent_inherited_flag_fails(self) -> None:
         evil = dep_entry("evil")
@@ -582,38 +631,60 @@ class ManifestInheritedTests(StructureCase):
         self.assertEqual(self.check(mathlib_entry(), evil), [self.refused("evil")])
 
     def test_truthy_non_boolean_fails(self) -> None:
-        self.assertEqual(
-            self.check(mathlib_entry(), dep_entry("evil", inherited="true")),
-            [self.refused("evil")],
-        )
+        self.only_refused("evil", inherited="true")
 
-    def test_inherited_path_entry_fails(self) -> None:
-        self.assertEqual(
-            self.check(mathlib_entry(), dep_entry("local", type="path", url="x")),
-            [self.refused("local")],
-        )
+    def test_inherited_path_entry_with_valid_url_fails(self) -> None:
+        self.only_refused("local", type="path")
 
     def test_inherited_package_from_another_host_fails(self) -> None:
-        self.assertEqual(
-            self.check(
-                mathlib_entry(),
-                dep_entry("evil", url="https://example.org/leanprover-community/evil"),
-            ),
-            [self.refused("evil")],
-        )
+        for url in (
+            "https://example.org/leanprover-community/evil",
+            "https://github.com.evil.org/leanprover-community/evil",
+            "http://github.com/leanprover-community/evil",
+            "https://user@github.com/leanprover-community/evil",
+            "https://github.com:444/leanprover-community/evil",
+        ):
+            with self.subTest(url=url):
+                self.only_refused("evil", url=url)
 
-    def test_url_prefix_must_end_at_the_owner(self) -> None:
-        self.assertEqual(
-            self.check(
-                mathlib_entry(),
-                dep_entry("evil", url="https://github.com/leanprover-community-evil/x"),
-            ),
-            [self.refused("evil")],
-        )
+    def test_other_owner_fails(self) -> None:
+        for owner in ("leanprover-community-evil", "someone", "leanprover/x"):
+            with self.subTest(owner=owner):
+                self.only_refused("evil", url=f"https://github.com/{owner}/evil")
+
+    def test_dotdot_and_extra_segments_in_dependency_url_fail(self) -> None:
+        for tail in ("..", "../evil", "evil/extra", "evil/", ".hidden", "e?x", "e#x"):
+            with self.subTest(tail=tail):
+                url = f"https://github.com/leanprover-community/{tail}"
+                self.only_refused("evil", url=url)
+
+    def test_dotdot_in_mathlib_url_fails(self) -> None:
+        url = "https://github.com/leanprover-community/../someone/mathlib4"
+        self.assertEqual(self.check(mathlib_entry(url=url)), [self.MISMATCH])
 
     def test_package_without_url_fails(self) -> None:
         evil = dep_entry("evil")
         del evil["url"]
+        self.assertEqual(self.check(mathlib_entry(), evil), [self.refused("evil")])
+
+    def test_non_string_url_fails(self) -> None:
+        self.only_refused("evil", url=7)
+
+    def test_non_null_sub_dir_fails(self) -> None:
+        self.only_refused("evil", subDir="x")
+
+    def test_config_file_outside_the_two_names_fails(self) -> None:
+        self.only_refused("evil", configFile="../../x/lakefile.lean")
+
+    def test_other_manifest_file_fails(self) -> None:
+        self.only_refused("evil", manifestFile="other.json")
+
+    def test_extra_entry_key_fails(self) -> None:
+        self.only_refused("evil", extra="x")
+
+    def test_missing_entry_key_fails(self) -> None:
+        evil = dep_entry("evil")
+        del evil["scope"]
         self.assertEqual(self.check(mathlib_entry(), evil), [self.refused("evil")])
 
     def test_mathlib_fork_url_fails(self) -> None:
@@ -632,12 +703,14 @@ class ManifestInheritedTests(StructureCase):
     def test_mathlib_path_type_fails(self) -> None:
         self.assertEqual(self.check(mathlib_entry(type="path")), [self.MISMATCH])
 
+    def test_mathlib_extra_key_fails(self) -> None:
+        self.assertEqual(self.check(mathlib_entry(extra="x")), [self.MISMATCH])
+
+    def test_two_mathlib_entries_fail(self) -> None:
+        self.assertEqual(self.check(mathlib_entry(), mathlib_entry()), [self.MISMATCH])
+
     def test_manifest_without_mathlib_fails(self) -> None:
         self.assertEqual(self.check(dep_entry()), [self.MISMATCH])
-
-    def test_missing_manifest_passes(self) -> None:
-        self.project("euclid")
-        self.assertEqual(self.findings(), [])
 
 
 class RealTreeStructureTests(unittest.TestCase):
@@ -747,6 +820,7 @@ class ProjectListTests(RepoCase):
         self.assertEqual(cpr.check_project_list(self.root), [])
 
     def test_lib_not_camel_of_src_dir_fails(self) -> None:
+        self.write("lake-manifest.json", manifest_text(mathlib_entry()))
         self.write(
             "lakefile.toml",
             'defaultTargets = ["fermatLittle"]\n'
@@ -762,6 +836,7 @@ class ProjectListTests(RepoCase):
         )
 
     def test_lib_without_src_dir_fails(self) -> None:
+        self.write("lake-manifest.json", manifest_text(mathlib_entry()))
         self.write("lakefile.toml", SCAFFOLD_LAKEFILE)
         self.assertEqual(
             cpr.check_project_list(self.root),

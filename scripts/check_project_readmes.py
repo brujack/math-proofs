@@ -28,7 +28,7 @@ import sys
 import traceback
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import tomllib
 
@@ -266,10 +266,27 @@ def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
 
 
 MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
-DEPENDENCY_URL_PREFIXES = (
-    "https://github.com/leanprover-community/",
-    "https://github.com/leanprover/",
+DEPENDENCY_OWNERS = frozenset({"leanprover-community", "leanprover"})
+# A GitHub repository name; the first character excludes `.` and `..`.
+REPO_SEGMENT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
+MANIFEST_KEYS = frozenset(
+    {"fixedToolchain", "lakeDir", "name", "packages", "packagesDir", "version"}
 )
+ENTRY_KEYS = frozenset(
+    {
+        "name",
+        "type",
+        "url",
+        "rev",
+        "inputRev",
+        "scope",
+        "subDir",
+        "manifestFile",
+        "inherited",
+        "configFile",
+    }
+)
+CONFIG_FILES = frozenset({"lakefile.lean", "lakefile.toml"})
 
 
 def _pinned_rev(root: Path) -> str | None:
@@ -303,40 +320,80 @@ def _require_findings(root: Path) -> list[str]:
     return findings + _manifest_findings(root, rev)
 
 
-def _mathlib_matches(pkg: dict[str, object], rev: str | None) -> bool:
+def _url_ok(url: object) -> bool:
+    """`https://github.com/<owner>/<repo>` with an allowed owner and nothing else:
+    no userinfo, port, query, fragment, `..` or extra path segment."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    segments = parts.path.split("/")
     return (
-        rev is not None
-        and pkg.get("type") == "git"
-        and pkg.get("url") == MATHLIB_URL
-        and pkg.get("rev") == rev
-        and pkg.get("inputRev") == rev
-        and pkg.get("inherited") is False
+        parts.scheme == "https"
+        and parts.netloc == "github.com"
+        and not parts.query
+        and not parts.fragment
+        and len(segments) == 3
+        and segments[0] == ""
+        and segments[1] in DEPENDENCY_OWNERS
+        and REPO_SEGMENT_RE.fullmatch(segments[2]) is not None
     )
 
 
-def _dependency_ok(pkg: dict[str, object]) -> bool:
-    url = pkg.get("url")
+def _entry_ok(pkg: dict[str, object]) -> bool:
+    """The layout Lake writes for a git package, with no field Lake could read
+    as a path or a different source."""
     return (
-        pkg.get("inherited") is True
-        and pkg.get("type") == "git"
-        and isinstance(url, str)
-        and url.startswith(DEPENDENCY_URL_PREFIXES)
+        set(pkg) == ENTRY_KEYS
+        and pkg["type"] == "git"
+        and pkg["subDir"] is None
+        and pkg["manifestFile"] == "lake-manifest.json"
+        and pkg["configFile"] in CONFIG_FILES
+        and _url_ok(pkg["url"])
+    )
+
+
+def _mathlib_matches(pkg: dict[str, object], rev: str | None) -> bool:
+    return (
+        rev is not None
+        and _entry_ok(pkg)
+        and pkg["url"] == MATHLIB_URL
+        and pkg["rev"] == rev
+        and pkg["inputRev"] == rev
+        and pkg["inherited"] is False
+    )
+
+
+def _top_level_ok(data: object) -> bool:
+    return (
+        isinstance(data, dict)
+        and set(data) == MANIFEST_KEYS
+        and data["lakeDir"] == ".lake"
+        and data["packagesDir"] == ".lake/packages"
     )
 
 
 def _manifest_findings(root: Path, rev: str | None) -> list[str]:
-    """The manifest's mathlib entry must match the lakefile's pin and every other
-    package must be a git dependency of mathlib's own organizations. A missing
-    manifest passes: `lake` has not resolved anything yet."""
+    """The manifest is an allow-list: Lake's top-level layout, every entry a git
+    package of mathlib's own organizations, mathlib itself matching the lakefile's
+    pin and every other entry inherited."""
     try:
         data = json.loads((root / "lake-manifest.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return []
+        return ["lake-manifest.json: top-level fields do not match the expected layout"]
     except (OSError, ValueError) as err:
         raise InputError(f"lake-manifest.json: {err}") from err
+    findings = []
+    if not _top_level_ok(data):
+        findings.append(
+            "lake-manifest.json: top-level fields do not match the expected layout"
+        )
+    if not isinstance(data, dict) or "packages" not in data:
+        return findings
     packages = _entries(data, "packages", "package", "lake-manifest.json")
     mathlib = [pkg for pkg in packages if pkg["name"] == "mathlib"]
-    findings = []
     if len(mathlib) != 1 or not _mathlib_matches(mathlib[0], rev):
         findings.append(
             "lake-manifest.json: mathlib entry does not match the pinned requirement"
@@ -344,7 +401,8 @@ def _manifest_findings(root: Path, rev: str | None) -> list[str]:
     findings += [
         f"lake-manifest.json: package {pkg['name']} is not inherited from mathlib"
         for pkg in packages
-        if pkg["name"] != "mathlib" and not _dependency_ok(pkg)
+        if pkg["name"] != "mathlib"
+        and not (_entry_ok(pkg) and pkg["inherited"] is True)
     ]
     return findings
 

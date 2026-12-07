@@ -12,6 +12,7 @@
 1. **The mechanism is `make check-proofs`** (`scripts/check-proofs.sh`), in three layers:
    - Stage 1 of `scripts/check_project_readmes.py`: library structure (reserved library names, `globs = ["<Lib>.*"]`, no `.lean` file outside a library), the lakefile and manifest allow-list (Mathlib-only requirement), and a raw-text pre-filter for forbidden tokens (`native_decide`, `bv_decide`, `skipKernelTC`, `implemented_by`, `extern`, the `?` search tactics, `+native`, `native :=`). The pre-filter can only over-report.
    - `lake build --wfail`, as `make build` runs it.
+   - Module identity comes from the build, not a listing (spec R18-R21). Before the build, every `.lean` file Lake can see under a selected library must be tracked as a regular file with no symlink in its path, and stage 1 requires plain ASCII identifier path components there. After the build, every `.olean` under `<root>/.lake/build/lib/lean/` must be a tracked module of a declared library and every tracked module of a selected library must have been built; the checked set is exactly the built set. Each mode refuses a module whose `.olean` (and, for `syntax`, source) resolves outside the project, so a dependency exporting the same module name cannot stand in for it. Enumeration is NUL-delimited throughout.
    - For every module of every selected library, three separate processes of `scripts/CheckProofs.lean`: `replay` (the exact module through the kernel, no prefix match), `axioms` (every constant in the module, including private and `_`-prefixed names, against the allow-list `propext`, `Classical.choice`, `Quot.sound`, pinned by module, with `loadExts := false`) and `syntax` (Lean's own frontend, which refuses an `example`, an `axiom` declaration, `unsafe`, a `prelude` header and `set_option debug.skipKernelTC`). Replay and axioms carry the guarantee. Syntax is a lint for honest authors.
 2. **`lake check` is rejected.** Measured on `import Mathlib`: 3253 s and 10.4 GB. It runs only on Linux (bwrap) and reuses a host build rather than the one under test.
 3. **The `leanchecker` binary is rejected.** It matches module names by prefix, and it exits 139 (rc 139) on a Mathlib root module plus a submodule.
@@ -29,7 +30,7 @@
 
 - An inherited package's `rev` is not checked against Mathlib's own manifest, and package names are not bound to repositories. The allow-list pins owner (`leanprover-community` or `leanprover`), host and shape of the URL only.
 - The syntax mode can be evaded by meta-code (`run_cmd elabCommand ...`, a `#eval` that exits). Replay and axioms still cover what the evasion declares.
-- Untracked modules are refused locally only. A CI checkout has none, so the local refusal is a convenience.
+- Untracked, symlinked and stale-built modules are refused locally; a CI checkout has none of them, so the local refusal keeps pre-push from passing what CI would fail. A stale `.olean` blocks the local gate until `lake clean`.
 
 ## Consequences
 

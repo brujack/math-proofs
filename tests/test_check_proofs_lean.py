@@ -29,10 +29,24 @@ STEP_TIMEOUT_SECONDS = 600
 
 GOOD = "theorem good : 1 + 1 = 2 := rfl\n"
 
+CLEAN = (
+    GOOD
+    + "theorem fx (g h : Nat → Nat) (e : ∀ x, g x = h x) : g = h := funext e\n"
+    + "theorem em (p : Prop) : p ∨ ¬p := Classical.em p\n"
+)
+
 KERNEL_BYPASS = """import Lean
 set_option debug.skipKernelTC true in
 run_cmd Lean.Elab.Command.liftCoreM <| Lean.addDecl (.thmDecl {name := `bad, levelParams := [], type := Lean.mkConst ``False, value := Lean.mkConst ``True.intro})
 theorem oops : 1 = 2 := bad.elim
+"""
+
+# The same bypass inside a `module` file, declaring a private theorem.
+MODULE_PRIVATE_BYPASS = """module
+public meta import Lean
+set_option debug.skipKernelTC true in
+run_cmd Lean.Elab.Command.liftCoreM <| Lean.addDecl (.thmDecl {name := Lean.Name.mkStr (Lean.Name.mkNum `_private.Probe 0) "bad", levelParams := [], type := Lean.mkConst ``False, value := Lean.mkConst ``True.intro})
+public theorem ok : True := trivial
 """
 
 PRELUDE_SHADOW = """prelude
@@ -53,77 +67,183 @@ def s : String := "axiom"
 theorem good : 1 + 1 = 2 := rfl
 """
 
-# Each case: the files it writes (relative to the project's `probe/` dir), the module each mode
-# runs on, and per mode the expected return code and the substrings its output must hold.
+# `unsafe` as a keyword atom of a user syntax, not a declaration modifier or term.
+UNSAFE_ATOM = """macro "stub" "unsafe" : term => `((0 : Nat))
+def a : Nat := stub unsafe
+"""
+
+UNSAFE_MACRO = """macro "mk" : command => `(unsafe def u2 : Nat := 0)
+mk
+"""
+
+# Needs `autoImplicit := false`: with it on, `α` is bound implicitly and no error arises.
+AUTO_IMPLICIT = """/--
+error: Unknown identifier `α`
+
+Note: It is not possible to treat `α` as an implicitly bound variable here because the `autoImplicit` option is set to `false`.
+-/
+#guard_msgs in
+def f (x : α) := x
+"""
+
+# A subtable of the last `[[lean_lib]]`, so the build uses the options the syntax run is given.
+LEAN_OPTIONS_LAKEFILE = (
+    "\n[lean_lib.leanOptions]\nautoImplicit = false\nrelaxedAutoImplicit = false\n"
+)
+OPTIONS = ["autoImplicit=false", "relaxedAutoImplicit=false"]
+
+
+def chk(mode, rc, *wants, module="Probe", args=(), exact=None):
+    """One run of a mode: expected return code, substrings of its output, optional exact stdout."""
+    return {
+        "mode": mode,
+        "module": module,
+        "args": list(args),
+        "rc": rc,
+        "wants": list(wants),
+        "exact": exact,
+    }
+
+
+# Each case: the files it writes (relative to the project's `probe/` dir), the expected
+# `lake build --wfail` return code, optional extra lakefile text, and the runs to check.
 CASES = {
     "clean": {
-        "files": {"Probe.lean": GOOD},
-        "modes": {
-            "replay": (0, ["replayed Probe"]),
-            "axioms": (0, ["declarations Probe 1"]),
-            "syntax": (0, []),
-        },
+        "files": {"Probe.lean": CLEAN},
+        "checks": [
+            chk("replay", 0, "replayed Probe"),
+            chk("axioms", 0, "declarations Probe 3"),
+            chk("syntax", 0),
+        ],
     },
     "axiom_used": {
         "files": {"Probe.lean": "axiom bad : False\ntheorem t : False := bad\n"},
-        "modes": {
-            "axioms": (1, ["axiom bad not permitted"]),
-            "syntax": (1, ["forbidden command"]),
-        },
+        "checks": [
+            chk(
+                "axioms",
+                1,
+                "t: axiom bad not permitted",
+                "bad: axiom bad not permitted",
+            ),
+            chk("syntax", 1, "Probe.lean:1: forbidden command axiom"),
+        ],
     },
     "native": {
         "files": {"Probe.lean": "theorem t : 2 + 2 = 4 := by native_decide\n"},
-        "modes": {"axioms": (1, ["_native"])},
+        "checks": [chk("axioms", 1, "_native")],
     },
     "kernel_bypass": {
         "files": {"Probe.lean": KERNEL_BYPASS},
-        "modes": {
-            "replay": (1, ["(kernel) declaration type mismatch"]),
-            "syntax": (1, ["forbidden command", "debug.skipKernelTC"]),
-        },
+        "checks": [
+            chk("replay", 1, "(kernel) declaration type mismatch"),
+            chk(
+                "syntax",
+                1,
+                "Probe.lean:2: forbidden command set_option debug.skipKernelTC",
+            ),
+        ],
     },
     "prelude_shadow": {
         "files": {"Probe.lean": PRELUDE_SHADOW},
-        "modes": {"axioms": (1, ["rh: axiom propext not permitted"])},
+        "checks": [
+            chk("axioms", 1, "rh: axiom propext not permitted"),
+            chk(
+                "syntax",
+                1,
+                "Probe.lean:1: forbidden command prelude",
+                "Probe.lean:3: forbidden command axiom",
+            ),
+        ],
     },
     "module_private_axiom": {
         "files": {
             "Probe.lean": "module\nprivate axiom bad : False\nprivate theorem t : False := bad\n"
         },
-        "modes": {"axioms": (1, ["axiom"])},
+        "checks": [
+            chk(
+                "axioms",
+                1,
+                "_private.Probe.0.t: axiom _private.Probe.0.bad not permitted",
+            )
+        ],
+    },
+    "module_public_axiom": {
+        "files": {
+            "Probe.lean": "module\npublic axiom bad : False\nprivate theorem t : False := bad\npublic theorem ok : True := trivial\n"
+        },
+        "checks": [chk("axioms", 1, "_private.Probe.0.t: axiom bad not permitted")],
+    },
+    "public_uses_private_axiom": {
+        "files": {
+            "Probe.lean": "module\nprivate axiom bad : False\npublic theorem t : 1 = 2 := bad.elim\n"
+        },
+        "checks": [chk("axioms", 1, "t: axiom _private.Probe.0.bad not permitted")],
     },
     "module_private_native": {
         "files": {
             "Probe.lean": "module\nprivate theorem t : 2 + 2 = 4 := by native_decide\n"
         },
-        "modes": {"axioms": (1, ["_native"])},
+        "checks": [chk("axioms", 1, "_native")],
+    },
+    "mod_priv_bypass": {
+        "files": {"Probe.lean": MODULE_PRIVATE_BYPASS},
+        "checks": [chk("replay", 1, "(kernel) declaration type mismatch")],
     },
     "empty": {
         "files": {"Probe.lean": "-- nothing here\n"},
-        "modes": {"axioms": (0, ["declarations Probe 0"])},
+        "checks": [chk("axioms", 0, "declarations Probe 0")],
     },
     "prefix": {
-        "files": {
-            "Probe.lean": "import Probe.Sub\n",
-            "Probe/Sub.lean": GOOD,
-        },
-        "modes": {"replay": (0, ["replayed Probe"])},
+        "files": {"Probe.lean": "import Probe.Sub\n", "Probe/Sub.lean": KERNEL_BYPASS},
+        "checks": [
+            chk("replay", 0, exact="replayed Probe\n"),
+            chk("replay", 1, "(kernel) declaration type mismatch", module="Probe.Sub"),
+        ],
     },
     "example_cmd": {
-        "files": {"Probe.lean": "example : 1 = 1 := rfl\n"},
-        "modes": {"syntax": (1, ["forbidden command"])},
+        "files": {
+            "Probe.lean": "theorem a : True := trivial\nexample : 1 = 1 := rfl\n"
+        },
+        "checks": [chk("syntax", 1, "Probe.lean:2: forbidden command example")],
     },
     "unsafe_decl": {
         "files": {"Probe.lean": "unsafe def u : Nat := 0\n"},
-        "modes": {"syntax": (1, ["forbidden command", "unsafe"])},
+        "checks": [chk("syntax", 1, "Probe.lean:1: forbidden command unsafe")],
+    },
+    "unsafe_macro": {
+        "files": {"Probe.lean": UNSAFE_MACRO},
+        "checks": [chk("syntax", 1, "Probe.lean:1: forbidden command unsafe")],
+    },
+    "unsafe_atom": {
+        "files": {"Probe.lean": UNSAFE_ATOM},
+        "checks": [chk("syntax", 0)],
     },
     "local_syntax": {
         "files": {"Probe.lean": LOCAL_SYNTAX},
-        "modes": {"syntax": (1, ["forbidden command", "example"])},
+        "checks": [chk("syntax", 1, "Probe.lean:3: forbidden command example")],
     },
     "comment_words": {
         "files": {"Probe.lean": COMMENT_WORDS},
-        "modes": {"syntax": (0, [])},
+        "checks": [chk("syntax", 0)],
+    },
+    "parse_error": {
+        "files": {"Probe.lean": "theorem t : 1 = 1 := by\n  exact (rfl\n"},
+        "build_rc": 1,
+        "checks": [chk("syntax", 1, "error")],
+    },
+    "options": {
+        "files": {"Probe.lean": AUTO_IMPLICIT},
+        "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
+        "checks": [
+            chk("syntax", 0, args=OPTIONS),
+            chk("syntax", 1),
+            chk("syntax", 1, args=["autoImplicit"]),
+        ],
+    },
+    "guard_msgs_sorry": {
+        "files": {"Probe.lean": AUTO_IMPLICIT},
+        "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
+        "checks": [chk("axioms", 1, "sorryAx")],
     },
 }
 
@@ -147,25 +267,38 @@ def run(argv, cwd):
 
 
 def run_case(name):
-    """Build one case in its own temp copy of the fixture; return the build and per-mode results."""
+    """Build one case in its own temp copy of the fixture; return the build and per-check results."""
     spec = CASES[name]
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp) / "project"
         shutil.copytree(FIXTURE, project)
         # The `Probe.*` glob walks `probe/Probe/`, and git cannot track an empty directory.
         (project / "probe" / "Probe").mkdir()
+        if "lakefile_extra" in spec:
+            with (project / "lakefile.toml").open("a", encoding="utf-8") as lakefile:
+                lakefile.write(spec["lakefile_extra"])
         for rel, text in spec["files"].items():
             path = project / "probe" / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
-        build = run(["lake", "build"], project)
-        modes = {
-            mode: run(
-                ["lake", "env", "lean", "--run", str(PROGRAM), mode, "Probe"], project
+        build = run(["lake", "build", "--wfail"], project)
+        runs = [
+            run(
+                [
+                    "lake",
+                    "env",
+                    "lean",
+                    "--run",
+                    str(PROGRAM),
+                    c["mode"],
+                    c["module"],
+                    *c["args"],
+                ],
+                project,
             )
-            for mode in spec["modes"]
-        }
-    return {"build": build, "modes": modes}
+            for c in spec["checks"]
+        ]
+    return {"build": build, "runs": runs}
 
 
 @unittest.skipIf(
@@ -183,59 +316,32 @@ class CheckProofsLean(unittest.TestCase):
             cls.results = {name: future.result() for name, future in futures.items()}
 
     def check_case(self, name):
+        spec = CASES[name]
         result = self.results[name]
         build_rc, build_out, build_err = result["build"]
         self.assertEqual(
-            build_rc, 0, f"{name}: lake build failed\n{build_out}\n{build_err}"
+            build_rc,
+            spec.get("build_rc", 0),
+            f"{name}: lake build --wfail\n{build_out}\n{build_err}",
         )
-        for mode, (want_rc, wants) in CASES[name]["modes"].items():
-            rc, out, err = result["modes"][mode]
-            shown = f"{name} {mode}: rc={rc}\nstdout:\n{out}\nstderr:\n{err}"
-            self.assertEqual(rc, want_rc, shown)
-            for want in wants:
+        for check, (rc, out, err) in zip(spec["checks"], result["runs"], strict=True):
+            shown = f"{name} {check['mode']} {check['module']} {check['args']}: rc={rc}\nstdout:\n{out}\nstderr:\n{err}"
+            self.assertEqual(rc, check["rc"], shown)
+            for want in check["wants"]:
                 self.assertIn(want, out + err, shown)
+            if check["exact"] is not None:
+                self.assertEqual(out, check["exact"], shown)
 
-    def test_clean(self):
-        self.check_case("clean")
 
-    def test_axiom_used(self):
-        self.check_case("axiom_used")
+def _make_test(name):
+    def test(self):
+        self.check_case(name)
 
-    def test_native(self):
-        self.check_case("native")
+    return test
 
-    def test_kernel_bypass(self):
-        self.check_case("kernel_bypass")
 
-    def test_prelude_shadow(self):
-        self.check_case("prelude_shadow")
-
-    def test_module_private_axiom(self):
-        self.check_case("module_private_axiom")
-
-    def test_module_private_native(self):
-        self.check_case("module_private_native")
-
-    def test_empty(self):
-        self.check_case("empty")
-
-    def test_prefix(self):
-        self.check_case("prefix")
-        self.assertEqual(
-            self.results["prefix"]["modes"]["replay"][1], "replayed Probe\n"
-        )
-
-    def test_example_cmd(self):
-        self.check_case("example_cmd")
-
-    def test_unsafe_decl(self):
-        self.check_case("unsafe_decl")
-
-    def test_local_syntax(self):
-        self.check_case("local_syntax")
-
-    def test_comment_words(self):
-        self.check_case("comment_words")
+for _name in CASES:
+    setattr(CheckProofsLean, f"test_{_name}", _make_test(_name))
 
 
 if __name__ == "__main__":

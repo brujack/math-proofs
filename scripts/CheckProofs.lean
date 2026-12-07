@@ -109,7 +109,7 @@ def isPermitted (env : Environment) (ax : Name) : Bool :=
 end CheckProofs
 
 unsafe def checkAxioms (module : Name) : IO UInt32 := do
-  let env ← importModules #[{module}] {}
+  let env ← importModules #[{module}] {} (loadExts := false) (level := .private)
   let some idx := env.getModuleIdx? module
     | throw <| IO.userError s!"module {module} is not in its own environment"
   let some data := env.header.moduleData[idx.toNat]?
@@ -132,36 +132,58 @@ unsafe def checkAxioms (module : Name) : IO UInt32 := do
 
 /-! ### syntax -/
 
-/-- What a node forbids, if anything. `unsafe` and `prelude` are keyword atoms; `example` and
-`axiom` are command kinds, so an identifier or string spelled the same is not a match. -/
+/-- What a node forbids, if anything. `unsafe` is matched by node kind (the declaration modifier
+and the term), not by atom: Aesop's `unsafe` rule phase is an atom of its own syntax and is not a
+finding. `example` and `axiom` are command kinds, so an identifier or string spelled the same is
+not a match; `prelude` is a keyword atom of the header. -/
 def forbiddenWhat? (stx : Syntax) : Option String :=
   match stx with
-  | .atom _ "unsafe" => some "unsafe"
   | .atom _ "prelude" => some "prelude"
   | .node _ k args =>
     if k == ``Lean.Parser.Command.example then some "example"
+    else if k == ``Lean.Parser.Command.unsafe || k == ``Lean.Parser.Term.unsafe then some "unsafe"
     else if k == ``Lean.Parser.Command.axiom then some "axiom"
     else if k.eraseMacroScopes.getString! == "set_option" && args.any (·.getId == `debug.skipKernelTC)
     then some "set_option debug.skipKernelTC"
     else none
   | _ => none
 
-partial def forbiddenIn (stx : Syntax) (acc : Array (String.Pos.Raw × String)) :
-    Array (String.Pos.Raw × String) :=
-  let acc := match forbiddenWhat? stx, stx.getPos? with
-    | some what, some pos => acc.push (pos, what)
-    | _, _ => acc
+/-- Findings under `stx`, each with its position; a node without one is kept and reported at
+line 0 rather than dropped. -/
+partial def forbiddenIn (stx : Syntax) (acc : Array (Option String.Pos.Raw × String)) :
+    Array (Option String.Pos.Raw × String) :=
+  let acc := match forbiddenWhat? stx with
+    | some what => acc.push (stx.getPos?, what)
+    | none => acc
   stx.getArgs.foldl (fun a c => forbiddenIn c a) acc
 
-unsafe def checkSyntax (module : Name) : IO UInt32 := do
+/-- Parse one `<option>=<value>` argument: `true`/`false` are Bool, digits Nat, else String. -/
+def parseOption (arg : String) : Except String (Name × DataValue) :=
+  match arg.splitOn "=" with
+  | [key, value] =>
+    if key.isEmpty || value.isEmpty then .error s!"malformed option '{arg}'"
+    else if value == "true" then .ok (key.toName, .ofBool true)
+    else if value == "false" then .ok (key.toName, .ofBool false)
+    else if value.all Char.isDigit then .ok (key.toName, .ofNat value.toNat!)
+    else .ok (key.toName, .ofString value)
+  | _ => .error s!"malformed option '{arg}': expected <option>=<value>"
+
+unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
+  let mut opts : Options := {}
+  for arg in optArgs do
+    match parseOption arg with
+    | .ok (k, v) => opts := opts.insert k v
+    | .error msg =>
+      IO.eprintln msg
+      return 1
   let path ← findLean (← getSrcSearchPath) module
   let input ← IO.FS.readFile path
   let inputCtx := Parser.mkInputContext input path.toString
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
   -- Imported syntax extensions are only live once initializers may run.
   enableInitializersExecution
-  let (env, messages) ← processHeader header {} messages inputCtx (mainModule := module)
-  let s ← IO.processCommands inputCtx parserState (Command.mkState env messages {})
+  let (env, messages) ← processHeader header opts messages inputCtx (mainModule := module)
+  let s ← IO.processCommands inputCtx parserState (Command.mkState env messages opts)
   let mut rc : UInt32 := 0
   for m in s.commandState.messages.toList do
     if m.severity == .error then
@@ -171,15 +193,20 @@ unsafe def checkSyntax (module : Name) : IO UInt32 := do
   for c in s.commands do
     found := forbiddenIn c found
   for (pos, what) in found do
-    IO.println s!"{path}:{(inputCtx.fileMap.toPosition pos).line}: forbidden command {what}"
+    let line := match pos with
+      | some p => (inputCtx.fileMap.toPosition p).line
+      | none => 0
+    IO.println s!"{path}:{line}: forbidden command {what}"
     rc := 1
   return rc
 
 unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
-  let [mode, module] := args
-    | throw <| IO.userError "usage: CheckProofs.lean <replay|axioms|syntax> <Module>"
+  let mode :: module :: rest := args
+    | throw <| IO.userError "usage: CheckProofs.lean <replay|axioms|syntax> <Module> [<option>=<value> ...]"
   let mod := module.toName
+  if mode != "syntax" && !rest.isEmpty then
+    throw <| IO.userError s!"mode '{mode}' takes no options"
   match mode with
   | "replay" =>
     try
@@ -190,5 +217,5 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"replay failed: {e}"
       return 1
   | "axioms" => checkAxioms mod
-  | "syntax" => checkSyntax mod
+  | "syntax" => checkSyntax mod rest
   | _ => throw <| IO.userError s!"unknown mode '{mode}'"

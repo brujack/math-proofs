@@ -146,6 +146,7 @@ CASES = {
             chk("syntax", 1, "resolves outside the project", src="elsewhere"),
             chk("replay", 0, "replayed Probe", src="elsewhere"),
             chk("replay", 1, "usage", bare=True),
+            chk("bogus", 1, "unknown mode 'bogus'"),
         ],
     },
     "axiom_used": {
@@ -280,6 +281,8 @@ CASES = {
             chk("syntax", 1, "must be true/false", args=["autoImplicit=False"]),
             chk("syntax", 1, "must be true/false", args=["autoImplicit=0"]),
             chk("syntax", 1, "must be a natural number", args=["maxHeartbeats=abc"]),
+            chk("syntax", 1, "malformed option", args=["autoImplicit="]),
+            chk("syntax", 1, "malformed option", args=["=true"]),
             chk("replay", 1, "takes no options", args=OPTIONS),
             chk("axioms", 1, "takes no options", args=OPTIONS),
         ],

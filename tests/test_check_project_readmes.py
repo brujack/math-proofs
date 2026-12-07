@@ -478,6 +478,69 @@ class ModuleDirectoryTests(StructureCase):
         self.assertEqual(self.findings(), [self.NEEDS])
 
 
+class PlainIdentifierTests(StructureCase):
+    """Lake derives a module name from the path; a component that is not a plain
+    Lean identifier (a newline, `-`, a space, a leading digit) can hide a module from
+    any listing that splits on it."""
+
+    def message(self, rel: str) -> str:
+        return f"{rel!r}: path component is not a plain Lean identifier"
+
+    def tracked_module(self, rel: str) -> list[str]:
+        self.project("euclid")
+        self.write(rel)
+        self.track(rel)
+        return self.findings()
+
+    def test_plain_nested_path_passes(self) -> None:
+        self.assertEqual(self.tracked_module("euclid/Euclid/Foo/Bar_baz/Qux.lean"), [])
+
+    def test_underscore_and_digits_pass(self) -> None:
+        self.assertEqual(self.tracked_module("euclid/Euclid/_A1/b2_.lean"), [])
+
+    def test_bad_components_fail(self) -> None:
+        for rel in (
+            "euclid/Euclid/Bad\nDir/Mod.lean",
+            "euclid/Euclid/Mod\nName.lean",
+            "euclid/Euclid/Bad-Dir/Mod.lean",
+            "euclid/Euclid/Mod-Name.lean",
+            "euclid/Euclid/Bad Dir/Mod.lean",
+            "euclid/Euclid/Mod Name.lean",
+            "euclid/Euclid/1Dir/Mod.lean",
+            "euclid/Euclid/3Mod.lean",
+            "euclid/Euclid/Dir/.lean",
+            "euclid/Euclid/Dir.d/Mod.lean",
+            "euclid/Euclid/\u00e9/Mod.lean",
+        ):
+            with self.subTest(rel=rel):
+                self.assertIn(self.message(rel), self.tracked_module(rel))
+                self.git("rm", "-q", "--cached", "--", rel)
+
+    def test_newline_is_visible_in_the_finding(self) -> None:
+        (finding,) = [
+            f for f in self.tracked_module("euclid/Euclid/A\nB/Mod.lean") if "A" in f
+        ]
+        self.assertNotIn("\n", finding)
+
+    def test_root_file_of_the_library_is_checked(self) -> None:
+        self.project("euclid")
+        self.write("euclid/Euclid.lean")
+        self.track("euclid/Euclid.lean")
+        self.assertEqual(self.findings(), [])
+
+    def test_project_files_outside_the_library_are_not_checked(self) -> None:
+        # README.md and CLAUDE.md live in the srcDir but are not under <Lib>.
+        self.assertEqual(self.tracked_module("euclid/notes-1/x.txt"), [])
+
+    def test_non_lean_file_under_the_library_is_not_checked(self) -> None:
+        self.assertEqual(self.tracked_module("euclid/Euclid/data-1.txt"), [])
+
+    def test_one_finding_per_path(self) -> None:
+        rel = "euclid/Euclid/Bad-Dir/Bad-Mod.lean"
+        found = self.tracked_module(rel)
+        self.assertEqual(found.count(self.message(rel)), 1)
+
+
 class OrphanTests(StructureCase):
     def orphan(self, rel: str) -> str:
         return f"{rel}: .lean file outside every library; it would never be compiled or checked"

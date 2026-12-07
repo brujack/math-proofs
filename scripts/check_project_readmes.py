@@ -198,6 +198,7 @@ def _valid_lib(lib: str, src: str) -> bool:
 
 
 RESERVED_LIBS = frozenset({"Init", "Std", "Lean", "Lake", "Mathlib"})
+IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 MATHLIB_REV_RE = re.compile(r"[0-9a-f]{40}")
 # Not part of a library, so never compiled by `lake build` of one; exempt from the
 # orphan rule: the fixtures hold deliberate probes and CheckProofs.lean is the gate's own.
@@ -266,6 +267,27 @@ def _module_dir_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
         for lib, src in libs
         if not any(path.startswith(f"{src}/{lib}/") for path in tracked)
     ]
+
+
+def _plain_identifier_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """Lake takes a module's name from its path, so a tracked `.lean` file of a
+    library whose path (below the srcDir, `.lean` dropped) has a component that is
+    not a plain Lean identifier is refused: a newline or space in a directory name
+    can hide a module from any line- or word-split listing. Only `<srcDir>/<Lib>.lean`
+    and `<srcDir>/<Lib>/` are examined; the project's README.md and CLAUDE.md are
+    not modules."""
+    findings = []
+    for path in _tracked_lean_files(root):
+        for lib, src in libs:
+            if not _in_library(path, lib, src):
+                continue
+            parts = path.removeprefix(f"{src}/").removesuffix(".lean").split("/")
+            if not all(IDENTIFIER_RE.fullmatch(part) for part in parts):
+                findings.append(
+                    f"{path!r}: path component is not a plain Lean identifier"
+                )
+            break
+    return findings
 
 
 def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
@@ -507,6 +529,7 @@ def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     return (
         _lib_findings(libs, entries)
         + _module_dir_findings(root, libs)
+        + _plain_identifier_findings(root, libs)
         + _orphan_findings(root, libs)
         + _token_scan(root, libs)
         + _require_findings(root)

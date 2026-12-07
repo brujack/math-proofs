@@ -116,6 +116,8 @@ class Case:
     outside: dict[str, str] = field(default_factory=dict)
     symlinks: dict[str, str] = field(default_factory=dict)
     untracked: dict[str, str] = field(default_factory=dict)
+    # Fixture files (project-root relative) deleted before `git add`.
+    remove: tuple[str, ...] = ()
     # Runs on the project after `git add`, before the script (a two-phase build).
     setup: Callable[[Path], None] | None = None
 
@@ -172,6 +174,13 @@ NOT_TRACKED = (
 )
 
 CASES = {
+    "untracked_root_module": Case(
+        files={"Probe/A.lean": CLEAN},
+        rc=1,
+        wants=(f"probe/Probe.lean {NOT_TRACKED}",),
+        remove=("probe/Probe.lean",),
+        untracked={"probe/Probe.lean": "axiom bad : False\ntheorem t : False := bad\n"},
+    ),
     "newline_dir_module": Case(
         files={
             "Probe.lean": "theorem ok : True := trivial\n",
@@ -353,6 +362,19 @@ def run(argv, cwd, env=None):
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def place_outside_files(project, spec):
+    """Files outside `probe/`, tracked symlinks and fixture files to delete, before `git add`."""
+    for rel, text in spec.outside.items():
+        path = project / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    for rel, target in spec.symlinks.items():
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).symlink_to(target)
+    for rel in spec.remove:
+        (project / rel).unlink()
+
+
 def run_case(name):
     """Build one case in its own temp copy of the fixture, track it in git, run the script."""
     spec = CASES[name]
@@ -375,13 +397,7 @@ def run_case(name):
             run(["lake", "update"], project)
             # The package's olean must exist for the name lookup to find it.
             run(["lake", "build", "@dep/Probe"], project)
-        for rel, text in spec.outside.items():
-            path = project / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        for rel, target in spec.symlinks.items():
-            (project / rel).parent.mkdir(parents=True, exist_ok=True)
-            (project / rel).symlink_to(target)
+        place_outside_files(project, spec)
         run(["git", "init", "-q"], project)
         run(["git", "add", "-A"], project)
         for rel, text in spec.untracked.items():

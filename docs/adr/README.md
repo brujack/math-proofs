@@ -7,4 +7,4 @@ Repo-specific decisions for the `math-proofs` repository. Cross-cutting decision
 | [0001](0001-lean-4-and-mathlib-toolchain-pin-policy.md) | Lean 4 with Mathlib, the toolchain pin policy, and `--wfail` as the proof check | 2026-12-04 | Accepted |
 | [0002](0002-project-layout-and-readme-standard.md)      | One project per headline theorem, the README standard and its two-stage checker | 2026-12-04 | Accepted |
 | [0003](0003-ci-gate-is-a-required-context.md)           | ci-gate is a required context in its own workflow, and its accepted trade-offs  | 2026-12-04 | Accepted |
-| [ADR-0004](0004-proof-integrity-gate.md)                    | The proof-integrity gate is module replay plus axiom collection, and its trust model | 2026-12-06 | Accepted |
+| [0004](0004-proof-integrity-gate.md)                        | The proof-integrity gate is module replay plus axiom collection, and its trust model | 2026-12-06 | Accepted |

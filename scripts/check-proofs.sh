@@ -84,7 +84,10 @@ run_mode() {
   local module="$1" mode="$2"
   shift 2
   local rc
-  LAST_OUTPUT="$(run_nogit lake env lean --run "${SCRIPT_DIR}/CheckProofs.lean" "${mode}" "${module}" "$@" 2>&1)"
+  # The program binds the module to the project by these paths (R18): a required package's
+  # module of the same name sits earlier on LEAN_PATH and a name lookup would find it first.
+  LAST_OUTPUT="$(run_nogit lake env lean --run "${SCRIPT_DIR}/CheckProofs.lean" \
+    --root "${PROJECT_ROOT}" --src "${PROJECT_SRC}" "${mode}" "${module}" "$@" 2>&1)"
   rc=$?
   printf '%s\n' "${LAST_OUTPUT}"
   return "${rc}"
@@ -143,9 +146,15 @@ build_libs() {
 check_lib() {
   local root="$1" lib="$2"
   local settings srcdir module count lib_total=0 found=0
+  local PROJECT_ROOT PROJECT_SRC # read by run_mode through dynamic scope
   local -a options=() modules=()
   settings="$(lib_settings "${root}" "${lib}")" || return 1
   srcdir="${settings%%$'\n'*}"
+  PROJECT_ROOT="${root}"
+  PROJECT_SRC="${root}"
+  if [[ "${srcdir}" != "." ]]; then
+    PROJECT_SRC="${root}/${srcdir%/}"
+  fi
   if [[ "${settings}" == *$'\n'* ]]; then
     mapfile -t options <<<"${settings#*$'\n'}"
   fi

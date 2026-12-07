@@ -93,7 +93,17 @@ LEAN_OPTIONS_LAKEFILE = (
 OPTIONS = ["autoImplicit=false", "relaxedAutoImplicit=false"]
 
 
-def chk(mode, rc, *wants, module="Probe", args=(), exact=None):
+def chk(
+    mode,
+    rc,
+    *wants,
+    module="Probe",
+    args=(),
+    exact=None,
+    root=".",
+    src="probe",
+    bare=False,
+):
     """One run of a mode: expected return code, substrings of its output, optional exact stdout."""
     return {
         "mode": mode,
@@ -102,7 +112,22 @@ def chk(mode, rc, *wants, module="Probe", args=(), exact=None):
         "rc": rc,
         "wants": list(wants),
         "exact": exact,
+        "root": root,
+        "src": src,
+        "bare": bare,
     }
+
+
+def root_flags(project, check):
+    """The `--root`/`--src` flags (R18); paths are relative to the project unless `bare`."""
+    if check["bare"]:
+        return []
+    return [
+        "--root",
+        str(project / check["root"]),
+        "--src",
+        str(project / check["src"]),
+    ]
 
 
 # Each case: the files it writes (relative to the project's `probe/` dir), the expected
@@ -114,6 +139,13 @@ CASES = {
             chk("replay", 0, "replayed Probe"),
             chk("axioms", 0, "declarations Probe 3"),
             chk("syntax", 0),
+            # R18: the module must resolve under the given root and source directories.
+            chk("replay", 1, "resolves outside the project", root="elsewhere"),
+            chk("axioms", 1, "resolves outside the project", root="elsewhere"),
+            chk("syntax", 1, "resolves outside the project", root="elsewhere"),
+            chk("syntax", 1, "resolves outside the project", src="elsewhere"),
+            chk("replay", 0, "replayed Probe", src="elsewhere"),
+            chk("replay", 1, "usage", bare=True),
         ],
     },
     "axiom_used": {
@@ -302,6 +334,7 @@ def run_case(name):
                     "lean",
                     "--run",
                     str(PROGRAM),
+                    *root_flags(project, c),
                     c["mode"],
                     c["module"],
                     *c["args"],

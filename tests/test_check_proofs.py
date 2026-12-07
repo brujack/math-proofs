@@ -107,9 +107,30 @@ class Case:
     prebuild_rc: int | None = None
     replayed: dict[str, int] | None = None
     summary: str | None = None
+    # Files of a sibling path package `dep/` the project requires (R18).
+    dep: dict[str, str] | None = None
 
+
+# A path-required package whose library has the project library's own root name: Lake puts it
+# on LEAN_PATH before the project, so a lookup by module name would check the package's module.
+DEP_LAKEFILE = (
+    'name = "dep"\ndefaultTargets = ["Probe"]\n\n[[lean_lib]]\nname = "Probe"\n'
+)
+REQUIRE_DEP = '\n[[require]]\nname = "dep"\npath = "dep"\n'
 
 CASES = {
+    "shadowed_by_dep": Case(
+        files={"Probe.lean": "axiom bad : False\ntheorem t : False := bad\n"},
+        extra=REQUIRE_DEP,
+        dep={
+            "lakefile.toml": DEP_LAKEFILE,
+            "Probe.lean": "theorem ok : True := trivial\n",
+        },
+        rc=1,
+        # `replay` is the first run, so its failure shows the `.olean` check fired, not only syntax's
+        # source check.
+        wants=("resolves outside the project", "check-proofs: Probe replay failed"),
+    ),
     "clean": Case(
         files={"Probe.lean": "import Probe.Sub\n", "Probe/Sub.lean": CLEAN},
         rc=0,
@@ -252,6 +273,13 @@ def run_case(name):
             path = project / "probe" / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
+        if spec.dep is not None:
+            (project / "dep").mkdir()
+            for rel, text in spec.dep.items():
+                (project / "dep" / rel).write_text(text, encoding="utf-8")
+            run(["lake", "update"], project)
+            # The package's olean must exist for the name lookup to find it.
+            run(["lake", "build", "@dep/Probe"], project)
         run(["git", "init", "-q"], project)
         run(["git", "add", "-A"], project)
         prebuild = None

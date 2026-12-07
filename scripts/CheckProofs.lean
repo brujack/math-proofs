@@ -203,13 +203,50 @@ unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
     rc := 1
   return rc
 
+/-- Is `file` under `dir`, comparing canonical paths (symlinks resolved on both sides)? A path
+that cannot be resolved is not inside. -/
+def isUnder (dir file : System.FilePath) : IO Bool := do
+  try
+    let d ← IO.FS.realPath dir
+    let f ← IO.FS.realPath file
+    return d.components.isPrefixOf f.components
+  catch _ => return false
+
+/-- Lake puts required packages before the root package on `LEAN_PATH`, so a lookup by module
+name can resolve to a package's module of the same name. Bind the module to the project by path
+instead: its `.olean` must lie under `<root>/.lake/build/lib/lean/` and, for `syntax`, its source
+under `<src>/`. -/
+def requireInProject (root src : String) (mode : String) (module : Name) : IO Bool := do
+  -- `syntax` reads source only, so a module whose build failed (no `.olean`) is still parsed;
+  -- any `.olean` that does resolve must be the project's.
+  let olean? ← if mode == "syntax" then
+      try pure (some (← findOLean module)) catch _ => pure none
+    else pure (some (← findOLean module))
+  if let some olean := olean? then
+    unless (← isUnder (System.FilePath.mk root / ".lake" / "build" / "lib" / "lean") olean) do
+      IO.eprintln s!"check-proofs: {module} resolves outside the project: {olean}"
+      return false
+  if mode == "syntax" then
+    let source ← findLean (← getSrcSearchPath) module
+    unless (← isUnder (System.FilePath.mk src) source) do
+      IO.eprintln s!"check-proofs: {module} resolves outside the project: {source}"
+      return false
+  return true
+
+def usage : String :=
+  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax> <Module> [<option>=<value> ...]"
+
 unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
-  let mode :: module :: rest := args
-    | throw <| IO.userError "usage: CheckProofs.lean <replay|axioms|syntax> <Module> [<option>=<value> ...]"
+  let "--root" :: root :: "--src" :: src :: mode :: module :: rest := args
+    | IO.eprintln usage; return 1
   let mod := module.toName
   if mode != "syntax" && !rest.isEmpty then
     throw <| IO.userError s!"mode '{mode}' takes no options"
+  unless ["replay", "axioms", "syntax"].contains mode do
+    throw <| IO.userError s!"unknown mode '{mode}'"
+  unless (← requireInProject root src mode mod) do
+    return 1
   match mode with
   | "replay" =>
     try
@@ -220,5 +257,4 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"replay failed: {e}"
       return 1
   | "axioms" => checkAxioms mod
-  | "syntax" => checkSyntax mod rest
-  | _ => throw <| IO.userError s!"unknown mode '{mode}'"
+  | _ => checkSyntax mod rest

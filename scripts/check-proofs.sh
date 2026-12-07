@@ -9,6 +9,11 @@
 
 readonly PERMITTED_AXIOMS='{propext, Classical.choice, Quot.sound}'
 
+# Module sets keyed by dotted name; declared at script scope because `declare -A` inside a
+# function would be local.
+declare -A TRACKED_MODULES=()
+declare -A BUILT_MODULES=()
+
 # Absolute directory of this script, so the Lean program is found from any working directory.
 script_dir() {
   local here
@@ -58,25 +63,36 @@ emit("", options)
 ' "${root}" "${lib}"
 }
 
-# Prints each module of a library, one per line: the root module and every tracked `.lean`
-# file under `<srcDir>/<Lib>/`.
+# Prints each module of a library NUL-terminated: the root module and every tracked `.lean`
+# file under `<srcDir>/<Lib>/`. Paths are read with `git ls-files -z`, which never quotes, so
+# a name with a newline or a quote stays one record.
 list_modules() {
   local root="$1" lib="$2" srcdir="$3"
-  local prefix="" tracked path rel mod
+  local prefix="" path rel mod tracked_file="${WORK_DIR}/tracked"
   if [[ "${srcdir}" != "." ]]; then
     prefix="${srcdir%/}/"
   fi
-  tracked="$(run_nogit git -c core.quotePath=false -C "${root}" ls-files)" || return 1
-  while IFS= read -r path; do
-    [[ -n "${path}" && "${path}" == "${prefix}"* ]] || continue
+  run_nogit git -C "${root}" ls-files -z >"${tracked_file}" || return 1
+  while IFS= read -r -d '' path; do
+    [[ "${path}" == "${prefix}"* ]] || continue
     rel="${path#"${prefix}"}"
     if [[ "${rel}" == "${lib}.lean" ]]; then
-      printf '%s\n' "${lib}"
+      printf '%s\0' "${lib}"
     elif [[ "${rel}" == "${lib}/"*.lean ]]; then
       mod="${rel%.lean}"
-      printf '%s\n' "${mod//\//.}"
+      printf '%s\0' "${mod//\//.}"
     fi
-  done <<<"${tracked}"
+  done <"${tracked_file}"
+}
+
+# Succeeds when a dotted module name has only plain Lean identifier components.
+is_plain_module() {
+  [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$ ]]
+}
+
+# Succeeds when a slash-separated path has only plain Lean identifier components.
+is_plain_path() {
+  [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)*$ ]]
 }
 
 # One mode run: prints the program's output through and leaves it in LAST_OUTPUT.
@@ -105,35 +121,38 @@ declaration_count() {
   return 1
 }
 
-# Prints the rel path (to the root) of every `.lean` file Lake can see under a library:
-# `<srcDir>/<Lib>.lean` and everything under `<srcDir>/<Lib>/`, symlinks followed as Lake
-# follows them (a symlinked directory is walked, a symlinked file is listed).
+# Prints, NUL-terminated, the rel path (to the root) of every `.lean` file Lake can see under a
+# library: `<srcDir>/<Lib>.lean` and everything under `<srcDir>/<Lib>/`, symlinks followed as
+# Lake follows them (a symlinked directory is walked, a symlinked file is listed).
 lake_visible_files() {
   local root="$1" lib="$2" srcdir="$3"
-  local base="${root}"
+  local base="${root}" path
   if [[ "${srcdir}" != "." ]]; then
     base="${root}/${srcdir%/}"
   fi
-  local found path
   if [[ -e "${base}/${lib}.lean" ]]; then
-    printf '%s\n' "${base#"${root}"/}/${lib}.lean"
+    printf '%s\0' "${base#"${root}"/}/${lib}.lean"
   fi
   if [[ -d "${base}/${lib}" ]]; then
-    found="$(find -L "${base}/${lib}" -name '*.lean' -type f)" || return 1
-    while IFS= read -r path; do
-      if [[ -n "${path}" ]]; then
-        printf '%s\n' "${path#"${root}"/}"
-      fi
-    done <<<"${found}"
+    find -L "${base}/${lib}" -name '*.lean' -type f -print0 >"${WORK_DIR}/found" || return 1
+    while IFS= read -r -d '' path; do
+      printf '%s\0' "${path#"${root}"/}"
+    done <"${WORK_DIR}/found"
   fi
 }
 
-# Succeeds when `rel` is tracked as a regular file at exactly that path.
+# Succeeds when `rel` is tracked as a regular file at exactly that path: one NUL-delimited
+# `git ls-files -s -z` record, mode 100644 or 100755, stage 0.
 is_tracked_regular() {
-  local root="$1" rel="$2" entry
-  entry="$(run_nogit git -c core.quotePath=false -C "${root}" ls-files -s -- ":(literal)${rel}")" || return 1
-  [[ "${entry}" != *$'\n'* ]] || return 1
-  [[ "${entry}" == "100644 "*" 0"$'\t'"${rel}" || "${entry}" == "100755 "*" 0"$'\t'"${rel}" ]]
+  local root="$1" rel="$2" record count=0 regular=1
+  run_nogit git -C "${root}" ls-files -s -z -- ":(literal)${rel}" >"${WORK_DIR}/entry" || return 1
+  while IFS= read -r -d '' record; do
+    count=$((count + 1))
+    if [[ "${record}" == "100644 "*" 0"$'\t'"${rel}" || "${record}" == "100755 "*" 0"$'\t'"${rel}" ]]; then
+      regular=0
+    fi
+  done <"${WORK_DIR}/entry"
+  [[ "${count}" -eq 1 && "${regular}" -eq 0 ]]
 }
 
 # Succeeds when no component of `rel`, from `srcdir` down, is a symlink.
@@ -145,6 +164,8 @@ has_no_symlink_component() {
   fi
   local below="${rel}"
   if [[ -n "${start}" ]]; then
+    # A path that does not start with srcDir cannot be walked from it: fail closed.
+    [[ "${rel}" == "${start}/"* ]] || return 1
     [[ -L "${root}/${start}" ]] && return 1
     below="${rel#"${start}"/}"
     walked="${start}/"
@@ -169,18 +190,17 @@ has_no_symlink_component() {
 check_lake_visible() {
   local root="$1"
   shift
-  local lib settings srcdir files rel
+  local lib settings srcdir rel visible="${WORK_DIR}/visible"
   for lib in "$@"; do
     settings="$(lib_settings "${root}" "${lib}")" || return 1
     srcdir="${settings%%$'\n'*}"
-    files="$(lake_visible_files "${root}" "${lib}" "${srcdir}")" || return 1
-    while IFS= read -r rel; do
-      [[ -n "${rel}" ]] || continue
+    lake_visible_files "${root}" "${lib}" "${srcdir}" >"${visible}" || return 1
+    while IFS= read -r -d '' rel; do
       if ! is_tracked_regular "${root}" "${rel}" || ! has_no_symlink_component "${root}" "${rel}" "${srcdir}"; then
-        printf 'check-proofs: %s is not a tracked, non-symlink module; commit it as a regular file or remove it\n' "${rel}" >&2
+        printf 'check-proofs: %q is not a tracked, non-symlink module; commit it as a regular file or remove it\n' "${rel}" >&2
         return 1
       fi
-    done <<<"${files}"
+    done <"${visible}"
   done
 }
 
@@ -196,6 +216,52 @@ build_libs() {
     return "${mathlib_rc}"
   fi
   (cd "${root}" && run_nogit lake build --wfail "$@") || return 1
+}
+
+# Module identity comes from what Lake built, not from a listing (R21). Every `*.olean` under
+# `<root>/.lake/build/lib/lean/` must be a tracked module of some declared library (this also
+# refuses a stale olean of a removed library and any name that is not a plain identifier), and
+# every tracked module of a selected library must have one.
+check_built_inventory() {
+  local root="$1"
+  local libdir="${root}/.lake/build/lib/lean"
+  local lib settings srcdir module path rel
+  local oleans="${WORK_DIR}/oleans" mods="${WORK_DIR}/mods"
+  for lib in "${ALL_LIBS[@]}"; do
+    settings="$(lib_settings "${root}" "${lib}")" || return 1
+    srcdir="${settings%%$'\n'*}"
+    list_modules "${root}" "${lib}" "${srcdir}" >"${mods}" || return 1
+    while IFS= read -r -d '' module; do
+      if is_plain_module "${module}"; then
+        TRACKED_MODULES["${module}"]=1
+      fi
+    done <"${mods}"
+  done
+  : >"${oleans}"
+  if [[ -d "${libdir}" ]]; then
+    find "${libdir}" -name '*.olean' -print0 >"${oleans}" || return 1
+  fi
+  while IFS= read -r -d '' path; do
+    rel="${path#"${libdir}"/}"
+    rel="${rel%.olean}"
+    module="${rel//\//.}"
+    if [[ -L "${path}" ]] || ! is_plain_path "${rel}" || [[ -z "${TRACKED_MODULES["${module}"]+x}" ]]; then
+      printf 'check-proofs: %q was built but is not a tracked module of a declared library\n' "${module}" >&2
+      return 1
+    fi
+    BUILT_MODULES["${module}"]=1
+  done <"${oleans}"
+  for lib in "${SELECTED_LIBS[@]}"; do
+    settings="$(lib_settings "${root}" "${lib}")" || return 1
+    srcdir="${settings%%$'\n'*}"
+    list_modules "${root}" "${lib}" "${srcdir}" >"${mods}" || return 1
+    while IFS= read -r -d '' module; do
+      if ! is_plain_module "${module}" || [[ -z "${BUILT_MODULES["${module}"]+x}" ]]; then
+        printf 'check-proofs: %q is tracked but was not built\n' "${module}" >&2
+        return 1
+      fi
+    done <"${mods}"
+  done
 }
 
 # Checks one library; adds its module and declaration counts to MODULES_DONE and DECLS_DONE.
@@ -214,11 +280,8 @@ check_lib() {
   if [[ "${settings}" == *$'\n'* ]]; then
     mapfile -t options <<<"${settings#*$'\n'}"
   fi
-  local listing
-  listing="$(list_modules "${root}" "${lib}" "${srcdir}")" || return 1
-  if [[ -n "${listing}" ]]; then
-    mapfile -t modules <<<"${listing}"
-  fi
+  list_modules "${root}" "${lib}" "${srcdir}" >"${WORK_DIR}/lib-modules" || return 1
+  mapfile -d '' -t modules <"${WORK_DIR}/lib-modules"
   for module in "${modules[@]}"; do
     found=1
     run_mode "${module}" replay || {
@@ -268,6 +331,16 @@ main() {
   }
   root="$(cd "${root}" && pwd)" || return 1
   SCRIPT_DIR="$(script_dir)" || return 1
+  WORK_DIR="$(mktemp -d)" || return 1
+  (
+    trap 'rm -rf "${WORK_DIR}"' EXIT
+    run_gate "${stage1}" "${root}" "${want_lib}"
+  )
+}
+
+# The gate proper: stage 1, library selection, build, inventory, then the per-module checks.
+run_gate() {
+  local stage1="$1" root="$2" want_lib="$3"
 
   if [[ "${stage1}" -eq 1 ]]; then
     python3 -I "${SCRIPT_DIR}/check_project_readmes.py" --root "${root}" --stage 1 || return 1
@@ -275,15 +348,18 @@ main() {
 
   local listing
   listing="$(python3 -I "${SCRIPT_DIR}/check_project_readmes.py" --root "${root}" --list-libs)" || return 1
-  local -a libs=()
   local lib
+  local -a libs=()
+  ALL_LIBS=()
   if [[ -n "${listing}" ]]; then
     while IFS= read -r lib; do
+      ALL_LIBS+=("${lib}")
       if [[ -z "${want_lib}" || "${lib}" == "${want_lib}" ]]; then
         libs+=("${lib}")
       fi
     done <<<"${listing}"
   fi
+  SELECTED_LIBS=("${libs[@]}")
   if [[ -n "${want_lib}" && "${#libs[@]}" -eq 0 ]]; then
     # A misspelt or stale library must not read as "nothing to check", even when
     # the lakefile declares no library at all.
@@ -302,6 +378,7 @@ main() {
     return 1
   }
   build_libs "${root}" "${libs[@]}" || return 1
+  check_built_inventory "${root}" || return 1
 
   (
     cd "${root}" || exit 1

@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
@@ -115,6 +116,8 @@ class Case:
     outside: dict[str, str] = field(default_factory=dict)
     symlinks: dict[str, str] = field(default_factory=dict)
     untracked: dict[str, str] = field(default_factory=dict)
+    # Runs on the project after `git add`, before the script (a two-phase build).
+    setup: Callable[[Path], None] | None = None
 
 
 # A path-required package whose library has the project library's own root name: Lake puts it
@@ -124,11 +127,73 @@ DEP_LAKEFILE = (
 )
 REQUIRE_DEP = '\n[[require]]\nname = "dep"\npath = "dep"\n'
 
+# The `debug.skipKernelTC` option name is assembled at run time, so no syntax-mode scan or
+# token filter can see it.
+KERNEL_BYPASS_ASSEMBLED = """import Lean
+open Lean in
+run_cmd Lean.Elab.Command.liftCoreM <| withOptions (fun o => o.setBool ((`debug).str ("skip" ++ "KernelTC")) true) <| Lean.addDecl (.thmDecl {name := `bad, levelParams := [], type := Lean.mkConst ``False, value := Lean.mkConst ``True.intro})
+theorem oops : 1 = 2 := bad.elim
+"""
+
+# A directory named `X<newline>probe` under `probe/Probe/`, a decoy regular file `X` beside it,
+# and a clean tracked `Evil.lean`: the real module's path, printed one per line, reads as the
+# two tracked-looking paths `probe/Probe/X` and `probe/Probe/Evil.lean`, while `git ls-files`
+# C-quotes the real path away.
+NEWLINE_DIR = "X\nprobe"
+
+
+def stale_olean_of_removed_lib(project):
+    """Build a second library `Other`, then remove it from the lakefile and from git.
+
+    `Probe.lean` keeps importing `Other.Sibling`, so the build still finds its `.olean`,
+    which nothing tracked now backs.
+    """
+    lakefile = project / "lakefile.toml"
+    original = lakefile.read_text(encoding="utf-8")
+    other = project / "other" / "Other"
+    other.mkdir(parents=True)
+    (project / "other" / "Other.lean").write_text(
+        "import Other.Sibling\n", encoding="utf-8"
+    )
+    (other / "Sibling.lean").write_text(KERNEL_BYPASS_ASSEMBLED, encoding="utf-8")
+    lakefile.write_text(
+        original
+        + '\n[[lean_lib]]\nname = "Other"\nsrcDir = "other"\nglobs = ["Other.*"]\n',
+        encoding="utf-8",
+    )
+    run(["git", "add", "-A"], project)
+    run(["lake", "build", "Probe", "Other"], project)
+    lakefile.write_text(original, encoding="utf-8")
+    run(["git", "rm", "-r", "-q", "-f", "other"], project)
+
+
 NOT_TRACKED = (
     "is not a tracked, non-symlink module; commit it as a regular file or remove it"
 )
 
 CASES = {
+    "newline_dir_module": Case(
+        files={
+            "Probe.lean": "theorem ok : True := trivial\n",
+            "Probe/Evil.lean": CLEAN,
+        },
+        rc=1,
+        wants=("was built but is not a tracked module of a declared library",),
+        outside={
+            f"probe/Probe/{NEWLINE_DIR}/Probe/Evil.lean": KERNEL_BYPASS_ASSEMBLED,
+            "probe/Probe/X": "decoy\n",
+        },
+    ),
+    "stale_olean": Case(
+        files={"Probe.lean": "import Other.Sibling\ntheorem ok : True := trivial\n"},
+        rc=1,
+        # Which of `Other` and `Other.Sibling` is named first follows directory order.
+        wants=(
+            "check-proofs: Other",
+            " was built but is not a tracked module of a declared library",
+        ),
+        setup=stale_olean_of_removed_lib,
+    ),
     "dir_symlink_module": Case(
         files={"Probe.lean": "import Probe.Fx.Evil\n"},
         rc=1,
@@ -321,6 +386,8 @@ def run_case(name):
         run(["git", "add", "-A"], project)
         for rel, text in spec.untracked.items():
             (project / rel).write_text(text, encoding="utf-8")
+        if spec.setup is not None:
+            spec.setup(project)
         prebuild = None
         if spec.prebuild_rc is not None:
             prebuild = run(["lake", "build", "--wfail"], project)
@@ -382,6 +449,11 @@ if [ "$1" = env ]; then
   [ -n "$STUB_ENV_OUT" ] && printf '%s\\n' "$STUB_ENV_OUT"
   exit "${STUB_ENV_RC:-0}"
 fi
+# A build leaves one `.olean` per module in STUB_BUILT, as lake does.
+if [ "$1" = build ]; then
+  mkdir -p "$STUB_ROOT/.lake/build/lib/lean"
+  for m in $STUB_BUILT; do : > "$STUB_ROOT/.lake/build/lib/lean/$m.olean"; done
+fi
 exit 0
 """
 LAKEFILE_ONE_LIB = 'name = "p"\ndefaultTargets = ["Foo"]\n\n[[lean_lib]]\nname = "Foo"\nsrcDir = "foo"\n'
@@ -429,6 +501,8 @@ class CheckProofsStubs(unittest.TestCase):
         env = {k: v for k, v in clean_env().items() if k != "CI"}
         env["PATH"] = f"{self.bin}:{SYSTEM_PATH}" if with_stub else SYSTEM_PATH
         env["STUB_LOG"] = str(self.log)
+        env["STUB_ROOT"] = str(self.root)
+        env["STUB_BUILT"] = "Foo"
         env["HOME"] = str(self.home)
         for name in ("CONFIG", "CACHE", "DATA", "STATE"):
             env[f"XDG_{name}_HOME"] = str(self.home / name.lower())
@@ -560,6 +634,12 @@ class CheckProofsStubs(unittest.TestCase):
 
     def test_untracked_lean_in_sibling_dir_is_ignored(self):
         self.assert_not_refused_by_lake_visible_check(["foo/Other/Sibling.lean"])
+
+    def test_tracked_module_without_olean_fails(self):
+        self.git_root()
+        rc, out, err = self.run_script("--no-stage1", STUB_BUILT="")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("check-proofs: Foo is tracked but was not built", err)
 
 
 if __name__ == "__main__":

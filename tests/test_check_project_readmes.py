@@ -84,6 +84,12 @@ def dep_entry(name: str = "batteries", **changes: Any) -> dict[str, Any]:
     return {**entry, **changes}
 
 
+def fake_tracked(root: Path) -> list[str]:
+    """Stands in for `git ls-files` where `subprocess.Popen` is faked: one module
+    under each declared library, so only stage 2's calls are counted."""
+    return [f"{src}/{lib}/Basic.lean" for lib, src in cpr.declared_libs(root)]
+
+
 MISMATCH_MESSAGE = (
     "lake-manifest.json: mathlib entry does not match the pinned requirement"
 )
@@ -184,6 +190,13 @@ def mutate(text: str, old: str, new: str) -> str:
     return text.replace(old, new, 1)
 
 
+def needs_module(lib: str, src: str) -> str:
+    return (
+        f"lakefile.toml: library {lib} needs at least one module under {src}/{lib}/; "
+        f'globs = ["{lib}.*"] requires the directory'
+    )
+
+
 def bad_src(lib: str, src: str) -> str:
     return (
         f"lakefile.toml: library {lib} has srcDir {src}, expected a kebab-case "
@@ -241,6 +254,9 @@ class RepoCase(unittest.TestCase):
         self.libs.append((lib, name))
         self.write_lakefile()
         self.write(f"{name}/{lib}.lean", "")
+        # `globs = ["<Lib>.*"]` needs the directory, so a library has a tracked module.
+        self.write(f"{name}/{lib}/Basic.lean", "")
+        self.track(f"{name}/{lib}/Basic.lean")
         self.write(f"{name}/README.md", good_readme(name, lib))
         self.write(f"{name}/CLAUDE.md", f"# {name}\n")
         self.write(f".github/workflows/{name}.yml", f"name: {name}\n")
@@ -415,6 +431,51 @@ class GlobsTests(StructureCase):
             libs=_lib_block("Euclid", 'srcDir = "euclid"\nglobs = "Euclid.*"\n')
         )
         self.assertIn(self.wrong(), self.findings())
+
+
+class ModuleDirectoryTests(StructureCase):
+    """`globs = ["<Lib>.*"]` makes Lake fail on a missing `<srcDir>/<Lib>/`, and git
+    cannot track an empty directory, so a tracked module must live there."""
+
+    NEEDS = (
+        "lakefile.toml: library Euclid needs at least one module under euclid/Euclid/; "
+        'globs = ["Euclid.*"] requires the directory'
+    )
+
+    def single_file_library(self) -> None:
+        self.project("euclid")
+        self.git("rm", "-q", "--cached", "euclid/Euclid/Basic.lean")
+        (self.root / "euclid/Euclid/Basic.lean").unlink()
+        (self.root / "euclid/Euclid").rmdir()
+
+    def test_library_with_only_its_root_file_fails(self) -> None:
+        self.single_file_library()
+        self.write("euclid/Euclid.lean")
+        self.track("euclid/Euclid.lean")
+        self.assertEqual(self.findings(), [self.NEEDS])
+
+    def test_tracked_module_passes(self) -> None:
+        self.project("euclid")
+        self.write("euclid/Euclid/A.lean")
+        self.track("euclid/Euclid/A.lean")
+        self.assertEqual(self.findings(), [])
+
+    def test_untracked_module_does_not_count(self) -> None:
+        self.single_file_library()
+        self.write("euclid/Euclid/A.lean")
+        self.assertEqual(self.findings(), [self.NEEDS])
+
+    def test_module_under_a_sibling_directory_does_not_count(self) -> None:
+        self.single_file_library()
+        self.write("euclid/EuclidX/A.lean")
+        self.track("euclid/EuclidX/A.lean")
+        self.assertIn(self.NEEDS, self.findings())
+
+    def test_non_lean_file_does_not_count(self) -> None:
+        self.single_file_library()
+        self.write("euclid/Euclid/notes.txt")
+        self.track("euclid/Euclid/notes.txt")
+        self.assertEqual(self.findings(), [self.NEEDS])
 
 
 class OrphanTests(StructureCase):
@@ -992,6 +1053,11 @@ class ProjectListTests(RepoCase):
             cpr.check_project_list(self.root),
             [
                 bad_src("Euclid", "elsewhere"),
+                needs_module("Euclid", "elsewhere"),
+                (
+                    "euclid/Euclid/Basic.lean: .lean file outside every library; "
+                    "it would never be compiled or checked"
+                ),
                 "euclid/Euclid.lean: no [[lean_lib]] declares Euclid",
                 ".github/workflows/euclid.yml has no project euclid",
             ],
@@ -1014,6 +1080,7 @@ class ProjectListTests(RepoCase):
             cpr.check_project_list(self.root),
             [
                 bad_src("fermatLittle", "fermat-little"),
+                needs_module("fermatLittle", "fermat-little"),
             ],
         )
 
@@ -1022,7 +1089,7 @@ class ProjectListTests(RepoCase):
         self.write("lakefile.toml", SCAFFOLD_LAKEFILE)
         self.assertEqual(
             cpr.check_project_list(self.root),
-            [bad_src("MathProofs", ".")],
+            [bad_src("MathProofs", "."), needs_module("MathProofs", ".")],
         )
 
     def test_non_kebab_dir_is_not_flagged(self) -> None:
@@ -1362,7 +1429,7 @@ class MainTests(RepoCase):
         with (
             mock.patch.object(cpr.subprocess, "Popen", run),
             mock.patch.object(cpr.shutil, "which", return_value="/fake/lake"),
-            mock.patch.object(cpr, "_tracked_lean_files", return_value=[]),
+            mock.patch.object(cpr, "_tracked_lean_files", side_effect=fake_tracked),
         ):
             result = self.run_main()[:2]
         self.assertEqual(result, (0, "1 projects checked, 1 cells resolved\n"))
@@ -2696,7 +2763,9 @@ class FakeStageTwoTests(RepoCase):
     def setUp(self) -> None:
         super().setUp()
         # The fake Popen would also answer the orphan rule's `git ls-files`.
-        patcher = mock.patch.object(cpr, "_tracked_lean_files", return_value=[])
+        patcher = mock.patch.object(
+            cpr, "_tracked_lean_files", side_effect=fake_tracked
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
 

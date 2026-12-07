@@ -255,6 +255,19 @@ def _in_library(path: str, lib: str, src: str) -> bool:
     return path == f"{base}{lib}.lean" or path.startswith(f"{base}{lib}/")
 
 
+def _module_dir_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """`globs = ["<Lib>.*"]` makes Lake fail when `<srcDir>/<Lib>/` does not exist
+    and git cannot track an empty directory, so each library needs a tracked module
+    under it."""
+    tracked = _tracked_lean_files(root)
+    return [
+        f"lakefile.toml: library {lib} needs at least one module under {src}/{lib}/; "
+        f'globs = ["{lib}.*"] requires the directory'
+        for lib, src in libs
+        if not any(path.startswith(f"{src}/{lib}/") for path in tracked)
+    ]
+
+
 def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     return [
         f"{_printable(path)}: .lean file outside every library; it would never be "
@@ -493,6 +506,7 @@ def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
     return (
         _lib_findings(libs, entries)
+        + _module_dir_findings(root, libs)
         + _orphan_findings(root, libs)
         + _token_scan(root, libs)
         + _require_findings(root)

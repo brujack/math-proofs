@@ -18,6 +18,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
@@ -95,113 +96,123 @@ LEAN_OPTIONS_LAKEFILE = (
 )
 
 
-def case(files, rc, *wants, extra="", prebuild_rc=None, replayed=None, summary=None):
-    return {
-        "files": files,
-        "rc": rc,
-        "wants": list(wants),
-        "extra": extra,
-        "prebuild_rc": prebuild_rc,
-        "replayed": replayed,
-        "summary": summary,
-    }
+@dataclass(frozen=True)
+class Case:
+    """One probe: the files it writes, the expected script rc and what the output must show."""
+
+    files: dict[str, str]
+    rc: int
+    wants: tuple[str, ...] = ()
+    extra: str = ""
+    prebuild_rc: int | None = None
+    replayed: dict[str, int] | None = None
+    summary: str | None = None
 
 
 CASES = {
-    "clean": case(
-        {"Probe.lean": "import Probe.Sub\n", "Probe/Sub.lean": CLEAN},
-        0,
+    "clean": Case(
+        files={"Probe.lean": "import Probe.Sub\n", "Probe/Sub.lean": CLEAN},
+        rc=0,
         replayed={"Probe": 1, "Probe.Sub": 1},
         summary=f"check-proofs: 2 modules replayed, 3 declarations, axioms within {AXIOM_SET}",
     ),
-    "axiom_used": case(
-        {"Probe.lean": "axiom bad : False\ntheorem t : False := bad\n"},
-        1,
-        "axiom bad not permitted",
+    "axiom_used": Case(
+        files={"Probe.lean": "axiom bad : False\ntheorem t : False := bad\n"},
+        rc=1,
+        wants=("axiom bad not permitted",),
     ),
-    "native": case(
-        {"Probe.lean": "theorem t : 2 + 2 = 4 := by native_decide\n"}, 1, "_native"
+    "native": Case(
+        files={"Probe.lean": "theorem t : 2 + 2 = 4 := by native_decide\n"},
+        rc=1,
+        wants=("_native",),
     ),
-    "sorry": case(
-        {"Probe.lean": "theorem t : False := sorry\n"},
-        1,
-        "declaration uses `sorry`",
+    "sorry": Case(
+        files={"Probe.lean": "theorem t : False := sorry\n"},
+        rc=1,
+        wants=("declaration uses `sorry`",),
     ),
-    "kernel_bypass": case(
-        {"Probe.lean": KERNEL_BYPASS}, 1, "(kernel) declaration type mismatch"
+    "kernel_bypass": Case(
+        files={"Probe.lean": KERNEL_BYPASS},
+        rc=1,
+        wants=("(kernel) declaration type mismatch",),
     ),
-    "submodule": case(
-        {
+    "submodule": Case(
+        files={
             "Probe.lean": "theorem ok : True := trivial\n",
             "Probe/Sub.lean": "axiom bad : False\ntheorem subthm : False := bad\n",
         },
-        1,
-        "subthm: axiom bad not permitted",
+        rc=1,
+        wants=("subthm: axiom bad not permitted",),
     ),
-    "empty": case({"Probe.lean": "-- nothing here\n"}, 1, "0 declarations found"),
-    "import_only_root": case(
-        {
+    "empty": Case(
+        files={"Probe.lean": "-- nothing here\n"}, rc=1, wants=("0 declarations found",)
+    ),
+    "import_only_root": Case(
+        files={
             "Probe.lean": "import Probe.Sub\n",
             "Probe/Sub.lean": "theorem ok : True := trivial\n",
         },
-        0,
+        rc=0,
     ),
-    "prelude_shadow": case(
-        {"Probe.lean": PRELUDE_SHADOW}, 1, "rh: axiom propext not permitted"
+    "prelude_shadow": Case(
+        files={"Probe.lean": PRELUDE_SHADOW},
+        rc=1,
+        wants=("rh: axiom propext not permitted",),
     ),
-    "module_private_axiom": case(
-        {
+    "module_private_axiom": Case(
+        files={
             "Probe.lean": "module\npublic axiom bad : False\ntheorem oops : False := bad\npublic theorem ok : True := trivial\n"
         },
-        1,
-        "axiom bad not permitted",
+        rc=1,
+        wants=("axiom bad not permitted",),
     ),
-    "module_private_native": case(
-        {
+    "module_private_native": Case(
+        files={
             "Probe.lean": "module\nprivate theorem t : 2 + 2 = 4 := by native_decide\npublic theorem ok : True := trivial\n"
         },
-        1,
-        "_native",
+        rc=1,
+        wants=("_native",),
     ),
-    "example_cmd": case(
-        {"Probe.lean": "theorem a : True := trivial\nexample : 1 = 1 := rfl\n"},
-        1,
-        "forbidden command example",
+    "example_cmd": Case(
+        files={"Probe.lean": "theorem a : True := trivial\nexample : 1 = 1 := rfl\n"},
+        rc=1,
+        wants=("forbidden command example",),
     ),
-    "unsafe_decl": case(
-        {"Probe.lean": "theorem a : True := trivial\nunsafe def u : Nat := 0\n"},
-        1,
-        "forbidden command unsafe",
+    "unsafe_decl": Case(
+        files={"Probe.lean": "theorem a : True := trivial\nunsafe def u : Nat := 0\n"},
+        rc=1,
+        wants=("forbidden command unsafe",),
     ),
-    "local_syntax": case({"Probe.lean": LOCAL_SYNTAX}, 1, "forbidden command example"),
-    "kernel_bypass_hidden": case(
-        {"Probe.lean": KERNEL_BYPASS_HIDDEN},
-        1,
-        "Probe replay failed",
-        "(kernel) declaration type mismatch",
+    "local_syntax": Case(
+        files={"Probe.lean": LOCAL_SYNTAX}, rc=1, wants=("forbidden command example",)
     ),
-    "dotted_options": case(
-        {"Probe.lean": CLEAN},
-        0,
-        extra=DOTTED_OPTIONS_LAKEFILE,
-        prebuild_rc=0,
+    "kernel_bypass_hidden": Case(
+        files={"Probe.lean": KERNEL_BYPASS_HIDDEN},
+        rc=1,
+        wants=(
+            "Probe replay failed",
+            "(kernel) declaration type mismatch",
+        ),
     ),
-    "options_package_level": case(
-        {"Probe.lean": OPTION_DEPENDENT},
-        0,
+    "dotted_options": Case(
+        files={"Probe.lean": CLEAN}, rc=0, extra=DOTTED_OPTIONS_LAKEFILE, prebuild_rc=0
+    ),
+    "options_package_level": Case(
+        files={"Probe.lean": OPTION_DEPENDENT},
+        rc=0,
         extra=PACKAGE_OPTIONS_LAKEFILE,
         prebuild_rc=0,
     ),
-    "guard_msgs_sorry": case(
-        {"Probe.lean": GUARD_MSGS_SORRY},
-        1,
-        "sorryAx",
+    "guard_msgs_sorry": Case(
+        files={"Probe.lean": GUARD_MSGS_SORRY},
+        rc=1,
+        wants=("sorryAx",),
         extra=LEAN_OPTIONS_LAKEFILE,
         prebuild_rc=0,
     ),
-    "options_passed": case(
-        {"Probe.lean": OPTION_DEPENDENT},
-        0,
+    "options_passed": Case(
+        files={"Probe.lean": OPTION_DEPENDENT},
+        rc=0,
         extra=LEAN_OPTIONS_LAKEFILE,
         prebuild_rc=0,
     ),
@@ -234,17 +245,17 @@ def run_case(name):
         shutil.copytree(FIXTURE, project)
         # The `Probe.*` glob walks `probe/Probe/`, and git cannot track an empty directory.
         (project / "probe" / "Probe").mkdir()
-        if spec["extra"]:
+        if spec.extra:
             with (project / "lakefile.toml").open("a", encoding="utf-8") as lakefile:
-                lakefile.write(spec["extra"])
-        for rel, text in spec["files"].items():
+                lakefile.write(spec.extra)
+        for rel, text in spec.files.items():
             path = project / "probe" / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         run(["git", "init", "-q"], project)
         run(["git", "add", "-A"], project)
         prebuild = None
-        if spec["prebuild_rc"] is not None:
+        if spec.prebuild_rc is not None:
             prebuild = run(["lake", "build", "--wfail"], project)
         script = run(["bash", str(SCRIPT), "--no-stage1", str(project)], project)
     return {"prebuild": prebuild, "script": script}
@@ -267,22 +278,22 @@ class CheckProofsProbes(unittest.TestCase):
     def check_case(self, name):
         spec = CASES[name]
         result = self.results[name]
-        if spec["prebuild_rc"] is not None:
+        if spec.prebuild_rc is not None:
             rc, out, err = result["prebuild"]
             self.assertEqual(
-                rc, spec["prebuild_rc"], f"{name}: lake build --wfail\n{out}\n{err}"
+                rc, spec.prebuild_rc, f"{name}: lake build --wfail\n{out}\n{err}"
             )
         rc, out, err = result["script"]
         shown = f"{name}: rc={rc}\nstdout:\n{out}\nstderr:\n{err}"
-        self.assertEqual(rc, spec["rc"], shown)
-        for want in spec["wants"]:
+        self.assertEqual(rc, spec.rc, shown)
+        for want in spec.wants:
             self.assertIn(want, out + err, shown)
-        if spec["replayed"] is not None:
+        if spec.replayed is not None:
             lines = out.splitlines()
-            for module, count in spec["replayed"].items():
+            for module, count in spec.replayed.items():
                 self.assertEqual(lines.count(f"replayed {module}"), count, shown)
-        if spec["summary"] is not None:
-            self.assertIn(spec["summary"], out.splitlines(), shown)
+        if spec.summary is not None:
+            self.assertIn(spec.summary, out.splitlines(), shown)
 
 
 def _make_test(name):

@@ -662,6 +662,33 @@ class ManifestInheritedTests(StructureCase):
         url = "https://github.com/leanprover-community/../someone/mathlib4"
         self.assertEqual(self.check(mathlib_entry(url=url)), [self.MISMATCH])
 
+    def test_mathlib_fork_under_an_allowed_owner_fails(self) -> None:
+        for url in (
+            "https://github.com/leanprover-community/mathlib4-fork",
+            "https://github.com/leanprover/mathlib4",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.check(mathlib_entry(url=url)), [self.MISMATCH])
+
+    def test_non_string_config_file_fails_without_crashing(self) -> None:
+        for value in ([], {}, ["lakefile.toml"]):
+            with self.subTest(value=value):
+                self.only_refused("evil", configFile=value)
+
+    def test_url_that_urlsplit_normalises_fails(self) -> None:
+        good = "https://github.com/leanprover-community/evil"
+        for url in (
+            good + "\n",
+            "https://github.com/leanprover-community/ev\til",
+            " " + good,
+            "\x00" + good,
+            good + "?",
+            good + "#",
+            "HTTPS://github.com/leanprover-community/evil",
+        ):
+            with self.subTest(url=url):
+                self.only_refused("evil", url=url)
+
     def test_package_without_url_fails(self) -> None:
         evil = dep_entry("evil")
         del evil["url"]

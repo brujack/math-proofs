@@ -330,8 +330,11 @@ def _url_ok(url: object) -> bool:
     except ValueError:
         return False
     segments = parts.path.split("/")
+    # `urlsplit` silently drops tabs and newlines and lower-cases the scheme, so the
+    # URL Lake would fetch could differ from the one checked: demand the exact string.
     return (
-        parts.scheme == "https"
+        url == f"https://github.com/{'/'.join(segments[1:])}"
+        and parts.scheme == "https"
         and parts.netloc == "github.com"
         and not parts.query
         and not parts.fragment
@@ -350,6 +353,7 @@ def _entry_ok(pkg: dict[str, object]) -> bool:
         and pkg["type"] == "git"
         and pkg["subDir"] is None
         and pkg["manifestFile"] == "lake-manifest.json"
+        and isinstance(pkg["configFile"], str)
         and pkg["configFile"] in CONFIG_FILES
         and _url_ok(pkg["url"])
     )

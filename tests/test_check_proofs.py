@@ -207,8 +207,8 @@ CASES = {
         files={"Probe.lean": "import Probe.Fx.Evil\n"},
         rc=1,
         wants=(f"probe/Probe/Fx/Evil.lean {NOT_TRACKED}",),
-        outside={"tests/fx/Evil.lean": KERNEL_BYPASS},
-        symlinks={"probe/Probe/Fx": "../../tests/fx"},
+        outside={"tests/fixtures/Evil.lean": KERNEL_BYPASS},
+        symlinks={"probe/Probe/Fx": "../../tests/fixtures"},
     ),
     "file_symlink_module": Case(
         files={"Probe.lean": "theorem ok : True := trivial\n"},
@@ -293,7 +293,7 @@ CASES = {
     ),
     "module_private_native": Case(
         files={
-            "Probe.lean": "module\nprivate theorem t : 2 + 2 = 4 := by native_decide\npublic theorem ok : True := trivial\n"
+            "Probe.lean": "module\nprivate theorem t : 2 + 2 = 4 := by decide +native\npublic theorem ok : True := trivial\n"
         },
         rc=1,
         wants=("_native",),
@@ -304,7 +304,7 @@ CASES = {
         wants=("forbidden command example",),
     ),
     "unsafe_decl": Case(
-        files={"Probe.lean": "theorem a : True := trivial\nunsafe def u : Nat := 0\n"},
+        files={"Probe.lean": "theorem a : True := trivial\nunsafe def f : Nat := 1\n"},
         rc=1,
         wants=("forbidden command unsafe",),
     ),

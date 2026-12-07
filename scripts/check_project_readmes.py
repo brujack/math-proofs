@@ -239,17 +239,25 @@ def _tracked_lean_files(root: Path) -> list[str]:
     if done.returncode != 0:
         detail = done.stderr.decode("utf-8", "replace").strip()
         raise InputError(f"git ls-files failed in {root}: {detail}")
-    return [p for p in done.stdout.decode("utf-8").split("\0") if p]
+    return [os.fsdecode(p) for p in done.stdout.split(b"\0") if p]
+
+
+def _printable(path: str) -> str:
+    """`path` with undecodable bytes shown as `\\udcXX` escapes, so a finding about a
+    non-UTF-8 filename can be printed."""
+    return path.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _in_library(path: str, lib: str, src: str) -> bool:
-    base = "" if src == "." else f"{src}/"
+    # srcDir "." is already a layout finding (`_valid_lib`), so it needs no case here.
+    base = f"{src}/"
     return path == f"{base}{lib}.lean" or path.startswith(f"{base}{lib}/")
 
 
 def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     return [
-        f"{path}: .lean file outside every library; it would never be compiled or checked"
+        f"{_printable(path)}: .lean file outside every library; it would never be "
+        "compiled or checked"
         for path in _tracked_lean_files(root)
         if not path.startswith(ORPHAN_EXEMPT_PREFIX)
         and path not in ORPHAN_EXEMPT_FILES
@@ -257,43 +265,88 @@ def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     ]
 
 
+MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
+DEPENDENCY_URL_PREFIXES = (
+    "https://github.com/leanprover-community/",
+    "https://github.com/leanprover/",
+)
+
+
+def _pinned_rev(root: Path) -> str | None:
+    """The lakefile's mathlib `rev` when its `[[require]]` is exactly the pinned
+    mathlib, else None. A missing lakefile has no require, so it fails closed."""
+    requires = _lakefile(root).get("require", [])
+    if not isinstance(requires, list) or len(requires) != 1:
+        return None
+    require = requires[0]
+    if not isinstance(require, dict) or set(require) != {"name", "scope", "rev"}:
+        return None
+    rev = require.get("rev")
+    if (
+        require.get("name") != "mathlib"
+        or require.get("scope") != "leanprover-community"
+        or not isinstance(rev, str)
+        or MATHLIB_REV_RE.fullmatch(rev) is None
+    ):
+        return None
+    return rev
+
+
 def _require_findings(root: Path) -> list[str]:
     """Only the pinned mathlib may be required, and the manifest may hold no package
     but mathlib's own dependencies; any other source would put unreviewed code into
-    the proof build. An absent lakefile has nothing to pin."""
+    the proof build."""
+    rev = _pinned_rev(root)
     findings = []
-    lakefile = _lakefile(root)
-    if lakefile:
-        requires = lakefile.get("require", [])
-        pinned = (
-            isinstance(requires, list)
-            and len(requires) == 1
-            and isinstance(requires[0], dict)
-            and set(requires[0]) == {"name", "scope", "rev"}
-            and requires[0]["name"] == "mathlib"
-            and requires[0]["scope"] == "leanprover-community"
-            and isinstance(requires[0]["rev"], str)
-            and MATHLIB_REV_RE.fullmatch(requires[0]["rev"]) is not None
-        )
-        if not pinned:
-            findings.append(
-                "lakefile.toml: only the pinned mathlib requirement is allowed"
-            )
-    return findings + _manifest_findings(root)
+    if rev is None:
+        findings.append("lakefile.toml: only the pinned mathlib requirement is allowed")
+    return findings + _manifest_findings(root, rev)
 
 
-def _manifest_findings(root: Path) -> list[str]:
+def _mathlib_matches(pkg: dict[str, object], rev: str | None) -> bool:
+    return (
+        rev is not None
+        and pkg.get("type") == "git"
+        and pkg.get("url") == MATHLIB_URL
+        and pkg.get("rev") == rev
+        and pkg.get("inputRev") == rev
+        and pkg.get("inherited") is False
+    )
+
+
+def _dependency_ok(pkg: dict[str, object]) -> bool:
+    url = pkg.get("url")
+    return (
+        pkg.get("inherited") is True
+        and pkg.get("type") == "git"
+        and isinstance(url, str)
+        and url.startswith(DEPENDENCY_URL_PREFIXES)
+    )
+
+
+def _manifest_findings(root: Path, rev: str | None) -> list[str]:
+    """The manifest's mathlib entry must match the lakefile's pin and every other
+    package must be a git dependency of mathlib's own organizations. A missing
+    manifest passes: `lake` has not resolved anything yet."""
     try:
         data = json.loads((root / "lake-manifest.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as err:
         raise InputError(f"lake-manifest.json: {err}") from err
-    return [
+    packages = _entries(data, "packages", "package", "lake-manifest.json")
+    mathlib = [pkg for pkg in packages if pkg["name"] == "mathlib"]
+    findings = []
+    if len(mathlib) != 1 or not _mathlib_matches(mathlib[0], rev):
+        findings.append(
+            "lake-manifest.json: mathlib entry does not match the pinned requirement"
+        )
+    findings += [
         f"lake-manifest.json: package {pkg['name']} is not inherited from mathlib"
-        for pkg in _entries(data, "packages", "package", "lake-manifest.json")
-        if pkg["name"] != "mathlib" and pkg.get("inherited") is not True
+        for pkg in packages
+        if pkg["name"] != "mathlib" and not _dependency_ok(pkg)
     ]
+    return findings
 
 
 def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:

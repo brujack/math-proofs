@@ -147,16 +147,19 @@ class RepoCase(unittest.TestCase):
         self.libs: list[tuple[str, str]] = []
         self.git("init", "-q")
 
-    def git(self, *args: str) -> None:
-        """Run git in the fixture root without the repository variables a hook exports."""
+    def git(self, *args: str, input: bytes | None = None) -> bytes:
+        """Run git in the fixture root without the repository variables a hook
+        exports; returns its stdout."""
         env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
-        subprocess.run(
+        done = subprocess.run(
             ["git", "-C", str(self.root), *args],
             check=True,
             env=env,
-            stdin=subprocess.DEVNULL,
+            input=input,
+            stdin=None if input is not None else subprocess.DEVNULL,
             capture_output=True,
         )
+        return done.stdout
 
     def track(self, *rels: str) -> None:
         """Stage fixture files so `git ls-files` lists them."""
@@ -420,6 +423,14 @@ class OrphanTests(StructureCase):
         with mock.patch.dict(os.environ, ceiling), self.assertRaises(cpr.InputError):
             self.findings()
 
+    def test_non_utf8_tracked_name_is_reported_not_a_crash(self) -> None:
+        self.project("euclid")
+        name = os.fsdecode(b"\xff.lean")
+        # Plumbing, not a file: some filesystems refuse a non-UTF-8 name.
+        blob = self.git("hash-object", "-w", "--stdin", input=b"").decode().strip()
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        self.assertIn(self.orphan("\\udcff.lean"), self.findings())
+
     def test_git_vars_are_stripped(self) -> None:
         self.project("euclid")
         self.write("Stray.lean")
@@ -488,39 +499,141 @@ class RequireTests(StructureCase):
             '\n[[require]]\nname = "mathlib"\nscope = "leanprover-community"\n'
         )
 
-    def test_missing_lakefile_is_not_a_require_finding(self) -> None:
-        self.assertEqual(self.findings(), [])
+    def test_missing_lakefile_fails_closed(self) -> None:
+        self.assertEqual(self.findings(), [self.ONLY])
+
+    def test_non_string_rev_fails(self) -> None:
+        self.refused(
+            MATHLIB_REQUIRE.replace('"fc4f59e577feb1a4956671bc04ac18aaaf8cd842"', "123")
+        )
+
+    def test_forty_one_hex_rev_fails(self) -> None:
+        self.refused(
+            MATHLIB_REQUIRE.replace(
+                "fc4f59e577feb1a4956671bc04ac18aaaf8cd842", "a" * 41
+            )
+        )
+
+    def test_non_hex_forty_char_rev_fails(self) -> None:
+        self.refused(MATHLIB_REQUIRE.replace("fc4f59e577", "gc4f59e577"))
+
+
+REV = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
+MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
+
+
+def mathlib_entry(**changes: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "name": "mathlib",
+        "type": "git",
+        "url": MATHLIB_URL,
+        "rev": REV,
+        "inputRev": REV,
+        "inherited": False,
+    }
+    return {**entry, **changes}
+
+
+def dep_entry(name: str = "batteries", **changes: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "name": name,
+        "type": "git",
+        "url": f"https://github.com/leanprover-community/{name}",
+        "rev": "b4b25a3886a16daacaf6615c2eea7170a6e8f458",
+        "inputRev": "main",
+        "inherited": True,
+    }
+    return {**entry, **changes}
 
 
 class ManifestInheritedTests(StructureCase):
+    MISMATCH = "lake-manifest.json: mathlib entry does not match the pinned requirement"
+
     def manifest(self, *packages: dict[str, Any]) -> None:
         self.write("lake-manifest.json", json.dumps({"packages": list(packages)}))
 
     def refused(self, name: str) -> str:
         return f"lake-manifest.json: package {name} is not inherited from mathlib"
 
-    def test_inherited_packages_pass(self) -> None:
+    def check(self, *packages: dict[str, Any]) -> list[str]:
         self.project("euclid")
-        self.manifest(
-            {"name": "mathlib", "inherited": False},
-            {"name": "batteries", "inherited": True},
+        self.manifest(*packages)
+        return self.findings()
+
+    def test_pinned_mathlib_and_inherited_packages_pass(self) -> None:
+        self.assertEqual(
+            self.check(
+                mathlib_entry(),
+                dep_entry(),
+                dep_entry("Cli", url="https://github.com/leanprover/lean4-cli"),
+            ),
+            [],
         )
-        self.assertEqual(self.findings(), [])
 
     def test_non_inherited_package_fails(self) -> None:
-        self.project("euclid")
-        self.manifest({"name": "mathlib"}, {"name": "evil", "inherited": False})
-        self.assertEqual(self.findings(), [self.refused("evil")])
+        self.assertEqual(
+            self.check(mathlib_entry(), dep_entry("evil", inherited=False)),
+            [self.refused("evil")],
+        )
 
     def test_absent_inherited_flag_fails(self) -> None:
-        self.project("euclid")
-        self.manifest({"name": "mathlib"}, {"name": "evil"})
-        self.assertEqual(self.findings(), [self.refused("evil")])
+        evil = dep_entry("evil")
+        del evil["inherited"]
+        self.assertEqual(self.check(mathlib_entry(), evil), [self.refused("evil")])
 
     def test_truthy_non_boolean_fails(self) -> None:
-        self.project("euclid")
-        self.manifest({"name": "mathlib"}, {"name": "evil", "inherited": "true"})
-        self.assertEqual(self.findings(), [self.refused("evil")])
+        self.assertEqual(
+            self.check(mathlib_entry(), dep_entry("evil", inherited="true")),
+            [self.refused("evil")],
+        )
+
+    def test_inherited_path_entry_fails(self) -> None:
+        self.assertEqual(
+            self.check(mathlib_entry(), dep_entry("local", type="path", url="x")),
+            [self.refused("local")],
+        )
+
+    def test_inherited_package_from_another_host_fails(self) -> None:
+        self.assertEqual(
+            self.check(
+                mathlib_entry(),
+                dep_entry("evil", url="https://example.org/leanprover-community/evil"),
+            ),
+            [self.refused("evil")],
+        )
+
+    def test_url_prefix_must_end_at_the_owner(self) -> None:
+        self.assertEqual(
+            self.check(
+                mathlib_entry(),
+                dep_entry("evil", url="https://github.com/leanprover-community-evil/x"),
+            ),
+            [self.refused("evil")],
+        )
+
+    def test_package_without_url_fails(self) -> None:
+        evil = dep_entry("evil")
+        del evil["url"]
+        self.assertEqual(self.check(mathlib_entry(), evil), [self.refused("evil")])
+
+    def test_mathlib_fork_url_fails(self) -> None:
+        fork = mathlib_entry(url="https://github.com/someone/mathlib4")
+        self.assertEqual(self.check(fork), [self.MISMATCH])
+
+    def test_mathlib_rev_differing_from_lakefile_fails(self) -> None:
+        self.assertEqual(self.check(mathlib_entry(rev="a" * 40)), [self.MISMATCH])
+
+    def test_mathlib_input_rev_differing_from_lakefile_fails(self) -> None:
+        self.assertEqual(self.check(mathlib_entry(inputRev="main")), [self.MISMATCH])
+
+    def test_mathlib_marked_inherited_fails(self) -> None:
+        self.assertEqual(self.check(mathlib_entry(inherited=True)), [self.MISMATCH])
+
+    def test_mathlib_path_type_fails(self) -> None:
+        self.assertEqual(self.check(mathlib_entry(type="path")), [self.MISMATCH])
+
+    def test_manifest_without_mathlib_fails(self) -> None:
+        self.assertEqual(self.check(dep_entry()), [self.MISMATCH])
 
     def test_missing_manifest_passes(self) -> None:
         self.project("euclid")
@@ -613,6 +726,7 @@ class ProjectListTests(RepoCase):
         self.assertEqual(cpr.check_project_list(self.root), [])
 
     def test_empty_tree(self) -> None:
+        self.write_lakefile()
         self.assertEqual(cpr.check_project_list(self.root), [])
 
     def test_src_dir_mismatch(self) -> None:
@@ -795,6 +909,7 @@ class MainTests(RepoCase):
         )
 
     def test_empty_tree_counts_zero(self) -> None:
+        self.write_lakefile()
         self.write("README.md", root_readme([]))
         self.assertEqual(
             self.run_main("--stage", "1"),
@@ -2442,6 +2557,7 @@ class FakeStageTwoTests(RepoCase):
         self.assertEqual((code, out), (1, "euclid/CLAUDE.md is missing\n"))
 
     def test_no_cells_never_invokes_lake_or_make(self) -> None:
+        self.write_lakefile()
         self.write("README.md", root_readme([]))
         fake = FakeRun()
         result = self.run_stage_two(fake)
@@ -2475,6 +2591,7 @@ class FakeStageTwoTests(RepoCase):
         self.assertEqual(fake.calls, [])
 
     def test_lake_absent_without_cells_exits_0(self) -> None:
+        self.write_lakefile()
         self.write("README.md", root_readme([]))
         fake = FakeRun()
         with (

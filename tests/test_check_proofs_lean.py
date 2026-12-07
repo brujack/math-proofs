@@ -210,6 +210,10 @@ CASES = {
         "files": {"Probe.lean": "unsafe def u : Nat := 0\n"},
         "checks": [chk("syntax", 1, "Probe.lean:1: forbidden command unsafe")],
     },
+    "unsafe_term": {
+        "files": {"Probe.lean": "def f : Nat := unsafe (0 : Nat)\n"},
+        "checks": [chk("syntax", 1, "Probe.lean:1: forbidden command unsafe")],
+    },
     "unsafe_macro": {
         "files": {"Probe.lean": UNSAFE_MACRO},
         "checks": [chk("syntax", 1, "Probe.lean:1: forbidden command unsafe")],
@@ -237,7 +241,15 @@ CASES = {
         "checks": [
             chk("syntax", 0, args=OPTIONS),
             chk("syntax", 1),
-            chk("syntax", 1, args=["autoImplicit"]),
+            chk("syntax", 1, "malformed option", args=[*OPTIONS, "autoImplicit"]),
+            chk(
+                "syntax", 1, "unknown configuration option", args=["autoImplict=false"]
+            ),
+            chk("syntax", 1, "must be true/false", args=["autoImplicit=False"]),
+            chk("syntax", 1, "must be true/false", args=["autoImplicit=0"]),
+            chk("syntax", 1, "must be a natural number", args=["maxHeartbeats=abc"]),
+            chk("replay", 1, "takes no options", args=OPTIONS),
+            chk("axioms", 1, "takes no options", args=OPTIONS),
         ],
     },
     "guard_msgs_sorry": {

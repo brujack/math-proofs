@@ -157,22 +157,20 @@ partial def forbiddenIn (stx : Syntax) (acc : Array (Option String.Pos.Raw × St
     | none => acc
   stx.getArgs.foldl (fun a c => forbiddenIn c a) acc
 
-/-- Parse one `<option>=<value>` argument: `true`/`false` are Bool, digits Nat, else String. -/
-def parseOption (arg : String) : Except String (Name × DataValue) :=
+/-- Split one `<option>=<value>` argument. The value stays a string: `reparseOptions` types it
+against the declared option, as `lean -D` does. -/
+def parseOption (arg : String) : Except String (Name × String) :=
   match arg.splitOn "=" with
   | [key, value] =>
     if key.isEmpty || value.isEmpty then .error s!"malformed option '{arg}'"
-    else if value == "true" then .ok (key.toName, .ofBool true)
-    else if value == "false" then .ok (key.toName, .ofBool false)
-    else if value.all Char.isDigit then .ok (key.toName, .ofNat value.toNat!)
-    else .ok (key.toName, .ofString value)
+    else .ok (key.toName, value)
   | _ => .error s!"malformed option '{arg}': expected <option>=<value>"
 
 unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
-  let mut opts : Options := {}
+  let mut raw : Options := {}
   for arg in optArgs do
     match parseOption arg with
-    | .ok (k, v) => opts := opts.insert k v
+    | .ok (k, v) => raw := raw.insert k (.ofString v)
     | .error msg =>
       IO.eprintln msg
       return 1
@@ -182,7 +180,12 @@ unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
   -- Imported syntax extensions are only live once initializers may run.
   enableInitializersExecution
-  let (env, messages) ← processHeader header opts messages inputCtx (mainModule := module)
+  let (env, messages) ← processHeader header {} messages inputCtx (mainModule := module)
+  -- Typed like `lean -D`, after the imports registered their options: an unknown name or an
+  -- ill-typed value fails with Lean's own message.
+  let opts ← try Lean.Language.Lean.reparseOptions raw catch e =>
+    IO.eprintln s!"{e}"
+    return 1
   let s ← IO.processCommands inputCtx parserState (Command.mkState env messages opts)
   let mut rc : UInt32 := 0
   for m in s.commandState.messages.toList do

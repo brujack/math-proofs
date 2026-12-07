@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
@@ -90,43 +91,36 @@ def f (x : α) := x
 LEAN_OPTIONS_LAKEFILE = (
     "\n[lean_lib.leanOptions]\nautoImplicit = false\nrelaxedAutoImplicit = false\n"
 )
-OPTIONS = ["autoImplicit=false", "relaxedAutoImplicit=false"]
+OPTIONS = ("autoImplicit=false", "relaxedAutoImplicit=false")
 
 
-def chk(
-    mode,
-    rc,
-    *wants,
-    module="Probe",
-    args=(),
-    exact=None,
-    root=".",
-    src="probe",
-    bare=False,
-):
-    """One run of a mode: expected return code, substrings of its output, optional exact stdout."""
-    return {
-        "mode": mode,
-        "module": module,
-        "args": list(args),
-        "rc": rc,
-        "wants": list(wants),
-        "exact": exact,
-        "root": root,
-        "src": src,
-        "bare": bare,
-    }
+@dataclass(frozen=True)
+class Check:
+    """One run of a mode: expected return code, substrings of its output, optional exact stdout.
+
+    `root` and `src` are relative to the project, and `bare` omits both flags (R18).
+    """
+
+    mode: str
+    rc: int
+    wants: tuple[str, ...] = ()
+    module: str = "Probe"
+    args: tuple[str, ...] = ()
+    exact: str | None = None
+    root: str = "."
+    src: str = "probe"
+    bare: bool = False
 
 
 def root_flags(project, check):
     """The `--root`/`--src` flags (R18); paths are relative to the project unless `bare`."""
-    if check["bare"]:
+    if check.bare:
         return []
     return [
         "--root",
-        str(project / check["root"]),
+        str(project / check.root),
         "--src",
-        str(project / check["src"]),
+        str(project / check.src),
     ]
 
 
@@ -136,55 +130,80 @@ CASES = {
     "clean": {
         "files": {"Probe.lean": CLEAN},
         "checks": [
-            chk("replay", 0, "replayed Probe"),
-            chk("axioms", 0, "declarations Probe 3"),
-            chk("syntax", 0),
+            Check(mode="replay", rc=0, wants=("replayed Probe",)),
+            Check(mode="axioms", rc=0, wants=("declarations Probe 3",)),
+            Check(mode="syntax", rc=0),
             # R18: the module must resolve under the given root and source directories.
-            chk("replay", 1, "resolves outside the project", root="elsewhere"),
-            chk("axioms", 1, "resolves outside the project", root="elsewhere"),
-            chk("syntax", 1, "resolves outside the project", root="elsewhere"),
-            chk("syntax", 1, "resolves outside the project", src="elsewhere"),
-            chk("replay", 0, "replayed Probe", src="elsewhere"),
-            chk("replay", 1, "usage", bare=True),
-            chk("bogus", 1, "unknown mode 'bogus'"),
+            Check(
+                mode="replay",
+                rc=1,
+                wants=("resolves outside the project",),
+                root="elsewhere",
+            ),
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("resolves outside the project",),
+                root="elsewhere",
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("resolves outside the project",),
+                root="elsewhere",
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("resolves outside the project",),
+                src="elsewhere",
+            ),
+            Check(mode="replay", rc=0, wants=("replayed Probe",), src="elsewhere"),
+            Check(mode="replay", rc=1, wants=("usage",), bare=True),
+            Check(mode="bogus", rc=1, wants=("unknown mode 'bogus'",)),
         ],
     },
     "axiom_used": {
         "files": {"Probe.lean": "axiom bad : False\ntheorem t : False := bad\n"},
         "checks": [
-            chk(
-                "axioms",
-                1,
-                "t: axiom bad not permitted",
-                "bad: axiom bad not permitted",
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("t: axiom bad not permitted", "bad: axiom bad not permitted"),
             ),
-            chk("syntax", 1, "Probe.lean:1: forbidden command axiom"),
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:1: forbidden command axiom",)
+            ),
         ],
     },
     "native": {
         "files": {"Probe.lean": "theorem t : 2 + 2 = 4 := by native_decide\n"},
-        "checks": [chk("axioms", 1, "_native")],
+        "checks": [Check(mode="axioms", rc=1, wants=("_native",))],
     },
     "kernel_bypass": {
         "files": {"Probe.lean": KERNEL_BYPASS},
         "checks": [
-            chk("replay", 1, "(kernel) declaration type mismatch"),
-            chk(
-                "syntax",
-                1,
-                "Probe.lean:2: forbidden command set_option debug.skipKernelTC",
+            Check(mode="replay", rc=1, wants=("(kernel) declaration type mismatch",)),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=(
+                    "Probe.lean:2: forbidden command set_option debug.skipKernelTC",
+                ),
             ),
         ],
     },
     "prelude_shadow": {
         "files": {"Probe.lean": PRELUDE_SHADOW},
         "checks": [
-            chk("axioms", 1, "rh: axiom propext not permitted"),
-            chk(
-                "syntax",
-                1,
-                "Probe.lean:1: forbidden command prelude",
-                "Probe.lean:3: forbidden command axiom",
+            Check(mode="axioms", rc=1, wants=("rh: axiom propext not permitted",)),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=(
+                    "Probe.lean:1: forbidden command prelude",
+                    "Probe.lean:3: forbidden command axiom",
+                ),
             ),
         ],
     },
@@ -193,10 +212,10 @@ CASES = {
             "Probe.lean": "module\nprivate axiom bad : False\nprivate theorem t : False := bad\n"
         },
         "checks": [
-            chk(
-                "axioms",
-                1,
-                "_private.Probe.0.t: axiom _private.Probe.0.bad not permitted",
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("_private.Probe.0.t: axiom _private.Probe.0.bad not permitted",),
             )
         ],
     },
@@ -204,93 +223,160 @@ CASES = {
         "files": {
             "Probe.lean": "module\npublic axiom bad : False\nprivate theorem t : False := bad\npublic theorem ok : True := trivial\n"
         },
-        "checks": [chk("axioms", 1, "_private.Probe.0.t: axiom bad not permitted")],
+        "checks": [
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("_private.Probe.0.t: axiom bad not permitted",),
+            )
+        ],
     },
     "public_uses_private_axiom": {
         "files": {
             "Probe.lean": "module\nprivate axiom bad : False\npublic theorem t : 1 = 2 := bad.elim\n"
         },
-        "checks": [chk("axioms", 1, "t: axiom _private.Probe.0.bad not permitted")],
+        "checks": [
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("t: axiom _private.Probe.0.bad not permitted",),
+            )
+        ],
     },
     "module_private_native": {
         "files": {
             "Probe.lean": "module\nprivate theorem t : 2 + 2 = 4 := by native_decide\n"
         },
-        "checks": [chk("axioms", 1, "_native")],
+        "checks": [Check(mode="axioms", rc=1, wants=("_native",))],
     },
     "mod_priv_bypass": {
         "files": {"Probe.lean": MODULE_PRIVATE_BYPASS},
-        "checks": [chk("replay", 1, "(kernel) declaration type mismatch")],
+        "checks": [
+            Check(mode="replay", rc=1, wants=("(kernel) declaration type mismatch",))
+        ],
     },
     "empty": {
         "files": {"Probe.lean": "-- nothing here\n"},
-        "checks": [chk("axioms", 0, "declarations Probe 0")],
+        "checks": [Check(mode="axioms", rc=0, wants=("declarations Probe 0",))],
     },
     "prefix": {
         "files": {"Probe.lean": "import Probe.Sub\n", "Probe/Sub.lean": KERNEL_BYPASS},
         "checks": [
-            chk("replay", 0, exact="replayed Probe\n"),
-            chk("replay", 1, "(kernel) declaration type mismatch", module="Probe.Sub"),
+            Check(mode="replay", rc=0, exact="replayed Probe\n"),
+            Check(
+                mode="replay",
+                rc=1,
+                wants=("(kernel) declaration type mismatch",),
+                module="Probe.Sub",
+            ),
         ],
     },
     "example_cmd": {
         "files": {
             "Probe.lean": "theorem a : True := trivial\nexample : 1 = 1 := rfl\n"
         },
-        "checks": [chk("syntax", 1, "Probe.lean:2: forbidden command example")],
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:2: forbidden command example",)
+            )
+        ],
     },
     "unsafe_decl": {
         "files": {"Probe.lean": "unsafe def u : Nat := 0\n"},
-        "checks": [chk("syntax", 1, "Probe.lean:1: forbidden command unsafe")],
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:1: forbidden command unsafe",)
+            )
+        ],
     },
     "unsafe_term": {
         "files": {"Probe.lean": "def f : Nat := unsafe (0 : Nat)\n"},
-        "checks": [chk("syntax", 1, "Probe.lean:1: forbidden command unsafe")],
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:1: forbidden command unsafe",)
+            )
+        ],
     },
     "unsafe_macro": {
         "files": {"Probe.lean": UNSAFE_MACRO},
-        "checks": [chk("syntax", 1, "Probe.lean:1: forbidden command unsafe")],
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:1: forbidden command unsafe",)
+            )
+        ],
     },
     "unsafe_atom": {
         "files": {"Probe.lean": UNSAFE_ATOM},
-        "checks": [chk("syntax", 0)],
+        "checks": [Check(mode="syntax", rc=0)],
     },
     "local_syntax": {
         "files": {"Probe.lean": LOCAL_SYNTAX},
-        "checks": [chk("syntax", 1, "Probe.lean:3: forbidden command example")],
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:3: forbidden command example",)
+            )
+        ],
     },
     "comment_words": {
         "files": {"Probe.lean": COMMENT_WORDS},
-        "checks": [chk("syntax", 0)],
+        "checks": [Check(mode="syntax", rc=0)],
     },
     "parse_error": {
         "files": {"Probe.lean": "theorem t : 1 = 1 := by\n  exact (rfl\n"},
         "build_rc": 1,
-        "checks": [chk("syntax", 1, "error")],
+        "checks": [Check(mode="syntax", rc=1, wants=("error",))],
     },
     "options": {
         "files": {"Probe.lean": AUTO_IMPLICIT},
         "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
         "checks": [
-            chk("syntax", 0, args=OPTIONS),
-            chk("syntax", 1),
-            chk("syntax", 1, "malformed option", args=[*OPTIONS, "autoImplicit"]),
-            chk(
-                "syntax", 1, "unknown configuration option", args=["autoImplict=false"]
+            Check(mode="syntax", rc=0, args=OPTIONS),
+            Check(mode="syntax", rc=1),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("malformed option",),
+                args=(*OPTIONS, "autoImplicit"),
             ),
-            chk("syntax", 1, "must be true/false", args=["autoImplicit=False"]),
-            chk("syntax", 1, "must be true/false", args=["autoImplicit=0"]),
-            chk("syntax", 1, "must be a natural number", args=["maxHeartbeats=abc"]),
-            chk("syntax", 1, "malformed option", args=["autoImplicit="]),
-            chk("syntax", 1, "malformed option", args=["=true"]),
-            chk("replay", 1, "takes no options", args=OPTIONS),
-            chk("axioms", 1, "takes no options", args=OPTIONS),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("unknown configuration option",),
+                args=("autoImplict=false",),
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("must be true/false",),
+                args=("autoImplicit=False",),
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("must be true/false",),
+                args=("autoImplicit=0",),
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("must be a natural number",),
+                args=("maxHeartbeats=abc",),
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("malformed option",),
+                args=("autoImplicit=",),
+            ),
+            Check(mode="syntax", rc=1, wants=("malformed option",), args=("=true",)),
+            Check(mode="replay", rc=1, wants=("takes no options",), args=OPTIONS),
+            Check(mode="axioms", rc=1, wants=("takes no options",), args=OPTIONS),
         ],
     },
     "guard_msgs_sorry": {
         "files": {"Probe.lean": AUTO_IMPLICIT},
         "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
-        "checks": [chk("axioms", 1, "sorryAx")],
+        "checks": [Check(mode="axioms", rc=1, wants=("sorryAx",))],
     },
 }
 
@@ -338,9 +424,9 @@ def run_case(name):
                     "--run",
                     str(PROGRAM),
                     *root_flags(project, c),
-                    c["mode"],
-                    c["module"],
-                    *c["args"],
+                    c.mode,
+                    c.module,
+                    *c.args,
                 ],
                 project,
             )
@@ -373,12 +459,12 @@ class CheckProofsLean(unittest.TestCase):
             f"{name}: lake build --wfail\n{build_out}\n{build_err}",
         )
         for check, (rc, out, err) in zip(spec["checks"], result["runs"], strict=True):
-            shown = f"{name} {check['mode']} {check['module']} {check['args']}: rc={rc}\nstdout:\n{out}\nstderr:\n{err}"
-            self.assertEqual(rc, check["rc"], shown)
-            for want in check["wants"]:
+            shown = f"{name} {check.mode} {check.module} {check.args}: rc={rc}\nstdout:\n{out}\nstderr:\n{err}"
+            self.assertEqual(rc, check.rc, shown)
+            for want in check.wants:
                 self.assertIn(want, out + err, shown)
-            if check["exact"] is not None:
-                self.assertEqual(out, check["exact"], shown)
+            if check.exact is not None:
+                self.assertEqual(out, check.exact, shown)
 
 
 def _make_test(name):

@@ -38,14 +38,23 @@ if entry is None:
 options = dict(data.get("leanOptions", {}))
 options.update(entry.get("leanOptions", {}))
 print(entry.get("srcDir", "."))
-for key, value in options.items():
-    if isinstance(value, bool):
-        text = "true" if value else "false"
-    elif isinstance(value, (int, str)):
-        text = str(value)
-    else:
-        sys.exit("leanOptions " + key + ": unsupported value type")
-    print(key + "=" + text)
+
+
+def emit(prefix, table):
+    # Lake reads a dotted option as a nested table, so `linter.x = false` arrives nested.
+    for key, value in table.items():
+        name = prefix + key
+        if isinstance(value, dict):
+            emit(name + ".", value)
+        elif isinstance(value, bool):
+            print(name + "=" + ("true" if value else "false"))
+        elif isinstance(value, (int, str)):
+            print(name + "=" + str(value))
+        else:
+            sys.exit("leanOptions " + name + ": unsupported value type")
+
+
+emit("", options)
 ' "${root}" "${lib}"
 }
 
@@ -91,6 +100,29 @@ declaration_count() {
     fi
   done <<<"${LAST_OUTPUT}"
   return 1
+}
+
+# Fails on an untracked `.lean` file under a selected library's srcDir: the module list comes
+# from tracked files, so an untracked module would be built by a glob yet never checked.
+check_untracked() {
+  local root="$1"
+  shift
+  local lib settings srcdir prefix others path
+  others="$(run_nogit git -c core.quotePath=false -C "${root}" ls-files --others --exclude-standard)" || return 1
+  for lib in "$@"; do
+    settings="$(lib_settings "${root}" "${lib}")" || return 1
+    srcdir="${settings%%$'\n'*}"
+    prefix=""
+    if [[ "${srcdir}" != "." ]]; then
+      prefix="${srcdir%/}/"
+    fi
+    while IFS= read -r path; do
+      if [[ "${path}" == *.lean && "${path}" == "${prefix}"* ]]; then
+        printf 'check-proofs: untracked module %s; commit or remove it\n' "${path}" >&2
+        return 1
+      fi
+    done <<<"${others}"
+  done
 }
 
 build_libs() {
@@ -196,6 +228,8 @@ main() {
     printf 'check-proofs: 0 libraries; nothing to check\n'
     return 0
   fi
+
+  check_untracked "${root}" "${libs[@]}" || return 1
 
   command -v lake >/dev/null 2>&1 || {
     printf 'check-proofs: lake not found; install elan\n' >&2

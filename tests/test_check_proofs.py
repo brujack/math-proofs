@@ -52,15 +52,25 @@ def a : Nat := zz «x»'"'
 example : 1 = 1 := rfl
 """
 
-# Passes `lake build --wfail` only with `autoImplicit := false`, whose error the guard expects;
-# the `#check` adds no declaration, so the module has no `sorry` and `axioms` is clean. With
-# the default `autoImplicit := true` the guard sees no error and fails the build.
+# Passes `lake build --wfail` only with `autoImplicit := false`, whose error the guard expects.
+# With the default `autoImplicit := true` the guard sees no error, fails the build, and the
+# unbound `α` is accepted, so a gate that drops the lakefile options goes red. `variable` adds
+# no declaration, so the module has no `sorry`.
 OPTION_DEPENDENT = """theorem t : True := trivial
 /--
 error: Unknown identifier `α`
+
+Note: It is not possible to treat `α` as an implicitly bound variable here because the `autoImplicit` option is set to `false`.
 -/
-#guard_msgs (drop info, error) in
-#check (fun (x : α) => x)
+#guard_msgs in
+variable (x : α)
+"""
+
+# A bypass `syntax` cannot see: the option is set by a term, not a `set_option` command.
+KERNEL_BYPASS_HIDDEN = """import Lean
+open Lean in
+run_cmd Lean.Elab.Command.liftCoreM <| withOptions (fun o => o.setBool ((`debug).str "skipKernelTC") true) <| Lean.addDecl (.thmDecl {name := `bad, levelParams := [], type := Lean.mkConst ``False, value := Lean.mkConst ``True.intro})
+theorem oops : 1 = 2 := bad.elim
 """
 
 # Same file shape as the lean test: the guard swallows an error whose recovery leaves `sorryAx`
@@ -74,6 +84,12 @@ Note: It is not possible to treat `α` as an implicitly bound variable here beca
 def f (x : α) := x
 """
 
+# Appended after the `[[lean_lib]]`, a top-level `[leanOptions]` is the package-level table.
+PACKAGE_OPTIONS_LAKEFILE = (
+    "\n[leanOptions]\nautoImplicit = false\nrelaxedAutoImplicit = false\n"
+)
+# Lake reads a dotted option only as a nested table; tomllib returns a nested dict.
+DOTTED_OPTIONS_LAKEFILE = "\n[lean_lib.leanOptions]\nlinter.unusedVariables = false\n"
 LEAN_OPTIONS_LAKEFILE = (
     "\n[lean_lib.leanOptions]\nautoImplicit = false\nrelaxedAutoImplicit = false\n"
 )
@@ -158,6 +174,24 @@ CASES = {
         "forbidden command unsafe",
     ),
     "local_syntax": case({"Probe.lean": LOCAL_SYNTAX}, 1, "forbidden command example"),
+    "kernel_bypass_hidden": case(
+        {"Probe.lean": KERNEL_BYPASS_HIDDEN},
+        1,
+        "Probe replay failed",
+        "(kernel) declaration type mismatch",
+    ),
+    "dotted_options": case(
+        {"Probe.lean": CLEAN},
+        0,
+        extra=DOTTED_OPTIONS_LAKEFILE,
+        prebuild_rc=0,
+    ),
+    "options_package_level": case(
+        {"Probe.lean": OPTION_DEPENDENT},
+        0,
+        extra=PACKAGE_OPTIONS_LAKEFILE,
+        prebuild_rc=0,
+    ),
     "guard_msgs_sorry": case(
         {"Probe.lean": GUARD_MSGS_SORRY},
         1,
@@ -263,8 +297,13 @@ for _name in CASES:
 
 
 # A lake that logs one line per call and succeeds.
+# `lake env ...` runs the Lean program: its output and exit code come from the environment.
 LAKE_STUB = """#!/bin/sh
 printf 'lake %s\\n' "$*" >> "$STUB_LOG"
+if [ "$1" = env ]; then
+  [ -n "$STUB_ENV_OUT" ] && printf '%s\\n' "$STUB_ENV_OUT"
+  exit "${STUB_ENV_RC:-0}"
+fi
 exit 0
 """
 LAKEFILE_ONE_LIB = 'name = "p"\ndefaultTargets = ["Foo"]\n\n[[lean_lib]]\nname = "Foo"\nsrcDir = "foo"\n'
@@ -282,19 +321,40 @@ class CheckProofsStubs(unittest.TestCase):
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         self.log = self.tmp / "stub.log"
+        # Nothing the script runs may touch the real home or tool roots.
+        self.home = self.tmp / "home"
+        self.home.mkdir()
 
     def install_lake_stub(self):
         stub = self.bin / "lake"
         stub.write_text(LAKE_STUB, encoding="utf-8")
         stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
 
-    def run_script(self, *args, with_stub=True):
-        if with_stub:
-            self.install_lake_stub()
+    def stub_env(self, with_stub=True, **extra):
         env = {k: v for k, v in clean_env().items() if k != "CI"}
         env["PATH"] = f"{self.bin}:{SYSTEM_PATH}" if with_stub else SYSTEM_PATH
         env["STUB_LOG"] = str(self.log)
+        env["HOME"] = str(self.home)
+        for name in ("CONFIG", "CACHE", "DATA", "STATE"):
+            env[f"XDG_{name}_HOME"] = str(self.home / name.lower())
+        env.update(extra)
+        return env
+
+    def run_script(self, *args, with_stub=True, **extra):
+        if with_stub:
+            self.install_lake_stub()
+        env = self.stub_env(with_stub, **extra)
         return run(["bash", str(SCRIPT), *args, str(self.root)], self.tmp, env)
+
+    def git_root(self, untracked=()):
+        """A git-tracked one-library root: foo/Foo.lean tracked, `untracked` files left out."""
+        self.write_lakefile(LAKEFILE_ONE_LIB)
+        (self.root / "foo").mkdir()
+        (self.root / "foo" / "Foo.lean").write_text("theorem a : True := trivial\n")
+        run(["git", "init", "-q"], self.root, self.stub_env())
+        run(["git", "add", "-A"], self.root, self.stub_env())
+        for rel in untracked:
+            (self.root / rel).write_text("theorem b : True := trivial\n")
 
     def lake_calls(self):
         if not self.log.exists():
@@ -312,7 +372,7 @@ class CheckProofsStubs(unittest.TestCase):
         self.assertEqual(self.lake_calls(), [], out + err)
 
     def test_no_stage1_skips_the_structure_stage(self):
-        self.write_lakefile(LAKEFILE_ONE_LIB)
+        self.git_root()
         _, out, err = self.run_script("--no-stage1")
         calls = self.lake_calls()
         self.assertTrue(
@@ -330,7 +390,7 @@ class CheckProofsStubs(unittest.TestCase):
     def test_missing_lake_fails_with_the_remedy(self):
         if shutil.which("lake", path=SYSTEM_PATH) is not None:
             self.skipTest("a lake lives on the system PATH")
-        self.write_lakefile(LAKEFILE_ONE_LIB)
+        self.git_root()
         rc, out, err = self.run_script("--no-stage1", with_stub=False)
         self.assertEqual(rc, 1, out + err)
         self.assertIn("check-proofs: lake not found; install elan", out + err)
@@ -338,9 +398,7 @@ class CheckProofsStubs(unittest.TestCase):
     def test_unknown_library_fails_closed(self):
         self.write_lakefile(LAKEFILE_ONE_LIB)
         self.install_lake_stub()
-        env = {k: v for k, v in clean_env().items() if k != "CI"}
-        env["PATH"] = f"{self.bin}:{SYSTEM_PATH}"
-        env["STUB_LOG"] = str(self.log)
+        env = self.stub_env()
         rc, out, err = run(
             ["bash", str(SCRIPT), "--no-stage1", str(self.root), "Nope"],
             self.tmp,
@@ -349,6 +407,28 @@ class CheckProofsStubs(unittest.TestCase):
         self.assertEqual(rc, 1, out + err)
         self.assertEqual(self.lake_calls(), [])
         self.assertTrue(re.search(r"Nope is not a declared library", out + err))
+
+    def test_missing_declarations_line_fails_axioms(self):
+        self.git_root()
+        rc, out, err = self.run_script("--no-stage1")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("Foo axioms failed", out + err)
+
+    def test_lean_program_failure_fails_replay(self):
+        self.git_root()
+        rc, out, err = self.run_script("--no-stage1", STUB_ENV_RC="3")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("Foo replay failed", out + err)
+
+    def test_untracked_module_fails_before_build(self):
+        self.git_root(untracked=["foo/Extra.lean"])
+        rc, out, err = self.run_script("--no-stage1")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(
+            "check-proofs: untracked module foo/Extra.lean; commit or remove it",
+            out + err,
+        )
+        self.assertEqual(self.lake_calls(), [])
 
 
 if __name__ == "__main__":

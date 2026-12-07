@@ -611,6 +611,79 @@ class ForbiddenTokenTests(StructureCase):
         found = self.lib_file("/-\n\n\n-/\nexample := 1\n")
         self.assertEqual(found, [self.token("example", 5)])
 
+    def test_guillemet_identifier_opens_no_comment_or_string(self) -> None:
+        cases = (
+            ("def «/-» : Nat := 1\naxiom bad : False\n", "axiom", 2),
+            (
+                (
+                    'def «q"» : Nat := 1\nexample : 2^10 = 1024 := by native_decide\n'
+                    'def s : String := "x"\n'
+                ),
+                "example",
+                2,
+            ),
+            ("theorem «t--» : 2^10 = 1024 := by native_decide\n", "native_decide", 1),
+        )
+        for text, token, line in cases:
+            with self.subTest(text=text):
+                self.assertIn(self.token(token, line), self.lib_file(text))
+
+    def test_interpolation_hole_is_scanned_as_code(self) -> None:
+        text = (
+            'def s : String := s!"{(fun (_ : 2^10 = 1024) => 0) (by native_decide)}"\n'
+        )
+        self.assertIn(self.token("native_decide"), self.lib_file(text))
+
+    def test_string_nested_in_a_hole_has_its_own_holes(self) -> None:
+        text = 'def s := s!"{ s!"{ by native_decide }" }"\n'
+        self.assertIn(self.token("native_decide"), self.lib_file(text))
+
+    def test_braces_inside_a_hole_balance(self) -> None:
+        text = 'def s := s!"{ ({ x := 1 } : Foo) } ok"\naxiom a : False\n'
+        self.assertEqual(self.lib_file(text), [self.token("axiom", 2)])
+
+    def test_word_after_a_hole_is_still_string_text(self) -> None:
+        self.assertEqual(self.lib_file('def s := s!"{x} axiom"\n'), [])
+
+    def test_escaped_brace_is_not_a_hole(self) -> None:
+        self.assertEqual(self.lib_file('def s := "\\{axiom}"\n'), [])
+
+    def test_raw_string_has_no_holes(self) -> None:
+        self.assertEqual(self.lib_file('def s := r"{axiom}"\n'), [])
+
+    def test_unsafe_not_directly_after_aesop_syntax_is_reported(self) -> None:
+        for text in (
+            "attribute [simp] Nat.add\nunsafe def evil : Nat := 1",
+            "def g := Nat.add\nunsafe def f : Nat := 1",
+            "theorem t := add -- x\nunsafe def evil := 1",
+            "x add /- c -/ unsafe def evil := 1",
+            "(add /- c -/ unsafe foo)",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(
+                    self.token("unsafe", text.count("\n") + 1),
+                    self.lib_file(text + "\n"),
+                )
+
+    def test_aesop_unsafe_forms_pass(self) -> None:
+        for text in (
+            "attribute [aesop unsafe 50% apply] foo",
+            "theorem t : 1 = 1 := by aesop (add unsafe foo)",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.lib_file(text + "\n"), [])
+
+    def test_quote_char_literal_does_not_open_a_string(self) -> None:
+        found = self.lib_file("def c := '\"'\naxiom a : False\n")
+        self.assertEqual(found, [self.token("axiom", 2)])
+
+    def test_escaped_quote_char_literal_does_not_open_a_string(self) -> None:
+        found = self.lib_file("def c := '\\\"'\naxiom a : False\n")
+        self.assertEqual(found, [self.token("axiom", 2)])
+
+    def test_raw_string_opener_needs_no_identifier_before_it(self) -> None:
+        self.assertEqual(self.lib_file('def x := bar"a\\" axiom b"\n'), [])
+
     def test_primed_identifiers_do_not_start_a_char_literal(self) -> None:
         text = "theorem t' : 1 = 1 := by exact h'\nexample := 1\n"
         self.assertIn(self.token("example", 2), self.lib_file(text))

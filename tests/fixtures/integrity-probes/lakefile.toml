@@ -1,0 +1,7 @@
+name = "probe"
+defaultTargets = ["Probe"]
+
+[[lean_lib]]
+name = "Probe"
+srcDir = "probe"
+globs = ["Probe.*"]

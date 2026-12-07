@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Self
 from unittest import mock
 
+GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
@@ -37,6 +38,14 @@ rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
 
 [[lean_lib]]
 name = "MathProofs"
+globs = ["MathProofs.*"]
+"""
+
+MATHLIB_REQUIRE = """
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
 """
 
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "lean-probe"
@@ -136,6 +145,22 @@ class RepoCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.libs: list[tuple[str, str]] = []
+        self.git("init", "-q")
+
+    def git(self, *args: str) -> None:
+        """Run git in the fixture root without the repository variables a hook exports."""
+        env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+        subprocess.run(
+            ["git", "-C", str(self.root), *args],
+            check=True,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+
+    def track(self, *rels: str) -> None:
+        """Stage fixture files so `git ls-files` lists them."""
+        self.git("add", "--", *rels)
 
     def write(self, rel: str, text: str = "") -> Path:
         path = self.root / rel
@@ -145,9 +170,12 @@ class RepoCase(unittest.TestCase):
 
     def write_lakefile(self) -> None:
         names = ", ".join(f'"{lib}"' for lib, _ in self.libs)
-        body = f'name = "Fixture"\ndefaultTargets = [{names}]\n'
+        body = f'name = "Fixture"\ndefaultTargets = [{names}]\n' + MATHLIB_REQUIRE
         for lib, src in self.libs:
-            body += f'\n[[lean_lib]]\nname = "{lib}"\nsrcDir = "{src}"\n'
+            body += (
+                f'\n[[lean_lib]]\nname = "{lib}"\nsrcDir = "{src}"\n'
+                f'globs = ["{lib}.*"]\n'
+            )
         self.write("lakefile.toml", body)
 
     def project(self, name: str, lib: str | None = None) -> None:
@@ -221,11 +249,13 @@ class DefaultTargetsTests(RepoCase):
         )
 
     def test_absent_key_with_no_libraries_is_fine(self) -> None:
-        self.write("lakefile.toml", 'name = "X"\n')
+        self.write("lakefile.toml", 'name = "X"\n' + MATHLIB_REQUIRE)
         self.assertEqual(cpr.check_project_list(self.root), [])
 
     def test_empty_targets_with_no_libraries_is_fine(self) -> None:
-        self.write("lakefile.toml", 'name = "X"\ndefaultTargets = []\n')
+        self.write(
+            "lakefile.toml", 'name = "X"\ndefaultTargets = []\n' + MATHLIB_REQUIRE
+        )
         self.assertEqual(cpr.check_project_list(self.root), [])
 
     def test_non_list_value_is_a_usage_error(self) -> None:
@@ -254,6 +284,256 @@ class DefaultTargetsTests(RepoCase):
         self.assertIn(
             "lakefile.toml: defaultTargets is missing library Probe",
             cpr.check_project_list(self.root),
+        )
+
+
+def _lib_block(lib: str, extra: str = "") -> str:
+    return f'\n[[lean_lib]]\nname = "{lib}"\n{extra}'
+
+
+class StructureCase(RepoCase):
+    """Stage-1 structure rules of the lakefile, manifest and tracked .lean files."""
+
+    def lakefile(
+        self, requires: str = MATHLIB_REQUIRE, libs: str | None = None
+    ) -> None:
+        if libs is None:
+            libs = _lib_block("Euclid", 'srcDir = "euclid"\nglobs = ["Euclid.*"]\n')
+        self.write(
+            "lakefile.toml",
+            'name = "X"\ndefaultTargets = ["Euclid"]\n' + requires + libs,
+        )
+
+    def findings(self) -> list[str]:
+        return cpr.check_project_list(self.root)
+
+
+class ReservedNameTests(StructureCase):
+    def reserved(self, lib: str) -> str:
+        return f"lakefile.toml: library name {lib} is reserved"
+
+    def test_ordinary_name_passes(self) -> None:
+        self.project("euclid")
+        self.assertNotIn(self.reserved("Euclid"), self.findings())
+
+    def test_each_reserved_name_is_refused(self) -> None:
+        for lib in ("Init", "Std", "Lean", "Lake", "Mathlib"):
+            with self.subTest(lib=lib):
+                self.lakefile(libs=_lib_block(lib, f'globs = ["{lib}.*"]\n'))
+                self.assertIn(self.reserved(lib), self.findings())
+
+
+class GlobsTests(StructureCase):
+    def wrong(self, lib: str = "Euclid") -> str:
+        return f'lakefile.toml: library {lib} must declare globs = ["{lib}.*"]'
+
+    def test_exact_glob_passes(self) -> None:
+        self.project("euclid")
+        self.assertNotIn(self.wrong(), self.findings())
+
+    def test_absent_globs_fail(self) -> None:
+        self.lakefile(libs=_lib_block("Euclid", 'srcDir = "euclid"\n'))
+        self.assertIn(self.wrong(), self.findings())
+
+    def test_plus_glob_fails(self) -> None:
+        self.lakefile(
+            libs=_lib_block("Euclid", 'srcDir = "euclid"\nglobs = ["Euclid.+"]\n')
+        )
+        self.assertIn(self.wrong(), self.findings())
+
+    def test_extra_glob_fails(self) -> None:
+        self.lakefile(
+            libs=_lib_block(
+                "Euclid", 'srcDir = "euclid"\nglobs = ["Euclid.*", "Other.*"]\n'
+            )
+        )
+        self.assertIn(self.wrong(), self.findings())
+
+    def test_non_list_glob_fails(self) -> None:
+        self.lakefile(
+            libs=_lib_block("Euclid", 'srcDir = "euclid"\nglobs = "Euclid.*"\n')
+        )
+        self.assertIn(self.wrong(), self.findings())
+
+
+class OrphanTests(StructureCase):
+    def orphan(self, rel: str) -> str:
+        return f"{rel}: .lean file outside every library; it would never be compiled or checked"
+
+    def test_library_files_pass(self) -> None:
+        self.project("euclid")
+        self.write("euclid/Euclid/Sub.lean")
+        self.track("euclid/Euclid.lean", "euclid/Euclid/Sub.lean")
+        self.assertEqual(self.findings(), [])
+
+    def test_orphan_at_root_fails(self) -> None:
+        self.project("euclid")
+        self.write("Stray.lean")
+        self.track("Stray.lean")
+        self.assertIn(self.orphan("Stray.lean"), self.findings())
+
+    def test_orphan_under_docs_fails(self) -> None:
+        self.project("euclid")
+        self.write("docs/Note.lean")
+        self.track("docs/Note.lean")
+        self.assertIn(self.orphan("docs/Note.lean"), self.findings())
+
+    def test_orphan_inside_srcdir_but_outside_library_fails(self) -> None:
+        self.project("euclid")
+        self.write("euclid/Other.lean")
+        self.track("euclid/Other.lean")
+        self.assertIn(self.orphan("euclid/Other.lean"), self.findings())
+
+    def test_prefix_sibling_directory_fails(self) -> None:
+        self.project("euclid")
+        self.write("euclid/EuclidX/A.lean")
+        self.track("euclid/EuclidX/A.lean")
+        self.assertIn(self.orphan("euclid/EuclidX/A.lean"), self.findings())
+
+    def test_fixture_directory_is_exempt(self) -> None:
+        self.project("euclid")
+        self.write("tests/fixtures/x.lean")
+        self.track("tests/fixtures/x.lean")
+        self.assertEqual(self.findings(), [])
+
+    def test_check_proofs_script_is_exempt(self) -> None:
+        self.project("euclid")
+        self.write("scripts/CheckProofs.lean")
+        self.track("scripts/CheckProofs.lean")
+        self.assertEqual(self.findings(), [])
+
+    def test_other_script_lean_fails(self) -> None:
+        self.project("euclid")
+        self.write("scripts/Other.lean")
+        self.track("scripts/Other.lean")
+        self.assertIn(self.orphan("scripts/Other.lean"), self.findings())
+
+    def test_untracked_file_is_not_listed(self) -> None:
+        self.project("euclid")
+        self.write("Stray.lean")
+        self.assertEqual(self.findings(), [])
+
+    def test_not_a_git_repository_is_a_usage_error(self) -> None:
+        self.project("euclid")
+        shutil.rmtree(self.root / ".git")
+        ceiling = {"GIT_CEILING_DIRECTORIES": str(self.root.parent)}
+        with mock.patch.dict(os.environ, ceiling), self.assertRaises(cpr.InputError):
+            self.findings()
+
+    def test_git_vars_are_stripped(self) -> None:
+        self.project("euclid")
+        self.write("Stray.lean")
+        self.track("Stray.lean")
+        decoy = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, decoy)
+        with mock.patch.dict(os.environ, {"GIT_DIR": decoy}):
+            self.assertIn(self.orphan("Stray.lean"), self.findings())
+
+
+class RequireTests(StructureCase):
+    ONLY = "lakefile.toml: only the pinned mathlib requirement is allowed"
+
+    def test_pinned_mathlib_passes(self) -> None:
+        self.project("euclid")
+        self.assertNotIn(self.ONLY, self.findings())
+
+    def refused(self, requires: str) -> None:
+        self.lakefile(requires=requires)
+        self.assertIn(self.ONLY, self.findings())
+
+    def test_no_require_fails(self) -> None:
+        self.refused("")
+
+    def test_path_require_fails(self) -> None:
+        self.refused(
+            MATHLIB_REQUIRE
+            + '\n[[require]]\nname = "helper"\npath = "tests/fixtures/helper"\n'
+        )
+
+    def test_second_git_require_fails(self) -> None:
+        self.refused(
+            MATHLIB_REQUIRE
+            + '\n[[require]]\nname = "batteries"\ngit = "https://example.org/b"\n'
+            + 'rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"\n'
+        )
+
+    def test_duplicate_mathlib_fails(self) -> None:
+        self.refused(MATHLIB_REQUIRE + MATHLIB_REQUIRE)
+
+    def test_fork_url_fails(self) -> None:
+        self.refused(MATHLIB_REQUIRE + 'git = "https://example.org/mathlib4"\n')
+
+    def test_wrong_scope_fails(self) -> None:
+        self.refused(MATHLIB_REQUIRE.replace("leanprover-community", "someone"))
+
+    def test_tag_rev_fails(self) -> None:
+        self.refused(
+            MATHLIB_REQUIRE.replace(
+                "fc4f59e577feb1a4956671bc04ac18aaaf8cd842", "v4.36.0"
+            )
+        )
+
+    def test_uppercase_hex_rev_fails(self) -> None:
+        self.refused(MATHLIB_REQUIRE.replace("fc4f59e5", "FC4F59E5"))
+
+    def test_short_rev_fails(self) -> None:
+        self.refused(
+            MATHLIB_REQUIRE.replace(
+                "fc4f59e577feb1a4956671bc04ac18aaaf8cd842", "fc4f59e"
+            )
+        )
+
+    def test_missing_rev_fails(self) -> None:
+        self.refused(
+            '\n[[require]]\nname = "mathlib"\nscope = "leanprover-community"\n'
+        )
+
+    def test_missing_lakefile_is_not_a_require_finding(self) -> None:
+        self.assertEqual(self.findings(), [])
+
+
+class ManifestInheritedTests(StructureCase):
+    def manifest(self, *packages: dict[str, Any]) -> None:
+        self.write("lake-manifest.json", json.dumps({"packages": list(packages)}))
+
+    def refused(self, name: str) -> str:
+        return f"lake-manifest.json: package {name} is not inherited from mathlib"
+
+    def test_inherited_packages_pass(self) -> None:
+        self.project("euclid")
+        self.manifest(
+            {"name": "mathlib", "inherited": False},
+            {"name": "batteries", "inherited": True},
+        )
+        self.assertEqual(self.findings(), [])
+
+    def test_non_inherited_package_fails(self) -> None:
+        self.project("euclid")
+        self.manifest({"name": "mathlib"}, {"name": "evil", "inherited": False})
+        self.assertEqual(self.findings(), [self.refused("evil")])
+
+    def test_absent_inherited_flag_fails(self) -> None:
+        self.project("euclid")
+        self.manifest({"name": "mathlib"}, {"name": "evil"})
+        self.assertEqual(self.findings(), [self.refused("evil")])
+
+    def test_truthy_non_boolean_fails(self) -> None:
+        self.project("euclid")
+        self.manifest({"name": "mathlib"}, {"name": "evil", "inherited": "true"})
+        self.assertEqual(self.findings(), [self.refused("evil")])
+
+    def test_missing_manifest_passes(self) -> None:
+        self.project("euclid")
+        self.assertEqual(self.findings(), [])
+
+
+class RealTreeStructureTests(unittest.TestCase):
+    def test_real_tree_passes_stage_1(self) -> None:
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cpr.main(["--stage", "1"])
+        self.assertEqual(
+            (code, out.getvalue()), (0, "0 projects checked, 0 cells resolved\n")
         )
 
 
@@ -356,7 +636,9 @@ class ProjectListTests(RepoCase):
         self.write(
             "lakefile.toml",
             'defaultTargets = ["fermatLittle"]\n'
-            '[[lean_lib]]\nname = "fermatLittle"\nsrcDir = "fermat-little"\n',
+            + MATHLIB_REQUIRE
+            + '[[lean_lib]]\nname = "fermatLittle"\nsrcDir = "fermat-little"\n'
+            + 'globs = ["fermatLittle.*"]\n',
         )
         self.assertEqual(
             cpr.check_project_list(self.root),
@@ -708,6 +990,7 @@ class MainTests(RepoCase):
         with (
             mock.patch.object(cpr.subprocess, "Popen", run),
             mock.patch.object(cpr.shutil, "which", return_value="/fake/lake"),
+            mock.patch.object(cpr, "_tracked_lean_files", return_value=[]),
         ):
             result = self.run_main()[:2]
         self.assertEqual(result, (0, "1 projects checked, 1 cells resolved\n"))
@@ -2038,6 +2321,13 @@ class FakeRun:
 class FakeStageTwoTests(RepoCase):
     """Stage 2's orchestration with `subprocess.run` and `lake` faked."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        # The fake Popen would also answer the orphan rule's `git ls-files`.
+        patcher = mock.patch.object(cpr, "_tracked_lean_files", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def run_stage_two(self, fake: FakeRun, *argv: str) -> tuple[int, str, str]:
         with (
             mock.patch.object(cpr.subprocess, "Popen", fake),
@@ -2474,7 +2764,17 @@ class StageTwoLeanTests(RepoCase):
     def setUp(self) -> None:
         super().setUp()
         lake_or_skip(self)
+        # Real Lean on the probe fixture, which has no mathlib to require: the
+        # structure rules have their own tests above.
+        patcher = mock.patch.object(cpr, "check_structure", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.project("probe")
+        self.write(
+            "lakefile.toml",
+            'name = "Fixture"\ndefaultTargets = ["Probe"]\n'
+            '\n[[lean_lib]]\nname = "Probe"\nsrcDir = "probe"\n',
+        )
         shutil.rmtree(self.root / "probe")
         shutil.copytree(
             FIXTURE,

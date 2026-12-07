@@ -38,6 +38,7 @@ PROJECT_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # Workflows that belong to the repo rather than to a project.
 REPO_WORKFLOWS = frozenset({"ci", "ci-gate", "scripts"})
 TABLE_HEADING = "### From math to Lean"
+GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 
 LINK_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -195,6 +196,117 @@ def _valid_lib(lib: str, src: str) -> bool:
     return PROJECT_RE.fullmatch(src) is not None and lib_name(src) == lib
 
 
+RESERVED_LIBS = frozenset({"Init", "Std", "Lean", "Lake", "Mathlib"})
+MATHLIB_REV_RE = re.compile(r"[0-9a-f]{40}")
+# Not part of a library, so never compiled by `lake build` of one; exempt from the
+# orphan rule: the fixtures hold deliberate probes and CheckProofs.lean is the gate's own.
+ORPHAN_EXEMPT_PREFIX = "tests/fixtures/"
+ORPHAN_EXEMPT_FILES = frozenset({"scripts/CheckProofs.lean"})
+
+
+def _lib_findings(
+    libs: list[tuple[str, str]], entries: list[dict[str, object]]
+) -> list[str]:
+    """Reserved library names (a library named `Lean` would shadow the toolchain's)
+    and the exact `globs` that make Lake compile every module under `<Lib>.*`."""
+    findings = [
+        f"lakefile.toml: library name {lib} is reserved"
+        for lib, _ in libs
+        if lib in RESERVED_LIBS
+    ]
+    findings += [
+        f'lakefile.toml: library {entry["name"]} must declare globs = ["{entry["name"]}.*"]'
+        for entry in entries
+        if entry.get("globs") != [f"{entry['name']}.*"]
+    ]
+    return findings
+
+
+def _tracked_lean_files(root: Path) -> list[str]:
+    """`git ls-files '*.lean'` of `root`, without the repository variables a hook
+    exports; a root that is not a git repository is a usage error."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--", "*.lean"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+    except OSError as err:
+        raise InputError(f"cannot run git: {err}") from err
+    if done.returncode != 0:
+        detail = done.stderr.decode("utf-8", "replace").strip()
+        raise InputError(f"git ls-files failed in {root}: {detail}")
+    return [p for p in done.stdout.decode("utf-8").split("\0") if p]
+
+
+def _in_library(path: str, lib: str, src: str) -> bool:
+    base = "" if src == "." else f"{src}/"
+    return path == f"{base}{lib}.lean" or path.startswith(f"{base}{lib}/")
+
+
+def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    return [
+        f"{path}: .lean file outside every library; it would never be compiled or checked"
+        for path in _tracked_lean_files(root)
+        if not path.startswith(ORPHAN_EXEMPT_PREFIX)
+        and path not in ORPHAN_EXEMPT_FILES
+        and not any(_in_library(path, lib, src) for lib, src in libs)
+    ]
+
+
+def _require_findings(root: Path) -> list[str]:
+    """Only the pinned mathlib may be required, and the manifest may hold no package
+    but mathlib's own dependencies; any other source would put unreviewed code into
+    the proof build. An absent lakefile has nothing to pin."""
+    findings = []
+    lakefile = _lakefile(root)
+    if lakefile:
+        requires = lakefile.get("require", [])
+        pinned = (
+            isinstance(requires, list)
+            and len(requires) == 1
+            and isinstance(requires[0], dict)
+            and set(requires[0]) == {"name", "scope", "rev"}
+            and requires[0]["name"] == "mathlib"
+            and requires[0]["scope"] == "leanprover-community"
+            and isinstance(requires[0]["rev"], str)
+            and MATHLIB_REV_RE.fullmatch(requires[0]["rev"]) is not None
+        )
+        if not pinned:
+            findings.append(
+                "lakefile.toml: only the pinned mathlib requirement is allowed"
+            )
+    return findings + _manifest_findings(root)
+
+
+def _manifest_findings(root: Path) -> list[str]:
+    try:
+        data = json.loads((root / "lake-manifest.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as err:
+        raise InputError(f"lake-manifest.json: {err}") from err
+    return [
+        f"lake-manifest.json: package {pkg['name']} is not inherited from mathlib"
+        for pkg in _entries(data, "packages", "package", "lake-manifest.json")
+        if pkg["name"] != "mathlib" and pkg.get("inherited") is not True
+    ]
+
+
+def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """Findings of the integrity gate's structure rules: reserved names, globs,
+    orphan `.lean` files and the requirement pin."""
+    entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
+    return (
+        _lib_findings(libs, entries)
+        + _orphan_findings(root, libs)
+        + _require_findings(root)
+    )
+
+
 def _undeclared_dirs(root: Path, projects: set[str]) -> list[str]:
     findings = []
     for path in sorted(root.iterdir()):
@@ -239,6 +351,7 @@ def check_project_list(root: Path) -> list[str]:
         if not _valid_lib(lib, src)
     ]
     findings += _target_findings(root, libs)
+    findings += check_structure(root, libs)
     projects = valid_projects(libs)
     for project in projects:
         for rel in (
@@ -719,7 +832,6 @@ def check_root(root: Path) -> list[str]:
 
 # --- stage 2: cell resolution -----------------------------------------------
 
-GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 # Generous: a Mathlib build in a project's CI can be long.
 BUILD_TIMEOUT = 1800
 CHECK_FILE = Path(".lake") / "readme-check" / "Check.lean"

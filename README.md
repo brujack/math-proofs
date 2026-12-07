@@ -20,7 +20,8 @@ make lint-workflows  # actionlint 1.7.12 over the tracked workflow files
 make test-hooks      # bats over tests/scripts (the merge gate and the actionlint installer)
 make test-python     # the Python test suite (the layout checker, the planner, the Makefile)
 make build           # lake build --wfail over every declared library; build LIB=<Lib> builds one
-make test            # lint, test-hooks, test-python, then build
+make check-proofs    # the proof-integrity gate: replay, axiom and syntax checks of every module; LIB=<Lib> checks one
+make test            # lint, test-hooks, test-python, build, then check-proofs
 ```
 
 `make build` with no declared library prints `make build: 0 libraries; nothing to build`. Once a library exists it needs `lake` and fails closed without it.
@@ -45,6 +46,7 @@ The Lean version is pinned in `lean-toolchain` and Mathlib to a commit in `lakef
 - [ADR-0001](docs/adr/0001-lean-4-and-mathlib-toolchain-pin-policy.md): Lean 4 and Mathlib, and how the pins move.
 - [ADR-0002](docs/adr/0002-project-layout-and-readme-standard.md): the project layout, the README standard and the checker that enforces it.
 - [ADR-0003](docs/adr/0003-ci-gate-is-a-required-context.md): `ci-gate` is a required check that waits for every other check on a PR before it passes.
+- [ADR-0004](docs/adr/0004-proof-integrity-gate.md): the proof-integrity gate (`make check-proofs`): module replay plus axiom collection, and its trust model.
 
 ## License
 

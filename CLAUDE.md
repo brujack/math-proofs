@@ -15,11 +15,13 @@ scripts/               check_project_readmes.py (checker), render_project_files.
                        claude_md_budget.py, pre_push_plan.py (planner), checker_api.py (typed checker
                        loader for the renderer and planner), hooks (pre-commit, pre-push, commit-msg)
 scripts/ci-gate.sh     the merge gate: waits for every check run on a PR head (ci-gate.yml runs it)
+scripts/check-proofs.sh   the proof-integrity gate (make check-proofs): stage 1, build, then replay, axioms and syntax per module
+scripts/CheckProofs.lean  the Lean program check-proofs.sh runs (replay, axioms, syntax modes)
 scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (make lint-workflows)
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
-tests/                 tests of the tooling; tests/fixtures/lean-probe/ is the only Lean source outside a project
+tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) are the only Lean source outside a project and scripts/CheckProofs.lean
 tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
 tests/helpers/         shared bats helpers
@@ -41,7 +43,8 @@ make lint-workflows  # actionlint over the tracked workflow files
 make test-hooks      # bats over tests/scripts (the ci-gate and actionlint-install tests), GIT_* stripped
 make test-python     # unittest discover over tests/, GIT_* stripped
 make build           # lake exe cache get (when the manifest has mathlib), then lake build --wfail [LIB=<Lib>]
-make test            # lint, test-hooks, test-python, then build
+make check-proofs    # the integrity gate: stage 1, build, then replay, axioms and syntax of every module [LIB=<Lib>]
+make test            # lint, test-hooks, test-python, build, then check-proofs
 ```
 
 `make test-hooks` runs with a local bats of 1.13.0 or later and skips with the remedy named when bats is absent or older; CI pins 1.14.0. `make lint-workflows` uses actionlint 1.7.12 (`scripts/install-actionlint.sh` installs it with a checksum check).
@@ -54,8 +57,8 @@ Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.
 
 - Read `~/.claude/standards/lean.md` (the fleet Lean standard: trust base, statement fidelity, Lake) before writing or changing a `.lean` file, `lakefile.toml` or `lean-toolchain`. Where a rule below is stricter, the rule below wins.
 - `lake build --wfail` is the proof check. `--wfail` is load-bearing: a plain `lake build` passes a proof containing `sorry` (measured at bootstrap: exit 0 plain, exit 1 with `--wfail`). Never drop it.
-- No `sorry`, `admit`, `axiom` declaration, `native_decide` or `implemented_by` in a merged proof. `--wfail` catches only `sorry`; the rest wait for the proof-integrity gate (Backlog P1), and no proof merges before it exists.
-- Statement fidelity is the main risk: the kernel checks the proof, not the statement. Every theorem carries sanity `example`s, a counterexample for each hypothesis it needs, and, where Mathlib has the result, a proved equivalence to Mathlib's statement. A headline theorem's statement is signed off by the operator.
+- No `sorry`, `admit`, `axiom` declaration, `native_decide`, `implemented_by`, `example`, `unsafe` or `prelude` in a merged proof. `--wfail` catches only `sorry`; `make check-proofs` (ADR-0004) refuses the rest: module replay through the kernel, every constant's axioms against `propext`, `Classical.choice` and `Quot.sound`, and Lean's frontend for `example`, `axiom`, `unsafe`, `prelude` and `debug.skipKernelTC`. Stage 1 adds three rule groups: library structure (reserved names, `globs`, no stray `.lean`), the Mathlib-only lakefile and manifest allow-list, and a forbidden-token pre-filter. The statement-fidelity half (C part 2) still blocks a headline theorem.
+- Statement fidelity is the main risk: the kernel checks the proof, not the statement. Every theorem carries sanity checks, a counterexample for each hypothesis it needs, and, where Mathlib has the result, a proved equivalence to Mathlib's statement. Sanity checks and hypothesis counterexamples are named `theorem`s, never `example`s: `example` is a forbidden token in library files (R16), and a named theorem is covered by replay and the axiom check. A headline theorem's statement is signed off by the operator.
 - Every `lake` call strips `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE` (the Makefile's `LAKE`, the checker, the hooks): a hook run from a worktree exports them and lake rewrote this repo's origin once (ADR-0001).
 - Layout and READMEs follow the standard in ADR-0002: `python3 scripts/check_project_readmes.py` (stage 1 structure, stage 2 resolves README cells through lake) is the checker, and a project is a `[[lean_lib]]` with a `srcDir`, named in `defaultTargets`. The root README has five fixed headings.
 - `autoImplicit` is off project-wide (`lakefile.toml`): an auto-bound implicit can change what a statement means.
@@ -69,6 +72,7 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 - `ci.yml` (types `opened, synchronize, reopened`): `lint` (pinned shellcheck, the pinned Python tools, pinned actionlint, then `make lint`) and `secret-scan` (pinned gitleaks).
 - `scripts.yml`: after `.github/actions/install-elan` and the pinned tools (including bats and actionlint), `make lint`, `make test-hooks` and `make test-python` with `CI=true`, so a missing lake, pyright, bats or actionlint fails instead of skipping.
 - `<project>.yml`: one per project, rendered from `scripts/templates/project.yml`. Edit the template and run `python3 scripts/render_project_files.py --write`, never one copy; without `--write` the renderer reports drift.
+- Each `<project>.yml` runs `make check-proofs LIB=<Lib>` after `make build LIB=<Lib>`; its `paths` include `scripts/check-proofs.sh`, `scripts/CheckProofs.lean` and `tests/fixtures/integrity-probes/**`.
 - `ci-gate.yml` (types `opened, synchronize, reopened, edited`; runs on drafts and bot PRs): one job, `ci-gate`. It checks the PR title is a Conventional Commit, then runs `scripts/ci-gate.sh`, which waits for every check run on the PR head SHA and for each context in `.github/required-status-checks`, and fails closed (ADR-0003). It runs the head's own copy of the script and merges nothing; no workflow holds a write token. It is the only workflow that fires on `edited`, and none fires on `ready_for_review` or `labeled`.
 - Required contexts (branch protection, set by the operator, never an agent): `lint`, `secret-scan`, `GitGuardian Security Checks` and `ci-gate`. `.github/required-status-checks` mirrors them, and `tests/test_workflows.py` checks each against a workflow job name.
 
@@ -78,6 +82,7 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 
 - `stage1` (the checker's structure stage) on a change to any `README.md`, `CLAUDE.md`, `.lean` file, `lakefile.toml`, `LICENSE`, or anything under `docs/` or `.github/workflows/`.
 - `stage2 <project>` (the checker with `--project`) for each project whose `.lean` or `README.md` changed, or for every project when `lakefile.toml`, `lake-manifest.json` or `lean-toolchain` changed. It skips with a message when `lake` is absent; the project's workflow checks it in CI. With `lake` present any non-zero checker exit fails the push.
+- `check-proofs` (`make check-proofs`) on any `.lean` file, `lakefile.toml`, `lake-manifest.json`, `lean-toolchain`, `scripts/check-proofs.sh` or `scripts/CheckProofs.lean`; after every `stage2`, before `lint`. It skips with a message when `lake` is absent; the project's workflow runs it in CI.
 - `lint` (`make lint`) on any `.py`, `ruff.toml`, `pyrightconfig.json`, `.github/workflows/*` or `scripts/*` change, and whenever `test-hooks` or `test-python` runs.
 - `make test-hooks` on a change under `scripts/`, `tests/scripts/`, `tests/mocks/` or `tests/helpers/`, or to `Makefile`; after `lint`, before `test-python`. It needs bats 1.13.0 or later and skips with a message without it.
 - `make test-python` on a change under `scripts/`, `tests/`, `.github/workflows/` or `.github/actions/`, or to `Makefile`, `requirements-dev.txt` or `.github/required-status-checks`.
@@ -100,7 +105,7 @@ Branch protection must drop `ci-gate` before B1 is reverted: a revert deletes `c
 The universal DoD in `behavior.md` applies. math-proofs adds:
 
 - [ ] `make test` passes (paste the unittest `Ran N tests ... OK` line and the `make build` output line)
-- [ ] No forbidden construct (`sorry`, `admit`, `axiom`, `native_decide`, `implemented_by`)
-- [ ] Each new theorem has sanity examples, hypothesis counterexamples and, where Mathlib has it, a statement-match proof
+- [ ] `make check-proofs` passes (no forbidden construct: `sorry`, `admit`, `axiom`, `native_decide`, `implemented_by`, `example`, `unsafe`, `prelude`)
+- [ ] Each new theorem has sanity theorems, hypothesis counterexamples and, where Mathlib has it, a statement-match proof
 - [ ] Headline theorem statements signed off by the operator
 - [ ] Plan index updated (`docs/superpowers/README.md`) if this PR implements a tracked spec

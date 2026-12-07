@@ -219,8 +219,9 @@ main() {
       fi
     done <<<"${listing}"
   fi
-  if [[ -n "${want_lib}" && "${#libs[@]}" -eq 0 && -n "${listing}" ]]; then
-    # A misspelt library must not read as "nothing to check".
+  if [[ -n "${want_lib}" && "${#libs[@]}" -eq 0 ]]; then
+    # A misspelt or stale library must not read as "nothing to check", even when
+    # the lakefile declares no library at all.
     printf 'check-proofs: %s is not a declared library\n' "${want_lib}" >&2
     return 1
   fi

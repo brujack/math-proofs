@@ -5,7 +5,8 @@ Usage: pre_push_plan.py [-z] --lakefile <file>   (changed paths on stdin)
 
 Paths are one per line, or NUL-separated with `-z` (git's `-z` output, which never
 quotes a path). Prints one deduplicated action per line, in this order: `stage1`,
-then `stage2 <project>` sorted, then `lint`, then `test-hooks`, then `test-python`.
+then `stage2 <project>` sorted, then `check-proofs`, then `lint`, then `test-hooks`,
+then `test-python`.
 Projects are the srcDirs that the given lakefile declares (through the checker's
 `declared_libs` and `valid_projects`), never names inverted from a library. Exit 2 on a missing or
 malformed lakefile, so the hook fails the push rather than guessing.

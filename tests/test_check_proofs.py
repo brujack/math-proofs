@@ -408,6 +408,22 @@ class CheckProofsStubs(unittest.TestCase):
         self.assertEqual(self.lake_calls(), [])
         self.assertTrue(re.search(r"Nope is not a declared library", out + err))
 
+    def test_unknown_library_with_no_libraries_fails_closed(self):
+        # A stale LIB= must not read as "nothing to check" even when the lakefile
+        # declares no library at all.
+        self.write_lakefile(LAKEFILE_NO_LIBS)
+        self.install_lake_stub()
+        env = self.stub_env()
+        rc, out, err = run(
+            ["bash", str(SCRIPT), "--no-stage1", str(self.root), "Nope"],
+            self.tmp,
+            env,
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(self.lake_calls(), [])
+        self.assertIn("Nope is not a declared library", out + err)
+        self.assertNotIn("0 libraries", out)
+
     def test_missing_declarations_line_fails_axioms(self):
         self.git_root()
         rc, out, err = self.run_script("--no-stage1")

@@ -1,6 +1,6 @@
 /-
 Proof-integrity checks for one module, run as
-  lake env lean --run scripts/CheckProofs.lean <replay|axioms|syntax> <Module>
+  lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax> <Module> [opts]
 
 * `replay`: replays exactly `<Module>`'s constants through the kernel. An exact-name copy of
   `replayFromImports` from the toolchain's `LeanChecker.lean` (which looks modules up by prefix).

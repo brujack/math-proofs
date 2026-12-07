@@ -1,5 +1,7 @@
 # Proof-integrity gate (sub-project C, part 1)
 
+- **Approved:** 2026-12-06
+
 ## Problem
 
 `lake build --wfail` is this repo's only proof check, and it catches `sorry` and nothing else in the trust base. `~/.claude/standards/lean.md` ("Trust base") records that a custom `axiom`, `native_decide` and a `debug.skipKernelTC` kernel bypass all compile with exit 0. CLAUDE.md says no proof merges before a proof-integrity gate exists (Backlog P1 "proof-integrity gate"). This spec builds that gate as one command, `make check-proofs`. A later local Lean worker harness (ai-config spec `2026-12-05-local-lean-worker-design.md`) may call it as part of its acceptance step, inside its own sandbox.
@@ -202,7 +204,7 @@ Report: [round1.md](2026-12-06-proof-integrity-gate-design.external-review/round
 | F1.3 | Fixed | The script builds by `make build`'s rule: `lake exe cache get` when the manifest has Mathlib, then `lake build --wfail` (§1.3, R4). | accepted (R2) | |
 | F1.4 | Fixed | Measurements line corrected; `axiom` moved from trust base to defence in depth (§3). | accepted (R2) | |
 | F1.5 | Fixed | Pre-push action skips without `lake` like `stage2`; `make check-proofs` fails closed; CI enforces (§5, R10). | accepted (R2) | |
-| F1.6 | Measured | `gh repo view brujack/math-proofs --json visibility` returned `PUBLIC` (2026-12-06, `claude`), so jobs get the standard public-repo runner, not the 2-vCPU private size; V2 confirms the 6.4/8.5 GB peaks fit (§6). | accepted (R2) | |
+| F1.6 | Measured | `gh repo view brujack/math-proofs --json visibility` returned `PUBLIC` (2026-12-06, `claude`), so jobs get the standard public-repo runner, not the 2-vCPU private size; V2 confirms the 6.4/8.5 GB peaks fit (§6). | accepted (R2) | accepted (operator, 2026-12-06) |
 | F1.7 | Fixed | Accepted and recorded: ADR-0004 states `--no-stage1` is an instruction, not a check (§7). | accepted (R2) | |
 | F1.8 | Rebutted | Recorded, not adopted: `lean4lean`, `nanoda_bin` and `leanchecker-paranoid` are alternative kernels, and swapping kernels is C part 2's `--paranoid` territory; an exact-name `replayFromImports` copy is about 20 lines with the default kernel the rest of the toolchain uses. | accepted (R2) | |
 
@@ -214,12 +216,12 @@ Report: [round2.md](2026-12-06-proof-integrity-gate-design.external-review/round
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F2.1 | Fixed | Two processes per module, `replay` then `axioms` (§1.5, §2, R4, R5); V5 bounds peak RSS at 9 GB. The single-import alternative (replay, then walk the replayed constants in one process) is weighed and not chosen: unmeasured on Mathlib, and the two-process shape is the measured one. | unjudged | |
-| F2.2 | Fixed | The per-module run prints its count and accepts 0; the script refuses a zero total (§1.6, R4, R5); `import_only_root` probe expects rc 0 (R12). | unjudged | |
-| F2.3 | Fixed | Chose `loadExts := false`: no initializers run, axioms walked from bodies, with one cache per run so the closure is walked once per module (§2, R5); the metadata-trust sentence is deleted. | unjudged | |
-| F2.4 | Fixed | R12 and §7 assert ``declaration uses `sorry` `` with backticks. | unjudged | |
-| F2.5 | Fixed | §7 and R12 assert `(kernel) declaration type mismatch`; §1 step 6 rewritten; `clean` row is root plus submodule. | unjudged | |
-| F2.6 | Fixed | R4 says every tracked `.lean` file under `<srcDir>/<Lib>/`. | unjudged | |
+| F2.1 | Fixed | Two processes per module, `replay` then `axioms` (§1.5, §2, R4, R5); V5 bounds peak RSS at 9 GB. The single-import alternative (replay, then walk the replayed constants in one process) is weighed and not chosen: unmeasured on Mathlib, and the two-process shape is the measured one. | unjudged | accepted (operator, 2026-12-06) |
+| F2.2 | Fixed | The per-module run prints its count and accepts 0; the script refuses a zero total (§1.6, R4, R5); `import_only_root` probe expects rc 0 (R12). | unjudged | accepted (operator, 2026-12-06) |
+| F2.3 | Fixed | Chose `loadExts := false`: no initializers run, axioms walked from bodies, with one cache per run so the closure is walked once per module (§2, R5); the metadata-trust sentence is deleted. | unjudged | accepted (operator, 2026-12-06) |
+| F2.4 | Fixed | R12 and §7 assert ``declaration uses `sorry` `` with backticks. | unjudged | accepted (operator, 2026-12-06) |
+| F2.5 | Fixed | §7 and R12 assert `(kernel) declaration type mismatch`; §1 step 6 rewritten; `clean` row is root plus submodule. | unjudged | accepted (operator, 2026-12-06) |
+| F2.6 | Fixed | R4 says every tracked `.lean` file under `<srcDir>/<Lib>/`. | unjudged | accepted (operator, 2026-12-06) |
 
 Stopped: reviewer recommended stopping in round 2
 

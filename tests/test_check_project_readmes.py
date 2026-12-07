@@ -14,7 +14,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 from unittest import mock
 
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
@@ -497,6 +497,116 @@ class OrphanTests(StructureCase):
         self.addCleanup(shutil.rmtree, decoy)
         with mock.patch.dict(os.environ, {"GIT_DIR": decoy}):
             self.assertIn(self.orphan("Stray.lean"), self.findings())
+
+
+class ForbiddenTokenTests(StructureCase):
+    POSITIVE: ClassVar[dict[str, str]] = {
+        "example": "example : 1 = 1 := rfl",
+        "axiom": "axiom foo : False",
+        "native_decide": "theorem t : 1 = 1 := by native_decide",
+        "+native": "theorem t : 1 = 1 := by decide +native",
+        "native :=": "theorem t : 1 = 1 := by decide (config := {native := true})",
+        "bv_decide": "theorem t : 1 = 1 := by bv_decide",
+        "bv_check": "theorem t : 1 = 1 := by bv_check",
+        "prelude": "prelude",
+        "skipKernelTC": "set_option debug.skipKernelTC true",
+        "implemented_by": "@[implemented_by foo] def bar := 1",
+        "extern": '@[extern "c_fn"] def bar := 1',
+        "exact?": "theorem t : 1 = 1 := by exact?",
+        "apply?": "theorem t : 1 = 1 := by apply?",
+        "simp?": "theorem t : 1 = 1 := by simp?",
+        "simp_all?": "theorem t : 1 = 1 := by simp_all?",
+        "rw?": "theorem t : 1 = 1 := by rw?",
+        "aesop?": "theorem t : 1 = 1 := by aesop?",
+    }
+
+    def lib_file(self, text: str, rel: str = "euclid/Euclid.lean") -> list[str]:
+        self.project("euclid")
+        self.write(rel, text)
+        self.track(rel)
+        return self.findings()
+
+    def token(self, token: str, line: int = 1, rel: str = "euclid/Euclid.lean") -> str:
+        return f"{rel}:{line}: forbidden token {token}"
+
+    def test_clean_file_passes(self) -> None:
+        self.assertEqual(self.lib_file("theorem t : 1 = 1 := rfl\n"), [])
+
+    def test_each_token_is_reported(self) -> None:
+        for token, text in self.POSITIVE.items():
+            with self.subTest(token=token):
+                self.assertIn(self.token(token), self.lib_file(text + "\n"))
+
+    def test_quoted_skip_kernel_tc_is_reported(self) -> None:
+        found = self.lib_file("set_option debug.\u00abskipKernelTC\u00bb true\n")
+        self.assertIn(self.token("skipKernelTC"), found)
+
+    def test_native_assign_with_several_spaces_is_reported(self) -> None:
+        self.assertIn(self.token("native :="), self.lib_file("x native   := true\n"))
+
+    def test_unsafe_modifier_is_reported(self) -> None:
+        for kind in ("def", "instance", "abbrev", "opaque", "axiom"):
+            with self.subTest(kind=kind):
+                found = self.lib_file(f"unsafe {kind} foo := 1\n")
+                self.assertIn(self.token("unsafe"), found)
+
+    def test_unsafe_modifier_split_over_lines_is_reported(self) -> None:
+        self.assertIn(self.token("unsafe"), self.lib_file("unsafe\ndef foo := 1\n"))
+
+    def test_unsafe_in_aesop_attribute_passes(self) -> None:
+        self.assertEqual(
+            self.lib_file("@[aesop unsafe 50%] theorem t : 1 = 1 := rfl\n"), []
+        )
+
+    def test_unsafe_in_aesop_add_passes(self) -> None:
+        self.assertEqual(
+            self.lib_file("theorem t : 1 = 1 := by aesop (add unsafe foo)\n"), []
+        )
+
+    def test_near_miss_words_pass(self) -> None:
+        for text in ("external", "examples", "axioms", "unsafeIO", "preludes"):
+            with self.subTest(text=text):
+                self.assertEqual(self.lib_file(f"def {text} := 1\n"), [])
+
+    def test_line_numbers_are_one_based_on_multiline_files(self) -> None:
+        text = "import Mathlib\n\ntheorem t : 1 = 1 := rfl\nexample : 1 = 1 := rfl\n\naxiom a : False\n"
+        found = self.lib_file(text)
+        self.assertIn(self.token("example", 4), found)
+        self.assertIn(self.token("axiom", 6), found)
+        self.assertEqual(len(found), 2)
+
+    def test_every_occurrence_is_reported(self) -> None:
+        found = self.lib_file("example : 1 = 1 := rfl\nexample : 2 = 2 := rfl\n")
+        self.assertIn(self.token("example", 1), found)
+        self.assertIn(self.token("example", 2), found)
+
+    def test_sub_module_file_is_scanned(self) -> None:
+        rel = "euclid/Euclid/Sub.lean"
+        found = self.lib_file("axiom a : False\n", rel)
+        self.assertIn(self.token("axiom", 1, rel), found)
+
+    def test_fixture_files_are_not_scanned(self) -> None:
+        rel = "tests/fixtures/x.lean"
+        self.assertEqual(self.lib_file("axiom a : False\nexample := 1\n", rel), [])
+
+    def test_non_utf8_content_is_a_finding_not_a_crash(self) -> None:
+        self.project("euclid")
+        path = self.root / "euclid/Euclid.lean"
+        path.write_bytes(b"theorem t : 1 = 1 := rfl -- \xff\n")
+        self.track("euclid/Euclid.lean")
+        found = self.findings()
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("euclid/Euclid.lean: "))
+        self.assertIn("UTF-8", found[0])
+
+    def test_tracked_but_missing_file_is_a_finding(self) -> None:
+        self.project("euclid")
+        self.track("euclid/Euclid.lean")
+        (self.root / "euclid/Euclid.lean").unlink()
+        found = self.findings()
+        self.assertTrue(
+            any(f.startswith("euclid/Euclid.lean: cannot read") for f in found), found
+        )
 
 
 class RequireTests(StructureCase):

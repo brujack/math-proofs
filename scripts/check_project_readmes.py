@@ -265,6 +265,71 @@ def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     ]
 
 
+FORBIDDEN_WORDS = (
+    "example",
+    "axiom",
+    "native_decide",
+    "bv_decide",
+    "bv_check",
+    "prelude",
+    "skipKernelTC",
+    "implemented_by",
+    "extern",
+)
+# These end at their `?`, so a name that continues after it is still a hit.
+FORBIDDEN_QUERY_TACTICS = ("exact?", "apply?", "simp?", "simp_all?", "rw?", "aesop?")
+UNSAFE_DECLARATIONS = ("def", "instance", "abbrev", "opaque", "axiom")
+# `(?<!\w)` rather than `\b`: `debug.skipKernelTC` and `debug.«skipKernelTC»` must
+# match, and `.` and `«` are not word characters. `unsafe` is a lookahead so the
+# declaration word after it is still scanned on its own.
+FORBIDDEN_RE = re.compile(
+    "|".join(
+        [
+            r"(?<!\w)(?:" + "|".join(FORBIDDEN_WORDS) + r")(?!\w)",
+            r"(?<!\w)(?:"
+            + "|".join(re.escape(t) for t in FORBIDDEN_QUERY_TACTICS)
+            + ")",
+            r"\+native(?!\w)",
+            r"(?<!\w)native[ \t]+:=",
+            r"(?<!\w)unsafe(?=\s+(?:" + "|".join(UNSAFE_DECLARATIONS) + r")(?!\w))",
+        ]
+    )
+)
+
+
+def _library_files(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """Tracked `.lean` files inside a library; a fixture path is never one, since
+    `_valid_lib` demands a single kebab-case `srcDir`."""
+    return [
+        path
+        for path in _tracked_lean_files(root)
+        if any(_in_library(path, lib, src) for lib, src in libs)
+    ]
+
+
+def _token_findings(root: Path, path: str) -> list[str]:
+    shown = _printable(path)
+    try:
+        text = (root / path).read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return [f"{shown}: cannot be scanned for forbidden tokens: not valid UTF-8"]
+    except OSError as err:
+        return [f"{shown}: cannot read to scan for forbidden tokens: {err}"]
+    return [
+        f"{shown}:{text.count(chr(10), 0, hit.start()) + 1}: forbidden token "
+        + " ".join(hit.group(0).split())
+        for hit in FORBIDDEN_RE.finditer(text)
+    ]
+
+
+def _token_scan(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    return [
+        finding
+        for path in _library_files(root, libs)
+        for finding in _token_findings(root, path)
+    ]
+
+
 MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
 DEPENDENCY_OWNERS = frozenset({"leanprover-community", "leanprover"})
 # A GitHub repository name; the first character excludes `.` and `..`.
@@ -413,11 +478,12 @@ def _manifest_findings(root: Path, rev: str | None) -> list[str]:
 
 def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     """Findings of the integrity gate's structure rules: reserved names, globs,
-    orphan `.lean` files and the requirement pin."""
+    orphan `.lean` files, forbidden tokens and the requirement pin."""
     entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
     return (
         _lib_findings(libs, entries)
         + _orphan_findings(root, libs)
+        + _token_scan(root, libs)
         + _require_findings(root)
     )
 

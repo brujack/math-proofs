@@ -267,21 +267,20 @@ def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
 
 
 FORBIDDEN_WORDS = (
-    "example",
-    "axiom",
     "native_decide",
     "bv_decide",
     "bv_check",
-    "prelude",
     "skipKernelTC",
     "implemented_by",
     "extern",
 )
 # These end at their `?`, so a name that continues after it is still a hit.
 FORBIDDEN_QUERY_TACTICS = ("exact?", "apply?", "simp?", "simp_all?", "rw?", "aesop?")
-# `(?<!\w)` is equivalent to `\b` before a word-character token; it is written so
-# because `debug.skipKernelTC` and `debug.\u00abskipKernelTC\u00bb` must match and `.`
-# and `\u00ab` are not word characters.
+# A raw-text pre-filter: nothing is blanked, comments and strings included, so it can
+# only over-report. `example`, `axiom`, `unsafe` and `prelude` need Lean's own parser
+# and are refused by R17, not here. `(?<!\w)` is equivalent to `\b` before a
+# word-character token; it is written so because `debug.skipKernelTC` and
+# `debug.\u00abskipKernelTC\u00bb` must match and `.` and `\u00ab` are not word characters.
 FORBIDDEN_RE = re.compile(
     "|".join(
         [
@@ -291,135 +290,15 @@ FORBIDDEN_RE = re.compile(
             + ")",
             r"\+\s*native(?!\w)",
             r"(?<!\w)native\s*:=",
-            r"(?<!\w)unsafe(?!\w)",
         ]
     )
 )
-# Aesop's `unsafe` rule phase is the one legitimate use: `@[aesop unsafe 50%]`,
-# `aesop (add unsafe foo)`. It is matched on the original text, directly before the
-# word, so a comment or a line break in between does not exempt it.
-AESOP_UNSAFE_PREFIX_RE = re.compile(r"(?:\[\s*aesop|\(\s*add)[ \t]+$")
-RAW_STRING_OPEN_RE = re.compile(r'r(#*)"')
-CHAR_LITERAL_RE = re.compile(
-    r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^\n])|[^\\'\n])'"
-)
-IDENTIFIER_TAIL = "_'!?\u00ab\u00bb"
 
 
-def _comment_end(text: str, start: int) -> int:
-    """End offset of the (nested) block comment opening at `start`; the end of the
-    text when it is never closed."""
-    depth, pos = 1, start + 2
-    while pos < len(text) and depth:
-        if text.startswith("/-", pos):
-            depth, pos = depth + 1, pos + 2
-        elif text.startswith("-/", pos):
-            depth, pos = depth - 1, pos + 2
-        else:
-            pos += 1
-    return pos
-
-
-def _raw_string_end(text: str, opening: re.Match[str]) -> int:
-    """End offset of the raw string `opening` begins: the first `"` followed by as
-    many `#` as it was opened with."""
-    closing = '"' + opening.group(1)
-    found = text.find(closing, opening.end())
-    return len(text) if found < 0 else found + len(closing)
-
-
-def _literal_end(text: str, pos: int) -> int | None:
-    """End offset of the comment, raw string or character literal starting at `pos`,
-    or None when `pos` starts none. Ordinary strings have holes and are handled by
-    `_blank_string`."""
-    char = text[pos]
-    if text.startswith("--", pos):
-        end = text.find("\n", pos)
-        return len(text) if end < 0 else end
-    if text.startswith("/-", pos):
-        return _comment_end(text, pos)
-    # `'` and `r` also occur inside identifiers (`h'`, `bar"`): a literal opens only
-    # where no identifier character precedes it.
-    if pos and (text[pos - 1].isalnum() or text[pos - 1] in IDENTIFIER_TAIL):
-        return None
-    if char == "r":
-        opening = RAW_STRING_OPEN_RE.match(text, pos)
-        return _raw_string_end(text, opening) if opening else None
-    if char == "'":
-        literal = CHAR_LITERAL_RE.match(text, pos)
-        return literal.end() if literal else None
-    return None
-
-
-def _blank(piece: str) -> str:
-    return re.sub(r"[^\n]", " ", piece)
-
-
-def _blank_string(text: str, start: int) -> tuple[str, int]:
-    """Blank the string literal opening at `start`, except the code inside each
-    balanced `{...}` interpolation hole. Returns the result and the end offset."""
-    out = [" "]
-    pos = start + 1
-    while pos < len(text):
-        char = text[pos]
-        if char == '"':
-            out.append(" ")
-            return "".join(out), pos + 1
-        if char == "\\":
-            out.append(_blank(text[pos : pos + 2]))
-            pos += 2
-        elif char == "{":
-            inner, close = _blank_code(text, pos + 1, True)
-            out.append(" " + inner + " ")
-            pos = close + 1
-        else:
-            out.append(_blank(char))
-            pos += 1
-    return "".join(out), len(text)
-
-
-def _blank_code(text: str, pos: int, in_hole: bool) -> tuple[str, int]:
-    """Blank comments and literals from `pos`. In a hole, stops at the `}` that
-    closes it and returns its offset; otherwise returns the end of the text."""
-    out: list[str] = []
-    depth = 0
-    while pos < len(text):
-        char = text[pos]
-        if in_hole and char == "}" and depth == 0:
-            return "".join(out), pos
-        depth += (char == "{") - (char == "}")
-        if char == "\u00ab":
-            # A `\u00ab...\u00bb` identifier is code, and opens no comment or literal.
-            close = text.find("\u00bb", pos)
-            end = len(text) if close < 0 else close + 1
-            out.append(text[pos:end])
-        elif char == '"':
-            piece, end = _blank_string(text, pos)
-            out.append(piece)
-        elif (end := _literal_end(text, pos)) is not None:
-            out.append(_blank(text[pos:end]))
-        else:
-            out.append(char)
-            end = pos + 1
-        pos = end
-    return "".join(out), len(text)
-
-
-def blank_non_code(text: str) -> str:
-    """`text` with comments, string literals and character literals replaced by
-    spaces, keeping every line break so offsets and line numbers are unchanged.
-    It fails closed: `\u00ab...\u00bb` identifiers and string interpolation holes
-    stay visible, so a hidden token is reported, not missed."""
-    return _blank_code(text, 0, False)[0]
-
-
-def _token_name(text: str, hit: re.Match[str]) -> str | None:
-    """The token as reported, or None for Aesop's `unsafe`. Whitespace inside a
-    token is normalised, so `native\\n:=` is `native :=` and `+ native` is `+native`."""
+def _token_name(hit: re.Match[str]) -> str:
+    """The token as reported, whitespace normalised: `native\\n:=` is `native :=`
+    and `+ native` is `+native`."""
     word = "".join(hit.group(0).split())
-    if word == "unsafe":
-        prefix = text[: hit.start()]
-        return None if AESOP_UNSAFE_PREFIX_RE.search(prefix) else word
     return "native :=" if word == "native:=" else word
 
 
@@ -442,15 +321,12 @@ def _token_findings(root: Path, path: str) -> list[str]:
         return [f"{shown}: cannot be scanned for forbidden tokens: not valid UTF-8"]
     except OSError as err:
         return [f"{shown}: cannot read to scan for forbidden tokens: {err}"]
-    code = blank_non_code(text)
-    breaks = [at for at, char in enumerate(code) if char == "\n"]
-    findings = []
-    for hit in FORBIDDEN_RE.finditer(code):
-        name = _token_name(text, hit)
-        if name is not None:
-            line = bisect.bisect_left(breaks, hit.start()) + 1
-            findings.append(f"{shown}:{line}: forbidden token {name}")
-    return findings
+    breaks = [at for at, char in enumerate(text) if char == "\n"]
+    return [
+        f"{shown}:{bisect.bisect_left(breaks, hit.start()) + 1}: forbidden token "
+        f"{_token_name(hit)}"
+        for hit in FORBIDDEN_RE.finditer(text)
+    ]
 
 
 def _token_scan(root: Path, libs: list[tuple[str, str]]) -> list[str]:

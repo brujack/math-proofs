@@ -501,14 +501,11 @@ class OrphanTests(StructureCase):
 
 class ForbiddenTokenTests(StructureCase):
     POSITIVE: ClassVar[dict[str, str]] = {
-        "example": "example : 1 = 1 := rfl",
-        "axiom": "axiom foo : False",
         "native_decide": "theorem t : 1 = 1 := by native_decide",
         "+native": "theorem t : 1 = 1 := by decide +native",
         "native :=": "theorem t : 1 = 1 := by decide (config := {native := true})",
         "bv_decide": "theorem t : 1 = 1 := by bv_decide",
         "bv_check": "theorem t : 1 = 1 := by bv_check",
-        "prelude": "prelude",
         "skipKernelTC": "set_option debug.skipKernelTC true",
         "implemented_by": "@[implemented_by foo] def bar := 1",
         "extern": '@[extern "c_fn"] def bar := 1',
@@ -541,30 +538,10 @@ class ForbiddenTokenTests(StructureCase):
         found = self.lib_file("set_option debug.\u00abskipKernelTC\u00bb true\n")
         self.assertIn(self.token("skipKernelTC"), found)
 
-    def test_native_assign_with_several_spaces_is_reported(self) -> None:
-        self.assertIn(self.token("native :="), self.lib_file("x native   := true\n"))
-
-    def test_unsafe_anywhere_is_reported(self) -> None:
-        for text in (
-            "unsafe def foo := 1",
-            "unsafe instance : Foo := foo",
-            "unsafe abbrev foo := 1",
-            "unsafe opaque foo : Nat",
-            "unsafe axiom foo : False",
-            "unsafe partial def foo := 1",
-            "unsafe /- c -/ def foo := 1",
-            "unsafe inductive Foo where | a",
-            "def f := unsafe g",
-            "unsafe\ndef foo := 1",
-        ):
-            with self.subTest(text=text):
-                self.assertIn(self.token("unsafe"), self.lib_file(text + "\n"))
-
     def test_native_assign_spacing_variants_are_reported(self) -> None:
-        for text in ("x native:=true", "x native\n:= true"):
+        for text in ("x native:=true", "x native   := true", "x native\n:= true"):
             with self.subTest(text=text):
-                found = self.lib_file(text + "\n")
-                self.assertIn(self.token("native :="), found)
+                self.assertIn(self.token("native :="), self.lib_file(text + "\n"))
 
     def test_native_assign_reports_the_line_of_the_word(self) -> None:
         found = self.lib_file("x\nnative\n:= true\n")
@@ -576,157 +553,46 @@ class ForbiddenTokenTests(StructureCase):
     def test_plus_native_needs_a_whole_word(self) -> None:
         self.assertEqual(self.lib_file("def f := a +nativeFoo\n"), [])
 
-    def test_forbidden_words_in_comments_pass(self) -> None:
-        for text in (
-            "/-- for example, a lemma -/\ntheorem t : 1 = 1 := rfl",
-            "-- for example, an axiom\ntheorem t : 1 = 1 := rfl",
-            "/-! module doc: native_decide unsafe def -/",
-            "theorem t : 1 = 1 := rfl -- example",
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(self.lib_file(text + "\n"), [])
+    def test_token_in_a_comment_is_reported(self) -> None:
+        # Nothing is blanked: the pre-filter over-reports rather than miss a token.
+        found = self.lib_file("-- native_decide is banned\ntheorem t : 1 = 1 := rfl\n")
+        self.assertEqual(found, [self.token("native_decide")])
 
-    def test_forbidden_words_in_strings_pass(self) -> None:
-        for text in (
-            'def s := "axiom"',
-            'def s := "a \\" example \\" b"',
-            'def s := r"axiom \\"',
-            'def s := r#"has "example" inside"#',
-            "def c := 'x'",
-            "def c := '\\n'",
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(self.lib_file(text + "\n"), [])
-
-    def test_code_after_a_string_is_still_scanned(self) -> None:
-        found = self.lib_file('def s := "ok"\nexample := 1\n')
-        self.assertIn(self.token("example", 2), found)
-
-    def test_nested_block_comment_hides_inner_text_only(self) -> None:
-        text = "/- outer /- inner -/ axiom still comment -/\n\naxiom real : False\n"
-        found = self.lib_file(text)
-        self.assertEqual(found, [self.token("axiom", 3)])
-
-    def test_multiline_comment_keeps_line_numbers(self) -> None:
-        found = self.lib_file("/-\n\n\n-/\nexample := 1\n")
-        self.assertEqual(found, [self.token("example", 5)])
-
-    def test_guillemet_identifier_opens_no_comment_or_string(self) -> None:
-        cases = (
-            ("def «/-» : Nat := 1\naxiom bad : False\n", "axiom", 2),
-            (
-                (
-                    'def «q"» : Nat := 1\nexample : 2^10 = 1024 := by native_decide\n'
-                    'def s : String := "x"\n'
-                ),
-                "example",
-                2,
-            ),
-            ("theorem «t--» : 2^10 = 1024 := by native_decide\n", "native_decide", 1),
-        )
-        for text, token, line in cases:
-            with self.subTest(text=text):
-                self.assertIn(self.token(token, line), self.lib_file(text))
-
-    def test_interpolation_hole_is_scanned_as_code(self) -> None:
-        text = (
-            'def s : String := s!"{(fun (_ : 2^10 = 1024) => 0) (by native_decide)}"\n'
-        )
-        self.assertIn(self.token("native_decide"), self.lib_file(text))
-
-    def test_string_nested_in_a_hole_has_its_own_holes(self) -> None:
-        text = 'def s := s!"{ s!"{ by native_decide }" }"\n'
-        self.assertIn(self.token("native_decide"), self.lib_file(text))
-
-    def test_braces_inside_a_hole_balance(self) -> None:
-        text = 'def s := s!"{ ({ x := 1 } : Foo) } ok"\naxiom a : False\n'
-        self.assertEqual(self.lib_file(text), [self.token("axiom", 2)])
-
-    def test_word_after_a_hole_is_still_string_text(self) -> None:
-        self.assertEqual(self.lib_file('def s := s!"{x} axiom"\n'), [])
-
-    def test_escaped_brace_is_not_a_hole(self) -> None:
-        self.assertEqual(self.lib_file('def s := "\\{axiom}"\n'), [])
-
-    def test_raw_string_has_no_holes(self) -> None:
-        self.assertEqual(self.lib_file('def s := r"{axiom}"\n'), [])
-
-    def test_unsafe_not_directly_after_aesop_syntax_is_reported(self) -> None:
-        for text in (
-            "attribute [simp] Nat.add\nunsafe def evil : Nat := 1",
-            "def g := Nat.add\nunsafe def f : Nat := 1",
-            "theorem t := add -- x\nunsafe def evil := 1",
-            "x add /- c -/ unsafe def evil := 1",
-            "(add /- c -/ unsafe foo)",
-        ):
-            with self.subTest(text=text):
-                self.assertIn(
-                    self.token("unsafe", text.count("\n") + 1),
-                    self.lib_file(text + "\n"),
-                )
-
-    def test_aesop_unsafe_forms_pass(self) -> None:
-        for text in (
-            "attribute [aesop unsafe 50% apply] foo",
-            "theorem t : 1 = 1 := by aesop (add unsafe foo)",
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(self.lib_file(text + "\n"), [])
-
-    def test_quote_char_literal_does_not_open_a_string(self) -> None:
-        found = self.lib_file("def c := '\"'\naxiom a : False\n")
-        self.assertEqual(found, [self.token("axiom", 2)])
-
-    def test_escaped_quote_char_literal_does_not_open_a_string(self) -> None:
-        found = self.lib_file("def c := '\\\"'\naxiom a : False\n")
-        self.assertEqual(found, [self.token("axiom", 2)])
-
-    def test_raw_string_opener_needs_no_identifier_before_it(self) -> None:
-        self.assertEqual(self.lib_file('def x := bar"a\\" axiom b"\n'), [])
-
-    def test_primed_identifiers_do_not_start_a_char_literal(self) -> None:
-        text = "theorem t' : 1 = 1 := by exact h'\nexample := 1\n"
-        self.assertIn(self.token("example", 2), self.lib_file(text))
-
-    def test_primed_function_identifier_does_not_hide_code(self) -> None:
-        text = "def g := f' 1 + f' 2\naxiom a : False\n"
-        self.assertIn(self.token("axiom", 2), self.lib_file(text))
-
-    def test_unsafe_in_aesop_attribute_passes(self) -> None:
-        self.assertEqual(
-            self.lib_file("@[aesop unsafe 50%] theorem t : 1 = 1 := rfl\n"), []
-        )
-
-    def test_unsafe_in_aesop_add_passes(self) -> None:
-        self.assertEqual(
-            self.lib_file("theorem t : 1 = 1 := by aesop (add unsafe foo)\n"), []
-        )
+    def test_tokens_owned_by_the_parser_rule_are_not_reported(self) -> None:
+        # example, axiom, unsafe and prelude are refused by R17, not by this scan.
+        text = "example : 1 = 1 := rfl\naxiom a : False\nunsafe def f := 1\nprelude\n"
+        self.assertEqual(self.lib_file(text), [])
 
     def test_near_miss_words_pass(self) -> None:
-        for text in ("external", "examples", "axioms", "unsafeIO", "preludes"):
+        for text in ("external", "native_decides", "extern_c", "bv_decider"):
             with self.subTest(text=text):
                 self.assertEqual(self.lib_file(f"def {text} := 1\n"), [])
 
     def test_line_numbers_are_one_based_on_multiline_files(self) -> None:
-        text = "import Mathlib\n\ntheorem t : 1 = 1 := rfl\nexample : 1 = 1 := rfl\n\naxiom a : False\n"
+        text = (
+            "import Mathlib\n\ntheorem t : 1 = 1 := rfl\n"
+            "theorem u : 1 = 1 := by native_decide\n\n"
+            "theorem v : 1 = 1 := by bv_decide\n"
+        )
         found = self.lib_file(text)
-        self.assertIn(self.token("example", 4), found)
-        self.assertIn(self.token("axiom", 6), found)
-        self.assertEqual(len(found), 2)
+        self.assertEqual(
+            found, [self.token("native_decide", 4), self.token("bv_decide", 6)]
+        )
 
     def test_every_occurrence_is_reported(self) -> None:
-        found = self.lib_file("example : 1 = 1 := rfl\nexample : 2 = 2 := rfl\n")
-        self.assertIn(self.token("example", 1), found)
-        self.assertIn(self.token("example", 2), found)
+        found = self.lib_file("x native_decide\ny native_decide\n")
+        self.assertEqual(
+            found, [self.token("native_decide", 1), self.token("native_decide", 2)]
+        )
 
     def test_sub_module_file_is_scanned(self) -> None:
         rel = "euclid/Euclid/Sub.lean"
-        found = self.lib_file("axiom a : False\n", rel)
-        self.assertIn(self.token("axiom", 1, rel), found)
+        found = self.lib_file("x native_decide\n", rel)
+        self.assertIn(self.token("native_decide", 1, rel), found)
 
     def test_fixture_files_are_not_scanned(self) -> None:
         rel = "tests/fixtures/x.lean"
-        self.assertEqual(self.lib_file("axiom a : False\nexample := 1\n", rel), [])
+        self.assertEqual(self.lib_file("x native_decide\n", rel), [])
 
     def test_invalid_library_under_fixtures_is_not_token_scanned(self) -> None:
         self.lakefile(
@@ -735,7 +601,7 @@ class ForbiddenTokenTests(StructureCase):
             )
         )
         rel = "tests/fixtures/Euclid.lean"
-        self.write(rel, "axiom a : False\n")
+        self.write(rel, "x native_decide\n")
         self.track(rel)
         self.assertEqual([f for f in self.findings() if "forbidden token" in f], [])
 

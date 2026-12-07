@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import dataclass, field
@@ -385,7 +386,24 @@ exit 0
 """
 LAKEFILE_ONE_LIB = 'name = "p"\ndefaultTargets = ["Foo"]\n\n[[lean_lib]]\nname = "Foo"\nsrcDir = "foo"\n'
 LAKEFILE_NO_LIBS = 'name = "p"\ndefaultTargets = []\n'
-SYSTEM_PATH = "/usr/bin:/bin"
+
+
+def system_path():
+    """PATH for the stub tests: the interpreter's and bash's directories, then the system's.
+
+    macOS `/usr/bin/python3` has no tomllib and `/bin/bash` no mapfile, so the interpreter
+    that runs the tests and the bash found on PATH come first. Neither directory may hold a
+    real lake: `test_missing_lake` relies on the path having none.
+    """
+    dirs = [str(Path(sys.executable).parent)]
+    bash = shutil.which("bash")
+    if bash:
+        dirs.append(str(Path(bash).parent))
+    dirs += ["/usr/bin", "/bin"]
+    return ":".join(dict.fromkeys(dirs))
+
+
+SYSTEM_PATH = system_path()
 
 
 class CheckProofsStubs(unittest.TestCase):
@@ -443,10 +461,11 @@ class CheckProofsStubs(unittest.TestCase):
         (self.root / "lakefile.toml").write_text(text, encoding="utf-8")
 
     def test_failing_stage1_stops_before_lake(self):
-        # One library with no project README: the structure stage reports it.
-        self.write_lakefile(LAKEFILE_ONE_LIB)
+        # A git root, so only stage 1's own README rule can fail: one library, no README.
+        self.git_root()
         rc, out, err = self.run_script()
-        self.assertNotEqual(rc, 0, out + err)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("foo/README.md is missing", out + err)
         self.assertEqual(self.lake_calls(), [], out + err)
 
     def test_no_stage1_skips_the_structure_stage(self):
@@ -523,6 +542,24 @@ class CheckProofsStubs(unittest.TestCase):
             out + err,
         )
         self.assertEqual(self.lake_calls(), [])
+
+    def assert_not_refused_by_lake_visible_check(self, untracked):
+        self.git_root(untracked=untracked)
+        rc, out, err = self.run_script("--no-stage1")
+        self.assertNotIn(NOT_TRACKED, out + err)
+        # Past the check, the build ran.
+        self.assertIn(
+            "lake build --wfail Foo", self.lake_calls(), f"{rc}\n{out}\n{err}"
+        )
+
+    def test_untracked_lean_outside_src_dir_is_ignored(self):
+        self.assert_not_refused_by_lake_visible_check(["scratch.lean"])
+
+    def test_untracked_non_lean_under_src_dir_is_ignored(self):
+        self.assert_not_refused_by_lake_visible_check(["foo/notes.txt"])
+
+    def test_untracked_lean_in_sibling_dir_is_ignored(self):
+        self.assert_not_refused_by_lake_visible_check(["foo/Other/Sibling.lean"])
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ Standard library only.
 """
 
 import argparse
+import bisect
 import json
 import logging
 import os
@@ -278,10 +279,9 @@ FORBIDDEN_WORDS = (
 )
 # These end at their `?`, so a name that continues after it is still a hit.
 FORBIDDEN_QUERY_TACTICS = ("exact?", "apply?", "simp?", "simp_all?", "rw?", "aesop?")
-UNSAFE_DECLARATIONS = ("def", "instance", "abbrev", "opaque", "axiom")
-# `(?<!\w)` rather than `\b`: `debug.skipKernelTC` and `debug.«skipKernelTC»` must
-# match, and `.` and `«` are not word characters. `unsafe` is a lookahead so the
-# declaration word after it is still scanned on its own.
+# `(?<!\w)` is equivalent to `\b` before a word-character token; it is written so
+# because `debug.skipKernelTC` and `debug.\u00abskipKernelTC\u00bb` must match and `.`
+# and `\u00ab` are not word characters.
 FORBIDDEN_RE = re.compile(
     "|".join(
         [
@@ -289,21 +289,113 @@ FORBIDDEN_RE = re.compile(
             r"(?<!\w)(?:"
             + "|".join(re.escape(t) for t in FORBIDDEN_QUERY_TACTICS)
             + ")",
-            r"\+native(?!\w)",
-            r"(?<!\w)native[ \t]+:=",
-            r"(?<!\w)unsafe(?=\s+(?:" + "|".join(UNSAFE_DECLARATIONS) + r")(?!\w))",
+            r"\+\s*native(?!\w)",
+            r"(?<!\w)native\s*:=",
+            r"(?<!\w)unsafe(?!\w)",
         ]
     )
 )
+# Aesop's `unsafe` rule keyword is the one legitimate use: `@[aesop unsafe 50%]`,
+# `aesop (add unsafe foo)`.
+AESOP_UNSAFE_PREFIX_RE = re.compile(r"(?<!\w)(?:aesop|add)\s+$")
+RAW_STRING_OPEN_RE = re.compile(r'r(#*)"')
+CHAR_LITERAL_RE = re.compile(
+    r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^\n])|[^\\'\n])'"
+)
+IDENTIFIER_TAIL = "_'!?\u00ab\u00bb"
+
+
+def _comment_end(text: str, start: int) -> int:
+    """End offset of the (nested) block comment opening at `start`; the end of the
+    text when it is never closed."""
+    depth, pos = 1, start + 2
+    while pos < len(text) and depth:
+        if text.startswith("/-", pos):
+            depth, pos = depth + 1, pos + 2
+        elif text.startswith("-/", pos):
+            depth, pos = depth - 1, pos + 2
+        else:
+            pos += 1
+    return pos
+
+
+def _string_end(text: str, start: int) -> int:
+    """End offset of the string literal whose opening quote is at `start`."""
+    pos = start + 1
+    while pos < len(text) and text[pos] != '"':
+        pos += 2 if text[pos] == "\\" else 1
+    return min(pos + 1, len(text))
+
+
+def _raw_string_end(text: str, opening: re.Match[str]) -> int:
+    """End offset of the raw string `opening` begins: the first `"` followed by as
+    many `#` as it was opened with."""
+    closing = '"' + opening.group(1)
+    found = text.find(closing, opening.end())
+    return len(text) if found < 0 else found + len(closing)
+
+
+def _literal_end(text: str, pos: int) -> int | None:
+    """End offset of the comment, string or character literal starting at `pos`,
+    or None when `pos` starts none."""
+    char = text[pos]
+    if text.startswith("--", pos):
+        end = text.find("\n", pos)
+        return len(text) if end < 0 else end
+    if text.startswith("/-", pos):
+        return _comment_end(text, pos)
+    if char == '"':
+        return _string_end(text, pos)
+    # `'` and `r` also occur inside identifiers (`h'`, `bar"`): a literal opens only
+    # where no identifier character precedes it.
+    if pos and (text[pos - 1].isalnum() or text[pos - 1] in IDENTIFIER_TAIL):
+        return None
+    if char == "r":
+        opening = RAW_STRING_OPEN_RE.match(text, pos)
+        return _raw_string_end(text, opening) if opening else None
+    if char == "'":
+        literal = CHAR_LITERAL_RE.match(text, pos)
+        return literal.end() if literal else None
+    return None
+
+
+def blank_non_code(text: str) -> str:
+    """`text` with comments, string literals and character literals replaced by
+    spaces, keeping every line break so offsets and line numbers are unchanged."""
+    out: list[str] = []
+    pos = 0
+    while pos < len(text):
+        end = _literal_end(text, pos)
+        if end is None:
+            out.append(text[pos])
+            pos += 1
+        else:
+            out.append(re.sub(r"[^\n]", " ", text[pos:end]))
+            pos = end
+    return "".join(out)
+
+
+def _is_aesop_unsafe(code: str, start: int) -> bool:
+    return AESOP_UNSAFE_PREFIX_RE.search(code[:start]) is not None
+
+
+def _token_name(code: str, hit: re.Match[str]) -> str | None:
+    """The token as reported, or None for Aesop's `unsafe`. Whitespace inside a
+    token is normalised, so `native\n:=` is `native :=` and `+ native` is `+native`."""
+    word = "".join(hit.group(0).split())
+    if word == "unsafe":
+        return None if _is_aesop_unsafe(code, hit.start()) else word
+    return "native :=" if word == "native:=" else word
 
 
 def _library_files(root: Path, libs: list[tuple[str, str]]) -> list[str]:
-    """Tracked `.lean` files inside a library; a fixture path is never one, since
-    `_valid_lib` demands a single kebab-case `srcDir`."""
+    """Tracked `.lean` files inside a library, never one under `tests/fixtures/`: a
+    library with an invalid `srcDir` there is a layout finding, not a scan target."""
     return [
         path
         for path in _tracked_lean_files(root)
-        if any(_in_library(path, lib, src) for lib, src in libs)
+        if not path.startswith(ORPHAN_EXEMPT_PREFIX)
+        and any(_in_library(path, lib, src) for lib, src in libs)
     ]
 
 
@@ -315,11 +407,15 @@ def _token_findings(root: Path, path: str) -> list[str]:
         return [f"{shown}: cannot be scanned for forbidden tokens: not valid UTF-8"]
     except OSError as err:
         return [f"{shown}: cannot read to scan for forbidden tokens: {err}"]
-    return [
-        f"{shown}:{text.count(chr(10), 0, hit.start()) + 1}: forbidden token "
-        + " ".join(hit.group(0).split())
-        for hit in FORBIDDEN_RE.finditer(text)
-    ]
+    code = blank_non_code(text)
+    breaks = [at for at, char in enumerate(code) if char == "\n"]
+    findings = []
+    for hit in FORBIDDEN_RE.finditer(code):
+        name = _token_name(code, hit)
+        if name is not None:
+            line = bisect.bisect_left(breaks, hit.start()) + 1
+            findings.append(f"{shown}:{line}: forbidden token {name}")
+    return findings
 
 
 def _token_scan(root: Path, libs: list[tuple[str, str]]) -> list[str]:

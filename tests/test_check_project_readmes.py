@@ -544,14 +544,80 @@ class ForbiddenTokenTests(StructureCase):
     def test_native_assign_with_several_spaces_is_reported(self) -> None:
         self.assertIn(self.token("native :="), self.lib_file("x native   := true\n"))
 
-    def test_unsafe_modifier_is_reported(self) -> None:
-        for kind in ("def", "instance", "abbrev", "opaque", "axiom"):
-            with self.subTest(kind=kind):
-                found = self.lib_file(f"unsafe {kind} foo := 1\n")
-                self.assertIn(self.token("unsafe"), found)
+    def test_unsafe_anywhere_is_reported(self) -> None:
+        for text in (
+            "unsafe def foo := 1",
+            "unsafe instance : Foo := foo",
+            "unsafe abbrev foo := 1",
+            "unsafe opaque foo : Nat",
+            "unsafe axiom foo : False",
+            "unsafe partial def foo := 1",
+            "unsafe /- c -/ def foo := 1",
+            "unsafe inductive Foo where | a",
+            "def f := unsafe g",
+            "unsafe\ndef foo := 1",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(self.token("unsafe"), self.lib_file(text + "\n"))
 
-    def test_unsafe_modifier_split_over_lines_is_reported(self) -> None:
-        self.assertIn(self.token("unsafe"), self.lib_file("unsafe\ndef foo := 1\n"))
+    def test_native_assign_spacing_variants_are_reported(self) -> None:
+        for text in ("x native:=true", "x native\n:= true"):
+            with self.subTest(text=text):
+                found = self.lib_file(text + "\n")
+                self.assertIn(self.token("native :="), found)
+
+    def test_native_assign_reports_the_line_of_the_word(self) -> None:
+        found = self.lib_file("x\nnative\n:= true\n")
+        self.assertIn(self.token("native :=", 2), found)
+
+    def test_plus_native_with_space_is_reported_normalised(self) -> None:
+        self.assertIn(self.token("+native"), self.lib_file("decide + native\n"))
+
+    def test_plus_native_needs_a_whole_word(self) -> None:
+        self.assertEqual(self.lib_file("def f := a +nativeFoo\n"), [])
+
+    def test_forbidden_words_in_comments_pass(self) -> None:
+        for text in (
+            "/-- for example, a lemma -/\ntheorem t : 1 = 1 := rfl",
+            "-- for example, an axiom\ntheorem t : 1 = 1 := rfl",
+            "/-! module doc: native_decide unsafe def -/",
+            "theorem t : 1 = 1 := rfl -- example",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.lib_file(text + "\n"), [])
+
+    def test_forbidden_words_in_strings_pass(self) -> None:
+        for text in (
+            'def s := "axiom"',
+            'def s := "a \\" example \\" b"',
+            'def s := r"axiom \\"',
+            'def s := r#"has "example" inside"#',
+            "def c := 'x'",
+            "def c := '\\n'",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.lib_file(text + "\n"), [])
+
+    def test_code_after_a_string_is_still_scanned(self) -> None:
+        found = self.lib_file('def s := "ok"\nexample := 1\n')
+        self.assertIn(self.token("example", 2), found)
+
+    def test_nested_block_comment_hides_inner_text_only(self) -> None:
+        text = "/- outer /- inner -/ axiom still comment -/\n\naxiom real : False\n"
+        found = self.lib_file(text)
+        self.assertEqual(found, [self.token("axiom", 3)])
+
+    def test_multiline_comment_keeps_line_numbers(self) -> None:
+        found = self.lib_file("/-\n\n\n-/\nexample := 1\n")
+        self.assertEqual(found, [self.token("example", 5)])
+
+    def test_primed_identifiers_do_not_start_a_char_literal(self) -> None:
+        text = "theorem t' : 1 = 1 := by exact h'\nexample := 1\n"
+        self.assertIn(self.token("example", 2), self.lib_file(text))
+
+    def test_primed_function_identifier_does_not_hide_code(self) -> None:
+        text = "def g := f' 1 + f' 2\naxiom a : False\n"
+        self.assertIn(self.token("axiom", 2), self.lib_file(text))
 
     def test_unsafe_in_aesop_attribute_passes(self) -> None:
         self.assertEqual(
@@ -588,6 +654,17 @@ class ForbiddenTokenTests(StructureCase):
     def test_fixture_files_are_not_scanned(self) -> None:
         rel = "tests/fixtures/x.lean"
         self.assertEqual(self.lib_file("axiom a : False\nexample := 1\n", rel), [])
+
+    def test_invalid_library_under_fixtures_is_not_token_scanned(self) -> None:
+        self.lakefile(
+            libs=_lib_block(
+                "Euclid", 'srcDir = "tests/fixtures"\nglobs = ["Euclid.*"]\n'
+            )
+        )
+        rel = "tests/fixtures/Euclid.lean"
+        self.write(rel, "axiom a : False\n")
+        self.track(rel)
+        self.assertEqual([f for f in self.findings() if "forbidden token" in f], [])
 
     def test_non_utf8_content_is_a_finding_not_a_crash(self) -> None:
         self.project("euclid")

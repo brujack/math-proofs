@@ -11,6 +11,7 @@ Without lake the module skips, naming the remedy, unless `CI` is set: CI must ha
 a missing one fails there instead of passing by skipping.
 """
 
+import atexit
 import concurrent.futures
 import os
 import shutil
@@ -169,6 +170,26 @@ CHALLENGE_PROTECTED = (
     "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
 )
 
+# R19. A macro in a module of an allowed root expands to `run_tac`: the syntax walk sees only
+# `sneak`, so only the info trees show what ran. The fixture declares a library whose module is
+# `Mathlib.ProbeLib`; no Mathlib is present in the core-only fixture, so the name is free.
+MATHLIB_PROBE_LAKEFILE = '\n[[lean_lib]]\nname = "MathlibProbe"\nsrcDir = "probe"\nroots = ["Mathlib.ProbeLib"]\n'
+SNEAK_LIB = 'import Lean\nmacro "sneak " e:doSeq : tactic => `(tactic| run_tac $e)\n'
+CHALLENGE_SNEAK = "import Mathlib.ProbeLib\ntheorem headline : True := by\n  sneak pure ()\n  trivial\n"
+# The same macro from a module outside the allowed roots: refused by its import.
+CHALLENGE_SNEAK_IMPORT = (
+    "import Probe.Lib\ntheorem headline : True := by\n  sneak pure ()\n  trivial\n"
+)
+CHALLENGE_IMPORT_LEAN = "import Lean\ntheorem headline : True := sorry\n"
+
+# The directory holds the file a parse-first refusal must not let `#eval` write.
+PWNED_DIR = Path(tempfile.mkdtemp(prefix="check-proofs-pwned-"))
+atexit.register(shutil.rmtree, PWNED_DIR, ignore_errors=True)
+PWNED = PWNED_DIR / "pwned"
+CHALLENGE_PWN = (
+    f'#eval IO.FS.writeFile "{PWNED}" "x"\ntheorem headline : True := sorry\n'
+)
+
 CLEAN_SETUP = "theorem setup : True := sorry\ntheorem headline : True := sorry\n"
 
 CHALLENGE_BY_ELAB = "import Lean\ntheorem headline : (by_elab (pure (Lean.mkConst ``True)) : Prop) := sorry\n"
@@ -196,10 +217,20 @@ CHALLENGE_SECTION = (
 CHALLENGE_SIMP = "@[simp] theorem headline : True := sorry\n"
 
 
-def challenge_case(source, *checks, after=None):
+def challenge_case(
+    source, *checks, after=None, files=None, lakefile_extra=None, absent=()
+):
     """A challenge case; `after` replaces `Probe.lean` once the build is done, so the `.olean`
-    keeps what the first source did and the checks read the second."""
-    spec = {"files": {"Probe.lean": source}, "wfail": False, "checks": list(checks)}
+    keeps what the first source did and the checks read the second. `files` adds modules,
+    `lakefile_extra` appends to the lakefile and `absent` lists paths no check may have created."""
+    spec = {
+        "files": {"Probe.lean": source, **(files or {})},
+        "wfail": False,
+        "checks": list(checks),
+        "absent": list(absent),
+    }
+    if lakefile_extra is not None:
+        spec["lakefile_extra"] = lakefile_extra
     if after is not None:
         spec["after"] = {"Probe.lean": after}
     return spec
@@ -627,6 +658,36 @@ CASES = {
     "challenge_simp": challenge_case(
         CHALLENGE_SIMP, refusal(1, "theorem with attributes")
     ),
+    "challenge_ran_sneak": challenge_case(
+        CHALLENGE_SNEAK,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:3: Lean.Elab.Tactic.evalRunTac"
+            " ran in a challenge",
+        ),
+        files={"Mathlib/ProbeLib.lean": SNEAK_LIB},
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    "challenge_import_refused": challenge_case(
+        CHALLENGE_SNEAK_IMPORT,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean: challenge imports Probe.Lib;"
+            " only Init, Std, Lean and Mathlib may be imported",
+        ),
+        files={"Probe/Lib.lean": SNEAK_LIB},
+    ),
+    "challenge_import_lean": challenge_case(
+        CHALLENGE_IMPORT_LEAN, challenge(0, "challenge Probe 1 theorems")
+    ),
+    # The build reads a clean source; the pwning one is read only by the check, which must refuse
+    # it by its syntax before anything elaborates.
+    "challenge_parse_first": challenge_case(
+        "theorem headline : True := sorry\n",
+        meta_refusal(1, "#eval"),
+        after=CHALLENGE_PWN,
+        absent=(PWNED,),
+    ),
     "guard_msgs_sorry": {
         "files": {"Probe.lean": AUTO_IMPLICIT},
         "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
@@ -719,6 +780,8 @@ class CheckProofsLean(unittest.TestCase):
             spec.get("build_rc", 0),
             f"{name}: lake build --wfail\n{build_out}\n{build_err}",
         )
+        for path in spec.get("absent", ()):
+            self.assertFalse(Path(path).exists(), f"{name}: {path} was written")
         for check, (rc, out, err) in zip(spec["checks"], result["runs"], strict=True):
             shown = f"{name} {check.mode} {check.module} {check.args}: rc={rc}\nstdout:\n{out}\nstderr:\n{err}"
             self.assertEqual(rc, check.rc, shown)

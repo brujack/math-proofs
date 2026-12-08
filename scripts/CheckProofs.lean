@@ -179,6 +179,8 @@ structure Elaborated where
   commands : Array Syntax
   header : Syntax
   failed : Bool
+  /-- The info trees the run collected, one or more per command. -/
+  trees : PersistentArray InfoTree
 
 /-- The line of a position; a node without one is reported at line 0 rather than dropped. -/
 def Elaborated.lineOf (e : Elaborated) (pos : Option String.Pos.Raw) : Nat :=
@@ -186,11 +188,10 @@ def Elaborated.lineOf (e : Elaborated) (pos : Option String.Pos.Raw) : Nat :=
   | some p => (e.inputCtx.fileMap.toPosition p).line
   | none => 0
 
-/-- Parse and elaborate `<module>`'s source with `raw` typed like `lean -D`, printing every error
-message. `none` means the options were rejected (reported on stderr). -/
-unsafe def elaborateSource (module : Name) (raw : Options) : IO (Option Elaborated) := do
-  let path ← findLean (← getSrcSearchPath) module
-  let input ← IO.FS.readFile path
+/-- Elaborate `input`, the source of `<module>` read from `path`, with `raw` typed like `lean -D`,
+printing every error message. `none` means the options were rejected (reported on stderr). -/
+unsafe def elaborateInput (module : Name) (path : System.FilePath) (input : String)
+    (raw : Options) : IO (Option Elaborated) := do
   let inputCtx := Parser.mkInputContext input path.toString
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
   -- Imported syntax extensions are only live once initializers may run.
@@ -201,13 +202,22 @@ unsafe def elaborateSource (module : Name) (raw : Options) : IO (Option Elaborat
   let opts ← try Lean.Language.Lean.reparseOptions raw catch e =>
     IO.eprintln s!"{e}"
     return none
-  let s ← IO.processCommands inputCtx parserState (Command.mkState env messages opts)
+  -- Info trees are what the challenge's `ran` check reads, so collection is switched on here
+  -- rather than left to the default.
+  let cmdState := { Command.mkState env messages opts with infoState := { enabled := true } }
+  let s ← IO.processCommands inputCtx parserState cmdState
   let mut failed := false
   for m in s.commandState.messages.toList do
     if m.severity == .error then
       IO.println (← m.toString)
       failed := true
-  return some { path, inputCtx, commands := s.commands, header, failed }
+  return some { path, inputCtx, commands := s.commands, header, failed
+                trees := s.commandState.infoState.trees }
+
+/-- Parse and elaborate `<module>`'s source. -/
+unsafe def elaborateSource (module : Name) (raw : Options) : IO (Option Elaborated) := do
+  let path ← findLean (← getSrcSearchPath) module
+  elaborateInput module path (← IO.FS.readFile path) raw
 
 unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
   let mut raw : Options := {}
@@ -405,6 +415,73 @@ unsafe def extensionFindings (env : Environment) (idx : ModuleIdx) (module : Nam
       out := out.push s!"check-proofs: {module} adds {ext.name} entries"
   return out
 
+/-- Roots a challenge may import from: the toolchain and Mathlib. A project module is not here, so
+a macro or elaborator the project defines cannot reach a challenge through an import. -/
+def allowedImportRoots : List Name := [`Init, `Std, `Lean, `Mathlib]
+
+/-- Findings of the import pass, read from Lean's parsed header: every import (the implicit `Init`
+included) whose root is not allowed. -/
+def importFindings (path : System.FilePath) (header : HeaderSyntax) : Array String :=
+  (Elab.headerToImports header).filterMap fun i =>
+    if allowedImportRoots.contains i.module.getRoot then none
+    else some s!"check-proofs: {path}: challenge imports {i.module}; only Init, Std, Lean and Mathlib may be imported"
+
+/-- The commands of `input` parsed against the environment the header builds, without elaborating
+any of them. Nothing a challenge may hold defines syntax, so this is the parse elaboration would
+do. A parse error is returned with the commands so the caller can refuse it: a command that did
+not parse here may parse differently once a scoped syntax is open, and then it is never walked. -/
+unsafe def parseOnly (module : Name) (path : System.FilePath) (input : String) :
+    IO (Elaborated × Array String) := do
+  let inputCtx := Parser.mkInputContext input path.toString
+  let (header, parserState, messages) ← Parser.parseHeader inputCtx
+  enableInitializersExecution
+  let (env, messages) ← processHeader header {} messages inputCtx (mainModule := module)
+  let mut ps := parserState
+  let mut msgs := messages
+  let mut cmds : Array Syntax := #[]
+  repeat
+    let (cmd, ps', msgs') := Parser.parseCommand inputCtx { env, options := {} } ps msgs
+    ps := ps'
+    msgs := msgs'
+    if Parser.isTerminalCommand cmd then break
+    cmds := cmds.push cmd
+  let mut errors : Array String := #[]
+  for m in msgs.toList do
+    if m.severity == .error then errors := errors.push (← m.toString)
+  return ({ path, inputCtx, commands := cmds, header, failed := false, trees := {} }, errors)
+
+/-- Elaborators that run code the challenge's author supplied, by the `elaborator` name an info
+node records. Each was found by elaborating a sample and dumping the names:
+`run_tac` -> `Lean.Elab.Tactic.evalRunTac`; `run_cmd`, `run_elab`, `run_meta` as commands ->
+`Lean.Elab.Command.elabRunCmd`, `elabRunElab`, `elabRunMeta`; `by_elab` (and the term form of
+`run_elab`) -> `Lean.Elab.Term.elabRunElab`; `#eval` -> `Lean.Elab.Command.elabEval`;
+`native_decide` and `decide +native` -> `Lean.Elab.Tactic.evalNativeDecide` (read from the
+toolchain source, not probed: it compiles and runs the proposition). A macro or notation that
+expands to one of these leaves the same node, however the source spelled it. -/
+def codeRunningElaborators : List Name := [
+  `Lean.Elab.Tactic.evalRunTac, `Lean.Elab.Term.elabRunElab, `Lean.Elab.Command.elabRunCmd,
+  `Lean.Elab.Command.elabRunElab, `Lean.Elab.Command.elabRunMeta, `Lean.Elab.Command.elabEval,
+  `Lean.Elab.Tactic.evalNativeDecide]
+
+/-- The elaborator and syntax of an info node that records one. Other node kinds (macro
+expansions, options, field and completion info) elaborate nothing. -/
+def elaboratorOf? : Info → Option (Name × Syntax)
+  | .ofTacticInfo i  => some (i.elaborator, i.stx)
+  | .ofTermInfo i    => some (i.elaborator, i.stx)
+  | .ofCommandInfo i => some (i.elaborator, i.stx)
+  | _                => none
+
+/-- Findings of the `ran` pass: every info node a code-running elaborator handled. -/
+def ranFindings (e : Elaborated) : Array String :=
+  e.trees.foldl (init := #[]) fun acc t =>
+    t.foldInfo (init := acc) fun _ info acc =>
+      match elaboratorOf? info with
+      | some (n, stx) =>
+        if codeRunningElaborators.contains n then
+          acc.push s!"check-proofs: {e.path}:{e.lineOf stx.getPos?}: {n} ran in a challenge"
+        else acc
+      | none => acc
+
 unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := do
   if wanted.isEmpty then
     IO.println "check-proofs: challenge needs at least one theorem name"
@@ -416,14 +493,26 @@ unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := 
       IO.println s!"check-proofs: {arg} is not a Lean name"
       bad := true
   if bad then return 1
-  let some e ← elaborateSource module {} | return 1
-  let metaFound := e.commands.foldl (fun a c => metaIn c a) #[]
+  -- Nothing runs before the checks on the source and its header: imports are read from the
+  -- parsed header, and the commands are parsed (not elaborated) and walked.
+  let path ← findLean (← getSrcSearchPath) module
+  let input ← IO.FS.readFile path
+  let (header, _, _) ← Parser.parseHeader (Parser.mkInputContext input path.toString)
+  let importFound := importFindings path header
+  importFound.forM IO.println
+  if !importFound.isEmpty then return 1
+  let (parsed, parseErrors) ← parseOnly module path input
+  parseErrors.forM IO.println
+  let metaFound := parsed.commands.foldl (fun a c => metaIn c a) #[]
   for (pos, what) in metaFound do
-    IO.println s!"check-proofs: {e.path}:{e.lineOf pos}: {what} is not allowed in a challenge"
-  if !metaFound.isEmpty then return 1
-  let findings := commandFindings e
+    IO.println s!"check-proofs: {parsed.path}:{parsed.lineOf pos}: {what} is not allowed in a challenge"
+  let findings := commandFindings parsed
   findings.forM IO.println
-  if e.failed || !findings.isEmpty then return 1
+  if !parseErrors.isEmpty || !metaFound.isEmpty || !findings.isEmpty then return 1
+  let some e ← elaborateInput module path input {} | return 1
+  let ranFound := ranFindings e
+  ranFound.forM IO.println
+  if e.failed || !ranFound.isEmpty then return 1
   -- Private level, so a private constant is visible to be refused; extensions are loaded because
   -- `isMatcherCore` and the extension pass read them. Importing clears the initializer flag, so
   -- the second import sets it again.

@@ -47,6 +47,7 @@ Master status index for all specs and implementation plans in this directory.
 | P3       | redundant symlink-component check | `has_no_symlink_component` in `scripts/check-proofs.sh` has no unique behaviour: `is_tracked_regular` refuses every case it does, and removing it leaves every test green (C1 Phase 3 test-quality). Delete it or give it a case only it catches. |
 | P3       | check-proofs temp dir and remedy | The gate's `WORK_DIR` (0700, file lists only) is left behind on SIGTERM or SIGHUP, because bash runs no EXIT trap for an untrapped TERM/HUP; add `trap 'exit 143' TERM` and `trap 'exit 129' HUP` in the subshell. The stale-`.olean` refusal does not name its remedy (`lake clean`). (C1 Phase 3 security advisories.) |
 | P3       | leanOptions fail-closed         | Stage 1 does not check that `lakefile.toml` sets `autoImplicit = false` and `relaxedAutoImplicit = false`; a PR dropping them is caught only by review. Add a stage-1 finding when either is absent or not `false`. |
+| P3       | check-proofs on the Studio      | Spec V3 (the probe suites in an interactive Studio shell, showing the gate needs no Linux-only tool) ran only the stub tests there (12 OK); the Lean probe suites were not run on macOS. PR #6 Test Plan. |
 
 ## Adding a new entry
 

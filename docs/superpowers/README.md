@@ -63,6 +63,7 @@ Master status index for all specs and implementation plans in this directory.
 | P3       | --src-dir invalid srcDir | `--src-dir` returns an invalid project srcDir (e.g. `.`), and `fidelity.sh` then reports `reviewed file changed: ./challenge/` instead of the srcDir finding; refuse it with an InputError naming the srcDir (C2 pr-review; fails closed today). |
 | P3       | comparator.json symlink | Stage 1 refuses a symlinked challenge file but not a symlinked `<project>/comparator.json` (the reviewed-file guard diffs only the link text); add the `_symlink_in_path` check. Bounded: the challenge's constant pass pins `theorem_names` both ways (C2 pr-review). |
 | P3       | lean_pool macOS memory | `tests/lean_pool.py` reads `/proc/meminfo` only, so on macOS (the Mac Studio) the Lean probe pools run serially; read `sysctl -n hw.memsize` there and size by it, keeping the 2 GiB/worker budget measured in that module's docstring (C2 PR 7 review). |
+| P2       | stale installed pre-push | `.git/hooks/pre-push` is a copy and drifts from `scripts/pre-push`: on math-proofs#7 a hook installed before C1 refused the push with `unknown planner action: check-proofs`. `make install-hooks` copies to `.git/hooks`, which a worktree cannot resolve; install via `git rev-parse --git-common-dir`, and have the hook compare itself with `scripts/pre-push` at the pushed HEAD and name `make install-hooks` when they differ. |
 
 ## Adding a new entry
 

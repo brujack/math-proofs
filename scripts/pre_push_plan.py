@@ -5,8 +5,9 @@ Usage: pre_push_plan.py [-z] --lakefile <file>   (changed paths on stdin)
 
 Paths are one per line, or NUL-separated with `-z` (git's `-z` output, which never
 quotes a path). Prints one deduplicated action per line, in this order: `stage1`,
-then `stage2 <project>` sorted, then `check-proofs`, then `lint`, then `test-hooks`,
-then `test-python`.
+then `fidelity <project>` sorted, then `stage2 <project>` sorted, then `check-proofs`,
+then `lint`, then `test-hooks`, then `test-python`. Fidelity comes before every action
+that builds solution code, stage 2 included (ADR-0005).
 Projects are the srcDirs that the given lakefile declares (through the checker's
 `declared_libs` and `valid_projects`), never names inverted from a library. Exit 2 on a missing or
 malformed lakefile, so the hook fails the push rather than guessing.
@@ -40,6 +41,17 @@ _PROOFS_EXACT = (
     "scripts/check_project_readmes.py",
     "Makefile",
 )
+# Anything that changes what the fidelity gate reads or how it judges it.
+_FIDELITY_ALL_PROJECTS_EXACT = (
+    "lakefile.toml",
+    "lake-manifest.json",
+    "lean-toolchain",
+    "Makefile",
+    "scripts/fidelity.sh",
+    "scripts/CheckProofs.lean",
+    "scripts/check_project_readmes.py",
+)
+_COMPARATOR_CONFIG = "comparator.json"
 _PYTHON_PREFIXES = ("scripts/", "tests/")
 _PYTHON_EXACT = ("Makefile", "requirements-dev.txt")
 # Bats infrastructure: the hooks, the bats tests, their mocks and shared helpers.
@@ -71,6 +83,8 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
     lint = False
     all_projects = False
     proofs = False
+    fidelity_all = False
+    fidelity_touched: set[str] = set()
     touched: set[str] = set()
     for path in paths:
         name = path.rsplit("/", 1)[-1]
@@ -79,9 +93,11 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
             name in _STAGE1_NAMES
             or is_lean
             or path in _STAGE1_EXACT
+            or name == _COMPARATOR_CONFIG
             or path.startswith(_STAGE1_PREFIXES)
         )
         all_projects = all_projects or path in _ALL_PROJECTS_TRIGGERS
+        fidelity_all = fidelity_all or path in _FIDELITY_ALL_PROJECTS_EXACT
         proofs = proofs or is_lean or path in _PROOFS_EXACT
         python = python or (
             path.startswith(_PYTHON_PREFIXES + _WORKFLOW_PREFIXES)
@@ -95,8 +111,14 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
         )
         if "/" in path and (is_lean or name == "README.md"):
             touched.add(path.split("/", 1)[0])
+        if "/" in path and (is_lean or name == _COMPARATOR_CONFIG):
+            fidelity_touched.add(path.split("/", 1)[0])
     chosen = projects if all_projects else [p for p in projects if p in touched]
+    fidelity = (
+        projects if fidelity_all else [p for p in projects if p in fidelity_touched]
+    )
     actions = ["stage1"] if stage1 else []
+    actions += [f"fidelity {p}" for p in sorted(set(fidelity))]
     actions += [f"stage2 {p}" for p in sorted(set(chosen))]
     if proofs:
         actions.append("check-proofs")

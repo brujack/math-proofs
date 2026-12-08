@@ -143,12 +143,31 @@ require_matching_tree() {
     fi
 }
 
+# UpperCamelCase library of a kebab-case project: `fermat-little` -> `FermatLittle`
+# (the checker's lib_name; valid_projects only plans projects that follow it).
+project_lib() {
+    local project="$1" part lib=""
+    local -a parts
+    IFS='-' read -r -a parts <<< "${project}"
+    for part in "${parts[@]}"; do
+        lib+="${part^}"
+    done
+    printf '%s\n' "${lib}"
+}
+
 run_action() {
-    local action="$1" project
+    local action="$1" project lib
     case "${action}" in
         stage1)
             printf 'pre-push: stage 1 (structure)\n'
             nogit python3 scripts/check_project_readmes.py --stage 1 </dev/null || return 1
+            ;;
+        "fidelity "*)
+            project="${action#fidelity }"
+            lib="$(project_lib "${project}")" || return 1
+            printf 'pre-push: make fidelity (%s)\n' "${project}"
+            # The skip without lake or bwrap is fidelity.sh's own, so no lake check here.
+            nogit make fidelity LIB="${lib}" </dev/null || return 1
             ;;
         "stage2 "*)
             project="${action#stage2 }"

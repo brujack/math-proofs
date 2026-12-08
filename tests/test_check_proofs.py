@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
+import lean_pool
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "integrity-probes"
 SCRIPT = REPO_ROOT / "scripts" / "check-proofs.sh"
@@ -421,7 +423,9 @@ class CheckProofsProbes(unittest.TestCase):
     def setUpClass(cls):
         if LAKE is None:
             raise AssertionError("CI is set but lake is not on PATH")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(CASES)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=lean_pool.workers(len(CASES))
+        ) as pool:
             futures = {name: pool.submit(run_case, name) for name in CASES}
             cls.results = {name: future.result() for name, future in futures.items()}
 
@@ -473,6 +477,10 @@ fi
 exit 0
 """
 LAKEFILE_ONE_LIB = 'name = "p"\ndefaultTargets = ["Foo"]\n\n[[lean_lib]]\nname = "Foo"\nsrcDir = "foo"\n'
+LAKEFILE_WITH_CHALLENGE = (
+    LAKEFILE_ONE_LIB
+    + '\n[[lean_lib]]\nname = "FooChallenge"\nsrcDir = "foo/challenge"\n'
+)
 LAKEFILE_NO_LIBS = 'name = "p"\ndefaultTargets = []\n'
 
 
@@ -656,6 +664,177 @@ class CheckProofsStubs(unittest.TestCase):
         rc, out, err = self.run_script("--no-stage1", STUB_BUILT="")
         self.assertEqual(rc, 1, out + err)
         self.assertIn("check-proofs: Foo is tracked but was not built", err)
+
+    def challenge_root(self, untracked=()):
+        """A tracked project library Foo plus a tracked challenge library FooChallenge."""
+        self.git_root()
+        self.write_lakefile(LAKEFILE_WITH_CHALLENGE)
+        challenge = self.root / "foo" / "challenge"
+        challenge.mkdir()
+        (challenge / "FooChallenge.lean").write_text("theorem c : True := trivial\n")
+        run(["git", "add", "-A"], self.root, self.stub_env())
+        for rel in untracked:
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("theorem b : True := trivial\n")
+
+    def test_challenge_root_olean_passes_the_inventory_and_is_never_checked(self):
+        self.challenge_root()
+        rc, out, err = self.run_script(
+            "--no-stage1",
+            STUB_BUILT="Foo FooChallenge",
+            STUB_ENV_OUT="declarations Foo 1",
+        )
+        self.assertEqual(rc, 0, out + err)
+        env_calls = [c for c in self.lake_calls() if c.startswith("lake env")]
+        self.assertTrue(env_calls, out + err)
+        self.assertFalse(any("FooChallenge" in c for c in env_calls), env_calls)
+
+    def test_challenge_submodule_olean_fails_the_inventory(self):
+        self.challenge_root()
+        built = self.root / ".lake" / "build" / "lib" / "lean" / "FooChallenge"
+        built.mkdir(parents=True)
+        (built / "X.olean").write_text("")
+        rc, out, err = self.run_script(
+            "--no-stage1",
+            STUB_BUILT="Foo FooChallenge",
+            STUB_ENV_OUT="declarations Foo 1",
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(
+            "check-proofs: FooChallenge.X was built but is not a tracked module", err
+        )
+
+    def test_untracked_challenge_root_olean_fails_the_inventory(self):
+        # The challenge root .lean is not tracked, so its .olean is not accepted.
+        self.challenge_root()
+        run(
+            ["git", "rm", "-q", "--cached", "foo/challenge/FooChallenge.lean"],
+            self.root,
+            self.stub_env(),
+        )
+        rc, out, err = self.run_script(
+            "--no-stage1",
+            STUB_BUILT="Foo FooChallenge",
+            STUB_ENV_OUT="declarations Foo 1",
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("FooChallenge was built but is not a tracked module", err)
+
+    def test_symlinked_challenge_olean_fails_the_inventory(self):
+        self.challenge_root()
+        built = self.root / ".lake" / "build" / "lib" / "lean"
+        built.mkdir(parents=True)
+        (built / "elsewhere").write_text("")
+        (built / "FooChallenge.olean").symlink_to(built / "elsewhere")
+        rc, out, err = self.run_script(
+            "--no-stage1", STUB_BUILT="Foo", STUB_ENV_OUT="declarations Foo 1"
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("FooChallenge was built but is not a tracked module", err)
+
+    def test_symlinked_challenge_root_is_not_accepted(self):
+        self.challenge_root()
+        root_lean = self.root / "foo" / "challenge" / "FooChallenge.lean"
+        root_lean.unlink()
+        (self.root / "foo" / "target.lean").write_text("theorem c : True := trivial\n")
+        root_lean.symlink_to(self.root / "foo" / "target.lean")
+        run(["git", "add", "-A"], self.root, self.stub_env())
+        rc, out, err = self.run_script(
+            "--no-stage1",
+            STUB_BUILT="Foo FooChallenge",
+            STUB_ENV_OUT="declarations Foo 1",
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("FooChallenge was built but is not a tracked module", err)
+
+    def test_dotted_challenge_name_is_not_accepted(self):
+        # A library named `A.B` would make `A.BChallenge.olean` read as module A.BChallenge.
+        self.write_lakefile(
+            'name = "p"\ndefaultTargets = ["A.B"]\n\n[[lean_lib]]\nname = "A.B"\n'
+            'srcDir = "foo"\n\n[[lean_lib]]\nname = "A.BChallenge"\nsrcDir = "foo/challenge"\n'
+        )
+        (self.root / "foo" / "challenge").mkdir(parents=True)
+        (self.root / "foo" / "A.B.lean").write_text("theorem a : True := trivial\n")
+        (self.root / "foo" / "challenge" / "A.BChallenge.lean").write_text(
+            "theorem c : True := trivial\n"
+        )
+        run(["git", "init", "-q"], self.root, self.stub_env())
+        run(["git", "add", "-A"], self.root, self.stub_env())
+        built = self.root / ".lake" / "build" / "lib" / "lean"
+        built.mkdir(parents=True)
+        (built / "A.BChallenge.olean").write_text("")
+        # The project module A.B is built as A/B.olean, so only the literal dotted file is odd.
+        (built / "A").mkdir()
+        (built / "A" / "B.olean").write_text("")
+        rc, out, err = self.run_script(
+            "--no-stage1", STUB_BUILT="", STUB_ENV_OUT="declarations A.B 1"
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("A.BChallenge was built but is not a tracked module", err)
+
+    def two_project_root(self):
+        """Foo with its challenge, plus an unrelated library Bar to select, all tracked."""
+        self.challenge_root()
+        self.write_lakefile(
+            LAKEFILE_WITH_CHALLENGE + '\n[[lean_lib]]\nname = "Bar"\nsrcDir = "bar"\n'
+        )
+        (self.root / "bar").mkdir()
+        (self.root / "bar" / "Bar.lean").write_text("theorem a : True := trivial\n")
+        run(["git", "add", "-A"], self.root, self.stub_env())
+
+    def assert_challenge_root_refused(self):
+        self.install_lake_stub()
+        env = self.stub_env(
+            STUB_BUILT="Bar FooChallenge", STUB_ENV_OUT="declarations Bar 1"
+        )
+        rc, out, err = run(
+            ["bash", str(SCRIPT), "--no-stage1", str(self.root), "Bar"], self.tmp, env
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("FooChallenge was built but is not a tracked module", err)
+
+    def test_index_symlink_with_regular_worktree_file_is_not_accepted(self):
+        # A core.symlinks=false checkout: git records a link, the working tree holds a file.
+        self.two_project_root()
+        rel = "foo/challenge/FooChallenge.lean"
+        env = self.stub_env()
+        _, blob, _ = run(["git", "hash-object", "-w", rel], self.root, env)
+        run(
+            ["git", "update-index", "--cacheinfo", f"120000,{blob.strip()},{rel}"],
+            self.root,
+            env,
+        )
+        self.assert_challenge_root_refused()
+
+    def swap_for_symlink(self, rel):
+        """Replace the working-tree directory `rel` by a symlink to a copy of itself."""
+        copy = self.tmp / "copy"
+        shutil.copytree(self.root / rel, copy)
+        shutil.rmtree(self.root / rel)
+        (self.root / rel).symlink_to(copy)
+
+    def test_symlinked_challenge_directory_is_not_accepted(self):
+        self.two_project_root()
+        self.swap_for_symlink("foo/challenge")
+        self.assert_challenge_root_refused()
+
+    def test_symlinked_directory_above_the_challenge_srcdir_is_not_accepted(self):
+        self.two_project_root()
+        self.swap_for_symlink("foo")
+        self.assert_challenge_root_refused()
+
+    def test_challenge_library_argument_is_refused(self):
+        self.challenge_root()
+        self.install_lake_stub()
+        rc, out, err = run(
+            ["bash", str(SCRIPT), "--no-stage1", str(self.root), "FooChallenge"],
+            self.tmp,
+            self.stub_env(),
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("check-proofs: FooChallenge is not a project library", err)
+        self.assertEqual(self.lake_calls(), [])
 
 
 if __name__ == "__main__":

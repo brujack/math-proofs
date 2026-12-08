@@ -2,7 +2,9 @@
 """Check the project layout and README standard of math-proofs.
 
 Usage: check_project_readmes.py [--root DIR] [--stage {1,2}] [--project NAME]
-                                [--list-libs] [--manifest-has-mathlib]
+                                [--list-libs] [--list-challenge-libs]
+                                [--challenge-preflight LIB] [--src-dir LIB]
+                                [--manifest-has-mathlib]
 
 The `[[lean_lib]]` entries of `lakefile.toml` are the only project list; every
 project directory, README, CLAUDE.md and workflow must correspond to one.
@@ -93,11 +95,19 @@ PROJECT_LINK_RE = re.compile(r"([^/]+)/README\.md")
 # A module name: dotted components, each of word characters or guillemet-escaped.
 MODULE_NAME = r"(?:[\w.']|\u00ab[^\u00bb]*\u00bb)+"
 FIRST_COMPONENT_RE = re.compile(r"(?:[\w']|\u00ab[^\u00bb]*\u00bb)+")
-# One header command: `module`, `prelude` or an import; several may share a line.
+# After `import`, `all` and a modifier Lean needs no space before a guillemet-escaped
+# name: `import\u00abEuclid\u00bb` is a valid import.
+GAP = r"(?:\s+|(?=\u00ab))"
+# One header command: `module`, `prelude` or an import; several may share a line. A
+# module name must end at whitespace or end of file, so a name followed by any other
+# character (one `\w` does not cover included) is not parsed.
 HEADER_COMMAND_RE = re.compile(
     r"\s*(?:(?:module|prelude)(?![\w.'])"
-    r"|(?:(?:public|meta|private)\s+)*import\s+(?:all\s+)?(" + MODULE_NAME + "))"
+    r"|(?:(?:public|meta|private)\s+)*import" + GAP + r"(?:all" + GAP + ")?"
+    "(" + MODULE_NAME + r")(?=\s|\Z))"
 )
+# What begins an import command, whether or not it parses as one.
+IMPORT_START_RE = re.compile(r"(?:(?:public|meta|private)\s+)*import(?![\w.'])")
 
 
 # --- naming and project list -----------------------------------------------
@@ -110,6 +120,42 @@ def lib_name(project: str) -> str:
 
 class InputError(Exception):
     """A repository file is unreadable or malformed; `main` reports it as exit 2."""
+
+
+CHALLENGE_SUFFIX = "Challenge"
+
+
+def has_challenge_suffix(lib: str) -> bool:
+    """True for `<X>Challenge`; the bare name `Challenge` has no stem, so it is not."""
+    return lib.endswith(CHALLENGE_SUFFIX) and len(lib) > len(CHALLENGE_SUFFIX)
+
+
+def challenge_names(libs: list[tuple[str, str]]) -> frozenset[str]:
+    """The challenge libraries: `<X>Challenge` is one exactly when a library named
+    `<X>` is declared, whatever its srcDir, so a misplaced challenge library gets
+    R1's srcDir finding. Any other `<X>Challenge` is a project library (R18)."""
+    declared = {lib for lib, _ in libs}
+    return frozenset(
+        lib
+        for lib in declared
+        if has_challenge_suffix(lib) and lib.removesuffix(CHALLENGE_SUFFIX) in declared
+    )
+
+
+def split_libs(
+    libs: list[tuple[str, str]],
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """`(project libraries, challenge libraries)`, each in declaration order."""
+    challenges = challenge_names(libs)
+    return (
+        [entry for entry in libs if entry[0] not in challenges],
+        [entry for entry in libs if entry[0] in challenges],
+    )
+
+
+def project_libs(libs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The libraries that are not challenge libraries, in declaration order."""
+    return split_libs(libs)[0]
 
 
 def _entries(data: object, key: str, what: str, file: str) -> list[dict[str, object]]:
@@ -158,8 +204,10 @@ def default_targets(root: Path) -> list[str]:
 def _target_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     """`make build` with no LIB builds the default targets; Lake warns when there
     are none and `--wfail` turns that into a failure, so they must be exactly the
-    declared libraries."""
-    declared = [lib for lib, _ in libs]
+    declared project libraries: a challenge library is never a default target."""
+    projects, challenge_pairs = split_libs(libs)
+    declared = [lib for lib, _ in projects]
+    challenges = {lib for lib, _ in challenge_pairs}
     targets = default_targets(root)
     findings = [
         f"lakefile.toml: defaultTargets is missing library {lib}"
@@ -167,9 +215,14 @@ def _target_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
         if lib not in targets
     ]
     findings += [
+        f"lakefile.toml: defaultTargets names challenge library {name}"
+        for name in targets
+        if name in challenges
+    ]
+    findings += [
         f"lakefile.toml: defaultTargets names {name}, which is not a declared library"
         for name in targets
-        if name not in declared
+        if name not in declared and name not in challenges
     ]
     return findings
 
@@ -190,7 +243,7 @@ def manifest_has_mathlib(root: Path) -> bool:
 def valid_projects(libs: list[tuple[str, str]]) -> list[str]:
     """The srcDirs of libraries whose srcDir is a kebab-case project directory
     with `lib` as its UpperCamelCase; the srcDir, not the lib, names the project."""
-    return sorted(src for lib, src in libs if _valid_lib(lib, src))
+    return sorted(src for lib, src in project_libs(libs) if _valid_lib(lib, src))
 
 
 def _valid_lib(lib: str, src: str) -> bool:
@@ -210,7 +263,9 @@ def _lib_findings(
     libs: list[tuple[str, str]], entries: list[dict[str, object]]
 ) -> list[str]:
     """Reserved library names (a library named `Lean` would shadow the toolchain's)
-    and the exact `globs` that make Lake compile every module under `<Lib>.*`."""
+    and the exact `globs` that make Lake compile every module under `<Lib>.*`; a
+    challenge library is exempt from the globs rule (it may declare none)."""
+    challenges = challenge_names(libs)
     findings = [
         f"lakefile.toml: library name {lib} is reserved"
         for lib, _ in libs
@@ -219,18 +274,295 @@ def _lib_findings(
     findings += [
         f'lakefile.toml: library {entry["name"]} must declare globs = ["{entry["name"]}.*"]'
         for entry in entries
-        if entry.get("globs") != [f"{entry['name']}.*"]
+        if entry["name"] not in challenges
+        and entry.get("globs") != [f"{entry['name']}.*"]
     ]
     return findings
 
 
-def _tracked_lean_files(root: Path) -> list[str]:
-    """`git ls-files '*.lean'` of `root`, without the repository variables a hook
-    exports; a root that is not a git repository is a usage error."""
+def _challenge_entry_findings(
+    entry: dict[str, object], project_srcs: dict[str, str]
+) -> list[str]:
+    """R1 for one challenge library: its project library exists, its srcDir is
+    `<project>/challenge` and it declares no globs."""
+    name = str(entry["name"])
+    stem = name.removesuffix(CHALLENGE_SUFFIX)
+    if stem not in project_srcs:
+        return [
+            f"lakefile.toml: challenge library {name} has no project library {stem}"
+        ]
+    expected = f"{project_srcs[stem]}/challenge"
+    if entry.get("srcDir", ".") != expected or "globs" in entry:
+        return [
+            (
+                f"lakefile.toml: challenge library {name} must declare "
+                f'srcDir = "{expected}" and no globs'
+            )
+        ]
+    return []
+
+
+def _challenge_findings(
+    libs: list[tuple[str, str]], entries: list[dict[str, object]]
+) -> list[str]:
+    """Every project library has a `<Lib>Challenge` library at
+    `<project>/challenge` without `globs`, and every challenge library belongs to a
+    project library. A project library named `<X>Challenge` gets the R18 finding
+    only: it would otherwise need a `<X>ChallengeChallenge` and look like a challenge
+    library."""
+    projects, _ = split_libs(libs)
+    challenges = challenge_names(libs)
+    project_srcs = dict(projects)
+    declared = {str(entry["name"]) for entry in entries}
+    findings = []
+    for lib, src in projects:
+        if not _valid_lib(lib, src):
+            continue
+        if has_challenge_suffix(lib):
+            findings.append(
+                f"lakefile.toml: library {lib} (srcDir {src}): a project library "
+                f"name may not end in {CHALLENGE_SUFFIX}"
+            )
+        elif f"{lib}{CHALLENGE_SUFFIX}" not in declared:
+            findings.append(
+                f"lakefile.toml: project {lib} has no challenge library "
+                f"{lib}{CHALLENGE_SUFFIX}"
+            )
+    for entry in entries:
+        if entry["name"] in challenges:
+            findings += _challenge_entry_findings(entry, project_srcs)
+    return findings
+
+
+LAKEFILE_KEYS = frozenset(
+    {"name", "defaultTargets", "leanOptions", "require", "lean_lib"}
+)
+LAKEFILE_LIB_KEYS = frozenset({"name", "srcDir", "globs", "leanOptions"})
+
+
+def _lakefile_key_findings(root: Path) -> list[str]:
+    """R5: the lakefile's keys are an allow-list. A key Lake reads and this checker
+    does not model (a package-level `srcDir`, a library's `roots`) would change which
+    files are built without changing any rule's input."""
+    data = _lakefile(root)
+    findings = [
+        f"lakefile.toml: key {key} is not allowed"
+        for key in data
+        if key not in LAKEFILE_KEYS
+    ]
+    for entry in _entries(data, "lean_lib", "[[lean_lib]]", "lakefile.toml"):
+        findings += [
+            f"lakefile.toml: library {entry['name']} key {key} is not allowed"
+            for key in entry
+            if key not in LAKEFILE_LIB_KEYS
+        ]
+    return findings
+
+
+COMPARATOR_AXIOMS = ["propext", "Quot.sound", "Classical.choice"]
+CHALLENGE_IMPORT_ROOTS = frozenset({"Init", "Std", "Lean", "Mathlib"})
+
+
+class _DuplicateKeyError(ValueError):
+    """A JSON object names one key twice; Lean's parser refuses it, Python keeps the last."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self.key = key
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    seen: dict[str, object] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise _DuplicateKeyError(key)
+        seen[key] = value
+    return seen
+
+
+def _comparator_findings(root: Path, project: str, lib: str) -> list[str]:
+    """R4: `<project>/comparator.json` has exactly the reviewed shape: the module
+    names of the project, a non-empty list of distinct theorem names, no
+    definitions, the three standard axioms in order and no other key."""
+    where = f"{project}/comparator.json"
+    try:
+        data = json.loads(
+            (root / where).read_text(encoding="utf-8"),
+            object_pairs_hook=_no_duplicate_keys,
+        )
+    except FileNotFoundError:
+        return [f"{where}: missing"]
+    except _DuplicateKeyError as err:
+        return [f"{where}: duplicate key {err.key}"]
+    except (OSError, ValueError) as err:
+        return [f"{where}: is not valid JSON: {err}"]
+    if not isinstance(data, dict):
+        return [f"{where}: is not a JSON object"]
+    names = data.get("theorem_names")
+    expected: dict[str, tuple[bool, str]] = {
+        "challenge_module": (
+            data.get("challenge_module") == f"{lib}Challenge",
+            f'must be "{lib}Challenge"',
+        ),
+        "solution_module": (data.get("solution_module") == lib, f'must be "{lib}"'),
+        "theorem_names": (
+            isinstance(names, list)
+            and bool(names)
+            and all(isinstance(name, str) for name in names)
+            and len(set(names)) == len(names),
+            "must be a non-empty list of distinct strings",
+        ),
+        "definition_names": (
+            data.get("definition_names") == [],
+            "must be exactly []",
+        ),
+        "permitted_axioms": (
+            data.get("permitted_axioms") == COMPARATOR_AXIOMS,
+            "must be exactly " + json.dumps(COMPARATOR_AXIOMS),
+        ),
+    }
+    findings = [
+        f"{where}: {key} {reason}" for key, (ok, reason) in expected.items() if not ok
+    ]
+    return findings + [
+        f"{where}: key {key} is not allowed" for key in data if key not in expected
+    ]
+
+
+def _challenge_import_findings(root: Path, path: str) -> list[str]:
+    """R3: every header import of a challenge file names Init, Std, Lean or Mathlib,
+    in any module-system form."""
+    try:
+        text = (root / path).read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return [f"{path}: cannot be scanned for imports: not valid UTF-8"]
+    except OSError as err:
+        return [f"{path}: cannot read to scan for imports: {err}"]
+    imports, stuck = _read_header(text)
+    findings = [
+        f"{path}:{line}: challenge imports {module}; "
+        "only Init, Std, Lean and Mathlib may be imported"
+        for module, line in imports
+        if _first_component(module) not in CHALLENGE_IMPORT_ROOTS
+    ]
+    if stuck is not None:
+        # Fail closed: an import the reader cannot parse could hide any module.
+        findings.append(f"{path}:{stuck}: challenge header line not understood")
+    return findings
+
+
+def _challenge_pairs(
+    libs: list[tuple[str, str]], entries: list[dict[str, object]]
+) -> list[tuple[str, str]]:
+    """`(lib, project)` for each valid project library whose challenge library is
+    declared as R1 requires; any other shape already has an R1 or R18 finding, and
+    its challenge file and comparator.json would only repeat it."""
+    projects, _ = split_libs(libs)
+    project_srcs = dict(projects)
+    by_name = {str(entry["name"]): entry for entry in entries}
+    return [
+        (lib, src)
+        for lib, src in projects
+        if _valid_lib(lib, src)
+        and not has_challenge_suffix(lib)
+        and f"{lib}{CHALLENGE_SUFFIX}" in by_name
+        and not _challenge_entry_findings(
+            by_name[f"{lib}{CHALLENGE_SUFFIX}"], project_srcs
+        )
+    ]
+
+
+def _tracked_as_symlink(root: Path, path: str) -> bool:
+    """Whether git's index records `path` with mode 120000, which a checkout with
+    `core.symlinks=false` shows as a regular file."""
+    listing = _git_ls_files(root, ["-s", "-z", "--", f":(literal){path}"])
+    return any(rec.startswith(b"120000 ") for rec in listing.split(b"\0"))
+
+
+def _symlink_in_path(root: Path, path: str) -> bool:
+    """Whether the file is tracked as a link or it or any directory above it, below
+    `root`, is a symlink in the working tree."""
+    if _tracked_as_symlink(root, path):
+        return True
+    walked = root
+    for part in path.split("/"):
+        walked = walked / part
+        if walked.is_symlink():
+            return True
+    return False
+
+
+def _challenge_file_findings(
+    root: Path, libs: list[tuple[str, str]], entries: list[dict[str, object]]
+) -> list[str]:
+    """R3 and R4 for every project that has its challenge library."""
+    tracked = set(_tracked_lean_files(root))
+    findings = []
+    for lib, project in _challenge_pairs(libs, entries):
+        path = f"{project}/challenge/{lib}{CHALLENGE_SUFFIX}.lean"
+        if _symlink_in_path(root, path):
+            findings.append(f"{path}: must be a regular file, not a symlink")
+        elif path in tracked:
+            findings += _challenge_import_findings(root, path)
+        else:
+            findings.append(f"{path}: missing")
+        findings += _comparator_findings(root, project, lib)
+    return findings
+
+
+_PIN_FINDINGS = frozenset(
+    {
+        "lakefile.toml: only the pinned mathlib requirement is allowed",
+        "lake-manifest.json: mathlib entry does not match the pinned requirement",
+    }
+)
+
+
+def _core_only(root: Path) -> bool:
+    """A project that requires nothing and whose manifest lists no package (the fidelity
+    fixture): no code beyond the toolchain enters its build, so the mathlib pin has nothing
+    to pin. Anything else, even an empty `[[require]]` with a listed package, is not."""
+    if _lakefile(root).get("require", []) != []:
+        return False
+    try:
+        data = json.loads((root / "lake-manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("packages") == []
+
+
+def challenge_preflight_findings(root: Path, lib: str) -> list[str]:
+    """Every stage-1 structural finding (the lakefile and manifest allow-lists, R1, R2, R5,
+    R18, C1's library, orphan, identifier and token rules), with R3, R4 and R7 for the one
+    project `lib`; the README, CLAUDE.md and workflow rules are left out. The fidelity gate
+    runs this before it builds or runs anything of the project: a key such as `roots` on the
+    challenge library would otherwise have `lake build` compile a file nobody reviewed."""
+    libs = declared_libs(root)
+    if lib not in {name for name, _ in project_libs(libs)}:
+        raise InputError(f"--challenge-preflight {lib} is not a project library")
+    entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
+    own = _challenge_file_findings(
+        root,
+        [(n, src) for n, src in libs if n in (lib, f"{lib}{CHALLENGE_SUFFIX}")],
+        entries,
+    )
+    findings = (
+        _srcdir_findings(libs)
+        + _target_findings(root, libs)
+        + check_structure(root, libs, challenge_files=own)
+    )
+    if _core_only(root):
+        findings = [f for f in findings if f not in _PIN_FINDINGS]
+    return findings
+
+
+def _git_ls_files(root: Path, args: list[str]) -> bytes:
+    """Stdout of `git ls-files <args>` in `root`, without the repository variables a
+    hook exports; a root that is not a git repository is a usage error."""
     env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
     try:
         done = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--", "*.lean"],
+            ["git", "-C", str(root), "ls-files", *args],
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -241,7 +573,13 @@ def _tracked_lean_files(root: Path) -> list[str]:
     if done.returncode != 0:
         detail = done.stderr.decode("utf-8", "replace").strip()
         raise InputError(f"git ls-files failed in {root}: {detail}")
-    return [os.fsdecode(p) for p in done.stdout.split(b"\0") if p]
+    return done.stdout
+
+
+def _tracked_lean_files(root: Path) -> list[str]:
+    """`git ls-files '*.lean'` of `root`."""
+    listing = _git_ls_files(root, ["-z", "--", "*.lean"])
+    return [os.fsdecode(p) for p in listing.split(b"\0") if p]
 
 
 def _printable(path: str) -> str:
@@ -250,9 +588,12 @@ def _printable(path: str) -> str:
     return path.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _in_library(path: str, lib: str, src: str) -> bool:
+def _in_library(path: str, lib: str, src: str, challenges: frozenset[str]) -> bool:
     # srcDir "." is already a layout finding (`_valid_lib`), so it needs no case here.
     base = f"{src}/"
+    if lib in challenges:
+        # A challenge library's only module is its root file (R18).
+        return path == f"{base}{lib}.lean"
     return path == f"{base}{lib}.lean" or path.startswith(f"{base}{lib}/")
 
 
@@ -277,9 +618,10 @@ def _plain_identifier_findings(root: Path, libs: list[tuple[str, str]]) -> list[
     and `<srcDir>/<Lib>/` are examined; the project's README.md and CLAUDE.md are
     not modules."""
     findings = []
+    challenges = challenge_names(libs)
     for path in _tracked_lean_files(root):
         for lib, src in libs:
-            if not _in_library(path, lib, src):
+            if not _in_library(path, lib, src, challenges):
                 continue
             parts = path.removeprefix(f"{src}/").removesuffix(".lean").split("/")
             if not all(IDENTIFIER_RE.fullmatch(part) for part in parts):
@@ -291,13 +633,14 @@ def _plain_identifier_findings(root: Path, libs: list[tuple[str, str]]) -> list[
 
 
 def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    challenges = challenge_names(libs)
     return [
         f"{_printable(path)}: .lean file outside every library; it would never be "
         "compiled or checked"
         for path in _tracked_lean_files(root)
         if not path.startswith(ORPHAN_EXEMPT_PREFIX)
         and path not in ORPHAN_EXEMPT_FILES
-        and not any(_in_library(path, lib, src) for lib, src in libs)
+        and not any(_in_library(path, lib, src, challenges) for lib, src in libs)
     ]
 
 
@@ -344,11 +687,12 @@ def _token_name(hit: re.Match[str]) -> str:
 def _library_files(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     """Tracked `.lean` files inside a library, never one under `tests/fixtures/`: a
     library with an invalid `srcDir` there is a layout finding, not a scan target."""
+    challenges = challenge_names(libs)
     return [
         path
         for path in _tracked_lean_files(root)
         if not path.startswith(ORPHAN_EXEMPT_PREFIX)
-        and any(_in_library(path, lib, src) for lib, src in libs)
+        and any(_in_library(path, lib, src, challenges) for lib, src in libs)
     ]
 
 
@@ -522,13 +866,23 @@ def _manifest_findings(root: Path, rev: str | None) -> list[str]:
     return findings
 
 
-def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+def check_structure(
+    root: Path,
+    libs: list[tuple[str, str]],
+    challenge_files: list[str] | None = None,
+) -> list[str]:
     """Findings of the integrity gate's structure rules: reserved names, globs,
-    orphan `.lean` files, forbidden tokens and the requirement pin."""
+    orphan `.lean` files, forbidden tokens and the requirement pin. R3, R4 and R7
+    cover every project unless `challenge_files` supplies them already scoped."""
     entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
+    if challenge_files is None:
+        challenge_files = _challenge_file_findings(root, libs, entries)
     return (
         _lib_findings(libs, entries)
-        + _module_dir_findings(root, libs)
+        + _challenge_findings(libs, entries)
+        + challenge_files
+        + _lakefile_key_findings(root)
+        + _module_dir_findings(root, project_libs(libs))
         + _plain_identifier_findings(root, libs)
         + _orphan_findings(root, libs)
         + _token_scan(root, libs)
@@ -536,13 +890,21 @@ def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     )
 
 
-def _undeclared_dirs(root: Path, projects: set[str]) -> list[str]:
+def _undeclared_dirs(
+    root: Path, projects: set[str], challenges: frozenset[str]
+) -> list[str]:
+    """A directory holding `<Lib>.lean` for a library nothing declares; a declared
+    challenge library at the wrong srcDir already has R1's finding."""
     findings = []
     for path in sorted(root.iterdir()):
         if not path.is_dir() or not PROJECT_RE.fullmatch(path.name):
             continue
         lib = lib_name(path.name)
-        if (path / f"{lib}.lean").is_file() and path.name not in projects:
+        if (
+            (path / f"{lib}.lean").is_file()
+            and path.name not in projects
+            and lib not in challenges
+        ):
             findings.append(f"{path.name}/{lib}.lean: no [[lean_lib]] declares {lib}")
     return findings
 
@@ -569,16 +931,20 @@ def _workflow_findings(root: Path, projects: set[str]) -> list[str]:
     return findings
 
 
+def _srcdir_findings(libs: list[tuple[str, str]]) -> list[str]:
+    return [
+        f"lakefile.toml: library {lib} has srcDir {src}, expected a kebab-case "
+        f"directory whose UpperCamelCase is {lib}"
+        for lib, src in project_libs(libs)
+        if not _valid_lib(lib, src)
+    ]
+
+
 def check_project_list(root: Path) -> list[str]:
     """Findings where the lakefile, directories, READMEs, CLAUDE.md files and
     workflows do not correspond one to one."""
     libs = declared_libs(root)
-    findings = [
-        f"lakefile.toml: library {lib} has srcDir {src}, expected a kebab-case "
-        f"directory whose UpperCamelCase is {lib}"
-        for lib, src in libs
-        if not _valid_lib(lib, src)
-    ]
+    findings = _srcdir_findings(libs)
     findings += _target_findings(root, libs)
     findings += check_structure(root, libs)
     projects = valid_projects(libs)
@@ -591,7 +957,7 @@ def check_project_list(root: Path) -> list[str]:
         ):
             if not (root / rel).is_file():
                 findings.append(f"{rel} is missing")
-    findings += _undeclared_dirs(root, set(projects))
+    findings += _undeclared_dirs(root, set(projects), challenge_names(libs))
     findings += _workflow_findings(root, set(projects))
     return findings
 
@@ -894,7 +1260,8 @@ def cells(root: Path, project: str) -> list[tuple[str, str]]:
 def _strip_comments(text: str) -> str:
     """`text` with Lean comments blanked: `--` to end of line, and `/- ... -/`,
     which nests; inside a block comment `--` is inert, so `--/` closes it. An
-    unterminated block comment swallows the rest of the file."""
+    unterminated block comment swallows the rest of the file. Newlines inside a
+    block comment are kept, so a line number in the result is the line in `text`."""
     out: list[str] = []
     depth = i = 0
     while i < len(text):
@@ -908,24 +1275,43 @@ def _strip_comments(text: str) -> str:
         elif pair == "-/" and depth > 0:
             depth, i = depth - 1, i + 2
         else:
-            if depth == 0:
+            if depth == 0 or text[i] == "\n":
                 out.append(text[i])
             i += 1
     return "".join(out)
 
 
-def _header_imports(text: str) -> list[str]:
-    """Modules named by the header's `import` commands: the leading run of
-    `module`, `prelude` and import commands, with comments and whitespace between
-    them; the first other token ends the header."""
+def _read_header(text: str) -> tuple[list[tuple[str, int]], int | None]:
+    """`(imports, stuck)`: `(module, line)` for each header `import` command, the
+    leading run of `module`, `prelude` and import commands with comments and
+    whitespace between them, and the line where the run stopped on text that begins
+    an import (or a modifier then `import`) but does not parse as one, else None.
+    Lines are 1-based in `text` itself, comments included."""
     code = _strip_comments(text)
-    modules: list[str] = []
+
+    def line_of(offset: int) -> int:
+        return code.count("\n", 0, offset) + 1
+
+    found: list[tuple[str, int]] = []
     pos = 0
     while match := HEADER_COMMAND_RE.match(code, pos):
         if match.group(1) is not None:
-            modules.append(match.group(1))
+            command = match.start() + len(match.group()) - len(match.group().lstrip())
+            found.append((match.group(1), line_of(command)))
         pos = match.end()
-    return modules
+    rest = len(code) - len(code[pos:].lstrip())
+    stuck = line_of(rest) if IMPORT_START_RE.match(code, rest) else None
+    return found, stuck
+
+
+def _header_import_lines(text: str) -> list[tuple[str, int]]:
+    """`(module, line)` for each header `import` command."""
+    return _read_header(text)[0]
+
+
+def _header_imports(text: str) -> list[str]:
+    """Modules named by the header's `import` commands, in order."""
+    return [module for module, _ in _header_import_lines(text)]
 
 
 def _first_component(module: str) -> str:
@@ -1298,7 +1684,27 @@ def _parser(root: Path) -> argparse.ArgumentParser:
     only = parser.add_mutually_exclusive_group()
     only.add_argument("--project", help="run stage 2 for this project only")
     only.add_argument(
-        "--list-libs", action="store_true", help="print one declared library per line"
+        "--list-libs",
+        action="store_true",
+        help="print one declared project library per line",
+    )
+    only.add_argument(
+        "--list-challenge-libs",
+        action="store_true",
+        help="print one declared challenge library per line",
+    )
+    only.add_argument(
+        "--challenge-preflight",
+        metavar="LIB",
+        help=(
+            "print the stage-1 findings except the README, CLAUDE.md and workflow "
+            "rules (R3, R4 and R7 for this project only); exit 1 if any"
+        ),
+    )
+    only.add_argument(
+        "--src-dir",
+        metavar="LIB",
+        help="print the srcDir of one declared project library",
     )
     only.add_argument(
         "--manifest-has-mathlib",
@@ -1315,16 +1721,40 @@ def _report(findings: list[str]) -> bool:
     return bool(findings)
 
 
+def _run_preflight(args: argparse.Namespace) -> int:
+    findings = challenge_preflight_findings(args.root, args.challenge_preflight)
+    for message in findings:
+        print(message)
+    return 1 if findings else 0
+
+
+def _run_list(args: argparse.Namespace, libs: list[tuple[str, str]]) -> int:
+    if args.src_dir is not None:
+        return _run_src_dir(args, libs)
+    listed = split_libs(libs)[1 if args.list_challenge_libs else 0]
+    for lib, _ in listed:
+        print(lib)
+    return 0
+
+
+def _run_src_dir(args: argparse.Namespace, libs: list[tuple[str, str]]) -> int:
+    src = dict(project_libs(libs)).get(args.src_dir)
+    if src is None:
+        raise InputError(f"--src-dir {args.src_dir} is not a project library")
+    print(src)
+    return 0
+
+
 def _run(args: argparse.Namespace) -> int:
     if not args.root.is_dir():
         raise InputError(f"{args.root}: not a directory")
     if args.manifest_has_mathlib:
         return 0 if manifest_has_mathlib(args.root) else 1
+    if args.challenge_preflight is not None:
+        return _run_preflight(args)
     libs = declared_libs(args.root)
-    if args.list_libs:
-        for lib, _ in libs:
-            print(lib)
-        return 0
+    if args.list_libs or args.list_challenge_libs or args.src_dir is not None:
+        return _run_list(args, libs)
     projects = valid_projects(libs)
     if args.project is not None and args.project not in projects:
         raise InputError(f"--project {args.project} is not a declared project")

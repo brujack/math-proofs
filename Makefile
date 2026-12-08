@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs test test-python test-hooks install-hooks
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -93,6 +93,8 @@ LAKE := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE lake
 build:
 	@libs="$$($(CHECKER) --list-libs)" || exit $$?; \
 	if [[ -z "$${libs}" ]]; then printf 'make build: 0 libraries; nothing to build\n'; exit 0; fi; \
+	challenges="$$($(CHECKER) --list-challenge-libs)" || exit $$?; \
+	if [[ -n "$(LIB)" ]] && printf '%s\n' "$${challenges}" | grep -qxF -- "$(LIB)"; then printf 'make build: %s is not a project library\n' "$(LIB)" >&2; exit 1; fi; \
 	command -v lake >/dev/null 2>&1 || { printf 'build: lake not found; install elan (the toolchain comes from lean-toolchain)\n' >&2; exit 1; }; \
 	$(CHECKER) --manifest-has-mathlib; mathlib_rc=$$?; \
 	if [[ "$${mathlib_rc}" -eq 0 ]]; then $(LAKE) exe cache get || exit 1; \
@@ -133,7 +135,16 @@ test-hooks:
 # The integrity gate: replay, axiom and syntax checks of every module (scripts/check-proofs.sh).
 check-proofs:
 	$(NOGIT) bash scripts/check-proofs.sh . $(LIB)
-test: lint test-hooks test-python build check-proofs
+
+# The statement-fidelity gate (scripts/fidelity.sh, ADR-0005). It runs before any build of
+# project code (R10): comparator builds the solution inside bwrap, so build-time code in a
+# solution cannot rewrite a reviewed challenge first. .NOTPARALLEL keeps `make -j test` from
+# starting a build beside it.
+.NOTPARALLEL:
+fidelity:
+	$(NOGIT) bash scripts/fidelity.sh . $(LIB)
+
+test: lint test-hooks test-python fidelity build check-proofs
 
 install-hooks:
 	cp scripts/pre-commit .git/hooks/pre-commit

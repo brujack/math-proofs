@@ -222,6 +222,10 @@ class ScriptsWorkflowTest(unittest.TestCase):
             str(self.steps[hooks].get("env", {}).get("CI")).lower(), "true"
         )
 
+    def test_bubblewrap_installed_before_test_python(self) -> None:
+        apt = index_exact(self.steps, "run", "sudo apt-get install -y bubblewrap")
+        self.assertLess(apt, index_exact(self.steps, "run", "make test-python"))
+
     def test_does_not_run_build(self) -> None:
         runs = "\n".join(str(s.get("run", "")) for s in self.steps)
         self.assertNotRegex(runs, r"(?m)^\s*make (build|test)\s*$")

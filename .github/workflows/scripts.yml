@@ -78,6 +78,8 @@ jobs:
         env:
           CI: "true"
         run: make test-hooks
+      - name: Install bubblewrap
+        run: sudo apt-get install -y bubblewrap
       - name: Python tests
         env:
           CI: "true"

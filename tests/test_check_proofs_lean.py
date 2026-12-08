@@ -1,4 +1,4 @@
-"""Direct tests of `scripts/CheckProofs.lean` (replay, axioms and syntax modes; R5, R17).
+"""Direct tests of `scripts/CheckProofs.lean` (replay, axioms, syntax and challenge modes; R5, R17).
 
 Each case copies the core-only probe project to a temp dir, writes the case's Lean files,
 runs `lake build` there and then runs each mode of the program as
@@ -11,6 +11,7 @@ Without lake the module skips, naming the remedy, unless `CI` is set: CI must ha
 a missing one fails there instead of passing by skipping.
 """
 
+import atexit
 import concurrent.futures
 import os
 import shutil
@@ -20,6 +21,8 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
+
+import lean_pool
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "integrity-probes"
@@ -92,6 +95,251 @@ LEAN_OPTIONS_LAKEFILE = (
     "\n[lean_lib.leanOptions]\nautoImplicit = false\nrelaxedAutoImplicit = false\n"
 )
 OPTIONS = ("autoImplicit=false", "relaxedAutoImplicit=false")
+
+# The challenge sources use `sorry`, so their cases build without `--wfail`.
+CHALLENGE_OK = """/-! A challenge. -/
+namespace Foo
+open Nat
+/-- The headline. -/
+theorem headline (n : Nat) : n + 0 = n := sorry
+end Foo
+"""
+
+CHALLENGE_MATCH = """theorem headline (n : Nat) : (match n with | 0 => 1 | _ => 1) = 1 := sorry
+"""
+
+# A `by` in a statement is refused (R19), so the `_proof_<n>` case is restated with term proofs.
+CHALLENGE_PROOF = """theorem headline (n : Nat) (h : n < 3) : (Fin.mk n (Nat.lt_of_lt_of_le h (Nat.le_succ_of_le (Nat.le_succ 3))) : Fin 5).val = n := sorry
+"""
+
+CHALLENGE_DEF = "def d : Nat := 0\ntheorem headline : True := sorry\n"
+CHALLENGE_HIDDEN = "theorem headline : True := sorry\ntheorem _hidden : True := sorry\n"
+CHALLENGE_PRIVATE = "private theorem headline : True := sorry\n"
+CHALLENGE_MACRO = (
+    "theorem headline : True := sorry\n"
+    "macro_rules | `(tactic| trivial) => `(tactic| rfl)\n"
+)
+CHALLENGE_ATTRIBUTE = (
+    "theorem headline : True := sorry\nattribute [instance] Classical.propDecidable\n"
+)
+CHALLENGE_SET_OPTION = (
+    "set_option autoImplicit false\ntheorem headline : True := sorry\n"
+)
+CHALLENGE_OPEN_IN = "open Nat in\ntheorem headline : succ 0 = 1 := sorry\n"
+# Sources that add to the environment from inside a statement with `run_tac`: the syntax walk
+# refuses them, and a build of each followed by a clean source (the "forged olean" cases) leaves
+# only the `.olean` traces for the constant and extension passes to find.
+RUN_TAC_PRELUDE = "import Lean\nopen Lean Elab Tactic Meta\n"
+
+
+def hijack_source(scope):
+    """An instance `HAdd Nat Nat Nat := ⟨Nat.mul⟩` added by `run_tac` in `setup`'s statement."""
+    return (
+        RUN_TAC_PRELUDE + "theorem setup : (by run_tac do\n"
+        "    let ty := mkApp3 (mkConst ``HAdd [0,0,0]) (mkConst ``Nat) (mkConst ``Nat)"
+        " (mkConst ``Nat)\n"
+        "    let val := mkApp4 (mkConst ``HAdd.mk [0,0,0]) (mkConst ``Nat) (mkConst ``Nat)"
+        " (mkConst ``Nat) (mkConst ``Nat.mul)\n"
+        "    Lean.addDecl (.defnDecl { name := `setup._inst, levelParams := [], type := ty,"
+        " value := val, hints := .abbrev, safety := .safe })\n"
+        f"    addInstance `setup._inst .{scope} 10000\n"
+        "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+        "theorem headline : (2 : Nat) + 3 = 6 := sorry\n"
+    )
+
+
+# An axiom added by `run_tac` under the theorem's prefix.
+CHALLENGE_RUNTAC = (
+    RUN_TAC_PRELUDE + "theorem headline : (by run_tac do\n"
+    "    Lean.addDecl (.axiomDecl { name := `headline._ax, levelParams := [],"
+    " type := mkConst ``False, isUnsafe := false })\n"
+    "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+)
+
+# A hand-made definition under the theorem's prefix, added by `run_tac`.
+CHALLENGE_REDEF = (
+    RUN_TAC_PRELUDE + "theorem headline : (by run_tac do\n"
+    "    Lean.addDecl (.defnDecl { name := `headline._d, levelParams := [],"
+    " type := mkConst ``Nat, value := mkNatLit 7, hints := .abbrev, safety := .safe })\n"
+    "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+)
+
+# `protected` on a name the module does not declare, added by `run_tac`. (On an imported
+# constant `addProtected` is a no-op: Lean refuses to tag a declaration of another module.)
+CHALLENGE_PROTECTED = (
+    RUN_TAC_PRELUDE + "theorem setup : (by run_tac do\n"
+    "    modifyEnv fun env => addProtected env `Bogus.name\n"
+    "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+)
+
+# R19. The fixture declares a library whose module is `Mathlib.ProbeLib`; no Mathlib is present in
+# the core-only fixture, so the name is free and its root is an allowed import root.
+MATHLIB_PROBE_LAKEFILE = '\n[[lean_lib]]\nname = "MathlibProbe"\nsrcDir = "probe"\nroots = ["Mathlib.ProbeLib"]\n'
+CHALLENGE_IMPORT_LEAN = "import Lean\ntheorem headline : True := sorry\n"
+
+# The directory holds the file a parse-first refusal must not let `#eval` write.
+PWNED_DIR = Path(tempfile.mkdtemp(prefix="check-proofs-pwned-"))
+atexit.register(shutil.rmtree, PWNED_DIR, ignore_errors=True)
+PWNED = PWNED_DIR / "pwned"
+CHALLENGE_PWN = (
+    f'#eval IO.FS.writeFile "{PWNED}" "x"\ntheorem headline : True := sorry\n'
+)
+PRE_MARK = PWNED_DIR / "pre-mark"
+EXITED = PWNED_DIR / "exited"
+DECR_MARK = PWNED_DIR / "decr"
+
+# A `decreasing_by` block in a `let rec` inside a statement: tactics that run with no `by` in sight.
+CHALLENGE_DECR = """theorem headline : (let rec f (n : Nat) : Nat := if h : n = 0 then 0 else f (n - 1)
+  decreasing_by
+                          omega
+  f 3) = 0 := sorry
+"""
+CHALLENGE_DECR_MARK = f"""import Lean
+theorem headline : (let rec f (n : Nat) : Nat := if h : n = 0 then 0 else f (n - 1)
+  decreasing_by
+                          all_goals (run_tac do IO.FS.writeFile "{DECR_MARK}" "x")
+                          omega
+  f 3) = 0 := sorry
+"""
+CHALLENGE_CLEAN = "import Lean\ntheorem headline : True := sorry\n"
+CHALLENGE_INCLUDE_STR = (
+    'theorem headline : (include_str "Probe.lean" : String).length = 0 := sorry\n'
+)
+CHALLENGE_AUTOPARAM = "theorem headline : ∀ (h : True := by trivial), True := sorry\n"
+# `‹p›` expands to `(by assumption : p)`, so it is refused: an accepted over-refusal (I4).
+CHALLENGE_ASSUMPTION = "theorem headline (p : Prop) (hp : p) : ‹p› = ‹p› := sorry\n"
+
+# The shared fixture module. `sneak` is a macro that expands to `run_tac`, so only expansion shows
+# it; `sneakexit` makes the code write a marker and exit 0 the moment it runs (the review's
+# `IO.Process.exit 0` escape); the stand-in `Mathlib.Meta.eval_expr` syntax has the kind of
+# Mathlib's `eval%`; `viaelab%` is a term elaborator (not a macro) that elaborates `by_elab`
+# itself, so neither the syntax nor its expansion shows the code; `PNs` holds a scoped notation.
+PROBE_LIB = f"""import Lean
+macro "sneak " e:doSeq : tactic => `(tactic| run_tac $e)
+macro "sneakexit" : tactic =>
+  `(tactic| run_tac do IO.FS.writeFile "{EXITED}" "x"; (IO.Process.exit 0 : IO Unit))
+macro "byelab% " : term => `(by_elab (pure (Lean.mkConst ``True)))
+syntax (name := Mathlib.Meta.eval_expr) "evalstandin% " term : term
+open Lean Elab Term in
+@[term_elab Mathlib.Meta.eval_expr] def elabEvalStandIn : TermElab := fun stx ty? =>
+  elabTerm stx[1] ty?
+open Lean Elab Term in
+elab "viaelab% " : term => do
+  elabTerm (← `(by_elab (pure (Lean.mkConst ``True)))) none
+namespace PNs
+scoped postfix:max "‼" => Nat.succ
+end PNs
+"""
+LIB_FILES = {"Mathlib/ProbeLib.lean": PROBE_LIB}
+CHALLENGE_SNEAK = "import Mathlib.ProbeLib\ntheorem headline : True := by\n  sneak pure ()\n  trivial\n"
+CHALLENGE_SNEAK_IMPORT = CHALLENGE_SNEAK.replace("Mathlib.ProbeLib", "Probe.Lib")
+CHALLENGE_SNEAKEXIT = (
+    "import Mathlib.ProbeLib\ntheorem headline : True := by\n  sneakexit\n"
+)
+CHALLENGE_LIB_ONLY = "import Mathlib.ProbeLib\ntheorem headline : True := sorry\n"
+CHALLENGE_MACRO_TERM = (
+    "import Mathlib.ProbeLib\ntheorem headline : (byelab% : Prop) := sorry\n"
+)
+CHALLENGE_VIAELAB = (
+    "import Mathlib.ProbeLib\ntheorem headline : (viaelab% : Prop) := sorry\n"
+)
+CHALLENGE_EVAL_EXPR = (
+    "import Mathlib.ProbeLib\ntheorem headline : (evalstandin% 1 : Nat) = 1 := sorry\n"
+)
+CHALLENGE_SCOPED = (
+    "import Mathlib.ProbeLib\nopen PNs\ntheorem headline : 3‼ = 4 := sorry\n"
+)
+CHALLENGE_BY_STATEMENT = (
+    "theorem headline : (Fin.mk 0 (by omega) : Fin 3).val = 0 := sorry\n"
+)
+CHALLENGE_BY_BODY = "theorem headline : True := by sorry\n"
+CHALLENGE_BODY_OTHER = "theorem headline : True := trivial\n"
+CHALLENGE_CONVERSE = (
+    "theorem headline : True := sorry\ntheorem converse : True := @headline\n"
+)
+CHALLENGE_IMPORTED_BODY = (
+    "theorem headline : ∀ n : Nat, n.succ ≠ 0 := @Nat.succ_ne_zero\n"
+)
+
+CLEAN_SETUP = "theorem setup : True := sorry\ntheorem headline : True := sorry\n"
+
+CHALLENGE_BY_ELAB = "import Lean\ntheorem headline : (by_elab (pure (Lean.mkConst ``True)) : Prop) := sorry\n"
+CHALLENGE_EVAL = "#eval 1\ntheorem headline : True := sorry\n"
+CHALLENGE_NEW_MACRO = 'theorem headline : True := sorry\nmacro "foo" : term => `(1)\n'
+CHALLENGE_NOTATION = 'notation "qq" => 1\ntheorem headline : True := sorry\n'
+CHALLENGE_QUOTATION = (
+    "import Lean\ntheorem headline : True := by\n"
+    "  have _ : Lean.MacroM Lean.Syntax := `(1)\n  trivial\n"
+)
+
+CHALLENGE_KINDS = """theorem headline : True := sorry
+
+theorem other (n : Nat) : (match n with | 0 => 1 | _ => 1) = 1 := sorry
+"""
+
+CHALLENGE_MODIFIERS = "nonrec theorem headline : True := sorry\n"
+CHALLENGE_UNDERSCORE = (
+    "theorem headline : True := sorry\ntheorem A._x : True := sorry\n"
+)
+CHALLENGE_SECTION = (
+    "namespace A\nsection\nprotected theorem headline : True := sorry\nend\nend A\n"
+)
+CHALLENGE_SIMP = "@[simp] theorem headline : True := sorry\n"
+
+
+def challenge_case(
+    source, *checks, after=None, files=None, lakefile_extra=None, absent=()
+):
+    """A challenge case; `after` replaces `Probe.lean` once the build is done, so the `.olean`
+    keeps what the first source did and the checks read the second. `files` adds modules,
+    `lakefile_extra` appends to the lakefile and `absent` lists paths no check may have created."""
+    spec = {
+        "files": {"Probe.lean": source, **(files or {})},
+        "wfail": False,
+        "checks": list(checks),
+        "absent": list(absent),
+    }
+    if lakefile_extra is not None:
+        spec["lakefile_extra"] = lakefile_extra
+    if after is not None:
+        spec["after"] = {"Probe.lean": after}
+    return spec
+
+
+def challenge(rc, *wants, names=("headline",)):
+    return Check(mode="challenge", rc=rc, wants=tuple(wants), args=names)
+
+
+def challenge_pre(rc, *wants, names=("headline",)):
+    return Check(mode="challenge-pre", rc=rc, wants=tuple(wants), args=names)
+
+
+def unbuilt_case(source, *checks, absent=()):
+    """A challenge-pre case: nothing is built, so the module has no `.olean` (R8)."""
+    return {
+        "files": {"Probe.lean": source},
+        "build": False,
+        "checks": list(checks),
+        "absent": list(absent),
+    }
+
+
+def refusal(line, kind):
+    """A command refusal; `{project}` stands for the temp project, so the whole prefix is checked."""
+    return challenge(
+        1,
+        f"check-proofs: {{project}}/probe/Probe.lean:{line}: {kind} command"
+        " is not allowed in a challenge",
+    )
+
+
+def meta_refusal(line, what):
+    """A metaprogramming refusal from the syntax walk."""
+    return challenge(
+        1,
+        f"check-proofs: {{project}}/probe/Probe.lean:{line}: {what}"
+        " is not allowed in a challenge",
+    )
 
 
 @dataclass(frozen=True)
@@ -373,6 +621,307 @@ CASES = {
             Check(mode="axioms", rc=1, wants=("takes no options",), args=OPTIONS),
         ],
     },
+    "challenge_ok": challenge_case(
+        CHALLENGE_OK,
+        challenge(0, "challenge Probe 1 theorems", names=("Foo.headline",)),
+        challenge(
+            1,
+            "check-proofs: Foo.other is in theorem_names but not declared",
+            names=("Foo.headline", "Foo.other"),
+        ),
+        challenge(
+            1,
+            "check-proofs: Foo.headline is a theorem but not in theorem_names",
+            "check-proofs: headline is in theorem_names but not declared",
+        ),
+        Check(
+            mode="challenge",
+            rc=1,
+            wants=("resolves outside the project",),
+            args=("Foo.headline",),
+            root="elsewhere",
+        ),
+        challenge(
+            1, "check-proofs: challenge needs at least one theorem name", names=()
+        ),
+        challenge(1, "check-proofs: . is not a Lean name", names=("Foo.headline", ".")),
+    ),
+    "challenge_hijack": challenge_case(
+        hijack_source("global"),
+        challenge(
+            1, "run_tac is not allowed in a challenge", names=("setup", "headline")
+        ),
+    ),
+    "challenge_hijack_local": challenge_case(
+        hijack_source("local"), meta_refusal(3, "run_tac")
+    ),
+    "challenge_runtac": challenge_case(CHALLENGE_RUNTAC, meta_refusal(3, "run_tac")),
+    "challenge_redef": challenge_case(CHALLENGE_REDEF, meta_refusal(3, "run_tac")),
+    "challenge_prot_imported": challenge_case(
+        CHALLENGE_PROTECTED, meta_refusal(3, "run_tac")
+    ),
+    "challenge_by_elab": challenge_case(CHALLENGE_BY_ELAB, meta_refusal(2, "by_elab")),
+    "challenge_eval": challenge_case(CHALLENGE_EVAL, meta_refusal(1, "#eval")),
+    # challenge-pre reads the source and the header environment only: no `.olean` exists, the
+    # author's `#eval` never runs, and a clean challenge passes.
+    "challenge_pre_clean": unbuilt_case(
+        "theorem headline : True := sorry\n",
+        challenge_pre(0, "challenge-pre Probe ok"),
+    ),
+    "challenge_pre_eval_never_runs": unbuilt_case(
+        f'#eval IO.FS.writeFile "{PRE_MARK}" "x"\ntheorem headline : True := sorry\n',
+        challenge_pre(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: #eval is not allowed in a challenge",
+        ),
+        absent=(PRE_MARK,),
+    ),
+    "challenge_pre_refuses_import_tactic_and_body": unbuilt_case(
+        "import Foo.Bar\ntheorem headline : 1 = 1 := by rfl\n",
+        challenge_pre(1, "challenge imports Foo.Bar; only Init, Std, Lean and Mathlib"),
+    ),
+    "challenge_pre_refuses_tactic_block": unbuilt_case(
+        "theorem headline : 1 = 1 := by rfl\n",
+        challenge_pre(1, "Probe.lean:1: tactic blocks are not allowed in a challenge"),
+    ),
+    "challenge_pre_needs_a_name": unbuilt_case(
+        "theorem headline : True := sorry\n",
+        challenge_pre(
+            1, "check-proofs: challenge needs at least one theorem name", names=()
+        ),
+    ),
+    "challenge_new_macro": challenge_case(
+        CHALLENGE_NEW_MACRO, meta_refusal(2, "macro")
+    ),
+    "challenge_notation": challenge_case(
+        CHALLENGE_NOTATION, meta_refusal(1, "notation")
+    ),
+    "challenge_quotation": challenge_case(
+        CHALLENGE_QUOTATION, meta_refusal(3, "quotation")
+    ),
+    # The forged-olean cases: the `.olean` came from a `run_tac` source, the source read now is clean.
+    "challenge_forged_instance": challenge_case(
+        hijack_source("global"),
+        challenge(
+            1,
+            "check-proofs: Probe adds Lean.Meta.instanceExtension entries",
+            names=("setup", "headline"),
+        ),
+        after=CLEAN_SETUP,
+    ),
+    "challenge_forged_axiom": challenge_case(
+        CHALLENGE_RUNTAC,
+        challenge(1, "check-proofs: headline._ax is a axiom, not a theorem"),
+        after="theorem headline : True := sorry\n",
+    ),
+    "challenge_forged_def": challenge_case(
+        CHALLENGE_REDEF,
+        challenge(1, "check-proofs: headline._d is a definition, not a theorem"),
+        after="theorem headline : True := sorry\n",
+    ),
+    "challenge_forged_protected": challenge_case(
+        CHALLENGE_PROTECTED,
+        challenge(
+            1, "check-proofs: Probe adds Lean.protectedExt entries", names=("setup",)
+        ),
+        after="theorem setup : True := sorry\n",
+    ),
+    "challenge_kinds": challenge_case(
+        CHALLENGE_KINDS,
+        challenge(
+            1,
+            "check-proofs: other is a theorem but not in theorem_names",
+            "check-proofs: other.match_1 is a definition, not a theorem",
+        ),
+    ),
+    "challenge_modifiers": challenge_case(
+        CHALLENGE_MODIFIERS, refusal(1, "theorem with modifiers")
+    ),
+    "challenge_underscore": challenge_case(
+        CHALLENGE_UNDERSCORE,
+        challenge(1, "check-proofs: A._x is a theorem but not in theorem_names"),
+    ),
+    "challenge_section": challenge_case(
+        CHALLENGE_SECTION,
+        challenge(0, "challenge Probe 1 theorems", names=("A.headline",)),
+    ),
+    "challenge_match": challenge_case(
+        CHALLENGE_MATCH, challenge(0, "challenge Probe 1 theorems")
+    ),
+    "challenge_proof": challenge_case(
+        CHALLENGE_PROOF, challenge(0, "challenge Probe 1 theorems")
+    ),
+    "challenge_def": challenge_case(CHALLENGE_DEF, refusal(1, "def")),
+    "challenge_hidden": challenge_case(
+        CHALLENGE_HIDDEN,
+        challenge(1, "check-proofs: _hidden is a theorem but not in theorem_names"),
+    ),
+    "challenge_private": challenge_case(
+        CHALLENGE_PRIVATE,
+        challenge(1, "check-proofs: _private.Probe.0.headline is private"),
+    ),
+    "challenge_macro": challenge_case(CHALLENGE_MACRO, meta_refusal(2, "macro_rules")),
+    "challenge_attribute": challenge_case(CHALLENGE_ATTRIBUTE, refusal(2, "attribute")),
+    "challenge_set_option": challenge_case(
+        CHALLENGE_SET_OPTION, refusal(1, "set_option")
+    ),
+    "challenge_open_in": challenge_case(CHALLENGE_OPEN_IN, refusal(1, "in")),
+    "challenge_simp": challenge_case(
+        CHALLENGE_SIMP, refusal(1, "theorem with attributes")
+    ),
+    # A tactic macro hides `run_tac`, but any `by` block is refused whatever it holds.
+    "challenge_sneak_by": challenge_case(
+        CHALLENGE_SNEAK,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:2: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    # A term macro of an allowed module expands to `by_elab`: refused on the expanded syntax.
+    "challenge_macro_term": challenge_case(
+        CHALLENGE_MACRO_TERM,
+        meta_refusal(2, "by_elab"),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    # The code would write a marker and exit 0 if it ran; it must not. The build reads a source
+    # that does not use the macro, the check reads the one that does.
+    "challenge_sneak_exit": challenge_case(
+        CHALLENGE_LIB_ONLY,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:2: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+        after=CHALLENGE_SNEAKEXIT,
+        absent=(EXITED,),
+    ),
+    # A term elaborator that elaborates `by_elab` itself passes the pre-pass; the info-tree layer
+    # still reports what ran.
+    "challenge_ran_viaelab": challenge_case(
+        CHALLENGE_VIAELAB,
+        challenge(
+            1,
+            "Lean.Elab.Term.elabRunElab ran in a challenge",
+        ),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    "challenge_eval_expr": challenge_case(
+        CHALLENGE_EVAL_EXPR,
+        meta_refusal(2, "eval%"),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    # `open PNs` must be applied for `‼` to parse, as it will when elaborated.
+    "challenge_scoped_open": challenge_case(
+        CHALLENGE_SCOPED,
+        challenge(0, "challenge Probe 1 theorems"),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    "challenge_by_statement": challenge_case(
+        CHALLENGE_BY_STATEMENT,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+    ),
+    # `where` makes a definition under the theorem; the pre-pass refuses it before elaboration.
+    "challenge_where": challenge_case(
+        "theorem headline : True := sorry\nwhere foo : Nat := 0\n",
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: a challenge theorem's proof must be sorry",
+        ),
+    ),
+    "challenge_decreasing_by": challenge_case(
+        CHALLENGE_DECR,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:2: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+    ),
+    # The build reads a clean source; the check reads the marker-writing one, which must not run.
+    "challenge_decreasing_by_marker": challenge_case(
+        CHALLENGE_CLEAN,
+        meta_refusal(4, "run_tac"),
+        after=CHALLENGE_DECR_MARK,
+        absent=(DECR_MARK,),
+    ),
+    "challenge_include_str": challenge_case(
+        CHALLENGE_INCLUDE_STR, meta_refusal(1, "include_str")
+    ),
+    "challenge_autoparam": challenge_case(
+        CHALLENGE_AUTOPARAM,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+    ),
+    "challenge_assumption_overrefused": challenge_case(
+        CHALLENGE_ASSUMPTION,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+    ),
+    "challenge_by_body": challenge_case(
+        CHALLENGE_BY_BODY,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: a challenge theorem's proof must be sorry",
+            "check-proofs: {project}/probe/Probe.lean:1: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+    ),
+    "challenge_body_other": challenge_case(
+        CHALLENGE_BODY_OTHER,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: a challenge theorem's proof must be sorry",
+        ),
+    ),
+    "challenge_body_imported": challenge_case(
+        CHALLENGE_IMPORTED_BODY,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: a challenge theorem's proof must be sorry",
+        ),
+    ),
+    "challenge_converse": challenge_case(
+        CHALLENGE_CONVERSE,
+        challenge(0, "challenge Probe 2 theorems", names=("headline", "converse")),
+    ),
+    "challenge_import_refused": challenge_case(
+        CHALLENGE_SNEAK_IMPORT,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean: challenge imports Probe.Lib;"
+            " only Init, Std, Lean and Mathlib may be imported",
+        ),
+        files={"Probe/Lib.lean": PROBE_LIB},
+    ),
+    "challenge_import_lean": challenge_case(
+        CHALLENGE_IMPORT_LEAN, challenge(0, "challenge Probe 1 theorems")
+    ),
+    # The build reads a clean source; the pwning one is read only by the check, which must refuse
+    # it by its syntax before anything elaborates.
+    "challenge_parse_first": challenge_case(
+        "theorem headline : True := sorry\n",
+        meta_refusal(1, "#eval"),
+        after=CHALLENGE_PWN,
+        absent=(PWNED,),
+    ),
     "guard_msgs_sorry": {
         "files": {"Probe.lean": AUTO_IMPLICIT},
         "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
@@ -414,7 +963,14 @@ def run_case(name):
             path = project / "probe" / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
-        build = run(["lake", "build", "--wfail"], project)
+        build_argv = [
+            "lake",
+            "build",
+            *(["--wfail"] if spec.get("wfail", True) else []),
+        ]
+        build = run(build_argv, project) if spec.get("build", True) else (0, "", "")
+        for rel, text in spec.get("after", {}).items():
+            (project / "probe" / rel).write_text(text, encoding="utf-8")
         runs = [
             run(
                 [
@@ -432,7 +988,7 @@ def run_case(name):
             )
             for c in spec["checks"]
         ]
-    return {"build": build, "runs": runs}
+    return {"build": build, "runs": runs, "project": str(project)}
 
 
 @unittest.skipIf(
@@ -445,7 +1001,9 @@ class CheckProofsLean(unittest.TestCase):
     def setUpClass(cls):
         if LAKE is None:
             raise AssertionError("CI is set but lake is not on PATH")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(CASES)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=lean_pool.workers(len(CASES))
+        ) as pool:
             futures = {name: pool.submit(run_case, name) for name in CASES}
             cls.results = {name: future.result() for name, future in futures.items()}
 
@@ -458,11 +1016,15 @@ class CheckProofsLean(unittest.TestCase):
             spec.get("build_rc", 0),
             f"{name}: lake build --wfail\n{build_out}\n{build_err}",
         )
+        for path in spec.get("absent", ()):
+            self.assertFalse(Path(path).exists(), f"{name}: {path} was written")
         for check, (rc, out, err) in zip(spec["checks"], result["runs"], strict=True):
             shown = f"{name} {check.mode} {check.module} {check.args}: rc={rc}\nstdout:\n{out}\nstderr:\n{err}"
             self.assertEqual(rc, check.rc, shown)
             for want in check.wants:
-                self.assertIn(want, out + err, shown)
+                self.assertIn(
+                    want.replace("{project}", result["project"]), out + err, shown
+                )
             if check.exact is not None:
                 self.assertEqual(out, check.exact, shown)
 

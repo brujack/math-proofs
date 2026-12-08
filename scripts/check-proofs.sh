@@ -13,6 +13,8 @@ readonly PERMITTED_AXIOMS='{propext, Classical.choice, Quot.sound}'
 # function would be local.
 declare -A TRACKED_MODULES=()
 declare -A BUILT_MODULES=()
+# Challenge libraries (R6, R7): their root `.olean` is accepted by the inventory, never checked.
+declare -A CHALLENGE_ROOTS=()
 
 # Absolute directory of this script, so the Lean program is found from any working directory.
 script_dir() {
@@ -221,7 +223,10 @@ build_libs() {
 # Module identity comes from what Lake built, not from a listing (R21). Every `*.olean` under
 # `<root>/.lake/build/lib/lean/` must be a tracked module of some declared library (this also
 # refuses a stale olean of a removed library and any name that is not a plain identifier), and
-# every tracked module of a selected library must have one.
+# every tracked module of a selected library must have one. The one exception is the root
+# `<Lib>Challenge.olean` of a challenge library whose root `.lean` is tracked (R7): it is
+# accepted and never replayed, axiom-checked or syntax-checked. Anything else of a challenge
+# library, including `<Lib>Challenge/X.olean`, still fails as an untracked module.
 check_built_inventory() {
   local root="$1"
   local libdir="${root}/.lake/build/lib/lean"
@@ -237,6 +242,23 @@ check_built_inventory() {
       fi
     done <"${mods}"
   done
+  for lib in "${CHALLENGE_LIBS[@]}"; do
+    settings="$(lib_settings "${root}" "${lib}")" || return 1
+    srcdir="${settings%%$'\n'*}"
+    list_modules "${root}" "${lib}" "${srcdir}" >"${mods}" || return 1
+    while IFS= read -r -d '' module; do
+      # A root counts only for a plain identifier name and a tracked regular root file with no
+      # symlink in its path, every component walked from the root rather than from srcDir: a
+      # link would let comparator read a target nobody reviewed (R7).
+      if [[ "${module}" == "${lib}" && "${lib}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        rel="${srcdir%/}/${lib}.lean"
+        [[ "${srcdir}" == "." ]] && rel="${lib}.lean"
+        if is_tracked_regular "${root}" "${rel}" && has_no_symlink_component "${root}" "${rel}" "."; then
+          CHALLENGE_ROOTS["${module}"]=1
+        fi
+      fi
+    done <"${mods}"
+  done
   : >"${oleans}"
   if [[ -d "${libdir}" ]]; then
     find "${libdir}" -name '*.olean' -print0 >"${oleans}" || return 1
@@ -245,6 +267,9 @@ check_built_inventory() {
     rel="${path#"${libdir}"/}"
     rel="${rel%.olean}"
     module="${rel//\//.}"
+    if [[ -n "${CHALLENGE_ROOTS["${module}"]+x}" && ! -L "${path}" ]] && is_plain_path "${rel}" && [[ "${rel}" != */* ]]; then
+      continue
+    fi
     if [[ -L "${path}" ]] || ! is_plain_path "${rel}" || [[ -z "${TRACKED_MODULES["${module}"]+x}" ]]; then
       printf 'check-proofs: %q was built but is not a tracked module of a declared library\n' "${module}" >&2
       return 1
@@ -360,6 +385,20 @@ run_gate() {
     done <<<"${listing}"
   fi
   SELECTED_LIBS=("${libs[@]}")
+  CHALLENGE_LIBS=()
+  local challenge_listing
+  challenge_listing="$(python3 -I "${SCRIPT_DIR}/check_project_readmes.py" --root "${root}" --list-challenge-libs)" || return 1
+  if [[ -n "${challenge_listing}" ]]; then
+    mapfile -t CHALLENGE_LIBS <<<"${challenge_listing}"
+  fi
+  if [[ -n "${want_lib}" ]]; then
+    for lib in "${CHALLENGE_LIBS[@]}"; do
+      if [[ "${lib}" == "${want_lib}" ]]; then
+        printf 'check-proofs: %s is not a project library\n' "${want_lib}" >&2
+        return 1
+      fi
+    done
+  fi
   if [[ -n "${want_lib}" && "${#libs[@]}" -eq 0 ]]; then
     # A misspelt or stale library must not read as "nothing to check", even when
     # the lakefile declares no library at all.

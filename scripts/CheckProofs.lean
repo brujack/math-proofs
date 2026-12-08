@@ -1,6 +1,8 @@
 /-
 Proof-integrity checks for one module, run as
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax> <Module> [opts]
+  lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> challenge <Module> <name>...
+  lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> challenge-pre <Module> <name>...
 
 * `replay`: replays exactly `<Module>`'s constants through the kernel. An exact-name copy of
   `replayFromImports` from the toolchain's `LeanChecker.lean` (which looks modules up by prefix).
@@ -9,6 +11,14 @@ Proof-integrity checks for one module, run as
 * `syntax`: parses the module's source with Lean's own frontend, so syntax the file defines is
   honoured, and rejects an `example`, an `axiom`, an `unsafe` declaration, a `prelude` header
   and `set_option debug.skipKernelTC`.
+
+* `challenge`: a statement-fidelity challenge module (R17) may hold only theorems: its source
+  uses an allow-list of commands, its constants an allow-list of theorems named by the caller
+  (plus compiler-generated constants under them).
+
+* `challenge-pre`: the first half of `challenge` (R19): imports, scope-applying parse, macro
+  expansion and every refusal, from the source and the header environment alone. It needs no
+  `.olean` of the challenge and runs no author code, so `fidelity.sh` runs it before anything is built.
 
 Exit status 1 on any finding or error, 0 otherwise.
 -/
@@ -166,16 +176,27 @@ def parseOption (arg : String) : Except String (Name × String) :=
     else .ok (key.toName, value)
   | _ => .error s!"malformed option '{arg}': expected <option>=<value>"
 
-unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
-  let mut raw : Options := {}
-  for arg in optArgs do
-    match parseOption arg with
-    | .ok (k, v) => raw := raw.insert k (.ofString v)
-    | .error msg =>
-      IO.eprintln msg
-      return 1
-  let path ← findLean (← getSrcSearchPath) module
-  let input ← IO.FS.readFile path
+/-- A source file run through Lean's frontend: where it was, its commands, and whether an error
+message (already printed) came out of the run. -/
+structure Elaborated where
+  path : System.FilePath
+  inputCtx : Parser.InputContext
+  commands : Array Syntax
+  header : Syntax
+  failed : Bool
+  /-- The info trees the run collected, one or more per command. -/
+  trees : PersistentArray InfoTree
+
+/-- The line of a position; a node without one is reported at line 0 rather than dropped. -/
+def Elaborated.lineOf (e : Elaborated) (pos : Option String.Pos.Raw) : Nat :=
+  match pos with
+  | some p => (e.inputCtx.fileMap.toPosition p).line
+  | none => 0
+
+/-- Elaborate `input`, the source of `<module>` read from `path`, with `raw` typed like `lean -D`,
+printing every error message. `none` means the options were rejected (reported on stderr). -/
+unsafe def elaborateInput (module : Name) (path : System.FilePath) (input : String)
+    (raw : Options) : IO (Option Elaborated) := do
   let inputCtx := Parser.mkInputContext input path.toString
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
   -- Imported syntax extensions are only live once initializers may run.
@@ -185,23 +206,475 @@ unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
   -- ill-typed value fails with Lean's own message.
   let opts ← try Lean.Language.Lean.reparseOptions raw catch e =>
     IO.eprintln s!"{e}"
-    return 1
-  let s ← IO.processCommands inputCtx parserState (Command.mkState env messages opts)
-  let mut rc : UInt32 := 0
+    return none
+  -- Info trees are what the challenge's `ran` check reads, so collection is switched on here
+  -- rather than left to the default.
+  let cmdState := { Command.mkState env messages opts with infoState := { enabled := true } }
+  let s ← IO.processCommands inputCtx parserState cmdState
+  let mut failed := false
   for m in s.commandState.messages.toList do
     if m.severity == .error then
       IO.println (← m.toString)
-      rc := 1
-  let mut found := forbiddenIn header #[]
-  for c in s.commands do
+      failed := true
+  return some { path, inputCtx, commands := s.commands, header, failed
+                trees := s.commandState.infoState.trees }
+
+/-- Parse and elaborate `<module>`'s source. -/
+unsafe def elaborateSource (module : Name) (raw : Options) : IO (Option Elaborated) := do
+  let path ← findLean (← getSrcSearchPath) module
+  elaborateInput module path (← IO.FS.readFile path) raw
+
+unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
+  let mut raw : Options := {}
+  for arg in optArgs do
+    match parseOption arg with
+    | .ok (k, v) => raw := raw.insert k (.ofString v)
+    | .error msg =>
+      IO.eprintln msg
+      return 1
+  let some e ← elaborateSource module raw | return 1
+  let mut rc : UInt32 := if e.failed then 1 else 0
+  let mut found := forbiddenIn e.header #[]
+  for c in e.commands do
     found := forbiddenIn c found
   for (pos, what) in found do
-    let line := match pos with
-      | some p => (inputCtx.fileMap.toPosition p).line
-      | none => 0
-    IO.println s!"{path}:{line}: forbidden command {what}"
+    IO.println s!"{e.path}:{e.lineOf pos}: forbidden command {what}"
     rc := 1
   return rc
+
+/-! ### challenge -/
+
+/-- Is `s` the string `<pre><digits>`? -/
+def isNumbered (pre s : String) : Bool :=
+  s.startsWith pre && s.length > pre.length && (s.drop pre.length).all Char.isDigit
+
+/-- Constants Lean generates under a theorem, which comparator compares transitively with it: a
+matcher (`<thm>.match_1`, by the matcher extension), or a theorem or definition whose last name
+component is `_proof_<n>`, `_auto_<n>` or `match_<n>`. Anything else under the prefix (a
+hand-made `<thm>._d`, an axiom, an opaque, an inductive) is not compiler-generated. -/
+def isGeneratedUnder (env : Environment) (thm n : Name) (ci : ConstantInfo) : Bool :=
+  thm.isPrefixOf n && n != thm &&
+    (Lean.Meta.isMatcherCore env n ||
+      ((ci.isTheorem || ci.isDefinition) && n.isStr &&
+        (isNumbered "_proof_" n.getString! || isNumbered "_auto_" n.getString! ||
+          isNumbered "match_" n.getString!)))
+
+def constKind : ConstantInfo → String
+  | .axiomInfo _  => "axiom"
+  | .defnInfo _   => "definition"
+  | .thmInfo _    => "theorem"
+  | .opaqueInfo _ => "opaque"
+  | .quotInfo _   => "quotient"
+  | .inductInfo _ => "inductive"
+  | .ctorInfo _   => "constructor"
+  | .recInfo _    => "recursor"
+
+/-- Syntax kinds that are metaprogramming, with the name a refusal reports. Each kind was found by
+parsing a sample of the construct (`#eval`-style `#` commands are matched by their first atom
+instead, below; quotations and `Qq` by kind shape):
+`run_tac` is `Lean.Parser.Tactic.runTac`; `run_cmd`, `run_elab`, `run_meta` are `Lean.runCmd`,
+`Lean.runElab`, `Lean.runMeta`; `by_elab` is `Lean.byElab`; `elab`, `elab_rules`, `macro`,
+`macro_rules`, `syntax` are `Lean.Parser.Command.<same>`; `declare_syntax_cat` is
+`Lean.Parser.Command.syntaxCat`; `notation` is `Lean.Parser.Command.notation`, and `infixl`,
+`prefix` and the other mixfix forms are `Lean.Parser.Command.mixfix`. -/
+def metaKinds : List (Name × String) := [
+  (`Lean.Parser.Tactic.runTac, "run_tac"), (`Lean.runCmd, "run_cmd"),
+  (`Lean.runElab, "run_elab"), (`Lean.runMeta, "run_meta"), (`Lean.byElab, "by_elab"),
+  (`Lean.Parser.Command.elab, "elab"), (`Lean.Parser.Command.elab_rules, "elab_rules"),
+  (`Lean.Parser.Command.macro, "macro"), (`Lean.Parser.Command.macro_rules, "macro_rules"),
+  (`Lean.Parser.Command.syntax, "syntax"), (`Lean.Parser.Command.syntaxCat, "declare_syntax_cat"),
+  (`Lean.Parser.Command.notation, "notation"), (`Lean.Parser.Command.mixfix, "notation")]
+
+/-- Term elaborators that evaluate code, by syntax kind; refused in a challenge like the R17
+kinds. `Mathlib.Meta.eval_expr` is Mathlib's `eval%` (it ran IO and froze the value; the kind was
+found by dumping the parse of a sample against built Mathlib); `Lean.includeStr` is core's
+`include_str`, which reads a file named by an evaluated path. Mathlib is not in the test
+fixture, so the suite declares a stand-in syntax of this kind name. Add a kind here when a
+reviewed library term elaborator is found to run code. -/
+def codeEvaluatingTermKinds : List (Name × String) :=
+  [(`Mathlib.Meta.eval_expr, "eval%"), (`Lean.includeStr, "include_str")]
+
+/-- The metaprogramming a node is, if any. A `#` command is a node whose first atom is `#` and a
+letter (`#eval`, `#check`, `#print`, `#guard_msgs`, ...). `#[` is a term and stays allowed;
+`#v[` (a `Vector` literal) also starts `#` and a letter, so it is refused too (fail closed).
+A quotation is any kind whose last component ends in `quot` (probed: `Term.quot`,
+`Term.precheckedQuot`, `Term.dynamicQuot`, `Tactic.quot`, `Command.quot`). A `Qq` quotation or
+`Qq` macro is any kind under the `Qq` root namespace; Qq is not in the core-only test fixture, so
+that rule is read from Qq's source, not probed. -/
+def metaWhat? (stx : Syntax) : Option String :=
+  match stx with
+  | .node _ k args =>
+    let k := k.eraseMacroScopes
+    match (metaKinds ++ codeEvaluatingTermKinds).lookup k with
+    | some what => some what
+    | none =>
+      if k.getRoot == `Qq then some "Qq quotation"
+      else if k.isStr && k.getString!.toLower.endsWith "quot" then some "quotation"
+      else match args[0]? with
+        | some (Syntax.atom _ a) =>
+          if a.startsWith "#" && (a.drop 1).front.isAlpha then some a else none
+        | _ => none
+  | _ => none
+
+/-- Metaprogramming under `stx`, each with its position. A found node is not descended into. -/
+partial def metaIn (stx : Syntax) (acc : Array (Option String.Pos.Raw × String)) :
+    Array (Option String.Pos.Raw × String) :=
+  match metaWhat? stx with
+  | some what => acc.push (stx.getPos?, what)
+  | none => stx.getArgs.foldl (fun a c => metaIn c a) acc
+
+/-- Positions in a `declModifiers` node: 0 doc comment, 1 attributes, 2 visibility (`private`),
+3 `protected`, 4 `meta` or `noncomputable`, 5 `unsafe`, 6 `partial` or `nonrec`. A challenge
+theorem may fill 0, 2 and 3. -/
+def attributesIdx : Nat := 1
+def firstDisallowedModifierIdx : Nat := 4
+
+/-- The name a refused command is reported under; `none` for a command a challenge may hold:
+`/-! -/`, `namespace`, `section`, `end`, `open` (not `open ... in`), the end-of-input marker and
+a `theorem` with at most a doc comment, `private` and `protected`. -/
+def challengeRefusal? (stx : Syntax) : Option String :=
+  let k := stx.getKind.eraseMacroScopes
+  if k == ``Lean.Parser.Command.declaration then
+    let mods := stx[0]
+    let decl := stx[1]
+    if decl.getKind != ``Lean.Parser.Command.theorem then
+      match decl.getKind.getString! with
+      | "definition" => some "def"
+      | s => some s
+    else if !mods[attributesIdx].getArgs.isEmpty then some "theorem with attributes"
+    else if (mods.getArgs.extract firstDisallowedModifierIdx mods.getNumArgs).any
+        (!·.getArgs.isEmpty) then
+      some "theorem with modifiers"
+    else none
+  else if k.getPrefix == `Lean.Parser.Command &&
+      ["moduleDoc", "namespace", "section", "end", "open", "eoi"].contains k.getString! then none
+  else some k.getString!
+
+/-- Findings of the syntax pass: every command a challenge may not hold. -/
+def commandFindings (e : Elaborated) : Array String :=
+  e.commands.filterMap fun c => (challengeRefusal? c).map fun kind =>
+    s!"check-proofs: {e.path}:{e.lineOf c.getPos?}: {kind} command is not allowed in a challenge"
+
+/-- Findings of the constant pass over the module's own constants, and how many of the given
+theorems were declared. -/
+def constantFindings (env : Environment) (constNames : Array Name) (names : List Name) :
+    Array String × Nat := Id.run do
+  let mut out : Array String := #[]
+  let mut declared : NameSet := {}
+  for n in constNames do
+    let some ci := env.find? n
+      | out := out.push s!"check-proofs: {n} not found in its own environment"
+        continue
+    if isPrivateName n then
+      out := out.push s!"check-proofs: {n} is private"
+    else if names.any (isGeneratedUnder env · n ci) then
+      continue
+    else if ci.isTheorem then
+      if names.contains n then declared := declared.insert n
+      else out := out.push s!"check-proofs: {n} is a theorem but not in theorem_names"
+    else
+      out := out.push s!"check-proofs: {n} is a {constKind ci}, not a theorem"
+  for n in names do
+    unless declared.contains n do
+      out := out.push s!"check-proofs: {n} is in theorem_names but not declared"
+  return (out, declared.size)
+
+/-- Extensions whose entries a faithful challenge may add, by user-facing name (a private
+extension's mangled prefix is stripped). Every other persistent extension holding an entry for
+the module is a refusal: an instance, notation, macro, simp lemma, attribute or initializer added
+from inside a statement (for example by `run_tac`) lands in one. Each entry below is written by
+elaborating an allowed theorem, not by anything the author can add. -/
+def allowedExtensions : List Name := [
+  -- source position of every declaration
+  `Lean.declRangeExt,
+  -- doc comments of declarations and of the module
+  `Lean.docStringExt, `Lean.moduleDocExt,
+  -- the namespaces of the declared names, and `protected` (allowed on a theorem; it changes name
+  -- resolution only)
+  `Lean.namespacesExt, `Lean.protectedExt,
+  -- the matcher a `match` in a statement creates, with the attributes Lean gives it
+  `Lean.Meta.Match.Extension.extension, `reducibilityCore, `Lean.Compiler.inlineAttrs,
+  -- bookkeeping Lean writes for every module: axioms used (`sorry` in a challenge), package,
+  -- imported modules used, deprecation marker
+  `Lean.exportedAxiomsExt, `Lean.modPkgExt, `Lean.extraModUses, `Lean.deprecatedModuleExt]
+
+/-- The constants named by an allowed extension's entries, read by its entry type; an extension
+whose entries name no constant reads as empty. Entries of `declRangeExt`, `docStringExt`,
+`reducibilityCore` and `inlineAttrs` are `(Name × _)`, of `protectedExt` a `Name`, of the matcher
+extension a `Match.Extension.Entry` (name first). Not readable, so unchecked: `moduleDocExt`
+(module docs), `namespacesExt` (namespaces, not constants), `exportedAxiomsExt` (axioms the
+module uses, `sorryAx` among them), `modPkgExt`, `extraModUses` and `deprecatedModuleExt`
+(package, imported modules, deprecation marker). -/
+unsafe def namedConstants (ext : Name) (entries : Array EnvExtensionEntry) : Array Name :=
+  if [`Lean.declRangeExt, `Lean.docStringExt, `reducibilityCore,
+      `Lean.Compiler.inlineAttrs].contains ext then
+    entries.map fun e => (unsafeCast e : Name × Unit).1
+  else if ext == `Lean.protectedExt then
+    entries.map fun e => (unsafeCast e : Name)
+  else if ext == `Lean.Meta.Match.Extension.extension then
+    entries.map fun e => (unsafeCast e : Lean.Meta.Match.Extension.Entry).name
+  else #[]
+
+/-- Findings of the extension pass: every persistent environment extension, off the allow-list,
+that holds an entry for the module, and every allowed one whose entries name a constant the
+module does not declare. -/
+unsafe def extensionFindings (env : Environment) (idx : ModuleIdx) (module : Name)
+    (declared : NameSet) : IO (Array String) := do
+  let mut out : Array String := #[]
+  for ext in (← persistentEnvExtensionsRef.get) do
+    let entries := ext.getModuleEntries env idx
+    let name := privateToUserName ext.name
+    if entries.isEmpty then continue
+    if !allowedExtensions.contains name ||
+        (namedConstants name entries).any (!declared.contains ·) then
+      out := out.push s!"check-proofs: {module} adds {ext.name} entries"
+  return out
+
+/-- Roots a challenge may import from: the toolchain and Mathlib. A project module is not here, so
+a macro or elaborator the project defines cannot reach a challenge through an import. -/
+def allowedImportRoots : List Name := [`Init, `Std, `Lean, `Mathlib]
+
+/-- Findings of the import pass, read from Lean's parsed header: every import (the implicit `Init`
+included) whose root is not allowed. -/
+def importFindings (path : System.FilePath) (header : HeaderSyntax) : Array String :=
+  (Elab.headerToImports header).filterMap fun i =>
+    if allowedImportRoots.contains i.module.getRoot then none
+    else some s!"check-proofs: {path}: challenge imports {i.module}; only Init, Std, Lean and Mathlib may be imported"
+
+/-- Does `stx` hold any atom or identifier? An empty optional node does not. -/
+partial def hasContent (stx : Syntax) : Bool :=
+  match stx with
+  | .atom .. | .ident .. => true
+  | .node _ _ args => args.any hasContent
+  | .missing => false
+
+/-- Is `k` a syntax kind that holds tactics or termination arguments? By kind prefix, not a list:
+every tactic is under `Lean.Parser.Tactic` (`tacticSeq` included) and `termination_by` and
+`decreasing_by` are under `Lean.Parser.Termination`. Outside those prefixes: `by` (`byTactic`,
+and `byTactic'` as a declaration body) and the tactic auto-parameter `(h : P := by tac)`
+(`binderTactic`). Found by dumping the parse of each form. -/
+def isTacticKind (k : Name) : Bool :=
+  (`Lean.Parser.Tactic).isPrefixOf k || (`Lean.Parser.Termination).isPrefixOf k ||
+    [``Lean.Parser.Term.byTactic, ``Lean.Parser.Term.byTactic',
+      ``Lean.Parser.Term.binderTactic].contains k
+
+/-- Every tactic block under `stx` (outermost only): code the challenge's author wrote that runs
+during elaboration. A node of a termination kind counts only when it holds a token, since the
+empty `Termination.suffix` is on every declaration. -/
+partial def tacticIn (stx : Syntax) (acc : Array (Option String.Pos.Raw)) :
+    Array (Option String.Pos.Raw) :=
+  if isTacticKind stx.getKind && hasContent stx then acc.push stx.getPos?
+  else stx.getArgs.foldl (fun a c => tacticIn c a) acc
+
+/-- `n` and each of its prefixes, longest first, ending with the anonymous name. -/
+def namePrefixes : Name → List Name
+  | .anonymous => [.anonymous]
+  | n@(.str p _) => n :: namePrefixes p
+  | n@(.num p _) => n :: namePrefixes p
+
+/-- Is `stx` the body a challenge theorem may have: `sorry`, or `@<name>` where `<name>` resolves
+(from the namespace the theorem is in, outward) to a theorem declared earlier in the challenge? -/
+def bodyAllowed (declared : NameSet) (ns : Name) (stx : Syntax) : Bool :=
+  if stx.getKind == ``Lean.Parser.Term.sorry then true
+  else if stx.getKind == ``Lean.Parser.Term.explicit then
+    match stx[1] with
+    | .ident _ _ id _ =>
+      (namePrefixes ns).any fun p => declared.contains (p ++ id)
+    | _ => false
+  else false
+
+/-- The body of a theorem's `declVal`, if it has the simple form with no `termination_by`,
+`decreasing_by` or `where`: the body term, else none. -/
+def simpleBody? (val : Syntax) : Option Syntax :=
+  if val.getKind == ``Lean.Parser.Command.declValSimple && !hasContent val[2] &&
+      !hasContent val[3] then some val[1] else none
+
+/-- Expand the macros under `stx` except inside tactic syntax, which is refused whole: expanding a
+tactic macro can recurse for ever (`trivial` is defined in terms of itself) and its expansion is
+never read. Core's `expandMacros` stops at `by` only, so a tactic auto-parameter is expanded. -/
+partial def expandOutsideTactics (stx : Syntax) : MacroM Syntax :=
+  withRef stx do
+    match stx with
+    | .node info k args =>
+      if isTacticKind k then return stx
+      else match (← expandMacro? stx) with
+        | some stxNew => expandOutsideTactics stxNew
+        | none => return .node info k (← Macro.withIncRecDepth stx <| args.mapM expandOutsideTactics)
+    | stx => return stx
+
+/-- What the pre-pass found: its findings, and the commands it parsed. -/
+structure PrePass where
+  findings : Array String
+  elaborated : Elaborated
+
+/-- The scope commands, which run no author code and which later commands' parsing depends on
+(`open Nat` activates Nat's scoped notation). -/
+def isScopeCommand (stx : Syntax) : Bool :=
+  [``Lean.Parser.Command.open, ``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section,
+    ``Lean.Parser.Command.end].contains stx.getKind
+
+/-- The pre-pass of a challenge, run before anything elaborates: parse each command in order,
+applying `open`, `namespace`, `section` and `end` so scoped notation parses as it will
+elaborate, and fully expand its macros (expansion has no IO). On the expanded syntax of each
+theorem refuse a body other than `sorry` or `@<earlier theorem>`, any `by` block, and any R17
+metaprogramming or code-evaluating term kind. A parse, scope or expansion error is a finding. -/
+unsafe def prePass (module : Name) (path : System.FilePath) (input : String) : IO PrePass := do
+  let inputCtx := Parser.mkInputContext input path.toString
+  let (header, parserState, messages) ← Parser.parseHeader inputCtx
+  enableInitializersExecution
+  let (env, messages) ← processHeader header {} messages inputCtx (mainModule := module)
+  let st : Frontend.State := { commandState := Command.mkState env messages {}, parserState,
+                               cmdPos := 0 }
+  let loop : FrontendM (Array String) := do
+    let mut out : Array String := #[]
+    let mut declared : NameSet := {}
+    let lineAt (pos : Option String.Pos.Raw) : String :=
+      s!"{path}:{(inputCtx.fileMap.toPosition (pos.getD 0)).line}"
+    repeat
+      updateCmdPos
+      let cmdState ← getCommandState
+      let scope := cmdState.scopes.head!
+      let pmctx := { env := cmdState.env, options := scope.opts,
+                     currNamespace := scope.currNamespace, openDecls := scope.openDecls }
+      let (cmd, ps, msgs) := Parser.parseCommand inputCtx pmctx (← getParserState) cmdState.messages
+      modify fun s => { s with commands := s.commands.push cmd }
+      setParserState ps
+      setMessages msgs
+      if Parser.isTerminalCommand cmd then break
+      let refused := (challengeRefusal? cmd).isSome
+      for (pos, what) in metaIn cmd #[] do
+        out := out.push s!"check-proofs: {lineAt pos}: {what} is not allowed in a challenge"
+      if refused || !(metaIn cmd #[]).isEmpty then continue
+      if isScopeCommand cmd then
+        elabCommandAtFrontend cmd
+        continue
+      -- The allow-list leaves only a module doc comment, `eoi` and theorems; read theorems only.
+      unless cmd.getKind == ``Lean.Parser.Command.declaration do continue
+      -- A theorem: expand the macros of its signature and value (not the command itself, which
+      -- turns a dotted name into `namespace`/`end`). tactic syntax is refused whatever it holds, so
+      -- `expandOutsideTactics` never expands inside it.
+      let decl := cmd[1]
+      let result ← try
+          pure (Except.ok (← runCommandElabM (liftMacroM do
+            return (← expandOutsideTactics decl[2], ← expandOutsideTactics decl[3]))))
+        catch e => pure (Except.error s!"{e}")
+      let (sig, val) ← match result with
+        | .ok pair => pure pair
+        | .error msg =>
+          out := out.push s!"check-proofs: {lineAt cmd.getPos?}: macro expansion failed: {msg}"
+          continue
+      for part in [sig, val] do
+        for (pos, what) in metaIn part #[] do
+          out := out.push s!"check-proofs: {lineAt pos}: {what} is not allowed in a challenge"
+        for pos in tacticIn part #[] do
+          out := out.push s!"check-proofs: {lineAt pos}: tactic blocks are not allowed in a challenge"
+      let ns := scope.currNamespace
+      match simpleBody? val with
+      | some body =>
+        unless bodyAllowed declared ns body do
+          out := out.push s!"check-proofs: {lineAt val.getPos?}: a challenge theorem's proof must be sorry"
+      | none =>
+        out := out.push s!"check-proofs: {lineAt val.getPos?}: a challenge theorem's proof must be sorry"
+      let id := decl[1][0].getId
+      let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
+      declared := declared.insert full
+    return out
+  let (out, s) ← (loop.run { inputCtx }).run st
+  let mut errors : Array String := out
+  for m in s.commandState.messages.toList do
+    if m.severity == .error then errors := errors.push (← m.toString)
+  return { findings := errors,
+           elaborated := { path, inputCtx, commands := s.commands, header, failed := false,
+                           trees := {} } }
+
+/-- Elaborators that run code the challenge's author supplied, by the `elaborator` name an info
+node records. Each was found by elaborating a sample and dumping the names:
+`run_tac` -> `Lean.Elab.Tactic.evalRunTac`; `run_cmd`, `run_elab`, `run_meta` as commands ->
+`Lean.Elab.Command.elabRunCmd`, `elabRunElab`, `elabRunMeta`; `by_elab` (and the term form of
+`run_elab`) -> `Lean.Elab.Term.elabRunElab`; `#eval` -> `Lean.Elab.Command.elabEval`;
+`native_decide` -> `Lean.Elab.Tactic.evalNativeDecide` (read from the toolchain source, not
+probed: it compiles and runs the proposition). `decide +native` is elaborated by `evalDecide` and
+records no name of its own, so only the pre-pass's refusal of `by` stops it. A macro or notation that
+expands to one of these leaves the same node, however the source spelled it. -/
+def codeRunningElaborators : List Name := [
+  `Lean.Elab.Tactic.evalRunTac, `Lean.Elab.Term.elabRunElab, `Lean.Elab.Command.elabRunCmd,
+  `Lean.Elab.Command.elabRunElab, `Lean.Elab.Command.elabRunMeta, `Lean.Elab.Command.elabEval,
+  `Lean.Elab.Tactic.evalNativeDecide]
+
+/-- The elaborator and syntax of an info node that records one. Other node kinds (macro
+expansions, options, field and completion info) elaborate nothing. -/
+def elaboratorOf? : Info → Option (Name × Syntax)
+  | .ofTacticInfo i  => some (i.elaborator, i.stx)
+  | .ofTermInfo i    => some (i.elaborator, i.stx)
+  | .ofCommandInfo i => some (i.elaborator, i.stx)
+  | _                => none
+
+/-- Findings of the `ran` pass: every info node a code-running elaborator handled. -/
+def ranFindings (e : Elaborated) : Array String :=
+  e.trees.foldl (init := #[]) fun acc t =>
+    t.foldInfo (init := acc) fun _ info acc =>
+      match elaboratorOf? info with
+      | some (n, stx) =>
+        if codeRunningElaborators.contains n then
+          acc.push s!"check-proofs: {e.path}:{e.lineOf stx.getPos?}: {n} ran in a challenge"
+        else acc
+      | none => acc
+
+/-- R19's pre-elaboration checks, shared by `challenge-pre` and `challenge`: the arguments, the
+parsed header's imports, then the pre-pass. It reads the source and the header environment only,
+so it needs no `.olean` of the challenge and runs no author code. Prints its findings; the result
+is the parsed names when every check passed. -/
+unsafe def challengePre (module : Name) (wanted : List String) : IO (Option (List Name)) := do
+  if wanted.isEmpty then
+    IO.println "check-proofs: challenge needs at least one theorem name"
+    return none
+  let names := wanted.map String.toName
+  let mut bad := false
+  for (arg, n) in wanted.zip names do
+    if n.isAnonymous then
+      IO.println s!"check-proofs: {arg} is not a Lean name"
+      bad := true
+  if bad then return none
+  -- Nothing the author wrote elaborates before these checks: imports are read from the parsed
+  -- header, then the pre-pass parses and expands every command without elaborating it.
+  let path ← findLean (← getSrcSearchPath) module
+  let input ← IO.FS.readFile path
+  let (header, _, _) ← Parser.parseHeader (Parser.mkInputContext input path.toString)
+  let importFound := importFindings path header
+  importFound.forM IO.println
+  if !importFound.isEmpty then return none
+  let pre ← prePass module path input
+  pre.findings.forM IO.println
+  let findings := commandFindings pre.elaborated
+  findings.forM IO.println
+  if !pre.findings.isEmpty || !findings.isEmpty then return none
+  return some names
+
+unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := do
+  let some names ← challengePre module wanted | return 1
+  let path ← findLean (← getSrcSearchPath) module
+  let input ← IO.FS.readFile path
+  let some e ← elaborateInput module path input {} | return 1
+  let ranFound := ranFindings e
+  ranFound.forM IO.println
+  if e.failed || !ranFound.isEmpty then return 1
+  -- Private level, so a private constant is visible to be refused; extensions are loaded because
+  -- `isMatcherCore` and the extension pass read them. Importing clears the initializer flag, so
+  -- the second import sets it again.
+  enableInitializersExecution
+  let env ← importModules #[{module}] {} (loadExts := true) (level := .private)
+  let some idx := env.getModuleIdx? module
+    | throw <| IO.userError s!"module {module} is not in its own environment"
+  let some data := env.header.moduleData[idx.toNat]?
+    | throw <| IO.userError s!"no module data for {module}"
+  let (constFindings, declared) := constantFindings env data.constNames names
+  let extFindings ← extensionFindings env idx module
+    (data.constNames.foldl (·.insert ·) {})
+  (constFindings ++ extFindings).forM IO.println
+  if constFindings.isEmpty && extFindings.isEmpty then
+    IO.println s!"challenge {module} {declared} theorems"
+    return 0
+  return 1
 
 /-- Is `file` under `dir`, comparing canonical paths (symlinks resolved on both sides)? A path
 that cannot be resolved is not inside. -/
@@ -219,14 +692,14 @@ under `<src>/`. -/
 def requireInProject (root src : String) (mode : String) (module : Name) : IO Bool := do
   -- `syntax` reads source only, so a module whose build failed (no `.olean`) is still parsed;
   -- any `.olean` that does resolve must be the project's.
-  let olean? ← if mode == "syntax" then
+  let olean? ← if mode == "syntax" || mode == "challenge-pre" then
       try pure (some (← findOLean module)) catch _ => pure none
     else pure (some (← findOLean module))
   if let some olean := olean? then
     unless (← isUnder (System.FilePath.mk root / ".lake" / "build" / "lib" / "lean") olean) do
       IO.eprintln s!"check-proofs: {module} resolves outside the project: {olean}"
       return false
-  if mode == "syntax" then
+  if mode == "syntax" || mode == "challenge" || mode == "challenge-pre" then
     let source ← findLean (← getSrcSearchPath) module
     unless (← isUnder (System.FilePath.mk src) source) do
       IO.eprintln s!"check-proofs: {module} resolves outside the project: {source}"
@@ -234,16 +707,16 @@ def requireInProject (root src : String) (mode : String) (module : Name) : IO Bo
   return true
 
 def usage : String :=
-  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax> <Module> [<option>=<value> ...]"
+  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge|challenge-pre> <Module> [<option>=<value> ...|<name> ...]"
 
 unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   let "--root" :: root :: "--src" :: src :: mode :: module :: rest := args
     | IO.eprintln usage; return 1
   let mod := module.toName
-  if mode != "syntax" && !rest.isEmpty then
+  if mode != "syntax" && mode != "challenge" && mode != "challenge-pre" && !rest.isEmpty then
     throw <| IO.userError s!"mode '{mode}' takes no options"
-  unless ["replay", "axioms", "syntax"].contains mode do
+  unless ["replay", "axioms", "syntax", "challenge", "challenge-pre"].contains mode do
     throw <| IO.userError s!"unknown mode '{mode}'"
   unless (← requireInProject root src mode mod) do
     return 1
@@ -257,4 +730,11 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"replay failed: {e}"
       return 1
   | "axioms" => checkAxioms mod
+  | "challenge" => checkChallenge mod rest
+  | "challenge-pre" =>
+    match ← challengePre mod rest with
+    | some _ =>
+      IO.println s!"challenge-pre {mod} ok"
+      return 0
+    | none => return 1
   | _ => checkSyntax mod rest

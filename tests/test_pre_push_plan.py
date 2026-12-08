@@ -137,7 +137,14 @@ class PlannerTable(unittest.TestCase):
             (
                 "lakefile",
                 ["lakefile.toml"],
-                ["stage1", "stage2 euclid", "stage2 sum-2-squares", "check-proofs"],
+                [
+                    "stage1",
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
+                    "stage2 euclid",
+                    "stage2 sum-2-squares",
+                    "check-proofs",
+                ],
             ),
             (
                 "workflow",
@@ -186,7 +193,7 @@ class PlannerTable(unittest.TestCase):
             (
                 "lean in declared project",
                 ["euclid/Euclid.lean"],
-                ["stage1", "stage2 euclid", "check-proofs"],
+                ["stage1", "fidelity euclid", "stage2 euclid", "check-proofs"],
             ),
             (
                 "readme in kebab project",
@@ -201,12 +208,24 @@ class PlannerTable(unittest.TestCase):
             (
                 "toolchain",
                 ["lean-toolchain"],
-                ["stage2 euclid", "stage2 sum-2-squares", "check-proofs"],
+                [
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
+                    "stage2 euclid",
+                    "stage2 sum-2-squares",
+                    "check-proofs",
+                ],
             ),
             (
                 "manifest",
                 ["lake-manifest.json"],
-                ["stage2 euclid", "stage2 sum-2-squares", "check-proofs"],
+                [
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
+                    "stage2 euclid",
+                    "stage2 sum-2-squares",
+                    "check-proofs",
+                ],
             ),
             (
                 "check-proofs script",
@@ -216,7 +235,15 @@ class PlannerTable(unittest.TestCase):
             (
                 "check-proofs lean module",
                 ["scripts/CheckProofs.lean"],
-                ["stage1", "check-proofs", "lint", "test-hooks", "test-python"],
+                [
+                    "stage1",
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
+                    "check-proofs",
+                    "lint",
+                    "test-hooks",
+                    "test-python",
+                ],
             ),
             ("readme has no check-proofs", ["README.md"], ["stage1"]),
             (
@@ -229,12 +256,26 @@ class PlannerTable(unittest.TestCase):
             (
                 "makefile",
                 ["Makefile"],
-                ["check-proofs", "lint", "test-hooks", "test-python"],
+                [
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
+                    "check-proofs",
+                    "lint",
+                    "test-hooks",
+                    "test-python",
+                ],
             ),
             (
                 "checker script",
                 ["scripts/check_project_readmes.py"],
-                ["check-proofs", "lint", "test-hooks", "test-python"],
+                [
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
+                    "check-proofs",
+                    "lint",
+                    "test-hooks",
+                    "test-python",
+                ],
             ),
             ("requirements", ["requirements-dev.txt"], ["lint", "test-python"]),
             (
@@ -248,12 +289,45 @@ class PlannerTable(unittest.TestCase):
                 ],
                 [
                     "stage1",
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
                     "stage2 euclid",
                     "stage2 sum-2-squares",
                     "check-proofs",
                     "lint",
                     "test-python",
                 ],
+            ),
+            (
+                "fidelity script",
+                ["scripts/fidelity.sh"],
+                [
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
+                    "lint",
+                    "test-hooks",
+                    "test-python",
+                ],
+            ),
+            (
+                "comparator.json in a project",
+                ["euclid/comparator.json"],
+                ["stage1", "fidelity euclid"],
+            ),
+            (
+                "comparator.json in an undeclared dir",
+                ["ghost/comparator.json"],
+                ["stage1"],
+            ),
+            (
+                "nested comparator.json counts for its project",
+                ["euclid/sub/comparator.json"],
+                ["stage1", "fidelity euclid"],
+            ),
+            (
+                "comparator.json at the root",
+                ["comparator.json"],
+                ["stage1"],
             ),
             ("empty", [], []),
             ("unrelated", ["renovate.json"], []),
@@ -268,7 +342,8 @@ class PlannerTable(unittest.TestCase):
         result = _plan(LAKEFILE, ['euclid/we"ird\t.lean'], nul=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            result.stdout.splitlines(), ["stage1", "stage2 euclid", "check-proofs"]
+            result.stdout.splitlines(),
+            ["stage1", "fidelity euclid", "stage2 euclid", "check-proofs"],
         )
 
     def test_empty_lakefile_means_no_projects(self) -> None:
@@ -599,7 +674,52 @@ class HookIntegration(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('"check-proofs" failed for', result.stderr)
         makes = [c for c in self._calls() if c.startswith("make ")]
-        self.assertEqual(makes, ["make check-proofs LIB="])
+        self.assertEqual(makes, ["make fidelity LIB=Euclid", "make check-proofs LIB="])
+
+    def test_hook_has_a_fidelity_arm_running_make_with_the_library(self) -> None:
+        text = HOOK.read_text(encoding="utf-8")
+        self.assertRegex(text, r'(?m)^\s*"fidelity "\*\)\s*$')
+        self.assertIn('nogit make fidelity LIB="${lib}" </dev/null || return 1', text)
+
+    def test_fidelity_runs_after_stage1_before_stage2_and_check_proofs(self) -> None:
+        sha = self._commit({"sum-2-squares/Sum2Squares.lean": "-- x\n"})
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self._calls()
+        order = [
+            next(i for i, c in enumerate(calls) if c.endswith(tail))
+            for tail in (
+                "--stage 1",
+                "make fidelity LIB=Sum2Squares",
+                "--project sum-2-squares",
+                "make check-proofs LIB=",
+            )
+        ]
+        self.assertEqual(order, sorted(order), calls)
+
+    def test_fidelity_runs_even_when_lake_is_absent(self) -> None:
+        # The skip without lake or bwrap is fidelity.sh's own (R9), not the hook's.
+        sha = self._commit({"euclid/comparator.json": "{}\n"})
+        result = self._run(sha, self.base, stubs=Stubs(lake=False))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("make fidelity LIB=Euclid", self._calls())
+
+    def test_fidelity_failure_fails_push_before_stage2(self) -> None:
+        sha = self._commit({"euclid/Euclid.lean": "-- x\n"})
+        result = self._run(
+            sha, self.base, stubs=Stubs(stub_env={"STUB_MAKE_FAIL": "fidelity"})
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"fidelity euclid" failed for', result.stderr)
+        self.assertFalse(any("--project" in c for c in self._calls()), self._calls())
+
+    def test_fidelity_stdin_is_dev_null_and_git_vars_stripped(self) -> None:
+        sha = self._commit({"euclid/comparator.json": "{}\n"})
+        env = {"GIT_DIR": str(self.repo / ".git")}
+        result = self._run(sha, self.base, stubs=Stubs(extra_env=env))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("make devnull", self.stdin_log.read_text(encoding="utf-8"))
+        self.assertFalse(any(c.startswith("ENV make") for c in self._calls()))
 
     def test_test_python_failure_fails_push(self) -> None:
         sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})

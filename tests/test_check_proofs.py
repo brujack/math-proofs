@@ -473,6 +473,10 @@ fi
 exit 0
 """
 LAKEFILE_ONE_LIB = 'name = "p"\ndefaultTargets = ["Foo"]\n\n[[lean_lib]]\nname = "Foo"\nsrcDir = "foo"\n'
+LAKEFILE_WITH_CHALLENGE = (
+    LAKEFILE_ONE_LIB
+    + '\n[[lean_lib]]\nname = "FooChallenge"\nsrcDir = "foo/challenge"\n'
+)
 LAKEFILE_NO_LIBS = 'name = "p"\ndefaultTargets = []\n'
 
 
@@ -656,6 +660,74 @@ class CheckProofsStubs(unittest.TestCase):
         rc, out, err = self.run_script("--no-stage1", STUB_BUILT="")
         self.assertEqual(rc, 1, out + err)
         self.assertIn("check-proofs: Foo is tracked but was not built", err)
+
+    def challenge_root(self, untracked=()):
+        """A tracked project library Foo plus a tracked challenge library FooChallenge."""
+        self.git_root()
+        self.write_lakefile(LAKEFILE_WITH_CHALLENGE)
+        challenge = self.root / "foo" / "challenge"
+        challenge.mkdir()
+        (challenge / "FooChallenge.lean").write_text("theorem c : True := trivial\n")
+        run(["git", "add", "-A"], self.root, self.stub_env())
+        for rel in untracked:
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("theorem b : True := trivial\n")
+
+    def test_challenge_root_olean_passes_the_inventory_and_is_never_checked(self):
+        self.challenge_root()
+        rc, out, err = self.run_script(
+            "--no-stage1",
+            STUB_BUILT="Foo FooChallenge",
+            STUB_ENV_OUT="declarations Foo 1",
+        )
+        self.assertEqual(rc, 0, out + err)
+        env_calls = [c for c in self.lake_calls() if c.startswith("lake env")]
+        self.assertTrue(env_calls, out + err)
+        self.assertFalse(any("FooChallenge" in c for c in env_calls), env_calls)
+
+    def test_challenge_submodule_olean_fails_the_inventory(self):
+        self.challenge_root()
+        built = self.root / ".lake" / "build" / "lib" / "lean" / "FooChallenge"
+        built.mkdir(parents=True)
+        (built / "X.olean").write_text("")
+        rc, out, err = self.run_script(
+            "--no-stage1",
+            STUB_BUILT="Foo FooChallenge",
+            STUB_ENV_OUT="declarations Foo 1",
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(
+            "check-proofs: FooChallenge.X was built but is not a tracked module", err
+        )
+
+    def test_untracked_challenge_root_olean_fails_the_inventory(self):
+        # The challenge root .lean is not tracked, so its .olean is not accepted.
+        self.challenge_root()
+        run(
+            ["git", "rm", "-q", "--cached", "foo/challenge/FooChallenge.lean"],
+            self.root,
+            self.stub_env(),
+        )
+        rc, out, err = self.run_script(
+            "--no-stage1",
+            STUB_BUILT="Foo FooChallenge",
+            STUB_ENV_OUT="declarations Foo 1",
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("FooChallenge was built but is not a tracked module", err)
+
+    def test_challenge_library_argument_is_refused(self):
+        self.challenge_root()
+        self.install_lake_stub()
+        rc, out, err = run(
+            ["bash", str(SCRIPT), "--no-stage1", str(self.root), "FooChallenge"],
+            self.tmp,
+            self.stub_env(),
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("check-proofs: FooChallenge is not a project library", err)
+        self.assertEqual(self.lake_calls(), [])
 
 
 if __name__ == "__main__":

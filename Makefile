@@ -93,6 +93,8 @@ LAKE := env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE lake
 build:
 	@libs="$$($(CHECKER) --list-libs)" || exit $$?; \
 	if [[ -z "$${libs}" ]]; then printf 'make build: 0 libraries; nothing to build\n'; exit 0; fi; \
+	challenges="$$($(CHECKER) --list-challenge-libs)" || exit $$?; \
+	if [[ -n "$(LIB)" ]] && printf '%s\n' "$${challenges}" | grep -qxF -- "$(LIB)"; then printf 'make build: %s is not a project library\n' "$(LIB)" >&2; exit 1; fi; \
 	command -v lake >/dev/null 2>&1 || { printf 'build: lake not found; install elan (the toolchain comes from lean-toolchain)\n' >&2; exit 1; }; \
 	$(CHECKER) --manifest-has-mathlib; mathlib_rc=$$?; \
 	if [[ "$${mathlib_rc}" -eq 0 ]]; then $(LAKE) exe cache get || exit 1; \

@@ -22,6 +22,9 @@ NO_LAKE = "build: lake not found; install elan"
 
 LAKEFILE_NO_LIBS = 'name = "MathProofs"\ndefaultTargets = []\n'
 LAKEFILE_FOO = LAKEFILE_NO_LIBS + '\n[[lean_lib]]\nname = "Foo"\nsrcDir = "foo"\n'
+LAKEFILE_FOO_CHALLENGE = (
+    LAKEFILE_FOO + '\n[[lean_lib]]\nname = "FooChallenge"\nsrcDir = "foo/challenge"\n'
+)
 MANIFEST_MATHLIB = '{"version": "1.3.0", "packages": [{"name": "mathlib"}]}\n'
 MANIFEST_PLAIN = '{"version": "1.3.0", "packages": [{"name": "plausible"}]}\n'
 
@@ -145,6 +148,27 @@ class BuildPathsTest(MakeBuildCase):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.argv_calls(), [["build", "--wfail"]])
+
+    def test_challenge_lib_is_refused_before_lake(self):
+        self.write(LAKEFILE_FOO_CHALLENGE, MANIFEST_PLAIN)
+        result = self.build("LIB=FooChallenge")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "make build: FooChallenge is not a project library", result.stderr
+        )
+        self.assertFalse(self.log.exists(), "lake must not run for a challenge LIB")
+
+    def test_lib_empty_never_names_the_challenge(self):
+        self.write(LAKEFILE_FOO_CHALLENGE, MANIFEST_PLAIN)
+        result = self.build("LIB=")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.argv_calls(), [["build", "--wfail"]])
+
+    def test_project_lib_still_builds_beside_a_challenge(self):
+        self.write(LAKEFILE_FOO_CHALLENGE, MANIFEST_PLAIN)
+        result = self.build("LIB=Foo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.argv_calls(), [["build", "--wfail", "Foo"]])
 
     def test_no_lake_on_path_fails_with_remedy(self):
         self.write(LAKEFILE_FOO, MANIFEST_PLAIN)

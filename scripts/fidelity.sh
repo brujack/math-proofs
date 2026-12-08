@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # fidelity.sh <root> [<Lib>]
 #
-# The statement-fidelity gate (ADR-0005). For each project library it builds the operator-reviewed
-# challenge library, checks the challenge with CheckProofs.lean's `challenge` mode, and has
-# `lake comparator` prove the project states exactly the challenge's theorems. It runs before any
-# build of project code and never builds the project library itself: comparator builds the
-# solution inside `bwrap`, where the source tree is read-only. Two guards cover artifacts an
-# earlier build left in a working checkout: the challenge library's build artifacts are deleted
-# before and after the challenge checks, and the reviewed files must equal HEAD. Every git and
-# lake call has the four GIT_* variables unset: a hook run from a worktree exports them and lake
-# once rewrote origin (ADR-0001). `--inadvisably-no-sandbox` is never passed.
+# The statement-fidelity gate (ADR-0005). For each project library it checks the operator-reviewed
+# challenge, builds it, and has `lake comparator` prove the project states exactly the
+# challenge's theorems. It runs before any build of project code and never builds the project
+# library itself: comparator builds the solution inside `bwrap`, where the source tree is
+# read-only. Everything that reads the challenge's source without running it comes before the
+# first build: the build directories must not be symlinks (a symlinked directory defeats the
+# artifact deletion), the reviewed files must equal HEAD with nothing untracked or ignored among
+# them, stage 1's challenge rules must hold, and `challenge-pre` must refuse nothing, because
+# `lake build` of a challenge would otherwise run an author's `#eval` outside the sandbox. The
+# challenge library's build artifacts are deleted before the build and again before comparator.
+# Every git and lake call has the four GIT_* variables unset: a hook run from a worktree exports
+# them and lake once rewrote origin (ADR-0001). `--inadvisably-no-sandbox` is never passed.
 
 readonly COMPARATOR_TAIL_LINES=40
 
@@ -113,26 +116,64 @@ print_tail() {
   tail -n "${COMPARATOR_TAIL_LINES}" "$1"
 }
 
-# Prints, for each reviewed path that differs from HEAD, `fidelity: <project>: reviewed file
-# changed: <path>`; fails when any differs or the comparison cannot be made.
+# Prints, NUL-terminated and sorted, each reviewed path of a project that is not exactly HEAD's:
+# differing from HEAD, untracked, ignored, or absent from HEAD. Fails when git cannot say.
+reviewed_changes() {
+  local root="$1" project="$2"
+  local -a single=("${project}/comparator.json" lakefile.toml lake-manifest.json lean-toolchain)
+  local -a reviewed=("${project}/challenge/" "${single[@]}")
+  local path
+  {
+    run_nogit git -C "${root}" diff --name-only -z HEAD -- "${reviewed[@]}" || return 1
+    run_nogit git -C "${root}" ls-files -z --others --exclude-standard -- "${reviewed[@]}" || return 1
+    run_nogit git -C "${root}" ls-files -z --others --ignored --exclude-standard -- "${reviewed[@]}" || return 1
+    for path in "${single[@]}"; do
+      run_nogit git -C "${root}" cat-file -e "HEAD:${path}" 2>/dev/null || printf '%s\0' "${path}"
+    done
+    if [[ -z "$(run_nogit git -C "${root}" ls-tree -r --name-only HEAD -- "${project}/challenge/")" ]]; then
+      printf '%s\0' "${project}/challenge/"
+    fi
+  } >"${WORK_DIR}/changed-raw" || return 1
+  LC_ALL=C sort -zu "${WORK_DIR}/changed-raw"
+}
+
+# Prints `fidelity: <project>: reviewed file changed: <path>` for each reviewed path that is not
+# exactly HEAD's; fails when there is one or the comparison cannot be made.
 check_reviewed_files() {
   local root="$1" project="$2"
-  local -a reviewed=("${project}/challenge/" "${project}/comparator.json" lakefile.toml lake-manifest.json lean-toolchain)
-  local rc path
-  run_nogit git -C "${root}" diff --quiet HEAD -- "${reviewed[@]}"
-  rc=$?
-  if [[ "${rc}" -eq 0 ]]; then
-    return 0
-  fi
-  if [[ "${rc}" -ne 1 ]]; then
+  local path found=1
+  reviewed_changes "${root}" "${project}" >"${WORK_DIR}/changed" || {
     printf 'fidelity: %s: cannot compare the reviewed files with HEAD\n' "${project}" >&2
     return 1
-  fi
-  run_nogit git -C "${root}" diff --name-only -z HEAD -- "${reviewed[@]}" >"${WORK_DIR}/changed" || return 1
+  }
   while IFS= read -r -d '' path; do
     printf 'fidelity: %s: reviewed file changed: %s\n' "${project}" "${path}" >&2
+    found=0
   done <"${WORK_DIR}/changed"
-  return 1
+  [[ "${found}" -eq 1 ]]
+}
+
+# Fails, naming each, when a directory the artifact deletion and the sandboxed build rely on is a
+# symlink: `find` would delete through or around it, leaving a forged `.olean` in place.
+check_build_dirs() {
+  local root="$1" project="$2"
+  local rel bad=0
+  for rel in .lake .lake/build .lake/build/lib .lake/build/lib/lean .lake/build/ir; do
+    if [[ -L "${root}/${rel}" ]]; then
+      printf 'fidelity: %s: build directory is a symlink: %s\n' "${project}" "${rel}" >&2
+      bad=1
+    fi
+  done
+  [[ "${bad}" -eq 0 ]]
+}
+
+# Runs one CheckProofs.lean challenge mode into `out`; the names follow.
+run_challenge_mode() {
+  local root="$1" project="$2" challenge="$3" mode="$4" out="$5"
+  shift 5
+  (cd "${root}" && run_nogit lake env lean --run "${SCRIPT_DIR}/CheckProofs.lean" \
+    --root "${root}" --src "${root}/${project}/challenge" \
+    "${mode}" "${challenge}" "$@") >"${out}" 2>&1
 }
 
 # Maps a comparator exit to R8's message, then its last lines. Returns 1 for every non-zero exit.
@@ -158,19 +199,22 @@ report_comparator() {
   return 1
 }
 
-# One project library, in R8's order. Returns 1 on any failure; the caller goes on to the next.
-fidelity_project() {
-  local root="$1" lib="$2"
-  local challenge="${lib}Challenge" project srcdir rc mathlib_rc
-  local out="${WORK_DIR}/out"
-  local -a names=()
+# Everything that reads a project's reviewed files without running them, before anything builds.
+# Returns 1 on any failure; the checks before the first lake call are in R8's order.
+fidelity_preflight() {
+  local root="$1" project="$2" lib="$3" challenge="$4"
+  local out="${WORK_DIR}/out" rc mathlib_rc
 
-  if [[ ! "${lib}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-    printf 'fidelity: %s is not a plain library name\n' "${lib}" >&2
+  check_build_dirs "${root}" "${project}" || return 1
+  check_reviewed_files "${root}" "${project}" || return 1
+
+  python3 -I "${SCRIPT_DIR}/check_project_readmes.py" --root "${root}" --challenge-preflight "${lib}" >"${out}" 2>&1
+  rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    printf 'fidelity: %s: challenge preflight failed\n' "${project}" >&2
+    cat "${out}" >&2
     return 1
   fi
-  srcdir="$(lib_src_dir "${root}" "${lib}")" || return 1
-  project="${srcdir%/}"
 
   python3 -I "${SCRIPT_DIR}/check_project_readmes.py" --root "${root}" --manifest-has-mathlib
   mathlib_rc=$?
@@ -183,6 +227,38 @@ fidelity_project() {
     return 1
   fi
 
+  if ! theorem_names "${root}/${project}/comparator.json" >"${WORK_DIR}/names"; then
+    printf 'fidelity: %s: cannot read theorem_names from comparator.json\n' "${project}" >&2
+    return 1
+  fi
+  mapfile -d '' -t NAMES <"${WORK_DIR}/names"
+
+  # No `.olean` of the challenge is needed or read: nothing the author wrote has run yet.
+  run_challenge_mode "${root}" "${project}" "${challenge}" challenge-pre "${out}" "${NAMES[@]}"
+  rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    printf 'fidelity: %s: challenge check failed\n' "${project}" >&2
+    cat "${out}" >&2
+    return 1
+  fi
+}
+
+# One project library, in R8's order. Returns 1 on any failure; the caller goes on to the next.
+fidelity_project() {
+  local root="$1" lib="$2"
+  local challenge="${lib}Challenge" project srcdir rc
+  local out="${WORK_DIR}/out"
+  local -a NAMES=()
+
+  if [[ ! "${lib}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    printf 'fidelity: %s is not a plain library name\n' "${lib}" >&2
+    return 1
+  fi
+  srcdir="$(lib_src_dir "${root}" "${lib}")" || return 1
+  project="${srcdir%/}"
+
+  fidelity_preflight "${root}" "${project}" "${lib}" "${challenge}" || return 1
+
   delete_challenge_artifacts "${root}" "${challenge}" || return 1
 
   # No --wfail: the challenge's theorems are proved by `sorry`, which warns.
@@ -194,15 +270,7 @@ fidelity_project() {
     return 1
   fi
 
-  if ! theorem_names "${root}/${project}/comparator.json" >"${WORK_DIR}/names"; then
-    printf 'fidelity: %s: cannot read theorem_names from comparator.json\n' "${project}" >&2
-    return 1
-  fi
-  mapfile -d '' -t names <"${WORK_DIR}/names"
-
-  (cd "${root}" && run_nogit lake env lean --run "${SCRIPT_DIR}/CheckProofs.lean" \
-    --root "${root}" --src "${root}/${project}/challenge" \
-    challenge "${challenge}" "${names[@]}") >"${out}" 2>&1
+  run_challenge_mode "${root}" "${project}" "${challenge}" challenge "${out}" "${NAMES[@]}"
   rc=$?
   if [[ "${rc}" -ne 0 ]]; then
     printf 'fidelity: %s: challenge check failed\n' "${project}" >&2
@@ -233,8 +301,10 @@ main() {
   }
   root="$(cd "${root}" && pwd)" || return 1
   SCRIPT_DIR="$(script_dir)" || return 1
-  WORK_DIR="$(mktemp -d)" || return 1
   (
+    # The directory is made here, in the subshell that holds the trap, so no path exists
+    # without something to remove it.
+    WORK_DIR="$(mktemp -d)" || exit 1
     trap 'rm -rf "${WORK_DIR}"' EXIT
     run_gate "${root}" "${want_lib}"
   )

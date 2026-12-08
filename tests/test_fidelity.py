@@ -52,6 +52,9 @@ MATCH_SOLUTION = (
     "  cases n <;> rfl\n"
 )
 
+COMPARATOR = (
+    REPO_ROOT / "tests" / "fixtures" / "fidelity-probes" / COMPARATOR_REL
+).read_text(encoding="utf-8")
 WEAK_CHALLENGE = "theorem headline (a b : Nat) (_ : 0 < a) : a + b = b + a := sorry\n"
 WEAK_SOLUTION = (
     "theorem headline (a b : Nat) (_ : 0 < a) : a + b = b + a := Nat.add_comm a b\n"
@@ -73,6 +76,11 @@ class Case:
     solution: str | None = None
     # A solution that depends on the project's path, given the project directory.
     solution_for: Callable[[Path], str] | None = None
+    # Likewise for the challenge, and a replacement `comparator.json`.
+    challenge_for: Callable[[Path], str] | None = None
+    comparator: str | None = None
+    # Run after the copy and before the commit, for edits the commit must contain.
+    prepare: Callable[[Path], None] | None = None
     # Run after the commit and before the script.
     setup: Callable[[Path], None] | None = None
     # Run after the script, in the project; returns an error text or None.
@@ -131,25 +139,115 @@ def edit_challenge_after_commit(project):
         handle.write("-- edited after commit\n")
 
 
-def forge_challenge_olean(project):
-    """Build the faithful challenge, then overwrite its `.olean` alone with one built from a
-    challenge with the solution's weakening, keeping the genuine `.trace` and `.hash`."""
-    olean = Path(".lake") / "build" / "lib" / "lean" / "ProbeChallenge.olean"
-    rc, out, err = run(["lake", "build", "ProbeChallenge"], project)
-    if rc != 0:
-        raise AssertionError(f"faithful challenge build failed\n{out}\n{err}")
-    with tempfile.TemporaryDirectory() as tmp:
-        weak = copy_fixture(tmp, "weak", challenge=WEAK_CHALLENGE)
-        rc, out, err = run(["lake", "build", "ProbeChallenge"], weak)
+def forging(weak_source):
+    """A setup that builds the faithful challenge, then overwrites its `.olean` alone with one
+    built from `weak_source`, keeping the genuine `.trace` and `.hash`."""
+
+    def setup(project):
+        olean = Path(".lake") / "build" / "lib" / "lean" / "ProbeChallenge.olean"
+        rc, out, err = run(["lake", "build", "ProbeChallenge"], project)
         if rc != 0:
-            raise AssertionError(f"weakened challenge build failed\n{out}\n{err}")
-        genuine = (project / olean).read_bytes()
-        forged = (weak / olean).read_bytes()
-        if genuine == forged:
-            raise AssertionError(
-                "the forged olean equals the genuine one; the case probes nothing"
-            )
-        (project / olean).write_bytes(forged)
+            raise AssertionError(f"faithful challenge build failed\n{out}\n{err}")
+        with tempfile.TemporaryDirectory() as tmp:
+            weak = copy_fixture(tmp, "weak", challenge=weak_source)
+            rc, out, err = run(["lake", "build", "ProbeChallenge"], weak)
+            if rc != 0:
+                raise AssertionError(f"weakened challenge build failed\n{out}\n{err}")
+            genuine = (project / olean).read_bytes()
+            forged = (weak / olean).read_bytes()
+            if genuine == forged:
+                raise AssertionError(
+                    "the forged olean equals the genuine one; the case probes nothing"
+                )
+            (project / olean).write_bytes(forged)
+
+    return setup
+
+
+forge_challenge_olean = forging(WEAK_CHALLENGE)
+# A forged `.olean` that also holds a `def`: if the first artifact deletion is skipped, the
+# challenge build keeps it and the R17 check refuses it, so only that deletion makes this pass.
+forge_challenge_olean_with_def = forging(WEAK_CHALLENGE + "def d : Nat := 1\n")
+
+
+def symlinked(*rels):
+    """A setup that makes each of `rels` a symlink to a directory outside the project."""
+
+    def setup(project):
+        elsewhere = project.parent / "elsewhere"
+        elsewhere.mkdir(exist_ok=True)
+        for rel in rels:
+            (project / rel).parent.mkdir(parents=True, exist_ok=True)
+            (project / rel).symlink_to(elsewhere)
+
+    return setup
+
+
+def untrack_reviewed(project):
+    """The weakened challenge and `comparator.json` are in the tree but not in HEAD."""
+    run(
+        ["git", "rm", "-q", "--cached", CHALLENGE_REL, COMPARATOR_REL],
+        project,
+    )
+    run(
+        [
+            "git",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "u",
+        ],
+        project,
+    )
+
+
+def ignored_extra_challenge_file(project):
+    (project / ".gitignore").write_text("Extra.lean\n", encoding="utf-8")
+    (project / "probe" / "challenge" / "Extra.lean").write_text(
+        "theorem extra : True := sorry\n", encoding="utf-8"
+    )
+
+
+def marker_challenge(project):
+    """A challenge whose `#eval` would write a marker if anything ran it."""
+    marker = project.parent / "marker"
+    return f'#eval IO.FS.writeFile "{marker}" "x"\n' + CHALLENGE
+
+
+def marker_unwritten(project):
+    if (project.parent / "marker").exists():
+        return "the challenge's #eval ran and wrote the marker"
+    return None
+
+
+SECOND_LIB = "Other"
+
+
+def add_second_project(project):
+    """A second project `other` (library `Other`) beside `probe`, a copy with the names changed."""
+    shutil.copytree(project / "probe", project / "other")
+    for old, new in (
+        ("other/Probe.lean", "other/Other.lean"),
+        ("other/challenge/ProbeChallenge.lean", "other/challenge/OtherChallenge.lean"),
+        ("other/Probe", "other/Other"),
+    ):
+        (project / old).rename(project / new)
+    # The copy takes the faithful solution whatever `probe` holds, so exactly one project fails.
+    (project / "other" / "Other.lean").write_text(SOLUTION, encoding="utf-8")
+    comparator = (project / "other" / "comparator.json").read_text(encoding="utf-8")
+    comparator = comparator.replace("ProbeChallenge", "OtherChallenge").replace(
+        '"Probe"', '"Other"'
+    )
+    (project / "other" / "comparator.json").write_text(comparator, encoding="utf-8")
+    with (project / "lakefile.toml").open("a", encoding="utf-8") as lakefile:
+        lakefile.write(
+            '\n[[lean_lib]]\nname = "Other"\nsrcDir = "other"\nglobs = ["Other.*"]\n'
+            '\n[[lean_lib]]\nname = "OtherChallenge"\nsrcDir = "other/challenge"\n'
+        )
 
 
 def tampering_solution(project):
@@ -297,7 +395,89 @@ CASES: dict[str, Case] = {
         ),
         unwanted=(CHALLENGE_CHECK, "Your solution is okay!"),
     ),
+    "forged_olean_first_deletion_alone": Case(
+        rc=1,
+        solution=WEAK_SOLUTION,
+        setup=forge_challenge_olean_with_def,
+        wants=("challenge ProbeChallenge 1 theorems", REFUSED, MISMATCH),
+        unwanted=(CHALLENGE_CHECK, "Your solution is okay!"),
+    ),
+    "challenge_eval_never_runs": Case(
+        rc=1,
+        challenge_for=marker_challenge,
+        wants=(
+            CHALLENGE_CHECK,
+            "ProbeChallenge.lean:1: #eval is not allowed in a challenge",
+        ),
+        unwanted=("challenge build failed", "Built ProbeChallenge"),
+        after=marker_unwritten,
+    ),
+    "challenge_preflight_comparator_module": Case(
+        rc=1,
+        comparator=COMPARATOR.replace('"ProbeChallenge"', '"Probe"'),
+        wants=(
+            "fidelity: probe: challenge preflight failed",
+            'probe/comparator.json: challenge_module must be "ProbeChallenge"',
+        ),
+        unwanted=("Built ProbeChallenge",),
+    ),
+    "challenge_preflight_import": Case(
+        rc=1,
+        challenge="import Probe\n" + CHALLENGE,
+        wants=(
+            "fidelity: probe: challenge preflight failed",
+            "probe/challenge/ProbeChallenge.lean:1: challenge imports Probe; only Init, Std, Lean and Mathlib may be imported",
+        ),
+    ),
+    "untracked_weakened_challenge_and_comparator": Case(
+        rc=1,
+        challenge=WEAK_CHALLENGE,
+        solution=WEAK_SOLUTION,
+        setup=untrack_reviewed,
+        wants=(
+            "fidelity: probe: reviewed file changed: probe/challenge/ProbeChallenge.lean",
+            "fidelity: probe: reviewed file changed: probe/comparator.json",
+        ),
+        unwanted=("Built ProbeChallenge", "Your solution is okay!"),
+    ),
+    "ignored_extra_challenge_file": Case(
+        rc=1,
+        setup=ignored_extra_challenge_file,
+        wants=("fidelity: probe: reviewed file changed: probe/challenge/Extra.lean",),
+        unwanted=("Built ProbeChallenge", "Your solution is okay!"),
+    ),
+    "two_projects_both_handled": Case(
+        rc=1,
+        prepare=add_second_project,
+        solution="theorem headline (a b : Nat) (_ : 0 < a) : a + b = b + a := Nat.add_comm a b\n",
+        wants=(REFUSED, MISMATCH, "fidelity: other ok"),
+        unwanted=("fidelity: probe ok",),
+    ),
 }
+
+for _rel in (
+    ".lake",
+    ".lake/build",
+    ".lake/build/lib",
+    ".lake/build/lib/lean",
+    ".lake/build/ir",
+):
+    CASES[f"symlinked_{_rel.replace('/', '_').replace('.', '')}"] = Case(
+        rc=1,
+        setup=symlinked(_rel),
+        wants=(f"fidelity: probe: build directory is a symlink: {_rel}",),
+        unwanted=("Built ProbeChallenge", "Your solution is okay!"),
+    )
+CASES["symlinked_lib_lean_and_ir"] = Case(
+    rc=1,
+    solution=WEAK_SOLUTION,
+    setup=symlinked(".lake/build/lib/lean", ".lake/build/ir"),
+    wants=(
+        "fidelity: probe: build directory is a symlink: .lake/build/lib/lean",
+        "fidelity: probe: build directory is a symlink: .lake/build/ir",
+    ),
+    unwanted=("Your solution is okay!",),
+)
 
 
 def run_case(name):
@@ -309,6 +489,14 @@ def run_case(name):
             (project / SOLUTION_REL).write_text(
                 spec.solution_for(project), encoding="utf-8"
             )
+        if spec.challenge_for is not None:
+            (project / CHALLENGE_REL).write_text(
+                spec.challenge_for(project), encoding="utf-8"
+            )
+        if spec.comparator is not None:
+            (project / COMPARATOR_REL).write_text(spec.comparator, encoding="utf-8")
+        if spec.prepare is not None:
+            spec.prepare(project)
         commit_all(project)
         if spec.setup is not None:
             spec.setup(project)
@@ -491,6 +679,61 @@ class FidelityStubs(unittest.TestCase):
             {**env, "COMPARATOR_BWRAP": str(fake)},
         )
         self.assertNotIn("fidelity: bwrap not found", err)
+
+
+class FidelityReport(unittest.TestCase):
+    """`report_comparator` for exits a real comparator seldom gives: R8's message for each, then
+    only the last 40 lines. The script is sourced (its main is guarded), not run."""
+
+    def report(self, rc, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            out.write_text(text, encoding="utf-8")
+            bash = shutil.which("bash")
+            self.assertIsNotNone(bash)
+            return run(
+                [
+                    str(bash),
+                    "-c",
+                    'source "$1" && report_comparator probe "$2" "$3"',
+                    "_",
+                    str(SCRIPT),
+                    str(rc),
+                    str(out),
+                ],
+                tmp,
+            )
+
+    def test_exit_2_could_not_start_with_the_last_40_lines(self):
+        text = "".join(f"line {n}\n" for n in range(1, 61))
+        rc, out, err = self.report(2, text)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("fidelity: probe: comparator could not start (exit 2)", err)
+        self.assertIn("line 60", err)
+        self.assertIn("line 21", err)
+        self.assertNotIn("line 20\n", err)
+
+    def test_other_exit_is_reported_with_its_code(self):
+        rc, out, err = self.report(137, "killed\n")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("fidelity: probe: comparator failed (exit 137)", err)
+        self.assertIn("killed", err)
+
+    def test_exit_1_with_build_failed(self):
+        rc, out, err = self.report(1, "error: build failed\n")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("fidelity: probe: build failed", err)
+        self.assertNotIn("comparator refused", err)
+
+    def test_exit_1_otherwise_is_a_refusal(self):
+        rc, out, err = self.report(1, "PANIC Constant headline not found\n")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("fidelity: probe: comparator refused", err)
+
+    def test_exit_0_is_ok(self):
+        rc, out, err = self.report(0, "Your solution is okay!\n")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("fidelity: probe ok", out)
 
 
 if __name__ == "__main__":

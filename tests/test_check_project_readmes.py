@@ -813,6 +813,66 @@ class ChallengeFileTests(StructureCase):
         )
 
 
+class ChallengePreflightTests(StructureCase):
+    """`--challenge-preflight <Lib>`: only that project's R3, R4 and R7 findings (R8)."""
+
+    def test_clean_project_prints_nothing(self) -> None:
+        self.project("euclid")
+        self.assertEqual(self.run_main("--challenge-preflight", "Euclid"), (0, "", ""))
+
+    def test_comparator_finding_is_printed_and_fails(self) -> None:
+        self.project("euclid")
+        self.write(
+            "euclid/comparator.json",
+            good_comparator("Euclid", challenge_module="Euclid"),
+        )
+        self.assertEqual(
+            self.run_main("--challenge-preflight", "Euclid"),
+            (
+                1,
+                'euclid/comparator.json: challenge_module must be "EuclidChallenge"\n',
+                "",
+            ),
+        )
+
+    def test_challenge_import_finding_is_printed(self) -> None:
+        self.project("euclid")
+        self.write("euclid/challenge/EuclidChallenge.lean", "import Euclid.Basic\n")
+        code, out, _ = self.run_main("--challenge-preflight", "Euclid")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out,
+            "euclid/challenge/EuclidChallenge.lean:1: challenge imports Euclid.Basic; "
+            "only Init, Std, Lean and Mathlib may be imported\n",
+        )
+
+    def test_missing_challenge_file_is_printed(self) -> None:
+        self.project("euclid")
+        self.git("rm", "-q", "--cached", "euclid/challenge/EuclidChallenge.lean")
+        self.assertEqual(
+            self.run_main("--challenge-preflight", "Euclid"),
+            (1, "euclid/challenge/EuclidChallenge.lean: missing\n", ""),
+        )
+
+    def test_other_projects_findings_are_not_printed(self) -> None:
+        self.project("euclid")
+        self.project("fermat-little")
+        self.write("fermat-little/comparator.json", "{")
+        self.assertEqual(self.run_main("--challenge-preflight", "Euclid"), (0, "", ""))
+        code, out, _ = self.run_main("--challenge-preflight", "FermatLittle")
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            out.startswith("fermat-little/comparator.json: is not valid JSON"), out
+        )
+
+    def test_unknown_or_challenge_library_is_a_usage_error(self) -> None:
+        self.project("euclid")
+        for lib in ("Nope", "EuclidChallenge"):
+            code, out, err = self.run_main("--challenge-preflight", lib)
+            self.assertEqual((code, out), (2, ""), lib)
+            self.assertIn(lib, err)
+
+
 class ComparatorJsonTests(StructureCase):
     """R4: `<project>/comparator.json` has exactly the reviewed shape."""
 

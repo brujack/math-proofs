@@ -2,6 +2,7 @@
 Proof-integrity checks for one module, run as
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax> <Module> [opts]
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> challenge <Module> <name>...
+  lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> challenge-pre <Module> <name>...
 
 * `replay`: replays exactly `<Module>`'s constants through the kernel. An exact-name copy of
   `replayFromImports` from the toolchain's `LeanChecker.lean` (which looks modules up by prefix).
@@ -14,6 +15,10 @@ Proof-integrity checks for one module, run as
 * `challenge`: a statement-fidelity challenge module (R17) may hold only theorems: its source
   uses an allow-list of commands, its constants an allow-list of theorems named by the caller
   (plus compiler-generated constants under them).
+
+* `challenge-pre`: the first half of `challenge` (R19): imports, scope-applying parse, macro
+  expansion and every refusal, from the source and the header environment alone. It needs no
+  `.olean` of the challenge and runs no author code, so `fidelity.sh` runs it before anything is built.
 
 Exit status 1 on any finding or error, 0 otherwise.
 -/
@@ -614,17 +619,21 @@ def ranFindings (e : Elaborated) : Array String :=
         else acc
       | none => acc
 
-unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := do
+/-- R19's pre-elaboration checks, shared by `challenge-pre` and `challenge`: the arguments, the
+parsed header's imports, then the pre-pass. It reads the source and the header environment only,
+so it needs no `.olean` of the challenge and runs no author code. Prints its findings; the result
+is the parsed names when every check passed. -/
+unsafe def challengePre (module : Name) (wanted : List String) : IO (Option (List Name)) := do
   if wanted.isEmpty then
     IO.println "check-proofs: challenge needs at least one theorem name"
-    return 1
+    return none
   let names := wanted.map String.toName
   let mut bad := false
   for (arg, n) in wanted.zip names do
     if n.isAnonymous then
       IO.println s!"check-proofs: {arg} is not a Lean name"
       bad := true
-  if bad then return 1
+  if bad then return none
   -- Nothing the author wrote elaborates before these checks: imports are read from the parsed
   -- header, then the pre-pass parses and expands every command without elaborating it.
   let path ← findLean (← getSrcSearchPath) module
@@ -632,13 +641,18 @@ unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := 
   let (header, _, _) ← Parser.parseHeader (Parser.mkInputContext input path.toString)
   let importFound := importFindings path header
   importFound.forM IO.println
-  if !importFound.isEmpty then return 1
+  if !importFound.isEmpty then return none
   let pre ← prePass module path input
   pre.findings.forM IO.println
-  let parsed := pre.elaborated
-  let findings := commandFindings parsed
+  let findings := commandFindings pre.elaborated
   findings.forM IO.println
-  if !pre.findings.isEmpty || !findings.isEmpty then return 1
+  if !pre.findings.isEmpty || !findings.isEmpty then return none
+  return some names
+
+unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := do
+  let some names ← challengePre module wanted | return 1
+  let path ← findLean (← getSrcSearchPath) module
+  let input ← IO.FS.readFile path
   let some e ← elaborateInput module path input {} | return 1
   let ranFound := ranFindings e
   ranFound.forM IO.println
@@ -677,14 +691,14 @@ under `<src>/`. -/
 def requireInProject (root src : String) (mode : String) (module : Name) : IO Bool := do
   -- `syntax` reads source only, so a module whose build failed (no `.olean`) is still parsed;
   -- any `.olean` that does resolve must be the project's.
-  let olean? ← if mode == "syntax" then
+  let olean? ← if mode == "syntax" || mode == "challenge-pre" then
       try pure (some (← findOLean module)) catch _ => pure none
     else pure (some (← findOLean module))
   if let some olean := olean? then
     unless (← isUnder (System.FilePath.mk root / ".lake" / "build" / "lib" / "lean") olean) do
       IO.eprintln s!"check-proofs: {module} resolves outside the project: {olean}"
       return false
-  if mode == "syntax" || mode == "challenge" then
+  if mode == "syntax" || mode == "challenge" || mode == "challenge-pre" then
     let source ← findLean (← getSrcSearchPath) module
     unless (← isUnder (System.FilePath.mk src) source) do
       IO.eprintln s!"check-proofs: {module} resolves outside the project: {source}"
@@ -692,16 +706,16 @@ def requireInProject (root src : String) (mode : String) (module : Name) : IO Bo
   return true
 
 def usage : String :=
-  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge> <Module> [<option>=<value> ...|<name> ...]"
+  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge|challenge-pre> <Module> [<option>=<value> ...|<name> ...]"
 
 unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   let "--root" :: root :: "--src" :: src :: mode :: module :: rest := args
     | IO.eprintln usage; return 1
   let mod := module.toName
-  if mode != "syntax" && mode != "challenge" && !rest.isEmpty then
+  if mode != "syntax" && mode != "challenge" && mode != "challenge-pre" && !rest.isEmpty then
     throw <| IO.userError s!"mode '{mode}' takes no options"
-  unless ["replay", "axioms", "syntax", "challenge"].contains mode do
+  unless ["replay", "axioms", "syntax", "challenge", "challenge-pre"].contains mode do
     throw <| IO.userError s!"unknown mode '{mode}'"
   unless (← requireInProject root src mode mod) do
     return 1
@@ -716,4 +730,10 @@ unsafe def main (args : List String) : IO UInt32 := do
       return 1
   | "axioms" => checkAxioms mod
   | "challenge" => checkChallenge mod rest
+  | "challenge-pre" =>
+    match ← challengePre mod rest with
+    | some _ =>
+      IO.println s!"challenge-pre {mod} ok"
+      return 0
+    | none => return 1
   | _ => checkSyntax mod rest

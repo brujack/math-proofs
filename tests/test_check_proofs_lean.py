@@ -182,6 +182,7 @@ PWNED = PWNED_DIR / "pwned"
 CHALLENGE_PWN = (
     f'#eval IO.FS.writeFile "{PWNED}" "x"\ntheorem headline : True := sorry\n'
 )
+PRE_MARK = PWNED_DIR / "pre-mark"
 EXITED = PWNED_DIR / "exited"
 DECR_MARK = PWNED_DIR / "decr"
 
@@ -305,6 +306,20 @@ def challenge_case(
 
 def challenge(rc, *wants, names=("headline",)):
     return Check(mode="challenge", rc=rc, wants=tuple(wants), args=names)
+
+
+def challenge_pre(rc, *wants, names=("headline",)):
+    return Check(mode="challenge-pre", rc=rc, wants=tuple(wants), args=names)
+
+
+def unbuilt_case(source, *checks, absent=()):
+    """A challenge-pre case: nothing is built, so the module has no `.olean` (R8)."""
+    return {
+        "files": {"Probe.lean": source},
+        "build": False,
+        "checks": list(checks),
+        "absent": list(absent),
+    }
 
 
 def refusal(line, kind):
@@ -645,6 +660,34 @@ CASES = {
     ),
     "challenge_by_elab": challenge_case(CHALLENGE_BY_ELAB, meta_refusal(2, "by_elab")),
     "challenge_eval": challenge_case(CHALLENGE_EVAL, meta_refusal(1, "#eval")),
+    # challenge-pre reads the source and the header environment only: no `.olean` exists, the
+    # author's `#eval` never runs, and a clean challenge passes.
+    "challenge_pre_clean": unbuilt_case(
+        "theorem headline : True := sorry\n",
+        challenge_pre(0, "challenge-pre Probe ok"),
+    ),
+    "challenge_pre_eval_never_runs": unbuilt_case(
+        f'#eval IO.FS.writeFile "{PRE_MARK}" "x"\ntheorem headline : True := sorry\n',
+        challenge_pre(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: #eval is not allowed in a challenge",
+        ),
+        absent=(PRE_MARK,),
+    ),
+    "challenge_pre_refuses_import_tactic_and_body": unbuilt_case(
+        "import Foo.Bar\ntheorem headline : 1 = 1 := by rfl\n",
+        challenge_pre(1, "challenge imports Foo.Bar; only Init, Std, Lean and Mathlib"),
+    ),
+    "challenge_pre_refuses_tactic_block": unbuilt_case(
+        "theorem headline : 1 = 1 := by rfl\n",
+        challenge_pre(1, "Probe.lean:1: tactic blocks are not allowed in a challenge"),
+    ),
+    "challenge_pre_needs_a_name": unbuilt_case(
+        "theorem headline : True := sorry\n",
+        challenge_pre(
+            1, "check-proofs: challenge needs at least one theorem name", names=()
+        ),
+    ),
     "challenge_new_macro": challenge_case(
         CHALLENGE_NEW_MACRO, meta_refusal(2, "macro")
     ),
@@ -923,7 +966,7 @@ def run_case(name):
             "build",
             *(["--wfail"] if spec.get("wfail", True) else []),
         ]
-        build = run(build_argv, project)
+        build = run(build_argv, project) if spec.get("build", True) else (0, "", "")
         for rel, text in spec.get("after", {}).items():
             (project / "probe" / rel).write_text(text, encoding="utf-8")
         runs = [

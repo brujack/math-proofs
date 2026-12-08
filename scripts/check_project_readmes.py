@@ -3,6 +3,7 @@
 
 Usage: check_project_readmes.py [--root DIR] [--stage {1,2}] [--project NAME]
                                 [--list-libs] [--list-challenge-libs]
+                                [--challenge-preflight LIB]
                                 [--manifest-has-mathlib]
 
 The `[[lean_lib]]` entries of `lakefile.toml` are the only project list; every
@@ -520,6 +521,25 @@ def _challenge_file_findings(
             findings.append(f"{path}: missing")
         findings += _comparator_findings(root, project, lib)
     return findings
+
+
+def challenge_preflight_findings(root: Path, lib: str) -> list[str]:
+    """The R3, R4 and R7 findings of one project: its challenge file (tracked, a regular
+    file, imports only Init, Std, Lean and Mathlib) and its `comparator.json`. The
+    fidelity gate runs this before it builds or runs anything of the project."""
+    libs = declared_libs(root)
+    if lib not in {name for name, _ in project_libs(libs)}:
+        raise InputError(f"--challenge-preflight {lib} is not a project library")
+    entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
+    return _challenge_file_findings(
+        root,
+        [
+            (name, src)
+            for name, src in libs
+            if name == lib or name == f"{lib}{CHALLENGE_SUFFIX}"
+        ],
+        entries,
+    )
 
 
 def _tracked_lean_files(root: Path) -> list[str]:
@@ -1643,6 +1663,11 @@ def _parser(root: Path) -> argparse.ArgumentParser:
         help="print one declared challenge library per line",
     )
     only.add_argument(
+        "--challenge-preflight",
+        metavar="LIB",
+        help="print the R3, R4 and R7 findings of one project; exit 1 if any",
+    )
+    only.add_argument(
         "--manifest-has-mathlib",
         action="store_true",
         help="exit 0 when lake-manifest.json lists mathlib, else 1",
@@ -1657,17 +1682,30 @@ def _report(findings: list[str]) -> bool:
     return bool(findings)
 
 
+def _run_preflight(args: argparse.Namespace) -> int:
+    findings = challenge_preflight_findings(args.root, args.challenge_preflight)
+    for message in findings:
+        print(message)
+    return 1 if findings else 0
+
+
+def _run_list(args: argparse.Namespace, libs: list[tuple[str, str]]) -> int:
+    listed = split_libs(libs)[1 if args.list_challenge_libs else 0]
+    for lib, _ in listed:
+        print(lib)
+    return 0
+
+
 def _run(args: argparse.Namespace) -> int:
     if not args.root.is_dir():
         raise InputError(f"{args.root}: not a directory")
     if args.manifest_has_mathlib:
         return 0 if manifest_has_mathlib(args.root) else 1
+    if args.challenge_preflight is not None:
+        return _run_preflight(args)
     libs = declared_libs(args.root)
     if args.list_libs or args.list_challenge_libs:
-        listed = split_libs(libs)[1 if args.list_challenge_libs else 0]
-        for lib, _ in listed:
-            print(lib)
-        return 0
+        return _run_list(args, libs)
     projects = valid_projects(libs)
     if args.project is not None and args.project not in projects:
         raise InputError(f"--project {args.project} is not a declared project")

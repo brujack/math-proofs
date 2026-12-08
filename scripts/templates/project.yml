@@ -14,7 +14,9 @@ on:
       - "scripts/check_project_readmes.py"
       - "scripts/check-proofs.sh"
       - "scripts/CheckProofs.lean"
+      - "scripts/fidelity.sh"
       - "tests/fixtures/integrity-probes/**"
+      - "tests/fixtures/fidelity-probes/**"
       - ".github/actions/install-elan/**"
       - ".github/workflows/@PROJECT@.yml"
 
@@ -33,6 +35,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/install-elan
+      - name: Install bubblewrap
+        run: sudo apt-get install -y bubblewrap
+      - name: Check statement fidelity
+        env:
+          CI: "true"
+        run: make fidelity LIB=@LIB@
       - name: Check every proof
         run: make build LIB=@LIB@
       - name: Check proof integrity

@@ -1,0 +1,7 @@
+{
+  "challenge_module": "ProbeChallenge",
+  "solution_module": "Probe",
+  "theorem_names": ["headline"],
+  "definition_names": [],
+  "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
+}

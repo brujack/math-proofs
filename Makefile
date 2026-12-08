@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs test test-python test-hooks install-hooks
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -135,7 +135,16 @@ test-hooks:
 # The integrity gate: replay, axiom and syntax checks of every module (scripts/check-proofs.sh).
 check-proofs:
 	$(NOGIT) bash scripts/check-proofs.sh . $(LIB)
-test: lint test-hooks test-python build check-proofs
+
+# The statement-fidelity gate (scripts/fidelity.sh, ADR-0005). It runs before any build of
+# project code (R10): comparator builds the solution inside bwrap, so build-time code in a
+# solution cannot rewrite a reviewed challenge first. .NOTPARALLEL keeps `make -j test` from
+# starting a build beside it.
+.NOTPARALLEL:
+fidelity:
+	$(NOGIT) bash scripts/fidelity.sh . $(LIB)
+
+test: lint test-hooks test-python fidelity build check-proofs
 
 install-hooks:
 	cp scripts/pre-commit .git/hooks/pre-commit

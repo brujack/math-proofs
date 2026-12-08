@@ -1703,7 +1703,7 @@ def _parser(root: Path) -> argparse.ArgumentParser:
     only.add_argument(
         "--challenge-preflight",
         metavar="LIB",
-        help="print the R3, R4 and R7 findings of one project; exit 1 if any",
+        help="print the stage-1 structural findings (R3, R4 and R7 for this project only); exit 1 if any",
     )
     only.add_argument(
         "--manifest-has-mathlib",

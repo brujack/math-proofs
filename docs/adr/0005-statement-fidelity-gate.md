@@ -41,7 +41,7 @@ Under a fixed toolchain and Mathlib pin, once the operator has reviewed a statem
 
 ### Accepted risks
 
-- Shared Mathlib or package `.olean` files, or a package's lakefile under `.lake/packages/`, tampered with by an earlier local build, sandboxed or not. CI starts from a fresh runner with no `.lake` cache, so the risk reaches only local runs.
+- Shared Mathlib or package `.olean` files, a package's lakefile under `.lake/packages/`, or a Lake artifact cache under the toolchain directory, tampered with by an earlier local build, sandboxed or not. CI starts from a fresh runner with no `.lake` or Lake cache, so the risk reaches only local runs.
 - A future code-evaluating term elaborator that is not on the list. The pre-pass refuses all tactic syntax and the listed kinds, and the info-tree walk catches the known elaborators, but a new elaborator that evaluates code and is on neither list would run.
 - The checker itself runs challenge code during its elaboration after the pre-pass, but only for constructs the pre-pass allowed (a theorem statement over core and Mathlib vocabulary with a `sorry` or `@<name>` body).
 

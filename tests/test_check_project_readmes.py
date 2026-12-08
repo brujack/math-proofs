@@ -629,6 +629,26 @@ class ChallengeFileTests(StructureCase):
         self.git("rm", "-q", "--cached", self.REL)
         self.assertEqual(self.findings(), [f"{self.REL}: missing"])
 
+    def test_symlinked_challenge_file_is_refused(self) -> None:
+        self.project("euclid")
+        target = self.write("euclid/Other.lean", "import Mathlib\n")
+        (self.root / self.REL).unlink()
+        (self.root / self.REL).symlink_to(target)
+        self.track(self.REL, "euclid/Other.lean")
+        self.assertIn(
+            f"{self.REL}: must be a regular file, not a symlink", self.findings()
+        )
+
+    def test_challenge_file_below_a_symlinked_directory_is_refused(self) -> None:
+        self.project("euclid")
+        self.git("rm", "-q", "-f", self.REL)
+        real = self.write("euclid/real/EuclidChallenge.lean", "import Mathlib\n")
+        (self.root / "euclid/challenge").symlink_to(real.parent)
+        self.track("euclid/real/EuclidChallenge.lean", "euclid/challenge")
+        self.assertIn(
+            f"{self.REL}: must be a regular file, not a symlink", self.findings()
+        )
+
     def test_absent_challenge_file_is_missing(self) -> None:
         self.project("euclid")
         self.git("rm", "-q", "-f", self.REL)

@@ -717,6 +717,58 @@ class CheckProofsStubs(unittest.TestCase):
         self.assertEqual(rc, 1, out + err)
         self.assertIn("FooChallenge was built but is not a tracked module", err)
 
+    def test_symlinked_challenge_olean_fails_the_inventory(self):
+        self.challenge_root()
+        built = self.root / ".lake" / "build" / "lib" / "lean"
+        built.mkdir(parents=True)
+        (built / "elsewhere").write_text("")
+        (built / "FooChallenge.olean").symlink_to(built / "elsewhere")
+        rc, out, err = self.run_script(
+            "--no-stage1", STUB_BUILT="Foo", STUB_ENV_OUT="declarations Foo 1"
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("FooChallenge was built but is not a tracked module", err)
+
+    def test_symlinked_challenge_root_is_not_accepted(self):
+        self.challenge_root()
+        root_lean = self.root / "foo" / "challenge" / "FooChallenge.lean"
+        root_lean.unlink()
+        (self.root / "foo" / "target.lean").write_text("theorem c : True := trivial\n")
+        root_lean.symlink_to(self.root / "foo" / "target.lean")
+        run(["git", "add", "-A"], self.root, self.stub_env())
+        rc, out, err = self.run_script(
+            "--no-stage1",
+            STUB_BUILT="Foo FooChallenge",
+            STUB_ENV_OUT="declarations Foo 1",
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("FooChallenge was built but is not a tracked module", err)
+
+    def test_dotted_challenge_name_is_not_accepted(self):
+        # A library named `A.B` would make `A.BChallenge.olean` read as module A.BChallenge.
+        self.write_lakefile(
+            'name = "p"\ndefaultTargets = ["A.B"]\n\n[[lean_lib]]\nname = "A.B"\n'
+            'srcDir = "foo"\n\n[[lean_lib]]\nname = "A.BChallenge"\nsrcDir = "foo/challenge"\n'
+        )
+        (self.root / "foo" / "challenge").mkdir(parents=True)
+        (self.root / "foo" / "A.B.lean").write_text("theorem a : True := trivial\n")
+        (self.root / "foo" / "challenge" / "A.BChallenge.lean").write_text(
+            "theorem c : True := trivial\n"
+        )
+        run(["git", "init", "-q"], self.root, self.stub_env())
+        run(["git", "add", "-A"], self.root, self.stub_env())
+        built = self.root / ".lake" / "build" / "lib" / "lean"
+        built.mkdir(parents=True)
+        (built / "A.BChallenge.olean").write_text("")
+        # The project module A.B is built as A/B.olean, so only the literal dotted file is odd.
+        (built / "A").mkdir()
+        (built / "A" / "B.olean").write_text("")
+        rc, out, err = self.run_script(
+            "--no-stage1", STUB_BUILT="", STUB_ENV_OUT="declarations A.B 1"
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("A.BChallenge was built but is not a tracked module", err)
+
     def test_challenge_library_argument_is_refused(self):
         self.challenge_root()
         self.install_lake_stub()

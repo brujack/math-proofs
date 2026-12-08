@@ -247,8 +247,14 @@ check_built_inventory() {
     srcdir="${settings%%$'\n'*}"
     list_modules "${root}" "${lib}" "${srcdir}" >"${mods}" || return 1
     while IFS= read -r -d '' module; do
-      if [[ "${module}" == "${lib}" ]] && is_plain_module "${module}"; then
-        CHALLENGE_ROOTS["${module}"]=1
+      # A root counts only for a plain identifier name and a tracked regular root file with no
+      # symlink in its path: a link would let comparator read a target nobody reviewed (R7).
+      if [[ "${module}" == "${lib}" && "${lib}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        rel="${srcdir%/}/${lib}.lean"
+        [[ "${srcdir}" == "." ]] && rel="${lib}.lean"
+        if is_tracked_regular "${root}" "${rel}" && has_no_symlink_component "${root}" "${rel}" "${srcdir}"; then
+          CHALLENGE_ROOTS["${module}"]=1
+        fi
       fi
     done <"${mods}"
   done
@@ -260,7 +266,7 @@ check_built_inventory() {
     rel="${path#"${libdir}"/}"
     rel="${rel%.olean}"
     module="${rel//\//.}"
-    if [[ -n "${CHALLENGE_ROOTS["${module}"]+x}" && ! -L "${path}" && "${rel}" != */* ]]; then
+    if [[ -n "${CHALLENGE_ROOTS["${module}"]+x}" && ! -L "${path}" ]] && is_plain_path "${rel}" && [[ "${rel}" != */* ]]; then
       continue
     fi
     if [[ -L "${path}" ]] || ! is_plain_path "${rel}" || [[ -z "${TRACKED_MODULES["${module}"]+x}" ]]; then

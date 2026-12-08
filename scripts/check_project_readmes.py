@@ -471,6 +471,16 @@ def _challenge_pairs(
     ]
 
 
+def _symlink_in_path(root: Path, path: str) -> bool:
+    """Whether the file or any directory above it, below `root`, is a symlink."""
+    walked = root
+    for part in path.split("/"):
+        walked = walked / part
+        if walked.is_symlink():
+            return True
+    return False
+
+
 def _challenge_file_findings(
     root: Path, libs: list[tuple[str, str]], entries: list[dict[str, object]]
 ) -> list[str]:
@@ -479,7 +489,9 @@ def _challenge_file_findings(
     findings = []
     for lib, project in _challenge_pairs(libs, entries):
         path = f"{project}/challenge/{lib}{CHALLENGE_SUFFIX}.lean"
-        if path in tracked:
+        if _symlink_in_path(root, path):
+            findings.append(f"{path}: must be a regular file, not a symlink")
+        elif path in tracked:
             findings += _challenge_import_findings(root, path)
         else:
             findings.append(f"{path}: missing")

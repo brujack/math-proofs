@@ -661,6 +661,69 @@ class ChallengeFileTests(StructureCase):
                 self.set_challenge(f"module\n{form}\n")
                 self.assertEqual(self.findings(), [self.refused("Euclid.Basic", 2)])
 
+    def test_guillemet_after_import_needs_no_space(self) -> None:
+        for text, module, line in (
+            ("import\u00abEuclid\u00bb\n", "\u00abEuclid\u00bb", 1),
+            (
+                "import Mathlib\nimport\u00abEuclid\u00bb.Basic\n",
+                "\u00abEuclid\u00bb.Basic",
+                2,
+            ),
+            (
+                "module\npublic import\u00abEuclid\u00bb\n",
+                "\u00abEuclid\u00bb",
+                2,
+            ),
+            (
+                "module\npublic meta import all\u00abEuclid\u00bb\n",
+                "\u00abEuclid\u00bb",
+                2,
+            ),
+            ("import all \u00abEuclid\u00bb\n", "\u00abEuclid\u00bb", 1),
+        ):
+            with self.subTest(text=text):
+                self.set_challenge(text)
+                self.assertEqual(self.findings(), [self.refused(module, line)])
+
+    def test_guillemet_allowed_root_without_space_passes(self) -> None:
+        self.set_challenge("import\u00abMathlib\u00bb.Data\n")
+        self.assertEqual(self.findings(), [])
+
+    def not_understood(self, line: int) -> str:
+        return f"{self.REL}:{line}: challenge header line not understood"
+
+    def test_module_name_ending_in_a_non_word_character_is_not_understood(self) -> None:
+        self.set_challenge("import Mathlib\u2100\nimport Euclid\n")
+        self.assertEqual(self.findings(), [self.not_understood(1)])
+
+    def test_unparsed_import_after_good_ones_reports_its_line(self) -> None:
+        self.set_challenge("import Mathlib\nimport Lean\nimport Euclid;\n")
+        self.assertEqual(self.findings(), [self.not_understood(3)])
+
+    def test_import_with_no_module_is_not_understood(self) -> None:
+        self.set_challenge("import Mathlib\npublic meta import\n")
+        self.assertEqual(self.findings(), [self.not_understood(2)])
+
+    def test_declaration_starting_with_a_modifier_is_not_a_header_line(self) -> None:
+        self.set_challenge("import Mathlib\nprivate theorem t : True := trivial\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_identifier_starting_with_import_is_not_a_header_line(self) -> None:
+        self.set_challenge("import Mathlib\nimportant\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_crlf_line_endings_keep_the_line_number(self) -> None:
+        self.set_challenge("import Mathlib\r\n/-! doc\r\n-/\r\nimport Euclid\r\n")
+        self.assertEqual(self.findings(), [self.refused("Euclid", 4)])
+
+    def test_prelude_header_is_skipped(self) -> None:
+        self.set_challenge("prelude\nimport Euclid\n")
+        self.assertEqual(self.findings(), [self.refused("Euclid", 2)])
+
+    def test_prelude_alone_passes(self) -> None:
+        self.set_challenge("prelude\nimport Init\n")
+        self.assertEqual(self.findings(), [])
+
     def test_import_all_form_is_refused(self) -> None:
         self.set_challenge("import all Euclid\n")
         self.assertEqual(self.findings(), [self.refused("Euclid")])
@@ -801,6 +864,17 @@ class ComparatorJsonTests(StructureCase):
             with self.subTest(value=value):
                 self.put_changed(permitted_axioms=value)
                 self.assertEqual(self.reasons(), [want])
+
+    def test_duplicate_key_is_refused(self) -> None:
+        text = good_comparator("Euclid").replace(
+            '"definition_names": []',
+            '"definition_names": ["x"],\n  "definition_names": []',
+        )
+        self.assertIn('"x"', text)
+        self.put(text)
+        self.assertEqual(
+            self.reasons(), [f"{self.REL}: duplicate key definition_names"]
+        )
 
     def test_extra_key_is_refused(self) -> None:
         self.put_changed(external_kernels=[])
@@ -3011,6 +3085,22 @@ class CrossProjectImportTests(ImportCase):
             with self.subTest(form=form):
                 self.src(lean_with("module", "", form, "", "def x := 1"))
                 self.assertEqual(self.findings(), [self.cross("FermatLittle.Basic")])
+
+    def test_guillemet_without_space_fails(self) -> None:
+        for form in (
+            "import\u00abFermatLittle\u00bb.Basic",
+            "public import\u00abFermatLittle\u00bb.Basic",
+            "import all\u00abFermatLittle\u00bb.Basic",
+        ):
+            with self.subTest(form=form):
+                self.src(lean_with("module", form, "def x := 1"))
+                self.assertEqual(
+                    self.findings(), [self.cross("\u00abFermatLittle\u00bb.Basic")]
+                )
+
+    def test_unparsed_header_line_is_silent_outside_challenges(self) -> None:
+        self.src(lean_with("import Mathlib\u2100", "import FermatLittle"))
+        self.assertEqual(self.findings(), [])
 
     def test_the_library_module_itself_fails(self) -> None:
         self.src(lean_with("import FermatLittle"))

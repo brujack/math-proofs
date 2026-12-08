@@ -94,11 +94,19 @@ PROJECT_LINK_RE = re.compile(r"([^/]+)/README\.md")
 # A module name: dotted components, each of word characters or guillemet-escaped.
 MODULE_NAME = r"(?:[\w.']|\u00ab[^\u00bb]*\u00bb)+"
 FIRST_COMPONENT_RE = re.compile(r"(?:[\w']|\u00ab[^\u00bb]*\u00bb)+")
-# One header command: `module`, `prelude` or an import; several may share a line.
+# After `import`, `all` and a modifier Lean needs no space before a guillemet-escaped
+# name: `import\u00abEuclid\u00bb` is a valid import.
+GAP = r"(?:\s+|(?=\u00ab))"
+# One header command: `module`, `prelude` or an import; several may share a line. A
+# module name must end at whitespace or end of file, so a name followed by any other
+# character (one `\w` does not cover included) is not parsed.
 HEADER_COMMAND_RE = re.compile(
     r"\s*(?:(?:module|prelude)(?![\w.'])"
-    r"|(?:(?:public|meta|private)\s+)*import\s+(?:all\s+)?(" + MODULE_NAME + "))"
+    r"|(?:(?:public|meta|private)\s+)*import" + GAP + r"(?:all" + GAP + ")?"
+    "(" + MODULE_NAME + r")(?=\s|\Z))"
 )
+# What begins an import command, whether or not it parses as one.
+IMPORT_START_RE = re.compile(r"(?:(?:public|meta|private)\s+)*import(?![\w.'])")
 
 
 # --- naming and project list -----------------------------------------------
@@ -354,15 +362,37 @@ COMPARATOR_AXIOMS = ["propext", "Quot.sound", "Classical.choice"]
 CHALLENGE_IMPORT_ROOTS = frozenset({"Init", "Std", "Lean", "Mathlib"})
 
 
+class _DuplicateKeyError(ValueError):
+    """A JSON object names one key twice; Lean's parser refuses it, Python keeps the last."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self.key = key
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    seen: dict[str, object] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise _DuplicateKeyError(key)
+        seen[key] = value
+    return seen
+
+
 def _comparator_findings(root: Path, project: str, lib: str) -> list[str]:
     """R4: `<project>/comparator.json` has exactly the reviewed shape: the module
     names of the project, a non-empty list of distinct theorem names, no
     definitions, the three standard axioms in order and no other key."""
     where = f"{project}/comparator.json"
     try:
-        data = json.loads((root / where).read_text(encoding="utf-8"))
+        data = json.loads(
+            (root / where).read_text(encoding="utf-8"),
+            object_pairs_hook=_no_duplicate_keys,
+        )
     except FileNotFoundError:
         return [f"{where}: missing"]
+    except _DuplicateKeyError as err:
+        return [f"{where}: duplicate key {err.key}"]
     except (OSError, ValueError) as err:
         return [f"{where}: is not valid JSON: {err}"]
     if not isinstance(data, dict):
@@ -407,12 +437,17 @@ def _challenge_import_findings(root: Path, path: str) -> list[str]:
         return [f"{path}: cannot be scanned for imports: not valid UTF-8"]
     except OSError as err:
         return [f"{path}: cannot read to scan for imports: {err}"]
-    return [
+    imports, stuck = _read_header(text)
+    findings = [
         f"{path}:{line}: challenge imports {module}; "
         "only Init, Std, Lean and Mathlib may be imported"
-        for module, line in _header_import_lines(text)
+        for module, line in imports
         if _first_component(module) not in CHALLENGE_IMPORT_ROOTS
     ]
+    if stuck is not None:
+        # Fail closed: an import the reader cannot parse could hide any module.
+        findings.append(f"{path}:{stuck}: challenge header line not understood")
+    return findings
 
 
 def _challenge_pairs(
@@ -1160,20 +1195,32 @@ def _strip_comments(text: str) -> str:
     return "".join(out)
 
 
-def _header_import_lines(text: str) -> list[tuple[str, int]]:
-    """`(module, line)` for each header `import` command: the leading run of
-    `module`, `prelude` and import commands, with comments and whitespace between
-    them; the first other token ends the header. `line` is the 1-based line of the
-    command in `text` itself, comments included."""
+def _read_header(text: str) -> tuple[list[tuple[str, int]], int | None]:
+    """`(imports, stuck)`: `(module, line)` for each header `import` command, the
+    leading run of `module`, `prelude` and import commands with comments and
+    whitespace between them, and the line where the run stopped on text that begins
+    an import (or a modifier then `import`) but does not parse as one, else None.
+    Lines are 1-based in `text` itself, comments included."""
     code = _strip_comments(text)
+
+    def line_of(offset: int) -> int:
+        return code.count("\n", 0, offset) + 1
+
     found: list[tuple[str, int]] = []
     pos = 0
     while match := HEADER_COMMAND_RE.match(code, pos):
         if match.group(1) is not None:
             command = match.start() + len(match.group()) - len(match.group().lstrip())
-            found.append((match.group(1), code.count("\n", 0, command) + 1))
+            found.append((match.group(1), line_of(command)))
         pos = match.end()
-    return found
+    rest = len(code) - len(code[pos:].lstrip())
+    stuck = line_of(rest) if IMPORT_START_RE.match(code, rest) else None
+    return found, stuck
+
+
+def _header_import_lines(text: str) -> list[tuple[str, int]]:
+    """`(module, line)` for each header `import` command."""
+    return _read_header(text)[0]
 
 
 def _header_imports(text: str) -> list[str]:

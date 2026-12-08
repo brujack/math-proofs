@@ -221,9 +221,10 @@ class TestMakefileWiring(unittest.TestCase):
             self.fail("Makefile has no test: rule")
         self.assertEqual(
             prereqs.group(1).split(),
-            ["lint", "test-hooks", "test-python", "build", "check-proofs"],
+            ["lint", "test-hooks", "test-python", "fidelity", "build", "check-proofs"],
         )
-        # The recipes really are reached in that order: lint, hooks, python, build.
+        # The recipes really are reached in that order: lint, hooks, python, fidelity,
+        # build (fidelity runs before any build of solution code, R10).
         out = result.stdout
         positions = [
             out.index(marker)
@@ -231,6 +232,7 @@ class TestMakefileWiring(unittest.TestCase):
                 "lint-python:",
                 "test-hooks:",
                 "unittest discover",
+                "bash scripts/fidelity.sh",
                 "--list-libs",
             )
         ]

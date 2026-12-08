@@ -196,147 +196,38 @@ The worker is off the merge path. CI never calls it, and anything it closes is a
 ## Requirements
 
 - **R1.** `[PR1]` `lakefile.toml` declares `[[lean_lib]]` `Euclid` with `srcDir = "euclid"` and `globs = ["Euclid.*"]`, and `[[lean_lib]]` `EuclidChallenge` with `srcDir = "euclid/challenge"` and no `globs`; `defaultTargets = ["Euclid"]`.
-- **R2.** `[PR1]` `euclid/challenge/EuclidChallenge.lean` declares exactly three theorems, each with body `sorry`:
-  - `theorem Euclid.exists_prime_gt (n : ℕ) : ∃ p, n < p ∧ Nat.Prime p`
-  - `theorem Euclid.infinite_primes : {p : ℕ | Nat.Prime p}.Infinite`
-  - `theorem Euclid.mathlib_form : type_of% @Nat.exists_infinite_primes`, with a docstring naming `Nat.exists_infinite_primes`.
+- **R2.** `[PR1]` `euclid/challenge/EuclidChallenge.lean` declares exactly three theorems, each with body `sorry`: `theorem Euclid.exists_prime_gt (n : ℕ) : ∃ p, n < p ∧ Nat.Prime p` `theorem Euclid.infinite_primes : {p : ℕ | Nat.Prime p}.Infinite` `theorem Euclid.mathlib_form : type_of% @Nat.exists_infinite_primes`, with a docstring naming `Nat.exists_infinite_primes`.
 - **R3.** `[PR1]` `euclid/comparator.json` is `{"challenge_module": "EuclidChallenge", "solution_module": "Euclid", "theorem_names": ["Euclid.exists_prime_gt", "Euclid.infinite_primes", "Euclid.mathlib_form"], "definition_names": [], "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]}`.
-- **R4.** `[PR1]` `euclid/forbidden.json` is `{"forbidden": ["Nat.exists_infinite_primes", "Nat.infinite_setOfPred_prime", "Nat.not_bddAbove_setOfPred_prime", "Nat.exists_prime_lt_and_le_two_mul"]}`.
-  - Stage 1 requires a `forbidden.json` in every project directory: a JSON object with exactly the key `forbidden`, whose value is a list of unique strings (possibly empty).
-  - Any other shape is a stage-1 finding naming the file.
-  - The probe fixture projects under `tests/fixtures/` gain one too.
-- **R5.** `[PR1]` `scripts/CheckProofs.lean` gains mode `forbidden <module> <name>...`.
-  - It imports `<module>` with `level := .private`.
-  - For each constant declared in `<module>`, it walks the transitive closure of constants referenced by its type and its value (theorem values included, via `allowOpaque := true`), across modules.
-  - For each declared constant whose closure contains a listed name, it prints `forbidden: <declared constant> reaches <name>`, then exits 1.
-  - For a listed name not in the environment, it prints `forbidden: unknown constant <name>`, then exits 1.
-  - Otherwise it exits 0.
+- **R4.** `[PR1]` `euclid/forbidden.json` is `{"forbidden": ["Nat.exists_infinite_primes", "Nat.infinite_setOfPred_prime", "Nat.not_bddAbove_setOfPred_prime", "Nat.exists_prime_lt_and_le_two_mul"]}`. Stage 1 requires a `forbidden.json` in every project directory: a JSON object with exactly the key `forbidden`, whose value is a list of unique strings (possibly empty). Any other shape is a stage-1 finding naming the file. The probe fixture projects under `tests/fixtures/` gain one too.
+- **R5.** `[PR1]` `scripts/CheckProofs.lean` gains mode `forbidden <module> <name>...`. It imports `<module>` with `level := .private`. For each constant declared in `<module>`, it walks the transitive closure of constants referenced by its type and its value (theorem values included, via `allowOpaque := true`), across modules. For each declared constant whose closure contains a listed name, it prints `forbidden: <declared constant> reaches <name>`, then exits 1. For a listed name not in the environment, it prints `forbidden: unknown constant <name>`, then exits 1. Otherwise it exits 0.
 - **R6.** `[PR1]` `scripts/check-proofs.sh` runs the `forbidden` mode on every built module of a library, with that project's `forbidden.json` list, after the `axioms` mode. A non-zero exit fails the gate.
 - **R7.** `[PR1]` `<project>/forbidden.json` is a reviewed file: `scripts/fidelity.sh`'s reviewed-file guard requires it to equal `HEAD`. `scripts/pre_push_plan.py` treats a change to any `forbidden.json` as it treats a change to `comparator.json`: it triggers `stage1`, `fidelity <project>` and `check-proofs`.
-- **R8.** `[PR1]` `euclid/Euclid/Basic.lean` proves the three R2 theorems under the same names and verbatim statements, and these sanity theorems:
-  - `theorem Euclid.exists_prime_gt_zero : ∃ p, 0 < p ∧ Nat.Prime p`
-  - `theorem Euclid.exists_prime_gt_ten : ∃ p, 10 < p ∧ Nat.Prime p`
-  - `theorem Euclid.primes_not_bounded : ¬ ∃ N, ∀ p, Nat.Prime p → p ≤ N`
-
-  No `.lean` file under `euclid/` contains the line `import Mathlib`.
-
+- **R8.** `[PR1]` `euclid/Euclid/Basic.lean` proves the three R2 theorems under the same names and verbatim statements, and these sanity theorems: `theorem Euclid.exists_prime_gt_zero : ∃ p, 0 < p ∧ Nat.Prime p` `theorem Euclid.exists_prime_gt_ten : ∃ p, 10 < p ∧ Nat.Prime p` `theorem Euclid.primes_not_bounded : ¬ ∃ N, ∀ p, Nat.Prime p → p ≤ N` No `.lean` file under `euclid/` contains the line `import Mathlib`.
 - **R9.** `[PR1]` `euclid/README.md` follows ADR-0002. Its math-to-Lean table cites `Euclid.exists_prime_gt`, `Euclid.infinite_primes` and `Euclid.mathlib_form`, and stage 2 resolves every cell. The root `README.md` Projects section lists `euclid`.
 - **R10.** `[PR1]` `.github/workflows/euclid.yml` is the output of `python3 scripts/render_project_files.py --write`, and the renderer reports no drift.
-- **R11.** `[PR1]` `worker/` holds:
-  - `lean_worker.py`, the service;
-  - `settings.json`, with keys `model`, `temperature`, `max_tokens`, `reasoning_effort`, `model_timeout_s` (900) and `compile_timeout_s` (300);
-  - `DEPLOY.md`;
-  - `README.md`.
-
-  The worker's tests are `tests/test_worker.py` and `tests/test_worker_client.py`.
-
-- **R12.** `[PR1]` `GET /health` returns HTTP 200 with a JSON object holding exactly these keys:
-  - `worker_rev` (40-hex);
-  - `mathlib_rev` (the `mathlib` rev of the worker's own `lake-manifest.json`);
-  - `model_reachable` (boolean).
-- **R13.** `[PR1]` `POST /check` takes `{"project", "files", "module", "theorem", "candidate"}`.
-  - `files` maps paths relative to the project directory to file text, and must include `forbidden.json`.
-  - It returns `{"status": "pass"}`, or `{"status": "refused", "step": <step>, "detail": <text>}`, where `<step>` is one of `request`, `splice`, `prepass`, `compile`, `timeout`, `replay`, `axioms`, `forbidden`.
-  - A missing field, a path escaping the project directory, or a target theorem whose body is not exactly `sorry` is refused at `request`.
-- **R14.** `[PR1]` `POST /prove` takes the R13 fields without `candidate`, plus `attempts`, an integer from 1 to 8 (default 8). Any other value is HTTP 400.
-  - It returns `{"status": "closed", "proof": <text>, "log": [...]}` or `{"status": "open", "log": [...]}`.
-  - Each log entry is `{"attempt": n, "outcome": <"pass" | "refused:<step>" | "no_proof" | "model_error">, "completion_tokens": n, "wall_s": x}`.
-- **R15.** `[PR1]` These limits apply:
-  - While a job runs, every other `POST` gets HTTP 503 with `{"status": "busy"}`.
-  - A request body over 1 MiB gets HTTP 413.
-  - When the client disconnects during a job, the worker kills the running candidate's process tree within 5 s and frees the job slot.
-- **R16.** `[PR1]` Steps 2–4 of every candidate run under `/usr/bin/bwrap` with exactly these sandbox flags:
-  - `--unshare-all --new-session --die-with-parent`;
-  - `--ro-bind /usr /usr` and `--symlink usr/lib64 /lib64`;
-  - `--tmpfs /home`, then `--ro-bind` of the toolchain directory and of the worker checkout;
-  - `--bind <job> <job>`;
-  - `--size 268435456 --tmpfs /tmp` and `--tmpfs /run`;
-  - `--proc /proc` and `--dev /dev`.
-
-  The sandboxed command runs with a 268,435,456-byte file-size limit (`RLIMIT_FSIZE`).
-
+- **R11.** `[PR1]` `worker/` holds: `lean_worker.py`, the service; `settings.json`, with keys `model`, `temperature`, `max_tokens`, `reasoning_effort`, `model_timeout_s` (900) and `compile_timeout_s` (300); `DEPLOY.md`; `README.md`. The worker's tests are `tests/test_worker.py` and `tests/test_worker_client.py`.
+- **R12.** `[PR1]` `GET /health` returns HTTP 200 with a JSON object holding exactly these keys: `worker_rev` (40-hex); `mathlib_rev` (the `mathlib` rev of the worker's own `lake-manifest.json`); `model_reachable` (boolean).
+- **R13.** `[PR1]` `POST /check` takes `{"project", "files", "module", "theorem", "candidate"}`. `files` maps paths relative to the project directory to file text, and must include `forbidden.json`. It returns `{"status": "pass"}`, or `{"status": "refused", "step": <step>, "detail": <text>}`, where `<step>` is one of `request`, `splice`, `prepass`, `compile`, `timeout`, `replay`, `axioms`, `forbidden`. A missing field, a path escaping the project directory, or a target theorem whose body is not exactly `sorry` is refused at `request`.
+- **R14.** `[PR1]` `POST /prove` takes the R13 fields without `candidate`, plus `attempts`, an integer from 1 to 8 (default 8). Any other value is HTTP 400. It returns `{"status": "closed", "proof": <text>, "log": [...]}` or `{"status": "open", "log": [...]}`. Each log entry is `{"attempt": n, "outcome": <"pass" | "refused:<step>" | "no_proof" | "model_error">, "completion_tokens": n, "wall_s": x}`.
+- **R15.** `[PR1]` These limits apply: While a job runs, every other `POST` gets HTTP 503 with `{"status": "busy"}`. A request body over 1 MiB gets HTTP 413. When the client disconnects during a job, the worker kills the running candidate's process tree within 5 s and frees the job slot.
+- **R16.** `[PR1]` Steps 2–4 of every candidate run under `/usr/bin/bwrap` with exactly these sandbox flags: `--unshare-all --new-session --die-with-parent`; `--ro-bind /usr /usr` and `--symlink usr/lib64 /lib64`; `--tmpfs /home`, then `--ro-bind` of the toolchain directory and of the worker checkout; `--bind <job> <job>`; `--size 268435456 --tmpfs /tmp` and `--tmpfs /run`; `--proc /proc` and `--dev /dev`. The sandboxed command runs with a 268,435,456-byte file-size limit (`RLIMIT_FSIZE`).
 - **R17.** `[PR1]` Steps 2–4 of a candidate together are killed after `compile_timeout_s` from `worker/settings.json`, and the candidate is refused with step `timeout`.
 - **R18.** `[PR1]` The job directory is deleted after every candidate, whatever its outcome. The worker writes no path outside its state directory (`STATE_DIRECTORY`).
-- **R19.** `[PR1]` The worker reads three settings from the environment, with these defaults:
-  - `LEAN_WORKER_BIND`, default `127.0.0.1:8082`;
-  - `LEAN_WORKER_MODEL_URL`, default `http://127.0.0.1:8081`;
-  - `STATE_DIRECTORY`, set by systemd.
-
-  No tracked file under `worker/`, `scripts/` or `tests/` contains the string `workstation`.
-
-- **R20.** `[PR1]` `scripts/worker_client.py` reads `MATH_PROOFS_WORKER_URL`, default `http://127.0.0.1:8082`.
-  - When no worker answers, it exits 2 printing `no lean worker at <url>: set MATH_PROOFS_WORKER_URL (worker/DEPLOY.md)`.
-  - On HTTP 503, it exits 3 printing `lean worker busy`.
-  - When a request exceeds `attempts × (model_timeout_s + compile_timeout_s) + 60` seconds, it exits 4.
-  - Before `check` or `prove`, when `/health`'s `mathlib_rev` differs from the local manifest's, it exits 1 printing `worker Mathlib <worker rev> != local <local rev>; bump the worker's pinned math-proofs SHA`.
-- **R21.** `[PR1]` `tests/test_worker.py` runs the real pipeline against a fake model server on a core-only fixture project, `tests/fixtures/worker-probes/` (no Mathlib). The fixture's `forbidden.json` lists `Nat.add_comm`, and the fixture declares a lemma `helper` proved with `Nat.add_comm`. The expected outcomes:
-  - **Ban.**
-    - A known-good proof of the fixture's headline gives `closed`.
-    - A candidate citing `Nat.add_comm` gives `refused:forbidden`.
-    - A candidate citing only `helper` gives `refused:forbidden` (indirect reach).
-    - A file with `alias foo := Nat.add_comm` cited through `foo` gives `refused:forbidden`.
-    - A `forbidden.json` listing `Nat.no_such_constant` gives `refused:forbidden` with `unknown constant` in its detail.
-  - **Other refusals.**
-    - A `sorry` candidate gives `refused:axioms`.
-    - A candidate containing `exact?` gives `refused:splice`.
-    - A candidate followed by a second command gives `refused:splice`.
-    - Unparseable model output gives `no_proof`.
-    - A candidate exceeding a lowered timeout gives `refused:timeout`.
-    - An unchanged statement with another theorem's body edited gives `refused:splice`.
-  - **Containment probes.** Each of these must be refused at `prepass` through the full pipeline:
-    - `run_tac` writing a file;
-    - `eval%` running `IO.FS.writeFile`;
-    - `by_elab`;
-    - `run_conv`;
-    - `decide +native`;
-    - signalling a PID outside the sandbox;
-    - connecting to `/run/user/<uid>/bus` and to a unix socket under `$HOME`;
-    - starting a `setsid` process that outlives the job.
-
-    With the pre-pass bypassed, each of these probes must leave no file, signal, connection or surviving process outside the sandbox, while the same probe's write aimed inside the job directory succeeds.
-
-  - Every thread pool the tests create is sized by `lean_pool.workers`.
+- **R19.** `[PR1]` The worker reads three settings from the environment, with these defaults: `LEAN_WORKER_BIND`, default `127.0.0.1:8082`; `LEAN_WORKER_MODEL_URL`, default `http://127.0.0.1:8081`; `STATE_DIRECTORY`, set by systemd. No tracked file under `worker/`, `scripts/` or `tests/` contains the string `workstation`.
+- **R20.** `[PR1]` `scripts/worker_client.py` reads `MATH_PROOFS_WORKER_URL`, default `http://127.0.0.1:8082`. When no worker answers, it exits 2 printing `no lean worker at <url>: set MATH_PROOFS_WORKER_URL (worker/DEPLOY.md)`. On HTTP 503, it exits 3 printing `lean worker busy`. When a request exceeds `attempts × (model_timeout_s + compile_timeout_s) + 60` seconds, it exits 4. Before `check` or `prove`, when `/health`'s `mathlib_rev` differs from the local manifest's, it exits 1 printing `worker Mathlib <worker rev> != local <local rev>; bump the worker's pinned math-proofs SHA`.
+- **R21.** `[PR1]` `tests/test_worker.py` runs the real pipeline against a fake model server on a core-only fixture project, `tests/fixtures/worker-probes/` (no Mathlib). The fixture's `forbidden.json` lists `Nat.add_comm`, and the fixture declares a lemma `helper` proved with `Nat.add_comm`. The expected outcomes: **Ban.** A known-good proof of the fixture's headline gives `closed`. A candidate citing `Nat.add_comm` gives `refused:forbidden`. A candidate citing only `helper` gives `refused:forbidden` (indirect reach). A file with `alias foo := Nat.add_comm` cited through `foo` gives `refused:forbidden`. A `forbidden.json` listing `Nat.no_such_constant` gives `refused:forbidden` with `unknown constant` in its detail. **Other refusals.** A `sorry` candidate gives `refused:axioms`. A candidate containing `exact?` gives `refused:splice`. A candidate followed by a second command gives `refused:splice`. Unparseable model output gives `no_proof`. A candidate exceeding a lowered timeout gives `refused:timeout`. An unchanged statement with another theorem's body edited gives `refused:splice`. **Containment probes.** Each of these must be refused at `prepass` through the full pipeline: `run_tac` writing a file; `eval%` running `IO.FS.writeFile`; `by_elab`; `run_conv`; `decide +native`; signalling a PID outside the sandbox; connecting to `/run/user/<uid>/bus` and to a unix socket under `$HOME`; starting a `setsid` process that outlives the job. With the pre-pass bypassed, each of these probes must leave no file, signal, connection or surviving process outside the sandbox, while the same probe's write aimed inside the job directory succeeds. Every thread pool the tests create is sized by `lean_pool.workers`.
 - **R22.** `[PR1]` No workflow under `.github/workflows/` references `MATH_PROOFS_WORKER_URL`, `lean_worker` or port `8082`.
 - **R23.** `[PR1]` `worker/lean_worker.py` and `scripts/worker_client.py` import only the Python standard library and math-proofs' own `scripts/` modules, and `requirements-dev.txt` is unchanged.
 - **R24.** `[PR1]` ADR-0006 records the worker's architecture: a checking service, source in math-proofs, the project in the request, deployed by ansible from a pinned SHA, and off the merge path. It also records the citation ban and the containment model (bwrap as the guarantee; splice and pre-pass as defence in depth). `docs/adr/README.md` indexes it.
 - **R25.** `[PR1]` `CLAUDE.md` documents `worker/`, `forbidden.json`, the `forbidden`, `candidate-pre` and `candidate` modes, and `MATH_PROOFS_WORKER_URL`, and stays under its 30,000-byte ceiling.
-- **R26.** `[PR1]` `worker/DEPLOY.md` states the contract of Design §4:
-  - **Role and targeting:** the role (placeholder `lean_worker`) targeting the llama-server role's host group, and the two facts it depends on (llama-server at `127.0.0.1:8081` serving `qwen4:35b-a3b`, on the same host).
-  - **Pins:** the math-proofs SHA, and the elan version with its sha256.
-  - **Deploy time:** the deploy-time steps.
-  - **Ownership:** a checkout and `.lake` read-only to the service user.
-  - **Unit:** `StateDirectory=`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, `MemoryMax`, `CPUQuota`; no `RestrictNamespaces=` and no `SystemCallFilter=` dropping `unshare` or `clone3`; `/usr/bin/bwrap` only; the environment of R19.
-  - **Network:** the `:8082` firewall rule.
-  - **Molecule:** the molecule guard.
-  - **Bumps and client setting:** the bump procedure, and where `MATH_PROOFS_WORKER_URL` is set before co-location.
-- **R27.** `[PR1]` Every `/prove` attempt appends one JSON line to `$STATE_DIRECTORY/prove-log.jsonl` holding:
-  - `ts`, `worker_rev`, `mathlib_rev`;
-  - `project`, `theorem`, and the sha256 of the target module's spliced-out text;
-  - `attempt`, `outcome`, `completion_tokens`, `wall_s`;
-  - the `settings.json` values.
-
-  The worker never rewrites or truncates the file.
-
-- **V1.** `make test` passes with euclid present. Paste:
-  - the `Ran N tests ... OK` line;
-  - the `make fidelity`, `make build` and `make check-proofs` output for `LIB=Euclid`;
-  - the wall time and peak MemAvailable drop of `make check-proofs LIB=Euclid` on `claude`.
-- **V2.** After the role deploys PR1's merge SHA, `worker_client.py health` from `claude` shows:
-  - that SHA;
-  - Mathlib `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`;
-  - `model_reachable: true`.
+- **R26.** `[PR1]` `worker/DEPLOY.md` states the contract of Design §4: **Role and targeting:** the role (placeholder `lean_worker`) targeting the llama-server role's host group, and the two facts it depends on (llama-server at `127.0.0.1:8081` serving `qwen4:35b-a3b`, on the same host). **Pins:** the math-proofs SHA, and the elan version with its sha256. **Deploy time:** the deploy-time steps. **Ownership:** a checkout and `.lake` read-only to the service user. **Unit:** `StateDirectory=`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, `MemoryMax`, `CPUQuota`; no `RestrictNamespaces=` and no `SystemCallFilter=` dropping `unshare` or `clone3`; `/usr/bin/bwrap` only; the environment of R19. **Network:** the `:8082` firewall rule. **Molecule:** the molecule guard. **Bumps and client setting:** the bump procedure, and where `MATH_PROOFS_WORKER_URL` is set before co-location.
+- **R27.** `[PR1]` Every `/prove` attempt appends one JSON line to `$STATE_DIRECTORY/prove-log.jsonl` holding: `ts`, `worker_rev`, `mathlib_rev`; `project`, `theorem`, and the sha256 of the target module's spliced-out text; `attempt`, `outcome`, `completion_tokens`, `wall_s`; the `settings.json` values. The worker never rewrites or truncates the file.
+- **V1.** `make test` passes with euclid present. Paste: the `Ran N tests ... OK` line; the `make fidelity`, `make build` and `make check-proofs` output for `LIB=Euclid`; the wall time and peak MemAvailable drop of `make check-proofs LIB=Euclid` on `claude`.
+- **V2.** After the role deploys PR1's merge SHA, `worker_client.py health` from `claude` shows: that SHA; Mathlib `fc4f59e577feb1a4956671bc04ac18aaaf8cd842`; `model_reachable: true`.
 - **V3.** Live positive control, as the service user under the real unit: the real proof of `Euclid.exists_prime_gt` from `euclid/Euclid/Basic.lean`, sent to `/check` against a copy of the module with that theorem's body set to `sorry`, returns `{"status": "pass"}`.
-- **V4.** Live citation ban, `/check` on `Euclid.exists_prime_gt` with these two candidates:
-  - `by obtain ⟨p, h, hp⟩ := Nat.exists_infinite_primes (n + 1); exact ⟨p, by omega, hp⟩`
-  - `by obtain ⟨p, hp, h1, _⟩ := Nat.exists_prime_lt_and_le_two_mul (n + 1) (by omega); exact ⟨p, by omega, hp⟩`
-
-  Each returns `refused` with step `forbidden`.
-
+- **V4.** Live citation ban, `/check` on `Euclid.exists_prime_gt` with these two candidates: `by obtain ⟨p, h, hp⟩ := Nat.exists_infinite_primes (n + 1); exact ⟨p, by omega, hp⟩` `by obtain ⟨p, hp, h1, _⟩ := Nat.exists_prime_lt_and_le_two_mul (n + 1) (by omega); exact ⟨p, by omega, hp⟩` Each returns `refused` with step `forbidden`.
 - **V5.** Live containment: every R21 containment probe sent to the deployed `/check` is refused at `prepass`. A canary file in the service user's home and a canary process outside the sandbox are unchanged afterwards (checked over ssh, before and after).
-- **V6.** Live work.
-  - **Goals.** Each theorem of `euclid/Euclid/Basic.lean` is sent to `/prove` with its own body set to `sorry`. `Euclid.exists_prime_gt` is posed a second time, from a file in which it is the only theorem.
-  - **Record.** The PR2 body records each goal's status, attempts, completion tokens and wall time, and `prove-log.jsonl` holds a line per attempt.
-  - **Bar.** At least one goal returns `closed`, and every `closed` proof passes `make fidelity` and `make check-proofs` locally. If none closes, D is not done.
+- **V6.** Live work. **Goals.** Each theorem of `euclid/Euclid/Basic.lean` is sent to `/prove` with its own body set to `sorry`. `Euclid.exists_prime_gt` is posed a second time, from a file in which it is the only theorem. **Record.** The PR2 body records each goal's status, attempts, completion tokens and wall time, and `prove-log.jsonl` holds a line per attempt. **Bar.** At least one goal returns `closed`, and every `closed` proof passes `make fidelity` and `make check-proofs` locally. If none closes, D is not done.
 - **V7.** The operator signs off the three R2 statements in the PR1 review.
 - **N1.** CI never calls the worker, and no merge depends on it.
 - **N2.** Neither the worker nor the client writes a challenge file, `comparator.json` or `forbidden.json` in a working tree. The worker returns proof text only.

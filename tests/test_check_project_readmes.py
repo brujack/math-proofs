@@ -600,6 +600,20 @@ class ChallengeLibraryTests(StructureCase):
             self.run_main("--list-challenge-libs"), (0, "EuclidChallenge\n", "")
         )
 
+    def test_src_dir_prints_the_project_library_src_dir(self) -> None:
+        self.project("euclid")
+        self.project("fermat-little")
+        self.assertEqual(
+            self.run_main("--src-dir", "FermatLittle"), (0, "fermat-little\n", "")
+        )
+
+    def test_src_dir_refuses_a_challenge_or_unknown_library(self) -> None:
+        self.project("euclid")
+        for lib in ("EuclidChallenge", "Nope", ""):
+            code, out, err = self.run_main("--src-dir", lib)
+            self.assertEqual((code, out), (2, ""), lib)
+            self.assertIn(f"--src-dir {lib} is not a project library", err)
+
     def test_list_flags_are_mutually_exclusive(self) -> None:
         self.project("euclid")
         with self.assertRaises(SystemExit) as caught:

@@ -3,7 +3,7 @@
 
 Usage: check_project_readmes.py [--root DIR] [--stage {1,2}] [--project NAME]
                                 [--list-libs] [--list-challenge-libs]
-                                [--challenge-preflight LIB]
+                                [--challenge-preflight LIB] [--src-dir LIB]
                                 [--manifest-has-mathlib]
 
 The `[[lean_lib]]` entries of `lakefile.toml` are the only project list; every
@@ -475,21 +475,8 @@ def _challenge_pairs(
 def _tracked_as_symlink(root: Path, path: str) -> bool:
     """Whether git's index records `path` with mode 120000, which a checkout with
     `core.symlinks=false` shows as a regular file."""
-    env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-s", "-z", "--", f":(literal){path}"],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
-        )
-    except OSError as err:
-        raise InputError(f"cannot run git: {err}") from err
-    if done.returncode != 0:
-        detail = done.stderr.decode("utf-8", "replace").strip()
-        raise InputError(f"git ls-files failed in {root}: {detail}")
-    return any(rec.startswith(b"120000 ") for rec in done.stdout.split(b"\0"))
+    listing = _git_ls_files(root, ["-s", "-z", "--", f":(literal){path}"])
+    return any(rec.startswith(b"120000 ") for rec in listing.split(b"\0"))
 
 
 def _symlink_in_path(root: Path, path: str) -> bool:
@@ -569,13 +556,13 @@ def challenge_preflight_findings(root: Path, lib: str) -> list[str]:
     return findings
 
 
-def _tracked_lean_files(root: Path) -> list[str]:
-    """`git ls-files '*.lean'` of `root`, without the repository variables a hook
-    exports; a root that is not a git repository is a usage error."""
+def _git_ls_files(root: Path, args: list[str]) -> bytes:
+    """Stdout of `git ls-files <args>` in `root`, without the repository variables a
+    hook exports; a root that is not a git repository is a usage error."""
     env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
     try:
         done = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--", "*.lean"],
+            ["git", "-C", str(root), "ls-files", *args],
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -586,7 +573,13 @@ def _tracked_lean_files(root: Path) -> list[str]:
     if done.returncode != 0:
         detail = done.stderr.decode("utf-8", "replace").strip()
         raise InputError(f"git ls-files failed in {root}: {detail}")
-    return [os.fsdecode(p) for p in done.stdout.split(b"\0") if p]
+    return done.stdout
+
+
+def _tracked_lean_files(root: Path) -> list[str]:
+    """`git ls-files '*.lean'` of `root`."""
+    listing = _git_ls_files(root, ["-z", "--", "*.lean"])
+    return [os.fsdecode(p) for p in listing.split(b"\0") if p]
 
 
 def _printable(path: str) -> str:
@@ -1706,6 +1699,11 @@ def _parser(root: Path) -> argparse.ArgumentParser:
         help="print the stage-1 structural findings (R3, R4 and R7 for this project only); exit 1 if any",
     )
     only.add_argument(
+        "--src-dir",
+        metavar="LIB",
+        help="print the srcDir of one declared project library",
+    )
+    only.add_argument(
         "--manifest-has-mathlib",
         action="store_true",
         help="exit 0 when lake-manifest.json lists mathlib, else 1",
@@ -1728,9 +1726,19 @@ def _run_preflight(args: argparse.Namespace) -> int:
 
 
 def _run_list(args: argparse.Namespace, libs: list[tuple[str, str]]) -> int:
+    if args.src_dir is not None:
+        return _run_src_dir(args, libs)
     listed = split_libs(libs)[1 if args.list_challenge_libs else 0]
     for lib, _ in listed:
         print(lib)
+    return 0
+
+
+def _run_src_dir(args: argparse.Namespace, libs: list[tuple[str, str]]) -> int:
+    src = dict(project_libs(libs)).get(args.src_dir)
+    if src is None:
+        raise InputError(f"--src-dir {args.src_dir} is not a project library")
+    print(src)
     return 0
 
 
@@ -1742,7 +1750,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.challenge_preflight is not None:
         return _run_preflight(args)
     libs = declared_libs(args.root)
-    if args.list_libs or args.list_challenge_libs:
+    if args.list_libs or args.list_challenge_libs or args.src_dir is not None:
         return _run_list(args, libs)
     projects = valid_projects(libs)
     if args.project is not None and args.project not in projects:

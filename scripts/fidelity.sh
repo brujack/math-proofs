@@ -63,21 +63,10 @@ check_tools() {
   return 0
 }
 
-# Prints the library's srcDir.
+# Prints the project library's srcDir, read by the checker that also lists the libraries.
 lib_src_dir() {
   local root="$1" lib="$2"
-  python3 -I -c '
-import sys
-import tomllib
-
-root, lib = sys.argv[1], sys.argv[2]
-with open(root + "/lakefile.toml", "rb") as handle:
-    data = tomllib.load(handle)
-entry = next((e for e in data.get("lean_lib", []) if e.get("name") == lib), None)
-if entry is None:
-    sys.exit("library " + lib + " not found in lakefile.toml")
-print(entry.get("srcDir", "."))
-' "${root}" "${lib}"
+  python3 -I "${SCRIPT_DIR}/check_project_readmes.py" --root "${root}" --src-dir "${lib}"
 }
 
 # Prints each theorem name of `<project>/comparator.json` NUL-terminated.

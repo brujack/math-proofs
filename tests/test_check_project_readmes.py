@@ -454,8 +454,12 @@ class ChallengeLibraryTests(StructureCase):
         self.assertIn(self.orphan_lib("Ghost"), self.findings())
 
     def test_challenge_without_project_fixed_form_passes(self) -> None:
-        self.project_lakefile(challenge_block("Euclid", "euclid"))
-        self.assertNotIn(self.orphan_lib("Euclid"), self.findings())
+        self.project_lakefile(
+            challenge_block("Euclid", "euclid")
+            + challenge_block("Ghost", "ghost")
+            + _lib_block("Ghost", 'srcDir = "ghost"\nglobs = ["Ghost.*"]\n')
+        )
+        self.assertNotIn(self.orphan_lib("Ghost"), self.findings())
 
     def test_default_targets_naming_challenge_fires(self) -> None:
         self.project("euclid")
@@ -492,13 +496,38 @@ class ChallengeLibraryTests(StructureCase):
             self.findings(),
         )
 
-    def test_challenge_module_with_odd_path_is_refused(self) -> None:
+    def test_module_under_challenge_directory_is_an_orphan(self) -> None:
         self.project("euclid")
-        rel = "euclid/challenge/EuclidChallenge/Bad Name.lean"
+        rel = "euclid/challenge/EuclidChallenge/Dead.lean"
         self.write(rel)
         self.track(rel)
         self.assertEqual(
-            self.findings(), [f"{rel!r}: path component is not a plain Lean identifier"]
+            self.findings(),
+            [
+                (
+                    f"{rel}: .lean file outside every library; "
+                    "it would never be compiled or checked"
+                )
+            ],
+        )
+
+    def test_project_named_with_challenge_suffix_gets_only_r18(self) -> None:
+        self.project("x-challenge")
+        self.assertEqual(
+            self.findings(),
+            [
+                (
+                    "lakefile.toml: library XChallenge (srcDir x-challenge): a "
+                    "project library name may not end in Challenge"
+                )
+            ],
+        )
+
+    def test_library_named_exactly_challenge_is_a_project(self) -> None:
+        self.project("challenge")
+        self.assertEqual(self.findings(), [])
+        self.assertEqual(
+            self.run_main("--list-challenge-libs"), (0, "ChallengeChallenge\n", "")
         )
 
     def test_challenge_file_outside_challenge_dir_is_an_orphan(self) -> None:

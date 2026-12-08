@@ -116,19 +116,31 @@ class InputError(Exception):
 CHALLENGE_SUFFIX = "Challenge"
 
 
-def is_challenge(lib: str) -> bool:
-    """A challenge library is named `<Lib>Challenge`; whether `<Lib>` exists is a
-    finding (`_challenge_findings`), not part of the classification."""
+def has_challenge_suffix(lib: str) -> bool:
+    """True for `<X>Challenge`; the bare name `Challenge` has no stem, so it is not."""
     return lib.endswith(CHALLENGE_SUFFIX) and len(lib) > len(CHALLENGE_SUFFIX)
+
+
+def is_challenge(lib: str, src: str) -> bool:
+    """A challenge library is named `<Lib>Challenge`, unless its srcDir makes it a
+    valid project (`x-challenge` / `XChallenge`), which R18 refuses as a project
+    name instead. Whether `<Lib>` exists is a finding (`_challenge_findings`), not
+    part of the classification."""
+    return has_challenge_suffix(lib) and not _valid_lib(lib, src)
 
 
 def split_libs(
     libs: list[tuple[str, str]],
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """`(project libraries, challenge libraries)`, each in declaration order."""
-    projects = [entry for entry in libs if not is_challenge(entry[0])]
-    challenges = [entry for entry in libs if is_challenge(entry[0])]
+    projects = [entry for entry in libs if not is_challenge(*entry)]
+    challenges = [entry for entry in libs if is_challenge(*entry)]
     return projects, challenges
+
+
+def project_libs(libs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The libraries that are not challenge libraries, in declaration order."""
+    return split_libs(libs)[0]
 
 
 def _entries(data: object, key: str, what: str, file: str) -> list[dict[str, object]]:
@@ -177,7 +189,7 @@ def default_targets(root: Path) -> list[str]:
 def _target_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     """`make build` with no LIB builds the default targets; Lake warns when there
     are none and `--wfail` turns that into a failure, so they must be exactly the
-    declared libraries."""
+    declared project libraries: a challenge library is never a default target."""
     projects, challenges = split_libs(libs)
     declared = [lib for lib, _ in projects]
     challenge_names = {lib for lib, _ in challenges}
@@ -216,7 +228,7 @@ def manifest_has_mathlib(root: Path) -> bool:
 def valid_projects(libs: list[tuple[str, str]]) -> list[str]:
     """The srcDirs of libraries whose srcDir is a kebab-case project directory
     with `lib` as its UpperCamelCase; the srcDir, not the lib, names the project."""
-    return sorted(src for lib, src in split_libs(libs)[0] if _valid_lib(lib, src))
+    return sorted(src for lib, src in project_libs(libs) if _valid_lib(lib, src))
 
 
 def _valid_lib(lib: str, src: str) -> bool:
@@ -236,7 +248,9 @@ def _lib_findings(
     libs: list[tuple[str, str]], entries: list[dict[str, object]]
 ) -> list[str]:
     """Reserved library names (a library named `Lean` would shadow the toolchain's)
-    and the exact `globs` that make Lake compile every module under `<Lib>.*`."""
+    and the exact `globs` that make Lake compile every module under `<Lib>.*`; a
+    challenge library is exempt from the globs rule (it may declare none)."""
+    challenge_names = {lib for lib, _ in split_libs(libs)[1]}
     findings = [
         f"lakefile.toml: library name {lib} is reserved"
         for lib, _ in libs
@@ -245,7 +259,7 @@ def _lib_findings(
     findings += [
         f'lakefile.toml: library {entry["name"]} must declare globs = ["{entry["name"]}.*"]'
         for entry in entries
-        if not is_challenge(str(entry["name"]))
+        if entry["name"] not in challenge_names
         and entry.get("globs") != [f"{entry['name']}.*"]
     ]
     return findings
@@ -254,6 +268,8 @@ def _lib_findings(
 def _challenge_entry_findings(
     entry: dict[str, object], project_srcs: dict[str, str]
 ) -> list[str]:
+    """R1 for one challenge library: its project library exists, its srcDir is
+    `<project>/challenge` and it declares no globs."""
     name = str(entry["name"])
     stem = name.removesuffix(CHALLENGE_SUFFIX)
     if stem not in project_srcs:
@@ -276,17 +292,29 @@ def _challenge_findings(
 ) -> list[str]:
     """Every project library has a `<Lib>Challenge` library at
     `<project>/challenge` without `globs`, and every challenge library belongs to a
-    project library."""
-    projects, _ = split_libs(libs)
+    project library. A project library named `<X>Challenge` gets the R18 finding
+    only: it would otherwise need a `<X>ChallengeChallenge` and look like a challenge
+    library."""
+    projects, challenges = split_libs(libs)
     project_srcs = dict(projects)
+    challenge_names = {lib for lib, _ in challenges}
     declared = {str(entry["name"]) for entry in entries}
-    findings = [
-        f"lakefile.toml: project {lib} has no challenge library {lib}{CHALLENGE_SUFFIX}"
-        for lib, src in projects
-        if _valid_lib(lib, src) and f"{lib}{CHALLENGE_SUFFIX}" not in declared
-    ]
+    findings = []
+    for lib, src in projects:
+        if not _valid_lib(lib, src):
+            continue
+        if has_challenge_suffix(lib):
+            findings.append(
+                f"lakefile.toml: library {lib} (srcDir {src}): a project library "
+                f"name may not end in {CHALLENGE_SUFFIX}"
+            )
+        elif f"{lib}{CHALLENGE_SUFFIX}" not in declared:
+            findings.append(
+                f"lakefile.toml: project {lib} has no challenge library "
+                f"{lib}{CHALLENGE_SUFFIX}"
+            )
     for entry in entries:
-        if is_challenge(str(entry["name"])):
+        if entry["name"] in challenge_names:
             findings += _challenge_entry_findings(entry, project_srcs)
     return findings
 
@@ -320,6 +348,9 @@ def _printable(path: str) -> str:
 def _in_library(path: str, lib: str, src: str) -> bool:
     # srcDir "." is already a layout finding (`_valid_lib`), so it needs no case here.
     base = f"{src}/"
+    if is_challenge(lib, src):
+        # A challenge library's only module is its root file (R18).
+        return path == f"{base}{lib}.lean"
     return path == f"{base}{lib}.lean" or path.startswith(f"{base}{lib}/")
 
 
@@ -596,7 +627,7 @@ def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     return (
         _lib_findings(libs, entries)
         + _challenge_findings(libs, entries)
-        + _module_dir_findings(root, split_libs(libs)[0])
+        + _module_dir_findings(root, project_libs(libs))
         + _plain_identifier_findings(root, libs)
         + _orphan_findings(root, libs)
         + _token_scan(root, libs)
@@ -644,7 +675,7 @@ def check_project_list(root: Path) -> list[str]:
     findings = [
         f"lakefile.toml: library {lib} has srcDir {src}, expected a kebab-case "
         f"directory whose UpperCamelCase is {lib}"
-        for lib, src in split_libs(libs)[0]
+        for lib, src in project_libs(libs)
         if not _valid_lib(lib, src)
     ]
     findings += _target_findings(root, libs)
@@ -1397,8 +1428,8 @@ def _run(args: argparse.Namespace) -> int:
         return 0 if manifest_has_mathlib(args.root) else 1
     libs = declared_libs(args.root)
     if args.list_libs or args.list_challenge_libs:
-        projects, challenges = split_libs(libs)
-        for lib, _ in challenges if args.list_challenge_libs else projects:
+        listed = split_libs(libs)[1 if args.list_challenge_libs else 0]
+        for lib, _ in listed:
             print(lib)
         return 0
     projects = valid_projects(libs)

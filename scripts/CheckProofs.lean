@@ -229,14 +229,20 @@ unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
 
 /-! ### challenge -/
 
-/-- Constants Lean generates under a theorem: a component starting with `_` below it
-(`<thm>._proof_1`, `<thm>._auto_1`) or a matcher (`<thm>.match_1`). Comparator compares them
-transitively with the theorem. Only theorems and definitions qualify: an axiom, opaque or
-inductive under the prefix is not compiler-generated and is refused as such. -/
+/-- Is `s` the string `<pre><digits>`? -/
+def isNumbered (pre s : String) : Bool :=
+  s.startsWith pre && s.length > pre.length && (s.drop pre.length).all Char.isDigit
+
+/-- Constants Lean generates under a theorem, which comparator compares transitively with it: a
+matcher (`<thm>.match_1`, by the matcher extension), or a theorem or definition whose last name
+component is `_proof_<n>`, `_auto_<n>` or `match_<n>`. Anything else under the prefix (a
+hand-made `<thm>._d`, an axiom, an opaque, an inductive) is not compiler-generated. -/
 def isGeneratedUnder (env : Environment) (thm n : Name) (ci : ConstantInfo) : Bool :=
-  thm.isPrefixOf n && n != thm && (ci.isTheorem || ci.isDefinition) &&
-    (((n.components.drop thm.getNumParts).any fun c => c.isStr && c.getString!.startsWith "_") ||
-      Lean.Meta.isMatcherCore env n)
+  thm.isPrefixOf n && n != thm &&
+    (Lean.Meta.isMatcherCore env n ||
+      ((ci.isTheorem || ci.isDefinition) && n.isStr &&
+        (isNumbered "_proof_" n.getString! || isNumbered "_auto_" n.getString! ||
+          isNumbered "match_" n.getString!)))
 
 def constKind : ConstantInfo → String
   | .axiomInfo _  => "axiom"
@@ -247,6 +253,50 @@ def constKind : ConstantInfo → String
   | .inductInfo _ => "inductive"
   | .ctorInfo _   => "constructor"
   | .recInfo _    => "recursor"
+
+/-- Syntax kinds that are metaprogramming, with the name a refusal reports. Each kind was found by
+parsing a sample of the construct (`#eval`-style `#` commands are matched by their first atom
+instead, below; quotations and `Qq` by kind shape):
+`run_tac` is `Lean.Parser.Tactic.runTac`; `run_cmd`, `run_elab`, `run_meta` are `Lean.runCmd`,
+`Lean.runElab`, `Lean.runMeta`; `by_elab` is `Lean.byElab`; `elab`, `elab_rules`, `macro`,
+`macro_rules`, `syntax` are `Lean.Parser.Command.<same>`; `declare_syntax_cat` is
+`Lean.Parser.Command.syntaxCat`; `notation` is `Lean.Parser.Command.notation`, and `infixl`,
+`prefix` and the other mixfix forms are `Lean.Parser.Command.mixfix`. -/
+def metaKinds : List (Name × String) := [
+  (`Lean.Parser.Tactic.runTac, "run_tac"), (`Lean.runCmd, "run_cmd"),
+  (`Lean.runElab, "run_elab"), (`Lean.runMeta, "run_meta"), (`Lean.byElab, "by_elab"),
+  (`Lean.Parser.Command.elab, "elab"), (`Lean.Parser.Command.elab_rules, "elab_rules"),
+  (`Lean.Parser.Command.macro, "macro"), (`Lean.Parser.Command.macro_rules, "macro_rules"),
+  (`Lean.Parser.Command.syntax, "syntax"), (`Lean.Parser.Command.syntaxCat, "declare_syntax_cat"),
+  (`Lean.Parser.Command.notation, "notation"), (`Lean.Parser.Command.mixfix, "notation")]
+
+/-- The metaprogramming a node is, if any. A `#` command is a node whose first atom is `#` and a
+letter (`#eval`, `#check`, `#print`, `#guard_msgs`, ...); `#[` and `#v[` are terms and stay
+allowed. A quotation is any kind whose last component ends in `quot` (probed: `Term.quot`,
+`Term.precheckedQuot`, `Term.dynamicQuot`, `Tactic.quot`, `Command.quot`). A `Qq` quotation or
+`Qq` macro is any kind under the `Qq` root namespace; Qq is not in the core-only test fixture, so
+that rule is read from Qq's source, not probed. -/
+def metaWhat? (stx : Syntax) : Option String :=
+  match stx with
+  | .node _ k args =>
+    let k := k.eraseMacroScopes
+    match metaKinds.lookup k with
+    | some what => some what
+    | none =>
+      if k.getRoot == `Qq then some "Qq quotation"
+      else if k.isStr && k.getString!.toLower.endsWith "quot" then some "quotation"
+      else match args[0]? with
+        | some (Syntax.atom _ a) =>
+          if a.startsWith "#" && (a.drop 1).front.isAlpha then some a else none
+        | _ => none
+  | _ => none
+
+/-- Metaprogramming under `stx`, each with its position. A found node is not descended into. -/
+partial def metaIn (stx : Syntax) (acc : Array (Option String.Pos.Raw × String)) :
+    Array (Option String.Pos.Raw × String) :=
+  match metaWhat? stx with
+  | some what => acc.push (stx.getPos?, what)
+  | none => stx.getArgs.foldl (fun a c => metaIn c a) acc
 
 /-- Positions in a `declModifiers` node: 0 doc comment, 1 attributes, 2 visibility (`private`),
 3 `protected`, 4 `meta` or `noncomputable`, 5 `unsafe`, 6 `partial` or `nonrec`. A challenge
@@ -323,13 +373,35 @@ def allowedExtensions : List Name := [
   -- imported modules used, deprecation marker
   `Lean.exportedAxiomsExt, `Lean.modPkgExt, `Lean.extraModUses, `Lean.deprecatedModuleExt]
 
+/-- The constants named by an allowed extension's entries, read by its entry type; an extension
+whose entries name no constant reads as empty. Entries of `declRangeExt`, `docStringExt`,
+`reducibilityCore` and `inlineAttrs` are `(Name × _)`, of `protectedExt` a `Name`, of the matcher
+extension a `Match.Extension.Entry` (name first). Not readable, so unchecked: `moduleDocExt`
+(module docs), `namespacesExt` (namespaces, not constants), `exportedAxiomsExt` (axioms the
+module uses, `sorryAx` among them), `modPkgExt`, `extraModUses` and `deprecatedModuleExt`
+(package, imported modules, deprecation marker). -/
+unsafe def namedConstants (ext : Name) (entries : Array EnvExtensionEntry) : Array Name :=
+  if [`Lean.declRangeExt, `Lean.docStringExt, `reducibilityCore,
+      `Lean.Compiler.inlineAttrs].contains ext then
+    entries.map fun e => (unsafeCast e : Name × Unit).1
+  else if ext == `Lean.protectedExt then
+    entries.map fun e => (unsafeCast e : Name)
+  else if ext == `Lean.Meta.Match.Extension.extension then
+    entries.map fun e => (unsafeCast e : Lean.Meta.Match.Extension.Entry).name
+  else #[]
+
 /-- Findings of the extension pass: every persistent environment extension, off the allow-list,
-that holds an entry for the module. -/
-def extensionFindings (env : Environment) (idx : ModuleIdx) (module : Name) :
-    IO (Array String) := do
+that holds an entry for the module, and every allowed one whose entries name a constant the
+module does not declare. -/
+unsafe def extensionFindings (env : Environment) (idx : ModuleIdx) (module : Name)
+    (declared : NameSet) : IO (Array String) := do
   let mut out : Array String := #[]
   for ext in (← persistentEnvExtensionsRef.get) do
-    unless allowedExtensions.contains (privateToUserName ext.name) || (ext.getModuleEntries env idx).isEmpty do
+    let entries := ext.getModuleEntries env idx
+    let name := privateToUserName ext.name
+    if entries.isEmpty then continue
+    if !allowedExtensions.contains name ||
+        (namedConstants name entries).any (!declared.contains ·) then
       out := out.push s!"check-proofs: {module} adds {ext.name} entries"
   return out
 
@@ -345,6 +417,10 @@ unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := 
       bad := true
   if bad then return 1
   let some e ← elaborateSource module {} | return 1
+  let metaFound := e.commands.foldl (fun a c => metaIn c a) #[]
+  for (pos, what) in metaFound do
+    IO.println s!"check-proofs: {e.path}:{e.lineOf pos}: {what} is not allowed in a challenge"
+  if !metaFound.isEmpty then return 1
   let findings := commandFindings e
   findings.forM IO.println
   if e.failed || !findings.isEmpty then return 1
@@ -359,6 +435,7 @@ unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := 
     | throw <| IO.userError s!"no module data for {module}"
   let (constFindings, declared) := constantFindings env data.constNames names
   let extFindings ← extensionFindings env idx module
+    (data.constNames.foldl (·.insert ·) {})
   (constFindings ++ extFindings).forM IO.println
   if constFindings.isEmpty && extFindings.isEmpty then
     IO.println s!"challenge {module} {declared} theorems"

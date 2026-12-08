@@ -123,27 +123,61 @@ CHALLENGE_SET_OPTION = (
     "set_option autoImplicit false\ntheorem headline : True := sorry\n"
 )
 CHALLENGE_OPEN_IN = "open Nat in\ntheorem headline : succ 0 = 1 := sorry\n"
-# An instance added by `run_tac` inside a statement: no command shows it, only an extension does.
-CHALLENGE_HIJACK = (
-    "import Lean\nopen Lean Elab Tactic Meta\n"
-    "theorem setup : (by run_tac do\n"
-    "    let ty := mkApp3 (mkConst ``HAdd [0,0,0]) (mkConst ``Nat) (mkConst ``Nat) (mkConst ``Nat)\n"
-    "    let val := mkApp4 (mkConst ``HAdd.mk [0,0,0]) (mkConst ``Nat) (mkConst ``Nat)"
-    " (mkConst ``Nat) (mkConst ``Nat.mul)\n"
-    "    Lean.addDecl (.defnDecl { name := `setup._inst, levelParams := [], type := ty,"
-    " value := val, hints := .abbrev, safety := .safe })\n"
-    "    addInstance `setup._inst .global 10000\n"
-    "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
-    "theorem headline : (2 : Nat) + 3 = 6 := sorry\n"
-)
+# Sources that add to the environment from inside a statement with `run_tac`: the syntax walk
+# refuses them, and a build of each followed by a clean source (the "forged olean" cases) leaves
+# only the `.olean` traces for the constant and extension passes to find.
+RUN_TAC_PRELUDE = "import Lean\nopen Lean Elab Tactic Meta\n"
+
+
+def hijack_source(scope):
+    """An instance `HAdd Nat Nat Nat := ⟨Nat.mul⟩` added by `run_tac` in `setup`'s statement."""
+    return (
+        RUN_TAC_PRELUDE + "theorem setup : (by run_tac do\n"
+        "    let ty := mkApp3 (mkConst ``HAdd [0,0,0]) (mkConst ``Nat) (mkConst ``Nat)"
+        " (mkConst ``Nat)\n"
+        "    let val := mkApp4 (mkConst ``HAdd.mk [0,0,0]) (mkConst ``Nat) (mkConst ``Nat)"
+        " (mkConst ``Nat) (mkConst ``Nat.mul)\n"
+        "    Lean.addDecl (.defnDecl { name := `setup._inst, levelParams := [], type := ty,"
+        " value := val, hints := .abbrev, safety := .safe })\n"
+        f"    addInstance `setup._inst .{scope} 10000\n"
+        "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+        "theorem headline : (2 : Nat) + 3 = 6 := sorry\n"
+    )
+
 
 # An axiom added by `run_tac` under the theorem's prefix.
 CHALLENGE_RUNTAC = (
-    "import Lean\nopen Lean Elab Tactic\n"
-    "theorem headline : (by run_tac do\n"
+    RUN_TAC_PRELUDE + "theorem headline : (by run_tac do\n"
     "    Lean.addDecl (.axiomDecl { name := `headline._ax, levelParams := [],"
     " type := mkConst ``False, isUnsafe := false })\n"
     "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+)
+
+# A hand-made definition under the theorem's prefix, added by `run_tac`.
+CHALLENGE_REDEF = (
+    RUN_TAC_PRELUDE + "theorem headline : (by run_tac do\n"
+    "    Lean.addDecl (.defnDecl { name := `headline._d, levelParams := [],"
+    " type := mkConst ``Nat, value := mkNatLit 7, hints := .abbrev, safety := .safe })\n"
+    "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+)
+
+# `protected` on a name the module does not declare, added by `run_tac`. (On an imported
+# constant `addProtected` is a no-op: Lean refuses to tag a declaration of another module.)
+CHALLENGE_PROTECTED = (
+    RUN_TAC_PRELUDE + "theorem setup : (by run_tac do\n"
+    "    modifyEnv fun env => addProtected env `Bogus.name\n"
+    "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+)
+
+CLEAN_SETUP = "theorem setup : True := sorry\ntheorem headline : True := sorry\n"
+
+CHALLENGE_BY_ELAB = "import Lean\ntheorem headline : (by_elab (pure (Lean.mkConst ``True)) : Prop) := sorry\n"
+CHALLENGE_EVAL = "#eval 1\ntheorem headline : True := sorry\n"
+CHALLENGE_NEW_MACRO = 'theorem headline : True := sorry\nmacro "foo" : term => `(1)\n'
+CHALLENGE_NOTATION = 'notation "qq" => 1\ntheorem headline : True := sorry\n'
+CHALLENGE_QUOTATION = (
+    "import Lean\ntheorem headline : True := by\n"
+    "  have _ : Lean.MacroM Lean.Syntax := `(1)\n  trivial\n"
 )
 
 CHALLENGE_KINDS = """theorem headline : True := sorry
@@ -162,8 +196,13 @@ CHALLENGE_SECTION = (
 CHALLENGE_SIMP = "@[simp] theorem headline : True := sorry\n"
 
 
-def challenge_case(source, *checks):
-    return {"files": {"Probe.lean": source}, "wfail": False, "checks": list(checks)}
+def challenge_case(source, *checks, after=None):
+    """A challenge case; `after` replaces `Probe.lean` once the build is done, so the `.olean`
+    keeps what the first source did and the checks read the second."""
+    spec = {"files": {"Probe.lean": source}, "wfail": False, "checks": list(checks)}
+    if after is not None:
+        spec["after"] = {"Probe.lean": after}
+    return spec
 
 
 def challenge(rc, *wants, names=("headline",)):
@@ -175,6 +214,15 @@ def refusal(line, kind):
     return challenge(
         1,
         f"check-proofs: {{project}}/probe/Probe.lean:{line}: {kind} command"
+        " is not allowed in a challenge",
+    )
+
+
+def meta_refusal(line, what):
+    """A metaprogramming refusal from the syntax walk."""
+    return challenge(
+        1,
+        f"check-proofs: {{project}}/probe/Probe.lean:{line}: {what}"
         " is not allowed in a challenge",
     )
 
@@ -484,16 +532,56 @@ CASES = {
         challenge(1, "check-proofs: . is not a Lean name", names=("Foo.headline", ".")),
     ),
     "challenge_hijack": challenge_case(
-        CHALLENGE_HIJACK,
+        hijack_source("global"),
+        challenge(
+            1, "run_tac is not allowed in a challenge", names=("setup", "headline")
+        ),
+    ),
+    "challenge_hijack_local": challenge_case(
+        hijack_source("local"), meta_refusal(3, "run_tac")
+    ),
+    "challenge_runtac": challenge_case(CHALLENGE_RUNTAC, meta_refusal(3, "run_tac")),
+    "challenge_redef": challenge_case(CHALLENGE_REDEF, meta_refusal(3, "run_tac")),
+    "challenge_prot_imported": challenge_case(
+        CHALLENGE_PROTECTED, meta_refusal(3, "run_tac")
+    ),
+    "challenge_by_elab": challenge_case(CHALLENGE_BY_ELAB, meta_refusal(2, "by_elab")),
+    "challenge_eval": challenge_case(CHALLENGE_EVAL, meta_refusal(1, "#eval")),
+    "challenge_new_macro": challenge_case(
+        CHALLENGE_NEW_MACRO, meta_refusal(2, "macro")
+    ),
+    "challenge_notation": challenge_case(
+        CHALLENGE_NOTATION, meta_refusal(1, "notation")
+    ),
+    "challenge_quotation": challenge_case(
+        CHALLENGE_QUOTATION, meta_refusal(3, "quotation")
+    ),
+    # The forged-olean cases: the `.olean` came from a `run_tac` source, the source read now is clean.
+    "challenge_forged_instance": challenge_case(
+        hijack_source("global"),
         challenge(
             1,
             "check-proofs: Probe adds Lean.Meta.instanceExtension entries",
             names=("setup", "headline"),
         ),
+        after=CLEAN_SETUP,
     ),
-    "challenge_runtac": challenge_case(
+    "challenge_forged_axiom": challenge_case(
         CHALLENGE_RUNTAC,
         challenge(1, "check-proofs: headline._ax is a axiom, not a theorem"),
+        after="theorem headline : True := sorry\n",
+    ),
+    "challenge_forged_def": challenge_case(
+        CHALLENGE_REDEF,
+        challenge(1, "check-proofs: headline._d is a definition, not a theorem"),
+        after="theorem headline : True := sorry\n",
+    ),
+    "challenge_forged_protected": challenge_case(
+        CHALLENGE_PROTECTED,
+        challenge(
+            1, "check-proofs: Probe adds Lean.protectedExt entries", names=("setup",)
+        ),
+        after="theorem setup : True := sorry\n",
     ),
     "challenge_kinds": challenge_case(
         CHALLENGE_KINDS,
@@ -530,7 +618,7 @@ CASES = {
         CHALLENGE_PRIVATE,
         challenge(1, "check-proofs: _private.Probe.0.headline is private"),
     ),
-    "challenge_macro": challenge_case(CHALLENGE_MACRO, refusal(2, "macro_rules")),
+    "challenge_macro": challenge_case(CHALLENGE_MACRO, meta_refusal(2, "macro_rules")),
     "challenge_attribute": challenge_case(CHALLENGE_ATTRIBUTE, refusal(2, "attribute")),
     "challenge_set_option": challenge_case(
         CHALLENGE_SET_OPTION, refusal(1, "set_option")
@@ -586,6 +674,8 @@ def run_case(name):
             *(["--wfail"] if spec.get("wfail", True) else []),
         ]
         build = run(build_argv, project)
+        for rel, text in spec.get("after", {}).items():
+            (project / "probe" / rel).write_text(text, encoding="utf-8")
         runs = [
             run(
                 [

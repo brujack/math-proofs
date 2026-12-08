@@ -1696,7 +1696,10 @@ def _parser(root: Path) -> argparse.ArgumentParser:
     only.add_argument(
         "--challenge-preflight",
         metavar="LIB",
-        help="print the stage-1 structural findings (R3, R4 and R7 for this project only); exit 1 if any",
+        help=(
+            "print the stage-1 findings except the README, CLAUDE.md and workflow "
+            "rules (R3, R4 and R7 for this project only); exit 1 if any"
+        ),
     )
     only.add_argument(
         "--src-dir",

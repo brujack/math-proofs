@@ -296,7 +296,8 @@ def codeEvaluatingTermKinds : List (Name × String) :=
 
 /-- The metaprogramming a node is, if any. A `#` command is a node whose first atom is `#` and a
 letter (`#eval`, `#check`, `#print`, `#guard_msgs`, ...). `#[` is a term and stays allowed;
-`#v[` (a `Vector` literal) also starts `#` and a letter, so it is refused too (fail closed). A quotation is any kind whose last component ends in `quot` (probed: `Term.quot`,
+`#v[` (a `Vector` literal) also starts `#` and a letter, so it is refused too (fail closed).
+A quotation is any kind whose last component ends in `quot` (probed: `Term.quot`,
 `Term.precheckedQuot`, `Term.dynamicQuot`, `Tactic.quot`, `Command.quot`). A `Qq` quotation or
 `Qq` macro is any kind under the `Qq` root namespace; Qq is not in the core-only test fixture, so
 that rule is read from Qq's source, not probed. -/

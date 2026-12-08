@@ -1,5 +1,7 @@
 # C1 Proof-Integrity Gate Implementation Plan
 
+> **Status: DONE** — merged as PR #6 (3ec23e9) on 2026-12-08. V1, V2, V4 and V5 verified (PR #6 Test Plan); V3 ran the stub tests on the Studio only, not the Lean probe suites.
+
 spec: docs/superpowers/specs/2026-12-06-proof-integrity-gate-design.md
 scope: PR1
 

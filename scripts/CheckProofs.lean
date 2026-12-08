@@ -171,14 +171,24 @@ def parseOption (arg : String) : Except String (Name × String) :=
     else .ok (key.toName, value)
   | _ => .error s!"malformed option '{arg}': expected <option>=<value>"
 
-unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
-  let mut raw : Options := {}
-  for arg in optArgs do
-    match parseOption arg with
-    | .ok (k, v) => raw := raw.insert k (.ofString v)
-    | .error msg =>
-      IO.eprintln msg
-      return 1
+/-- A source file run through Lean's frontend: where it was, its commands, and whether an error
+message (already printed) came out of the run. -/
+structure Elaborated where
+  path : System.FilePath
+  inputCtx : Parser.InputContext
+  commands : Array Syntax
+  header : Syntax
+  failed : Bool
+
+/-- The line of a position; a node without one is reported at line 0 rather than dropped. -/
+def Elaborated.lineOf (e : Elaborated) (pos : Option String.Pos.Raw) : Nat :=
+  match pos with
+  | some p => (e.inputCtx.fileMap.toPosition p).line
+  | none => 0
+
+/-- Parse and elaborate `<module>`'s source with `raw` typed like `lean -D`, printing every error
+message. `none` means the options were rejected (reported on stderr). -/
+unsafe def elaborateSource (module : Name) (raw : Options) : IO (Option Elaborated) := do
   let path ← findLean (← getSrcSearchPath) module
   let input ← IO.FS.readFile path
   let inputCtx := Parser.mkInputContext input path.toString
@@ -190,21 +200,30 @@ unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
   -- ill-typed value fails with Lean's own message.
   let opts ← try Lean.Language.Lean.reparseOptions raw catch e =>
     IO.eprintln s!"{e}"
-    return 1
+    return none
   let s ← IO.processCommands inputCtx parserState (Command.mkState env messages opts)
-  let mut rc : UInt32 := 0
+  let mut failed := false
   for m in s.commandState.messages.toList do
     if m.severity == .error then
       IO.println (← m.toString)
-      rc := 1
-  let mut found := forbiddenIn header #[]
-  for c in s.commands do
+      failed := true
+  return some { path, inputCtx, commands := s.commands, header, failed }
+
+unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
+  let mut raw : Options := {}
+  for arg in optArgs do
+    match parseOption arg with
+    | .ok (k, v) => raw := raw.insert k (.ofString v)
+    | .error msg =>
+      IO.eprintln msg
+      return 1
+  let some e ← elaborateSource module raw | return 1
+  let mut rc : UInt32 := if e.failed then 1 else 0
+  let mut found := forbiddenIn e.header #[]
+  for c in e.commands do
     found := forbiddenIn c found
   for (pos, what) in found do
-    let line := match pos with
-      | some p => (inputCtx.fileMap.toPosition p).line
-      | none => 0
-    IO.println s!"{path}:{line}: forbidden command {what}"
+    IO.println s!"{e.path}:{e.lineOf pos}: forbidden command {what}"
     rc := 1
   return rc
 
@@ -212,9 +231,10 @@ unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
 
 /-- Constants Lean generates under a theorem: a component starting with `_` below it
 (`<thm>._proof_1`, `<thm>._auto_1`) or a matcher (`<thm>.match_1`). Comparator compares them
-transitively with the theorem. -/
-def isGeneratedUnder (env : Environment) (thm n : Name) : Bool :=
-  thm.isPrefixOf n && n != thm &&
+transitively with the theorem. Only theorems and definitions qualify: an axiom, opaque or
+inductive under the prefix is not compiler-generated and is refused as such. -/
+def isGeneratedUnder (env : Environment) (thm n : Name) (ci : ConstantInfo) : Bool :=
+  thm.isPrefixOf n && n != thm && (ci.isTheorem || ci.isDefinition) &&
     (((n.components.drop thm.getNumParts).any fun c => c.isStr && c.getString!.startsWith "_") ||
       Lean.Meta.isMatcherCore env n)
 
@@ -228,9 +248,15 @@ def constKind : ConstantInfo → String
   | .ctorInfo _   => "constructor"
   | .recInfo _    => "recursor"
 
+/-- Positions in a `declModifiers` node: 0 doc comment, 1 attributes, 2 visibility (`private`),
+3 `protected`, 4 `meta` or `noncomputable`, 5 `unsafe`, 6 `partial` or `nonrec`. A challenge
+theorem may fill 0, 2 and 3. -/
+def attributesIdx : Nat := 1
+def firstDisallowedModifierIdx : Nat := 4
+
 /-- The name a refused command is reported under; `none` for a command a challenge may hold:
-`/-! -/`, `namespace`, `section`, `end`, `open` (not `open ... in`), the end-of-input marker and a `theorem` with at most
-a doc comment and a visibility modifier. -/
+`/-! -/`, `namespace`, `section`, `end`, `open` (not `open ... in`), the end-of-input marker and
+a `theorem` with at most a doc comment, `private` and `protected`. -/
 def challengeRefusal? (stx : Syntax) : Option String :=
   let k := stx.getKind.eraseMacroScopes
   if k == ``Lean.Parser.Command.declaration then
@@ -240,68 +266,104 @@ def challengeRefusal? (stx : Syntax) : Option String :=
       match decl.getKind.getString! with
       | "definition" => some "def"
       | s => some s
-    else if !mods[1].getArgs.isEmpty then some "theorem with attributes"
-    else if (mods.getArgs.extract 3 mods.getNumArgs).any (!·.getArgs.isEmpty) then
+    else if !mods[attributesIdx].getArgs.isEmpty then some "theorem with attributes"
+    else if (mods.getArgs.extract firstDisallowedModifierIdx mods.getNumArgs).any
+        (!·.getArgs.isEmpty) then
       some "theorem with modifiers"
     else none
   else if k.getPrefix == `Lean.Parser.Command &&
       ["moduleDoc", "namespace", "section", "end", "open", "eoi"].contains k.getString! then none
   else some k.getString!
 
-unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := do
-  let path ← findLean (← getSrcSearchPath) module
-  let input ← IO.FS.readFile path
-  let inputCtx := Parser.mkInputContext input path.toString
-  let (header, parserState, messages) ← Parser.parseHeader inputCtx
-  enableInitializersExecution
-  let (env, messages) ← processHeader header {} messages inputCtx (mainModule := module)
-  let s ← IO.processCommands inputCtx parserState (Command.mkState env messages {})
-  let mut rc : UInt32 := 0
-  for m in s.commandState.messages.toList do
-    if m.severity == .error then
-      IO.println (← m.toString)
-      rc := 1
-  for c in s.commands do
-    if let some kind := challengeRefusal? c then
-      let line := match c.getPos? with
-        | some p => (inputCtx.fileMap.toPosition p).line
-        | none => 0
-      IO.println s!"check-proofs: {path}:{line}: {kind} command is not allowed in a challenge"
-      rc := 1
-  if rc != 0 then return rc
-  -- Private level, so a private constant is visible to be refused; extensions are loaded because
-  -- `isMatcherCore` reads the matcher extension. Importing clears the initializer flag, so the
-  -- second import sets it again.
-  enableInitializersExecution
-  let lenv ← importModules #[{module}] {} (loadExts := true) (level := .private)
-  let some idx := lenv.getModuleIdx? module
-    | throw <| IO.userError s!"module {module} is not in its own environment"
-  let some data := lenv.header.moduleData[idx.toNat]?
-    | throw <| IO.userError s!"no module data for {module}"
-  let names := wanted.map String.toName
+/-- Findings of the syntax pass: every command a challenge may not hold. -/
+def commandFindings (e : Elaborated) : Array String :=
+  e.commands.filterMap fun c => (challengeRefusal? c).map fun kind =>
+    s!"check-proofs: {e.path}:{e.lineOf c.getPos?}: {kind} command is not allowed in a challenge"
+
+/-- Findings of the constant pass over the module's own constants, and how many of the given
+theorems were declared. -/
+def constantFindings (env : Environment) (constNames : Array Name) (names : List Name) :
+    Array String × Nat := Id.run do
+  let mut out : Array String := #[]
   let mut declared : NameSet := {}
-  for n in data.constNames do
+  for n in constNames do
+    let some ci := env.find? n
+      | out := out.push s!"check-proofs: {n} not found in its own environment"
+        continue
     if isPrivateName n then
-      IO.println s!"check-proofs: {n} is private"
-      rc := 1
-    else if names.any (isGeneratedUnder lenv · n) then
+      out := out.push s!"check-proofs: {n} is private"
+    else if names.any (isGeneratedUnder env · n ci) then
       continue
-    else match lenv.find? n with
-      | some (.thmInfo _) =>
-        if names.contains n then declared := declared.insert n
-        else
-          IO.println s!"check-proofs: {n} is a theorem but not in theorem_names"
-          rc := 1
-      | some ci =>
-        IO.println s!"check-proofs: {n} is a {constKind ci}, not a theorem"
-        rc := 1
-      | none => throw <| IO.userError s!"constant {n} of {module} not found"
+    else if ci.isTheorem then
+      if names.contains n then declared := declared.insert n
+      else out := out.push s!"check-proofs: {n} is a theorem but not in theorem_names"
+    else
+      out := out.push s!"check-proofs: {n} is a {constKind ci}, not a theorem"
   for n in names do
     unless declared.contains n do
-      IO.println s!"check-proofs: {n} is in theorem_names but not declared"
-      rc := 1
-  if rc == 0 then IO.println s!"challenge {module} {declared.size} theorems"
-  return rc
+      out := out.push s!"check-proofs: {n} is in theorem_names but not declared"
+  return (out, declared.size)
+
+/-- Extensions whose entries a faithful challenge may add, by user-facing name (a private
+extension's mangled prefix is stripped). Every other persistent extension holding an entry for
+the module is a refusal: an instance, notation, macro, simp lemma, attribute or initializer added
+from inside a statement (for example by `run_tac`) lands in one. Each entry below is written by
+elaborating an allowed theorem, not by anything the author can add. -/
+def allowedExtensions : List Name := [
+  -- source position of every declaration
+  `Lean.declRangeExt,
+  -- doc comments of declarations and of the module
+  `Lean.docStringExt, `Lean.moduleDocExt,
+  -- the namespaces of the declared names, and `protected` (allowed on a theorem; it changes name
+  -- resolution only)
+  `Lean.namespacesExt, `Lean.protectedExt,
+  -- the matcher a `match` in a statement creates, with the attributes Lean gives it
+  `Lean.Meta.Match.Extension.extension, `reducibilityCore, `Lean.Compiler.inlineAttrs,
+  -- bookkeeping Lean writes for every module: axioms used (`sorry` in a challenge), package,
+  -- imported modules used, deprecation marker
+  `Lean.exportedAxiomsExt, `Lean.modPkgExt, `Lean.extraModUses, `Lean.deprecatedModuleExt]
+
+/-- Findings of the extension pass: every persistent environment extension, off the allow-list,
+that holds an entry for the module. -/
+def extensionFindings (env : Environment) (idx : ModuleIdx) (module : Name) :
+    IO (Array String) := do
+  let mut out : Array String := #[]
+  for ext in (← persistentEnvExtensionsRef.get) do
+    unless allowedExtensions.contains (privateToUserName ext.name) || (ext.getModuleEntries env idx).isEmpty do
+      out := out.push s!"check-proofs: {module} adds {ext.name} entries"
+  return out
+
+unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := do
+  if wanted.isEmpty then
+    IO.println "check-proofs: challenge needs at least one theorem name"
+    return 1
+  let names := wanted.map String.toName
+  let mut bad := false
+  for (arg, n) in wanted.zip names do
+    if n.isAnonymous then
+      IO.println s!"check-proofs: {arg} is not a Lean name"
+      bad := true
+  if bad then return 1
+  let some e ← elaborateSource module {} | return 1
+  let findings := commandFindings e
+  findings.forM IO.println
+  if e.failed || !findings.isEmpty then return 1
+  -- Private level, so a private constant is visible to be refused; extensions are loaded because
+  -- `isMatcherCore` and the extension pass read them. Importing clears the initializer flag, so
+  -- the second import sets it again.
+  enableInitializersExecution
+  let env ← importModules #[{module}] {} (loadExts := true) (level := .private)
+  let some idx := env.getModuleIdx? module
+    | throw <| IO.userError s!"module {module} is not in its own environment"
+  let some data := env.header.moduleData[idx.toNat]?
+    | throw <| IO.userError s!"no module data for {module}"
+  let (constFindings, declared) := constantFindings env data.constNames names
+  let extFindings ← extensionFindings env idx module
+  (constFindings ++ extFindings).forM IO.println
+  if constFindings.isEmpty && extFindings.isEmpty then
+    IO.println s!"challenge {module} {declared} theorems"
+    return 0
+  return 1
 
 /-- Is `file` under `dir`, comparing canonical paths (symlinks resolved on both sides)? A path
 that cannot be resolved is not inside. -/

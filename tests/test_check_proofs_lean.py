@@ -123,6 +123,42 @@ CHALLENGE_SET_OPTION = (
     "set_option autoImplicit false\ntheorem headline : True := sorry\n"
 )
 CHALLENGE_OPEN_IN = "open Nat in\ntheorem headline : succ 0 = 1 := sorry\n"
+# An instance added by `run_tac` inside a statement: no command shows it, only an extension does.
+CHALLENGE_HIJACK = (
+    "import Lean\nopen Lean Elab Tactic Meta\n"
+    "theorem setup : (by run_tac do\n"
+    "    let ty := mkApp3 (mkConst ``HAdd [0,0,0]) (mkConst ``Nat) (mkConst ``Nat) (mkConst ``Nat)\n"
+    "    let val := mkApp4 (mkConst ``HAdd.mk [0,0,0]) (mkConst ``Nat) (mkConst ``Nat)"
+    " (mkConst ``Nat) (mkConst ``Nat.mul)\n"
+    "    Lean.addDecl (.defnDecl { name := `setup._inst, levelParams := [], type := ty,"
+    " value := val, hints := .abbrev, safety := .safe })\n"
+    "    addInstance `setup._inst .global 10000\n"
+    "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+    "theorem headline : (2 : Nat) + 3 = 6 := sorry\n"
+)
+
+# An axiom added by `run_tac` under the theorem's prefix.
+CHALLENGE_RUNTAC = (
+    "import Lean\nopen Lean Elab Tactic\n"
+    "theorem headline : (by run_tac do\n"
+    "    Lean.addDecl (.axiomDecl { name := `headline._ax, levelParams := [],"
+    " type := mkConst ``False, isUnsafe := false })\n"
+    "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
+)
+
+CHALLENGE_KINDS = """theorem headline : True := sorry
+where foo : Nat := 0
+
+theorem other (n : Nat) : (match n with | 0 => 1 | _ => 1) = 1 := sorry
+"""
+
+CHALLENGE_MODIFIERS = "nonrec theorem headline : True := sorry\n"
+CHALLENGE_UNDERSCORE = (
+    "theorem headline : True := sorry\ntheorem A._x : True := sorry\n"
+)
+CHALLENGE_SECTION = (
+    "namespace A\nsection\nprotected theorem headline : True := sorry\nend\nend A\n"
+)
 CHALLENGE_SIMP = "@[simp] theorem headline : True := sorry\n"
 
 
@@ -135,9 +171,11 @@ def challenge(rc, *wants, names=("headline",)):
 
 
 def refusal(line, kind):
+    """A command refusal; `{project}` stands for the temp project, so the whole prefix is checked."""
     return challenge(
         1,
-        f"Probe.lean:{line}: {kind} command is not allowed in a challenge",
+        f"check-proofs: {{project}}/probe/Probe.lean:{line}: {kind} command"
+        " is not allowed in a challenge",
     )
 
 
@@ -440,6 +478,42 @@ CASES = {
             args=("Foo.headline",),
             root="elsewhere",
         ),
+        challenge(
+            1, "check-proofs: challenge needs at least one theorem name", names=()
+        ),
+        challenge(1, "check-proofs: . is not a Lean name", names=("Foo.headline", ".")),
+    ),
+    "challenge_hijack": challenge_case(
+        CHALLENGE_HIJACK,
+        challenge(
+            1,
+            "check-proofs: Probe adds Lean.Meta.instanceExtension entries",
+            names=("setup", "headline"),
+        ),
+    ),
+    "challenge_runtac": challenge_case(
+        CHALLENGE_RUNTAC,
+        challenge(1, "check-proofs: headline._ax is a axiom, not a theorem"),
+    ),
+    "challenge_kinds": challenge_case(
+        CHALLENGE_KINDS,
+        challenge(
+            1,
+            "check-proofs: headline.foo is a definition, not a theorem",
+            "check-proofs: other is a theorem but not in theorem_names",
+            "check-proofs: other.match_1 is a definition, not a theorem",
+        ),
+    ),
+    "challenge_modifiers": challenge_case(
+        CHALLENGE_MODIFIERS, refusal(1, "theorem with modifiers")
+    ),
+    "challenge_underscore": challenge_case(
+        CHALLENGE_UNDERSCORE,
+        challenge(1, "check-proofs: A._x is a theorem but not in theorem_names"),
+    ),
+    "challenge_section": challenge_case(
+        CHALLENGE_SECTION,
+        challenge(0, "challenge Probe 1 theorems", names=("A.headline",)),
     ),
     "challenge_match": challenge_case(
         CHALLENGE_MATCH, challenge(0, "challenge Probe 1 theorems")
@@ -529,7 +603,7 @@ def run_case(name):
             )
             for c in spec["checks"]
         ]
-    return {"build": build, "runs": runs}
+    return {"build": build, "runs": runs, "project": str(project)}
 
 
 @unittest.skipIf(
@@ -559,7 +633,9 @@ class CheckProofsLean(unittest.TestCase):
             shown = f"{name} {check.mode} {check.module} {check.args}: rc={rc}\nstdout:\n{out}\nstderr:\n{err}"
             self.assertEqual(rc, check.rc, shown)
             for want in check.wants:
-                self.assertIn(want, out + err, shown)
+                self.assertIn(
+                    want.replace("{project}", result["project"]), out + err, shown
+                )
             if check.exact is not None:
                 self.assertEqual(out, check.exact, shown)
 

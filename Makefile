@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build test test-python test-hooks install-hooks
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs test test-python test-hooks install-hooks
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -130,7 +130,10 @@ test-hooks:
 	fi; \
 	$(NOGIT) "$$bats_bin" --recursive tests/scripts
 
-test: lint test-hooks test-python build
+# The integrity gate: replay, axiom and syntax checks of every module (scripts/check-proofs.sh).
+check-proofs:
+	$(NOGIT) bash scripts/check-proofs.sh . $(LIB)
+test: lint test-hooks test-python build check-proofs
 
 install-hooks:
 	cp scripts/pre-commit .git/hooks/pre-commit

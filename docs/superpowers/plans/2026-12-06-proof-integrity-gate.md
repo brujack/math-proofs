@@ -94,7 +94,7 @@ description: Lean program with replay and axioms modes plus the core-only probe 
 role: executor
 model: sonnet
 tdd: required
-requirements: [R5]
+requirements: [R5, R17]
 acceptance:
   - cmd: python3 -m unittest tests.test_check_proofs_lean -v
     exit_code: 0
@@ -119,6 +119,8 @@ depends_on: []
 Fixture: `lakefile.toml` (`name = "probe"`, `defaultTargets = ["Probe"]`, `[[lean_lib]] name = "Probe"`, `srcDir = "probe"`, `globs = ["Probe.*"]`), `lean-toolchain` copied from root, `lake-manifest.json` from `lake update` in a temp copy (no packages), `probe/Probe.lean` = `theorem good : 1 + 1 = 2 := rfl`.
 
 `tests/test_check_proofs_lean.py` (skip with reason when `lake` is absent and `CI` unset; fail when `CI` set): per case, copy fixture to a temp dir, write case files, `lake build` there (GIT_* stripped), run each mode directly. Cases: clean (replay rc 0 `replayed Probe`; axioms rc 0 `declarations Probe 1`), axiom used, native, kernel bypass (replay rc 1 `(kernel) declaration type mismatch`; build rc 0 shown), prelude shadow, module private axiom/native, empty (axioms rc 0 count 0), prefix (`Probe` root + `Probe.Sub`: `replay Probe` prints only `replayed Probe`). Run cases in parallel (`concurrent.futures`).
+
+`syntax` mode (R17, added in Phase 2): parse the module's source with Lean's own frontend after importing its imports (in-file `macro`/`syntax` honoured), and print `<path>:<line>: forbidden command <what>` for `example`, `axiom`, the `unsafe` modifier, a `prelude` header and `set_option debug.skipKernelTC`; exit 1 on any finding or parse error. Tests add `example_cmd`, `unsafe_decl` and `local_syntax` cases.
 
 **Interfaces:** Produces the CLI above and its output lines, consumed by Task 4.
 
@@ -219,3 +221,10 @@ Fresh reviewer, 2026-12-06: CLEAR 5, CONFLICT 0, UNCLEAR 0. No revision needed.
 - N3 CLEAR.
 - N4 CLEAR: probe tests build in temp copies; Task 4's `make test` runs in the worktree, not the main checkout.
 - N5 CLEAR: no auto-merge job is added; Task 5 only extends the template's `paths`.
+
+## Phase 2 scope changes
+
+- **Task 1:** R15 amended twice during review (manifest mathlib pin, then a full manifest allow-list); fixed in three review rounds.
+- **Task 2:** after three review rounds found 2, 3 and 4 bypasses of a comment/string-blanking lexer (premise "a context-free lexer can tell Lean code from strings" refuted on Lean 4.36.0 with in-file `macro ... noWs`), the operator moved the `example`/`axiom`/`unsafe`/`prelude` ban to Lean's parser (R17, Task 3 `syntax` mode). Task 2 is reduced to a raw-text pre-filter (amended R8) with no blanking.
+- **Task 3:** gains the `syntax` mode (R17). Task 4 runs three processes per module (amended R4) and the R12 probes gain `example_cmd`, `unsafe_decl` and `local_syntax`.
+

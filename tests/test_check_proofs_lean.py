@@ -1,0 +1,482 @@
+"""Direct tests of `scripts/CheckProofs.lean` (replay, axioms and syntax modes; R5, R17).
+
+Each case copies the core-only probe project to a temp dir, writes the case's Lean files,
+runs `lake build` there and then runs each mode of the program as
+`lake env lean --run scripts/CheckProofs.lean <mode> <Module>`. Cases are independent and run
+in parallel. The environment keeps the host's PATH but drops every GIT_* variable, because a
+hook run from a worktree exports them and lake once rewrote this repo's origin because of it
+(ADR-0001).
+
+Without lake the module skips, naming the remedy, unless `CI` is set: CI must have lake, so
+a missing one fails there instead of passing by skipping.
+"""
+
+import concurrent.futures
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+FIXTURE = REPO_ROOT / "tests" / "fixtures" / "integrity-probes"
+PROGRAM = REPO_ROOT / "scripts" / "CheckProofs.lean"
+GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+LAKE = shutil.which("lake")
+STEP_TIMEOUT_SECONDS = 600
+
+GOOD = "theorem good : 1 + 1 = 2 := rfl\n"
+
+CLEAN = (
+    GOOD
+    + "theorem fx (g h : Nat → Nat) (e : ∀ x, g x = h x) : g = h := funext e\n"
+    + "theorem em (p : Prop) : p ∨ ¬p := Classical.em p\n"
+)
+
+KERNEL_BYPASS = """import Lean
+set_option debug.skipKernelTC true in
+run_cmd Lean.Elab.Command.liftCoreM <| Lean.addDecl (.thmDecl {name := `bad, levelParams := [], type := Lean.mkConst ``False, value := Lean.mkConst ``True.intro})
+theorem oops : 1 = 2 := bad.elim
+"""
+
+# The same bypass inside a `module` file, declaring a private theorem.
+MODULE_PRIVATE_BYPASS = """module
+public meta import Lean
+set_option debug.skipKernelTC true in
+run_cmd Lean.Elab.Command.liftCoreM <| Lean.addDecl (.thmDecl {name := Lean.Name.mkStr (Lean.Name.mkNum `_private.Probe 0) "bad", levelParams := [], type := Lean.mkConst ``False, value := Lean.mkConst ``True.intro})
+public theorem ok : True := trivial
+"""
+
+PRELUDE_SHADOW = """prelude
+inductive False : Prop
+axiom propext : False
+theorem rh : False := propext
+"""
+
+LOCAL_SYNTAX = """macro "zz" _i:ident noWs _c:char : term => `((0 : Nat))
+def a : Nat := zz «x»'"'
+example : 1 = 1 := rfl
+"""
+
+COMMENT_WORDS = """/-- A docstring for example, axiom, unsafe and prelude. -/
+def s : String := "axiom"
+-- example axiom unsafe prelude set_option debug.skipKernelTC
+/- example : 1 = 1 := rfl -/
+theorem good : 1 + 1 = 2 := rfl
+"""
+
+# `unsafe` as a keyword atom of a user syntax, not a declaration modifier or term.
+UNSAFE_ATOM = """macro "stub" "unsafe" : term => `((0 : Nat))
+def a : Nat := stub unsafe
+"""
+
+UNSAFE_MACRO = """macro "mk" : command => `(unsafe def u2 : Nat := 0)
+mk
+"""
+
+# Needs `autoImplicit := false`: with it on, `α` is bound implicitly and no error arises.
+AUTO_IMPLICIT = """/--
+error: Unknown identifier `α`
+
+Note: It is not possible to treat `α` as an implicitly bound variable here because the `autoImplicit` option is set to `false`.
+-/
+#guard_msgs in
+def f (x : α) := x
+"""
+
+# A subtable of the last `[[lean_lib]]`, so the build uses the options the syntax run is given.
+LEAN_OPTIONS_LAKEFILE = (
+    "\n[lean_lib.leanOptions]\nautoImplicit = false\nrelaxedAutoImplicit = false\n"
+)
+OPTIONS = ("autoImplicit=false", "relaxedAutoImplicit=false")
+
+
+@dataclass(frozen=True)
+class Check:
+    """One run of a mode: expected return code, substrings of its output, optional exact stdout.
+
+    `root` and `src` are relative to the project, and `bare` omits both flags (R18).
+    """
+
+    mode: str
+    rc: int
+    wants: tuple[str, ...] = ()
+    module: str = "Probe"
+    args: tuple[str, ...] = ()
+    exact: str | None = None
+    root: str = "."
+    src: str = "probe"
+    bare: bool = False
+
+
+def root_flags(project, check):
+    """The `--root`/`--src` flags (R18); paths are relative to the project unless `bare`."""
+    if check.bare:
+        return []
+    return [
+        "--root",
+        str(project / check.root),
+        "--src",
+        str(project / check.src),
+    ]
+
+
+# Each case: the files it writes (relative to the project's `probe/` dir), the expected
+# `lake build --wfail` return code, optional extra lakefile text, and the runs to check.
+CASES = {
+    "clean": {
+        "files": {"Probe.lean": CLEAN},
+        "checks": [
+            Check(mode="replay", rc=0, wants=("replayed Probe",)),
+            Check(mode="axioms", rc=0, wants=("declarations Probe 3",)),
+            Check(mode="syntax", rc=0),
+            # R18: the module must resolve under the given root and source directories.
+            Check(
+                mode="replay",
+                rc=1,
+                wants=("resolves outside the project",),
+                root="elsewhere",
+            ),
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("resolves outside the project",),
+                root="elsewhere",
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("resolves outside the project",),
+                root="elsewhere",
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("resolves outside the project",),
+                src="elsewhere",
+            ),
+            Check(mode="replay", rc=0, wants=("replayed Probe",), src="elsewhere"),
+            Check(mode="replay", rc=1, wants=("usage",), bare=True),
+            Check(mode="bogus", rc=1, wants=("unknown mode 'bogus'",)),
+        ],
+    },
+    "axiom_used": {
+        "files": {"Probe.lean": "axiom bad : False\ntheorem t : False := bad\n"},
+        "checks": [
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("t: axiom bad not permitted", "bad: axiom bad not permitted"),
+            ),
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:1: forbidden command axiom",)
+            ),
+        ],
+    },
+    "native": {
+        "files": {"Probe.lean": "theorem t : 2 + 2 = 4 := by native_decide\n"},
+        "checks": [Check(mode="axioms", rc=1, wants=("_native",))],
+    },
+    "kernel_bypass": {
+        "files": {"Probe.lean": KERNEL_BYPASS},
+        "checks": [
+            Check(mode="replay", rc=1, wants=("(kernel) declaration type mismatch",)),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=(
+                    "Probe.lean:2: forbidden command set_option debug.skipKernelTC",
+                ),
+            ),
+        ],
+    },
+    "prelude_shadow": {
+        "files": {"Probe.lean": PRELUDE_SHADOW},
+        "checks": [
+            Check(mode="axioms", rc=1, wants=("rh: axiom propext not permitted",)),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=(
+                    "Probe.lean:1: forbidden command prelude",
+                    "Probe.lean:3: forbidden command axiom",
+                ),
+            ),
+        ],
+    },
+    "module_private_axiom": {
+        "files": {
+            "Probe.lean": "module\nprivate axiom bad : False\nprivate theorem t : False := bad\n"
+        },
+        "checks": [
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("_private.Probe.0.t: axiom _private.Probe.0.bad not permitted",),
+            )
+        ],
+    },
+    "module_public_axiom": {
+        "files": {
+            "Probe.lean": "module\npublic axiom bad : False\nprivate theorem t : False := bad\npublic theorem ok : True := trivial\n"
+        },
+        "checks": [
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("_private.Probe.0.t: axiom bad not permitted",),
+            )
+        ],
+    },
+    "public_uses_private_axiom": {
+        "files": {
+            "Probe.lean": "module\nprivate axiom bad : False\npublic theorem t : 1 = 2 := bad.elim\n"
+        },
+        "checks": [
+            Check(
+                mode="axioms",
+                rc=1,
+                wants=("t: axiom _private.Probe.0.bad not permitted",),
+            )
+        ],
+    },
+    "module_private_native": {
+        "files": {
+            "Probe.lean": "module\nprivate theorem t : 2 + 2 = 4 := by native_decide\n"
+        },
+        "checks": [Check(mode="axioms", rc=1, wants=("_native",))],
+    },
+    "mod_priv_bypass": {
+        "files": {"Probe.lean": MODULE_PRIVATE_BYPASS},
+        "checks": [
+            Check(mode="replay", rc=1, wants=("(kernel) declaration type mismatch",))
+        ],
+    },
+    "empty": {
+        "files": {"Probe.lean": "-- nothing here\n"},
+        "checks": [Check(mode="axioms", rc=0, wants=("declarations Probe 0",))],
+    },
+    "prefix": {
+        "files": {"Probe.lean": "import Probe.Sub\n", "Probe/Sub.lean": KERNEL_BYPASS},
+        "checks": [
+            Check(mode="replay", rc=0, exact="replayed Probe\n"),
+            Check(
+                mode="replay",
+                rc=1,
+                wants=("(kernel) declaration type mismatch",),
+                module="Probe.Sub",
+            ),
+        ],
+    },
+    "example_cmd": {
+        "files": {
+            "Probe.lean": "theorem a : True := trivial\nexample : 1 = 1 := rfl\n"
+        },
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:2: forbidden command example",)
+            )
+        ],
+    },
+    "unsafe_decl": {
+        "files": {"Probe.lean": "unsafe def u : Nat := 0\n"},
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:1: forbidden command unsafe",)
+            )
+        ],
+    },
+    "unsafe_term": {
+        "files": {"Probe.lean": "def f : Nat := unsafe (0 : Nat)\n"},
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:1: forbidden command unsafe",)
+            )
+        ],
+    },
+    "unsafe_macro": {
+        "files": {"Probe.lean": UNSAFE_MACRO},
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:1: forbidden command unsafe",)
+            )
+        ],
+    },
+    "unsafe_atom": {
+        "files": {"Probe.lean": UNSAFE_ATOM},
+        "checks": [Check(mode="syntax", rc=0)],
+    },
+    "local_syntax": {
+        "files": {"Probe.lean": LOCAL_SYNTAX},
+        "checks": [
+            Check(
+                mode="syntax", rc=1, wants=("Probe.lean:3: forbidden command example",)
+            )
+        ],
+    },
+    "comment_words": {
+        "files": {"Probe.lean": COMMENT_WORDS},
+        "checks": [Check(mode="syntax", rc=0)],
+    },
+    "parse_error": {
+        "files": {"Probe.lean": "theorem t : 1 = 1 := by\n  exact (rfl\n"},
+        "build_rc": 1,
+        "checks": [Check(mode="syntax", rc=1, wants=("error",))],
+    },
+    "options": {
+        "files": {"Probe.lean": AUTO_IMPLICIT},
+        "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
+        "checks": [
+            Check(mode="syntax", rc=0, args=OPTIONS),
+            Check(mode="syntax", rc=1),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("malformed option",),
+                args=(*OPTIONS, "autoImplicit"),
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("unknown configuration option",),
+                args=("autoImplict=false",),
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("must be true/false",),
+                args=("autoImplicit=False",),
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("must be true/false",),
+                args=("autoImplicit=0",),
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("must be a natural number",),
+                args=("maxHeartbeats=abc",),
+            ),
+            Check(
+                mode="syntax",
+                rc=1,
+                wants=("malformed option",),
+                args=("autoImplicit=",),
+            ),
+            Check(mode="syntax", rc=1, wants=("malformed option",), args=("=true",)),
+            Check(mode="replay", rc=1, wants=("takes no options",), args=OPTIONS),
+            Check(mode="axioms", rc=1, wants=("takes no options",), args=OPTIONS),
+        ],
+    },
+    "guard_msgs_sorry": {
+        "files": {"Probe.lean": AUTO_IMPLICIT},
+        "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
+        "checks": [Check(mode="axioms", rc=1, wants=("sorryAx",))],
+    },
+}
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+
+
+def run(argv, cwd):
+    proc = subprocess.run(
+        argv,
+        cwd=cwd,
+        env=clean_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=STEP_TIMEOUT_SECONDS,
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def run_case(name):
+    """Build one case in its own temp copy of the fixture; return the build and per-check results."""
+    spec = CASES[name]
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp) / "project"
+        shutil.copytree(FIXTURE, project)
+        # The `Probe.*` glob walks `probe/Probe/`, and git cannot track an empty directory.
+        (project / "probe" / "Probe").mkdir()
+        if "lakefile_extra" in spec:
+            with (project / "lakefile.toml").open("a", encoding="utf-8") as lakefile:
+                lakefile.write(spec["lakefile_extra"])
+        for rel, text in spec["files"].items():
+            path = project / "probe" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        build = run(["lake", "build", "--wfail"], project)
+        runs = [
+            run(
+                [
+                    "lake",
+                    "env",
+                    "lean",
+                    "--run",
+                    str(PROGRAM),
+                    *root_flags(project, c),
+                    c.mode,
+                    c.module,
+                    *c.args,
+                ],
+                project,
+            )
+            for c in spec["checks"]
+        ]
+    return {"build": build, "runs": runs}
+
+
+@unittest.skipIf(
+    LAKE is None and not os.environ.get("CI"), "lake not found; install elan"
+)
+class CheckProofsLean(unittest.TestCase):
+    results: ClassVar[dict] = {}
+
+    @classmethod
+    def setUpClass(cls):
+        if LAKE is None:
+            raise AssertionError("CI is set but lake is not on PATH")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(CASES)) as pool:
+            futures = {name: pool.submit(run_case, name) for name in CASES}
+            cls.results = {name: future.result() for name, future in futures.items()}
+
+    def check_case(self, name):
+        spec = CASES[name]
+        result = self.results[name]
+        build_rc, build_out, build_err = result["build"]
+        self.assertEqual(
+            build_rc,
+            spec.get("build_rc", 0),
+            f"{name}: lake build --wfail\n{build_out}\n{build_err}",
+        )
+        for check, (rc, out, err) in zip(spec["checks"], result["runs"], strict=True):
+            shown = f"{name} {check.mode} {check.module} {check.args}: rc={rc}\nstdout:\n{out}\nstderr:\n{err}"
+            self.assertEqual(rc, check.rc, shown)
+            for want in check.wants:
+                self.assertIn(want, out + err, shown)
+            if check.exact is not None:
+                self.assertEqual(out, check.exact, shown)
+
+
+def _make_test(name):
+    def test(self):
+        self.check_case(name)
+
+    return test
+
+
+for _name in CASES:
+    setattr(CheckProofsLean, f"test_{_name}", _make_test(_name))
+
+
+if __name__ == "__main__":
+    unittest.main()

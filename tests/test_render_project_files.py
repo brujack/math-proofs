@@ -113,6 +113,9 @@ class RenderTests(unittest.TestCase):
                 "Makefile",
                 "scripts/templates/project.yml",
                 "scripts/check_project_readmes.py",
+                "scripts/check-proofs.sh",
+                "scripts/CheckProofs.lean",
+                "tests/fixtures/integrity-probes/**",
                 ".github/actions/install-elan/**",
                 ".github/workflows/fermat-little.yml",
             ],
@@ -124,14 +127,16 @@ class RenderTests(unittest.TestCase):
         run(self.root, "--write")
         doc = yaml.safe_load(self.workflow("fermat-little").read_text(encoding="utf-8"))
         steps = doc["jobs"]["test"]["steps"]
-        self.assertEqual(len(steps), 4)
+        self.assertEqual(len(steps), 5)
         self.assertTrue(steps[0]["uses"].startswith("actions/checkout@"))
         self.assertRegex(steps[0]["uses"], r"@[0-9a-f]{40}$")
         self.assertEqual(steps[0]["with"], {"persist-credentials": False})
         self.assertEqual(steps[1]["uses"], "./.github/actions/install-elan")
         self.assertEqual(steps[2]["run"], "make build LIB=FermatLittle")
+        self.assertEqual(steps[3]["name"], "Check proof integrity")
+        self.assertEqual(steps[3]["run"], "make check-proofs LIB=FermatLittle")
         self.assertEqual(
-            steps[3]["run"],
+            steps[4]["run"],
             "python3 scripts/check_project_readmes.py --project fermat-little",
         )
 

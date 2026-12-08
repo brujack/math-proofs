@@ -17,6 +17,7 @@ Standard library only.
 """
 
 import argparse
+import bisect
 import json
 import logging
 import os
@@ -28,7 +29,7 @@ import sys
 import traceback
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import tomllib
 
@@ -38,6 +39,7 @@ PROJECT_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # Workflows that belong to the repo rather than to a project.
 REPO_WORKFLOWS = frozenset({"ci", "ci-gate", "scripts"})
 TABLE_HEADING = "### From math to Lean"
+GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 
 LINK_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -195,6 +197,345 @@ def _valid_lib(lib: str, src: str) -> bool:
     return PROJECT_RE.fullmatch(src) is not None and lib_name(src) == lib
 
 
+RESERVED_LIBS = frozenset({"Init", "Std", "Lean", "Lake", "Mathlib"})
+IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+MATHLIB_REV_RE = re.compile(r"[0-9a-f]{40}")
+# Not part of a library, so never compiled by `lake build` of one; exempt from the
+# orphan rule: the fixtures hold deliberate probes and CheckProofs.lean is the gate's own.
+ORPHAN_EXEMPT_PREFIX = "tests/fixtures/"
+ORPHAN_EXEMPT_FILES = frozenset({"scripts/CheckProofs.lean"})
+
+
+def _lib_findings(
+    libs: list[tuple[str, str]], entries: list[dict[str, object]]
+) -> list[str]:
+    """Reserved library names (a library named `Lean` would shadow the toolchain's)
+    and the exact `globs` that make Lake compile every module under `<Lib>.*`."""
+    findings = [
+        f"lakefile.toml: library name {lib} is reserved"
+        for lib, _ in libs
+        if lib in RESERVED_LIBS
+    ]
+    findings += [
+        f'lakefile.toml: library {entry["name"]} must declare globs = ["{entry["name"]}.*"]'
+        for entry in entries
+        if entry.get("globs") != [f"{entry['name']}.*"]
+    ]
+    return findings
+
+
+def _tracked_lean_files(root: Path) -> list[str]:
+    """`git ls-files '*.lean'` of `root`, without the repository variables a hook
+    exports; a root that is not a git repository is a usage error."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--", "*.lean"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+    except OSError as err:
+        raise InputError(f"cannot run git: {err}") from err
+    if done.returncode != 0:
+        detail = done.stderr.decode("utf-8", "replace").strip()
+        raise InputError(f"git ls-files failed in {root}: {detail}")
+    return [os.fsdecode(p) for p in done.stdout.split(b"\0") if p]
+
+
+def _printable(path: str) -> str:
+    """`path` with undecodable bytes shown as `\\udcXX` escapes, so a finding about a
+    non-UTF-8 filename can be printed."""
+    return path.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _in_library(path: str, lib: str, src: str) -> bool:
+    # srcDir "." is already a layout finding (`_valid_lib`), so it needs no case here.
+    base = f"{src}/"
+    return path == f"{base}{lib}.lean" or path.startswith(f"{base}{lib}/")
+
+
+def _module_dir_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """`globs = ["<Lib>.*"]` makes Lake fail when `<srcDir>/<Lib>/` does not exist
+    and git cannot track an empty directory, so each library needs a tracked module
+    under it."""
+    tracked = _tracked_lean_files(root)
+    return [
+        f"lakefile.toml: library {lib} needs at least one module under {src}/{lib}/; "
+        f'globs = ["{lib}.*"] requires the directory'
+        for lib, src in libs
+        if not any(path.startswith(f"{src}/{lib}/") for path in tracked)
+    ]
+
+
+def _plain_identifier_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """Lake takes a module's name from its path, so a tracked `.lean` file of a
+    library whose path (below the srcDir, `.lean` dropped) has a component that is
+    not a plain Lean identifier is refused: a newline or space in a directory name
+    can hide a module from any line- or word-split listing. Only `<srcDir>/<Lib>.lean`
+    and `<srcDir>/<Lib>/` are examined; the project's README.md and CLAUDE.md are
+    not modules."""
+    findings = []
+    for path in _tracked_lean_files(root):
+        for lib, src in libs:
+            if not _in_library(path, lib, src):
+                continue
+            parts = path.removeprefix(f"{src}/").removesuffix(".lean").split("/")
+            if not all(IDENTIFIER_RE.fullmatch(part) for part in parts):
+                findings.append(
+                    f"{path!r}: path component is not a plain Lean identifier"
+                )
+            break
+    return findings
+
+
+def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    return [
+        f"{_printable(path)}: .lean file outside every library; it would never be "
+        "compiled or checked"
+        for path in _tracked_lean_files(root)
+        if not path.startswith(ORPHAN_EXEMPT_PREFIX)
+        and path not in ORPHAN_EXEMPT_FILES
+        and not any(_in_library(path, lib, src) for lib, src in libs)
+    ]
+
+
+FORBIDDEN_WORDS = (
+    "native_decide",
+    "bv_decide",
+    "bv_check",
+    "skipKernelTC",
+    "implemented_by",
+    "extern",
+)
+# These end at their `?`, so a name that continues after it is still a hit.
+FORBIDDEN_QUERY_TACTICS = ("exact?", "apply?", "simp?", "simp_all?", "rw?", "aesop?")
+# A raw-text pre-filter: nothing is blanked, comments and strings included, so it can
+# only over-report. `example`, `axiom`, `unsafe` and `prelude` need Lean's own parser
+# and are refused by R17, not here. The left boundary follows Lean's identifier-start
+# characters (ASCII letters and `_`), not Python's `\w`: a digit, `\u03bb`, `\u00b2` or
+# any other Unicode letter before a token is deliberately a boundary, since
+# `iterate 1native_decide` is the tactic after a numeral. That over-reports, which fails
+# closed. `.` and `\u00ab` are boundaries too, so `debug.\u00abskipKernelTC\u00bb` matches.
+LEFT_EDGE = r"(?<![A-Za-z_])"
+FORBIDDEN_RE = re.compile(
+    "|".join(
+        [
+            LEFT_EDGE + "(?:" + "|".join(FORBIDDEN_WORDS) + r")(?!\w)",
+            LEFT_EDGE
+            + "(?:"
+            + "|".join(re.escape(t) for t in FORBIDDEN_QUERY_TACTICS)
+            + ")",
+            r"\+\s*native(?!\w)",
+            LEFT_EDGE + r"native\s*:=",
+        ]
+    )
+)
+
+
+def _token_name(hit: re.Match[str]) -> str:
+    """The token as reported, whitespace normalised: `native\\n:=` is `native :=`
+    and `+ native` is `+native`."""
+    word = "".join(hit.group(0).split())
+    return "native :=" if word == "native:=" else word
+
+
+def _library_files(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """Tracked `.lean` files inside a library, never one under `tests/fixtures/`: a
+    library with an invalid `srcDir` there is a layout finding, not a scan target."""
+    return [
+        path
+        for path in _tracked_lean_files(root)
+        if not path.startswith(ORPHAN_EXEMPT_PREFIX)
+        and any(_in_library(path, lib, src) for lib, src in libs)
+    ]
+
+
+def _token_findings(root: Path, path: str) -> list[str]:
+    shown = _printable(path)
+    try:
+        text = (root / path).read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return [f"{shown}: cannot be scanned for forbidden tokens: not valid UTF-8"]
+    except OSError as err:
+        return [f"{shown}: cannot read to scan for forbidden tokens: {err}"]
+    breaks = [at for at, char in enumerate(text) if char == "\n"]
+    return [
+        f"{shown}:{bisect.bisect_left(breaks, hit.start()) + 1}: forbidden token "
+        f"{_token_name(hit)}"
+        for hit in FORBIDDEN_RE.finditer(text)
+    ]
+
+
+def _token_scan(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    return [
+        finding
+        for path in _library_files(root, libs)
+        for finding in _token_findings(root, path)
+    ]
+
+
+MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
+DEPENDENCY_OWNERS = frozenset({"leanprover-community", "leanprover"})
+# A GitHub repository name; the first character excludes `.` and `..`.
+REPO_SEGMENT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
+MANIFEST_KEYS = frozenset(
+    {"fixedToolchain", "lakeDir", "name", "packages", "packagesDir", "version"}
+)
+ENTRY_KEYS = frozenset(
+    {
+        "name",
+        "type",
+        "url",
+        "rev",
+        "inputRev",
+        "scope",
+        "subDir",
+        "manifestFile",
+        "inherited",
+        "configFile",
+    }
+)
+CONFIG_FILES = frozenset({"lakefile.lean", "lakefile.toml"})
+
+
+def _pinned_rev(root: Path) -> str | None:
+    """The lakefile's mathlib `rev` when its `[[require]]` is exactly the pinned
+    mathlib, else None. A missing lakefile has no require, so it fails closed."""
+    requires = _lakefile(root).get("require", [])
+    if not isinstance(requires, list) or len(requires) != 1:
+        return None
+    require = requires[0]
+    if not isinstance(require, dict) or set(require) != {"name", "scope", "rev"}:
+        return None
+    rev = require.get("rev")
+    if (
+        require.get("name") != "mathlib"
+        or require.get("scope") != "leanprover-community"
+        or not isinstance(rev, str)
+        or MATHLIB_REV_RE.fullmatch(rev) is None
+    ):
+        return None
+    return rev
+
+
+def _require_findings(root: Path) -> list[str]:
+    """Only the pinned mathlib may be required, and the manifest may hold no package
+    but mathlib's own dependencies; any other source would put unreviewed code into
+    the proof build."""
+    rev = _pinned_rev(root)
+    findings = []
+    if rev is None:
+        findings.append("lakefile.toml: only the pinned mathlib requirement is allowed")
+    return findings + _manifest_findings(root, rev)
+
+
+def _url_ok(url: object) -> bool:
+    """`https://github.com/<owner>/<repo>` with an allowed owner and nothing else:
+    no userinfo, port, query, fragment, `..` or extra path segment."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    segments = parts.path.split("/")
+    # `urlsplit` silently drops tabs and newlines and lower-cases the scheme, so the
+    # URL Lake would fetch could differ from the one checked: demand the exact string.
+    return (
+        url == f"https://github.com/{'/'.join(segments[1:])}"
+        and parts.scheme == "https"
+        and parts.netloc == "github.com"
+        and not parts.query
+        and not parts.fragment
+        and len(segments) == 3
+        and segments[0] == ""
+        and segments[1] in DEPENDENCY_OWNERS
+        and REPO_SEGMENT_RE.fullmatch(segments[2]) is not None
+    )
+
+
+def _entry_ok(pkg: dict[str, object]) -> bool:
+    """The layout Lake writes for a git package, with no field Lake could read
+    as a path or a different source."""
+    return (
+        set(pkg) == ENTRY_KEYS
+        and pkg["type"] == "git"
+        and pkg["subDir"] is None
+        and pkg["manifestFile"] == "lake-manifest.json"
+        and isinstance(pkg["configFile"], str)
+        and pkg["configFile"] in CONFIG_FILES
+        and _url_ok(pkg["url"])
+    )
+
+
+def _mathlib_matches(pkg: dict[str, object], rev: str | None) -> bool:
+    return (
+        rev is not None
+        and _entry_ok(pkg)
+        and pkg["url"] == MATHLIB_URL
+        and pkg["rev"] == rev
+        and pkg["inputRev"] == rev
+        and pkg["inherited"] is False
+    )
+
+
+def _top_level_ok(data: object) -> bool:
+    return (
+        isinstance(data, dict)
+        and set(data) == MANIFEST_KEYS
+        and data["lakeDir"] == ".lake"
+        and data["packagesDir"] == ".lake/packages"
+    )
+
+
+def _manifest_findings(root: Path, rev: str | None) -> list[str]:
+    """The manifest is an allow-list: Lake's top-level layout, every entry a git
+    package of mathlib's own organizations, mathlib itself matching the lakefile's
+    pin and every other entry inherited."""
+    try:
+        data = json.loads((root / "lake-manifest.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ["lake-manifest.json: top-level fields do not match the expected layout"]
+    except (OSError, ValueError) as err:
+        raise InputError(f"lake-manifest.json: {err}") from err
+    findings = []
+    if not _top_level_ok(data):
+        findings.append(
+            "lake-manifest.json: top-level fields do not match the expected layout"
+        )
+    if not isinstance(data, dict) or "packages" not in data:
+        return findings
+    packages = _entries(data, "packages", "package", "lake-manifest.json")
+    mathlib = [pkg for pkg in packages if pkg["name"] == "mathlib"]
+    if len(mathlib) != 1 or not _mathlib_matches(mathlib[0], rev):
+        findings.append(
+            "lake-manifest.json: mathlib entry does not match the pinned requirement"
+        )
+    findings += [
+        f"lake-manifest.json: package {pkg['name']} is not inherited from mathlib"
+        for pkg in packages
+        if pkg["name"] != "mathlib"
+        and not (_entry_ok(pkg) and pkg["inherited"] is True)
+    ]
+    return findings
+
+
+def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """Findings of the integrity gate's structure rules: reserved names, globs,
+    orphan `.lean` files, forbidden tokens and the requirement pin."""
+    entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
+    return (
+        _lib_findings(libs, entries)
+        + _module_dir_findings(root, libs)
+        + _plain_identifier_findings(root, libs)
+        + _orphan_findings(root, libs)
+        + _token_scan(root, libs)
+        + _require_findings(root)
+    )
+
+
 def _undeclared_dirs(root: Path, projects: set[str]) -> list[str]:
     findings = []
     for path in sorted(root.iterdir()):
@@ -239,6 +580,7 @@ def check_project_list(root: Path) -> list[str]:
         if not _valid_lib(lib, src)
     ]
     findings += _target_findings(root, libs)
+    findings += check_structure(root, libs)
     projects = valid_projects(libs)
     for project in projects:
         for rel in (
@@ -719,7 +1061,6 @@ def check_root(root: Path) -> list[str]:
 
 # --- stage 2: cell resolution -----------------------------------------------
 
-GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 # Generous: a Mathlib build in a project's CI can be long.
 BUILD_TIMEOUT = 1800
 CHECK_FILE = Path(".lake") / "readme-check" / "Check.lean"

@@ -137,7 +137,7 @@ class PlannerTable(unittest.TestCase):
             (
                 "lakefile",
                 ["lakefile.toml"],
-                ["stage1", "stage2 euclid", "stage2 sum-2-squares"],
+                ["stage1", "stage2 euclid", "stage2 sum-2-squares", "check-proofs"],
             ),
             (
                 "workflow",
@@ -186,7 +186,7 @@ class PlannerTable(unittest.TestCase):
             (
                 "lean in declared project",
                 ["euclid/Euclid.lean"],
-                ["stage1", "stage2 euclid"],
+                ["stage1", "stage2 euclid", "check-proofs"],
             ),
             (
                 "readme in kebab project",
@@ -194,23 +194,48 @@ class PlannerTable(unittest.TestCase):
                 ["stage1", "stage2 sum-2-squares"],
             ),
             ("docs readme has no stage2", ["docs/adr/README.md"], ["stage1"]),
-            ("undeclared dir", ["ghost/Ghost.lean"], ["stage1"]),
+            ("undeclared dir", ["ghost/Ghost.lean"], ["stage1", "check-proofs"]),
             ("undeclared dir readme", ["ghost/README.md"], ["stage1"]),
             ("non-lean file in project", ["euclid/notes.txt"], []),
             ("claude md in project", ["euclid/CLAUDE.md"], ["stage1"]),
             (
                 "toolchain",
                 ["lean-toolchain"],
-                ["stage2 euclid", "stage2 sum-2-squares"],
+                ["stage2 euclid", "stage2 sum-2-squares", "check-proofs"],
             ),
             (
                 "manifest",
                 ["lake-manifest.json"],
-                ["stage2 euclid", "stage2 sum-2-squares"],
+                ["stage2 euclid", "stage2 sum-2-squares", "check-proofs"],
+            ),
+            (
+                "check-proofs script",
+                ["scripts/check-proofs.sh"],
+                ["check-proofs", "lint", "test-hooks", "test-python"],
+            ),
+            (
+                "check-proofs lean module",
+                ["scripts/CheckProofs.lean"],
+                ["stage1", "check-proofs", "lint", "test-hooks", "test-python"],
+            ),
+            ("readme has no check-proofs", ["README.md"], ["stage1"]),
+            (
+                "non-lean project file has no check-proofs",
+                ["euclid/README.md"],
+                ["stage1", "stage2 euclid"],
             ),
             ("python test", ["tests/x.py"], ["lint", "test-python"]),
             ("scripts", ["scripts/x.sh"], ["lint", "test-hooks", "test-python"]),
-            ("makefile", ["Makefile"], ["lint", "test-hooks", "test-python"]),
+            (
+                "makefile",
+                ["Makefile"],
+                ["check-proofs", "lint", "test-hooks", "test-python"],
+            ),
+            (
+                "checker script",
+                ["scripts/check_project_readmes.py"],
+                ["check-proofs", "lint", "test-hooks", "test-python"],
+            ),
             ("requirements", ["requirements-dev.txt"], ["lint", "test-python"]),
             (
                 "order and dedup",
@@ -225,6 +250,7 @@ class PlannerTable(unittest.TestCase):
                     "stage1",
                     "stage2 euclid",
                     "stage2 sum-2-squares",
+                    "check-proofs",
                     "lint",
                     "test-python",
                 ],
@@ -241,12 +267,14 @@ class PlannerTable(unittest.TestCase):
     def test_nul_separated_paths_with_quote_and_tab(self) -> None:
         result = _plan(LAKEFILE, ['euclid/we"ird\t.lean'], nul=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["stage1", "stage2 euclid"])
+        self.assertEqual(
+            result.stdout.splitlines(), ["stage1", "stage2 euclid", "check-proofs"]
+        )
 
     def test_empty_lakefile_means_no_projects(self) -> None:
         result = _plan("", ["lean-toolchain", "euclid/Euclid.lean"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["stage1"])
+        self.assertEqual(result.stdout.splitlines(), ["stage1", "check-proofs"])
 
     def test_malformed_lakefile_exits_2(self) -> None:
         result = _plan("this is = = not toml", ["docs/a.md"])
@@ -532,6 +560,46 @@ class HookIntegration(unittest.TestCase):
         self.assertRegex(text, r"(?m)^\s*test-hooks\)\s*$")
         self.assertIn("nogit make test-hooks </dev/null || return 1", text)
         self.assertIn("pre-push: make test-hooks", text)
+
+    def test_hook_has_a_check_proofs_arm_running_make(self) -> None:
+        text = HOOK.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^\s*check-proofs\)\s*$")
+        self.assertIn("nogit make check-proofs LIB= </dev/null || return 1", text)
+
+    def test_lake_present_runs_check_proofs_after_stage2_before_lint(self) -> None:
+        sha = self._commit(
+            {"euclid/Euclid.lean": "-- x\n", "scripts/x.sh": "#!/bin/bash\n"}
+        )
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self._calls()
+        order = [
+            next(i for i, c in enumerate(calls) if c.endswith(tail))
+            for tail in ("--project euclid", "make check-proofs LIB=", "make lint")
+        ]
+        self.assertEqual(order, sorted(order), calls)
+
+    def test_lake_absent_skips_check_proofs_with_exact_message(self) -> None:
+        sha = self._commit({"euclid/Euclid.lean": "-- x\n"})
+        result = self._run(sha, self.base, stubs=Stubs(lake=False))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "pre-push: check-proofs skipped: lake not found; CI enforces it",
+            result.stdout + result.stderr,
+        )
+        self.assertNotIn("make check-proofs LIB=", self._calls())
+
+    def test_check_proofs_failure_fails_push_before_lint(self) -> None:
+        sha = self._commit(
+            {"euclid/Euclid.lean": "-- x\n", "scripts/x.sh": "#!/bin/bash\n"}
+        )
+        result = self._run(
+            sha, self.base, stubs=Stubs(stub_env={"STUB_MAKE_FAIL": "check-proofs"})
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"check-proofs" failed for', result.stderr)
+        makes = [c for c in self._calls() if c.startswith("make ")]
+        self.assertEqual(makes, ["make check-proofs LIB="])
 
     def test_test_python_failure_fails_push(self) -> None:
         sha = self._commit({"scripts/x.sh": "#!/bin/bash\n"})

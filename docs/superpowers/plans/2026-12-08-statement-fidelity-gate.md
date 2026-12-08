@@ -40,7 +40,7 @@ description: Stage 1 learns challenge libraries (R1, R2) and --list-libs/--list-
 role: executor
 model: sonnet
 tdd: required
-requirements: [R1, R2, R6]
+requirements: [R1, R2, R6, R18]
 acceptance:
   - cmd: python3 -m unittest tests.test_check_project_readmes -q
     exit_code: 0
@@ -169,7 +169,7 @@ files_touched:
   - tests/fixtures/fidelity-probes/comparator.json
   - tests/fixtures/fidelity-probes/probe/Probe.lean
   - tests/fixtures/fidelity-probes/probe/challenge/ProbeChallenge.lean
-depends_on: [1, 2, 3]
+depends_on: [1, 2, 3, 8]
 ```
 
 `scripts/fidelity.sh <root> [<Lib>]` in R8/R9 order and with their exact messages: R9 `lake` then `bwrap` (`$COMPARATOR_BWRAP` if set and executable, else `bwrap` on `PATH`) with the `CI` rule; refuse `<root>/lakefile.lean`; per project from `--list-libs`: cache get if `--manifest-has-mathlib`; delete challenge artifacts (`.lake/build/lib/lean/` and `.lake/build/ir/` files named `<Lib>Challenge.*` and their `<Lib>Challenge/` subtrees); `lake build <Lib>Challenge`; `lake env lean --run scripts/CheckProofs.lean --root <root> --src <srcDir> challenge <Lib>Challenge <theorem_names…>` (names read from `comparator.json` with `python3 -I -c`); delete the artifacts again; `git -C <root> diff --quiet HEAD --` on the five reviewed paths, printing each changed path; `lake comparator --config <project>/comparator.json` from `<root>`, mapped per R8 with the last 40 lines. Makefile: `fidelity:` runs `$(NOGIT) bash scripts/fidelity.sh . $(LIB)`; `test: lint test-hooks test-python fidelity build check-proofs`; add `.NOTPARALLEL:`.
@@ -240,6 +240,33 @@ depends_on: [6]
 CLAUDE.md per R15 (replace the merge-block sentence; challenge rule; sign-off; never edit a challenge to pass; converse; verbatim statements, binder renames allowed; `make fidelity` before `make build`; DoD `make fidelity passes`; Layout, Quick Reference, Pre-push, CI). ADR-0005 per R16 (decisions 1-6, rejected alternatives, trust model, accepted Mathlib-tampering risk), indexed. Backlog: remove "statement-fidelity gate" and "statement-equivalence rule (C)"; add "challenge definitions module" (P2), "comparator external kernels" (P3), "C1 lakefile.lean" (P2), "auto-merge job inputs" (P2), "C1 package srcDir" (P2), and mark the C2 plan row In Progress.
 
 The orchestrator runs `make test` once after this task.
+
+### Task 8: `challenge` mode checks what ran and reads imports from Lean
+
+```yaml-task
+id: 8
+description: Challenge mode refuses code-running elaborators found in the info trees, parses before elaborating, and checks imports from Lean's header (R19)
+role: executor
+model: sonnet
+tdd: required
+requirements: [R19]
+acceptance:
+  - cmd: python3 -m unittest tests.test_check_proofs_lean -q
+    exit_code: 0
+  - cmd: make test
+    exit_code: 0
+max_retries: 3
+files_touched:
+  - scripts/CheckProofs.lean
+  - tests/test_check_proofs_lean.py
+depends_on: [3]
+```
+
+Added by re-plan (2026-12-08) after Task 3's verification: an imported macro expanding to `run_tac` passed the pre-expansion syntax walk. Implement R19: parse every command against the header environment and run the existing syntax walk before elaborating anything; after elaboration walk each command's info trees (`InfoTree`, `TacticInfo`/`TermInfo`/`CommandInfo` `elaborator` field) and refuse any node elaborated by a code-running elaborator, the elaborator names derived by probing and kept in one commented constant; read the imports from Lean's parsed header and refuse a non-`Init`/`Std`/`Lean`/`Mathlib` root.
+
+Tests (RED first): an imported macro wrapping `run_tac` (a core-only `Probe/Lib.lean` module defining `macro "sneak " e:doSeq : tactic => `(tactic| run_tac $e)`, used as `by sneak ...` in the challenge) refused with the R19 line; the existing faithful, match, `_proof_1`, section and protected cases still pass; a challenge importing `Probe.Lib` refused by the header import check; code in a refused command does not run (a `#eval` that writes a file leaves no file).
+
+**Interfaces:** Consumes Task 3's `challenge` mode. Produces the same mode, stricter, for Task 5.
 
 ## Non-goal check
 

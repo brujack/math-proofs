@@ -2,7 +2,8 @@
 """Check the project layout and README standard of math-proofs.
 
 Usage: check_project_readmes.py [--root DIR] [--stage {1,2}] [--project NAME]
-                                [--list-libs] [--manifest-has-mathlib]
+                                [--list-libs] [--list-challenge-libs]
+                                [--manifest-has-mathlib]
 
 The `[[lean_lib]]` entries of `lakefile.toml` are the only project list; every
 project directory, README, CLAUDE.md and workflow must correspond to one.
@@ -112,6 +113,24 @@ class InputError(Exception):
     """A repository file is unreadable or malformed; `main` reports it as exit 2."""
 
 
+CHALLENGE_SUFFIX = "Challenge"
+
+
+def is_challenge(lib: str) -> bool:
+    """A challenge library is named `<Lib>Challenge`; whether `<Lib>` exists is a
+    finding (`_challenge_findings`), not part of the classification."""
+    return lib.endswith(CHALLENGE_SUFFIX) and len(lib) > len(CHALLENGE_SUFFIX)
+
+
+def split_libs(
+    libs: list[tuple[str, str]],
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """`(project libraries, challenge libraries)`, each in declaration order."""
+    projects = [entry for entry in libs if not is_challenge(entry[0])]
+    challenges = [entry for entry in libs if is_challenge(entry[0])]
+    return projects, challenges
+
+
 def _entries(data: object, key: str, what: str, file: str) -> list[dict[str, object]]:
     """The table entries under `key`, each required to be a table holding a `name`."""
     if not isinstance(data, dict):
@@ -159,7 +178,9 @@ def _target_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     """`make build` with no LIB builds the default targets; Lake warns when there
     are none and `--wfail` turns that into a failure, so they must be exactly the
     declared libraries."""
-    declared = [lib for lib, _ in libs]
+    projects, challenges = split_libs(libs)
+    declared = [lib for lib, _ in projects]
+    challenge_names = {lib for lib, _ in challenges}
     targets = default_targets(root)
     findings = [
         f"lakefile.toml: defaultTargets is missing library {lib}"
@@ -167,9 +188,14 @@ def _target_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
         if lib not in targets
     ]
     findings += [
+        f"lakefile.toml: defaultTargets names challenge library {name}"
+        for name in targets
+        if name in challenge_names
+    ]
+    findings += [
         f"lakefile.toml: defaultTargets names {name}, which is not a declared library"
         for name in targets
-        if name not in declared
+        if name not in declared and name not in challenge_names
     ]
     return findings
 
@@ -190,7 +216,7 @@ def manifest_has_mathlib(root: Path) -> bool:
 def valid_projects(libs: list[tuple[str, str]]) -> list[str]:
     """The srcDirs of libraries whose srcDir is a kebab-case project directory
     with `lib` as its UpperCamelCase; the srcDir, not the lib, names the project."""
-    return sorted(src for lib, src in libs if _valid_lib(lib, src))
+    return sorted(src for lib, src in split_libs(libs)[0] if _valid_lib(lib, src))
 
 
 def _valid_lib(lib: str, src: str) -> bool:
@@ -219,8 +245,49 @@ def _lib_findings(
     findings += [
         f'lakefile.toml: library {entry["name"]} must declare globs = ["{entry["name"]}.*"]'
         for entry in entries
-        if entry.get("globs") != [f"{entry['name']}.*"]
+        if not is_challenge(str(entry["name"]))
+        and entry.get("globs") != [f"{entry['name']}.*"]
     ]
+    return findings
+
+
+def _challenge_entry_findings(
+    entry: dict[str, object], project_srcs: dict[str, str]
+) -> list[str]:
+    name = str(entry["name"])
+    stem = name.removesuffix(CHALLENGE_SUFFIX)
+    if stem not in project_srcs:
+        return [
+            f"lakefile.toml: challenge library {name} has no project library {stem}"
+        ]
+    expected = f"{project_srcs[stem]}/challenge"
+    if entry.get("srcDir", ".") != expected or "globs" in entry:
+        return [
+            (
+                f"lakefile.toml: challenge library {name} must declare "
+                f'srcDir = "{expected}" and no globs'
+            )
+        ]
+    return []
+
+
+def _challenge_findings(
+    libs: list[tuple[str, str]], entries: list[dict[str, object]]
+) -> list[str]:
+    """Every project library has a `<Lib>Challenge` library at
+    `<project>/challenge` without `globs`, and every challenge library belongs to a
+    project library."""
+    projects, _ = split_libs(libs)
+    project_srcs = dict(projects)
+    declared = {str(entry["name"]) for entry in entries}
+    findings = [
+        f"lakefile.toml: project {lib} has no challenge library {lib}{CHALLENGE_SUFFIX}"
+        for lib, src in projects
+        if _valid_lib(lib, src) and f"{lib}{CHALLENGE_SUFFIX}" not in declared
+    ]
+    for entry in entries:
+        if is_challenge(str(entry["name"])):
+            findings += _challenge_entry_findings(entry, project_srcs)
     return findings
 
 
@@ -528,7 +595,8 @@ def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
     return (
         _lib_findings(libs, entries)
-        + _module_dir_findings(root, libs)
+        + _challenge_findings(libs, entries)
+        + _module_dir_findings(root, split_libs(libs)[0])
         + _plain_identifier_findings(root, libs)
         + _orphan_findings(root, libs)
         + _token_scan(root, libs)
@@ -576,7 +644,7 @@ def check_project_list(root: Path) -> list[str]:
     findings = [
         f"lakefile.toml: library {lib} has srcDir {src}, expected a kebab-case "
         f"directory whose UpperCamelCase is {lib}"
-        for lib, src in libs
+        for lib, src in split_libs(libs)[0]
         if not _valid_lib(lib, src)
     ]
     findings += _target_findings(root, libs)
@@ -1298,7 +1366,14 @@ def _parser(root: Path) -> argparse.ArgumentParser:
     only = parser.add_mutually_exclusive_group()
     only.add_argument("--project", help="run stage 2 for this project only")
     only.add_argument(
-        "--list-libs", action="store_true", help="print one declared library per line"
+        "--list-libs",
+        action="store_true",
+        help="print one declared project library per line",
+    )
+    only.add_argument(
+        "--list-challenge-libs",
+        action="store_true",
+        help="print one declared challenge library per line",
     )
     only.add_argument(
         "--manifest-has-mathlib",
@@ -1321,8 +1396,9 @@ def _run(args: argparse.Namespace) -> int:
     if args.manifest_has_mathlib:
         return 0 if manifest_has_mathlib(args.root) else 1
     libs = declared_libs(args.root)
-    if args.list_libs:
-        for lib, _ in libs:
+    if args.list_libs or args.list_challenge_libs:
+        projects, challenges = split_libs(libs)
+        for lib, _ in challenges if args.list_challenge_libs else projects:
             print(lib)
         return 0
     projects = valid_projects(libs)

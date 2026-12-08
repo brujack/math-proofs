@@ -87,7 +87,8 @@ def dep_entry(name: str = "batteries", **changes: Any) -> dict[str, Any]:
 def fake_tracked(root: Path) -> list[str]:
     """Stands in for `git ls-files` where `subprocess.Popen` is faked: one module
     under each declared library, so only stage 2's calls are counted."""
-    return [f"{src}/{lib}/Basic.lean" for lib, src in cpr.declared_libs(root)]
+    projects, _ = cpr.split_libs(cpr.declared_libs(root))
+    return [f"{src}/{lib}/Basic.lean" for lib, src in projects]
 
 
 MISMATCH_MESSAGE = (
@@ -244,7 +245,7 @@ class RepoCase(unittest.TestCase):
         for lib, src in self.libs:
             body += (
                 f'\n[[lean_lib]]\nname = "{lib}"\nsrcDir = "{src}"\n'
-                f'globs = ["{lib}.*"]\n'
+                f'globs = ["{lib}.*"]\n' + challenge_block(lib, src)
             )
         self.write("lakefile.toml", body)
         self.write("lake-manifest.json", manifest_text(mathlib_entry()))
@@ -367,6 +368,11 @@ def _lib_block(lib: str, extra: str = "") -> str:
     return f'\n[[lean_lib]]\nname = "{lib}"\n{extra}'
 
 
+def challenge_block(lib: str, src: str) -> str:
+    """The `[[lean_lib]]` of `lib`'s challenge library: no globs, srcDir `<src>/challenge`."""
+    return f'\n[[lean_lib]]\nname = "{lib}Challenge"\nsrcDir = "{src}/challenge"\n'
+
+
 class StructureCase(RepoCase):
     """Stage-1 structure rules of the lakefile, manifest and tracked .lean files."""
 
@@ -374,7 +380,9 @@ class StructureCase(RepoCase):
         self, requires: str = MATHLIB_REQUIRE, libs: str | None = None
     ) -> None:
         if libs is None:
-            libs = _lib_block("Euclid", 'srcDir = "euclid"\nglobs = ["Euclid.*"]\n')
+            libs = _lib_block(
+                "Euclid", 'srcDir = "euclid"\nglobs = ["Euclid.*"]\n'
+            ) + challenge_block("Euclid", "euclid")
         self.write(
             "lakefile.toml",
             'name = "X"\ndefaultTargets = ["Euclid"]\n' + requires + libs,
@@ -383,6 +391,142 @@ class StructureCase(RepoCase):
 
     def findings(self) -> list[str]:
         return cpr.check_project_list(self.root)
+
+
+class ChallengeLibraryTests(StructureCase):
+    """R1, R2 and R6: every project library has a `<Lib>Challenge` library at
+    `<project>/challenge` with no globs, and challenge libraries are not projects."""
+
+    def missing(self, lib: str = "Euclid") -> str:
+        return f"lakefile.toml: project {lib} has no challenge library {lib}Challenge"
+
+    def wrong(self, lib: str = "Euclid", src: str = "euclid") -> str:
+        return (
+            f"lakefile.toml: challenge library {lib}Challenge must declare "
+            f'srcDir = "{src}/challenge" and no globs'
+        )
+
+    def orphan_lib(self, lib: str = "Euclid") -> str:
+        return (
+            f"lakefile.toml: challenge library {lib}Challenge has no project "
+            f"library {lib}"
+        )
+
+    def project_lakefile(self, challenge: str) -> None:
+        self.lakefile(
+            libs=_lib_block("Euclid", 'srcDir = "euclid"\nglobs = ["Euclid.*"]\n')
+            + challenge
+        )
+
+    def test_valid_project_and_challenge_pass_all_of_stage_1(self) -> None:
+        self.project("euclid")
+        self.assertEqual(self.findings(), [])
+
+    def test_missing_challenge_fires(self) -> None:
+        self.project_lakefile("")
+        self.assertIn(self.missing(), self.findings())
+
+    def test_missing_challenge_fixed_form_passes(self) -> None:
+        self.project_lakefile(challenge_block("Euclid", "euclid"))
+        self.assertNotIn(self.missing(), self.findings())
+
+    def test_wrong_src_dir_fires(self) -> None:
+        self.project_lakefile(_lib_block("EuclidChallenge", 'srcDir = "euclid"\n'))
+        self.assertIn(self.wrong(), self.findings())
+
+    def test_absent_src_dir_fires(self) -> None:
+        self.project_lakefile(_lib_block("EuclidChallenge"))
+        self.assertIn(self.wrong(), self.findings())
+
+    def test_globs_key_fires(self) -> None:
+        self.project_lakefile(
+            _lib_block(
+                "EuclidChallenge",
+                'srcDir = "euclid/challenge"\nglobs = ["EuclidChallenge.*"]\n',
+            )
+        )
+        self.assertIn(self.wrong(), self.findings())
+
+    def test_challenge_without_project_fires(self) -> None:
+        self.project_lakefile(
+            challenge_block("Euclid", "euclid") + challenge_block("Ghost", "ghost")
+        )
+        self.assertIn(self.orphan_lib("Ghost"), self.findings())
+
+    def test_challenge_without_project_fixed_form_passes(self) -> None:
+        self.project_lakefile(challenge_block("Euclid", "euclid"))
+        self.assertNotIn(self.orphan_lib("Euclid"), self.findings())
+
+    def test_default_targets_naming_challenge_fires(self) -> None:
+        self.project("euclid")
+        self.edit("lakefile.toml", '["Euclid"]', '["Euclid", "EuclidChallenge"]')
+        self.assertEqual(
+            self.findings(),
+            ["lakefile.toml: defaultTargets names challenge library EuclidChallenge"],
+        )
+
+    def test_default_targets_need_not_list_challenge(self) -> None:
+        self.project("euclid")
+        self.assertNotIn("EuclidChallenge", "".join(self.findings()))
+
+    def test_challenge_src_dir_is_not_a_kebab_project(self) -> None:
+        self.project("euclid")
+        self.assertFalse(any("srcDir" in f for f in self.findings()))
+
+    def test_challenge_needs_no_module_directory(self) -> None:
+        self.project("euclid")
+        self.assertFalse(any("needs at least one module" in f for f in self.findings()))
+
+    def test_challenge_file_is_inside_a_library(self) -> None:
+        self.project("euclid")
+        self.write("euclid/challenge/EuclidChallenge.lean")
+        self.track("euclid/challenge/EuclidChallenge.lean")
+        self.assertEqual(self.findings(), [])
+
+    def test_challenge_file_is_token_scanned(self) -> None:
+        self.project("euclid")
+        self.write("euclid/challenge/EuclidChallenge.lean", "def x := native_decide\n")
+        self.track("euclid/challenge/EuclidChallenge.lean")
+        self.assertIn(
+            "euclid/challenge/EuclidChallenge.lean:1: forbidden token native_decide",
+            self.findings(),
+        )
+
+    def test_challenge_module_with_odd_path_is_refused(self) -> None:
+        self.project("euclid")
+        rel = "euclid/challenge/EuclidChallenge/Bad Name.lean"
+        self.write(rel)
+        self.track(rel)
+        self.assertEqual(
+            self.findings(), [f"{rel!r}: path component is not a plain Lean identifier"]
+        )
+
+    def test_challenge_file_outside_challenge_dir_is_an_orphan(self) -> None:
+        self.project("euclid")
+        self.write("euclid/EuclidChallenge.lean")
+        self.track("euclid/EuclidChallenge.lean")
+        self.assertEqual(
+            self.findings(),
+            [
+                (
+                    "euclid/EuclidChallenge.lean: .lean file outside every library; "
+                    "it would never be compiled or checked"
+                )
+            ],
+        )
+
+    def test_list_libs_omits_and_list_challenge_libs_prints(self) -> None:
+        self.project("euclid")
+        self.assertEqual(self.run_main("--list-libs"), (0, "Euclid\n", ""))
+        self.assertEqual(
+            self.run_main("--list-challenge-libs"), (0, "EuclidChallenge\n", "")
+        )
+
+    def test_list_flags_are_mutually_exclusive(self) -> None:
+        self.project("euclid")
+        with self.assertRaises(SystemExit) as caught:
+            self.run_main("--list-libs", "--list-challenge-libs")
+        self.assertEqual(caught.exception.code, 2)
 
 
 class ReservedNameTests(StructureCase):
@@ -1068,7 +1212,12 @@ class DeclaredLibsTests(RepoCase):
         self.project("fermat-little")
         self.assertEqual(
             cpr.declared_libs(self.root),
-            [("Euclid", "euclid"), ("FermatLittle", "fermat-little")],
+            [
+                ("Euclid", "euclid"),
+                ("EuclidChallenge", "euclid/challenge"),
+                ("FermatLittle", "fermat-little"),
+                ("FermatLittleChallenge", "fermat-little/challenge"),
+            ],
         )
 
     def test_no_lean_lib_is_empty(self) -> None:

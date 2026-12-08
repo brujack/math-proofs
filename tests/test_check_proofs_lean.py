@@ -183,6 +183,28 @@ CHALLENGE_PWN = (
     f'#eval IO.FS.writeFile "{PWNED}" "x"\ntheorem headline : True := sorry\n'
 )
 EXITED = PWNED_DIR / "exited"
+DECR_MARK = PWNED_DIR / "decr"
+
+# A `decreasing_by` block in a `let rec` inside a statement: tactics that run with no `by` in sight.
+CHALLENGE_DECR = """theorem headline : (let rec f (n : Nat) : Nat := if h : n = 0 then 0 else f (n - 1)
+  decreasing_by
+                          omega
+  f 3) = 0 := sorry
+"""
+CHALLENGE_DECR_MARK = f"""import Lean
+theorem headline : (let rec f (n : Nat) : Nat := if h : n = 0 then 0 else f (n - 1)
+  decreasing_by
+                          all_goals (run_tac do IO.FS.writeFile "{DECR_MARK}" "x")
+                          omega
+  f 3) = 0 := sorry
+"""
+CHALLENGE_CLEAN = "import Lean\ntheorem headline : True := sorry\n"
+CHALLENGE_INCLUDE_STR = (
+    'theorem headline : (include_str "Probe.lean" : String).length = 0 := sorry\n'
+)
+CHALLENGE_AUTOPARAM = "theorem headline : ∀ (h : True := by trivial), True := sorry\n"
+# `‹p›` expands to `(by assumption : p)`, so it is refused: an accepted over-refusal (I4).
+CHALLENGE_ASSUMPTION = "theorem headline (p : Prop) (hp : p) : ‹p› = ‹p› := sorry\n"
 
 # The shared fixture module. `sneak` is a macro that expands to `run_tac`, so only expansion shows
 # it; `sneakexit` makes the code write a marker and exit 0 the moment it runs (the review's
@@ -772,6 +794,40 @@ CASES = {
         challenge(
             1,
             "check-proofs: {project}/probe/Probe.lean:1: a challenge theorem's proof must be sorry",
+        ),
+    ),
+    "challenge_decreasing_by": challenge_case(
+        CHALLENGE_DECR,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:2: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+    ),
+    # The build reads a clean source; the check reads the marker-writing one, which must not run.
+    "challenge_decreasing_by_marker": challenge_case(
+        CHALLENGE_CLEAN,
+        meta_refusal(4, "run_tac"),
+        after=CHALLENGE_DECR_MARK,
+        absent=(DECR_MARK,),
+    ),
+    "challenge_include_str": challenge_case(
+        CHALLENGE_INCLUDE_STR, meta_refusal(1, "include_str")
+    ),
+    "challenge_autoparam": challenge_case(
+        CHALLENGE_AUTOPARAM,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+    ),
+    "challenge_assumption_overrefused": challenge_case(
+        CHALLENGE_ASSUMPTION,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: tactic blocks are not allowed"
+            " in a challenge",
         ),
     ),
     "challenge_by_body": challenge_case(

@@ -282,10 +282,12 @@ def metaKinds : List (Name × String) := [
 
 /-- Term elaborators that evaluate code, by syntax kind; refused in a challenge like the R17
 kinds. `Mathlib.Meta.eval_expr` is Mathlib's `eval%` (it ran IO and froze the value; the kind was
-found by dumping the parse of a sample against built Mathlib). Mathlib is not in the test
+found by dumping the parse of a sample against built Mathlib); `Lean.includeStr` is core's
+`include_str`, which reads a file named by an evaluated path. Mathlib is not in the test
 fixture, so the suite declares a stand-in syntax of this kind name. Add a kind here when a
 reviewed library term elaborator is found to run code. -/
-def codeEvaluatingTermKinds : List (Name × String) := [(`Mathlib.Meta.eval_expr, "eval%")]
+def codeEvaluatingTermKinds : List (Name × String) :=
+  [(`Mathlib.Meta.eval_expr, "eval%"), (`Lean.includeStr, "include_str")]
 
 /-- The metaprogramming a node is, if any. A `#` command is a node whose first atom is `#` and a
 letter (`#eval`, `#check`, `#print`, `#guard_msgs`, ...); `#[` and `#v[` are terms and stay
@@ -440,13 +442,23 @@ partial def hasContent (stx : Syntax) : Bool :=
   | .node _ _ args => args.any hasContent
   | .missing => false
 
-/-- Every `by` block under `stx`: a tactic block is code the challenge's author wrote. -/
-partial def byIn (stx : Syntax) (acc : Array (Option String.Pos.Raw)) :
+/-- Is `k` a syntax kind that holds tactics or termination arguments? By kind prefix, not a list:
+every tactic is under `Lean.Parser.Tactic` (`tacticSeq` included) and `termination_by` and
+`decreasing_by` are under `Lean.Parser.Termination`. Outside those prefixes: `by` (`byTactic`,
+and `byTactic'` as a declaration body) and the tactic auto-parameter `(h : P := by tac)`
+(`binderTactic`). Found by dumping the parse of each form. -/
+def isTacticKind (k : Name) : Bool :=
+  (`Lean.Parser.Tactic).isPrefixOf k || (`Lean.Parser.Termination).isPrefixOf k ||
+    [``Lean.Parser.Term.byTactic, ``Lean.Parser.Term.byTactic',
+      ``Lean.Parser.Term.binderTactic].contains k
+
+/-- Every tactic block under `stx` (outermost only): code the challenge's author wrote that runs
+during elaboration. A node of a termination kind counts only when it holds a token, since the
+empty `Termination.suffix` is on every declaration. -/
+partial def tacticIn (stx : Syntax) (acc : Array (Option String.Pos.Raw)) :
     Array (Option String.Pos.Raw) :=
-  let k := stx.getKind
-  let acc := if k == ``Lean.Parser.Term.byTactic || k == ``Lean.Parser.Term.byTactic'
-    then acc.push stx.getPos? else acc
-  stx.getArgs.foldl (fun a c => byIn c a) acc
+  if isTacticKind stx.getKind && hasContent stx then acc.push stx.getPos?
+  else stx.getArgs.foldl (fun a c => tacticIn c a) acc
 
 /-- `n` and each of its prefixes, longest first, ending with the anonymous name. -/
 def namePrefixes : Name → List Name
@@ -470,6 +482,19 @@ def bodyAllowed (declared : NameSet) (ns : Name) (stx : Syntax) : Bool :=
 def simpleBody? (val : Syntax) : Option Syntax :=
   if val.getKind == ``Lean.Parser.Command.declValSimple && !hasContent val[2] &&
       !hasContent val[3] then some val[1] else none
+
+/-- Expand the macros under `stx` except inside tactic syntax, which is refused whole: expanding a
+tactic macro can recurse for ever (`trivial` is defined in terms of itself) and its expansion is
+never read. Core's `expandMacros` stops at `by` only, so a tactic auto-parameter is expanded. -/
+partial def expandOutsideTactics (stx : Syntax) : MacroM Syntax :=
+  withRef stx do
+    match stx with
+    | .node info k args =>
+      if isTacticKind k then return stx
+      else match (← expandMacro? stx) with
+        | some stxNew => expandOutsideTactics stxNew
+        | none => return .node info k (← Macro.withIncRecDepth stx <| args.mapM expandOutsideTactics)
+    | stx => return stx
 
 /-- What the pre-pass found: its findings, and the commands it parsed. -/
 structure PrePass where
@@ -520,12 +545,12 @@ unsafe def prePass (module : Name) (path : System.FilePath) (input : String) : I
       -- The allow-list leaves only a module doc comment, `eoi` and theorems; read theorems only.
       unless cmd.getKind == ``Lean.Parser.Command.declaration do continue
       -- A theorem: expand the macros of its signature and value (not the command itself, which
-      -- turns a dotted name into `namespace`/`end`). `expandMacros` does not enter a `by` block,
-      -- which is refused whatever it holds, so a tactic macro is never expanded.
+      -- turns a dotted name into `namespace`/`end`). tactic syntax is refused whatever it holds, so
+      -- `expandOutsideTactics` never expands inside it.
       let decl := cmd[1]
       let result ← try
           pure (Except.ok (← runCommandElabM (liftMacroM do
-            return (← expandMacros decl[2], ← expandMacros decl[3]))))
+            return (← expandOutsideTactics decl[2], ← expandOutsideTactics decl[3]))))
         catch e => pure (Except.error s!"{e}")
       let (sig, val) ← match result with
         | .ok pair => pure pair
@@ -535,7 +560,7 @@ unsafe def prePass (module : Name) (path : System.FilePath) (input : String) : I
       for part in [sig, val] do
         for (pos, what) in metaIn part #[] do
           out := out.push s!"check-proofs: {lineAt pos}: {what} is not allowed in a challenge"
-        for pos in byIn part #[] do
+        for pos in tacticIn part #[] do
           out := out.push s!"check-proofs: {lineAt pos}: tactic blocks are not allowed in a challenge"
       let ns := scope.currNamespace
       match simpleBody? val with

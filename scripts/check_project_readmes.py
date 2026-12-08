@@ -471,8 +471,31 @@ def _challenge_pairs(
     ]
 
 
+def _tracked_as_symlink(root: Path, path: str) -> bool:
+    """Whether git's index records `path` with mode 120000, which a checkout with
+    `core.symlinks=false` shows as a regular file."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-s", "-z", "--", f":(literal){path}"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+    except OSError as err:
+        raise InputError(f"cannot run git: {err}") from err
+    if done.returncode != 0:
+        detail = done.stderr.decode("utf-8", "replace").strip()
+        raise InputError(f"git ls-files failed in {root}: {detail}")
+    return any(rec.startswith(b"120000 ") for rec in done.stdout.split(b"\0"))
+
+
 def _symlink_in_path(root: Path, path: str) -> bool:
-    """Whether the file or any directory above it, below `root`, is a symlink."""
+    """Whether the file is tracked as a link or it or any directory above it, below
+    `root`, is a symlink in the working tree."""
+    if _tracked_as_symlink(root, path):
+        return True
     walked = root
     for part in path.split("/"):
         walked = walked / part

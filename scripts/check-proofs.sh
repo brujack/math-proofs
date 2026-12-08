@@ -248,11 +248,12 @@ check_built_inventory() {
     list_modules "${root}" "${lib}" "${srcdir}" >"${mods}" || return 1
     while IFS= read -r -d '' module; do
       # A root counts only for a plain identifier name and a tracked regular root file with no
-      # symlink in its path: a link would let comparator read a target nobody reviewed (R7).
+      # symlink in its path, every component walked from the root rather than from srcDir: a
+      # link would let comparator read a target nobody reviewed (R7).
       if [[ "${module}" == "${lib}" && "${lib}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
         rel="${srcdir%/}/${lib}.lean"
         [[ "${srcdir}" == "." ]] && rel="${lib}.lean"
-        if is_tracked_regular "${root}" "${rel}" && has_no_symlink_component "${root}" "${rel}" "${srcdir}"; then
+        if is_tracked_regular "${root}" "${rel}" && has_no_symlink_component "${root}" "${rel}" "."; then
           CHALLENGE_ROOTS["${module}"]=1
         fi
       fi

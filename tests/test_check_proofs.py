@@ -769,6 +769,57 @@ class CheckProofsStubs(unittest.TestCase):
         self.assertEqual(rc, 1, out + err)
         self.assertIn("A.BChallenge was built but is not a tracked module", err)
 
+    def two_project_root(self):
+        """Foo with its challenge, plus an unrelated library Bar to select, all tracked."""
+        self.challenge_root()
+        self.write_lakefile(
+            LAKEFILE_WITH_CHALLENGE + '\n[[lean_lib]]\nname = "Bar"\nsrcDir = "bar"\n'
+        )
+        (self.root / "bar").mkdir()
+        (self.root / "bar" / "Bar.lean").write_text("theorem a : True := trivial\n")
+        run(["git", "add", "-A"], self.root, self.stub_env())
+
+    def assert_challenge_root_refused(self):
+        self.install_lake_stub()
+        env = self.stub_env(
+            STUB_BUILT="Bar FooChallenge", STUB_ENV_OUT="declarations Bar 1"
+        )
+        rc, out, err = run(
+            ["bash", str(SCRIPT), "--no-stage1", str(self.root), "Bar"], self.tmp, env
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("FooChallenge was built but is not a tracked module", err)
+
+    def test_index_symlink_with_regular_worktree_file_is_not_accepted(self):
+        # A core.symlinks=false checkout: git records a link, the working tree holds a file.
+        self.two_project_root()
+        rel = "foo/challenge/FooChallenge.lean"
+        env = self.stub_env()
+        _, blob, _ = run(["git", "hash-object", "-w", rel], self.root, env)
+        run(
+            ["git", "update-index", "--cacheinfo", f"120000,{blob.strip()},{rel}"],
+            self.root,
+            env,
+        )
+        self.assert_challenge_root_refused()
+
+    def swap_for_symlink(self, rel):
+        """Replace the working-tree directory `rel` by a symlink to a copy of itself."""
+        copy = self.tmp / "copy"
+        shutil.copytree(self.root / rel, copy)
+        shutil.rmtree(self.root / rel)
+        (self.root / rel).symlink_to(copy)
+
+    def test_symlinked_challenge_directory_is_not_accepted(self):
+        self.two_project_root()
+        self.swap_for_symlink("foo/challenge")
+        self.assert_challenge_root_refused()
+
+    def test_symlinked_directory_above_the_challenge_srcdir_is_not_accepted(self):
+        self.two_project_root()
+        self.swap_for_symlink("foo")
+        self.assert_challenge_root_refused()
+
     def test_challenge_library_argument_is_refused(self):
         self.challenge_root()
         self.install_lake_stub()

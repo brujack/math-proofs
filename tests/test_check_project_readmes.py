@@ -639,6 +639,15 @@ class ChallengeFileTests(StructureCase):
             f"{self.REL}: must be a regular file, not a symlink", self.findings()
         )
 
+    def test_index_symlink_with_a_regular_worktree_file_is_refused(self) -> None:
+        # A core.symlinks=false checkout: git records mode 120000, the file is regular.
+        self.project("euclid")
+        blob = self.git("hash-object", "-w", self.REL).decode().strip()
+        self.git("update-index", "--cacheinfo", f"120000,{blob},{self.REL}")
+        self.assertIn(
+            f"{self.REL}: must be a regular file, not a symlink", self.findings()
+        )
+
     def test_challenge_file_below_a_symlinked_directory_is_refused(self) -> None:
         self.project("euclid")
         self.git("rm", "-q", "-f", self.REL)
@@ -2168,6 +2177,7 @@ class MainTests(RepoCase):
             mock.patch.object(cpr.subprocess, "Popen", run),
             mock.patch.object(cpr.shutil, "which", return_value="/fake/lake"),
             mock.patch.object(cpr, "_tracked_lean_files", side_effect=fake_tracked),
+            mock.patch.object(cpr, "_tracked_as_symlink", return_value=False),
         ):
             result = self.run_main()[:2]
         self.assertEqual(result, (0, "1 projects checked, 1 cells resolved\n"))
@@ -3522,6 +3532,10 @@ class FakeStageTwoTests(RepoCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Likewise for the challenge file's `git ls-files -s` mode read.
+        mode_patcher = mock.patch.object(cpr, "_tracked_as_symlink", return_value=False)
+        mode_patcher.start()
+        self.addCleanup(mode_patcher.stop)
 
     def run_stage_two(self, fake: FakeRun, *argv: str) -> tuple[int, str, str]:
         with (

@@ -523,23 +523,50 @@ def _challenge_file_findings(
     return findings
 
 
+_PIN_FINDINGS = frozenset(
+    {
+        "lakefile.toml: only the pinned mathlib requirement is allowed",
+        "lake-manifest.json: mathlib entry does not match the pinned requirement",
+    }
+)
+
+
+def _core_only(root: Path) -> bool:
+    """A project that requires nothing and whose manifest lists no package (the fidelity
+    fixture): no code beyond the toolchain enters its build, so the mathlib pin has nothing
+    to pin. Anything else, even an empty `[[require]]` with a listed package, is not."""
+    if _lakefile(root).get("require", []) != []:
+        return False
+    try:
+        data = json.loads((root / "lake-manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("packages") == []
+
+
 def challenge_preflight_findings(root: Path, lib: str) -> list[str]:
-    """The R3, R4 and R7 findings of one project: its challenge file (tracked, a regular
-    file, imports only Init, Std, Lean and Mathlib) and its `comparator.json`. The
-    fidelity gate runs this before it builds or runs anything of the project."""
+    """Every stage-1 structural finding (the lakefile and manifest allow-lists, R1, R2, R5,
+    R18, C1's library, orphan, identifier and token rules), with R3, R4 and R7 for the one
+    project `lib`; the README, CLAUDE.md and workflow rules are left out. The fidelity gate
+    runs this before it builds or runs anything of the project: a key such as `roots` on the
+    challenge library would otherwise have `lake build` compile a file nobody reviewed."""
     libs = declared_libs(root)
     if lib not in {name for name, _ in project_libs(libs)}:
         raise InputError(f"--challenge-preflight {lib} is not a project library")
     entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
-    return _challenge_file_findings(
+    own = _challenge_file_findings(
         root,
-        [
-            (name, src)
-            for name, src in libs
-            if name == lib or name == f"{lib}{CHALLENGE_SUFFIX}"
-        ],
+        [(n, src) for n, src in libs if n in (lib, f"{lib}{CHALLENGE_SUFFIX}")],
         entries,
     )
+    findings = (
+        _srcdir_findings(libs)
+        + _target_findings(root, libs)
+        + check_structure(root, libs, challenge_files=own)
+    )
+    if _core_only(root):
+        findings = [f for f in findings if f not in _PIN_FINDINGS]
+    return findings
 
 
 def _tracked_lean_files(root: Path) -> list[str]:
@@ -846,14 +873,21 @@ def _manifest_findings(root: Path, rev: str | None) -> list[str]:
     return findings
 
 
-def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+def check_structure(
+    root: Path,
+    libs: list[tuple[str, str]],
+    challenge_files: list[str] | None = None,
+) -> list[str]:
     """Findings of the integrity gate's structure rules: reserved names, globs,
-    orphan `.lean` files, forbidden tokens and the requirement pin."""
+    orphan `.lean` files, forbidden tokens and the requirement pin. R3, R4 and R7
+    cover every project unless `challenge_files` supplies them already scoped."""
     entries = _entries(_lakefile(root), "lean_lib", "[[lean_lib]]", "lakefile.toml")
+    if challenge_files is None:
+        challenge_files = _challenge_file_findings(root, libs, entries)
     return (
         _lib_findings(libs, entries)
         + _challenge_findings(libs, entries)
-        + _challenge_file_findings(root, libs, entries)
+        + challenge_files
         + _lakefile_key_findings(root)
         + _module_dir_findings(root, project_libs(libs))
         + _plain_identifier_findings(root, libs)
@@ -904,16 +938,20 @@ def _workflow_findings(root: Path, projects: set[str]) -> list[str]:
     return findings
 
 
-def check_project_list(root: Path) -> list[str]:
-    """Findings where the lakefile, directories, READMEs, CLAUDE.md files and
-    workflows do not correspond one to one."""
-    libs = declared_libs(root)
-    findings = [
+def _srcdir_findings(libs: list[tuple[str, str]]) -> list[str]:
+    return [
         f"lakefile.toml: library {lib} has srcDir {src}, expected a kebab-case "
         f"directory whose UpperCamelCase is {lib}"
         for lib, src in project_libs(libs)
         if not _valid_lib(lib, src)
     ]
+
+
+def check_project_list(root: Path) -> list[str]:
+    """Findings where the lakefile, directories, READMEs, CLAUDE.md files and
+    workflows do not correspond one to one."""
+    libs = declared_libs(root)
+    findings = _srcdir_findings(libs)
     findings += _target_findings(root, libs)
     findings += check_structure(root, libs)
     projects = valid_projects(libs)

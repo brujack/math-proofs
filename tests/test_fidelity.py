@@ -224,6 +224,21 @@ def marker_unwritten(project):
     return None
 
 
+def challenge_lib_key(line):
+    """A prepare step: a committed extra key on the challenge library, and a committed
+    `Evil.lean` beside the challenge whose `#eval` would write a marker if lake compiled it."""
+
+    def prepare(project):
+        with (project / "lakefile.toml").open("a", encoding="utf-8") as lakefile:
+            lakefile.write(line + "\n")
+        marker = project.parent / "marker"
+        (project / "probe" / "challenge" / "Evil.lean").write_text(
+            f'#eval IO.FS.writeFile "{marker}" "x"\n', encoding="utf-8"
+        )
+
+    return prepare
+
+
 SECOND_LIB = "Other"
 
 
@@ -243,7 +258,14 @@ def add_second_project(project):
         '"Probe"', '"Other"'
     )
     (project / "other" / "comparator.json").write_text(comparator, encoding="utf-8")
-    with (project / "lakefile.toml").open("a", encoding="utf-8") as lakefile:
+    lakefile_path = project / "lakefile.toml"
+    lakefile_path.write_text(
+        lakefile_path.read_text(encoding="utf-8").replace(
+            'defaultTargets = ["Probe"]', 'defaultTargets = ["Probe", "Other"]'
+        ),
+        encoding="utf-8",
+    )
+    with lakefile_path.open("a", encoding="utf-8") as lakefile:
         lakefile.write(
             '\n[[lean_lib]]\nname = "Other"\nsrcDir = "other"\nglobs = ["Other.*"]\n'
             '\n[[lean_lib]]\nname = "OtherChallenge"\nsrcDir = "other/challenge"\n'
@@ -437,6 +459,35 @@ CASES: dict[str, Case] = {
         wants=(
             "fidelity: probe: reviewed file changed: probe/challenge/ProbeChallenge.lean",
             "fidelity: probe: reviewed file changed: probe/comparator.json",
+        ),
+        unwanted=("Built ProbeChallenge", "Your solution is okay!"),
+    ),
+    "challenge_lib_roots_key": Case(
+        rc=1,
+        prepare=challenge_lib_key('roots = ["ProbeChallenge", "Evil"]'),
+        wants=(
+            "fidelity: probe: challenge preflight failed",
+            "lakefile.toml: library ProbeChallenge key roots is not allowed",
+        ),
+        unwanted=("Built ProbeChallenge", "Your solution is okay!"),
+        after=marker_unwritten,
+    ),
+    "challenge_lib_globs_key": Case(
+        rc=1,
+        prepare=challenge_lib_key('globs = ["ProbeChallenge", "Evil"]'),
+        wants=(
+            "fidelity: probe: challenge preflight failed",
+            'challenge library ProbeChallenge must declare srcDir = "probe/challenge" and no globs',
+        ),
+        unwanted=("Built ProbeChallenge", "Your solution is okay!"),
+        after=marker_unwritten,
+    ),
+    "challenge_lib_more_lean_args_key": Case(
+        rc=1,
+        prepare=challenge_lib_key('moreLeanArgs = ["-DautoImplicit=true"]'),
+        wants=(
+            "fidelity: probe: challenge preflight failed",
+            "lakefile.toml: library ProbeChallenge key moreLeanArgs is not allowed",
         ),
         unwanted=("Built ProbeChallenge", "Your solution is okay!"),
     ),

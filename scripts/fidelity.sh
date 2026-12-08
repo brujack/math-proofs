@@ -280,6 +280,8 @@ fidelity_project() {
   cat "${out}"
 
   delete_challenge_artifacts "${root}" "${challenge}" || return 1
+  # Again, just before comparator: the deletion above must have acted on real directories.
+  check_build_dirs "${root}" "${project}" || return 1
   check_reviewed_files "${root}" "${project}" || return 1
 
   (cd "${root}" && run_nogit lake comparator --config "${project}/comparator.json") >"${out}" 2>&1

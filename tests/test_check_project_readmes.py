@@ -854,6 +854,74 @@ class ChallengePreflightTests(StructureCase):
             (1, "euclid/challenge/EuclidChallenge.lean: missing\n", ""),
         )
 
+    def test_challenge_library_key_is_a_finding(self) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml",
+            'name = "EuclidChallenge"\n',
+            'name = "EuclidChallenge"\nroots = ["EuclidChallenge", "Evil"]\n',
+        )
+        self.assertEqual(
+            self.run_main("--challenge-preflight", "Euclid"),
+            (
+                1,
+                "lakefile.toml: library EuclidChallenge key roots is not allowed\n",
+                "",
+            ),
+        )
+
+    def test_challenge_library_globs_is_the_r1_finding(self) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml",
+            'name = "EuclidChallenge"\n',
+            'name = "EuclidChallenge"\nglobs = ["EuclidChallenge.*"]\n',
+        )
+        code, out, _ = self.run_main("--challenge-preflight", "Euclid")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "lakefile.toml: challenge library EuclidChallenge must declare srcDir",
+            out,
+        )
+
+    def test_package_level_key_and_unpinned_require_are_findings(self) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml", 'name = "Fixture"\n', 'name = "Fixture"\nsrcDir = "x"\n'
+        )
+        self.assertIn(
+            "lakefile.toml: key srcDir is not allowed\n",
+            self.run_main("--challenge-preflight", "Euclid")[1],
+        )
+
+    def test_readme_and_workflow_rules_are_left_out(self) -> None:
+        self.project("euclid")
+        for rel in (
+            "euclid/README.md",
+            "euclid/CLAUDE.md",
+            ".github/workflows/euclid.yml",
+        ):
+            (self.root / rel).unlink()
+        self.assertEqual(self.run_main("--challenge-preflight", "Euclid"), (0, "", ""))
+
+    def test_core_only_project_has_no_pin_finding(self) -> None:
+        self.project("euclid")
+        self.write(
+            "lake-manifest.json",
+            '{"version": "1.3.0", "packagesDir": ".lake/packages", "packages": [], "name": "x", "lakeDir": ".lake", "fixedToolchain": false}',
+        )
+        self.edit("lakefile.toml", MATHLIB_REQUIRE, "")
+        self.assertEqual(self.run_main("--challenge-preflight", "Euclid"), (0, "", ""))
+
+    def test_core_only_exemption_needs_both_no_require_and_no_packages(self) -> None:
+        self.project("euclid")
+        self.edit("lakefile.toml", MATHLIB_REQUIRE, "")
+        code, out, _ = self.run_main("--challenge-preflight", "Euclid")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "lakefile.toml: only the pinned mathlib requirement is allowed", out
+        )
+
     def test_other_projects_findings_are_not_printed(self) -> None:
         self.project("euclid")
         self.project("fermat-little")

@@ -1,5 +1,7 @@
 # Statement-fidelity gate (sub-project C, part 2)
 
+- **Approved:** 2026-12-08
+
 ## Problem
 
 The kernel checks a proof against its statement, never the statement against what was meant. C1 (`make check-proofs`, ADR-0004) guarantees that every merged module replays through the kernel and uses only `propext`, `Classical.choice` and `Quot.sound`; it says nothing about whether the theorem proved is the one intended. A proof of a weakened statement (an extra hypothesis, a narrower type, a redefined operator) passes C1. CLAUDE.md therefore keeps a merge block: "No proof merges before the statement-fidelity gate (C part 2, Backlog P1) exists."
@@ -240,15 +242,15 @@ Report: [round1.md](2026-12-07-statement-fidelity-gate-design.external-review/ro
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | R17 applies the compiler-generated exemption under a listed theorem's prefix before the theorem rule, for every kind; R14 adds a faithful `<headline>._proof_1` case; decision 5 lists `T._proof_1` consistently | unjudged | |
-| F1.2 | Fixed | R8 and component 5 delete the challenge artifacts before the challenge build as well as before comparator; the R14 forged-olean case also asserts R17 reads the rebuilt constants | unjudged | |
-| F1.3 | Fixed | N5 states the existing Renovate `github-actions` carve-out (behind ci-gate) and names N5 as the hold list C's auto-merge job must implement; R16 adds the "auto-merge job inputs" Backlog row | unjudged | |
-| F1.4 | Fixed | R8 and the failure table refuse `<root>/lakefile.lean`; N5 lists it; R16 adds the "C1 lakefile.lean" Backlog row | unjudged | |
-| F1.5 | Fixed | Decision 6 says only `.lake` is writable in the sandbox and that Mathlib or package-lakefile tampering by any earlier build, sandboxed or not, is the accepted risk | unjudged | |
-| F1.6 | Fixed | R14's forged-olean case now uses a solution proving the same weakened headline | unjudged | |
-| F1.7 | Fixed | R10 adds `.NOTPARALLEL:` to the Makefile | unjudged | |
-| F1.8 | Fixed | R11 adds `scripts/CheckProofs.lean` to the all-projects fidelity triggers | unjudged | |
-| F1.9 | Fixed | Decision 5 and R17 name one command set: module header, module doc comments, `theorem` with its doc comment and no attributes, `namespace`, `section`, `end`, `open` without `in` | unjudged | |
-| F1.10 | Fixed | V2 names the decision rule: fail closed, then the operator chooses a `sysctl` step or CI-only setuid `bwrap` before merge, recorded as an amendment | unjudged | |
+| F1.1 | Fixed | R17 applies the compiler-generated exemption under a listed theorem's prefix before the theorem rule, for every kind; R14 adds a faithful `<headline>._proof_1` case; decision 5 lists `T._proof_1` consistently | unjudged || "Spec approved" (2026-12-08) |
+| F1.2 | Fixed | R8 and component 5 delete the challenge artifacts before the challenge build as well as before comparator; the R14 forged-olean case also asserts R17 reads the rebuilt constants | unjudged || "Spec approved" (2026-12-08) |
+| F1.3 | Fixed | N5 states the existing Renovate `github-actions` carve-out (behind ci-gate) and names N5 as the hold list C's auto-merge job must implement; R16 adds the "auto-merge job inputs" Backlog row | unjudged || "Spec approved" (2026-12-08) |
+| F1.4 | Fixed | R8 and the failure table refuse `<root>/lakefile.lean`; N5 lists it; R16 adds the "C1 lakefile.lean" Backlog row | unjudged || "Spec approved" (2026-12-08) |
+| F1.5 | Fixed | Decision 6 says only `.lake` is writable in the sandbox and that Mathlib or package-lakefile tampering by any earlier build, sandboxed or not, is the accepted risk | unjudged || "Spec approved" (2026-12-08) |
+| F1.6 | Fixed | R14's forged-olean case now uses a solution proving the same weakened headline | unjudged || "Spec approved" (2026-12-08) |
+| F1.7 | Fixed | R10 adds `.NOTPARALLEL:` to the Makefile | unjudged || "Spec approved" (2026-12-08) |
+| F1.8 | Fixed | R11 adds `scripts/CheckProofs.lean` to the all-projects fidelity triggers | unjudged || "Spec approved" (2026-12-08) |
+| F1.9 | Fixed | Decision 5 and R17 name one command set: module header, module doc comments, `theorem` with its doc comment and no attributes, `namespace`, `section`, `end`, `open` without `in` | unjudged || "Spec approved" (2026-12-08) |
+| F1.10 | Fixed | V2 names the decision rule: fail closed, then the operator chooses a `sysctl` step or CI-only setuid `bwrap` before merge, recorded as an amendment | unjudged || "Spec approved" (2026-12-08) |
 
 Stopped: reviewer recommended stopping in round 1

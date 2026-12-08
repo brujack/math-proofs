@@ -1,5 +1,7 @@
 # C2 Statement-Fidelity Gate Implementation Plan
 
+> **Status: DONE** — merged as PR #7 (6ea6ab5) on 2026-12-08. The first CI run OOM-killed the Lean probe suites (76 concurrent `lean`); fixed in the same PR by `tests/lean_pool.py`.
+
 spec: docs/superpowers/specs/2026-12-07-statement-fidelity-gate-design.md
 scope: PR1
 

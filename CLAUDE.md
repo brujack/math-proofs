@@ -23,7 +23,8 @@ scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (mak
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
-tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) and tests/fixtures/fidelity-probes/ (the core-only fidelity probe project) are the only Lean source outside a project and scripts/CheckProofs.lean
+tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) and tests/fixtures/fidelity-probes/ (the core-only fidelity probe project) are the only Lean source outside a project and scripts/CheckProofs.lean;
+                       tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable (a test refuses any other sizing)
 tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
 tests/helpers/         shared bats helpers

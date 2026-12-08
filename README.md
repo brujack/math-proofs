@@ -19,9 +19,10 @@ make lint-python     # ruff check and format --check only
 make lint-workflows  # actionlint 1.7.12 over the tracked workflow files
 make test-hooks      # bats over tests/scripts (the merge gate and the actionlint installer)
 make test-python     # the Python test suite (the layout checker, the planner, the Makefile)
+make fidelity        # the statement-fidelity gate: each project proves exactly its reviewed challenge; LIB=<Lib> checks one
 make build           # lake build --wfail over every declared library; build LIB=<Lib> builds one
 make check-proofs    # the proof-integrity gate: replay, axiom and syntax checks of every module; LIB=<Lib> checks one
-make test            # lint, test-hooks, test-python, build, then check-proofs
+make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs
 ```
 
 `make build` with no declared library prints `make build: 0 libraries; nothing to build`. Once a library exists it needs `lake` and fails closed without it.
@@ -37,7 +38,7 @@ make test            # lint, test-hooks, test-python, build, then check-proofs
 
 3. Run the gates and commit with `.venv/bin` first on `PATH`, for example `PATH="$PWD/.venv/bin:$PATH" make test`. `make lint-python` refuses any ruff other than the pinned 0.17.4.
 4. Install the git hooks once per checkout with `make install-hooks`.
-5. For `make test-hooks`, install bats 1.13.0 or later (CI pins 1.14.0). For `make lint-workflows`, run `scripts/install-actionlint.sh`, which installs the pinned actionlint after a checksum check. Each target skips with the remedy named when its tool is missing.
+5. For `make test-hooks`, install bats 1.13.0 or later (CI pins 1.14.0). For `make lint-workflows`, run `scripts/install-actionlint.sh`, which installs the pinned actionlint after a checksum check. For `make fidelity`, install bubblewrap (`bwrap`): the comparison builds the project inside it. Each target skips with the remedy named when its tool is missing.
 
 The Lean version is pinned in `lean-toolchain` and Mathlib to a commit in `lakefile.toml`.
 
@@ -47,6 +48,7 @@ The Lean version is pinned in `lean-toolchain` and Mathlib to a commit in `lakef
 - [ADR-0002](docs/adr/0002-project-layout-and-readme-standard.md): the project layout, the README standard and the checker that enforces it.
 - [ADR-0003](docs/adr/0003-ci-gate-is-a-required-context.md): `ci-gate` is a required check that waits for every other check on a PR before it passes.
 - [ADR-0004](docs/adr/0004-proof-integrity-gate.md): the proof-integrity gate (`make check-proofs`): module replay plus axiom collection, and its trust model.
+- [ADR-0005](docs/adr/0005-statement-fidelity-gate.md): the statement-fidelity gate (`make fidelity`): each headline statement lives in an operator-reviewed challenge, and `lake comparator` checks the proof matches it.
 
 ## License
 

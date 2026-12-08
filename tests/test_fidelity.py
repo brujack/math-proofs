@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+import lean_pool
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "fidelity-probes"
 SCRIPT = REPO_ROOT / "scripts" / "fidelity.sh"
@@ -588,7 +590,7 @@ class FidelityProbes(unittest.TestCase):
         if BWRAP is None:
             raise AssertionError("CI is set but bwrap is not on PATH")
         with concurrent.futures.ThreadPoolExecutor(
-            max_workers=min(len(CASES), 8)
+            max_workers=lean_pool.workers(len(CASES), cap=8)
         ) as pool:
             futures = {name: pool.submit(run_case, name) for name in CASES}
             cls.results = {name: future.result() for name, future in futures.items()}

@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
+import lean_pool
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "integrity-probes"
 SCRIPT = REPO_ROOT / "scripts" / "check-proofs.sh"
@@ -421,7 +423,9 @@ class CheckProofsProbes(unittest.TestCase):
     def setUpClass(cls):
         if LAKE is None:
             raise AssertionError("CI is set but lake is not on PATH")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(CASES)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=lean_pool.workers(len(CASES))
+        ) as pool:
             futures = {name: pool.submit(run_case, name) for name in CASES}
             cls.results = {name: future.result() for name, future in futures.items()}
 

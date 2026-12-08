@@ -106,8 +106,8 @@ end Foo
 CHALLENGE_MATCH = """theorem headline (n : Nat) : (match n with | 0 => 1 | _ => 1) = 1 := sorry
 """
 
-# `by omega` inside the statement makes `headline._proof_1`.
-CHALLENGE_PROOF = """theorem headline (n : Nat) (h : n < 3) : (Fin.mk n (by omega) : Fin 3).val + (List.range 5)[n]'(by simp; omega) = n + n := sorry
+# A `by` in a statement is refused (R19), so the `_proof_<n>` case is restated with term proofs.
+CHALLENGE_PROOF = """theorem headline (n : Nat) (h : n < 3) : (Fin.mk n (Nat.lt_of_lt_of_le h (Nat.le_succ_of_le (Nat.le_succ 3))) : Fin 5).val = n := sorry
 """
 
 CHALLENGE_DEF = "def d : Nat := 0\ntheorem headline : True := sorry\n"
@@ -170,16 +170,9 @@ CHALLENGE_PROTECTED = (
     "    evalTactic (← `(tactic| exact True)) : Prop) := sorry\n"
 )
 
-# R19. A macro in a module of an allowed root expands to `run_tac`: the syntax walk sees only
-# `sneak`, so only the info trees show what ran. The fixture declares a library whose module is
-# `Mathlib.ProbeLib`; no Mathlib is present in the core-only fixture, so the name is free.
+# R19. The fixture declares a library whose module is `Mathlib.ProbeLib`; no Mathlib is present in
+# the core-only fixture, so the name is free and its root is an allowed import root.
 MATHLIB_PROBE_LAKEFILE = '\n[[lean_lib]]\nname = "MathlibProbe"\nsrcDir = "probe"\nroots = ["Mathlib.ProbeLib"]\n'
-SNEAK_LIB = 'import Lean\nmacro "sneak " e:doSeq : tactic => `(tactic| run_tac $e)\n'
-CHALLENGE_SNEAK = "import Mathlib.ProbeLib\ntheorem headline : True := by\n  sneak pure ()\n  trivial\n"
-# The same macro from a module outside the allowed roots: refused by its import.
-CHALLENGE_SNEAK_IMPORT = (
-    "import Probe.Lib\ntheorem headline : True := by\n  sneak pure ()\n  trivial\n"
-)
 CHALLENGE_IMPORT_LEAN = "import Lean\ntheorem headline : True := sorry\n"
 
 # The directory holds the file a parse-first refusal must not let `#eval` write.
@@ -188,6 +181,59 @@ atexit.register(shutil.rmtree, PWNED_DIR, ignore_errors=True)
 PWNED = PWNED_DIR / "pwned"
 CHALLENGE_PWN = (
     f'#eval IO.FS.writeFile "{PWNED}" "x"\ntheorem headline : True := sorry\n'
+)
+EXITED = PWNED_DIR / "exited"
+
+# The shared fixture module. `sneak` is a macro that expands to `run_tac`, so only expansion shows
+# it; `sneakexit` makes the code write a marker and exit 0 the moment it runs (the review's
+# `IO.Process.exit 0` escape); the stand-in `Mathlib.Meta.eval_expr` syntax has the kind of
+# Mathlib's `eval%`; `viaelab%` is a term elaborator (not a macro) that elaborates `by_elab`
+# itself, so neither the syntax nor its expansion shows the code; `PNs` holds a scoped notation.
+PROBE_LIB = f"""import Lean
+macro "sneak " e:doSeq : tactic => `(tactic| run_tac $e)
+macro "sneakexit" : tactic =>
+  `(tactic| run_tac do IO.FS.writeFile "{EXITED}" "x"; (IO.Process.exit 0 : IO Unit))
+macro "byelab% " : term => `(by_elab (pure (Lean.mkConst ``True)))
+syntax (name := Mathlib.Meta.eval_expr) "evalstandin% " term : term
+open Lean Elab Term in
+@[term_elab Mathlib.Meta.eval_expr] def elabEvalStandIn : TermElab := fun stx ty? =>
+  elabTerm stx[1] ty?
+open Lean Elab Term in
+elab "viaelab% " : term => do
+  elabTerm (← `(by_elab (pure (Lean.mkConst ``True)))) none
+namespace PNs
+scoped postfix:max "‼" => Nat.succ
+end PNs
+"""
+LIB_FILES = {"Mathlib/ProbeLib.lean": PROBE_LIB}
+CHALLENGE_SNEAK = "import Mathlib.ProbeLib\ntheorem headline : True := by\n  sneak pure ()\n  trivial\n"
+CHALLENGE_SNEAK_IMPORT = CHALLENGE_SNEAK.replace("Mathlib.ProbeLib", "Probe.Lib")
+CHALLENGE_SNEAKEXIT = (
+    "import Mathlib.ProbeLib\ntheorem headline : True := by\n  sneakexit\n"
+)
+CHALLENGE_LIB_ONLY = "import Mathlib.ProbeLib\ntheorem headline : True := sorry\n"
+CHALLENGE_MACRO_TERM = (
+    "import Mathlib.ProbeLib\ntheorem headline : (byelab% : Prop) := sorry\n"
+)
+CHALLENGE_VIAELAB = (
+    "import Mathlib.ProbeLib\ntheorem headline : (viaelab% : Prop) := sorry\n"
+)
+CHALLENGE_EVAL_EXPR = (
+    "import Mathlib.ProbeLib\ntheorem headline : (evalstandin% 1 : Nat) = 1 := sorry\n"
+)
+CHALLENGE_SCOPED = (
+    "import Mathlib.ProbeLib\nopen PNs\ntheorem headline : 3‼ = 4 := sorry\n"
+)
+CHALLENGE_BY_STATEMENT = (
+    "theorem headline : (Fin.mk 0 (by omega) : Fin 3).val = 0 := sorry\n"
+)
+CHALLENGE_BY_BODY = "theorem headline : True := by sorry\n"
+CHALLENGE_BODY_OTHER = "theorem headline : True := trivial\n"
+CHALLENGE_CONVERSE = (
+    "theorem headline : True := sorry\ntheorem converse : True := @headline\n"
+)
+CHALLENGE_IMPORTED_BODY = (
+    "theorem headline : ∀ n : Nat, n.succ ≠ 0 := @Nat.succ_ne_zero\n"
 )
 
 CLEAN_SETUP = "theorem setup : True := sorry\ntheorem headline : True := sorry\n"
@@ -202,7 +248,6 @@ CHALLENGE_QUOTATION = (
 )
 
 CHALLENGE_KINDS = """theorem headline : True := sorry
-where foo : Nat := 0
 
 theorem other (n : Nat) : (match n with | 0 => 1 | _ => 1) = 1 := sorry
 """
@@ -618,7 +663,6 @@ CASES = {
         CHALLENGE_KINDS,
         challenge(
             1,
-            "check-proofs: headline.foo is a definition, not a theorem",
             "check-proofs: other is a theorem but not in theorem_names",
             "check-proofs: other.match_1 is a definition, not a theorem",
         ),
@@ -658,15 +702,104 @@ CASES = {
     "challenge_simp": challenge_case(
         CHALLENGE_SIMP, refusal(1, "theorem with attributes")
     ),
-    "challenge_ran_sneak": challenge_case(
+    # A tactic macro hides `run_tac`, but any `by` block is refused whatever it holds.
+    "challenge_sneak_by": challenge_case(
         CHALLENGE_SNEAK,
         challenge(
             1,
-            "check-proofs: {project}/probe/Probe.lean:3: Lean.Elab.Tactic.evalRunTac"
-            " ran in a challenge",
+            "check-proofs: {project}/probe/Probe.lean:2: tactic blocks are not allowed"
+            " in a challenge",
         ),
-        files={"Mathlib/ProbeLib.lean": SNEAK_LIB},
+        files=LIB_FILES,
         lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    # A term macro of an allowed module expands to `by_elab`: refused on the expanded syntax.
+    "challenge_macro_term": challenge_case(
+        CHALLENGE_MACRO_TERM,
+        meta_refusal(2, "by_elab"),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    # The code would write a marker and exit 0 if it ran; it must not. The build reads a source
+    # that does not use the macro, the check reads the one that does.
+    "challenge_sneak_exit": challenge_case(
+        CHALLENGE_LIB_ONLY,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:2: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+        after=CHALLENGE_SNEAKEXIT,
+        absent=(EXITED,),
+    ),
+    # A term elaborator that elaborates `by_elab` itself passes the pre-pass; the info-tree layer
+    # still reports what ran.
+    "challenge_ran_viaelab": challenge_case(
+        CHALLENGE_VIAELAB,
+        challenge(
+            1,
+            "Lean.Elab.Term.elabRunElab ran in a challenge",
+        ),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    "challenge_eval_expr": challenge_case(
+        CHALLENGE_EVAL_EXPR,
+        meta_refusal(2, "eval%"),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    # `open PNs` must be applied for `‼` to parse, as it will when elaborated.
+    "challenge_scoped_open": challenge_case(
+        CHALLENGE_SCOPED,
+        challenge(0, "challenge Probe 1 theorems"),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    "challenge_by_statement": challenge_case(
+        CHALLENGE_BY_STATEMENT,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+    ),
+    # `where` makes a definition under the theorem; the pre-pass refuses it before elaboration.
+    "challenge_where": challenge_case(
+        "theorem headline : True := sorry\nwhere foo : Nat := 0\n",
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: a challenge theorem's proof must be sorry",
+        ),
+    ),
+    "challenge_by_body": challenge_case(
+        CHALLENGE_BY_BODY,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: a challenge theorem's proof must be sorry",
+            "check-proofs: {project}/probe/Probe.lean:1: tactic blocks are not allowed"
+            " in a challenge",
+        ),
+    ),
+    "challenge_body_other": challenge_case(
+        CHALLENGE_BODY_OTHER,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: a challenge theorem's proof must be sorry",
+        ),
+    ),
+    "challenge_body_imported": challenge_case(
+        CHALLENGE_IMPORTED_BODY,
+        challenge(
+            1,
+            "check-proofs: {project}/probe/Probe.lean:1: a challenge theorem's proof must be sorry",
+        ),
+    ),
+    "challenge_converse": challenge_case(
+        CHALLENGE_CONVERSE,
+        challenge(0, "challenge Probe 2 theorems", names=("headline", "converse")),
     ),
     "challenge_import_refused": challenge_case(
         CHALLENGE_SNEAK_IMPORT,
@@ -675,7 +808,7 @@ CASES = {
             "check-proofs: {project}/probe/Probe.lean: challenge imports Probe.Lib;"
             " only Init, Std, Lean and Mathlib may be imported",
         ),
-        files={"Probe/Lib.lean": SNEAK_LIB},
+        files={"Probe/Lib.lean": PROBE_LIB},
     ),
     "challenge_import_lean": challenge_case(
         CHALLENGE_IMPORT_LEAN, challenge(0, "challenge Probe 1 theorems")

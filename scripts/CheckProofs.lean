@@ -1,6 +1,7 @@
 /-
 Proof-integrity checks for one module, run as
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax> <Module> [opts]
+  lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> challenge <Module> <name>...
 
 * `replay`: replays exactly `<Module>`'s constants through the kernel. An exact-name copy of
   `replayFromImports` from the toolchain's `LeanChecker.lean` (which looks modules up by prefix).
@@ -9,6 +10,10 @@ Proof-integrity checks for one module, run as
 * `syntax`: parses the module's source with Lean's own frontend, so syntax the file defines is
   honoured, and rejects an `example`, an `axiom`, an `unsafe` declaration, a `prelude` header
   and `set_option debug.skipKernelTC`.
+
+* `challenge`: a statement-fidelity challenge module (R17) may hold only theorems: its source
+  uses an allow-list of commands, its constants an allow-list of theorems named by the caller
+  (plus compiler-generated constants under them).
 
 Exit status 1 on any finding or error, 0 otherwise.
 -/
@@ -203,6 +208,101 @@ unsafe def checkSyntax (module : Name) (optArgs : List String) : IO UInt32 := do
     rc := 1
   return rc
 
+/-! ### challenge -/
+
+/-- Constants Lean generates under a theorem: a component starting with `_` below it
+(`<thm>._proof_1`, `<thm>._auto_1`) or a matcher (`<thm>.match_1`). Comparator compares them
+transitively with the theorem. -/
+def isGeneratedUnder (env : Environment) (thm n : Name) : Bool :=
+  thm.isPrefixOf n && n != thm &&
+    (((n.components.drop thm.getNumParts).any fun c => c.isStr && c.getString!.startsWith "_") ||
+      Lean.Meta.isMatcherCore env n)
+
+def constKind : ConstantInfo → String
+  | .axiomInfo _  => "axiom"
+  | .defnInfo _   => "definition"
+  | .thmInfo _    => "theorem"
+  | .opaqueInfo _ => "opaque"
+  | .quotInfo _   => "quotient"
+  | .inductInfo _ => "inductive"
+  | .ctorInfo _   => "constructor"
+  | .recInfo _    => "recursor"
+
+/-- The name a refused command is reported under; `none` for a command a challenge may hold:
+`/-! -/`, `namespace`, `section`, `end`, `open` (not `open ... in`), the end-of-input marker and a `theorem` with at most
+a doc comment and a visibility modifier. -/
+def challengeRefusal? (stx : Syntax) : Option String :=
+  let k := stx.getKind.eraseMacroScopes
+  if k == ``Lean.Parser.Command.declaration then
+    let mods := stx[0]
+    let decl := stx[1]
+    if decl.getKind != ``Lean.Parser.Command.theorem then
+      match decl.getKind.getString! with
+      | "definition" => some "def"
+      | s => some s
+    else if !mods[1].getArgs.isEmpty then some "theorem with attributes"
+    else if (mods.getArgs.extract 3 mods.getNumArgs).any (!·.getArgs.isEmpty) then
+      some "theorem with modifiers"
+    else none
+  else if k.getPrefix == `Lean.Parser.Command &&
+      ["moduleDoc", "namespace", "section", "end", "open", "eoi"].contains k.getString! then none
+  else some k.getString!
+
+unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := do
+  let path ← findLean (← getSrcSearchPath) module
+  let input ← IO.FS.readFile path
+  let inputCtx := Parser.mkInputContext input path.toString
+  let (header, parserState, messages) ← Parser.parseHeader inputCtx
+  enableInitializersExecution
+  let (env, messages) ← processHeader header {} messages inputCtx (mainModule := module)
+  let s ← IO.processCommands inputCtx parserState (Command.mkState env messages {})
+  let mut rc : UInt32 := 0
+  for m in s.commandState.messages.toList do
+    if m.severity == .error then
+      IO.println (← m.toString)
+      rc := 1
+  for c in s.commands do
+    if let some kind := challengeRefusal? c then
+      let line := match c.getPos? with
+        | some p => (inputCtx.fileMap.toPosition p).line
+        | none => 0
+      IO.println s!"check-proofs: {path}:{line}: {kind} command is not allowed in a challenge"
+      rc := 1
+  if rc != 0 then return rc
+  -- Private level, so a private constant is visible to be refused; extensions are loaded because
+  -- `isMatcherCore` reads the matcher extension. Importing clears the initializer flag, so the
+  -- second import sets it again.
+  enableInitializersExecution
+  let lenv ← importModules #[{module}] {} (loadExts := true) (level := .private)
+  let some idx := lenv.getModuleIdx? module
+    | throw <| IO.userError s!"module {module} is not in its own environment"
+  let some data := lenv.header.moduleData[idx.toNat]?
+    | throw <| IO.userError s!"no module data for {module}"
+  let names := wanted.map String.toName
+  let mut declared : NameSet := {}
+  for n in data.constNames do
+    if isPrivateName n then
+      IO.println s!"check-proofs: {n} is private"
+      rc := 1
+    else if names.any (isGeneratedUnder lenv · n) then
+      continue
+    else match lenv.find? n with
+      | some (.thmInfo _) =>
+        if names.contains n then declared := declared.insert n
+        else
+          IO.println s!"check-proofs: {n} is a theorem but not in theorem_names"
+          rc := 1
+      | some ci =>
+        IO.println s!"check-proofs: {n} is a {constKind ci}, not a theorem"
+        rc := 1
+      | none => throw <| IO.userError s!"constant {n} of {module} not found"
+  for n in names do
+    unless declared.contains n do
+      IO.println s!"check-proofs: {n} is in theorem_names but not declared"
+      rc := 1
+  if rc == 0 then IO.println s!"challenge {module} {declared.size} theorems"
+  return rc
+
 /-- Is `file` under `dir`, comparing canonical paths (symlinks resolved on both sides)? A path
 that cannot be resolved is not inside. -/
 def isUnder (dir file : System.FilePath) : IO Bool := do
@@ -226,7 +326,7 @@ def requireInProject (root src : String) (mode : String) (module : Name) : IO Bo
     unless (← isUnder (System.FilePath.mk root / ".lake" / "build" / "lib" / "lean") olean) do
       IO.eprintln s!"check-proofs: {module} resolves outside the project: {olean}"
       return false
-  if mode == "syntax" then
+  if mode == "syntax" || mode == "challenge" then
     let source ← findLean (← getSrcSearchPath) module
     unless (← isUnder (System.FilePath.mk src) source) do
       IO.eprintln s!"check-proofs: {module} resolves outside the project: {source}"
@@ -234,16 +334,16 @@ def requireInProject (root src : String) (mode : String) (module : Name) : IO Bo
   return true
 
 def usage : String :=
-  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax> <Module> [<option>=<value> ...]"
+  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge> <Module> [<option>=<value> ...|<name> ...]"
 
 unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   let "--root" :: root :: "--src" :: src :: mode :: module :: rest := args
     | IO.eprintln usage; return 1
   let mod := module.toName
-  if mode != "syntax" && !rest.isEmpty then
+  if mode != "syntax" && mode != "challenge" && !rest.isEmpty then
     throw <| IO.userError s!"mode '{mode}' takes no options"
-  unless ["replay", "axioms", "syntax"].contains mode do
+  unless ["replay", "axioms", "syntax", "challenge"].contains mode do
     throw <| IO.userError s!"unknown mode '{mode}'"
   unless (← requireInProject root src mode mod) do
     return 1
@@ -257,4 +357,5 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"replay failed: {e}"
       return 1
   | "axioms" => checkAxioms mod
+  | "challenge" => checkChallenge mod rest
   | _ => checkSyntax mod rest

@@ -1,4 +1,4 @@
-"""Direct tests of `scripts/CheckProofs.lean` (replay, axioms and syntax modes; R5, R17).
+"""Direct tests of `scripts/CheckProofs.lean` (replay, axioms, syntax and challenge modes; R5, R17).
 
 Each case copies the core-only probe project to a temp dir, writes the case's Lean files,
 runs `lake build` there and then runs each mode of the program as
@@ -92,6 +92,53 @@ LEAN_OPTIONS_LAKEFILE = (
     "\n[lean_lib.leanOptions]\nautoImplicit = false\nrelaxedAutoImplicit = false\n"
 )
 OPTIONS = ("autoImplicit=false", "relaxedAutoImplicit=false")
+
+# The challenge sources use `sorry`, so their cases build without `--wfail`.
+CHALLENGE_OK = """/-! A challenge. -/
+namespace Foo
+open Nat
+/-- The headline. -/
+theorem headline (n : Nat) : n + 0 = n := sorry
+end Foo
+"""
+
+CHALLENGE_MATCH = """theorem headline (n : Nat) : (match n with | 0 => 1 | _ => 1) = 1 := sorry
+"""
+
+# `by omega` inside the statement makes `headline._proof_1`.
+CHALLENGE_PROOF = """theorem headline (n : Nat) (h : n < 3) : (Fin.mk n (by omega) : Fin 3).val + (List.range 5)[n]'(by simp; omega) = n + n := sorry
+"""
+
+CHALLENGE_DEF = "def d : Nat := 0\ntheorem headline : True := sorry\n"
+CHALLENGE_HIDDEN = "theorem headline : True := sorry\ntheorem _hidden : True := sorry\n"
+CHALLENGE_PRIVATE = "private theorem headline : True := sorry\n"
+CHALLENGE_MACRO = (
+    "theorem headline : True := sorry\n"
+    "macro_rules | `(tactic| trivial) => `(tactic| rfl)\n"
+)
+CHALLENGE_ATTRIBUTE = (
+    "theorem headline : True := sorry\nattribute [instance] Classical.propDecidable\n"
+)
+CHALLENGE_SET_OPTION = (
+    "set_option autoImplicit false\ntheorem headline : True := sorry\n"
+)
+CHALLENGE_OPEN_IN = "open Nat in\ntheorem headline : succ 0 = 1 := sorry\n"
+CHALLENGE_SIMP = "@[simp] theorem headline : True := sorry\n"
+
+
+def challenge_case(source, *checks):
+    return {"files": {"Probe.lean": source}, "wfail": False, "checks": list(checks)}
+
+
+def challenge(rc, *wants, names=("headline",)):
+    return Check(mode="challenge", rc=rc, wants=tuple(wants), args=names)
+
+
+def refusal(line, kind):
+    return challenge(
+        1,
+        f"Probe.lean:{line}: {kind} command is not allowed in a challenge",
+    )
 
 
 @dataclass(frozen=True)
@@ -373,6 +420,51 @@ CASES = {
             Check(mode="axioms", rc=1, wants=("takes no options",), args=OPTIONS),
         ],
     },
+    "challenge_ok": challenge_case(
+        CHALLENGE_OK,
+        challenge(0, "challenge Probe 1 theorems", names=("Foo.headline",)),
+        challenge(
+            1,
+            "check-proofs: Foo.other is in theorem_names but not declared",
+            names=("Foo.headline", "Foo.other"),
+        ),
+        challenge(
+            1,
+            "check-proofs: Foo.headline is a theorem but not in theorem_names",
+            "check-proofs: headline is in theorem_names but not declared",
+        ),
+        Check(
+            mode="challenge",
+            rc=1,
+            wants=("resolves outside the project",),
+            args=("Foo.headline",),
+            root="elsewhere",
+        ),
+    ),
+    "challenge_match": challenge_case(
+        CHALLENGE_MATCH, challenge(0, "challenge Probe 1 theorems")
+    ),
+    "challenge_proof": challenge_case(
+        CHALLENGE_PROOF, challenge(0, "challenge Probe 1 theorems")
+    ),
+    "challenge_def": challenge_case(CHALLENGE_DEF, refusal(1, "def")),
+    "challenge_hidden": challenge_case(
+        CHALLENGE_HIDDEN,
+        challenge(1, "check-proofs: _hidden is a theorem but not in theorem_names"),
+    ),
+    "challenge_private": challenge_case(
+        CHALLENGE_PRIVATE,
+        challenge(1, "check-proofs: _private.Probe.0.headline is private"),
+    ),
+    "challenge_macro": challenge_case(CHALLENGE_MACRO, refusal(2, "macro_rules")),
+    "challenge_attribute": challenge_case(CHALLENGE_ATTRIBUTE, refusal(2, "attribute")),
+    "challenge_set_option": challenge_case(
+        CHALLENGE_SET_OPTION, refusal(1, "set_option")
+    ),
+    "challenge_open_in": challenge_case(CHALLENGE_OPEN_IN, refusal(1, "in")),
+    "challenge_simp": challenge_case(
+        CHALLENGE_SIMP, refusal(1, "theorem with attributes")
+    ),
     "guard_msgs_sorry": {
         "files": {"Probe.lean": AUTO_IMPLICIT},
         "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
@@ -414,7 +506,12 @@ def run_case(name):
             path = project / "probe" / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
-        build = run(["lake", "build", "--wfail"], project)
+        build_argv = [
+            "lake",
+            "build",
+            *(["--wfail"] if spec.get("wfail", True) else []),
+        ]
+        build = run(build_argv, project)
         runs = [
             run(
                 [

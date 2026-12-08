@@ -250,7 +250,16 @@ class TestMakefileWiring(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, r"(?m)^\.NOTPARALLEL:")
+        # Bare: `.NOTPARALLEL: fidelity` would serialise only fidelity's (empty)
+        # prerequisites and let a build run beside it.
+        lines = [
+            ln for ln in result.stdout.splitlines() if ln.startswith(".NOTPARALLEL:")
+        ]
+        self.assertEqual(
+            [ln.rstrip() for ln in lines],
+            [".NOTPARALLEL:"],
+            "bare .NOTPARALLEL missing",
+        )
 
     def test_lint_shell_covers_new_shell_sources(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -814,7 +814,8 @@ class ChallengeFileTests(StructureCase):
 
 
 class ChallengePreflightTests(StructureCase):
-    """`--challenge-preflight <Lib>`: only that project's R3, R4 and R7 findings (R8)."""
+    """`--challenge-preflight <Lib>`: the stage-1 structural findings, with R3, R4 and R7
+    for that project only (R8)."""
 
     def test_clean_project_prints_nothing(self) -> None:
         self.project("euclid")

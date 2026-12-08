@@ -517,7 +517,13 @@ for _rel in (
         rc=1,
         setup=symlinked(_rel),
         wants=(f"fidelity: probe: build directory is a symlink: {_rel}",),
-        unwanted=("Built ProbeChallenge", "Your solution is okay!"),
+        # A late refusal (after the challenge check ran) must fail too: the first
+        # check, before any build, is the one that matters.
+        unwanted=(
+            "Built ProbeChallenge",
+            "challenge ProbeChallenge",
+            "Your solution is okay!",
+        ),
     )
 CASES["symlinked_lib_lean_and_ir"] = Case(
     rc=1,
@@ -527,7 +533,7 @@ CASES["symlinked_lib_lean_and_ir"] = Case(
         "fidelity: probe: build directory is a symlink: .lake/build/lib/lean",
         "fidelity: probe: build directory is a symlink: .lake/build/ir",
     ),
-    unwanted=("Your solution is okay!",),
+    unwanted=("challenge ProbeChallenge", "Your solution is okay!"),
 )
 
 

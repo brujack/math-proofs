@@ -54,6 +54,14 @@ Master status index for all specs and implementation plans in this directory.
 | P2       | C1 package srcDir | Before the fidelity spec, a package-level `srcDir` made C1's tracked-file and inventory checks walk a tree other than the one Lake built. Stage 1 now refuses the key (R5); add a C1 test that pins it. |
 | P3       | challenge apt index | The bubblewrap install step in `scripts/templates/project.yml` and `scripts.yml` runs `sudo apt-get install -y bubblewrap` without `apt-get update`, so a stale runner index could fail it. |
 | P3       | pre-push lib name from planner | The pre-push hook's bash `project_lib` duplicates the checker's `lib_name` (kebab-case to UpperCamelCase). Have `scripts/pre_push_plan.py` emit the library name in the action. |
+| P3       | fidelity.sh found flag | `check_reviewed_files` (`scripts/fidelity.sh`) uses an inverted `found` flag (`found=1` means nothing found) while its sibling `check_build_dirs` uses `bad=0`/`bad=1`; switch to `bad` (C2 pr-review). |
+| P3       | fidelity.sh NAMES out-parameter | `fidelity_preflight` fills the caller's `local -a NAMES` through bash dynamic scope; have `fidelity_project` `mapfile` the names file itself into a lowercase local (C2 pr-review). |
+| P3       | comparator.json one reader | `fidelity.sh`'s `theorem_names` reads `comparator.json` with its own inline Python while the checker parses it with a duplicate-key hook; add a checker `--theorem-names LIB` beside `--src-dir` (C2 pr-review). |
+| P3       | CheckProofs Parsed structure | `PrePass.elaborated` is an `Elaborated` with placeholder `failed`/`trees`; split a `Parsed` (path, input, commands, header) that `Elaborated` extends, and have `commandFindings`/`lineOf` take it (C2 pr-review). |
+| P3       | challenge body message | `CheckProofs.lean`'s body refusal says a proof must be `sorry`, but `@<earlier theorem>` is also allowed; one message from one push site naming both (C2 pr-review). |
+| P3       | checker header wrapper | `_header_import_lines` in `scripts/check_project_readmes.py` is a one-line wrapper with one caller; inline it into `_header_imports` (C2 pr-review). |
+| P3       | --src-dir invalid srcDir | `--src-dir` returns an invalid project srcDir (e.g. `.`), and `fidelity.sh` then reports `reviewed file changed: ./challenge/` instead of the srcDir finding; refuse it with an InputError naming the srcDir (C2 pr-review; fails closed today). |
+| P3       | comparator.json symlink | Stage 1 refuses a symlinked challenge file but not a symlinked `<project>/comparator.json` (the reviewed-file guard diffs only the link text); add the `_symlink_in_path` check. Bounded: the challenge's constant pass pins `theorem_names` both ways (C2 pr-review). |
 
 ## Adding a new entry
 

@@ -447,11 +447,12 @@ class ChallengeLibraryTests(StructureCase):
         )
         self.assertIn(self.wrong(), self.findings())
 
-    def test_challenge_without_project_fires(self) -> None:
+    def test_suffixed_library_without_stem_is_a_project(self) -> None:
         self.project_lakefile(
             challenge_block("Euclid", "euclid") + challenge_block("Ghost", "ghost")
         )
-        self.assertIn(self.orphan_lib("Ghost"), self.findings())
+        self.assertIn(bad_src("GhostChallenge", "ghost/challenge"), self.findings())
+        self.assertNotIn(self.orphan_lib("Ghost"), self.findings())
 
     def test_challenge_without_project_fixed_form_passes(self) -> None:
         self.project_lakefile(
@@ -459,7 +460,7 @@ class ChallengeLibraryTests(StructureCase):
             + challenge_block("Ghost", "ghost")
             + _lib_block("Ghost", 'srcDir = "ghost"\nglobs = ["Ghost.*"]\n')
         )
-        self.assertNotIn(self.orphan_lib("Ghost"), self.findings())
+        self.assertNotIn(bad_src("GhostChallenge", "ghost/challenge"), self.findings())
 
     def test_default_targets_naming_challenge_fires(self) -> None:
         self.project("euclid")
@@ -522,6 +523,25 @@ class ChallengeLibraryTests(StructureCase):
                 )
             ],
         )
+
+    def test_misplaced_challenge_gets_the_src_dir_finding_and_is_listed(self) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml",
+            'srcDir = "euclid/challenge"',
+            'srcDir = "euclid-challenge"',
+        )
+        self.assertEqual(self.findings(), [self.wrong()])
+        self.assertEqual(self.run_main("--list-libs"), (0, "Euclid\n", ""))
+        self.assertEqual(
+            self.run_main("--list-challenge-libs"), (0, "EuclidChallenge\n", "")
+        )
+
+    def test_project_x_and_project_x_challenge_gets_the_src_dir_finding(self) -> None:
+        self.project("x")
+        self.project("x-challenge")
+        self.assertIn(self.wrong("X", "x"), self.findings())
+        self.assertNotIn("may not end in Challenge", "".join(self.findings()))
 
     def test_library_named_exactly_challenge_is_a_project(self) -> None:
         self.project("challenge")

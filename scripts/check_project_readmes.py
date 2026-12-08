@@ -121,21 +121,27 @@ def has_challenge_suffix(lib: str) -> bool:
     return lib.endswith(CHALLENGE_SUFFIX) and len(lib) > len(CHALLENGE_SUFFIX)
 
 
-def is_challenge(lib: str, src: str) -> bool:
-    """A challenge library is named `<Lib>Challenge`, unless its srcDir makes it a
-    valid project (`x-challenge` / `XChallenge`), which R18 refuses as a project
-    name instead. Whether `<Lib>` exists is a finding (`_challenge_findings`), not
-    part of the classification."""
-    return has_challenge_suffix(lib) and not _valid_lib(lib, src)
+def challenge_names(libs: list[tuple[str, str]]) -> frozenset[str]:
+    """The challenge libraries: `<X>Challenge` is one exactly when a library named
+    `<X>` is declared, whatever its srcDir, so a misplaced challenge library gets
+    R1's srcDir finding. Any other `<X>Challenge` is a project library (R18)."""
+    declared = {lib for lib, _ in libs}
+    return frozenset(
+        lib
+        for lib in declared
+        if has_challenge_suffix(lib) and lib.removesuffix(CHALLENGE_SUFFIX) in declared
+    )
 
 
 def split_libs(
     libs: list[tuple[str, str]],
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """`(project libraries, challenge libraries)`, each in declaration order."""
-    projects = [entry for entry in libs if not is_challenge(*entry)]
-    challenges = [entry for entry in libs if is_challenge(*entry)]
-    return projects, challenges
+    challenges = challenge_names(libs)
+    return (
+        [entry for entry in libs if entry[0] not in challenges],
+        [entry for entry in libs if entry[0] in challenges],
+    )
 
 
 def project_libs(libs: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -250,7 +256,7 @@ def _lib_findings(
     """Reserved library names (a library named `Lean` would shadow the toolchain's)
     and the exact `globs` that make Lake compile every module under `<Lib>.*`; a
     challenge library is exempt from the globs rule (it may declare none)."""
-    challenge_names = {lib for lib, _ in split_libs(libs)[1]}
+    challenges = challenge_names(libs)
     findings = [
         f"lakefile.toml: library name {lib} is reserved"
         for lib, _ in libs
@@ -259,7 +265,7 @@ def _lib_findings(
     findings += [
         f'lakefile.toml: library {entry["name"]} must declare globs = ["{entry["name"]}.*"]'
         for entry in entries
-        if entry["name"] not in challenge_names
+        if entry["name"] not in challenges
         and entry.get("globs") != [f"{entry['name']}.*"]
     ]
     return findings
@@ -295,9 +301,9 @@ def _challenge_findings(
     project library. A project library named `<X>Challenge` gets the R18 finding
     only: it would otherwise need a `<X>ChallengeChallenge` and look like a challenge
     library."""
-    projects, challenges = split_libs(libs)
+    projects, _ = split_libs(libs)
+    challenges = challenge_names(libs)
     project_srcs = dict(projects)
-    challenge_names = {lib for lib, _ in challenges}
     declared = {str(entry["name"]) for entry in entries}
     findings = []
     for lib, src in projects:
@@ -314,7 +320,7 @@ def _challenge_findings(
                 f"{lib}{CHALLENGE_SUFFIX}"
             )
     for entry in entries:
-        if entry["name"] in challenge_names:
+        if entry["name"] in challenges:
             findings += _challenge_entry_findings(entry, project_srcs)
     return findings
 
@@ -345,10 +351,10 @@ def _printable(path: str) -> str:
     return path.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _in_library(path: str, lib: str, src: str) -> bool:
+def _in_library(path: str, lib: str, src: str, challenges: frozenset[str]) -> bool:
     # srcDir "." is already a layout finding (`_valid_lib`), so it needs no case here.
     base = f"{src}/"
-    if is_challenge(lib, src):
+    if lib in challenges:
         # A challenge library's only module is its root file (R18).
         return path == f"{base}{lib}.lean"
     return path == f"{base}{lib}.lean" or path.startswith(f"{base}{lib}/")
@@ -375,9 +381,10 @@ def _plain_identifier_findings(root: Path, libs: list[tuple[str, str]]) -> list[
     and `<srcDir>/<Lib>/` are examined; the project's README.md and CLAUDE.md are
     not modules."""
     findings = []
+    challenges = challenge_names(libs)
     for path in _tracked_lean_files(root):
         for lib, src in libs:
-            if not _in_library(path, lib, src):
+            if not _in_library(path, lib, src, challenges):
                 continue
             parts = path.removeprefix(f"{src}/").removesuffix(".lean").split("/")
             if not all(IDENTIFIER_RE.fullmatch(part) for part in parts):
@@ -389,13 +396,14 @@ def _plain_identifier_findings(root: Path, libs: list[tuple[str, str]]) -> list[
 
 
 def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    challenges = challenge_names(libs)
     return [
         f"{_printable(path)}: .lean file outside every library; it would never be "
         "compiled or checked"
         for path in _tracked_lean_files(root)
         if not path.startswith(ORPHAN_EXEMPT_PREFIX)
         and path not in ORPHAN_EXEMPT_FILES
-        and not any(_in_library(path, lib, src) for lib, src in libs)
+        and not any(_in_library(path, lib, src, challenges) for lib, src in libs)
     ]
 
 
@@ -442,11 +450,12 @@ def _token_name(hit: re.Match[str]) -> str:
 def _library_files(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     """Tracked `.lean` files inside a library, never one under `tests/fixtures/`: a
     library with an invalid `srcDir` there is a layout finding, not a scan target."""
+    challenges = challenge_names(libs)
     return [
         path
         for path in _tracked_lean_files(root)
         if not path.startswith(ORPHAN_EXEMPT_PREFIX)
-        and any(_in_library(path, lib, src) for lib, src in libs)
+        and any(_in_library(path, lib, src, challenges) for lib, src in libs)
     ]
 
 

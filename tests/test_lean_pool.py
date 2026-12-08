@@ -5,6 +5,7 @@ and overran the 16 GB hosted runner: the job was killed with SIGTERM (exit 143)
 mid-suite. The pool is sized by memory, not by cases (see lean_pool).
 """
 
+import ast
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,33 @@ from pathlib import Path
 import lean_pool
 
 GIB = 1024**3
+TESTS = Path(__file__).resolve().parent
+
+
+def unsized_pools(source):
+    """Line numbers of each ThreadPoolExecutor call in `source` whose max_workers is
+    not a `lean_pool.workers(...)` call."""
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = (
+            func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        )
+        if name != "ThreadPoolExecutor":
+            continue
+        size = next((k.value for k in node.keywords if k.arg == "max_workers"), None)
+        sized = (
+            isinstance(size, ast.Call)
+            and isinstance(size.func, ast.Attribute)
+            and size.func.attr == "workers"
+            and isinstance(size.func.value, ast.Name)
+            and size.func.value.id == "lean_pool"
+        )
+        if not sized:
+            lines.append(node.lineno)
+    return lines
 
 
 class Workers(unittest.TestCase):
@@ -75,6 +103,27 @@ class Workers(unittest.TestCase):
         # ThreadPoolExecutor refuses max_workers=0.
         path = self.file(f"MemAvailable: {247 * GIB // 1024} kB\n")
         self.assertEqual(lean_pool.workers(0, meminfo_path=path), 1)
+
+
+class PoolsAreSized(unittest.TestCase):
+    def test_detects_an_unsized_pool(self):
+        source = (
+            "import concurrent.futures\n"
+            "concurrent.futures.ThreadPoolExecutor(max_workers=len(CASES))\n"
+            "ThreadPoolExecutor()\n"
+            "concurrent.futures.ThreadPoolExecutor(max_workers=min(len(CASES), 8))\n"
+            "ThreadPoolExecutor(max_workers=lean_pool.workers(len(CASES)))\n"
+        )
+        self.assertEqual(unsized_pools(source), [2, 3, 4])
+
+    def test_every_test_pool_is_sized_by_lean_pool(self):
+        # Every pool in tests/ runs probe cases; one sized by case count passes on a
+        # large machine and is killed on the hosted runner.
+        found = {
+            path.name: unsized_pools(path.read_text(encoding="utf-8"))
+            for path in sorted(TESTS.glob("*.py"))
+        }
+        self.assertEqual({k: v for k, v in found.items() if v}, {})
 
 
 if __name__ == "__main__":

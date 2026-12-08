@@ -238,6 +238,20 @@ class TestMakefileWiring(unittest.TestCase):
         ]
         self.assertEqual(positions, sorted(positions))
 
+    def test_make_j_cannot_build_beside_fidelity(self):
+        # The serial order above holds with or without .NOTPARALLEL; only the special
+        # target keeps `make -j test` from building solution code (outside bwrap)
+        # while fidelity runs. Read it from make's own database, not the file text.
+        result = subprocess.run(
+            ["make", "-C", str(REPO_ROOT), "-p", "-n", "test"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"(?m)^\.NOTPARALLEL:")
+
     def test_lint_shell_covers_new_shell_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

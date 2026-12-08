@@ -922,6 +922,23 @@ class ChallengePreflightTests(StructureCase):
             "lakefile.toml: only the pinned mathlib requirement is allowed", out
         )
 
+    def test_core_only_exemption_needs_no_require_even_with_no_packages(self) -> None:
+        self.project("euclid")
+        self.write(
+            "lake-manifest.json",
+            '{"version": "1.3.0", "packagesDir": ".lake/packages", "packages": [], "name": "x", "lakeDir": ".lake", "fixedToolchain": false}',
+        )
+        self.edit(
+            "lakefile.toml",
+            MATHLIB_REQUIRE,
+            '\n[[require]]\nname = "evil"\nscope = "someone"\nrev = "0000000"\n',
+        )
+        code, out, _ = self.run_main("--challenge-preflight", "Euclid")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "lakefile.toml: only the pinned mathlib requirement is allowed", out
+        )
+
     def test_other_projects_findings_are_not_printed(self) -> None:
         self.project("euclid")
         self.project("fermat-little")

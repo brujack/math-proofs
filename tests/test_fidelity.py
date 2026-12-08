@@ -497,6 +497,14 @@ CASES: dict[str, Case] = {
         wants=("fidelity: probe: reviewed file changed: probe/challenge/Extra.lean",),
         unwanted=("Built ProbeChallenge", "Your solution is okay!"),
     ),
+    # Missing from both HEAD and the tree: only the HEAD-presence check sees it, since
+    # neither `git diff HEAD` nor the untracked listings report an absent path.
+    "reviewed_toolchain_absent_from_head": Case(
+        rc=1,
+        prepare=lambda project: (project / "lean-toolchain").unlink(),
+        wants=("fidelity: probe: reviewed file changed: lean-toolchain",),
+        unwanted=("challenge check failed", "Built ProbeChallenge"),
+    ),
     "two_projects_both_handled": Case(
         rc=1,
         prepare=add_second_project,

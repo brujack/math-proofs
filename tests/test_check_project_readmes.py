@@ -88,7 +88,11 @@ def fake_tracked(root: Path) -> list[str]:
     """Stands in for `git ls-files` where `subprocess.Popen` is faked: one module
     under each declared library, so only stage 2's calls are counted."""
     projects, _ = cpr.split_libs(cpr.declared_libs(root))
-    return [f"{src}/{lib}/Basic.lean" for lib, src in projects]
+    return [
+        path
+        for lib, src in projects
+        for path in (f"{src}/{lib}/Basic.lean", f"{src}/challenge/{lib}Challenge.lean")
+    ]
 
 
 MISMATCH_MESSAGE = (
@@ -184,6 +188,18 @@ def root_readme(projects: list[str]) -> str:
 """
 
 
+def good_comparator(lib: str, **changes: Any) -> str:
+    """A `comparator.json` of the exact R4 shape for project library `lib`."""
+    data: dict[str, Any] = {
+        "challenge_module": f"{lib}Challenge",
+        "solution_module": lib,
+        "theorem_names": [f"{lib}.headline"],
+        "definition_names": [],
+        "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"],
+    }
+    return json.dumps({**data, **changes}, indent=2) + "\n"
+
+
 def mutate(text: str, old: str, new: str) -> str:
     """`text` with `old` replaced by `new`; fails loudly when `old` is absent."""
     if old not in text:
@@ -258,6 +274,10 @@ class RepoCase(unittest.TestCase):
         # `globs = ["<Lib>.*"]` needs the directory, so a library has a tracked module.
         self.write(f"{name}/{lib}/Basic.lean", "")
         self.track(f"{name}/{lib}/Basic.lean")
+        challenge = f"{name}/challenge/{lib}Challenge.lean"
+        self.write(challenge, "import Mathlib\n")
+        self.track(challenge)
+        self.write(f"{name}/comparator.json", good_comparator(lib))
         self.write(f"{name}/README.md", good_readme(name, lib))
         self.write(f"{name}/CLAUDE.md", f"# {name}\n")
         self.write(f".github/workflows/{name}.yml", f"name: {name}\n")
@@ -531,7 +551,16 @@ class ChallengeLibraryTests(StructureCase):
             'srcDir = "euclid/challenge"',
             'srcDir = "euclid-challenge"',
         )
-        self.assertEqual(self.findings(), [self.wrong()])
+        self.assertEqual(
+            self.findings(),
+            [
+                self.wrong(),
+                (
+                    "euclid/challenge/EuclidChallenge.lean: .lean file outside "
+                    "every library; it would never be compiled or checked"
+                ),
+            ],
+        )
         self.assertEqual(self.run_main("--list-libs"), (0, "Euclid\n", ""))
         self.assertEqual(
             self.run_main("--list-challenge-libs"), (0, "EuclidChallenge\n", "")
@@ -576,6 +605,356 @@ class ChallengeLibraryTests(StructureCase):
         with self.assertRaises(SystemExit) as caught:
             self.run_main("--list-libs", "--list-challenge-libs")
         self.assertEqual(caught.exception.code, 2)
+
+
+class ChallengeFileTests(StructureCase):
+    """R3: the challenge file is tracked and imports only Init, Std, Lean, Mathlib."""
+
+    REL = "euclid/challenge/EuclidChallenge.lean"
+
+    def set_challenge(self, text: str) -> None:
+        if not self.libs:
+            self.project("euclid")
+        self.write(self.REL, text)
+        self.track(self.REL)
+
+    def refused(self, module: str, line: int = 1) -> str:
+        return (
+            f"{self.REL}:{line}: challenge imports {module}; "
+            "only Init, Std, Lean and Mathlib may be imported"
+        )
+
+    def test_untracked_challenge_file_is_missing(self) -> None:
+        self.project("euclid")
+        self.git("rm", "-q", "--cached", self.REL)
+        self.assertEqual(self.findings(), [f"{self.REL}: missing"])
+
+    def test_absent_challenge_file_is_missing(self) -> None:
+        self.project("euclid")
+        self.git("rm", "-q", "-f", self.REL)
+        self.assertEqual(self.findings(), [f"{self.REL}: missing"])
+
+    def test_allowed_roots_pass(self) -> None:
+        for module in (
+            "Init",
+            "Std.Data.HashMap",
+            "Lean",
+            "Lean.Elab",
+            "Mathlib",
+            "Mathlib.Data.Nat.Basic",
+            "\u00abMathlib\u00bb.Data",
+        ):
+            with self.subTest(module=module):
+                self.set_challenge(f"import {module}\n")
+                self.assertEqual(self.findings(), [])
+
+    def test_every_module_system_form_is_refused(self) -> None:
+        for form in (
+            "import Euclid.Basic",
+            "public import Euclid.Basic",
+            "meta import Euclid.Basic",
+            "private import Euclid.Basic",
+            "public meta import Euclid.Basic",
+            "private meta import Euclid.Basic",
+        ):
+            with self.subTest(form=form):
+                self.set_challenge(f"module\n{form}\n")
+                self.assertEqual(self.findings(), [self.refused("Euclid.Basic", 2)])
+
+    def test_import_all_form_is_refused(self) -> None:
+        self.set_challenge("import all Euclid\n")
+        self.assertEqual(self.findings(), [self.refused("Euclid")])
+
+    def test_public_meta_import_all_is_refused(self) -> None:
+        self.set_challenge("module\npublic meta import all Euclid\n")
+        self.assertEqual(self.findings(), [self.refused("Euclid", 2)])
+
+    def test_look_alike_roots_are_refused(self) -> None:
+        for module in ("Mathlibx", "Lake", "Batteries.Data", "Aesop", "Euclid"):
+            with self.subTest(module=module):
+                self.set_challenge(f"import {module}\n")
+                self.assertEqual(self.findings(), [self.refused(module)])
+
+    def test_guillemet_escaped_root_is_judged_without_guillemets(self) -> None:
+        self.set_challenge("import \u00abEuclid\u00bb.Basic\n")
+        self.assertEqual(self.findings(), [self.refused("\u00abEuclid\u00bb.Basic")])
+
+    def test_each_refused_import_is_reported_with_its_line(self) -> None:
+        self.set_challenge("import Mathlib\nimport Euclid\nimport Lake\n")
+        self.assertEqual(
+            self.findings(), [self.refused("Euclid", 2), self.refused("Lake", 3)]
+        )
+
+    def test_line_survives_a_multi_line_docstring_before_the_import(self) -> None:
+        self.set_challenge("/-!\nA docstring\non three lines.\n-/\nimport Euclid\n")
+        self.assertEqual(self.findings(), [self.refused("Euclid", 5)])
+
+    def test_line_survives_nested_block_and_line_comments(self) -> None:
+        self.set_challenge(
+            "-- first\n/- a /- b\n-/ c\n-/ import Mathlib -- tail\n\nimport Euclid\n"
+        )
+        self.assertEqual(self.findings(), [self.refused("Euclid", 6)])
+
+    def test_two_imports_on_one_line_share_it(self) -> None:
+        self.set_challenge("import Mathlib\nimport Euclid import Lake\n")
+        self.assertEqual(
+            self.findings(), [self.refused("Euclid", 2), self.refused("Lake", 2)]
+        )
+
+    def test_import_after_the_header_is_not_read(self) -> None:
+        self.set_challenge(
+            "import Mathlib\ntheorem t : True := trivial\nimport Euclid\n"
+        )
+        self.assertEqual(self.findings(), [])
+
+    def test_token_rule_still_applies(self) -> None:
+        self.set_challenge("import Mathlib\ndef x := native_decide\n")
+        self.assertEqual(
+            self.findings(), [f"{self.REL}:2: forbidden token native_decide"]
+        )
+
+    def test_invalid_utf8_challenge_is_reported(self) -> None:
+        self.project("euclid")
+        (self.root / self.REL).write_bytes(b"import \xff\n")
+        self.assertTrue(
+            any(f.startswith(f"{self.REL}: cannot") for f in self.findings())
+        )
+
+
+class ComparatorJsonTests(StructureCase):
+    """R4: `<project>/comparator.json` has exactly the reviewed shape."""
+
+    REL = "euclid/comparator.json"
+
+    def put(self, text: str) -> None:
+        if not self.libs:
+            self.project("euclid")
+        self.write(self.REL, text)
+
+    def put_changed(self, **changes: Any) -> None:
+        self.put(good_comparator("Euclid", **changes))
+
+    def reasons(self) -> list[str]:
+        return [f for f in self.findings() if f.startswith(self.REL)]
+
+    def test_exact_shape_passes(self) -> None:
+        self.put_changed()
+        self.assertEqual(self.findings(), [])
+
+    def test_missing_file(self) -> None:
+        self.project("euclid")
+        (self.root / self.REL).unlink()
+        self.assertEqual(self.findings(), [f"{self.REL}: missing"])
+
+    def test_not_json(self) -> None:
+        self.put("{")
+        (finding,) = self.reasons()
+        self.assertTrue(finding.startswith(f"{self.REL}: is not valid JSON"), finding)
+
+    def test_not_an_object(self) -> None:
+        self.put("[]")
+        self.assertEqual(self.reasons(), [f"{self.REL}: is not a JSON object"])
+
+    def test_wrong_challenge_module(self) -> None:
+        self.put_changed(challenge_module="Euclid")
+        self.assertEqual(
+            self.reasons(),
+            [f'{self.REL}: challenge_module must be "EuclidChallenge"'],
+        )
+
+    def test_wrong_solution_module(self) -> None:
+        self.put_changed(solution_module="EuclidChallenge")
+        self.assertEqual(
+            self.reasons(), [f'{self.REL}: solution_module must be "Euclid"']
+        )
+
+    def test_theorem_names_need_a_non_empty_list(self) -> None:
+        want = f"{self.REL}: theorem_names must be a non-empty list of distinct strings"
+        for value in ([], "Euclid.headline", ["a", 1], ["a", "a"], None):
+            with self.subTest(value=value):
+                self.put_changed(theorem_names=value)
+                self.assertEqual(self.reasons(), [want])
+
+    def test_distinct_theorem_names_pass(self) -> None:
+        self.put_changed(theorem_names=["a", "b"])
+        self.assertEqual(self.findings(), [])
+
+    def test_definition_names_must_be_empty(self) -> None:
+        want = f"{self.REL}: definition_names must be exactly []"
+        for value in (["x"], None, "", {}):
+            with self.subTest(value=value):
+                self.put_changed(definition_names=value)
+                self.assertEqual(self.reasons(), [want])
+
+    def test_permitted_axioms_exact_and_ordered(self) -> None:
+        want = (
+            f"{self.REL}: permitted_axioms must be exactly "
+            '["propext", "Quot.sound", "Classical.choice"]'
+        )
+        for value in (
+            ["Classical.choice", "propext", "Quot.sound"],
+            ["propext", "Quot.sound"],
+            ["propext", "Quot.sound", "Classical.choice", "Foo"],
+            [],
+            None,
+        ):
+            with self.subTest(value=value):
+                self.put_changed(permitted_axioms=value)
+                self.assertEqual(self.reasons(), [want])
+
+    def test_extra_key_is_refused(self) -> None:
+        self.put_changed(external_kernels=[])
+        self.assertEqual(
+            self.reasons(), [f"{self.REL}: key external_kernels is not allowed"]
+        )
+
+    def test_missing_key_is_refused_by_name(self) -> None:
+        data = json.loads(good_comparator("Euclid"))
+        del data["definition_names"]
+        self.put(json.dumps(data))
+        self.assertEqual(
+            self.reasons(), [f"{self.REL}: definition_names must be exactly []"]
+        )
+
+    def test_every_wrong_key_is_reported(self) -> None:
+        self.put_changed(challenge_module="X", solution_module="Y", extra=1)
+        self.assertEqual(len(self.reasons()), 3)
+
+    def test_each_project_is_judged_by_its_own_library(self) -> None:
+        self.project("euclid")
+        self.project("fermat-little")
+        self.write("fermat-little/comparator.json", good_comparator("Euclid"))
+        self.assertEqual(
+            self.reasons_for("fermat-little"),
+            [
+                (
+                    "fermat-little/comparator.json: challenge_module must be "
+                    '"FermatLittleChallenge"'
+                ),
+                'fermat-little/comparator.json: solution_module must be "FermatLittle"',
+            ],
+        )
+        self.assertEqual(self.reasons_for("euclid"), [])
+
+    def reasons_for(self, project: str) -> list[str]:
+        return [
+            f for f in self.findings() if f.startswith(f"{project}/comparator.json")
+        ]
+
+    def test_main_stage_1_exits_1_on_a_bad_comparator(self) -> None:
+        self.put_changed(definition_names=["x"])
+        code, out, _ = self.run_main("--stage", "1")
+        self.assertEqual(code, 1)
+        self.assertIn(self.REL, out)
+
+
+class LakefileKeyTests(StructureCase):
+    """R5: the lakefile's keys are an allow-list."""
+
+    def test_top_level_src_dir_is_refused(self) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml", 'name = "Fixture"\n', 'name = "Fixture"\nsrcDir = "x"\n'
+        )
+        self.assertEqual(self.findings(), ["lakefile.toml: key srcDir is not allowed"])
+
+    def test_every_other_top_level_key_is_refused(self) -> None:
+        for key in ("packagesDir", "buildDir", "version", "moreServerArgs", "roots"):
+            with self.subTest(key=key):
+                self.project("euclid")
+                self.edit(
+                    "lakefile.toml",
+                    'name = "Fixture"\n',
+                    f'name = "Fixture"\n{key} = "x"\n',
+                )
+                self.assertEqual(
+                    self.findings(), [f"lakefile.toml: key {key} is not allowed"]
+                )
+                self.setUp()
+
+    def test_library_roots_key_is_refused(self) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml",
+            'name = "Euclid"\n',
+            'name = "Euclid"\nroots = ["Euclid"]\n',
+        )
+        self.assertEqual(
+            self.findings(), ["lakefile.toml: library Euclid key roots is not allowed"]
+        )
+
+    def test_challenge_library_extra_key_is_refused(self) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml",
+            'name = "EuclidChallenge"\n',
+            'name = "EuclidChallenge"\nprecompileModules = true\n',
+        )
+        self.assertEqual(
+            self.findings(),
+            [
+                "lakefile.toml: library EuclidChallenge key precompileModules is not allowed"
+            ],
+        )
+
+    def test_allowed_library_keys_pass(self) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml",
+            'name = "Euclid"\n',
+            'name = "Euclid"\nleanOptions = {autoImplicit = false}\n',
+        )
+        self.assertEqual(self.findings(), [])
+
+    def test_allowed_top_level_keys_pass(self) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml",
+            'name = "Fixture"\n',
+            'name = "Fixture"\nleanOptions = {autoImplicit = false}\n',
+        )
+        self.assertEqual(self.findings(), [])
+
+    def test_real_lakefile_passes(self) -> None:
+        self.assertEqual(cpr._lakefile_key_findings(REPO_ROOT), [])
+
+    def test_fixture_lakefiles_pass(self) -> None:
+        for name in ("integrity-probes", "lean-probe"):
+            with self.subTest(fixture=name):
+                self.write(
+                    "lakefile.toml",
+                    (
+                        REPO_ROOT / "tests" / "fixtures" / name / "lakefile.toml"
+                    ).read_text(encoding="utf-8"),
+                )
+                self.assertEqual(cpr._lakefile_key_findings(self.root), [])
+
+    def test_absent_lakefile_has_no_findings(self) -> None:
+        self.assertEqual(cpr._lakefile_key_findings(self.root), [])
+
+
+class MisplacedChallengeTests(StructureCase):
+    def test_misplaced_challenge_with_root_file_gets_only_the_src_dir_finding(
+        self,
+    ) -> None:
+        self.project("euclid")
+        self.edit(
+            "lakefile.toml",
+            'srcDir = "euclid/challenge"',
+            'srcDir = "euclid-challenge"',
+        )
+        self.git("rm", "-q", "-f", "euclid/challenge/EuclidChallenge.lean")
+        self.write("euclid-challenge/EuclidChallenge.lean")
+        self.track("euclid-challenge/EuclidChallenge.lean")
+        self.assertEqual(
+            self.findings(),
+            [
+                (
+                    "lakefile.toml: challenge library EuclidChallenge must declare "
+                    'srcDir = "euclid/challenge" and no globs'
+                )
+            ],
+        )
 
 
 class ReservedNameTests(StructureCase):
@@ -1318,6 +1697,10 @@ class ProjectListTests(RepoCase):
                 (
                     "euclid/Euclid/Basic.lean: .lean file outside every library; "
                     "it would never be compiled or checked"
+                ),
+                (
+                    "euclid/challenge/EuclidChallenge.lean: .lean file outside "
+                    "every library; it would never be compiled or checked"
                 ),
                 "euclid/Euclid.lean: no [[lean_lib]] declares Euclid",
                 ".github/workflows/euclid.yml has no project euclid",

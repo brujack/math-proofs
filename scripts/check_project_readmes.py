@@ -196,9 +196,9 @@ def _target_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     """`make build` with no LIB builds the default targets; Lake warns when there
     are none and `--wfail` turns that into a failure, so they must be exactly the
     declared project libraries: a challenge library is never a default target."""
-    projects, challenges = split_libs(libs)
+    projects, challenge_pairs = split_libs(libs)
     declared = [lib for lib, _ in projects]
-    challenge_names = {lib for lib, _ in challenges}
+    challenges = {lib for lib, _ in challenge_pairs}
     targets = default_targets(root)
     findings = [
         f"lakefile.toml: defaultTargets is missing library {lib}"
@@ -208,12 +208,12 @@ def _target_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     findings += [
         f"lakefile.toml: defaultTargets names challenge library {name}"
         for name in targets
-        if name in challenge_names
+        if name in challenges
     ]
     findings += [
         f"lakefile.toml: defaultTargets names {name}, which is not a declared library"
         for name in targets
-        if name not in declared and name not in challenge_names
+        if name not in declared and name not in challenges
     ]
     return findings
 
@@ -322,6 +322,133 @@ def _challenge_findings(
     for entry in entries:
         if entry["name"] in challenges:
             findings += _challenge_entry_findings(entry, project_srcs)
+    return findings
+
+
+LAKEFILE_KEYS = frozenset(
+    {"name", "defaultTargets", "leanOptions", "require", "lean_lib"}
+)
+LAKEFILE_LIB_KEYS = frozenset({"name", "srcDir", "globs", "leanOptions"})
+
+
+def _lakefile_key_findings(root: Path) -> list[str]:
+    """R5: the lakefile's keys are an allow-list. A key Lake reads and this checker
+    does not model (a package-level `srcDir`, a library's `roots`) would change which
+    files are built without changing any rule's input."""
+    data = _lakefile(root)
+    findings = [
+        f"lakefile.toml: key {key} is not allowed"
+        for key in data
+        if key not in LAKEFILE_KEYS
+    ]
+    for entry in _entries(data, "lean_lib", "[[lean_lib]]", "lakefile.toml"):
+        findings += [
+            f"lakefile.toml: library {entry['name']} key {key} is not allowed"
+            for key in entry
+            if key not in LAKEFILE_LIB_KEYS
+        ]
+    return findings
+
+
+COMPARATOR_AXIOMS = ["propext", "Quot.sound", "Classical.choice"]
+CHALLENGE_IMPORT_ROOTS = frozenset({"Init", "Std", "Lean", "Mathlib"})
+
+
+def _comparator_findings(root: Path, project: str, lib: str) -> list[str]:
+    """R4: `<project>/comparator.json` has exactly the reviewed shape: the module
+    names of the project, a non-empty list of distinct theorem names, no
+    definitions, the three standard axioms in order and no other key."""
+    where = f"{project}/comparator.json"
+    try:
+        data = json.loads((root / where).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [f"{where}: missing"]
+    except (OSError, ValueError) as err:
+        return [f"{where}: is not valid JSON: {err}"]
+    if not isinstance(data, dict):
+        return [f"{where}: is not a JSON object"]
+    names = data.get("theorem_names")
+    expected: dict[str, tuple[bool, str]] = {
+        "challenge_module": (
+            data.get("challenge_module") == f"{lib}Challenge",
+            f'must be "{lib}Challenge"',
+        ),
+        "solution_module": (data.get("solution_module") == lib, f'must be "{lib}"'),
+        "theorem_names": (
+            isinstance(names, list)
+            and bool(names)
+            and all(isinstance(name, str) for name in names)
+            and len(set(names)) == len(names),
+            "must be a non-empty list of distinct strings",
+        ),
+        "definition_names": (
+            data.get("definition_names") == [],
+            "must be exactly []",
+        ),
+        "permitted_axioms": (
+            data.get("permitted_axioms") == COMPARATOR_AXIOMS,
+            "must be exactly " + json.dumps(COMPARATOR_AXIOMS),
+        ),
+    }
+    findings = [
+        f"{where}: {key} {reason}" for key, (ok, reason) in expected.items() if not ok
+    ]
+    return findings + [
+        f"{where}: key {key} is not allowed" for key in data if key not in expected
+    ]
+
+
+def _challenge_import_findings(root: Path, path: str) -> list[str]:
+    """R3: every header import of a challenge file names Init, Std, Lean or Mathlib,
+    in any module-system form."""
+    try:
+        text = (root / path).read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return [f"{path}: cannot be scanned for imports: not valid UTF-8"]
+    except OSError as err:
+        return [f"{path}: cannot read to scan for imports: {err}"]
+    return [
+        f"{path}:{line}: challenge imports {module}; "
+        "only Init, Std, Lean and Mathlib may be imported"
+        for module, line in _header_import_lines(text)
+        if _first_component(module) not in CHALLENGE_IMPORT_ROOTS
+    ]
+
+
+def _challenge_pairs(
+    libs: list[tuple[str, str]], entries: list[dict[str, object]]
+) -> list[tuple[str, str]]:
+    """`(lib, project)` for each valid project library whose challenge library is
+    declared as R1 requires; any other shape already has an R1 or R18 finding, and
+    its challenge file and comparator.json would only repeat it."""
+    projects, _ = split_libs(libs)
+    project_srcs = dict(projects)
+    by_name = {str(entry["name"]): entry for entry in entries}
+    return [
+        (lib, src)
+        for lib, src in projects
+        if _valid_lib(lib, src)
+        and not has_challenge_suffix(lib)
+        and f"{lib}{CHALLENGE_SUFFIX}" in by_name
+        and not _challenge_entry_findings(
+            by_name[f"{lib}{CHALLENGE_SUFFIX}"], project_srcs
+        )
+    ]
+
+
+def _challenge_file_findings(
+    root: Path, libs: list[tuple[str, str]], entries: list[dict[str, object]]
+) -> list[str]:
+    """R3 and R4 for every project that has its challenge library."""
+    tracked = set(_tracked_lean_files(root))
+    findings = []
+    for lib, project in _challenge_pairs(libs, entries):
+        path = f"{project}/challenge/{lib}{CHALLENGE_SUFFIX}.lean"
+        if path in tracked:
+            findings += _challenge_import_findings(root, path)
+        else:
+            findings.append(f"{path}: missing")
+        findings += _comparator_findings(root, project, lib)
     return findings
 
 
@@ -636,6 +763,8 @@ def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     return (
         _lib_findings(libs, entries)
         + _challenge_findings(libs, entries)
+        + _challenge_file_findings(root, libs, entries)
+        + _lakefile_key_findings(root)
         + _module_dir_findings(root, project_libs(libs))
         + _plain_identifier_findings(root, libs)
         + _orphan_findings(root, libs)
@@ -644,13 +773,21 @@ def check_structure(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     )
 
 
-def _undeclared_dirs(root: Path, projects: set[str]) -> list[str]:
+def _undeclared_dirs(
+    root: Path, projects: set[str], challenges: frozenset[str]
+) -> list[str]:
+    """A directory holding `<Lib>.lean` for a library nothing declares; a declared
+    challenge library at the wrong srcDir already has R1's finding."""
     findings = []
     for path in sorted(root.iterdir()):
         if not path.is_dir() or not PROJECT_RE.fullmatch(path.name):
             continue
         lib = lib_name(path.name)
-        if (path / f"{lib}.lean").is_file() and path.name not in projects:
+        if (
+            (path / f"{lib}.lean").is_file()
+            and path.name not in projects
+            and lib not in challenges
+        ):
             findings.append(f"{path.name}/{lib}.lean: no [[lean_lib]] declares {lib}")
     return findings
 
@@ -699,7 +836,7 @@ def check_project_list(root: Path) -> list[str]:
         ):
             if not (root / rel).is_file():
                 findings.append(f"{rel} is missing")
-    findings += _undeclared_dirs(root, set(projects))
+    findings += _undeclared_dirs(root, set(projects), challenge_names(libs))
     findings += _workflow_findings(root, set(projects))
     return findings
 
@@ -1002,7 +1139,8 @@ def cells(root: Path, project: str) -> list[tuple[str, str]]:
 def _strip_comments(text: str) -> str:
     """`text` with Lean comments blanked: `--` to end of line, and `/- ... -/`,
     which nests; inside a block comment `--` is inert, so `--/` closes it. An
-    unterminated block comment swallows the rest of the file."""
+    unterminated block comment swallows the rest of the file. Newlines inside a
+    block comment are kept, so a line number in the result is the line in `text`."""
     out: list[str] = []
     depth = i = 0
     while i < len(text):
@@ -1016,24 +1154,31 @@ def _strip_comments(text: str) -> str:
         elif pair == "-/" and depth > 0:
             depth, i = depth - 1, i + 2
         else:
-            if depth == 0:
+            if depth == 0 or text[i] == "\n":
                 out.append(text[i])
             i += 1
     return "".join(out)
 
 
-def _header_imports(text: str) -> list[str]:
-    """Modules named by the header's `import` commands: the leading run of
+def _header_import_lines(text: str) -> list[tuple[str, int]]:
+    """`(module, line)` for each header `import` command: the leading run of
     `module`, `prelude` and import commands, with comments and whitespace between
-    them; the first other token ends the header."""
+    them; the first other token ends the header. `line` is the 1-based line of the
+    command in `text` itself, comments included."""
     code = _strip_comments(text)
-    modules: list[str] = []
+    found: list[tuple[str, int]] = []
     pos = 0
     while match := HEADER_COMMAND_RE.match(code, pos):
         if match.group(1) is not None:
-            modules.append(match.group(1))
+            command = match.start() + len(match.group()) - len(match.group().lstrip())
+            found.append((match.group(1), code.count("\n", 0, command) + 1))
         pos = match.end()
-    return modules
+    return found
+
+
+def _header_imports(text: str) -> list[str]:
+    """Modules named by the header's `import` commands, in order."""
+    return [module for module, _ in _header_import_lines(text)]
 
 
 def _first_component(module: str) -> str:

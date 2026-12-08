@@ -16,12 +16,14 @@ scripts/               check_project_readmes.py (checker), render_project_files.
                        loader for the renderer and planner), hooks (pre-commit, pre-push, commit-msg)
 scripts/ci-gate.sh     the merge gate: waits for every check run on a PR head (ci-gate.yml runs it)
 scripts/check-proofs.sh   the proof-integrity gate (make check-proofs): stage 1, build, then replay, axioms and syntax per module
-scripts/CheckProofs.lean  the Lean program check-proofs.sh runs (replay, axioms, syntax modes)
+scripts/CheckProofs.lean  the Lean program check-proofs.sh and fidelity.sh run (replay, axioms, syntax, challenge-pre, challenge modes)
+scripts/fidelity.sh    the statement-fidelity gate (make fidelity): preflight, challenge checks, then lake comparator in bwrap
+<project>/challenge/   <Lib>Challenge.lean, the operator-reviewed headline statements; <project>/comparator.json beside it
 scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (make lint-workflows)
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
-tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) are the only Lean source outside a project and scripts/CheckProofs.lean
+tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) and tests/fixtures/fidelity-probes/ (the core-only fidelity probe project) are the only Lean source outside a project and scripts/CheckProofs.lean
 tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
 tests/helpers/         shared bats helpers
@@ -43,8 +45,9 @@ make lint-workflows  # actionlint over the tracked workflow files
 make test-hooks      # bats over tests/scripts (the ci-gate and actionlint-install tests), GIT_* stripped
 make test-python     # unittest discover over tests/, GIT_* stripped
 make build           # lake exe cache get (when the manifest has mathlib), then lake build --wfail [LIB=<Lib>]
+make fidelity        # the statement-fidelity gate: each project proves exactly its reviewed challenge, via lake comparator in bwrap [LIB=<Lib>]
 make check-proofs    # the integrity gate: stage 1, build, then replay, axioms and syntax of every module [LIB=<Lib>]
-make test            # lint, test-hooks, test-python, build, then check-proofs
+make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs (.NOTPARALLEL)
 ```
 
 `make test-hooks` runs with a local bats of 1.13.0 or later and skips with the remedy named when bats is absent or older; CI pins 1.14.0. `make lint-workflows` uses actionlint 1.7.12 (`scripts/install-actionlint.sh` installs it with a checksum check).
@@ -57,8 +60,10 @@ Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.
 
 - Read `~/.claude/standards/lean.md` (the fleet Lean standard: trust base, statement fidelity, Lake) before writing or changing a `.lean` file, `lakefile.toml` or `lean-toolchain`. Where a rule below is stricter, the rule below wins.
 - `lake build --wfail` is the proof check. `--wfail` is load-bearing: a plain `lake build` passes a proof containing `sorry` (measured at bootstrap: exit 0 plain, exit 1 with `--wfail`). Never drop it.
-- No `sorry`, `admit`, `axiom` declaration, `native_decide`, `implemented_by`, `example`, `unsafe` or `prelude` in a merged proof. `--wfail` catches only `sorry`; `make check-proofs` (ADR-0004) checks exactly the modules the build produced, refusing any built `.olean` that is not a tracked module of a declared library and any tracked module that was not built (a stale `.olean` fails until `lake clean`), and refuses the rest: module replay through the kernel, every constant's axioms against `propext`, `Classical.choice` and `Quot.sound`, and Lean's frontend for `example`, `axiom`, `unsafe`, `prelude` and `debug.skipKernelTC`. Stage 1 adds three rule groups: library structure (reserved names, `globs`, no stray `.lean`, a tracked module under `<srcDir>/<Lib>/`, and path components that are plain ASCII identifiers, so `Foo'.lean`, Unicode or dotted file names are refused even though Lake accepts them), the Mathlib-only lakefile and manifest allow-list, and a forbidden-token pre-filter. No proof merges before the statement-fidelity gate (C part 2, Backlog P1) exists.
-- Statement fidelity is the main risk: the kernel checks the proof, not the statement. Every theorem carries sanity checks, a counterexample for each hypothesis it needs, and, where Mathlib has the result, a proved equivalence to Mathlib's statement. Sanity checks and hypothesis counterexamples are named `theorem`s, never `example`s: `make check-proofs`'s syntax mode refuses any `example` command (R16, R17), and a named theorem is covered by replay and the axiom check. A headline theorem's statement is signed off by the operator.
+- No `sorry`, `admit`, `axiom` declaration, `native_decide`, `implemented_by`, `example`, `unsafe` or `prelude` in a merged proof. `--wfail` catches only `sorry`; `make check-proofs` (ADR-0004) checks exactly the modules the build produced, refusing any built `.olean` that is not a tracked module of a declared library and any tracked module that was not built (a stale `.olean` fails until `lake clean`), and refuses the rest: module replay through the kernel, every constant's axioms against `propext`, `Classical.choice` and `Quot.sound`, and Lean's frontend for `example`, `axiom`, `unsafe`, `prelude` and `debug.skipKernelTC`. Stage 1 adds three rule groups: library structure (reserved names, `globs`, no stray `.lean`, a tracked module under `<srcDir>/<Lib>/`, and path components that are plain ASCII identifiers, so `Foo'.lean`, Unicode or dotted file names are refused even though Lake accepts them), the Mathlib-only lakefile and manifest allow-list, and a forbidden-token pre-filter.
+- Statement fidelity is gated by `make fidelity` (ADR-0005). Each project's headline statements live in `<project>/challenge/<Lib>Challenge.lean`, a file of theorems only: no definitions, instances, notation, macros or tactic blocks, a body of `sorry` or `@<earlier theorem>`, and imports only of `Init`, `Std`, `Lean` and Mathlib. `<project>/comparator.json` lists them in `theorem_names`. The project declares every challenge theorem under the same fully qualified name and copies its statement verbatim, `optParam` and `autoParam` text included (binder names may differ, so an unused hypothesis may be `_h`). `make fidelity` runs before `make build`, because solution build-time code must not run before the comparison.
+- The operator's review of a PR that changes a challenge, `comparator.json`, `lakefile.toml`, `lake-manifest.json` or `lean-toolchain` is the sign-off on a statement. An agent never edits a challenge to make a comparison pass.
+- Statement fidelity is the main risk: the kernel checks the proof, not the statement. Every theorem carries sanity checks and a counterexample for each hypothesis it needs; where Mathlib has the result, the challenge carries a named `type_of%` converse theorem and names the Mathlib lemma in its docstring, as evidence for the sign-off. Sanity checks and hypothesis counterexamples are named `theorem`s, never `example`s: `make check-proofs`'s syntax mode refuses any `example` command (R16, R17), and a named theorem is covered by replay and the axiom check. A headline theorem's statement is signed off by the operator, by reviewing the challenge.
 - Every `lake` call strips `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and `GIT_INDEX_FILE` (the Makefile's `LAKE`, the checker, the hooks): a hook run from a worktree exports them and lake rewrote this repo's origin once (ADR-0001).
 - Layout and READMEs follow the standard in ADR-0002: `python3 scripts/check_project_readmes.py` (stage 1 structure, stage 2 resolves README cells through lake) is the checker, and a project is a `[[lean_lib]]` with a `srcDir`, named in `defaultTargets`. The root README has five fixed headings.
 - `autoImplicit` is off project-wide (`lakefile.toml`): an auto-bound implicit can change what a statement means.
@@ -70,9 +75,9 @@ Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.
 Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Every checkout sets `persist-credentials: false`.
 
 - `ci.yml` (types `opened, synchronize, reopened`): `lint` (pinned shellcheck, the pinned Python tools, pinned actionlint, then `make lint`) and `secret-scan` (pinned gitleaks).
-- `scripts.yml`: after `.github/actions/install-elan` and the pinned tools (including bats and actionlint), `make lint`, `make test-hooks` and `make test-python` with `CI=true`, so a missing lake, pyright, bats or actionlint fails instead of skipping.
+- `scripts.yml`: after `.github/actions/install-elan` and the pinned tools (including bats and actionlint), `make lint`, `make test-hooks` and `make test-python` with `CI=true` (bubblewrap installed first, so `tests/test_fidelity.py` runs the comparator), so a missing lake, pyright, bats or actionlint fails instead of skipping.
 - `<project>.yml`: one per project, rendered from `scripts/templates/project.yml`. Edit the template and run `python3 scripts/render_project_files.py --write`, never one copy; without `--write` the renderer reports drift.
-- Each `<project>.yml` runs `make check-proofs LIB=<Lib>` after `make build LIB=<Lib>`; its `paths` include `scripts/check-proofs.sh`, `scripts/CheckProofs.lean` and `tests/fixtures/integrity-probes/**`.
+- Each `<project>.yml` installs bubblewrap and runs `make fidelity LIB=<Lib>` (`CI=true`) before `make build LIB=<Lib>`, then `make check-proofs LIB=<Lib>` after it; its `paths` include `scripts/check-proofs.sh`, `scripts/CheckProofs.lean`, `scripts/fidelity.sh` and the `integrity-probes` and `fidelity-probes` fixtures.
 - `ci-gate.yml` (types `opened, synchronize, reopened, edited`; runs on drafts and bot PRs): one job, `ci-gate`. It checks the PR title is a Conventional Commit, then runs `scripts/ci-gate.sh`, which waits for every check run on the PR head SHA and for each context in `.github/required-status-checks`, and fails closed (ADR-0003). It runs the head's own copy of the script and merges nothing; no workflow holds a write token. It is the only workflow that fires on `edited`, and none fires on `ready_for_review` or `labeled`.
 - Required contexts (branch protection, set by the operator, never an agent): `lint`, `secret-scan`, `GitGuardian Security Checks` and `ci-gate`. `.github/required-status-checks` mirrors them, and `tests/test_workflows.py` checks each against a workflow job name.
 
@@ -81,6 +86,7 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 `scripts/pre-push` asks `scripts/pre_push_plan.py` which checks the pushed paths need, and runs them with the four `GIT_*` variables stripped. Every pushed sha is peeled to its commit first (an annotated tag pushes its commit's checks). Changed paths come from `git diff -z` (existing ref, `remote..local`) or `git log -z` (new branch: commits no ref of the pushed remote holds), renames split, deleted paths counted. The lakefile is read at the pushed sha; a missing one means no projects, an unreadable one fails the push. Actions run in this order:
 
 - `stage1` (the checker's structure stage) on a change to any `README.md`, `CLAUDE.md`, `.lean` file, `lakefile.toml`, `LICENSE`, or anything under `docs/` or `.github/workflows/`.
+- `fidelity <project>` (`make fidelity LIB=<Lib>`, stdin from `/dev/null`) for each project with a changed `.lean` file or `comparator.json` under it, or for every project when `lakefile.toml`, `lake-manifest.json`, `lean-toolchain`, `Makefile`, `scripts/fidelity.sh`, `scripts/CheckProofs.lean` or `scripts/check_project_readmes.py` changed; after `stage1`, before every `stage2` and `check-proofs`. It skips with a message when `lake` or `bwrap` is absent; CI fails instead.
 - `stage2 <project>` (the checker with `--project`) for each project whose `.lean` or `README.md` changed, or for every project when `lakefile.toml`, `lake-manifest.json` or `lean-toolchain` changed. It skips with a message when `lake` is absent; the project's workflow checks it in CI. With `lake` present any non-zero checker exit fails the push.
 - `check-proofs` (`make check-proofs LIB=`, so an exported `LIB` cannot narrow it) on any `.lean` file, `lakefile.toml`, `lake-manifest.json`, `lean-toolchain`, `Makefile`, `scripts/check-proofs.sh`, `scripts/CheckProofs.lean` or `scripts/check_project_readmes.py`; after every `stage2`, before `lint`. It skips with a message when `lake` is absent; the project's workflow runs it in CI.
 - `lint` (`make lint`) on any `.py`, `ruff.toml`, `pyrightconfig.json`, `.github/workflows/*` or `scripts/*` change, and whenever `test-hooks` or `test-python` runs.
@@ -105,7 +111,8 @@ Branch protection must drop `ci-gate` before B1 is reverted: a revert deletes `c
 The universal DoD in `behavior.md` applies. math-proofs adds:
 
 - [ ] `make test` passes (paste the unittest `Ran N tests ... OK` line and the `make build` output line)
+- [ ] `make fidelity` passes (each project proves exactly its reviewed challenge)
 - [ ] `make check-proofs` passes (no forbidden construct: `sorry`, `admit`, `axiom`, `native_decide`, `implemented_by`, `example`, `unsafe`, `prelude`)
-- [ ] Each new theorem has sanity theorems, hypothesis counterexamples and, where Mathlib has it, a statement-match proof
-- [ ] Headline theorem statements signed off by the operator
+- [ ] Each new theorem has sanity theorems, hypothesis counterexamples and, where Mathlib has it, a named `type_of%` converse in the challenge
+- [ ] Headline theorem statements signed off by the operator (review of the challenge PR)
 - [ ] Plan index updated (`docs/superpowers/README.md`) if this PR implements a tracked spec

@@ -2887,6 +2887,23 @@ class ConnectionLimitTest(ServiceCase):
             pass  # the worker closed the connection
         self.assertLess(time.monotonic() - start, 5.0)
 
+    def test_a_silent_connection_is_dropped_at_the_total_deadline(self) -> None:
+        # The per-read cap min(left, idle) is what bounds a recv that never returns:
+        # with a 30 s idle timeout only the cap can end the read at the 1 s deadline.
+        self.serve_limited(32, 1.0)
+        with mock.patch.object(lean_worker, "HANDLER_IDLE_TIMEOUT_S", 30):
+            conn = socket.create_connection(("127.0.0.1", self.port))
+            self.addCleanup(conn.close)
+            conn.sendall(b"POST /check HTTP/1.0\r\n")
+            conn.settimeout(5)
+            start = time.monotonic()
+            try:
+                data = conn.recv(1024)
+            except ConnectionResetError:
+                data = b""
+            self.assertEqual(data, b"")
+            self.assertLess(time.monotonic() - start, 5.0)
+
     def test_a_trickled_header_is_dropped_at_the_total_deadline(self) -> None:
         self.serve_limited(32, 1.0)
         conn = socket.create_connection(("127.0.0.1", self.port))

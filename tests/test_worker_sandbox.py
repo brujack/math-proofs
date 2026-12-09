@@ -421,7 +421,10 @@ class UnpackTest(unittest.TestCase):
         self.assertFalse(outside.exists())
 
     def test_duplicate_member_in_one_stream_refused(self) -> None:
-        self.refused(_tar([("Euclid/Basic.olean", b"a"), ("Euclid/Basic.olean", b"b")]))
+        reason = self.refused(
+            _tar([("Euclid/Basic.olean", b"a"), ("Euclid/Basic.olean", b"b")])
+        )
+        self.assertIn("appears twice", reason)
 
     def test_stream_over_cap_refused(self) -> None:
         with self.assertRaises(sandbox.UnpackRefused):
@@ -543,14 +546,17 @@ class UnpackHardeningTest(unittest.TestCase):
         dest = self.dest / "dest"
         dest.mkdir()
         (dest / "Euclid").symlink_to(outside)
+        budget = sandbox.UnpackBudget()
         with self.assertRaises(sandbox.UnpackRefused):
             sandbox.unpack(
                 _tar([("Euclid/Basic.olean", b"x")]),
                 "Euclid/Basic",
                 dest,
-                sandbox.UnpackBudget(),
+                budget,
             )
         self.assertEqual(list(outside.iterdir()), [])
+        # The refusal comes after budget.reserve, so this pins the release.
+        self.assertEqual((budget.bytes, budget.files), (0, 0))
 
     def test_refused_unpack_cannot_remove_a_directory_a_peer_relies_on(self) -> None:
         """A makes Euclid/ and is then refused; B saw Euclid/ exist and must still write."""

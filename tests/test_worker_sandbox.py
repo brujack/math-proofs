@@ -8,6 +8,7 @@ with the remedy named, except under CI, where a missing bwrap is a failure.
 import contextlib
 import dataclasses
 import io
+import itertools
 import os
 import shutil
 import subprocess
@@ -866,13 +867,17 @@ class SelfTestBudgetTest(SandboxCase):
 
         def stub(argv: list[str], timeout_s: float, *_a: object) -> sandbox.RunResult:
             limits.append(timeout_s)
+            if len(limits) == 1:  # the canary passes, so the compile step runs too
+                return sandbox.RunResult(0, b"started 1 1 1 1", b"")
             return sandbox.RunResult(1, b"", b"stub")
 
-        budget = sandbox.Budget(90.0, lambda: 0.0)
+        # The clock reads 0 at construction, then 10, 20 at each step's start: 80 and
+        # 70 s are left, less the 20 s reserve (two 5 s joins for each of two pipes).
+        ticks = itertools.count(0, 10)
+        budget = sandbox.Budget(90.0, lambda: float(next(ticks)))
         with mock.patch.object(sandbox, "run", stub):
             sandbox.self_test(self.state, self.host, self.env, budget=budget)
-        # 90 s less 20 s: two 5 s joins for each of the two pipes after a kill.
-        self.assertEqual(limits, [70.0])
+        self.assertEqual(limits, [60.0, 50.0])
 
     def test_a_step_with_no_time_beyond_the_kill_reserve_is_refused(self) -> None:
         def never(*_a: object) -> sandbox.RunResult:

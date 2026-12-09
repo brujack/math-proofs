@@ -72,9 +72,7 @@ class Cancelled(Exception):
 class Context:
     """What every candidate needs: computed once at startup, settings as parameters."""
 
-    checkout: Path
     state_dir: Path
-    toolchain: Path
     lean_path: str
     lean_src_path: str
     lean_options: tuple[str, ...]
@@ -135,9 +133,7 @@ def lean_context(checkout: Path, state_dir: Path, compile_timeout_s: float) -> C
     toolchain = Path(_lake_env(checkout, "LEAN_SYSROOT"))
     src = _lake_env(checkout, "LEAN_SRC_PATH") or str(checkout)
     return Context(
-        checkout=checkout,
         state_dir=state_dir,
-        toolchain=toolchain,
         lean_path=":".join(entries),
         lean_src_path=src,
         lean_options=lean_options(checkout),
@@ -424,10 +420,10 @@ class _Run:
                 f"compile_timeout_s ({ctx.compile_timeout_s}) exhausted before {step}",
             )
         env = {
-            "LEAN_SYSROOT": str(ctx.toolchain),
+            "LEAN_SYSROOT": str(ctx.host.toolchain),
             "LEAN_PATH": _join_paths(job.lib, ctx.lean_path),
             "LEAN_SRC_PATH": _join_paths(job.src, ctx.lean_src_path),
-            "PATH": f"{ctx.toolchain}/bin:/usr/bin",
+            "PATH": f"{ctx.host.toolchain}/bin:/usr/bin",
         }
         argv = sandbox.bwrap_argv(ctx.host, sandbox.Step([job.dir], env, cmd))
         try:
@@ -448,7 +444,7 @@ class _Run:
     def check_mode(
         self, step: str, mode: str, module: str, *rest: str
     ) -> sandbox.RunResult:
-        script = self.ctx.checkout / "scripts" / "CheckProofs.lean"
+        script = self.ctx.host.checkout / "scripts" / "CheckProofs.lean"
         cmd = [
             "lean", "--run", str(script), "--root", str(self.job.dir / "root"),
             "--src", str(self.job.src), mode, module, *rest,

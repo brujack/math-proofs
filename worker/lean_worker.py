@@ -175,10 +175,10 @@ def read_mathlib_rev(checkout: Path) -> str:
 def lean_env(ctx: pipeline.Context) -> dict[str, str]:
     """The Lean variables of a sandbox that is not a job (the self-test, the probe)."""
     return {
-        "LEAN_SYSROOT": str(ctx.toolchain),
+        "LEAN_SYSROOT": str(ctx.host.toolchain),
         "LEAN_PATH": ctx.lean_path,
         "LEAN_SRC_PATH": ctx.lean_src_path,
-        "PATH": f"{ctx.toolchain}/bin:/usr/bin",
+        "PATH": f"{ctx.host.toolchain}/bin:/usr/bin",
     }
 
 

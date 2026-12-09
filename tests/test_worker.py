@@ -1771,6 +1771,7 @@ class ServiceCase(PipelineCase):
             selftest=selftest or (lambda: (True, "")),
             lock_slack_s=slack,
         )
+        app.refresh_sandbox()  # what startup does, before serving
         server = lean_worker.make_server(app, "127.0.0.1:0")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -2051,19 +2052,6 @@ class HealthTest(ServiceCase):
         self.assertIs(body["model_reachable"], False)
         self.assertIs(body["sandbox_ok"], False)
         self.assertEqual(body["sandbox_detail"], "bwrap broke")
-
-    def test_the_self_test_runs_at_most_once_a_minute_on_health(self) -> None:
-        runs: list[int] = []
-        app = self.serve(selftest=lambda: (runs.append(1), (True, ""))[1])
-        now = [1000.0]
-        app.clock = lambda: now[0]
-        self.call("GET", "/health")
-        now[0] += 59
-        self.call("GET", "/health")
-        self.assertEqual(len(runs), 1)
-        now[0] += 2
-        self.call("GET", "/health")
-        self.assertEqual(len(runs), 2)
 
     def test_worker_rev_is_never_re_read(self) -> None:
         self.serve()
@@ -2545,9 +2533,9 @@ class ReviewFixesTest(ServiceCase):
         self.serve()
         self.call("POST", "/prove", self.prove_body(2))
         text = self.prompt(2)
-        self.assertIn("a" * 8000, text)
+        marker = lean_worker.PROMPT_TRUNCATION_MARKER
+        self.assertTrue(text.endswith("a" * 8000 + marker + "\nFix it."), text[-120:])
         self.assertNotIn("a" * 8001, text)
-        self.assertIn("truncated", text)
 
     def test_a_model_error_is_fed_back_too(self) -> None:
         self.model.reply = lambda n, _p: (500, b"boom") if n == 1 else completion("x")
@@ -2582,7 +2570,7 @@ class ReviewFixesTest(ServiceCase):
         self.addCleanup(release.set)
 
         def hang(_n: int, _p: dict) -> tuple[int, bytes]:
-            release.wait(120)
+            release.wait(30)
             return completion("nothing")
 
         self.model.reply = hang
@@ -2592,12 +2580,16 @@ class ReviewFixesTest(ServiceCase):
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=30)
         self.addCleanup(sock.close)
         head = f"POST /prove HTTP/1.0\r\nContent-Length: {len(data)}\r\n\r\n"
-        sock.sendall(head.encode() + data + b"\r\n")
+        sock.sendall(head.encode() + data)
         self.assertTrue(self.model.received.wait(60))
+        # The junk arrives after the body was read, on its own, so it is not in rfile's buffer.
+        sock.sendall(b"\r\n")
         time.sleep(0.6)
         self.assertIsNotNone(app.running(), "stray bytes were taken for a disconnect")
         sock.close()
-        self.assertTrue(wait_until(lambda: app.running() is None, 5))
+        self.assertTrue(
+            wait_until(lambda: app.running() is None, 5), "the disconnect was missed"
+        )
 
     def test_a_deeply_nested_body_is_400(self) -> None:
         self.serve()
@@ -2612,7 +2604,7 @@ class ReviewFixesTest(ServiceCase):
         self.model.reply = lambda n, _p: (
             completion(fenced("boom"))
             if n == 1
-            else (release.wait(120), completion("x"))[1]
+            else (release.wait(30), completion("x"))[1]
         )
 
         def verdict(_c: str) -> dict:
@@ -2625,21 +2617,6 @@ class ReviewFixesTest(ServiceCase):
             status, body = self.call("POST", "/prove", self.prove_body(2))
         self.assertEqual((status, body["status"]), (500, "error"))
         self.assertLess(time.monotonic() - started, 10)
-
-    def test_a_job_re_runs_a_stale_self_test(self) -> None:
-        runs: list[int] = []
-        app = self.serve(selftest=lambda: (runs.append(1), (True, ""))[1])
-        now = [1000.0]
-        app.clock = lambda: now[0]
-        self.stub_run_check(lambda: {"status": "pass"})
-        body = request(fixture_files("Main"))
-        self.call("POST", "/check", body)
-        now[0] += 59
-        self.call("POST", "/check", body)
-        self.assertEqual(len(runs), 1)
-        now[0] += 2
-        self.call("POST", "/check", body)
-        self.assertEqual(len(runs), 2)
 
     def test_the_busy_echo_is_truncated(self) -> None:
         hold = Hold()
@@ -2660,6 +2637,95 @@ class ReviewFixesTest(ServiceCase):
         self.assertEqual(body["theorem"], "t" * 200)
         hold.release.set()
         first.join(60)
+
+
+class SandboxFreshnessTest(ServiceCase):
+    """R29: the self-test runs at startup and on a background thread, never in a request;
+    a failed or more-than-180 s-old result refuses /check and /prove at step `request`."""
+
+    def boot(self, result: tuple[bool, str]) -> "lean_worker.Worker":
+        """A worker whose self-test returns `self.current`, with a clock the test owns."""
+        self.current = result
+        self.runs: list[int] = []
+
+        def selftest() -> tuple[bool, str]:
+            self.runs.append(1)
+            return self.current
+
+        app = self.serve(selftest=selftest)
+        self.now = [1000.0]
+        app.clock = lambda: self.now[0]
+        app.refresh_sandbox()  # stamp the result with the test's clock
+        self.runs.clear()
+        return app
+
+    def refused(self, path: str) -> dict:
+        body = request(fixture_files("Main")) if path == "/check" else self.prove_body()
+        status, got = self.call("POST", path, body)
+        self.assertEqual(status, 200)
+        return got
+
+    def test_no_request_runs_the_self_test(self) -> None:
+        self.boot((True, ""))
+        self.stub_pipeline()
+        self.stub_run_check(lambda: {"status": "pass"})
+        self.model.reply = lambda _n, _p: completion("nothing")
+        self.now[0] += 100
+        self.call("GET", "/health")
+        self.call("POST", "/check", request(fixture_files("Main")))
+        self.call("POST", "/prove", self.prove_body(1))
+        self.assertEqual(self.runs, [])
+
+    def test_a_failed_result_refuses_check_and_prove(self) -> None:
+        self.boot((False, "bwrap broke"))
+        for path in ("/check", "/prove"):
+            with self.subTest(path=path):
+                got = self.refused(path)
+                self.assertEqual(got["step"], "request")
+                self.assertIn("sandbox unavailable: bwrap broke", got["detail"])
+        self.assertEqual(self.model.calls, [])
+
+    def test_a_result_older_than_180_s_is_refused_even_when_it_passed(self) -> None:
+        self.boot((True, ""))
+        self.now[0] += 181
+        for path in ("/check", "/prove"):
+            with self.subTest(path=path):
+                got = self.refused(path)
+                self.assertEqual(got["step"], "request")
+                self.assertIn("sandbox unavailable:", got["detail"])
+        self.assertEqual(self.runs, [])
+
+    def test_a_result_179_s_old_is_still_good(self) -> None:
+        self.boot((True, ""))
+        self.stub_pipeline()
+        self.stub_run_check(lambda: {"status": "pass"})
+        self.model.reply = lambda _n, _p: completion("nothing")
+        self.now[0] += 179
+        self.assertEqual(self.refused("/check"), {"status": "pass"})
+        self.assertEqual(self.refused("/prove")["status"], "open")
+
+    def test_health_reports_the_latest_result_without_running_one(self) -> None:
+        self.boot((False, "bwrap broke"))
+        _, body = self.call("GET", "/health")
+        self.assertEqual(
+            (body["sandbox_ok"], body["sandbox_detail"]), (False, "bwrap broke")
+        )
+        self.assertEqual(self.runs, [])
+
+    def test_the_refresher_replaces_a_failed_result_and_stops_on_close(self) -> None:
+        app = self.boot((False, "bwrap broke"))
+        self.stub_run_check(lambda: {"status": "pass"})
+        self.current = (True, "")
+        app.refresh_interval_s = 0.05
+        app.start_background()
+        self.addCleanup(app.close)
+        self.assertTrue(
+            wait_until(lambda: self.call("GET", "/health")[1]["sandbox_ok"], 10)
+        )
+        self.assertEqual(self.refused("/check"), {"status": "pass"})
+        app.close()
+        names = [t.name for t in threading.enumerate()]
+        self.assertNotIn("sandbox-refresh", names)
 
 
 class ProbeCliTest(PipelineCase):

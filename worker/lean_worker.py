@@ -52,11 +52,14 @@ DEFAULT_BIND = "127.0.0.1:8082"
 DEFAULT_MODEL_URL = "http://127.0.0.1:8081"
 MAX_BODY = 1024 * 1024
 MAX_ATTEMPTS = 8
-SANDBOX_RECHECK_S = 60.0
+SANDBOX_REFRESH_S = 60.0
+SANDBOX_MAX_AGE_S = 180.0
 MODEL_HEALTH_TIMEOUT_S = 5
 LOCK_SLACK_S = 30.0
 POLL_S = 0.2
 STRAY_BYTES = 64 * 1024
+STRAY_CAP = 16 * 1024 * 1024
+PROMPT_TRUNCATION_MARKER = "\n[detail truncated]"
 PROMPT_DETAIL_CAP = 8000
 BUSY_ECHO_CAP = 200
 DISCARD_CAP = 8 * 1024 * 1024
@@ -223,17 +226,24 @@ class Job:
 def _peer_gone(sock: socket.socket) -> bool:
     """True when the client has closed its side. A half-close (the client shut down its
     write side but still reads) counts as a disconnect: no client of this API does it.
-    A readable socket holding bytes is junk after an HTTP/1.0 body: it is read and
-    dropped, and EOF is the disconnect. `poll` first, because a socket with a timeout
-    blocks in `recv` whatever the flags."""
+    Bytes that are readable are junk after an HTTP/1.0 body: they are read and dropped,
+    in one call until nothing more is pending (at most STRAY_CAP), and EOF is the
+    disconnect. `poll` first, because a socket with a timeout blocks in `recv`
+    whatever the flags."""
     poller = select.poll()
     poller.register(sock, select.POLLIN)
+    dropped = 0
     try:
-        if not poller.poll(0):
-            return False
-        return sock.recv(STRAY_BYTES) == b""
+        while dropped < STRAY_CAP:
+            if not poller.poll(0):
+                return False
+            data = sock.recv(STRAY_BYTES)
+            if not data:
+                return True
+            dropped += len(data)
     except OSError:
         return True
+    return False
 
 
 def _watch(sock: socket.socket, job: Job, done: threading.Event) -> None:
@@ -304,7 +314,7 @@ def build_prompt(request: Json, previous: tuple[str, str] | None = None) -> str:
         return text
     outcome, detail = previous
     if len(detail) > PROMPT_DETAIL_CAP:
-        detail = detail[:PROMPT_DETAIL_CAP] + "\n[detail truncated]"
+        detail = detail[:PROMPT_DETAIL_CAP] + PROMPT_TRUNCATION_MARKER
     return f"{text}\n\nYour previous attempt ended `{outcome}`:\n{detail}\nFix it."
 
 
@@ -510,28 +520,69 @@ class Worker:
     _checker: threading.Lock = field(default_factory=threading.Lock, init=False)
     _state: threading.Lock = field(default_factory=threading.Lock, init=False)
     _running: tuple[str, str] | None = field(default=None, init=False)
+    refresh_interval_s: float = SANDBOX_REFRESH_S
     _sandbox_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
-    _sandbox: tuple[bool, str] | None = field(default=None, init=False)
-    _sandbox_at: float = field(default=0.0, init=False)
+    _sandbox: tuple[bool, str, float] | None = field(default=None, init=False)
+    _stop: threading.Event = field(default_factory=threading.Event, init=False)
+    _thread: threading.Thread | None = field(default=None, init=False)
 
-    def sandbox_state(self, max_age: float) -> tuple[bool, str]:
-        """The R29 self-test result, re-run when older than `max_age` seconds."""
+    def refresh_sandbox(self) -> tuple[bool, str]:
+        """Run the R29 self-test now and cache its result, stamped with the clock."""
+        ok, detail = self.selftest()
         with self._sandbox_lock:
-            if self._sandbox is None or self.clock() - self._sandbox_at >= max_age:
-                self._sandbox = self.selftest()
-                self._sandbox_at = self.clock()
-            return self._sandbox
+            self._sandbox = (ok, detail, self.clock())
+        return ok, detail
+
+    def _refresh_loop(self) -> None:
+        while not self._stop.wait(self.refresh_interval_s):
+            try:
+                self.refresh_sandbox()
+            except Exception:
+                log.exception("sandbox self-test crashed; its last result ages out")
+
+    def start_background(self) -> None:
+        """Re-run the self-test every refresh_interval_s on a daemon thread."""
+        self._thread = threading.Thread(
+            target=self._refresh_loop, name="sandbox-refresh", daemon=True
+        )
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(
+                30
+            )  # a self-test in flight is a daemon: not worth waiting longer
+            self._thread = None
+
+    def sandbox_state(self) -> tuple[bool, str]:
+        """The latest cached self-test result; no request runs the test (R29)."""
+        with self._sandbox_lock:
+            cached = self._sandbox
+        if cached is None:
+            return False, "the self-test has not run"
+        return cached[0], cached[1]
 
     def _unavailable(self) -> str | None:
-        ok, detail = self.sandbox_state(SANDBOX_RECHECK_S)
-        return None if ok else detail
+        """The detail to refuse a job with: the latest result failed, or is too old."""
+        with self._sandbox_lock:
+            cached = self._sandbox
+        if cached is None:
+            return "the self-test has not run"
+        ok, detail, at = cached
+        age = self.clock() - at
+        if not ok:
+            return detail
+        if age > SANDBOX_MAX_AGE_S:
+            return f"the self-test result is {age:.0f} s old (limit {SANDBOX_MAX_AGE_S:.0f} s)"
+        return None
 
     def running(self) -> tuple[str, str] | None:
         with self._state:
             return self._running
 
     def health(self) -> Json:
-        ok, detail = self.sandbox_state(SANDBOX_RECHECK_S)
+        ok, detail = self.sandbox_state()
         return {
             "worker_rev": self.revisions.worker_rev,
             "mathlib_rev": self.revisions.mathlib_rev,
@@ -609,6 +660,10 @@ class WorkerServer(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], app: Worker) -> None:
         super().__init__(address, Handler)
         self.app = app
+
+    def server_close(self) -> None:
+        self.app.close()
+        super().server_close()
 
 
 def make_server(app: Worker, bind: str) -> WorkerServer:
@@ -737,9 +792,10 @@ def build_worker(config: Config, settings: Settings) -> Worker:
 def serve() -> int:
     config = config_from_env(os.environ)
     app = build_worker(config, load_settings())
-    ok, detail = app.sandbox_state(0)
+    ok, detail = app.refresh_sandbox()
     log.info("sandbox self-test: ok=%s %s", ok, detail)
     server = make_server(app, config.bind)
+    app.start_background()
     log.info("lean worker %s listening on %s", app.revisions.worker_rev, config.bind)
     try:
         server.serve_forever()

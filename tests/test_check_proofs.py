@@ -178,6 +178,7 @@ FORBIDDEN_LIST = '{"forbidden": {"Nat.add_comm": "Init.Data.Nat.Basic"}}\n'
 FORBIDDEN_LIST_UNKNOWN = (
     '{"forbidden": {"Nat.no_such_constant": "Init.Data.Nat.Basic"}}\n'
 )
+FORBIDDEN_LIST_BAD_ENTRY = '{"forbidden": {"Nat.add comm": "Init.Data.Nat.Basic"}}\n'
 FORBIDDEN_LIST_OBJECT = '{"forbidden": []}\n'
 
 
@@ -377,6 +378,11 @@ CASES = {
         files={"Probe.lean": CLEAN, "forbidden.json": FORBIDDEN_LIST_OBJECT},
         rc=1,
         wants=("forbidden.json",),
+    ),
+    "forbidden_bad_entry": Case(
+        files={"Probe.lean": CLEAN, "forbidden.json": FORBIDDEN_LIST_BAD_ENTRY},
+        rc=1,
+        wants=("probe/forbidden.json", "name is not a Lean name"),
     ),
     "options_passed": Case(
         files={"Probe.lean": OPTION_DEPENDENT},

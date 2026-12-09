@@ -1011,6 +1011,21 @@ class ComparatorJsonTests(StructureCase):
         self.put("[]")
         self.assertEqual(self.reasons(), [f"{self.REL}: is not a JSON object"])
 
+    def test_deep_nesting_is_invalid_json_not_a_traceback(self) -> None:
+        self.put("[" * 100000)
+        (finding,) = self.reasons()
+        self.assertTrue(finding.startswith(f"{self.REL}: is not valid JSON"), finding)
+
+    def test_symlinked_file_is_refused(self) -> None:
+        self.project("euclid")
+        target = self.write("euclid/other.json", good_comparator("Euclid"))
+        (self.root / self.REL).unlink()
+        (self.root / self.REL).symlink_to(target)
+        self.track(self.REL, "euclid/other.json")
+        self.assertEqual(
+            self.reasons(), [f"{self.REL}: must be a regular file, not a symlink"]
+        )
+
     def test_wrong_challenge_module(self) -> None:
         self.put_changed(challenge_module="Euclid")
         self.assertEqual(
@@ -1183,12 +1198,94 @@ class ForbiddenJsonTests(StructureCase):
                 self.put(f'{{"forbidden": {{"Nat.foo": {value}}}}}')
                 self.assertEqual(
                     self.reasons(),
-                    [f"{self.REL}: forbidden entry Nat.foo must name a module string"],
+                    [f'{self.REL}: forbidden entry "Nat.foo": module must be a string'],
                 )
 
     def test_each_bad_entry_is_reported(self) -> None:
         self.put('{"forbidden": {"a": 1, "b": "ok", "c": null}}')
         self.assertEqual(len(self.reasons()), 2)
+
+    BAD_NAMES = ("", " ", "a b", "M\nN", "\ud800", "a.", ".a", "a..b", "1a", "a-b")
+
+    def test_name_must_be_a_lean_name(self) -> None:
+        for bad in self.BAD_NAMES:
+            with self.subTest(side="key", bad=bad):
+                self.put(json.dumps({"forbidden": {bad: "M"}}))
+                self.assertEqual(
+                    self.reasons(),
+                    [
+                        (
+                            f"{self.REL}: forbidden entry {json.dumps(bad)}: "
+                            "name is not a Lean name"
+                        )
+                    ],
+                )
+
+    def test_module_must_be_a_lean_name(self) -> None:
+        for bad in self.BAD_NAMES:
+            with self.subTest(side="value", bad=bad):
+                self.put(json.dumps({"forbidden": {"a": bad}}))
+                self.assertEqual(
+                    self.reasons(),
+                    [
+                        (
+                            f'{self.REL}: forbidden entry "a": '
+                            f"module {json.dumps(bad)} is not a Lean name"
+                        )
+                    ],
+                )
+
+    def test_real_names_are_admitted(self) -> None:
+        table = {
+            "Nat.exists_infinite_primes": "Mathlib.Data.Nat.Prime.Infinite",
+            "Nat.add_comm": "Init.Data.Nat.Basic",
+            "Nat.exists_prime_lt_and_le_two_mul": "Mathlib.NumberTheory.Bertrand",
+            "Nat.foo'": "_Root.X1",
+        }
+        self.put(json.dumps({"forbidden": table}))
+        self.assertEqual(self.findings(), [])
+
+    def test_entries_listing_prints_each_pair(self) -> None:
+        self.put('{"forbidden": {"Nat.a": "M.N", "Nat.b": "M.O"}}')
+        code, out, _ = self.run_main("--forbidden-entries", "Euclid")
+        self.assertEqual((code, out), (0, "Nat.a M.N\nNat.b M.O\n"))
+
+    def test_entries_listing_of_an_empty_table_prints_nothing(self) -> None:
+        self.put('{"forbidden": {}}')
+        self.assertEqual(self.run_main("--forbidden-entries", "Euclid")[:2], (0, ""))
+
+    def test_entries_listing_of_a_missing_file_is_empty_success(self) -> None:
+        self.project("euclid")
+        (self.root / self.REL).unlink()
+        self.assertEqual(self.run_main("--forbidden-entries", "Euclid")[:2], (0, ""))
+
+    def test_entries_listing_fails_naming_the_file_on_a_finding(self) -> None:
+        self.put('{"forbidden": {"a b": "M"}}')
+        code, out, _ = self.run_main("--forbidden-entries", "Euclid")
+        self.assertEqual(code, 1)
+        self.assertIn(self.REL, out)
+        self.assertNotIn("a b M", out)
+
+    def test_entries_listing_refuses_an_unknown_library(self) -> None:
+        self.project("euclid")
+        code, _, err = self.run_main("--forbidden-entries", "Nope")
+        self.assertEqual(code, 2)
+        self.assertIn("Nope", err)
+
+    def test_deep_nesting_is_invalid_json_not_a_traceback(self) -> None:
+        self.put("[" * 100000)
+        (finding,) = self.reasons()
+        self.assertTrue(finding.startswith(f"{self.REL}: is not valid JSON"), finding)
+
+    def test_symlinked_file_is_refused(self) -> None:
+        self.project("euclid")
+        target = self.write("euclid/other.json", GOOD_FORBIDDEN)
+        (self.root / self.REL).unlink()
+        (self.root / self.REL).symlink_to(target)
+        self.track(self.REL, "euclid/other.json")
+        self.assertEqual(
+            self.reasons(), [f"{self.REL}: must be a regular file, not a symlink"]
+        )
 
     def test_duplicate_key_is_refused(self) -> None:
         self.put('{"forbidden": {"a": "M"}, "forbidden": {}}')

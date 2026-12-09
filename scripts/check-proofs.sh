@@ -290,35 +290,17 @@ check_built_inventory() {
   done
 }
 
-# Prints `<name> <module>` per entry of `<srcDir>/forbidden.json` (R6). A missing file is an empty
-# list (stage 1 requires the file: R4, added by Task 3 in this PR); a file that is not
-# `{"forbidden": {<name>: <module>, ...}}` fails, since a list that cannot be read must not
-# read as an empty one.
+# Prints `<name> <module>` per entry of `<srcDir>/forbidden.json` (R6) through the checker, which
+# owns the file's grammar (R4). A missing file prints nothing (stage 1 requires it); any finding
+# fails, since a list that cannot be read must not read as an empty one.
 forbidden_entries() {
-  local root="$1" srcdir="$2"
-  local file="${root}/${srcdir%/}/forbidden.json"
-  if [[ "${srcdir}" == "." ]]; then
-    file="${root}/forbidden.json"
-  fi
-  [[ -e "${file}" ]] || return 0
-  python3 -I -c '
-import json
-import sys
-
-path = sys.argv[1]
-try:
-    with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
-except (OSError, ValueError) as err:
-    sys.exit("check-proofs: " + path + ": " + str(err))
-table = data.get("forbidden") if isinstance(data, dict) and list(data) == ["forbidden"] else None
-if not isinstance(table, dict):
-    sys.exit("check-proofs: " + path + ": expected an object with the one key forbidden")
-for name, module in table.items():
-    if not isinstance(module, str) or any(c.isspace() for c in name + module) or not name or not module:
-        sys.exit("check-proofs: " + path + ": entry " + repr(name) + " must map a name to a module")
-    print(name + " " + module)
-' "${file}"
+  local root="$1" lib="$2" out
+  out="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+    python3 -I "${SCRIPT_DIR}/check_project_readmes.py" --root "${root}" --forbidden-entries "${lib}")" || {
+    printf '%s\n' "${out}" >&2
+    return 1
+  }
+  [[ -z "${out}" ]] || printf '%s\n' "${out}"
 }
 
 # Checks one library; adds its module and declaration counts to MODULES_DONE and DECLS_DONE.
@@ -340,7 +322,7 @@ check_lib() {
   fi
   list_modules "${root}" "${lib}" "${srcdir}" >"${WORK_DIR}/lib-modules" || return 1
   mapfile -d '' -t modules <"${WORK_DIR}/lib-modules"
-  forbidden_entries "${root}" "${srcdir}" >"${WORK_DIR}/forbidden" || return 1
+  forbidden_entries "${root}" "${lib}" >"${WORK_DIR}/forbidden" || return 1
   while read -r entry_name entry_module; do
     forbidden_names+=("${entry_name}")
     forbidden_pairs+=("${entry_name}" "${entry_module}")

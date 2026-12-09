@@ -4,6 +4,7 @@
 Usage: check_project_readmes.py [--root DIR] [--stage {1,2}] [--project NAME]
                                 [--list-libs] [--list-challenge-libs]
                                 [--challenge-preflight LIB] [--src-dir LIB]
+                                [--forbidden-entries LIB]
                                 [--manifest-has-mathlib]
 
 The `[[lean_lib]]` entries of `lakefile.toml` are the only project list; every
@@ -386,24 +387,40 @@ def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return seen
 
 
-def _comparator_findings(root: Path, project: str, lib: str) -> list[str]:
-    """R4: `<project>/comparator.json` has exactly the reviewed shape: the module
-    names of the project, a non-empty list of distinct theorem names, no
-    definitions, the three standard axioms in order and no other key."""
-    where = f"{project}/comparator.json"
+def _load_json_object(
+    root: Path, where: str
+) -> tuple[dict[str, object] | None, list[str]]:
+    """The JSON object in `root/where`, or `(None, findings)` when the file is a
+    symlink, missing, has a duplicate key, is not valid JSON (a nesting deep enough to
+    overflow the parser counts) or is not an object."""
+    if _symlink_in_path(root, where):
+        return None, [f"{where}: must be a regular file, not a symlink"]
     try:
         data = json.loads(
             (root / where).read_text(encoding="utf-8"),
             object_pairs_hook=_no_duplicate_keys,
         )
     except FileNotFoundError:
-        return [f"{where}: missing"]
+        return None, [f"{where}: missing"]
     except _DuplicateKeyError as err:
-        return [f"{where}: duplicate key {err.key}"]
+        return None, [f"{where}: duplicate key {err.key}"]
+    except RecursionError:
+        return None, [f"{where}: is not valid JSON: nested too deeply"]
     except (OSError, ValueError) as err:
-        return [f"{where}: is not valid JSON: {err}"]
+        return None, [f"{where}: is not valid JSON: {err}"]
     if not isinstance(data, dict):
-        return [f"{where}: is not a JSON object"]
+        return None, [f"{where}: is not a JSON object"]
+    return data, []
+
+
+def _comparator_findings(root: Path, project: str, lib: str) -> list[str]:
+    """R4: `<project>/comparator.json` has exactly the reviewed shape: the module
+    names of the project, a non-empty list of distinct theorem names, no
+    definitions, the three standard axioms in order and no other key."""
+    where = f"{project}/comparator.json"
+    data, problems = _load_json_object(root, where)
+    if data is None:
+        return problems
     names = data.get("theorem_names")
     expected: dict[str, tuple[bool, str]] = {
         "challenge_module": (
@@ -435,40 +452,54 @@ def _comparator_findings(root: Path, project: str, lib: str) -> list[str]:
     ]
 
 
-def _forbidden_findings(root: Path, project: str) -> list[str]:
+# A Lean dotted name: the one grammar for a forbidden constant and its module, so every
+# entry stage 1 accepts is one `check-proofs.sh` can pass on as two words.
+LEAN_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*")
+
+
+def _forbidden_load(root: Path, project: str) -> tuple[dict[str, str], list[str]]:
     """R4: `<project>/forbidden.json` is an object with exactly the key `forbidden`,
-    whose value maps constant names to module names, all strings (it may be empty)."""
-    where = f"{project}/forbidden.json"
-    try:
-        data = json.loads(
-            (root / where).read_text(encoding="utf-8"),
-            object_pairs_hook=_no_duplicate_keys,
-        )
-    except FileNotFoundError:
-        return [f"{where}: missing"]
-    except _DuplicateKeyError as err:
-        return [f"{where}: duplicate key {err.key}"]
-    except (OSError, ValueError) as err:
-        return [f"{where}: is not valid JSON: {err}"]
-    if not isinstance(data, dict):
-        return [f"{where}: is not a JSON object"]
+    whose value maps Lean constant names to Lean module names (it may be empty).
+    Returns the table, empty when there are findings, and the findings."""
+    where = "forbidden.json" if project == "." else f"{project}/forbidden.json"
+    data, findings = _load_json_object(root, where)
+    if data is None:
+        return {}, findings
     findings = [] if "forbidden" in data else [f"{where}: key forbidden is missing"]
     findings += [
         f"{where}: key {key} is not allowed" for key in data if key != "forbidden"
     ]
     if "forbidden" not in data:
-        return findings
+        return {}, findings
     table = data["forbidden"]
     if not isinstance(table, dict):
-        return [
-            *findings,
-            f"{where}: forbidden must be an object mapping names to modules",
-        ]
-    return findings + [
-        f"{where}: forbidden entry {name} must name a module string"
-        for name, module in table.items()
-        if not isinstance(module, str)
-    ]
+        findings.append(
+            f"{where}: forbidden must be an object mapping names to modules"
+        )
+        return {}, findings
+    entries: dict[str, str] = {}
+    for name, module in table.items():
+        shown = json.dumps(name)
+        if not isinstance(module, str):
+            findings.append(
+                f"{where}: forbidden entry {shown}: module must be a string"
+            )
+        elif LEAN_NAME_RE.fullmatch(name) is None:
+            findings.append(
+                f"{where}: forbidden entry {shown}: name is not a Lean name"
+            )
+        elif LEAN_NAME_RE.fullmatch(module) is None:
+            findings.append(
+                f"{where}: forbidden entry {shown}: module {json.dumps(module)} "
+                "is not a Lean name"
+            )
+        else:
+            entries[name] = module
+    return (entries if not findings else {}), findings
+
+
+def _forbidden_findings(root: Path, project: str) -> list[str]:
+    return _forbidden_load(root, project)[1]
 
 
 def _challenge_import_findings(root: Path, path: str) -> list[str]:
@@ -1717,6 +1748,14 @@ def _parser(root: Path) -> argparse.ArgumentParser:
         help="print the srcDir of one declared project library",
     )
     only.add_argument(
+        "--forbidden-entries",
+        metavar="LIB",
+        help=(
+            "print one `name module` pair per line of the library's forbidden.json "
+            "after R4 validation; exit 1 on any finding, 0 with no output when absent"
+        ),
+    )
+    only.add_argument(
         "--manifest-has-mathlib",
         action="store_true",
         help="exit 0 when lake-manifest.json lists mathlib, else 1",
@@ -1739,6 +1778,8 @@ def _run_preflight(args: argparse.Namespace) -> int:
 
 
 def _run_list(args: argparse.Namespace, libs: list[tuple[str, str]]) -> int:
+    if args.forbidden_entries is not None:
+        return _run_forbidden_entries(args, libs)
     if args.src_dir is not None:
         return _run_src_dir(args, libs)
     listed = split_libs(libs)[1 if args.list_challenge_libs else 0]
@@ -1755,6 +1796,25 @@ def _run_src_dir(args: argparse.Namespace, libs: list[tuple[str, str]]) -> int:
     return 0
 
 
+def _run_forbidden_entries(
+    args: argparse.Namespace, libs: list[tuple[str, str]]
+) -> int:
+    src = dict(project_libs(libs)).get(args.forbidden_entries)
+    if src is None:
+        raise InputError(
+            f"--forbidden-entries {args.forbidden_entries} is not a project library"
+        )
+    rel = "forbidden.json" if src == "." else f"{src}/forbidden.json"
+    if not os.path.lexists(args.root / rel):
+        return 0
+    entries, findings = _forbidden_load(args.root, src)
+    if _report(findings):
+        return 1
+    for name, module in entries.items():
+        print(f"{name} {module}")
+    return 0
+
+
 def _run(args: argparse.Namespace) -> int:
     if not args.root.is_dir():
         raise InputError(f"{args.root}: not a directory")
@@ -1763,7 +1823,12 @@ def _run(args: argparse.Namespace) -> int:
     if args.challenge_preflight is not None:
         return _run_preflight(args)
     libs = declared_libs(args.root)
-    if args.list_libs or args.list_challenge_libs or args.src_dir is not None:
+    if (
+        args.list_libs
+        or args.list_challenge_libs
+        or args.src_dir is not None
+        or args.forbidden_entries is not None
+    ):
         return _run_list(args, libs)
     projects = valid_projects(libs)
     if args.project is not None and args.project not in projects:

@@ -59,7 +59,7 @@ model: sonnet
 tdd: required
 requirements: [R30]
 acceptance:
-  - cmd: python3 -m unittest tests.test_forbidden_tokens -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_forbidden_tokens.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -95,7 +95,7 @@ model: sonnet
 tdd: required
 requirements: [R5, R6, R27]
 acceptance:
-  - cmd: python3 -m unittest tests.test_check_proofs tests.test_check_proofs_lean -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_check_proofs.py' -q && python3 -m unittest discover -s tests -p 'test_check_proofs_lean.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -137,7 +137,7 @@ model: sonnet
 tdd: required
 requirements: [R4, R7]
 acceptance:
-  - cmd: python3 -m unittest tests.test_check_project_readmes tests.test_fidelity tests.test_pre_push_plan -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_check_project_readmes.py' -q && python3 -m unittest discover -s tests -p 'test_fidelity.py' -q && python3 -m unittest discover -s tests -p 'test_pre_push_plan.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -209,7 +209,7 @@ model: sonnet
 tdd: required
 requirements: [R28]
 acceptance:
-  - cmd: python3 -m unittest tests.test_check_proofs_lean -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_check_proofs_lean.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -245,7 +245,7 @@ model: sonnet
 tdd: required
 requirements: [R16, R17, R29]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker_sandbox -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker_sandbox.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -283,7 +283,7 @@ model: sonnet
 tdd: required
 requirements: [R13, R18, R21]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -319,7 +319,7 @@ model: sonnet
 tdd: required
 requirements: [R11, R12, R14, R15, R19]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -361,7 +361,7 @@ model: sonnet
 tdd: required
 requirements: [R20, R31]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker_client -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker_client.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -398,7 +398,7 @@ model: sonnet
 tdd: required
 requirements: [R19, R22, R23, R24, R25, R26]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker_hygiene -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker_hygiene.py' -q
     exit_code: 0
   - cmd: python3 scripts/claude_md_budget.py CLAUDE.md
     exit_code: 0

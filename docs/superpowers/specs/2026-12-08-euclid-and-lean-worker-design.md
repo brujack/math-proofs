@@ -270,6 +270,11 @@ The worker is off the merge path. CI never calls it, and anything it closes stil
 - **N4.** No new Python dependency.
 - **N5.** The worker does not hold or read any credential.
 
+## Amendments
+
+- R23 -> `[PR1]` `worker/lean_worker.py`, `worker/sandbox.py`, `worker/pipeline.py` and `scripts/worker_client.py` import only the Python standard library and math-proofs' own `scripts/` and `worker/` modules; `requirements-dev.txt` is unchanged. — the plan splits the worker into three modules for maintainability, and `worker/` is already in the bump trigger.
+- N1 -> CI never calls a deployed worker (no workflow names `MATH_PROOFS_WORKER_URL`, `lean_worker` or `8082`, as R22 pins), and no merge depends on one; the worker's code is unit-tested in `make test` like any other code. — the plan's non-goal check found N1 ambiguous between the deployed endpoint and the worker's own tests, which R21 requires to run.
+
 ## Multi-Lens Review
 
 ### Round 1, at `1af4be6` (goal-fit, ergonomics, risk, adversarial)

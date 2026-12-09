@@ -353,11 +353,11 @@ Tests, RED first, use a stdlib fake model server on a free port:
 
 **Interfaces:** Consumes Task 7. Produces the HTTP API. Task 9 consumes it.
 
-### Task 9: Client `scripts/worker_client.py` and `worker/fixture/`
+### Task 9: Client `scripts/worker_client.py` and `tests/fixtures/worker-fixture/`
 
 ```yaml-task
 id: 9
-description: Client with health/check/prove/selftest, in-memory sorry, prove --apply, R20 exit codes and messages; selftest per R31 against worker/fixture/ and euclid (R20, R31)
+description: Client with health/check/prove/selftest, in-memory sorry, prove --apply, R20 exit codes and messages; selftest per R31 against tests/fixtures/worker-fixture/ and euclid (R20, R31)
 role: executor
 model: sonnet
 tdd: required
@@ -371,13 +371,13 @@ max_retries: 3
 files_touched:
   - scripts/worker_client.py
   - tests/test_worker_client.py
-  - worker/fixture
+  - tests/fixtures/worker-fixture
 depends_on: [4, 8]
 ```
 
 Build R20's exit codes and messages verbatim, and R31.
 
-- **`worker/fixture/`.** A core-only project with `forbidden.json` mapping `Nat.add_comm` to `Init.Data.Nat.Basic`, with a known-good proof and a citing candidate.
+- **`tests/fixtures/worker-fixture/` (R11 amended: stage 1 exempts only `tests/fixtures/`).** A core-only project with `forbidden.json` mapping `Nat.add_comm` to `Init.Data.Nat.Basic`, with a known-good proof and a citing candidate.
 - **The client reads the working tree** of `<project>`, omits `challenge/`, and sets the target's body to `sorry` in memory.
 - **`selftest`** calls only `/health` and `/check`, and never requires `model_reachable`.
 

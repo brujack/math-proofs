@@ -322,7 +322,7 @@ def _code_view(text: str) -> str:
 def _decl_pattern(theorem: str) -> re.Pattern[str]:
     last = theorem.rsplit(".", 1)[-1]
     return re.compile(
-        r"(?m)^[ \t]*(?:@\[[^\]]*\][ \t]*)*(?:(?:private|protected|nonrec)[ \t]+)*"
+        r"(?m)^[ \t]*(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|nonrec)[ \t]+)*"
         r"theorem[ \t]+(?:[A-Za-z_][A-Za-z0-9_']*\.)*"
         + re.escape(last)
         + r"(?![A-Za-z0-9_'.])"

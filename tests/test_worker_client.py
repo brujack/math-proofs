@@ -949,6 +949,15 @@ class ReplyHandlingTest(ClientCase):
         self.assertEqual((code, err), (130, "interrupted\n"))
 
 
+class RedosTest(unittest.TestCase):
+    def test_body_span_is_linear_on_unclosed_attribute_lines(self) -> None:
+        # Every `@[` line used to scan to the end of the text: quadratic.
+        text = "@[\n" * 100_000 + "theorem t : True := sorry\n"
+        start = time.monotonic()
+        worker_client._body_span(text, "t")
+        self.assertLess(time.monotonic() - start, 2.0)
+
+
 class ScriptTest(unittest.TestCase):
     def test_help_runs_from_a_foreign_cwd_without_pythonpath(self) -> None:
         with tempfile.TemporaryDirectory() as foreign:

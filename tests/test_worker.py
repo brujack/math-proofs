@@ -1683,6 +1683,7 @@ class ServiceCase(PipelineCase):
 
     model: FakeModel
     port: int
+    server: "lean_worker.WorkerServer"
 
     def setUp(self) -> None:
         self.model = FakeModel()
@@ -1749,6 +1750,7 @@ class ServiceCase(PipelineCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.port = server.server_address[1]
+        self.server = server
         return app
 
     def call(self, method: str, path: str, body: object = None) -> tuple[int, dict]:
@@ -2810,6 +2812,86 @@ class ProbeCliTest(PipelineCase):
     def test_a_missing_file_is_a_usage_failure(self) -> None:
         rc, _ = self.run_cli("/nonexistent/probe.lean")
         self.assertEqual(rc, 2)
+
+
+class LocateRedosTest(unittest.TestCase):
+    def test_locate_is_linear_on_unclosed_attribute_lines(self) -> None:
+        text = "@[\n" * 350_000 + "theorem t : True := sorry\n"  # about 1 MiB
+        start = time.monotonic()
+        try:
+            pipeline._locate(text, "t")
+        except ValueError:
+            pass  # the verdict is not under test; the time is
+        self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_locate_still_reads_a_one_line_attribute_prefix(self) -> None:
+        text = "@[simp] private theorem t : True := sorry\n"
+        self.assertEqual(pipeline._locate(text, "t").decl_line, 1)
+
+
+class ConnectionLimitTest(ServiceCase):
+    def serve_limited(self, cap: int, deadline: float) -> "lean_worker.WorkerServer":
+        self.serve()
+        server = self.server
+        server.max_connections = cap
+        server.read_deadline_s = deadline
+        return server
+
+    def test_a_connection_over_the_cap_gets_503_busy(self) -> None:
+        self.serve_limited(2, 60.0)
+        held = []
+        for _ in range(2):
+            conn = socket.create_connection(("127.0.0.1", self.port))
+            conn.sendall(b"POST /check HTTP/1.0\r\nContent-Length: 10\r\n\r\n")
+            held.append(conn)
+        self.addCleanup(lambda: [c.close() for c in held])
+        time.sleep(0.5)  # let both handlers start and wait on the body
+        status, body = http_json(self.port, "GET", "/health")
+        self.assertEqual((status, body), (503, {"status": "busy"}))
+        for conn in held:
+            conn.close()
+        time.sleep(0.5)
+        status, _ = http_json(self.port, "GET", "/health")
+        self.assertEqual(status, 200)  # the slots came back
+
+    def test_a_trickled_body_is_dropped_at_the_total_deadline(self) -> None:
+        self.serve_limited(32, 1.0)
+        conn = socket.create_connection(("127.0.0.1", self.port))
+        self.addCleanup(conn.close)
+        conn.sendall(b"POST /check HTTP/1.0\r\nContent-Length: 1000\r\n\r\n")
+        start = time.monotonic()
+        conn.settimeout(10)
+        try:
+            while time.monotonic() - start < 8:
+                conn.sendall(b"x")  # each read is well inside the per-read timeout
+                time.sleep(0.2)
+        except OSError:
+            pass  # the worker closed the connection
+        self.assertLess(time.monotonic() - start, 5.0)
+
+    def test_a_trickled_header_is_dropped_at_the_total_deadline(self) -> None:
+        self.serve_limited(32, 1.0)
+        conn = socket.create_connection(("127.0.0.1", self.port))
+        self.addCleanup(conn.close)
+        start = time.monotonic()
+        try:
+            while time.monotonic() - start < 8:
+                conn.sendall(b"G")
+                time.sleep(0.2)
+        except OSError:
+            pass
+        self.assertLess(time.monotonic() - start, 5.0)
+
+
+class LogEscapeTest(unittest.TestCase):
+    def test_control_characters_in_a_request_line_are_escaped(self) -> None:
+        handler = lean_worker.Handler.__new__(lean_worker.Handler)
+        handler.client_address = ("127.0.0.1", 1)
+        with self.assertLogs("lean_worker", level="INFO") as logs:
+            handler.log_message("%s", "GET /\x1b[31m\x00 HTTP/1.0")
+        self.assertNotIn("\x1b", logs.output[0])
+        self.assertNotIn("\x00", logs.output[0])
+        self.assertIn("\\x1b", logs.output[0])
 
 
 if __name__ == "__main__":

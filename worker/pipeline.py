@@ -177,7 +177,7 @@ class _Target:
 def _locate(text: str, theorem: str) -> _Target:
     last = theorem.rsplit(".", 1)[-1]
     decl = re.compile(
-        r"(?m)^[ \t]*(?:@\[[^\]]*\][ \t]*)*(?:(?:private|protected|nonrec)[ \t]+)*"
+        r"(?m)^[ \t]*(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|nonrec)[ \t]+)*"
         r"theorem[ \t]+(?:[A-Za-z_][A-Za-z0-9_']*\.)*"
         + re.escape(last)
         + r"(?![A-Za-z0-9_'.])"

@@ -52,6 +52,7 @@ A system unit, run as the service user, with:
 - `StateDirectory=` (any name). systemd then sets `STATE_DIRECTORY`; the worker writes nowhere else.
 - `NoNewPrivileges=yes`, `PrivateTmp=yes` and `ProtectSystem=strict`. Measured compatible with bwrap in a system unit on both hosts.
 - `MemoryMax` and `CPUQuota`, sized for one Lean build plus the model host's load.
+- `TasksMax=512`, which covers 32 served connections (one thread each) plus the Lean and bwrap subprocesses of a build. The worker caps connections at 32 itself; `TasksMax=` bounds what a fault there could spawn.
 - No `RestrictNamespaces=` and no `SystemCallFilter=` that drops `unshare` or `clone3`. bwrap needs both.
 
 ### Environment

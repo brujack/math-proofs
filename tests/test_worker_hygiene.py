@@ -36,6 +36,7 @@ DEPLOY_LITERALS = (
     "PrivateTmp=yes",
     "ProtectSystem=strict",
     "MemoryMax",
+    "TasksMax=",
     "CPUQuota",
     "RestrictNamespaces=",
     "clone3",

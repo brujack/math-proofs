@@ -63,6 +63,13 @@ PROMPT_TRUNCATION_MARKER = "\n[detail truncated]"
 PROMPT_DETAIL_CAP = 8000
 BUSY_ECHO_CAP = 200
 DISCARD_CAP = 8 * 1024 * 1024
+MAX_CONNECTIONS = 32
+READ_DEADLINE_S = 60.0
+_BUSY_RESPONSE = (
+    b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+    b"Content-Length: 18\r\n\r\n" + json.dumps({"status": "busy"}).encode()
+)
+_CONTROL_ESCAPES = {c: f"\\x{c:02x}" for c in [*range(0x20), *range(0x7F, 0xA0)]}
 REV_RE = re.compile(r"[0-9a-f]{40}")
 PROOF_RE = re.compile(r"```lean[ \t]*\r?\n(.*?)```", re.DOTALL)
 
@@ -656,14 +663,92 @@ class Worker:
 
 class WorkerServer(ThreadingHTTPServer):
     daemon_threads = True
+    # R15: tests set these low; a deployment keeps the defaults.
+    max_connections = MAX_CONNECTIONS
+    read_deadline_s = READ_DEADLINE_S
 
     def __init__(self, address: tuple[str, int], app: Worker) -> None:
         super().__init__(address, Handler)
         self.app = app
+        self._active = 0
+        self._active_lock = threading.Lock()
+
+    def _take_slot(self) -> bool:
+        with self._active_lock:
+            if self._active >= self.max_connections:
+                return False
+            self._active += 1
+            return True
+
+    def process_request(self, request: socket.socket, client_address: object) -> None:
+        """R15: serve at most `max_connections` at once; a further one gets 503 busy."""
+        if self._take_slot():
+            super().process_request(request, client_address)  # type: ignore[arg-type]
+            return
+        try:
+            request.settimeout(1.0)
+            request.sendall(_BUSY_RESPONSE)
+        except OSError as exc:  # the client is gone; there is nobody to tell
+            log.info("could not send the busy response: %s", exc)
+        self.shutdown_request(request)
+
+    def process_request_thread(
+        self, request: socket.socket, client_address: object
+    ) -> None:
+        try:
+            super().process_request_thread(request, client_address)  # type: ignore[arg-type]
+        finally:
+            with self._active_lock:
+                self._active -= 1
 
     def server_close(self) -> None:
         self.app.close()
         super().server_close()
+
+
+class _DeadlineReader:
+    """The request's read side under one monotonic deadline for every byte of headers
+    and body. A socket timeout alone is per read, so one byte a minute would hold a
+    thread forever."""
+
+    def __init__(self, sock: socket.socket, deadline: float, idle_timeout: float):
+        self._sock = sock
+        self._deadline = deadline
+        self._idle = idle_timeout
+        self._buf = b""
+
+    def _fill(self) -> bool:
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("request not fully read before the deadline")
+        self._sock.settimeout(min(left, self._idle))
+        try:
+            chunk = self._sock.recv(65536)
+        finally:
+            self._sock.settimeout(self._idle)
+        self._buf += chunk
+        return bool(chunk)
+
+    def readline(self, limit: int = -1) -> bytes:
+        while b"\n" not in self._buf and (limit < 0 or len(self._buf) < limit):
+            if not self._fill():
+                break
+        end = self._buf.find(b"\n") + 1 or len(self._buf)
+        if limit >= 0:
+            end = min(end, limit)
+        line, self._buf = self._buf[:end], self._buf[end:]
+        return line
+
+    def read(self, size: int = -1) -> bytes:
+        while size < 0 or len(self._buf) < size:
+            if not self._fill():
+                break
+        end = len(self._buf) if size < 0 else size
+        data, self._buf = self._buf[:end], self._buf[end:]
+        return data
+
+    def close(self) -> None:
+        self._buf = b""
 
 
 def make_server(app: Worker, bind: str) -> WorkerServer:
@@ -681,12 +766,23 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     timeout = 60
 
+    def setup(self) -> None:
+        super().setup()
+        deadline = time.monotonic() + cast(WorkerServer, self.server).read_deadline_s
+        self.rfile = _DeadlineReader(  # type: ignore[assignment]
+            self.connection, deadline, float(self.timeout)
+        )
+
     @property
     def app(self) -> Worker:
         return cast(WorkerServer, self.server).app
 
     def log_message(self, format: str, *args: object) -> None:
-        log.info("%s %s", self.address_string(), format % args)
+        text = format % args
+        # CPython escapes control characters in its own log_message (3.12+); this
+        # override must not hand a raw ESC byte from a request line to the journal.
+        text = text.translate(_CONTROL_ESCAPES)
+        log.info("%s %s", self.address_string(), text)
 
     def _send(self, status: int, body: Json) -> None:
         data = json.dumps(body).encode()

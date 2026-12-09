@@ -19,6 +19,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -260,14 +261,20 @@ class ValidateTest(unittest.TestCase):
                 self.assertRefused(req, "candidate")
 
     def test_target_body_must_be_sorry(self) -> None:
-        for body in ("sorry", "by sorry", "by\n  sorry", "\n  sorry\n"):
+        for body in (
+            "sorry",
+            "by sorry",
+            "by\n  sorry",
+            "\n  sorry\n",
+            "sorry -- todo",
+        ):
             with self.subTest(body=body):
                 req = self.good()
                 req["files"][MAIN] = (
                     f"theorem headline : ∀ n : Nat, n + 0 = n := {body}\n"
                 )
                 self.assertEqual(self.refusals(req), [])
-        for body in ("rfl", "by simp", "sorry -- todo", "by sorry; rfl", "sorrys"):
+        for body in ("rfl", "by simp", "-- sorry\n  rfl", "by sorry; rfl", "sorrys"):
             with self.subTest(body=body):
                 req = self.good()
                 req["files"][MAIN] = (
@@ -446,6 +453,84 @@ class SpliceTest(unittest.TestCase):
             )
 
 
+class TrailingCommentBodyTest(unittest.TestCase):
+    """The target's body is judged with comments and strings blanked (F1)."""
+
+    def spliced(self, text: str, cand: str = "rfl") -> str:
+        return pipeline.splice(text, "t", cand)[0]
+
+    def test_a_trailing_line_comment_is_not_body(self) -> None:
+        self.assertEqual(
+            self.spliced("theorem t : P := sorry -- closes it\n"),
+            "theorem t : P := rfl -- closes it\n",
+        )
+
+    def test_a_by_sorry_with_a_comment_on_the_next_line(self) -> None:
+        text = "theorem t : P := by\n  sorry -- later\n\ntheorem u : Q := sorry\n"
+        self.assertEqual(
+            self.spliced(text),
+            "theorem t : P := rfl -- later\n\ntheorem u : Q := sorry\n",
+        )
+
+    def test_a_trailing_comment_holding_an_assign_is_not_read(self) -> None:
+        self.assertEqual(
+            self.spliced("theorem t : P := sorry -- note: x := y\n"),
+            "theorem t : P := rfl -- note: x := y\n",
+        )
+
+    def test_a_block_comment_after_sorry_is_not_body(self) -> None:
+        text = "theorem t : P := sorry /- a /- nested := -/ b -/\n"
+        self.assertEqual(
+            self.spliced(text), "theorem t : P := rfl /- a /- nested := -/ b -/\n"
+        )
+
+    def test_a_comment_between_assign_and_sorry_is_not_body(self) -> None:
+        self.assertEqual(
+            self.spliced("theorem t : P := /- why -/ sorry\n"),
+            "theorem t : P := rfl\n",
+        )
+
+    def test_sorry_inside_a_string_in_the_statement_is_not_read(self) -> None:
+        text = 'theorem t : "a := sorry" = "b" := sorry -- c\n'
+        self.assertEqual(
+            self.spliced(text), 'theorem t : "a := sorry" = "b" := rfl -- c\n'
+        )
+
+    def test_a_real_body_followed_by_a_comment_is_still_refused(self) -> None:
+        for text in (
+            "theorem t : P := rfl -- sorry\n",
+            "theorem t : P := by simp -- sorry\n",
+            "theorem t : P := by\n  simp /- sorry -/\n",
+            'theorem t : P := "sorry"\n',
+        ):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.spliced(text)
+
+    def test_a_sorry_in_a_comment_alone_is_not_a_sorry_body(self) -> None:
+        with self.assertRaises(ValueError):
+            self.spliced("theorem t : P := -- sorry\n  rfl\n")
+
+    def test_a_client_sent_target_with_a_comment_passes_validate(self) -> None:
+        from scripts import worker_client
+
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            proj = tmp / "demo"
+            (proj / "Demo").mkdir(parents=True)
+            (proj / "Demo.lean").write_text("import Demo.Main\n", encoding="utf-8")
+            shutil.copy(FIXTURE / "forbidden.json", proj / "forbidden.json")
+            (proj / "Demo" / "Main.lean").write_text(
+                "theorem t : 1 = 1 := by\n  simp -- closes it\n"
+                "\ntheorem u : 2 = 2 := rfl\n",
+                encoding="utf-8",
+            )
+            project = worker_client.load_project(str(proj), "t")
+            req = project.request() | {"candidate": "rfl"}
+            got = pipeline.validate(req, ROOTS, scratch_dir=tmp)
+        self.assertEqual(got, [])
+        self.assertIn("-- closes it", project.files["Demo/Main.lean"])
+
+
 class ImportOrderTest(unittest.TestCase):
     def files(self, imports: dict[str, list[str]]) -> dict[str, str]:
         return {
@@ -536,6 +621,41 @@ class ContextTest(unittest.TestCase):
                 '[leanOptions]\na = true\nb = 3\nc = "x"\n', encoding="utf-8"
             )
             self.assertEqual(pipeline.lean_options(Path(tmp)), ("a=true", "b=3", "c=x"))
+
+    def test_nested_option_tables_are_flattened_as_check_proofs_does(self) -> None:
+        lakefile = (
+            'name = "x"\n[leanOptions]\nautoImplicit = false\nweak.n = 3\n'
+            'linter.unusedVariables = false\nlinter.flag = true\ns = "v"\n'
+            '[[lean_lib]]\nname = "Demo"\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "lakefile.toml").write_text(lakefile, encoding="utf-8")
+            got = pipeline.lean_options(Path(tmp))
+            shell = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'source "$1" && lib_settings "$2" Demo',
+                    "probe",
+                    str(REPO_ROOT / "scripts" / "check-proofs.sh"),
+                    tmp,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(shell.returncode, 0, shell.stderr)
+        self.assertEqual(
+            got,
+            (
+                "autoImplicit=false",
+                "weak.n=3",
+                "linter.unusedVariables=false",
+                "linter.flag=true",
+                "s=v",
+            ),
+        )
+        self.assertEqual(list(got), shell.stdout.splitlines()[1:])
 
     def test_a_lakefile_without_options_gives_none(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

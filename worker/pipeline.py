@@ -119,9 +119,22 @@ def lean_options(checkout: Path) -> tuple[str, ...]:
     """The lakefile's top-level `leanOptions` as `key=value`, the form of `-D` flags."""
     with (checkout / "lakefile.toml").open("rb") as handle:
         table = tomllib.load(handle).get("leanOptions", {})
-    return tuple(
-        f"{k}={str(v).lower() if isinstance(v, bool) else v}" for k, v in table.items()
-    )
+    return tuple(_flatten_options(table, ""))
+
+
+def _flatten_options(table: dict, prefix: str) -> list[str]:
+    """`key=value` per leaf, nested tables as dotted keys: Lake reads `linter.x = false`
+    as a nested table, and check-proofs.sh's `lib_settings` flattens the same way."""
+    out: list[str] = []
+    for key, value in table.items():
+        name = prefix + key
+        if isinstance(value, dict):
+            out += _flatten_options(value, name + ".")
+        elif isinstance(value, bool):
+            out.append(f"{name}={'true' if value else 'false'}")
+        else:
+            out.append(f"{name}={value}")
+    return out
 
 
 def lean_context(checkout: Path, state_dir: Path, compile_timeout_s: float) -> Context:
@@ -174,7 +187,75 @@ class _Target:
     body_end: int
 
 
+_CHAR_LITERAL = re.compile(r"'(?:[^'\\\n]|\\[^\n][^'\n]*)'")
+
+
+def _block_comment_end(text: str, at: int) -> int:
+    """Index just past the block comment opening at `at`; `/- -/` nests."""
+    depth = 0
+    i = at
+    while i < len(text):
+        if text.startswith("/-", i):
+            depth += 1
+            i += 2
+        elif text.startswith("-/", i):
+            depth -= 1
+            i += 2
+            if depth == 0:
+                return i
+        else:
+            i += 1
+    return len(text)
+
+
+def _string_end(text: str, at: int) -> int:
+    i = at + 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == '"':
+            return i + 1
+        else:
+            i += 1
+    return len(text)
+
+
+def _opaque_span(text: str, at: int) -> tuple[int, bool] | None:
+    """(end, is_comment) of the comment, string or character literal starting at `at`."""
+    if text.startswith("--", at):
+        stop = text.find("\n", at)
+        return (len(text) if stop < 0 else stop), True
+    if text.startswith("/-", at):
+        return _block_comment_end(text, at), True
+    if text[at] == '"':
+        return _string_end(text, at), False
+    char = _CHAR_LITERAL.match(text, at) if text[at] == "'" else None
+    return (char.end(), False) if char else None
+
+
+def _code_view(text: str) -> str:
+    """`text` with each comment blanked (newlines kept) and each string or character
+    literal turned into `_`: same length and line structure, so indices carry over."""
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        span = _opaque_span(text, i)
+        if span is None:
+            out.append(text[i])
+            i += 1
+            continue
+        end, is_comment = span
+        chunk = text[i:end]
+        out.append(re.sub(r"[^\n]", " ", chunk) if is_comment else "_" * len(chunk))
+        i = end
+    return "".join(out)
+
+
 def _locate(text: str, theorem: str) -> _Target:
+    """The target's body, judged on the code view: a comment after `sorry` is not body,
+    and a `:=` or `sorry` inside a comment or string is not read. The region ends at the
+    last code character, so a trailing comment survives the splice."""
+    view = _code_view(text)
     last = theorem.rsplit(".", 1)[-1]
     decl = re.compile(
         r"(?m)^[ \t]*(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|nonrec)[ \t]+)*"
@@ -182,15 +263,15 @@ def _locate(text: str, theorem: str) -> _Target:
         + re.escape(last)
         + r"(?![A-Za-z0-9_'.])"
     )
-    found = list(decl.finditer(text))
+    found = list(decl.finditer(view))
     if len(found) != 1:
         raise ValueError(
             f"target theorem {theorem} is declared {len(found)} times, not once"
         )
     m = found[0]
-    stop = re.compile(r"\n(?=\S)").search(text, m.end())
-    end = stop.start() if stop else len(text)
-    segment = text[m.end() : end]
+    stop = re.compile(r"\n(?=\S)").search(view, m.end())
+    end = stop.start() if stop else len(view)
+    segment = view[m.end() : end]
     k = segment.rfind(":=")
     if k < 0:
         raise ValueError(f"target theorem {theorem} has no `:=`")

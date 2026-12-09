@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -337,16 +338,38 @@ def _write_member(
         shutil.copyfileobj(src, f, _CHUNK)
 
 
-_DEST_LOCKS: dict[Path, threading.Lock] = {}
+class _DestLock:
+    """A lock that can be weakly referenced: `threading.Lock` itself cannot be."""
+
+    __slots__ = ("__weakref__", "_lock")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+
+
+# Weak values: an entry lives only while some unpack holds its lock, so job directories
+# (each unique) do not accumulate entries.
+_DEST_LOCKS: weakref.WeakValueDictionary[Path, _DestLock] = (
+    weakref.WeakValueDictionary()
+)
 _DEST_LOCKS_GUARD = threading.Lock()
 
 
-def _dest_lock(dest: Path) -> threading.Lock:
+def _dest_lock(dest: Path) -> _DestLock:
     """One lock per destination: directory creation, writes and the cleanup of a
     refused unpack must not interleave with another unpack into the same tree."""
     key = dest.resolve()
     with _DEST_LOCKS_GUARD:
-        return _DEST_LOCKS.setdefault(key, threading.Lock())
+        lock = _DEST_LOCKS.get(key)
+        if lock is None:
+            lock = _DEST_LOCKS[key] = _DestLock()
+        return lock
 
 
 def unpack(

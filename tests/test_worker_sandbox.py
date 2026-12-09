@@ -7,6 +7,7 @@ with the remedy named, except under CI, where a missing bwrap is a failure.
 
 import contextlib
 import dataclasses
+import gc
 import io
 import itertools
 import os
@@ -462,6 +463,23 @@ class UnpackTest(unittest.TestCase):
         for bad in ("../X", "/X", "X/../Y", ""):
             with self.subTest(bad=bad), self.assertRaises(sandbox.UnpackRefused):
                 self.unpack(_tar([]), bad)
+
+
+class DestLockMapTest(unittest.TestCase):
+    def test_the_lock_map_does_not_keep_finished_destinations(self) -> None:
+        stream = _tar([("Euclid/Basic.olean", b"x")])
+        for _ in range(25):
+            with tempfile.TemporaryDirectory() as tmp:
+                sandbox.unpack(
+                    stream, "Euclid/Basic", Path(tmp), sandbox.UnpackBudget()
+                )
+        gc.collect()
+        self.assertEqual(len(sandbox._DEST_LOCKS), 0)
+
+    def test_the_same_destination_gets_one_lock_while_it_is_held(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            first = sandbox._dest_lock(Path(tmp))
+            self.assertIs(sandbox._dest_lock(Path(tmp)), first)
 
 
 class UnpackHardeningTest(unittest.TestCase):

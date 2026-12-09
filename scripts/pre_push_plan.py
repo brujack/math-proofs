@@ -39,6 +39,7 @@ _PROOFS_EXACT = (
     "scripts/check-proofs.sh",
     "scripts/CheckProofs.lean",
     "scripts/check_project_readmes.py",
+    "scripts/forbidden_tokens.py",
     "Makefile",
 )
 # Anything that changes what the fidelity gate reads or how it judges it.
@@ -50,6 +51,7 @@ _FIDELITY_ALL_PROJECTS_EXACT = (
     "scripts/fidelity.sh",
     "scripts/CheckProofs.lean",
     "scripts/check_project_readmes.py",
+    "scripts/forbidden_tokens.py",
 )
 _COMPARATOR_CONFIG = "comparator.json"
 _PYTHON_PREFIXES = ("scripts/", "tests/")

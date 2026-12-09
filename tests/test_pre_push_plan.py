@@ -277,6 +277,18 @@ class PlannerTable(unittest.TestCase):
                     "test-python",
                 ],
             ),
+            (
+                "token module",
+                ["scripts/forbidden_tokens.py"],
+                [
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
+                    "check-proofs",
+                    "lint",
+                    "test-hooks",
+                    "test-python",
+                ],
+            ),
             ("requirements", ["requirements-dev.txt"], ["lint", "test-python"]),
             (
                 "order and dedup",

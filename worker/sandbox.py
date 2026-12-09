@@ -63,7 +63,9 @@ def bwrap_argv(
     writable within their sizes, and before the inputs, which are read-only anyway.
     """
     if set(env) != set(ENV_KEYS):
-        raise ValueError(f"env keys must be exactly {ENV_KEYS}, got {sorted(env)}")
+        raise ValueError(
+            f"bwrap_argv: env keys must be exactly {ENV_KEYS}, got {sorted(env)}"
+        )
     argv = [
         bwrap, "--clearenv", "--unshare-all", "--new-session", "--die-with-parent",
         "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib64", "/lib64",
@@ -86,21 +88,26 @@ def bwrap_argv(
 @dataclass
 class RunResult:
     rc: int
-    stdout: bytes
-    stderr: bytes
+    stdout: bytes | bytearray
+    stderr: bytes | bytearray
     timed_out: bool = False
     cancelled: bool = False
     stdout_overflow: bool = False
 
 
 class _Drain(threading.Thread):
-    """Reads one pipe to EOF, keeping at most `keep` bytes and flagging overflow."""
+    """Reads one pipe to EOF, keeping at most `keep` bytes. `overflow` is set when
+    more than `cap` bytes arrived; with `keep` = cap + 1 the kept stream is then
+    visibly over the cap to any later size check, never silently cut to it."""
 
-    def __init__(self, pipe: io.BufferedReader, keep: int, on_overflow: bool) -> None:
+    def __init__(
+        self, pipe: io.BufferedReader, keep: int, cap: int, stop_on_overflow: bool
+    ) -> None:
         super().__init__(daemon=True)
         self.pipe = pipe
         self.keep = keep
-        self.stop_on_overflow = on_overflow
+        self.cap = cap
+        self.stop_on_overflow = stop_on_overflow
         self.buf = bytearray()
         self.overflow = False
 
@@ -108,7 +115,7 @@ class _Drain(threading.Thread):
         while chunk := self.pipe.read1(_CHUNK):
             room = self.keep - len(self.buf)
             self.buf += chunk[: max(room, 0)]
-            if len(chunk) > room:
+            if len(self.buf) > self.cap:
                 self.overflow = True
                 if self.stop_on_overflow:
                     return
@@ -120,9 +127,11 @@ def run(
     cancel: threading.Event | None = None,
     stdout_cap: int = STDOUT_CAP,
 ) -> RunResult:
-    """Run `argv` in its own session under RLIMIT_FSIZE (via prlimit), SIGKILLing it on timeout,
-    cancel or stdout overflow. The kill goes to the bwrap pid: with --unshare-all and
-    --die-with-parent that takes the whole sandbox, a setsid child included."""
+    """Run `argv` in its own session under RLIMIT_FSIZE (via prlimit), SIGKILLing its
+    process group on timeout, cancel or stdout overflow. The group holds bwrap, and with
+    --unshare-all and --die-with-parent a kill of bwrap takes the whole sandbox, a
+    setsid child included; the group kill also reaches a host-side descendant that
+    would otherwise keep the pipes open."""
     proc = subprocess.Popen(
         [PRLIMIT, f"--fsize={FSIZE_LIMIT}", "--", *argv],
         stdin=subprocess.DEVNULL,
@@ -130,9 +139,25 @@ def run(
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
-    assert proc.stdout is not None and proc.stderr is not None
-    out = _Drain(cast(io.BufferedReader, proc.stdout), stdout_cap, True)
-    err = _Drain(cast(io.BufferedReader, proc.stderr), STDERR_KEEP, False)
+    try:
+        return _supervise(proc, timeout_s, cancel, stdout_cap)
+    finally:
+        if proc.poll() is None:
+            _kill_group(proc)
+            proc.wait()
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+
+
+def _supervise(
+    proc: subprocess.Popen[bytes],
+    timeout_s: float,
+    cancel: threading.Event | None,
+    stdout_cap: int,
+) -> RunResult:
+    out = _Drain(cast(io.BufferedReader, proc.stdout), stdout_cap + 1, stdout_cap, True)
+    err = _Drain(cast(io.BufferedReader, proc.stderr), STDERR_KEEP, STDERR_KEEP, False)
     out.start()
     err.start()
     deadline = time.monotonic() + timeout_s
@@ -145,23 +170,36 @@ def run(
         elif not out.overflow:
             time.sleep(_POLL_S)
             continue
-        _kill(proc)
+        _kill_group(proc)
         break
     rc = proc.wait()
-    out.join(_JOIN_S)
-    err.join(_JOIN_S)
-    proc.stdout.close()
-    proc.stderr.close()
+    _kill_group(proc)  # the leader is gone; sweep any descendant still in its group
+    for drain in (out, err):
+        drain.join(_JOIN_S)
+        if drain.is_alive():
+            _kill_group(proc)  # a descendant still holds the pipe
+            drain.join(_JOIN_S)
     return RunResult(
-        rc, bytes(out.buf), bytes(err.buf), timed_out, cancelled, out.overflow
+        rc,
+        _final(out),
+        _final(err),
+        timed_out,
+        cancelled,
+        out.overflow,
     )
 
 
-def _kill(proc: subprocess.Popen[bytes]) -> None:
+def _final(drain: _Drain) -> bytearray:
+    """The drained bytes, read only once the thread is dead; a thread still alive after
+    two kills yields nothing rather than a buffer that is still changing."""
+    return bytearray() if drain.is_alive() else drain.buf
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
     try:
-        os.kill(proc.pid, signal.SIGKILL)
+        os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
-        pass  # exited between the poll and the kill
+        pass  # the group is already gone
 
 
 class UnpackRefused(Exception):
@@ -172,47 +210,94 @@ class UnpackRefused(Exception):
 
 @dataclass
 class UnpackBudget:
-    """Bytes and files unpacked so far, shared across one candidate's builds."""
+    """Bytes and files unpacked so far, shared across one candidate's builds. Space is
+    reserved under a lock, so concurrent unpacks cannot jointly pass the caps."""
 
     bytes: int = 0
     files: int = 0
+    _lock: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
+
+    def reserve(self, nbytes: int, nfiles: int, module_path: str) -> None:
+        with self._lock:
+            if self.files + nfiles > CANDIDATE_FILES_CAP:
+                raise UnpackRefused(
+                    f"unpack {module_path}: more than {CANDIDATE_FILES_CAP} files in the candidate"
+                )
+            if self.bytes + nbytes > CANDIDATE_BYTES_CAP:
+                raise UnpackRefused(
+                    f"unpack {module_path}: more than {CANDIDATE_BYTES_CAP} bytes in the candidate"
+                )
+            self.bytes += nbytes
+            self.files += nfiles
+
+    def release(self, nbytes: int, nfiles: int) -> None:
+        with self._lock:
+            self.bytes -= nbytes
+            self.files -= nfiles
 
 
 def _allowed_names(module_path: str) -> frozenset[str]:
     parts = module_path.split("/")
     if not module_path or any(p in ("", ".", "..") for p in parts):
-        raise UnpackRefused(f"invalid module path {module_path!r}")
+        raise UnpackRefused(f"unpack: invalid module path {module_path!r}")
     return frozenset(module_path + s for s in ARTIFACT_SUFFIXES)
 
 
 def _validate(
-    members: list[tarfile.TarInfo], allowed: frozenset[str], budget: UnpackBudget
-) -> tuple[int, int]:
+    members: list[tarfile.TarInfo], allowed: frozenset[str], module_path: str
+) -> int:
+    """Check every member and return their total header size."""
     seen: set[str] = set()
     total = 0
     for m in members:
         if m.name not in allowed:
-            raise UnpackRefused(f"member {m.name!r} is not an artifact of this module")
+            raise UnpackRefused(
+                f"unpack {module_path}: member {m.name!r} is not an artifact of this module"
+            )
         if m.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
-            raise UnpackRefused(f"member {m.name!r} is not a regular file")
+            raise UnpackRefused(
+                f"unpack {module_path}: member {m.name!r} is not a regular file"
+            )
         if m.name in seen:
-            raise UnpackRefused(f"member {m.name!r} appears twice")
+            raise UnpackRefused(
+                f"unpack {module_path}: member {m.name!r} appears twice"
+            )
         seen.add(m.name)
         total += m.size
-    if budget.files + len(members) > CANDIDATE_FILES_CAP:
-        raise UnpackRefused(f"more than {CANDIDATE_FILES_CAP} files in the candidate")
-    if budget.bytes + total > CANDIDATE_BYTES_CAP:
-        raise UnpackRefused(f"more than {CANDIDATE_BYTES_CAP} bytes in the candidate")
-    return total, len(members)
+    return total
 
 
-def _write_member(tf: tarfile.TarFile, m: tarfile.TarInfo, dest: Path) -> Path:
+def _make_parents(parent: Path, created: list[Path]) -> None:
+    """mkdir -p, recording only the directories this call made."""
+    missing: list[Path] = []
+    p = parent
+    while not p.exists():
+        missing.append(p)
+        p = p.parent
+    for d in reversed(missing):
+        try:
+            d.mkdir()
+        except FileExistsError:
+            continue  # a concurrent unpack made it: not ours to remove
+        created.append(d)
+
+
+def _write_member(
+    tf: tarfile.TarFile,
+    m: tarfile.TarInfo,
+    dest: Path,
+    module_path: str,
+    written: list[Path],
+    created: list[Path],
+) -> None:
     target = dest / m.name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.parent.resolve() != (dest / Path(m.name).parent).resolve() or not str(
-        target.parent.resolve()
-    ).startswith(str(dest.resolve())):
-        raise UnpackRefused(f"member {m.name!r} resolves outside the destination")
+    if not target.parent.resolve().is_relative_to(dest.resolve()):
+        raise UnpackRefused(
+            f"unpack {module_path}: member {m.name!r} resolves outside {dest}"
+        )
+    _make_parents(target.parent, created)
     src = tf.extractfile(m)
     assert src is not None
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -220,69 +305,84 @@ def _write_member(tf: tarfile.TarFile, m: tarfile.TarInfo, dest: Path) -> Path:
         fd = os.open(target, flags, 0o644)
     except FileExistsError:
         raise UnpackRefused(
-            f"member {m.name!r} would overwrite an existing file"
+            f"unpack {module_path}: member {m.name!r} would overwrite {target}"
         ) from None
+    written.append(target)  # before the copy, so a failed copy is cleaned up too
     with os.fdopen(fd, "wb") as f:
         shutil.copyfileobj(src, f, _CHUNK)
-    return target
 
 
 def unpack(
-    stream: bytes, module_path: str, dest: Path, budget: UnpackBudget
+    stream: bytes | bytearray | memoryview,
+    module_path: str,
+    dest: Path,
+    budget: UnpackBudget,
 ) -> list[Path]:
     """Unpack a build step's tar, accepting only R16's seven artifact names for
     `module_path`, as new regular files. Own validation: tarfile's `data` filter
     accepts shadowing names and overwrites (measured). On refusal nothing is left
-    behind and `budget` is unchanged."""
+    behind (only the directories this call made are removed) and `budget` is
+    unchanged."""
     allowed = _allowed_names(module_path)
     if len(stream) > STREAM_CAP:
-        raise UnpackRefused(f"stream over {STREAM_CAP} bytes")
+        raise UnpackRefused(f"unpack {module_path}: stream over {STREAM_CAP} bytes")
     written: list[Path] = []
+    created: list[Path] = []
+    reserved = (0, 0)
     try:
         with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as tf:
             members = tf.getmembers()
-            total, count = _validate(members, allowed, budget)
+            total = _validate(members, allowed, module_path)
             for m in members:
-                if (dest / m.name).is_symlink() or (dest / m.name).exists():
+                existing = dest / m.name
+                if existing.is_symlink() or existing.exists():
                     raise UnpackRefused(
-                        f"member {m.name!r} would overwrite an existing file"
+                        f"unpack {module_path}: member {m.name!r} would overwrite {existing}"
                     )
+            budget.reserve(total, len(members), module_path)
+            reserved = (total, len(members))
             for m in members:
-                written.append(_write_member(tf, m, dest))
+                _write_member(tf, m, dest, module_path, written, created)
     except (tarfile.TarError, EOFError, OSError, UnpackRefused) as exc:
         for path in written:
             path.unlink(missing_ok=True)
-        _prune_empty(dest)
+        for d in reversed(created):
+            try:
+                d.rmdir()
+            except OSError:
+                continue  # not empty: a concurrent unpack put something in it
+        budget.release(*reserved)
         if isinstance(exc, UnpackRefused):
             raise
-        raise UnpackRefused(f"unreadable tar stream: {exc}") from exc
-    budget.bytes += total
-    budget.files += count
+        raise UnpackRefused(
+            f"unpack {module_path}: unreadable tar stream: {exc}"
+        ) from exc
     return written
-
-
-def _prune_empty(dest: Path) -> None:
-    """Remove directories a refused unpack created, deepest first."""
-    for d in sorted((p for p in dest.rglob("*") if p.is_dir()), reverse=True):
-        try:
-            d.rmdir()
-        except OSError:
-            continue
 
 
 ArgvBuilder = Callable[[Path, Path, list[Path], dict[str, str], list[str]], list[str]]
 
 _FIXTURE = "theorem selftest_add : 1 + 1 = 2 := rfl\n"
-_CONSUMER = "import SelfTest\n#check @selftest_add\n"
-_COMPILE_SCRIPT = """\
+_BASH = "/usr/bin/bash"
+_BUILD_SCRIPT = """\
 d=$(mktemp -d) || exit 1
 cd "$1" || exit 1
 lean -o "$d/SelfTest.olean" SelfTest.lean >&2 || exit 1
-printf '%s' "$2" > "$d/Consumer.lean" || exit 1
-LEAN_PATH="$d:$LEAN_PATH" lean "$d/Consumer.lean" >&2 || exit 1
 tar -C "$d" -cf - SelfTest.olean
 """
-_BASH = "/usr/bin/bash"
+# Prints `started` first, so a sandbox that never ran cannot pass as "the write failed".
+# The checkout, an input and the root must refuse a write; their statuses follow the
+# canary's. The canary's own status is not judged: under /tmp a bound input creates its
+# parent inside the sandbox's tmpfs, where the write may succeed, and the oracle is that
+# it never reaches the host.
+_CANARY_SCRIPT = """\
+printf started
+printf x > "$1" 2>/dev/null; a=$?
+printf x > "$2/.selftest-write" 2>/dev/null; b=$?
+printf x > "$3/.selftest-write" 2>/dev/null; c=$?
+printf x > /selftest-write 2>/dev/null; d=$?
+printf ' %s %s %s %s' "$a" "$b" "$c" "$d"
+"""
 
 
 def self_test(
@@ -294,9 +394,10 @@ def self_test(
     argv_builder: ArgvBuilder | None = None,
     timeout_s: float = 120,
 ) -> tuple[bool, str]:
-    """R29: an unsandboxed control write, a sandboxed write to a canary that must not
-    appear on the host, then a sandboxed core-only compile and import of a built-in
-    fixture whose tar must unpack. Returns (ok, detail); detail is empty when ok."""
+    """R29: an unsandboxed control write, then sandboxed writes that must fail and a
+    canary that must be absent on the host, then a sandboxed core-only compile of a
+    built-in fixture and a sandboxed CheckProofs replay of it, whose `replayed
+    SelfTest` line is required. Returns (ok, detail); detail is empty when ok."""
     build = argv_builder or (
         lambda tc, co, ins, env, cmd: bwrap_argv(tc, co, ins, env, cmd, bwrap=bwrap)
     )
@@ -305,16 +406,104 @@ def self_test(
     try:
         control.write_text("c", encoding="utf-8")
     except OSError as exc:
-        return False, f"unsandboxed control write failed: {exc}"
-    control.unlink(missing_ok=True)
+        return False, f"unsandboxed control write to {control} failed: {exc}"
     try:
         return _sandboxed_checks(
             state_dir, toolchain, checkout, lean_env, build, canary, timeout_s
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return False, f"sandbox did not start: {exc}"
     finally:
+        control.unlink(missing_ok=True)
         canary.unlink(missing_ok=True)
+
+
+def _check_canary(
+    tmp: Path,
+    toolchain: Path,
+    checkout: Path,
+    env: dict[str, str],
+    build: ArgvBuilder,
+    canary: Path,
+    timeout_s: float,
+) -> str:
+    """The failure detail of the sandboxed write checks, empty when they pass."""
+    probe_dir = tmp / "input"
+    probe_dir.mkdir()
+    cmd = [
+        _BASH,
+        "-c",
+        _CANARY_SCRIPT,
+        "canary",
+        str(canary),
+        str(checkout),
+        str(probe_dir),
+    ]
+    res = run(build(toolchain, checkout, [probe_dir], env, cmd), timeout_s)
+    if os.path.lexists(canary):
+        return f"canary write reached the host: {canary}"
+    words = res.stdout.decode(errors="replace").split()
+    if res.rc != 0 or len(words) != 5 or words[0] != "started":
+        tail = res.stderr.decode(errors="replace")
+        return f"canary step did not run (rc={res.rc}, stdout={bytes(res.stdout)!r}): {tail}"
+    if any(w == "0" for w in words[2:]):
+        return f"canary step: a write that must fail succeeded (statuses {words[1:]})"
+    return ""
+
+
+def _build_fixture(
+    tmp: Path,
+    toolchain: Path,
+    checkout: Path,
+    env: dict[str, str],
+    build: ArgvBuilder,
+    timeout_s: float,
+) -> tuple[Path | None, str]:
+    """Compile and unpack the fixture under `tmp/root/.lake/build/lib/lean`."""
+    src = tmp / "src"
+    src.mkdir()
+    (src / "SelfTest.lean").write_text(_FIXTURE, encoding="utf-8")
+    cmd = [_BASH, "-c", _BUILD_SCRIPT, "selftest", str(src)]
+    res = run(build(toolchain, checkout, [src], env, cmd), timeout_s)
+    if res.rc != 0 or res.timed_out or res.stdout_overflow:
+        tail = res.stderr.decode(errors="replace")
+        return (
+            None,
+            f"sandboxed compile of {src}/SelfTest.lean failed (rc={res.rc}): {tail}",
+        )
+    root = tmp / "root"
+    lib = root / ".lake" / "build" / "lib" / "lean"
+    try:
+        unpack(res.stdout, "SelfTest", lib, UnpackBudget())
+    except UnpackRefused as exc:
+        return None, f"sandboxed compile produced a bad tar: {exc.reason}"
+    return root, ""
+
+
+def _replay(
+    root: Path,
+    toolchain: Path,
+    checkout: Path,
+    env: dict[str, str],
+    build: ArgvBuilder,
+    timeout_s: float,
+) -> str:
+    """Run CheckProofs replay on the built fixture; the failure detail, empty on success."""
+    lib = root / ".lake" / "build" / "lib" / "lean"
+    renv = {**env, "LEAN_PATH": f"{lib}:{env['LEAN_PATH']}"}
+    script = checkout / "scripts" / "CheckProofs.lean"
+    cmd = [
+        "lean", "--run", str(script), "--root", str(root), "--src", str(root),
+        "replay", "SelfTest",
+    ]  # fmt: skip
+    res = run(build(toolchain, checkout, [root], renv, cmd), timeout_s)
+    lines = res.stdout.decode(errors="replace").splitlines()
+    if res.rc == 0 and not res.timed_out and "replayed SelfTest" in lines:
+        return ""
+    tail = res.stderr.decode(errors="replace")
+    return (
+        f"sandboxed replay of SelfTest failed (rc={res.rc}, stdout={lines!r}): {tail}"
+    )
 
 
 def _sandboxed_checks(
@@ -326,26 +515,20 @@ def _sandboxed_checks(
     canary: Path,
     timeout_s: float,
 ) -> tuple[bool, str]:
-    write = f"mkdir -p '{canary.parent}' && printf x > '{canary}'"
-    run(build(toolchain, checkout, [], lean_env, [_BASH, "-c", write]), timeout_s)
-    if os.path.lexists(canary):
-        return False, f"canary write reached the host: {canary}"
-    with tempfile.TemporaryDirectory(dir=state_dir, prefix="selftest-") as tmp:
-        src = Path(tmp) / "src"
-        src.mkdir()
-        (src / "SelfTest.lean").write_text(_FIXTURE, encoding="utf-8")
-        cmd = [_BASH, "-c", _COMPILE_SCRIPT, "selftest", str(src), _CONSUMER]
-        res = run(build(toolchain, checkout, [src], lean_env, cmd), timeout_s)
-        if res.rc != 0 or res.timed_out:
-            tail = res.stderr.decode(errors="replace")
-            return False, f"sandboxed compile failed (rc={res.rc}): {tail}"
-        out = Path(tmp) / "out"
-        out.mkdir()
-        try:
-            unpack(res.stdout, "SelfTest", out, UnpackBudget())
-        except UnpackRefused as exc:
-            return False, f"sandboxed compile produced a bad tar: {exc.reason}"
-    return True, ""
+    with tempfile.TemporaryDirectory(dir=state_dir, prefix="selftest-") as tmp_name:
+        tmp = Path(tmp_name)
+        detail = _check_canary(
+            tmp, toolchain, checkout, lean_env, build, canary, timeout_s
+        )
+        if detail:
+            return False, detail
+        root, detail = _build_fixture(
+            tmp, toolchain, checkout, lean_env, build, timeout_s
+        )
+        if root is None:
+            return False, detail
+        detail = _replay(root, toolchain, checkout, lean_env, build, timeout_s)
+    return (not detail), detail
 
 
 @dataclass

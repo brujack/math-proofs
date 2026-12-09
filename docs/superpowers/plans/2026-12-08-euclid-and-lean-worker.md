@@ -269,7 +269,7 @@ The API:
 Write the tests RED first:
 
 - `unpack` refusals: a symlink, a hardlink, `../x`, `Mathlib/X.olean`, an overwrite, an over-cap stream;
-- a sandboxed write to `/`, `/dev/shm` and the canary fails while `/tmp` succeeds;
+- a sandboxed write to `/` and the canary fails while `/tmp` succeeds; `/dev/shm` is writable within its 1 MiB tmpfs (R16 mounts a sized tmpfs there) and only a write past the cap fails;
 - a `setsid sleep` survivor is gone after SIGKILL;
 - the self-test is false when bwrap is replaced by `false` (inject via a parameter).
 

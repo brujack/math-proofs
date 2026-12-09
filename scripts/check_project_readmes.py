@@ -20,7 +20,6 @@ Standard library only.
 
 import argparse
 import bisect
-import importlib
 import json
 import logging
 import os
@@ -36,14 +35,13 @@ from urllib.parse import unquote, urlsplit
 
 import tomllib
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 # `python3 -I` puts no script directory on sys.path, so the repo root goes on first.
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+# Ruff exempts only an import that directly follows the insert, so REPO_ROOT comes after.
+# A duplicate entry when an importer already added the root is harmless.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.forbidden_tokens import FORBIDDEN_RE
 
-FORBIDDEN_RE: re.Pattern[str] = importlib.import_module(
-    "scripts.forbidden_tokens"
-).FORBIDDEN_RE
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 PROJECT_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # Workflows that belong to the repo rather than to a project.

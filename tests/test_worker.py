@@ -662,6 +662,55 @@ class ContextTest(unittest.TestCase):
             (Path(tmp) / "lakefile.toml").write_text('name = "x"\n', encoding="utf-8")
             self.assertEqual(pipeline.lean_options(Path(tmp)), ())
 
+    def lean_options_of(self, body: str) -> tuple[str, ...]:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "lakefile.toml").write_text(body, encoding="utf-8")
+            return pipeline.lean_options(Path(tmp))
+
+    def test_option_values_check_proofs_refuses_are_refused_naming_the_key(
+        self,
+    ) -> None:
+        cases = {
+            "float": "1.5",
+            "list": "[1, 2]",
+            "date": "2020-01-01",
+            "datetime": "2020-01-01T00:00:00Z",
+            "newline": '"a\\nb"',
+        }
+        for label, literal in cases.items():
+            with (
+                self.subTest(value=label),
+                self.assertRaisesRegex(ValueError, "badopt"),
+            ):
+                self.lean_options_of(f"[leanOptions]\nbadopt = {literal}\n")
+
+    def test_a_refused_value_in_a_nested_table_names_the_dotted_key(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"linter\.badopt"):
+            self.lean_options_of("[leanOptions]\nlinter.badopt = 0.5\n")
+
+    def test_check_proofs_refuses_the_same_value_types(self) -> None:
+        for literal in ("1.5", "[1]", "2020-01-01"):
+            with self.subTest(value=literal):
+                with tempfile.TemporaryDirectory() as tmp:
+                    (Path(tmp) / "lakefile.toml").write_text(
+                        f'[leanOptions]\nx = {literal}\n[[lean_lib]]\nname = "Demo"\n',
+                        encoding="utf-8",
+                    )
+                    shell = subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            'source "$1" && lib_settings "$2" Demo',
+                            "probe",
+                            str(REPO_ROOT / "scripts" / "check-proofs.sh"),
+                            tmp,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                self.assertNotEqual(shell.returncode, 0)
+
 
 class PipelineCase(unittest.TestCase):
     """Shared real context: a toolchain, the checkout's LEAN_PATH and a state dir."""
@@ -1662,6 +1711,40 @@ class PreflightTest(PipelineCase):
         pre = pipeline.preflight(ctx, request(fixture_files("Main")))
         assert pre.refusal is not None
         self.assertEqual(pre.refusal["step"], "preflight")
+
+    def test_a_preflight_with_no_sorry_refusal_is_refused(self) -> None:
+        ctx = faulty(
+            self.ctx,
+            is_mode("candidate"),
+            lambda _a, real: dataclasses.replace(
+                real,
+                rc=0,
+                stdout=b"candidate: type-hash 5\ncandidate headline ok\n",
+            ),
+        )
+        pre = pipeline.preflight(ctx, request(fixture_files("Main")))
+        self.assertIsNone(pre.type_hash)
+        self.assertIsNotNone(pre.refusal)
+        self.assertIsNone(
+            assertion(
+                pre.refusal or {},
+                "preflight",
+                "target is not a sorry stub: pre-flight found no sorryAx",
+            )
+        )
+
+    def test_run_check_never_passes_when_the_preflight_finds_no_sorry(self) -> None:
+        ctx = faulty(
+            self.ctx,
+            is_mode("candidate"),
+            lambda _a, real: dataclasses.replace(
+                real,
+                rc=0,
+                stdout=b"candidate: type-hash 5\ncandidate headline ok\n",
+            ),
+        )
+        got = pipeline.run_check(ctx, request(fixture_files("Main")), self.roots)
+        self.assertIsNone(assertion(got, "preflight", "not a sorry stub"))
 
     def test_run_check_returns_the_preflight_refusal_without_a_candidate_run(
         self,
@@ -2947,6 +3030,55 @@ class LocateRedosTest(unittest.TestCase):
     def test_locate_still_reads_a_one_line_attribute_prefix(self) -> None:
         text = "@[simp] private theorem t : True := sorry\n"
         self.assertEqual(pipeline._locate(text, "t").decl_line, 1)
+
+
+class RawStringLexTest(unittest.TestCase):
+    def test_a_raw_string_has_no_escapes(self) -> None:
+        text = 'r"\\" tail'
+        self.assertEqual(pipeline._code_view(text), "_" * 4 + " tail")
+
+    def test_a_raw_string_with_hashes_closes_on_the_same_count(self) -> None:
+        for text in ('r#"a"b"#', 'r##"a"#b"##', 'r###"x"##y"###'):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    pipeline._code_view(text + " z"), "_" * len(text) + " z"
+                )
+
+    def test_a_raw_string_may_hold_a_quote_and_a_comment_opener(self) -> None:
+        text = 'r#"/- " -/"# := sorry'
+        self.assertEqual(pipeline._code_view(text), "_" * 12 + " := sorry")
+
+    def test_an_unterminated_raw_string_runs_to_the_end(self) -> None:
+        self.assertEqual(pipeline._code_view('r#"abc"'), "_" * 7)
+
+    def test_r_inside_an_identifier_is_not_a_raw_string_opener(self) -> None:
+        self.assertEqual(pipeline._code_view('bar"\\" x"'), "bar" + "_" * 6)
+        self.assertEqual(pipeline._code_view('a.r"\\" x"'), "a.r" + "_" * 6)
+
+    def test_an_ordinary_string_still_escapes(self) -> None:
+        self.assertEqual(pipeline._code_view('"a\\"b" c'), "_" * 6 + " c")
+
+
+class RawStringBypassTest(PipelineCase):
+    HOSTILE = (
+        'theorem headline (_s : String := r"\\") : True := trivial /- "\n'
+        "  := sorry -- -/\n"
+    )
+
+    def test_the_raw_string_trigger_is_refused_at_request(self) -> None:
+        files = fixture_files("Main")
+        files[MAIN] = self.HOSTILE
+        pre = pipeline.preflight(self.ctx, request(files))
+        self.assertIsNone(pre.type_hash)
+        self.assertIsNotNone(pre.refusal)
+        self.assertIsNone(assertion(pre.refusal or {}, "request", "not `sorry`"))
+        self.assertEqual(self.jobs(), [])
+
+    def test_run_check_refuses_the_trigger_without_a_pass(self) -> None:
+        files = fixture_files("Main")
+        files[MAIN] = self.HOSTILE
+        got = pipeline.run_check(self.ctx, request(files), self.roots)
+        self.assertIsNone(assertion(got, "request", "not `sorry`"))
 
 
 class ConnectionLimitTest(ServiceCase):

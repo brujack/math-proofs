@@ -132,8 +132,15 @@ def _flatten_options(table: dict, prefix: str) -> list[str]:
             out += _flatten_options(value, name + ".")
         elif isinstance(value, bool):
             out.append(f"{name}={'true' if value else 'false'}")
-        else:
+        elif isinstance(value, int) or (isinstance(value, str) and "\n" not in value):
             out.append(f"{name}={value}")
+        else:
+            # check-proofs.sh's `lib_settings` accepts only bool, int and str, and its
+            # `mapfile` would split a string at a newline into two settings.
+            raise ValueError(
+                f"leanOptions {name}: unsupported value {type(value).__name__}"
+                " (bool, int and a single-line str only)"
+            )
     return out
 
 
@@ -220,6 +227,23 @@ def _string_end(text: str, at: int) -> int:
     return len(text)
 
 
+_RAW_OPEN = re.compile(r'r(#*)"')
+
+
+def _raw_string_end(text: str, at: int) -> int | None:
+    """Index just past the raw string `r"…"`, `r#"…"#`, … opening at `at`, or None when
+    `at` does not open one. There are no escapes: the closer is `"` and the same count of
+    `#`. An `r` that ends an identifier (`bar"x"`, `a.r"x"`) is not an opener."""
+    if at > 0 and (text[at - 1].isalnum() or text[at - 1] in "_'."):
+        return None
+    opener = _RAW_OPEN.match(text, at)
+    if opener is None:
+        return None
+    closer = '"' + opener.group(1)
+    stop = text.find(closer, opener.end())
+    return len(text) if stop < 0 else stop + len(closer)
+
+
 def _opaque_span(text: str, at: int) -> tuple[int, bool] | None:
     """(end, is_comment) of the comment, string or character literal starting at `at`."""
     if text.startswith("--", at):
@@ -229,6 +253,9 @@ def _opaque_span(text: str, at: int) -> tuple[int, bool] | None:
         return _block_comment_end(text, at), True
     if text[at] == '"':
         return _string_end(text, at), False
+    raw_end = _raw_string_end(text, at) if text[at] == "r" else None
+    if raw_end is not None:
+        return raw_end, False
     char = _CHAR_LITERAL.match(text, at) if text[at] == "'" else None
     return (char.end(), False) if char else None
 
@@ -652,8 +679,16 @@ def _verdict(
         if ln.startswith("candidate: ") and not TYPE_HASH_RE.fullmatch(ln)
     ]
     sorry_only = [f"candidate: {theorem}: axiom sorryAx not permitted"]
-    if expected is None and res.rc == 1 and len(hashes) == 1 and refusals == sorry_only:
-        return hashes[0]
+    if expected is None:
+        # The pre-flight accepts exactly the target's own `sorryAx` refusal. A clean
+        # check means the target is not a `sorry` stub, so `splice` put the candidate
+        # somewhere it is not compiled: refuse rather than certify an unchecked proof.
+        if res.rc == 1 and len(hashes) == 1 and refusals == sorry_only:
+            return hashes[0]
+        if res.rc == 0 and not refusals:
+            raise Refused(
+                "preflight", "target is not a sorry stub: pre-flight found no sorryAx"
+            )
     ok_line = f"candidate {theorem} ok"
     if res.rc == 0 and ok_line in lines and len(hashes) == 1 and not refusals:
         if expected is not None and hashes[0] != expected:
@@ -768,8 +803,8 @@ def preflight(ctx: Context, request: dict) -> Preflight:
     except ValueError as exc:
         return Preflight(refusal=_refusal("request", str(exc)))
     except Refused as exc:
-        if exc.step == "prepass":
-            return Preflight(refusal=_refusal("prepass", exc.detail))
+        if exc.step in ("prepass", "preflight"):
+            return Preflight(refusal=_refusal(exc.step, exc.detail))
         return Preflight(refusal=_refusal("preflight", f"{exc.step}: {exc.detail}"))
 
 

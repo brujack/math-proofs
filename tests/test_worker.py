@@ -2854,6 +2854,24 @@ class ConnectionLimitTest(ServiceCase):
         status, _ = http_json(self.port, "GET", "/health")
         self.assertEqual(status, 200)  # the slots came back
 
+    def test_a_failed_thread_start_releases_its_slot(self) -> None:
+        server = self.serve_limited(2, 60.0)
+        real_start = threading.Thread.start
+
+        def refuse_handler(thread: threading.Thread) -> None:
+            if getattr(thread, "_target", None) == server.process_request_thread:
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        with mock.patch.object(threading.Thread, "start", refuse_handler):
+            for _ in range(5):  # more than the cap of 2
+                conn = socket.create_connection(("127.0.0.1", self.port))
+                time.sleep(0.2)
+                conn.close()
+        self.assertEqual(server._active, 0)
+        status, _ = http_json(self.port, "GET", "/health")
+        self.assertEqual(status, 200)  # not 503: no slot was lost
+
     def test_a_trickled_body_is_dropped_at_the_total_deadline(self) -> None:
         self.serve_limited(32, 1.0)
         conn = socket.create_connection(("127.0.0.1", self.port))

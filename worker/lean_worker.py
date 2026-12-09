@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 # Run as a script, only worker/ is on sys.path; the repo root makes `worker` importable.
@@ -65,6 +65,7 @@ BUSY_ECHO_CAP = 200
 DISCARD_CAP = 8 * 1024 * 1024
 MAX_CONNECTIONS = 32
 READ_DEADLINE_S = 60.0
+HANDLER_IDLE_TIMEOUT_S = 60.0  # per-read socket timeout of a connection
 _BUSY_RESPONSE = (
     b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\n"
     b"Content-Length: 18\r\n\r\n" + json.dumps({"status": "busy"}).encode()
@@ -680,10 +681,20 @@ class WorkerServer(ThreadingHTTPServer):
             self._active += 1
             return True
 
-    def process_request(self, request: socket.socket, client_address: object) -> None:
+    def process_request(
+        self, request: socket.socket | tuple[bytes, socket.socket], client_address: Any
+    ) -> None:
         """R15: serve at most `max_connections` at once; a further one gets 503 busy."""
+        if not isinstance(request, socket.socket):
+            raise TypeError("the worker serves stream sockets only")
         if self._take_slot():
-            super().process_request(request, client_address)  # type: ignore[arg-type]
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                # Thread.start failed (e.g. TasksMax reached), so the thread's finally
+                # will never release the slot.
+                self._release_slot()
+                raise
             return
         try:
             request.settimeout(1.0)
@@ -692,14 +703,17 @@ class WorkerServer(ThreadingHTTPServer):
             log.info("could not send the busy response: %s", exc)
         self.shutdown_request(request)
 
+    def _release_slot(self) -> None:
+        with self._active_lock:
+            self._active -= 1
+
     def process_request_thread(
-        self, request: socket.socket, client_address: object
+        self, request: socket.socket | tuple[bytes, socket.socket], client_address: Any
     ) -> None:
         try:
-            super().process_request_thread(request, client_address)  # type: ignore[arg-type]
+            super().process_request_thread(request, client_address)
         finally:
-            with self._active_lock:
-                self._active -= 1
+            self._release_slot()
 
     def server_close(self) -> None:
         self.app.close()
@@ -764,13 +778,15 @@ class Handler(BaseHTTPRequestHandler):
     the next request."""
 
     protocol_version = "HTTP/1.0"
-    timeout = 60
+    timeout = HANDLER_IDLE_TIMEOUT_S
 
     def setup(self) -> None:
         super().setup()
         deadline = time.monotonic() + cast(WorkerServer, self.server).read_deadline_s
+        # rfile is typed BufferedIOBase in the stubs; the reader supplies the two methods
+        # the handler calls (readline, read).
         self.rfile = _DeadlineReader(  # type: ignore[assignment]
-            self.connection, deadline, float(self.timeout)
+            self.connection, deadline, HANDLER_IDLE_TIMEOUT_S
         )
 
     @property

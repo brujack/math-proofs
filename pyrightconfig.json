@@ -1,5 +1,5 @@
 {
-  "include": ["scripts", "tests"],
+  "include": ["scripts", "tests", "worker"],
   "exclude": ["**/node_modules", "**/__pycache__"],
   "pythonVersion": "3.11",
   "typeCheckingMode": "standard",

@@ -31,7 +31,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = REPO_ROOT / "pyrightconfig.json"
-INCLUDE_PATHSPECS = ["tests/*.py", "scripts/*.py"]
+INCLUDE_PATHSPECS = ["tests/*.py", "scripts/*.py", "worker/*.py"]
 
 
 def _load_config() -> dict:
@@ -79,7 +79,7 @@ class TestRootPyrightMode(unittest.TestCase):
     def test_include_and_exclude_are_pinned_by_identity(self):
         # A count-only check pins cardinality, not identity, so pin the lists themselves.
         config = _load_config()
-        self.assertEqual(config.get("include"), ["scripts", "tests"])
+        self.assertEqual(config.get("include"), ["scripts", "tests", "worker"])
         self.assertEqual(config.get("exclude"), ["**/node_modules", "**/__pycache__"])
 
 

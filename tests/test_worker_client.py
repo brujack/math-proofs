@@ -1,0 +1,683 @@
+"""Tests of scripts/worker_client.py (R20, R31; R11's worker-fixture; R13's request shape).
+
+Every case runs against a stub HTTP server on 127.0.0.1; none touches a real worker or the
+network. setUp redirects HOME and XDG_* to a temp dir and clears MATH_PROOFS_WORKER_URL, so
+the host's own configuration never decides an outcome.
+"""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "scripts" / "worker_client.py"
+FIXTURE = REPO_ROOT / "tests" / "fixtures" / "worker-fixture"
+EUCLID = REPO_ROOT / "euclid"
+sys.path.insert(0, str(REPO_ROOT))
+from scripts import worker_client
+
+LOCAL_REV = next(
+    p["rev"]
+    for p in json.loads((REPO_ROOT / "lake-manifest.json").read_text("utf-8"))[
+        "packages"
+    ]
+    if p["name"] == "mathlib"
+)
+HEALTH_OK = {
+    "worker_rev": "a" * 40,
+    "mathlib_rev": LOCAL_REV,
+    "model_reachable": True,
+    "sandbox_ok": True,
+    "sandbox_detail": "",
+}
+GOOD = "fun n => Nat.add_zero n"
+CITING = "fun n => (Nat.add_comm n 0).trans (Nat.zero_add n)"
+
+Reply = tuple[int, object]
+Responder = Callable[[str, str, dict], Reply]
+
+
+def _digest(root: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+class StubWorker:
+    """A worker on 127.0.0.1: `respond(method, path, body)` returns (status, json-able or bytes)."""
+
+    def __init__(self, respond: Responder) -> None:
+        self.respond = respond
+        self.calls: list[tuple[str, str, dict]] = []
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _serve(self, method: str) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                body = json.loads(raw) if raw else {}
+                stub.calls.append((method, self.path, body))
+                status, payload = stub.respond(method, self.path, body)
+                data = (
+                    payload
+                    if isinstance(payload, bytes)
+                    else json.dumps(payload).encode()
+                )
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self) -> None:
+                self._serve("GET")
+
+            def do_POST(self) -> None:
+                self._serve("POST")
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        self.server = QuietServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+    def posts(self) -> list[dict]:
+        return [body for method, _, body in self.calls if method == "POST"]
+
+
+class QuietServer(ThreadingHTTPServer):
+    """A client that timed out has gone when the stub answers; only that is expected."""
+
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
+
+
+def _free_port_url() -> str:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{s.getsockname()[1]}"
+
+
+class ClientCase(unittest.TestCase):
+    health: dict = HEALTH_OK
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k != "MATH_PROOFS_WORKER_URL"
+            and not k.startswith("XDG_")
+            and k != "PYTHONPATH"
+        }
+        env["HOME"] = str(self.tmp / "home")
+        for name in ("CONFIG", "DATA", "STATE", "CACHE"):
+            env[f"XDG_{name}_HOME"] = str(self.tmp / "xdg" / name.lower())
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.stub = StubWorker(self.default_respond)
+        self.addCleanup(self.stub.stop)
+        os.environ["MATH_PROOFS_WORKER_URL"] = self.stub.url
+        self.reply_check: Reply = (200, {"status": "pass"})
+        self.reply_prove: Reply = (200, {"status": "closed", "proof": GOOD, "log": []})
+
+    def default_respond(self, method: str, path: str, body: dict) -> Reply:
+        if (method, path) == ("GET", "/health"):
+            return 200, self.health
+        if (method, path) == ("POST", "/check"):
+            return self.reply_check
+        if (method, path) == ("POST", "/prove"):
+            return self.reply_prove
+        return 404, {"status": "error", "detail": f"no route {method} {path}"}
+
+    def run_cli(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = worker_client.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def fixture_copy(self) -> Path:
+        dest = self.tmp / "worker-fixture"
+        if not dest.exists():
+            shutil.copytree(FIXTURE, dest)
+        return dest
+
+    def candidate_file(self, text: str = GOOD) -> str:
+        path = self.tmp / "candidate.lean"
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def check_fixture(self) -> tuple[int, str, str]:
+        return self.run_cli(
+            "check", str(self.fixture_copy()), "headline", self.candidate_file()
+        )
+
+
+class ExitCodeTest(ClientCase):
+    def test_check_pass_exits_0_and_prints_the_reply(self) -> None:
+        code, out, _ = self.check_fixture()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {"status": "pass"})
+
+    def test_check_refused_exits_1(self) -> None:
+        self.reply_check = (
+            200,
+            {
+                "status": "refused",
+                "step": "forbidden",
+                "detail": "reaches Nat.add_comm",
+            },
+        )
+        code, out, _ = self.check_fixture()
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["step"], "forbidden")
+
+    def test_prove_closed_exits_0_and_open_or_refused_exit_1(self) -> None:
+        project = str(self.fixture_copy())
+        self.assertEqual(self.run_cli("prove", project, "headline")[0], 0)
+        self.reply_prove = (200, {"status": "open", "log": []})
+        self.assertEqual(self.run_cli("prove", project, "headline")[0], 1)
+        self.reply_prove = (
+            200,
+            {"status": "refused", "step": "preflight", "detail": "unknown constant"},
+        )
+        self.assertEqual(self.run_cli("prove", project, "headline")[0], 1)
+
+    def test_check_busy_exits_3(self) -> None:
+        self.reply_check = (503, {"status": "busy"})
+        code, _, err = self.check_fixture()
+        self.assertEqual(code, 3)
+        self.assertEqual(err, "lean worker busy: retry later\n")
+
+    def test_prove_busy_exits_3_naming_the_running_job(self) -> None:
+        self.reply_prove = (
+            503,
+            {
+                "status": "busy",
+                "project": "euclid",
+                "theorem": "Euclid.infinite_primes",
+            },
+        )
+        code, _, err = self.run_cli("prove", str(self.fixture_copy()), "headline")
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            err,
+            "lean worker busy: proving euclid Euclid.infinite_primes; retry later\n",
+        )
+
+    def test_mathlib_mismatch_exits_5_and_sends_nothing(self) -> None:
+        self.health = {**HEALTH_OK, "mathlib_rev": "b" * 40}
+        code, _, err = self.check_fixture()
+        self.assertEqual(code, 5)
+        self.assertEqual(
+            err,
+            f"worker Mathlib {'b' * 40} != local {LOCAL_REV}; "
+            "bump the worker's pinned math-proofs SHA\n",
+        )
+        self.assertEqual(self.stub.posts(), [])
+
+    def test_missing_mathlib_rev_exits_5(self) -> None:
+        self.health = {k: v for k, v in HEALTH_OK.items() if k != "mathlib_rev"}
+        code, _, err = self.check_fixture()
+        self.assertEqual(code, 5)
+        self.assertEqual(
+            err,
+            f"worker Mathlib missing != local {LOCAL_REV}; "
+            "bump the worker's pinned math-proofs SHA\n",
+        )
+
+    def test_http_400_404_413_exit_6(self) -> None:
+        for status in (400, 404, 413):
+            with self.subTest(status=status):
+                self.reply_check = (status, {"status": "error", "detail": "nope"})
+                code, _, err = self.check_fixture()
+                self.assertEqual(code, 6)
+                self.assertIn(f"HTTP {status}", err)
+                self.assertIn("nope", err)
+
+    def test_no_worker_exits_7(self) -> None:
+        url = _free_port_url()
+        os.environ["MATH_PROOFS_WORKER_URL"] = url
+        code, _, err = self.check_fixture()
+        self.assertEqual(code, 7)
+        self.assertEqual(
+            err,
+            f"no lean worker at {url}: set MATH_PROOFS_WORKER_URL (worker/DEPLOY.md)\n",
+        )
+
+    def test_a_health_timeout_exits_7(self) -> None:
+        def slow(method: str, path: str, body: dict) -> Reply:
+            time.sleep(0.6)
+            return 200, HEALTH_OK
+
+        self.stub.respond = slow
+        with mock.patch.object(worker_client, "HEALTH_TIMEOUT_S", 0.1):
+            code, _, err = self.check_fixture()
+        self.assertEqual(code, 7)
+        self.assertIn("no lean worker at", err)
+
+    def test_a_check_timeout_exits_9(self) -> None:
+        def slow(method: str, path: str, body: dict) -> Reply:
+            if path == "/health":
+                return 200, HEALTH_OK
+            time.sleep(0.6)
+            return 200, {"status": "pass"}
+
+        self.stub.respond = slow
+        with mock.patch.object(worker_client, "CHECK_TIMEOUT_S", 0.1):
+            code, _, err = self.check_fixture()
+        self.assertEqual(code, 9)
+        self.assertIn("no answer within", err)
+
+    def test_sandbox_not_ok_exits_8(self) -> None:
+        self.health = {
+            **HEALTH_OK,
+            "sandbox_ok": False,
+            "sandbox_detail": "bwrap: no userns",
+        }
+        code, _, err = self.check_fixture()
+        self.assertEqual(code, 8)
+        self.assertEqual(
+            err, "lean worker unhealthy: bwrap: no userns; report to the operator\n"
+        )
+
+    def test_model_unreachable_exits_8_for_prove_only(self) -> None:
+        self.health = {**HEALTH_OK, "model_reachable": False}
+        code, _, err = self.run_cli("prove", str(self.fixture_copy()), "headline")
+        self.assertEqual(code, 8)
+        self.assertEqual(
+            err,
+            "lean worker unhealthy: model_reachable is false; report to the operator\n",
+        )
+        self.assertEqual(self.check_fixture()[0], 0)
+
+    def test_http_5xx_exits_9(self) -> None:
+        for status in (500, 502, 504):
+            with self.subTest(status=status):
+                self.reply_check = (status, b"<html>boom</html>")
+                code, _, err = self.check_fixture()
+                self.assertEqual(code, 9)
+                self.assertIn(f"HTTP {status}", err)
+
+    def test_a_503_that_is_not_busy_exits_9(self) -> None:
+        self.reply_check = (503, {"status": "error", "detail": "down"})
+        self.assertEqual(self.check_fixture()[0], 9)
+
+    def test_health_5xx_exits_9(self) -> None:
+        self.stub.respond = lambda *_: (500, {"status": "error", "detail": "x"})
+        self.assertEqual(self.check_fixture()[0], 9)
+
+    def test_an_unknown_status_exits_9(self) -> None:
+        self.reply_check = (200, {"status": "weird"})
+        code, _, err = self.check_fixture()
+        self.assertEqual(code, 9)
+        self.assertIn("unexpected", err)
+
+    def test_usage_errors_exit_2(self) -> None:
+        for argv in ([], ["bogus"], ["check", "only-project"], ["prove"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    worker_client.main(argv)
+                self.assertEqual(caught.exception.code, 2)
+
+    def test_unknown_project_theorem_or_candidate_file_exit_2(self) -> None:
+        project = str(self.fixture_copy())
+        cases = [
+            ("check", str(self.tmp / "no-such"), "headline", self.candidate_file()),
+            ("check", project, "no_such_theorem", self.candidate_file()),
+            ("check", project, "headline", str(self.tmp / "missing.lean")),
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv):
+                code, _, err = self.run_cli(*argv)
+                self.assertEqual(code, 2)
+                self.assertNotEqual(err, "")
+        self.assertEqual(self.stub.posts(), [])
+
+    def test_the_default_url(self) -> None:
+        self.assertEqual(worker_client.worker_url({}), "http://127.0.0.1:8082")
+        self.assertEqual(
+            worker_client.worker_url({"MATH_PROOFS_WORKER_URL": "http://h:1"}),
+            "http://h:1",
+        )
+
+
+class HealthCommandTest(ClientCase):
+    def test_prints_the_health_and_exits_0(self) -> None:
+        code, out, _ = self.run_cli("health")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), HEALTH_OK)
+
+    def test_reports_the_same_failures(self) -> None:
+        self.health = {**HEALTH_OK, "mathlib_rev": "c" * 40}
+        self.assertEqual(self.run_cli("health")[0], 5)
+        self.health = {**HEALTH_OK, "sandbox_ok": False}
+        self.assertEqual(self.run_cli("health")[0], 8)
+        os.environ["MATH_PROOFS_WORKER_URL"] = _free_port_url()
+        self.assertEqual(self.run_cli("health")[0], 7)
+
+    def test_does_not_require_the_model(self) -> None:
+        self.health = {**HEALTH_OK, "model_reachable": False}
+        self.assertEqual(self.run_cli("health")[0], 0)
+
+
+class RequestShapeTest(ClientCase):
+    def test_check_sends_the_r13_request(self) -> None:
+        self.check_fixture()
+        self.assertEqual(
+            [c[:2] for c in self.stub.calls], [("GET", "/health"), ("POST", "/check")]
+        )
+        request = self.stub.posts()[0]
+        self.assertEqual(
+            set(request), {"project", "files", "module", "theorem", "candidate"}
+        )
+        self.assertEqual(request["project"], "worker-fixture")
+        self.assertEqual(request["module"], "WorkerFixture.Main")
+        self.assertEqual(request["theorem"], "headline")
+        self.assertEqual(request["candidate"], GOOD)
+        self.assertEqual(
+            set(request["files"]), {"forbidden.json", "WorkerFixture/Main.lean"}
+        )
+        self.assertEqual(
+            request["files"]["forbidden.json"],
+            (FIXTURE / "forbidden.json").read_text("utf-8"),
+        )
+
+    def test_prove_sends_no_candidate(self) -> None:
+        self.run_cli("prove", str(self.fixture_copy()), "headline")
+        self.assertEqual(
+            set(self.stub.posts()[0]), {"project", "files", "module", "theorem"}
+        )
+
+    def test_the_target_body_is_sorry_in_the_request_and_nothing_else_changes(
+        self,
+    ) -> None:
+        self.run_cli("check", "euclid", "Euclid.exists_prime_gt", self.candidate_file())
+        request = self.stub.posts()[0]
+        self.assertEqual(request["project"], "euclid")
+        self.assertEqual(request["module"], "Euclid.Basic")
+        sent = request["files"]["Euclid/Basic.lean"]
+        disk = (EUCLID / "Euclid" / "Basic.lean").read_text("utf-8")
+        self.assertIn(
+            "theorem Euclid.exists_prime_gt (n : ℕ) : ∃ p, n < p ∧ Nat.Prime p := sorry\n",
+            sent,
+        )
+        self.assertNotIn("hne", sent)
+        head, _, rest = disk.partition("theorem Euclid.exists_prime_gt")
+        self.assertTrue(sent.startswith(head))
+        self.assertTrue(sent.endswith(rest[rest.index("\n/-- There are infinitely") :]))
+
+    def test_challenge_files_are_never_sent(self) -> None:
+        self.run_cli("check", "euclid", "Euclid.exists_prime_gt", self.candidate_file())
+        files = self.stub.posts()[0]["files"]
+        self.assertEqual(
+            set(files), {"forbidden.json", "Euclid.lean", "Euclid/Basic.lean"}
+        )
+
+    def test_check_and_prove_leave_the_tree_byte_identical(self) -> None:
+        project = self.fixture_copy()
+        before = (_digest(project), _digest(EUCLID))
+        replies: list[tuple[Reply, Reply]] = [
+            (
+                (200, {"status": "pass"}),
+                (200, {"status": "closed", "proof": GOOD, "log": []}),
+            ),
+            (
+                (200, {"status": "refused", "step": "build", "detail": "x"}),
+                (200, {"status": "open", "log": []}),
+            ),
+        ]
+        for check_reply, prove_reply in replies:
+            self.reply_check, self.reply_prove = check_reply, prove_reply
+            for root in (str(project), "euclid"):
+                theorem = (
+                    "headline" if root == str(project) else "Euclid.exists_prime_gt"
+                )
+                self.run_cli("check", root, theorem, self.candidate_file())
+                self.run_cli("prove", root, theorem)
+        self.assertEqual((_digest(project), _digest(EUCLID)), before)
+
+
+class ApplyTest(ClientCase):
+    def module_file(self, project: Path) -> Path:
+        return project / "WorkerFixture" / "Main.lean"
+
+    def test_apply_splices_a_closed_proof(self) -> None:
+        project = self.fixture_copy()
+        code, _, _ = self.run_cli("prove", str(project), "headline", "--apply")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self.module_file(project).read_text("utf-8"),
+            "/-- The target. `fun n => Nat.add_zero n` is its known-good proof. -/\n"
+            f"theorem headline : ∀ n : Nat, n + 0 = n := {GOOD}\n",
+        )
+
+    def test_without_apply_nothing_is_written(self) -> None:
+        project = self.fixture_copy()
+        before = _digest(project)
+        self.run_cli("prove", str(project), "headline")
+        self.assertEqual(_digest(project), before)
+
+    def test_apply_writes_only_a_closed_proof(self) -> None:
+        project = self.fixture_copy()
+        before = _digest(project)
+        self.reply_prove = (200, {"status": "open", "log": []})
+        self.assertEqual(
+            self.run_cli("prove", str(project), "headline", "--apply")[0], 1
+        )
+        self.reply_prove = (503, {"status": "busy", "project": "p", "theorem": "t"})
+        self.assertEqual(
+            self.run_cli("prove", str(project), "headline", "--apply")[0], 3
+        )
+        self.assertEqual(_digest(project), before)
+
+    def test_apply_into_a_multiline_proof_target(self) -> None:
+        project = self.fixture_copy()
+        self.reply_prove = (
+            200,
+            {
+                "status": "closed",
+                "proof": "by\n  intro n\n  exact Nat.add_zero n\n",
+                "log": [],
+            },
+        )
+        self.run_cli("prove", str(project), "headline", "--apply")
+        self.assertTrue(
+            self.module_file(project)
+            .read_text("utf-8")
+            .endswith(":= by\n  intro n\n  exact Nat.add_zero n\n")
+        )
+
+    def test_an_unwritable_module_file_exits_1_and_says_so(self) -> None:
+        project = self.fixture_copy()
+        with mock.patch.object(
+            Path, "write_text", side_effect=PermissionError("denied")
+        ):
+            code, _, err = self.run_cli("prove", str(project), "headline", "--apply")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot apply the proof", err)
+
+
+class SelftestTest(ClientCase):
+    def respond_selftest(self, method: str, path: str, body: dict) -> Reply:
+        if path == "/health":
+            return 200, self.health
+        if body["project"] == "euclid":
+            return 200, {"status": "pass"}
+        if body["candidate"] == GOOD:
+            return 200, {"status": "pass"}
+        return 200, {
+            "status": "refused",
+            "step": "forbidden",
+            "detail": "reaches Nat.add_comm",
+        }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.stub.respond = self.respond_selftest
+
+    def test_exits_0_when_all_three_hold(self) -> None:
+        code, out, _ = self.run_cli("selftest")
+        self.assertEqual(code, 0)
+        self.assertIn("selftest: ok", out)
+
+    def test_sends_health_then_exactly_three_checks_and_never_prove(self) -> None:
+        self.run_cli("selftest")
+        self.assertEqual(
+            [c[:2] for c in self.stub.calls],
+            [("GET", "/health")] + [("POST", "/check")] * 3,
+        )
+        good, citing, real = self.stub.posts()
+        self.assertEqual((good["project"], good["candidate"]), ("worker-fixture", GOOD))
+        self.assertEqual(
+            (citing["project"], citing["candidate"]), ("worker-fixture", CITING)
+        )
+        self.assertEqual(
+            (real["project"], real["theorem"]), ("euclid", "Euclid.exists_prime_gt")
+        )
+        self.assertTrue(real["candidate"].startswith("by\n  have hne"))
+        self.assertIn("exact hp.not_dvd_one", real["candidate"])
+        self.assertNotIn("Euclid.infinite_primes", real["candidate"])
+
+    def test_does_not_require_model_reachable(self) -> None:
+        self.health = {**HEALTH_OK, "model_reachable": False}
+        self.assertEqual(self.run_cli("selftest")[0], 0)
+
+    def test_health_failures_keep_their_codes(self) -> None:
+        self.health = {**HEALTH_OK, "sandbox_ok": False, "sandbox_detail": "d"}
+        self.assertEqual(self.run_cli("selftest")[0], 8)
+        self.health = {**HEALTH_OK, "mathlib_rev": "d" * 40}
+        self.assertEqual(self.run_cli("selftest")[0], 5)
+        self.assertEqual(self.stub.posts(), [])
+
+    def test_each_flipped_expectation_fails_the_selftest(self) -> None:
+        refused = (200, {"status": "refused", "step": "forbidden", "detail": "d"})
+        passed = (200, {"status": "pass"})
+        mutants: dict[str, Callable[[str, dict], Reply | None]] = {
+            "good candidate refused": lambda p, b: (
+                refused if p == "/check" and b["candidate"] == GOOD else None
+            ),
+            "citation passes": lambda p, b: (
+                passed if p == "/check" and b["candidate"] == CITING else None
+            ),
+            "citation refused at the wrong step": lambda p, b: (
+                (
+                    200,
+                    {"status": "refused", "step": "build", "detail": "d"},
+                )
+                if p == "/check" and b["candidate"] == CITING
+                else None
+            ),
+            "euclid proof refused": lambda p, b: (
+                refused if p == "/check" and b["project"] == "euclid" else None
+            ),
+        }
+        for name, mutate in mutants.items():
+            with self.subTest(mutant=name):
+
+                def respond(method: str, path: str, body: dict, m=mutate) -> Reply:
+                    return m(path, body) or self.respond_selftest(method, path, body)
+
+                self.stub.respond = respond
+                code, out, _ = self.run_cli("selftest")
+                self.assertEqual(code, 1)
+                self.assertNotIn("selftest: ok", out)
+                self.assertIn("FAIL", out)
+
+    def test_a_busy_worker_exits_3(self) -> None:
+        self.stub.respond = lambda m, p, b: (
+            (200, HEALTH_OK) if p == "/health" else (503, {"status": "busy"})
+        )
+        self.assertEqual(self.run_cli("selftest")[0], 3)
+
+    def test_runs_from_any_cwd_and_finds_the_fixture_by_the_repo_root(self) -> None:
+        env = {**os.environ, "PYTHONPATH": ""}
+        done = subprocess.run(
+            [sys.executable, str(SCRIPT), "selftest"],
+            cwd=self.tmp,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertIn("selftest: ok", done.stdout)
+
+
+class ScriptTest(unittest.TestCase):
+    def test_help_runs_from_a_foreign_cwd_without_pythonpath(self) -> None:
+        with tempfile.TemporaryDirectory() as foreign:
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            done = subprocess.run(
+                [sys.executable, str(SCRIPT), "--help"],
+                cwd=foreign,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for word in ("health", "check", "prove", "selftest"):
+            self.assertIn(word, done.stdout)
+
+    def test_a_usage_error_exits_2_as_a_script(self) -> None:
+        done = subprocess.run(
+            [sys.executable, str(SCRIPT), "bogus"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 2)
+
+
+class FixtureTest(unittest.TestCase):
+    def test_the_fixture_is_core_only_and_bans_nat_add_comm(self) -> None:
+        self.assertEqual(
+            json.loads((FIXTURE / "forbidden.json").read_text("utf-8")),
+            {"forbidden": {"Nat.add_comm": "Init.Data.Nat.Basic"}},
+        )
+        text = (FIXTURE / "WorkerFixture" / "Main.lean").read_text("utf-8")
+        self.assertNotIn("import", text)
+        self.assertIn("theorem headline : ∀ n : Nat, n + 0 = n := sorry", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

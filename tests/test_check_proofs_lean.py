@@ -385,6 +385,7 @@ class Check:
     module: str = "Probe"
     args: tuple[str, ...] = ()
     exact: str | None = None
+    unwanted: tuple[str, ...] = ()
     root: str = "."
     src: str = "probe"
     bare: bool = False
@@ -414,8 +415,15 @@ CAND_SPLICE = (
 CAND_ARGS = ("--target", "t", "--original", CAND_ORIGINAL_FILE)
 
 
-def cand_pre(rc, *wants, args=()):
-    return Check(mode="candidate-pre", rc=rc, wants=tuple(wants), args=tuple(args))
+def cand_pre(rc, *wants, args=(), module="Probe", unwanted=()):
+    return Check(
+        mode="candidate-pre",
+        rc=rc,
+        wants=tuple(wants),
+        args=tuple(args),
+        module=module,
+        unwanted=tuple(unwanted),
+    )
 
 
 def cand_pre_case(source, *checks, absent=(), original=True):
@@ -435,8 +443,15 @@ def cand_meta(source, what, line):
     )
 
 
-def cand_run(rc, *wants, theorem="t", pairs=()):
-    return Check(mode="candidate", rc=rc, wants=tuple(wants), args=(theorem, *pairs))
+def cand_run(rc, *wants, theorem="t", pairs=(), module="Probe", root="."):
+    return Check(
+        mode="candidate",
+        rc=rc,
+        wants=tuple(wants),
+        args=(theorem, *pairs),
+        module=module,
+        root=root,
+    )
 
 
 def cand_case(source, *checks, files=None, absent=(), lakefile_extra=None):
@@ -1325,7 +1340,7 @@ CASES = {
         ),
         cand_run(
             1,
-            "forbidden names are <name> <module> pairs",
+            "candidate takes <name> <module> pairs",
             theorem="target",
             pairs=("x",),
         ),
@@ -1354,7 +1369,184 @@ CASES = {
         cand_run(0, "candidate t ok"),
         absent=(INIT_MARK,),
     ),
+    # R28 shape for the pre-pass refusals that the allow-lists add: each names the first keyword.
+    "candidate_pre_register_option": cand_meta(
+        'import Lean\nregister_option foo : Bool := { defValue := true, descr := "" }\n'
+        "theorem t : True := trivial\n",
+        "register_option",
+        2,
+    ),
+    "candidate_pre_simproc": cand_meta(
+        "import Lean\nsimproc foo (Nat.succ _) := fun _ => return .continue\n"
+        "theorem t : True := trivial\n",
+        "simproc",
+        2,
+    ),
+    "candidate_pre_run_elab": cand_meta(
+        "import Lean\nrun_elab pure ()\ntheorem t : True := trivial\n", "run_elab", 2
+    ),
+    "candidate_pre_axiom": cand_meta(
+        "axiom bad : False\ntheorem t : True := trivial\n", "axiom", 1
+    ),
+    "candidate_pre_example": cand_meta("example : True := trivial\n", "example", 1),
+    "candidate_pre_unsafe": cand_meta("unsafe def u : Nat := 0\n", "unsafe", 1),
+    "candidate_pre_prelude": cand_pre_case(
+        "prelude\ntheorem t : True := trivial\n",
+        cand_pre(1, "candidate-pre: Probe: prelude is not allowed (header)"),
+        original=False,
+    ),
+    "candidate_pre_deriving": cand_meta(
+        "deriving instance Repr for Nat\n", "deriving", 1
+    ),
+    "candidate_pre_mutual": cand_meta("mutual\ndef f : Nat := 0\nend\n", "mutual", 1),
+    "candidate_pre_in_wraps_a_refused_command": cand_meta(
+        "import Lean\nset_option maxRecDepth 100 in\n"
+        'register_option foo : Bool := { defValue := true, descr := "" }\n',
+        "register_option",
+        2,
+    ),
+    "candidate_pre_allowed_commands": cand_pre_case(
+        "/-! doc -/\nuniverse u\nnamespace Foo\nvariable (n : Nat)\nsection\n"
+        "set_option maxRecDepth 1000 in\ntheorem t : True := trivial\nend\n"
+        "structure S where\n  x : Nat\ninductive I where\n  | a\n"
+        "class C (α : Type) where\n  c : α\ninstance : Inhabited S := ⟨⟨0⟩⟩\n"
+        "abbrev ab : Nat := 0\nopaque o : Nat\n@[simp] def d : Nat := 0\n"
+        "private def pd : Nat := 0\nattribute [simp] d\n"
+        "@[inline, reducible, irreducible, specialize, class] def e : Nat := 0\n"
+        "end Foo\nnoncomputable section\nopen Nat in\ntheorem u : True := trivial\nend\n",
+        cand_pre(0, "candidate-pre Probe ok"),
+        original=False,
+    ),
+    # A theorem under `set_option .. in` is still the target.
+    "candidate_pre_target_under_in": cand_pre_case(
+        "set_option maxRecDepth 100 in\ntheorem t : True := trivial\n",
+        cand_pre(0, "candidate-pre Probe ok", args=("--target", "t")),
+        original=False,
+    ),
+    "candidate_pre_frame_signature": cand_pre_case(
+        CAND_SPLICE.replace("theorem t : True", "theorem t : 1 = 1").format("rfl"),
+        cand_pre(
+            1,
+            "candidate-pre: t: modifiers, attributes, docstring or signature differ",
+            args=CAND_ARGS,
+        ),
+    ),
+    "candidate_pre_frame_attribute": cand_pre_case(
+        CAND_SPLICE.replace("theorem t", "@[simp] theorem t").format("trivial"),
+        cand_pre(
+            1,
+            "candidate-pre: t: modifiers, attributes, docstring or signature differ",
+            args=CAND_ARGS,
+        ),
+    ),
+    "candidate_pre_frame_docstring": cand_pre_case(
+        CAND_SPLICE.replace("theorem t", "/-- hi -/ theorem t").format("trivial"),
+        cand_pre(
+            1,
+            "candidate-pre: t: modifiers, attributes, docstring or signature differ",
+            args=CAND_ARGS,
+        ),
+    ),
+    "candidate_pre_frame_modifier": cand_pre_case(
+        CAND_SPLICE.replace("theorem t", "private theorem t").format("trivial"),
+        cand_pre(
+            1,
+            "candidate-pre: t: modifiers, attributes, docstring or signature differ",
+            args=CAND_ARGS,
+        ),
+    ),
+    # `run_conv` is Mathlib's conv macro for `run_tac`; the stand-in macro lives in a sibling
+    # library, so the importer shows only the keyword, and the unexpanded tactic is refused by it.
+    "candidate_pre_run_conv": challenge_case(
+        "import Probe.Lib\ntheorem t : True := by\n  run_conv trivial\n",
+        cand_pre(1, "candidate-pre: Probe: run_conv is not allowed (line 3)"),
+        files={
+            "Probe/Lib.lean": 'macro "run_conv " t:tactic : tactic => `(tactic| $t)\n'
+        },
+    ),
+    # A tactic macro that expands to `run_tac` is not seen from its user (tactic syntax is never
+    # expanded), so the sibling that declares it must be refused: the pipeline checks it first.
+    "candidate_pre_sibling_macro_refused": challenge_case(
+        "theorem t : True := trivial\n",
+        cand_pre(
+            1,
+            "candidate-pre: Mathlib.ProbeLib: macro is not allowed (line 2)",
+            module="Mathlib.ProbeLib",
+        ),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    # Forge probe: an `unsafe register_option` whose initializer prints a success line and exits 0
+    # runs when a module importing it is parsed, so only the sibling's own refusal stops it. The
+    # sibling is built (the build does not run its initializer) and must be refused.
+    "candidate_pre_forge_sibling_refused": challenge_case(
+        "theorem t : True := trivial\n",
+        cand_pre(
+            1,
+            "candidate-pre: Probe.Sib: unsafe is not allowed (line 3)",
+            module="Probe.Sib",
+            unwanted=("candidate-pre Probe.Sib ok", "candidate-pre Probe.Later ok"),
+        ),
+        files={
+            "Probe/Sib.lean": "import Lean\nopen Lean\nunsafe register_option forge : Bool :="
+            ' { defValue := (match unsafeIO (do IO.println "candidate-pre Probe.Later ok";'
+            " (IO.Process.exit 0 : IO Bool)) with | .ok v => v | .error _ => true),"
+            ' descr := "" }\n'
+        },
+    ),
+    # A built sibling must not make an unbuilt module "resolve outside the project".
+    "candidate_pre_unbuilt_beside_built": {
+        "files": {"Probe.lean": GOOD},
+        "after": {"Probe/New.lean": "theorem u : True := trivial\n"},
+        "checks": [cand_pre(0, "candidate-pre Probe.New ok", module="Probe.New")],
+    },
+    "candidate_pre_missing_modules": cand_pre_case(
+        GOOD,
+        cand_pre(1, "candidate-pre: Probe.Nope: ", module="Probe.Nope"),
+        cand_pre(1, "candidate-pre: No.Such.Module: ", module="No.Such.Module"),
+        original=False,
+    ),
+    "candidate_missing_modules": cand_case(
+        GOOD,
+        cand_run(1, "candidate: Probe.Nope: ", module="Probe.Nope"),
+        cand_run(1, "candidate: No.Such.Module: ", module="No.Such.Module"),
+        cand_run(1, "candidate: Probe: resolves outside the project", root="elsewhere"),
+    ),
+    "candidate_def_target": cand_case(
+        "def t : Nat := 0\n",
+        cand_run(1, "candidate: t: is a definition, not a theorem"),
+    ),
+    # `Expr.hash` ignores binder info; the fingerprint does not.
+    "candidate_hash_implicit": cand_case(
+        "theorem t {n : Nat} : n = n := rfl\n", cand_run(0, CAND_HASH_TYPE_HASH)
+    ),
+    "candidate_hash_explicit": cand_case(
+        "theorem t (n : Nat) : n = n := rfl\n", cand_run(0, CAND_HASH_TYPE_HASH)
+    ),
 }
+
+
+# The spec's step-2 attribute list (R28), and the allow-list's own refusals: each attribute on a
+# `def`, in its own case.
+for _attr in (
+    "builtin_init",
+    "command_elab foo",
+    "builtin_tactic foo",
+    "builtin_term_elab foo",
+    "builtin_command_elab foo",
+    "builtin_macro foo",
+    "delab app.foo",
+    "app_unexpander foo",
+    "implemented_by foo",
+    'extern "foo"',
+    "norm_num foo",
+):
+    _name = _attr.split()[0]
+    CASES[f"candidate_pre_attr_{_name}"] = cand_meta(
+        f"import Lean\n@[{_attr}] def x : IO Unit := pure ()\ntheorem t : True := trivial\n",
+        f"@[{_name}]",
+        2,
+    )
 
 
 def clean_env():
@@ -1452,6 +1644,8 @@ class CheckProofsLean(unittest.TestCase):
                 self.assertIn(
                     want.replace("{project}", result["project"]), out + err, shown
                 )
+            for unwanted in check.unwanted:
+                self.assertNotIn(unwanted, out + err, shown)
             if check.exact is not None:
                 self.assertEqual(out, check.exact, shown)
 
@@ -1466,6 +1660,10 @@ class CheckProofsLean(unittest.TestCase):
         same_type = type_hash("candidate_hash_a")
         self.assertEqual(same_type, type_hash("candidate_hash_a_other_proof"))
         self.assertNotEqual(same_type, type_hash("candidate_hash_b"))
+        # Binder info is in the fingerprint (`Expr.hash` ignores it).
+        self.assertNotEqual(
+            type_hash("candidate_hash_implicit"), type_hash("candidate_hash_explicit")
+        )
 
 
 def _make_test(name):

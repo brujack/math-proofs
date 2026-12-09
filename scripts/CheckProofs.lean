@@ -26,7 +26,9 @@ Proof-integrity checks for one module, run as
 
 * `challenge-pre`: the first half of `challenge` (R19): imports, scope-applying parse, macro
   expansion and every refusal, from the source and the header environment alone. It needs no
-  `.olean` of the challenge and runs no author code, so `fidelity.sh` runs it before anything is built.
+  `.olean` of the challenge and elaborates none of the challenge's own commands (an imported module's
+  initializers do run, as the header's imports are processed), so `fidelity.sh` runs it before
+  anything is built.
 
 * `candidate-pre <Module> [--target <theorem>] [--original <path>]` (R28): parses and macro-expands
   `<Module>` without elaborating it (only `open`, `namespace`, `section` and `end` run, as in
@@ -526,29 +528,29 @@ structure PrePass where
   findings : Array String
   elaborated : Elaborated
 
-/-- The scope commands, which run no author code and which later commands' parsing depends on
-(`open Nat` activates Nat's scoped notation). -/
+/-- The scope commands, which elaborate no declaration and which later commands' parsing depends
+on (`open Nat` activates Nat's scoped notation). -/
 def isScopeCommand (stx : Syntax) : Bool :=
   [``Lean.Parser.Command.open, ``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section,
     ``Lean.Parser.Command.end].contains stx.getKind
 
-/-- The pre-pass of a challenge, run before anything elaborates: parse each command in order,
-applying `open`, `namespace`, `section` and `end` so scoped notation parses as it will
-elaborate, and fully expand its macros (expansion has no IO). On the expanded syntax of each
-theorem refuse a body other than `sorry` or `@<earlier theorem>`, any `by` block, and any R17
-metaprogramming or code-evaluating term kind. A parse, scope or expansion error is a finding. -/
-unsafe def prePass (module : Name) (path : System.FilePath) (input : String) : IO PrePass := do
+/-- Parse `input` as `<module>` one command at a time, elaborating none: `step` sees each command
+with the scope it was parsed under and the value it threads, and applies a scope command itself
+(`elabCommandAtFrontend`). The header's imports are processed with initializers enabled, as the
+parse of a module that uses imported syntax needs, so an imported module's initializers run here;
+nothing in `<module>` itself is run. Returns the threaded value, the commands (the end-of-input
+marker included), the header and every error message. -/
+unsafe def parseWithoutElab {σ : Type} (module : Name) (path : System.FilePath) (input : String)
+    (init : σ) (step : Parser.InputContext → Syntax → Command.Scope → σ → FrontendM σ) :
+    IO (σ × Array Syntax × Syntax × Array String) := do
   let inputCtx := Parser.mkInputContext input path.toString
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
   enableInitializersExecution
   let (env, messages) ← processHeader header {} messages inputCtx (mainModule := module)
   let st : Frontend.State := { commandState := Command.mkState env messages {}, parserState,
                                cmdPos := 0 }
-  let loop : FrontendM (Array String) := do
-    let mut out : Array String := #[]
-    let mut declared : NameSet := {}
-    let lineAt (pos : Option String.Pos.Raw) : String :=
-      s!"{path}:{(inputCtx.fileMap.toPosition (pos.getD 0)).line}"
+  let loop : FrontendM σ := do
+    let mut acc := init
     repeat
       updateCmdPos
       let cmdState ← getCommandState
@@ -560,51 +562,73 @@ unsafe def prePass (module : Name) (path : System.FilePath) (input : String) : I
       setParserState ps
       setMessages msgs
       if Parser.isTerminalCommand cmd then break
-      let refused := (challengeRefusal? cmd).isSome
-      for (pos, what) in metaIn cmd #[] do
-        out := out.push s!"check-proofs: {lineAt pos}: {what} is not allowed in a challenge"
-      if refused || !(metaIn cmd #[]).isEmpty then continue
-      if isScopeCommand cmd then
-        elabCommandAtFrontend cmd
-        continue
-      -- The allow-list leaves only a module doc comment, `eoi` and theorems; read theorems only.
-      unless cmd.getKind == ``Lean.Parser.Command.declaration do continue
-      -- A theorem: expand the macros of its signature and value (not the command itself, which
-      -- turns a dotted name into `namespace`/`end`). tactic syntax is refused whatever it holds, so
-      -- `expandOutsideTactics` never expands inside it.
-      let decl := cmd[1]
-      let result ← try
-          pure (Except.ok (← runCommandElabM (liftMacroM do
-            return (← expandOutsideTactics decl[2], ← expandOutsideTactics decl[3]))))
-        catch e => pure (Except.error s!"{e}")
-      let (sig, val) ← match result with
-        | .ok pair => pure pair
-        | .error msg =>
-          out := out.push s!"check-proofs: {lineAt cmd.getPos?}: macro expansion failed: {msg}"
-          continue
-      for part in [sig, val] do
-        for (pos, what) in metaIn part #[] do
-          out := out.push s!"check-proofs: {lineAt pos}: {what} is not allowed in a challenge"
-        for pos in tacticIn part #[] do
-          out := out.push s!"check-proofs: {lineAt pos}: tactic blocks are not allowed in a challenge"
-      let ns := scope.currNamespace
-      match simpleBody? val with
-      | some body =>
-        unless bodyAllowed declared ns body do
-          out := out.push s!"check-proofs: {lineAt val.getPos?}: a challenge theorem's proof must be sorry"
-      | none =>
-        out := out.push s!"check-proofs: {lineAt val.getPos?}: a challenge theorem's proof must be sorry"
-      let id := decl[1][0].getId
-      let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
-      declared := declared.insert full
-    return out
-  let (out, s) ← (loop.run { inputCtx }).run st
-  let mut errors : Array String := out
+      acc ← step inputCtx cmd scope acc
+    return acc
+  let (acc, s) ← (loop.run { inputCtx }).run st
+  let mut errors : Array String := #[]
   for m in s.commandState.messages.toList do
     if m.severity == .error then errors := errors.push (← m.toString)
-  return { findings := errors,
-           elaborated := { path, inputCtx, commands := s.commands, header, failed := false,
-                           trees := {} } }
+  return (acc, s.commands, header, errors)
+
+/-- One command of a challenge's pre-pass: the findings so far and the theorems declared so far,
+updated by this command. Refuses any R17 metaprogramming or code-evaluating term kind, a command a
+challenge may not hold, a theorem body other than `sorry` or `@<earlier theorem>`, and any `by`
+block, on the expanded syntax of each theorem. -/
+unsafe def challengeStep (path : System.FilePath) (inputCtx : Parser.InputContext)
+    (cmd : Syntax) (scope : Command.Scope) (acc : Array String × NameSet) :
+    FrontendM (Array String × NameSet) := do
+  let (out, declared) := acc
+  let mut out := out
+  let lineAt (pos : Option String.Pos.Raw) : String :=
+    s!"{path}:{(inputCtx.fileMap.toPosition (pos.getD 0)).line}"
+  let refused := (challengeRefusal? cmd).isSome
+  for (pos, what) in metaIn cmd #[] do
+    out := out.push s!"check-proofs: {lineAt pos}: {what} is not allowed in a challenge"
+  if refused || !(metaIn cmd #[]).isEmpty then return (out, declared)
+  if isScopeCommand cmd then
+    elabCommandAtFrontend cmd
+    return (out, declared)
+  -- The allow-list leaves only a module doc comment, `eoi` and theorems; read theorems only.
+  unless cmd.getKind == ``Lean.Parser.Command.declaration do return (out, declared)
+  -- A theorem: expand the macros of its signature and value (not the command itself, which
+  -- turns a dotted name into `namespace`/`end`). tactic syntax is refused whatever it holds, so
+  -- `expandOutsideTactics` never expands inside it.
+  let decl := cmd[1]
+  let result ← try
+      pure (Except.ok (← runCommandElabM (liftMacroM do
+        return (← expandOutsideTactics decl[2], ← expandOutsideTactics decl[3]))))
+    catch e => pure (Except.error s!"{e}")
+  let (sig, val) ← match result with
+    | .ok pair => pure pair
+    | .error msg =>
+      out := out.push s!"check-proofs: {lineAt cmd.getPos?}: macro expansion failed: {msg}"
+      return (out, declared)
+  for part in [sig, val] do
+    for (pos, what) in metaIn part #[] do
+      out := out.push s!"check-proofs: {lineAt pos}: {what} is not allowed in a challenge"
+    for pos in tacticIn part #[] do
+      out := out.push s!"check-proofs: {lineAt pos}: tactic blocks are not allowed in a challenge"
+  let ns := scope.currNamespace
+  match simpleBody? val with
+  | some body =>
+    unless bodyAllowed declared ns body do
+      out := out.push s!"check-proofs: {lineAt val.getPos?}: a challenge theorem's proof must be sorry"
+  | none =>
+    out := out.push s!"check-proofs: {lineAt val.getPos?}: a challenge theorem's proof must be sorry"
+  let id := decl[1][0].getId
+  let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
+  return (out, declared.insert full)
+
+/-- The pre-pass of a challenge, run before anything elaborates: parse each command in order,
+applying `open`, `namespace`, `section` and `end` so scoped notation parses as it will elaborate,
+and fully expand its macros (expansion has no IO); see `challengeStep` for what it refuses. A
+parse, scope or expansion error is a finding. -/
+unsafe def prePass (module : Name) (path : System.FilePath) (input : String) : IO PrePass := do
+  let ((out, _), commands, header, errors) ←
+    parseWithoutElab module path input (#[], ({} : NameSet)) (challengeStep path)
+  return { findings := out ++ errors,
+           elaborated := { path, inputCtx := Parser.mkInputContext input path.toString, commands,
+                           header, failed := false, trees := {} } }
 
 /-- Elaborators that run code the challenge's author supplied, by the `elaborator` name an info
 node records. Each was found by elaborating a sample and dumping the names:
@@ -641,7 +665,7 @@ def ranFindings (e : Elaborated) : Array String :=
 
 /-- R19's pre-elaboration checks, shared by `challenge-pre` and `challenge`: the arguments, the
 parsed header's imports, then the pre-pass. It reads the source and the header environment only,
-so it needs no `.olean` of the challenge and runs no author code. Prints its findings; the result
+so it needs no `.olean` of the challenge and elaborates none of the challenge's own commands. Prints its findings; the result
 is the parsed names when every check passed. -/
 unsafe def challengePre (module : Name) (wanted : List String) : IO (Option (List Name)) := do
   if wanted.isEmpty then
@@ -766,32 +790,37 @@ unsafe def checkForbidden (module : Name) (names : List String) : IO UInt32 := d
       found := true
   return if found then 1 else 0
 
+/-- `<name> <module>` pairs from a flat argument list; `who` names the mode in the error. -/
+def pairUp (who : String) : List String → Except String (List (String × String))
+  | [] => .ok []
+  | [_] => .error s!"{who} takes <name> <module> pairs"
+  | n :: m :: rest => (pairUp who rest).map ((n, m) :: ·)
+
+/-- Split module names (duplicates dropped) into those with a built `.olean` and those without. A
+root the search path does not know and a known root with no such file are both "without". -/
+def partitionModules (modules : List String) : IO (List String × List String) := do
+  let mut found : List String := []
+  let mut missing : List String := []
+  for module in modules.eraseDups do
+    let ok ← try pure (← (← findOLean module.toName).pathExists) catch _ => pure false
+    if ok then found := found ++ [module] else missing := missing ++ [module]
+  return (found, missing)
+
 /-- `forbidden-names`: each `(name, module)` pair must be declared by its module. A module that
 does not exist is reported and left out; the rest are imported in one call, so one environment is
 alive however many modules the list names. -/
 unsafe def checkForbiddenNames (args : List String) : IO UInt32 := do
-  let rec pairs : List String → Except String (List (String × String))
-    | [] => .ok []
-    | [_] => .error "forbidden-names takes <name> <module> pairs"
-    | n :: m :: rest => (pairs rest).map ((n, m) :: ·)
-  let pairList ← match pairs args with
+  let pairList ← match pairUp "forbidden-names" args with
     | .ok l => pure l
     | .error msg => IO.println s!"check-proofs: {msg}"; return 1
   if pairList.isEmpty then
     IO.println "check-proofs: forbidden-names needs at least one <name> <module> pair"
     return 1
-  let mut bad := false
-  let mut existing : Array Import := #[]
-  let mut missing : List String := []
-  for module in (pairList.map (·.2)).eraseDups do
-    let found ← try discard <| findOLean module.toName; pure true catch _ => pure false
-    if found then
-      existing := existing.push { module := module.toName }
-    else
-      IO.println s!"forbidden: unknown module {module}"
-      missing := module :: missing
-      bad := true
-  let env ← importModules existing {} (loadExts := false)
+  let (found, missing) ← partitionModules (pairList.map (·.2))
+  for module in missing do
+    IO.println s!"forbidden: unknown module {module}"
+  let env ← importModules (found.toArray.map ({ module := ·.toName })) {} (loadExts := false)
+  let mut bad := !missing.isEmpty
   for (name, module) in pairList do
     if missing.contains module then continue
     let declaredHere := match env.getModuleIdx? module.toName, env.getModuleIdxFor? name.toName with
@@ -804,21 +833,48 @@ unsafe def checkForbiddenNames (args : List String) : IO UInt32 := do
 
 /-! ### candidate-pre and candidate -/
 
-/-- The keyword a `initialize` command was written with, for the refusal's name. -/
-def initializeKeyword (stx : Syntax) : String :=
-  match stx.getArgs.find? (·.getKind == ``Lean.Parser.Command.initializeKeyword) with
-  | some kw => match kw.getArgs[0]? with
-    | some (Syntax.atom _ a) => a
-    | _ => "initialize"
-  | none => "initialize"
+/-- Command kinds a proof module may hold, besides the declarations in `allowedDeclKinds`. Found by
+parsing a sample of each: `noncomputable section` and `public section` are `Command.section`, and
+`set_option .. in` and `open .. in` are `Command.in`, whose two commands are each checked. A
+`lemma` is Mathlib's (it expands to a `theorem`); the core-only suite never declares one. Anything
+else is refused, `mutual` and `deriving instance` among it. -/
+def allowedCommandKinds : List Name := [
+  ``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section, ``Lean.Parser.Command.end,
+  ``Lean.Parser.Command.open, ``Lean.Parser.Command.variable, ``Lean.Parser.Command.universe,
+  ``Lean.Parser.Command.set_option, ``Lean.Parser.Command.attribute,
+  ``Lean.Parser.Command.moduleDoc, ``Lean.Parser.Command.eoi, `Mathlib.Tactic.lemma]
 
-/-- Attribute names that register code to run: initializers and elaborators. By the attribute's
-name, not its text: the name is the identifier or keyword atom that opens an `attrInstance`'s
-attribute (`@[init]` and `@[tactic foo]` are `Attr.simple` with that identifier, `@[macro foo]` is
-`Attr.macro` with a `macro` atom; found by dumping the parse of each form). -/
-def bannedAttributes : List String := [
-  "init", "builtin_init", "tactic", "term_elab", "command_elab", "macro",
-  "builtin_tactic", "builtin_term_elab", "builtin_command_elab", "builtin_macro"]
+/-- The declaration kinds a proof module may hold: `class` is a `structure` and `class inductive`
+a `classInductive`. `axiom` and `example` are not here. -/
+def allowedDeclKinds : List Name := [
+  ``Lean.Parser.Command.theorem, ``Lean.Parser.Command.definition, ``Lean.Parser.Command.abbrev,
+  ``Lean.Parser.Command.instance, ``Lean.Parser.Command.structure,
+  ``Lean.Parser.Command.inductive, ``Lean.Parser.Command.classInductive,
+  ``Lean.Parser.Command.opaque]
+
+/-- Attributes a proof module may apply, by the name an `attrInstance` opens with (the identifier
+of an `Attr.simple`, or the keyword atom of `simp`, `instance`, `ext`, `specialize`, `class`,
+`default_instance` and `deprecated`; found by dumping the parse of each form). Every other
+attribute is refused, `init`, `tactic`, `delab`, `app_unexpander`, `implemented_by`, `extern`,
+`export`, `norm_num` and `positivity` among them: each registers code or changes what runs. -/
+def allowedAttributes : List String := [
+  "simp", "reducible", "irreducible", "semireducible", "instance", "ext", "inline", "noinline",
+  "always_inline", "macro_inline", "specialize", "nolint", "class", "default_instance",
+  "deprecated", "match_pattern", "inherit_doc"]
+
+/-- Keywords that run code, refused wherever they appear in the unexpanded tree, tactic blocks
+included: the tactic macros are never expanded (that can recurse for ever), so a library macro that
+expands to one of these (Mathlib's `run_conv` is `run_tac`) is caught by its own keyword. -/
+def codeRunningAtoms : List String := [
+  "run_tac", "run_conv", "run_cmd", "run_elab", "run_meta", "by_elab", "eval%", "native_decide"]
+
+/-- The first keyword or identifier of a node, to name a refused command. -/
+partial def firstAtom? (stx : Syntax) : Option String :=
+  match stx with
+  | .atom _ a => some a.trimAscii.toString
+  | .ident _ _ id _ => some id.toString
+  | .node _ _ args => args.findSome? firstAtom?
+  | .missing => none
 
 /-- The name of the attribute an `attrInstance` applies. -/
 def attributeName? (stx : Syntax) : Option String :=
@@ -828,32 +884,66 @@ def attributeName? (stx : Syntax) : Option String :=
     | some (Syntax.atom _ a) => some a
     | _ => none
 
-/-- A candidate's metaprogramming: R17's kinds, `initialize` and `builtin_initialize`, and the
-banned attribute forms (also under `attribute [..] x`). -/
+/-- The refusal a command draws from the allow-lists, if any, named by its first keyword. A
+declaration is judged by its kind, and the two commands of `.. in` each by their own. -/
+partial def commandRefusal? (stx : Syntax) : Option String :=
+  let k := stx.getKind.eraseMacroScopes
+  if k == ``Lean.Parser.Command.declaration then
+    if allowedDeclKinds.contains stx[1].getKind then none
+    else some ((firstAtom? stx[1]).getD stx[1].getKind.toString)
+  else if k == ``Lean.Parser.Command.in then
+    (commandRefusal? stx[0]).orElse fun _ => commandRefusal? stx[2]
+  else if allowedCommandKinds.contains k then none
+  else some ((firstAtom? stx).getD k.toString)
+
+/-- What a node is, if it is refused in a candidate: the `unsafe`, `axiom`, `example`,
+`prelude` and `debug.skipKernelTC` forms `syntax` mode refuses, R17's metaprogramming kinds, a
+`initialize` command, an attribute off the allow-list and a code-running keyword. -/
 def candidateWhat? (stx : Syntax) : Option String :=
-  match metaWhat? stx with
+  match forbiddenWhat? stx with
   | some what => some what
   | none =>
-    if stx.getKind.eraseMacroScopes == ``Lean.Parser.Command.initialize then
-      some (initializeKeyword stx)
-    else match attributeName? stx with
-      | some a => if bannedAttributes.contains a then some s!"@[{a}]" else none
-      | none => none
+    match metaWhat? stx with
+    | some what => some what
+    | none =>
+      if stx.getKind.eraseMacroScopes == ``Lean.Parser.Command.initialize then
+        some ((stx.getArgs.find? (·.getKind == ``Lean.Parser.Command.initializeKeyword)
+          |>.bind firstAtom?).getD "initialize")
+      else match stx with
+        | .atom _ a => if codeRunningAtoms.contains a.trimAscii.toString then some a.trimAscii.toString else none
+        | _ => match attributeName? stx with
+          | some a => if allowedAttributes.contains a then none else some s!"@[{a}]"
+          | none => none
 
-/-- Metaprogramming under `stx`, each with its position. A found node is not descended into. -/
+/-- Refused nodes under `stx`, each with its position. A found node is not descended into. -/
 partial def candidateMetaIn (stx : Syntax) (acc : Array (Option String.Pos.Raw × String)) :
     Array (Option String.Pos.Raw × String) :=
   match candidateWhat? stx with
   | some what => acc.push (stx.getPos?, what)
   | none => stx.getArgs.foldl (fun a c => candidateMetaIn c a) acc
 
+/-- The parts of a command whose macros are expanded: the modifiers and declaration of a
+declaration (not the declaration node itself), both commands of `.. in`, the arguments of any
+other command. -/
+partial def commandParts (cmd : Syntax) : Array Syntax :=
+  let k := cmd.getKind.eraseMacroScopes
+  if k == ``Lean.Parser.Command.declaration then cmd[0].getArgs ++ cmd[1].getArgs
+  else if k == ``Lean.Parser.Command.in then commandParts cmd[0] ++ commandParts cmd[2]
+  else cmd.getArgs
+
+/-- Strip `.. in` wrappers: the command they run last. -/
+partial def unwrapIn (cmd : Syntax) : Syntax :=
+  if cmd.getKind == ``Lean.Parser.Command.in then unwrapIn cmd[2] else cmd
+
 /-- What parsing a candidate found: refusals (each `<constant or module>: <reason>`), the commands
-and header it parsed, and the index of the target's command. -/
+and header it parsed, the index of the target's command, and the target's text around its body
+(modifiers, attributes, docstring and signature before it, anything after it). -/
 structure CandidateParse where
   findings : Array String
   commands : Array Syntax
   header : Syntax
   targetIdx : Option Nat
+  targetFrame : Option (String × String)
 
 /-- The source text of a command or header; empty for a node without a position (`eoi`). -/
 def sourceText (input : String) (stx : Syntax) : String :=
@@ -861,88 +951,99 @@ def sourceText (input : String) (stx : Syntax) : String :=
   | some a, some b => String.Pos.Raw.extract input a b
   | _, _ => ""
 
-/-- Parse `input` as `<module>`, as `prePass` does: no command is elaborated except the scope
-commands, so no author code runs. Every command is searched for metaprogramming, raw and with the
-macros of its parts expanded outside tactic syntax. The theorem named `target` must have a body that
-is a single term. -/
+/-- The text of `cmd` before and after `body`. -/
+def frameAround (input : String) (cmd body : Syntax) : Option (String × String) :=
+  match cmd.getPos?, body.getPos?, body.getTailPos?, cmd.getTailPos? with
+  | some c0, some b0, some b1, some c1 =>
+    some (String.Pos.Raw.extract input c0 b0, String.Pos.Raw.extract input b1 c1)
+  | _, _, _, _ => none
+
+/-- The state `candidateStep` threads: refusals, the target's command index and frame. -/
+structure CandidateAcc where
+  out : Array String := #[]
+  targetIdx : Option Nat := none
+  targetFrame : Option (String × String) := none
+
+/-- One command of a candidate's parse. Refuses, with the line, a node `candidateWhat?` names, a
+command off the allow-list, and (for the theorem named `target`) a body that is not a single term.
+The raw tree is scanned first and the macro-expanded parts second, outside tactic syntax. -/
+unsafe def candidateStep (module : Name) (input : String) (target : Option Name)
+    (inputCtx : Parser.InputContext) (cmd : Syntax) (scope : Command.Scope) (acc : CandidateAcc) :
+    FrontendM CandidateAcc := do
+  let mut acc := acc
+  let lineAt (pos : Option String.Pos.Raw) : Nat :=
+    (inputCtx.fileMap.toPosition (pos.getD 0)).line
+  let refuse (what : String) (pos : Option String.Pos.Raw) : String :=
+    s!"{module}: {what} is not allowed (line {lineAt pos})"
+  -- A command that did not parse is reported by its parse error.
+  if cmd.isMissing then return acc
+  let own := candidateMetaIn cmd #[]
+  for (pos, what) in own do acc := { acc with out := acc.out.push (refuse what pos) }
+  if !own.isEmpty then return acc
+  if let some what := commandRefusal? cmd then
+    return { acc with out := acc.out.push (refuse what cmd.getPos?) }
+  if isScopeCommand cmd then
+    elabCommandAtFrontend cmd
+    return acc
+  -- The command itself is not expanded (that turns a dotted name into `namespace`/`end`); its
+  -- parts are, so a library macro that expands to metaprogramming shows.
+  let result ← try
+      pure (Except.ok (← runCommandElabM (liftMacroM ((commandParts cmd).mapM expandOutsideTactics))))
+    catch e => pure (Except.error s!"{e}")
+  match result with
+  | .error msg =>
+    let line := lineAt cmd.getPos?
+    return { acc with out := acc.out.push s!"{module}: macro expansion failed (line {line}): {msg}" }
+  | .ok parts =>
+    for part in parts do
+      for (pos, what) in candidateMetaIn part #[] do
+        acc := { acc with out := acc.out.push (refuse what pos) }
+  let inner := unwrapIn cmd
+  if inner.getKind == ``Lean.Parser.Command.declaration &&
+      inner[1].getKind == ``Lean.Parser.Command.theorem then
+    let id := inner[1][1][0].getId
+    let ns := scope.currNamespace
+    let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
+    if some full == target then
+      if acc.targetIdx.isSome then
+        acc := { acc with out := acc.out.push s!"{full}: declared more than once" }
+      else
+        acc := { acc with targetIdx := some ((← get).commands.size - 1) }
+      match simpleBody? inner[1][3] with
+      | some body => acc := { acc with targetFrame := frameAround input cmd body }
+      | none =>
+        let msg := s!"{full}: proof is not a single term (line {lineAt inner[1][3].getPos?})"
+        acc := { acc with out := acc.out.push msg }
+  return acc
+
+/-- Parse `input` as `<module>` without elaborating a command (see `parseWithoutElab`; only the
+scope commands run). `target` names the theorem whose body must be a single term. -/
 unsafe def candidateParse (module : Name) (path : System.FilePath) (input : String)
     (target : Option Name) : IO CandidateParse := do
-  let inputCtx := Parser.mkInputContext input path.toString
-  let (header, parserState, messages) ← Parser.parseHeader inputCtx
-  enableInitializersExecution
-  let (env, messages) ← processHeader header {} messages inputCtx (mainModule := module)
-  let st : Frontend.State := { commandState := Command.mkState env messages {}, parserState,
-                               cmdPos := 0 }
-  let loop : FrontendM (Array String × Option Nat) := do
-    let mut out : Array String := #[]
-    let mut targetIdx : Option Nat := none
-    let lineAt (pos : Option String.Pos.Raw) : Nat :=
-      (inputCtx.fileMap.toPosition (pos.getD 0)).line
-    repeat
-      updateCmdPos
-      let cmdState ← getCommandState
-      let scope := cmdState.scopes.head!
-      let pmctx := { env := cmdState.env, options := scope.opts,
-                     currNamespace := scope.currNamespace, openDecls := scope.openDecls }
-      let (cmd, ps, msgs) := Parser.parseCommand inputCtx pmctx (← getParserState) cmdState.messages
-      modify fun s => { s with commands := s.commands.push cmd }
-      setParserState ps
-      setMessages msgs
-      if Parser.isTerminalCommand cmd then break
-      let own := candidateMetaIn cmd #[]
-      for (pos, what) in own do
-        out := out.push s!"{module}: {what} is not allowed (line {lineAt pos})"
-      if !own.isEmpty then continue
-      if isScopeCommand cmd then
-        elabCommandAtFrontend cmd
-        continue
-      unless cmd.getKind == ``Lean.Parser.Command.declaration do continue
-      let decl := cmd[1]
-      -- The command itself is not expanded (that turns a dotted name into `namespace`/`end`); its
-      -- parts are, so a library macro that expands to metaprogramming shows.
-      let result ← try
-          pure (Except.ok (← runCommandElabM (liftMacroM (decl.getArgs.mapM expandOutsideTactics))))
-        catch e => pure (Except.error s!"{e}")
-      match result with
-      | .error msg =>
-        out := out.push s!"{module}: macro expansion failed (line {lineAt cmd.getPos?}): {msg}"
-        continue
-      | .ok parts =>
-        for part in parts do
-          for (pos, what) in candidateMetaIn part #[] do
-            out := out.push s!"{module}: {what} is not allowed (line {lineAt pos})"
-      if decl.getKind == ``Lean.Parser.Command.theorem then
-        let id := decl[1][0].getId
-        let ns := scope.currNamespace
-        let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
-        if some full == target then
-          if targetIdx.isSome then
-            out := out.push s!"{full}: declared more than once"
-          else
-            targetIdx := some ((← get).commands.size - 1)
-          if (simpleBody? decl[3]).isNone then
-            out := out.push s!"{full}: proof is not a single term (line {lineAt decl[3].getPos?})"
-    return (out, targetIdx)
-  let ((out, targetIdx), s) ← (loop.run { inputCtx }).run st
-  let mut errors : Array String := out
-  for m in s.commandState.messages.toList do
-    if m.severity == .error then
-      errors := errors.push s!"{module}: {(← m.toString).trimAscii.toString.replace "\n" " "}"
-  return { findings := errors, commands := s.commands, header, targetIdx }
+  let (acc, commands, header, errors) ←
+    parseWithoutElab module path input {} (candidateStep module input target)
+  let mut findings := acc.out
+  for (_, what) in candidateMetaIn header #[] do
+    findings := findings.push s!"{module}: {what} is not allowed (header)"
+  for e in errors do
+    findings := findings.push s!"{module}: {e.trimAscii.toString.replace "\n" " "}"
+  return { findings, commands, header, targetIdx := acc.targetIdx, targetFrame := acc.targetFrame }
 
 /-- A command's kind; a `declaration` is told apart by what it declares (`theorem`, `definition`). -/
 def commandKind (c : Syntax) : Name :=
   if c.getKind == ``Lean.Parser.Command.declaration then c[1].getKind else c.getKind
 
-/-- Findings of the sequence comparison: the candidate's header, command count, command kinds and
-every non-target command's text against the original's. -/
-def sequenceFindings (module : Name) (input origInput : String) (cand orig : CandidateParse) :
-    Array String := Id.run do
+/-- Findings of the sequence comparison: the candidate's header, command count, command kinds,
+every non-target command's text and the target's text around its body against the original's. -/
+def sequenceFindings (module : Name) (target : Option Name) (input origInput : String)
+    (cand orig : CandidateParse) : Array String := Id.run do
   let mut out : Array String := #[]
   if sourceText input cand.header != sourceText origInput orig.header then
     out := out.push s!"{module}: imports differ from the original"
   if cand.targetIdx != orig.targetIdx then
     out := out.push s!"{module}: the target is not at the original's position"
+  if cand.targetFrame != orig.targetFrame then
+    out := out.push s!"{target.getD module}: modifiers, attributes, docstring or signature differ from the original"
   if cand.commands.size != orig.commands.size then
     out := out.push s!"{module}: command sequence differs from the original: \
       {cand.commands.size} commands, the original has {orig.commands.size}"
@@ -981,38 +1082,36 @@ unsafe def checkCandidatePre (module : Name) (args : List String) : IO UInt32 :=
       IO.println s!"candidate-pre: {module}: cannot read the original {orig}: {e}"
       return 1
     let origParse ← candidateParse module orig origInput target
-    findings := findings ++ sequenceFindings module input origInput cand origParse
+    findings := findings ++ sequenceFindings module target input origInput cand origParse
   findings.forM fun f => IO.println s!"candidate-pre: {f}"
   if findings.isEmpty then
     IO.println s!"candidate-pre {module} ok"
     return 0
   return 1
 
-/-- `<name> <module>` pairs. -/
-def pairUp : List String → Except String (List (String × String))
-  | [] => .ok []
-  | [_] => .error "forbidden names are <name> <module> pairs"
-  | n :: m :: rest => (pairUp rest).map ((n, m) :: ·)
+/-- A fingerprint of a type that sees binder info, names and universe levels, which `Expr.hash`
+does not: the hash of the type's `Repr`. -/
+def typeFingerprint (type : Expr) : UInt64 :=
+  hash (toString (repr type))
 
 unsafe def checkCandidate (module : Name) (args : List String) : IO UInt32 := do
   let theoremArg :: pairArgs := args
     | IO.println s!"candidate: {module}: needs a <theorem> argument"; return 1
-  let pairList ← match pairUp pairArgs with
+  let pairList ← match pairUp "candidate" pairArgs with
     | .ok l => pure l
     | .error msg => IO.println s!"candidate: {module}: {msg}"; return 1
   -- Every listed module must be importable: a missing one would turn its names into no-ops.
-  let mut imports : Array Import := #[{ module }]
-  let mut bad := false
-  for m in (pairList.map (·.2)).eraseDups do
-    if m.toName == module then continue
-    let found ← try discard <| findOLean m.toName; pure true catch _ => pure false
-    if found then imports := imports.push { module := m.toName }
-    else
-      IO.println s!"candidate: {m}: unknown module"
-      bad := true
-  if bad then return 1
-  -- No `enableInitializersExecution`: nothing the imported modules declare runs here.
-  let env ← importModules imports {} (loadExts := false) (level := .private)
+  let (found, missing) ← partitionModules ((pairList.map (·.2)).filter (· != module.toString))
+  for m in missing do IO.println s!"candidate: {m}: unknown module"
+  if !missing.isEmpty then return 1
+  -- No `enableInitializersExecution`, and no extension loading: nothing the imported modules
+  -- declare runs here.
+  let env ← try
+      importModules (#[{ module : Import }] ++ found.toArray.map ({ module := ·.toName })) {}
+        (loadExts := false) (level := .private)
+    catch e =>
+      IO.println s!"candidate: {module}: {e}"
+      return 1
   let target := theoremArg.toName
   let some idx := env.getModuleIdx? module
     | throw <| IO.userError s!"module {module} is not in its own environment"
@@ -1021,7 +1120,10 @@ unsafe def checkCandidate (module : Name) (args : List String) : IO UInt32 := do
   if env.getModuleIdxFor? target != some idx then
     IO.println s!"candidate: {theoremArg}: not declared by {module}"
     return 1
-  IO.println s!"candidate: type-hash {info.type.hash}"
+  unless info.isTheorem do
+    IO.println s!"candidate: {theoremArg}: is a {constKind info}, not a theorem"
+    return 1
+  IO.println s!"candidate: type-hash {typeFingerprint info.type}"
   let mut refused := false
   let axioms := CheckProofs.runM env do
     CheckProofs.collect target
@@ -1052,24 +1154,50 @@ def isUnder (dir file : System.FilePath) : IO Bool := do
 
 /-- Lake puts required packages before the root package on `LEAN_PATH`, so a lookup by module
 name can resolve to a package's module of the same name. Bind the module to the project by path
-instead: its `.olean` must lie under `<root>/.lake/build/lib/lean/` and, for `syntax`, its source
-under `<src>/`. -/
+instead: its `.olean` must lie under `<root>/.lake/build/lib/lean/` and, for the source modes, its
+source under `<src>/`. `syntax` and the `-pre` modes read source only, so a module with no `.olean`
+(not built, or built beside an unbuilt sibling) is still parsed; any `.olean` that does exist must
+be the project's. The candidate modes print each refusal as `<mode>: <module>: <reason>` on stdout
+(R28); the others keep their `check-proofs:` line on stderr. -/
 def requireInProject (root src : String) (mode : String) (module : Name) : IO Bool := do
-  -- `syntax` reads source only, so a module whose build failed (no `.olean`) is still parsed;
-  -- any `.olean` that does resolve must be the project's.
-  let olean? ← if mode == "syntax" || mode == "challenge-pre" || mode == "candidate-pre" then
-      try pure (some (← findOLean module)) catch _ => pure none
-    else pure (some (← findOLean module))
+  let isCandidate := mode == "candidate" || mode == "candidate-pre"
+  let say (reason : String) : IO Unit :=
+    if isCandidate then IO.println s!"{mode}: {module}: {reason}"
+    else IO.eprintln s!"check-proofs: {module} {reason}"
+  let optional := mode == "syntax" || mode == "challenge-pre" || mode == "candidate-pre"
+  let found ← try pure (Except.ok (← findOLean module)) catch e => pure (Except.error s!"{e}")
+  let olean? : Option System.FilePath ← match found with
+    | .ok p => if optional && !(← p.pathExists) then pure none else pure (some p)
+    | .error msg =>
+      if optional then pure none
+      else if isCandidate then
+        say msg
+        return false
+      else throw <| IO.userError msg
   if let some olean := olean? then
+    if isCandidate && !(← olean.pathExists) then
+      say s!"object file {olean} does not exist (the module is not built)"
+      return false
     unless (← isUnder (System.FilePath.mk root / ".lake" / "build" / "lib" / "lean") olean) do
-      IO.eprintln s!"check-proofs: {module} resolves outside the project: {olean}"
+      say s!"resolves outside the project: {olean}"
       return false
   if mode == "syntax" || mode == "challenge" || mode == "challenge-pre" ||
       mode == "candidate-pre" then
-    let source ← findLean (← getSrcSearchPath) module
-    unless (← isUnder (System.FilePath.mk src) source) do
-      IO.eprintln s!"check-proofs: {module} resolves outside the project: {source}"
-      return false
+    let source? ← try pure (Except.ok (← findLean (← getSrcSearchPath) module))
+      catch e => pure (Except.error s!"{e}")
+    match source? with
+    | .error msg =>
+      if isCandidate then
+        say msg
+        return false
+      else throw <| IO.userError msg
+    | .ok source =>
+      if isCandidate && !(← source.pathExists) then
+        say s!"source file {source} does not exist"
+        return false
+      unless (← isUnder (System.FilePath.mk src) source) do
+        say s!"resolves outside the project: {source}"
+        return false
   return true
 
 def usage : String :=

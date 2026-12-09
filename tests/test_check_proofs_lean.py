@@ -407,6 +407,24 @@ def root_flags(project, check):
 # `Probe.*` glob, and named relative to the project, which is the runs' working directory.
 INIT_MARK = PWNED_DIR / "init-mark"
 CAND_PRE_MARK = PWNED_DIR / "cand-pre-mark"
+SCAN_MARK = PWNED_DIR / "scan-mark"
+# Stand-in for Mathlib's `lemma`: the same syntax kind, expanding to `theorem`.
+LEMMA_LIB = (
+    "import Lean\n"
+    'syntax (name := lemma) declModifiers group("lemma " declId ppIndent(declSig) declVal)'
+    " : command\n"
+    "macro_rules\n"
+    "  | `($mods:declModifiers lemma $n:declId $sig:declSig $val:declVal) =>\n"
+    "    `($mods:declModifiers theorem $n $sig $val)\n"
+)
+LEMMA_ORIGINAL = (
+    "import Probe.Lib\nlemma a : True := trivial\nlemma t : True := sorry\n"
+    "lemma b : True := trivial\n"
+)
+LEMMA_SPLICE = (
+    "import Probe.Lib\nlemma a : True := trivial\nlemma t : True := {}\n"
+    "lemma b : True := trivial\n"
+)
 CAND_ORIGINAL = "theorem a : True := trivial\ntheorem t : True := sorry\ntheorem b : True := trivial\n"
 CAND_ORIGINAL_FILE = "probe/Orig.lean"
 CAND_SPLICE = (
@@ -1477,8 +1495,10 @@ CASES = {
         lakefile_extra=MATHLIB_PROBE_LAKEFILE,
     ),
     # Forge probe: an `unsafe register_option` whose initializer prints a success line and exits 0
-    # runs when a module importing it is parsed, so only the sibling's own refusal stops it. The
-    # sibling is built (the build does not run its initializer) and must be refused.
+    # would run in any initializer-enabling mode that parses an importer. This pins that the
+    # sibling's own pre-pass refuses it. It does not stop elaboration-time code in general (that
+    # needs no banned keyword, and bwrap bounds it); a built initializer reaching a later mode is
+    # stopped by the initializer scan (`candidate_pre_initializer_scan`).
     "candidate_pre_forge_sibling_refused": challenge_case(
         "theorem t : True := trivial\n",
         cand_pre(
@@ -1522,6 +1542,144 @@ CASES = {
     ),
     "candidate_hash_explicit": cand_case(
         "theorem t (n : Nat) : n = n := rfl\n", cand_run(0, CAND_HASH_TYPE_HASH)
+    ),
+    # The initializer scan: a built sibling that registers an initializer (a plain `initialize`
+    # here; a build-time `modifyEnv` installs the same entry) makes every initializer-enabling
+    # mode refuse its importer before any import, so the marker its initializer would write stays
+    # absent. The importer replaces a clean `Probe.lean` after the build, because building an
+    # importer runs the sibling's initializer.
+    "candidate_pre_initializer_scan": challenge_case(
+        GOOD,
+        cand_pre(
+            1,
+            "candidate-pre: Probe: imports Probe.Sib, which registers an initializer",
+            unwanted=("candidate-pre Probe ok",),
+        ),
+        Check(
+            mode="syntax",
+            rc=1,
+            wants=("syntax: Probe: imports Probe.Sib, which registers an initializer",),
+        ),
+        challenge_pre(
+            1, "challenge-pre: Probe: imports Probe.Sib, which registers an initializer"
+        ),
+        challenge(
+            1, "challenge: Probe: imports Probe.Sib, which registers an initializer"
+        ),
+        files={
+            "Probe/Sib.lean": f'import Lean\ninitialize IO.FS.writeFile "{SCAN_MARK}" "x"\n'
+        },
+        after="import Probe.Sib\ntheorem headline : True := sorry\n",
+        absent=(SCAN_MARK,),
+    ),
+    # The walk is transitive: the importer names the module that carries the entry.
+    "candidate_pre_initializer_scan_transitive": challenge_case(
+        GOOD,
+        cand_pre(
+            1, "candidate-pre: Probe: imports Probe.Sib, which registers an initializer"
+        ),
+        files={
+            "Probe/Sib.lean": "initialize pure ()\n",
+            "Probe/Mid.lean": "import Probe.Sib\n",
+        },
+        after="import Probe.Mid\ntheorem t : True := trivial\n",
+    ),
+    # Control: a built sibling with macros and syntax but no initializer is not refused.
+    "candidate_pre_initializer_scan_control": challenge_case(
+        GOOD,
+        cand_pre(0, "candidate-pre Probe ok"),
+        files={"Probe/Lib.lean": 'macro "mymac" : term => `(1)\n'},
+        after="import Probe.Lib\ntheorem t : mymac = 1 := rfl\n",
+    ),
+    # `lemma` is a stand-in syntax of Mathlib's kind: allowed, and a target declared with it is found.
+    "candidate_pre_lemma_target": challenge_case(
+        "theorem t : True := trivial\n",
+        cand_pre(0, "candidate-pre Probe ok", args=CAND_ARGS),
+        files={"Probe/Lib.lean": LEMMA_LIB, "Orig.lean": LEMMA_ORIGINAL},
+        after=LEMMA_SPLICE.format("trivial"),
+    ),
+    "candidate_pre_lemma_target_where": challenge_case(
+        "theorem t : True := trivial\n",
+        cand_pre(
+            1, "candidate-pre: t: proof is not a single term (line 3)", args=CAND_ARGS
+        ),
+        files={"Probe/Lib.lean": LEMMA_LIB, "Orig.lean": LEMMA_ORIGINAL},
+        after=LEMMA_SPLICE.format("trivial\n  where h : True := trivial"),
+    ),
+    # An attribute that opens with a node cannot be named, so it is refused (fail closed).
+    "candidate_pre_unreadable_attribute": challenge_case(
+        "theorem t : True := trivial\n",
+        cand_pre(
+            1,
+            "candidate-pre: Probe: attribute of kind nodeAttr is not allowed (line 2)",
+        ),
+        files={"Probe/Lib.lean": "syntax (name := nodeAttr) num : attr\n"},
+        after="import Probe.Lib\n@[3] def x : Nat := 0\ntheorem t : True := trivial\n",
+    ),
+    # A macro that throws while expanding is a finding, not a crash.
+    "candidate_pre_macro_expansion_failed": challenge_case(
+        "theorem t : True := trivial\n",
+        cand_pre(
+            1,
+            "candidate-pre: Probe: macro expansion failed (line 2): unexpected internal error: boom",
+        ),
+        files={
+            "Probe/Lib.lean": 'macro "boom" : term => Lean.Macro.throwError "boom"\n'
+        },
+        after="import Probe.Lib\ntheorem t : boom = boom := trivial\n",
+    ),
+    "candidate_pre_imports_differ": cand_pre_case(
+        "import Lean\n" + CAND_SPLICE.format("trivial"),
+        cand_pre(
+            1, "candidate-pre: Probe: imports differ from the original", args=CAND_ARGS
+        ),
+    ),
+    "candidate_pre_target_moved": cand_pre_case(
+        "theorem t : True := trivial\ntheorem a : True := trivial\n"
+        "theorem b : True := trivial\n",
+        cand_pre(
+            1,
+            "candidate-pre: Probe: the target is not at the original's position",
+            args=CAND_ARGS,
+        ),
+    ),
+    "candidate_pre_target_twice": cand_pre_case(
+        "theorem t : True := trivial\ntheorem t : True := trivial\n",
+        cand_pre(
+            1, "candidate-pre: t: declared more than once", args=("--target", "t")
+        ),
+        original=False,
+    ),
+    "candidate_pre_original_unreadable": cand_pre_case(
+        "theorem t : True := trivial\n",
+        cand_pre(
+            1,
+            "candidate-pre: Probe: cannot read the original probe/NoSuch.lean",
+            args=("--target", "t", "--original", "probe/NoSuch.lean"),
+        ),
+        original=False,
+    ),
+    "candidate_pre_native_decide": cand_meta(
+        "theorem t : 1 + 1 = 2 := by native_decide\n", "native_decide", 1
+    ),
+    "candidate_pre_decide_native": cand_meta(
+        "theorem t : 1 + 1 = 2 := by decide +native\n", "native", 1
+    ),
+    "candidate_pre_native_config": cand_meta(
+        "theorem t : 1 + 1 = 2 := by decide (config := { native := true })\n",
+        "native",
+        1,
+    ),
+    "candidate_pre_of_reduce_bool": cand_meta(
+        "import Lean\ntheorem t : True := Lean.ofReduceBool\n", "Lean.ofReduceBool", 2
+    ),
+    "candidate_pre_run_meta": cand_meta(
+        "import Lean\nrun_meta pure ()\ntheorem t : True := trivial\n", "run_meta", 2
+    ),
+    "candidate_pre_scope_under_in": cand_meta(
+        "set_option maxRecDepth 100 in\nnamespace Foo\nend Foo\n",
+        "namespace under `in`",
+        1,
     ),
 }
 

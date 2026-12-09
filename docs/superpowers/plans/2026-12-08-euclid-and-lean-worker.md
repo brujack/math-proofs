@@ -229,7 +229,7 @@ depends_on: [2]
 - with `--target`, a target proof that is not a single term;
 - a command sequence that differs from `--original`'s.
 
-**`candidate <module> <theorem> <name> <module>...`** imports with initializers disabled. It prints `candidate: type-hash <n>`, where `<n>` is the target type's `Expr.hash`, then checks the target's axioms against the permitted three and walks the target's forbidden closure, reusing Task 2's walk.
+**`candidate <module> <theorem> <name> <module>...`** imports with initializers disabled. It prints `candidate: type-hash <n>`, where `<n>` is the hash of the `repr` of the target type (it sees binder info; `Expr.hash` does not), then checks the target's axioms against the permitted three and walks the target's forbidden closure, reusing Task 2's walk.
 
 Output is one line per refusal, `<mode>: <constant or module>: <reason>`, exit 1. On success it prints `candidate-pre <module> ok` or `candidate <theorem> ok`, exit 0.
 

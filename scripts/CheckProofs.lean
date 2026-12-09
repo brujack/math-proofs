@@ -30,16 +30,34 @@ Proof-integrity checks for one module, run as
   initializers do run, as the header's imports are processed), so `fidelity.sh` runs it before
   anything is built.
 
-* `candidate-pre <Module> [--target <theorem>] [--original <path>]` (R28): parses and macro-expands
-  `<Module>` without elaborating it (only `open`, `namespace`, `section` and `end` run, as in
-  `challenge-pre`) and refuses metaprogramming, `initialize`, the executable attribute forms,
-  a `--target` proof that is not a single term and a command sequence that differs from the one
-  `--original` parses to (every command but the target's byte-identical).
+* `candidate-pre <Module> [--target <theorem>] [--original <path>]` (R28): best-effort lint, not a
+  security layer. It parses and macro-expands `<Module>` without elaborating any command (only
+  `open`, `namespace`, `section` and `end` run) and refuses what is off two allow-lists (commands:
+  declarations, scope commands, `variable`, `universe`, `set_option`, `attribute`, `lemma`, `.. in`;
+  attributes: `simp`, `instance`, `ext`, ...), any code-running keyword by atom anywhere in the
+  unexpanded tree (`run_tac`, `run_conv`, `by_elab`, `eval%`, `native_decide`, ...), a `--target`
+  proof that is not a single term, a target whose modifiers, attributes, docstring or signature
+  differ from `--original`'s, and a command sequence that differs from it. It does NOT stop code that
+  runs at elaboration with no banned keyword (a Mathlib tactic's configuration is evaluated), and the
+  header's imports are processed with initializers enabled, so an imported module's initializers run.
+  Two things bound that: every sibling is pre-passed in import order (a sibling that declares a
+  macro, an initializer or an attribute is refused before any importer is parsed), and the
+  initializer scan below. bwrap bounds the rest.
 
-* `candidate <Module> <theorem> [<name> <module>]...` (R28): imports `<Module>` and the listed
-  modules at the private level with initializers disabled, prints `candidate: type-hash <n>` (the
-  target type's `Expr.hash`), then refuses a target axiom outside the permitted three and any listed
-  name in the target's own closure. It never calls `enableInitializersExecution`.
+* the initializer scan: before `syntax`, `challenge`, `challenge-pre` and `candidate-pre` enable
+  initializers, the import closure is read (`readModuleDataParts`, which runs nothing) and a module
+  whose `.olean` lies under `<root>/.lake/build/lib/lean` and carries a `regularInitAttr` or
+  `builtinInitAttr` entry is refused, as `<mode>: <module>: imports <M>, which registers an
+  initializer`. A build can install such an entry without any `initialize` in the source, and it
+  would otherwise run inside the mode and forge its success line.
+
+* `candidate <Module> <theorem> [<name> <module>]...` (R28): the verdict mode. Imports `<Module>`
+  and the listed modules at the private level with initializers disabled and no extensions loaded
+  (it never calls `enableInitializersExecution`), requires the target to be a theorem declared by
+  `<Module>`, prints `candidate: type-hash <n>` (the hash of the `repr` of the target's type, which
+  sees binder info, unlike `Expr.hash`), then refuses a target axiom outside the permitted three and
+  any listed name in the target's own closure. Its axiom check is the real gate for native
+  evaluation.
 
 Exit status 1 on any finding or error, 0 otherwise.
 -/
@@ -836,13 +854,14 @@ unsafe def checkForbiddenNames (args : List String) : IO UInt32 := do
 /-- Command kinds a proof module may hold, besides the declarations in `allowedDeclKinds`. Found by
 parsing a sample of each: `noncomputable section` and `public section` are `Command.section`, and
 `set_option .. in` and `open .. in` are `Command.in`, whose two commands are each checked. A
-`lemma` is Mathlib's (it expands to a `theorem`); the core-only suite never declares one. Anything
+`lemma` is Mathlib's, whose parsed kind is plain `lemma` (it expands to a `theorem`); the core-only
+suite declares a stand-in syntax of that kind. Anything
 else is refused, `mutual` and `deriving instance` among it. -/
 def allowedCommandKinds : List Name := [
   ``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section, ``Lean.Parser.Command.end,
   ``Lean.Parser.Command.open, ``Lean.Parser.Command.variable, ``Lean.Parser.Command.universe,
   ``Lean.Parser.Command.set_option, ``Lean.Parser.Command.attribute,
-  ``Lean.Parser.Command.moduleDoc, ``Lean.Parser.Command.eoi, `Mathlib.Tactic.lemma]
+  ``Lean.Parser.Command.moduleDoc, ``Lean.Parser.Command.eoi, `lemma]
 
 /-- The declaration kinds a proof module may hold: `class` is a `structure` and `class inductive`
 a `classInductive`. `axiom` and `example` are not here. -/
@@ -868,6 +887,13 @@ expands to one of these (Mathlib's `run_conv` is `run_tac`) is caught by its own
 def codeRunningAtoms : List String := [
   "run_tac", "run_conv", "run_cmd", "run_elab", "run_meta", "by_elab", "eval%", "native_decide"]
 
+/-- Identifiers that reach native evaluation: `native` is the config item of `decide +native` and
+`(config := { native := true })`, and `ofReduceBool` and `reduceBool` are the axiom and primitive
+behind `native_decide`. An over-refusal of any identifier spelled so. `candidate`'s axiom check is the
+real gate for native evaluation; this only refuses early. -/
+def codeRunningIdents : List String := [
+  "native", "Lean.ofReduceBool", "Lean.reduceBool", "ofReduceBool", "reduceBool"]
+
 /-- The first keyword or identifier of a node, to name a refused command. -/
 partial def firstAtom? (stx : Syntax) : Option String :=
   match stx with
@@ -876,13 +902,26 @@ partial def firstAtom? (stx : Syntax) : Option String :=
   | .node _ _ args => args.findSome? firstAtom?
   | .missing => none
 
-/-- The name of the attribute an `attrInstance` applies. -/
+/-- The name of the attribute an `attrInstance` applies, when it opens with an identifier or a
+keyword; `none` when it opens with a node (Mathlib's `@[stacks 0001]`, a `choice`), which the
+caller refuses. -/
 def attributeName? (stx : Syntax) : Option String :=
+  match stx[1].getArgs[0]? with
+  | some (Syntax.ident _ _ id _) => some id.toString
+  | some (Syntax.atom _ a) => some a
+  | _ => none
+
+/-- The refusal an attribute instance draws: a name off the allow-list, or, failing closed, an
+attribute whose name cannot be read. -/
+def attrRefusal? (stx : Syntax) : Option String :=
   if stx.getKind != ``Lean.Parser.Term.attrInstance then none
-  else match stx[1].getArgs[0]? with
-    | some (Syntax.ident _ _ id _) => some id.toString
-    | some (Syntax.atom _ a) => some a
-    | _ => none
+  else match attributeName? stx with
+    | some a => if allowedAttributes.contains a then none else some s!"@[{a}]"
+    | none => some s!"attribute of kind {stx[1].getKind}"
+
+/-- Strip `.. in` wrappers: the command they run last. -/
+partial def unwrapIn (cmd : Syntax) : Syntax :=
+  if cmd.getKind == ``Lean.Parser.Command.in then unwrapIn cmd[2] else cmd
 
 /-- The refusal a command draws from the allow-lists, if any, named by its first keyword. A
 declaration is judged by its kind, and the two commands of `.. in` each by their own. -/
@@ -892,7 +931,12 @@ partial def commandRefusal? (stx : Syntax) : Option String :=
     if allowedDeclKinds.contains stx[1].getKind then none
     else some ((firstAtom? stx[1]).getD stx[1].getKind.toString)
   else if k == ``Lean.Parser.Command.in then
-    (commandRefusal? stx[0]).orElse fun _ => commandRefusal? stx[2]
+    -- `.. in` expands in Lean to a scope command run around the inner one, which the pre-pass does
+    -- not model, so a scope command under it would desynchronise the pre-pass from the build.
+    if [``Lean.Parser.Command.namespace, ``Lean.Parser.Command.section,
+        ``Lean.Parser.Command.end].contains (unwrapIn stx).getKind then
+      some s!"{(firstAtom? (unwrapIn stx)).getD "scope command"} under `in`"
+    else (commandRefusal? stx[0]).orElse fun _ => commandRefusal? stx[2]
   else if allowedCommandKinds.contains k then none
   else some ((firstAtom? stx).getD k.toString)
 
@@ -911,9 +955,8 @@ def candidateWhat? (stx : Syntax) : Option String :=
           |>.bind firstAtom?).getD "initialize")
       else match stx with
         | .atom _ a => if codeRunningAtoms.contains a.trimAscii.toString then some a.trimAscii.toString else none
-        | _ => match attributeName? stx with
-          | some a => if allowedAttributes.contains a then none else some s!"@[{a}]"
-          | none => none
+        | .ident _ _ id _ => if codeRunningIdents.contains id.toString then some id.toString else none
+        | _ => attrRefusal? stx
 
 /-- Refused nodes under `stx`, each with its position. A found node is not descended into. -/
 partial def candidateMetaIn (stx : Syntax) (acc : Array (Option String.Pos.Raw × String)) :
@@ -930,10 +973,6 @@ partial def commandParts (cmd : Syntax) : Array Syntax :=
   if k == ``Lean.Parser.Command.declaration then cmd[0].getArgs ++ cmd[1].getArgs
   else if k == ``Lean.Parser.Command.in then commandParts cmd[0] ++ commandParts cmd[2]
   else cmd.getArgs
-
-/-- Strip `.. in` wrappers: the command they run last. -/
-partial def unwrapIn (cmd : Syntax) : Syntax :=
-  if cmd.getKind == ``Lean.Parser.Command.in then unwrapIn cmd[2] else cmd
 
 /-- What parsing a candidate found: refusals (each `<constant or module>: <reason>`), the commands
 and header it parsed, the index of the target's command, and the target's text around its body
@@ -999,9 +1038,15 @@ unsafe def candidateStep (module : Name) (input : String) (target : Option Name)
       for (pos, what) in candidateMetaIn part #[] do
         acc := { acc with out := acc.out.push (refuse what pos) }
   let inner := unwrapIn cmd
-  if inner.getKind == ``Lean.Parser.Command.declaration &&
-      inner[1].getKind == ``Lean.Parser.Command.theorem then
-    let id := inner[1][1][0].getId
+  -- A `theorem` is a declaration node; a `lemma` is its own command, its keyword, name,
+  -- signature and value in a group (found by dumping the parse of the stand-in).
+  let theoremParts? : Option (Syntax × Syntax) :=
+    if inner.getKind == ``Lean.Parser.Command.declaration &&
+        inner[1].getKind == ``Lean.Parser.Command.theorem then some (inner[1][1], inner[1][3])
+    else if inner.getKind.eraseMacroScopes == `lemma then some (inner[1][1], inner[1][3])
+    else none
+  if let some (declId, declVal) := theoremParts? then
+    let id := declId[0].getId
     let ns := scope.currNamespace
     let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
     if some full == target then
@@ -1009,10 +1054,10 @@ unsafe def candidateStep (module : Name) (input : String) (target : Option Name)
         acc := { acc with out := acc.out.push s!"{full}: declared more than once" }
       else
         acc := { acc with targetIdx := some ((← get).commands.size - 1) }
-      match simpleBody? inner[1][3] with
+      match simpleBody? declVal with
       | some body => acc := { acc with targetFrame := frameAround input cmd body }
       | none =>
-        let msg := s!"{full}: proof is not a single term (line {lineAt inner[1][3].getPos?})"
+        let msg := s!"{full}: proof is not a single term (line {lineAt declVal.getPos?})"
         acc := { acc with out := acc.out.push msg }
   return acc
 
@@ -1152,6 +1197,61 @@ def isUnder (dir file : System.FilePath) : IO Bool := do
     return d.components.isPrefixOf f.components
   catch _ => return false
 
+/-! ### initializer scan -/
+
+/-- Extensions that store an initializer: `initialize` and `[init]` entries (`regularInitAttr`) and
+the toolchain's own `builtinInitAttr`. A module whose `.olean` has an entry in either runs code
+whenever a later mode imports it with initializers enabled. -/
+def initializerExtensions : List Name := [`Lean.regularInitAttr, `Lean.builtinInitAttr]
+
+/-- Does the module at `olean` (all its parts: exported, server, private) register an initializer?
+`readModuleDataParts` reads the file and runs nothing. -/
+unsafe def registersInitializer (olean : System.FilePath) : IO Bool := do
+  let mut files := #[olean]
+  for level in [OLeanLevel.server, OLeanLevel.private] do
+    let f := level.adjustFileName olean
+    if (← f.pathExists) then files := files.push f
+  let parts ← readModuleDataParts files
+  return parts.any fun (data, _) =>
+    data.entries.any fun (ext, entries) => initializerExtensions.contains ext && !entries.isEmpty
+
+/-- The first module in the import closure of `imports` whose `.olean` lies under `libDir` (a
+module of the project or of a request, not of the toolchain or a package) and registers an
+initializer. A project module cannot be imported by a package, so the walk descends through project
+modules only. An import with no `.olean` is skipped: the import itself fails later, running
+nothing. -/
+unsafe def initializerImport (libDir : System.FilePath) (imports : List Name) :
+    IO (Option Name) := do
+  let mut todo := imports
+  let mut seen : NameSet := {}
+  while !todo.isEmpty do
+    let m := todo.head!
+    todo := todo.tail
+    if seen.contains m then continue
+    seen := seen.insert m
+    let olean? ← try pure (some (← findOLean m)) catch _ => pure none
+    let some olean := olean? | continue
+    unless (← olean.pathExists) && (← isUnder libDir olean) do continue
+    if (← registersInitializer olean) then return some m
+    let parts ← readModuleDataParts #[olean]
+    for (data, _) in parts do
+      todo := todo ++ (data.imports.toList.map (·.module))
+  return none
+
+/-- Refuse, before any mode that enables initializers, a module whose import closure carries a
+request- or project-built `.olean` that registers an initializer. A build can install one (a Mathlib
+tactic configuration evaluates code at elaboration), and it would then run, with that code's
+stdout and exit status, inside the mode. Prints `<mode>: <module>: imports <M>, which registers an
+initializer` and returns true when it refuses. -/
+unsafe def refusesInitializerImport (root : String) (mode : String) (module : Name)
+    (imports : List Name) : IO Bool := do
+  let libDir := System.FilePath.mk root / ".lake" / "build" / "lib" / "lean"
+  match ← initializerImport libDir imports with
+  | some m =>
+    IO.println s!"{mode}: {module}: imports {m}, which registers an initializer"
+    return true
+  | none => return false
+
 /-- Lake puts required packages before the root package on `LEAN_PATH`, so a lookup by module
 name can resolve to a package's module of the same name. Bind the module to the project by path
 instead: its `.olean` must lie under `<root>/.lake/build/lib/lean/` and, for the source modes, its
@@ -1220,6 +1320,13 @@ unsafe def main (args : List String) : IO UInt32 := do
     return ← checkForbiddenNames (module :: rest)
   unless (← requireInProject root src mode mod) do
     return 1
+  -- Every mode that enables initializers first refuses an import closure that registers one.
+  if ["syntax", "challenge", "challenge-pre", "candidate-pre"].contains mode then
+    let path ← findLean (← getSrcSearchPath) mod
+    let (header, _, _) ← Parser.parseHeader
+      (Parser.mkInputContext (← IO.FS.readFile path) path.toString)
+    if ← refusesInitializerImport root mode mod ((Elab.headerToImports header).toList.map (·.module)) then
+      return 1
   match mode with
   | "replay" =>
     try

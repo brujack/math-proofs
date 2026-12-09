@@ -20,11 +20,14 @@ scripts/check-proofs.sh   the proof-integrity gate (make check-proofs): stage 1,
 scripts/CheckProofs.lean  the Lean program check-proofs.sh and fidelity.sh run (replay, axioms, syntax, challenge-pre, challenge modes)
 scripts/fidelity.sh    the statement-fidelity gate (make fidelity): preflight, challenge checks, then lake comparator in bwrap
 <project>/challenge/   <Lib>Challenge.lean, the operator-reviewed headline statements; <project>/comparator.json beside it
+<project>/forbidden.json  the reviewed citation ban: constants a proof of that project may not reach (stage 1 requires one per project)
+worker/                the Lean worker (ADR-0006): lean_worker.py, pipeline.py, sandbox.py, settings.json, README.md, DEPLOY.md
+scripts/worker_client.py  the worker's client (health, check, prove, selftest)
 scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (make lint-workflows)
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
-tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) and tests/fixtures/fidelity-probes/ (the core-only fidelity probe project) are the only Lean source outside a project and scripts/CheckProofs.lean;
+tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) tests/fixtures/fidelity-probes/ (the core-only fidelity probe project), tests/fixtures/worker-probes/ and tests/fixtures/worker-fixture/ (the worker's core-only projects) are the only Lean source outside a project and scripts/CheckProofs.lean;
                        tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable (a test refuses any other sizing)
 tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
@@ -57,6 +60,14 @@ make test            # lint, test-hooks, test-python, fidelity, build, then chec
 `make build` with no declared library prints `make build: 0 libraries; nothing to build`. Otherwise it needs elan and fails closed without it; the toolchain comes from `lean-toolchain`.
 
 Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.1.411, pyyaml 6.0.3). Create `.venv` with `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`, and run gates and commits with `.venv/bin` first on `PATH`.
+
+## Citation ban and the Lean worker
+
+- `<project>/forbidden.json` is `{"forbidden": {<constant>: <declaring module>}}`. `make check-proofs` runs `scripts/CheckProofs.lean`'s `forbidden-names` mode (each listed constant must exist in its module) and its `forbidden` mode (no module's constants may reach a listed one, walked through the transitive closure). A change to a `forbidden.json` is a reviewed file like a challenge (ADR-0006).
+- `CheckProofs.lean`'s `candidate-pre` and `candidate` modes serve the worker: `candidate-pre` is an advisory pre-pass, `candidate` checks the target's type, axioms and forbidden closure. Each prints `<mode>: <constant or module>: <reason>` per refusal and exits 1.
+- `worker/` is a deployed checking service (ADR-0006); a `pass` certifies the target only, and anything it closes still goes through `make fidelity` and `make check-proofs`. Read `worker/README.md` before using it and `worker/DEPLOY.md` before changing it.
+- `scripts/worker_client.py` reads `MATH_PROOFS_WORKER_URL` (default `http://127.0.0.1:8082`). `worker_client.py prove` blocks for the whole job: run it in the background. `check` and `prove` never write the tree; `prove --apply` is the one write.
+- No workflow names `MATH_PROOFS_WORKER_URL`, `lean_worker` or `8082`, and nothing in `worker/` may use a third-party package. `tests/test_worker_hygiene.py` pins both.
 
 ## Rigor rules
 

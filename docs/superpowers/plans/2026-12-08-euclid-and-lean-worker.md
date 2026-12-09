@@ -390,10 +390,44 @@ Tests, RED first, against a stub HTTP server:
 
 **Interfaces:** Consumes Task 4's `euclid/Euclid/Basic.lean` and Task 8's API.
 
-### Task 10: ADR-0006, CLAUDE.md, worker docs and hygiene tests
+### Task 10: Sandbox refactor and self-test follow-ups
 
 ```yaml-task
 id: 10
+description: Clear PLR0913 in worker/sandbox.py with parameter objects, make sandbox.probe bind the probe's directory and route the R21 probe test through it, and meet amended R29 (fixture-based self-test, 90 s budget, crash is a failure, stale /health reports false)
+role: executor
+model: sonnet
+tdd: required
+requirements: [R16, R21, R29]
+acceptance:
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker*.py' -q
+    exit_code: 0
+  - cmd: ruff check --select PLR0913,C901,PLR0912,PLR0915 worker tests/test_worker.py tests/test_worker_sandbox.py
+    exit_code: 0
+  - cmd: make test
+    exit_code: 0
+max_retries: 3
+files_touched:
+  - worker/sandbox.py
+  - worker/pipeline.py
+  - worker/lean_worker.py
+  - tests/test_worker_sandbox.py
+  - tests/test_worker.py
+depends_on: [9]
+```
+
+Spliced in during execution (2026-12-09): Tasks 6 to 8 left eight `sandbox.py` functions over five arguments, which `maintainability-review` holds, and the Task 8 reviews left R29 gaps.
+
+- **PLR0913:** introduce parameter objects (e.g. a run spec bundling argv, binds, timeout and limits) so every call site passes fewer, cohesive things. No `**kwargs`/`*args` and no `noqa`.
+- **Probe:** `sandbox.probe` binds the probe file's directory, as the pipeline binds inputs; `tests/test_worker.py`'s `run_probe` calls `sandbox.probe` and its copied `_PROBE_SCRIPT` is deleted. Keep the mutation check that a writable bind flips the marker assertion.
+- **R29 (amended):** the self-test compiles and replays `tests/fixtures/worker-fixture/`'s known-good module instead of the inline fixture; one run has a 90 s total budget; a timeout or exception caches a failed result; `/health` reports `sandbox_ok: false` once the result is over 180 s old. Tests: a test that the refresh loop survives an exception; a stale `/health`; a run over budget.
+
+---
+
+### Task 11: ADR-0006, CLAUDE.md, worker docs and hygiene tests
+
+```yaml-task
+id: 11
 description: ADR-0006 + index (R24), CLAUDE.md (R25), worker/DEPLOY.md and worker/README.md (R11, R26), and tests pinning R19 (no 'workstation'), R22 (no workflow reference) and R23 (imports)
 role: executor
 model: sonnet
@@ -414,7 +448,7 @@ files_touched:
   - worker/DEPLOY.md
   - worker/README.md
   - tests/test_worker_hygiene.py
-depends_on: [9]
+depends_on: [10]
 ```
 
 **Hygiene tests, written RED first** (the test file exists before the docs):

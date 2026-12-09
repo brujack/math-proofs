@@ -355,6 +355,19 @@ theorem target : 1 + 2 = 2 + 1 := helper 1 2
 FORBIDDEN_ALIAS = """theorem myAdd : ∀ a b : Nat, a + b = b + a := @Nat.add_comm
 theorem viaAlias : 1 + 2 = 2 + 1 := myAdd 1 2
 """
+# Listed constants the module declares itself, each cited by two later constants: walking a listed
+# one must not hide the citations from either. The program visits a module's constants in hash
+# order, not source order, so eight groups make some listed constant come before its citers.
+FORBIDDEN_GROUPS = range(8)
+FORBIDDEN_ORDER = "".join(
+    f"theorem x{i} : True := trivial\ntheorem y{i} : True := x{i}\n"
+    f"theorem z{i} : True := x{i}\n"
+    for i in FORBIDDEN_GROUPS
+)
+# Reachable only through a type: the optParam default sits in the constructor's type.
+FORBIDDEN_TYPE_ONLY = """inductive Cites : Prop
+  | mk (h : 1 + 2 = 2 + 1 := Nat.add_comm 1 2)
+"""
 FORBIDDEN_MODULE = "Init.Data.Nat.Basic"
 
 
@@ -973,6 +986,32 @@ CASES = {
             ),
         ],
     },
+    "forbidden_listed_in_module": {
+        "files": {"Probe.lean": FORBIDDEN_ORDER},
+        "checks": [
+            Check(
+                mode="forbidden",
+                rc=1,
+                wants=tuple(
+                    f"forbidden: {c}{i} reaches x{i}"
+                    for i in FORBIDDEN_GROUPS
+                    for c in "yz"
+                ),
+                args=tuple(f"x{i}" for i in FORBIDDEN_GROUPS),
+            ),
+        ],
+    },
+    "forbidden_type_only": {
+        "files": {"Probe.lean": FORBIDDEN_TYPE_ONLY},
+        "checks": [
+            Check(
+                mode="forbidden",
+                rc=1,
+                wants=("forbidden: Cites reaches Nat.add_comm",),
+                args=("Nat.add_comm",),
+            ),
+        ],
+    },
     "forbidden_alias": {
         "files": {"Probe.lean": FORBIDDEN_ALIAS},
         "checks": [
@@ -1023,6 +1062,13 @@ CASES = {
             ),
             Check(
                 mode="forbidden-names", module="Nat.add_comm", rc=1, wants=("pairs",)
+            ),
+            Check(
+                mode="forbidden-names",
+                module="Nat.add_comm",
+                rc=1,
+                wants=("forbidden: unknown module No.Such.Module",),
+                args=("No.Such.Module",),
             ),
         ],
     },

@@ -3,7 +3,7 @@
 #
 # The proof-integrity gate. Runs the checker's structure stage, builds the libraries with
 # `lake build --wfail`, then runs `replay`, `axioms` and `syntax` of CheckProofs.lean once per
-# module, as three separate processes, then `forbidden` (R6) from `<srcDir>/forbidden.json`, after
+# module, as three separate processes, then `forbidden` (R5, R6) from `<srcDir>/forbidden.json`, after
 # one `forbidden-names` run per library. `axioms` runs even after a green build because a
 # `#guard_msgs` can hide a `sorry` from `--wfail`. Every git and lake call has the four GIT_*
 # variables unset: a hook run from a worktree exports them and lake once rewrote origin (ADR-0001).
@@ -291,8 +291,9 @@ check_built_inventory() {
 }
 
 # Prints `<name> <module>` per entry of `<srcDir>/forbidden.json` (R6). A missing file is an empty
-# list (stage 1 requires the file); a file that is not `{"forbidden": {<name>: <module>, ...}}`
-# fails, since a list that cannot be read must not read as an empty one.
+# list (stage 1 requires the file: R4, added by Task 3 in this PR); a file that is not
+# `{"forbidden": {<name>: <module>, ...}}` fails, since a list that cannot be read must not
+# read as an empty one.
 forbidden_entries() {
   local root="$1" srcdir="$2"
   local file="${root}/${srcdir%/}/forbidden.json"

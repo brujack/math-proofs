@@ -714,13 +714,17 @@ partial def reachedFrom (env : Environment) (listed : NameSet) (clean : NameSet)
     stack := stack.pop
     let some info := env.checked.get.find? n | continue
     for c in referencedBy info do
-      if visited.contains c || clean.contains c then continue
+      if visited.contains c then continue
       visited := visited.insert c
+      -- A listed name is a hit before it is a cache entry: a clean walk of a listed constant
+      -- declared in this module must not hide a later citation of it.
       if listed.contains c then
         hits := hits.push c
-      else
+      else if !clean.contains c then
         stack := stack.push c
-  let clean := if hits.isEmpty then visited.toList.foldl (·.insert ·) clean else clean
+  let clean := if hits.isEmpty then
+      visited.toList.foldl (fun acc n => if listed.contains n then acc else acc.insert n) clean
+    else clean
   return (hits.qsort Name.lt, clean)
 
 end CheckProofs
@@ -749,8 +753,9 @@ unsafe def checkForbidden (module : Name) (names : List String) : IO UInt32 := d
       found := true
   return if found then 1 else 0
 
-/-- `forbidden-names`: each `(name, module)` pair must be declared by its module. A module is
-imported once however many names it holds. -/
+/-- `forbidden-names`: each `(name, module)` pair must be declared by its module. A module that
+does not exist is reported and left out; the rest are imported in one call, so one environment is
+alive however many modules the list names. -/
 unsafe def checkForbiddenNames (args : List String) : IO UInt32 := do
   let rec pairs : List String → Except String (List (String × String))
     | [] => .ok []
@@ -763,14 +768,19 @@ unsafe def checkForbiddenNames (args : List String) : IO UInt32 := do
     IO.println "check-proofs: forbidden-names needs at least one <name> <module> pair"
     return 1
   let mut bad := false
-  let mut imported : List (String × Environment) := []
+  let mut existing : Array Import := #[]
+  let mut missing : List String := []
+  for module in (pairList.map (·.2)).eraseDups do
+    let found ← try discard <| findOLean module.toName; pure true catch _ => pure false
+    if found then
+      existing := existing.push { module := module.toName }
+    else
+      IO.println s!"forbidden: unknown module {module}"
+      missing := module :: missing
+      bad := true
+  let env ← importModules existing {} (loadExts := false)
   for (name, module) in pairList do
-    let env ← match imported.lookup module with
-      | some e => pure e
-      | none =>
-        let e ← importModules #[{module := module.toName}] {} (loadExts := false)
-        imported := (module, e) :: imported
-        pure e
+    if missing.contains module then continue
     let declaredHere := match env.getModuleIdx? module.toName, env.getModuleIdxFor? name.toName with
       | some a, some b => a == b
       | _, _ => false

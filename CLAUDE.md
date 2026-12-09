@@ -10,7 +10,7 @@ Formal proofs in Lean 4 with Mathlib. Sibling of the `math` repo: `math` compute
 lean-toolchain         Lean version, read by elan (pinned, bumped with Mathlib)
 lakefile.toml          Lake project; Mathlib pinned to a commit; one [[lean_lib]] per project
 lake-manifest.json     resolved dependency revisions (committed)
-<project>/             one per project, kebab-case: <Lib>.lean, README.md, CLAUDE.md (none yet)
+<project>/             one per project, kebab-case: <Lib>.lean, README.md, CLAUDE.md
 scripts/               check_project_readmes.py (checker), forbidden_tokens.py (the stage-1 token filter,
                        stdlib only), render_project_files.py (renderer),
                        claude_md_budget.py, pre_push_plan.py (planner), checker_api.py (typed checker

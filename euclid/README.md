@@ -6,7 +6,7 @@ Euclid's theorem in Lean 4: there are infinitely many primes. Back to the [root]
 
 ## What it proves
 
-For every natural number `n` there is a prime `p` with `n < p`. Three forms are proved: that statement, the set of primes is infinite, and Mathlib's own `Nat.exists_infinite_primes` statement. The proof does not cite Mathlib's proof or anything that reaches it.
+For every natural number `n` there is a prime `p` with `n < p`. Four forms are proved: that statement, the set of primes is infinite, and the statements of Mathlib's `Nat.exists_infinite_primes` and `Nat.infinite_setOfPred_prime`. The proof does not cite Mathlib's proof or anything that reaches it.
 
 ## Quick start
 
@@ -22,11 +22,15 @@ Let `n` be a natural number and `p` the least prime factor of `n! + 1`. Such a f
 
 ### What it rests on
 
+Main lemmas:
+
 - `Nat.minFac_prime`: the least factor of a number other than 1 is prime.
 - `Nat.minFac_dvd`: the least factor divides the number.
 - `Nat.dvd_factorial`: a positive `m ≤ n` divides `n!`.
 - `Nat.Prime.not_dvd_one`: no prime divides 1.
-- `Set.infinite_of_not_bddAbove`: a set of naturals with no upper bound is infinite.
+- `Nat.dvd_add_right`: a divisor of one summand divides the sum exactly when it divides the other.
+- `Nat.factorial_pos`: `n!` is positive.
+- `Set.infinite_of_not_bddAbove` and `not_bddAbove_iff`: a set of naturals with no upper bound is infinite.
 
 ## The proof in Lean
 
@@ -37,6 +41,7 @@ Let `n` be a natural number and `p` the least prime factor of `n! + 1`. Such a f
 | 1 | A prime above every `n`, from `n! + 1` | `Euclid/Basic.lean:Euclid.exists_prime_gt` |
 | 2 | The set of primes is infinite | `Euclid/Basic.lean:Euclid.infinite_primes` |
 | 3 | Mathlib's statement of the same fact | `Euclid/Basic.lean:Euclid.mathlib_form` |
+| 4 | Mathlib's set-infinite statement | `Euclid/Basic.lean:Euclid.infinite_primes_mathlib_form` |
 
 ## Axioms
 
@@ -44,7 +49,11 @@ The proofs use only `propext`, `Quot.sound` and `Classical.choice`; `make check-
 
 ## Statement fidelity
 
-The three headline statements live in `challenge/EuclidChallenge.lean` and were reviewed by the operator; `make fidelity LIB=Euclid` checks the proofs match them. `Euclid.mathlib_form` has Mathlib's type by `type_of%`. `Euclid.exists_prime_gt_zero`, `Euclid.exists_prime_gt_ten` and `Euclid.primes_not_bounded` are sanity checks. `forbidden.json` bans citing `Nat.exists_infinite_primes` and the lemmas that prove it.
+The four headline statements live in `challenge/EuclidChallenge.lean` and are signed off by the operator's review of the PR that adds them; `make fidelity LIB=Euclid` checks the proofs match them. `Euclid.mathlib_form` and `Euclid.infinite_primes_mathlib_form` have Mathlib's types by `type_of%`, and statement fidelity rests on those two converses plus the operator's reading of the challenge.
+
+`Euclid.exists_prime_gt_zero`, `Euclid.exists_prime_gt_ten` and `Euclid.primes_not_bounded` are derived corollaries of the headline, kept because the gate requires them; they do not check the statement independently. `Euclid.prime_eleven`, `Euclid.not_prime_one` and `Euclid.not_prime_zero` are independent witnesses, proved by `norm_num`, that `Nat.Prime` means what a reader expects.
+
+`forbidden.json` bans citing `Nat.exists_infinite_primes` and the lemmas that prove it.
 
 ## Build and test
 

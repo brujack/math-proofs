@@ -127,7 +127,7 @@ GOLDEN = (
     ("+ native", True),
     ("+native", True),
     ("native := 1", True),
-    ("1native_decide", True),
+    ("λnative_decide", True),  # a Unicode letter is a left boundary, deliberately
     ("anative :=", False),
     ("native", False),
     ("nativeX", False),

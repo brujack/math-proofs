@@ -36,7 +36,7 @@ from urllib.parse import unquote, urlsplit
 import tomllib
 
 # `python3 -I` puts no script directory on sys.path, so the repo root goes on first.
-# Ruff exempts only an import that directly follows the insert, so REPO_ROOT comes after.
+# E402: no non-import statement may precede the import, so REPO_ROOT comes after.
 # A duplicate entry when an importer already added the root is harmless.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.forbidden_tokens import FORBIDDEN_RE

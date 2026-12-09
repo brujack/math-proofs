@@ -140,10 +140,15 @@ class Client:
                 getattr(err, "reason", None), TimeoutError
             ):
                 raise self._timeout(timeout, timeout_code) from err
-            raise ClientError(
-                EXIT_NO_WORKER,
-                f"no lean worker at {self.url}: set {URL_ENV} (worker/DEPLOY.md)",
-            ) from err
+            raise self._lost(path, err, timeout_code) from err
+
+    def _lost(self, path: str, err: Exception, code: int) -> ClientError:
+        """No answer at all: no worker for /health, a worker that went away after it."""
+        if code == EXIT_NO_WORKER:
+            return self._timeout(0.0, code)
+        return ClientError(
+            code, f"lean worker at {self.url} stopped answering during {path}: {err}"
+        )
 
     def _timeout(self, timeout: float, code: int) -> ClientError:
         if code == EXIT_NO_WORKER:
@@ -356,6 +361,8 @@ def _body_span(text: str, theorem: str) -> tuple[int, int] | None:
     stop = _DECL_END.search(view, found[0].end())
     limit = stop.start() if stop else len(view)
     assign = _top_level_assign(view, found[0].end(), limit) + len(":=")
+    if not view[assign:limit].strip():
+        raise ValueError("the body is empty: it starts in column 0")
     return assign, assign + len(view[assign:limit].rstrip())
 
 
@@ -391,6 +398,10 @@ def _is_plain(path: Path, root: Path, rel: Path) -> bool:
     return path.resolve() == root / rel
 
 
+def _note_skipped(path: Path) -> None:
+    print(f"worker_client.py: skipped symlink {path}", file=sys.stderr)
+
+
 def _solution_files(root: Path) -> dict[str, str]:
     real = root.resolve()
     files: dict[str, str] = {}
@@ -400,9 +411,14 @@ def _solution_files(root: Path) -> dict[str, str]:
             continue
         if _is_plain(path, real, rel):
             files[rel.as_posix()] = _read_raw(path)
+        else:
+            _note_skipped(path)
     forbidden = root / "forbidden.json"
-    if forbidden.is_file() and _is_plain(forbidden, real, Path("forbidden.json")):
-        files["forbidden.json"] = _read_raw(forbidden)
+    if forbidden.is_file():
+        if _is_plain(forbidden, real, Path("forbidden.json")):
+            files["forbidden.json"] = _read_raw(forbidden)
+        else:
+            _note_skipped(forbidden)
     return files
 
 

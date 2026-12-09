@@ -74,6 +74,8 @@ class StubWorker:
                 body = json.loads(raw) if raw else {}
                 stub.calls.append((method, self.path, body))
                 status, payload = stub.respond(method, self.path, body)
+                if status == 0:  # drop the connection without answering
+                    return
                 data = (
                     payload
                     if isinstance(payload, bytes)
@@ -789,6 +791,38 @@ class BodyLocatingTest(ClientCase):
                 self.assertEqual(self.stub.posts(), [])
                 shutil.rmtree(root)
 
+    def test_character_literals_hold_no_brackets(self) -> None:
+        root = self.custom_project("theorem t : '(' ≠ 'a' := by decide\n")
+        self.assertEqual(self.sent_main(root), "theorem t : '(' ≠ 'a' := sorry\n")
+
+    def test_a_body_starting_in_column_0_is_refused_and_nothing_is_written(
+        self,
+    ) -> None:
+        for text in (
+            "theorem t : True :=\ntrivial\n",
+            "theorem t : True :=\n\ntrivial\n",
+        ):
+            with self.subTest(text=text):
+                root = self.custom_project(text)
+                module = root / "Proj" / "Main.lean"
+                before = _digest(root)
+                code, _, err = self.run_cli(
+                    "check", str(root), "t", self.candidate_file()
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("cannot locate the body of t in Proj/Main.lean", err)
+                self.reply_prove = (
+                    200,
+                    {"status": "closed", "proof": "trivial", "log": []},
+                )
+                code, _, err = self.run_cli("prove", str(root), "t", "--apply")
+                self.assertEqual(code, 2)
+                self.assertIn("cannot locate the body of t in Proj/Main.lean", err)
+                self.assertEqual(self.stub.posts(), [])
+                self.assertEqual(_digest(root), before)
+                self.assertEqual(module.read_text("utf-8"), text)
+                shutil.rmtree(root)
+
     def test_a_theorem_with_no_assignment_is_refused_with_exit_2(self) -> None:
         root = self.custom_project("theorem t : 1 = 1\n")
         code, _, err = self.run_cli("check", str(root), "t", self.candidate_file())
@@ -821,6 +855,20 @@ class ProjectReadingTest(ClientCase):
         self.assertEqual(
             self.sent_files(project), {"forbidden.json", "WorkerFixture/Main.lean"}
         )
+
+    def test_a_symlinked_target_module_is_named_on_stderr(self) -> None:
+        project = self.fixture_copy()
+        main = project / "WorkerFixture" / "Main.lean"
+        outside = self.tmp / "Main.lean"
+        outside.write_text(main.read_text("utf-8"), encoding="utf-8")
+        main.unlink()
+        main.symlink_to(outside)
+        code, _, err = self.run_cli(
+            "check", str(project), "headline", self.candidate_file()
+        )
+        self.assertEqual(code, 2)
+        self.assertIn(f"skipped symlink {main}", err)
+        self.assertIn("declared in 0 files", err)
 
     def test_a_symlinked_forbidden_json_is_not_sent(self) -> None:
         project = self.fixture_copy()
@@ -872,6 +920,26 @@ class ReplyHandlingTest(ClientCase):
                 self.stub.respond = lambda m, p, b, raw=raw: (200, raw)
                 self.assertEqual(self.check_fixture()[0], 9)
                 self.assertEqual(self.run_cli("health")[0], 9)
+
+    def test_a_connection_lost_after_health_exits_9_naming_the_endpoint(self) -> None:
+        for path, argv in (
+            ("/check", ("check", "{p}", "headline", "{c}")),
+            ("/prove", ("prove", "{p}", "headline")),
+        ):
+            with self.subTest(path=path):
+                lost = (0, b"")
+                self.reply_check = self.reply_prove = lost
+                project = str(self.fixture_copy())
+                args = [a.format(p=project, c=self.candidate_file()) for a in argv]
+                code, _, err = self.run_cli(*args)
+                self.assertEqual(code, 9)
+                self.assertTrue(
+                    err.startswith(
+                        f"lean worker at {self.stub.url} stopped answering during {path}: "
+                    ),
+                    err,
+                )
+                self.assertNotIn("no lean worker", err)
 
     def test_ctrl_c_exits_130(self) -> None:
         with mock.patch.object(

@@ -341,6 +341,26 @@ class PlannerTable(unittest.TestCase):
                 ["comparator.json"],
                 ["stage1"],
             ),
+            (
+                "forbidden.json in a project",
+                ["euclid/forbidden.json"],
+                ["stage1", "fidelity euclid", "check-proofs"],
+            ),
+            (
+                "forbidden.json in an undeclared dir",
+                ["ghost/forbidden.json"],
+                ["stage1", "check-proofs"],
+            ),
+            (
+                "nested forbidden.json counts for its project",
+                ["euclid/sub/forbidden.json"],
+                ["stage1", "fidelity euclid", "check-proofs"],
+            ),
+            (
+                "forbidden.json at the root",
+                ["forbidden.json"],
+                ["stage1", "check-proofs"],
+            ),
             ("empty", [], []),
             ("unrelated", ["renovate.json"], []),
         ]

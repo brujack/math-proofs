@@ -188,6 +188,9 @@ def root_readme(projects: list[str]) -> str:
 """
 
 
+GOOD_FORBIDDEN = '{"forbidden": {}}\n'
+
+
 def good_comparator(lib: str, **changes: Any) -> str:
     """A `comparator.json` of the exact R4 shape for project library `lib`."""
     data: dict[str, Any] = {
@@ -278,6 +281,7 @@ class RepoCase(unittest.TestCase):
         self.write(challenge, "import Mathlib\n")
         self.track(challenge)
         self.write(f"{name}/comparator.json", good_comparator(lib))
+        self.write(f"{name}/forbidden.json", GOOD_FORBIDDEN)
         self.write(f"{name}/README.md", good_readme(name, lib))
         self.write(f"{name}/CLAUDE.md", f"# {name}\n")
         self.write(f".github/workflows/{name}.yml", f"name: {name}\n")
@@ -1109,6 +1113,107 @@ class ComparatorJsonTests(StructureCase):
         code, out, _ = self.run_main("--stage", "1")
         self.assertEqual(code, 1)
         self.assertIn(self.REL, out)
+
+
+class ForbiddenJsonTests(StructureCase):
+    """R4: `<project>/forbidden.json` is `{"forbidden": {<constant>: <module>, ...}}`."""
+
+    REL = "euclid/forbidden.json"
+
+    def put(self, text: str) -> None:
+        if not self.libs:
+            self.project("euclid")
+        self.write(self.REL, text)
+
+    def reasons(self) -> list[str]:
+        return [f for f in self.findings() if f.startswith(self.REL)]
+
+    def test_empty_table_passes(self) -> None:
+        self.put('{"forbidden": {}}')
+        self.assertEqual(self.findings(), [])
+
+    def test_populated_table_passes(self) -> None:
+        self.put('{"forbidden": {"Nat.foo": "Mathlib.Data.Nat.Foo"}}')
+        self.assertEqual(self.findings(), [])
+
+    def test_missing_file(self) -> None:
+        self.project("euclid")
+        (self.root / self.REL).unlink()
+        self.assertEqual(self.findings(), [f"{self.REL}: missing"])
+
+    def test_not_json(self) -> None:
+        self.put("{")
+        (finding,) = self.reasons()
+        self.assertTrue(finding.startswith(f"{self.REL}: is not valid JSON"), finding)
+
+    def test_not_an_object(self) -> None:
+        for text in ("[]", '"forbidden"', "null"):
+            with self.subTest(text=text):
+                self.put(text)
+                self.assertEqual(self.reasons(), [f"{self.REL}: is not a JSON object"])
+
+    def test_missing_key(self) -> None:
+        self.put("{}")
+        self.assertEqual(self.reasons(), [f"{self.REL}: key forbidden is missing"])
+
+    def test_extra_key(self) -> None:
+        self.put('{"forbidden": {}, "extra": 1}')
+        self.assertEqual(self.reasons(), [f"{self.REL}: key extra is not allowed"])
+
+    def test_wrong_key_is_both_missing_and_not_allowed(self) -> None:
+        self.put('{"forbiden": {}}')
+        self.assertEqual(
+            self.reasons(),
+            [
+                f"{self.REL}: key forbidden is missing",
+                f"{self.REL}: key forbiden is not allowed",
+            ],
+        )
+
+    def test_value_must_be_an_object(self) -> None:
+        want = f"{self.REL}: forbidden must be an object mapping names to modules"
+        for value in ("[]", '"x"', "null", "1", '[["a", "b"]]'):
+            with self.subTest(value=value):
+                self.put(f'{{"forbidden": {value}}}')
+                self.assertEqual(self.reasons(), [want])
+
+    def test_module_must_be_a_string(self) -> None:
+        for value in ("1", "null", "[]", '{"a": "b"}', "true"):
+            with self.subTest(value=value):
+                self.put(f'{{"forbidden": {{"Nat.foo": {value}}}}}')
+                self.assertEqual(
+                    self.reasons(),
+                    [f"{self.REL}: forbidden entry Nat.foo must name a module string"],
+                )
+
+    def test_each_bad_entry_is_reported(self) -> None:
+        self.put('{"forbidden": {"a": 1, "b": "ok", "c": null}}')
+        self.assertEqual(len(self.reasons()), 2)
+
+    def test_duplicate_key_is_refused(self) -> None:
+        self.put('{"forbidden": {"a": "M"}, "forbidden": {}}')
+        self.assertEqual(self.reasons(), [f"{self.REL}: duplicate key forbidden"])
+
+    def test_each_project_has_its_own_file(self) -> None:
+        self.project("euclid")
+        self.project("fermat-little")
+        (self.root / "fermat-little/forbidden.json").unlink()
+        self.assertEqual(self.findings(), ["fermat-little/forbidden.json: missing"])
+
+    def test_main_stage_1_exits_1_on_a_bad_file(self) -> None:
+        self.put("[]")
+        code, out, _ = self.run_main("--stage", "1")
+        self.assertEqual(code, 1)
+        self.assertIn(self.REL, out)
+
+    def test_fixture_projects_carry_a_valid_file(self) -> None:
+        for name in ("fidelity-probes", "integrity-probes"):
+            with self.subTest(fixture=name):
+                text = (
+                    REPO_ROOT / "tests" / "fixtures" / name / "probe" / "forbidden.json"
+                ).read_text(encoding="utf-8")
+                self.put(text)
+                self.assertEqual(self.findings(), [])
 
 
 class LakefileKeyTests(StructureCase):

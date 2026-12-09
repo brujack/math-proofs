@@ -109,7 +109,7 @@ print_tail() {
 # differing from HEAD, untracked, ignored, or absent from HEAD. Fails when git cannot say.
 reviewed_changes() {
   local root="$1" project="$2"
-  local -a single=("${project}/comparator.json" lakefile.toml lake-manifest.json lean-toolchain)
+  local -a single=("${project}/comparator.json" "${project}/forbidden.json" lakefile.toml lake-manifest.json lean-toolchain)
   local -a reviewed=("${project}/challenge/" "${single[@]}")
   local path
   {

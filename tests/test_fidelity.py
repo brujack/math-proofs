@@ -41,6 +41,7 @@ STEP_TIMEOUT_SECONDS = 900
 CHALLENGE_REL = "probe/challenge/ProbeChallenge.lean"
 SOLUTION_REL = "probe/Probe.lean"
 COMPARATOR_REL = "probe/comparator.json"
+FORBIDDEN_REL = "probe/forbidden.json"
 
 CHALLENGE = (
     "/-- Addition of natural numbers is commutative. -/\n"
@@ -139,6 +140,12 @@ def copy_fixture(parent, name, challenge=None, solution=None):
 def edit_challenge_after_commit(project):
     with (project / CHALLENGE_REL).open("a", encoding="utf-8") as handle:
         handle.write("-- edited after commit\n")
+
+
+def edit_forbidden_after_commit(project):
+    (project / FORBIDDEN_REL).write_text(
+        '{"forbidden": {"Nat.add_comm": "Init.Data.Nat.Basic"}}\n', encoding="utf-8"
+    )
 
 
 def forging(weak_source):
@@ -406,6 +413,18 @@ CASES: dict[str, Case] = {
         wants=(
             "fidelity: probe: reviewed file changed: probe/challenge/ProbeChallenge.lean",
         ),
+        unwanted=("Your solution is okay!",),
+    ),
+    "uncommitted_forbidden_edit": Case(
+        rc=1,
+        setup=edit_forbidden_after_commit,
+        wants=("fidelity: probe: reviewed file changed: probe/forbidden.json",),
+        unwanted=("Your solution is okay!",),
+    ),
+    "forbidden_absent_from_head": Case(
+        rc=1,
+        prepare=lambda project: (project / FORBIDDEN_REL).unlink(),
+        wants=("fidelity: probe: reviewed file changed: probe/forbidden.json",),
         unwanted=("Your solution is okay!",),
     ),
     "forged_challenge_olean": Case(

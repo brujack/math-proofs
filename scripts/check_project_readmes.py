@@ -435,6 +435,42 @@ def _comparator_findings(root: Path, project: str, lib: str) -> list[str]:
     ]
 
 
+def _forbidden_findings(root: Path, project: str) -> list[str]:
+    """R4: `<project>/forbidden.json` is an object with exactly the key `forbidden`,
+    whose value maps constant names to module names, all strings (it may be empty)."""
+    where = f"{project}/forbidden.json"
+    try:
+        data = json.loads(
+            (root / where).read_text(encoding="utf-8"),
+            object_pairs_hook=_no_duplicate_keys,
+        )
+    except FileNotFoundError:
+        return [f"{where}: missing"]
+    except _DuplicateKeyError as err:
+        return [f"{where}: duplicate key {err.key}"]
+    except (OSError, ValueError) as err:
+        return [f"{where}: is not valid JSON: {err}"]
+    if not isinstance(data, dict):
+        return [f"{where}: is not a JSON object"]
+    findings = [] if "forbidden" in data else [f"{where}: key forbidden is missing"]
+    findings += [
+        f"{where}: key {key} is not allowed" for key in data if key != "forbidden"
+    ]
+    if "forbidden" not in data:
+        return findings
+    table = data["forbidden"]
+    if not isinstance(table, dict):
+        return [
+            *findings,
+            f"{where}: forbidden must be an object mapping names to modules",
+        ]
+    return findings + [
+        f"{where}: forbidden entry {name} must name a module string"
+        for name, module in table.items()
+        if not isinstance(module, str)
+    ]
+
+
 def _challenge_import_findings(root: Path, path: str) -> list[str]:
     """R3: every header import of a challenge file names Init, Std, Lean or Mathlib,
     in any module-system form."""
@@ -513,6 +549,7 @@ def _challenge_file_findings(
         else:
             findings.append(f"{path}: missing")
         findings += _comparator_findings(root, project, lib)
+        findings += _forbidden_findings(root, project)
     return findings
 
 

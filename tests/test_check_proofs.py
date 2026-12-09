@@ -382,7 +382,7 @@ CASES = {
     "forbidden_bad_entry": Case(
         files={"Probe.lean": CLEAN, "forbidden.json": FORBIDDEN_LIST_BAD_ENTRY},
         rc=1,
-        wants=("probe/forbidden.json", "name is not a Lean name"),
+        wants=("probe/forbidden.json", "name is not an ASCII Lean name"),
     ),
     "options_passed": Case(
         files={"Probe.lean": OPTION_DEPENDENT},

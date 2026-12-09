@@ -1,0 +1,493 @@
+"""Tests of worker/sandbox.py: the bwrap argv (R16), the runner (R17, R15), the
+allow-listed tar unpack, the R29 self-test and the sandbox-probe support.
+
+The sandbox tests run the real /usr/bin/bwrap on this host. Without bwrap they skip
+with the remedy named, except under CI, where a missing bwrap is a failure.
+"""
+
+import io
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from worker import sandbox
+
+BWRAP = Path("/usr/bin/bwrap")
+GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+MIB = 1024 * 1024
+SANDBOX_BASH = ["/usr/bin/bash", "-c"]
+
+
+def _toolchain() -> Path:
+    """The toolchain directory `lean` resolves to, as the worker computes it."""
+    out = subprocess.run(
+        ["lean", "--print-prefix"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    return Path(out.stdout.strip())
+
+
+def _lean_path() -> str:
+    env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+    out = subprocess.run(
+        ["lake", "env", "printenv", "LEAN_PATH"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=REPO_ROOT,
+        env=env,
+        timeout=120,
+    )
+    return out.stdout.strip()
+
+
+def _require_bwrap() -> None:
+    if BWRAP.exists():
+        return
+    if "CI" in os.environ:
+        raise AssertionError("/usr/bin/bwrap is absent and CI is set")
+    raise unittest.SkipTest("/usr/bin/bwrap is absent: install the bubblewrap package")
+
+
+class SandboxCase(unittest.TestCase):
+    """Common fixture: a toolchain, the checkout and a base environment."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        _require_bwrap()
+        cls.toolchain = _toolchain()
+        cls.checkout = REPO_ROOT
+        cls.env = {
+            "LEAN_SYSROOT": str(cls.toolchain),
+            "LEAN_PATH": _lean_path(),
+            "LEAN_SRC_PATH": str(REPO_ROOT),
+            "PATH": f"{cls.toolchain}/bin:/usr/bin",
+        }
+
+    def sh(self, script: str, timeout_s: float = 60) -> "sandbox.RunResult":
+        argv = sandbox.bwrap_argv(
+            self.toolchain, self.checkout, [], self.env, [*SANDBOX_BASH, script]
+        )
+        return sandbox.run(argv, timeout_s)
+
+
+class ArgvTest(unittest.TestCase):
+    def test_exact_argv(self) -> None:
+        tc, co = Path("/tc"), Path("/co")
+        env = {
+            "PATH": "/tc/bin:/usr/bin",
+            "LEAN_SRC_PATH": "/src",
+            "LEAN_PATH": "/built",
+            "LEAN_SYSROOT": "/tc",
+        }
+        got = sandbox.bwrap_argv(
+            tc, co, [Path("/in/a"), Path("/in/b")], env, ["lean", "x"]
+        )
+        want = [
+            "/usr/bin/bwrap", "--clearenv", "--unshare-all", "--new-session",
+            "--die-with-parent", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib64",
+            "/lib64", "--size", "67108864", "--tmpfs", "/home",
+            "--ro-bind", "/tc", "/tc", "--ro-bind", "/co", "/co",
+            "--size", "67108864", "--tmpfs", "/run",
+            "--size", "536870912", "--tmpfs", "/tmp",
+            "--proc", "/proc", "--dev", "/dev",
+            "--size", "1048576", "--tmpfs", "/dev/shm",
+            "--remount-ro", "/dev", "--remount-ro", "/",
+            "--ro-bind", "/in/a", "/in/a", "--ro-bind", "/in/b", "/in/b",
+            "--setenv", "LEAN_SYSROOT", "/tc", "--setenv", "LEAN_PATH", "/built",
+            "--setenv", "LEAN_SRC_PATH", "/src", "--setenv", "PATH", "/tc/bin:/usr/bin",
+            "lean", "x",
+        ]  # fmt: skip
+        self.assertEqual(got, want)
+
+    def test_no_writable_bind(self) -> None:
+        argv = sandbox.bwrap_argv(Path("/tc"), Path("/co"), [], _ENV, ["true"])
+        for flag in (
+            "--bind",
+            "--bind-try",
+            "--dev-bind",
+            "--overlay-src",
+            "--rw-overlay",
+        ):
+            self.assertNotIn(flag, argv)
+
+    def test_bwrap_path_is_injectable(self) -> None:
+        argv = sandbox.bwrap_argv(
+            Path("/tc"), Path("/co"), [], _ENV, ["true"], bwrap="/bin/false"
+        )
+        self.assertEqual(argv[0], "/bin/false")
+
+    def test_missing_env_key_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            sandbox.bwrap_argv(Path("/tc"), Path("/co"), [], {"PATH": "/x"}, ["true"])
+
+    def test_extra_env_key_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            sandbox.bwrap_argv(
+                Path("/tc"), Path("/co"), [], {**_ENV, "HOME": "/h"}, ["true"]
+            )
+
+
+_ENV = {
+    "LEAN_SYSROOT": "/tc",
+    "LEAN_PATH": "/b",
+    "LEAN_SRC_PATH": "/s",
+    "PATH": "/usr/bin",
+}
+
+
+class MountTest(SandboxCase):
+    def test_writes_to_read_only_mounts_fail(self) -> None:
+        for path in ("/", "/dev", "/usr", str(self.toolchain), str(self.checkout)):
+            with self.subTest(path=path):
+                r = self.sh(f"touch {path}/x")
+                self.assertNotEqual(r.rc, 0)
+
+    def test_dev_shm_write_past_the_cap_fails(self) -> None:
+        self.assertEqual(self.sh("head -c 524288 /dev/zero > /dev/shm/a").rc, 0)
+        r = self.sh("head -c 2097152 /dev/zero > /dev/shm/a")
+        self.assertNotEqual(r.rc, 0)
+
+    def test_tmp_home_run_are_writable_within_size(self) -> None:
+        for path in ("/tmp", "/home", "/run"):
+            with self.subTest(path=path):
+                r = self.sh(f"head -c 1048576 /dev/zero > {path}/a && test -s {path}/a")
+                self.assertEqual(r.rc, 0, r.stderr)
+
+    def test_home_cap_is_64_mib(self) -> None:
+        r = self.sh("head -c 100000000 /dev/zero > /home/a")
+        self.assertNotEqual(r.rc, 0)
+
+    def test_host_path_is_not_visible_or_writable(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d) / "marker"
+            r = self.sh(f"mkdir -p {d} && touch {marker}")
+            self.assertFalse(marker.exists(), r.stderr)
+
+    def test_environment_is_cleared(self) -> None:
+        r = self.sh("printf '%s' \"${HOME-unset}|${USER-unset}|$LEAN_SYSROOT\"")
+        self.assertEqual(r.stdout.decode(), f"unset|unset|{self.toolchain}")
+
+
+class RunTest(SandboxCase):
+    def test_returns_rc_stdout_stderr(self) -> None:
+        r = self.sh("printf out; printf err >&2; exit 3")
+        self.assertEqual((r.rc, r.stdout, r.stderr), (3, b"out", b"err"))
+        self.assertFalse(r.timed_out)
+        self.assertFalse(r.cancelled)
+
+    def test_fsize_limit_stops_a_256_mib_file(self) -> None:
+        under = self.sh("dd if=/dev/zero of=/tmp/f bs=1M count=200 status=none")
+        self.assertEqual(under.rc, 0, under.stderr)
+        over = self.sh("dd if=/dev/zero of=/tmp/f bs=1M count=300 status=none")
+        self.assertNotEqual(over.rc, 0)
+
+    def test_stdout_cap_kills_and_flags(self) -> None:
+        r = sandbox.run(["/usr/bin/yes"], 60, stdout_cap=MIB)
+        self.assertTrue(r.stdout_overflow)
+        self.assertLessEqual(len(r.stdout), MIB)
+        self.assertNotIn(r.rc, (0,))
+
+    def test_timeout_kills_and_leaves_no_survivor(self) -> None:
+        marker = f"sbx-survivor-{os.getpid()}-{time.monotonic_ns()}"
+        started = time.monotonic()
+        r = self.sh(f"setsid sleep 30 {marker} & sleep 30", timeout_s=1)
+        elapsed = time.monotonic() - started
+        self.assertTrue(r.timed_out)
+        self.assertFalse(r.cancelled)
+        self.assertLess(elapsed, 10)
+        time.sleep(0.5)
+        pg = subprocess.run(
+            ["pgrep", "-f", marker], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(pg.stdout.strip(), "")
+
+    def test_cancel_through_the_event(self) -> None:
+        cancel = threading.Event()
+        argv = sandbox.bwrap_argv(
+            self.toolchain, self.checkout, [], self.env, [*SANDBOX_BASH, "sleep 30"]
+        )
+        timer = threading.Timer(0.5, cancel.set)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        started = time.monotonic()
+        r = sandbox.run(argv, 60, cancel)
+        self.assertTrue(r.cancelled)
+        self.assertFalse(r.timed_out)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_preset_cancel_kills_immediately(self) -> None:
+        cancel = threading.Event()
+        cancel.set()
+        r = sandbox.run(["/usr/bin/sleep", "30"], 60, cancel)
+        self.assertTrue(r.cancelled)
+
+
+def _tar(
+    members: list[tuple[str, bytes]], extra: list[tarfile.TarInfo] | None = None
+) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        for info in extra or []:
+            tf.addfile(info)
+    return buf.getvalue()
+
+
+def _link(name: str, kind: bytes, target: str) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.type = kind
+    info.linkname = target
+    return info
+
+
+class UnpackTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dest = Path(tmp.name)
+        self.budget = sandbox.UnpackBudget()
+
+    def unpack(self, stream: bytes, module: str = "Euclid/Basic") -> list[Path]:
+        return sandbox.unpack(stream, module, self.dest, self.budget)
+
+    def refused(self, stream: bytes, module: str = "Euclid/Basic") -> str:
+        with self.assertRaises(sandbox.UnpackRefused) as cm:
+            self.unpack(stream, module)
+        self.assertEqual(
+            list(self.dest.rglob("*")), [], "a refused stream must leave no file"
+        )
+        return cm.exception.reason
+
+    def test_valid_unpack_writes_every_allowed_suffix(self) -> None:
+        names = [
+            f"Euclid/Basic{s}"
+            for s in (
+                ".olean",
+                ".olean.private",
+                ".olean.server",
+                ".ilean",
+                ".ir",
+                ".ir.sig",
+                ".c",
+            )
+        ]
+        got = self.unpack(_tar([(n, n.encode()) for n in names]))
+        self.assertEqual(sorted(got), sorted(self.dest / n for n in names))
+        for n in names:
+            self.assertEqual((self.dest / n).read_bytes(), n.encode())
+            self.assertTrue((self.dest / n).is_file())
+        self.assertEqual(self.budget.files, 7)
+        self.assertEqual(self.budget.bytes, sum(len(n) for n in names))
+
+    def test_empty_stream_is_valid(self) -> None:
+        self.assertEqual(self.unpack(_tar([])), [])
+
+    def test_symlink_refused(self) -> None:
+        self.refused(
+            _tar([], [_link("Euclid/Basic.olean", tarfile.SYMTYPE, "/etc/passwd")])
+        )
+
+    def test_hardlink_refused(self) -> None:
+        self.refused(_tar([], [_link("Euclid/Basic.olean", tarfile.LNKTYPE, "x")]))
+
+    def test_device_and_fifo_refused(self) -> None:
+        for kind in (tarfile.CHRTYPE, tarfile.BLKTYPE, tarfile.FIFOTYPE):
+            with self.subTest(kind=kind):
+                self.refused(_tar([], [_link("Euclid/Basic.olean", kind, "")]))
+
+    def test_directory_member_refused(self) -> None:
+        self.refused(_tar([], [_link("Euclid", tarfile.DIRTYPE, "")]))
+
+    def test_dotdot_refused(self) -> None:
+        self.refused(_tar([("../Euclid/Basic.olean", b"x")]))
+        self.refused(_tar([("Euclid/../Euclid/Basic.olean", b"x")]))
+
+    def test_absolute_path_refused(self) -> None:
+        self.refused(_tar([("/Euclid/Basic.olean", b"x")]))
+
+    def test_other_module_refused(self) -> None:
+        self.assertIn(
+            "Mathlib/X.olean", self.refused(_tar([("Mathlib/X.olean", b"x")]))
+        )
+
+    def test_other_suffix_refused(self) -> None:
+        self.refused(_tar([("Euclid/Basic.lean", b"x")]))
+        self.refused(_tar([("Euclid/Basic.olean.bak", b"x")]))
+        self.refused(_tar([("Euclid/Basic", b"x")]))
+
+    def test_dot_slash_prefix_refused(self) -> None:
+        self.refused(_tar([("./Euclid/Basic.olean", b"x")]))
+
+    def test_overwrite_of_an_existing_file_refused(self) -> None:
+        self.unpack(_tar([("Euclid/Basic.olean", b"first")]))
+        with self.assertRaises(sandbox.UnpackRefused):
+            self.unpack(_tar([("Euclid/Basic.olean", b"second")]))
+        self.assertEqual((self.dest / "Euclid/Basic.olean").read_bytes(), b"first")
+
+    def test_overwrite_through_a_planted_symlink_refused(self) -> None:
+        (self.dest / "Euclid").mkdir()
+        outside = self.dest / "outside"
+        (self.dest / "Euclid/Basic.olean").symlink_to(outside)
+        with self.assertRaises(sandbox.UnpackRefused):
+            self.unpack(_tar([("Euclid/Basic.olean", b"x")]))
+        self.assertFalse(outside.exists())
+
+    def test_duplicate_member_in_one_stream_refused(self) -> None:
+        self.refused(_tar([("Euclid/Basic.olean", b"a"), ("Euclid/Basic.olean", b"b")]))
+
+    def test_stream_over_cap_refused(self) -> None:
+        with self.assertRaises(sandbox.UnpackRefused):
+            self.unpack(b"\0" * (sandbox.STREAM_CAP + 1))
+
+    def test_stream_at_cap_is_not_refused_for_size(self) -> None:
+        # An all-zero stream at the cap is a valid empty archive: size alone is not refused.
+        self.assertEqual(self.unpack(b"\0" * sandbox.STREAM_CAP), [])
+
+    def test_garbage_stream_refused(self) -> None:
+        self.refused(b"this is not a tar archive" * 100)
+
+    def test_candidate_byte_total_cap_is_shared_across_builds(self) -> None:
+        self.budget.bytes = sandbox.CANDIDATE_BYTES_CAP - 3
+        self.refused(_tar([("Euclid/Basic.olean", b"abcd")]))
+        self.assertEqual(self.budget.bytes, sandbox.CANDIDATE_BYTES_CAP - 3)
+        self.unpack(_tar([("Euclid/Basic.olean", b"abc")]))
+        self.assertEqual(self.budget.bytes, sandbox.CANDIDATE_BYTES_CAP)
+
+    def test_candidate_file_cap_is_shared_across_builds(self) -> None:
+        self.budget.files = sandbox.CANDIDATE_FILES_CAP - 1
+        self.refused(_tar([("Euclid/Basic.olean", b"a"), ("Euclid/Basic.ilean", b"b")]))
+        self.unpack(_tar([("Euclid/Basic.olean", b"a")]))
+        self.assertEqual(self.budget.files, sandbox.CANDIDATE_FILES_CAP)
+
+    def test_member_header_size_counts_not_stream_length(self) -> None:
+        big = tarfile.TarInfo("Euclid/Basic.olean")
+        big.size = sandbox.CANDIDATE_BYTES_CAP + 1
+        stream = big.tobuf(tarfile.PAX_FORMAT) + b"\0" * 1024  # short data, header lies
+        with self.assertRaises(sandbox.UnpackRefused):
+            self.unpack(stream)
+        self.assertEqual(list(self.dest.rglob("*")), [])
+
+    def test_invalid_module_path_refused(self) -> None:
+        for bad in ("../X", "/X", "X/../Y", ""):
+            with self.subTest(bad=bad), self.assertRaises(sandbox.UnpackRefused):
+                self.unpack(_tar([]), bad)
+
+
+class SelfTestTest(SandboxCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+
+    def self_test(
+        self,
+        bwrap: str = sandbox.BWRAP,
+        argv_builder: sandbox.ArgvBuilder | None = None,
+    ) -> tuple[bool, str]:
+        return sandbox.self_test(
+            self.state, self.toolchain, self.checkout, self.env, bwrap, argv_builder
+        )
+
+    def test_true_on_this_host(self) -> None:
+        ok, detail = self.self_test()
+        self.assertTrue(ok, detail)
+        self.assertEqual(detail, "")
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), [])
+
+    def test_false_when_bwrap_is_false(self) -> None:
+        ok, detail = self.self_test(bwrap="/bin/false")
+        self.assertFalse(ok)
+        self.assertIn("compile", detail)
+
+    def test_false_when_bwrap_is_absent(self) -> None:
+        ok, detail = self.self_test(bwrap="/nonexistent/bwrap")
+        self.assertFalse(ok)
+        self.assertNotEqual(detail, "")
+
+    def test_false_when_the_canary_write_succeeds(self) -> None:
+        def unsandboxed(
+            toolchain: Path,
+            checkout: Path,
+            inputs: list[Path],
+            env: dict[str, str],
+            cmd: list[str],
+        ) -> list[str]:
+            return cmd
+
+        ok, detail = self.self_test(argv_builder=unsandboxed)
+        self.assertFalse(ok)
+        self.assertIn("canary", detail)
+
+    def test_false_when_the_control_write_fails(self) -> None:
+        ok, detail = sandbox.self_test(
+            self.state / "missing" / "deeper" / "x",
+            self.toolchain,
+            self.checkout,
+            self.env,
+        )
+        self.assertFalse(ok)
+        self.assertIn("control", detail)
+
+
+class ProbeTest(SandboxCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def probe(self, source: str, markers: list[Path]) -> "sandbox.ProbeResult":
+        file = self.tmp / "Probe.lean"
+        file.write_text(source, encoding="utf-8")
+        return sandbox.probe(
+            file,
+            self.toolchain,
+            self.checkout,
+            self.env,
+            markers=markers,
+            timeout_s=120,
+        )
+
+    def test_control_write_appears_in_the_tar_and_no_outside_effect(self) -> None:
+        marker = self.tmp / "outside"
+        src = (
+            "#eval show IO Unit from do\n"
+            '  IO.FS.writeFile "/tmp/control" "c"\n'
+            f'  try IO.FS.writeFile "{marker}" "m" catch _ => pure ()\n'
+        )
+        res = self.probe(src, [marker])
+        self.assertEqual(res.run.rc, 0, res.run.stderr.decode(errors="replace"))
+        self.assertTrue(res.control_in_tar)
+        self.assertIn("control", res.members)
+        self.assertEqual(res.outside_effects, [])
+
+    def test_outside_effect_is_reported_when_a_marker_exists(self) -> None:
+        marker = self.tmp / "present"
+        marker.write_text("x", encoding="utf-8")
+        res = self.probe("theorem t : 1 + 1 = 2 := rfl\n", [marker])
+        self.assertEqual(res.outside_effects, [marker])
+        self.assertFalse(res.control_in_tar)
+
+    def test_probe_survives_unparseable_tar(self) -> None:
+        res = self.probe("this is not lean\n", [])
+        self.assertNotEqual(res.run.rc, 0)
+        self.assertEqual(res.members, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

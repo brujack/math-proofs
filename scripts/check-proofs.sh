@@ -3,7 +3,8 @@
 #
 # The proof-integrity gate. Runs the checker's structure stage, builds the libraries with
 # `lake build --wfail`, then runs `replay`, `axioms` and `syntax` of CheckProofs.lean once per
-# module, as three separate processes. `axioms` runs even after a green build because a
+# module, as three separate processes, then `forbidden` (R6) from `<srcDir>/forbidden.json`, after
+# one `forbidden-names` run per library. `axioms` runs even after a green build because a
 # `#guard_msgs` can hide a `sorry` from `--wfail`. Every git and lake call has the four GIT_*
 # variables unset: a hook run from a worktree exports them and lake once rewrote origin (ADR-0001).
 
@@ -289,12 +290,43 @@ check_built_inventory() {
   done
 }
 
+# Prints `<name> <module>` per entry of `<srcDir>/forbidden.json` (R6). A missing file is an empty
+# list (stage 1 requires the file); a file that is not `{"forbidden": {<name>: <module>, ...}}`
+# fails, since a list that cannot be read must not read as an empty one.
+forbidden_entries() {
+  local root="$1" srcdir="$2"
+  local file="${root}/${srcdir%/}/forbidden.json"
+  if [[ "${srcdir}" == "." ]]; then
+    file="${root}/forbidden.json"
+  fi
+  [[ -e "${file}" ]] || return 0
+  python3 -I -c '
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+except (OSError, ValueError) as err:
+    sys.exit("check-proofs: " + path + ": " + str(err))
+table = data.get("forbidden") if isinstance(data, dict) and list(data) == ["forbidden"] else None
+if not isinstance(table, dict):
+    sys.exit("check-proofs: " + path + ": expected an object with the one key forbidden")
+for name, module in table.items():
+    if not isinstance(module, str) or any(c.isspace() for c in name + module) or not name or not module:
+        sys.exit("check-proofs: " + path + ": entry " + repr(name) + " must map a name to a module")
+    print(name + " " + module)
+' "${file}"
+}
+
 # Checks one library; adds its module and declaration counts to MODULES_DONE and DECLS_DONE.
 check_lib() {
   local root="$1" lib="$2"
   local settings srcdir module count lib_total=0 found=0
   local PROJECT_ROOT PROJECT_SRC # read by run_mode through dynamic scope
-  local -a options=() modules=()
+  local -a options=() modules=() forbidden_names=() forbidden_pairs=()
+  local entry_name entry_module
   settings="$(lib_settings "${root}" "${lib}")" || return 1
   srcdir="${settings%%$'\n'*}"
   PROJECT_ROOT="${root}"
@@ -307,6 +339,17 @@ check_lib() {
   fi
   list_modules "${root}" "${lib}" "${srcdir}" >"${WORK_DIR}/lib-modules" || return 1
   mapfile -d '' -t modules <"${WORK_DIR}/lib-modules"
+  forbidden_entries "${root}" "${srcdir}" >"${WORK_DIR}/forbidden" || return 1
+  while read -r entry_name entry_module; do
+    forbidden_names+=("${entry_name}")
+    forbidden_pairs+=("${entry_name}" "${entry_module}")
+  done <"${WORK_DIR}/forbidden"
+  if [[ "${#forbidden_pairs[@]}" -gt 0 ]]; then
+    run_mode "${forbidden_pairs[0]}" forbidden-names "${forbidden_pairs[@]:1}" || {
+      printf 'check-proofs: %s forbidden-names failed\n' "${lib}" >&2
+      return 1
+    }
+  fi
   for module in "${modules[@]}"; do
     found=1
     run_mode "${module}" replay || {
@@ -322,6 +365,12 @@ check_lib() {
       return 1
     }
     lib_total=$((lib_total + count))
+    if [[ "${#forbidden_names[@]}" -gt 0 ]]; then
+      run_mode "${module}" forbidden "${forbidden_names[@]}" || {
+        printf 'check-proofs: %s forbidden failed\n' "${module}" >&2
+        return 1
+      }
+    fi
     run_mode "${module}" syntax "${options[@]}" || {
       printf 'check-proofs: %s syntax failed\n' "${module}" >&2
       return 1

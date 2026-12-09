@@ -1,4 +1,4 @@
-"""Direct tests of `scripts/CheckProofs.lean` (replay, axioms, syntax and challenge modes; R5, R17).
+"""Direct tests of `scripts/CheckProofs.lean` (replay, axioms, syntax, challenge and forbidden modes; R5, R6, R17).
 
 Each case copies the core-only probe project to a temp dir, writes the case's Lean files,
 runs `lake build` there and then runs each mode of the program as
@@ -340,6 +340,22 @@ def meta_refusal(line, what):
         f"check-proofs: {{project}}/probe/Probe.lean:{line}: {what}"
         " is not allowed in a challenge",
     )
+
+
+# A helper in a `module` file proves its fact through `Nat.add_comm`; the target cites only the
+# helper. At the exported import level the helper's proof is not in the environment, so only a
+# closure walk over theorem values at the private level reaches `Nat.add_comm` (R5).
+FORBIDDEN_HELPER = """module
+public theorem helper (a b : Nat) : a + b = b + a := Nat.add_comm a b
+"""
+FORBIDDEN_TARGET = """import Probe.Helper
+theorem target : 1 + 2 = 2 + 1 := helper 1 2
+"""
+# Core has no `alias` command; a local theorem that is the constant is the same shape.
+FORBIDDEN_ALIAS = """theorem myAdd : ∀ a b : Nat, a + b = b + a := @Nat.add_comm
+theorem viaAlias : 1 + 2 = 2 + 1 := myAdd 1 2
+"""
+FORBIDDEN_MODULE = "Init.Data.Nat.Basic"
 
 
 @dataclass(frozen=True)
@@ -922,6 +938,94 @@ CASES = {
         after=CHALLENGE_PWN,
         absent=(PWNED,),
     ),
+    "forbidden_closure": {
+        "files": {
+            "Probe.lean": FORBIDDEN_TARGET,
+            "Probe/Helper.lean": FORBIDDEN_HELPER,
+        },
+        "checks": [
+            # Positive control: the walk crosses the helper to `Nat.add_comm`.
+            Check(
+                mode="forbidden",
+                rc=1,
+                wants=("forbidden: target reaches Nat.add_comm",),
+                args=("Nat.add_comm",),
+            ),
+            # The helper itself cites it directly.
+            Check(
+                mode="forbidden",
+                rc=1,
+                wants=("forbidden: helper reaches Nat.add_comm",),
+                module="Probe.Helper",
+                args=("Nat.add_comm",),
+            ),
+            # A constant the closure does not contain is not reported.
+            Check(mode="forbidden", rc=0, args=("Nat.mul_comm",)),
+            # A listed name absent from the environment is skipped.
+            Check(mode="forbidden", rc=0, args=("Nat.no_such_constant",)),
+            Check(mode="forbidden", rc=1, wants=("needs at least one name",)),
+            Check(
+                mode="forbidden",
+                rc=1,
+                wants=("resolves outside the project",),
+                root="elsewhere",
+                args=("Nat.add_comm",),
+            ),
+        ],
+    },
+    "forbidden_alias": {
+        "files": {"Probe.lean": FORBIDDEN_ALIAS},
+        "checks": [
+            Check(
+                mode="forbidden",
+                rc=1,
+                wants=(
+                    "forbidden: viaAlias reaches Nat.add_comm",
+                    "forbidden: myAdd reaches Nat.add_comm",
+                ),
+                args=("Nat.add_comm",),
+            ),
+        ],
+    },
+    "forbidden_names": {
+        "files": {"Probe.lean": GOOD},
+        "checks": [
+            Check(
+                mode="forbidden-names",
+                module="Nat.add_comm",
+                rc=0,
+                args=(FORBIDDEN_MODULE,),
+            ),
+            Check(
+                mode="forbidden-names",
+                module="Nat.no_such_constant",
+                rc=1,
+                wants=(
+                    f"forbidden: unknown constant Nat.no_such_constant in {FORBIDDEN_MODULE}",
+                ),
+                args=(FORBIDDEN_MODULE,),
+            ),
+            # Declared, but by another module: the pair is wrong.
+            Check(
+                mode="forbidden-names",
+                module="Nat.add_comm",
+                rc=1,
+                wants=("forbidden: unknown constant Nat.add_comm in Init.Prelude",),
+                args=("Init.Prelude",),
+            ),
+            # Two pairs; the second is bad, the first is not reported.
+            Check(
+                mode="forbidden-names",
+                module="Nat.add_comm",
+                rc=1,
+                wants=("forbidden: unknown constant Nat.zzz in Init.Prelude",),
+                args=(FORBIDDEN_MODULE, "Nat.zzz", "Init.Prelude"),
+            ),
+            Check(
+                mode="forbidden-names", module="Nat.add_comm", rc=1, wants=("pairs",)
+            ),
+        ],
+    },
     "guard_msgs_sorry": {
         "files": {"Probe.lean": AUTO_IMPLICIT},
         "lakefile_extra": LEAN_OPTIONS_LAKEFILE,

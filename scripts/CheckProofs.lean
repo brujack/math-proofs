@@ -16,6 +16,14 @@ Proof-integrity checks for one module, run as
   uses an allow-list of commands, its constants an allow-list of theorems named by the caller
   (plus compiler-generated constants under them).
 
+* `forbidden <Module> <name>...` (R5): imports `<Module>` at the private level, without enabling
+  initializers, and refuses each constant `<Module>` declares whose type-and-value closure (theorem
+  values read with `allowOpaque := true`, across modules) contains a listed name. A listed name
+  absent from the environment is skipped.
+
+* `forbidden-names <name> <Module> [<name> <Module>...]` (R6): refuses a name its module does not
+  declare, so a renamed or missing constant cannot turn the ban into a silent no-op.
+
 * `challenge-pre`: the first half of `challenge` (R19): imports, scope-applying parse, macro
   expansion and every refusal, from the source and the header environment alone. It needs no
   `.olean` of the challenge and runs no author code, so `fidelity.sh` runs it before anything is built.
@@ -676,6 +684,101 @@ unsafe def checkChallenge (module : Name) (wanted : List String) : IO UInt32 := 
     return 0
   return 1
 
+/-! ### forbidden -/
+
+namespace CheckProofs
+
+/-- Constants an expression mentions directly. -/
+def referencedBy (info : ConstantInfo) : Array Name :=
+  let fromType := info.type.getUsedConstants
+  let fromValue := match info.value? (allowOpaque := true) with
+    | some v => v.getUsedConstants
+    | none => #[]
+  -- A constructor or recursor has no value; an inductive reaches its constructors, as `collect` does.
+  let fromCtors := match info with
+    | .inductInfo v => v.ctors.toArray
+    | _ => #[]
+  fromType ++ fromValue ++ fromCtors
+
+/-- The listed names reachable from `root` through types and values, the root excluded. A walk that
+finds none proves every constant it visited reaches none (each one's closure lies inside the
+walk's), so those go into `clean` and later walks skip them; this stays exact on the cycles between
+an inductive and its constructors. -/
+partial def reachedFrom (env : Environment) (listed : NameSet) (clean : NameSet) (root : Name) :
+    Array Name × NameSet := Id.run do
+  let mut visited : NameSet := NameSet.empty.insert root
+  let mut stack : Array Name := #[root]
+  let mut hits : Array Name := #[]
+  while !stack.isEmpty do
+    let n := stack.back!
+    stack := stack.pop
+    let some info := env.checked.get.find? n | continue
+    for c in referencedBy info do
+      if visited.contains c || clean.contains c then continue
+      visited := visited.insert c
+      if listed.contains c then
+        hits := hits.push c
+      else
+        stack := stack.push c
+  let clean := if hits.isEmpty then visited.toList.foldl (·.insert ·) clean else clean
+  return (hits.qsort Name.lt, clean)
+
+end CheckProofs
+
+unsafe def checkForbidden (module : Name) (names : List String) : IO UInt32 := do
+  if names.isEmpty then
+    IO.println "check-proofs: forbidden needs at least one name"
+    return 1
+  -- No `enableInitializersExecution`: nothing the imported modules declare runs here.
+  let env ← importModules #[{module}] {} (loadExts := false) (level := .private)
+  let some idx := env.getModuleIdx? module
+    | throw <| IO.userError s!"module {module} is not in its own environment"
+  let some data := env.header.moduleData[idx.toNat]?
+    | throw <| IO.userError s!"no module data for {module}"
+  -- A listed name that is not in the environment cannot be reached, so it is dropped here.
+  let listed := names.foldl (init := (NameSet.empty : NameSet)) fun acc n =>
+    let name := n.toName
+    if env.contains name then acc.insert name else acc
+  let mut clean : NameSet := {}
+  let mut found := false
+  for declared in data.constNames do
+    let (hits, clean') := CheckProofs.reachedFrom env listed clean declared
+    clean := clean'
+    for hit in hits do
+      IO.println s!"forbidden: {declared} reaches {hit}"
+      found := true
+  return if found then 1 else 0
+
+/-- `forbidden-names`: each `(name, module)` pair must be declared by its module. A module is
+imported once however many names it holds. -/
+unsafe def checkForbiddenNames (args : List String) : IO UInt32 := do
+  let rec pairs : List String → Except String (List (String × String))
+    | [] => .ok []
+    | [_] => .error "forbidden-names takes <name> <module> pairs"
+    | n :: m :: rest => (pairs rest).map ((n, m) :: ·)
+  let pairList ← match pairs args with
+    | .ok l => pure l
+    | .error msg => IO.println s!"check-proofs: {msg}"; return 1
+  if pairList.isEmpty then
+    IO.println "check-proofs: forbidden-names needs at least one <name> <module> pair"
+    return 1
+  let mut bad := false
+  let mut imported : List (String × Environment) := []
+  for (name, module) in pairList do
+    let env ← match imported.lookup module with
+      | some e => pure e
+      | none =>
+        let e ← importModules #[{module := module.toName}] {} (loadExts := false)
+        imported := (module, e) :: imported
+        pure e
+    let declaredHere := match env.getModuleIdx? module.toName, env.getModuleIdxFor? name.toName with
+      | some a, some b => a == b
+      | _, _ => false
+    unless declaredHere do
+      IO.println s!"forbidden: unknown constant {name} in {module}"
+      bad := true
+  return if bad then 1 else 0
+
 /-- Is `file` under `dir`, comparing canonical paths (symlinks resolved on both sides)? A path
 that cannot be resolved is not inside. -/
 def isUnder (dir file : System.FilePath) : IO Bool := do
@@ -707,17 +810,22 @@ def requireInProject (root src : String) (mode : String) (module : Name) : IO Bo
   return true
 
 def usage : String :=
-  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge|challenge-pre> <Module> [<option>=<value> ...|<name> ...]"
+  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge|challenge-pre|forbidden|forbidden-names> <Module> [<option>=<value> ...|<name> ...]"
 
 unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   let "--root" :: root :: "--src" :: src :: mode :: module :: rest := args
     | IO.eprintln usage; return 1
   let mod := module.toName
-  if mode != "syntax" && mode != "challenge" && mode != "challenge-pre" && !rest.isEmpty then
+  if mode != "syntax" && mode != "challenge" && mode != "challenge-pre" && mode != "forbidden"
+      && mode != "forbidden-names" && !rest.isEmpty then
     throw <| IO.userError s!"mode '{mode}' takes no options"
-  unless ["replay", "axioms", "syntax", "challenge", "challenge-pre"].contains mode do
+  unless ["replay", "axioms", "syntax", "challenge", "challenge-pre", "forbidden",
+      "forbidden-names"].contains mode do
     throw <| IO.userError s!"unknown mode '{mode}'"
+  -- `forbidden-names` names a constant and library modules, none of them the project's.
+  if mode == "forbidden-names" then
+    return ← checkForbiddenNames (module :: rest)
   unless (← requireInProject root src mode mod) do
     return 1
   match mode with
@@ -730,6 +838,7 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"replay failed: {e}"
       return 1
   | "axioms" => checkAxioms mod
+  | "forbidden" => checkForbidden mod rest
   | "challenge" => checkChallenge mod rest
   | "challenge-pre" =>
     match ← challengePre mod rest with

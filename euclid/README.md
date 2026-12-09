@@ -53,7 +53,7 @@ The four headline statements live in `challenge/EuclidChallenge.lean` and are si
 
 `Euclid.exists_prime_gt_zero`, `Euclid.exists_prime_gt_ten` and `Euclid.primes_not_bounded` are derived corollaries of the headline, kept because the gate requires them; they do not check the statement independently. `Euclid.prime_eleven`, `Euclid.not_prime_one` and `Euclid.not_prime_zero` are independent witnesses, proved by `norm_num`, that `Nat.Prime` means what a reader expects.
 
-`forbidden.json` bans citing `Nat.exists_infinite_primes` and the lemmas that prove it.
+`forbidden.json` bans citing Mathlib's three Euclid lemmas (`Nat.exists_infinite_primes` and the two set forms derived from it) and Bertrand's `Nat.exists_prime_lt_and_le_two_mul`, which implies the headline; the check follows every proof's full dependency closure.
 
 ## Build and test
 

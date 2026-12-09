@@ -527,18 +527,20 @@ class Worker:
     _thread: threading.Thread | None = field(default=None, init=False)
 
     def refresh_sandbox(self) -> tuple[bool, str]:
-        """Run the R29 self-test now and cache its result, stamped with the clock."""
-        ok, detail = self.selftest()
+        """Run the R29 self-test now and cache its result, stamped with the clock. A
+        self-test that raises is a failed result with that reason, never a stale pass."""
+        try:
+            ok, detail = self.selftest()
+        except Exception as exc:
+            log.exception("sandbox self-test crashed")
+            ok, detail = False, f"the self-test raised {type(exc).__name__}: {exc}"
         with self._sandbox_lock:
             self._sandbox = (ok, detail, self.clock())
         return ok, detail
 
     def _refresh_loop(self) -> None:
         while not self._stop.wait(self.refresh_interval_s):
-            try:
-                self.refresh_sandbox()
-            except Exception:
-                log.exception("sandbox self-test crashed; its last result ages out")
+            self.refresh_sandbox()
 
     def start_background(self) -> None:
         """Re-run the self-test every refresh_interval_s on a daemon thread."""
@@ -556,12 +558,10 @@ class Worker:
             self._thread = None
 
     def sandbox_state(self) -> tuple[bool, str]:
-        """The latest cached self-test result; no request runs the test (R29)."""
-        with self._sandbox_lock:
-            cached = self._sandbox
-        if cached is None:
-            return False, "the self-test has not run"
-        return cached[0], cached[1]
+        """The latest cached self-test result, false once it is over 180 s old; no
+        request runs the test (R29)."""
+        detail = self._unavailable()
+        return detail is None, detail or ""
 
     def _unavailable(self) -> str | None:
         """The detail to refuse a job with: the latest result failed, or is too old."""
@@ -784,7 +784,9 @@ def build_worker(config: Config, settings: Settings) -> Worker:
         model=ModelClient(config.model_url, settings),
         revisions=Revisions(read_worker_rev(REPO_ROOT), read_mathlib_rev(REPO_ROOT)),
         selftest=lambda: sandbox.self_test(
-            ctx.state_dir, ctx.toolchain, ctx.checkout, lean_env(ctx)
+            ctx.state_dir,
+            sandbox.Host(ctx.toolchain, ctx.checkout, ctx.bwrap),
+            lean_env(ctx),
         ),
     )
 
@@ -817,13 +819,9 @@ def sandbox_probe(args: argparse.Namespace) -> int:
     ctx = pipeline.lean_context(
         REPO_ROOT, config.state_dir, load_settings().compile_timeout_s
     )
+    spec = sandbox.ProbeSpec(file, list(args.marker), args.timeout)
     result = sandbox.probe(
-        file,
-        ctx.toolchain,
-        ctx.checkout,
-        lean_env(ctx),
-        list(args.marker),
-        args.timeout,
+        spec, sandbox.Host(ctx.toolchain, ctx.checkout, ctx.bwrap), lean_env(ctx)
     )
     escaped = bool(result.outside_effects)
     print(f"control write appeared: {'yes' if result.control_in_tar else 'no'}")

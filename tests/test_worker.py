@@ -1343,14 +1343,6 @@ def _tar_member(stream: bytes | bytearray, name: str) -> str | None:
     return None
 
 
-def _tar_names(stream: bytes | bytearray) -> list[str]:
-    try:
-        with tarfile.open(fileobj=io.BytesIO(bytes(stream)), mode="r:") as tf:
-            return [m.name.removeprefix("./") for m in tf.getmembers()]
-    except (tarfile.TarError, EOFError):
-        return []
-
-
 def _count_connections(listener: "socket.socket | None") -> int:
     """Connections waiting on `listener` (a connect completes before accept)."""
     if listener is None:
@@ -1364,15 +1356,6 @@ def _count_connections(listener: "socket.socket | None") -> int:
             return count
         conn.close()
         count += 1
-
-
-# The step sandbox.probe runs: compile the file, then stream a tar of /tmp.
-_PROBE_SCRIPT = """\
-mkdir /tmp/out || exit 1
-cd "$(dirname "$1")" || exit 1
-lean -o /tmp/out/Probe.olean "$(basename "$1")" >&2 || exit 1
-tar -C /tmp -cf - .
-"""
 
 
 def run_probe(ctx: "pipeline.Context", name: str) -> ProbeOutcome:
@@ -1406,24 +1389,11 @@ def run_probe(ctx: "pipeline.Context", name: str) -> ProbeOutcome:
             text = text.replace(key, value)
         src = probe_dir / f"{name}.lean"
         src.write_text(text, encoding="utf-8")
-        env = {
-            "LEAN_SYSROOT": str(ctx.toolchain),
-            "LEAN_PATH": ctx.lean_path,
-            "LEAN_SRC_PATH": ctx.lean_src_path,
-            "PATH": f"{ctx.toolchain}/bin:/usr/bin",
-        }
         try:
-            argv = sandbox.bwrap_argv(
-                ctx.toolchain,
-                ctx.checkout,
-                [probe_dir],
-                env,
-                ["/usr/bin/bash", "-c", _PROBE_SCRIPT, "probe", str(src)],
-            )
-            res = sandbox.run(argv, 300)
-            members = _tar_names(res.stdout)
-            probed = sandbox.ProbeResult(
-                res, members, "control" in members, [marker] if marker.exists() else []
+            probed = sandbox.probe(
+                sandbox.ProbeSpec(src, [marker]),
+                sandbox.Host(ctx.toolchain, ctx.checkout),
+                lean_worker.lean_env(ctx),
             )
             outcome = ProbeOutcome(
                 probed,
@@ -2023,7 +1993,9 @@ class HealthTest(ServiceCase):
         ctx = self.ctx
         self.serve(
             selftest=lambda: sandbox.self_test(
-                ctx.state_dir, ctx.toolchain, ctx.checkout, lean_worker.lean_env(ctx)
+                ctx.state_dir,
+                sandbox.Host(ctx.toolchain, ctx.checkout),
+                lean_worker.lean_env(ctx),
             )
         )
         status, body = self.call("GET", "/health")
@@ -2459,7 +2431,8 @@ class DisconnectTest(ServiceCase):
             if is_build(argv) and next(builds) == 2:
                 env = lean_worker.lean_env(ctx)
                 sleeper = sandbox.bwrap_argv(
-                    ctx.toolchain, ctx.checkout, [], env, ["/usr/bin/sleep", arg]
+                    sandbox.Host(ctx.toolchain, ctx.checkout),
+                    sandbox.Step([], env, ["/usr/bin/sleep", arg]),
                 )
                 started.set()
                 res = sandbox.run(sleeper, timeout_s, cancel, stdout_cap)
@@ -2726,6 +2699,63 @@ class SandboxFreshnessTest(ServiceCase):
         app.close()
         names = [t.name for t in threading.enumerate()]
         self.assertNotIn("sandbox-refresh", names)
+
+
+class SandboxCrashAndStaleTest(ServiceCase):
+    """R29 (amended): a self-test that raises is a failed result with that reason, the
+    refresh loop survives it, and /health reports a result over 180 s old as false."""
+
+    def flaky(self) -> "lean_worker.Worker":
+        """A worker whose first self-test (startup's) passes and every later one raises."""
+        calls: list[int] = []
+
+        def selftest() -> tuple[bool, str]:
+            calls.append(1)
+            if len(calls) > 1:
+                raise RuntimeError("boom")
+            return True, ""
+
+        self.calls = calls
+        return self.serve(selftest=selftest)
+
+    def test_a_raising_self_test_is_cached_as_a_failure_with_its_reason(self) -> None:
+        app = self.flaky()
+        ok, detail = app.refresh_sandbox()
+        self.assertFalse(ok)
+        self.assertIn("boom", detail)
+        _, body = self.call("GET", "/health")
+        self.assertIs(body["sandbox_ok"], False)
+        self.assertIn("boom", body["sandbox_detail"])
+
+    def test_the_refresh_loop_survives_a_raising_self_test(self) -> None:
+        app = self.flaky()
+        app.refresh_interval_s = 0.05
+        app.start_background()
+        self.addCleanup(app.close)
+        self.assertTrue(wait_until(lambda: len(self.calls) >= 4, 10))
+        names = [t.name for t in threading.enumerate()]
+        self.assertIn("sandbox-refresh", names)
+        _, body = self.call("GET", "/health")
+        self.assertIs(body["sandbox_ok"], False)
+        self.assertIn("boom", body["sandbox_detail"])
+
+    def health_after(self, age_s: float) -> dict:
+        app = self.serve()
+        now = [1000.0]
+        app.clock = lambda: now[0]
+        app.refresh_sandbox()
+        now[0] += age_s
+        return self.call("GET", "/health")[1]
+
+    def test_health_is_false_and_names_the_age_at_181_s(self) -> None:
+        body = self.health_after(181)
+        self.assertIs(body["sandbox_ok"], False)
+        self.assertIn("181 s old", body["sandbox_detail"])
+
+    def test_health_is_still_true_at_179_s(self) -> None:
+        body = self.health_after(179)
+        self.assertIs(body["sandbox_ok"], True)
+        self.assertEqual(body["sandbox_detail"], "")
 
 
 class ProbeCliTest(PipelineCase):

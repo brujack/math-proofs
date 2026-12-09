@@ -6,6 +6,7 @@ with the remedy named, except under CI, where a missing bwrap is a failure.
 """
 
 import contextlib
+import dataclasses
 import io
 import os
 import shutil
@@ -79,11 +80,13 @@ class SandboxCase(unittest.TestCase):
             "PATH": f"{cls.toolchain}/bin:/usr/bin",
         }
 
+    @property
+    def host(self) -> "sandbox.Host":
+        return sandbox.Host(self.toolchain, self.checkout)
+
     def sh(self, script: str, timeout_s: float = 60) -> "sandbox.RunResult":
-        argv = sandbox.bwrap_argv(
-            self.toolchain, self.checkout, [], self.env, [*SANDBOX_BASH, script]
-        )
-        return sandbox.run(argv, timeout_s)
+        step = sandbox.Step([], self.env, [*SANDBOX_BASH, script])
+        return sandbox.run(sandbox.bwrap_argv(self.host, step), timeout_s)
 
 
 class ArgvTest(unittest.TestCase):
@@ -96,7 +99,8 @@ class ArgvTest(unittest.TestCase):
             "LEAN_SYSROOT": "/tc",
         }
         got = sandbox.bwrap_argv(
-            tc, co, [Path("/in/a"), Path("/in/b")], env, ["lean", "x"]
+            sandbox.Host(tc, co),
+            sandbox.Step([Path("/in/a"), Path("/in/b")], env, ["lean", "x"]),
         )
         want = [
             "/usr/bin/bwrap", "--clearenv", "--unshare-all", "--new-session",
@@ -116,7 +120,7 @@ class ArgvTest(unittest.TestCase):
         self.assertEqual(got, want)
 
     def test_no_writable_bind(self) -> None:
-        argv = sandbox.bwrap_argv(Path("/tc"), Path("/co"), [], _ENV, ["true"])
+        argv = sandbox.bwrap_argv(_HOST, sandbox.Step([], _ENV, ["true"]))
         for flag in (
             "--bind",
             "--bind-try",
@@ -127,22 +131,22 @@ class ArgvTest(unittest.TestCase):
             self.assertNotIn(flag, argv)
 
     def test_bwrap_path_is_injectable(self) -> None:
-        argv = sandbox.bwrap_argv(
-            Path("/tc"), Path("/co"), [], _ENV, ["true"], bwrap="/bin/false"
-        )
+        host = sandbox.Host(Path("/tc"), Path("/co"), bwrap="/bin/false")
+        argv = sandbox.bwrap_argv(host, sandbox.Step([], _ENV, ["true"]))
         self.assertEqual(argv[0], "/bin/false")
 
     def test_missing_env_key_is_refused(self) -> None:
         with self.assertRaises(ValueError):
-            sandbox.bwrap_argv(Path("/tc"), Path("/co"), [], {"PATH": "/x"}, ["true"])
+            sandbox.bwrap_argv(_HOST, sandbox.Step([], {"PATH": "/x"}, ["true"]))
 
     def test_extra_env_key_is_refused(self) -> None:
         with self.assertRaises(ValueError):
             sandbox.bwrap_argv(
-                Path("/tc"), Path("/co"), [], {**_ENV, "HOME": "/h"}, ["true"]
+                _HOST, sandbox.Step([], {**_ENV, "HOME": "/h"}, ["true"])
             )
 
 
+_HOST = sandbox.Host(Path("/tc"), Path("/co"))
 _ENV = {
     "LEAN_SYSROOT": "/tc",
     "LEAN_PATH": "/b",
@@ -284,7 +288,7 @@ class RunTest(SandboxCase):
     def test_cancel_through_the_event(self) -> None:
         cancel = threading.Event()
         argv = sandbox.bwrap_argv(
-            self.toolchain, self.checkout, [], self.env, [*SANDBOX_BASH, "sleep 30"]
+            self.host, sandbox.Step([], self.env, [*SANDBOX_BASH, "sleep 30"])
         )
         timer = threading.Timer(0.5, cancel.set)
         timer.start()
@@ -641,9 +645,8 @@ class SelfTestTest(SandboxCase):
         bwrap: str = sandbox.BWRAP,
         argv_builder: sandbox.ArgvBuilder | None = None,
     ) -> tuple[bool, str]:
-        return sandbox.self_test(
-            self.state, self.toolchain, self.checkout, self.env, bwrap, argv_builder
-        )
+        host = sandbox.Host(self.toolchain, self.checkout, bwrap)
+        return sandbox.self_test(self.state, host, self.env, argv_builder)
 
     def test_true_on_this_host(self) -> None:
         ok, detail = self.self_test()
@@ -662,30 +665,24 @@ class SelfTestTest(SandboxCase):
         self.assertNotEqual(detail, "")
 
     def test_false_when_the_canary_write_succeeds(self) -> None:
-        def unsandboxed(
-            toolchain: Path,
-            checkout: Path,
-            inputs: list[Path],
-            env: dict[str, str],
-            cmd: list[str],
-        ) -> list[str]:
-            return cmd
+        def unsandboxed(host: sandbox.Host, step: sandbox.Step) -> list[str]:
+            return step.cmd
 
         # A scratch checkout: the unsandboxed canary script writes under it.
         scratch = self.state / "scratch-checkout"
         scratch.mkdir()
         ok, detail = sandbox.self_test(
-            self.state, self.toolchain, scratch, self.env, argv_builder=unsandboxed
+            self.state,
+            sandbox.Host(self.toolchain, scratch),
+            self.env,
+            argv_builder=unsandboxed,
         )
         self.assertFalse(ok)
         self.assertIn("canary", detail)
 
     def test_false_when_the_control_write_fails(self) -> None:
         ok, detail = sandbox.self_test(
-            self.state / "missing" / "deeper" / "x",
-            self.toolchain,
-            self.checkout,
-            self.env,
+            self.state / "missing" / "deeper" / "x", self.host, self.env
         )
         self.assertFalse(ok)
         self.assertIn("control", detail)
@@ -693,17 +690,11 @@ class SelfTestTest(SandboxCase):
     def test_control_write_comes_before_the_first_sandboxed_step(self) -> None:
         seen: list[bool] = []
 
-        def spy(
-            toolchain: Path,
-            checkout: Path,
-            inputs: list[Path],
-            env: dict[str, str],
-            cmd: list[str],
-        ) -> list[str]:
+        def spy(host: sandbox.Host, step: sandbox.Step) -> list[str]:
             seen.append(
                 any(p.name.startswith("control-") for p in self.state.iterdir())
             )
-            return sandbox.bwrap_argv(toolchain, checkout, inputs, env, cmd)
+            return sandbox.bwrap_argv(host, step)
 
         ok, detail = self.self_test(argv_builder=spy)
         self.assertTrue(ok, detail)
@@ -714,7 +705,7 @@ class SelfTestTest(SandboxCase):
         # /var/tmp is under no sandbox tmpfs, like systemd's /var/lib/<name> StateDirectory.
         state = Path(tempfile.mkdtemp(dir="/var/tmp", prefix="selftest-state-"))
         self.addCleanup(shutil.rmtree, state, ignore_errors=True)
-        ok, detail = sandbox.self_test(state, self.toolchain, self.checkout, self.env)
+        ok, detail = sandbox.self_test(state, self.host, self.env)
         self.assertTrue(ok, detail)
         self.assertEqual(list(state.iterdir()), [])
 
@@ -723,14 +714,8 @@ class SelfTestTest(SandboxCase):
         state = Path(tempfile.mkdtemp(dir="/var/tmp", prefix="selftest-state-"))
         self.addCleanup(shutil.rmtree, state, ignore_errors=True)
 
-        def old_order(
-            toolchain: Path,
-            checkout: Path,
-            inputs: list[Path],
-            env: dict[str, str],
-            cmd: list[str],
-        ) -> list[str]:
-            argv = sandbox.bwrap_argv(toolchain, checkout, inputs, env, cmd)
+        def old_order(host: sandbox.Host, step: sandbox.Step) -> list[str]:
+            argv = sandbox.bwrap_argv(host, step)
             tail = argv.index("--remount-ro")
             first_input = argv.index("--ro-bind", argv.index("/dev/shm"))
             last_input = tail - 1
@@ -743,7 +728,7 @@ class SelfTestTest(SandboxCase):
             ]
 
         ok, detail = sandbox.self_test(
-            state, self.toolchain, self.checkout, self.env, argv_builder=old_order
+            state, self.host, self.env, argv_builder=old_order
         )
         self.assertFalse(ok)
         self.assertIn("Read-only file system", detail)
@@ -753,22 +738,19 @@ class SelfTestTest(SandboxCase):
     ) -> sandbox.ArgvBuilder:
         """A builder that breaks only the replay step (the one running CheckProofs)."""
 
-        def build(
-            toolchain: Path,
-            checkout: Path,
-            inputs: list[Path],
-            env: dict[str, str],
-            cmd: list[str],
-        ) -> list[str]:
-            if any("CheckProofs.lean" in c for c in cmd):
-                env = {**env, **env_patch}
-                cmd = replacement if replacement is not None else cmd
-            return sandbox.bwrap_argv(toolchain, checkout, inputs, env, cmd)
+        def build(host: sandbox.Host, step: sandbox.Step) -> list[str]:
+            if any("CheckProofs.lean" in c for c in step.cmd):
+                step = dataclasses.replace(
+                    step,
+                    env={**step.env, **env_patch},
+                    cmd=replacement if replacement is not None else step.cmd,
+                )
+            return sandbox.bwrap_argv(host, step)
 
         return build
 
     def test_false_when_replay_exits_nonzero_even_with_the_line(self) -> None:
-        cmd = ["/usr/bin/bash", "-c", "echo replayed SelfTest; exit 1"]
+        cmd = ["/usr/bin/bash", "-c", "echo replayed WorkerFixture.Main; exit 1"]
         ok, detail = self.self_test(argv_builder=self._breaking(cmd, {}))
         self.assertFalse(ok)
         self.assertIn("replay", detail)
@@ -785,16 +767,11 @@ class SelfTestTest(SandboxCase):
         self.assertIn("replay", detail)
 
     def _canary_printing(self, output: str) -> sandbox.ArgvBuilder:
-        def build(
-            toolchain: Path,
-            checkout: Path,
-            inputs: list[Path],
-            env: dict[str, str],
-            cmd: list[str],
-        ) -> list[str]:
-            if "canary" in cmd:
+        def build(host: sandbox.Host, step: sandbox.Step) -> list[str]:
+            if "canary" in step.cmd:
                 cmd = ["/usr/bin/bash", "-c", f"printf '{output}'"]
-            return sandbox.bwrap_argv(toolchain, checkout, inputs, env, cmd)
+                step = dataclasses.replace(step, cmd=cmd)
+            return sandbox.bwrap_argv(host, step)
 
         return build
 
@@ -825,11 +802,94 @@ class SelfTestTest(SandboxCase):
         self.assertIn("did not run", detail)
 
     def test_false_on_an_invalid_env(self) -> None:
-        ok, detail = sandbox.self_test(
-            self.state, self.toolchain, self.checkout, {"PATH": "/usr/bin"}
-        )
+        ok, detail = sandbox.self_test(self.state, self.host, {"PATH": "/usr/bin"})
         self.assertFalse(ok)
         self.assertIn("env keys", detail)
+
+
+class SelfTestBudgetTest(SandboxCase):
+    """R29 (amended): one run has a total budget across its steps, and the fixture's
+    known-good module, not an inline one, is what compiles and replays."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+
+    def test_the_default_budget_is_90_s(self) -> None:
+        self.assertEqual(sandbox.Budget().total_s, 90.0)
+
+    def test_a_run_already_over_budget_fails_before_its_first_step(self) -> None:
+        ticks = iter([0.0, 100.0])
+        budget = sandbox.Budget(90.0, lambda: next(ticks))
+        ok, detail = sandbox.self_test(self.state, self.host, self.env, budget=budget)
+        self.assertFalse(ok)
+        self.assertIn("90 s budget before the canary step", detail)
+
+    def test_a_run_that_overspends_across_steps_fails_at_the_next_step(self) -> None:
+        now = [0.0]
+        budget = sandbox.Budget(90.0, lambda: now[0])
+        calls: list[int] = []
+
+        def spend(host: sandbox.Host, step: sandbox.Step) -> list[str]:
+            calls.append(1)
+            if len(calls) == 2:  # the canary passed; the build step starts late
+                now[0] += 100
+            return sandbox.bwrap_argv(host, step)
+
+        ok, detail = sandbox.self_test(
+            self.state, self.host, self.env, argv_builder=spend, budget=budget
+        )
+        self.assertFalse(ok)
+        self.assertIn("budget", detail)
+        self.assertEqual(len(calls), 2)
+
+    def test_a_step_that_hits_the_limit_is_a_failure_naming_the_budget(self) -> None:
+        def sleeper(host: sandbox.Host, step: sandbox.Step) -> list[str]:
+            return ["/usr/bin/sleep", "30"]
+
+        started = time.monotonic()
+        ok, detail = sandbox.self_test(
+            self.state,
+            self.host,
+            self.env,
+            argv_builder=sleeper,
+            budget=sandbox.Budget(1.0),
+        )
+        self.assertFalse(ok)
+        self.assertIn("1 s budget during the canary step", detail)
+        self.assertLess(time.monotonic() - started, 20)
+
+    def test_the_compile_gets_the_known_good_body_and_the_tree_is_untouched(
+        self,
+    ) -> None:
+        fixture = self.checkout / sandbox.FIXTURE_DIR / "WorkerFixture" / "Main.lean"
+        before = fixture.read_bytes()
+        sources: list[str] = []
+
+        def spy(host: sandbox.Host, step: sandbox.Step) -> list[str]:
+            if "selftest" in step.cmd:
+                src = Path(step.cmd[4]) / "WorkerFixture" / "Main.lean"
+                sources.append(src.read_text(encoding="utf-8"))
+            return sandbox.bwrap_argv(host, step)
+
+        ok, detail = sandbox.self_test(
+            self.state, self.host, self.env, argv_builder=spy
+        )
+        self.assertTrue(ok, detail)
+        self.assertEqual(len(sources), 1)
+        self.assertIn("theorem headline", sources[0])
+        self.assertIn(":= fun n => Nat.add_zero n", sources[0])
+        self.assertNotIn("sorry", sources[0])
+        self.assertEqual(fixture.read_bytes(), before)
+
+    def test_a_checkout_without_the_fixture_fails_naming_it(self) -> None:
+        scratch = self.state / "scratch-checkout"
+        scratch.mkdir()
+        host = sandbox.Host(self.toolchain, scratch)
+        ok, detail = sandbox.self_test(self.state, host, self.env)
+        self.assertFalse(ok)
+        self.assertIn("fixture", detail)
 
 
 class ProbeTest(SandboxCase):
@@ -841,14 +901,8 @@ class ProbeTest(SandboxCase):
     def probe(self, source: str, markers: list[Path]) -> "sandbox.ProbeResult":
         file = self.tmp / "Probe.lean"
         file.write_text(source, encoding="utf-8")
-        return sandbox.probe(
-            file,
-            self.toolchain,
-            self.checkout,
-            self.env,
-            markers=markers,
-            timeout_s=120,
-        )
+        spec = sandbox.ProbeSpec(file, markers, timeout_s=120)
+        return sandbox.probe(spec, self.host, self.env)
 
     def test_control_write_appears_in_the_tar_and_no_outside_effect(self) -> None:
         marker = self.tmp / "outside"

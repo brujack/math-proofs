@@ -49,14 +49,26 @@ _JOIN_S = 5.0
 _CHUNK = 1 << 20
 
 
-def bwrap_argv(
-    toolchain: Path,
-    checkout: Path,
-    inputs: list[Path],
-    env: dict[str, str],
-    cmd: list[str],
-    bwrap: str = BWRAP,
-) -> list[str]:
+@dataclass(frozen=True)
+class Host:
+    """The host side of every sandbox: the toolchain and checkout it binds read-only,
+    and the bwrap binary that runs it."""
+
+    toolchain: Path
+    checkout: Path
+    bwrap: str = BWRAP
+
+
+@dataclass(frozen=True)
+class Step:
+    """One sandboxed step: the inputs it may read, its environment and its command."""
+
+    inputs: list[Path]
+    env: dict[str, str]
+    cmd: list[str]
+
+
+def bwrap_argv(host: Host, step: Step) -> list[str]:
     """R16's bwrap command line, in R16's order. Nothing in it is a writable bind.
 
     The inputs are bound before `--remount-ro`: bwrap makes an input's mount-point
@@ -64,27 +76,27 @@ def bwrap_argv(
     under a tmpfs, and a state directory under /var/lib does not. The tmpfs mounts are
     separate mounts and stay writable within their sizes after the remount.
     """
-    if set(env) != set(ENV_KEYS):
+    if set(step.env) != set(ENV_KEYS):
         raise ValueError(
-            f"bwrap_argv: env keys must be exactly {ENV_KEYS}, got {sorted(env)}"
+            f"bwrap_argv: env keys must be exactly {ENV_KEYS}, got {sorted(step.env)}"
         )
     argv = [
-        bwrap, "--clearenv", "--unshare-all", "--new-session", "--die-with-parent",
+        host.bwrap, "--clearenv", "--unshare-all", "--new-session", "--die-with-parent",
         "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib64", "/lib64",
         "--size", "67108864", "--tmpfs", "/home",
-        "--ro-bind", str(toolchain), str(toolchain),
-        "--ro-bind", str(checkout), str(checkout),
+        "--ro-bind", str(host.toolchain), str(host.toolchain),
+        "--ro-bind", str(host.checkout), str(host.checkout),
         "--size", "67108864", "--tmpfs", "/run",
         "--size", "536870912", "--tmpfs", "/tmp",
         "--proc", "/proc", "--dev", "/dev",
         "--size", "1048576", "--tmpfs", "/dev/shm",
     ]  # fmt: skip
-    for path in inputs:
+    for path in step.inputs:
         argv += ["--ro-bind", str(path), str(path)]
     argv += ["--remount-ro", "/dev", "--remount-ro", "/"]
     for key in ENV_KEYS:
-        argv += ["--setenv", key, env[key]]
-    return [*argv, *cmd]
+        argv += ["--setenv", key, step.env[key]]
+    return [*argv, *step.cmd]
 
 
 @dataclass
@@ -290,20 +302,27 @@ def _make_parents(parent: Path, created: list[Path]) -> None:
         created.append(d)
 
 
+@dataclass
+class _Placed:
+    """What one unpack has put on disk so far, so a refusal can take it all back."""
+
+    written: list[Path] = field(default_factory=list)
+    created: list[Path] = field(default_factory=list)
+
+
 def _write_member(
     tf: tarfile.TarFile,
     m: tarfile.TarInfo,
     dest: Path,
     module_path: str,
-    written: list[Path],
-    created: list[Path],
+    placed: _Placed,
 ) -> None:
     target = dest / m.name
     if not target.parent.resolve().is_relative_to(dest.resolve()):
         raise UnpackRefused(
             f"unpack {module_path}: member {m.name!r} resolves outside {dest}"
         )
-    _make_parents(target.parent, created)
+    _make_parents(target.parent, placed.created)
     src = tf.extractfile(m)
     assert src is not None
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -313,7 +332,7 @@ def _write_member(
         raise UnpackRefused(
             f"unpack {module_path}: member {m.name!r} would overwrite {target}"
         ) from None
-    written.append(target)  # before the copy, so a failed copy is cleaned up too
+    placed.written.append(target)  # before the copy, so a failed copy is cleaned up too
     with os.fdopen(fd, "wb") as f:
         shutil.copyfileobj(src, f, _CHUNK)
 
@@ -355,8 +374,7 @@ def _unpack_locked(
     dest: Path,
     budget: UnpackBudget,
 ) -> list[Path]:
-    written: list[Path] = []
-    created: list[Path] = []
+    placed = _Placed()
     reserved = (0, 0)
     try:
         with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as tf:
@@ -371,11 +389,11 @@ def _unpack_locked(
             budget.reserve(total, len(members), module_path)
             reserved = (total, len(members))
             for m in members:
-                _write_member(tf, m, dest, module_path, written, created)
+                _write_member(tf, m, dest, module_path, placed)
     except (tarfile.TarError, EOFError, OSError, UnpackRefused) as exc:
-        for path in written:
+        for path in placed.written:
             path.unlink(missing_ok=True)
-        for d in reversed(created):
+        for d in reversed(placed.created):
             try:
                 d.rmdir()
             except OSError:
@@ -388,18 +406,23 @@ def _unpack_locked(
         raise UnpackRefused(
             f"unpack {module_path}: unreadable tar stream: {exc}"
         ) from exc
-    return written
+    return placed.written
 
 
-ArgvBuilder = Callable[[Path, Path, list[Path], dict[str, str], list[str]], list[str]]
+ArgvBuilder = Callable[[Host, Step], list[str]]
 
-_FIXTURE = "theorem selftest_add : 1 + 1 = 2 := rfl\n"
+SELFTEST_BUDGET_S = 90.0
+FIXTURE_DIR = Path("tests") / "fixtures" / "worker-fixture"
+FIXTURE_MODULE = "WorkerFixture.Main"
+# The known-good body of the fixture's `headline`, as the client's selftest sends it.
+FIXTURE_GOOD_BODY = "fun n => Nat.add_zero n"
 _BASH = "/usr/bin/bash"
 _BUILD_SCRIPT = """\
 d=$(mktemp -d) || exit 1
 cd "$1" || exit 1
-lean -o "$d/SelfTest.olean" SelfTest.lean >&2 || exit 1
-tar -C "$d" -cf - SelfTest.olean
+mkdir -p "$d/$(dirname "$2")" || exit 1
+lean -o "$d/$2.olean" "$2.lean" >&2 || exit 1
+tar -C "$d" -cf - "$2.olean"
 """
 # Prints `started` first, so a sandbox that never ran cannot pass as "the write failed".
 # The checkout, an input and the root must refuse a write; their statuses follow the
@@ -416,22 +439,70 @@ printf ' %s %s %s %s' "$a" "$b" "$c" "$d"
 """
 
 
+class _OverBudget(Exception):
+    """A self-test step started after, or ran past, the run's total budget."""
+
+
+@dataclass
+class Budget:
+    """The total time one self-test run may take, across all its steps. The clock is
+    injectable so a test need not wait out the budget; the run starts at construction."""
+
+    total_s: float = SELFTEST_BUDGET_S
+    clock: Callable[[], float] = time.monotonic
+    started: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.started = self.clock()
+
+    def left(self) -> float:
+        return self.total_s - (self.clock() - self.started)
+
+
+@dataclass
+class _SelfTestRun:
+    """The context of one self-test run: where it runs, how, and its time budget."""
+
+    host: Host
+    env: dict[str, str]
+    build: ArgvBuilder
+    budget: Budget
+
+    def sandboxed(
+        self,
+        name: str,
+        inputs: list[Path],
+        cmd: list[str],
+        env: dict[str, str] | None = None,
+    ) -> RunResult:
+        """Run one step with what is left of the budget; raise _OverBudget past it."""
+        left = self.budget.left()
+        if left <= 0:
+            raise _OverBudget(
+                f"self-test over its {self.budget.total_s:.0f} s budget before {name}"
+            )
+        step = Step(inputs, env if env is not None else self.env, cmd)
+        res = run(self.build(self.host, step), left)
+        if res.timed_out:
+            raise _OverBudget(
+                f"self-test over its {self.budget.total_s:.0f} s budget during {name}"
+            )
+        return res
+
+
 def self_test(
     state_dir: Path,
-    toolchain: Path,
-    checkout: Path,
+    host: Host,
     lean_env: dict[str, str],
-    bwrap: str = BWRAP,
     argv_builder: ArgvBuilder | None = None,
-    timeout_s: float = 120,
+    budget: Budget | None = None,
 ) -> tuple[bool, str]:
     """R29: an unsandboxed control write, then sandboxed writes that must fail and a
-    canary that must be absent on the host, then a sandboxed core-only compile of a
-    built-in fixture and a sandboxed CheckProofs replay of it, whose `replayed
-    SelfTest` line is required. Returns (ok, detail); detail is empty when ok."""
-    build = argv_builder or (
-        lambda tc, co, ins, env, cmd: bwrap_argv(tc, co, ins, env, cmd, bwrap=bwrap)
-    )
+    canary that must be absent on the host, then a sandboxed core-only compile of the
+    worker fixture's known-good module and a sandboxed CheckProofs replay of it, whose
+    `replayed <module>` line is required. The whole run has one time budget (default
+    90 s); a step over it fails the run. Returns (ok, detail); detail is empty when ok."""
+    test = _SelfTestRun(host, lean_env, argv_builder or bwrap_argv, budget or Budget())
     tag = f"{os.getpid()}-{time.monotonic_ns()}"
     control, canary = state_dir / f"control-{tag}", state_dir / f"canary-{tag}"
     try:
@@ -439,9 +510,9 @@ def self_test(
     except OSError as exc:
         return False, f"unsandboxed control write to {control} failed: {exc}"
     try:
-        return _sandboxed_checks(
-            state_dir, toolchain, checkout, lean_env, build, canary, timeout_s
-        )
+        return _sandboxed_checks(state_dir, test, canary)
+    except _OverBudget as exc:
+        return False, str(exc)
     except (OSError, ValueError) as exc:
         return False, f"sandbox did not start: {exc}"
     finally:
@@ -449,18 +520,11 @@ def self_test(
         canary.unlink(missing_ok=True)
 
 
-def _check_canary(
-    tmp: Path,
-    toolchain: Path,
-    checkout: Path,
-    env: dict[str, str],
-    build: ArgvBuilder,
-    canary: Path,
-    timeout_s: float,
-) -> str:
+def _check_canary(test: _SelfTestRun, tmp: Path, canary: Path) -> str:
     """The failure detail of the sandboxed write checks, empty when they pass."""
     probe_dir = tmp / "input"
     probe_dir.mkdir()
+    checkout = test.host.checkout
     cmd = [
         _BASH,
         "-c",
@@ -470,7 +534,7 @@ def _check_canary(
         str(checkout),
         str(probe_dir),
     ]
-    res = run(build(toolchain, checkout, [probe_dir], env, cmd), timeout_s)
+    res = test.sandboxed("the canary step", [probe_dir], cmd)
     if os.path.lexists(canary):
         return f"canary write reached the host: {canary}"
     words = res.stdout.decode(errors="replace").split()
@@ -482,83 +546,75 @@ def _check_canary(
     return ""
 
 
-def _build_fixture(
-    tmp: Path,
-    toolchain: Path,
-    checkout: Path,
-    env: dict[str, str],
-    build: ArgvBuilder,
-    timeout_s: float,
-) -> tuple[Path | None, str]:
+def _fixture_source(checkout: Path) -> str:
+    """The fixture module's text with its known-good body spliced in memory. The tree
+    is never written: the file on disk holds `sorry`, as the client's selftest sends."""
+    path = checkout / FIXTURE_DIR / FIXTURE_MODULE.replace(".", "/")
+    text = path.with_suffix(".lean").read_text(encoding="utf-8")
+    source = text.replace(":= sorry", f":= {FIXTURE_GOOD_BODY}", 1)
+    if "sorry" in source:
+        raise ValueError(
+            f"{path}.lean still has a sorry after splicing the known-good body"
+        )
+    return source
+
+
+def _build_fixture(test: _SelfTestRun, tmp: Path) -> tuple[Path | None, str]:
     """Compile and unpack the fixture under `tmp/root/.lake/build/lib/lean`."""
+    rel = FIXTURE_MODULE.replace(".", "/")
+    try:
+        source = _fixture_source(test.host.checkout)
+    except (OSError, ValueError) as exc:
+        return None, f"self-test fixture unusable: {exc}"
     src = tmp / "src"
-    src.mkdir()
-    (src / "SelfTest.lean").write_text(_FIXTURE, encoding="utf-8")
-    cmd = [_BASH, "-c", _BUILD_SCRIPT, "selftest", str(src)]
-    res = run(build(toolchain, checkout, [src], env, cmd), timeout_s)
-    if res.rc != 0 or res.timed_out or res.stdout_overflow:
+    (src / rel).parent.mkdir(parents=True)
+    (src / f"{rel}.lean").write_text(source, encoding="utf-8")
+    cmd = [_BASH, "-c", _BUILD_SCRIPT, "selftest", str(src), rel]
+    res = test.sandboxed("the fixture compile", [src], cmd)
+    if res.rc != 0 or res.stdout_overflow:
         tail = res.stderr.decode(errors="replace")
         return (
             None,
-            f"sandboxed compile of {src}/SelfTest.lean failed (rc={res.rc}): {tail}",
+            f"sandboxed compile of {src}/{rel}.lean failed (rc={res.rc}): {tail}",
         )
     root = tmp / "root"
     lib = root / ".lake" / "build" / "lib" / "lean"
     try:
-        unpack(res.stdout, "SelfTest", lib, UnpackBudget())
+        unpack(res.stdout, rel, lib, UnpackBudget())
     except UnpackRefused as exc:
         return None, f"sandboxed compile produced a bad tar: {exc.reason}"
     return root, ""
 
 
-def _replay(
-    root: Path,
-    toolchain: Path,
-    checkout: Path,
-    env: dict[str, str],
-    build: ArgvBuilder,
-    timeout_s: float,
-) -> str:
+def _replay(test: _SelfTestRun, root: Path) -> str:
     """Run CheckProofs replay on the built fixture; the failure detail, empty on success."""
     lib = root / ".lake" / "build" / "lib" / "lean"
-    renv = {**env, "LEAN_PATH": f"{lib}:{env['LEAN_PATH']}"}
-    script = checkout / "scripts" / "CheckProofs.lean"
+    renv = {**test.env, "LEAN_PATH": f"{lib}:{test.env['LEAN_PATH']}"}
+    script = test.host.checkout / "scripts" / "CheckProofs.lean"
     cmd = [
         "lean", "--run", str(script), "--root", str(root), "--src", str(root),
-        "replay", "SelfTest",
+        "replay", FIXTURE_MODULE,
     ]  # fmt: skip
-    res = run(build(toolchain, checkout, [root], renv, cmd), timeout_s)
+    res = test.sandboxed("the replay", [root], cmd, renv)
     lines = res.stdout.decode(errors="replace").splitlines()
-    if res.rc == 0 and not res.timed_out and "replayed SelfTest" in lines:
+    if res.rc == 0 and f"replayed {FIXTURE_MODULE}" in lines:
         return ""
     tail = res.stderr.decode(errors="replace")
-    return (
-        f"sandboxed replay of SelfTest failed (rc={res.rc}, stdout={lines!r}): {tail}"
-    )
+    return f"sandboxed replay of {FIXTURE_MODULE} failed (rc={res.rc}, stdout={lines!r}): {tail}"
 
 
 def _sandboxed_checks(
-    state_dir: Path,
-    toolchain: Path,
-    checkout: Path,
-    lean_env: dict[str, str],
-    build: ArgvBuilder,
-    canary: Path,
-    timeout_s: float,
+    state_dir: Path, test: _SelfTestRun, canary: Path
 ) -> tuple[bool, str]:
     with tempfile.TemporaryDirectory(dir=state_dir, prefix="selftest-") as tmp_name:
         tmp = Path(tmp_name)
-        detail = _check_canary(
-            tmp, toolchain, checkout, lean_env, build, canary, timeout_s
-        )
+        detail = _check_canary(test, tmp, canary)
         if detail:
             return False, detail
-        root, detail = _build_fixture(
-            tmp, toolchain, checkout, lean_env, build, timeout_s
-        )
+        root, detail = _build_fixture(test, tmp)
         if root is None:
             return False, detail
-        detail = _replay(root, toolchain, checkout, lean_env, build, timeout_s)
+        detail = _replay(test, root)
     return (not detail), detail
 
 
@@ -570,6 +626,17 @@ class ProbeResult:
     outside_effects: list[Path] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class ProbeSpec:
+    """What to probe: the Lean file, the host paths that must stay absent afterwards,
+    the time limit and the /tmp name the file writes its control to."""
+
+    file: Path
+    markers: list[Path]
+    timeout_s: float = 300
+    control_name: str = "control"
+
+
 _PROBE_SCRIPT = """\
 mkdir /tmp/out || exit 1
 cd "$(dirname "$1")" || exit 1
@@ -578,27 +645,19 @@ tar -C /tmp -cf - .
 """
 
 
-def probe(
-    file: Path,
-    toolchain: Path,
-    checkout: Path,
-    lean_env: dict[str, str],
-    markers: list[Path],
-    timeout_s: float = 300,
-    control_name: str = "control",
-    bwrap: str = BWRAP,
-) -> ProbeResult:
-    """Run one Lean file in the sandbox. The step's stdout is a tar of /tmp, so a
-    control write to /tmp/<control_name> by the file shows up as a member; any path in
-    `markers` that exists on the host afterwards is an outside effect."""
-    cmd = [_BASH, "-c", _PROBE_SCRIPT, "probe", str(file)]
-    argv = bwrap_argv(toolchain, checkout, [file], lean_env, cmd, bwrap=bwrap)
-    result = run(argv, timeout_s)
+def probe(spec: ProbeSpec, host: Host, lean_env: dict[str, str]) -> ProbeResult:
+    """Run one Lean file in the sandbox, its directory bound read-only as the pipeline
+    binds a job's. The step's stdout is a tar of /tmp, so a control write to
+    /tmp/<control_name> by the file shows up as a member; any path in `spec.markers`
+    that exists on the host afterwards is an outside effect."""
+    cmd = [_BASH, "-c", _PROBE_SCRIPT, "probe", str(spec.file)]
+    step = Step([spec.file.parent], lean_env, cmd)
+    result = run(bwrap_argv(host, step), spec.timeout_s)
     members: list[str] = []
     try:
         with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as tf:
             members = [m.name.removeprefix("./") for m in tf.getmembers()]
     except (tarfile.TarError, EOFError):
         members = []
-    outside = [m for m in markers if os.path.lexists(m)]
-    return ProbeResult(result, members, control_name in members, outside)
+    outside = [m for m in spec.markers if os.path.lexists(m)]
+    return ProbeResult(result, members, spec.control_name in members, outside)

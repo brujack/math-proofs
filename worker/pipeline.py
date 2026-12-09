@@ -428,9 +428,8 @@ class _Run:
             "LEAN_SRC_PATH": _join_paths(job.src, ctx.lean_src_path),
             "PATH": f"{ctx.toolchain}/bin:/usr/bin",
         }
-        argv = sandbox.bwrap_argv(
-            ctx.toolchain, ctx.checkout, [job.dir], env, cmd, bwrap=ctx.bwrap
-        )
+        host = sandbox.Host(ctx.toolchain, ctx.checkout, ctx.bwrap)
+        argv = sandbox.bwrap_argv(host, sandbox.Step([job.dir], env, cmd))
         try:
             res = ctx.runner(argv, left, ctx.cancel, stdout_cap)
         except OSError as exc:

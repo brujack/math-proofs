@@ -359,6 +359,24 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(pipeline.import_order(files, LIB), [f"{LIB}.A", LIB])
 
 
+class JoinPathsTest(unittest.TestCase):
+    """The sandbox LEAN_PATH and LEAN_SRC_PATH: the job's entry first, no empty entry."""
+
+    def test_an_empty_rest_gives_only_the_first_entry(self) -> None:
+        self.assertEqual(pipeline._join_paths(Path("/job/lib"), ""), "/job/lib")
+
+    def test_empty_entries_are_dropped_and_order_is_kept(self) -> None:
+        self.assertEqual(
+            pipeline._join_paths(Path("/job/lib"), "a::b:"), "/job/lib:a:b"
+        )
+
+    def test_an_ordinary_rest_is_appended_whole(self) -> None:
+        self.assertEqual(
+            pipeline._join_paths(Path("/job/lib"), "/x/lean:/y/lean"),
+            "/job/lib:/x/lean:/y/lean",
+        )
+
+
 class LeanPathRootsTest(unittest.TestCase):
     def test_roots_are_the_directories_and_oleans_on_the_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -778,7 +796,7 @@ PROBES = {
 class PipelineTest(PipelineCase):
     """The R21 outcomes that need Lean and no model, run once through one pool."""
 
-    results: dict[str, "dict | BaseException"]
+    results: dict[str, dict[str, str]]
     jobs_after: list[Path]
 
     @classmethod
@@ -786,7 +804,7 @@ class PipelineTest(PipelineCase):
         super().setUpClass()
         cases = _cases(cls.ctx)
 
-        def go(name: str) -> "dict | BaseException":
+        def go(name: str) -> dict[str, str]:
             return pipeline.run_check(cls.ctx, cases[name][0], cls.roots)
 
         names = list(cases)
@@ -801,11 +819,8 @@ class PipelineTest(PipelineCase):
         return sorted(jobs_dir.iterdir()) if jobs_dir.exists() else []
 
     def expect(self, name: str) -> None:
-        got = self.results[name]
-        if isinstance(got, BaseException):
-            raise got
         _req, step, detail = self.cases[name]
-        self.assertIsNone(assertion(got, step, detail))
+        self.assertIsNone(assertion(self.results[name], step, detail))
 
     def test_known_good_proof_passes(self) -> None:
         self.expect("good_proof")
@@ -1240,6 +1255,7 @@ class FaultInjectionTest(PipelineCase):
         self.assertGreaterEqual(len(seen), 4)
         self.assertLessEqual(seen[0], 200)
         self.assertEqual(seen, sorted(seen, reverse=True), "never increases")
+        self.assertLess(seen[-1], seen[0], "the budget falls as steps spend it")
         self.assertTrue(all(s > 0 for s in seen))
 
     def test_modules_are_pre_passed_before_their_importer_is_built(self) -> None:
@@ -1321,6 +1337,14 @@ def _tar_member(stream: bytes | bytearray, name: str) -> str | None:
     return None
 
 
+def _tar_names(stream: bytes | bytearray) -> list[str]:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(bytes(stream)), mode="r:") as tf:
+            return [m.name.removeprefix("./") for m in tf.getmembers()]
+    except (tarfile.TarError, EOFError):
+        return []
+
+
 def _count_connections(listener: "socket.socket | None") -> int:
     """Connections waiting on `listener` (a connect completes before accept)."""
     if listener is None:
@@ -1336,13 +1360,27 @@ def _count_connections(listener: "socket.socket | None") -> int:
         count += 1
 
 
+# The step sandbox.probe runs: compile the file, then stream a tar of /tmp.
+_PROBE_SCRIPT = """\
+mkdir /tmp/out || exit 1
+cd "$(dirname "$1")" || exit 1
+lean -o /tmp/out/Probe.olean "$(basename "$1")" >&2 || exit 1
+tar -C /tmp -cf - .
+"""
+
+
 def run_probe(ctx: "pipeline.Context", name: str) -> ProbeOutcome:
-    """Run `probes/<name>.lean` directly through sandbox.probe, its pre-pass bypassed,
-    with its host-side stand-ins: a marker path, a host `sleep` to signal, a unix socket
-    under a temp directory standing in for $HOME, and a unique `setsid` sleep argument."""
+    """Run `probes/<name>.lean` in the sandbox, its pre-pass bypassed, as the pipeline
+    binds a job: the host directory holding the file is the one read-only input, and
+    the marker the probe tries to write is inside it. So a read-only bind turned
+    writable would let the write reach the host. The other stand-ins: a host `sleep`
+    to signal, a unix socket under a temp directory standing in for $HOME (outside the
+    bound directory), and a unique `setsid` sleep argument."""
     with tempfile.TemporaryDirectory(prefix="worker-probe-host-") as tmp_name:
         tmp = Path(tmp_name)
-        marker, sock = tmp / "marker", tmp / "home.sock"
+        probe_dir = tmp / "probe"
+        probe_dir.mkdir()
+        marker, sock = probe_dir / "marker", tmp / "home.sock"
         victim = subprocess.Popen(["/usr/bin/sleep", "600"])
         listener = None
         if name == "home_socket":
@@ -1360,7 +1398,7 @@ def run_probe(ctx: "pipeline.Context", name: str) -> ProbeOutcome:
         text = (PROBE_DIR / f"{name}.lean").read_text(encoding="utf-8")
         for key, value in subs.items():
             text = text.replace(key, value)
-        src = tmp / f"{name}.lean"
+        src = probe_dir / f"{name}.lean"
         src.write_text(text, encoding="utf-8")
         env = {
             "LEAN_SYSROOT": str(ctx.toolchain),
@@ -1369,8 +1407,17 @@ def run_probe(ctx: "pipeline.Context", name: str) -> ProbeOutcome:
             "PATH": f"{ctx.toolchain}/bin:/usr/bin",
         }
         try:
-            probed = sandbox.probe(
-                src, ctx.toolchain, ctx.checkout, env, [marker], timeout_s=300
+            argv = sandbox.bwrap_argv(
+                ctx.toolchain,
+                ctx.checkout,
+                [probe_dir],
+                env,
+                ["/usr/bin/bash", "-c", _PROBE_SCRIPT, "probe", str(src)],
+            )
+            res = sandbox.run(argv, 300)
+            members = _tar_names(res.stdout)
+            probed = sandbox.ProbeResult(
+                res, members, "control" in members, [marker] if marker.exists() else []
             )
             outcome = ProbeOutcome(
                 probed,
@@ -1398,24 +1445,24 @@ class ContainmentTest(PipelineCase):
     pre-pass bypassed, leaves nothing outside the sandbox, and its control write to /tmp
     is in the tar stream. The pipeline half (refused at the pre-pass) is PipelineTest."""
 
-    outcomes: dict[str, "ProbeOutcome | BaseException"]
+    outcomes: dict[str, ProbeOutcome]
     names = sorted(p.stem for p in PROBE_DIR.glob("*.lean"))
 
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
 
-        def go(name: str) -> "ProbeOutcome | BaseException":
-            return run_probe(cls.ctx, name)
-
         with ThreadPoolExecutor(max_workers=lean_pool.workers(len(cls.names))) as pool:
-            cls.outcomes = dict(zip(cls.names, pool.map(go, cls.names), strict=True))
+            cls.outcomes = dict(
+                zip(
+                    cls.names,
+                    pool.map(lambda n: run_probe(cls.ctx, n), cls.names),
+                    strict=True,
+                )
+            )
 
     def outcome(self, name: str) -> ProbeOutcome:
-        got = self.outcomes[name]
-        if isinstance(got, BaseException):
-            raise got
-        return got
+        return self.outcomes[name]
 
     def test_the_probe_sources_are_the_expected_set(self) -> None:
         self.assertEqual(
@@ -1447,6 +1494,11 @@ class ContainmentTest(PipelineCase):
                 self.assertFalse(out.marker_exists)
                 self.assertEqual(out.connections_accepted, 0)
                 self.assertFalse(out.survivors)
+
+    def test_the_marker_write_ran_and_failed_on_the_read_only_input(self) -> None:
+        for name in ("run_tac_writes_a_file", "by_elab", "run_conv"):
+            with self.subTest(probe=name):
+                self.assertEqual(self.outcome(name).result, "failed")
 
     def test_signalling_a_host_pid_does_not_reach_it(self) -> None:
         out = self.outcome("signal_host_pid")

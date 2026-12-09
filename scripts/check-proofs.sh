@@ -2,9 +2,9 @@
 # check-proofs.sh [--no-stage1] <root> [<Lib>]
 #
 # The proof-integrity gate. Runs the checker's structure stage, builds the libraries with
-# `lake build --wfail`, then runs `replay`, `axioms` and `syntax` of CheckProofs.lean once per
-# module, as three separate processes, then `forbidden` (R5, R6) from `<srcDir>/forbidden.json`, after
-# one `forbidden-names` run per library. `axioms` runs even after a green build because a
+# `lake build --wfail`, then runs one `forbidden-names` pass of CheckProofs.lean per library before
+# the module loop, then per module `replay`, `axioms`, `forbidden` (R5, R6, from `<srcDir>/forbidden.json`)
+# and `syntax`, each a separate process. `axioms` runs even after a green build because a
 # `#guard_msgs` can hide a `sorry` from `--wfail`. Every git and lake call has the four GIT_*
 # variables unset: a hook run from a worktree exports them and lake once rewrote origin (ADR-0001).
 

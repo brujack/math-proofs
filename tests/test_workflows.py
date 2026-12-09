@@ -22,6 +22,7 @@ TRIGGER_KEY: Any = True
 R14_PATHS = [
     "scripts/**",
     "tests/**",
+    "worker/**",
     "**/README.md",
     "**/CLAUDE.md",
     "docs/**",

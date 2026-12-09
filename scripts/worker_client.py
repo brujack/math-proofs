@@ -635,7 +635,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(err.message, file=sys.stderr)
         return err.code
     except KeyboardInterrupt:
-        # Closing the socket on the way out cancels the job on the worker.
+        # For prove, closing the socket on the way out cancels the worker's job; /check has no
+        # disconnect watcher, so a check already running completes on the worker.
         print("interrupted", file=sys.stderr)
         return EXIT_INTERRUPTED
 

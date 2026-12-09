@@ -1,6 +1,6 @@
 """The stage-1 forbidden-token filter, shared by the checker and the Lean worker.
 
-Standard library only: the worker imports this file without the rest of the repo.
+Standard library only, so the worker and the checker share it.
 """
 
 import re

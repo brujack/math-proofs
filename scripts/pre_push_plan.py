@@ -56,7 +56,7 @@ _FIDELITY_ALL_PROJECTS_EXACT = (
 _COMPARATOR_CONFIG = "comparator.json"
 _FORBIDDEN_CONFIG = "forbidden.json"
 _REVIEWED_CONFIGS = (_COMPARATOR_CONFIG, _FORBIDDEN_CONFIG)
-_PYTHON_PREFIXES = ("scripts/", "tests/")
+_PYTHON_PREFIXES = ("scripts/", "tests/", "worker/")
 _PYTHON_EXACT = ("Makefile", "requirements-dev.txt")
 # Bats infrastructure: the hooks, the bats tests, their mocks and shared helpers.
 _HOOKS_PREFIXES = ("scripts/", "tests/scripts/", "tests/mocks/", "tests/helpers/")

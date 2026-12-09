@@ -252,6 +252,8 @@ class PlannerTable(unittest.TestCase):
                 ["stage1", "stage2 euclid"],
             ),
             ("python test", ["tests/x.py"], ["lint", "test-python"]),
+            ("worker python", ["worker/sandbox.py"], ["lint", "test-python"]),
+            ("worker data", ["worker/settings.json"], ["lint", "test-python"]),
             ("scripts", ["scripts/x.sh"], ["lint", "test-hooks", "test-python"]),
             (
                 "makefile",

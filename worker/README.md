@@ -74,7 +74,7 @@ python3 scripts/worker_client.py selftest
 | 7    | No worker answers `/health`                                                 |
 | 8    | `sandbox_ok: false`, or `model_reachable: false` for `prove`                |
 | 9    | HTTP 5xx, a timeout or lost connection, or an answer the client cannot read |
-| 130  | Interrupted; closing the connection cancels the worker's job                |
+| 130  | Interrupted; for `prove`, closing the connection cancels the worker's job; a `check` already running completes on the worker |
 
 ## `sandbox-probe`
 

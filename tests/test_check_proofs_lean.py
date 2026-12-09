@@ -1052,13 +1052,31 @@ CASES = {
                 wants=("forbidden: unknown constant Nat.add_comm in Init.Prelude",),
                 args=("Init.Prelude",),
             ),
-            # Two pairs; the second is bad, the first is not reported.
+            # Two pairs; only the second is bad, and the output says so.
             Check(
                 mode="forbidden-names",
                 module="Nat.add_comm",
                 rc=1,
                 wants=("forbidden: unknown constant Nat.zzz in Init.Prelude",),
                 args=(FORBIDDEN_MODULE, "Nat.zzz", "Init.Prelude"),
+            ),
+            # Two modules in one environment.
+            Check(
+                mode="forbidden-names",
+                module="Nat.add_comm",
+                rc=0,
+                args=(FORBIDDEN_MODULE, "Nat.succ", "Init.Prelude"),
+            ),
+            # Checking goes on after a missing module.
+            Check(
+                mode="forbidden-names",
+                module="Nat.add_comm",
+                rc=1,
+                wants=(
+                    "forbidden: unknown module No.Such.Module",
+                    "forbidden: unknown constant Nat.zzz in Init.Prelude",
+                ),
+                args=("No.Such.Module", "Nat.zzz", "Init.Prelude"),
             ),
             Check(
                 mode="forbidden-names", module="Nat.add_comm", rc=1, wants=("pairs",)

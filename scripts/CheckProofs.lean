@@ -722,7 +722,9 @@ partial def reachedFrom (env : Environment) (listed : NameSet) (clean : NameSet)
         hits := hits.push c
       else if !clean.contains c then
         stack := stack.push c
-  let clean := if hits.isEmpty then
+  -- A listed root is never merged: its closure may cycle back to it (an inductive and its
+  -- constructor), so "visited reaches none" holds only for a root that is not itself listed.
+  let clean := if hits.isEmpty && !listed.contains root then
       visited.toList.foldl (fun acc n => if listed.contains n then acc else acc.insert n) clean
     else clean
   return (hits.qsort Name.lt, clean)

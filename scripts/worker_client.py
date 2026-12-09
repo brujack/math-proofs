@@ -11,11 +11,15 @@
 the target theorem's body to `sorry` in memory. `check` and `prove` never write the tree;
 `prove --apply` splices a closed proof into the module file and is the one write.
 
-`MATH_PROOFS_WORKER_URL` names the worker (default http://127.0.0.1:8082).
+`MATH_PROOFS_WORKER_URL` names the worker (default http://127.0.0.1:8082); proxy settings
+are ignored. `--apply` refuses a module file that changed since the request was read, and
+writes through a temp file and os.replace, keeping the file's line endings.
 
-Exit codes (R20): 0 `pass` or `closed`; 1 `refused` or `open`; 2 usage error; 3 worker busy;
-5 Mathlib rev mismatch or missing; 6 HTTP 400, 404 or 413; 7 no worker answers; 8 sandbox
-(or, for `prove`, the model) unhealthy; 9 HTTP 5xx or an answer the client cannot read.
+Exit codes (R20): 0 `pass` or `closed`; 1 `refused` or `open`; 2 usage error, or a target
+whose body cannot be located; 3 worker busy; 4 `--apply` cannot write; 5 Mathlib rev mismatch
+or missing, or no readable local manifest; 6 HTTP 400, 404 or 413; 7 no worker answers
+/health; 8 sandbox (or, for `prove`, the model) unhealthy; 9 HTTP 5xx, a check or prove
+timeout, or an answer the client cannot read; 130 interrupted.
 
 Standard library only (R23).
 """
@@ -27,11 +31,14 @@ import http.client
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -45,11 +52,21 @@ PROVE_TIMEOUT_S = 8 * (900.0 + 300.0) + 600.0
 
 EXIT_USAGE = 2
 EXIT_BUSY = 3
+EXIT_APPLY = 4
 EXIT_MISMATCH = 5
 EXIT_REQUEST = 6
 EXIT_NO_WORKER = 7
 EXIT_UNHEALTHY = 8
 EXIT_SERVER = 9
+EXIT_INTERRUPTED = 130
+
+CHECK_STATUSES = frozenset({"pass", "refused"})
+PROVE_STATUSES = frozenset({"closed", "open", "refused"})
+REQUEST_ERRORS = (
+    HTTPStatus.BAD_REQUEST,
+    HTTPStatus.NOT_FOUND,
+    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+)
 
 SELFTEST_GOOD = "fun n => Nat.add_zero n"
 SELFTEST_CITING = "fun n => (Nat.add_comm n 0).trans (Nat.zero_add n)"
@@ -77,16 +94,22 @@ def worker_url(env: Mapping[str, str]) -> str:
 
 @dataclass(frozen=True)
 class Reply:
+    """An HTTP answer; `body` is None when it is not a JSON object."""
+
     status: int
-    body: dict
+    body: dict | None
+
+    @property
+    def fields(self) -> dict:
+        return self.body if self.body is not None else {}
 
 
-def _parse(raw: bytes) -> dict:
+def _parse(raw: bytes) -> dict | None:
     try:
         value = json.loads(raw)
     except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
+        return None
+    return value if isinstance(value, dict) else None
 
 
 class Client:
@@ -106,7 +129,9 @@ class Client:
             headers={} if data is None else {"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as resp:
+            # An empty ProxyHandler: the worker is addressed directly, never via http_proxy.
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(request, timeout=timeout) as resp:
                 return Reply(resp.status, _parse(resp.read()))
         except urllib.error.HTTPError as err:
             return Reply(err.code, _parse(err.read()))
@@ -132,12 +157,12 @@ class Client:
 
 
 def _status_error(reply: Reply) -> ClientError:
-    detail = reply.body.get("detail", "")
-    if reply.status in (400, 404, 413):
+    detail = reply.fields.get("detail", "")
+    if reply.status in REQUEST_ERRORS:
         return ClientError(
             EXIT_REQUEST, f"worker answered HTTP {reply.status}: {detail}"
         )
-    if reply.status >= 500:
+    if reply.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
         return ClientError(
             EXIT_SERVER, f"worker answered HTTP {reply.status}: {detail}"
         )
@@ -161,8 +186,10 @@ def local_mathlib_rev(root: Path = REPO_ROOT) -> str:
 def require_healthy(client: Client, need_model: bool) -> dict:
     """The worker's /health, or the R20 exit for a mismatch (5) or an unhealthy worker (8)."""
     reply = client.call("/health", None, HEALTH_TIMEOUT_S, EXIT_NO_WORKER)
-    if reply.status != 200:
+    if reply.status != HTTPStatus.OK:
         raise _status_error(reply)
+    if reply.body is None:
+        raise ClientError(EXIT_SERVER, "unreadable /health answer from the worker")
     health = reply.body
     local = local_mathlib_rev()
     remote = health.get("mathlib_rev")
@@ -192,17 +219,21 @@ def _busy_message(body: dict) -> str:
     return "lean worker busy: retry later"
 
 
-def result_of(reply: Reply) -> dict:
-    """The body of a 200 answer with a known status; else the R20 exit for the reply."""
-    if reply.status == 503 and reply.body.get("status") == "busy":
-        raise ClientError(EXIT_BUSY, _busy_message(reply.body))
-    if reply.status != 200:
+def result_of(reply: Reply, allowed: frozenset[str]) -> dict:
+    """The body of a 200 answer whose status is in `allowed`; else the R20 exit."""
+    body = reply.fields
+    if reply.status == HTTPStatus.SERVICE_UNAVAILABLE and body.get("status") == "busy":
+        raise ClientError(EXIT_BUSY, _busy_message(body))
+    if reply.status != HTTPStatus.OK:
         raise _status_error(reply)
-    if reply.body.get("status") not in ("pass", "closed", "refused", "open"):
+    if reply.body is None or body.get("status") not in allowed:
         raise ClientError(
             EXIT_SERVER, f"unexpected answer from the worker: {json.dumps(reply.body)}"
         )
-    return reply.body
+    proof = body.get("proof")
+    if body["status"] == "closed" and not (isinstance(proof, str) and proof.strip()):
+        raise ClientError(EXIT_SERVER, "worker answered closed without a proof")
+    return body
 
 
 def exit_for(result: dict) -> int:
@@ -212,33 +243,120 @@ def exit_for(result: dict) -> int:
 # --- reading a project ----------------------------------------------------------------
 
 
-def _body_span(text: str, theorem: str) -> tuple[int, int] | None:
-    """(start, end) of the body of `theorem`'s one declaration in `text`: after its `:=`
-    (outside any bracket) up to the next unindented line. None when it is not declared;
-    a ValueError when it is declared more than once or has no `:=`."""
+_DECL_END = re.compile(r"\n(?=\S)")
+_BINDER = re.compile(r"\b(?:let|have)\b")
+_CHAR_LITERAL = re.compile(r"'(?:[^'\\\n]|\\[^\n][^'\n]*)'")
+
+
+def _line_comment_end(text: str, at: int) -> int:
+    stop = text.find("\n", at)
+    return len(text) if stop < 0 else stop
+
+
+def _block_comment_end(text: str, at: int) -> int:
+    """Index just past the block comment opening at `at`; `/- -/` nests."""
+    depth = 0
+    i = at
+    while i < len(text):
+        if text.startswith("/-", i):
+            depth += 1
+            i += 2
+        elif text.startswith("-/", i):
+            depth -= 1
+            i += 2
+            if depth == 0:
+                return i
+        else:
+            i += 1
+    return len(text)
+
+
+def _string_end(text: str, at: int) -> int:
+    i = at + 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == '"':
+            return i + 1
+        else:
+            i += 1
+    return len(text)
+
+
+def _opaque_span(text: str, at: int) -> tuple[int, bool] | None:
+    """(end, is_comment) of the comment, string or character literal starting at `at`."""
+    if text.startswith("--", at):
+        return _line_comment_end(text, at), True
+    if text.startswith("/-", at):
+        return _block_comment_end(text, at), True
+    if text[at] == '"':
+        return _string_end(text, at), False
+    char = _CHAR_LITERAL.match(text, at) if text[at] == "'" else None
+    return (char.end(), False) if char else None
+
+
+def _code_view(text: str) -> str:
+    """`text` with each comment blanked (newlines kept) and each string or character
+    literal turned into `_`, so brackets, `:=` and column 0 can be read off it with the
+    same indices."""
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        span = _opaque_span(text, i)
+        if span is None:
+            out.append(text[i])
+            i += 1
+            continue
+        end, is_comment = span
+        chunk = text[i:end]
+        out.append(re.sub(r"[^\n]", " ", chunk) if is_comment else "_" * len(chunk))
+        i = end
+    return "".join(out)
+
+
+def _decl_pattern(theorem: str) -> re.Pattern[str]:
     last = theorem.rsplit(".", 1)[-1]
-    decl = re.compile(
+    return re.compile(
         r"(?m)^[ \t]*(?:@\[[^\]]*\][ \t]*)*(?:(?:private|protected|nonrec)[ \t]+)*"
         r"theorem[ \t]+(?:[A-Za-z_][A-Za-z0-9_']*\.)*"
         + re.escape(last)
         + r"(?![A-Za-z0-9_'.])"
     )
-    found = list(decl.finditer(text))
+
+
+def _top_level_assign(view: str, start: int, limit: int) -> int:
+    """Index of the first `:=` in `view[start:limit]` outside every bracket. A `let` or
+    `have` outside brackets before it makes the choice a guess, so it is refused."""
+    depth = 0
+    outside: list[str] = []
+    for at in range(start, limit):
+        char = view[at]
+        depth += (char in _OPENERS) - (char in _CLOSERS)
+        if depth != 0:
+            continue
+        if view.startswith(":=", at):
+            if _BINDER.search("".join(outside)):
+                raise ValueError("the statement has a let or have before its `:=`")
+            return at
+        outside.append(char)
+    raise ValueError("no `:=` found")
+
+
+def _body_span(text: str, theorem: str) -> tuple[int, int] | None:
+    """(start, end) of the body of `theorem`'s one declaration in `text`: after the first
+    `:=` outside every bracket, up to the last code character before the next declaration
+    (the next line with code in column 0). Comments and strings are never read as code.
+    None when it is not declared; a ValueError when its body cannot be located."""
+    view = _code_view(text)
+    found = list(_decl_pattern(theorem).finditer(view))
     if not found:
         return None
     if len(found) > 1:
-        raise ValueError(
-            f"theorem {theorem} is declared {len(found)} times in one file"
-        )
-    stop = re.compile(r"\n(?=\S)").search(text, found[0].end())
-    end = stop.start() if stop else len(text)
-    depth = 0
-    for at in range(found[0].end(), end):
-        char = text[at]
-        depth += (char in _OPENERS) - (char in _CLOSERS)
-        if depth == 0 and text.startswith(":=", at):
-            return at + 2, at + 2 + len(text[at + 2 : end].rstrip())
-    raise ValueError(f"theorem {theorem} has no `:=`")
+        raise ValueError(f"theorem {theorem} is declared {len(found)} times")
+    stop = _DECL_END.search(view, found[0].end())
+    limit = stop.start() if stop else len(view)
+    assign = _top_level_assign(view, found[0].end(), limit) + len(":=")
+    return assign, assign + len(view[assign:limit].rstrip())
 
 
 @dataclass(frozen=True)
@@ -249,6 +367,7 @@ class Project:
     theorem: str
     module: str
     module_file: Path
+    module_text: str
     original_body: str
     files: dict[str, str]
 
@@ -261,69 +380,110 @@ class Project:
         }
 
 
+def _read_raw(path: Path) -> str:
+    """The file's text with its line endings untouched."""
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def _is_plain(path: Path, root: Path, rel: Path) -> bool:
+    """`path` lies at `rel` under the resolved `root` with no symlink on the way."""
+    return path.resolve() == root / rel
+
+
 def _solution_files(root: Path) -> dict[str, str]:
+    real = root.resolve()
     files: dict[str, str] = {}
     for path in sorted(root.rglob("*.lean")):
         rel = path.relative_to(root)
         if rel.parts[0] == "challenge" or any(p.startswith(".") for p in rel.parts):
             continue
-        files[rel.as_posix()] = path.read_text(encoding="utf-8")
+        if _is_plain(path, real, rel):
+            files[rel.as_posix()] = _read_raw(path)
     forbidden = root / "forbidden.json"
-    if forbidden.is_file():
-        files["forbidden.json"] = forbidden.read_text(encoding="utf-8")
+    if forbidden.is_file() and _is_plain(forbidden, real, Path("forbidden.json")):
+        files["forbidden.json"] = _read_raw(forbidden)
     return files
 
 
 def _find_target(files: dict[str, str], theorem: str) -> tuple[str, tuple[int, int]]:
     hits = []
     for rel, text in files.items():
-        if rel.endswith(".lean"):
+        if not rel.endswith(".lean"):
+            continue
+        try:
             span = _body_span(text, theorem)
-            if span is not None:
-                hits.append((rel, span))
+        except ValueError as err:
+            raise ValueError(f"cannot locate the body of {theorem} in {rel}") from err
+        if span is not None:
+            hits.append((rel, span))
     if len(hits) != 1:
         raise ValueError(f"theorem {theorem} is declared in {len(hits)} files, not one")
     return hits[0]
 
 
+def _lf(text: str) -> str:
+    return text.replace("\r\n", "\n")
+
+
 def load_project(arg: str, theorem: str) -> Project:
     """The project directory `arg` (relative to the repository root, or absolute), read
-    from the working tree with the target's body replaced by `sorry`."""
+    from the working tree with the target's body replaced by `sorry`. The request carries
+    LF line endings; the module's own text is kept for `--apply`."""
     root = REPO_ROOT / arg
     if not root.is_dir():
         raise ValueError(f"project directory {root} does not exist")
     try:
-        files = _solution_files(root)
-        rel, (start, end) = _find_target(files, theorem)
+        raw = _solution_files(root)
+        rel, (start, end) = _find_target(raw, theorem)
     except (OSError, UnicodeDecodeError) as err:
         raise ValueError(f"cannot read project {arg}: {err}") from err
-    text = files[rel]
-    files[rel] = text[:start] + " sorry" + text[end:]
+    text = raw[rel]
+    sent = {**raw, rel: text[:start] + " sorry" + text[end:]}
     return Project(
         name=root.name,
         theorem=theorem,
         module=rel.removesuffix(".lean").replace("/", "."),
         module_file=root / rel,
-        original_body=text[start:end].strip(),
-        files=files,
+        module_text=text,
+        original_body=_lf(text[start:end]).strip(),
+        files={name: _lf(body) for name, body in sent.items()},
     )
 
 
-def apply_proof(project: Project, proof: str) -> None:
-    """Replace the target's body in the module file on disk with `proof`."""
+def _apply_error(path: Path, reason: object) -> ClientError:
+    return ClientError(EXIT_APPLY, f"cannot apply the proof to {path}: {reason}")
+
+
+def _replace_atomically(path: Path, text: str) -> None:
+    """Write `text` to `path` through a temp file beside it and os.replace."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temp = Path(name)
     try:
-        text = project.module_file.read_text(encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        shutil.copymode(path, temp)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def apply_proof(project: Project, proof: str) -> None:
+    """Replace the target's body in the module file with `proof`, in the file's own line
+    endings. Refuses when the file is no longer the text the request was built from."""
+    path = project.module_file
+    try:
+        text = _read_raw(path)
+        if text != project.module_text:
+            raise _apply_error(path, "the file changed since the request was read")
         span = _body_span(text, project.theorem)
         if span is None:
             raise ValueError(f"theorem {project.theorem} is gone from the file")
-        start, end = span
-        project.module_file.write_text(
-            text[:start] + " " + proof.strip() + text[end:], encoding="utf-8"
-        )
+        eol = "\r\n" if "\r\n" in text else "\n"
+        body = _lf(proof).strip().replace("\n", eol)
+        _replace_atomically(path, text[: span[0]] + " " + body + text[span[1] :])
     except (OSError, ValueError) as err:
-        raise ClientError(
-            1, f"cannot apply the proof to {project.module_file}: {err}"
-        ) from err
+        raise _apply_error(path, err) from err
 
 
 # --- commands -------------------------------------------------------------------------
@@ -351,7 +511,7 @@ def cmd_check(client: Client, args: argparse.Namespace) -> int:
         CHECK_TIMEOUT_S,
         EXIT_SERVER,
     )
-    result = result_of(reply)
+    result = result_of(reply, CHECK_STATUSES)
     _print(result)
     return exit_for(result)
 
@@ -360,7 +520,8 @@ def cmd_prove(client: Client, args: argparse.Namespace) -> int:
     project = load_project(args.project, args.theorem)
     require_healthy(client, need_model=True)
     result = result_of(
-        client.call("/prove", project.request(), PROVE_TIMEOUT_S, EXIT_SERVER)
+        client.call("/prove", project.request(), PROVE_TIMEOUT_S, EXIT_SERVER),
+        PROVE_STATUSES,
     )
     _print(result)
     if args.apply and result["status"] == "closed":
@@ -396,7 +557,7 @@ def cmd_selftest(client: Client, args: argparse.Namespace) -> int:
             CHECK_TIMEOUT_S,
             EXIT_SERVER,
         )
-        body = result_of(reply)
+        body = result_of(reply, CHECK_STATUSES)
         if body["status"] == status and body.get("step") == step:
             print(f"selftest: {name}: ok")
         else:
@@ -457,6 +618,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ClientError as err:
         print(err.message, file=sys.stderr)
         return err.code
+    except KeyboardInterrupt:
+        # Closing the socket on the way out cancels the job on the worker.
+        print("interrupted", file=sys.stderr)
+        return EXIT_INTERRUPTED
 
 
 if __name__ == "__main__":

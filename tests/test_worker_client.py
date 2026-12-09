@@ -139,6 +139,7 @@ class ClientCase(unittest.TestCase):
             for k, v in os.environ.items()
             if k != "MATH_PROOFS_WORKER_URL"
             and not k.startswith("XDG_")
+            and not k.lower().endswith("_proxy")
             and k != "PYTHONPATH"
         }
         env["HOME"] = str(self.tmp / "home")
@@ -173,6 +174,19 @@ class ClientCase(unittest.TestCase):
         if not dest.exists():
             shutil.copytree(FIXTURE, dest)
         return dest
+
+    def custom_project(self, text: str) -> Path:
+        """A project `proj` (library `Proj`) whose one module `Proj/Main.lean` holds `text`."""
+        root = self.tmp / "proj"
+        (root / "Proj").mkdir(parents=True)
+        (root / "Proj" / "Main.lean").write_text(text, encoding="utf-8", newline="")
+        (root / "forbidden.json").write_text('{"forbidden": {}}\n', encoding="utf-8")
+        return root
+
+    def sent_main(self, root: Path, theorem: str = "t") -> str:
+        """`Proj/Main.lean` as the client sends it for a check of `theorem`."""
+        self.run_cli("check", str(root), theorem, self.candidate_file())
+        return self.stub.posts()[0]["files"]["Proj/Main.lean"]
 
     def candidate_file(self, text: str = GOOD) -> str:
         path = self.tmp / "candidate.lean"
@@ -520,14 +534,69 @@ class ApplyTest(ClientCase):
             .endswith(":= by\n  intro n\n  exact Nat.add_zero n\n")
         )
 
-    def test_an_unwritable_module_file_exits_1_and_says_so(self) -> None:
+    def test_a_failed_write_exits_4_and_leaves_no_temp_file(self) -> None:
         project = self.fixture_copy()
-        with mock.patch.object(
-            Path, "write_text", side_effect=PermissionError("denied")
-        ):
+        before = _digest(project)
+        names = sorted(os.listdir(self.module_file(project).parent))
+        with mock.patch.object(os, "replace", side_effect=PermissionError("denied")):
             code, _, err = self.run_cli("prove", str(project), "headline", "--apply")
-        self.assertEqual(code, 1)
-        self.assertIn("cannot apply the proof", err)
+        self.assertEqual(code, 4)
+        self.assertEqual(
+            err,
+            f"cannot apply the proof to {self.module_file(project)}: denied\n",
+        )
+        self.assertEqual(_digest(project), before)
+        self.assertEqual(sorted(os.listdir(self.module_file(project).parent)), names)
+
+    def test_a_file_changed_since_the_request_was_read_is_not_overwritten(self) -> None:
+        project = self.fixture_copy()
+        module = self.module_file(project)
+        edited = module.read_text("utf-8") + "-- edited while the worker ran\n"
+
+        def edits_mid_request(method: str, path: str, body: dict) -> Reply:
+            if path == "/prove":
+                module.write_text(edited, encoding="utf-8")
+            return self.default_respond(method, path, body)
+
+        self.stub.respond = edits_mid_request
+        code, _, err = self.run_cli("prove", str(project), "headline", "--apply")
+        self.assertEqual(code, 4)
+        self.assertEqual(
+            err,
+            f"cannot apply the proof to {module}: "
+            "the file changed since the request was read\n",
+        )
+        self.assertEqual(module.read_text("utf-8"), edited)
+
+    def test_the_splice_goes_through_a_temp_file_in_the_same_directory(self) -> None:
+        project = self.fixture_copy()
+        module = self.module_file(project)
+        module.chmod(0o640)
+        with mock.patch.object(os, "replace", wraps=os.replace) as replace:
+            self.run_cli("prove", str(project), "headline", "--apply")
+        (source, target), _ = replace.call_args
+        self.assertEqual((Path(source).parent, Path(target)), (module.parent, module))
+        self.assertNotEqual(Path(source), module)
+        self.assertEqual(module.stat().st_mode & 0o777, 0o640)
+
+    def test_a_crlf_file_keeps_its_line_endings_and_is_sent_with_lf(self) -> None:
+        project = self.fixture_copy()
+        module = self.module_file(project)
+        module.write_bytes(
+            b"/-- doc -/\r\ntheorem headline : \xe2\x88\x80 n : Nat, n + 0 = n := sorry\r\n"
+        )
+        self.reply_prove = (
+            200,
+            {"status": "closed", "proof": "by\n  intro n\n  rfl", "log": []},
+        )
+        self.run_cli("prove", str(project), "headline", "--apply")
+        sent = self.stub.posts()[0]["files"]["WorkerFixture/Main.lean"]
+        self.assertNotIn("\r", sent)
+        self.assertEqual(
+            module.read_bytes(),
+            b"/-- doc -/\r\ntheorem headline : \xe2\x88\x80 n : Nat, n + 0 = n := by\r\n"
+            b"  intro n\r\n  rfl\r\n",
+        )
 
 
 class SelftestTest(ClientCase):
@@ -636,6 +705,180 @@ class SelftestTest(ClientCase):
         )
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertIn("selftest: ok", done.stdout)
+
+
+class BodyLocatingTest(ClientCase):
+    def test_a_line_comment_in_the_statement_holds_no_assignment(self) -> None:
+        root = self.custom_project(
+            "theorem t (n : Nat)\n  -- note: x := y\n  : n = n := by\n  rfl\n"
+        )
+        self.assertEqual(
+            self.sent_main(root),
+            "theorem t (n : Nat)\n  -- note: x := y\n  : n = n := sorry\n",
+        )
+
+    def test_nested_block_comments_and_strings_hold_no_assignment(self) -> None:
+        cases = {
+            "block": "theorem t : 1 = 1 /- a /- b := c -/ := d -/ := by\n  rfl\n",
+            "string": 'theorem t : "(" = "(" := by\n  rfl\n',
+            "escaped quote": 'theorem t : "\\" := " = "x" := by\n  rfl\n',
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                self.stub.calls.clear()
+                root = self.custom_project(text)
+                sent = self.sent_main(root)
+                self.assertEqual(sent, text[: text.rindex(":= by") + 2] + " sorry\n")
+                shutil.rmtree(root)
+
+    def test_an_assignment_inside_brackets_is_not_the_body(self) -> None:
+        root = self.custom_project(
+            "theorem t (n : Nat) (h : n = n := rfl) : n = n := by\n  exact h\n"
+        )
+        self.assertEqual(
+            self.sent_main(root),
+            "theorem t (n : Nat) (h : n = n := rfl) : n = n := sorry\n",
+        )
+
+    def test_a_column_0_comment_inside_a_by_block_does_not_end_the_body(self) -> None:
+        text = (
+            "theorem t : 1 = 1 := by\n  skip\n-- col 0 note\n  rfl\n\n"
+            "theorem u : 2 = 2 := rfl\n"
+        )
+        root = self.custom_project(text)
+        self.assertEqual(
+            self.sent_main(root),
+            "theorem t : 1 = 1 := sorry\n\ntheorem u : 2 = 2 := rfl\n",
+        )
+        self.reply_prove = (200, {"status": "closed", "proof": "rfl", "log": []})
+        self.run_cli("prove", str(root), "t", "--apply")
+        self.assertEqual(
+            (root / "Proj" / "Main.lean").read_text("utf-8"),
+            "theorem t : 1 = 1 := rfl\n\ntheorem u : 2 = 2 := rfl\n",
+        )
+
+    def test_the_body_stops_before_the_next_declarations_docstring(self) -> None:
+        root = self.custom_project(
+            "theorem t : 1 = 1 := by\n  rfl -- done\n\n/-- doc -/\ntheorem u : 2 = 2 := rfl\n"
+        )
+        self.assertEqual(
+            self.sent_main(root),
+            "theorem t : 1 = 1 := sorry -- done\n\n/-- doc -/\ntheorem u : 2 = 2 := rfl\n",
+        )
+
+    def test_a_declaration_inside_a_comment_is_not_a_declaration(self) -> None:
+        root = self.custom_project(
+            "/-\ntheorem t : 1 = 1 := sorry\n-/\ntheorem t : 1 = 1 := rfl\n"
+        )
+        self.assertEqual(
+            self.sent_main(root),
+            "/-\ntheorem t : 1 = 1 := sorry\n-/\ntheorem t : 1 = 1 := sorry\n",
+        )
+
+    def test_a_let_or_have_in_the_statement_is_refused_with_exit_2(self) -> None:
+        for keyword in ("let", "have"):
+            with self.subTest(keyword=keyword):
+                root = self.custom_project(
+                    f"theorem t : {keyword} x := 3; x = 3 := rfl\n"
+                )
+                code, _, err = self.run_cli(
+                    "check", str(root), "t", self.candidate_file()
+                )
+                self.assertEqual(code, 2)
+                self.assertIn("cannot locate the body of t in Proj/Main.lean", err)
+                self.assertEqual(self.stub.posts(), [])
+                shutil.rmtree(root)
+
+    def test_a_theorem_with_no_assignment_is_refused_with_exit_2(self) -> None:
+        root = self.custom_project("theorem t : 1 = 1\n")
+        code, _, err = self.run_cli("check", str(root), "t", self.candidate_file())
+        self.assertEqual(code, 2)
+        self.assertIn("cannot locate the body of t", err)
+
+
+class ProjectReadingTest(ClientCase):
+    def sent_files(self, project: Path) -> set[str]:
+        self.run_cli("check", str(project), "headline", self.candidate_file())
+        return set(self.stub.posts()[0]["files"])
+
+    def test_dot_directories_are_not_sent(self) -> None:
+        project = self.fixture_copy()
+        for name in (".lake", ".hidden"):
+            (project / name).mkdir()
+            (project / name / "X.lean").write_text("theorem x : True := trivial\n")
+        self.assertEqual(
+            self.sent_files(project), {"forbidden.json", "WorkerFixture/Main.lean"}
+        )
+
+    def test_symlinks_are_not_followed(self) -> None:
+        project = self.fixture_copy()
+        outside = self.tmp / "outside"
+        (outside / "Deep").mkdir(parents=True)
+        (outside / "Out.lean").write_text("theorem o : True := trivial\n")
+        (outside / "Deep" / "Z.lean").write_text("theorem z : True := trivial\n")
+        (project / "WorkerFixture" / "Link.lean").symlink_to(outside / "Out.lean")
+        (project / "Linked").symlink_to(outside / "Deep")
+        self.assertEqual(
+            self.sent_files(project), {"forbidden.json", "WorkerFixture/Main.lean"}
+        )
+
+    def test_a_symlinked_forbidden_json_is_not_sent(self) -> None:
+        project = self.fixture_copy()
+        outside = self.tmp / "outside.json"
+        outside.write_text('{"forbidden": {}}', encoding="utf-8")
+        (project / "forbidden.json").unlink()
+        (project / "forbidden.json").symlink_to(outside)
+        self.assertEqual(self.sent_files(project), {"WorkerFixture/Main.lean"})
+
+
+class ReplyHandlingTest(ClientCase):
+    def test_proxy_settings_are_ignored(self) -> None:
+        dead = _free_port_url()
+        for name in ("http_proxy", "HTTP_PROXY", "all_proxy"):
+            os.environ[name] = dead
+        self.assertEqual(self.check_fixture()[0], 0)
+        self.assertEqual(self.run_cli("health")[0], 0)
+
+    def test_a_closed_answer_without_a_proof_exits_9(self) -> None:
+        for name, reply in {
+            "missing": {"status": "closed", "log": []},
+            "empty": {"status": "closed", "proof": "", "log": []},
+            "blank": {"status": "closed", "proof": "  \n", "log": []},
+            "not text": {"status": "closed", "proof": 5, "log": []},
+            "null": {"status": "closed", "proof": None, "log": []},
+        }.items():
+            with self.subTest(proof=name):
+                self.reply_prove = (200, reply)
+                code, _, err = self.run_cli(
+                    "prove", str(self.fixture_copy()), "headline", "--apply"
+                )
+                self.assertEqual(code, 9)
+                self.assertIn("without a proof", err)
+
+    def test_each_endpoint_accepts_only_its_own_statuses(self) -> None:
+        project = str(self.fixture_copy())
+        for status in ("closed", "open", "busy", "weird"):
+            with self.subTest(endpoint="/check", status=status):
+                self.reply_check = (200, {"status": status, "proof": "x", "log": []})
+                self.assertEqual(self.check_fixture()[0], 9)
+        for status in ("pass", "busy", "weird"):
+            with self.subTest(endpoint="/prove", status=status):
+                self.reply_prove = (200, {"status": status, "log": []})
+                self.assertEqual(self.run_cli("prove", project, "headline")[0], 9)
+
+    def test_an_unreadable_health_answer_exits_9(self) -> None:
+        for raw in (b"[]", b'"ok"', b"not json", b"", b"null"):
+            with self.subTest(raw=raw):
+                self.stub.respond = lambda m, p, b, raw=raw: (200, raw)
+                self.assertEqual(self.check_fixture()[0], 9)
+                self.assertEqual(self.run_cli("health")[0], 9)
+
+    def test_ctrl_c_exits_130(self) -> None:
+        with mock.patch.object(
+            worker_client.Client, "call", side_effect=KeyboardInterrupt
+        ):
+            code, _, err = self.check_fixture()
+        self.assertEqual((code, err), (130, "interrupted\n"))
 
 
 class ScriptTest(unittest.TestCase):

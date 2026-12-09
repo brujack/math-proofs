@@ -1216,7 +1216,7 @@ class ForbiddenJsonTests(StructureCase):
                     [
                         (
                             f"{self.REL}: forbidden entry {json.dumps(bad)}: "
-                            "name is not a Lean name"
+                            "name is not an ASCII Lean name"
                         )
                     ],
                 )
@@ -1230,7 +1230,7 @@ class ForbiddenJsonTests(StructureCase):
                     [
                         (
                             f'{self.REL}: forbidden entry "a": '
-                            f"module {json.dumps(bad)} is not a Lean name"
+                            f"module {json.dumps(bad)} is not an ASCII Lean name"
                         )
                     ],
                 )
@@ -1258,6 +1258,16 @@ class ForbiddenJsonTests(StructureCase):
         self.project("euclid")
         (self.root / self.REL).unlink()
         self.assertEqual(self.run_main("--forbidden-entries", "Euclid")[:2], (0, ""))
+
+    def test_entries_listing_refuses_a_dangling_symlink(self) -> None:
+        # `lexists`, not `exists`: a dangling link must reach the symlink finding, never
+        # read as a missing (empty) file, or check-proofs --no-stage1 would fail open.
+        self.project("euclid")
+        (self.root / self.REL).unlink()
+        (self.root / self.REL).symlink_to(self.root / "nowhere.json")
+        code, out, _ = self.run_main("--forbidden-entries", "Euclid")
+        self.assertEqual(code, 1)
+        self.assertIn("must be a regular file, not a symlink", out)
 
     def test_entries_listing_fails_naming_the_file_on_a_finding(self) -> None:
         self.put('{"forbidden": {"a b": "M"}}')

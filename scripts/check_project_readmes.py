@@ -452,7 +452,8 @@ def _comparator_findings(root: Path, project: str, lib: str) -> list[str]:
     ]
 
 
-# A Lean dotted name: the one grammar for a forbidden constant and its module, so every
+# An ASCII Lean dotted name (a subset: `pow_le_pow_left₀`, `List.get!` and `«…»` names are
+# refused, fail closed): the one grammar for a forbidden constant and its module, so every
 # entry stage 1 accepts is one `check-proofs.sh` can pass on as two words.
 LEAN_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*")
 
@@ -486,12 +487,12 @@ def _forbidden_load(root: Path, project: str) -> tuple[dict[str, str], list[str]
             )
         elif LEAN_NAME_RE.fullmatch(name) is None:
             findings.append(
-                f"{where}: forbidden entry {shown}: name is not a Lean name"
+                f"{where}: forbidden entry {shown}: name is not an ASCII Lean name"
             )
         elif LEAN_NAME_RE.fullmatch(module) is None:
             findings.append(
                 f"{where}: forbidden entry {shown}: module {json.dumps(module)} "
-                "is not a Lean name"
+                "is not an ASCII Lean name"
             )
         else:
             entries[name] = module

@@ -470,6 +470,7 @@ class HookIntegration(unittest.TestCase):
             "pre_push_plan.py",
             "check_project_readmes.py",
             "checker_api.py",
+            "forbidden_tokens.py",
         ):
             shutil.copy(ROOT / "scripts" / name, self.repo / "scripts" / name)
         shutil.copy(

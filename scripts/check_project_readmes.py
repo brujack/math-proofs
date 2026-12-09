@@ -35,6 +35,11 @@ from urllib.parse import unquote, urlsplit
 
 import tomllib
 
+# `python3 -I` puts no script directory on sys.path, so the repo root goes on first.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from scripts.forbidden_tokens import FORBIDDEN_RE
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 PROJECT_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -642,39 +647,6 @@ def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
         and path not in ORPHAN_EXEMPT_FILES
         and not any(_in_library(path, lib, src, challenges) for lib, src in libs)
     ]
-
-
-FORBIDDEN_WORDS = (
-    "native_decide",
-    "bv_decide",
-    "bv_check",
-    "skipKernelTC",
-    "implemented_by",
-    "extern",
-)
-# These end at their `?`, so a name that continues after it is still a hit.
-FORBIDDEN_QUERY_TACTICS = ("exact?", "apply?", "simp?", "simp_all?", "rw?", "aesop?")
-# A raw-text pre-filter: nothing is blanked, comments and strings included, so it can
-# only over-report. `example`, `axiom`, `unsafe` and `prelude` need Lean's own parser
-# and are refused by R17, not here. The left boundary follows Lean's identifier-start
-# characters (ASCII letters and `_`), not Python's `\w`: a digit, `\u03bb`, `\u00b2` or
-# any other Unicode letter before a token is deliberately a boundary, since
-# `iterate 1native_decide` is the tactic after a numeral. That over-reports, which fails
-# closed. `.` and `\u00ab` are boundaries too, so `debug.\u00abskipKernelTC\u00bb` matches.
-LEFT_EDGE = r"(?<![A-Za-z_])"
-FORBIDDEN_RE = re.compile(
-    "|".join(
-        [
-            LEFT_EDGE + "(?:" + "|".join(FORBIDDEN_WORDS) + r")(?!\w)",
-            LEFT_EDGE
-            + "(?:"
-            + "|".join(re.escape(t) for t in FORBIDDEN_QUERY_TACTICS)
-            + ")",
-            r"\+\s*native(?!\w)",
-            LEFT_EDGE + r"native\s*:=",
-        ]
-    )
-)
 
 
 def _token_name(hit: re.Match[str]) -> str:

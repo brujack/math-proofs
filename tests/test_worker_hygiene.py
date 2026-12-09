@@ -22,10 +22,9 @@ _GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 HOST_WORD = "work" + "station"
 # R22: matched case-insensitively, in every file under .github/ (workflows and actions).
 WORKFLOW_BANNED = ("MATH_PROOFS_WORKER_URL", "lean_worker", "8082")
-# R23: calls that load a module by a name or path an import scan cannot see.
-DYNAMIC_IMPORT_CALLS = frozenset(
-    {"__import__", "import_module", "spec_from_file_location"}
-)
+# R23: findings for the two ways to load a module that an import scan cannot see.
+IMPORTLIB_FINDING = "import of importlib"
+DUNDER_IMPORT_FINDING = "reference to __import__"
 # Modules a worker file may import besides the standard library (R23).
 OWN_PACKAGES = frozenset({"scripts", "worker"})
 CLIENT = "scripts/worker_client.py"
@@ -195,28 +194,41 @@ def import_closure(root: Path, seeds: Sequence[str]) -> list[str]:
     return sorted(seen)
 
 
-def dynamic_import_calls(source: str) -> list[str]:
-    """Names of calls that load a module dynamically, which an import scan misses."""
-    calls = []
-    for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Call):
+def dynamic_import_findings(source: str) -> list[str]:
+    """Flat ban on the ways to load a module that an import scan cannot see: any import of
+    `importlib` (so no alias or getattr can reach it), then any reference to `__import__`,
+    as a name, an attribute or a string (so no alias or getattr can reach it either)."""
+    tree = ast.parse(source)
+    findings = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            hit = any(a.name.split(".")[0] == "importlib" for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            hit = node.level == 0 and (node.module or "").split(".")[0] == "importlib"
+        else:
             continue
-        func = node.func
-        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-        if name in DYNAMIC_IMPORT_CALLS:
-            calls.append(name)
-    return calls
+        if hit:
+            findings.append(IMPORTLIB_FINDING)
+    for node in ast.walk(tree):
+        if (
+            (isinstance(node, ast.Name) and node.id == "__import__")
+            or (isinstance(node, ast.Attribute) and node.attr == "__import__")
+            or (isinstance(node, ast.Constant) and node.value == "__import__")
+        ):
+            findings.append(DUNDER_IMPORT_FINDING)
+    return findings
 
 
 def foreign_imports(root: Path, files: Sequence[str]) -> list[tuple[str, str]]:
     """(file, module) for every import in the closure of `files` that is not stdlib,
-    `scripts` or `worker`, and (file, call) for every dynamic import (R23)."""
+    `scripts` or `worker`, plus a dynamic-import finding (see
+    `dynamic_import_findings`) for each offending site (R23)."""
     allowed = set(sys.stdlib_module_names) | OWN_PACKAGES
     found = []
     for rel in import_closure(root, files):
         source = (root / rel).read_text(encoding="utf-8")
         found.extend((rel, m) for m in sorted(import_roots(source) - allowed))
-        found.extend((rel, f"{c}()") for c in dynamic_import_calls(source))
+        found.extend((rel, f) for f in dynamic_import_findings(source))
     return found
 
 
@@ -418,29 +430,55 @@ class TestChecksFailOnMutants(unittest.TestCase):
             [("scripts/deep/leaf.py", "numpy")],
         )
 
-    def test_r23_flags_each_dynamic_import_call(self) -> None:
+    def test_r23_bans_importlib_in_every_form(self) -> None:
         sources = {
-            "__import__": "__import__('requests')\n",
-            "import_module": "import importlib\nimportlib.import_module('requests')\n",
-            "spec_from_file_location": (
-                "import importlib.util\n"
-                "importlib.util.spec_from_file_location('m', 'p.py')\n"
-            ),
-            "bare import_module": "from importlib import import_module\nimport_module('r')\n",
+            "import": "import importlib\n",
+            "dotted import": "import importlib.util\n",
+            "from": "from importlib import import_module\n",
+            "from submodule": "from importlib.util import spec_from_file_location\n",
+            "alias": "from importlib import import_module as im\nim('requests')\n",
+            "getattr": "import importlib\ngetattr(importlib, 'import_module')('r')\n",
+            "inside a function": "def f():\n    import importlib\n",
         }
         for label, source in sources.items():
             with self.subTest(label=label):
                 self.write("worker/a.py", source)
                 found = foreign_imports(self.root, ["worker/a.py"])
-                self.assertEqual(len(found), 1, found)
-                self.assertTrue(found[0][1].endswith("()"), found)
+                self.assertIn(("worker/a.py", IMPORTLIB_FINDING), found)
 
-    def test_r23_a_dynamic_import_in_a_followed_script_is_flagged(self) -> None:
-        self.write("worker/a.py", "from scripts import loader\n")
-        self.write("scripts/loader.py", "__import__('x')\n")
+    def test_r23_bans_any_reference_to_dunder_import(self) -> None:
+        sources = {
+            "call": "__import__('requests')\n",
+            "alias": "f = __import__\nf('requests')\n",
+            "attribute": "import builtins\nbuiltins.__import__('requests')\n",
+            "string": "getattr(__builtins__, '__import__')('requests')\n",
+        }
+        for label, source in sources.items():
+            with self.subTest(label=label):
+                self.write("worker/a.py", source)
+                found = foreign_imports(self.root, ["worker/a.py"])
+                self.assertIn(("worker/a.py", DUNDER_IMPORT_FINDING), found)
+
+    def test_r23_importlib_findings_come_before_dunder_import_findings(self) -> None:
+        self.write("worker/a.py", "x = __import__\nimport importlib\n")
         self.assertEqual(
             foreign_imports(self.root, ["worker/a.py"]),
-            [("scripts/loader.py", "__import__()")],
+            [
+                ("worker/a.py", IMPORTLIB_FINDING),
+                ("worker/a.py", DUNDER_IMPORT_FINDING),
+            ],
+        )
+
+    def test_r23_allows_a_name_that_only_contains_importlib(self) -> None:
+        self.write("worker/a.py", "importlib_note = 'importlib'\nimport json\n")
+        self.assertEqual(foreign_imports(self.root, ["worker/a.py"]), [])
+
+    def test_r23_an_importlib_import_in_a_followed_script_is_flagged(self) -> None:
+        self.write("worker/a.py", "from scripts import loader\n")
+        self.write("scripts/loader.py", "import importlib.util\n")
+        self.assertEqual(
+            foreign_imports(self.root, ["worker/a.py"]),
+            [("scripts/loader.py", IMPORTLIB_FINDING)],
         )
 
     def test_r26_flags_each_banned_wording(self) -> None:

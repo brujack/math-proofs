@@ -68,15 +68,20 @@ files_touched:
   - scripts/forbidden_tokens.py
   - scripts/check_project_readmes.py
   - tests/test_forbidden_tokens.py
+  - tests/test_pre_push_plan.py
+  - scripts/pre_push_plan.py
+  - scripts/templates/project.yml
+  - tests/test_render_project_files.py
+  - CLAUDE.md
+  - AGENTS.md
 depends_on: []
 ```
 
 Move `FORBIDDEN_WORDS`, `FORBIDDEN_QUERY_TACTICS`, `LEFT_EDGE` and `FORBIDDEN_RE` with their comment. `check_project_readmes.py` imports them under the same names, and every existing test passes unmodified.
 
-Write the test RED first. `tests/test_forbidden_tokens.py`:
+Write the test RED first. `tests/test_forbidden_tokens.py` freezes 0972eaa's pattern, word list and query-tactic list as literals, and adds a golden corpus of `(text, expected_hit)` pairs (every word and tactic in its edge forms, plus clean text). It reads no git ref, so it passes in CI's shallow checkout and stays valid after merge. *Corrected in Phase 2: the first version read `origin/master`, which CI lacks and which goes stale on merge (Task 1 review, both stages).*
 
-- asserts that `forbidden_tokens.FORBIDDEN_RE.pattern` equals the pattern recorded from `git show origin/master:scripts/check_project_readmes.py` (exec that source and read `FORBIDDEN_RE.pattern`);
-- asserts that over a corpus of 60 strings (every word and tactic, each with the edge forms `x.native_decide`, `«skipKernelTC»`, `1native_decide`, `native_decide2`, plus clean text) old and new give identical `search` results. Print `DIVERGING: 0`.
+Every trigger on `scripts/check_project_readmes.py` also names `scripts/forbidden_tokens.py`: `pre_push_plan.py`, the `project.yml` template and its render test, and the CLAUDE.md pre-push prose. The pre-push hook-integration fixture copies the new module.
 
 **Interfaces:** Produces `scripts/forbidden_tokens.py` exporting `FORBIDDEN_RE`. Task 7 consumes it.
 

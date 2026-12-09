@@ -783,11 +783,7 @@ def build_worker(config: Config, settings: Settings) -> Worker:
         settings=settings,
         model=ModelClient(config.model_url, settings),
         revisions=Revisions(read_worker_rev(REPO_ROOT), read_mathlib_rev(REPO_ROOT)),
-        selftest=lambda: sandbox.self_test(
-            ctx.state_dir,
-            sandbox.Host(ctx.toolchain, ctx.checkout, ctx.bwrap),
-            lean_env(ctx),
-        ),
+        selftest=lambda: sandbox.self_test(ctx.state_dir, ctx.host, lean_env(ctx)),
     )
 
 
@@ -819,10 +815,10 @@ def sandbox_probe(args: argparse.Namespace) -> int:
     ctx = pipeline.lean_context(
         REPO_ROOT, config.state_dir, load_settings().compile_timeout_s
     )
-    spec = sandbox.ProbeSpec(file, list(args.marker), args.timeout)
-    result = sandbox.probe(
-        spec, sandbox.Host(ctx.toolchain, ctx.checkout, ctx.bwrap), lean_env(ctx)
+    spec = sandbox.ProbeSpec(
+        file, config.state_dir, list(args.marker), timeout_s=args.timeout
     )
+    result = sandbox.probe(spec, ctx.host, lean_env(ctx))
     escaped = bool(result.outside_effects)
     print(f"control write appeared: {'yes' if result.control_in_tar else 'no'}")
     print(f"outside effect occurred: {'yes' if escaped else 'no'}")

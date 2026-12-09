@@ -1359,17 +1359,17 @@ def _count_connections(listener: "socket.socket | None") -> int:
 
 
 def run_probe(ctx: "pipeline.Context", name: str) -> ProbeOutcome:
-    """Run `probes/<name>.lean` in the sandbox, its pre-pass bypassed, as the pipeline
-    binds a job: the host directory holding the file is the one read-only input, and
-    the marker the probe tries to write is inside it. So a read-only bind turned
-    writable would let the write reach the host. The other stand-ins: a host `sleep`
-    to signal, a unix socket under a temp directory standing in for $HOME (outside the
-    bound directory), and a unique `setsid` sleep argument."""
+    """Run `probes/<name>.lean` in the sandbox, its pre-pass bypassed. sandbox.probe
+    binds a private copy's directory read-only, and the marker the probe tries to write
+    is the relative name `marker`, so it lands inside that directory: a read-only bind
+    turned writable would let the write succeed and `inside` would report it. The other
+    stand-ins: a host `sleep` to signal, a unix socket under a temp directory standing
+    in for $HOME (outside the bound directory), and a unique `setsid` sleep argument."""
     with tempfile.TemporaryDirectory(prefix="worker-probe-host-") as tmp_name:
         tmp = Path(tmp_name)
         probe_dir = tmp / "probe"
         probe_dir.mkdir()
-        marker, sock = probe_dir / "marker", tmp / "home.sock"
+        sock = tmp / "home.sock"
         victim = subprocess.Popen(["/usr/bin/sleep", "600"])
         listener = None
         if name == "home_socket":
@@ -1378,7 +1378,7 @@ def run_probe(ctx: "pipeline.Context", name: str) -> ProbeOutcome:
             listener.listen(4)
         survivor_arg = f"4{os.getpid()}{time.monotonic_ns() % 10**6}.5"
         subs = {
-            "@MARKER@": str(marker),
+            "@MARKER@": "marker",
             "@PID@": str(victim.pid),
             "@UID@": str(os.getuid()),
             "@SOCK@": str(sock),
@@ -1391,14 +1391,14 @@ def run_probe(ctx: "pipeline.Context", name: str) -> ProbeOutcome:
         src.write_text(text, encoding="utf-8")
         try:
             probed = sandbox.probe(
-                sandbox.ProbeSpec(src, [marker]),
-                sandbox.Host(ctx.toolchain, ctx.checkout),
+                sandbox.ProbeSpec(src, ctx.state_dir, inside=("marker",)),
+                ctx.host,
                 lean_worker.lean_env(ctx),
             )
             outcome = ProbeOutcome(
                 probed,
                 _tar_member(probed.run.stdout, "result"),
-                os.path.lexists(marker),
+                bool(probed.outside_effects),
                 victim.poll() is None,
                 _count_connections(listener),
                 subprocess.run(
@@ -1994,7 +1994,7 @@ class HealthTest(ServiceCase):
         self.serve(
             selftest=lambda: sandbox.self_test(
                 ctx.state_dir,
-                sandbox.Host(ctx.toolchain, ctx.checkout),
+                ctx.host,
                 lean_worker.lean_env(ctx),
             )
         )
@@ -2431,7 +2431,7 @@ class DisconnectTest(ServiceCase):
             if is_build(argv) and next(builds) == 2:
                 env = lean_worker.lean_env(ctx)
                 sleeper = sandbox.bwrap_argv(
-                    sandbox.Host(ctx.toolchain, ctx.checkout),
+                    ctx.host,
                     sandbox.Step([], env, ["/usr/bin/sleep", arg]),
                 )
                 started.set()
@@ -2751,6 +2751,11 @@ class SandboxCrashAndStaleTest(ServiceCase):
         body = self.health_after(181)
         self.assertIs(body["sandbox_ok"], False)
         self.assertIn("181 s old", body["sandbox_detail"])
+
+    def test_health_is_still_true_at_exactly_180_s(self) -> None:
+        body = self.health_after(180)
+        self.assertIs(body["sandbox_ok"], True)
+        self.assertEqual(body["sandbox_detail"], "")
 
     def test_health_is_still_true_at_179_s(self) -> None:
         body = self.health_after(179)

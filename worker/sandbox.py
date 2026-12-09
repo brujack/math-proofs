@@ -412,6 +412,9 @@ def _unpack_locked(
 ArgvBuilder = Callable[[Host, Step], list[str]]
 
 SELFTEST_BUDGET_S = 90.0
+# Held back from every step's limit: a step that hits it is SIGKILLed and its pipes
+# drained, at most two joins of _JOIN_S for each of the two drains, after the limit.
+KILL_RESERVE_S = 4 * _JOIN_S
 FIXTURE_DIR = Path("tests") / "fixtures" / "worker-fixture"
 FIXTURE_MODULE = "WorkerFixture.Main"
 # The known-good body of the fixture's `headline`, as the client's selftest sends it.
@@ -476,13 +479,13 @@ class _SelfTestRun:
         env: dict[str, str] | None = None,
     ) -> RunResult:
         """Run one step with what is left of the budget; raise _OverBudget past it."""
-        left = self.budget.left()
-        if left <= 0:
+        limit = self.budget.left() - KILL_RESERVE_S
+        if limit <= 0:
             raise _OverBudget(
                 f"self-test over its {self.budget.total_s:.0f} s budget before {name}"
             )
         step = Step(inputs, env if env is not None else self.env, cmd)
-        res = run(self.build(self.host, step), left)
+        res = run(self.build(self.host, step), limit)
         if res.timed_out:
             raise _OverBudget(
                 f"self-test over its {self.budget.total_s:.0f} s budget during {name}"
@@ -628,11 +631,14 @@ class ProbeResult:
 
 @dataclass(frozen=True)
 class ProbeSpec:
-    """What to probe: the Lean file, the host paths that must stay absent afterwards,
-    the time limit and the /tmp name the file writes its control to."""
+    """What to probe: the Lean file, the state directory its private copy lives under,
+    the host paths and the names inside the bound directory that must stay absent
+    afterwards, the time limit and the /tmp name the file writes its control to."""
 
     file: Path
-    markers: list[Path]
+    state_dir: Path
+    markers: list[Path] = field(default_factory=list)
+    inside: tuple[str, ...] = ()
     timeout_s: float = 300
     control_name: str = "control"
 
@@ -646,18 +652,28 @@ tar -C /tmp -cf - .
 
 
 def probe(spec: ProbeSpec, host: Host, lean_env: dict[str, str]) -> ProbeResult:
-    """Run one Lean file in the sandbox, its directory bound read-only as the pipeline
-    binds a job's. The step's stdout is a tar of /tmp, so a control write to
-    /tmp/<control_name> by the file shows up as a member; any path in `spec.markers`
-    that exists on the host afterwards is an outside effect."""
-    cmd = [_BASH, "-c", _PROBE_SCRIPT, "probe", str(spec.file)]
-    step = Step([spec.file.parent], lean_env, cmd)
-    result = run(bwrap_argv(host, step), spec.timeout_s)
+    """Run one Lean file in the sandbox. The file is copied into a fresh directory under
+    `spec.state_dir`, and only that directory is bound, read-only, as the pipeline binds
+    a job's: binding the file's own directory would expose whatever else sits there (for
+    /tmp/x.lean, the host's /tmp) to code that is hostile by design. The directory is
+    removed afterwards in every case. The step's stdout is a tar of /tmp, so a control
+    write to /tmp/<control_name> shows up as a member; any path in `spec.markers`, and
+    any name in `spec.inside` within the bound directory, that exists afterwards is an
+    outside effect."""
+    private = Path(tempfile.mkdtemp(dir=spec.state_dir, prefix="probe-"))
+    try:
+        copy = private / spec.file.name
+        shutil.copyfile(spec.file, copy)
+        cmd = [_BASH, "-c", _PROBE_SCRIPT, "probe", str(copy)]
+        result = run(bwrap_argv(host, Step([private], lean_env, cmd)), spec.timeout_s)
+        outside = [m for m in spec.markers if os.path.lexists(m)]
+        outside += [private / n for n in spec.inside if os.path.lexists(private / n)]
+    finally:
+        shutil.rmtree(private, ignore_errors=True)
     members: list[str] = []
     try:
         with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as tf:
             members = [m.name.removeprefix("./") for m in tf.getmembers()]
     except (tarfile.TarError, EOFError):
         members = []
-    outside = [m for m in spec.markers if os.path.lexists(m)]
     return ProbeResult(result, members, spec.control_name in members, outside)

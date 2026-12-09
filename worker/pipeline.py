@@ -79,8 +79,8 @@ class Context:
     lean_src_path: str
     lean_options: tuple[str, ...]
     compile_timeout_s: float
+    host: sandbox.Host
     cancel: threading.Event | None = None
-    bwrap: str = sandbox.BWRAP
     runner: Runner = sandbox.run
 
 
@@ -142,6 +142,7 @@ def lean_context(checkout: Path, state_dir: Path, compile_timeout_s: float) -> C
         lean_src_path=src,
         lean_options=lean_options(checkout),
         compile_timeout_s=compile_timeout_s,
+        host=sandbox.Host(toolchain, checkout),
     )
 
 
@@ -428,8 +429,7 @@ class _Run:
             "LEAN_SRC_PATH": _join_paths(job.src, ctx.lean_src_path),
             "PATH": f"{ctx.toolchain}/bin:/usr/bin",
         }
-        host = sandbox.Host(ctx.toolchain, ctx.checkout, ctx.bwrap)
-        argv = sandbox.bwrap_argv(host, sandbox.Step([job.dir], env, cmd))
+        argv = sandbox.bwrap_argv(ctx.host, sandbox.Step([job.dir], env, cmd))
         try:
             res = ctx.runner(argv, left, ctx.cancel, stdout_cap)
         except OSError as exc:

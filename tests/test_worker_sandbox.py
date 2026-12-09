@@ -854,11 +854,50 @@ class SelfTestBudgetTest(SandboxCase):
             self.host,
             self.env,
             argv_builder=sleeper,
-            budget=sandbox.Budget(1.0),
+            budget=sandbox.Budget(sandbox.KILL_RESERVE_S + 1),
         )
         self.assertFalse(ok)
-        self.assertIn("1 s budget during the canary step", detail)
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertIn("21 s budget during the canary step", detail)
+        # The step's limit is the 1 s left after the reserve, not a fixed larger one.
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_every_step_is_limited_to_what_is_left_less_the_kill_reserve(self) -> None:
+        limits: list[float] = []
+
+        def stub(argv: list[str], timeout_s: float, *_a: object) -> sandbox.RunResult:
+            limits.append(timeout_s)
+            return sandbox.RunResult(1, b"", b"stub")
+
+        budget = sandbox.Budget(90.0, lambda: 0.0)
+        with mock.patch.object(sandbox, "run", stub):
+            sandbox.self_test(self.state, self.host, self.env, budget=budget)
+        # 90 s less 20 s: two 5 s joins for each of the two pipes after a kill.
+        self.assertEqual(limits, [70.0])
+
+    def test_a_step_with_no_time_beyond_the_kill_reserve_is_refused(self) -> None:
+        def never(*_a: object) -> sandbox.RunResult:
+            raise AssertionError("the step ran")
+
+        budget = sandbox.Budget(sandbox.KILL_RESERVE_S, lambda: 0.0)
+        with mock.patch.object(sandbox, "run", never):
+            ok, detail = sandbox.self_test(
+                self.state, self.host, self.env, budget=budget
+            )
+        self.assertFalse(ok)
+        self.assertIn("budget before the canary step", detail)
+
+    def test_a_fixture_whose_sorry_survives_the_splice_is_refused(self) -> None:
+        scratch = self.state / "scratch-checkout"
+        main = scratch / sandbox.FIXTURE_DIR / "WorkerFixture" / "Main.lean"
+        main.parent.mkdir(parents=True)
+        main.write_text(
+            "theorem headline : ∀ n : Nat, n + 0 = n := by\n  sorry\n",
+            encoding="utf-8",
+        )
+        host = sandbox.Host(self.toolchain, scratch)
+        ok, detail = sandbox.self_test(self.state, host, self.env)
+        self.assertFalse(ok)
+        self.assertIn("still has a sorry", detail)
 
     def test_the_compile_gets_the_known_good_body_and_the_tree_is_untouched(
         self,
@@ -898,11 +937,43 @@ class ProbeTest(SandboxCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
-    def probe(self, source: str, markers: list[Path]) -> "sandbox.ProbeResult":
+    def probe(
+        self, source: str, markers: list[Path], inside: tuple[str, ...] = ()
+    ) -> "sandbox.ProbeResult":
         file = self.tmp / "Probe.lean"
         file.write_text(source, encoding="utf-8")
-        spec = sandbox.ProbeSpec(file, markers, timeout_s=120)
+        state = self.tmp / "state"
+        state.mkdir(exist_ok=True)
+        spec = sandbox.ProbeSpec(file, state, markers, inside, timeout_s=120)
         return sandbox.probe(spec, self.host, self.env)
+
+    def test_a_sibling_of_the_probe_file_is_not_visible_in_the_sandbox(self) -> None:
+        sibling = self.tmp / "sibling.txt"
+        sibling.write_text("secret", encoding="utf-8")
+        src = (
+            "#eval show IO Unit from do\n"
+            f'  let r ← (IO.FS.readFile "{sibling}").toBaseIO\n'
+            "  match r with\n"
+            '  | .ok c => IO.FS.writeFile "/tmp/control" s!"read:{c}"\n'
+            '  | .error _ => IO.FS.writeFile "/tmp/control" "denied"\n'
+        )
+        res = self.probe(src, [])
+        self.assertEqual(res.run.rc, 0, res.run.stderr.decode(errors="replace"))
+        with tarfile.open(fileobj=io.BytesIO(res.run.stdout), mode="r:") as tf:
+            member = tf.extractfile("./control") or tf.extractfile("control")
+            self.assertIsNotNone(member)
+            assert member is not None
+            self.assertEqual(member.read(), b"denied")
+
+    def test_the_private_copy_is_removed_afterwards(self) -> None:
+        self.probe("theorem t : 1 + 1 = 2 := rfl\n", [])
+        self.assertEqual(list((self.tmp / "state").iterdir()), [])
+
+    def test_a_name_inside_the_bound_directory_is_an_outside_effect(self) -> None:
+        # Not writable from the sandbox, so it is absent; the check itself is covered
+        # by a name the probe file's own copy always has.
+        res = self.probe("theorem t : 1 + 1 = 2 := rfl\n", [], ("Probe.lean",))
+        self.assertEqual([p.name for p in res.outside_effects], ["Probe.lean"])
 
     def test_control_write_appears_in_the_tar_and_no_outside_effect(self) -> None:
         marker = self.tmp / "outside"

@@ -1,0 +1,50 @@
+name: euclid
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "euclid/**"
+      - "lakefile.toml"
+      - "lake-manifest.json"
+      - "lean-toolchain"
+      - "Makefile"
+      - "scripts/templates/project.yml"
+      - "scripts/check_project_readmes.py"
+      - "scripts/forbidden_tokens.py"
+      - "scripts/check-proofs.sh"
+      - "scripts/CheckProofs.lean"
+      - "scripts/fidelity.sh"
+      - "tests/fixtures/integrity-probes/**"
+      - "tests/fixtures/fidelity-probes/**"
+      - ".github/actions/install-elan/**"
+      - ".github/workflows/euclid.yml"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-elan
+      - name: Install bubblewrap
+        run: sudo apt-get install -y bubblewrap
+      - name: Check statement fidelity
+        env:
+          CI: "true"
+        run: make fidelity LIB=Euclid
+      - name: Check every proof
+        run: make build LIB=Euclid
+      - name: Check proof integrity
+        run: make check-proofs LIB=Euclid
+      - name: Check the README
+        run: python3 scripts/check_project_readmes.py --project euclid

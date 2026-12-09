@@ -1,0 +1,767 @@
+#!/usr/bin/env python3
+"""The Lean worker: an HTTP service that checks a candidate proof against a target
+theorem (`POST /check`) or asks a local model for proofs until one passes
+(`POST /prove`), plus the `sandbox-probe <file>` entry point (R11, R12, R14, R15, R19).
+
+`worker/pipeline.py` does the checking and `worker/sandbox.py` the containment; this
+module is the service around them: routes and body caps, the checker lock, the prove
+slot, the model client, the disconnect watcher and the startup facts of `/health`.
+
+    lean_worker.py                       serve on LEAN_WORKER_BIND
+    lean_worker.py sandbox-probe <file>  run one Lean file in the sandbox
+
+The worker writes only under STATE_DIRECTORY (R18) and reads no credential (N5).
+Standard library plus scripts/ and worker/ only (R23).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import dataclasses
+import http.client
+import json
+import logging
+import math
+import os
+import re
+import select
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import cast
+from urllib.parse import urlsplit
+
+# Run as a script, only worker/ is on sys.path; the repo root makes `worker` importable.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from worker import pipeline, sandbox
+
+log = logging.getLogger("lean_worker")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SETTINGS_PATH = REPO_ROOT / "worker" / "settings.json"
+DEFAULT_BIND = "127.0.0.1:8082"
+DEFAULT_MODEL_URL = "http://127.0.0.1:8081"
+MAX_BODY = 1024 * 1024
+MAX_ATTEMPTS = 8
+SANDBOX_RECHECK_S = 60.0
+MODEL_HEALTH_TIMEOUT_S = 5
+LOCK_SLACK_S = 30.0
+POLL_S = 0.2
+DISCARD_CAP = 8 * 1024 * 1024
+REV_RE = re.compile(r"[0-9a-f]{40}")
+PROOF_RE = re.compile(r"```lean[ \t]*\r?\n(.*?)```", re.DOTALL)
+
+Json = dict[str, object]
+
+
+# --- settings and environment (R11, R19) ----------------------------------------------
+
+
+@dataclass(frozen=True)
+class Settings:
+    """worker/settings.json: the model call and the two timeouts (R11)."""
+
+    model: str
+    temperature: float
+    max_tokens: int
+    reasoning_effort: str
+    model_timeout_s: float
+    compile_timeout_s: float
+    parallel_attempts: int
+
+
+def load_settings(path: Path = SETTINGS_PATH) -> Settings:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    names = [f.name for f in dataclasses.fields(Settings)]
+    missing = [n for n in names if n not in data]
+    unknown = [k for k in data if k not in names]
+    if missing or unknown:
+        raise ValueError(f"{path}: missing keys {missing}, unknown keys {unknown}")
+    settings = Settings(**data)
+    if settings.parallel_attempts < 1:
+        raise ValueError(f"{path}: parallel_attempts must be at least 1")
+    return settings
+
+
+@dataclass(frozen=True)
+class Config:
+    bind: str
+    model_url: str
+    state_dir: Path
+
+
+def config_from_env(env: Mapping[str, str]) -> Config:
+    """R19: LEAN_WORKER_BIND, LEAN_WORKER_MODEL_URL and STATE_DIRECTORY (systemd sets
+    it, possibly as a colon-separated list: the first entry is ours)."""
+    state = env.get("STATE_DIRECTORY", "")
+    if not state:
+        raise ValueError(
+            "STATE_DIRECTORY is not set (systemd sets it from StateDirectory=)"
+        )
+    return Config(
+        bind=env.get("LEAN_WORKER_BIND") or DEFAULT_BIND,
+        model_url=env.get("LEAN_WORKER_MODEL_URL") or DEFAULT_MODEL_URL,
+        state_dir=Path(state.split(":")[0]),
+    )
+
+
+def parse_bind(bind: str) -> tuple[str, int]:
+    host, sep, port = bind.rpartition(":")
+    if not sep or not host or not port.isdigit():
+        raise ValueError(f"bind {bind!r} is not <host>:<port>")
+    return host, int(port)
+
+
+@dataclass(frozen=True)
+class Revisions:
+    """What /health reports about the code: read once at startup (R12)."""
+
+    worker_rev: str
+    mathlib_rev: str
+
+
+def _git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in pipeline.GIT_VARS}
+
+
+def read_worker_rev(checkout: Path) -> str:
+    """The checkout's commit. Only the four GIT_* variables are stripped (R19)."""
+    out = subprocess.run(
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    rev = out.stdout.strip()
+    if out.returncode != 0 or REV_RE.fullmatch(rev) is None:
+        raise RuntimeError(
+            f"cannot read the commit of {checkout}: rc={out.returncode} {out.stderr.strip()!r}"
+        )
+    return rev
+
+
+def read_mathlib_rev(checkout: Path) -> str:
+    manifest = json.loads((checkout / "lake-manifest.json").read_text(encoding="utf-8"))
+    for package in manifest["packages"]:
+        if package["name"] == "mathlib":
+            return str(package["rev"])
+    raise RuntimeError(f"{checkout}/lake-manifest.json has no mathlib package")
+
+
+def lean_env(ctx: pipeline.Context) -> dict[str, str]:
+    """The Lean variables of a sandbox that is not a job (the self-test, the probe)."""
+    return {
+        "LEAN_SYSROOT": str(ctx.toolchain),
+        "LEAN_PATH": ctx.lean_path,
+        "LEAN_SRC_PATH": ctx.lean_src_path,
+        "PATH": f"{ctx.toolchain}/bin:/usr/bin",
+    }
+
+
+# --- one job: the cancel flag and the model requests it can close (R14) ---------------
+
+
+class Job:
+    """What a client disconnect (or a closed goal) stops: a flag the sandbox polls, and
+    the in-flight model connections, which are shut down so a blocked read returns."""
+
+    def __init__(self) -> None:
+        self.stop = threading.Event()
+        self._lock = threading.Lock()
+        self._conns: list[http.client.HTTPConnection] = []
+
+    def register(self, conn: http.client.HTTPConnection) -> None:
+        with self._lock:
+            if self.stop.is_set():
+                raise pipeline.Cancelled
+            self._conns.append(conn)
+
+    def unregister(self, conn: http.client.HTTPConnection) -> None:
+        with self._lock:
+            if conn in self._conns:
+                self._conns.remove(conn)
+
+    def check(self) -> None:
+        if self.stop.is_set():
+            raise pipeline.Cancelled
+
+    def cancel(self) -> None:
+        self.stop.set()
+        with self._lock:
+            conns = list(self._conns)
+        for conn in conns:
+            sock = conn.sock
+            if sock is None:
+                continue
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError as exc:  # cleanup: the peer may already have closed it
+                log.info("model connection already closed: %s", exc)
+
+
+def _peer_gone(sock: socket.socket) -> bool:
+    """True when the client has closed its side. The request body is fully read, so a
+    client that is still there sends nothing more: a readable socket at EOF is a close.
+    `poll` first, because a socket with a timeout blocks in `recv` whatever the flags."""
+    poller = select.poll()
+    poller.register(sock, select.POLLIN)
+    try:
+        if not poller.poll(0):
+            return False
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except OSError:
+        return True
+
+
+def _watch(sock: socket.socket, job: Job, done: threading.Event) -> None:
+    while not done.wait(POLL_S):
+        if _peer_gone(sock):
+            log.info("client disconnected: cancelling the job")
+            job.cancel()
+            return
+
+
+@contextlib.contextmanager
+def watching(sock: socket.socket, job: Job) -> Iterator[None]:
+    """Cancel `job` when `sock`'s peer disconnects, for the duration of the block."""
+    done = threading.Event()
+    thread = threading.Thread(target=_watch, args=(sock, job, done), daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+def run_locked(lock: threading.Lock, job: Job, fn: Callable[[], object]) -> object:
+    """`fn` under the checker lock, waiting for the lock only while `job` is live."""
+    while not lock.acquire(timeout=POLL_S):
+        job.check()
+    try:
+        job.check()
+        return fn()
+    finally:
+        lock.release()
+
+
+# --- the model (R14) ---------------------------------------------------------------
+
+
+class ModelError(Exception):
+    """The model call failed: transport, HTTP status or a malformed answer."""
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    completion_tokens: int
+
+
+def extract_proof(text: str) -> str | None:
+    """The body of the first ```lean block, or None (the attempt is `no_proof`)."""
+    found = PROOF_RE.search(text)
+    body = found.group(1).strip() if found else ""
+    return body or None
+
+
+def build_prompt(request: Json) -> str:
+    files = cast(dict[str, str], request["files"])
+    module = cast(str, request["module"])
+    source = files[module.replace(".", "/") + ".lean"]
+    return (
+        f"Prove the Lean 4 theorem `{request['theorem']}` (Mathlib is available). "
+        f"Its body is `sorry`:\n\n```lean\n{source}\n```\n\n"
+        "Reply with only the proof, the text that replaces `sorry` after `:=`, "
+        "in one ```lean block."
+    )
+
+
+class ModelClient:
+    """`/v1/chat/completions` on the local llama-server, one connection per call."""
+
+    def __init__(self, url: str, settings: Settings) -> None:
+        self.url = url.rstrip("/")
+        self.settings = settings
+
+    def reachable(self) -> bool:
+        """R12: a GET of `<url>/health` with a 5 s timeout answers 200."""
+        try:
+            with urllib.request.urlopen(
+                f"{self.url}/health", timeout=MODEL_HEALTH_TIMEOUT_S
+            ) as resp:
+                return resp.status == 200
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            log.info("model health probe answered HTTP %d", exc.code)
+            return False
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            log.info("model health probe failed: %s", exc)
+            return False
+
+    def _payload(self, prompt: str) -> bytes:
+        s = self.settings
+        body = {
+            "model": s.model,
+            "temperature": s.temperature,
+            "max_tokens": s.max_tokens,
+            "reasoning_effort": s.reasoning_effort,
+            "messages": [
+                {"role": "system", "content": "You write Lean 4 proofs."},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        return json.dumps(body).encode()
+
+    def _post(self, job: Job, body: bytes) -> tuple[int, bytes]:
+        parts = urlsplit(self.url)
+        cls = (
+            http.client.HTTPSConnection
+            if parts.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = cls(
+            parts.hostname or "", parts.port, timeout=self.settings.model_timeout_s
+        )
+        job.register(conn)
+        try:
+            conn.connect()
+            job.check()
+            conn.request(
+                "POST",
+                f"{parts.path}/v1/chat/completions",
+                body=body,
+                headers={"Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        except (OSError, http.client.HTTPException) as exc:
+            if job.stop.is_set():
+                raise pipeline.Cancelled from exc
+            raise ModelError(f"model request failed: {exc}") from exc
+        finally:
+            job.unregister(conn)
+            conn.close()
+
+    def complete(self, job: Job, prompt: str) -> Completion:
+        status, raw = self._post(job, self._payload(prompt))
+        if status != 200:
+            raise ModelError(f"model answered HTTP {status}: {raw[:200]!r}")
+        try:
+            data = json.loads(raw)
+            text = data["choices"][0]["message"]["content"]
+            tokens = data.get("usage", {}).get("completion_tokens", 0)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise ModelError(f"malformed model answer: {exc!r}") from exc
+        if not isinstance(text, str) or not isinstance(tokens, int):
+            raise ModelError(
+                "malformed model answer: content or token count has a wrong type"
+            )
+        return Completion(text, tokens)
+
+
+# --- /prove ------------------------------------------------------------------------
+
+
+@dataclass
+class Attempt:
+    entry: dict[str, object]
+    proof: str | None
+
+
+@dataclass
+class ProveRun:
+    """One /prove after its pre-flight: the attempts, each a model call then a check."""
+
+    ctx: pipeline.Context
+    request: Json
+    type_hash: str
+    job: Job
+    model: ModelClient
+    checker: threading.Lock
+
+    def _judge(self, text: str) -> tuple[str, str | None]:
+        proof = extract_proof(text)
+        if proof is None:
+            return "no_proof", None
+        result = cast(
+            dict[str, str],
+            run_locked(
+                self.checker,
+                self.job,
+                lambda: pipeline.check(self.ctx, self.request, proof, self.type_hash),
+            ),
+        )
+        if result["status"] == "pass":
+            return "pass", proof
+        return f"refused:{result['step']}", None
+
+    def attempt(self, number: int) -> Attempt | None:
+        """None when the job was stopped before or during the attempt."""
+        if self.job.stop.is_set():
+            return None
+        started = time.monotonic()
+        tokens = 0
+        proof: str | None = None
+        try:
+            done = self.model.complete(self.job, build_prompt(self.request))
+            tokens = done.completion_tokens
+            outcome, proof = self._judge(done.text)
+        except ModelError as exc:
+            log.warning("attempt %d: %s", number, exc)
+            outcome = "model_error"
+        except pipeline.Cancelled:
+            return None
+        if proof is not None:
+            self.job.cancel()
+        entry = {
+            "attempt": number,
+            "outcome": outcome,
+            "completion_tokens": tokens,
+            "wall_s": round(time.monotonic() - started, 3),
+        }
+        return Attempt(entry, proof)
+
+    def run(self, attempts: int, parallel: int) -> Json:
+        with ThreadPoolExecutor(max_workers=parallel) as pool:
+            done = [a for a in pool.map(self.attempt, range(1, attempts + 1)) if a]
+        log_entries = [a.entry for a in done]
+        for a in done:
+            if a.proof is not None:
+                return {"status": "closed", "proof": a.proof, "log": log_entries}
+        return {"status": "open", "log": log_entries}
+
+
+# --- the service -------------------------------------------------------------------
+
+
+def _refused(step: str, detail: str) -> Json:
+    return {"status": "refused", "step": step, "detail": detail}
+
+
+@dataclass
+class Worker:
+    ctx: pipeline.Context
+    roots: frozenset[str]
+    settings: Settings
+    model: ModelClient
+    revisions: Revisions
+    selftest: Callable[[], tuple[bool, str]]
+    clock: Callable[[], float] = time.monotonic
+    lock_slack_s: float = LOCK_SLACK_S
+    _checker: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _state: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _running: tuple[str, str] | None = field(default=None, init=False)
+    _sandbox_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _sandbox: tuple[bool, str] | None = field(default=None, init=False)
+    _sandbox_at: float = field(default=0.0, init=False)
+
+    def sandbox_state(self, max_age: float) -> tuple[bool, str]:
+        """The R29 self-test result, re-run when older than `max_age` seconds."""
+        with self._sandbox_lock:
+            if self._sandbox is None or self.clock() - self._sandbox_at >= max_age:
+                self._sandbox = self.selftest()
+                self._sandbox_at = self.clock()
+            return self._sandbox
+
+    def _unavailable(self) -> str | None:
+        ok, detail = self.sandbox_state(math.inf)
+        return None if ok else detail
+
+    def running(self) -> tuple[str, str] | None:
+        with self._state:
+            return self._running
+
+    def health(self) -> Json:
+        ok, detail = self.sandbox_state(SANDBOX_RECHECK_S)
+        return {
+            "worker_rev": self.revisions.worker_rev,
+            "mathlib_rev": self.revisions.mathlib_rev,
+            "model_reachable": self.model.reachable(),
+            "sandbox_ok": ok,
+            "sandbox_detail": "" if ok else detail,
+        }
+
+    def check(self, request: Json) -> tuple[int, Json]:
+        """R15: queue on the checker lock for compile_timeout_s plus slack, else 503."""
+        unavailable = self._unavailable()
+        wait = self.ctx.compile_timeout_s + self.lock_slack_s
+        if not self._checker.acquire(timeout=wait):
+            return 503, {"status": "busy"}
+        try:
+            result = pipeline.run_check(
+                self.ctx, request, self.roots, sandbox_unavailable=unavailable
+            )
+        finally:
+            self._checker.release()
+        return 200, cast(Json, result)
+
+    def _claim(self, request: Json) -> tuple[str, str] | None:
+        """Take the prove slot; the running prove's (project, theorem) when it is taken."""
+        with self._state:
+            if self._running is not None:
+                return self._running
+            self._running = (str(request.get("project")), str(request.get("theorem")))
+            return None
+
+    def prove(self, request: Json, attempts: int, job: Job) -> tuple[int, Json]:
+        busy = self._claim(request)
+        if busy is not None:
+            return 503, {"status": "busy", "project": busy[0], "theorem": busy[1]}
+        try:
+            return 200, self._prove_claimed(request, attempts, job)
+        except pipeline.Cancelled:
+            return 200, {"status": "cancelled"}
+        finally:
+            with self._state:
+                self._running = None
+
+    def _prove_claimed(self, request: Json, attempts: int, job: Job) -> Json:
+        findings = pipeline.validate(
+            request,
+            self.roots,
+            candidate_required=False,
+            sandbox_unavailable=self._unavailable(),
+            scratch_dir=self.ctx.state_dir,
+        )
+        if findings:
+            return _refused("request", "; ".join(findings))
+        ctx = dataclasses.replace(self.ctx, cancel=job.stop)
+        pre = cast(
+            pipeline.Preflight,
+            run_locked(self._checker, job, lambda: pipeline.preflight(ctx, request)),
+        )
+        if pre.refusal is not None or pre.type_hash is None:
+            return cast(
+                Json, pre.refusal or _refused("preflight", "no type hash recorded")
+            )
+        run = ProveRun(ctx, request, pre.type_hash, job, self.model, self._checker)
+        return run.run(attempts, self.settings.parallel_attempts)
+
+
+# --- HTTP ----------------------------------------------------------------------
+
+
+class WorkerServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], app: Worker) -> None:
+        super().__init__(address, Handler)
+        self.app = app
+
+
+def make_server(app: Worker, bind: str) -> WorkerServer:
+    return WorkerServer(parse_bind(bind), app)
+
+
+def _error(detail: str) -> Json:
+    return {"status": "error", "detail": detail}
+
+
+class Handler(BaseHTTPRequestHandler):
+    """HTTP/1.0: one request a connection, so an unread body can never be mistaken for
+    the next request."""
+
+    protocol_version = "HTTP/1.0"
+    timeout = 60
+
+    @property
+    def app(self) -> Worker:
+        return cast(WorkerServer, self.server).app
+
+    def log_message(self, format: str, *args: object) -> None:
+        log.info("%s %s", self.address_string(), format % args)
+
+    def _send(self, status: int, body: Json) -> None:
+        data = json.dumps(body).encode()
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError as exc:  # the client is gone; there is nobody to tell
+            log.info("could not send the %d response: %s", status, exc)
+
+    def _discard(self, length: int) -> None:
+        """Read and drop (up to a cap) an oversized body, so the 413 is not lost to a
+        reset when the socket closes with unread data."""
+        left = min(length, DISCARD_CAP)
+        try:
+            while left > 0:
+                chunk = self.rfile.read(min(left, 65536))
+                if not chunk:
+                    return
+                left -= len(chunk)
+        except OSError as exc:
+            log.info("oversized body not drained: %s", exc)
+
+    def _read_body(self) -> Json | None:
+        """The JSON object of the request body, or None after the error was sent."""
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            length = -1
+        if length < 0:
+            self._send(400, _error("a Content-Length header is required"))
+            return None
+        if length > MAX_BODY:
+            self._discard(length)
+            self._send(413, _error(f"request body over {MAX_BODY} bytes"))
+            return None
+        try:
+            body = json.loads(self.rfile.read(length))
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            self._send(400, _error("the request body must be a JSON object"))
+            return None
+        return body
+
+    def do_GET(self) -> None:
+        if self.path != "/health":
+            self._send(404, _error(f"no route GET {self.path}"))
+            return
+        self._guarded(lambda: (200, self.app.health()))
+
+    def do_POST(self) -> None:
+        routes = {"/check": self._check, "/prove": self._prove}
+        route = routes.get(self.path)
+        if route is None:
+            self._send(404, _error(f"no route POST {self.path}"))
+            return
+        body = self._read_body()
+        if body is not None:
+            self._guarded(lambda: route(body))
+
+    def _guarded(self, fn: Callable[[], tuple[int, Json]]) -> None:
+        try:
+            status, body = fn()
+        except Exception:
+            log.exception("%s %s failed", self.command, self.path)
+            status, body = 500, _error("internal error; see the worker's log")
+        self._send(status, body)
+
+    def _check(self, body: Json) -> tuple[int, Json]:
+        return self.app.check(body)
+
+    def _prove(self, body: Json) -> tuple[int, Json]:
+        attempts = body.get("attempts", MAX_ATTEMPTS)
+        if type(attempts) is not int or not 1 <= attempts <= MAX_ATTEMPTS:
+            return 400, _error(f"attempts must be an integer from 1 to {MAX_ATTEMPTS}")
+        request = {k: v for k, v in body.items() if k not in ("attempts", "candidate")}
+        job = Job()
+        with watching(self.connection, job):
+            return self.app.prove(request, attempts, job)
+
+
+# --- entry points --------------------------------------------------------------
+
+
+def build_worker(config: Config, settings: Settings) -> Worker:
+    config.state_dir.mkdir(parents=True, exist_ok=True)
+    ctx = pipeline.lean_context(REPO_ROOT, config.state_dir, settings.compile_timeout_s)
+    return Worker(
+        ctx=ctx,
+        roots=pipeline.lean_path_roots(ctx.lean_path, checkout=REPO_ROOT),
+        settings=settings,
+        model=ModelClient(config.model_url, settings),
+        revisions=Revisions(read_worker_rev(REPO_ROOT), read_mathlib_rev(REPO_ROOT)),
+        selftest=lambda: sandbox.self_test(
+            ctx.state_dir, ctx.toolchain, ctx.checkout, lean_env(ctx)
+        ),
+    )
+
+
+def serve() -> int:
+    config = config_from_env(os.environ)
+    app = build_worker(config, load_settings())
+    ok, detail = app.sandbox_state(0)
+    log.info("sandbox self-test: ok=%s %s", ok, detail)
+    server = make_server(app, config.bind)
+    log.info("lean worker %s listening on %s", app.revisions.worker_rev, config.bind)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        log.info("interrupted: shutting down")
+    finally:
+        server.server_close()
+    return 0
+
+
+def sandbox_probe(args: argparse.Namespace) -> int:
+    """Run one Lean file through the sandbox; report the control write and any effect
+    outside it. Exit 0 only when the control appeared and nothing escaped."""
+    file = Path(args.file).resolve()
+    if not file.is_file():
+        print(f"sandbox-probe: {file} is not a file", file=sys.stderr)
+        return 2
+    config = config_from_env(os.environ)
+    ctx = pipeline.lean_context(
+        REPO_ROOT, config.state_dir, load_settings().compile_timeout_s
+    )
+    result = sandbox.probe(
+        file,
+        ctx.toolchain,
+        ctx.checkout,
+        lean_env(ctx),
+        list(args.marker),
+        args.timeout,
+    )
+    escaped = bool(result.outside_effects)
+    print(f"control write appeared: {'yes' if result.control_in_tar else 'no'}")
+    print(f"outside effect occurred: {'yes' if escaped else 'no'}")
+    for path in result.outside_effects:
+        print(f"  outside: {path}")
+    print(f"lean exit status: {result.run.rc}")
+    return 0 if result.control_in_tar and not escaped else 1
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="lean_worker.py",
+        description="The Lean worker. With no command, serve on LEAN_WORKER_BIND.",
+    )
+    sub = parser.add_subparsers(dest="command")
+    probe = sub.add_parser("sandbox-probe", help="run one Lean file in the sandbox")
+    probe.add_argument("file", help="the Lean file to run")
+    probe.add_argument(
+        "--marker",
+        action="append",
+        default=[],
+        type=Path,
+        help="a host path that must not exist afterwards (repeatable)",
+    )
+    probe.add_argument(
+        "--timeout", type=float, default=300, help="seconds (default 300)"
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        return sandbox_probe(args) if args.command == "sandbox-probe" else serve()
+    except ValueError as exc:
+        print(f"lean_worker.py: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
+    sys.exit(main())

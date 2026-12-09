@@ -1,6 +1,8 @@
 """Tests of worker/pipeline.py: request validation (R13), the check pipeline (R13, R16,
 R17) and the job directory (R18), driven against the core-only fixture in
-tests/fixtures/worker-probes (R21, the cases that need no model).
+tests/fixtures/worker-probes (R21, the cases that need no model), and of
+worker/lean_worker.py: the HTTP service and prove loop (R11, R12, R14, R15, R19), driven
+by a stdlib fake model server (R21, the cases that need one).
 
 The pipeline cases run the real /usr/bin/bwrap and Lean on this host. Without bwrap
 they skip with the remedy named, except under CI, where a missing bwrap is a failure.
@@ -9,8 +11,11 @@ the faults the cases inject go through the Context's `runner`, never a global pa
 so concurrent cases cannot see each other's faults.
 """
 
+import contextlib
 import dataclasses
+import http.client
 import io
+import itertools
 import json
 import os
 import re
@@ -24,6 +29,7 @@ import time
 import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -33,7 +39,7 @@ sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import lean_pool
 
-from worker import pipeline, sandbox
+from worker import lean_worker, pipeline, sandbox
 
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "worker-probes"
 PROJECT = "worker-probes"
@@ -1590,6 +1596,954 @@ class PreflightTest(PipelineCase):
         pre_steps = len(steps)
         pipeline.preflight(ctx, req)
         self.assertEqual(len(steps), 2 * pre_steps)
+
+
+# --- the HTTP service (R11, R12, R14, R15, R19) ---------------------------------------
+
+SCRIPT = REPO_ROOT / "worker" / "lean_worker.py"
+SETTINGS = REPO_ROOT / "worker" / "settings.json"
+REV_A, REV_B = "a" * 40, "b" * 40
+MiB = 1024 * 1024
+_UNSET = object()
+
+
+def completion(text: str, tokens: int = 7) -> tuple[int, bytes]:
+    body = {
+        "choices": [{"message": {"content": text}}],
+        "usage": {"completion_tokens": tokens},
+    }
+    return 200, json.dumps(body).encode()
+
+
+def fenced(proof: str) -> str:
+    return f"Here is the proof.\n```lean\n{proof}\n```\n"
+
+
+class FakeModel:
+    """A stdlib llama-server stand-in on a free port. `reply(n, payload)` returns the
+    status and body of the n-th completion call; every payload is recorded."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.healthy = True
+        self.received = threading.Event()
+        self.reply: Callable[[int, dict], tuple[int, bytes]] = lambda _n, _p: (
+            completion("")
+        )
+        self._lock = threading.Lock()
+        self._inflight = 0
+        self.max_inflight = 0
+        model = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def _send(self, status: int, body: bytes) -> None:
+                with contextlib.suppress(OSError):
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                self._send(200 if model.healthy else 503, b"{}")
+
+            def do_POST(self) -> None:
+                payload = json.loads(
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                )
+                with model._lock:
+                    model.calls.append(payload)
+                    n = len(model.calls)
+                    model._inflight += 1
+                    model.max_inflight = max(model.max_inflight, model._inflight)
+                model.received.set()
+                try:
+                    status, body = model.reply(n, payload)
+                finally:
+                    with model._lock:
+                        model._inflight -= 1
+                self._send(status, body)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(10)
+
+
+def wait_until(pred: Callable[[], object], timeout: float) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return bool(pred())
+
+
+def http_json(
+    port: int, method: str, path: str, body: object = None, raw: bytes | None = None
+) -> tuple[int, dict]:
+    data = raw if raw is not None else json.dumps(body).encode()
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+    try:
+        conn.request(
+            method, path, body=None if method == "GET" else data,
+            headers={"Content-Type": "application/json"},
+        )  # fmt: skip
+        resp = conn.getresponse()
+        return resp.status, json.loads(resp.read())
+    finally:
+        conn.close()
+
+
+class ServiceCase(PipelineCase):
+    """A real worker (real bwrap, real Lean) on a free port, with a fake model."""
+
+    model: FakeModel
+    port: int
+
+    def setUp(self) -> None:
+        self.model = FakeModel()
+        self.model.start()
+        self.addCleanup(self.model.stop)
+        self.events: list[str] = []
+
+    def stub_pipeline(
+        self,
+        verdict: Callable[[str], dict] | None = None,
+        preflight: "pipeline.Preflight | None" = None,
+        preflight_hook: Callable[[], object] | None = None,
+    ) -> None:
+        """Replace the pre-flight and the candidate check with stand-ins, so a test of the
+        service's own logic (loop, lock, cancel) does not pay for Lean."""
+
+        def fake_preflight(ctx: object, req: object) -> "pipeline.Preflight":
+            self.events.append("preflight")
+            if preflight_hook is not None:
+                preflight_hook()
+            return preflight or pipeline.Preflight(type_hash="7")
+
+        def fake_check(
+            ctx: object, req: object, candidate: str, type_hash: str
+        ) -> dict:
+            return (verdict or (lambda _c: {"status": "pass"}))(candidate)
+
+        for name, fake in (("preflight", fake_preflight), ("check", fake_check)):
+            patcher = mock.patch.object(pipeline, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def stub_run_check(self, result: Callable[[], dict]) -> None:
+        patcher = mock.patch.object(pipeline, "run_check", lambda *_a, **_k: result())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def serve(
+        self,
+        ctx: "pipeline.Context | None" = None,
+        selftest: Callable[[], tuple[bool, str]] | None = None,
+        slack: float = 30.0,
+        parallel: int = 1,
+    ) -> "lean_worker.Worker":
+        ctx = ctx or self.ctx
+        base = lean_worker.load_settings()
+        settings = dataclasses.replace(
+            base, compile_timeout_s=ctx.compile_timeout_s, parallel_attempts=parallel
+        )
+        app = lean_worker.Worker(
+            ctx=ctx,
+            roots=self.roots,
+            settings=settings,
+            model=lean_worker.ModelClient(self.model.url, settings),
+            revisions=lean_worker.Revisions(REV_A, REV_B),
+            selftest=selftest or (lambda: (True, "")),
+            lock_slack_s=slack,
+        )
+        server = lean_worker.make_server(app, "127.0.0.1:0")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+        return app
+
+    def call(self, method: str, path: str, body: object = None) -> tuple[int, dict]:
+        return http_json(self.port, method, path, body)
+
+    def prove_body(self, attempts: object = _UNSET, **over: str) -> dict:
+        body = request(fixture_files("Main"), candidate=None)
+        body.update(over)
+        if attempts is not _UNSET:
+            body["attempts"] = attempts
+        return body
+
+    def in_thread(self, fn: Callable[[], object]) -> "tuple[threading.Thread, list]":
+        box: list = []
+        thread = threading.Thread(target=lambda: box.append(fn()), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 300)
+        return thread, box
+
+
+class ExtractProofTest(unittest.TestCase):
+    def test_the_first_lean_block_body_is_the_proof(self) -> None:
+        text = "x\n```lean\nfun n => n\n```\ny\n```lean\nsecond\n```\n"
+        self.assertEqual(lean_worker.extract_proof(text), "fun n => n")
+
+    def test_no_block_an_unterminated_block_and_other_languages_give_none(self) -> None:
+        for text in (
+            "no code here",
+            "```lean\nfun n => n",
+            "```python\nprint(1)\n```",
+            "```lean4\nfun n => n\n```",
+            "```lean\n   \n```",
+            "",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(lean_worker.extract_proof(text))
+
+
+class SettingsAndConfigTest(unittest.TestCase):
+    def test_settings_json_has_exactly_r11s_keys_and_values(self) -> None:
+        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        self.assertEqual(
+            sorted(data),
+            sorted(
+                [
+                    "model",
+                    "temperature",
+                    "max_tokens",
+                    "reasoning_effort",
+                    "model_timeout_s",
+                    "compile_timeout_s",
+                    "parallel_attempts",
+                ]
+            ),
+        )
+        self.assertEqual(data["model_timeout_s"], 900)
+        self.assertEqual(data["compile_timeout_s"], 300)
+        self.assertEqual(data["parallel_attempts"], 1)
+        self.assertEqual(data["model"], "qwen4:35b-a3b")
+        self.assertEqual(data["reasoning_effort"], "low")
+        self.assertEqual(data["max_tokens"], 16384)
+
+    def test_load_settings_refuses_a_missing_or_unknown_key(self) -> None:
+        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, bad in (
+                ("missing", {k: v for k, v in data.items() if k != "model"}),
+                ("extra", {**data, "surprise": 1}),
+                ("zero parallel", {**data, "parallel_attempts": 0}),
+            ):
+                with self.subTest(case=label):
+                    path = Path(tmp) / f"{label}.json"
+                    path.write_text(json.dumps(bad), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        lean_worker.load_settings(path)
+
+    def test_environment_defaults_and_overrides(self) -> None:
+        cfg = lean_worker.config_from_env({"STATE_DIRECTORY": "/var/lib/x"})
+        self.assertEqual(cfg.bind, "127.0.0.1:8082")
+        self.assertEqual(cfg.model_url, "http://127.0.0.1:8081")
+        self.assertEqual(cfg.state_dir, Path("/var/lib/x"))
+        cfg = lean_worker.config_from_env(
+            {
+                "STATE_DIRECTORY": "/s:/t",
+                "LEAN_WORKER_BIND": "0.0.0.0:8082",
+                "LEAN_WORKER_MODEL_URL": "http://m:1",
+            }
+        )
+        self.assertEqual((cfg.bind, cfg.model_url), ("0.0.0.0:8082", "http://m:1"))
+        self.assertEqual(cfg.state_dir, Path("/s"))
+
+    def test_a_missing_state_directory_is_an_error(self) -> None:
+        for env in ({}, {"STATE_DIRECTORY": ""}):
+            with self.subTest(env=env), self.assertRaises(ValueError):
+                lean_worker.config_from_env(env)
+
+    def test_bind_is_split_into_host_and_port(self) -> None:
+        self.assertEqual(lean_worker.parse_bind("0.0.0.0:8082"), ("0.0.0.0", 8082))
+        for bad in ("8082", "host:", "host:port", ""):
+            with self.subTest(bind=bad), self.assertRaises(ValueError):
+                lean_worker.parse_bind(bad)
+
+    def test_the_worker_names_no_particular_host(self) -> None:
+        needle = "work" + "station"
+        text = SCRIPT.read_text(encoding="utf-8") + SETTINGS.read_text(encoding="utf-8")
+        self.assertNotIn(needle, text)
+
+
+class RevisionTest(unittest.TestCase):
+    def test_worker_rev_is_the_checkouts_commit(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+        want = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+            capture_output=True, text=True, env=env, check=True,
+        ).stdout.strip()  # fmt: skip
+        self.assertEqual(lean_worker.read_worker_rev(REPO_ROOT), want)
+        self.assertRegex(want, r"[0-9a-f]{40}")
+
+    def test_git_runs_with_only_the_four_git_variables_stripped(self) -> None:
+        seen: list[dict[str, str]] = []
+
+        def fake_run(cmd, **kw):  # type: ignore[no-untyped-def]
+            seen.append(kw["env"])
+            return mock.Mock(stdout="c" * 40 + "\n", returncode=0)
+
+        env = dict.fromkeys(GIT_VARS, "/bad") | {
+            "GIT_CONFIG_COUNT": "1",
+            "ELAN_HOME": "/elan",
+            "PATH": "/elan/bin:/usr/bin",
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(lean_worker.subprocess, "run", fake_run),
+        ):
+            self.assertEqual(lean_worker.read_worker_rev(REPO_ROOT), "c" * 40)
+        for var in GIT_VARS:
+            self.assertNotIn(var, seen[0])
+        for var in ("GIT_CONFIG_COUNT", "ELAN_HOME", "PATH"):
+            self.assertEqual(seen[0][var], env[var])
+
+    def test_a_failing_git_or_a_non_hex_answer_is_an_error(self) -> None:
+        for out in (
+            mock.Mock(stdout="", stderr="fatal", returncode=128),
+            mock.Mock(stdout="not-a-sha\n", stderr="", returncode=0),
+        ):
+            with (
+                self.subTest(out=out.stdout),
+                mock.patch.object(
+                    lean_worker.subprocess, "run", lambda *_a, o=out, **_k: o
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                lean_worker.read_worker_rev(REPO_ROOT)
+
+    def test_mathlib_rev_is_the_manifests(self) -> None:
+        manifest = json.loads((REPO_ROOT / "lake-manifest.json").read_text("utf-8"))
+        want = next(p["rev"] for p in manifest["packages"] if p["name"] == "mathlib")
+        self.assertEqual(lean_worker.read_mathlib_rev(REPO_ROOT), want)
+
+
+class ModelReachableTest(unittest.TestCase):
+    def settings(self) -> "lean_worker.Settings":
+        return lean_worker.load_settings()
+
+    def test_the_health_probe_is_a_get_with_a_five_second_timeout(self) -> None:
+        seen: dict = {}
+
+        def fake_urlopen(url, timeout=None):  # type: ignore[no-untyped-def]
+            seen.update(url=url, timeout=timeout)
+            return contextlib.nullcontext(mock.Mock(status=200))
+
+        client = lean_worker.ModelClient("http://m:9/", self.settings())
+        with mock.patch.object(lean_worker.urllib.request, "urlopen", fake_urlopen):
+            self.assertTrue(client.reachable())
+        self.assertEqual(seen, {"url": "http://m:9/health", "timeout": 5})
+
+    def test_a_refused_connection_is_not_reachable(self) -> None:
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        client = lean_worker.ModelClient(f"http://127.0.0.1:{port}", self.settings())
+        self.assertFalse(client.reachable())
+
+    def test_a_non_200_answer_is_not_reachable(self) -> None:
+        model = FakeModel()
+        model.healthy = False
+        model.start()
+        self.addCleanup(model.stop)
+        client = lean_worker.ModelClient(model.url, self.settings())
+        self.assertFalse(client.reachable())
+        model.healthy = True
+        self.assertTrue(client.reachable())
+
+
+class ScriptEntryTest(unittest.TestCase):
+    """The unit runs worker/lean_worker.py as a script: only worker/ is on sys.path."""
+
+    def run_script(self, *args: str) -> "subprocess.CompletedProcess[str]":
+        env = {
+            k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", *GIT_VARS)
+        }
+        with tempfile.TemporaryDirectory() as cwd:
+            return subprocess.run(
+                [sys.executable, str(SCRIPT), *args],
+                capture_output=True, text=True, cwd=cwd, env=env, check=False,
+                stdin=subprocess.DEVNULL, timeout=120,
+            )  # fmt: skip
+
+    def test_help_runs_from_a_foreign_directory_without_an_import_error(self) -> None:
+        out = self.run_script("--help")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn("Error", out.stderr)
+        self.assertIn("sandbox-probe", out.stdout)
+
+    def test_the_probe_usage_error_is_argparses_not_an_import_error(self) -> None:
+        out = self.run_script("sandbox-probe")
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assertNotIn("ImportError", out.stderr)
+        self.assertNotIn("ModuleNotFoundError", out.stderr)
+        self.assertIn("usage:", out.stderr)
+
+    def test_serving_without_a_state_directory_fails_closed(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "STATE_DIRECTORY"}
+        with tempfile.TemporaryDirectory() as cwd:
+            out = subprocess.run(
+                [sys.executable, str(SCRIPT)],
+                capture_output=True, text=True, cwd=cwd, env=env, check=False,
+                stdin=subprocess.DEVNULL, timeout=120,
+            )  # fmt: skip
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("STATE_DIRECTORY", out.stderr)
+
+
+class HealthTest(ServiceCase):
+    def test_health_has_exactly_r12s_keys_and_the_real_values(self) -> None:
+        ctx = self.ctx
+        self.serve(
+            selftest=lambda: sandbox.self_test(
+                ctx.state_dir, ctx.toolchain, ctx.checkout, lean_worker.lean_env(ctx)
+            )
+        )
+        status, body = self.call("GET", "/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            set(body),
+            {
+                "worker_rev",
+                "mathlib_rev",
+                "model_reachable",
+                "sandbox_ok",
+                "sandbox_detail",
+            },
+        )
+        self.assertEqual(body["worker_rev"], REV_A)
+        self.assertEqual(body["mathlib_rev"], REV_B)
+        self.assertIs(body["model_reachable"], True)
+        self.assertIs(body["sandbox_ok"], True, body["sandbox_detail"])
+        self.assertEqual(body["sandbox_detail"], "")
+
+    def test_an_unreachable_model_and_a_failed_self_test_are_reported(self) -> None:
+        self.serve(selftest=lambda: (False, "bwrap broke"))
+        self.model.healthy = False
+        status, body = self.call("GET", "/health")
+        self.assertEqual(status, 200)
+        self.assertIs(body["model_reachable"], False)
+        self.assertIs(body["sandbox_ok"], False)
+        self.assertEqual(body["sandbox_detail"], "bwrap broke")
+
+    def test_the_self_test_runs_at_most_once_a_minute_on_health(self) -> None:
+        runs: list[int] = []
+        app = self.serve(selftest=lambda: (runs.append(1), (True, ""))[1])
+        now = [1000.0]
+        app.clock = lambda: now[0]
+        self.call("GET", "/health")
+        now[0] += 59
+        self.call("GET", "/health")
+        self.assertEqual(len(runs), 1)
+        now[0] += 2
+        self.call("GET", "/health")
+        self.assertEqual(len(runs), 2)
+
+    def test_worker_rev_is_never_re_read(self) -> None:
+        self.serve()
+        with mock.patch.object(
+            lean_worker.subprocess, "run", side_effect=AssertionError("git re-run")
+        ):
+            status, body = self.call("GET", "/health")
+        self.assertEqual((status, body["worker_rev"]), (200, REV_A))
+
+    def test_an_unknown_route_is_404_for_both_methods(self) -> None:
+        self.serve()
+        self.assertEqual(self.call("GET", "/nope")[0], 404)
+        self.assertEqual(self.call("POST", "/nope", {})[0], 404)
+        self.assertEqual(self.call("GET", "/check")[0], 404)
+
+
+class BodyRuleTest(ServiceCase):
+    def test_an_oversized_body_is_413_on_both_posts(self) -> None:
+        self.serve()
+        for path in ("/check", "/prove"):
+            with self.subTest(path=path):
+                status, body = http_json(self.port, "POST", path, raw=b"x" * (MiB + 1))
+                self.assertEqual(status, 413)
+                self.assertEqual(body["status"], "error")
+        self.assertEqual(self.model.calls, [])
+
+    def test_a_body_of_exactly_one_mib_is_read(self) -> None:
+        self.serve()
+        base = {
+            "project": PROJECT,
+            "files": {},
+            "module": "m",
+            "theorem": "t",
+            "candidate": "c",
+        }
+        pad = MiB - len(json.dumps({**base, "pad": ""}).encode())
+        raw = json.dumps({**base, "pad": "a" * pad}).encode()
+        self.assertEqual(len(raw), MiB)
+        status, body = http_json(self.port, "POST", "/check", raw=raw)
+        self.assertEqual(status, 200)
+        self.assertEqual((body["status"], body["step"]), ("refused", "request"))
+
+    def test_malformed_bodies_are_400(self) -> None:
+        self.serve()
+        for raw in (b"not json", b"[1]", b'"x"', b"", b"\xff\xfe"):
+            for path in ("/check", "/prove"):
+                with self.subTest(raw=raw, path=path):
+                    self.assertEqual(
+                        http_json(self.port, "POST", path, raw=raw)[0], 400
+                    )
+
+    def test_a_missing_content_length_is_400(self) -> None:
+        self.serve()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=30) as sock:
+            sock.sendall(b"POST /check HTTP/1.0\r\n\r\n")
+            head = sock.recv(64)
+        self.assertIn(b" 400 ", head)
+
+    def test_prove_attempts_outside_1_to_8_are_400_before_any_model_call(self) -> None:
+        self.serve()
+        for attempts in (0, 9, -1, "3", 2.5, True, None):
+            with self.subTest(attempts=attempts):
+                status, _ = self.call("POST", "/prove", self.prove_body(attempts))
+                self.assertEqual(status, 400)
+        self.assertEqual(self.model.calls, [])
+
+    def test_an_unexpected_failure_is_a_500_not_a_dropped_connection(self) -> None:
+        self.serve()
+        with (
+            mock.patch.object(
+                lean_worker.pipeline, "run_check", side_effect=RuntimeError("x")
+            ),
+            self.assertLogs("lean_worker", "ERROR"),
+        ):
+            status, body = self.call("POST", "/check", request(fixture_files("Main")))
+        self.assertEqual((status, body["status"]), (500, "error"))
+
+    def test_a_request_refusal_is_200_and_names_the_step(self) -> None:
+        self.serve(selftest=lambda: (False, "bwrap broke"))
+        for path, body in (
+            ("/check", request(fixture_files("Main"))),
+            ("/prove", self.prove_body()),
+        ):
+            with self.subTest(path=path):
+                status, got = self.call("POST", path, body)
+                self.assertEqual(status, 200)
+                self.assertEqual(got["step"], "request")
+                self.assertIn("sandbox unavailable: bwrap broke", got["detail"])
+        self.assertEqual(self.model.calls, [])
+
+
+class ProveLoopTest(ServiceCase):
+    """The prove loop with the two pipeline calls stubbed, so it runs without Lean."""
+
+    def test_a_refused_attempt_then_a_good_one_is_closed_and_stops(self) -> None:
+        replies = {
+            1: completion(fenced("sorry"), 11),
+            2: completion("noise\n" + fenced(GOOD) + fenced("other"), 13),
+        }
+        self.model.reply = lambda n, _p: replies[n]
+        checked: list[str] = []
+
+        def verdict(candidate: str) -> dict:
+            checked.append(candidate)
+            if candidate == GOOD:
+                return {"status": "pass"}
+            return {"status": "refused", "step": "axioms", "detail": "sorryAx"}
+
+        self.stub_pipeline(verdict)
+        self.serve()
+        status, body = self.call("POST", "/prove", self.prove_body())
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body), {"status", "proof", "log"})
+        self.assertEqual((body["status"], body["proof"]), ("closed", GOOD))
+        self.assertEqual(
+            [(e["attempt"], e["outcome"], e["completion_tokens"]) for e in body["log"]],
+            [(1, "refused:axioms", 11), (2, "pass", 13)],
+        )
+        for entry in body["log"]:
+            self.assertEqual(
+                set(entry), {"attempt", "outcome", "completion_tokens", "wall_s"}
+            )
+            self.assertIsInstance(entry["wall_s"], float)
+        self.assertEqual(checked, ["sorry", GOOD])
+        self.assertEqual(len(self.model.calls), 2)
+
+    def test_the_preflight_runs_once_before_the_first_model_call(self) -> None:
+        self.model.reply = lambda _n, _p: (
+            self.events.append("model"),
+            completion("nothing"),
+        )[1]
+        self.stub_pipeline()
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertEqual(self.events, ["preflight", "model", "model"])
+
+    def test_a_preflight_refusal_returns_before_any_model_call(self) -> None:
+        refusal = {"status": "refused", "step": "preflight", "detail": "build: x"}
+        self.stub_pipeline(preflight=pipeline.Preflight(refusal=refusal))
+        self.serve()
+        status, body = self.call("POST", "/prove", self.prove_body())
+        self.assertEqual((status, body), (200, refusal))
+        self.assertEqual(self.model.calls, [])
+
+    def test_the_model_gets_the_settings_and_the_target(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        self.stub_pipeline()
+        self.serve()
+        self.call("POST", "/prove", self.prove_body())
+        payload = self.model.calls[0]
+        settings = lean_worker.load_settings()
+        for key in ("model", "temperature", "max_tokens", "reasoning_effort"):
+            self.assertEqual(payload[key], getattr(settings, key))
+        text = "".join(m["content"] for m in payload["messages"])
+        self.assertIn("headline", text)
+        self.assertIn("n + 0 = n", text)
+
+    def test_unparseable_output_is_no_proof_and_the_job_ends_open(self) -> None:
+        replies = {
+            1: completion("I cannot do it"),
+            2: completion("```lean\nfun n => n"),
+        }
+        self.model.reply = lambda n, _p: replies[n]
+        self.stub_pipeline()
+        self.serve()
+        status, body = self.call("POST", "/prove", self.prove_body(2))
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body), {"status", "log"})
+        self.assertEqual(body["status"], "open")
+        self.assertEqual([e["outcome"] for e in body["log"]], ["no_proof", "no_proof"])
+        self.assertEqual(len(self.model.calls), 2)
+
+    def test_a_default_prove_makes_eight_attempts(self) -> None:
+        self.model.reply = lambda _n, _p: completion("nothing")
+        self.stub_pipeline()
+        self.serve()
+        status, body = self.call("POST", "/prove", self.prove_body())
+        self.assertEqual((status, body["status"], len(body["log"])), (200, "open", 8))
+
+    def test_a_model_failure_is_model_error_and_the_loop_goes_on(self) -> None:
+        replies = {
+            1: (200, b"not json"),
+            2: (500, b"boom"),
+            3: (200, b'{"choices": []}'),
+        }
+        self.model.reply = lambda n, _p: replies[n]
+        self.stub_pipeline()
+        self.serve()
+        status, body = self.call("POST", "/prove", self.prove_body(3))
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "open")
+        self.assertEqual([e["outcome"] for e in body["log"]], ["model_error"] * 3)
+        self.assertEqual([e["completion_tokens"] for e in body["log"]], [0, 0, 0])
+
+    def test_a_dead_model_is_model_error(self) -> None:
+        self.stub_pipeline()
+        self.serve()
+        self.model.stop()
+        status, body = self.call("POST", "/prove", self.prove_body(1))
+        self.assertEqual(status, 200)
+        self.assertEqual([e["outcome"] for e in body["log"]], ["model_error"])
+
+    def test_a_candidate_field_in_a_prove_is_ignored(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced("from the model"))
+        checked: list[str] = []
+        self.stub_pipeline(lambda c: checked.append(c) or {"status": "pass"})
+        self.serve()
+        status, got = self.call("POST", "/prove", self.prove_body(1, candidate=GOOD))
+        self.assertEqual((status, got["proof"]), (200, "from the model"))
+        self.assertEqual(checked, ["from the model"])
+
+    def test_attempts_run_parallel_attempts_at_a_time(self) -> None:
+        def slow(_n: int, _p: dict) -> tuple[int, bytes]:
+            time.sleep(0.4)
+            return completion("nothing")
+
+        self.model.reply = slow
+        self.stub_pipeline()
+        for parallel in (1, 2):
+            with self.subTest(parallel=parallel):
+                self.model.max_inflight = 0
+                self.serve(parallel=parallel)
+                status, body = self.call("POST", "/prove", self.prove_body(4))
+                self.assertEqual((status, len(body["log"])), (200, 4))
+                self.assertEqual(self.model.max_inflight, parallel)
+                self.assertEqual([e["attempt"] for e in body["log"]], [1, 2, 3, 4])
+
+
+class RealProveTest(ServiceCase):
+    """R21's model-dependent cases, through the real pipeline and sandbox."""
+
+    def test_a_known_good_proof_is_closed(self) -> None:
+        self.model.reply = lambda _n, _p: completion("Try:\n" + fenced(GOOD), 21)
+        self.serve()
+        status, body = self.call("POST", "/prove", self.prove_body(2))
+        self.assertEqual(status, 200)
+        self.assertEqual((body["status"], body["proof"]), ("closed", GOOD))
+        self.assertEqual(
+            [(e["attempt"], e["outcome"]) for e in body["log"]], [(1, "pass")]
+        )
+        self.assertEqual(len(self.model.calls), 1)
+        self.assertEqual(self.jobs(), [])
+
+    def test_unparseable_model_output_is_no_proof(self) -> None:
+        self.model.reply = lambda _n, _p: completion("```lean\nfun n => Nat.add_zero n")
+        self.serve()
+        status, body = self.call("POST", "/prove", self.prove_body(1))
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "open")
+        self.assertEqual([e["outcome"] for e in body["log"]], ["no_proof"])
+        self.assertEqual(self.jobs(), [])
+
+
+class Hold:
+    """Blocks the caller until released; `reached` says the caller got there."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self) -> None:
+        self.reached.set()
+        self.release.wait(120)
+
+
+class ConcurrencyTest(ServiceCase):
+    def hold_the_lock(self) -> Hold:
+        """A prove that sits in its pre-flight, so holds the checker lock."""
+        hold = Hold()
+        self.addCleanup(hold.release.set)
+        self.stub_pipeline(preflight_hook=hold)
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        return hold
+
+    def test_a_second_prove_is_503_naming_the_running_one(self) -> None:
+        hold = self.hold_the_lock()
+        app = self.serve()
+        first, box = self.in_thread(
+            lambda: self.call("POST", "/prove", self.prove_body(1))
+        )
+        self.assertTrue(hold.reached.wait(60))
+        self.assertEqual(app.running(), (PROJECT, "headline"))
+        status, body = self.call("POST", "/prove", self.prove_body(1, theorem="other"))
+        self.assertEqual(status, 503)
+        self.assertEqual(
+            body, {"status": "busy", "project": PROJECT, "theorem": "headline"}
+        )
+        hold.release.set()
+        first.join(60)
+        self.assertEqual(box[0][0], 200)
+        self.assertEqual(box[0][1]["status"], "closed")
+        self.assertIsNone(app.running())
+        self.assertEqual(self.call("POST", "/prove", self.prove_body(1))[0], 200)
+
+    def test_a_check_during_a_prove_waits_for_the_lock_then_completes(self) -> None:
+        hold = self.hold_the_lock()
+        ran: list[str] = []
+        self.stub_run_check(lambda: ran.append("ran") or {"status": "pass"})
+        self.serve()
+        prove, _ = self.in_thread(
+            lambda: self.call("POST", "/prove", self.prove_body(1))
+        )
+        self.assertTrue(hold.reached.wait(60))
+        check, box = self.in_thread(
+            lambda: self.call("POST", "/check", request(fixture_files("Main")))
+        )
+        time.sleep(1.5)
+        self.assertTrue(check.is_alive(), "the check ran while the prove held the lock")
+        self.assertEqual(ran, [])
+        hold.release.set()
+        prove.join(60)
+        check.join(60)
+        self.assertEqual(box, [(200, {"status": "pass"})])
+        self.assertEqual(ran, ["ran"])
+
+    def test_a_check_that_cannot_get_the_lock_is_503_busy_after_the_timeout(
+        self,
+    ) -> None:
+        hold = self.hold_the_lock()
+        self.serve(ctx=dataclasses.replace(self.ctx, compile_timeout_s=1), slack=0.0)
+        prove, _ = self.in_thread(
+            lambda: self.call("POST", "/prove", self.prove_body(1))
+        )
+        self.assertTrue(hold.reached.wait(60))
+        started = time.monotonic()
+        status, body = self.call("POST", "/check", request(fixture_files("Main")))
+        waited = time.monotonic() - started
+        self.assertEqual((status, body), (503, {"status": "busy"}))
+        self.assertGreaterEqual(waited, 1.0)
+        self.assertLess(waited, 20)
+        hold.release.set()
+        prove.join(60)
+
+
+class DisconnectTest(ServiceCase):
+    """R14: a client that goes away stops the job: the candidate's bwrap is killed within
+    5 s, in-flight model requests are closed, and no further model call is made."""
+
+    def open_prove(self, attempts: int) -> http.client.HTTPConnection:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=600)
+        conn.request(
+            "POST", "/prove", body=json.dumps(self.prove_body(attempts)).encode(),
+            headers={"Content-Type": "application/json"},
+        )  # fmt: skip
+        self.addCleanup(conn.close)
+        return conn
+
+    def test_a_disconnect_during_a_model_call_closes_it_and_ends_the_job(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def hang(_n: int, _p: dict) -> tuple[int, bytes]:
+            release.wait(120)
+            return completion(fenced(GOOD))
+
+        self.model.reply = hang
+        self.stub_pipeline()
+        app = self.serve()
+        conn = self.open_prove(8)
+        self.assertTrue(self.model.received.wait(60))
+        self.assertIsNotNone(app.running())
+        gone = time.monotonic()
+        conn.close()
+        self.assertTrue(
+            wait_until(lambda: app.running() is None, 5), "job still running"
+        )
+        self.assertLess(time.monotonic() - gone, 5.5)
+        release.set()
+        time.sleep(1)
+        self.assertEqual(len(self.model.calls), 1)
+
+    def test_a_disconnect_while_waiting_for_the_lock_ends_the_job(self) -> None:
+        hold = Hold()
+        self.addCleanup(hold.release.set)
+        self.stub_run_check(lambda: hold() or {"status": "pass"})
+        self.stub_pipeline()
+        app = self.serve()
+        check, _ = self.in_thread(
+            lambda: self.call("POST", "/check", request(fixture_files("Main")))
+        )
+        self.assertTrue(hold.reached.wait(60))
+        conn = self.open_prove(8)
+        self.assertTrue(wait_until(lambda: app.running() is not None, 10))
+        conn.close()
+        self.assertTrue(wait_until(lambda: app.running() is None, 5))
+        self.assertEqual((self.model.calls, self.events), ([], []))
+        hold.release.set()
+        check.join(60)
+
+    def test_a_disconnect_during_a_candidate_kills_its_bwrap_within_5_s(self) -> None:
+        arg = f"6{os.getpid()}{time.monotonic_ns() % 10**6}.5"
+        builds = itertools.count(1)
+        started = threading.Event()
+        record: dict[str, object] = {}
+        ctx = self.ctx
+
+        def runner(
+            argv: list[str],
+            timeout_s: float,
+            cancel: threading.Event | None = None,
+            stdout_cap: int = sandbox.STDOUT_CAP,
+        ) -> "sandbox.RunResult":
+            # The pre-flight's build is the first; the candidate's is the second.
+            if is_build(argv) and next(builds) == 2:
+                env = lean_worker.lean_env(ctx)
+                sleeper = sandbox.bwrap_argv(
+                    ctx.toolchain, ctx.checkout, [], env, ["/usr/bin/sleep", arg]
+                )
+                started.set()
+                res = sandbox.run(sleeper, timeout_s, cancel, stdout_cap)
+                record["cancelled"] = res.cancelled
+                return res
+            return sandbox.run(argv, timeout_s, cancel, stdout_cap)
+
+        def alive() -> bool:
+            found = subprocess.run(
+                ["/usr/bin/pgrep", "-f", arg], capture_output=True, check=False
+            )
+            return found.returncode == 0
+
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        app = self.serve(ctx=dataclasses.replace(ctx, runner=runner))
+        conn = self.open_prove(8)
+        self.assertTrue(started.wait(240))
+        self.assertTrue(wait_until(alive, 5), "the sandboxed sleep never started")
+        gone = time.monotonic()
+        conn.close()
+        self.assertTrue(
+            wait_until(lambda: not alive(), 5), "bwrap survived the disconnect"
+        )
+        self.assertLess(time.monotonic() - gone, 5)
+        self.assertTrue(wait_until(lambda: app.running() is None, 5))
+        self.assertIs(record.get("cancelled"), True)
+        time.sleep(1)
+        self.assertEqual(len(self.model.calls), 1)
+        self.assertEqual(self.jobs(), [])
+
+
+class ProbeCliTest(PipelineCase):
+    """`lean_worker.py sandbox-probe <file>` (R11): runs one file through the sandbox."""
+
+    def run_cli(self, *args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        env = {"STATE_DIRECTORY": str(self.ctx.state_dir)}
+        with (
+            mock.patch.dict(os.environ, env),
+            contextlib.redirect_stdout(out),
+        ):
+            rc = lean_worker.main(["sandbox-probe", *args])
+        return rc, out.getvalue()
+
+    def probe_file(self, tmp: Path, marker: Path) -> Path:
+        text = (PROBE_DIR / "run_tac_writes_a_file.lean").read_text(encoding="utf-8")
+        src = tmp / "probe" / "p.lean"
+        src.parent.mkdir()
+        src.write_text(text.replace("@MARKER@", str(marker)), encoding="utf-8")
+        return src
+
+    def test_a_contained_probe_reports_its_control_and_no_outside_effect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            marker = tmp / "probe" / "marker"
+            rc, out = self.run_cli(
+                str(self.probe_file(tmp, marker)), "--marker", str(marker)
+            )
+            self.assertFalse(marker.exists())
+        self.assertEqual(rc, 0, out)
+        self.assertIn("control write appeared: yes", out)
+        self.assertIn("outside effect occurred: no", out)
+
+    def test_an_outside_effect_is_reported_and_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            marker = tmp / "already-there"
+            marker.write_text("x", encoding="utf-8")
+            rc, out = self.run_cli(
+                str(self.probe_file(tmp, marker)), "--marker", str(marker)
+            )
+        self.assertEqual(rc, 1, out)
+        self.assertIn("outside effect occurred: yes", out)
+        self.assertIn(str(marker), out)
+
+    def test_a_missing_file_is_a_usage_failure(self) -> None:
+        rc, _ = self.run_cli("/nonexistent/probe.lean")
+        self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":

@@ -436,7 +436,7 @@ requirements: [R19, R22, R23, R24, R25, R26]
 acceptance:
   - cmd: python3 -m unittest discover -s tests -p 'test_worker_hygiene.py' -q
     exit_code: 0
-  - cmd: python3 scripts/claude_md_budget.py CLAUDE.md
+  - cmd: python3 scripts/claude_md_budget.py HEAD
     exit_code: 0
   - cmd: make test
     exit_code: 0

@@ -5,6 +5,7 @@ The sandbox tests run the real /usr/bin/bwrap on this host. Without bwrap they s
 with the remedy named, except under CI, where a missing bwrap is a failure.
 """
 
+import contextlib
 import io
 import os
 import shutil
@@ -106,8 +107,8 @@ class ArgvTest(unittest.TestCase):
             "--size", "536870912", "--tmpfs", "/tmp",
             "--proc", "/proc", "--dev", "/dev",
             "--size", "1048576", "--tmpfs", "/dev/shm",
-            "--remount-ro", "/dev", "--remount-ro", "/",
             "--ro-bind", "/in/a", "/in/a", "--ro-bind", "/in/b", "/in/b",
+            "--remount-ro", "/dev", "--remount-ro", "/",
             "--setenv", "LEAN_SYSROOT", "/tc", "--setenv", "LEAN_PATH", "/built",
             "--setenv", "LEAN_SRC_PATH", "/src", "--setenv", "PATH", "/tc/bin:/usr/bin",
             "lean", "x",
@@ -531,6 +532,78 @@ class UnpackHardeningTest(unittest.TestCase):
             )
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_refused_unpack_cannot_remove_a_directory_a_peer_relies_on(self) -> None:
+        """A makes Euclid/ and is then refused; B saw Euclid/ exist and must still write."""
+        stream_a = _tar([("Euclid/Basic.olean", b"x")])
+        a_made, b_saw, a_done = threading.Event(), threading.Event(), threading.Event()
+        real = sandbox._make_parents
+
+        def hooked(parent: Path, created: list[Path]) -> None:
+            real(parent, created)
+            if threading.current_thread().name == "A":
+                a_made.set()
+                b_saw.wait(1)  # with the per-dest lock B cannot get here: time out
+            else:
+                b_saw.set()
+                a_done.wait(1)
+
+        errors: list[str] = []
+
+        def run_a() -> None:
+            with contextlib.suppress(sandbox.UnpackRefused):
+                sandbox.unpack(
+                    stream_a, "Euclid/Basic", self.dest, sandbox.UnpackBudget()
+                )
+            a_done.set()
+
+        def run_b() -> None:
+            a_made.wait(2)
+            try:
+                sandbox.unpack(
+                    _tar([("Euclid/Other.olean", b"x")]),
+                    "Euclid/Other",
+                    self.dest,
+                    sandbox.UnpackBudget(),
+                )
+            except sandbox.UnpackRefused as exc:
+                errors.append(exc.reason)
+
+        real_copy = shutil.copyfileobj
+
+        def copy(src: io.IOBase, dst: io.IOBase, length: int = 0) -> None:
+            if threading.current_thread().name == "A":
+                raise OSError("disk full")  # A is refused after making Euclid/
+            real_copy(src, dst, length)  # type: ignore[arg-type]
+
+        with (
+            mock.patch.object(sandbox, "_make_parents", hooked),
+            mock.patch.object(sandbox.shutil, "copyfileobj", copy),
+        ):
+            ta = threading.Thread(target=run_a, name="A")
+            tb = threading.Thread(target=run_b, name="B")
+            ta.start()
+            tb.start()
+            ta.join()
+            tb.join()
+        self.assertEqual(errors, [])
+        self.assertEqual((self.dest / "Euclid" / "Other.olean").read_bytes(), b"x")
+
+    def test_write_failure_is_reported_as_such(self) -> None:
+        with (
+            mock.patch.object(
+                sandbox.shutil, "copyfileobj", side_effect=OSError("disk full")
+            ),
+            self.assertRaises(sandbox.UnpackRefused) as cm,
+        ):
+            sandbox.unpack(
+                _tar([("Euclid/Basic.olean", b"x")]),
+                "Euclid/Basic",
+                self.dest,
+                sandbox.UnpackBudget(),
+            )
+        self.assertIn("write failed: disk full", cm.exception.reason)
+        self.assertEqual(list(self.dest.rglob("*")), [])
+
     def test_reason_names_the_module(self) -> None:
         with self.assertRaises(sandbox.UnpackRefused) as cm:
             sandbox.unpack(
@@ -623,11 +696,42 @@ class SelfTestTest(SandboxCase):
         self.assertTrue(all(seen))
 
     def test_canary_with_state_dir_outside_tmp(self) -> None:
-        state = Path(tempfile.mkdtemp(dir=Path.home(), prefix=".selftest-state-"))
+        # /var/tmp is under no sandbox tmpfs, like systemd's /var/lib/<name> StateDirectory.
+        state = Path(tempfile.mkdtemp(dir="/var/tmp", prefix="selftest-state-"))
         self.addCleanup(shutil.rmtree, state, ignore_errors=True)
         ok, detail = sandbox.self_test(state, self.toolchain, self.checkout, self.env)
         self.assertTrue(ok, detail)
         self.assertEqual(list(state.iterdir()), [])
+
+    def test_old_order_fails_with_state_outside_a_tmpfs(self) -> None:
+        """Inputs bound after --remount-ro / cannot get their mount points made."""
+        state = Path(tempfile.mkdtemp(dir="/var/tmp", prefix="selftest-state-"))
+        self.addCleanup(shutil.rmtree, state, ignore_errors=True)
+
+        def old_order(
+            toolchain: Path,
+            checkout: Path,
+            inputs: list[Path],
+            env: dict[str, str],
+            cmd: list[str],
+        ) -> list[str]:
+            argv = sandbox.bwrap_argv(toolchain, checkout, inputs, env, cmd)
+            tail = argv.index("--remount-ro")
+            first_input = argv.index("--ro-bind", argv.index("/dev/shm"))
+            last_input = tail - 1
+            moved = argv[first_input : last_input + 1]
+            return [
+                *argv[:first_input],
+                *argv[tail : tail + 4],
+                *moved,
+                *argv[tail + 4 :],
+            ]
+
+        ok, detail = sandbox.self_test(
+            state, self.toolchain, self.checkout, self.env, argv_builder=old_order
+        )
+        self.assertFalse(ok)
+        self.assertIn("Read-only file system", detail)
 
     def _breaking(
         self, replacement: list[str] | None, env_patch: dict[str, str]

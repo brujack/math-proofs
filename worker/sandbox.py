@@ -59,8 +59,10 @@ def bwrap_argv(
 ) -> list[str]:
     """R16's bwrap command line, in R16's order. Nothing in it is a writable bind.
 
-    `--remount-ro /` comes after the tmpfs mounts, which are separate mounts and stay
-    writable within their sizes, and before the inputs, which are read-only anyway.
+    The inputs are bound before `--remount-ro`: bwrap makes an input's mount-point
+    parents on the root, which fails once the root is read-only unless the path sits
+    under a tmpfs, and a state directory under /var/lib does not. The tmpfs mounts are
+    separate mounts and stay writable within their sizes after the remount.
     """
     if set(env) != set(ENV_KEYS):
         raise ValueError(
@@ -76,10 +78,10 @@ def bwrap_argv(
         "--size", "536870912", "--tmpfs", "/tmp",
         "--proc", "/proc", "--dev", "/dev",
         "--size", "1048576", "--tmpfs", "/dev/shm",
-        "--remount-ro", "/dev", "--remount-ro", "/",
     ]  # fmt: skip
     for path in inputs:
         argv += ["--ro-bind", str(path), str(path)]
+    argv += ["--remount-ro", "/dev", "--remount-ro", "/"]
     for key in ENV_KEYS:
         argv += ["--setenv", key, env[key]]
     return [*argv, *cmd]
@@ -312,6 +314,18 @@ def _write_member(
         shutil.copyfileobj(src, f, _CHUNK)
 
 
+_DEST_LOCKS: dict[Path, threading.Lock] = {}
+_DEST_LOCKS_GUARD = threading.Lock()
+
+
+def _dest_lock(dest: Path) -> threading.Lock:
+    """One lock per destination: directory creation, writes and the cleanup of a
+    refused unpack must not interleave with another unpack into the same tree."""
+    key = dest.resolve()
+    with _DEST_LOCKS_GUARD:
+        return _DEST_LOCKS.setdefault(key, threading.Lock())
+
+
 def unpack(
     stream: bytes | bytearray | memoryview,
     module_path: str,
@@ -326,6 +340,17 @@ def unpack(
     allowed = _allowed_names(module_path)
     if len(stream) > STREAM_CAP:
         raise UnpackRefused(f"unpack {module_path}: stream over {STREAM_CAP} bytes")
+    with _dest_lock(dest):
+        return _unpack_locked(stream, module_path, allowed, dest, budget)
+
+
+def _unpack_locked(
+    stream: bytes | bytearray | memoryview,
+    module_path: str,
+    allowed: frozenset[str],
+    dest: Path,
+    budget: UnpackBudget,
+) -> list[Path]:
     written: list[Path] = []
     created: list[Path] = []
     reserved = (0, 0)
@@ -350,10 +375,12 @@ def unpack(
             try:
                 d.rmdir()
             except OSError:
-                continue  # not empty: a concurrent unpack put something in it
+                continue  # not empty: not ours to clear
         budget.release(*reserved)
         if isinstance(exc, UnpackRefused):
             raise
+        if isinstance(exc, OSError):
+            raise UnpackRefused(f"unpack {module_path}: write failed: {exc}") from exc
         raise UnpackRefused(
             f"unpack {module_path}: unreadable tar stream: {exc}"
         ) from exc

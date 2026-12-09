@@ -1824,7 +1824,7 @@ class SettingsAndConfigTest(unittest.TestCase):
             sorted(
                 [
                     "model",
-                    "temperature",
+                    "temperatures",
                     "max_tokens",
                     "reasoning_effort",
                     "model_timeout_s",
@@ -1839,6 +1839,7 @@ class SettingsAndConfigTest(unittest.TestCase):
         self.assertEqual(data["model"], "qwen4:35b-a3b")
         self.assertEqual(data["reasoning_effort"], "low")
         self.assertEqual(data["max_tokens"], 16384)
+        self.assertEqual(data["temperatures"], [0.2, 0.4, 0.6, 0.8])
 
     def test_load_settings_refuses_a_missing_or_unknown_key(self) -> None:
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
@@ -1847,6 +1848,10 @@ class SettingsAndConfigTest(unittest.TestCase):
                 ("missing", {k: v for k, v in data.items() if k != "model"}),
                 ("extra", {**data, "surprise": 1}),
                 ("zero parallel", {**data, "parallel_attempts": 0}),
+                ("no temperatures", {**data, "temperatures": []}),
+                ("scalar temperatures", {**data, "temperatures": 0.6}),
+                ("text temperature", {**data, "temperatures": [0.2, "hot"]}),
+                ("bool temperature", {**data, "temperatures": [True]}),
             ):
                 with self.subTest(case=label):
                     path = Path(tmp) / f"{label}.json"
@@ -2210,8 +2215,9 @@ class ProveLoopTest(ServiceCase):
         self.call("POST", "/prove", self.prove_body())
         payload = self.model.calls[0]
         settings = lean_worker.load_settings()
-        for key in ("model", "temperature", "max_tokens", "reasoning_effort"):
+        for key in ("model", "max_tokens", "reasoning_effort"):
             self.assertEqual(payload[key], getattr(settings, key))
+        self.assertEqual(payload["temperature"], settings.temperatures[0])
         text = "".join(m["content"] for m in payload["messages"])
         self.assertIn("headline", text)
         self.assertIn("n + 0 = n", text)
@@ -2495,6 +2501,165 @@ class DisconnectTest(ServiceCase):
         time.sleep(1)
         self.assertEqual(len(self.model.calls), 1)
         self.assertEqual(self.jobs(), [])
+
+
+class ReviewFixesTest(ServiceCase):
+    """Task 8 review round 1: prompt feedback, token filter, watcher, robustness."""
+
+    def prompt(self, n: int) -> str:
+        return "".join(m["content"] for m in self.model.calls[n - 1]["messages"])
+
+    def test_temperatures_rotate_per_attempt(self) -> None:
+        self.model.reply = lambda _n, _p: completion("nothing")
+        self.stub_pipeline()
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(8))
+        self.assertEqual(
+            [c["temperature"] for c in self.model.calls],
+            [0.2, 0.4, 0.6, 0.8, 0.2, 0.4, 0.6, 0.8],
+        )
+
+    def test_a_later_prompt_carries_the_previous_outcome_and_detail(self) -> None:
+        self.model.reply = lambda n, _p: completion(fenced("bad") if n == 1 else "none")
+        self.stub_pipeline(
+            lambda _c: {
+                "status": "refused",
+                "step": "build",
+                "detail": "type mismatch XYZ",
+            }
+        )
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(3))
+        self.assertNotIn("refused:build", self.prompt(1))
+        self.assertIn("refused:build", self.prompt(2))
+        self.assertIn("type mismatch XYZ", self.prompt(2))
+        self.assertIn("no_proof", self.prompt(3))
+        self.assertIn("headline", self.prompt(2))
+
+    def test_the_previous_detail_is_capped_at_8000_characters(self) -> None:
+        self.model.reply = lambda n, _p: completion(fenced("bad") if n == 1 else "none")
+        long = "a" * 20000
+        self.stub_pipeline(
+            lambda _c: {"status": "refused", "step": "build", "detail": long}
+        )
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        text = self.prompt(2)
+        self.assertIn("a" * 8000, text)
+        self.assertNotIn("a" * 8001, text)
+        self.assertIn("truncated", text)
+
+    def test_a_model_error_is_fed_back_too(self) -> None:
+        self.model.reply = lambda n, _p: (500, b"boom") if n == 1 else completion("x")
+        self.stub_pipeline()
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertIn("model_error", self.prompt(2))
+
+    def test_a_candidate_with_a_forbidden_token_is_never_checked(self) -> None:
+        checked: list[str] = []
+        self.stub_pipeline(lambda c: checked.append(c) or {"status": "pass"})
+        for proof in ("by native_decide", "sorry_free_but exact? "):
+            with self.subTest(proof=proof):
+                self.model.calls.clear()
+                self.model.reply = lambda _n, _p, proof=proof: completion(fenced(proof))
+                self.serve()
+                status, body = self.call("POST", "/prove", self.prove_body(1))
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    [e["outcome"] for e in body["log"]], ["refused:request"]
+                )
+        self.assertEqual(checked, [])
+
+    def test_the_token_helper_is_shared_with_validate(self) -> None:
+        self.assertEqual(pipeline.candidate_token_findings("fun n => n"), [])
+        got = pipeline.candidate_token_findings("by native_decide")
+        self.assertEqual(len(got), 1)
+        self.assertIn("native_decide", got[0])
+
+    def test_stray_bytes_after_the_body_do_not_hide_a_disconnect(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def hang(_n: int, _p: dict) -> tuple[int, bytes]:
+            release.wait(120)
+            return completion("nothing")
+
+        self.model.reply = hang
+        self.stub_pipeline()
+        app = self.serve()
+        data = json.dumps(self.prove_body(8)).encode()
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=30)
+        self.addCleanup(sock.close)
+        head = f"POST /prove HTTP/1.0\r\nContent-Length: {len(data)}\r\n\r\n"
+        sock.sendall(head.encode() + data + b"\r\n")
+        self.assertTrue(self.model.received.wait(60))
+        time.sleep(0.6)
+        self.assertIsNotNone(app.running(), "stray bytes were taken for a disconnect")
+        sock.close()
+        self.assertTrue(wait_until(lambda: app.running() is None, 5))
+
+    def test_a_deeply_nested_body_is_400(self) -> None:
+        self.serve()
+        for path in ("/check", "/prove"):
+            with self.subTest(path=path):
+                got = http_json(self.port, "POST", path, raw=b"[" * 200000)
+                self.assertEqual(got[0], 400)
+
+    def test_an_exception_in_one_attempt_cancels_the_running_siblings(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.model.reply = lambda n, _p: (
+            completion(fenced("boom"))
+            if n == 1
+            else (release.wait(120), completion("x"))[1]
+        )
+
+        def verdict(_c: str) -> dict:
+            raise RuntimeError("boom")
+
+        self.stub_pipeline(verdict)
+        self.serve(parallel=2)
+        started = time.monotonic()
+        with self.assertLogs("lean_worker", "ERROR"):
+            status, body = self.call("POST", "/prove", self.prove_body(2))
+        self.assertEqual((status, body["status"]), (500, "error"))
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_a_job_re_runs_a_stale_self_test(self) -> None:
+        runs: list[int] = []
+        app = self.serve(selftest=lambda: (runs.append(1), (True, ""))[1])
+        now = [1000.0]
+        app.clock = lambda: now[0]
+        self.stub_run_check(lambda: {"status": "pass"})
+        body = request(fixture_files("Main"))
+        self.call("POST", "/check", body)
+        now[0] += 59
+        self.call("POST", "/check", body)
+        self.assertEqual(len(runs), 1)
+        now[0] += 2
+        self.call("POST", "/check", body)
+        self.assertEqual(len(runs), 2)
+
+    def test_the_busy_echo_is_truncated(self) -> None:
+        hold = Hold()
+        self.addCleanup(hold.release.set)
+        self.stub_pipeline()
+        # The long name would fail validation, so hold the slot inside it instead.
+        patcher = mock.patch.object(
+            pipeline, "validate", lambda *_a, **_k: (hold(), [])[1]
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.serve()
+        first, _ = self.in_thread(
+            lambda: self.call("POST", "/prove", self.prove_body(1, theorem="t" * 5000))
+        )
+        self.assertTrue(hold.reached.wait(60))
+        _, body = self.call("POST", "/prove", self.prove_body(1))
+        self.assertEqual(body["theorem"], "t" * 200)
+        hold.release.set()
+        first.join(60)
 
 
 class ProbeCliTest(PipelineCase):

@@ -1,6 +1,6 @@
 {
   "model": "qwen4:35b-a3b",
-  "temperature": 0.6,
+  "temperatures": [0.2, 0.4, 0.6, 0.8],
   "max_tokens": 16384,
   "reasoning_effort": "low",
   "model_timeout_s": 900,

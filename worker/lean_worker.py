@@ -22,7 +22,6 @@ import dataclasses
 import http.client
 import json
 import logging
-import math
 import os
 import re
 import select
@@ -34,7 +33,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -57,6 +56,9 @@ SANDBOX_RECHECK_S = 60.0
 MODEL_HEALTH_TIMEOUT_S = 5
 LOCK_SLACK_S = 30.0
 POLL_S = 0.2
+STRAY_BYTES = 64 * 1024
+PROMPT_DETAIL_CAP = 8000
+BUSY_ECHO_CAP = 200
 DISCARD_CAP = 8 * 1024 * 1024
 REV_RE = re.compile(r"[0-9a-f]{40}")
 PROOF_RE = re.compile(r"```lean[ \t]*\r?\n(.*?)```", re.DOTALL)
@@ -72,7 +74,7 @@ class Settings:
     """worker/settings.json: the model call and the two timeouts (R11)."""
 
     model: str
-    temperature: float
+    temperatures: list[float]
     max_tokens: int
     reasoning_effort: str
     model_timeout_s: float
@@ -90,6 +92,11 @@ def load_settings(path: Path = SETTINGS_PATH) -> Settings:
     settings = Settings(**data)
     if settings.parallel_attempts < 1:
         raise ValueError(f"{path}: parallel_attempts must be at least 1")
+    temps = settings.temperatures
+    if not isinstance(temps, list) or not temps:
+        raise ValueError(f"{path}: temperatures must be a non-empty list")
+    if any(isinstance(t, bool) or not isinstance(t, int | float) for t in temps):
+        raise ValueError(f"{path}: temperatures must all be numbers")
     return settings
 
 
@@ -135,7 +142,8 @@ def _git_env() -> dict[str, str]:
 
 
 def read_worker_rev(checkout: Path) -> str:
-    """The checkout's commit. Only the four GIT_* variables are stripped (R19)."""
+    """The checkout's commit (R12). Only the four GIT_* variables are stripped, as every
+    git and lake call of this repo does (ADR-0001)."""
     out = subprocess.run(
         ["git", "-C", str(checkout), "rev-parse", "HEAD"],
         capture_output=True,
@@ -213,15 +221,17 @@ class Job:
 
 
 def _peer_gone(sock: socket.socket) -> bool:
-    """True when the client has closed its side. The request body is fully read, so a
-    client that is still there sends nothing more: a readable socket at EOF is a close.
-    `poll` first, because a socket with a timeout blocks in `recv` whatever the flags."""
+    """True when the client has closed its side. A half-close (the client shut down its
+    write side but still reads) counts as a disconnect: no client of this API does it.
+    A readable socket holding bytes is junk after an HTTP/1.0 body: it is read and
+    dropped, and EOF is the disconnect. `poll` first, because a socket with a timeout
+    blocks in `recv` whatever the flags."""
     poller = select.poll()
     poller.register(sock, select.POLLIN)
     try:
         if not poller.poll(0):
             return False
-        return sock.recv(1, socket.MSG_PEEK) == b""
+        return sock.recv(STRAY_BYTES) == b""
     except OSError:
         return True
 
@@ -278,16 +288,24 @@ def extract_proof(text: str) -> str | None:
     return body or None
 
 
-def build_prompt(request: Json) -> str:
+def build_prompt(request: Json, previous: tuple[str, str] | None = None) -> str:
+    """The module's file and the theorem; after the first attempt also the previous
+    attempt's outcome and refusal detail (the head of it, capped)."""
     files = cast(dict[str, str], request["files"])
     module = cast(str, request["module"])
     source = files[module.replace(".", "/") + ".lean"]
-    return (
+    text = (
         f"Prove the Lean 4 theorem `{request['theorem']}` (Mathlib is available). "
         f"Its body is `sorry`:\n\n```lean\n{source}\n```\n\n"
         "Reply with only the proof, the text that replaces `sorry` after `:=`, "
         "in one ```lean block."
     )
+    if previous is None:
+        return text
+    outcome, detail = previous
+    if len(detail) > PROMPT_DETAIL_CAP:
+        detail = detail[:PROMPT_DETAIL_CAP] + "\n[detail truncated]"
+    return f"{text}\n\nYour previous attempt ended `{outcome}`:\n{detail}\nFix it."
 
 
 class ModelClient:
@@ -312,11 +330,11 @@ class ModelClient:
             log.info("model health probe failed: %s", exc)
             return False
 
-    def _payload(self, prompt: str) -> bytes:
+    def _payload(self, prompt: str, number: int) -> bytes:
         s = self.settings
         body = {
             "model": s.model,
-            "temperature": s.temperature,
+            "temperature": s.temperatures[(number - 1) % len(s.temperatures)],
             "max_tokens": s.max_tokens,
             "reasoning_effort": s.reasoning_effort,
             "messages": [
@@ -333,6 +351,8 @@ class ModelClient:
             if parts.scheme == "https"
             else http.client.HTTPConnection
         )
+        # model_timeout_s is a per-read socket timeout. llama-server sends nothing until a
+        # non-streamed reply is complete, so here it bounds the whole generation.
         conn = cls(
             parts.hostname or "", parts.port, timeout=self.settings.model_timeout_s
         )
@@ -356,8 +376,9 @@ class ModelClient:
             job.unregister(conn)
             conn.close()
 
-    def complete(self, job: Job, prompt: str) -> Completion:
-        status, raw = self._post(job, self._payload(prompt))
+    def complete(self, job: Job, prompt: str, number: int) -> Completion:
+        """Attempt `number` (1-based) uses temperature (number-1) mod len(temperatures)."""
+        status, raw = self._post(job, self._payload(prompt, number))
         if status != 200:
             raise ModelError(f"model answered HTTP {status}: {raw[:200]!r}")
         try:
@@ -392,11 +413,17 @@ class ProveRun:
     job: Job
     model: ModelClient
     checker: threading.Lock
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _previous: tuple[str, str] | None = field(default=None, init=False)
 
-    def _judge(self, text: str) -> tuple[str, str | None]:
+    def _judge(self, text: str) -> tuple[str, str | None, str]:
+        """(outcome, proof when it passed, the refusal detail for the next prompt)."""
         proof = extract_proof(text)
         if proof is None:
-            return "no_proof", None
+            return "no_proof", None, "the reply held no ```lean block"
+        findings = pipeline.candidate_token_findings(proof)
+        if findings:
+            return "refused:request", None, "; ".join(findings)
         result = cast(
             dict[str, str],
             run_locked(
@@ -406,25 +433,34 @@ class ProveRun:
             ),
         )
         if result["status"] == "pass":
-            return "pass", proof
-        return f"refused:{result['step']}", None
+            return "pass", proof, ""
+        return f"refused:{result['step']}", None, result.get("detail", "")
+
+    def _previous_result(self) -> tuple[str, str] | None:
+        with self._lock:
+            return self._previous
 
     def attempt(self, number: int) -> Attempt | None:
-        """None when the job was stopped before or during the attempt."""
+        """None when the job was stopped before or during the attempt. The prompt carries
+        the latest finished attempt's result known when this one starts (with
+        parallel_attempts above 1 that is not necessarily attempt number-1)."""
         if self.job.stop.is_set():
             return None
         started = time.monotonic()
         tokens = 0
         proof: str | None = None
         try:
-            done = self.model.complete(self.job, build_prompt(self.request))
+            prompt = build_prompt(self.request, self._previous_result())
+            done = self.model.complete(self.job, prompt, number)
             tokens = done.completion_tokens
-            outcome, proof = self._judge(done.text)
+            outcome, proof, detail = self._judge(done.text)
         except ModelError as exc:
             log.warning("attempt %d: %s", number, exc)
-            outcome = "model_error"
+            outcome, detail = "model_error", str(exc)
         except pipeline.Cancelled:
             return None
+        with self._lock:
+            self._previous = (outcome, detail)
         if proof is not None:
             self.job.cancel()
         entry = {
@@ -437,7 +473,16 @@ class ProveRun:
 
     def run(self, attempts: int, parallel: int) -> Json:
         with ThreadPoolExecutor(max_workers=parallel) as pool:
-            done = [a for a in pool.map(self.attempt, range(1, attempts + 1)) if a]
+            futures = [pool.submit(self.attempt, n) for n in range(1, attempts + 1)]
+            try:
+                # as_completed, not map: a failure in a later attempt must not wait
+                # behind an earlier attempt that is still blocked in a model call.
+                for future in as_completed(futures):
+                    future.result()
+            except Exception:
+                self.job.cancel()  # kill the running siblings before the pool waits
+                raise
+            done = [a for future in futures if (a := future.result())]
         log_entries = [a.entry for a in done]
         for a in done:
             if a.proof is not None:
@@ -478,7 +523,7 @@ class Worker:
             return self._sandbox
 
     def _unavailable(self) -> str | None:
-        ok, detail = self.sandbox_state(math.inf)
+        ok, detail = self.sandbox_state(SANDBOX_RECHECK_S)
         return None if ok else detail
 
     def running(self) -> tuple[str, str] | None:
@@ -514,7 +559,10 @@ class Worker:
         with self._state:
             if self._running is not None:
                 return self._running
-            self._running = (str(request.get("project")), str(request.get("theorem")))
+            self._running = (
+                str(request.get("project"))[:BUSY_ECHO_CAP],
+                str(request.get("theorem"))[:BUSY_ECHO_CAP],
+            )
             return None
 
     def prove(self, request: Json, attempts: int, job: Job) -> tuple[int, Json]:
@@ -624,7 +672,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         try:
             body = json.loads(self.rfile.read(length))
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: a deeply nested body
             body = None
         if not isinstance(body, dict):
             self._send(400, _error("the request body must be a JSON object"))

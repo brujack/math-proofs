@@ -318,15 +318,21 @@ def _forbidden_json_findings(files: dict[str, str], scratch_dir: Path) -> list[s
         return checker._forbidden_load(Path(tmp), ".")[1]
 
 
+def candidate_token_findings(candidate: object) -> list[str]:
+    """A forbidden token in a candidate: used for a /check candidate and, before any
+    check, for each candidate the model wrote."""
+    if isinstance(candidate, str) and (m := FORBIDDEN_RE.search(candidate)):
+        return [f"candidate: contains forbidden token {m.group()!r}"]
+    return []
+
+
 def _token_findings(files: dict[str, str], candidate: object) -> list[str]:
     out = [
         f"{path}: contains forbidden token {m.group()!r}"
         for path, text in files.items()
         if (m := FORBIDDEN_RE.search(text))
     ]
-    if isinstance(candidate, str) and (m := FORBIDDEN_RE.search(candidate)):
-        out.append(f"candidate: contains forbidden token {m.group()!r}")
-    return out
+    return out + candidate_token_findings(candidate)
 
 
 def _target_findings(files: dict[str, str], module: str, theorem: str) -> list[str]:

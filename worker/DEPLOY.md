@@ -16,9 +16,7 @@ Source of truth: `docs/superpowers/specs/2026-12-08-euclid-and-lean-worker-desig
 - A math-proofs commit SHA (40 hex). The toolchain and Mathlib follow from that checkout's `lean-toolchain` and `lake-manifest.json`.
 - An elan version with its sha256. The role verifies the checksum before it runs the installer.
 
-Only a commit reachable from a live math-proofs branch on origin deploys. The role runs `git fetch --prune` on the branch heads, so it needs no GitHub API. Send a branch SHA while the branch exists. After the merge, the pin is master's squash commit.
-
-The clone also fetches the refspec `+refs/pull/*/head:refs/remotes/origin/pull/*`, so pull-request heads stay available to the checkout.
+Only a commit reachable from a live math-proofs branch on origin deploys. The role runs `git fetch --prune` on the branch heads only. It fetches no pull-request refs and needs no GitHub API. Send a branch SHA while the branch exists. After the merge, the pin is master's squash commit.
 
 ### Overriding the pin before merge
 
@@ -85,7 +83,7 @@ Before the service starts, the role also runs a `LEAN_PATH` probe and a write pr
 
 ## Molecule
 
-The role's molecule scenario sets the install guard false and asserts the worker is absent.
+The role's molecule scenario sets `lean_worker_enabled` false and asserts the worker is absent.
 
 ## Bump trigger
 

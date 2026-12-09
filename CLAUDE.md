@@ -16,8 +16,8 @@ scripts/               check_project_readmes.py (checker), forbidden_tokens.py (
                        claude_md_budget.py, pre_push_plan.py (planner), checker_api.py (typed checker
                        loader for the renderer and planner), hooks (pre-commit, pre-push, commit-msg)
 scripts/ci-gate.sh     the merge gate: waits for every check run on a PR head (ci-gate.yml runs it)
-scripts/check-proofs.sh   the proof-integrity gate (make check-proofs): stage 1, build, then replay, axioms and syntax per module
-scripts/CheckProofs.lean  the Lean program check-proofs.sh and fidelity.sh run (replay, axioms, syntax, challenge-pre, challenge modes)
+scripts/check-proofs.sh   the proof-integrity gate (make check-proofs): stage 1, build, then replay, axioms and syntax per module, forbidden-names per library and forbidden per module
+scripts/CheckProofs.lean  the Lean program check-proofs.sh, fidelity.sh and the worker run (modes replay, axioms, syntax, challenge, challenge-pre, forbidden, forbidden-names, candidate-pre, candidate)
 scripts/fidelity.sh    the statement-fidelity gate (make fidelity): preflight, challenge checks, then lake comparator in bwrap
 <project>/challenge/   <Lib>Challenge.lean, the operator-reviewed headline statements; <project>/comparator.json beside it
 <project>/forbidden.json  the reviewed citation ban: constants a proof of that project may not reach (stage 1 requires one per project)
@@ -27,7 +27,7 @@ scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (mak
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
-tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) tests/fixtures/fidelity-probes/ (the core-only fidelity probe project), tests/fixtures/worker-probes/ and tests/fixtures/worker-fixture/ (the worker's core-only projects) are the only Lean source outside a project and scripts/CheckProofs.lean;
+tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) and tests/fixtures/fidelity-probes/ (the core-only fidelity probe project), tests/fixtures/worker-probes/ and tests/fixtures/worker-fixture/ (the worker's core-only projects) are the only Lean source outside a project and scripts/CheckProofs.lean;
                        tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable (a test refuses any other sizing)
 tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
@@ -67,7 +67,7 @@ Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.
 - `CheckProofs.lean`'s `candidate-pre` and `candidate` modes serve the worker: `candidate-pre` is an advisory pre-pass, `candidate` checks the target's type, axioms and forbidden closure. Each prints `<mode>: <constant or module>: <reason>` per refusal and exits 1.
 - `worker/` is a deployed checking service (ADR-0006); a `pass` certifies the target only, and anything it closes still goes through `make fidelity` and `make check-proofs`. Read `worker/README.md` before using it and `worker/DEPLOY.md` before changing it.
 - `scripts/worker_client.py` reads `MATH_PROOFS_WORKER_URL` (default `http://127.0.0.1:8082`). `worker_client.py prove` blocks for the whole job: run it in the background. `check` and `prove` never write the tree; `prove --apply` is the one write.
-- No workflow names `MATH_PROOFS_WORKER_URL`, `lean_worker` or `8082`, and nothing in `worker/` may use a third-party package. `tests/test_worker_hygiene.py` pins both.
+- No workflow names `MATH_PROOFS_WORKER_URL`, `lean_worker` or `8082`, and nothing in `worker/` or `scripts/worker_client.py` may use a third-party package. `tests/test_worker_hygiene.py` pins both.
 
 ## Rigor rules
 
@@ -98,10 +98,10 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 
 `scripts/pre-push` asks `scripts/pre_push_plan.py` which checks the pushed paths need, and runs them with the four `GIT_*` variables stripped. Every pushed sha is peeled to its commit first (an annotated tag pushes its commit's checks). Changed paths come from `git diff -z` (existing ref, `remote..local`) or `git log -z` (new branch: commits no ref of the pushed remote holds), renames split, deleted paths counted. The lakefile is read at the pushed sha; a missing one means no projects, an unreadable one fails the push. Actions run in this order:
 
-- `stage1` (the checker's structure stage) on a change to any `README.md`, `CLAUDE.md`, `.lean` file, `lakefile.toml`, `LICENSE`, any `comparator.json`, or anything under `docs/` or `.github/workflows/`.
-- `fidelity <project>` (`make fidelity LIB=<Lib>`, stdin from `/dev/null`) for each project with a changed `.lean` file or `comparator.json` under it, or for every project when `lakefile.toml`, `lake-manifest.json`, `lean-toolchain`, `Makefile`, `scripts/fidelity.sh`, `scripts/CheckProofs.lean`, `scripts/check_project_readmes.py` or `scripts/forbidden_tokens.py` changed; after `stage1`, before every `stage2` and `check-proofs`. It skips with a message when `lake` or `bwrap` is absent; CI fails instead.
+- `stage1` (the checker's structure stage) on a change to any `README.md`, `CLAUDE.md`, `.lean` file, `lakefile.toml`, `LICENSE`, any `comparator.json` or `forbidden.json`, or anything under `docs/` or `.github/workflows/`.
+- `fidelity <project>` (`make fidelity LIB=<Lib>`, stdin from `/dev/null`) for each project with a changed `.lean` file, `comparator.json` or `forbidden.json` under it, or for every project when `lakefile.toml`, `lake-manifest.json`, `lean-toolchain`, `Makefile`, `scripts/fidelity.sh`, `scripts/CheckProofs.lean`, `scripts/check_project_readmes.py` or `scripts/forbidden_tokens.py` changed; after `stage1`, before every `stage2` and `check-proofs`. It skips with a message when `lake` or `bwrap` is absent; CI fails instead.
 - `stage2 <project>` (the checker with `--project`) for each project whose `.lean` or `README.md` changed, or for every project when `lakefile.toml`, `lake-manifest.json` or `lean-toolchain` changed. It skips with a message when `lake` is absent; the project's workflow checks it in CI. With `lake` present any non-zero checker exit fails the push.
-- `check-proofs` (`make check-proofs LIB=`, so an exported `LIB` cannot narrow it) on any `.lean` file, `lakefile.toml`, `lake-manifest.json`, `lean-toolchain`, `Makefile`, `scripts/check-proofs.sh`, `scripts/CheckProofs.lean`, `scripts/check_project_readmes.py` or `scripts/forbidden_tokens.py`; after every `stage2`, before `lint`. It skips with a message when `lake` is absent; the project's workflow runs it in CI.
+- `check-proofs` (`make check-proofs LIB=`, so an exported `LIB` cannot narrow it) on any `.lean` file, any `forbidden.json`, `lakefile.toml`, `lake-manifest.json`, `lean-toolchain`, `Makefile`, `scripts/check-proofs.sh`, `scripts/CheckProofs.lean`, `scripts/check_project_readmes.py` or `scripts/forbidden_tokens.py`; after every `stage2`, before `lint`. It skips with a message when `lake` is absent; the project's workflow runs it in CI.
 - `lint` (`make lint`) on any `.py`, `ruff.toml`, `pyrightconfig.json`, `.github/workflows/*` or `scripts/*` change, and whenever `test-hooks` or `test-python` runs.
 - `make test-hooks` on a change under `scripts/`, `tests/scripts/`, `tests/mocks/` or `tests/helpers/`, or to `Makefile`; after `lint`, before `test-python`. It needs bats 1.13.0 or later and skips with a message without it.
 - `make test-python` on a change under `scripts/`, `tests/`, `.github/workflows/` or `.github/actions/`, or to `Makefile`, `requirements-dev.txt` or `.github/required-status-checks`.

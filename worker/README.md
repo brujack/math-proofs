@@ -22,7 +22,7 @@ The unit starts `lean_worker.py` with no arguments. It reads:
 | ----------------------- | ----------------------- | -------------------------------- |
 | `LEAN_WORKER_BIND`      | `127.0.0.1:8082`        | `<host>:<port>` to listen on     |
 | `LEAN_WORKER_MODEL_URL` | `http://127.0.0.1:8081` | The llama-server base URL        |
-| `STATE_DIRECTORY`       | none (systemd sets it)  | The only place the worker writes |
+| `STATE_DIRECTORY` | none; required | The only place the worker writes. systemd sets it from `StateDirectory=`, possibly as a colon-separated list, and the worker uses the first entry. When it is unset the worker exits with status 2 and prints `STATE_DIRECTORY is not set (systemd sets it from StateDirectory=)`. |
 
 Before it serves, the worker runs the sandbox self-test once. It then repeats it every 60 s on a background thread. A request is refused at step `request` with `sandbox unavailable:` when the latest result failed or is older than 180 s.
 

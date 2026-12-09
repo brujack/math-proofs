@@ -13,13 +13,19 @@ import tempfile
 import unittest
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 
 # The host's name is built from parts so that this file does not hold the string it bans.
 HOST_WORD = "work" + "station"
+# R22: matched case-insensitively, in every file under .github/ (workflows and actions).
 WORKFLOW_BANNED = ("MATH_PROOFS_WORKER_URL", "lean_worker", "8082")
+# R23: calls that load a module by a name or path an import scan cannot see.
+DYNAMIC_IMPORT_CALLS = frozenset(
+    {"__import__", "import_module", "spec_from_file_location"}
+)
 # Modules a worker file may import besides the standard library (R23).
 OWN_PACKAGES = frozenset({"scripts", "worker"})
 CLIENT = "scripts/worker_client.py"
@@ -49,7 +55,18 @@ DEPLOY_LITERALS = (
     "lean-toolchain",
     "lake-manifest.json",
     "scripts/CheckProofs.lean",
-    "+refs/pull/*/head:refs/remotes/origin/pull/*",
+    "git fetch --prune",
+    "SystemCallFilter=",
+    "safe.directory",
+    "GIT_CONFIG_COUNT",
+    "sha256",
+)
+# R26: DEPLOY.md must not say these (a pull-request ref is not deployable; the role has no
+# separate service or assertion flags).
+DEPLOY_BANNED = (
+    "refs/pull",
+    "lean_worker_service_enabled",
+    "lean_worker_assert_enabled",
 )
 # R24: what ADR-0006 must say.
 ADR_LITERALS = ("forbidden.json", "request-derived code")
@@ -93,17 +110,18 @@ def find_literal(root: Path, paths: Iterable[str], needle: str) -> list[str]:
     return hits
 
 
-def workflow_hits(root: Path) -> list[tuple[str, str]]:
-    """(workflow path, banned string) for every workflow naming a worker string (R22)."""
+def github_hits(root: Path) -> list[tuple[str, str]]:
+    """(path under .github/, banned string) for every file naming a worker string (R22)."""
     hits = []
-    workflows = root / ".github" / "workflows"
-    if not workflows.is_dir():
+    github = root / ".github"
+    if not github.is_dir():
         return hits
-    for file in sorted(workflows.iterdir()):
+    for file in sorted(github.rglob("*")):
         if not file.is_file():
             continue
-        text = file.read_text(encoding="utf-8", errors="replace")
-        hits.extend((file.name, s) for s in WORKFLOW_BANNED if s in text)
+        text = file.read_text(encoding="utf-8", errors="replace").lower()
+        rel = file.relative_to(github).as_posix()
+        hits.extend((rel, s) for s in WORKFLOW_BANNED if s.lower() in text)
     return hits
 
 
@@ -120,20 +138,91 @@ def import_roots(source: str) -> set[str]:
 
 def worker_python_files(root: Path) -> list[str]:
     worker = sorted(
-        p.relative_to(root).as_posix() for p in (root / "worker").glob("*.py")
+        p.relative_to(root).as_posix() for p in (root / "worker").rglob("*.py")
     )
     client = [CLIENT] if (root / CLIENT).is_file() else []
     return worker + client
 
 
+def _module_file(root: Path, module: str) -> str | None:
+    """The repo file a dotted `scripts.*` or `worker.*` module names, if there is one."""
+    if module.split(".")[0] not in OWN_PACKAGES:
+        return None
+    base = Path(*module.split("."))
+    for candidate in (base.with_suffix(".py"), base / "__init__.py"):
+        if (root / candidate).is_file():
+            return candidate.as_posix()
+    return None
+
+
+def _own_modules(root: Path, rel: str, tree: ast.AST) -> set[str]:
+    """Files of this repo that `rel` imports: absolute and relative, `from m import n`
+    reaching `m.n` as well as `m`, and every parent package's `__init__.py`."""
+    package = rel.split("/")[:-1]
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package[: len(package) - (node.level - 1)]
+                module = ".".join([*base, *([node.module] if node.module else [])])
+            else:
+                module = node.module or ""
+            names.add(module)
+            names.update(f"{module}.{a.name}" for a in node.names)
+    found = set()
+    for name in names:
+        parts = name.split(".")
+        for i in range(1, len(parts) + 1):
+            hit = _module_file(root, ".".join(parts[:i]))
+            if hit:
+                found.add(hit)
+    return found
+
+
+def import_closure(root: Path, seeds: Sequence[str]) -> list[str]:
+    """`seeds` plus every repo file they import, transitively (R23)."""
+    seen: set[str] = set()
+    todo = list(seeds)
+    while todo:
+        rel = todo.pop()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+        todo.extend(_own_modules(root, rel, tree) - seen)
+    return sorted(seen)
+
+
+def dynamic_import_calls(source: str) -> list[str]:
+    """Names of calls that load a module dynamically, which an import scan misses."""
+    calls = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name in DYNAMIC_IMPORT_CALLS:
+            calls.append(name)
+    return calls
+
+
 def foreign_imports(root: Path, files: Sequence[str]) -> list[tuple[str, str]]:
-    """(file, module) for every import that is not stdlib, `scripts` or `worker` (R23)."""
+    """(file, module) for every import in the closure of `files` that is not stdlib,
+    `scripts` or `worker`, and (file, call) for every dynamic import (R23)."""
     allowed = set(sys.stdlib_module_names) | OWN_PACKAGES
     found = []
-    for rel in files:
+    for rel in import_closure(root, files):
         source = (root / rel).read_text(encoding="utf-8")
         found.extend((rel, m) for m in sorted(import_roots(source) - allowed))
+        found.extend((rel, f"{c}()") for c in dynamic_import_calls(source))
     return found
+
+
+def present_literals(path: Path, literals: Iterable[str]) -> list[str]:
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    return [lit for lit in literals if lit in text]
 
 
 def missing_literals(path: Path, literals: Iterable[str]) -> list[str]:
@@ -150,7 +239,7 @@ class TestRepoHygiene(unittest.TestCase):
         self.assertEqual(find_literal(REPO_ROOT, paths, HOST_WORD), [])
 
     def test_r22_no_workflow_names_the_worker(self) -> None:
-        self.assertEqual(workflow_hits(REPO_ROOT), [])
+        self.assertEqual(github_hits(REPO_ROOT), [])
 
     def test_r23_worker_imports_only_stdlib_and_own_modules(self) -> None:
         files = worker_python_files(REPO_ROOT)
@@ -168,12 +257,10 @@ class TestRepoHygiene(unittest.TestCase):
         self.assertTrue(deploy.is_file(), "worker/DEPLOY.md is missing")
         self.assertEqual(missing_literals(deploy, DEPLOY_LITERALS), [])
 
-    def test_r26_deploy_md_omits_the_ansible_internal_flags(self) -> None:
+    def test_r26_deploy_md_omits_the_banned_wording(self) -> None:
         deploy = REPO_ROOT / "worker" / "DEPLOY.md"
-        text = deploy.read_text(encoding="utf-8") if deploy.is_file() else ""
-        self.assertTrue(text, "worker/DEPLOY.md is missing or empty")
-        for banned in ("lean_worker_service_enabled", "lean_worker_assert_enabled"):
-            self.assertNotIn(banned, text)
+        self.assertTrue(deploy.is_file(), "worker/DEPLOY.md is missing")
+        self.assertEqual(present_literals(deploy, DEPLOY_BANNED), [])
 
     def test_r11_worker_readme_exists(self) -> None:
         readme = REPO_ROOT / "worker" / "README.md"
@@ -235,14 +322,44 @@ class TestChecksFailOnMutants(unittest.TestCase):
         for banned in WORKFLOW_BANNED:
             with self.subTest(banned=banned):
                 self.write(".github/workflows/x.yml", f"run: echo {banned}\n")
-                self.assertEqual(workflow_hits(self.root), [("x.yml", banned)])
+                self.assertEqual(github_hits(self.root), [("workflows/x.yml", banned)])
 
-    def test_r22_passes_a_clean_workflow_dir(self) -> None:
+    def test_r22_is_case_insensitive(self) -> None:
+        self.write(
+            ".github/workflows/x.yml", "run: echo LEAN_WORKER Math_Proofs_Worker_Url\n"
+        )
+        self.assertEqual(
+            github_hits(self.root),
+            [
+                ("workflows/x.yml", "MATH_PROOFS_WORKER_URL"),
+                ("workflows/x.yml", "lean_worker"),
+            ],
+        )
+
+    def test_r22_scans_composite_actions_and_nested_files(self) -> None:
+        self.write(".github/actions/probe/action.yml", "run: curl localhost:8082\n")
+        self.assertEqual(github_hits(self.root), [("actions/probe/action.yml", "8082")])
+
+    def test_r22_passes_a_clean_github_dir(self) -> None:
         self.write(".github/workflows/x.yml", "run: make test\n")
-        self.assertEqual(workflow_hits(self.root), [])
+        self.assertEqual(github_hits(self.root), [])
 
-    def test_r22_tolerates_a_missing_workflow_dir(self) -> None:
-        self.assertEqual(workflow_hits(self.root), [])
+    def test_r22_tolerates_a_missing_github_dir(self) -> None:
+        self.assertEqual(github_hits(self.root), [])
+
+    def test_r19_tracked_files_survives_a_decoy_git_dir(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k not in _GIT_VARS}
+        subprocess.run(
+            ["git", "init", "-q"],
+            cwd=self.root,
+            env=env,
+            check=True,
+            stdin=subprocess.DEVNULL,
+        )
+        self.write("worker/a.py", "x = 1\n")
+        decoy = {"GIT_DIR": str(self.root / "no-such-git-dir")}
+        with mock.patch.dict(os.environ, decoy):
+            self.assertEqual(tracked_files(self.root, "worker"), ["worker/a.py"])
 
     def test_r23_flags_a_third_party_import_in_every_form(self) -> None:
         self.write("worker/a.py", "import requests\n")
@@ -271,6 +388,69 @@ class TestChecksFailOnMutants(unittest.TestCase):
         self.assertEqual(
             foreign_imports(self.root, ["worker/a.py"]), [("worker/a.py", "numpy")]
         )
+
+    def test_r23_rglob_reaches_a_nested_worker_file(self) -> None:
+        self.write("worker/sub/deep.py", "import requests\n")
+        files = worker_python_files(self.root)
+        self.assertEqual(files, ["worker/sub/deep.py"])
+        self.assertEqual(
+            foreign_imports(self.root, files), [("worker/sub/deep.py", "requests")]
+        )
+
+    def test_r23_follows_a_scripts_import_into_a_third_party_import(self) -> None:
+        self.write("worker/a.py", "from scripts import helper\n")
+        self.write("scripts/helper.py", "import yaml\n")
+        self.assertEqual(
+            foreign_imports(self.root, ["worker/a.py"]), [("scripts/helper.py", "yaml")]
+        )
+
+    def test_r23_follows_dotted_and_relative_imports_and_a_cycle(self) -> None:
+        self.write("worker/a.py", "import scripts.helper\nfrom . import b\n")
+        self.write("worker/b.py", "from .a import x\nfrom scripts.deep.leaf import y\n")
+        self.write("scripts/helper.py", "import os\n")
+        self.write("scripts/deep/leaf.py", "import numpy\n")
+        self.assertEqual(
+            import_closure(self.root, ["worker/a.py"]),
+            ["scripts/deep/leaf.py", "scripts/helper.py", "worker/a.py", "worker/b.py"],
+        )
+        self.assertEqual(
+            foreign_imports(self.root, ["worker/a.py"]),
+            [("scripts/deep/leaf.py", "numpy")],
+        )
+
+    def test_r23_flags_each_dynamic_import_call(self) -> None:
+        sources = {
+            "__import__": "__import__('requests')\n",
+            "import_module": "import importlib\nimportlib.import_module('requests')\n",
+            "spec_from_file_location": (
+                "import importlib.util\n"
+                "importlib.util.spec_from_file_location('m', 'p.py')\n"
+            ),
+            "bare import_module": "from importlib import import_module\nimport_module('r')\n",
+        }
+        for label, source in sources.items():
+            with self.subTest(label=label):
+                self.write("worker/a.py", source)
+                found = foreign_imports(self.root, ["worker/a.py"])
+                self.assertEqual(len(found), 1, found)
+                self.assertTrue(found[0][1].endswith("()"), found)
+
+    def test_r23_a_dynamic_import_in_a_followed_script_is_flagged(self) -> None:
+        self.write("worker/a.py", "from scripts import loader\n")
+        self.write("scripts/loader.py", "__import__('x')\n")
+        self.assertEqual(
+            foreign_imports(self.root, ["worker/a.py"]),
+            [("scripts/loader.py", "__import__()")],
+        )
+
+    def test_r26_flags_each_banned_wording(self) -> None:
+        deploy = self.root / "worker" / "DEPLOY.md"
+        for banned in DEPLOY_BANNED:
+            with self.subTest(banned=banned):
+                self.write("worker/DEPLOY.md", f"text {banned} text\n")
+                self.assertEqual(present_literals(deploy, DEPLOY_BANNED), [banned])
+        self.write("worker/DEPLOY.md", "clean\n")
+        self.assertEqual(present_literals(deploy, DEPLOY_BANNED), [])
 
     def test_r26_reports_each_missing_literal(self) -> None:
         self.write("worker/DEPLOY.md", "\n".join(DEPLOY_LITERALS))

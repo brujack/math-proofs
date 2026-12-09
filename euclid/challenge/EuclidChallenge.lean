@@ -1,4 +1,5 @@
 import Mathlib.Data.Nat.Prime.Infinite
+import Mathlib.Data.Set.Finite.Basic
 
 /-- For every natural number `n` there is a prime larger than `n`. -/
 theorem Euclid.exists_prime_gt (n : ℕ) : ∃ p, n < p ∧ Nat.Prime p := sorry

@@ -150,7 +150,9 @@ files_touched:
   - tests/test_fidelity.py
   - tests/test_pre_push_plan.py
   - tests/fixtures/fidelity-probes/probe/forbidden.json
-  - tests/fixtures/lean-probe
+  - tests/fixtures/integrity-probes/probe/forbidden.json
+  - scripts/check-proofs.sh
+  - tests/test_check_proofs.py
 depends_on: [1, 2]
 ```
 

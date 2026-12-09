@@ -1,0 +1,7 @@
+{
+  "challenge_module": "EuclidChallenge",
+  "solution_module": "Euclid",
+  "theorem_names": ["Euclid.exists_prime_gt", "Euclid.infinite_primes", "Euclid.mathlib_form"],
+  "definition_names": [],
+  "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
+}

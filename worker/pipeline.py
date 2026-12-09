@@ -22,7 +22,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -32,13 +31,9 @@ from pathlib import Path
 
 import tomllib
 
-_REPO = Path(__file__).resolve().parent.parent
-if str(_REPO) not in sys.path:
-    sys.path.insert(0, str(_REPO))
-
-from scripts import check_project_readmes as checker  # noqa: E402
-from scripts.forbidden_tokens import FORBIDDEN_RE  # noqa: E402
-from worker import sandbox  # noqa: E402
+from scripts import check_project_readmes as checker
+from scripts.forbidden_tokens import FORBIDDEN_RE
+from worker import sandbox
 
 log = logging.getLogger(__name__)
 
@@ -268,6 +263,8 @@ def _field_findings(request: dict, candidate_required: bool) -> list[str]:
                 ]
         elif not isinstance(request[key], str):
             out.append(f"field {key} must be text")
+        elif key == "candidate" and not request[key].strip():
+            out.append("field candidate is empty")
     return out
 
 
@@ -282,6 +279,13 @@ def _library_findings(project: str, roots: frozenset[str]) -> list[str]:
     return []
 
 
+def _first_component(path: str) -> str:
+    """The library a `.lean` path belongs to: its first directory, or for the library's
+    root module `<Lib>.lean` the file's own name."""
+    head = path.split("/", 1)[0]
+    return head.removesuffix(".lean") if "/" not in path else head
+
+
 def _path_findings(files: dict[str, str], lib: str) -> list[str]:
     out: list[str] = []
     for path in files:
@@ -289,14 +293,12 @@ def _path_findings(files: dict[str, str], lib: str) -> list[str]:
             continue
         if PATH_RE.fullmatch(path) is None:
             out.append(f"path {path!r} is not forbidden.json or a Lean module path")
-        elif path.split("/", 1)[0] != lib:
+        elif _first_component(path) != lib:
             out.append(f"path {path!r}: first component is not the library {lib}")
     return out
 
 
-def _forbidden_json_findings(
-    files: dict[str, str], scratch_dir: Path | None
-) -> list[str]:
+def _forbidden_json_findings(files: dict[str, str], scratch_dir: Path) -> list[str]:
     if "forbidden.json" not in files:
         return ["forbidden.json is missing"]
     with tempfile.TemporaryDirectory(dir=scratch_dir, prefix="validate-") as tmp:
@@ -345,20 +347,20 @@ def validate(
     lean_path_roots: frozenset[str],
     *,
     candidate_required: bool = True,
-    sandbox_ok: bool = True,
-    sandbox_detail: str = "",
-    scratch_dir: Path | None = None,
+    sandbox_unavailable: str | None = None,
+    scratch_dir: Path,
 ) -> list[str]:
     """Every R13 refusal at step `request`; empty when the request is acceptable.
-    `scratch_dir` holds the transient copy of forbidden.json the checker reads (the
-    worker passes its state directory, R18)."""
+    `sandbox_unavailable` is the failed self-test's detail, None when it passed.
+    `scratch_dir` (required, so nothing is written outside the state directory, R18)
+    holds the transient copy of forbidden.json the checker reads."""
     found = _field_findings(request, candidate_required)
     if found:
         return found
     files: dict[str, str] = request["files"]
     out: list[str] = []
-    if not sandbox_ok:
-        out.append(f"sandbox unavailable: {sandbox_detail}")
+    if sandbox_unavailable is not None:
+        out.append(f"sandbox unavailable: {sandbox_unavailable}")
     lib_findings = _library_findings(request["project"], lean_path_roots)
     out += lib_findings
     if len(files) > MAX_FILES:
@@ -381,6 +383,12 @@ class _Job:
     src: Path
     lib: Path
     orig: Path
+
+
+def _join_paths(first: Path, rest: str) -> str:
+    """`first` then the non-empty entries of `rest`: never a trailing empty entry,
+    which Lean reads as the current directory."""
+    return ":".join(p for p in (str(first), *rest.split(":")) if p)
 
 
 @dataclass
@@ -410,8 +418,8 @@ class _Run:
             )
         env = {
             "LEAN_SYSROOT": str(ctx.toolchain),
-            "LEAN_PATH": f"{job.lib}:{ctx.lean_path}",
-            "LEAN_SRC_PATH": f"{job.src}:{ctx.lean_src_path}",
+            "LEAN_PATH": _join_paths(job.lib, ctx.lean_path),
+            "LEAN_SRC_PATH": _join_paths(job.src, ctx.lean_src_path),
             "PATH": f"{ctx.toolchain}/bin:/usr/bin",
         }
         argv = sandbox.bwrap_argv(
@@ -428,6 +436,8 @@ class _Run:
                 "timeout",
                 f"compile_timeout_s ({ctx.compile_timeout_s}) expired during {step}",
             )
+        if res.stdout_overflow:
+            raise Refused(step, f"{step} stdout exceeded {stdout_cap} bytes")
         return res
 
     def check_mode(
@@ -458,7 +468,7 @@ shift 2
 mkdir -p "$d/$(dirname "$rel")" || exit 1
 lean --json "$@" -o "$d/$rel.olean" -i "$d/$rel.ilean" -c "$d/$rel.c" "$rel.lean" >&2 || exit 1
 cd "$d" || exit 1
-find "${rel%%/*}" -type f -print0 | tar --null -T - -cf -
+find . -type f -printf '%P\\0' | tar --null -T - -cf -
 """
 
 
@@ -518,9 +528,10 @@ def _build(run: _Run, module: str, region: tuple[int, int] | None) -> None:
     flags = [f"-D{o}" for o in run.ctx.lean_options]
     cmd = ["/usr/bin/bash", "-c", _BUILD_SCRIPT, "build", str(run.job.src), rel, *flags]
     res = run.sandboxed("build", cmd, stdout_cap=sandbox.STREAM_CAP)
-    if res.stdout_overflow:
+    if res.stderr_overflow:
         raise Refused(
-            "build", f"{module}: build stdout exceeded {sandbox.STREAM_CAP} bytes"
+            "build",
+            f"{module}: build messages exceeded {sandbox.STDERR_KEEP} bytes of stderr",
         )
     findings = _build_findings(res, region)
     if findings:
@@ -608,7 +619,9 @@ def _write_job(job: _Job, plan: _Plan, candidate: str | None) -> tuple[int, int]
         if rel == target_rel:
             (job.orig / rel).parent.mkdir(parents=True, exist_ok=True)
             (job.orig / rel).write_text(text, encoding="utf-8")
-            spliced, region = splice(text, plan.theorem, candidate or "sorry")
+            spliced, region = splice(
+                text, plan.theorem, "sorry" if candidate is None else candidate
+            )
             out = text if candidate is None else spliced
         dest = job.src / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -696,15 +709,13 @@ def run_check(
     request: dict,
     roots: frozenset[str],
     *,
-    sandbox_ok: bool = True,
-    sandbox_detail: str = "",
+    sandbox_unavailable: str | None = None,
 ) -> dict[str, str]:
     """`POST /check`: validate, pre-flight, then the candidate."""
     findings = validate(
         request,
         roots,
-        sandbox_ok=sandbox_ok,
-        sandbox_detail=sandbox_detail,
+        sandbox_unavailable=sandbox_unavailable,
         scratch_dir=ctx.state_dir,
     )
     if findings:

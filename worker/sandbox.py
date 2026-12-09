@@ -95,6 +95,7 @@ class RunResult:
     timed_out: bool = False
     cancelled: bool = False
     stdout_overflow: bool = False
+    stderr_overflow: bool = False
 
 
 class _Drain(threading.Thread):
@@ -111,13 +112,15 @@ class _Drain(threading.Thread):
         self.cap = cap
         self.stop_on_overflow = stop_on_overflow
         self.buf = bytearray()
+        self.total = 0
         self.overflow = False
 
     def run(self) -> None:
         while chunk := self.pipe.read1(_CHUNK):
             room = self.keep - len(self.buf)
             self.buf += chunk[: max(room, 0)]
-            if len(self.buf) > self.cap:
+            self.total += len(chunk)
+            if self.total > self.cap:
                 self.overflow = True
                 if self.stop_on_overflow:
                     return
@@ -188,6 +191,7 @@ def _supervise(
         timed_out,
         cancelled,
         out.overflow,
+        err.overflow,
     )
 
 

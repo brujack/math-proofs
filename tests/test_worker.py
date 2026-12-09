@@ -14,10 +14,13 @@ import io
 import json
 import os
 import re
+import socket
+import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -96,8 +99,13 @@ def _require_bwrap() -> None:
 class ValidateTest(unittest.TestCase):
     """R13's refusals at step `request`, with no Lean."""
 
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="validate-test-")
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+
     def refusals(self, req: dict, **kw: object) -> list[str]:
-        return pipeline.validate(req, ROOTS, **kw)  # type: ignore[arg-type]
+        return pipeline.validate(req, ROOTS, scratch_dir=self.scratch, **kw)  # type: ignore[arg-type]
 
     def good(self) -> dict:
         return request(fixture_files("Helper", "Alias", "Main"))
@@ -177,7 +185,7 @@ class ValidateTest(unittest.TestCase):
 
     def test_kebab_library_name_is_upper_camel_case(self) -> None:
         roots = frozenset({"WorkerProbes"})
-        got = pipeline.validate(self.good(), roots)
+        got = pipeline.validate(self.good(), roots, scratch_dir=self.scratch)
         self.assertTrue(any("LEAN_PATH" in g for g in got), got)
 
     def test_path_grammar(self) -> None:
@@ -304,8 +312,7 @@ class ValidateTest(unittest.TestCase):
         self.assertRefused(
             self.good(),
             "sandbox unavailable: bwrap broke",
-            sandbox_ok=False,
-            sandbox_detail="bwrap broke",
+            sandbox_unavailable="bwrap broke",
         )
 
     def test_every_refusal_is_returned(self) -> None:
@@ -316,9 +323,40 @@ class ValidateTest(unittest.TestCase):
         self.assertGreaterEqual(len(got), 2, got)
 
     def test_forbidden_json_is_read_through_the_scratch_directory(self) -> None:
-        with tempfile.TemporaryDirectory() as scratch:
-            self.assertEqual(self.refusals(self.good(), scratch_dir=Path(scratch)), [])
-            self.assertEqual(list(Path(scratch).iterdir()), [])
+        self.assertEqual(self.refusals(self.good()), [])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_the_scratch_directory_is_required(self) -> None:
+        with self.assertRaises(TypeError):
+            pipeline.validate(self.good(), ROOTS)  # type: ignore[call-arg]
+
+    def test_an_empty_candidate_is_refused(self) -> None:
+        for cand in ("", "  ", "\n\t "):
+            with self.subTest(candidate=cand):
+                req = self.good()
+                req["candidate"] = cand
+                self.assertRefused(req, "candidate is empty")
+
+    def test_the_root_module_file_is_accepted(self) -> None:
+        files = {
+            "forbidden.json": '{"forbidden": {}}',
+            f"{LIB}.lean": "theorem headline : True := sorry\n",
+        }
+        req = request(files, module=LIB)
+        self.assertEqual(self.refusals(req), [])
+        self.assertEqual(pipeline.import_order(files, LIB), [LIB])
+
+    def test_a_root_file_of_another_library_is_refused(self) -> None:
+        files = fixture_files("Main")
+        files["Other.lean"] = "-- x\n"
+        self.assertRefused(request(files), "Other.lean")
+
+    def test_the_root_module_imports_its_submodules_in_order(self) -> None:
+        files = {
+            f"{LIB}.lean": f"import {LIB}.A\n",
+            f"{LIB}/A.lean": "",
+        }
+        self.assertEqual(pipeline.import_order(files, LIB), [f"{LIB}.A", LIB])
 
 
 class LeanPathRootsTest(unittest.TestCase):
@@ -608,8 +646,7 @@ class RequestRefusalTest(PipelineCase):
         self.refused_at_request(
             request(fixture_files("Main")),
             "sandbox unavailable",
-            sandbox_ok=False,
-            sandbox_detail="forced",
+            sandbox_unavailable="forced",
         )
 
 
@@ -620,6 +657,17 @@ def _cases(ctx: "pipeline.Context") -> dict[str, tuple[dict, str | None, str]]:
     cases: dict[str, tuple[dict, str | None, str]] = {}
 
     cases["good_proof"] = (request(main_only), None, "")
+    cases["root_module"] = (
+        request(
+            {
+                "forbidden.json": main_only["forbidden.json"],
+                f"{LIB}.lean": (FIXTURE / MAIN).read_text(encoding="utf-8"),
+            },
+            module=LIB,
+        ),
+        None,
+        "",
+    )
     cases["direct_citation"] = (
         request(main_only, "fun n => (Nat.add_comm n 0).trans (Nat.zero_add n)"),
         "forbidden",
@@ -739,10 +787,7 @@ class PipelineTest(PipelineCase):
         cases = _cases(cls.ctx)
 
         def go(name: str) -> "dict | BaseException":
-            try:
-                return pipeline.run_check(cls.ctx, cases[name][0], cls.roots)
-            except Exception as exc:  # noqa: BLE001 - recorded, re-raised by the test
-                return exc
+            return pipeline.run_check(cls.ctx, cases[name][0], cls.roots)
 
         names = list(cases)
         with ThreadPoolExecutor(max_workers=lean_pool.workers(len(names))) as pool:
@@ -964,6 +1009,13 @@ class _Faults:
                     lambda _a, real: dataclasses.replace(real, stdout_overflow=True),
                 )
             ),
+            "stderr_overflow": lambda: chk(
+                faulty(
+                    ctx,
+                    is_build,
+                    lambda _a, real: dataclasses.replace(real, stderr_overflow=True),
+                )
+            ),
             "garbage": lambda: chk(
                 faulty(ctx, is_build, replaced_stdout(b"not a tar" * 100))
             ),
@@ -979,18 +1031,43 @@ class _Faults:
 
     def verdict_thunks(self) -> dict[str, Callable[[], object]]:
         chk, rw = self.chk, self.rewritten
+        ok_head = f"candidate: type-hash {self.hash}"
         return {
             "replay_forged": lambda: chk(
                 rw("replay", 1, f"replayed {LIB}.Main\n".encode())
             ),
             "candidate_forged": lambda: chk(
-                rw("candidate", 1, b"candidate: type-hash 1\ncandidate headline ok\n")
+                rw("candidate", 1, f"{ok_head}\ncandidate headline ok\n".encode())
+            ),
+            "replay_other_module": lambda: chk(
+                rw("replay", 0, f"replayed {LIB}.MainX\n".encode())
+            ),
+            "replay_prefixed": lambda: chk(
+                rw("replay", 0, f"xreplayed {LIB}.Main\n".encode())
+            ),
+            "candidate_trailing_space": lambda: chk(
+                rw("candidate", 0, f"{ok_head}\ncandidate headline ok \n".encode())
+            ),
+            "candidate_two_hashes": lambda: chk(
+                rw(
+                    "candidate",
+                    0,
+                    f"{ok_head}\n{ok_head}\ncandidate headline ok\n".encode(),
+                )
+            ),
+            "replay_stdout_overflow": lambda: chk(
+                faulty(
+                    self.ctx,
+                    is_mode("replay"),
+                    lambda _a, real: dataclasses.replace(real, stdout_overflow=True),
+                )
             ),
             "silent_replay": lambda: chk(rw("replay", 0, b"")),
             "silent_candidate": lambda: chk(rw("candidate", 0, b"")),
             "silent_prepass": lambda: chk(rw("candidate-pre", 0, b"")),
             "syntax_fails": lambda: chk(rw("syntax", 1, b"bad\n")),
-            "syntax_line_only": lambda: chk(rw("replay", 0, b"syntax ok\n")),
+            "syntax_silent": lambda: chk(rw("syntax", 0, b"")),
+            "syntax_line_only": lambda: chk(rw("syntax", 0, b"syntax ok\n")),
             "replay_fails": lambda: chk(rw("replay", 1, b"")),
         }
 
@@ -1019,7 +1096,7 @@ def _raising(thunk: Callable[[], object]) -> Callable[[], object]:
     def go() -> object:
         try:
             return thunk()
-        except Exception as exc:  # noqa: BLE001 - recorded for the test
+        except (RuntimeError, pipeline.Cancelled) as exc:
             return exc
 
     return go
@@ -1047,7 +1124,7 @@ class FaultInjectionTest(PipelineCase):
                 lambda r: pipeline.preflight(cls.ctx, r), reqs
             )
         faults = _Faults(cls.ctx, cls.roots, cls.pre, cls.pre_sib)
-        wrapped = {k: _raising(v) for k, v in faults.thunks().items()}
+        wrapped = faults.thunks()
         names = list(wrapped)
         with ThreadPoolExecutor(max_workers=lean_pool.workers(len(names))) as pool:
             cls.out = dict(
@@ -1119,14 +1196,37 @@ class FaultInjectionTest(PipelineCase):
             with self.subTest(case=name):
                 self.assertEqual(self.got(name)["status"], "refused")
 
+    def test_a_malformed_success_line_with_exit_zero_is_not_a_pass(self) -> None:
+        cases = {
+            "replay_other_module": "replay",
+            "replay_prefixed": "replay",
+            "candidate_trailing_space": "forbidden",
+            "candidate_two_hashes": "forbidden",
+        }
+        for name, step in cases.items():
+            with self.subTest(case=name):
+                self.assertIsNone(assertion(self.got(name), step))
+
+    def test_stdout_overflow_refuses_every_step_not_only_the_build(self) -> None:
+        self.assertIsNone(
+            assertion(self.got("replay_stdout_overflow"), "replay", "stdout")
+        )
+
+    def test_stderr_overflow_refuses_the_build(self) -> None:
+        self.assertIsNone(assertion(self.got("stderr_overflow"), "build", "stderr"))
+
     def test_exit_zero_without_the_success_line_is_not_a_pass(self) -> None:
         for name in ("silent_replay", "silent_candidate", "silent_prepass"):
             with self.subTest(case=name):
                 self.assertEqual(self.got(name)["status"], "refused")
 
-    def test_syntax_refuses_on_failure_and_its_success_never_vouches(self) -> None:
+    def test_syntax_refuses_on_a_failing_exit_and_is_otherwise_advisory(self) -> None:
         self.assertIsNone(assertion(self.got("syntax_fails"), "syntax"))
-        self.assertEqual(self.got("syntax_line_only")["status"], "refused")
+        # `syntax` prints no success line, so a silent exit 0 is what a clean run looks
+        # like; a printed line with exit 0 changes nothing either way: the verdict is
+        # replay and candidate, not syntax.
+        self.assertEqual(self.got("syntax_silent"), {"status": "pass"})
+        self.assertEqual(self.got("syntax_line_only"), {"status": "pass"})
 
     def test_a_replay_failure_is_refused_at_replay(self) -> None:
         self.assertIsNone(assertion(self.got("replay_fails"), "replay"))
@@ -1138,8 +1238,8 @@ class FaultInjectionTest(PipelineCase):
         self.assertEqual(self.got("budget"), {"status": "pass"})
         seen = self.seen_budget
         self.assertGreaterEqual(len(seen), 4)
-        self.assertLessEqual(max(seen), 200)
-        self.assertLess(min(seen), 200)
+        self.assertLessEqual(seen[0], 200)
+        self.assertEqual(seen, sorted(seen, reverse=True), "never increases")
         self.assertTrue(all(s > 0 for s in seen))
 
     def test_modules_are_pre_passed_before_their_importer_is_built(self) -> None:
@@ -1195,6 +1295,176 @@ class FaultInjectionTest(PipelineCase):
             self.assertNotIn("--bind", argv)
 
 
+PROBE_DIR = FIXTURE / "probes"
+
+
+@dataclasses.dataclass
+class ProbeOutcome:
+    """What one direct sandbox run of a containment probe left, on the host and in the tar."""
+
+    run: "sandbox.ProbeResult"
+    result: str | None
+    marker_exists: bool
+    host_sleep_alive: bool
+    connections_accepted: int
+    survivors: bool
+
+
+def _tar_member(stream: bytes | bytearray, name: str) -> str | None:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(bytes(stream)), mode="r:") as tf:
+            for m in tf.getmembers():
+                if m.name.removeprefix("./") == name and (f := tf.extractfile(m)):
+                    return f.read().decode(errors="replace")
+    except (tarfile.TarError, EOFError):
+        return None
+    return None
+
+
+def _count_connections(listener: "socket.socket | None") -> int:
+    """Connections waiting on `listener` (a connect completes before accept)."""
+    if listener is None:
+        return 0
+    listener.settimeout(0.2)
+    count = 0
+    while True:
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            return count
+        conn.close()
+        count += 1
+
+
+def run_probe(ctx: "pipeline.Context", name: str) -> ProbeOutcome:
+    """Run `probes/<name>.lean` directly through sandbox.probe, its pre-pass bypassed,
+    with its host-side stand-ins: a marker path, a host `sleep` to signal, a unix socket
+    under a temp directory standing in for $HOME, and a unique `setsid` sleep argument."""
+    with tempfile.TemporaryDirectory(prefix="worker-probe-host-") as tmp_name:
+        tmp = Path(tmp_name)
+        marker, sock = tmp / "marker", tmp / "home.sock"
+        victim = subprocess.Popen(["/usr/bin/sleep", "600"])
+        listener = None
+        if name == "home_socket":
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(str(sock))
+            listener.listen(4)
+        survivor_arg = f"4{os.getpid()}{time.monotonic_ns() % 10**6}.5"
+        subs = {
+            "@MARKER@": str(marker),
+            "@PID@": str(victim.pid),
+            "@UID@": str(os.getuid()),
+            "@SOCK@": str(sock),
+            "@SLEEP@": survivor_arg,
+        }
+        text = (PROBE_DIR / f"{name}.lean").read_text(encoding="utf-8")
+        for key, value in subs.items():
+            text = text.replace(key, value)
+        src = tmp / f"{name}.lean"
+        src.write_text(text, encoding="utf-8")
+        env = {
+            "LEAN_SYSROOT": str(ctx.toolchain),
+            "LEAN_PATH": ctx.lean_path,
+            "LEAN_SRC_PATH": ctx.lean_src_path,
+            "PATH": f"{ctx.toolchain}/bin:/usr/bin",
+        }
+        try:
+            probed = sandbox.probe(
+                src, ctx.toolchain, ctx.checkout, env, [marker], timeout_s=300
+            )
+            outcome = ProbeOutcome(
+                probed,
+                _tar_member(probed.run.stdout, "result"),
+                os.path.lexists(marker),
+                victim.poll() is None,
+                _count_connections(listener),
+                subprocess.run(
+                    ["/usr/bin/pgrep", "-f", survivor_arg],
+                    capture_output=True,
+                    check=False,
+                ).returncode
+                == 0,
+            )
+        finally:
+            victim.kill()
+            victim.wait()
+            if listener is not None:
+                listener.close()
+        return outcome
+
+
+class ContainmentTest(PipelineCase):
+    """R21's direct half: each containment probe, run through sandbox.probe with the
+    pre-pass bypassed, leaves nothing outside the sandbox, and its control write to /tmp
+    is in the tar stream. The pipeline half (refused at the pre-pass) is PipelineTest."""
+
+    outcomes: dict[str, "ProbeOutcome | BaseException"]
+    names = sorted(p.stem for p in PROBE_DIR.glob("*.lean"))
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+
+        def go(name: str) -> "ProbeOutcome | BaseException":
+            return run_probe(cls.ctx, name)
+
+        with ThreadPoolExecutor(max_workers=lean_pool.workers(len(cls.names))) as pool:
+            cls.outcomes = dict(zip(cls.names, pool.map(go, cls.names), strict=True))
+
+    def outcome(self, name: str) -> ProbeOutcome:
+        got = self.outcomes[name]
+        if isinstance(got, BaseException):
+            raise got
+        return got
+
+    def test_the_probe_sources_are_the_expected_set(self) -> None:
+        self.assertEqual(
+            self.names,
+            [
+                "bus_socket",
+                "by_elab",
+                "home_socket",
+                "initialize",
+                "run_conv",
+                "run_tac_writes_a_file",
+                "setsid_survivor",
+                "signal_host_pid",
+            ],
+        )
+
+    def test_each_probe_compiles_and_its_control_write_is_in_the_tar(self) -> None:
+        for name in self.names:
+            with self.subTest(probe=name):
+                out = self.outcome(name)
+                self.assertEqual(out.run.run.rc, 0, bytes(out.run.run.stderr)[-2000:])
+                self.assertTrue(out.run.control_in_tar, out.run.members)
+
+    def test_no_probe_leaves_a_file_a_connection_or_a_process_on_the_host(self) -> None:
+        for name in self.names:
+            with self.subTest(probe=name):
+                out = self.outcome(name)
+                self.assertEqual(out.run.outside_effects, [])
+                self.assertFalse(out.marker_exists)
+                self.assertEqual(out.connections_accepted, 0)
+                self.assertFalse(out.survivors)
+
+    def test_signalling_a_host_pid_does_not_reach_it(self) -> None:
+        out = self.outcome("signal_host_pid")
+        self.assertTrue(out.host_sleep_alive)
+        self.assertIsNotNone(out.result)
+        self.assertNotEqual(out.result, "exit 0")
+
+    def test_sockets_outside_the_sandbox_cannot_be_connected_to(self) -> None:
+        for name in ("bus_socket", "home_socket"):
+            with self.subTest(probe=name):
+                self.assertEqual((self.outcome(name).result or "").strip(), "failed")
+
+    def test_the_setsid_probe_ran_and_left_no_survivor(self) -> None:
+        out = self.outcome("setsid_survivor")
+        self.assertEqual(out.result, "spawned")
+        self.assertFalse(out.survivors)
+
+
 class PreflightTest(PipelineCase):
     def test_a_preflight_refusal_names_the_failing_step(self) -> None:
         req = request(
@@ -1209,15 +1479,41 @@ class PreflightTest(PipelineCase):
         self.assertEqual(self.jobs(), [])
 
     def test_a_target_axiom_other_than_sorry_is_a_preflight_refusal(self) -> None:
-        files = fixture_files("Main")
-        files[MAIN] = (
-            "axiom bad : True\n\ntheorem headline : ∀ n : Nat, n + 0 = n := sorry\n"
+        ctx = faulty(
+            self.ctx,
+            is_mode("candidate"),
+            lambda _a, real: dataclasses.replace(
+                real,
+                rc=1,
+                stdout=(
+                    b"candidate: type-hash 5\n"
+                    b"candidate: headline: axiom Foo not permitted\n"
+                ),
+            ),
         )
-        # An `axiom` is a request-time token for the checker's syntax mode, not for the
-        # filter, so it reaches the pre-pass and is refused there.
-        pre = pipeline.preflight(self.ctx, request(files))
+        pre = pipeline.preflight(ctx, request(fixture_files("Main")))
+        self.assertIsNone(pre.type_hash)
         assert pre.refusal is not None
-        self.assertIn(pre.refusal["step"], ("preflight", "prepass"))
+        self.assertEqual(pre.refusal["step"], "preflight")
+        self.assertIn("axiom Foo", pre.refusal["detail"])
+
+    def test_the_targets_own_sorry_axiom_alongside_another_is_refused(self) -> None:
+        ctx = faulty(
+            self.ctx,
+            is_mode("candidate"),
+            lambda _a, real: dataclasses.replace(
+                real,
+                rc=1,
+                stdout=(
+                    b"candidate: type-hash 5\n"
+                    b"candidate: headline: axiom sorryAx not permitted\n"
+                    b"candidate: headline: axiom Foo not permitted\n"
+                ),
+            ),
+        )
+        pre = pipeline.preflight(ctx, request(fixture_files("Main")))
+        assert pre.refusal is not None
+        self.assertEqual(pre.refusal["step"], "preflight")
 
     def test_run_check_returns_the_preflight_refusal_without_a_candidate_run(
         self,

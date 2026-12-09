@@ -203,6 +203,21 @@ class RunTest(SandboxCase):
         self.assertEqual(len(r.stdout), MIB + 1, "one byte past the cap is kept")
         self.assertNotIn(r.rc, (0,))
 
+    def test_stderr_past_the_keep_limit_is_flagged_and_cut(self) -> None:
+        script = ["/usr/bin/bash", "-c", "head -c 5000 /dev/zero >&2"]
+        with mock.patch.object(sandbox, "STDERR_KEEP", 1000):
+            over = sandbox.run(script, 60)
+        self.assertTrue(over.stderr_overflow)
+        self.assertEqual(len(over.stderr), 1000)
+        self.assertFalse(over.stdout_overflow)
+
+    def test_stderr_at_the_keep_limit_is_not_flagged(self) -> None:
+        script = ["/usr/bin/bash", "-c", "head -c 1000 /dev/zero >&2"]
+        with mock.patch.object(sandbox, "STDERR_KEEP", 1000):
+            res = sandbox.run(script, 60)
+        self.assertFalse(res.stderr_overflow)
+        self.assertEqual(len(res.stderr), 1000)
+
     def test_overflowed_stream_is_refused_by_unpack(self) -> None:
         member = tarfile.TarInfo("Euclid/Basic.olean")
         member.size = 0

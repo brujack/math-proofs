@@ -14,6 +14,7 @@ a missing one fails there instead of passing by skipping.
 import atexit
 import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -399,6 +400,52 @@ def root_flags(project, check):
         "--src",
         str(project / check.src),
     ]
+
+
+# candidate-pre and candidate (R28). The original is written beside the module, outside the
+# `Probe.*` glob, and named relative to the project, which is the runs' working directory.
+INIT_MARK = PWNED_DIR / "init-mark"
+CAND_PRE_MARK = PWNED_DIR / "cand-pre-mark"
+CAND_ORIGINAL = "theorem a : True := trivial\ntheorem t : True := sorry\ntheorem b : True := trivial\n"
+CAND_ORIGINAL_FILE = "probe/Orig.lean"
+CAND_SPLICE = (
+    "theorem a : True := trivial\ntheorem t : True := {}\ntheorem b : True := trivial\n"
+)
+CAND_ARGS = ("--target", "t", "--original", CAND_ORIGINAL_FILE)
+
+
+def cand_pre(rc, *wants, args=()):
+    return Check(mode="candidate-pre", rc=rc, wants=tuple(wants), args=tuple(args))
+
+
+def cand_pre_case(source, *checks, absent=(), original=True):
+    """A candidate-pre case: nothing is built, and the original sits beside the module."""
+    case = unbuilt_case(source, *checks, absent=absent)
+    if original:
+        case["files"]["Orig.lean"] = CAND_ORIGINAL
+    return case
+
+
+def cand_meta(source, what, line):
+    """A candidate-pre refusal of metaprogramming, with R28's line shape."""
+    return cand_pre_case(
+        source,
+        cand_pre(1, f"candidate-pre: Probe: {what} is not allowed (line {line})"),
+        original=False,
+    )
+
+
+def cand_run(rc, *wants, theorem="t", pairs=()):
+    return Check(mode="candidate", rc=rc, wants=tuple(wants), args=(theorem, *pairs))
+
+
+def cand_case(source, *checks, files=None, absent=(), lakefile_extra=None):
+    return challenge_case(
+        source, *checks, files=files, absent=absent, lakefile_extra=lakefile_extra
+    )
+
+
+CAND_HASH_TYPE_HASH = "candidate: type-hash "
 
 
 # Each case: the files it writes (relative to the project's `probe/` dir), the expected
@@ -1095,6 +1142,218 @@ CASES = {
         "lakefile_extra": LEAN_OPTIONS_LAKEFILE,
         "checks": [Check(mode="axioms", rc=1, wants=("sorryAx",))],
     },
+    "candidate_pre_clean": cand_pre_case(
+        "theorem a : True := trivial\ntheorem t : True := by trivial\n",
+        cand_pre(0, "candidate-pre Probe ok"),
+        cand_pre(0, "candidate-pre Probe ok", args=("--target", "t")),
+        original=False,
+    ),
+    "candidate_pre_run_tac": cand_meta(
+        "import Lean\ntheorem t : True := by\n  run_tac pure ()\n  trivial\n",
+        "run_tac",
+        3,
+    ),
+    "candidate_pre_by_elab": cand_meta(
+        "import Lean\ntheorem t : (by_elab (pure (Lean.mkConst ``True)) : Prop) := sorry\n",
+        "by_elab",
+        2,
+    ),
+    "candidate_pre_run_cmd": cand_meta(
+        "import Lean\nrun_cmd pure ()\ntheorem t : True := trivial\n", "run_cmd", 2
+    ),
+    "candidate_pre_initialize": cand_pre_case(
+        f'import Lean\ninitialize IO.FS.writeFile "{CAND_PRE_MARK}" "x"\n'
+        "theorem t : True := trivial\n",
+        cand_pre(1, "candidate-pre: Probe: initialize is not allowed (line 2)"),
+        absent=(CAND_PRE_MARK,),
+        original=False,
+    ),
+    "candidate_pre_builtin_initialize": cand_meta(
+        "import Lean\nbuiltin_initialize pure ()\ntheorem t : True := trivial\n",
+        "builtin_initialize",
+        2,
+    ),
+    "candidate_pre_attr_init": cand_meta(
+        "import Lean\n@[init] def x : IO Unit := pure ()\ntheorem t : True := trivial\n",
+        "@[init]",
+        2,
+    ),
+    "candidate_pre_attr_tactic": cand_meta(
+        "import Lean\n@[tactic foo] def x : IO Unit := pure ()\ntheorem t : True := trivial\n",
+        "@[tactic]",
+        2,
+    ),
+    "candidate_pre_attr_term_elab": cand_meta(
+        "import Lean\n@[term_elab foo] def x : IO Unit := pure ()\ntheorem t : True := trivial\n",
+        "@[term_elab]",
+        2,
+    ),
+    "candidate_pre_attr_macro": cand_meta(
+        "import Lean\n@[macro foo] def x : IO Unit := pure ()\ntheorem t : True := trivial\n",
+        "@[macro]",
+        2,
+    ),
+    # `attribute [..]` applies the same attribute, and a benign attribute stays allowed.
+    "candidate_pre_attribute_command": cand_meta(
+        "import Lean\ntheorem t : True := trivial\nattribute [local init] t\n",
+        "@[init]",
+        3,
+    ),
+    "candidate_pre_benign_attribute": cand_pre_case(
+        "@[simp] theorem t : True := trivial\n",
+        cand_pre(0, "candidate-pre Probe ok"),
+        original=False,
+    ),
+    # Built, because the stand-in `eval%` syntax lives in a library module the source imports.
+    "candidate_pre_eval_expr": challenge_case(
+        "import Mathlib.ProbeLib\ntheorem t : (evalstandin% 1 : Nat) = 1 := rfl\n",
+        cand_pre(1, "candidate-pre: Probe: eval% is not allowed (line 2)"),
+        files=LIB_FILES,
+        lakefile_extra=MATHLIB_PROBE_LAKEFILE,
+    ),
+    "candidate_pre_splice_ok": cand_pre_case(
+        CAND_SPLICE.format("by\n  trivial"),
+        cand_pre(0, "candidate-pre Probe ok", args=CAND_ARGS),
+    ),
+    "candidate_pre_extra_command": cand_pre_case(
+        CAND_SPLICE.format("trivial\ntheorem extra : True := trivial"),
+        cand_pre(
+            1,
+            "candidate-pre: Probe: command sequence differs from the original: "
+            "5 commands, the original has 4",
+            args=CAND_ARGS,
+        ),
+    ),
+    "candidate_pre_removed_command": cand_pre_case(
+        "theorem a : True := trivial\ntheorem t : True := trivial\n",
+        cand_pre(
+            1,
+            "candidate-pre: Probe: command sequence differs from the original: "
+            "3 commands, the original has 4",
+            args=CAND_ARGS,
+        ),
+    ),
+    "candidate_pre_changed_command": cand_pre_case(
+        "theorem a : True := by trivial\ntheorem t : True := trivial\n"
+        "theorem b : True := trivial\n",
+        cand_pre(
+            1,
+            "candidate-pre: Probe: command 1 differs from the original",
+            args=CAND_ARGS,
+        ),
+    ),
+    "candidate_pre_changed_kind": cand_pre_case(
+        "theorem a : True := trivial\ntheorem t : True := trivial\ndef b : Nat := 0\n",
+        cand_pre(
+            1,
+            "candidate-pre: Probe: command 3 is a Lean.Parser.Command.definition",
+            args=CAND_ARGS,
+        ),
+    ),
+    "candidate_pre_where_body": cand_pre_case(
+        CAND_SPLICE.format("trivial\n  where h : True := trivial"),
+        cand_pre(
+            1, "candidate-pre: t: proof is not a single term (line 2)", args=CAND_ARGS
+        ),
+    ),
+    "candidate_pre_equation_body": cand_pre_case(
+        "theorem t : ∀ n : Nat, n = n\n  | _ => rfl\n",
+        cand_pre(
+            1,
+            "candidate-pre: t: proof is not a single term (line 2)",
+            args=("--target", "t"),
+        ),
+        original=False,
+    ),
+    "candidate_pre_target_missing": cand_pre_case(
+        "theorem a : True := trivial\n",
+        cand_pre(
+            1,
+            "candidate-pre: nope: target theorem not found in Probe",
+            args=("--target", "nope"),
+        ),
+        original=False,
+    ),
+    "candidate_pre_bad_args": cand_pre_case(
+        "theorem a : True := trivial\n",
+        cand_pre(
+            1, "candidate-pre: Probe: unknown or repeated argument 'x'", args=("x",)
+        ),
+        original=False,
+    ),
+    "candidate_clean": cand_case(
+        "theorem t : 1 + 1 = 2 := rfl\n",
+        cand_run(0, CAND_HASH_TYPE_HASH, "candidate t ok"),
+    ),
+    "candidate_sorry": cand_case(
+        "theorem t : True := sorry\n",
+        cand_run(1, CAND_HASH_TYPE_HASH, "candidate: t: axiom sorryAx not permitted"),
+    ),
+    "candidate_missing_theorem": cand_case(
+        "theorem t : True := trivial\n",
+        cand_run(1, "candidate: nope: not found", theorem="nope"),
+        cand_run(
+            1, "candidate: Nat.add_comm: not declared by Probe", theorem="Nat.add_comm"
+        ),
+    ),
+    "candidate_forbidden": cand_case(
+        FORBIDDEN_TARGET,
+        # Positive control: the target's closure crosses the helper to `Nat.add_comm`.
+        cand_run(
+            1,
+            "candidate: target: reaches Nat.add_comm",
+            theorem="target",
+            pairs=("Nat.add_comm", FORBIDDEN_MODULE),
+        ),
+        cand_run(
+            0,
+            "candidate target ok",
+            theorem="target",
+            pairs=("Nat.mul_comm", FORBIDDEN_MODULE),
+        ),
+        cand_run(
+            0,
+            "candidate target ok",
+            theorem="target",
+            pairs=("Nat.no_such", FORBIDDEN_MODULE),
+        ),
+        cand_run(
+            1,
+            "candidate: No.Such.Module: unknown module",
+            theorem="target",
+            pairs=("Nat.add_comm", "No.Such.Module"),
+        ),
+        cand_run(
+            1,
+            "forbidden names are <name> <module> pairs",
+            theorem="target",
+            pairs=("x",),
+        ),
+        files={"Probe/Helper.lean": FORBIDDEN_HELPER},
+    ),
+    # Only the target's closure counts: a sibling that cites the listed name is not refused.
+    "candidate_forbidden_sibling": cand_case(
+        "theorem other : 1 + 2 = 2 + 1 := Nat.add_comm 1 2\ntheorem t : True := trivial\n",
+        cand_run(0, "candidate t ok", pairs=("Nat.add_comm", FORBIDDEN_MODULE)),
+    ),
+    # The three builds below pin that the hash follows the type: same type with another proof
+    # gives the same hash, another type another one (compared in the test class).
+    "candidate_hash_a": cand_case(
+        "theorem t : 1 + 1 = 2 := rfl\n", cand_run(0, CAND_HASH_TYPE_HASH)
+    ),
+    "candidate_hash_a_other_proof": cand_case(
+        "theorem t : 1 + 1 = 2 := by decide\n", cand_run(0, CAND_HASH_TYPE_HASH)
+    ),
+    "candidate_hash_b": cand_case(
+        "theorem t : 2 + 2 = 4 := rfl\n", cand_run(0, CAND_HASH_TYPE_HASH)
+    ),
+    # Pins "initializers disabled": the module's `initialize` writes a marker if it ever runs.
+    "candidate_initializers_off": cand_case(
+        f'import Lean\ninitialize IO.FS.writeFile "{INIT_MARK}" "x"\n'
+        "theorem t : True := trivial\n",
+        cand_run(0, "candidate t ok"),
+        absent=(INIT_MARK,),
+    ),
 }
 
 
@@ -1195,6 +1454,18 @@ class CheckProofsLean(unittest.TestCase):
                 )
             if check.exact is not None:
                 self.assertEqual(out, check.exact, shown)
+
+    def test_candidate_type_hash_follows_the_type(self):
+        def type_hash(name):
+            out = self.results[name]["runs"][0][1]
+            match = re.search(r"candidate: type-hash (\d+)", out)
+            if match is None:
+                self.fail(f"{name}: no type-hash in {out!r}")
+            return match.group(1)
+
+        same_type = type_hash("candidate_hash_a")
+        self.assertEqual(same_type, type_hash("candidate_hash_a_other_proof"))
+        self.assertNotEqual(same_type, type_hash("candidate_hash_b"))
 
 
 def _make_test(name):

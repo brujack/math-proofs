@@ -67,6 +67,7 @@ Master status index for all specs and implementation plans in this directory.
 | P3       | --src-dir invalid srcDir | `--src-dir` returns an invalid project srcDir (e.g. `.`), and `fidelity.sh` then reports `reviewed file changed: ./challenge/` instead of the srcDir finding; refuse it with an InputError naming the srcDir (C2 pr-review; fails closed today). |
 | P3       | comparator.json symlink | Stage 1 refuses a symlinked challenge file but not a symlinked `<project>/comparator.json` (the reviewed-file guard diffs only the link text); add the `_symlink_in_path` check. Bounded: the challenge's constant pass pins `theorem_names` both ways (C2 pr-review). |
 | P3       | lean_pool macOS memory | `tests/lean_pool.py` reads `/proc/meminfo` only, so on macOS (the Mac Studio) the Lean probe pools run serially; read `sysctl -n hw.memsize` there and size by it, keeping the 2 GiB/worker budget measured in that module's docstring (C2 PR 7 review). |
+| P3       | worker self-test build argv | `worker/sandbox.py`'s R29 self-test compiles the fixture without the pipeline build step's `-D` leanOptions or `--json` and reads replay stdout directly, so it proves the sandbox but not the exact build argv the pipeline runs; build it through the pipeline's build step (spec 2026-12-08-euclid-and-lean-worker-design, R29). |
 
 ## Adding a new entry
 

@@ -133,7 +133,6 @@ def assertion(result: dict, step: str | None, detail: str = "") -> str | None:
 
 
 PROBE_DIR = FIXTURE / "probes"
-REV_A, REV_B = "a" * 40, "b" * 40
 _UNSET = object()
 
 

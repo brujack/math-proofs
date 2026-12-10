@@ -132,10 +132,10 @@ class ShardFiles(unittest.TestCase):
 
 
 class MakeTestPythonShard(unittest.TestCase):
-    def run_make(self, shard: str) -> subprocess.CompletedProcess[str]:
+    def run_make(self, shard: str, *extra: str) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if k not in _GIT_VARS}
         return subprocess.run(
-            ["make", "-C", str(ROOT), "test-python", f"PY_SHARD={shard}"],
+            ["make", "-C", str(ROOT), "test-python", f"PY_SHARD={shard}", *extra],
             capture_output=True,
             text=True,
             check=False,
@@ -147,6 +147,61 @@ class MakeTestPythonShard(unittest.TestCase):
         proc = self.run_make("no-such-shard")
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("unknown shard 'no-such-shard'", proc.stderr)
+        self.assertNotIn("Ran ", proc.stderr)
+
+    def fixture_dir(self, shards: dict[str, list[str]], files: dict[str, str]):
+        """A temp tests dir holding `files` and a shards file; returns make overrides."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name, body in files.items():
+            (root / name).write_text(body, encoding="utf-8")
+        (root / "shards.json").write_text(json.dumps(shards), encoding="utf-8")
+        return [f"PY_SHARDS={root / 'shards.json'}", f"PY_TESTS_DIR={root}"]
+
+    def test_a_failing_file_fails_the_shard_but_later_files_still_run(self) -> None:
+        failing = (
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_fails(self):\n"
+            "        self.fail('boom')\n"
+        )
+        passing = (
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_passes(self):\n"
+            "        pass\n"
+        )
+        overrides = self.fixture_dir(
+            {"s": ["test_a_fail.py", "test_b_pass.py"]},
+            {"test_a_fail.py": failing, "test_b_pass.py": passing},
+        )
+        proc = self.run_make("s", *overrides)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("test-python: shard s: test_a_fail.py", proc.stdout)
+        self.assertIn("test-python: shard s: test_b_pass.py", proc.stdout)
+        self.assertLess(
+            proc.stdout.index("test_a_fail.py"), proc.stdout.index("test_b_pass.py")
+        )
+
+    def test_all_passing_files_exit_zero(self) -> None:
+        passing = (
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_passes(self):\n"
+            "        pass\n"
+        )
+        overrides = self.fixture_dir({"s": ["test_ok.py"]}, {"test_ok.py": passing})
+        proc = self.run_make("s", *overrides)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("test-python: shard s: test_ok.py", proc.stdout)
+
+    def test_a_listed_missing_file_fails_before_running_anything(self) -> None:
+        overrides = self.fixture_dir({"s": ["test_gone.py"]}, {})
+        proc = self.run_make("s", *overrides)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("lists missing files: test_gone.py", proc.stderr)
+        self.assertNotIn("test-python: shard", proc.stdout)
         self.assertNotIn("Ran ", proc.stderr)
 
 

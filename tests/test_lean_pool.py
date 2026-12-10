@@ -126,10 +126,14 @@ class Workers(unittest.TestCase):
         self.assertEqual(lean_pool.workers(76, meminfo_path=path, cpus=-4), 1)
 
     def test_default_cpus_follow_the_affinity_mask(self):
-        with mock.patch.object(
-            lean_pool.os, "sched_getaffinity", create=True, return_value={0, 1}
+        # A mask of 3 CPUs on a 64-CPU machine: only the mask may count.
+        with (
+            mock.patch.object(
+                lean_pool.os, "sched_getaffinity", create=True, return_value={3, 7, 11}
+            ),
+            mock.patch.object(lean_pool.os, "cpu_count", return_value=64),
         ):
-            self.assertEqual(lean_pool.usable_cpus(), 2)
+            self.assertEqual(lean_pool.usable_cpus(), 3)
 
     def test_default_cpus_fall_back_to_cpu_count(self):
         # macOS has no sched_getaffinity.

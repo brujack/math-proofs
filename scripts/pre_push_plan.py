@@ -39,6 +39,7 @@ _PROOFS_EXACT = (
     "scripts/check-proofs.sh",
     "scripts/CheckProofs.lean",
     "scripts/check_project_readmes.py",
+    "scripts/forbidden_tokens.py",
     "Makefile",
 )
 # Anything that changes what the fidelity gate reads or how it judges it.
@@ -50,9 +51,12 @@ _FIDELITY_ALL_PROJECTS_EXACT = (
     "scripts/fidelity.sh",
     "scripts/CheckProofs.lean",
     "scripts/check_project_readmes.py",
+    "scripts/forbidden_tokens.py",
 )
 _COMPARATOR_CONFIG = "comparator.json"
-_PYTHON_PREFIXES = ("scripts/", "tests/")
+_FORBIDDEN_CONFIG = "forbidden.json"
+_REVIEWED_CONFIGS = (_COMPARATOR_CONFIG, _FORBIDDEN_CONFIG)
+_PYTHON_PREFIXES = ("scripts/", "tests/", "worker/")
 _PYTHON_EXACT = ("Makefile", "requirements-dev.txt")
 # Bats infrastructure: the hooks, the bats tests, their mocks and shared helpers.
 _HOOKS_PREFIXES = ("scripts/", "tests/scripts/", "tests/mocks/", "tests/helpers/")
@@ -93,12 +97,12 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
             name in _STAGE1_NAMES
             or is_lean
             or path in _STAGE1_EXACT
-            or name == _COMPARATOR_CONFIG
+            or name in _REVIEWED_CONFIGS
             or path.startswith(_STAGE1_PREFIXES)
         )
         all_projects = all_projects or path in _ALL_PROJECTS_TRIGGERS
         fidelity_all = fidelity_all or path in _FIDELITY_ALL_PROJECTS_EXACT
-        proofs = proofs or is_lean or path in _PROOFS_EXACT
+        proofs = proofs or is_lean or name == _FORBIDDEN_CONFIG or path in _PROOFS_EXACT
         python = python or (
             path.startswith(_PYTHON_PREFIXES + _WORKFLOW_PREFIXES)
             or path in _PYTHON_EXACT + _WORKFLOW_EXACT
@@ -111,7 +115,7 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
         )
         if "/" in path and (is_lean or name == "README.md"):
             touched.add(path.split("/", 1)[0])
-        if "/" in path and (is_lean or name == _COMPARATOR_CONFIG):
+        if "/" in path and (is_lean or name in _REVIEWED_CONFIGS):
             fidelity_touched.add(path.split("/", 1)[0])
     chosen = projects if all_projects else [p for p in projects if p in touched]
     fidelity = (

@@ -171,6 +171,17 @@ def stale_olean_of_removed_lib(project):
     run(["git", "rm", "-r", "-q", "-f", "other"], project)
 
 
+# R27: a module citing a constant its `forbidden.json` lists, and a list naming a constant its
+# module does not declare.
+FORBIDDEN_CITED = "theorem cites (a b : Nat) : a + b = b + a := Nat.add_comm a b\n"
+FORBIDDEN_LIST = '{"forbidden": {"Nat.add_comm": "Init.Data.Nat.Basic"}}\n'
+FORBIDDEN_LIST_UNKNOWN = (
+    '{"forbidden": {"Nat.no_such_constant": "Init.Data.Nat.Basic"}}\n'
+)
+FORBIDDEN_LIST_BAD_ENTRY = '{"forbidden": {"Nat.add comm": "Init.Data.Nat.Basic"}}\n'
+FORBIDDEN_LIST_OBJECT = '{"forbidden": []}\n'
+
+
 NOT_TRACKED = (
     "is not a tracked, non-symlink module; commit it as a regular file or remove it"
 )
@@ -336,6 +347,42 @@ CASES = {
         wants=("sorryAx",),
         extra=LEAN_OPTIONS_LAKEFILE,
         prebuild_rc=0,
+    ),
+    "forbidden_cited": Case(
+        files={"Probe.lean": FORBIDDEN_CITED, "forbidden.json": FORBIDDEN_LIST},
+        rc=1,
+        wants=("forbidden: cites reaches Nat.add_comm", "Probe forbidden failed"),
+    ),
+    "forbidden_unlisted": Case(
+        files={"Probe.lean": FORBIDDEN_CITED},
+        rc=0,
+        summary="check-proofs: 1 modules replayed, 1 declarations, axioms within "
+        + AXIOM_SET,
+    ),
+    "forbidden_list_clean": Case(
+        files={
+            "Probe.lean": CLEAN,
+            "forbidden.json": FORBIDDEN_LIST,
+        },
+        rc=0,
+    ),
+    "forbidden_unknown_name": Case(
+        files={"Probe.lean": CLEAN, "forbidden.json": FORBIDDEN_LIST_UNKNOWN},
+        rc=1,
+        wants=(
+            "forbidden: unknown constant Nat.no_such_constant in Init.Data.Nat.Basic",
+            "forbidden-names failed",
+        ),
+    ),
+    "forbidden_malformed_list": Case(
+        files={"Probe.lean": CLEAN, "forbidden.json": FORBIDDEN_LIST_OBJECT},
+        rc=1,
+        wants=("forbidden.json",),
+    ),
+    "forbidden_bad_entry": Case(
+        files={"Probe.lean": CLEAN, "forbidden.json": FORBIDDEN_LIST_BAD_ENTRY},
+        rc=1,
+        wants=("probe/forbidden.json", "name is not an ASCII Lean name"),
     ),
     "options_passed": Case(
         files={"Probe.lean": OPTION_DEPENDENT},

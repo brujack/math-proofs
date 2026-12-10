@@ -1,5 +1,5 @@
 name = "MathProofs"
-defaultTargets = []
+defaultTargets = ["Euclid"]
 
 # Every implicit argument is declared: an auto-bound implicit can silently change
 # what a theorem statement means, and statement fidelity is this repo's main risk.
@@ -13,3 +13,12 @@ relaxedAutoImplicit = false
 name = "mathlib"
 scope = "leanprover-community"
 rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
+
+[[lean_lib]]
+name = "Euclid"
+srcDir = "euclid"
+globs = ["Euclid.*"]
+
+[[lean_lib]]
+name = "EuclidChallenge"
+srcDir = "euclid/challenge"

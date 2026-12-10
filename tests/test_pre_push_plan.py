@@ -252,6 +252,8 @@ class PlannerTable(unittest.TestCase):
                 ["stage1", "stage2 euclid"],
             ),
             ("python test", ["tests/x.py"], ["lint", "test-python"]),
+            ("worker python", ["worker/sandbox.py"], ["lint", "test-python"]),
+            ("worker data", ["worker/settings.json"], ["lint", "test-python"]),
             ("scripts", ["scripts/x.sh"], ["lint", "test-hooks", "test-python"]),
             (
                 "makefile",
@@ -268,6 +270,18 @@ class PlannerTable(unittest.TestCase):
             (
                 "checker script",
                 ["scripts/check_project_readmes.py"],
+                [
+                    "fidelity euclid",
+                    "fidelity sum-2-squares",
+                    "check-proofs",
+                    "lint",
+                    "test-hooks",
+                    "test-python",
+                ],
+            ),
+            (
+                "token module",
+                ["scripts/forbidden_tokens.py"],
                 [
                     "fidelity euclid",
                     "fidelity sum-2-squares",
@@ -328,6 +342,26 @@ class PlannerTable(unittest.TestCase):
                 "comparator.json at the root",
                 ["comparator.json"],
                 ["stage1"],
+            ),
+            (
+                "forbidden.json in a project",
+                ["euclid/forbidden.json"],
+                ["stage1", "fidelity euclid", "check-proofs"],
+            ),
+            (
+                "forbidden.json in an undeclared dir",
+                ["ghost/forbidden.json"],
+                ["stage1", "check-proofs"],
+            ),
+            (
+                "nested forbidden.json counts for its project",
+                ["euclid/sub/forbidden.json"],
+                ["stage1", "fidelity euclid", "check-proofs"],
+            ),
+            (
+                "forbidden.json at the root",
+                ["forbidden.json"],
+                ["stage1", "check-proofs"],
             ),
             ("empty", [], []),
             ("unrelated", ["renovate.json"], []),
@@ -470,6 +504,7 @@ class HookIntegration(unittest.TestCase):
             "pre_push_plan.py",
             "check_project_readmes.py",
             "checker_api.py",
+            "forbidden_tokens.py",
         ):
             shutil.copy(ROOT / "scripts" / name, self.repo / "scripts" / name)
         shutil.copy(

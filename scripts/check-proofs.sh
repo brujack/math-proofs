@@ -2,8 +2,9 @@
 # check-proofs.sh [--no-stage1] <root> [<Lib>]
 #
 # The proof-integrity gate. Runs the checker's structure stage, builds the libraries with
-# `lake build --wfail`, then runs `replay`, `axioms` and `syntax` of CheckProofs.lean once per
-# module, as three separate processes. `axioms` runs even after a green build because a
+# `lake build --wfail`, then runs one `forbidden-names` pass of CheckProofs.lean per library before
+# the module loop, then per module `replay`, `axioms`, `forbidden` (R5, R6, from `<srcDir>/forbidden.json`)
+# and `syntax`, each a separate process. `axioms` runs even after a green build because a
 # `#guard_msgs` can hide a `sorry` from `--wfail`. Every git and lake call has the four GIT_*
 # variables unset: a hook run from a worktree exports them and lake once rewrote origin (ADR-0001).
 
@@ -289,12 +290,26 @@ check_built_inventory() {
   done
 }
 
+# Prints `<name> <module>` per entry of `<srcDir>/forbidden.json` (R6) through the checker, which
+# owns the file's grammar (R4). A missing file prints nothing (stage 1 requires it); any finding
+# fails, since a list that cannot be read must not read as an empty one.
+forbidden_entries() {
+  local root="$1" lib="$2" out
+  out="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+    python3 -I "${SCRIPT_DIR}/check_project_readmes.py" --root "${root}" --forbidden-entries "${lib}")" || {
+    printf '%s\n' "${out}" >&2
+    return 1
+  }
+  [[ -z "${out}" ]] || printf '%s\n' "${out}"
+}
+
 # Checks one library; adds its module and declaration counts to MODULES_DONE and DECLS_DONE.
 check_lib() {
   local root="$1" lib="$2"
   local settings srcdir module count lib_total=0 found=0
   local PROJECT_ROOT PROJECT_SRC # read by run_mode through dynamic scope
-  local -a options=() modules=()
+  local -a options=() modules=() forbidden_names=() forbidden_pairs=()
+  local entry_name entry_module
   settings="$(lib_settings "${root}" "${lib}")" || return 1
   srcdir="${settings%%$'\n'*}"
   PROJECT_ROOT="${root}"
@@ -307,6 +322,17 @@ check_lib() {
   fi
   list_modules "${root}" "${lib}" "${srcdir}" >"${WORK_DIR}/lib-modules" || return 1
   mapfile -d '' -t modules <"${WORK_DIR}/lib-modules"
+  forbidden_entries "${root}" "${lib}" >"${WORK_DIR}/forbidden" || return 1
+  while read -r entry_name entry_module; do
+    forbidden_names+=("${entry_name}")
+    forbidden_pairs+=("${entry_name}" "${entry_module}")
+  done <"${WORK_DIR}/forbidden"
+  if [[ "${#forbidden_pairs[@]}" -gt 0 ]]; then
+    run_mode "${forbidden_pairs[0]}" forbidden-names "${forbidden_pairs[@]:1}" || {
+      printf 'check-proofs: %s forbidden-names failed\n' "${lib}" >&2
+      return 1
+    }
+  fi
   for module in "${modules[@]}"; do
     found=1
     run_mode "${module}" replay || {
@@ -322,6 +348,12 @@ check_lib() {
       return 1
     }
     lib_total=$((lib_total + count))
+    if [[ "${#forbidden_names[@]}" -gt 0 ]]; then
+      run_mode "${module}" forbidden "${forbidden_names[@]}" || {
+        printf 'check-proofs: %s forbidden failed\n' "${module}" >&2
+        return 1
+      }
+    fi
     run_mode "${module}" syntax "${options[@]}" || {
       printf 'check-proofs: %s syntax failed\n' "${module}" >&2
       return 1

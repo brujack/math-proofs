@@ -113,6 +113,7 @@ class RenderTests(unittest.TestCase):
                 "Makefile",
                 "scripts/templates/project.yml",
                 "scripts/check_project_readmes.py",
+                "scripts/forbidden_tokens.py",
                 "scripts/check-proofs.sh",
                 "scripts/CheckProofs.lean",
                 "scripts/fidelity.sh",

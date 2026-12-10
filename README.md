@@ -8,7 +8,11 @@ Every proof is checked by Lean's kernel, and none uses `sorry`, an added axiom o
 
 ## Projects
 
-The first project arrives with sub-project D.
+### Number theory
+
+| Project | Theorem | CI |
+|---|---|---|
+| [euclid](euclid/README.md) | There are infinitely many primes | ![CI](https://github.com/brujack/math-proofs/actions/workflows/euclid.yml/badge.svg?event=pull_request) |
 
 ## Quick Reference
 

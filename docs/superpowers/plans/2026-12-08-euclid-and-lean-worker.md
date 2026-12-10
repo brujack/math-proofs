@@ -59,7 +59,7 @@ model: sonnet
 tdd: required
 requirements: [R30]
 acceptance:
-  - cmd: python3 -m unittest tests.test_forbidden_tokens -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_forbidden_tokens.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -68,15 +68,20 @@ files_touched:
   - scripts/forbidden_tokens.py
   - scripts/check_project_readmes.py
   - tests/test_forbidden_tokens.py
+  - tests/test_pre_push_plan.py
+  - scripts/pre_push_plan.py
+  - scripts/templates/project.yml
+  - tests/test_render_project_files.py
+  - CLAUDE.md
+  - AGENTS.md
 depends_on: []
 ```
 
 Move `FORBIDDEN_WORDS`, `FORBIDDEN_QUERY_TACTICS`, `LEFT_EDGE` and `FORBIDDEN_RE` with their comment. `check_project_readmes.py` imports them under the same names, and every existing test passes unmodified.
 
-Write the test RED first. `tests/test_forbidden_tokens.py`:
+Write the test RED first. `tests/test_forbidden_tokens.py` freezes 0972eaa's pattern, word list and query-tactic list as literals, and adds a golden corpus of `(text, expected_hit)` pairs (every word and tactic in its edge forms, plus clean text). It reads no git ref, so it passes in CI's shallow checkout and stays valid after merge. *Corrected in Phase 2: the first version read `origin/master`, which CI lacks and which goes stale on merge (Task 1 review, both stages).*
 
-- asserts that `forbidden_tokens.FORBIDDEN_RE.pattern` equals the pattern recorded from `git show origin/master:scripts/check_project_readmes.py` (exec that source and read `FORBIDDEN_RE.pattern`);
-- asserts that over a corpus of 60 strings (every word and tactic, each with the edge forms `x.native_decide`, `«skipKernelTC»`, `1native_decide`, `native_decide2`, plus clean text) old and new give identical `search` results. Print `DIVERGING: 0`.
+Every trigger on `scripts/check_project_readmes.py` also names `scripts/forbidden_tokens.py`: `pre_push_plan.py`, the `project.yml` template and its render test, and the CLAUDE.md pre-push prose. The pre-push hook-integration fixture copies the new module.
 
 **Interfaces:** Produces `scripts/forbidden_tokens.py` exporting `FORBIDDEN_RE`. Task 7 consumes it.
 
@@ -90,7 +95,7 @@ model: sonnet
 tdd: required
 requirements: [R5, R6, R27]
 acceptance:
-  - cmd: python3 -m unittest tests.test_check_proofs tests.test_check_proofs_lean -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_check_proofs.py' -q && python3 -m unittest discover -s tests -p 'test_check_proofs_lean.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -132,7 +137,7 @@ model: sonnet
 tdd: required
 requirements: [R4, R7]
 acceptance:
-  - cmd: python3 -m unittest tests.test_check_project_readmes tests.test_fidelity tests.test_pre_push_plan -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_check_project_readmes.py' -q && python3 -m unittest discover -s tests -p 'test_fidelity.py' -q && python3 -m unittest discover -s tests -p 'test_pre_push_plan.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -145,7 +150,9 @@ files_touched:
   - tests/test_fidelity.py
   - tests/test_pre_push_plan.py
   - tests/fixtures/fidelity-probes/probe/forbidden.json
-  - tests/fixtures/lean-probe
+  - tests/fixtures/integrity-probes/probe/forbidden.json
+  - scripts/check-proofs.sh
+  - tests/test_check_proofs.py
 depends_on: [1, 2]
 ```
 
@@ -204,7 +211,7 @@ model: sonnet
 tdd: required
 requirements: [R28]
 acceptance:
-  - cmd: python3 -m unittest tests.test_check_proofs_lean -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_check_proofs_lean.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -222,7 +229,7 @@ depends_on: [2]
 - with `--target`, a target proof that is not a single term;
 - a command sequence that differs from `--original`'s.
 
-**`candidate <module> <theorem> <name> <module>...`** imports with initializers disabled. It prints `candidate: type-hash <n>`, where `<n>` is the target type's `Expr.hash`, then checks the target's axioms against the permitted three and walks the target's forbidden closure, reusing Task 2's walk.
+**`candidate <module> <theorem> <name> <module>...`** imports with initializers disabled. It prints `candidate: type-hash <n>`, where `<n>` is the hash of the `repr` of the target type (it sees binder info; `Expr.hash` does not), then checks the target's axioms against the permitted three and walks the target's forbidden closure, reusing Task 2's walk.
 
 Output is one line per refusal, `<mode>: <constant or module>: <reason>`, exit 1. On success it prints `candidate-pre <module> ok` or `candidate <theorem> ok`, exit 0.
 
@@ -240,7 +247,7 @@ model: sonnet
 tdd: required
 requirements: [R16, R17, R29]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker_sandbox -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker_sandbox.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -262,7 +269,7 @@ The API:
 Write the tests RED first:
 
 - `unpack` refusals: a symlink, a hardlink, `../x`, `Mathlib/X.olean`, an overwrite, an over-cap stream;
-- a sandboxed write to `/`, `/dev/shm` and the canary fails while `/tmp` succeeds;
+- a sandboxed write to `/` and the canary fails while `/tmp` succeeds; `/dev/shm` is writable within its 1 MiB tmpfs (R16 mounts a sized tmpfs there) and only a write past the cap fails;
 - a `setsid sleep` survivor is gone after SIGKILL;
 - the self-test is false when bwrap is replaced by `false` (inject via a parameter).
 
@@ -278,7 +285,7 @@ model: sonnet
 tdd: required
 requirements: [R13, R18, R21]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -314,7 +321,7 @@ model: sonnet
 tdd: required
 requirements: [R11, R12, R14, R15, R19]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -346,17 +353,17 @@ Tests, RED first, use a stdlib fake model server on a free port:
 
 **Interfaces:** Consumes Task 7. Produces the HTTP API. Task 9 consumes it.
 
-### Task 9: Client `scripts/worker_client.py` and `worker/fixture/`
+### Task 9: Client `scripts/worker_client.py` and `tests/fixtures/worker-fixture/`
 
 ```yaml-task
 id: 9
-description: Client with health/check/prove/selftest, in-memory sorry, prove --apply, R20 exit codes and messages; selftest per R31 against worker/fixture/ and euclid (R20, R31)
+description: Client with health/check/prove/selftest, in-memory sorry, prove --apply, R20 exit codes and messages; selftest per R31 against tests/fixtures/worker-fixture/ and euclid (R20, R31)
 role: executor
 model: sonnet
 tdd: required
 requirements: [R20, R31]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker_client -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker_client.py' -q
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -364,13 +371,13 @@ max_retries: 3
 files_touched:
   - scripts/worker_client.py
   - tests/test_worker_client.py
-  - worker/fixture
+  - tests/fixtures/worker-fixture
 depends_on: [4, 8]
 ```
 
 Build R20's exit codes and messages verbatim, and R31.
 
-- **`worker/fixture/`.** A core-only project with `forbidden.json` mapping `Nat.add_comm` to `Init.Data.Nat.Basic`, with a known-good proof and a citing candidate.
+- **`tests/fixtures/worker-fixture/` (R11 amended: stage 1 exempts only `tests/fixtures/`).** A core-only project with `forbidden.json` mapping `Nat.add_comm` to `Init.Data.Nat.Basic`, with a known-good proof and a citing candidate.
 - **The client reads the working tree** of `<project>`, omits `challenge/`, and sets the target's body to `sorry` in memory.
 - **`selftest`** calls only `/health` and `/check`, and never requires `model_reachable`.
 
@@ -383,19 +390,53 @@ Tests, RED first, against a stub HTTP server:
 
 **Interfaces:** Consumes Task 4's `euclid/Euclid/Basic.lean` and Task 8's API.
 
-### Task 10: ADR-0006, CLAUDE.md, worker docs and hygiene tests
+### Task 10: Sandbox refactor and self-test follow-ups
 
 ```yaml-task
 id: 10
+description: Clear PLR0913 in worker/sandbox.py with parameter objects, make sandbox.probe bind the probe's directory and route the R21 probe test through it, and meet amended R29 (fixture-based self-test, 90 s budget, crash is a failure, stale /health reports false)
+role: executor
+model: sonnet
+tdd: required
+requirements: [R16, R21, R29]
+acceptance:
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker*.py' -q
+    exit_code: 0
+  - cmd: ruff check --select PLR0913,C901,PLR0912,PLR0915 worker tests/test_worker.py tests/test_worker_sandbox.py
+    exit_code: 0
+  - cmd: make test
+    exit_code: 0
+max_retries: 3
+files_touched:
+  - worker/sandbox.py
+  - worker/pipeline.py
+  - worker/lean_worker.py
+  - tests/test_worker_sandbox.py
+  - tests/test_worker.py
+depends_on: [9]
+```
+
+Spliced in during execution (2026-12-09): Tasks 6 to 8 left eight `sandbox.py` functions over five arguments, which `maintainability-review` holds, and the Task 8 reviews left R29 gaps.
+
+- **PLR0913:** introduce parameter objects (e.g. a run spec bundling argv, binds, timeout and limits) so every call site passes fewer, cohesive things. No `**kwargs`/`*args` and no `noqa`.
+- **Probe:** `sandbox.probe` binds the probe file's directory, as the pipeline binds inputs; `tests/test_worker.py`'s `run_probe` calls `sandbox.probe` and its copied `_PROBE_SCRIPT` is deleted. Keep the mutation check that a writable bind flips the marker assertion.
+- **R29 (amended):** the self-test compiles and replays `tests/fixtures/worker-fixture/`'s known-good module instead of the inline fixture; one run has a 90 s total budget; a timeout or exception caches a failed result; `/health` reports `sandbox_ok: false` once the result is over 180 s old. Tests: a test that the refresh loop survives an exception; a stale `/health`; a run over budget.
+
+---
+
+### Task 11: ADR-0006, CLAUDE.md, worker docs and hygiene tests
+
+```yaml-task
+id: 11
 description: ADR-0006 + index (R24), CLAUDE.md (R25), worker/DEPLOY.md and worker/README.md (R11, R26), and tests pinning R19 (no 'workstation'), R22 (no workflow reference) and R23 (imports)
 role: executor
 model: sonnet
 tdd: required
 requirements: [R19, R22, R23, R24, R25, R26]
 acceptance:
-  - cmd: python3 -m unittest tests.test_worker_hygiene -q
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker_hygiene.py' -q
     exit_code: 0
-  - cmd: python3 scripts/claude_md_budget.py CLAUDE.md
+  - cmd: python3 scripts/claude_md_budget.py HEAD
     exit_code: 0
   - cmd: make test
     exit_code: 0
@@ -407,7 +448,7 @@ files_touched:
   - worker/DEPLOY.md
   - worker/README.md
   - tests/test_worker_hygiene.py
-depends_on: [9]
+depends_on: [10]
 ```
 
 **Hygiene tests, written RED first** (the test file exists before the docs):
@@ -419,6 +460,42 @@ depends_on: [9]
 - **R24:** ADR-0006 contains `forbidden.json` and `request-derived code`.
 
 **Byte budget:** CLAUDE.md is 15,784 bytes against a 30,000-byte ceiling, so R25's additions fit. Keep them under 3,000 bytes.
+
+---
+
+### Task 12: Lean locates the target body
+
+```yaml-task
+id: 12
+description: Replace the worker's Python body lexer with a CheckProofs.lean `locate` mode run in the sandbox; the worker splices candidates into Lean's byte range and refuses non-sorry targets at preflight (amended R13)
+role: executor
+model: sonnet
+tdd: required
+requirements: [R13]
+acceptance:
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker*.py' -q
+    exit_code: 0
+  - cmd: python3 -m unittest discover -s tests -p 'test_check_proofs_lean.py' -q
+    exit_code: 0
+  - cmd: make test
+    exit_code: 0
+max_retries: 3
+files_touched:
+  - scripts/CheckProofs.lean
+  - worker/pipeline.py
+  - tests/test_worker.py
+  - tests/test_check_proofs_lean.py
+  - docs/adr/0006-lean-worker.md
+  - worker/README.md
+depends_on: [11]
+```
+
+Spliced in during Phase 3 (2026-12-09): the bug-scan and security re-runs found three successive gaps in the Python lexer that located the target body (trailing comments, raw strings, `s'\ t` char literals), each letting `/check` pass a candidate Lean never compiled. The operator chose to let Lean's parser locate the body.
+
+- **`locate <module> <theorem>`** in `scripts/CheckProofs.lean`: parse the module's commands with Lean's parser (the same parse-without-elaboration path `candidate-pre` uses, which enables initializers for header processing, so the request-built `.olean` initializer scan runs first), find the declaration whose name is the target, and print `locate <theorem> <start> <end> <sorry|other>`: the UTF-8 byte range of the declaration's body (the term after `:=`) and whether it is `sorry` or `by sorry`. Exit 1 with a refusal line when the target is absent or declared more than once.
+- **`worker/pipeline.py`**: delete `_code_view`, `_opaque_span`, `_string_end`, `_raw_string_end`, `_CHAR_LITERAL` and the body search; the pre-flight runs `locate` sandboxed first, refuses at `preflight` on a non-sorry or missing target, and `splice` replaces exactly the returned byte range (bytes, not characters). The splice frame check in `candidate-pre` stays.
+- **Tests**: every bypass found so far (trailing comment, comment holding `:=`, raw string `r"\"`, `s'\ t` char literal, block comment) as Lean-backed regressions through `run_check`, each refused or correctly located, never `pass` for an uncompiled candidate; `locate` unit cases in `tests/test_check_proofs_lean.py` (unicode before the body, `where` clause, docstring, attributes, `by sorry`); a genuine candidate still passes.
+- **Docs**: ADR-0006 and `worker/README.md` describe Lean-side location.
 
 ---
 

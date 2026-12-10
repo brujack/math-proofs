@@ -90,4 +90,4 @@ Runs one Lean file through the same sandbox the pipeline uses. It prints whether
 
 ## Tests
 
-`tests/test_worker.py`, `tests/test_worker_sandbox.py`, `tests/test_worker_client.py` and `tests/test_worker_hygiene.py` run in `make test-python`. They use a fake model server and the core-only fixtures `tests/fixtures/worker-probes/` and `tests/fixtures/worker-fixture/`.
+`tests/test_worker_pipeline.py`, `tests/test_worker_faults.py`, `tests/test_worker_service.py`, `tests/test_worker_sandbox.py`, `tests/test_worker_client.py` and `tests/test_worker_hygiene.py` run in `make test-python`. They use a fake model server and the core-only fixtures `tests/fixtures/worker-probes/` and `tests/fixtures/worker-fixture/`.

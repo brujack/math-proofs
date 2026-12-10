@@ -28,7 +28,7 @@ scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
 tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) and tests/fixtures/fidelity-probes/ (the core-only fidelity probe project), tests/fixtures/worker-probes/ and tests/fixtures/worker-fixture/ (the worker's core-only projects) are the only Lean source outside a project and scripts/CheckProofs.lean;
-                       tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable (a test refuses any other sizing)
+                       tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable and usable CPUs (a test refuses any other sizing); tests/ci_shards.json assigns each test file to a CI shard; tests/worker_support.py holds the fixtures shared by test_worker_{pipeline,faults,service}.py
 tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
 tests/helpers/         shared bats helpers
@@ -48,7 +48,7 @@ make lint            # lint-shell (shellcheck), lint-python (ruff) and lint-work
 make lint-python     # ruff check and format --check; refuses a ruff that is not the pin
 make lint-workflows  # actionlint over the tracked workflow files
 make test-hooks      # bats over tests/scripts (the ci-gate and actionlint-install tests), GIT_* stripped
-make test-python     # unittest discover over tests/, GIT_* stripped
+make test-python     # unittest discover over tests/, GIT_* stripped [PY_SHARD=<name>: one shard of tests/ci_shards.json]
 make build           # lake exe cache get (when the manifest has mathlib), then lake build --wfail [LIB=<Lib>]
 make fidelity        # the statement-fidelity gate: each project proves exactly its reviewed challenge, via lake comparator in bwrap [LIB=<Lib>]
 make check-proofs    # the integrity gate: stage 1, build, then replay, axioms and syntax of every module [LIB=<Lib>]
@@ -88,7 +88,7 @@ Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.
 Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Every checkout sets `persist-credentials: false`.
 
 - `ci.yml` (types `opened, synchronize, reopened`): `lint` (pinned shellcheck, the pinned Python tools, pinned actionlint, then `make lint`) and `secret-scan` (pinned gitleaks).
-- `scripts.yml`: after `.github/actions/install-elan` and the pinned tools (including bats and actionlint), `make lint`, `make test-hooks` and `make test-python` with `CI=true` (bubblewrap is installed before `make test-python`, so `tests/test_fidelity.py` runs the comparator), so a missing lake, pyright, bats or actionlint fails instead of skipping.
+- `scripts.yml`: two jobs, no `if`. `scripts-lint` runs the pinned tools (including bats and actionlint), `make lint` and `make test-hooks` with `CI=true`. `test` is a matrix over the shards of `tests/ci_shards.json` (`worker-pipeline`, `worker-faults`, `worker-service`, `tooling-lean`, `tooling-scripts`; whole files, partitioning `tests/test_*.py`, checked by `tests/test_ci_shards.py`): after `install-elan`, the pinned Python tools and bubblewrap it runs `make test-python PY_SHARD=<shard>` with `CI=true`, so a missing lake, pyright, bats or actionlint fails instead of skipping. The suite took 2061 s unsharded on 2 CPUs; the slowest shard takes 600 s, so the matrix timeout is 25 min. A new test file must be added to a shard.
 - `<project>.yml`: one per project, rendered from `scripts/templates/project.yml`. Edit the template and run `python3 scripts/render_project_files.py --write`, never one copy; without `--write` the renderer reports drift.
 - Each `<project>.yml` installs bubblewrap and runs `make fidelity LIB=<Lib>` (`CI=true`) before `make build LIB=<Lib>`, then `make check-proofs LIB=<Lib>` after it; its `paths` include `scripts/check-proofs.sh`, `scripts/CheckProofs.lean`, `scripts/fidelity.sh`, `scripts/forbidden_tokens.py` and the `integrity-probes` and `fidelity-probes` fixtures.
 - `ci-gate.yml` (types `opened, synchronize, reopened, edited`; runs on drafts and bot PRs): one job, `ci-gate`. It checks the PR title is a Conventional Commit, then runs `scripts/ci-gate.sh`, which waits for every check run on the PR head SHA and for each context in `.github/required-status-checks`, and fails closed (ADR-0003). It runs the head's own copy of the script and merges nothing; no workflow holds a write token. It is the only workflow that fires on `edited`, and none fires on `ready_for_review` or `labeled`.

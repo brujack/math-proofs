@@ -157,10 +157,31 @@ class HardeningTest(unittest.TestCase):
                 self.assertIn("sha256sum -c", shell[0]["run"])
 
 
+# The shard reaches the run line through env, not an expression in `run` (repo-wide policy).
+TEST_PYTHON_RUN = 'make test-python PY_SHARD="${SHARD}"'
+MATRIX_SHARD_ENV = "${{ matrix.shard }}"
+# The matrix job's timeout: about 2.5x its slowest shard (tooling-lean, 600 s measured
+# 2026-12-09 under taskset -c 0,1), and well under ci-gate's 80 minutes.
+MATRIX_TIMEOUT_MINUTES = 25
+
+
 class ScriptsWorkflowTest(unittest.TestCase):
+    """scripts.yml has two jobs: `scripts-lint` (lint and hook tests) and the sharded
+    `test` matrix (make test-python). The split is by job, since no step may carry `if`."""
+
     def setUp(self) -> None:
         self.wf = load("scripts.yml")
-        self.steps = steps_of(self.wf, "test")
+        self.steps = steps_of(self.wf, "scripts-lint")
+        self.matrix_steps = steps_of(self.wf, "test")
+
+    def test_jobs_are_exactly_scripts_lint_and_test(self) -> None:
+        self.assertEqual(set(self.wf["jobs"]), {"scripts-lint", "test"})
+
+    def test_no_job_name_collides_with_a_required_context(self) -> None:
+        names = {job.get("name", key) for key, job in self.wf["jobs"].items()} | set(
+            self.wf["jobs"]
+        )
+        self.assertEqual(names & set(required_contexts()), set())
 
     def test_paths_are_exactly_r14_in_order(self) -> None:
         self.assertEqual(self.wf[TRIGGER_KEY]["pull_request"]["paths"], R14_PATHS)
@@ -170,29 +191,58 @@ class ScriptsWorkflowTest(unittest.TestCase):
         self.assertEqual(list(trigger), ["pull_request"])
         self.assertEqual(trigger["pull_request"]["branches"], ["master"])
 
-    def test_install_elan_precedes_test_python(self) -> None:
-        elan = index_exact(self.steps, "uses", "./.github/actions/install-elan")
-        self.assertLess(elan, index_exact(self.steps, "run", "make test-python"))
+    def test_matrix_job_runs_its_shard(self) -> None:
+        step = self.matrix_steps[index_exact(self.matrix_steps, "run", TEST_PYTHON_RUN)]
+        self.assertEqual(str(step.get("env", {}).get("CI")).lower(), "true")
+        self.assertEqual(step["env"]["SHARD"], MATRIX_SHARD_ENV)
 
-    def test_test_python_runs_with_ci_set(self) -> None:
-        step = self.steps[index_exact(self.steps, "run", "make test-python")]
-        env = {
-            **self.wf.get("env", {}),
-            **self.wf["jobs"]["test"].get("env", {}),
-            **step.get("env", {}),
-        }
-        self.assertEqual(str(env.get("CI")).lower(), "true")
+    def test_matrix_does_not_fail_fast(self) -> None:
+        strategy = self.wf["jobs"]["test"]["strategy"]
+        self.assertIs(strategy["fail-fast"], False)
+        self.assertEqual(list(strategy), ["fail-fast", "matrix"])
+        self.assertEqual(list(strategy["matrix"]), ["shard"])
 
-    def test_pip_install_precedes_lint_and_test_python(self) -> None:
+    def test_matrix_job_installs_elan_pip_and_bubblewrap_before_test_python(
+        self,
+    ) -> None:
+        run = index_exact(self.matrix_steps, "run", TEST_PYTHON_RUN)
+        elan = index_exact(self.matrix_steps, "uses", "./.github/actions/install-elan")
+        pip = index_exact(self.matrix_steps, "run", PIP_INSTALL)
+        apt = index_exact(
+            self.matrix_steps, "run", "sudo apt-get install -y bubblewrap"
+        )
+        self.assertLess(elan, run)
+        self.assertLess(pip, run)
+        self.assertLess(apt, run)
+
+    def test_lint_job_runs_lint_and_hook_tests_but_not_python_tests(self) -> None:
+        index_exact(self.steps, "run", "make lint")
+        index_exact(self.steps, "run", "make test-hooks")
+        runs = "\n".join(str(s.get("run", "")) for s in self.steps)
+        self.assertNotIn("make test-python", runs)
+
+    def test_matrix_job_runs_no_lint_or_hooks(self) -> None:
+        runs = "\n".join(str(s.get("run", "")) for s in self.matrix_steps)
+        self.assertNotIn("make lint", runs)
+        self.assertNotIn("make test-hooks", runs)
+
+    def test_pip_install_precedes_lint(self) -> None:
         pip = index_exact(self.steps, "run", PIP_INSTALL)
         self.assertLess(pip, index_exact(self.steps, "run", "make lint"))
-        self.assertLess(pip, index_exact(self.steps, "run", "make test-python"))
 
-    def test_job_is_least_privilege_with_timeout(self) -> None:
+    def test_jobs_are_least_privilege_with_timeout(self) -> None:
         self.assertEqual(self.wf["permissions"], {})
-        job = self.wf["jobs"]["test"]
-        self.assertEqual(job["permissions"], {"contents": "read"})
-        self.assertIn("timeout-minutes", job)
+        for name in ("scripts-lint", "test"):
+            job = self.wf["jobs"][name]
+            with self.subTest(job=name):
+                self.assertEqual(job["permissions"], {"contents": "read"})
+                self.assertIn("timeout-minutes", job)
+
+    def test_matrix_timeout_leaves_margin_and_stays_under_ci_gate(self) -> None:
+        self.assertEqual(
+            self.wf["jobs"]["test"]["timeout-minutes"], MATRIX_TIMEOUT_MINUTES
+        )
+        self.assertLess(MATRIX_TIMEOUT_MINUTES, 80)
 
     def test_actionlint_installed_before_make_lint(self) -> None:
         i = index_containing(self.steps, "scripts/install-actionlint.sh")
@@ -223,13 +273,10 @@ class ScriptsWorkflowTest(unittest.TestCase):
             str(self.steps[hooks].get("env", {}).get("CI")).lower(), "true"
         )
 
-    def test_bubblewrap_installed_before_test_python(self) -> None:
-        apt = index_exact(self.steps, "run", "sudo apt-get install -y bubblewrap")
-        self.assertLess(apt, index_exact(self.steps, "run", "make test-python"))
-
     def test_does_not_run_build(self) -> None:
-        runs = "\n".join(str(s.get("run", "")) for s in self.steps)
-        self.assertNotRegex(runs, r"(?m)^\s*make (build|test)\s*$")
+        for steps in (self.steps, self.matrix_steps):
+            runs = "\n".join(str(s.get("run", "")) for s in steps)
+            self.assertNotRegex(runs, r"(?m)^\s*make (build|test)\s*$")
 
 
 class CiWorkflowTest(unittest.TestCase):

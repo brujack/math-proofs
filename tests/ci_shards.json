@@ -1,0 +1,35 @@
+{
+  "worker-pipeline": [
+    "test_worker_pipeline.py"
+  ],
+  "worker-faults": [
+    "test_worker_faults.py"
+  ],
+  "worker-service": [
+    "test_worker_service.py"
+  ],
+  "tooling-lean": [
+    "test_check_proofs_lean.py"
+  ],
+  "tooling-scripts": [
+    "test_check_project_readmes.py",
+    "test_check_proofs.py",
+    "test_ci_shards.py",
+    "test_claude_md_budget.py",
+    "test_fidelity.py",
+    "test_forbidden_tokens.py",
+    "test_lean_pool.py",
+    "test_lint_python.py",
+    "test_lint_workflows.py",
+    "test_make_build.py",
+    "test_make_test_hooks.py",
+    "test_pre_push_plan.py",
+    "test_project_readmes.py",
+    "test_render_project_files.py",
+    "test_root_pyright_scope.py",
+    "test_worker_client.py",
+    "test_worker_hygiene.py",
+    "test_worker_sandbox.py",
+    "test_workflows.py"
+  ]
+}

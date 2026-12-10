@@ -101,8 +101,20 @@ build:
 	elif [[ "$${mathlib_rc}" -ne 1 ]]; then exit "$${mathlib_rc}"; fi; \
 	$(LAKE) build --wfail $(LIB)
 
+# PY_SHARD=<name> runs only that shard of tests/ci_shards.json, one discover per file,
+# and fails if any file fails; an unknown shard or a missing file fails before any test.
 test-python:
+ifeq ($(PY_SHARD),)
 	$(NOGIT) python3 -m unittest discover -s tests -p 'test_*.py'
+else
+	@files="$$($(NOGIT) python3 tests/ci_shard_files.py '$(PY_SHARD)')" || exit 1; \
+	rc=0; \
+	for f in $$files; do \
+	  printf 'test-python: shard %s: %s\n' '$(PY_SHARD)' "$$f"; \
+	  $(NOGIT) python3 -m unittest discover -s tests -p "$$f" || rc=1; \
+	done; \
+	exit "$$rc"
+endif
 
 # Outside CI a missing, broken or too-old bats degrades with the remedy named, so a
 # machine without it can still commit. In CI the first `--version` line must be exactly

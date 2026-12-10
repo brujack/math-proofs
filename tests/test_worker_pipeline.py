@@ -670,22 +670,35 @@ class ContextTest(unittest.TestCase):
 class RequestRefusalTest(PipelineCase):
     """Refusals at step `request` through the whole entry point, before Lean runs."""
 
-    def refused_at_request(self, req: dict, detail: str, **kw: object) -> None:
-        got = pipeline.run_check(self.ctx, req, self.roots, **kw)  # type: ignore[arg-type]
+    def refused_at_request(
+        self,
+        req: dict,
+        detail: str,
+        roots: frozenset[str] | None = None,
+        **kw: object,
+    ) -> None:
+        roots = self.roots if roots is None else roots
+        got = pipeline.run_check(self.ctx, req, roots, **kw)  # type: ignore[arg-type]
         self.assertIsNone(assertion(got, "request", detail))
         self.assertEqual(self.jobs(), [])
 
     def test_mathlib_and_batteries_are_refused(self) -> None:
-        for name in ("mathlib", "batteries"):
-            with self.subTest(project=name):
-                lib = name.capitalize()
-                files = {
-                    "forbidden.json": '{"forbidden": {}}',
-                    f"{lib}/Main.lean": "theorem headline : True := sorry\n",
-                }
-                self.refused_at_request(
-                    request(files, module=f"{lib}.Main", project=name), ""
-                )
+        # Mathlib is a reserved name; Batteries is refused as a module root on the
+        # worker's LEAN_PATH. The path is built here rather than read from this
+        # checkout's .lake/packages, which CI's Python shards never fetch.
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Batteries").mkdir()
+            roots = self.roots | pipeline.lean_path_roots(tmp)
+            for name in ("mathlib", "batteries"):
+                with self.subTest(project=name):
+                    lib = name.capitalize()
+                    files = {
+                        "forbidden.json": '{"forbidden": {}}',
+                        f"{lib}/Main.lean": "theorem headline : True := sorry\n",
+                    }
+                    self.refused_at_request(
+                        request(files, module=f"{lib}.Main", project=name), "", roots
+                    )
 
     def test_skip_kernel_tc_in_a_request_file_is_refused(self) -> None:
         files = fixture_files("Main")

@@ -28,6 +28,10 @@
 .env.*
 !.env.example
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Lean / Lake build output and fetched dependencies
 .lake/
 .venv/

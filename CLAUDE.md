@@ -17,7 +17,7 @@ scripts/               check_project_readmes.py (checker), forbidden_tokens.py (
                        loader for the renderer and planner), hooks (pre-commit, pre-push, commit-msg)
 scripts/ci-gate.sh     the merge gate: waits for every check run on a PR head (ci-gate.yml runs it)
 scripts/check-proofs.sh   the proof-integrity gate (make check-proofs): stage 1, build, then replay, axioms and syntax per module, forbidden-names per library and forbidden per module
-scripts/CheckProofs.lean  the Lean program check-proofs.sh, fidelity.sh and the worker run (modes replay, axioms, syntax, challenge, challenge-pre, forbidden, forbidden-names, candidate-pre, candidate)
+scripts/CheckProofs.lean  the Lean program check-proofs.sh, fidelity.sh and the worker run (modes replay, axioms, syntax, challenge, challenge-pre, forbidden, forbidden-names, candidate-pre, candidate, locate)
 scripts/fidelity.sh    the statement-fidelity gate (make fidelity): preflight, challenge checks, then lake comparator in bwrap
 <project>/challenge/   <Lib>Challenge.lean, the operator-reviewed headline statements; <project>/comparator.json beside it
 <project>/forbidden.json  the reviewed citation ban: constants a proof of that project may not reach (stage 1 requires one per project)
@@ -64,7 +64,7 @@ Root Python tooling is pinned in `requirements-dev.txt` (ruff 0.17.4, pyright 1.
 ## Citation ban and the Lean worker
 
 - `<project>/forbidden.json` is `{"forbidden": {<constant>: <declaring module>}}`. `make check-proofs` runs `scripts/CheckProofs.lean`'s `forbidden-names` mode (each listed constant must exist in its module) and its `forbidden` mode (no module's constants may reach a listed one, walked through the transitive closure). A change to a `forbidden.json` is a reviewed file like a challenge (ADR-0006).
-- `CheckProofs.lean`'s `candidate-pre` and `candidate` modes serve the worker: `candidate-pre` is an advisory pre-pass, `candidate` checks the target's type, axioms and forbidden closure. Each prints `<mode>: <constant or module>: <reason>` per refusal and exits 1.
+- `CheckProofs.lean`'s `locate`, `candidate-pre` and `candidate` modes serve the worker: `locate` gives the byte range of the target's body (the worker splices there; no Python lexer), `candidate-pre` is an advisory pre-pass, `candidate` checks the target's type, axioms and forbidden closure. Each prints `<mode>: <constant or module>: <reason>` per refusal and exits 1.
 - `worker/` is a deployed checking service (ADR-0006); a `pass` certifies the target only, and anything it closes still goes through `make fidelity` and `make check-proofs`. Read `worker/README.md` before using it and `worker/DEPLOY.md` before changing it.
 - `scripts/worker_client.py` reads `MATH_PROOFS_WORKER_URL` (default `http://127.0.0.1:8082`). `worker_client.py prove` blocks for the whole job: run it in the background. `check` and `prove` never write the tree; `prove --apply` is the one write.
 - No workflow names `MATH_PROOFS_WORKER_URL`, `lean_worker` or `8082`, and nothing in `worker/` or `scripts/worker_client.py` may use a third-party package. `tests/test_worker_hygiene.py` pins both.

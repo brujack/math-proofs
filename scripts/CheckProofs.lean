@@ -3,6 +3,7 @@ Proof-integrity checks for one module, run as
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax> <Module> [opts]
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> challenge <Module> <name>...
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> challenge-pre <Module> <name>...
+  lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> locate <Module> <theorem>
 
 * `replay`: replays exactly `<Module>`'s constants through the kernel. An exact-name copy of
   `replayFromImports` from the toolchain's `LeanChecker.lean` (which looks modules up by prefix).
@@ -44,7 +45,13 @@ Proof-integrity checks for one module, run as
   macro, an initializer or an attribute is refused before any importer is parsed), and the
   initializer scan below. bwrap bounds the rest.
 
-* the initializer scan: before `syntax`, `challenge`, `challenge-pre` and `candidate-pre` enable
+* `locate <Module> <theorem>` (R13): where the worker splices a candidate. Parses `<Module>` like
+  `candidate-pre` (no command elaborated) and prints `locate <theorem> <start> <end> <sorry|other>`,
+  the UTF-8 byte range of the target's body term and whether it is `sorry` or `by sorry`, then
+  `locate-line <theorem> <line>`, the line of its `theorem` or `lemma` keyword. A target declared
+  0 or 2+ times, a non-`:=` value or a CRLF file is refused as `locate: <theorem>: <reason>`.
+
+* the initializer scan: before `syntax`, `challenge`, `challenge-pre`, `candidate-pre` and `locate` enable
   initializers, the import closure is read (`readModuleDataParts`, which runs nothing) and a module
   whose `.olean` lies under `<root>/.lake/build/lib/lean` and carries a `regularInitAttr` or
   `builtinInitAttr` entry is refused, as `<mode>: <module>: imports <M>, which registers an
@@ -1334,9 +1341,9 @@ unsafe def refusesInitializerImport (root : String) (mode : String) (module : Na
 /-- Lake puts required packages before the root package on `LEAN_PATH`, so a lookup by module
 name can resolve to a package's module of the same name. Bind the module to the project by path
 instead: its `.olean` must lie under `<root>/.lake/build/lib/lean/` and, for the source modes, its
-source under `<src>/`. `syntax` and the `-pre` modes read source only, so a module with no `.olean`
+source under `<src>/`. `syntax`, `locate` and the `-pre` modes read source only, so a module with no `.olean`
 (not built, or built beside an unbuilt sibling) is still parsed; any `.olean` that does exist must
-be the project's. The candidate modes print each refusal as `<mode>: <module>: <reason>` on stdout
+be the project's. The candidate modes and `locate` print each refusal as `<mode>: <module>: <reason>` on stdout
 (R28); the others keep their `check-proofs:` line on stderr. -/
 def requireInProject (root src : String) (mode : String) (module : Name) : IO Bool := do
   let isCandidate := mode == "candidate" || mode == "candidate-pre" || mode == "locate"

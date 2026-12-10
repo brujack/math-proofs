@@ -528,7 +528,7 @@ def _located(res: sandbox.RunResult, theorem: str) -> Located | None:
 
 def _locate(run: _Run, module: str, theorem: str, size: int) -> Located:
     """Ask Lean where the target's body is (CheckProofs.lean `locate`, in the sandbox,
-    initializers off). A refusal, a target that is not a `sorry` stub and a range outside
+    after the initializer scan). A refusal, a target that is not a `sorry` stub and a range outside
     the file are all refused at `preflight`."""
     res = run.check_mode("preflight", "locate", module, theorem)
     located = _located(res, theorem)

@@ -445,6 +445,69 @@ class SpliceTest(unittest.TestCase):
         self.assertEqual(spliced, text.replace(":= sorry", ":= rfl", 1))
 
 
+class _LocateRun:
+    """Stands in for the pipeline's `_Run`: `check_mode` returns the canned result."""
+
+    def __init__(self, result: "sandbox.RunResult") -> None:
+        self.result = result
+
+    def check_mode(self, *_args: str) -> "sandbox.RunResult":
+        return self.result
+
+
+def _locate_output(*lines: str, rc: int = 0) -> "sandbox.RunResult":
+    return sandbox.RunResult(rc, "".join(f"{x}\n" for x in lines).encode(), b"")
+
+
+class LocateOutputTest(unittest.TestCase):
+    """`_locate` accepts only `locate`'s exact two lines, exit 0, for the asked theorem,
+    with a range inside the file."""
+
+    TEXT = "theorem t : 2 = 2 := sorry\n\ntheorem c : 3 = 3 := sorry\n"
+    GOOD = ("locate t 21 26 sorry", "locate-line t 1")
+
+    def locate(self, result: "sandbox.RunResult") -> "pipeline.Located":
+        size = len(self.TEXT.encode("utf-8"))
+        return pipeline._locate(_LocateRun(result), "M", "t", size)  # type: ignore[arg-type]
+
+    def refused(self, result: "sandbox.RunResult") -> None:
+        with self.assertRaises(pipeline.Refused) as ctx:
+            self.locate(result)
+        self.assertEqual(ctx.exception.step, "preflight")
+
+    def test_a_valid_result_splices_to_the_exact_bytes(self) -> None:
+        located = self.locate(_locate_output(*self.GOOD))
+        self.assertEqual(located, pipeline.Located(21, 26, True, 1))
+        spliced, _ = pipeline.splice(self.TEXT, located, "rfl")
+        self.assertEqual(
+            spliced, "theorem t : 2 = 2 := rfl\n\ntheorem c : 3 = 3 := sorry\n"
+        )
+
+    def test_a_nonzero_exit_is_refused_whatever_it_printed(self) -> None:
+        self.refused(_locate_output(*self.GOOD, rc=1))
+
+    def test_three_lines_are_refused(self) -> None:
+        self.refused(_locate_output(*self.GOOD, "locate-line t 1"))
+
+    def test_one_line_is_refused(self) -> None:
+        self.refused(_locate_output(self.GOOD[0]))
+
+    def test_a_wrong_theorem_in_the_locate_line_is_refused(self) -> None:
+        self.refused(_locate_output("locate u 21 26 sorry", self.GOOD[1]))
+
+    def test_a_wrong_theorem_in_the_locate_line_line_is_refused(self) -> None:
+        self.refused(_locate_output(self.GOOD[0], "locate-line u 1"))
+
+    def test_an_end_past_the_file_is_refused(self) -> None:
+        size = len(self.TEXT.encode("utf-8"))
+        self.refused(_locate_output(f"locate t 21 {size + 1} sorry", self.GOOD[1]))
+
+    def test_an_end_at_the_file_size_is_accepted(self) -> None:
+        size = len(self.TEXT.encode("utf-8"))
+        located = self.locate(_locate_output(f"locate t 21 {size} sorry", self.GOOD[1]))
+        self.assertEqual(located.end, size)
+
+
 class LineEndingTest(unittest.TestCase):
     def test_crlf_is_read_as_lf_as_lean_reads_it(self) -> None:
         self.assertEqual(pipeline._lf("a\r\nb\r\n"), "a\nb\n")

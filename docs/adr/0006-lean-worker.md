@@ -69,6 +69,7 @@ The worker builds code it does not trust. The rule is that no check process acce
 - A kernel or bwrap escape defeats containment. The self-test and the unit's properties are the monitor, not a proof.
 - A Mathlib proof of a banned result through no listed constant. The operator's review covers it.
 - Any host on the LAN can reach `:8082`; the operator chose no firewall restriction (2026-12-08). Containment and the request caps carry that exposure.
+- llama-server listens on `0.0.0.0:8081` and `[::]:8081`, so any host on the LAN can reach the raw model without passing through the worker; the operator kept it LAN-reachable (2026-12-10). The worker uses it at `127.0.0.1:8081`. Nothing on `:8081` runs Lean or touches a checkout.
 
 ## Consequences
 

@@ -1,83 +1,133 @@
-# D3: the worker's prove loop, with lemma grounding
+# D3: an agentic `/prove` with sandboxed tools
 
 - **Sub-project:** D3, the follow-up to D (`2026-12-08-euclid-and-lean-worker-design.md`)
-- **Scope:** `worker/lean_worker.py`, `worker/pipeline.py`, `scripts/CheckProofs.lean`, `worker/settings.json`, the worker's tests and docs
+- **Scope:** `worker/`, `scripts/CheckProofs.lean`, `scripts/worker_client.py`, a new `worker/bench/` goal set, their tests and docs
+- **Path:** agreed by math-proofs and ai-config on 2026-12-10, after the operator delegated it ("you guys work out the best path forward"). It is recorded in ai-config `docs/knowledge/math-proofs-local-worker-endpoint.md` under "Path agreed". This spec still needs the operator's approval.
 
 ## Problem
 
-The goal of D was a worker that proves goals with the local model. The worker is deployed at `9e0b4a06` on `workstation`, and checks V2–V6 passed. But in V6 the worker's model closed only the eight trivial theorems in `euclid/Euclid/Basic.lean`. The two real ones stayed `open` after 8 attempts each: `Euclid.exists_prime_gt` (twice, in context and alone in its file) and `Euclid.infinite_primes`. The proofs merged in PR1 were written by a Claude session, not by the worker.
+D's worker is deployed at `9e0b4a06` on `workstation`, and its V2–V6 checks passed. But its model, `qwen4:35b-a3b` at `reasoning_effort: low`, never proved Euclid itself. Both non-trivial theorems, `Euclid.exists_prime_gt` and `Euclid.infinite_primes`, stayed `open` after 8 attempts each in V6. The proofs merged in PR1 were written by a Claude session.
 
-## What the attempts show
+## Evidence (2026-12-10)
 
-On 2026-12-10 a harness in the session scratchpad replayed the worker's own prove loop. It used the same prompt (`build_prompt`), settings (`worker/settings.json`), proof extraction (`extract_proof`) and candidate-token filter. Each candidate went to the deployed worker's `POST /check`, and every model reply and refusal detail was logged. The model is `qwen4:35b-a3b` at `http://workstation.home.conecrazy.ca:8081`. Population: one model on one host, two goals, 8 attempts per goal per variant, one run per variant. Each figure below is a single run, not a rate.
+**Population.** All of these runs used:
 
-The four attempts of the deployed loop on `Euclid.exists_prime_gt` failed like this:
+- one model, `qwen4:35b-a3b` at `reasoning_effort: low`;
+- one host, the deployed worker's `POST /check` on `workstation`;
+- two goals, Euclid's two non-trivial theorems.
 
-- Two replies repeated the whole `theorem Euclid.exists_prime_gt … := by …` declaration, so the pre-pass saw the theorem declared twice.
-- One reply was a tactic block with no leading `by`. Its mathematics was right.
-- One had real errors, for example `Nat.lt_or_ge` used the wrong way round.
+Each arm ran outside the worker, in a session-scratchpad harness that copies the worker's prompt, settings, proof extraction and candidate-token filter. These figures cover Euclid on this model only. Euclid is probably the most-trained theorem in existence, so they show that the loop works, not that the model can prove in general (see R12).
 
-Once the formatting was fixed, every failure was a wrong Mathlib name or signature:
+**How the one-shot loop fails.** In the deployed loop's own failures, 2 of 4 replies repeated the whole `theorem … :=` line, and 1 left out `by`. With those fixed, every remaining failure was a Mathlib name or signature: invented names (`Nat.dvd_sub'`, `Nat.minFacPrime`, `Set.infinite_of_forall_exists_gt`), a wrong argument to `Nat.dvd_factorial`, or the `.mp`/`.mpr` direction of `Nat.dvd_add_iff_left`/`_right`. The model's outline was right every time, and it never cited a banned lemma.
 
-- names that do not exist: `Nat.dvd_sub'`, `Nat.minFacPrime`, `Set.infinite_of_forall_exists_gt`;
-- the wrong argument to `Nat.dvd_factorial`;
-- the direction of `Nat.dvd_add_iff_left` and `Nat.dvd_add_iff_right`.
+**Ablation**, 3 runs per goal per arm. Each one-shot run had up to 8 attempts, and each agent run up to 20 turns.
 
-The model never cited a banned lemma. Its outline was right every time: take the least prime factor of `n! + 1`.
+| Arm           | What the model gets                                         | `exists_prime_gt`                               | `infinite_primes`                             |
+| ------------- | ----------------------------------------------------------- | ----------------------------------------------- | --------------------------------------------- |
+| deployed (V6) | the worker as merged                                        | 0 of 1 runs                                     | 0 of 1 runs                                   |
+| v5            | prompt rule, header strip, errors only, its previous proof  | 1 of 3 (attempt 7; two runs open after 8)       | 3 of 3 (attempts 2, 2, 2) |
+| v6            | v5 plus a name and signature lookup                         | 3 of 3 (attempts 3, 2, 3)                       | 3 of 3 (attempts 1, 2, 5)                     |
+| agent         | multi-turn conversation with `check` and `signatures` tools | 3 of 3 (9, 3, 4 turns; 4689, 2189, 1977 tokens) | 3 of 3 (4, 5, 2 turns; 1206, 721, 562 tokens) |
 
-| Variant  | Change                                             | `exists_prime_gt`     | `infinite_primes`                                 |
-| -------- | -------------------------------------------------- | --------------------- | ------------------------------------------------- |
-| deployed | none                                               | open, 8 attempts (V6) | open, 8 attempts (V6)                             |
-| v1       | prompt rule and header strip                       | open, 8               | not run                                           |
-| v2       | v1, plus errors-only feedback and signature lookup | open, 8               | open, 8 (the same unknown name 7 times)           |
-| v3       | v2 with `reasoning_effort: high`                   | **pass**, attempt 7   | 2 of 2 `no_proof` at the 16384-token cap; stopped |
-| v4       | v2, plus `by` insertion and the unknown-name list  | **pass**, attempt 5   | **pass**, attempt 3                               |
+The agent called `signatures` in all 6 runs, mostly before its first `check`. It never used a name that does not exist. Every `check` it failed was a type or tactic error, which it fixed within the same conversation.
 
-v4's `exists_prime_gt` proof passed `make fidelity`, `make build` and `make check-proofs` locally (`axioms within {propext, Classical.choice, Quot.sound}`). v4 is the design below. v3 is not: high reasoning effort spent the whole token budget without producing a proof, and the 2026-12 model trial had already recorded the same pattern.
+**Tool calls.** llama-server serves qwen4 with OpenAI-style tool calls. A single probe returned `finish_reason: tool_calls` with valid JSON arguments in 99 completion tokens.
+
+**Lookup environment.** An earlier lookup loaded only the target's imports. That reported names declared earlier in the same module, such as `Euclid.exists_prime_gt`, as `UNKNOWN`. It also reported `.mp`/`.mpr` projections such as `Nat.dvd_one.mp` as `UNKNOWN`: 4 of its 5 `UNKNOWN` verdicts were wrong. The lookup used by v6 and the agent loads the module text before the target, and it resolves a name to its longest existing prefix. A known-answer check gave:
+
+- `Euclid.exists_prime_gt` → `KNOWN`;
+- `Nat.dvd_one.mp` → `KNOWN Nat.dvd_one`;
+- `Set.mem_setOf.mpr` → `KNOWN Set.mem_setOf`;
+- `Nat.dvd_sub'` → `UNKNOWN`, with `Nat.dvd_sub` the first suggestion.
+
+**Models.** ai-config's scoping found that both 2026 Lean-specialist models are agents: Leanstral 1.5 (multi-turn with compiler feedback) and Goedel-Prover-V3 (a bash-tool agent). The whole-proof models that fit a one-shot loop were trained on Lean 4.9-era Mathlib. A one-shot `/prove` could not run either current specialist well, so this design is also the prerequisite for D4's model trial.
 
 ## Design
 
-Every change sits before the pipeline's checks. A candidate still goes through the pre-pass, build, unpack and check steps unchanged, so no change here can make a wrong proof pass.
+`/prove` becomes a conversation. The worker sends the model the target's module (target body `sorry`) and a fixed set of tools. It runs each tool call the model makes, returns the result as a tool message, and repeats. The job ends when a `check` returns `PASS` or when a budget runs out.
 
-1. **Prompt rule.** `build_prompt` adds one paragraph after its instruction line. It tells the model to reply with only the text that replaces `sorry`, not to repeat the `theorem` line, and to start a tactic proof with `by`.
-2. **Header strip.** After `extract_proof`, the worker removes a leading declaration of the target itself: `theorem` or `lemma`, then the target's full name as a whole token, through the first `:=` outside parentheses, brackets and braces. A declaration of any other name is left as it is, and the pre-pass refuses it as before.
-3. **`by` insertion.** After the header strip, a body whose first token is one of a fixed list of tactic keywords gets `by\n  ` put in front of it. A body starting with `by`, `fun`, `⟨`, a name or anything else is left alone.
-4. **Errors-only feedback.** For a `refused:build` result, the next prompt carries only the `error:` blocks of the build detail. A block starts at a line `<path>:<line>:<col>: error:` and runs to the next such line of any severity. When no block parses, the detail is passed on unchanged. The detail cap (`PROMPT_DETAIL_CAP`, 8000 characters) applies to the whole feedback, lookup included.
-5. **Signature lookup.** A new `CheckProofs.lean` mode, `signatures <module> <name>…`. It loads the target module's imports, the environment the candidate elaborates in. For each name it prints either `KNOWN <name> : <type>`, or `UNKNOWN <name>; nearest:` followed by up to 6 lines `<name> : <type>`. Those are existing, non-internal constants in the same namespace, ordered by the edit distance of the last name component, then by name. The worker runs it in the sandbox, through the same `check_mode` path as the other modes, only after a `refused:build`. It looks up the qualified names in the candidate (dotted, starting with an upper-case component), deduplicated, sorted and capped at 24. Names listed in the request's `forbidden.json` are never looked up, and any output line naming one is dropped. The lookup has its own timeout, `signatures_timeout_s` in `worker/settings.json`, 120 s. If it fails or times out, the attempt goes on without it and the worker logs a warning. The output is appended to the feedback under a fixed heading.
-6. **Unknown-name list.** Every name the lookup reports `UNKNOWN` is kept for the rest of the job, and every later prompt names them in one fixed sentence.
+### The tools
 
-`/check`, the pre-flight, the `/prove` request and its log format, and the model settings (`reasoning_effort` included) do not change.
+Each tool is a one-shot sandboxed call on the existing bwrap path. Each holds the worker's checker lock, as `/check` does. Nothing persistent runs: no Lean language server, no shell.
+
+1. **`check(proof)`.** The model's text replaces `sorry`, through the existing `/check` pipeline, so its verdict is `/check`'s verdict exactly. Before splicing, the worker removes a leading declaration of the target itself, matching only the target's full name. The result is `PASS`, or `refused:<step>` followed by only the `error:` blocks of the detail, capped at 6000 characters.
+2. **`signatures(names)`.** A new `CheckProofs.lean` mode, `signatures`, elaborates the target module's text before the target (its imports plus its earlier declarations), in a job that builds the target's project imports first, as `/check` does. For each name it finds the longest existing prefix (`Nat.dvd_one.mp` → `Nat.dvd_one`) and prints `KNOWN <name> : <type>`. A name with no existing prefix of two or more components gets `UNKNOWN <name>; nearest:`, followed by up to 6 lines `<name> : <type>`: existing non-internal constants in the same namespace, ordered by edit distance of the last component, then by name. A name listed in the request's `forbidden.json` is never looked up, and any output line naming one as a whole token is dropped.
+
+The `forbidden.json` filter is a courtesy, not part of the ban. The prompt already contains the module source, which can name banned lemmas, for example in a `type_of%` converse. The ban itself is `/check`'s forbidden-closure walk.
+
+### The loop
+
+- **Messages.** The system message names the tools and says to confirm Mathlib names with `signatures` before relying on them and to stop when `check` returns `PASS`. The first user message is the module source with the target's body `sorry`, and the target's name.
+- **Fallback for models without tools.** A reply with no tool call but a ```lean block counts as a `check` of that block. A reply with neither gets one fixed nudge: "Use the tools: call `check` with a proof." This keeps whole-proof models usable.
+- **Budget.** Per job: `max_turns` (24 model calls), `max_checks` (8 `check` runs, the existing `attempts` request field), and `job_timeout_s` (5400). The first limit hit ends the job `open`.
+- **Context.** The worker estimates the conversation's size as characters ÷ 3. When the estimate exceeds `context_budget_tokens` (24000), it drops the oldest tool results, replacing each with "[earlier result dropped]". The system message, the first user message and the last 4 messages are always kept.
+- **Model selection.** `worker/settings.json` names the model alias and the tool protocol (`openai`). The endpoint stays `LEAN_WORKER_MODEL_URL`. Serving a second model means a second llama-server instance with its own URL, which is a terraform_ansible role change (D4).
+
+### What a caller sees
+
+The `/prove` response keeps its `status`, `proof` and top-level fields. Its `log` becomes one entry per model turn: `{"turn", "tool", "outcome", "completion_tokens", "wall_s"}`.
+
+- `tool` is `check`, `signatures`, `text` or `nudge`.
+- For a `signatures` turn, `outcome` is `known=<k> unknown=<u>`, and the entry adds `"lookup_s"`.
+
+The worker journal gets one `log.info` line per turn with the same fields, plus the `UNKNOWN` names. `worker_client.py prove` prints the log. Its client-side timeout becomes `job_timeout_s` plus 600 s, read from the same constant the worker validates.
+
+### The goal set
+
+`worker/bench/goals.json` holds 12 goals. Each is a request the worker accepts as it is: a one-module project whose single theorem has body `sorry`, with a `forbidden.json` that bans the Mathlib lemma it restates, so citing it is refused. The goals are current-Mathlib statements, none a textbook-famous theorem:
+
+- 4 elementary number theory: divisibility, gcd, primes, `Nat.factorial`;
+- 3 finite sums or products over `Finset.range`;
+- 3 order or inequality facts on `ℕ`, `ℤ` or `ℝ`;
+- 2 set or function facts: images, injectivity.
+
+`scripts/worker_bench.py` runs `prove` on each goal against `MATH_PROOFS_WORKER_URL`, one at a time. It writes a Markdown table to stdout: goal, status, turns, checks, completion tokens, wall time. No CI job runs it.
 
 ## Testing
 
-TDD in the worker's existing suites, with the fake model server and the core-only fixtures:
+TDD with the fake model server, extended to return scripted tool calls:
 
-- the header strip, the `by` insertion and the errors-only filter, each on its own, with boundary cases;
-- a `/prove` run in which the fake model gives a header-wrapped reply, then a reply with no `by`, then a passing body;
-- a run in which the first build fails on an unknown name, and the next prompt carries the lookup heading and the unknown-name sentence;
-- the `signatures` mode on the `worker-probes` fixture, for a known name, an unknown name and a name listed in `forbidden.json`.
+- each tool's result format;
+- the header strip;
+- each budget limit;
+- the no-tool fallback and the nudge;
+- context trimming;
+- the per-turn log;
+- forbidden filtering.
 
-A new test file joins a CI shard in `tests/ci_shards.json`, and each shard must stay under 10 minutes on 2 CPUs.
+The `signatures` mode is tested on `tests/fixtures/worker-probes/` for:
+
+- a known name;
+- a name declared earlier in the same module;
+- a projection;
+- an unknown name;
+- a banned name.
+
+The new tests go in the `worker-pipeline` or `worker-faults` shard, which have about 2 minutes of headroom. `tooling-lean` measured 9m54s and takes no new file. Every shard stays under 10 minutes on 2 CPUs.
 
 ## Requirements
 
-- **R1.** `[PR1]` `build_prompt`'s text always contains this paragraph, after the instruction to reply in one ```lean block: "Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the `theorem` line or its signature. A tactic proof starts with `by`."
-- **R2.** `[PR1]` After `extract_proof`, the worker removes a leading `theorem` or `lemma` declaration whose name is exactly the request's `theorem` (as a whole token), through the first `:=` outside `()`, `[]` and `{}`, plus the whitespace after it. A reply that declares any other name is left unchanged.
-- **R3.** `[PR1]` After R2, a body whose first word is one of `have`, `intro`, `intros`, `rintro`, `refine`, `obtain`, `rcases`, `cases`, `induction`, `rw`, `simp`, `exact`, `apply`, `constructor`, `by_contra`, `use`, `omega`, `norm_num`, `calc`, `show`, `unfold`, `suffices`, `contrapose`, `specialize`, `linarith`, `nlinarith`, `decide`, `trivial`, `aesop`, `positivity` gets `by\n  ` put in front of it. Any other body, one starting with `by` included, is unchanged.
-- **R4.** `[PR1]` After a `refused:build` attempt, the next prompt's feedback holds only the build detail's error blocks. A block starts at a line matching `<path>:<line>:<col>: error:` and ends before the next line matching `<path>:<line>:<col>: (error|warning|info):`. When no block parses, the detail is passed on unchanged. The 8000-character `PROMPT_DETAIL_CAP` applies to the whole feedback.
-- **R5.** `[PR1]` `scripts/CheckProofs.lean` has a mode `signatures <module> <name>...` that loads the module's imports. It prints `KNOWN <name> : <type>` for a constant in that environment. For any other name it prints `UNKNOWN <name>; nearest:` and then up to 6 lines `<name> : <type>`: existing non-internal constants with the same namespace prefix, ordered by edit distance of the last component, then by name. It exits 0.
-- **R6.** `[PR1]` After a `refused:build` attempt, the worker runs the `signatures` mode in the sandbox through `check_mode`. Its names are the candidate's qualified names (a dotted identifier whose first component starts with an upper-case letter), deduplicated, sorted and capped at 24. Any name listed in the request's `forbidden.json` is removed first. The output is appended to the feedback after the heading "The real Mathlib signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):".
-- **R7.** `[PR1]` The worker drops every `signatures` output line that contains, as a whole token, a constant listed in the request's `forbidden.json`. No prompt ever includes a lookup line naming a listed constant.
-- **R8.** `[PR1]` `worker/settings.json` has `"signatures_timeout_s": 120`. The `signatures` run uses it as its timeout. If it times out, exits non-zero or exceeds the stdout cap, the attempt goes on with no lookup text, and the worker logs a warning that names the attempt.
-- **R9.** `[PR1]` Every name that the lookup reports `UNKNOWN` during a `/prove` job is kept until that job ends. Every later prompt in the same job ends with "These names do not exist in Mathlib; never use them: " followed by the names, sorted, each in backticks, joined by ", ", and a final ".".
-- **R10.** `[PR1]` `POST /check`, the pre-flight, the `POST /prove` request and response schema, and the `/prove` log entry fields are unchanged; `worker/settings.json` keeps `"reasoning_effort": "low"`.
-- **R11.** `[PR1]` Tests cover R1–R9 with the fake model server: R2 on its own target and on a different name; R3 for each listed keyword class and for a body starting with `by`; R4 with and without parseable blocks; a `/prove` run closing after a header-wrapped reply, then a reply with no `by`; a run whose second prompt carries the R6 heading and the R9 sentence; the R5 mode on `tests/fixtures/worker-probes/` for a known name, an unknown name, and a name listed in its `forbidden.json` (absent from the worker's prompt); and the R8 timeout path.
-- **R12.** `[PR1]` `worker/README.md` documents the prove loop's feedback (R1–R9). `docs/adr/0006-lean-worker.md` records the lookup as a sandboxed step that runs only after a build refusal, and the reason forbidden names are filtered out. `CLAUDE.md` names the `signatures` mode among `CheckProofs.lean`'s modes.
+- **R1.** `[PR1]` `POST /prove` runs a conversation: each model call sends the full message list and the tool definitions `check` and `signatures` as OpenAI-style `tools`. Each tool call in a reply is executed and its result appended as a `tool` message with the call's `id`, before the next model call.
+- **R2.** `[PR1]` The `check` tool takes `{"proof": <string>}`. The worker first removes a leading `theorem` or `lemma` declaration whose name is exactly the request's `theorem` (as a whole token), through the first `:=` outside `()`, `[]` and `{}` and the whitespace after it. It then runs the existing `/check` pipeline on the result and returns `PASS`, or `refused:<step>` and a newline followed by only the detail's error blocks, capped at 6000 characters. A block starts at a line matching `<path>:<line>:<col>: error:` and ends before the next line matching `<path>:<line>:<col>: (error|warning|info):`. When no block parses, the detail is returned whole, under the same cap.
+- **R3.** `[PR1]` `scripts/CheckProofs.lean` has a mode `signatures <module> <target> <name>...`. It elaborates the module's text that precedes the target's declaration and its docstring, then prints, for each name: `KNOWN <name> : <type>`, for the longest prefix of the name, of at least two components, that is a constant in that environment; otherwise `UNKNOWN <name>; nearest:`, followed by up to 6 lines `<name> : <type>`: non-internal constants with the same namespace prefix, ordered by edit distance of the last component, then by name. It exits 0.
+- **R4.** `[PR1]` The `signatures` tool takes `{"names": [<string>...]}`. It drops any name listed in the request's `forbidden.json`, keeps at most 24, and runs the R3 mode in the sandbox, in a job that first builds the target's project imports. It removes every output line that contains a listed constant as a whole token, and returns the rest, or `(no output)`.
+- **R5.** `[PR1]` A model reply with no tool call and a ```lean block is executed as a `check` of that block's body. A reply with neither is answered with the user message "Use the tools: call `check` with a proof." Both count as turns.
+- **R6.** `[PR1]` `worker/settings.json` adds `"max_turns": 24`, `"job_timeout_s": 5400`, `"context_budget_tokens": 24000` and `"tool_protocol": "openai"`. A job ends `open` at whichever comes first: 24 model calls, the request's `attempts` `check` runs (1 to 8, default 8), or 5400 s.
+- **R7.** `[PR1]` Before each model call, if the message list's total characters ÷ 3 exceed `context_budget_tokens`, the worker replaces the oldest `tool` message contents with "[earlier result dropped]", one at a time, until the estimate fits or only the system message, the first user message and the last 4 messages remain unchanged.
+- **R8.** `[PR1]` The system message is fixed text. It names the two tools, says to confirm Mathlib names with `signatures` before relying on them, says a `check` proof replaces `sorry` (a tactic proof starts with `by`), and says to stop when `check` returns `PASS`. The first user message contains the target module's source with the target's body `sorry`, and the target's fully qualified name.
+- **R9.** `[PR1]` The `/prove` response's `log` has one entry per model call: `{"turn": n, "tool": <"check" | "signatures" | "text" | "nudge">, "outcome": <string>, "completion_tokens": n, "wall_s": x}`. A `signatures` entry's `outcome` is `known=<k> unknown=<u>` and it adds `"lookup_s": x`. The worker writes one `log.info` line per entry with the same fields and the `UNKNOWN` names. `status`, `proof` and the other response fields keep their R14 meaning.
+- **R10.** `[PR1]` Every tool runs through the existing sandbox path (`_Run.sandboxed`) and holds the worker's checker lock for its duration. No tool starts a process that outlives its call.
+- **R11.** `[PR1]` `scripts/worker_client.py prove` derives its timeout as `job_timeout_s + 600` from `worker/settings.json` and prints each log entry.
+- **R12.** `[PR1]` `worker/bench/goals.json` holds exactly 12 goals: 4 elementary number theory, 3 finite sum or product, 3 order or inequality, 2 set or function. Each is a `/prove` request for a one-module project with one theorem whose body is `sorry` and a `forbidden.json` naming the Mathlib lemma it restates. `scripts/worker_bench.py` runs `prove` on each goal in order against `MATH_PROOFS_WORKER_URL` and prints a Markdown table: goal, status, turns, checks, completion tokens, wall seconds.
+- **R13.** `[PR1]` Tests cover R1–R12 with the fake model server scripted to return tool calls, including: a job that closes after `signatures` then `check`; R2 on its own target and on a different name; R2's error-only filter with and without parseable blocks; each R6 limit ending a job `open`; R5's fallback and nudge; R7 trimming that never drops the system or first user message; the R9 log entries; the R3 mode on `tests/fixtures/worker-probes/` for a known name, an earlier declaration in the same module, a projection, an unknown name and a name listed in its `forbidden.json` (absent from the tool result); and a test that every goal in `worker/bench/goals.json` passes the worker's request validation.
+- **R14.** `[PR1]` `worker/README.md` documents the conversation, the tools, the budgets, the log and the goal set. `docs/adr/0006-lean-worker.md` records the agentic `/prove`, the one-shot-sandbox rule for tools, and that the lookup's forbidden filter is not part of the ban. `CLAUDE.md` names the `signatures` mode, `worker/bench/` and `scripts/worker_bench.py`.
 - **V1.** After the merge, the ansible session redeploys `lean_worker` at the merge SHA. `worker_client.py health` from `claude` shows that SHA with `sandbox_ok: true` and `model_reachable: true`, and `worker_client.py selftest` exits 0.
-- **V2.** On the deployed worker, `worker_client.py prove euclid Euclid.exists_prime_gt` and `worker_client.py prove euclid Euclid.infinite_primes`, run in the background, each return `closed` within 8 attempts. The PR body records each goal's attempts, completion tokens and wall time. The run is repeated once per goal and both results are recorded, because one run is a single draw.
+- **V2.** On the deployed worker, `worker_client.py prove euclid Euclid.exists_prime_gt` and `worker_client.py prove euclid Euclid.infinite_primes`, run in the background 3 times each, close in at least 2 of 3 runs per goal. The PR body records every run's status, turns, checks, completion tokens and wall time.
 - **V3.** Each proof closed in V2, spliced into `euclid/Euclid/Basic.lean`, passes `make fidelity LIB=Euclid`, `make build LIB=Euclid` and `make check-proofs LIB=Euclid` locally. The PR body records the output lines.
-- **V4.** The PR body records the wall time of the `signatures` step in at least one V2 attempt, which must be under `signatures_timeout_s`.
-- **N1.** No change to `/check`'s verdicts: a candidate that `/check` refuses today is refused after this change too.
-- **N2.** No new Python dependency, and no change to the model, its endpoint or `reasoning_effort`.
-- **N3.** The worker writes no file in any working tree, and no prompt names a constant listed in the request's `forbidden.json` through the lookup.
-- **N4.** No goal-specific hint: nothing in the worker names `Euclid`, a Euclid lemma or a goal of any project.
+- **V4.** `scripts/worker_bench.py` runs once against the deployed worker with `qwen4:35b-a3b`. The PR body records its table as the baseline for D4. No pass rate is required.
+- **V5.** The PR body records at least one `signatures` turn's `lookup_s` from the worker journal, and the count of journal warnings from failed tool runs across V2 and V4.
+- **N1.** No change to `/check`'s verdicts: a candidate `/check` refuses today is refused by the `check` tool and by `/check` after this change.
+- **N2.** No new Python dependency; no change to the model, its endpoint, its hardware or `reasoning_effort`.
+- **N3.** No tool runs a shell, a Lean language server or any process that outlives one tool call, and the worker writes no file in any working tree.
+- **N4.** No goal-specific hint: nothing in `worker/` names `Euclid`, a Euclid lemma or a goal of `worker/bench/goals.json`.
+- **N5.** CI never calls the worker or runs `scripts/worker_bench.py`.

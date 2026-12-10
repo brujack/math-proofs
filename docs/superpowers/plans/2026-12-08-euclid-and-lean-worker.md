@@ -463,6 +463,42 @@ depends_on: [10]
 
 ---
 
+### Task 12: Lean locates the target body
+
+```yaml-task
+id: 12
+description: Replace the worker's Python body lexer with a CheckProofs.lean `locate` mode run in the sandbox; the worker splices candidates into Lean's byte range and refuses non-sorry targets at preflight (amended R13)
+role: executor
+model: sonnet
+tdd: required
+requirements: [R13]
+acceptance:
+  - cmd: python3 -m unittest discover -s tests -p 'test_worker*.py' -q
+    exit_code: 0
+  - cmd: python3 -m unittest discover -s tests -p 'test_check_proofs_lean.py' -q
+    exit_code: 0
+  - cmd: make test
+    exit_code: 0
+max_retries: 3
+files_touched:
+  - scripts/CheckProofs.lean
+  - worker/pipeline.py
+  - tests/test_worker.py
+  - tests/test_check_proofs_lean.py
+  - docs/adr/0006-lean-worker.md
+  - worker/README.md
+depends_on: [11]
+```
+
+Spliced in during Phase 3 (2026-12-09): the bug-scan and security re-runs found three successive gaps in the Python lexer that located the target body (trailing comments, raw strings, `s'\ t` char literals), each letting `/check` pass a candidate Lean never compiled. The operator chose to let Lean's parser locate the body.
+
+- **`locate <module> <theorem>`** in `scripts/CheckProofs.lean`: parse the module's commands with Lean's parser (the same parse-without-elaboration path `candidate-pre` uses, initializers off), find the declaration whose name is the target, and print `locate <theorem> <start> <end> <sorry|other>`: the UTF-8 byte range of the declaration's body (the term after `:=`) and whether it is `sorry` or `by sorry`. Exit 1 with a refusal line when the target is absent or declared more than once.
+- **`worker/pipeline.py`**: delete `_code_view`, `_opaque_span`, `_string_end`, `_raw_string_end`, `_CHAR_LITERAL` and the body search; the pre-flight runs `locate` sandboxed first, refuses at `preflight` on a non-sorry or missing target, and `splice` replaces exactly the returned byte range (bytes, not characters). The splice frame check in `candidate-pre` stays.
+- **Tests**: every bypass found so far (trailing comment, comment holding `:=`, raw string `r"\"`, `s'\ t` char literal, block comment) as Lean-backed regressions through `run_check`, each refused or correctly located, never `pass` for an uncompiled candidate; `locate` unit cases in `tests/test_check_proofs_lean.py` (unicode before the body, `where` clause, docstring, attributes, `by sorry`); a genuine candidate still passes.
+- **Docs**: ADR-0006 and `worker/README.md` describe Lean-side location.
+
+---
+
 ## Amendments made at plan time
 
 - **R23** is amended in the spec: the worker is split into `worker/sandbox.py`, `worker/pipeline.py` and `worker/lean_worker.py` for maintainability, and `worker/` is in the bump trigger.

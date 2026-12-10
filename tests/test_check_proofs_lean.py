@@ -1707,6 +1707,209 @@ for _attr in (
     )
 
 
+def locate_case(parts, *, theorem="t", kind="sorry", line=1):
+    """A `locate` case: the source is `prefix + body + suffix` (`parts`), and the program must
+    print the UTF-8 byte range of `body` (not of the characters), its kind and the declaration's
+    line."""
+    prefix, body, suffix = parts
+    start = len(prefix.encode())
+    stop = start + len(body.encode())
+    out = f"locate {theorem} {start} {stop} {kind}\nlocate-line {theorem} {line}\n"
+    check = Check(mode="locate", rc=0, args=(theorem,), exact=out)
+    return unbuilt_case(prefix + body + suffix, check)
+
+
+def locate_refusal(source, reason, *, theorem="t"):
+    check = Check(
+        mode="locate",
+        rc=1,
+        args=(theorem,),
+        exact=f"locate: {theorem}: {reason}\n",
+    )
+    return unbuilt_case(source, check)
+
+
+# The reviewer's payload (Init only): Lean reads `s'\ t` as a difference, so the string that
+# follows opens at `"'` and the body is the application `k (...) sorry`, never a bare `sorry`.
+CHAR_PAYLOAD_HEAD = (
+    "instance : SDiff String := \u27e8fun a _ => a\u27e9\n"
+    'def s\' : String := ""\n'
+    'def t : String := ""\n'
+    "theorem k (_ : Prop) (h : True) : True := h\n\n"
+    "theorem headline : True := "
+)
+CHAR_PAYLOAD_BODY = "k (s'\\ t = \"' := -- \")\n  sorry"
+RAW_HEAD = 'theorem headline (_s : String := r"\\") : True := '
+
+CASES.update(
+    {
+        "locate_sorry_after_unicode": locate_case(
+            (
+                'theorem t : "\u03b1\u03b2\u03b3" = "\u03b1\u03b2\u03b3" := ',
+                "sorry",
+                " -- tail \u2200\n",
+            ),
+        ),
+        "locate_by_sorry": locate_case(
+            (
+                "theorem t : True := ",
+                "by sorry",
+                "\n",
+            )
+        ),
+        "locate_by_newline_sorry": locate_case(
+            (
+                "theorem t : True := ",
+                "by\n  sorry",
+                " -- c\n",
+            )
+        ),
+        "locate_where_clause": locate_case(
+            (
+                "theorem t : True := ",
+                "sorry",
+                "\n  where\n  x : Nat := 0\n",
+            )
+        ),
+        "locate_docstring_and_attribute": locate_case(
+            (
+                "/-- A doc := sorry. -/\n@[simp]\nprivate theorem t : True := ",
+                "sorry",
+                "\n",
+            ),
+            line=3,
+        ),
+        "locate_namespace_qualified": locate_case(
+            (
+                "namespace A\ntheorem t : True := ",
+                "sorry",
+                "\nend A\n",
+            ),
+            theorem="A.t",
+            line=2,
+        ),
+        "locate_dotted_declaration_name": locate_case(
+            (
+                "theorem A.t : True := ",
+                "sorry",
+                "\n",
+            ),
+            theorem="A.t",
+        ),
+        "locate_root_name_in_namespace": locate_case(
+            (
+                "namespace A\ntheorem _root_.t : True := ",
+                "sorry",
+                "\nend A\n",
+            ),
+            line=2,
+        ),
+        "locate_trailing_comment": locate_case(
+            (
+                "theorem t : True := ",
+                "sorry",
+                " -- note := x\n",
+            )
+        ),
+        "locate_block_comment_after_sorry": locate_case(
+            (
+                "theorem t : True := ",
+                "sorry",
+                " /- a /- nested := -/ b -/\n",
+            )
+        ),
+        "locate_comment_before_sorry": locate_case(
+            (
+                "theorem t : True := /- why := -/ ",
+                "sorry",
+                "\n",
+            )
+        ),
+        "locate_rfl_is_other": locate_case(
+            (
+                "theorem t : True := ",
+                "trivial",
+                " -- sorry\n",
+            ),
+            kind="other",
+        ),
+        "locate_sorry_then_tactic_is_other": locate_case(
+            (
+                "theorem t : True := ",
+                "by sorry; trivial",
+                "\n",
+            ),
+            kind="other",
+        ),
+        "locate_parenthesised_sorry_is_other": locate_case(
+            (
+                "theorem t : True := ",
+                "(sorry)",
+                "\n",
+            ),
+            kind="other",
+        ),
+        "locate_sorry_string_is_other": locate_case(
+            (
+                "theorem t : True := ",
+                '"sorry"',
+                "\n",
+            ),
+            kind="other",
+        ),
+        "locate_char_literal_payload": locate_case(
+            (
+                CHAR_PAYLOAD_HEAD,
+                CHAR_PAYLOAD_BODY,
+                ' -- ") trivial\n',
+            ),
+            theorem="headline",
+            kind="other",
+            line=6,
+        ),
+        "locate_raw_string_trigger": locate_case(
+            (
+                RAW_HEAD,
+                "trivial",
+                ' /- "\n  := sorry -- -/\n',
+            ),
+            theorem="headline",
+            kind="other",
+        ),
+        "locate_not_declared": locate_refusal(
+            "theorem u : True := sorry\n", "not declared"
+        ),
+        "locate_declared_twice": locate_refusal(
+            "theorem t : True := sorry\ntheorem t : True := sorry\n",
+            "declared more than once",
+        ),
+        "locate_declared_twice_by_namespace": locate_refusal(
+            "theorem t : True := sorry\nnamespace A\ntheorem _root_.t : True := sorry\nend A\n",
+            "declared more than once",
+        ),
+        "locate_def_is_not_a_theorem": locate_refusal(
+            "def t : Nat := 0\n", "not declared"
+        ),
+        "locate_crlf_is_refused": locate_refusal(
+            "theorem t : True := sorry\r\n", "the file has CRLF line endings"
+        ),
+        "locate_equation_value_is_refused": locate_refusal(
+            "theorem t : \u2200 n : Nat, n = n\n  | _ => rfl\n",
+            "the value is not a `:=` term",
+        ),
+        "locate_needs_one_theorem": unbuilt_case(
+            "theorem t : True := sorry\n",
+            Check(
+                mode="locate",
+                rc=1,
+                args=(),
+                exact="locate: Probe: needs exactly one <theorem> argument\n",
+            ),
+        ),
+    }
+)
+
+
 def clean_env():
     return {k: v for k, v in os.environ.items() if k not in GIT_VARS}
 

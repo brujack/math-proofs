@@ -26,6 +26,10 @@ The unit starts `lean_worker.py` with no arguments. It reads:
 
 Before it serves, the worker runs the sandbox self-test once. It then repeats it every 60 s on a background thread. A request is refused at step `request` with `sandbox unavailable:` when the latest result failed or is older than 180 s.
 
+## Where the target's body is
+
+Lean locates it, not the worker: `scripts/CheckProofs.lean locate <module> <theorem>` parses the module in the sandbox and prints `locate <theorem> <start> <end> <sorry|other>` (UTF-8 byte offsets of the body term), then `locate-line <theorem> <line>`. The worker splices a candidate into exactly that range, and refuses at `preflight` a target that is not declared once or has a body other than `sorry` or `by sorry`. The worker reads the target module's `\r\n` as `\n` first, as Lean does, so the offsets match the file it writes.
+
 ## `settings.json`
 
 | Key                 | Value                                                                  |

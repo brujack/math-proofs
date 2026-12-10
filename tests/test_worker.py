@@ -260,35 +260,20 @@ class ValidateTest(unittest.TestCase):
                 req["candidate"] = cand
                 self.assertRefused(req, "candidate")
 
-    def test_target_body_must_be_sorry(self) -> None:
-        for body in (
-            "sorry",
-            "by sorry",
-            "by\n  sorry",
-            "\n  sorry\n",
-            "sorry -- todo",
-        ):
-            with self.subTest(body=body):
-                req = self.good()
-                req["files"][MAIN] = (
-                    f"theorem headline : ∀ n : Nat, n + 0 = n := {body}\n"
-                )
-                self.assertEqual(self.refusals(req), [])
+    def test_validate_leaves_the_target_body_and_name_to_lean(self) -> None:
         for body in ("rfl", "by simp", "-- sorry\n  rfl", "by sorry; rfl", "sorrys"):
             with self.subTest(body=body):
                 req = self.good()
                 req["files"][MAIN] = (
-                    f"theorem headline : ∀ n : Nat, n + 0 = n := {body}\n"
+                    f"theorem headline : \u2200 n : Nat, n + 0 = n := {body}\n"
                 )
-                self.assertRefused(req, "target")
-
-    def test_target_must_exist_once(self) -> None:
+                self.assertEqual(self.refusals(req), [])
         req = self.good()
         req["theorem"] = "absent"
-        self.assertRefused(req, "target")
+        self.assertEqual(self.refusals(req), [])
         req = self.good()
         req["files"][MAIN] += "\ntheorem headline : True := sorry\n"
-        self.assertRefused(req, "target")
+        self.assertEqual(self.refusals(req), [])
 
     def test_target_module_must_be_a_request_module(self) -> None:
         req = self.good()
@@ -414,10 +399,22 @@ class LeanPathRootsTest(unittest.TestCase):
             self.assertEqual(roots, frozenset())
 
 
+def located_in(
+    text: str, body: str, *, sorry: bool = True, line: int = 1
+) -> "pipeline.Located":
+    """The `Located` Lean would print for `body`, the one occurrence in `text`, in bytes."""
+    start = len(text[: text.index(body)].encode("utf-8"))
+    return pipeline.Located(start, start + len(body.encode("utf-8")), sorry, line)
+
+
 class SpliceTest(unittest.TestCase):
-    def test_the_target_body_is_replaced_by_the_candidate(self) -> None:
+    """`splice` replaces exactly the byte range Lean located, and nothing else."""
+
+    def test_the_located_range_is_replaced_by_the_candidate(self) -> None:
         text = "theorem a : 1 = 1 := sorry\n\ntheorem t : 2 = 2 := by sorry\n\ntheorem c : 3 = 3 := sorry\n"
-        spliced, region = pipeline.splice(text, "t", "rfl")
+        spliced, region = pipeline.splice(
+            text, located_in(text, "by sorry", line=3), "rfl"
+        )
         self.assertEqual(
             spliced,
             "theorem a : 1 = 1 := sorry\n\ntheorem t : 2 = 2 := rfl\n\ntheorem c : 3 = 3 := sorry\n",
@@ -426,90 +423,41 @@ class SpliceTest(unittest.TestCase):
 
     def test_a_multiline_candidate_widens_the_region(self) -> None:
         text = "theorem t : 2 = 2 := sorry\n\ntheorem c : 3 = 3 := sorry\n"
-        spliced, region = pipeline.splice(text, "t", "by\n  skip\n  rfl")
+        spliced, region = pipeline.splice(
+            text, located_in(text, "sorry"), "by\n  skip\n  rfl"
+        )
         self.assertIn("theorem c", spliced)
         self.assertEqual(region, (1, 3))
 
-    def test_a_namespaced_target_matches_by_its_last_component(self) -> None:
-        text = "namespace A\ntheorem t : 2 = 2 := sorry\nend A\n"
-        spliced, _ = pipeline.splice(text, "A.t", "rfl")
-        self.assertEqual(spliced, "namespace A\ntheorem t : 2 = 2 := rfl\nend A\n")
+    def test_the_offsets_are_bytes_not_characters(self) -> None:
+        text = 'theorem t : "\u03b1\u03b2\u03b3" = "\u03b1\u03b2\u03b3" := sorry -- \u2200 tail\n'
+        located = located_in(text, "sorry")
+        self.assertGreater(located.start, text.index("sorry"))
+        spliced, _ = pipeline.splice(text, located, "rfl")
+        self.assertEqual(
+            spliced,
+            'theorem t : "\u03b1\u03b2\u03b3" = "\u03b1\u03b2\u03b3" := rfl -- \u2200 tail\n',
+        )
 
-    def test_the_last_assignment_is_the_body(self) -> None:
-        text = "theorem t (x : Nat := 3) : x = x := sorry\n"
-        spliced, _ = pipeline.splice(text, "t", "rfl")
-        self.assertEqual(spliced, "theorem t (x : Nat := 3) : x = x := rfl\n")
+    def test_text_outside_the_range_is_kept_whatever_it_holds(self) -> None:
+        text = 'theorem t : P := sorry -- sorry := sorry /- " r"\\" -/\n'
+        spliced, _ = pipeline.splice(text, located_in(text, "sorry"), "rfl")
+        self.assertEqual(spliced, text.replace(":= sorry", ":= rfl", 1))
 
-    def test_a_target_that_is_not_sorry_is_an_error(self) -> None:
+
+class LineEndingTest(unittest.TestCase):
+    def test_crlf_is_read_as_lf_as_lean_reads_it(self) -> None:
+        self.assertEqual(pipeline._lf("a\r\nb\r\n"), "a\nb\n")
+
+    def test_a_lone_carriage_return_is_kept(self) -> None:
+        self.assertEqual(pipeline._lf("a\rb"), "a\rb")
+
+    def test_a_line_ending_that_normalises_to_crlf_is_refused(self) -> None:
         with self.assertRaises(ValueError):
-            pipeline.splice("theorem t : 2 = 2 := rfl\n", "t", "rfl")
-
-    def test_a_missing_or_repeated_target_is_an_error(self) -> None:
-        with self.assertRaises(ValueError):
-            pipeline.splice("theorem u : 2 = 2 := sorry\n", "t", "rfl")
-        with self.assertRaises(ValueError):
-            pipeline.splice(
-                "theorem t : 2 = 2 := sorry\ntheorem t : 2 = 2 := sorry\n", "t", "rfl"
-            )
+            pipeline._lf("a\r\r\nb")
 
 
-class TrailingCommentBodyTest(unittest.TestCase):
-    """The target's body is judged with comments and strings blanked (F1)."""
-
-    def spliced(self, text: str, cand: str = "rfl") -> str:
-        return pipeline.splice(text, "t", cand)[0]
-
-    def test_a_trailing_line_comment_is_not_body(self) -> None:
-        self.assertEqual(
-            self.spliced("theorem t : P := sorry -- closes it\n"),
-            "theorem t : P := rfl -- closes it\n",
-        )
-
-    def test_a_by_sorry_with_a_comment_on_the_next_line(self) -> None:
-        text = "theorem t : P := by\n  sorry -- later\n\ntheorem u : Q := sorry\n"
-        self.assertEqual(
-            self.spliced(text),
-            "theorem t : P := rfl -- later\n\ntheorem u : Q := sorry\n",
-        )
-
-    def test_a_trailing_comment_holding_an_assign_is_not_read(self) -> None:
-        self.assertEqual(
-            self.spliced("theorem t : P := sorry -- note: x := y\n"),
-            "theorem t : P := rfl -- note: x := y\n",
-        )
-
-    def test_a_block_comment_after_sorry_is_not_body(self) -> None:
-        text = "theorem t : P := sorry /- a /- nested := -/ b -/\n"
-        self.assertEqual(
-            self.spliced(text), "theorem t : P := rfl /- a /- nested := -/ b -/\n"
-        )
-
-    def test_a_comment_between_assign_and_sorry_is_not_body(self) -> None:
-        self.assertEqual(
-            self.spliced("theorem t : P := /- why -/ sorry\n"),
-            "theorem t : P := rfl\n",
-        )
-
-    def test_sorry_inside_a_string_in_the_statement_is_not_read(self) -> None:
-        text = 'theorem t : "a := sorry" = "b" := sorry -- c\n'
-        self.assertEqual(
-            self.spliced(text), 'theorem t : "a := sorry" = "b" := rfl -- c\n'
-        )
-
-    def test_a_real_body_followed_by_a_comment_is_still_refused(self) -> None:
-        for text in (
-            "theorem t : P := rfl -- sorry\n",
-            "theorem t : P := by simp -- sorry\n",
-            "theorem t : P := by\n  simp /- sorry -/\n",
-            'theorem t : P := "sorry"\n',
-        ):
-            with self.subTest(text=text), self.assertRaises(ValueError):
-                self.spliced(text)
-
-    def test_a_sorry_in_a_comment_alone_is_not_a_sorry_body(self) -> None:
-        with self.assertRaises(ValueError):
-            self.spliced("theorem t : P := -- sorry\n  rfl\n")
-
+class ClientTargetTest(unittest.TestCase):
     def test_a_client_sent_target_with_a_comment_passes_validate(self) -> None:
         from scripts import worker_client
 
@@ -3017,68 +2965,180 @@ class ProbeCliTest(PipelineCase):
         self.assertEqual(rc, 2)
 
 
-class LocateRedosTest(unittest.TestCase):
-    def test_locate_is_linear_on_unclosed_attribute_lines(self) -> None:
-        text = "@[\n" * 350_000 + "theorem t : True := sorry\n"  # about 1 MiB
-        start = time.monotonic()
-        try:
-            pipeline._locate(text, "t")
-        except ValueError:
-            pass  # the verdict is not under test; the time is
-        self.assertLess(time.monotonic() - start, 2.0)
+# Reviewers' bypasses of the old Python lexer. Lean now locates the body, so each is
+# either located correctly (and passes only when the candidate is compiled) or refused.
+CHAR_PAYLOAD = (
+    "instance : SDiff String := \u27e8fun a _ => a\u27e9\n"
+    'def s\' : String := ""\n'
+    'def t : String := ""\n'
+    "theorem k (_ : Prop) (h : True) : True := h\n\n"
+    "theorem headline : True := k (s'\\ t = \"' := -- \")\n"
+    '  sorry -- ") trivial\n'
+)
+RAW_STRING_PAYLOAD = (
+    'theorem headline (_s : String := r"\\") : True := trivial /- "\n  := sorry -- -/\n'
+)
+STATEMENT = "\u2200 n : Nat, n + 0 = n"
+UNCOMPILED = "this is never compiled"
 
-    def test_locate_still_reads_a_one_line_attribute_prefix(self) -> None:
-        text = "@[simp] private theorem t : True := sorry\n"
-        self.assertEqual(pipeline._locate(text, "t").decl_line, 1)
+
+def main_text(text: str) -> dict[str, str]:
+    files = fixture_files("Main")
+    files[MAIN] = text
+    return files
 
 
-class RawStringLexTest(unittest.TestCase):
-    def test_a_raw_string_has_no_escapes(self) -> None:
-        text = 'r"\\" tail'
-        self.assertEqual(pipeline._code_view(text), "_" * 4 + " tail")
+def _locate_cases() -> dict[str, tuple[dict, str | None, str]]:
+    """name -> (request, step, detail needle), step None meaning a pass."""
 
-    def test_a_raw_string_with_hashes_closes_on_the_same_count(self) -> None:
-        for text in ('r#"a"b"#', 'r##"a"#b"##', 'r###"x"##y"###'):
-            with self.subTest(text=text):
-                self.assertEqual(
-                    pipeline._code_view(text + " z"), "_" * len(text) + " z"
+    def headline(tail: str, statement: str = STATEMENT) -> dict[str, str]:
+        return main_text(f"theorem headline : {statement} := {tail}")
+
+    cases: dict[str, tuple[dict, str | None, str]] = {
+        "genuine": (request(fixture_files("Main")), None, ""),
+        "char_literal_payload": (
+            request(main_text(CHAR_PAYLOAD), UNCOMPILED),
+            "preflight",
+            "not `sorry`",
+        ),
+        "raw_string_trigger": (
+            request(main_text(RAW_STRING_PAYLOAD), UNCOMPILED),
+            "preflight",
+            "not `sorry`",
+        ),
+        "trailing_comment": (request(headline("sorry -- closes it\n")), None, ""),
+        "comment_holding_assign": (
+            request(headline("sorry -- note: x := y\n")),
+            None,
+            "",
+        ),
+        "block_comment_after_sorry": (
+            request(headline("sorry /- a /- nested := -/ b -/\n")),
+            None,
+            "",
+        ),
+        "comment_before_sorry": (request(headline("/- why := -/ sorry\n")), None, ""),
+        "by_sorry_on_the_next_line": (
+            request(headline("by\n  sorry -- later\n")),
+            None,
+            "",
+        ),
+        "bytes_after_unicode": (
+            request(
+                headline(
+                    "sorry\n",
+                    f'{STATEMENT} \u2227 "\u03b1\u03b2\u03b3" = "\u03b1\u03b2\u03b3"',
+                ),
+                "fun n => \u27e8Nat.add_zero n, rfl\u27e9",
+            ),
+            None,
+            "",
+        ),
+        "crlf_line_endings": (
+            request(
+                main_text(
+                    f"/-- Doc. -/\r\ntheorem headline : {STATEMENT} :=\r\n  sorry\r\n"
                 )
+            ),
+            None,
+            "",
+        ),
+        "already_proven": (
+            request(headline("fun n => Nat.add_zero n\n"), UNCOMPILED),
+            "preflight",
+            "not `sorry`",
+        ),
+        "not_declared": (
+            request(fixture_files("Main"), theorem="absent"),
+            "preflight",
+            "not declared",
+        ),
+        "declared_twice": (
+            request(
+                main_text(
+                    f"theorem headline : {STATEMENT} := sorry\n"
+                    "theorem headline : True := sorry\n"
+                )
+            ),
+            "preflight",
+            "declared more than once",
+        ),
+        "sorry_then_tactic": (
+            request(headline("by sorry; trivial\n"), UNCOMPILED),
+            "preflight",
+            "not `sorry`",
+        ),
+    }
+    return cases
 
-    def test_a_raw_string_may_hold_a_quote_and_a_comment_opener(self) -> None:
-        text = 'r#"/- " -/"# := sorry'
-        self.assertEqual(pipeline._code_view(text), "_" * 12 + " := sorry")
 
-    def test_an_unterminated_raw_string_runs_to_the_end(self) -> None:
-        self.assertEqual(pipeline._code_view('r#"abc"'), "_" * 7)
+class LeanLocatesBodyTest(PipelineCase):
+    """Amended R13: Lean's parser locates the target's body, so no candidate is spliced
+    anywhere Lean did not read as the body, and no Python lexer decides it."""
 
-    def test_r_inside_an_identifier_is_not_a_raw_string_opener(self) -> None:
-        self.assertEqual(pipeline._code_view('bar"\\" x"'), "bar" + "_" * 6)
-        self.assertEqual(pipeline._code_view('a.r"\\" x"'), "a.r" + "_" * 6)
+    results: dict[str, dict[str, str]]
+    cases: dict[str, tuple[dict, str | None, str]]
 
-    def test_an_ordinary_string_still_escapes(self) -> None:
-        self.assertEqual(pipeline._code_view('"a\\"b" c'), "_" * 6 + " c")
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.cases = _locate_cases()
+        names = list(cls.cases)
+        with ThreadPoolExecutor(max_workers=lean_pool.workers(len(names))) as pool:
+            cls.results = dict(
+                zip(
+                    names,
+                    pool.map(
+                        lambda n: pipeline.run_check(
+                            cls.ctx, cls.cases[n][0], cls.roots
+                        ),
+                        names,
+                    ),
+                    strict=True,
+                )
+            )
 
+    def expect(self, name: str) -> None:
+        _req, step, detail = self.cases[name]
+        self.assertIsNone(assertion(self.results[name], step, detail), name)
 
-class RawStringBypassTest(PipelineCase):
-    HOSTILE = (
-        'theorem headline (_s : String := r"\\") : True := trivial /- "\n'
-        "  := sorry -- -/\n"
-    )
+    def test_a_genuine_candidate_still_passes(self) -> None:
+        self.expect("genuine")
 
-    def test_the_raw_string_trigger_is_refused_at_request(self) -> None:
-        files = fixture_files("Main")
-        files[MAIN] = self.HOSTILE
-        pre = pipeline.preflight(self.ctx, request(files))
-        self.assertIsNone(pre.type_hash)
-        self.assertIsNotNone(pre.refusal)
-        self.assertIsNone(assertion(pre.refusal or {}, "request", "not `sorry`"))
+    def test_the_char_literal_payload_is_never_a_pass(self) -> None:
+        self.expect("char_literal_payload")
+        self.assertNotEqual(self.results["char_literal_payload"], {"status": "pass"})
+
+    def test_the_raw_string_trigger_is_refused_at_preflight(self) -> None:
+        self.expect("raw_string_trigger")
+
+    def test_comments_after_and_before_sorry_are_not_the_body(self) -> None:
+        for name in (
+            "trailing_comment",
+            "comment_holding_assign",
+            "block_comment_after_sorry",
+            "comment_before_sorry",
+            "by_sorry_on_the_next_line",
+        ):
+            with self.subTest(case=name):
+                self.expect(name)
+
+    def test_byte_offsets_survive_unicode_before_the_body(self) -> None:
+        self.expect("bytes_after_unicode")
+
+    def test_crlf_files_are_located_and_pass(self) -> None:
+        self.expect("crlf_line_endings")
+
+    def test_an_already_proven_target_is_refused_at_preflight(self) -> None:
+        self.expect("already_proven")
+        self.expect("sorry_then_tactic")
+
+    def test_a_missing_or_repeated_target_is_refused_at_preflight(self) -> None:
+        self.expect("not_declared")
+        self.expect("declared_twice")
+
+    def test_no_job_directory_is_left(self) -> None:
         self.assertEqual(self.jobs(), [])
-
-    def test_run_check_refuses_the_trigger_without_a_pass(self) -> None:
-        files = fixture_files("Main")
-        files[MAIN] = self.HOSTILE
-        got = pipeline.run_check(self.ctx, request(files), self.roots)
-        self.assertIsNone(assertion(got, "request", "not `sorry`"))
 
 
 class ConnectionLimitTest(ServiceCase):

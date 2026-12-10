@@ -2,7 +2,9 @@
 
 `validate` refuses a malformed or dangerous request at step `request`. `preflight` runs
 the pipeline on the request as posed (the target still `sorry`) and records the target's
-type fingerprint. `check` splices a candidate in and runs the same pipeline.
+type fingerprint. `check` splices a candidate in and runs the same pipeline. Lean
+locates the target's body (`CheckProofs.lean locate`, sandboxed); `splice` replaces
+exactly that byte range, so no Python code decides where the body is.
 
 A pass is a build with no error and no warning inside the target, plus `replay` of every
 built module and `candidate` on the target, each accepted only on its success line on
@@ -47,8 +49,9 @@ IMPORT_RE = re.compile(
     r"^[ \t]*(?:(?:public|meta)[ \t]+)*import[ \t]+(?:all[ \t]+)?([A-Za-z_][\w.']*)",
     re.MULTILINE,
 )
-SORRY_BODY_RE = re.compile(r"\s*(?:by\s+)?sorry\s*")
 TYPE_HASH_RE = re.compile(r"candidate: type-hash ([0-9]+)")
+LOCATE_RE = re.compile(r"locate (\S+) ([0-9]+) ([0-9]+) (sorry|other)")
+LOCATE_LINE_RE = re.compile(r"locate-line (\S+) ([0-9]+)")
 DETAIL_KEEP = 2000
 FIELDS = ("project", "files", "module", "theorem", "candidate")
 
@@ -188,136 +191,25 @@ def lean_path_roots(lean_path: str, checkout: Path | None = None) -> frozenset[s
 
 
 @dataclass(frozen=True)
-class _Target:
+class Located:
+    """Where `CheckProofs.lean locate` found the target's body: UTF-8 byte offsets into
+    the module's file, whether the body is `sorry` or `by sorry`, and the declaration's
+    first line."""
+
+    start: int
+    end: int
+    is_sorry: bool
     decl_line: int
-    body_start: int
-    body_end: int
 
 
-_CHAR_LITERAL = re.compile(r"'(?:[^'\\\n]|\\[^\n][^'\n]*)'")
-
-
-def _block_comment_end(text: str, at: int) -> int:
-    """Index just past the block comment opening at `at`; `/- -/` nests."""
-    depth = 0
-    i = at
-    while i < len(text):
-        if text.startswith("/-", i):
-            depth += 1
-            i += 2
-        elif text.startswith("-/", i):
-            depth -= 1
-            i += 2
-            if depth == 0:
-                return i
-        else:
-            i += 1
-    return len(text)
-
-
-def _string_end(text: str, at: int) -> int:
-    i = at + 1
-    while i < len(text):
-        if text[i] == "\\":
-            i += 2
-        elif text[i] == '"':
-            return i + 1
-        else:
-            i += 1
-    return len(text)
-
-
-_RAW_OPEN = re.compile(r'r(#*)"')
-
-
-def _raw_string_end(text: str, at: int) -> int | None:
-    """Index just past the raw string `r"…"`, `r#"…"#`, … opening at `at`, or None when
-    `at` does not open one. There are no escapes: the closer is `"` and the same count of
-    `#`. An `r` that ends an identifier (`bar"x"`, `a.r"x"`) is not an opener."""
-    if at > 0 and (text[at - 1].isalnum() or text[at - 1] in "_'."):
-        return None
-    opener = _RAW_OPEN.match(text, at)
-    if opener is None:
-        return None
-    closer = '"' + opener.group(1)
-    stop = text.find(closer, opener.end())
-    return len(text) if stop < 0 else stop + len(closer)
-
-
-def _opaque_span(text: str, at: int) -> tuple[int, bool] | None:
-    """(end, is_comment) of the comment, string or character literal starting at `at`."""
-    if text.startswith("--", at):
-        stop = text.find("\n", at)
-        return (len(text) if stop < 0 else stop), True
-    if text.startswith("/-", at):
-        return _block_comment_end(text, at), True
-    if text[at] == '"':
-        return _string_end(text, at), False
-    raw_end = _raw_string_end(text, at) if text[at] == "r" else None
-    if raw_end is not None:
-        return raw_end, False
-    char = _CHAR_LITERAL.match(text, at) if text[at] == "'" else None
-    return (char.end(), False) if char else None
-
-
-def _code_view(text: str) -> str:
-    """`text` with each comment blanked (newlines kept) and each string or character
-    literal turned into `_`: same length and line structure, so indices carry over."""
-    out: list[str] = []
-    i = 0
-    while i < len(text):
-        span = _opaque_span(text, i)
-        if span is None:
-            out.append(text[i])
-            i += 1
-            continue
-        end, is_comment = span
-        chunk = text[i:end]
-        out.append(re.sub(r"[^\n]", " ", chunk) if is_comment else "_" * len(chunk))
-        i = end
-    return "".join(out)
-
-
-def _locate(text: str, theorem: str) -> _Target:
-    """The target's body, judged on the code view: a comment after `sorry` is not body,
-    and a `:=` or `sorry` inside a comment or string is not read. The region ends at the
-    last code character, so a trailing comment survives the splice."""
-    view = _code_view(text)
-    last = theorem.rsplit(".", 1)[-1]
-    decl = re.compile(
-        r"(?m)^[ \t]*(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|nonrec)[ \t]+)*"
-        r"theorem[ \t]+(?:[A-Za-z_][A-Za-z0-9_']*\.)*"
-        + re.escape(last)
-        + r"(?![A-Za-z0-9_'.])"
-    )
-    found = list(decl.finditer(view))
-    if len(found) != 1:
-        raise ValueError(
-            f"target theorem {theorem} is declared {len(found)} times, not once"
-        )
-    m = found[0]
-    stop = re.compile(r"\n(?=\S)").search(view, m.end())
-    end = stop.start() if stop else len(view)
-    segment = view[m.end() : end]
-    k = segment.rfind(":=")
-    if k < 0:
-        raise ValueError(f"target theorem {theorem} has no `:=`")
-    body = segment[k + 2 :]
-    if SORRY_BODY_RE.fullmatch(body) is None:
-        raise ValueError(f"target theorem {theorem}: body is not `sorry` or `by sorry`")
-    start = m.end() + k + 2
-    return _Target(
-        text.count("\n", 0, m.start()) + 1, start, start + len(body.rstrip())
-    )
-
-
-def splice(text: str, theorem: str, candidate: str) -> tuple[str, tuple[int, int]]:
-    """`text` with the target's `sorry` replaced by `candidate`, and the (first, last)
-    line of the target declaration in the result."""
-    t = _locate(text, theorem)
-    out = text[: t.body_start] + " " + candidate + text[t.body_end :]
-    last = out.count("\n", 0, t.body_start + 1 + len(candidate)) + 1
-    return out, (t.decl_line, last)
+def splice(text: str, located: Located, candidate: str) -> tuple[str, tuple[int, int]]:
+    """`text` with exactly the located byte range replaced by `candidate`, and the
+    (first, last) line of the target declaration in the result."""
+    raw = text.encode("utf-8")
+    cand = candidate.encode("utf-8")
+    out = raw[: located.start] + cand + raw[located.end :]
+    last = out.count(b"\n", 0, located.start + len(cand)) + 1
+    return out.decode("utf-8"), (located.decl_line, last)
 
 
 def _module_path(module: str) -> str:
@@ -446,7 +338,6 @@ def _target_findings(files: dict[str, str], module: str, theorem: str) -> list[s
     if checker.LEAN_NAME_RE.fullmatch(theorem) is None:
         return [f"theorem {theorem!r} is not a Lean name"]
     try:
-        _locate(files[_module_path(module)], theorem)
         import_order(files, module)
     except ValueError as exc:
         return [str(exc)]
@@ -623,6 +514,45 @@ def _build_findings(
     return out
 
 
+def _located(res: sandbox.RunResult, theorem: str) -> Located | None:
+    """The one `locate` success the program prints (two exact lines, exit 0), else None."""
+    lines = _text(res.stdout).splitlines()
+    if res.rc != 0 or len(lines) != 2:
+        return None
+    found = LOCATE_RE.fullmatch(lines[0])
+    line = LOCATE_LINE_RE.fullmatch(lines[1])
+    if found is None or line is None or {found[1], line[1]} != {theorem}:
+        return None
+    return Located(int(found[2]), int(found[3]), found[4] == "sorry", int(line[2]))
+
+
+def _locate(run: _Run, module: str, theorem: str, size: int) -> Located:
+    """Ask Lean where the target's body is (CheckProofs.lean `locate`, in the sandbox,
+    initializers off). A refusal, a target that is not a `sorry` stub and a range outside
+    the file are all refused at `preflight`."""
+    res = run.check_mode("preflight", "locate", module, theorem)
+    located = _located(res, theorem)
+    if located is None or not 0 <= located.start <= located.end <= size:
+        raise Refused("preflight", _tail(res))
+    if not located.is_sorry:
+        raise Refused(
+            "preflight", f"target theorem {theorem}: body is not `sorry` or `by sorry`"
+        )
+    return located
+
+
+def _target_region(run: _Run, plan: _Plan, candidate: str | None) -> tuple[int, int]:
+    """Locate the target in the module's unspliced file, splice the candidate into
+    exactly that range when there is one, and return the target's line region."""
+    rel = _module_path(plan.module)
+    text = plan.files[rel]
+    located = _locate(run, plan.module, plan.theorem, len(text.encode("utf-8")))
+    spliced, region = splice(text, located, "sorry" if candidate is None else candidate)
+    if candidate is not None:
+        (run.job.src / rel).write_text(spliced, encoding="utf-8")
+    return region
+
+
 def _prepass(run: _Run, module: str, target_args: list[str]) -> None:
     res = run.check_mode("prepass", "candidate-pre", module, *target_args)
     if (
@@ -712,8 +642,19 @@ class _Plan:
     pairs: list[str]
 
 
+def _lf(text: str) -> str:
+    """`text` with `\\r\\n` read as `\\n`, as Lean reads it, so that Lean's byte offsets are
+    offsets into the file written. A `\\r\\r\\n` would be read twice and is refused."""
+    out = text.replace("\r\n", "\n")
+    if "\r\n" in out:
+        raise ValueError("the target module has a `\\r\\r\\n` line ending")
+    return out
+
+
 def _plan(request: dict) -> _Plan:
-    files: dict[str, str] = request["files"]
+    files: dict[str, str] = dict(request["files"])
+    target_rel = _module_path(request["module"])
+    files[target_rel] = _lf(files[target_rel])
     table = json.loads(files["forbidden.json"])["forbidden"]
     pairs = [part for name, mod in table.items() for part in (name, mod)]
     return _Plan(
@@ -726,35 +667,27 @@ def _plan(request: dict) -> _Plan:
     )
 
 
-def _write_job(job: _Job, plan: _Plan, candidate: str | None) -> tuple[int, int] | None:
-    """Write the request's files under the job. The target's file is spliced when there
-    is a candidate; its unspliced copy goes to `orig`. Returns the target's region."""
-    region: tuple[int, int] | None = None
+def _write_job(job: _Job, plan: _Plan) -> None:
+    """Write the request's files under the job, unspliced; the target's file also goes to
+    `orig`."""
     target_rel = _module_path(plan.module)
     for rel, text in plan.files.items():
-        out = text
         if rel == target_rel:
             (job.orig / rel).parent.mkdir(parents=True, exist_ok=True)
             (job.orig / rel).write_text(text, encoding="utf-8")
-            spliced, region = splice(
-                text, plan.theorem, "sorry" if candidate is None else candidate
-            )
-            out = text if candidate is None else spliced
         dest = job.src / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(out, encoding="utf-8")
-    return region
+        dest.write_text(text, encoding="utf-8")
 
 
-def _stages(
-    run: _Run, plan: _Plan, region: tuple[int, int] | None, expected: str | None
-) -> str:
+def _stages(run: _Run, plan: _Plan, candidate: str | None, expected: str | None) -> str:
     original = str(run.job.orig / _module_path(plan.module))
     for module in plan.order:
         is_target = module == plan.module
         extra = ["--target", plan.theorem, "--original", original] if is_target else []
+        region = _target_region(run, plan, candidate) if is_target else None
         _prepass(run, module, extra)
-        _build(run, module, region if is_target else None)
+        _build(run, module, region)
     if expected is None and plan.pairs:
         res = run.check_mode("preflight", "forbidden-names", *plan.pairs)
         if res.rc != 0:
@@ -784,9 +717,9 @@ def _execute(
         )
         for d in (job.src, job.lib, job.orig):
             d.mkdir(parents=True, exist_ok=True)
-        region = _write_job(job, plan, candidate)
+        _write_job(job, plan)
         run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
-        return _stages(run, plan, region, expected)
+        return _stages(run, plan, candidate, expected)
     finally:
         try:
             shutil.rmtree(root)

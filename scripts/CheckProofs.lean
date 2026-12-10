@@ -1003,6 +1003,15 @@ structure CandidateAcc where
   targetIdx : Option Nat := none
   targetFrame : Option (String × String) := none
 
+/-- The name and value (`declId`, `declVal`) of a theorem command. A `theorem` is a declaration
+node; a `lemma` is its own command, its keyword, name, signature and value in a group (found by
+dumping the parse of the stand-in). -/
+def theoremParts? (inner : Syntax) : Option (Syntax × Syntax) :=
+  if inner.getKind == ``Lean.Parser.Command.declaration &&
+      inner[1].getKind == ``Lean.Parser.Command.theorem then some (inner[1][1], inner[1][3])
+  else if inner.getKind.eraseMacroScopes == `lemma then some (inner[1][1], inner[1][3])
+  else none
+
 /-- One command of a candidate's parse. Refuses, with the line, a node `candidateWhat?` names, a
 command off the allow-list, and (for the theorem named `target`) a body that is not a single term.
 The raw tree is scanned first and the macro-expanded parts second, outside tactic syntax. -/
@@ -1037,15 +1046,7 @@ unsafe def candidateStep (module : Name) (input : String) (target : Option Name)
     for part in parts do
       for (pos, what) in candidateMetaIn part #[] do
         acc := { acc with out := acc.out.push (refuse what pos) }
-  let inner := unwrapIn cmd
-  -- A `theorem` is a declaration node; a `lemma` is its own command, its keyword, name,
-  -- signature and value in a group (found by dumping the parse of the stand-in).
-  let theoremParts? : Option (Syntax × Syntax) :=
-    if inner.getKind == ``Lean.Parser.Command.declaration &&
-        inner[1].getKind == ``Lean.Parser.Command.theorem then some (inner[1][1], inner[1][3])
-    else if inner.getKind.eraseMacroScopes == `lemma then some (inner[1][1], inner[1][3])
-    else none
-  if let some (declId, declVal) := theoremParts? then
+  if let some (declId, declVal) := theoremParts? (unwrapIn cmd) then
     let id := declId[0].getId
     let ns := scope.currNamespace
     let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
@@ -1133,6 +1134,84 @@ unsafe def checkCandidatePre (module : Name) (args : List String) : IO UInt32 :=
     IO.println s!"candidate-pre {module} ok"
     return 0
   return 1
+
+/-! ### locate -/
+
+/-- Where a target theorem's body is: the UTF-8 byte range of the body term, whether that term is
+`sorry` or `by sorry`, and the line the declaration (from its `theorem` or `lemma` keyword) starts on. -/
+structure Located where
+  start : Nat
+  stop : Nat
+  isSorry : Bool
+  line : Nat
+
+/-- Is `body` the term `sorry`, or `by` followed by exactly one tactic, `sorry`? Anything else,
+`by (sorry)` and `by skip; sorry` among it, is not. -/
+def isSorryBody (body : Syntax) : Bool :=
+  if body.getKind == ``Lean.Parser.Term.sorry then true
+  else if body.getKind == ``Lean.Parser.Term.byTactic then
+    let seq := body[1]
+    if seq[0].getKind == ``Lean.Parser.Tactic.tacticSeq1Indented then
+      let items := seq[0][0].getArgs.filter fun a => !a.isAtom
+      items.size == 1 && items[0]!.getKind == ``Lean.Parser.Tactic.tacticSorry
+    else false
+  else false
+
+/-- One command of a `locate` parse: every command declaring `target` adds its location, or `none`
+when its value is not a `:= term` (a pattern-matching `| ..` value). The target is matched as
+`candidateStep` matches it, by namespace and `_root_`. -/
+unsafe def locateStep (target : Name) (inputCtx : Parser.InputContext) (cmd : Syntax)
+    (scope : Command.Scope) (found : Array (Option Located)) :
+    FrontendM (Array (Option Located)) := do
+  if cmd.isMissing then return found
+  if isScopeCommand cmd then
+    elabCommandAtFrontend cmd
+    return found
+  let inner := unwrapIn cmd
+  let some (declId, declVal) := theoremParts? inner | return found
+  let id := declId[0].getId
+  let ns := scope.currNamespace
+  let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
+  if full != target then return found
+  let located? : Option Located :=
+    if declVal.getKind != ``Lean.Parser.Command.declValSimple then none
+    else match declVal[1].getPos?, declVal[1].getTailPos?, inner[1].getPos? with
+      | some a, some b, some c =>
+        some { start := a.byteIdx, stop := b.byteIdx, isSorry := isSorryBody declVal[1],
+               line := (inputCtx.fileMap.toPosition c).line }
+      | _, _, _ => none
+  return found.push located?
+
+/-- `locate <module> <theorem>`: parse the module without elaborating a command, as `candidate-pre`
+does, and print where `<theorem>`'s body is. Prints `locate <theorem> <start> <end> <sorry|other>`
+(UTF-8 byte offsets into the file, the body term from its first to its last token, so a comment
+after it is outside) and `locate-line <theorem> <line>`; exits 1 with `locate: <theorem>: <reason>`
+when the theorem is not declared exactly once with a `:= term` value. Nothing of the file is
+evaluated, and only the parse and the scope commands run. -/
+unsafe def checkLocate (module : Name) (args : List String) : IO UInt32 := do
+  let [theoremArg] := args
+    | IO.println s!"locate: {module}: needs exactly one <theorem> argument"; return 1
+  let path ← findLean (← getSrcSearchPath) module
+  let input ← IO.FS.readFile path
+  -- Lean reads `\r\n` as `\n`, so its offsets would not be offsets into this file.
+  if (input.splitOn "\r\n").length > 1 then
+    IO.println s!"locate: {theoremArg}: the file has CRLF line endings"
+    return 1
+  let (found, _, _, _) ← parseWithoutElab module path input #[] (locateStep theoremArg.toName)
+  match found with
+  | #[some l] =>
+    IO.println s!"locate {theoremArg} {l.start} {l.stop} {if l.isSorry then "sorry" else "other"}"
+    IO.println s!"locate-line {theoremArg} {l.line}"
+    return 0
+  | #[none] =>
+    IO.println s!"locate: {theoremArg}: the value is not a `:=` term"
+    return 1
+  | #[] =>
+    IO.println s!"locate: {theoremArg}: not declared"
+    return 1
+  | _ =>
+    IO.println s!"locate: {theoremArg}: declared more than once"
+    return 1
 
 /-- A fingerprint of a type that sees binder info, names and universe levels, which `Expr.hash`
 does not: the hash of the type's `Repr`. -/
@@ -1260,11 +1339,12 @@ source under `<src>/`. `syntax` and the `-pre` modes read source only, so a modu
 be the project's. The candidate modes print each refusal as `<mode>: <module>: <reason>` on stdout
 (R28); the others keep their `check-proofs:` line on stderr. -/
 def requireInProject (root src : String) (mode : String) (module : Name) : IO Bool := do
-  let isCandidate := mode == "candidate" || mode == "candidate-pre"
+  let isCandidate := mode == "candidate" || mode == "candidate-pre" || mode == "locate"
   let say (reason : String) : IO Unit :=
     if isCandidate then IO.println s!"{mode}: {module}: {reason}"
     else IO.eprintln s!"check-proofs: {module} {reason}"
-  let optional := mode == "syntax" || mode == "challenge-pre" || mode == "candidate-pre"
+  let optional := mode == "syntax" || mode == "challenge-pre" || mode == "candidate-pre" ||
+    mode == "locate"
   let found ← try pure (Except.ok (← findOLean module)) catch e => pure (Except.error s!"{e}")
   let olean? : Option System.FilePath ← match found with
     | .ok p => if optional && !(← p.pathExists) then pure none else pure (some p)
@@ -1282,7 +1362,7 @@ def requireInProject (root src : String) (mode : String) (module : Name) : IO Bo
       say s!"resolves outside the project: {olean}"
       return false
   if mode == "syntax" || mode == "challenge" || mode == "challenge-pre" ||
-      mode == "candidate-pre" then
+      mode == "candidate-pre" || mode == "locate" then
     let source? ← try pure (Except.ok (← findLean (← getSrcSearchPath) module))
       catch e => pure (Except.error s!"{e}")
     match source? with
@@ -1301,7 +1381,7 @@ def requireInProject (root src : String) (mode : String) (module : Name) : IO Bo
   return true
 
 def usage : String :=
-  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge|challenge-pre|forbidden|forbidden-names|candidate-pre|candidate> <Module> [<option>=<value> ...|<name> ...]"
+  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge|challenge-pre|forbidden|forbidden-names|candidate-pre|candidate|locate> <Module> [<option>=<value> ...|<name> ...]"
 
 unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
@@ -1310,10 +1390,10 @@ unsafe def main (args : List String) : IO UInt32 := do
   let mod := module.toName
   if mode != "syntax" && mode != "challenge" && mode != "challenge-pre" && mode != "forbidden"
       && mode != "forbidden-names" && mode != "candidate-pre" && mode != "candidate"
-      && !rest.isEmpty then
+      && mode != "locate" && !rest.isEmpty then
     throw <| IO.userError s!"mode '{mode}' takes no options"
   unless ["replay", "axioms", "syntax", "challenge", "challenge-pre", "forbidden",
-      "forbidden-names", "candidate-pre", "candidate"].contains mode do
+      "forbidden-names", "candidate-pre", "candidate", "locate"].contains mode do
     throw <| IO.userError s!"unknown mode '{mode}'"
   -- `forbidden-names` names a constant and library modules, none of them the project's.
   if mode == "forbidden-names" then
@@ -1321,7 +1401,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   unless (← requireInProject root src mode mod) do
     return 1
   -- Every mode that enables initializers first refuses an import closure that registers one.
-  if ["syntax", "challenge", "challenge-pre", "candidate-pre"].contains mode then
+  if ["syntax", "challenge", "challenge-pre", "candidate-pre", "locate"].contains mode then
     let path ← findLean (← getSrcSearchPath) mod
     let (header, _, _) ← Parser.parseHeader
       (Parser.mkInputContext (← IO.FS.readFile path) path.toString)
@@ -1340,6 +1420,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   | "forbidden" => checkForbidden mod rest
   | "candidate-pre" => checkCandidatePre mod rest
   | "candidate" => checkCandidate mod rest
+  | "locate" => checkLocate mod rest
   | "challenge" => checkChallenge mod rest
   | "challenge-pre" =>
     match ← challengePre mod rest with

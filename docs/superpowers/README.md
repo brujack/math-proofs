@@ -20,7 +20,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-04 | [B1: harness parity, merge gate](plans/2026-12-04-harness-parity-merge-gate.md)                 | [spec](specs/2026-12-04-harness-parity-merge-path-design.md)          | Done |
 | 2026-12-06 | [C1: proof-integrity gate](plans/2026-12-06-proof-integrity-gate.md) | [spec](specs/2026-12-06-proof-integrity-gate-design.md) | Done |
 | 2026-12-07 | [C2: statement-fidelity gate](plans/2026-12-08-statement-fidelity-gate.md) | [spec](specs/2026-12-07-statement-fidelity-gate-design.md) | Done |
-| 2026-12-08 | [D: Euclid and the deployed Lean worker](plans/2026-12-08-euclid-and-lean-worker.md) | [spec](specs/2026-12-08-euclid-and-lean-worker-design.md) | In Progress |
+| 2026-12-08 | [D: Euclid and the deployed Lean worker](plans/2026-12-08-euclid-and-lean-worker.md) | [spec](specs/2026-12-08-euclid-and-lean-worker-design.md) | PR1 Done (#8); PR2 in progress |
 
 ## Backlog
 

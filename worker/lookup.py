@@ -152,12 +152,17 @@ def _proof_names(proof: str) -> set[str]:
 def collect_names(proof: str, findings: str, forbidden: Iterable[str]) -> list[str]:
     """R6: the names to look up, at most MAX_NAMES. Each `X` the findings quote as an
     unknown identifier or constant comes first as `!X`, sorted; the proof's own names
-    follow, sorted; forbidden names are in neither, and an `X` over MAX_NAME_LENGTH characters
-    is not passed. Tactic position is R6's list only (line start, after `·`, `by`, `;`, `<;>`):
+    follow, sorted; forbidden names are in neither, and an `X` over MAX_NAME_LENGTH characters,
+    or holding whitespace or a control character (Lean echoes a `«…»` name with its line
+    breaks, which would reach the journal line), is not passed. Tactic position is R6's list only (line start, after `·`, `by`, `;`, `<;>`):
     an undotted tactic after anything else is kept, which is accepted noise."""
     banned = set(forbidden)
     bang = {
-        x for x in QUOTED_RE.findall(findings) if len(x) <= MAX_NAME_LENGTH
+        x
+        for x in QUOTED_RE.findall(findings)
+        if len(x) <= MAX_NAME_LENGTH
+        and x.isprintable()
+        and not any(c.isspace() for c in x)
     } - banned
     names = _proof_names(proof) - banned - bang
     return (["!" + b for b in sorted(bang)] + sorted(names))[:MAX_NAMES]

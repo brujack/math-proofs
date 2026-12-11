@@ -420,6 +420,15 @@ class HardenedCollectNamesTest(unittest.TestCase):
         )
         self.assertEqual(out, ["!" + ok])
 
+    def test_bang_name_with_whitespace_or_control_is_not_passed(self) -> None:
+        # Lean echoes a «…» name with its line break (measured: Unknown identifier
+        # `«a\n  b»`); such a name would put a line break into the journal line.
+        findings = (
+            "Unknown identifier `«a\n  b»`\nUnknown identifier `«c d»`\n"
+            "Unknown identifier `e\x1bf`\nUnknown identifier `Nat.ok_x`"
+        )
+        self.assertEqual(self.names("exact x", findings), ["!Nat.ok_x"])
+
     def test_guillemets_stay_on_one_line(self) -> None:
         proof = "-- «x\nexact Nat.add_zero n\nexact «Foo.b_c» Nat.succ_le"
         self.assertEqual(self.names(proof), ["Nat.add_zero", "Nat.succ_le"])

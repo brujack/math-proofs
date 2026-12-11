@@ -36,7 +36,7 @@ import tomllib
 
 from scripts import check_project_readmes as checker
 from scripts.forbidden_tokens import FORBIDDEN_RE
-from worker import sandbox
+from worker import lookup, sandbox
 
 log = logging.getLogger(__name__)
 
@@ -62,10 +62,11 @@ Runner = Callable[..., sandbox.RunResult]
 class Refused(Exception):
     """A refusal at one of R13's steps."""
 
-    def __init__(self, step: str, detail: str) -> None:
+    def __init__(self, step: str, detail: str, findings: str | None = None) -> None:
         super().__init__(f"{step}: {detail}")
         self.step = step
         self.detail = detail
+        self.findings = findings  # a build refusal's findings, untruncated (R4)
 
 
 class Cancelled(Exception):
@@ -575,7 +576,8 @@ def _build(run: _Run, module: str, region: tuple[int, int] | None) -> None:
         )
     findings = _build_findings(res, region)
     if findings:
-        raise Refused("build", "\n".join(findings)[-DETAIL_KEEP:])
+        joined = "\n".join(findings)
+        raise Refused("build", joined[-DETAIL_KEEP:], findings=joined)
     if res.rc != 0:
         raise Refused("build", f"{module}: lean exited {res.rc}: {_tail(res)}")
     try:
@@ -764,6 +766,88 @@ def run_signatures(
         return run.check_mode(
             "lookup", "signatures", plan.module, plan.theorem, *budget_args, *names
         )
+
+
+@dataclass
+class CheckOutcome:
+    """`check_with_lookup`'s result: `check`'s verdict, plus the grounding feedback of a
+    build refusal (None otherwise), the lookup's status (`none` when none ran), the names
+    it was given and its wall time."""
+
+    result: dict[str, str]
+    feedback: str | None = None
+    lookup: str = "none"
+    names: list[str] = field(default_factory=list)
+    lookup_s: float = 0.0
+
+
+def _run_lookup(
+    ctx: Context, job: _Job, plan: _Plan, names: list[str], forbidden: list[str]
+) -> tuple[str, str, float]:
+    """The R5 mode in the check's own job (siblings built) under a fresh deadline:
+    (status, text, seconds). A Refused is a `failed:refused:<step>` status; Cancelled
+    propagates."""
+    run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
+    started = time.monotonic()
+    out = ""
+    try:
+        res = run.check_mode("lookup", "signatures", plan.module, plan.theorem, *names)
+    except Refused as exc:
+        status, text = f"failed:refused:{exc.step}", ""
+        out = exc.detail
+    else:
+        out = _text(res.stdout)
+        status, text = lookup.parse_lookup(out, len(names), forbidden, res.rc)
+    if status.startswith("failed:"):
+        log.warning("lookup %s: %s", status.removeprefix("failed:"), out[-500:])
+    return status, text, time.monotonic() - started
+
+
+def check_with_lookup(
+    ctx: Context,
+    request: dict,
+    candidate: str,
+    type_hash: str,
+    forbidden: list[str],
+) -> CheckOutcome:
+    """`check`, and on a build refusal the R6 lookup in the same job before it is removed.
+    The result is `check`'s; `feedback` is R7's text for the /prove loop."""
+    try:
+        plan = _plan(request)
+        with _job_dir(ctx) as job:
+            _write_job(job, plan)
+            run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
+            try:
+                _stages(run, plan, candidate, type_hash)
+            except Refused as exc:
+                if exc.step != "build":
+                    return CheckOutcome(_refusal(exc.step, exc.detail))
+                return _build_outcome(ctx, job, plan, candidate, exc, forbidden)
+    except ValueError as exc:
+        return CheckOutcome(_refusal("request", str(exc)))
+    return CheckOutcome({"status": "pass"})
+
+
+def _build_outcome(
+    ctx: Context,
+    job: _Job,
+    plan: _Plan,
+    candidate: str,
+    exc: Refused,
+    forbidden: list[str],
+) -> CheckOutcome:
+    result = _refusal(exc.step, exc.detail)
+    if exc.findings is None:
+        errors = lookup.cap(exc.detail, lookup.ERROR_CAP)
+    else:
+        errors = lookup.error_blocks(exc.findings)
+    names = lookup.collect_names(candidate, exc.findings or "", forbidden)
+    if not names:
+        return CheckOutcome(result, errors)
+    status, text, seconds = _run_lookup(ctx, job, plan, names, forbidden)
+    return CheckOutcome(
+        result, lookup.feedback(errors, status, text), status, names, seconds
+    )
 
 
 def preflight(ctx: Context, request: dict) -> Preflight:

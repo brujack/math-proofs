@@ -5,12 +5,28 @@ once, in setUpClass, through one pool sized by lean_pool.workers; the tests asse
 stored results.
 """
 
+import dataclasses
+import json
+import logging
+import threading
 import unittest
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
 import lean_pool
-from worker_support import LIB, MAIN, PipelineCase, fixture_files, pipeline, request
+from worker_support import (
+    LIB,
+    MAIN,
+    PipelineCase,
+    fixture_files,
+    is_build,
+    pipeline,
+    request,
+    sandbox,
+)
+
+from worker import lookup
 
 PREFIX = """\
 theorem local_fact : 2 + 2 = 4 := rfl
@@ -311,6 +327,365 @@ class SignaturesTest(PipelineCase):
             self.assertTrue(
                 lines[0].startswith(f"signatures: {LIB}.Main: bad budget"), lines
             )
+
+
+def msg(severity: str, line: int, data: str) -> str:
+    return json.dumps(
+        {
+            "fileName": "Main.lean",
+            "severity": severity,
+            "pos": {"line": line, "column": 0},
+            "data": data,
+        }
+    )
+
+
+class ErrorBlocksTest(unittest.TestCase):
+    def test_keeps_only_error_blocks_in_order(self) -> None:
+        f = (
+            "a.lean:1:0: error: first\n  more\n"
+            "a.lean:2:0: warning: skip me\n  skip too\n"
+            "a.lean:3:0: error: second"
+        )
+        self.assertEqual(
+            lookup.error_blocks(f),
+            "a.lean:1:0: error: first\n  more\na.lean:3:0: error: second",
+        )
+
+    def test_no_error_block_passes_whole(self) -> None:
+        f = "a.lean:2:0: warning: in region\n  detail"
+        self.assertEqual(lookup.error_blocks(f), f)
+
+    def test_cut_at_5000_with_marker(self) -> None:
+        out = lookup.error_blocks("a.lean:1:0: error: " + "x" * 6000)
+        self.assertEqual(len(out), 5000 + len(lookup.PROMPT_TRUNCATION_MARKER))
+        self.assertTrue(out.endswith("\n[detail truncated]"))
+        exact = "a.lean:1:0: error: " + "y" * (5000 - 19)
+        self.assertEqual(lookup.error_blocks(exact), exact)
+
+    def test_cap_helper(self) -> None:
+        self.assertEqual(lookup.cap("abc", 3), "abc")
+        self.assertEqual(lookup.cap("abcd", 3), "abc\n[detail truncated]")
+
+
+class CollectNamesTest(unittest.TestCase):
+    def test_comments_and_quoted_names_removed(self) -> None:
+        proof = (
+            "-- Nat.line_c\n/- Nat.blk_a /- Nat.in_b -/ Nat.blk_d -/\n"
+            "exact «Foo.bar_q» Nat.add_zero n"
+        )
+        self.assertEqual(lookup.collect_names(proof, "", []), ["Nat.add_zero"])
+
+    def test_forbidden_neither_passed(self) -> None:
+        proof = "exact Nat.add_comm n 0 Nat.add_zero"
+        self.assertEqual(
+            lookup.collect_names(
+                proof, "Unknown identifier `Nat.add_comm`", ["Nat.add_comm"]
+            ),
+            ["Nat.add_zero"],
+        )
+
+    def test_undotted_tactic_position_dropped(self) -> None:
+        proof = "simp_all\nexact foo_bar x\nby omega_x\na; simp_arith <;> norm_num_x\n· rw_x"
+        self.assertEqual(lookup.collect_names(proof, "", []), ["foo_bar"])
+
+    def test_dotted_at_line_start_kept(self) -> None:
+        proof = "Nat.add_zero n\n· Nat.succ_le\n  foo.bar"
+        self.assertEqual(
+            lookup.collect_names(proof, "", []),
+            ["Nat.add_zero", "Nat.succ_le", "foo.bar"],
+        )
+
+    def test_underscore_and_long_names_dropped(self) -> None:
+        long = "n" + "." + "a" * 127  # 129 characters
+        good = "n" + "." + "a" * 126  # 128 characters
+        proof = f"exact _ {long} {good}"
+        self.assertEqual(lookup.collect_names(proof, "", []), [good])
+
+    def test_trailing_dot_removed(self) -> None:
+        self.assertEqual(
+            lookup.collect_names("exact Nat.add_zero.", "", []), ["Nat.add_zero"]
+        )
+
+    def test_bang_replaces_plain_and_sorts_first(self) -> None:
+        findings = "Unknown identifier `zz.b`\nunknown CONSTANT `aa.c`"
+        out = lookup.collect_names("exact Nat.x_y zz.b other.q", findings, [])
+        self.assertEqual(out, ["!aa.c", "!zz.b", "Nat.x_y", "other.q"])
+
+    def test_cap_24_and_empty(self) -> None:
+        proof = " ".join(f"exact n.v{i:02d}" for i in range(30))
+        out = lookup.collect_names(proof, "Unknown identifier `b.z`", [])
+        self.assertEqual(len(out), 24)
+        self.assertEqual(out[0], "!b.z")
+        self.assertEqual(lookup.collect_names("exact x", "", []), [])
+
+
+class ParseFeedbackTest(unittest.TestCase):
+    def test_ok_counts_and_forbidden_lines_removed(self) -> None:
+        out = "KNOWN a.b -> a.b : T\nUNKNOWN c.d; nearest:\nc.e : Nat.add_comm x\nsignatures: done 2\n"
+        self.assertEqual(
+            lookup.parse_lookup(out, 2, ["Nat.add_comm"]),
+            ("ok known=1 unknown=1", "KNOWN a.b -> a.b : T\nUNKNOWN c.d; nearest:"),
+        )
+
+    def test_whole_token_match_only(self) -> None:
+        out = "KNOWN a -> a : Nat.add_comm_x\nsignatures: done 1"
+        self.assertEqual(
+            lookup.parse_lookup(out, 1, ["Nat.add_comm"])[1],
+            "KNOWN a -> a : Nat.add_comm_x",
+        )
+
+    def test_failures(self) -> None:
+        self.assertEqual(
+            lookup.parse_lookup("signatures: done 1", 1, [], rc=2),
+            ("failed:exit 2", ""),
+        )
+        self.assertEqual(
+            lookup.parse_lookup("KNOWN x", 1, []), ("failed:no done line", "")
+        )
+        self.assertEqual(
+            lookup.parse_lookup("signatures: done 3", 2, []), ("failed:done 3 != 2", "")
+        )
+
+    def test_feedback_layouts(self) -> None:
+        self.assertEqual(lookup.feedback("E", "ok known=0 unknown=0", ""), "E")
+        self.assertEqual(
+            lookup.feedback("E", "ok known=1 unknown=0", "T"),
+            "E\n\n" + lookup.LOOKUP_HEADER + "\nT",
+        )
+        self.assertEqual(
+            lookup.feedback("E", "failed:no done line", ""),
+            "E\n\n[lookup failed: no done line]",
+        )
+        long = lookup.feedback("E", "ok known=1 unknown=0", "t" * 3001)
+        self.assertTrue(long.endswith("t" * 3000 + "\n[detail truncated]"))
+        self.assertEqual(lookup.PROMPT_TRUNCATION_MARKER, "\n[detail truncated]")
+
+
+class _Collect(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def instrumented(
+    ctx: "pipeline.Context",
+    argv_log: list[tuple[list[str], float]],
+    rewrite: Callable[[list[str], "sandbox.RunResult"], "sandbox.RunResult"]
+    | None = None,
+    real: bool = True,
+) -> "pipeline.Context":
+    def runner(
+        argv: list[str],
+        timeout_s: float,
+        cancel: threading.Event | None = None,
+        stdout_cap: int = sandbox.STDOUT_CAP,
+    ) -> "sandbox.RunResult":
+        argv_log.append((argv, timeout_s))
+        res = sandbox.run(argv, timeout_s, cancel, stdout_cap)
+        return rewrite(argv, res) if rewrite else res
+
+    return dataclasses.replace(ctx, runner=runner)
+
+
+def is_sig(argv: list[str]) -> bool:
+    return "signatures" in argv
+
+
+def on_sig(
+    **over: object,
+) -> Callable[[list[str], "sandbox.RunResult"], "sandbox.RunResult"]:
+    def rewrite(argv: list[str], res: "sandbox.RunResult") -> "sandbox.RunResult":
+        return dataclasses.replace(res, **over) if is_sig(argv) else res
+
+    return rewrite
+
+
+def fake_build(
+    *errors: str,
+) -> Callable[[list[str], "sandbox.RunResult"], "sandbox.RunResult"]:
+    def rewrite(argv: list[str], res: "sandbox.RunResult") -> "sandbox.RunResult":
+        if is_build(argv) and f"{LIB}/Main" in " ".join(argv):
+            return dataclasses.replace(
+                res, rc=1, stdout=b"", stderr="\n".join(errors).encode()
+            )
+        return res
+
+    return rewrite
+
+
+TYPE_ERROR = "fun n => Nat.bogus_zz n (Nat.add_zero n)"
+FAILURES = {
+    "fail_exit": (on_sig(rc=1, stdout=b"SENTINEL_OUT"), "exit 1"),
+    "fail_no_done": (on_sig(stdout=b"KNOWN x"), "no done line"),
+    "fail_mismatch": (on_sig(stdout=b"signatures: done 9"), "done 9 != "),
+    "fail_timeout": (on_sig(timed_out=True), "refused:timeout"),
+    "fail_overflow": (on_sig(stdout_overflow=True), "refused:lookup"),
+}
+
+
+class LookupJobTest(PipelineCase):
+    outcomes: dict[str, object]
+    logs: dict[str, list[tuple[list[str], float]]]
+    handler: _Collect
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.handler = _Collect()
+        wlog = logging.getLogger(pipeline.__name__)
+        wlog.addHandler(cls.handler)
+        cls.addClassCleanup(wlog.removeHandler, cls.handler)
+        files = fixture_files("Main")
+        req = request(files)
+        pre = pipeline.preflight(cls.ctx, req)
+        assert pre.type_hash is not None, pre.refusal
+        th = pre.type_hash
+        banned = ["Nat.add_comm"]
+        cls.logs = {}
+
+        def go(name: str, cand: str, rewrite=None) -> object:
+            cls.logs[name] = []
+            ctx = instrumented(cls.ctx, cls.logs[name], rewrite)
+            try:
+                return pipeline.check_with_lookup(ctx, req, cand, th, banned)
+            except pipeline.Cancelled as exc:
+                return exc
+
+        long_first = "FIRSTERR" + "x" * 3000
+        specs: dict[str, tuple[str, object]] = {
+            "type_error": (TYPE_ERROR, None),
+            "forbidden": ("fun n => Nat.add_comm n 0 ▸ nope_zz", None),
+            "none": ("fun n => (rfl : 1 = 2)", None),
+            "local": ("fun n => (n.foo_bar : True)", None),
+            "good": ("fun n => Nat.add_zero n", None),
+            "cancel": (TYPE_ERROR, on_sig(cancelled=True)),
+            "long": (
+                "fun n => rfl",
+                fake_build(msg("error", 1, long_first), msg("error", 2, "second" * 20)),
+            ),
+            "huge": ("fun n => rfl", fake_build(msg("error", 1, "e" * 6000))),
+            "no_findings": ("fun n => rfl", fake_build()),
+            "no_findings_dotted": ("fun n => Nat.add_zero n", fake_build()),
+            "warning": ("fun n => rfl", fake_build(msg("warning", 1, "W" * 10))),
+        }
+        for key, (rewrite, _) in FAILURES.items():
+            specs[key] = (TYPE_ERROR, rewrite)
+        names = list(specs)
+        with ThreadPoolExecutor(max_workers=lean_pool.workers(len(names))) as pool:
+            cls.outcomes = dict(
+                zip(
+                    names,
+                    pool.map(lambda n: go(n, specs[n][0], specs[n][1]), names),
+                    strict=True,
+                )
+            )
+        cls.checked = pipeline.check(
+            instrumented(cls.ctx, cls.logs.setdefault("check", [])), req, TYPE_ERROR, th
+        )
+
+    def out(self, name: str) -> "pipeline.CheckOutcome":
+        outcome = self.outcomes[name]
+        assert isinstance(outcome, pipeline.CheckOutcome), outcome
+        return outcome
+
+    def test_type_error_grounds_known_and_unknown(self) -> None:
+        o = self.out("type_error")
+        self.assertEqual((o.result["status"], o.result["step"]), ("refused", "build"))
+        self.assertIn("!Nat.bogus_zz", o.names)
+        self.assertIn("Nat.add_zero", o.names)
+        self.assertTrue(o.lookup.startswith("ok known="), o.lookup)
+        fb = o.feedback or ""
+        self.assertIn(lookup.LOOKUP_HEADER, fb)
+        self.assertIn("KNOWN Nat.add_zero -> Nat.add_zero : ", fb)
+        self.assertIn("UNKNOWN Nat.bogus_zz; nearest:", fb)
+        self.assertGreater(o.lookup_s, 0.0)
+
+    def test_lookup_runs_under_a_fresh_deadline(self) -> None:
+        calls = self.logs["type_error"]
+        sig = [t for a, t in calls if is_sig(a)]
+        build = [t for a, t in calls if is_build(a)]
+        self.assertEqual(len(sig), 1)
+        self.assertGreater(sig[0], max(build))
+
+    def test_forbidden_name_neither_passed_nor_printed(self) -> None:
+        o = self.out("forbidden")
+        self.assertEqual(o.result["step"], "build")
+        self.assertNotIn("Nat.add_comm", o.names)
+        self.assertNotIn(
+            "Nat.add_comm", (o.feedback or "").split(lookup.LOOKUP_HEADER)[-1]
+        )
+
+    def test_no_names_runs_no_lookup(self) -> None:
+        o = self.out("none")
+        self.assertEqual((o.lookup, o.names, o.lookup_s), ("none", [], 0.0))
+        self.assertTrue(o.feedback)
+        self.assertNotIn(lookup.LOOKUP_HEADER, o.feedback or "")
+        self.assertFalse(any(is_sig(a) for a, _ in self.logs["none"]))
+
+    def test_all_local_names_give_no_header(self) -> None:
+        o = self.out("local")
+        self.assertEqual(o.lookup, "ok known=0 unknown=0")
+        self.assertNotIn(lookup.LOOKUP_HEADER, o.feedback or "")
+
+    def test_pass_has_no_feedback(self) -> None:
+        o = self.out("good")
+        self.assertEqual(
+            (o.result, o.feedback, o.lookup), ({"status": "pass"}, None, "none")
+        )
+
+    def test_each_failure_reason_keeps_refused_build(self) -> None:
+        for key, (_, reason) in FAILURES.items():
+            with self.subTest(key):
+                o = self.out(key)
+                self.assertEqual(o.result["step"], "build")
+                self.assertTrue(o.lookup.startswith("failed:"), o.lookup)
+                self.assertIn(f"[lookup failed: {reason}", o.feedback or "")
+                self.assertTrue(
+                    any(
+                        r.levelno == logging.WARNING and reason in r.getMessage()
+                        for r in self.handler.records
+                    ),
+                    reason,
+                )
+        self.assertTrue(
+            any("SENTINEL_OUT" in r.getMessage() for r in self.handler.records)
+        )
+
+    def test_cancelled_during_lookup_propagates(self) -> None:
+        self.assertIsInstance(self.outcomes["cancel"], pipeline.Cancelled)
+
+    def test_findings_untruncated_but_check_detail_truncated(self) -> None:
+        o = self.out("long")
+        self.assertLessEqual(len(o.result["detail"]), pipeline.DETAIL_KEEP)
+        self.assertNotIn("FIRSTERR", o.result["detail"])
+        self.assertIn("FIRSTERR", o.feedback or "")
+        self.assertIn("second", o.feedback or "")
+
+    def test_error_block_cut_with_marker(self) -> None:
+        fb = self.out("huge").feedback or ""
+        self.assertTrue(fb.endswith(lookup.PROMPT_TRUNCATION_MARKER))
+
+    def test_in_region_warning_passes_whole(self) -> None:
+        self.assertIn("W" * 10, self.out("warning").feedback or "")
+
+    def test_no_findings_uses_detail(self) -> None:
+        o = self.out("no_findings")
+        self.assertEqual(o.feedback, o.result["detail"])
+        self.assertIn("lean exited 1", o.result["detail"])
+        o2 = self.out("no_findings_dotted")
+        self.assertTrue((o2.feedback or "").startswith(o2.result["detail"]))
+
+    def test_check_response_is_unchanged_and_runs_no_lookup(self) -> None:
+        self.assertEqual(set(self.checked), {"status", "step", "detail"})
+        self.assertEqual(self.checked, self.out("type_error").result)
+        self.assertFalse(any(is_sig(a) for a, _ in self.logs["check"]))
+
+    def test_refused_findings_default_none(self) -> None:
+        self.assertIsNone(pipeline.Refused("s", "d").findings)
 
 
 if __name__ == "__main__":

@@ -68,6 +68,10 @@ A system unit, run as the service user, with:
 
 The unit binds `0.0.0.0:8082` because a fixed LAN address can be absent at boot. The role's own checks use `127.0.0.1:8082`.
 
+## Bind delay and the role's `/health` wait
+
+The worker runs the sandbox self-test (90 s budget) and then the lookup probe (60 s timeout) before the server binds. The worst-case delay before `/health` answers is 150 s. The role's `/health` wait is 75 × 2 s, also 150 s, which leaves no margin: the role's wait must grow.
+
 ## Firewall
 
 No restriction on `:8082` (operator decision, 2026-12-08). Containment rests on bwrap and the request caps, not on the network.
@@ -76,7 +80,7 @@ No restriction on `:8082` (operator decision, 2026-12-08). Containment rests on 
 
 After every deploy, on every target host, the role asserts all of:
 
-- `GET /health` shows `sandbox_ok: true` and `worker_rev` equal to the pinned SHA.
+- `GET /health` shows `sandbox_ok: true`, `lookup_ok: true` and `worker_rev` equal to the pinned SHA. `lookup_ok` comes from the lookup probe (see `worker/README.md`); `selftest` prints a WARN, not a failure, when it is not true.
 - `scripts/worker_client.py selftest` exits 0 (see `worker/README.md`).
 - The live unit shows the properties above (a property check on the running unit).
 

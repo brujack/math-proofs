@@ -420,8 +420,12 @@ class ProveLoopTest(ServiceCase):
         )
         for entry in body["log"]:
             self.assertEqual(
-                set(entry), {"attempt", "outcome", "completion_tokens", "wall_s"}
-            )
+                set(entry),
+                {
+                    "attempt", "outcome", "completion_tokens", "wall_s", "proof",
+                    "feedback", "lookup", "names", "lookup_s",
+                },
+            )  # fmt: skip
             self.assertIsInstance(entry["wall_s"], float)
         self.assertEqual(checked, ["sorry", GOOD])
         self.assertEqual(len(self.model.calls), 2)
@@ -767,8 +771,7 @@ class ReviewFixesTest(ServiceCase):
         )
         self.serve()
         self.call("POST", "/prove", self.prove_body(3))
-        self.assertNotIn("refused:build", self.prompt(1))
-        self.assertIn("refused:build", self.prompt(2))
+        self.assertNotIn("type mismatch XYZ", self.prompt(1))
         self.assertIn("type mismatch XYZ", self.prompt(2))
         self.assertIn("no_proof", self.prompt(3))
         self.assertIn("headline", self.prompt(2))

@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 
 # Run as a script, only worker/ is on sys.path; the repo root makes `worker` importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from worker import pipeline, sandbox
+from worker import lookup, pipeline, sandbox
 
 log = logging.getLogger("lean_worker")
 
@@ -59,7 +59,7 @@ LOCK_SLACK_S = 30.0
 POLL_S = 0.2
 STRAY_BYTES = 64 * 1024
 STRAY_CAP = 16 * 1024 * 1024
-PROMPT_TRUNCATION_MARKER = "\n[detail truncated]"
+PROMPT_TRUNCATION_MARKER = lookup.PROMPT_TRUNCATION_MARKER
 PROMPT_DETAIL_CAP = 8000
 BUSY_ECHO_CAP = 200
 DISCARD_CAP = 8 * 1024 * 1024
@@ -306,9 +306,49 @@ def extract_proof(text: str) -> str | None:
     return body or None
 
 
-def build_prompt(request: Json, previous: tuple[str, str] | None = None) -> str:
-    """The module's file and the theorem; after the first attempt also the previous
-    attempt's outcome and refusal detail (the head of it, capped)."""
+PROMPT_RULES = (
+    "Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the "
+    "`theorem` line or its signature. A tactic proof starts with `by`."
+)
+PROOF_HEADER = (
+    "Your previous proof (the error positions refer to it spliced in place of `sorry`):"
+)
+NO_PROOF_OUTCOMES = ("no_proof", "model_error")
+_DECLARATION_RE = re.compile(r"(?:theorem|lemma)\s+([^\s(\[{:]+)")
+_OPENERS = {"(": ")", "[": "]", "{": "}"}
+
+
+def strip_header(proof: str, theorem: str) -> str:
+    """R3: remove a leading `theorem` or `lemma` declaration of `theorem` (or of a
+    dot-separated suffix of it) through its first `:=` outside `()`, `[]` and `{}` and the
+    whitespace after it. Anything else is returned unchanged."""
+    found = _DECLARATION_RE.match(proof)
+    if found is None:
+        return proof
+    name = found.group(1)
+    if name != theorem and not theorem.endswith("." + name):
+        return proof
+    closers: list[str] = []
+    for i in range(found.end(), len(proof)):
+        ch = proof[i]
+        if ch in _OPENERS:
+            closers.append(_OPENERS[ch])
+        elif closers:
+            if ch == closers[-1]:
+                closers.pop()
+        elif proof.startswith(":=", i):
+            return proof[i + 2 :].lstrip()
+    return proof
+
+
+def build_prompt(
+    request: Json,
+    previous: tuple[str, str] | None = None,
+    last_proof: tuple[str, str] | None = None,
+) -> str:
+    """The module's file, the theorem and the rules; after the first attempt that produced
+    a proof, that proof (the most recent) with the feedback of the attempt that produced
+    it; and, when the attempt just before produced no proof, its outcome and detail."""
     files = cast(dict[str, str], request["files"])
     module = cast(str, request["module"])
     source = files[module.replace(".", "/") + ".lean"]
@@ -316,14 +356,23 @@ def build_prompt(request: Json, previous: tuple[str, str] | None = None) -> str:
         f"Prove the Lean 4 theorem `{request['theorem']}` (Mathlib is available). "
         f"Its body is `sorry`:\n\n```lean\n{source}\n```\n\n"
         "Reply with only the proof, the text that replaces `sorry` after `:=`, "
-        "in one ```lean block."
+        f"in one ```lean block.\n\n{PROMPT_RULES}"
     )
-    if previous is None:
+    if last_proof is None and previous is None:
         return text
-    outcome, detail = previous
+    if last_proof is not None:
+        proof, feedback = last_proof
+        text += f"\n\n{PROOF_HEADER}\n```lean\n{proof}\n```\n{feedback}"
+    if previous is not None and previous[0] in NO_PROOF_OUTCOMES:
+        outcome, detail = previous
+        text += f"\n\nYour previous attempt ended `{outcome}`:\n{_capped(detail)}"
+    return f"{text}\nFix it."
+
+
+def _capped(detail: str) -> str:
     if len(detail) > PROMPT_DETAIL_CAP:
-        detail = detail[:PROMPT_DETAIL_CAP] + PROMPT_TRUNCATION_MARKER
-    return f"{text}\n\nYour previous attempt ended `{outcome}`:\n{detail}\nFix it."
+        return detail[:PROMPT_DETAIL_CAP] + PROMPT_TRUNCATION_MARKER
+    return detail
 
 
 class ModelClient:
@@ -422,6 +471,20 @@ class Attempt:
 
 
 @dataclass
+class Judged:
+    """One attempt's verdict: its outcome, the stripped proof (None when the reply held
+    none), the proof when it passed, the attempt's own feedback and its lookup record."""
+
+    outcome: str
+    proof: str | None
+    passed: str | None
+    feedback: str
+    lookup: str = "none"
+    names: list[str] = field(default_factory=list)
+    lookup_s: float = 0.0
+
+
+@dataclass
 class ProveRun:
     """One /prove after its pre-flight: the attempts, each a model call then a check."""
 
@@ -433,30 +496,49 @@ class ProveRun:
     checker: threading.Lock
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _previous: tuple[str, str] | None = field(default=None, init=False)
+    _last_proof: tuple[str, str] | None = field(default=None, init=False)
 
-    def _judge(self, text: str) -> tuple[str, str | None, str]:
-        """(outcome, proof when it passed, the refusal detail for the next prompt)."""
-        proof = extract_proof(text)
-        if proof is None:
-            return "no_proof", None, "the reply held no ```lean block"
+    def _forbidden(self) -> list[str]:
+        files = cast(dict[str, str], self.request["files"])
+        return list(json.loads(files["forbidden.json"])["forbidden"])
+
+    def _judge(self, text: str) -> Judged:
+        extracted = extract_proof(text)
+        if extracted is None:
+            return Judged("no_proof", None, None, "the reply held no ```lean block")
+        proof = strip_header(extracted, cast(str, self.request["theorem"]))
         findings = pipeline.candidate_token_findings(proof)
         if findings:
-            return "refused:request", None, "; ".join(findings)
-        result = cast(
-            dict[str, str],
+            return Judged("refused:request", proof, None, _capped("; ".join(findings)))
+        checked = cast(
+            pipeline.CheckOutcome,
             run_locked(
                 self.checker,
                 self.job,
-                lambda: pipeline.check(self.ctx, self.request, proof, self.type_hash),
+                lambda: pipeline.check_with_lookup(
+                    self.ctx, self.request, proof, self.type_hash, self._forbidden()
+                ),
             ),
         )
+        result = checked.result
         if result["status"] == "pass":
-            return "pass", proof, ""
-        return f"refused:{result['step']}", None, result.get("detail", "")
+            return Judged("pass", proof, proof, "")
+        feedback = checked.feedback
+        if feedback is None:
+            feedback = _capped(result.get("detail", ""))
+        return Judged(
+            f"refused:{result['step']}",
+            proof,
+            None,
+            feedback,
+            checked.lookup,
+            checked.names,
+            checked.lookup_s,
+        )
 
-    def _previous_result(self) -> tuple[str, str] | None:
+    def _snapshot(self) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
         with self._lock:
-            return self._previous
+            return self._previous, self._last_proof
 
     def attempt(self, number: int) -> Attempt | None:
         """None when the job was stopped before or during the attempt. The prompt carries
@@ -466,28 +548,47 @@ class ProveRun:
             return None
         started = time.monotonic()
         tokens = 0
-        proof: str | None = None
         try:
-            prompt = build_prompt(self.request, self._previous_result())
+            previous, last_proof = self._snapshot()
+            prompt = build_prompt(self.request, previous, last_proof)
             done = self.model.complete(self.job, prompt, number)
             tokens = done.completion_tokens
-            outcome, proof, detail = self._judge(done.text)
+            judged = self._judge(done.text)
         except ModelError as exc:
             log.warning("attempt %d: %s", number, exc)
-            outcome, detail = "model_error", str(exc)
+            judged = Judged("model_error", None, None, str(exc))
         except pipeline.Cancelled:
             return None
         with self._lock:
-            self._previous = (outcome, detail)
-        if proof is not None:
+            self._previous = (judged.outcome, judged.feedback)
+            if judged.proof is not None:
+                self._last_proof = (judged.proof, judged.feedback)
+        if judged.passed is not None:
             self.job.cancel()
-        entry = {
+        wall_s = round(time.monotonic() - started, 3)
+        log.info(
+            "prove attempt=%d outcome=%s completion_tokens=%d wall_s=%s lookup=%s "
+            "names=%s lookup_s=%s",
+            number,
+            judged.outcome,
+            tokens,
+            wall_s,
+            judged.lookup,
+            judged.names,
+            judged.lookup_s,
+        )
+        entry: dict[str, object] = {
             "attempt": number,
-            "outcome": outcome,
+            "outcome": judged.outcome,
             "completion_tokens": tokens,
-            "wall_s": round(time.monotonic() - started, 3),
+            "wall_s": wall_s,
+            "proof": judged.proof,
+            "feedback": judged.feedback,
+            "lookup": judged.lookup,
+            "names": judged.names,
+            "lookup_s": round(judged.lookup_s, 3),
         }
-        return Attempt(entry, proof)
+        return Attempt(entry, judged.passed)
 
     def run(self, attempts: int, parallel: int) -> Json:
         with ThreadPoolExecutor(max_workers=parallel) as pool:

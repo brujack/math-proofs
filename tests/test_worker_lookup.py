@@ -13,14 +13,18 @@ import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
+from unittest import mock
 
 import lean_pool
 from worker_support import (
     LIB,
     MAIN,
     PipelineCase,
+    ServiceCase,
+    completion,
     fixture_files,
     is_build,
+    lean_worker,
     pipeline,
     request,
     sandbox,
@@ -859,6 +863,341 @@ class LookupJobTest(PipelineCase):
 
     def test_refused_findings_default_none(self) -> None:
         self.assertIsNone(pipeline.Refused("s", "d").findings)
+
+
+# --- the /prove prompt, the header strip and the log (R1, R2, R3, R8) -------------------
+
+RULES = (
+    "Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the "
+    "`theorem` line or its signature. A tactic proof starts with `by`."
+)
+PROOF_HEADER = (
+    "Your previous proof (the error positions refer to it spliced in place of `sorry`):"
+)
+
+
+def fenced(proof: str) -> str:
+    return f"Here is the proof.\n```lean\n{proof}\n```\n"
+
+
+def build_refusal(
+    feedback: str | None = "FB1",
+    lookup: str = "none",
+    names: list[str] | None = None,
+    lookup_s: float = 0.0,
+) -> Callable[[str], pipeline.CheckOutcome]:
+    def outcome(_candidate: str) -> pipeline.CheckOutcome:
+        return pipeline.CheckOutcome(
+            {"status": "refused", "step": "build", "detail": "short detail"},
+            feedback,
+            lookup,
+            list(names or []),
+            lookup_s,
+        )
+
+    return outcome
+
+
+class StripHeaderTest(unittest.TestCase):
+    def test_own_declaration_is_removed(self) -> None:
+        proof = "theorem headline (n : Nat) : n + 0 = n := by\n  simp"
+        self.assertEqual(lean_worker.strip_header(proof, "headline"), "by\n  simp")
+
+    def test_lemma_keyword_is_removed(self) -> None:
+        self.assertEqual(
+            lean_worker.strip_header("lemma headline : True :=\n  trivial", "headline"),
+            "trivial",
+        )
+
+    def test_namespace_relative_name_is_removed(self) -> None:
+        proof = "theorem headline : True := trivial"
+        self.assertEqual(lean_worker.strip_header(proof, "Foo.Bar.headline"), "trivial")
+        self.assertEqual(
+            lean_worker.strip_header(
+                "theorem Bar.headline : True := trivial", "Foo.Bar.headline"
+            ),
+            "trivial",
+        )
+
+    def test_different_name_is_unchanged(self) -> None:
+        for name in ("other", "headline2", "xheadline", "Foo.headline"):
+            with self.subTest(name=name):
+                proof = f"theorem {name} : True := trivial"
+                self.assertEqual(lean_worker.strip_header(proof, "headline"), proof)
+
+    def test_a_proof_without_a_declaration_is_unchanged(self) -> None:
+        for proof in ("by simp", "fun n => Nat.add_zero n", "theoremx : P := by simp"):
+            with self.subTest(proof=proof):
+                self.assertEqual(lean_worker.strip_header(proof, "headline"), proof)
+
+    def test_assign_inside_brackets_is_not_the_cut(self) -> None:
+        proof = "theorem headline (n : Nat := 3) [inst : C (a := 1)] {m : Nat := 2} : P := by\n  simp"
+        self.assertEqual(lean_worker.strip_header(proof, "headline"), "by\n  simp")
+
+    def test_a_declaration_without_assign_is_unchanged(self) -> None:
+        proof = "theorem headline : True"
+        self.assertEqual(lean_worker.strip_header(proof, "headline"), proof)
+
+
+class ProvePromptTest(ServiceCase):
+    """R1, R2 and R3 through the prove loop, with the pipeline calls stubbed."""
+
+    def prompt(self, n: int) -> str:
+        return "".join(m["content"] for m in self.model.calls[n - 1]["messages"])
+
+    def test_the_rules_are_in_every_prompt(self) -> None:
+        self.model.reply = lambda _n, _p: completion("nothing")
+        self.stub_pipeline()
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertIn(RULES, self.prompt(1))
+        self.assertIn(RULES, self.prompt(2))
+
+    def test_a_later_prompt_carries_the_previous_proof_and_its_feedback(self) -> None:
+        self.model.reply = lambda n, _p: completion(
+            fenced("by badproof") if n == 1 else "none"
+        )
+        self.stub_pipeline(outcome=build_refusal("FB-ONE"))
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertNotIn(PROOF_HEADER, self.prompt(1))
+        second = self.prompt(2)
+        self.assertIn(f"{PROOF_HEADER}\n```lean\nby badproof\n```\nFB-ONE", second)
+        self.assertNotIn("Your previous attempt ended", second)
+
+    def test_the_previous_proof_is_the_stripped_text(self) -> None:
+        self.model.reply = lambda n, _p: completion(
+            fenced("theorem headline : True := by\n  trivial") if n == 1 else "none"
+        )
+        self.stub_pipeline(outcome=build_refusal())
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertIn("```lean\nby\n  trivial\n```", self.prompt(2))
+        self.assertNotIn(
+            "theorem headline : True", self.prompt(2).split(PROOF_HEADER)[1]
+        )
+
+    def test_the_proof_stays_after_a_no_proof_attempt_with_its_own_outcome_line(
+        self,
+    ) -> None:
+        self.model.reply = lambda n, _p: completion(
+            fenced("by badproof") if n == 1 else "none"
+        )
+        self.stub_pipeline(outcome=build_refusal("FB-ONE"))
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(3))
+        third = self.prompt(3)
+        self.assertIn(f"{PROOF_HEADER}\n```lean\nby badproof\n```\nFB-ONE", third)
+        self.assertIn(
+            "Your previous attempt ended `no_proof`:\nthe reply held no ```lean block",
+            third,
+        )
+        self.assertNotIn("refused:build", third)
+
+    def test_the_proof_stays_after_a_model_error(self) -> None:
+        self.model.reply = lambda n, _p: (
+            completion(fenced("by badproof")) if n == 1 else (500, b"boom")
+        )
+        self.stub_pipeline(outcome=build_refusal("FB-ONE"))
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(3))
+        third = self.prompt(3)
+        self.assertIn(f"{PROOF_HEADER}\n```lean\nby badproof\n```\nFB-ONE", third)
+        self.assertIn("Your previous attempt ended `model_error`", third)
+
+    def test_the_latest_proof_replaces_the_earlier_one(self) -> None:
+        replies = {1: fenced("by first"), 2: fenced("by second"), 3: "none"}
+        self.model.reply = lambda n, _p: completion(replies[n])
+        self.stub_pipeline(outcome=lambda c: build_refusal(f"FB-{c}")(c))
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(3))
+        third = self.prompt(3)
+        self.assertIn("by second\n```\nFB-by second", third)
+        self.assertNotIn("by first", third)
+
+    def test_a_non_build_refusal_feeds_its_detail(self) -> None:
+        self.model.reply = lambda n, _p: completion(
+            fenced("by x") if n == 1 else "none"
+        )
+        self.stub_pipeline(
+            lambda _c: {"status": "refused", "step": "axioms", "detail": "sorryAx"}
+        )
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertIn(f"{PROOF_HEADER}\n```lean\nby x\n```\nsorryAx", self.prompt(2))
+
+    def test_the_declaration_is_stripped_before_the_check_and_in_the_response(
+        self,
+    ) -> None:
+        checked: list[str] = []
+
+        def verdict(candidate: str) -> dict:
+            checked.append(candidate)
+            return {"status": "pass"}
+
+        self.model.reply = lambda _n, _p: completion(
+            fenced("theorem headline (n : Nat) : n = n := by\n  rfl")
+        )
+        self.stub_pipeline(verdict)
+        self.serve()
+        _, body = self.call("POST", "/prove", self.prove_body(1))
+        self.assertEqual(checked, ["by\n  rfl"])
+        self.assertEqual(body["proof"], "by\n  rfl")
+        self.assertEqual(body["log"][0]["proof"], "by\n  rfl")
+
+    def test_a_different_declaration_is_checked_whole(self) -> None:
+        checked: list[str] = []
+        self.model.reply = lambda _n, _p: completion(
+            fenced("theorem other : True := trivial")
+        )
+        self.stub_pipeline(lambda c: checked.append(c) or {"status": "pass"})
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(1))
+        self.assertEqual(checked, ["theorem other : True := trivial"])
+
+    def test_a_check_candidate_is_never_stripped(self) -> None:
+        seen: list[str] = []
+
+        def run_check(_ctx: object, req: dict, *_a: object, **_k: object) -> dict:
+            seen.append(req["candidate"])
+            return {"status": "pass"}
+
+        candidate = "theorem headline : True := trivial"
+        with mock.patch.object(pipeline, "run_check", run_check):
+            self.serve()
+            body = request(fixture_files("Main"), candidate=candidate)
+            self.call("POST", "/check", body)
+        self.assertEqual(seen, [candidate])
+
+
+class ProveLogTest(ServiceCase):
+    """R8: the log entry's fields and the journal line."""
+
+    def test_a_pass_entry(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced("by rfl"), 11)
+        self.stub_pipeline()
+        self.serve()
+        _, body = self.call("POST", "/prove", self.prove_body(1))
+        entry = body["log"][0]
+        self.assertEqual(
+            set(entry),
+            {
+                "attempt", "outcome", "completion_tokens", "wall_s", "proof",
+                "feedback", "lookup", "names", "lookup_s",
+            },
+        )  # fmt: skip
+        self.assertEqual(
+            (
+                entry["proof"],
+                entry["feedback"],
+                entry["lookup"],
+                entry["names"],
+                entry["lookup_s"],
+            ),
+            ("by rfl", "", "none", [], 0),
+        )
+
+    def test_a_looked_up_build_refusal_entry(self) -> None:
+        self.model.reply = lambda n, _p: completion(
+            fenced("by bad") if n == 1 else fenced("by ok")
+        )
+        self.stub_pipeline(
+            outcome=lambda c: (
+                pipeline.CheckOutcome({"status": "pass"})
+                if c == "by ok"
+                else pipeline.CheckOutcome(
+                    {"status": "refused", "step": "build", "detail": "d"},
+                    "FB",
+                    "ok known=1 unknown=1",
+                    ["Nat.add_zero", "!Nat.add_zeroo"],
+                    0.25,
+                )
+            )
+        )
+        self.serve()
+        _, body = self.call("POST", "/prove", self.prove_body(2))
+        first = body["log"][0]
+        self.assertEqual(first["outcome"], "refused:build")
+        self.assertEqual(first["proof"], "by bad")
+        self.assertEqual(first["feedback"], "FB")
+        self.assertEqual(first["lookup"], "ok known=1 unknown=1")
+        self.assertEqual(first["names"], ["Nat.add_zero", "!Nat.add_zeroo"])
+        self.assertEqual(first["lookup_s"], 0.25)
+
+    def test_a_non_build_refusal_entry_has_the_detail_as_feedback(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced("by x"))
+        self.stub_pipeline(
+            lambda _c: {"status": "refused", "step": "axioms", "detail": "sorryAx"}
+        )
+        self.serve()
+        _, body = self.call("POST", "/prove", self.prove_body(1))
+        entry = body["log"][0]
+        self.assertEqual(
+            (
+                entry["outcome"],
+                entry["feedback"],
+                entry["lookup"],
+                entry["names"],
+                entry["lookup_s"],
+            ),
+            ("refused:axioms", "sorryAx", "none", [], 0),
+        )
+
+    def test_a_no_proof_entry_ran_no_lookup(self) -> None:
+        self.model.reply = lambda _n, _p: completion("nothing", 5)
+        self.stub_pipeline()
+        self.serve()
+        _, body = self.call("POST", "/prove", self.prove_body(1))
+        entry = body["log"][0]
+        self.assertEqual(entry["outcome"], "no_proof")
+        self.assertIsNone(entry["proof"])
+        self.assertEqual(entry["feedback"], "the reply held no ```lean block")
+        self.assertEqual(
+            (entry["lookup"], entry["names"], entry["lookup_s"]), ("none", [], 0)
+        )
+
+    def test_a_model_error_entry_has_the_error_as_feedback(self) -> None:
+        self.model.reply = lambda _n, _p: (500, b"boom")
+        self.stub_pipeline()
+        self.serve()
+        _, body = self.call("POST", "/prove", self.prove_body(1))
+        entry = body["log"][0]
+        self.assertEqual(entry["outcome"], "model_error")
+        self.assertIsNone(entry["proof"])
+        self.assertIn("HTTP 500", entry["feedback"])
+        self.assertEqual(
+            (entry["lookup"], entry["names"], entry["lookup_s"]), ("none", [], 0)
+        )
+
+    def test_one_journal_line_per_attempt(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced("by bad"), 9)
+        self.stub_pipeline(
+            outcome=build_refusal(
+                "FB", lookup="failed:exit 1", names=["a.b"], lookup_s=1.5
+            )
+        )
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as cm:
+            self.call("POST", "/prove", self.prove_body(2))
+        lines = [
+            r.getMessage()
+            for r in cm.records
+            if r.levelname == "INFO" and "completion_tokens" in r.getMessage()
+        ]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            for part in (
+                "outcome=refused:build",
+                "completion_tokens=9",
+                "lookup=failed:exit 1",
+                "names=['a.b']",
+                "lookup_s=1.5",
+                "wall_s=",
+            ):
+                self.assertIn(part, line)
+        self.assertEqual(
+            sorted(line.split()[1] for line in lines), ["attempt=1", "attempt=2"]
+        )
 
 
 if __name__ == "__main__":

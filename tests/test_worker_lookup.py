@@ -674,7 +674,7 @@ class LookupJobTest(PipelineCase):
             ctx = instrumented(cls.ctx, cls.logs[name], rewrite)
             try:
                 return pipeline.check_with_lookup(ctx, req, cand, th, banned)
-            except pipeline.Cancelled as exc:
+            except (pipeline.Cancelled, KeyError, ValueError) as exc:
                 return exc
 
         long_first = "FIRSTERR" + "x" * 3000
@@ -686,6 +686,7 @@ class LookupJobTest(PipelineCase):
             "good": ("fun n => Nat.add_zero n", None),
             "cancel": (TYPE_ERROR, on_sig(cancelled=True)),
             "value_error": (TYPE_ERROR, raising(ValueError("embedded null byte"))),
+            "key_error": (TYPE_ERROR, raising(KeyError("k"))),
             "long_output": (
                 TYPE_ERROR,
                 on_sig(rc=1, stdout=b"HEADMARK" + b"x" * 600, stderr=b"TAILERR"),
@@ -789,7 +790,19 @@ class LookupJobTest(PipelineCase):
         self.assertIn("[lookup failed: error:ValueError]", o.feedback or "")
         self.assertTrue(
             any(
-                r.levelno == logging.WARNING and "error:ValueError" in r.getMessage()
+                r.levelno >= logging.WARNING and "error:ValueError" in r.getMessage()
+                for r in self.handler.records
+            )
+        )
+
+    def test_any_lookup_exception_keeps_refused_build(self) -> None:
+        o = self.out("key_error")
+        self.assertEqual((o.result["status"], o.result["step"]), ("refused", "build"))
+        self.assertEqual(o.lookup, "failed:error:KeyError")
+        self.assertIn("[lookup failed: error:KeyError]", o.feedback or "")
+        self.assertTrue(
+            any(
+                r.exc_info is not None and "error:KeyError" in r.getMessage()
                 for r in self.handler.records
             )
         )

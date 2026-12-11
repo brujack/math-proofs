@@ -796,7 +796,8 @@ def _run_lookup(
 ) -> tuple[str, str, float]:
     """The R5 mode in the check's own job (siblings built) under a fresh deadline:
     (status, text, seconds). Any failure but Cancelled is a `failed:` status, logged with the
-    last 500 characters of the mode's stdout and stderr; Cancelled propagates."""
+    last 500 characters of the mode's stdout and stderr (an exception: `log.exception`);
+    Cancelled propagates."""
     run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
     started = time.monotonic()
     out = ""
@@ -806,8 +807,10 @@ def _run_lookup(
         raise
     except Refused as exc:
         status, text, out = f"failed:refused:{exc.step}", "", exc.detail
-    except (ValueError, TypeError, RuntimeError, OSError) as exc:  # not Cancelled
-        status, text, out = f"failed:error:{type(exc).__name__}", "", str(exc)
+    except Exception as exc:  # any other failure: the attempt stays refused:build
+        status, text = f"failed:error:{type(exc).__name__}", ""
+        log.exception("lookup %s", status.removeprefix("failed:"))
+        return status, text, time.monotonic() - started
     else:
         out = _text(res.stdout) + _text(res.stderr)
         status, text = lookup.parse_lookup(

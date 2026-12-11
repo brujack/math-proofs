@@ -196,6 +196,39 @@ def parse_lookup(
     return f"ok known={known} unknown={unknown}", "\n".join(kept).strip()
 
 
+PROBE_NAMES = ["Nat.add_zero", "!Nat.add_zeroo"]
+PROBE_KNOWN = "KNOWN Nat.add_zero -> Nat.add_zero : "
+PROBE_UNKNOWN = "UNKNOWN Nat.add_zeroo; nearest:"
+PROBE_NEAREST = "Nat.add_zero : "
+PROBE_NEAREST_WINDOW = 6
+
+
+def probe_detail(stdout: str, rc: int, refused: str | None) -> str:
+    """R10: `""` when the health probe's output is right, else the first failure that applies:
+    the process failures `refused:<step>`, `exit <rc>`, `no done line`, then the content
+    checks. `refused` is the step of a refusal, None when the mode ran to an exit."""
+    if refused is not None:
+        return f"refused:{refused}"
+    if rc != 0:
+        return f"exit {rc}"
+    done = DONE_RE.search(stdout)
+    if done is None or int(done.group(1)) != len(PROBE_NAMES):
+        return "no done line"
+    lines = stdout.splitlines()
+    if not any(line.startswith(PROBE_KNOWN) for line in lines):
+        return "no KNOWN line for Nat.add_zero"
+    starts = [i for i, line in enumerate(lines) if line == PROBE_UNKNOWN]
+    if not starts:
+        return "no UNKNOWN block for Nat.add_zeroo"
+    if not any(
+        line.startswith(PROBE_NEAREST)
+        for i in starts
+        for line in lines[i + 1 : i + 1 + PROBE_NEAREST_WINDOW]
+    ):
+        return "Nat.add_zero not among the nearest"
+    return ""
+
+
 def feedback(errors: str, status: str, text: str) -> str:
     """R7's layout: the error blocks, then the lookup under its header (none when `text` is
     empty), cut to LOOKUP_CAP; or `[lookup failed: <reason>]` when `status` is a failure."""

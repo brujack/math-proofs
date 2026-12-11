@@ -20,6 +20,8 @@ import lean_pool
 from worker_support import (
     LIB,
     MAIN,
+    REV_A,
+    REV_B,
     PipelineCase,
     ServiceCase,
     completion,
@@ -31,6 +33,7 @@ from worker_support import (
     sandbox,
 )
 
+from scripts import worker_client
 from worker import lookup
 
 PREFIX = """\
@@ -1305,6 +1308,292 @@ class ProveJudgeTest(ServiceCase):
         second = "".join(m["content"] for m in self.model.calls[1]["messages"])
         self.assertIn(f"{PROOF_HEADER}\n```lean\nby native_decide\n```\n", second)
         self.assertIn(first["feedback"], second)
+
+
+PROBE_OUT = (
+    "KNOWN Nat.add_zero -> Nat.add_zero : \u2200 (n : Nat), n + 0 = n\n"
+    "UNKNOWN Nat.add_zeroo; nearest:\n"
+    "Nat.add_zero : \u2200 (n : Nat), n + 0 = n\n"
+    "signatures: done 2\n"
+)
+
+
+class ProbeDetailTest(unittest.TestCase):
+    """R10: `lookup_detail` is empty on a good probe, else the first failure that applies."""
+
+    def detail(
+        self, out: str = PROBE_OUT, rc: int = 0, refused: str | None = None
+    ) -> str:
+        return lookup.probe_detail(out, rc, refused)
+
+    def test_good_output_has_no_detail(self) -> None:
+        self.assertEqual(self.detail(), "")
+
+    def test_process_failures_come_first(self) -> None:
+        self.assertEqual(self.detail("", 1, "build"), "refused:build")
+        self.assertEqual(self.detail("", 1), "exit 1")
+        self.assertEqual(self.detail("KNOWN x"), "no done line")
+
+    def test_done_line_must_say_two(self) -> None:
+        self.assertEqual(
+            self.detail(PROBE_OUT.replace("done 2", "done 3")), "no done line"
+        )
+
+    def test_content_failures_in_order(self) -> None:
+        known = "KNOWN Nat.add_zero -> Nat.add_zero : "
+        self.assertEqual(
+            self.detail(PROBE_OUT.replace(known, "KNOWN Nat.add_zero -> Foo : ")),
+            "no KNOWN line for Nat.add_zero",
+        )
+        self.assertEqual(
+            self.detail(PROBE_OUT.replace("UNKNOWN Nat.add_zeroo", "UNKNOWN q")),
+            "no UNKNOWN block for Nat.add_zeroo",
+        )
+        self.assertEqual(
+            self.detail(PROBE_OUT.replace("\nNat.add_zero : ", "\nNat.zero_add : ")),
+            "Nat.add_zero not among the nearest",
+        )
+
+    def test_nearest_window_is_the_next_six_lines(self) -> None:
+        head = PROBE_OUT.splitlines(keepends=True)[0]
+        unknown = "UNKNOWN Nat.add_zeroo; nearest:\n"
+        line = "Nat.add_zero : T\n"
+        six = head + unknown + "x\n" * 5 + line + "signatures: done 2\n"
+        seven = head + unknown + "x\n" * 6 + line + "signatures: done 2\n"
+        self.assertEqual(self.detail(six), "")
+        self.assertEqual(self.detail(seven), "Nat.add_zero not among the nearest")
+
+
+class FakeWorkerCase(ServiceCase):
+    def app(
+        self, probe: "Callable[[float], tuple[bool, str, str]] | None" = None
+    ) -> "lean_worker.Worker":
+        app = self.serve()
+        if probe is not None:
+            app.lookup_probe = probe
+        return app
+
+
+class LockWaitTest(FakeWorkerCase):
+    """R9: /check waits 2 x compile_timeout_s + slack and reads the verdict after the lock."""
+
+    def test_wait_is_twice_the_compile_timeout_plus_slack(self) -> None:
+        app = self.serve(slack=7.0)
+        seen: list[float] = []
+
+        class Rec:
+            def acquire(self, timeout: float = -1) -> bool:
+                seen.append(timeout)
+                return False
+
+            def release(self) -> None:
+                return None
+
+        with mock.patch.object(app, "_checker", Rec()):
+            status, body = app.check(request(fixture_files("Main")))
+        self.assertEqual((status, body), (503, {"status": "busy"}))
+        self.assertEqual(seen, [2 * app.ctx.compile_timeout_s + 7.0])
+
+    def test_verdict_is_read_after_acquiring_the_lock(self) -> None:
+        app = self.serve()
+        got: list[object] = []
+
+        class Flip:
+            def acquire(self, timeout: float = -1) -> bool:
+                app._sandbox = (False, "late failure", app.clock())
+                return True
+
+            def release(self) -> None:
+                return None
+
+        def fake(*_a: object, **kw: object) -> dict:
+            got.append(kw["sandbox_unavailable"])
+            return {"status": "refused"}
+
+        with (
+            mock.patch.object(app, "_checker", Flip()),
+            mock.patch.object(pipeline, "run_check", fake),
+        ):
+            app.check(request(fixture_files("Main")))
+        self.assertEqual(got, ["late failure"])
+
+
+class ProveTimeoutTest(unittest.TestCase):
+    def test_prove_timeout_covers_every_attempt(self) -> None:
+        settings = json.loads(lean_worker.SETTINGS_PATH.read_text("utf-8"))
+        want = (
+            lean_worker.MAX_ATTEMPTS
+            * (settings["model_timeout_s"] + 2 * settings["compile_timeout_s"])
+            + 600
+        )
+        self.assertEqual(worker_client.PROVE_TIMEOUT_S, want)
+        self.assertEqual(worker_client.PROVE_TIMEOUT_S, 8 * (900.0 + 2 * 300.0) + 600.0)
+
+
+class LookupHealthTest(FakeWorkerCase):
+    """R10: the cached probe result, its /health fields and its warning."""
+
+    def test_health_before_any_probe_fails_closed(self) -> None:
+        self.serve()
+        _, body = self.call("GET", "/health")
+        self.assertIs(body["lookup_ok"], False)
+        self.assertNotEqual(body["lookup_detail"], "")
+
+    def test_passing_probe_sets_both_fields(self) -> None:
+        timeouts: list[float] = []
+
+        def probe(timeout_s: float) -> tuple[bool, str, str]:
+            timeouts.append(timeout_s)
+            return True, "", PROBE_OUT
+
+        app = self.app(probe)
+        app.probe_timeout_s = 12.5
+        self.assertEqual(app.refresh_lookup(), (True, ""))
+        _, body = self.call("GET", "/health")
+        self.assertEqual((body["lookup_ok"], body["lookup_detail"]), (True, ""))
+        self.assertEqual(timeouts, [12.5])
+
+    def test_failure_leaves_sandbox_and_requests_alone(self) -> None:
+        app = self.app(lambda _t: (False, "no done line", "junk"))
+        app.refresh_lookup()
+        self.stub_run_check(lambda: {"status": "pass"})
+        _, health = self.call("GET", "/health")
+        self.assertEqual(
+            (health["lookup_ok"], health["lookup_detail"]), (False, "no done line")
+        )
+        self.assertIs(health["sandbox_ok"], True)
+        status, body = self.call("POST", "/check", request(fixture_files("Main")))
+        self.assertEqual((status, body), (200, {"status": "pass"}))
+
+    def test_a_raising_probe_is_a_failure_with_its_reason(self) -> None:
+        def probe(_t: float) -> tuple[bool, str, str]:
+            raise ValueError("boom")
+
+        app = self.app(probe)
+        with self.assertLogs("lean_worker", "ERROR"):
+            ok, detail = app.refresh_lookup()
+        self.assertFalse(ok)
+        self.assertIn("ValueError", detail)
+        self.assertIn("boom", detail)
+
+    def test_true_to_false_warns_with_detail_and_output_tail(self) -> None:
+        results = [
+            (True, "", ""),
+            (False, "exit 1", "H" * 100 + "T" * 500),
+            (False, "exit 1", "again"),
+        ]
+        app = self.app(lambda _t: results.pop(0))
+        app.refresh_lookup()
+        with self.assertLogs("lean_worker", "WARNING") as logs:
+            app.refresh_lookup()
+        text = "\n".join(logs.output)
+        self.assertIn("exit 1", text)
+        self.assertIn("T" * 500, text)
+        self.assertNotIn("H", text.replace("WARNING", "").replace("lean_worker", ""))
+        with self.assertNoLogs("lean_worker", "WARNING"):
+            app.refresh_lookup()  # false to false: silent
+
+    def test_first_result_false_is_not_a_change(self) -> None:
+        app = self.app(lambda _t: (False, "exit 1", "x"))
+        with self.assertNoLogs("lean_worker", "WARNING"):
+            app.refresh_lookup()
+
+    def test_a_probe_held_to_its_timeout_never_delays_the_sandbox(self) -> None:
+        release = threading.Event()
+        started = threading.Event()
+        self.addCleanup(release.set)
+
+        def probe(_t: float) -> tuple[bool, str, str]:
+            started.set()
+            release.wait(30)
+            return True, "", ""
+
+        runs: list[int] = []
+
+        def selftest() -> tuple[bool, str]:
+            runs.append(1)
+            return True, ""
+
+        app = self.serve(selftest=selftest)
+        app.lookup_probe = probe
+        app.refresh_interval_s = 0.01
+        before = len(runs)
+        app.start_background()
+        self.addCleanup(app.close)
+        self.assertTrue(started.wait(10))
+        for _ in range(1000):
+            if len(runs) >= before + 3:
+                break
+            threading.Event().wait(0.01)
+        self.assertGreaterEqual(len(runs), before + 3)
+        self.assertIsNone(app._unavailable())
+
+
+class ServeOrderTest(unittest.TestCase):
+    def test_probe_runs_after_selftest_and_before_bind(self) -> None:
+        events: list[str] = []
+
+        class App:
+            revisions = lean_worker.Revisions(REV_A, REV_B)
+
+            def refresh_sandbox(self) -> tuple[bool, str]:
+                events.append("selftest")
+                return True, ""
+
+            def refresh_lookup(self) -> tuple[bool, str]:
+                events.append("probe")
+                return True, ""
+
+            def start_background(self) -> None:
+                events.append("background")
+
+        class Server:
+            def serve_forever(self) -> None:
+                raise KeyboardInterrupt
+
+            def server_close(self) -> None:
+                return None
+
+        def make_server(app: object, bind: str) -> Server:
+            events.append("bind")
+            return Server()
+
+        with (
+            mock.patch.object(lean_worker, "config_from_env"),
+            mock.patch.object(lean_worker, "load_settings"),
+            mock.patch.object(lean_worker, "build_worker", lambda *_a: App()),
+            mock.patch.object(lean_worker, "make_server", make_server),
+        ):
+            self.assertEqual(lean_worker.serve(), 0)
+        self.assertEqual(events, ["selftest", "probe", "bind", "background"])
+
+
+class RealProbeTest(PipelineCase):
+    """`make_lookup_probe` on the real worker fixture, in the sandbox."""
+
+    def test_good_output_passes(self) -> None:
+        ok, detail, out = lean_worker.make_lookup_probe(self.ctx)(120.0)
+        self.assertEqual((ok, detail), (True, ""), out)
+        self.assertIn("signatures: done 2", out)
+
+    def test_timeout_is_a_refusal_and_the_parameter_is_the_deadline(self) -> None:
+        log: list[tuple[list[str], float]] = []
+        ctx = instrumented(self.ctx, log, on_sig(timed_out=True))
+        ok, detail, _ = lean_worker.make_lookup_probe(ctx)(7.5)
+        self.assertEqual((ok, detail), (False, "refused:timeout"))
+        (timeout_s,) = [t for a, t in log if is_sig(a)]
+        self.assertLessEqual(timeout_s, 7.5)
+
+    def test_wrong_output_and_exit_codes_name_their_class(self) -> None:
+        for over, want in (
+            ({"rc": 1, "stdout": b"x"}, "exit 1"),
+            ({"stdout": b"KNOWN y"}, "no done line"),
+            ({"stdout": b"signatures: done 2"}, "no KNOWN line for Nat.add_zero"),
+        ):
+            with self.subTest(want=want):
+                ctx = instrumented(self.ctx, [], on_sig(**over))
+                ok, detail, _ = lean_worker.make_lookup_probe(ctx)(120.0)
+                self.assertEqual((ok, detail), (False, want))
 
 
 if __name__ == "__main__":

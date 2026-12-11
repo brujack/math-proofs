@@ -57,6 +57,10 @@ SANDBOX_REFRESH_S = 60.0
 SANDBOX_MAX_AGE_S = 180.0
 MODEL_HEALTH_TIMEOUT_S = 5
 LOCK_SLACK_S = 30.0
+LOOKUP_PROBE_TIMEOUT_S = 60.0
+PROBE_TAIL = 500
+PROBE_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "worker-fixture"
+PROBE_MODULE = "WorkerFixture.Main"
 POLL_S = 0.2
 STRAY_BYTES = 64 * 1024
 STRAY_CAP = 16 * 1024 * 1024
@@ -639,6 +643,11 @@ class Worker:
     _sandbox: tuple[bool, str, float] | None = field(default=None, init=False)
     _stop: threading.Event = field(default_factory=threading.Event, init=False)
     _thread: threading.Thread | None = field(default=None, init=False)
+    lookup_probe: Callable[[float], tuple[bool, str, str]] | None = None
+    probe_timeout_s: float = LOOKUP_PROBE_TIMEOUT_S
+    _lookup_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _lookup: tuple[bool, str] | None = field(default=None, init=False)
+    _lookup_thread: threading.Thread | None = field(default=None, init=False)
 
     def refresh_sandbox(self) -> tuple[bool, str]:
         """Run the R29 self-test now and cache its result, stamped with the clock. A
@@ -656,20 +665,57 @@ class Worker:
         while not self._stop.wait(self.refresh_interval_s):
             self.refresh_sandbox()
 
+    def refresh_lookup(self) -> tuple[bool, str]:
+        """R10: run the lookup probe now and cache `(ok, detail)`. A probe that raises is a
+        failure with that reason. A change from ok to failed warns with the detail and the
+        last PROBE_TAIL characters of the probe's output. Never touches the sandbox verdict."""
+        output = ""
+        try:
+            if self.lookup_probe is None:
+                ok, detail = False, "no lookup probe is configured"
+            else:
+                ok, detail, output = self.lookup_probe(self.probe_timeout_s)
+        except Exception as exc:
+            log.exception("lookup probe crashed")
+            ok, detail = False, f"the probe raised {type(exc).__name__}: {exc}"
+        with self._lookup_lock:
+            previous, self._lookup = self._lookup, (ok, detail)
+        if previous is not None and previous[0] and not ok:
+            log.warning(
+                "lookup probe failed: %s; output tail: %s", detail, output[-PROBE_TAIL:]
+            )
+        return ok, detail
+
+    def _lookup_loop(self) -> None:
+        while not self._stop.wait(self.refresh_interval_s):
+            self.refresh_lookup()
+
     def start_background(self) -> None:
-        """Re-run the self-test every refresh_interval_s on a daemon thread."""
+        """Re-run the self-test, and the lookup probe on a thread of its own so that it
+        never delays the self-test, every refresh_interval_s on daemon threads."""
         self._thread = threading.Thread(
             target=self._refresh_loop, name="sandbox-refresh", daemon=True
         )
         self._thread.start()
+        self._lookup_thread = threading.Thread(
+            target=self._lookup_loop, name="lookup-refresh", daemon=True
+        )
+        self._lookup_thread.start()
 
     def close(self) -> None:
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(
-                30
-            )  # a self-test in flight is a daemon: not worth waiting longer
-            self._thread = None
+        for name in ("_thread", "_lookup_thread"):
+            thread: threading.Thread | None = getattr(self, name)
+            if thread is not None:
+                # a run in flight is a daemon: not worth waiting longer
+                thread.join(30)
+                setattr(self, name, None)
+
+    def lookup_state(self) -> tuple[bool, str]:
+        """The cached probe result; a probe that has not run is a failure."""
+        with self._lookup_lock:
+            cached = self._lookup
+        return cached if cached is not None else (False, "the lookup probe has not run")
 
     def sandbox_state(self) -> tuple[bool, str]:
         """The latest cached self-test result, false once it is over 180 s old; no
@@ -697,21 +743,25 @@ class Worker:
 
     def health(self) -> Json:
         ok, detail = self.sandbox_state()
+        lookup_ok, lookup_detail = self.lookup_state()
         return {
             "worker_rev": self.revisions.worker_rev,
             "mathlib_rev": self.revisions.mathlib_rev,
             "model_reachable": self.model.reachable(),
             "sandbox_ok": ok,
             "sandbox_detail": "" if ok else detail,
+            "lookup_ok": lookup_ok,
+            "lookup_detail": "" if lookup_ok else lookup_detail,
         }
 
     def check(self, request: Json) -> tuple[int, Json]:
-        """R15: queue on the checker lock for compile_timeout_s plus slack, else 503."""
-        unavailable = self._unavailable()
-        wait = self.ctx.compile_timeout_s + self.lock_slack_s
+        """R9: queue on the checker lock for 2 x compile_timeout_s plus slack, else 503; the
+        sandbox verdict is read after the lock is held, so a wait cannot outlive it."""
+        wait = 2 * self.ctx.compile_timeout_s + self.lock_slack_s
         if not self._checker.acquire(timeout=wait):
             return 503, {"status": "busy"}
         try:
+            unavailable = self._unavailable()
             result = pipeline.run_check(
                 self.ctx, request, self.roots, sandbox_unavailable=unavailable
             )
@@ -992,6 +1042,37 @@ class Handler(BaseHTTPRequestHandler):
 # --- entry points --------------------------------------------------------------
 
 
+def make_lookup_probe(
+    ctx: pipeline.Context,
+) -> Callable[[float], tuple[bool, str, str]]:
+    """R10's probe: the `signatures` mode on the worker fixture's target with `Nat.add_zero`
+    and `!Nat.add_zeroo`, returning `(ok, lookup_detail, output)`; its argument is the
+    timeout of the run."""
+    files = {
+        rel: (PROBE_FIXTURE / rel).read_text(encoding="utf-8")
+        for rel in ("forbidden.json", "WorkerFixture/Main.lean")
+    }
+    req = {
+        "project": "worker-fixture",
+        "files": files,
+        "module": PROBE_MODULE,
+        "theorem": "headline",
+    }
+
+    def probe(timeout_s: float) -> tuple[bool, str, str]:
+        try:
+            res = pipeline.run_signatures(
+                ctx, req, lookup.PROBE_NAMES, timeout_s=timeout_s
+            )
+        except pipeline.Refused as refusal:
+            return False, lookup.probe_detail("", 0, refusal.step), refusal.detail
+        out = res.stdout.decode(errors="replace")
+        detail = lookup.probe_detail(out, res.rc, None)
+        return detail == "", detail, out + res.stderr.decode(errors="replace")
+
+    return probe
+
+
 def build_worker(config: Config, settings: Settings) -> Worker:
     config.state_dir.mkdir(parents=True, exist_ok=True)
     ctx = pipeline.lean_context(REPO_ROOT, config.state_dir, settings.compile_timeout_s)
@@ -1002,6 +1083,7 @@ def build_worker(config: Config, settings: Settings) -> Worker:
         model=ModelClient(config.model_url, settings),
         revisions=Revisions(read_worker_rev(REPO_ROOT), read_mathlib_rev(REPO_ROOT)),
         selftest=lambda: sandbox.self_test(ctx.state_dir, ctx.host, lean_env(ctx)),
+        lookup_probe=make_lookup_probe(ctx),
     )
 
 
@@ -1010,6 +1092,8 @@ def serve() -> int:
     app = build_worker(config, load_settings())
     ok, detail = app.refresh_sandbox()
     log.info("sandbox self-test: ok=%s %s", ok, detail)
+    lookup_ok, lookup_detail = app.refresh_lookup()
+    log.info("lookup probe: ok=%s %s", lookup_ok, lookup_detail)
     server = make_server(app, config.bind)
     app.start_background()
     log.info("lean worker %s listening on %s", app.revisions.worker_rev, config.bind)

@@ -284,6 +284,8 @@ class HealthTest(ServiceCase):
                 "model_reachable",
                 "sandbox_ok",
                 "sandbox_detail",
+                "lookup_ok",
+                "lookup_detail",
             },
         )
         self.assertEqual(body["worker_rev"], REV_A)

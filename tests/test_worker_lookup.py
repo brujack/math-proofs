@@ -368,6 +368,71 @@ class ErrorBlocksTest(unittest.TestCase):
         self.assertEqual(lookup.cap("abcd", 3), "abc\n[detail truncated]")
 
 
+class HardenedErrorBlocksTest(unittest.TestCase):
+    def test_information_line_ends_a_block(self) -> None:
+        f = (
+            "a.lean:1:0: error: first\n"
+            "a.lean:2:0: information: not part of it\n  nor this\n"
+            "a.lean:3:0: error: second"
+        )
+        self.assertEqual(
+            lookup.error_blocks(f),
+            "a.lean:1:0: error: first\na.lean:3:0: error: second",
+        )
+
+    def test_pass_through_is_capped_with_marker(self) -> None:
+        out = lookup.error_blocks("a.lean:2:0: warning: " + "w" * 6000)
+        self.assertEqual(len(out), 5000 + len(lookup.PROMPT_TRUNCATION_MARKER))
+        self.assertTrue(out.endswith("\n[detail truncated]"))
+
+
+class HardenedCollectNamesTest(unittest.TestCase):
+    def names(self, proof: str, findings: str = "") -> list[str]:
+        return lookup.collect_names(proof, findings, [])
+
+    def test_lean_identifier_characters_are_taken_whole(self) -> None:
+        self.assertEqual(
+            self.names("exact pow_le_pow_left₀ h\nexact Option.get! x"),
+            ["Option.get!", "pow_le_pow_left₀"],
+        )
+        self.assertEqual(
+            self.names("exact αβ.foo_x ℝ.bar_y 𝒜.baz_z"),
+            ["αβ.foo_x", "ℝ.bar_y", "𝒜.baz_z"],
+        )
+        self.assertEqual(self.names("exact fooλbar_x"), ["bar_x"])
+
+    def test_bang_name_over_128_is_not_passed(self) -> None:
+        long = "a." + "b" * 127  # 129 characters
+        ok = "a." + "b" * 126  # 128 characters
+        out = self.names(
+            "exact x", f"Unknown identifier `{long}`\nUnknown identifier `{ok}`"
+        )
+        self.assertEqual(out, ["!" + ok])
+
+    def test_guillemets_stay_on_one_line(self) -> None:
+        proof = "-- «x\nexact Nat.add_zero n\nexact «Foo.b_c» Nat.succ_le"
+        self.assertEqual(self.names(proof), ["Nat.add_zero", "Nat.succ_le"])
+        self.assertEqual(self.names("exact «a b» Nat.one_le"), ["Nat.one_le"])
+
+    def test_string_literals_are_skipped(self) -> None:
+        self.assertEqual(
+            self.names(
+                'exact foo "a--b" Nat.add_zero "Nat.in_str" "q\\"x_y" Nat.zero_le'
+            ),
+            ["Nat.add_zero", "Nat.zero_le"],
+        )
+
+    def test_block_comment_hiding_a_line_start(self) -> None:
+        self.assertEqual(
+            self.names("exact x /- c\nd -/ simp_all\nexact foo_bar"), ["foo_bar"]
+        )
+
+    def test_full_ordered_list_at_the_cap(self) -> None:
+        proof = " ".join(f"exact n.v{i:02d}" for i in range(30))
+        out = self.names(proof, "Unknown identifier `b.z`")
+        self.assertEqual(out, ["!b.z"] + [f"n.v{i:02d}" for i in range(23)])
+
+
 class CollectNamesTest(unittest.TestCase):
     def test_comments_and_quoted_names_removed(self) -> None:
         proof = (
@@ -433,6 +498,46 @@ class ParseFeedbackTest(unittest.TestCase):
         self.assertEqual(
             lookup.parse_lookup(out, 1, ["Nat.add_comm"])[1],
             "KNOWN a -> a : Nat.add_comm_x",
+        )
+
+    def test_whole_token_boundaries(self) -> None:
+        for kept in (
+            "T Foo.Nat.add_comm",
+            "T Nat.add_comm.symm",
+            "T Nat.add_comm!",
+            "T _Nat.add_comm",
+        ):
+            with self.subTest(kept):
+                out = f"KNOWN a -> a : {kept}\nsignatures: done 1"
+                self.assertEqual(
+                    lookup.parse_lookup(out, 1, ["Nat.add_comm"])[1],
+                    f"KNOWN a -> a : {kept}",
+                )
+        for dropped in ("(Nat.add_comm n)", "Nat.add_comm", "x = Nat.add_comm : y"):
+            with self.subTest(dropped):
+                out = f"KNOWN a -> a : {dropped}\nsignatures: done 1"
+                self.assertEqual(lookup.parse_lookup(out, 1, ["Nat.add_comm"])[1], "")
+
+    def test_done_line_must_be_last(self) -> None:
+        self.assertEqual(
+            lookup.parse_lookup("signatures: done 1\nKNOWN x -> x : T", 1, []),
+            ("failed:no done line", ""),
+        )
+        self.assertEqual(
+            lookup.parse_lookup("KNOWN x -> x : T\nsignatures: done 1\n\n", 1, [])[0],
+            "ok known=1 unknown=0",
+        )
+
+    def test_blank_text_gives_no_header(self) -> None:
+        status, text = lookup.parse_lookup("\n  \nsignatures: done 0", 0, [])
+        self.assertEqual((status, text), ("ok known=0 unknown=0", ""))
+        self.assertEqual(lookup.feedback("E", status, "  \n"), "E")
+
+    def test_literal_r7_header(self) -> None:
+        self.assertEqual(
+            lookup.feedback("E", "ok known=1 unknown=0", "T"),
+            "E\n\nThe real signatures of the names your proof used (UNKNOWN: the name does "
+            "not exist; the nearest real names follow):\nT",
         )
 
     def test_failures(self) -> None:
@@ -518,6 +623,23 @@ def fake_build(
 
 
 TYPE_ERROR = "fun n => Nat.bogus_zz n (Nat.add_zero n)"
+
+
+def raising(
+    exc: Exception,
+) -> Callable[[list[str], "sandbox.RunResult"], "sandbox.RunResult"]:
+    def rewrite(argv: list[str], res: "sandbox.RunResult") -> "sandbox.RunResult":
+        if is_sig(argv):
+            raise exc
+        return res
+
+    return rewrite
+
+
+def flag(argv: list[str], name: str) -> str:
+    return argv[argv.index(name) + 1]
+
+
 FAILURES = {
     "fail_exit": (on_sig(rc=1, stdout=b"SENTINEL_OUT"), "exit 1"),
     "fail_no_done": (on_sig(stdout=b"KNOWN x"), "no done line"),
@@ -563,6 +685,11 @@ class LookupJobTest(PipelineCase):
             "local": ("fun n => (n.foo_bar : True)", None),
             "good": ("fun n => Nat.add_zero n", None),
             "cancel": (TYPE_ERROR, on_sig(cancelled=True)),
+            "value_error": (TYPE_ERROR, raising(ValueError("embedded null byte"))),
+            "long_output": (
+                TYPE_ERROR,
+                on_sig(rc=1, stdout=b"HEADMARK" + b"x" * 600, stderr=b"TAILERR"),
+            ),
             "long": (
                 "fun n => rfl",
                 fake_build(msg("error", 1, long_first), msg("error", 2, "second" * 20)),
@@ -654,6 +781,36 @@ class LookupJobTest(PipelineCase):
         self.assertTrue(
             any("SENTINEL_OUT" in r.getMessage() for r in self.handler.records)
         )
+
+    def test_unexpected_lookup_error_keeps_refused_build(self) -> None:
+        o = self.out("value_error")
+        self.assertEqual((o.result["status"], o.result["step"]), ("refused", "build"))
+        self.assertEqual(o.lookup, "failed:error:ValueError")
+        self.assertIn("[lookup failed: error:ValueError]", o.feedback or "")
+        self.assertTrue(
+            any(
+                r.levelno == logging.WARNING and "error:ValueError" in r.getMessage()
+                for r in self.handler.records
+            )
+        )
+
+    def test_warning_carries_the_tail_of_stdout_and_stderr(self) -> None:
+        self.assertEqual(self.out("long_output").lookup, "failed:exit 1")
+        mine = [
+            r.getMessage() for r in self.handler.records if "TAILERR" in r.getMessage()
+        ]
+        self.assertEqual(len(mine), 1, mine)
+        self.assertNotIn("HEADMARK", mine[0])
+        self.assertLessEqual(len(mine[0]), 500 + 100)
+
+    def test_lookup_runs_in_the_builds_own_job(self) -> None:
+        calls = [a for a, _ in self.logs["type_error"]]
+        sig = [a for a in calls if is_sig(a)]
+        builds = [a for a in calls if is_build(a)]
+        self.assertEqual(len(sig), 1)
+        src = flag(sig[0], "--src")
+        self.assertTrue(all(src in b for b in builds))
+        self.assertEqual(flag(sig[0], "--root"), src.removesuffix("/src") + "/root")
 
     def test_cancelled_during_lookup_propagates(self) -> None:
         self.assertIsInstance(self.outcomes["cancel"], pipeline.Cancelled)

@@ -727,15 +727,25 @@ def _job_dir(ctx: Context) -> Iterator[_Job]:
 
 
 def _execute(
-    ctx: Context, request: dict, candidate: str | None, expected: str | None
+    ctx: Context,
+    request: dict,
+    candidate: str | None,
+    expected: str | None,
+    on_build_refused: Callable[[_Job, _Plan, Refused], None] | None = None,
 ) -> str:
     """Run one candidate (None: the request as posed) in a fresh job directory that is
-    deleted afterwards. Returns the target's type hash or raises Refused."""
+    deleted afterwards. Returns the target's type hash or raises Refused. A build refusal
+    first goes to `on_build_refused` with the job still on disk, then is raised."""
     plan = _plan(request)
     with _job_dir(ctx) as job:
         _write_job(job, plan)
         run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
-        return _stages(run, plan, candidate, expected)
+        try:
+            return _stages(run, plan, candidate, expected)
+        except Refused as exc:
+            if on_build_refused is not None and exc.step == "build":
+                on_build_refused(job, plan, exc)
+            raise
 
 
 def run_signatures(
@@ -785,19 +795,24 @@ def _run_lookup(
     ctx: Context, job: _Job, plan: _Plan, names: list[str], forbidden: list[str]
 ) -> tuple[str, str, float]:
     """The R5 mode in the check's own job (siblings built) under a fresh deadline:
-    (status, text, seconds). A Refused is a `failed:refused:<step>` status; Cancelled
-    propagates."""
+    (status, text, seconds). Any failure but Cancelled is a `failed:` status, logged with the
+    last 500 characters of the mode's stdout and stderr; Cancelled propagates."""
     run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
     started = time.monotonic()
     out = ""
     try:
         res = run.check_mode("lookup", "signatures", plan.module, plan.theorem, *names)
+    except Cancelled:
+        raise
     except Refused as exc:
-        status, text = f"failed:refused:{exc.step}", ""
-        out = exc.detail
+        status, text, out = f"failed:refused:{exc.step}", "", exc.detail
+    except (ValueError, TypeError, RuntimeError, OSError) as exc:  # not Cancelled
+        status, text, out = f"failed:error:{type(exc).__name__}", "", str(exc)
     else:
-        out = _text(res.stdout)
-        status, text = lookup.parse_lookup(out, len(names), forbidden, res.rc)
+        out = _text(res.stdout) + _text(res.stderr)
+        status, text = lookup.parse_lookup(
+            _text(res.stdout), len(names), forbidden, res.rc
+        )
     if status.startswith("failed:"):
         log.warning("lookup %s: %s", status.removeprefix("failed:"), out[-500:])
     return status, text, time.monotonic() - started
@@ -810,21 +825,19 @@ def check_with_lookup(
     type_hash: str,
     forbidden: list[str],
 ) -> CheckOutcome:
-    """`check`, and on a build refusal the R6 lookup in the same job before it is removed.
-    The result is `check`'s; `feedback` is R7's text for the /prove loop."""
+    """`check`, and on a build refusal the R6 lookup in the same job before it is removed
+    (the `_execute` hook). The result is `check`'s; `feedback` is R7's text for /prove."""
+    outcomes: list[CheckOutcome] = []
+
+    def on_build_refused(job: _Job, plan: _Plan, exc: Refused) -> None:
+        outcomes.append(_build_outcome(ctx, job, plan, candidate, exc, forbidden))
+
     try:
-        plan = _plan(request)
-        with _job_dir(ctx) as job:
-            _write_job(job, plan)
-            run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
-            try:
-                _stages(run, plan, candidate, type_hash)
-            except Refused as exc:
-                if exc.step != "build":
-                    return CheckOutcome(_refusal(exc.step, exc.detail))
-                return _build_outcome(ctx, job, plan, candidate, exc, forbidden)
+        _execute(ctx, request, candidate, type_hash, on_build_refused)
     except ValueError as exc:
         return CheckOutcome(_refusal("request", str(exc)))
+    except Refused as exc:
+        return outcomes[0] if outcomes else CheckOutcome(_refusal(exc.step, exc.detail))
     return CheckOutcome({"status": "pass"})
 
 

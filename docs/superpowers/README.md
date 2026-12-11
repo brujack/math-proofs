@@ -21,7 +21,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-06 | [C1: proof-integrity gate](plans/2026-12-06-proof-integrity-gate.md)                                        | [spec](specs/2026-12-06-proof-integrity-gate-design.md)                                                                 | Done                              |
 | 2026-12-07 | [C2: statement-fidelity gate](plans/2026-12-08-statement-fidelity-gate.md)                                  | [spec](specs/2026-12-07-statement-fidelity-gate-design.md)                                                              | Done                              |
 | 2026-12-08 | [D: Euclid and the deployed Lean worker](plans/2026-12-08-euclid-and-lean-worker.md)                        | [spec](specs/2026-12-08-euclid-and-lean-worker-design.md)                                                               | Done (#8, #9)                     |
-| 2026-12-10 | D3: grounded feedback for the one-shot `/prove` loop (agent protocol, goal set and model trial moved to D4) | [spec](specs/2026-12-10-worker-prove-loop-grounding-design.md), [plan](plans/2026-12-11-worker-prove-loop-grounding.md) | Plan written; implementation next |
+| 2026-12-10 | D3: grounded feedback for the one-shot `/prove` loop (agent protocol, goal set and model trial moved to D4) | [spec](specs/2026-12-10-worker-prove-loop-grounding-design.md), [plan](plans/2026-12-11-worker-prove-loop-grounding.md) | Done (#10); redeploy and V1-V4 pending |
 
 ## Backlog
 

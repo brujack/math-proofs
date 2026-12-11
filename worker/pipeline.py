@@ -795,9 +795,10 @@ def _run_lookup(
     ctx: Context, job: _Job, plan: _Plan, names: list[str], forbidden: list[str]
 ) -> tuple[str, str, float]:
     """The R5 mode in the check's own job (siblings built) under a fresh deadline:
-    (status, text, seconds). Any failure but Cancelled is a `failed:` status, logged with the
-    last 500 characters of the mode's stdout and stderr (an exception: `log.exception`);
-    Cancelled propagates."""
+    (status, text, seconds). Any failure but Cancelled is a `failed:` status: an `exit`,
+    `no done line` or `done` failure is logged with the last 500 characters of the mode's stdout
+    and stderr, a `refused:<step>` failure with the refusal's detail, and any other exception with
+    `log.exception`; Cancelled propagates."""
     run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
     started = time.monotonic()
     out = ""

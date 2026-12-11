@@ -4,6 +4,7 @@ Proof-integrity checks for one module, run as
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> challenge <Module> <name>...
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> challenge-pre <Module> <name>...
   lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> locate <Module> <theorem>
+  lake env lean --run scripts/CheckProofs.lean --root <dir> --src <dir> signatures <Module> <target> [--budget <n>] <name>...
 
 * `replay`: replays exactly `<Module>`'s constants through the kernel. An exact-name copy of
   `replayFromImports` from the toolchain's `LeanChecker.lean` (which looks modules up by prefix).
@@ -51,7 +52,14 @@ Proof-integrity checks for one module, run as
   `locate-line <theorem> <line>`, the line of its `theorem` or `lemma` keyword. A target declared
   0 or 2+ times, a non-`:=` value or a CRLF file is refused as `locate: <theorem>: <reason>`.
 
-* the initializer scan: before `syntax`, `challenge`, `challenge-pre`, `candidate-pre` and `locate` enable
+* `signatures <Module> <target> [--budget <n>] <name>...` (D3 R5): the worker's lookup. Elaborates
+  `<Module>`'s text before `<target>`'s declaration (a `module` line blanked, `public section` read as
+  `section`, `public`/`meta` imports read as `import`) and prints, per name, `KNOWN <name> -> <constant> :
+  <type>`, `UNKNOWN <name>; nearest:` with up to 6 nearest constants, or nothing for a local name, then
+  `signatures: done <n>`. A missing source or an error from the header or prefix is refused as
+  `signatures: <module>: <reason>`. It runs after a failed build, so the target's `.olean` may be absent.
+
+* the initializer scan: before `syntax`, `challenge`, `challenge-pre`, `candidate-pre`, `locate` and `signatures` enable
   initializers, the import closure is read (`readModuleDataParts`, which runs nothing) and a module
   whose `.olean` lies under `<root>/.lake/build/lib/lean` and carries a `regularInitAttr` or
   `builtinInitAttr` entry is refused, as `<mode>: <module>: imports <M>, which registers an
@@ -1523,9 +1531,9 @@ unsafe def refusesInitializerImport (root : String) (mode : String) (module : Na
 /-- Lake puts required packages before the root package on `LEAN_PATH`, so a lookup by module
 name can resolve to a package's module of the same name. Bind the module to the project by path
 instead: its `.olean` must lie under `<root>/.lake/build/lib/lean/` and, for the source modes, its
-source under `<src>/`. `syntax`, `locate` and the `-pre` modes read source only, so a module with no `.olean`
+source under `<src>/`. `syntax`, `locate`, `signatures` and the `-pre` modes read source only, so a module with no `.olean`
 (not built, or built beside an unbuilt sibling) is still parsed; any `.olean` that does exist must
-be the project's. The candidate modes and `locate` print each refusal as `<mode>: <module>: <reason>` on stdout
+be the project's. The candidate modes, `locate` and `signatures` print each refusal as `<mode>: <module>: <reason>` on stdout
 (R28); the others keep their `check-proofs:` line on stderr. -/
 def requireInProject (root src : String) (mode : String) (module : Name) : IO Bool := do
   let isCandidate := mode == "candidate" || mode == "candidate-pre" || mode == "locate" ||

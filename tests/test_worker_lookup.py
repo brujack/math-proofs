@@ -755,7 +755,7 @@ class LookupJobTest(PipelineCase):
     def test_a_non_build_refusal_runs_no_lookup(self) -> None:
         o = self.out("non_build")
         self.assertEqual(o.result["status"], "refused")
-        self.assertNotIn(o.result["step"], ("build", "request"), o.result)
+        self.assertEqual(o.result["step"], "forbidden", o.result)
         self.assertEqual((o.feedback, o.lookup, o.names), (None, "none", []))
         self.assertFalse(
             [a for a, _ in self.logs["non_build"] if "signatures" in a],

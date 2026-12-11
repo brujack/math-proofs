@@ -47,7 +47,7 @@ Lean locates it, not the worker: `scripts/CheckProofs.lean locate <module> <theo
 ## Endpoints
 
 - `GET /health` returns `worker_rev` (the checkout commit, read once at startup), `mathlib_rev`, `model_reachable`, `sandbox_ok`, `sandbox_detail`, `lookup_ok` and `lookup_detail`.
-- `POST /check` takes `project`, `files`, `module`, `theorem` and `candidate`. It returns `{"status": "pass"}` or `{"status": "refused", "step": ..., "detail": ...}`. The steps are `request`, `preflight`, `prepass`, `build`, `timeout`, `replay`, `syntax`, `axioms` and `forbidden`. It never runs the lookup and returns only the truncated detail. It queues on the checker lock for `2 × compile_timeout_s` plus 30 s (900 s with the settings above) before it answers 503, and reads the sandbox verdict after it gets the lock, not before.
+- `POST /check` takes `project`, `files`, `module`, `theorem` and `candidate`. It returns `{"status": "pass"}` or `{"status": "refused", "step": ..., "detail": ...}`. The steps are `request`, `preflight`, `prepass`, `build`, `timeout`, `replay`, `syntax`, `axioms` and `forbidden`. It never runs the lookup and returns only the truncated detail. It queues on the checker lock for `2 × compile_timeout_s` plus 30 s (630 s with the settings above) before it answers 503, and reads the sandbox verdict after it gets the lock, not before.
 - `POST /prove` takes the same fields without `candidate`, plus `attempts` (1 to 8, default 8). It blocks until the job ends and returns `closed` with a proof, or `open`, each with a per-attempt log. A disconnect cancels the job.
 - A busy worker answers 503, an oversized body (over 1 MiB) 413, and a bad request 400.
 
@@ -131,7 +131,7 @@ A lookup fails, and the feedback ends `[lookup failed: <reason>]` instead, when 
 | `done <m> != <n>`       | The `done` line counts `<m>` names, and `<n>` were passed   |
 | `error:<ExceptionType>` | Any other exception, logged with its traceback              |
 
-Each failure writes a `log.warning` with the reason and the last 500 characters of the lookup's stdout and stderr. The attempt's outcome stays `refused:build`. A cancelled job stops the lookup as it stops the build.
+Each failure is logged with its reason: `exit`, `no done line` and `done` failures write a `log.warning` with the last 500 characters of the lookup's stdout and stderr, a `refused:<step>` failure writes the refusal's detail, and an `error:<ExceptionType>` failure writes its traceback through `log.exception`. The attempt's outcome stays `refused:build`. A cancelled job stops the lookup as it stops the build.
 
 ## The lookup probe
 
@@ -159,15 +159,19 @@ The worker also writes one journal line per attempt: `prove attempt=<n> outcome=
 
 ### Re-running a logged lookup by hand
 
-A logged `names` list re-runs on the module's source. The job directory is gone, so rebuild what the lookup needs. This works as is for a target module whose imports are core or Mathlib. For a module that imports a sibling, build the sibling's `.olean` into `<job>/root/lib` first, as the pipeline does. Every Lean call runs in bwrap, as the worker runs it: `sandbox.bwrap_argv`'s argv is below, with `LEAN_PATH` and `LEAN_SRC_PATH` taken from `lake env` in the checkout.
+A logged `names` list re-runs on the module's source. The job directory is gone, so rebuild what the lookup needs. This works as is for a target module whose imports are core or Mathlib. For a module that imports a sibling, build the sibling's `.olean` into `$JOB/root/.lake/build/lib/lean` first, as the pipeline does. Every Lean call runs in bwrap, as the worker runs it: `sandbox.bwrap_argv`'s argv is below. The paths are the worker's: `LEAN_PATH` is the job's build directory, then `lake env`'s `LEAN_PATH` without the checkout's own `.lake/build/lib/lean`, and `LEAN_SRC_PATH` is the job's `src`, then `lake env`'s. With the checkout's copies first, the mode refuses the module as `resolves outside the project`.
 
 ```bash
 export -n GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+CHECKOUT=/path/to/math-proofs    # the worker's checkout
 TOOLCHAIN=$(cd "$CHECKOUT" && lake env printenv LEAN_SYSROOT)
 LP=$(cd "$CHECKOUT" && lake env printenv LEAN_PATH)
 LSP=$(cd "$CHECKOUT" && lake env printenv LEAN_SRC_PATH)
-JOB=$(mktemp -d)                  # holds src/<Module path>.lean and an empty root/
-mkdir -p "$JOB/src" "$JOB/root"   # copy the module's source into $JOB/src first
+JOB=$(mktemp -d)                  # holds src/<Module path>.lean and root/
+mkdir -p "$JOB/src" "$JOB/root/.lake/build/lib/lean"   # copy the module's source into $JOB/src first
+OWN="$CHECKOUT/.lake/build/lib/lean"
+LP="$JOB/root/.lake/build/lib/lean:$(printf '%s' "$LP" | tr ':' '\n' | grep -vxF "$OWN" | paste -sd:)"
+LSP="$JOB/src:$LSP"
 /usr/bin/bwrap --clearenv --unshare-all --new-session --die-with-parent \
   --ro-bind /usr /usr --symlink usr/lib64 /lib64 \
   --size 67108864 --tmpfs /home \
@@ -176,7 +180,7 @@ mkdir -p "$JOB/src" "$JOB/root"   # copy the module's source into $JOB/src first
   --proc /proc --dev /dev --size 1048576 --tmpfs /dev/shm \
   --ro-bind "$JOB" "$JOB" --remount-ro /dev --remount-ro / \
   --setenv LEAN_SYSROOT "$TOOLCHAIN" --setenv LEAN_PATH "$LP" \
-  --setenv LEAN_SRC_PATH "$LSP:$JOB/src" --setenv PATH "$TOOLCHAIN/bin:/usr/bin" \
+  --setenv LEAN_SRC_PATH "$LSP" --setenv PATH "$TOOLCHAIN/bin:/usr/bin" \
   lean --run "$CHECKOUT/scripts/CheckProofs.lean" --root "$JOB/root" --src "$JOB/src" \
   signatures <Module> <target> [--budget <n>] <names...>
 ```
@@ -190,7 +194,7 @@ As deployed, the worker's model has not proved a non-trivial theorem on its own.
 What the model gets wrong, from the 2026-12-10 runs on Euclid (`qwen4:35b-a3b`, `reasoning_effort: low`):
 
 - **Form.** In the deployed loop's failures, 2 of 4 replies repeated the whole `theorem … :=` line instead of only the text that replaces `sorry`, and 1 left out `by`.
-- **Mathlib names and signatures.** With the form fixed, every remaining failure was a Mathlib name or signature. Of 91 build errors logged, 57 were argument or type mismatches (`Application type mismatch`, `Type mismatch`, `Function expected`), and 18 were invented names (`Unknown constant`), such as `Nat.dvd_sub'`, `Nat.minFacPrime` and `Set.infinite_of_forall_exists_gt`. It also picked the wrong `.mp`/`.mpr` direction of `Nat.dvd_add_iff_left`/`_right`.
+- **Mathlib names and signatures.** With the form fixed, every remaining failure was a Mathlib name or signature. Of 89 build errors logged in the first two comparisons, 58 were argument or type mismatches (`Application type mismatch`, `Type mismatch`, `Function expected`), and 18 were invented names (`Unknown constant`), such as `Nat.dvd_sub'`, `Nat.minFacPrime` and `Set.infinite_of_forall_exists_gt`. It also picked the wrong `.mp`/`.mpr` direction of `Nat.dvd_add_iff_left`/`_right`.
 - **Runaway replies.** 10 of 85 attempts spent the whole `max_tokens` of 16384 and returned no proof.
 
 What it gets right: its proof outline was correct every time, and it never cited a banned lemma.

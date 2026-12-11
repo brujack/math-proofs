@@ -18,6 +18,7 @@ Standard library plus scripts/ and worker/ only (R23).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -699,12 +700,10 @@ def _stages(run: _Run, plan: _Plan, candidate: str | None, expected: str | None)
     return _verdict(run, plan.module, plan.theorem, plan.pairs, expected)
 
 
-def _execute(
-    ctx: Context, request: dict, candidate: str | None, expected: str | None
-) -> str:
-    """Run one candidate (None: the request as posed) in a fresh job directory that is
-    deleted afterwards. Returns the target's type hash or raises Refused."""
-    plan = _plan(request)
+@contextlib.contextmanager
+def _job_dir(ctx: Context) -> Iterator[_Job]:
+    """A fresh job directory under the state dir, with its `src`, `lib` and `orig`
+    subdirectories made, deleted when the block ends."""
     jobs = ctx.state_dir / "jobs"
     jobs.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(dir=jobs, prefix="job-"))
@@ -717,14 +716,24 @@ def _execute(
         )
         for d in (job.src, job.lib, job.orig):
             d.mkdir(parents=True, exist_ok=True)
-        _write_job(job, plan)
-        run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
-        return _stages(run, plan, candidate, expected)
+        yield job
     finally:
         try:
             shutil.rmtree(root)
-        except OSError as exc:  # cleanup: a leaked job must not mask the verdict
+        except OSError as exc:  # cleanup: a leaked job must not mask the result
             log.error("could not delete job directory %s: %s", root, exc)
+
+
+def _execute(
+    ctx: Context, request: dict, candidate: str | None, expected: str | None
+) -> str:
+    """Run one candidate (None: the request as posed) in a fresh job directory that is
+    deleted afterwards. Returns the target's type hash or raises Refused."""
+    plan = _plan(request)
+    with _job_dir(ctx) as job:
+        _write_job(job, plan)
+        run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
+        return _stages(run, plan, candidate, expected)
 
 
 def run_signatures(
@@ -736,9 +745,10 @@ def run_signatures(
 ) -> sandbox.RunResult:
     """Run CheckProofs.lean's `signatures` mode on the request's target module, in a fresh job
     directory that is deleted afterwards. The request's files are written unspliced and no
-    sibling is built (the mode reads source only, so the fixtures import core alone). `names`
-    go to the mode verbatim, a leading `!` included. Raises Refused on a timeout and
-    Cancelled when the job is cancelled, as every sandboxed step does."""
+    sibling is built, so the mode serves only modules that import core (Init, Std, Lean) and
+    nothing built: the tests and the /health probe, not a project's own modules. `names` go to
+    the mode verbatim, a leading `!` included. Raises Refused on a timeout and Cancelled when
+    the job is cancelled, as every sandboxed step does."""
     files: dict[str, str] = dict(request["files"])
     target_rel = _module_path(request["module"])
     if target_rel in files:  # an absent target is the mode's refusal to report
@@ -746,18 +756,7 @@ def run_signatures(
     plan = _Plan(
         request["project"], files, request["module"], request["theorem"], [], []
     )
-    jobs = ctx.state_dir / "jobs"
-    jobs.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(dir=jobs, prefix="job-"))
-    try:
-        job = _Job(
-            root,
-            root / "src",
-            root / "root" / ".lake" / "build" / "lib" / "lean",
-            root / "orig",
-        )
-        for d in (job.src, job.lib, job.orig):
-            d.mkdir(parents=True, exist_ok=True)
+    with _job_dir(ctx) as job:
         _write_job(job, plan)
         deadline = time.monotonic() + (timeout_s or ctx.compile_timeout_s)
         run = _Run(ctx, job, deadline)
@@ -765,11 +764,6 @@ def run_signatures(
         return run.check_mode(
             "lookup", "signatures", plan.module, plan.theorem, *budget_args, *names
         )
-    finally:
-        try:
-            shutil.rmtree(root)
-        except OSError as exc:  # cleanup: a leaked job must not mask the result
-            log.error("could not delete job directory %s: %s", root, exc)
 
 
 def preflight(ctx: Context, request: dict) -> Preflight:

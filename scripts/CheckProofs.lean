@@ -1164,6 +1164,11 @@ def isSorryBody (body : Syntax) : Bool :=
     else false
   else false
 
+/-- The fully qualified name a declaration `id` gets in `scope`: `_root_` escapes the namespace. -/
+def declFullName (scope : Command.Scope) (id : Name) : Name :=
+  if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous
+  else scope.currNamespace ++ id
+
 /-- One command of a `locate` parse: every command declaring `target` adds its location, or `none`
 when its value is not a `:= term` (a pattern-matching `| ..` value). The target is matched as
 `candidateStep` matches it, by namespace and `_root_`. -/
@@ -1176,9 +1181,7 @@ unsafe def locateStep (target : Name) (inputCtx : Parser.InputContext) (cmd : Sy
     return found
   let inner := unwrapIn cmd
   let some (declId, declVal) := theoremParts? inner | return found
-  let id := declId[0].getId
-  let ns := scope.currNamespace
-  let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
+  let full := declFullName scope declId[0].getId
   if full != target then return found
   let located? : Option Located :=
     if declVal.getKind != ``Lean.Parser.Command.declValSimple then none
@@ -1245,22 +1248,22 @@ unsafe def firstDeclStep (target : Name) (_inputCtx : Parser.InputContext) (cmd 
     return found
   if found.isSome then return found
   let some (declId, _) := theoremParts? (unwrapIn cmd) | return found
-  let id := declId[0].getId
-  let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous
-    else scope.currNamespace ++ id
-  if full != target then return found
+  if declFullName scope declId[0].getId != target then return found
   return cmd.getPos?.map (·.byteIdx)
 
-/-- The module text before the target, readable without a `module` header: the `module` and
-`public section` lines are removed and `public import` is read as `import` (R5: the header as
-written gives a smaller environment than the one the build saw). -/
+/-- The module text before the target, readable without a `module` header. `module` and
+`public section` lines are dropped and `public import`, `public meta import` and `meta import` are
+read as `import` (R5; measured: the header as written gives a smaller environment than the one the
+build saw). Each dropped line becomes an empty line, so a message's line is a line of the file. -/
 def signaturesPrefix (text : String) : String :=
-  let keep := fun (l : String) =>
-    let t := l.trimAscii.toString
-    t != "module" && t != "public section"
   let fix := fun (l : String) =>
-    if l.startsWith "public import " then l.replace "public import " "import " else l
-  "\n".intercalate (((text.splitOn "\n").filter keep).map fix)
+    let t := l.trimAscii.toString
+    if t == "module" || t == "public section" then ""
+    else
+      match ["public meta import ", "public import ", "meta import "].find? (fun p => t.startsWith p) with
+      | some p => "import " ++ t.replace p ""
+      | none => l
+  "\n".intercalate ((text.splitOn "\n").map fix)
 
 open Meta in
 /-- Does `e`, or `e` unfolded one definition step at a time, have a head constant `C` with a
@@ -1316,7 +1319,8 @@ to be searched; the names are then ranked in argument order against a budget of 
 edit-distance comparisons. -/
 def signatureLines (items : Array (String × Bool)) (budget : Nat) : MetaM (Array String) := do
   let env ← getEnv
-  let sig (n : Name) : MetaM String := do
+  -- Default options, whatever the module's `set_option` commands set (R5).
+  let sig (n : Name) : MetaM String := withOptions (fun _ => {}) do
     return s!"{n} : {← ppExpr (← getConstInfo n).type}"
   let mut outcomes : Array SigOutcome := #[]
   let mut wanted : NameSet := {}
@@ -1330,10 +1334,12 @@ def signatureLines (items : Array (String × Bool)) (budget : Nat) : MetaM (Arra
         wanted := wanted.insert full.getPrefix
         outcomes := outcomes.push (.search s full)
       else outcomes := outcomes.push .nothing
-  let cands : NameMap (Array Name) := env.constants.fold (init := {}) fun acc n _ =>
-    if !n.isInternal && wanted.contains n.getPrefix then
-      acc.insert n.getPrefix ((acc.getD n.getPrefix #[]).push n)
-    else acc
+  let cands : NameMap (Array Name) :=
+    if wanted.isEmpty then {}
+    else env.constants.fold (init := {}) fun acc n _ =>
+      if !n.isInternalDetail && wanted.contains n.getPrefix then
+        acc.insert n.getPrefix ((acc.getD n.getPrefix #[]).push n)
+      else acc
   let mut remaining := budget
   let mut out : Array String := #[]
   for o in outcomes do
@@ -1354,18 +1360,20 @@ def signatureLines (items : Array (String × Bool)) (budget : Nat) : MetaM (Arra
   return out
 
 /-- `signatures <module> <target> [--budget <n>] <name>...` (R5): print the signatures of the
-names a proof attempt used, resolved in the module's text before `<target>`. Nothing in the module
-past that point is read. -/
+names a proof attempt used, resolved in the module's text before `<target>`. The whole file is
+parsed, to find where the target starts, but only the text before it is elaborated. -/
 unsafe def checkSignatures (module : Name) (args : List String) : IO UInt32 := do
   let target :: rest := args
     | IO.println s!"signatures: {module}: needs a <target> argument"; return 1
   let mut budget := 200000
   let mut nameArgs := rest
-  if let "--budget" :: n :: tl := rest then
+  if let "--budget" :: tl := rest then
+    let n :: tl' := tl
+      | IO.println s!"signatures: {module}: bad budget: --budget needs a number"; return 1
     let some b := n.toNat?
       | IO.println s!"signatures: {module}: bad budget '{n}'"; return 1
     budget := b
-    nameArgs := tl
+    nameArgs := tl'
   let path ← findLean (← getSrcSearchPath) module
   -- Lean reads `\r\n` as `\n`, so its offsets are offsets into this text.
   let input := (← IO.FS.readFile path).replace "\r\n" "\n"
@@ -1383,7 +1391,7 @@ unsafe def checkSignatures (module : Name) (args : List String) : IO UInt32 := d
   for m in messages.toList ++ s.commandState.messages.toList do
     if m.severity == .error then
       let reason := (← m.data.toString).trimAscii.toString.replace "\n" " "
-      IO.println s!"signatures: {module}: {reason}"
+      IO.println s!"signatures: {module}: {m.pos.line}: {reason}"
       return 1
   let items : Array (String × Bool) := nameArgs.toArray.map fun a =>
     if a.startsWith "!" then (String.intercalate "!" ((a.splitOn "!").drop 1), true) else (a, false)

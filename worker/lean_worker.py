@@ -673,7 +673,7 @@ class Worker:
         output = ""
         try:
             if self.lookup_probe is None:
-                ok, detail = False, "no lookup probe is configured"
+                ok, detail = False, "the lookup probe has not run"
             else:
                 ok, detail, output = self.lookup_probe(self.probe_timeout_s)
         except Exception as exc:

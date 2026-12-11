@@ -548,6 +548,11 @@ partial def expandOutsideTactics (stx : Syntax) : MacroM Syntax :=
         | none => return .node info k (← Macro.withIncRecDepth stx <| args.mapM expandOutsideTactics)
     | stx => return stx
 
+/-- The fully qualified name a declaration `id` gets in `scope`: `_root_` escapes the namespace. -/
+def declFullName (scope : Command.Scope) (id : Name) : Name :=
+  if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous
+  else scope.currNamespace ++ id
+
 /-- What the pre-pass found: its findings, and the commands it parsed. -/
 structure PrePass where
   findings : Array String
@@ -641,7 +646,7 @@ unsafe def challengeStep (path : System.FilePath) (inputCtx : Parser.InputContex
   | none =>
     out := out.push s!"check-proofs: {lineAt val.getPos?}: a challenge theorem's proof must be sorry"
   let id := decl[1][0].getId
-  let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
+  let full := declFullName scope id
   return (out, declared.insert full)
 
 /-- The pre-pass of a challenge, run before anything elaborates: parse each command in order,
@@ -1055,8 +1060,7 @@ unsafe def candidateStep (module : Name) (input : String) (target : Option Name)
         acc := { acc with out := acc.out.push (refuse what pos) }
   if let some (declId, declVal) := theoremParts? (unwrapIn cmd) then
     let id := declId[0].getId
-    let ns := scope.currNamespace
-    let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous else ns ++ id
+    let full := declFullName scope id
     if some full == target then
       if acc.targetIdx.isSome then
         acc := { acc with out := acc.out.push s!"{full}: declared more than once" }
@@ -1164,11 +1168,6 @@ def isSorryBody (body : Syntax) : Bool :=
     else false
   else false
 
-/-- The fully qualified name a declaration `id` gets in `scope`: `_root_` escapes the namespace. -/
-def declFullName (scope : Command.Scope) (id : Name) : Name :=
-  if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous
-  else scope.currNamespace ++ id
-
 /-- One command of a `locate` parse: every command declaring `target` adds its location, or `none`
 when its value is not a `:= term` (a pattern-matching `| ..` value). The target is matched as
 `candidateStep` matches it, by namespace and `_root_`. -/
@@ -1251,14 +1250,16 @@ unsafe def firstDeclStep (target : Name) (_inputCtx : Parser.InputContext) (cmd 
   if declFullName scope declId[0].getId != target then return found
   return cmd.getPos?.map (·.byteIdx)
 
-/-- The module text before the target, readable without a `module` header. `module` and
-`public section` lines are dropped and `public import`, `public meta import` and `meta import` are
-read as `import` (R5; measured: the header as written gives a smaller environment than the one the
-build saw). Each dropped line becomes an empty line, so a message's line is a line of the file. -/
+/-- The module text before the target, readable without a `module` header. The `module` line is
+blanked, `public section` is read as `section` (blanking it would leave its `end` unmatched), and
+`public import`, `public meta import` and `meta import` are read as `import` (R5; measured: the
+header as written gives a smaller environment than the one the build saw). No line is removed, so
+a message's line is a line of the file. -/
 def signaturesPrefix (text : String) : String :=
   let fix := fun (l : String) =>
     let t := l.trimAscii.toString
-    if t == "module" || t == "public section" then ""
+    if t == "module" then ""
+    else if t == "public section" then "section"
     else
       match ["public meta import ", "public import ", "meta import "].find? (fun p => t.startsWith p) with
       | some p => "import " ++ t.replace p ""

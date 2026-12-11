@@ -94,6 +94,12 @@ CASES: dict[str, Case] = {
         ["Nat.add_zero"],
         main=MODULE_HEADER + "theorem bad : 1 = 2 := rfl\n\n" + TARGET,
     ),
+    "public_section": Case(
+        ["in_section"],
+        main="module\n\npublic section\ntheorem in_section : True := trivial\nend\n\n"
+        + TARGET,
+    ),
+    "plain_import": Case(["Int.repr_inj"], main="module\n\nimport Lean\n\n" + TARGET),
     "module_header_ok": Case(["Nat.add_zero"], main=MODULE_HEADER + TARGET),
     "missing_source": Case(["id"], module=f"{LIB}.Absent"),
     "broken_import": Case(["id"], main="import No.Such.Module\n" + TARGET),
@@ -249,6 +255,19 @@ class SignaturesTest(PipelineCase):
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith(f"signatures: {LIB}.Main: 9: "), lines)
         self.assertLine(self.lines("module_header_ok"), "KNOWN Nat.add_zero")
+
+    def test_public_section_is_read_as_section(self) -> None:
+        self.assertLine(
+            self.lines("public_section"), "KNOWN in_section -> in_section : True"
+        )
+
+    def test_import_is_read_as_plain_import(self) -> None:
+        # Int.repr_inj is in Lean's environment under a plain `import Lean` and not under
+        # `module` + `import Lean` (probed: 125751 constants against 103058). It resolves
+        # only when the `module` line is blanked.
+        self.assertLine(
+            self.lines("plain_import"), "KNOWN Int.repr_inj -> Int.repr_inj : "
+        )
 
     def test_missing_module_source(self) -> None:
         lines = self.lines("missing_source", rc=1)

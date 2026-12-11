@@ -400,6 +400,9 @@ class HardenedCollectNamesTest(unittest.TestCase):
             ["αβ.foo_x", "ℝ.bar_y", "𝒜.baz_z"],
         )
         self.assertEqual(self.names("exact fooλbar_x"), ["bar_x"])
+        self.assertEqual(self.names("exact fooΠbar_x"), ["bar_x"])
+        self.assertEqual(self.names("exact fooΣbar_x"), ["bar_x"])
+        self.assertEqual(self.names("exact ΡΤ.foo_x"), ["ΡΤ.foo_x"])
 
     def test_bang_name_over_128_is_not_passed(self) -> None:
         long = "a." + "b" * 127  # 129 characters

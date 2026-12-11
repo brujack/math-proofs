@@ -803,6 +803,10 @@ def _run_lookup(
     out = ""
     try:
         res = run.check_mode("lookup", "signatures", plan.module, plan.theorem, *names)
+        out = _text(res.stdout) + _text(res.stderr)
+        status, text = lookup.parse_lookup(
+            _text(res.stdout), len(names), forbidden, res.rc
+        )
     except Cancelled:
         raise
     except Refused as exc:
@@ -811,11 +815,6 @@ def _run_lookup(
         status, text = f"failed:error:{type(exc).__name__}", ""
         log.exception("lookup %s", status.removeprefix("failed:"))
         return status, text, time.monotonic() - started
-    else:
-        out = _text(res.stdout) + _text(res.stderr)
-        status, text = lookup.parse_lookup(
-            _text(res.stdout), len(names), forbidden, res.rc
-        )
     if status.startswith("failed:"):
         log.warning("lookup %s: %s", status.removeprefix("failed:"), out[-500:])
     return status, text, time.monotonic() - started

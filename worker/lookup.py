@@ -28,7 +28,7 @@ MESSAGE_START_RE = re.compile(r"^\S+:\d+:\d+: (?:error|warning|information):")
 # and the subscripts. Greek is `α-ω` and `Α-Ω` without `λ`, `Π` and `Σ`, which Lean keeps as
 # symbols; letter-like is `℀-⅏` and `𝒜-𝖟`.
 _START = (
-    "A-Za-z_\u0391-\u03a2\u03a4-\u03a9\u03b1-\u03ba\u03bc-\u03c9"
+    "A-Za-z_\u0391-\u039f\u03a1\u03a4-\u03a9\u03b1-\u03ba\u03bc-\u03c9"
     "\u2100-\u214f\U0001d49c-\U0001d59f"
 )
 _REST = _START + "0-9'!?.\u2080-\u2089\u2090-\u209c\u1d62-\u1d6a\u2c7c"

@@ -47,7 +47,7 @@ URL_ENV = "MATH_PROOFS_WORKER_URL"
 DEFAULT_URL = "http://127.0.0.1:8082"
 HEALTH_TIMEOUT_S = 30.0
 CHECK_TIMEOUT_S = 1800.0
-# 8 attempts of (900 s model + 300 s compile), plus slack: /prove is synchronous.
+# 8 attempts of (900 s model + 2 x 300 s compile), plus slack: /prove is synchronous.
 PROVE_TIMEOUT_S = 8 * (900.0 + 2 * 300.0) + 600.0
 
 EXIT_USAGE = 2

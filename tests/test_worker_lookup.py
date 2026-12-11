@@ -1350,6 +1350,9 @@ class ProbeDetailTest(unittest.TestCase):
             "no UNKNOWN block for Nat.add_zeroo",
         )
         self.assertEqual(
+            self.detail("signatures: done 2\n"), "no KNOWN line for Nat.add_zero"
+        )
+        self.assertEqual(
             self.detail(PROBE_OUT.replace("\nNat.add_zero : ", "\nNat.zero_add : ")),
             "Nat.add_zero not among the nearest",
         )
@@ -1493,15 +1496,42 @@ class LookupHealthTest(FakeWorkerCase):
         with self.assertNoLogs("lean_worker", "WARNING"):
             app.refresh_lookup()  # false to false: silent
 
-    def test_first_result_false_is_not_a_change(self) -> None:
-        app = self.app(lambda _t: (False, "exit 1", "x"))
+    def test_first_result_false_warns_with_the_tail(self) -> None:
+        app = self.app(lambda _t: (False, "exit 1", "H" * 100 + "T" * 500))
+        with self.assertLogs("lean_worker", "WARNING") as logs:
+            app.refresh_lookup()
+        text = "\n".join(logs.output)
+        self.assertIn("exit 1", text)
+        self.assertIn("T" * 500, text)
+        self.assertNotIn("H" * 5, text)
+
+    def test_first_result_true_is_silent_and_false_to_true_logs_info(self) -> None:
+        results = [(True, "", ""), (False, "exit 1", ""), (True, "", "")]
+        app = self.app(lambda _t: results.pop(0))
         with self.assertNoLogs("lean_worker", "WARNING"):
             app.refresh_lookup()
+        with self.assertLogs("lean_worker", "WARNING"):
+            app.refresh_lookup()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            app.refresh_lookup()
+        self.assertEqual([r.levelname for r in logs.records], ["INFO"])
+
+    def test_missing_fixture_is_a_failed_probe_not_a_startup_error(self) -> None:
+        with mock.patch.object(
+            lean_worker, "PROBE_FIXTURE", self.ctx.state_dir / "no-such-fixture"
+        ):
+            probe = lean_worker.make_lookup_probe(self.ctx)
+            app = self.app(probe)
+            with self.assertLogs("lean_worker", "ERROR"):
+                ok, detail = app.refresh_lookup()
+        self.assertFalse(ok)
+        self.assertTrue(
+            detail.startswith("the probe raised FileNotFoundError: "), detail
+        )
 
     def test_a_probe_held_to_its_timeout_never_delays_the_sandbox(self) -> None:
         release = threading.Event()
         started = threading.Event()
-        self.addCleanup(release.set)
 
         def probe(_t: float) -> tuple[bool, str, str]:
             started.set()
@@ -1519,7 +1549,12 @@ class LookupHealthTest(FakeWorkerCase):
         app.refresh_interval_s = 0.01
         before = len(runs)
         app.start_background()
-        self.addCleanup(app.close)
+
+        def stop() -> None:
+            release.set()  # first, so close() does not wait on the blocked probe
+            app.close()
+
+        self.addCleanup(stop)
         self.assertTrue(started.wait(10))
         for _ in range(1000):
             if len(runs) >= before + 3:
@@ -1531,6 +1566,23 @@ class LookupHealthTest(FakeWorkerCase):
 
 class ServeOrderTest(unittest.TestCase):
     def test_probe_runs_after_selftest_and_before_bind(self) -> None:
+        self.assertEqual(
+            self.serve_events(lambda: (True, "")),
+            ["selftest", "probe", "bind", "background"],
+        )
+
+    def test_a_failed_or_raising_probe_never_stops_the_bind(self) -> None:
+        def raises() -> tuple[bool, str]:
+            raise RuntimeError("x")
+
+        for name, probe in (("failed", lambda: (False, "x")), ("raised", raises)):
+            with self.subTest(name):
+                self.assertEqual(
+                    self.serve_events(probe),
+                    ["selftest", "probe", "bind", "background"],
+                )
+
+    def serve_events(self, probe: Callable[[], tuple[bool, str]]) -> list[str]:
         events: list[str] = []
 
         class App:
@@ -1542,7 +1594,7 @@ class ServeOrderTest(unittest.TestCase):
 
             def refresh_lookup(self) -> tuple[bool, str]:
                 events.append("probe")
-                return True, ""
+                return probe()
 
             def start_background(self) -> None:
                 events.append("background")
@@ -1565,7 +1617,7 @@ class ServeOrderTest(unittest.TestCase):
             mock.patch.object(lean_worker, "make_server", make_server),
         ):
             self.assertEqual(lean_worker.serve(), 0)
-        self.assertEqual(events, ["selftest", "probe", "bind", "background"])
+        return events
 
 
 class RealProbeTest(PipelineCase):

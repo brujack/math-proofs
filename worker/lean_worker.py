@@ -667,8 +667,9 @@ class Worker:
 
     def refresh_lookup(self) -> tuple[bool, str]:
         """R10: run the lookup probe now and cache `(ok, detail)`. A probe that raises is a
-        failure with that reason. A change from ok to failed warns with the detail and the
-        last PROBE_TAIL characters of the probe's output. Never touches the sandbox verdict."""
+        failure with that reason. A change to failed, from ok or from the first probe, warns
+        with the detail and the last PROBE_TAIL characters of the probe's output; a change
+        from failed to ok logs at info. Never touches the sandbox verdict."""
         output = ""
         try:
             if self.lookup_probe is None:
@@ -680,10 +681,13 @@ class Worker:
             ok, detail = False, f"the probe raised {type(exc).__name__}: {exc}"
         with self._lookup_lock:
             previous, self._lookup = self._lookup, (ok, detail)
-        if previous is not None and previous[0] and not ok:
+        was_ok = previous is not None and previous[0]
+        if not ok and (previous is None or was_ok):
             log.warning(
                 "lookup probe failed: %s; output tail: %s", detail, output[-PROBE_TAIL:]
             )
+        elif ok and previous is not None and not was_ok:
+            log.info("lookup probe recovered")
         return ok, detail
 
     def _lookup_loop(self) -> None:
@@ -1048,18 +1052,19 @@ def make_lookup_probe(
     """R10's probe: the `signatures` mode on the worker fixture's target with `Nat.add_zero`
     and `!Nat.add_zeroo`, returning `(ok, lookup_detail, output)`; its argument is the
     timeout of the run."""
-    files = {
-        rel: (PROBE_FIXTURE / rel).read_text(encoding="utf-8")
-        for rel in ("forbidden.json", "WorkerFixture/Main.lean")
-    }
-    req = {
-        "project": "worker-fixture",
-        "files": files,
-        "module": PROBE_MODULE,
-        "theorem": "headline",
-    }
 
     def probe(timeout_s: float) -> tuple[bool, str, str]:
+        # read per probe, so an unreadable fixture is a failed probe, not a startup error
+        files = {
+            rel: (PROBE_FIXTURE / rel).read_text(encoding="utf-8")
+            for rel in ("forbidden.json", "WorkerFixture/Main.lean")
+        }
+        req = {
+            "project": "worker-fixture",
+            "files": files,
+            "module": PROBE_MODULE,
+            "theorem": "headline",
+        }
         try:
             res = pipeline.run_signatures(
                 ctx, req, lookup.PROBE_NAMES, timeout_s=timeout_s
@@ -1092,8 +1097,12 @@ def serve() -> int:
     app = build_worker(config, load_settings())
     ok, detail = app.refresh_sandbox()
     log.info("sandbox self-test: ok=%s %s", ok, detail)
-    lookup_ok, lookup_detail = app.refresh_lookup()
-    log.info("lookup probe: ok=%s %s", lookup_ok, lookup_detail)
+    try:
+        lookup_ok, lookup_detail = app.refresh_lookup()
+        log.info("lookup probe: ok=%s %s", lookup_ok, lookup_detail)
+    except Exception:
+        # R10: the probe is advisory; whatever it does, the server still binds
+        log.exception("lookup probe crashed at startup")
     server = make_server(app, config.bind)
     app.start_background()
     log.info("lean worker %s listening on %s", app.revisions.worker_rev, config.bind)

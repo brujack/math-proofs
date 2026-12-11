@@ -53,6 +53,7 @@ The Lean version is pinned in `lean-toolchain` and Mathlib to a commit in `lakef
 - [ADR-0003](docs/adr/0003-ci-gate-is-a-required-context.md): `ci-gate` is a required check that waits for every other check on a PR before it passes.
 - [ADR-0004](docs/adr/0004-proof-integrity-gate.md): the proof-integrity gate (`make check-proofs`): module replay plus axiom collection, and its trust model.
 - [ADR-0005](docs/adr/0005-statement-fidelity-gate.md): the statement-fidelity gate (`make fidelity`): each headline statement lives in an operator-reviewed challenge, and `lake comparator` checks the proof matches it.
+- [ADR-0006](docs/adr/0006-lean-worker.md): the Lean worker, a deployed checking service whose `pass` certifies only the target, contained by bwrap; `worker/README.md` describes how to use it.
 
 ## License
 

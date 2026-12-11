@@ -1,5 +1,7 @@
 # D3: Grounded Feedback for the One-Shot `/prove` Loop — Implementation Plan
 
+> **Status: DONE**
+
 spec: docs/superpowers/specs/2026-12-10-worker-prove-loop-grounding-design.md
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

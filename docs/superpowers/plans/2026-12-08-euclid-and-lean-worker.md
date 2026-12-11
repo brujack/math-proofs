@@ -1,5 +1,7 @@
 # D: Euclid and the Deployed Lean Worker — Implementation Plan (PR1)
 
+> **Status: DONE**
+
 spec: docs/superpowers/specs/2026-12-08-euclid-and-lean-worker-design.md
 scope: PR1
 

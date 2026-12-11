@@ -80,9 +80,11 @@ No restriction on `:8082` (operator decision, 2026-12-08). Containment rests on 
 
 After every deploy, on every target host, the role asserts all of:
 
-- `GET /health` shows `sandbox_ok: true`, `lookup_ok: true` and `worker_rev` equal to the pinned SHA. `lookup_ok` comes from the lookup probe (see `worker/README.md`); `selftest` prints a WARN, not a failure, when it is not true.
+- `GET /health` shows `sandbox_ok: true` and `worker_rev` equal to the pinned SHA.
 - `scripts/worker_client.py selftest` exits 0 (see `worker/README.md`).
 - The live unit shows the properties above (a property check on the running unit).
+
+The role reports `lookup_ok` and `lookup_detail` and never asserts them: a `lookup_ok: false` is a warning in the deploy output, not a failure. The lookup only grounds `/prove` retries, and a failed lookup leaves `/check` correct, so it must not take the worker down (operator decision F1.3, 2026-12-11: "Warn, keep /check up"; `selftest` prints a WARN the same way). `lookup_ok` comes from the lookup probe (see `worker/README.md`).
 
 Before the service starts, the role also runs a `LEAN_PATH` probe and a write probe under `systemd-run` with the unit's properties. Any failure fails the deploy.
 

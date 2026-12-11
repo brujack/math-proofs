@@ -1,0 +1,78 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 3919,
+  "wall": 86,
+  "lookup_s": 2.9,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (n := n.factorial + 1) (by omega)\n  have hle : ¬ p ≤ n := by\n    intro hpn\n    have hdiv : p ∣ n.factorial := hp.dvd_factorial.mpr hpn\n    have h1 : p ∣ 1 := by\n      have h := Nat.dvd_sub' hpdvd hdiv\n      simpa using h\n    have h2 := Nat.le_of_dvd Nat.zero_lt_one h1\n    have h3 := hp.two_le\n    omega\n  exact Nat.lt_of_not_le hle",
+  "feedback": "Euclid/Basic.lean:27:38: error: Invalid field `dvd_factorial`: The environment does not contain `Irreducible.dvd_factorial`, so it is not possible to project the field `dvd_factorial` from an expression\n  hp\nof type `Irreducible p`\nEuclid/Basic.lean:29:16: error: Unknown constant `Nat.dvd_sub'`\nEuclid/Basic.lean:34:2: error: Type mismatch\n  Nat.lt_of_not_le hle\nhas type\n  n < p\nbut is expected to have type\n  ∃ p, n < p ∧ Nat.Prime p\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nUNKNOWN Nat.dvd_sub'; nearest:\nNat.dvd_sub : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m - n\nNat.odd_sub' : ∀ {m n : ℕ}, n ≤ m → (Odd (m - n) ↔ (Odd n ↔ Even m))\nNat.dvd_mul : ∀ {k m n : ℕ}, k ∣ m * n ↔ ∃ k₁ k₂, k₁ ∣ m ∧ k₂ ∣ n ∧ k₁ * k₂ = k\nNat.even_sub' : ∀ {m n : ℕ}, n ≤ m → (Even (m - n) ↔ (Odd m ↔ Odd n))\nNat.odd_sub : ∀ {m n : ℕ}, n ≤ m → (Odd (m - n) ↔ (Odd m ↔ Even n))\nNat.add_succ : ∀ (n m : ℕ), n + m.succ = (n + m).succ\nKNOWN Nat.exists_prime_and_dvd -> Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial_pos -> Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.le_of_dvd -> Nat.le_of_dvd : ∀ {m n : ℕ}, 0 < n → m ∣ n → m ≤ n\nKNOWN Nat.lt_of_not_le -> Nat.lt_of_not_le : ∀ {a b : ℕ}, ¬a ≤ b → b < a\nKNOWN Nat.zero_lt_one -> Nat.zero_lt_one : 0 < 1",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "!Nat.dvd_sub'",
+   "Nat.exists_prime_and_dvd",
+   "Nat.factorial_pos",
+   "Nat.le_of_dvd",
+   "Nat.lt_of_not_le",
+   "Nat.zero_lt_one",
+   "hp.dvd_factorial.mpr",
+   "hp.two_le",
+   "n.factorial"
+  ]
+ },
+ {
+  "attempt": 2,
+  "outcome": "refused:build",
+  "tokens": 2257,
+  "wall": 62,
+  "lookup_s": 2.4,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (n := n.factorial + 1) (by omega)\n  have hle : ¬ p ≤ n := by\n    intro hpn\n    have hdiv : p ∣ n.factorial := Nat.dvd_factorial (hp.pos.ne') hpn\n    have h1 : p ∣ 1 := by\n      have h := Nat.dvd_sub hpdvd hdiv\n      rwa [Nat.add_sub_cancel] at h\n    exact hp.not_dvd_one h1\n  exact ⟨p, Nat.lt_of_not_le hle, hp⟩",
+  "feedback": "Euclid/Basic.lean:27:53: error: Application type mismatch: The argument\n  LT.lt.ne' (Nat.Prime.pos hp)\nhas type\n  p ≠ 0\nbut is expected to have type\n  0 < p\nin the application\n  Nat.dvd_factorial (LT.lt.ne' (Nat.Prime.pos hp))\nEuclid/Basic.lean:30:11: error: Tactic `rewrite` failed: Did not find an occurrence of the pattern\n  ?n + ?m - ?m\nin the target expression\n  p ∣ n.factorial + 1 - n.factorial\n\nn : ℕ\nhpos : 0 < n.factorial\np : ℕ\nhp : Nat.Prime p\nhpdvd : p ∣ n.factorial + 1\nhpn : p ≤ n\nhdiv : p ∣ n.factorial\nh : p ∣ n.factorial + 1 - n.factorial\n⊢ p ∣ 1\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.add_sub_cancel -> Nat.add_sub_cancel : ∀ (n m : ℕ), n + m - m = n\nKNOWN Nat.dvd_factorial -> Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.dvd_sub -> Nat.dvd_sub : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m - n\nKNOWN Nat.exists_prime_and_dvd -> Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial_pos -> Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.lt_of_not_le -> Nat.lt_of_not_le : ∀ {a b : ℕ}, ¬a ≤ b → b < a",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "Nat.add_sub_cancel",
+   "Nat.dvd_factorial",
+   "Nat.dvd_sub",
+   "Nat.exists_prime_and_dvd",
+   "Nat.factorial_pos",
+   "Nat.lt_of_not_le",
+   "hp.not_dvd_one",
+   "hp.pos.ne'",
+   "n.factorial"
+  ]
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 1598,
+  "wall": 53,
+  "lookup_s": 2.4,
+  "proof": "by\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (n := n.factorial + 1) (by omega)\n  have hle : ¬ p ≤ n := by\n    intro hpn\n    have hdiv : p ∣ n.factorial := Nat.dvd_factorial hp.pos hpn\n    have h1 : p ∣ 1 := by\n      have h := Nat.dvd_sub hpdvd hdiv\n      have e : n.factorial + 1 - n.factorial = 1 := by omega\n      rwa [e] at h\n    exact hp.not_dvd_one h1\n  exact ⟨p, Nat.lt_of_not_le hle, hp⟩",
+  "feedback": "Euclid/Basic.lean:23:56: error: omega could not prove the goal:\nNo usable constraints found. You may need to unfold definitions so `omega` can see linear arithmetic facts about `Nat` and `Int`, which may also involve multiplication, division, and modular remainder by constants.\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.dvd_factorial -> Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.dvd_sub -> Nat.dvd_sub : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m - n\nKNOWN Nat.exists_prime_and_dvd -> Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.lt_of_not_le -> Nat.lt_of_not_le : ∀ {a b : ℕ}, ¬a ≤ b → b < a",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "Nat.dvd_factorial",
+   "Nat.dvd_sub",
+   "Nat.exists_prime_and_dvd",
+   "Nat.lt_of_not_le",
+   "hp.not_dvd_one",
+   "hp.pos",
+   "n.factorial"
+  ]
+ },
+ {
+  "attempt": 4,
+  "outcome": "pass",
+  "tokens": 704,
+  "wall": 46,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (n := n.factorial + 1) (by omega)\n  have hle : ¬ p ≤ n := by\n    intro hpn\n    have hdiv : p ∣ n.factorial := Nat.dvd_factorial hp.pos hpn\n    have h1 : p ∣ 1 := by\n      have h := Nat.dvd_sub hpdvd hdiv\n      have e : n.factorial + 1 - n.factorial = 1 := by omega\n      rwa [e] at h\n    exact hp.not_dvd_one h1\n  exact ⟨p, Nat.lt_of_not_le hle, hp⟩",
+  "feedback": "",
+  "banned": [],
+  "lookup": null,
+  "names": []
+ }
+]

@@ -1,0 +1,82 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 4978,
+  "wall": 99,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos1 : 1 ≤ Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hpos : 0 < Nat.minFac (Nat.factorial n + 1) := hprime.pos\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hpn\n  push_neg at hpn\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hpos hpn\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := by\n    have h3 := Nat.dvd_sub' hdvd h1\n    rwa [Nat.add_sub_cancel_left] at h3\n  exact hprime.not_dvd_one h2",
+  "feedback": "Euclid/Basic.lean:33:15: error: Unknown constant `Nat.dvd_sub'`",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "refused:build",
+  "tokens": 1184,
+  "wall": 44,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos1 : 1 ≤ Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hpos : 0 < Nat.minFac (Nat.factorial n + 1) := hprime.pos\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hpn\n  push_neg at hpn\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hpos hpn\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := (Nat.dvd_add_left h1).mp hdvd\n  exact hprime.not_dvd_one h2",
+  "feedback": "Euclid/Basic.lean:32:77: error: Application type mismatch: The argument\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (n.factorial + 1).minFac ∣ 1 + n.factorial\nin the application\n  (Nat.dvd_add_left h1).mp hdvd",
+  "banned": []
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 8030,
+  "wall": 144,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hpos : 0 < Nat.minFac (Nat.factorial n + 1) := hprime.pos\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hpn\n  push_neg at hpn\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hpos hpn\n  have hdvd' : Nat.minFac (Nat.factorial n + 1) ∣ 1 + Nat.factorial n := by\n    rw [Nat.add_comm]\n    exact hdvd\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := (Nat.dvd_add_left h1).mp hdvd'\n  exact hprime.not_dvd_one h2",
+  "feedback": "Euclid/Basic.lean:22:43: error: omega could not prove the goal:\nNo usable constraints found. You may need to unfold definitions so `omega` can see linear arithmetic facts about `Nat` and `Int`, which may also involve multiplication, division, and modular remainder by constants.\nEuclid/Basic.lean:33:4: error: Type mismatch\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (1 + n.factorial).minFac ∣ 1 + n.factorial",
+  "banned": []
+ },
+ {
+  "attempt": 4,
+  "outcome": "refused:build",
+  "tokens": 1410,
+  "wall": 48,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hne : Nat.factorial n + 1 ≠ 1 := by\n    have h := Nat.factorial_pos n\n    omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hpos : 0 < Nat.minFac (Nat.factorial n + 1) := hprime.pos\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hpn\n  push_neg at hpn\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hpos hpn\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := (Nat.dvd_add_left h1).mp hdvd\n  exact hprime.not_dvd_one h2",
+  "feedback": "Euclid/Basic.lean:33:77: error: Application type mismatch: The argument\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (n.factorial + 1).minFac ∣ 1 + n.factorial\nin the application\n  (Nat.dvd_add_left h1).mp hdvd",
+  "banned": []
+ },
+ {
+  "attempt": 5,
+  "outcome": "refused:build",
+  "tokens": 1020,
+  "wall": 42,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hne : Nat.factorial n + 1 ≠ 1 := by\n    have h := Nat.factorial_pos n\n    omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hpos : 0 < Nat.minFac (Nat.factorial n + 1) := hprime.pos\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hpn\n  push_neg at hpn\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hpos hpn\n  have hdvd' : Nat.minFac (Nat.factorial n + 1) ∣ 1 + Nat.factorial n := by\n    rw [Nat.add_comm]; exact hdvd\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := (Nat.dvd_add_left h1).mp hdvd'\n  exact hprime.not_dvd_one h2",
+  "feedback": "Euclid/Basic.lean:34:23: error: Type mismatch\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (1 + n.factorial).minFac ∣ 1 + n.factorial",
+  "banned": []
+ },
+ {
+  "attempt": 6,
+  "outcome": "refused:build",
+  "tokens": 3794,
+  "wall": 83,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hne : Nat.factorial n + 1 ≠ 1 := by\n    have h := Nat.factorial_pos n\n    omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hpos : 0 < Nat.minFac (Nat.factorial n + 1) := hprime.pos\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hpn\n  push_neg at hpn\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hpos hpn\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := (Nat.dvd_add_left h1).mp hdvd\n  exact hprime.not_dvd_one h2",
+  "feedback": "Euclid/Basic.lean:33:77: error: Application type mismatch: The argument\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (n.factorial + 1).minFac ∣ 1 + n.factorial\nin the application\n  (Nat.dvd_add_left h1).mp hdvd",
+  "banned": []
+ },
+ {
+  "attempt": 7,
+  "outcome": "refused:build",
+  "tokens": 1703,
+  "wall": 52,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hne : Nat.factorial n + 1 ≠ 1 := by\n    have h := Nat.factorial_pos n\n    omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hpos : 0 < Nat.minFac (Nat.factorial n + 1) := hprime.pos\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hpn\n  push_neg at hpn\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hpos hpn\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 :=\n    (Nat.dvd_add_left h1).mp (by rw [add_comm]; exact hdvd)\n  exact hprime.not_dvd_one h2",
+  "feedback": "Euclid/Basic.lean:34:48: error: Type mismatch\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (1 + n.factorial).minFac ∣ 1 + n.factorial",
+  "banned": []
+ },
+ {
+  "attempt": 8,
+  "outcome": "refused:build",
+  "tokens": 5223,
+  "wall": 104,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hne : Nat.factorial n + 1 ≠ 1 := by\n    have h := Nat.factorial_pos n\n    omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hpos : 0 < Nat.minFac (Nat.factorial n + 1) := hprime.pos\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hpn\n  push_neg at hpn\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hpos hpn\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := by\n    have h3 := Nat.dvd_sub' hdvd h1\n    rwa [Nat.add_sub_cancel_left] at h3\n  exact hprime.not_dvd_one h2",
+  "feedback": "Euclid/Basic.lean:34:15: error: Unknown constant `Nat.dvd_sub'`",
+  "banned": []
+ }
+]

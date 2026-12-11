@@ -1,0 +1,58 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 8983,
+  "wall": 160,
+  "lookup_s": 2.3,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.factorial n + 1).minFac := Nat.minFac_prime hne\n  have hdvd : (Nat.factorial n + 1).minFac ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  refine ⟨(Nat.factorial n + 1).minFac, ?_, hprime⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdiv : (Nat.factorial n + 1).minFac ∣ Nat.factorial n :=\n    Nat.dvd_factorial hprime.pos hcon\n  have h1 : (Nat.factorial n + 1).minFac ∣ 1 := by\n    have h2 := Nat.dvd_gcd hdvd hdiv\n    rwa [Nat.gcd_succ, Nat.gcd_one_right] at h2\n  exact hprime.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:33:23: error: Tactic `rewrite` failed: Did not find an occurrence of the pattern\n  Nat.gcd ?n 1\nin the target expression\n  (n.factorial + 1).minFac ∣ (n.factorial % n.factorial.succ).gcd n.factorial.succ\n\nn : ℕ\nhpos : 0 < n.factorial\nhne : n.factorial + 1 ≠ 1\nhprime : Nat.Prime (n.factorial + 1).minFac\nhdvd : (n.factorial + 1).minFac ∣ n.factorial + 1\nhcon : (n.factorial + 1).minFac ≤ n\nhdiv : (n.factorial + 1).minFac ∣ n.factorial\nh2 : (n.factorial + 1).minFac ∣ (n.factorial % n.factorial.succ).gcd n.factorial.succ\n⊢ (n.factorial + 1).minFac ∣ 1\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime : ℕ → Prop\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.dvd_gcd : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m.gcd n\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.gcd_one_right : ∀ (n : ℕ), n.gcd 1 = 1\nKNOWN Nat.gcd_succ : ∀ (x y : ℕ), x.succ.gcd y = (y % x.succ).gcd x.succ\nKNOWN Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "no_proof",
+  "tokens": 16384,
+  "wall": 240,
+  "lookup_s": 0.0,
+  "proof": null,
+  "feedback": "the reply held no ```lean block",
+  "banned": []
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 2630,
+  "wall": 69,
+  "lookup_s": 3.1,
+  "proof": "by\n  have hfact : 1 ≤ Nat.factorial n := Nat.one_le_factorial n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  obtain ⟨p, hp, hpdvd⟩ := Nat.exists_prime_and_dvd (n := Nat.factorial n + 1) hne\n  by_cases hpn : p ≤ n\n  · have h1 : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos hpn\n    have h2 : p ∣ 1 := (Nat.dvd_add_iff_left h1).mp hpdvd\n    exact absurd h2 hp.not_dvd_one\n  · exact ⟨p, by omega, hp⟩",
+  "feedback": "Euclid/Basic.lean:22:38: error: Unknown constant `Nat.one_le_factorial`\nEuclid/Basic.lean:27:23: error: Type mismatch\n  (Nat.dvd_add_iff_left h1).mp hpdvd\nhas type\n  p ∣ n.factorial + 1 + n.factorial\nbut is expected to have type\n  p ∣ 1\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.dvd_add_iff_left : ∀ {k m n : ℕ}, k ∣ n → (k ∣ m ↔ k ∣ m + n)\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial : ℕ → ℕ\nUNKNOWN Nat.one_le_factorial; nearest:\nNat.one_lt_factorial : ∀ {n : ℕ}, 1 < n.factorial ↔ 1 < n\nNat.one_ascFactorial : ∀ (k : ℕ), Nat.ascFactorial 1 k = k.factorial\nNat.self_le_factorial : ∀ (n : ℕ), n ≤ n.factorial\nNat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nNat.descFactorial : ℕ → ℕ → ℕ\nNat.factorial : ℕ → ℕ",
+  "banned": [
+   "Nat.one_le_factorial"
+  ]
+ },
+ {
+  "attempt": 4,
+  "outcome": "refused:build",
+  "tokens": 1595,
+  "wall": 53,
+  "lookup_s": 2.2,
+  "proof": "by\n  have hfact : 1 ≤ Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  obtain ⟨p, hp, hpdvd⟩ := Nat.exists_prime_and_dvd (n := Nat.factorial n + 1) hne\n  by_cases hpn : p ≤ n\n  · have h1 : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos hpn\n    have h2 : p ∣ 1 := by\n      have hpdvd' : p ∣ 1 + Nat.factorial n := by\n        rw [Nat.add_comm]\n        exact hpdvd\n      exact (Nat.dvd_add_iff_left h1).mp hpdvd'\n    exact absurd h2 hp.not_dvd_one\n  · exact ⟨p, by omega, hp⟩",
+  "feedback": "Euclid/Basic.lean:31:6: error: Type mismatch\n  (Nat.dvd_add_iff_left h1).mp hpdvd'\nhas type\n  p ∣ 1 + n.factorial + n.factorial\nbut is expected to have type\n  p ∣ 1\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.add_comm : ∀ (n m : ℕ), n + m = m + n\nKNOWN Nat.dvd_add_iff_left : ∀ {k m n : ℕ}, k ∣ n → (k ∣ m ↔ k ∣ m + n)\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial",
+  "banned": [
+   "Nat.one_le_factorial"
+  ]
+ },
+ {
+  "attempt": 5,
+  "outcome": "pass",
+  "tokens": 2574,
+  "wall": 74,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hfact : 1 ≤ Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  obtain ⟨p, hp, hpdvd⟩ := Nat.exists_prime_and_dvd (n := Nat.factorial n + 1) hne\n  by_cases hpn : p ≤ n\n  · have h1 : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos hpn\n    have h2 : p ∣ 1 := by\n      have hpdvd' : p ∣ 1 + Nat.factorial n := by\n        rw [Nat.add_comm]\n        exact hpdvd\n      exact (Nat.dvd_add_iff_left h1).mpr hpdvd'\n    exact absurd h2 hp.not_dvd_one\n  · exact ⟨p, by omega, hp⟩",
+  "feedback": "",
+  "banned": [
+   "Nat.one_le_factorial"
+  ]
+ }
+]

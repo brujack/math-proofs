@@ -1,0 +1,89 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 3553,
+  "wall": 81,
+  "lookup_s": 2.4,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hm1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hm1\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hlt\n  push_neg at hlt\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.Prime.pos hprime) hlt\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 :=\n    (Nat.dvd_add_iff_right h1).mp hdvd\n  have h5 : 2 ≤ Nat.minFac (Nat.factorial n + 1) := Nat.Prime.two_le hprime\n  have h6 := Nat.le_of_dvd (by norm_num : 0 < 1) h2\n  omega",
+  "feedback": "Euclid/Basic.lean:32:4: error: Type mismatch\n  (Nat.dvd_add_iff_right h1).mp hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + (n.factorial + 1)\nbut is expected to have type\n  (n.factorial + 1).minFac ∣ 1\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime -> Nat.Prime : ℕ → Prop\nKNOWN Nat.Prime.pos -> Nat.Prime.pos : ∀ {p : ℕ}, Nat.Prime p → 0 < p\nKNOWN Nat.Prime.two_le -> Nat.Prime.two_le : ∀ {p : ℕ}, Nat.Prime p → 2 ≤ p\nKNOWN Nat.dvd_add_iff_right -> Nat.dvd_add_iff_right : ∀ {k m n : ℕ}, k ∣ m → (k ∣ n ↔ k ∣ m + n)\nKNOWN Nat.dvd_factorial -> Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.factorial -> Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos -> Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.le_of_dvd -> Nat.le_of_dvd : ∀ {m n : ℕ}, 0 < n → m ∣ n → m ≤ n\nKNOWN Nat.minFac -> Nat.minFac : ℕ → ℕ\nKNOWN Nat.minFac_dvd -> Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime -> Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "Nat.Prime",
+   "Nat.Prime.pos",
+   "Nat.Prime.two_le",
+   "Nat.dvd_add_iff_right",
+   "Nat.dvd_factorial",
+   "Nat.factorial",
+   "Nat.factorial_pos",
+   "Nat.le_of_dvd",
+   "Nat.minFac",
+   "Nat.minFac_dvd",
+   "Nat.minFac_prime",
+   "_"
+  ]
+ },
+ {
+  "attempt": 2,
+  "outcome": "refused:build",
+  "tokens": 3157,
+  "wall": 76,
+  "lookup_s": 2.3,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hm1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hm1\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hlt\n  push_neg at hlt\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.Prime.pos hprime) hlt\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 :=\n    (Nat.dvd_add_iff_right (n := 1) h1).mp hdvd\n  have h5 : 2 ≤ Nat.minFac (Nat.factorial n + 1) := Nat.Prime.two_le hprime\n  have h6 := Nat.le_of_dvd (by norm_num : 0 < 1) h2\n  omega",
+  "feedback": "Euclid/Basic.lean:32:43: error: Application type mismatch: The argument\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (n.factorial + 1).minFac ∣ 1\nin the application\n  (Nat.dvd_add_iff_right h1).mp hdvd\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime -> Nat.Prime : ℕ → Prop\nKNOWN Nat.Prime.pos -> Nat.Prime.pos : ∀ {p : ℕ}, Nat.Prime p → 0 < p\nKNOWN Nat.Prime.two_le -> Nat.Prime.two_le : ∀ {p : ℕ}, Nat.Prime p → 2 ≤ p\nKNOWN Nat.dvd_add_iff_right -> Nat.dvd_add_iff_right : ∀ {k m n : ℕ}, k ∣ m → (k ∣ n ↔ k ∣ m + n)\nKNOWN Nat.dvd_factorial -> Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.factorial -> Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos -> Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.le_of_dvd -> Nat.le_of_dvd : ∀ {m n : ℕ}, 0 < n → m ∣ n → m ≤ n\nKNOWN Nat.minFac -> Nat.minFac : ℕ → ℕ\nKNOWN Nat.minFac_dvd -> Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime -> Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "Nat.Prime",
+   "Nat.Prime.pos",
+   "Nat.Prime.two_le",
+   "Nat.dvd_add_iff_right",
+   "Nat.dvd_factorial",
+   "Nat.factorial",
+   "Nat.factorial_pos",
+   "Nat.le_of_dvd",
+   "Nat.minFac",
+   "Nat.minFac_dvd",
+   "Nat.minFac_prime",
+   "_"
+  ]
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 594,
+  "wall": 39,
+  "lookup_s": 2.4,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hm1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hm1\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hlt\n  push_neg at hlt\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.Prime.pos hprime) hlt\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 :=\n    (Nat.dvd_add_iff_right (n := 1) h1).mpr hdvd\n  have h5 : 2 ≤ Nat.minFac (Nat.factorial n + 1) := Nat.Prime.two_le hprime\n  have h6 := Nat.le_of_dvd (by norm_num : 0 < 1) h2\n  omega",
+  "feedback": "Euclid/Basic.lean:28:2: warning: `push_neg` has been deprecated. Prefer using `push Not` instead.\nIf you'd rather continue using `push_neg` in your project, you can implement it as follows:\n```\nopen Lean.Parser.Tactic in\nmacro \"push_neg\" cfg:optConfig loc:(location)? : tactic =>\n  `(tactic| push $cfg:optConfig Not $[$loc]?)\n```\n\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime -> Nat.Prime : ℕ → Prop\nKNOWN Nat.Prime.pos -> Nat.Prime.pos : ∀ {p : ℕ}, Nat.Prime p → 0 < p\nKNOWN Nat.Prime.two_le -> Nat.Prime.two_le : ∀ {p : ℕ}, Nat.Prime p → 2 ≤ p\nKNOWN Nat.dvd_add_iff_right -> Nat.dvd_add_iff_right : ∀ {k m n : ℕ}, k ∣ m → (k ∣ n ↔ k ∣ m + n)\nKNOWN Nat.dvd_factorial -> Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.factorial -> Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos -> Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.le_of_dvd -> Nat.le_of_dvd : ∀ {m n : ℕ}, 0 < n → m ∣ n → m ≤ n\nKNOWN Nat.minFac -> Nat.minFac : ℕ → ℕ\nKNOWN Nat.minFac_dvd -> Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime -> Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "Nat.Prime",
+   "Nat.Prime.pos",
+   "Nat.Prime.two_le",
+   "Nat.dvd_add_iff_right",
+   "Nat.dvd_factorial",
+   "Nat.factorial",
+   "Nat.factorial_pos",
+   "Nat.le_of_dvd",
+   "Nat.minFac",
+   "Nat.minFac_dvd",
+   "Nat.minFac_prime",
+   "_"
+  ]
+ },
+ {
+  "attempt": 4,
+  "outcome": "pass",
+  "tokens": 3137,
+  "wall": 82,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hm1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hm1\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hlt\n  have hle : Nat.minFac (Nat.factorial n + 1) ≤ n := Nat.not_lt.mp hlt\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.Prime.pos hprime) hle\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 :=\n    (Nat.dvd_add_iff_right h1).mpr hdvd\n  have h5 : 2 ≤ Nat.minFac (Nat.factorial n + 1) := Nat.Prime.two_le hprime\n  have h6 := Nat.le_of_dvd (by norm_num : 0 < 1) h2\n  omega",
+  "feedback": "",
+  "banned": [],
+  "lookup": null,
+  "names": []
+ }
+]

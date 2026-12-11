@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# 10 reps, arms interleaved (v5 then v6 per rep), exists_prime_gt only, sequential
+D=<scratch>/diag/abl2
+cd <repo> || exit 1
+for rep in 1 2 3 4 5 6 7 8 9 10; do
+  for arm in v5 v6; do
+    ARM="$arm" python3 -I "$D/loop2.py" "$PWD" "$D" Euclid.exists_prime_gt 8 euclid "s${rep}" || echo "ERROR $arm s${rep} rc=$?"
+  done
+done
+echo ALLDONE

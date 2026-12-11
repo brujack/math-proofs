@@ -1,0 +1,42 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 2090,
+  "wall": 57,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  by_contra hcon\n  push_neg at hcon\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hprime.pos hcon\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := by\n    have h3 := Nat.dvd_sub' hdvd h1\n    simpa using h3\n  have h4 : Nat.minFac (Nat.factorial n + 1) ≤ 1 := Nat.le_of_dvd one_pos h2\n  have h5 : 2 ≤ Nat.minFac (Nat.factorial n + 1) := hprime.two_le\n  omega",
+  "feedback": "Euclid/Basic.lean:32:15: error: Unknown constant `Nat.dvd_sub'`",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "refused:build",
+  "tokens": 1738,
+  "wall": 53,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  by_contra hcon\n  push_neg at hcon\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hprime.pos hcon\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := by\n    have h3 : Nat.minFac (Nat.factorial n + 1) ∣ 1 + Nat.factorial n := by\n      rw [add_comm]; exact hdvd\n    exact (Nat.dvd_add_left h1).mp h3\n  have h4 : Nat.minFac (Nat.factorial n + 1) ≤ 1 := Nat.le_of_dvd one_pos h2\n  have h5 : 2 ≤ Nat.minFac (Nat.factorial n + 1) := hprime.two_le\n  omega",
+  "feedback": "Euclid/Basic.lean:33:21: error: Type mismatch\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (1 + n.factorial).minFac ∣ 1 + n.factorial",
+  "banned": []
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 943,
+  "wall": 41,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  by_contra hcon\n  push_neg at hcon\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hprime.pos hcon\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := by\n    have h3 : Nat.minFac (Nat.factorial n + 1) ∣ 1 + Nat.factorial n := by\n      rw [Nat.add_comm 1 (Nat.factorial n)]\n      exact hdvd\n    exact (Nat.dvd_add_left h1).mp h3\n  have h4 : Nat.minFac (Nat.factorial n + 1) ≤ 1 := Nat.le_of_dvd one_pos h2\n  have h5 : 2 ≤ Nat.minFac (Nat.factorial n + 1) := hprime.two_le\n  omega",
+  "feedback": "Euclid/Basic.lean:28:2: warning: `push_neg` has been deprecated. Prefer using `push Not` instead.\nIf you'd rather continue using `push_neg` in your project, you can implement it as follows:\n```\nopen Lean.Parser.Tactic in\nmacro \"push_neg\" cfg:optConfig loc:(location)? : tactic =>\n  `(tactic| push $cfg:optConfig Not $[$loc]?)\n```\n",
+  "banned": []
+ },
+ {
+  "attempt": 4,
+  "outcome": "pass",
+  "tokens": 1676,
+  "wall": 61,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  by_contra hcon\n  have hle : Nat.minFac (Nat.factorial n + 1) ≤ n := Nat.not_lt.mp hcon\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hprime.pos hle\n  have h2 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := by\n    have h3 : Nat.minFac (Nat.factorial n + 1) ∣ 1 + Nat.factorial n := by\n      rw [Nat.add_comm 1 (Nat.factorial n)]\n      exact hdvd\n    exact (Nat.dvd_add_left h1).mp h3\n  have h4 : Nat.minFac (Nat.factorial n + 1) ≤ 1 := Nat.le_of_dvd one_pos h2\n  have h5 : 2 ≤ Nat.minFac (Nat.factorial n + 1) := hprime.two_le\n  omega",
+  "feedback": "",
+  "banned": []
+ }
+]

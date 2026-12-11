@@ -1,0 +1,42 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 3132,
+  "wall": 73,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  have h1 : n.factorial + 1 ≠ 1 := by omega\n  have h2 : Nat.Prime (n.factorial + 1).minFac := Nat.minFac_prime h1\n  have h3 : (n.factorial + 1).minFac ∣ n.factorial + 1 := Nat.minFac_dvd _\n  by_cases h : (n.factorial + 1).minFac ≤ n\n  · have h4 : (n.factorial + 1).minFac ∣ n.factorial :=\n      Nat.dvd_factorial _ (Nat.minFac_pos _) h\n    have h5 : (n.factorial + 1).minFac ∣ 1 := by\n      have hd := Nat.dvd_sub' h3 h4\n      rwa [Nat.add_sub_cancel] at hd\n    have h6 := Nat.le_of_dvd one_pos h5\n    omega\n  · refine ⟨_, by omega, h2⟩",
+  "feedback": "Euclid/Basic.lean:28:6: error: Function expected at\n  Nat.dvd_factorial ?m.80 (Nat.minFac_pos ?m.81)\nbut this term has type\n  Nat.succ 0 ∣ (Nat.minFac ?m.81).factorial\n\nNote: Expected a function because this term is being applied to the argument\n  h\nEuclid/Basic.lean:30:17: error: Unknown constant `Nat.dvd_sub'`\nEuclid/Basic.lean:33:4: error: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  0 ≤ c ≤ 1\n  b ≥ 0\n  b - c ≥ 0\n  a ≥ 1\nwhere\n a := ↑n.factorial\n b := ↑n\n c := ↑(n.factorial + 1).minFac",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "refused:build",
+  "tokens": 1928,
+  "wall": 56,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  have h1 : n.factorial + 1 ≠ 1 := by omega\n  have h2 : Nat.Prime (n.factorial + 1).minFac := Nat.minFac_prime h1\n  have h3 : (n.factorial + 1).minFac ∣ n.factorial + 1 := Nat.minFac_dvd _\n  by_cases h : (n.factorial + 1).minFac ≤ n\n  · have h4 : (n.factorial + 1).minFac ∣ n.factorial :=\n      Nat.dvd_factorial (Nat.minFac_pos _) h\n    have h5 : (n.factorial + 1).minFac ∣ 1 := (Nat.dvd_add_left h4).mp h3\n    have h6 := Nat.le_of_dvd one_pos h5\n    have h7 := h2.two_le\n    omega\n  · exact ⟨(n.factorial + 1).minFac, by omega, h2⟩",
+  "feedback": "Euclid/Basic.lean:29:71: error: Application type mismatch: The argument\n  h3\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (n.factorial + 1).minFac ∣ 1 + n.factorial\nin the application\n  (Nat.dvd_add_left h4).mp h3",
+  "banned": []
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 1251,
+  "wall": 45,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  have h1 : n.factorial + 1 ≠ 1 := by omega\n  have h2 : Nat.Prime (n.factorial + 1).minFac := Nat.minFac_prime h1\n  have h3 : (n.factorial + 1).minFac ∣ n.factorial + 1 := Nat.minFac_dvd _\n  by_cases h : (n.factorial + 1).minFac ≤ n\n  · have h4 : (n.factorial + 1).minFac ∣ n.factorial :=\n      Nat.dvd_factorial (Nat.minFac_pos _) h\n    have h5 : (n.factorial + 1).minFac ∣ 1 := by\n      have h6 : (n.factorial + 1).minFac ∣ (n.factorial + 1) - n.factorial :=\n        Nat.dvd_sub' h3 h4\n      simpa using h6\n    have h7 := Nat.le_of_dvd one_pos h5\n    have h8 := h2.two_le\n    omega\n  · exact ⟨(n.factorial + 1).minFac, by omega, h2⟩",
+  "feedback": "Euclid/Basic.lean:31:8: error: Unknown constant `Nat.dvd_sub'`",
+  "banned": []
+ },
+ {
+  "attempt": 4,
+  "outcome": "pass",
+  "tokens": 1863,
+  "wall": 63,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  have h1 : n.factorial + 1 ≠ 1 := by omega\n  have h2 : Nat.Prime (n.factorial + 1).minFac := Nat.minFac_prime h1\n  have h3 : (n.factorial + 1).minFac ∣ n.factorial + 1 := Nat.minFac_dvd _\n  by_cases h : (n.factorial + 1).minFac ≤ n\n  · have h4 : (n.factorial + 1).minFac ∣ n.factorial :=\n      Nat.dvd_factorial (Nat.minFac_pos _) h\n    have h5 : (n.factorial + 1).minFac ∣ 1 := (Nat.dvd_add_right h4).mp h3\n    have h7 := Nat.le_of_dvd one_pos h5\n    have h8 := h2.two_le\n    omega\n  · exact ⟨(n.factorial + 1).minFac, by omega, h2⟩",
+  "feedback": "",
+  "banned": []
+ }
+]

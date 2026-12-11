@@ -1,0 +1,22 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 15085,
+  "wall": 250,
+  "lookup_s": 2.3,
+  "proof": "by\n  have hne : Nat.factorial n + 1 ≠ 1 := by\n    have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n    omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hnp\n  rw [not_lt] at hnp\n  have hdiv : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hprime.pos hnp\n  have hle : Nat.factorial n ≤ Nat.factorial n + 1 := Nat.le_add_right _ _\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := by\n    have h := Nat.dvd_sub hle hdvd hdiv\n    rwa [Nat.add_sub_cancel_left] at h\n  exact hprime.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:34:14: error: Function expected at\n  Nat.dvd_sub ?m.119 hdvd\nbut this term has type\n  (n.factorial + 1).minFac ∣ ?m.117 - (n.factorial + 1)\n\nNote: Expected a function because this term is being applied to the argument\n  hdiv\nEuclid/Basic.lean:34:26: error: Application type mismatch: The argument\n  hle\nhas type\n  n.factorial ≤ n.factorial + 1\nbut is expected to have type\n  (n.factorial + 1).minFac ∣ ?m.117\nin the application\n  Nat.dvd_sub hle\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime : ℕ → Prop\nKNOWN Nat.add_sub_cancel_left : ∀ (n m : ℕ), n + m - n = m\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.dvd_sub : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m - n\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.le_add_right : ∀ (n k : ℕ), n ≤ n + k\nKNOWN Nat.minFac : ℕ → ℕ\nKNOWN Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "pass",
+  "tokens": 2847,
+  "wall": 78,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hne : Nat.factorial n + 1 ≠ 1 := by\n    have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n    omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hnp\n  rw [not_lt] at hnp\n  have hdiv : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial hprime.pos hnp\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := by\n    have h := Nat.dvd_sub hdvd hdiv\n    rwa [Nat.add_sub_cancel_left] at h\n  exact hprime.not_dvd_one h1",
+  "feedback": "",
+  "banned": []
+ }
+]

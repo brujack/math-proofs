@@ -1,0 +1,39 @@
+"""Replay every logged v6 refused:build proof through v7's name collection and lookup.
+Reports, per attempt, v6 KNOWN constants missing from v7's KNOWN set and v7 failures."""
+import glob, json, os, re, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+D = "<scratch>/diag"
+root = "<repo>"
+src = open(f"{D}/abl3/loop3.py").read()
+pre = src[: src.index("prev = None; prev_proof")]
+# take only the pure helpers: drop the model/worker client lines by stubbing
+ns = {}
+code = "\n".join(l for l in pre.split("\n") if not l.startswith(("client =", "proj_obj", "req =")))
+code = code.replace("root, out, theorem, n, proj, tag = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6]",
+                    f"root, out, theorem, n, proj, tag = {root!r}, {D + '/abl3'!r}, 'Euclid.exists_prime_gt', 8, 'euclid', 'replay'")
+code = code.replace('ARM = os.environ["ARM"]', 'ARM = "v7"')
+code = code.replace('mod_rel = proj_obj.module.replace(".", "/") + ".lean"', 'mod_rel = "Euclid/Basic.lean"')
+exec(compile(code, "loop3-pre", "exec"), ns)
+KN = re.compile(r"^KNOWN (\S+)(?: -> (\S+))? : ", re.M)
+jobs = []
+for f in sorted(glob.glob(f"{D}/abl2/v6-*.json")):
+    for e in json.load(open(f)):
+        if e["outcome"] == "refused:build":
+            jobs.append((os.path.basename(f).split("-")[1], e))
+def run(job):
+    i, (tag, e) = job
+    ns["tag"] = f"r{i}"
+    base = e["feedback"].split("\n\nThe real signatures")[0]
+    st, txt, dt, names = ns["lookup3"](e["proof"], base)
+    v6k = {m.group(1) for m in KN.finditer(e["feedback"])}
+    v7k = {m.group(1) for m in KN.finditer(txt)}
+    return tag, e["attempt"], st, round(dt, 1), len(names), sorted(v6k - v7k), len(v7k), txt
+with ThreadPoolExecutor(6) as ex:
+    res = list(ex.map(run, enumerate(jobs)))
+bad = 0
+for tag, a, st, dt, nn, miss, n7, txt in res:
+    flag = "" if st == "ok" and not miss else "  <<"
+    bad += bool(flag)
+    print(f"{tag} #{a}: {st} {dt}s names={nn} v7_known={n7} missing_v6_known={miss}{flag}")
+print(f"attempts={len(res)} flagged={bad}")
+json.dump([r[:7] + (r[7][:4000],) for r in res], open(f"{D}/abl3/replay.json", "w"), indent=1, ensure_ascii=False)

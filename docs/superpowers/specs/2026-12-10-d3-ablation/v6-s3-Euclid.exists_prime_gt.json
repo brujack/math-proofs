@@ -1,0 +1,70 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "no_proof",
+  "tokens": 16384,
+  "wall": 239,
+  "lookup_s": 0.0,
+  "proof": null,
+  "feedback": "the reply held no ```lean block",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "no_proof",
+  "tokens": 16384,
+  "wall": 239,
+  "lookup_s": 0.0,
+  "proof": null,
+  "feedback": "the reply held no ```lean block",
+  "banned": []
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 2399,
+  "wall": 65,
+  "lookup_s": 2.7,
+  "proof": "by\n  have hpos := Nat.factorial_pos n\n  have h1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hp : Nat.Prime (Nat.factorial n + 1).minFac := Nat.minFac_prime h1\n  refine ⟨(Nat.factorial n + 1).minFac, ?_, hp⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdiv : (Nat.factorial n + 1).minFac ∣ Nat.factorial n :=\n    Nat.dvd_factorial _ _ hp.pos hcon\n  have h5 : (Nat.factorial n + 1).minFac ∣ 1 := by\n    have h := Nat.dvd_sub' (Nat.minFac_dvd (Nat.factorial n + 1)) hdiv\n    simpa using h\n  exact hp.not_dvd_one h5",
+  "feedback": "Euclid/Basic.lean:29:4: error: Function expected at\n  Nat.dvd_factorial ?m.63 ?m.64\nbut this term has type\n  ?m.61 ∣ Nat.factorial ?m.62\n\nNote: Expected a function because this term is being applied to the argument\n  hp.pos\nEuclid/Basic.lean:31:14: error: Unknown constant `Nat.dvd_sub'`\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime : ℕ → Prop\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nUNKNOWN Nat.dvd_sub'; nearest:\nNat.dvd_sub : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m - n\nNat.odd_sub' : ∀ {m n : ℕ}, n ≤ m → (Odd (m - n) ↔ (Odd n ↔ Even m))\nNat.dvd_mul : ∀ {k m n : ℕ}, k ∣ m * n ↔ ∃ k₁ k₂, k₁ ∣ m ∧ k₂ ∣ n ∧ k₁ * k₂ = k\nNat.even_sub' : ∀ {m n : ℕ}, n ≤ m → (Even (m - n) ↔ (Odd m ↔ Odd n))\nNat.odd_sub : ∀ {m n : ℕ}, n ≤ m → (Odd (m - n) ↔ (Odd m ↔ Even n))\nNat.add_succ : ∀ (n m : ℕ), n + m.succ = (n + m).succ\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "attempt": 4,
+  "outcome": "refused:build",
+  "tokens": 1414,
+  "wall": 51,
+  "lookup_s": 2.3,
+  "proof": "by\n  have hpos := Nat.factorial_pos n\n  have h1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hp : Nat.Prime (Nat.factorial n + 1).minFac := Nat.minFac_prime h1\n  refine ⟨(Nat.factorial n + 1).minFac, ?_, hp⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdiv : (Nat.factorial n + 1).minFac ∣ Nat.factorial n :=\n    Nat.dvd_factorial hp.pos hcon\n  have h5 : (Nat.factorial n + 1).minFac ∣ 1 := by\n    have h := Nat.dvd_sub (Nat.minFac_dvd (Nat.factorial n + 1)) hdiv\n    simpa using h\n  exact hp.not_dvd_one h5",
+  "feedback": "Euclid/Basic.lean:27:2: warning: `push_neg` has been deprecated. Prefer using `push Not` instead.\nIf you'd rather continue using `push_neg` in your project, you can implement it as follows:\n```\nopen Lean.Parser.Tactic in\nmacro \"push_neg\" cfg:optConfig loc:(location)? : tactic =>\n  `(tactic| push $cfg:optConfig Not $[$loc]?)\n```\n\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime : ℕ → Prop\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.dvd_sub : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m - n\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "attempt": 5,
+  "outcome": "refused:build",
+  "tokens": 2109,
+  "wall": 60,
+  "lookup_s": 2.3,
+  "proof": "by\n  have hpos := Nat.factorial_pos n\n  have h1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hp : Nat.Prime (Nat.factorial n + 1).minFac := Nat.minFac_prime h1\n  refine ⟨(Nat.factorial n + 1).minFac, ?_, hp⟩\n  by_contra hcon\n  have hle : (Nat.factorial n + 1).minFac ≤ n := Nat.le_of_not_gt hcon\n  have hdiv : (Nat.factorial n + 1).minFac ∣ Nat.factorial n :=\n    Nat.dvd_factorial hp.pos hle\n  have h5 : (Nat.factorial n + 1).minFac ∣ 1 := by\n    have h := Nat.dvd_sub (Nat.minFac_dvd (Nat.factorial n + 1)) hdiv\n    rwa [Nat.add_sub_cancel] at h\n  exact hp.not_dvd_one h5",
+  "feedback": "Euclid/Basic.lean:32:9: error: Tactic `rewrite` failed: Did not find an occurrence of the pattern\n  ?n + ?m - ?m\nin the target expression\n  (n.factorial + 1).minFac ∣ n.factorial + 1 - n.factorial\n\nn : ℕ\nhpos : 0 < n.factorial\nh1 : n.factorial + 1 ≠ 1\nhp : Nat.Prime (n.factorial + 1).minFac\nhcon : ¬n < (n.factorial + 1).minFac\nhle : (n.factorial + 1).minFac ≤ n\nhdiv : (n.factorial + 1).minFac ∣ n.factorial\nh : (n.factorial + 1).minFac ∣ n.factorial + 1 - n.factorial\n⊢ (n.factorial + 1).minFac ∣ 1\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime : ℕ → Prop\nKNOWN Nat.add_sub_cancel : ∀ (n m : ℕ), n + m - m = n\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.dvd_sub : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m - n\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.le_of_not_gt : ∀ {a b : ℕ}, ¬b > a → b ≤ a\nKNOWN Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "attempt": 6,
+  "outcome": "pass",
+  "tokens": 774,
+  "wall": 48,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos := Nat.factorial_pos n\n  have h1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hp : Nat.Prime (Nat.factorial n + 1).minFac := Nat.minFac_prime h1\n  refine ⟨(Nat.factorial n + 1).minFac, ?_, hp⟩\n  by_contra hcon\n  have hle : (Nat.factorial n + 1).minFac ≤ n := Nat.le_of_not_gt hcon\n  have hdiv : (Nat.factorial n + 1).minFac ∣ Nat.factorial n :=\n    Nat.dvd_factorial hp.pos hle\n  have h5 : (Nat.factorial n + 1).minFac ∣ 1 := by\n    have h := Nat.dvd_sub (Nat.minFac_dvd (Nat.factorial n + 1)) hdiv\n    have h2 : Nat.factorial n + 1 - Nat.factorial n = 1 := by omega\n    rwa [h2] at h\n  exact hp.not_dvd_one h5",
+  "feedback": "",
+  "banned": [
+   "Nat.dvd_sub'"
+  ]
+ }
+]

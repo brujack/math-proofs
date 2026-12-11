@@ -1,0 +1,94 @@
+"""v7 lookup query file, following spec R5 with the round-5 projection fix.
+Scope: the module text before the target (namespace/open applied by elaboration).
+Each arg is a name, '!'-prefixed when the build reported it unknown.
+KNOWN <name> -> <const> : <type>   when resolveGlobalName gives a constant with no fields,
+                                   or one field s where the conclusion head C has C.s or a
+                                   k-th field (the projection prints the base lemma P);
+UNKNOWN <name>; nearest: ...       when '!' or the first component is a constant/namespace;
+otherwise nothing. Last line: signatures: done <n>.
+argv: out.lean module_source_path target_line name..."""
+import re, sys
+out, src_path, tline = sys.argv[1], sys.argv[2], int(sys.argv[3])
+names = sys.argv[4:]
+lines = open(src_path, encoding="utf-8").read().split("\n")[: tline - 1]
+while lines and not lines[-1].strip():
+    lines.pop()
+if lines and lines[-1].rstrip().endswith("-/"):
+    i = len(lines) - 1
+    while i >= 0 and "/--" not in lines[i]:
+        i -= 1
+    lines = lines[:i]
+pre = []
+for l in lines:
+    if l.strip() in ("module", "public section"):
+        continue
+    pre.append(re.sub(r"^public import ", "import ", l))
+def lit(n):
+    bang = n.startswith("!")
+    return '("%s", %s)' % (n.lstrip("!").replace('"', "").replace("\\", ""), "true" if bang else "false")
+arr = ", ".join(lit(n) for n in names)
+body = r'''
+open Lean Elab Command Meta in
+def __lev (a b : String) : Nat := Id.run do
+  let a := a.toList.toArray; let b := b.toList.toArray
+  let mut prev : Array Nat := (List.range (b.size + 1)).toArray
+  for i in [0:a.size] do
+    let mut cur : Array Nat := #[i + 1]
+    for j in [0:b.size] do
+      let c := if a[i]! == b[j]! then prev[j]! else prev[j]! + 1
+      cur := cur.push (min c (min (prev[j+1]! + 1) (cur[j]! + 1)))
+    prev := cur
+  return prev[b.size]!
+
+open Lean Elab Command Meta in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  let sig (n : Name) : CommandElabM String := liftTermElabM do
+    return s!"{n} : {← ppExpr (← getConstInfo n).type}"
+  let headOf (n : Name) : CommandElabM (Option Name) := liftTermElabM do
+    forallTelescopeReducing (← getConstInfo n).type fun _ b => return b.getAppFn.constName?
+  let items : Array (String × Bool) := #[ARR]
+  for (s, bang) in items do
+    let full := s.toName
+    let mut cs ← (try resolveGlobalName full catch _ => pure [])
+    -- resolveGlobalName does not split off a numeric field: resolve the prefix instead
+    let numField : Option String := match full with
+      | .num _ k => some (toString k)
+      | .str _ t => if t.toNat?.isSome then some t else none
+      | _ => none
+    if let some k := numField then
+      let ps ← (try resolveGlobalName full.getPrefix catch _ => pure [])
+      cs := cs ++ (ps.filter (·.2.isEmpty)).map (fun (c, _) => (c, [k]))
+    let mut hit : Option Name := none
+    for (c, fs) in cs do
+      if hit.isNone && env.contains c then
+        match fs with
+        | [] => hit := some c
+        | [f] =>
+          match ← headOf c with
+          | some C =>
+            let ok := env.contains (C ++ f.toName) ||
+              (match f.toNat? with
+               | some k => isStructure env C && k ≥ 1 && (getStructureFields env C).size ≥ k
+               | none => false)
+            if ok then hit := some c
+          | none => pure ()
+        | _ => pure ()
+    match hit with
+    | some c => logInfo m!"KNOWN {s} -> {← sig c}"
+    | none =>
+      let first := Name.mkSimple (full.components.headD Name.anonymous).toString
+      if bang || env.contains first || env.isNamespace first then
+        let pre := full.getPrefix
+        let tgt := full.getString!
+        let mut cands : Array (Nat × Name) := #[]
+        for (c, _) in env.constants.toList do
+          if c.getPrefix == pre && !c.isInternal then
+            cands := cands.push (__lev tgt c.getString!, c)
+        let top := (cands.qsort (fun x y => x.1 < y.1 || (x.1 == y.1 && x.2.toString < y.2.toString))).extract 0 6
+        let mut ls : Array String := #[]
+        for (_, c) in top do ls := ls.push (← sig c)
+        logInfo m!"UNKNOWN {s}; nearest:\n{String.intercalate "\n" ls.toList}"
+  logInfo m!"signatures: done {items.size}"
+'''.replace("ARR", arr)
+open(out, "w", encoding="utf-8").write("\n".join(pre) + "\n" + body)

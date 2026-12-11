@@ -1,0 +1,154 @@
+"""Ablation harness. argv: repo out theorem attempts proj tag ; env ARM=v5|v6|v7 (v7: spec R6 names, R5 lookup with round-5 fixes, no never-use list)"""
+import json, os, re, subprocess, sys, time, urllib.request
+root, out, theorem, n, proj, tag = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6]
+ARM = os.environ["ARM"]
+sys.path.insert(0, os.path.join(root, "scripts")); sys.path.insert(0, os.path.join(root, "worker")); sys.path.insert(0, root)
+os.chdir(root)
+import worker_client as wc
+import lean_worker as lw
+settings = json.load(open(os.path.join(root, "worker/settings.json")))
+MODEL = "http://<worker-host>:8081/v1/chat/completions"
+client = wc.Client("http://<worker-host>:8082")
+proj_obj = wc.load_project(proj, theorem)
+req = proj_obj.request()
+forb = set(json.load(open(os.path.join(proj, "forbidden.json")))["forbidden"])
+HINT = ("\n\nRules: reply with the text that replaces `sorry`, nothing else. Do not repeat the "
+        "`theorem` line or its signature. A tactic proof starts with `by`.")
+def strip(proof):
+    m = re.match(r"\s*(?:theorem|lemma)\s+" + re.escape(theorem) + r"(?![\w.'])", proof)
+    if not m: return proof
+    depth = 0; i = m.end()
+    while i < len(proof) - 1:
+        c = proof[i]
+        if c in "([{": depth += 1
+        elif c in ")]}": depth -= 1
+        elif depth == 0 and proof[i:i+2] == ":=":
+            return proof[i+2:].lstrip()
+        i += 1
+    return proof
+LOC = re.compile(r"^\S+:\d+:\d+: (error|warning|info)", re.M)
+def errors_only(d):
+    idx = [m.start() for m in LOC.finditer(d)]
+    if not idx: return d
+    idx.append(len(d)); parts = []
+    for a, b in zip(idx, idx[1:]):
+        if LOC.match(d[a:b]).group(1) == "error": parts.append(d[a:b].rstrip())
+    return "\n".join(parts) or d
+NAME = re.compile(r"(?<![\w.'])(?:[A-Z][A-Za-z0-9_']*\.)+[A-Za-z_][A-Za-z0-9_']*")
+UNK = re.compile(r"Unknown (?:constant|identifier) `([^`]+)`")
+mod_rel = proj_obj.module.replace(".", "/") + ".lean"
+src_path = os.path.join(proj, mod_rel)
+tline = next(i for i, l in enumerate(open(src_path, encoding="utf-8").read().split("\n"), 1) if re.match(r"\s*theorem\s+" + re.escape(theorem) + r"\b", l))
+g = os.path.join(out, "ground")
+def lookup(proof):
+    names = sorted({x for x in NAME.findall(proof) if x not in forb})[:24]
+    if not names: return "", set(), 0.0
+    q = os.path.join(g, f"q-{ARM}-{tag}.lean")
+    subprocess.run(["python3", os.path.join(out, "gen2.py"), q, src_path, str(tline), *names], check=True)
+    t0 = time.monotonic()
+    r = subprocess.run(["bwrap","--ro-bind","/","/","--dev","/dev","--proc","/proc","--tmpfs","/tmp","--ro-bind",g,g,"--unshare-all","--die-with-parent","--chdir",root,
+        "env","-u","GIT_DIR","-u","GIT_WORK_TREE","-u","GIT_COMMON_DIR","-u","GIT_INDEX_FILE","lake","env","lean",q], capture_output=True, text=True, timeout=300)
+    dt = time.monotonic() - t0
+    txt = re.sub(r"^\S+:\d+:\d+: info: ", "", r.stdout, flags=re.M)
+    m0 = re.search(r"^(KNOWN|UNKNOWN) ", txt, re.M)
+    txt = txt[m0.start():] if m0 else ""
+    txt = "\n".join(l for l in txt.splitlines() if not any(re.search(r"(?<![\w.'])" + re.escape(f) + r"(?![\w.'])", l) for f in forb))
+    unknown = set(re.findall(r"^UNKNOWN (\S+?);", txt, re.M))
+    if r.returncode != 0 and not txt.strip():
+        txt = "[lookup failed rc=%d] %s" % (r.returncode, r.stderr[-300:])
+    return txt, unknown, dt
+
+TOK = re.compile(r"[A-Za-z_][A-Za-z0-9_'.]*|<;>|;|·|\S")
+def strip_comments(t):
+    t = re.sub(r"«[^»]*»", " ", t)
+    out = []; i = 0; depth = 0
+    while i < len(t):
+        if t.startswith("/-", i): depth += 1; i += 2; continue
+        if depth and t.startswith("-/", i): depth -= 1; i += 2; continue
+        if depth: out.append("\n" if t[i] == "\n" else " "); i += 1; continue
+        if t.startswith("--", i):
+            j = t.find("\n", i); i = len(t) if j < 0 else j; continue
+        out.append(t[i]); i += 1
+    return "".join(out)
+def collect(proof, detail):
+    names = set()
+    for line in strip_comments(proof).split("\n"):
+        prev = None; first = True
+        for m in TOK.finditer(line):
+            tok = m.group(0)
+            if tok == "·" and first: continue
+            if re.match(r"[A-Za-z_]", tok):
+                name = tok.rstrip(".")
+                tactic = first or prev in ("by", ";", "<;>")
+                if ("." in name or "_" in name) and not (tactic and "." not in name):
+                    names.add(name)
+            first = False; prev = tok
+    bang = set(re.findall(r"unknown (?:identifier|constant) `([^`]+)`", detail, re.I))
+    bang -= forb; names -= forb; names -= bang
+    return ["!" + b for b in sorted(bang)] + sorted(names)
+def lookup3(proof, detail):
+    names = collect(proof, detail)[:24]
+    if not names: return "none", "", 0.0, names
+    q = os.path.join(g, f"q-{ARM}-{tag}.lean")
+    subprocess.run(["python3", os.path.join(out, "gen3.py"), q, src_path, str(tline), *names], check=True)
+    t0 = time.monotonic()
+    r = subprocess.run(["bwrap","--ro-bind","/","/","--dev","/dev","--proc","/proc","--tmpfs","/tmp","--ro-bind",g,g,"--unshare-all","--die-with-parent","--chdir",root,
+        "env","-u","GIT_DIR","-u","GIT_WORK_TREE","-u","GIT_COMMON_DIR","-u","GIT_INDEX_FILE","lake","env","lean",q], capture_output=True, text=True, timeout=300)
+    dt = time.monotonic() - t0
+    txt = re.sub(r"^\S+:\d+:\d+: info: ", "", r.stdout, flags=re.M)
+    m0 = re.search(r"^(KNOWN|UNKNOWN|signatures: done) ", txt, re.M)
+    txt = txt[m0.start():] if m0 else ""
+    done = re.search(r"^signatures: done (\d+)\s*$", txt, re.M)
+    if r.returncode != 0: return f"failed:exit {r.returncode}", "[lookup failed: exit %d]" % r.returncode, dt, names
+    if not done: return "failed:no done line", "[lookup failed: no done line]", dt, names
+    if int(done.group(1)) != len(names): return "failed:done mismatch", "[lookup failed: done %s != %d]" % (done.group(1), len(names)), dt, names
+    txt = txt[:done.start()].rstrip()
+    txt = "\n".join(l for l in txt.splitlines() if not any(re.search(r"(?<![\w.'])" + re.escape(f) + r"(?![\w.'])", l) for f in forb))
+    return "ok", txt, dt, names
+prev = None; prev_proof = None; banned = set(); log = []
+for i in range(1, n + 1):
+    prompt = lw.build_prompt(req, prev) + HINT
+    if prev_proof is not None:
+        prompt += "\n\nYour previous proof (the error positions refer to it spliced in place of `sorry`):\n```lean\n" + prev_proof + "\n```"
+    if ARM == "v6" and banned:
+        prompt += "\n\nThese names do not exist; never use them: " + ", ".join(f"`{u}`" for u in sorted(banned)) + "."
+    body = {"model": settings["model"], "temperature": settings["temperatures"][(i-1) % len(settings["temperatures"])],
+            "max_tokens": settings["max_tokens"], "reasoning_effort": settings["reasoning_effort"],
+            "messages": [{"role": "system", "content": "You write Lean 4 proofs."}, {"role": "user", "content": prompt}]}
+    t0 = time.monotonic()
+    data = json.load(urllib.request.urlopen(urllib.request.Request(MODEL, json.dumps(body).encode(), {"Content-Type": "application/json"}), timeout=900))
+    text = data["choices"][0]["message"].get("content") or ""; toks = data.get("usage", {}).get("completion_tokens")
+    proof = lw.extract_proof(text)
+    if proof: proof = strip(proof)
+    lk_dt = 0.0; lk = ""; lk_status = None; lk_names = []
+    if proof is None:
+        outcome, detail = "no_proof", "the reply held no ```lean block"
+    else:
+        f = lw.pipeline.candidate_token_findings(proof)
+        if f: outcome, detail = "refused:request", "; ".join(f)
+        else:
+            rep = client.call("/check", {**req, "candidate": proof}, 1800, 9).body or {}
+            outcome = "pass" if rep.get("status") == "pass" else f"refused:{rep.get('step')}"
+            detail = rep.get("detail", "")
+    if outcome == "refused:build":
+        detail = errors_only(detail)
+        if ARM == "v7":
+            detail = detail[:5000]
+            lk_status, lk, lk_dt, lk_names = lookup3(proof, detail)
+            if lk_status == "ok" and lk:
+                detail += "\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\n" + lk[:3000]
+            elif lk_status.startswith("failed"):
+                detail += "\n\n" + lk
+        if ARM == "v6":
+            lk, unk, lk_dt = lookup(proof)
+            banned |= unk & set(UNK.findall(detail))
+            if lk: detail += "\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\n" + lk
+    dt = time.monotonic() - t0
+    entry = {"attempt": i, "outcome": outcome, "tokens": toks, "wall": round(dt), "lookup_s": round(lk_dt, 1), "proof": proof, "feedback": detail, "banned": sorted(banned), "lookup": lk_status, "names": lk_names}
+    log.append(entry)
+    print(f"{ARM} {tag} {theorem} #{i}: {outcome} tokens={toks} wall={dt:.0f}s lookup={lk_dt:.0f}s", flush=True)
+    if outcome == "pass": break
+    prev = (outcome, detail); prev_proof = proof
+json.dump(log, open(os.path.join(out, f"{ARM}-{tag}-{theorem}.json"), "w"), ensure_ascii=False, indent=1)
+status = "closed" if log[-1]["outcome"] == "pass" else "open"
+print(f"RESULT {ARM} {tag} {theorem} {status} attempts={len(log)}", flush=True)

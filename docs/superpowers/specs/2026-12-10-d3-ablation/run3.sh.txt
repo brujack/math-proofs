@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# v7 arm: 10 reps, exists_prime_gt, sequential; same harness, model and caps as abl2
+D=<scratch>/diag/abl3
+cd <repo> || exit 1
+for rep in 1 2 3 4 5 6 7 8 9 10; do
+  ARM=v7 python3 -I "$D/loop3.py" "$PWD" "$D" Euclid.exists_prime_gt 8 euclid "s${rep}" || echo "ERROR v7 s${rep} rc=$?"
+done
+echo ALLDONE

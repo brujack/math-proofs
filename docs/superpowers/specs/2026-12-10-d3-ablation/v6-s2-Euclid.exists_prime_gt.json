@@ -1,0 +1,42 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 2802,
+  "wall": 70,
+  "lookup_s": 2.3,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hlt : n < Nat.minFac (Nat.factorial n + 1) := by\n    by_contra hcon\n    push_neg at hcon\n    have hdiv : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n      Nat.dvd_factorial (Nat.Prime.pos hprime) hcon\n    have h1 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := (Nat.dvd_add_left hdiv).mp hdvd\n    exact hprime.not_dvd_one h1\n  exact ⟨_, hlt, hprime⟩",
+  "feedback": "Euclid/Basic.lean:31:81: error: Application type mismatch: The argument\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (n.factorial + 1).minFac ∣ 1 + n.factorial\nin the application\n  (Nat.dvd_add_left hdiv).mp hdvd\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime : ℕ → Prop\nKNOWN Nat.Prime.pos : ∀ {p : ℕ}, Nat.Prime p → 0 < p\nKNOWN Nat.dvd_add_left : ∀ {a b c : ℕ}, a ∣ c → (a ∣ b + c ↔ a ∣ b)\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.minFac : ℕ → ℕ\nKNOWN Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "refused:build",
+  "tokens": 680,
+  "wall": 40,
+  "lookup_s": 2.2,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hlt : n < Nat.minFac (Nat.factorial n + 1) := by\n    by_contra hcon\n    push_neg at hcon\n    have hdiv : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n      Nat.dvd_factorial (Nat.Prime.pos hprime) hcon\n    have hdvd' : Nat.minFac (Nat.factorial n + 1) ∣ 1 + Nat.factorial n := by\n      rw [Nat.add_comm]\n      exact hdvd\n    have h1 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := (Nat.dvd_add_left hdiv).mp hdvd'\n    exact hprime.not_dvd_one h1\n  exact ⟨_, hlt, hprime⟩",
+  "feedback": "Euclid/Basic.lean:33:6: error: Type mismatch\n  hdvd\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (1 + n.factorial).minFac ∣ 1 + n.factorial\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime : ℕ → Prop\nKNOWN Nat.Prime.pos : ∀ {p : ℕ}, Nat.Prime p → 0 < p\nKNOWN Nat.add_comm : ∀ (n m : ℕ), n + m = m + n\nKNOWN Nat.dvd_add_left : ∀ {a b c : ℕ}, a ∣ c → (a ∣ b + c ↔ a ∣ b)\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.minFac : ℕ → ℕ\nKNOWN Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": []
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 1381,
+  "wall": 50,
+  "lookup_s": 2.3,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hlt : n < Nat.minFac (Nat.factorial n + 1) := by\n    by_contra hcon\n    push_neg at hcon\n    have hdiv : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n      Nat.dvd_factorial (Nat.Prime.pos hprime) hcon\n    have hdvd' : Nat.minFac (Nat.factorial n + 1) ∣ 1 + Nat.factorial n := by\n      rw [Nat.add_comm 1 (Nat.factorial n)]\n      exact hdvd\n    have h1 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := (Nat.dvd_add_left hdiv).mp hdvd'\n    exact hprime.not_dvd_one h1\n  exact ⟨_, hlt, hprime⟩",
+  "feedback": "Euclid/Basic.lean:28:4: warning: `push_neg` has been deprecated. Prefer using `push Not` instead.\nIf you'd rather continue using `push_neg` in your project, you can implement it as follows:\n```\nopen Lean.Parser.Tactic in\nmacro \"push_neg\" cfg:optConfig loc:(location)? : tactic =>\n  `(tactic| push $cfg:optConfig Not $[$loc]?)\n```\n\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.Prime : ℕ → Prop\nKNOWN Nat.Prime.pos : ∀ {p : ℕ}, Nat.Prime p → 0 < p\nKNOWN Nat.add_comm : ∀ (n m : ℕ), n + m = m + n\nKNOWN Nat.dvd_add_left : ∀ {a b c : ℕ}, a ∣ c → (a ∣ b + c ↔ a ∣ b)\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.minFac : ℕ → ℕ\nKNOWN Nat.minFac_dvd : ∀ (n : ℕ), n.minFac ∣ n\nKNOWN Nat.minFac_prime : ∀ {n : ℕ}, n ≠ 1 → Nat.Prime n.minFac",
+  "banned": []
+ },
+ {
+  "attempt": 4,
+  "outcome": "pass",
+  "tokens": 1306,
+  "wall": 56,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  have hdvd : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have hlt : n < Nat.minFac (Nat.factorial n + 1) := by\n    by_contra hcon\n    simp only [not_lt] at hcon\n    have hdiv : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n      Nat.dvd_factorial (Nat.Prime.pos hprime) hcon\n    have hdvd' : Nat.minFac (Nat.factorial n + 1) ∣ 1 + Nat.factorial n := by\n      rw [Nat.add_comm 1 (Nat.factorial n)]\n      exact hdvd\n    have h1 : Nat.minFac (Nat.factorial n + 1) ∣ 1 := (Nat.dvd_add_left hdiv).mp hdvd'\n    have h2 : Nat.minFac (Nat.factorial n + 1) = 1 := Nat.dvd_one.mp h1\n    have h3 := hprime.two_le\n    omega\n  exact ⟨_, hlt, hprime⟩",
+  "feedback": "",
+  "banned": []
+ }
+]

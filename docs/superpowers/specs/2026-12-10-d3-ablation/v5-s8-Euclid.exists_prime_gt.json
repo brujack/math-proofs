@@ -1,0 +1,42 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 4266,
+  "wall": 89,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.factorial n + 1).minFac := Nat.minFac_prime hne1\n  refine ⟨(Nat.factorial n + 1).minFac, ?_, hprime⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdvd1 : (Nat.factorial n + 1).minFac ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.minFac_pos _) (by omega)\n  have hdvd2 : (Nat.factorial n + 1).minFac ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have h1 : (Nat.factorial n + 1).minFac ∣ 1 := by\n    have h := Nat.dvd_sub' hdvd2 hdvd1\n    rwa [Nat.add_sub_cancel_left] at h\n  exact hprime.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:32:14: error: Unknown constant `Nat.dvd_sub'`",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "refused:build",
+  "tokens": 2754,
+  "wall": 68,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.factorial n + 1).minFac := Nat.minFac_prime hne1\n  refine ⟨(Nat.factorial n + 1).minFac, ?_, hprime⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdvd1 : (Nat.factorial n + 1).minFac ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.minFac_pos _) (by omega)\n  have hdvd2 : (Nat.factorial n + 1).minFac ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have h1 : (Nat.factorial n + 1).minFac ∣ 1 := (Nat.dvd_add_left hdvd1).mp hdvd2\n  exact hprime.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:31:76: error: Application type mismatch: The argument\n  hdvd2\nhas type\n  (n.factorial + 1).minFac ∣ n.factorial + 1\nbut is expected to have type\n  (n.factorial + 1).minFac ∣ 1 + n.factorial\nin the application\n  (Nat.dvd_add_left hdvd1).mp hdvd2",
+  "banned": []
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 1199,
+  "wall": 45,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.factorial n + 1).minFac := Nat.minFac_prime hne1\n  refine ⟨(Nat.factorial n + 1).minFac, ?_, hprime⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdvd1 : (Nat.factorial n + 1).minFac ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.minFac_pos _) (by omega)\n  have hdvd2 : (Nat.factorial n + 1).minFac ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have h1 : (Nat.factorial n + 1).minFac ∣ 1 := (Nat.dvd_add_right hdvd1).mp hdvd2\n  exact hprime.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:27:2: warning: `push_neg` has been deprecated. Prefer using `push Not` instead.\nIf you'd rather continue using `push_neg` in your project, you can implement it as follows:\n```\nopen Lean.Parser.Tactic in\nmacro \"push_neg\" cfg:optConfig loc:(location)? : tactic =>\n  `(tactic| push $cfg:optConfig Not $[$loc]?)\n```\n",
+  "banned": []
+ },
+ {
+  "attempt": 4,
+  "outcome": "pass",
+  "tokens": 962,
+  "wall": 50,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne1 : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.factorial n + 1).minFac := Nat.minFac_prime hne1\n  refine ⟨(Nat.factorial n + 1).minFac, ?_, hprime⟩\n  by_contra hcon\n  rw [not_lt] at hcon\n  have hdvd1 : (Nat.factorial n + 1).minFac ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.minFac_pos _) hcon\n  have hdvd2 : (Nat.factorial n + 1).minFac ∣ Nat.factorial n + 1 := Nat.minFac_dvd _\n  have h1 : (Nat.factorial n + 1).minFac ∣ 1 := (Nat.dvd_add_right hdvd1).mp hdvd2\n  exact hprime.not_dvd_one h1",
+  "feedback": "",
+  "banned": []
+ }
+]

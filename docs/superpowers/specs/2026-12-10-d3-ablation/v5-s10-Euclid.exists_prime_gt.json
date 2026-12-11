@@ -1,0 +1,22 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 7924,
+  "wall": 143,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (n := Nat.factorial n + 1) (by omega)\n  refine ⟨p, ?_, hp⟩\n  rcases le_or_gt p n with h | h\n  · exfalso\n    have hdiv : p ∣ Nat.factorial n := Nat.dvd_factorial p _ hp.pos h\n    have h1 : p ∣ 1 := (Nat.dvd_add_left hdiv).mp hpdvd\n    exact hp.not_dvd_one h1\n  · exact h",
+  "feedback": "Euclid/Basic.lean:28:57: error: Application type mismatch: The argument\n  p\nhas type\n  ℕ\nof sort `Type` but is expected to have type\n  0 < ?m.64\nof sort `Prop` in the application\n  Nat.dvd_factorial p\nEuclid/Basic.lean:29:50: error: Application type mismatch: The argument\n  hpdvd\nhas type\n  p ∣ n.factorial + 1\nbut is expected to have type\n  p ∣ 1 + n.factorial\nin the application\n  (Nat.dvd_add_left hdiv).mp hpdvd",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "pass",
+  "tokens": 4637,
+  "wall": 103,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (n := Nat.factorial n + 1) (by omega)\n  refine ⟨p, ?_, hp⟩\n  rcases le_or_gt p n with h | h\n  · exfalso\n    have hdiv : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos h\n    have hpdvd' : p ∣ 1 + Nat.factorial n := by\n      rw [Nat.add_comm]\n      exact hpdvd\n    have h1 : p ∣ 1 := (Nat.dvd_add_left hdiv).mp hpdvd'\n    exact hp.not_dvd_one h1\n  · exact h",
+  "feedback": "",
+  "banned": []
+ }
+]

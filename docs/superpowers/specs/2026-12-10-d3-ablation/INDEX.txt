@@ -1,0 +1,12 @@
+D3 ablation evidence (2026-12-10), cited by ../2026-12-10-worker-prove-loop-grounding-design.md.
+
+v5-s*.json, v6-s*.json  second ablation: 10 runs each of Euclid.exists_prime_gt, v5 and v6 alternating.
+v7-s*.json              third ablation: 10 runs of the spec's lookup semantics without the never-use list.
+loop2.py.txt, gen2.py.txt, run.sh.txt    the v5/v6 harness and its Lean query generator.
+loop3.py.txt, gen3.py.txt, run3.sh.txt   the v7 harness (adds ARM=v7) and its query generator.
+replay3.py.txt          replays v6's looked-up attempts through v7's collection and lookup (23 of 23 matched).
+
+Each log entry: attempt, outcome, tokens (completion), wall, lookup_s, proof, feedback (the text the
+next prompt carried), banned (v6's never-use list); v7 adds lookup and names. The harness files are
+kept as .txt: they ran from a session scratchpad, call the deployed worker's /check, and are not
+repository tooling. Local paths and the worker host are replaced by <scratch>, <repo> and <worker-host>.

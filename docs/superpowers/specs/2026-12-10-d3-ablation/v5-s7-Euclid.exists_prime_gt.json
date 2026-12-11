@@ -1,0 +1,22 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 4054,
+  "wall": 86,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdiv : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.minFac_pos _) (by omega)\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ 1 :=\n    (Nat.dvd_add_right hdiv).mp (Nat.minFac_dvd _)\n  exact hprime.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:27:2: warning: `push_neg` has been deprecated. Prefer using `push Not` instead.\nIf you'd rather continue using `push_neg` in your project, you can implement it as follows:\n```\nopen Lean.Parser.Tactic in\nmacro \"push_neg\" cfg:optConfig loc:(location)? : tactic =>\n  `(tactic| push $cfg:optConfig Not $[$loc]?)\n```\n",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "pass",
+  "tokens": 1591,
+  "wall": 59,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  have hprime : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne\n  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hprime⟩\n  by_contra hcon\n  have hle : Nat.minFac (Nat.factorial n + 1) ≤ n := by omega\n  have hdiv : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=\n    Nat.dvd_factorial (Nat.minFac_pos _) hle\n  have h1 : Nat.minFac (Nat.factorial n + 1) ∣ 1 :=\n    (Nat.dvd_add_right hdiv).mp (Nat.minFac_dvd _)\n  exact hprime.not_dvd_one h1",
+  "feedback": "",
+  "banned": []
+ }
+]

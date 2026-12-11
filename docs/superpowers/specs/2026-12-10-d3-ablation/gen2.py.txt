@@ -1,0 +1,58 @@
+"""Lean query file: the target module's text before the target (imports + earlier
+declarations), then a lookup of each name (longest existing prefix for projections).
+argv: out.lean module_source_path target_line name..."""
+import re, sys
+out, src_path, tline = sys.argv[1], sys.argv[2], int(sys.argv[3])
+names = sys.argv[4:]
+lines = open(src_path, encoding="utf-8").read().split("\n")[: tline - 1]
+# drop a trailing docstring that belongs to the target
+while lines and not lines[-1].strip():
+    lines.pop()
+if lines and lines[-1].rstrip().endswith("-/"):
+    i = len(lines) - 1
+    while i >= 0 and "/--" not in lines[i]:
+        i -= 1
+    lines = lines[:i]
+pre = []
+for l in lines:
+    if l.strip() == "module" or l.strip() == "public section":
+        continue
+    pre.append(re.sub(r"^public import ", "import ", l))
+arr = ", ".join('"' + n.replace('"', "") + '"' for n in names)
+body = r'''
+open Lean Elab Command Meta in
+def __lev (a b : String) : Nat := Id.run do
+  let a := a.toList.toArray; let b := b.toList.toArray
+  let mut prev : Array Nat := (List.range (b.size + 1)).toArray
+  for i in [0:a.size] do
+    let mut cur : Array Nat := #[i + 1]
+    for j in [0:b.size] do
+      let c := if a[i]! == b[j]! then prev[j]! else prev[j]! + 1
+      cur := cur.push (min c (min (prev[j+1]! + 1) (cur[j]! + 1)))
+    prev := cur
+  return prev[b.size]!
+
+open Lean Elab Command Meta in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  let sig (n : Name) : CommandElabM String := liftTermElabM do
+    return s!"{n} : {← ppExpr (← getConstInfo n).type}"
+  for s in #[ARR] do
+    let full := s.toName
+    let mut n := full
+    while !n.isAnonymous && !env.contains n do n := n.getPrefix
+    if !n.isAnonymous && n.getNumParts ≥ 2 then
+      logInfo m!"KNOWN {← sig n}"
+    else
+      let pre := full.getPrefix
+      let tgt := full.getString!
+      let mut cands : Array (Nat × Name) := #[]
+      for (c, _) in env.constants.toList do
+        if c.getPrefix == pre && !c.isInternal then
+          cands := cands.push (__lev tgt c.getString!, c)
+      let top := (cands.qsort (fun x y => x.1 < y.1 || (x.1 == y.1 && x.2.toString < y.2.toString))).extract 0 6
+      let mut ls : Array String := #[]
+      for (_, c) in top do ls := ls.push (← sig c)
+      logInfo m!"UNKNOWN {full}; nearest:\n{String.intercalate "\n" ls.toList}"
+'''.replace("ARR", arr)
+open(out, "w", encoding="utf-8").write("\n".join(pre) + "\n" + body)

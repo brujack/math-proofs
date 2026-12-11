@@ -1,0 +1,42 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "no_proof",
+  "tokens": 16384,
+  "wall": 240,
+  "lookup_s": 0.0,
+  "proof": null,
+  "feedback": "the reply held no ```lean block",
+  "banned": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "refused:build",
+  "tokens": 4162,
+  "wall": 88,
+  "lookup_s": 0.0,
+  "proof": "by\n  obtain ⟨p, hp, hpdvd⟩ : ∃ p, Nat.Prime p ∧ p ∣ Nat.factorial n + 1 :=\n    ⟨(Nat.factorial n + 1).minFac, Nat.minFac_prime (by\n      have h := Nat.factorial_pos n\n      omega), Nat.minFac_dvd _⟩\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdiv : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos hcon\n  have h1 : p ∣ 1 := (Nat.dvd_add_left hdiv).mp hpdvd\n  exact hp.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:30:48: error: Application type mismatch: The argument\n  hpdvd\nhas type\n  p ∣ n.factorial + 1\nbut is expected to have type\n  p ∣ 1 + n.factorial\nin the application\n  (Nat.dvd_add_left hdiv).mp hpdvd",
+  "banned": []
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 1867,
+  "wall": 54,
+  "lookup_s": 0.0,
+  "proof": "by\n  obtain ⟨p, hp, hpdvd⟩ : ∃ p, Nat.Prime p ∧ p ∣ Nat.factorial n + 1 :=\n    ⟨(Nat.factorial n + 1).minFac, Nat.minFac_prime (by\n      have h := Nat.factorial_pos n\n      omega), Nat.minFac_dvd _⟩\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdiv : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos hcon\n  have h1 : p ∣ 1 := by\n    have h2 : p ∣ 1 + Nat.factorial n := by\n      rw [Nat.add_comm]\n      exact hpdvd\n    exact (Nat.dvd_add_left hdiv).mp h2\n  exact hp.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:28:2: warning: `push_neg` has been deprecated. Prefer using `push Not` instead.\nIf you'd rather continue using `push_neg` in your project, you can implement it as follows:\n```\nopen Lean.Parser.Tactic in\nmacro \"push_neg\" cfg:optConfig loc:(location)? : tactic =>\n  `(tactic| push $cfg:optConfig Not $[$loc]?)\n```\n",
+  "banned": []
+ },
+ {
+  "attempt": 4,
+  "outcome": "pass",
+  "tokens": 744,
+  "wall": 47,
+  "lookup_s": 0.0,
+  "proof": "by\n  obtain ⟨p, hp, hpdvd⟩ : ∃ p, Nat.Prime p ∧ p ∣ Nat.factorial n + 1 :=\n    ⟨(Nat.factorial n + 1).minFac, Nat.minFac_prime (by\n      have h := Nat.factorial_pos n\n      omega), Nat.minFac_dvd _⟩\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  have hle : p ≤ n := Nat.le_of_not_lt hcon\n  have hdiv : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos hle\n  have h1 : p ∣ 1 := by\n    have h2 : p ∣ 1 + Nat.factorial n := by\n      rw [Nat.add_comm]\n      exact hpdvd\n    exact (Nat.dvd_add_left hdiv).mp h2\n  exact hp.not_dvd_one h1",
+  "feedback": "",
+  "banned": []
+ }
+]

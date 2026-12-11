@@ -1,0 +1,38 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "refused:build",
+  "tokens": 2625,
+  "wall": 68,
+  "lookup_s": 2.7,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  obtain ⟨p, hp, hpdvd⟩ := Nat.exists_prime_and_dvd hne\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdiv : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos hcon\n  have hone : p ∣ 1 := by\n    have h := Nat.dvd_sub' hpdvd hdiv\n    rwa [Nat.add_sub_cancel] at h\n  exact hp.not_dvd_one hone",
+  "feedback": "Euclid/Basic.lean:30:14: error: Unknown constant `Nat.dvd_sub'`\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.add_sub_cancel : ∀ (n m : ℕ), n + m - m = n\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nUNKNOWN Nat.dvd_sub'; nearest:\nNat.dvd_sub : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m - n\nNat.odd_sub' : ∀ {m n : ℕ}, n ≤ m → (Odd (m - n) ↔ (Odd n ↔ Even m))\nNat.dvd_mul : ∀ {k m n : ℕ}, k ∣ m * n ↔ ∃ k₁ k₂, k₁ ∣ m ∧ k₂ ∣ n ∧ k₁ * k₂ = k\nNat.even_sub' : ∀ {m n : ℕ}, n ≤ m → (Even (m - n) ↔ (Odd m ↔ Odd n))\nNat.odd_sub : ∀ {m n : ℕ}, n ≤ m → (Odd (m - n) ↔ (Odd m ↔ Even n))\nNat.add_succ : ∀ (n m : ℕ), n + m.succ = (n + m).succ\nKNOWN Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial",
+  "banned": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "attempt": 2,
+  "outcome": "refused:build",
+  "tokens": 1956,
+  "wall": 58,
+  "lookup_s": 2.3,
+  "proof": "by\n  have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n  have hne : Nat.factorial n + 1 ≠ 1 := by omega\n  obtain ⟨p, hp, hpdvd⟩ := Nat.exists_prime_and_dvd hne\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdiv : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos hcon\n  have hone : p ∣ 1 := by\n    have h := Nat.dvd_sub hpdvd hdiv\n    rwa [Nat.add_sub_cancel_left] at h\n  exact hp.not_dvd_one hone",
+  "feedback": "Euclid/Basic.lean:27:2: warning: `push_neg` has been deprecated. Prefer using `push Not` instead.\nIf you'd rather continue using `push_neg` in your project, you can implement it as follows:\n```\nopen Lean.Parser.Tactic in\nmacro \"push_neg\" cfg:optConfig loc:(location)? : tactic =>\n  `(tactic| push $cfg:optConfig Not $[$loc]?)\n```\n\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.add_sub_cancel_left : ∀ (n m : ℕ), n + m - n = m\nKNOWN Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.dvd_sub : ∀ {k m n : ℕ}, k ∣ m → k ∣ n → k ∣ m - n\nKNOWN Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial : ℕ → ℕ\nKNOWN Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial",
+  "banned": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "attempt": 3,
+  "outcome": "pass",
+  "tokens": 965,
+  "wall": 50,
+  "lookup_s": 0.0,
+  "proof": "by\n  have hne : Nat.factorial n + 1 ≠ 1 := by\n    have hpos : 0 < Nat.factorial n := Nat.factorial_pos n\n    omega\n  obtain ⟨p, hp, hpdvd⟩ := Nat.exists_prime_and_dvd hne\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  rw [not_lt] at hcon\n  have hdiv : p ∣ Nat.factorial n := Nat.dvd_factorial hp.pos hcon\n  have hone : p ∣ 1 := by\n    have h := Nat.dvd_sub hpdvd hdiv\n    rwa [Nat.add_sub_cancel_left] at h\n  exact hp.not_dvd_one hone",
+  "feedback": "",
+  "banned": [
+   "Nat.dvd_sub'"
+  ]
+ }
+]

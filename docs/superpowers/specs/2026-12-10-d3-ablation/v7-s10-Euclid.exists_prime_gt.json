@@ -1,0 +1,127 @@
+[
+ {
+  "attempt": 1,
+  "outcome": "no_proof",
+  "tokens": 16384,
+  "wall": 240,
+  "lookup_s": 0.0,
+  "proof": null,
+  "feedback": "the reply held no ```lean block",
+  "banned": [],
+  "lookup": null,
+  "names": []
+ },
+ {
+  "attempt": 2,
+  "outcome": "no_proof",
+  "tokens": 16384,
+  "wall": 239,
+  "lookup_s": 0.0,
+  "proof": null,
+  "feedback": "the reply held no ```lean block",
+  "banned": [],
+  "lookup": null,
+  "names": []
+ },
+ {
+  "attempt": 3,
+  "outcome": "refused:build",
+  "tokens": 1695,
+  "wall": 54,
+  "lookup_s": 2.3,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (show n.factorial + 1 ≠ 1 by omega)\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdvd : p ∣ n.factorial := Nat.dvd_factorial hp.pos hcon\n  have h1 : p ∣ 1 := (Nat.dvd_add_iff_left hdvd).mp hpdvd\n  exact hp.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:29:21: error: Type mismatch\n  (Nat.dvd_add_iff_left hdvd).mp hpdvd\nhas type\n  p ∣ n.factorial + 1 + n.factorial\nbut is expected to have type\n  p ∣ 1\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.dvd_add_iff_left -> Nat.dvd_add_iff_left : ∀ {k m n : ℕ}, k ∣ n → (k ∣ m ↔ k ∣ m + n)\nKNOWN Nat.dvd_factorial -> Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.exists_prime_and_dvd -> Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial_pos -> Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "Nat.dvd_add_iff_left",
+   "Nat.dvd_factorial",
+   "Nat.exists_prime_and_dvd",
+   "Nat.factorial_pos",
+   "_",
+   "hp.not_dvd_one",
+   "hp.pos",
+   "n.factorial"
+  ]
+ },
+ {
+  "attempt": 4,
+  "outcome": "refused:build",
+  "tokens": 3593,
+  "wall": 82,
+  "lookup_s": 2.4,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (show n.factorial + 1 ≠ 1 by omega)\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  push_neg at hcon\n  have hdvd : p ∣ n.factorial := Nat.dvd_factorial hp.pos hcon\n  rw [Nat.add_comm] at hpdvd\n  have h1 : p ∣ 1 := (Nat.dvd_add_iff_left hdvd).mpr hpdvd\n  exact hp.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:27:2: warning: `push_neg` has been deprecated. Prefer using `push Not` instead.\nIf you'd rather continue using `push_neg` in your project, you can implement it as follows:\n```\nopen Lean.Parser.Tactic in\nmacro \"push_neg\" cfg:optConfig loc:(location)? : tactic =>\n  `(tactic| push $cfg:optConfig Not $[$loc]?)\n```\n\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.add_comm -> Nat.add_comm : ∀ (n m : ℕ), n + m = m + n\nKNOWN Nat.dvd_add_iff_left -> Nat.dvd_add_iff_left : ∀ {k m n : ℕ}, k ∣ n → (k ∣ m ↔ k ∣ m + n)\nKNOWN Nat.dvd_factorial -> Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.exists_prime_and_dvd -> Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial_pos -> Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "Nat.add_comm",
+   "Nat.dvd_add_iff_left",
+   "Nat.dvd_factorial",
+   "Nat.exists_prime_and_dvd",
+   "Nat.factorial_pos",
+   "_",
+   "hp.not_dvd_one",
+   "hp.pos",
+   "n.factorial"
+  ]
+ },
+ {
+  "attempt": 5,
+  "outcome": "refused:build",
+  "tokens": 2348,
+  "wall": 64,
+  "lookup_s": 2.4,
+  "proof": "by\n  have hpos : 0 < n.factorial := Nat.factorial_pos n\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (by omega)\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  have hle : p ≤ n := Nat.le_of_not_lt hcon\n  have hdvd : p ∣ n.factorial := Nat.dvd_factorial hp.pos hle\n  have hpdvd' : p ∣ 1 + n.factorial := by\n    rw [Nat.add_comm]\n    exact hpdvd\n  have h1 : p ∣ 1 := (Nat.dvd_add_iff_left hdvd).mpr hpdvd'\n  exact hp.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:24:33: error: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  a ≥ 1\nwhere\n a := ↑n.factorial\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.add_comm -> Nat.add_comm : ∀ (n m : ℕ), n + m = m + n\nKNOWN Nat.dvd_add_iff_left -> Nat.dvd_add_iff_left : ∀ {k m n : ℕ}, k ∣ n → (k ∣ m ↔ k ∣ m + n)\nKNOWN Nat.dvd_factorial -> Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.exists_prime_and_dvd -> Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial_pos -> Nat.factorial_pos : ∀ (n : ℕ), 0 < n.factorial\nKNOWN Nat.le_of_not_lt -> Nat.le_of_not_lt : ∀ {a b : ℕ}, ¬a < b → b ≤ a",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "Nat.add_comm",
+   "Nat.dvd_add_iff_left",
+   "Nat.dvd_factorial",
+   "Nat.exists_prime_and_dvd",
+   "Nat.factorial_pos",
+   "Nat.le_of_not_lt",
+   "_",
+   "hp.not_dvd_one",
+   "hp.pos",
+   "n.factorial"
+  ]
+ },
+ {
+  "attempt": 6,
+  "outcome": "refused:build",
+  "tokens": 3539,
+  "wall": 81,
+  "lookup_s": 2.3,
+  "proof": "by\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (n := n.factorial + 1) (by\n      have h : n.factorial ≠ 0 := Nat.factorial_ne_zero n\n      omega)\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  have hle : p ≤ n := Nat.le_of_not_lt hcon\n  have hdvd : p ∣ n.factorial := Nat.dvd_factorial hp.pos hle\n  have h1 : p ∣ 1 := by\n    have h2 : p ∣ 1 + n.factorial := by\n      rw [Nat.add_comm]\n      exact hpdvd\n    exact (Nat.dvd_add_iff_left hdvd).mp h2\n  exact hp.not_dvd_one h1",
+  "feedback": "Euclid/Basic.lean:34:4: error: Type mismatch\n  (Nat.dvd_add_iff_left hdvd).mp h2\nhas type\n  p ∣ 1 + n.factorial + n.factorial\nbut is expected to have type\n  p ∣ 1\n\nThe real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):\nKNOWN Nat.add_comm -> Nat.add_comm : ∀ (n m : ℕ), n + m = m + n\nKNOWN Nat.dvd_add_iff_left -> Nat.dvd_add_iff_left : ∀ {k m n : ℕ}, k ∣ n → (k ∣ m ↔ k ∣ m + n)\nKNOWN Nat.dvd_factorial -> Nat.dvd_factorial : ∀ {m n : ℕ}, 0 < m → m ≤ n → m ∣ n.factorial\nKNOWN Nat.exists_prime_and_dvd -> Nat.exists_prime_and_dvd : ∀ {n : ℕ}, n ≠ 1 → ∃ p, Nat.Prime p ∧ p ∣ n\nKNOWN Nat.factorial_ne_zero -> Nat.factorial_ne_zero : ∀ (n : ℕ), n.factorial ≠ 0\nKNOWN Nat.le_of_not_lt -> Nat.le_of_not_lt : ∀ {a b : ℕ}, ¬a < b → b ≤ a",
+  "banned": [],
+  "lookup": "ok",
+  "names": [
+   "Nat.add_comm",
+   "Nat.dvd_add_iff_left",
+   "Nat.dvd_factorial",
+   "Nat.exists_prime_and_dvd",
+   "Nat.factorial_ne_zero",
+   "Nat.le_of_not_lt",
+   "_",
+   "hp.not_dvd_one",
+   "hp.pos",
+   "n.factorial"
+  ]
+ },
+ {
+  "attempt": 7,
+  "outcome": "pass",
+  "tokens": 786,
+  "wall": 48,
+  "lookup_s": 0.0,
+  "proof": "by\n  obtain ⟨p, hp, hpdvd⟩ :=\n    Nat.exists_prime_and_dvd (n := n.factorial + 1) (by\n      have h : n.factorial ≠ 0 := Nat.factorial_ne_zero n\n      omega)\n  refine ⟨p, ?_, hp⟩\n  by_contra hcon\n  have hle : p ≤ n := Nat.le_of_not_lt hcon\n  have hdvd : p ∣ n.factorial := Nat.dvd_factorial hp.pos hle\n  have h1 : p ∣ 1 := by\n    have h2 : p ∣ 1 + n.factorial := by\n      rw [Nat.add_comm]\n      exact hpdvd\n    exact (Nat.dvd_add_iff_left hdvd).mpr h2\n  exact hp.not_dvd_one h1",
+  "feedback": "",
+  "banned": [],
+  "lookup": null,
+  "names": []
+ }
+]

@@ -719,6 +719,9 @@ class LookupJobTest(PipelineCase):
             "no_findings": ("fun n => rfl", fake_build()),
             "no_findings_dotted": ("fun n => Nat.add_zero n", fake_build()),
             "warning": ("fun n => rfl", fake_build(msg("warning", 1, "W" * 10))),
+            # Builds (n + 0 = 0 + n, then 0 + n = n) and cites the fixture's banned
+            # Nat.add_comm, so it is refused after the build, at `forbidden`.
+            "non_build": ("fun n => (Nat.add_comm n 0).trans (Nat.zero_add n)", None),
         }
         for key, (rewrite, _) in FAILURES.items():
             specs[key] = (TYPE_ERROR, rewrite)
@@ -734,11 +737,37 @@ class LookupJobTest(PipelineCase):
         cls.checked = pipeline.check(
             instrumented(cls.ctx, cls.logs.setdefault("check", [])), req, TYPE_ERROR, th
         )
+        # A `\r\r\n` in the target module makes the job plan raise ValueError.
+        bad = request(dict(files, **{MAIN: files[MAIN] + "\r\r\n"}))
+        cls.bad_request = pipeline.check_with_lookup(
+            instrumented(cls.ctx, cls.logs.setdefault("bad_request", [])),
+            bad,
+            TYPE_ERROR,
+            th,
+            banned,
+        )
 
     def out(self, name: str) -> "pipeline.CheckOutcome":
         outcome = self.outcomes[name]
         assert isinstance(outcome, pipeline.CheckOutcome), outcome
         return outcome
+
+    def test_a_non_build_refusal_runs_no_lookup(self) -> None:
+        o = self.out("non_build")
+        self.assertEqual(o.result["status"], "refused")
+        self.assertNotIn(o.result["step"], ("build", "request"), o.result)
+        self.assertEqual((o.feedback, o.lookup, o.names), (None, "none", []))
+        self.assertFalse(
+            [a for a, _ in self.logs["non_build"] if "signatures" in a],
+            "a non-build refusal ran the signatures mode",
+        )
+
+    def test_a_request_error_is_a_request_refusal_with_no_lookup(self) -> None:
+        o = self.bad_request
+        assert isinstance(o, pipeline.CheckOutcome), o
+        self.assertEqual((o.result["status"], o.result["step"]), ("refused", "request"))
+        self.assertEqual((o.feedback, o.lookup, o.names), (None, "none", []))
+        self.assertEqual(self.logs["bad_request"], [])
 
     def test_type_error_grounds_known_and_unknown(self) -> None:
         o = self.out("type_error")

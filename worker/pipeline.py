@@ -833,7 +833,21 @@ def check_with_lookup(
     outcomes: list[CheckOutcome] = []
 
     def on_build_refused(job: _Job, plan: _Plan, exc: Refused) -> None:
-        outcomes.append(_build_outcome(ctx, job, plan, candidate, exc, forbidden))
+        result = _refusal(exc.step, exc.detail)
+        if exc.findings is None:
+            errors = lookup.cap(exc.detail, lookup.ERROR_CAP)
+        else:
+            errors = lookup.error_blocks(exc.findings)
+        names = lookup.collect_names(candidate, exc.findings or "", forbidden)
+        if not names:
+            outcomes.append(CheckOutcome(result, errors))
+            return
+        status, text, seconds = _run_lookup(ctx, job, plan, names, forbidden)
+        outcomes.append(
+            CheckOutcome(
+                result, lookup.feedback(errors, status, text), status, names, seconds
+            )
+        )
 
     try:
         _execute(ctx, request, candidate, type_hash, on_build_refused)
@@ -842,28 +856,6 @@ def check_with_lookup(
     except Refused as exc:
         return outcomes[0] if outcomes else CheckOutcome(_refusal(exc.step, exc.detail))
     return CheckOutcome({"status": "pass"})
-
-
-def _build_outcome(
-    ctx: Context,
-    job: _Job,
-    plan: _Plan,
-    candidate: str,
-    exc: Refused,
-    forbidden: list[str],
-) -> CheckOutcome:
-    result = _refusal(exc.step, exc.detail)
-    if exc.findings is None:
-        errors = lookup.cap(exc.detail, lookup.ERROR_CAP)
-    else:
-        errors = lookup.error_blocks(exc.findings)
-    names = lookup.collect_names(candidate, exc.findings or "", forbidden)
-    if not names:
-        return CheckOutcome(result, errors)
-    status, text, seconds = _run_lookup(ctx, job, plan, names, forbidden)
-    return CheckOutcome(
-        result, lookup.feedback(errors, status, text), status, names, seconds
-    )
 
 
 def preflight(ctx: Context, request: dict) -> Preflight:

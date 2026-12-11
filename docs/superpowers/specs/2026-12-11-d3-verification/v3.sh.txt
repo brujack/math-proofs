@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# V3: splice each V2 closed proof into euclid/Euclid/Basic.lean, run fidelity, build, check-proofs.
+cd <repo> || exit 1
+export PATH=<checkout>/.venv/bin:$PATH
+d=<scratch>/v2
+for f in "$d"/Euclid.*.json; do
+  b=$(basename "$f" .json); t=${b%-*}
+  python3 - "$f" "$t" <<'PY' || { echo "$b splice-failed" >>"$d/v3.txt"; continue; }
+import json, sys
+sys.path.insert(0, "scripts")
+import worker_client as w
+r = json.load(open(sys.argv[1]))
+assert r["status"] == "closed"
+w.apply_proof(w.load_project("euclid", sys.argv[2]), r["proof"])
+PY
+  git diff --stat -- euclid >"$d/$b.v3.diff"
+  for m in fidelity build check-proofs; do
+    make "$m" LIB=Euclid </dev/null >"$d/$b.$m.log" 2>&1
+    printf '%s %s rc=%s | %s\n' "$b" "$m" "$?" "$(grep -E 'fidelity: euclid|Build completed|check-proofs:.*(ok|passed)|error' "$d/$b.$m.log" | tail -1)" >>"$d/v3.txt"
+  done
+  git checkout -q -- euclid
+done
+git status --porcelain >>"$d/v3.txt"; echo DONE >>"$d/v3.txt"

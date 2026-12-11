@@ -1,0 +1,123 @@
+"""V6: replay every v7 refused:build attempt through the merged R6 collection and the merged
+`signatures` mode (pipeline._execute's build-refusal hook + pipeline._run_lookup, in bwrap).
+
+Per attempt: findings = the logged feedback before "The real signatures"; names from
+lookup.collect_names must equal the logged names without `_`; the lookup must be `ok`
+(which requires `signatures: done <n>`); and the KNOWN entries, the UNKNOWN names and each
+UNKNOWN name's nearest list must equal the logged feedback's, after the same LOOKUP_CAP.
+"""
+
+import glob
+import json
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+WT = Path(sys.argv[1])
+ARCHIVE = WT / "docs/superpowers/specs/2026-12-10-d3-ablation"
+OUT = Path(sys.argv[2])
+sys.path[:0] = [str(WT), str(WT / "scripts")]
+
+from worker import lookup, pipeline  # noqa: E402
+import worker_client  # noqa: E402
+
+SPLIT = "\n\nThe real signatures"
+
+
+def entries(feedback: str) -> tuple[set[str], dict[str, str]]:
+    """KNOWN entry blocks and {UNKNOWN name: its whole block} from a feedback's lookup part."""
+    if lookup.LOOKUP_HEADER not in feedback:
+        return set(), {}
+    part = feedback.split(lookup.LOOKUP_HEADER, 1)[1]
+    blocks: list[list[str]] = []
+    for line in part.splitlines():
+        if line.startswith(("KNOWN ", "UNKNOWN ")):
+            blocks.append([line])
+        elif blocks:
+            blocks[-1].append(line)
+    known = {"\n".join(b).strip() for b in blocks if b[0].startswith("KNOWN ")}
+    unknown = {
+        b[0].split()[1].rstrip(";"): "\n".join(b).strip()
+        for b in blocks
+        if b[0].startswith("UNKNOWN ")
+    }
+    return known, unknown
+
+
+def main() -> None:
+    state = Path(tempfile.mkdtemp(prefix="v6state-"))
+    ctx = pipeline.lean_context(WT, state, 300.0)
+    project = worker_client.load_project("euclid", "Euclid.exists_prime_gt")
+    request = project.request()
+    forbidden = list(json.loads(request["files"]["forbidden.json"])["forbidden"])
+    pre = pipeline.preflight(ctx, request)
+    if pre.type_hash is None:
+        raise SystemExit(f"preflight refused: {pre.refusal}")
+    jobs = []
+    for f in sorted(glob.glob(str(ARCHIVE / "v7-*.json"))):
+        run = Path(f).name.split("-")[1]
+        for e in json.loads(Path(f).read_text(encoding="utf-8")):
+            if e["outcome"] == "refused:build":
+                jobs.append((run, e))
+
+    def replay(job):
+        run, e = job
+        findings = e["feedback"].split(SPLIT)[0]
+        names = lookup.collect_names(e["proof"], findings, forbidden)
+        expected = [n for n in e["names"] if n != "_"]
+        got: list[tuple[str, str, float]] = []
+
+        def hook(jb, plan, _exc):
+            got.append(pipeline._run_lookup(ctx, jb, plan, names, forbidden))
+
+        step = "pass"
+        try:
+            pipeline._execute(ctx, request, e["proof"], pre.type_hash, hook)
+        except pipeline.Refused as exc:
+            step = exc.step
+        rec = {"run": run, "attempt": e["attempt"], "step": step, "mismatch": []}
+        if names != expected:
+            rec["mismatch"].append(f"names {names} != logged {expected}")
+        if not got:
+            rec["mismatch"].append(f"no lookup ran (refusal step {step})")
+            return rec
+        status, text, seconds = got[0]
+        rec["status"], rec["lookup_s"] = status, round(seconds, 1)
+        if not status.startswith("ok"):
+            rec["mismatch"].append(f"lookup {status}")
+            return rec
+        mine = lookup.feedback(findings, status, text)
+        k1, u1 = entries(mine)
+        k0, u0 = entries(e["feedback"])
+        if k1 != k0:
+            rec["mismatch"].append(
+                f"KNOWN only-merged={sorted(k1 - k0)} only-logged={sorted(k0 - k1)}"
+            )
+        if set(u1) != set(u0):
+            rec["mismatch"].append(f"UNKNOWN names merged={sorted(u1)} logged={sorted(u0)}")
+        for name in set(u1) & set(u0):
+            if u1[name] != u0[name]:
+                rec["mismatch"].append(f"nearest differs for {name}")
+        rec["known"], rec["unknown"] = len(k1), sorted(u1)
+        return rec
+
+    with ThreadPoolExecutor(4) as ex:
+        res = list(ex.map(replay, jobs))
+    OUT.write_text(json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
+    bad = [r for r in res if r["mismatch"]]
+    for r in res:
+        flag = "  << " + "; ".join(r["mismatch"]) if r["mismatch"] else ""
+        print(
+            f"v7-{r['run']} #{r['attempt']}: {r.get('status')} {r.get('lookup_s')}s"
+            f" known={r.get('known')} unknown={r.get('unknown')}{flag}"
+        )
+    bangs = sum(
+        1 for f in glob.glob(str(ARCHIVE / "v7-*.json"))
+        for e in json.loads(Path(f).read_text(encoding="utf-8"))
+        for n in (e.get("names") or []) if n.startswith("!")
+    )
+    print(f"attempts={len(res)} mismatched={len(bad)} bang_names_in_archive={bangs}")
+
+
+main()

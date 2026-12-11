@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# V2: 3 runs each of two goals, one at a time, against the deployed worker.
+cd <repo> || exit 1
+export MATH_PROOFS_WORKER_URL=http://<worker-host>:8082
+out=<scratch>/v2
+for i in 1 2 3; do
+  for t in Euclid.exists_prime_gt Euclid.infinite_primes; do
+    s=$(date +%s)
+    python3 scripts/worker_client.py prove euclid "$t" </dev/null >"$out/$t-$i.json" 2>"$out/$t-$i.err"
+    rc=$?
+    printf '%s run %s rc=%s wall=%ss\n' "$t" "$i" "$rc" "$(( $(date +%s) - s ))" >>"$out/summary.txt"
+  done
+done
+echo DONE >>"$out/summary.txt"

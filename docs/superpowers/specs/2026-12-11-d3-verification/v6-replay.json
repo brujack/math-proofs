@@ -1,0 +1,320 @@
+[
+ {
+  "run": "s1",
+  "attempt": 1,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=5 unknown=1",
+  "lookup_s": 8.8,
+  "known": 5,
+  "unknown": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "run": "s1",
+  "attempt": 2,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=6 unknown=0",
+  "lookup_s": 8.3,
+  "known": 6,
+  "unknown": []
+ },
+ {
+  "run": "s1",
+  "attempt": 3,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=4 unknown=0",
+  "lookup_s": 8.3,
+  "known": 4,
+  "unknown": []
+ },
+ {
+  "run": "s10",
+  "attempt": 3,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=4 unknown=0",
+  "lookup_s": 8.0,
+  "known": 4,
+  "unknown": []
+ },
+ {
+  "run": "s10",
+  "attempt": 4,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=5 unknown=0",
+  "lookup_s": 8.0,
+  "known": 5,
+  "unknown": []
+ },
+ {
+  "run": "s10",
+  "attempt": 5,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=6 unknown=0",
+  "lookup_s": 8.3,
+  "known": 6,
+  "unknown": []
+ },
+ {
+  "run": "s10",
+  "attempt": 6,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=6 unknown=0",
+  "lookup_s": 8.3,
+  "known": 6,
+  "unknown": []
+ },
+ {
+  "run": "s2",
+  "attempt": 3,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=7 unknown=1",
+  "lookup_s": 9.1,
+  "known": 7,
+  "unknown": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "run": "s2",
+  "attempt": 4,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=8 unknown=0",
+  "lookup_s": 8.1,
+  "known": 8,
+  "unknown": []
+ },
+ {
+  "run": "s3",
+  "attempt": 2,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=11 unknown=1",
+  "lookup_s": 8.5,
+  "known": 11,
+  "unknown": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "run": "s3",
+  "attempt": 3,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=11 unknown=0",
+  "lookup_s": 8.2,
+  "known": 11,
+  "unknown": []
+ },
+ {
+  "run": "s3",
+  "attempt": 4,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=12 unknown=0",
+  "lookup_s": 8.2,
+  "known": 12,
+  "unknown": []
+ },
+ {
+  "run": "s4",
+  "attempt": 1,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=11 unknown=0",
+  "lookup_s": 9.0,
+  "known": 11,
+  "unknown": []
+ },
+ {
+  "run": "s4",
+  "attempt": 2,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=11 unknown=0",
+  "lookup_s": 8.9,
+  "known": 11,
+  "unknown": []
+ },
+ {
+  "run": "s4",
+  "attempt": 3,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=11 unknown=0",
+  "lookup_s": 8.8,
+  "known": 11,
+  "unknown": []
+ },
+ {
+  "run": "s5",
+  "attempt": 1,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=9 unknown=1",
+  "lookup_s": 9.1,
+  "known": 9,
+  "unknown": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "run": "s5",
+  "attempt": 2,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=12 unknown=0",
+  "lookup_s": 11.4,
+  "known": 12,
+  "unknown": []
+ },
+ {
+  "run": "s5",
+  "attempt": 3,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=12 unknown=0",
+  "lookup_s": 12.1,
+  "known": 12,
+  "unknown": []
+ },
+ {
+  "run": "s5",
+  "attempt": 4,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=11 unknown=0",
+  "lookup_s": 12.8,
+  "known": 11,
+  "unknown": []
+ },
+ {
+  "run": "s5",
+  "attempt": 7,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=9 unknown=1",
+  "lookup_s": 16.0,
+  "known": 9,
+  "unknown": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "run": "s6",
+  "attempt": 2,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=8 unknown=1",
+  "lookup_s": 14.3,
+  "known": 8,
+  "unknown": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "run": "s7",
+  "attempt": 1,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=7 unknown=1",
+  "lookup_s": 14.3,
+  "known": 7,
+  "unknown": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "run": "s7",
+  "attempt": 2,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=9 unknown=0",
+  "lookup_s": 12.3,
+  "known": 9,
+  "unknown": []
+ },
+ {
+  "run": "s7",
+  "attempt": 3,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=9 unknown=0",
+  "lookup_s": 12.3,
+  "known": 9,
+  "unknown": []
+ },
+ {
+  "run": "s8",
+  "attempt": 1,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=12 unknown=1",
+  "lookup_s": 9.4,
+  "known": 12,
+  "unknown": [
+   "Nat.eq_zero_of_dvd"
+  ]
+ },
+ {
+  "run": "s8",
+  "attempt": 2,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=13 unknown=0",
+  "lookup_s": 8.4,
+  "known": 13,
+  "unknown": []
+ },
+ {
+  "run": "s8",
+  "attempt": 3,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=8 unknown=1",
+  "lookup_s": 9.3,
+  "known": 8,
+  "unknown": [
+   "Nat.dvd_sub'"
+  ]
+ },
+ {
+  "run": "s9",
+  "attempt": 1,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=9 unknown=0",
+  "lookup_s": 8.6,
+  "known": 9,
+  "unknown": []
+ },
+ {
+  "run": "s9",
+  "attempt": 2,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=9 unknown=0",
+  "lookup_s": 8.1,
+  "known": 9,
+  "unknown": []
+ },
+ {
+  "run": "s9",
+  "attempt": 3,
+  "step": "build",
+  "mismatch": [],
+  "status": "ok known=10 unknown=0",
+  "lookup_s": 8.2,
+  "known": 10,
+  "unknown": []
+ }
+]

@@ -1,0 +1,16 @@
+D3 post-merge verification evidence (2026-12-11), cited by ../2026-12-10-worker-prove-loop-grounding-design.md
+and by math-proofs PR 10's body. Deployed worker at b0d3a06b9953421d83abcfce7f050c2470a59e28.
+
+v2-Euclid.<goal>-<n>.json   V2: the deployed worker's /prove result for each of the 6 runs (status, proof,
+                            and the per-attempt log: outcome, completion_tokens, wall_s, proof, feedback,
+                            lookup, names, lookup_s). V3 and V4 were computed from these files.
+v2-run.sh.txt               the V2 runner (one run at a time, against the deployed worker).
+v3.sh.txt                   the V3 runner: splice each closed proof with worker_client.apply_proof, then
+                            make fidelity, build and check-proofs LIB=Euclid; 18 of 18 rc 0.
+replay_v6.py.txt            the V6 harness: every v7 refused:build attempt of ../2026-12-10-d3-ablation/
+                            through the merged lookup.collect_names and pipeline._run_lookup, run from
+                            pipeline._execute's build-refusal hook in bwrap. 30 attempts, 0 mismatches.
+v6-replay.json              V6's per-attempt records.
+
+The harness files are kept as .txt: they ran from a session scratchpad and are not repository tooling.
+Local paths and the worker host are replaced by <scratch>, <repo>, <checkout> and <worker-host>.

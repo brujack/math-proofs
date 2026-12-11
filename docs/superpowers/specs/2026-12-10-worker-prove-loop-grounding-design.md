@@ -313,3 +313,29 @@ Stopped: reviewer recommended stopping in round 1
 - R10 reviewed: the existing, unchanged `cmd_health` is `_print(require_healthy(client, need_model=False))` (scripts/worker_client.py:513), and `require_healthy` ends `return health`, the whole /health body, so `health` prints both new fields with its exit codes unchanged and `selftest` reads a dict; no change was needed, which is why neither is in the diff.
 - finding R11 (2026-12-11, reviewer A): DIFFERS — Almost every listed case is present, but the broken-import test only asserts the line starts with 'signatures: <LIB>.Main: ', not the required 'signatures: <module>: <line>: <first error>' form, so the line number the R5/R11 amendment added for a broken import is not tested (only the non-import prefix_error case checks a line number).
 - R11 reviewed: fixed by "test(worker): pin the broken-import line in signatures"; the test now asserts `signatures: WorkerProbes.Main: 1: ` and Lean's `unknown module prefix 'No'` text.
+
+## Spec alignment (2026-12-11)
+
+- spec: docs/superpowers/specs/2026-12-10-worker-prove-loop-grounding-design.md
+- anchor: 41590b2a6a3a328f5a9ecc47e5d8e2272567a68b
+- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12
+- out of scope: none
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+
+### Reviewed
+
+- R10 reviewed: the existing, unchanged `cmd_health` is `_print(require_healthy(client, need_model=False))` (scripts/worker_client.py:513), and `require_healthy` ends `return health`, the whole /health body, so `health` prints both new fields with its exit codes unchanged and `selftest` reads a dict; no change was needed, which is why neither is in the diff.
+- R11 reviewed: fixed by "test(worker): pin the broken-import line in signatures"; the test now asserts `signatures: WorkerProbes.Main: 1: ` and Lean's `unknown module prefix 'No'` text.
+
+### Verifications
+
+- V1: no evidence recorded
+- V2: no evidence recorded
+- V3: no evidence recorded
+- V4: no evidence recorded
+- V5: no evidence recorded
+- V6: no evidence recorded

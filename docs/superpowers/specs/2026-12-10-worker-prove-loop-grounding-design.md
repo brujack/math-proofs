@@ -2,7 +2,8 @@
 
 - **Sub-project:** D3, the follow-up to D (`2026-12-08-euclid-and-lean-worker-design.md`)
 - **Scope:** `worker/lean_worker.py`, `worker/pipeline.py`, `worker/sandbox.py`, `scripts/CheckProofs.lean`, `scripts/worker_client.py`, their tests, the CI shard list and docs
-- **Path:** the operator delegated the prove-step path to math-proofs and ai-config on 2026-12-10. A first revision (`91a42d8`) made `/prove` a multi-turn agent. Its round-2 review showed the agent did no better than the one-shot loop with a lookup, so the operator agreed to narrow D3 to that loop ("Yes, let's try this path for now"). Round 3 asked whether the lookup earned its place; a 10-run comparison followed, and the operator kept it ("looks like lookup should be added and then back for review"). The agent protocol and a benchmark goal set move to D4. This spec still needs the operator's approval.
+- **Path:** the operator delegated the prove-step path to math-proofs and ai-config on 2026-12-10. A first revision (`91a42d8`) made `/prove` a multi-turn agent. Its round-2 review showed the agent did no better than the one-shot loop with a lookup, so the operator agreed to narrow D3 to that loop ("Yes, let's try this path for now"). Round 3 asked whether the lookup earned its place; a 10-run comparison followed, and the operator kept it ("looks like lookup should be added and then back for review"). The agent protocol and a benchmark goal set move to D4. 
+- **Approved:** 2026-12-11, operator: "Approved" (spec at `3c10eb1`, after "All accepted" for the 77 review dispositions, including R2's unmeasured keep-the-last-proof rule)
 
 ## Problem
 

@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import select
+import shlex
 import socket
 import subprocess
 import sys
@@ -42,7 +43,7 @@ from urllib.parse import urlsplit
 
 # Run as a script, only worker/ is on sys.path; the repo root makes `worker` importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from worker import pipeline, sandbox
+from worker import lookup, pipeline, sandbox
 
 log = logging.getLogger("lean_worker")
 
@@ -56,10 +57,14 @@ SANDBOX_REFRESH_S = 60.0
 SANDBOX_MAX_AGE_S = 180.0
 MODEL_HEALTH_TIMEOUT_S = 5
 LOCK_SLACK_S = 30.0
+LOOKUP_PROBE_TIMEOUT_S = 60.0
+PROBE_TAIL = 500
+PROBE_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "worker-fixture"
+PROBE_MODULE = "WorkerFixture.Main"
 POLL_S = 0.2
 STRAY_BYTES = 64 * 1024
 STRAY_CAP = 16 * 1024 * 1024
-PROMPT_TRUNCATION_MARKER = "\n[detail truncated]"
+PROMPT_TRUNCATION_MARKER = lookup.PROMPT_TRUNCATION_MARKER
 PROMPT_DETAIL_CAP = 8000
 BUSY_ECHO_CAP = 200
 DISCARD_CAP = 8 * 1024 * 1024
@@ -306,9 +311,49 @@ def extract_proof(text: str) -> str | None:
     return body or None
 
 
-def build_prompt(request: Json, previous: tuple[str, str] | None = None) -> str:
-    """The module's file and the theorem; after the first attempt also the previous
-    attempt's outcome and refusal detail (the head of it, capped)."""
+PROMPT_RULES = (
+    "Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the "
+    "`theorem` line or its signature. A tactic proof starts with `by`."
+)
+PROOF_HEADER = (
+    "Your previous proof (the error positions refer to it spliced in place of `sorry`):"
+)
+NO_PROOF_OUTCOMES = ("no_proof", "model_error")
+_DECLARATION_RE = re.compile(r"(?:theorem|lemma)\s+([^\s(\[{:]+)")
+_OPENERS = {"(": ")", "[": "]", "{": "}"}
+
+
+def strip_header(proof: str, theorem: str) -> str:
+    """R3: remove a leading `theorem` or `lemma` declaration of `theorem` (or of a
+    dot-separated suffix of it) through its first `:=` outside `()`, `[]` and `{}` and the
+    whitespace after it. Anything else is returned unchanged."""
+    found = _DECLARATION_RE.match(proof)
+    if found is None:
+        return proof
+    name = found.group(1)
+    if name != theorem and not theorem.endswith("." + name):
+        return proof
+    closers: list[str] = []
+    for i in range(found.end(), len(proof)):
+        ch = proof[i]
+        if ch in _OPENERS:
+            closers.append(_OPENERS[ch])
+        elif closers:
+            if ch == closers[-1]:
+                closers.pop()
+        elif proof.startswith(":=", i):
+            return proof[i + 2 :].lstrip()
+    return proof
+
+
+def build_prompt(
+    request: Json,
+    previous: tuple[str, str] | None = None,
+    last_proof: tuple[str, str] | None = None,
+) -> str:
+    """The module's file, the theorem and the rules; after the first attempt that produced
+    a proof, that proof (the most recent) with the feedback of the attempt that produced
+    it; and, when the attempt just before produced no proof, its outcome and detail."""
     files = cast(dict[str, str], request["files"])
     module = cast(str, request["module"])
     source = files[module.replace(".", "/") + ".lean"]
@@ -316,14 +361,23 @@ def build_prompt(request: Json, previous: tuple[str, str] | None = None) -> str:
         f"Prove the Lean 4 theorem `{request['theorem']}` (Mathlib is available). "
         f"Its body is `sorry`:\n\n```lean\n{source}\n```\n\n"
         "Reply with only the proof, the text that replaces `sorry` after `:=`, "
-        "in one ```lean block."
+        f"in one ```lean block.\n\n{PROMPT_RULES}"
     )
-    if previous is None:
+    if last_proof is None and previous is None:
         return text
-    outcome, detail = previous
+    if last_proof is not None:
+        proof, feedback = last_proof
+        text += f"\n\n{PROOF_HEADER}\n```lean\n{proof}\n```\n{feedback}"
+    if previous is not None and previous[0] in NO_PROOF_OUTCOMES:
+        outcome, detail = previous
+        text += f"\n\nYour previous attempt ended `{outcome}`:\n{_capped(detail)}"
+    return f"{text}\nFix it."
+
+
+def _capped(detail: str) -> str:
     if len(detail) > PROMPT_DETAIL_CAP:
-        detail = detail[:PROMPT_DETAIL_CAP] + PROMPT_TRUNCATION_MARKER
-    return f"{text}\n\nYour previous attempt ended `{outcome}`:\n{detail}\nFix it."
+        return detail[:PROMPT_DETAIL_CAP] + PROMPT_TRUNCATION_MARKER
+    return detail
 
 
 class ModelClient:
@@ -422,6 +476,20 @@ class Attempt:
 
 
 @dataclass
+class Judged:
+    """One attempt's verdict: its outcome, the stripped proof (None when the reply held
+    none), the proof when it passed, the attempt's own feedback and its lookup record."""
+
+    outcome: str
+    proof: str | None
+    passed: str | None
+    feedback: str
+    lookup: str = "none"
+    names: list[str] = field(default_factory=list)
+    lookup_s: float = 0.0
+
+
+@dataclass
 class ProveRun:
     """One /prove after its pre-flight: the attempts, each a model call then a check."""
 
@@ -433,30 +501,53 @@ class ProveRun:
     checker: threading.Lock
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _previous: tuple[str, str] | None = field(default=None, init=False)
+    _last_proof: tuple[str, str] | None = field(default=None, init=False)
 
-    def _judge(self, text: str) -> tuple[str, str | None, str]:
-        """(outcome, proof when it passed, the refusal detail for the next prompt)."""
-        proof = extract_proof(text)
-        if proof is None:
-            return "no_proof", None, "the reply held no ```lean block"
+    _forbidden: list[str] = field(default_factory=list, init=False)
+
+    def __post_init__(self) -> None:
+        files = cast(dict[str, str], self.request["files"])
+        self._forbidden = list(json.loads(files["forbidden.json"])["forbidden"])
+
+    def _judge(self, text: str) -> Judged:
+        extracted = extract_proof(text)
+        if extracted is None:
+            return Judged("no_proof", None, None, "the reply held no ```lean block")
+        proof = strip_header(extracted, cast(str, self.request["theorem"]))
+        if not proof:
+            return Judged("no_proof", None, None, "the reply held no proof after `:=`")
         findings = pipeline.candidate_token_findings(proof)
         if findings:
-            return "refused:request", None, "; ".join(findings)
-        result = cast(
-            dict[str, str],
+            return Judged("refused:request", proof, None, _capped("; ".join(findings)))
+        checked = cast(
+            pipeline.CheckOutcome,
             run_locked(
                 self.checker,
                 self.job,
-                lambda: pipeline.check(self.ctx, self.request, proof, self.type_hash),
+                lambda: pipeline.check_with_lookup(
+                    self.ctx, self.request, proof, self.type_hash, self._forbidden
+                ),
             ),
         )
+        result = checked.result
         if result["status"] == "pass":
-            return "pass", proof, ""
-        return f"refused:{result['step']}", None, result.get("detail", "")
+            return Judged("pass", proof, proof, "")
+        feedback = checked.feedback
+        if feedback is None:
+            feedback = _capped(result.get("detail", ""))
+        return Judged(
+            f"refused:{result['step']}",
+            proof,
+            None,
+            feedback,
+            checked.lookup,
+            checked.names,
+            checked.lookup_s,
+        )
 
-    def _previous_result(self) -> tuple[str, str] | None:
+    def _snapshot(self) -> tuple[tuple[str, str] | None, tuple[str, str] | None]:
         with self._lock:
-            return self._previous
+            return self._previous, self._last_proof
 
     def attempt(self, number: int) -> Attempt | None:
         """None when the job was stopped before or during the attempt. The prompt carries
@@ -466,28 +557,47 @@ class ProveRun:
             return None
         started = time.monotonic()
         tokens = 0
-        proof: str | None = None
         try:
-            prompt = build_prompt(self.request, self._previous_result())
+            previous, last_proof = self._snapshot()
+            prompt = build_prompt(self.request, previous, last_proof)
             done = self.model.complete(self.job, prompt, number)
             tokens = done.completion_tokens
-            outcome, proof, detail = self._judge(done.text)
+            judged = self._judge(done.text)
         except ModelError as exc:
             log.warning("attempt %d: %s", number, exc)
-            outcome, detail = "model_error", str(exc)
+            judged = Judged("model_error", None, None, str(exc))
         except pipeline.Cancelled:
             return None
         with self._lock:
-            self._previous = (outcome, detail)
-        if proof is not None:
+            self._previous = (judged.outcome, judged.feedback)
+            if judged.proof is not None and judged.passed is None:
+                self._last_proof = (judged.proof, judged.feedback)
+        if judged.passed is not None:
             self.job.cancel()
-        entry = {
+        wall_s = round(time.monotonic() - started, 3)
+        log.info(
+            "prove attempt=%d outcome=%s completion_tokens=%d wall_s=%s lookup=%s "
+            "names=%s lookup_s=%s",
+            number,
+            judged.outcome,
+            tokens,
+            wall_s,
+            shlex.quote(judged.lookup),
+            shlex.quote(",".join(judged.names)),
+            judged.lookup_s,
+        )
+        entry: dict[str, object] = {
             "attempt": number,
-            "outcome": outcome,
+            "outcome": judged.outcome,
             "completion_tokens": tokens,
-            "wall_s": round(time.monotonic() - started, 3),
+            "wall_s": wall_s,
+            "proof": judged.proof,
+            "feedback": judged.feedback,
+            "lookup": judged.lookup,
+            "names": judged.names,
+            "lookup_s": round(judged.lookup_s, 3),
         }
-        return Attempt(entry, proof)
+        return Attempt(entry, judged.passed)
 
     def run(self, attempts: int, parallel: int) -> Json:
         with ThreadPoolExecutor(max_workers=parallel) as pool:
@@ -533,6 +643,11 @@ class Worker:
     _sandbox: tuple[bool, str, float] | None = field(default=None, init=False)
     _stop: threading.Event = field(default_factory=threading.Event, init=False)
     _thread: threading.Thread | None = field(default=None, init=False)
+    lookup_probe: Callable[[float], tuple[bool, str, str]] | None = None
+    probe_timeout_s: float = LOOKUP_PROBE_TIMEOUT_S
+    _lookup_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _lookup: tuple[bool, str] | None = field(default=None, init=False)
+    _lookup_thread: threading.Thread | None = field(default=None, init=False)
 
     def refresh_sandbox(self) -> tuple[bool, str]:
         """Run the R29 self-test now and cache its result, stamped with the clock. A
@@ -550,20 +665,61 @@ class Worker:
         while not self._stop.wait(self.refresh_interval_s):
             self.refresh_sandbox()
 
+    def refresh_lookup(self) -> tuple[bool, str]:
+        """R10: run the lookup probe now and cache `(ok, detail)`. A probe that raises is a
+        failure with that reason. A change to failed, from ok or from the first probe, warns
+        with the detail and the last PROBE_TAIL characters of the probe's output; a change
+        from failed to ok logs at info. Never touches the sandbox verdict."""
+        output = ""
+        try:
+            if self.lookup_probe is None:
+                ok, detail = False, "the lookup probe has not run"
+            else:
+                ok, detail, output = self.lookup_probe(self.probe_timeout_s)
+        except Exception as exc:
+            log.exception("lookup probe crashed")
+            ok, detail = False, f"the probe raised {type(exc).__name__}: {exc}"
+        with self._lookup_lock:
+            previous, self._lookup = self._lookup, (ok, detail)
+        was_ok = previous is not None and previous[0]
+        if not ok and (previous is None or was_ok):
+            log.warning(
+                "lookup probe failed: %s; output tail: %s", detail, output[-PROBE_TAIL:]
+            )
+        elif ok and previous is not None and not was_ok:
+            log.info("lookup probe recovered")
+        return ok, detail
+
+    def _lookup_loop(self) -> None:
+        while not self._stop.wait(self.refresh_interval_s):
+            self.refresh_lookup()
+
     def start_background(self) -> None:
-        """Re-run the self-test every refresh_interval_s on a daemon thread."""
+        """Re-run the self-test, and the lookup probe on a thread of its own so that it
+        never delays the self-test, every refresh_interval_s on daemon threads."""
         self._thread = threading.Thread(
             target=self._refresh_loop, name="sandbox-refresh", daemon=True
         )
         self._thread.start()
+        self._lookup_thread = threading.Thread(
+            target=self._lookup_loop, name="lookup-refresh", daemon=True
+        )
+        self._lookup_thread.start()
 
     def close(self) -> None:
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(
-                30
-            )  # a self-test in flight is a daemon: not worth waiting longer
-            self._thread = None
+        for name in ("_thread", "_lookup_thread"):
+            thread: threading.Thread | None = getattr(self, name)
+            if thread is not None:
+                # a run in flight is a daemon: not worth waiting longer
+                thread.join(30)
+                setattr(self, name, None)
+
+    def lookup_state(self) -> tuple[bool, str]:
+        """The cached probe result; a probe that has not run is a failure."""
+        with self._lookup_lock:
+            cached = self._lookup
+        return cached if cached is not None else (False, "the lookup probe has not run")
 
     def sandbox_state(self) -> tuple[bool, str]:
         """The latest cached self-test result, false once it is over 180 s old; no
@@ -591,21 +747,25 @@ class Worker:
 
     def health(self) -> Json:
         ok, detail = self.sandbox_state()
+        lookup_ok, lookup_detail = self.lookup_state()
         return {
             "worker_rev": self.revisions.worker_rev,
             "mathlib_rev": self.revisions.mathlib_rev,
             "model_reachable": self.model.reachable(),
             "sandbox_ok": ok,
             "sandbox_detail": "" if ok else detail,
+            "lookup_ok": lookup_ok,
+            "lookup_detail": "" if lookup_ok else lookup_detail,
         }
 
     def check(self, request: Json) -> tuple[int, Json]:
-        """R15: queue on the checker lock for compile_timeout_s plus slack, else 503."""
-        unavailable = self._unavailable()
-        wait = self.ctx.compile_timeout_s + self.lock_slack_s
+        """R9: queue on the checker lock for 2 x compile_timeout_s plus slack, else 503; the
+        sandbox verdict is read after the lock is held, so a wait cannot outlive it."""
+        wait = 2 * self.ctx.compile_timeout_s + self.lock_slack_s
         if not self._checker.acquire(timeout=wait):
             return 503, {"status": "busy"}
         try:
+            unavailable = self._unavailable()
             result = pipeline.run_check(
                 self.ctx, request, self.roots, sandbox_unavailable=unavailable
             )
@@ -886,6 +1046,38 @@ class Handler(BaseHTTPRequestHandler):
 # --- entry points --------------------------------------------------------------
 
 
+def make_lookup_probe(
+    ctx: pipeline.Context,
+) -> Callable[[float], tuple[bool, str, str]]:
+    """R10's probe: the `signatures` mode on the worker fixture's target with `Nat.add_zero`
+    and `!Nat.add_zeroo`, returning `(ok, lookup_detail, output)`; its argument is the
+    timeout of the run."""
+
+    def probe(timeout_s: float) -> tuple[bool, str, str]:
+        # read per probe, so an unreadable fixture is a failed probe, not a startup error
+        files = {
+            rel: (PROBE_FIXTURE / rel).read_text(encoding="utf-8")
+            for rel in ("forbidden.json", "WorkerFixture/Main.lean")
+        }
+        req = {
+            "project": "worker-fixture",
+            "files": files,
+            "module": PROBE_MODULE,
+            "theorem": "headline",
+        }
+        try:
+            res = pipeline.run_signatures(
+                ctx, req, lookup.PROBE_NAMES, timeout_s=timeout_s
+            )
+        except pipeline.Refused as refusal:
+            return False, lookup.probe_detail("", 0, refusal.step), refusal.detail
+        out = res.stdout.decode(errors="replace")
+        detail = lookup.probe_detail(out, res.rc, None)
+        return detail == "", detail, out + res.stderr.decode(errors="replace")
+
+    return probe
+
+
 def build_worker(config: Config, settings: Settings) -> Worker:
     config.state_dir.mkdir(parents=True, exist_ok=True)
     ctx = pipeline.lean_context(REPO_ROOT, config.state_dir, settings.compile_timeout_s)
@@ -896,6 +1088,7 @@ def build_worker(config: Config, settings: Settings) -> Worker:
         model=ModelClient(config.model_url, settings),
         revisions=Revisions(read_worker_rev(REPO_ROOT), read_mathlib_rev(REPO_ROOT)),
         selftest=lambda: sandbox.self_test(ctx.state_dir, ctx.host, lean_env(ctx)),
+        lookup_probe=make_lookup_probe(ctx),
     )
 
 
@@ -904,6 +1097,12 @@ def serve() -> int:
     app = build_worker(config, load_settings())
     ok, detail = app.refresh_sandbox()
     log.info("sandbox self-test: ok=%s %s", ok, detail)
+    try:
+        lookup_ok, lookup_detail = app.refresh_lookup()
+        log.info("lookup probe: ok=%s %s", lookup_ok, lookup_detail)
+    except Exception:
+        # R10: the probe is advisory; whatever it does, the server still binds
+        log.exception("lookup probe crashed at startup")
     server = make_server(app, config.bind)
     app.start_background()
     log.info("lean worker %s listening on %s", app.revisions.worker_rev, config.bind)

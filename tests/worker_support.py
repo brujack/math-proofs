@@ -236,15 +236,19 @@ class ServiceCase(PipelineCase):
         self.model.start()
         self.addCleanup(self.model.stop)
         self.events: list[str] = []
+        self.forbidden_seen: list[list[str]] = []
 
     def stub_pipeline(
         self,
         verdict: Callable[[str], dict] | None = None,
         preflight: "pipeline.Preflight | None" = None,
         preflight_hook: Callable[[], object] | None = None,
+        outcome: "Callable[[str], pipeline.CheckOutcome] | None" = None,
     ) -> None:
         """Replace the pre-flight and the candidate check with stand-ins, so a test of the
-        service's own logic (loop, lock, cancel) does not pay for Lean."""
+        service's own logic (loop, lock, cancel) does not pay for Lean. The /prove loop
+        checks through `check_with_lookup`: `outcome` answers it in full, else it wraps
+        `verdict` in an outcome with no feedback and no lookup."""
 
         def fake_preflight(ctx: object, req: object) -> "pipeline.Preflight":
             self.events.append("preflight")
@@ -257,7 +261,23 @@ class ServiceCase(PipelineCase):
         ) -> dict:
             return (verdict or (lambda _c: {"status": "pass"}))(candidate)
 
-        for name, fake in (("preflight", fake_preflight), ("check", fake_check)):
+        def fake_check_with_lookup(
+            ctx: object,
+            req: object,
+            candidate: str,
+            type_hash: str,
+            forbidden: list[str],
+        ) -> "pipeline.CheckOutcome":
+            self.forbidden_seen.append(list(forbidden))
+            if outcome is not None:
+                return outcome(candidate)
+            return pipeline.CheckOutcome(fake_check(ctx, req, candidate, type_hash))
+
+        for name, fake in (
+            ("preflight", fake_preflight),
+            ("check", fake_check),
+            ("check_with_lookup", fake_check_with_lookup),
+        ):
             patcher = mock.patch.object(pipeline, name, fake)
             patcher.start()
             self.addCleanup(patcher.stop)

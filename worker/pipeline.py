@@ -18,6 +18,7 @@ Standard library plus scripts/ and worker/ only (R23).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,7 +36,7 @@ import tomllib
 
 from scripts import check_project_readmes as checker
 from scripts.forbidden_tokens import FORBIDDEN_RE
-from worker import sandbox
+from worker import lookup, sandbox
 
 log = logging.getLogger(__name__)
 
@@ -61,10 +62,11 @@ Runner = Callable[..., sandbox.RunResult]
 class Refused(Exception):
     """A refusal at one of R13's steps."""
 
-    def __init__(self, step: str, detail: str) -> None:
+    def __init__(self, step: str, detail: str, findings: str | None = None) -> None:
         super().__init__(f"{step}: {detail}")
         self.step = step
         self.detail = detail
+        self.findings = findings  # a build refusal's findings, untruncated (R4)
 
 
 class Cancelled(Exception):
@@ -574,7 +576,8 @@ def _build(run: _Run, module: str, region: tuple[int, int] | None) -> None:
         )
     findings = _build_findings(res, region)
     if findings:
-        raise Refused("build", "\n".join(findings)[-DETAIL_KEEP:])
+        joined = "\n".join(findings)
+        raise Refused("build", joined[-DETAIL_KEEP:], findings=joined)
     if res.rc != 0:
         raise Refused("build", f"{module}: lean exited {res.rc}: {_tail(res)}")
     try:
@@ -699,12 +702,10 @@ def _stages(run: _Run, plan: _Plan, candidate: str | None, expected: str | None)
     return _verdict(run, plan.module, plan.theorem, plan.pairs, expected)
 
 
-def _execute(
-    ctx: Context, request: dict, candidate: str | None, expected: str | None
-) -> str:
-    """Run one candidate (None: the request as posed) in a fresh job directory that is
-    deleted afterwards. Returns the target's type hash or raises Refused."""
-    plan = _plan(request)
+@contextlib.contextmanager
+def _job_dir(ctx: Context) -> Iterator[_Job]:
+    """A fresh job directory under the state dir, with its `src`, `lib` and `orig`
+    subdirectories made, deleted when the block ends."""
     jobs = ctx.state_dir / "jobs"
     jobs.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(dir=jobs, prefix="job-"))
@@ -717,14 +718,144 @@ def _execute(
         )
         for d in (job.src, job.lib, job.orig):
             d.mkdir(parents=True, exist_ok=True)
-        _write_job(job, plan)
-        run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
-        return _stages(run, plan, candidate, expected)
+        yield job
     finally:
         try:
             shutil.rmtree(root)
-        except OSError as exc:  # cleanup: a leaked job must not mask the verdict
+        except OSError as exc:  # cleanup: a leaked job must not mask the result
             log.error("could not delete job directory %s: %s", root, exc)
+
+
+def _execute(
+    ctx: Context,
+    request: dict,
+    candidate: str | None,
+    expected: str | None,
+    on_build_refused: Callable[[_Job, _Plan, Refused], None] | None = None,
+) -> str:
+    """Run one candidate (None: the request as posed) in a fresh job directory that is
+    deleted afterwards. Returns the target's type hash or raises Refused. A build refusal
+    first goes to `on_build_refused` with the job still on disk, then is raised."""
+    plan = _plan(request)
+    with _job_dir(ctx) as job:
+        _write_job(job, plan)
+        run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
+        try:
+            return _stages(run, plan, candidate, expected)
+        except Refused as exc:
+            if on_build_refused is not None and exc.step == "build":
+                on_build_refused(job, plan, exc)
+            raise
+
+
+def run_signatures(
+    ctx: Context,
+    request: dict,
+    names: list[str],
+    budget: int | None = None,
+    timeout_s: float | None = None,
+) -> sandbox.RunResult:
+    """Run CheckProofs.lean's `signatures` mode on the request's target module, in a fresh job
+    directory that is deleted afterwards. The request's files are written unspliced and no
+    sibling is built, so the mode serves only modules that import core (Init, Std, Lean) and
+    nothing built: the tests and the /health probe, not a project's own modules. `names` go to
+    the mode verbatim, a leading `!` included. Raises Refused on a timeout and Cancelled when
+    the job is cancelled, as every sandboxed step does."""
+    files: dict[str, str] = dict(request["files"])
+    target_rel = _module_path(request["module"])
+    if target_rel in files:  # an absent target is the mode's refusal to report
+        files[target_rel] = _lf(files[target_rel])
+    plan = _Plan(
+        request["project"], files, request["module"], request["theorem"], [], []
+    )
+    with _job_dir(ctx) as job:
+        _write_job(job, plan)
+        deadline = time.monotonic() + (timeout_s or ctx.compile_timeout_s)
+        run = _Run(ctx, job, deadline)
+        budget_args = [] if budget is None else ["--budget", str(budget)]
+        return run.check_mode(
+            "lookup", "signatures", plan.module, plan.theorem, *budget_args, *names
+        )
+
+
+@dataclass
+class CheckOutcome:
+    """`check_with_lookup`'s result: `check`'s verdict, plus the grounding feedback of a
+    build refusal (None otherwise), the lookup's status (`none` when none ran), the names
+    it was given and its wall time."""
+
+    result: dict[str, str]
+    feedback: str | None = None
+    lookup: str = "none"
+    names: list[str] = field(default_factory=list)
+    lookup_s: float = 0.0
+
+
+def _run_lookup(
+    ctx: Context, job: _Job, plan: _Plan, names: list[str], forbidden: list[str]
+) -> tuple[str, str, float]:
+    """The R5 mode in the check's own job (siblings built) under a fresh deadline:
+    (status, text, seconds). Any failure but Cancelled is a `failed:` status: an `exit`,
+    `no done line` or `done` failure is logged with the last 500 characters of the mode's stdout
+    and stderr, a `refused:<step>` failure with the refusal's detail, and any other exception with
+    `log.exception`; Cancelled propagates."""
+    run = _Run(ctx, job, time.monotonic() + ctx.compile_timeout_s)
+    started = time.monotonic()
+    out = ""
+    try:
+        res = run.check_mode("lookup", "signatures", plan.module, plan.theorem, *names)
+        out = _text(res.stdout) + _text(res.stderr)
+        status, text = lookup.parse_lookup(
+            _text(res.stdout), len(names), forbidden, res.rc
+        )
+    except Cancelled:
+        raise
+    except Refused as exc:
+        status, text, out = f"failed:refused:{exc.step}", "", exc.detail
+    except Exception as exc:  # any other failure: the attempt stays refused:build
+        status, text = f"failed:error:{type(exc).__name__}", ""
+        log.exception("lookup %s", status.removeprefix("failed:"))
+        return status, text, time.monotonic() - started
+    if status.startswith("failed:"):
+        log.warning("lookup %s: %s", status.removeprefix("failed:"), out[-500:])
+    return status, text, time.monotonic() - started
+
+
+def check_with_lookup(
+    ctx: Context,
+    request: dict,
+    candidate: str,
+    type_hash: str,
+    forbidden: list[str],
+) -> CheckOutcome:
+    """`check`, and on a build refusal the R6 lookup in the same job before it is removed
+    (the `_execute` hook). The result is `check`'s; `feedback` is R7's text for /prove."""
+    outcomes: list[CheckOutcome] = []
+
+    def on_build_refused(job: _Job, plan: _Plan, exc: Refused) -> None:
+        result = _refusal(exc.step, exc.detail)
+        if exc.findings is None:
+            errors = lookup.cap(exc.detail, lookup.ERROR_CAP)
+        else:
+            errors = lookup.error_blocks(exc.findings)
+        names = lookup.collect_names(candidate, exc.findings or "", forbidden)
+        if not names:
+            outcomes.append(CheckOutcome(result, errors))
+            return
+        status, text, seconds = _run_lookup(ctx, job, plan, names, forbidden)
+        outcomes.append(
+            CheckOutcome(
+                result, lookup.feedback(errors, status, text), status, names, seconds
+            )
+        )
+
+    try:
+        _execute(ctx, request, candidate, type_hash, on_build_refused)
+    except ValueError as exc:
+        return CheckOutcome(_refusal("request", str(exc)))
+    except Refused as exc:
+        return outcomes[0] if outcomes else CheckOutcome(_refusal(exc.step, exc.detail))
+    return CheckOutcome({"status": "pass"})
 
 
 def preflight(ctx: Context, request: dict) -> Preflight:

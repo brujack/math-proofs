@@ -47,8 +47,8 @@ URL_ENV = "MATH_PROOFS_WORKER_URL"
 DEFAULT_URL = "http://127.0.0.1:8082"
 HEALTH_TIMEOUT_S = 30.0
 CHECK_TIMEOUT_S = 1800.0
-# 8 attempts of (900 s model + 300 s compile), plus slack: /prove is synchronous.
-PROVE_TIMEOUT_S = 8 * (900.0 + 300.0) + 600.0
+# 8 attempts of (900 s model + 2 x 300 s compile), plus slack: /prove is synchronous.
+PROVE_TIMEOUT_S = 8 * (900.0 + 2 * 300.0) + 600.0
 
 EXIT_USAGE = 2
 EXIT_BUSY = 3
@@ -564,7 +564,7 @@ def _selftest_cases() -> list[tuple[str, Project, str, str, str | None]]:
 
 def cmd_selftest(client: Client, args: argparse.Namespace) -> int:
     cases = _selftest_cases()
-    require_healthy(client, need_model=False)
+    health = require_healthy(client, need_model=False)
     failures = 0
     for name, project, candidate, status, step in cases:
         reply = client.call(
@@ -581,6 +581,8 @@ def cmd_selftest(client: Client, args: argparse.Namespace) -> int:
             print(
                 f"selftest: {name}: FAIL, expected {status} {step or ''}, got {json.dumps(body)}"
             )
+    if health.get("lookup_ok") is not True:
+        print(f"selftest: lookup: WARN, {health.get('lookup_detail', '')}")
     if failures:
         return 1
     print(f"selftest: ok ({len(cases)}/{len(cases)})")

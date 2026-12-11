@@ -24,7 +24,9 @@ The unit starts `lean_worker.py` with no arguments. It reads:
 | `LEAN_WORKER_MODEL_URL` | `http://127.0.0.1:8081` | The llama-server base URL                                                                                                                                                                                                                                                          |
 | `STATE_DIRECTORY`       | none; required          | The only place the worker writes. systemd sets it from `StateDirectory=`, possibly as a colon-separated list, and the worker uses the first entry. When it is unset the worker exits with status 2 and prints `STATE_DIRECTORY is not set (systemd sets it from StateDirectory=)`. |
 
-Before it serves, the worker runs the sandbox self-test once. It then repeats it every 60 s on a background thread. A request is refused at step `request` with `sandbox unavailable:` when the latest result failed or is older than 180 s.
+Before it serves, the worker runs the sandbox self-test once, then the lookup probe once (see "The lookup probe"). It then repeats both every 60 s, each on a background thread of its own. A request is refused at step `request` with `sandbox unavailable:` when the latest self-test result failed or is older than 180 s.
+
+The worst-case delay before the server binds is 150 s: the self-test's 90 s budget plus the probe's 60 s timeout. The Ansible role's `/health` wait is 75 × 2 s, also 150 s, so the role's wait must grow.
 
 ## Where the target's body is
 
@@ -44,8 +46,8 @@ Lean locates it, not the worker: `scripts/CheckProofs.lean locate <module> <theo
 
 ## Endpoints
 
-- `GET /health` returns `worker_rev` (the checkout commit, read once at startup), `mathlib_rev`, `model_reachable`, `sandbox_ok` and `sandbox_detail`.
-- `POST /check` takes `project`, `files`, `module`, `theorem` and `candidate`. It returns `{"status": "pass"}` or `{"status": "refused", "step": ..., "detail": ...}`. The steps are `request`, `preflight`, `prepass`, `build`, `timeout`, `replay`, `syntax`, `axioms` and `forbidden`.
+- `GET /health` returns `worker_rev` (the checkout commit, read once at startup), `mathlib_rev`, `model_reachable`, `sandbox_ok`, `sandbox_detail`, `lookup_ok` and `lookup_detail`.
+- `POST /check` takes `project`, `files`, `module`, `theorem` and `candidate`. It returns `{"status": "pass"}` or `{"status": "refused", "step": ..., "detail": ...}`. The steps are `request`, `preflight`, `prepass`, `build`, `timeout`, `replay`, `syntax`, `axioms` and `forbidden`. It never runs the lookup and returns only the truncated detail. It queues on the checker lock for `2 × compile_timeout_s` plus 30 s (630 s with the settings above) before it answers 503, and reads the sandbox verdict after it gets the lock, not before.
 - `POST /prove` takes the same fields without `candidate`, plus `attempts` (1 to 8, default 8). It blocks until the job ends and returns `closed` with a proof, or `open`, each with a per-attempt log. A disconnect cancels the job.
 - A busy worker answers 503, an oversized body (over 1 MiB) 413, and a bad request 400.
 
@@ -62,7 +64,7 @@ python3 scripts/worker_client.py selftest
 
 `<project>` is a project directory of this repository, such as `euclid`. The client reads the project's `.lean` files and `forbidden.json` from the working tree, leaves out `challenge/`, and sets the target's body to `sorry` in memory. It never writes the tree, except that `prove --apply` splices a `closed` proof into the module file. Run `prove` in the background: it blocks for the whole job.
 
-`selftest` calls only `/health` and `/check`. It sends a known-good candidate and a direct citation of a fixture-listed constant against `tests/fixtures/worker-fixture/`, then the real proof of `Euclid.exists_prime_gt`. It exits 0 only when all three give the expected answer.
+`selftest` calls only `/health` and `/check`. It sends a known-good candidate and a direct citation of a fixture-listed constant against `tests/fixtures/worker-fixture/`, then the real proof of `Euclid.exists_prime_gt`. It exits 0 only when all three give the expected answer. After those cases it prints `selftest: lookup: WARN, <lookup_detail>` when `lookup_ok` is not `true`. The WARN never changes the exit status, so a broken lookup does not fail a deploy. `health` prints `lookup_ok` and `lookup_detail` with its other fields, with unchanged exit codes. `prove` waits up to `8 * (900 + 2 * 300) + 600` s (`PROVE_TIMEOUT_S`): the attempts times a model call plus two compile timeouts, plus 600 s.
 
 ### Exit codes
 
@@ -88,6 +90,103 @@ python3 worker/lean_worker.py sandbox-probe [--marker <host path>]... [--timeout
 
 Runs one Lean file through the same sandbox the pipeline uses. It prints whether the control write to `/tmp` appeared in the tar stream and whether any outside effect occurred, and exits 0 only when the control appeared and nothing escaped. Each `--marker` names a host path that must not exist afterwards. Run it as the service user, in `systemd-run --wait` with the deployed unit's properties, to check containment on a host.
 
+## The `/prove` prompt
+
+Every attempt's prompt ends its first part with the rules: "Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the `theorem` line or its signature. A tactic proof starts with `by`."
+
+Once any attempt has produced a proof, every later prompt adds "Your previous proof (the error positions refer to it spliced in place of `sorry`):", the most recent such proof in a ```lean block, and the feedback of the attempt that produced it. When the attempt just before produced no proof (`no_proof` or `model_error`), the prompt also keeps a "Your previous attempt ended `<outcome>`" line with that attempt's own outcome and detail. The prompt ends with "Fix it."
+
+### The header strip
+
+Before the token check and the build, the worker removes from the reply's proof a leading `theorem` or `lemma` declaration. It does so only when the declaration's name, as a whole token, is the request's `theorem` or a dot-separated suffix of it (`foo` for `Ns.foo`). It removes the text through the first `:=` outside `()`, `[]` and `{}`, and the whitespace after it. A proof that does not start with such a declaration is unchanged. A proof that strips to nothing is the outcome `no_proof` with the detail "the reply held no proof after `:=`"; it is not checked and is not kept as the previous proof. A `/check` candidate is never stripped. The response's `proof` is the stripped text.
+
+### Build feedback
+
+For a `refused:build` attempt, the feedback holds the build's error blocks, not the refusal's detail, which keeps only its last 2000 characters (`DETAIL_KEEP`). A block starts at a line `<path>:<line>:<col>: error:` and ends before the next `<path>:<line>:<col>: (error|warning|information):` line. The blocks are cut to 5000 characters followed by `[detail truncated]`. When the findings hold no error block they pass whole under the same cap, and when there are no findings the refusal's detail does. Other refusals keep their detail, cut to 8000 characters.
+
+## The lookup
+
+After a `refused:build` in a `/prove` attempt, the worker runs `scripts/CheckProofs.lean`'s `signatures` mode in the same job, before the job directory is removed, under the same checker lock and sandbox and with its own `compile_timeout_s` deadline. The mode elaborates the target module's text before the target's declaration and prints what each name the proof used really is. A `/check` never runs it.
+
+Its names are the dotted or underscored identifiers of the proof (comments and `«…»` removed), plus each `X` the build reports as `` Unknown identifier `X` `` or `` Unknown constant `X` ``, minus the names in the request's `forbidden.json`. A name that the build reported unknown is passed as `!X`. The `!` names come first, sorted, then the others, sorted, and the first 24 are kept. An empty list runs no lookup. A name is at most 128 characters. A name without `.` in tactic position (the first token of a line, or right after `by`, `;` or `<;>`) is dropped, so a tactic such as `simp_all` is not looked up; a dotted name at the start of a line is kept.
+
+The mode prints, per name (`!` is not printed):
+
+- `KNOWN <name> -> <constant> : <type>` when the name resolves to a constant.
+- `KNOWN <name> -> <P> : <type of P>` for a projection: `P` is a resolved constant and the rest is one component that `P`'s result type has.
+- `UNKNOWN <name>; nearest:` followed by up to 6 lines `<constant> : <type>`, the nearest real constants with the name's prefix by edit distance of the last component.
+- Nothing, for a local name or a name whose first component is no constant or namespace.
+
+Its last line is `signatures: done <n>`, `<n>` the number of names. The edit-distance search stops after 200000 comparisons per run (`--budget <n>` changes that); a name left over prints `UNKNOWN <name>; nearest: (not searched)`. Lines that name a `forbidden.json` constant are dropped before the output reaches the model. That filter is for the prompt only; it is not the citation ban, which `/check`'s closure walk enforces.
+
+The feedback is the error blocks, then, when the lookup text is not empty, "The real signatures of the names your proof used (UNKNOWN: the name does not exist; the nearest real names follow):" and the lookup output without its `done` line, cut to 3000 characters followed by `[detail truncated]`.
+
+A lookup fails, and the feedback ends `[lookup failed: <reason>]` instead, when it raises, exits non-zero or does not end in the right `done` line. The reason is one of:
+
+| Reason                  | Meaning                                                     |
+| ----------------------- | ----------------------------------------------------------- |
+| `refused:<step>`        | The sandbox refused the run (for example `refused:timeout`) |
+| `exit <rc>`             | The mode exited non-zero                                    |
+| `no done line`          | The output has no `signatures: done <n>` line               |
+| `done <m> != <n>`       | The `done` line counts `<m>` names, and `<n>` were passed   |
+| `error:<ExceptionType>` | Any other exception, logged with its traceback              |
+
+Each failure is logged with its reason: `exit`, `no done line` and `done` failures write a `log.warning` with the last 500 characters of the lookup's stdout and stderr, a `refused:<step>` failure writes the refusal's detail, and an `error:<ExceptionType>` failure writes its traceback through `log.exception`. The attempt's outcome stays `refused:build`. A cancelled job stops the lookup as it stops the build.
+
+## The lookup probe
+
+`/health` reports `lookup_ok` and `lookup_detail`. The worker runs the probe once before the server binds, after the first self-test, then every 60 s on a thread separate from the self-test's. The probe runs the `signatures` mode in the sandbox with a 60 s timeout of its own, on `tests/fixtures/worker-fixture/`'s `WorkerFixture.Main` with target `headline` and the names `Nat.add_zero` and `!Nat.add_zeroo`.
+
+`lookup_ok` is true only when the output has a line starting `KNOWN Nat.add_zero -> Nat.add_zero : `, the line `UNKNOWN Nat.add_zeroo; nearest:` with a line starting `Nat.add_zero : ` among the next 6 lines, and the line `signatures: done 2`. Otherwise `lookup_detail` is the first that applies of `the probe raised <ExceptionType>: <message>`, `refused:<step>`, `exit <rc>`, `no done line`, `no KNOWN line for Nat.add_zero`, `no UNKNOWN block for Nat.add_zeroo` and `Nat.add_zero not among the nearest`. When `lookup_ok` is true, `lookup_detail` is `""`.
+
+What `lookup_ok` certifies: the mode starts, elaborates a module and ranks names in the sandbox, on a module that imports only core (`Init`, `Std`, `Lean`). It does not certify the mode at Mathlib scale: a module that imports Mathlib can still time out or run out of memory under `compile_timeout_s`, and the lookup of such a build refusal then fails with `refused:timeout` or `exit <rc>`.
+
+The probe is advisory. It never changes `sandbox_ok` and never refuses a `/check` or `/prove` request, and a probe that crashes or times out does not stop the server from binding. A change of `lookup_ok` to false (from true, or from the first probe) writes a `log.warning` with the detail and the last 500 characters of the probe's output; a change to true writes a `log.info`.
+
+## The `/prove` log
+
+Each `/prove` log entry has `attempt`, `outcome`, `completion_tokens`, `wall_s` and:
+
+| Field      | Meaning                                                                                                                                               |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `proof`    | The stripped proof, or `null` when the reply held none                                                                                                |
+| `feedback` | This attempt's own feedback: the build errors and lookup after a build refusal, the refusal's detail otherwise, `""` after a pass                     |
+| `lookup`   | `none` when no lookup ran (also for `pass`, `no_proof`, `model_error` and refusals other than build), `ok known=<k> unknown=<u>` or `failed:<reason>` |
+| `names`    | The names given to the lookup, `!` included, or `[]`                                                                                                  |
+| `lookup_s` | The lookup's wall time in seconds, `0` when none ran                                                                                                  |
+
+The worker also writes one journal line per attempt: `prove attempt=<n> outcome=<outcome> completion_tokens=<t> wall_s=<s> lookup=<lookup> names=<comma-separated names> lookup_s=<s>`, with `lookup` and `names` shell-quoted.
+
+### Re-running a logged lookup by hand
+
+A logged `names` list re-runs on the module's source. The job directory is gone, so rebuild what the lookup needs. This works as is for a target module whose imports are core or Mathlib. For a module that imports a sibling, build the sibling's `.olean` into `$JOB/root/.lake/build/lib/lean` first, as the pipeline does. Every Lean call runs in bwrap, as the worker runs it: `sandbox.bwrap_argv`'s argv is below. The paths are the worker's: `LEAN_PATH` is the job's build directory, then `lake env`'s `LEAN_PATH` without the checkout's own `.lake/build/lib/lean`, and `LEAN_SRC_PATH` is the job's `src`, then `lake env`'s. With the checkout's copies first, the mode refuses the module as `resolves outside the project`.
+
+```bash
+export -n GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+CHECKOUT=/path/to/math-proofs    # the worker's checkout
+TOOLCHAIN=$(cd "$CHECKOUT" && lake env printenv LEAN_SYSROOT)
+LP=$(cd "$CHECKOUT" && lake env printenv LEAN_PATH)
+LSP=$(cd "$CHECKOUT" && lake env printenv LEAN_SRC_PATH)
+JOB=$(mktemp -d)                  # holds src/<Module path>.lean and root/
+mkdir -p "$JOB/src" "$JOB/root/.lake/build/lib/lean"   # copy the module's source into $JOB/src first
+OWN="$CHECKOUT/.lake/build/lib/lean"
+LP="$JOB/root/.lake/build/lib/lean:$(printf '%s' "$LP" | tr ':' '\n' | grep -vxF "$OWN" | paste -sd:)"
+LSP="$JOB/src:$LSP"
+/usr/bin/bwrap --clearenv --unshare-all --new-session --die-with-parent \
+  --ro-bind /usr /usr --symlink usr/lib64 /lib64 \
+  --size 67108864 --tmpfs /home \
+  --ro-bind "$TOOLCHAIN" "$TOOLCHAIN" --ro-bind "$CHECKOUT" "$CHECKOUT" \
+  --size 67108864 --tmpfs /run --size 536870912 --tmpfs /tmp \
+  --proc /proc --dev /dev --size 1048576 --tmpfs /dev/shm \
+  --ro-bind "$JOB" "$JOB" --remount-ro /dev --remount-ro / \
+  --setenv LEAN_SYSROOT "$TOOLCHAIN" --setenv LEAN_PATH "$LP" \
+  --setenv LEAN_SRC_PATH "$LSP" --setenv PATH "$TOOLCHAIN/bin:/usr/bin" \
+  lean --run "$CHECKOUT/scripts/CheckProofs.lean" --root "$JOB/root" --src "$JOB/src" \
+  signatures <Module> <target> [--budget <n>] <names...>
+```
+
+Pass the `names` from the log entry as separate arguments, `!` included. If `lake env` puts a `LEAN_PATH` directory outside the toolchain and the checkout, add an `--ro-bind` for it. The Lean program is `lean --run scripts/CheckProofs.lean`; `lake env` only supplies the paths. Compare the output with the logged `feedback`.
+
 ## The model as a Lean prover
 
 As deployed, the worker's model has not proved a non-trivial theorem on its own. In D's acceptance run (V6), `/prove` left both of Euclid's non-trivial theorems, `Euclid.exists_prime_gt` and `Euclid.infinite_primes`, `open` after 8 attempts each. The proofs merged in `euclid/` were written by a Claude session and checked through `/check`.
@@ -95,7 +194,7 @@ As deployed, the worker's model has not proved a non-trivial theorem on its own.
 What the model gets wrong, from the 2026-12-10 runs on Euclid (`qwen4:35b-a3b`, `reasoning_effort: low`):
 
 - **Form.** In the deployed loop's failures, 2 of 4 replies repeated the whole `theorem … :=` line instead of only the text that replaces `sorry`, and 1 left out `by`.
-- **Mathlib names and signatures.** With the form fixed, every remaining failure was a Mathlib name or signature. Of 91 build errors logged, 57 were argument or type mismatches (`Application type mismatch`, `Type mismatch`, `Function expected`), and 18 were invented names (`Unknown constant`), such as `Nat.dvd_sub'`, `Nat.minFacPrime` and `Set.infinite_of_forall_exists_gt`. It also picked the wrong `.mp`/`.mpr` direction of `Nat.dvd_add_iff_left`/`_right`.
+- **Mathlib names and signatures.** With the form fixed, every remaining failure was a Mathlib name or signature. Of 89 build errors logged in the first two comparisons, 58 were argument or type mismatches (`Application type mismatch`, `Type mismatch`, `Function expected`), and 18 were invented names (`Unknown constant`), such as `Nat.dvd_sub'`, `Nat.minFacPrime` and `Set.infinite_of_forall_exists_gt`. It also picked the wrong `.mp`/`.mpr` direction of `Nat.dvd_add_iff_left`/`_right`.
 - **Runaway replies.** 10 of 85 attempts spent the whole `max_tokens` of 16384 and returned no proof.
 
 What it gets right: its proof outline was correct every time, and it never cited a banned lemma.
@@ -106,4 +205,4 @@ Limits of this evidence: every run used one model on two goals, Euclid's, which 
 
 ## Tests
 
-`tests/test_worker_pipeline.py`, `tests/test_worker_faults.py`, `tests/test_worker_service.py`, `tests/test_worker_sandbox.py`, `tests/test_worker_client.py` and `tests/test_worker_hygiene.py` run in `make test-python`. They use a fake model server and the core-only fixtures `tests/fixtures/worker-probes/` and `tests/fixtures/worker-fixture/`.
+`tests/test_worker_pipeline.py`, `tests/test_worker_faults.py`, `tests/test_worker_service.py`, `tests/test_worker_lookup.py`, `tests/test_worker_sandbox.py`, `tests/test_worker_client.py` and `tests/test_worker_hygiene.py` run in `make test-python`. They use a fake model server and the core-only fixtures `tests/fixtures/worker-probes/` and `tests/fixtures/worker-fixture/`.

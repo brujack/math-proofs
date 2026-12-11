@@ -284,6 +284,8 @@ class HealthTest(ServiceCase):
                 "model_reachable",
                 "sandbox_ok",
                 "sandbox_detail",
+                "lookup_ok",
+                "lookup_detail",
             },
         )
         self.assertEqual(body["worker_rev"], REV_A)
@@ -420,8 +422,12 @@ class ProveLoopTest(ServiceCase):
         )
         for entry in body["log"]:
             self.assertEqual(
-                set(entry), {"attempt", "outcome", "completion_tokens", "wall_s"}
-            )
+                set(entry),
+                {
+                    "attempt", "outcome", "completion_tokens", "wall_s", "proof",
+                    "feedback", "lookup", "names", "lookup_s",
+                },
+            )  # fmt: skip
             self.assertIsInstance(entry["wall_s"], float)
         self.assertEqual(checked, ["sorry", GOOD])
         self.assertEqual(len(self.model.calls), 2)
@@ -767,8 +773,7 @@ class ReviewFixesTest(ServiceCase):
         )
         self.serve()
         self.call("POST", "/prove", self.prove_body(3))
-        self.assertNotIn("refused:build", self.prompt(1))
-        self.assertIn("refused:build", self.prompt(2))
+        self.assertNotIn("type mismatch XYZ", self.prompt(1))
         self.assertIn("type mismatch XYZ", self.prompt(2))
         self.assertIn("no_proof", self.prompt(3))
         self.assertIn("headline", self.prompt(2))
@@ -777,7 +782,7 @@ class ReviewFixesTest(ServiceCase):
         self.model.reply = lambda n, _p: completion(fenced("bad") if n == 1 else "none")
         long = "a" * 20000
         self.stub_pipeline(
-            lambda _c: {"status": "refused", "step": "build", "detail": long}
+            lambda _c: {"status": "refused", "step": "axioms", "detail": long}
         )
         self.serve()
         self.call("POST", "/prove", self.prove_body(2))

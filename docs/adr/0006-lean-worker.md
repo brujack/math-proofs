@@ -57,6 +57,14 @@ The worker builds code it does not trust. The rule is that no check process acce
 - **The self-test re-proves containment.** At startup and every 60 s the worker compiles and replays `tests/fixtures/worker-fixture/` in the sandbox and tries a sandboxed write to a canary path. A failed or stale (over 180 s) result refuses every request. The self-test trusts its fixture and does not use the exact build argv: it passes no `-D` leanOptions and no `--json`. So it is not a replacement for the pipeline's own tests.
 - **The worker needs no credential and writes only under `STATE_DIRECTORY`.** The checkout is read-only to it.
 
+### The lookup grounds `/prove`, and is not the ban
+
+After a `refused:build` in a `/prove` attempt, the worker runs `CheckProofs.lean`'s `signatures` mode in the same job and sends the model the real signatures of the names its proof used, and the nearest real names for those that do not exist. The model's main failures were invented or misapplied Mathlib names, and the build's errors alone did not say what the real ones are.
+
+- **Its forbidden filter is not part of the ban.** The lookup drops output lines that name a `forbidden.json` constant, so the model is not shown a banned lemma it can cite. That is a prompt filter. The ban is `/check`'s closure walk (`candidate`, above), which the lookup never replaces and never feeds.
+- **The probe gates neither jobs nor deploys.** `/health`'s `lookup_ok` comes from a probe of the mode on a core-only fixture. It never changes `sandbox_ok`, never refuses a request, and `selftest` prints a WARN, not a failure, when it is false. A failed lookup in a real attempt appends `[lookup failed: <reason>]` to the feedback and leaves the outcome `refused:build`.
+- **It does not touch `/check`.** `/check` never runs the lookup and returns the same truncated detail as before; only its checker-lock wait changed.
+
 ### Rejected alternatives
 
 - **A client-side loop** (the session calls the model and runs Lean locally). It needs the toolchain and cache on every machine and cannot serve unmerged work from another host.

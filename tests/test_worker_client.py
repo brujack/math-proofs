@@ -646,6 +646,44 @@ class SelftestTest(ClientCase):
         self.health = {**HEALTH_OK, "model_reachable": False}
         self.assertEqual(self.run_cli("selftest")[0], 0)
 
+    def test_a_broken_lookup_warns_after_the_cases_and_keeps_the_exit(self) -> None:
+        self.health = {**HEALTH_OK, "lookup_ok": False, "lookup_detail": "exit 1"}
+        code, out, _ = self.run_cli("selftest")
+        self.assertEqual(code, 0)
+        self.assertIn("selftest: lookup: WARN, exit 1\n", out)
+        self.assertGreater(
+            out.index("selftest: lookup: WARN"), out.index("euclid: the real proof")
+        )
+
+    def test_a_healthy_lookup_prints_no_warning(self) -> None:
+        self.health = {**HEALTH_OK, "lookup_ok": True, "lookup_detail": ""}
+        code, out, _ = self.run_cli("selftest")
+        self.assertEqual(code, 0)
+        self.assertNotIn("WARN", out)
+
+    def test_a_missing_lookup_field_warns(self) -> None:
+        code, out, _ = self.run_cli("selftest")
+        self.assertEqual(code, 0)
+        self.assertIn("selftest: lookup: WARN, ", out)
+
+    def test_a_broken_lookup_does_not_mask_a_failed_case(self) -> None:
+        self.health = {**HEALTH_OK, "lookup_ok": False, "lookup_detail": "exit 1"}
+        self.stub.respond = lambda m, path, b: (
+            (200, {"status": "refused", "step": "build", "detail": "d"})
+            if path == "/check"
+            else self.respond_selftest(m, path, b)
+        )
+        code, out, _ = self.run_cli("selftest")
+        self.assertEqual(code, 1)
+        self.assertIn("WARN", out)
+
+    def test_health_prints_both_lookup_fields(self) -> None:
+        self.health = {**HEALTH_OK, "lookup_ok": False, "lookup_detail": "exit 1"}
+        code, out, _ = self.run_cli("health")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["lookup_detail"], "exit 1")
+        self.assertIs(json.loads(out)["lookup_ok"], False)
+
     def test_health_failures_keep_their_codes(self) -> None:
         self.health = {**HEALTH_OK, "sandbox_ok": False, "sandbox_detail": "d"}
         self.assertEqual(self.run_cli("selftest")[0], 8)

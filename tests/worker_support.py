@@ -236,6 +236,7 @@ class ServiceCase(PipelineCase):
         self.model.start()
         self.addCleanup(self.model.stop)
         self.events: list[str] = []
+        self.forbidden_seen: list[list[str]] = []
 
     def stub_pipeline(
         self,
@@ -267,6 +268,7 @@ class ServiceCase(PipelineCase):
             type_hash: str,
             forbidden: list[str],
         ) -> "pipeline.CheckOutcome":
+            self.forbidden_seen.append(list(forbidden))
             if outcome is not None:
                 return outcome(candidate)
             return pipeline.CheckOutcome(fake_check(ctx, req, candidate, type_hash))

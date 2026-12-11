@@ -8,6 +8,7 @@ stored results.
 import dataclasses
 import json
 import logging
+import shlex
 import threading
 import unittest
 from collections.abc import Callable
@@ -934,6 +935,19 @@ class StripHeaderTest(unittest.TestCase):
         proof = "theorem headline (n : Nat := 3) [inst : C (a := 1)] {m : Nat := 2} : P := by\n  simp"
         self.assertEqual(lean_worker.strip_header(proof, "headline"), "by\n  simp")
 
+    def test_assign_inside_a_flat_bracket_is_not_the_cut(self) -> None:
+        proof = "theorem headline [inst : C := x] : P := by\n  simp"
+        self.assertEqual(lean_worker.strip_header(proof, "headline"), "by\n  simp")
+
+    def test_a_non_dot_suffix_is_unchanged(self) -> None:
+        for declared, target in (
+            ("line", "headline"),
+            ("ar.headline", "Foo.Bar.headline"),
+        ):
+            with self.subTest(declared=declared):
+                proof = f"theorem {declared} : True := trivial"
+                self.assertEqual(lean_worker.strip_header(proof, target), proof)
+
     def test_a_declaration_without_assign_is_unchanged(self) -> None:
         proof = "theorem headline : True"
         self.assertEqual(lean_worker.strip_header(proof, "headline"), proof)
@@ -1173,7 +1187,7 @@ class ProveLogTest(ServiceCase):
         self.model.reply = lambda _n, _p: completion(fenced("by bad"), 9)
         self.stub_pipeline(
             outcome=build_refusal(
-                "FB", lookup="failed:exit 1", names=["a.b"], lookup_s=1.5
+                "FB", lookup="failed:exit 1", names=["a.b", "!c.d"], lookup_s=1.5
             )
         )
         self.serve()
@@ -1185,19 +1199,112 @@ class ProveLogTest(ServiceCase):
             if r.levelname == "INFO" and "completion_tokens" in r.getMessage()
         ]
         self.assertEqual(len(lines), 2)
+        parsed = []
         for line in lines:
-            for part in (
-                "outcome=refused:build",
-                "completion_tokens=9",
-                "lookup=failed:exit 1",
-                "names=['a.b']",
-                "lookup_s=1.5",
-                "wall_s=",
-            ):
-                self.assertIn(part, line)
+            words = shlex.split(line)
+            self.assertEqual(words[0], "prove")
+            fields = dict(word.split("=", 1) for word in words[1:])
+            self.assertEqual(
+                set(fields),
+                {
+                    "attempt", "outcome", "completion_tokens", "wall_s", "lookup",
+                    "names", "lookup_s",
+                },
+            )  # fmt: skip
+            self.assertEqual(fields["outcome"], "refused:build")
+            self.assertEqual(fields["completion_tokens"], "9")
+            self.assertEqual(fields["lookup"], "failed:exit 1")
+            self.assertEqual(fields["names"], "a.b,!c.d")
+            self.assertEqual(fields["lookup_s"], "1.5")
+            float(fields["wall_s"])
+            parsed.append(fields["attempt"])
+        self.assertEqual(sorted(parsed), ["1", "2"])
+
+    def test_the_journal_line_of_an_attempt_without_a_lookup(self) -> None:
+        self.model.reply = lambda _n, _p: completion("nothing", 5)
+        self.stub_pipeline()
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as cm:
+            self.call("POST", "/prove", self.prove_body(1))
+        (line,) = [
+            r.getMessage() for r in cm.records if "completion_tokens" in r.getMessage()
+        ]
+        fields = dict(word.split("=", 1) for word in shlex.split(line)[1:])
         self.assertEqual(
-            sorted(line.split()[1] for line in lines), ["attempt=1", "attempt=2"]
+            (fields["outcome"], fields["lookup"], fields["names"], fields["lookup_s"]),
+            ("no_proof", "none", "", "0.0"),
         )
+
+
+class ProveJudgeTest(ServiceCase):
+    """The forbidden list, the empty proof and the sticky proof's updates."""
+
+    def test_the_forbidden_names_reach_the_check(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced("by x"))
+        self.stub_pipeline(outcome=build_refusal())
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertEqual(self.forbidden_seen, [["Nat.add_comm"], ["Nat.add_comm"]])
+
+    def test_the_forbidden_table_is_parsed_once_per_job_not_per_attempt(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced("by x"))
+        self.stub_pipeline(outcome=build_refusal())
+        self.serve()
+        table = fixture_files()["forbidden.json"]
+        counts = []
+        for attempts in (1, 3):
+            with mock.patch.object(
+                lean_worker.json, "loads", wraps=lean_worker.json.loads
+            ) as loads:
+                self.call("POST", "/prove", self.prove_body(attempts))
+            counts.append(sum(1 for c in loads.call_args_list if c.args[0] == table))
+        self.assertEqual(counts[0], counts[1])
+
+    def test_a_reply_ending_at_the_assign_is_no_proof(self) -> None:
+        checked: list[str] = []
+        self.model.reply = lambda n, _p: completion(
+            fenced("theorem headline : True :=" if n == 1 else "by x")
+        )
+        self.stub_pipeline(lambda c: checked.append(c) or {"status": "pass"})
+        self.serve()
+        _, body = self.call("POST", "/prove", self.prove_body(2))
+        first = body["log"][0]
+        self.assertEqual((first["outcome"], first["proof"]), ("no_proof", None))
+        self.assertEqual(checked, ["by x"])
+        self.assertNotIn(PROOF_HEADER, "".join(
+            m["content"] for m in self.model.calls[1]["messages"]
+        ))  # fmt: skip
+
+    def test_a_pass_does_not_become_the_sticky_proof(self) -> None:
+        job, model = mock.Mock(), mock.Mock()
+        job.stop.is_set.return_value = False
+        model.complete.return_value = lean_worker.Completion("x", 1)
+        run = lean_worker.ProveRun(
+            self.ctx,
+            request(fixture_files("Main"), candidate=None),
+            "7",
+            job,
+            model,
+            threading.Lock(),
+        )
+        done = lean_worker.Judged("pass", "by ok", "by ok", "")
+        with mock.patch.object(run, "_judge", return_value=done):
+            run.attempt(1)
+        self.assertIsNone(run._last_proof)
+
+    def test_a_forbidden_token_attempt_is_the_next_previous_proof(self) -> None:
+        self.model.reply = lambda n, _p: completion(
+            fenced("by native_decide") if n == 1 else "none"
+        )
+        self.stub_pipeline()
+        self.serve()
+        _, body = self.call("POST", "/prove", self.prove_body(2))
+        first = body["log"][0]
+        self.assertEqual(first["outcome"], "refused:request")
+        self.assertEqual(first["proof"], "by native_decide")
+        second = "".join(m["content"] for m in self.model.calls[1]["messages"])
+        self.assertIn(f"{PROOF_HEADER}\n```lean\nby native_decide\n```\n", second)
+        self.assertIn(first["feedback"], second)
 
 
 if __name__ == "__main__":

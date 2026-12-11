@@ -780,7 +780,7 @@ class ReviewFixesTest(ServiceCase):
         self.model.reply = lambda n, _p: completion(fenced("bad") if n == 1 else "none")
         long = "a" * 20000
         self.stub_pipeline(
-            lambda _c: {"status": "refused", "step": "build", "detail": long}
+            lambda _c: {"status": "refused", "step": "axioms", "detail": long}
         )
         self.serve()
         self.call("POST", "/prove", self.prove_body(2))

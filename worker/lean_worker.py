@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import select
+import shlex
 import socket
 import subprocess
 import sys
@@ -498,15 +499,19 @@ class ProveRun:
     _previous: tuple[str, str] | None = field(default=None, init=False)
     _last_proof: tuple[str, str] | None = field(default=None, init=False)
 
-    def _forbidden(self) -> list[str]:
+    _forbidden: list[str] = field(default_factory=list, init=False)
+
+    def __post_init__(self) -> None:
         files = cast(dict[str, str], self.request["files"])
-        return list(json.loads(files["forbidden.json"])["forbidden"])
+        self._forbidden = list(json.loads(files["forbidden.json"])["forbidden"])
 
     def _judge(self, text: str) -> Judged:
         extracted = extract_proof(text)
         if extracted is None:
             return Judged("no_proof", None, None, "the reply held no ```lean block")
         proof = strip_header(extracted, cast(str, self.request["theorem"]))
+        if not proof:
+            return Judged("no_proof", None, None, "the reply held no proof after `:=`")
         findings = pipeline.candidate_token_findings(proof)
         if findings:
             return Judged("refused:request", proof, None, _capped("; ".join(findings)))
@@ -516,7 +521,7 @@ class ProveRun:
                 self.checker,
                 self.job,
                 lambda: pipeline.check_with_lookup(
-                    self.ctx, self.request, proof, self.type_hash, self._forbidden()
+                    self.ctx, self.request, proof, self.type_hash, self._forbidden
                 ),
             ),
         )
@@ -561,7 +566,7 @@ class ProveRun:
             return None
         with self._lock:
             self._previous = (judged.outcome, judged.feedback)
-            if judged.proof is not None:
+            if judged.proof is not None and judged.passed is None:
                 self._last_proof = (judged.proof, judged.feedback)
         if judged.passed is not None:
             self.job.cancel()
@@ -573,8 +578,8 @@ class ProveRun:
             judged.outcome,
             tokens,
             wall_s,
-            judged.lookup,
-            judged.names,
+            shlex.quote(judged.lookup),
+            shlex.quote(",".join(judged.names)),
             judged.lookup_s,
         )
         entry: dict[str, object] = {

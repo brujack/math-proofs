@@ -727,6 +727,51 @@ def _execute(
             log.error("could not delete job directory %s: %s", root, exc)
 
 
+def run_signatures(
+    ctx: Context,
+    request: dict,
+    names: list[str],
+    budget: int | None = None,
+    timeout_s: float | None = None,
+) -> sandbox.RunResult:
+    """Run CheckProofs.lean's `signatures` mode on the request's target module, in a fresh job
+    directory that is deleted afterwards. The request's files are written unspliced and no
+    sibling is built (the mode reads source only, so the fixtures import core alone). `names`
+    go to the mode verbatim, a leading `!` included. Raises Refused on a timeout and
+    Cancelled when the job is cancelled, as every sandboxed step does."""
+    files: dict[str, str] = dict(request["files"])
+    target_rel = _module_path(request["module"])
+    if target_rel in files:  # an absent target is the mode's refusal to report
+        files[target_rel] = _lf(files[target_rel])
+    plan = _Plan(
+        request["project"], files, request["module"], request["theorem"], [], []
+    )
+    jobs = ctx.state_dir / "jobs"
+    jobs.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(dir=jobs, prefix="job-"))
+    try:
+        job = _Job(
+            root,
+            root / "src",
+            root / "root" / ".lake" / "build" / "lib" / "lean",
+            root / "orig",
+        )
+        for d in (job.src, job.lib, job.orig):
+            d.mkdir(parents=True, exist_ok=True)
+        _write_job(job, plan)
+        deadline = time.monotonic() + (timeout_s or ctx.compile_timeout_s)
+        run = _Run(ctx, job, deadline)
+        budget_args = [] if budget is None else ["--budget", str(budget)]
+        return run.check_mode(
+            "lookup", "signatures", plan.module, plan.theorem, *budget_args, *names
+        )
+    finally:
+        try:
+            shutil.rmtree(root)
+        except OSError as exc:  # cleanup: a leaked job must not mask the result
+            log.error("could not delete job directory %s: %s", root, exc)
+
+
 def preflight(ctx: Context, request: dict) -> Preflight:
     """Design §3 step 0: the pipeline on the request as posed. The only refusal it
     accepts is the target's own `sorryAx`; any other is returned at step `preflight`

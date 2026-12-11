@@ -8,6 +8,9 @@
   "worker-service": [
     "test_worker_service.py"
   ],
+  "worker-lookup": [
+    "test_worker_lookup.py"
+  ],
   "tooling-lean": [
     "test_check_proofs_lean.py"
   ],

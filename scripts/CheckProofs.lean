@@ -1220,6 +1220,179 @@ unsafe def checkLocate (module : Name) (args : List String) : IO UInt32 := do
     IO.println s!"locate: {theoremArg}: declared more than once"
     return 1
 
+/-! ### signatures -/
+
+/-- Levenshtein distance between two strings. -/
+def editDistance (a b : String) : Nat := Id.run do
+  let a := a.toList.toArray
+  let b := b.toList.toArray
+  let mut prev : Array Nat := (List.range (b.size + 1)).toArray
+  for i in [0:a.size] do
+    let mut cur : Array Nat := #[i + 1]
+    for j in [0:b.size] do
+      let c := if a[i]! == b[j]! then prev[j]! else prev[j]! + 1
+      cur := cur.push (min c (min (prev[j + 1]! + 1) (cur[j]! + 1)))
+    prev := cur
+  return prev[b.size]!
+
+/-- One command of the `signatures` parse: the byte offset of the first command declaring `target`
+(its docstring and attributes are part of the command), matched as `locateStep` matches it. -/
+unsafe def firstDeclStep (target : Name) (_inputCtx : Parser.InputContext) (cmd : Syntax)
+    (scope : Command.Scope) (found : Option Nat) : FrontendM (Option Nat) := do
+  if cmd.isMissing then return found
+  if isScopeCommand cmd then
+    elabCommandAtFrontend cmd
+    return found
+  if found.isSome then return found
+  let some (declId, _) := theoremParts? (unwrapIn cmd) | return found
+  let id := declId[0].getId
+  let full := if (`_root_).isPrefixOf id then id.replacePrefix `_root_ .anonymous
+    else scope.currNamespace ++ id
+  if full != target then return found
+  return cmd.getPos?.map (·.byteIdx)
+
+/-- The module text before the target, readable without a `module` header: the `module` and
+`public section` lines are removed and `public import` is read as `import` (R5: the header as
+written gives a smaller environment than the one the build saw). -/
+def signaturesPrefix (text : String) : String :=
+  let keep := fun (l : String) =>
+    let t := l.trimAscii.toString
+    t != "module" && t != "public section"
+  let fix := fun (l : String) =>
+    if l.startsWith "public import " then l.replace "public import " "import " else l
+  "\n".intercalate (((text.splitOn "\n").filter keep).map fix)
+
+open Meta in
+/-- Does `e`, or `e` unfolded one definition step at a time, have a head constant `C` with a
+constant `C.<f>`, or, when `f` is a numeral `k`, a structure `C` with at least `k` fields? -/
+def headHasField (env : Environment) (e : Expr) (f : String) : Nat → MetaM Bool
+  | 0 => pure false
+  | fuel + 1 => do
+    let some C := e.getAppFn.constName? | return false
+    if env.contains (Name.str C f) then return true
+    if let some k := f.toNat? then
+      if isStructure env C && k ≥ 1 && (getStructureFields env C).size ≥ k then return true
+    match ← unfoldDefinition? e with
+    | some e' => headHasField env e' f fuel
+    | none => return false
+
+open Meta in
+/-- The constant `full` names in the current scope (`namespace` and `open` applied): a constant
+itself, or a constant `P` with one trailing field `s` that `P`'s conclusion has. The conclusion is
+taken after `P`'s syntactic `∀` binders, without reduction (a reducing telescope turns `1 ≠ 0` into
+`False`). A numeric last component is a `.num` name component that `resolveGlobalName` never splits
+off, so its prefix is resolved directly. -/
+def resolveSignature (full : Name) : MetaM (Option Name) := do
+  let env ← getEnv
+  let mut cs ← (try resolveGlobalName full catch _ => pure [])
+  let numeric : Option (Name × String) := match full with
+    | .num p k => some (p, toString k)
+    | .str p t => if t.toNat?.isSome then some (p, t) else none
+    | _ => none
+  if let some (p, k) := numeric then
+    let ps ← (try resolveGlobalName p catch _ => pure [])
+    cs := cs ++ (ps.filter (·.2.isEmpty)).map fun (c, _) => (c, [k])
+  for (c, fs) in cs do
+    unless env.contains c do continue
+    match fs with
+    | [] => return some c
+    | [f] =>
+      let ok ← forallTelescope (← getConstInfo c).type fun _ concl =>
+        headHasField env concl f 64
+      if ok then return some c
+    | _ => pure ()
+  return none
+
+/-- What one name argument of `signatures` came to. -/
+inductive SigOutcome where
+  | line (text : String)
+  | search (shown : String) (full : Name)
+  | nothing
+
+open Meta in
+/-- The lines `signatures` prints for `items` (a name, and whether the build reported it unknown),
+before its `done` line. One walk of the environment collects the candidates of every name that is
+to be searched; the names are then ranked in argument order against a budget of `budget`
+edit-distance comparisons. -/
+def signatureLines (items : Array (String × Bool)) (budget : Nat) : MetaM (Array String) := do
+  let env ← getEnv
+  let sig (n : Name) : MetaM String := do
+    return s!"{n} : {← ppExpr (← getConstInfo n).type}"
+  let mut outcomes : Array SigOutcome := #[]
+  let mut wanted : NameSet := {}
+  for (s, bang) in items do
+    let full := s.toName
+    match ← resolveSignature full with
+    | some c => outcomes := outcomes.push (.line s!"KNOWN {s} -> {← sig c}")
+    | none =>
+      let first := (full.components.head?).getD Name.anonymous
+      if bang || env.contains first || env.isNamespace first then
+        wanted := wanted.insert full.getPrefix
+        outcomes := outcomes.push (.search s full)
+      else outcomes := outcomes.push .nothing
+  let cands : NameMap (Array Name) := env.constants.fold (init := {}) fun acc n _ =>
+    if !n.isInternal && wanted.contains n.getPrefix then
+      acc.insert n.getPrefix ((acc.getD n.getPrefix #[]).push n)
+    else acc
+  let mut remaining := budget
+  let mut out : Array String := #[]
+  for o in outcomes do
+    match o with
+    | .nothing => pure ()
+    | .line text => out := out.push text
+    | .search shown full =>
+      let cs := cands.getD full.getPrefix #[]
+      if cs.size > remaining then
+        out := out.push s!"UNKNOWN {shown}; nearest: (not searched)"
+      else
+        remaining := remaining - cs.size
+        let last := ((full.components.getLast?).map (·.toString)).getD ""
+        let ranked := (cs.map fun c => (editDistance last c.componentsRev.head!.toString, c)).qsort
+          fun x y => x.1 < y.1 || (x.1 == y.1 && x.2.toString < y.2.toString)
+        out := out.push s!"UNKNOWN {shown}; nearest:"
+        for (_, c) in ranked.extract 0 6 do out := out.push (← sig c)
+  return out
+
+/-- `signatures <module> <target> [--budget <n>] <name>...` (R5): print the signatures of the
+names a proof attempt used, resolved in the module's text before `<target>`. Nothing in the module
+past that point is read. -/
+unsafe def checkSignatures (module : Name) (args : List String) : IO UInt32 := do
+  let target :: rest := args
+    | IO.println s!"signatures: {module}: needs a <target> argument"; return 1
+  let mut budget := 200000
+  let mut nameArgs := rest
+  if let "--budget" :: n :: tl := rest then
+    let some b := n.toNat?
+      | IO.println s!"signatures: {module}: bad budget '{n}'"; return 1
+    budget := b
+    nameArgs := tl
+  let path ← findLean (← getSrcSearchPath) module
+  -- Lean reads `\r\n` as `\n`, so its offsets are offsets into this text.
+  let input := (← IO.FS.readFile path).replace "\r\n" "\n"
+  let (start?, _, _, _) ← parseWithoutElab module path input none (firstDeclStep target.toName)
+  let some start := start?
+    | IO.println s!"signatures: {module}: {target} is not declared"; return 1
+  let text := signaturesPrefix (String.Pos.Raw.extract input ⟨0⟩ ⟨start⟩)
+  let inputCtx := Parser.mkInputContext text path.toString
+  let (header, parserState, messages) ← Parser.parseHeader inputCtx
+  enableInitializersExecution
+  let (env, messages) ← processHeader header {} messages inputCtx (mainModule := module)
+  let s ← IO.processCommands inputCtx parserState (Command.mkState env messages {})
+  -- The header's messages are read from `messages` itself: a failed import leaves no command to
+  -- carry them into the final state.
+  for m in messages.toList ++ s.commandState.messages.toList do
+    if m.severity == .error then
+      let reason := (← m.data.toString).trimAscii.toString.replace "\n" " "
+      IO.println s!"signatures: {module}: {reason}"
+      return 1
+  let items : Array (String × Bool) := nameArgs.toArray.map fun a =>
+    if a.startsWith "!" then (String.intercalate "!" ((a.splitOn "!").drop 1), true) else (a, false)
+  let (lines, _) ← ((runCommandElabM (Command.liftTermElabM (signatureLines items budget))).run
+    { inputCtx }).run s
+  lines.forM IO.println
+  IO.println s!"signatures: done {items.size}"
+  return 0
+
 /-- A fingerprint of a type that sees binder info, names and universe levels, which `Expr.hash`
 does not: the hash of the type's `Repr`. -/
 def typeFingerprint (type : Expr) : UInt64 :=
@@ -1346,12 +1519,13 @@ source under `<src>/`. `syntax`, `locate` and the `-pre` modes read source only,
 be the project's. The candidate modes and `locate` print each refusal as `<mode>: <module>: <reason>` on stdout
 (R28); the others keep their `check-proofs:` line on stderr. -/
 def requireInProject (root src : String) (mode : String) (module : Name) : IO Bool := do
-  let isCandidate := mode == "candidate" || mode == "candidate-pre" || mode == "locate"
+  let isCandidate := mode == "candidate" || mode == "candidate-pre" || mode == "locate" ||
+    mode == "signatures"
   let say (reason : String) : IO Unit :=
     if isCandidate then IO.println s!"{mode}: {module}: {reason}"
     else IO.eprintln s!"check-proofs: {module} {reason}"
   let optional := mode == "syntax" || mode == "challenge-pre" || mode == "candidate-pre" ||
-    mode == "locate"
+    mode == "locate" || mode == "signatures"
   let found ← try pure (Except.ok (← findOLean module)) catch e => pure (Except.error s!"{e}")
   let olean? : Option System.FilePath ← match found with
     | .ok p => if optional && !(← p.pathExists) then pure none else pure (some p)
@@ -1369,7 +1543,7 @@ def requireInProject (root src : String) (mode : String) (module : Name) : IO Bo
       say s!"resolves outside the project: {olean}"
       return false
   if mode == "syntax" || mode == "challenge" || mode == "challenge-pre" ||
-      mode == "candidate-pre" || mode == "locate" then
+      mode == "candidate-pre" || mode == "locate" || mode == "signatures" then
     let source? ← try pure (Except.ok (← findLean (← getSrcSearchPath) module))
       catch e => pure (Except.error s!"{e}")
     match source? with
@@ -1388,7 +1562,7 @@ def requireInProject (root src : String) (mode : String) (module : Name) : IO Bo
   return true
 
 def usage : String :=
-  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge|challenge-pre|forbidden|forbidden-names|candidate-pre|candidate|locate> <Module> [<option>=<value> ...|<name> ...]"
+  "usage: CheckProofs.lean --root <dir> --src <dir> <replay|axioms|syntax|challenge|challenge-pre|forbidden|forbidden-names|candidate-pre|candidate|locate|signatures> <Module> [<option>=<value> ...|<name> ...]"
 
 unsafe def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
@@ -1397,10 +1571,10 @@ unsafe def main (args : List String) : IO UInt32 := do
   let mod := module.toName
   if mode != "syntax" && mode != "challenge" && mode != "challenge-pre" && mode != "forbidden"
       && mode != "forbidden-names" && mode != "candidate-pre" && mode != "candidate"
-      && mode != "locate" && !rest.isEmpty then
+      && mode != "locate" && mode != "signatures" && !rest.isEmpty then
     throw <| IO.userError s!"mode '{mode}' takes no options"
   unless ["replay", "axioms", "syntax", "challenge", "challenge-pre", "forbidden",
-      "forbidden-names", "candidate-pre", "candidate", "locate"].contains mode do
+      "forbidden-names", "candidate-pre", "candidate", "locate", "signatures"].contains mode do
     throw <| IO.userError s!"unknown mode '{mode}'"
   -- `forbidden-names` names a constant and library modules, none of them the project's.
   if mode == "forbidden-names" then
@@ -1408,7 +1582,8 @@ unsafe def main (args : List String) : IO UInt32 := do
   unless (← requireInProject root src mode mod) do
     return 1
   -- Every mode that enables initializers first refuses an import closure that registers one.
-  if ["syntax", "challenge", "challenge-pre", "candidate-pre", "locate"].contains mode then
+  if ["syntax", "challenge", "challenge-pre", "candidate-pre", "locate", "signatures"].contains
+      mode then
     let path ← findLean (← getSrcSearchPath) mod
     let (header, _, _) ← Parser.parseHeader
       (Parser.mkInputContext (← IO.FS.readFile path) path.toString)
@@ -1428,6 +1603,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   | "candidate-pre" => checkCandidatePre mod rest
   | "candidate" => checkCandidate mod rest
   | "locate" => checkLocate mod rest
+  | "signatures" => checkSignatures mod rest
   | "challenge" => checkChallenge mod rest
   | "challenge-pre" =>
     match ← challengePre mod rest with

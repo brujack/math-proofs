@@ -85,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [worker-pipeline, worker-faults, worker-service, tooling-lean, tooling-scripts]
+        shard: [worker-pipeline, worker-faults, worker-service, worker-lookup, tooling-lean, tooling-scripts]
     permissions:
       contents: read
     steps:

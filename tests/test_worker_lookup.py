@@ -299,7 +299,9 @@ class SignaturesTest(PipelineCase):
 
     def test_broken_import(self) -> None:
         lines = self.lines("broken_import", rc=1)
-        self.assertTrue(lines[-1].startswith(f"signatures: {LIB}.Main: "), lines)
+        # R11: `signatures: <module>: <line>: <first error>`; the import is on line 1.
+        self.assertTrue(lines[-1].startswith(f"signatures: {LIB}.Main: 1: "), lines)
+        self.assertIn("unknown module prefix 'No'", lines[-1])
 
     def test_error_in_the_prefix_names_its_line(self) -> None:
         lines = self.lines("prefix_error", rc=1)

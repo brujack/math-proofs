@@ -126,8 +126,9 @@ def allowlist_refuses(text: str) -> bool:
 def token_scan_refuses(text: str) -> bool:
     """The token scan: True when the module could hold a proof nothing here checks. Over the
     code view (comments and strings blanked): the `theorem` words must number exactly the
-    column-0 THEOREM declarations (an indented, prefixed or same-line `theorem` is
-    refused), and none of lemma, def, instance, structure, macro, ... may occur anywhere.
+    column-0 THEOREM declarations (an indented or same-line `theorem` is refused; a
+    column-0 `private`, `protected` or `nonrec` prefix and a one-line `@[...]` are part of
+    the declaration and accepted), and none of lemma, def, instance, structure, macro, ... may occur anywhere.
     Outside theorem bodies (masked to `sorry`, since tactics use `in`) neither `in` nor a
     `#` command may occur, which also catches `open X in theorem ...` on one or two lines.
     Fail-closed costs: a statement using `in` (`∑ k in s`) is refused, and so is any

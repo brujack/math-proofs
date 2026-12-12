@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import hashlib
 import http.client
 import json
 import logging
@@ -206,6 +207,16 @@ class Job:
         self.stop = threading.Event()
         self._lock = threading.Lock()
         self._conns: list[http.client.HTTPConnection] = []
+        self._attempt_lines = 0
+
+    def count_attempt_line(self) -> None:
+        """Called by ProveRun.attempt right after it logs a `prove attempt=` line."""
+        with self._lock:
+            self._attempt_lines += 1
+
+    def attempt_lines(self) -> int:
+        with self._lock:
+            return self._attempt_lines
 
     def register(self, conn: http.client.HTTPConnection) -> None:
         with self._lock:
@@ -576,16 +587,19 @@ class ProveRun:
             self.job.cancel()
         wall_s = round(time.monotonic() - started, 3)
         log.info(
-            "prove attempt=%d outcome=%s completion_tokens=%d wall_s=%s lookup=%s "
-            "names=%s lookup_s=%s",
+            "prove attempt=%d outcome=%s completion_tokens=%d wall_s=%s target=%s "
+            "proof_sha256=%s lookup=%s names=%s lookup_s=%s",
             number,
             judged.outcome,
             tokens,
             wall_s,
+            _log_text(self.request.get("theorem")),
+            _sha256_or_none(judged.proof),
             shlex.quote(judged.lookup),
             shlex.quote(",".join(judged.names)),
             judged.lookup_s,
         )
+        self.job.count_attempt_line()
         entry: dict[str, object] = {
             "attempt": number,
             "outcome": judged.outcome,
@@ -619,6 +633,46 @@ class ProveRun:
 
 
 # --- the service -------------------------------------------------------------------
+
+
+def _sha256_or_none(text: str | None) -> str:
+    # surrogatepass: json.loads accepts a lone surrogate, which strict utf-8 refuses, and
+    # the job line is logged from a finally where a raise would replace the real outcome.
+    if text is None:
+        return "none"
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _log_text(value: object) -> str:
+    """Request text for a journal line: capped, and backslash-escaped so a newline in an
+    unvalidated theorem cannot split the record (validation runs after the claim)."""
+    text = str(value)[:BUSY_ECHO_CAP]
+    return shlex.quote(text.encode("unicode_escape").decode("ascii"))
+
+
+def _module_sha256(request: Json) -> str:
+    """The sha256 of the module text the model is shown, or `none` when the request does
+    not carry it; it runs in a finally, so it must not raise on a malformed request."""
+    files, module = request.get("files"), request.get("module")
+    if not isinstance(files, dict) or not isinstance(module, str):
+        return "none"
+    text = files.get(module.replace(".", "/") + ".lean")
+    return _sha256_or_none(text if isinstance(text, str) else None)
+
+
+def _log_job(request: Json, status: str, attempts: int) -> None:
+    """One line per /prove job, from a finally: binds theorem, module and outcome. It never
+    raises, so logging cannot replace the job's real outcome."""
+    try:
+        log.info(
+            "prove job target=%s status=%s module_sha256=%s attempts=%d",
+            _log_text(request.get("theorem")),
+            status,
+            _module_sha256(request),
+            attempts,
+        )
+    except Exception:
+        log.exception("prove job line failed")
 
 
 def _refused(step: str, detail: str) -> Json:
@@ -785,16 +839,28 @@ class Worker:
             return None
 
     def prove(self, request: Json, attempts: int, job: Job) -> tuple[int, Json]:
-        busy = self._claim(request)
-        if busy is not None:
-            return 503, {"status": "busy", "project": busy[0], "theorem": busy[1]}
+        # The job line is logged from this finally, so a busy refusal (which returns
+        # before the claim), a cancelled job and an escaping exception each leave one.
+        status = "error"
         try:
-            return 200, self._prove_claimed(request, attempts, job)
-        except pipeline.Cancelled:
-            return 200, {"status": "cancelled"}
+            busy = self._claim(request)
+            if busy is not None:
+                status = "busy"
+                return 503, {"status": "busy", "project": busy[0], "theorem": busy[1]}
+            body: Json
+            try:
+                body = self._prove_claimed(request, attempts, job)
+            except pipeline.Cancelled:
+                body = {"status": "cancelled"}
+            finally:
+                with self._state:
+                    self._running = None
+            status = str(body.get("status", "error"))
+            return 200, body
         finally:
-            with self._state:
-                self._running = None
+            # The job's own count, not len(body["log"]): an attempt that raises, or a
+            # cancel, leaves attempt lines in the journal but no log in the response.
+            _log_job(request, status, job.attempt_lines())
 
     def _prove_claimed(self, request: Json, attempts: int, job: Job) -> Json:
         findings = pipeline.validate(

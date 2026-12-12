@@ -4,10 +4,12 @@ Split from the former tests/test_worker.py (shared fixtures: worker_support.py).
 
 import contextlib
 import dataclasses
+import hashlib
 import http.client
 import itertools
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -18,6 +20,7 @@ import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any, ClassVar
 from unittest import mock
 
 import lean_pool
@@ -44,6 +47,9 @@ from worker_support import (
 )
 
 # --- the HTTP service (R11, R12, R14, R15, R19) ---------------------------------------
+
+sys.path.insert(0, str(REPO_ROOT))
+from scripts import verify_prove_journal
 
 SCRIPT = REPO_ROOT / "worker" / "lean_worker.py"
 SETTINGS = REPO_ROOT / "worker" / "settings.json"
@@ -533,6 +539,339 @@ class ProveLoopTest(ServiceCase):
                 self.assertEqual((status, len(body["log"])), (200, 4))
                 self.assertEqual(self.model.max_inflight, parallel)
                 self.assertEqual([e["attempt"] for e in body["log"]], [1, 2, 3, 4])
+
+
+class JournalLineTest(ServiceCase):
+    """R10/R11: the journal binds the theorem, the proof and the module to each attempt
+    and job, so a campaign's evidence can be checked against it."""
+
+    @staticmethod
+    def sha(text: str) -> str:
+        # surrogatepass: a request may carry a lone surrogate (json.loads accepts one)
+        return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+    @staticmethod
+    def fields(message: str) -> dict[str, str]:
+        # the verifier's own parser, so these tests pin the format it consumes
+        return verify_prove_journal._fields(message)
+
+    @staticmethod
+    def escaped(theorem: str) -> str:
+        """The journal's text for a theorem: capped, then backslash-escaped."""
+        return (
+            theorem[: lean_worker.BUSY_ECHO_CAP]
+            .encode("unicode_escape")
+            .decode("ascii")
+        )
+
+    def hold_a_job(self) -> "lean_worker.Worker":
+        """A prove that sits in its pre-flight, so the next /prove is busy."""
+        hold = Hold()
+        self.stub_pipeline(preflight_hook=hold)
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        app = self.serve()
+        self.in_thread(lambda: self.call("POST", "/prove", self.prove_body(1)))
+        # registered after in_thread's join, so it runs first on a failure
+        self.addCleanup(hold.release.set)
+        self.assertTrue(hold.reached.wait(60))
+        return app
+
+    def one_job_line(self, logs: Any) -> str:
+        """The message of the only record that starts "prove job ", a single line."""
+        (message,) = [
+            r.getMessage()
+            for r in logs.records
+            if r.getMessage().startswith("prove job ")
+        ]
+        self.assertNotIn("\n", message)
+        return message
+
+    def lines(self, logs: Any, prefix: str) -> list[dict]:
+        return [
+            self.fields(r.getMessage())
+            for r in logs.records
+            if r.getMessage().startswith(prefix)
+        ]
+
+    def module_sha(self, body: dict) -> str:
+        return self.sha(body["files"][body["module"].replace(".", "/") + ".lean"])
+
+    def test_attempt_lines_carry_target_and_proof_hash(self) -> None:
+        replies = {1: completion(fenced("sorry"), 11), 2: completion(fenced(GOOD), 13)}
+        self.model.reply = lambda n, _p: replies[n]
+        self.stub_pipeline(
+            lambda c: (
+                {"status": "pass"}
+                if c == GOOD
+                else {"status": "refused", "step": "axioms", "detail": "sorryAx"}
+            )
+        )
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.call("POST", "/prove", self.prove_body(2))
+        attempts = sorted(
+            self.lines(logs, "prove attempt="), key=lambda f: f["attempt"]
+        )
+        self.assertEqual(
+            [(a["target"], a["proof_sha256"]) for a in attempts],
+            [("headline", self.sha("sorry")), ("headline", self.sha(GOOD))],
+        )
+
+    def test_the_target_is_shell_quoted(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        self.stub_pipeline()
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.call("POST", "/prove", self.prove_body(1, theorem="a b"))
+        messages = [r.getMessage() for r in logs.records]
+        self.assertTrue(any("target='a b'" in m for m in messages))
+
+    def test_the_attempt_target_is_shell_quoted(self) -> None:
+        theorem = "headline'"  # a valid Lean name that shlex must quote
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        self.stub_pipeline()
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.call("POST", "/prove", self.prove_body(1, theorem=theorem))
+        (message,) = [
+            r.getMessage()
+            for r in logs.records
+            if r.getMessage().startswith("prove attempt=")
+        ]
+        self.assertIn(f" target={shlex.quote(theorem)} ", message)
+        self.assertEqual(self.fields(message)["target"], theorem)
+
+    ODD_THEOREMS: ClassVar[dict[str, str]] = {
+        "newline": "a\nb",
+        "space": "a b",
+        "long": "!" * (lean_worker.BUSY_ECHO_CAP + 50),
+    }
+
+    def test_a_refused_theorem_is_escaped_and_capped_in_the_job_line(self) -> None:
+        self.stub_pipeline()
+        self.serve()
+        for name, theorem in self.ODD_THEOREMS.items():
+            with self.subTest(name), self.assertLogs("lean_worker", "INFO") as logs:
+                _, body = self.call(
+                    "POST", "/prove", self.prove_body(1, theorem=theorem)
+                )
+                self.assertEqual(body["status"], "refused")
+            fields = self.fields(self.one_job_line(logs))
+            self.assertEqual(
+                (fields["target"], fields["status"]), (self.escaped(theorem), "refused")
+            )
+
+    def test_a_busy_theorem_is_escaped_and_capped_in_the_job_line(self) -> None:
+        self.hold_a_job()
+        for name, theorem in self.ODD_THEOREMS.items():
+            with self.subTest(name), self.assertLogs("lean_worker", "INFO") as logs:
+                status, _ = self.call(
+                    "POST", "/prove", self.prove_body(1, theorem=theorem)
+                )
+                self.assertEqual(status, 503)
+            fields = self.fields(self.one_job_line(logs))
+            self.assertEqual(
+                (fields["target"], fields["status"]), (self.escaped(theorem), "busy")
+            )
+
+    def test_a_lone_surrogate_in_the_module_does_not_break_the_job_line(self) -> None:
+        self.stub_pipeline()
+        self.serve()
+        sent = self.prove_body(1, theorem="")
+        sent["files"][MAIN] = "\ud800"
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            status, body = self.call("POST", "/prove", sent)
+        self.assertEqual((status, body["status"]), (200, "refused"))
+        fields = self.fields(self.one_job_line(logs))
+        self.assertEqual(fields["module_sha256"], self.sha("\ud800"))
+
+    def test_a_lone_surrogate_in_a_busy_request_is_still_503(self) -> None:
+        self.hold_a_job()
+        sent = self.prove_body(1)
+        sent["files"][MAIN] = "\ud800"
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            status, body = self.call("POST", "/prove", sent)
+        self.assertEqual((status, body["status"]), (503, "busy"))
+        fields = self.fields(self.one_job_line(logs))
+        self.assertEqual(fields["module_sha256"], self.sha("\ud800"))
+
+    def test_the_attempt_and_job_targets_are_capped_alike(self) -> None:
+        theorem = "x" * (lean_worker.BUSY_ECHO_CAP + 50)  # a valid Lean name
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        self.stub_pipeline()
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.call("POST", "/prove", self.prove_body(1, theorem=theorem))
+        (attempt,) = self.lines(logs, "prove attempt=")
+        job = self.fields(self.one_job_line(logs))
+        capped = theorem[: lean_worker.BUSY_ECHO_CAP]
+        self.assertEqual((attempt["target"], job["target"]), (capped, capped))
+
+    def test_a_failing_job_line_is_logged_and_does_not_change_the_response(
+        self,
+    ) -> None:
+        self.stub_pipeline()
+        self.serve()
+        with (
+            mock.patch.object(
+                lean_worker, "_module_sha256", side_effect=RuntimeError("boom")
+            ),
+            self.assertLogs("lean_worker", "ERROR") as logs,
+        ):
+            status, body = self.call("POST", "/prove", self.prove_body(1, theorem=""))
+        self.assertEqual((status, body["status"]), (200, "refused"))
+        self.assertEqual(
+            [r.getMessage() for r in logs.records], ["prove job line failed"]
+        )
+
+    def test_an_error_after_logged_attempts_counts_them_on_the_job_line(self) -> None:
+        replies = {1: completion(fenced("sorry")), 2: completion(fenced("boom"))}
+        self.model.reply = lambda n, _p: replies[n]
+
+        def verdict(candidate: str) -> dict:
+            if candidate == "boom":
+                raise RuntimeError("the second attempt breaks")
+            return {"status": "refused", "step": "axioms", "detail": "sorryAx"}
+
+        self.stub_pipeline(verdict)
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            status, _ = self.call("POST", "/prove", self.prove_body(3))
+        self.assertEqual(status, 500)
+        self.assertEqual(len(self.lines(logs, "prove attempt=")), 1)
+        job = self.fields(self.one_job_line(logs))
+        self.assertEqual((job["status"], job["attempts"]), ("error", "1"))
+
+    def test_an_attempt_without_a_proof_logs_none(self) -> None:
+        self.model.reply = lambda _n, _p: completion("I cannot do it")
+        self.stub_pipeline()
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.call("POST", "/prove", self.prove_body(1))
+        (attempt,) = self.lines(logs, "prove attempt=")
+        self.assertEqual(
+            (attempt["target"], attempt["proof_sha256"]), ("headline", "none")
+        )
+
+    def job_line(self, logs: Any) -> dict:
+        (job,) = self.lines(logs, "prove job ")
+        return job
+
+    def test_a_closed_job_line(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        self.stub_pipeline()
+        self.serve()
+        sent = self.prove_body(3)
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            _, body = self.call("POST", "/prove", sent)
+        self.assertEqual(
+            self.job_line(logs),
+            {
+                "target": "headline",
+                "status": "closed",
+                "module_sha256": self.module_sha(sent),
+                "attempts": str(len(body["log"])),
+            },
+        )
+
+    def test_an_open_job_line(self) -> None:
+        self.model.reply = lambda _n, _p: completion("nothing")
+        self.stub_pipeline()
+        self.serve()
+        sent = self.prove_body(2)
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.call("POST", "/prove", sent)
+        job = self.job_line(logs)
+        self.assertEqual(
+            (job["status"], job["attempts"], job["module_sha256"]),
+            ("open", "2", self.module_sha(sent)),
+        )
+
+    def test_a_refused_job_line(self) -> None:
+        self.stub_pipeline()
+        self.serve()
+        sent = self.prove_body(1, theorem="")
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            _, body = self.call("POST", "/prove", sent)
+        self.assertEqual(body["status"], "refused")
+        job = self.job_line(logs)
+        self.assertEqual(
+            (job["status"], job["attempts"], job["module_sha256"]),
+            ("refused", "0", self.module_sha(sent)),
+        )
+
+    def test_a_job_with_no_module_text_logs_module_sha_none(self) -> None:
+        self.stub_pipeline()
+        self.serve()
+        sent = self.prove_body(1)
+        sent["files"] = {}
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.call("POST", "/prove", sent)
+        self.assertEqual(self.job_line(logs)["module_sha256"], "none")
+
+    def test_a_busy_job_line(self) -> None:
+        self.hold_a_job()
+        sent = self.prove_body(1, theorem="other")
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            status, _ = self.call("POST", "/prove", sent)
+        self.assertEqual(status, 503)
+        job = self.job_line(logs)
+        self.assertEqual(
+            job,
+            {
+                "target": "other",
+                "status": "busy",
+                "module_sha256": self.module_sha(sent),
+                "attempts": "0",
+            },
+        )
+
+    def test_an_escaping_exception_is_status_error(self) -> None:
+        def boom() -> None:
+            raise RuntimeError("boom")
+
+        self.stub_pipeline(preflight_hook=boom)
+        self.serve()
+        sent = self.prove_body(1)
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            status, _ = self.call("POST", "/prove", sent)
+        self.assertEqual(status, 500)
+        job = self.job_line(logs)
+        self.assertEqual(
+            (job["status"], job["attempts"], job["module_sha256"]),
+            ("error", "0", self.module_sha(sent)),
+        )
+
+    def test_a_job_cancelled_before_preflight_completes_is_cancelled(self) -> None:
+        hold = Hold()
+        self.stub_run_check(lambda: hold() or {"status": "pass"})
+        self.stub_pipeline()
+        app = self.serve()
+        check, _ = self.in_thread(
+            lambda: self.call("POST", "/check", request(fixture_files("Main")))
+        )
+        # registered after in_thread's join, so it runs first on a failure
+        self.addCleanup(hold.release.set)
+        self.assertTrue(hold.reached.wait(60))
+        sent = self.prove_body(8)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=600)
+        self.addCleanup(conn.close)
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            conn.request(
+                "POST", "/prove", body=json.dumps(sent).encode(),
+                headers={"Content-Type": "application/json"},
+            )  # fmt: skip
+            self.assertTrue(wait_until(lambda: app.running() is not None, 10))
+            conn.close()
+            self.assertTrue(wait_until(lambda: app.running() is None, 5))
+            self.assertTrue(wait_until(lambda: bool(self.lines(logs, "prove job ")), 5))
+        job = self.job_line(logs)
+        self.assertEqual(
+            (job["status"], job["attempts"], job["module_sha256"]),
+            ("cancelled", "0", self.module_sha(sent)),
+        )
+        hold.release.set()
+        check.join(60)
 
 
 class RealProveTest(ServiceCase):

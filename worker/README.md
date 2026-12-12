@@ -155,7 +155,18 @@ Each `/prove` log entry has `attempt`, `outcome`, `completion_tokens`, `wall_s` 
 | `names`    | The names given to the lookup, `!` included, or `[]`                                                                                                  |
 | `lookup_s` | The lookup's wall time in seconds, `0` when none ran                                                                                                  |
 
-The worker also writes one journal line per attempt: `prove attempt=<n> outcome=<outcome> completion_tokens=<t> wall_s=<s> lookup=<lookup> names=<comma-separated names> lookup_s=<s>`, with `lookup` and `names` shell-quoted.
+The worker also writes one journal line per attempt: `prove attempt=<n> outcome=<outcome> completion_tokens=<t> wall_s=<s> target=<theorem> proof_sha256=<hex> lookup=<lookup> names=<comma-separated names> lookup_s=<s>`, with `target`, `lookup` and `names` shell-quoted. `target` is the request's theorem; `proof_sha256` is the sha256 of the entry's `proof` (UTF-8), or `none` when it is `null`.
+
+Every request that reaches `Worker.prove` ends, from a `finally` there, with one more line: `prove job target=<theorem> status=<status> module_sha256=<hex> attempts=<k>`. `status` is the reply's (`closed`, `open`, `refused`, `busy`, `cancelled` when cancelled before the first attempt) or `error` when an exception escaped; `module_sha256` is the sha256 of the request's text for the target's module, or `none` when the request carried none; `attempts` counts the attempt lines the job logged. Before logging, a theorem's text is cut to 200 characters and every non-printable or non-ASCII character escaped (`unicode_escape`), so a request that fails validation cannot split a journal record; hashes encode with `surrogatepass`, and a failure to log the job line is logged instead of replacing the reply.
+
+Together the lines bind, per attempt, the theorem, the model's proof and the module text the model was shown. `scripts/verify_prove_journal.py` checks a prove campaign's evidence against them (spec `docs/superpowers/specs/2026-12-11-fib-qwen4-design.md`, §2.6):
+
+```bash
+ssh <worker-host> journalctl -u lean-worker -o short-iso-precise --since '<deploy time>' \
+  | python3 scripts/verify_prove_journal.py --evidence <evidence dir> --module <project>/<Lib>/Basic.lean --worker-rev <sha>
+```
+
+The evidence directory holds `runs.txt` (`<theorem> <n> rc=<rc>` per `prove` run) and, per run, `<theorem>-<n>.json` (the client's stdout), `.stderr` and `.module.lean` (the module text sent). The script prints one `<theorem> <n> ok|no-request|MISMATCH <reason>` line per run, one `final <theorem> ok|MISMATCH <reason>` line per theorem in the module, and `completeness ok|MISMATCH <reason>`; it exits 0 when every line is `ok` or `no-request`, 1 otherwise, and 2 on unreadable input. A module holding any declaration other than column-0 `theorem`s and the header commands (`module`, `import` or `public import`, `open`, `namespace`, `section` with an optional `public` or `noncomputable`, `variable`, `set_option`, `end` with an optional name), or any `in` or `#` command outside a proof, is `unknown-decl`. The journal is not out of reach of root on the worker host, so a clean run binds the evidence to what the worker logged, not to a record nobody could edit.
 
 ### Re-running a logged lookup by hand
 

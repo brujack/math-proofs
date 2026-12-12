@@ -724,6 +724,24 @@ class JournalLineTest(ServiceCase):
             [r.getMessage() for r in logs.records], ["prove job line failed"]
         )
 
+    def test_an_error_after_logged_attempts_counts_them_on_the_job_line(self) -> None:
+        replies = {1: completion(fenced("sorry")), 2: completion(fenced("boom"))}
+        self.model.reply = lambda n, _p: replies[n]
+
+        def verdict(candidate: str) -> dict:
+            if candidate == "boom":
+                raise RuntimeError("the second attempt breaks")
+            return {"status": "refused", "step": "axioms", "detail": "sorryAx"}
+
+        self.stub_pipeline(verdict)
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            status, _ = self.call("POST", "/prove", self.prove_body(3))
+        self.assertEqual(status, 500)
+        self.assertEqual(len(self.lines(logs, "prove attempt=")), 1)
+        job = self.fields(self.one_job_line(logs))
+        self.assertEqual((job["status"], job["attempts"]), ("error", "1"))
+
     def test_an_attempt_without_a_proof_logs_none(self) -> None:
         self.model.reply = lambda _n, _p: completion("I cannot do it")
         self.stub_pipeline()

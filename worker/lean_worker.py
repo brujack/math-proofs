@@ -207,6 +207,16 @@ class Job:
         self.stop = threading.Event()
         self._lock = threading.Lock()
         self._conns: list[http.client.HTTPConnection] = []
+        self._attempt_lines = 0
+
+    def count_attempt_line(self) -> None:
+        """Called by ProveRun.attempt right after it logs a `prove attempt=` line."""
+        with self._lock:
+            self._attempt_lines += 1
+
+    def attempt_lines(self) -> int:
+        with self._lock:
+            return self._attempt_lines
 
     def register(self, conn: http.client.HTTPConnection) -> None:
         with self._lock:
@@ -589,6 +599,7 @@ class ProveRun:
             shlex.quote(",".join(judged.names)),
             judged.lookup_s,
         )
+        self.job.count_attempt_line()
         entry: dict[str, object] = {
             "attempt": number,
             "outcome": judged.outcome,
@@ -831,7 +842,6 @@ class Worker:
         # The job line is logged from this finally, so a busy refusal (which returns
         # before the claim), a cancelled job and an escaping exception each leave one.
         status = "error"
-        attempt_count = 0
         try:
             busy = self._claim(request)
             if busy is not None:
@@ -846,11 +856,11 @@ class Worker:
                 with self._state:
                     self._running = None
             status = str(body.get("status", "error"))
-            log_entries = body.get("log")
-            attempt_count = len(log_entries) if isinstance(log_entries, list) else 0
             return 200, body
         finally:
-            _log_job(request, status, attempt_count)
+            # The job's own count, not len(body["log"]): an attempt that raises, or a
+            # cancel, leaves attempt lines in the journal but no log in the response.
+            _log_job(request, status, job.attempt_lines())
 
     def _prove_claimed(self, request: Json, attempts: int, job: Job) -> Json:
         findings = pipeline.validate(

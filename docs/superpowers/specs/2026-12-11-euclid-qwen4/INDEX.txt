@@ -21,7 +21,7 @@ within {propext, Classical.choice, Quot.sound}).
 What the model was shown: the worker puts the whole module source in the
 prompt, the target's body replaced by sorry. For both runs that source held
 the module docstring "proved by the `n! + 1` argument ...: the least prime
-factor of `n! + 1` is a prime above `n`", which states the proof idea, the
+factor of `n! + 1` is a prime above `n`", which states the proof idea, and the
 other theorems' proofs as they stood: for exists_prime_gt, the Claude-written
 proof of infinite_primes below it (which cites exists_prime_gt), and for
 infinite_primes, the model's exists_prime_gt above it. The proofs'

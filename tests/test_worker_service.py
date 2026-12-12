@@ -695,6 +695,35 @@ class JournalLineTest(ServiceCase):
         fields = self.fields(self.one_job_line(logs))
         self.assertEqual(fields["module_sha256"], self.sha("\ud800"))
 
+    def test_the_attempt_and_job_targets_are_capped_alike(self) -> None:
+        theorem = "x" * (lean_worker.BUSY_ECHO_CAP + 50)  # a valid Lean name
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        self.stub_pipeline()
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.call("POST", "/prove", self.prove_body(1, theorem=theorem))
+        (attempt,) = self.lines(logs, "prove attempt=")
+        job = self.fields(self.one_job_line(logs))
+        capped = theorem[: lean_worker.BUSY_ECHO_CAP]
+        self.assertEqual((attempt["target"], job["target"]), (capped, capped))
+
+    def test_a_failing_job_line_is_logged_and_does_not_change_the_response(
+        self,
+    ) -> None:
+        self.stub_pipeline()
+        self.serve()
+        with (
+            mock.patch.object(
+                lean_worker, "_module_sha256", side_effect=RuntimeError("boom")
+            ),
+            self.assertLogs("lean_worker", "ERROR") as logs,
+        ):
+            status, body = self.call("POST", "/prove", self.prove_body(1, theorem=""))
+        self.assertEqual((status, body["status"]), (200, "refused"))
+        self.assertEqual(
+            [r.getMessage() for r in logs.records], ["prove job line failed"]
+        )
+
     def test_an_attempt_without_a_proof_logs_none(self) -> None:
         self.model.reply = lambda _n, _p: completion("I cannot do it")
         self.stub_pipeline()

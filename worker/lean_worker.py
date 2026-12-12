@@ -583,7 +583,7 @@ class ProveRun:
             judged.outcome,
             tokens,
             wall_s,
-            shlex.quote(str(self.request.get("theorem"))),
+            _log_text(self.request.get("theorem")),
             _sha256_or_none(judged.proof),
             shlex.quote(judged.lookup),
             shlex.quote(",".join(judged.names)),
@@ -625,7 +625,18 @@ class ProveRun:
 
 
 def _sha256_or_none(text: str | None) -> str:
-    return "none" if text is None else hashlib.sha256(text.encode("utf-8")).hexdigest()
+    # surrogatepass: json.loads accepts a lone surrogate, which strict utf-8 refuses, and
+    # the job line is logged from a finally where a raise would replace the real outcome.
+    if text is None:
+        return "none"
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _log_text(value: object) -> str:
+    """Request text for a journal line: capped, and backslash-escaped so a newline in an
+    unvalidated theorem cannot split the record (validation runs after the claim)."""
+    text = str(value)[:BUSY_ECHO_CAP]
+    return shlex.quote(text.encode("unicode_escape").decode("ascii"))
 
 
 def _module_sha256(request: Json) -> str:
@@ -639,14 +650,18 @@ def _module_sha256(request: Json) -> str:
 
 
 def _log_job(request: Json, status: str, attempts: int) -> None:
-    """One line per /prove job, from a finally: binds theorem, module and outcome."""
-    log.info(
-        "prove job target=%s status=%s module_sha256=%s attempts=%d",
-        shlex.quote(str(request.get("theorem"))),
-        status,
-        _module_sha256(request),
-        attempts,
-    )
+    """One line per /prove job, from a finally: binds theorem, module and outcome. It never
+    raises, so logging cannot replace the job's real outcome."""
+    try:
+        log.info(
+            "prove job target=%s status=%s module_sha256=%s attempts=%d",
+            _log_text(request.get("theorem")),
+            status,
+            _module_sha256(request),
+            attempts,
+        )
+    except Exception:
+        log.exception("prove job line failed")
 
 
 def _refused(step: str, detail: str) -> Json:
@@ -830,7 +845,7 @@ class Worker:
             finally:
                 with self._state:
                     self._running = None
-            status = str(body.get("status"))
+            status = str(body.get("status", "error"))
             log_entries = body.get("log")
             attempt_count = len(log_entries) if isinstance(log_entries, list) else 0
             return 200, body

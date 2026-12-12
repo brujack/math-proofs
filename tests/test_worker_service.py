@@ -20,7 +20,7 @@ import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 import lean_pool
@@ -47,6 +47,9 @@ from worker_support import (
 )
 
 # --- the HTTP service (R11, R12, R14, R15, R19) ---------------------------------------
+
+sys.path.insert(0, str(REPO_ROOT))
+from scripts import verify_prove_journal
 
 SCRIPT = REPO_ROOT / "worker" / "lean_worker.py"
 SETTINGS = REPO_ROOT / "worker" / "settings.json"
@@ -544,13 +547,44 @@ class JournalLineTest(ServiceCase):
 
     @staticmethod
     def sha(text: str) -> str:
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+        # surrogatepass: a request may carry a lone surrogate (json.loads accepts one)
+        return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
     @staticmethod
     def fields(message: str) -> dict[str, str]:
-        # the line's leading words ("prove", "job") carry no "="
-        parts = [p for p in shlex.split(message) if "=" in p]
-        return dict(part.split("=", 1) for part in parts)
+        # the verifier's own parser, so these tests pin the format it consumes
+        return verify_prove_journal._fields(message)
+
+    @staticmethod
+    def escaped(theorem: str) -> str:
+        """The journal's text for a theorem: capped, then backslash-escaped."""
+        return (
+            theorem[: lean_worker.BUSY_ECHO_CAP]
+            .encode("unicode_escape")
+            .decode("ascii")
+        )
+
+    def hold_a_job(self) -> "lean_worker.Worker":
+        """A prove that sits in its pre-flight, so the next /prove is busy."""
+        hold = Hold()
+        self.stub_pipeline(preflight_hook=hold)
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        app = self.serve()
+        self.in_thread(lambda: self.call("POST", "/prove", self.prove_body(1)))
+        # registered after in_thread's join, so it runs first on a failure
+        self.addCleanup(hold.release.set)
+        self.assertTrue(hold.reached.wait(60))
+        return app
+
+    def one_job_line(self, logs: Any) -> str:
+        """The message of the only record that starts "prove job ", a single line."""
+        (message,) = [
+            r.getMessage()
+            for r in logs.records
+            if r.getMessage().startswith("prove job ")
+        ]
+        self.assertNotIn("\n", message)
+        return message
 
     def lines(self, logs: Any, prefix: str) -> list[dict]:
         return [
@@ -591,6 +625,75 @@ class JournalLineTest(ServiceCase):
             self.call("POST", "/prove", self.prove_body(1, theorem="a b"))
         messages = [r.getMessage() for r in logs.records]
         self.assertTrue(any("target='a b'" in m for m in messages))
+
+    def test_the_attempt_target_is_shell_quoted(self) -> None:
+        theorem = "headline'"  # a valid Lean name that shlex must quote
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        self.stub_pipeline()
+        self.serve()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.call("POST", "/prove", self.prove_body(1, theorem=theorem))
+        (message,) = [
+            r.getMessage()
+            for r in logs.records
+            if r.getMessage().startswith("prove attempt=")
+        ]
+        self.assertIn(f" target={shlex.quote(theorem)} ", message)
+        self.assertEqual(self.fields(message)["target"], theorem)
+
+    ODD_THEOREMS: ClassVar[dict[str, str]] = {
+        "newline": "a\nb",
+        "space": "a b",
+        "long": "!" * (lean_worker.BUSY_ECHO_CAP + 50),
+    }
+
+    def test_a_refused_theorem_is_escaped_and_capped_in_the_job_line(self) -> None:
+        self.stub_pipeline()
+        self.serve()
+        for name, theorem in self.ODD_THEOREMS.items():
+            with self.subTest(name), self.assertLogs("lean_worker", "INFO") as logs:
+                _, body = self.call(
+                    "POST", "/prove", self.prove_body(1, theorem=theorem)
+                )
+                self.assertEqual(body["status"], "refused")
+            fields = self.fields(self.one_job_line(logs))
+            self.assertEqual(
+                (fields["target"], fields["status"]), (self.escaped(theorem), "refused")
+            )
+
+    def test_a_busy_theorem_is_escaped_and_capped_in_the_job_line(self) -> None:
+        self.hold_a_job()
+        for name, theorem in self.ODD_THEOREMS.items():
+            with self.subTest(name), self.assertLogs("lean_worker", "INFO") as logs:
+                status, _ = self.call(
+                    "POST", "/prove", self.prove_body(1, theorem=theorem)
+                )
+                self.assertEqual(status, 503)
+            fields = self.fields(self.one_job_line(logs))
+            self.assertEqual(
+                (fields["target"], fields["status"]), (self.escaped(theorem), "busy")
+            )
+
+    def test_a_lone_surrogate_in_the_module_does_not_break_the_job_line(self) -> None:
+        self.stub_pipeline()
+        self.serve()
+        sent = self.prove_body(1, theorem="")
+        sent["files"][MAIN] = "\ud800"
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            status, body = self.call("POST", "/prove", sent)
+        self.assertEqual((status, body["status"]), (200, "refused"))
+        fields = self.fields(self.one_job_line(logs))
+        self.assertEqual(fields["module_sha256"], self.sha("\ud800"))
+
+    def test_a_lone_surrogate_in_a_busy_request_is_still_503(self) -> None:
+        self.hold_a_job()
+        sent = self.prove_body(1)
+        sent["files"][MAIN] = "\ud800"
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            status, body = self.call("POST", "/prove", sent)
+        self.assertEqual((status, body["status"]), (503, "busy"))
+        fields = self.fields(self.one_job_line(logs))
+        self.assertEqual(fields["module_sha256"], self.sha("\ud800"))
 
     def test_an_attempt_without_a_proof_logs_none(self) -> None:
         self.model.reply = lambda _n, _p: completion("I cannot do it")
@@ -660,15 +763,7 @@ class JournalLineTest(ServiceCase):
         self.assertEqual(self.job_line(logs)["module_sha256"], "none")
 
     def test_a_busy_job_line(self) -> None:
-        hold = Hold()
-        self.addCleanup(hold.release.set)
-        self.stub_pipeline(preflight_hook=hold)
-        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
-        self.serve()
-        first, _ = self.in_thread(
-            lambda: self.call("POST", "/prove", self.prove_body(1))
-        )
-        self.assertTrue(hold.reached.wait(60))
+        self.hold_a_job()
         sent = self.prove_body(1, theorem="other")
         with self.assertLogs("lean_worker", "INFO") as logs:
             status, _ = self.call("POST", "/prove", sent)
@@ -683,8 +778,6 @@ class JournalLineTest(ServiceCase):
                 "attempts": "0",
             },
         )
-        hold.release.set()
-        first.join(60)
 
     def test_an_escaping_exception_is_status_error(self) -> None:
         def boom() -> None:
@@ -704,13 +797,14 @@ class JournalLineTest(ServiceCase):
 
     def test_a_job_cancelled_before_preflight_completes_is_cancelled(self) -> None:
         hold = Hold()
-        self.addCleanup(hold.release.set)
         self.stub_run_check(lambda: hold() or {"status": "pass"})
         self.stub_pipeline()
         app = self.serve()
         check, _ = self.in_thread(
             lambda: self.call("POST", "/check", request(fixture_files("Main")))
         )
+        # registered after in_thread's join, so it runs first on a failure
+        self.addCleanup(hold.release.set)
         self.assertTrue(hold.reached.wait(60))
         sent = self.prove_body(8)
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=600)

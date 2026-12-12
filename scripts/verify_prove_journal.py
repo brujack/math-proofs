@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib
 import json
 import re
 import shlex
@@ -21,7 +20,6 @@ import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import ModuleType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SORRY = "sorry"
@@ -31,14 +29,26 @@ THEOREM = re.compile(
     r"(?m)^(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|nonrec)[ \t]+)*"
     r"theorem[ \t]+([A-Za-z_][A-Za-z0-9_'.]*)"
 )
+DECL_KEYWORD = re.compile(
+    r"(?m)^[ \t]*(?:@\[[^\]\n]*\][ \t]*)*"
+    r"(?:(?:private|protected|noncomputable|nonrec|partial|unsafe)[ \t]+)*"
+    r"(?:theorem|lemma|def|abbrev|instance|opaque|example|axiom)\b"
+)
+HEADER_LINE = re.compile(r"(?m)^(?:import|open|namespace|section|variable)\b.*$")
+MODULE_DOC = re.compile(r"/-!.*?-/", re.DOTALL)
+JOURNAL_LINE = re.compile(
+    r"^\S+ \S+ \S+\[\d+\]: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} INFO (?P<msg>.*)$"
+)
 ATTEMPT_FIELDS = ("attempt", "outcome", "completion_tokens", "wall_s", "proof_sha256")
 
 
-def _client() -> ModuleType:
+def _worker_client():
     """scripts.worker_client, importable whether this runs as a script or a module."""
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
-    return importlib.import_module("scripts.worker_client")
+    from scripts import worker_client
+
+    return worker_client
 
 
 def sha256(text: str) -> str:
@@ -49,7 +59,7 @@ def sha256(text: str) -> str:
 
 
 def body_span(text: str, theorem: str) -> tuple[int, int] | None:
-    return _client()._body_span(text, theorem)
+    return _worker_client()._body_span(text, theorem)
 
 
 def body_of(text: str, theorem: str) -> str | None:
@@ -57,10 +67,31 @@ def body_of(text: str, theorem: str) -> str | None:
     return None if span is None else text[span[0] : span[1]]
 
 
+def code_view(text: str) -> str:
+    return _worker_client()._code_view(text)
+
+
 def theorem_decls(text: str) -> list[tuple[str, int]]:
     """(name, declaration start) of every `theorem` in `text`, in file order."""
-    view: str = _client()._code_view(text)
-    return [(m.group(1), m.start()) for m in THEOREM.finditer(view)]
+    return [(m.group(1), m.start()) for m in THEOREM.finditer(code_view(text))]
+
+
+def has_unknown_decl(text: str) -> bool:
+    """True when some declaration is not a column-0 `theorem`: a lemma, def, example or an
+    indented theorem could carry a proof nothing here checks."""
+    view = code_view(text)
+    every = {m.start() for m in DECL_KEYWORD.finditer(view)}
+    return every != {m.start() for m in THEOREM.finditer(view)}
+
+
+def namespace_prefix(text: str) -> str:
+    """`<Ns>.`, the one first name component every theorem of the module shares ("" when
+    it has none)."""
+    names = theorem_names(text)
+    spaces = {n.partition(".")[0] if "." in n else None for n in names}
+    if len(spaces) > 1 or None in spaces:
+        raise ValueError(f"the module's theorems do not share one namespace: {names}")
+    return f"{spaces.pop()}." if spaces else ""
 
 
 def theorem_names(text: str) -> list[str]:
@@ -75,23 +106,30 @@ def mask_bodies(text: str) -> str:
     return text
 
 
+def header_end(text: str, before: int) -> int:
+    """End of the module header ahead of position `before`: the last import, open,
+    namespace, section or variable line, or the module docstring."""
+    view = code_view(text)
+    ends = [m.end() for m in HEADER_LINE.finditer(view) if m.end() <= before]
+    ends += [m.end() for m in MODULE_DOC.finditer(text) if m.end() <= before]
+    return max(ends, default=0)
+
+
 def remove_theorem(text: str, name: str) -> str:
-    """`text` without theorem `name`. Its extent runs from the end of the previous theorem's
-    body to the end of its own; the first theorem starts at its declaration and takes the
-    whitespace after it."""
+    """`text` without theorem `name`. Its extent runs from the end of the previous
+    declaration's body (the first: the end of the module header) to the end of its own
+    body, so its docstring and comments go with it."""
     decls = theorem_decls(text)
     names = [n for n, _ in decls]
     at = names.index(name)
     own = body_span(text, name)
     if own is None:
         return text
-    if at == 0:
-        start, end = decls[0][1], own[1]
-        while end < len(text) and text[end].isspace():
-            end += 1
-    else:
-        previous = body_span(text, names[at - 1])
-        start, end = (previous[1] if previous else decls[at][1]), own[1]
+    previous = body_span(text, names[at - 1]) if at else None
+    start = previous[1] if previous else header_end(text, decls[at][1])
+    end = own[1]
+    while start == 0 and end < len(text) and text[end].isspace():
+        end += 1
     return text[:start] + text[end:]
 
 
@@ -125,10 +163,10 @@ class Journal:
 
 
 def _messages(text: str) -> Iterator[str]:
-    for line in text.splitlines():
-        _, sep, message = line.partition(" INFO ")
-        if sep:
-            yield message
+    for line in text.split("\n"):
+        match = JOURNAL_LINE.match(line)
+        if match:
+            yield match.group("msg")
 
 
 def _fields(message: str) -> dict[str, str]:
@@ -162,6 +200,8 @@ class _Builder:
 
     def _close_job(self, index: int, fields: dict[str, str]) -> None:
         target = fields.get("target", "")
+        if not target:
+            raise ValueError("a `prove job` line has no target")
         mine = [p for p in self.pending if p[1].get("target") == target]
         self.pending = [p for p in self.pending if p not in mine]
         first = mine[0][0] if mine else None
@@ -205,6 +245,8 @@ def read_runs(evidence: Path) -> list[Run]:
         if not line.strip():
             continue
         theorem, n, rc = line.split()
+        if not rc.startswith("rc="):
+            raise ValueError(f"runs.txt: expected rc=<code>, got {rc!r}")
         runs.append(Run(theorem, n, int(rc.removeprefix("rc="))))
     return runs
 
@@ -224,6 +266,9 @@ def read_response(run: Run, evidence: Path) -> dict:
     data = json.loads(text)
     if not isinstance(data, dict):
         raise TypeError(f"{run.path(evidence, '.json')}: not a JSON object")
+    log = data.get("log", [])
+    if not isinstance(log, list) or not all(isinstance(item, dict) for item in log):
+        raise TypeError(f"{run.path(evidence, '.json')}: log is not a list of objects")
     return data
 
 
@@ -289,6 +334,8 @@ def snapshot_problem(
     snapshot: str, target: str, final: str, journal: Journal
 ) -> str | None:
     """Rule 5: the snapshot the model was shown holds no planted or foreign proof text."""
+    if has_unknown_decl(snapshot):
+        return "unknown-decl"
     body = body_of(snapshot, target)
     if body is None or body.strip() != SORRY:
         return "planted-body"
@@ -314,6 +361,7 @@ class Context:
     evidence: Path
     final_text: str
     prefix: str
+    unknown_decl: bool
 
 
 def check_run(run: Run, job: Job, ctx: Context) -> str:
@@ -357,6 +405,9 @@ def run_verdicts(runs: list[Run], ctx: Context) -> RunResults:
 def final_verdicts(ctx: Context) -> list[Verdict]:
     out: list[Verdict] = []
     for name in theorem_names(ctx.final_text):
+        if ctx.unknown_decl:
+            out.append(Verdict(f"final {name}", "MISMATCH unknown-decl"))
+            continue
         body = (body_of(ctx.final_text, name) or "").strip()
         passed = ctx.journal.pass_hashes(name)
         out.append(
@@ -367,9 +418,11 @@ def final_verdicts(ctx: Context) -> list[Verdict]:
     return out
 
 
-def completeness(ctx: Context, results: RunResults) -> Verdict:
+def completeness(ctx: Context, results: RunResults, empty: bool) -> Verdict:
     journal, used = ctx.journal, results.used
-    if not journal.started:
+    if empty:
+        reason = "empty"
+    elif not journal.started:
         reason = "no-listening"
     elif journal.other_revs:
         reason = f"restart {journal.other_revs[0]}"
@@ -391,9 +444,22 @@ def evaluate(
     journal_text: str, evidence: Path, module: Path, worker_rev: str
 ) -> list[Verdict]:
     journal = parse_journal(journal_text, worker_rev)
-    ctx = Context(journal, evidence, module.read_text("utf-8"), f"{module.parts[1]}.")
-    results = run_verdicts(read_runs(evidence), ctx)
-    return [*results.verdicts, *final_verdicts(ctx), completeness(ctx, results)]
+    final_text = module.read_text("utf-8")
+    prefix = namespace_prefix(final_text)
+    runs = read_runs(evidence)
+    for run in runs:
+        if not run.theorem.startswith(prefix):
+            raise ValueError(
+                f"run {run.theorem} is outside the module's namespace {prefix}"
+            )
+    ctx = Context(journal, evidence, final_text, prefix, has_unknown_decl(final_text))
+    results = run_verdicts(runs, ctx)
+    if ctx.unknown_decl:
+        results.verdicts = [
+            Verdict(v.label, "MISMATCH unknown-decl") for v in results.verdicts
+        ]
+    empty = not runs or not theorem_names(final_text)
+    return [*results.verdicts, *final_verdicts(ctx), completeness(ctx, results, empty)]
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -412,7 +478,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         verdicts = evaluate(
             sys.stdin.read(), args.evidence, args.module, args.worker_rev
         )
-    except (OSError, ValueError, TypeError, IndexError) as error:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+    ) as error:
         print(f"verify_prove_journal: unreadable input: {error}", file=sys.stderr)
         return 2
     for verdict in verdicts:

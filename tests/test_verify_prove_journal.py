@@ -132,17 +132,36 @@ class Campaign:
         self.add_run("Fib.a", 2, log=(entry(1, "pass", PROOF_A),))
         self.add_run("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
 
-    def run(self, rev: str = REV) -> tuple[int, list[str]]:
-        (self.evidence / "runs.txt").write_text("\n".join(self.runs) + "\n", "utf-8")
-        return self.invoke(rev)
+    def set_final(self, text: str) -> None:
+        self.module_path.write_text(text, "utf-8")
 
-    def invoke(self, rev: str = REV) -> tuple[int, list[str]]:
+    def rewrite_log(self, name: str, **overrides: object) -> None:
+        """Change fields of the first log entry in evidence file `name`."""
+        path = self.evidence / name
+        data = json.loads(path.read_text("utf-8"))
+        data["log"][0].update(overrides)
+        path.write_text(json.dumps(data), "utf-8")
+
+    def edit_event(self, startswith: str, old: str, new: str) -> int:
+        at = next(i for i, e in enumerate(self.events) if e.startswith(startswith))
+        self.events[at] = self.events[at].replace(old, new)
+        return at
+
+    def run(
+        self, rev: str = REV, module_arg: str | None = None
+    ) -> tuple[int, list[str]]:
+        (self.evidence / "runs.txt").write_text("\n".join(self.runs) + "\n", "utf-8")
+        return self.invoke(rev, module_arg)
+
+    def invoke(
+        self, rev: str = REV, module_arg: str | None = None
+    ) -> tuple[int, list[str]]:
         text = "\n".join(journal_line(m) for m in self.events) + "\n"
         argv = [
             "--evidence",
             str(self.evidence),
             "--module",
-            str(self.module_path),
+            module_arg or str(self.module_path),
             "--worker-rev",
             rev,
         ]
@@ -163,6 +182,15 @@ HONEST = [
     "final Fib.b ok",
     "completeness ok",
 ]
+
+
+WITH_B2_OK = [*HONEST[:3], "Fib.b 2 ok", *HONEST[3:]]
+WITH_B2_NO_REQUEST = [*HONEST[:3], "Fib.b 2 no-request", *HONEST[3:]]
+
+
+def a_run_bad(reason: str) -> list[str]:
+    """The output when only `Fib.a 1` fails, with `Fib.b 1` ok."""
+    return [f"Fib.a 1 MISMATCH {reason}", "Fib.b 1 ok", *HONEST[3:]]
 
 
 def honest_with(**changes: str) -> list[str]:
@@ -192,7 +220,7 @@ class HonestTest(VerifierCase):
         self.campaign.honest()
         self.assertEqual(self.campaign.run(), (0, HONEST))
 
-    def test_runs_as_a_script_from_another_directory(self) -> None:
+    def test_runs_as_a_script_with_an_absolute_module_from_the_repo_root(self) -> None:
         self.campaign.honest()
         (self.campaign.evidence / "runs.txt").write_text(
             "\n".join(self.campaign.runs), "utf-8"
@@ -205,14 +233,14 @@ class HonestTest(VerifierCase):
                 "--evidence",
                 str(self.campaign.evidence),
                 "--module",
-                str(self.campaign.module_path),
+                str(self.root / self.campaign.module_path),
                 "--worker-rev",
                 REV,
             ],
             input=text,
             capture_output=True,
             text=True,
-            cwd=self.root,
+            cwd=REPO_ROOT,
             check=False,
         )
         self.assertEqual(
@@ -304,16 +332,14 @@ class RunMatchingTest(VerifierCase):
     def test_refused_run_with_empty_response_is_ok(self) -> None:
         self.campaign.honest()
         self.campaign.add_run("Fib.b", 2, rc=1, status="refused", response="")
-        code, out = self.campaign.run()
-        self.assertEqual((code, out[:4]), (0, [*HONEST[:3], "Fib.b 2 ok"]))
+        self.assertEqual(self.campaign.run(), (0, WITH_B2_OK))
 
     def test_busy_slot_run_is_ok(self) -> None:
         self.campaign.honest()
         self.campaign.add_run(
             "Fib.b", 2, rc=3, status="busy", response='{"status": "busy"}'
         )
-        code, out = self.campaign.run()
-        self.assertEqual((code, out[3]), (0, "Fib.b 2 ok"))
+        self.assertEqual(self.campaign.run(), (0, WITH_B2_OK))
 
     def test_status_must_match_the_response(self) -> None:
         self.campaign.honest()
@@ -360,8 +386,7 @@ class RestartTest(VerifierCase):
             mid_event=listening(REV),
         )
         self.campaign.add_run("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
-        code, out = self.campaign.run()
-        self.assertEqual((code, out[0]), (1, "Fib.a 1 MISMATCH restart-inside"))
+        self.assertEqual(self.campaign.run(), (1, a_run_bad("restart-inside")))
 
     def test_restart_between_runs_at_the_worker_rev_is_ok(self) -> None:
         self.campaign.add_run("Fib.a", 1, log=(entry(1, "pass", PROOF_A),))
@@ -373,8 +398,18 @@ class RestartTest(VerifierCase):
         self.campaign.add_run("Fib.a", 1, log=(entry(1, "pass", PROOF_A),))
         self.campaign.events.append(listening("def456"))
         self.campaign.add_run("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
-        code, out = self.campaign.run()
-        self.assertEqual((code, out[-1]), (1, "completeness MISMATCH restart def456"))
+        self.assertEqual(
+            self.campaign.run(),
+            (
+                1,
+                [
+                    "Fib.a 1 ok",
+                    "Fib.b 1 ok",
+                    *HONEST[3:5],
+                    "completeness MISMATCH restart def456",
+                ],
+            ),
+        )
 
     def test_no_listening_line_at_the_worker_rev(self) -> None:
         self.campaign.honest()
@@ -403,17 +438,16 @@ class SnapshotTest(VerifierCase):
         return self.campaign.run()
 
     def test_comment_added_to_a_snapshot_is_a_text_mismatch(self) -> None:
-        code, out = self._a_run_with("-- hint: use trivial\n" + module("sorry", None))
-        self.assertEqual((code, out[0]), (1, "Fib.a 1 MISMATCH snapshot-text"))
+        result = self._a_run_with("-- hint: use trivial\n" + module("sorry", None))
+        self.assertEqual(result, (1, a_run_bad("snapshot-text")))
 
     def test_hint_inside_the_target_body_is_a_planted_body(self) -> None:
-        code, out = self._a_run_with(module("by\n  -- try trivial\n  sorry", None))
-        self.assertEqual((code, out[0]), (1, "Fib.a 1 MISMATCH planted-body"))
+        result = self._a_run_with(module("by\n  -- try trivial\n  sorry", None))
+        self.assertEqual(result, (1, a_run_bad("planted-body")))
 
     def test_unproven_sibling_body_is_refused(self) -> None:
         snapshot = module("sorry", "by decide")
-        code, out = self._a_run_with(snapshot)
-        self.assertEqual((code, out[0]), (1, "Fib.a 1 MISMATCH sibling-body"))
+        self.assertEqual(self._a_run_with(snapshot), (1, a_run_bad("sibling-body")))
 
     def test_sibling_body_that_a_pass_attempt_proved_is_ok(self) -> None:
         self.campaign.add_run(
@@ -451,9 +485,7 @@ class SnapshotTest(VerifierCase):
 class FinalTest(VerifierCase):
     def test_final_body_without_a_pass_attempt(self) -> None:
         self.campaign.honest()
-        (self.root / self.campaign.module_path).write_text(
-            module(PROOF_A, "by rfl"), "utf-8"
-        )
+        self.campaign.set_final(module(PROOF_A, "by rfl"))
         code, out = self.campaign.run()
         self.assertEqual(
             (code, out[3:]),
@@ -462,9 +494,7 @@ class FinalTest(VerifierCase):
 
     def test_pass_of_another_theorem_does_not_count(self) -> None:
         self.campaign.honest()
-        (self.root / self.campaign.module_path).write_text(
-            module(PROOF_A, PROOF_A), "utf-8"
-        )
+        self.campaign.set_final(module(PROOF_A, PROOF_A))
         code, out = self.campaign.run()
         self.assertEqual((code, out[4]), (1, "final Fib.b MISMATCH no-pass"))
 
@@ -473,22 +503,30 @@ class NoRequestTest(VerifierCase):
     def test_rc_8_is_no_request(self) -> None:
         self.campaign.honest()
         self.campaign.add_run("Fib.b", 2, rc=8, response="", stderr="", journal=False)
-        code, out = self.campaign.run()
-        self.assertEqual((code, out[3]), (0, "Fib.b 2 no-request"))
+        self.assertEqual(self.campaign.run(), (0, WITH_B2_NO_REQUEST))
 
     def test_rc_3_without_proving_is_no_request(self) -> None:
         self.campaign.honest()
         self.campaign.add_run(
             "Fib.b", 2, rc=3, response="", stderr="usage error\n", journal=False
         )
-        code, out = self.campaign.run()
-        self.assertEqual((code, out[3]), (0, "Fib.b 2 no-request"))
+        self.assertEqual(self.campaign.run(), (0, WITH_B2_NO_REQUEST))
 
     def test_rc_3_with_proving_needs_a_job(self) -> None:
         self.campaign.honest()
         self.campaign.add_run("Fib.b", 2, rc=3, response="", journal=False)
-        code, out = self.campaign.run()
-        self.assertEqual((code, out[3]), (1, "Fib.b 2 MISMATCH no-job"))
+        self.assertEqual(
+            self.campaign.run(),
+            (
+                1,
+                [
+                    *HONEST[:3],
+                    "Fib.b 2 MISMATCH no-job",
+                    *HONEST[3:5],
+                    "completeness MISMATCH run-without-job",
+                ],
+            ),
+        )
 
 
 class StrayAttemptTest(VerifierCase):
@@ -497,11 +535,13 @@ class StrayAttemptTest(VerifierCase):
         self.campaign.events.append(
             attempt_message("Fib.a", entry(9, "fail", "by omega"))
         )
-        code, out = self.campaign.run()
-        self.assertEqual((code, out[-1]), (1, "completeness MISMATCH stray-attempt"))
+        self.assertEqual(
+            self.campaign.run(),
+            (1, [*HONEST[:5], "completeness MISMATCH stray-attempt"]),
+        )
 
 
-class UnreadableInputTest(VerifierCase):
+class ExitCodeCase(VerifierCase):
     def _exit_code(self, mutate: Callable[[Campaign], None]) -> int:
         self.campaign.honest()
         mutate(self.campaign)
@@ -512,6 +552,8 @@ class UnreadableInputTest(VerifierCase):
         self.assertIn("unreadable input", stderr.getvalue())
         return code
 
+
+class UnreadableInputTest(ExitCodeCase):
     def test_missing_evidence_file_exits_2(self) -> None:
         def mutate(c: Campaign) -> None:
             (c.evidence / "Fib.a-1.json").unlink()
@@ -527,6 +569,352 @@ class UnreadableInputTest(VerifierCase):
     def test_malformed_runs_line_exits_2(self) -> None:
         def mutate(c: Campaign) -> None:
             c.runs.append("Fib.a")
+
+        self.assertEqual(self._exit_code(mutate), 2)
+
+
+ALL_UNKNOWN_DECL = [
+    "Fib.a 1 MISMATCH unknown-decl",
+    "Fib.a 2 MISMATCH unknown-decl",
+    "Fib.b 1 MISMATCH unknown-decl",
+    "final Fib.a MISMATCH unknown-decl",
+    "final Fib.b MISMATCH unknown-decl",
+    "completeness ok",
+]
+
+
+class FailClosedDeclTest(VerifierCase):
+    """A proof outside a column-0 `theorem` is never checked, so the module is refused."""
+
+    def _final_with(self, extra: str) -> tuple[int, list[str]]:
+        self.campaign.honest()
+        self.campaign.set_final(module(PROOF_A, PROOF_B) + extra)
+        return self.campaign.run()
+
+    def test_lemma_carrying_a_proof(self) -> None:
+        result = self._final_with("\nlemma Fib.helper : True := by trivial\n")
+        self.assertEqual(result, (1, ALL_UNKNOWN_DECL))
+
+    def test_indented_theorem(self) -> None:
+        result = self._final_with("\n  theorem Fib.c : True := by trivial\n")
+        self.assertEqual(result, (1, ALL_UNKNOWN_DECL))
+
+    def test_def_carrying_a_proof(self) -> None:
+        result = self._final_with("\ndef Fib.d : True := by trivial\n")
+        self.assertEqual(result, (1, ALL_UNKNOWN_DECL))
+
+    def test_unknown_declaration_in_a_snapshot_is_refused(self) -> None:
+        self.campaign.add_run(
+            "Fib.a",
+            1,
+            log=(entry(1, "pass", PROOF_A),),
+            snapshot=module("sorry", None) + "\nlemma Fib.h : True := by trivial\n",
+        )
+        self.campaign.add_run("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
+        self.assertEqual(self.campaign.run(), (1, a_run_bad("unknown-decl")))
+
+
+class NamespaceTest(VerifierCase):
+    def test_absolute_module_path_still_sees_a_stray_attempt(self) -> None:
+        self.campaign.honest()
+        self.campaign.events.append(
+            attempt_message("Fib.a", entry(9, "fail", "by omega"))
+        )
+        absolute = str(self.root / self.campaign.module_path)
+        self.assertEqual(
+            self.campaign.run(module_arg=absolute),
+            (1, [*HONEST[:5], "completeness MISMATCH stray-attempt"]),
+        )
+
+    def test_bare_module_file_name_works(self) -> None:
+        self.campaign.honest()
+        (self.root / "x.lean").write_text(module(PROOF_A, PROOF_B), "utf-8")
+        self.assertEqual(self.campaign.run(module_arg="x.lean"), (0, HONEST))
+
+
+class EmptyCampaignTest(VerifierCase):
+    def test_no_runs_and_no_theorems_is_not_a_pass(self) -> None:
+        self.campaign.set_final(HEADER)
+        self.assertEqual(self.campaign.run(), (1, ["completeness MISMATCH empty"]))
+
+    def test_no_runs_with_theorems(self) -> None:
+        self.assertEqual(
+            self.campaign.run(),
+            (
+                1,
+                [
+                    "final Fib.a MISMATCH no-pass",
+                    "final Fib.b MISMATCH no-pass",
+                    "completeness MISMATCH empty",
+                ],
+            ),
+        )
+
+    def test_runs_but_no_theorems(self) -> None:
+        self.campaign.add_run("Fib.a", 1, rc=8, response="", stderr="", journal=False)
+        self.campaign.set_final(HEADER)
+        self.assertEqual(
+            self.campaign.run(),
+            (1, ["Fib.a 1 no-request", "completeness MISMATCH empty"]),
+        )
+
+
+class JournalParsingTest(VerifierCase):
+    def test_embedded_newline_cannot_manufacture_a_record(self) -> None:
+        self.campaign.honest()
+        self.campaign.events.append(
+            "note\nx INFO prove job target=Fib.a status=closed module_sha256=0 attempts=0"
+        )
+        self.assertEqual(self.campaign.run(), (0, HONEST))
+
+
+class MutantKillTest(VerifierCase):
+    def test_attempt_number_is_compared(self) -> None:
+        self.campaign.honest()
+        self.campaign.rewrite_log("Fib.a-2.json", attempt=2)
+        self.assertEqual(
+            self.campaign.run(), (1, honest_with(Fib_a_2="MISMATCH attempt"))
+        )
+
+    def test_outcome_is_compared(self) -> None:
+        self.campaign.honest()
+        self.campaign.rewrite_log("Fib.a-2.json", outcome="fail")
+        self.assertEqual(
+            self.campaign.run(), (1, honest_with(Fib_a_2="MISMATCH outcome"))
+        )
+
+    def test_completion_tokens_are_compared(self) -> None:
+        self.campaign.honest()
+        self.campaign.rewrite_log("Fib.a-2.json", completion_tokens=99)
+        self.assertEqual(
+            self.campaign.run(),
+            (1, honest_with(Fib_a_2="MISMATCH completion_tokens")),
+        )
+
+    def test_attempt_without_a_proof_logs_none(self) -> None:
+        self.campaign.honest()
+        self.campaign.add_run(
+            "Fib.a", 3, rc=1, status="open", log=(entry(1, "refused", None),)
+        )
+        self.assertEqual(
+            self.campaign.run(), (0, [*HONEST[:3], "Fib.a 3 ok", *HONEST[3:]])
+        )
+
+    def test_job_attempts_field_must_equal_the_log_length(self) -> None:
+        self.campaign.honest()
+        self.campaign.edit_event(
+            "prove job target=Fib.a status=closed", "attempts=1", "attempts=2"
+        )
+        self.assertEqual(
+            self.campaign.run(), (1, honest_with(Fib_a_2="MISMATCH attempts"))
+        )
+
+    def test_attempt_message_count_must_equal_the_log_length(self) -> None:
+        self.campaign.honest()
+        at = next(
+            i
+            for i, e in enumerate(self.campaign.events)
+            if e.startswith("prove job target=Fib.a status=closed")
+        )
+        self.campaign.events.insert(
+            at, attempt_message("Fib.a", entry(2, "fail", "by omega"))
+        )
+        self.assertEqual(
+            self.campaign.run(), (1, honest_with(Fib_a_2="MISMATCH attempts"))
+        )
+
+    def test_refused_job_with_a_conflicting_nonempty_response(self) -> None:
+        self.campaign.honest()
+        self.campaign.add_run(
+            "Fib.b",
+            2,
+            rc=1,
+            status="refused",
+            response='{"status": "closed", "log": []}',
+        )
+        self.assertEqual(
+            self.campaign.run(),
+            (1, [*HONEST[:3], "Fib.b 2 MISMATCH status", *HONEST[3:]]),
+        )
+
+    def test_a_fail_attempt_hash_does_not_make_a_final_body_pass(self) -> None:
+        self.campaign.honest()
+        self.campaign.add_run(
+            "Fib.b", 2, rc=1, status="open", log=(entry(1, "fail", "by rfl"),)
+        )
+        self.campaign.set_final(module(PROOF_A, "by rfl"))
+        self.assertEqual(
+            self.campaign.run(),
+            (
+                1,
+                [
+                    *HONEST[:3],
+                    "Fib.b 2 ok",
+                    "final Fib.a ok",
+                    "final Fib.b MISMATCH no-pass",
+                    "completeness ok",
+                ],
+            ),
+        )
+
+    def test_a_fail_attempt_hash_does_not_clear_a_sibling_body(self) -> None:
+        self.campaign.add_run("Fib.a", 1, log=(entry(1, "pass", PROOF_A),))
+        self.campaign.add_run(
+            "Fib.b", 1, rc=1, status="open", log=(entry(1, "fail", "by decide"),)
+        )
+        self.campaign.add_run(
+            "Fib.a",
+            2,
+            log=(entry(1, "pass", PROOF_A),),
+            snapshot=module("sorry", "by decide"),
+        )
+        self.assertEqual(
+            self.campaign.run(),
+            (
+                1,
+                [
+                    "Fib.a 1 ok",
+                    "Fib.b 1 ok",
+                    "Fib.a 2 MISMATCH sibling-body",
+                    "final Fib.a ok",
+                    "final Fib.b MISMATCH no-pass",
+                    "completeness ok",
+                ],
+            ),
+        )
+
+    def test_another_theorems_pass_hash_does_not_clear_a_sibling_body(self) -> None:
+        self.campaign.add_run(
+            "Fib.a",
+            1,
+            log=(entry(1, "pass", PROOF_A),),
+            snapshot=module("sorry", PROOF_A),
+        )
+        self.assertEqual(
+            self.campaign.run(),
+            (
+                1,
+                [
+                    "Fib.a 1 MISMATCH sibling-body",
+                    "final Fib.a ok",
+                    "final Fib.b MISMATCH no-pass",
+                    "completeness ok",
+                ],
+            ),
+        )
+
+    def test_stray_attempt_of_another_namespace_is_ignored(self) -> None:
+        self.campaign.honest()
+        self.campaign.events.append(attempt_message("Other.x", entry(1, "fail", "q")))
+        self.assertEqual(self.campaign.run(), (0, HONEST))
+
+    def test_another_targets_attempt_inside_a_job_window_is_not_its_attempt(
+        self,
+    ) -> None:
+        self.campaign.add_run(
+            "Fib.a",
+            1,
+            log=(entry(1, "pass", PROOF_A),),
+            mid_event=attempt_message("Other.x", entry(1, "fail", "by q")),
+        )
+        self.campaign.add_run("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
+        self.assertEqual(
+            self.campaign.run(),
+            (0, ["Fib.a 1 ok", "Fib.b 1 ok", *HONEST[3:]]),
+        )
+
+    def test_rc_2_5_7_send_no_request(self) -> None:
+        for rc in (2, 5, 7):
+            with self.subTest(rc=rc):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                os.chdir(tmp.name)
+                campaign = Campaign(Path(tmp.name))
+                campaign.honest()
+                campaign.add_run(
+                    "Fib.b", 2, rc=rc, response="", stderr="", journal=False
+                )
+                self.assertEqual(campaign.run(), (0, WITH_B2_NO_REQUEST))
+
+
+class SnapshotExtentTest(VerifierCase):
+    def test_docstring_of_a_removed_first_theorem_goes_with_it(self) -> None:
+        helper = "/-- helper doc -/\ntheorem Fib.h : True :=\n  by omega\n\n"
+        final = f"{HEADER}{helper}" + module(PROOF_A, PROOF_B).removeprefix(HEADER)
+        self.campaign.set_final(final)
+        self.campaign.add_run("Fib.a", 1, log=(entry(1, "pass", PROOF_A),))
+        self.campaign.add_run("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
+        sorry_helper = helper.replace("by omega", "sorry")
+        self.campaign.add_run(
+            "Fib.h",
+            1,
+            log=(entry(1, "pass", "by omega"),),
+            snapshot=f"{HEADER}{sorry_helper}"
+            + module(PROOF_A, PROOF_B).removeprefix(HEADER),
+        )
+        self.assertEqual(
+            self.campaign.run(),
+            (
+                0,
+                [
+                    "Fib.a 1 ok",
+                    "Fib.b 1 ok",
+                    "Fib.h 1 ok",
+                    "final Fib.h ok",
+                    "final Fib.a ok",
+                    "final Fib.b ok",
+                    "completeness ok",
+                ],
+            ),
+        )
+
+
+class MoreUnreadableInputTest(ExitCodeCase):
+    def test_log_entry_that_is_not_an_object_exits_2(self) -> None:
+        def mutate(c: Campaign) -> None:
+            (c.evidence / "Fib.a-1.json").write_text(
+                '{"status": "open", "log": [1]}', "utf-8"
+            )
+
+        self.assertEqual(self._exit_code(mutate), 2)
+
+    def test_log_that_is_a_string_exits_2(self) -> None:
+        def mutate(c: Campaign) -> None:
+            (c.evidence / "Fib.a-1.json").write_text(
+                '{"status": "open", "log": "abc"}', "utf-8"
+            )
+
+        self.assertEqual(self._exit_code(mutate), 2)
+
+    def test_null_wall_time_exits_2(self) -> None:
+        def mutate(c: Campaign) -> None:
+            c.rewrite_log("Fib.a-1.json", wall_s=None)
+
+        self.assertEqual(self._exit_code(mutate), 2)
+
+    def test_job_line_without_a_target_exits_2(self) -> None:
+        def mutate(c: Campaign) -> None:
+            c.events.append("prove job status=closed module_sha256=0 attempts=0")
+
+        self.assertEqual(self._exit_code(mutate), 2)
+
+    def test_runs_line_without_rc_prefix_exits_2(self) -> None:
+        def mutate(c: Campaign) -> None:
+            c.runs.append("Fib.b 2 8")
+
+        self.assertEqual(self._exit_code(mutate), 2)
+
+    def test_module_with_two_namespaces_exits_2(self) -> None:
+        def mutate(c: Campaign) -> None:
+            c.set_final(
+                module(PROOF_A, PROOF_B) + "\ntheorem Other.c : True :=\n  sorry\n"
+            )
+
+        self.assertEqual(self._exit_code(mutate), 2)
+
+    def test_run_outside_the_module_namespace_exits_2(self) -> None:
+        def mutate(c: Campaign) -> None:
+            c.runs.append("Other.x 1 rc=8")
 
         self.assertEqual(self._exit_code(mutate), 2)
 

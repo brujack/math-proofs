@@ -365,9 +365,12 @@ def banned_line(files: dict[str, str]) -> str:
     """R15: the line naming the request's banned constants, or "" when the request's
     `forbidden.json` is absent, malformed or lists none."""
     try:
-        names = sorted(json.loads(files["forbidden.json"])["forbidden"])
+        table = json.loads(files["forbidden.json"])["forbidden"]
     except (KeyError, ValueError, TypeError):
         return ""
+    if not isinstance(table, dict):  # the schema maps constant -> module
+        return ""
+    names = sorted(table)
     if not names or not all(isinstance(n, str) for n in names):
         return ""
     listed = ", ".join(f"`{n}`" for n in names)

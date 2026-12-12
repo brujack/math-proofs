@@ -94,7 +94,7 @@ Runs one Lean file through the same sandbox the pipeline uses. It prints whether
 
 Every attempt's prompt ends its first part with the rules: "Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the `theorem` line or its signature. A tactic proof starts with `by`."
 
-When the request's `forbidden.json` lists constants, the rules are followed by a line of their own: "Banned in this project: a proof must not cite, or use anything that reaches, any of: `A`, `B`." The names are sorted and each is in backticks. A `forbidden.json` that is absent, malformed or empty adds no line.
+When the request's `forbidden.json` lists constants, the rules are followed by a line of their own: "Banned in this project: a proof must not cite, or use anything that reaches, any of: `A`, `B`." The names are sorted and each is in backticks. A `forbidden.json` that is absent, malformed (including a `forbidden` value that is not a table of constant to module) or empty adds no line.
 
 A `refused:forbidden` attempt's feedback, as the next prompt carries it, starts with the line "Banned constant reached: the proof uses a constant on the banned list, directly or through a lemma that does; prove it another way." and then the refusal's own feedback or detail.
 
@@ -156,7 +156,7 @@ Each `/prove` log entry has `attempt`, `outcome`, `completion_tokens`, `wall_s` 
 | Field      | Meaning                                                                                                                                               |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `proof`    | The stripped proof, or `null` when the reply held none                                                                                                |
-| `feedback` | This attempt's own feedback: the build errors and lookup after a build refusal, the refusal's detail otherwise, `""` after a pass                     |
+| `feedback` | This attempt's own feedback: the build errors and lookup after a build refusal, the refusal's detail otherwise (after a `forbidden` refusal, preceded by the "Banned constant reached" line), `""` after a pass                     |
 | `lookup`   | `none` when no lookup ran (also for `pass`, `no_proof`, `model_error` and refusals other than build), `ok known=<k> unknown=<u>` or `failed:<reason>` |
 | `names`    | The names given to the lookup, `!` included, or `[]`                                                                                                  |
 | `lookup_s` | The lookup's wall time in seconds, `0` when none ran                                                                                                  |

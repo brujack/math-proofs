@@ -1725,7 +1725,14 @@ class BannedLineTest(unittest.TestCase):
         self.assertNotIn("Banned in this project", self.prompt(None))
 
     def test_a_malformed_file_gives_no_line(self) -> None:
-        for bad in ("not json", "[]", '{"forbidden": 3}', '{"other": {}}'):
+        for bad in (
+            "not json",
+            "[]",
+            '{"forbidden": 3}',
+            '{"other": {}}',
+            '{"forbidden": "abc"}',
+            '{"forbidden": ["A", "B"]}',
+        ):
             with self.subTest(bad=bad):
                 self.assertNotIn("Banned in this project", self.prompt(bad))
 

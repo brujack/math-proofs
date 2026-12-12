@@ -10,3 +10,4 @@ Fib.coprime_step 1 rc=0
 Fib.coprime_succ 4 rc=0
 Fib.coprime_mathlib_form 1 rc=0
 Fib.not_coprime_three_six 1 rc=0
+Fib.fib_gcd 1 rc=1

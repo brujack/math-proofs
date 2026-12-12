@@ -58,7 +58,27 @@ theorem Fib.not_coprime_three_six : ¬ Nat.Coprime (Nat.fib 3) (Nat.fib 6) := by
 
 /-- A factor of the next Fibonacci number does not change the gcd with the `m`-th one. -/
 theorem Fib.gcd_mul_fib_succ (m k : ℕ) :
-    Nat.gcd (Nat.fib m) (k * Nat.fib (m + 1)) = Nat.gcd (Nat.fib m) k := sorry
+    Nat.gcd (Nat.fib m) (k * Nat.fib (m + 1)) = Nat.gcd (Nat.fib m) k := by
+  have hc : Nat.Coprime (Nat.fib m) (Nat.fib (m + 1)) := Fib.coprime_succ m
+  have hc1 : Nat.gcd (Nat.fib m) (Nat.fib (m + 1)) = 1 :=
+    Nat.coprime_iff_gcd_eq_one.mp hc
+  have h1 : Nat.gcd (Nat.fib m) (k * Nat.fib (m + 1)) ∣ Nat.fib m := Nat.gcd_dvd_left _ _
+  have h2 : Nat.gcd (Nat.fib m) (k * Nat.fib (m + 1)) ∣ k * Nat.fib (m + 1) :=
+    Nat.gcd_dvd_right _ _
+  have hcop : Nat.Coprime (Nat.gcd (Nat.fib m) (k * Nat.fib (m + 1))) (Nat.fib (m + 1)) := by
+    rw [Nat.coprime_iff_gcd_eq_one]
+    have h3 : Nat.gcd (Nat.gcd (Nat.fib m) (k * Nat.fib (m + 1))) (Nat.fib (m + 1))
+        ∣ Nat.gcd (Nat.fib m) (Nat.fib (m + 1)) :=
+      Nat.dvd_gcd (Nat.dvd_trans (Nat.gcd_dvd_left _ _) (Nat.gcd_dvd_left _ _))
+        (Nat.gcd_dvd_right _ _)
+    rw [hc1] at h3
+    exact Nat.dvd_one.mp h3
+  have hk : Nat.gcd (Nat.fib m) (k * Nat.fib (m + 1)) ∣ k :=
+    hcop.dvd_of_dvd_mul_right h2
+  apply Nat.dvd_antisymm
+  · exact Nat.dvd_gcd h1 hk
+  · exact Nat.dvd_gcd (Nat.gcd_dvd_left _ _)
+      ((Nat.gcd_dvd_right (Nat.fib m) k).mul_right (Nat.fib (m + 1)))
 
 /-- Adding `m` to the index leaves the gcd with the `m`-th Fibonacci number unchanged. -/
 theorem Fib.gcd_add_self (m n : ℕ) :

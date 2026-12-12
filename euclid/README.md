@@ -25,12 +25,13 @@ Let `n` be a natural number and `p` the least prime factor of `n! + 1`. Such a f
 Main lemmas:
 
 - `Nat.minFac_prime`: the least factor of a number other than 1 is prime.
+- `Nat.minFac_pos`: the least factor is positive.
 - `Nat.minFac_dvd`: the least factor divides the number.
 - `Nat.dvd_factorial`: a positive `m ≤ n` divides `n!`.
-- `Nat.Prime.not_dvd_one`: no prime divides 1.
-- `Nat.dvd_add_right`: a divisor of one summand divides the sum exactly when it divides the other.
+- `Nat.dvd_sub` and `Nat.add_sub_cancel_left`: a common divisor of `n! + 1` and `n!` divides their difference, `1`.
+- `Nat.le_of_dvd` and `Nat.Prime.two_le`: a divisor of 1 is at most 1, and a prime is at least 2.
 - `Nat.factorial_pos`: `n!` is positive.
-- `Set.infinite_of_not_bddAbove` and `not_bddAbove_iff`: a set of naturals with no upper bound is infinite.
+- `Set.Finite.bddAbove`: a finite set of naturals is bounded above, so the infinite-primes proof refutes finiteness with a prime above the bound.
 
 ## The proof in Lean
 

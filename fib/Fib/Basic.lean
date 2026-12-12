@@ -56,6 +56,10 @@ theorem Fib.coprime_mathlib_form : type_of% @Nat.fib_coprime_fib_succ := by
 /-- The third and sixth Fibonacci numbers are not coprime. -/
 theorem Fib.not_coprime_three_six : ¬ Nat.Coprime (Nat.fib 3) (Nat.fib 6) := by decide
 
+/-- A factor of the next Fibonacci number does not change the gcd with the `m`-th one. -/
+theorem Fib.gcd_mul_fib_succ (m k : ℕ) :
+    Nat.gcd (Nat.fib m) (k * Nat.fib (m + 1)) = Nat.gcd (Nat.fib m) k := sorry
+
 /-- Adding `m` to the index leaves the gcd with the `m`-th Fibonacci number unchanged. -/
 theorem Fib.gcd_add_self (m n : ℕ) :
     Nat.gcd (Nat.fib m) (Nat.fib (n + m)) = Nat.gcd (Nat.fib m) (Nat.fib n) := sorry

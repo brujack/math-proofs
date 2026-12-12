@@ -7,3 +7,4 @@ Fib.coprime_succ 1 rc=1
 Fib.coprime_succ 2 rc=1
 Fib.coprime_succ 3 rc=1
 Fib.coprime_step 1 rc=0
+Fib.coprime_succ 4 rc=0

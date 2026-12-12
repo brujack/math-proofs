@@ -43,7 +43,10 @@ theorem Fib.coprime_step (n : ℕ) (h : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1)
   exact Nat.coprime_self_add_right.mpr (Nat.coprime_comm.mp h)
 
 /-- Consecutive Fibonacci numbers are coprime. -/
-theorem Fib.coprime_succ (n : ℕ) : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1)) := sorry
+theorem Fib.coprime_succ (n : ℕ) : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1)) := by
+  induction n with
+  | zero => simp
+  | succ n ih => exact Fib.coprime_step n ih
 
 /-- The coprimality statement in the form of its Mathlib counterpart. -/
 theorem Fib.coprime_mathlib_form : type_of% @Nat.fib_coprime_fib_succ := sorry

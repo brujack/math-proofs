@@ -32,6 +32,12 @@ THEOREM = re.compile(
 )
 WORD_EDGE = r"[\w.'«»]"
 THEOREM_WORD = re.compile(rf"(?<!{WORD_EDGE})theorem(?!{WORD_EDGE})")
+# The only commands allowed in column 0 besides a theorem; none may carry an `in` token.
+MODULE_COMMAND = re.compile(
+    r"(?:module|(?:public\s+)?import\b.*|open\b.*|namespace\b.*|end(?:\s+\S+)?"
+    r"|(?:(?:public|noncomputable)\s+)*section(?:\s+\S+)?|variable\b.*|set_option\b.*)\s*"
+)
+IN_TOKEN = re.compile(r"(?:^|\s)in(?:\s|$)")
 DECLARATION_WORDS = re.compile(
     rf"(?<!{WORD_EDGE})(?:lemma|def|abbrev|instance|opaque|example|axiom|structure|class"
     r"|inductive|macro|macro_rules|syntax|elab|notation|infix|infixl|infixr|prefix|postfix"
@@ -85,8 +91,28 @@ def theorem_decls(text: str) -> list[tuple[str, int]]:
     return [(m.group(1), m.start()) for m in THEOREM.finditer(code_view(text))]
 
 
-def has_unknown_decl(text: str) -> bool:
-    """True when the module could hold a proof nothing here checks. Token scan over the
+def _plain_command(line: str) -> bool:
+    return bool(MODULE_COMMAND.fullmatch(line)) and not IN_TOKEN.search(line)
+
+
+def allowlist_refuses(text: str) -> bool:
+    """The command allowlist: True when a column-0 code line is neither the start of a
+    THEOREM declaration nor a plain module command (module, import, open, namespace, end,
+    section, variable, set_option) free of an `in` token. Commands it does not list are
+    refused, whatever they are called."""
+    view = code_view(text)
+    theorems = {m.start() for m in THEOREM.finditer(view)}
+    offset = 0
+    for line in view.split("\n"):
+        in_column_zero = bool(line.strip()) and not line[0].isspace()
+        if in_column_zero and offset not in theorems and not _plain_command(line):
+            return True
+        offset += len(line) + 1
+    return False
+
+
+def token_scan_refuses(text: str) -> bool:
+    """The token scan: True when the module could hold a proof nothing here checks. Over the
     code view (comments and strings blanked): the `theorem` words must number exactly the
     column-0 THEOREM declarations (an indented, prefixed or same-line `theorem` is
     refused), and none of lemma, def, instance, structure, macro, ... may occur anywhere.
@@ -104,6 +130,13 @@ def has_unknown_decl(text: str) -> bool:
         if span is not None:
             masked = masked[: span[0]] + SORRY + masked[span[1] :]
     return IN_OR_HASH_COMMAND.search(masked) is not None
+
+
+def has_unknown_decl(text: str) -> bool:
+    """True when either check refuses the module: both must pass, because the allowlist
+    cannot see a declaration after an allowed command on the same line and the token scan
+    cannot name every command Lean has."""
+    return allowlist_refuses(text) or token_scan_refuses(text)
 
 
 def namespace_prefix(text: str) -> str:

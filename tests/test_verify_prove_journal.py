@@ -863,12 +863,21 @@ PROBES = {
     "open-then-instance": "open Nat instance : Inhabited Nat := ⟨0⟩",
     "open-then-def": "open Nat def Fib.k : Nat := 1",
     "in-on-continuation-line": "open Nat\n  in theorem Fib.helper : True := by trivial",
+    "irreducible_def": "irreducible_def Fib.k : True := trivial",
+    "elab_rules": "elab_rules : tactic | `(tactic| foo) => pure ()",
+    "alias": "alias Fib.k := trivial",
+    "declare_syntax_cat": "declare_syntax_cat foo",
+    "simproc_decl": "simproc_decl foo (Nat.succ _) := fun _ => pure none",
+    "unseal": "unseal Fib.a",
+    "eval-command": "#eval 1",
     "run_cmd": 'run_cmd Lean.logInfo m!"x"',
 }
 
 
-class AllowlistTest(VerifierCase):
-    """Only theorems and a fixed set of module commands may stand in column 0."""
+class UnknownDeclarationTest(VerifierCase):
+    """A module is refused when either check fails: the column-0 command allowlist (only
+    theorems and a fixed set of module commands, none carrying `in`) or the token scan
+    (theorem words equal declarations, no declaration word, no `in` or `#` command)."""
 
     def test_each_probe_in_the_final_module_is_refused(self) -> None:
         for name, probe in PROBES.items():
@@ -923,6 +932,78 @@ class AllowlistTest(VerifierCase):
             "Fib.b", 1, log=(entry(1, "pass", PROOF_B),), snapshot=mod(PROOF_A, "sorry")
         )
         self.assertEqual(self.campaign.run(), (0, HONEST))
+
+
+IN_ONLY = f"{HEADER}open Nat in\ntheorem Fib.a : True :=\n  {PROOF_A}\n"
+HONEST_STATEMENTS = (
+    f"{HEADER}theorem Fib.a : inner = index → Nat.min 1 2 = 1 :=\n"
+    "  by\n    intro h\n    conv in x => rfl\n    simp at h\n"
+    "    exact fun x => (show True from trivial)\n"
+)
+
+
+class EachCheckTest(unittest.TestCase):
+    """The allowlist and the token scan are tested alone, so neither hides behind the other."""
+
+    allowlist = staticmethod(verify_prove_journal.allowlist_refuses)
+    token_scan = staticmethod(verify_prove_journal.token_scan_refuses)
+
+    def test_open_in_on_its_own_line_is_caught_by_each_check(self) -> None:
+        self.assertTrue(self.allowlist(IN_ONLY))
+        self.assertTrue(self.token_scan(IN_ONLY))
+
+    def test_eval_command_is_caught_by_each_check(self) -> None:
+        text = f"{HEADER}#eval 1\ntheorem Fib.a : True :=\n  {PROOF_A}\n"
+        self.assertTrue(self.allowlist(text))
+        self.assertTrue(self.token_scan(text))
+
+    def test_unlisted_commands_are_caught_by_the_allowlist(self) -> None:
+        for name in ("irreducible_def", "elab_rules", "alias", "declare_syntax_cat"):
+            with self.subTest(probe=name):
+                self.assertTrue(self.allowlist(module(PROOF_A, None) + PROBES[name]))
+        for name in ("simproc_decl", "unseal"):
+            with self.subTest(probe=name):
+                self.assertTrue(self.allowlist(module(PROOF_A, None) + PROBES[name]))
+
+    def test_same_line_declarations_are_caught_by_the_token_scan(self) -> None:
+        for name in ("open-then-theorem", "open-then-instance", "open-then-def"):
+            with self.subTest(probe=name):
+                self.assertTrue(self.token_scan(module(PROOF_A, None) + PROBES[name]))
+
+    def test_honest_statements_and_bodies_pass_both_checks(self) -> None:
+        self.assertFalse(self.allowlist(HONEST_STATEMENTS))
+        self.assertFalse(self.token_scan(HONEST_STATEMENTS))
+
+    def test_euclid_style_header_passes_both_checks(self) -> None:
+        text = (
+            HEADER_PUBLIC_SECTION
+            + "set_option autoImplicit false\n\n"
+            + module(PROOF_A, PROOF_B).removeprefix(HEADER)
+        )
+        self.assertFalse(self.allowlist(text))
+        self.assertFalse(self.token_scan(text))
+
+
+class InOnlyEndToEndTest(VerifierCase):
+    def test_final_module(self) -> None:
+        self.campaign.set_final(IN_ONLY)
+        self.campaign.add_run(
+            "Fib.a",
+            1,
+            log=(entry(1, "pass", PROOF_A),),
+            snapshot=IN_ONLY.replace(PROOF_A, "sorry"),
+        )
+        self.assertEqual(
+            self.campaign.run(),
+            (
+                1,
+                [
+                    "Fib.a 1 MISMATCH unknown-decl",
+                    "final Fib.a MISMATCH unknown-decl",
+                    "completeness ok",
+                ],
+            ),
+        )
 
 
 class SnapshotExtentTest(VerifierCase):

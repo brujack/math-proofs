@@ -19,24 +19,30 @@ public section
 
 /-- For every natural number `n` there is a prime larger than `n` (Euclid, *Elements* IX.20). -/
 theorem Euclid.exists_prime_gt (n : ℕ) : ∃ p, n < p ∧ Nat.Prime p := by
-  have hne : Nat.factorial n + 1 ≠ 1 := by
-    have := Nat.factorial_pos n
-    omega
-  have hp : Nat.Prime (Nat.minFac (Nat.factorial n + 1)) := Nat.minFac_prime hne
-  refine ⟨Nat.minFac (Nat.factorial n + 1), ?_, hp⟩
-  by_contra hle
-  have hle' : Nat.minFac (Nat.factorial n + 1) ≤ n := Nat.le_of_not_lt hle
-  have hfac : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n :=
-    Nat.dvd_factorial hp.pos hle'
-  have hsucc : Nat.minFac (Nat.factorial n + 1) ∣ Nat.factorial n + 1 :=
-    Nat.minFac_dvd (Nat.factorial n + 1)
-  exact hp.not_dvd_one ((Nat.dvd_add_right hfac).mp hsucc)
+  have hfact : 0 < n.factorial := Nat.factorial_pos n
+  have hne : n.factorial + 1 ≠ 1 := by omega
+  have hprime : Nat.Prime (n.factorial + 1).minFac := Nat.minFac_prime hne
+  refine ⟨(n.factorial + 1).minFac, ?_, hprime⟩
+  by_contra hcon
+  have hle0 : (n.factorial + 1).minFac ≤ n := Nat.le_of_not_gt hcon
+  have hdvd1 : (n.factorial + 1).minFac ∣ n.factorial :=
+    Nat.dvd_factorial (Nat.minFac_pos _) hle0
+  have hdvd2 : (n.factorial + 1).minFac ∣ n.factorial + 1 := Nat.minFac_dvd _
+  have hdvd3 : (n.factorial + 1).minFac ∣ 1 := by
+    have h := Nat.dvd_sub hdvd2 hdvd1
+    rwa [Nat.add_sub_cancel_left] at h
+  have hle := Nat.le_of_dvd one_pos hdvd3
+  have h2 := hprime.two_le
+  omega
 
 /-- There are infinitely many primes (Euclid, *Elements* IX.20). -/
-theorem Euclid.infinite_primes : {p : ℕ | Nat.Prime p}.Infinite :=
-  Set.infinite_of_not_bddAbove <| not_bddAbove_iff.mpr fun n => by
-    obtain ⟨p, hp, hprime⟩ := Euclid.exists_prime_gt n
-    exact ⟨p, hprime, hp⟩
+theorem Euclid.infinite_primes : {p : ℕ | Nat.Prime p}.Infinite := by
+  intro hfin
+  obtain ⟨N, hN⟩ := hfin.bddAbove
+  obtain ⟨p, hp, hprime⟩ := Euclid.exists_prime_gt N
+  have hmem : p ∈ {q : ℕ | Nat.Prime q} := hprime
+  have hle : p ≤ N := hN hmem
+  omega
 
 /-- The statement of Mathlib's `Nat.exists_infinite_primes`, proved here without citing it. -/
 theorem Euclid.mathlib_form : type_of% @Nat.exists_infinite_primes :=

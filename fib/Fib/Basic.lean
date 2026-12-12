@@ -17,7 +17,7 @@ small checks that the statements mean what they claim.
 public section
 
 /-- The tenth Fibonacci number is `55`. -/
-theorem Fib.fib_ten : Nat.fib 10 = 55 := sorry
+theorem Fib.fib_ten : Nat.fib 10 = 55 := by decide
 
 /-- The sum of the first `n` Fibonacci numbers, plus one, is the `(n + 1)`-th Fibonacci number. -/
 theorem Fib.sum_add_one (n : ℕ) : (∑ k ∈ Finset.range n, Nat.fib k) + 1 = Nat.fib (n + 1) := sorry

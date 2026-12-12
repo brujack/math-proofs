@@ -1250,8 +1250,8 @@ class ProveLogTest(ServiceCase):
             self.assertEqual(
                 set(fields),
                 {
-                    "attempt", "outcome", "completion_tokens", "wall_s", "lookup",
-                    "names", "lookup_s",
+                    "attempt", "outcome", "completion_tokens", "wall_s", "target",
+                    "proof_sha256", "lookup", "names", "lookup_s",
                 },
             )  # fmt: skip
             self.assertEqual(fields["outcome"], "refused:build")

@@ -1,0 +1,19 @@
+qwen4:35b-a3b proves Euclid, 2026-12-11
+
+The `/prove` results that replaced the Claude-written proofs of Euclid's two
+non-trivial theorems in euclid/Euclid/Basic.lean. Worker b0d3a06b (D3),
+mathlib fc4f59e5, model qwen4:35b-a3b at reasoning_effort low.
+
+Each file is the client's JSON output (status, proof, per-attempt log) of
+
+  python3 scripts/worker_client.py prove euclid <theorem> --apply
+
+run from a checkout of master 6d71243, exists_prime_gt first, then
+infinite_primes against the file with the model's exists_prime_gt in place.
+
+Euclid.exists_prime_gt.json   closed on attempt 3 (refused:build, refused:build, pass)
+Euclid.infinite_primes.json   closed on attempt 2 (refused:build, pass)
+
+After both splices: make fidelity LIB=Euclid (fidelity: euclid ok), make build
+LIB=Euclid, make check-proofs (2 modules replayed, 13 declarations, axioms
+within {propext, Classical.choice, Quot.sound}).

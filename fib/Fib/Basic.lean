@@ -49,7 +49,9 @@ theorem Fib.coprime_succ (n : ℕ) : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1)) :
   | succ n ih => exact Fib.coprime_step n ih
 
 /-- The coprimality statement in the form of its Mathlib counterpart. -/
-theorem Fib.coprime_mathlib_form : type_of% @Nat.fib_coprime_fib_succ := sorry
+theorem Fib.coprime_mathlib_form : type_of% @Nat.fib_coprime_fib_succ := by
+  intro n
+  exact Fib.coprime_succ n
 
 /-- The third and sixth Fibonacci numbers are not coprime. -/
 theorem Fib.not_coprime_three_six : ¬ Nat.Coprime (Nat.fib 3) (Nat.fib 6) := sorry

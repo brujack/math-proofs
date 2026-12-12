@@ -3,7 +3,9 @@ module
 public import Mathlib.Data.Nat.Prime.Infinite
 public import Mathlib.Data.Nat.PrimeFin
 public import Mathlib.Data.Set.Finite.Basic
+import Mathlib.Algebra.Order.ZeroLEOne
 import Mathlib.Data.Nat.Factorial.Basic
+import Mathlib.Data.Nat.Prime.Defs
 import Mathlib.Data.Set.Finite.Lattice
 import Mathlib.Tactic.NormNum.Prime
 
@@ -11,7 +13,7 @@ import Mathlib.Tactic.NormNum.Prime
 # Euclid's theorem
 
 There are infinitely many primes, proved by the `n! + 1` argument (written
-`Nat.factorial n + 1` below): the least prime factor of `n! + 1` is a prime above `n`.
+`n.factorial + 1` below): the least prime factor of `n! + 1` is a prime above `n`.
 Nothing here cites Mathlib's own proof.
 -/
 

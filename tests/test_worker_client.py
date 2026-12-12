@@ -638,8 +638,15 @@ class SelftestTest(ClientCase):
         self.assertEqual(
             (real["project"], real["theorem"]), ("euclid", "Euclid.exists_prime_gt")
         )
-        self.assertTrue(real["candidate"].startswith("by\n  have hne"))
-        self.assertIn("exact hp.not_dvd_one", real["candidate"])
+        # The real proof is whatever body follows the signature in the file, so a
+        # replaced proof (2026-12-11: qwen4's) needs no edit here.
+        signature = (
+            "theorem Euclid.exists_prime_gt (n : ℕ) : ∃ p, n < p ∧ Nat.Prime p :="
+        )
+        basic = (EUCLID / "Euclid" / "Basic.lean").read_text("utf-8")
+        self.assertTrue(real["candidate"].startswith("by\n"))
+        self.assertIn(f"{signature} {real['candidate']}", basic)
+        self.assertNotIn("sorry", real["candidate"])
         self.assertNotIn("Euclid.infinite_primes", real["candidate"])
 
     def test_does_not_require_model_reachable(self) -> None:

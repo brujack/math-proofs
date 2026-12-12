@@ -38,7 +38,9 @@ theorem Fib.sum_five : (∑ k ∈ Finset.range 5, Nat.fib k) + 1 = Nat.fib 6 := 
 
 /-- If two consecutive Fibonacci numbers are coprime, so are the next two. -/
 theorem Fib.coprime_step (n : ℕ) (h : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1))) :
-    Nat.Coprime (Nat.fib (n + 1)) (Nat.fib (n + 2)) := sorry
+    Nat.Coprime (Nat.fib (n + 1)) (Nat.fib (n + 2)) := by
+  rw [Nat.fib_add_two, Nat.add_comm (Nat.fib n) (Nat.fib (n + 1))]
+  exact Nat.coprime_self_add_right.mpr (Nat.coprime_comm.mp h)
 
 /-- Consecutive Fibonacci numbers are coprime. -/
 theorem Fib.coprime_succ (n : ℕ) : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1)) := sorry

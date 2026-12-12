@@ -1690,3 +1690,100 @@ class RealProbeTest(PipelineCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- the citation ban, the forbidden feedback and the token limit (E R15, R16, R17) -----
+
+BANNED_PREFIX = "Banned in this project: a proof must not cite, or use anything that reaches, any of: "
+BANNED_FEEDBACK = (
+    "Banned constant reached: the proof uses a constant on the banned list, directly or "
+    "through a lemma that does; prove it another way."
+)
+
+
+class BannedLineTest(unittest.TestCase):
+    """R15: build_prompt names the request's banned constants after the rules."""
+
+    def prompt(self, forbidden: str | None) -> str:
+        files = fixture_files("Main")
+        if forbidden is None:
+            del files["forbidden.json"]
+        else:
+            files["forbidden.json"] = forbidden
+        return lean_worker.build_prompt(request(files, candidate=None))
+
+    def test_two_names_are_sorted_and_backticked_on_their_own_line(self) -> None:
+        text = self.prompt(
+            json.dumps({"forbidden": {"Nat.zeta": "A", "Nat.alpha": "B"}})
+        )
+        self.assertIn(f"{RULES}\n{BANNED_PREFIX}`Nat.alpha`, `Nat.zeta`.", text)
+
+    def test_an_empty_list_gives_no_line(self) -> None:
+        self.assertNotIn("Banned in this project", self.prompt('{"forbidden": {}}'))
+
+    def test_a_missing_file_gives_no_line(self) -> None:
+        self.assertNotIn("Banned in this project", self.prompt(None))
+
+    def test_a_malformed_file_gives_no_line(self) -> None:
+        for bad in ("not json", "[]", '{"forbidden": 3}', '{"other": {}}'):
+            with self.subTest(bad=bad):
+                self.assertNotIn("Banned in this project", self.prompt(bad))
+
+
+class ForbiddenFeedbackAndTokenLimitTest(ServiceCase):
+    """R16 and R17 through the prove loop, with the pipeline calls stubbed."""
+
+    def prompt(self, n: int) -> str:
+        return "".join(m["content"] for m in self.model.calls[n - 1]["messages"])
+
+    def test_a_forbidden_refusal_is_prefixed_with_the_banned_line(self) -> None:
+        self.model.reply = lambda n, _p: completion(
+            fenced("by x") if n == 1 else "none"
+        )
+        self.stub_pipeline(
+            lambda _c: {
+                "status": "refused",
+                "step": "forbidden",
+                "detail": "candidate: X: reaches Nat.foo",
+            }
+        )
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertIn(
+            f"```lean\nby x\n```\n{BANNED_FEEDBACK}\ncandidate: X: reaches Nat.foo",
+            self.prompt(2),
+        )
+
+    def test_another_refusal_is_not_prefixed(self) -> None:
+        self.model.reply = lambda n, _p: completion(
+            fenced("by x") if n == 1 else "none"
+        )
+        self.stub_pipeline(outcome=build_refusal("FB-ONE"))
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertNotIn("Banned constant reached", self.prompt(2))
+
+    def test_a_reply_at_the_token_limit_says_so(self) -> None:
+        limit = lean_worker.load_settings().max_tokens
+        self.model.reply = lambda n, _p: completion(
+            "thinking forever" if n == 1 else "none", tokens=limit
+        )
+        self.stub_pipeline()
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertIn(
+            f"Your previous attempt ended `no_proof`:\nthe reply reached the {limit}-token "
+            "limit without a proof; reply with a short proof in one ```lean block",
+            self.prompt(2),
+        )
+
+    def test_a_reply_under_the_token_limit_keeps_the_old_detail(self) -> None:
+        limit = lean_worker.load_settings().max_tokens
+        self.model.reply = lambda n, _p: completion(
+            "thinking forever" if n == 1 else "none", tokens=limit - 1
+        )
+        self.stub_pipeline()
+        self.serve()
+        self.call("POST", "/prove", self.prove_body(2))
+        self.assertIn("the reply held no ```lean block", self.prompt(2))
+        self.assertNotIn("-token limit", self.prompt(2))

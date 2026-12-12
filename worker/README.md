@@ -94,6 +94,12 @@ Runs one Lean file through the same sandbox the pipeline uses. It prints whether
 
 Every attempt's prompt ends its first part with the rules: "Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the `theorem` line or its signature. A tactic proof starts with `by`."
 
+When the request's `forbidden.json` lists constants, the rules are followed by a line of their own: "Banned in this project: a proof must not cite, or use anything that reaches, any of: `A`, `B`." The names are sorted and each is in backticks. A `forbidden.json` that is absent, malformed or empty adds no line.
+
+A `refused:forbidden` attempt's feedback, as the next prompt carries it, starts with the line "Banned constant reached: the proof uses a constant on the banned list, directly or through a lemma that does; prove it another way." and then the refusal's own feedback or detail.
+
+A reply with no ```lean block whose `completion_tokens` reached the configured `max_tokens` has the `no_proof` detail "the reply reached the <max_tokens>-token limit without a proof; reply with a short proof in one ```lean block" instead of "the reply held no ```lean block". The next prompt carries it as it carries any `no_proof` detail.
+
 Once any attempt has produced a proof, every later prompt adds "Your previous proof (the error positions refer to it spliced in place of `sorry`):", the most recent such proof in a ```lean block, and the feedback of the attempt that produced it. When the attempt just before produced no proof (`no_proof` or `model_error`), the prompt also keeps a "Your previous attempt ended `<outcome>`" line with that attempt's own outcome and detail. The prompt ends with "Fix it."
 
 ### The header strip

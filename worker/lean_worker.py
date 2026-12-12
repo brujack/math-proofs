@@ -326,6 +326,10 @@ PROMPT_RULES = (
     "Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the "
     "`theorem` line or its signature. A tactic proof starts with `by`."
 )
+BANNED_FEEDBACK = (
+    "Banned constant reached: the proof uses a constant on the banned list, directly or "
+    "through a lemma that does; prove it another way."
+)
 PROOF_HEADER = (
     "Your previous proof (the error positions refer to it spliced in place of `sorry`):"
 )
@@ -357,14 +361,32 @@ def strip_header(proof: str, theorem: str) -> str:
     return proof
 
 
+def banned_line(files: dict[str, str]) -> str:
+    """R15: the line naming the request's banned constants, or "" when the request's
+    `forbidden.json` is absent, malformed or lists none."""
+    try:
+        names = sorted(json.loads(files["forbidden.json"])["forbidden"])
+    except (KeyError, ValueError, TypeError):
+        return ""
+    if not names or not all(isinstance(n, str) for n in names):
+        return ""
+    listed = ", ".join(f"`{n}`" for n in names)
+    return (
+        "Banned in this project: a proof must not cite, or use anything that reaches, "
+        f"any of: {listed}."
+    )
+
+
 def build_prompt(
     request: Json,
     previous: tuple[str, str] | None = None,
     last_proof: tuple[str, str] | None = None,
+    banned: str | None = None,
 ) -> str:
     """The module's file, the theorem and the rules; after the first attempt that produced
     a proof, that proof (the most recent) with the feedback of the attempt that produced
-    it; and, when the attempt just before produced no proof, its outcome and detail."""
+    it; and, when the attempt just before produced no proof, its outcome and detail.
+    `banned` is the precomputed banned-constants line ("" for none); None derives it."""
     files = cast(dict[str, str], request["files"])
     module = cast(str, request["module"])
     source = files[module.replace(".", "/") + ".lean"]
@@ -374,6 +396,10 @@ def build_prompt(
         "Reply with only the proof, the text that replaces `sorry` after `:=`, "
         f"in one ```lean block.\n\n{PROMPT_RULES}"
     )
+    if banned is None:
+        banned = banned_line(files)
+    if banned:
+        text += f"\n{banned}"
     if last_proof is None and previous is None:
         return text
     if last_proof is not None:
@@ -515,15 +541,25 @@ class ProveRun:
     _last_proof: tuple[str, str] | None = field(default=None, init=False)
 
     _forbidden: list[str] = field(default_factory=list, init=False)
+    _banned: str = field(default="", init=False)
 
     def __post_init__(self) -> None:
         files = cast(dict[str, str], self.request["files"])
         self._forbidden = list(json.loads(files["forbidden.json"])["forbidden"])
+        self._banned = banned_line(files)
 
-    def _judge(self, text: str) -> Judged:
+    def _judge(self, text: str, tokens: int) -> Judged:
         extracted = extract_proof(text)
         if extracted is None:
-            return Judged("no_proof", None, None, "the reply held no ```lean block")
+            limit = self.model.settings.max_tokens
+            if tokens >= limit:
+                detail = (
+                    f"the reply reached the {limit}-token limit without a proof; "
+                    "reply with a short proof in one ```lean block"
+                )
+            else:
+                detail = "the reply held no ```lean block"
+            return Judged("no_proof", None, None, detail)
         proof = strip_header(extracted, cast(str, self.request["theorem"]))
         if not proof:
             return Judged("no_proof", None, None, "the reply held no proof after `:=`")
@@ -546,6 +582,8 @@ class ProveRun:
         feedback = checked.feedback
         if feedback is None:
             feedback = _capped(result.get("detail", ""))
+        if result["step"] == "forbidden":
+            feedback = f"{BANNED_FEEDBACK}\n{feedback}"
         return Judged(
             f"refused:{result['step']}",
             proof,
@@ -570,10 +608,10 @@ class ProveRun:
         tokens = 0
         try:
             previous, last_proof = self._snapshot()
-            prompt = build_prompt(self.request, previous, last_proof)
+            prompt = build_prompt(self.request, previous, last_proof, self._banned)
             done = self.model.complete(self.job, prompt, number)
             tokens = done.completion_tokens
-            judged = self._judge(done.text)
+            judged = self._judge(done.text, tokens)
         except ModelError as exc:
             log.warning("attempt %d: %s", number, exc)
             judged = Judged("model_error", None, None, str(exc))

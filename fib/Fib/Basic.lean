@@ -54,7 +54,7 @@ theorem Fib.coprime_mathlib_form : type_of% @Nat.fib_coprime_fib_succ := by
   exact Fib.coprime_succ n
 
 /-- The third and sixth Fibonacci numbers are not coprime. -/
-theorem Fib.not_coprime_three_six : ¬ Nat.Coprime (Nat.fib 3) (Nat.fib 6) := sorry
+theorem Fib.not_coprime_three_six : ¬ Nat.Coprime (Nat.fib 3) (Nat.fib 6) := by decide
 
 /-- The Fibonacci number at the gcd of `m` and `n` is the gcd of their Fibonacci numbers. -/
 theorem Fib.fib_gcd (m n : ℕ) : Nat.fib (Nat.gcd m n) = Nat.gcd (Nat.fib m) (Nat.fib n) := sorry

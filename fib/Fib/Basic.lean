@@ -28,7 +28,10 @@ theorem Fib.sum_add_one (n : ℕ) : (∑ k ∈ Finset.range n, Nat.fib k) + 1 = 
     omega
 
 /-- The sum statement in the form of its Mathlib counterpart. -/
-theorem Fib.sum_mathlib_form : type_of% @Nat.fib_succ_eq_succ_sum := sorry
+theorem Fib.sum_mathlib_form : type_of% @Nat.fib_succ_eq_succ_sum := by
+  intro n
+  have h := Fib.sum_add_one n
+  omega
 
 /-- The first five Fibonacci numbers sum to one less than the sixth. -/
 theorem Fib.sum_five : (∑ k ∈ Finset.range 5, Nat.fib k) + 1 = Nat.fib 6 := sorry

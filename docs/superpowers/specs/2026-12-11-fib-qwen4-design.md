@@ -89,6 +89,11 @@ PR1 is tested in `tests/test_worker_service.py` (shard `worker-service`): the jo
 - **N4.** No challenge statement is changed to make a proof or a comparison pass.
 - **N5.** No comment, docstring or statement in `fib/` sent to the model states a proof method or a proof step; helper lemma statements are the one exception, each disclosed under R6 and R9.
 
+
+## Amendments
+
+- N2 -> PR1 changes only `worker/lean_worker.py`, `tests/test_worker_service.py`, `worker/README.md`, `scripts/verify_prove_journal.py`, `tests/test_verify_prove_journal.py`, `tests/ci_shards.json` and the `CLAUDE.md` layout line naming the new script, with the same line in `AGENTS.md`, which mirrors `CLAUDE.md`. PR2 changes nothing under `worker/`, `scripts/` or `euclid/`, apart from the `worker/README.md` section of R9. — the plan's non-goal check: `AGENTS.md` mirrors `CLAUDE.md` after its header, so the layout line changes in both.
+
 ## Multi-Lens Review
 
 Reviewed at commit: `15c6ac3` (round 1, before revision)

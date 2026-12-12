@@ -17,3 +17,11 @@ Euclid.infinite_primes.json   closed on attempt 2 (refused:build, pass)
 After both splices: make fidelity LIB=Euclid (fidelity: euclid ok), make build
 LIB=Euclid, make check-proofs (2 modules replayed, 13 declarations, axioms
 within {propext, Classical.choice, Quot.sound}).
+
+What the model was shown: the worker puts the whole module source in the
+prompt, the target's body replaced by sorry. For both runs that source held
+the module docstring "proved by the `n! + 1` argument ...: the least prime
+factor of `n! + 1` is a prime above `n`", which states the proof idea, and
+for infinite_primes also the proved exists_prime_gt above it. The proofs'
+text is the model's own; the method was in its input. These are not unaided
+proofs.

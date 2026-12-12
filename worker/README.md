@@ -189,7 +189,7 @@ Pass the `names` from the log entry as separate arguments, `!` included. If `lak
 
 ## The model as a Lean prover
 
-Before D3 the worker's model had not proved a non-trivial theorem on its own. In D's acceptance run (V6), `/prove` left both of Euclid's non-trivial theorems, `Euclid.exists_prime_gt` and `Euclid.infinite_primes`, `open` after 8 attempts each, and the first proofs merged in `euclid/` were written by a Claude session. Since 2026-12-11 both are the model's own: `prove euclid <theorem> --apply` on the deployed D3 worker closed `exists_prime_gt` on attempt 3 and `infinite_primes` on attempt 2, and those proofs replaced the Claude-written ones (`docs/superpowers/specs/2026-12-11-euclid-qwen4/`).
+Before D3 the worker's model had not proved a non-trivial theorem on its own. In D's acceptance run (V6), `/prove` left both of Euclid's non-trivial theorems, `Euclid.exists_prime_gt` and `Euclid.infinite_primes`, `open` after 8 attempts each, and the first proofs merged in `euclid/` were written by a Claude session. Since 2026-12-11 both are the model's own: `prove euclid <theorem> --apply` on the deployed D3 worker closed `exists_prime_gt` on attempt 3 and `infinite_primes` on attempt 2, and those proofs replaced the Claude-written ones (`docs/superpowers/specs/2026-12-11-euclid-qwen4/`). The proof text is the model's, but not unaided: the prompt carries the whole module source, and the module docstring states the proof idea (the least prime factor of `n! + 1` is a prime above `n`).
 
 What the model gets wrong, from the 2026-12-10 runs on Euclid (`qwen4:35b-a3b`, `reasoning_effort: low`):
 

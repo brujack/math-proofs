@@ -82,7 +82,26 @@ theorem Fib.gcd_mul_fib_succ (m k : ℕ) :
 
 /-- Adding `m` to the index leaves the gcd with the `m`-th Fibonacci number unchanged. -/
 theorem Fib.gcd_add_self (m n : ℕ) :
-    Nat.gcd (Nat.fib m) (Nat.fib (n + m)) = Nat.gcd (Nat.fib m) (Nat.fib n) := sorry
+    Nat.gcd (Nat.fib m) (Nat.fib (n + m)) = Nat.gcd (Nat.fib m) (Nat.fib n) := by
+  have key : ∀ a b k : ℕ, Nat.gcd a (a * k + b) = Nat.gcd a b := by
+    intro a b k
+    apply Nat.dvd_antisymm
+    · have h1 : Nat.gcd a (a * k + b) ∣ a := Nat.gcd_dvd_left _ _
+      have h2 : Nat.gcd a (a * k + b) ∣ a * k + b := Nat.gcd_dvd_right _ _
+      have h3 : Nat.gcd a (a * k + b) ∣ a * k := h1.mul_right k
+      have h4 : Nat.gcd a (a * k + b) ∣ b := by
+        have h := Nat.dvd_sub h2 h3
+        rwa [Nat.add_sub_cancel_left] at h
+      exact Nat.dvd_gcd h1 h4
+    · exact Nat.dvd_gcd (Nat.gcd_dvd_left a b)
+        (Nat.dvd_add ((Nat.gcd_dvd_left a b).mul_right k) (Nat.gcd_dvd_right a b))
+  cases n with
+  | zero => simp
+  | succ j =>
+    rw [show j + 1 + m = m + j + 1 by omega, Nat.fib_add m j,
+      key (Nat.fib m) (Nat.fib (m + 1) * Nat.fib (j + 1)) (Nat.fib j),
+      Nat.mul_comm (Nat.fib (m + 1)) (Nat.fib (j + 1))]
+    exact Fib.gcd_mul_fib_succ m (Nat.fib (j + 1))
 
 /-- Adding any multiple of `m` to the index leaves the gcd with the `m`-th Fibonacci number
 unchanged. -/

@@ -29,6 +29,10 @@ PROOF_A = "by trivial"
 PROOF_B = "by simp"
 HEADER = "import Mathlib\n\n"
 HEADER_PUBLIC_SECTION = "module\n\npublic import Mathlib\n\n/-! the module docstring -/\n\npublic section\n\n"
+HEADER_DOC_LAST = "import Mathlib\n\n/-! the module docstring -/\n\n"
+HEADER_STRING_THEN_DOC = (
+    'import Mathlib\n\nset_option linter.x "/-!"\n\n/-! the real docstring -/\n\n'
+)
 HEADER_SET_OPTION = "import Mathlib\n\nset_option autoImplicit false\n\n"
 
 
@@ -104,6 +108,7 @@ class Campaign:
         response: str | None = None,
         mid_event: str | None = None,
         journal: bool = True,
+        target: str | None = None,
     ) -> None:
         if snapshot is None:
             snapshot = (
@@ -122,10 +127,11 @@ class Campaign:
         Path(stem + ".module.lean").write_text(snapshot, "utf-8")
         self.runs.append(f"{theorem} {n} rc={rc}")
         if journal:
-            self.events += [attempt_message(theorem, item) for item in log]
+            key = target or theorem
+            self.events += [attempt_message(key, item) for item in log]
             if mid_event:
                 self.events.append(mid_event)
-            self.events.append(job_message(theorem, status, sha(snapshot), len(log)))
+            self.events.append(job_message(key, status, sha(snapshot), len(log)))
 
     def honest(self) -> None:
         self.add_run(
@@ -848,6 +854,15 @@ PROBES = {
     "local-instance": "@[simp] local instance : Inhabited Nat := ⟨0⟩",
     "structure": "structure H where\n  p : True := by trivial",
     "macro": 'macro "fib_tac" : tactic => `(tactic| trivial)',
+    "open-then-theorem": "open Nat theorem Fib.helper : True := by trivial",
+    "set_option-then-theorem": (
+        "set_option autoImplicit false theorem Fib.helper : True := by trivial"
+    ),
+    "variable-then-theorem": "variable (n : Nat) theorem Fib.helper : True := by trivial",
+    "namespace-then-theorem": "namespace Fib theorem helper : True := by trivial\nend Fib",
+    "open-then-instance": "open Nat instance : Inhabited Nat := ⟨0⟩",
+    "open-then-def": "open Nat def Fib.k : Nat := 1",
+    "in-on-continuation-line": "open Nat\n  in theorem Fib.helper : True := by trivial",
     "run_cmd": 'run_cmd Lean.logInfo m!"x"',
 }
 
@@ -957,8 +972,39 @@ class SnapshotExtentTest(VerifierCase):
     def test_public_section_header_survives_the_removal(self) -> None:
         self.assertEqual(self._helper_first(HEADER_PUBLIC_SECTION), self.EXPECTED)
 
+    def test_module_docstring_directly_before_the_helper_survives(self) -> None:
+        self.assertEqual(self._helper_first(HEADER_DOC_LAST), self.EXPECTED)
+
+    def test_slash_dash_bang_inside_a_string_is_not_a_docstring(self) -> None:
+        self.assertEqual(self._helper_first(HEADER_STRING_THEN_DOC), self.EXPECTED)
+
     def test_set_option_header_survives_the_removal(self) -> None:
         self.assertEqual(self._helper_first(HEADER_SET_OPTION), self.EXPECTED)
+
+
+class JournalKeyTest(VerifierCase):
+    """The worker logs targets capped at 200 characters and backslash-escaped."""
+
+    def _single(self, name: str, key: str) -> tuple[int, list[str]]:
+        self.campaign.set_final(f"{HEADER}theorem {name} : True :=\n  {PROOF_A}\n")
+        snapshot = f"{HEADER}theorem {name} : True :=\n  sorry\n"
+        self.campaign.add_run(
+            name, 1, log=(entry(1, "pass", PROOF_A),), snapshot=snapshot, target=key
+        )
+        return self.campaign.run()
+
+    def test_name_longer_than_the_cap_matches_its_capped_journal_target(self) -> None:
+        name = "Fib." + "t" * 210
+        self.assertEqual(
+            self._single(name, name[:200]),
+            (0, [f"{name} 1 ok", f"final {name} ok", "completeness ok"]),
+        )
+
+    def test_non_ascii_name_matches_its_escaped_journal_target(self) -> None:
+        self.assertEqual(
+            self._single("Fib.é", "Fib.\\xe9"),
+            (0, ["Fib.é 1 ok", "final Fib.é ok", "completeness ok"]),
+        )
 
 
 class MoreUnreadableInputTest(ExitCodeCase):

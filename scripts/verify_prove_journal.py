@@ -23,24 +23,22 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SORRY = "sorry"
+BUSY_ECHO_CAP = 200
 NO_REQUEST_RCS = frozenset({2, 5, 7, 8})
 LISTENING = re.compile(r"^lean worker (\S+) listening on")
 THEOREM = re.compile(
     r"(?m)^(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|nonrec)[ \t]+)*"
-    r"theorem[ \t]+([A-Za-z_][A-Za-z0-9_'.]*)"
+    r"theorem[ \t]+([^\W\d][\w'.]*)"
 )
-DECL_KEYWORD = re.compile(
-    r"(?m)^[ \t]*(?:@\[[^\]\n]*\][ \t]*)*"
-    r"(?:(?:private|protected|public|scoped|local|noncomputable|nonrec|partial|unsafe)[ \t]+)*"
-    r"(?:theorem|lemma|def|abbrev|instance|opaque|example|axiom)\b"
+WORD_EDGE = r"[\w.'«»]"
+THEOREM_WORD = re.compile(rf"(?<!{WORD_EDGE})theorem(?!{WORD_EDGE})")
+DECLARATION_WORDS = re.compile(
+    rf"(?<!{WORD_EDGE})(?:lemma|def|abbrev|instance|opaque|example|axiom|structure|class"
+    r"|inductive|macro|macro_rules|syntax|elab|notation|infix|infixl|infixr|prefix|postfix"
+    r"|attribute|export|universe|include|initialize|builtin_initialize|deriving|mutual"
+    rf"|run_cmd|run_tac)(?!{WORD_EDGE})"
 )
-# The only commands allowed in column 0 besides a theorem; none may carry an `in` prefix.
-MODULE_COMMAND = re.compile(
-    r"(?:module|(?:public\s+)?import\b.*|open\b.*|namespace\b.*|end(?:\s+\S+)?"
-    r"|(?:(?:public|noncomputable)\s+)*section(?:\s+\S+)?|variable\b.*|set_option\b.*)\s*"
-)
-IN_TOKEN = re.compile(r"(?:^|\s)in(?:\s|$)")
-MODULE_DOC = re.compile(r"/-!.*?-/", re.DOTALL)
+IN_OR_HASH_COMMAND = re.compile(rf"(?<!{WORD_EDGE})in(?!{WORD_EDGE})|#[A-Za-z]")
 JOURNAL_LINE = re.compile(
     r"^\S+ \S+ \S+\[\d+\]: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} INFO (?P<msg>.*)$"
 )
@@ -54,6 +52,12 @@ def _worker_client():
     from scripts import worker_client
 
     return worker_client
+
+
+def journal_key(name: str) -> str:
+    """`name` as the worker's journal prints it: capped at BUSY_ECHO_CAP (200) characters
+    and backslash-escaped (its `_log_text`, before shell quoting)."""
+    return name[:BUSY_ECHO_CAP].encode("unicode_escape").decode("ascii")
 
 
 def sha256(text: str) -> str:
@@ -81,25 +85,25 @@ def theorem_decls(text: str) -> list[tuple[str, int]]:
     return [(m.group(1), m.start()) for m in THEOREM.finditer(code_view(text))]
 
 
-def _plain_command(line: str) -> bool:
-    return bool(MODULE_COMMAND.fullmatch(line)) and not IN_TOKEN.search(line)
-
-
 def has_unknown_decl(text: str) -> bool:
-    """True when something other than a column-0 `theorem` or a plain module command
-    could carry a proof nothing here checks: any other column-0 command (def, lemma,
-    structure, macro, `open .. in`, ...), or a declaration keyword anywhere else."""
+    """True when the module could hold a proof nothing here checks. Token scan over the
+    code view (comments and strings blanked): the `theorem` words must number exactly the
+    column-0 THEOREM declarations (an indented, prefixed or same-line `theorem` is
+    refused), and none of lemma, def, instance, structure, macro, ... may occur anywhere.
+    Outside theorem bodies (masked to `sorry`, since tactics use `in`) neither `in` nor a
+    `#` command may occur, which also catches `open X in theorem ...` on one or two lines.
+    Fail-closed costs: a statement using `in` (`∑ k in s`) is refused, and so is any
+    module using one of those words in a statement or header."""
     view = code_view(text)
-    theorems = {m.start() for m in THEOREM.finditer(view)}
-    if {m.start() for m in DECL_KEYWORD.finditer(view)} != theorems:
+    if len(THEOREM_WORD.findall(view)) != len(THEOREM.findall(view)):
         return True
-    offset = 0
-    for line in view.split("\n"):
-        in_column_zero = bool(line.strip()) and not line[0].isspace()
-        if in_column_zero and offset not in theorems and not _plain_command(line):
-            return True
-        offset += len(line) + 1
-    return False
+    if DECLARATION_WORDS.search(view):
+        return True
+    masked = view
+    for span in reversed([body_span(text, name) for name in theorem_names(text)]):
+        if span is not None:
+            masked = masked[: span[0]] + SORRY + masked[span[1] :]
+    return IN_OR_HASH_COMMAND.search(masked) is not None
 
 
 def namespace_prefix(text: str) -> str:
@@ -124,15 +128,30 @@ def mask_bodies(text: str) -> str:
     return text
 
 
+def comment_end(text: str, start: int) -> int:
+    """End of the (nested) block comment that opens at `start`."""
+    depth, at = 1, start + 2
+    while depth and at < len(text):
+        opener, closer = text.find("/-", at), text.find("-/", at)
+        if closer == -1:
+            return len(text)
+        if opener != -1 and opener < closer:
+            depth, at = depth + 1, opener + 2
+        else:
+            depth, at = depth - 1, closer + 2
+    return at
+
+
 def first_cut(text: str, decl_start: int) -> int:
     """Where removing the module's first theorem starts: just after the last code before
     its declaration (the code view blanks its docstring and comments, so they go with it),
-    or after a module docstring `/-! .. -/` if that comes later."""
+    or after a module docstring `/-! .. -/` if that comes later. A `/-!` counts only where
+    the code view is blank, so one inside a string literal does not."""
     view = code_view(text)
     start = len(view[:decl_start].rstrip())
-    for doc in MODULE_DOC.finditer(text):
-        if doc.end() <= decl_start and not view[doc.start() : doc.end()].strip():
-            start = max(start, doc.end())
+    for opener in re.finditer(r"/-!", text):
+        if opener.start() < decl_start and view[opener.start()] == " ":
+            start = max(start, min(comment_end(text, opener.start()), decl_start))
     return start
 
 
@@ -177,7 +196,7 @@ class Journal:
     def pass_hashes(self, theorem: str) -> set[str]:
         return {
             m.get("proof_sha256", "")
-            for job in self.jobs.get(theorem, [])
+            for job in self.jobs.get(journal_key(theorem), [])
             for m in job.messages
             if m.get("outcome") == "pass"
         }
@@ -413,9 +432,10 @@ def run_verdicts(runs: list[Run], ctx: Context) -> RunResults:
         elif is_no_request(run, ctx.evidence):
             out.verdicts.append(Verdict(label, "no-request"))
         else:
-            jobs = ctx.journal.jobs.get(run.theorem, [])
-            at = out.used.get(run.theorem, 0)
-            out.used[run.theorem] = at + 1
+            key = journal_key(run.theorem)
+            jobs = ctx.journal.jobs.get(key, [])
+            at = out.used.get(key, 0)
+            out.used[key] = at + 1
             found = at < len(jobs)
             out.all_matched = out.all_matched and found
             result = check_run(run, jobs[at], ctx) if found else "MISMATCH no-job"
@@ -450,11 +470,13 @@ def completeness(ctx: Context, results: RunResults, empty: bool) -> Verdict:
     elif not results.all_matched:
         reason = "run-without-job"
     elif any(
-        t.startswith(ctx.prefix) and used.get(t, 0) < len(jobs)
+        t.startswith(journal_key(ctx.prefix)) and used.get(t, 0) < len(jobs)
         for t, jobs in journal.jobs.items()
     ):
         reason = "unmatched-job"
-    elif any(s.get("target", "").startswith(ctx.prefix) for s in journal.strays):
+    elif any(
+        s.get("target", "").startswith(journal_key(ctx.prefix)) for s in journal.strays
+    ):
         reason = "stray-attempt"
     else:
         return Verdict("completeness", "ok")

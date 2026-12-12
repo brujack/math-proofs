@@ -36,6 +36,10 @@ theorem Fib.sum_mathlib_form : type_of% @Nat.fib_succ_eq_succ_sum := by
 /-- The first five Fibonacci numbers sum to one less than the sixth. -/
 theorem Fib.sum_five : (∑ k ∈ Finset.range 5, Nat.fib k) + 1 = Nat.fib 6 := by decide
 
+/-- If two consecutive Fibonacci numbers are coprime, so are the next two. -/
+theorem Fib.coprime_step (n : ℕ) (h : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1))) :
+    Nat.Coprime (Nat.fib (n + 1)) (Nat.fib (n + 2)) := sorry
+
 /-- Consecutive Fibonacci numbers are coprime. -/
 theorem Fib.coprime_succ (n : ℕ) : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1)) := sorry
 

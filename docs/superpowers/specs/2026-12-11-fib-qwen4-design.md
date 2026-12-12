@@ -111,13 +111,13 @@ Reviewed at commit: `dea7559` (after the round-1 revision)
 
 Finding: V3 checked one direction only (every saved entry is in the journal), so dropped runs went unseen and the "unaided after two runs" claim rested on an unchecked count. Measured: the journal for 2026-12-11 holds 8 `POST /prove` requests after the 17:24 `listening` line, while the Euclid evidence holds 2 (the other 6 are D3's V2 runs, kept in `2026-12-11-d3-verification/`), and V3 as written could not tell that from cherry-picking. Fix proposed: compare counts over the whole window, both ways, and refuse a `listening` line inside it.
 Assumption: that `qwen4:35b-a3b` closes `Fib.fib_gcd` in two unaided runs or with depth-1 helpers no finer than Mathlib's two; settled by the first two §2.4 runs.
-Disposition:
+Disposition: Addressed (operator, 2026-12-11: "Addressed"): §2.6 and V3 check completeness over the whole window (`POST /prove` count equals `runs.txt` lines, every attempt line inside a run's window, no `listening` line).
 
 #### Ergonomics (round 2)
 
 Finding: V3 as a hand comparison of about 20 to 100 log entries against the journal would be skimmed, and `runs.txt` is UTC while the journal shows local time (5 h off). Proposed a `verify.sh.txt` the operator runs once, printing one verdict per run plus a completeness verdict. Premise checked: the journal line's `wall_s` is the same rounded value as the JSON's; `bruce` reads the journal without sudo; retention reaches 2026-10-07.
 Assumption: that the operator will carry out V3 himself rather than skim it; settled by asking him whether he wants a script.
-Disposition:
+Disposition: Addressed (operator, 2026-12-11: "Addressed"): V3 is `verify.sh.txt`, run once by the operator, one verdict per run plus `completeness`, UTC times passed to `journalctl`.
 
 #### Risk (round 2)
 

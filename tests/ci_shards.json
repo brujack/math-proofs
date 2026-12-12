@@ -30,6 +30,7 @@
     "test_project_readmes.py",
     "test_render_project_files.py",
     "test_root_pyright_scope.py",
+    "test_verify_prove_journal.py",
     "test_worker_client.py",
     "test_worker_hygiene.py",
     "test_worker_sandbox.py",

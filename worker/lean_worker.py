@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import hashlib
 import http.client
 import json
 import logging
@@ -576,12 +577,14 @@ class ProveRun:
             self.job.cancel()
         wall_s = round(time.monotonic() - started, 3)
         log.info(
-            "prove attempt=%d outcome=%s completion_tokens=%d wall_s=%s lookup=%s "
-            "names=%s lookup_s=%s",
+            "prove attempt=%d outcome=%s completion_tokens=%d wall_s=%s target=%s "
+            "proof_sha256=%s lookup=%s names=%s lookup_s=%s",
             number,
             judged.outcome,
             tokens,
             wall_s,
+            shlex.quote(str(self.request.get("theorem"))),
+            _sha256_or_none(judged.proof),
             shlex.quote(judged.lookup),
             shlex.quote(",".join(judged.names)),
             judged.lookup_s,
@@ -619,6 +622,31 @@ class ProveRun:
 
 
 # --- the service -------------------------------------------------------------------
+
+
+def _sha256_or_none(text: str | None) -> str:
+    return "none" if text is None else hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _module_sha256(request: Json) -> str:
+    """The sha256 of the module text the model is shown, or `none` when the request does
+    not carry it; it runs in a finally, so it must not raise on a malformed request."""
+    files, module = request.get("files"), request.get("module")
+    if not isinstance(files, dict) or not isinstance(module, str):
+        return "none"
+    text = files.get(module.replace(".", "/") + ".lean")
+    return _sha256_or_none(text if isinstance(text, str) else None)
+
+
+def _log_job(request: Json, status: str, attempts: int) -> None:
+    """One line per /prove job, from a finally: binds theorem, module and outcome."""
+    log.info(
+        "prove job target=%s status=%s module_sha256=%s attempts=%d",
+        shlex.quote(str(request.get("theorem"))),
+        status,
+        _module_sha256(request),
+        attempts,
+    )
 
 
 def _refused(step: str, detail: str) -> Json:
@@ -785,16 +813,29 @@ class Worker:
             return None
 
     def prove(self, request: Json, attempts: int, job: Job) -> tuple[int, Json]:
-        busy = self._claim(request)
-        if busy is not None:
-            return 503, {"status": "busy", "project": busy[0], "theorem": busy[1]}
+        # The job line is logged from this finally, so a busy refusal (which returns
+        # before the claim), a cancelled job and an escaping exception each leave one.
+        status = "error"
+        attempt_count = 0
         try:
-            return 200, self._prove_claimed(request, attempts, job)
-        except pipeline.Cancelled:
-            return 200, {"status": "cancelled"}
+            busy = self._claim(request)
+            if busy is not None:
+                status = "busy"
+                return 503, {"status": "busy", "project": busy[0], "theorem": busy[1]}
+            body: Json
+            try:
+                body = self._prove_claimed(request, attempts, job)
+            except pipeline.Cancelled:
+                body = {"status": "cancelled"}
+            finally:
+                with self._state:
+                    self._running = None
+            status = str(body.get("status"))
+            log_entries = body.get("log")
+            attempt_count = len(log_entries) if isinstance(log_entries, list) else 0
+            return 200, body
         finally:
-            with self._state:
-                self._running = None
+            _log_job(request, status, attempt_count)
 
     def _prove_claimed(self, request: Json, attempts: int, job: Job) -> Json:
         findings = pipeline.validate(

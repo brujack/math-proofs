@@ -1764,12 +1764,14 @@ class ForbiddenFeedbackAndTokenLimitTest(ServiceCase):
         self.assertNotIn("Banned constant reached", self.prompt(2))
 
     def test_a_reply_at_the_token_limit_says_so(self) -> None:
-        limit = lean_worker.load_settings().max_tokens
+        limit = 1234
+        custom = dataclasses.replace(lean_worker.load_settings(), max_tokens=limit)
         self.model.reply = lambda n, _p: completion(
             "thinking forever" if n == 1 else "none", tokens=limit
         )
         self.stub_pipeline()
-        self.serve()
+        with mock.patch.object(lean_worker, "load_settings", return_value=custom):
+            self.serve()
         self.call("POST", "/prove", self.prove_body(2))
         self.assertIn(
             f"Your previous attempt ended `no_proof`:\nthe reply reached the {limit}-token "
@@ -1778,12 +1780,14 @@ class ForbiddenFeedbackAndTokenLimitTest(ServiceCase):
         )
 
     def test_a_reply_under_the_token_limit_keeps_the_old_detail(self) -> None:
-        limit = lean_worker.load_settings().max_tokens
+        limit = 1234
+        custom = dataclasses.replace(lean_worker.load_settings(), max_tokens=limit)
         self.model.reply = lambda n, _p: completion(
             "thinking forever" if n == 1 else "none", tokens=limit - 1
         )
         self.stub_pipeline()
-        self.serve()
+        with mock.patch.object(lean_worker, "load_settings", return_value=custom):
+            self.serve()
         self.call("POST", "/prove", self.prove_body(2))
         self.assertIn("the reply held no ```lean block", self.prompt(2))
         self.assertNotIn("-token limit", self.prompt(2))

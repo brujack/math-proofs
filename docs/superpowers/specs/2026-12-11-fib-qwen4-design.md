@@ -1,7 +1,8 @@
 # E: fib, the first project the model proves
 
 - **Date:** 2026-12-11
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2026-12-11
 - **Requested by:** the operator, 2026-12-11: "Ideally we start proving from the projects in math repo. Obviously some are not possible. Start with the easiest after Euclid."
 
 ## Problem
@@ -193,14 +194,14 @@ Report: [round1.md](2026-12-11-fib-qwen4-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | §2.6 and R13: every snapshot's target body must be exactly `sorry` after `strip()`, every other body `sorry` or a journal pass; R14 adds a hint-inside-`by … sorry` case. | unjudged | |
-| F1.2 | Fixed | §2.5 and R6: the runner saves `<theorem>-<n>.stderr`; §2.6 and R13: runs with `rc` 2, 5, 7 or 8, or `rc` 3 without `proving` in stderr, print `no-request` and are left out of matching (a false claim leaves a job line unmatched, which completeness refuses); R14 adds health-failure, connection-cap and slot-busy cases. Checked: `_busy_message` prints `proving <project> <theorem>` only for the slot-busy body. | unjudged | |
-| F1.3 | Fixed | R13 and V3 take `--worker-rev <sha>`; a restart at exactly that rev is allowed between runs, any other rev prints `completeness MISMATCH restart <rev>` for the operator's written decision; the descendant rule and its git dependency are gone. | unjudged | |
-| F1.4 | Fixed | Disclosure chosen, consistent with "Accept root": V4 now states that completeness covers only `Fib.` targets, beside root reachability. | unjudged | |
-| F1.5 | Fixed | The stale `verify.sh.txt` / `jq` / `ssh` text in §2.6 is removed. | unjudged | |
-| F1.6 | Fixed | §3 and R10: the job line is logged from a `finally` in `Worker.prove` for every request that reaches it, with an `error` status for an escaped exception; the 400 for `attempts` never reaches it and is outside R10's wording. | unjudged | |
-| F1.7 | Fixed | §2.6: a client timeout or interrupt during attempts gives `open` with a partial count; `cancelled` means cancelled before the first attempt; R11's cancelled case cancels before preflight completes; stderr tells a timeout from an HTTP 5xx. | unjudged | |
-| F1.8 | Fixed | `runs.txt` drops `start=`/`end=`. R5 no longer reads the JSON's top-level `proof`: it checks each body against a passing `log` entry, an offline consistency check the reviewer of PR2 can run without the journal; `final` stays the journal-bound check. | unjudged | |
-| F1.9 | Fixed | §2.5: the snapshot is computed before the `prove` call. | unjudged | |
+| F1.1 | Fixed | §2.6 and R13: every snapshot's target body must be exactly `sorry` after `strip()`, every other body `sorry` or a journal pass; R14 adds a hint-inside-`by … sorry` case. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
+| F1.2 | Fixed | §2.5 and R6: the runner saves `<theorem>-<n>.stderr`; §2.6 and R13: runs with `rc` 2, 5, 7 or 8, or `rc` 3 without `proving` in stderr, print `no-request` and are left out of matching (a false claim leaves a job line unmatched, which completeness refuses); R14 adds health-failure, connection-cap and slot-busy cases. Checked: `_busy_message` prints `proving <project> <theorem>` only for the slot-busy body. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
+| F1.3 | Fixed | R13 and V3 take `--worker-rev <sha>`; a restart at exactly that rev is allowed between runs, any other rev prints `completeness MISMATCH restart <rev>` for the operator's written decision; the descendant rule and its git dependency are gone. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
+| F1.4 | Fixed | Disclosure chosen, consistent with "Accept root": V4 now states that completeness covers only `Fib.` targets, beside root reachability. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
+| F1.5 | Fixed | The stale `verify.sh.txt` / `jq` / `ssh` text in §2.6 is removed. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
+| F1.6 | Fixed | §3 and R10: the job line is logged from a `finally` in `Worker.prove` for every request that reaches it, with an `error` status for an escaped exception; the 400 for `attempts` never reaches it and is outside R10's wording. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
+| F1.7 | Fixed | §2.6: a client timeout or interrupt during attempts gives `open` with a partial count; `cancelled` means cancelled before the first attempt; R11's cancelled case cancels before preflight completes; stderr tells a timeout from an HTTP 5xx. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
+| F1.8 | Fixed | `runs.txt` drops `start=`/`end=`. R5 no longer reads the JSON's top-level `proof`: it checks each body against a passing `log` entry, an offline consistency check the reviewer of PR2 can run without the journal; `final` stays the journal-bound check. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
+| F1.9 | Fixed | §2.5: the snapshot is computed before the `prove` call. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
 
 Stopped: reviewer recommended stopping in round 1

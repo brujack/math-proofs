@@ -22,7 +22,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-07 | [C2: statement-fidelity gate](plans/2026-12-08-statement-fidelity-gate.md)                                  | [spec](specs/2026-12-07-statement-fidelity-gate-design.md)                                                              | Done                              |
 | 2026-12-08 | [D: Euclid and the deployed Lean worker](plans/2026-12-08-euclid-and-lean-worker.md)                        | [spec](specs/2026-12-08-euclid-and-lean-worker-design.md)                                                               | Done (#8, #9)                     |
 | 2026-12-10 | D3: grounded feedback for the one-shot `/prove` loop (agent protocol, goal set and model trial moved to D4) | [spec](specs/2026-12-10-worker-prove-loop-grounding-design.md), [plan](plans/2026-12-11-worker-prove-loop-grounding.md) | Done (#10; deployed b0d3a06b, V1-V6 pass) |
-| 2026-12-11 | E: fib, the first project the model proves (sum identity, consecutive coprimality, `fib_gcd`) | [spec](specs/2026-12-11-fib-qwen4-design.md), [PR1 plan](plans/2026-12-11-fib-qwen4-pr1.md) | PR1 done (#12); deploy, then PR2 |
+| 2026-12-11 | E: fib, the first project the model proves (sum identity, consecutive coprimality, `fib_gcd`) | [spec](specs/2026-12-11-fib-qwen4-design.md), [PR1 plan](plans/2026-12-11-fib-qwen4-pr1.md), [PR2 plan](plans/2026-12-12-fib-qwen4-pr2.md) | PR1 done (#12, deployed baa3ff4); PR2 in progress |
 
 ## Backlog
 

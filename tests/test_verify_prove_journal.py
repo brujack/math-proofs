@@ -28,6 +28,8 @@ REV = "abc123"
 PROOF_A = "by trivial"
 PROOF_B = "by simp"
 HEADER = "import Mathlib\n\n"
+HEADER_PUBLIC_SECTION = "module\n\npublic import Mathlib\n\n/-! the module docstring -/\n\npublic section\n\n"
+HEADER_SET_OPTION = "import Mathlib\n\nset_option autoImplicit false\n\n"
 
 
 def sha(text: str) -> str:
@@ -209,7 +211,7 @@ class VerifierCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.campaign = Campaign(self.root)
-        # The module path is relative, as the CLI is used: its second component is the prefix.
+        # A relative module path, as the CLI is used; the namespace comes from its theorems.
         previous = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
@@ -837,36 +839,126 @@ class MutantKillTest(VerifierCase):
                 self.assertEqual(campaign.run(), (0, WITH_B2_NO_REQUEST))
 
 
+PROBES = {
+    "open-in": "open Nat in theorem Fib.helper : True := by trivial",
+    "set_option-in": "set_option maxHeartbeats 0 in theorem Fib.helper : True := by trivial",
+    "public-theorem": "public theorem Fib.helper : True := by trivial",
+    "expose-public-def": "@[expose] public def Fib.k : True := by trivial",
+    "scoped-instance": "scoped instance : Inhabited Nat := ⟨0⟩",
+    "local-instance": "@[simp] local instance : Inhabited Nat := ⟨0⟩",
+    "structure": "structure H where\n  p : True := by trivial",
+    "macro": 'macro "fib_tac" : tactic => `(tactic| trivial)',
+    "run_cmd": 'run_cmd Lean.logInfo m!"x"',
+}
+
+
+class AllowlistTest(VerifierCase):
+    """Only theorems and a fixed set of module commands may stand in column 0."""
+
+    def test_each_probe_in_the_final_module_is_refused(self) -> None:
+        for name, probe in PROBES.items():
+            with self.subTest(probe=name):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                os.chdir(tmp.name)
+                campaign = Campaign(Path(tmp.name))
+                campaign.honest()
+                campaign.set_final(module(PROOF_A, PROOF_B) + f"\n{probe}\n")
+                self.assertEqual(campaign.run(), (1, ALL_UNKNOWN_DECL))
+
+    def test_each_probe_in_a_snapshot_is_refused(self) -> None:
+        for name, probe in PROBES.items():
+            with self.subTest(probe=name):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                os.chdir(tmp.name)
+                campaign = Campaign(Path(tmp.name))
+                campaign.add_run(
+                    "Fib.a",
+                    1,
+                    log=(entry(1, "pass", PROOF_A),),
+                    snapshot=module("sorry", None) + f"\n{probe}\n",
+                )
+                campaign.add_run("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
+                self.assertEqual(campaign.run(), (1, a_run_bad("unknown-decl")))
+
+    def test_module_commands_of_a_real_header_stay_ok(self) -> None:
+        header = (
+            "module\n\npublic import Mathlib\nimport Std\n\n/-! docs -/\n\n"
+            "open Nat\nnamespace Demo\npublic section\n\nset_option autoImplicit false\n"
+            "variable (n : Nat)\n\n"
+        )
+
+        def mod(a: str, b: str | None) -> str:
+            return header + module(a, b).removeprefix(HEADER) + "\nend\nend Demo\n"
+
+        self.campaign.set_final(mod(PROOF_A, PROOF_B))
+        self.campaign.add_run(
+            "Fib.a",
+            1,
+            rc=1,
+            status="open",
+            log=(entry(1, "fail", "by omega"),),
+            snapshot=mod("sorry", None),
+        )
+        self.campaign.add_run(
+            "Fib.a", 2, log=(entry(1, "pass", PROOF_A),), snapshot=mod("sorry", None)
+        )
+        self.campaign.add_run(
+            "Fib.b", 1, log=(entry(1, "pass", PROOF_B),), snapshot=mod(PROOF_A, "sorry")
+        )
+        self.assertEqual(self.campaign.run(), (0, HONEST))
+
+
 class SnapshotExtentTest(VerifierCase):
-    def test_docstring_of_a_removed_first_theorem_goes_with_it(self) -> None:
+    def _helper_first(self, header: str) -> tuple[int, list[str]]:
+        """A helper theorem added first, after `header`; the earlier snapshots lack it."""
         helper = "/-- helper doc -/\ntheorem Fib.h : True :=\n  by omega\n\n"
-        final = f"{HEADER}{helper}" + module(PROOF_A, PROOF_B).removeprefix(HEADER)
-        self.campaign.set_final(final)
-        self.campaign.add_run("Fib.a", 1, log=(entry(1, "pass", PROOF_A),))
-        self.campaign.add_run("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
-        sorry_helper = helper.replace("by omega", "sorry")
+        rest = module(PROOF_A, PROOF_B).removeprefix(HEADER)
+        self.campaign.set_final(f"{header}{helper}{rest}")
+        self.campaign.add_run(
+            "Fib.a",
+            1,
+            log=(entry(1, "pass", PROOF_A),),
+            snapshot=header + module("sorry", None).removeprefix(HEADER),
+        )
+        self.campaign.add_run(
+            "Fib.b",
+            1,
+            log=(entry(1, "pass", PROOF_B),),
+            snapshot=header + module(PROOF_A, "sorry").removeprefix(HEADER),
+        )
         self.campaign.add_run(
             "Fib.h",
             1,
             log=(entry(1, "pass", "by omega"),),
-            snapshot=f"{HEADER}{sorry_helper}"
+            snapshot=header
+            + helper.replace("by omega", "sorry")
             + module(PROOF_A, PROOF_B).removeprefix(HEADER),
         )
-        self.assertEqual(
-            self.campaign.run(),
-            (
-                0,
-                [
-                    "Fib.a 1 ok",
-                    "Fib.b 1 ok",
-                    "Fib.h 1 ok",
-                    "final Fib.h ok",
-                    "final Fib.a ok",
-                    "final Fib.b ok",
-                    "completeness ok",
-                ],
-            ),
-        )
+        return self.campaign.run()
+
+    EXPECTED = (
+        0,
+        [
+            "Fib.a 1 ok",
+            "Fib.b 1 ok",
+            "Fib.h 1 ok",
+            "final Fib.h ok",
+            "final Fib.a ok",
+            "final Fib.b ok",
+            "completeness ok",
+        ],
+    )
+
+    def test_docstring_of_a_removed_first_theorem_goes_with_it(self) -> None:
+        self.assertEqual(self._helper_first(HEADER), self.EXPECTED)
+
+    def test_public_section_header_survives_the_removal(self) -> None:
+        self.assertEqual(self._helper_first(HEADER_PUBLIC_SECTION), self.EXPECTED)
+
+    def test_set_option_header_survives_the_removal(self) -> None:
+        self.assertEqual(self._helper_first(HEADER_SET_OPTION), self.EXPECTED)
 
 
 class MoreUnreadableInputTest(ExitCodeCase):
@@ -889,6 +981,12 @@ class MoreUnreadableInputTest(ExitCodeCase):
     def test_null_wall_time_exits_2(self) -> None:
         def mutate(c: Campaign) -> None:
             c.rewrite_log("Fib.a-1.json", wall_s=None)
+
+        self.assertEqual(self._exit_code(mutate), 2)
+
+    def test_deeply_nested_json_exits_2(self) -> None:
+        def mutate(c: Campaign) -> None:
+            (c.evidence / "Fib.a-1.json").write_text("[" * 200000, "utf-8")
 
         self.assertEqual(self._exit_code(mutate), 2)
 

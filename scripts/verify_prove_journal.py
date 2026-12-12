@@ -31,10 +31,15 @@ THEOREM = re.compile(
 )
 DECL_KEYWORD = re.compile(
     r"(?m)^[ \t]*(?:@\[[^\]\n]*\][ \t]*)*"
-    r"(?:(?:private|protected|noncomputable|nonrec|partial|unsafe)[ \t]+)*"
+    r"(?:(?:private|protected|public|scoped|local|noncomputable|nonrec|partial|unsafe)[ \t]+)*"
     r"(?:theorem|lemma|def|abbrev|instance|opaque|example|axiom)\b"
 )
-HEADER_LINE = re.compile(r"(?m)^(?:import|open|namespace|section|variable)\b.*$")
+# The only commands allowed in column 0 besides a theorem; none may carry an `in` prefix.
+MODULE_COMMAND = re.compile(
+    r"(?:module|(?:public\s+)?import\b.*|open\b.*|namespace\b.*|end(?:\s+\S+)?"
+    r"|(?:(?:public|noncomputable)\s+)*section(?:\s+\S+)?|variable\b.*|set_option\b.*)\s*"
+)
+IN_TOKEN = re.compile(r"(?:^|\s)in(?:\s|$)")
 MODULE_DOC = re.compile(r"/-!.*?-/", re.DOTALL)
 JOURNAL_LINE = re.compile(
     r"^\S+ \S+ \S+\[\d+\]: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} INFO (?P<msg>.*)$"
@@ -76,12 +81,25 @@ def theorem_decls(text: str) -> list[tuple[str, int]]:
     return [(m.group(1), m.start()) for m in THEOREM.finditer(code_view(text))]
 
 
+def _plain_command(line: str) -> bool:
+    return bool(MODULE_COMMAND.fullmatch(line)) and not IN_TOKEN.search(line)
+
+
 def has_unknown_decl(text: str) -> bool:
-    """True when some declaration is not a column-0 `theorem`: a lemma, def, example or an
-    indented theorem could carry a proof nothing here checks."""
+    """True when something other than a column-0 `theorem` or a plain module command
+    could carry a proof nothing here checks: any other column-0 command (def, lemma,
+    structure, macro, `open .. in`, ...), or a declaration keyword anywhere else."""
     view = code_view(text)
-    every = {m.start() for m in DECL_KEYWORD.finditer(view)}
-    return every != {m.start() for m in THEOREM.finditer(view)}
+    theorems = {m.start() for m in THEOREM.finditer(view)}
+    if {m.start() for m in DECL_KEYWORD.finditer(view)} != theorems:
+        return True
+    offset = 0
+    for line in view.split("\n"):
+        in_column_zero = bool(line.strip()) and not line[0].isspace()
+        if in_column_zero and offset not in theorems and not _plain_command(line):
+            return True
+        offset += len(line) + 1
+    return False
 
 
 def namespace_prefix(text: str) -> str:
@@ -106,19 +124,22 @@ def mask_bodies(text: str) -> str:
     return text
 
 
-def header_end(text: str, before: int) -> int:
-    """End of the module header ahead of position `before`: the last import, open,
-    namespace, section or variable line, or the module docstring."""
+def first_cut(text: str, decl_start: int) -> int:
+    """Where removing the module's first theorem starts: just after the last code before
+    its declaration (the code view blanks its docstring and comments, so they go with it),
+    or after a module docstring `/-! .. -/` if that comes later."""
     view = code_view(text)
-    ends = [m.end() for m in HEADER_LINE.finditer(view) if m.end() <= before]
-    ends += [m.end() for m in MODULE_DOC.finditer(text) if m.end() <= before]
-    return max(ends, default=0)
+    start = len(view[:decl_start].rstrip())
+    for doc in MODULE_DOC.finditer(text):
+        if doc.end() <= decl_start and not view[doc.start() : doc.end()].strip():
+            start = max(start, doc.end())
+    return start
 
 
 def remove_theorem(text: str, name: str) -> str:
     """`text` without theorem `name`. Its extent runs from the end of the previous
-    declaration's body (the first: the end of the module header) to the end of its own
-    body, so its docstring and comments go with it."""
+    declaration's body (the first: the end of the code and module docstring before it) to
+    the end of its own body, so its docstring and comments go with it."""
     decls = theorem_decls(text)
     names = [n for n, _ in decls]
     at = names.index(name)
@@ -126,7 +147,7 @@ def remove_theorem(text: str, name: str) -> str:
     if own is None:
         return text
     previous = body_span(text, names[at - 1]) if at else None
-    start = previous[1] if previous else header_end(text, decls[at][1])
+    start = previous[1] if previous else first_cut(text, decls[at][1])
     end = own[1]
     while start == 0 and end < len(text) and text[end].isspace():
         end += 1
@@ -485,6 +506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         KeyError,
         IndexError,
         AttributeError,
+        RecursionError,
     ) as error:
         print(f"verify_prove_journal: unreadable input: {error}", file=sys.stderr)
         return 2

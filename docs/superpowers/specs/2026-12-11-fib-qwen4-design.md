@@ -212,3 +212,27 @@ Report: [round1.md](2026-12-11-fib-qwen4-design.external-review/round1.md)
 | F1.9 | Fixed | §2.5: the snapshot is computed before the `prove` call. | unjudged | accepted (operator, 2026-12-11: "Yes approved") |
 
 Stopped: reviewer recommended stopping in round 1
+
+## Spec alignment (2026-12-12, PR1)
+
+- spec: docs/superpowers/specs/2026-12-11-fib-qwen4-design.md
+- anchor: 61c12bb84b6de308507197757b85bb49e0df519f
+- in scope: R10, R11, R12, R13, R14
+- out of scope: R1, R2, R3, R4, R5, R6, R7, R8, R9
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+| R10 | both | DIFFERS | Both lines carry the required fields: target and proof_sha256 on the attempt line (worker/lean_worker.py:589-601, with none for a null proof), and the job line logged from Worker.prove's finally (worker/lean_worker.py:871 via _log_job at :663) with closed/open/refused/busy/cancelled/error, module_sha256 of files[module path] or none, and attempts=job.attempt_lines(). But <theorem> is not the request's theorem shell-quoted: _log_text (worker/lean_worker.py:647-651) cuts it to BUSY_ECHO_CAP (200) characters and applies unicode_escape before shlex.quote. So a theorem name over 200 characters or with a non-ASCII character (e.g. Fib.é logged as Fib.\\xe9, per tests/test_verify_prove_journal.py:1206) differs from the request's theorem. | - R10 -> `worker/lean_worker.py`'s per-attempt journal line reads `prove attempt=<n> outcome=<outcome> completion_tokens=<t> wall_s=<s> target=<theorem> proof_sha256=<hex> lookup=<lookup> names=<names> lookup_s=<s>`, where `<theorem>` is the request's theorem cut to 200 characters with every non-printable or non-ASCII character escaped (`unicode_escape`), then shell-quoted, on both lines, and `<hex>` is the lowercase 64-hex sha256 of the attempt log entry's `proof` encoded as UTF-8 (`surrogatepass`), or `none` when that `proof` is null; and every request that reaches `Worker.prove` ends, from a `finally` there, with one line `prove job target=<theorem> status=<status> module_sha256=<hex2> attempts=<k>`, where `<status>` is `closed`, `open`, `refused`, `busy`, `cancelled` (cancelled before the first attempt) or `error` (an exception escaped), `<hex2>` is the lowercase 64-hex sha256 of the request's `files` entry for the target's module encoded as UTF-8 (or `none` when the request has no such entry), and `<k>` is the number of attempt lines the job logged, counted where they are logged. — security review of PR1: a refused or busy request's theorem reached the journal raw, and a newline in it split a record; the cap and escape keep each record one line, and `scripts/verify_prove_journal.py` applies the same transform (`journal_key`) when matching. |
+
+### Reviewed
+
+- none
+
+### Verifications
+
+- V1: no evidence recorded
+- V2: no evidence recorded
+- V3: no evidence recorded
+- V4: no evidence recorded

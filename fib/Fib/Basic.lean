@@ -20,7 +20,12 @@ public section
 theorem Fib.fib_ten : Nat.fib 10 = 55 := by decide
 
 /-- The sum of the first `n` Fibonacci numbers, plus one, is the `(n + 1)`-th Fibonacci number. -/
-theorem Fib.sum_add_one (n : ℕ) : (∑ k ∈ Finset.range n, Nat.fib k) + 1 = Nat.fib (n + 1) := sorry
+theorem Fib.sum_add_one (n : ℕ) : (∑ k ∈ Finset.range n, Nat.fib k) + 1 = Nat.fib (n + 1) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [Finset.sum_range_succ, show n + 1 + 1 = n + 2 from rfl, Nat.fib_add_two]
+    omega
 
 /-- The sum statement in the form of its Mathlib counterpart. -/
 theorem Fib.sum_mathlib_form : type_of% @Nat.fib_succ_eq_succ_sum := sorry

@@ -106,7 +106,13 @@ theorem Fib.gcd_add_self (m n : ℕ) :
 /-- Adding any multiple of `m` to the index leaves the gcd with the `m`-th Fibonacci number
 unchanged. -/
 theorem Fib.gcd_add_mul_self (m n k : ℕ) :
-    Nat.gcd (Nat.fib m) (Nat.fib (n + k * m)) = Nat.gcd (Nat.fib m) (Nat.fib n) := sorry
+    Nat.gcd (Nat.fib m) (Nat.fib (n + k * m)) = Nat.gcd (Nat.fib m) (Nat.fib n) := by
+  induction k with
+  | zero => simp
+  | succ j ih =>
+    have h : n + (j + 1) * m = (n + j * m) + m := by ring
+    rw [h, Fib.gcd_add_self]
+    exact ih
 
 /-- The Fibonacci number at the gcd of `m` and `n` is the gcd of their Fibonacci numbers. -/
 theorem Fib.fib_gcd (m n : ℕ) : Nat.fib (Nat.gcd m n) = Nat.gcd (Nat.fib m) (Nat.fib n) := sorry

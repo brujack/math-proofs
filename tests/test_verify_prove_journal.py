@@ -874,6 +874,66 @@ PROBES = {
 }
 
 
+INDENTED_PROBES = {
+    "irreducible_def": "  irreducible_def Fib.k : True := trivial",
+    "alias": "  alias Fib.k := trivial",
+    "unseal-tab": "\tunseal Fib.a",
+    "elab_rules": "  elab_rules : tactic | `(tactic| foo) => pure ()",
+    "simproc_decl": "  simproc_decl foo (Nat.succ _) := fun _ => pure none",
+}
+
+
+def with_header_line(line: str, a: str, b: str | None) -> str:
+    """`module(a, b)` with `line` after the imports, before the first theorem."""
+    return f"{HEADER}{line}\n\n" + module(a, b).removeprefix(HEADER)
+
+
+class IndentedHeaderTest(VerifierCase):
+    """An indented command outside every theorem is as much a command as a column-0 one."""
+
+    def test_each_probe_in_the_final_module_is_refused(self) -> None:
+        for name, probe in INDENTED_PROBES.items():
+            with self.subTest(probe=name):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                os.chdir(tmp.name)
+                campaign = Campaign(Path(tmp.name))
+                campaign.honest()
+                campaign.set_final(with_header_line(probe, PROOF_A, PROOF_B))
+                self.assertEqual(campaign.run(), (1, ALL_UNKNOWN_DECL))
+
+    def test_each_probe_in_a_snapshot_is_refused(self) -> None:
+        for name, probe in INDENTED_PROBES.items():
+            with self.subTest(probe=name):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                os.chdir(tmp.name)
+                campaign = Campaign(Path(tmp.name))
+                campaign.add_run(
+                    "Fib.a",
+                    1,
+                    log=(entry(1, "pass", PROOF_A),),
+                    snapshot=with_header_line(probe, "sorry", None),
+                )
+                campaign.add_run("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
+                self.assertEqual(campaign.run(), (1, a_run_bad("unknown-decl")))
+
+    def test_allowlist_alone_refuses_an_indented_command(self) -> None:
+        text = with_header_line(INDENTED_PROBES["alias"], PROOF_A, PROOF_B)
+        self.assertTrue(verify_prove_journal.allowlist_refuses(text))
+
+    def test_multi_line_statement_and_one_line_attribute_stay_ok(self) -> None:
+        text = (
+            f"{HEADER}@[simp] theorem Fib.a :\n    True ∧\n      True :=\n  by trivial\n"
+            "\ntheorem Fib.b\n    (h : True) : True :=\n  by trivial\n"
+        )
+        self.assertFalse(verify_prove_journal.allowlist_refuses(text))
+
+    def test_attribute_on_its_own_line_is_refused(self) -> None:
+        text = f"{HEADER}@[simp]\ntheorem Fib.a : True :=\n  by trivial\n"
+        self.assertTrue(verify_prove_journal.allowlist_refuses(text))
+
+
 class UnknownDeclarationTest(VerifierCase):
     """A module is refused when either check fails: the column-0 command allowlist (only
     theorems and a fixed set of module commands, none carrying `in`) or the token scan

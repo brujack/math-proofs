@@ -95,17 +95,29 @@ def _plain_command(line: str) -> bool:
     return bool(MODULE_COMMAND.fullmatch(line)) and not IN_TOKEN.search(line)
 
 
+def _theorem_extents(text: str) -> list[tuple[int, int]]:
+    """(declaration start, body end) of every theorem, as `_body_span` gives them."""
+    extents = []
+    for name, start in theorem_decls(text):
+        span = body_span(text, name)
+        if span is not None:
+            extents.append((start, span[1]))
+    return extents
+
+
 def allowlist_refuses(text: str) -> bool:
-    """The command allowlist: True when a column-0 code line is neither the start of a
-    THEOREM declaration nor a plain module command (module, import, open, namespace, end,
-    section, variable, set_option) free of an `in` token. Commands it does not list are
-    refused, whatever they are called."""
-    view = code_view(text)
-    theorems = {m.start() for m in THEOREM.finditer(view)}
+    """The command allowlist: True when a non-blank code line outside every theorem's
+    extent (its declaration start to its body end) is not a plain module command (module,
+    import, open, namespace, end, section, variable, set_option) free of an `in` token.
+    Indentation does not matter, since Lean's command parser has no column rule. Lines
+    inside an extent (statement continuations, the body) are not examined here. Commands
+    it does not list are refused, whatever they are called; so is an attribute on its own
+    line, which is fail closed (write `@[simp] theorem` on one line)."""
+    extents = _theorem_extents(text)
     offset = 0
-    for line in view.split("\n"):
-        in_column_zero = bool(line.strip()) and not line[0].isspace()
-        if in_column_zero and offset not in theorems and not _plain_command(line):
+    for line in code_view(text).split("\n"):
+        outside = not any(start <= offset < end for start, end in extents)
+        if outside and line.strip() and not _plain_command(line.strip()):
             return True
         offset += len(line) + 1
     return False
@@ -134,8 +146,8 @@ def token_scan_refuses(text: str) -> bool:
 
 def has_unknown_decl(text: str) -> bool:
     """True when either check refuses the module: both must pass, because the allowlist
-    cannot see a declaration after an allowed command on the same line and the token scan
-    cannot name every command Lean has."""
+    cannot see a declaration after an allowed command on the same line (nor inside a
+    theorem's extent) and the token scan cannot name every command Lean has."""
     return allowlist_refuses(text) or token_scan_refuses(text)
 
 

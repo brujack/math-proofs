@@ -440,6 +440,37 @@ class KillTest(EngineCase):
         self.assertIn("timed out", str(ctx.exception))
         self.assertTrue(pid_gone(self.wait_pid(pidfile)))
 
+    def test_a_helper_thread_that_cannot_start_leaves_no_child(self) -> None:
+        self.fake(reply(), extra="sleep 60")
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        self.assertEqual(shutil.which("claude", path=path), str(self.bin / "claude"))
+        children: list[int] = []
+        real_popen = claude_engine.subprocess.Popen
+        real_start = threading.Thread.start
+
+        def popen(*args: object, **kwargs: object) -> object:
+            proc = real_popen(*args, **kwargs)  # type: ignore[call-overload]
+            children.append(proc.pid)
+            return proc
+
+        def start(thread: threading.Thread) -> None:
+            if thread.name == "claude-writer":
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        with (
+            mock.patch.dict(os.environ, {"PATH": path}),
+            mock.patch.object(claude_engine.subprocess, "Popen", popen),
+            mock.patch.object(threading.Thread, "start", start),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            self.client().complete(FakeJob(), "PROMPT", 1)
+        self.assertEqual(str(ctx.exception), "can't start new thread")
+        self.assertEqual(len(children), 1)
+        self.assertTrue(pid_gone(children[0]))
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(children[0], os.WNOHANG)
+
     def test_escaped_descendant_does_not_hold_up_a_finished_reply(self) -> None:
         pidfile = self.rec / "escaped"
         self.fake(

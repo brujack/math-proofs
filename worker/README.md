@@ -208,7 +208,7 @@ A file that is not a finite, non-negative decimal number makes every frontier jo
 | `frontier_cli`         | The output of `claude --version`, or `null` when it fails or takes over 10 s. The worker caches it for 60 s.             |
 | `frontier_ok`          | True only when the first word of `frontier_cli` equals `frontier_cli_version`, the credential file is not empty and no rejected-token latch is set |
 | `frontier_reason`      | `null` when `frontier_ok` is true, otherwise `cli version`, `no token` or `token rejected`                              |
-| `frontier_spent_week`  | This ISO week's spend in USD                                                                                             |
+| `frontier_spent_week`  | This ISO week's spend in USD, or `null` when the ledger cannot be read                                                   |
 | `frontier_ceiling`     | The ceiling in USD, or `null` when the ceiling file does not parse                                                       |
 
 `worker_client.py health` prints all five.
@@ -222,8 +222,9 @@ Before each attempt, the first included, the worker checks the engine and the bu
 | `frontier_ok` is false                                     | `refused`, step `frontier`, detail `frontier engine unavailable: <frontier_reason>`            |
 | Spend at or above the ceiling                              | `refused`, step `budget`, detail `weekly frontier budget spent: <spent> of <ceiling> USD`      |
 | Ceiling file does not parse                                | `refused`, step `budget`, detail `frontier ceiling unreadable`                                 |
+| Ledger cannot be read (an I/O error other than a missing file) | `refused`, step `budget`, detail `frontier ledger unreadable`; `/health` shows `frontier_spent_week` as `null` |
 | `Not logged in`, `revoked` or HTTP 401                     | Attempt `model_error`, then `refused`, step `frontier`, detail `frontier token rejected: run claude setup-token, redeploy the token and restart the worker`; the latch is set |
-| HTTP 429, a reply containing `limit`, or a reply starting `You've hit your`, `Usage limit reached` or `Fable limit reached` | Attempt `model_error`, then `refused`, step `frontier`, detail `frontier usage limit reached` |
+| HTTP 429, `is_error` with `limit` in `result`, or a reply starting `You've hit your`, `Usage limit reached` or `Fable limit reached` | Attempt `model_error`, then `refused`, step `frontier`, detail `frontier usage limit reached` |
 | Output cap, no proof                                       | Attempt `no_proof` with the cap detail; the job continues                                      |
 | Refusal (`stop_reason` `refusal`), non-zero exit, unparsable stdout or any other error | Attempt `model_error` with the first 500 bytes of the reply or stderr; the job continues |
 | Timeout or cancel                                          | The process group is killed. The `start` line has no `end` line and costs 4.20                  |

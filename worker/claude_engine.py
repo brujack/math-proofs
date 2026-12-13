@@ -120,6 +120,18 @@ def _kill_group(proc: subprocess.Popen[bytes]) -> None:
         pass
 
 
+def _reap(proc: subprocess.Popen[bytes]) -> None:
+    """Kill the group and reap the child when nothing has: a raise before or during
+    supervision (a helper thread that would not start) must not leave it running."""
+    if proc.returncode is not None:
+        return
+    _kill_group(proc)
+    try:
+        proc.wait(timeout=DRAIN_S)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _read_all(stream: Any, sink: list[bytes], quit_: threading.Event) -> None:
     """Collect `stream` into `sink` until EOF or `quit_`; never blocks past `quit_`."""
     fd = stream.fileno()
@@ -284,8 +296,10 @@ class ClaudeClient:
                 verdict = "stop"
         finally:
             quit_.set()
+            _reap(proc)
             for t in threads:
-                t.join(JOIN_S)
+                if t.ident is not None:
+                    t.join(JOIN_S)
             for stream in (proc.stdin, proc.stdout, proc.stderr):
                 try:
                     stream.close()

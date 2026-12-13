@@ -684,12 +684,26 @@ class ProveRun:
             # R6: a call whose process group was killed gets no `end` line; the
             # unfinished `start` is charged by spent_this_week instead.
             if not isinstance(exc, FrontierKilled):
-                ledger.end(
-                    f.ledger_path, call_id, "error", exc.cost_usd, datetime.now(UTC)
-                )
+                self._end_call(call_id, "error", exc.cost_usd)
             raise
-        ledger.end(f.ledger_path, call_id, "ok", done.cost_usd, datetime.now(UTC))
+        self._end_call(call_id, "ok", done.cost_usd)
         return done
+
+    def _end_call(self, call_id: str, outcome: str, cost_usd: float | None) -> None:
+        """Write the call's `end` line. A failed write is logged and not raised: the call
+        is paid for and its `start` line already charges 4.20, so the attempt keeps its
+        result."""
+        assert self.frontier is not None
+        try:
+            ledger.end(
+                self.frontier.ledger_path,
+                call_id,
+                outcome,
+                cost_usd,
+                datetime.now(UTC),
+            )
+        except OSError as exc:
+            log.warning("frontier ledger end line not written: %s", exc)
 
     def _stop_with(self, refusal: Json) -> None:
         with self._lock:

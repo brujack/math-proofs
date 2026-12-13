@@ -23,6 +23,7 @@ from unittest import mock
 from worker_support import GOOD, NO_CLAUDE, ServiceCase, completion, lean_worker
 
 from scripts import verify_prove_journal
+from worker import ledger
 
 TOKEN_DETAIL = (
     "frontier token rejected: run claude setup-token, redeploy the token "
@@ -85,6 +86,8 @@ class FrontierCase(ServiceCase):
         version_rc: int = 0,
         version_sleep: float = 0,
         version_printf: str | None = None,
+        extra: str = "",
+        code: int = 0,
     ) -> None:
         for n, text in enumerate(replies, 1):
             (self.replies / str(n)).write_text(text)
@@ -106,6 +109,7 @@ class FrontierCase(ServiceCase):
             "fi\n"
             f"{pid_line}"
             f"cat > /dev/null\n"
+            f"{extra}\n"
             f'printf "%s\\n" "$@" | tr "\\n" " " >> {shlex.quote(str(self.calls))}\n'
             f"echo s >> {shlex.quote(str(self.root / 'order'))}\n"
             f"printf '\\n' >> {shlex.quote(str(self.calls))}\n"
@@ -114,6 +118,7 @@ class FrontierCase(ServiceCase):
             f"sleep {sleep}\n"
             f"echo e >> {shlex.quote(str(self.root / 'order'))}\n"
             f"cat {shlex.quote(str(self.replies))}/$n\n"
+            f"exit {code}\n"
         )
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
         path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
@@ -641,6 +646,121 @@ class CancelledCallTest(FrontierCase):
             time.sleep(0.05)
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
+
+
+class JobLevelStopTest(FrontierCase):
+    """R12 through a whole job: the classification, the latch and the ledger."""
+
+    def test_a_revoked_token_ends_the_job_and_latches(self) -> None:
+        self.fake(reply(is_error=True, result="this token was revoked"))
+        app = self.frontier_worker()
+        _, body = self.prove(attempts=3)
+        self.assertEqual(
+            (body["status"], body["step"], body["detail"]),
+            ("refused", "frontier", TOKEN_DETAIL),
+        )
+        self.assertEqual(self.call_count(), 1)
+        self.assertEqual(app.frontier_state(), (False, "token rejected"))
+
+    def test_each_measured_limit_message_ends_the_job_without_a_latch(self) -> None:
+        self.fake(reply(result="x"))
+        app = self.frontier_worker()
+        for message in (
+            "You've hit your session limit",
+            "Usage limit reached",
+            "Fable limit reached",
+        ):
+            with self.subTest(message=message):
+                self.fake(reply(is_error=False, result=message))
+                before = self.call_count()
+                _, body = self.prove(attempts=3)
+                self.assertEqual(
+                    (body["status"], body["step"], body["detail"]),
+                    ("refused", "frontier", LIMIT_DETAIL),
+                )
+                self.assertEqual(self.call_count() - before, 1)
+                self.assertEqual(app.frontier_state(), (True, None))
+
+    def test_a_nonzero_exit_with_unparsable_stdout_ends_with_a_4_20_end_line(
+        self,
+    ) -> None:
+        self.fake("not json at all", code=3)
+        self.frontier_worker()
+        _, body = self.prove(attempts=1)
+        self.assertEqual(body["log"][0]["outcome"], "model_error")
+        end = self.ledger_events()[-1]
+        self.assertEqual((end["event"], end["outcome"]), ("end", "error"))
+        self.assertEqual(end["cost_usd"], 4.2)
+
+    def grandchild_fake(self) -> Path:
+        gpid = self.root / "gpid"
+        self.fake(
+            reply(),
+            sleep=60,
+            extra=f"sleep 300 > /dev/null 2>&1 &\necho $! > {shlex.quote(str(gpid))}",
+        )
+        return gpid
+
+    def wait_for(self, path: Path) -> int:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if path.exists() and path.read_text().strip():
+                return int(path.read_text())
+            time.sleep(0.05)
+        self.fail(f"{path} never written")
+
+    def assert_gone_and_charged(self, pid: int) -> None:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertEqual([e["event"] for e in self.ledger_events()], ["start"])
+        self.assertAlmostEqual(
+            ledger.spent_this_week(self.ledger, datetime.now(UTC)), 4.20
+        )
+
+    def test_a_timeout_kills_the_grandchild_and_charges_4_20(self) -> None:
+        gpid = self.grandchild_fake()
+        app = self.frontier_worker()
+        app.settings = dataclasses.replace(app.settings, frontier_timeout_s=1.0)
+        self.prove(attempts=1)
+        self.assert_gone_and_charged(self.wait_for(gpid))
+
+    def test_a_cancel_kills_the_grandchild_and_charges_4_20(self) -> None:
+        gpid = self.grandchild_fake()
+        app = self.frontier_worker()
+        job = lean_worker.Job()
+        request = {k: v for k, v in self.prove_body().items() if k != "attempts"}
+        thread = threading.Thread(
+            target=lambda: app.prove(request, 1, job, "opus"), daemon=True
+        )
+        thread.start()
+        pid = self.wait_for(gpid)
+        job.cancel()
+        thread.join(30)
+        self.assertFalse(thread.is_alive())
+        self.assert_gone_and_charged(pid)
+
+
+class PaidProofTest(FrontierCase):
+    def test_a_failing_end_line_does_not_lose_a_passing_proof(self) -> None:
+        self.fake(reply(result=fenced(GOOD)))
+        self.frontier_worker()
+        with (
+            mock.patch.object(
+                lean_worker.ledger, "end", side_effect=OSError(28, "No space left")
+            ),
+            self.assertLogs("lean_worker", "WARNING") as logs,
+        ):
+            status, body = self.prove(attempts=1)
+        self.assertEqual((status, body["status"]), (200, "closed"))
+        self.assertTrue(any("ledger" in line for line in logs.output))
+        self.assertEqual([e["event"] for e in self.ledger_events()], ["start"])
 
 
 class TimeoutLedgerTest(FrontierCase):

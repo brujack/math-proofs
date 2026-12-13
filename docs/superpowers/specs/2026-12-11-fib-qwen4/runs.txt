@@ -19,3 +19,4 @@ Fib.gcd_add_self 3 rc=0
 Fib.gcd_add_mul_self 1 rc=0
 Fib.fib_gcd 3 rc=1
 Fib.fib_gcd 4 rc=1
+Fib.fib_gcd 5 rc=1

@@ -52,6 +52,11 @@ class Completion:
     stop_reason: str | None = None
 
 
+class FrontierKilled(ModelError):
+    """The call's process group was killed (timeout or a failed kill): R6 gives such a
+    call no ledger `end` line."""
+
+
 class FrontierStop(ModelError):
     """The frontier engine cannot serve any call: `kind` is `token` or `limit`."""
 
@@ -227,7 +232,7 @@ class ClaudeClient:
         try:
             proc.wait(timeout=DRAIN_S)
         except subprocess.TimeoutExpired as exc:
-            raise ModelError("frontier call did not exit after SIGKILL") from exc
+            raise FrontierKilled("frontier call did not exit after SIGKILL") from exc
         return verdict
 
     def _drain(self, readers: list[threading.Thread], job: Any) -> bool:
@@ -289,7 +294,7 @@ class ClaudeClient:
         if verdict == "stop":
             raise pipeline.Cancelled
         if verdict == "timeout":
-            raise ModelError(
+            raise FrontierKilled(
                 f"frontier call timed out after {self.config.timeout_s:g}s"
             )
         return proc.returncode, _decode(chunks[0]), _decode(chunks[1])

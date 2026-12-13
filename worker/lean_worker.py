@@ -50,6 +50,7 @@ from worker.claude_engine import (
     ClaudeClient,
     ClaudeConfig,
     Completion,
+    FrontierKilled,
     FrontierStop,
     ModelError,
 )
@@ -67,12 +68,6 @@ FRONTIER_ENGINES = ("opus", "fable")
 SYSTEM_TEXT = "You write Lean 4 proofs."
 LEDGER_FILE = "frontier-ledger.jsonl"
 TOKEN_FILE = "claude-token"
-# ClaudeClient's details for a call whose process group it killed: R6 gives such a call no
-# `end` line, so the unfinished call is charged by spent_this_week instead.
-KILLED_CALL_PREFIXES = (
-    "frontier call timed out",
-    "frontier call did not exit after SIGKILL",
-)
 SANDBOX_REFRESH_S = 60.0
 SANDBOX_MAX_AGE_S = 180.0
 MODEL_HEALTH_TIMEOUT_S = 5
@@ -677,7 +672,9 @@ class ProveRun:
         try:
             done = self.model.complete(self.job, prompt, number)
         except ModelError as exc:
-            if not str(exc).startswith(KILLED_CALL_PREFIXES):
+            # R6: a call whose process group was killed gets no `end` line; the
+            # unfinished `start` is charged by spent_this_week instead.
+            if not isinstance(exc, FrontierKilled):
                 ledger.end(
                     f.ledger_path, call_id, "error", exc.cost_usd, datetime.now(UTC)
                 )

@@ -13,6 +13,8 @@ import shlex
 import shutil
 import stat
 import tempfile
+import threading
+import time
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -69,12 +71,16 @@ class FrontierCase(ServiceCase):
             )
         )
 
-    def fake(self, *replies: str, sleep: float = 0) -> None:
+    def fake(
+        self, *replies: str, sleep: float = 0, pidfile: Path | None = None
+    ) -> None:
         for n, text in enumerate(replies, 1):
             (self.replies / str(n)).write_text(text)
         script = self.bin / "claude"
+        pid_line = f"echo $$ > {shlex.quote(str(pidfile))}\n" if pidfile else ""
         script.write_text(
             "#!/bin/sh\n"
+            f"{pid_line}"
             f"cat > /dev/null\n"
             f'printf "%s\\n" "$@" | tr "\\n" " " >> {shlex.quote(str(self.calls))}\n'
             f"echo s >> {shlex.quote(str(self.root / 'order'))}\n"
@@ -129,6 +135,8 @@ class RoutingTest(FrontierCase):
             (events[0]["engine"], events[0]["model"]), ("opus", "claude-opus-5-5")
         )
         self.assertEqual((events[1]["outcome"], events[1]["cost_usd"]), ("ok", 0.5))
+        self.assertEqual(events[0]["target"], self.prove_body()["theorem"])
+        self.assertEqual(events[1]["id"], events[0]["id"])
 
     def test_fable_uses_the_fable_model(self) -> None:
         self.fake(reply(result=fenced(GOOD)))
@@ -306,6 +314,63 @@ class JudgeTest(FrontierCase):
             "the reply exceeded the 32000-token cap without a proof; "
             "reply with a shorter proof in one ```lean block",
         )
+
+
+class NoCredentialsTest(FrontierCase):
+    def test_unset_credentials_directory_refuses_with_no_token(self) -> None:
+        self.fake(reply())
+        app = self.frontier_worker()
+        app.credentials_dir = None
+        _, body = self.prove()
+        self.assertEqual(
+            (body["status"], body["step"], body["detail"]),
+            ("refused", "frontier", "frontier engine unavailable: no token"),
+        )
+        self.assertEqual(self.call_count(), 0)
+
+    def test_credentials_dir_from_env(self) -> None:
+        self.assertIsNone(lean_worker.credentials_dir_from_env({}))
+        self.assertIsNone(
+            lean_worker.credentials_dir_from_env({"CREDENTIALS_DIRECTORY": ""})
+        )
+        self.assertEqual(
+            lean_worker.credentials_dir_from_env({"CREDENTIALS_DIRECTORY": "/run/c"}),
+            Path("/run/c"),
+        )
+
+
+class CancelledCallTest(FrontierCase):
+    def test_a_cancelled_call_leaves_a_start_and_no_process(self) -> None:
+        pidfile = self.root / "pid"
+        self.fake(reply(), sleep=60, pidfile=pidfile)
+        app = self.frontier_worker()
+        job = lean_worker.Job()
+        request = {k: v for k, v in self.prove_body().items() if k != "attempts"}
+        box: list[object] = []
+        thread = threading.Thread(
+            target=lambda: box.append(app.prove(request, 2, job, "opus")), daemon=True
+        )
+        thread.start()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not (
+            pidfile.exists() and pidfile.read_text().strip()
+        ):
+            time.sleep(0.05)
+        pid = int(pidfile.read_text())
+        job.cancel()
+        thread.join(30)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(box, [(200, {"status": "open", "log": []})])
+        self.assertEqual([e["event"] for e in self.ledger_events()], ["start"])
+        gone = time.monotonic() + 10
+        while time.monotonic() < gone:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 class TimeoutLedgerTest(FrontierCase):

@@ -436,6 +436,7 @@ class KillTest(EngineCase):
         with self.assertRaises(claude_engine.ModelError) as ctx:
             self.complete(timeout_s=1.0)
         self.assertNotIsInstance(ctx.exception, claude_engine.FrontierStop)
+        self.assertIsInstance(ctx.exception, claude_engine.FrontierKilled)
         self.assertIn("timed out", str(ctx.exception))
         self.assertTrue(pid_gone(self.wait_pid(pidfile)))
 

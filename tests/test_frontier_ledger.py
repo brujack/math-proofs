@@ -170,6 +170,16 @@ class CorruptLineTests(LedgerTestCase):
                 line = f'{{"event": "start", "id": {ident}, "ts": "2026-12-16T12:00:00+00:00"}}\n'
                 self.assertEqual(self._spent_for(line), 4.20)
 
+    def test_unknown_event_charged_to_previous_line_week(self) -> None:
+        old = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+        call_id = ledger.start(self.path, "opus", "m", "T", old)
+        ledger.end(self.path, call_id, "ok", 1.0, old)
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(
+                '{"event": "pause", "id": "a", "ts": "2026-12-16T12:00:00+00:00"}\n'
+            )
+        self.assertEqual(ledger.spent_this_week(self.path, NOW), 0.0)
+
     def test_interior_blank_line_not_charged(self) -> None:
         call_id = ledger.start(self.path, "opus", "m", "T", NOW)
         with self.path.open("a", encoding="utf-8") as handle:
@@ -237,6 +247,33 @@ class WeekBoundaryTests(LedgerTestCase):
         call_id = ledger.start(self.path, "opus", "m", "T", old)
         ledger.end(self.path, call_id, "ok", 9.0, old)
         self.assertEqual(ledger.spent_this_week(self.path, NOW), 0.0)
+
+
+class UnsearchableDirTests(LedgerTestCase):
+    def _unsearchable(self) -> Path:
+        locked = self.dir / "locked"
+        locked.mkdir()
+        (locked / "frontier-weekly-usd").write_text("50", encoding="utf-8")
+        (locked / "frontier-ledger.jsonl").write_text("{}\n", encoding="utf-8")
+        locked.chmod(0o600)
+        self.addCleanup(locked.chmod, 0o700)
+        if os.access(locked / "frontier-weekly-usd", os.R_OK):
+            self.skipTest("running as a user that ignores directory modes")
+        return locked
+
+    def test_ceiling_in_unsearchable_dir_is_value_error(self) -> None:
+        locked = self._unsearchable()
+        with self.assertRaises(ValueError):
+            ledger.read_ceiling(locked)
+
+    def test_ledger_in_unsearchable_dir_propagates(self) -> None:
+        locked = self._unsearchable()
+        with self.assertRaises(PermissionError):
+            ledger.spent_this_week(locked / "frontier-ledger.jsonl", NOW)
+
+    def test_dangling_symlink_ceiling_counts_as_absent(self) -> None:
+        (self.dir / "frontier-weekly-usd").symlink_to(self.dir / "nowhere")
+        self.assertEqual(ledger.read_ceiling(self.dir), 25.0)
 
 
 class CeilingTests(LedgerTestCase):

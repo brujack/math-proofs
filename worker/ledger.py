@@ -102,8 +102,6 @@ def _parse_line(text: str) -> tuple[str, str, datetime, float] | None:
 
 def spent_this_week(path: Path, now: datetime) -> float:
     now = _utc(now)
-    if not path.exists():
-        return 0.0
     week_start = (now - timedelta(days=now.weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
@@ -112,7 +110,10 @@ def spent_this_week(path: Path, now: datetime) -> float:
     def in_week(moment: datetime) -> bool:
         return week_start <= moment < week_end
 
-    text = path.read_text(encoding="utf-8", errors="replace")
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return 0.0
     parsed: list[tuple[str, str, datetime, float] | None] = [
         _parse_line(line) for line in text.split("\n") if line.strip()
     ]
@@ -139,9 +140,9 @@ def read_ceiling(state_dir: Path) -> float:
     """The weekly ceiling in USD: the file's number, or 25 when the file is absent."""
     ceiling_path = state_dir / CEILING_FILE
     try:
-        if not ceiling_path.exists():
-            return DEFAULT_CEILING_USD
         text = ceiling_path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return DEFAULT_CEILING_USD
     except OSError as exc:
         raise ValueError(f"frontier ceiling unreadable: {exc}") from exc
     if not _DECIMAL.fullmatch(text):

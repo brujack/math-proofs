@@ -1,0 +1,3 @@
+{"status": "refused", "step": "forbidden", "detail": "candidate: type-hash 11467867167050684062\ncandidate: Fib.fib_gcd: reaches Nat.fib_gcd"}
+
+--stderr--

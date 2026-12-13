@@ -1,0 +1,3 @@
+{"status": "refused", "step": "build", "detail": "Fib/Basic.lean:159:10: warning: Unused tactic linter: `(rw [Nat.gcd_comm, Nat.Coprime.gcd_mul_right_cancel (Nat.fib n) hc,\n    Nat.gcd_comm])` is never executed.\n\nNote: This linter can be disabled with `set_option linter.unusedTactic false`\nFib/Basic.lean:159:10: warning: this tactic is never executed\n\nNote: This linter can be disabled with `set_option linter.unreachableTactic false`"}
+
+--stderr--

@@ -1,0 +1,42 @@
+by
+  have hfib : ∀ k, Nat.fib (k + 1 + 1) = Nat.fib k + Nat.fib (k + 1) :=
+    fun k => Nat.fib_add_two
+  have hcop : ∀ k, Nat.gcd (Nat.fib k) (Nat.fib (k + 1)) = 1 := by
+    intro k
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      rw [hfib k, Nat.gcd_add_self_right, Nat.gcd_comm]
+      exact ih
+  have hadd : ∀ m n, Nat.fib (m + n + 1)
+      = Nat.fib m * Nat.fib n + Nat.fib (m + 1) * Nat.fib (n + 1) := by
+    intro m n
+    induction n generalizing m with
+    | zero => simp
+    | succ n ih =>
+      have h1 := ih (m + 1)
+      rw [show m + (n + 1) + 1 = m + 1 + n + 1 by omega, h1, hfib m, hfib n,
+        Nat.add_mul, Nat.mul_add]
+      omega
+  have hstep : ∀ m n, Nat.gcd (Nat.fib m) (Nat.fib (n + m))
+      = Nat.gcd (Nat.fib m) (Nat.fib n) := by
+    intro m n
+    cases m with
+    | zero => simp
+    | succ k =>
+      rw [← Nat.add_assoc, hadd n k, Nat.gcd_add_mul_right_right]
+      have hc : Nat.Coprime (Nat.fib k) (Nat.fib (k + 1)) := hcop k
+      exact Nat.Coprime.gcd_mul_right_cancel_right (Nat.fib n) hc
+  have hmul : ∀ m n q, Nat.gcd (Nat.fib m) (Nat.fib (n + q * m))
+      = Nat.gcd (Nat.fib m) (Nat.fib n) := by
+    intro m n q
+    induction q with
+    | zero => simp
+    | succ q ih =>
+      rw [Nat.add_mul, Nat.one_mul, ← Nat.add_assoc, hstep, ih]
+  induction m, n using Nat.gcd.induction
+  next n => simp
+  next m n _ h =>
+    rw [← Nat.gcd_rec m n] at h
+    conv_rhs => rw [← Nat.mod_add_div' n m]
+    rwa [hmul m (n % m) (n / m), Nat.gcd_comm (Nat.fib m) _]

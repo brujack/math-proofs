@@ -152,6 +152,10 @@ The ledger records `total_cost_usd` as claude reports it, a list-price figure. U
 - **N5.** The session never writes a final proof body; frontier proofs arrive through `prove --apply`, as in spec E's N1.
 - **N6.** The token never reaches a Lean step: the sandbox's environment allowlist and `--tmpfs /home` stay unchanged.
 
+## Amendments
+
+- R3 -> `ClaudeClient.complete` returns `Completion` with the reply text from `result`, `usage.output_tokens` as its token count, `total_cost_usd` as its new `cost_usd` field (`None` unless it is a finite, non-negative number that is not a boolean) and `stop_reason` as its new `stop_reason` field; it raises `FrontierStop` (a `ModelError` subclass) with detail `frontier token rejected: run claude setup-token, redeploy the token and restart the worker` when `is_error` is true and `result` contains `Not logged in` or `revoked`, or `api_error_status` is 401, and with detail `frontier usage limit reached` when `api_error_status` is 429, or `is_error` is true and `result` contains `limit`, or `is_error` is false and `result`, stripped, starts with `You've hit your`, `Usage limit reached` or `Fable limit reached`; it returns a `Completion` with empty text, the reported cost and `stop_reason` `output_cap` when `is_error` is true and `result` contains `output token maximum`; it raises `ModelError` with at most the first 500 bytes of `result` or stderr for any other non-zero exit, unparsable stdout, `is_error`, or `stop_reason` `refusal`; every `ModelError` it raises after stdout parsed as a JSON object carries that `cost_usd` too. — the PR1 Task 1 code-quality review (2026-12-13) showed a reply whose Lean comment read `limit reached` classified as a usage limit, throwing away a possible proof; the CLI's measured limit messages start with those three strings; and an error reply's reported cost was dropped, so the ledger could not charge it; operator decision "Match at the start".
+
 ## Multi-Lens Review
 
 Reviewed at commit: `bfcc5409be5d9184810c724e33950937c8a529c7` (Step 7 self-review commit, before Step 8 dispatch)

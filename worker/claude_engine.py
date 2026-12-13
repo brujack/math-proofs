@@ -9,7 +9,9 @@ and return them without importing lean_worker; lean_worker re-exports both.
 from __future__ import annotations
 
 import json
+import math
 import os
+import select
 import signal
 import subprocess
 import threading
@@ -26,11 +28,19 @@ TOKEN_DETAIL = (
     "and restart the worker"
 )
 LIMIT_DETAIL = "frontier usage limit reached"
-LIMIT_PHRASES = ("You've hit your", "Usage limit reached", "limit reached")
+LIMIT_PREFIXES = ("You've hit your", "Usage limit reached", "Fable limit reached")
+DRAIN_S = 5.0
+DROPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
 
 class ModelError(Exception):
-    """The model call failed: transport, HTTP status or a malformed answer."""
+    """The model call failed: transport, HTTP status or a malformed answer.
+
+    `cost_usd` is the cost the CLI reported, when its stdout parsed as a JSON object."""
+
+    def __init__(self, detail: str, cost_usd: float | None = None) -> None:
+        super().__init__(detail)
+        self.cost_usd = cost_usd
 
 
 @dataclass(frozen=True)
@@ -44,8 +54,8 @@ class Completion:
 class FrontierStop(ModelError):
     """The frontier engine cannot serve any call: `kind` is `token` or `limit`."""
 
-    def __init__(self, kind: str, detail: str) -> None:
-        super().__init__(detail)
+    def __init__(self, kind: str, detail: str, cost_usd: float | None = None) -> None:
+        super().__init__(detail, cost_usd)
         self.kind = kind
 
 
@@ -66,10 +76,56 @@ def _clip(text: str) -> str:
     return text.encode()[:DETAIL_MAX_BYTES].decode(errors="ignore")
 
 
-def _kill_group(proc: subprocess.Popen[str]) -> None:
+def _decode(parts: list[bytes]) -> str:
+    return b"".join(parts).decode("utf-8", errors="replace")
+
+
+def _cost(value: object) -> float | None:
+    """A reported cost, or None unless it is a finite, non-negative, non-boolean number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
+def _count(value: object) -> int:
+    return (
+        value
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        else 0
+    )
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    """SIGKILL the child's group, only while the child is unreaped (its pid is ours)."""
+    if proc.poll() is not None:
+        return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _read_all(stream: Any, sink: list[bytes], quit_: threading.Event) -> None:
+    """Collect `stream` into `sink` until EOF or `quit_`; never blocks past `quit_`."""
+    fd = stream.fileno()
+    try:
+        while not quit_.is_set():
+            ready, _, _ = select.select([fd], [], [], 0.1)
+            if not ready:
+                continue
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                return
+            sink.append(chunk)
+    except (OSError, ValueError):
+        return
+
+
+def _write_all(stream: Any, data: bytes) -> None:
+    try:
+        stream.write(data)
+        stream.close()
+    except (BrokenPipeError, OSError, ValueError):
         pass
 
 
@@ -99,53 +155,45 @@ class ClaudeClient:
             "--disable-slash-commands",
         ]
 
-    def _environment(self) -> dict[str, str]:
-        c = self.config
+    def _token(self) -> str:
         try:
-            token = (c.credentials_dir / "claude-token").read_text().strip()
+            return (self.config.credentials_dir / "claude-token").read_text().strip()
         except OSError as exc:
             raise ModelError(f"frontier token file unreadable: {exc}") from exc
-        env = dict(os.environ)
+
+    def _environment(self, token: str) -> dict[str, str]:
+        c = self.config
+        env = {k: v for k, v in os.environ.items() if k not in DROPPED_ENV}
         env["CLAUDE_CODE_OAUTH_TOKEN"] = token
         env["CLAUDE_CONFIG_DIR"] = str(c.state_dir / "claude")
         env["DISABLE_AUTOUPDATER"] = "1"
         env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(c.max_output_tokens)
         return env
 
-    def _run(self, job: Any, prompt: str) -> tuple[int, str, str]:
-        """Run claude to the end, to the timeout, or to `job.stop`; return rc, stdout, stderr."""
+    def _start(self, token: str) -> subprocess.Popen[bytes]:
         c = self.config
-        env = self._environment()
         cwd = c.state_dir / "claude-cwd"
         try:
             cwd.mkdir(parents=True, exist_ok=True)
             (c.state_dir / "claude").mkdir(parents=True, exist_ok=True)
-            proc = subprocess.Popen(
+            return subprocess.Popen(
                 self._argv(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                env=env,
+                bufsize=0,
+                env=self._environment(token),
                 cwd=cwd,
                 start_new_session=True,
             )
         except OSError as exc:
             raise ModelError(f"frontier call failed to start: {exc}") from exc
-        out: list[tuple[str, str]] = []
-        done = threading.Event()
 
-        def talk() -> None:
-            try:
-                out.append(proc.communicate(prompt))
-            finally:
-                done.set()
-
-        thread = threading.Thread(target=talk, daemon=True)
-        thread.start()
-        deadline = time.monotonic() + c.timeout_s
+    def _supervise(self, proc: subprocess.Popen[bytes], job: Any) -> str | None:
+        """Wait for the child; on a stop or the deadline kill its group and say which."""
+        deadline = time.monotonic() + self.config.timeout_s
         verdict: str | None = None
-        while not done.wait(c.poll_s):
+        while proc.poll() is None:
             if job.stop.is_set():
                 verdict = "stop"
             elif time.monotonic() >= deadline:
@@ -153,47 +201,92 @@ class ClaudeClient:
             if verdict:
                 _kill_group(proc)
                 break
-        thread.join()
-        _kill_group(proc)
+            job.stop.wait(self.config.poll_s)
+        proc.wait()
+        return verdict
+
+    def _run(self, job: Any, prompt: str, token: str) -> tuple[int, str, str]:
+        """Run claude to the end, to the timeout, or to `job.stop`; return rc, stdout, stderr.
+
+        Every wait is bounded: a descendant that left the group and still holds the pipes
+        costs at most DRAIN_S after the child exits."""
+        proc = self._start(token)
+        quit_ = threading.Event()
+        chunks: tuple[list[bytes], list[bytes]] = ([], [])
+        assert (
+            proc.stdin is not None
+            and proc.stdout is not None
+            and proc.stderr is not None
+        )
+        threads = [
+            threading.Thread(
+                target=_write_all, args=(proc.stdin, prompt.encode()), daemon=True
+            ),
+            threading.Thread(
+                target=_read_all, args=(proc.stdout, chunks[0], quit_), daemon=True
+            ),
+            threading.Thread(
+                target=_read_all, args=(proc.stderr, chunks[1], quit_), daemon=True
+            ),
+        ]
+        for t in threads:
+            t.start()
+        verdict = self._supervise(proc, job)
+        if verdict is None:
+            drain_until = time.monotonic() + DRAIN_S
+            for t in threads[1:]:
+                t.join(max(0.0, drain_until - time.monotonic()))
+        quit_.set()
+        for t in threads:
+            t.join(DRAIN_S)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
         if verdict == "stop":
             raise pipeline.Cancelled
         if verdict == "timeout":
-            raise ModelError(f"frontier call timed out after {c.timeout_s:g}s")
-        stdout, stderr = out[0] if out else ("", "")
-        return proc.returncode, stdout, stderr
+            raise ModelError(
+                f"frontier call timed out after {self.config.timeout_s:g}s"
+            )
+        return proc.returncode, _decode(chunks[0]), _decode(chunks[1])
 
     def complete(self, job: Any, prompt: str, number: int) -> Completion:
-        rc, stdout, stderr = self._run(job, prompt)
+        token = self._token()
+        rc, stdout, stderr = self._run(job, prompt, token)
+
+        def redact(text: str) -> str:
+            return text.replace(token, "***") if token else text
+
         try:
             body = json.loads(stdout)
         except ValueError:
             body = None
         if not isinstance(body, dict):
-            raise ModelError(_clip(stderr or stdout) or f"claude exited {rc}")
+            raise ModelError(_clip(redact(stderr)) or f"claude exited {rc}")
         result = body.get("result")
         text = result if isinstance(result, str) else ""
         is_error = body.get("is_error") is True
         status = body.get("api_error_status")
+        cost_usd = _cost(body.get("total_cost_usd"))
         if (
             is_error and ("Not logged in" in text or "revoked" in text)
         ) or status == 401:
-            raise FrontierStop("token", TOKEN_DETAIL)
+            raise FrontierStop("token", TOKEN_DETAIL, cost_usd)
         if (
             status == 429
             or (is_error and "limit" in text)
-            or any(phrase in text for phrase in LIMIT_PHRASES)
+            or (not is_error and text.strip().startswith(LIMIT_PREFIXES))
         ):
-            raise FrontierStop("limit", LIMIT_DETAIL)
-        cost = body.get("total_cost_usd")
-        cost_usd = float(cost) if isinstance(cost, (int, float)) else None
+            raise FrontierStop("limit", LIMIT_DETAIL, cost_usd)
         if is_error and "output token maximum" in text:
             return Completion("", 0, cost_usd, "output_cap")
         stop_reason = body.get("stop_reason")
         stop = stop_reason if isinstance(stop_reason, str) else None
         if rc != 0 or is_error or stop == "refusal":
-            raise ModelError(_clip(text or stderr) or f"claude exited {rc}")
+            detail = _clip(redact(text or stderr)) or f"claude exited {rc}"
+            raise ModelError(detail, cost_usd)
         usage = body.get("usage")
-        tokens = usage.get("output_tokens") if isinstance(usage, dict) else 0
-        return Completion(
-            text, tokens if isinstance(tokens, int) else 0, cost_usd, stop
-        )
+        tokens = _count(usage.get("output_tokens")) if isinstance(usage, dict) else 0
+        return Completion(text, tokens, cost_usd, stop)

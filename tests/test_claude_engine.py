@@ -8,6 +8,7 @@ prints the canned stdout and exit code the case chose.
 import json
 import os
 import shlex
+import signal
 import stat
 import tempfile
 import threading
@@ -101,11 +102,38 @@ class EngineCase(unittest.TestCase):
         )
 
     def complete(
-        self, job: FakeJob | None = None, timeout_s: float = 30.0
+        self,
+        job: FakeJob | None = None,
+        timeout_s: float = 30.0,
+        env: dict[str, str] | None = None,
+        bound_s: float = 20.0,
     ) -> claude_engine.Completion:
+        """Run complete() in a thread; a hang fails the test instead of blocking CI."""
         path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
-        with mock.patch.dict(os.environ, {"PATH": path}):
-            return self.client(timeout_s).complete(job or FakeJob(), "PROMPT TEXT", 1)
+        box: list[claude_engine.Completion | Exception] = []
+
+        def run() -> None:
+            try:
+                with mock.patch.dict(os.environ, {"PATH": path, **(env or {})}):
+                    box.append(
+                        self.client(timeout_s).complete(
+                            job or FakeJob(), "PROMPT TEXT", 1
+                        )
+                    )
+            except (claude_engine.ModelError, pipeline.Cancelled) as exc:
+                box.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(bound_s)
+        if thread.is_alive():
+            self.fail(f"complete() still running after {bound_s:g}s")
+        if not box:
+            self.fail("complete() raised an unexpected exception")
+        outcome = box[0]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
 
     def assert_error(
         self, cls: type[Exception], detail: str | None = None
@@ -183,6 +211,24 @@ class ArgvAndEnvTest(EngineCase):
             issubclass(claude_engine.FrontierStop, claude_engine.ModelError)
         )
 
+    def test_api_keys_are_dropped_from_child_env(self) -> None:
+        self.fake(reply())
+        self.complete(
+            env={
+                "ANTHROPIC_API_KEY": "k1",
+                "ANTHROPIC_AUTH_TOKEN": "k2",
+                "KEEP_ME": "1",
+            }
+        )
+        env = dict(
+            line.split("=", 1)
+            for line in (self.rec / "env").read_text().splitlines()
+            if "=" in line
+        )
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+        self.assertNotIn("ANTHROPIC_AUTH_TOKEN", env)
+        self.assertEqual(env["KEEP_ME"], "1")
+
     def test_missing_token_file_is_model_error(self) -> None:
         (self.creds / "claude-token").unlink()
         self.fake(reply())
@@ -237,24 +283,110 @@ class ClassifyTest(EngineCase):
 
     def test_other_failures_are_model_errors(self) -> None:
         cases = {
-            "refusal": (reply(stop_reason="refusal"), 0, ""),
-            "exit": ("", 3, "boom"),
-            "garbage": ("not json", 0, ""),
-            "is_error": (reply(is_error=True, result="weird"), 1, ""),
+            "refusal": (
+                reply(stop_reason="refusal", result="declined"),
+                0,
+                "",
+                "declined",
+            ),
+            "exit": ("", 3, "boom", "boom"),
+            "garbage": ("not json", 0, "stderr words", "stderr words"),
+            "is_error": (reply(is_error=True, result="weird"), 1, "", "weird"),
+            "exit with success body": (reply(result="fine"), 1, "bad exit", "fine"),
         }
-        for name, (out, code, err) in cases.items():
+        for name, (out, code, err, source) in cases.items():
             with self.subTest(name):
                 self.fake(out, code, err)
                 exc = self.assert_error(claude_engine.ModelError)
                 self.assertNotIsInstance(exc, claude_engine.FrontierStop)
+                self.assertIn(source, str(exc))
+
+    def test_unparsable_stdout_never_leaks_into_detail(self) -> None:
+        self.fake("RAW-STDOUT-TEXT", 0, "")
+        exc = self.assert_error(claude_engine.ModelError, "claude exited 0")
+        self.assertNotIn("RAW-STDOUT", str(exc))
+        self.fake("RAW-STDOUT-TEXT", 4, "")
+        self.assert_error(claude_engine.ModelError, "claude exited 4")
+
+    def test_invalid_utf8_stdout_is_model_error_with_stderr(self) -> None:
+        self.fake("", 0, "stderr words", extra="printf '\\377\\376'")
+        self.assert_error(claude_engine.ModelError, "stderr words")
+
+    def test_token_precedes_limit(self) -> None:
+        self.fake(reply(is_error=True, result="Not logged in, limit"), code=1)
+        exc = self.assert_error(claude_engine.FrontierStop)
+        assert isinstance(exc, claude_engine.FrontierStop)
+        self.assertEqual(exc.kind, "token")
+
+    def test_401_without_is_error_is_token(self) -> None:
+        self.fake(reply(api_error_status=401), code=0)
+        exc = self.assert_error(claude_engine.FrontierStop)
+        assert isinstance(exc, claude_engine.FrontierStop)
+        self.assertEqual(exc.kind, "token")
+
+    def test_output_cap_needs_is_error(self) -> None:
+        self.fake(reply(result="the output token maximum is a phrase"))
+        out = self.complete()
+        self.assertEqual(out.text, "the output token maximum is a phrase")
+        self.assertEqual(out.stop_reason, "end_turn")
+
+    def test_limit_text_inside_a_good_reply_is_not_a_stop(self) -> None:
+        body = "```lean\n-- limit reached at n = 0\ntheorem t : True := trivial\n```"
+        self.fake(reply(result=body))
+        self.assertEqual(self.complete().text, body)
+
+    def test_limit_phrase_must_start_the_reply(self) -> None:
+        self.fake(reply(result="  \n You've hit your limit"))
+        exc = self.assert_error(claude_engine.FrontierStop)
+        assert isinstance(exc, claude_engine.FrontierStop)
+        self.assertEqual(exc.kind, "limit")
+        self.fake(reply(result="note: Usage limit reached"))
+        self.assertEqual(self.complete().text, "note: Usage limit reached")
+
+    def test_cost_must_be_finite_non_negative_number(self) -> None:
+        for raw in ("NaN", "-Infinity", "Infinity", "-0.5", "true", '"1"'):
+            with self.subTest(raw=raw):
+                self.fake(
+                    '{"is_error": false, "result": "r", "stop_reason": "end_turn",'
+                    f' "total_cost_usd": {raw}, "usage": {{"output_tokens": 3}}}}'
+                )
+                self.assertIsNone(self.complete().cost_usd)
+
+    def test_output_tokens_exclude_bool(self) -> None:
+        self.fake(reply(usage={"output_tokens": True}))
+        self.assertEqual(self.complete().completion_tokens, 0)
+
+    def test_errors_carry_cost(self) -> None:
+        self.fake(reply(stop_reason="refusal", total_cost_usd=0.07))
+        exc = self.assert_error(claude_engine.ModelError)
+        assert isinstance(exc, claude_engine.ModelError)
+        self.assertEqual(exc.cost_usd, 0.07)
+        self.fake(reply(is_error=True, result="limit", total_cost_usd=0.2), code=1)
+        exc = self.assert_error(claude_engine.FrontierStop)
+        assert isinstance(exc, claude_engine.ModelError)
+        self.assertEqual(exc.cost_usd, 0.2)
+        self.fake("not json", 1, "x")
+        exc = self.assert_error(claude_engine.ModelError)
+        assert isinstance(exc, claude_engine.ModelError)
+        self.assertIsNone(exc.cost_usd)
+
+    def test_token_is_redacted_from_details(self) -> None:
+        self.fake(reply(is_error=True, result=f"bad {TOKEN} here"), code=1)
+        exc = self.assert_error(claude_engine.ModelError)
+        self.assertNotIn(TOKEN, str(exc))
+        self.assertIn("bad *** here", str(exc))
+        self.fake("", 2, f"stderr {TOKEN}")
+        exc = self.assert_error(claude_engine.ModelError)
+        self.assertEqual(str(exc), "stderr ***")
 
     def test_detail_capped_at_500_bytes(self) -> None:
-        self.fake(reply(is_error=True, result="é" * 600), code=1)
+        result = "é" * 600
+        self.fake(reply(is_error=True, result=result), code=1)
         exc = self.assert_error(claude_engine.ModelError)
-        self.assertLessEqual(len(str(exc).encode()), 500)
+        self.assertEqual(str(exc), result.encode()[:500].decode())
         self.fake("", 2, "z" * 900)
         exc = self.assert_error(claude_engine.ModelError)
-        self.assertLessEqual(len(str(exc).encode()), 500)
+        self.assertEqual(str(exc), "z" * 500)
 
 
 GRANDCHILD = "sleep 300 &\necho $! > {pidfile}\nwait\n"
@@ -281,6 +413,24 @@ class KillTest(EngineCase):
         self.assertNotIsInstance(ctx.exception, claude_engine.FrontierStop)
         self.assertIn("timed out", str(ctx.exception))
         self.assertTrue(pid_gone(self.wait_pid(pidfile)))
+
+    def test_escaped_descendant_does_not_hold_up_a_finished_reply(self) -> None:
+        pidfile = self.rec / "escaped"
+        self.fake(
+            reply(result="done"),
+            extra=f"setsid sleep 30 &\necho $! > {shlex.quote(str(pidfile))}",
+        )
+        self.addCleanup(self.reap, pidfile)
+        started = time.monotonic()
+        out = self.complete(bound_s=20.0)
+        self.assertEqual(out.text, "done")
+        self.assertLess(time.monotonic() - started, 15.0)
+
+    def reap(self, pidfile: Path) -> None:
+        try:
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
 
     def test_stop_kills_group_and_cancels(self) -> None:
         pidfile = self.hang()

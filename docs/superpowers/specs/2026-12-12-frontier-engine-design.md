@@ -96,3 +96,29 @@ The ledger records `total_cost_usd` as claude reports it, which is a list-price 
 - **N3.** No third-party Python package in `worker/` or `scripts/worker_client.py`.
 - **N4.** The frontier engine gets no tools: `--tools ""` is always passed, and no MCP server or skill is loaded.
 - **N5.** The session never writes a final proof body; frontier proofs arrive through `prove --apply`, as in spec E's N1.
+
+## Multi-Lens Review
+
+Reviewed at commit: `bfcc5409be5d9184810c724e33950937c8a529c7` (Step 7 self-review commit, before Step 8 dispatch)
+
+### Goal-Fit
+
+Finding: The deciding question, whether Opus one-shot with no tools and the unchanged `build_prompt` closes `Fib.fib_gcd`, is answered last (V4), after PR0, PR1, the deploy, the login and calibration; it can be answered now with `claude -p` on the operator's login and `worker_client.py check`, at negligible cost. V3 calibration cannot produce a usable ratio: `/usage` is a coarse, account-wide meter shared with every development session, and four easy proofs barely move it. Reads-it: `/health`'s `frontier_spent_week` and `frontier_ceiling` change no decision and persist nowhere; the journal's `cost_usd=` duplicates the ledger. V1-V4 all pass on a frontier engine that produces nothing (V1 is `claude --version`; V4 accepts "open"). Off-lens: `worker_client.py prove` calls `require_healthy(need_model=True)`, so a frontier prove is refused whenever llama-server is down; `ProveRun._judge` reads `settings.max_tokens`, whose meaning for a frontier attempt is unstated. Premise verified: 7 runs, 56 attempts, 55 `no_proof` at the limit.
+Assumption: `claude -p` with a subscription login keeps working inside the worker's systemd unit (`ProtectSystem=strict`, home read-only); settled by a `systemd-run` call with the unit's properties, once after login and once after the access token expires.
+Disposition:
+
+### Ergonomics
+
+Finding: Under `ProtectSystem=strict` (`worker/DEPLOY.md:53`) `leanworker`'s home is read-only, so the CLI cannot save `~/.claude.json` or a refreshed OAuth token; the login works until the first refresh, then every frontier job is `model_error`, `/health` stays green (`frontier_ok` is only `claude --version`), and the fix is an interactive re-login on the worker host. Fix direction: `CLAUDE_CONFIG_DIR` under `STATE_DIRECTORY`, `/health` reporting login state, V2 run under `systemd-run` with the unit's properties. V3 calibration is noise for the same reasons as Goal-Fit; a usage-limit hit from frontier work also lands on the operator's development sessions with no notification (ntfy unused). The spec contradicts itself: the failure table stops the job on a login failure, R3 stops it only on 429, and `ProveRun.attempt` continues after any `ModelError` (`lean_worker.py:618-620`).
+Assumption: same as Goal-Fit, with the `systemd-run` probe run immediately and after `expiresAt` in `leanworker`'s `.credentials.json`.
+Disposition:
+
+### Risk
+
+Finding: Same break as above, measured on the session machine: `~/.claude.json` was written 43 s before the check and `.credentials.json` rotated about 3 h before (`stat`), and the CLI binary carries `EROFS`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN` and `setup-token` handling. Fix direction: a long-lived token from `claude setup-token`, passed only to the `claude` child as `CLAUDE_CODE_OAUTH_TOKEN` from a systemd credential or root-owned `EnvironmentFile` (an amendment to ADR-0006's no-credential line); `CLAUDE_CONFIG_DIR` under `STATE_DIRECTORY`; `DISABLE_AUTOUPDATER=1`; `/health` reports the CLI version and refuses one that differs from the pin; V1 replaced by a real one-word call through `ClaudeClient` under the unit. Secondary: the ledger writes no line for a call killed at the timeout (the costliest case) or one that raises; one torn ledger line disables the engine until a hand edit of a never-rewritten file; `Job.cancel()` only shuts down HTTP sockets, so `ClaudeClient` must poll `job.stop` itself (`sandbox.run` forces `stdin=DEVNULL` and cannot be reused); stopping the job on login or limit and carrying `cost_usd` in `Completion` are new plumbing R3 does not name; the verifier should require `engine` opus or fable on a line with `cost_usd` other than `none`. Not raised: prompt injection (operator's own module, no tools, sandboxed checks), slot lock, hygiene test, bwrap exposure of the token (`--clearenv`, `--tmpfs /home`).
+Assumption: same as Goal-Fit; a failure on either `systemd-run` probe makes `setup-token` plus `CLAUDE_CODE_OAUTH_TOKEN` a requirement before PR1's deploy.
+Disposition:
+
+### Adversarial Spec Review (comparison/judge designs only)
+
+N/A — spec has no comparison/evaluator/ambiguous-criteria trigger.

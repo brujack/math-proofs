@@ -1,7 +1,8 @@
 # Frontier engine for the Lean worker (option A)
 
 - **Date:** 2026-12-12
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2026-12-13
 - **Related:** ADR-0006 (the Lean worker), spec `2026-12-11-fib-qwen4-design.md` (E), Backlog rows "frontier engine for the hard tier" and "prove evidence snapshots refused by stage 1"
 
 ## Problem
@@ -229,15 +230,15 @@ Report: [round1.md](2026-12-12-frontier-engine-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | R6: `end` outcomes are `ok` and `error`; a killed call writes no `end` line; an `end` with no numeric `total_cost_usd` carries the unfinished charge; R12 tests a non-zero exit with unparsable stdout | unjudged | |
-| F1.2 | Fixed | R7 and "One frontier job" step 3: the ceiling is checked before every attempt, and a refusal keeps the earlier attempts; R12 tests spend crossing the ceiling after attempt 1 | unjudged | |
-| F1.3 | Fixed | operator decision 2026-12-13, "Accept the risk": R13's ADR-0006 amendment records that frontier engines are open to the same LAN as `/prove`, bounded only by the weekly ceiling | unjudged | |
-| F1.4 | Fixed | R11: `_judge` never applies the `settings.max_tokens` detail to a frontier attempt; R12 tests a 30,000-token frontier reply with no Lean block | unjudged | |
-| F1.5 | Fixed | R5: frontier attempts run one at a time whatever `parallel_attempts` says; R12 tests `parallel_attempts` 2 | unjudged | |
-| F1.6 | Fixed | measured: `strings` on the CLI 2.1.346 binary shows `You've hit your session limit`, `Usage limit reached`, `Fable limit reached`, `You've hit your fast limit`; R3 now classifies `You've hit your`, `Usage limit reached` or `limit reached` in `result` as a limit stop whatever `is_error` says, and R12 tests each with `is_error` false | unjudged | |
-| F1.7 | Fixed | measured: the Haiku cap probe (`CLAUDE_CODE_MAX_OUTPUT_TOKENS=300`, CLI 2.1.346, session machine) billed 4,566 cache-write tokens over its 4 turns against 383 in the first, so the retries re-send the partial output; the unfinished charge rises to 4.20 (128,000 output tokens plus up to 192,000 re-sent cache-write tokens at Opus list prices) | unjudged | |
-| F1.8 | Fixed | R2: the child runs in an empty `<STATE_DIRECTORY>/claude-cwd`; V2 uses the same working directory | unjudged | |
-| F1.9 | Fixed | R12: the fake `claude` forks a grandchild and the timeout and cancel tests assert it is gone; the limit tests use the three measured messages | unjudged | |
-| F1.10 | Measured | `claude -p --model claude-fable-5-2 --effort low` with the R2 flags, `Reply with the single word ok.`, CLI 2.1.346, session machine: `is_error: false`, `result` `ok`, `total_cost_usd` 0.0604, `modelUsage` key `claude-fable-5-2` | unjudged | |
+| F1.1 | Fixed | R6: `end` outcomes are `ok` and `error`; a killed call writes no `end` line; an `end` with no numeric `total_cost_usd` carries the unfinished charge; R12 tests a non-zero exit with unparsable stdout | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
+| F1.2 | Fixed | R7 and "One frontier job" step 3: the ceiling is checked before every attempt, and a refusal keeps the earlier attempts; R12 tests spend crossing the ceiling after attempt 1 | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
+| F1.3 | Fixed | operator decision 2026-12-13, "Accept the risk": R13's ADR-0006 amendment records that frontier engines are open to the same LAN as `/prove`, bounded only by the weekly ceiling | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
+| F1.4 | Fixed | R11: `_judge` never applies the `settings.max_tokens` detail to a frontier attempt; R12 tests a 30,000-token frontier reply with no Lean block | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
+| F1.5 | Fixed | R5: frontier attempts run one at a time whatever `parallel_attempts` says; R12 tests `parallel_attempts` 2 | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
+| F1.6 | Fixed | measured: `strings` on the CLI 2.1.346 binary shows `You've hit your session limit`, `Usage limit reached`, `Fable limit reached`, `You've hit your fast limit`; R3 now classifies `You've hit your`, `Usage limit reached` or `limit reached` in `result` as a limit stop whatever `is_error` says, and R12 tests each with `is_error` false | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
+| F1.7 | Fixed | measured: the Haiku cap probe (`CLAUDE_CODE_MAX_OUTPUT_TOKENS=300`, CLI 2.1.346, session machine) billed 4,566 cache-write tokens over its 4 turns against 383 in the first, so the retries re-send the partial output; the unfinished charge rises to 4.20 (128,000 output tokens plus up to 192,000 re-sent cache-write tokens at Opus list prices) | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
+| F1.8 | Fixed | R2: the child runs in an empty `<STATE_DIRECTORY>/claude-cwd`; V2 uses the same working directory | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
+| F1.9 | Fixed | R12: the fake `claude` forks a grandchild and the timeout and cancel tests assert it is gone; the limit tests use the three measured messages | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
+| F1.10 | Measured | `claude -p --model claude-fable-5-2 --effort low` with the R2 flags, `Reply with the single word ok.`, CLI 2.1.346, session machine: `is_error: false`, `result` `ok`, `total_cost_usd` 0.0604, `modelUsage` key `claude-fable-5-2` | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
 
 Stopped: reviewer recommended stopping in round 1

@@ -30,6 +30,7 @@ TOKEN_DETAIL = (
 LIMIT_DETAIL = "frontier usage limit reached"
 LIMIT_PREFIXES = ("You've hit your", "Usage limit reached", "Fable limit reached")
 DRAIN_S = 5.0
+JOIN_S = 1.0
 DROPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
 
@@ -73,7 +74,7 @@ class ClaudeConfig:
 
 def _clip(text: str) -> str:
     """At most the first DETAIL_MAX_BYTES bytes of `text`, cut on a character edge."""
-    return text.encode()[:DETAIL_MAX_BYTES].decode(errors="ignore")
+    return text.encode("utf-8", "replace")[:DETAIL_MAX_BYTES].decode(errors="ignore")
 
 
 def _decode(parts: list[bytes]) -> str:
@@ -84,7 +85,11 @@ def _cost(value: object) -> float | None:
     """A reported cost, or None unless it is a finite, non-negative, non-boolean number."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) and value >= 0 else None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def _count(value: object) -> int:
@@ -95,10 +100,15 @@ def _count(value: object) -> int:
     )
 
 
+def _exited(proc: subprocess.Popen[bytes]) -> bool:
+    """Whether the child has exited, without reaping it: the zombie keeps pinning its pid
+    as the process-group id, so a later killpg cannot hit a recycled group."""
+    done = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    return done is not None
+
+
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
-    """SIGKILL the child's group, only while the child is unreaped (its pid is ours)."""
-    if proc.poll() is not None:
-        return
+    """SIGKILL the child's group. Call only before the child is reaped."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -121,12 +131,23 @@ def _read_all(stream: Any, sink: list[bytes], quit_: threading.Event) -> None:
         return
 
 
-def _write_all(stream: Any, data: bytes) -> None:
+def _write_all(stream: Any, data: bytes, quit_: threading.Event) -> None:
+    """Write `data` to the child's stdin without ever blocking past `quit_`."""
+    fd = stream.fileno()
+    view = memoryview(data)
     try:
-        stream.write(data)
+        os.set_blocking(fd, False)
+        while len(view) and not quit_.is_set():
+            _, ready, _ = select.select([], [fd], [], 0.1)
+            if not ready:
+                continue
+            try:
+                view = view[os.write(fd, view[:65536]) :]
+            except BlockingIOError:
+                continue
         stream.close()
-    except (BrokenPipeError, OSError, ValueError):
-        pass
+    except (OSError, ValueError):
+        return
 
 
 class ClaudeClient:
@@ -190,26 +211,42 @@ class ClaudeClient:
             raise ModelError(f"frontier call failed to start: {exc}") from exc
 
     def _supervise(self, proc: subprocess.Popen[bytes], job: Any) -> str | None:
-        """Wait for the child; on a stop or the deadline kill its group and say which."""
+        """Wait for the child to exit, without reaping it; on a stop or the deadline say
+        which. Either way the child's group is killed before the child is reaped."""
         deadline = time.monotonic() + self.config.timeout_s
         verdict: str | None = None
-        while proc.poll() is None:
+        while not _exited(proc):
             if job.stop.is_set():
                 verdict = "stop"
             elif time.monotonic() >= deadline:
                 verdict = "timeout"
             if verdict:
-                _kill_group(proc)
                 break
             job.stop.wait(self.config.poll_s)
-        proc.wait()
+        _kill_group(proc)
+        try:
+            proc.wait(timeout=DRAIN_S)
+        except subprocess.TimeoutExpired as exc:
+            raise ModelError("frontier call did not exit after SIGKILL") from exc
         return verdict
+
+    def _drain(self, readers: list[threading.Thread], job: Any) -> bool:
+        """Give the output readers DRAIN_S to see EOF; True when a stop arrived first."""
+        until = time.monotonic() + DRAIN_S
+        while any(t.is_alive() for t in readers):
+            if job.stop.is_set():
+                return True
+            if time.monotonic() >= until:
+                return False
+            job.stop.wait(self.config.poll_s)
+        return False
 
     def _run(self, job: Any, prompt: str, token: str) -> tuple[int, str, str]:
         """Run claude to the end, to the timeout, or to `job.stop`; return rc, stdout, stderr.
 
-        Every wait is bounded: a descendant that left the group and still holds the pipes
-        costs at most DRAIN_S after the child exits."""
+        The worst case is the timeout, plus DRAIN_S for a descendant that left the process
+        group and still holds the output pipes, plus JOIN_S per helper thread; a stop ends
+        any of those phases within one poll."""
         proc = self._start(token)
         quit_ = threading.Event()
         chunks: tuple[list[bytes], list[bytes]] = ([], [])
@@ -218,10 +255,13 @@ class ClaudeClient:
             and proc.stdout is not None
             and proc.stderr is not None
         )
-        threads = [
-            threading.Thread(
-                target=_write_all, args=(proc.stdin, prompt.encode()), daemon=True
-            ),
+        writer = threading.Thread(
+            target=_write_all,
+            args=(proc.stdin, prompt.encode(), quit_),
+            name="claude-writer",
+            daemon=True,
+        )
+        readers = [
             threading.Thread(
                 target=_read_all, args=(proc.stdout, chunks[0], quit_), daemon=True
             ),
@@ -229,21 +269,22 @@ class ClaudeClient:
                 target=_read_all, args=(proc.stderr, chunks[1], quit_), daemon=True
             ),
         ]
-        for t in threads:
-            t.start()
-        verdict = self._supervise(proc, job)
-        if verdict is None:
-            drain_until = time.monotonic() + DRAIN_S
-            for t in threads[1:]:
-                t.join(max(0.0, drain_until - time.monotonic()))
-        quit_.set()
-        for t in threads:
-            t.join(DRAIN_S)
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            try:
-                stream.close()
-            except (OSError, ValueError):
-                pass
+        threads = [writer, *readers]
+        try:
+            for t in threads:
+                t.start()
+            verdict = self._supervise(proc, job)
+            if verdict is None and self._drain(readers, job):
+                verdict = "stop"
+        finally:
+            quit_.set()
+            for t in threads:
+                t.join(JOIN_S)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
         if verdict == "stop":
             raise pipeline.Cancelled
         if verdict == "timeout":
@@ -266,7 +307,11 @@ class ClaudeClient:
         if not isinstance(body, dict):
             raise ModelError(_clip(redact(stderr)) or f"claude exited {rc}")
         result = body.get("result")
-        text = result if isinstance(result, str) else ""
+        text = (
+            result.encode("utf-8", "replace").decode("utf-8")
+            if isinstance(result, str)
+            else ""
+        )
         is_error = body.get("is_error") is True
         status = body.get("api_error_status")
         cost_usd = _cost(body.get("total_cost_usd"))

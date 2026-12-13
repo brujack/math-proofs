@@ -8,6 +8,7 @@ prints the canned stdout and exit code the case chose.
 import json
 import os
 import shlex
+import shutil
 import signal
 import stat
 import tempfile
@@ -71,15 +72,21 @@ class EngineCase(unittest.TestCase):
         self.rec.mkdir()
 
     def fake(
-        self, stdout: str = "", code: int = 0, stderr: str = "", extra: str = ""
+        self,
+        stdout: str = "",
+        code: int = 0,
+        stderr: str = "",
+        extra: str = "",
+        read_stdin: bool = True,
     ) -> None:
         script = self.bin / "claude"
+        read = f"cat > {shlex.quote(str(self.rec / 'stdin'))}\n" if read_stdin else ""
         script.write_text(
             "#!/bin/sh\n"
             f'printf "%s\\n" "$@" > {shlex.quote(str(self.rec / "argv"))}\n'
             f"env > {shlex.quote(str(self.rec / 'env'))}\n"
             f"pwd > {shlex.quote(str(self.rec / 'cwd'))}\n"
-            f"cat > {shlex.quote(str(self.rec / 'stdin'))}\n"
+            f"{read}"
             f"{extra}\n"
             f"printf '%s' {shlex.quote(stdout)}\n"
             f"printf '%s' {shlex.quote(stderr)} >&2\n"
@@ -107,18 +114,19 @@ class EngineCase(unittest.TestCase):
         timeout_s: float = 30.0,
         env: dict[str, str] | None = None,
         bound_s: float = 20.0,
+        prompt: str = "PROMPT TEXT",
     ) -> claude_engine.Completion:
         """Run complete() in a thread; a hang fails the test instead of blocking CI."""
+        self.assertTrue(self.bin.is_absolute())
         path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        self.assertEqual(shutil.which("claude", path=path), str(self.bin / "claude"))
         box: list[claude_engine.Completion | Exception] = []
 
         def run() -> None:
             try:
                 with mock.patch.dict(os.environ, {"PATH": path, **(env or {})}):
                     box.append(
-                        self.client(timeout_s).complete(
-                            job or FakeJob(), "PROMPT TEXT", 1
-                        )
+                        self.client(timeout_s).complete(job or FakeJob(), prompt, 1)
                     )
             except (claude_engine.ModelError, pipeline.Cancelled) as exc:
                 box.append(exc)
@@ -352,6 +360,23 @@ class ClassifyTest(EngineCase):
                 )
                 self.assertIsNone(self.complete().cost_usd)
 
+    def test_huge_integer_cost_is_none(self) -> None:
+        self.fake(
+            '{"is_error": false, "result": "r", "stop_reason": "end_turn",'
+            ' "total_cost_usd": 1' + "0" * 400 + "}"
+        )
+        self.assertIsNone(self.complete().cost_usd)
+
+    def test_lone_surrogate_in_result(self) -> None:
+        body = (
+            '{"is_error": %s, "result": "bad \\ud800 end", "stop_reason": "end_turn"}'
+        )
+        self.fake(body % "false")
+        self.assertEqual(self.complete().text, "bad ? end")
+        self.fake(body % "true", 1)
+        exc = self.assert_error(claude_engine.ModelError)
+        self.assertEqual(str(exc), "bad ? end")
+
     def test_output_tokens_exclude_bool(self) -> None:
         self.fake(reply(usage={"output_tokens": True}))
         self.assertEqual(self.complete().completion_tokens, 0)
@@ -425,6 +450,48 @@ class KillTest(EngineCase):
         out = self.complete(bound_s=20.0)
         self.assertEqual(out.text, "done")
         self.assertLess(time.monotonic() - started, 15.0)
+
+    def test_group_is_killed_on_a_normal_exit(self) -> None:
+        pidfile = self.rec / "ingroup"
+        self.fake(
+            reply(result="done"),
+            extra=f"sleep 60 &\necho $! > {shlex.quote(str(pidfile))}",
+        )
+        self.addCleanup(self.reap, pidfile)
+        started = time.monotonic()
+        self.assertEqual(self.complete().text, "done")
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertTrue(pid_gone(self.wait_pid(pidfile)))
+
+    def test_writer_does_not_outlive_complete(self) -> None:
+        pidfile = self.rec / "holder"
+        self.fake(
+            reply(result="done"),
+            extra=(
+                "exec 3<&0\nsetsid sleep 20 0<&3 &\n"
+                f"echo $! > {shlex.quote(str(pidfile))}"
+            ),
+            read_stdin=False,
+        )
+        self.addCleanup(self.reap, pidfile)
+        before = set(threading.enumerate())
+        self.complete(prompt="x" * (8 * 1024 * 1024))
+        leaked = [t.name for t in set(threading.enumerate()) - before if t.is_alive()]
+        self.assertEqual(leaked, [])
+
+    def test_stop_during_drain_cancels(self) -> None:
+        pidfile = self.rec / "drainer"
+        self.fake(
+            reply(result="done"),
+            extra=f"setsid sleep 30 &\necho $! > {shlex.quote(str(pidfile))}",
+        )
+        self.addCleanup(self.reap, pidfile)
+        job = FakeJob()
+        threading.Timer(1.0, job.stop.set).start()
+        started = time.monotonic()
+        with self.assertRaises(pipeline.Cancelled):
+            self.complete(job=job)
+        self.assertLess(time.monotonic() - started, 4.0)
 
     def reap(self, pidfile: Path) -> None:
         try:

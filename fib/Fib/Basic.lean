@@ -116,7 +116,14 @@ theorem Fib.gcd_add_mul_self (m n k : ℕ) :
 
 /-- Replacing `n` by `n % m` leaves the gcd of the Fibonacci numbers unchanged. -/
 theorem Fib.gcd_fib_mod (m n : ℕ) :
-    Nat.gcd (Nat.fib m) (Nat.fib n) = Nat.gcd (Nat.fib (n % m)) (Nat.fib m) := sorry
+    Nat.gcd (Nat.fib m) (Nat.fib n) = Nat.gcd (Nat.fib (n % m)) (Nat.fib m) := by
+  have h : n % m + (n / m) * m = n := by
+    rw [Nat.mul_comm]
+    exact Nat.mod_add_div n m
+  calc Nat.gcd (Nat.fib m) (Nat.fib n)
+      = Nat.gcd (Nat.fib m) (Nat.fib (n % m + (n / m) * m)) := by rw [h]
+    _ = Nat.gcd (Nat.fib m) (Nat.fib (n % m)) := Fib.gcd_add_mul_self m (n % m) (n / m)
+    _ = Nat.gcd (Nat.fib (n % m)) (Nat.fib m) := Nat.gcd_comm _ _
 
 /-- The Fibonacci number at the gcd of `m` and `n` is the gcd of their Fibonacci numbers. -/
 theorem Fib.fib_gcd (m n : ℕ) : Nat.fib (Nat.gcd m n) = Nat.gcd (Nat.fib m) (Nat.fib n) := sorry

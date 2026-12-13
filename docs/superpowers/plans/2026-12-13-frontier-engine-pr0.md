@@ -1,5 +1,7 @@
 # Frontier engine PR0: evidence snapshots stage 1 accepts — Implementation Plan
 
+> **Status: DONE**
+
 spec: docs/superpowers/specs/2026-12-12-frontier-engine-design.md
 scope: PR0
 

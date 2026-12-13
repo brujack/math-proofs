@@ -64,6 +64,8 @@ DEFAULT_MODEL_URL = "http://127.0.0.1:8081"
 MAX_BODY = 1024 * 1024
 MAX_ATTEMPTS = 8
 QWEN_ENGINE = "qwen4"
+FRONTIER_CLI_TIMEOUT_S = 10.0
+FRONTIER_CLI_CACHE_S = 60.0
 FRONTIER_ENGINES = ("opus", "fable")
 SYSTEM_TEXT = "You write Lean 4 proofs."
 LEDGER_FILE = "frontier-ledger.jsonl"
@@ -584,6 +586,8 @@ class ProveRun:
     model: ModelClient | ClaudeClient
     checker: threading.Lock
     frontier: FrontierJob | None = None
+    engine: str = QWEN_ENGINE
+    model_id: str = ""
     _refusal: Json | None = field(default=None, init=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _previous: tuple[str, str] | None = field(default=None, init=False)
@@ -737,7 +741,7 @@ class ProveRun:
         wall_s = round(time.monotonic() - started, 3)
         log.info(
             "prove attempt=%d outcome=%s completion_tokens=%d wall_s=%s target=%s "
-            "proof_sha256=%s lookup=%s names=%s lookup_s=%s",
+            "proof_sha256=%s lookup=%s names=%s lookup_s=%s engine=%s model=%s",
             number,
             judged.outcome,
             tokens,
@@ -747,6 +751,8 @@ class ProveRun:
             shlex.quote(judged.lookup),
             shlex.quote(",".join(judged.names)),
             judged.lookup_s,
+            self.engine,
+            shlex.quote(self.model_id),
         )
         self.job.count_attempt_line()
         entry: dict[str, object] = {
@@ -811,19 +817,37 @@ def _module_sha256(request: Json) -> str:
     return _sha256_or_none(text if isinstance(text, str) else None)
 
 
-def _log_job(request: Json, status: str, attempts: int) -> None:
+def _log_job(request: Json, status: str, attempts: int, engine: str) -> None:
     """One line per /prove job, from a finally: binds theorem, module and outcome. It never
     raises, so logging cannot replace the job's real outcome."""
     try:
         log.info(
-            "prove job target=%s status=%s module_sha256=%s attempts=%d",
+            "prove job target=%s status=%s module_sha256=%s attempts=%d engine=%s",
             _log_text(request.get("theorem")),
             status,
             _module_sha256(request),
             attempts,
+            engine,
         )
     except Exception:
         log.exception("prove job line failed")
+
+
+def _claude_version(timeout_s: float) -> str | None:
+    """`claude --version` output, or None when the CLI is missing, fails or is too slow."""
+    try:
+        done = subprocess.run(
+            ["claude", "--version"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = done.stdout.strip()
+    return out if done.returncode == 0 and out else None
 
 
 def _refused(step: str, detail: str) -> Json:
@@ -854,6 +878,9 @@ class Worker:
     _lookup: tuple[bool, str] | None = field(default=None, init=False)
     credentials_dir: Path | None = None
     _token_rejected: bool = field(default=False, init=False)
+    cli_timeout_s: float = FRONTIER_CLI_TIMEOUT_S
+    _cli_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _cli: tuple[str | None, float] | None = field(default=None, init=False)
     _lookup_thread: threading.Thread | None = field(default=None, init=False)
 
     def refresh_sandbox(self) -> tuple[bool, str]:
@@ -953,7 +980,8 @@ class Worker:
         self._token_rejected = True
 
     def frontier_state(self) -> tuple[bool, str | None]:
-        """(frontier_ok, frontier_reason): the token latch and the credential file."""
+        """(frontier_ok, frontier_reason): the token latch, the credential file and the
+        CLI version (the version call is skipped when the token already fails)."""
         if self._token_rejected:
             return False, "token rejected"
         if self.credentials_dir is None:
@@ -964,7 +992,23 @@ class Worker:
             return False, "no token"
         if not token.strip():
             return False, "no token"
+        cli = self.frontier_cli()
+        words = cli.split() if cli is not None else []
+        if not words or words[0] != self.settings.frontier_cli_version:
+            return False, "cli version"
         return True, None
+
+    def frontier_cli(self) -> str | None:
+        """R9: the output of `claude --version`, or None when it fails or takes over
+        `cli_timeout_s`. Cached for FRONTIER_CLI_CACHE_S (failures too), so /health and
+        the per-job gate cannot each spend a timeout on a slow CLI."""
+        with self._cli_lock:
+            now = self.clock()
+            if self._cli is not None and now - self._cli[1] < FRONTIER_CLI_CACHE_S:
+                return self._cli[0]
+            version = _claude_version(self.cli_timeout_s)
+            self._cli = (version, now)
+            return version
 
     def _frontier_job(self, engine: str) -> tuple[FrontierJob, ClaudeClient]:
         s = self.settings
@@ -998,6 +1042,15 @@ class Worker:
     def health(self) -> Json:
         ok, detail = self.sandbox_state()
         lookup_ok, lookup_detail = self.lookup_state()
+        frontier_cli = self.frontier_cli()
+        frontier_ok, frontier_reason = self.frontier_state()
+        try:
+            ceiling: float | None = ledger.read_ceiling(self.ctx.state_dir)
+        except ValueError:
+            ceiling = None
+        spent = ledger.spent_this_week(
+            self.ctx.state_dir / LEDGER_FILE, datetime.now(UTC)
+        )
         return {
             "worker_rev": self.revisions.worker_rev,
             "mathlib_rev": self.revisions.mathlib_rev,
@@ -1006,6 +1059,11 @@ class Worker:
             "sandbox_detail": "" if ok else detail,
             "lookup_ok": lookup_ok,
             "lookup_detail": "" if lookup_ok else lookup_detail,
+            "frontier_cli": frontier_cli,
+            "frontier_ok": frontier_ok,
+            "frontier_reason": frontier_reason,
+            "frontier_spent_week": spent,
+            "frontier_ceiling": ceiling,
         }
 
     def check(self, request: Json) -> tuple[int, Json]:
@@ -1058,7 +1116,7 @@ class Worker:
         finally:
             # The job's own count, not len(body["log"]): an attempt that raises, or a
             # cancel, leaves attempt lines in the journal but no log in the response.
-            _log_job(request, status, job.attempt_lines())
+            _log_job(request, status, job.attempt_lines(), engine)
 
     def _prove_claimed(
         self, request: Json, attempts: int, job: Job, engine: str
@@ -1082,11 +1140,28 @@ class Worker:
                 Json, pre.refusal or _refused("preflight", "no type hash recorded")
             )
         if engine == QWEN_ENGINE:
-            run = ProveRun(ctx, request, pre.type_hash, job, self.model, self._checker)
+            run = ProveRun(
+                ctx,
+                request,
+                pre.type_hash,
+                job,
+                self.model,
+                self._checker,
+                engine=engine,
+                model_id=self.settings.model,
+            )
             return run.run(attempts, self.settings.parallel_attempts)
         frontier, client = self._frontier_job(engine)
         run = ProveRun(
-            ctx, request, pre.type_hash, job, client, self._checker, frontier
+            ctx,
+            request,
+            pre.type_hash,
+            job,
+            client,
+            self._checker,
+            frontier,
+            engine,
+            frontier.model_id,
         )
         return run.run(min(attempts, self.settings.frontier_attempts), 1)
 

@@ -22,6 +22,8 @@ from unittest import mock
 
 from worker_support import GOOD, ServiceCase, completion, lean_worker
 
+from scripts import verify_prove_journal
+
 TOKEN_DETAIL = (
     "frontier token rejected: run claude setup-token, redeploy the token "
     "and restart the worker"
@@ -72,14 +74,26 @@ class FrontierCase(ServiceCase):
         )
 
     def fake(
-        self, *replies: str, sleep: float = 0, pidfile: Path | None = None
+        self,
+        *replies: str,
+        sleep: float = 0,
+        pidfile: Path | None = None,
+        version: str = "2.1.346 (Claude Code)",
+        version_rc: int = 0,
+        version_sleep: float = 0,
     ) -> None:
         for n, text in enumerate(replies, 1):
             (self.replies / str(n)).write_text(text)
         script = self.bin / "claude"
         pid_line = f"echo $$ > {shlex.quote(str(pidfile))}\n" if pidfile else ""
+        version_sleep_line = f"  exec sleep {version_sleep}\n" if version_sleep else ""
         script.write_text(
             "#!/bin/sh\n"
+            'if [ "$1" = "--version" ]; then\n'
+            f"{version_sleep_line}"
+            f"  echo {shlex.quote(version)}\n"
+            f"  exit {version_rc}\n"
+            "fi\n"
             f"{pid_line}"
             f"cat > /dev/null\n"
             f'printf "%s\\n" "$@" | tr "\\n" " " >> {shlex.quote(str(self.calls))}\n'
@@ -118,6 +132,164 @@ class FrontierCase(ServiceCase):
         if not self.ledger.exists():
             return []
         return [json.loads(x) for x in self.ledger.read_text().splitlines()]
+
+
+class HealthFrontierTest(FrontierCase):
+    def health(self, app: "lean_worker.Worker") -> dict:
+        status, body = self.call("GET", "/health")
+        self.assertEqual(status, 200)
+        return body
+
+    def test_ok_when_the_cli_word_equals_the_pin(self) -> None:
+        self.fake(reply())
+        body = self.health(self.frontier_worker())
+        self.assertEqual(
+            (
+                body["frontier_cli"],
+                body["frontier_ok"],
+                body["frontier_reason"],
+                body["frontier_spent_week"],
+                body["frontier_ceiling"],
+            ),
+            ("2.1.346 (Claude Code)", True, None, 0.0, 25.0),
+        )
+
+    def test_a_different_pin_is_a_cli_version_failure(self) -> None:
+        self.fake(reply())
+        app = self.frontier_worker()
+        app.settings = dataclasses.replace(app.settings, frontier_cli_version="2.1.34")
+        body = self.health(app)
+        self.assertEqual(
+            (body["frontier_cli"], body["frontier_ok"], body["frontier_reason"]),
+            ("2.1.346 (Claude Code)", False, "cli version"),
+        )
+
+    def test_a_failing_version_call_is_null_and_a_cli_version_failure(self) -> None:
+        self.fake(reply(), version_rc=1)
+        body = self.health(self.frontier_worker())
+        self.assertEqual(
+            (body["frontier_cli"], body["frontier_ok"], body["frontier_reason"]),
+            (None, False, "cli version"),
+        )
+
+    def test_a_missing_claude_is_null(self) -> None:
+        self.fake(reply())
+        (self.bin / "claude").unlink()
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+            body = self.health(self.frontier_worker())
+        self.assertEqual(
+            (body["frontier_cli"], body["frontier_reason"]), (None, "cli version")
+        )
+
+    def test_a_timed_out_version_call_is_null_and_does_not_stall_health(self) -> None:
+        self.fake(reply(), version_sleep=30)
+        app = self.frontier_worker()
+        app.cli_timeout_s = 0.3
+        started = time.monotonic()
+        body = self.health(app)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(
+            (body["frontier_cli"], body["frontier_ok"], body["frontier_reason"]),
+            (None, False, "cli version"),
+        )
+
+    def test_the_version_is_cached_between_health_calls(self) -> None:
+        self.fake(reply())
+        app = self.frontier_worker()
+        self.health(app)
+        (self.bin / "claude").unlink()
+        self.assertEqual(self.health(app)["frontier_cli"], "2.1.346 (Claude Code)")
+
+    def test_an_empty_token_file_is_no_token_and_the_cli_is_still_reported(
+        self,
+    ) -> None:
+        self.fake(reply())
+        (self.creds / "claude-token").write_text("\n")
+        body = self.health(self.frontier_worker())
+        self.assertEqual(
+            (body["frontier_cli"], body["frontier_ok"], body["frontier_reason"]),
+            ("2.1.346 (Claude Code)", False, "no token"),
+        )
+
+    def test_a_latched_token_is_token_rejected(self) -> None:
+        self.fake(reply())
+        app = self.frontier_worker()
+        app._latch_token_rejected()
+        body = self.health(app)
+        self.assertEqual(
+            (body["frontier_ok"], body["frontier_reason"]), (False, "token rejected")
+        )
+
+    def test_a_bad_ceiling_file_is_a_null_ceiling(self) -> None:
+        self.fake(reply())
+        (self.state / "frontier-weekly-usd").write_text("lots\n")
+        body = self.health(self.frontier_worker())
+        self.assertIsNone(body["frontier_ceiling"])
+
+    def test_spent_week_and_ceiling_come_from_the_files(self) -> None:
+        self.fake(reply())
+        (self.state / "frontier-weekly-usd").write_text("7.5\n")
+        stamp = datetime.now(UTC).isoformat()
+        self.ledger.write_text(
+            json.dumps({"event": "start", "id": "a", "ts": stamp})
+            + "\n"
+            + json.dumps(
+                {
+                    "event": "end",
+                    "id": "a",
+                    "ts": stamp,
+                    "outcome": "ok",
+                    "cost_usd": 1.25,
+                }
+            )
+            + "\n"
+        )
+        body = self.health(self.frontier_worker())
+        self.assertEqual(
+            (body["frontier_spent_week"], body["frontier_ceiling"]), (1.25, 7.5)
+        )
+
+
+class JournalEngineTest(FrontierCase):
+    def lines(self, logs: object, prefix: str) -> list[dict]:
+        return [
+            verify_prove_journal._fields(r.getMessage())
+            for r in logs.records  # type: ignore[attr-defined]
+            if r.getMessage().startswith(prefix)
+        ]
+
+    def test_an_opus_job_names_engine_and_model_on_both_lines(self) -> None:
+        self.fake(reply(result=fenced(GOOD)))
+        app = self.frontier_worker()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.prove("opus", attempts=1)
+        (attempt,) = self.lines(logs, "prove attempt=")
+        (job,) = self.lines(logs, "prove job ")
+        self.assertEqual(
+            (attempt["engine"], attempt["model"], job["engine"]),
+            ("opus", app.settings.frontier_models["opus"], "opus"),
+        )
+
+    def test_a_qwen4_job_names_the_local_model(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        app = self.frontier_worker()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.prove("qwen4", attempts=1)
+        (attempt,) = self.lines(logs, "prove attempt=")
+        (job,) = self.lines(logs, "prove job ")
+        self.assertEqual(
+            (attempt["engine"], attempt["model"], job["engine"]),
+            ("qwen4", app.settings.model, "qwen4"),
+        )
+
+    def test_a_busy_or_refused_job_still_names_its_engine(self) -> None:
+        self.fake(reply())
+        (self.creds / "claude-token").write_text("\n")
+        self.frontier_worker()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.prove("fable", attempts=1)
+        (job,) = self.lines(logs, "prove job ")
+        self.assertEqual((job["engine"], job["status"]), ("fable", "refused"))
 
 
 class RoutingTest(FrontierCase):

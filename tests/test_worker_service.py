@@ -307,6 +307,11 @@ class HealthTest(ServiceCase):
                 "sandbox_detail",
                 "lookup_ok",
                 "lookup_detail",
+                "frontier_cli",
+                "frontier_ok",
+                "frontier_reason",
+                "frontier_spent_week",
+                "frontier_ceiling",
             },
         )
         self.assertEqual(body["worker_rev"], REV_A)
@@ -326,9 +331,14 @@ class HealthTest(ServiceCase):
 
     def test_worker_rev_is_never_re_read(self) -> None:
         self.serve()
-        with mock.patch.object(
-            lean_worker.subprocess, "run", side_effect=AssertionError("git re-run")
-        ):
+        real_run = subprocess.run
+
+        def refuse_git(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+            if argv[0] == "git":
+                raise AssertionError("git re-run")
+            return real_run(argv, *args, **kwargs)
+
+        with mock.patch.object(lean_worker.subprocess, "run", side_effect=refuse_git):
             status, body = self.call("GET", "/health")
         self.assertEqual((status, body["worker_rev"]), (200, REV_A))
 
@@ -786,6 +796,7 @@ class JournalLineTest(ServiceCase):
                 "status": "closed",
                 "module_sha256": self.module_sha(sent),
                 "attempts": str(len(body["log"])),
+                "engine": "qwen4",
             },
         )
 
@@ -838,6 +849,7 @@ class JournalLineTest(ServiceCase):
                 "status": "busy",
                 "module_sha256": self.module_sha(sent),
                 "attempts": "0",
+                "engine": "qwen4",
             },
         )
 

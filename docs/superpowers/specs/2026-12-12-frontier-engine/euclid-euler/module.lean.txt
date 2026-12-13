@@ -1,0 +1,17 @@
+module
+
+public import Mathlib.NumberTheory.ArithmeticFunction.Misc
+public import Mathlib.NumberTheory.LucasLehmer
+public import Mathlib.Tactic.NormNum.Prime
+
+/-!
+# Even perfect numbers
+-/
+
+public section
+
+/-- Every even perfect number is a power of two times a Mersenne prime. -/
+theorem Fib.even_perfect (n : ℕ) (ev : Even n) (perf : Nat.Perfect n) :
+    ∃ k : ℕ, Nat.Prime (mersenne (k + 1)) ∧ n = 2 ^ k * mersenne (k + 1) := sorry
+
+end

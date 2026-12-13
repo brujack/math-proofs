@@ -1,0 +1,84 @@
+by
+  classical
+  have hpos : 0 < n := perf.2
+  have key : ∀ n : ℕ, 0 < n → ∃ k m : ℕ, n = 2 ^ k * m ∧ ¬ 2 ∣ m := by
+    intro n
+    induction n using Nat.strong_induction_on with
+    | _ n ih =>
+      intro hn
+      by_cases h2 : 2 ∣ n
+      · obtain ⟨c, rfl⟩ := h2
+        obtain ⟨k, m, hkm, hm⟩ := ih c (by omega) (by omega)
+        exact ⟨k + 1, m, by rw [hkm, pow_succ]; ring, hm⟩
+      · exact ⟨0, n, by simp, h2⟩
+  obtain ⟨k, m, rfl, hm⟩ := key n hpos
+  refine ⟨k, ?_⟩
+  have hgeom : ∀ k : ℕ, ∑ j ∈ Finset.range (k + 1), 2 ^ j + 1 = 2 ^ (k + 1) := by
+    intro k
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      rw [Finset.sum_range_succ, pow_succ 2 (k + 1)]
+      omega
+  have hsig2 : ArithmeticFunction.sigma 1 (2 ^ k) + 1 = 2 ^ (k + 1) := by
+    rw [ArithmeticFunction.sigma_one_apply_prime_pow Nat.prime_two]
+    exact hgeom k
+  have hσ2 : ArithmeticFunction.sigma 1 (2 ^ k) = mersenne (k + 1) := by
+    unfold mersenne
+    omega
+  rw [Nat.perfect_iff_sum_divisors_eq_two_mul hpos, ← ArithmeticFunction.sigma_one_apply,
+    ArithmeticFunction.isMultiplicative_sigma.map_mul_of_coprime
+      (Nat.prime_two.coprime_pow_of_not_dvd hm).symm, hσ2] at perf
+  have hodd : ¬ 2 ∣ mersenne (k + 1) := by
+    unfold mersenne
+    rw [pow_succ]
+    have : 0 < 2 ^ k := by positivity
+    omega
+  have hcop : Nat.Coprime (mersenne (k + 1)) (2 ^ (k + 1)) :=
+    Nat.prime_two.coprime_pow_of_not_dvd hodd
+  have hdvd : mersenne (k + 1) ∣ m := by
+    apply hcop.dvd_of_dvd_mul_left
+    exact ⟨ArithmeticFunction.sigma 1 m, by rw [perf, pow_succ]; ring⟩
+  have hMpos : 0 < mersenne (k + 1) :=
+    Nat.pos_of_ne_zero (fun h => by simp [h] at hodd)
+  obtain ⟨j, rfl⟩ := hdvd
+  have h : ArithmeticFunction.sigma 1 (mersenne (k + 1) * j) = 2 ^ (k + 1) * j := by
+    apply Nat.eq_of_mul_eq_mul_left hMpos
+    rw [perf, pow_succ]
+    ring
+  have hj : ∑ i ∈ Nat.properDivisors (mersenne (k + 1) * j), i = j := by
+    rw [ArithmeticFunction.sigma_one_apply,
+      Nat.sum_divisors_eq_sum_properDivisors_add_self] at h
+    have h2 : 2 ^ (k + 1) = mersenne (k + 1) + 1 := by
+      unfold mersenne
+      have : 0 < 2 ^ (k + 1) := by positivity
+      omega
+    rw [h2, add_mul, one_mul] at h
+    omega
+  have hsd := Nat.sum_properDivisors_dvd (n := mersenne (k + 1) * j)
+    (by rw [hj]; exact dvd_mul_left j _)
+  rcases hsd with h1 | h1
+  · have j1 : j = 1 := hj.symm.trans h1
+    subst j1
+    rw [mul_one, Nat.sum_properDivisors_eq_one_iff_prime] at h1
+    exact ⟨h1, by ring⟩
+  · exfalso
+    have hjj : j = mersenne (k + 1) * j := hj.symm.trans h1
+    have hj0 : j ≠ 0 := by
+      rintro rfl
+      simp at hpos
+    have hM1 : mersenne (k + 1) = 1 := by
+      have : mersenne (k + 1) * j = 1 * j := by omega
+      exact Nat.eq_of_mul_eq_mul_right (Nat.pos_of_ne_zero hj0) this
+    have hk : k = 0 := by
+      have h3 := hM1
+      unfold mersenne at h3
+      rcases k with _ | k
+      · rfl
+      · rw [pow_succ, pow_succ] at h3
+        have : 0 < 2 ^ k := by positivity
+        omega
+    subst hk
+    rw [hM1, one_mul] at hm
+    rw [hM1, pow_zero, one_mul, one_mul] at ev
+    exact hm (even_iff_two_dvd.mp ev)

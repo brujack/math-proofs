@@ -3,7 +3,9 @@
 Reads journal text on stdin (`journalctl -o short-iso-precise`) and an evidence directory
 (`runs.txt`, `<theorem>-<n>.json`, `.stderr`, `.module.lean.txt`), and prints one verdict line
 per run, one per theorem of the final module, and a completeness line. Exit 0 when every
-line is `ok` or `no-request`, 1 otherwise, 2 on unreadable input.
+line is `ok` or `no-request`, 1 otherwise, 2 on unreadable input. A `final <theorem>` line
+that passes reads `final <theorem> ok engine=<engine>`: the engine of the first passing
+attempt whose proof hash matches the body, or `unknown` for a journal line without `engine=`.
 
 Standard library plus `scripts/worker_client.py` only: it locates theorem bodies with that
 module's `_body_span`, so no second Lean lexer exists.
@@ -242,12 +244,14 @@ class Journal:
     def pass_engines(self, theorem: str) -> dict[str, str]:
         """Each passing attempt's proof hash and the engine that made it (`unknown` for a
         line written before the worker logged `engine=`)."""
-        return {
-            m.get("proof_sha256", ""): m.get("engine", "unknown")
-            for job in self.jobs.get(journal_key(theorem), [])
-            for m in job.messages
-            if m.get("outcome") == "pass"
-        }
+        engines: dict[str, str] = {}
+        for job in self.jobs.get(journal_key(theorem), []):
+            for m in job.messages:
+                if m.get("outcome") == "pass":
+                    engines.setdefault(
+                        m.get("proof_sha256", ""), m.get("engine", "unknown")
+                    )
+        return engines
 
 
 def _messages(text: str) -> Iterator[str]:

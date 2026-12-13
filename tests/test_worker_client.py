@@ -457,6 +457,12 @@ class FrontierEngineTest(ClientCase):
                 self.assertEqual(err, "frontier engine unavailable: no token\n")
         self.assertEqual(self.stub.posts(), [])
 
+    def test_a_health_without_frontier_reason_says_frontier_ok_missing(self) -> None:
+        self.health = dict(HEALTH_OK)
+        code, _, err = self.prove("--engine", "opus")
+        self.assertEqual(code, 8)
+        self.assertEqual(err, "frontier engine unavailable: frontier_ok missing\n")
+
     def test_a_frontier_engine_proceeds_when_the_local_model_is_down(self) -> None:
         self.health = {**HEALTH_OK, **FRONTIER_FIELDS, "model_reachable": False}
         self.assertEqual(self.prove("--engine", "opus")[0], 0)

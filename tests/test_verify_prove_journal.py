@@ -567,23 +567,37 @@ class EngineTest(VerifierCase):
             RunSpec(
                 "Fib.b",
                 1,
-                log=(entry(1, "pass", PROOF_B),),
-                engine="opus",
-            )
-        )
-        self.campaign.add_run(
-            RunSpec(
-                "Fib.b",
-                2,
                 status="open",
                 rc=1,
                 log=(entry(1, "fail", PROOF_B + " "),),
                 engine="qwen4",
             )
         )
+        self.campaign.add_run(
+            RunSpec(
+                "Fib.b",
+                2,
+                log=(entry(1, "pass", PROOF_B),),
+                engine="opus",
+            )
+        )
         code, lines = self.campaign.run()
         self.assertEqual(code, 0, lines)
         self.assertIn("final Fib.b ok engine=opus", lines)
+
+    def test_the_first_passing_engine_gets_the_credit_for_identical_text(self) -> None:
+        self.campaign.add_run(
+            RunSpec("Fib.a", 1, log=(entry(1, "pass", PROOF_A),), engine="qwen4")
+        )
+        self.campaign.add_run(
+            RunSpec("Fib.a", 2, log=(entry(1, "pass", PROOF_A),), engine="opus")
+        )
+        self.campaign.add_run(
+            RunSpec("Fib.b", 1, log=(entry(1, "pass", PROOF_B),), engine="fable")
+        )
+        code, lines = self.campaign.run()
+        self.assertEqual(code, 0, lines)
+        self.assertIn("final Fib.a ok engine=qwen4", lines)
 
     def test_an_old_format_journal_reads_as_engine_unknown(self) -> None:
         self.campaign.honest()

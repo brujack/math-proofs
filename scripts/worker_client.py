@@ -214,10 +214,8 @@ def require_healthy(client: Client, engine: str | None) -> dict:
         )
     if engine in FRONTIER_ENGINES:
         if health.get("frontier_ok") is not True:
-            raise ClientError(
-                EXIT_UNHEALTHY,
-                f"frontier engine unavailable: {health.get('frontier_reason')}",
-            )
+            reason = health.get("frontier_reason") or "frontier_ok missing"
+            raise ClientError(EXIT_UNHEALTHY, f"frontier engine unavailable: {reason}")
     elif engine is not None and health.get("model_reachable") is not True:
         raise ClientError(
             EXIT_UNHEALTHY,

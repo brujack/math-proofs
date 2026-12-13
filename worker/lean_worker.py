@@ -47,6 +47,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from worker import ledger, lookup, pipeline, sandbox
 from worker.claude_engine import (
+    DROPPED_ENV,
     ClaudeClient,
     ClaudeConfig,
     Completion,
@@ -833,11 +834,17 @@ def _log_job(request: Json, status: str, attempts: int, engine: str) -> None:
         log.exception("prove job line failed")
 
 
-def _claude_version(timeout_s: float) -> str | None:
-    """`claude --version` output, or None when the CLI is missing, fails or is too slow."""
+def _claude_version(claude_bin: str, timeout_s: float, state_dir: Path) -> str | None:
+    """`claude --version` output, or None when the CLI is missing, fails or is too slow.
+    Run in the same environment as ClaudeClient (config under the state directory, no
+    auto-update), so it never touches the service user's home."""
+    env = {k: v for k, v in os.environ.items() if k not in DROPPED_ENV}
+    env["CLAUDE_CONFIG_DIR"] = str(state_dir / "claude")
+    env["DISABLE_AUTOUPDATER"] = "1"
     try:
         done = subprocess.run(
-            ["claude", "--version"],
+            [claude_bin, "--version"],
+            env=env,
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -879,6 +886,7 @@ class Worker:
     credentials_dir: Path | None = None
     _token_rejected: bool = field(default=False, init=False)
     cli_timeout_s: float = FRONTIER_CLI_TIMEOUT_S
+    claude_bin: str = "claude"
     _cli_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _cli: tuple[str | None, float] | None = field(default=None, init=False)
     _lookup_thread: threading.Thread | None = field(default=None, init=False)
@@ -1006,7 +1014,9 @@ class Worker:
             now = self.clock()
             if self._cli is not None and now - self._cli[1] < FRONTIER_CLI_CACHE_S:
                 return self._cli[0]
-            version = _claude_version(self.cli_timeout_s)
+            version = _claude_version(
+                self.claude_bin, self.cli_timeout_s, self.ctx.state_dir
+            )
             self._cli = (version, now)
             return version
 

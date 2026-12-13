@@ -331,14 +331,12 @@ class HealthTest(ServiceCase):
 
     def test_worker_rev_is_never_re_read(self) -> None:
         self.serve()
-        real_run = subprocess.run
-
-        def refuse_git(argv: list[str], *args: Any, **kwargs: Any) -> Any:
-            if argv[0] == "git":
-                raise AssertionError("git re-run")
-            return real_run(argv, *args, **kwargs)
-
-        with mock.patch.object(lean_worker.subprocess, "run", side_effect=refuse_git):
+        with (
+            mock.patch.object(lean_worker, "_claude_version", return_value=None),
+            mock.patch.object(
+                lean_worker.subprocess, "run", side_effect=AssertionError("git re-run")
+            ),
+        ):
             status, body = self.call("GET", "/health")
         self.assertEqual((status, body["worker_rev"]), (200, REV_A))
 

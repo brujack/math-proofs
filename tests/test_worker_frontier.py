@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
-from worker_support import GOOD, ServiceCase, completion, lean_worker
+from worker_support import GOOD, NO_CLAUDE, ServiceCase, completion, lean_worker
 
 from scripts import verify_prove_journal
 
@@ -64,6 +64,9 @@ class FrontierCase(ServiceCase):
         self.replies.mkdir()
         self.calls = self.root / "calls"
         self.calls.touch()
+        self.version_calls = self.root / "version-calls"
+        self.version_calls.touch()
+        self.version_env = self.root / "version-env"
         self.ledger = self.state / "frontier-ledger.jsonl"
         self.stub_pipeline(
             lambda c: (
@@ -91,6 +94,8 @@ class FrontierCase(ServiceCase):
             "#!/bin/sh\n"
             'if [ "$1" = "--version" ]; then\n'
             f"{version_sleep_line}"
+            f"  echo v >> {shlex.quote(str(self.version_calls))}\n"
+            f'  echo "$CLAUDE_CONFIG_DIR $DISABLE_AUTOUPDATER" > {shlex.quote(str(self.version_env))}\n'
             f"  echo {shlex.quote(version)}\n"
             f"  exit {version_rc}\n"
             "fi\n"
@@ -108,9 +113,13 @@ class FrontierCase(ServiceCase):
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
         path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
         self.assertEqual(shutil.which("claude", path=path), str(self.bin / "claude"))
+        self.claude_bin = str(self.bin / "claude")
         patcher = mock.patch.dict(os.environ, {"PATH": path})
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def version_call_count(self) -> int:
+        return len(self.version_calls.read_text().splitlines())
 
     def call_count(self) -> int:
         return len(self.calls.read_text().splitlines())
@@ -175,8 +184,7 @@ class HealthFrontierTest(FrontierCase):
     def test_a_missing_claude_is_null(self) -> None:
         self.fake(reply())
         (self.bin / "claude").unlink()
-        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
-            body = self.health(self.frontier_worker())
+        body = self.health(self.frontier_worker())
         self.assertEqual(
             (body["frontier_cli"], body["frontier_reason"]), (None, "cli version")
         )
@@ -199,6 +207,40 @@ class HealthFrontierTest(FrontierCase):
         self.health(app)
         (self.bin / "claude").unlink()
         self.assertEqual(self.health(app)["frontier_cli"], "2.1.346 (Claude Code)")
+
+    def test_the_version_cache_expires_after_60_seconds(self) -> None:
+        self.fake(reply())
+        app = self.frontier_worker()
+        now = [1000.0]
+        app.clock = lambda: now[0]
+        self.health(app)
+        now[0] += 59
+        self.health(app)
+        self.assertEqual(self.version_call_count(), 1)
+        now[0] += 2
+        self.health(app)
+        self.assertEqual(self.version_call_count(), 2)
+
+    def test_a_failed_version_call_is_cached_too(self) -> None:
+        self.fake(reply(), version_rc=1)
+        app = self.frontier_worker()
+        self.assertEqual(app.frontier_state(), (False, "cli version"))
+        self.health(app)
+        self.assertEqual(self.version_call_count(), 1)
+
+    def test_no_token_is_decided_before_any_version_call(self) -> None:
+        self.fake(reply(), version_rc=1)
+        (self.creds / "claude-token").write_text("\n")
+        app = self.frontier_worker()
+        self.assertEqual(app.frontier_state(), (False, "no token"))
+        self.assertEqual(self.version_call_count(), 0)
+
+    def test_the_version_call_uses_the_state_dir_for_claude_config(self) -> None:
+        self.fake(reply())
+        self.health(self.frontier_worker())
+        self.assertEqual(
+            self.version_env.read_text().split(), [str(self.state / "claude"), "1"]
+        )
 
     def test_an_empty_token_file_is_no_token_and_the_cli_is_still_reported(
         self,
@@ -248,6 +290,25 @@ class HealthFrontierTest(FrontierCase):
         self.assertEqual(
             (body["frontier_spent_week"], body["frontier_ceiling"]), (1.25, 7.5)
         )
+
+
+class NoRealClaudeTest(ServiceCase):
+    """A service test never reaches a `claude` it did not fake, even with one on PATH."""
+
+    def test_a_worker_without_a_fake_never_runs_the_claude_on_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "ran"
+            script = Path(tmp) / "claude"
+            script.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
+            script.chmod(script.stat().st_mode | stat.S_IXUSR)
+            path = f"{tmp}{os.pathsep}{os.environ['PATH']}"
+            self.assertEqual(shutil.which("claude", path=path), str(script))
+            with mock.patch.dict(os.environ, {"PATH": path}):
+                app = self.serve()
+                status, body = self.call("GET", "/health")
+        self.assertEqual(app.claude_bin, NO_CLAUDE)
+        self.assertFalse(marker.exists())
+        self.assertEqual((status, body["frontier_cli"]), (200, None))
 
 
 class JournalEngineTest(FrontierCase):

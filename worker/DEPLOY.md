@@ -92,6 +92,24 @@ Before the service starts, the role also runs a `LEAN_PATH` probe and a write pr
 
 The role's molecule scenario sets `lean_worker_enabled` false and asserts the worker is absent.
 
+## The frontier engine
+
+The `opus` and `fable` engines call the `claude` CLI on the operator's Ultra subscription (see `worker/README.md`, "The frontier engine"). The role must provide:
+
+- **The pinned CLI.** `claude` at the version in `worker/settings.json`'s `frontier_cli_version`, on the unit's `PATH`. `/health` reports `frontier_ok: false` with reason `cli version` when the first word of `claude --version` differs. A CLI upgrade changes `frontier_cli_version` and the role's pin together, in one change.
+- **The token.** The operator runs `claude setup-token` once, in his own terminal, and puts the result in a root-owned file. An agent never sees it. The unit delivers it as a systemd credential: `LoadCredential=claude-token:<path>`. The worker reads `$CREDENTIALS_DIRECTORY/claude-token` and passes it only to the `claude` child, as `CLAUDE_CODE_OAUTH_TOKEN`.
+- **`CLAUDE_CONFIG_DIR`.** The worker sets it to `claude` under `StateDirectory`, and the CLI keeps its config there. The worker also creates an empty `claude-cwd` there as the child's working directory.
+- **`DISABLE_AUTOUPDATER=1`.** The worker sets it for the child, so the CLI never changes its own version.
+- **`CLAUDE_CODE_MAX_OUTPUT_TOKENS`.** The worker sets it for the child from `frontier_max_output_tokens`.
+- **Egress to Anthropic.** The unit's host must reach Anthropic over HTTPS.
+- **A restart with every new token.** Deploying a new token restarts the unit. A rejected token sets a latch that only a restart clears.
+
+The weekly ceiling file `frontier-weekly-usd` is the operator's, under `StateDirectory`. The role does not write it.
+
+### Before the first deploy
+
+On the worker host, make one `claude -p` call under `systemd-run` with the unit's properties: `--uid=leanworker`, `ProtectSystem=strict`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, the state directory, and `LoadCredential=claude-token:<path>`. Use the argv, the environment and the working directory from `worker/README.md`, and the prompt `Reply with the single word ok.`. The result must show `is_error: false`, `result` equal to `ok`, and cache-creation tokens at or below 2000. Afterwards, `grep -rl` for the token's first 16 characters under `STATE_DIRECTORY` must find nothing.
+
 ## Bump trigger
 
 A change to any of these in math-proofs triggers a role PR that bumps the pinned SHA:

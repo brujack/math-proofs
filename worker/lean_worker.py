@@ -45,6 +45,7 @@ from urllib.parse import urlsplit
 # Run as a script, only worker/ is on sys.path; the repo root makes `worker` importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from worker import lookup, pipeline, sandbox
+from worker.claude_engine import Completion, ModelError
 
 log = logging.getLogger("lean_worker")
 
@@ -303,16 +304,6 @@ def run_locked(lock: threading.Lock, job: Job, fn: Callable[[], object]) -> obje
 
 
 # --- the model (R14) ---------------------------------------------------------------
-
-
-class ModelError(Exception):
-    """The model call failed: transport, HTTP status or a malformed answer."""
-
-
-@dataclass(frozen=True)
-class Completion:
-    text: str
-    completion_tokens: int
 
 
 def extract_proof(text: str) -> str | None:

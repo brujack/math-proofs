@@ -9,6 +9,7 @@
     "test_worker_service.py"
   ],
   "worker-lookup": [
+    "test_claude_engine.py",
     "test_worker_lookup.py"
   ],
   "tooling-lean": [

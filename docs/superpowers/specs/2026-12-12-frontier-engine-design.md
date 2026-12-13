@@ -176,16 +176,16 @@ N/A — spec has no comparison/evaluator/ambiguous-criteria trigger.
 
 Finding: V1 and V3 still passed on an engine that returns empty replies: an empty `result` is `no_proof`, which is "an outcome other than `model_error`", and V3 contradicted itself ("judged by the build" while admitting `no_proof`) and still accepted "open". The `fable` entry is near decoration (no rollout step uses it). Premise verified: the probe costs and verdicts match the evidence files; every fib helper is proved, so the aided closure rests on no unproved lemma.
 Assumption: option A has a target after fib; the `fib_gcd` probe target is a Mathlib theorem Opus may have memorized. Settled on 2026-12-13 by the Euclid–Euler probe (`euclid-euler/`): closed at attempt 1, a result outside importable Mathlib.
-Disposition:
+Disposition: Addressed (operator, 2026-12-13: "Addressed, full round 3"): V1 requires an outcome outside `NO_PROOF_OUTCOMES` and V3 requires `Fib.fib_gcd` to close through `prove --engine opus --apply` with `final Fib.fib_gcd ok engine=opus`; the Euclid–Euler probe recorded as a feasibility row; `fable` kept by the operator's decision ("Fable only for the extremely hard").
 
 #### Ergonomics
 
 Finding: Raising the ceiling took a math-proofs PR, a terraform_ansible role PR, a deploy and a worker restart, and the round 1 revision had removed the only view of spend before refusal. The CLI version pin couples two repos and R8's "contains" matched `2.1.34` to `2.1.346`. A cancel was charged 2.00, 8 to 30 times a whole probe job. An expired token stays invisible until a job fails. Premise verified: every R2 flag and `setup-token` exist on CLI 2.1.346; `claude --version` returns at once.
 Assumption: a `setup-token` token in `CLAUDE_CODE_OAUTH_TOKEN` runs `claude -p` headless from an empty, never-onboarded `CLAUDE_CONFIG_DIR` with a read-only home; settled only by V2 on the worker host.
-Disposition:
+Disposition: Addressed (operator, 2026-12-13: "Addressed, full round 3"): the ceiling moved to `$STATE_DIRECTORY/frontier-weekly-usd`, read per job (operator: "File in the state dir"), and `frontier_spent_week` and `frontier_ceiling` restored on `/health` and `worker_client.py health` (R7, R9); unfinished calls charged 0.50, above the costliest probe call (R6); the version check compares the first word for equality (R9); a rejected token makes `frontier_ok` false until a later call succeeds (R8); the token test stays at deploy (operator: "Only at deploy (V2)").
 
 #### Risk
 
 Finding: The torn-line rule failed on its own case: a torn fragment with no newline merges with the next append, is skipped while last, then refuses every job once it is not last, and R11's test pinned that bug. A call killed by a worker restart wrote no ledger line. `FrontierStop`'s end state was unspecified (an `open` job with one `model_error`, or a 500), and `frontier_ok` stayed true after a 401. V1 and V3 passed on empty replies; V2's 2000-token bound did not fix its prompt and left out `LoadCredential`. N6's "not written under STATE_DIRECTORY" was untested. The token-limit detail had no requirement. Premise verified: the CLI binary carries `OAuth token revoked · Please run /login`, which does not contain `Not logged in`.
 Assumption: same as Ergonomics.
-Disposition:
+Disposition: Addressed (operator, 2026-12-13: "Addressed, full round 3"): the ledger writes `start` and `end` lines, guards a missing final newline, and charges and skips an unparsable line instead of refusing (R6); a `start` with no `end` is charged 0.50 (R6); `FrontierStop` ends the job `refused`, step `frontier` (R8); V2 fixes its prompt and result, uses `LoadCredential`, and greps `STATE_DIRECTORY` for the token (V2); the token-limit detail is in R11.

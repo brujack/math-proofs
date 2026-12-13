@@ -22,3 +22,4 @@ Fib.fib_gcd 4 rc=1
 Fib.fib_gcd 5 rc=1
 Fib.fib_gcd 6 rc=1
 Fib.gcd_fib_mod 1 rc=0
+Fib.fib_gcd 7 rc=1

@@ -84,6 +84,7 @@ class FrontierCase(ServiceCase):
         version: str = "2.1.346 (Claude Code)",
         version_rc: int = 0,
         version_sleep: float = 0,
+        version_printf: str | None = None,
     ) -> None:
         for n, text in enumerate(replies, 1):
             (self.replies / str(n)).write_text(text)
@@ -96,8 +97,12 @@ class FrontierCase(ServiceCase):
             f"{version_sleep_line}"
             f"  echo v >> {shlex.quote(str(self.version_calls))}\n"
             f'  echo "$CLAUDE_CONFIG_DIR $DISABLE_AUTOUPDATER" > {shlex.quote(str(self.version_env))}\n'
-            f"  echo {shlex.quote(version)}\n"
-            f"  exit {version_rc}\n"
+            + (
+                f"  printf {shlex.quote(version_printf)}\n"
+                if version_printf is not None
+                else f"  echo {shlex.quote(version)}\n"
+            )
+            + f"  exit {version_rc}\n"
             "fi\n"
             f"{pid_line}"
             f"cat > /dev/null\n"
@@ -207,6 +212,23 @@ class HealthFrontierTest(FrontierCase):
         self.health(app)
         (self.bin / "claude").unlink()
         self.assertEqual(self.health(app)["frontier_cli"], "2.1.346 (Claude Code)")
+
+    def test_non_utf8_version_output_does_not_break_health(self) -> None:
+        self.fake(reply(), version_printf="\\377\\376\\n")
+        body = self.health(self.frontier_worker())
+        self.assertIsInstance(body["frontier_cli"], str)
+        self.assertEqual(
+            (body["frontier_ok"], body["frontier_reason"]), (False, "cli version")
+        )
+
+    def test_an_unreadable_ledger_is_a_null_spend_and_health_still_answers(
+        self,
+    ) -> None:
+        self.fake(reply())
+        self.ledger.mkdir()
+        body = self.health(self.frontier_worker())
+        self.assertIsNone(body["frontier_spent_week"])
+        self.assertEqual((body["frontier_ok"], body["frontier_ceiling"]), (True, 25.0))
 
     def test_the_version_cache_expires_after_60_seconds(self) -> None:
         self.fake(reply())
@@ -463,6 +485,21 @@ class RefusalTest(FrontierCase):
         _, body = self.prove()
         self.assert_refused(body, "budget", "frontier ceiling unreadable")
         self.assertEqual(self.call_count(), 0)
+
+    def test_an_unreadable_ledger_refuses_a_frontier_job_before_any_call(self) -> None:
+        self.fake(reply())
+        self.ledger.mkdir()
+        self.frontier_worker()
+        _, body = self.prove()
+        self.assert_refused(body, "budget", "frontier ledger unreadable")
+        self.assertEqual((self.call_count(), body["log"]), (0, []))
+
+    def test_an_unreadable_ledger_leaves_a_qwen4_job_alone(self) -> None:
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD))
+        self.ledger.mkdir()
+        self.frontier_worker()
+        _, body = self.prove("qwen4", attempts=1)
+        self.assertEqual(body["status"], "closed")
 
     def test_spend_crossing_the_ceiling_stops_after_that_attempt_and_keeps_it(
         self,

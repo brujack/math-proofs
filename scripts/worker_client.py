@@ -3,7 +3,7 @@
 
     worker_client.py health
     worker_client.py check <project> <theorem> <candidate-file>
-    worker_client.py prove <project> <theorem> [--apply]
+    worker_client.py prove <project> <theorem> [--engine {qwen4,opus,fable}] [--apply]
     worker_client.py selftest
 
 `<project>` is a project directory of this repository (`euclid`); the client reads its
@@ -18,8 +18,9 @@ writes through a temp file and os.replace, keeping the file's line endings.
 Exit codes (R20): 0 `pass` or `closed`; 1 `refused` or `open`; 2 usage error, or a target
 whose body cannot be located; 3 worker busy; 4 `--apply` cannot write; 5 Mathlib rev mismatch
 or missing, or no readable local manifest; 6 HTTP 400, 404 or 413; 7 no worker answers
-/health; 8 sandbox (or, for `prove`, the model) unhealthy; 9 HTTP 5xx, a check or prove
-timeout, or an answer the client cannot read; 130 interrupted.
+/health; 8 sandbox (or, for `prove`, the model) unhealthy, or a frontier `--engine`
+whose /health `frontier_ok` is not true (`frontier engine unavailable: <reason>`);
+9 HTTP 5xx, a check or prove timeout, or an answer the client cannot read; 130 interrupted.
 
 Standard library only (R23).
 """

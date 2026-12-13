@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Lean worker: an HTTP service that checks a candidate proof against a target
-theorem (`POST /check`) or asks a local model for proofs until one passes
-(`POST /prove`), plus the `sandbox-probe <file>` entry point (R11, R12, R14, R15, R19).
+theorem (`POST /check`) or asks a local model, or the frontier engine (`claude -p`),
+for proofs until one passes (`POST /prove`), plus the `sandbox-probe <file>` entry point (R11, R12, R14, R15, R19).
 
 `worker/pipeline.py` does the checking and `worker/sandbox.py` the containment; this
 module is the service around them: routes and body caps, the checker lock, the prove
@@ -10,7 +10,8 @@ slot, the model client, the disconnect watcher and the startup facts of `/health
     lean_worker.py                       serve on LEAN_WORKER_BIND
     lean_worker.py sandbox-probe <file>  run one Lean file in the sandbox
 
-The worker writes only under STATE_DIRECTORY (R18) and reads no credential (N5).
+The worker writes only under STATE_DIRECTORY (R18). It reads one credential, the Ultra
+token in CREDENTIALS_DIRECTORY, and passes it only to the `claude` child's environment.
 Standard library plus scripts/ and worker/ only (R23).
 """
 
@@ -567,7 +568,10 @@ class FrontierJob:
             ceiling = ledger.read_ceiling(self.state_dir)
         except ValueError:
             return _refused("budget", "frontier ceiling unreadable")
-        spent = ledger.spent_this_week(self.ledger_path, datetime.now(UTC))
+        try:
+            spent = ledger.spent_this_week(self.ledger_path, datetime.now(UTC))
+        except OSError:
+            return _refused("budget", "frontier ledger unreadable")
         if spent >= ceiling:
             return _refused(
                 "budget",
@@ -709,7 +713,8 @@ class ProveRun:
         return True
 
     def attempt(self, number: int) -> Attempt | None:
-        """None when the job was stopped before or during the attempt. The prompt carries
+        """None when the job was stopped before or during the attempt, or when a frontier
+        refusal (R7) stopped the job before the attempt. The prompt carries
         the latest finished attempt's result known when this one starts (with
         parallel_attempts above 1 that is not necessarily attempt number-1)."""
         if not self._before_attempt():
@@ -846,14 +851,13 @@ def _claude_version(claude_bin: str, timeout_s: float, state_dir: Path) -> str |
             [claude_bin, "--version"],
             env=env,
             capture_output=True,
-            text=True,
             stdin=subprocess.DEVNULL,
             timeout=timeout_s,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    out = done.stdout.strip()
+    out = done.stdout.decode("utf-8", errors="replace").strip()
     return out if done.returncode == 0 and out else None
 
 
@@ -1058,9 +1062,13 @@ class Worker:
             ceiling: float | None = ledger.read_ceiling(self.ctx.state_dir)
         except ValueError:
             ceiling = None
-        spent = ledger.spent_this_week(
-            self.ctx.state_dir / LEDGER_FILE, datetime.now(UTC)
-        )
+        spent: float | None
+        try:
+            spent = ledger.spent_this_week(
+                self.ctx.state_dir / LEDGER_FILE, datetime.now(UTC)
+            )
+        except OSError:
+            spent = None
         return {
             "worker_rev": self.revisions.worker_rev,
             "mathlib_rev": self.revisions.mathlib_rev,

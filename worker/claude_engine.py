@@ -245,8 +245,9 @@ class ClaudeClient:
         """Run claude to the end, to the timeout, or to `job.stop`; return rc, stdout, stderr.
 
         The worst case is the timeout, plus DRAIN_S for a descendant that left the process
-        group and still holds the output pipes, plus JOIN_S per helper thread; a stop ends
-        any of those phases within one poll."""
+        group and still holds the output pipes, plus JOIN_S per helper thread. A stop ends
+        the run and the drain within one poll; the post-kill wait and the joins are bounded
+        but do not watch the stop."""
         proc = self._start(token)
         quit_ = threading.Event()
         chunks: tuple[list[bytes], list[bytes]] = ([], [])

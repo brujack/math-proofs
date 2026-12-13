@@ -83,9 +83,24 @@ class SettingsAndConfigTest(unittest.TestCase):
                     "model_timeout_s",
                     "compile_timeout_s",
                     "parallel_attempts",
+                    "frontier_models",
+                    "frontier_effort",
+                    "frontier_attempts",
+                    "frontier_timeout_s",
+                    "frontier_max_output_tokens",
+                    "frontier_cli_version",
                 ]
             ),
         )
+        self.assertEqual(
+            data["frontier_models"],
+            {"opus": "claude-opus-5-5", "fable": "claude-fable-5-2"},
+        )
+        self.assertEqual(data["frontier_effort"], "high")
+        self.assertEqual(data["frontier_attempts"], 4)
+        self.assertEqual(data["frontier_timeout_s"], 1200)
+        self.assertEqual(data["frontier_max_output_tokens"], 32000)
+        self.assertEqual(data["frontier_cli_version"], "2.1.346")
         self.assertEqual(data["model_timeout_s"], 900)
         self.assertEqual(data["compile_timeout_s"], 300)
         self.assertEqual(data["parallel_attempts"], 1)

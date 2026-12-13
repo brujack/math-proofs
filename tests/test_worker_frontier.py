@@ -1,0 +1,322 @@
+"""Tests of the frontier engine in the worker (spec 2026-12-12-frontier-engine R4, R5,
+R7, R8, R11).
+
+The pipeline is stubbed (no Lean) and `claude` is a fake script first on PATH; the real
+binary is never run. The fake counts its calls in `calls` and answers call N with the
+file `replies/N` (the last reply repeats).
+"""
+
+import dataclasses
+import json
+import os
+import shlex
+import shutil
+import stat
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest import mock
+
+from worker_support import GOOD, ServiceCase, completion, lean_worker
+
+TOKEN_DETAIL = (
+    "frontier token rejected: run claude setup-token, redeploy the token "
+    "and restart the worker"
+)
+LIMIT_DETAIL = "frontier usage limit reached"
+
+
+def fenced(proof: str) -> str:
+    return f"```lean\n{proof}\n```\n"
+
+
+def reply(**fields: object) -> str:
+    body: dict[str, object] = {
+        "is_error": False,
+        "result": "no proof here",
+        "stop_reason": "end_turn",
+        "total_cost_usd": 0.5,
+        "usage": {"output_tokens": 7},
+    }
+    body.update(fields)
+    return json.dumps(body)
+
+
+class FrontierCase(ServiceCase):
+    def setUp(self) -> None:
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.creds = self.root / "creds"
+        self.creds.mkdir()
+        (self.creds / "claude-token").write_text("tok-secret\n")
+        self.replies = self.root / "replies"
+        self.replies.mkdir()
+        self.calls = self.root / "calls"
+        self.calls.touch()
+        self.ledger = self.state / "frontier-ledger.jsonl"
+        self.stub_pipeline(
+            lambda c: (
+                {"status": "pass"}
+                if c == GOOD
+                else {"status": "refused", "step": "axioms", "detail": "no"}
+            )
+        )
+
+    def fake(self, *replies: str, sleep: float = 0) -> None:
+        for n, text in enumerate(replies, 1):
+            (self.replies / str(n)).write_text(text)
+        script = self.bin / "claude"
+        script.write_text(
+            "#!/bin/sh\n"
+            f"cat > /dev/null\n"
+            f'printf "%s\\n" "$@" | tr "\\n" " " >> {shlex.quote(str(self.calls))}\n'
+            f"echo s >> {shlex.quote(str(self.root / 'order'))}\n"
+            f"printf '\\n' >> {shlex.quote(str(self.calls))}\n"
+            f"n=$(wc -l < {shlex.quote(str(self.calls))})\n"
+            f"[ -f {shlex.quote(str(self.replies))}/$n ] || n={len(replies)}\n"
+            f"sleep {sleep}\n"
+            f"echo e >> {shlex.quote(str(self.root / 'order'))}\n"
+            f"cat {shlex.quote(str(self.replies))}/$n\n"
+        )
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        self.assertEqual(shutil.which("claude", path=path), str(self.bin / "claude"))
+        patcher = mock.patch.dict(os.environ, {"PATH": path})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def call_count(self) -> int:
+        return len(self.calls.read_text().splitlines())
+
+    def frontier_worker(self, parallel: int = 1) -> "lean_worker.Worker":
+        app = self.serve(parallel=parallel)
+        app.ctx = dataclasses.replace(app.ctx, state_dir=self.state)
+        app.credentials_dir = self.creds
+        return app
+
+    def prove(
+        self, engine: str = "opus", attempts: int | None = None
+    ) -> tuple[int, dict]:
+        body = self.prove_body(attempts if attempts is not None else 4)
+        body["engine"] = engine
+        return self.call("POST", "/prove", body)
+
+    def ledger_events(self) -> list[dict]:
+        if not self.ledger.exists():
+            return []
+        return [json.loads(x) for x in self.ledger.read_text().splitlines()]
+
+
+class RoutingTest(FrontierCase):
+    def test_opus_runs_claude_with_its_model_and_not_the_local_model(self) -> None:
+        self.fake(reply(result=fenced(GOOD)))
+        self.frontier_worker()
+        status, body = self.prove("opus")
+        self.assertEqual(status, 200)
+        self.assertEqual((body["status"], body["proof"]), ("closed", GOOD))
+        self.assertIn("--model claude-opus-5-5 ", self.calls.read_text())
+        self.assertEqual(self.model.calls, [])
+        events = self.ledger_events()
+        self.assertEqual([e["event"] for e in events], ["start", "end"])
+        self.assertEqual(
+            (events[0]["engine"], events[0]["model"]), ("opus", "claude-opus-5-5")
+        )
+        self.assertEqual((events[1]["outcome"], events[1]["cost_usd"]), ("ok", 0.5))
+
+    def test_fable_uses_the_fable_model(self) -> None:
+        self.fake(reply(result=fenced(GOOD)))
+        self.frontier_worker()
+        self.prove("fable")
+        self.assertIn("--model claude-fable-5-2 ", self.calls.read_text())
+
+    def test_qwen4_and_absent_engine_keep_the_local_path(self) -> None:
+        self.fake(reply())
+        self.model.reply = lambda _n, _p: completion(fenced(GOOD), 5)
+        self.frontier_worker()
+        self.assertEqual(self.prove("qwen4")[1]["status"], "closed")
+        body = self.prove_body(2)
+        self.assertEqual(self.call("POST", "/prove", body)[1]["status"], "closed")
+        self.assertEqual(self.call_count(), 0)
+        self.assertEqual(len(self.model.calls), 2)
+
+    def test_unknown_engine_is_a_400_naming_the_values(self) -> None:
+        self.frontier_worker()
+        status, body = self.prove("gpt")
+        self.assertEqual(status, 400)
+        for name in ("qwen4", "opus", "fable"):
+            self.assertIn(name, str(body))
+
+    def test_request_attempts_cap_the_configured_attempts(self) -> None:
+        self.fake(reply())
+        self.frontier_worker()
+        _, body = self.prove("opus", attempts=2)
+        self.assertEqual(len(body["log"]), 2)
+        self.assertEqual(self.call_count(), 2)
+
+    def test_frontier_attempts_setting_caps_a_larger_request(self) -> None:
+        self.fake(reply())
+        app = self.frontier_worker()
+        app.settings = dataclasses.replace(app.settings, frontier_attempts=3)
+        _, body = self.prove("opus", attempts=8)
+        self.assertEqual(len(body["log"]), 3)
+
+    def test_attempts_run_one_at_a_time_whatever_parallel_says(self) -> None:
+        self.fake(reply(), sleep=0.2)
+        self.frontier_worker(parallel=2)
+        self.prove("opus", attempts=2)
+        order = (self.root / "order").read_text().split()
+        self.assertEqual(order, ["s", "e", "s", "e"])
+
+
+class RefusalTest(FrontierCase):
+    def assert_refused(self, body: dict, step: str, detail: str) -> None:
+        self.assertEqual(
+            (body["status"], body["step"], body["detail"]), ("refused", step, detail)
+        )
+
+    def test_empty_token_refuses_before_any_call(self) -> None:
+        self.fake(reply())
+        (self.creds / "claude-token").write_text("\n")
+        self.frontier_worker()
+        _, body = self.prove()
+        self.assert_refused(body, "frontier", "frontier engine unavailable: no token")
+        self.assertEqual((self.call_count(), body["log"]), (0, []))
+        self.assertEqual(self.ledger_events(), [])
+
+    def test_spent_week_at_the_ceiling_refuses_before_any_call(self) -> None:
+        self.fake(reply())
+        (self.state / "frontier-weekly-usd").write_text("1.5\n")
+        stamp = datetime.now(UTC).isoformat()
+        self.ledger.write_text(
+            json.dumps({"event": "start", "id": "a", "ts": stamp})
+            + "\n"
+            + json.dumps(
+                {
+                    "event": "end",
+                    "id": "a",
+                    "ts": stamp,
+                    "outcome": "ok",
+                    "cost_usd": 1.5,
+                }
+            )
+            + "\n"
+        )
+        self.frontier_worker()
+        _, body = self.prove()
+        self.assert_refused(
+            body, "budget", "weekly frontier budget spent: 1.50 of 1.50 USD"
+        )
+        self.assertEqual(self.call_count(), 0)
+
+    def test_unparsable_ceiling_refuses_before_any_call(self) -> None:
+        self.fake(reply())
+        (self.state / "frontier-weekly-usd").write_text("lots\n")
+        self.frontier_worker()
+        _, body = self.prove()
+        self.assert_refused(body, "budget", "frontier ceiling unreadable")
+        self.assertEqual(self.call_count(), 0)
+
+    def test_spend_crossing_the_ceiling_stops_after_that_attempt_and_keeps_it(
+        self,
+    ) -> None:
+        self.fake(reply(total_cost_usd=1.5))
+        (self.state / "frontier-weekly-usd").write_text("1\n")
+        self.frontier_worker()
+        _, body = self.prove(attempts=3)
+        self.assert_refused(
+            body, "budget", "weekly frontier budget spent: 1.50 of 1.00 USD"
+        )
+        self.assertEqual([e["attempt"] for e in body["log"]], [1])
+        self.assertEqual(self.call_count(), 1)
+
+
+class FrontierStopTest(FrontierCase):
+    def test_401_ends_the_job_refused_and_latches_until_restart(self) -> None:
+        self.fake(reply(is_error=True, result="Not logged in", api_error_status=401))
+        app = self.frontier_worker()
+        _, body = self.prove(attempts=3)
+        self.assertEqual(
+            (body["status"], body["step"], body["detail"]),
+            ("refused", "frontier", TOKEN_DETAIL),
+        )
+        self.assertEqual([e["outcome"] for e in body["log"]], ["model_error"])
+        self.assertEqual(self.call_count(), 1)
+        self.assertEqual(app.frontier_state(), (False, "token rejected"))
+        _, again = self.prove()
+        self.assertEqual(again["detail"], "frontier engine unavailable: token rejected")
+        self.assertEqual(self.call_count(), 1)
+        fresh = dataclasses.replace(app)
+        self.assertEqual(fresh.frontier_state(), (True, None))
+
+    def test_429_ends_the_job_refused_without_a_latch(self) -> None:
+        self.fake(reply(is_error=True, result="rate", api_error_status=429))
+        app = self.frontier_worker()
+        _, body = self.prove(attempts=3)
+        self.assertEqual(
+            (body["status"], body["step"], body["detail"]),
+            ("refused", "frontier", LIMIT_DETAIL),
+        )
+        self.assertEqual(self.call_count(), 1)
+        self.assertEqual(app.frontier_state(), (True, None))
+
+    def test_the_job_line_says_refused(self) -> None:
+        self.fake(reply(is_error=True, result="rate", api_error_status=429))
+        self.frontier_worker()
+        with self.assertLogs("lean_worker", "INFO") as logs:
+            self.prove()
+        self.assertTrue(
+            any("prove job" in x and "status=refused" in x for x in logs.output)
+        )
+
+    def test_a_stop_error_charges_the_reported_cost(self) -> None:
+        self.fake(
+            reply(
+                is_error=True, result="rate", api_error_status=429, total_cost_usd=0.75
+            )
+        )
+        self.frontier_worker()
+        self.prove()
+        end = self.ledger_events()[-1]
+        self.assertEqual((end["outcome"], end["cost_usd"]), ("error", 0.75))
+
+
+class JudgeTest(FrontierCase):
+    def test_a_long_frontier_reply_gets_no_token_limit_detail(self) -> None:
+        self.fake(reply(usage={"output_tokens": 30000}))
+        self.frontier_worker()
+        _, body = self.prove(attempts=1)
+        self.assertEqual(body["log"][0]["outcome"], "no_proof")
+        self.assertEqual(body["log"][0]["feedback"], "the reply held no ```lean block")
+
+    def test_output_cap_reply_names_the_cap(self) -> None:
+        self.fake(reply(is_error=True, result="hit the output token maximum"))
+        self.frontier_worker()
+        _, body = self.prove(attempts=1)
+        entry = body["log"][0]
+        self.assertEqual(entry["outcome"], "no_proof")
+        self.assertEqual(
+            entry["feedback"],
+            "the reply exceeded the 32000-token cap without a proof; "
+            "reply with a shorter proof in one ```lean block",
+        )
+
+
+class TimeoutLedgerTest(FrontierCase):
+    def test_a_timed_out_call_leaves_a_start_and_no_end(self) -> None:
+        self.fake(reply(), sleep=30)
+        app = self.frontier_worker()
+        app.settings = dataclasses.replace(app.settings, frontier_timeout_s=0.5)
+        _, body = self.prove(attempts=1)
+        self.assertEqual(body["log"][0]["outcome"], "model_error")
+        self.assertEqual([e["event"] for e in self.ledger_events()], ["start"])
+
+
+if __name__ == "__main__":
+    unittest.main()

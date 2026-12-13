@@ -5,5 +5,14 @@
   "reasoning_effort": "low",
   "model_timeout_s": 900,
   "compile_timeout_s": 300,
-  "parallel_attempts": 1
+  "parallel_attempts": 1,
+  "frontier_models": {
+    "opus": "claude-opus-5-5",
+    "fable": "claude-fable-5-2"
+  },
+  "frontier_effort": "high",
+  "frontier_attempts": 4,
+  "frontier_timeout_s": 1200,
+  "frontier_max_output_tokens": 32000,
+  "frontier_cli_version": "2.1.346"
 }

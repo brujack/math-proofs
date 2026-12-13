@@ -11,6 +11,7 @@
   "worker-lookup": [
     "test_claude_engine.py",
     "test_frontier_ledger.py",
+    "test_worker_frontier.py",
     "test_worker_lookup.py"
   ],
   "tooling-lean": [

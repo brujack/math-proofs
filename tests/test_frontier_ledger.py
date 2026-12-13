@@ -1,10 +1,13 @@
 """Tests of worker/ledger.py (spec 2026-12-12-frontier-engine R6, R7 ceiling rules)."""
 
 import json
+import os
 import tempfile
 import unittest
-from datetime import UTC, datetime
+import uuid
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from worker import ledger
 
@@ -76,6 +79,103 @@ class AppendTests(LedgerTestCase):
         ledger.end(self.path, call_id, "ok", 2.0, later)
         self.assertEqual(ledger.spent_this_week(self.path, NOW), 0.0)
         self.assertEqual(ledger.spent_this_week(self.path, later), 2.0)
+
+
+class WriteValidationTests(LedgerTestCase):
+    def test_invalid_costs_write_unfinished_charge(self) -> None:
+        for cost in (float("nan"), float("inf"), -1.0, True, 10**400, "3"):
+            with self.subTest(cost=cost):
+                self.path.unlink(missing_ok=True)
+                ledger.end(self.path, "abc", "ok", cost, NOW)  # type: ignore[arg-type]
+                self.assertEqual(json.loads(_lines(self.path)[0])["cost_usd"], 4.20)
+
+    def test_zero_cost_kept(self) -> None:
+        ledger.end(self.path, "abc", "ok", 0.0, NOW)
+        self.assertEqual(json.loads(_lines(self.path)[0])["cost_usd"], 0.0)
+
+    def test_naive_datetime_refused(self) -> None:
+        naive = datetime(2026, 12, 16, 12, 0, 0)
+        with self.assertRaises(ValueError):
+            ledger.start(self.path, "opus", "m", "T", naive)
+        with self.assertRaises(ValueError):
+            ledger.end(self.path, "abc", "ok", 1.0, naive)
+        with self.assertRaises(ValueError):
+            ledger.spent_this_week(self.path, naive)
+        self.assertFalse(self.path.exists())
+
+    def test_non_utc_offset_written_as_utc(self) -> None:
+        local = datetime(2026, 12, 16, 14, 0, 0, tzinfo=timezone(timedelta(hours=2)))
+        ledger.start(self.path, "opus", "m", "T", local)
+        self.assertEqual(
+            json.loads(_lines(self.path)[0])["ts"], "2026-12-16T12:00:00+00:00"
+        )
+
+    def test_id_is_uuid4(self) -> None:
+        call_id = ledger.start(self.path, "opus", "m", "T", NOW)
+        self.assertEqual(uuid.UUID(call_id).version, 4)
+        self.assertEqual(uuid.UUID(call_id).hex, call_id)
+
+    def test_each_append_is_fsynced(self) -> None:
+        with mock.patch("worker.ledger.os.fsync") as fsync:
+            call_id = ledger.start(self.path, "opus", "m", "T", NOW)
+            ledger.end(self.path, call_id, "ok", 1.0, NOW)
+        self.assertEqual(fsync.call_count, 2)
+
+
+class CorruptLineTests(LedgerTestCase):
+    def _spent_for(self, content: str) -> float:
+        self.path.write_text(content, encoding="utf-8")
+        return ledger.spent_this_week(self.path, NOW)
+
+    def _end(self, cost: str) -> str:
+        return (
+            '{"event": "end", "id": "a", "ts": "2026-12-16T12:00:00+00:00", '
+            f'"outcome": "ok", "cost_usd": {cost}}}\n'
+        )
+
+    def test_bad_costs_are_unparsable(self) -> None:
+        for cost in (
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "-1",
+            "true",
+            "false",
+            "1e999",
+            "null",
+            '"2"',
+            "9" * 400,
+        ):
+            with self.subTest(cost=cost):
+                self.assertEqual(self._spent_for(self._end(cost)), 4.20)
+
+    def test_overflowing_timestamp_is_unparsable(self) -> None:
+        line = '{"event": "start", "id": "a", "ts": "0001-01-01T00:00:00+05:00"}\n'
+        self.assertEqual(self._spent_for(line), 4.20)
+
+    def test_naive_timestamp_is_unparsable(self) -> None:
+        line = '{"event": "start", "id": "a", "ts": "2026-12-16T12:00:00"}\n'
+        self.assertEqual(self._spent_for(line), 4.20)
+
+    def test_deeply_nested_line_is_unparsable(self) -> None:
+        self.assertEqual(self._spent_for("[" * 100_000 + "\n"), 4.20)
+
+    def test_unknown_event_is_unparsable(self) -> None:
+        line = '{"event": "pause", "id": "a", "ts": "2026-12-16T12:00:00+00:00"}\n'
+        self.assertEqual(self._spent_for(line), 4.20)
+
+    def test_non_string_id_is_unparsable(self) -> None:
+        for ident in ("1", "[1]", "null"):
+            with self.subTest(ident=ident):
+                line = f'{{"event": "start", "id": {ident}, "ts": "2026-12-16T12:00:00+00:00"}}\n'
+                self.assertEqual(self._spent_for(line), 4.20)
+
+    def test_interior_blank_line_not_charged(self) -> None:
+        call_id = ledger.start(self.path, "opus", "m", "T", NOW)
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write("\n   \n")
+        ledger.end(self.path, call_id, "ok", 1.0, NOW)
+        self.assertEqual(ledger.spent_this_week(self.path, NOW), 1.0)
 
 
 class TornLineTests(LedgerTestCase):
@@ -154,9 +254,36 @@ class CeilingTests(LedgerTestCase):
         self.assertEqual(self._ceiling("0"), 0.0)
 
     def test_rejects_unparsable(self) -> None:
-        for text in ("inf", "nan", "-1", "abc", "", "true", "1e999", "  \n"):
+        for text in (
+            "inf",
+            "nan",
+            "-1",
+            "abc",
+            "",
+            "true",
+            "1e999",
+            "  \n",
+            "٥٠",
+            "５０",
+            "9" * 400,
+        ):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self._ceiling(text)
+
+    def test_unreadable_path_is_value_error(self) -> None:
+        (self.dir / "frontier-weekly-usd").mkdir()
+        with self.assertRaises(ValueError):
+            ledger.read_ceiling(self.dir)
+
+    def test_permission_denied_is_value_error(self) -> None:
+        target = self.dir / "frontier-weekly-usd"
+        target.write_text("50", encoding="utf-8")
+        target.chmod(0)
+        self.addCleanup(target.chmod, 0o600)
+        if os.access(target, os.R_OK):
+            self.skipTest("running as a user that ignores file modes")
+        with self.assertRaises(ValueError):
+            ledger.read_ceiling(self.dir)
 
 
 if __name__ == "__main__":

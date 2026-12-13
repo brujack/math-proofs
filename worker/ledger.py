@@ -8,6 +8,7 @@ parse, are each charged `UNFINISHED_CALL_USD`.
 
 import json
 import math
+import os
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -17,18 +18,29 @@ UNFINISHED_CALL_USD = 4.20
 DEFAULT_CEILING_USD = 25.0
 CEILING_FILE = "frontier-weekly-usd"
 
-_DECIMAL = re.compile(r"\d+(\.\d*)?|\.\d+")
+_DECIMAL = re.compile(r"[0-9]+(\.[0-9]*)?|\.[0-9]+")
 
 
 def _utc(moment: datetime) -> datetime:
+    """Convert an aware datetime to UTC; a naive one is a caller bug."""
     if moment.tzinfo is None:
-        return moment.replace(tzinfo=UTC)
+        raise ValueError("ledger timestamps must be timezone-aware")
     return moment.astimezone(UTC)
+
+
+def _valid_cost(cost: object) -> bool:
+    """True for a finite non-negative real number that is not a bool."""
+    if isinstance(cost, bool) or not isinstance(cost, int | float):
+        return False
+    try:
+        return math.isfinite(cost) and cost >= 0
+    except OverflowError:
+        return False
 
 
 def _append(path: Path, record: dict[str, object]) -> None:
     """Append one line, first closing a torn last line so it stays one line."""
-    line = json.dumps(record, separators=(", ", ": ")) + "\n"
+    line = json.dumps(record, separators=(", ", ": "), allow_nan=False) + "\n"
     with path.open("ab+") as handle:
         handle.seek(0, 2)
         if handle.tell() > 0:
@@ -36,6 +48,8 @@ def _append(path: Path, record: dict[str, object]) -> None:
             if handle.read(1) != b"\n":
                 handle.write(b"\n")
         handle.write(line.encode("utf-8"))
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def start(path: Path, engine: str, model: str, target: str, now: datetime) -> str:
@@ -64,7 +78,7 @@ def end(
             "id": call_id,
             "ts": _utc(now).isoformat(),
             "outcome": outcome,
-            "cost_usd": UNFINISHED_CALL_USD if cost_usd is None else cost_usd,
+            "cost_usd": cost_usd if _valid_cost(cost_usd) else UNFINISHED_CALL_USD,
         },
     )
 
@@ -75,25 +89,21 @@ def _parse_line(text: str) -> tuple[str, str, datetime, float] | None:
         record = json.loads(text)
         event = record["event"]
         call_id = record["id"]
-        ts = datetime.fromisoformat(record["ts"])
+        ts = _utc(datetime.fromisoformat(record["ts"]))
         cost = record["cost_usd"] if event == "end" else 0.0
-    except (ValueError, KeyError, TypeError):
+        if event not in ("start", "end") or not isinstance(call_id, str):
+            return None
+        if not _valid_cost(cost):
+            return None
+        return event, call_id, ts, float(cost)
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
         return None
-    if event not in ("start", "end") or not isinstance(call_id, str):
-        return None
-    if (
-        isinstance(cost, bool)
-        or not isinstance(cost, int | float)
-        or not math.isfinite(cost)
-    ):
-        return None
-    return event, call_id, _utc(ts), float(cost)
 
 
 def spent_this_week(path: Path, now: datetime) -> float:
+    now = _utc(now)
     if not path.exists():
         return 0.0
-    now = _utc(now)
     week_start = (now - timedelta(days=now.weekday())).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
@@ -128,9 +138,12 @@ def spent_this_week(path: Path, now: datetime) -> float:
 def read_ceiling(state_dir: Path) -> float:
     """The weekly ceiling in USD: the file's number, or 25 when the file is absent."""
     ceiling_path = state_dir / CEILING_FILE
-    if not ceiling_path.exists():
-        return DEFAULT_CEILING_USD
-    text = ceiling_path.read_text(encoding="utf-8").strip()
+    try:
+        if not ceiling_path.exists():
+            return DEFAULT_CEILING_USD
+        text = ceiling_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise ValueError(f"frontier ceiling unreadable: {exc}") from exc
     if not _DECIMAL.fullmatch(text):
         raise ValueError(f"frontier ceiling unreadable: {text!r}")
     value = float(text)

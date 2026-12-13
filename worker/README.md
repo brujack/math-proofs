@@ -38,7 +38,7 @@ Lean locates it, not the worker: `scripts/CheckProofs.lean locate <module> <theo
 | ------------------- | ---------------------------------------------------------------------- |
 | `model`             | `qwen4:35b-a3b`                                                        |
 | `temperatures`      | `[0.2, 0.4, 0.6, 0.8]`; attempt n uses entry (n-1) mod the list length |
-| `max_tokens`        | 16384                                                                  |
+| `max_tokens`        | 24000                                                                  |
 | `reasoning_effort`  | `low`                                                                  |
 | `model_timeout_s`   | 900                                                                    |
 | `compile_timeout_s` | 300                                                                    |
@@ -212,7 +212,7 @@ What the model gets wrong, from the 2026-12-10 runs on Euclid (`qwen4:35b-a3b`, 
 
 - **Form.** In the deployed loop's failures, 2 of 4 replies repeated the whole `theorem … :=` line instead of only the text that replaces `sorry`, and 1 left out `by`.
 - **Mathlib names and signatures.** With the form fixed, every remaining failure was a Mathlib name or signature. Of 89 build errors logged in the first two comparisons, 58 were argument or type mismatches (`Application type mismatch`, `Type mismatch`, `Function expected`), and 18 were invented names (`Unknown constant`), such as `Nat.dvd_sub'`, `Nat.minFacPrime` and `Set.infinite_of_forall_exists_gt`. It also picked the wrong `.mp`/`.mpr` direction of `Nat.dvd_add_iff_left`/`_right`.
-- **Runaway replies.** 10 of 85 attempts spent the whole `max_tokens` of 16384 and returned no proof.
+- **Runaway replies.** 10 of 85 attempts spent the whole `max_tokens` of 16384 and returned no proof. In the fib campaign (2026-12-12) every attempt on `Fib.fib_gcd` in its first four runs that returned no proof had spent the whole 16384, so `max_tokens` went to 24000. The model server gives each slot a 32768-token context, which must hold the prompt as well: measured with its tokenizer, a fib prompt is 2161 tokens on the first attempt, 3020 on a typical retry and 8312 with every feedback cap full, which leaves 456 tokens spare.
 
 What it gets right: its proof outline was correct every time, and it never cited a banned lemma.
 

@@ -91,7 +91,7 @@ class SettingsAndConfigTest(unittest.TestCase):
         self.assertEqual(data["parallel_attempts"], 1)
         self.assertEqual(data["model"], "qwen4:35b-a3b")
         self.assertEqual(data["reasoning_effort"], "low")
-        self.assertEqual(data["max_tokens"], 16384)
+        self.assertEqual(data["max_tokens"], 24576)
         self.assertEqual(data["temperatures"], [0.2, 0.4, 0.6, 0.8])
 
     def test_load_settings_refuses_a_missing_or_unknown_key(self) -> None:

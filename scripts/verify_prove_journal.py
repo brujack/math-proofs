@@ -1,7 +1,7 @@
 """Check a prove campaign's evidence against the Lean worker's journal (E PR1, R13).
 
 Reads journal text on stdin (`journalctl -o short-iso-precise`) and an evidence directory
-(`runs.txt`, `<theorem>-<n>.json`, `.stderr`, `.module.lean`), and prints one verdict line
+(`runs.txt`, `<theorem>-<n>.json`, `.stderr`, `.module.lean.txt`), and prints one verdict line
 per run, one per theorem of the final module, and a completeness line. Exit 0 when every
 line is `ok` or `no-request`, 1 otherwise, 2 on unreadable input.
 
@@ -452,7 +452,7 @@ class Context:
 
 def check_run(run: Run, job: Job, ctx: Context) -> str:
     data = read_response(run, ctx.evidence)
-    module_file = run.path(ctx.evidence, ".module.lean")
+    module_file = run.path(ctx.evidence, ".module.lean.txt")
     bad = job_mismatch(job, data, module_file.read_bytes())
     bad = bad or snapshot_problem(
         module_file.read_text("utf-8"), run.theorem, ctx.final_text, ctx.journal

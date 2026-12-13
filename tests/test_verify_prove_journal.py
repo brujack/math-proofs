@@ -131,7 +131,7 @@ class Campaign:
         )
         Path(stem + ".json").write_text(body, "utf-8")
         Path(stem + ".stderr").write_text(spec.stderr, "utf-8")
-        Path(stem + ".module.lean").write_text(snapshot, "utf-8")
+        Path(stem + ".module.lean.txt").write_text(snapshot, "utf-8")
         self.runs.append(f"{theorem} {n} rc={spec.rc}")
         if spec.journal:
             key = spec.target or theorem
@@ -278,7 +278,7 @@ class RunMatchingTest(VerifierCase):
 
     def test_relabelled_run_has_no_job(self) -> None:
         self.campaign.honest()
-        for suffix in (".json", ".stderr", ".module.lean"):
+        for suffix in (".json", ".stderr", ".module.lean.txt"):
             (self.campaign.evidence / f"Fib.b-1{suffix}").rename(
                 self.campaign.evidence / f"Fib.a-3{suffix}"
             )
@@ -378,7 +378,7 @@ class RunMatchingTest(VerifierCase):
 
     def test_changed_snapshot_file_is_a_module_hash_mismatch(self) -> None:
         self.campaign.honest()
-        path = self.campaign.evidence / "Fib.a-2.module.lean"
+        path = self.campaign.evidence / "Fib.a-2.module.lean.txt"
         path.write_text(path.read_text("utf-8") + "-- edited\n", "utf-8")
         self.assertEqual(
             self.campaign.run(), (1, honest_with(Fib_a_2="MISMATCH module_sha256"))

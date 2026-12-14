@@ -1,0 +1,60 @@
+module
+
+public import Mathlib.Algebra.BigOperators.Group.Finset.Defs
+public import Mathlib.Data.Finset.Range
+public import Mathlib.Data.Nat.Fib.Basic
+public import Mathlib.Data.Nat.GCD.Basic
+
+/-!
+# Fibonacci numbers
+
+For every `n`, the sum of the first `n` Fibonacci numbers plus one is the `(n + 1)`-th; consecutive
+Fibonacci numbers are coprime; and the Fibonacci number at `gcd m n` is the gcd of the Fibonacci
+numbers at `m` and `n`. Each statement also appears in the form of its Mathlib counterpart, with
+small checks that the statements mean what they claim.
+-/
+
+public section
+
+/-- The tenth Fibonacci number is `55`. -/
+theorem Fib.fib_ten : Nat.fib 10 = 55 := by decide
+
+/-- The sum of the first `n` Fibonacci numbers, plus one, is the `(n + 1)`-th Fibonacci number. -/
+theorem Fib.sum_add_one (n : ℕ) : (∑ k ∈ Finset.range n, Nat.fib k) + 1 = Nat.fib (n + 1) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [Finset.sum_range_succ, show n + 1 + 1 = n + 2 from rfl, Nat.fib_add_two]
+    omega
+
+/-- The sum statement in the form of its Mathlib counterpart. -/
+theorem Fib.sum_mathlib_form : type_of% @Nat.fib_succ_eq_succ_sum := by
+  intro n
+  have h := Fib.sum_add_one n
+  omega
+
+/-- The first five Fibonacci numbers sum to one less than the sixth. -/
+theorem Fib.sum_five : (∑ k ∈ Finset.range 5, Nat.fib k) + 1 = Nat.fib 6 := by decide
+
+/-- If two consecutive Fibonacci numbers are coprime, so are the next two. -/
+theorem Fib.coprime_step (n : ℕ) (h : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1))) :
+    Nat.Coprime (Nat.fib (n + 1)) (Nat.fib (n + 2)) := by
+  rw [Nat.fib_add_two, Nat.add_comm (Nat.fib n) (Nat.fib (n + 1))]
+  exact Nat.coprime_self_add_right.mpr (Nat.coprime_comm.mp h)
+
+/-- Consecutive Fibonacci numbers are coprime. -/
+theorem Fib.coprime_succ (n : ℕ) : Nat.Coprime (Nat.fib n) (Nat.fib (n + 1)) := sorry
+
+/-- The coprimality statement in the form of its Mathlib counterpart. -/
+theorem Fib.coprime_mathlib_form : type_of% @Nat.fib_coprime_fib_succ := sorry
+
+/-- The third and sixth Fibonacci numbers are not coprime. -/
+theorem Fib.not_coprime_three_six : ¬ Nat.Coprime (Nat.fib 3) (Nat.fib 6) := sorry
+
+/-- The Fibonacci number at the gcd of `m` and `n` is the gcd of their Fibonacci numbers. -/
+theorem Fib.fib_gcd (m n : ℕ) : Nat.fib (Nat.gcd m n) = Nat.gcd (Nat.fib m) (Nat.fib n) := sorry
+
+/-- The gcd statement in the form of its Mathlib counterpart. -/
+theorem Fib.gcd_mathlib_form : type_of% @Nat.fib_gcd := sorry
+
+end

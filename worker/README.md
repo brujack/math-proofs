@@ -302,6 +302,17 @@ What the model gets wrong, from the 2026-12-10 runs on Euclid (`qwen4:35b-a3b`, 
 
 What it gets right: its proof outline was correct every time, and it never cited a banned lemma.
 
+The fib campaign (2026-12-12 to 2026-12-14, `docs/superpowers/specs/2026-12-11-fib-qwen4/`, indexed in its `INDEX.txt`) tested the model on three Fibonacci results whose Mathlib proofs are banned (`fib/forbidden.json`). Per headline:
+
+- `Fib.sum_add_one`: unaided, closed in run 1, attempt 2, by `qwen4:35b-a3b`.
+- `Fib.sum_mathlib_form`: unaided, run 2, attempt 7, `qwen4:35b-a3b`.
+- `Fib.coprime_succ`: with 1 helper statement by Claude, to depth 1 (`Fib.coprime_step`, closed in run 1, attempt 3), run 4, attempt 1, `qwen4:35b-a3b`.
+- `Fib.coprime_mathlib_form`: unaided, run 1, attempt 1, `qwen4:35b-a3b`.
+- `Fib.fib_gcd`: with 4 helper statements by Claude, to depth 2 (`Fib.gcd_add_self`, run 3, attempt 8; `Fib.gcd_add_mul_self`, run 1, attempt 1; `Fib.gcd_fib_mod`, run 1, attempt 3; `Fib.gcd_mul_fib_succ`, depth 2, run 1, attempt 5; all four proved by `qwen4:35b-a3b`), closed in run 8, attempt 1, by `claude-opus-5-5` through the frontier engine. `qwen4:35b-a3b` left it open in runs 1 to 7 (56 attempts, 55 of them `no_proof`, most at the token limit). Depth counts the level at which a helper was stated; the final proofs chain the four helpers 4 deep below `Fib.fib_gcd` (`gcd_fib_mod`, `gcd_add_mul_self`, `gcd_add_self`, `gcd_mul_fib_succ`). Two helper statements match banned Mathlib lemmas up to names: `Fib.gcd_add_self` is `Nat.gcd_fib_add_self` and `Fib.gcd_add_mul_self` is `Nat.gcd_fib_add_mul_self`.
+- `Fib.gcd_mathlib_form`: unaided, run 1, attempt 1, `claude-opus-5-5`.
+
+So the model proves single-idea lemmas once their statement is given, and did not find the gcd identity's multi-step route itself, even with every helper proved. Two limits of this attribution: the worker journal is reachable by root through the account sessions use on the worker host, which has passwordless sudo (operator decision, 2026-12-11); and the verifier's completeness check covers only `Fib.` targets, so `/prove` runs on a copy of the module under another name would not be seen.
+
 Part of the failure was the loop, not the model. Before D3 the prompt sent the outcome and the refusal detail but never the model's previous proof, so the error positions pointed into text the model never saw. With a stricter prompt, the previous proof and the build's errors alone, a harness run outside the worker closed `exists_prime_gt` in 7 of 10 runs. Adding a lookup of the real signatures of the names the proof used raised that to 10 of 10 (one-sided Fisher p≈0.10). Those changes are D3 (`docs/superpowers/specs/2026-12-10-worker-prove-loop-grounding-design.md`), deployed at `b0d3a06b` on 2026-12-11. On the deployed worker both Euclid goals closed in 3 of 3 runs each, in 2 to 5 attempts (`docs/superpowers/specs/2026-12-11-d3-verification/`); these are the training goals, so this is a smoke test, not a measure of general proving.
 
 Limits of this evidence: every run used one model on two goals, Euclid's, which is probably among the most-trained theorems there are, and the loop changes were tuned on those same goals. It shows the feedback helps this model on Euclid, not that the model can prove harder theorems. Whether a Lean-specialist model (Goedel-Prover-V3, Leanstral 1.5) does better is D4's model trial.

@@ -250,3 +250,25 @@ Report: [round1.md](2026-12-12-frontier-engine-design.external-review/round1.md)
 | F1.10 | Measured | `claude -p --model claude-fable-5-2 --effort low` with the R2 flags, `Reply with the single word ok.`, CLI 2.1.346, session machine: `is_error: false`, `result` `ok`, `total_cost_usd` 0.0604, `modelUsage` key `claude-fable-5-2` | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
 
 Stopped: reviewer recommended stopping in round 1
+
+## Spec alignment (2026-12-13, PR1)
+
+- spec: docs/superpowers/specs/2026-12-12-frontier-engine-design.md
+- anchor: f073b998bca6bd0df522c057d8da998d8f1ba84e
+- in scope: R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13
+- out of scope: R1
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+
+### Reviewed
+
+- R12 reviewed: fixed by "fix(review): job-level frontier tests; keep a paid proof" (JobLevelStopTest runs `revoked`, the three limit messages with is_error false, a non-zero exit with unparsable stdout, and a timeout and a cancel that each kill a forked grandchild with the unfinished start charged 4.20, all through a whole job)
+
+### Verifications
+
+- V1: no evidence recorded
+- V2: no evidence recorded
+- V3: no evidence recorded

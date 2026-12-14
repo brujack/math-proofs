@@ -6,7 +6,7 @@ Three facts about the Fibonacci numbers in Lean 4: the partial sums, coprimality
 
 ## What it proves
 
-For every `n`, the sum of the first `n` Fibonacci numbers plus one is the `(n + 1)`-th Fibonacci number; consecutive Fibonacci numbers are coprime; and for all `m` and `n`, the Fibonacci number at `gcd m n` is the gcd of the Fibonacci numbers at `m` and `n`. Each is also stated in the form of its Mathlib counterpart (`Nat.fib_succ_eq_succ_sum`, `Nat.fib_coprime_fib_succ`, `Nat.fib_gcd`). The proofs were found by `qwen4:35b-a3b` through the worker (ADR-0006); no proof body was written by hand. Results: pending the proving campaign.
+For every `n`, the sum of the first `n` Fibonacci numbers plus one is the `(n + 1)`-th Fibonacci number; consecutive Fibonacci numbers are coprime; and for all `m` and `n`, the Fibonacci number at `gcd m n` is the gcd of the Fibonacci numbers at `m` and `n`. Each is also stated in the form of its Mathlib counterpart (`Nat.fib_succ_eq_succ_sum`, `Nat.fib_coprime_fib_succ`, `Nat.fib_gcd`). Every proof body came through the worker's `prove --apply` (ADR-0006); none was written by hand. `qwen4:35b-a3b` proved twelve of the fourteen theorems; `claude-opus-5-5`, through the worker's frontier engine, proved `Fib.fib_gcd` and `Fib.gcd_mathlib_form`. Five helper statements were written by Claude; see [Who proved it](#who-proved-it).
 
 ## Quick start
 
@@ -26,7 +26,16 @@ The Fibonacci numbers satisfy `F(0) = 0`, `F(1) = 1` and `F(n + 2) = F(n) + F(n 
 
 ### What it rests on
 
-Main lemmas: pending the proving campaign. The citation ban in `forbidden.json` keeps the proofs from citing Mathlib's own results on these three facts.
+Main lemmas:
+
+- `Nat.fib_add_two`: the recurrence, for the partial sums and the coprimality step.
+- `Finset.sum_range_succ`: peel the last term off a partial sum.
+- `Nat.coprime_self_add_right`: `a` is coprime to `a + b` exactly when it is coprime to `b`.
+- `Nat.fib_add`: `F(m + n + 1) = F(m) F(n) + F(m + 1) F(n + 1)`, for `Fib.gcd_add_self`.
+- `Nat.Coprime.dvd_of_dvd_mul_right`, `Nat.dvd_gcd` and `Nat.dvd_antisymm`: cancelling a coprime factor inside a gcd.
+- `Nat.mod_add_div`, `Nat.gcd.induction` and `Nat.gcd_rec`: Euclid's algorithm, which carries the gcd identity.
+
+The citation ban in `forbidden.json` keeps the proofs from citing Mathlib's own results on these three facts.
 
 ## The proof in Lean
 
@@ -41,8 +50,31 @@ Main lemmas: pending the proving campaign. The citation ban in `forbidden.json` 
 | 5 | Consecutive terms are coprime | `Fib/Basic.lean:Fib.coprime_succ` |
 | 6 | Mathlib's statement of coprimality | `Fib/Basic.lean:Fib.coprime_mathlib_form` |
 | 7 | `F(3)` and `F(6)` are not coprime | `Fib/Basic.lean:Fib.not_coprime_three_six` |
-| 8 | The gcd identity | `Fib/Basic.lean:Fib.fib_gcd` |
-| 9 | Mathlib's statement of the gcd identity | `Fib/Basic.lean:Fib.gcd_mathlib_form` |
+| 8 | A factor coprime to `F(m)` does not change the gcd with it (helper) | `Fib/Basic.lean:Fib.gcd_mul_fib_succ` |
+| 9 | `gcd(F(m), F(n + m)) = gcd(F(m), F(n))` (helper) | `Fib/Basic.lean:Fib.gcd_add_self` |
+| 10 | The same for `n + k m` (helper) | `Fib/Basic.lean:Fib.gcd_add_mul_self` |
+| 11 | `gcd(F(m), F(n)) = gcd(F(n % m), F(m))` (helper) | `Fib/Basic.lean:Fib.gcd_fib_mod` |
+| 12 | The gcd identity | `Fib/Basic.lean:Fib.fib_gcd` |
+| 13 | Mathlib's statement of the gcd identity | `Fib/Basic.lean:Fib.gcd_mathlib_form` |
+
+### Who proved it
+
+Every body arrived through `worker_client.py prove fib <theorem> --apply`; the evidence for each run is in `docs/superpowers/specs/2026-12-11-fib-qwen4/`, indexed in its `INDEX.txt`.
+
+| Headline | Help | Closed by | Engine |
+|---|---|---|---|
+| `Fib.sum_add_one` | unaided | run 1, attempt 2 | `qwen4:35b-a3b` |
+| `Fib.sum_mathlib_form` | unaided | run 2, attempt 7 | `qwen4:35b-a3b` |
+| `Fib.coprime_succ` | with 1 helper statement by Claude, to depth 1 (`Fib.coprime_step`, run 1, attempt 3) | run 4, attempt 1 | `qwen4:35b-a3b` |
+| `Fib.coprime_mathlib_form` | unaided | run 1, attempt 1 | `qwen4:35b-a3b` |
+| `Fib.fib_gcd` | with 4 helper statements by Claude, to depth 2 (`Fib.gcd_add_self`, run 3, attempt 8; `Fib.gcd_add_mul_self`, run 1, attempt 1; `Fib.gcd_fib_mod`, run 1, attempt 3; `Fib.gcd_mul_fib_succ`, depth 2 under `Fib.gcd_add_self`, run 1, attempt 5) | run 8, attempt 1 | `claude-opus-5-5` |
+| `Fib.gcd_mathlib_form` | unaided | run 1, attempt 1 | `claude-opus-5-5` |
+
+The four helpers were proved by `qwen4:35b-a3b`. Two helper statements match a banned Mathlib lemma up to names: `Fib.gcd_add_self` is `Nat.gcd_fib_add_self` and `Fib.gcd_add_mul_self` is `Nat.gcd_fib_add_mul_self`. The ban stops a proof from citing Mathlib's proof of them; it does not stop Claude from stating them, so the decomposition of `Fib.fib_gcd` is Mathlib's.
+
+`qwen4:35b-a3b` left `Fib.fib_gcd` open in seven runs (56 attempts), with all four helpers proved; most attempts spent the whole token limit without a proof. `claude-opus-5-5` closed it on its first attempt, by gcd induction with `Fib.gcd_fib_mod`, the same route as Mathlib's own proof of `Nat.fib_gcd`; Opus may have seen that proof in training.
+
+Two limits of the attribution: the worker journal the verifier reads is reachable by root through the account sessions use on the worker host, which has passwordless sudo (operator decision, 2026-12-11); and the verifier's completeness check covers only `Fib.` targets, so `/prove` runs on a copy of the module under another name would not be seen. Attribution rests on the operator's run of `scripts/verify_prove_journal.py` over the journal plus the operator's review, not on a record the session cannot touch.
 
 ## Axioms
 

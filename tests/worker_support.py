@@ -224,8 +224,15 @@ def http_json(
         conn.close()
 
 
+NO_CLAUDE = "/nonexistent/claude"
+
+
 class ServiceCase(PipelineCase):
-    """A real worker (real bwrap, real Lean) on a free port, with a fake model."""
+    """A real worker (real bwrap, real Lean) on a free port, with a fake model. Its
+    `claude_bin` is a path that does not exist unless a test points it at a fake: no
+    service test reaches a real `claude`."""
+
+    claude_bin: str = NO_CLAUDE
 
     model: FakeModel
     port: int
@@ -307,6 +314,7 @@ class ServiceCase(PipelineCase):
             revisions=lean_worker.Revisions(REV_A, REV_B),
             selftest=selftest or (lambda: (True, "")),
             lock_slack_s=slack,
+            claude_bin=self.claude_bin,
         )
         app.refresh_sandbox()  # what startup does, before serving
         server = lean_worker.make_server(app, "127.0.0.1:0")

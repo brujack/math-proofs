@@ -3,7 +3,7 @@
 
     worker_client.py health
     worker_client.py check <project> <theorem> <candidate-file>
-    worker_client.py prove <project> <theorem> [--apply]
+    worker_client.py prove <project> <theorem> [--engine {qwen4,opus,fable}] [--apply]
     worker_client.py selftest
 
 `<project>` is a project directory of this repository (`euclid`); the client reads its
@@ -18,8 +18,9 @@ writes through a temp file and os.replace, keeping the file's line endings.
 Exit codes (R20): 0 `pass` or `closed`; 1 `refused` or `open`; 2 usage error, or a target
 whose body cannot be located; 3 worker busy; 4 `--apply` cannot write; 5 Mathlib rev mismatch
 or missing, or no readable local manifest; 6 HTTP 400, 404 or 413; 7 no worker answers
-/health; 8 sandbox (or, for `prove`, the model) unhealthy; 9 HTTP 5xx, a check or prove
-timeout, or an answer the client cannot read; 130 interrupted.
+/health; 8 sandbox (or, for `prove`, the model) unhealthy, or a frontier `--engine`
+whose /health `frontier_ok` is not true (`frontier engine unavailable: <reason>`);
+9 HTTP 5xx, a check or prove timeout, or an answer the client cannot read; 130 interrupted.
 
 Standard library only (R23).
 """
@@ -50,6 +51,8 @@ CHECK_TIMEOUT_S = 1800.0
 # 8 attempts of (900 s model + 2 x 300 s compile), plus slack: /prove is synchronous.
 PROVE_TIMEOUT_S = 8 * (900.0 + 2 * 300.0) + 600.0
 
+ENGINES = ("qwen4", "opus", "fable")
+FRONTIER_ENGINES = frozenset({"opus", "fable"})
 EXIT_USAGE = 2
 EXIT_BUSY = 3
 EXIT_APPLY = 4
@@ -188,7 +191,7 @@ def local_mathlib_rev(root: Path = REPO_ROOT) -> str:
     raise ClientError(EXIT_MISMATCH, "lake-manifest.json has no mathlib package")
 
 
-def require_healthy(client: Client, need_model: bool) -> dict:
+def require_healthy(client: Client, engine: str | None) -> dict:
     """The worker's /health, or the R20 exit for a mismatch (5) or an unhealthy worker (8)."""
     reply = client.call("/health", None, HEALTH_TIMEOUT_S, EXIT_NO_WORKER)
     if reply.status != HTTPStatus.OK:
@@ -210,7 +213,11 @@ def require_healthy(client: Client, need_model: bool) -> dict:
         raise ClientError(
             EXIT_UNHEALTHY, f"lean worker unhealthy: {detail}; report to the operator"
         )
-    if need_model and health.get("model_reachable") is not True:
+    if engine in FRONTIER_ENGINES:
+        if health.get("frontier_ok") is not True:
+            reason = health.get("frontier_reason") or "frontier_ok missing"
+            raise ClientError(EXIT_UNHEALTHY, f"frontier engine unavailable: {reason}")
+    elif engine is not None and health.get("model_reachable") is not True:
         raise ClientError(
             EXIT_UNHEALTHY,
             "lean worker unhealthy: model_reachable is false; report to the operator",
@@ -510,7 +517,7 @@ def _print(result: dict) -> None:
 
 
 def cmd_health(client: Client, args: argparse.Namespace) -> int:
-    _print(require_healthy(client, need_model=False))
+    _print(require_healthy(client, engine=None))
     return 0
 
 
@@ -520,7 +527,7 @@ def cmd_check(client: Client, args: argparse.Namespace) -> int:
         candidate = Path(args.candidate_file).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as err:
         raise ValueError(f"cannot read the candidate file: {err}") from err
-    require_healthy(client, need_model=False)
+    require_healthy(client, engine=None)
     reply = client.call(
         "/check",
         {**project.request(), "candidate": candidate},
@@ -534,9 +541,14 @@ def cmd_check(client: Client, args: argparse.Namespace) -> int:
 
 def cmd_prove(client: Client, args: argparse.Namespace) -> int:
     project = load_project(args.project, args.theorem)
-    require_healthy(client, need_model=True)
+    require_healthy(client, engine=args.engine)
     result = result_of(
-        client.call("/prove", project.request(), PROVE_TIMEOUT_S, EXIT_SERVER),
+        client.call(
+            "/prove",
+            {**project.request(), "engine": args.engine},
+            PROVE_TIMEOUT_S,
+            EXIT_SERVER,
+        ),
         PROVE_STATUSES,
     )
     _print(result)
@@ -564,7 +576,7 @@ def _selftest_cases() -> list[tuple[str, Project, str, str, str | None]]:
 
 def cmd_selftest(client: Client, args: argparse.Namespace) -> int:
     cases = _selftest_cases()
-    health = require_healthy(client, need_model=False)
+    health = require_healthy(client, engine=None)
     failures = 0
     for name, project, candidate, status, step in cases:
         reply = client.call(
@@ -610,6 +622,12 @@ def _parser() -> argparse.ArgumentParser:
     prove = sub.add_parser("prove", help="ask the worker's model for a proof")
     prove.add_argument("project")
     prove.add_argument("theorem")
+    prove.add_argument(
+        "--engine",
+        choices=ENGINES,
+        default="qwen4",
+        help="the engine that proves: qwen4 (default), opus or fable",
+    )
     prove.add_argument(
         "--apply", action="store_true", help="splice a closed proof into the file"
     )

@@ -152,6 +152,14 @@ The ledger records `total_cost_usd` as claude reports it, a list-price figure. U
 - **N5.** The session never writes a final proof body; frontier proofs arrive through `prove --apply`, as in spec E's N1.
 - **N6.** The token never reaches a Lean step: the sandbox's environment allowlist and `--tmpfs /home` stay unchanged.
 
+## Amendments
+
+- R3 -> `ClaudeClient.complete` returns `Completion` with the reply text from `result`, `usage.output_tokens` as its token count, `total_cost_usd` as its new `cost_usd` field (`None` unless it is a finite, non-negative number that is not a boolean) and `stop_reason` as its new `stop_reason` field; it raises `FrontierStop` (a `ModelError` subclass) with detail `frontier token rejected: run claude setup-token, redeploy the token and restart the worker` when `is_error` is true and `result` contains `Not logged in` or `revoked`, or `api_error_status` is 401, and with detail `frontier usage limit reached` when `api_error_status` is 429, or `is_error` is true and `result` contains `limit`, or `is_error` is false and `result`, stripped, starts with `You've hit your`, `Usage limit reached` or `Fable limit reached`; it returns a `Completion` with empty text, the reported cost and `stop_reason` `output_cap` when `is_error` is true and `result` contains `output token maximum`; it raises `ModelError` with at most the first 500 bytes of `result` or stderr for any other non-zero exit, unparsable stdout, `is_error`, or `stop_reason` `refusal`; every `ModelError` it raises after stdout parsed as a JSON object carries that `cost_usd` too. — the PR1 Task 1 code-quality review (2026-12-13) showed a reply whose Lean comment read `limit reached` classified as a usage limit, throwing away a possible proof; the CLI's measured limit messages start with those three strings; and an error reply's reported cost was dropped, so the ledger could not charge it; operator decision "Match at the start".
+- R7 -> Before each attempt, the first included, a frontier job ends with status `refused` and no further `claude` call, keeping the attempts already made: step `frontier` and detail `frontier engine unavailable: <frontier_reason>` when `frontier_ok` is false; step `budget` and detail `weekly frontier budget spent: <spent> of <ceiling> USD` when `spent_this_week` is at or above the ceiling; step `budget` and detail `frontier ceiling unreadable` when `$STATE_DIRECTORY/frontier-weekly-usd` exists and does not parse as a finite non-negative decimal number; step `budget` and detail `frontier ledger unreadable` when reading `frontier-ledger.jsonl` fails for any reason other than the file being absent; the ceiling is that file's number, or 25 when the file is absent. — PR1 branch code review (2026-12-13): an unreadable ledger (a directory, a permission error) escaped as an uncaught OSError, turning /health into a 500 and blocking qwen4 jobs too; the refusal and a null frontier_spent_week keep it contained.
+- R9 -> `GET /health` adds `frontier_cli` (the output of `claude --version`, or `null` when it fails or takes over 10 s), `frontier_ok` (true only when the first whitespace-separated word of `frontier_cli` equals `frontier_cli_version`, the credential file is non-empty and no token `FrontierStop` is outstanding), `frontier_reason` (`null` when `frontier_ok`, otherwise one of `cli version`, `no token`, `token rejected`), `frontier_spent_week` (`null` when the ledger cannot be read) and `frontier_ceiling` (the ceiling in USD, or `null` when the ceiling file does not parse); `scripts/worker_client.py health` prints all five. — same review: /health must not fail on an unreadable ledger.
+- finding R12 (2026-12-13, PR1, reviewer A): DIFFERS — The new tests (test_claude_engine.py, test_frontier_ledger.py, test_worker_frontier.py, sharded in worker-lookup) cover most items, but several are not exercised as stated: `revoked` and the three is_error-false limit messages are only classified at the client level (ClassifyTest), never run through a job asserting one attempt then `refused` (the job-level FrontierStopTest covers only a combined Not-logged-in+401 reply and a 429); the worker-level cancel and timeout tests (CancelledCallTest, TimeoutLedgerTest) use a fake with no forked grandchild and do not assert the unmatched start is charged 4.20, while the grandchild-killing KillTest has no ledger; and no test runs a non-zero exit with unparsable stdout through a job to assert an `end` line charged 4.20 (only ledger.end(None) and the client's cost_usd None are tested separately).
+- R12 reviewed: fixed by "fix(review): job-level frontier tests; keep a paid proof" (JobLevelStopTest runs `revoked`, the three limit messages with is_error false, a non-zero exit with unparsable stdout, and a timeout and a cancel that each kill a forked grandchild with the unfinished start charged 4.20, all through a whole job)
+
 ## Multi-Lens Review
 
 Reviewed at commit: `bfcc5409be5d9184810c724e33950937c8a529c7` (Step 7 self-review commit, before Step 8 dispatch)
@@ -242,3 +250,25 @@ Report: [round1.md](2026-12-12-frontier-engine-design.external-review/round1.md)
 | F1.10 | Measured | `claude -p --model claude-fable-5-2 --effort low` with the R2 flags, `Reply with the single word ok.`, CLI 2.1.346, session machine: `is_error: false`, `result` `ok`, `total_cost_usd` 0.0604, `modelUsage` key `claude-fable-5-2` | unjudged | accepted (operator, 2026-12-13: "Accept all as resolved") |
 
 Stopped: reviewer recommended stopping in round 1
+
+## Spec alignment (2026-12-13, PR1)
+
+- spec: docs/superpowers/specs/2026-12-12-frontier-engine-design.md
+- anchor: f073b998bca6bd0df522c057d8da998d8f1ba84e
+- in scope: R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13
+- out of scope: R1
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+
+### Reviewed
+
+- R12 reviewed: fixed by "fix(review): job-level frontier tests; keep a paid proof" (JobLevelStopTest runs `revoked`, the three limit messages with is_error false, a non-zero exit with unparsable stdout, and a timeout and a cancel that each kill a forked grandchild with the unfinished start charged 4.20, all through a whole job)
+
+### Verifications
+
+- V1: no evidence recorded
+- V2: no evidence recorded
+- V3: no evidence recorded

@@ -21,7 +21,7 @@ scripts/CheckProofs.lean  the Lean program check-proofs.sh, fidelity.sh and the 
 scripts/fidelity.sh    the statement-fidelity gate (make fidelity): preflight, challenge checks, then lake comparator in bwrap
 <project>/challenge/   <Lib>Challenge.lean, the operator-reviewed headline statements; <project>/comparator.json beside it
 <project>/forbidden.json  the reviewed citation ban: constants a proof of that project may not reach (stage 1 requires one per project)
-worker/                the Lean worker (ADR-0006): lean_worker.py, pipeline.py, sandbox.py, settings.json, README.md, DEPLOY.md
+worker/                the Lean worker (ADR-0006): lean_worker.py, pipeline.py, sandbox.py, claude_engine.py, ledger.py, settings.json, README.md, DEPLOY.md
 scripts/worker_client.py  the worker's client (health, check, prove, selftest)
 scripts/verify_prove_journal.py  checks prove evidence against the worker's journal (spec 2026-12-11-fib-qwen4)
 scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (make lint-workflows)

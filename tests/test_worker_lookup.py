@@ -1251,7 +1251,7 @@ class ProveLogTest(ServiceCase):
                 set(fields),
                 {
                     "attempt", "outcome", "completion_tokens", "wall_s", "target",
-                    "proof_sha256", "lookup", "names", "lookup_s",
+                    "proof_sha256", "lookup", "names", "lookup_s", "engine", "model",
                 },
             )  # fmt: skip
             self.assertEqual(fields["outcome"], "refused:build")
@@ -1259,6 +1259,8 @@ class ProveLogTest(ServiceCase):
             self.assertEqual(fields["lookup"], "failed:exit 1")
             self.assertEqual(fields["names"], "a.b,!c.d")
             self.assertEqual(fields["lookup_s"], "1.5")
+            self.assertEqual(fields["engine"], "qwen4")
+            self.assertEqual(fields["model"], lean_worker.load_settings().model)
             float(fields["wall_s"])
             parsed.append(fields["attempt"])
         self.assertEqual(sorted(parsed), ["1", "2"])

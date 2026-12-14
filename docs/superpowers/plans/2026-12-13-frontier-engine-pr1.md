@@ -1,5 +1,7 @@
 # Frontier engine PR1: Opus and Fable behind the worker's prove loop — Implementation Plan
 
+> **Status: DONE**
+
 spec: docs/superpowers/specs/2026-12-12-frontier-engine-design.md
 scope: PR1
 

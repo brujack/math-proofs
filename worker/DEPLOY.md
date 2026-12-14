@@ -63,7 +63,7 @@ A system unit, run as the service user, with:
 | `LEAN_WORKER_MODEL_URL`                                              | `http://127.0.0.1:8081` (the in-code default).                                                   |
 | `STATE_DIRECTORY`                                                    | Set by systemd from `StateDirectory=`.                                                           |
 | `ELAN_HOME`                                                          | The deploy user's elan directory.                                                                |
-| `PATH`                                                               | Starts with `ELAN_HOME/bin`.                                                                     |
+| `PATH`                                                               | `/opt/lean-worker-cli/bin:ELAN_HOME/bin:/usr/bin:/bin`. The root-owned CLI directory comes first, so the deploy user's elan directory cannot shadow `claude`; `lake` still resolves from `ELAN_HOME/bin`, and the worker takes the toolchain from `lake env`, not from `PATH`. |
 | `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`/`1`, `GIT_CONFIG_VALUE_0`/`1` | `GIT_CONFIG_COUNT=2` and two `safe.directory` entries: the checkout, and the checkout with `/*`. |
 
 The unit binds `0.0.0.0:8082` because a fixed LAN address can be absent at boot. The role's own checks use `127.0.0.1:8082`.

@@ -163,6 +163,22 @@ The probe is advisory. It never changes `sandbox_ok` and never refuses a `/check
 
 The worker uses no API key. A frontier job makes at most `frontier_attempts` (4) attempts, one at a time, whatever `parallel_attempts` says. A request's `attempts` field caps that number.
 
+### Choosing an engine
+
+The engine is chosen by hand, per `prove` call (operator decision, 2026-12-14). There is no automatic fallback: a job runs on one engine, and a job that ends `open` stays `open`. Moving to another engine is a new `prove` call, made by whoever runs the campaign.
+
+| Theorem | Engine |
+| --- | --- |
+| A sanity theorem, or a one-step lemma whose statement already names the step | `qwen4` |
+| A headline theorem, or any theorem whose proof needs a plan of more than one step | `opus` |
+| A theorem `opus` leaves `open` after a run, when splitting it into helper statements is not wanted | `fable` |
+
+When a job ends `open`, the person running the campaign decides the next step by hand: re-run on another engine, or state helper lemmas above the theorem (each one disclosed as a statement by Claude). The session never writes a proof body.
+
+Why there is no fallback: in the fib campaign (`docs/superpowers/specs/2026-12-11-fib-qwen4/`), `qwen4` left `Fib.fib_gcd` open in 7 runs and 56 attempts over several hours, with all four helper lemmas proved. `opus` closed it on its first attempt in 38 s, and closed `Fib.gcd_mathlib_form` too, for about 0.11 USD in all. A `qwen4` run on a theorem it cannot plan costs hours of local compute; an `opus` run costs cents against the weekly ceiling. An `--engine auto` mode (one `qwen4` run, then `opus` on the same job) is in the Backlog; it needs a spec, because the journal, the evidence and `scripts/verify_prove_journal.py` would carry two engines per job.
+
+Every journal line names its engine (`engine=`, `model=`), and the verifier credits each final proof to the engine of the attempt that produced it (`final <theorem> ok engine=<engine>`).
+
 ### The call
 
 Each attempt runs this command, with the prompt on stdin:

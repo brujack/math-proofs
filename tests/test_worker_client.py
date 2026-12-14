@@ -409,6 +409,82 @@ class HealthCommandTest(ClientCase):
         self.assertEqual(self.run_cli("health")[0], 0)
 
 
+FRONTIER_FIELDS = {
+    "frontier_cli": "2.1.0 (Claude Code)",
+    "frontier_ok": True,
+    "frontier_reason": None,
+    "frontier_spent_week": 1.5,
+    "frontier_ceiling": 25.0,
+}
+
+
+class FrontierEngineTest(ClientCase):
+    def prove(self, *extra: str) -> tuple[int, str, str]:
+        return self.run_cli("prove", str(self.fixture_copy()), "headline", *extra)
+
+    def test_each_engine_goes_on_the_wire_and_qwen4_is_the_default(self) -> None:
+        self.health = {**HEALTH_OK, **FRONTIER_FIELDS}
+        for argv, engine in (
+            ((), "qwen4"),
+            (("--engine", "qwen4"), "qwen4"),
+            (("--engine", "opus"), "opus"),
+            (("--engine", "fable"), "fable"),
+        ):
+            with self.subTest(engine=engine, argv=argv):
+                self.assertEqual(self.prove(*argv)[0], 0)
+                self.assertEqual(self.stub.posts()[-1]["engine"], engine)
+
+    def test_an_unknown_engine_is_an_argparse_usage_error(self) -> None:
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            self.prove("--engine", "gpt")
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual(self.stub.posts(), [])
+
+    def test_a_frontier_engine_needs_frontier_ok_and_names_the_reason(self) -> None:
+        for engine in ("opus", "fable"):
+            with self.subTest(engine=engine):
+                self.health = {
+                    **HEALTH_OK,
+                    **FRONTIER_FIELDS,
+                    "frontier_ok": False,
+                    "frontier_reason": "no token",
+                }
+                code, _, err = self.prove("--engine", engine)
+                self.assertEqual(code, 8)
+                self.assertEqual(err, "frontier engine unavailable: no token\n")
+        self.assertEqual(self.stub.posts(), [])
+
+    def test_a_health_without_frontier_reason_says_frontier_ok_missing(self) -> None:
+        self.health = dict(HEALTH_OK)
+        code, _, err = self.prove("--engine", "opus")
+        self.assertEqual(code, 8)
+        self.assertEqual(err, "frontier engine unavailable: frontier_ok missing\n")
+
+    def test_a_frontier_engine_proceeds_when_the_local_model_is_down(self) -> None:
+        self.health = {**HEALTH_OK, **FRONTIER_FIELDS, "model_reachable": False}
+        self.assertEqual(self.prove("--engine", "opus")[0], 0)
+        self.assertEqual(self.stub.posts()[-1]["engine"], "opus")
+
+    def test_qwen4_still_needs_model_reachable_when_frontier_is_ok(self) -> None:
+        self.health = {**HEALTH_OK, **FRONTIER_FIELDS, "model_reachable": False}
+        code, _, err = self.prove("--engine", "qwen4")
+        self.assertEqual(code, 8)
+        self.assertEqual(
+            err,
+            "lean worker unhealthy: model_reachable is false; report to the operator\n",
+        )
+
+    def test_health_prints_the_five_frontier_fields(self) -> None:
+        self.health = {**HEALTH_OK, **FRONTIER_FIELDS}
+        code, out, _ = self.run_cli("health")
+        self.assertEqual(code, 0)
+        printed = json.loads(out)
+        self.assertEqual({k: printed[k] for k in FRONTIER_FIELDS}, FRONTIER_FIELDS)
+
+
 class RequestShapeTest(ClientCase):
     def test_check_sends_the_r13_request(self) -> None:
         self.check_fixture()
@@ -434,7 +510,8 @@ class RequestShapeTest(ClientCase):
     def test_prove_sends_no_candidate(self) -> None:
         self.run_cli("prove", str(self.fixture_copy()), "headline")
         self.assertEqual(
-            set(self.stub.posts()[0]), {"project", "files", "module", "theorem"}
+            set(self.stub.posts()[0]),
+            {"project", "files", "module", "theorem", "engine"},
         )
 
     def test_the_target_body_is_sorry_in_the_request_and_nothing_else_changes(

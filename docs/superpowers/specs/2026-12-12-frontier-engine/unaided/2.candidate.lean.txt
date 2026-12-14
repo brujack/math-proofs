@@ -1,0 +1,7 @@
+by
+  induction m, n using Nat.gcd.induction
+  next n => simp
+  next m n _ h =>
+    rw [← Nat.gcd_rec m n] at h
+    conv_rhs => rw [← Nat.mod_add_div' n m]
+    rwa [Nat.gcd_fib_add_mul_self m (n % m) (n / m), Nat.gcd_comm (Nat.fib m) _]

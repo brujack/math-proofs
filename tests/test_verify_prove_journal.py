@@ -67,14 +67,18 @@ def listening(rev: str) -> str:
     return f"lean worker {rev} listening on 127.0.0.1:8082"
 
 
-def attempt_message(theorem: str, item: dict) -> str:
+def attempt_message(theorem: str, item: dict, engine: str | None = None) -> str:
+    """An attempt line; with `engine` it carries the R10 `engine=` and `model=` suffix."""
     proof = item["proof"]
     digest = "none" if proof is None else sha(proof)
-    return (
+    text = (
         f"prove attempt={item['attempt']} outcome={item['outcome']} "
         f"completion_tokens={item['completion_tokens']} wall_s={float(item['wall_s'])!r} "
         f"target={shlex.quote(theorem)} proof_sha256={digest} lookup=none names=0 lookup_s=0.0"
     )
+    if engine is not None:
+        text += f" engine={engine} model={shlex.quote('vendor/' + engine + ' model')}"
+    return text
 
 
 def job_message(theorem: str, status: str, module_sha256: str, attempts: int) -> str:
@@ -100,6 +104,7 @@ class RunSpec:
     mid_event: str | None = None
     journal: bool = True
     target: str | None = None
+    engine: str | None = None
 
 
 class Campaign:
@@ -131,11 +136,11 @@ class Campaign:
         )
         Path(stem + ".json").write_text(body, "utf-8")
         Path(stem + ".stderr").write_text(spec.stderr, "utf-8")
-        Path(stem + ".module.lean").write_text(snapshot, "utf-8")
+        Path(stem + ".module.lean.txt").write_text(snapshot, "utf-8")
         self.runs.append(f"{theorem} {n} rc={spec.rc}")
         if spec.journal:
             key = spec.target or theorem
-            self.events += [attempt_message(key, item) for item in log]
+            self.events += [attempt_message(key, item, spec.engine) for item in log]
             if spec.mid_event:
                 self.events.append(spec.mid_event)
             self.events.append(job_message(key, spec.status, sha(snapshot), len(log)))
@@ -195,8 +200,8 @@ HONEST = [
     "Fib.a 1 ok",
     "Fib.a 2 ok",
     "Fib.b 1 ok",
-    "final Fib.a ok",
-    "final Fib.b ok",
+    "final Fib.a ok engine=unknown",
+    "final Fib.b ok engine=unknown",
     "completeness ok",
 ]
 
@@ -278,7 +283,7 @@ class RunMatchingTest(VerifierCase):
 
     def test_relabelled_run_has_no_job(self) -> None:
         self.campaign.honest()
-        for suffix in (".json", ".stderr", ".module.lean"):
+        for suffix in (".json", ".stderr", ".module.lean.txt"):
             (self.campaign.evidence / f"Fib.b-1{suffix}").rename(
                 self.campaign.evidence / f"Fib.a-3{suffix}"
             )
@@ -291,8 +296,8 @@ class RunMatchingTest(VerifierCase):
                     "Fib.a 1 ok",
                     "Fib.a 2 ok",
                     "Fib.a 3 MISMATCH no-job",
-                    "final Fib.a ok",
-                    "final Fib.b ok",
+                    "final Fib.a ok engine=unknown",
+                    "final Fib.b ok engine=unknown",
                     "completeness MISMATCH run-without-job",
                 ],
             ),
@@ -308,8 +313,8 @@ class RunMatchingTest(VerifierCase):
                 [
                     "Fib.a 1 ok",
                     "Fib.a 2 ok",
-                    "final Fib.a ok",
-                    "final Fib.b ok",
+                    "final Fib.a ok engine=unknown",
+                    "final Fib.b ok engine=unknown",
                     "completeness MISMATCH unmatched-job",
                 ],
             ),
@@ -327,7 +332,7 @@ class RunMatchingTest(VerifierCase):
                 [
                     "Fib.a 1 ok",
                     "Fib.b 1 MISMATCH no-job",
-                    "final Fib.a ok",
+                    "final Fib.a ok engine=unknown",
                     "final Fib.b MISMATCH no-pass",
                     "completeness MISMATCH run-without-job",
                 ],
@@ -378,7 +383,7 @@ class RunMatchingTest(VerifierCase):
 
     def test_changed_snapshot_file_is_a_module_hash_mismatch(self) -> None:
         self.campaign.honest()
-        path = self.campaign.evidence / "Fib.a-2.module.lean"
+        path = self.campaign.evidence / "Fib.a-2.module.lean.txt"
         path.write_text(path.read_text("utf-8") + "-- edited\n", "utf-8")
         self.assertEqual(
             self.campaign.run(), (1, honest_with(Fib_a_2="MISMATCH module_sha256"))
@@ -514,7 +519,14 @@ class FinalTest(VerifierCase):
         code, out = self.campaign.run()
         self.assertEqual(
             (code, out[3:]),
-            (1, ["final Fib.a ok", "final Fib.b MISMATCH no-pass", "completeness ok"]),
+            (
+                1,
+                [
+                    "final Fib.a ok engine=unknown",
+                    "final Fib.b MISMATCH no-pass",
+                    "completeness ok",
+                ],
+            ),
         )
 
     def test_pass_of_another_theorem_does_not_count(self) -> None:
@@ -522,6 +534,85 @@ class FinalTest(VerifierCase):
         self.campaign.set_final(module(PROOF_A, PROOF_A))
         code, out = self.campaign.run()
         self.assertEqual((code, out[4]), (1, "final Fib.b MISMATCH no-pass"))
+
+
+class EngineTest(VerifierCase):
+    def test_each_final_line_names_the_engine_that_closed_it(self) -> None:
+        self.campaign.add_run(
+            RunSpec(
+                "Fib.a",
+                1,
+                log=(entry(1, "pass", PROOF_A),),
+                engine="qwen4",
+            )
+        )
+        self.campaign.add_run(
+            RunSpec(
+                "Fib.b",
+                1,
+                log=(entry(1, "fail", "by omega"), entry(2, "pass", PROOF_B)),
+                engine="opus",
+            )
+        )
+        code, lines = self.campaign.run()
+        self.assertEqual(code, 0, lines)
+        self.assertIn("final Fib.a ok engine=qwen4", lines)
+        self.assertIn("final Fib.b ok engine=opus", lines)
+
+    def test_the_engine_comes_from_the_passing_attempt_not_a_failed_one(self) -> None:
+        self.campaign.add_run(
+            RunSpec("Fib.a", 1, log=(entry(1, "pass", PROOF_A),), engine="fable")
+        )
+        self.campaign.add_run(
+            RunSpec(
+                "Fib.b",
+                1,
+                status="open",
+                rc=1,
+                log=(entry(1, "fail", PROOF_B + " "),),
+                engine="qwen4",
+            )
+        )
+        self.campaign.add_run(
+            RunSpec(
+                "Fib.b",
+                2,
+                log=(entry(1, "pass", PROOF_B),),
+                engine="opus",
+            )
+        )
+        code, lines = self.campaign.run()
+        self.assertEqual(code, 0, lines)
+        self.assertIn("final Fib.b ok engine=opus", lines)
+
+    def test_the_first_passing_engine_gets_the_credit_for_identical_text(self) -> None:
+        self.campaign.add_run(
+            RunSpec("Fib.a", 1, log=(entry(1, "pass", PROOF_A),), engine="qwen4")
+        )
+        self.campaign.add_run(
+            RunSpec("Fib.a", 2, log=(entry(1, "pass", PROOF_A),), engine="opus")
+        )
+        self.campaign.add_run(
+            RunSpec("Fib.b", 1, log=(entry(1, "pass", PROOF_B),), engine="fable")
+        )
+        code, lines = self.campaign.run()
+        self.assertEqual(code, 0, lines)
+        self.assertIn("final Fib.a ok engine=qwen4", lines)
+
+    def test_an_old_format_journal_reads_as_engine_unknown(self) -> None:
+        self.campaign.honest()
+        code, lines = self.campaign.run()
+        self.assertEqual(code, 0, lines)
+        self.assertIn("final Fib.a ok engine=unknown", lines)
+        self.assertIn("final Fib.b ok engine=unknown", lines)
+
+    def test_a_mismatch_final_line_is_unchanged(self) -> None:
+        self.campaign.add_run(
+            RunSpec("Fib.a", 1, log=(entry(1, "pass", PROOF_A),), engine="opus")
+        )
+        code, lines = self.campaign.run()
+        self.assertEqual(code, 1)
+        self.assertIn("final Fib.b MISMATCH no-pass", lines)
 
 
 class NoRequestTest(VerifierCase):
@@ -785,7 +876,7 @@ class MutantKillTest(VerifierCase):
                 [
                     *HONEST[:3],
                     "Fib.b 2 ok",
-                    "final Fib.a ok",
+                    "final Fib.a ok engine=unknown",
                     "final Fib.b MISMATCH no-pass",
                     "completeness ok",
                 ],
@@ -815,7 +906,7 @@ class MutantKillTest(VerifierCase):
                     "Fib.a 1 ok",
                     "Fib.b 1 ok",
                     "Fib.a 2 MISMATCH sibling-body",
-                    "final Fib.a ok",
+                    "final Fib.a ok engine=unknown",
                     "final Fib.b MISMATCH no-pass",
                     "completeness ok",
                 ],
@@ -837,7 +928,7 @@ class MutantKillTest(VerifierCase):
                 1,
                 [
                     "Fib.a 1 MISMATCH sibling-body",
-                    "final Fib.a ok",
+                    "final Fib.a ok engine=unknown",
                     "final Fib.b MISMATCH no-pass",
                     "completeness ok",
                 ],
@@ -1159,9 +1250,9 @@ class SnapshotExtentTest(VerifierCase):
             "Fib.a 1 ok",
             "Fib.b 1 ok",
             "Fib.h 1 ok",
-            "final Fib.h ok",
-            "final Fib.a ok",
-            "final Fib.b ok",
+            "final Fib.h ok engine=unknown",
+            "final Fib.a ok engine=unknown",
+            "final Fib.b ok engine=unknown",
             "completeness ok",
         ],
     )
@@ -1199,13 +1290,13 @@ class JournalKeyTest(VerifierCase):
         name = "Fib." + "t" * 210
         self.assertEqual(
             self._single(name, name[:200]),
-            (0, [f"{name} 1 ok", f"final {name} ok", "completeness ok"]),
+            (0, [f"{name} 1 ok", f"final {name} ok engine=unknown", "completeness ok"]),
         )
 
     def test_non_ascii_name_matches_its_escaped_journal_target(self) -> None:
         self.assertEqual(
             self._single("Fib.é", "Fib.\\xe9"),
-            (0, ["Fib.é 1 ok", "final Fib.é ok", "completeness ok"]),
+            (0, ["Fib.é 1 ok", "final Fib.é ok engine=unknown", "completeness ok"]),
         )
 
 

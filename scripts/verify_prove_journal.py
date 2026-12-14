@@ -1,9 +1,11 @@
 """Check a prove campaign's evidence against the Lean worker's journal (E PR1, R13).
 
 Reads journal text on stdin (`journalctl -o short-iso-precise`) and an evidence directory
-(`runs.txt`, `<theorem>-<n>.json`, `.stderr`, `.module.lean`), and prints one verdict line
+(`runs.txt`, `<theorem>-<n>.json`, `.stderr`, `.module.lean.txt`), and prints one verdict line
 per run, one per theorem of the final module, and a completeness line. Exit 0 when every
-line is `ok` or `no-request`, 1 otherwise, 2 on unreadable input.
+line is `ok` or `no-request`, 1 otherwise, 2 on unreadable input. A `final <theorem>` line
+that passes reads `final <theorem> ok engine=<engine>`: the engine of the first passing
+attempt whose proof hash matches the body, or `unknown` for a journal line without `engine=`.
 
 Standard library plus `scripts/worker_client.py` only: it locates theorem bodies with that
 module's `_body_span`, so no second Lean lexer exists.
@@ -239,13 +241,17 @@ class Journal:
     strays: list[dict[str, str]] = field(default_factory=list)
     other_revs: list[str] = field(default_factory=list)
 
-    def pass_hashes(self, theorem: str) -> set[str]:
-        return {
-            m.get("proof_sha256", "")
-            for job in self.jobs.get(journal_key(theorem), [])
-            for m in job.messages
-            if m.get("outcome") == "pass"
-        }
+    def pass_engines(self, theorem: str) -> dict[str, str]:
+        """Each passing attempt's proof hash and the engine that made it (`unknown` for a
+        line written before the worker logged `engine=`)."""
+        engines: dict[str, str] = {}
+        for job in self.jobs.get(journal_key(theorem), []):
+            for m in job.messages:
+                if m.get("outcome") == "pass":
+                    engines.setdefault(
+                        m.get("proof_sha256", ""), m.get("engine", "unknown")
+                    )
+        return engines
 
 
 def _messages(text: str) -> Iterator[str]:
@@ -372,7 +378,7 @@ class Verdict:
 
     @property
     def good(self) -> bool:
-        return self.result in ("ok", "no-request")
+        return self.result.partition(" ")[0] in ("ok", "no-request")
 
 
 def _status_matches(job: Job, data: dict) -> bool:
@@ -430,7 +436,7 @@ def snapshot_problem(
         if (
             name != target
             and sibling != SORRY
-            and sha256(sibling) not in journal.pass_hashes(name)
+            and sha256(sibling) not in journal.pass_engines(name)
         ):
             return "sibling-body"
     kept = set(theorem_names(snapshot))
@@ -452,7 +458,7 @@ class Context:
 
 def check_run(run: Run, job: Job, ctx: Context) -> str:
     data = read_response(run, ctx.evidence)
-    module_file = run.path(ctx.evidence, ".module.lean")
+    module_file = run.path(ctx.evidence, ".module.lean.txt")
     bad = job_mismatch(job, data, module_file.read_bytes())
     bad = bad or snapshot_problem(
         module_file.read_text("utf-8"), run.theorem, ctx.final_text, ctx.journal
@@ -496,12 +502,12 @@ def final_verdicts(ctx: Context) -> list[Verdict]:
             out.append(Verdict(f"final {name}", "MISMATCH unknown-decl"))
             continue
         body = (body_of(ctx.final_text, name) or "").strip()
-        passed = ctx.journal.pass_hashes(name)
-        out.append(
-            Verdict(
-                f"final {name}", "ok" if sha256(body) in passed else "MISMATCH no-pass"
-            )
+        engines = ctx.journal.pass_engines(name)
+        digest = sha256(body)
+        result = (
+            f"ok engine={engines[digest]}" if digest in engines else "MISMATCH no-pass"
         )
+        out.append(Verdict(f"final {name}", result))
     return out
 
 

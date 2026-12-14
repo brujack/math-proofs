@@ -1,0 +1,26 @@
+Prove the Lean 4 theorem `Fib.even_perfect` (Mathlib is available). Its body is `sorry`:
+
+```lean
+module
+
+public import Mathlib.NumberTheory.ArithmeticFunction.Misc
+public import Mathlib.NumberTheory.LucasLehmer
+public import Mathlib.Tactic.NormNum.Prime
+
+/-!
+# Even perfect numbers
+-/
+
+public section
+
+/-- Every even perfect number is a power of two times a Mersenne prime. -/
+theorem Fib.even_perfect (n : ℕ) (ev : Even n) (perf : Nat.Perfect n) :
+    ∃ k : ℕ, Nat.Prime (mersenne (k + 1)) ∧ n = 2 ^ k * mersenne (k + 1) := sorry
+
+end
+
+```
+
+Reply with only the proof, the text that replaces `sorry` after `:=`, in one ```lean block.
+
+Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the `theorem` line or its signature. A tactic proof starts with `by`.

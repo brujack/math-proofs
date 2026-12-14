@@ -1,0 +1,31 @@
+Prove the Lean 4 theorem `Fib.fib_gcd` (Mathlib is available). Its body is `sorry`:
+
+```lean
+module
+
+public import Mathlib.Algebra.BigOperators.Group.Finset.Defs
+public import Mathlib.Data.Finset.Range
+public import Mathlib.Data.Nat.Fib.Basic
+public import Mathlib.Data.Nat.GCD.Basic
+
+/-!
+# Fibonacci numbers
+
+For every `n`, the sum of the first `n` Fibonacci numbers plus one is the `(n + 1)`-th; consecutive
+Fibonacci numbers are coprime; and the Fibonacci number at `gcd m n` is the gcd of the Fibonacci
+numbers at `m` and `n`. Each statement also appears in the form of its Mathlib counterpart, with
+small checks that the statements mean what they claim.
+-/
+
+public section
+
+/-- The Fibonacci number at the gcd of `m` and `n` is the gcd of their Fibonacci numbers. -/
+theorem Fib.fib_gcd (m n : ℕ) : Nat.fib (Nat.gcd m n) = Nat.gcd (Nat.fib m) (Nat.fib n) := sorry
+
+end
+
+```
+
+Reply with only the proof, the text that replaces `sorry` after `:=`, in one ```lean block.
+
+Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the `theorem` line or its signature. A tactic proof starts with `by`.

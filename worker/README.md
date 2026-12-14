@@ -11,6 +11,8 @@ Design: `docs/superpowers/specs/2026-12-08-euclid-and-lean-worker-design.md`. De
 | `lean_worker.py` | The service and the `sandbox-probe` entry point                                 |
 | `pipeline.py`    | Request validation, pre-flight, and the pre-pass, build, unpack and check steps |
 | `sandbox.py`     | The bwrap argv, the sized tmpfs mounts, the tar unpack and the self-test        |
+| `claude_engine.py` | The frontier engine's `claude` client                                         |
+| `ledger.py`      | The frontier ledger and the weekly ceiling                                      |
 | `settings.json`  | Model and timeout settings                                                      |
 | `DEPLOY.md`      | The contract the Ansible role follows                                           |
 
@@ -38,17 +40,23 @@ Lean locates it, not the worker: `scripts/CheckProofs.lean locate <module> <theo
 | ------------------- | ---------------------------------------------------------------------- |
 | `model`             | `qwen4:35b-a3b`                                                        |
 | `temperatures`      | `[0.2, 0.4, 0.6, 0.8]`; attempt n uses entry (n-1) mod the list length |
-| `max_tokens`        | 16384                                                                  |
+| `max_tokens`        | 24000                                                                  |
 | `reasoning_effort`  | `low`                                                                  |
 | `model_timeout_s`   | 900                                                                    |
 | `compile_timeout_s` | 300                                                                    |
 | `parallel_attempts` | 1                                                                      |
+| `frontier_models`   | `{"opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}`             |
+| `frontier_effort`   | `high`                                                                 |
+| `frontier_attempts` | 4                                                                      |
+| `frontier_timeout_s` | 1200                                                                  |
+| `frontier_max_output_tokens` | 32000                                                         |
+| `frontier_cli_version` | `2.1.346`                                                           |
 
 ## Endpoints
 
-- `GET /health` returns `worker_rev` (the checkout commit, read once at startup), `mathlib_rev`, `model_reachable`, `sandbox_ok`, `sandbox_detail`, `lookup_ok` and `lookup_detail`.
+- `GET /health` returns `worker_rev` (the checkout commit, read once at startup), `mathlib_rev`, `model_reachable`, `sandbox_ok`, `sandbox_detail`, `lookup_ok`, `lookup_detail` and the five frontier fields (see "The frontier engine").
 - `POST /check` takes `project`, `files`, `module`, `theorem` and `candidate`. It returns `{"status": "pass"}` or `{"status": "refused", "step": ..., "detail": ...}`. The steps are `request`, `preflight`, `prepass`, `build`, `timeout`, `replay`, `syntax`, `axioms` and `forbidden`. It never runs the lookup and returns only the truncated detail. It queues on the checker lock for `2 × compile_timeout_s` plus 30 s (630 s with the settings above) before it answers 503, and reads the sandbox verdict after it gets the lock, not before.
-- `POST /prove` takes the same fields without `candidate`, plus `attempts` (1 to 8, default 8). It blocks until the job ends and returns `closed` with a proof, or `open`, each with a per-attempt log. A disconnect cancels the job.
+- `POST /prove` takes the same fields without `candidate`, plus `attempts` (1 to 8, default 8) and `engine` (`qwen4`, `opus` or `fable`; default `qwen4`). Any other `engine` is a 400. It blocks until the job ends and returns `closed` with a proof, or `open`, each with a per-attempt log. A disconnect cancels the job.
 - A busy worker answers 503, an oversized body (over 1 MiB) 413, and a bad request 400.
 
 ## Client
@@ -58,7 +66,7 @@ Lean locates it, not the worker: `scripts/CheckProofs.lean locate <module> <theo
 ```bash
 python3 scripts/worker_client.py health
 python3 scripts/worker_client.py check <project> <theorem> <candidate-file>
-python3 scripts/worker_client.py prove <project> <theorem> [--apply]
+python3 scripts/worker_client.py prove <project> <theorem> [--engine qwen4|opus|fable] [--apply]
 python3 scripts/worker_client.py selftest
 ```
 
@@ -93,6 +101,12 @@ Runs one Lean file through the same sandbox the pipeline uses. It prints whether
 ## The `/prove` prompt
 
 Every attempt's prompt ends its first part with the rules: "Rules: reply with the text that replaces `sorry`, nothing else. Do not repeat the `theorem` line or its signature. A tactic proof starts with `by`."
+
+When the request's `forbidden.json` lists constants, the rules are followed by a line of their own: "Banned in this project: a proof must not cite, or use anything that reaches, any of: `A`, `B`." The names are sorted and each is in backticks. A `forbidden.json` that is absent, malformed (including a `forbidden` value that is not a table of constant to module) or empty adds no line.
+
+A `refused:forbidden` attempt's feedback, as the next prompt carries it, starts with the line "Banned constant reached: the proof uses a constant on the banned list, directly or through a lemma that does; prove it another way." and then the refusal's own feedback or detail.
+
+A reply with no ```lean block whose `completion_tokens` reached the configured `max_tokens` has the `no_proof` detail "the reply reached the <max_tokens>-token limit without a proof; reply with a short proof in one ```lean block" instead of "the reply held no ```lean block". The next prompt carries it as it carries any `no_proof` detail.
 
 Once any attempt has produced a proof, every later prompt adds "Your previous proof (the error positions refer to it spliced in place of `sorry`):", the most recent such proof in a ```lean block, and the feedback of the attempt that produced it. When the attempt just before produced no proof (`no_proof` or `model_error`), the prompt also keeps a "Your previous attempt ended `<outcome>`" line with that attempt's own outcome and detail. The prompt ends with "Fix it."
 
@@ -143,6 +157,84 @@ What `lookup_ok` certifies: the mode starts, elaborates a module and ranks names
 
 The probe is advisory. It never changes `sandbox_ok` and never refuses a `/check` or `/prove` request, and a probe that crashes or times out does not stop the server from binding. A change of `lookup_ok` to false (from true, or from the first probe) writes a `log.warning` with the detail and the last 500 characters of the probe's output; a change to true writes a `log.info`.
 
+## The frontier engine
+
+`/prove` has two kinds of engine. `qwen4` is the default: the local model, 8 attempts, today's prompt. `opus` and `fable` call the `claude` CLI on the operator's Ultra subscription. A client picks one with `worker_client.py prove <project> <theorem> --engine opus`. For `opus` or `fable` the client needs `/health`'s `frontier_ok` to be true instead of `model_reachable`. When it is false the client prints `frontier engine unavailable: <frontier_reason>` and exits 8.
+
+The worker uses no API key. A frontier job makes at most `frontier_attempts` (4) attempts, one at a time, whatever `parallel_attempts` says. A request's `attempts` field caps that number.
+
+### The call
+
+Each attempt runs this command, with the prompt on stdin:
+
+```text
+claude -p --output-format json --model <model id> --effort <frontier_effort> --tools "" --no-session-persistence --system-prompt <system text> --setting-sources "" --strict-mcp-config --disable-slash-commands
+```
+
+The model id comes from `frontier_models`. The call gets no tools, no MCP server, no skill and no settings source. The process starts in a new session. Its working directory is `$STATE_DIRECTORY/claude-cwd`, an empty directory the worker creates. The child's environment is the worker's environment with these changes:
+
+| Variable                       | Value                                                                  |
+| ------------------------------ | ---------------------------------------------------------------------- |
+| `CLAUDE_CODE_OAUTH_TOKEN`      | The content of the systemd credential file `$CREDENTIALS_DIRECTORY/claude-token` |
+| `CLAUDE_CONFIG_DIR`            | `$STATE_DIRECTORY/claude`                                              |
+| `DISABLE_AUTOUPDATER`          | `1`                                                                    |
+| `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | `frontier_max_output_tokens` (32000)                                  |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` | Removed                                                   |
+
+The token goes only to this child. No Lean step sees it. The worker kills the child's whole process group when the job is cancelled or after `frontier_timeout_s`.
+
+A reply that hits the output cap and holds no proof gets the outcome `no_proof` with the detail "the reply exceeded the 32000-token cap without a proof; reply with a shorter proof in one ```lean block". The job goes on. The `max_tokens` detail of the `qwen4` path never applies to a frontier attempt.
+
+### The ledger and the ceiling
+
+`$STATE_DIRECTORY/frontier-ledger.jsonl` is append-only. Before each call the worker writes a `start` line with `id`, `ts` (UTC ISO-8601), `engine`, `model` and `target`. After the call it writes an `end` line with the same `id`, an `outcome` (`ok` or `error`) and `cost_usd`. `cost_usd` is the CLI's `total_cost_usd`, or 4.20 when the output has no usable number. A call whose process group is killed writes no `end` line.
+
+The worker derives the spend from the file on every read. For the current ISO week (Monday 00:00 UTC to the next Monday 00:00 UTC) it sums each `end` line's `cost_usd`. It adds 4.20 for each `start` line that has no `end` line of the same `id`, and 4.20 for each line that does not parse.
+
+The weekly ceiling is the number in `$STATE_DIRECTORY/frontier-weekly-usd`. When the file is absent the ceiling is 25. To set it:
+
+```bash
+echo 50 | sudo -u leanworker tee $STATE_DIRECTORY/frontier-weekly-usd
+```
+
+A file that is not a finite, non-negative decimal number makes every frontier job refuse with `frontier ceiling unreadable`. The ceiling is the only bound on frontier use. Any host that can reach `/prove` can spend it.
+
+### `/health`
+
+`/health` adds five fields:
+
+| Field                  | Meaning                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `frontier_cli`         | The output of `claude --version`, or `null` when it fails or takes over 10 s. The worker caches it for 60 s.             |
+| `frontier_ok`          | True only when the first word of `frontier_cli` equals `frontier_cli_version`, the credential file is not empty and no rejected-token latch is set |
+| `frontier_reason`      | `null` when `frontier_ok` is true, otherwise `cli version`, `no token` or `token rejected`                              |
+| `frontier_spent_week`  | This ISO week's spend in USD, or `null` when the ledger cannot be read                                                   |
+| `frontier_ceiling`     | The ceiling in USD, or `null` when the ceiling file does not parse                                                       |
+
+`worker_client.py health` prints all five.
+
+### Failures
+
+Before each attempt, the first included, the worker checks the engine and the budget. A refusal ends the job with status `refused` and keeps the attempts already made. No further `claude` call happens.
+
+| Case                                                       | Result                                                                                         |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `frontier_ok` is false                                     | `refused`, step `frontier`, detail `frontier engine unavailable: <frontier_reason>`            |
+| Spend at or above the ceiling                              | `refused`, step `budget`, detail `weekly frontier budget spent: <spent> of <ceiling> USD`      |
+| Ceiling file does not parse                                | `refused`, step `budget`, detail `frontier ceiling unreadable`                                 |
+| Ledger cannot be read (an I/O error other than a missing file) | `refused`, step `budget`, detail `frontier ledger unreadable`; `/health` shows `frontier_spent_week` as `null` |
+| `Not logged in`, `revoked` or HTTP 401                     | Attempt `model_error`, then `refused`, step `frontier`, detail `frontier token rejected: run claude setup-token, redeploy the token and restart the worker`; the latch is set |
+| HTTP 429, `is_error` with `limit` in `result`, or a reply starting `You've hit your`, `Usage limit reached` or `Fable limit reached` | Attempt `model_error`, then `refused`, step `frontier`, detail `frontier usage limit reached` |
+| Output cap, no proof                                       | Attempt `no_proof` with the cap detail; the job continues                                      |
+| Refusal (`stop_reason` `refusal`), non-zero exit, unparsable stdout or any other error | Attempt `model_error` with the first 500 bytes of the reply or stderr; the job continues |
+| Timeout or cancel                                          | The process group is killed. The `start` line has no `end` line and costs 4.20                  |
+
+A token rejection sets the latch: `frontier_ok` stays false with reason `token rejected` until the worker process restarts. Only a restart clears it. A new token is deployed together with a restart (see `DEPLOY.md`).
+
+### The journal
+
+Each `prove attempt=` line adds `engine=<engine> model=<model id>`. For `qwen4` the model is `settings.json`'s `model`. Each `prove job` line adds `engine=<engine>`. `scripts/verify_prove_journal.py` prints `final <theorem> ok engine=<engine>`. It takes the engine from the passing attempt line whose `proof_sha256` matches the body, so the first passing engine gets the credit. A line without `engine=` reads as `engine=unknown`.
+
 ## The `/prove` log
 
 Each `/prove` log entry has `attempt`, `outcome`, `completion_tokens`, `wall_s` and:
@@ -150,7 +242,7 @@ Each `/prove` log entry has `attempt`, `outcome`, `completion_tokens`, `wall_s` 
 | Field      | Meaning                                                                                                                                               |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `proof`    | The stripped proof, or `null` when the reply held none                                                                                                |
-| `feedback` | This attempt's own feedback: the build errors and lookup after a build refusal, the refusal's detail otherwise, `""` after a pass                     |
+| `feedback` | This attempt's own feedback: the build errors and lookup after a build refusal, the refusal's detail otherwise (after a `forbidden` refusal, preceded by the "Banned constant reached" line), `""` after a pass                     |
 | `lookup`   | `none` when no lookup ran (also for `pass`, `no_proof`, `model_error` and refusals other than build), `ok known=<k> unknown=<u>` or `failed:<reason>` |
 | `names`    | The names given to the lookup, `!` included, or `[]`                                                                                                  |
 | `lookup_s` | The lookup's wall time in seconds, `0` when none ran                                                                                                  |
@@ -166,7 +258,7 @@ ssh <worker-host> journalctl -u lean-worker -o short-iso-precise --since '<deplo
   | python3 scripts/verify_prove_journal.py --evidence <evidence dir> --module <project>/<Lib>/Basic.lean --worker-rev <sha>
 ```
 
-The evidence directory holds `runs.txt` (`<theorem> <n> rc=<rc>` per `prove` run) and, per run, `<theorem>-<n>.json` (the client's stdout), `.stderr` and `.module.lean` (the module text sent). The script prints one `<theorem> <n> ok|no-request|MISMATCH <reason>` line per run, one `final <theorem> ok|MISMATCH <reason>` line per theorem in the module, and `completeness ok|MISMATCH <reason>`; it exits 0 when every line is `ok` or `no-request`, 1 otherwise, and 2 on unreadable input. A module holding any declaration other than column-0 `theorem`s and the header commands (`module`, `import` or `public import`, `open`, `namespace`, `section` with an optional `public` or `noncomputable`, `variable`, `set_option`, `end` with an optional name), or any `in` or `#` command outside a proof, is `unknown-decl`. The journal is not out of reach of root on the worker host, so a clean run binds the evidence to what the worker logged, not to a record nobody could edit.
+The evidence directory holds `runs.txt` (`<theorem> <n> rc=<rc>` per `prove` run) and, per run, `<theorem>-<n>.json` (the client's stdout), `.stderr` and `.module.lean.txt` (the module text sent; not `.lean`, which stage 1 refuses outside a library). The script prints one `<theorem> <n> ok|no-request|MISMATCH <reason>` line per run, one `final <theorem> ok engine=<engine>` or `final <theorem> MISMATCH <reason>` line per theorem in the module, and `completeness ok|MISMATCH <reason>`; it exits 0 when every line is `ok` or `no-request`, 1 otherwise, and 2 on unreadable input. A module holding any declaration other than column-0 `theorem`s and the header commands (`module`, `import` or `public import`, `open`, `namespace`, `section` with an optional `public` or `noncomputable`, `variable`, `set_option`, `end` with an optional name), or any `in` or `#` command outside a proof, is `unknown-decl`. The journal is not out of reach of root on the worker host, so a clean run binds the evidence to what the worker logged, not to a record nobody could edit.
 
 ### Re-running a logged lookup by hand
 
@@ -206,7 +298,7 @@ What the model gets wrong, from the 2026-12-10 runs on Euclid (`qwen4:35b-a3b`, 
 
 - **Form.** In the deployed loop's failures, 2 of 4 replies repeated the whole `theorem … :=` line instead of only the text that replaces `sorry`, and 1 left out `by`.
 - **Mathlib names and signatures.** With the form fixed, every remaining failure was a Mathlib name or signature. Of 89 build errors logged in the first two comparisons, 58 were argument or type mismatches (`Application type mismatch`, `Type mismatch`, `Function expected`), and 18 were invented names (`Unknown constant`), such as `Nat.dvd_sub'`, `Nat.minFacPrime` and `Set.infinite_of_forall_exists_gt`. It also picked the wrong `.mp`/`.mpr` direction of `Nat.dvd_add_iff_left`/`_right`.
-- **Runaway replies.** 10 of 85 attempts spent the whole `max_tokens` of 16384 and returned no proof.
+- **Runaway replies.** 10 of 85 attempts spent the whole `max_tokens` of 16384 and returned no proof. In the fib campaign (2026-12-12) every attempt on `Fib.fib_gcd` in its first four runs that returned no proof had spent the whole 16384, so `max_tokens` went to 24000. The model server gives each slot a 32768-token context, which must hold the prompt as well: measured with its tokenizer, a fib prompt is 2161 tokens on the first attempt, 3020 on a typical retry and 8312 with every feedback cap full, which leaves 456 tokens spare.
 
 What it gets right: its proof outline was correct every time, and it never cited a banned lemma.
 

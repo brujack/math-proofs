@@ -1,0 +1,6 @@
+by
+  induction m, n using Nat.gcd.induction
+  · simp
+  · rename_i m n _ ih
+    rw [Nat.gcd_rec m n, ih]
+    exact (Fib.gcd_fib_mod m n).symm

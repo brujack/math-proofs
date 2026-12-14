@@ -79,6 +79,15 @@ After a `refused:build` in a `/prove` attempt, the worker runs `CheckProofs.lean
 - Any host on the LAN can reach `:8082`; the operator chose no firewall restriction (2026-12-08). Containment and the request caps carry that exposure.
 - llama-server listens on `0.0.0.0:8081` and `[::]:8081`, so any host on the LAN can reach the raw model without passing through the worker; the operator kept it LAN-reachable (2026-12-10). The worker uses it at `127.0.0.1:8081`. Nothing on `:8081` runs Lean or touches a checkout.
 
+## Amendment (2026-12-13): a second engine
+
+Spec: `docs/superpowers/specs/2026-12-12-frontier-engine-design.md`.
+
+- **A second engine.** `/prove` takes an `engine` field. `qwen4` is the model of this ADR and stays the default, unchanged. `opus` and `fable` run the `claude` CLI on the operator's Ultra subscription, with no tools, no MCP server and no settings source. Their output is judged as any candidate is: the same checks, the same sandbox, the same citation ban.
+- **One credential.** The worker now holds a credential: the Ultra token from `claude setup-token`. It arrives as a systemd credential and the worker passes it only to the `claude` child, never to a Lean step. The sandbox's environment allowlist and `--tmpfs /home` do not change.
+- **The exposure.** Frontier engines are open to the same LAN as `/prove`. The weekly ceiling (`frontier-weekly-usd`, 25 USD when the file is absent) is their only bound. The operator accepted this on 2026-12-13: "Accept the risk".
+- **Accounting.** An append-only ledger charges 4.20 USD for a call that has no end record, so a kill cannot hide spend.
+
 ## Consequences
 
 - `worker/DEPLOY.md` is the contract for the Ansible role, and `worker/README.md` documents the service and the client.

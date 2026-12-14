@@ -1,0 +1,1 @@
+Nat.fib_gcd m n

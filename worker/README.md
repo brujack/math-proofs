@@ -1,6 +1,6 @@
 # worker
 
-The Lean worker: a stdlib-only HTTP service that checks a candidate proof of one theorem, and can ask a local model for proofs. A `pass` certifies the target theorem only. It is off the merge path: CI never calls a deployed worker, and anything the worker closes still has to pass `make fidelity` and `make check-proofs`.
+The Lean worker: a stdlib-only HTTP service that checks a candidate proof of one theorem, and can ask for proofs from a local model or, per request, a frontier model through `claude -p` (see "The frontier engine"). A `pass` certifies the target theorem only. It is off the merge path: CI never calls a deployed worker, and anything the worker closes still has to pass `make fidelity` and `make check-proofs`.
 
 Design: `docs/superpowers/specs/2026-12-08-euclid-and-lean-worker-design.md`. Decisions: ADR-0006. Deployment: `DEPLOY.md`.
 

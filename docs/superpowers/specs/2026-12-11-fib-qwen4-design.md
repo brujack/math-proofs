@@ -280,3 +280,27 @@ Stopped: reviewer recommended stopping in round 1
 - V2: no evidence recorded
 - V3: no evidence recorded
 - V4: no evidence recorded
+
+## Spec alignment (2026-12-14, PR2)
+
+- spec: docs/superpowers/specs/2026-12-11-fib-qwen4-design.md
+- anchor: 61c12bb84b6de308507197757b85bb49e0df519f
+- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9
+- out of scope: R10, R11, R12, R13, R14, R15, R16, R17, R18
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+
+### Reviewed
+
+- R6 reviewed: fixed by "docs(fib): state the helper dependency chain beside the depth" — INDEX.txt's depth is decomposition depth as R7 now defines it (`gcd_add_self` and `gcd_add_mul_self` were stated for `Fib.fib_gcd`, commit `feat(fib): helper statements for Fib.fib_gcd`, depth 1; `gcd_mul_fib_succ` for the open `gcd_add_self`, depth 2), and INDEX.txt now also states the final proofs' dependency chain, 4 deep.
+- R9 reviewed: fixed by "docs(fib): state the helper dependency chain beside the depth" — "to depth 2" is decomposition depth as R7 now defines it, and both READMEs now state the final proofs' dependency chain, 4 deep, beside it.
+
+### Verifications
+
+- V1: make fidelity LIB=Fib: `fidelity: fib ok`; make check-proofs LIB=Fib: `2 modules replayed, 17 declarations, axioms within {propext, Classical.choice, Quot.sound}` (2026-12-14, c501534); make test and CI recorded in the PR.
+- V2: journal: `lean worker baa3ff40da38ed52d979b899b9d50756ee564c3e listening` at 2026-12-12 00:54:15, before the first fib job (Fib.fib_ten, 01:00:34).
+- V3: operator's run, pending. Session's run (--worker-rev baa3ff4, journal since 2026-12-11): 27 run lines and 14 final lines ok, one `completeness MISMATCH restart 2ef35c5561304fd210a050054e36e46bbcbd0f0f` from the three redeploys, for the operator's written decision.
+- V4: fib/README.md (Who proved it, last paragraph) and worker/README.md (fib campaign paragraph) state both limits.

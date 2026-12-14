@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # E PR2 runner (spec 2026-12-11-fib-qwen4, §2.5): one `prove --apply` run of one fib theorem.
-# Usage: run.sh.txt <theorem>   (run from the repo root; MATH_PROOFS_WORKER_URL set by the caller)
-# Saves, under the evidence directory: <theorem>-<n>.module.lean (the module text the client
+# Usage: run.sh.txt <theorem> [engine]   (run from the repo root; MATH_PROOFS_WORKER_URL set by
+# the caller; engine is qwen4, the default, opus or fable: spec 2026-12-12-frontier-engine)
+# Saves, under the evidence directory: <theorem>-<n>.module.lean.txt (the module text the client
 # sends, computed before the call), <theorem>-<n>.json (the client's stdout, unedited),
 # <theorem>-<n>.stderr, and one `<theorem> <n> rc=<rc>` line in runs.txt.
 set -u
-theorem="${1:?usage: run.sh.txt <theorem>}"
+theorem="${1:?usage: run.sh.txt <theorem> [engine]}"
+engine="${2:-qwen4}"
 ev=docs/superpowers/specs/2026-12-11-fib-qwen4
 mkdir -p "${ev}" || exit 1
 touch "${ev}/runs.txt" || exit 1
 n=$(( $(grep -c "^${theorem} " "${ev}/runs.txt") + 1 ))
 stem="${ev}/${theorem}-${n}"
-python3 - "${theorem}" "${stem}.module.lean" <<'PY' || exit 1
+python3 - "${theorem}" "${stem}.module.lean.txt" <<'PY' || exit 1
 import sys
 sys.path.insert(0, ".")
 from scripts import worker_client
@@ -20,8 +22,8 @@ rel = project.module.replace(".", "/") + ".lean"
 with open(sys.argv[2], "w", encoding="utf-8", newline="") as out:
     out.write(project.files[rel])
 PY
-python3 scripts/worker_client.py prove fib "${theorem}" --apply \
+python3 scripts/worker_client.py prove fib "${theorem}" --engine "${engine}" --apply \
   < /dev/null > "${stem}.json" 2> "${stem}.stderr"
 rc=$?
 printf '%s %s rc=%s\n' "${theorem}" "${n}" "${rc}" >> "${ev}/runs.txt"
-printf '%s run %s rc=%s\n' "${theorem}" "${n}" "${rc}"
+printf '%s run %s rc=%s engine=%s\n' "${theorem}" "${n}" "${rc}" "${engine}"

@@ -126,9 +126,15 @@ theorem Fib.gcd_fib_mod (m n : ℕ) :
     _ = Nat.gcd (Nat.fib (n % m)) (Nat.fib m) := Nat.gcd_comm _ _
 
 /-- The Fibonacci number at the gcd of `m` and `n` is the gcd of their Fibonacci numbers. -/
-theorem Fib.fib_gcd (m n : ℕ) : Nat.fib (Nat.gcd m n) = Nat.gcd (Nat.fib m) (Nat.fib n) := sorry
+theorem Fib.fib_gcd (m n : ℕ) : Nat.fib (Nat.gcd m n) = Nat.gcd (Nat.fib m) (Nat.fib n) := by
+  induction m, n using Nat.gcd.induction
+  · simp
+  · rename_i m n _ ih
+    rw [Nat.gcd_rec m n, ih, Fib.gcd_fib_mod m n]
 
 /-- The gcd statement in the form of its Mathlib counterpart. -/
-theorem Fib.gcd_mathlib_form : type_of% @Nat.fib_gcd := sorry
+theorem Fib.gcd_mathlib_form : type_of% @Nat.fib_gcd := by
+  intro m n
+  exact Fib.fib_gcd m n
 
 end

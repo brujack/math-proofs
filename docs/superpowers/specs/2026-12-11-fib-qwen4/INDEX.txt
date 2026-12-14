@@ -34,6 +34,12 @@ Fib.gcd_fib_mod           closed run 1 attempt 3  qwen4  15b8fca
 Fib.fib_gcd               closed run 8 attempt 1  opus   0b1faed   open: runs 1-4 (2ef35c5), 5-7 (15b8fca), all qwen4
 Fib.gcd_mathlib_form      closed run 1 attempt 1  opus   0b1faed
 
+Depth is decomposition depth (spec §2.4): the level at which the session stated a helper, 1 for a
+helper of a headline and d+1 for a helper of an open depth-d helper; "serves" names the theorem the
+statement was written for. The final proofs chain the helpers further: Fib.fib_gcd uses
+Fib.gcd_fib_mod, which uses Fib.gcd_add_mul_self, which uses Fib.gcd_add_self, which uses
+Fib.gcd_mul_fib_succ, a dependency chain 4 deep below the headline.
+
 Verifier (scripts/verify_prove_journal.py --worker-rev baa3ff40da38ed52d979b899b9d50756ee564c3e,
 journal since 2026-12-11): every run line and every final line ok; `final Fib.fib_gcd ok
 engine=opus`, `final Fib.gcd_mathlib_form ok engine=opus`, the qwen4 finals `engine=unknown`

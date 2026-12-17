@@ -1,0 +1,4427 @@
+"""Audit an externally published Lean proof family (spec 2026-12-16-external-proof-audit).
+
+Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
+`audits/tools.json`), parse Lean module headers, compute the solution closure, build
+the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
+(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C13 and the runner
+that sequences them and writes `results.json`, `--pins` (S0, fetch and closure only) and
+`--record` (publish a finished run into `docs/audits/`). Standard library only (R24).
+
+Exit codes of `main` (R1): 0 pass, 1 fail or a `--checks` subset, 2 invalid input or
+usage, 3 error. `--partial` only validates a partial `audit.json`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import dataclasses
+import datetime
+import errno
+import hashlib
+import itertools
+import json
+import math
+import os
+import re
+import resource
+import shlex
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any, NamedTuple
+
+PLACEHOLDER = "<64 hex>"
+HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
+IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
+OPTION_STRING = re.compile(r"[A-Za-z0-9_.:-]*", re.ASCII)
+INT_LIMIT = 2**63
+FAMILY = re.compile(r"[a-z0-9][a-z0-9-]*")
+TOOLCHAIN = re.compile(
+    r"leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+(?:-rc[0-9]+)?", re.ASCII
+)
+
+TOP_REQUIRED = (
+    "family",
+    "repo",
+    "sha",
+    "subdir",
+    "module_prefix",
+    "closure_roots",
+    "toolchain",
+    "mathlib_rev",
+    "mathlib_packages",
+    "lean_options",
+    "expected_modules",
+    "comparators",
+    "sanity",
+    "sanity_theorems",
+)
+TOP_OPTIONAL = ("expected_dupskips",)
+TOP_PARTIAL = (
+    "family",
+    "repo",
+    "sha",
+    "subdir",
+    "module_prefix",
+    "closure_roots",
+    "comparators",
+)
+CMP_REQUIRED = (
+    "name",
+    "config",
+    "config_sha256",
+    "challenge",
+    "challenge_sha256",
+    "challenge_module",
+    "solution_module",
+    "theorem_names",
+    "targets",
+)
+CMP_OPTIONAL = ("reference_challenge_export_sha256", "reference_solution_export_sha256")
+CMP_PARTIAL = ("name", "config", "challenge")
+CMP_HASHES = (
+    "config_sha256",
+    "challenge_sha256",
+    "reference_challenge_export_sha256",
+    "reference_solution_export_sha256",
+)
+ALLOWED_TOP = ("Mathlib", "Init", "Std", "Lean")
+TOOL_NAMES = ("lean4export", "lean4lean")
+TOOL_KEYS = ("url", "commit", "patch", "patch_sha256")
+
+
+class ConfigError(Exception):
+    """A reviewed input is missing, unreadable or invalid."""
+
+
+class SetupError(Exception):
+    """The fetched source tree cannot be audited (R4)."""
+
+
+class ToolError(SetupError):
+    """A tool could not start or timed out: no judgment was reached (R18)."""
+
+
+@dataclass(frozen=True)
+class Comparator:
+    name: str
+    config: str
+    challenge: str
+    config_sha256: str | None = None
+    challenge_sha256: str | None = None
+    challenge_module: str | None = None
+    solution_module: str | None = None
+    theorem_names: tuple[str, ...] = ()
+    targets: str | None = None
+    reference_challenge_export_sha256: str | None = None
+    reference_solution_export_sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class AuditConfig:
+    family: str
+    repo: str
+    sha: str
+    subdir: str
+    module_prefix: str
+    closure_roots: tuple[str, ...]
+    comparators: tuple[Comparator, ...]
+    toolchain: str | None = None
+    mathlib_rev: str | None = None
+    mathlib_packages: int | None = None
+    lean_options: tuple[tuple[str, bool | int | str], ...] | None = None
+    expected_modules: int | None = None
+    sanity: str | None = None
+    sanity_theorems: tuple[str, ...] = ()
+    expected_dupskips: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
+class Tool:
+    url: str
+    commit: str
+    patch: str | None = None
+    patch_sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolPins:
+    lean4export: Tool
+    lean4lean: Tool
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key}")
+        out[key] = value
+    return out
+
+
+def _read_object(path: Path, where: str) -> dict[str, Any]:
+    try:
+        data = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicates
+        )
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ConfigError(f"cannot read {where}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"{where}: top level is not an object")
+    return data
+
+
+def _require(
+    obj: dict[str, Any], required: Sequence[str], optional: Sequence[str], where: str
+) -> None:
+    for key in required:
+        if key not in obj:
+            raise ConfigError(f"{where}: missing key {key}")
+    allowed = set(required) | set(optional)
+    for key in obj:
+        if key not in allowed:
+            raise ConfigError(f"{where}: unknown key {key}")
+
+
+def _text(obj: dict[str, Any], key: str, where: str) -> str:
+    value = obj[key]
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{where}: {key} must be a non-empty string")
+    return value
+
+
+def _matching(
+    obj: dict[str, Any], key: str, pattern: re.Pattern[str], what: str, where: str
+) -> str | None:
+    if key not in obj:
+        return None
+    value = _text(obj, key, where)
+    if not pattern.fullmatch(value):
+        raise ConfigError(f"{where}: {key} {value!r} is not {what}")
+    return value
+
+
+def _rel_path(obj: dict[str, Any], key: str, where: str) -> str | None:
+    """A relative POSIX path of printable ASCII with no empty, `.` or `..` part."""
+    if key not in obj:
+        return None
+    value = _text(obj, key, where)
+    printable = all(0x20 <= ord(c) <= 0x7E for c in value)
+    parts = value.split("/")
+    bad = (
+        PurePosixPath(value).is_absolute()
+        or "\\" in value
+        or not printable
+        or any(part in ("", ".", "..") or part.startswith("-") for part in parts)
+    )
+    if bad:
+        raise ConfigError(f"{where}: {key} {value!r} is not a plain relative path")
+    return value
+
+
+def _int(obj: dict[str, Any], key: str, where: str, minimum: int = 0) -> int | None:
+    if key not in obj:
+        return None
+    value = obj[key]
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ConfigError(f"{where}: {key} must be an integer of at least {minimum}")
+    return value
+
+
+def _strings(obj: dict[str, Any], key: str, where: str) -> tuple[str, ...] | None:
+    if key not in obj:
+        return None
+    value = obj[key]
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise ConfigError(f"{where}: {key} must be a list of non-empty strings")
+    return tuple(value)
+
+
+def _dotted_list(obj: dict[str, Any], key: str, where: str) -> tuple[str, ...] | None:
+    names = _strings(obj, key, where)
+    for name in names or ():
+        if not DOTTED.fullmatch(name):
+            raise ConfigError(f"{where}: {key} entry {name!r} is not a Lean name")
+    return names
+
+
+def _hash(obj: dict[str, Any], key: str, where: str, *, partial: bool) -> str | None:
+    if key not in obj:
+        return None
+    value = obj[key]
+    if value == PLACEHOLDER:
+        if not partial:
+            raise ConfigError(f"{where}: {key} is still the {PLACEHOLDER} placeholder")
+        return value
+    if not isinstance(value, str) or not HEX64.fullmatch(value):
+        raise ConfigError(f"{where}: {key} must be 64 lowercase hex characters")
+    return value
+
+
+def _hex40(obj: dict[str, Any], key: str, where: str) -> str | None:
+    return _matching(obj, key, HEX40, "40 lowercase hex characters", where)
+
+
+def _check_roots(prefix: str, roots: tuple[str, ...], where: str) -> None:
+    for root in roots:
+        head, _, tail = root.partition(".")
+        if head != prefix or not tail or not DOTTED.fullmatch(root):
+            raise ConfigError(
+                f"{where}: closure root {root!r} is not a module under {prefix}"
+            )
+
+
+def _check_solution_module(prefix: str, module: str | None, where: str) -> None:
+    if module is not None and not module.startswith(prefix + "."):
+        raise ConfigError(f"{where}: solution_module {module!r} is not under {prefix}")
+
+
+def _full_comparator_checks(cmp: Comparator, where: str) -> None:
+    if not cmp.theorem_names:
+        raise ConfigError(f"{where}: theorem_names must not be empty")
+
+
+def _load_comparator(
+    raw: Any, index: int, prefix: str, file: str, *, partial: bool
+) -> Comparator:
+    where = f"{file}: comparators[{index}]"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: not an object")
+    _require(
+        raw, CMP_PARTIAL if partial else CMP_REQUIRED, _cmp_optional(partial), where
+    )
+    hashes = {k: _hash(raw, k, where, partial=partial) for k in CMP_HASHES}
+    cmp = Comparator(
+        name=_matching(raw, "name", IDENT, "a plain identifier", where) or "",
+        config=_rel_path(raw, "config", where) or "",
+        challenge=_rel_path(raw, "challenge", where) or "",
+        challenge_module=_matching(
+            raw, "challenge_module", DOTTED, "a Lean name", where
+        ),
+        solution_module=_matching(raw, "solution_module", DOTTED, "a Lean name", where),
+        theorem_names=_dotted_list(raw, "theorem_names", where) or (),
+        targets=_rel_path(raw, "targets", where),
+        **hashes,
+    )
+    _check_solution_module(prefix, cmp.solution_module, where)
+    if not partial:
+        _full_comparator_checks(cmp, where)
+    return cmp
+
+
+def _cmp_optional(partial: bool) -> tuple[str, ...]:
+    if partial:
+        return tuple(k for k in CMP_REQUIRED if k not in CMP_PARTIAL) + CMP_OPTIONAL
+    return CMP_OPTIONAL
+
+
+def _load_comparators(
+    raw: Any, prefix: str, file: str, *, partial: bool
+) -> tuple[Comparator, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise ConfigError(f"{file}: comparators must be a non-empty list")
+    comparators = tuple(
+        _load_comparator(c, i, prefix, file, partial=partial) for i, c in enumerate(raw)
+    )
+    names = [c.name for c in comparators]
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        dupe = dupes[0]
+        raise ConfigError(f"{file}: duplicate comparator name {dupe}")
+    return comparators
+
+
+def _option_value(key: str, value: Any, where: str) -> bool | int | str:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and 0 <= value < INT_LIMIT:
+        return value
+    if isinstance(value, str) and OPTION_STRING.fullmatch(value):
+        return value
+    raise ConfigError(
+        f"{where}: lean_options value for {key} is not a bool, a 63-bit int or a plain string"
+    )
+
+
+def _load_options(
+    raw: dict[str, Any], where: str
+) -> tuple[tuple[str, bool | int | str], ...] | None:
+    if "lean_options" not in raw:
+        return None
+    options = raw["lean_options"]
+    if not isinstance(options, dict):
+        raise ConfigError(f"{where}: lean_options must be an object")
+    for key in options:
+        if not DOTTED.fullmatch(key):
+            raise ConfigError(
+                f"{where}: lean_options key {key!r} is not an option name"
+            )
+    return tuple(sorted((k, _option_value(k, v, where)) for k, v in options.items()))
+
+
+def _load_dupskips(raw: dict[str, Any], where: str) -> tuple[str, ...] | None:
+    names = _strings(raw, "expected_dupskips", where)
+    if names is not None and list(names) != sorted(set(names)):
+        raise ConfigError(f"{where}: expected_dupskips must be sorted and unique")
+    return names
+
+
+def _load_family(raw: dict[str, Any], path: Path, where: str) -> str:
+    family = _matching(raw, "family", FAMILY, "a lowercase slug", where) or ""
+    if family != path.parent.name:
+        raise ConfigError(f"{where}: family {family!r} differs from its directory name")
+    return family
+
+
+def _https(raw: dict[str, Any], key: str, where: str) -> str:
+    value = _text(raw, key, where)
+    if not HTTPS_URL.fullmatch(value):
+        raise ConfigError(f"{where}: {key} must be an https:// URL of printable ASCII")
+    return value
+
+
+def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
+    """Load `audit.json`. `partial` is the `--pins` shape: placeholders allowed, few keys."""
+    where = f"{path.parent.name}/{path.name}"
+    raw = _read_object(path, where)
+    optional = TOP_OPTIONAL + (
+        tuple(k for k in TOP_REQUIRED if k not in TOP_PARTIAL) if partial else ()
+    )
+    _require(raw, TOP_PARTIAL if partial else TOP_REQUIRED, optional, where)
+    roots = _strings(raw, "closure_roots", where) or ()
+    if not roots:
+        raise ConfigError(f"{where}: closure_roots must not be empty")
+    prefix = _matching(raw, "module_prefix", IDENT, "a plain identifier", where) or ""
+    _check_roots(prefix, roots, where)
+    return AuditConfig(
+        family=_load_family(raw, path, where),
+        repo=_https(raw, "repo", where),
+        sha=_hex40(raw, "sha", where) or "",
+        subdir=_rel_path(raw, "subdir", where) or "",
+        module_prefix=prefix,
+        closure_roots=roots,
+        comparators=_load_comparators(
+            raw["comparators"], prefix, where, partial=partial
+        ),
+        toolchain=_matching(
+            raw, "toolchain", TOOLCHAIN, "a leanprover/lean4:vX.Y.Z toolchain", where
+        ),
+        mathlib_rev=_hex40(raw, "mathlib_rev", where),
+        mathlib_packages=_int(raw, "mathlib_packages", where, 1),
+        lean_options=_load_options(raw, where),
+        expected_modules=_int(raw, "expected_modules", where, 1),
+        sanity=_rel_path(raw, "sanity", where),
+        sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
+        expected_dupskips=_load_dupskips(raw, where),
+    )
+
+
+def _load_tool(raw: Any, name: str, where: str) -> Tool:
+    where = f"{where}: {name}"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: not an object")
+    _require(raw, ("url", "commit"), ("patch", "patch_sha256"), where)
+    if ("patch" in raw) != ("patch_sha256" in raw):
+        raise ConfigError(f"{where}: patch and patch_sha256 come together")
+    return Tool(
+        url=_https(raw, "url", where),
+        commit=_hex40(raw, "commit", where) or "",
+        patch=_rel_path(raw, "patch", where),
+        patch_sha256=_matching(
+            raw, "patch_sha256", HEX64, "64 lowercase hex characters", where
+        ),
+    )
+
+
+def load_tools(path: Path, toolchain: str) -> ToolPins:
+    """Return the validated tool pins for one audited toolchain from `tools.json`."""
+    where = f"{path.parent.name}/{path.name}"
+    entry = _read_object(path, where).get(toolchain)
+    if not isinstance(entry, dict):
+        raise ConfigError(f"{where}: no tool pins for toolchain {toolchain}")
+    _require(entry, TOOL_NAMES, (), f"{where}: {toolchain}")
+    pins = ToolPins(**{n: _load_tool(entry[n], n, where) for n in TOOL_NAMES})
+    if pins.lean4lean.patch is None:
+        raise ConfigError(f"{where}: lean4lean needs patch and patch_sha256")
+    return pins
+
+
+# ---- Lean header parser and solution closure (R4, R5) ----
+#
+# Lean v4.34.1's header grammar is `optional module >> optional prelude >> many import`
+# with `import := [public] [meta] "import" [all] ident`. Anything else in the header
+# is refused (fail closed); the first token that is not an import ends the header.
+
+TOKEN = re.compile(r"(?:(?!--|/-)\S)+")
+MODIFIER_ORDERS = ((), ("public",), ("meta",), ("public", "meta"))
+MAX_SOURCE_BYTES = 16 * 1024 * 1024
+DOC_COMMENT_STARTS = ("/--", "/-!")
+
+
+@dataclass(frozen=True)
+class Header:
+    imports: tuple[str, ...]
+    has_commands: bool
+
+
+def _block_end(text: str, pos: int) -> int:
+    """Return the index after the (nested) block comment opening at `pos`."""
+    depth = 0
+    while pos < len(text):
+        if text.startswith("/-", pos):
+            depth += 1
+            pos += 2
+        elif text.startswith("-/", pos):
+            depth -= 1
+            pos += 2
+            if depth == 0:
+                return pos
+        else:
+            pos += 1
+    raise SetupError("module header has an unterminated block comment (R5)")
+
+
+def _skip_trivia(text: str, pos: int) -> int:
+    """Skip spaces, line feeds, `--` comments and plain block comments."""
+    while pos < len(text):
+        char = text[pos]
+        if char in " \n":
+            pos += 1
+        elif char.isspace() or char in "\r\ufeff":
+            raise SetupError(
+                f"module header has a character {char!r} Lean does not accept as whitespace (R5)"
+            )
+        elif text.startswith(DOC_COMMENT_STARTS, pos):
+            break
+        elif text.startswith("/-", pos):
+            pos = _block_end(text, pos)
+        elif text.startswith("--", pos):
+            end = text.find("\n", pos)
+            pos = len(text) if end < 0 else end
+        else:
+            break
+    return pos
+
+
+def _next_token(text: str, pos: int) -> tuple[str | None, int]:
+    """Return the next header token (None at end of text) and the index after it."""
+    start = _skip_trivia(text, pos)
+    if start >= len(text):
+        return None, start
+    match = TOKEN.match(text, start)
+    if match is None:
+        return text[start : start + 2], start + 2
+    if match.group().startswith("-/"):
+        raise SetupError("module header has a stray block comment terminator (R5)")
+    return match.group(), match.end()
+
+
+def _import_name(text: str, pos: int) -> tuple[str, bool, int]:
+    """Read `[all] ident` after an `import` keyword; return the name, the `all` flag, the end."""
+    token, pos = _next_token(text, pos)
+    is_all = token == "all"
+    if is_all:
+        token, pos = _next_token(text, pos)
+    if token is None:
+        raise SetupError("module header has an import without a module name (R5)")
+    return token, is_all, pos
+
+
+def _modifiers(
+    text: str, token: str | None, pos: int
+) -> tuple[tuple[str, ...], str | None, int]:
+    mods: list[str] = []
+    while token in ("public", "meta"):
+        mods.append(token)
+        token, pos = _next_token(text, pos)
+    return tuple(mods), token, pos
+
+
+def _check_import_rules(mods: tuple[str, ...], is_all: bool, module: bool) -> None:
+    """Apply Lean's `Parser/Module.lean` rules for modifiers and `all`."""
+    if mods not in MODIFIER_ORDERS:
+        raise SetupError(
+            f"module header has import modifiers {' '.join(mods)!r} in an order Lean rejects (R5)"
+        )
+    if (mods or is_all) and not module:
+        raise SetupError("`public`, `meta` and `import all` require `module` (R5)")
+    if is_all and "public" in mods:
+        raise SetupError("`import all` cannot be `public` (R5)")
+
+
+def parse_header(text: str) -> Header:
+    """Parse the module header per Lean's grammar; refuse what Lean would refuse (R5)."""
+    text = text.replace("\r\n", "\n")
+    imports: list[str] = []
+    seen_module = False
+    pos = 0
+    while True:
+        token, after = _next_token(text, pos)
+        if token is None:
+            return Header(tuple(imports), False)
+        if token == "prelude":
+            raise SetupError("module header uses `prelude` (R5)")
+        if token == "module" and not seen_module and not imports:
+            seen_module, pos = True, after
+            continue
+        mods, token, after = _modifiers(text, token, after)
+        if token != "import":
+            return Header(tuple(imports), True)
+        name, is_all, pos = _import_name(text, after)
+        _check_import_rules(mods, is_all, seen_module)
+        imports.append(name)
+
+
+def _check_module_name(name: str, where: str) -> list[str]:
+    parts = name.split(".")
+    for part in parts:
+        if IDENT.fullmatch(part) is None:
+            raise SetupError(
+                f"{where}: module name {name!r} has a component that is not a plain identifier"
+            )
+    return parts
+
+
+def _lstat_dir(path: Path, rel: str) -> None:
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise SetupError(f"{rel}: cannot be read: {exc.strerror}") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise SetupError(f"{rel} is a symlink")
+
+
+def _read_fd(path: Path, rel: str) -> bytes:
+    """Open without following a symlink or blocking, fstat the fd, then read it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SetupError(f"{rel} is a symlink") from exc
+        raise SetupError(f"{rel}: cannot be read: {exc.strerror}") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise SetupError(f"{rel} is not a regular file")
+        if info.st_size > MAX_SOURCE_BYTES:
+            raise SetupError(f"{rel} is larger than 16 MiB")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
+
+
+def _read_bytes(root: Path, names: list[str]) -> bytes:
+    """Read a file below root, refusing symlinks, non-regular files and oversize files."""
+    rel = "/".join(names)
+    current = root
+    for part in names[:-1]:
+        current = current / part
+        _lstat_dir(current, rel)
+    return _read_fd(current / names[-1], rel)
+
+
+def _read_source(src_root: Path, parts: list[str]) -> str:
+    """Read a module file as UTF-8 text through `_read_bytes`."""
+    names = [*parts[:-1], parts[-1] + ".lean"]
+    rel = "/".join(names)
+    data = _read_bytes(src_root, names)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SetupError(f"{rel}: cannot be read as UTF-8 text: {exc}") from exc
+
+
+def _origin(name: str, importer: str | None) -> str:
+    return f"root {name}" if importer is None else f"{importer} imports {name}"
+
+
+def compute_closure(src_root: Path, roots: list[str], prefix: str) -> dict[str, Header]:
+    """Walk the imports of `roots` through `prefix` modules and return every header (R4)."""
+    allowed = (prefix, *ALLOWED_TOP)
+    closure: dict[str, Header] = {}
+    pending: deque[tuple[str, str | None]] = deque((root, None) for root in roots)
+    while pending:
+        name, importer = pending.popleft()
+        if name in closure:
+            continue
+        where = _origin(name, importer)
+        parts = _check_module_name(name, where)
+        if parts[0] not in allowed:
+            raise SetupError(f"{where}: top-level name {parts[0]!r} is not allowed")
+        if parts[0] != prefix:
+            if importer is None:
+                raise SetupError(f"{where} is outside the module prefix {prefix}")
+            continue
+        try:
+            header = parse_header(_read_source(src_root, parts))
+        except SetupError as exc:
+            raise SetupError(f"{where}: {exc}") from exc
+        closure[name] = header
+        pending.extend((imported, name) for imported in header.imports)
+    return closure
+
+
+# --- Sandbox (R6), process runner (R19) and S0 (R7) ---------------------------------
+
+SANDBOX_PATH = "/home/audit/.elan/bin:/usr/bin:/bin"
+GLIBC_TUNABLES = "glibc.malloc.mmap_max=0:glibc.malloc.arena_max=1"
+SYMLINKS = (
+    ("usr/bin", "/bin"),
+    ("usr/sbin", "/sbin"),
+    ("usr/lib", "/lib"),
+    ("usr/lib64", "/lib64"),
+)
+TMPFS_SIZES = (("/tmp", 4 * 2**30), ("/run", 64 * 2**20), ("/var", 64 * 2**20))
+# First thing the in-sandbox shell prints: bwrap's own setup failures cannot produce it.
+READY_LINE = "audit-sandbox-ready"
+READY_WRAPPER = f'printf "%s\\n" {READY_LINE}; exec "$@"'
+# Runs on the host inside the check's scope, after the command: the scope's cgroup
+# holds the whole process tree, so memory.peak is a figure audited code cannot forge.
+SCOPE_WRAPPER = (
+    'out=$1; shift; "$@"; rc=$?; '
+    "cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); "
+    '{ printf "peak=%s\\n" "$(cat "$cg/memory.peak")"; '
+    'printf "oom=%s\\n" "$(sed -n "s/^oom_kill //p" "$cg/memory.events")"; } '
+    '> "$out"; exit $rc'
+)
+UNIT_LABEL = re.compile(r"[A-Za-z0-9]+")
+UNIT_COUNTER = itertools.count(1)
+HEAD_BYTES = 8 * 2**20
+TAIL_BYTES = 2**20
+KILL_WAIT = 10
+FILE_SIZE_LIMIT = (
+    16 * 2**30
+)  # RLIMIT_FSIZE of every child: one file cannot fill the disk
+SIGNAL_EXIT_RANGE = range(129, 193)  # 128 + n, as a shell reports a signalled child
+S0_ENVIRONMENT = {"HOME", "PATH", "LANG", "GLIBC_TUNABLES", "PWD"}
+CURL_PROBE = ["curl", "-sS", "-m5", "-o", "/dev/null", "http://1.1.1.1/"]
+CURL_UNREACHABLE = 7
+CLIENT_REFUSED = 3
+NOT_RUNNABLE = (126, 127)
+SCOPE_ALLOCATION = "b = bytearray(b'x' * (8 << 20))"
+
+
+class ProbeError(Exception):
+    """A step could not reach a judgment (tool missing, timeout): status `error`."""
+
+
+class MeasurementError(ProbeError):
+    """The host cgroup measurement (R19) could not be taken."""
+
+
+@dataclass(frozen=True)
+class Sandbox:
+    """What one sandboxed step may see and write (R6)."""
+
+    run_dir: Path
+    tools_dir: Path
+    elan_dir: Path
+    writable: tuple[str, ...] = ()
+    overlay_tree: str | None = None
+    tunables: bool = True
+    share_net: bool = False
+    scope: bool = True
+
+
+def bwrap_options(sb: Sandbox) -> list[str]:
+    """Every bwrap option of the R6 wrapper; no host path is a destination."""
+    opts = ["--unshare-all"]
+    if sb.share_net:
+        opts.append("--share-net")
+    opts += ["--new-session", "--die-with-parent", "--clearenv", "--hostname", "audit"]
+    opts += ["--ro-bind", "/usr", "/usr"]
+    for target, link in SYMLINKS:
+        opts += ["--symlink", target, link]
+    for path in ("/etc/ld.so.cache", "/etc/ssl", "/etc/alternatives"):
+        opts += ["--ro-bind", path, path]
+    opts += ["--proc", "/proc", "--dev", "/dev"]
+    for path, size in TMPFS_SIZES:
+        opts += ["--size", str(size), "--tmpfs", path]
+    opts += ["--dir", "/home/audit"]
+    opts += ["--ro-bind", str(sb.elan_dir), "/home/audit/.elan"]
+    opts += [
+        "--ro-bind",
+        str(sb.tools_dir),
+        "/tools",
+        "--ro-bind",
+        str(sb.run_dir),
+        "/w",
+    ]
+    for rel in sb.writable:
+        opts += ["--bind", f"{sb.run_dir}/{rel}", f"/w/{rel}"]
+    if sb.overlay_tree is not None:
+        opts += ["--overlay-src", f"{sb.run_dir}/pristine/.lake/packages"]
+        opts += ["--tmp-overlay", f"/w/{sb.overlay_tree}/.lake/packages"]
+    env = [("HOME", "/home/audit"), ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8")]
+    if sb.tunables:
+        env.append(("GLIBC_TUNABLES", GLIBC_TUNABLES))
+    for name, value in env:
+        opts += ["--setenv", name, value]
+    return opts
+
+
+def bwrap_argv(sb: Sandbox) -> list[str]:
+    """The R6 wrapper as one logical argv, ending in `--` (execution passes the
+    options through `--args FD` instead, see `run_sandboxed`)."""
+    return ["nice", "-n", "10", "bwrap", *bwrap_options(sb), "--"]
+
+
+@dataclass
+class Proc:
+    rc: int
+    out: str
+    err: str
+    peak_rss_kb: int | None
+    timed_out: bool
+    signal: int | None
+    oom_killed: bool = False
+    truncated_bytes: int = 0
+    started: bool = True
+
+
+def _read_bounded(stream: Any) -> tuple[str, int]:
+    """First HEAD_BYTES and last TAIL_BYTES of a captured stream, and the bytes cut."""
+    size = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    if size <= HEAD_BYTES + TAIL_BYTES:
+        data, cut = stream.read(), 0
+    else:
+        head = stream.read(HEAD_BYTES)
+        stream.seek(size - TAIL_BYTES)
+        data, cut = head + stream.read(), size - HEAD_BYTES - TAIL_BYTES
+    return data.decode("utf-8", errors="replace"), cut
+
+
+LIVE_GROUPS: set[int] = set()
+LIVE_LOCK = threading.Lock()
+STOPPING = threading.Event()
+
+
+def _kill_groups() -> None:
+    """SIGKILL every process group `run` has started and not yet finished."""
+    with LIVE_LOCK:
+        groups = list(LIVE_GROUPS)
+    for pgid in groups:
+        with contextlib.suppress(ProcessLookupError):  # group already gone
+            os.killpg(pgid, signal.SIGKILL)
+
+
+def kill_live_groups() -> None:
+    """Stop the audit: refuse every later `run` and SIGKILL the live groups (interrupts)."""
+    with LIVE_LOCK:
+        STOPPING.set()
+    _kill_groups()
+
+
+def _kill_group(child: subprocess.Popen[bytes]) -> None:
+    with contextlib.suppress(ProcessLookupError):  # group already gone
+        os.killpg(child.pid, signal.SIGKILL)
+    try:
+        child.wait(timeout=KILL_WAIT)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+
+
+def _wait(child: subprocess.Popen[bytes], timeout: float) -> bool:
+    """True when the child had to be killed for running past the timeout."""
+    try:
+        child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(child)
+        return True
+    return False
+
+
+def _limit_file_size(pid: int) -> None:
+    """Cap every file the child (and what it spawns) may write. Applied right after the
+    spawn: `preexec_fn` is unsafe with threads, and a write that already went past the
+    limit simply fails on its next call."""
+    with contextlib.suppress(ProcessLookupError):  # child already gone
+        resource.prlimit(pid, resource.RLIMIT_FSIZE, (FILE_SIZE_LIMIT, FILE_SIZE_LIMIT))
+
+
+def run(
+    argv: list[str],
+    *,
+    timeout: float,
+    cwd: Path | None = None,
+    pass_fds: tuple[int, ...] = (),
+    env: dict[str, str] | None = None,
+) -> Proc:
+    """Run argv in its own session; output goes to files and is bounded on read.
+
+    A timeout, or any exception while waiting, kills the whole process group.
+    """
+    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        with LIVE_LOCK:
+            if STOPPING.is_set():
+                raise ToolError(f"{argv[0]}: not started, the audit is stopping")
+            child = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_file,
+                stderr=err_file,
+                start_new_session=True,
+                pass_fds=pass_fds,
+            )
+            LIVE_GROUPS.add(child.pid)
+        try:
+            _limit_file_size(child.pid)
+            timed_out = _wait(child, timeout)
+        except BaseException:
+            _kill_group(child)
+            raise
+        finally:
+            with LIVE_LOCK:
+                LIVE_GROUPS.discard(child.pid)
+        out, cut_out = _read_bounded(out_file)
+        err, cut_err = _read_bounded(err_file)
+    rc = child.returncode if child.returncode is not None else -int(signal.SIGKILL)
+    return Proc(
+        rc=rc,
+        out=out,
+        err=err,
+        peak_rss_kb=None,
+        timed_out=timed_out,
+        signal=-rc if rc < 0 else None,
+        truncated_bytes=cut_out + cut_err,
+    )
+
+
+def _parse_stats(text: str) -> tuple[int, bool]:
+    """(peak KiB, any OOM kill) from the scope wrapper's `peak=`/`oom=` lines."""
+    values = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    try:
+        peak, oom = int(values["peak"]), int(values["oom"])
+    except (KeyError, ValueError) as exc:
+        raise MeasurementError(f"unreadable cgroup measurement {text!r}") from exc
+    return peak // 1024, oom > 0
+
+
+def run_measured(
+    argv: list[str],
+    *,
+    scope: bool,
+    label: str,
+    timeout: float,
+    pass_fds: tuple[int, ...] = (),
+) -> Proc:
+    """Run argv; with `scope`, inside its own user scope, and read its cgroup peak (R19)."""
+    if not scope:
+        return run(argv, timeout=timeout, pass_fds=pass_fds)
+    if not UNIT_LABEL.fullmatch(label):
+        raise ValueError(f"unit label must be alphanumeric: {label!r}")
+    unit = f"math-proofs-audit-{label}-{os.getpid()}-{next(UNIT_COUNTER)}"
+    fd, stats = tempfile.mkstemp(prefix="audit-cgroup-")
+    os.close(fd)
+    scoped = [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--quiet",
+        "-p",
+        "MemoryAccounting=yes",
+        "-p",
+        "MemoryMax=128G",
+    ]
+    scoped += [f"--unit={unit}", "/bin/sh", "-c", SCOPE_WRAPPER, "sh", stats, *argv]
+    try:
+        try:
+            proc = run(scoped, timeout=timeout, pass_fds=pass_fds)
+        except FileNotFoundError as exc:
+            raise MeasurementError("systemd-run is missing") from exc
+        text = Path(stats).read_text(encoding="utf-8", errors="replace")
+    finally:
+        Path(stats).unlink(missing_ok=True)
+    if proc.timed_out:
+        return proc
+    try:
+        proc.peak_rss_kb, proc.oom_killed = _parse_stats(text)
+    except MeasurementError as exc:
+        raise MeasurementError(
+            f"systemd-run scope failed: {proc.err.strip()[:300]}"
+        ) from exc
+    return proc
+
+
+@dataclass(frozen=True)
+class Launch:
+    options: list[str]  # bwrap options, delivered through --args
+    cmd: list[str]  # what runs inside, ready-line wrapper first
+    scope: bool
+
+
+def sandboxed(cmd: list[str], *, cwd_inside: str, sandbox: Sandbox) -> Launch:
+    options = [*bwrap_options(sandbox), "--chdir", cwd_inside]
+    wrapped = ["/bin/sh", "-c", READY_WRAPPER, "sh", *cmd]
+    return Launch(options=options, cmd=wrapped, scope=sandbox.scope)
+
+
+def run_sandboxed(
+    cmd: list[str], *, cwd_inside: str, sandbox: Sandbox, timeout: float, label: str
+) -> Proc:
+    """Run cmd under the R6 wrapper. The options reach bwrap through an `--args` file
+    descriptor, so `/proc/1/cmdline` inside shows no host path."""
+    launch = sandboxed(cmd, cwd_inside=cwd_inside, sandbox=sandbox)
+    with tempfile.TemporaryFile() as args_file:
+        args_file.write("".join(f"{opt}\0" for opt in launch.options).encode())
+        args_file.flush()
+        args_file.seek(0)
+        fd = args_file.fileno()
+        argv = ["nice", "-n", "10", "bwrap", "--args", str(fd), "--", *launch.cmd]
+        proc = run_measured(
+            argv, scope=launch.scope, label=label, timeout=timeout, pass_fds=(fd,)
+        )
+    ready = READY_LINE + "\n"
+    proc.started = proc.out.startswith(ready)
+    if proc.started:
+        proc.out = proc.out[len(ready) :]
+        if proc.signal is None and proc.rc in SIGNAL_EXIT_RANGE:
+            proc.signal = proc.rc - 128
+    return proc
+
+
+@dataclass
+class CheckResult:
+    id: str
+    name: str
+    status: str
+    seconds: float
+    peak_rss_kb: int | None
+    counts: dict[str, int]
+    log: str
+    detail: str
+    reason: str
+    kernels: list[Any] | None = None
+
+
+@dataclass(frozen=True)
+class S0Context:
+    sandbox: Sandbox
+    docker_sock: str = "/run/docker.sock"
+    cwd_inside: str = "/w/pristine"
+    probe_timeout: float = 60.0
+
+
+@contextlib.contextmanager
+def _listen_abstract(name: str) -> Iterator[socket.socket]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(name)
+        listener.listen(1)
+        yield listener
+
+
+def _connect_abstract(name: str) -> None:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(5)
+        client.connect(name)
+
+
+def _client_code(name: str) -> str:
+    return (
+        "import socket, sys\n"
+        "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+        "try:\n"
+        f"    s.connect({name!r})\n"
+        "except OSError:\n"
+        f"    sys.exit({CLIENT_REFUSED})\n"
+    )
+
+
+class _S0Run:
+    """One S0 execution: each probe appends to `failures` as it goes, so a failure
+    found before a later ProbeError in the same probe is not lost."""
+
+    def __init__(self, ctx: S0Context) -> None:
+        self.ctx = ctx
+        self.log: list[str] = []
+        self.failures: list[str] = []
+        self.rss: list[int] = []
+
+    def outside(self, argv: list[str]) -> Proc:
+        return self._finish(argv, run(argv, timeout=self.ctx.probe_timeout))
+
+    def inside(self, cmd: list[str]) -> Proc:
+        proc = self._finish(
+            cmd,
+            run_sandboxed(
+                cmd,
+                cwd_inside=self.ctx.cwd_inside,
+                sandbox=self.ctx.sandbox,
+                timeout=self.ctx.probe_timeout,
+                label="S0",
+            ),
+        )
+        if not proc.started:
+            detail = proc.err.strip()[:300]
+            raise ProbeError(f"sandbox did not start for {cmd[0]}: {detail}")
+        if proc.rc in NOT_RUNNABLE:
+            raise ProbeError(f"probe binary missing inside the sandbox: {cmd[0]}")
+        if proc.peak_rss_kb is not None:
+            self.rss.append(proc.peak_rss_kb)
+        return proc
+
+    def _finish(self, cmd: list[str], proc: Proc) -> Proc:
+        if proc.timed_out:
+            raise ProbeError(f"{cmd[0]} timed out")
+        self.log.append(f"{shlex.join(cmd)} -> rc {proc.rc}")
+        return proc
+
+    def scope_mechanism(self) -> None:
+        """Positive control: a small allocation in a scope shows memory.peak > 0."""
+        if not self.ctx.sandbox.scope:
+            return
+        cmd = ["python3", "-c", SCOPE_ALLOCATION]
+        proc = run_measured(cmd, scope=True, label="S0", timeout=self.ctx.probe_timeout)
+        if not proc.peak_rss_kb:
+            raise MeasurementError(
+                "the scope's memory.peak did not register an allocation"
+            )
+
+    def network(self) -> None:
+        if self.outside(CURL_PROBE).rc != 0:
+            self.failures.append(
+                "network outside the sandbox did not answer (positive control)"
+            )
+        if self.inside(CURL_PROBE).rc != CURL_UNREACHABLE:
+            self.failures.append("network inside the sandbox is reachable")
+
+    def abstract_socket(self) -> None:
+        name = f"\0math-proofs-audit-{os.getpid()}"
+        with _listen_abstract(name):
+            try:
+                _connect_abstract(name)
+            except OSError as exc:
+                self.failures.append(
+                    f"abstract socket connect failed outside (positive control): {exc}"
+                )
+            proc = self.inside(["python3", "-I", "-c", _client_code(name)])
+        if proc.rc != CLIENT_REFUSED:
+            self.failures.append(
+                f"abstract socket not refused inside the sandbox (rc {proc.rc})"
+            )
+
+    def lake(self) -> None:
+        if self.inside(["lake", "--version"]).rc != 0:
+            self.failures.append("lake --version failed inside the sandbox")
+
+    def which_git(self) -> None:
+        """Lake's comparator finds `git` and each kernel with `which`, a link into
+        `/etc/alternatives`: a missing link must stop the run here, not in C12."""
+        if self.inside(["which", "git"]).rc != 0:
+            self.failures.append("which git failed inside the sandbox")
+
+    def docker_socket(self) -> None:
+        present = self.inside(
+            ["/bin/sh", "-c", '[ -e "$1" ] || [ -h "$1" ]', "sh", self.ctx.docker_sock]
+        )
+        if present.rc == 0:
+            self.failures.append("docker.sock is present inside the sandbox")
+
+    def hostname(self) -> None:
+        proc = self.inside(["uname", "-n"])
+        if proc.rc != 0 or proc.out.strip() != "audit":
+            self.failures.append(f"uname -n printed {proc.out.strip()!r}, not 'audit'")
+
+    def environment(self) -> None:
+        proc = self.inside(["env"])
+        names = {
+            line.partition("=")[0] for line in proc.out.splitlines() if "=" in line
+        }
+        if proc.rc != 0 or names != S0_ENVIRONMENT:
+            self.failures.append(f"environment inside the sandbox is {sorted(names)}")
+
+
+def _s0_tools(ctx: S0Context) -> list[str]:
+    tools = ["nice", "bwrap", "curl"]
+    return [*tools, "systemd-run"] if ctx.sandbox.scope else tools
+
+
+def check_s0(ctx: S0Context) -> CheckResult:
+    """S0 (R7): the sandbox contains what it claims to contain.
+
+    `fail` when any probe's outcome was wrong, even if a later probe could not run;
+    `error` when no probe failed but one could not reach a judgment.
+    """
+    started = time.monotonic()
+    probes = _S0Run(ctx)
+    error = ""
+    try:
+        for tool in _s0_tools(ctx):
+            if shutil.which(tool) is None:
+                raise ProbeError(f"probe binary missing: {tool}")
+        for probe in (
+            probes.scope_mechanism,
+            probes.network,
+            probes.abstract_socket,
+            probes.lake,
+            probes.which_git,
+            probes.docker_socket,
+            probes.hostname,
+            probes.environment,
+        ):
+            probe()
+    except (ProbeError, OSError) as exc:
+        error = str(exc)
+    failures = probes.failures
+    status = "fail" if failures else "error" if error else "pass"
+    return CheckResult(
+        id="S0",
+        name="sandbox self-test",
+        status=status,
+        seconds=time.monotonic() - started,
+        peak_rss_kb=max(probes.rss, default=None),
+        counts={},
+        log="\n".join(probes.log),
+        detail="; ".join([*failures, *([error] if error else [])]),
+        reason=failures[0] if failures else error,
+    )
+
+
+# --- Workspace (R2, R8) and pinned tool builds (R14) ---------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+GIT_EXTRA_ENV = {
+    "GIT_LFS_SKIP_SMUDGE": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+}
+GIT_DROPPED_ENV = ("GIT_SSH_COMMAND", "GIT_ASKPASS")
+ROOT_PACKAGE = "audit"
+NET_TIMEOUT = 3600.0
+BUILD_TIMEOUT = 7200.0
+MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
+LAKEFILE = "lakefile.toml"
+CHALLENGE_LIB = "ComparatorChallenges"
+SOLUTION_LIB = "AuditSolution"
+PACKAGE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", re.ASCII)
+STAMP = ".built"
+HASH_CHUNK = 1 << 20
+PRISTINE_MOUNTS = (
+    "pristine/.lake/packages",
+    "pristine/.lake/build",
+    "pristine/.lake/config",
+    "exports/challenge",
+    "exports/solution",
+    "cmp",
+)
+SOL_MOUNTS = ("sol/.lake/build", "sol/.lake/config", "sol/.lake/packages")
+
+
+@dataclass
+class Ctx:
+    cfg: AuditConfig
+    run_dir: Path
+    cache_root: Path
+    tools: dict[str, Path]
+    closure: dict[str, Header]
+    results: list[CheckResult]
+    jobs: int | None
+    timeout_scale: float
+    pins: ToolPins | None = None
+    repo_root: Path = REPO_ROOT
+    elan_dir: Path | None = None
+    scope: bool = True
+    pristine_listing: str = ""
+    solution_stats: dict[str, ExportStats] = field(default_factory=dict)
+    deadline: float | None = None
+    workers: int | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+    # frozen at attestation (`freeze_inputs`): checks never re-read these from the tree
+    targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    sanity_bytes: bytes | None = None
+    frozen_blobs: dict[str, str] = field(default_factory=dict)
+
+
+def _limit(ctx: Ctx, fallback: float) -> float:
+    """Seconds left of the running check's deadline (R18), else the step's own constant.
+
+    Every step of a check, and every C10 invocation, shares the one deadline, so a
+    check's total time never exceeds its timeout.
+    """
+    if ctx.deadline is None:
+        return fallback
+    return max(1.0, ctx.deadline - time.monotonic())
+
+
+def new_run_dir(
+    cache_root: Path, family: str, now: datetime.datetime | None = None
+) -> Path:
+    """Create `audit/runs/<family>/<UTC stamp>` under cache_root; refuse an existing one."""
+    moment = now or datetime.datetime.now(datetime.timezone.utc)
+    stamp = moment.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = cache_root / "audit" / "runs" / family / stamp
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir()
+    except FileExistsError as exc:
+        raise SetupError(f"run directory {stamp} already exists") from exc
+    return path
+
+
+def _toml_string(text: str) -> str:
+    out = ['"']
+    for ch in text:
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _toml_value(value: bool | int | str | Sequence[str]) -> str:
+    """The generated lakefiles' only value types: bool, int, string, list of strings."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return _toml_string(value)
+    return "[" + ", ".join(_toml_string(item) for item in value) + "]"
+
+
+def _toolchain(cfg: AuditConfig) -> str:
+    if cfg.toolchain is None:
+        raise SetupError("audit.json has no toolchain")
+    return cfg.toolchain
+
+
+def _lakefile_text(cfg: AuditConfig, name: str, lib: str, glob: str) -> str:
+    """Our own lakefile.toml: one mathlib require, the config's leanOptions, one library."""
+    if cfg.mathlib_rev is None:
+        raise SetupError("audit.json has no mathlib_rev")
+    q = _toml_value
+    lines = [f"name = {q(name)}", f"defaultTargets = {q([lib])}", ""]
+    if cfg.lean_options:
+        lines.append("[leanOptions]")
+        lines += [f"{q(key)} = {q(value)}" for key, value in cfg.lean_options]
+        lines.append("")
+    lines += ["[[require]]", f"name = {q('mathlib')}", f"git = {q(MATHLIB_URL)}"]
+    lines += [f"rev = {q(cfg.mathlib_rev)}", ""]
+    lines += ["[[lean_lib]]", f"name = {q(lib)}", f"globs = {q([glob])}"]
+    return "\n".join(lines) + "\n"
+
+
+def _write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _mount_points(run_dir: Path, rels: tuple[str, ...]) -> None:
+    """bwrap needs a mount point for each writable bind under the read-only /w."""
+    for rel in rels:
+        (run_dir / rel).mkdir(parents=True, exist_ok=True)
+
+
+def _git_free_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    dropped = (*GIT_ENV, *GIT_DROPPED_ENV)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in dropped and not k.startswith("GIT_CONFIG")
+    }
+    env.update(extra or {})
+    return env
+
+
+def _outside(
+    argv: list[str],
+    *,
+    cwd: Path | None = None,
+    extra_env: dict[str, str] | None = None,
+    judged: bool = False,
+) -> Proc:
+    """A network-capable step outside the sandbox: git, or Mathlib's own lake.
+
+    A non-zero exit is no judgment about the artifact (ToolError), unless `judged`:
+    then the exit is the answer to a question about it and a SetupError.
+    """
+    try:
+        proc = run(argv, timeout=NET_TIMEOUT, cwd=cwd, env=_git_free_env(extra_env))
+    except OSError as exc:
+        raise ToolError(f"{argv[0]}: cannot start: {exc.strerror}") from exc
+    tail = proc.err.strip()[-300:]
+    if proc.timed_out:
+        raise ToolError(f"{shlex.join(argv[:4])}: timed out: {tail}")
+    if proc.rc != 0:
+        failure = SetupError if judged else ToolError
+        raise failure(f"{shlex.join(argv[:4])}: exited {proc.rc}: {tail}")
+    return proc
+
+
+def _git(dest: Path, *args: str, judged: bool = False) -> Proc:
+    argv = ["git", "-C", str(dest), *args]
+    return _outside(argv, extra_env=GIT_EXTRA_ENV, judged=judged)
+
+
+def _clone_at(url: str, dest: Path, commit: str, subdir: str | None = None) -> None:
+    """Blobless clone of url, checked out detached at commit, which HEAD must equal."""
+    if not HEX40.fullmatch(commit):
+        raise SetupError(f"{commit!r} is not a 40-hex commit")
+    clone = ["git", "clone", "--filter=blob:none", "--no-checkout", "--"]
+    _outside([*clone, url, str(dest)], extra_env=GIT_EXTRA_ENV)
+    if subdir is not None:
+        _git(dest, "sparse-checkout", "set", "--cone", "--", subdir)
+    _git(dest, "checkout", "--detach", commit)
+    head = _git(dest, "rev-parse", "HEAD").out.strip()
+    if head != commit:
+        raise SetupError(f"{dest.name}: HEAD is {head!r}, expected {commit}")
+
+
+def fetch_src(ctx: Ctx) -> None:
+    """`src/`: sparse blobless clone at the pinned sha (network, after S0)."""
+    cfg = ctx.cfg
+    _clone_at(cfg.repo, ctx.run_dir / "src", cfg.sha, cfg.subdir)
+
+
+def write_pristine(ctx: Ctx) -> None:
+    """The generated, non-executing part of `pristine/` plus the run's mount points."""
+    cfg, root = ctx.cfg, ctx.run_dir / "pristine"
+    _mount_points(ctx.run_dir, PRISTINE_MOUNTS)
+    text = _lakefile_text(cfg, ROOT_PACKAGE, CHALLENGE_LIB, f"{CHALLENGE_LIB}.+")
+    _write(root / LAKEFILE, text.encode())
+    _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
+    if cfg.sanity is not None:
+        if ctx.sanity_bytes is None:
+            raise SetupError(f"{cfg.sanity}: not frozen at attestation")
+        _write(root / "Sanity.lean", ctx.sanity_bytes)
+
+
+def src_root(ctx: Ctx) -> Path:
+    """The audited source root `src/<subdir>`, refusing a symlink at any component."""
+    current = ctx.run_dir / "src"
+    rel = "src"
+    for part in ctx.cfg.subdir.split("/"):
+        current = current / part
+        rel = f"{rel}/{part}"
+        _lstat_dir(current, rel)
+    return current
+
+
+def copy_challenges(ctx: Ctx) -> None:
+    """Copy each comparator's pinned config and challenge from `src/` into `pristine/`."""
+    root = src_root(ctx)
+    for cmp in ctx.cfg.comparators:
+        for rel in (cmp.config, cmp.challenge):
+            data = _read_bytes(root, rel.split("/"))
+            _write(ctx.run_dir / "pristine" / rel, data)
+
+
+def update_pristine(ctx: Ctx) -> None:
+    """Fetch Mathlib and its cache with network, outside: only Mathlib's code runs (R2)."""
+    root = ctx.run_dir / "pristine"
+    _outside(["lake", "-f", LAKEFILE, "update"], cwd=root)
+    _outside(["lake", "-f", LAKEFILE, "exe", "cache", "get"], cwd=root)
+
+
+def make_sol(ctx: Ctx) -> None:
+    """`sol/`: the closure byte for byte, pristine's manifest, our toolchain and lakefile."""
+    cfg, root = ctx.cfg, ctx.run_dir / "sol"
+    source = src_root(ctx)
+    for name in sorted(ctx.closure):
+        names = name.split(".")
+        names[-1] += ".lean"
+        _write(root.joinpath(*names), _read_bytes(source, names))
+    manifest = _read_bytes(ctx.run_dir / "pristine", ["lake-manifest.json"])
+    _write(root / "lake-manifest.json", manifest)
+    _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
+    text = _lakefile_text(cfg, ROOT_PACKAGE, SOLUTION_LIB, f"{cfg.module_prefix}.+")
+    _write(root / LAKEFILE, text.encode())
+    _mount_points(ctx.run_dir, SOL_MOUNTS)
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(HASH_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _stamp_matches(tool_dir: Path, binary: Path) -> bool:
+    """The cache is trusted only while the binary still hashes to what the build stamped."""
+    try:
+        if binary.is_symlink() or not binary.is_file():
+            return False
+        return _file_sha256(binary) == (tool_dir / STAMP).read_text().strip()
+    except OSError:
+        return False
+
+
+def _tool_pin(ctx: Ctx, name: str) -> Tool:
+    if name not in TOOL_NAMES:
+        raise SetupError(f"unknown tool {name!r}")
+    if ctx.pins is None:
+        raise SetupError("no tool pins loaded")
+    tool: Tool = getattr(ctx.pins, name)
+    return tool
+
+
+def _tool_dir(ctx: Ctx, name: str, tool: Tool) -> Path:
+    toolchain = _toolchain(ctx.cfg).replace("/", "--").replace(":", "---")
+    patch = tool.patch_sha256[:12] if tool.patch_sha256 else "none"
+    key = f"{name}-{tool.commit}-{patch}"
+    return ctx.cache_root / "audit-tools" / toolchain / key
+
+
+def _verified_patch(ctx: Ctx, tool: Tool) -> bytes | None:
+    """The patch bytes, checked against the pinned SHA-256 at the moment of use."""
+    if tool.patch is None:
+        return None
+    data = _read_bytes(ctx.repo_root, tool.patch.split("/"))
+    if hashlib.sha256(data).hexdigest() != tool.patch_sha256:
+        raise SetupError(f"patch {tool.patch} does not match its pinned SHA-256")
+    return data
+
+
+def _apply_patch(tool_dir: Path, data: bytes) -> None:
+    with tempfile.TemporaryDirectory() as scratch:
+        patch = Path(scratch) / "tool.patch"
+        patch.write_bytes(data)
+        _git(tool_dir, "apply", "--", str(patch))
+
+
+def _package_pin(raw: Any) -> tuple[str, str, str]:
+    if not isinstance(raw, dict) or raw.get("type") != "git":
+        raise SetupError("lake-manifest.json: a package is not a git package")
+    name, url, rev = raw.get("name"), raw.get("url"), raw.get("rev")
+    if not isinstance(name, str) or not PACKAGE_NAME.fullmatch(name):
+        raise SetupError(f"lake-manifest.json: bad package name {name!r}")
+    if not isinstance(url, str) or not HTTPS_URL.fullmatch(url):
+        raise SetupError(f"lake-manifest.json: {name}: url is not https")
+    if not isinstance(rev, str) or not HEX40.fullmatch(rev):
+        raise SetupError(f"lake-manifest.json: {name}: rev is not 40 hex")
+    return name, url, rev
+
+
+def _manifest_packages(tool_dir: Path) -> list[tuple[str, str, str]]:
+    if not os.path.lexists(tool_dir / "lake-manifest.json"):
+        return []
+    try:
+        data = json.loads(_read_bytes(tool_dir, ["lake-manifest.json"]))
+        packages = data["packages"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SetupError(f"lake-manifest.json: unreadable: {exc}") from exc
+    if not isinstance(packages, list):
+        raise SetupError("lake-manifest.json: packages is not a list")
+    return [_package_pin(raw) for raw in packages]
+
+
+def _fresh_tool_source(
+    ctx: Ctx, tool_dir: Path, tool: Tool, patch: bytes | None
+) -> None:
+    """Clone, patch and complete the tool's source tree outside, with network."""
+    shutil.rmtree(tool_dir, ignore_errors=True)
+    _clone_at(tool.url, tool_dir, tool.commit)
+    if patch is not None:
+        _apply_patch(tool_dir, patch)
+    _write(tool_dir / "lean-toolchain", f"{_toolchain(ctx.cfg)}\n".encode())
+    if not (tool_dir / LAKEFILE).is_file():
+        raise SetupError(
+            f"{tool_dir.name}: no {LAKEFILE} (lakefile.lean is never evaluated)"
+        )
+    packages = tool_dir / ".lake" / "packages"
+    packages.mkdir(parents=True, exist_ok=True)
+    for name, url, rev in _manifest_packages(tool_dir):
+        _clone_at(url, packages / name, rev)
+
+
+def _build_in_sandbox(ctx: Ctx, tool_dir: Path, name: str) -> None:
+    tools_dir = ctx.cache_root / "audit-tools"
+    elan = ctx.elan_dir or Path.home() / ".elan"
+    sandbox = Sandbox(
+        run_dir=tool_dir,
+        tools_dir=tools_dir,
+        elan_dir=elan,
+        writable=(".lake",),
+        scope=ctx.scope,
+    )
+    proc = run_sandboxed(
+        ["lake", "-f", LAKEFILE, "build"],
+        cwd_inside="/w",
+        sandbox=sandbox,
+        timeout=BUILD_TIMEOUT,
+        label=f"build{name}",
+    )
+    if not proc.started or proc.timed_out or proc.rc != 0:
+        why = "timed out" if proc.timed_out else f"exited {proc.rc}"
+        raise SetupError(f"{name}: build {why}: {proc.err.strip()[-300:]}")
+
+
+def build_tool(ctx: Ctx, name: str) -> Path:
+    """Build a pinned tool into the keyed cache (R14) and return its binary's path."""
+    tool = _tool_pin(ctx, name)
+    patch = _verified_patch(ctx, tool)
+    tool_dir = _tool_dir(ctx, name, tool)
+    binary = tool_dir / ".lake" / "build" / "bin" / name
+    if not _stamp_matches(tool_dir, binary):
+        _fresh_tool_source(ctx, tool_dir, tool, patch)
+        _build_in_sandbox(ctx, tool_dir, name)
+        if binary.is_symlink() or not binary.is_file():
+            raise SetupError(f"{name}: the build produced no binary")
+        (tool_dir / STAMP).write_text(_file_sha256(binary) + "\n")
+    ctx.tools[name] = binary
+    return binary
+
+
+# --- C1 challenge pins and C2 pristine Mathlib (R3, R9) ---------------------------------
+
+PERMITTED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+PACKAGES_DIR = (".lake", "packages")
+
+
+def _finish(
+    check: tuple[str, str],
+    started: float,
+    reason: str,
+    counts: dict[str, int],
+    status: str = "fail",
+) -> CheckResult:
+    return CheckResult(
+        id=check[0],
+        name=check[1],
+        status=status if reason else "pass",
+        seconds=time.monotonic() - started,
+        peak_rss_kb=None,
+        counts=counts,
+        log="",
+        detail=reason,
+        reason=reason,
+    )
+
+
+def _pinned_bytes(pristine: Path, rel: str, kind: str, pin: str | None) -> bytes:
+    """A pristine copy that is a regular file hashing to its pin, else SetupError."""
+    data = _read_bytes(pristine, rel.split("/"))
+    if pin is None:
+        raise SetupError(f"{kind} {rel} has no pinned SHA-256")
+    if hashlib.sha256(data).hexdigest() != pin:
+        raise SetupError(f"{kind} {rel} does not match its pinned SHA-256")
+    return data
+
+
+def _challenge_imports(data: bytes) -> str | None:
+    """The first import outside Init, Std, Lean and Mathlib, or None."""
+    try:
+        header = parse_header(data.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise SetupError(f"challenge header: not UTF-8: {exc}") from exc
+    except SetupError as exc:
+        raise SetupError(f"challenge header: {exc}") from exc
+    for name in header.imports:
+        if name.split(".")[0] not in ALLOWED_TOP:
+            return name
+    return None
+
+
+def _config_object(data: bytes) -> dict[str, Any]:
+    try:
+        doc = json.loads(data)
+    except ValueError as exc:
+        raise SetupError(f"config is not valid JSON: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise SetupError("config is not a JSON object")
+    return doc
+
+
+def _string_list(doc: dict[str, Any], key: str, *, optional: bool = False) -> list[str]:
+    value = doc.get(key)
+    if optional and value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise SetupError(f"{key} is missing or not a list of strings")
+    return value
+
+
+def _config_rules(doc: dict[str, Any], cmp: Comparator) -> None:
+    if _string_list(doc, "theorem_names") != list(cmp.theorem_names):
+        raise SetupError("theorem_names differs from the pin")
+    if _string_list(doc, "definition_names", optional=True):
+        raise SetupError("definition_names is not empty")
+    extra = sorted(set(_string_list(doc, "permitted_axioms")) - PERMITTED_AXIOMS)
+    if extra:
+        raise SetupError(f"permitted_axioms has extra {', '.join(extra)}")
+    if "external_kernels" in doc:
+        raise SetupError("external_kernels is present")
+    if doc.get("enable_nanoda") is True:
+        raise SetupError("enable_nanoda is true")
+
+
+def _c1_comparator(pristine: Path, cmp: Comparator) -> None:
+    challenge = _pinned_bytes(
+        pristine, cmp.challenge, "challenge", cmp.challenge_sha256
+    )
+    config = _pinned_bytes(pristine, cmp.config, "config", cmp.config_sha256)
+    foreign = _challenge_imports(challenge)
+    if foreign is not None:
+        raise SetupError(f"{cmp.challenge}: imports {foreign}")
+    try:
+        _config_rules(_config_object(config), cmp)
+    except SetupError as exc:
+        raise SetupError(f"{cmp.config}: {exc}") from exc
+
+
+def check_c1(ctx: Ctx) -> CheckResult:
+    """C1 (R3): the pristine copies are the pinned bytes and obey the config rules."""
+    started = time.monotonic()
+    pristine = ctx.run_dir / "pristine"
+    reason = ""
+    for cmp in ctx.cfg.comparators:
+        try:
+            _c1_comparator(pristine, cmp)
+        except SetupError as exc:
+            reason = f"{cmp.name}: {exc}"
+            break
+    return _finish(("C1", "challenge pins and rules"), started, reason, {})
+
+
+def _raise_walk_error(exc: OSError) -> None:
+    raise exc
+
+
+def build_listing(pristine: Path) -> str:
+    """Sorted `path<TAB>size<TAB>mtime_ns` of every file under each package's build."""
+    lines: list[str] = []
+    packages = pristine.joinpath(*PACKAGES_DIR)
+    for build in sorted(packages.glob("*/.lake/build")):
+        for top, dirs, files in os.walk(
+            build, followlinks=False, onerror=_raise_walk_error
+        ):
+            for name in (*dirs, *files):
+                path = Path(top) / name
+                info = path.lstat()
+                if not stat.S_ISDIR(info.st_mode):
+                    rel = path.relative_to(pristine).as_posix()
+                    lines.append(f"{rel}\t{info.st_size}\t{info.st_mtime_ns}")
+    return "\n".join(sorted(lines))
+
+
+def _manifest_revs(root: Path, where: str) -> dict[str, str]:
+    """Package name to rev from `root/lake-manifest.json`, read through the safe reader."""
+    try:
+        packages = json.loads(_read_bytes(root, ["lake-manifest.json"]))["packages"]
+        return {p["name"]: p["rev"] for p in packages if "rev" in p}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SetupError(f"{where} lake-manifest.json: unreadable: {exc}") from exc
+
+
+def _package_dirs(pristine: Path) -> list[Path]:
+    packages = pristine.joinpath(*PACKAGES_DIR)
+    try:
+        return sorted(p for p in packages.iterdir() if not p.name.startswith("."))
+    except OSError as exc:
+        raise SetupError(
+            f"pristine packages: cannot be listed: {exc.strerror}"
+        ) from exc
+
+
+def _c2_revs(ctx: Ctx, names: list[str]) -> dict[str, str]:
+    pristine = _manifest_revs(ctx.run_dir / "pristine", "pristine")
+    audited = _manifest_revs(src_root(ctx), "audited")
+    for name in names:
+        if name not in pristine:
+            raise SetupError(f"{name}: not in the pristine manifest")
+        if name not in audited:
+            raise SetupError(f"{name}: not in the audited manifest")
+        if pristine[name] != audited[name]:
+            raise SetupError(
+                f"{name}: rev {pristine[name]} differs from the audited manifest's"
+            )
+    return {name: audited[name] for name in names}
+
+
+def _c2_git(pkg: Path, *args: str) -> str:
+    """Run git in a package; a ToolError passes through, a non-zero exit is a SetupError."""
+    try:
+        return _git(pkg, *args, judged=True).out
+    except ToolError:
+        raise
+    except SetupError as exc:
+        raise SetupError(f"{pkg.name}: git {args[0]} failed: {exc}") from exc
+
+
+def _c2_package(pkg: Path, audited_rev: str) -> None:
+    """The package is a clean git checkout of the audited manifest's rev."""
+    if pkg.is_symlink() or not (pkg / ".git").exists():
+        raise SetupError(f"{pkg.name}: not a git checkout")
+    if _c2_git(pkg, "status", "--porcelain").strip():
+        raise SetupError(f"{pkg.name}: working tree is not clean")
+    head = _c2_git(pkg, "rev-parse", "HEAD").strip()
+    if head != audited_rev:
+        raise SetupError(
+            f"{pkg.name}: HEAD {head} differs from the audited manifest's {audited_rev}"
+        )
+
+
+def _c2_rules(ctx: Ctx) -> int:
+    pristine = ctx.run_dir / "pristine"
+    expected = ctx.cfg.mathlib_packages
+    if expected is None:
+        raise SetupError("config has no mathlib_packages")
+    dirs = _package_dirs(pristine)
+    if len(dirs) != expected:
+        raise SetupError(f"{len(dirs)} packages, expected {expected}")
+    revs = _c2_revs(ctx, [d.name for d in dirs])
+    for pkg in dirs:
+        _c2_package(pkg, revs[pkg.name])
+    ctx.pristine_listing = build_listing(pristine)
+    if not ctx.pristine_listing:
+        raise SetupError("package build listing is empty")
+    return len(dirs)
+
+
+def check_c2(ctx: Ctx) -> CheckResult:
+    """C2 (R9): pristine Mathlib has the audited packages, clean, with a build to compare."""
+    started = time.monotonic()
+    reason, count, status = "", 0, "fail"
+    try:
+        count = _c2_rules(ctx)
+    except (ToolError, OSError) as exc:
+        reason, status = str(exc), "error"
+    except SetupError as exc:
+        reason = str(exc)
+    check = ("C2", "pristine Mathlib")
+    return _finish(check, started, reason, {"packages": count}, status)
+
+
+# --- C3 challenge build and export, C4 sanity theorems (R10, R11) -----------------------
+
+EXPORT_KINDS = ("thm", "def", "inductive", "opaque", "quot", "axiom")
+RECORD_KIND = re.compile(rb'\{"([A-Za-z_]+)"')
+SORRY_WARNING = "declaration uses `sorry`"
+LEAN_WARNING = re.compile(r"(?P<file>[^\s:][^:]*):\d+:\d+: warning: (?P<msg>.*)")
+LAKE_WARNING = re.compile(r"warning: (?:(?P<file>[^\s:][^:]*):\d+:\d+: )?(?P<msg>.*)")
+AXIOMS_LISTED = re.compile(r"'(?P<name>.+)' depends on axioms: \[(?P<axioms>.+)\]")
+AXIOMS_NONE = re.compile(r"'(?P<name>.+)' does not depend on any axioms")
+MAX_LINE = 64 * 1024 * 1024
+SANITY_FILE = "Sanity.lean"
+SANITY_TIMEOUT = 3600.0
+EXPORT_SCRIPT = 'out=$1; shift; exec "$@" > "$out"'
+KEYWORD_EDGE = r"(?<![\w.'])"
+FORBIDDEN_COMMANDS = re.compile(KEYWORD_EDGE + r"(example|axiom)(?![\w.'])")
+FLAT_ONLY = ("namespace", "section", "private", "protected")
+BANNED_COMMANDS = re.compile(
+    KEYWORD_EDGE
+    + r"(namespace|section|private|protected|#eval|run_cmd|run_tac|elab|macro"
+    + r"|macro_rules|elab_rules|syntax|notation|initialize|builtin_initialize"
+    + r"|set_option)(?![\w.'])"
+)
+PRINT_AXIOMS = re.compile(KEYWORD_EDGE + r"#print\s+axioms\s+(\S+)")
+DECLARED_THEOREM = re.compile(
+    KEYWORD_EDGE + r"(?:theorem|lemma)\s+([^\s:({\[]+)(?![\w.'])"
+)
+RAW_OPEN = re.compile(r'r(?P<hashes>#*)"')
+RAW_BEFORE = re.compile(r"[\w'.]")
+CHAR_QUOTES = ("'\\\"'", "'\"'")
+
+
+def _join_wrapped(out: str) -> list[str]:
+    """Lines of `out`, an indented line joined onto a result whose `[` is still open."""
+    lines: list[str] = []
+    for line in out.splitlines():
+        if lines and line[:1].isspace() and "[" in lines[-1] and "]" not in lines[-1]:
+            lines[-1] += " " + line.strip()
+        else:
+            lines.append(line)
+    return lines
+
+
+def parse_axioms(out: str) -> dict[str, frozenset[str]] | None:
+    """Both `#print axioms` forms (R10); None on any other non-blank line."""
+    found: dict[str, frozenset[str]] = {}
+    for line in _join_wrapped(out):
+        if not line.strip():
+            continue
+        listed, none = AXIOMS_LISTED.fullmatch(line), AXIOMS_NONE.fullmatch(line)
+        match = listed or none
+        if match is None or match["name"] in found:
+            return None
+        axioms = listed["axioms"].split(", ") if listed else []
+        found[match["name"]] = frozenset(axioms)
+    return found
+
+
+@dataclass(frozen=True)
+class ExportStats:
+    counts: dict[str, int]  # records by first key, for the declaration kinds
+    theorems: frozenset[str]  # wanted names that have a `thm` record with a value
+    axioms: frozenset[str] = frozenset()  # the dotted name of every `axiom` record
+
+
+Component = tuple[str, str | int]  # ("s", text) or ("n", number)
+Name = tuple[Component, ...]
+
+
+def _export_int(value: Any, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SetupError(f"export: {what} is not an integer")
+    return value
+
+
+def _component(kind: str, part: dict[str, Any]) -> Component:
+    if kind == "str":
+        if not isinstance(part["str"], str):
+            raise SetupError("export: a str name component is not text")
+        return ("s", part["str"])
+    number = _export_int(part["i"], "a num name component")
+    if number < 0:
+        raise SetupError("export: a num name component is negative")
+    return ("n", number)
+
+
+class _Names:
+    """The interned-name table: every `in` record binds a fresh index to a known parent."""
+
+    def __init__(self) -> None:
+        self.table: dict[int, tuple[int, Component]] = {}
+
+    def bind(self, record: dict[str, Any]) -> None:
+        index = _export_int(record["in"], "a name index")
+        if index == 0 or index in self.table:
+            raise SetupError(f"export: name index {index} is reserved or bound twice")
+        if ("str" in record) == ("num" in record):
+            raise SetupError(f"export: name {index} needs exactly one of str and num")
+        kind = "str" if "str" in record else "num"
+        part = record[kind]
+        parent = _export_int(part["pre"], "a name parent")
+        if parent != 0 and parent not in self.table:
+            raise SetupError(f"export: name {index} has an unbound parent {parent}")
+        self.table[index] = (parent, _component(kind, part))
+
+    def dotted(self, index: int) -> str:
+        """The name as text; a text component holding a dot is shown as `«a.b»`."""
+        return ".".join(
+            f"«{part}»" if kind == "s" and "." in str(part) else str(part)
+            for kind, part in self.resolve(index)
+        )
+
+    def resolve(self, index: int) -> Name:
+        parts: list[Component] = []
+        while index != 0:
+            if index not in self.table:
+                raise SetupError(f"export: name {index} is not an interned name")
+            index, part = self.table[index]
+            parts.append(part)
+        return tuple(reversed(parts))
+
+
+@dataclass
+class _Scan:
+    names: _Names
+    wanted: dict[Name, str]  # pinned name components -> dotted text
+    seen: set[str]
+    found: set[str]
+    axioms: set[str] = field(default_factory=set)
+
+
+def _load_record(line: bytes, number: int) -> dict[str, Any]:
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError) as exc:
+        raise SetupError(f"export: line {number} is not JSON: {exc}") from exc
+    if not isinstance(record, dict):
+        raise SetupError(f"export: line {number} is not a record")
+    return record
+
+
+def _scan_theorem(body: dict[str, Any], scan: _Scan) -> None:
+    """A pinned name has one `thm` record; it counts as found only with an int `value`."""
+    label = scan.wanted.get(scan.names.resolve(_export_int(body["name"], "a thm name")))
+    if label is None:
+        return
+    if label in scan.seen:
+        raise SetupError(f"export: theorem {label} is declared twice")
+    scan.seen.add(label)
+    if "value" in body:
+        _export_int(body["value"], f"the value of theorem {label}")
+        scan.found.add(label)
+
+
+def _scan_axiom(body: dict[str, Any], scan: _Scan) -> None:
+    """Every `axiom` record names itself; the name is resolved strictly."""
+    scan.axioms.add(scan.names.dotted(_export_int(body["name"], "an axiom name")))
+
+
+def _count_record(kind: str, line: bytes, number: int, scan: _Scan) -> None:
+    try:
+        if kind == "in":
+            scan.names.bind(_load_record(line, number))
+        elif kind == "thm" and scan.wanted:
+            _scan_theorem(_load_record(line, number)["thm"], scan)
+        elif kind == "axiom":
+            _scan_axiom(_load_record(line, number)["axiom"], scan)
+    except (KeyError, TypeError) as exc:
+        raise SetupError(f"export: line {number} is malformed: {exc!r}") from exc
+
+
+def _record_kind(line: bytes, number: int) -> str:
+    """The first key of a record line; line 1 must be `meta` and no other line may be."""
+    match = RECORD_KIND.match(line)
+    if match is None or (number == 1) != (match[1] == b"meta"):
+        where = "must start with a meta record" if number == 1 else "is not a record"
+        raise SetupError(f"export: line {number} {where}")
+    return match[1].decode("ascii")
+
+
+def export_stats(path: Path, names: frozenset[str] = frozenset()) -> ExportStats:
+    """Stream an NDJSON export, counting each record kind by its first key (R11).
+
+    `names` are dotted theorem names made of text components only; one matches a
+    `thm` record whose resolved name has exactly those components.
+    """
+    counts: dict[str, int] = dict.fromkeys(EXPORT_KINDS, 0)
+    pinned: dict[Name, str] = {
+        tuple(("s", part) for part in n.split(".")): n for n in names
+    }
+    scan = _Scan(_Names(), pinned, set(), set())
+    number = 0
+    with path.open("rb") as handle:
+        while line := handle.readline(MAX_LINE + 1):
+            number += 1
+            if len(line) > MAX_LINE:
+                raise SetupError(
+                    f"export: line {number} is longer than {MAX_LINE} bytes"
+                )
+            kind = _record_kind(line, number)
+            if kind in counts:
+                counts[kind] += 1
+            _count_record(kind, line, number, scan)
+    if number == 0:
+        raise SetupError("export: the file is empty, it must start with a meta record")
+    return ExportStats(counts, frozenset(scan.found), frozenset(scan.axioms))
+
+
+def attest(sha: str, ref: str | None) -> str:
+    """Compare an export hash with its pinned reference: match, mismatch or unattested."""
+    if ref is None:
+        return "unattested"
+    return "match" if sha == ref else "mismatch"
+
+
+def append_export_hash(ctx: Ctx, path: Path) -> str:
+    """Append `<sha256>  <path relative to the run>` to `exports.sha256`; return the hash."""
+    digest = _file_sha256(path)
+    rel = path.relative_to(ctx.run_dir).as_posix()
+    with (ctx.run_dir / "exports.sha256").open("a", encoding="utf-8") as handle:
+        handle.write(f"{digest}  {rel}\n")
+    return digest
+
+
+class Step(NamedTuple):
+    """One sandboxed command in `pristine/`: its label, writable binds and timeout."""
+
+    label: str
+    writable: tuple[str, ...]
+    timeout: float
+
+
+C3_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge")
+C4_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config")
+
+
+@dataclass
+class Evidence:
+    """What a check's sandboxed steps produced: the largest peak and their output."""
+
+    peak_rss_kb: int | None = None
+    parts: list[str] = field(default_factory=list)
+    kernels: list[Any] = field(default_factory=list)
+
+    def add(self, label: str, proc: Proc) -> None:
+        if proc.peak_rss_kb is not None:
+            self.peak_rss_kb = max(self.peak_rss_kb or 0, proc.peak_rss_kb)
+        self.parts.append(f"== {label}: exit {proc.rc} ==\n{proc.out}{proc.err}")
+
+    def write(self, ctx: Ctx, check_id: str) -> str:
+        """Write `logs/<id>.log` under the run directory; return its relative name."""
+        if not self.parts:
+            return ""
+        rel = f"logs/{check_id}.log"
+        _write(ctx.run_dir / rel, "\n".join(self.parts).encode("utf-8"))
+        return rel
+
+
+def _tree_sandbox(ctx: Ctx, tree: str, writable: tuple[str, ...]) -> Sandbox:
+    return Sandbox(
+        run_dir=ctx.run_dir,
+        tools_dir=ctx.cache_root / "audit-tools",
+        elan_dir=ctx.elan_dir or Path.home() / ".elan",
+        writable=writable,
+        overlay_tree=tree,
+        scope=ctx.scope,
+    )
+
+
+def _not_run_reason(proc: Proc) -> str | None:
+    """Why a step reached no judgment (R18), or None when it ran to an exit."""
+    if not proc.started:
+        return "the sandbox did not start"
+    if proc.timed_out:
+        return "timed out"
+    if proc.oom_killed or proc.signal is not None:
+        return f"killed (signal {proc.signal}, out of memory {proc.oom_killed})"
+    if proc.rc in NOT_RUNNABLE:
+        return f"the command could not run (exit {proc.rc})"
+    return None
+
+
+def _run_step(
+    cmd: list[str], cwd: str, sandbox: Sandbox, step: Step, evidence: Evidence
+) -> Proc:
+    """Run cmd in `cwd`; a step that did not run to completion is a ToolError."""
+    proc = run_sandboxed(
+        cmd,
+        cwd_inside=cwd,
+        sandbox=sandbox,
+        timeout=step.timeout,
+        label=step.label,
+    )
+    evidence.add(step.label, proc)
+    why = _not_run_reason(proc)
+    if why is not None:
+        raise ToolError(f"{step.label}: {why}: {proc.err.strip()[-300:]}")
+    return proc
+
+
+def _run_in_tree(
+    ctx: Ctx, cmd: list[str], step: Step, evidence: Evidence, tree: str = "pristine"
+) -> Proc:
+    """Run cmd in `/w/<tree>` with the step's writable binds."""
+    sandbox = _tree_sandbox(ctx, tree, step.writable)
+    return _run_step(cmd, f"/w/{tree}", sandbox, step, evidence)
+
+
+def _require_exit_zero(proc: Proc, what: str) -> None:
+    if proc.rc != 0:
+        raise SetupError(f"{what}: exited {proc.rc}: {proc.err.strip()[-300:]}")
+
+
+def _run_check(
+    ctx: Ctx,
+    check: tuple[str, str],
+    rules: Callable[[Ctx, dict[str, int], Evidence], str],
+) -> CheckResult:
+    """Run a check's rules; fail on a judgment, error on no judgment; keep the evidence."""
+    started = time.monotonic()
+    counts: dict[str, int] = {}
+    evidence = Evidence()
+    reason, detail, log, status = "", "", "", "fail"
+    try:
+        try:
+            detail = rules(ctx, counts, evidence)
+        finally:
+            log = evidence.write(ctx, check[0])
+    except (ToolError, MeasurementError, OSError) as exc:
+        reason, status = str(exc), "error"
+    except SetupError as exc:
+        reason = str(exc)
+    result = _finish(check, started, reason, counts, status)
+    result.detail = detail or reason
+    result.log = log
+    result.peak_rss_kb = evidence.peak_rss_kb
+    result.kernels = evidence.kernels or None
+    return result
+
+
+def _warning_counts(cmps: tuple[Comparator, ...], text: str) -> dict[str, int]:
+    """Count the `sorry` warnings per comparator; any other warning is a SetupError."""
+    counts = dict.fromkeys((c.name for c in cmps), 0)
+    for line in text.splitlines():
+        match = LEAN_WARNING.fullmatch(line) or LAKE_WARNING.fullmatch(line)
+        if match is None:
+            continue
+        file = (match["file"] or "").removeprefix("./")
+        owner = [
+            c for c in cmps if file == c.challenge or file.endswith("/" + c.challenge)
+        ]
+        if match["msg"] != SORRY_WARNING or not owner:
+            raise SetupError(f"build warning: {line.strip()[:200]}")
+        counts[owner[0].name] += 1
+    return counts
+
+
+def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
+    cmps = ctx.cfg.comparators
+    modules = [c.challenge_module for c in cmps if c.challenge_module]
+    if len(modules) != len(cmps):
+        raise SetupError("a comparator has no challenge_module")
+    step = Step("c3build", C3_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
+    proc = _run_in_tree(
+        ctx, ["lake", "-f", LAKEFILE, "build", *modules], step, evidence
+    )
+    if proc.truncated_bytes:
+        raise ToolError("c3build: build output truncated, warnings cannot be judged")
+    _require_exit_zero(proc, "challenge build")
+    counts = _warning_counts(cmps, proc.out + "\n" + proc.err)
+    for cmp in cmps:
+        if counts[cmp.name] != len(cmp.theorem_names):
+            raise SetupError(
+                f"{cmp.name}: {counts[cmp.name]} `sorry` warnings, "
+                f"expected {len(cmp.theorem_names)}"
+            )
+
+
+def _target_names(ctx: Ctx, cmp: Comparator) -> list[str]:
+    if cmp.targets is None:
+        raise SetupError(f"{cmp.name}: no targets file")
+    frozen = ctx.targets.get(cmp.name)
+    if frozen is None:
+        raise SetupError(f"{cmp.name}: targets file {cmp.targets} was not frozen")
+    names = list(frozen)
+    if not names:
+        raise SetupError(f"{cmp.name}: targets file {cmp.targets} is empty")
+    return names
+
+
+def _tool_inside(ctx: Ctx, name: str) -> PurePosixPath:
+    """Where the built tool `name` appears inside the sandbox (`/tools/...`)."""
+    binary = ctx.tools.get(name)
+    if binary is None:
+        raise ToolError(f"{name} is not built")
+    try:
+        return PurePosixPath("/tools") / binary.relative_to(
+            ctx.cache_root / "audit-tools"
+        )
+    except ValueError as exc:
+        raise SetupError(f"{name} is outside the tools directory") from exc
+
+
+def _export_cmd(ctx: Ctx, cmp: Comparator, module: str | None, out: str) -> list[str]:
+    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`."""
+    if module is None:
+        raise SetupError(f"{cmp.name}: no module to export")
+    inside = _tool_inside(ctx, "lean4export")
+    names = _target_names(ctx, cmp)
+    base = ["lake", "-f", LAKEFILE, "env", str(inside), module, "--"]
+    return ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", out, *base, *names]
+
+
+class ExportJob(NamedTuple):
+    """One lean4export run: which export, of which module, in which tree and step."""
+
+    kind: str  # `challenge` or `solution`
+    module: str | None
+    tree: str
+    step: Step
+
+
+def _run_export(ctx: Ctx, cmp: Comparator, job: ExportJob, evidence: Evidence) -> Path:
+    """Export `job.module` to `exports/<kind>/<name>.ndjson`; return the host path."""
+    rel = f"exports/{job.kind}/{cmp.name}.ndjson"
+    cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}")
+    proc = _run_in_tree(ctx, cmd, job.step, evidence, job.tree)
+    path = ctx.run_dir / rel
+    _require_exit_zero(proc, f"{cmp.name}: lean4export")
+    if path.is_symlink() or not path.is_file():
+        raise SetupError(f"{cmp.name}: the export is not a regular file")
+    return path
+
+
+def _read_export(
+    ctx: Ctx, cmp: Comparator, path: Path, counts: dict[str, int]
+) -> tuple[str, ExportStats]:
+    """Record the export's hash and counts; refuse an empty one or a missing theorem."""
+    digest = append_export_hash(ctx, path)
+    stats = export_stats(path, frozenset(cmp.theorem_names))
+    for kind, number in stats.counts.items():
+        counts[f"{cmp.name}.{kind}"] = number
+    if sum(stats.counts.values()) == 0:
+        raise SetupError(f"{cmp.name}: the export has 0 declarations")
+    missing = sorted(set(cmp.theorem_names) - stats.theorems)
+    if missing:
+        raise SetupError(f"{cmp.name}: the export lacks theorem {', '.join(missing)}")
+    return digest, stats
+
+
+def _c3_export(
+    ctx: Ctx, cmp: Comparator, index: int, scratch: tuple[dict[str, int], Evidence]
+) -> str:
+    """Export one challenge, validate it and return its attestation (R11)."""
+    counts, evidence = scratch
+    step = Step(f"c3export{index}", C3_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
+    job = ExportJob("challenge", cmp.challenge_module, "pristine", step)
+    path = _run_export(ctx, cmp, job, evidence)
+    digest, _ = _read_export(ctx, cmp, path, counts)
+    return attest(digest, cmp.reference_challenge_export_sha256)
+
+
+def _attestation_notes(cmps: tuple[Comparator, ...], verdicts: list[str]) -> str:
+    """`<name>: <verdict>` per comparator; a reference hash that differs fails."""
+    notes = "; ".join(f"{c.name}: {v}" for c, v in zip(cmps, verdicts, strict=True))
+    if "mismatch" in verdicts:
+        raise SetupError(f"reference hash differs: {notes}")
+    return notes
+
+
+def _c3_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    """Build, then export each comparator; return the per-comparator attestations."""
+    _c3_build(ctx, evidence)
+    verdicts = [
+        _c3_export(ctx, cmp, index, (counts, evidence))
+        for index, cmp in enumerate(ctx.cfg.comparators)
+    ]
+    return _attestation_notes(ctx.cfg.comparators, verdicts)
+
+
+def check_c3(ctx: Ctx) -> CheckResult:
+    """C3 (R11): build the challenge modules and export each comparator's targets."""
+    return _run_check(ctx, ("C3", "challenge build and export"), _c3_rules)
+
+
+def _skipped_end(text: str, pos: int) -> int | None:
+    """End of the comment or string literal opening at `pos`; None if neither does."""
+    if text.startswith("/-", pos):
+        return _block_end(text, pos)
+    if text.startswith("--", pos):
+        end = text.find("\n", pos)
+        return len(text) if end < 0 else end
+    if text[pos] == '"':
+        return _string_end(text, pos)
+    raw = RAW_OPEN.match(text, pos)
+    if raw is not None and not (pos and RAW_BEFORE.match(text[pos - 1])):
+        return _raw_string_end(text, raw.end(), raw["hashes"])
+    return None
+
+
+def _blank_comments_and_strings(text: str) -> str:
+    """The text with comments and string contents replaced by spaces, newlines kept."""
+    out: list[str] = []
+    pos = 0
+    while pos < len(text):
+        quote = next((q for q in CHAR_QUOTES if text.startswith(q, pos)), None)
+        end = None if quote else _skipped_end(text, pos)
+        if end is None:
+            step = quote or text[pos]
+            out.append(step)
+            pos += len(step)
+        else:
+            out.append("".join(c if c == "\n" else " " for c in text[pos:end]))
+            pos = end
+    return "".join(out)
+
+
+def _raw_string_end(text: str, pos: int, hashes: str) -> int:
+    """Index after the raw string whose opening quote ends at `pos`: no escapes, closed
+    by a quote followed by as many `#` as opened it."""
+    close = text.find('"' + hashes, pos)
+    if close < 0:
+        raise SetupError("unterminated string literal")
+    return close + 1 + len(hashes)
+
+
+def _string_end(text: str, pos: int) -> int:
+    """Index after the string literal opening at `pos` (a backslash escapes one char)."""
+    pos += 1
+    while pos < len(text):
+        if text[pos] == "\\":
+            pos += 2
+        elif text[pos] == '"':
+            return pos + 1
+        else:
+            pos += 1
+    raise SetupError("unterminated string literal")
+
+
+def _sanity_text(ctx: Ctx) -> tuple[str, str]:
+    data = _read_bytes(ctx.run_dir / "pristine", [SANITY_FILE])
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SetupError(f"{SANITY_FILE}: cannot be read as UTF-8 text: {exc}") from exc
+    return text, hashlib.sha256(data).hexdigest()
+
+
+def _refuse_commands(code: str) -> None:
+    """No `example` or `axiom`; no command that declares more, changes syntax or runs code."""
+    banned = FORBIDDEN_COMMANDS.search(code)
+    if banned is not None:
+        raise SetupError(f"{SANITY_FILE} has an `{banned[1]}` command")
+    other = BANNED_COMMANDS.search(code)
+    if other is None:
+        return
+    if other[1] in FLAT_ONLY:
+        raise SetupError(
+            f"{SANITY_FILE} must be flat: `{other[1]}` is not allowed, "
+            "so each name printed is the name declared"
+        )
+    raise SetupError(f"{SANITY_FILE} has a `{other[1]}` command")
+
+
+def _sanity_rules(text: str, expected: tuple[str, ...]) -> None:
+    """The file declares exactly `expected` theorems and prints each one's axioms once."""
+    if not expected:
+        raise SetupError("config declares no sanity theorems")
+    try:
+        code = _blank_comments_and_strings(text)
+    except SetupError as exc:
+        raise SetupError(f"{SANITY_FILE}: {exc}") from exc
+    _refuse_commands(code)
+    declared = sorted(DECLARED_THEOREM.findall(code))
+    if declared != sorted(expected):
+        raise SetupError(
+            f"{SANITY_FILE} declares {declared}, sanity_theorems is {sorted(expected)}"
+        )
+    printed = sorted(PRINT_AXIOMS.findall(code))
+    if printed != sorted(expected):
+        raise SetupError(
+            f"{SANITY_FILE} has `#print axioms` for {printed}, "
+            f"sanity_theorems is {sorted(expected)}"
+        )
+
+
+def _judge_axioms(
+    out: str,
+    expected: tuple[str, ...],
+    what: str = "Sanity.lean",
+    listed: str = "sanity_theorems",
+) -> None:
+    got = parse_axioms(out)
+    if got is None:
+        raise SetupError(f"{what} printed something other than `#print axioms` results")
+    if set(got) != set(expected):
+        raise SetupError(
+            f"#print axioms results {sorted(got)} differ from {listed} {sorted(expected)}"
+        )
+    for name, axioms in sorted(got.items()):
+        extra = sorted(axioms - PERMITTED_AXIOMS)
+        if extra:
+            raise SetupError(f"{name} depends on {', '.join(extra)}")
+
+
+def _c4_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    text, digest = _sanity_text(ctx)
+    expected = ctx.cfg.sanity_theorems
+    _sanity_rules(text, expected)
+    cmd = ["lake", "-f", LAKEFILE, "env", "lean", SANITY_FILE]
+    step = Step("c4sanity", C4_WRITABLE, _limit(ctx, SANITY_TIMEOUT))
+    proc = _run_in_tree(ctx, cmd, step, evidence)
+    if proc.truncated_bytes:
+        raise ToolError("c4sanity: output truncated, results cannot be judged")
+    _require_exit_zero(proc, f"lean {SANITY_FILE}")
+    if proc.err.strip():
+        raise SetupError(
+            f"lean {SANITY_FILE} wrote to stderr: {proc.err.strip()[:200]}"
+        )
+    _judge_axioms(proc.out, expected)
+    counts["theorems"] = len(expected)
+    return f"sanity_sha256 {digest}"
+
+
+def check_c4(ctx: Ctx) -> CheckResult:
+    """C4 (R10): `Sanity.lean` compiles and each sanity theorem uses permitted axioms only."""
+    return _run_check(ctx, ("C4", "sanity theorems"), _c4_rules)
+
+
+SOL_BUILD = Path("sol") / ".lake" / "build"
+PREP_WRITABLE = ("sol/.lake/config",)
+C5_WRITABLE = ("sol/.lake/build",)
+PREP_TIMEOUT = 3600.0
+BUILD_PATH_CHARS = re.compile(r"[A-Za-z0-9_./-]+", re.ASCII)
+MANIFEST = "manifest.txt"
+OLEAN_DIR = "lib/lean/"
+HASH_HEX = 64
+C6_TOKENS: tuple[str, ...] = (
+    "axiom",
+    "sorry",
+    "admit",
+    "native_decide",
+    "implemented_by",
+    "extern",
+    "ofReduceBool",
+    "skipKernelTC",
+    "run_cmd",
+    "initialize",
+    "IO.",
+    "unsafe",
+    "decide +kernel",
+)
+C6_PATTERNS = {
+    "IO.": re.compile(r"(?<![\w'])IO\."),
+    "decide +kernel": re.compile(
+        r"(?<![\w'])decide\s*(?:\+kernel(?![\w'])|\(\s*kernel\s*:=\s*true\s*\))"
+    ),
+    "initialize": re.compile(r"(?<![\w'])(?:builtin_)?initialize(?![\w'])"),
+}
+
+
+def prep_sol(ctx: Ctx) -> None:
+    """The trusted prep step (R16): `lake env true` in `sol/`, `.lake/config` writable."""
+    evidence = Evidence()
+    try:
+        step = Step("prep", PREP_WRITABLE, PREP_TIMEOUT)
+        cmd = ["lake", "-f", LAKEFILE, "env", "true"]
+        _require_exit_zero(_run_in_tree(ctx, cmd, step, evidence, "sol"), "prep")
+    finally:
+        evidence.write(ctx, "prep")
+
+
+def _build_files(build: Path) -> list[str]:
+    """Relative paths of every regular file under `build`; symlinks and specials refused."""
+    files: list[str] = []
+    pending = [(build, "")]
+    while pending:
+        folder, prefix = pending.pop()
+        with os.scandir(folder) as entries:
+            found = sorted(entries, key=lambda e: e.name)
+        for entry in found:
+            rel = prefix + entry.name
+            if BUILD_PATH_CHARS.fullmatch(rel) is None:
+                raise SetupError(
+                    f"build path has a character outside A-Za-z0-9_./-: {rel!r}"
+                )
+            if entry.is_symlink():
+                raise SetupError(f"build entry {rel} is a symlink")
+            if entry.is_dir(follow_symlinks=False):
+                pending.append((Path(entry.path), rel + "/"))
+            elif entry.is_file(follow_symlinks=False):
+                files.append(rel)
+            else:
+                raise SetupError(f"build entry {rel} is not a regular file")
+    return sorted(files)
+
+
+def _hash_build(build: Path) -> dict[str, str]:
+    """`{path: sha256}` of every regular file under `build`; an absent build is a SetupError."""
+    try:
+        return {rel: _file_sha256(build / rel) for rel in _build_files(build)}
+    except FileNotFoundError as exc:
+        raise SetupError(f"{build.name} cannot be read: {exc.strerror}") from exc
+
+
+def _built_modules(paths: Sequence[str]) -> set[str]:
+    return {
+        p[len(OLEAN_DIR) : -len(".olean")].replace("/", ".")
+        for p in paths
+        if p.startswith(OLEAN_DIR) and p.endswith(".olean")
+    }
+
+
+def _manifest_text(hashes: dict[str, str]) -> str:
+    return "".join(f"{hashes[rel]}  {rel}\n" for rel in sorted(hashes))
+
+
+def _c5_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    step = Step("c5build", C5_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
+    cmd = ["lake", "-f", LAKEFILE, "build", "--wfail", SOLUTION_LIB]
+    proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
+    _require_exit_zero(proc, "solution build")
+    hashes = _hash_build(ctx.run_dir / SOL_BUILD)
+    built = _built_modules(list(hashes))
+    counts["modules"], counts["files"] = len(built), len(hashes)
+    if built != set(ctx.closure):
+        gap = sorted(built ^ set(ctx.closure))[:5]
+        raise SetupError(f"built modules differ from the closure: {', '.join(gap)}")
+    if len(built) != ctx.cfg.expected_modules:
+        raise SetupError(
+            f"{len(built)} modules built, expected_modules is {ctx.cfg.expected_modules}"
+        )
+    data = _manifest_text(hashes).encode("ascii")
+    _write(ctx.run_dir / MANIFEST, data)
+    return f"manifest_sha256 {hashlib.sha256(data).hexdigest()}"
+
+
+def check_c5(ctx: Ctx) -> CheckResult:
+    """C5 (R4, R16, R26): build the solution; the built set is the closure; write the manifest."""
+    return _run_check(ctx, ("C5", "solution build"), _c5_rules)
+
+
+def _manifest_hashes(ctx: Ctx) -> dict[str, str]:
+    text = _read_bytes(ctx.run_dir, [MANIFEST]).decode("ascii")
+    hashes: dict[str, str] = {}
+    for line in text.splitlines():
+        digest, sep, rel = (
+            line[:HASH_HEX],
+            line[HASH_HEX : HASH_HEX + 2],
+            line[HASH_HEX + 2 :],
+        )
+        if sep != "  " or not rel or rel in hashes:
+            raise SetupError(f"malformed manifest line {line[:80]!r}")
+        hashes[rel] = digest
+    if not hashes:
+        raise SetupError(f"{MANIFEST} is empty")
+    return hashes
+
+
+def verify_manifest(ctx: Ctx) -> str | None:
+    """None when `sol/.lake/build` re-hashes to `manifest.txt`, else the first difference."""
+    try:
+        want = _manifest_hashes(ctx)
+        got = _hash_build(ctx.run_dir / SOL_BUILD)
+    except (SetupError, OSError, UnicodeDecodeError) as exc:
+        return str(exc)
+    for rel in sorted(want.keys() | got.keys()):
+        if rel not in got:
+            return f"{rel} was removed after C5"
+        if rel not in want:
+            return f"{rel} was added after C5"
+        if want[rel] != got[rel]:
+            return f"{rel} changed after C5"
+    return None
+
+
+def _count_tokens(code: str) -> dict[str, int]:
+    counts = {}
+    for token in C6_TOKENS:
+        pattern = C6_PATTERNS.get(token) or re.compile(
+            rf"(?<![\w']){re.escape(token)}(?![\w'])"
+        )
+        counts[token] = len(pattern.findall(code))
+    return counts
+
+
+def _scan_module(ctx: Ctx, name: str) -> dict[str, int]:
+    names = name.split(".")
+    names[-1] += ".lean"
+    text = _read_bytes(ctx.run_dir / "sol", names).decode("utf-8", errors="replace")
+    try:
+        return _count_tokens(_blank_comments_and_strings(text))
+    except SetupError as exc:
+        raise SetupError(f"{name}: {exc}") from exc
+
+
+def check_c6(ctx: Ctx) -> CheckResult:
+    """C6: information only. Count the spec's tokens in the closure; never a fail."""
+    started = time.monotonic()
+    totals = dict.fromkeys(C6_TOKENS, 0)
+    try:
+        for name in sorted(ctx.closure):
+            for token, number in _scan_module(ctx, name).items():
+                totals[token] += number
+    except (SetupError, OSError) as exc:
+        return _finish(("C6", "source scan"), started, str(exc), {}, "error")
+    return _finish(("C6", "source scan"), started, "", totals)
+
+
+AXIOMS_FILE = "AuditAxioms.lean"
+AXIOMS_TIMEOUT = 3600.0
+LEANCHECKER_TIMEOUT = 4 * 3600.0
+LEAN4LEAN_TIMEOUT = 3600.0
+MEMINFO = Path("/proc/meminfo")
+WORKER_MEMORY = 8 << 30
+UNBOUNDED_JOBS = 1 << 30
+ELAN_TOOLCHAINS = PurePosixPath("/home/audit/.elan/toolchains")
+REPLAYING = re.compile(r"replaying (\S+)")
+CHECKED = re.compile(r"checked ([0-9]+) declarations")
+DUPSKIP = re.compile(r"dupskip: skipped identical duplicate (.+)")
+DUPSKIP_PREFIX = "dupskip:"
+
+
+def _read_only_step(label: str, timeout: float) -> Step:
+    return Step(label, (), timeout)
+
+
+def _manifest_gate(ctx: Ctx) -> None:
+    """Refuse to run a checker on a build that no longer re-hashes to `manifest.txt`."""
+    reason = verify_manifest(ctx)
+    if reason is not None:
+        raise SetupError(f"sol/.lake/build differs from manifest.txt: {reason}")
+
+
+def _leanchecker_path(ctx: Ctx) -> str:
+    """`leanchecker` inside the audited toolchain, by the absolute path elan gives it."""
+    name = _toolchain(ctx.cfg).replace("/", "--").replace(":", "---")
+    return str(ELAN_TOOLCHAINS / name / "bin" / "leanchecker")
+
+
+def _solution_modules(cfg: AuditConfig) -> list[str]:
+    modules = [c.solution_module for c in cfg.comparators]
+    return [m for m in modules if m is not None]
+
+
+def _axioms_source(ctx: Ctx) -> tuple[str, list[str]]:
+    """The host-written `AuditAxioms.lean`: each solution module imported once, each
+    pinned theorem printed once; and the theorem names."""
+    cmps = ctx.cfg.comparators
+    modules = _solution_modules(ctx.cfg)
+    if len(modules) != len(cmps):
+        raise SetupError("a comparator has no solution_module")
+    names = list(dict.fromkeys(n for c in cmps for n in c.theorem_names))
+    lines = [f"import {m}" for m in dict.fromkeys(modules)]
+    lines += [f"#print axioms {n}" for n in names]
+    return "\n".join(lines) + "\n", names
+
+
+def _write_fresh(path: Path, text: str) -> None:
+    """Write `path` as a new regular file; never through a link the audited tree planted."""
+    path.unlink(missing_ok=True)
+    with path.open("xb") as handle:
+        handle.write(text.encode("utf-8"))
+
+
+def _c7_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _manifest_gate(ctx)
+    source, names = _axioms_source(ctx)
+    _write_fresh(ctx.run_dir / "sol" / AXIOMS_FILE, source)
+    cmd = ["lake", "-f", LAKEFILE, "env", "lean", AXIOMS_FILE]
+    step = _read_only_step("c7axioms", _limit(ctx, AXIOMS_TIMEOUT))
+    proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
+    _require_exit_zero(proc, f"lean {AXIOMS_FILE}")
+    if proc.truncated_bytes:
+        raise ToolError("c7axioms: output truncated, results cannot be judged")
+    _judge_axioms(
+        proc.out, tuple(names), "C7 axioms output", "the pinned theorem names"
+    )
+    counts["theorems"] = len(names)
+    return "corroboration: in-band `#print axioms` (the out-of-band checks are C11 and C12)"
+
+
+def check_c7(ctx: Ctx) -> CheckResult:
+    """C7 (R12): `#print axioms` of every pinned theorem, as corroboration only."""
+    return _run_check(ctx, ("C7", "axioms (corroboration)"), _c7_rules)
+
+
+def _c9_one(ctx: Ctx, index: int, module: str, evidence: Evidence) -> None:
+    cmd = ["lake", "-f", LAKEFILE, "env", _leanchecker_path(ctx)]
+    cmd += ["-v", "--fresh", module]
+    step = _read_only_step(f"c9leanchecker{index}", _limit(ctx, LEANCHECKER_TIMEOUT))
+    proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
+    _require_exit_zero(proc, f"leanchecker --fresh {module}")
+    if proc.truncated_bytes:
+        raise ToolError(f"{step.label}: output truncated, the line cannot be judged")
+    wanted = f"replaying {module} with --fresh"
+    if wanted not in proc.out.splitlines():
+        raise SetupError(f"leanchecker printed no line `{wanted}`")
+
+
+def _c9_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _manifest_gate(ctx)
+    modules = _solution_modules(ctx.cfg)
+    if not modules or len(modules) != len(ctx.cfg.comparators):
+        raise SetupError("a comparator has no solution_module")
+    for index, module in enumerate(modules):
+        _c9_one(ctx, index, module, evidence)
+    counts["modules"] = len(modules)
+    return "leanchecker --fresh replayed each solution module"
+
+
+def check_c9(ctx: Ctx) -> CheckResult:
+    """C9 (R13): `leanchecker -v --fresh` per comparator's solution module."""
+    return _run_check(ctx, ("C9", "leanchecker --fresh"), _c9_rules)
+
+
+def mem_available_bytes(path: Path = MEMINFO) -> int:
+    """MemAvailable in bytes; unreadable memory is no judgment (ToolError)."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ToolError(f"{path} cannot be read: {exc}") from exc
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        fields = rest.split()
+        if key == "MemAvailable" and len(fields) == 2 and fields[0].isdecimal():
+            return int(fields[0]) * 1024
+    raise ToolError(f"{path} has no MemAvailable")
+
+
+def _usable_cpus() -> int:
+    """CPUs this process may run on (affinity), else the machine's count."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
+def _mem_available() -> int:
+    return mem_available_bytes()
+
+
+def _workers(ctx: Ctx) -> int:
+    """C10's worker count, computed once per run so the timeout and C10 agree."""
+    if ctx.workers is None:
+        ctx.workers = worker_count(ctx.jobs, _usable_cpus(), _mem_available())
+    return ctx.workers
+
+
+def worker_count(jobs: int | None, cpus: int | None, mem_available: int) -> int:
+    """R17: min(CPUs, MemAvailable / 8 GiB, jobs), at least 1."""
+    if jobs is not None and jobs < 1:
+        raise ValueError(f"jobs must be at least 1, not {jobs}")
+    limit = jobs if jobs is not None else UNBOUNDED_JOBS
+    return max(1, min(cpus or 1, mem_available // WORKER_MEMORY, limit))
+
+
+class Invocation(NamedTuple):
+    """One lean4lean run: the module, its result, or why it reached no judgment."""
+
+    module: str
+    proc: Proc | None
+    unrun: str
+
+
+def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invocation:
+    cmd = ["lake", "-f", LAKEFILE, "env", str(inside), "-v", module]
+    try:
+        proc = run_sandboxed(
+            cmd,
+            cwd_inside="/w/sol",
+            sandbox=_tree_sandbox(ctx, "sol", ()),
+            timeout=_limit(ctx, LEAN4LEAN_TIMEOUT),
+            label=f"c10m{index}",
+        )
+    except (ProbeError, OSError) as exc:
+        return Invocation(module, None, f"{module}: {exc}")
+    why = _not_run_reason(proc)
+    if why is None and proc.rc == 0 and proc.truncated_bytes:
+        why = "output truncated, the last line cannot be judged"
+    return Invocation(module, proc, f"{module}: {why}" if why else "")
+
+
+class Judged(NamedTuple):
+    """The rule violations of one finished invocation and what it printed."""
+
+    problems: list[str]
+    replays: list[str]
+    skips: set[str]
+
+
+def _judge_invocation(ctx: Ctx, module: str, proc: Proc) -> Judged:
+    """Exit 0 and a last line `checked <n> declarations`; only that line counts."""
+    if proc.rc != 0:
+        return Judged([f"{module}: exit {proc.rc}"], [], set())
+    lines = proc.out.splitlines()
+    last = [line for line in lines if line.strip()][-1:]
+    checked = CHECKED.fullmatch(last[0]) if last else None
+    if checked is None:
+        return Judged(
+            [f"{module}: last line is not `checked <n> declarations`"], [], set()
+        )
+    header = ctx.closure.get(module)
+    if int(checked[1]) == 0 and (header is None or header.has_commands):
+        return Judged([f"{module}: checked 0 declarations but has commands"], [], set())
+    replays = [m[1] for m in map(REPLAYING.fullmatch, lines) if m]
+    skips = {m[1] for m in map(DUPSKIP.fullmatch, lines) if m}
+    stray = [
+        x for x in lines if x.startswith(DUPSKIP_PREFIX) and not DUPSKIP.fullmatch(x)
+    ]
+    if stray:
+        return Judged(
+            [f"{module}: malformed dupskip line {stray[0][:80]!r}"], [], set()
+        )
+    return Judged([], replays, skips)
+
+
+def _set_gaps(ctx: Ctx, replayed: set[str], skips: set[str]) -> list[str]:
+    """The replay set must equal the closure; the dupskip set `expected_dupskips`."""
+    gaps = []
+    closure = set(ctx.closure)
+    if replayed != closure:
+        short, extra = sorted(closure - replayed), sorted(replayed - closure)
+        gaps.append(
+            f"replay set differs from the closure: missing {short[:3]}, extra {extra[:3]}"
+        )
+    expected = ctx.cfg.expected_dupskips
+    if expected is not None and skips != set(expected):
+        gaps.append("the dupskip set differs from expected_dupskips")
+    return gaps
+
+
+def _c10_judge(
+    ctx: Ctx, runs: list[Invocation], counts: dict[str, int], evidence: Evidence
+) -> str:
+    """Rule violations fail; an invocation that never ran is an error, unless one failed."""
+    problems: list[str] = []
+    replays: list[str] = []
+    skips: set[str] = set()
+    for run_ in runs:
+        if run_.proc is not None:
+            evidence.add(run_.module, run_.proc)
+        if run_.proc is None or run_.unrun:
+            continue
+        judged = _judge_invocation(ctx, run_.module, run_.proc)
+        problems += judged.problems
+        replays += judged.replays
+        skips |= judged.skips
+    unrun = [r.unrun for r in runs if r.unrun]
+    counts.update(modules=len(runs), replays=len(replays), dupskips=len(skips))
+    if not unrun:
+        problems += _set_gaps(ctx, set(replays), skips)
+    if problems:
+        raise SetupError("; ".join(problems[:5]))
+    if unrun:
+        raise ToolError("; ".join(unrun[:5]))
+    digest = hashlib.sha256("\n".join(sorted(skips)).encode("utf-8")).hexdigest()
+    return f"dupskip_sha256 {digest}"
+
+
+def _c10_runs(
+    ctx: Ctx, inside: PurePosixPath, modules: list[str], workers: int
+) -> list[Invocation]:
+    """Run every module on a pool; on any escaping exception kill the live process groups."""
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        runs = list(
+            pool.map(lambda item: _c10_run(ctx, inside, *item), enumerate(modules))
+        )
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        _kill_groups()
+        pool.shutdown(wait=True)
+        raise
+    pool.shutdown(wait=True)
+    return runs
+
+
+def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _manifest_gate(ctx)
+    modules = sorted(ctx.closure)
+    if not modules:
+        raise SetupError("the closure is empty")
+    inside = _tool_inside(ctx, "lean4lean")
+    counts["workers"] = _workers(ctx)
+    runs = _c10_runs(ctx, inside, modules, counts["workers"])
+    return _c10_judge(ctx, runs, counts, evidence)
+
+
+def check_c10(ctx: Ctx) -> CheckResult:
+    """C10 (R13, R17): patched lean4lean `-v` per closure module, with a worker pool."""
+    return _run_check(ctx, ("C10", "lean4lean replay"), _c10_rules)
+
+
+C11_WRITABLE = ("exports/solution",)
+COMPARATOR_TOOLCHAIN = "leanprover--lean4---v4.36.0"
+COMPARATOR_BIN = ELAN_TOOLCHAINS / COMPARATOR_TOOLCHAIN / "bin"
+COMPARATOR_TIMEOUT = 6 * 3600.0
+EXTERNAL_KERNELS = {
+    "Lean paranoid": ("leanchecker-paranoid", "--silent", "--from-export"),
+    "nanoda": ("nanoda_bin",),
+    "con-leche": ("con-leche",),
+    "con-ron": ("con-ron",),
+}
+KERNEL_ORDER = ("Lean paranoid", "con-leche", "con-ron", "nanoda", "Lean default")
+COUNTED_KINDS = ("thm", "def", "inductive", "opaque", "axiom")  # `quot` is not counted
+CON_COUNT = re.compile(
+    r"(con-leche|con-ron): accepted (\d+) declarations \(--verified\)"
+)
+COMPARATOR_OK = "Your solution is okay!"
+LAKE_CANNOT_RUN = 2
+
+
+def _c11_export(
+    ctx: Ctx, cmp: Comparator, index: int, scratch: tuple[dict[str, int], Evidence]
+) -> str:
+    """Export one solution, validate it, keep its stats for C12; return its attestation."""
+    counts, evidence = scratch
+    step = Step(f"c11export{index}", C11_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
+    job = ExportJob("solution", cmp.solution_module, "sol", step)
+    path = _run_export(ctx, cmp, job, evidence)
+    digest, stats = _read_export(ctx, cmp, path, counts)
+    extra = sorted(stats.axioms - PERMITTED_AXIOMS)
+    if extra:
+        raise SetupError(f"{cmp.name}: the export declares axiom {', '.join(extra)}")
+    verdict = attest(digest, cmp.reference_solution_export_sha256)
+    if verdict == "mismatch":
+        raise SetupError(f"reference hash differs: {cmp.name}: mismatch")
+    ctx.solution_stats[cmp.name] = stats
+    return verdict
+
+
+def _c11_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _manifest_gate(ctx)
+    verdicts = [
+        _c11_export(ctx, cmp, index, (counts, evidence))
+        for index, cmp in enumerate(ctx.cfg.comparators)
+    ]
+    return _attestation_notes(ctx.cfg.comparators, verdicts)
+
+
+def check_c11(ctx: Ctx) -> CheckResult:
+    """C11 (R11, R17): export each solution module, one at a time, and judge the export."""
+    return _run_check(ctx, ("C11", "solution export"), _c11_rules)
+
+
+def comparator_config(
+    pristine: Path, cmp: Comparator, bin_dir: PurePosixPath
+) -> dict[str, Any]:
+    """The pinned config bytes C1 hashed, plus the four external kernels by absolute path."""
+    doc = _config_object(
+        _pinned_bytes(pristine, cmp.config, "config", cmp.config_sha256)
+    )
+    if "external_kernels" in doc:
+        raise SetupError(f"{cmp.name}: {cmp.config} has external_kernels")
+    doc["external_kernels"] = {
+        kernel: [str(bin_dir / program), *args]
+        for kernel, (program, *args) in EXTERNAL_KERNELS.items()
+    }
+    return doc
+
+
+def _recorded_hashes(ctx: Ctx) -> dict[str, str]:
+    """`exports.sha256` as `{relative path: sha256}`; a repeated path is refused."""
+    recorded: dict[str, str] = {}
+    text = (ctx.run_dir / "exports.sha256").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        digest, _, rel = line.partition("  ")
+        if not rel or rel in recorded:
+            raise SetupError(f"exports.sha256: line {line!r} is malformed or repeated")
+        recorded[rel] = digest
+    return recorded
+
+
+def _challenge_unchanged(ctx: Ctx) -> None:
+    """Every challenge export still hashes to the value C3 recorded (R15)."""
+    recorded = _recorded_hashes(ctx)
+    for cmp in ctx.cfg.comparators:
+        rel = f"exports/challenge/{cmp.name}.ndjson"
+        path = ctx.run_dir / rel
+        if rel not in recorded:
+            raise SetupError(f"{cmp.name}: {rel} has no line in exports.sha256")
+        if path.is_symlink() or not path.is_file():
+            raise SetupError(f"{cmp.name}: {rel} is not a regular file")
+        if _file_sha256(path) != recorded[rel]:
+            raise SetupError(f"{cmp.name}: the challenge export changed after C3")
+
+
+def _expected_count(ctx: Ctx, cmp: Comparator) -> int:
+    """The declarations C11's export holds that the con kernels must each accept."""
+    stats = ctx.solution_stats.get(cmp.name)
+    if stats is None:
+        raise SetupError(f"{cmp.name}: no solution export stats, C11 has not passed")
+    return sum(stats.counts[kind] for kind in COUNTED_KINDS)
+
+
+def _comparator_sandbox(ctx: Ctx) -> Sandbox:
+    """No writable bind and no GLIBC_TUNABLES: Lake starts each kernel with 4 threads."""
+    return Sandbox(
+        run_dir=ctx.run_dir,
+        tools_dir=ctx.cache_root / "audit-tools",
+        elan_dir=ctx.elan_dir or Path.home() / ".elan",
+        tunables=False,
+        scope=ctx.scope,
+    )
+
+
+def _comparator_cmd(name: str) -> list[str]:
+    exports = "/w/exports"
+    return [
+        str(COMPARATOR_BIN / "lake"),
+        "comparator",
+        f"--config=/w/cmp/{name}.json",
+        f"--challenge-from-export={exports}/challenge/{name}.ndjson",
+        f"--solution-from-export={exports}/solution/{name}.ndjson",
+        "--inadvisably-no-sandbox",
+    ]
+
+
+def _con_counts(lines: list[str]) -> dict[str, list[int]]:
+    found: dict[str, list[int]] = {"con-leche": [], "con-ron": []}
+    for line in lines:
+        match = CON_COUNT.fullmatch(line)
+        if match:
+            found[match[1]].append(int(match[2]))
+    return found
+
+
+def _count_problems(lines: list[str], expected: int) -> list[str]:
+    problems: list[str] = []
+    found = _con_counts(lines)
+    for kernel, numbers in found.items():
+        if len(numbers) != 1:
+            problems.append(f"{kernel}: {len(numbers)} accepted-count lines")
+    if problems:
+        return problems
+    leche, ron = found["con-leche"][0], found["con-ron"][0]
+    if leche != ron:
+        problems.append(f"con-leche {leche} and con-ron {ron} accepted counts differ")
+    elif leche != expected:
+        problems.append(f"the kernels accepted {leche}, the C11 export has {expected}")
+    return problems
+
+
+def _kernel_verdict(kernel: str, lines: list[str]) -> str:
+    """Lake's own words for one kernel: accepts, rejected, error or missing."""
+    if f"{kernel} kernel accepts the solution" in lines:
+        return "accepts"
+    if f"{kernel} kernel rejected the solution" in lines:
+        return "rejected"
+    if f"Error while interacting with {kernel} kernel" in lines:
+        return "error"
+    return "missing"
+
+
+def _record_kernels(cmp: Comparator, lines: list[str], evidence: Evidence) -> list[str]:
+    """Append one entry per kernel; return the verdicts in kernel order."""
+    verdicts = [_kernel_verdict(kernel, lines) for kernel in KERNEL_ORDER]
+    for kernel, verdict in zip(KERNEL_ORDER, verdicts, strict=True):
+        evidence.kernels.append(
+            {"comparator": cmp.name, "name": kernel, "verdict": verdict}
+        )
+    return verdicts
+
+
+def _judge_comparator(
+    cmp: Comparator, lines: list[str], verdicts: list[str], expected: int
+) -> None:
+    """The five kernel lines, the final line and the counts of an exit-0 run."""
+    problems = [
+        f"no `{kernel} kernel accepts the solution` line ({verdict})"
+        for kernel, verdict in zip(KERNEL_ORDER, verdicts, strict=True)
+        if verdict != "accepts"
+    ]
+    if COMPARATOR_OK not in lines:
+        problems.append(f"no `{COMPARATOR_OK}` line")
+    problems += _count_problems(lines, expected)
+    if problems:
+        raise SetupError(f"{cmp.name}: " + "; ".join(problems))
+
+
+def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:
+    """Exit 2, or a kernel that errored with none rejecting, reached no judgment (R18)."""
+    tail = proc.err.strip()[-300:]
+    if proc.rc == LAKE_CANNOT_RUN:
+        raise ToolError(f"{cmp.name}: lake comparator cannot run (exit 2): {tail}")
+    if "error" in verdicts and "rejected" not in verdicts:
+        names = [k for k, v in zip(KERNEL_ORDER, verdicts, strict=True) if v == "error"]
+        raise ToolError(f"{cmp.name}: error interacting with {', '.join(names)}")
+
+
+def _c12_one(
+    ctx: Ctx,
+    cmp: Comparator,
+    index: int,
+    scratch: tuple[dict[str, int], Evidence],
+) -> None:
+    counts, evidence = scratch
+    expected = _expected_count(ctx, cmp)
+    step = Step(f"c12cmp{index}", (), _limit(ctx, COMPARATOR_TIMEOUT))
+    proc = _run_step(
+        _comparator_cmd(cmp.name), "/w/cmp", _comparator_sandbox(ctx), step, evidence
+    )
+    lines = [line.rstrip() for line in (proc.out + "\n" + proc.err).splitlines()]
+    verdicts = _record_kernels(cmp, lines, evidence)
+    _refuse_unjudged(cmp, proc, verdicts)
+    _require_exit_zero(proc, f"{cmp.name}: lake comparator")
+    if proc.truncated_bytes:
+        raise ToolError(f"{step.label}: output truncated, the lines cannot be judged")
+    _judge_comparator(cmp, lines, verdicts, expected)
+    counts[f"{cmp.name}.accepted"] = expected
+
+
+def _write_configs(ctx: Ctx) -> None:
+    """Generate every comparator's config before any comparator runs."""
+    _mount_points(ctx.run_dir, ("cmp",))
+    for cmp in ctx.cfg.comparators:
+        doc = comparator_config(ctx.run_dir / "pristine", cmp, COMPARATOR_BIN)
+        text = json.dumps(doc, indent=1) + "\n"
+        _write_fresh(ctx.run_dir / "cmp" / f"{cmp.name}.json", text)
+
+
+def _c12_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    for cmp in ctx.cfg.comparators:
+        _expected_count(ctx, cmp)
+    _challenge_unchanged(ctx)
+    _write_configs(ctx)
+    for index, cmp in enumerate(ctx.cfg.comparators):
+        _c12_one(ctx, cmp, index, (counts, evidence))
+    return "five kernels accept each solution; counts match the C11 export"
+
+
+def check_c12(ctx: Ctx) -> CheckResult:
+    """C12 (R15, R17): `lake comparator` per comparator on the two exports, one at a time."""
+    return _run_check(ctx, ("C12", "lake comparator"), _c12_rules)
+
+
+# --- C13, the check sequence, verdicts and results.json (R1, R9, R17, R18, R25) ------
+
+
+def _c13_listing(ctx: Ctx) -> None:
+    if build_listing(ctx.run_dir / "pristine") != ctx.pristine_listing:
+        raise SetupError("the pristine package build listing changed since C2")
+
+
+def _expected_exports(ctx: Ctx) -> list[str]:
+    return [
+        f"exports/{kind}/{cmp.name}.ndjson"
+        for cmp in ctx.cfg.comparators
+        for kind in ("challenge", "solution")
+    ]
+
+
+def _c13_exports(ctx: Ctx) -> None:
+    """`exports.sha256` has one challenge and one solution line per comparator, all intact."""
+    try:
+        recorded = _recorded_hashes(ctx)
+    except FileNotFoundError as exc:
+        raise SetupError("exports.sha256 is missing") from exc
+    expected = _expected_exports(ctx)
+    if sorted(recorded) != sorted(expected):
+        raise SetupError(
+            f"exports.sha256 has {len(recorded)} lines, expected {len(expected)}: "
+            "one challenge and one solution per comparator"
+        )
+    for rel in expected:
+        path = ctx.run_dir / rel
+        if path.is_symlink() or not path.is_file():
+            raise SetupError(f"{rel} is not a regular file")
+        if _file_sha256(path) != recorded[rel]:
+            raise SetupError(f"{rel} changed after its hash was recorded")
+
+
+def _c13_manifest(ctx: Ctx) -> None:
+    """`sol/.lake/build` re-hashes to `manifest.txt`, which lists one `.olean` per module."""
+    reason = verify_manifest(ctx)
+    if reason is not None:
+        raise SetupError(f"sol/.lake/build differs from manifest.txt: {reason}")
+    listed = _built_modules(list(_manifest_hashes(ctx)))
+    gap = sorted(listed ^ set(ctx.closure))
+    if gap:
+        raise SetupError(
+            f"manifest.txt .olean entries differ from the closure: {', '.join(gap[:5])}"
+        )
+
+
+def _c13_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _c13_listing(ctx)
+    _c13_exports(ctx)
+    _c13_manifest(ctx)
+    counts["exports"] = len(_expected_exports(ctx))
+    counts["modules"] = len(ctx.closure)
+    return "pristine listing, exports and manifest unchanged since they were recorded"
+
+
+def check_c13(ctx: Ctx) -> CheckResult:
+    """C13 (R9): nothing the audit relied on changed while the later checks ran."""
+    return _run_check(ctx, ("C13", "end-of-run integrity"), _c13_rules)
+
+
+CHECKS = (
+    "S0",
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+    "C5",
+    "C6",
+    "C7",
+    "C9",
+    "C10",
+    "C11",
+    "C12",
+    "C13",
+)
+ALWAYS_FIRST = ("S0", "C1", "C2", "C3", "C4")
+PREREQUISITES = {
+    "C7": ("C5",),
+    "C9": ("C5",),
+    "C10": ("C5",),
+    "C11": ("C5",),
+    "C12": ("C3", "C11"),
+    "C13": ("C3", "C5", "C11"),
+}
+STOP_ON_NOT_PASS = ("S0", "C1", "C2")
+EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3}
+SIX_HOURS = 6 * 3600.0
+MIN_TIMEOUT = 60.0
+SCRIPT_REL = "scripts/audit_external.py"
+
+
+def plan_checks(requested: set[str] | None) -> list[str]:
+    """The checks to run, in order: S0 and C1 to C4 always, then what each requested one needs."""
+    if requested is None:
+        return list(CHECKS)
+    unknown = sorted(requested - set(CHECKS))
+    if unknown:
+        raise ValueError(f"unknown check ids: {', '.join(unknown)}")
+    wanted = set(ALWAYS_FIRST) | requested
+    pending = list(wanted)
+    while pending:
+        for need in PREREQUISITES.get(pending.pop(), ()):
+            if need not in wanted:
+                wanted.add(need)
+                pending.append(need)
+    return [cid for cid in CHECKS if cid in wanted]
+
+
+def verdict(results: Sequence[CheckResult], partial: bool) -> str:
+    """R1, R18: a `--checks` run is `partial`; else any fail is `fail`, any error `error`.
+
+    C6 never counts. A subset run keeps each check's own status in `results.json`.
+    """
+    if partial:
+        return "partial"
+    counted = {r.status for r in results if r.id != "C6"}
+    if "fail" in counted:
+        return "fail"
+    if "error" in counted:
+        return "error"
+    return "pass"
+
+
+def _last_pass(ctx: Ctx) -> dict[str, Any] | None:
+    runs = ctx.repo_root / "docs" / "audits" / ctx.cfg.family / "runs"
+    for path in sorted(runs.glob("*/results.json"), reverse=True):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue  # an unreadable record says nothing about timing
+        if isinstance(doc, dict) and doc.get("verdict") == "pass":
+            return doc
+    return None
+
+
+def _recorded_time(doc: dict[str, Any], check_id: str) -> tuple[float, int] | None:
+    """The recorded seconds and workers of one check of a passed run."""
+    checks = doc.get("checks")
+    if not isinstance(checks, list):
+        return None
+    for entry in checks:
+        if not isinstance(entry, dict) or entry.get("id") != check_id:
+            continue
+        seconds, counts = entry.get("seconds"), entry.get("counts")
+        workers = counts.get("workers") if isinstance(counts, dict) else None
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+            return None
+        if not math.isfinite(seconds) or seconds <= 0:
+            return None
+        if isinstance(workers, int) and workers >= 1:
+            return float(seconds), workers
+        return float(seconds), 1
+    return None
+
+
+def _workers_now(ctx: Ctx, check_id: str) -> int:
+    if check_id != "C10":
+        return 1
+    try:
+        return _workers(ctx)
+    except ToolError:
+        return 1  # C10 itself reports the unreadable /proc/meminfo
+
+
+def timeout_for(ctx: Ctx, check_id: str) -> float:
+    """R18: scale x the last passed run's seconds x its workers / this run's (at least
+    a minute), else six hours."""
+    doc = _last_pass(ctx)
+    recorded = _recorded_time(doc, check_id) if doc is not None else None
+    if recorded is None:
+        return SIX_HOURS
+    seconds, workers = recorded
+    scaled = seconds * ctx.timeout_scale * workers / _workers_now(ctx, check_id)
+    return max(MIN_TIMEOUT, scaled)
+
+
+def _utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _blob(root: Path, path: Path | str) -> str | None:
+    """The git blob SHA of a file, or None when git cannot hash it."""
+    argv = ["git", "-C", str(root), "hash-object", "--", str(path)]
+    try:
+        proc = run(argv, timeout=60.0, env=_git_free_env())
+    except OSError:
+        return None
+    return proc.out.strip() if proc.rc == 0 and proc.out.strip() else None
+
+
+def _git_blob_sha(data: bytes) -> str:
+    """The sha `git hash-object` gives for these exact bytes (`blob <len>\\0` + data)."""
+    header = b"blob %d\0" % len(data)
+    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
+
+
+def _freeze_file(ctx: Ctx, rel: str) -> bytes:
+    data = _read_bytes(ctx.repo_root, rel.split("/"))
+    ctx.frozen_blobs[rel] = _git_blob_sha(data)
+    return data
+
+
+def freeze_inputs(ctx: Ctx) -> None:
+    """Read each targets file and `Sanity.lean` once, so checks use the attested bytes."""
+    for cmp in ctx.cfg.comparators:
+        if cmp.targets is None:
+            continue
+        data = _freeze_file(ctx, cmp.targets)
+        try:
+            ctx.targets[cmp.name] = tuple(data.decode("utf-8").split())
+        except UnicodeDecodeError as exc:
+            raise SetupError(f"{cmp.targets} is not UTF-8") from exc
+    if ctx.cfg.sanity is not None:
+        ctx.sanity_bytes = _freeze_file(ctx, ctx.cfg.sanity)
+
+
+def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
+    cfg = ctx.cfg
+    rels = [SCRIPT_REL, config_rel, "audits/tools.json"]
+    if cfg.sanity is not None:
+        rels.append(cfg.sanity)
+    rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
+    if ctx.pins is not None:
+        rels += [t.patch for t in (ctx.pins.lean4export, ctx.pins.lean4lean) if t.patch]
+    return list(dict.fromkeys(rels))
+
+
+def _inputs(ctx: Ctx, config_path: Path) -> dict[str, str | None]:
+    config_rel = f"audits/{ctx.cfg.family}/audit.json"
+    found = {
+        rel: ctx.frozen_blobs.get(rel) or _blob(ctx.repo_root, rel)
+        for rel in _input_paths(ctx, config_rel)
+    }
+    found[config_rel] = _blob(ctx.repo_root, config_path.resolve())
+    return found
+
+
+def _tree_clean(root: Path) -> bool:
+    argv = ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"]
+    try:
+        proc = run(argv, timeout=60.0, env=_git_free_env())
+    except OSError:
+        return False
+    return proc.rc == 0 and proc.out.strip() == ""
+
+
+def _proc_field(path: Path, key: str) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        name, _, rest = line.partition(":")
+        if name.strip() == key:
+            return rest.strip()
+    return None
+
+
+def _machine() -> dict[str, Any]:
+    total = (_proc_field(MEMINFO, "MemTotal") or "").split()
+    return {
+        "cpu_model": _proc_field(Path("/proc/cpuinfo"), "model name"),
+        "threads": os.cpu_count(),
+        "usable_cpus": _usable_cpus(),
+        "mem_total_kb": int(total[0]) if total and total[0].isdecimal() else None,
+    }
+
+
+def _collect_meta(ctx: Ctx, config_path: Path) -> None:
+    freeze_inputs(ctx)
+    ctx.meta = {
+        "inputs": _inputs(ctx, config_path),
+        "tree_clean": _tree_clean(ctx.repo_root),
+        "machine": _machine(),
+        "started": _utc_now(),
+    }
+
+
+def _binary_sha256(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        return _file_sha256(path)
+    except OSError:
+        return None
+
+
+def _tools_record(ctx: Ctx) -> list[dict[str, Any]]:
+    if ctx.pins is None:
+        return []
+    record = []
+    for name in TOOL_NAMES:
+        tool: Tool = getattr(ctx.pins, name)
+        record.append(
+            {
+                "name": name,
+                "commit": tool.commit,
+                "patch_sha256": tool.patch_sha256,
+                "binary_sha256": _binary_sha256(ctx.tools.get(name)),
+            }
+        )
+    return record
+
+
+def _scrub(node: Any, pairs: list[tuple[re.Pattern[str], str]]) -> Any:
+    """Replace each host path in every string of a JSON value (N5)."""
+    if isinstance(node, str):
+        for pattern, new in pairs:
+            node = pattern.sub(new, node)
+        return node
+    if isinstance(node, dict):
+        return {_scrub(k, pairs): _scrub(v, pairs) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_scrub(item, pairs) for item in node]
+    return node
+
+
+def _pairs_for(
+    named: Sequence[tuple[Path, str]],
+) -> list[tuple[re.Pattern[str], str]]:
+    """Each path, as given and resolved, matched only up to a path boundary."""
+    forms = {(str(path), new) for path, new in named}
+    forms |= {(str(path.resolve()), new) for path, new in named}
+    usable = sorted(
+        (f for f in forms if f[0] not in ("", "/")), key=lambda f: -len(f[0])
+    )
+    return [(re.compile(re.escape(old) + r"(?![\w.+@-])"), new) for old, new in usable]
+
+
+def _path_pairs(ctx: Ctx) -> list[tuple[re.Pattern[str], str]]:
+    return _pairs_for(
+        [
+            (ctx.run_dir, "<run>"),
+            (ctx.cache_root, "<cache>"),
+            (ctx.repo_root, "<repo>"),
+            (Path.home(), "~"),
+        ]
+    )
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".results-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(name, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name)
+        raise
+
+
+def _export_hash_map(run_dir: Path) -> dict[str, str]:
+    """`exports.sha256` as `{path relative to the run: sha256}`; empty before any export."""
+    try:
+        text = (run_dir / "exports.sha256").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    found = {}
+    for line in text.splitlines():
+        digest, _, rel = line.partition("  ")
+        if rel:
+            found[rel] = digest
+    return found
+
+
+def _export_entry(hashes: dict[str, str], kind: str, cmp: Comparator) -> dict[str, Any]:
+    sha = hashes.get(f"exports/{kind}/{cmp.name}.ndjson")
+    ref = getattr(cmp, f"reference_{kind}_export_sha256")
+    verdict = None if sha is None else attest(sha, ref)
+    return {"sha256": sha, "reference": ref, "attestation": verdict}
+
+
+def _comparator_records(ctx: Ctx) -> list[dict[str, Any]]:
+    """Per comparator: our config's theorem names and our own export hashes, never audited text."""
+    hashes = _export_hash_map(ctx.run_dir)
+    return [
+        {
+            "name": cmp.name,
+            "theorem_names": list(cmp.theorem_names),
+            "challenge_export": _export_entry(hashes, "challenge", cmp),
+            "solution_export": _export_entry(hashes, "solution", cmp),
+        }
+        for cmp in ctx.cfg.comparators
+    ]
+
+
+def write_results(ctx: Ctx, run_verdict: str) -> None:
+    """Rewrite `results.json` atomically; `running` until the end (R18)."""
+    cfg = ctx.cfg
+    doc = {
+        "family": cfg.family,
+        "repo": cfg.repo,
+        "sha": cfg.sha,
+        "toolchain": cfg.toolchain,
+        "mathlib_rev": cfg.mathlib_rev,
+        "inputs": ctx.meta.get("inputs", {}),
+        "tree_clean": ctx.meta.get("tree_clean"),
+        "machine": ctx.meta.get("machine", {}),
+        "tools": _tools_record(ctx),
+        "started": ctx.meta.get("started"),
+        "finished": None if run_verdict == "running" else _utc_now(),
+        "checks": [dataclasses.asdict(r) for r in ctx.results],
+        "comparators": _comparator_records(ctx),
+        "sanity_theorems": list(cfg.sanity_theorems),
+        "verdict": run_verdict,
+    }
+    text = json.dumps(_scrub(doc, _path_pairs(ctx)), indent=1) + "\n"
+    _atomic_write(ctx.run_dir / "results.json", text)
+
+
+def _report(ctx: Ctx, result: CheckResult) -> None:
+    ctx.results.append(result)
+    if result.status != "pass":
+        print(f"audit: {ctx.cfg.family}: {result.id}: {result.reason}", file=sys.stderr)
+    write_results(ctx, "running")
+
+
+def _attempt(
+    ctx: Ctx, label: str, step: Callable[[Ctx], object], *, always_error: bool = False
+) -> bool:
+    """Run a setup step; a SetupError becomes a pseudo-check and ends the run."""
+    started = time.monotonic()
+    try:
+        step(ctx)
+    except (SetupError, OSError) as exc:
+        no_judgment = always_error or isinstance(exc, (ToolError, OSError))
+        result = CheckResult(
+            id=label,
+            name=label,
+            status="error" if no_judgment else "fail",
+            seconds=time.monotonic() - started,
+            peak_rss_kb=None,
+            counts={},
+            log="",
+            detail=str(exc),
+            reason=str(exc),
+        )
+        _report(ctx, result)
+        return False
+    return True
+
+
+def _compute_closure(ctx: Ctx) -> None:
+    roots, prefix = list(ctx.cfg.closure_roots), ctx.cfg.module_prefix
+    ctx.closure = compute_closure(src_root(ctx), roots, prefix)
+
+
+def _build_tools(ctx: Ctx) -> None:
+    for name in TOOL_NAMES:
+        build_tool(ctx, name)
+
+
+def _setup_steps() -> list[Callable[[Ctx], object]]:
+    """Fetch, closure, the one unsandboxed lake run, the audited copies, tools, `sol/`."""
+    return [
+        fetch_src,
+        _compute_closure,
+        update_pristine,  # before copy_challenges: it must never see audited bytes
+        copy_challenges,
+        _build_tools,
+        make_sol,
+    ]
+
+
+def _check_function(check_id: str) -> Callable[[Ctx], CheckResult]:
+    function: Callable[[Ctx], CheckResult] = globals()[f"check_{check_id.lower()}"]
+    return function
+
+
+def _run_s0(ctx: Ctx) -> bool:
+    s0 = S0Context(sandbox=_tree_sandbox(ctx, "pristine", ()))
+    result = check_s0(s0)
+    _report(ctx, result)
+    return result.status == "pass"
+
+
+def _unmet(ctx: Ctx, check_id: str) -> list[str]:
+    """Prerequisites of a check that did not pass in this run."""
+    passed = {r.id for r in ctx.results if r.status == "pass"}
+    return [need for need in PREREQUISITES.get(check_id, ()) if need not in passed]
+
+
+def _not_run(check_id: str, unmet: list[str]) -> CheckResult:
+    reason = f"prerequisite {', '.join(unmet)} did not pass"
+    return CheckResult(
+        id=check_id,
+        name=f"{check_id} not run",
+        status="error",
+        seconds=0.0,
+        peak_rss_kb=None,
+        counts={},
+        log="",
+        detail=reason,
+        reason=reason,
+    )
+
+
+def _run_one(ctx: Ctx, cid: str) -> CheckResult:
+    unmet = _unmet(ctx, cid)
+    if unmet:
+        return _not_run(cid, unmet)
+    ctx.deadline = time.monotonic() + timeout_for(ctx, cid)
+    return _check_function(cid)(ctx)
+
+
+def _run_checks(ctx: Ctx, plan: Sequence[str]) -> None:
+    for cid in plan:
+        if cid == "C5" and not _attempt(ctx, "prep", prep_sol, always_error=True):
+            return
+        result = _run_one(ctx, cid)
+        _report(ctx, result)
+        if cid in STOP_ON_NOT_PASS and result.status != "pass":
+            return
+
+
+def _drive(ctx: Ctx, plan: Sequence[str]) -> None:
+    if not _attempt(ctx, "setup", write_pristine) or not _run_s0(ctx):
+        return
+    for step in _setup_steps():
+        if not _attempt(ctx, "setup", step):
+            return
+    _run_checks(ctx, [cid for cid in plan if cid != "S0"])
+
+
+def _stopped(reason: str) -> CheckResult:
+    return CheckResult(
+        id="run",
+        name="stopped",
+        status="error",
+        seconds=0.0,
+        peak_rss_kb=None,
+        counts={},
+        log="",
+        detail=reason,
+        reason=reason,
+    )
+
+
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+@contextlib.contextmanager
+def _signals_ignored() -> Iterator[None]:
+    """No interrupt may cut the cleanup that kills the groups and writes the verdict."""
+    previous = [(sig, signal.signal(sig, signal.SIG_IGN)) for sig in STOP_SIGNALS]
+    try:
+        yield
+    finally:
+        for sig, handler in previous:
+            signal.signal(sig, handler)
+
+
+def _stop_reason(exc: BaseException) -> str:
+    if isinstance(exc, KeyboardInterrupt):
+        return "interrupted"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def run_audit(ctx: Ctx, plan: Sequence[str], *, subset: bool) -> int:
+    """Drive the plan, writing `results.json` after every check; return the exit code.
+
+    However the drive ends, the live groups are killed and a verdict is written. An
+    interrupt then returns the verdict's exit code. An internal crash (any other
+    exception, SystemExit included) records a `run` error with the reason `Type: msg`,
+    then the verdict is computed as usual and `results.json` written: `error` when no
+    check failed, `fail` if one did, `partial` for a `--checks` run. The crash then
+    propagates with its traceback and a non-zero exit.
+    """
+    write_results(ctx, "running")
+    final = "error"
+    finished = False
+    try:
+        try:
+            _drive(ctx, plan)
+            finished = True
+        finally:
+            crash = None if finished else sys.exception()
+            with _signals_ignored():
+                if crash is not None:
+                    kill_live_groups()
+                    _report(ctx, _stopped(_stop_reason(crash)))
+                final = verdict(ctx.results, subset)
+                write_results(ctx, final)
+    except KeyboardInterrupt:
+        return EXIT_CODES[final]
+    return EXIT_CODES[final]
+
+
+@contextlib.contextmanager
+def _term_as_interrupt() -> Iterator[None]:
+    def raise_interrupt(signum: int, frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    previous = [
+        (sig, signal.signal(sig, raise_interrupt))
+        for sig in (signal.SIGTERM, signal.SIGHUP)
+    ]
+    try:
+        yield
+    finally:
+        for sig, handler in previous:
+            signal.signal(sig, handler)
+
+
+# --- --pins (R22) and --record (R20) -------------------------------------------------
+
+CHECK_LEAN = ("src", "lean", "lake", "Lake", "CLI", "Check.lean")
+TARGET_DEFS = ("builtinTargets", "primitiveTargets")
+TARGET_NAME = re.compile(r"``([A-Za-z_][\w.']*)")
+DEF_LINE = re.compile(r"def (\w+)")
+ARRAY_LITERAL = re.compile(r"#\[(.*?)\]", re.DOTALL)
+PINS_TOOLCHAIN = "leanprover/lean4:v4.36.0"
+AXIOM_TARGETS = ("propext", "Quot.sound", "Classical.choice")  # Lake: getLegalAxioms
+
+
+def _target_def_names(text: str) -> dict[str, list[str]]:
+    """The double-backtick names in the `#[...]` literals of each target def.
+
+    A line's own `--` comment is dropped, and a top-level line that is not one of the
+    two defs ends the block, so names outside the array literals (such as the
+    `Quot.sound` in an `if` condition) and in other definitions are not read.
+    """
+    blocks: dict[str, list[str]] = {name: [] for name in TARGET_DEFS}
+    current: list[str] | None = None
+    for line in text.splitlines():
+        head = DEF_LINE.match(line)
+        if head:
+            current = blocks.get(head[1])
+        elif line.strip() and not line[0].isspace():
+            current = None
+        if current is not None:
+            current.append(line.split("--", 1)[0])
+    return {
+        name: [
+            found
+            for literal in ARRAY_LITERAL.findall("\n".join(lines))
+            for found in TARGET_NAME.findall(literal)
+        ]
+        for name, lines in blocks.items()
+    }
+
+
+def _check_lean_path(ctx: Ctx) -> Path:
+    elan = ctx.elan_dir or Path.home() / ".elan"
+    return elan.joinpath("toolchains", COMPARATOR_TOOLCHAIN, *CHECK_LEAN)
+
+
+def _draft_names(ctx: Ctx, cmp: Comparator) -> list[str]:
+    path = _check_lean_path(ctx)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SetupError(f"{path.name}: cannot be read: {exc}") from exc
+    found = _target_def_names(text)
+    if not any(found.values()):
+        raise SetupError(f"{path.name}: no builtinTargets or primitiveTargets names")
+    ordered = [
+        *found["builtinTargets"],
+        *cmp.theorem_names,
+        *AXIOM_TARGETS,
+        *found["primitiveTargets"],
+    ]
+    return list(dict.fromkeys(ordered))
+
+
+def _write_drafts(ctx: Ctx) -> None:
+    """`audits/<family>/<name>.targets.txt.draft` for each comparator without targets."""
+    for cmp in ctx.cfg.comparators:
+        if cmp.targets is None:
+            text = "\n".join(_draft_names(ctx, cmp)) + "\n"
+            draft = f"{cmp.name}.targets.txt.draft"
+            _write(ctx.repo_root / "audits" / ctx.cfg.family / draft, text.encode())
+
+
+def _pins_s0(ctx: Ctx) -> None:
+    """S0 needs a `lean-toolchain` in the tree: the config's, else the comparator's."""
+    _mount_points(ctx.run_dir, PRISTINE_MOUNTS)
+    toolchain = ctx.cfg.toolchain or PINS_TOOLCHAIN
+    _write(ctx.run_dir / "pristine" / "lean-toolchain", f"{toolchain}\n".encode())
+    result = check_s0(S0Context(sandbox=_tree_sandbox(ctx, "pristine", ())))
+    if result.status != "pass":
+        raise SetupError(f"S0 {result.status}: {result.reason}")
+
+
+def _pin_lines(ctx: Ctx) -> list[str]:
+    root = src_root(ctx)
+    lines = [f"closure: {len(ctx.closure)}"]
+    for cmp in ctx.cfg.comparators:
+        for label, rel in (("config", cmp.config), ("challenge", cmp.challenge)):
+            digest = hashlib.sha256(_read_bytes(root, rel.split("/"))).hexdigest()
+            lines.append(f"{cmp.name} {label}_sha256 {digest}")
+    return lines
+
+
+def pins(ctx: Ctx) -> int:
+    """S0, the fetch and the closure only (R22); print the pins, draft missing targets."""
+    try:
+        _pins_s0(ctx)
+        fetch_src(ctx)
+        _compute_closure(ctx)
+        lines = _pin_lines(ctx)
+        _write_drafts(ctx)
+    except (SetupError, OSError) as exc:
+        print(f"audit: {ctx.cfg.family}: pins: {exc}", file=sys.stderr)
+        return 3
+    print("\n".join(lines))
+    return 0
+
+
+class RecordRefused(Exception):
+    """`--record` refuses a run: it is not about reviewed inputs, or is already recorded."""
+
+
+RECORD_PUBLIC = (
+    "S0",
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+)  # the only `detail` and `reason` published
+RECORD_LOGGED = ("S0", "C1", "C2", "C3", "C4", "C6", "C12", "C13")  # the only logs
+RECORD_FINAL = ("pass", "fail", "error")
+EXPORT_KEYS = ("challenge_export", "solution_export")
+RECORD_CAP = 1 << 20
+RECORD_HALF = RECORD_CAP // 2
+RECORD_BASE = "origin/master"
+DUPSKIP_DETAIL = re.compile(r"dupskip_sha256 ([0-9a-f]{64})", re.ASCII)
+STAMP_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z", re.ASCII)
+_KERNEL = "(?:" + "|".join(re.escape(k) for k in KERNEL_ORDER) + ")"
+C12_VOCABULARY = re.compile(
+    "|".join(
+        [
+            f"Running {_KERNEL} kernel on solution",
+            f"{_KERNEL} kernel accepts the solution",
+            f"{_KERNEL}: accepted [0-9]+ declarations \\(--verified\\)",
+            re.escape("Your solution is okay!"),
+            f"{_KERNEL} kernel rejected the solution",
+            f"Error while interacting with {_KERNEL} kernel",
+            re.escape("WARNING: Sandbox disabled, this run is not trustworthy."),
+        ]
+    ),
+    re.ASCII,
+)
+
+
+def _read_regular(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise RecordRefused(f"{path.name} is not a regular file")
+    return path.read_bytes()
+
+
+def _read_optional(path: Path) -> bytes | None:
+    """The file's bytes, or None when the run has no such file."""
+    if not path.is_symlink() and not path.exists():
+        return None
+    return _read_regular(path)
+
+
+def _load_results(run_dir: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(_read_regular(run_dir / "results.json").decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RecordRefused(f"results.json cannot be read: {exc}") from exc
+    checks = raw.get("checks") if isinstance(raw, dict) else None
+    if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
+        raise RecordRefused("results.json is not a run record with a checks list")
+    _require_comparators(raw)
+    return raw
+
+
+def _well_formed_export(entry: object) -> bool:
+    if not isinstance(entry, dict) or set(entry) != {
+        "sha256",
+        "reference",
+        "attestation",
+    }:
+        return False
+    return all(v is None or isinstance(v, str) for v in entry.values())
+
+
+def _well_formed_comparator(entry: object) -> bool:
+    if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+        return False
+    names = entry.get("theorem_names")
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return False
+    return all(_well_formed_export(entry.get(k)) for k in EXPORT_KEYS)
+
+
+def _derived_attestation(export: dict[str, Any]) -> str | None:
+    sha = export["sha256"]
+    return None if sha is None else attest(sha, export["reference"])
+
+
+def _refuse_untrue_attestation(entry: dict[str, Any]) -> None:
+    for key in EXPORT_KEYS:
+        export = entry[key]
+        if export["attestation"] != _derived_attestation(export):
+            raise RecordRefused(
+                f"{entry['name']}: the stored attestation of {key} is not the one "
+                "derived from its sha256 and reference"
+            )
+
+
+def _require_comparators(doc: dict[str, Any]) -> None:
+    """R20: the comparator and sanity fields are structured and ours; refuse a run without."""
+    cmps, sanity = doc.get("comparators"), doc.get("sanity_theorems")
+    if not isinstance(cmps, list) or not all(_well_formed_comparator(c) for c in cmps):
+        raise RecordRefused("results.json has no well-formed comparators list")
+    if not isinstance(sanity, list) or not all(isinstance(n, str) for n in sanity):
+        raise RecordRefused("results.json has no well-formed sanity_theorems list")
+    for entry in cmps:
+        _refuse_untrue_attestation(entry)
+
+
+def _origin_git(repo: Path, *args: str) -> Proc:
+    argv = ["git", "-C", str(repo), *args]
+    return run(argv, timeout=NET_TIMEOUT, env=_git_free_env(GIT_EXTRA_ENV))
+
+
+def _origin_blob(repo: Path, rel: str) -> str | None:
+    proc = _origin_git(repo, "rev-parse", "--verify", "--quiet", f"{RECORD_BASE}:{rel}")
+    return proc.out.strip() if proc.rc == 0 and proc.out.strip() else None
+
+
+def _origin_json(repo: Path, rel: str) -> dict[str, Any]:
+    proc = _origin_git(repo, "show", f"{RECORD_BASE}:{rel}")
+    try:
+        found = json.loads(proc.out) if proc.rc == 0 else None
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise RecordRefused(f"{rel} at {RECORD_BASE} is not a readable JSON object")
+    return found
+
+
+def _fetch_origin(repo: Path) -> None:
+    proc = _origin_git(repo, "fetch", "--no-tags", "origin", "master")
+    if proc.rc != 0 or proc.timed_out:
+        tail = proc.err.strip()[-200:]
+        raise RecordRefused(f"git fetch origin master failed: {tail}")
+
+
+def _tool_patches(tools: dict[str, Any], toolchain: object) -> list[str]:
+    pins = tools.get(toolchain) if isinstance(toolchain, str) else None
+    if not isinstance(pins, dict):
+        raise RecordRefused(f"toolchain {toolchain!r} has no pins in audits/tools.json")
+    patches = [t.get("patch") for t in pins.values() if isinstance(t, dict)]
+    return [patch for patch in patches if isinstance(patch, str)]
+
+
+def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
+    """What a run must attest, derived from the reviewed files at `origin/master`."""
+    family = doc.get("family")
+    config_rel = f"audits/{family}/audit.json"
+    config = _origin_json(repo, config_rel)
+    required = [SCRIPT_REL, config_rel, "audits/tools.json"]
+    if isinstance(config.get("sanity"), str):
+        required.append(config["sanity"])
+    comparators = config.get("comparators")
+    for cmp in comparators if isinstance(comparators, list) else []:
+        if isinstance(cmp, dict) and isinstance(cmp.get("targets"), str):
+            required.append(cmp["targets"])
+    tools = _origin_json(repo, "audits/tools.json")
+    required += _tool_patches(tools, doc.get("toolchain"))
+    return list(dict.fromkeys(required))
+
+
+def _refuse_unreviewed(doc: dict[str, Any], repo: Path) -> None:
+    """R20: a recorded result is always about the reviewed inputs of a clean tree."""
+    state = doc.get("verdict")
+    if state not in RECORD_FINAL:
+        raise RecordRefused(f"verdict is {state!r}, not a finished run")
+    if doc.get("tree_clean") is not True:
+        raise RecordRefused("tree_clean is not true: the tree had local changes")
+    inputs = doc.get("inputs")
+    if not isinstance(inputs, dict) or not inputs:
+        raise RecordRefused("inputs is missing or empty")
+    _fetch_origin(repo)
+    for rel in _required_inputs(doc, repo):
+        if rel not in inputs:
+            raise RecordRefused(f"required input {rel} is not attested")
+    for rel, blob in sorted(inputs.items()):
+        if blob is None or _origin_blob(repo, rel) != blob:
+            raise RecordRefused(f"input {rel} differs from {RECORD_BASE}")
+    _refuse_config_drift(doc, repo)
+
+
+def _recorded_pins(doc: dict[str, Any]) -> list[tuple[Any, ...]]:
+    """What the run says it audited, per comparator, in `audit.json`'s own terms."""
+    return [
+        (
+            c["name"],
+            c["theorem_names"],
+            c["challenge_export"]["reference"],
+            c["solution_export"]["reference"],
+        )
+        for c in doc["comparators"]
+    ]
+
+
+def _config_pins(config: dict[str, Any]) -> list[tuple[Any, ...]]:
+    found = config.get("comparators")
+    return [
+        (
+            c.get("name"),
+            c.get("theorem_names"),
+            c.get("reference_challenge_export_sha256"),
+            c.get("reference_solution_export_sha256"),
+        )
+        for c in (found if isinstance(found, list) else [])
+        if isinstance(c, dict)
+    ]
+
+
+def _refuse_config_drift(doc: dict[str, Any], repo: Path) -> None:
+    """The recorded names, theorems, references and sanity list are `audit.json`'s own."""
+    config = _origin_json(repo, f"audits/{doc.get('family')}/audit.json")
+    if _recorded_pins(doc) != _config_pins(config):
+        raise RecordRefused(
+            f"comparators differ from audits/.../audit.json at {RECORD_BASE}"
+        )
+    if doc["sanity_theorems"] != config.get("sanity_theorems"):
+        raise RecordRefused(f"sanity_theorems differ from audit.json at {RECORD_BASE}")
+
+
+def _own_run_family(doc: dict[str, Any], run_dir: Path, cache_root: Path) -> str:
+    """The run's family, once it is a run of this cache: `<cache>/audit/runs/<family>/<stamp>`."""
+    family = doc.get("family")
+    if not isinstance(family, str) or FAMILY.fullmatch(family) is None:
+        raise RecordRefused(f"family {family!r} is not a family name")
+    if STAMP_NAME.fullmatch(run_dir.name) is None:
+        raise RecordRefused(f"{run_dir.name!r} is not a run stamp")
+    own = cache_root.resolve() / "audit" / "runs" / family / run_dir.name
+    if run_dir.resolve() != own:
+        raise RecordRefused(
+            f"{run_dir.name} is not a run of family {family} in this cache"
+        )
+    return family
+
+
+def _record_target(family: str, run_dir: Path, repo: Path) -> Path:
+    target = repo / "docs" / "audits" / family / "runs" / run_dir.name
+    if target.exists() or target.is_symlink():
+        raise RecordRefused(f"{target.relative_to(repo)} exists; never overwritten")
+    return target
+
+
+def _hostname() -> str:
+    return socket.gethostname()
+
+
+def _record_pairs(run_dir: Path) -> list[tuple[re.Pattern[str], str]]:
+    """Run directory and home as paths, then the hostname only where it stands alone."""
+    pairs = _pairs_for([(run_dir, "<run>"), (Path.home(), "~")])
+    host = _hostname()
+    if host:
+        alone = r"(?<![\w/-])" + re.escape(host) + r"(?![\w-])"
+        pairs.append((re.compile(alone), "<host>"))
+    return pairs
+
+
+def _c12_vocabulary(text: str) -> str:
+    """Keep only Lake's fixed lines; one line says how many others were withheld."""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    kept = [line for line in lines if C12_VOCABULARY.fullmatch(line)]
+    withheld = len(lines) - len(kept)
+    out = "".join(f"{line}\n" for line in kept)
+    return out + (f"[{withheld} lines withheld]\n" if withheld else "")
+
+
+def _cap_log(text: str) -> str:
+    """About 1 MiB of kept log data plus the marker line (R20); a multibyte character cut at a slice edge decodes to U+FFFD, a few bytes more.
+
+    The kept data is the first and last 512 KiB around a line counting the cut bytes.
+    """
+    data = text.encode("utf-8")
+    if len(data) <= RECORD_CAP:
+        return text
+    marker = f"[... {len(data) - RECORD_CAP} bytes cut ...]".encode()
+    joined = data[:RECORD_HALF] + b"\n" + marker + b"\n" + data[-RECORD_HALF:]
+    return joined.decode("utf-8", errors="replace")
+
+
+def _logged(check: dict[str, Any]) -> bool:
+    """A check's log is published only when it names its own `logs/<id>.log` (N7)."""
+    cid = check.get("id")
+    return cid in RECORD_LOGGED and check.get("log") == f"logs/{cid}.log"
+
+
+def _record_logs(
+    tmp: Path,
+    run_dir: Path,
+    doc: dict[str, Any],
+    pairs: list[tuple[re.Pattern[str], str]],
+) -> None:
+    """Copy the allow-listed logs the checks name; scrub, then cap."""
+    (tmp / "logs").mkdir()
+    for check in doc["checks"]:
+        if not _logged(check):
+            continue
+        path = run_dir / "logs" / f"{check['id']}.log"
+        text = _read_regular(path).decode("utf-8", errors="replace")
+        if check["id"] == "C12":
+            text = _c12_vocabulary(text)
+        (tmp / "logs" / path.name).write_text(
+            _cap_log(_scrub(text, pairs)), encoding="utf-8"
+        )
+
+
+def _dupskip_summary(doc: dict[str, Any]) -> dict[str, Any] | None:
+    """C10's own count and hash, read before its detail is redacted."""
+    c10 = [
+        c for c in doc["checks"] if c.get("id") == "C10" and c.get("status") == "pass"
+    ]
+    if not c10:
+        return None
+    counts, detail = c10[0].get("counts"), c10[0].get("detail")
+    count = counts.get("dupskips") if isinstance(counts, dict) else None
+    found = DUPSKIP_DETAIL.fullmatch(detail) if isinstance(detail, str) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0 or not found:
+        raise RecordRefused("C10 passed without a dupskips count and dupskip_sha256")
+    return {"count": count, "sha256": found[1]}
+
+
+def _manifest_summary(run_dir: Path) -> dict[str, Any] | None:
+    data = _read_optional(run_dir / MANIFEST)
+    if data is None:
+        return None
+    return {"sha256": hashlib.sha256(data).hexdigest(), "lines": len(data.splitlines())}
+
+
+def _redact_check(check: dict[str, Any]) -> dict[str, Any]:
+    """Only S0 and C1 to C4 publish text; every other check gets `<id>: <status>`."""
+    out = dict(check)
+    cid = check.get("id")
+    if cid not in RECORD_PUBLIC:
+        code = f"{cid}: {check.get('status')}"
+        out["detail"] = code
+        out["reason"] = code
+    if not _logged(check):
+        out["log"] = None
+    return out
+
+
+def _record_results(run_dir: Path, doc: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **doc,
+        "checks": [_redact_check(check) for check in doc["checks"]],
+        "dupskips": _dupskip_summary(doc),
+        "manifest": _manifest_summary(run_dir),
+    }
+
+
+def _record_into(tmp: Path, run_dir: Path, doc: dict[str, Any]) -> None:
+    pairs = _record_pairs(run_dir)
+    _record_logs(tmp, run_dir, doc, pairs)
+    hashes = _read_optional(run_dir / "exports.sha256")
+    if hashes is not None:
+        text = _scrub(hashes.decode("utf-8", errors="replace"), pairs)
+        (tmp / "exports.sha256").write_text(text, encoding="utf-8")
+    redacted = _scrub(_record_results(run_dir, doc), pairs)
+    (tmp / "results.json").write_text(json.dumps(redacted, indent=1) + "\n", "utf-8")
+
+
+def _set_modes(root: Path) -> None:
+    """Directories 0o755 and files 0o644, whatever the umask."""
+    for path in [root, *root.rglob("*")]:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def _record_copy(run_dir: Path, doc: dict[str, Any], target: Path) -> None:
+    """Claim the target with `mkdir` (it fails if it exists), build inside, undo on error."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.mkdir(target)
+    except FileExistsError as exc:
+        raise RecordRefused(f"{target.name} exists; never overwritten") from exc
+    try:
+        _record_into(target, run_dir, doc)
+        _set_modes(target)
+    except BaseException:
+        shutil.rmtree(target)
+        raise
+
+
+def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
+    """Copy a finished run of reviewed inputs into `docs/audits/<family>/runs/` (R20).
+
+    Only a run of this machine's own cache is recorded: `cache_root/audit/runs/<family>/`.
+    """
+    try:
+        doc = _load_results(run_dir)
+        family = _own_run_family(doc, run_dir, cache_root)
+        _refuse_unreviewed(doc, repo)
+        target = _record_target(family, run_dir, repo)
+        _record_copy(run_dir, doc, target)
+    except RecordRefused as exc:
+        print(f"audit-record: refused: {exc}", file=sys.stderr)
+        return 1
+    print(f"recorded {target.relative_to(repo)}")
+    return 0
+
+
+def _check_ids(text: str) -> set[str]:
+    return {part.strip() for part in text.split(",") if part.strip()}
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {value}")
+    return value
+
+
+def _positive_float(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive number, not {text!r}")
+    return value
+
+
+def _family_name(text: str) -> str:
+    if FAMILY.fullmatch(text) is None:
+        raise argparse.ArgumentTypeError(f"not a family name: {text!r}")
+    return text
+
+
+def _absolute_path(text: str) -> Path:
+    path = Path(text)
+    if not path.is_absolute():
+        raise argparse.ArgumentTypeError(f"must be an absolute path: {text!r}")
+    return path.resolve()
+
+
+def _resolved_path(text: str) -> Path:
+    return Path(text).resolve()
+
+
+def _refuse_record_misuse(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    others = (args.config, args.family, args.checks, args.jobs)
+    if args.pins or args.partial or any(value is not None for value in others):
+        parser.error("--record takes no other option")
+
+
+def _refuse_misuse(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Usage errors that argparse's types cannot see (exit 2)."""
+    if args.record is not None:
+        _refuse_record_misuse(parser, args)
+        return
+    if args.config is None and args.family is None:
+        parser.error("one of --config, --family or --record is required")
+    if args.pins and (args.partial or args.checks is not None or args.jobs is not None):
+        parser.error("--pins takes no --partial, --checks or --jobs")
+    if args.partial and any(
+        value is not None for value in (args.checks, args.jobs, args.cache_root)
+    ):
+        parser.error(
+            "--partial only validates; it takes no --checks, --jobs or --cache-root"
+        )
+    if args.checks is not None and not args.checks:
+        parser.error("--checks needs at least one check id")
+    try:
+        plan_checks(args.checks)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
+def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="audit_external", description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--config", type=Path, help="path to audit.json")
+    source.add_argument(
+        "--family", type=_family_name, help="audits/<family>/audit.json in this repo"
+    )
+    parser.add_argument(
+        "--partial",
+        action="store_true",
+        help="only validate a partial audit.json; run nothing",
+    )
+    parser.add_argument(
+        "--pins",
+        action="store_true",
+        help="S0, fetch and closure only: print the pins, draft missing targets",
+    )
+    parser.add_argument(
+        "--record",
+        type=_resolved_path,
+        metavar="RUN_DIR",
+        help="record a finished run into docs/audits/<family>/runs/",
+    )
+    parser.add_argument("--checks", type=_check_ids, help="comma-separated check ids")
+    parser.add_argument("--jobs", type=_positive_int, help="C10 worker limit")
+    parser.add_argument("--timeout-scale", type=_positive_float, default=3.0)
+    parser.add_argument(
+        "--cache-root", type=_absolute_path, help="default ~/.cache/math-proofs"
+    )
+    args = parser.parse_args(argv)
+    _refuse_misuse(parser, args)
+    return args
+
+
+def _default_cache_root() -> Path:
+    return (Path.home() / ".cache" / "math-proofs").resolve()
+
+
+def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
+    cache_root = args.cache_root or _default_cache_root()
+    tool_pins = None
+    if not args.pins:
+        tool_pins = load_tools(REPO_ROOT / "audits" / "tools.json", _toolchain(cfg))
+    (cache_root / "audit-tools").mkdir(parents=True, exist_ok=True)
+    return Ctx(
+        cfg=cfg,
+        run_dir=new_run_dir(cache_root, cfg.family),
+        cache_root=cache_root,
+        tools={},
+        closure={},
+        results=[],
+        jobs=args.jobs,
+        timeout_scale=args.timeout_scale,
+        pins=tool_pins,
+        repo_root=REPO_ROOT,
+    )
+
+
+def _record_main(run_dir: Path, cache_root: Path | None) -> int:
+    try:
+        return record(run_dir, REPO_ROOT, cache_root or _default_cache_root())
+    except OSError as exc:
+        print(f"audit-record: {exc}", file=sys.stderr)
+        return 3
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    if args.record is not None:
+        return _record_main(args.record, args.cache_root)
+    config_path = args.config or REPO_ROOT / "audits" / args.family / "audit.json"
+    try:
+        cfg = load_config(config_path, partial=args.partial or args.pins)
+    except ConfigError as exc:
+        print(f"audit_external: {exc}", file=sys.stderr)
+        return 2
+    if args.partial:
+        return 0
+    try:
+        ctx = _make_ctx(args, cfg)
+    except ConfigError as exc:
+        print(f"audit_external: {exc}", file=sys.stderr)
+        return 2
+    except (SetupError, OSError) as exc:
+        print(f"audit: {cfg.family}: setup: {exc}", file=sys.stderr)
+        return 3
+    if args.pins:
+        return pins(ctx)
+    try:
+        _collect_meta(ctx, config_path)
+    except SetupError as exc:
+        print(f"audit: {cfg.family}: setup: {exc}", file=sys.stderr)
+        return 3
+    with _term_as_interrupt():
+        return run_audit(ctx, plan_checks(args.checks), subset=args.checks is not None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1634,6 +1634,60 @@ class OrphanTests(StructureCase):
         self.track("scripts/CheckProofs.lean")
         self.assertEqual(self.findings(), [])
 
+    def audit_sanity(self, text: str = "", audit: str | None = None) -> list[str]:
+        """Track audits/x/Sanity.lean; `audit` is audit.json's text (default: references it)."""
+        self.project("euclid")
+        self.write("audits/x/Sanity.lean", text)
+        self.track("audits/x/Sanity.lean")
+        if audit is None:
+            audit = '{"sanity": "audits/x/Sanity.lean"}'
+        if audit:
+            self.write("audits/x/audit.json", audit)
+            self.track("audits/x/audit.json")
+        return self.findings()
+
+    def test_audit_sanity_file_is_exempt(self) -> None:
+        self.assertEqual(self.audit_sanity(), [])
+
+    def test_audit_sanity_with_a_forbidden_token_fails(self) -> None:
+        self.assertEqual(
+            self.audit_sanity("theorem t : True := by native_decide\n"),
+            ["audits/x/Sanity.lean:1: forbidden token native_decide"],
+        )
+
+    def test_unreferenced_audit_sanity_fails(self) -> None:
+        for audit in ('{"sanity": "audits/y/Sanity.lean"}', "{}", ""):
+            with self.subTest(audit=audit):
+                found = self.audit_sanity(audit=audit)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("audits/x/Sanity.lean", found[0])
+                self.assertIn("audit.json", found[0])
+
+    def test_unparsable_audit_json_fails(self) -> None:
+        for audit in ("{not json", "[]", '{"sanity": 3}'):
+            with self.subTest(audit=audit):
+                found = self.audit_sanity(audit=audit)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("audit.json", found[0])
+
+    def test_other_audit_lean_fails(self) -> None:
+        self.project("euclid")
+        self.write("audits/x/Other.lean")
+        self.track("audits/x/Other.lean")
+        self.assertIn(self.orphan("audits/x/Other.lean"), self.findings())
+
+    def test_nested_audit_sanity_fails(self) -> None:
+        self.project("euclid")
+        self.write("audits/x/y/Sanity.lean")
+        self.track("audits/x/y/Sanity.lean")
+        self.assertIn(self.orphan("audits/x/y/Sanity.lean"), self.findings())
+
+    def test_audit_sanity_outside_audits_fails(self) -> None:
+        self.project("euclid")
+        self.write("docs/x/Sanity.lean")
+        self.track("docs/x/Sanity.lean")
+        self.assertIn(self.orphan("docs/x/Sanity.lean"), self.findings())
+
     def test_other_script_lean_fails(self) -> None:
         self.project("euclid")
         self.write("scripts/Other.lean")

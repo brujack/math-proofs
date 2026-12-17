@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -158,6 +158,55 @@ check-proofs:
 .NOTPARALLEL:
 fidelity:
 	$(NOGIT) bash scripts/fidelity.sh . $(LIB)
+
+# External proof audits (spec 2026-12-16-external-proof-audit-design). Values travel in the
+# environment, never in the recipe text, so the shell never parses them (as for the workflow
+# names above). Each recipe validates its values before use and refuses a bad one: FAMILY is
+# lowercase letters, digits and hyphens, JOBS (when set) a positive integer, CHECKS (when set)
+# upper-case letters, digits and commas, RUN no single quote or newline. CHECKS and JOBS reach the
+# tool only when set.
+audit audit-pins: export FAMILY := $(FAMILY)
+audit: export CHECKS := $(CHECKS)
+audit: export JOBS := $(JOBS)
+audit-record: export RUN := $(RUN)
+audit:
+	@[[ -n "$$FAMILY" ]] || { printf 'make audit: FAMILY=<family> is required (e.g. FAMILY=beal-385)\n' >&2; exit 1; }; \
+	[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit: FAMILY must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 1; }; \
+	[[ -z "$$JOBS" || "$$JOBS" =~ ^[1-9][0-9]*$$ ]] || { printf 'make audit: JOBS must be a positive integer\n' >&2; exit 1; }; \
+	[[ -z "$$CHECKS" || "$$CHECKS" =~ ^[A-Z0-9,]+$$ ]] || { printf 'make audit: CHECKS must match ^[A-Z0-9,]+$$ (e.g. CHECKS=C1,C4)\n' >&2; exit 1; }; \
+	args=(--family "$$FAMILY"); \
+	if [[ -n "$$CHECKS" ]]; then args+=(--checks "$$CHECKS"); fi; \
+	if [[ -n "$$JOBS" ]]; then args+=(--jobs "$$JOBS"); fi; \
+	$(NOGIT) python3 scripts/audit_external.py "$${args[@]}"
+
+audit-pins:
+	@[[ -n "$$FAMILY" ]] || { printf 'make audit-pins: FAMILY=<family> is required (e.g. FAMILY=beal-385)\n' >&2; exit 1; }; \
+	[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit-pins: FAMILY must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 1; }; \
+	$(NOGIT) python3 scripts/audit_external.py --pins --family "$$FAMILY"
+
+audit-record:
+	@[[ -n "$$RUN" ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }; \
+	[[ "$$RUN" != *"'"* && "$$RUN" != *$$'\n'* ]] || { printf 'make audit-record: RUN must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	$(NOGIT) python3 scripts/audit_external.py --record "$$RUN"
+
+audit-site:
+	$(NOGIT) python3 scripts/render_audit_site.py publish
+
+# Run directories are <AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>. The stamps sort
+# lexically, so the newest three per family are the last three. Every family is pruned.
+AUDIT_CACHE ?= $(HOME)/.cache/math-proofs
+audit-prune:
+	@runs_root='$(AUDIT_CACHE)/audit/runs'; \
+	if [[ ! -d "$$runs_root" ]]; then printf 'audit-prune: %s does not exist, nothing to prune\n' "$$runs_root"; exit 0; fi; \
+	for family_dir in "$$runs_root"/*/; do \
+		[[ -d "$$family_dir" ]] || continue; \
+		mapfile -t old < <(find "$$family_dir" -mindepth 1 -maxdepth 1 -type d | sort -r | tail -n +4); \
+		for run in "$${old[@]}"; do \
+			[[ -n "$$run" ]] || continue; \
+			printf 'audit-prune: deleting %s\n' "$$run"; \
+			rm -rf -- "$$run" || exit 1; \
+		done; \
+	done
 
 test: lint test-hooks test-python fidelity build check-proofs
 

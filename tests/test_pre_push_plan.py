@@ -134,6 +134,14 @@ class PlannerTable(unittest.TestCase):
         cases: list[tuple[str, list[str], list[str]]] = [
             ("docs only", ["docs/notes.md"], ["stage1"]),
             ("license", ["LICENSE"], ["stage1"]),
+            ("audit config", ["audits/beal-385/audit.json"], ["stage1"]),
+            ("audit targets", ["audits/beal-385/beal.targets.txt"], ["stage1"]),
+            (
+                "audit sanity",
+                ["audits/beal-385/Sanity.lean"],
+                ["stage1", "check-proofs"],
+            ),
+            ("audit json outside audits", ["other/audit.json"], []),
             (
                 "lakefile",
                 ["lakefile.toml"],

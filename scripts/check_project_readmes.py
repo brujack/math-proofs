@@ -21,6 +21,7 @@ Standard library only.
 
 import argparse
 import bisect
+import fnmatch
 import json
 import logging
 import os
@@ -264,6 +265,9 @@ MATHLIB_REV_RE = re.compile(r"[0-9a-f]{40}")
 # orphan rule: the fixtures hold deliberate probes and CheckProofs.lean is the gate's own.
 ORPHAN_EXEMPT_PREFIX = "tests/fixtures/"
 ORPHAN_EXEMPT_FILES = frozenset({"scripts/CheckProofs.lean"})
+# An external audit's sanity file is checked by `make audit` (C4), never by a library
+# build. Exactly one directory level between `audits/` and the file.
+ORPHAN_EXEMPT_GLOB = "audits/*/Sanity.lean"
 
 
 def _lib_findings(
@@ -707,6 +711,13 @@ def _plain_identifier_findings(root: Path, libs: list[tuple[str, str]]) -> list[
     return findings
 
 
+def _is_audit_sanity(path: str) -> bool:
+    """`fnmatch`'s `*` crosses `/`, so the segment count is checked as well."""
+    return path.count("/") == ORPHAN_EXEMPT_GLOB.count("/") and fnmatch.fnmatchcase(
+        path, ORPHAN_EXEMPT_GLOB
+    )
+
+
 def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     challenges = challenge_names(libs)
     return [
@@ -715,6 +726,7 @@ def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
         for path in _tracked_lean_files(root)
         if not path.startswith(ORPHAN_EXEMPT_PREFIX)
         and path not in ORPHAN_EXEMPT_FILES
+        and not _is_audit_sanity(path)
         and not any(_in_library(path, lib, src, challenges) for lib, src in libs)
     ]
 
@@ -754,12 +766,39 @@ def _token_findings(root: Path, path: str) -> list[str]:
     ]
 
 
+def _audit_sanity_files(root: Path) -> list[str]:
+    return [path for path in _tracked_lean_files(root) if _is_audit_sanity(path)]
+
+
 def _token_scan(root: Path, libs: list[tuple[str, str]]) -> list[str]:
+    """Forbidden tokens in every library file and every audit `Sanity.lean`: the
+    orphan exemption must not take a file out of the scan."""
     return [
         finding
-        for path in _library_files(root, libs)
+        for path in _library_files(root, libs) + _audit_sanity_files(root)
         for finding in _token_findings(root, path)
     ]
+
+
+def _sanity_reference_findings(root: Path) -> list[str]:
+    """Each tracked `audits/<family>/Sanity.lean` is named by that family's
+    `audit.json` `sanity` field; an absent, unparsable or non-matching one is a finding."""
+    findings = []
+    for path in _audit_sanity_files(root):
+        shown = _printable(path)
+        audit = path.removesuffix("Sanity.lean") + "audit.json"
+        try:
+            data = json.loads((root / audit).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as err:
+            findings.append(
+                f"{shown}: cannot read {_printable(audit)} to confirm it: {err}"
+            )
+            continue
+        if not isinstance(data, dict) or data.get("sanity") != path:
+            findings.append(
+                f"{shown}: not named by the `sanity` field of {_printable(audit)}"
+            )
+    return findings
 
 
 MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
@@ -928,6 +967,7 @@ def check_structure(
         + _plain_identifier_findings(root, libs)
         + _orphan_findings(root, libs)
         + _token_scan(root, libs)
+        + _sanity_reference_findings(root)
         + _require_findings(root)
     )
 

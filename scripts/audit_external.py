@@ -1978,13 +1978,13 @@ class Evidence:
         return rel
 
 
-def _pristine_sandbox(ctx: Ctx, writable: tuple[str, ...]) -> Sandbox:
+def _tree_sandbox(ctx: Ctx, tree: str, writable: tuple[str, ...]) -> Sandbox:
     return Sandbox(
         run_dir=ctx.run_dir,
         tools_dir=ctx.cache_root / "audit-tools",
         elan_dir=ctx.elan_dir or Path.home() / ".elan",
         writable=writable,
-        overlay_tree="pristine",
+        overlay_tree=tree,
         scope=ctx.scope,
     )
 
@@ -2002,12 +2002,14 @@ def _not_run_reason(proc: Proc) -> str | None:
     return None
 
 
-def _run_in_pristine(ctx: Ctx, cmd: list[str], step: Step, evidence: Evidence) -> Proc:
-    """Run cmd in `/w/pristine`; a step that did not run to completion is a ToolError."""
+def _run_in_tree(
+    ctx: Ctx, cmd: list[str], step: Step, evidence: Evidence, tree: str = "pristine"
+) -> Proc:
+    """Run cmd in `/w/<tree>`; a step that did not run to completion is a ToolError."""
     proc = run_sandboxed(
         cmd,
-        cwd_inside="/w/pristine",
-        sandbox=_pristine_sandbox(ctx, step.writable),
+        cwd_inside=f"/w/{tree}",
+        sandbox=_tree_sandbox(ctx, tree, step.writable),
         timeout=step.timeout,
         label=step.label,
     )
@@ -2072,7 +2074,7 @@ def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
     if len(modules) != len(cmps):
         raise SetupError("a comparator has no challenge_module")
     step = Step("c3build", C3_WRITABLE, BUILD_TIMEOUT)
-    proc = _run_in_pristine(
+    proc = _run_in_tree(
         ctx, ["lake", "-f", LAKEFILE, "build", *modules], step, evidence
     )
     if proc.truncated_bytes:
@@ -2128,7 +2130,7 @@ def _c3_export(
     cmd = _export_cmd(ctx, cmp, f"/w/{rel}")
     counts, evidence = scratch
     step = Step(f"c3export{index}", C3_WRITABLE, BUILD_TIMEOUT)
-    proc = _run_in_pristine(ctx, cmd, step, evidence)
+    proc = _run_in_tree(ctx, cmd, step, evidence)
     path = ctx.run_dir / rel
     _require_exit_zero(proc, f"{cmp.name}: lean4export")
     if path.is_symlink() or not path.is_file():
@@ -2275,7 +2277,7 @@ def _c4_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     _sanity_rules(text, expected)
     cmd = ["lake", "-f", LAKEFILE, "env", "lean", SANITY_FILE]
     step = Step("c4sanity", C4_WRITABLE, SANITY_TIMEOUT)
-    proc = _run_in_pristine(ctx, cmd, step, evidence)
+    proc = _run_in_tree(ctx, cmd, step, evidence)
     if proc.truncated_bytes:
         raise ToolError("c4sanity: output truncated, results cannot be judged")
     _require_exit_zero(proc, f"lean {SANITY_FILE}")
@@ -2291,6 +2293,183 @@ def _c4_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
 def check_c4(ctx: Ctx) -> CheckResult:
     """C4 (R10): `Sanity.lean` compiles and each sanity theorem uses permitted axioms only."""
     return _run_check(ctx, ("C4", "sanity theorems"), _c4_rules)
+
+
+SOL_BUILD = Path("sol") / ".lake" / "build"
+PREP_WRITABLE = ("sol/.lake/config",)
+C5_WRITABLE = ("sol/.lake/build",)
+PREP_TIMEOUT = 3600.0
+BUILD_PATH_CHARS = re.compile(r"[A-Za-z0-9_./-]+", re.ASCII)
+MANIFEST = "manifest.txt"
+OLEAN_DIR = "lib/lean/"
+HASH_HEX = 64
+C6_TOKENS: tuple[str, ...] = (
+    "axiom",
+    "sorry",
+    "admit",
+    "native_decide",
+    "implemented_by",
+    "extern",
+    "ofReduceBool",
+    "skipKernelTC",
+    "run_cmd",
+    "initialize",
+    "IO.",
+    "unsafe",
+    "decide +kernel",
+)
+C6_PATTERNS = {
+    "IO.": re.compile(r"(?<![\w'])IO\."),
+    "decide +kernel": re.compile(r"(?<![\w'])decide\s+\+kernel(?![\w'])"),
+}
+
+
+def prep_sol(ctx: Ctx) -> None:
+    """The trusted prep step (R16): `lake env true` in `sol/`, `.lake/config` writable."""
+    evidence = Evidence()
+    try:
+        step = Step("prep", PREP_WRITABLE, PREP_TIMEOUT)
+        cmd = ["lake", "-f", LAKEFILE, "env", "true"]
+        _require_exit_zero(_run_in_tree(ctx, cmd, step, evidence, "sol"), "prep")
+    finally:
+        evidence.write(ctx, "prep")
+
+
+def _build_files(build: Path) -> list[str]:
+    """Relative paths of every regular file under `build`; symlinks and specials refused."""
+    files: list[str] = []
+    pending = [(build, "")]
+    while pending:
+        folder, prefix = pending.pop()
+        with os.scandir(folder) as entries:
+            found = sorted(entries, key=lambda e: e.name)
+        for entry in found:
+            rel = prefix + entry.name
+            if BUILD_PATH_CHARS.fullmatch(rel) is None:
+                raise SetupError(
+                    f"build path has a character outside A-Za-z0-9_./-: {rel!r}"
+                )
+            if entry.is_symlink():
+                raise SetupError(f"build entry {rel} is a symlink")
+            if entry.is_dir(follow_symlinks=False):
+                pending.append((Path(entry.path), rel + "/"))
+            elif entry.is_file(follow_symlinks=False):
+                files.append(rel)
+            else:
+                raise SetupError(f"build entry {rel} is not a regular file")
+    return sorted(files)
+
+
+def _hash_build(build: Path) -> dict[str, str]:
+    """`{path: sha256}` of every regular file under `build`; an absent build is a SetupError."""
+    try:
+        return {rel: _file_sha256(build / rel) for rel in _build_files(build)}
+    except FileNotFoundError as exc:
+        raise SetupError(f"{build.name} cannot be read: {exc.strerror}") from exc
+
+
+def _built_modules(paths: Sequence[str]) -> set[str]:
+    return {
+        p[len(OLEAN_DIR) : -len(".olean")].replace("/", ".")
+        for p in paths
+        if p.startswith(OLEAN_DIR) and p.endswith(".olean")
+    }
+
+
+def _manifest_text(hashes: dict[str, str]) -> str:
+    return "".join(f"{hashes[rel]}  {rel}\n" for rel in sorted(hashes))
+
+
+def _c5_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    step = Step("c5build", C5_WRITABLE, BUILD_TIMEOUT)
+    cmd = ["lake", "-f", LAKEFILE, "build", "--wfail", SOLUTION_LIB]
+    proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
+    _require_exit_zero(proc, "solution build")
+    hashes = _hash_build(ctx.run_dir / SOL_BUILD)
+    built = _built_modules(list(hashes))
+    counts["modules"], counts["files"] = len(built), len(hashes)
+    if built != set(ctx.closure):
+        gap = sorted(built ^ set(ctx.closure))[:5]
+        raise SetupError(f"built modules differ from the closure: {', '.join(gap)}")
+    if len(built) != ctx.cfg.expected_modules:
+        raise SetupError(
+            f"{len(built)} modules built, expected_modules is {ctx.cfg.expected_modules}"
+        )
+    data = _manifest_text(hashes).encode("ascii")
+    _write(ctx.run_dir / MANIFEST, data)
+    return f"manifest_sha256 {hashlib.sha256(data).hexdigest()}"
+
+
+def check_c5(ctx: Ctx) -> CheckResult:
+    """C5 (R4, R16, R26): build the solution; the built set is the closure; write the manifest."""
+    return _run_check(ctx, ("C5", "solution build"), _c5_rules)
+
+
+def _manifest_hashes(ctx: Ctx) -> dict[str, str]:
+    text = _read_bytes(ctx.run_dir, [MANIFEST]).decode("ascii")
+    hashes: dict[str, str] = {}
+    for line in text.splitlines():
+        digest, sep, rel = (
+            line[:HASH_HEX],
+            line[HASH_HEX : HASH_HEX + 2],
+            line[HASH_HEX + 2 :],
+        )
+        if sep != "  " or not rel or rel in hashes:
+            raise SetupError(f"malformed manifest line {line[:80]!r}")
+        hashes[rel] = digest
+    if not hashes:
+        raise SetupError(f"{MANIFEST} is empty")
+    return hashes
+
+
+def verify_manifest(ctx: Ctx) -> str | None:
+    """None when `sol/.lake/build` re-hashes to `manifest.txt`, else the first difference."""
+    try:
+        want = _manifest_hashes(ctx)
+        got = _hash_build(ctx.run_dir / SOL_BUILD)
+    except (SetupError, OSError, UnicodeDecodeError) as exc:
+        return str(exc)
+    for rel in sorted(want.keys() | got.keys()):
+        if rel not in got:
+            return f"{rel} was removed after C5"
+        if rel not in want:
+            return f"{rel} was added after C5"
+        if want[rel] != got[rel]:
+            return f"{rel} changed after C5"
+    return None
+
+
+def _count_tokens(code: str) -> dict[str, int]:
+    counts = {}
+    for token in C6_TOKENS:
+        pattern = C6_PATTERNS.get(token) or re.compile(
+            rf"(?<![\w']){re.escape(token)}(?![\w'])"
+        )
+        counts[token] = len(pattern.findall(code))
+    return counts
+
+
+def _scan_module(ctx: Ctx, name: str) -> dict[str, int]:
+    names = name.split(".")
+    names[-1] += ".lean"
+    text = _read_bytes(ctx.run_dir / "sol", names).decode("utf-8", errors="replace")
+    try:
+        return _count_tokens(_blank_comments_and_strings(text))
+    except SetupError as exc:
+        raise SetupError(f"{name}: {exc}") from exc
+
+
+def check_c6(ctx: Ctx) -> CheckResult:
+    """C6: information only. Count the spec's tokens in the closure; never a fail."""
+    started = time.monotonic()
+    totals = dict.fromkeys(C6_TOKENS, 0)
+    try:
+        for name in sorted(ctx.closure):
+            for token, number in _scan_module(ctx, name).items():
+                totals[token] += number
+    except (SetupError, OSError) as exc:
+        return _finish(("C6", "source scan"), started, str(exc), totals, "error")
+    return _finish(("C6", "source scan"), started, "", totals)
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

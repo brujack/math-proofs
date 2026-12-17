@@ -4053,5 +4053,338 @@ class AppendExportHashTests(WorkspaceCase):
         )
 
 
+FAKE_SOL_LAKE = """#!/bin/sh
+printf 'LAKE %s :: %s\\n' "$PWD" "$*" >> "$FAKE_LAKE_LOG"
+case "$3" in
+  build) eval "$FAKE_BUILD_SCRIPT"; exit "${FAKE_BUILD_RC:-0}" ;;
+  env) exit "${FAKE_ENV_RC:-0}" ;;
+esac
+exit 1
+"""
+C5_MODULES = ("Beal.A", "Beal.B", "Beal.C")
+BUILD = ".lake/build"
+
+
+def build_script(modules: tuple[str, ...] = C5_MODULES, extra: str = "") -> str:
+    lines = []
+    for name in modules:
+        *dirs, leaf = name.split(".")
+        folder = f"{BUILD}/lib/lean/{'/'.join(dirs)}"
+        lines.append(
+            f"mkdir -p {folder}; printf 'olean %s' {name} > {folder}/{leaf}.olean"
+        )
+        lines.append(f"printf 'ilean' > {folder}/{leaf}.ilean")
+    return "\n".join(lines) + "\n" + extra
+
+
+class SolCase(WorkspaceCase):
+    """A fake lake that builds canned files into the bound sol/.lake/build."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        write_exec(self.bin / "bwrap", FAKE_EXPORT_BWRAP)
+        write_exec(self.bin / "lake", FAKE_SOL_LAKE)
+        for name in ("FAKE_BUILD_RC", "FAKE_ENV_RC"):
+            os.environ.pop(name, None)
+        os.environ["FAKE_W"] = str(self.run_dir)
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script()
+        (self.run_dir / "sol").mkdir()
+        audit_external._mount_points(self.run_dir, audit_external.SOL_MOUNTS)
+        self.cfg = dataclasses.replace(self.cfg, expected_modules=len(C5_MODULES))
+        self.closure = dict.fromkeys(C5_MODULES)
+
+    def ctx(self, **extra: Any) -> Any:
+        extra.setdefault("closure", self.closure)
+        return super().ctx(**extra)
+
+    def build(self) -> Path:
+        return self.run_dir / "sol" / ".lake" / "build"
+
+    def manifest(self) -> list[str]:
+        return (self.run_dir / "manifest.txt").read_text().splitlines()
+
+
+class PrepSolTests(SolCase):
+    def test_command_and_writable_set(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            audit_external.prep_sol(self.ctx())
+        call = spy.call_args
+        self.assertEqual(call.args[0], ["lake", "-f", "lakefile.toml", "env", "true"])
+        sb = call.kwargs["sandbox"]
+        self.assertEqual(sb.writable, ("sol/.lake/config",))
+        self.assertEqual(sb.overlay_tree, "sol")
+        self.assertEqual(call.kwargs["cwd_inside"], "/w/sol")
+
+    def test_recorded_bwrap_binds_only_the_config(self) -> None:
+        os.environ["FAKE_LOG"] = str(self.tmp / "bwrap.log")
+        write_exec(self.bin / "bwrap", FAKE_BWRAP)
+        audit_external.prep_sol(self.ctx())
+        argv = (self.tmp / "bwrap.log").read_text().splitlines()
+        binds = [v for v in flag_values(argv, "--bind") if "/.lake/" in v[1]]
+        self.assertEqual(
+            binds, [(f"{self.run_dir}/sol/.lake/config", "/w/sol/.lake/config")]
+        )
+
+    def test_nonzero_exit_is_a_setup_failure(self) -> None:
+        os.environ["FAKE_ENV_RC"] = "1"
+        with self.assertRaises(audit_external.SetupError):
+            audit_external.prep_sol(self.ctx())
+
+    def test_unstartable_sandbox_is_a_tool_error(self) -> None:
+        os.environ["FAKE_BWRAP_FAIL"] = "1"
+        write_exec(self.bin / "bwrap", FAKE_BWRAP)
+        with self.assertRaises(audit_external.ToolError):
+            audit_external.prep_sol(self.ctx())
+
+    def test_missing_tool_is_a_tool_error(self) -> None:
+        write_exec(self.bin / "lake", "#!/bin/sh\nexit 127\n")
+        with self.assertRaises(audit_external.ToolError):
+            audit_external.prep_sol(self.ctx())
+
+    def test_log_is_written(self) -> None:
+        audit_external.prep_sol(self.ctx())
+        self.assertTrue((self.run_dir / "logs" / "prep.log").is_file())
+
+
+class C5Tests(SolCase):
+    def c5(self, ctx: Any = None) -> Any:
+        return audit_external.check_c5(ctx or self.ctx())
+
+    def fails(self, regex: str) -> Any:
+        result = self.c5()
+        self.assertEqual((result.id, result.status), ("C5", "fail"), result.reason)
+        self.assertRegex(result.reason, regex)
+        return result
+
+    def test_clean_build_passes_with_counts(self) -> None:
+        result = self.c5()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts, {"modules": 3, "files": 6})
+
+    def test_command_and_writable_set(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            self.c5()
+        call = spy.call_args
+        self.assertEqual(
+            call.args[0],
+            ["lake", "-f", "lakefile.toml", "build", "--wfail", "AuditSolution"],
+        )
+        sb = call.kwargs["sandbox"]
+        self.assertEqual(sb.writable, ("sol/.lake/build",))
+        self.assertEqual(sb.overlay_tree, "sol")
+        self.assertEqual(call.kwargs["cwd_inside"], "/w/sol")
+
+    def test_manifest_is_sorted_with_one_olean_per_module(self) -> None:
+        self.c5()
+        lines = self.manifest()
+        paths = [line[66:] for line in lines]
+        self.assertEqual(paths, sorted(paths))
+        self.assertEqual(
+            [p for p in paths if p.endswith(".olean")],
+            [f"lib/lean/Beal/{m}.olean" for m in "ABC"],
+        )
+        first = lines[0]
+        digest = hashlib.sha256((self.build() / first[66:]).read_bytes()).hexdigest()
+        self.assertEqual(first[:66], digest + "  ")
+
+    def test_detail_carries_the_manifest_hash(self) -> None:
+        result = self.c5()
+        digest = hashlib.sha256(
+            (self.run_dir / "manifest.txt").read_bytes()
+        ).hexdigest()
+        self.assertIn(digest, result.detail)
+
+    def test_log_is_written(self) -> None:
+        self.assertEqual(self.c5().log, "logs/C5.log")
+
+    def test_924_modules_fail(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, expected_modules=925)
+        result = self.fails("925")
+        self.assertEqual(result.counts["modules"], 3)
+
+    def test_a_module_missing_from_the_build_fails(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(C5_MODULES[:2])
+        self.fails("Beal.C")
+
+    def test_an_extra_built_module_fails(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script((*C5_MODULES, "Beal.D"))
+        self.fails("Beal.D")
+
+    def test_deep_module_names_map_to_dotted_names(self) -> None:
+        mods = ("Beal.Sub.A", "Beal.B")
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(mods)
+        self.cfg = dataclasses.replace(self.cfg, expected_modules=2)
+        result = self.c5(self.ctx(closure=dict.fromkeys(mods)))
+        self.assertEqual(result.status, "pass", result.reason)
+
+    def test_a_path_with_a_space_fails(self) -> None:
+        extra = f"printf x > '{BUILD}/lib/lean/Beal/a b.trace'\n"
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(extra=extra)
+        self.fails("character")
+        self.assertFalse((self.run_dir / "manifest.txt").exists())
+
+    def test_a_path_with_a_newline_fails(self) -> None:
+        extra = f"printf x > \"{BUILD}/lib/lean/Beal/$(printf 'a\\nb').trace\"\n"
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(extra=extra)
+        self.fails("character")
+
+    def test_a_directory_with_a_bad_name_fails(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(
+            extra=f"mkdir '{BUILD}/we ird'\n"
+        )
+        self.fails("character")
+
+    def test_a_symlink_fails(self) -> None:
+        extra = f"ln -s /etc/hostname {BUILD}/lib/lean/Beal/link.trace\n"
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(extra=extra)
+        self.fails("symlink")
+
+    def test_a_symlinked_directory_fails(self) -> None:
+        extra = f"ln -s /etc {BUILD}/linkdir\n"
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(extra=extra)
+        self.fails("symlink")
+
+    def test_a_fifo_fails(self) -> None:
+        extra = f"mkfifo {BUILD}/lib/lean/Beal/pipe.trace\n"
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(extra=extra)
+        self.fails("not a regular file")
+
+    def test_build_failure_fails(self) -> None:
+        os.environ["FAKE_BUILD_RC"] = "1"
+        self.fails("exited 1")
+
+    def test_a_bwrap_that_does_not_start_is_an_error(self) -> None:
+        os.environ["FAKE_BWRAP_FAIL"] = "1"
+        write_exec(self.bin / "bwrap", FAKE_BWRAP)
+        result = self.c5()
+        self.assertEqual((result.id, result.status), ("C5", "error"))
+
+    def test_an_empty_build_fails(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = ":"
+        self.fails("Beal")
+
+
+class VerifyManifestTests(SolCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.assertEqual(audit_external.check_c5(self.ctx()).status, "pass")
+
+    def verify(self) -> str | None:
+        return audit_external.verify_manifest(self.ctx())
+
+    def test_untouched_build_verifies(self) -> None:
+        self.assertIsNone(self.verify())
+
+    def test_a_changed_byte_is_named(self) -> None:
+        path = self.build() / "lib/lean/Beal/B.olean"
+        data = bytearray(path.read_bytes())
+        data[0] ^= 1
+        path.write_bytes(bytes(data))
+        self.assertIn("lib/lean/Beal/B.olean", self.verify() or "")
+
+    def test_an_added_file_is_named(self) -> None:
+        (self.build() / "lib/lean/Beal/new.trace").write_bytes(b"x")
+        self.assertIn("lib/lean/Beal/new.trace", self.verify() or "")
+
+    def test_a_removed_file_is_named(self) -> None:
+        (self.build() / "lib/lean/Beal/A.ilean").unlink()
+        self.assertIn("lib/lean/Beal/A.ilean", self.verify() or "")
+
+    def test_a_planted_symlink_is_reported(self) -> None:
+        (self.build() / "lib/lean/Beal/A.ilean").unlink()
+        os.symlink("/etc/hostname", self.build() / "lib/lean/Beal/A.ilean")
+        self.assertIn("symlink", self.verify() or "")
+
+    def test_a_missing_manifest_is_reported(self) -> None:
+        (self.run_dir / "manifest.txt").unlink()
+        self.assertIn("manifest.txt", self.verify() or "")
+
+    def test_an_empty_manifest_is_reported(self) -> None:
+        (self.run_dir / "manifest.txt").write_bytes(b"")
+        self.assertIsNotNone(self.verify())
+
+
+C6_SOURCE = """import Mathlib
+theorem t : True := by
+  sorry
+-- axiom in a comment, sorry sorry
+/- admit /- nested sorry -/ still comment unsafe -/
+def s : String := "native_decide extern IO. sorry"
+axiom bad : False
+@[extern "c"] opaque f : Nat
+@[implemented_by g] def h := 1
+unsafe def u := 1
+run_cmd pure ()
+initialize x : IO.Ref Nat <- IO.mkRef 0
+example : 1 = 1 := by decide +kernel
+#print Lean.ofReduceBool
+def skipKernelTC := 0
+sorryAx myaxiom IO
+"""
+
+
+class C6Tests(SolCase):
+    def put(self, name: str, text: str) -> None:
+        *dirs, leaf = name.split(".")
+        path = self.run_dir.joinpath("sol", *dirs, leaf + ".lean")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def setUp(self) -> None:
+        super().setUp()
+        for name in C5_MODULES:
+            self.put(name, "")
+
+    def test_counts_whole_tokens_outside_comments_and_strings(self) -> None:
+        self.put("Beal.A", C6_SOURCE)
+        result = audit_external.check_c6(self.ctx())
+        self.assertEqual((result.id, result.status, result.reason), ("C6", "pass", ""))
+        self.assertEqual(
+            result.counts,
+            {
+                "axiom": 1,
+                "sorry": 1,
+                "admit": 0,
+                "native_decide": 0,
+                "implemented_by": 1,
+                "extern": 1,
+                "ofReduceBool": 1,
+                "skipKernelTC": 1,
+                "run_cmd": 1,
+                "initialize": 1,
+                "IO.": 2,
+                "unsafe": 1,
+                "decide +kernel": 1,
+            },
+        )
+
+    def test_counts_sum_over_the_closure(self) -> None:
+        self.put("Beal.A", "axiom a : False\n")
+        self.put("Beal.B", "axiom b : False\n")
+        self.assertEqual(audit_external.check_c6(self.ctx()).counts["axiom"], 2)
+
+    def test_never_fails_on_found_tokens(self) -> None:
+        self.put("Beal.C", "axiom a : False\nsorry\nunsafe\n")
+        self.assertEqual(audit_external.check_c6(self.ctx()).status, "pass")
+
+    def test_runs_no_lean(self) -> None:
+        audit_external.check_c6(self.ctx())
+        self.assertEqual(self.lake_calls(), [])
+
+    def test_identifier_substrings_do_not_count(self) -> None:
+        self.put("Beal.A", "def axiomatic := 1\ndef my_sorry := 2\ndef sorry' := 3\n")
+        counts = audit_external.check_c6(self.ctx()).counts
+        self.assertEqual(sum(counts.values()), 0)
+
+    def test_unreadable_closure_file_is_an_error_not_a_fail(self) -> None:
+        (self.run_dir / "sol" / "Beal" / "A.lean").unlink()
+        result = audit_external.check_c6(self.ctx())
+        self.assertEqual(result.status, "error")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1985,10 +1985,6 @@ class RealBwrapS0Tests(unittest.TestCase):
         self.assertEqual(proc.signal, 9, (proc.rc, proc.err))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # ---------------------------------------------------------------------------
 # Task 4: workspace setup and pinned tool builds (R2, R8, R14)
 # ---------------------------------------------------------------------------
@@ -2036,6 +2032,22 @@ BEAL_TOOLCHAIN = "leanprover/lean4:v4.34.1"
 TOOLCHAIN_DIR = "leanprover--lean4---v4.34.1"
 SRC_COMMIT = "d8a83e95f2784780115951f4e26343f0de305676"
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+
+
+def expected_lakefile(cfg: Any, lib: str, glob: str) -> dict[str, Any]:
+    return {
+        "name": "audit",
+        "defaultTargets": [lib],
+        "leanOptions": {"autoImplicit": False},
+        "require": [
+            {
+                "name": "mathlib",
+                "git": "https://github.com/leanprover-community/mathlib4",
+                "rev": cfg.mathlib_rev,
+            }
+        ],
+        "lean_lib": [{"name": lib, "globs": [glob]}],
+    }
 
 
 class WorkspaceCase(FakeToolCase):
@@ -2123,7 +2135,7 @@ class NewRunDirTests(WorkspaceCase):
         with self.assertRaisesRegex(audit_external.SetupError, "already exists"):
             audit_external.new_run_dir(self.cache, "beal-385", now=when)
 
-    def test_default_stamp_is_utc_and_unique_directories_differ(self) -> None:
+    def test_default_stamp_format(self) -> None:
         path = audit_external.new_run_dir(self.cache, "beal-385")
         self.assertRegex(path.name, r"^\d{8}T\d{6}Z$")
 
@@ -2190,6 +2202,38 @@ class FetchSrcTests(WorkspaceCase):
         with self.assertRaisesRegex(audit_external.SetupError, "exited 128"):
             audit_external.fetch_src(self.ctx())
 
+    def test_git_config_is_pinned_and_decoys_are_dropped(self) -> None:
+        for name in (
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_SSH_COMMAND",
+            "GIT_ASKPASS",
+        ):
+            os.environ[name] = "decoy"
+        os.environ["GIT_CONFIG_GLOBAL"] = "/decoy"
+        write_exec(
+            self.bin / "git",
+            '#!/bin/sh\nprintf "[%s][%s][%s][%s][%s][%s][%s]\\n" "$GIT_CONFIG_COUNT" '
+            '"$GIT_CONFIG_KEY_0" "$GIT_SSH_COMMAND" "$GIT_ASKPASS" "$GIT_CONFIG_NOSYSTEM" '
+            '"$GIT_CONFIG_GLOBAL" "$GIT_LFS_SKIP_SMUDGE" >> "$FAKE_GIT_LOG"\nexit 1\n',
+        )
+        with self.assertRaises(audit_external.SetupError):
+            audit_external.fetch_src(self.ctx())
+        self.assertEqual(
+            self.git_log.read_text().splitlines()[0],
+            "[][][][][1][/dev/null][1]",
+        )
+
+    def test_a_symlinked_subdir_is_refused(self) -> None:
+        elsewhere = self.tmp / "elsewhere"
+        (elsewhere / "ComparatorChallenges").mkdir(parents=True)
+        (self.run_dir / "src").mkdir()
+        (self.run_dir / "src" / "lean").symlink_to(elsewhere)
+        with self.assertRaisesRegex(audit_external.SetupError, "symlink"):
+            audit_external.copy_challenges(self.ctx())
+        with self.assertRaisesRegex(audit_external.SetupError, "symlink"):
+            audit_external.src_root(self.ctx())
+
     def test_missing_git_is_a_setup_error(self) -> None:
         (self.bin / "git").unlink()
         with (
@@ -2203,16 +2247,13 @@ class PristineTests(WorkspaceCase):
     def pristine(self) -> Path:
         return self.run_dir / "pristine"
 
+    def expected_lakefile(self, lib: str, glob: str | None = None) -> dict[str, Any]:
+        return expected_lakefile(self.cfg, lib, glob or f"{lib}.+")
+
     def test_generated_lakefile_is_ours_and_pins_mathlib(self) -> None:
         audit_external.write_pristine(self.ctx())
         doc = tomllib.loads((self.pristine() / "lakefile.toml").read_text())
-        (require,) = doc["require"]
-        self.assertEqual(require["name"], "mathlib")
-        self.assertEqual(require["rev"], self.cfg.mathlib_rev)
-        self.assertEqual(doc["leanOptions"], {"autoImplicit": False})
-        (lib,) = doc["lean_lib"]
-        self.assertEqual(lib["name"], "ComparatorChallenges")
-        self.assertEqual(doc["defaultTargets"], ["ComparatorChallenges"])
+        self.assertEqual(doc, self.expected_lakefile("ComparatorChallenges"))
 
     def test_toolchain_file_holds_the_audited_toolchain(self) -> None:
         audit_external.write_pristine(self.ctx())
@@ -2344,11 +2385,17 @@ class SolutionTests(WorkspaceCase):
         )
         self.assertEqual((sol / "lean-toolchain").read_text(), BEAL_TOOLCHAIN + "\n")
         doc = tomllib.loads((sol / "lakefile.toml").read_text())
-        (lib,) = doc["lean_lib"]
-        self.assertEqual(lib["name"], "AuditSolution")
-        self.assertEqual(lib["globs"], ["OAI.+"])
-        self.assertEqual(doc["require"][0]["rev"], self.cfg.mathlib_rev)
-        self.assertEqual(doc["leanOptions"], {"autoImplicit": False})
+        self.assertEqual(doc, expected_lakefile(self.cfg, "AuditSolution", "OAI.+"))
+
+    def test_root_package_name_matches_the_copied_manifest_root(self) -> None:
+        ctx = self.ctx_with_closure()
+        audit_external.write_pristine(ctx)
+        audit_external.make_sol(ctx)
+        names = [
+            tomllib.loads((self.run_dir / d / "lakefile.toml").read_text())["name"]
+            for d in ("pristine", "sol")
+        ]
+        self.assertEqual(names[0], names[1])
 
     def test_sandbox_mount_points_exist_under_sol(self) -> None:
         audit_external.make_sol(self.ctx_with_closure())
@@ -2385,6 +2432,13 @@ class SolutionTests(WorkspaceCase):
         os.mkfifo(victim)
         guard_hang(self)
         with self.assertRaisesRegex(audit_external.SetupError, "not a regular file"):
+            audit_external.make_sol(self.ctx_with_closure())
+
+    def test_a_symlinked_subdir_is_refused_by_make_sol(self) -> None:
+        moved = self.tmp / "moved"
+        self.src_root.rename(moved)
+        self.src_root.symlink_to(moved)
+        with self.assertRaisesRegex(audit_external.SetupError, "symlink"):
             audit_external.make_sol(self.ctx_with_closure())
 
     def test_missing_pristine_manifest_is_a_setup_error(self) -> None:
@@ -2602,6 +2656,18 @@ class BuildToolTests(WorkspaceCase):
             str(b),
         )
 
+    def test_the_lakefile_check_comes_before_any_dependency_clone(self) -> None:
+        tdir = self.key_dir(self.EXPORT)
+        manifest = {
+            "packages": [
+                {"type": "git", "name": "p", "url": "https://e.org/p", "rev": "1" * 40}
+            ]
+        }
+        self.tree(tdir.name, {"lake-manifest.json": json.dumps(manifest)})
+        with self.assertRaisesRegex(audit_external.SetupError, "lakefile.toml"):
+            audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertFalse(any("e.org/p" in c for c in self.git_calls()))
+
     def test_a_tool_with_only_a_lean_lakefile_is_refused(self) -> None:
         tdir = self.key_dir(self.EXPORT)
         self.tree(tdir.name, {"lakefile.lean": "import Lake\n"})
@@ -2628,3 +2694,7 @@ class BuildToolTests(WorkspaceCase):
             audit_external.build_tool(self.ctx(), "nanoda")
         with self.assertRaisesRegex(audit_external.SetupError, "tool pins"):
             audit_external.build_tool(self.ctx(pins=None), self.EXPORT)
+
+
+if __name__ == "__main__":
+    unittest.main()

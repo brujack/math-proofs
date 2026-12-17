@@ -1160,7 +1160,14 @@ def check_s0(ctx: S0Context) -> CheckResult:
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
-GIT_EXTRA_ENV = {"GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
+GIT_EXTRA_ENV = {
+    "GIT_LFS_SKIP_SMUDGE": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+}
+GIT_DROPPED_ENV = ("GIT_SSH_COMMAND", "GIT_ASKPASS")
+ROOT_PACKAGE = "audit"
 NET_TIMEOUT = 3600.0
 BUILD_TIMEOUT = 7200.0
 MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
@@ -1269,7 +1276,12 @@ def _mount_points(run_dir: Path, rels: tuple[str, ...]) -> None:
 
 
 def _git_free_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}
+    dropped = (*GIT_ENV, *GIT_DROPPED_ENV)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in dropped and not k.startswith("GIT_CONFIG")
+    }
     env.update(extra or {})
     return env
 
@@ -1317,7 +1329,7 @@ def write_pristine(ctx: Ctx) -> None:
     """The generated, non-executing part of `pristine/` plus the run's mount points."""
     cfg, root = ctx.cfg, ctx.run_dir / "pristine"
     _mount_points(ctx.run_dir, PRISTINE_MOUNTS)
-    text = _lakefile_text(cfg, "pristine", CHALLENGE_LIB, f"{CHALLENGE_LIB}.+")
+    text = _lakefile_text(cfg, ROOT_PACKAGE, CHALLENGE_LIB, f"{CHALLENGE_LIB}.+")
     _write(root / LAKEFILE, text.encode())
     _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
     if cfg.sanity is not None:
@@ -1325,12 +1337,23 @@ def write_pristine(ctx: Ctx) -> None:
         _write(root / "Sanity.lean", data)
 
 
+def src_root(ctx: Ctx) -> Path:
+    """The audited source root `src/<subdir>`, refusing a symlink at any component."""
+    current = ctx.run_dir / "src"
+    rel = "src"
+    for part in ctx.cfg.subdir.split("/"):
+        current = current / part
+        rel = f"{rel}/{part}"
+        _lstat_dir(current, rel)
+    return current
+
+
 def copy_challenges(ctx: Ctx) -> None:
     """Copy each comparator's pinned config and challenge from `src/` into `pristine/`."""
-    src_root = ctx.run_dir / "src" / ctx.cfg.subdir
+    root = src_root(ctx)
     for cmp in ctx.cfg.comparators:
         for rel in (cmp.config, cmp.challenge):
-            data = _read_bytes(src_root, rel.split("/"))
+            data = _read_bytes(root, rel.split("/"))
             _write(ctx.run_dir / "pristine" / rel, data)
 
 
@@ -1344,15 +1367,15 @@ def update_pristine(ctx: Ctx) -> None:
 def make_sol(ctx: Ctx) -> None:
     """`sol/`: the closure byte for byte, pristine's manifest, our toolchain and lakefile."""
     cfg, root = ctx.cfg, ctx.run_dir / "sol"
-    src_root = ctx.run_dir / "src" / cfg.subdir
+    source = src_root(ctx)
     for name in sorted(ctx.closure):
         names = name.split(".")
         names[-1] += ".lean"
-        _write(root.joinpath(*names), _read_bytes(src_root, names))
+        _write(root.joinpath(*names), _read_bytes(source, names))
     manifest = _read_bytes(ctx.run_dir / "pristine", ["lake-manifest.json"])
     _write(root / "lake-manifest.json", manifest)
     _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
-    text = _lakefile_text(cfg, "audit-solution", SOLUTION_LIB, f"{cfg.module_prefix}.+")
+    text = _lakefile_text(cfg, ROOT_PACKAGE, SOLUTION_LIB, f"{cfg.module_prefix}.+")
     _write(root / LAKEFILE, text.encode())
     _mount_points(ctx.run_dir, SOL_MOUNTS)
 
@@ -1443,14 +1466,14 @@ def _fresh_tool_source(
     if patch is not None:
         _apply_patch(tool_dir, patch)
     _write(tool_dir / "lean-toolchain", f"{_toolchain(ctx.cfg)}\n".encode())
-    packages = tool_dir / ".lake" / "packages"
-    packages.mkdir(parents=True, exist_ok=True)
-    for name, url, rev in _manifest_packages(tool_dir):
-        _clone_at(url, packages / name, rev)
     if not (tool_dir / LAKEFILE).is_file():
         raise SetupError(
             f"{tool_dir.name}: no {LAKEFILE} (lakefile.lean is never evaluated)"
         )
+    packages = tool_dir / ".lake" / "packages"
+    packages.mkdir(parents=True, exist_ok=True)
+    for name, url, rev in _manifest_packages(tool_dir):
+        _clone_at(url, packages / name, rev)
 
 
 def _build_in_sandbox(ctx: Ctx, tool_dir: Path, name: str) -> None:

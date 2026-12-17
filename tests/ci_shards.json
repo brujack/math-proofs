@@ -18,6 +18,7 @@
     "test_check_proofs_lean.py"
   ],
   "tooling-scripts": [
+    "test_audit_external.py",
     "test_check_project_readmes.py",
     "test_check_proofs.py",
     "test_ci_shards.py",

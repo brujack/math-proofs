@@ -1,0 +1,52 @@
+{
+  "family": "beal-385",
+  "repo": "https://github.com/openai/math.git",
+  "sha": "d8a83e95f2784780115951f4e26343f0de305676",
+  "subdir": "lean",
+  "module_prefix": "OAI",
+  "toolchain": "leanprover/lean4:v4.34.1",
+  "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "OAI.NumberTheory.Beal.GCD",
+    "OAI.NumberTheory.Beal.FermatLastTheorem"
+  ],
+  "expected_modules": 925,
+  "comparators": [
+    {
+      "name": "Beal",
+      "config": "ComparatorChallenges/Beal.json",
+      "config_sha256": "833ebaffa7f2758208d61b980113f846d72e624d54b4797a7fc01c23966b74a7",
+      "challenge": "ComparatorChallenges/Beal.lean",
+      "challenge_sha256": "2e4ed8b5901ee6ae39be335874d5e455a0984dd2009f9e2dc7e397e3d90424a9",
+      "challenge_module": "ComparatorChallenges.Beal",
+      "solution_module": "OAI.NumberTheory.Beal.GCD",
+      "theorem_names": [
+        "BealConjecture.beal_conjecture"
+      ],
+      "targets": "audits/beal-385/Beal.targets.txt",
+      "reference_challenge_export_sha256": "069d854b015e734eb57e9eb2bf24cc6dacb49819f247e54cc638c59dbb95ed24",
+      "reference_solution_export_sha256": "b9e4094e62b206f789effa8c2a3a107f9eb1ebe6e44747bee0fe480480b0ac85"
+    },
+    {
+      "name": "FermatLastTheorem",
+      "config": "ComparatorChallenges/FermatLastTheorem.json",
+      "config_sha256": "5a33a0d1ef05119c9b4f33d108780faaa210800847b289296f1f5db299bc948f",
+      "challenge": "ComparatorChallenges/FermatLastTheorem.lean",
+      "challenge_sha256": "0e961f67571a87990206274bfbbabd7b7c8a559b089b33cd29b3992a3abc8223",
+      "challenge_module": "ComparatorChallenges.FermatLastTheorem",
+      "solution_module": "OAI.NumberTheory.Beal.FermatLastTheorem",
+      "theorem_names": [
+        "OAI.NumberTheory.Beal.fermatLastTheorem"
+      ],
+      "targets": "audits/beal-385/FermatLastTheorem.targets.txt",
+      "reference_challenge_export_sha256": "cc06f4cb26e97de652d2eed8ae5b5ca278946b0c4b53a5d35682f52d2bb4497d",
+      "reference_solution_export_sha256": "5f1e6f05da1a521df8d139884c595243f3b5095ba95ff9b37433f0da27d9e287"
+    }
+  ],
+  "sanity": "audits/beal-385/Sanity.lean",
+  "sanity_theorems": []
+}

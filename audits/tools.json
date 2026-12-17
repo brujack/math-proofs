@@ -1,0 +1,14 @@
+{
+  "leanprover/lean4:v4.34.1": {
+    "lean4export": {
+      "url": "https://github.com/leanprover/lean4export",
+      "commit": "076e8e57707e813375e8f9da8bf989799ace9680"
+    },
+    "lean4lean": {
+      "url": "https://github.com/digama0/lean4lean",
+      "commit": "0048ed71e784ecb5344de3c056cc415e8564f016",
+      "patch": "audits/patches/lean4lean-dupskip.patch",
+      "patch_sha256": "c044280d95b9e108ed9c96113a4c99268954b5ed80b9036c1bd765740ab4a474"
+    }
+  }
+}

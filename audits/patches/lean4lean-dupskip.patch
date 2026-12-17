@@ -1,0 +1,35 @@
+diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
+index b54da43..92fa9b8 100644
+--- a/Lean4Lean/Replay.lean
++++ b/Lean4Lean/Replay.lean
+@@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
+ deriving instance BEq for RecursorVal
+ 
+ 
++/-- Identity of two constants for the duplicate skip: same kind, name, universe parameters,
++type and value. Only definitions and theorems are compared; anything else is never skipped. -/
++def sameDefnOrThm : ConstantInfo → ConstantInfo → Bool
++  | .defnInfo a, .defnInfo b =>
++    a.name == b.name && a.levelParams == b.levelParams && a.type == b.type &&
++      a.value == b.value && a.safety == b.safety
++  | .thmInfo a, .thmInfo b =>
++    a.name == b.name && a.levelParams == b.levelParams && a.type == b.type && a.value == b.value
++  | _, _ => false
+ 
+ mutual
+ /--
+@@ -182,6 +191,14 @@ partial def replayConstant (name : Name) : M Unit := do
+     replayConstants usedConstants
+     -- Check that this name is still pending: a mutual block may have taken care of it.
+     if (← get).pending.contains name then
++      -- dupskip: a definition or theorem the imports already hold, structurally identical,
++      -- is skipped (the module system realizes some auxiliary constants in several modules).
++      -- A same-named constant that differs in any field still goes to `addDecl` and fails.
++      if let some existing := (← get).env.find? name then
++        if sameDefnOrThm existing ci then
++          modify fun s => { s with pending := s.pending.erase name }
++          println! "dupskip: skipped identical duplicate {name}"
++          return
+       let addDeclAt (d : Declaration) :=
+         try addDecl d catch e => throw <| IO.userError s!"at {name}: {e.toString}"
+       match ci with

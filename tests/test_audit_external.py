@@ -801,5 +801,155 @@ class StdlibOnlyTests(unittest.TestCase):
         self.assertEqual(roots - set(sys.stdlib_module_names), {"yaml"})
 
 
+PROBE_LAWS = """module
+public import OAI.NumberTheory.Beal.ProbeCalculus.ProbeProducts
+public import OAI.NumberTheory.Beal.ProbeCalculus.ProbeComplete
+public import OAI.NumberTheory.Beal.ProbeCalculus.ProbeMasks
+public import OAI.NumberTheory.Beal.ProbeCalculus.ProbePack
+"""
+LOCAL_LAWS = """module
+
+public import OAI.NumberTheory.Beal.WindowPrice.Recession
+public import OAI.NumberTheory.Beal.ProbeCalculus.Raise
+"""
+
+
+class ParseHeaderTests(unittest.TestCase):
+    def parse(self, text: str) -> Any:
+        return audit_external.parse_header(text)
+
+    def test_import_forms(self) -> None:
+        text = (
+            "module\nimport A.B\npublic import C\nmeta import D\n"
+            "public meta import E\nimport all F\n"
+        )
+        header = self.parse(text)
+        self.assertEqual(header.imports, ["A.B", "C", "D", "E", "F"])
+        self.assertFalse(header.has_commands)
+
+    def test_no_module_line(self) -> None:
+        self.assertEqual(self.parse("import A\n").imports, ["A"])
+
+    def test_several_names_on_one_line(self) -> None:
+        self.assertEqual(self.parse("import A B C\n").imports, ["A", "B", "C"])
+
+    def test_name_on_continuation_line(self) -> None:
+        self.assertEqual(self.parse("import\n  A.B\nimport C\n").imports, ["A.B", "C"])
+
+    def test_line_comments_and_attached_comment(self) -> None:
+        header = self.parse("-- hello\nimport A -- trailing\nimport B--x\n")
+        self.assertEqual(header.imports, ["A", "B"])
+        self.assertFalse(header.has_commands)
+
+    def test_nested_block_comment_hides_import(self) -> None:
+        text = "/- a /- import X -/ import Y -/\n/-- doc -/\n/-! mod -/\nimport A\n"
+        header = self.parse(text)
+        self.assertEqual(header.imports, ["A"])
+        self.assertFalse(header.has_commands)
+
+    def test_theorem_after_imports(self) -> None:
+        header = self.parse("module\nimport A\ntheorem t : True := trivial\n")
+        self.assertEqual(header.imports, ["A"])
+        self.assertTrue(header.has_commands)
+
+    def test_import_after_command_is_not_header(self) -> None:
+        header = self.parse("import A\ndef x := 1\nimport B\n")
+        self.assertEqual(header.imports, ["A"])
+        self.assertTrue(header.has_commands)
+
+    def test_trailing_comment_only_is_not_commands(self) -> None:
+        header = self.parse("import A\n/- end -/\n-- done\n")
+        self.assertFalse(header.has_commands)
+
+    def test_unterminated_block_comment_is_comment(self) -> None:
+        self.assertFalse(self.parse("import A\n/- open").has_commands)
+
+    def test_empty_file(self) -> None:
+        header = self.parse("")
+        self.assertEqual(header.imports, [])
+        self.assertFalse(header.has_commands)
+
+    def test_real_headers_are_import_only(self) -> None:
+        laws = self.parse(PROBE_LAWS)
+        self.assertEqual(len(laws.imports), 4)
+        self.assertFalse(laws.has_commands)
+        local = self.parse(LOCAL_LAWS)
+        self.assertEqual(
+            local.imports,
+            [
+                "OAI.NumberTheory.Beal.WindowPrice.Recession",
+                "OAI.NumberTheory.Beal.ProbeCalculus.Raise",
+            ],
+        )
+        self.assertFalse(local.has_commands)
+
+
+class ClosureTests(unittest.TestCase):
+    def tree(self, files: dict[str, str]) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name, text in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return root
+
+    def test_three_file_closure(self) -> None:
+        root = self.tree(
+            {
+                "P/A.lean": "import Mathlib.Foo\nimport P.B\ntheorem a : True := trivial\n",
+                "P/B.lean": "module\npublic import P.C\nimport Lean\nimport Std.Data\n",
+                "P/C.lean": "import Init\n",
+                "P/Unused.lean": "def u := 1\n",
+            }
+        )
+        closure = audit_external.compute_closure(root, ["P.A"], "P")
+        self.assertEqual(sorted(closure), ["P.A", "P.B", "P.C"])
+        self.assertTrue(closure["P.A"].has_commands)
+        self.assertFalse(closure["P.B"].has_commands)
+        self.assertFalse(closure["P.C"].has_commands)
+
+    def test_shared_import_visited_once(self) -> None:
+        root = self.tree(
+            {
+                "P/A.lean": "import P.B\nimport P.C\n",
+                "P/B.lean": "import P.C\n",
+                "P/C.lean": "",
+            }
+        )
+        closure = audit_external.compute_closure(root, ["P.A", "P.B"], "P")
+        self.assertEqual(sorted(closure), ["P.A", "P.B", "P.C"])
+
+    def refused(self, files: dict[str, str], roots: list[str]) -> None:
+        root = self.tree(files)
+        with self.assertRaises(audit_external.SetupError):
+            audit_external.compute_closure(root, roots, "P")
+
+    def test_foreign_top_level_refused(self) -> None:
+        self.refused({"P/A.lean": "import Batteries.Data\n"}, ["P.A"])
+
+    def test_prefix_lookalike_refused(self) -> None:
+        self.refused({"P/A.lean": "import PX.B\n"}, ["P.A"])
+
+    def test_prime_component_refused(self) -> None:
+        self.refused({"P/A.lean": "import P.Foo'\n", "P/Foo'.lean": ""}, ["P.A"])
+
+    def test_guillemet_component_refused(self) -> None:
+        self.refused({"P/A.lean": "import P.«x y»\n"}, ["P.A"])
+
+    def test_empty_component_refused(self) -> None:
+        self.refused({"P/A.lean": "import P..B\n"}, ["P.A"])
+
+    def test_missing_file_refused(self) -> None:
+        self.refused({"P/A.lean": "import P.Gone\n"}, ["P.A"])
+
+    def test_root_outside_prefix_refused(self) -> None:
+        self.refused({"P/A.lean": ""}, ["Mathlib.Foo"])
+
+    def test_external_names_also_validated(self) -> None:
+        self.refused({"P/A.lean": "import Mathlib.Foo'\n"}, ["P.A"])
+
+
 if __name__ == "__main__":
     unittest.main()

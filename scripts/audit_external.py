@@ -1226,6 +1226,7 @@ class Ctx:
     elan_dir: Path | None = None
     scope: bool = True
     pristine_listing: str = ""
+    solution_stats: dict[str, ExportStats] = field(default_factory=dict)
 
 
 def new_run_dir(
@@ -1821,6 +1822,7 @@ def parse_axioms(out: str) -> dict[str, frozenset[str]] | None:
 class ExportStats:
     counts: dict[str, int]  # records by first key, for the declaration kinds
     theorems: frozenset[str]  # wanted names that have a `thm` record with a value
+    axioms: frozenset[str] = frozenset()  # the dotted name of every `axiom` record
 
 
 Component = tuple[str, str | int]  # ("s", text) or ("n", number)
@@ -1863,6 +1865,13 @@ class _Names:
             raise SetupError(f"export: name {index} has an unbound parent {parent}")
         self.table[index] = (parent, _component(kind, part))
 
+    def dotted(self, index: int) -> str:
+        """The name as text; a text component holding a dot is shown as `«a.b»`."""
+        return ".".join(
+            f"«{part}»" if kind == "s" and "." in str(part) else str(part)
+            for kind, part in self.resolve(index)
+        )
+
     def resolve(self, index: int) -> Name:
         parts: list[Component] = []
         while index != 0:
@@ -1879,6 +1888,7 @@ class _Scan:
     wanted: dict[Name, str]  # pinned name components -> dotted text
     seen: set[str]
     found: set[str]
+    axioms: set[str] = field(default_factory=set)
 
 
 def _load_record(line: bytes, number: int) -> dict[str, Any]:
@@ -1904,12 +1914,19 @@ def _scan_theorem(body: dict[str, Any], scan: _Scan) -> None:
         scan.found.add(label)
 
 
+def _scan_axiom(body: dict[str, Any], scan: _Scan) -> None:
+    """Every `axiom` record names itself; the name is resolved strictly."""
+    scan.axioms.add(scan.names.dotted(_export_int(body["name"], "an axiom name")))
+
+
 def _count_record(kind: str, line: bytes, number: int, scan: _Scan) -> None:
     try:
         if kind == "in":
             scan.names.bind(_load_record(line, number))
         elif kind == "thm" and scan.wanted:
             _scan_theorem(_load_record(line, number)["thm"], scan)
+        elif kind == "axiom":
+            _scan_axiom(_load_record(line, number)["axiom"], scan)
     except (KeyError, TypeError) as exc:
         raise SetupError(f"export: line {number} is malformed: {exc!r}") from exc
 
@@ -1948,7 +1965,7 @@ def export_stats(path: Path, names: frozenset[str] = frozenset()) -> ExportStats
             _count_record(kind, line, number, scan)
     if number == 0:
         raise SetupError("export: the file is empty, it must start with a meta record")
-    return ExportStats(counts, frozenset(scan.found))
+    return ExportStats(counts, frozenset(scan.found), frozenset(scan.axioms))
 
 
 def attest(sha: str, ref: str | None) -> str:
@@ -1985,6 +2002,7 @@ class Evidence:
 
     peak_rss_kb: int | None = None
     parts: list[str] = field(default_factory=list)
+    kernels: list[Any] = field(default_factory=list)
 
     def add(self, label: str, proc: Proc) -> None:
         if proc.peak_rss_kb is not None:
@@ -2024,14 +2042,14 @@ def _not_run_reason(proc: Proc) -> str | None:
     return None
 
 
-def _run_in_tree(
-    ctx: Ctx, cmd: list[str], step: Step, evidence: Evidence, tree: str = "pristine"
+def _run_step(
+    cmd: list[str], cwd: str, sandbox: Sandbox, step: Step, evidence: Evidence
 ) -> Proc:
-    """Run cmd in `/w/<tree>`; a step that did not run to completion is a ToolError."""
+    """Run cmd in `cwd`; a step that did not run to completion is a ToolError."""
     proc = run_sandboxed(
         cmd,
-        cwd_inside=f"/w/{tree}",
-        sandbox=_tree_sandbox(ctx, tree, step.writable),
+        cwd_inside=cwd,
+        sandbox=sandbox,
         timeout=step.timeout,
         label=step.label,
     )
@@ -2040,6 +2058,14 @@ def _run_in_tree(
     if why is not None:
         raise ToolError(f"{step.label}: {why}: {proc.err.strip()[-300:]}")
     return proc
+
+
+def _run_in_tree(
+    ctx: Ctx, cmd: list[str], step: Step, evidence: Evidence, tree: str = "pristine"
+) -> Proc:
+    """Run cmd in `/w/<tree>` with the step's writable binds."""
+    sandbox = _tree_sandbox(ctx, tree, step.writable)
+    return _run_step(cmd, f"/w/{tree}", sandbox, step, evidence)
 
 
 def _require_exit_zero(proc: Proc, what: str) -> None:
@@ -2070,6 +2096,7 @@ def _run_check(
     result.detail = detail or reason
     result.log = log
     result.peak_rss_kb = evidence.peak_rss_kb
+    result.kernels = evidence.kernels or None
     return result
 
 
@@ -2133,35 +2160,41 @@ def _tool_inside(ctx: Ctx, name: str) -> PurePosixPath:
         raise SetupError(f"{name} is outside the tools directory") from exc
 
 
-def _export_cmd(ctx: Ctx, cmp: Comparator, out: str) -> list[str]:
+def _export_cmd(ctx: Ctx, cmp: Comparator, module: str | None, out: str) -> list[str]:
     """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`."""
+    if module is None:
+        raise SetupError(f"{cmp.name}: no module to export")
     inside = _tool_inside(ctx, "lean4export")
     names = _target_names(ctx, cmp)
-    base = [
-        "lake",
-        "-f",
-        LAKEFILE,
-        "env",
-        str(inside),
-        cmp.challenge_module or "",
-        "--",
-    ]
+    base = ["lake", "-f", LAKEFILE, "env", str(inside), module, "--"]
     return ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", out, *base, *names]
 
 
-def _c3_export(
-    ctx: Ctx, cmp: Comparator, index: int, scratch: tuple[dict[str, int], Evidence]
-) -> str:
-    """Export one challenge, validate it and return its attestation (R11)."""
-    rel = f"exports/challenge/{cmp.name}.ndjson"
-    cmd = _export_cmd(ctx, cmp, f"/w/{rel}")
-    counts, evidence = scratch
-    step = Step(f"c3export{index}", C3_WRITABLE, BUILD_TIMEOUT)
-    proc = _run_in_tree(ctx, cmd, step, evidence)
+class ExportJob(NamedTuple):
+    """One lean4export run: which export, of which module, in which tree and step."""
+
+    kind: str  # `challenge` or `solution`
+    module: str | None
+    tree: str
+    step: Step
+
+
+def _run_export(ctx: Ctx, cmp: Comparator, job: ExportJob, evidence: Evidence) -> Path:
+    """Export `job.module` to `exports/<kind>/<name>.ndjson`; return the host path."""
+    rel = f"exports/{job.kind}/{cmp.name}.ndjson"
+    cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}")
+    proc = _run_in_tree(ctx, cmd, job.step, evidence, job.tree)
     path = ctx.run_dir / rel
     _require_exit_zero(proc, f"{cmp.name}: lean4export")
     if path.is_symlink() or not path.is_file():
         raise SetupError(f"{cmp.name}: the export is not a regular file")
+    return path
+
+
+def _read_export(
+    ctx: Ctx, cmp: Comparator, path: Path, counts: dict[str, int]
+) -> tuple[str, ExportStats]:
+    """Record the export's hash and counts; refuse an empty one or a missing theorem."""
     digest = append_export_hash(ctx, path)
     stats = export_stats(path, frozenset(cmp.theorem_names))
     for kind, number in stats.counts.items():
@@ -2171,7 +2204,27 @@ def _c3_export(
     missing = sorted(set(cmp.theorem_names) - stats.theorems)
     if missing:
         raise SetupError(f"{cmp.name}: the export lacks theorem {', '.join(missing)}")
+    return digest, stats
+
+
+def _c3_export(
+    ctx: Ctx, cmp: Comparator, index: int, scratch: tuple[dict[str, int], Evidence]
+) -> str:
+    """Export one challenge, validate it and return its attestation (R11)."""
+    counts, evidence = scratch
+    step = Step(f"c3export{index}", C3_WRITABLE, BUILD_TIMEOUT)
+    job = ExportJob("challenge", cmp.challenge_module, "pristine", step)
+    path = _run_export(ctx, cmp, job, evidence)
+    digest, _ = _read_export(ctx, cmp, path, counts)
     return attest(digest, cmp.reference_challenge_export_sha256)
+
+
+def _attestation_notes(cmps: tuple[Comparator, ...], verdicts: list[str]) -> str:
+    """`<name>: <verdict>` per comparator; a reference hash that differs fails."""
+    notes = "; ".join(f"{c.name}: {v}" for c, v in zip(cmps, verdicts, strict=True))
+    if "mismatch" in verdicts:
+        raise SetupError(f"reference hash differs: {notes}")
+    return notes
 
 
 def _c3_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
@@ -2181,11 +2234,7 @@ def _c3_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
         _c3_export(ctx, cmp, index, (counts, evidence))
         for index, cmp in enumerate(ctx.cfg.comparators)
     ]
-    names = [cmp.name for cmp in ctx.cfg.comparators]
-    notes = "; ".join(f"{n}: {v}" for n, v in zip(names, verdicts, strict=True))
-    if "mismatch" in verdicts:
-        raise SetupError(f"reference hash differs: {notes}")
-    return notes
+    return _attestation_notes(ctx.cfg.comparators, verdicts)
 
 
 def check_c3(ctx: Ctx) -> CheckResult:
@@ -2793,6 +2842,215 @@ def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
 def check_c10(ctx: Ctx) -> CheckResult:
     """C10 (R13, R17): patched lean4lean `-v` per closure module, with a worker pool."""
     return _run_check(ctx, ("C10", "lean4lean replay"), _c10_rules)
+
+
+C11_WRITABLE = ("exports/solution",)
+COMPARATOR_TOOLCHAIN = "leanprover--lean4---v4.36.0"
+COMPARATOR_BIN = ELAN_TOOLCHAINS / COMPARATOR_TOOLCHAIN / "bin"
+COMPARATOR_TIMEOUT = 6 * 3600.0
+EXTERNAL_KERNELS = {
+    "Lean paranoid": ("leanchecker-paranoid", "--silent", "--from-export"),
+    "nanoda": ("nanoda_bin",),
+    "con-leche": ("con-leche",),
+    "con-ron": ("con-ron",),
+}
+KERNEL_ORDER = ("Lean paranoid", "con-leche", "con-ron", "nanoda", "Lean default")
+COUNTED_KINDS = ("thm", "def", "inductive", "opaque", "axiom")  # `quot` is not counted
+CON_COUNT = re.compile(
+    r"(con-leche|con-ron): accepted (\d+) declarations \(--verified\)"
+)
+COMPARATOR_OK = "Your solution is okay!"
+LAKE_CANNOT_RUN = 2
+
+
+def _c11_export(
+    ctx: Ctx, cmp: Comparator, index: int, scratch: tuple[dict[str, int], Evidence]
+) -> str:
+    """Export one solution, validate it, keep its stats for C12; return its attestation."""
+    counts, evidence = scratch
+    step = Step(f"c11export{index}", C11_WRITABLE, BUILD_TIMEOUT)
+    job = ExportJob("solution", cmp.solution_module, "sol", step)
+    path = _run_export(ctx, cmp, job, evidence)
+    digest, stats = _read_export(ctx, cmp, path, counts)
+    extra = sorted(stats.axioms - PERMITTED_AXIOMS)
+    if extra:
+        raise SetupError(f"{cmp.name}: the export declares axiom {', '.join(extra)}")
+    ctx.solution_stats[cmp.name] = stats
+    return attest(digest, cmp.reference_solution_export_sha256)
+
+
+def _c11_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _manifest_gate(ctx)
+    verdicts = [
+        _c11_export(ctx, cmp, index, (counts, evidence))
+        for index, cmp in enumerate(ctx.cfg.comparators)
+    ]
+    return _attestation_notes(ctx.cfg.comparators, verdicts)
+
+
+def check_c11(ctx: Ctx) -> CheckResult:
+    """C11 (R11, R17): export each solution module, one at a time, and judge the export."""
+    return _run_check(ctx, ("C11", "solution export"), _c11_rules)
+
+
+def comparator_config(
+    pristine: Path, cmp: Comparator, bin_dir: PurePosixPath
+) -> dict[str, Any]:
+    """The pinned config bytes C1 hashed, plus the four external kernels by absolute path."""
+    doc = _config_object(
+        _pinned_bytes(pristine, cmp.config, "config", cmp.config_sha256)
+    )
+    if "external_kernels" in doc:
+        raise SetupError(f"{cmp.config}: external_kernels is present")
+    doc["external_kernels"] = {
+        kernel: [str(bin_dir / program), *args]
+        for kernel, (program, *args) in EXTERNAL_KERNELS.items()
+    }
+    return doc
+
+
+def _recorded_hashes(ctx: Ctx) -> dict[str, str]:
+    """`exports.sha256` as `{relative path: sha256}`; a repeated path is refused."""
+    recorded: dict[str, str] = {}
+    text = (ctx.run_dir / "exports.sha256").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        digest, _, rel = line.partition("  ")
+        if not rel or rel in recorded:
+            raise SetupError(f"exports.sha256: line {line!r} is malformed or repeated")
+        recorded[rel] = digest
+    return recorded
+
+
+def _challenge_unchanged(ctx: Ctx) -> None:
+    """Every challenge export still hashes to the value C3 recorded (R15)."""
+    recorded = _recorded_hashes(ctx)
+    for cmp in ctx.cfg.comparators:
+        rel = f"exports/challenge/{cmp.name}.ndjson"
+        path = ctx.run_dir / rel
+        if rel not in recorded:
+            raise SetupError(f"{cmp.name}: {rel} has no line in exports.sha256")
+        if path.is_symlink() or not path.is_file():
+            raise SetupError(f"{cmp.name}: {rel} is not a regular file")
+        if _file_sha256(path) != recorded[rel]:
+            raise SetupError(f"{cmp.name}: the challenge export changed after C3")
+
+
+def _expected_count(ctx: Ctx, cmp: Comparator) -> int:
+    """The declarations C11's export holds that the con kernels must each accept."""
+    stats = ctx.solution_stats.get(cmp.name)
+    if stats is None:
+        raise SetupError(f"{cmp.name}: no solution export stats, C11 has not passed")
+    return sum(stats.counts[kind] for kind in COUNTED_KINDS)
+
+
+def _comparator_sandbox(ctx: Ctx) -> Sandbox:
+    """No writable bind and no GLIBC_TUNABLES: Lake starts each kernel with 4 threads."""
+    return Sandbox(
+        run_dir=ctx.run_dir,
+        tools_dir=ctx.cache_root / "audit-tools",
+        elan_dir=ctx.elan_dir or Path.home() / ".elan",
+        tunables=False,
+        scope=ctx.scope,
+    )
+
+
+def _comparator_cmd(name: str) -> list[str]:
+    exports = "/w/exports"
+    return [
+        str(COMPARATOR_BIN / "lake"),
+        "comparator",
+        f"--config=/w/cmp/{name}.json",
+        f"--challenge-from-export={exports}/challenge/{name}.ndjson",
+        f"--solution-from-export={exports}/solution/{name}.ndjson",
+        "--inadvisably-no-sandbox",
+    ]
+
+
+def _con_counts(lines: list[str]) -> dict[str, list[int]]:
+    found: dict[str, list[int]] = {"con-leche": [], "con-ron": []}
+    for line in lines:
+        match = CON_COUNT.fullmatch(line)
+        if match:
+            found[match[1]].append(int(match[2]))
+    return found
+
+
+def _count_problems(lines: list[str], expected: int) -> list[str]:
+    problems: list[str] = []
+    found = _con_counts(lines)
+    for kernel, numbers in found.items():
+        if len(numbers) != 1:
+            problems.append(f"{kernel}: {len(numbers)} accepted-count lines")
+    if problems:
+        return problems
+    leche, ron = found["con-leche"][0], found["con-ron"][0]
+    if leche != ron:
+        problems.append(f"con-leche {leche} and con-ron {ron} accepted counts differ")
+    elif leche != expected:
+        problems.append(f"the kernels accepted {leche}, the C11 export has {expected}")
+    return problems
+
+
+def _judge_comparator(
+    cmp: Comparator, text: str, expected: int, evidence: Evidence
+) -> None:
+    """The five kernel lines, the final line and the counts; kernel verdicts kept."""
+    lines = [line.rstrip() for line in text.splitlines()]
+    problems: list[str] = []
+    for kernel in KERNEL_ORDER:
+        ok = f"{kernel} kernel accepts the solution" in lines
+        evidence.kernels.append(
+            {
+                "comparator": cmp.name,
+                "name": kernel,
+                "verdict": "accepts" if ok else "missing",
+            }
+        )
+        if not ok:
+            problems.append(f"no `{kernel} kernel accepts the solution` line")
+    if COMPARATOR_OK not in lines:
+        problems.append(f"no `{COMPARATOR_OK}` line")
+    problems += _count_problems(lines, expected)
+    if problems:
+        raise SetupError(f"{cmp.name}: " + "; ".join(problems))
+
+
+def _c12_one(
+    ctx: Ctx, cmp: Comparator, index: int, scratch: tuple[dict[str, int], Evidence]
+) -> None:
+    counts, evidence = scratch
+    expected = _expected_count(ctx, cmp)
+    doc = comparator_config(ctx.run_dir / "pristine", cmp, COMPARATOR_BIN)
+    _mount_points(ctx.run_dir, ("cmp",))
+    _write_fresh(
+        ctx.run_dir / "cmp" / f"{cmp.name}.json", json.dumps(doc, indent=1) + "\n"
+    )
+    step = Step(f"c12cmp{index}", (), COMPARATOR_TIMEOUT)
+    proc = _run_step(
+        _comparator_cmd(cmp.name), "/w/cmp", _comparator_sandbox(ctx), step, evidence
+    )
+    tail = proc.err.strip()[-300:]
+    if proc.rc == LAKE_CANNOT_RUN:
+        raise ToolError(f"{cmp.name}: lake comparator cannot run (exit 2): {tail}")
+    _require_exit_zero(proc, f"{cmp.name}: lake comparator")
+    if proc.truncated_bytes:
+        raise ToolError(f"{step.label}: output truncated, the lines cannot be judged")
+    _judge_comparator(cmp, proc.out + "\n" + proc.err, expected, evidence)
+    counts[f"{cmp.name}.accepted"] = expected
+
+
+def _c12_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    for cmp in ctx.cfg.comparators:
+        _expected_count(ctx, cmp)
+    _challenge_unchanged(ctx)
+    for index, cmp in enumerate(ctx.cfg.comparators):
+        _c12_one(ctx, cmp, index, (counts, evidence))
+    return "five kernels accept each solution; counts match the C11 export"
+
+
+def check_c12(ctx: Ctx) -> CheckResult:
+    """C12 (R15, R17): `lake comparator` per comparator on the two exports, one at a time."""
+    return _run_check(ctx, ("C12", "lake comparator"), _c12_rules)
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

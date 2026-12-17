@@ -3184,7 +3184,7 @@ class ExportStatsTests(unittest.TestCase):
             '{"opaque":{}}',
             '{"quot":{}}',
             '{"quot":{}}',
-            '{"axiom":{}}',
+            '{"axiom":{"name":2}}',
             '{"app":{"arg":1,"fn":2},"ie":3}',
         ]
         got = self.stats(ndjson(["A.t"], extra))
@@ -3196,6 +3196,27 @@ class ExportStatsTests(unittest.TestCase):
     def test_wanted_theorem_is_found_by_its_dotted_name(self) -> None:
         got = self.stats(ndjson(["A.b.t", "C.d"]), frozenset({"A.b.t", "Z.q"}))
         self.assertEqual(got.theorems, frozenset({"A.b.t"}))
+
+    def test_axiom_records_give_their_dotted_names(self) -> None:
+        extra = ['{"axiom":{"name":3}}', '{"axiom":{"name":2}}']
+        got = self.stats(ndjson(["A.t", "propext"], extra))
+        self.assertEqual(got.axioms, frozenset({"propext", "A.t"}))
+        self.assertEqual(got.counts["axiom"], 2)
+
+    def test_axiom_without_a_name_is_refused(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "malformed"):
+            self.stats(ndjson(["A.t"], ['{"axiom":{}}']))
+
+    def test_axiom_with_an_unbound_name_is_refused(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "not an interned"):
+            self.stats(ndjson(["A.t"], ['{"axiom":{"name":99}}']))
+
+    def test_a_dotted_atomic_axiom_name_is_not_a_dotted_name(self) -> None:
+        text = ndjson([]) + (
+            '{"in":1,"str":{"pre":0,"str":"Quot.sound"}}\n{"axiom":{"name":1}}\n'
+        )
+        got = self.stats(text)
+        self.assertNotIn("Quot.sound", got.axioms)
 
     def test_numeric_component_never_equals_a_pinned_text_component(self) -> None:
         got = self.stats(ndjson(["A._private.3.t"]), frozenset({"A._private.3.t"}))
@@ -5083,6 +5104,471 @@ class C10Tests(ManifestFirstMixin, AuditCase):
                 closure=dict.fromkeys(C5_MODULES, audit_external.Header((), True))
             )
         self.assertEqual(result.peak_rss_kb, 900)
+
+
+# ---------------------------------------------------------------------------
+# Task 9: C11 solution export and C12 lake comparator (R11, R15, R17)
+# ---------------------------------------------------------------------------
+
+FAKE_CMP_BWRAP = """#!/bin/sh
+# Fake bwrap for C11 and C12: like the export one, and the audited toolchain's lake
+# by its absolute path inside the sandbox is the fake lake on PATH.
+opts=$(eval "cat <&$2" | tr '\\0' '\\n')
+cwd=$(printf '%s\\n' "$opts" | grep -x -A1 -e --chdir | tail -n 1)
+while [ "$#" -gt 0 ]; do a="$1"; shift; [ "$a" = "--" ] && break; done
+n=$#
+while [ "$n" -gt 0 ]; do
+  a="$1"; shift
+  case "$a" in
+    /w/*) a="$FAKE_W${a#/w}";;
+    /home/audit/.elan/toolchains/*/bin/lake) a=lake;;
+  esac
+  set -- "$@" "$a"; n=$((n - 1))
+done
+cd "$FAKE_W${cwd#/w}" || exit 97
+exec "$@"
+"""
+FAKE_CMP_LAKE = """#!/bin/sh
+printf 'LAKE %s :: %s\\n' "$PWD" "$*" >> "$FAKE_LAKE_LOG"
+case "$1" in
+  comparator)
+    name=${2#--config=/w/cmp/}
+    name=${name%.json}
+    cat "$FAKE_CMP_DIR/$name.out"
+    if [ -f "$FAKE_CMP_DIR/$name.rc" ]; then exit "$(cat "$FAKE_CMP_DIR/$name.rc")"; fi
+    exit 0 ;;
+esac
+case "$3" in
+  env) cat "$FAKE_EXPORT_DIR/$5.ndjson"; exit 0 ;;
+esac
+exit 1
+"""
+AXIOM_NAMES = ("propext", "Classical.choice", "Quot.sound")
+KERNELS = ("Lean paranoid", "con-leche", "con-ron", "nanoda", "Lean default")
+# the real output of `lake comparator` on Beal, measured on claude (probe, 125664)
+C14_LOG = """Running Lean paranoid kernel on solution
+Lean paranoid kernel accepts the solution
+Running con-leche kernel on solution
+con-leche: 1 inductive blocks modelled in-process: Lean.Syntax (30 generated records, checked by the fold as declarations and not counted as records of the file)
+con-leche: accepted 125664 declarations (--verified)
+con-leche kernel accepts the solution
+Running con-ron kernel on solution
+con-ron: 1 inductive blocks modelled in-process: Lean.Syntax (30 generated records, checked by the fold as declarations and not counted as records of the file)
+con-ron: accepted 125664 declarations (--verified)
+con-ron kernel accepts the solution
+Running nanoda kernel on solution
+nanoda kernel accepts the solution
+Running Lean default kernel on solution
+Lean default kernel accepts the solution
+Your solution is okay!
+"""
+SANDBOX_WARNING = "WARNING: Sandbox disabled, this run is not trustworthy.\n"
+K436 = "/home/audit/.elan/toolchains/leanprover--lean4---v4.36.0/bin/"
+
+
+def solution_export(
+    theorem: str, axioms: tuple[str, ...] = AXIOM_NAMES, *, value: bool = True
+) -> str:
+    """A solution export: the theorem, then one `axiom` record per axiom name."""
+    names = [theorem, *axioms]
+    last, total = [], 0
+    for full in names:
+        total += len(full.split("."))
+        last.append(total)
+    extra = [json.dumps({"axiom": {"name": index}}) for index in last[1:]]
+    return ndjson(names, extra, value=value)
+
+
+class CmpCase(AuditCase):
+    """C5 has run; two comparators with pinned configs, targets and canned exports."""
+
+    repo: Path | None = None  # the repository holding the targets files, once set up
+
+    def setUp(self) -> None:
+        super().setUp()
+        write_exec(self.bin / "bwrap", FAKE_CMP_BWRAP)
+        write_exec(self.bin / "lake", FAKE_CMP_LAKE)
+        self.lake_log.unlink(missing_ok=True)
+        audit_external._mount_points(self.run_dir, audit_external.PRISTINE_MOUNTS)
+        self.repo = self.tmp / "repo"
+        (self.repo / "audits" / "t").mkdir(parents=True)
+        self.canned = self.tmp / "canned"
+        self.canned.mkdir()
+        self.cmp_out = self.tmp / "cmpout"
+        self.cmp_out.mkdir()
+        os.environ["FAKE_EXPORT_DIR"] = str(self.canned)
+        os.environ["FAKE_CMP_DIR"] = str(self.cmp_out)
+        self.pinned: dict[str, dict[str, Any]] = {}
+        cmps = []
+        for name in ("A", "B"):
+            theorem = f"Beal.{name}.thm"
+            (self.repo / "audits" / "t" / f"{name}.targets.txt").write_text(
+                f"{theorem} Quot.mk\n", encoding="utf-8"
+            )
+            doc = {
+                "challenge_module": f"ComparatorChallenges.{name}",
+                "solution_module": f"Beal.{name}",
+                "theorem_names": [theorem],
+                "definition_names": [],
+                "permitted_axioms": list(AXIOM_NAMES),
+            }
+            self.pinned[name] = doc
+            data = json.dumps(doc, indent=1).encode()
+            path = self.run_dir / "pristine" / "cfg" / f"{name}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            (self.canned / f"Beal.{name}.ndjson").write_text(
+                solution_export(theorem), encoding="utf-8"
+            )
+            cmps.append(
+                audit_external.Comparator(
+                    name=name,
+                    config=f"cfg/{name}.json",
+                    config_sha256=hashlib.sha256(data).hexdigest(),
+                    challenge=f"cfg/{name}.lean",
+                    challenge_module=f"ComparatorChallenges.{name}",
+                    solution_module=f"Beal.{name}",
+                    theorem_names=(theorem,),
+                    targets=f"audits/t/{name}.targets.txt",
+                )
+            )
+        self.cmps = tuple(cmps)
+        self.cfg = dataclasses.replace(self.cfg, comparators=self.cmps)
+        self.binary = self.cache / "audit-tools" / "tc" / "lean4export"
+
+    def ctx(self, **extra: Any) -> Any:
+        extra.setdefault("tools", {"lean4export": self.binary})
+        if self.repo is not None:
+            extra.setdefault("repo_root", self.repo)
+        return super().ctx(**extra)
+
+    def with_ref(self, name: str, ref: str | None) -> None:
+        self.cmps = tuple(
+            dataclasses.replace(c, reference_solution_export_sha256=ref)
+            if c.name == name
+            else c
+            for c in self.cmps
+        )
+        self.cfg = dataclasses.replace(self.cfg, comparators=self.cmps)
+
+    def lake_env_calls(self) -> list[str]:
+        return [c for c in self.lake_calls() if " :: -f lakefile.toml env" in c]
+
+
+class C11Tests(ManifestFirstMixin, CmpCase):
+    check = staticmethod(lambda ctx: audit_external.check_c11(ctx))
+
+    def c11(self, ctx: Any = None) -> Any:
+        return audit_external.check_c11(ctx or self.ctx())
+
+    def fails(self, regex: str) -> Any:
+        result = self.c11()
+        self.assertEqual((result.id, result.status), ("C11", "fail"), result.reason)
+        self.assertRegex(result.reason, regex)
+        return result
+
+    def canned_solution(self, name: str, text: str) -> None:
+        (self.canned / f"Beal.{name}.ndjson").write_text(text, encoding="utf-8")
+
+    def test_passes_unattested_and_records_counts(self) -> None:
+        result = self.c11()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertIn("A: unattested", result.detail)
+        self.assertIn("B: unattested", result.detail)
+        self.assertEqual(result.counts["A.thm"], 4)
+        self.assertEqual(result.counts["A.axiom"], 3)
+
+    def test_export_command_and_hash_record(self) -> None:
+        self.c11()
+        calls = self.lake_env_calls()
+        self.assertEqual(
+            [c.split(" :: ")[1] for c in calls],
+            [
+                "-f lakefile.toml env /tools/tc/lean4export Beal.A -- Beal.A.thm Quot.mk",
+                "-f lakefile.toml env /tools/tc/lean4export Beal.B -- Beal.B.thm Quot.mk",
+            ],
+        )
+        lines = (self.run_dir / "exports.sha256").read_text().splitlines()
+        for name, line in zip("AB", lines, strict=True):
+            path = self.run_dir / "exports" / "solution" / f"{name}.ndjson"
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(line, f"{digest}  exports/solution/{name}.ndjson")
+
+    def test_stats_are_kept_on_the_context_for_c12(self) -> None:
+        ctx = self.ctx()
+        self.c11(ctx)
+        self.assertEqual(sorted(ctx.solution_stats), ["A", "B"])
+        self.assertEqual(ctx.solution_stats["A"].counts["axiom"], 3)
+
+    def test_writable_set_is_exactly_exports_solution(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            self.c11()
+        self.assertEqual(len(spy.call_args_list), 2)
+        for call in spy.call_args_list:
+            self.assertEqual(call.kwargs["sandbox"].writable, ("exports/solution",))
+            self.assertEqual(call.kwargs["cwd_inside"], "/w/sol")
+            self.assertEqual(call.args[0][:2], ["/bin/sh", "-c"])
+            self.assertRegex(call.args[0][4], r"^/w/exports/solution/[AB]\.ndjson$")
+
+    def test_zero_declarations_fails(self) -> None:
+        self.canned_solution("A", ndjson([]))
+        self.fails(r"A: the export has 0 declarations")
+
+    def test_a_missing_pinned_theorem_fails(self) -> None:
+        self.canned_solution("A", solution_export("Beal.Other.thm"))
+        self.fails(r"A: .*lacks theorem Beal\.A\.thm")
+
+    def test_a_theorem_without_a_value_fails(self) -> None:
+        self.canned_solution("B", solution_export("Beal.B.thm", value=False))
+        self.fails(r"B: .*lacks theorem Beal\.B\.thm")
+
+    def test_a_fourth_axiom_fails(self) -> None:
+        extra = (*AXIOM_NAMES, "Beal.cheat")
+        self.canned_solution("A", solution_export("Beal.A.thm", extra))
+        self.fails(r"A: .*axiom Beal\.cheat")
+
+    def test_each_of_the_three_axioms_alone_passes(self) -> None:
+        self.canned_solution("A", solution_export("Beal.A.thm", ("Quot.sound",)))
+        self.assertEqual(self.c11().status, "pass")
+
+    def test_matching_reference_passes_as_match(self) -> None:
+        digest = hashlib.sha256(
+            (self.canned / "Beal.A.ndjson").read_bytes()
+        ).hexdigest()
+        self.with_ref("A", digest)
+        result = self.c11()
+        self.assertEqual(result.status, "pass")
+        self.assertIn("A: match", result.detail)
+        self.assertIn("B: unattested", result.detail)
+
+    def test_reference_mismatch_fails(self) -> None:
+        self.with_ref("B", "0" * 64)
+        self.fails(r"reference hash differs: .*B: mismatch")
+
+    def test_a_failed_export_command_fails(self) -> None:
+        (self.canned / "Beal.A.ndjson").unlink()
+        os.environ["FAKE_EXPORT_RC"] = "1"
+        result = self.c11()
+        self.assertEqual(result.status, "fail")
+
+    def test_log_is_written(self) -> None:
+        result = self.c11()
+        self.assertEqual(result.log, "logs/C11.log")
+        self.assertTrue((self.run_dir / "logs" / "C11.log").is_file())
+
+
+class C12Tests(CmpCase):
+    EXPECTED: ClassVar[dict[str, int]] = {
+        "thm": 120000,
+        "def": 5000,
+        "inductive": 600,
+        "opaque": 60,
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ctx_ = self.ctx()
+        for name in "AB":
+            path = self.run_dir / "exports" / "challenge" / f"{name}.ndjson"
+            path.write_text(f"challenge {name}\n", encoding="utf-8")
+            audit_external.append_export_hash(self.ctx_, path)
+            (self.cmp_out / f"{name}.out").write_text(C14_LOG, encoding="utf-8")
+        self.set_stats(125664)
+
+    def set_stats(self, total: int) -> None:
+        counts = {**self.EXPECTED, "quot": 3, "axiom": 4}
+        counts["thm"] += total - 125664
+        self.ctx_.solution_stats = {
+            name: audit_external.ExportStats(
+                dict(counts), frozenset(), frozenset(AXIOM_NAMES)
+            )
+            for name in "AB"
+        }
+
+    def c12(self) -> Any:
+        return audit_external.check_c12(self.ctx_)
+
+    def fails(self, regex: str, status: str = "fail") -> Any:
+        result = self.c12()
+        self.assertEqual((result.id, result.status), ("C12", status), result.reason)
+        self.assertRegex(result.reason, regex)
+        return result
+
+    def cmp_calls(self) -> list[str]:
+        return [c for c in self.lake_calls() if " :: comparator " in c]
+
+    def test_the_real_beal_output_passes_against_matching_counts(self) -> None:
+        result = self.c12()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(len(self.cmp_calls()), 2)
+        self.assertEqual(
+            result.kernels,
+            [
+                {"comparator": c, "name": k, "verdict": "accepts"}
+                for c in "AB"
+                for k in KERNELS
+            ],
+        )
+
+    def test_the_sandbox_warning_is_allowed(self) -> None:
+        (self.cmp_out / "A.out").write_text(SANDBOX_WARNING + C14_LOG)
+        self.assertEqual(self.c12().status, "pass")
+
+    def test_a_count_one_higher_than_the_export_fails(self) -> None:
+        self.set_stats(125665)
+        self.fails(r"125664.*125665|125665.*125664")
+
+    def test_a_missing_kernel_line_fails_and_is_marked_missing(self) -> None:
+        text = C14_LOG.replace("nanoda kernel accepts the solution\n", "")
+        (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        result = self.fails(r"A: .*nanoda")
+        self.assertEqual(
+            [k["verdict"] for k in result.kernels if k["name"] == "nanoda"],
+            ["missing"],
+        )
+        self.assertEqual(
+            sorted({k["name"] for k in result.kernels if k["verdict"] == "accepts"}),
+            sorted(set(KERNELS) - {"nanoda"}),
+        )
+
+    def test_a_missing_final_line_fails(self) -> None:
+        text = C14_LOG.replace("Your solution is okay!\n", "")
+        (self.cmp_out / "B.out").write_text(text, encoding="utf-8")
+        self.fails(r"B: .*Your solution is okay")
+
+    def test_unequal_con_counts_fail(self) -> None:
+        text = C14_LOG.replace("con-ron: accepted 125664", "con-ron: accepted 125663")
+        (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        self.fails(r"A: .*con-leche 125664.*con-ron 125663")
+
+    def test_a_missing_count_line_fails(self) -> None:
+        text = C14_LOG.replace(
+            "con-leche: accepted 125664 declarations (--verified)\n", ""
+        )
+        (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        self.fails(r"A: .*con-leche")
+
+    def test_a_changed_challenge_export_fails_before_any_comparator_runs(self) -> None:
+        path = self.run_dir / "exports" / "challenge" / "B.ndjson"
+        path.write_text("tampered\n", encoding="utf-8")
+        self.fails(r"B: the challenge export changed after C3")
+        self.assertEqual(self.lake_calls(), [])
+        self.assertEqual(list((self.run_dir / "cmp").iterdir()), [])
+
+    def test_a_challenge_export_with_no_recorded_hash_fails(self) -> None:
+        sums = self.run_dir / "exports.sha256"
+        sums.write_text(sums.read_text().splitlines()[0] + "\n", encoding="utf-8")
+        self.fails(r"B: .*exports\.sha256")
+        self.assertEqual(self.lake_calls(), [])
+
+    def test_exit_two_is_an_error(self) -> None:
+        (self.cmp_out / "A.rc").write_text("2", encoding="utf-8")
+        self.fails(r"A: .*cannot run \(exit 2\)", status="error")
+
+    def test_exit_one_fails(self) -> None:
+        (self.cmp_out / "A.rc").write_text("1", encoding="utf-8")
+        self.fails(r"A: .*exited 1")
+
+    def test_another_nonzero_exit_fails(self) -> None:
+        (self.cmp_out / "A.rc").write_text("3", encoding="utf-8")
+        self.fails(r"A: .*exited 3")
+
+    def test_a_nonzero_exit_fails_even_with_the_good_output(self) -> None:
+        (self.cmp_out / "B.rc").write_text("1", encoding="utf-8")
+        self.assertEqual(self.c12().status, "fail")
+
+    def test_c11_must_have_run(self) -> None:
+        self.ctx_.solution_stats = {}
+        self.fails(r"A: .*C11")
+        self.assertEqual(self.lake_calls(), [])
+
+    def test_comparators_run_one_at_a_time_in_order(self) -> None:
+        self.c12()
+        names = [
+            c.split("--config=/w/cmp/")[1].split(".json")[0] for c in self.cmp_calls()
+        ]
+        self.assertEqual(names, ["A", "B"])
+
+    def test_the_command_line(self) -> None:
+        self.c12()
+        expect = [
+            f"LAKE {self.run_dir}/cmp :: comparator --config=/w/cmp/{n}.json "
+            f"--challenge-from-export=/w/exports/challenge/{n}.ndjson "
+            f"--solution-from-export=/w/exports/solution/{n}.ndjson "
+            "--inadvisably-no-sandbox"
+            for n in "AB"
+        ]
+        self.assertEqual(self.cmp_calls(), expect)
+        self.assertNotIn("--paranoid", " ".join(self.lake_calls()))
+
+    def test_sandbox_has_no_writable_bind_no_tunables_and_runs_in_cmp(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            self.c12()
+        self.assertEqual(len(spy.call_args_list), 2)
+        for call in spy.call_args_list:
+            sb = call.kwargs["sandbox"]
+            self.assertEqual(sb.writable, ())
+            self.assertFalse(sb.tunables)
+            self.assertIsNone(sb.overlay_tree)
+            self.assertEqual(call.kwargs["cwd_inside"], "/w/cmp")
+            self.assertEqual(call.args[0][0], K436 + "lake")
+            options = audit_external.bwrap_options(sb)
+            self.assertNotIn("GLIBC_TUNABLES", options)
+
+    def test_generated_config_is_the_pinned_one_plus_four_external_kernels(
+        self,
+    ) -> None:
+        self.c12()
+        for name in "AB":
+            text = (self.run_dir / "cmp" / f"{name}.json").read_text(encoding="utf-8")
+            doc = json.loads(text)
+            kernels = doc.pop("external_kernels")
+            self.assertEqual(doc, self.pinned[name])
+            self.assertEqual(
+                kernels,
+                {
+                    "Lean paranoid": [
+                        K436 + "leanchecker-paranoid",
+                        "--silent",
+                        "--from-export",
+                    ],
+                    "nanoda": [K436 + "nanoda_bin"],
+                    "con-leche": [K436 + "con-leche"],
+                    "con-ron": [K436 + "con-ron"],
+                },
+            )
+            for host in (str(self.run_dir), str(self.tmp), str(Path.home())):
+                self.assertNotIn(host, text)
+
+    def test_peak_and_log(self) -> None:
+        result = self.c12()
+        self.assertEqual(result.log, "logs/C12.log")
+        log = (self.run_dir / "logs" / "C12.log").read_text(encoding="utf-8")
+        self.assertIn("Your solution is okay!", log)
+
+    def test_peak_is_the_maximum(self) -> None:
+        peaks = iter([100, 900])
+
+        def fake(*_a: Any, **_k: Any) -> Any:
+            return audit_external.Proc(0, C14_LOG, "", next(peaks), False, None)
+
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=fake):
+            result = self.c12()
+        self.assertEqual(result.peak_rss_kb, 900)
+
+    def test_a_truncated_output_is_an_error(self) -> None:
+        proc = audit_external.Proc(0, C14_LOG, "", 1, False, None, truncated_bytes=5)
+        with mock.patch.object(audit_external, "run_sandboxed", return_value=proc):
+            self.fails(r"truncated", status="error")
+
+    def test_a_timeout_is_an_error(self) -> None:
+        proc = audit_external.Proc(-9, "", "", 1, True, None)
+        with mock.patch.object(audit_external, "run_sandboxed", return_value=proc):
+            self.fails(r"timed out", status="error")
 
 
 if __name__ == "__main__":

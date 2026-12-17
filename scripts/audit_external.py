@@ -1,8 +1,9 @@
 """Audit an externally published Lean proof family (spec 2026-12-16-external-proof-audit).
 
 Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
-`audits/tools.json`), parse Lean module headers and compute the solution closure.
-Later tasks add the run steps. Standard library only (R24).
+`audits/tools.json`), parse Lean module headers, compute the solution closure, build
+the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
+(R19) and run the S0 sandbox self-test (R7). Later tasks add the run steps. Standard library only (R24).
 
 Exit codes of `main`: 0 ok, 2 unreadable or invalid reviewed input.
 """
@@ -10,14 +11,21 @@ Exit codes of `main`: 0 ok, 2 unreadable or invalid reviewed input.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import json
 import os
 import re
+import secrets
+import shutil
+import signal
+import socket
 import stat
+import subprocess
 import sys
+import time
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -649,6 +657,328 @@ def compute_closure(src_root: Path, roots: list[str], prefix: str) -> dict[str, 
         closure[name] = header
         pending.extend((imported, name) for imported in header.imports)
     return closure
+
+
+# --- Sandbox (R6), process runner (R19) and S0 (R7) ---------------------------------
+
+SANDBOX_PATH = "/home/audit/.elan/bin:/usr/bin:/bin"
+GLIBC_TUNABLES = "glibc.malloc.mmap_max=0:glibc.malloc.arena_max=1"
+# Printed by the in-sandbox wrapper after the command. Random per process so that
+# the output of audited code cannot be mistaken for it; the last occurrence wins.
+TIME_MARKER = f"@@audit-time-{secrets.token_hex(16)}@@"
+TIME_WRAPPER = (
+    'm=$1; shift; /usr/bin/time -v -o /tmp/time.txt "$@"; rc=$?; '
+    "{ printf '\\n%s\\n' \"$m\"; cat /tmp/time.txt; } >&2; exit $rc"
+)
+PEAK_RSS = re.compile(r"Maximum resident set size \(kbytes\): (\d+)")
+TIME_SIGNAL = re.compile(r"Command terminated by signal (\d+)")
+SYMLINKS = (
+    ("usr/bin", "/bin"),
+    ("usr/sbin", "/sbin"),
+    ("usr/lib", "/lib"),
+    ("usr/lib64", "/lib64"),
+)
+TMPFS_DIRS = ("/tmp", "/run", "/var")
+S0_TOOLS = ("nice", "bwrap", "curl")
+S0_ENVIRONMENT = {"HOME", "PATH", "LANG", "GLIBC_TUNABLES", "PWD"}
+CURL_PROBE = ["curl", "-sS", "-m5", "-o", "/dev/null", "http://1.1.1.1/"]
+CURL_UNREACHABLE = 7
+CLIENT_REFUSED = 3
+NOT_RUNNABLE = (126, 127)
+
+
+def bwrap_argv(
+    *,
+    run_dir: Path,
+    tools_dir: Path,
+    elan_dir: Path,
+    writable: list[str],
+    overlay_tree: str | None,
+    tunables: bool,
+    share_net: bool = False,
+) -> list[str]:
+    """The R6 wrapper, ending in `--`. No host path is bound anywhere but as a source."""
+    argv = ["nice", "-n", "10", "bwrap", "--unshare-all"]
+    if share_net:
+        argv.append("--share-net")
+    argv += ["--new-session", "--die-with-parent", "--clearenv", "--hostname", "audit"]
+    argv += ["--ro-bind", "/usr", "/usr"]
+    for target, link in SYMLINKS:
+        argv += ["--symlink", target, link]
+    for path in ("/etc/ld.so.cache", "/etc/ssl"):
+        argv += ["--ro-bind", path, path]
+    argv += ["--proc", "/proc", "--dev", "/dev"]
+    for path in TMPFS_DIRS:
+        argv += ["--tmpfs", path]
+    argv += ["--dir", "/home/audit"]
+    argv += ["--ro-bind", str(elan_dir), "/home/audit/.elan"]
+    argv += ["--ro-bind", str(tools_dir), "/tools", "--ro-bind", str(run_dir), "/w"]
+    for rel in writable:
+        argv += ["--bind", f"{run_dir}/{rel}", f"/w/{rel}"]
+    if overlay_tree is not None:
+        argv += ["--overlay-src", f"{run_dir}/pristine/.lake/packages"]
+        argv += ["--tmp-overlay", f"/w/{overlay_tree}/.lake/packages"]
+    env = [("HOME", "/home/audit"), ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8")]
+    if tunables:
+        env.append(("GLIBC_TUNABLES", GLIBC_TUNABLES))
+    for name, value in env:
+        argv += ["--setenv", name, value]
+    return [*argv, "--"]
+
+
+@dataclass
+class Proc:
+    rc: int
+    out: str
+    err: str
+    peak_rss_kb: int | None
+    timed_out: bool
+    signal: int | None
+
+
+def _split_time_block(err: str) -> tuple[str, int | None, int | None]:
+    """Strip the wrapper's marker block from stderr; return (stderr, peak RSS, signal)."""
+    before, sep, block = err.rpartition(f"\n{TIME_MARKER}\n")
+    if not sep:
+        return err, None, None
+    rss = PEAK_RSS.search(block)
+    sig = TIME_SIGNAL.search(block)
+    return (
+        before,
+        int(rss.group(1)) if rss else None,
+        int(sig.group(1)) if sig else None,
+    )
+
+
+def run(argv: list[str], *, timeout: float, cwd: Path | None = None) -> Proc:
+    """Run argv in its own session; on timeout kill the whole process group."""
+    with subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as child:
+        timed_out = False
+        try:
+            out, err = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            with contextlib.suppress(ProcessLookupError):  # group already gone
+                os.killpg(child.pid, signal.SIGKILL)
+            out, err = child.communicate()
+    text_err = err.decode("utf-8", errors="replace")
+    text_err, rss, time_signal = _split_time_block(text_err)
+    rc = child.returncode
+    died_by = -rc if rc < 0 else time_signal
+    return Proc(
+        rc=rc,
+        out=out.decode("utf-8", errors="replace"),
+        err=text_err,
+        peak_rss_kb=rss,
+        timed_out=timed_out,
+        signal=died_by,
+    )
+
+
+def sandboxed(cmd: list[str], *, cwd_inside: str, **bwrap_kw: Any) -> list[str]:
+    """Wrap cmd for `run`: the R6 wrapper, chdir, and `/usr/bin/time -v` (R19)."""
+    wrapper = bwrap_argv(**bwrap_kw)
+    chdir = ["--chdir", cwd_inside]
+    return [
+        *wrapper[:-1],
+        *chdir,
+        "--",
+        "/bin/sh",
+        "-c",
+        TIME_WRAPPER,
+        "sh",
+        TIME_MARKER,
+        *cmd,
+    ]
+
+
+@dataclass
+class CheckResult:
+    id: str
+    name: str
+    status: str
+    seconds: float
+    peak_rss_kb: int | None
+    counts: dict[str, int]
+    log: str
+    detail: str
+    reason: str
+    kernels: list[Any] | None = None
+
+
+@dataclass(frozen=True)
+class S0Context:
+    run_dir: Path
+    tools_dir: Path
+    elan_dir: Path
+    docker_sock: str = "/run/docker.sock"
+    cwd_inside: str = "/w/pristine"
+    probe_timeout: float = 60.0
+
+
+class ProbeError(Exception):
+    """A probe could not reach a judgment (tool missing, timeout): status `error`."""
+
+
+@contextlib.contextmanager
+def _listen_abstract(name: str) -> Iterator[socket.socket]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(name)
+        listener.listen(1)
+        yield listener
+
+
+def _connect_abstract(name: str) -> None:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(5)
+        client.connect(name)
+
+
+def _client_code(name: str) -> str:
+    return (
+        "import socket, sys\n"
+        "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+        "try:\n"
+        f"    s.connect({name!r})\n"
+        "except OSError:\n"
+        f"    sys.exit({CLIENT_REFUSED})\n"
+    )
+
+
+class _S0Run:
+    """One S0 execution: each probe returns its failures and logs its outcome."""
+
+    def __init__(self, ctx: S0Context) -> None:
+        self.ctx = ctx
+        self.log: list[str] = []
+        self.rss: list[int] = []
+
+    def outside(self, argv: list[str]) -> Proc:
+        return self._finish(argv, run(argv, timeout=self.ctx.probe_timeout))
+
+    def inside(self, cmd: list[str]) -> Proc:
+        argv = sandboxed(
+            cmd,
+            cwd_inside=self.ctx.cwd_inside,
+            run_dir=self.ctx.run_dir,
+            tools_dir=self.ctx.tools_dir,
+            elan_dir=self.ctx.elan_dir,
+            writable=[],
+            overlay_tree=None,
+            tunables=True,
+        )
+        proc = self._finish(cmd, run(argv, timeout=self.ctx.probe_timeout))
+        if proc.rc in NOT_RUNNABLE:
+            raise ProbeError(f"probe binary missing inside the sandbox: {cmd[0]}")
+        if proc.peak_rss_kb is not None:
+            self.rss.append(proc.peak_rss_kb)
+        return proc
+
+    def _finish(self, cmd: list[str], proc: Proc) -> Proc:
+        if proc.timed_out:
+            raise ProbeError(f"{cmd[0]} timed out")
+        self.log.append(f"{' '.join(cmd)} -> rc {proc.rc}")
+        return proc
+
+    def network(self) -> list[str]:
+        failures = []
+        if self.outside(CURL_PROBE).rc != 0:
+            failures.append(
+                "network outside the sandbox did not answer (positive control)"
+            )
+        if self.inside(CURL_PROBE).rc != CURL_UNREACHABLE:
+            failures.append("network inside the sandbox is reachable")
+        return failures
+
+    def abstract_socket(self) -> list[str]:
+        name = f"\0math-proofs-audit-{os.getpid()}"
+        failures = []
+        with _listen_abstract(name):
+            try:
+                _connect_abstract(name)
+            except OSError as exc:
+                failures.append(
+                    f"abstract socket connect failed outside (positive control): {exc}"
+                )
+            proc = self.inside(["python3", "-I", "-c", _client_code(name)])
+        if proc.rc != CLIENT_REFUSED:
+            failures.append(
+                f"abstract socket not refused inside the sandbox (rc {proc.rc})"
+            )
+        return failures
+
+    def lake(self) -> list[str]:
+        if self.inside(["lake", "--version"]).rc != 0:
+            return ["lake --version failed inside the sandbox"]
+        return []
+
+    def docker_socket(self) -> list[str]:
+        present = self.inside(
+            ["/bin/sh", "-c", '[ -e "$1" ] || [ -h "$1" ]', "sh", self.ctx.docker_sock]
+        )
+        return ["docker.sock is present inside the sandbox"] if present.rc == 0 else []
+
+    def hostname(self) -> list[str]:
+        proc = self.inside(["uname", "-n"])
+        if proc.rc != 0 or proc.out.strip() != "audit":
+            return [f"uname -n printed {proc.out.strip()!r}, not 'audit'"]
+        return []
+
+    def environment(self) -> list[str]:
+        proc = self.inside(["env"])
+        names = {
+            line.partition("=")[0] for line in proc.out.splitlines() if "=" in line
+        }
+        if proc.rc != 0 or names != S0_ENVIRONMENT:
+            return [f"environment inside the sandbox is {sorted(names)}"]
+        return []
+
+
+def check_s0(ctx: S0Context) -> CheckResult:
+    """S0 (R7): the sandbox contains what it claims to contain."""
+    started = time.monotonic()
+    probes = _S0Run(ctx)
+    failures: list[str] = []
+    reason = ""
+    try:
+        for tool in S0_TOOLS:
+            if shutil.which(tool) is None:
+                raise ProbeError(f"probe binary missing: {tool}")
+        for probe in (
+            probes.network,
+            probes.abstract_socket,
+            probes.lake,
+            probes.docker_socket,
+            probes.hostname,
+            probes.environment,
+        ):
+            failures += probe()
+    except (ProbeError, OSError) as exc:
+        reason = str(exc)
+    if reason:
+        status = "error"
+    elif failures:
+        status, reason = "fail", failures[0]
+    else:
+        status = "pass"
+    return CheckResult(
+        id="S0",
+        name="sandbox self-test",
+        status=status,
+        seconds=time.monotonic() - started,
+        peak_rss_kb=max(probes.rss, default=None),
+        counts={},
+        log="\n".join(probes.log),
+        detail="; ".join(failures) if failures else reason,
+        reason=reason,
+    )
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

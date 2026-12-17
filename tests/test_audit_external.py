@@ -15,6 +15,7 @@ import os
 import signal
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -1130,3 +1131,439 @@ class ClosureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Task 3: sandbox argv, process runner and S0 (R6, R7, R19)
+# ---------------------------------------------------------------------------
+
+FAKE_BWRAP = """#!/bin/sh
+# Fake bwrap: log the argv, drop everything up to and including the first --, exec the rest.
+if [ -n "$FAKE_LOG" ]; then printf '%s\\n' "$@" >> "$FAKE_LOG"; printf '%s\\n' '=====' >> "$FAKE_LOG"; fi
+while [ "$#" -gt 0 ]; do
+  a="$1"; shift
+  [ "$a" = "--" ] && break
+done
+AUDIT_INSIDE=1
+export AUDIT_INSIDE
+exec "$@"
+"""
+FAKE_CURL = """#!/bin/sh
+if [ -n "$AUDIT_INSIDE" ]; then exit "${FAKE_CURL_INSIDE:-7}"; fi
+exit "${FAKE_CURL_OUTSIDE:-0}"
+"""
+FAKE_UNAME = """#!/bin/sh
+printf '%s\\n' "${FAKE_UNAME_OUT:-audit}"
+"""
+FAKE_ENV = """#!/bin/sh
+printf '%s\\n' HOME=/home/audit PATH=/usr/bin LANG=C.UTF-8 GLIBC_TUNABLES=x PWD=/w
+[ -n "$FAKE_ENV_EXTRA" ] && printf '%s\\n' "$FAKE_ENV_EXTRA"
+exit 0
+"""
+FAKE_PYTHON = """#!/bin/sh
+exit "${FAKE_PY_RC:-3}"
+"""
+FAKE_LAKE = """#!/bin/sh
+exit "${FAKE_LAKE_RC:-0}"
+"""
+FAKE_TOOLS = {
+    "bwrap": FAKE_BWRAP,
+    "curl": FAKE_CURL,
+    "uname": FAKE_UNAME,
+    "env": FAKE_ENV,
+    "python3": FAKE_PYTHON,
+    "lake": FAKE_LAKE,
+}
+
+
+def write_exec(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+class FakeToolCase(unittest.TestCase):
+    """A temp HOME and a first-on-PATH directory of fake executables."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        for name, body in FAKE_TOOLS.items():
+            write_exec(self.bin / name, body)
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                "HOME": str(self.home),
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in (
+            "FAKE_LOG",
+            "FAKE_CURL_INSIDE",
+            "FAKE_CURL_OUTSIDE",
+            "FAKE_UNAME_OUT",
+            "FAKE_ENV_EXTRA",
+            "FAKE_PY_RC",
+            "FAKE_LAKE_RC",
+        ):
+            os.environ.pop(name, None)
+        self.run_dir = self.tmp / "run"
+        self.tools = self.tmp / "tools"
+        self.elan = self.tmp / "elan"
+        for d in (self.run_dir, self.tools, self.elan):
+            d.mkdir()
+
+    def sandbox_kw(self, **extra: Any) -> dict[str, Any]:
+        kw: dict[str, Any] = {
+            "run_dir": self.run_dir,
+            "tools_dir": self.tools,
+            "elan_dir": self.elan,
+            "writable": [],
+            "overlay_tree": None,
+            "tunables": True,
+        }
+        kw.update(extra)
+        return kw
+
+
+FLAG_WIDTH = {"--ro-bind": 2, "--bind": 2, "--symlink": 2, "--setenv": 2}
+
+
+class BwrapArgvTests(FakeToolCase):
+    def argv(self, **extra: Any) -> list[str]:
+        return audit_external.bwrap_argv(**self.sandbox_kw(**extra))
+
+    def pairs(self, argv: list[str], flag: str) -> list[tuple[str, ...]]:
+        out = []
+        for i, a in enumerate(argv):
+            if a == flag:
+                width = FLAG_WIDTH.get(flag, 1)
+                out.append(tuple(argv[i + 1 : i + 1 + width]))
+        return out
+
+    def test_prefix_and_terminator(self) -> None:
+        argv = self.argv()
+        self.assertEqual(argv[:4], ["nice", "-n", "10", "bwrap"])
+        self.assertEqual(argv[-1], "--")
+        self.assertEqual(argv.count("--"), 1)
+        for flag in (
+            "--unshare-all",
+            "--new-session",
+            "--die-with-parent",
+            "--clearenv",
+        ):
+            self.assertIn(flag, argv)
+        self.assertEqual(self.pairs(argv, "--hostname"), [("audit",)])
+
+    def test_system_binds(self) -> None:
+        argv = self.argv()
+        ro = self.pairs(argv, "--ro-bind")
+        self.assertIn(("/usr", "/usr"), ro)
+        self.assertIn(("/etc/ld.so.cache", "/etc/ld.so.cache"), ro)
+        self.assertIn(("/etc/ssl", "/etc/ssl"), ro)
+        self.assertIn((str(self.run_dir), "/w"), ro)
+        self.assertIn((str(self.tools), "/tools"), ro)
+        self.assertIn((str(self.elan), "/home/audit/.elan"), ro)
+        links = self.pairs(argv, "--symlink")
+        for link in (
+            ("usr/bin", "/bin"),
+            ("usr/sbin", "/sbin"),
+            ("usr/lib", "/lib"),
+            ("usr/lib64", "/lib64"),
+        ):
+            self.assertIn(link, links)
+        for flag, dest in (
+            ("--tmpfs", "/tmp"),
+            ("--tmpfs", "/run"),
+            ("--tmpfs", "/var"),
+        ):
+            self.assertIn((dest,), [p[:1] for p in self.pairs(argv, flag)])
+        self.assertIn(("/proc",), [p[:1] for p in self.pairs(argv, "--proc")])
+        self.assertIn(("/dev",), [p[:1] for p in self.pairs(argv, "--dev")])
+        self.assertIn(("/home/audit",), [p[:1] for p in self.pairs(argv, "--dir")])
+
+    def test_writable_binds_follow_the_read_only_run_dir(self) -> None:
+        argv = self.argv(writable=["sol/.lake/build", "exports/solution"])
+        ro_at = argv.index(str(self.run_dir))
+        binds = self.pairs(argv, "--bind")
+        self.assertEqual(
+            binds,
+            [
+                (f"{self.run_dir}/sol/.lake/build", "/w/sol/.lake/build"),
+                (f"{self.run_dir}/exports/solution", "/w/exports/solution"),
+            ],
+        )
+        for i, a in enumerate(argv):
+            if a == "--bind":
+                self.assertGreater(i, ro_at)
+
+    def test_no_writable_means_no_bind(self) -> None:
+        self.assertEqual(self.pairs(self.argv(), "--bind"), [])
+
+    def test_overlay(self) -> None:
+        argv = self.argv(overlay_tree="sol")
+        self.assertEqual(
+            self.pairs(argv, "--overlay-src"),
+            [(f"{self.run_dir}/pristine/.lake/packages",)],
+        )
+        self.assertEqual(
+            self.pairs(argv, "--tmp-overlay"), [("/w/sol/.lake/packages",)]
+        )
+        self.assertLess(
+            argv.index("--overlay-src") + 2, argv.index("--tmp-overlay") + 1
+        )
+        self.assertEqual(argv.index("--overlay-src") + 2, argv.index("--tmp-overlay"))
+
+    def test_no_overlay_by_default(self) -> None:
+        argv = self.argv()
+        self.assertNotIn("--overlay-src", argv)
+        self.assertNotIn("--tmp-overlay", argv)
+
+    def test_environment_names_no_host_path(self) -> None:
+        argv = self.argv()
+        env = {p[0]: p[1] for p in self.pairs(argv, "--setenv")}
+        self.assertEqual(
+            env,
+            {
+                "HOME": "/home/audit",
+                "PATH": "/home/audit/.elan/bin:/usr/bin:/bin",
+                "LANG": "C.UTF-8",
+                "GLIBC_TUNABLES": "glibc.malloc.mmap_max=0:glibc.malloc.arena_max=1",
+            },
+        )
+        for value in env.values():
+            self.assertNotIn(str(self.tmp), value)
+
+    def test_tunables_off_drops_the_variable(self) -> None:
+        argv = self.argv(tunables=False)
+        names = [p[0] for p in self.pairs(argv, "--setenv")]
+        self.assertEqual(names, ["HOME", "PATH", "LANG"])
+        self.assertNotIn("GLIBC_TUNABLES", argv)
+
+    def test_network_unshared_unless_asked(self) -> None:
+        self.assertNotIn("--share-net", self.argv())
+        shared = self.argv(share_net=True)
+        self.assertIn("--share-net", shared)
+        self.assertGreater(shared.index("--share-net"), shared.index("--unshare-all"))
+
+
+class RunTests(unittest.TestCase):
+    def test_captures_streams_and_exit_code(self) -> None:
+        proc = audit_external.run(
+            ["sh", "-c", "echo out; echo err >&2; exit 4"], timeout=10
+        )
+        self.assertEqual((proc.rc, proc.out, proc.err), (4, "out\n", "err\n"))
+        self.assertFalse(proc.timed_out)
+        self.assertIsNone(proc.signal)
+        self.assertIsNone(proc.peak_rss_kb)
+
+    def test_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = audit_external.run(["pwd", "-P"], timeout=10, cwd=Path(tmp))
+            self.assertEqual(proc.out.strip(), str(Path(tmp).resolve()))
+
+    def test_timeout_kills_the_whole_process_group(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "child.pid"
+            script = f"sleep 60 & echo $! > {pidfile}; wait"
+            proc = audit_external.run(["sh", "-c", script], timeout=1)
+            self.assertTrue(proc.timed_out)
+            child = int(pidfile.read_text())
+            for _ in range(50):
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.1)
+            self.fail("grandchild survived the timeout")
+
+    def test_signal_death_is_reported(self) -> None:
+        proc = audit_external.run(["sh", "-c", "kill -9 $$"], timeout=10)
+        self.assertEqual(proc.rc, -9)
+        self.assertEqual(proc.signal, 9)
+        self.assertFalse(proc.timed_out)
+
+    def test_non_utf8_output_is_replaced_not_raised(self) -> None:
+        proc = audit_external.run(["sh", "-c", "printf '\\377'"], timeout=10)
+        self.assertEqual(proc.out, "�")
+
+
+class SandboxedTests(FakeToolCase):
+    def sandboxed_run(self, cmd: list[str], cwd_inside: str = "/w") -> Any:
+        argv = audit_external.sandboxed(cmd, cwd_inside=cwd_inside, **self.sandbox_kw())
+        return audit_external.run(argv, timeout=30)
+
+    def test_exit_code_streams_and_peak_rss(self) -> None:
+        proc = self.sandboxed_run(["sh", "-c", "echo hi; echo oops >&2; exit 3"])
+        self.assertEqual(proc.rc, 3)
+        self.assertEqual(proc.out, "hi\n")
+        self.assertEqual(proc.err, "oops\n")
+        self.assertIsInstance(proc.peak_rss_kb, int)
+        self.assertGreater(proc.peak_rss_kb, 0)
+
+    def test_stderr_without_trailing_newline_is_restored_exactly(self) -> None:
+        proc = self.sandboxed_run(["sh", "-c", "printf partial >&2"])
+        self.assertEqual(proc.err, "partial")
+
+    def test_marker_block_is_not_in_stderr(self) -> None:
+        proc = self.sandboxed_run(["sh", "-c", "echo a >&2"])
+        self.assertNotIn("Maximum resident", proc.err)
+        self.assertNotIn("Command being timed", proc.err)
+
+    def test_killed_command_reports_its_signal(self) -> None:
+        proc = self.sandboxed_run(["sh", "-c", "kill -9 $$"])
+        self.assertEqual(proc.signal, 9)
+        self.assertNotEqual(proc.rc, 0)
+
+    def test_chdir_goes_before_the_terminator(self) -> None:
+        argv = audit_external.sandboxed(
+            ["true"], cwd_inside="/w/pristine", **self.sandbox_kw()
+        )
+        at = argv.index("--chdir")
+        self.assertEqual(argv[at + 1], "/w/pristine")
+        self.assertLess(at, argv.index("--"))
+
+    def test_command_is_time_wrapped_after_the_terminator(self) -> None:
+        argv = audit_external.sandboxed(["true"], cwd_inside="/w", **self.sandbox_kw())
+        tail = argv[argv.index("--") + 1 :]
+        self.assertEqual(tail[:2], ["/bin/sh", "-c"])
+        self.assertTrue(any("/usr/bin/time" in part for part in tail))
+        self.assertEqual(tail[-1], "true")
+        self.assertNotIn(str(self.tmp), " ".join(tail))
+
+
+class S0Tests(FakeToolCase):
+    def setUp(self) -> None:
+        super().setUp()
+        guard_hang(self, 60)
+        self.log = self.tmp / "bwrap.log"
+        os.environ["FAKE_LOG"] = str(self.log)
+        self.sock = self.tmp / "docker.sock"
+        self.ctx = audit_external.S0Context(
+            run_dir=self.run_dir,
+            tools_dir=self.tools,
+            elan_dir=self.elan,
+            docker_sock=str(self.sock),
+        )
+
+    def failing(self, **env: str) -> Any:
+        with mock.patch.dict(os.environ, env):
+            return audit_external.check_s0(self.ctx)
+
+    def test_passes_when_every_probe_has_the_right_outcome(self) -> None:
+        result = audit_external.check_s0(self.ctx)
+        self.assertEqual(result.status, "pass", result.detail)
+        self.assertEqual(result.id, "S0")
+        self.assertIsInstance(result, audit_external.CheckResult)
+        self.assertEqual(result.reason, "")
+        self.assertGreaterEqual(result.seconds, 0)
+
+    def test_probes_run_under_the_full_wrapper_with_tunables(self) -> None:
+        audit_external.check_s0(self.ctx)
+        text = self.log.read_text()
+        self.assertIn("--unshare-all", text)
+        self.assertIn("GLIBC_TUNABLES", text)
+        self.assertNotIn("--share-net", text)
+        self.assertIn("/w/pristine", text)
+
+    def test_network_open_inside_fails(self) -> None:
+        result = self.failing(FAKE_CURL_INSIDE="0")
+        self.assertEqual(result.status, "fail")
+        self.assertIn("inside", result.detail)
+
+    def test_wrong_curl_code_inside_fails(self) -> None:
+        self.assertEqual(self.failing(FAKE_CURL_INSIDE="6").status, "fail")
+
+    def test_no_network_outside_fails_the_positive_control(self) -> None:
+        result = self.failing(FAKE_CURL_OUTSIDE="7")
+        self.assertEqual(result.status, "fail")
+        self.assertIn("outside", result.detail)
+
+    def test_abstract_connect_failing_outside_fails(self) -> None:
+        with mock.patch.object(
+            audit_external, "_connect_abstract", side_effect=OSError("refused")
+        ):
+            result = audit_external.check_s0(self.ctx)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("abstract", result.detail)
+
+    def test_abstract_connect_succeeding_inside_fails(self) -> None:
+        result = self.failing(FAKE_PY_RC="0")
+        self.assertEqual(result.status, "fail")
+        self.assertIn("abstract", result.detail)
+
+    def test_abstract_connect_really_reaches_the_listener_outside(self) -> None:
+        with audit_external._listen_abstract("\0math-proofs-audit-test") as _:
+            audit_external._connect_abstract("\0math-proofs-audit-test")
+        with self.assertRaises(OSError):
+            audit_external._connect_abstract("\0math-proofs-audit-test")
+
+    def test_inside_client_names_the_pid_listener(self) -> None:
+        audit_external.check_s0(self.ctx)
+        text = self.log.read_text()
+        self.assertIn(f"math-proofs-audit-{os.getpid()}", text)
+        self.assertIn("-I", text)
+
+    def test_lake_failure_inside_fails(self) -> None:
+        self.assertEqual(self.failing(FAKE_LAKE_RC="1").status, "fail")
+
+    def test_docker_socket_present_fails(self) -> None:
+        self.sock.write_text("")
+        result = audit_external.check_s0(self.ctx)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("docker.sock", result.detail)
+
+    def test_wrong_hostname_fails(self) -> None:
+        result = self.failing(FAKE_UNAME_OUT="claude")
+        self.assertEqual(result.status, "fail")
+        self.assertIn("uname", result.detail)
+
+    def test_extra_environment_variable_fails(self) -> None:
+        result = self.failing(FAKE_ENV_EXTRA="SECRET=1")
+        self.assertEqual(result.status, "fail")
+        self.assertIn("environment", result.detail)
+
+    def test_missing_environment_variable_fails(self) -> None:
+        env_fake = FAKE_ENV.replace("GLIBC_TUNABLES=x ", "")
+        write_exec(self.bin / "env", env_fake)
+        self.assertEqual(audit_external.check_s0(self.ctx).status, "fail")
+
+    def test_missing_probe_binary_is_an_error(self) -> None:
+        # a PATH holding only the fakes minus curl: nice and bwrap resolve, curl does not
+        (self.bin / "curl").unlink()
+        nice_dir = self.tmp / "nice-only"
+        nice_dir.mkdir()
+        real_nice = audit_external.shutil.which("nice")
+        assert real_nice is not None
+        (nice_dir / "nice").symlink_to(real_nice)
+        with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{nice_dir}"}):
+            result = audit_external.check_s0(self.ctx)
+        self.assertEqual(result.status, "error")
+        self.assertIn("curl", result.reason)
+
+    def test_missing_bwrap_is_an_error(self) -> None:
+        (self.bin / "bwrap").unlink()
+        write_exec(self.bin / "nice", '#!/bin/sh\nshift 2\nexec "$@"\n')
+        with mock.patch.dict(os.environ, {"PATH": str(self.bin)}):
+            result = audit_external.check_s0(self.ctx)
+        self.assertEqual(result.status, "error")
+        self.assertIn("bwrap", result.reason)
+
+    def test_timeout_is_an_error(self) -> None:
+        write_exec(self.bin / "lake", "#!/bin/sh\nsleep 30\n")
+        ctx = audit_external.S0Context(
+            run_dir=self.run_dir,
+            tools_dir=self.tools,
+            elan_dir=self.elan,
+            docker_sock=str(self.sock),
+            probe_timeout=1,
+        )
+        result = audit_external.check_s0(ctx)
+        self.assertEqual(result.status, "error")
+        self.assertIn("timed out", result.reason)

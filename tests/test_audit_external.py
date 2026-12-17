@@ -453,6 +453,76 @@ class HardeningTests(ConfigCase):
         reject(self, data)
 
 
+class ShapeTighteningTests(ConfigCase):
+    def test_deeply_nested_json_is_a_config_error(self) -> None:
+        path = self.dir / "deep.json"
+        path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+        with self.assertRaises(audit_external.ConfigError):
+            audit_external.load_config(path)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(audit_external.main(["--config", str(path)]), 2)
+
+    def test_repo_is_a_single_https_token(self) -> None:
+        for bad in (
+            "https://x/r.git\n",
+            "https://x/r .git",
+            "https://",
+            "https://x/\u00e9",
+        ):
+            for partial in (False, True):
+                with self.subTest(bad=bad, partial=partial):
+                    data = full_config()
+                    data["repo"] = bad
+                    reject(self, data, partial=partial)
+
+    def test_ascii_only_digits_and_hex(self) -> None:
+        data = full_config()
+        data["toolchain"] = "leanprover/lean4:v\u0664.34.1"
+        reject(self, data)
+        data = full_config()
+        data["sha"] = "\u0664" * 40
+        reject(self, data)
+        data = full_config()
+        data["comparators"][0]["config_sha256"] = "\u0664" * 64
+        reject(self, data)
+
+    def test_solution_module_prefix_checked_in_partial_mode(self) -> None:
+        data = full_config()
+        data["comparators"][0]["solution_module"] = "Mathlib.X"
+        reject(self, data, partial=True)
+        data = full_config()
+        data["comparators"][0]["theorem_names"] = []
+        self.assertEqual(self.load(data, partial=True).comparators[0].theorem_names, ())
+        reject(self, data)
+
+    def test_path_part_starting_with_dash_refused(self) -> None:
+        for bad in ("-rf", "a/-rf", "a/-b/c"):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["subdir"] = bad
+                reject(self, data)
+        data = full_config()
+        data["subdir"] = "a-b/c-d"
+        self.assertEqual(self.load(data).subdir, "a-b/c-d")
+
+    def test_lean_option_value_shapes(self) -> None:
+        for bad in ("a b", "a/b", "$x", "a\u00e9", -1, 2**63):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["lean_options"] = {"a": bad}
+                reject(self, data)
+        data = full_config()
+        data["lean_options"] = {"a": "x_1.y:z-2", "b": 0, "c": 2**63 - 1, "d": True}
+        self.assertEqual(len(self.load(data).lean_options or ()), 4)
+
+    def test_duplicate_comparator_message_names_it(self) -> None:
+        data = full_config()
+        data["comparators"].append(comparator())
+        message = reject(self, data)
+        self.assertIn("x-1/audit.json: duplicate comparator name Beal", message)
+
+
 class PartialConfigTests(ConfigCase):
     def partial_config(self) -> dict[str, Any]:
         return {

@@ -18,12 +18,17 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 PLACEHOLDER = "<64 hex>"
-HEX64 = re.compile(r"[0-9a-f]{64}")
-HEX40 = re.compile(r"[0-9a-f]{40}")
+HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
+OPTION_STRING = re.compile(r"[A-Za-z0-9_.:-]*", re.ASCII)
+INT_LIMIT = 2**63
 FAMILY = re.compile(r"[a-z0-9][a-z0-9-]*")
-TOOLCHAIN = re.compile(r"leanprover/lean4:v\d+\.\d+\.\d+(?:-rc\d+)?")
+TOOLCHAIN = re.compile(
+    r"leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+(?:-rc[0-9]+)?", re.ASCII
+)
 
 TOP_REQUIRED = (
     "family",
@@ -140,7 +145,7 @@ def _read_object(path: Path, where: str) -> dict[str, Any]:
         data = json.loads(
             path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicates
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ConfigError(f"cannot read {where}: {exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError(f"{where}: top level is not an object")
@@ -192,7 +197,7 @@ def _rel_path(obj: dict[str, Any], key: str, where: str) -> str | None:
         PurePosixPath(value).is_absolute()
         or "\\" in value
         or not printable
-        or any(part in ("", ".", "..") for part in parts)
+        or any(part in ("", ".", "..") or part.startswith("-") for part in parts)
     )
     if bad:
         raise ConfigError(f"{where}: {key} {value!r} is not a plain relative path")
@@ -256,10 +261,9 @@ def _check_solution_module(prefix: str, module: str | None, where: str) -> None:
         raise ConfigError(f"{where}: solution_module {module!r} is not under {prefix}")
 
 
-def _full_comparator_checks(cmp: Comparator, prefix: str, where: str) -> None:
+def _full_comparator_checks(cmp: Comparator, where: str) -> None:
     if not cmp.theorem_names:
         raise ConfigError(f"{where}: theorem_names must not be empty")
-    _check_solution_module(prefix, cmp.solution_module, where)
 
 
 def _load_comparator(
@@ -284,8 +288,9 @@ def _load_comparator(
         targets=_rel_path(raw, "targets", where),
         **hashes,
     )
+    _check_solution_module(prefix, cmp.solution_module, where)
     if not partial:
-        _full_comparator_checks(cmp, prefix, where)
+        _full_comparator_checks(cmp, where)
     return cmp
 
 
@@ -304,20 +309,22 @@ def _load_comparators(
         _load_comparator(c, i, prefix, file, partial=partial) for i, c in enumerate(raw)
     )
     names = [c.name for c in comparators]
-    if len(set(names)) != len(names):
-        raise ConfigError(f"{file}: duplicate comparator name")
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        dupe = dupes[0]
+        raise ConfigError(f"{file}: duplicate comparator name {dupe}")
     return comparators
 
 
 def _option_value(key: str, value: Any, where: str) -> bool | int | str:
-    if isinstance(value, int):
+    if isinstance(value, bool):
         return value
-    if isinstance(value, str) and not any(
-        ord(c) < 0x20 or ord(c) == 0x7F for c in value
-    ):
+    if isinstance(value, int) and 0 <= value < INT_LIMIT:
+        return value
+    if isinstance(value, str) and OPTION_STRING.fullmatch(value):
         return value
     raise ConfigError(
-        f"{where}: lean_options value for {key} is not a bool, int or plain string"
+        f"{where}: lean_options value for {key} is not a bool, a 63-bit int or a plain string"
     )
 
 
@@ -353,8 +360,8 @@ def _load_family(raw: dict[str, Any], path: Path, where: str) -> str:
 
 def _https(raw: dict[str, Any], key: str, where: str) -> str:
     value = _text(raw, key, where)
-    if not value.startswith("https://"):
-        raise ConfigError(f"{where}: {key} must start with https://")
+    if not HTTPS_URL.fullmatch(value):
+        raise ConfigError(f"{where}: {key} must be an https:// URL of printable ASCII")
     return value
 
 

@@ -3900,6 +3900,21 @@ def _well_formed_comparator(entry: object) -> bool:
     return all(_well_formed_export(entry.get(k)) for k in EXPORT_KEYS)
 
 
+def _derived_attestation(export: dict[str, Any]) -> str | None:
+    sha = export["sha256"]
+    return None if sha is None else attest(sha, export["reference"])
+
+
+def _refuse_untrue_attestation(entry: dict[str, Any]) -> None:
+    for key in EXPORT_KEYS:
+        export = entry[key]
+        if export["attestation"] != _derived_attestation(export):
+            raise RecordRefused(
+                f"{entry['name']}: the stored attestation of {key} is not the one "
+                "derived from its sha256 and reference"
+            )
+
+
 def _require_comparators(doc: dict[str, Any]) -> None:
     """R20: the comparator and sanity fields are structured and ours; refuse a run without."""
     cmps, sanity = doc.get("comparators"), doc.get("sanity_theorems")
@@ -3907,6 +3922,8 @@ def _require_comparators(doc: dict[str, Any]) -> None:
         raise RecordRefused("results.json has no well-formed comparators list")
     if not isinstance(sanity, list) or not all(isinstance(n, str) for n in sanity):
         raise RecordRefused("results.json has no well-formed sanity_theorems list")
+    for entry in cmps:
+        _refuse_untrue_attestation(entry)
 
 
 def _origin_git(repo: Path, *args: str) -> Proc:
@@ -3979,6 +3996,45 @@ def _refuse_unreviewed(doc: dict[str, Any], repo: Path) -> None:
     for rel, blob in sorted(inputs.items()):
         if blob is None or _origin_blob(repo, rel) != blob:
             raise RecordRefused(f"input {rel} differs from {RECORD_BASE}")
+    _refuse_config_drift(doc, repo)
+
+
+def _recorded_pins(doc: dict[str, Any]) -> list[tuple[Any, ...]]:
+    """What the run says it audited, per comparator, in `audit.json`'s own terms."""
+    return [
+        (
+            c["name"],
+            c["theorem_names"],
+            c["challenge_export"]["reference"],
+            c["solution_export"]["reference"],
+        )
+        for c in doc["comparators"]
+    ]
+
+
+def _config_pins(config: dict[str, Any]) -> list[tuple[Any, ...]]:
+    found = config.get("comparators")
+    return [
+        (
+            c.get("name"),
+            c.get("theorem_names"),
+            c.get("reference_challenge_export_sha256"),
+            c.get("reference_solution_export_sha256"),
+        )
+        for c in (found if isinstance(found, list) else [])
+        if isinstance(c, dict)
+    ]
+
+
+def _refuse_config_drift(doc: dict[str, Any], repo: Path) -> None:
+    """The recorded names, theorems, references and sanity list are `audit.json`'s own."""
+    config = _origin_json(repo, f"audits/{doc.get('family')}/audit.json")
+    if _recorded_pins(doc) != _config_pins(config):
+        raise RecordRefused(
+            f"comparators differ from audits/.../audit.json at {RECORD_BASE}"
+        )
+    if doc["sanity_theorems"] != config.get("sanity_theorems"):
+        raise RecordRefused(f"sanity_theorems differ from audit.json at {RECORD_BASE}")
 
 
 def _own_run_family(doc: dict[str, Any], run_dir: Path, cache_root: Path) -> str:

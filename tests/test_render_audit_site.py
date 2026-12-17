@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from collections.abc import Iterator
@@ -27,16 +28,54 @@ site = importlib.util.module_from_spec(spec)
 sys.modules["render_audit_site"] = site
 spec.loader.exec_module(site)
 
+GH_PAGES_REF = "refs/heads/gh-pages"
 GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 XSS = '<script>alert("x")</script>'
 FAMILY = "beal-385"
 STAMP = "20261217T120000Z"
+TOOLCHAIN = "leanprover/lean4:v4.34.1"
+CONFIG_REL = "audits/beal-385/audit.json"
 INPUTS = {
     "scripts/audit_external.py": "a" * 40,
-    "audits/beal-385/audit.json": "b" * 40,
+    CONFIG_REL: "b" * 40,
     "audits/tools.json": "c" * 40,
+    "audits/beal-385/Sanity.lean": "d" * 40,
+    "audits/beal-385/Beal.targets.txt": "e" * 40,
+    "audits/patches/p.patch": "1" * 40,
 }
-BLOBS = dict(INPUTS)
+CONFIG = {
+    "sanity": "audits/beal-385/Sanity.lean",
+    "comparators": [{"name": "Beal", "targets": "audits/beal-385/Beal.targets.txt"}],
+}
+TOOLS = {
+    TOOLCHAIN: {
+        "lean4export": {"commit": "a" * 40},
+        "lean4lean": {"commit": "b" * 40, "patch": "audits/patches/p.patch"},
+    }
+}
+
+
+class FakeReader:
+    """What `origin/master` holds: blob SHAs by path and parsed JSON files by path."""
+
+    def __init__(
+        self,
+        blobs: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
+    ) -> None:
+        self.blobs = dict(INPUTS) if blobs is None else blobs
+        self.files = (
+            {CONFIG_REL: CONFIG, "audits/tools.json": TOOLS} if files is None else files
+        )
+
+    def blob(self, path: str) -> str | None:
+        return self.blobs.get(path)
+
+    def json(self, path: str) -> dict[str, Any] | None:
+        return self.files.get(path)
+
+
+READER = FakeReader()
 
 
 def check(cid: str, status: str = "pass", **extra: Any) -> dict[str, Any]:
@@ -65,14 +104,15 @@ def comparator(
     pair = {}
     for kind, verdict in (("challenge", challenge), ("solution", solution)):
         sha = None if verdict is None else "f" * 64
-        ref = None if verdict == "unattested" or verdict is None else "9" * 64
-        pair[f"{kind}_export"] = export(sha, ref, verdict)
+        refs = {"match": sha, "mismatch": "9" * 64}
+        pair[f"{kind}_export"] = export(sha, refs.get(str(verdict)), verdict)
     return {"name": name, "theorem_names": theorems, **pair}
 
 
 def results(**extra: Any) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "family": FAMILY,
+        "toolchain": TOOLCHAIN,
         "inputs": dict(INPUTS),
         "machine": {"cpu_model": "Test CPU 9000", "threads": 48, "usable_cpus": 40},
         "verdict": "pass",
@@ -112,10 +152,6 @@ def write_run(
     return run
 
 
-def blob_of(path: str) -> str | None:
-    return BLOBS.get(path)
-
-
 @contextlib.contextmanager
 def tmpdir() -> Iterator[Path]:
     with tempfile.TemporaryDirectory() as tmp:
@@ -125,13 +161,13 @@ def tmpdir() -> Iterator[Path]:
 def render_one(
     doc: dict[str, Any],
     log: str = "log text\n",
-    blobs: dict[str, Any] | None = None,
+    reader: Any = READER,
 ) -> tuple[str, str, str]:
     """Render one run; return index.html, the family page and the output directory."""
     with tmpdir() as root:
         audits, out = root / "audits", root / "out"
         write_run(audits, doc, log=log)
-        site.render(audits, out, blob_of if blobs is None else blobs.get)
+        site.render(audits, out, reader)
         index = (out / "index.html").read_text(encoding="utf-8")
         family = (out / str(doc["family"]) / "index.html").read_text(encoding="utf-8")
         logs = {p.name: p.read_text() for p in (out / str(doc["family"])).glob("*.txt")}
@@ -213,7 +249,9 @@ class RenderTests(unittest.TestCase):
         for bad in ("", "xyz", "A" * 40, "a" * 39, 7):
             with self.subTest(bad=bad):
                 inputs = {**INPUTS, "audits/beal-385/audit.json": bad}
-                _, page, _ = render_one(results(inputs=inputs), blobs=inputs)
+                _, page, _ = render_one(
+                    results(inputs=inputs), reader=FakeReader(inputs)
+                )
                 self.assertIn("inputs not reviewed", page)
 
     def test_each_required_path_must_be_present(self) -> None:
@@ -227,6 +265,90 @@ class RenderTests(unittest.TestCase):
         doc = results(inputs={**INPUTS, "audits/gone.json": "1" * 40})
         _, page, _ = render_one(doc)
         self.assertIn("inputs not reviewed", page)
+
+    def not_reviewed(self, doc: dict[str, Any], reader: Any = READER) -> None:
+        index, page, _ = render_one(doc, reader=reader)
+        self.assertIn("inputs not reviewed", page)
+        self.assertIn("inputs not reviewed", index)
+
+    def test_a_run_filed_under_another_family_is_not_reviewed(self) -> None:
+        with tmpdir() as root:
+            write_run(root / "audits", results(), stamp=STAMP)
+            moved = root / "audits" / "beal-385"
+            moved.rename(root / "audits" / "other-fam")
+            site.render(root / "audits", root / "out", READER)
+            page = (root / "out" / "other-fam" / "index.html").read_text("utf-8")
+        self.assertIn("inputs not reviewed", page)
+
+    def test_only_finished_verdicts_are_reviewed(self) -> None:
+        for verdict in ("running", "partial", "", None, 3):
+            with self.subTest(verdict=verdict):
+                self.not_reviewed(results(verdict=verdict))
+        for verdict in ("pass", "fail", "error"):
+            with self.subTest(verdict=verdict):
+                _, page, _ = render_one(results(verdict=verdict))
+                self.assertNotIn("inputs not reviewed", page)
+
+    def test_unreadable_config_or_tools_is_not_reviewed(self) -> None:
+        for gone in (CONFIG_REL, "audits/tools.json"):
+            with self.subTest(gone=gone):
+                files = {CONFIG_REL: CONFIG, "audits/tools.json": TOOLS}
+                del files[gone]
+                self.not_reviewed(results(), FakeReader(files=files))
+
+    def test_a_toolchain_without_pins_is_not_reviewed(self) -> None:
+        self.not_reviewed(results(toolchain="leanprover/lean4:v9.9.9"))
+        self.not_reviewed(results(toolchain=None))
+
+    def test_the_sanity_file_is_required_when_the_config_names_one(self) -> None:
+        inputs = {k: v for k, v in INPUTS.items() if "Sanity" not in k}
+        self.not_reviewed(results(inputs=inputs))
+
+    def test_each_targets_file_is_required(self) -> None:
+        inputs = {k: v for k, v in INPUTS.items() if "targets" not in k}
+        self.not_reviewed(results(inputs=inputs))
+
+    def test_each_patch_of_the_toolchain_is_required(self) -> None:
+        inputs = {k: v for k, v in INPUTS.items() if "patch" not in k}
+        self.not_reviewed(results(inputs=inputs))
+
+    def test_a_config_without_sanity_or_patches_needs_neither(self) -> None:
+        files = {
+            CONFIG_REL: {"comparators": [{"name": "Beal"}]},
+            "audits/tools.json": {TOOLCHAIN: {"lean4export": {}}},
+        }
+        inputs = {
+            k: v
+            for k, v in INPUTS.items()
+            if k.endswith(("external.py", "audit.json", "tools.json"))
+        }
+        _, page, _ = render_one(
+            results(inputs=inputs), reader=FakeReader(inputs, files)
+        )
+        self.assertNotIn("inputs not reviewed", page)
+
+    def test_stored_attestation_is_not_trusted(self) -> None:
+        lying = results(
+            comparators=[
+                {
+                    "name": "Beal",
+                    "theorem_names": [],
+                    "challenge_export": export("1" * 64, "2" * 64, "match"),
+                    "solution_export": export(None, "2" * 64, "match"),
+                },
+                {
+                    "name": "NoRef",
+                    "theorem_names": [],
+                    "challenge_export": export("1" * 64, None, "match"),
+                    "solution_export": export("1" * 64, "1" * 64, "mismatch"),
+                },
+            ]
+        )
+        _, page, _ = render_one(lying)
+        self.assertEqual(page.count("mismatch"), 1)
+        self.assertEqual(page.count("not exported"), 1)
+        self.assertEqual(page.count("Mathlib unattested"), 1)
+        self.assertEqual(page.count(">match<"), 1)
 
     def test_sandbox_warning_explained(self) -> None:
         _, page, _ = render_one(results())
@@ -246,21 +368,21 @@ class RenderTests(unittest.TestCase):
             audits, out = root / "audits", root / "out"
             write_run(audits, results(), stamp="20261201T000000Z")
             write_run(audits, results(), stamp="20261217T000000Z")
-            site.render(audits, out, blob_of)
+            site.render(audits, out, READER)
             page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
         self.assertLess(page.index("20261217T000000Z"), page.index("20261201T000000Z"))
 
     def test_nojekyll_written(self) -> None:
         with tmpdir() as root:
             write_run(root / "audits", results())
-            site.render(root / "audits", root / "out", blob_of)
+            site.render(root / "audits", root / "out", READER)
             self.assertTrue((root / "out" / ".nojekyll").is_file())
 
     def test_deterministic(self) -> None:
         with tmpdir() as root:
             write_run(root / "audits", results())
-            site.render(root / "audits", root / "a", blob_of)
-            site.render(root / "audits", root / "b", blob_of)
+            site.render(root / "audits", root / "a", READER)
+            site.render(root / "audits", root / "b", READER)
             files_a = sorted(p.relative_to(root / "a") for p in (root / "a").rglob("*"))
             files_b = sorted(p.relative_to(root / "b") for p in (root / "b").rglob("*"))
             self.assertEqual(files_a, files_b)
@@ -273,14 +395,14 @@ class RenderTests(unittest.TestCase):
     def test_empty_audits_dir(self) -> None:
         with tmpdir() as root:
             (root / "audits").mkdir()
-            site.render(root / "audits", root / "out", blob_of)
+            site.render(root / "audits", root / "out", READER)
             self.assertTrue((root / "out" / "index.html").is_file())
 
     def test_unreadable_results_is_noted_not_fatal(self) -> None:
         with tmpdir() as root:
             run = write_run(root / "audits", results())
             (run / "results.json").write_text("{not json", encoding="utf-8")
-            site.render(root / "audits", root / "out", blob_of)
+            site.render(root / "audits", root / "out", READER)
             page = (root / "out" / FAMILY / "index.html").read_text(encoding="utf-8")
         self.assertIn("unreadable", page)
 
@@ -328,7 +450,7 @@ class EscapeTests(unittest.TestCase):
             write_run(audits, results())
             bad = audits / 'x"><script>'
             (bad / "runs").mkdir(parents=True)
-            site.render(audits, out, blob_of)
+            site.render(audits, out, READER)
             index = (out / "index.html").read_text(encoding="utf-8")
             self.assertNotIn("<script>", index)
             self.assertIn("skipped", index)
@@ -355,7 +477,7 @@ class EscapeTests(unittest.TestCase):
         with tmpdir() as root:
             audits, out = root / "audits", root / "out"
             write_run(audits, results(), stamp="a b<script>")
-            site.render(audits, out, blob_of)
+            site.render(audits, out, READER)
             page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
         self.assertNotIn("<script>", page)
         self.assertIn("skipped", page)
@@ -406,13 +528,15 @@ class PublishTests(unittest.TestCase):
         )
         run_git(self.repo, self.home, "init", "-q", "-b", "master")
         run_git(self.repo, self.home, "remote", "add", "origin", str(self.remote))
-        tracked = ("README.md", *INPUTS)
-        for rel in tracked:
+        contents = {rel: f"tracked {rel}\n" for rel in ("README.md", *INPUTS)}
+        contents[CONFIG_REL] = json.dumps(CONFIG)
+        contents["audits/tools.json"] = json.dumps(TOOLS)
+        for rel, text in contents.items():
             path = self.repo / rel
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f"tracked {rel}\n", encoding="utf-8")
+            path.write_text(text, encoding="utf-8")
         blobs = {
-            rel: run_git(self.repo, self.home, "hash-object", rel) for rel in tracked
+            rel: run_git(self.repo, self.home, "hash-object", rel) for rel in INPUTS
         }
         audits = self.repo / "docs" / "audits"
         write_run(audits, results(inputs=blobs))
@@ -527,29 +651,292 @@ class PublishTests(unittest.TestCase):
             0,
         )
 
-    def test_push_rejection_fails(self) -> None:
+    def clone(self, name: str) -> Path:
+        other = self.root / name
+        run_git(self.root, self.home, "clone", "-q", str(self.remote), str(other))
+        return other
+
+    def remote_tip(self) -> str:
+        return run_git(self.remote, self.home, "rev-parse", GH_PAGES_REF)
+
+    def test_second_clone_publishes_on_top_of_the_remote_gh_pages(self) -> None:
         self.assertEqual(self.publish(), 0)
-        other = self.root / "other"
-        other.mkdir()
-        run_git(other, self.home, "init", "-q", "-b", "gh-pages")
-        run_git(
-            other,
-            self.home,
-            "-c",
-            "user.name=T",
-            "-c",
-            "user.email=t@e.invalid",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "diverge",
+        first = self.remote_tip()
+        other = self.clone("second")
+        run_git(other, self.home, "update-ref", "-d", "refs/remotes/origin/gh-pages")
+        with mock.patch.dict(
+            os.environ, {"GIT_COMMITTER_DATE": "2031-01-01T00:00:00Z"}
+        ):
+            self.assertEqual(site.publish(other, "origin"), 0)
+        tip = self.remote_tip()
+        self.assertNotEqual(tip, first)
+        self.assertEqual(run_git(self.remote, self.home, "rev-parse", f"{tip}^"), first)
+        self.assertEqual(run_git(other, self.home, "rev-parse", GH_PAGES_REF), tip)
+        self.assertEqual(
+            run_git(other, self.home, "rev-parse", "refs/remotes/origin/gh-pages"), tip
         )
-        run_git(other, self.home, "push", "-q", "-f", str(self.remote), "gh-pages")
+
+    def test_a_remote_gh_pages_that_moved_is_built_upon(self) -> None:
+        self.assertEqual(self.publish(), 0)
+        other = self.clone("mover")
+        self.assertEqual(site.publish(other, "origin"), 0)
+        moved = self.remote_tip()
+        self.assertEqual(self.publish(), 0)
+        self.assertEqual(
+            run_git(self.remote, self.home, "rev-parse", f"{self.remote_tip()}^"), moved
+        )
+
+    def test_a_remote_that_moves_before_the_push_moves_no_ref(self) -> None:
+        real = site._commit
+        other = self.root / "racer"
+        other.mkdir()
+
+        def racing(repo: Path, tree: str, remote: str) -> str:
+            made = real(repo, tree, remote)
+            run_git(other, self.home, "init", "-q", "-b", "gh-pages")
+            run_git(
+                other,
+                self.home,
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "racer",
+            )
+            run_git(other, self.home, "push", "-q", str(self.remote), "gh-pages")
+            return made
+
         err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            self.assertNotEqual(self.publish(), 0)
+        with (
+            mock.patch.object(site, "_commit", racing),
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(self.publish(), 1)
         self.assertIn("publish", err.getvalue())
+        for ref in (GH_PAGES_REF, "refs/remotes/origin/gh-pages"):
+            probe = subprocess.run(
+                ["git", "rev-parse", "--verify", "-q", ref],
+                cwd=self.repo,
+                env=git_env(self.home),
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(probe.returncode, 0, ref)
+        self.assertEqual(
+            run_git(other, self.home, "rev-parse", "HEAD"), self.remote_tip()
+        )
+
+    def test_a_local_gh_pages_that_moved_fails_after_a_clean_push(self) -> None:
+        self.assertEqual(self.publish(), 0)
+        before = self.git("rev-parse", GH_PAGES_REF)
+        real = site._commit
+
+        def moving(repo: Path, tree: str, remote: str) -> str:
+            made = real(repo, tree, remote)
+            self.git("update-ref", GH_PAGES_REF, self.git("rev-parse", "HEAD"))
+            return made
+
+        err = io.StringIO()
+        with (
+            mock.patch.object(site, "_commit", moving),
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(self.publish(), 1)
+        self.assertNotEqual(self.git("rev-parse", GH_PAGES_REF), before)
+        self.assertEqual(
+            self.git("rev-parse", GH_PAGES_REF), self.git("rev-parse", "HEAD")
+        )
+        self.assertIn("publish", err.getvalue())
+
+    def test_decoy_git_variables_do_not_redirect(self) -> None:
+        decoy = self.root / "decoy-objects"
+        decoy.mkdir()
+        env = {
+            "GIT_NAMESPACE": "decoy",
+            "GIT_OBJECT_DIRECTORY": str(decoy),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(decoy),
+            "GIT_CEILING_DIRECTORIES": str(self.root),
+        }
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(self.publish(), 0)
+        self.assertEqual(list(decoy.iterdir()), [])
+        self.assertEqual(self.remote_tip(), self.git("rev-parse", GH_PAGES_REF))
+        self.assertFalse((self.remote / "refs" / "namespaces").exists())
+
+
+class GitEnvTests(unittest.TestCase):
+    def test_only_the_allowed_git_variables_survive(self) -> None:
+        polluted = {
+            "GIT_DIR": "x",
+            "GIT_NAMESPACE": "x",
+            "GIT_OBJECT_DIRECTORY": "x",
+            "GIT_INDEX_FILE": "x",
+            "GIT_CONFIG_GLOBAL": "/etc/passwd",
+            "GIT_AUTHOR_NAME": "Ann",
+            "GIT_COMMITTER_EMAIL": "ann@example.invalid",
+            "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z",
+            "PATH": "/usr/bin",
+        }
+        with mock.patch.dict(os.environ, polluted):
+            env = site._git_env()
+        git_keys = {k for k in env if k.startswith("GIT_")}
+        self.assertEqual(
+            git_keys,
+            {
+                "GIT_TERMINAL_PROMPT",
+                "GIT_CONFIG_NOSYSTEM",
+                "GIT_CONFIG_GLOBAL",
+                "GIT_AUTHOR_NAME",
+                "GIT_COMMITTER_EMAIL",
+            },
+        )
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], "/dev/null")
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(env["PATH"], "/usr/bin")
+
+    def test_an_index_file_arrives_only_on_purpose(self) -> None:
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": "x"}):
+            self.assertNotIn("GIT_INDEX_FILE", site._git_env())
+            self.assertEqual(
+                site._git_env({"GIT_INDEX_FILE": "y"})["GIT_INDEX_FILE"], "y"
+            )
+
+
+class ExtractTests(unittest.TestCase):
+    def archive(self, *members: tuple[tarfile.TarInfo, bytes]) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tar:
+            for info, data in members:
+                tar.addfile(info, io.BytesIO(data) if data else None)
+        return buffer.getvalue()
+
+    def entry(
+        self, name: str, kind: bytes = tarfile.REGTYPE, link: str = ""
+    ) -> tuple[tarfile.TarInfo, bytes]:
+        info = tarfile.TarInfo(name)
+        info.type = kind
+        info.linkname = link
+        data = b"data" if kind == tarfile.REGTYPE else b""
+        info.size = len(data)
+        return info, data
+
+    def extract(self, root: Path, *members: tuple[tarfile.TarInfo, bytes]) -> Path:
+        dest = root / "dest"
+        dest.mkdir()
+        site._extract_archive(self.archive(*members), dest)
+        return dest
+
+    def test_traversal_and_absolute_names_are_refused(self) -> None:
+        for name in ("../x", "a/../../x", "/abs-target"):
+            with self.subTest(name=name), tmpdir() as root:
+                dest = root / "dest"
+                dest.mkdir()
+                data = self.archive(self.entry(name))
+                with self.assertRaises(site.PublishError):
+                    site._extract_archive(data, dest)
+                self.assertEqual(list(dest.rglob("*")), [])
+                self.assertEqual(sorted(p.name for p in root.iterdir()), ["dest"])
+        self.assertFalse(Path("/abs-target").exists())
+
+    def test_links_and_devices_are_skipped_and_files_extracted(self) -> None:
+        with tmpdir() as root:
+            dest = self.extract(
+                root,
+                self.entry("docs/audits/ok.txt"),
+                self.entry("docs/audits/sym", tarfile.SYMTYPE, "/etc/passwd"),
+                self.entry("docs/audits/hard", tarfile.LNKTYPE, "docs/audits/ok.txt"),
+                self.entry("docs/audits/chr", tarfile.CHRTYPE),
+                self.entry("docs/audits/fifo", tarfile.FIFOTYPE),
+            )
+            found = sorted(p.name for p in (dest / "docs" / "audits").iterdir())
+            self.assertEqual(found, ["ok.txt"])
+            self.assertEqual(
+                (dest / "docs" / "audits" / "ok.txt").read_bytes(), b"data"
+            )
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["dest"])
+
+
+class PatternTests(unittest.TestCase):
+    def render(self, root: Path) -> tuple[Path, str]:
+        out = root / "out"
+        site.render(root / "audits", out, READER)
+        return out, (out / "index.html").read_text(encoding="utf-8")
+
+    def test_reserved_and_malformed_family_names_are_skipped(self) -> None:
+        with tmpdir() as root:
+            write_run(root / "audits", results())
+            for name in (".git", "index.html", ".nojekyll", "UPPER", "a_b", "-x"):
+                (root / "audits" / name / "runs").mkdir(parents=True)
+            out, index = self.render(root)
+            self.assertTrue((out / "index.html").is_file())
+            self.assertTrue((out / ".nojekyll").is_file())
+            self.assertEqual((out / ".nojekyll").read_bytes(), b"")
+            self.assertEqual(
+                sorted(p.name for p in out.iterdir() if p.is_dir()), [FAMILY]
+            )
+            self.assertEqual(index.count("skipped family directory"), 6)
+
+    def test_run_directories_must_be_stamps(self) -> None:
+        with tmpdir() as root:
+            write_run(root / "audits", results(), stamp="latest")
+            write_run(root / "audits", results(), stamp="2026-12-17")
+            write_run(root / "audits", results(), stamp=STAMP)
+            out, _ = self.render(root)
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(page.count("skipped run directory"), 2)
+        self.assertIn(STAMP, page)
+
+    def test_a_symlinked_family_directory_is_not_followed(self) -> None:
+        with tmpdir() as root:
+            elsewhere = root / "elsewhere"
+            write_run(elsewhere, results())
+            (root / "audits").mkdir()
+            (root / "audits" / "linked-fam").symlink_to(elsewhere / FAMILY)
+            out, index = self.render(root)
+            self.assertFalse((out / "linked-fam").exists())
+            self.assertIn("skipped family directory", index)
+
+    def test_a_symlinked_runs_directory_is_not_followed(self) -> None:
+        with tmpdir() as root:
+            elsewhere = root / "elsewhere"
+            write_run(elsewhere, results())
+            (root / "audits" / FAMILY).mkdir(parents=True)
+            (root / "audits" / FAMILY / "runs").symlink_to(elsewhere / FAMILY / "runs")
+            out, _ = self.render(root)
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn(STAMP, page)
+        self.assertIn("skipped", page)
+
+    def test_a_symlinked_run_directory_is_not_followed(self) -> None:
+        with tmpdir() as root:
+            elsewhere = root / "elsewhere"
+            write_run(elsewhere, results())
+            runs = root / "audits" / FAMILY / "runs"
+            runs.mkdir(parents=True)
+            (runs / STAMP).symlink_to(elsewhere / FAMILY / "runs" / STAMP)
+            out, _ = self.render(root)
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("check S0", page)
+        self.assertIn("skipped", page)
+
+    def test_a_symlinked_logs_directory_is_not_followed(self) -> None:
+        with tmpdir() as root:
+            run = write_run(root / "audits", results())
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "C12.log").write_text("secret\n")
+            (run / "logs" / "C12.log").unlink()
+            (run / "logs").rmdir()
+            (run / "logs").symlink_to(outside)
+            out, _ = self.render(root)
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+            self.assertEqual(list((out / FAMILY).glob("*.txt")), [])
+        self.assertIn("skipped log", page)
 
 
 class RedactionTests(unittest.TestCase):
@@ -580,24 +967,41 @@ class RedactionTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
-    def test_render_subcommand(self) -> None:
+    def render_args(self, root: Path, *extra: str) -> list[str]:
+        return [
+            "render", "--audits", str(root / "audits"), "--out", str(root / "o"), *extra,
+        ]  # fmt: skip
+
+    def run_render(self, root: Path, *extra: str, fetch: Any = None) -> int:
+        with (
+            mock.patch.object(site, "GitReader", return_value=READER),
+            mock.patch.object(site, "_fetch_master", fetch or mock.Mock()),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            return int(site.main(self.render_args(root, *extra)))
+
+    def test_render_subcommand_fetches_origin_master_first(self) -> None:
         with tmpdir() as root:
             write_run(root / "audits", results())
-            with (
-                mock.patch.object(site, "_master_blob", return_value=None),
-                contextlib.redirect_stdout(io.StringIO()),
-            ):
-                code = site.main(
-                    [
-                        "render",
-                        "--audits",
-                        str(root / "audits"),
-                        "--out",
-                        str(root / "o"),
-                    ]
-                )
-            self.assertEqual(code, 0)
+            fetch = mock.Mock()
+            self.assertEqual(self.run_render(root, fetch=fetch), 0)
             self.assertTrue((root / "o" / "index.html").is_file())
+        fetch.assert_called_once_with(Path.cwd(), "origin")
+
+    def test_no_fetch_skips_the_fetch(self) -> None:
+        with tmpdir() as root:
+            write_run(root / "audits", results())
+            fetch = mock.Mock()
+            self.assertEqual(self.run_render(root, "--no-fetch", fetch=fetch), 0)
+        fetch.assert_not_called()
+
+    def test_a_failed_fetch_renders_nothing(self) -> None:
+        with tmpdir() as root:
+            write_run(root / "audits", results())
+            fetch = mock.Mock(side_effect=site.PublishError("git fetch exited 128"))
+            self.assertEqual(self.run_render(root, fetch=fetch), 1)
+            self.assertFalse((root / "o").exists())
 
     def test_publish_subcommand_passes_remote(self) -> None:
         with mock.patch.object(site, "publish", return_value=0) as pub:

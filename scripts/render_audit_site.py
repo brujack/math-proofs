@@ -20,17 +20,27 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
+FAMILY_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+STAMP_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z", re.ASCII)
+FINISHED = ("pass", "fail", "error")
+GIT_KEEP = (
+    "GIT_TERMINAL_PROMPT",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+)
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
 SCRIPT_REL = "scripts/audit_external.py"
 TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
+LS_REMOTE_NO_MATCH = 2
 AUDITS_SUBDIR = "docs/audits"
 SANDBOX_NOTE = (
     "Lake's `WARNING: Sandbox disabled` line appears in the comparator log because "
@@ -42,7 +52,14 @@ CSS = (
     ".note{color:#a50}"
 )
 Doc = dict[str, Any]
-BlobOf = Callable[[str], str | None]
+
+
+class Reader(Protocol):
+    """The reviewed side of a run's inputs: what `<remote>/master` holds."""
+
+    def blob(self, path: str) -> str | None: ...
+
+    def json(self, path: str) -> Doc | None: ...
 
 
 def esc(value: object) -> str:
@@ -51,6 +68,7 @@ def esc(value: object) -> str:
 
 
 def _safe(name: str) -> bool:
+    """A plain file name. `.` and `..` match SAFE_NAME's character class, so they are named out."""
     return bool(SAFE_NAME.fullmatch(name)) and name not in (".", "..")
 
 
@@ -98,21 +116,55 @@ def _total_seconds(doc: Doc) -> float:
     return total
 
 
-def _required_inputs(doc: Doc) -> list[str]:
-    return [SCRIPT_REL, f"audits/{doc.get('family')}/audit.json", TOOLS_REL]
+def _config_inputs(config: Doc) -> list[str]:
+    found = [config["sanity"]] if isinstance(config.get("sanity"), str) else []
+    for cmp in _as_list(config.get("comparators")):
+        targets = _as_dict(cmp).get("targets")
+        if isinstance(targets, str):
+            found.append(targets)
+    return found
 
 
-def _inputs_reviewed(doc: Doc, blob_of: BlobOf) -> bool:
-    """Fail closed: the fixed inputs are attested and every blob is hex and equals master's."""
-    inputs = _as_dict(doc.get("inputs"))
-    if not all(path in inputs for path in _required_inputs(doc)):
-        return False
+def _patch_inputs(tools: Doc, toolchain: object) -> list[str] | None:
+    pins = tools.get(toolchain) if isinstance(toolchain, str) else None
+    if not isinstance(pins, dict):
+        return None
+    patches = [_as_dict(t).get("patch") for t in pins.values()]
+    return [patch for patch in patches if isinstance(patch, str)]
+
+
+def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
+    """What a run must attest, as `audit_external._required_inputs` derives it from master."""
+    config_rel = f"audits/{family}/audit.json"
+    config, tools = reader.json(config_rel), reader.json(TOOLS_REL)
+    if config is None or tools is None:
+        return None
+    patches = _patch_inputs(tools, doc.get("toolchain"))
+    if patches is None:
+        return None
+    required = [SCRIPT_REL, config_rel, TOOLS_REL, *_config_inputs(config), *patches]
+    return list(dict.fromkeys(required))
+
+
+def _blobs_match(inputs: Doc, reader: Reader) -> bool:
+    """Every recorded blob is 40-hex and equals master's; a None never matches."""
     for path, blob in inputs.items():
         if not isinstance(blob, str) or not BLOB.fullmatch(blob):
             return False
-        if blob_of(str(path)) != blob:
+        if reader.blob(str(path)) != blob:
             return False
     return True
+
+
+def _inputs_reviewed(doc: Doc, family: str, reader: Reader) -> bool:
+    """Fail closed: a finished run of this family, attesting every required input at master's blob."""
+    if doc.get("family") != family or doc.get("verdict") not in FINISHED:
+        return False
+    required = _required_inputs(doc, family, reader)
+    inputs = _as_dict(doc.get("inputs"))
+    if required is None or not all(path in inputs for path in required):
+        return False
+    return _blobs_match(inputs, reader)
 
 
 def _read_results(run: Path) -> Doc | None:
@@ -153,11 +205,13 @@ def _comparators(doc: Doc) -> list[Doc]:
 
 
 def _attest_text(export: Doc) -> str:
-    """The attestation of one export; the reference hash decides "Mathlib unattested"."""
-    verdict = export.get("attestation")
-    if verdict is None:
+    """Derived from the hashes, never read from the record."""
+    sha, ref = export.get("sha256"), export.get("reference")
+    if sha is None:
         return "not exported"
-    return "Mathlib unattested" if verdict == "unattested" else str(verdict)
+    if ref is None:
+        return "Mathlib unattested"
+    return "match" if sha == ref else "mismatch"
 
 
 def _attestation_rows(doc: Doc) -> list[list[str]]:
@@ -214,6 +268,8 @@ def _copy_log(run: Path, rel: str, dest: Path) -> bool:
     parts = rel.split("/")
     if len(parts) != 2 or parts[0] != "logs" or not _safe(parts[1]):
         return False
+    if (run / "logs").is_symlink():
+        return False
     source = run / "logs" / parts[1]
     if source.is_symlink() or not source.is_file():
         return False
@@ -238,9 +294,10 @@ def _log_links(run: Path, doc: Doc, out_dir: Path, stamp: str) -> str:
     return f"<h4>logs</h4><ul>{items}</ul>\n"
 
 
-def _unreviewed(doc: Doc, blob_of: BlobOf) -> str:
+def _unreviewed(doc: Doc, family: str, reader: Reader) -> str:
     """The visible label of a run whose inputs differ from the rendered commit's blobs."""
-    return "" if _inputs_reviewed(doc, blob_of) else f" ({esc('inputs not reviewed')})"
+    reviewed = _inputs_reviewed(doc, family, reader)
+    return "" if reviewed else f" ({esc('inputs not reviewed')})"
 
 
 def _run_header(stamp: str, doc: Doc, label: str) -> str:
@@ -251,11 +308,12 @@ def _run_header(stamp: str, doc: Doc, label: str) -> str:
     )
 
 
-def _run_section(run: Path, stamp: str, out_dir: Path, blob_of: BlobOf) -> str:
+def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
     doc = _read_results(run)
     if doc is None:
         return _note(f"{stamp}: results.json unreadable")
-    head = _run_header(stamp, doc, _unreviewed(doc, blob_of))
+    family = run.parent.parent.name
+    head = _run_header(stamp, doc, _unreviewed(doc, family, reader))
     checks = ["id", "name", "status", "seconds", "peak memory (kB)"]
     return (
         head
@@ -276,53 +334,66 @@ def _run_section(run: Path, stamp: str, out_dir: Path, blob_of: BlobOf) -> str:
 
 
 def _stamps(family_dir: Path) -> tuple[list[str], list[str]]:
-    """Run directory names newest first, and the names refused as unsafe."""
+    """Run directory names newest first, and the names refused (not a stamp, or a link)."""
     runs = family_dir / "runs"
+    if runs.is_symlink():
+        return [], ["runs"]
     if not runs.is_dir():
         return [], []
-    names = sorted((p.name for p in runs.iterdir() if p.is_dir()), reverse=True)
-    return [n for n in names if _safe(n)], [n for n in names if not _safe(n)]
+    names = sorted(
+        (p.name for p in runs.iterdir() if p.is_dir() or p.is_symlink()), reverse=True
+    )
+    plain = [
+        n for n in names if STAMP_NAME.fullmatch(n) and not (runs / n).is_symlink()
+    ]
+    return plain, [n for n in names if n not in plain]
 
 
-def _family_page(family_dir: Path, out_dir: Path, blob_of: BlobOf) -> Doc | None:
+def _family_page(family_dir: Path, out_dir: Path, reader: Reader) -> Doc | None:
     """Write the family page; return the latest run's results."""
     out_dir.mkdir(parents=True, exist_ok=True)
     stamps, refused = _stamps(family_dir)
     sections = [_note(SANDBOX_NOTE)]
     sections += [_note(f"skipped run directory: {n}") for n in refused]
     for stamp in stamps:
-        sections.append(
-            _run_section(family_dir / "runs" / stamp, stamp, out_dir, blob_of)
-        )
+        run = family_dir / "runs" / stamp
+        sections.append(_run_section(run, stamp, out_dir, reader))
     page = _page(family_dir.name, "".join(sections))
     (out_dir / "index.html").write_text(page, encoding="utf-8")
     return _read_results(family_dir / "runs" / stamps[0]) if stamps else None
 
 
-def _index_row(family: str, latest: Doc | None, blob_of: BlobOf) -> list[str]:
+def _index_row(family: str, latest: Doc | None, reader: Reader) -> list[str]:
     link = f'<a href="{esc(family)}/index.html">{esc(family)}</a>'
     if latest is None:
         return [link, "no readable run", "", "", ""]
+    verdict = esc(_verdict_label(latest.get("verdict")))
     return [
         link,
-        esc(_verdict_label(latest.get("verdict"))) + _unreviewed(latest, blob_of),
+        verdict + _unreviewed(latest, family, reader),
         esc(latest.get("started")),
         esc(_machine_text(latest)),
         esc(f"{_total_seconds(latest):.1f}"),
     ]
 
 
-def render(audits_dir: Path, out: Path, blob_of: BlobOf) -> None:
+def _family_dirs(audits_dir: Path) -> tuple[list[Path], list[str]]:
+    """Directories named like a family and not links, and the names refused."""
+    entries = sorted(audits_dir.iterdir()) if audits_dir.is_dir() else []
+    seen = [p for p in entries if p.is_dir() or p.is_symlink()]
+    good = [p for p in seen if FAMILY_NAME.fullmatch(p.name) and not p.is_symlink()]
+    return good, [p.name for p in seen if p not in good]
+
+
+def render(audits_dir: Path, out: Path, reader: Reader) -> None:
     """Write `index.html`, one page per family and `.nojekyll` under `out`."""
     out.mkdir(parents=True, exist_ok=True)
-    rows, notes = [], []
-    entries = sorted(audits_dir.iterdir()) if audits_dir.is_dir() else []
-    for family_dir in (p for p in entries if p.is_dir()):
-        if not _safe(family_dir.name):
-            notes.append(_note(f"skipped family directory: {family_dir.name}"))
-            continue
-        latest = _family_page(family_dir, out / family_dir.name, blob_of)
-        rows.append(_index_row(family_dir.name, latest, blob_of))
+    good, refused = _family_dirs(audits_dir)
+    rows = []
+    for family_dir in good:
+        latest = _family_page(family_dir, out / family_dir.name, reader)
+        rows.append(_index_row(family_dir.name, latest, reader))
+    notes = [_note(f"skipped family directory: {n}") for n in refused]
     head = ["family", "verdict", "date", "machine", "total seconds"]
     body = _table(head, rows) + "".join(notes)
     (out / "index.html").write_text(_page("External proof audits", body), "utf-8")
@@ -330,12 +401,21 @@ def render(audits_dir: Path, out: Path, blob_of: BlobOf) -> None:
 
 
 class PublishError(Exception):
-    """A git step of `publish` failed."""
+    """A git step of `publish` failed; `code` is git's exit status."""
+
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}
+    """No inherited `GIT_*` beyond the identity and prompt keys; no system or user config."""
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in GIT_KEEP
+    }
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env.update(extra or {})
     return env
 
@@ -346,7 +426,7 @@ def _git(
     env: dict[str, str] | None = None,
     data: bytes | None = None,
 ) -> bytes:
-    """Run `git -C repo args` with the four `GIT_*` variables stripped; return stdout."""
+    """Run `git -C repo args` in the scrubbed environment; return stdout."""
     done = subprocess.run(
         ["git", "-C", str(repo), *args],
         input=data,
@@ -357,7 +437,9 @@ def _git(
     if done.returncode != 0:
         text = done.stderr.decode("utf-8", errors="replace").strip()
         detail = URL_USERINFO.sub("", text)
-        raise PublishError(f"git {args[0]} exited {done.returncode}: {detail}")
+        raise PublishError(
+            f"git {args[0]} exited {done.returncode}: {detail}", done.returncode
+        )
     return done.stdout
 
 
@@ -365,6 +447,31 @@ def _git_text(
     repo: Path, args: Sequence[str], env: dict[str, str] | None = None
 ) -> str:
     return _git(repo, args, env).decode("utf-8").strip()
+
+
+class GitReader:
+    """`Reader` over `<remote>/master` of a repository."""
+
+    def __init__(self, repo: Path, remote: str) -> None:
+        self.repo, self.remote = repo, remote
+
+    def blob(self, path: str) -> str | None:
+        try:
+            return _git_text(self.repo, ["rev-parse", f"{self.remote}/master:{path}"])
+        except PublishError:
+            return None
+
+    def json(self, path: str) -> Doc | None:
+        try:
+            raw = _git(self.repo, ["cat-file", "blob", f"{self.remote}/master:{path}"])
+            loaded = json.loads(raw)
+        except (PublishError, ValueError):
+            return None
+        return loaded if isinstance(loaded, dict) else None
+
+
+def _fetch_master(repo: Path, remote: str) -> None:
+    _git(repo, ["fetch", "--no-tags", remote, "master"])
 
 
 def _extract_archive(data: bytes, dest: Path) -> None:
@@ -412,45 +519,64 @@ def _identity_env(repo: Path) -> dict[str, str]:
     return {}
 
 
-def _gh_pages_tip(repo: Path) -> str:
+def _ref_tip(repo: Path, ref: str) -> str:
+    """The commit `ref` names, or "" when it does not exist."""
     try:
-        return _git_text(repo, ["rev-parse", "--verify", "-q", GH_PAGES])
+        return _git_text(repo, ["rev-parse", "--verify", "-q", ref])
     except PublishError:
         return ""
 
 
-def _commit(repo: Path, tree: str, remote: str) -> tuple[str, str]:
-    """`git commit-tree` the tree on the current `gh-pages`; return (new, old)."""
-    old = _gh_pages_tip(repo)
+def _tracking_ref(remote: str) -> str:
+    return f"refs/remotes/{remote}/gh-pages"
+
+
+def _fetch_gh_pages(repo: Path, remote: str) -> None:
+    """Mirror the remote's `gh-pages` into its tracking ref; drop that ref if the remote has none."""
+    try:
+        _git(repo, ["ls-remote", "--exit-code", "--heads", remote, "gh-pages"])
+    except PublishError as exc:
+        if exc.code != LS_REMOTE_NO_MATCH:
+            raise
+        if _ref_tip(repo, _tracking_ref(remote)):
+            _git(repo, ["update-ref", "-d", _tracking_ref(remote)])
+        return
+    _git(repo, ["fetch", "--no-tags", remote, f"+{GH_PAGES}:{_tracking_ref(remote)}"])
+
+
+def _commit(repo: Path, tree: str, remote: str) -> str:
+    """`git commit-tree` the tree on the remote's `gh-pages`; return the new commit."""
+    parent = _ref_tip(repo, _tracking_ref(remote))
     short = _git_text(repo, ["rev-parse", "--short", f"{remote}/master"])
     args = ["commit-tree", tree, "-m", f"site: render {remote}/master {short}"]
-    if old:
-        args += ["-p", old]
-    return _git_text(repo, args, _identity_env(repo)), old
-
-
-def _blob_reader(repo: Path, remote: str) -> BlobOf:
-    def blob_of(path: str) -> str | None:
-        try:
-            return _git_text(repo, ["rev-parse", f"{remote}/master:{path}"])
-        except PublishError:
-            return None
-
-    return blob_of
+    if parent:
+        args += ["-p", parent]
+    return _git_text(repo, args, _identity_env(repo))
 
 
 def _publish(repo: Path, remote: str) -> None:
-    _git(repo, ["fetch", "--no-tags", remote, "master"])
+    """Push first, then move the tracking ref and the local `refs/heads/gh-pages`.
+
+    The local ref is a convenience copy (R21 builds it with `update-ref`); the remote's
+    branch is the parent, so a stale or absent local ref never decides history. The local
+    `update-ref` carries the old value, so a ref that moved meanwhile fails the publish. The
+    tracking ref is set after the push (which may already have moved it) with no old value.
+    """
+    _fetch_master(repo, remote)
+    _fetch_gh_pages(repo, remote)
     archive = _git(repo, ["archive", "--format=tar", f"{remote}/master", AUDITS_SUBDIR])
+    local_old = _ref_tip(repo, GH_PAGES)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         _extract_archive(archive, work / "src")
-        render(work / "src" / AUDITS_SUBDIR, work / "out", _blob_reader(repo, remote))
+        reader = GitReader(repo, remote)
+        render(work / "src" / AUDITS_SUBDIR, work / "out", reader)
         (work / "index").mkdir()
         tree = _tree_of(repo, work / "out", work / "index")
-    new, old = _commit(repo, tree, remote)
-    _git(repo, ["update-ref", GH_PAGES, new, old])
+    new = _commit(repo, tree, remote)
     _git(repo, ["push", remote, f"{new}:{GH_PAGES}"])
+    _git(repo, ["update-ref", _tracking_ref(remote), new])
+    _git(repo, ["update-ref", GH_PAGES, new, local_old])
 
 
 def publish(repo: Path, remote: str = "origin") -> int:
@@ -463,12 +589,16 @@ def publish(repo: Path, remote: str = "origin") -> int:
     return 0
 
 
-def _master_blob(path: str) -> str | None:
-    """The blob of `path` at `origin/master` in the current repository, or None."""
-    try:
-        return _git_text(Path.cwd(), ["rev-parse", f"origin/master:{path}"])
-    except PublishError:
-        return None
+def _render_main(audits: Path, out: Path, fetch: bool) -> int:
+    repo = Path.cwd()
+    if fetch:
+        try:
+            _fetch_master(repo, "origin")
+        except PublishError as exc:
+            print(f"render_audit_site: render: {exc}", file=sys.stderr)
+            return 1
+    render(audits, out, GitReader(repo, "origin"))
+    return 0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -477,6 +607,9 @@ def _parser() -> argparse.ArgumentParser:
     rend = sub.add_parser("render", help="render docs/audits to HTML")
     rend.add_argument("--audits", type=Path, required=True)
     rend.add_argument("--out", type=Path, required=True)
+    rend.add_argument(
+        "--no-fetch", action="store_true", help="skip fetching origin master"
+    )
     pub = sub.add_parser("publish", help="publish gh-pages from origin/master")
     pub.add_argument("--remote", default="origin")
     return parser
@@ -485,8 +618,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "render":
-        render(args.audits, args.out, _master_blob)
-        return 0
+        return _render_main(args.audits, args.out, not args.no_fetch)
     return publish(Path.cwd(), args.remote)
 
 

@@ -6851,8 +6851,14 @@ RECORD_FILES = {
             "family": FAMILY_ID,
             "sanity": f"audits/{FAMILY_ID}/Sanity.lean",
             "comparators": [
-                {"name": "Beal", "targets": f"audits/{FAMILY_ID}/Beal.targets.txt"}
+                {
+                    "name": "Beal",
+                    "theorem_names": ["A.thm"],
+                    "targets": f"audits/{FAMILY_ID}/Beal.targets.txt",
+                    "reference_challenge_export_sha256": "a" * 64,
+                }
             ],
+            "sanity_theorems": ["S.one"],
         }
     ),
     "audits/tools.json": json.dumps(
@@ -7106,6 +7112,57 @@ class RecordRefusalTests(RecordCase):
         bad = copy.deepcopy(self.doc["comparators"])
         bad[0]["challenge_export"]["detail"] = "audited text"
         self.refuse_comparators(bad)
+
+    def test_a_stored_attestation_that_is_not_derived_is_refused(self) -> None:
+        bad = copy.deepcopy(self.doc["comparators"])
+        bad[0]["challenge_export"]["reference"] = "b" * 64
+        self.refuse_attestation(bad)
+
+    def test_an_attestation_without_an_export_is_refused(self) -> None:
+        bad = copy.deepcopy(self.doc["comparators"])
+        bad[0]["solution_export"]["attestation"] = "match"
+        self.refuse_attestation(bad)
+
+    def test_a_missing_reference_must_be_unattested(self) -> None:
+        bad = copy.deepcopy(self.doc["comparators"])
+        bad[0]["challenge_export"]["reference"] = None
+        self.refuse_attestation(bad)
+
+    def refuse_attestation(self, bad: Any) -> None:
+        self.doc["comparators"] = bad
+        self.assert_refused("attestation")
+
+    def refuse_config(self, field: str, value: Any) -> None:
+        bad = copy.deepcopy(self.doc["comparators"])
+        bad[0][field] = value
+        self.doc["comparators"] = bad
+        self.assert_refused("audit.json")
+
+    def test_a_comparator_name_that_differs_from_master_is_refused(self) -> None:
+        self.refuse_config("name", "Other")
+
+    def test_theorem_names_that_differ_from_master_are_refused(self) -> None:
+        self.refuse_config("theorem_names", ["A.thm", "B.thm"])
+
+    def test_a_reference_that_differs_from_master_is_refused(self) -> None:
+        bad = copy.deepcopy(self.doc["comparators"])
+        bad[0]["challenge_export"].update(reference="b" * 64, attestation="mismatch")
+        self.doc["comparators"] = bad
+        self.assert_refused("audit.json")
+
+    def test_a_solution_reference_that_master_lacks_is_refused(self) -> None:
+        bad = copy.deepcopy(self.doc["comparators"])
+        bad[0]["solution_export"]["reference"] = "c" * 64
+        self.doc["comparators"] = bad
+        self.assert_refused("audit.json")
+
+    def test_a_dropped_comparator_is_refused(self) -> None:
+        self.doc["comparators"] = []
+        self.assert_refused("audit.json")
+
+    def test_sanity_theorems_that_differ_from_master_are_refused(self) -> None:
+        self.doc["sanity_theorems"] = ["S.two"]
+        self.assert_refused("audit.json")
 
     def test_malformed_sanity_theorems_are_refused(self) -> None:
         self.doc["sanity_theorems"] = "S.one"
@@ -7657,7 +7714,17 @@ class RecordRequiredInputTests(RecordCase):
         path = self.repo / f"audits/{FAMILY_ID}/audit.json"
         path.write_text(
             json.dumps(
-                {"comparators": [{"targets": f"audits/{FAMILY_ID}/Beal.targets.txt"}]}
+                {
+                    "comparators": [
+                        {
+                            "name": "Beal",
+                            "theorem_names": ["A.thm"],
+                            "targets": f"audits/{FAMILY_ID}/Beal.targets.txt",
+                            "reference_challenge_export_sha256": "a" * 64,
+                        }
+                    ],
+                    "sanity_theorems": ["S.one"],
+                }
             )
         )
         run_git(self.repo, "commit", "-qam", "no sanity")

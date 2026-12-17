@@ -29,6 +29,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
@@ -807,6 +808,19 @@ def _read_bounded(stream: Any) -> tuple[str, int]:
     return data.decode("utf-8", errors="replace"), cut
 
 
+LIVE_GROUPS: set[int] = set()
+LIVE_LOCK = threading.Lock()
+
+
+def kill_live_groups() -> None:
+    """SIGKILL every process group `run` has started and not yet finished (interrupts)."""
+    with LIVE_LOCK:
+        groups = list(LIVE_GROUPS)
+    for pgid in groups:
+        with contextlib.suppress(ProcessLookupError):  # group already gone
+            os.killpg(pgid, signal.SIGKILL)
+
+
 def _kill_group(child: subprocess.Popen[bytes]) -> None:
     with contextlib.suppress(ProcessLookupError):  # group already gone
         os.killpg(child.pid, signal.SIGKILL)
@@ -858,12 +872,17 @@ def run(
             start_new_session=True,
             pass_fds=pass_fds,
         )
+        with LIVE_LOCK:
+            LIVE_GROUPS.add(child.pid)
         try:
             _limit_file_size(child.pid)
             timed_out = _wait(child, timeout)
         except BaseException:
             _kill_group(child)
             raise
+        finally:
+            with LIVE_LOCK:
+                LIVE_GROUPS.discard(child.pid)
         out, cut_out = _read_bounded(out_file)
         err, cut_err = _read_bounded(err_file)
     rc = child.returncode if child.returncode is not None else -int(signal.SIGKILL)
@@ -2275,15 +2294,18 @@ def _sanity_rules(text: str, expected: tuple[str, ...]) -> None:
         )
 
 
-def _judge_axioms(out: str, expected: tuple[str, ...]) -> None:
+def _judge_axioms(
+    out: str,
+    expected: tuple[str, ...],
+    what: str = "Sanity.lean",
+    listed: str = "sanity_theorems",
+) -> None:
     got = parse_axioms(out)
     if got is None:
-        raise SetupError(
-            "Sanity.lean printed something other than `#print axioms` results"
-        )
+        raise SetupError(f"{what} printed something other than `#print axioms` results")
     if set(got) != set(expected):
         raise SetupError(
-            f"#print axioms results {sorted(got)} differ from sanity_theorems {sorted(expected)}"
+            f"#print axioms results {sorted(got)} differ from {listed} {sorted(expected)}"
         )
     for name, axioms in sorted(got.items()):
         extra = sorted(axioms - PERMITTED_AXIOMS)
@@ -2505,7 +2527,8 @@ UNBOUNDED_JOBS = 1 << 30
 ELAN_TOOLCHAINS = PurePosixPath("/home/audit/.elan/toolchains")
 REPLAYING = re.compile(r"replaying (\S+)")
 CHECKED = re.compile(r"checked ([0-9]+) declarations")
-DUPSKIP = re.compile(r"dupskip: skipped identical duplicate (\S+)")
+DUPSKIP = re.compile(r"dupskip: skipped identical duplicate (.+)")
+DUPSKIP_PREFIX = "dupskip:"
 
 
 def _read_only_step(label: str, timeout: float) -> Step:
@@ -2557,10 +2580,12 @@ def _c7_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     cmd = ["lake", "-f", LAKEFILE, "env", "lean", AXIOMS_FILE]
     step = _read_only_step("c7axioms", AXIOMS_TIMEOUT)
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
+    _require_exit_zero(proc, f"lean {AXIOMS_FILE}")
     if proc.truncated_bytes:
         raise ToolError("c7axioms: output truncated, results cannot be judged")
-    _require_exit_zero(proc, f"lean {AXIOMS_FILE}")
-    _judge_axioms(proc.out, tuple(names))
+    _judge_axioms(
+        proc.out, tuple(names), "C7 axioms output", "the pinned theorem names"
+    )
     counts["theorems"] = len(names)
     return "corroboration: in-band `#print axioms` (the out-of-band checks are C11 and C12)"
 
@@ -2613,8 +2638,12 @@ def mem_available_bytes(path: Path = MEMINFO) -> int:
     raise ToolError(f"{path} has no MemAvailable")
 
 
-def _usable_cpus() -> int | None:
-    return os.cpu_count()
+def _usable_cpus() -> int:
+    """CPUs this process may run on (affinity), else the machine's count."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
 
 
 def _mem_available() -> int:
@@ -2623,8 +2652,10 @@ def _mem_available() -> int:
 
 def worker_count(jobs: int | None, cpus: int | None, mem_available: int) -> int:
     """R17: min(CPUs, MemAvailable / 8 GiB, jobs), at least 1."""
-    bounded = min(cpus or 1, mem_available // WORKER_MEMORY, jobs or UNBOUNDED_JOBS)
-    return max(1, bounded)
+    if jobs is not None and jobs < 1:
+        raise ValueError(f"jobs must be at least 1, not {jobs}")
+    limit = jobs if jobs is not None else UNBOUNDED_JOBS
+    return max(1, min(cpus or 1, mem_available // WORKER_MEMORY, limit))
 
 
 class Invocation(NamedTuple):
@@ -2648,7 +2679,7 @@ def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invoca
     except (ProbeError, OSError) as exc:
         return Invocation(module, None, f"{module}: {exc}")
     why = _not_run_reason(proc)
-    if why is None and proc.truncated_bytes:
+    if why is None and proc.rc == 0 and proc.truncated_bytes:
         why = "output truncated, the last line cannot be judged"
     return Invocation(module, proc, f"{module}: {why}" if why else "")
 
@@ -2677,6 +2708,13 @@ def _judge_invocation(ctx: Ctx, module: str, proc: Proc) -> Judged:
         return Judged([f"{module}: checked 0 declarations but has commands"], [], set())
     replays = [m[1] for m in map(REPLAYING.fullmatch, lines) if m]
     skips = {m[1] for m in map(DUPSKIP.fullmatch, lines) if m}
+    stray = [
+        x for x in lines if x.startswith(DUPSKIP_PREFIX) and not DUPSKIP.fullmatch(x)
+    ]
+    if stray:
+        return Judged(
+            [f"{module}: malformed dupskip line {stray[0][:80]!r}"], [], set()
+        )
     return Judged([], replays, skips)
 
 
@@ -2703,9 +2741,10 @@ def _c10_judge(
     replays: list[str] = []
     skips: set[str] = set()
     for run_ in runs:
+        if run_.proc is not None:
+            evidence.add(run_.module, run_.proc)
         if run_.proc is None or run_.unrun:
             continue
-        evidence.add(run_.module, run_.proc)
         judged = _judge_invocation(ctx, run_.module, run_.proc)
         problems += judged.problems
         replays += judged.replays
@@ -2722,6 +2761,24 @@ def _c10_judge(
     return f"dupskip_sha256 {digest}"
 
 
+def _c10_runs(
+    ctx: Ctx, inside: PurePosixPath, modules: list[str], workers: int
+) -> list[Invocation]:
+    """Run every module on a pool; on any escaping exception kill the live process groups."""
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        runs = list(
+            pool.map(lambda item: _c10_run(ctx, inside, *item), enumerate(modules))
+        )
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        kill_live_groups()
+        pool.shutdown(wait=True)
+        raise
+    pool.shutdown(wait=True)
+    return runs
+
+
 def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     _manifest_gate(ctx)
     modules = sorted(ctx.closure)
@@ -2729,10 +2786,7 @@ def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
         raise SetupError("the closure is empty")
     inside = _tool_inside(ctx, "lean4lean")
     counts["workers"] = worker_count(ctx.jobs, _usable_cpus(), _mem_available())
-    with ThreadPoolExecutor(max_workers=counts["workers"]) as pool:
-        runs = list(
-            pool.map(lambda item: _c10_run(ctx, inside, *item), enumerate(modules))
-        )
+    runs = _c10_runs(ctx, inside, modules, counts["workers"])
     return _c10_judge(ctx, runs, counts, evidence)
 
 

@@ -4486,6 +4486,10 @@ case "$(basename "$4")" in
   leanchecker) printf '%s' "$FAKE_LC_OUT"; exit "${FAKE_LC_RC:-0}" ;;
   lean4lean)
     mod=$6
+    if [ -f "$FAKE_L4L_DIR/$mod.sleep" ]; then
+      echo $$ > "$FAKE_L4L_DIR/$mod.pid"
+      exec sleep 60
+    fi
     cat "$FAKE_L4L_DIR/$mod.out"
     if [ -f "$FAKE_L4L_DIR/$mod.rc" ]; then exit "$(cat "$FAKE_L4L_DIR/$mod.rc")"; fi
     exit 0 ;;
@@ -4546,6 +4550,11 @@ class AuditCase(SolCase):
     def env_calls(self) -> list[str]:
         return [c for c in self.lake_calls() if " :: -f lakefile.toml env" in c]
 
+    def fake_proc(self, rc: int = 0, out: str = "", **extra: Any) -> Any:
+        kw: dict[str, Any] = {"peak_rss_kb": 10, "timed_out": False, "signal": None}
+        kw.update(extra)
+        return audit_external.Proc(rc, out, "", **kw)
+
     def spoil_build(self) -> None:
         path = self.build() / "lib/lean/Beal/B.olean"
         data = bytearray(path.read_bytes())
@@ -4583,6 +4592,36 @@ class WorkerCountTests(unittest.TestCase):
     def test_at_least_one(self) -> None:
         self.assertEqual(self.workers(None, 8, 3), 1)
         self.assertEqual(self.workers(None, None, 256), 1)
+
+    def test_jobs_below_one_is_refused(self) -> None:
+        for jobs in (0, -1):
+            with self.subTest(jobs=jobs), self.assertRaises(ValueError):
+                audit_external.worker_count(jobs, 4, 64 << 30)
+
+    def test_unbounded_jobs_do_not_cap(self) -> None:
+        self.assertEqual(self.workers(None, 4096, 1 << 20), 4096)
+
+    def test_usable_cpus_follow_the_affinity_mask(self) -> None:
+        with mock.patch.object(
+            os, "sched_getaffinity", create=True, return_value={0, 1, 2}
+        ):
+            self.assertEqual(audit_external._usable_cpus(), 3)
+
+    def test_usable_cpus_fall_back_to_the_machine_count(self) -> None:
+        with (
+            mock.patch.object(
+                os, "sched_getaffinity", create=True, side_effect=OSError
+            ),
+            mock.patch.object(os, "cpu_count", return_value=7),
+        ):
+            self.assertEqual(audit_external._usable_cpus(), 7)
+        with (
+            mock.patch.object(
+                os, "sched_getaffinity", create=True, side_effect=OSError
+            ),
+            mock.patch.object(os, "cpu_count", return_value=None),
+        ):
+            self.assertEqual(audit_external._usable_cpus(), 1)
 
     def test_meminfo_is_read_in_bytes(self) -> None:
         path = Path(tempfile.mkdtemp()) / "meminfo"
@@ -4681,6 +4720,38 @@ class C7Tests(ManifestFirstMixin, AuditCase):
     def test_unrunnable_lean_is_an_error(self) -> None:
         os.environ["FAKE_AX_RC"] = "126"
         self.assertEqual(audit_external.check_c7(self.ctx()).status, "error")
+
+    def c7_with(self, proc: Any) -> Any:
+        with mock.patch.object(audit_external, "run_sandboxed", return_value=proc):
+            return audit_external.check_c7(self.ctx())
+
+    def test_truncated_output_with_exit_zero_is_an_error(self) -> None:
+        proc = self.fake_proc(0, os.environ["FAKE_AX_OUT"], truncated_bytes=5)
+        self.assertEqual(self.c7_with(proc).status, "error")
+
+    def test_truncated_output_with_a_failing_exit_is_a_fail(self) -> None:
+        proc = self.fake_proc(1, os.environ["FAKE_AX_OUT"], truncated_bytes=5)
+        self.assertEqual(self.c7_with(proc).status, "fail")
+
+    def test_reasons_name_c7_not_sanity(self) -> None:
+        os.environ["FAKE_AX_OUT"] += "noise\n"
+        reason = audit_external.check_c7(self.ctx()).reason
+        self.assertIn("C7 axioms output", reason)
+        self.assertNotIn("Sanity", reason)
+        os.environ["FAKE_AX_OUT"] = AXIOM_LINE.format("Beal.A.thm")
+        reason = audit_external.check_c7(self.ctx()).reason
+        self.assertIn("the pinned theorem names", reason)
+        self.assertNotIn("sanity_theorems", reason)
+
+    def test_a_planted_symlink_is_not_followed(self) -> None:
+        target = self.tmp / "victim.txt"
+        target.write_text("keep", encoding="utf-8")
+        link = self.run_dir / "sol" / "AuditAxioms.lean"
+        os.symlink(target, link)
+        self.assertEqual(audit_external.check_c7(self.ctx()).status, "pass")
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+        self.assertFalse(link.is_symlink())
+        self.assertIn("import Beal.A", link.read_text(encoding="utf-8"))
 
 
 class C9Tests(ManifestFirstMixin, AuditCase):
@@ -4890,6 +4961,114 @@ class C10Tests(ManifestFirstMixin, AuditCase):
         self.l4l_module("Beal.B", "", rc=126)
         self.l4l_module("Beal.C", "replaying Beal.C\nchecked 0 declarations\n")
         self.assertEqual(self.run_c10().status, "fail")
+
+    def per_module(self, **by_module: Any) -> Any:
+        """A run_sandboxed fake: each module's Proc, or a clean one."""
+
+        def fake(cmd: list[str], **_k: Any) -> Any:
+            mod = cmd[-1]
+            if mod in by_module:
+                return by_module[mod]
+            return self.fake_proc(0, f"replaying {mod}\nchecked 1 declarations\n")
+
+        return mock.patch.object(audit_external, "run_sandboxed", side_effect=fake)
+
+    def test_a_killed_invocation_keeps_its_evidence_and_peak(self) -> None:
+        killed = self.fake_proc(137, "", peak_rss_kb=900, signal=9)
+        with self.per_module(**{"Beal.B": killed}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "error")
+        self.assertEqual(result.peak_rss_kb, 900)
+        self.assertIn("== Beal.B: exit 137 ==", (self.run_dir / result.log).read_text())
+
+    def test_a_timed_out_invocation_keeps_its_evidence(self) -> None:
+        slow = self.fake_proc(-9, "", timed_out=True, signal=9)
+        with self.per_module(**{"Beal.C": slow}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "error")
+        self.assertIn("== Beal.C: exit -9 ==", (self.run_dir / result.log).read_text())
+
+    def test_truncated_output_with_exit_zero_is_an_error(self) -> None:
+        cut = self.fake_proc(
+            0, "replaying Beal.B\nchecked 1 declarations\n", truncated_bytes=3
+        )
+        with self.per_module(**{"Beal.B": cut}):
+            self.assertEqual(self.run_c10().status, "error")
+
+    def test_truncated_output_with_a_failing_exit_is_a_fail(self) -> None:
+        cut = self.fake_proc(1, "replaying Beal.B\n", truncated_bytes=3)
+        with self.per_module(**{"Beal.B": cut}):
+            self.assertEqual(self.run_c10().status, "fail")
+
+    def test_dupskip_names_may_contain_spaces_and_guillemets(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=("Foo.«a b»",))
+        self.dupskip("Foo.«a b»")
+        result = self.run_c10()
+        self.assertEqual((result.status, result.counts["dupskips"]), ("pass", 1))
+
+    def test_a_malformed_dupskip_line_fails(self) -> None:
+        for bad in ("dupskip: skipped identical duplicate", "dupskip: something else"):
+            with self.subTest(line=bad):
+                self.l4l_module(
+                    "Beal.B", f"replaying Beal.B\n{bad}\nchecked 5 declarations\n"
+                )
+                result = self.run_c10()
+                self.assertEqual(result.status, "fail")
+                self.assertIn("dupskip", result.reason)
+
+    def test_a_dupskip_phrase_inside_another_line_is_not_a_skip(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=())
+        self.l4l_module(
+            "Beal.B",
+            "replaying Beal.B\nnote dupskip: skipped identical duplicate z\n"
+            "checked 5 declarations\n",
+        )
+        self.assertEqual(self.run_c10().status, "pass")
+
+    def test_invocations_bind_nothing_under_w(self) -> None:
+        launches: list[Any] = []
+        real = audit_external.sandboxed
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            launch = real(*args, **kwargs)
+            launches.append(launch)
+            return launch
+
+        with mock.patch.object(audit_external, "sandboxed", side_effect=spy):
+            self.run_c10()
+        self.assertEqual(len(launches), 3)
+        for launch in launches:
+            self.assertEqual(flag_values(launch.options, "--bind"), [])
+            self.assertEqual(flag_values(launch.options, "--chdir"), [("/w/sol",)])
+
+    def test_an_interrupt_kills_the_live_process_groups(self) -> None:
+        (self.l4l / "Beal.B.sleep").write_text("", encoding="utf-8")
+        pid_file = self.l4l / "Beal.B.pid"
+        real = audit_external._c10_run
+
+        def run_or_interrupt(*args: Any) -> Any:
+            if args[-1] != "Beal.A":
+                return real(*args)
+            deadline = time.monotonic() + 10
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            raise KeyboardInterrupt
+
+        with (
+            mock.patch.object(audit_external, "_c10_run", side_effect=run_or_interrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.run_c10()
+        pid = int(pid_file.read_text().strip())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
     def test_peak_is_the_maximum(self) -> None:
         peaks = iter([100, 900, 300])

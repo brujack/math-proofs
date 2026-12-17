@@ -1489,6 +1489,18 @@ class RunTests(unittest.TestCase):
         self.assertEqual(proc.out, "012345678901234")
         self.assertEqual(proc.truncated_bytes, 0)
 
+    def test_file_writes_are_capped_by_rlimit_fsize(self) -> None:
+        with mock.patch.object(audit_external, "FILE_SIZE_LIMIT", 1 << 20):
+            proc = audit_external.run(["yes"], timeout=30)
+        self.assertNotEqual(proc.rc, 0)
+        self.assertFalse(proc.timed_out)
+        self.assertEqual(proc.signal, signal.SIGXFSZ)
+        # the limit lands just after the spawn, so allow the child a head start
+        self.assertLessEqual(len(proc.out) + proc.truncated_bytes, 32 << 20)
+
+    def test_default_file_limit(self) -> None:
+        self.assertEqual(audit_external.FILE_SIZE_LIMIT, 16 * 2**30)
+
     def test_default_bounds(self) -> None:
         self.assertEqual(audit_external.HEAD_BYTES, 8 * 2**20)
         self.assertEqual(audit_external.TAIL_BYTES, 2**20)
@@ -1531,7 +1543,7 @@ class RunMeasuredTests(FakeToolCase):
     def test_scope_command_line(self) -> None:
         proc, argv = self.captured("peak=4096000\noom=0\n")
         self.assertEqual(
-            argv[:6],
+            argv[:8],
             [
                 "systemd-run",
                 "--user",
@@ -1539,10 +1551,12 @@ class RunMeasuredTests(FakeToolCase):
                 "--quiet",
                 "-p",
                 "MemoryAccounting=yes",
+                "-p",
+                "MemoryMax=128G",
             ],
         )
-        self.assertRegex(argv[6], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
-        self.assertEqual(argv[7:10], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
+        self.assertRegex(argv[8], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
+        self.assertEqual(argv[9:12], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
         self.assertEqual(argv[-2:], ["echo", "hi"])
         self.assertEqual(proc.peak_rss_kb, 4000)
         self.assertFalse(proc.oom_killed)
@@ -1550,7 +1564,7 @@ class RunMeasuredTests(FakeToolCase):
     def test_unit_names_are_unique_per_call(self) -> None:
         _, first = self.captured("peak=1024\noom=0\n")
         _, second = self.captured("peak=1024\noom=0\n")
-        self.assertNotEqual(first[6], second[6])
+        self.assertNotEqual(first[8], second[8])
 
     def test_oom_kill_is_reported(self) -> None:
         proc, _ = self.captured("peak=1024\noom=1\n")
@@ -1649,6 +1663,32 @@ class RunSandboxedTests(FakeToolCase):
         self.assertNotIn(str(self.tmp), argv_part)
         self.assertIn("--unshare-all", fd_part)
         self.assertIn(f"{self.run_dir}/sol/.lake/build", fd_part)
+
+    def test_exit_code_above_128_is_read_as_a_signal(self) -> None:
+        self.assertEqual(self.run_in(["sh", "-c", "exit 137"]).signal, 9)
+        self.assertEqual(self.run_in(["sh", "-c", "exit 129"]).signal, 1)
+        self.assertEqual(self.run_in(["sh", "-c", "exit 192"]).signal, 64)
+
+    def test_exit_codes_outside_the_signal_range_are_not_signals(self) -> None:
+        for code in (0, 3, 128, 193, 255):
+            with self.subTest(code=code):
+                self.assertIsNone(self.run_in(["sh", "-c", f"exit {code}"]).signal)
+
+    def test_a_sandbox_that_never_started_has_no_signal(self) -> None:
+        os.environ["FAKE_BWRAP_FAIL"] = "1"
+        self.assertIsNone(self.run_in(["true"]).signal)
+
+    def test_options_over_the_pipe_capacity_do_not_deadlock(self) -> None:
+        guard_hang(self, 20)
+        log = self.tmp / "bwrap.log"
+        os.environ["FAKE_LOG"] = str(log)
+        entries = tuple(f"d/{i:05d}-{'x' * 40}" for i in range(2000))
+        proc = self.run_in(["true"], writable=entries)
+        self.assertEqual(proc.rc, 0, proc.err)
+        self.assertTrue(proc.started)
+        _, _, fd_part = log.read_text().partition("=====\n")
+        self.assertGreater(len(fd_part), 1 << 17)
+        self.assertIn(f"/w/{entries[-1]}", fd_part)
 
     def test_chdir_is_an_option(self) -> None:
         launch = audit_external.sandboxed(
@@ -1826,6 +1866,14 @@ class S0Tests(FakeToolCase):
         self.assertIn("timed out", result.detail)
         self.assertIn("network inside", result.reason)
 
+    def test_a_failure_before_an_error_in_the_same_probe_survives(self) -> None:
+        os.environ["FAKE_CURL_OUTSIDE"] = "7"
+        os.environ["FAKE_BWRAP_FAIL"] = "1"
+        result = audit_external.check_s0(self.ctx)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("outside the sandbox did not answer", result.detail)
+        self.assertIn("did not start", result.detail)
+
     def test_log_entries_are_shell_quoted(self) -> None:
         result = audit_external.check_s0(self.ctx)
         quoted = shlex.join(
@@ -1852,6 +1900,26 @@ class S0Tests(FakeToolCase):
         with mock.patch.object(audit_external, "run_measured") as measured:
             probes.scope_mechanism()
         measured.assert_not_called()
+
+
+@unittest.skipUnless(
+    scope_works(),
+    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+)
+class ScopedRunSandboxedTests(FakeToolCase):
+    def test_production_path_measures_the_host_cgroup(self) -> None:
+        code = "b = bytearray(b'x' * (64 << 20))"
+        proc = audit_external.run_sandboxed(
+            [sys.executable, "-c", code],
+            cwd_inside="/w",
+            sandbox=self.sandbox(scope=True),
+            timeout=60,
+            label="T3",
+        )
+        self.assertTrue(proc.started)
+        self.assertEqual(proc.rc, 0, proc.err)
+        assert proc.peak_rss_kb is not None
+        self.assertGreaterEqual(proc.peak_rss_kb, 60 * 1024)
 
 
 def real_bwrap_available() -> bool:
@@ -1901,6 +1969,17 @@ class RealBwrapS0Tests(unittest.TestCase):
         self.assertIn("--args", proc.out)
         self.assertNotIn(str(self.run_dir), proc.out)
         self.assertNotIn(str(self.tmp), proc.out)
+
+    def test_a_killed_command_reports_its_signal(self) -> None:
+        proc = audit_external.run_sandboxed(
+            ["python3", "-c", "import os; os.kill(os.getpid(), 9)"],
+            cwd_inside="/w",
+            sandbox=self.sandbox,
+            timeout=60,
+            label="T3",
+        )
+        self.assertTrue(proc.started)
+        self.assertEqual(proc.signal, 9, (proc.rc, proc.err))
 
 
 if __name__ == "__main__":

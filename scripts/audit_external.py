@@ -18,6 +18,7 @@ import itertools
 import json
 import os
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -690,6 +691,10 @@ UNIT_COUNTER = itertools.count(1)
 HEAD_BYTES = 8 * 2**20
 TAIL_BYTES = 2**20
 KILL_WAIT = 10
+FILE_SIZE_LIMIT = (
+    16 * 2**30
+)  # RLIMIT_FSIZE of every child: one file cannot fill the disk
+SIGNAL_EXIT_RANGE = range(129, 193)  # 128 + n, as a shell reports a signalled child
 S0_ENVIRONMENT = {"HOME", "PATH", "LANG", "GLIBC_TUNABLES", "PWD"}
 CURL_PROBE = ["curl", "-sS", "-m5", "-o", "/dev/null", "http://1.1.1.1/"]
 CURL_UNREACHABLE = 7
@@ -809,6 +814,14 @@ def _wait(child: subprocess.Popen[bytes], timeout: float) -> bool:
     return False
 
 
+def _limit_file_size(pid: int) -> None:
+    """Cap every file the child (and what it spawns) may write. Applied right after the
+    spawn: `preexec_fn` is unsafe with threads, and a write that already went past the
+    limit simply fails on its next call."""
+    with contextlib.suppress(ProcessLookupError):  # child already gone
+        resource.prlimit(pid, resource.RLIMIT_FSIZE, (FILE_SIZE_LIMIT, FILE_SIZE_LIMIT))
+
+
 def run(
     argv: list[str],
     *,
@@ -831,6 +844,7 @@ def run(
             pass_fds=pass_fds,
         )
         try:
+            _limit_file_size(child.pid)
             timed_out = _wait(child, timeout)
         except BaseException:
             _kill_group(child)
@@ -882,6 +896,8 @@ def run_measured(
         "--quiet",
         "-p",
         "MemoryAccounting=yes",
+        "-p",
+        "MemoryMax=128G",
     ]
     scoped += [f"--unit={unit}", "/bin/sh", "-c", SCOPE_WRAPPER, "sh", stats, *argv]
     try:
@@ -919,27 +935,24 @@ def sandboxed(cmd: list[str], *, cwd_inside: str, sandbox: Sandbox) -> Launch:
 def run_sandboxed(
     cmd: list[str], *, cwd_inside: str, sandbox: Sandbox, timeout: float, label: str
 ) -> Proc:
-    """Run cmd under the R6 wrapper. The options reach bwrap through an `--args` pipe,
-    so `/proc/1/cmdline` inside shows no host path."""
+    """Run cmd under the R6 wrapper. The options reach bwrap through an `--args` file
+    descriptor, so `/proc/1/cmdline` inside shows no host path."""
     launch = sandboxed(cmd, cwd_inside=cwd_inside, sandbox=sandbox)
-    read_fd, write_fd = os.pipe()
-    try:
-        with os.fdopen(write_fd, "wb") as writer:
-            writer.write("".join(f"{opt}\0" for opt in launch.options).encode())
-        argv = ["nice", "-n", "10", "bwrap", "--args", str(read_fd), "--", *launch.cmd]
+    with tempfile.TemporaryFile() as args_file:
+        args_file.write("".join(f"{opt}\0" for opt in launch.options).encode())
+        args_file.flush()
+        args_file.seek(0)
+        fd = args_file.fileno()
+        argv = ["nice", "-n", "10", "bwrap", "--args", str(fd), "--", *launch.cmd]
         proc = run_measured(
-            argv,
-            scope=launch.scope,
-            label=label,
-            timeout=timeout,
-            pass_fds=(read_fd,),
+            argv, scope=launch.scope, label=label, timeout=timeout, pass_fds=(fd,)
         )
-    finally:
-        os.close(read_fd)
     ready = READY_LINE + "\n"
     proc.started = proc.out.startswith(ready)
     if proc.started:
         proc.out = proc.out[len(ready) :]
+        if proc.signal is None and proc.rc in SIGNAL_EXIT_RANGE:
+            proc.signal = proc.rc - 128
     return proc
 
 
@@ -991,11 +1004,13 @@ def _client_code(name: str) -> str:
 
 
 class _S0Run:
-    """One S0 execution: each probe returns its failures and logs its outcome."""
+    """One S0 execution: each probe appends to `failures` as it goes, so a failure
+    found before a later ProbeError in the same probe is not lost."""
 
     def __init__(self, ctx: S0Context) -> None:
         self.ctx = ctx
         self.log: list[str] = []
+        self.failures: list[str] = []
         self.rss: list[int] = []
 
     def outside(self, argv: list[str]) -> Proc:
@@ -1027,70 +1042,63 @@ class _S0Run:
         self.log.append(f"{shlex.join(cmd)} -> rc {proc.rc}")
         return proc
 
-    def scope_mechanism(self) -> list[str]:
+    def scope_mechanism(self) -> None:
         """Positive control: a small allocation in a scope shows memory.peak > 0."""
         if not self.ctx.sandbox.scope:
-            return []
+            return
         cmd = ["python3", "-c", SCOPE_ALLOCATION]
         proc = run_measured(cmd, scope=True, label="S0", timeout=self.ctx.probe_timeout)
         if not proc.peak_rss_kb:
             raise MeasurementError(
                 "the scope's memory.peak did not register an allocation"
             )
-        return []
 
-    def network(self) -> list[str]:
-        failures = []
+    def network(self) -> None:
         if self.outside(CURL_PROBE).rc != 0:
-            failures.append(
+            self.failures.append(
                 "network outside the sandbox did not answer (positive control)"
             )
         if self.inside(CURL_PROBE).rc != CURL_UNREACHABLE:
-            failures.append("network inside the sandbox is reachable")
-        return failures
+            self.failures.append("network inside the sandbox is reachable")
 
-    def abstract_socket(self) -> list[str]:
+    def abstract_socket(self) -> None:
         name = f"\0math-proofs-audit-{os.getpid()}"
-        failures = []
         with _listen_abstract(name):
             try:
                 _connect_abstract(name)
             except OSError as exc:
-                failures.append(
+                self.failures.append(
                     f"abstract socket connect failed outside (positive control): {exc}"
                 )
             proc = self.inside(["python3", "-I", "-c", _client_code(name)])
         if proc.rc != CLIENT_REFUSED:
-            failures.append(
+            self.failures.append(
                 f"abstract socket not refused inside the sandbox (rc {proc.rc})"
             )
-        return failures
 
-    def lake(self) -> list[str]:
+    def lake(self) -> None:
         if self.inside(["lake", "--version"]).rc != 0:
-            return ["lake --version failed inside the sandbox"]
-        return []
+            self.failures.append("lake --version failed inside the sandbox")
 
-    def docker_socket(self) -> list[str]:
+    def docker_socket(self) -> None:
         present = self.inside(
             ["/bin/sh", "-c", '[ -e "$1" ] || [ -h "$1" ]', "sh", self.ctx.docker_sock]
         )
-        return ["docker.sock is present inside the sandbox"] if present.rc == 0 else []
+        if present.rc == 0:
+            self.failures.append("docker.sock is present inside the sandbox")
 
-    def hostname(self) -> list[str]:
+    def hostname(self) -> None:
         proc = self.inside(["uname", "-n"])
         if proc.rc != 0 or proc.out.strip() != "audit":
-            return [f"uname -n printed {proc.out.strip()!r}, not 'audit'"]
-        return []
+            self.failures.append(f"uname -n printed {proc.out.strip()!r}, not 'audit'")
 
-    def environment(self) -> list[str]:
+    def environment(self) -> None:
         proc = self.inside(["env"])
         names = {
             line.partition("=")[0] for line in proc.out.splitlines() if "=" in line
         }
         if proc.rc != 0 or names != S0_ENVIRONMENT:
-            return [f"environment inside the sandbox is {sorted(names)}"]
-        return []
+            self.failures.append(f"environment inside the sandbox is {sorted(names)}")
 
 
 def _s0_tools(ctx: S0Context) -> list[str]:
@@ -1106,7 +1114,6 @@ def check_s0(ctx: S0Context) -> CheckResult:
     """
     started = time.monotonic()
     probes = _S0Run(ctx)
-    failures: list[str] = []
     error = ""
     try:
         for tool in _s0_tools(ctx):
@@ -1121,9 +1128,10 @@ def check_s0(ctx: S0Context) -> CheckResult:
             probes.hostname,
             probes.environment,
         ):
-            failures += probe()
+            probe()
     except (ProbeError, OSError) as exc:
         error = str(exc)
+    failures = probes.failures
     status = "fail" if failures else "error" if error else "pass"
     return CheckResult(
         id="S0",

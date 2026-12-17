@@ -4114,6 +4114,10 @@ class AppendExportHashTests(WorkspaceCase):
 
 
 FAKE_SOL_LAKE = """#!/bin/sh
+case "$PWD" in
+  "${FAKE_W:?FAKE_W unset}"/*) ;;
+  *) echo "fake lake outside FAKE_W: $PWD" >&2; exit 98 ;;
+esac
 printf 'LAKE %s :: %s\\n' "$PWD" "$*" >> "$FAKE_LAKE_LOG"
 case "$3" in
   build) eval "$FAKE_BUILD_SCRIPT"; exit "${FAKE_BUILD_RC:-0}" ;;
@@ -4121,6 +4125,14 @@ case "$3" in
 esac
 exit 1
 """
+FAKE_LOGGING_BWRAP = FAKE_EXPORT_BWRAP.replace(
+    "cwd=$(",
+    """if [ -n "$FAKE_LOG" ]; then
+  { printf '%s\\n' "$@"; printf '%s\\n' =====; printf '%s\\n' "$opts"; } >> "$FAKE_LOG"
+fi
+cwd=$(""",
+    1,
+)
 C5_MODULES = ("Beal.A", "Beal.B", "Beal.C")
 BUILD = ".lake/build"
 
@@ -4185,7 +4197,7 @@ class PrepSolTests(SolCase):
 
     def test_recorded_bwrap_binds_only_the_config(self) -> None:
         os.environ["FAKE_LOG"] = str(self.tmp / "bwrap.log")
-        write_exec(self.bin / "bwrap", FAKE_BWRAP)
+        write_exec(self.bin / "bwrap", FAKE_LOGGING_BWRAP)
         audit_external.prep_sol(self.ctx())
         argv = (self.tmp / "bwrap.log").read_text().splitlines()
         binds = [v for v in flag_values(argv, "--bind") if "/.lake/" in v[1]]
@@ -4266,8 +4278,8 @@ class C5Tests(SolCase):
 
     def test_recorded_bwrap_binds_only_the_build(self) -> None:
         os.environ["FAKE_LOG"] = str(self.tmp / "bwrap.log")
-        write_exec(self.bin / "bwrap", FAKE_BWRAP)
-        self.c5()
+        write_exec(self.bin / "bwrap", FAKE_LOGGING_BWRAP)
+        self.assertEqual(self.c5().status, "pass")
         argv = (self.tmp / "bwrap.log").read_text().splitlines()
         binds = [v for v in flag_values(argv, "--bind") if "/.lake/" in v[1]]
         self.assertEqual(
@@ -8371,6 +8383,31 @@ class MakeTargetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rc, _, err = self.make("audit-prune", env={"AUDIT_CACHE": tmp})
         self.assertEqual((rc, err), (0, ""))
+
+
+class WorktreeBuildDirTests(SolCase):
+    """The fake lake must never write into the worktree's real `.lake/build`."""
+
+    def listing(self) -> list[str]:
+        root = REPO_ROOT / ".lake" / "build"
+        return sorted(str(p) for p in root.rglob("*")) if root.is_dir() else []
+
+    def test_c5_leaves_the_worktree_build_dir_alone(self) -> None:
+        before = self.listing()
+        self.assertEqual(audit_external.check_c5(self.ctx()).status, "pass")
+        self.assertEqual(self.listing(), before)
+
+    def test_the_fake_lake_refuses_a_cwd_outside_the_run_dir(self) -> None:
+        before = self.listing()
+        done = subprocess.run(
+            ["lake", "-f", "lakefile.toml", "build"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 98, done.stderr)
+        self.assertEqual(self.listing(), before)
 
 
 if __name__ == "__main__":

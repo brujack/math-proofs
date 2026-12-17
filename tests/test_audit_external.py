@@ -2696,5 +2696,290 @@ class BuildToolTests(WorkspaceCase):
             audit_external.build_tool(self.ctx(pins=None), self.EXPORT)
 
 
+GOOD_CHALLENGE = (
+    "import Mathlib.Data.Nat.Basic\nimport Lean\n\ntheorem A.thm : True := sorry\n"
+)
+FAKE_STATUS_GIT = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_STATUS_LOG"
+printf 'CFG %s %s\\n' "$GIT_CONFIG_NOSYSTEM" "$GIT_CONFIG_GLOBAL" >> "$FAKE_STATUS_LOG"
+printf '%s' "${FAKE_STATUS_OUT:-}"
+exit "${FAKE_STATUS_RC:-0}"
+"""
+
+
+def good_config() -> dict[str, Any]:
+    return {
+        "challenge_module": "ComparatorChallenges.T",
+        "solution_module": "OAI.A",
+        "theorem_names": ["A.thm"],
+        "definition_names": [],
+        "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"],
+    }
+
+
+class C1Tests(WorkspaceCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.pristine = self.run_dir / "pristine"
+        (self.pristine / "ComparatorChallenges").mkdir(parents=True)
+        self.set_config(good_config())
+        self.set_challenge(GOOD_CHALLENGE)
+
+    def sha(self, name: str) -> str:
+        data = (self.pristine / "ComparatorChallenges" / name).read_bytes()
+        return hashlib.sha256(data).hexdigest()
+
+    def set_config(self, doc: dict[str, Any]) -> None:
+        path = self.pristine / "ComparatorChallenges" / "T.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    def set_challenge(self, text: str) -> None:
+        path = self.pristine / "ComparatorChallenges" / "T.lean"
+        path.write_text(text, encoding="utf-8")
+
+    def c1(self, **pins: Any) -> Any:
+        for key, name in (("config_sha256", "T.json"), ("challenge_sha256", "T.lean")):
+            if key not in pins:
+                pins[key] = self.sha(name)
+        cmp = audit_external.Comparator(
+            name="T",
+            config="ComparatorChallenges/T.json",
+            challenge="ComparatorChallenges/T.lean",
+            config_sha256=pins["config_sha256"],
+            challenge_sha256=pins["challenge_sha256"],
+            theorem_names=pins.get("theorem_names", ("A.thm",)),
+        )
+        cfg = dataclasses.replace(self.cfg, comparators=(cmp,))
+        return audit_external.check_c1(self.ctx(cfg=cfg))
+
+    def reject(self, regex: str, **pins: Any) -> None:
+        result = self.c1(**pins)
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(result.id, "C1")
+        self.assertRegex(result.reason, regex)
+
+    def test_pinned_files_and_clean_config_pass(self) -> None:
+        result = self.c1()
+        self.assertEqual((result.id, result.status, result.reason), ("C1", "pass", ""))
+
+    def test_a_changed_challenge_byte_fails(self) -> None:
+        pin = self.sha("T.lean")
+        self.set_challenge(GOOD_CHALLENGE + " ")
+        self.reject(r"T: challenge .*SHA-256", challenge_sha256=pin)
+
+    def test_a_changed_config_byte_fails(self) -> None:
+        self.reject(r"T: config .*SHA-256", config_sha256="0" * 64)
+
+    def test_a_symlinked_challenge_fails(self) -> None:
+        path = self.pristine / "ComparatorChallenges" / "T.lean"
+        real = self.tmp / "real.lean"
+        real.write_text(GOOD_CHALLENGE, encoding="utf-8")
+        path.unlink()
+        path.symlink_to(real)
+        self.reject(
+            r"T: .*symlink",
+            challenge_sha256=hashlib.sha256(GOOD_CHALLENGE.encode()).hexdigest(),
+        )
+
+    def test_a_non_regular_challenge_fails(self) -> None:
+        path = self.pristine / "ComparatorChallenges" / "T.lean"
+        pin = self.sha("T.lean")
+        path.unlink()
+        path.mkdir()
+        self.reject(r"T: .*not a regular file", challenge_sha256=pin)
+
+    def test_an_oai_import_in_the_challenge_fails(self) -> None:
+        self.set_challenge("import OAI.Foo\n\ntheorem A.thm : True := sorry\n")
+        self.reject(r"T: challenge imports OAI\.Foo")
+
+    def test_an_unparsable_header_fails(self) -> None:
+        self.set_challenge("prelude\n")
+        self.reject(r"T: challenge header")
+
+    def test_a_changed_theorem_names_fails(self) -> None:
+        doc = good_config()
+        doc["theorem_names"] = ["A.thm", "A.extra"]
+        self.set_config(doc)
+        self.reject(r"T: theorem_names")
+
+    def test_a_non_empty_definition_names_fails(self) -> None:
+        doc = good_config()
+        doc["definition_names"] = ["A.def"]
+        self.set_config(doc)
+        self.reject(r"T: definition_names")
+
+    def test_an_extra_permitted_axiom_fails(self) -> None:
+        doc = good_config()
+        doc["permitted_axioms"] = ["propext", "sorryAx"]
+        self.set_config(doc)
+        self.reject(r"T: permitted_axioms .*sorryAx")
+
+    def test_an_external_kernels_key_fails(self) -> None:
+        doc = good_config()
+        doc["external_kernels"] = []
+        self.set_config(doc)
+        self.reject(r"T: external_kernels")
+
+    def test_enable_nanoda_true_fails_but_false_passes(self) -> None:
+        doc = good_config()
+        doc["enable_nanoda"] = False
+        self.set_config(doc)
+        self.assertEqual(self.c1().status, "pass")
+        doc["enable_nanoda"] = True
+        self.set_config(doc)
+        self.reject(r"T: enable_nanoda")
+
+    def test_a_config_that_is_not_a_json_object_fails(self) -> None:
+        (self.pristine / "ComparatorChallenges" / "T.json").write_text("[1]")
+        self.reject(r"T: config is not a JSON object")
+
+    def test_an_unpinned_hash_fails_closed(self) -> None:
+        self.reject(r"T: config .*no pinned", config_sha256=None)
+
+
+class C2Tests(WorkspaceCase):
+    REV = "1" * 40
+
+    def setUp(self) -> None:
+        super().setUp()
+        write_exec(self.bin / "git", FAKE_STATUS_GIT)
+        self.status_log = self.tmp / "status.log"
+        os.environ["FAKE_STATUS_LOG"] = str(self.status_log)
+        for name in ("FAKE_STATUS_OUT", "FAKE_STATUS_RC"):
+            os.environ.pop(name, None)
+        self.pristine = self.run_dir / "pristine"
+        self.names = [f"p{i}" for i in range(9)]
+        self.cfg = dataclasses.replace(self.cfg, mathlib_packages=9)
+        self.revs = {n: f"{i:040x}" for i, n in enumerate(self.names)}
+        self.install(self.names)
+        self.write_manifest(self.pristine, self.revs)
+        self.write_manifest(
+            self.run_dir / "src" / "lean", {**self.revs, "extra": "f" * 40}
+        )
+
+    def write_manifest(self, root: Path, revs: dict[str, str]) -> None:
+        root.mkdir(parents=True, exist_ok=True)
+        doc = {"packages": [{"name": n, "rev": r} for n, r in revs.items()]}
+        (root / "lake-manifest.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    def install(self, names: list[str]) -> None:
+        for name in names:
+            pkg = self.pristine / ".lake" / "packages" / name
+            (pkg / ".git").mkdir(parents=True, exist_ok=True)
+            build = pkg / ".lake" / "build" / "lib"
+            build.mkdir(parents=True, exist_ok=True)
+            (build / f"{name}.olean").write_bytes(b"olean")
+
+    def c2(self) -> Any:
+        return audit_external.check_c2(self.ctx())
+
+    def reject(self, regex: str) -> Any:
+        result = self.c2()
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(result.id, "C2")
+        self.assertRegex(result.reason, regex)
+        return result
+
+    def test_a_pristine_tree_with_matching_revs_passes(self) -> None:
+        ctx = self.ctx()
+        result = audit_external.check_c2(ctx)
+        self.assertEqual((result.id, result.status, result.reason), ("C2", "pass", ""))
+        self.assertEqual(result.counts, {"packages": 9})
+        self.assertEqual(
+            ctx.pristine_listing, audit_external.build_listing(self.pristine)
+        )
+
+    def test_git_status_runs_with_the_stripped_environment(self) -> None:
+        self.c2()
+        text = self.status_log.read_text()
+        self.assertIn("status --porcelain", text)
+        self.assertIn("CFG 1 /dev/null", text)
+
+    def test_eight_packages_fail(self) -> None:
+        shutil.rmtree(self.pristine / ".lake" / "packages" / "p8")
+        self.reject(r"8 packages, expected 9")
+
+    def test_ten_packages_fail(self) -> None:
+        self.install(["p9"])
+        self.reject(r"10 packages, expected 9")
+
+    def test_a_rev_mismatch_fails(self) -> None:
+        self.write_manifest(
+            self.run_dir / "src" / "lean", {**self.revs, "p3": "e" * 40}
+        )
+        self.reject(r"p3: rev .* audited manifest")
+
+    def test_a_package_missing_from_the_audited_manifest_fails(self) -> None:
+        self.write_manifest(self.run_dir / "src" / "lean", {"p0": self.revs["p0"]})
+        self.reject(r"p1: .*audited manifest")
+
+    def test_a_package_missing_from_pristine_manifest_fails(self) -> None:
+        self.write_manifest(self.pristine, {"p0": self.revs["p0"]})
+        self.reject(r"p1: .*pristine manifest")
+
+    def test_a_dirty_package_fails(self) -> None:
+        os.environ["FAKE_STATUS_OUT"] = " M Mathlib/X.lean\n"
+        self.reject(r"p0: .*not clean")
+
+    def test_a_failing_git_status_fails(self) -> None:
+        os.environ["FAKE_STATUS_RC"] = "128"
+        self.reject(r"p0: git status")
+
+    def test_a_package_without_a_git_dir_fails(self) -> None:
+        shutil.rmtree(self.pristine / ".lake" / "packages" / "p2" / ".git")
+        self.reject(r"p2: .*not a git checkout")
+
+    def test_an_empty_listing_fails(self) -> None:
+        for name in self.names:
+            shutil.rmtree(self.pristine / ".lake" / "packages" / name / ".lake")
+        self.reject(r"build listing is empty")
+
+    def test_a_missing_package_count_in_the_config_fails(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, mathlib_packages=None)
+        self.reject(r"mathlib_packages")
+
+    def test_an_unreadable_manifest_fails(self) -> None:
+        (self.pristine / "lake-manifest.json").write_text("{")
+        self.reject(r"lake-manifest\.json")
+
+
+class BuildListingTests(unittest.TestCase):
+    def test_lists_sorted_size_and_mtime_and_ignores_other_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for pkg, name, body in (("b", "y.olean", b"12"), ("a", "x.olean", b"1")):
+                build = root / ".lake" / "packages" / pkg / ".lake" / "build" / "lib"
+                build.mkdir(parents=True)
+                (build / name).write_bytes(body)
+            other = root / ".lake" / "packages" / "a" / "src"
+            other.mkdir(parents=True)
+            (other / "z.lean").write_bytes(b"zzz")
+            lines = audit_external.build_listing(root).splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertRegex(
+                lines[0], r"^\.lake/packages/a/\.lake/build/lib/x\.olean\t1\t\d+$"
+            )
+            self.assertRegex(
+                lines[1], r"^\.lake/packages/b/\.lake/build/lib/y\.olean\t2\t\d+$"
+            )
+
+    def test_symlinks_are_listed_not_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = root / ".lake" / "packages" / "a" / ".lake" / "build"
+            build.mkdir(parents=True)
+            target = root / "elsewhere"
+            target.mkdir()
+            (target / "secret").write_bytes(b"s")
+            (build / "link").symlink_to(target)
+            lines = audit_external.build_listing(root).splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertIn("build/link\t", lines[0])
+
+    def test_no_packages_gives_an_empty_listing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(audit_external.build_listing(Path(tmp)), "")
+
+
 if __name__ == "__main__":
     unittest.main()

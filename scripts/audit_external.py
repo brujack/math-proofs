@@ -1201,6 +1201,7 @@ class Ctx:
     repo_root: Path = REPO_ROOT
     elan_dir: Path | None = None
     scope: bool = True
+    pristine_listing: str = ""
 
 
 def new_run_dir(
@@ -1512,6 +1513,195 @@ def build_tool(ctx: Ctx, name: str) -> Path:
         (tool_dir / STAMP).write_text(_file_sha256(binary) + "\n")
     ctx.tools[name] = binary
     return binary
+
+
+# --- C1 challenge pins and C2 pristine Mathlib (R3, R9) ---------------------------------
+
+PERMITTED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+PACKAGES_DIR = (".lake", "packages")
+
+
+def _finish(
+    check: tuple[str, str], started: float, reason: str, counts: dict[str, int]
+) -> CheckResult:
+    return CheckResult(
+        id=check[0],
+        name=check[1],
+        status="fail" if reason else "pass",
+        seconds=time.monotonic() - started,
+        peak_rss_kb=None,
+        counts=counts,
+        log="",
+        detail=reason,
+        reason=reason,
+    )
+
+
+def _pinned_bytes(pristine: Path, rel: str, kind: str, pin: str | None) -> bytes:
+    """A pristine copy that is a regular file hashing to its pin, else SetupError."""
+    data = _read_bytes(pristine, rel.split("/"))
+    if pin is None:
+        raise SetupError(f"{kind} {rel} has no pinned SHA-256")
+    if hashlib.sha256(data).hexdigest() != pin:
+        raise SetupError(f"{kind} {rel} does not match its pinned SHA-256")
+    return data
+
+
+def _challenge_imports(data: bytes) -> str | None:
+    """The first import outside Init, Std, Lean and Mathlib, or None."""
+    try:
+        header = parse_header(data.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise SetupError(f"challenge header: not UTF-8: {exc}") from exc
+    except SetupError as exc:
+        raise SetupError(f"challenge header: {exc}") from exc
+    for name in header.imports:
+        if name.split(".")[0] not in ALLOWED_TOP:
+            return name
+    return None
+
+
+def _config_object(data: bytes) -> dict[str, Any]:
+    try:
+        doc = json.loads(data)
+    except ValueError as exc:
+        raise SetupError(f"config is not valid JSON: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise SetupError("config is not a JSON object")
+    return doc
+
+
+def _string_list(doc: dict[str, Any], key: str) -> list[str]:
+    value = doc.get(key)
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise SetupError(f"{key} is missing or not a list of strings")
+    return value
+
+
+def _config_rules(doc: dict[str, Any], cmp: Comparator) -> None:
+    if _string_list(doc, "theorem_names") != list(cmp.theorem_names):
+        raise SetupError("theorem_names differs from the pin")
+    if _string_list(doc, "definition_names"):
+        raise SetupError("definition_names is not empty")
+    extra = sorted(set(_string_list(doc, "permitted_axioms")) - PERMITTED_AXIOMS)
+    if extra:
+        raise SetupError(f"permitted_axioms has extra {', '.join(extra)}")
+    if "external_kernels" in doc:
+        raise SetupError("external_kernels is present")
+    if doc.get("enable_nanoda") is True:
+        raise SetupError("enable_nanoda is true")
+
+
+def _c1_comparator(pristine: Path, cmp: Comparator) -> None:
+    challenge = _pinned_bytes(
+        pristine, cmp.challenge, "challenge", cmp.challenge_sha256
+    )
+    config = _pinned_bytes(pristine, cmp.config, "config", cmp.config_sha256)
+    foreign = _challenge_imports(challenge)
+    if foreign is not None:
+        raise SetupError(f"challenge imports {foreign}")
+    _config_rules(_config_object(config), cmp)
+
+
+def check_c1(ctx: Ctx) -> CheckResult:
+    """C1 (R3): the pristine copies are the pinned bytes and obey the config rules."""
+    started = time.monotonic()
+    pristine = ctx.run_dir / "pristine"
+    reason = ""
+    for cmp in ctx.cfg.comparators:
+        try:
+            _c1_comparator(pristine, cmp)
+        except SetupError as exc:
+            reason = f"{cmp.name}: {exc}"
+            break
+    return _finish(("C1", "challenge pins and rules"), started, reason, {})
+
+
+def build_listing(pristine: Path) -> str:
+    """Sorted `path<TAB>size<TAB>mtime_ns` of every file under each package's build."""
+    lines: list[str] = []
+    packages = pristine.joinpath(*PACKAGES_DIR)
+    for build in sorted(packages.glob("*/.lake/build")):
+        for top, dirs, files in os.walk(build, followlinks=False):
+            for name in (*dirs, *files):
+                path = Path(top) / name
+                info = path.lstat()
+                if not stat.S_ISDIR(info.st_mode):
+                    rel = path.relative_to(pristine).as_posix()
+                    lines.append(f"{rel}\t{info.st_size}\t{info.st_mtime_ns}")
+    return "\n".join(sorted(lines))
+
+
+def _manifest_revs(root: Path, where: str) -> dict[str, str]:
+    """Package name to rev from `root/lake-manifest.json`, read through the safe reader."""
+    try:
+        packages = json.loads(_read_bytes(root, ["lake-manifest.json"]))["packages"]
+        return {p["name"]: p["rev"] for p in packages if "rev" in p}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SetupError(f"{where} lake-manifest.json: unreadable: {exc}") from exc
+
+
+def _package_dirs(pristine: Path) -> list[Path]:
+    packages = pristine.joinpath(*PACKAGES_DIR)
+    try:
+        return sorted(p for p in packages.iterdir() if not p.name.startswith("."))
+    except OSError as exc:
+        raise SetupError(
+            f"pristine packages: cannot be listed: {exc.strerror}"
+        ) from exc
+
+
+def _c2_revs(ctx: Ctx, names: list[str]) -> None:
+    pristine = _manifest_revs(ctx.run_dir / "pristine", "pristine")
+    audited = _manifest_revs(src_root(ctx), "audited")
+    for name in names:
+        if name not in pristine:
+            raise SetupError(f"{name}: not in the pristine manifest")
+        if name not in audited:
+            raise SetupError(f"{name}: not in the audited manifest")
+        if pristine[name] != audited[name]:
+            raise SetupError(
+                f"{name}: rev {pristine[name]} differs from the audited manifest's"
+            )
+
+
+def _c2_clean(pkg: Path) -> None:
+    if pkg.is_symlink() or not (pkg / ".git").exists():
+        raise SetupError(f"{pkg.name}: not a git checkout")
+    try:
+        proc = _git(pkg, "status", "--porcelain")
+    except SetupError as exc:
+        raise SetupError(f"{pkg.name}: git status failed: {exc}") from exc
+    if proc.out.strip():
+        raise SetupError(f"{pkg.name}: working tree is not clean")
+
+
+def _c2_rules(ctx: Ctx) -> int:
+    pristine = ctx.run_dir / "pristine"
+    expected = ctx.cfg.mathlib_packages
+    if expected is None:
+        raise SetupError("config has no mathlib_packages")
+    dirs = _package_dirs(pristine)
+    if len(dirs) != expected:
+        raise SetupError(f"{len(dirs)} packages, expected {expected}")
+    _c2_revs(ctx, [d.name for d in dirs])
+    for pkg in dirs:
+        _c2_clean(pkg)
+    ctx.pristine_listing = build_listing(pristine)
+    if not ctx.pristine_listing:
+        raise SetupError("package build listing is empty")
+    return len(dirs)
+
+
+def check_c2(ctx: Ctx) -> CheckResult:
+    """C2 (R9): pristine Mathlib has the audited packages, clean, with a build to compare."""
+    started = time.monotonic()
+    reason, count = "", 0
+    try:
+        count = _c2_rules(ctx)
+    except SetupError as exc:
+        reason = str(exc)
+    return _finish(("C2", "pristine Mathlib"), started, reason, {"packages": count})
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

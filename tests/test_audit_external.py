@@ -4474,5 +4474,437 @@ class C6Tests(SolCase):
         self.assertEqual(self.counts(text)["initialize"], 2)
 
 
+FAKE_AUDIT_LAKE = """#!/bin/sh
+printf 'LAKE %s :: %s\\n' "$PWD" "$*" >> "$FAKE_LAKE_LOG"
+case "$3" in
+  build) eval "$FAKE_BUILD_SCRIPT"; exit "${FAKE_BUILD_RC:-0}" ;;
+  env) ;;
+  *) exit 1 ;;
+esac
+case "$(basename "$4")" in
+  lean) printf '%s' "$FAKE_AX_OUT"; exit "${FAKE_AX_RC:-0}" ;;
+  leanchecker) printf '%s' "$FAKE_LC_OUT"; exit "${FAKE_LC_RC:-0}" ;;
+  lean4lean)
+    mod=$6
+    cat "$FAKE_L4L_DIR/$mod.out"
+    if [ -f "$FAKE_L4L_DIR/$mod.rc" ]; then exit "$(cat "$FAKE_L4L_DIR/$mod.rc")"; fi
+    exit 0 ;;
+esac
+exit 1
+"""
+AUDIT_VARS = ("FAKE_AX_OUT", "FAKE_AX_RC", "FAKE_LC_OUT", "FAKE_LC_RC")
+SOL_TOOLCHAIN_DIR = "/home/audit/.elan/toolchains/leanprover--lean4---v4.34.1/bin"
+AXIOM_LINE = "'{}' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+
+
+class AuditCase(SolCase):
+    """C5 has run: a manifest exists, two comparators pin three theorems, the
+    closure has headers, and the fake lake answers `env lean|leanchecker|lean4lean`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.binary = self.cache / "audit-tools" / "tc" / "lean4lean"
+        write_exec(self.bin / "lake", FAKE_AUDIT_LAKE)
+        for name in AUDIT_VARS:
+            os.environ.pop(name, None)
+        self.l4l = self.tmp / "l4l"
+        self.l4l.mkdir()
+        os.environ["FAKE_L4L_DIR"] = str(self.l4l)
+        self.cmps = (
+            audit_external.Comparator(
+                name="A",
+                config="a.json",
+                challenge="a.lean",
+                solution_module="Beal.A",
+                theorem_names=("Beal.A.thm",),
+            ),
+            audit_external.Comparator(
+                name="B",
+                config="b.json",
+                challenge="b.lean",
+                solution_module="Beal.B",
+                theorem_names=("Beal.B.t1", "Beal.B.t2"),
+            ),
+        )
+        self.cfg = dataclasses.replace(self.cfg, comparators=self.cmps)
+        self.closure = {m: audit_external.Header((), True) for m in C5_MODULES}
+        self.assertEqual(audit_external.check_c5(self.ctx()).status, "pass")
+        self.lake_log.unlink()
+        for m in C5_MODULES:
+            self.l4l_module(m)
+
+    def ctx(self, **extra: Any) -> Any:
+        extra.setdefault("tools", {"lean4lean": self.binary})
+        return super().ctx(**extra)
+
+    def l4l_module(self, mod: str, text: str | None = None, rc: int = 0) -> None:
+        if text is None:
+            text = f"replaying {mod}\nchecked 5 declarations\n"
+        (self.l4l / f"{mod}.out").write_text(text, encoding="utf-8")
+        (self.l4l / f"{mod}.rc").write_text(str(rc), encoding="utf-8")
+
+    def env_calls(self) -> list[str]:
+        return [c for c in self.lake_calls() if " :: -f lakefile.toml env" in c]
+
+    def spoil_build(self) -> None:
+        path = self.build() / "lib/lean/Beal/B.olean"
+        data = bytearray(path.read_bytes())
+        data[0] ^= 1
+        path.write_bytes(bytes(data))
+
+
+class ManifestFirstMixin:
+    """Each check refuses a build that no longer re-hashes to manifest.txt."""
+
+    check: Any
+
+    def test_a_changed_build_fails_before_any_tool_runs(self) -> None:
+        case: Any = self
+        case.spoil_build()
+        result = self.check(case.ctx())
+        case.assertEqual(result.status, "fail")
+        case.assertIn("changed after C5", result.reason)
+        case.assertEqual(case.env_calls(), [])
+
+
+class WorkerCountTests(unittest.TestCase):
+    def workers(self, jobs: Any, cpus: Any, gib: float) -> int:
+        return int(audit_external.worker_count(jobs, cpus, int(gib * (1 << 30))))
+
+    def test_cpu_bound(self) -> None:
+        self.assertEqual(self.workers(None, 4, 256), 4)
+
+    def test_memory_bound_is_available_over_eight_gib(self) -> None:
+        self.assertEqual(self.workers(None, 48, 100), 12)
+
+    def test_jobs_bound(self) -> None:
+        self.assertEqual(self.workers(3, 48, 256), 3)
+
+    def test_at_least_one(self) -> None:
+        self.assertEqual(self.workers(None, 8, 3), 1)
+        self.assertEqual(self.workers(None, None, 256), 1)
+
+    def test_meminfo_is_read_in_bytes(self) -> None:
+        path = Path(tempfile.mkdtemp()) / "meminfo"
+        self.addCleanup(shutil.rmtree, path.parent)
+        path.write_text("MemTotal: 9 kB\nMemAvailable:  2048 kB\nX: 1 kB\n")
+        self.assertEqual(audit_external.mem_available_bytes(path), 2048 * 1024)
+
+    def test_unreadable_meminfo_is_a_tool_error(self) -> None:
+        path = Path(tempfile.mkdtemp()) / "none"
+        self.addCleanup(shutil.rmtree, path.parent)
+        with self.assertRaises(audit_external.ToolError):
+            audit_external.mem_available_bytes(path)
+        path.write_text("MemTotal: 9 kB\n")
+        with self.assertRaises(audit_external.ToolError):
+            audit_external.mem_available_bytes(path)
+
+
+class C7Tests(ManifestFirstMixin, AuditCase):
+    check = staticmethod(lambda ctx: audit_external.check_c7(ctx))
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["FAKE_AX_OUT"] = "".join(
+            AXIOM_LINE.format(n) for n in ("Beal.A.thm", "Beal.B.t1", "Beal.B.t2")
+        )
+
+    def test_passes_and_is_labelled_corroboration(self) -> None:
+        result = audit_external.check_c7(self.ctx())
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertIn("corroboration", result.detail)
+        self.assertEqual(result.counts, {"theorems": 3})
+
+    def test_host_writes_the_file_and_runs_lean_on_it(self) -> None:
+        audit_external.check_c7(self.ctx())
+        text = (self.run_dir / "sol" / "AuditAxioms.lean").read_text()
+        self.assertEqual(
+            text.splitlines(),
+            [
+                "import Beal.A",
+                "import Beal.B",
+                "#print axioms Beal.A.thm",
+                "#print axioms Beal.B.t1",
+                "#print axioms Beal.B.t2",
+            ],
+        )
+        self.assertEqual(
+            self.env_calls(),
+            [f"LAKE {self.run_dir}/sol :: -f lakefile.toml env lean AuditAxioms.lean"],
+        )
+
+    def test_no_writable_bind(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            audit_external.check_c7(self.ctx())
+        self.assertEqual(spy.call_args.kwargs["sandbox"].writable, ())
+        self.assertEqual(spy.call_args.kwargs["cwd_inside"], "/w/sol")
+
+    def test_both_forms_and_wrapped_lists_pass(self) -> None:
+        os.environ["FAKE_AX_OUT"] = (
+            "'Beal.A.thm' does not depend on any axioms\n"
+            "'Beal.B.t1' depends on axioms: [propext, Classical.choice,\n"
+            "  Quot.sound]\n"
+            "'Beal.B.t2' depends on axioms: [propext]\n"
+        )
+        self.assertEqual(audit_external.check_c7(self.ctx()).status, "pass")
+
+    def test_sorry_ax_fails(self) -> None:
+        os.environ["FAKE_AX_OUT"] = (
+            AXIOM_LINE.format("Beal.A.thm")
+            + AXIOM_LINE.format("Beal.B.t1")
+            + "'Beal.B.t2' depends on axioms: [propext, sorryAx]\n"
+        )
+        result = audit_external.check_c7(self.ctx())
+        self.assertEqual(result.status, "fail")
+        self.assertIn("sorryAx", result.reason)
+
+    def test_a_missing_theorem_fails(self) -> None:
+        os.environ["FAKE_AX_OUT"] = AXIOM_LINE.format("Beal.A.thm")
+        result = audit_external.check_c7(self.ctx())
+        self.assertEqual(result.status, "fail")
+        self.assertIn("Beal.B.t1", result.reason)
+
+    def test_an_extra_result_fails(self) -> None:
+        os.environ["FAKE_AX_OUT"] += AXIOM_LINE.format("Other.x")
+        self.assertEqual(audit_external.check_c7(self.ctx()).status, "fail")
+
+    def test_other_stdout_fails(self) -> None:
+        os.environ["FAKE_AX_OUT"] += "hello from an initializer\n"
+        self.assertEqual(audit_external.check_c7(self.ctx()).status, "fail")
+
+    def test_nonzero_exit_fails(self) -> None:
+        os.environ["FAKE_AX_RC"] = "1"
+        self.assertEqual(audit_external.check_c7(self.ctx()).status, "fail")
+
+    def test_unrunnable_lean_is_an_error(self) -> None:
+        os.environ["FAKE_AX_RC"] = "126"
+        self.assertEqual(audit_external.check_c7(self.ctx()).status, "error")
+
+
+class C9Tests(ManifestFirstMixin, AuditCase):
+    check = staticmethod(lambda ctx: audit_external.check_c9(ctx))
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["FAKE_LC_OUT"] = (
+            "replaying Beal.A with --fresh\nreplaying Beal.B with --fresh\n"
+        )
+
+    def test_passes_with_both_lines(self) -> None:
+        result = audit_external.check_c9(self.ctx())
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts, {"modules": 2})
+
+    def test_one_run_per_comparator_by_absolute_path(self) -> None:
+        audit_external.check_c9(self.ctx())
+        bin_dir = SOL_TOOLCHAIN_DIR
+        self.assertEqual(
+            [c.split(" :: ")[1] for c in self.env_calls()],
+            [
+                f"-f lakefile.toml env {bin_dir}/leanchecker -v --fresh Beal.A",
+                f"-f lakefile.toml env {bin_dir}/leanchecker -v --fresh Beal.B",
+            ],
+        )
+
+    def test_no_writable_bind(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            audit_external.check_c9(self.ctx())
+        for call in spy.call_args_list:
+            self.assertEqual(call.kwargs["sandbox"].writable, ())
+            self.assertEqual(call.kwargs["cwd_inside"], "/w/sol")
+
+    def test_a_missing_line_fails(self) -> None:
+        os.environ["FAKE_LC_OUT"] = "replaying Beal.A with --fresh\n"
+        result = audit_external.check_c9(self.ctx())
+        self.assertEqual(result.status, "fail")
+        self.assertIn("Beal.B", result.reason)
+
+    def test_extra_text_on_the_line_fails(self) -> None:
+        os.environ["FAKE_LC_OUT"] = (
+            "replaying Beal.A with --fresh\nreplaying Beal.B with --fresh now\n"
+        )
+        self.assertEqual(audit_external.check_c9(self.ctx()).status, "fail")
+
+    def test_the_line_without_fresh_fails(self) -> None:
+        os.environ["FAKE_LC_OUT"] = "replaying Beal.A\nreplaying Beal.B\n"
+        self.assertEqual(audit_external.check_c9(self.ctx()).status, "fail")
+
+    def test_nonzero_exit_fails_even_with_the_line(self) -> None:
+        os.environ["FAKE_LC_RC"] = "1"
+        self.assertEqual(audit_external.check_c9(self.ctx()).status, "fail")
+
+    def test_unrunnable_tool_is_an_error(self) -> None:
+        os.environ["FAKE_LC_RC"] = "127"
+        self.assertEqual(audit_external.check_c9(self.ctx()).status, "error")
+
+
+class C10Tests(ManifestFirstMixin, AuditCase):
+    check = staticmethod(lambda ctx: audit_external.check_c10(ctx))
+
+    def setUp(self) -> None:
+        super().setUp()
+        guard_hang(self, 30)
+        for name, value in (
+            ("_usable_cpus", 4),
+            ("_mem_available", 64 << 30),
+        ):
+            patcher = mock.patch.object(audit_external, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_c10(self, **extra: Any) -> Any:
+        return audit_external.check_c10(self.ctx(**extra))
+
+    def test_passes_and_records_counts(self) -> None:
+        result = self.run_c10()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(
+            result.counts,
+            {"modules": 3, "replays": 3, "dupskips": 0, "workers": 4},
+        )
+        self.assertEqual(len(self.env_calls()), 3)
+        tails = sorted(c.split(" :: ")[1] for c in self.env_calls())
+        self.assertEqual(
+            tails,
+            [f"-f lakefile.toml env /tools/tc/lean4lean -v {m}" for m in C5_MODULES],
+        )
+
+    def test_no_writable_bind(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            self.run_c10()
+        for call in spy.call_args_list:
+            self.assertEqual(call.kwargs["sandbox"].writable, ())
+            self.assertEqual(call.kwargs["cwd_inside"], "/w/sol")
+
+    def test_workers_follow_cpu_memory_and_jobs(self) -> None:
+        self.assertEqual(self.run_c10(jobs=2).counts["workers"], 2)
+        with mock.patch.object(audit_external, "_mem_available", return_value=9 << 30):
+            self.assertEqual(self.run_c10().counts["workers"], 1)
+
+    def test_import_only_module_passes_with_zero_declarations(self) -> None:
+        self.closure["Beal.C"] = audit_external.Header((), False)
+        self.l4l_module("Beal.C", "replaying Beal.C\nchecked 0 declarations\n")
+        self.assertEqual(self.run_c10().status, "pass")
+
+    def test_declaring_module_with_zero_declarations_fails(self) -> None:
+        self.l4l_module("Beal.C", "replaying Beal.C\nchecked 0 declarations\n")
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("Beal.C", result.reason)
+
+    def test_an_earlier_forged_checked_line_is_ignored(self) -> None:
+        self.l4l_module(
+            "Beal.C",
+            "checked 9 declarations\nreplaying Beal.C\nchecked 0 declarations\n",
+        )
+        self.assertEqual(self.run_c10().status, "fail")
+
+    def test_a_trailing_forged_line_after_the_real_one_counts_as_last(self) -> None:
+        self.l4l_module("Beal.C", "replaying Beal.C\nchecked 5 declarations\nbye\n")
+        self.assertEqual(self.run_c10().status, "fail")
+
+    def test_missing_checked_line_fails(self) -> None:
+        self.l4l_module("Beal.C", "replaying Beal.C\n")
+        self.assertEqual(self.run_c10().status, "fail")
+
+    def test_replay_set_short_of_the_closure_fails(self) -> None:
+        self.l4l_module("Beal.C", "checked 5 declarations\n")
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("Beal.C", result.reason)
+
+    def test_replay_name_outside_the_closure_fails(self) -> None:
+        self.l4l_module(
+            "Beal.C", "replaying Beal.C\nreplaying Evil.X\nchecked 5 declarations\n"
+        )
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("Evil.X", result.reason)
+
+    def test_prefix_selection_replays_more_than_once(self) -> None:
+        self.l4l_module(
+            "Beal.A", "replaying Beal.A\nreplaying Beal.B\nchecked 5 declarations\n"
+        )
+        result = self.run_c10()
+        self.assertEqual(result.status, "pass")
+        self.assertEqual(result.counts["replays"], 4)
+
+    def test_replaying_lines_with_extra_text_are_ignored(self) -> None:
+        self.l4l_module(
+            "Beal.C", "replaying Beal.C now\nadding Beal.C.x\nchecked 5 declarations\n"
+        )
+        self.assertEqual(self.run_c10().status, "fail")
+
+    def test_nonzero_exit_fails(self) -> None:
+        self.l4l_module("Beal.B", rc=1)
+        self.assertEqual(self.run_c10().status, "fail")
+
+    def dupskip(self, *names: str) -> None:
+        body = "".join(f"dupskip: skipped identical duplicate {n}\n" for n in names)
+        self.l4l_module("Beal.B", f"replaying Beal.B\n{body}checked 5 declarations\n")
+
+    def test_dupskips_are_recorded_when_none_expected(self) -> None:
+        self.dupskip("x.y", "z")
+        result = self.run_c10()
+        self.assertEqual(result.status, "pass")
+        self.assertEqual(result.counts["dupskips"], 2)
+
+    def test_dupskips_equal_to_expected_pass(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=("x.y", "z"))
+        self.dupskip("z", "x.y")
+        self.assertEqual(self.run_c10().status, "pass")
+
+    def test_dupskips_different_from_expected_fail(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=("x.y",))
+        self.dupskip("x.y", "z")
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("dupskip", result.reason)
+
+    def test_empty_expected_dupskips_with_a_skip_fails(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=())
+        self.dupskip("z")
+        self.assertEqual(self.run_c10().status, "fail")
+
+    def test_log_prefixes_each_module(self) -> None:
+        result = self.run_c10()
+        text = (self.run_dir / result.log).read_text()
+        for m in C5_MODULES:
+            self.assertIn(f"== {m}: exit 0 ==", text)
+
+    def test_unrunnable_invocation_is_an_error(self) -> None:
+        self.l4l_module("Beal.B", "", rc=126)
+        self.assertEqual(self.run_c10().status, "error")
+
+    def test_killed_invocation_is_an_error(self) -> None:
+        self.l4l_module("Beal.B", "", rc=137)
+        self.assertEqual(self.run_c10().status, "error")
+
+    def test_fail_wins_over_error(self) -> None:
+        self.l4l_module("Beal.B", "", rc=126)
+        self.l4l_module("Beal.C", "replaying Beal.C\nchecked 0 declarations\n")
+        self.assertEqual(self.run_c10().status, "fail")
+
+    def test_peak_is_the_maximum(self) -> None:
+        peaks = iter([100, 900, 300])
+
+        def fake(*_a: Any, **_k: Any) -> Any:
+            return audit_external.Proc(
+                0, "replaying x\nchecked 1 declarations\n", "", next(peaks), False, None
+            )
+
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=fake):
+            result = self.run_c10(
+                closure=dict.fromkeys(C5_MODULES, audit_external.Header((), True))
+            )
+        self.assertEqual(result.peak_rss_kb, 900)
+
+
 if __name__ == "__main__":
     unittest.main()

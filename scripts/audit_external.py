@@ -32,6 +32,7 @@ import tempfile
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -2100,17 +2101,22 @@ def _target_names(ctx: Ctx, cmp: Comparator) -> list[str]:
     return names
 
 
-def _export_cmd(ctx: Ctx, cmp: Comparator, out: str) -> list[str]:
-    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`."""
-    binary = ctx.tools.get("lean4export")
+def _tool_inside(ctx: Ctx, name: str) -> PurePosixPath:
+    """Where the built tool `name` appears inside the sandbox (`/tools/...`)."""
+    binary = ctx.tools.get(name)
     if binary is None:
-        raise ToolError("lean4export is not built")
+        raise ToolError(f"{name} is not built")
     try:
-        inside = PurePosixPath("/tools") / binary.relative_to(
+        return PurePosixPath("/tools") / binary.relative_to(
             ctx.cache_root / "audit-tools"
         )
     except ValueError as exc:
-        raise SetupError("lean4export is outside the tools directory") from exc
+        raise SetupError(f"{name} is outside the tools directory") from exc
+
+
+def _export_cmd(ctx: Ctx, cmp: Comparator, out: str) -> list[str]:
+    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`."""
+    inside = _tool_inside(ctx, "lean4export")
     names = _target_names(ctx, cmp)
     base = [
         "lake",
@@ -2487,6 +2493,252 @@ def check_c6(ctx: Ctx) -> CheckResult:
     except (SetupError, OSError) as exc:
         return _finish(("C6", "source scan"), started, str(exc), {}, "error")
     return _finish(("C6", "source scan"), started, "", totals)
+
+
+AXIOMS_FILE = "AuditAxioms.lean"
+AXIOMS_TIMEOUT = 3600.0
+LEANCHECKER_TIMEOUT = 4 * 3600.0
+LEAN4LEAN_TIMEOUT = 3600.0
+MEMINFO = Path("/proc/meminfo")
+WORKER_MEMORY = 8 << 30
+UNBOUNDED_JOBS = 1 << 30
+ELAN_TOOLCHAINS = PurePosixPath("/home/audit/.elan/toolchains")
+REPLAYING = re.compile(r"replaying (\S+)")
+CHECKED = re.compile(r"checked ([0-9]+) declarations")
+DUPSKIP = re.compile(r"dupskip: skipped identical duplicate (\S+)")
+
+
+def _read_only_step(label: str, timeout: float) -> Step:
+    return Step(label, (), timeout)
+
+
+def _manifest_gate(ctx: Ctx) -> None:
+    """Refuse to run a checker on a build that no longer re-hashes to `manifest.txt`."""
+    reason = verify_manifest(ctx)
+    if reason is not None:
+        raise SetupError(f"sol/.lake/build differs from manifest.txt: {reason}")
+
+
+def _leanchecker_path(ctx: Ctx) -> str:
+    """`leanchecker` inside the audited toolchain, by the absolute path elan gives it."""
+    name = _toolchain(ctx.cfg).replace("/", "--").replace(":", "---")
+    return str(ELAN_TOOLCHAINS / name / "bin" / "leanchecker")
+
+
+def _solution_modules(cfg: AuditConfig) -> list[str]:
+    modules = [c.solution_module for c in cfg.comparators]
+    return [m for m in modules if m is not None]
+
+
+def _axioms_source(ctx: Ctx) -> tuple[str, list[str]]:
+    """The host-written `AuditAxioms.lean`: each solution module imported once, each
+    pinned theorem printed once; and the theorem names."""
+    cmps = ctx.cfg.comparators
+    modules = _solution_modules(ctx.cfg)
+    if len(modules) != len(cmps):
+        raise SetupError("a comparator has no solution_module")
+    names = list(dict.fromkeys(n for c in cmps for n in c.theorem_names))
+    lines = [f"import {m}" for m in dict.fromkeys(modules)]
+    lines += [f"#print axioms {n}" for n in names]
+    return "\n".join(lines) + "\n", names
+
+
+def _write_fresh(path: Path, text: str) -> None:
+    """Write `path` as a new regular file; never through a link the audited tree planted."""
+    path.unlink(missing_ok=True)
+    with path.open("xb") as handle:
+        handle.write(text.encode("utf-8"))
+
+
+def _c7_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _manifest_gate(ctx)
+    source, names = _axioms_source(ctx)
+    _write_fresh(ctx.run_dir / "sol" / AXIOMS_FILE, source)
+    cmd = ["lake", "-f", LAKEFILE, "env", "lean", AXIOMS_FILE]
+    step = _read_only_step("c7axioms", AXIOMS_TIMEOUT)
+    proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
+    if proc.truncated_bytes:
+        raise ToolError("c7axioms: output truncated, results cannot be judged")
+    _require_exit_zero(proc, f"lean {AXIOMS_FILE}")
+    _judge_axioms(proc.out, tuple(names))
+    counts["theorems"] = len(names)
+    return "corroboration: in-band `#print axioms` (the out-of-band checks are C11 and C12)"
+
+
+def check_c7(ctx: Ctx) -> CheckResult:
+    """C7 (R12): `#print axioms` of every pinned theorem, as corroboration only."""
+    return _run_check(ctx, ("C7", "axioms (corroboration)"), _c7_rules)
+
+
+def _c9_one(ctx: Ctx, index: int, module: str, evidence: Evidence) -> None:
+    cmd = ["lake", "-f", LAKEFILE, "env", _leanchecker_path(ctx)]
+    cmd += ["-v", "--fresh", module]
+    step = _read_only_step(f"c9leanchecker{index}", LEANCHECKER_TIMEOUT)
+    proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
+    _require_exit_zero(proc, f"leanchecker --fresh {module}")
+    if proc.truncated_bytes:
+        raise ToolError(f"{step.label}: output truncated, the line cannot be judged")
+    wanted = f"replaying {module} with --fresh"
+    if wanted not in proc.out.splitlines():
+        raise SetupError(f"leanchecker printed no line `{wanted}`")
+
+
+def _c9_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _manifest_gate(ctx)
+    modules = _solution_modules(ctx.cfg)
+    if not modules or len(modules) != len(ctx.cfg.comparators):
+        raise SetupError("a comparator has no solution_module")
+    for index, module in enumerate(modules):
+        _c9_one(ctx, index, module, evidence)
+    counts["modules"] = len(modules)
+    return "leanchecker --fresh replayed each solution module"
+
+
+def check_c9(ctx: Ctx) -> CheckResult:
+    """C9 (R13): `leanchecker -v --fresh` per comparator's solution module."""
+    return _run_check(ctx, ("C9", "leanchecker --fresh"), _c9_rules)
+
+
+def mem_available_bytes(path: Path = MEMINFO) -> int:
+    """MemAvailable in bytes; unreadable memory is no judgment (ToolError)."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ToolError(f"{path} cannot be read: {exc}") from exc
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        fields = rest.split()
+        if key == "MemAvailable" and len(fields) == 2 and fields[0].isdecimal():
+            return int(fields[0]) * 1024
+    raise ToolError(f"{path} has no MemAvailable")
+
+
+def _usable_cpus() -> int | None:
+    return os.cpu_count()
+
+
+def _mem_available() -> int:
+    return mem_available_bytes()
+
+
+def worker_count(jobs: int | None, cpus: int | None, mem_available: int) -> int:
+    """R17: min(CPUs, MemAvailable / 8 GiB, jobs), at least 1."""
+    bounded = min(cpus or 1, mem_available // WORKER_MEMORY, jobs or UNBOUNDED_JOBS)
+    return max(1, bounded)
+
+
+class Invocation(NamedTuple):
+    """One lean4lean run: the module, its result, or why it reached no judgment."""
+
+    module: str
+    proc: Proc | None
+    unrun: str
+
+
+def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invocation:
+    cmd = ["lake", "-f", LAKEFILE, "env", str(inside), "-v", module]
+    try:
+        proc = run_sandboxed(
+            cmd,
+            cwd_inside="/w/sol",
+            sandbox=_tree_sandbox(ctx, "sol", ()),
+            timeout=LEAN4LEAN_TIMEOUT,
+            label=f"c10m{index}",
+        )
+    except (ProbeError, OSError) as exc:
+        return Invocation(module, None, f"{module}: {exc}")
+    why = _not_run_reason(proc)
+    if why is None and proc.truncated_bytes:
+        why = "output truncated, the last line cannot be judged"
+    return Invocation(module, proc, f"{module}: {why}" if why else "")
+
+
+class Judged(NamedTuple):
+    """The rule violations of one finished invocation and what it printed."""
+
+    problems: list[str]
+    replays: list[str]
+    skips: set[str]
+
+
+def _judge_invocation(ctx: Ctx, module: str, proc: Proc) -> Judged:
+    """Exit 0 and a last line `checked <n> declarations`; only that line counts."""
+    if proc.rc != 0:
+        return Judged([f"{module}: exit {proc.rc}"], [], set())
+    lines = proc.out.splitlines()
+    last = [line for line in lines if line.strip()][-1:]
+    checked = CHECKED.fullmatch(last[0]) if last else None
+    if checked is None:
+        return Judged(
+            [f"{module}: last line is not `checked <n> declarations`"], [], set()
+        )
+    header = ctx.closure.get(module)
+    if int(checked[1]) == 0 and (header is None or header.has_commands):
+        return Judged([f"{module}: checked 0 declarations but has commands"], [], set())
+    replays = [m[1] for m in map(REPLAYING.fullmatch, lines) if m]
+    skips = {m[1] for m in map(DUPSKIP.fullmatch, lines) if m}
+    return Judged([], replays, skips)
+
+
+def _set_gaps(ctx: Ctx, replayed: set[str], skips: set[str]) -> list[str]:
+    """The replay set must equal the closure; the dupskip set `expected_dupskips`."""
+    gaps = []
+    closure = set(ctx.closure)
+    if replayed != closure:
+        short, extra = sorted(closure - replayed), sorted(replayed - closure)
+        gaps.append(
+            f"replay set differs from the closure: missing {short[:3]}, extra {extra[:3]}"
+        )
+    expected = ctx.cfg.expected_dupskips
+    if expected is not None and skips != set(expected):
+        gaps.append("the dupskip set differs from expected_dupskips")
+    return gaps
+
+
+def _c10_judge(
+    ctx: Ctx, runs: list[Invocation], counts: dict[str, int], evidence: Evidence
+) -> str:
+    """Rule violations fail; an invocation that never ran is an error, unless one failed."""
+    problems: list[str] = []
+    replays: list[str] = []
+    skips: set[str] = set()
+    for run_ in runs:
+        if run_.proc is None or run_.unrun:
+            continue
+        evidence.add(run_.module, run_.proc)
+        judged = _judge_invocation(ctx, run_.module, run_.proc)
+        problems += judged.problems
+        replays += judged.replays
+        skips |= judged.skips
+    unrun = [r.unrun for r in runs if r.unrun]
+    counts.update(modules=len(runs), replays=len(replays), dupskips=len(skips))
+    if not unrun:
+        problems += _set_gaps(ctx, set(replays), skips)
+    if problems:
+        raise SetupError("; ".join(problems[:5]))
+    if unrun:
+        raise ToolError("; ".join(unrun[:5]))
+    digest = hashlib.sha256("\n".join(sorted(skips)).encode("utf-8")).hexdigest()
+    return f"dupskip_sha256 {digest}"
+
+
+def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _manifest_gate(ctx)
+    modules = sorted(ctx.closure)
+    if not modules:
+        raise SetupError("the closure is empty")
+    inside = _tool_inside(ctx, "lean4lean")
+    counts["workers"] = worker_count(ctx.jobs, _usable_cpus(), _mem_available())
+    with ThreadPoolExecutor(max_workers=counts["workers"]) as pool:
+        runs = list(
+            pool.map(lambda item: _c10_run(ctx, inside, *item), enumerate(modules))
+        )
+    return _c10_judge(ctx, runs, counts, evidence)
+
+
+def check_c10(ctx: Ctx) -> CheckResult:
+    """C10 (R13, R17): patched lean4lean `-v` per closure module, with a worker pool."""
+    return _run_check(ctx, ("C10", "lean4lean replay"), _c10_rules)
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

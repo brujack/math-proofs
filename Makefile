@@ -163,7 +163,7 @@ fidelity:
 # environment, never in the recipe text, so the shell never parses them (as for the workflow
 # names above). Each recipe validates its values before use and refuses a bad one: FAMILY is
 # lowercase letters, digits and hyphens, JOBS (when set) a positive integer, CHECKS (when set)
-# upper-case letters, digits and commas, RUN no quote or newline. CHECKS and JOBS reach the
+# upper-case letters, digits and commas, RUN no single quote or newline. CHECKS and JOBS reach the
 # tool only when set.
 audit audit-pins: export FAMILY := $(FAMILY)
 audit: export CHECKS := $(CHECKS)
@@ -186,7 +186,7 @@ audit-pins:
 
 audit-record:
 	@[[ -n "$$RUN" ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }; \
-	[[ "$$RUN" != *"'"* && "$$RUN" != *$$'\n'* ]] || { printf 'make audit-record: RUN must not contain a quote or a newline\n' >&2; exit 1; }; \
+	[[ "$$RUN" != *"'"* && "$$RUN" != *$$'\n'* ]] || { printf 'make audit-record: RUN must not contain a single quote or a newline\n' >&2; exit 1; }; \
 	$(NOGIT) python3 scripts/audit_external.py --record "$$RUN"
 
 audit-site:

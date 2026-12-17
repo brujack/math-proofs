@@ -4088,7 +4088,7 @@ def _c12_vocabulary(text: str) -> str:
 
 
 def _cap_log(text: str) -> str:
-    """At most 1 MiB of kept log data plus the marker line (R20).
+    """About 1 MiB of kept log data plus the marker line (R20); a multibyte character cut at a slice edge decodes to U+FFFD, a few bytes more.
 
     The kept data is the first and last 512 KiB around a line counting the cut bytes.
     """

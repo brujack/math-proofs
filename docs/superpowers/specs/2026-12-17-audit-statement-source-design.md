@@ -8,7 +8,7 @@
 
 The Beal audit checks that OpenAI's proof proves OpenAI's statement. It does not check that OpenAI's statement is the Beal conjecture someone else wrote down first. Andrew Sutherland reported that the statement is the same text as Google DeepMind's Formal Conjectures version, but our audit only cites that.
 
-Our `audits/beal-385/Sanity.lean` proves, in C4, that OpenAI's `BealConjecture.bealConjecture` is definitionally equal to a hand-written right-hand side (`beal_unfold`, by `Iff.rfl`), and that right-hand side matches DeepMind's body up to whitespace. But nothing ties it to DeepMind's file: an edit to `Sanity.lean` that changed the right-hand side would still pass C4, and the site says nothing about where the statement came from.
+Our `audits/beal-385/Sanity.lean` proves, in C4, that OpenAI's `BealConjecture.bealConjecture` is definitionally equal to a hand-written right-hand side (`beal_unfold`, by `Iff.rfl`), and that right-hand side matches DeepMind's body up to whitespace. But nothing ties it to DeepMind's file: an edit to `Sanity.lean` keeping the right-hand side definitionally equal would still pass C4, and the site says nothing about where the statement came from.
 
 The source must also predate the audited commit, or the comparison cannot show which text came first.
 
@@ -22,7 +22,8 @@ The source must also predate the audited commit, or the comparison cannot show w
 | DeepMind's toolchain and Mathlib at `a14440d1` | `lean-toolchain` and `lake-manifest.json` at that commit                                                                                                                                                                                 | `leanprover/lean4:v4.17.0`, Mathlib `5269898d6a51d047931107c8d72d934d8d5d3753`, not the audited v4.34.1 and `d13f23b`                                                                                                                                                                                                                                                               |
 | DeepMind's helper layer                        | the 19 `FormalConjecturesUtil` files and 278 `FormalConjecturesForMathlib` files at `03130077`, grepped for `notation`, `infix`, `macro_rules`, `default_instance` and `instance` touching `^`, `<`, `Insert`, `Singleton`, `gcd` or `ℕ` | none: the hits are attribute syntax, linters, `answer(`, topology, asymptotics and decidability instances                                                                                                                                                                                                                                                                           |
 | OpenAI's name                                  | `audits/beal-385/Sanity.lean`, `beal_unfold`                                                                                                                                                                                             | `BealConjecture.bealConjecture`, the same fully qualified name as DeepMind's                                                                                                                                                                                                                                                                                                        |
-| What C4 prints for the same shape              | `grep axioms logs/C4.log` of the stopped beal-385 run                                                                                                                                                                                    | `'beal_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]`: `Finset.gcd` reaches all three                                                                                                                                                                                                                                                                          |
+| Committers and ancestry | `gh api repos/google-deepmind/formal-conjectures/commits/a14440d1… --jq .commit.committer`, the same for `openai/math@d8a83e95`, and `gh api .../compare/a14440d1…...main` | `a14440d1`: committer `GitHub`, `2025-08-29T08:45:32Z`, signature verified; `d8a83e95`: committer `GitHub`, `2026-12-15T07:46:08Z`; `a14440d1` is `behind_by 0` of `main`, the default branch |
+| OpenAI's challenge file | the run's `pristine/ComparatorChallenges/Beal.lean`, header and definition block | header `Copyright 2025 The Formal Conjectures Authors.` … `This file was modified.`; its `def bealConjecture : Prop :=` block is byte-identical to DeepMind's at `a14440d1` (cut by the R7 rule, both blocks hash to `95e8d3df8d6e7990a9e446af1c54f3bb07ce05b2f6f0787340910d4bfbfbbdbd`) |
 
 Populations: one DeepMind file over its 13-commit history, against the one Beal comparator; the helper-layer grep covers DeepMind's `03130077` (297 files) and, repeated on the pinned `a14440d1`, its 49 `FormalConjectures/Util` and `FormalConjectures/ForMathlib` files (one hit, `Answer.lean:42`, an elaborator for `answer(`, which the body does not use). The FLT comparator's statement is Mathlib's own `FermatLastTheorem` on both sides and is out of scope (N2).
 
@@ -30,20 +31,20 @@ Populations: one DeepMind file over its 13-commit history, against the one Beal 
 
 ### What C14 proves, and what it does not
 
-C14 proves that DeepMind's definition body, as written at a commit dated before the audited commit, elaborates under the audited toolchain and Mathlib to a proposition definitionally equal to OpenAI's `BealConjecture.bealConjecture`. It does not prove the two texts are identical (`Iff.rfl` accepts any definitionally equal body), and it reads DeepMind's body under the audited Mathlib, not under DeepMind's own 2025 Mathlib. The body uses only `ℕ`, `≠`, `<`, `^`, `+`, `=`, `Finset.gcd`, `{A, B, C}` and `id`, and the helper-layer grep found no notation or instance changing them.
+C14 proves three facts about a source pinned in `audit.json`: its commit is in the source repository's default-branch history, that commit was committed before the audited commit, and the source's definition block is byte-identical to the definition block in the audited comparator's pinned challenge file. The page then says "the audited statement is the source's text, verbatim, committed earlier". C14 runs no Lean. It does not prove the text means today what it meant under the source's own 2025 toolchain and Mathlib, and commit dates are set by whoever commits; the record names the committer, so a `GitHub` committer (a web merge, where GitHub set the date) reads differently from a self-set one.
 
 ### Reviewed input
 
 `audit.json` gains an optional `statement_sources` list. Each entry has six fields, all required:
 
-- `repo`: validated exactly as the audited `repo` field is (an `https://` URL; beal-385's own is `https://github.com/openai/math.git`);
+- `repo`: validated exactly as the audited `repo` field is;
 - `commit`: 40 lowercase hex;
 - `path`: a relative path of plain components, validated like the targets paths;
 - `sha256`: 64 lowercase hex, the file's SHA-256 at `commit`;
 - `definition`: the exact header text that starts the definition, here `def bealConjecture : Prop :=`;
-- `constant`: the audited constant it must equal, a dotted Lean name (the tool's `DOTTED` pattern), here `BealConjecture.bealConjecture`. Whether it names a real constant is decided by Lean in C14.
+- `comparator`: the `name` of the comparator whose pinned challenge holds the audited definition, here `Beal`.
 
-A family with `statement_sources` must have `sanity`, since C14 takes its imports from `Sanity.lean`. A change to `statement_sources` is a reviewed change like the rest of `audit.json`.
+A change to `statement_sources` is a reviewed change like the rest of `audit.json`.
 
 ### Fetch
 
@@ -51,48 +52,48 @@ The fetch step fetches each source as it fetches the audited repo: a fresh blobl
 
 ### C14: statement source
 
-C14 runs after C4, in `pristine/`, before C5, gated on C3 and C4 passing: no solution file exists yet, so only reviewed input, Mathlib, the challenge and the source text are read. For each entry:
+C14 runs right after C1 and is gated on it, because C1 is what verifies the challenge file against its pinned hash. It reads only the source clone, the copied source file, the audited repo's clone and the challenge file C1 verified; it runs on the host, like C1, since it executes no code from either repository (only `git` and file reads). For each entry, in order, the first failure being the entry's reason:
 
-1. `sources/<index>.lean` hashes to `sha256`, else `fail` with reason `<path>: sha256 mismatch: expected <sha256>, got <actual>`, so bumping a pin is a copy of the printed digest.
-2. The definition body is extracted: the rest of the line after the single occurrence of `definition`, then each following line while it is non-empty and begins with a space. Exactly one occurrence and a non-empty body, else `fail` with reason `<path>: definition not found` or `<path>: definition not unique`.
-3. `sources/<index>.Check.lean` is generated: the `import` lines of the family's `Sanity.lean`, the line `theorem audit_statement_source_<index> : <constant> ↔ (`, the body lines, the line `) := Iff.rfl`, and the line `#print axioms audit_statement_source_<index>`. The closing parenthesis has its own line so a trailing `--` comment in the body cannot swallow it.
-4. The generated file is elaborated with `lake env lean` in the audit sandbox, in `pristine/`, with C4's writable set (`pristine/.lake/build` and `pristine/.lake/config`), exactly as C4 elaborates `Sanity.lean`. It passes only on exit 0 and the output judged as C4 judges its axiom lines: exactly one axioms line for `audit_statement_source_<index>`, every axiom in `propext`, `Classical.choice`, `Quot.sound`, and no other output line. Otherwise it fails with the first error line as reason; the full log is kept.
+1. `sources/<index>.lean` hashes to `sha256`, else `fail` with reason `<path>: sha256 mismatch: expected <sha256>, got <actual>`.
+2. `git -C sources/<index> merge-base --is-ancestor <commit> refs/remotes/origin/HEAD` exits 0, else `fail` with reason `<path>: <commit[:8]> is not on the default branch of <repo>`. A commit GitHub serves only as a pull-request head fails here.
+3. The source commit's committer date (`git log -1 --format=%cI`) is earlier than the audited commit's committer date in the audited clone, else `fail` with reason `<path>: committed <source date> is not before the audited commit <audited date>`.
+4. The definition block is cut from each file by the same rule: from the start of the line containing `definition`, through each following line while it is non-empty and begins with a space. Exactly one occurrence in each file and a non-empty block, else `fail` with reason `<file>: definition not found` or `<file>: definition not unique`, where `<file>` is the source `path` or the challenge path.
+5. The two blocks are equal as bytes, else `fail` with reason `<path>: definition differs from <challenge path> at line <n>` (the first differing line of the block, counted from 1).
 
-DeepMind's file itself is never elaborated: it imports DeepMind's own libraries, which are not Mathlib. Only the extracted body is, inside a theorem statement, so the source's attributes, docstrings and other declarations never run, and Lean, not a Python lexer, decides what the text means. A body containing `sorry` elaborates with a warning and exit 0, and the axiom judgement fails it on `sorryAx`.
-
-C14 with no `statement_sources` passes with detail `no independent statement source`.
+A passing entry's detail is `statement text identical to <owner>/<name> @ <commit[:8]>, committed <YYYY-MM-DD> by <committer name>, before the audited commit (<YYYY-MM-DD>)`. C14 with no `statement_sources` passes with detail `no independent statement source`.
 
 ### Publication
 
-C14 reads no solution file, so its `detail`, `reason` and log publish like those of S0 and C1 to C4: `make audit-record` adds C14 to the checks whose detail is kept and whose log is copied, and copies `sources/<index>.lean` and `sources/<index>.Check.lean` into the record as `sources/<index>.lean.txt` and `sources/<index>.Check.lean.txt`. The `.txt` suffix keeps stage 1's no-stray-`.lean` rule intact. The source is a third party's public text (Apache-2.0, its licence header kept); the wrapper is ours. ADR-0007 decision 7 is amended to name C14 beside S0 to C4.
+C14 reads no solution file and only public, pinned text, so its `detail` and `reason` publish like those of S0 and C1 to C4: `make audit-record` adds C14 to the checks whose detail is kept, and copies each `sources/<index>.lean` into the record as `sources/<index>.lean.txt` (the `.txt` suffix keeps stage 1's no-stray-`.lean` rule intact; the source is a third party's public text, Apache-2.0, its licence header kept). ADR-0007 decision 7 is amended to name C14 beside S0 to C4. The family page shows each entry's detail linked to `<repo without .git>/blob/<commit>/<path>`, or its failure reason, or `no independent statement source`.
 
-The family page shows, per source, `statement definitionally equal to <owner>/<name> @ <first 8 hex of commit> (<commit date, YYYY-MM-DD>): <path>` linked to the file at that commit, or the failure reason; with no source it shows `no independent statement source`. The commit date comes from `git log -1 --format=%cs <commit>` in the source clone and is recorded in C14's detail.
+### Limits
+
+The block rule cuts at line boundaries and compares bytes, so a source that states the same definition with different whitespace, a different `open`, or under a different header fails C14 rather than passing on meaning; such a source is out of scope (N3). C14 says nothing about the FLT comparator (N2).
 
 ## Testing
 
-Unit tests with the existing fake tools: a matching source passes; a hash mismatch (reason carries both digests), a missing definition, a duplicate definition, a lake failure, an axioms line naming `sorryAx`, and an extra output line each fail with their reason; no sources passes with `no independent statement source`; the extraction stops at a blank line and at an unindented line; the generated file's text is pinned for the beal-385 entry; a source on a family without `sanity` is a setup error; and one test reads the real `audits/beal-385/audit.json` and asserts the R11 entry, so dropping it cannot pass unnoticed. A real run is V1; V2 runs C14's own code on edited copies of the real source.
+Unit tests with the existing fake tools and fixture git repositories: a matching source passes with the full detail line; a hash mismatch (both digests in the reason), a commit only reachable from a non-default ref, a source committed after the audited commit, a missing and a duplicate definition in either file, and a one-byte difference (reason names the line) each fail with their reason; no sources passes with `no independent statement source`; the block rule stops at a blank line and at an unindented line; and one test reads the real `audits/beal-385/audit.json` and asserts the R11 entry, so dropping it cannot pass unnoticed. A real run is V1; V2 runs C14's own code on edited copies.
 
 ## Requirements
 
-- **R1.** `audit.json` accepts an optional `statement_sources` list whose entries each have exactly the fields `repo`, `commit`, `path`, `sha256`, `definition` and `constant`; any other field, a missing field, a `repo` the audited `repo` field's validation refuses, a `commit` that is not 40 lowercase hex, a `sha256` that is not 64 lowercase hex, a `path` with an empty, `.` or `..` component, an empty `definition`, a `constant` that does not match `[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*`, or a non-empty list on a family without `sanity` is a setup error (exit 3).
+- **R1.** `audit.json` accepts an optional `statement_sources` list whose entries each have exactly the fields `repo`, `commit`, `path`, `sha256`, `definition` and `comparator`; any other field, a missing field, a `repo` the audited `repo` field's validation refuses, a `commit` that is not 40 lowercase hex, a `sha256` that is not 64 lowercase hex, a `path` with an empty, `.` or `..` component, an empty `definition`, or a `comparator` that names no comparator in the file is a setup error (exit 3).
 - **R2.** The fetch step makes a blobless clone of each source's `repo` at `commit` into `<run>/sources/<index>/` (`<index>` counting entries from 0) with the same clone helper as the audited repo, and copies `git cat-file blob <commit>:<path>` to `<run>/sources/<index>.lean`; a failed clone or a missing blob is a setup error (exit 3); nothing is written outside the run directory.
-- **R3.** C14 runs after C4 and before C5, in `pristine/`, gated on C3 and C4 passing.
-- **R4.** C14 fails with reason `<path>: sha256 mismatch: expected <sha256>, got <actual>` when `sources/<index>.lean` does not hash to the entry's `sha256`.
-- **R5.** C14 extracts the body as the rest of the line after the single occurrence of `definition`, followed by each next line while that line is non-empty and begins with a space, and fails with reason `<path>: definition not found` when `definition` does not occur or the body is empty, and `<path>: definition not unique` when it occurs more than once.
-- **R6.** C14 generates `sources/<index>.Check.lean` holding the `import` lines of the family's `Sanity.lean`, then the line `theorem audit_statement_source_<index> : <constant> ↔ (`, the body lines, the line `) := Iff.rfl` and the line `#print axioms audit_statement_source_<index>`, and elaborates it with `lake env lean` in the audit sandbox in `pristine/` with exactly C4's writable binds, `pristine/.lake/build` and `pristine/.lake/config`.
-- **R7.** C14 passes for an entry only on exit 0 and output consisting of exactly one `#print axioms` result for `audit_statement_source_<index>` whose axioms are all among `propext`, `Classical.choice` and `Quot.sound`, with no other output line; otherwise it fails with the first error line of the output as reason, and its log is kept as `logs/C14.log`.
-- **R8.** C14 passes with detail `no independent statement source` when `statement_sources` is absent or empty.
-- **R9.** `make audit-record` keeps C14's `detail` and `reason` unredacted and copies `logs/C14.log`, as it does for S0 and C1 to C4, and copies each `sources/<index>.lean` and `sources/<index>.Check.lean` into the recorded run with `.txt` appended to the name.
-- **R10.** The family page shows, per source, `statement definitionally equal to <owner>/<name> @ <first 8 hex of commit> (<YYYY-MM-DD commit date>): <path>` linked to `<repo without .git>/blob/<commit>/<path>` when C14 passed, the failure reason when it failed, and `no independent statement source` when the family has none.
-- **R11.** `audits/beal-385/audit.json` carries one source: `repo` `https://github.com/google-deepmind/formal-conjectures`, `commit` `a14440d1b227bf4c40b680d025d8e95d33b1cedb`, `path` `FormalConjectures/Wikipedia/BealConjecture.lean`, `sha256` `fb88787e7c0c08b4455473f2b9922989a1d583f7113039b6586ad7c8f9cba043`, `definition` `def bealConjecture : Prop :=`, `constant` `BealConjecture.bealConjecture`; a unit test reads the committed file and asserts this entry.
+- **R3.** C14 runs immediately after C1, gated on C1 passing, runs no Lean and no code from either repository, and reads no file under `sol/` or `pristine/`.
+- **R4.** C14 fails an entry with reason `<path>: sha256 mismatch: expected <sha256>, got <actual>` when `sources/<index>.lean` does not hash to its `sha256`.
+- **R5.** C14 fails an entry with reason `<path>: <first 8 hex of commit> is not on the default branch of <repo>` when `git merge-base --is-ancestor <commit> refs/remotes/origin/HEAD` in the source clone exits non-zero.
+- **R6.** C14 fails an entry with reason `<path>: committed <source date> is not before the audited commit <audited date>` unless the source commit's committer date (`%cI`) is strictly earlier than the audited commit's.
+- **R7.** C14 cuts a definition block from the source file and from the named comparator's challenge file by one rule (from the start of the line containing `definition`, through each following line while it is non-empty and begins with a space) and fails with reason `<file>: definition not found` when `definition` does not occur or the block is empty and `<file>: definition not unique` when it occurs more than once, `<file>` being the source `path` or the challenge path.
+- **R8.** C14 fails an entry with reason `<path>: definition differs from <challenge path> at line <n>` when the two blocks differ as bytes, `<n>` being the first differing line counted from 1.
+- **R9.** A passing entry's detail is `statement text identical to <owner>/<name> @ <first 8 hex of commit>, committed <YYYY-MM-DD> by <committer name>, before the audited commit (<YYYY-MM-DD>)`; C14 with no entries passes with detail `no independent statement source`.
+- **R10.** `make audit-record` keeps C14's `detail` and `reason` unredacted, as it does for S0 and C1 to C4, and copies each `sources/<index>.lean` into the recorded run as `sources/<index>.lean.txt`; the family page shows each entry's detail linked to `<repo without .git>/blob/<commit>/<path>`, or its failure reason, or `no independent statement source`.
+- **R11.** `audits/beal-385/audit.json` carries one source: `repo` `https://github.com/google-deepmind/formal-conjectures`, `commit` `a14440d1b227bf4c40b680d025d8e95d33b1cedb`, `path` `FormalConjectures/Wikipedia/BealConjecture.lean`, `sha256` `fb88787e7c0c08b4455473f2b9922989a1d583f7113039b6586ad7c8f9cba043`, `definition` `def bealConjecture : Prop :=`, `comparator` `Beal`; a unit test reads the committed file and asserts this entry.
 - **R12.** ADR-0007 decision 7 names C14 beside S0 to C4 as a check whose details are published.
-- **V1.** A full beal-385 run from master has C14 `pass` with the R11 source, and the published page shows the `definitionally equal` line with the date `2025-08-29`.
-- **V2.** On the V1 run directory, C14's own code run against an edited copy of `sources/0.lean` (with `sha256` updated in a scratch config) fails when `2 < z` becomes `3 < z`, and passes when `2 < z` becomes `3 ≤ z` (definitionally equal on `ℕ`), showing the check decides by meaning and refuses a real change.
-- **N1.** DeepMind's file is never elaborated as a module; only the extracted body is.
+- **V1.** A full beal-385 run from master has C14 `pass`, and the published page shows `statement text identical to google-deepmind/formal-conjectures @ a14440d1, committed 2025-08-29 by GitHub, before the audited commit (2026-12-15)`.
+- **V2.** On a copy of the V1 run directory, C14's own code (called from Python with a scratch config, never through `make audit`, which would re-fetch) fails with the R8 reason when the copied source's block has `2 < z` changed to `3 < z`, fails with the R8 reason when only one space is added inside the block, and fails with the R5 reason when the scratch config pins the unmerged pull-request commit `a82c7876a111339dcd825d014fb2efce3fe3ad65`.
+- **N1.** C14 elaborates nothing: no Lean, no Lake, no sandbox step.
 - **N2.** No statement source for the FLT comparator.
-- **N3.** No Lean lexer or parser in Python: the body is cut at line boundaries and Lean decides its meaning.
-- **N4.** C14 reads no file under `sol/` and runs before C5.
-- **N5.** No cache directory outside the run directory for statement sources.
+- **N3.** No normalisation of whitespace, notation or `open` context before the byte comparison, and no Lean lexer or parser in Python.
+- **N4.** No cache directory outside the run directory for statement sources.
 
 ## Multi-Lens Review
 
@@ -119,3 +120,29 @@ Disposition: Addressed (operator, 2026-12-17: "accept all"): R7 judges axioms ag
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A — C14 is a pass/fail check judged by the Lean kernel (`Iff.rfl`) and a fixed axiom rule, with no judge model and no arms to compare; V2 measures both directions (a real change fails, a definitionally equal edit passes).
+
+## Multi-Lens Review, round 2
+
+Reviewed at commit: `7b82212` (the Lean definitional-equality design; this round's dispositions replaced it with the byte comparison above)
+
+### Goal-Fit
+
+Finding: GitHub serves pull-request head commits from anyone, and the clone helper accepts them: the unmerged `a82c7876a111339dcd825d014fb2efce3fe3ad65` (`refs/pull/10737/head`, a third-party author) checks out detached with HEAD equal to the pin, so a backdated PR commit would render as "DeepMind @ … 2025". Require ancestry of the default branch and record the committer. Both definition blocks are byte-identical, so a byte comparison proves more than definitional equality.
+Assumption: DeepMind's 2025 body means under the audited Mathlib what it meant under its own (`5269898d`, v4.17.0); settle by diffing `Finset.gcd`, `insert` and `Nat` order definitions across the two revs.
+Disposition: Addressed (operator, 2026-12-17: "C14 choose 1"): R5 requires ancestry of `refs/remotes/origin/HEAD`; R9 records the committer; the design claims identical text and states it says nothing about meaning under the 2025 Mathlib, so the assumption no longer bears.
+
+### Ergonomics
+
+Finding: V2 cannot run through the tool (a new run re-fetches, so the fail arm would pass on R4's hash mismatch); exit-0 failures would carry an empty reason; dropping the source's `open` lines limits future sources. Probed the defeq arm on v4.34.1 in bwrap: `2 < z` against `3 ≤ z` passed with no axioms, `3 < z` failed with `error: Type mismatch`.
+Assumption: `Iff.rfl` accepts `2 < z` against `3 ≤ z`; settled by that probe.
+Disposition: Addressed (operator, 2026-12-17: "C14 choose 1"): V2 names its harness (C14's code on a copy of the V1 run directory, never `make audit`) and requires the R5 and R8 reasons; with no Lean step the exit-0 cases are gone; the `open` limit is stated (Limits, N3).
+
+### Risk
+
+Finding: no false-PASS path and no effect on C13 or C5, but the Lean pipeline proves a weaker claim than a byte comparison of the two hash-pinned blocks, and "came first" was displayed, not gated.
+Assumption: future sources are byte-identical to their challenges; uncertain only for later families.
+Disposition: Addressed (operator, 2026-12-17: "C14 choose 1"): byte comparison (R7, R8), a date gate (R6), no Lean (N1); a non-identical source fails, which the Limits state.
+
+### Adversarial Spec Review (comparison/judge designs only)
+
+N/A — C14 compares two pinned files byte for byte and two git facts; no judge, no arms.

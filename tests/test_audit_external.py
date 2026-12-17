@@ -11,11 +11,13 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
@@ -818,56 +820,119 @@ class ParseHeaderTests(unittest.TestCase):
     def parse(self, text: str) -> Any:
         return audit_external.parse_header(text)
 
+    def refused(self, text: str, pattern: str) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, pattern):
+            self.parse(text)
+
     def test_import_forms(self) -> None:
         text = (
             "module\nimport A.B\npublic import C\nmeta import D\n"
-            "public meta import E\nimport all F\n"
+            "public meta import E\nimport all F\npublic import all G\n"
         )
         header = self.parse(text)
-        self.assertEqual(header.imports, ["A.B", "C", "D", "E", "F"])
+        self.assertEqual(header.imports, ("A.B", "C", "D", "E", "F", "G"))
         self.assertFalse(header.has_commands)
 
     def test_no_module_line(self) -> None:
-        self.assertEqual(self.parse("import A\n").imports, ["A"])
+        self.assertEqual(self.parse("import A\n").imports, ("A",))
 
-    def test_several_names_on_one_line(self) -> None:
-        self.assertEqual(self.parse("import A B C\n").imports, ["A", "B", "C"])
+    def test_one_name_per_import_keyword(self) -> None:
+        header = self.parse("import A B\n")
+        self.assertEqual(header.imports, ("A",))
+        self.assertTrue(header.has_commands)
+
+    def test_command_on_import_line_ends_header(self) -> None:
+        header = self.parse("import A theorem t : True := trivial\n")
+        self.assertEqual(header.imports, ("A",))
+        self.assertTrue(header.has_commands)
+
+    def test_name_on_next_line_without_keyword_is_a_command(self) -> None:
+        header = self.parse("import A\n  B\n")
+        self.assertEqual(header.imports, ("A",))
+        self.assertTrue(header.has_commands)
 
     def test_name_on_continuation_line(self) -> None:
-        self.assertEqual(self.parse("import\n  A.B\nimport C\n").imports, ["A.B", "C"])
+        header = self.parse("import\n  A.B\nimport C\n")
+        self.assertEqual(header.imports, ("A.B", "C"))
+        self.assertFalse(header.has_commands)
+
+    def test_import_without_name_refused(self) -> None:
+        self.refused("import\n", "without a module name")
+        self.refused("import all\n", "without a module name")
+
+    def test_prelude_refused(self) -> None:
+        self.refused("prelude\nimport A\n", "uses `prelude` \\(R5\\)")
+        self.refused("module\nprelude\n", "uses `prelude`")
+        self.refused("import A\nprelude\n", "uses `prelude`")
+
+    def test_modifier_order_refused(self) -> None:
+        self.refused("meta public import A\n", "order Lean rejects")
+        self.refused("public public import A\n", "order Lean rejects")
+        self.refused("meta meta import A\n", "order Lean rejects")
+
+    def test_modifier_without_import_is_a_command(self) -> None:
+        header = self.parse("import A\npublic def x := 1\n")
+        self.assertEqual(header.imports, ("A",))
+        self.assertTrue(header.has_commands)
 
     def test_line_comments_and_attached_comment(self) -> None:
         header = self.parse("-- hello\nimport A -- trailing\nimport B--x\n")
-        self.assertEqual(header.imports, ["A", "B"])
+        self.assertEqual(header.imports, ("A", "B"))
         self.assertFalse(header.has_commands)
 
     def test_nested_block_comment_hides_import(self) -> None:
-        text = "/- a /- import X -/ import Y -/\n/-- doc -/\n/-! mod -/\nimport A\n"
-        header = self.parse(text)
-        self.assertEqual(header.imports, ["A"])
+        header = self.parse("/- a /- import X -/ import Y -/\n/- b -/\nimport A\n")
+        self.assertEqual(header.imports, ("A",))
         self.assertFalse(header.has_commands)
+
+    def test_doc_comments_end_header_as_commands(self) -> None:
+        for text in ("import A\n/-- doc -/\n", "import A\n/-! mod -/\n"):
+            with self.subTest(text=text):
+                header = self.parse(text)
+                self.assertEqual(header.imports, ("A",))
+                self.assertTrue(header.has_commands)
 
     def test_theorem_after_imports(self) -> None:
         header = self.parse("module\nimport A\ntheorem t : True := trivial\n")
-        self.assertEqual(header.imports, ["A"])
+        self.assertEqual(header.imports, ("A",))
         self.assertTrue(header.has_commands)
 
     def test_import_after_command_is_not_header(self) -> None:
         header = self.parse("import A\ndef x := 1\nimport B\n")
-        self.assertEqual(header.imports, ["A"])
+        self.assertEqual(header.imports, ("A",))
         self.assertTrue(header.has_commands)
 
     def test_trailing_comment_only_is_not_commands(self) -> None:
-        header = self.parse("import A\n/- end -/\n-- done\n")
-        self.assertFalse(header.has_commands)
+        self.assertFalse(self.parse("import A\n/- end -/\n-- done\n").has_commands)
 
-    def test_unterminated_block_comment_is_comment(self) -> None:
-        self.assertFalse(self.parse("import A\n/- open").has_commands)
+    def test_unterminated_block_comment_refused(self) -> None:
+        self.refused("import A\n/- open", "unterminated block comment")
+        self.refused("import A\n/- a /- b -/\n", "unterminated block comment")
+
+    def test_stray_terminator_refused(self) -> None:
+        self.refused("-/\nimport A\n", "stray block comment terminator")
 
     def test_empty_file(self) -> None:
         header = self.parse("")
-        self.assertEqual(header.imports, [])
+        self.assertEqual(header.imports, ())
         self.assertFalse(header.has_commands)
+
+    def test_crlf_header(self) -> None:
+        header = self.parse("module\r\nimport A\r\n-- c\r\npublic import B\r\n")
+        self.assertEqual(header.imports, ("A", "B"))
+        self.assertFalse(header.has_commands)
+
+    def test_other_whitespace_refused(self) -> None:
+        self.refused("import A\n\timport B\n", "does not accept as whitespace")
+        self.refused("import A\rimport B\n", "does not accept as whitespace")
+        self.refused("import\u00a0A\n", "does not accept as whitespace")
+
+    def test_bom_refused(self) -> None:
+        self.refused("\ufeffimport A\n", "does not accept as whitespace")
+
+    def test_header_is_frozen(self) -> None:
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            self.parse("").has_commands = True
 
     def test_real_headers_are_import_only(self) -> None:
         laws = self.parse(PROBE_LAWS)
@@ -876,10 +941,10 @@ class ParseHeaderTests(unittest.TestCase):
         local = self.parse(LOCAL_LAWS)
         self.assertEqual(
             local.imports,
-            [
+            (
                 "OAI.NumberTheory.Beal.WindowPrice.Recession",
                 "OAI.NumberTheory.Beal.ProbeCalculus.Raise",
-            ],
+            ),
         )
         self.assertFalse(local.has_commands)
 
@@ -895,6 +960,13 @@ class ClosureTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
         return root
 
+    def closure(self, root: Path, roots: list[str]) -> Any:
+        return audit_external.compute_closure(root, roots, "P")
+
+    def refused(self, root: Path, roots: list[str], pattern: str) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, pattern):
+            self.closure(root, roots)
+
     def test_three_file_closure(self) -> None:
         root = self.tree(
             {
@@ -904,7 +976,7 @@ class ClosureTests(unittest.TestCase):
                 "P/Unused.lean": "def u := 1\n",
             }
         )
-        closure = audit_external.compute_closure(root, ["P.A"], "P")
+        closure = self.closure(root, ["P.A"])
         self.assertEqual(sorted(closure), ["P.A", "P.B", "P.C"])
         self.assertTrue(closure["P.A"].has_commands)
         self.assertFalse(closure["P.B"].has_commands)
@@ -918,37 +990,100 @@ class ClosureTests(unittest.TestCase):
                 "P/C.lean": "",
             }
         )
-        closure = audit_external.compute_closure(root, ["P.A", "P.B"], "P")
-        self.assertEqual(sorted(closure), ["P.A", "P.B", "P.C"])
+        self.assertEqual(
+            sorted(self.closure(root, ["P.A", "P.B"])), ["P.A", "P.B", "P.C"]
+        )
 
-    def refused(self, files: dict[str, str], roots: list[str]) -> None:
-        root = self.tree(files)
-        with self.assertRaises(audit_external.SetupError):
-            audit_external.compute_closure(root, roots, "P")
+    def test_cycle_terminates_and_reads_each_module_once(self) -> None:
+        root = self.tree({"P/A.lean": "import P.B\n", "P/B.lean": "import P.A\n"})
+        reads: list[str] = []
+        original = audit_external._read_source
+
+        def counting(src_root: Path, parts: list[str]) -> str:
+            reads.append(".".join(parts))
+            return original(src_root, parts)
+
+        with mock.patch.object(audit_external, "_read_source", counting):
+            closure = self.closure(root, ["P.A"])
+        self.assertEqual(sorted(closure), ["P.A", "P.B"])
+        self.assertEqual(sorted(reads), ["P.A", "P.B"])
 
     def test_foreign_top_level_refused(self) -> None:
-        self.refused({"P/A.lean": "import Batteries.Data\n"}, ["P.A"])
+        root = self.tree({"P/A.lean": "import Batteries.Data\n"})
+        self.refused(
+            root, ["P.A"], "P.A imports Batteries.Data: top-level name 'Batteries'"
+        )
 
     def test_prefix_lookalike_refused(self) -> None:
-        self.refused({"P/A.lean": "import PX.B\n"}, ["P.A"])
+        root = self.tree({"P/A.lean": "import PX.B\n"})
+        self.refused(root, ["P.A"], "top-level name 'PX' is not allowed")
 
     def test_prime_component_refused(self) -> None:
-        self.refused({"P/A.lean": "import P.Foo'\n", "P/Foo'.lean": ""}, ["P.A"])
+        root = self.tree({"P/A.lean": "import P.Foo'\n", "P/Foo'.lean": ""})
+        self.refused(
+            root, ["P.A"], "P.A imports P.Foo': module name .* not a plain identifier"
+        )
 
     def test_guillemet_component_refused(self) -> None:
-        self.refused({"P/A.lean": "import P.«x y»\n"}, ["P.A"])
+        root = self.tree({"P/A.lean": "import P.«x y»\n"})
+        self.refused(root, ["P.A"], "not a plain identifier")
 
     def test_empty_component_refused(self) -> None:
-        self.refused({"P/A.lean": "import P..B\n"}, ["P.A"])
+        root = self.tree({"P/A.lean": "import P..B\n"})
+        self.refused(root, ["P.A"], "not a plain identifier")
+
+    def test_trailing_dot_refused(self) -> None:
+        root = self.tree({"P/A.lean": "import A.\n"})
+        self.refused(root, ["P.A"], "P.A imports A.: module name 'A.' has a component")
 
     def test_missing_file_refused(self) -> None:
-        self.refused({"P/A.lean": "import P.Gone\n"}, ["P.A"])
+        root = self.tree({"P/A.lean": "import P.Gone\n"})
+        self.refused(root, ["P.A"], r"P/Gone\.lean: cannot be read")
 
     def test_root_outside_prefix_refused(self) -> None:
-        self.refused({"P/A.lean": ""}, ["Mathlib.Foo"])
+        root = self.tree({"P/A.lean": ""})
+        self.refused(
+            root, ["Mathlib.Foo"], "root Mathlib.Foo is outside the module prefix P"
+        )
 
     def test_external_names_also_validated(self) -> None:
-        self.refused({"P/A.lean": "import Mathlib.Foo'\n"}, ["P.A"])
+        root = self.tree({"P/A.lean": "import Mathlib.Foo'\n"})
+        self.refused(root, ["P.A"], "not a plain identifier")
+
+    def test_prelude_refused_in_closure(self) -> None:
+        root = self.tree({"P/A.lean": "prelude\n"})
+        self.refused(root, ["P.A"], "uses `prelude` \\(R5\\)")
+
+    def test_fifo_refused(self) -> None:
+        root = self.tree({"P/B.lean": ""})
+        os.mkfifo(root / "P" / "A.lean")
+        self.refused(root, ["P.A"], r"P/A\.lean is not a regular file")
+
+    def test_directory_refused(self) -> None:
+        root = self.tree({"P/A.lean/x": ""})
+        self.refused(root, ["P.A"], r"P/A\.lean is not a regular file")
+
+    def test_symlinked_file_refused(self) -> None:
+        root = self.tree({"P/B.lean": ""})
+        (root / "P" / "A.lean").symlink_to(root / "P" / "B.lean")
+        self.refused(root, ["P.A"], r"P/A\.lean is a symlink")
+
+    def test_symlinked_parent_refused(self) -> None:
+        root = self.tree({"Real/A.lean": ""})
+        (root / "P").symlink_to(root / "Real")
+        self.refused(root, ["P.A"], r"P/A\.lean is a symlink")
+
+    def test_oversize_refused(self) -> None:
+        root = self.tree({"P/A.lean": ""})
+        with (root / "P" / "A.lean").open("wb") as handle:
+            handle.truncate(16 * 1024 * 1024 + 1)
+        self.refused(root, ["P.A"], r"P/A\.lean is larger than 16 MiB")
+
+    def test_non_utf8_refused(self) -> None:
+        root = self.tree({})
+        (root / "P").mkdir()
+        (root / "P" / "A.lean").write_bytes(b"import \xff\n")
+        self.refused(root, ["P.A"], "cannot be read as UTF-8")
 
 
 if __name__ == "__main__":

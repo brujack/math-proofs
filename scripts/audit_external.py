@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import stat
 import sys
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -438,101 +441,119 @@ def load_tools(path: Path, toolchain: str) -> ToolPins:
 
 
 # ---- Lean header parser and solution closure (R4, R5) ----
+#
+# Lean v4.34.1's header grammar is `optional module >> optional prelude >> many import`
+# with `import := [public] [meta] "import" [all] ident`. Anything else in the header
+# is refused (fail closed); the first token that is not an import ends the header.
 
 TOKEN = re.compile(r"(?:(?!--|/-)\S)+")
-IMPORT_MODIFIERS = ("public", "meta")
+MODIFIER_ORDERS = ((), ("public",), ("meta",), ("public", "meta"))
+MAX_SOURCE_BYTES = 16 * 1024 * 1024
+DOC_COMMENT_STARTS = ("/--", "/-!")
 
 
-@dataclass
+@dataclass(frozen=True)
 class Header:
-    imports: list[str]
+    imports: tuple[str, ...]
     has_commands: bool
 
 
-def _skip_block_comment(text: str, pos: int) -> int:
+def _block_end(text: str, pos: int) -> int:
     """Return the index after the (nested) block comment opening at `pos`."""
     depth = 0
     while pos < len(text):
         if text.startswith("/-", pos):
             depth += 1
             pos += 2
-        elif text.startswith("-/", pos) and depth:
+        elif text.startswith("-/", pos):
             depth -= 1
             pos += 2
             if depth == 0:
                 return pos
         else:
             pos += 1
-    return len(text)
+    raise SetupError("module header has an unterminated block comment (R5)")
 
 
-def _skip_trivia(text: str, pos: int) -> tuple[int, bool]:
-    """Skip whitespace and comments; also say whether a line break was crossed."""
-    newline = False
+def _skip_trivia(text: str, pos: int) -> int:
+    """Skip spaces, line feeds, `--` comments and plain block comments."""
     while pos < len(text):
-        if text[pos].isspace():
-            newline = newline or text[pos] == "\n"
+        char = text[pos]
+        if char in " \n":
             pos += 1
+        elif char.isspace() or char in "\r\ufeff":
+            raise SetupError(
+                f"module header has a character {char!r} Lean does not accept as whitespace (R5)"
+            )
+        elif text.startswith(DOC_COMMENT_STARTS, pos):
+            break
+        elif text.startswith("/-", pos):
+            pos = _block_end(text, pos)
         elif text.startswith("--", pos):
             end = text.find("\n", pos)
             pos = len(text) if end < 0 else end
-        elif text.startswith("/-", pos):
-            newline = newline or "\n" in text[pos : _skip_block_comment(text, pos)]
-            pos = _skip_block_comment(text, pos)
         else:
             break
-    return pos, newline
+    return pos
 
 
-def _next_token(text: str, pos: int) -> tuple[str | None, int, bool]:
-    """Return the next token (None at end of text), the index after it, and a line-break flag."""
-    start, newline = _skip_trivia(text, pos)
+def _next_token(text: str, pos: int) -> tuple[str | None, int]:
+    """Return the next header token (None at end of text) and the index after it."""
+    start = _skip_trivia(text, pos)
+    if start >= len(text):
+        return None, start
     match = TOKEN.match(text, start)
     if match is None:
-        return None, start, newline
-    return match.group(), match.end(), newline
+        return text[start : start + 2], start + 2
+    if match.group().startswith("-/"):
+        raise SetupError("module header has a stray block comment terminator (R5)")
+    return match.group(), match.end()
 
 
-def _import_statement(text: str, pos: int, first: str) -> tuple[list[str], int]:
-    """Parse one import statement whose first keyword `first` ends at `pos`."""
-    keyword = first
-    while keyword in IMPORT_MODIFIERS:
-        keyword, pos, _ = _next_token(text, pos)
-        if keyword is None:
-            return [], pos
-    if keyword != "import":
-        return [], -1
-    names: list[str] = []
-    token, after, _ = _next_token(text, pos)
+def _import_name(text: str, pos: int) -> tuple[str, int]:
+    """Read `[all] ident` after an `import` keyword."""
+    token, pos = _next_token(text, pos)
     if token == "all":
-        pos = after
-    while True:
-        token, after, newline = _next_token(text, pos)
-        if token is None or (newline and names):
-            return names, pos
-        if token in IMPORT_MODIFIERS or token in ("import", "module"):
-            return names, pos
-        names.append(token)
-        pos = after
+        token, pos = _next_token(text, pos)
+    if token is None:
+        raise SetupError("module header has an import without a module name (R5)")
+    return token, pos
+
+
+def _modifiers(
+    text: str, token: str | None, pos: int
+) -> tuple[tuple[str, ...], str | None, int]:
+    mods: list[str] = []
+    while token in ("public", "meta"):
+        mods.append(token)
+        token, pos = _next_token(text, pos)
+    return tuple(mods), token, pos
 
 
 def parse_header(text: str) -> Header:
-    """Parse the module header: optional `module`, comments and import lines (R5)."""
+    """Parse the module header per Lean's grammar; refuse what Lean would refuse (R5)."""
+    text = text.replace("\r\n", "\n")
     imports: list[str] = []
-    pos = 0
     seen_module = False
+    pos = 0
     while True:
-        token, after, _ = _next_token(text, pos)
+        token, after = _next_token(text, pos)
         if token is None:
-            return Header(imports, False)
+            return Header(tuple(imports), False)
+        if token == "prelude":
+            raise SetupError("module header uses `prelude` (R5)")
         if token == "module" and not seen_module and not imports:
             seen_module, pos = True, after
             continue
-        names, end = _import_statement(text, after, token)
-        if end < 0 or not names:
-            return Header(imports, True)
-        imports.extend(names)
-        pos = end
+        mods, token, after = _modifiers(text, token, after)
+        if token != "import":
+            return Header(tuple(imports), True)
+        if mods not in MODIFIER_ORDERS:
+            raise SetupError(
+                f"module header has import modifiers {' '.join(mods)!r} in an order Lean rejects (R5)"
+            )
+        name, pos = _import_name(text, after)
+        imports.append(name)
 
 
 def _check_module_name(name: str, where: str) -> list[str]:
@@ -545,40 +566,59 @@ def _check_module_name(name: str, where: str) -> list[str]:
     return parts
 
 
-def _module_path(src_root: Path, parts: list[str]) -> Path:
-    return src_root.joinpath(*parts[:-1], parts[-1] + ".lean")
-
-
-def _read_module(src_root: Path, name: str, parts: list[str]) -> Header:
-    path = _module_path(src_root, parts)
+def _lstat_checked(path: Path, rel: str) -> os.stat_result:
     try:
-        text = path.read_text(encoding="utf-8")
+        info = path.lstat()
+    except OSError as exc:
+        raise SetupError(f"{rel}: cannot be read: {exc.strerror}") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise SetupError(f"{rel} is a symlink")
+    return info
+
+
+def _read_source(src_root: Path, parts: list[str]) -> str:
+    """Read a module file, refusing symlinks, non-regular files and oversize files."""
+    names = [*parts[:-1], parts[-1] + ".lean"]
+    rel = "/".join(names)
+    current = src_root
+    info = None
+    for part in names:
+        current = current / part
+        info = _lstat_checked(current, rel)
+    if info is None or not stat.S_ISREG(info.st_mode):
+        raise SetupError(f"{rel} is not a regular file")
+    if info.st_size > MAX_SOURCE_BYTES:
+        raise SetupError(f"{rel} is larger than 16 MiB")
+    try:
+        return current.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        raise SetupError(f"module {name}: cannot read {path.name}: {exc}") from exc
-    return parse_header(text)
+        raise SetupError(f"{rel}: cannot be read as UTF-8 text: {exc}") from exc
+
+
+def _origin(name: str, importer: str | None) -> str:
+    return f"root {name}" if importer is None else f"{importer} imports {name}"
 
 
 def compute_closure(src_root: Path, roots: list[str], prefix: str) -> dict[str, Header]:
     """Walk the imports of `roots` through `prefix` modules and return every header (R4)."""
     allowed = (prefix, *ALLOWED_TOP)
     closure: dict[str, Header] = {}
-    pending = list(roots)
+    pending: deque[tuple[str, str | None]] = deque((root, None) for root in roots)
     while pending:
-        name = pending.pop(0)
+        name, importer = pending.popleft()
         if name in closure:
             continue
-        parts = _check_module_name(name, name)
+        where = _origin(name, importer)
+        parts = _check_module_name(name, where)
         if parts[0] not in allowed:
-            raise SetupError(
-                f"module {name}: top-level name {parts[0]!r} is not allowed"
-            )
+            raise SetupError(f"{where}: top-level name {parts[0]!r} is not allowed")
         if parts[0] != prefix:
-            if name in roots:
-                raise SetupError(f"root {name} is outside the module prefix {prefix}")
+            if importer is None:
+                raise SetupError(f"{where} is outside the module prefix {prefix}")
             continue
-        header = _read_module(src_root, name, parts)
+        header = parse_header(_read_source(src_root, parts))
         closure[name] = header
-        pending.extend(header.imports)
+        pending.extend((imported, name) for imported in header.imports)
     return closure
 
 

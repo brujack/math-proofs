@@ -31,7 +31,11 @@ GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 XSS = '<script>alert("x")</script>'
 FAMILY = "beal-385"
 STAMP = "20261217T120000Z"
-INPUTS = {"scripts/audit_external.py": "a" * 40, "audits/beal-385/audit.json": "b" * 40}
+INPUTS = {
+    "scripts/audit_external.py": "a" * 40,
+    "audits/beal-385/audit.json": "b" * 40,
+    "audits/tools.json": "c" * 40,
+}
 BLOBS = dict(INPUTS)
 
 
@@ -118,12 +122,16 @@ def tmpdir() -> Iterator[Path]:
         yield Path(tmp)
 
 
-def render_one(doc: dict[str, Any], log: str = "log text\n") -> tuple[str, str, str]:
+def render_one(
+    doc: dict[str, Any],
+    log: str = "log text\n",
+    blobs: dict[str, Any] | None = None,
+) -> tuple[str, str, str]:
     """Render one run; return index.html, the family page and the output directory."""
     with tmpdir() as root:
         audits, out = root / "audits", root / "out"
         write_run(audits, doc, log=log)
-        site.render(audits, out, blob_of)
+        site.render(audits, out, blob_of if blobs is None else blobs.get)
         index = (out / "index.html").read_text(encoding="utf-8")
         family = (out / str(doc["family"]) / "index.html").read_text(encoding="utf-8")
         logs = {p.name: p.read_text() for p in (out / str(doc["family"])).glob("*.txt")}
@@ -195,6 +203,25 @@ class RenderTests(unittest.TestCase):
         index, page, _ = render_one(doc)
         self.assertIn("inputs not reviewed", page)
         self.assertIn("inputs not reviewed", index)
+
+    def test_null_blob_with_absent_path_is_not_reviewed(self) -> None:
+        doc = results(inputs={**INPUTS, "audits/gone.json": None})
+        _, page, _ = render_one(doc)
+        self.assertIn("inputs not reviewed", page)
+
+    def test_non_hex_blob_is_not_reviewed(self) -> None:
+        for bad in ("", "xyz", "A" * 40, "a" * 39, 7):
+            with self.subTest(bad=bad):
+                inputs = {**INPUTS, "audits/beal-385/audit.json": bad}
+                _, page, _ = render_one(results(inputs=inputs), blobs=inputs)
+                self.assertIn("inputs not reviewed", page)
+
+    def test_each_required_path_must_be_present(self) -> None:
+        for path in INPUTS:
+            with self.subTest(path=path):
+                inputs = {k: v for k, v in INPUTS.items() if k != path}
+                _, page, _ = render_one(results(inputs=inputs))
+                self.assertIn("inputs not reviewed", page)
 
     def test_input_absent_at_master_is_not_reviewed(self) -> None:
         doc = results(inputs={**INPUTS, "audits/gone.json": "1" * 40})
@@ -379,10 +406,16 @@ class PublishTests(unittest.TestCase):
         )
         run_git(self.repo, self.home, "init", "-q", "-b", "master")
         run_git(self.repo, self.home, "remote", "add", "origin", str(self.remote))
-        (self.repo / "README.md").write_text("tracked\n", encoding="utf-8")
-        readme_blob = run_git(self.repo, self.home, "hash-object", "README.md")
+        tracked = ("README.md", *INPUTS)
+        for rel in tracked:
+            path = self.repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"tracked {rel}\n", encoding="utf-8")
+        blobs = {
+            rel: run_git(self.repo, self.home, "hash-object", rel) for rel in tracked
+        }
         audits = self.repo / "docs" / "audits"
-        write_run(audits, results(inputs={"README.md": readme_blob}))
+        write_run(audits, results(inputs=blobs))
         write_run(audits, results(family="other-fam"))
         run_git(self.repo, self.home, "add", ".")
         run_git(
@@ -451,7 +484,8 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.git("symbolic-ref", "HEAD"), branch)
         self.assertEqual(self.git("worktree", "list"), worktrees)
         self.assertEqual(
-            sorted(p.name for p in self.repo.iterdir()), [".git", "README.md", "docs"]
+            sorted(p.name for p in self.repo.iterdir()),
+            [".git", "README.md", "audits", "docs", "scripts"],
         )
 
     def test_decoy_git_dir_does_not_redirect(self) -> None:
@@ -516,6 +550,33 @@ class PublishTests(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             self.assertNotEqual(self.publish(), 0)
         self.assertIn("publish", err.getvalue())
+
+
+class RedactionTests(unittest.TestCase):
+    URL = "https://user:token@example.invalid/x.git"
+
+    def failing(self) -> Any:
+        done = subprocess.CompletedProcess(
+            [], 128, b"", f"fatal: unable to access '{self.URL}/': nope\n".encode()
+        )
+        return mock.patch.object(subprocess, "run", return_value=done)
+
+    def test_git_error_keeps_subcommand_and_status_but_not_userinfo(self) -> None:
+        with self.failing(), self.assertRaises(site.PublishError) as caught:
+            site._git(Path("."), ["fetch", "--no-tags", self.URL, "master"])
+        message = str(caught.exception)
+        self.assertNotIn("token", message)
+        self.assertNotIn("user", message)
+        self.assertIn("fetch", message)
+        self.assertIn("128", message)
+        self.assertIn("//example.invalid/x.git", message)
+
+    def test_publish_reports_no_token(self) -> None:
+        err = io.StringIO()
+        with self.failing(), contextlib.redirect_stderr(err):
+            self.assertEqual(site.publish(Path("."), self.URL), 1)
+        self.assertNotIn("token", err.getvalue())
+        self.assertNotIn(self.URL, err.getvalue())
 
 
 class MainTests(unittest.TestCase):

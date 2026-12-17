@@ -26,6 +26,10 @@ from typing import Any
 
 GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
+BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
+SCRIPT_REL = "scripts/audit_external.py"
+TOOLS_REL = "audits/tools.json"
+URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
 AUDITS_SUBDIR = "docs/audits"
 SANDBOX_NOTE = (
@@ -94,10 +98,21 @@ def _total_seconds(doc: Doc) -> float:
     return total
 
 
+def _required_inputs(doc: Doc) -> list[str]:
+    return [SCRIPT_REL, f"audits/{doc.get('family')}/audit.json", TOOLS_REL]
+
+
 def _inputs_reviewed(doc: Doc, blob_of: BlobOf) -> bool:
-    """False for an empty `inputs`, too: no evidence of review is not review."""
+    """Fail closed: the fixed inputs are attested and every blob is hex and equals master's."""
     inputs = _as_dict(doc.get("inputs"))
-    return bool(inputs) and all(blob_of(str(p)) == b for p, b in inputs.items())
+    if not all(path in inputs for path in _required_inputs(doc)):
+        return False
+    for path, blob in inputs.items():
+        if not isinstance(blob, str) or not BLOB.fullmatch(blob):
+            return False
+        if blob_of(str(path)) != blob:
+            return False
+    return True
 
 
 def _read_results(run: Path) -> Doc | None:
@@ -340,8 +355,9 @@ def _git(
         check=False,
     )
     if done.returncode != 0:
-        detail = done.stderr.decode("utf-8", errors="replace").strip()
-        raise PublishError(f"git {args[0]} failed: {detail}")
+        text = done.stderr.decode("utf-8", errors="replace").strip()
+        detail = URL_USERINFO.sub("", text)
+        raise PublishError(f"git {args[0]} exited {done.returncode}: {detail}")
     return done.stdout
 
 

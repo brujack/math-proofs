@@ -1,5 +1,7 @@
 # External proof audit — Implementation Plan
 
+> **Status: DONE** — merged as PR #18 (9d48b8b) on 2026-12-17; post-merge V1 (recorded run from master), V2 negative controls, V3 dupskip sign-off and V4 Pages are pending.
+
 spec: docs/superpowers/specs/2026-12-16-external-proof-audit-design.md
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

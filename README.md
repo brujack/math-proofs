@@ -27,6 +27,8 @@ make test-python     # the Python test suite (the layout checker, the planner, t
 make fidelity        # the statement-fidelity gate: each project proves exactly its reviewed challenge; LIB=<Lib> checks one
 make build           # lake build --wfail over every declared library; build LIB=<Lib> builds one
 make check-proofs    # the proof-integrity gate: replay, axiom and syntax checks of every module; LIB=<Lib> checks one
+make audit FAMILY=<family>  # re-check an external Lean proof in bwrap (audits/<family>/); results under ~/.cache/math-proofs/audit/runs/
+make audit-record RUN=<dir> # record a finished run into docs/audits/; make audit-site publishes it to gh-pages
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs
 ```
 
@@ -55,6 +57,7 @@ The Lean version is pinned in `lean-toolchain` and Mathlib to a commit in `lakef
 - [ADR-0004](docs/adr/0004-proof-integrity-gate.md): the proof-integrity gate (`make check-proofs`): module replay plus axiom collection, and its trust model.
 - [ADR-0005](docs/adr/0005-statement-fidelity-gate.md): the statement-fidelity gate (`make fidelity`): each headline statement lives in an operator-reviewed challenge, and `lake comparator` checks the proof matches it.
 - [ADR-0006](docs/adr/0006-lean-worker.md): the Lean worker, a deployed checking service whose `pass` certifies only the target, contained by bwrap; `worker/README.md` describes how to use it.
+- [ADR-0007](docs/adr/0007-external-proof-audit.md): external proofs are re-checked by a sandboxed audit tool (`make audit`) whose published record holds no text the audited code chose.
 
 ## License
 

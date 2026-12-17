@@ -1,7 +1,7 @@
 # External proof audit: re-checking a published Lean proof on our own machine
 
 - **Date:** 2026-12-16
-- **Status:** Draft (revised after round 3 and external review round 1)
+- **Status:** Approved (operator, 2026-12-17: "Spec good. Dispositions accepted")
 - **Related:** ADR-0004 (the proof-integrity gate), ADR-0005 (the statement-fidelity gate), ADR-0003 (no workflow holds a write token), memory `math-proofs-axiom-check-needs-replay-and-out-of-band-collection`
 
 ## Problem
@@ -405,18 +405,18 @@ Report: [round1.md](2026-12-16-external-proof-audit-design.external-review/round
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | Confirmed: `probe-d4/l4l.tsv` has `checked 0 declarations` for `ProbeCalculus.ProbeLaws` and `WindowPrice.LocalLaws`, each `module` plus `public import` lines only. C10 and R13 allow n = 0 only for a module whose header parse finds no command after its imports; tests added. | unjudged | |
-| F1.2 | Fixed | `results.json` gains `inputs` (git blob SHAs of the script, `audit.json`, `Sanity.lean`, targets files, `tools.json`, patches) and `tree_clean`; `audit-record` refuses unless every blob equals `origin/master`'s and the tree was clean (R20); the renderer marks a mismatch "inputs not reviewed" (R21); test and V2 control added. | unjudged | |
-| F1.3 | Fixed | New `error` status and verdict, exit 3: missing or unstartable tool, timeout, signal kill, comparator exit 2; `fail` wins over `error`; site shows "could not complete" (R1, R18, R21, Checks notes, Testing). | unjudged | |
-| F1.4 | Fixed | Published record drops every audited-chosen text: C5 to C11 `detail` (reason code), `dupskip:` names (count and SHA-256), `manifest.txt` (SHA-256 and line count), C12 lines outside Lake's fixed vocabulary (count) (R20); C10 reads its count from the last line only (R13); C5 refuses build paths outside `A-Z a-z 0-9 _ . / -` (R26); no host path inside the sandbox: run directory `/w`, tools `/tools`, `HOME=/home/audit` (R6, N5), elan resolution under `/home/audit/.elan` probed by S0 (R7). | unjudged | |
-| F1.5 | Fixed | R2 scoped to Lake calls in `src/`, `pristine/` and `sol/`. | unjudged | |
-| F1.6 | Fixed | Writable sets split: C3 `pristine/.lake/build`, `.lake/config`, `exports/challenge/`; C4 `pristine/.lake/build`, `.lake/config`; a tool build only its own build directory (Sandbox, R6). | unjudged | |
-| F1.7 | Fixed | Confirmed 59 packages in the audited manifest. Config text now says `mathlib_packages` counts `pristine/`'s packages, each rev equal to the audited manifest's entry of the same name, as C2 does. | unjudged | |
-| F1.8 | Fixed | `--checks` always runs S0 and C1 to C4 first (Checks notes, R25). | unjudged | |
-| F1.9 | Fixed | `pristine/`'s generated lakefile takes `leanOptions` from `lean_options`; V1 now requires all four reference hashes to match from the split layout, which is stated as unmeasured. | unjudged | |
-| F1.10 | Fixed | V3: the operator reviews the `dupskip:` set from the first run, which becomes `expected_dupskips` in `audit.json`; C10 requires equality when present (Config, R13). | unjudged | |
-| F1.11 | Fixed | `audit-record` refuses `running` and `partial` (R20). | unjudged | |
-| F1.12 | Fixed | The sandbox warning line is kept in the C12 vocabulary and the site explains that our wrapper replaces Lake's sandbox (Sandbox). | unjudged | |
-| F1.13 | Fixed | C12 runs without `GLIBC_TUNABLES` (Sandbox, R15), matching the conditions of the measured 1 h 34 min and 1 h 27 min runs. | unjudged | |
+| F1.1 | Fixed | Confirmed: `probe-d4/l4l.tsv` has `checked 0 declarations` for `ProbeCalculus.ProbeLaws` and `WindowPrice.LocalLaws`, each `module` plus `public import` lines only. C10 and R13 allow n = 0 only for a module whose header parse finds no command after its imports; tests added. | unjudged | accepted (operator, 2026-12-17) |
+| F1.2 | Fixed | `results.json` gains `inputs` (git blob SHAs of the script, `audit.json`, `Sanity.lean`, targets files, `tools.json`, patches) and `tree_clean`; `audit-record` refuses unless every blob equals `origin/master`'s and the tree was clean (R20); the renderer marks a mismatch "inputs not reviewed" (R21); test and V2 control added. | unjudged | accepted (operator, 2026-12-17) |
+| F1.3 | Fixed | New `error` status and verdict, exit 3: missing or unstartable tool, timeout, signal kill, comparator exit 2; `fail` wins over `error`; site shows "could not complete" (R1, R18, R21, Checks notes, Testing). | unjudged | accepted (operator, 2026-12-17) |
+| F1.4 | Fixed | Published record drops every audited-chosen text: C5 to C11 `detail` (reason code), `dupskip:` names (count and SHA-256), `manifest.txt` (SHA-256 and line count), C12 lines outside Lake's fixed vocabulary (count) (R20); C10 reads its count from the last line only (R13); C5 refuses build paths outside `A-Z a-z 0-9 _ . / -` (R26); no host path inside the sandbox: run directory `/w`, tools `/tools`, `HOME=/home/audit` (R6, N5), elan resolution under `/home/audit/.elan` probed by S0 (R7). | unjudged | accepted (operator, 2026-12-17) |
+| F1.5 | Fixed | R2 scoped to Lake calls in `src/`, `pristine/` and `sol/`. | unjudged | accepted (operator, 2026-12-17) |
+| F1.6 | Fixed | Writable sets split: C3 `pristine/.lake/build`, `.lake/config`, `exports/challenge/`; C4 `pristine/.lake/build`, `.lake/config`; a tool build only its own build directory (Sandbox, R6). | unjudged | accepted (operator, 2026-12-17) |
+| F1.7 | Fixed | Confirmed 59 packages in the audited manifest. Config text now says `mathlib_packages` counts `pristine/`'s packages, each rev equal to the audited manifest's entry of the same name, as C2 does. | unjudged | accepted (operator, 2026-12-17) |
+| F1.8 | Fixed | `--checks` always runs S0 and C1 to C4 first (Checks notes, R25). | unjudged | accepted (operator, 2026-12-17) |
+| F1.9 | Fixed | `pristine/`'s generated lakefile takes `leanOptions` from `lean_options`; V1 now requires all four reference hashes to match from the split layout, which is stated as unmeasured. | unjudged | accepted (operator, 2026-12-17) |
+| F1.10 | Fixed | V3: the operator reviews the `dupskip:` set from the first run, which becomes `expected_dupskips` in `audit.json`; C10 requires equality when present (Config, R13). | unjudged | accepted (operator, 2026-12-17) |
+| F1.11 | Fixed | `audit-record` refuses `running` and `partial` (R20). | unjudged | accepted (operator, 2026-12-17) |
+| F1.12 | Fixed | The sandbox warning line is kept in the C12 vocabulary and the site explains that our wrapper replaces Lake's sandbox (Sandbox). | unjudged | accepted (operator, 2026-12-17) |
+| F1.13 | Fixed | C12 runs without `GLIBC_TUNABLES` (Sandbox, R15), matching the conditions of the measured 1 h 34 min and 1 h 27 min runs. | unjudged | accepted (operator, 2026-12-17) |
 
 Stopped: reviewer recommended stopping in round 1

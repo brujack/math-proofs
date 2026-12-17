@@ -5862,11 +5862,11 @@ class TimeoutForTests(unittest.TestCase):
 
     def test_limit_reads_ctx_and_falls_back_to_the_constant(self) -> None:
         ctx = self.ctx()
-        self.assertEqual(audit_external._limit(ctx, "C5", 7.0), 7.0)
+        self.assertEqual(audit_external._limit(ctx, 7.0), 7.0)
         ctx.deadline = time.monotonic() + 1000.0
-        self.assertAlmostEqual(audit_external._limit(ctx, "C5", 7.0), 1000.0, delta=5)
+        self.assertAlmostEqual(audit_external._limit(ctx, 7.0), 1000.0, delta=5)
         ctx.deadline = time.monotonic() - 50.0
-        self.assertEqual(audit_external._limit(ctx, "C5", 7.0), 1.0)
+        self.assertEqual(audit_external._limit(ctx, 7.0), 1.0)
 
 
 class C13Tests(SolCase):
@@ -6549,6 +6549,38 @@ class StopPathTests(RunnerCase):
         self.assertEqual(doc["checks"][-1]["reason"], "RuntimeError: boom")
         self.assertIn("RuntimeError: boom", err)
         self.assertNotIn("C5", self.calls)
+
+    def test_an_exception_class_nobody_listed_still_leaves_a_verdict(self) -> None:
+        class Boom(Exception):
+            pass
+
+        def boom(ctx: Any) -> None:
+            raise Boom("odd")
+
+        self.hooks["C4"] = boom
+        with mock.patch.object(audit_external, "kill_live_groups") as kill:
+            rc, _ = self.main()
+        self.assertEqual(rc, 3)
+        kill.assert_called_once_with()
+        doc = self.results()
+        self.assertEqual(doc["verdict"], "error")
+        self.assertTrue(doc["checks"][-1]["reason"].startswith("Boom:"))
+
+    def test_system_exit_is_recorded_then_propagates(self) -> None:
+        def leave(ctx: Any) -> None:
+            raise SystemExit(7)
+
+        self.hooks["C4"] = leave
+        with (
+            mock.patch.object(audit_external, "kill_live_groups") as kill,
+            self.assertRaises(SystemExit) as caught,
+        ):
+            self.main()
+        self.assertEqual(caught.exception.code, 7)
+        kill.assert_called_once_with()
+        doc = self.results()
+        self.assertEqual(doc["verdict"], "error")
+        self.assertTrue(doc["checks"][-1]["reason"].startswith("SystemExit"))
 
     def test_a_signal_during_cleanup_does_not_cut_it_short(self) -> None:
         def stop(ctx: Any) -> None:

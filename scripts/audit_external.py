@@ -1253,7 +1253,7 @@ class Ctx:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
-def _limit(ctx: Ctx, check_id: str, fallback: float) -> float:
+def _limit(ctx: Ctx, fallback: float) -> float:
     """Seconds left of the running check's deadline (R18), else the step's own constant.
 
     Every step of a check, and every C10 invocation, shares the one deadline, so a
@@ -2167,7 +2167,7 @@ def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
     modules = [c.challenge_module for c in cmps if c.challenge_module]
     if len(modules) != len(cmps):
         raise SetupError("a comparator has no challenge_module")
-    step = Step("c3build", C3_WRITABLE, _limit(ctx, "C3", BUILD_TIMEOUT))
+    step = Step("c3build", C3_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
     proc = _run_in_tree(
         ctx, ["lake", "-f", LAKEFILE, "build", *modules], step, evidence
     )
@@ -2257,7 +2257,7 @@ def _c3_export(
 ) -> str:
     """Export one challenge, validate it and return its attestation (R11)."""
     counts, evidence = scratch
-    step = Step(f"c3export{index}", C3_WRITABLE, _limit(ctx, "C3", BUILD_TIMEOUT))
+    step = Step(f"c3export{index}", C3_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
     job = ExportJob("challenge", cmp.challenge_module, "pristine", step)
     path = _run_export(ctx, cmp, job, evidence)
     digest, _ = _read_export(ctx, cmp, path, counts)
@@ -2412,7 +2412,7 @@ def _c4_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     expected = ctx.cfg.sanity_theorems
     _sanity_rules(text, expected)
     cmd = ["lake", "-f", LAKEFILE, "env", "lean", SANITY_FILE]
-    step = Step("c4sanity", C4_WRITABLE, _limit(ctx, "C4", SANITY_TIMEOUT))
+    step = Step("c4sanity", C4_WRITABLE, _limit(ctx, SANITY_TIMEOUT))
     proc = _run_in_tree(ctx, cmd, step, evidence)
     if proc.truncated_bytes:
         raise ToolError("c4sanity: output truncated, results cannot be judged")
@@ -2520,7 +2520,7 @@ def _manifest_text(hashes: dict[str, str]) -> str:
 
 
 def _c5_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
-    step = Step("c5build", C5_WRITABLE, _limit(ctx, "C5", BUILD_TIMEOUT))
+    step = Step("c5build", C5_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
     cmd = ["lake", "-f", LAKEFILE, "build", "--wfail", SOLUTION_LIB]
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_exit_zero(proc, "solution build")
@@ -2672,7 +2672,7 @@ def _c7_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     source, names = _axioms_source(ctx)
     _write_fresh(ctx.run_dir / "sol" / AXIOMS_FILE, source)
     cmd = ["lake", "-f", LAKEFILE, "env", "lean", AXIOMS_FILE]
-    step = _read_only_step("c7axioms", _limit(ctx, "C7", AXIOMS_TIMEOUT))
+    step = _read_only_step("c7axioms", _limit(ctx, AXIOMS_TIMEOUT))
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_exit_zero(proc, f"lean {AXIOMS_FILE}")
     if proc.truncated_bytes:
@@ -2692,9 +2692,7 @@ def check_c7(ctx: Ctx) -> CheckResult:
 def _c9_one(ctx: Ctx, index: int, module: str, evidence: Evidence) -> None:
     cmd = ["lake", "-f", LAKEFILE, "env", _leanchecker_path(ctx)]
     cmd += ["-v", "--fresh", module]
-    step = _read_only_step(
-        f"c9leanchecker{index}", _limit(ctx, "C9", LEANCHECKER_TIMEOUT)
-    )
+    step = _read_only_step(f"c9leanchecker{index}", _limit(ctx, LEANCHECKER_TIMEOUT))
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_exit_zero(proc, f"leanchecker --fresh {module}")
     if proc.truncated_bytes:
@@ -2776,7 +2774,7 @@ def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invoca
             cmd,
             cwd_inside="/w/sol",
             sandbox=_tree_sandbox(ctx, "sol", ()),
-            timeout=_limit(ctx, "C10", LEAN4LEAN_TIMEOUT),
+            timeout=_limit(ctx, LEAN4LEAN_TIMEOUT),
             label=f"c10m{index}",
         )
     except (ProbeError, OSError) as exc:
@@ -2922,7 +2920,7 @@ def _c11_export(
 ) -> str:
     """Export one solution, validate it, keep its stats for C12; return its attestation."""
     counts, evidence = scratch
-    step = Step(f"c11export{index}", C11_WRITABLE, _limit(ctx, "C11", BUILD_TIMEOUT))
+    step = Step(f"c11export{index}", C11_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
     job = ExportJob("solution", cmp.solution_module, "sol", step)
     path = _run_export(ctx, cmp, job, evidence)
     digest, stats = _read_export(ctx, cmp, path, counts)
@@ -3103,7 +3101,7 @@ def _c12_one(
 ) -> None:
     counts, evidence = scratch
     expected = _expected_count(ctx, cmp)
-    step = Step(f"c12cmp{index}", (), _limit(ctx, "C12", COMPARATOR_TIMEOUT))
+    step = Step(f"c12cmp{index}", (), _limit(ctx, COMPARATOR_TIMEOUT))
     proc = _run_step(
         _comparator_cmd(cmp.name), "/w/cmp", _comparator_sandbox(ctx), step, evidence
     )
@@ -3609,26 +3607,6 @@ def _stopped(reason: str) -> CheckResult:
     )
 
 
-# Every ordinary failure a check or setup step can die of; each still leaves a verdict.
-CRASHES = (
-    ArithmeticError,
-    AssertionError,
-    AttributeError,
-    BufferError,
-    ConfigError,
-    EOFError,
-    ImportError,
-    LookupError,
-    MemoryError,
-    NameError,
-    OSError,
-    RuntimeError,
-    SetupError,
-    subprocess.SubprocessError,
-    SystemError,
-    TypeError,
-    ValueError,
-)
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -3643,22 +3621,34 @@ def _signals_ignored() -> Iterator[None]:
             signal.signal(sig, handler)
 
 
+def _stop_reason(exc: BaseException) -> str:
+    if isinstance(exc, KeyboardInterrupt):
+        return "interrupted"
+    return f"{type(exc).__name__}: {exc}"
+
+
 def run_audit(ctx: Ctx, plan: Sequence[str], *, subset: bool) -> int:
-    """Drive the plan, writing `results.json` after every check; return the exit code."""
+    """Drive the plan, writing `results.json` after every check; return the exit code.
+
+    However the drive ends, the groups are killed and a verdict is written. An
+    interrupt or an ordinary exception is then turned into the exit code; a
+    SystemExit or GeneratorExit propagates after the cleanup.
+    """
     write_results(ctx, "running")
-    stop: CheckResult | None = None
-    try:
-        _drive(ctx, plan)
-    except KeyboardInterrupt:
-        stop = _stopped("interrupted")
-    except CRASHES as exc:
-        stop = _stopped(f"{type(exc).__name__}: {exc}")
-    with _signals_ignored():
-        if stop is not None:
-            kill_live_groups()
-            _report(ctx, stop)
-        final = verdict(ctx.results, subset)
-        write_results(ctx, final)
+    final = "error"
+    finished = False
+    with contextlib.suppress(KeyboardInterrupt, Exception):
+        try:
+            _drive(ctx, plan)
+            finished = True
+        finally:
+            crash = None if finished else sys.exception()
+            with _signals_ignored():
+                if crash is not None:
+                    kill_live_groups()
+                    _report(ctx, _stopped(_stop_reason(crash)))
+                final = verdict(ctx.results, subset)
+                write_results(ctx, final)
     return EXIT_CODES[final]
 
 

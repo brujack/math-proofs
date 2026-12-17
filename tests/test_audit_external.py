@@ -6534,23 +6534,24 @@ class StopPathTests(RunnerCase):
         self.assertEqual(rc, 1)
         self.assertEqual(self.results()["verdict"], "partial")
 
-    def test_any_other_exception_still_leaves_a_verdict(self) -> None:
+    def test_any_other_exception_is_recorded_then_propagates(self) -> None:
         def boom(ctx: Any) -> None:
             raise RuntimeError("boom")
 
         self.hooks["C4"] = boom
-        with mock.patch.object(audit_external, "kill_live_groups") as kill:
-            rc, err = self.main()
-        self.assertEqual(rc, 3)
+        with (
+            mock.patch.object(audit_external, "kill_live_groups") as kill,
+            self.assertRaises(RuntimeError),
+        ):
+            self.main()
         kill.assert_called_once_with()
         doc = self.results()
         self.assertEqual(doc["verdict"], "error")
         self.assertEqual(doc["checks"][-1]["id"], "run")
         self.assertEqual(doc["checks"][-1]["reason"], "RuntimeError: boom")
-        self.assertIn("RuntimeError: boom", err)
         self.assertNotIn("C5", self.calls)
 
-    def test_an_exception_class_nobody_listed_still_leaves_a_verdict(self) -> None:
+    def test_an_exception_class_nobody_listed_propagates_with_a_verdict(self) -> None:
         class Boom(Exception):
             pass
 
@@ -6558,9 +6559,11 @@ class StopPathTests(RunnerCase):
             raise Boom("odd")
 
         self.hooks["C4"] = boom
-        with mock.patch.object(audit_external, "kill_live_groups") as kill:
-            rc, _ = self.main()
-        self.assertEqual(rc, 3)
+        with (
+            mock.patch.object(audit_external, "kill_live_groups") as kill,
+            self.assertRaises(Boom),
+        ):
+            self.main()
         kill.assert_called_once_with()
         doc = self.results()
         self.assertEqual(doc["verdict"], "error")

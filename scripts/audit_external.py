@@ -3630,14 +3630,15 @@ def _stop_reason(exc: BaseException) -> str:
 def run_audit(ctx: Ctx, plan: Sequence[str], *, subset: bool) -> int:
     """Drive the plan, writing `results.json` after every check; return the exit code.
 
-    However the drive ends, the groups are killed and a verdict is written. An
-    interrupt or an ordinary exception is then turned into the exit code; a
-    SystemExit or GeneratorExit propagates after the cleanup.
+    However the drive ends, the live groups are killed and a verdict is written. An
+    interrupt then returns the verdict's exit code. An internal crash (any other
+    exception, SystemExit included) propagates with its traceback and a non-zero exit,
+    after `results.json` already says verdict `error` with the `run` reason `Type: msg`.
     """
     write_results(ctx, "running")
     final = "error"
     finished = False
-    with contextlib.suppress(KeyboardInterrupt, Exception):
+    try:
         try:
             _drive(ctx, plan)
             finished = True
@@ -3649,6 +3650,8 @@ def run_audit(ctx: Ctx, plan: Sequence[str], *, subset: bool) -> int:
                     _report(ctx, _stopped(_stop_reason(crash)))
                 final = verdict(ctx.results, subset)
                 write_results(ctx, final)
+    except KeyboardInterrupt:
+        return EXIT_CODES[final]
     return EXIT_CODES[final]
 
 

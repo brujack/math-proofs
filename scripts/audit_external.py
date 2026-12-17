@@ -3,7 +3,8 @@
 Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
 `audits/tools.json`), parse Lean module headers, compute the solution closure, build
 the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
-(R19) and run the S0 sandbox self-test (R7). Later tasks add the run steps. Standard library only (R24).
+(R19, host cgroup) and run the S0 sandbox self-test (R7). Later tasks add the run
+steps. Standard library only (R24).
 
 Exit codes of `main`: 0 ok, 2 unreadable or invalid reviewed input.
 """
@@ -13,16 +14,18 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import itertools
 import json
 import os
 import re
-import secrets
+import shlex
 import shutil
 import signal
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections import deque
 from collections.abc import Iterator, Sequence
@@ -663,67 +666,101 @@ def compute_closure(src_root: Path, roots: list[str], prefix: str) -> dict[str, 
 
 SANDBOX_PATH = "/home/audit/.elan/bin:/usr/bin:/bin"
 GLIBC_TUNABLES = "glibc.malloc.mmap_max=0:glibc.malloc.arena_max=1"
-# Printed by the in-sandbox wrapper after the command. Random per process so that
-# the output of audited code cannot be mistaken for it; the last occurrence wins.
-TIME_MARKER = f"@@audit-time-{secrets.token_hex(16)}@@"
-TIME_WRAPPER = (
-    'm=$1; shift; /usr/bin/time -v -o /tmp/time.txt "$@"; rc=$?; '
-    "{ printf '\\n%s\\n' \"$m\"; cat /tmp/time.txt; } >&2; exit $rc"
-)
-PEAK_RSS = re.compile(r"Maximum resident set size \(kbytes\): (\d+)")
-TIME_SIGNAL = re.compile(r"Command terminated by signal (\d+)")
 SYMLINKS = (
     ("usr/bin", "/bin"),
     ("usr/sbin", "/sbin"),
     ("usr/lib", "/lib"),
     ("usr/lib64", "/lib64"),
 )
-TMPFS_DIRS = ("/tmp", "/run", "/var")
-S0_TOOLS = ("nice", "bwrap", "curl")
+TMPFS_SIZES = (("/tmp", 4 * 2**30), ("/run", 64 * 2**20), ("/var", 64 * 2**20))
+# First thing the in-sandbox shell prints: bwrap's own setup failures cannot produce it.
+READY_LINE = "audit-sandbox-ready"
+READY_WRAPPER = f'printf "%s\\n" {READY_LINE}; exec "$@"'
+# Runs on the host inside the check's scope, after the command: the scope's cgroup
+# holds the whole process tree, so memory.peak is a figure audited code cannot forge.
+SCOPE_WRAPPER = (
+    'out=$1; shift; "$@"; rc=$?; '
+    "cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); "
+    '{ printf "peak=%s\\n" "$(cat "$cg/memory.peak")"; '
+    'printf "oom=%s\\n" "$(sed -n "s/^oom_kill //p" "$cg/memory.events")"; } '
+    '> "$out"; exit $rc'
+)
+UNIT_LABEL = re.compile(r"[A-Za-z0-9]+")
+UNIT_COUNTER = itertools.count(1)
+HEAD_BYTES = 8 * 2**20
+TAIL_BYTES = 2**20
+KILL_WAIT = 10
 S0_ENVIRONMENT = {"HOME", "PATH", "LANG", "GLIBC_TUNABLES", "PWD"}
 CURL_PROBE = ["curl", "-sS", "-m5", "-o", "/dev/null", "http://1.1.1.1/"]
 CURL_UNREACHABLE = 7
 CLIENT_REFUSED = 3
 NOT_RUNNABLE = (126, 127)
+SCOPE_ALLOCATION = "b = bytearray(b'x' * (8 << 20))"
 
 
-def bwrap_argv(
-    *,
-    run_dir: Path,
-    tools_dir: Path,
-    elan_dir: Path,
-    writable: list[str],
-    overlay_tree: str | None,
-    tunables: bool,
-    share_net: bool = False,
-) -> list[str]:
-    """The R6 wrapper, ending in `--`. No host path is bound anywhere but as a source."""
-    argv = ["nice", "-n", "10", "bwrap", "--unshare-all"]
-    if share_net:
-        argv.append("--share-net")
-    argv += ["--new-session", "--die-with-parent", "--clearenv", "--hostname", "audit"]
-    argv += ["--ro-bind", "/usr", "/usr"]
+class ProbeError(Exception):
+    """A step could not reach a judgment (tool missing, timeout): status `error`."""
+
+
+class MeasurementError(ProbeError):
+    """The host cgroup measurement (R19) could not be taken."""
+
+
+@dataclass(frozen=True)
+class Sandbox:
+    """What one sandboxed step may see and write (R6)."""
+
+    run_dir: Path
+    tools_dir: Path
+    elan_dir: Path
+    writable: tuple[str, ...] = ()
+    overlay_tree: str | None = None
+    tunables: bool = True
+    share_net: bool = False
+    scope: bool = True
+
+
+def bwrap_options(sb: Sandbox) -> list[str]:
+    """Every bwrap option of the R6 wrapper; no host path is a destination."""
+    opts = ["--unshare-all"]
+    if sb.share_net:
+        opts.append("--share-net")
+    opts += ["--new-session", "--die-with-parent", "--clearenv", "--hostname", "audit"]
+    opts += ["--ro-bind", "/usr", "/usr"]
     for target, link in SYMLINKS:
-        argv += ["--symlink", target, link]
+        opts += ["--symlink", target, link]
     for path in ("/etc/ld.so.cache", "/etc/ssl"):
-        argv += ["--ro-bind", path, path]
-    argv += ["--proc", "/proc", "--dev", "/dev"]
-    for path in TMPFS_DIRS:
-        argv += ["--tmpfs", path]
-    argv += ["--dir", "/home/audit"]
-    argv += ["--ro-bind", str(elan_dir), "/home/audit/.elan"]
-    argv += ["--ro-bind", str(tools_dir), "/tools", "--ro-bind", str(run_dir), "/w"]
-    for rel in writable:
-        argv += ["--bind", f"{run_dir}/{rel}", f"/w/{rel}"]
-    if overlay_tree is not None:
-        argv += ["--overlay-src", f"{run_dir}/pristine/.lake/packages"]
-        argv += ["--tmp-overlay", f"/w/{overlay_tree}/.lake/packages"]
+        opts += ["--ro-bind", path, path]
+    opts += ["--proc", "/proc", "--dev", "/dev"]
+    for path, size in TMPFS_SIZES:
+        opts += ["--size", str(size), "--tmpfs", path]
+    opts += ["--dir", "/home/audit"]
+    opts += ["--ro-bind", str(sb.elan_dir), "/home/audit/.elan"]
+    opts += [
+        "--ro-bind",
+        str(sb.tools_dir),
+        "/tools",
+        "--ro-bind",
+        str(sb.run_dir),
+        "/w",
+    ]
+    for rel in sb.writable:
+        opts += ["--bind", f"{sb.run_dir}/{rel}", f"/w/{rel}"]
+    if sb.overlay_tree is not None:
+        opts += ["--overlay-src", f"{sb.run_dir}/pristine/.lake/packages"]
+        opts += ["--tmp-overlay", f"/w/{sb.overlay_tree}/.lake/packages"]
     env = [("HOME", "/home/audit"), ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8")]
-    if tunables:
+    if sb.tunables:
         env.append(("GLIBC_TUNABLES", GLIBC_TUNABLES))
     for name, value in env:
-        argv += ["--setenv", name, value]
-    return [*argv, "--"]
+        opts += ["--setenv", name, value]
+    return opts
+
+
+def bwrap_argv(sb: Sandbox) -> list[str]:
+    """The R6 wrapper as one logical argv, ending in `--` (execution passes the
+    options through `--args FD` instead, see `run_sandboxed`)."""
+    return ["nice", "-n", "10", "bwrap", *bwrap_options(sb), "--"]
 
 
 @dataclass
@@ -734,69 +771,176 @@ class Proc:
     peak_rss_kb: int | None
     timed_out: bool
     signal: int | None
+    oom_killed: bool = False
+    truncated_bytes: int = 0
+    started: bool = True
 
 
-def _split_time_block(err: str) -> tuple[str, int | None, int | None]:
-    """Strip the wrapper's marker block from stderr; return (stderr, peak RSS, signal)."""
-    before, sep, block = err.rpartition(f"\n{TIME_MARKER}\n")
-    if not sep:
-        return err, None, None
-    rss = PEAK_RSS.search(block)
-    sig = TIME_SIGNAL.search(block)
-    return (
-        before,
-        int(rss.group(1)) if rss else None,
-        int(sig.group(1)) if sig else None,
-    )
+def _read_bounded(stream: Any) -> tuple[str, int]:
+    """First HEAD_BYTES and last TAIL_BYTES of a captured stream, and the bytes cut."""
+    size = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
+    if size <= HEAD_BYTES + TAIL_BYTES:
+        data, cut = stream.read(), 0
+    else:
+        head = stream.read(HEAD_BYTES)
+        stream.seek(size - TAIL_BYTES)
+        data, cut = head + stream.read(), size - HEAD_BYTES - TAIL_BYTES
+    return data.decode("utf-8", errors="replace"), cut
 
 
-def run(argv: list[str], *, timeout: float, cwd: Path | None = None) -> Proc:
-    """Run argv in its own session; on timeout kill the whole process group."""
-    with subprocess.Popen(
-        argv,
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    ) as child:
-        timed_out = False
+def _kill_group(child: subprocess.Popen[bytes]) -> None:
+    with contextlib.suppress(ProcessLookupError):  # group already gone
+        os.killpg(child.pid, signal.SIGKILL)
+    try:
+        child.wait(timeout=KILL_WAIT)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+
+
+def _wait(child: subprocess.Popen[bytes], timeout: float) -> bool:
+    """True when the child had to be killed for running past the timeout."""
+    try:
+        child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(child)
+        return True
+    return False
+
+
+def run(
+    argv: list[str],
+    *,
+    timeout: float,
+    cwd: Path | None = None,
+    pass_fds: tuple[int, ...] = (),
+) -> Proc:
+    """Run argv in its own session; output goes to files and is bounded on read.
+
+    A timeout, or any exception while waiting, kills the whole process group.
+    """
+    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        child = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=out_file,
+            stderr=err_file,
+            start_new_session=True,
+            pass_fds=pass_fds,
+        )
         try:
-            out, err = child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            with contextlib.suppress(ProcessLookupError):  # group already gone
-                os.killpg(child.pid, signal.SIGKILL)
-            out, err = child.communicate()
-    text_err = err.decode("utf-8", errors="replace")
-    text_err, rss, time_signal = _split_time_block(text_err)
-    rc = child.returncode
-    died_by = -rc if rc < 0 else time_signal
+            timed_out = _wait(child, timeout)
+        except BaseException:
+            _kill_group(child)
+            raise
+        out, cut_out = _read_bounded(out_file)
+        err, cut_err = _read_bounded(err_file)
+    rc = child.returncode if child.returncode is not None else -int(signal.SIGKILL)
     return Proc(
         rc=rc,
-        out=out.decode("utf-8", errors="replace"),
-        err=text_err,
-        peak_rss_kb=rss,
+        out=out,
+        err=err,
+        peak_rss_kb=None,
         timed_out=timed_out,
-        signal=died_by,
+        signal=-rc if rc < 0 else None,
+        truncated_bytes=cut_out + cut_err,
     )
 
 
-def sandboxed(cmd: list[str], *, cwd_inside: str, **bwrap_kw: Any) -> list[str]:
-    """Wrap cmd for `run`: the R6 wrapper, chdir, and `/usr/bin/time -v` (R19)."""
-    wrapper = bwrap_argv(**bwrap_kw)
-    chdir = ["--chdir", cwd_inside]
-    return [
-        *wrapper[:-1],
-        *chdir,
-        "--",
-        "/bin/sh",
-        "-c",
-        TIME_WRAPPER,
-        "sh",
-        TIME_MARKER,
-        *cmd,
+def _parse_stats(text: str) -> tuple[int, bool]:
+    """(peak KiB, any OOM kill) from the scope wrapper's `peak=`/`oom=` lines."""
+    values = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    try:
+        peak, oom = int(values["peak"]), int(values["oom"])
+    except (KeyError, ValueError) as exc:
+        raise MeasurementError(f"unreadable cgroup measurement {text!r}") from exc
+    return peak // 1024, oom > 0
+
+
+def run_measured(
+    argv: list[str],
+    *,
+    scope: bool,
+    label: str,
+    timeout: float,
+    pass_fds: tuple[int, ...] = (),
+) -> Proc:
+    """Run argv; with `scope`, inside its own user scope, and read its cgroup peak (R19)."""
+    if not scope:
+        return run(argv, timeout=timeout, pass_fds=pass_fds)
+    if not UNIT_LABEL.fullmatch(label):
+        raise ValueError(f"unit label must be alphanumeric: {label!r}")
+    unit = f"math-proofs-audit-{label}-{os.getpid()}-{next(UNIT_COUNTER)}"
+    fd, stats = tempfile.mkstemp(prefix="audit-cgroup-")
+    os.close(fd)
+    scoped = [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--quiet",
+        "-p",
+        "MemoryAccounting=yes",
     ]
+    scoped += [f"--unit={unit}", "/bin/sh", "-c", SCOPE_WRAPPER, "sh", stats, *argv]
+    try:
+        try:
+            proc = run(scoped, timeout=timeout, pass_fds=pass_fds)
+        except FileNotFoundError as exc:
+            raise MeasurementError("systemd-run is missing") from exc
+        text = Path(stats).read_text(encoding="utf-8", errors="replace")
+    finally:
+        Path(stats).unlink(missing_ok=True)
+    if proc.timed_out:
+        return proc
+    try:
+        proc.peak_rss_kb, proc.oom_killed = _parse_stats(text)
+    except MeasurementError as exc:
+        raise MeasurementError(
+            f"systemd-run scope failed: {proc.err.strip()[:300]}"
+        ) from exc
+    return proc
+
+
+@dataclass(frozen=True)
+class Launch:
+    options: list[str]  # bwrap options, delivered through --args
+    cmd: list[str]  # what runs inside, ready-line wrapper first
+    scope: bool
+
+
+def sandboxed(cmd: list[str], *, cwd_inside: str, sandbox: Sandbox) -> Launch:
+    options = [*bwrap_options(sandbox), "--chdir", cwd_inside]
+    wrapped = ["/bin/sh", "-c", READY_WRAPPER, "sh", *cmd]
+    return Launch(options=options, cmd=wrapped, scope=sandbox.scope)
+
+
+def run_sandboxed(
+    cmd: list[str], *, cwd_inside: str, sandbox: Sandbox, timeout: float, label: str
+) -> Proc:
+    """Run cmd under the R6 wrapper. The options reach bwrap through an `--args` pipe,
+    so `/proc/1/cmdline` inside shows no host path."""
+    launch = sandboxed(cmd, cwd_inside=cwd_inside, sandbox=sandbox)
+    read_fd, write_fd = os.pipe()
+    try:
+        with os.fdopen(write_fd, "wb") as writer:
+            writer.write("".join(f"{opt}\0" for opt in launch.options).encode())
+        argv = ["nice", "-n", "10", "bwrap", "--args", str(read_fd), "--", *launch.cmd]
+        proc = run_measured(
+            argv,
+            scope=launch.scope,
+            label=label,
+            timeout=timeout,
+            pass_fds=(read_fd,),
+        )
+    finally:
+        os.close(read_fd)
+    ready = READY_LINE + "\n"
+    proc.started = proc.out.startswith(ready)
+    if proc.started:
+        proc.out = proc.out[len(ready) :]
+    return proc
 
 
 @dataclass
@@ -815,16 +959,10 @@ class CheckResult:
 
 @dataclass(frozen=True)
 class S0Context:
-    run_dir: Path
-    tools_dir: Path
-    elan_dir: Path
+    sandbox: Sandbox
     docker_sock: str = "/run/docker.sock"
     cwd_inside: str = "/w/pristine"
     probe_timeout: float = 60.0
-
-
-class ProbeError(Exception):
-    """A probe could not reach a judgment (tool missing, timeout): status `error`."""
 
 
 @contextlib.contextmanager
@@ -864,17 +1002,19 @@ class _S0Run:
         return self._finish(argv, run(argv, timeout=self.ctx.probe_timeout))
 
     def inside(self, cmd: list[str]) -> Proc:
-        argv = sandboxed(
+        proc = self._finish(
             cmd,
-            cwd_inside=self.ctx.cwd_inside,
-            run_dir=self.ctx.run_dir,
-            tools_dir=self.ctx.tools_dir,
-            elan_dir=self.ctx.elan_dir,
-            writable=[],
-            overlay_tree=None,
-            tunables=True,
+            run_sandboxed(
+                cmd,
+                cwd_inside=self.ctx.cwd_inside,
+                sandbox=self.ctx.sandbox,
+                timeout=self.ctx.probe_timeout,
+                label="S0",
+            ),
         )
-        proc = self._finish(cmd, run(argv, timeout=self.ctx.probe_timeout))
+        if not proc.started:
+            detail = proc.err.strip()[:300]
+            raise ProbeError(f"sandbox did not start for {cmd[0]}: {detail}")
         if proc.rc in NOT_RUNNABLE:
             raise ProbeError(f"probe binary missing inside the sandbox: {cmd[0]}")
         if proc.peak_rss_kb is not None:
@@ -884,8 +1024,20 @@ class _S0Run:
     def _finish(self, cmd: list[str], proc: Proc) -> Proc:
         if proc.timed_out:
             raise ProbeError(f"{cmd[0]} timed out")
-        self.log.append(f"{' '.join(cmd)} -> rc {proc.rc}")
+        self.log.append(f"{shlex.join(cmd)} -> rc {proc.rc}")
         return proc
+
+    def scope_mechanism(self) -> list[str]:
+        """Positive control: a small allocation in a scope shows memory.peak > 0."""
+        if not self.ctx.sandbox.scope:
+            return []
+        cmd = ["python3", "-c", SCOPE_ALLOCATION]
+        proc = run_measured(cmd, scope=True, label="S0", timeout=self.ctx.probe_timeout)
+        if not proc.peak_rss_kb:
+            raise MeasurementError(
+                "the scope's memory.peak did not register an allocation"
+            )
+        return []
 
     def network(self) -> list[str]:
         failures = []
@@ -941,17 +1093,27 @@ class _S0Run:
         return []
 
 
+def _s0_tools(ctx: S0Context) -> list[str]:
+    tools = ["nice", "bwrap", "curl"]
+    return [*tools, "systemd-run"] if ctx.sandbox.scope else tools
+
+
 def check_s0(ctx: S0Context) -> CheckResult:
-    """S0 (R7): the sandbox contains what it claims to contain."""
+    """S0 (R7): the sandbox contains what it claims to contain.
+
+    `fail` when any probe's outcome was wrong, even if a later probe could not run;
+    `error` when no probe failed but one could not reach a judgment.
+    """
     started = time.monotonic()
     probes = _S0Run(ctx)
     failures: list[str] = []
-    reason = ""
+    error = ""
     try:
-        for tool in S0_TOOLS:
+        for tool in _s0_tools(ctx):
             if shutil.which(tool) is None:
                 raise ProbeError(f"probe binary missing: {tool}")
         for probe in (
+            probes.scope_mechanism,
             probes.network,
             probes.abstract_socket,
             probes.lake,
@@ -961,13 +1123,8 @@ def check_s0(ctx: S0Context) -> CheckResult:
         ):
             failures += probe()
     except (ProbeError, OSError) as exc:
-        reason = str(exc)
-    if reason:
-        status = "error"
-    elif failures:
-        status, reason = "fail", failures[0]
-    else:
-        status = "pass"
+        error = str(exc)
+    status = "fail" if failures else "error" if error else "pass"
     return CheckResult(
         id="S0",
         name="sandbox self-test",
@@ -976,8 +1133,8 @@ def check_s0(ctx: S0Context) -> CheckResult:
         peak_rss_kb=max(probes.rss, default=None),
         counts={},
         log="\n".join(probes.log),
-        detail="; ".join(failures) if failures else reason,
-        reason=reason,
+        detail="; ".join([*failures, *([error] if error else [])]),
+        reason=failures[0] if failures else error,
     )
 
 

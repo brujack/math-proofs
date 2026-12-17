@@ -12,7 +12,10 @@ import importlib.util
 import io
 import json
 import os
+import shlex
+import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -1129,17 +1132,19 @@ class ClosureTests(unittest.TestCase):
         self.refused(root, ["P.A"], "cannot be read as UTF-8")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # ---------------------------------------------------------------------------
 # Task 3: sandbox argv, process runner and S0 (R6, R7, R19)
 # ---------------------------------------------------------------------------
 
 FAKE_BWRAP = """#!/bin/sh
-# Fake bwrap: log the argv, drop everything up to and including the first --, exec the rest.
-if [ -n "$FAKE_LOG" ]; then printf '%s\\n' "$@" >> "$FAKE_LOG"; printf '%s\\n' '=====' >> "$FAKE_LOG"; fi
+# Fake bwrap: log the argv and the --args fd, drop everything up to and including
+# the first --, exec the rest.
+if [ -n "$FAKE_LOG" ]; then
+  printf '%s\\n' "$@" >> "$FAKE_LOG"
+  printf '%s\\n' '=====' >> "$FAKE_LOG"
+  if [ "$1" = "--args" ]; then eval "cat <&$2" | tr '\\0' '\\n' >> "$FAKE_LOG"; fi
+fi
+[ -n "$FAKE_BWRAP_FAIL" ] && exit 1
 while [ "$#" -gt 0 ]; do
   a="$1"; shift
   [ "$a" = "--" ] && break
@@ -1174,6 +1179,30 @@ FAKE_TOOLS = {
     "python3": FAKE_PYTHON,
     "lake": FAKE_LAKE,
 }
+FAKE_VARS = (
+    "FAKE_LOG",
+    "FAKE_BWRAP_FAIL",
+    "FAKE_CURL_INSIDE",
+    "FAKE_CURL_OUTSIDE",
+    "FAKE_UNAME_OUT",
+    "FAKE_ENV_EXTRA",
+    "FAKE_PY_RC",
+    "FAKE_LAKE_RC",
+)
+FLAG_WIDTH = {"--ro-bind": 2, "--bind": 2, "--symlink": 2, "--setenv": 2, "--size": 1}
+
+
+def scope_works() -> bool:
+    try:
+        done = subprocess.run(
+            ["systemd-run", "--user", "--scope", "--quiet", "true"],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
 
 
 def write_exec(path: Path, body: str) -> None:
@@ -1182,7 +1211,7 @@ def write_exec(path: Path, body: str) -> None:
 
 
 class FakeToolCase(unittest.TestCase):
-    """A temp HOME and a first-on-PATH directory of fake executables."""
+    """A temp HOME, temp dir and a first-on-PATH directory of fake executables."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -1199,19 +1228,16 @@ class FakeToolCase(unittest.TestCase):
             {
                 "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                 "HOME": str(self.home),
+                "TMPDIR": str(self.tmp),
             },
         )
         patcher.start()
         self.addCleanup(patcher.stop)
-        for name in (
-            "FAKE_LOG",
-            "FAKE_CURL_INSIDE",
-            "FAKE_CURL_OUTSIDE",
-            "FAKE_UNAME_OUT",
-            "FAKE_ENV_EXTRA",
-            "FAKE_PY_RC",
-            "FAKE_LAKE_RC",
-        ):
+        # tempfile caches its directory; point it at the test's own
+        tmp_patch = mock.patch.object(tempfile, "tempdir", str(self.tmp))
+        tmp_patch.start()
+        self.addCleanup(tmp_patch.stop)
+        for name in FAKE_VARS:
             os.environ.pop(name, None)
         self.run_dir = self.tmp / "run"
         self.tools = self.tmp / "tools"
@@ -1219,33 +1245,41 @@ class FakeToolCase(unittest.TestCase):
         for d in (self.run_dir, self.tools, self.elan):
             d.mkdir()
 
-    def sandbox_kw(self, **extra: Any) -> dict[str, Any]:
+    def sandbox(self, **extra: Any) -> Any:
         kw: dict[str, Any] = {
             "run_dir": self.run_dir,
             "tools_dir": self.tools,
             "elan_dir": self.elan,
-            "writable": [],
-            "overlay_tree": None,
-            "tunables": True,
+            "scope": False,
         }
         kw.update(extra)
-        return kw
+        return audit_external.Sandbox(**kw)
 
 
-FLAG_WIDTH = {"--ro-bind": 2, "--bind": 2, "--symlink": 2, "--setenv": 2}
+def flag_values(argv: list[str], flag: str) -> list[tuple[str, ...]]:
+    width = FLAG_WIDTH.get(flag, 1)
+    return [tuple(argv[i + 1 : i + 1 + width]) for i, a in enumerate(argv) if a == flag]
+
+
+class SandboxDataclassTests(FakeToolCase):
+    def test_defaults(self) -> None:
+        sb = audit_external.Sandbox(
+            run_dir=self.run_dir, tools_dir=self.tools, elan_dir=self.elan
+        )
+        self.assertEqual(sb.writable, ())
+        self.assertIsNone(sb.overlay_tree)
+        self.assertTrue(sb.tunables)
+        self.assertFalse(sb.share_net)
+        self.assertTrue(sb.scope)
+
+    def test_is_frozen(self) -> None:
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            self.sandbox().tunables = False  # type: ignore[misc]  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class BwrapArgvTests(FakeToolCase):
     def argv(self, **extra: Any) -> list[str]:
-        return audit_external.bwrap_argv(**self.sandbox_kw(**extra))
-
-    def pairs(self, argv: list[str], flag: str) -> list[tuple[str, ...]]:
-        out = []
-        for i, a in enumerate(argv):
-            if a == flag:
-                width = FLAG_WIDTH.get(flag, 1)
-                out.append(tuple(argv[i + 1 : i + 1 + width]))
-        return out
+        return audit_external.bwrap_argv(self.sandbox(**extra))
 
     def test_prefix_and_terminator(self) -> None:
         argv = self.argv()
@@ -1259,18 +1293,25 @@ class BwrapArgvTests(FakeToolCase):
             "--clearenv",
         ):
             self.assertIn(flag, argv)
-        self.assertEqual(self.pairs(argv, "--hostname"), [("audit",)])
+        self.assertEqual(flag_values(argv, "--hostname"), [("audit",)])
+
+    def test_options_are_the_argv_without_launcher_and_terminator(self) -> None:
+        sb = self.sandbox()
+        self.assertEqual(
+            audit_external.bwrap_argv(sb),
+            ["nice", "-n", "10", "bwrap", *audit_external.bwrap_options(sb), "--"],
+        )
 
     def test_system_binds(self) -> None:
         argv = self.argv()
-        ro = self.pairs(argv, "--ro-bind")
+        ro = flag_values(argv, "--ro-bind")
         self.assertIn(("/usr", "/usr"), ro)
         self.assertIn(("/etc/ld.so.cache", "/etc/ld.so.cache"), ro)
         self.assertIn(("/etc/ssl", "/etc/ssl"), ro)
         self.assertIn((str(self.run_dir), "/w"), ro)
         self.assertIn((str(self.tools), "/tools"), ro)
         self.assertIn((str(self.elan), "/home/audit/.elan"), ro)
-        links = self.pairs(argv, "--symlink")
+        links = flag_values(argv, "--symlink")
         for link in (
             ("usr/bin", "/bin"),
             ("usr/sbin", "/sbin"),
@@ -1278,22 +1319,26 @@ class BwrapArgvTests(FakeToolCase):
             ("usr/lib64", "/lib64"),
         ):
             self.assertIn(link, links)
-        for flag, dest in (
-            ("--tmpfs", "/tmp"),
-            ("--tmpfs", "/run"),
-            ("--tmpfs", "/var"),
-        ):
-            self.assertIn((dest,), [p[:1] for p in self.pairs(argv, flag)])
-        self.assertIn(("/proc",), [p[:1] for p in self.pairs(argv, "--proc")])
-        self.assertIn(("/dev",), [p[:1] for p in self.pairs(argv, "--dev")])
-        self.assertIn(("/home/audit",), [p[:1] for p in self.pairs(argv, "--dir")])
+        self.assertIn(("/proc",), flag_values(argv, "--proc"))
+        self.assertIn(("/dev",), flag_values(argv, "--dev"))
+        self.assertIn(("/home/audit",), flag_values(argv, "--dir"))
+
+    def test_every_tmpfs_has_a_size_limit_before_it(self) -> None:
+        argv = self.argv()
+        sizes = {}
+        for i, a in enumerate(argv):
+            if a == "--tmpfs":
+                self.assertEqual(argv[i - 2], "--size", argv[i - 2 : i + 2])
+                sizes[argv[i + 1]] = int(argv[i - 1])
+        self.assertEqual(
+            sizes, {"/tmp": 4 * 2**30, "/run": 64 * 2**20, "/var": 64 * 2**20}
+        )
 
     def test_writable_binds_follow_the_read_only_run_dir(self) -> None:
-        argv = self.argv(writable=["sol/.lake/build", "exports/solution"])
+        argv = self.argv(writable=("sol/.lake/build", "exports/solution"))
         ro_at = argv.index(str(self.run_dir))
-        binds = self.pairs(argv, "--bind")
         self.assertEqual(
-            binds,
+            flag_values(argv, "--bind"),
             [
                 (f"{self.run_dir}/sol/.lake/build", "/w/sol/.lake/build"),
                 (f"{self.run_dir}/exports/solution", "/w/exports/solution"),
@@ -1304,19 +1349,16 @@ class BwrapArgvTests(FakeToolCase):
                 self.assertGreater(i, ro_at)
 
     def test_no_writable_means_no_bind(self) -> None:
-        self.assertEqual(self.pairs(self.argv(), "--bind"), [])
+        self.assertEqual(flag_values(self.argv(), "--bind"), [])
 
     def test_overlay(self) -> None:
         argv = self.argv(overlay_tree="sol")
         self.assertEqual(
-            self.pairs(argv, "--overlay-src"),
+            flag_values(argv, "--overlay-src"),
             [(f"{self.run_dir}/pristine/.lake/packages",)],
         )
         self.assertEqual(
-            self.pairs(argv, "--tmp-overlay"), [("/w/sol/.lake/packages",)]
-        )
-        self.assertLess(
-            argv.index("--overlay-src") + 2, argv.index("--tmp-overlay") + 1
+            flag_values(argv, "--tmp-overlay"), [("/w/sol/.lake/packages",)]
         )
         self.assertEqual(argv.index("--overlay-src") + 2, argv.index("--tmp-overlay"))
 
@@ -1326,8 +1368,7 @@ class BwrapArgvTests(FakeToolCase):
         self.assertNotIn("--tmp-overlay", argv)
 
     def test_environment_names_no_host_path(self) -> None:
-        argv = self.argv()
-        env = {p[0]: p[1] for p in self.pairs(argv, "--setenv")}
+        env = {p[0]: p[1] for p in flag_values(self.argv(), "--setenv")}
         self.assertEqual(
             env,
             {
@@ -1342,7 +1383,7 @@ class BwrapArgvTests(FakeToolCase):
 
     def test_tunables_off_drops_the_variable(self) -> None:
         argv = self.argv(tunables=False)
-        names = [p[0] for p in self.pairs(argv, "--setenv")]
+        names = [p[0] for p in flag_values(argv, "--setenv")]
         self.assertEqual(names, ["HOME", "PATH", "LANG"])
         self.assertNotIn("GLIBC_TUNABLES", argv)
 
@@ -1362,11 +1403,22 @@ class RunTests(unittest.TestCase):
         self.assertFalse(proc.timed_out)
         self.assertIsNone(proc.signal)
         self.assertIsNone(proc.peak_rss_kb)
+        self.assertFalse(proc.oom_killed)
+        self.assertEqual(proc.truncated_bytes, 0)
 
     def test_cwd(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             proc = audit_external.run(["pwd", "-P"], timeout=10, cwd=Path(tmp))
             self.assertEqual(proc.out.strip(), str(Path(tmp).resolve()))
+
+    def wait_gone(self, pid: int) -> bool:
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.1)
+        return False
 
     def test_timeout_kills_the_whole_process_group(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1374,14 +1426,34 @@ class RunTests(unittest.TestCase):
             script = f"sleep 60 & echo $! > {pidfile}; wait"
             proc = audit_external.run(["sh", "-c", script], timeout=1)
             self.assertTrue(proc.timed_out)
-            child = int(pidfile.read_text())
-            for _ in range(50):
-                try:
-                    os.kill(child, 0)
-                except ProcessLookupError:
-                    return
-                time.sleep(0.1)
-            self.fail("grandchild survived the timeout")
+            self.assertTrue(self.wait_gone(int(pidfile.read_text())))
+
+    def test_any_exception_kills_the_group_before_propagating(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "child.pid"
+            script = f"sleep 60 & echo $! > {pidfile}; wait"
+
+            def interrupt(child: Any, timeout: float) -> bool:
+                for _ in range(100):
+                    if pidfile.exists() and pidfile.read_text().strip():
+                        break
+                    time.sleep(0.05)
+                raise KeyboardInterrupt
+
+            with (
+                mock.patch.object(audit_external, "_wait", interrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                audit_external.run(["sh", "-c", script], timeout=30)
+            self.assertTrue(self.wait_gone(int(pidfile.read_text())))
+
+    def test_kill_does_not_hang_when_the_child_will_not_reap(self) -> None:
+        child = mock.Mock(pid=2**22 + 12345)
+        child.wait.side_effect = subprocess.TimeoutExpired("x", 10)
+        with mock.patch.object(audit_external.os, "killpg") as killpg:
+            audit_external._kill_group(child)
+        self.assertEqual(killpg.call_count, 2)
+        child.wait.assert_called_once_with(timeout=audit_external.KILL_WAIT)
 
     def test_signal_death_is_reported(self) -> None:
         proc = audit_external.run(["sh", "-c", "kill -9 $$"], timeout=10)
@@ -1393,64 +1465,231 @@ class RunTests(unittest.TestCase):
         proc = audit_external.run(["sh", "-c", "printf '\\377'"], timeout=10)
         self.assertEqual(proc.out, "�")
 
+    def test_output_is_bounded_to_head_and_tail(self) -> None:
+        with (
+            mock.patch.object(audit_external, "HEAD_BYTES", 10),
+            mock.patch.object(audit_external, "TAIL_BYTES", 5),
+        ):
+            proc = audit_external.run(
+                ["sh", "-c", "printf 0123456789abcdefghijKLMNO; printf '%s' xyz >&2"],
+                timeout=10,
+            )
+        self.assertEqual(proc.out, "0123456789" + "hijKLMNO"[3:])
+        self.assertEqual(proc.truncated_bytes, 25 - 15)
+        self.assertEqual(proc.err, "xyz")
 
-class SandboxedTests(FakeToolCase):
-    def sandboxed_run(self, cmd: list[str], cwd_inside: str = "/w") -> Any:
-        argv = audit_external.sandboxed(cmd, cwd_inside=cwd_inside, **self.sandbox_kw())
-        return audit_external.run(argv, timeout=30)
+    def test_output_exactly_at_the_bound_is_not_truncated(self) -> None:
+        with (
+            mock.patch.object(audit_external, "HEAD_BYTES", 10),
+            mock.patch.object(audit_external, "TAIL_BYTES", 5),
+        ):
+            proc = audit_external.run(
+                ["sh", "-c", "printf 012345678901234"], timeout=10
+            )
+        self.assertEqual(proc.out, "012345678901234")
+        self.assertEqual(proc.truncated_bytes, 0)
 
-    def test_exit_code_streams_and_peak_rss(self) -> None:
-        proc = self.sandboxed_run(["sh", "-c", "echo hi; echo oops >&2; exit 3"])
-        self.assertEqual(proc.rc, 3)
-        self.assertEqual(proc.out, "hi\n")
-        self.assertEqual(proc.err, "oops\n")
-        self.assertIsInstance(proc.peak_rss_kb, int)
-        self.assertGreater(proc.peak_rss_kb, 0)
+    def test_default_bounds(self) -> None:
+        self.assertEqual(audit_external.HEAD_BYTES, 8 * 2**20)
+        self.assertEqual(audit_external.TAIL_BYTES, 2**20)
+        self.assertEqual(audit_external.KILL_WAIT, 10)
 
-    def test_stderr_without_trailing_newline_is_restored_exactly(self) -> None:
-        proc = self.sandboxed_run(["sh", "-c", "printf partial >&2"])
-        self.assertEqual(proc.err, "partial")
 
-    def test_marker_block_is_not_in_stderr(self) -> None:
-        proc = self.sandboxed_run(["sh", "-c", "echo a >&2"])
-        self.assertNotIn("Maximum resident", proc.err)
-        self.assertNotIn("Command being timed", proc.err)
-
-    def test_killed_command_reports_its_signal(self) -> None:
-        proc = self.sandboxed_run(["sh", "-c", "kill -9 $$"])
-        self.assertEqual(proc.signal, 9)
-        self.assertNotEqual(proc.rc, 0)
-
-    def test_chdir_goes_before_the_terminator(self) -> None:
-        argv = audit_external.sandboxed(
-            ["true"], cwd_inside="/w/pristine", **self.sandbox_kw()
+class ParseStatsTests(unittest.TestCase):
+    def test_peak_in_kib_and_oom_flag(self) -> None:
+        self.assertEqual(
+            audit_external._parse_stats("peak=322588672\noom=0\n"), (315028, False)
         )
-        at = argv.index("--chdir")
-        self.assertEqual(argv[at + 1], "/w/pristine")
-        self.assertLess(at, argv.index("--"))
+        self.assertEqual(audit_external._parse_stats("peak=2048\noom=3\n"), (2, True))
 
-    def test_command_is_time_wrapped_after_the_terminator(self) -> None:
-        argv = audit_external.sandboxed(["true"], cwd_inside="/w", **self.sandbox_kw())
-        tail = argv[argv.index("--") + 1 :]
-        self.assertEqual(tail[:2], ["/bin/sh", "-c"])
-        self.assertTrue(any("/usr/bin/time" in part for part in tail))
-        self.assertEqual(tail[-1], "true")
-        self.assertNotIn(str(self.tmp), " ".join(tail))
+    def test_missing_or_garbled_fields_are_refused(self) -> None:
+        for text in ("", "peak=\noom=0\n", "peak=5\n", "peak=x\noom=0\n", "oom=0\n"):
+            with (
+                self.subTest(text=text),
+                self.assertRaises(audit_external.MeasurementError),
+            ):
+                audit_external._parse_stats(text)
+
+
+class RunMeasuredTests(FakeToolCase):
+    def captured(self, stats: str | None, **kw: Any) -> tuple[Any, list[str]]:
+        seen: list[str] = []
+
+        def fake_run(argv: list[str], **_kw: Any) -> Any:
+            seen.extend(argv)
+            if stats is not None:
+                out = argv[argv.index(audit_external.SCOPE_WRAPPER) + 2]
+                Path(out).write_text(stats, encoding="utf-8")
+            return audit_external.Proc(0, "o", "e", None, False, None)
+
+        with mock.patch.object(audit_external, "run", fake_run):
+            proc = audit_external.run_measured(
+                ["echo", "hi"], scope=True, label="S0", timeout=5, **kw
+            )
+        return proc, seen
+
+    def test_scope_command_line(self) -> None:
+        proc, argv = self.captured("peak=4096000\noom=0\n")
+        self.assertEqual(
+            argv[:6],
+            [
+                "systemd-run",
+                "--user",
+                "--scope",
+                "--quiet",
+                "-p",
+                "MemoryAccounting=yes",
+            ],
+        )
+        self.assertRegex(argv[6], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
+        self.assertEqual(argv[7:10], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
+        self.assertEqual(argv[-2:], ["echo", "hi"])
+        self.assertEqual(proc.peak_rss_kb, 4000)
+        self.assertFalse(proc.oom_killed)
+
+    def test_unit_names_are_unique_per_call(self) -> None:
+        _, first = self.captured("peak=1024\noom=0\n")
+        _, second = self.captured("peak=1024\noom=0\n")
+        self.assertNotEqual(first[6], second[6])
+
+    def test_oom_kill_is_reported(self) -> None:
+        proc, _ = self.captured("peak=1024\noom=1\n")
+        self.assertTrue(proc.oom_killed)
+
+    def test_stats_file_lives_outside_the_run_dir_and_is_removed(self) -> None:
+        _, argv = self.captured("peak=1024\noom=0\n")
+        stats = Path(argv[argv.index(audit_external.SCOPE_WRAPPER) + 2])
+        self.assertFalse(stats.exists())
+        self.assertNotIn(self.run_dir, stats.parents)
+
+    def test_no_stats_is_a_measurement_error(self) -> None:
+        with self.assertRaises(audit_external.MeasurementError):
+            self.captured(None)
+
+    def test_label_must_be_a_plain_word(self) -> None:
+        with self.assertRaises(ValueError):
+            audit_external.run_measured(["true"], scope=True, label="a b", timeout=5)
+
+    def test_failing_systemd_run_is_a_measurement_error(self) -> None:
+        write_exec(self.bin / "systemd-run", "#!/bin/sh\necho no bus >&2\nexit 1\n")
+        with self.assertRaises(audit_external.MeasurementError) as cm:
+            audit_external.run_measured(["true"], scope=True, label="S0", timeout=10)
+        self.assertIn("no bus", str(cm.exception))
+
+    def test_missing_systemd_run_is_a_measurement_error(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"PATH": str(self.bin)}),
+            self.assertRaises(audit_external.MeasurementError) as cm,
+        ):
+            audit_external.run_measured(["true"], scope=True, label="S0", timeout=10)
+        self.assertIn("systemd-run", str(cm.exception))
+
+    def test_without_scope_nothing_is_measured(self) -> None:
+        proc = audit_external.run_measured(
+            ["sh", "-c", "exit 2"], scope=False, label="S0", timeout=10
+        )
+        self.assertEqual(proc.rc, 2)
+        self.assertIsNone(proc.peak_rss_kb)
+        self.assertFalse(proc.oom_killed)
+
+
+@unittest.skipUnless(
+    scope_works(),
+    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+)
+class RealScopeTests(unittest.TestCase):
+    def test_peak_memory_and_exit_code_come_from_the_host_cgroup(self) -> None:
+        code = "b = bytearray(b'x' * (64 << 20)); raise SystemExit(5)"
+        proc = audit_external.run_measured(
+            [sys.executable, "-c", code], scope=True, label="T3", timeout=60
+        )
+        self.assertEqual(proc.rc, 5)
+        assert proc.peak_rss_kb is not None
+        self.assertGreaterEqual(proc.peak_rss_kb, 60 * 1024)
+        self.assertFalse(proc.oom_killed)
+
+
+class RunSandboxedTests(FakeToolCase):
+    def run_in(self, cmd: list[str], **kw: Any) -> Any:
+        return audit_external.run_sandboxed(
+            cmd,
+            cwd_inside="/w",
+            sandbox=self.sandbox(**kw),
+            timeout=30,
+            label="T3",
+        )
+
+    def test_exit_code_and_streams(self) -> None:
+        proc = self.run_in(["sh", "-c", "echo hi; echo oops >&2; exit 3"])
+        self.assertEqual((proc.rc, proc.out, proc.err), (3, "hi\n", "oops\n"))
+        self.assertTrue(proc.started)
+        self.assertIsNone(proc.peak_rss_kb)
+
+    def test_stderr_without_trailing_newline_is_kept_exactly(self) -> None:
+        self.assertEqual(self.run_in(["sh", "-c", "printf partial >&2"]).err, "partial")
+
+    def test_ready_line_is_stripped_only_once_and_only_at_the_start(self) -> None:
+        proc = self.run_in(["sh", "-c", f"echo {audit_external.READY_LINE}"])
+        self.assertEqual(proc.out, audit_external.READY_LINE + "\n")
+
+    def test_sandbox_that_never_started_is_reported(self) -> None:
+        os.environ["FAKE_BWRAP_FAIL"] = "1"
+        proc = self.run_in(["true"])
+        self.assertFalse(proc.started)
+        self.assertEqual(proc.out, "")
+
+    def test_options_travel_in_an_args_fd_not_in_argv(self) -> None:
+        log = self.tmp / "bwrap.log"
+        os.environ["FAKE_LOG"] = str(log)
+        self.run_in(["true"], writable=("sol/.lake/build",))
+        argv_part, _, fd_part = log.read_text().partition("=====\n")
+        self.assertTrue(argv_part.startswith("--args\n"))
+        self.assertNotIn("--unshare-all", argv_part)
+        self.assertNotIn(str(self.run_dir), argv_part)
+        self.assertNotIn(str(self.tmp), argv_part)
+        self.assertIn("--unshare-all", fd_part)
+        self.assertIn(f"{self.run_dir}/sol/.lake/build", fd_part)
+
+    def test_chdir_is_an_option(self) -> None:
+        launch = audit_external.sandboxed(
+            ["true"], cwd_inside="/w/pristine", sandbox=self.sandbox()
+        )
+        at = launch.options.index("--chdir")
+        self.assertEqual(launch.options[at + 1], "/w/pristine")
+        self.assertNotIn("--", launch.options)
+
+    def test_command_is_the_ready_wrapper_with_no_host_path(self) -> None:
+        launch = audit_external.sandboxed(
+            ["true"], cwd_inside="/w", sandbox=self.sandbox()
+        )
+        self.assertEqual(launch.cmd[:2], ["/bin/sh", "-c"])
+        self.assertEqual(launch.cmd[-1], "true")
+        self.assertNotIn(str(self.tmp), " ".join(launch.cmd))
+
+    def test_scope_failure_is_raised_not_swallowed(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"PATH": str(self.bin)}),
+            self.assertRaises(audit_external.MeasurementError),
+        ):
+            self.run_in(["true"], scope=True)
 
 
 class S0Tests(FakeToolCase):
     def setUp(self) -> None:
         super().setUp()
-        guard_hang(self, 60)
+        guard_hang(self, 90)
         self.log = self.tmp / "bwrap.log"
         os.environ["FAKE_LOG"] = str(self.log)
         self.sock = self.tmp / "docker.sock"
-        self.ctx = audit_external.S0Context(
-            run_dir=self.run_dir,
-            tools_dir=self.tools,
-            elan_dir=self.elan,
-            docker_sock=str(self.sock),
-        )
+        self.ctx = self.context()
+
+    def context(self, **extra: Any) -> Any:
+        kw: dict[str, Any] = {
+            "sandbox": self.sandbox(),
+            "docker_sock": str(self.sock),
+        }
+        kw.update(extra)
+        return audit_external.S0Context(**kw)
 
     def failing(self, **env: str) -> Any:
         with mock.patch.dict(os.environ, env):
@@ -1499,7 +1738,7 @@ class S0Tests(FakeToolCase):
         self.assertIn("abstract", result.detail)
 
     def test_abstract_connect_really_reaches_the_listener_outside(self) -> None:
-        with audit_external._listen_abstract("\0math-proofs-audit-test") as _:
+        with audit_external._listen_abstract("\0math-proofs-audit-test"):
             audit_external._connect_abstract("\0math-proofs-audit-test")
         with self.assertRaises(OSError):
             audit_external._connect_abstract("\0math-proofs-audit-test")
@@ -1530,16 +1769,14 @@ class S0Tests(FakeToolCase):
         self.assertIn("environment", result.detail)
 
     def test_missing_environment_variable_fails(self) -> None:
-        env_fake = FAKE_ENV.replace("GLIBC_TUNABLES=x ", "")
-        write_exec(self.bin / "env", env_fake)
+        write_exec(self.bin / "env", FAKE_ENV.replace("GLIBC_TUNABLES=x ", ""))
         self.assertEqual(audit_external.check_s0(self.ctx).status, "fail")
 
     def test_missing_probe_binary_is_an_error(self) -> None:
-        # a PATH holding only the fakes minus curl: nice and bwrap resolve, curl does not
         (self.bin / "curl").unlink()
         nice_dir = self.tmp / "nice-only"
         nice_dir.mkdir()
-        real_nice = audit_external.shutil.which("nice")
+        real_nice = shutil.which("nice")
         assert real_nice is not None
         (nice_dir / "nice").symlink_to(real_nice)
         with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{nice_dir}"}):
@@ -1555,15 +1792,116 @@ class S0Tests(FakeToolCase):
         self.assertEqual(result.status, "error")
         self.assertIn("bwrap", result.reason)
 
+    def test_missing_systemd_run_is_an_error_when_scope_is_on(self) -> None:
+        ctx = self.context(sandbox=self.sandbox(scope=True))
+        nice_dir = self.tmp / "nice-only"
+        nice_dir.mkdir()
+        real_nice = shutil.which("nice")
+        assert real_nice is not None
+        (nice_dir / "nice").symlink_to(real_nice)
+        with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{nice_dir}"}):
+            result = audit_external.check_s0(ctx)
+        self.assertEqual(result.status, "error")
+        self.assertIn("systemd-run", result.reason)
+
     def test_timeout_is_an_error(self) -> None:
         write_exec(self.bin / "lake", "#!/bin/sh\nsleep 30\n")
-        ctx = audit_external.S0Context(
+        result = audit_external.check_s0(self.context(probe_timeout=1))
+        self.assertEqual(result.status, "error")
+        self.assertIn("timed out", result.reason)
+
+    def test_sandbox_that_never_started_is_an_error_not_a_pass(self) -> None:
+        os.environ["FAKE_BWRAP_FAIL"] = "1"
+        result = audit_external.check_s0(self.ctx)
+        self.assertEqual(result.status, "error")
+        self.assertIn("did not start", result.reason)
+        self.assertNotIn("docker.sock", result.detail)
+
+    def test_a_failure_wins_over_a_later_error_and_both_are_kept(self) -> None:
+        write_exec(self.bin / "lake", "#!/bin/sh\nsleep 30\n")
+        os.environ["FAKE_CURL_INSIDE"] = "0"
+        result = audit_external.check_s0(self.context(probe_timeout=1))
+        self.assertEqual(result.status, "fail")
+        self.assertIn("network inside", result.detail)
+        self.assertIn("timed out", result.detail)
+        self.assertIn("network inside", result.reason)
+
+    def test_log_entries_are_shell_quoted(self) -> None:
+        result = audit_external.check_s0(self.ctx)
+        quoted = shlex.join(
+            ["/bin/sh", "-c", '[ -e "$1" ] || [ -h "$1" ]', "sh", str(self.sock)]
+        )
+        self.assertIn(f"{quoted} -> rc 1", result.log)
+
+    def test_scope_mechanism_needs_a_nonzero_peak(self) -> None:
+        probes = audit_external._S0Run(self.context(sandbox=self.sandbox(scope=True)))
+        ok = audit_external.Proc(0, "", "", 8192, False, None)
+        with mock.patch.object(audit_external, "run_measured", return_value=ok):
+            probes.scope_mechanism()
+        for peak in (0, None):
+            bad = audit_external.Proc(0, "", "", peak, False, None)
+            with (
+                self.subTest(peak=peak),
+                mock.patch.object(audit_external, "run_measured", return_value=bad),
+                self.assertRaises(audit_external.ProbeError),
+            ):
+                probes.scope_mechanism()
+
+    def test_scope_mechanism_is_skipped_without_scope(self) -> None:
+        probes = audit_external._S0Run(self.ctx)
+        with mock.patch.object(audit_external, "run_measured") as measured:
+            probes.scope_mechanism()
+        measured.assert_not_called()
+
+
+def real_bwrap_available() -> bool:
+    return shutil.which("bwrap") is not None
+
+
+class RealBwrapS0Tests(unittest.TestCase):
+    """Real check_s0 under real bwrap (no scope). Skips locally without bwrap; CI must have it."""
+
+    def setUp(self) -> None:
+        if not real_bwrap_available():
+            if "CI" in os.environ:
+                self.fail("bwrap is required under CI=true")
+            self.skipTest("bwrap is not installed")
+        guard_hang(self, 180)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.run_dir = self.tmp / "run"
+        (self.run_dir / "pristine").mkdir(parents=True)
+        (self.run_dir / "pristine" / "lean-toolchain").write_text(
+            "leanprover/lean4:v4.34.1\n"
+        )
+        self.tools = self.tmp / "tools"
+        self.tools.mkdir()
+        self.elan = self.tmp / "elan"
+        (self.elan / "bin").mkdir(parents=True)
+        write_exec(self.elan / "bin" / "lake", "#!/bin/sh\nexit 0\n")
+        self.sandbox = audit_external.Sandbox(
             run_dir=self.run_dir,
             tools_dir=self.tools,
             elan_dir=self.elan,
-            docker_sock=str(self.sock),
-            probe_timeout=1,
+            scope=False,
         )
-        result = audit_external.check_s0(ctx)
-        self.assertEqual(result.status, "error")
-        self.assertIn("timed out", result.reason)
+
+    def test_s0_passes_and_pid1_cmdline_holds_no_host_path(self) -> None:
+        result = audit_external.check_s0(audit_external.S0Context(sandbox=self.sandbox))
+        self.assertEqual(result.status, "pass", result.detail + result.log)
+        proc = audit_external.run_sandboxed(
+            ["cat", "/proc/1/cmdline"],
+            cwd_inside="/w",
+            sandbox=self.sandbox,
+            timeout=60,
+            label="T3",
+        )
+        self.assertEqual(proc.rc, 0, proc.err)
+        self.assertIn("--args", proc.out)
+        self.assertNotIn(str(self.run_dir), proc.out)
+        self.assertNotIn(str(self.tmp), proc.out)
+
+
+if __name__ == "__main__":
+    unittest.main()

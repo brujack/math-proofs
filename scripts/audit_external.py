@@ -3464,6 +3464,41 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
+def _export_hash_map(run_dir: Path) -> dict[str, str]:
+    """`exports.sha256` as `{path relative to the run: sha256}`; empty before any export."""
+    try:
+        text = (run_dir / "exports.sha256").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    found = {}
+    for line in text.splitlines():
+        digest, _, rel = line.partition("  ")
+        if rel:
+            found[rel] = digest
+    return found
+
+
+def _export_entry(hashes: dict[str, str], kind: str, cmp: Comparator) -> dict[str, Any]:
+    sha = hashes.get(f"exports/{kind}/{cmp.name}.ndjson")
+    ref = getattr(cmp, f"reference_{kind}_export_sha256")
+    verdict = None if sha is None else attest(sha, ref)
+    return {"sha256": sha, "reference": ref, "attestation": verdict}
+
+
+def _comparator_records(ctx: Ctx) -> list[dict[str, Any]]:
+    """Per comparator: our config's theorem names and our own export hashes, never audited text."""
+    hashes = _export_hash_map(ctx.run_dir)
+    return [
+        {
+            "name": cmp.name,
+            "theorem_names": list(cmp.theorem_names),
+            "challenge_export": _export_entry(hashes, "challenge", cmp),
+            "solution_export": _export_entry(hashes, "solution", cmp),
+        }
+        for cmp in ctx.cfg.comparators
+    ]
+
+
 def write_results(ctx: Ctx, run_verdict: str) -> None:
     """Rewrite `results.json` atomically; `running` until the end (R18)."""
     cfg = ctx.cfg
@@ -3480,6 +3515,8 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
         "started": ctx.meta.get("started"),
         "finished": None if run_verdict == "running" else _utc_now(),
         "checks": [dataclasses.asdict(r) for r in ctx.results],
+        "comparators": _comparator_records(ctx),
+        "sanity_theorems": list(cfg.sanity_theorems),
         "verdict": run_verdict,
     }
     text = json.dumps(_scrub(doc, _path_pairs(ctx)), indent=1) + "\n"
@@ -3796,6 +3833,7 @@ RECORD_PUBLIC = (
 )  # the only `detail` and `reason` published
 RECORD_LOGGED = ("S0", "C1", "C2", "C3", "C4", "C6", "C12", "C13")  # the only logs
 RECORD_FINAL = ("pass", "fail", "error")
+EXPORT_KEYS = ("challenge_export", "solution_export")
 RECORD_CAP = 1 << 20
 RECORD_HALF = RECORD_CAP // 2
 RECORD_BASE = "origin/master"
@@ -3839,7 +3877,36 @@ def _load_results(run_dir: Path) -> dict[str, Any]:
     checks = raw.get("checks") if isinstance(raw, dict) else None
     if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
         raise RecordRefused("results.json is not a run record with a checks list")
+    _require_comparators(raw)
     return raw
+
+
+def _well_formed_export(entry: object) -> bool:
+    if not isinstance(entry, dict) or set(entry) != {
+        "sha256",
+        "reference",
+        "attestation",
+    }:
+        return False
+    return all(v is None or isinstance(v, str) for v in entry.values())
+
+
+def _well_formed_comparator(entry: object) -> bool:
+    if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+        return False
+    names = entry.get("theorem_names")
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return False
+    return all(_well_formed_export(entry.get(k)) for k in EXPORT_KEYS)
+
+
+def _require_comparators(doc: dict[str, Any]) -> None:
+    """R20: the comparator and sanity fields are structured and ours; refuse a run without."""
+    cmps, sanity = doc.get("comparators"), doc.get("sanity_theorems")
+    if not isinstance(cmps, list) or not all(_well_formed_comparator(c) for c in cmps):
+        raise RecordRefused("results.json has no well-formed comparators list")
+    if not isinstance(sanity, list) or not all(isinstance(n, str) for n in sanity):
+        raise RecordRefused("results.json has no well-formed sanity_theorems list")
 
 
 def _origin_git(repo: Path, *args: str) -> Proc:

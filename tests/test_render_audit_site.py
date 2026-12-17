@@ -50,6 +50,22 @@ def check(cid: str, status: str = "pass", **extra: Any) -> dict[str, Any]:
     return {**base, **extra}
 
 
+def export(sha: str | None, ref: str | None, verdict: str | None) -> dict[str, Any]:
+    return {"sha256": sha, "reference": ref, "attestation": verdict}
+
+
+def comparator(
+    name: str, theorems: list[str], challenge: str | None, solution: str | None
+) -> dict[str, Any]:
+    """A `comparators` entry; the verdict None means the export is absent."""
+    pair = {}
+    for kind, verdict in (("challenge", challenge), ("solution", solution)):
+        sha = None if verdict is None else "f" * 64
+        ref = None if verdict == "unattested" or verdict is None else "9" * 64
+        pair[f"{kind}_export"] = export(sha, ref, verdict)
+    return {"name": name, "theorem_names": theorems, **pair}
+
+
 def results(**extra: Any) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "family": FAMILY,
@@ -60,7 +76,7 @@ def results(**extra: Any) -> dict[str, Any]:
         "finished": "2026-12-17T13:00:00Z",
         "checks": [
             check("S0"),
-            check("C3", detail="Beal: unattested; FermatLastTheorem: match"),
+            check("C3"),
             check(
                 "C12",
                 log="logs/C12.log",
@@ -72,7 +88,10 @@ def results(**extra: Any) -> dict[str, Any]:
         ],
         "dupskips": {"count": 3, "sha256": "c" * 64},
         "manifest": {"sha256": "d" * 64, "lines": 77},
-        "theorem_names": {"Beal": ["Beal.main"]},
+        "comparators": [
+            comparator("Beal", ["Beal.main"], "unattested", "match"),
+            comparator("Flt", ["Flt.main"], "mismatch", None),
+        ],
         "sanity_theorems": ["Sanity.one"],
     }
     return {**doc, **extra}
@@ -137,15 +156,28 @@ class RenderTests(unittest.TestCase):
         ):
             self.assertIn(text, page)
 
-    def test_attestation_per_comparator(self) -> None:
+    def test_attestation_per_comparator_and_export(self) -> None:
         _, page, _ = render_one(results())
         self.assertIn("Mathlib unattested", page)
-        self.assertIn("match", page)
-
-    def test_mismatch_shown(self) -> None:
-        doc = results(checks=[check("C3", detail="Beal: mismatch")])
-        _, page, _ = render_one(doc)
         self.assertIn("mismatch", page)
+        self.assertIn("match", page)
+        self.assertIn("not exported", page)
+        self.assertIn("Flt", page)
+
+    def test_attestation_is_not_parsed_from_check_detail(self) -> None:
+        doc = results(comparators=[])
+        doc["checks"][1]["detail"] = "Beal: mismatch"
+        _, page, _ = render_one(doc)
+        self.assertNotIn("mismatch", page)
+
+    def test_old_optional_keys_are_ignored(self) -> None:
+        doc = results(comparators=[], theorem_names={"Old": ["Old.thm"]})
+        _, page, _ = render_one(doc)
+        self.assertNotIn("Old.thm", page)
+
+    def test_malformed_comparators_do_not_crash(self) -> None:
+        _, page, _ = render_one(results(comparators=["x", {"name": "N"}, 3]))
+        self.assertIn("N", page)
 
     def test_error_verdict_is_could_not_complete(self) -> None:
         index, page, _ = render_one(results(verdict="error"))
@@ -241,7 +273,14 @@ class EscapeTests(unittest.TestCase):
                 kernels=[{"comparator": XSS, "name": XSS, "verdict": XSS}],
             ),
         ]
-        doc["theorem_names"] = {XSS: [XSS]}
+        doc["comparators"] = [
+            {
+                "name": XSS,
+                "theorem_names": [XSS],
+                "challenge_export": export(XSS, XSS, XSS),
+                "solution_export": export(XSS, XSS, XSS),
+            }
+        ]
         doc["sanity_theorems"] = [XSS]
         doc["dupskips"] = {"count": XSS, "sha256": XSS}
         doc["manifest"] = {"sha256": XSS, "lines": XSS}

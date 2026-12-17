@@ -133,29 +133,42 @@ def _kernel_rows(doc: Doc) -> list[list[str]]:
     return rows
 
 
-def _attest_text(verdict: str) -> str:
-    return "Mathlib unattested" if verdict == "unattested" else verdict
+def _comparators(doc: Doc) -> list[Doc]:
+    return [_as_dict(item) for item in _as_list(doc.get("comparators"))]
+
+
+def _attest_text(export: Doc) -> str:
+    """The attestation of one export; the reference hash decides "Mathlib unattested"."""
+    verdict = export.get("attestation")
+    if verdict is None:
+        return "not exported"
+    return "Mathlib unattested" if verdict == "unattested" else str(verdict)
 
 
 def _attestation_rows(doc: Doc) -> list[list[str]]:
-    """C3's detail is `<comparator>: <verdict>; ...`, the one recorded attestation."""
     rows = []
-    for check in _checks(doc):
-        detail = check.get("detail")
-        if check.get("id") != "C3" or not isinstance(detail, str):
-            continue
-        for part in detail.split("; "):
-            name, _, verdict = part.rpartition(": ")
-            if name:
-                rows.append([esc(name), esc(_attest_text(verdict))])
+    for cmp in _comparators(doc):
+        for kind in ("challenge", "solution"):
+            export = _as_dict(cmp.get(f"{kind}_export"))
+            sha = export.get("sha256")
+            rows.append(
+                [
+                    esc(cmp.get("name")),
+                    esc(kind),
+                    esc("" if sha is None else sha),
+                    esc(_attest_text(export)),
+                ]
+            )
     return rows
 
 
 def _statement_rows(doc: Doc) -> list[list[str]]:
-    names = _as_dict(doc.get("theorem_names"))
     return [
-        [esc(c), esc(", ".join(str(t) for t in _as_list(ts)))]
-        for c, ts in sorted(names.items())
+        [
+            esc(cmp.get("name")),
+            esc(", ".join(str(t) for t in _as_list(cmp.get("theorem_names")))),
+        ]
+        for cmp in _comparators(doc)
     ]
 
 
@@ -235,7 +248,10 @@ def _run_section(run: Path, stamp: str, out_dir: Path, blob_of: BlobOf) -> str:
         + "<h4>C12 kernels</h4>"
         + _table(["comparator", "kernel", "verdict"], _kernel_rows(doc))
         + "<h4>comparators</h4>"
-        + _table(["comparator", "reference hash"], _attestation_rows(doc))
+        + _table(
+            ["comparator", "export", "sha256", "reference hash"],
+            _attestation_rows(doc),
+        )
         + "<h4>pinned statements</h4>"
         + _table(["comparator", "theorems"], _statement_rows(doc))
         + _summary_text(doc)

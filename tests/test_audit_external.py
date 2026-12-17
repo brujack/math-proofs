@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -6286,6 +6287,72 @@ class ResultsFileTests(RunnerCase):
             },
         )
 
+    def test_comparators_and_sanity_fields_track_the_run(self) -> None:
+        early: dict[str, Any] = {}
+        mid: dict[str, Any] = {}
+
+        def at_c3(ctx: Any) -> None:
+            early.update(self.results())
+            first, second = ctx.cfg.comparators
+            (ctx.run_dir / "exports.sha256").write_text(
+                f"{first.reference_challenge_export_sha256}  "
+                f"exports/challenge/{first.name}.ndjson\n"
+                f"{'0' * 64}  exports/challenge/{second.name}.ndjson\n",
+                encoding="utf-8",
+            )
+
+        self.hooks["C3"] = at_c3
+        self.hooks["C4"] = lambda ctx: mid.update(self.results())
+        self.main()
+        cfg = self.seen["C3"].cfg
+        (first,) = cfg.comparators[:1]
+        empty = {"sha256": None, "reference": None, "attestation": None}
+        self.assertEqual(
+            early["comparators"][0],
+            {
+                "name": first.name,
+                "theorem_names": list(first.theorem_names),
+                "challenge_export": {
+                    **empty,
+                    "reference": first.reference_challenge_export_sha256,
+                },
+                "solution_export": {
+                    **empty,
+                    "reference": first.reference_solution_export_sha256,
+                },
+            },
+        )
+        got = mid["comparators"]
+        ref = first.reference_challenge_export_sha256
+        self.assertEqual(
+            got[0]["challenge_export"],
+            {"sha256": ref, "reference": ref, "attestation": "match"},
+        )
+        self.assertEqual(got[1]["challenge_export"]["attestation"], "mismatch")
+        self.assertEqual(got[1]["challenge_export"]["sha256"], "0" * 64)
+        self.assertIsNone(got[1]["solution_export"]["attestation"])
+        final = self.results()
+        self.assertEqual(final["comparators"], got)
+        self.assertEqual(final["sanity_theorems"], list(cfg.sanity_theorems))
+
+    def test_a_missing_reference_is_unattested_not_null(self) -> None:
+        cmp = audit_external.Comparator(
+            name="Beal", config="c.json", challenge="c.lean", theorem_names=("A.thm",)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "exports.sha256").write_text(
+                f"{'7' * 64}  exports/challenge/{cmp.name}.ndjson\n", "utf-8"
+            )
+            ctx = types.SimpleNamespace(
+                run_dir=run, cfg=types.SimpleNamespace(comparators=(cmp,))
+            )
+            (entry,) = audit_external._comparator_records(ctx)
+        self.assertEqual(
+            entry["challenge_export"],
+            {"sha256": "7" * 64, "reference": None, "attestation": "unattested"},
+        )
+
     def test_inputs_are_repo_relative_git_blob_shas(self) -> None:
         self.main()
         inputs = self.results()["inputs"]
@@ -6926,6 +6993,23 @@ class RecordCase(unittest.TestCase):
             "finished": "2026-12-17T16:00:00Z",
             "checks": checks,
             "verdict": "pass",
+            "comparators": [
+                {
+                    "name": "Beal",
+                    "theorem_names": ["A.thm"],
+                    "challenge_export": {
+                        "sha256": "a" * 64,
+                        "reference": "a" * 64,
+                        "attestation": "match",
+                    },
+                    "solution_export": {
+                        "sha256": None,
+                        "reference": None,
+                        "attestation": None,
+                    },
+                }
+            ],
+            "sanity_theorems": ["S.one"],
         }
 
     def stage(self) -> Path:
@@ -6988,6 +7072,44 @@ class RecordRefusalTests(RecordCase):
         rc, err = self.record()
         self.assertEqual(rc, 0, err)
         self.assertTrue((self.target / "results.json").is_file())
+
+    def test_the_comparators_and_sanity_fields_are_recorded_as_they_are(self) -> None:
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        doc = self.recorded_doc()
+        self.assertEqual(doc["comparators"], self.doc["comparators"])
+        self.assertEqual(doc["sanity_theorems"], ["S.one"])
+
+    def test_a_run_without_comparators_is_refused(self) -> None:
+        del self.doc["comparators"]
+        self.assert_refused("comparators")
+
+    def refuse_comparators(self, bad: Any) -> None:
+        self.doc["comparators"] = bad
+        self.assert_refused("comparators")
+
+    def test_a_non_list_comparators_is_refused(self) -> None:
+        self.refuse_comparators("x")
+
+    def test_a_non_object_comparator_is_refused(self) -> None:
+        self.refuse_comparators([3])
+
+    def test_a_comparator_without_exports_is_refused(self) -> None:
+        self.refuse_comparators([{"name": "B", "theorem_names": []}])
+
+    def test_a_comparator_with_a_non_string_name_is_refused(self) -> None:
+        bad = copy.deepcopy(self.doc["comparators"])
+        bad[0]["name"] = 1
+        self.refuse_comparators(bad)
+
+    def test_a_comparator_with_an_extra_export_key_is_refused(self) -> None:
+        bad = copy.deepcopy(self.doc["comparators"])
+        bad[0]["challenge_export"]["detail"] = "audited text"
+        self.refuse_comparators(bad)
+
+    def test_malformed_sanity_theorems_are_refused(self) -> None:
+        self.doc["sanity_theorems"] = "S.one"
+        self.assert_refused("sanity_theorems")
 
     def test_a_running_run_is_refused(self) -> None:
         self.doc["verdict"] = "running"

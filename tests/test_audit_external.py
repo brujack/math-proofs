@@ -1174,7 +1174,11 @@ exit "${FAKE_PY_RC:-3}"
 FAKE_LAKE = """#!/bin/sh
 exit "${FAKE_LAKE_RC:-0}"
 """
+FAKE_WHICH = """#!/bin/sh
+exit "${FAKE_WHICH_RC:-0}"
+"""
 FAKE_TOOLS = {
+    "which": FAKE_WHICH,
     "bwrap": FAKE_BWRAP,
     "curl": FAKE_CURL,
     "uname": FAKE_UNAME,
@@ -1191,6 +1195,7 @@ FAKE_VARS = (
     "FAKE_ENV_EXTRA",
     "FAKE_PY_RC",
     "FAKE_LAKE_RC",
+    "FAKE_WHICH_RC",
 )
 FLAG_WIDTH = {"--ro-bind": 2, "--bind": 2, "--symlink": 2, "--setenv": 2, "--size": 1}
 
@@ -1311,6 +1316,7 @@ class BwrapArgvTests(FakeToolCase):
         self.assertIn(("/usr", "/usr"), ro)
         self.assertIn(("/etc/ld.so.cache", "/etc/ld.so.cache"), ro)
         self.assertIn(("/etc/ssl", "/etc/ssl"), ro)
+        self.assertIn(("/etc/alternatives", "/etc/alternatives"), ro)
         self.assertIn((str(self.run_dir), "/w"), ro)
         self.assertIn((str(self.tools), "/tools"), ro)
         self.assertIn((str(self.elan), "/home/audit/.elan"), ro)
@@ -1794,6 +1800,20 @@ class S0Tests(FakeToolCase):
 
     def test_lake_failure_inside_fails(self) -> None:
         self.assertEqual(self.failing(FAKE_LAKE_RC="1").status, "fail")
+
+    def test_which_git_failing_inside_fails(self) -> None:
+        result = self.failing(FAKE_WHICH_RC="1")
+        self.assertEqual(result.status, "fail")
+        self.assertIn("which git", result.detail)
+
+    def test_which_missing_inside_is_an_error(self) -> None:
+        result = self.failing(FAKE_WHICH_RC="127")
+        self.assertEqual(result.status, "error")
+        self.assertIn("which", result.reason)
+
+    def test_which_git_runs_inside_the_sandbox(self) -> None:
+        audit_external.check_s0(self.ctx)
+        self.assertIn("which\ngit", self.log.read_text())
 
     def test_docker_socket_present_fails(self) -> None:
         self.sock.write_text("")
@@ -5347,6 +5367,25 @@ class C11Tests(ManifestFirstMixin, CmpCase):
         self.with_ref("B", "0" * 64)
         self.fails(r"reference hash differs: .*B: mismatch")
 
+    def test_stats_are_kept_only_for_a_comparator_that_passed_every_rule(self) -> None:
+        self.with_ref("B", "0" * 64)
+        ctx = self.ctx()
+        self.c11(ctx)
+        self.assertEqual(sorted(ctx.solution_stats), ["A"])
+
+    def test_no_stats_after_a_reference_mismatch_on_the_first(self) -> None:
+        self.with_ref("A", "0" * 64)
+        ctx = self.ctx()
+        self.c11(ctx)
+        self.assertEqual(ctx.solution_stats, {})
+
+    def test_no_stats_after_a_fourth_axiom(self) -> None:
+        extra = (*AXIOM_NAMES, "Beal.cheat")
+        self.canned_solution("A", solution_export("Beal.A.thm", extra))
+        ctx = self.ctx()
+        self.c11(ctx)
+        self.assertNotIn("A", ctx.solution_stats)
+
     def test_a_failed_export_command_fails(self) -> None:
         (self.canned / "Beal.A.ndjson").unlink()
         os.environ["FAKE_EXPORT_RC"] = "1"
@@ -5432,6 +5471,72 @@ class C12Tests(CmpCase):
             sorted({k["name"] for k in result.kernels if k["verdict"] == "accepts"}),
             sorted(set(KERNELS) - {"nanoda"}),
         )
+
+    def test_a_duplicated_con_count_line_fails(self) -> None:
+        line = "con-leche: accepted 125664 declarations (--verified)\n"
+        text = C14_LOG.replace(line, line + line)
+        (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        self.fails(r"A: .*con-leche: 2 accepted-count lines")
+
+    def kernel_log(self, kernel: str, line: str) -> None:
+        text = C14_LOG.replace(f"{kernel} kernel accepts the solution", line)
+        text = text.replace("Your solution is okay!\n", "")
+        (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        (self.cmp_out / "A.rc").write_text("1", encoding="utf-8")
+
+    def verdicts(self, result: Any) -> dict[str, str]:
+        return {
+            k["name"]: k["verdict"] for k in result.kernels if k["comparator"] == "A"
+        }
+
+    def test_a_rejecting_kernel_is_recorded_and_fails_with_exit_one(self) -> None:
+        self.kernel_log("nanoda", "nanoda kernel rejected the solution")
+        result = self.fails(r"A: .*exited 1")
+        want = dict.fromkeys(KERNELS, "accepts") | {"nanoda": "rejected"}
+        self.assertEqual(self.verdicts(result), want)
+
+    def test_an_erroring_kernel_alone_is_an_error(self) -> None:
+        self.kernel_log("con-ron", "Error while interacting with con-ron kernel")
+        result = self.fails(r"A: .*con-ron", status="error")
+        want = dict.fromkeys(KERNELS, "accepts") | {"con-ron": "error"}
+        self.assertEqual(self.verdicts(result), want)
+
+    def test_an_error_beside_a_rejection_stays_a_fail(self) -> None:
+        self.kernel_log("con-ron", "Error while interacting with con-ron kernel")
+        text = (self.cmp_out / "A.out").read_text()
+        text = text.replace(
+            "nanoda kernel accepts the solution", "nanoda kernel rejected the solution"
+        )
+        (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        result = self.fails(r"A: .*exited 1")
+        self.assertEqual(self.verdicts(result)["nanoda"], "rejected")
+        self.assertEqual(self.verdicts(result)["con-ron"], "error")
+
+    def test_a_failure_with_no_kernel_line_marks_every_kernel_missing(self) -> None:
+        (self.cmp_out / "A.out").write_text("", encoding="utf-8")
+        (self.cmp_out / "A.rc").write_text("1", encoding="utf-8")
+        result = self.fails(r"A: .*exited 1")
+        self.assertEqual(set(self.verdicts(result).values()), {"missing"})
+
+    def test_exit_two_still_records_the_kernel_lines(self) -> None:
+        (self.cmp_out / "A.rc").write_text("2", encoding="utf-8")
+        result = self.fails(r"cannot run", status="error")
+        self.assertEqual(set(self.verdicts(result).values()), {"accepts"})
+
+    def test_a_pinned_config_with_external_kernels_fails_with_no_lake_call(
+        self,
+    ) -> None:
+        doc = {**self.pinned["B"], "external_kernels": {"x": ["/bin/true"]}}
+        data = json.dumps(doc, indent=1).encode()
+        (self.run_dir / "pristine" / "cfg" / "B.json").write_bytes(data)
+        b = dataclasses.replace(
+            self.cmps[1], config_sha256=hashlib.sha256(data).hexdigest()
+        )
+        self.ctx_.cfg = dataclasses.replace(
+            self.ctx_.cfg, comparators=(self.cmps[0], b)
+        )
+        self.fails(r"B: .*external_kernels")
+        self.assertEqual(self.lake_calls(), [])
 
     def test_a_missing_final_line_fails(self) -> None:
         text = C14_LOG.replace("Your solution is okay!\n", "")

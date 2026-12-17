@@ -748,7 +748,7 @@ def bwrap_options(sb: Sandbox) -> list[str]:
     opts += ["--ro-bind", "/usr", "/usr"]
     for target, link in SYMLINKS:
         opts += ["--symlink", target, link]
-    for path in ("/etc/ld.so.cache", "/etc/ssl"):
+    for path in ("/etc/ld.so.cache", "/etc/ssl", "/etc/alternatives"):
         opts += ["--ro-bind", path, path]
     opts += ["--proc", "/proc", "--dev", "/dev"]
     for path, size in TMPFS_SIZES:
@@ -1114,6 +1114,12 @@ class _S0Run:
         if self.inside(["lake", "--version"]).rc != 0:
             self.failures.append("lake --version failed inside the sandbox")
 
+    def which_git(self) -> None:
+        """Lake's comparator finds `git` and each kernel with `which`, a link into
+        `/etc/alternatives`: a missing link must stop the run here, not in C12."""
+        if self.inside(["which", "git"]).rc != 0:
+            self.failures.append("which git failed inside the sandbox")
+
     def docker_socket(self) -> None:
         present = self.inside(
             ["/bin/sh", "-c", '[ -e "$1" ] || [ -h "$1" ]', "sh", self.ctx.docker_sock]
@@ -1158,6 +1164,7 @@ def check_s0(ctx: S0Context) -> CheckResult:
             probes.network,
             probes.abstract_socket,
             probes.lake,
+            probes.which_git,
             probes.docker_socket,
             probes.hostname,
             probes.environment,
@@ -2875,8 +2882,11 @@ def _c11_export(
     extra = sorted(stats.axioms - PERMITTED_AXIOMS)
     if extra:
         raise SetupError(f"{cmp.name}: the export declares axiom {', '.join(extra)}")
+    verdict = attest(digest, cmp.reference_solution_export_sha256)
+    if verdict == "mismatch":
+        raise SetupError(f"reference hash differs: {cmp.name}: mismatch")
     ctx.solution_stats[cmp.name] = stats
-    return attest(digest, cmp.reference_solution_export_sha256)
+    return verdict
 
 
 def _c11_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
@@ -2901,7 +2911,7 @@ def comparator_config(
         _pinned_bytes(pristine, cmp.config, "config", cmp.config_sha256)
     )
     if "external_kernels" in doc:
-        raise SetupError(f"{cmp.config}: external_kernels is present")
+        raise SetupError(f"{cmp.name}: {cmp.config} has external_kernels")
     doc["external_kernels"] = {
         kernel: [str(bin_dir / program), *args]
         for kernel, (program, *args) in EXTERNAL_KERNELS.items()
@@ -2991,23 +3001,36 @@ def _count_problems(lines: list[str], expected: int) -> list[str]:
     return problems
 
 
-def _judge_comparator(
-    cmp: Comparator, text: str, expected: int, evidence: Evidence
-) -> None:
-    """The five kernel lines, the final line and the counts; kernel verdicts kept."""
-    lines = [line.rstrip() for line in text.splitlines()]
-    problems: list[str] = []
-    for kernel in KERNEL_ORDER:
-        ok = f"{kernel} kernel accepts the solution" in lines
+def _kernel_verdict(kernel: str, lines: list[str]) -> str:
+    """Lake's own words for one kernel: accepts, rejected, error or missing."""
+    if f"{kernel} kernel accepts the solution" in lines:
+        return "accepts"
+    if f"{kernel} kernel rejected the solution" in lines:
+        return "rejected"
+    if f"Error while interacting with {kernel} kernel" in lines:
+        return "error"
+    return "missing"
+
+
+def _record_kernels(cmp: Comparator, lines: list[str], evidence: Evidence) -> list[str]:
+    """Append one entry per kernel; return the verdicts in kernel order."""
+    verdicts = [_kernel_verdict(kernel, lines) for kernel in KERNEL_ORDER]
+    for kernel, verdict in zip(KERNEL_ORDER, verdicts, strict=True):
         evidence.kernels.append(
-            {
-                "comparator": cmp.name,
-                "name": kernel,
-                "verdict": "accepts" if ok else "missing",
-            }
+            {"comparator": cmp.name, "name": kernel, "verdict": verdict}
         )
-        if not ok:
-            problems.append(f"no `{kernel} kernel accepts the solution` line")
+    return verdicts
+
+
+def _judge_comparator(
+    cmp: Comparator, lines: list[str], verdicts: list[str], expected: int
+) -> None:
+    """The five kernel lines, the final line and the counts of an exit-0 run."""
+    problems = [
+        f"no `{kernel} kernel accepts the solution` line ({verdict})"
+        for kernel, verdict in zip(KERNEL_ORDER, verdicts, strict=True)
+        if verdict != "accepts"
+    ]
     if COMPARATOR_OK not in lines:
         problems.append(f"no `{COMPARATOR_OK}` line")
     problems += _count_problems(lines, expected)
@@ -3015,34 +3038,52 @@ def _judge_comparator(
         raise SetupError(f"{cmp.name}: " + "; ".join(problems))
 
 
+def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:
+    """Exit 2, or a kernel that errored with none rejecting, reached no judgment (R18)."""
+    tail = proc.err.strip()[-300:]
+    if proc.rc == LAKE_CANNOT_RUN:
+        raise ToolError(f"{cmp.name}: lake comparator cannot run (exit 2): {tail}")
+    if "error" in verdicts and "rejected" not in verdicts:
+        names = [k for k, v in zip(KERNEL_ORDER, verdicts, strict=True) if v == "error"]
+        raise ToolError(f"{cmp.name}: error interacting with {', '.join(names)}")
+
+
 def _c12_one(
-    ctx: Ctx, cmp: Comparator, index: int, scratch: tuple[dict[str, int], Evidence]
+    ctx: Ctx,
+    cmp: Comparator,
+    index: int,
+    scratch: tuple[dict[str, int], Evidence],
 ) -> None:
     counts, evidence = scratch
     expected = _expected_count(ctx, cmp)
-    doc = comparator_config(ctx.run_dir / "pristine", cmp, COMPARATOR_BIN)
-    _mount_points(ctx.run_dir, ("cmp",))
-    _write_fresh(
-        ctx.run_dir / "cmp" / f"{cmp.name}.json", json.dumps(doc, indent=1) + "\n"
-    )
     step = Step(f"c12cmp{index}", (), COMPARATOR_TIMEOUT)
     proc = _run_step(
         _comparator_cmd(cmp.name), "/w/cmp", _comparator_sandbox(ctx), step, evidence
     )
-    tail = proc.err.strip()[-300:]
-    if proc.rc == LAKE_CANNOT_RUN:
-        raise ToolError(f"{cmp.name}: lake comparator cannot run (exit 2): {tail}")
+    lines = [line.rstrip() for line in (proc.out + "\n" + proc.err).splitlines()]
+    verdicts = _record_kernels(cmp, lines, evidence)
+    _refuse_unjudged(cmp, proc, verdicts)
     _require_exit_zero(proc, f"{cmp.name}: lake comparator")
     if proc.truncated_bytes:
         raise ToolError(f"{step.label}: output truncated, the lines cannot be judged")
-    _judge_comparator(cmp, proc.out + "\n" + proc.err, expected, evidence)
+    _judge_comparator(cmp, lines, verdicts, expected)
     counts[f"{cmp.name}.accepted"] = expected
+
+
+def _write_configs(ctx: Ctx) -> None:
+    """Generate every comparator's config before any comparator runs."""
+    _mount_points(ctx.run_dir, ("cmp",))
+    for cmp in ctx.cfg.comparators:
+        doc = comparator_config(ctx.run_dir / "pristine", cmp, COMPARATOR_BIN)
+        text = json.dumps(doc, indent=1) + "\n"
+        _write_fresh(ctx.run_dir / "cmp" / f"{cmp.name}.json", text)
 
 
 def _c12_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     for cmp in ctx.cfg.comparators:
         _expected_count(ctx, cmp)
     _challenge_unchanged(ctx)
+    _write_configs(ctx)
     for index, cmp in enumerate(ctx.cfg.comparators):
         _c12_one(ctx, cmp, index, (counts, evidence))
     return "five kernels accept each solution; counts match the C11 export"

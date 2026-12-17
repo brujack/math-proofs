@@ -5728,9 +5728,9 @@ class VerdictTests(unittest.TestCase):
     def test_a_subset_run_is_partial(self) -> None:
         self.assertEqual(self.verdict({"C1": "pass"}, partial=True), "partial")
 
-    def test_partial_does_not_hide_fail_or_error(self) -> None:
-        self.assertEqual(self.verdict({"C1": "fail"}, partial=True), "fail")
-        self.assertEqual(self.verdict({"C1": "error"}, partial=True), "error")
+    def test_a_subset_run_is_partial_whatever_the_statuses(self) -> None:
+        self.assertEqual(self.verdict({"C1": "fail"}, partial=True), "partial")
+        self.assertEqual(self.verdict({"C1": "error"}, partial=True), "partial")
 
 
 class PlanChecksTests(unittest.TestCase):
@@ -5742,9 +5742,9 @@ class PlanChecksTests(unittest.TestCase):
             audit_external.plan_checks({"C12"}), [*ALWAYS_FIRST, "C5", "C11", "C12"]
         )
 
-    def test_c13_pulls_in_c5(self) -> None:
+    def test_c13_pulls_in_c5_and_c11(self) -> None:
         self.assertEqual(
-            audit_external.plan_checks({"C13"}), [*ALWAYS_FIRST, "C5", "C13"]
+            audit_external.plan_checks({"C13"}), [*ALWAYS_FIRST, "C5", "C11", "C13"]
         )
 
     def test_c7_c9_c10_each_pull_in_c5(self) -> None:
@@ -5771,7 +5771,7 @@ class TimeoutForTests(unittest.TestCase):
         self.repo = Path(tmp.name)
         self.cfg = audit_external.load_config(AUDIT_JSON)
 
-    def record(self, stamp: str, verdict: str, checks: list[Any]) -> None:
+    def record(self, stamp: str, verdict: str, checks: Any) -> None:
         folder = self.repo / "docs" / "audits" / self.cfg.family / "runs" / stamp
         folder.mkdir(parents=True)
         doc = {"verdict": verdict, "checks": checks}
@@ -5826,14 +5826,47 @@ class TimeoutForTests(unittest.TestCase):
         folder = self.repo / "docs" / "audits" / self.cfg.family / "runs" / "9999"
         folder.mkdir(parents=True)
         (folder / "results.json").write_text("{not json", encoding="utf-8")
-        self.record("20261201T000000Z", "pass", [{"id": "C5", "seconds": 10.0}])
-        self.assertEqual(self.timeout("C5"), 30.0)
+        self.record("20261201T000000Z", "pass", [{"id": "C5", "seconds": 100.0}])
+        self.assertEqual(self.timeout("C5"), 300.0)
+
+    def test_a_small_recorded_time_is_floored_at_a_minute(self) -> None:
+        self.record("20261201T000000Z", "pass", [{"id": "C5", "seconds": 1.0}])
+        self.assertEqual(self.timeout("C5"), 60.0)
+
+    def test_a_non_finite_or_non_positive_time_is_not_a_record(self) -> None:
+        for bad in (0, -5.0, float("nan"), float("inf"), True, "7"):
+            with self.subTest(bad=bad):
+                folder = self.repo / "docs" / "audits" / self.cfg.family / "runs"
+                shutil.rmtree(folder, ignore_errors=True)
+                self.record("20261201T000000Z", "pass", [{"id": "C5", "seconds": bad}])
+                self.assertEqual(self.timeout("C5"), ONE_DAY)
+
+    def test_a_results_file_with_odd_shapes_is_not_a_record(self) -> None:
+        for checks in ({"id": "C5"}, "C5", [3, None, "x"], None):
+            with self.subTest(checks=checks):
+                folder = self.repo / "docs" / "audits" / self.cfg.family / "runs"
+                shutil.rmtree(folder, ignore_errors=True)
+                self.record("20261201T000000Z", "pass", checks)
+                self.assertEqual(self.timeout("C5"), ONE_DAY)
+
+    def test_the_c10_worker_count_is_computed_once_per_run(self) -> None:
+        ctx = self.ctx(jobs=None)
+        with (
+            mock.patch.object(audit_external, "_usable_cpus", return_value=4),
+            mock.patch.object(audit_external, "_mem_available", return_value=2**40),
+        ):
+            first = audit_external._workers(ctx)
+        with mock.patch.object(audit_external, "_usable_cpus", return_value=2):
+            self.assertEqual(audit_external._workers(ctx), first)
+        self.assertEqual(ctx.workers, 4)
 
     def test_limit_reads_ctx_and_falls_back_to_the_constant(self) -> None:
         ctx = self.ctx()
         self.assertEqual(audit_external._limit(ctx, "C5", 7.0), 7.0)
-        ctx.timeouts["C5"] = 42.0
-        self.assertEqual(audit_external._limit(ctx, "C5", 7.0), 42.0)
+        ctx.deadline = time.monotonic() + 1000.0
+        self.assertAlmostEqual(audit_external._limit(ctx, "C5", 7.0), 1000.0, delta=5)
+        ctx.deadline = time.monotonic() - 50.0
+        self.assertEqual(audit_external._limit(ctx, "C5", 7.0), 1.0)
 
 
 class C13Tests(SolCase):
@@ -5899,6 +5932,15 @@ class C13Tests(SolCase):
         path.write_bytes(b"tampered")
         self.fails(r"changed")
 
+    def test_a_symlinked_export_with_the_same_bytes_fails(self) -> None:
+        name = self.cfg.comparators[0].name
+        path = self.run_dir / "exports/challenge" / f"{name}.ndjson"
+        copy = self.run_dir / "elsewhere.ndjson"
+        copy.write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(copy)
+        self.fails(r"regular file")
+
     def test_a_missing_export_file_fails(self) -> None:
         name = self.cfg.comparators[0].name
         (self.run_dir / "exports/solution" / f"{name}.ndjson").unlink()
@@ -5945,6 +5987,9 @@ class RunnerCase(unittest.TestCase):
         )
         patches.append(
             mock.patch.object(audit_external, "src_root", return_value=self.tmp)
+        )
+        patches.append(
+            mock.patch.object(audit_external, "_last_pass", return_value=None)
         )
         for name in (
             "s0",
@@ -6140,9 +6185,11 @@ class RunSequenceTests(RunnerCase):
         self.assertNotIn("C6", self.calls)
         self.assertEqual(self.results()["checks"][-1]["status"], "error")
 
-    def test_each_check_gets_a_timeout_from_the_history(self) -> None:
+    def test_each_check_gets_a_deadline_from_the_history(self) -> None:
+        left: list[float] = []
+        self.hooks["C3"] = lambda ctx: left.append(ctx.deadline - time.monotonic())
         self.main()
-        self.assertEqual(self.seen["C3"].timeouts["C3"], ONE_DAY)
+        self.assertAlmostEqual(left[0], ONE_DAY, delta=60)
 
 
 class UsageTests(RunnerCase):
@@ -6255,7 +6302,10 @@ class ResultsFileTests(RunnerCase):
     def test_machine_and_tools_are_recorded_without_a_path(self) -> None:
         self.main()
         doc = self.results()
-        self.assertGreaterEqual(doc["machine"]["cpus"], 1)
+        self.assertGreaterEqual(doc["machine"]["usable_cpus"], 1)
+        self.assertGreaterEqual(
+            doc["machine"]["threads"], doc["machine"]["usable_cpus"]
+        )
         self.assertIn("cpu_model", doc["machine"])
         self.assertGreater(doc["machine"]["mem_total_kb"], 0)
         names = [tool["name"] for tool in doc["tools"]]
@@ -6344,6 +6394,335 @@ class InterruptTests(RunnerCase):
         kill.assert_called_once_with()
         self.assertEqual(self.results()["verdict"], "error")
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+
+# ---------------------------------------------------------------------------
+# Task 10 review round: S0 overlay source, prerequisites, deadlines, stop path
+# ---------------------------------------------------------------------------
+
+
+class SandboxSourcesExistTests(WorkspaceCase):
+    """bwrap refuses a missing bind or overlay source, so setup must create each one."""
+
+    def sources(self, tree: str, writable: tuple[str, ...]) -> list[str]:
+        sandbox = audit_external._tree_sandbox(self.ctx(), tree, writable)
+        opts = audit_external.bwrap_options(sandbox)
+        return [
+            opts[i + 1]
+            for i, opt in enumerate(opts)
+            if opt in ("--overlay-src", "--bind")
+        ]
+
+    def test_s0_sandbox_sources_exist_after_write_pristine(self) -> None:
+        audit_external.write_pristine(self.ctx())
+        sources = self.sources("pristine", ())
+        self.assertTrue(sources)
+        for source in sources:
+            self.assertTrue(Path(source).is_dir(), source)
+
+    def test_every_check_sandbox_has_its_sources(self) -> None:
+        ctx = self.ctx()
+        audit_external.write_pristine(ctx)
+        (self.run_dir / "sol").mkdir()
+        audit_external._mount_points(self.run_dir, audit_external.SOL_MOUNTS)
+        steps = [
+            ("pristine", audit_external.C3_WRITABLE),
+            ("pristine", audit_external.C4_WRITABLE),
+            ("pristine", audit_external.C11_WRITABLE),
+            ("sol", audit_external.PREP_WRITABLE),
+            ("sol", audit_external.C5_WRITABLE),
+            ("sol", ()),
+        ]
+        for tree, writable in steps:
+            for source in self.sources(tree, writable):
+                self.assertTrue(Path(source).is_dir(), f"{tree} {writable}: {source}")
+
+
+class OutsideExitTests(unittest.TestCase):
+    def test_a_non_zero_exit_is_no_judgment(self) -> None:
+        with self.assertRaises(audit_external.ToolError):
+            audit_external._outside(["false"])
+
+    def test_a_judged_non_zero_exit_is_a_setup_error_not_a_tool_error(self) -> None:
+        with self.assertRaises(audit_external.SetupError) as caught:
+            audit_external._outside(["false"], judged=True)
+        self.assertNotIsInstance(caught.exception, audit_external.ToolError)
+
+
+class StopFlagTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.addCleanup(audit_external.STOPPING.clear)
+        audit_external.STOPPING.clear()
+
+    def test_run_refuses_to_start_after_kill_live_groups(self) -> None:
+        audit_external.kill_live_groups()
+        with self.assertRaises(audit_external.ToolError):
+            audit_external.run(["true"], timeout=5)
+
+    def test_the_internal_worker_kill_does_not_stop_the_audit(self) -> None:
+        audit_external._kill_groups()
+        self.assertFalse(audit_external.STOPPING.is_set())
+        self.assertEqual(audit_external.run(["true"], timeout=5).rc, 0)
+
+
+class PrerequisiteTests(RunnerCase):
+    def test_a_failed_c5_leaves_its_dependents_unrun_and_errored(self) -> None:
+        self.statuses["C5"] = "error"
+        rc, err = self.main()
+        self.assertEqual(rc, 3)
+        for cid in ("C7", "C9", "C10", "C11", "C12", "C13"):
+            self.assertNotIn(cid, self.calls)
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        self.assertEqual(by_id["C7"]["status"], "error")
+        self.assertEqual(by_id["C7"]["reason"], "prerequisite C5 did not pass")
+        self.assertIn("C6", self.calls)
+        self.assertIn("audit: beal-385: C7: prerequisite C5 did not pass", err)
+
+    def test_c12_needs_c3_and_c11(self) -> None:
+        self.statuses["C3"] = "fail"
+        rc, _ = self.main()
+        self.assertEqual(rc, 1)
+        self.assertNotIn("C12", self.calls)
+        self.assertNotIn("C13", self.calls)
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        self.assertEqual(by_id["C12"]["reason"], "prerequisite C3 did not pass")
+        self.assertEqual(by_id["C13"]["reason"], "prerequisite C3 did not pass")
+
+    def test_c13_needs_c11(self) -> None:
+        self.statuses["C11"] = "fail"
+        self.main()
+        self.assertNotIn("C13", self.calls)
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        self.assertEqual(by_id["C13"]["reason"], "prerequisite C11 did not pass")
+
+    def test_a_subset_run_runs_each_pulled_in_prerequisite(self) -> None:
+        rc, _ = self.main("--checks", "C13")
+        self.assertEqual(self.checks_called(), [*ALWAYS_FIRST, "C5", "C11", "C13"])
+        self.assertEqual(rc, 1)
+
+
+class SubsetVerdictTests(RunnerCase):
+    def test_a_subset_run_with_a_failure_is_still_partial_exit_1(self) -> None:
+        self.statuses["C11"] = "error"
+        rc, _ = self.main("--checks", "C12")
+        self.assertEqual(rc, 1)
+        doc = self.results()
+        self.assertEqual(doc["verdict"], "partial")
+        by_id = {c["id"]: c["status"] for c in doc["checks"]}
+        self.assertEqual(by_id["C11"], "error")
+
+
+class StopPathTests(RunnerCase):
+    def test_an_earlier_fail_wins_over_the_interrupt(self) -> None:
+        def stop(ctx: Any) -> None:
+            raise KeyboardInterrupt
+
+        self.statuses["C3"] = "fail"
+        self.hooks["C4"] = stop
+        with mock.patch.object(audit_external, "kill_live_groups"):
+            rc, _ = self.main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.results()["verdict"], "fail")
+
+    def test_an_interrupted_subset_run_is_partial(self) -> None:
+        def stop(ctx: Any) -> None:
+            raise KeyboardInterrupt
+
+        self.hooks["C4"] = stop
+        with mock.patch.object(audit_external, "kill_live_groups"):
+            rc, _ = self.main("--checks", "C7")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.results()["verdict"], "partial")
+
+    def test_any_other_exception_still_leaves_a_verdict(self) -> None:
+        def boom(ctx: Any) -> None:
+            raise RuntimeError("boom")
+
+        self.hooks["C4"] = boom
+        with mock.patch.object(audit_external, "kill_live_groups") as kill:
+            rc, err = self.main()
+        self.assertEqual(rc, 3)
+        kill.assert_called_once_with()
+        doc = self.results()
+        self.assertEqual(doc["verdict"], "error")
+        self.assertEqual(doc["checks"][-1]["id"], "run")
+        self.assertEqual(doc["checks"][-1]["reason"], "RuntimeError: boom")
+        self.assertIn("RuntimeError: boom", err)
+        self.assertNotIn("C5", self.calls)
+
+    def test_a_signal_during_cleanup_does_not_cut_it_short(self) -> None:
+        def stop(ctx: Any) -> None:
+            raise KeyboardInterrupt
+
+        def noisy() -> None:
+            os.kill(os.getpid(), signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        before = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)]
+        self.hooks["C4"] = stop
+        with mock.patch.object(audit_external, "kill_live_groups", noisy):
+            rc, _ = self.main()
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.results()["verdict"], "error")
+        after = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)]
+        self.assertEqual(before, after)
+
+    def test_sighup_is_an_interrupt_like_sigterm(self) -> None:
+        def hang_up(ctx: Any) -> None:
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(5)
+
+        before = signal.getsignal(signal.SIGHUP)
+        self.hooks["C3"] = hang_up
+        with mock.patch.object(audit_external, "kill_live_groups") as kill:
+            rc, _ = self.main()
+        self.assertEqual(rc, 3)
+        kill.assert_called_once_with()
+        self.assertEqual(signal.getsignal(signal.SIGHUP), before)
+
+
+class CliMisuseTests(RunnerCase):
+    def refused(self, *argv: str) -> None:
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            audit_external.main(["--config", str(AUDIT_JSON), *argv])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_checks_without_ids_is_refused(self) -> None:
+        self.refused("--checks", "", "--cache-root", str(self.cache))
+        self.refused("--checks", ",", "--cache-root", str(self.cache))
+
+    def test_partial_with_a_run_flag_is_refused(self) -> None:
+        self.refused("--partial", "--checks", "C1")
+        self.refused("--partial", "--jobs", "2")
+        self.refused("--partial", "--cache-root", str(self.cache))
+
+    def test_a_relative_cache_root_is_refused(self) -> None:
+        self.refused("--cache-root", "relative/dir")
+
+    def test_the_cache_root_is_resolved(self) -> None:
+        self.cache.mkdir()
+        link = self.tmp / "link"
+        link.symlink_to(self.cache)
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = audit_external.main(
+                ["--config", str(AUDIT_JSON), "--cache-root", str(link)]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.seen["C1"].cache_root, self.cache.resolve())
+        self.assertTrue(self.seen["C1"].run_dir.is_relative_to(self.cache.resolve()))
+
+
+class ScrubTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.real = Path(tmp.name).resolve()
+        (self.real / "cache" / "run").mkdir(parents=True)
+        self.link = self.real / "link"
+        self.link.symlink_to(self.real / "cache")
+        self.ctx = audit_external.Ctx(
+            cfg=audit_external.load_config(AUDIT_JSON),
+            run_dir=self.link / "run",
+            cache_root=self.link,
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=3.0,
+            repo_root=self.real / "repo",
+        )
+
+    def scrub(self, text: str) -> str:
+        pairs = audit_external._path_pairs(self.ctx)
+        return str(audit_external._scrub(text, pairs))
+
+    def test_the_cache_root_is_replaced_as_given_and_as_resolved(self) -> None:
+        got = self.scrub(
+            f"{self.link}/audit-tools/x and {self.real}/cache/audit-tools/y"
+        )
+        self.assertEqual(got, "<cache>/audit-tools/x and <cache>/audit-tools/y")
+
+    def test_the_run_dir_wins_over_the_cache_root(self) -> None:
+        self.assertEqual(self.scrub(f"{self.link}/run/pristine"), "<run>/pristine")
+        self.assertEqual(self.scrub(f"{self.real}/cache/run"), "<run>")
+
+    def test_a_longer_sibling_name_is_not_a_match(self) -> None:
+        text = f"{self.link}2/x and {self.link}-b"
+        self.assertEqual(self.scrub(text), text)
+
+    def test_a_path_ends_at_a_space_quote_or_end_of_string(self) -> None:
+        self.assertEqual(
+            self.scrub(f"'{self.link}' at {self.link} then {self.link}"),
+            "'<cache>' at <cache> then <cache>",
+        )
+
+
+class TreeCleanTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.repo = self.tmp / "fixture"
+        self.repo.mkdir()
+        (self.repo / "tracked.txt").write_text("one\n")
+        self.git("init", "-q")
+        self.git("add", "tracked.txt")
+        self.git(
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "fixture",
+        )
+
+    def git(self, *args: str) -> None:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in GIT_VARS and not k.startswith("GIT_CONFIG")
+        }
+        env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        subprocess.run(
+            ["git", "-C", str(self.repo), *args],
+            check=True,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+
+    def test_a_clean_tree_is_clean(self) -> None:
+        self.assertTrue(audit_external._tree_clean(self.repo))
+
+    def test_a_modified_tracked_file_is_not_clean(self) -> None:
+        (self.repo / "tracked.txt").write_text("two\n")
+        self.assertFalse(audit_external._tree_clean(self.repo))
+
+    def test_only_untracked_files_leave_it_clean(self) -> None:
+        (self.repo / "new.txt").write_text("untracked\n")
+        self.assertTrue(audit_external._tree_clean(self.repo))
+
+    def test_an_exported_git_dir_elsewhere_does_not_redirect_the_judgment(self) -> None:
+        other = self.tmp / "other"
+        other.mkdir()
+        (self.repo / "tracked.txt").write_text("two\n")
+        self.git("init", "-q", str(other))
+        env = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+        with mock.patch.dict(os.environ, env):
+            self.assertFalse(audit_external._tree_clean(self.repo))
+
+    def test_a_directory_that_is_not_a_repo_is_not_clean(self) -> None:
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.tmp)}):
+            self.assertFalse(audit_external._tree_clean(plain))
 
 
 if __name__ == "__main__":

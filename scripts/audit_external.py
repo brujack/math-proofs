@@ -813,15 +813,23 @@ def _read_bounded(stream: Any) -> tuple[str, int]:
 
 LIVE_GROUPS: set[int] = set()
 LIVE_LOCK = threading.Lock()
+STOPPING = threading.Event()
 
 
-def kill_live_groups() -> None:
-    """SIGKILL every process group `run` has started and not yet finished (interrupts)."""
+def _kill_groups() -> None:
+    """SIGKILL every process group `run` has started and not yet finished."""
     with LIVE_LOCK:
         groups = list(LIVE_GROUPS)
     for pgid in groups:
         with contextlib.suppress(ProcessLookupError):  # group already gone
             os.killpg(pgid, signal.SIGKILL)
+
+
+def kill_live_groups() -> None:
+    """Stop the audit: refuse every later `run` and SIGKILL the live groups (interrupts)."""
+    with LIVE_LOCK:
+        STOPPING.set()
+    _kill_groups()
 
 
 def _kill_group(child: subprocess.Popen[bytes]) -> None:
@@ -865,17 +873,19 @@ def run(
     A timeout, or any exception while waiting, kills the whole process group.
     """
     with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
-        child = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=out_file,
-            stderr=err_file,
-            start_new_session=True,
-            pass_fds=pass_fds,
-        )
         with LIVE_LOCK:
+            if STOPPING.is_set():
+                raise ToolError(f"{argv[0]}: not started, the audit is stopping")
+            child = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_file,
+                stderr=err_file,
+                start_new_session=True,
+                pass_fds=pass_fds,
+            )
             LIVE_GROUPS.add(child.pid)
         try:
             _limit_file_size(child.pid)
@@ -1212,6 +1222,7 @@ PACKAGE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", re.ASCII)
 STAMP = ".built"
 HASH_CHUNK = 1 << 20
 PRISTINE_MOUNTS = (
+    "pristine/.lake/packages",
     "pristine/.lake/build",
     "pristine/.lake/config",
     "exports/challenge",
@@ -1237,13 +1248,20 @@ class Ctx:
     scope: bool = True
     pristine_listing: str = ""
     solution_stats: dict[str, ExportStats] = field(default_factory=dict)
-    timeouts: dict[str, float] = field(default_factory=dict)
+    deadline: float | None = None
+    workers: int | None = None
     meta: dict[str, Any] = field(default_factory=dict)
 
 
 def _limit(ctx: Ctx, check_id: str, fallback: float) -> float:
-    """The run's timeout for a check (`timeout_for`), else the step's own constant."""
-    return ctx.timeouts.get(check_id, fallback)
+    """Seconds left of the running check's deadline (R18), else the step's own constant.
+
+    Every step of a check, and every C10 invocation, shares the one deadline, so a
+    check's total time never exceeds its timeout.
+    """
+    if ctx.deadline is None:
+        return fallback
+    return max(1.0, ctx.deadline - time.monotonic())
 
 
 def new_run_dir(
@@ -1330,9 +1348,17 @@ def _git_free_env(extra: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def _outside(
-    argv: list[str], *, cwd: Path | None = None, extra_env: dict[str, str] | None = None
+    argv: list[str],
+    *,
+    cwd: Path | None = None,
+    extra_env: dict[str, str] | None = None,
+    judged: bool = False,
 ) -> Proc:
-    """A network-capable step outside the sandbox: git, or Mathlib's own lake."""
+    """A network-capable step outside the sandbox: git, or Mathlib's own lake.
+
+    A non-zero exit is no judgment about the artifact (ToolError), unless `judged`:
+    then the exit is the answer to a question about it and a SetupError.
+    """
     try:
         proc = run(argv, timeout=NET_TIMEOUT, cwd=cwd, env=_git_free_env(extra_env))
     except OSError as exc:
@@ -1341,12 +1367,14 @@ def _outside(
     if proc.timed_out:
         raise ToolError(f"{shlex.join(argv[:4])}: timed out: {tail}")
     if proc.rc != 0:
-        raise SetupError(f"{shlex.join(argv[:4])}: exited {proc.rc}: {tail}")
+        failure = SetupError if judged else ToolError
+        raise failure(f"{shlex.join(argv[:4])}: exited {proc.rc}: {tail}")
     return proc
 
 
-def _git(dest: Path, *args: str) -> Proc:
-    return _outside(["git", "-C", str(dest), *args], extra_env=GIT_EXTRA_ENV)
+def _git(dest: Path, *args: str, judged: bool = False) -> Proc:
+    argv = ["git", "-C", str(dest), *args]
+    return _outside(argv, extra_env=GIT_EXTRA_ENV, judged=judged)
 
 
 def _clone_at(url: str, dest: Path, commit: str, subdir: str | None = None) -> None:
@@ -1727,7 +1755,7 @@ def _c2_revs(ctx: Ctx, names: list[str]) -> dict[str, str]:
 def _c2_git(pkg: Path, *args: str) -> str:
     """Run git in a package; a ToolError passes through, a non-zero exit is a SetupError."""
     try:
-        return _git(pkg, *args).out
+        return _git(pkg, *args, judged=True).out
     except ToolError:
         raise
     except SetupError as exc:
@@ -2718,6 +2746,13 @@ def _mem_available() -> int:
     return mem_available_bytes()
 
 
+def _workers(ctx: Ctx) -> int:
+    """C10's worker count, computed once per run so the timeout and C10 agree."""
+    if ctx.workers is None:
+        ctx.workers = worker_count(ctx.jobs, _usable_cpus(), _mem_available())
+    return ctx.workers
+
+
 def worker_count(jobs: int | None, cpus: int | None, mem_available: int) -> int:
     """R17: min(CPUs, MemAvailable / 8 GiB, jobs), at least 1."""
     if jobs is not None and jobs < 1:
@@ -2840,7 +2875,7 @@ def _c10_runs(
         )
     except BaseException:
         pool.shutdown(wait=False, cancel_futures=True)
-        kill_live_groups()
+        _kill_groups()
         pool.shutdown(wait=True)
         raise
     pool.shutdown(wait=True)
@@ -2853,7 +2888,7 @@ def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     if not modules:
         raise SetupError("the closure is empty")
     inside = _tool_inside(ctx, "lean4lean")
-    counts["workers"] = worker_count(ctx.jobs, _usable_cpus(), _mem_available())
+    counts["workers"] = _workers(ctx)
     runs = _c10_runs(ctx, inside, modules, counts["workers"])
     return _c10_judge(ctx, runs, counts, evidence)
 
@@ -3185,17 +3220,18 @@ CHECKS = (
     "C13",
 )
 ALWAYS_FIRST = ("S0", "C1", "C2", "C3", "C4")
-NEEDS = {
+PREREQUISITES = {
     "C7": ("C5",),
     "C9": ("C5",),
     "C10": ("C5",),
     "C11": ("C5",),
-    "C12": ("C11",),
-    "C13": ("C5",),
+    "C12": ("C3", "C11"),
+    "C13": ("C3", "C5", "C11"),
 }
 STOP_ON_NOT_PASS = ("S0", "C1", "C2")
 EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3}
 SIX_HOURS = 6 * 3600.0
+MIN_TIMEOUT = 60.0
 SCRIPT_REL = "scripts/audit_external.py"
 
 
@@ -3209,7 +3245,7 @@ def plan_checks(requested: set[str] | None) -> list[str]:
     wanted = set(ALWAYS_FIRST) | requested
     pending = list(wanted)
     while pending:
-        for need in NEEDS.get(pending.pop(), ()):
+        for need in PREREQUISITES.get(pending.pop(), ()):
             if need not in wanted:
                 wanted.add(need)
                 pending.append(need)
@@ -3217,13 +3253,18 @@ def plan_checks(requested: set[str] | None) -> list[str]:
 
 
 def verdict(results: Sequence[CheckResult], partial: bool) -> str:
-    """R1, R18: any fail is `fail`, else any error is `error`; C6 never counts."""
+    """R1, R18: a `--checks` run is `partial`; else any fail is `fail`, any error `error`.
+
+    C6 never counts. A subset run keeps each check's own status in `results.json`.
+    """
+    if partial:
+        return "partial"
     counted = {r.status for r in results if r.id != "C6"}
     if "fail" in counted:
         return "fail"
     if "error" in counted:
         return "error"
-    return "partial" if partial else "pass"
+    return "pass"
 
 
 def _last_pass(ctx: Ctx) -> dict[str, Any] | None:
@@ -3240,15 +3281,21 @@ def _last_pass(ctx: Ctx) -> dict[str, Any] | None:
 
 def _recorded_time(doc: dict[str, Any], check_id: str) -> tuple[float, int] | None:
     """The recorded seconds and workers of one check of a passed run."""
-    for entry in doc.get("checks", []):
+    checks = doc.get("checks")
+    if not isinstance(checks, list):
+        return None
+    for entry in checks:
         if not isinstance(entry, dict) or entry.get("id") != check_id:
             continue
         seconds, counts = entry.get("seconds"), entry.get("counts")
         workers = counts.get("workers") if isinstance(counts, dict) else None
-        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
-            if isinstance(workers, int) and workers >= 1:
-                return float(seconds), workers
-            return float(seconds), 1
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+            return None
+        if not math.isfinite(seconds) or seconds <= 0:
+            return None
+        if isinstance(workers, int) and workers >= 1:
+            return float(seconds), workers
+        return float(seconds), 1
     return None
 
 
@@ -3256,19 +3303,21 @@ def _workers_now(ctx: Ctx, check_id: str) -> int:
     if check_id != "C10":
         return 1
     try:
-        return worker_count(ctx.jobs, _usable_cpus(), _mem_available())
+        return _workers(ctx)
     except ToolError:
         return 1  # C10 itself reports the unreadable /proc/meminfo
 
 
 def timeout_for(ctx: Ctx, check_id: str) -> float:
-    """R18: scale x the last passed run's seconds x its workers / this run's, else six hours."""
+    """R18: scale x the last passed run's seconds x its workers / this run's (at least
+    a minute), else six hours."""
     doc = _last_pass(ctx)
     recorded = _recorded_time(doc, check_id) if doc is not None else None
     if recorded is None:
         return SIX_HOURS
     seconds, workers = recorded
-    return seconds * ctx.timeout_scale * workers / _workers_now(ctx, check_id)
+    scaled = seconds * ctx.timeout_scale * workers / _workers_now(ctx, check_id)
+    return max(MIN_TIMEOUT, scaled)
 
 
 def _utc_now() -> str:
@@ -3328,7 +3377,8 @@ def _machine() -> dict[str, Any]:
     total = (_proc_field(MEMINFO, "MemTotal") or "").split()
     return {
         "cpu_model": _proc_field(Path("/proc/cpuinfo"), "model name"),
-        "cpus": _usable_cpus(),
+        "threads": os.cpu_count(),
+        "usable_cpus": _usable_cpus(),
         "mem_total_kb": int(total[0]) if total and total[0].isdecimal() else None,
     }
 
@@ -3368,11 +3418,11 @@ def _tools_record(ctx: Ctx) -> list[dict[str, Any]]:
     return record
 
 
-def _scrub(node: Any, pairs: list[tuple[str, str]]) -> Any:
+def _scrub(node: Any, pairs: list[tuple[re.Pattern[str], str]]) -> Any:
     """Replace each host path in every string of a JSON value (N5)."""
     if isinstance(node, str):
-        for old, new in pairs:
-            node = node.replace(old, new)
+        for pattern, new in pairs:
+            node = pattern.sub(new, node)
         return node
     if isinstance(node, dict):
         return {_scrub(k, pairs): _scrub(v, pairs) for k, v in node.items()}
@@ -3381,14 +3431,20 @@ def _scrub(node: Any, pairs: list[tuple[str, str]]) -> Any:
     return node
 
 
-def _path_pairs(ctx: Ctx) -> list[tuple[str, str]]:
-    pairs = [
-        (str(ctx.run_dir), "<run>"),
-        (str(ctx.cache_root), "<cache>"),
-        (str(ctx.repo_root), "<repo>"),
-        (str(Path.home()), "~"),
+def _path_pairs(ctx: Ctx) -> list[tuple[re.Pattern[str], str]]:
+    """Each host path, as given and resolved, matched only up to a path boundary."""
+    named = [
+        (ctx.run_dir, "<run>"),
+        (ctx.cache_root, "<cache>"),
+        (ctx.repo_root, "<repo>"),
+        (Path.home(), "~"),
     ]
-    return sorted((p for p in pairs if p[0] not in ("", "/")), key=lambda p: -len(p[0]))
+    forms = {(str(path), new) for path, new in named}
+    forms |= {(str(path.resolve()), new) for path, new in named}
+    usable = sorted(
+        (f for f in forms if f[0] not in ("", "/")), key=lambda f: -len(f[0])
+    )
+    return [(re.compile(re.escape(old) + r"(?![\w.+@-])"), new) for old, new in usable]
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -3491,12 +3547,40 @@ def _run_s0(ctx: Ctx) -> bool:
     return result.status == "pass"
 
 
+def _unmet(ctx: Ctx, check_id: str) -> list[str]:
+    """Prerequisites of a check that did not pass in this run."""
+    passed = {r.id for r in ctx.results if r.status == "pass"}
+    return [need for need in PREREQUISITES.get(check_id, ()) if need not in passed]
+
+
+def _not_run(check_id: str, unmet: list[str]) -> CheckResult:
+    reason = f"prerequisite {', '.join(unmet)} did not pass"
+    return CheckResult(
+        id=check_id,
+        name=f"{check_id} not run",
+        status="error",
+        seconds=0.0,
+        peak_rss_kb=None,
+        counts={},
+        log="",
+        detail=reason,
+        reason=reason,
+    )
+
+
+def _run_one(ctx: Ctx, cid: str) -> CheckResult:
+    unmet = _unmet(ctx, cid)
+    if unmet:
+        return _not_run(cid, unmet)
+    ctx.deadline = time.monotonic() + timeout_for(ctx, cid)
+    return _check_function(cid)(ctx)
+
+
 def _run_checks(ctx: Ctx, plan: Sequence[str]) -> None:
     for cid in plan:
         if cid == "C5" and not _attempt(ctx, "prep", prep_sol, always_error=True):
             return
-        ctx.timeouts[cid] = timeout_for(ctx, cid)
-        result = _check_function(cid)(ctx)
+        result = _run_one(ctx, cid)
         _report(ctx, result)
         if cid in STOP_ON_NOT_PASS and result.status != "pass":
             return
@@ -3511,31 +3595,70 @@ def _drive(ctx: Ctx, plan: Sequence[str]) -> None:
     _run_checks(ctx, [cid for cid in plan if cid != "S0"])
 
 
-def _interrupted() -> CheckResult:
+def _stopped(reason: str) -> CheckResult:
     return CheckResult(
         id="run",
-        name="interrupted",
+        name="stopped",
         status="error",
         seconds=0.0,
         peak_rss_kb=None,
         counts={},
         log="",
-        detail="interrupted",
-        reason="interrupted",
+        detail=reason,
+        reason=reason,
     )
+
+
+# Every ordinary failure a check or setup step can die of; each still leaves a verdict.
+CRASHES = (
+    ArithmeticError,
+    AssertionError,
+    AttributeError,
+    BufferError,
+    ConfigError,
+    EOFError,
+    ImportError,
+    LookupError,
+    MemoryError,
+    NameError,
+    OSError,
+    RuntimeError,
+    SetupError,
+    subprocess.SubprocessError,
+    SystemError,
+    TypeError,
+    ValueError,
+)
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+@contextlib.contextmanager
+def _signals_ignored() -> Iterator[None]:
+    """No interrupt may cut the cleanup that kills the groups and writes the verdict."""
+    previous = [(sig, signal.signal(sig, signal.SIG_IGN)) for sig in STOP_SIGNALS]
+    try:
+        yield
+    finally:
+        for sig, handler in previous:
+            signal.signal(sig, handler)
 
 
 def run_audit(ctx: Ctx, plan: Sequence[str], *, subset: bool) -> int:
     """Drive the plan, writing `results.json` after every check; return the exit code."""
     write_results(ctx, "running")
+    stop: CheckResult | None = None
     try:
         _drive(ctx, plan)
-        final = verdict(ctx.results, subset)
     except KeyboardInterrupt:
-        kill_live_groups()
-        _report(ctx, _interrupted())
-        final = "error"
-    write_results(ctx, final)
+        stop = _stopped("interrupted")
+    except CRASHES as exc:
+        stop = _stopped(f"{type(exc).__name__}: {exc}")
+    with _signals_ignored():
+        if stop is not None:
+            kill_live_groups()
+            _report(ctx, stop)
+        final = verdict(ctx.results, subset)
+        write_results(ctx, final)
     return EXIT_CODES[final]
 
 
@@ -3544,11 +3667,15 @@ def _term_as_interrupt() -> Iterator[None]:
     def raise_interrupt(signum: int, frame: Any) -> None:
         raise KeyboardInterrupt
 
-    previous = signal.signal(signal.SIGTERM, raise_interrupt)
+    previous = [
+        (sig, signal.signal(sig, raise_interrupt))
+        for sig in (signal.SIGTERM, signal.SIGHUP)
+    ]
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for sig, handler in previous:
+            signal.signal(sig, handler)
 
 
 def _check_ids(text: str) -> set[str]:
@@ -3581,6 +3708,29 @@ def _family_name(text: str) -> str:
     return text
 
 
+def _absolute_path(text: str) -> Path:
+    path = Path(text)
+    if not path.is_absolute():
+        raise argparse.ArgumentTypeError(f"must be an absolute path: {text!r}")
+    return path.resolve()
+
+
+def _refuse_misuse(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Usage errors that argparse's types cannot see (exit 2)."""
+    if args.partial and any(
+        value is not None for value in (args.checks, args.jobs, args.cache_root)
+    ):
+        parser.error(
+            "--partial only validates; it takes no --checks, --jobs or --cache-root"
+        )
+    if args.checks is not None and not args.checks:
+        parser.error("--checks needs at least one check id")
+    try:
+        plan_checks(args.checks)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="audit_external", description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -3596,17 +3746,17 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--checks", type=_check_ids, help="comma-separated check ids")
     parser.add_argument("--jobs", type=_positive_int, help="C10 worker limit")
     parser.add_argument("--timeout-scale", type=_positive_float, default=3.0)
-    parser.add_argument("--cache-root", type=Path, help="default ~/.cache/math-proofs")
+    parser.add_argument(
+        "--cache-root", type=_absolute_path, help="default ~/.cache/math-proofs"
+    )
     args = parser.parse_args(argv)
-    try:
-        plan_checks(args.checks)
-    except ValueError as exc:
-        parser.error(str(exc))
+    _refuse_misuse(parser, args)
     return args
 
 
 def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
-    cache_root = args.cache_root or Path.home() / ".cache" / "math-proofs"
+    default = Path.home() / ".cache" / "math-proofs"
+    cache_root = args.cache_root or default.resolve()
     pins = load_tools(REPO_ROOT / "audits" / "tools.json", _toolchain(cfg))
     (cache_root / "audit-tools").mkdir(parents=True, exist_ok=True)
     return Ctx(

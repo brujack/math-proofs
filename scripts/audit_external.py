@@ -1740,6 +1740,423 @@ def check_c2(ctx: Ctx) -> CheckResult:
     return _finish(check, started, reason, {"packages": count}, status)
 
 
+# --- C3 challenge build and export, C4 sanity theorems (R10, R11) -----------------------
+
+EXPORT_KINDS = ("thm", "def", "inductive", "opaque", "quot", "axiom")
+RECORD_KIND = re.compile(rb'\{"([A-Za-z_]+)"')
+SORRY_WARNING = "declaration uses `sorry`"
+LEAN_WARNING = re.compile(r"(?P<file>[^\s:][^:]*):\d+:\d+: warning: (?P<msg>.*)")
+LAKE_WARNING = re.compile(r"warning: (?:(?P<file>[^\s:][^:]*):\d+:\d+: )?(?P<msg>.*)")
+AXIOMS_LISTED = re.compile(r"'(?P<name>.+)' depends on axioms: \[(?P<axioms>.+)\]")
+AXIOMS_NONE = re.compile(r"'(?P<name>.+)' does not depend on any axioms")
+SANITY_FILE = "Sanity.lean"
+SANITY_TIMEOUT = 3600.0
+EXPORT_SCRIPT = 'out=$1; shift; exec "$@" > "$out"'
+KEYWORD_EDGE = r"(?<![\w.'])"
+FORBIDDEN_COMMANDS = re.compile(KEYWORD_EDGE + r"(example|axiom)(?![\w.'])")
+DECLARED_THEOREM = re.compile(
+    KEYWORD_EDGE + r"(?:theorem|lemma)\s+([^\s:({\[]+)(?![\w.'])"
+)
+CHAR_QUOTES = ("'\\\"'", "'\"'")
+
+
+def parse_axioms(out: str) -> dict[str, frozenset[str]] | None:
+    """Both `#print axioms` forms (R10); None on any other non-blank line."""
+    found: dict[str, frozenset[str]] = {}
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        listed, none = AXIOMS_LISTED.fullmatch(line), AXIOMS_NONE.fullmatch(line)
+        match = listed or none
+        if match is None or match["name"] in found:
+            return None
+        axioms = listed["axioms"].split(", ") if listed else []
+        found[match["name"]] = frozenset(axioms)
+    return found
+
+
+@dataclass(frozen=True)
+class ExportStats:
+    counts: dict[str, int]  # records by first key, for the declaration kinds
+    theorems: frozenset[str]  # wanted names that have a `thm` record with a value
+
+
+def _intern_name(record: dict[str, Any], names: dict[int, tuple[int, str]]) -> None:
+    """Record one `in` line: index -> (parent index, component text)."""
+    index = record["in"]
+    part = record.get("str")
+    if part is not None:
+        names[index] = (part["pre"], part["str"])
+    else:
+        part = record["num"]
+        names[index] = (part["pre"], str(part["i"]))
+
+
+def _resolve_name(index: int, names: dict[int, tuple[int, str]]) -> str:
+    """The dotted name of an interned index; index 0 is the anonymous name."""
+    parts: list[str] = []
+    while index != 0:
+        if index not in names or len(parts) > len(names):
+            raise SetupError(f"export: name {index} is not an interned name")
+        index, part = names[index]
+        parts.append(part)
+    return ".".join(reversed(parts))
+
+
+def _load_record(line: bytes, number: int) -> dict[str, Any]:
+    try:
+        record = json.loads(line)
+    except ValueError as exc:
+        raise SetupError(f"export: line {number} is not JSON: {exc}") from exc
+    if not isinstance(record, dict):
+        raise SetupError(f"export: line {number} is not a record")
+    return record
+
+
+def _count_record(
+    kind: str,
+    line: bytes,
+    number: int,
+    state: tuple[dict[int, tuple[int, str]], frozenset[str], set[str]],
+) -> None:
+    names, wanted, found = state
+    try:
+        if kind == "in":
+            _intern_name(_load_record(line, number), names)
+        elif kind == "thm" and wanted:
+            body = _load_record(line, number)["thm"]
+            if "value" in body and _resolve_name(body["name"], names) in wanted:
+                found.add(_resolve_name(body["name"], names))
+    except (KeyError, TypeError) as exc:
+        raise SetupError(f"export: line {number} is malformed: {exc!r}") from exc
+
+
+def export_stats(path: Path, names: frozenset[str] = frozenset()) -> ExportStats:
+    """Stream an NDJSON export, counting each record kind by its first key (R11)."""
+    counts: dict[str, int] = dict.fromkeys(EXPORT_KINDS, 0)
+    state: tuple[dict[int, tuple[int, str]], frozenset[str], set[str]] = (
+        {},
+        names,
+        set(),
+    )
+    number = 0
+    with path.open("rb") as handle:
+        for number, line in enumerate(handle, start=1):
+            match = RECORD_KIND.match(line)
+            if match is None or (number == 1) != (match[1] == b"meta"):
+                where = (
+                    "must start with a meta record"
+                    if number == 1
+                    else "is not a record"
+                )
+                raise SetupError(f"export: line {number} {where}")
+            kind = match[1].decode("ascii")
+            if kind in counts:
+                counts[kind] += 1
+            _count_record(kind, line, number, state)
+    if number == 0:
+        raise SetupError("export: the file is empty, it must start with a meta record")
+    return ExportStats(counts, frozenset(state[2]))
+
+
+def attest(sha: str, ref: str | None) -> str:
+    """Compare an export hash with its pinned reference: match, mismatch or unattested."""
+    if ref is None:
+        return "unattested"
+    return "match" if sha == ref else "mismatch"
+
+
+def append_export_hash(ctx: Ctx, path: Path) -> str:
+    """Append `<sha256>  <path relative to the run>` to `exports.sha256`; return the hash."""
+    digest = _file_sha256(path)
+    rel = path.relative_to(ctx.run_dir).as_posix()
+    with (ctx.run_dir / "exports.sha256").open("a", encoding="utf-8") as handle:
+        handle.write(f"{digest}  {rel}\n")
+    return digest
+
+
+def _pristine_sandbox(ctx: Ctx, writable: tuple[str, ...]) -> Sandbox:
+    return Sandbox(
+        run_dir=ctx.run_dir,
+        tools_dir=ctx.cache_root / "audit-tools",
+        elan_dir=ctx.elan_dir or Path.home() / ".elan",
+        writable=writable,
+        overlay_tree="pristine",
+        scope=ctx.scope,
+    )
+
+
+def _run_in_pristine(
+    ctx: Ctx, cmd: list[str], writable: tuple[str, ...], label: str
+) -> Proc:
+    """Run cmd in `/w/pristine`; a step that did not run to completion is a ToolError."""
+    proc = run_sandboxed(
+        cmd,
+        cwd_inside="/w/pristine",
+        sandbox=_pristine_sandbox(ctx, writable),
+        timeout=BUILD_TIMEOUT,
+        label=label,
+    )
+    why = None
+    if not proc.started:
+        why = "the sandbox did not start"
+    elif proc.timed_out:
+        why = "timed out"
+    elif proc.oom_killed or proc.signal is not None:
+        why = f"killed (signal {proc.signal}, out of memory {proc.oom_killed})"
+    if why is not None:
+        raise ToolError(f"{label}: {why}: {proc.err.strip()[-300:]}")
+    return proc
+
+
+def _require_exit_zero(proc: Proc, what: str) -> None:
+    if proc.rc != 0:
+        raise SetupError(f"{what}: exited {proc.rc}: {proc.err.strip()[-300:]}")
+
+
+C3_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge")
+C4_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config")
+
+
+def _warning_counts(cmps: tuple[Comparator, ...], text: str) -> dict[str, int]:
+    """Count the `sorry` warnings per comparator; any other warning is a SetupError."""
+    counts = dict.fromkeys((c.name for c in cmps), 0)
+    for line in text.splitlines():
+        match = LEAN_WARNING.fullmatch(line) or LAKE_WARNING.fullmatch(line)
+        if match is None:
+            continue
+        file = (match["file"] or "").removeprefix("./")
+        owner = [
+            c for c in cmps if file == c.challenge or file.endswith("/" + c.challenge)
+        ]
+        if match["msg"] != SORRY_WARNING or not owner:
+            raise SetupError(f"build warning: {line.strip()[:200]}")
+        counts[owner[0].name] += 1
+    return counts
+
+
+def _c3_build(ctx: Ctx) -> None:
+    cmps = ctx.cfg.comparators
+    modules = [c.challenge_module for c in cmps if c.challenge_module]
+    if len(modules) != len(cmps):
+        raise SetupError("a comparator has no challenge_module")
+    proc = _run_in_pristine(
+        ctx, ["lake", "-f", LAKEFILE, "build", *modules], C3_WRITABLE, "c3build"
+    )
+    if proc.truncated_bytes:
+        raise ToolError("c3build: build output truncated, warnings cannot be judged")
+    _require_exit_zero(proc, "challenge build")
+    counts = _warning_counts(cmps, proc.out + "\n" + proc.err)
+    for cmp in cmps:
+        if counts[cmp.name] != len(cmp.theorem_names):
+            raise SetupError(
+                f"{cmp.name}: {counts[cmp.name]} `sorry` warnings, "
+                f"expected {len(cmp.theorem_names)}"
+            )
+
+
+def _target_names(ctx: Ctx, cmp: Comparator) -> list[str]:
+    if cmp.targets is None:
+        raise SetupError(f"{cmp.name}: no targets file")
+    names = _read_bytes(ctx.repo_root, cmp.targets.split("/")).decode("utf-8").split()
+    if not names:
+        raise SetupError(f"{cmp.name}: targets file {cmp.targets} is empty")
+    return names
+
+
+def _export_cmd(ctx: Ctx, cmp: Comparator, out: str) -> list[str]:
+    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`."""
+    binary = ctx.tools.get("lean4export")
+    if binary is None:
+        raise ToolError("lean4export is not built")
+    try:
+        inside = PurePosixPath("/tools") / binary.relative_to(
+            ctx.cache_root / "audit-tools"
+        )
+    except ValueError as exc:
+        raise SetupError("lean4export is outside the tools directory") from exc
+    names = _target_names(ctx, cmp)
+    base = [
+        "lake",
+        "-f",
+        LAKEFILE,
+        "env",
+        str(inside),
+        cmp.challenge_module or "",
+        "--",
+    ]
+    return ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", out, *base, *names]
+
+
+def _c3_export(ctx: Ctx, cmp: Comparator, index: int, counts: dict[str, int]) -> str:
+    """Export one challenge, validate it and return its attestation (R11)."""
+    rel = f"exports/challenge/{cmp.name}.ndjson"
+    cmd = _export_cmd(ctx, cmp, f"/w/{rel}")
+    proc = _run_in_pristine(ctx, cmd, C3_WRITABLE, f"c3export{index}")
+    path = ctx.run_dir / rel
+    _require_exit_zero(proc, f"{cmp.name}: lean4export")
+    if path.is_symlink() or not path.is_file():
+        raise SetupError(f"{cmp.name}: the export is not a regular file")
+    digest = append_export_hash(ctx, path)
+    stats = export_stats(path, frozenset(cmp.theorem_names))
+    for kind, number in stats.counts.items():
+        counts[f"{cmp.name}.{kind}"] = number
+    if sum(stats.counts.values()) == 0:
+        raise SetupError(f"{cmp.name}: the export has 0 declarations")
+    missing = sorted(set(cmp.theorem_names) - stats.theorems)
+    if missing:
+        raise SetupError(f"{cmp.name}: the export lacks theorem {', '.join(missing)}")
+    return attest(digest, cmp.reference_challenge_export_sha256)
+
+
+def _c3_rules(ctx: Ctx, counts: dict[str, int]) -> str:
+    """Build, then export each comparator; return the per-comparator attestations."""
+    _c3_build(ctx)
+    notes: list[str] = []
+    for index, cmp in enumerate(ctx.cfg.comparators):
+        notes.append(f"{cmp.name}: {_c3_export(ctx, cmp, index, counts)}")
+    return "; ".join(notes)
+
+
+def check_c3(ctx: Ctx) -> CheckResult:
+    """C3 (R11): build the challenge modules and export each comparator's targets."""
+    started = time.monotonic()
+    counts: dict[str, int] = {}
+    reason, notes, status = "", "", "fail"
+    try:
+        notes = _c3_rules(ctx, counts)
+    except (ToolError, MeasurementError, OSError) as exc:
+        reason, status = str(exc), "error"
+    except SetupError as exc:
+        reason = str(exc)
+    if "mismatch" in notes and not reason:
+        reason = f"reference hash differs: {notes}"
+    result = _finish(
+        ("C3", "challenge build and export"), started, reason, counts, status
+    )
+    result.detail = notes or reason
+    return result
+
+
+def _skipped_end(text: str, pos: int) -> int | None:
+    """End of the comment or string literal opening at `pos`; None if neither does."""
+    if text.startswith("/-", pos):
+        return _block_end(text, pos)
+    if text.startswith("--", pos):
+        end = text.find("\n", pos)
+        return len(text) if end < 0 else end
+    if text[pos] == '"':
+        return _string_end(text, pos)
+    return None
+
+
+def _blank_comments_and_strings(text: str) -> str:
+    """The text with comments and string contents replaced by spaces, newlines kept."""
+    out: list[str] = []
+    pos = 0
+    while pos < len(text):
+        quote = next((q for q in CHAR_QUOTES if text.startswith(q, pos)), None)
+        end = None if quote else _skipped_end(text, pos)
+        if end is None:
+            step = quote or text[pos]
+            out.append(step)
+            pos += len(step)
+        else:
+            out.append("".join(c if c == "\n" else " " for c in text[pos:end]))
+            pos = end
+    return "".join(out)
+
+
+def _string_end(text: str, pos: int) -> int:
+    """Index after the string literal opening at `pos` (a backslash escapes one char)."""
+    pos += 1
+    while pos < len(text):
+        if text[pos] == "\\":
+            pos += 2
+        elif text[pos] == '"':
+            return pos + 1
+        else:
+            pos += 1
+    raise SetupError("Sanity.lean has an unterminated string literal")
+
+
+def _sanity_text(ctx: Ctx) -> tuple[str, str]:
+    data = _read_bytes(ctx.run_dir / "pristine", [SANITY_FILE])
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SetupError(f"{SANITY_FILE}: cannot be read as UTF-8 text: {exc}") from exc
+    return text, hashlib.sha256(data).hexdigest()
+
+
+def _sanity_rules(text: str, expected: tuple[str, ...]) -> None:
+    """Refuse `example` and `axiom` commands; the declared theorems must be `expected`."""
+    if not expected:
+        raise SetupError("config declares no sanity theorems")
+    try:
+        code = _blank_comments_and_strings(text)
+    except SetupError as exc:
+        raise SetupError(f"{SANITY_FILE}: {exc}") from exc
+    banned = FORBIDDEN_COMMANDS.search(code)
+    if banned is not None:
+        raise SetupError(f"{SANITY_FILE} has an `{banned[1]}` command")
+    declared = DECLARED_THEOREM.findall(code)
+    if sorted(declared) != sorted(expected):
+        raise SetupError(
+            f"{SANITY_FILE} declares {sorted(declared)}, sanity_theorems is {sorted(expected)}"
+        )
+
+
+def _judge_axioms(out: str, expected: tuple[str, ...]) -> None:
+    got = parse_axioms(out)
+    if got is None:
+        raise SetupError(
+            "Sanity.lean printed something other than `#print axioms` results"
+        )
+    if set(got) != set(expected):
+        raise SetupError(
+            f"#print axioms results {sorted(got)} differ from sanity_theorems {sorted(expected)}"
+        )
+    for name, axioms in sorted(got.items()):
+        extra = sorted(axioms - PERMITTED_AXIOMS)
+        if extra:
+            raise SetupError(f"{name} depends on {', '.join(extra)}")
+
+
+def _c4_rules(ctx: Ctx, counts: dict[str, int]) -> str:
+    text, digest = _sanity_text(ctx)
+    expected = ctx.cfg.sanity_theorems
+    _sanity_rules(text, expected)
+    cmd = ["lake", "-f", LAKEFILE, "env", "lean", SANITY_FILE]
+    proc = _run_in_pristine(ctx, cmd, C4_WRITABLE, "c4sanity")
+    if proc.truncated_bytes:
+        raise ToolError("c4sanity: output truncated, results cannot be judged")
+    _require_exit_zero(proc, f"lean {SANITY_FILE}")
+    if proc.err.strip():
+        raise SetupError(
+            f"lean {SANITY_FILE} wrote to stderr: {proc.err.strip()[:200]}"
+        )
+    _judge_axioms(proc.out, expected)
+    counts["theorems"] = len(expected)
+    return f"sanity_sha256 {digest}"
+
+
+def check_c4(ctx: Ctx) -> CheckResult:
+    """C4 (R10): `Sanity.lean` compiles and each sanity theorem uses permitted axioms only."""
+    started = time.monotonic()
+    counts: dict[str, int] = {}
+    reason, detail, status = "", "", "fail"
+    try:
+        detail = _c4_rules(ctx, counts)
+    except (ToolError, MeasurementError, OSError) as exc:
+        reason, status = str(exc), "error"
+    except SetupError as exc:
+        reason = str(exc)
+    result = _finish(("C4", "sanity theorems"), started, reason, counts, status)
+    result.detail = detail or reason
+    return result
+
+
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="audit_external", description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="path to audit.json")

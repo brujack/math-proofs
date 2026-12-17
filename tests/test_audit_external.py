@@ -3079,5 +3079,659 @@ class BuildListingTests(unittest.TestCase):
             self.assertEqual(audit_external.build_listing(Path(tmp)), "")
 
 
+# ---------------------------------------------------------------------------
+# Task 6: C3 challenge build and export, C4 sanity theorems (R10, R11)
+# ---------------------------------------------------------------------------
+
+
+class ParseAxiomsTests(unittest.TestCase):
+    def parse(self, text: str) -> Any:
+        return audit_external.parse_axioms(text)
+
+    def test_does_not_depend_is_the_empty_set(self) -> None:
+        got = self.parse("'t' does not depend on any axioms\n")
+        self.assertEqual(got, {"t": frozenset()})
+
+    def test_depends_form_lists_the_axioms(self) -> None:
+        got = self.parse("'A.t' depends on axioms: [propext, Classical.choice]\n")
+        self.assertEqual(got, {"A.t": frozenset({"propext", "Classical.choice"})})
+
+    def test_sorry_ax_is_reported_not_dropped(self) -> None:
+        got = self.parse("'t' depends on axioms: [sorryAx]\n")
+        self.assertEqual(got, {"t": frozenset({"sorryAx"})})
+
+    def test_blank_lines_are_ignored(self) -> None:
+        got = self.parse("\n'a' does not depend on any axioms\n\n")
+        self.assertEqual(got, {"a": frozenset()})
+
+    def test_any_other_line_gives_none(self) -> None:
+        text = "'a' does not depend on any axioms\nwarning: something\n"
+        self.assertIsNone(self.parse(text))
+
+    def test_a_repeated_name_gives_none(self) -> None:
+        text = "'a' does not depend on any axioms\n'a' depends on axioms: [propext]\n"
+        self.assertIsNone(self.parse(text))
+
+    def test_an_empty_axiom_list_gives_none(self) -> None:
+        self.assertIsNone(self.parse("'a' depends on axioms: []\n"))
+
+    def test_empty_text_is_an_empty_result(self) -> None:
+        self.assertEqual(self.parse(""), {})
+
+
+def ndjson(
+    names: list[str], extra: list[str] | None = None, *, value: bool = True
+) -> str:
+    """A lean4export-shaped file: meta, interned names, then one `thm` per name."""
+    lines = ['{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"}}}']
+    index = 0
+    ids: dict[str, int] = {}
+    for full in names:
+        pre = 0
+        for part in full.split("."):
+            index += 1
+            if part.isdigit():
+                lines.append(
+                    json.dumps({"in": index, "num": {"i": int(part), "pre": pre}})
+                )
+            else:
+                lines.append(
+                    json.dumps({"in": index, "str": {"pre": pre, "str": part}})
+                )
+            pre = index
+        ids[full] = pre
+    for full in names:
+        body: dict[str, Any] = {"all": [ids[full]], "name": ids[full], "type": 0}
+        if value:
+            body["value"] = 0
+        lines.append(json.dumps({"thm": body}))
+    lines += extra or []
+    return "\n".join(lines) + "\n"
+
+
+class ExportStatsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "x.ndjson"
+
+    def stats(self, text: str, names: frozenset[str] = frozenset()) -> Any:
+        self.path.write_text(text, encoding="utf-8")
+        return audit_external.export_stats(self.path, names)
+
+    def test_counts_each_record_kind_by_its_first_key(self) -> None:
+        extra = [
+            '{"def":{"name":1}}',
+            '{"def":{"name":1}}',
+            '{"inductive":{}}',
+            '{"opaque":{}}',
+            '{"quot":{}}',
+            '{"quot":{}}',
+            '{"axiom":{}}',
+            '{"app":{"arg":1,"fn":2},"ie":3}',
+        ]
+        got = self.stats(ndjson(["A.t"], extra))
+        self.assertEqual(
+            got.counts,
+            {"thm": 1, "def": 2, "inductive": 1, "opaque": 1, "quot": 2, "axiom": 1},
+        )
+
+    def test_wanted_theorem_is_found_by_its_dotted_name(self) -> None:
+        got = self.stats(ndjson(["A.b.t", "C.d"]), frozenset({"A.b.t", "Z.q"}))
+        self.assertEqual(got.theorems, frozenset({"A.b.t"}))
+
+    def test_numeric_name_components_are_joined(self) -> None:
+        got = self.stats(ndjson(["A._private.3.t"]), frozenset({"A._private.3.t"}))
+        self.assertEqual(got.theorems, frozenset({"A._private.3.t"}))
+
+    def test_a_theorem_without_a_value_is_not_found(self) -> None:
+        got = self.stats(ndjson(["A.t"], value=False), frozenset({"A.t"}))
+        self.assertEqual(got.theorems, frozenset())
+        self.assertEqual(got.counts["thm"], 1)
+
+    def test_a_definition_of_the_wanted_name_is_not_a_theorem(self) -> None:
+        text = (
+            ndjson([])
+            + '{"in":1,"str":{"pre":0,"str":"t"}}\n{"def":{"name":1,"value":0}}\n'
+        )
+        got = self.stats(text, frozenset({"t"}))
+        self.assertEqual(got.theorems, frozenset())
+
+    def test_first_line_must_be_meta(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "meta"):
+            self.stats('{"in":1,"str":{"pre":0,"str":"A"}}\n')
+
+    def test_empty_file_is_refused(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "meta"):
+            self.stats("")
+
+    def test_a_line_that_is_not_a_record_is_refused(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "line 2"):
+            self.stats(ndjson([]) + "garbage\n")
+
+    def test_a_theorem_name_with_no_interned_name_is_refused(self) -> None:
+        text = ndjson([]) + '{"thm":{"name":9,"value":0}}\n'
+        with self.assertRaisesRegex(audit_external.SetupError, "name 9"):
+            self.stats(text, frozenset({"A"}))
+
+    def test_name_chain_without_end_is_refused(self) -> None:
+        text = (
+            ndjson([])
+            + '{"in":1,"str":{"pre":1,"str":"A"}}\n{"thm":{"name":1,"value":0}}\n'
+        )
+        with self.assertRaisesRegex(audit_external.SetupError, "name"):
+            self.stats(text, frozenset({"A"}))
+
+    def test_the_file_is_streamed_not_read_whole(self) -> None:
+        self.path.write_text(ndjson(["A.t"]), encoding="utf-8")
+        with (
+            mock.patch.object(Path, "read_bytes", side_effect=AssertionError),
+            mock.patch.object(Path, "read_text", side_effect=AssertionError),
+        ):
+            got = audit_external.export_stats(self.path, frozenset({"A.t"}))
+        self.assertEqual(got.theorems, frozenset({"A.t"}))
+
+
+class AttestTests(unittest.TestCase):
+    def test_equal_hash_matches(self) -> None:
+        self.assertEqual(audit_external.attest("a" * 64, "a" * 64), "match")
+
+    def test_different_hash_mismatches(self) -> None:
+        self.assertEqual(audit_external.attest("a" * 64, "b" * 64), "mismatch")
+
+    def test_no_reference_is_unattested(self) -> None:
+        self.assertEqual(audit_external.attest("a" * 64, None), "unattested")
+
+
+FAKE_EXPORT_BWRAP = """#!/bin/sh
+# Fake bwrap for C3 and C4: read the options from the --args fd, enter the mapped
+# --chdir, map /w to the run directory in the command, and exec it.
+opts=$(eval "cat <&$2" | tr '\\0' '\\n')
+cwd=$(printf '%s\\n' "$opts" | grep -x -A1 -e --chdir | tail -n 1)
+while [ "$#" -gt 0 ]; do a="$1"; shift; [ "$a" = "--" ] && break; done
+n=$#
+while [ "$n" -gt 0 ]; do
+  a="$1"; shift
+  case "$a" in /w/*) a="$FAKE_W${a#/w}";; esac
+  set -- "$@" "$a"; n=$((n - 1))
+done
+cd "$FAKE_W${cwd#/w}" || exit 97
+exec "$@"
+"""
+FAKE_EXPORT_LAKE = """#!/bin/sh
+printf 'LAKE %s :: %s\\n' "$PWD" "$*" >> "$FAKE_LAKE_LOG"
+case "$3" in
+  build)
+    printf '%s' "$FAKE_BUILD_OUT"
+    printf '%s' "$FAKE_BUILD_ERR" >&2
+    exit "${FAKE_BUILD_RC:-0}" ;;
+  env)
+    case "$4" in
+      lean)
+        printf '%s' "$FAKE_LEAN_OUT"
+        printf '%s' "$FAKE_LEAN_ERR" >&2
+        exit "${FAKE_LEAN_RC:-0}" ;;
+      *)
+        printf 'exporter stderr\\n' >&2
+        [ -f "$FAKE_EXPORT_DIR/$5.ndjson" ] || exit 1
+        cat "$FAKE_EXPORT_DIR/$5.ndjson"
+        exit "${FAKE_EXPORT_RC:-0}" ;;
+    esac ;;
+esac
+exit 1
+"""
+SORRY = "declaration uses `sorry`"
+EXPORT_VARS = (
+    "FAKE_BUILD_OUT",
+    "FAKE_BUILD_ERR",
+    "FAKE_BUILD_RC",
+    "FAKE_LEAN_OUT",
+    "FAKE_LEAN_ERR",
+    "FAKE_LEAN_RC",
+    "FAKE_EXPORT_RC",
+)
+
+
+class ExportCase(WorkspaceCase):
+    """Two comparators, a fake lake that prints canned build text and writes a canned export."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        write_exec(self.bin / "bwrap", FAKE_EXPORT_BWRAP)
+        write_exec(self.bin / "lake", FAKE_EXPORT_LAKE)
+        for name in EXPORT_VARS:
+            os.environ.pop(name, None)
+        os.environ["FAKE_W"] = str(self.run_dir)
+        self.exports = self.tmp / "canned"
+        self.exports.mkdir()
+        os.environ["FAKE_EXPORT_DIR"] = str(self.exports)
+        self.repo = self.tmp / "repo"
+        (self.repo / "audits" / "t").mkdir(parents=True)
+        for name in ("A", "B"):
+            (self.repo / "audits" / "t" / f"{name}.targets.txt").write_text(
+                f"{name}.thm Quot.mk Nat.add\n", encoding="utf-8"
+            )
+            self.canned(name, ndjson([f"{name}.thm", "Nat.add"]))
+        self.cmps = tuple(self.comparator(n) for n in ("A", "B"))
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            comparators=self.cmps,
+            sanity_theorems=("s1", "s2"),
+        )
+        (self.run_dir / "pristine").mkdir()
+        audit_external._mount_points(self.run_dir, audit_external.PRISTINE_MOUNTS)
+        os.environ["FAKE_BUILD_ERR"] = self.sorry_warnings("A", "B")
+        self.binary = self.cache / "audit-tools" / "tc" / "lean4export"
+
+    def comparator(self, name: str, **extra: Any) -> Any:
+        kw: dict[str, Any] = {
+            "name": name,
+            "config": f"ComparatorChallenges/{name}.json",
+            "challenge": f"ComparatorChallenges/{name}.lean",
+            "challenge_module": f"ComparatorChallenges.{name}",
+            "theorem_names": (f"{name}.thm",),
+            "targets": f"audits/t/{name}.targets.txt",
+        }
+        kw.update(extra)
+        return audit_external.Comparator(**kw)
+
+    def canned(self, name: str, text: str) -> None:
+        path = self.exports / f"ComparatorChallenges.{name}.ndjson"
+        path.write_text(text, encoding="utf-8")
+
+    def sorry_warnings(self, *names: str) -> str:
+        return "".join(
+            f"ComparatorChallenges/{n}.lean:5:8: warning: {SORRY}\n" for n in names
+        )
+
+    def ctx(self, **extra: Any) -> Any:
+        extra.setdefault("repo_root", self.repo)
+        extra.setdefault("tools", {"lean4export": self.binary})
+        return super().ctx(**extra)
+
+    def with_cmps(self, *cmps: Any) -> Any:
+        self.cfg = dataclasses.replace(self.cfg, comparators=cmps)
+        return self.ctx()
+
+    def export_path(self, name: str) -> Path:
+        return self.run_dir / "exports" / "challenge" / f"{name}.ndjson"
+
+
+class C3Tests(ExportCase):
+    def c3(self, ctx: Any = None) -> Any:
+        return audit_external.check_c3(ctx or self.ctx())
+
+    def fails(self, regex: str, ctx: Any = None) -> Any:
+        result = self.c3(ctx)
+        self.assertEqual((result.id, result.status), ("C3", "fail"), result.reason)
+        self.assertRegex(result.reason, regex)
+        return result
+
+    def test_clean_build_and_exports_pass(self) -> None:
+        result = self.c3()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts["A.thm"], 2)
+        self.assertEqual(result.counts["B.thm"], 2)
+        self.assertEqual(result.counts["A.def"], 0)
+
+    def test_export_file_is_written_and_hash_recorded(self) -> None:
+        self.c3()
+        for name in ("A", "B"):
+            self.assertTrue(self.export_path(name).is_file())
+        lines = (self.run_dir / "exports.sha256").read_text().splitlines()
+        expect = [
+            f"{hashlib.sha256(self.export_path(n).read_bytes()).hexdigest()}"
+            f"  exports/challenge/{n}.ndjson"
+            for n in ("A", "B")
+        ]
+        self.assertEqual(lines, expect)
+
+    def test_build_command_names_the_challenge_modules(self) -> None:
+        self.c3()
+        build = [c for c in self.lake_calls() if " build " in c or c.endswith(" build")]
+        self.assertEqual(len(build), 1)
+        self.assertIn(
+            "-f lakefile.toml build ComparatorChallenges.A ComparatorChallenges.B",
+            build[0],
+        )
+        self.assertIn("/pristine :: ", build[0])
+
+    def test_export_command_has_every_target_name(self) -> None:
+        self.c3()
+        calls = [c for c in self.lake_calls() if "/tools/" in c]
+        self.assertEqual(len(calls), 2)
+        self.assertIn(
+            "-f lakefile.toml env /tools/tc/lean4export ComparatorChallenges.A -- "
+            "A.thm Quot.mk Nat.add",
+            calls[0],
+        )
+
+    def test_export_never_goes_through_the_capped_stdout(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            self.c3()
+        exports = [c for c in spy.call_args_list if c.args[0][:2] == ["/bin/sh", "-c"]]
+        self.assertEqual(len(exports), 2)
+        script, _, out = (
+            exports[0].args[0][2],
+            exports[0].args[0][3],
+            exports[0].args[0][4],
+        )
+        self.assertNotIn("A.ndjson", script)
+        self.assertEqual(out, "/w/exports/challenge/A.ndjson")
+        self.assertIn('> "$out"', script)
+
+    def test_writable_sets_follow_the_spec(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            self.c3()
+        for call in spy.call_args_list:
+            sb = call.kwargs["sandbox"]
+            self.assertEqual(
+                sb.writable,
+                ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge"),
+            )
+            self.assertEqual(sb.overlay_tree, "pristine")
+            self.assertEqual(call.kwargs["cwd_inside"], "/w/pristine")
+
+    def test_lake_form_of_the_sorry_warning_is_accepted(self) -> None:
+        os.environ["FAKE_BUILD_ERR"] = "".join(
+            f"warning: ./ComparatorChallenges/{n}.lean:5:8: {SORRY}\n" for n in "AB"
+        )
+        os.environ["FAKE_BUILD_OUT"] = (
+            "⚠ [3/4] Built ComparatorChallenges.A\nBuild completed successfully.\n"
+        )
+        self.assertEqual(self.c3().status, "pass")
+
+    def test_another_warning_fails(self) -> None:
+        os.environ["FAKE_BUILD_ERR"] += (
+            "ComparatorChallenges/A.lean:9:0: warning: unused variable\n"
+        )
+        self.fails("unused variable")
+
+    def test_a_lake_level_warning_fails(self) -> None:
+        os.environ["FAKE_BUILD_ERR"] += "warning: manifest out of date\n"
+        self.fails("manifest out of date")
+
+    def test_a_sorry_warning_in_another_file_fails(self) -> None:
+        os.environ["FAKE_BUILD_ERR"] += f"Mathlib/X.lean:1:1: warning: {SORRY}\n"
+        self.fails("Mathlib/X.lean")
+
+    def test_a_missing_sorry_warning_fails(self) -> None:
+        os.environ["FAKE_BUILD_ERR"] = self.sorry_warnings("A")
+        self.fails(r"B: 0 .*sorry")
+
+    def test_a_second_sorry_warning_fails(self) -> None:
+        os.environ["FAKE_BUILD_ERR"] += self.sorry_warnings("A")
+        self.fails(r"A: 2 .*sorry")
+
+    def test_build_failure_fails(self) -> None:
+        os.environ["FAKE_BUILD_RC"] = "1"
+        os.environ["FAKE_BUILD_ERR"] = "error: boom\n"
+        self.fails("boom")
+
+    def test_nothing_is_exported_after_a_failed_build(self) -> None:
+        os.environ["FAKE_BUILD_RC"] = "1"
+        self.c3()
+        self.assertFalse(self.export_path("A").exists())
+
+    def test_zero_declaration_export_fails(self) -> None:
+        self.canned("A", '{"meta":{}}\n')
+        self.fails(r"A: .*0 declarations")
+
+    def test_missing_pinned_theorem_fails(self) -> None:
+        self.canned("B", ndjson(["Other.thm"]))
+        self.fails(r"B: .*B\.thm")
+
+    def test_export_exit_failure_fails(self) -> None:
+        os.environ["FAKE_EXPORT_RC"] = "2"
+        self.fails("exited 2")
+
+    def test_matching_reference_is_recorded(self) -> None:
+        self.c3()
+        digest = hashlib.sha256(self.export_path("A").read_bytes()).hexdigest()
+        ctx = self.with_cmps(
+            self.comparator("A", reference_challenge_export_sha256=digest),
+            self.comparator("B"),
+        )
+        os.environ["FAKE_BUILD_ERR"] = self.sorry_warnings("A", "B")
+        result = self.c3(ctx)
+        self.assertEqual(result.status, "pass")
+        self.assertIn("A: match", result.detail)
+        self.assertIn("B: unattested", result.detail)
+
+    def test_a_differing_reference_fails(self) -> None:
+        ctx = self.with_cmps(
+            self.comparator("A", reference_challenge_export_sha256="0" * 64),
+            self.comparator("B"),
+        )
+        result = self.fails("A: .*mismatch", ctx)
+        self.assertIn("A: mismatch", result.detail)
+
+    def test_absent_reference_is_unattested_and_passes(self) -> None:
+        result = self.c3()
+        self.assertEqual(result.status, "pass")
+        self.assertIn("A: unattested", result.detail)
+
+    def test_missing_lean4export_is_an_error(self) -> None:
+        result = audit_external.check_c3(self.ctx(tools={}))
+        self.assertEqual(result.status, "error")
+        self.assertIn("lean4export", result.reason)
+
+    def test_binary_outside_the_tools_directory_is_a_failure(self) -> None:
+        result = audit_external.check_c3(
+            self.ctx(tools={"lean4export": self.tmp / "x"})
+        )
+        self.assertEqual(result.status, "fail")
+
+    def test_a_comparator_without_targets_fails(self) -> None:
+        ctx = self.with_cmps(self.comparator("A", targets=None))
+        os.environ["FAKE_BUILD_ERR"] = self.sorry_warnings("A")
+        self.fails("targets", ctx)
+
+    def test_an_empty_targets_file_fails(self) -> None:
+        (self.repo / "audits" / "t" / "A.targets.txt").write_text("\n")
+        self.fails("targets")
+
+    def test_timeout_is_an_error(self) -> None:
+        timed_out = audit_external.Proc(
+            rc=-9, out="", err="", peak_rss_kb=None, timed_out=True, signal=9
+        )
+        with mock.patch.object(audit_external, "run_sandboxed", return_value=timed_out):
+            result = self.c3()
+        self.assertEqual(result.status, "error")
+        self.assertIn("timed out", result.reason)
+
+    def test_a_killed_build_is_an_error(self) -> None:
+        killed = audit_external.Proc(
+            rc=137, out="", err="", peak_rss_kb=1, timed_out=False, signal=9
+        )
+        with mock.patch.object(audit_external, "run_sandboxed", return_value=killed):
+            result = self.c3()
+        self.assertEqual(result.status, "error")
+
+    def test_a_sandbox_that_never_started_is_an_error(self) -> None:
+        os.environ["FAKE_BWRAP_FAIL"] = "1"
+        write_exec(self.bin / "bwrap", FAKE_BWRAP)
+        self.assertEqual(self.c3().status, "error")
+
+    def test_truncated_build_output_is_an_error(self) -> None:
+        cut = audit_external.Proc(
+            rc=0,
+            out="",
+            err="",
+            peak_rss_kb=1,
+            timed_out=False,
+            signal=None,
+            truncated_bytes=5,
+        )
+        with mock.patch.object(audit_external, "run_sandboxed", return_value=cut):
+            result = self.c3()
+        self.assertEqual(result.status, "error")
+        self.assertIn("truncated", result.reason)
+
+
+SANITY = """import ComparatorChallenges.A
+-- example : True := trivial
+/- axiom hidden : False -/
+/-- docstring with the word example -/
+theorem s1 : True := trivial
+theorem s2 : 1 = 1 := rfl
+#print axioms s1
+#print axioms s2
+"""
+GOOD_LEAN_OUT = (
+    "'s1' does not depend on any axioms\n"
+    "'s2' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+)
+
+
+class C4Tests(ExportCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.set_sanity(SANITY)
+        os.environ["FAKE_LEAN_OUT"] = GOOD_LEAN_OUT
+
+    def set_sanity(self, text: str) -> None:
+        (self.run_dir / "pristine" / "Sanity.lean").write_text(text, encoding="utf-8")
+
+    def c4(self, ctx: Any = None) -> Any:
+        return audit_external.check_c4(ctx or self.ctx())
+
+    def fails(self, regex: str, ctx: Any = None) -> Any:
+        result = self.c4(ctx)
+        self.assertEqual((result.id, result.status), ("C4", "fail"), result.reason)
+        self.assertRegex(result.reason, regex)
+        return result
+
+    def test_both_print_forms_pass(self) -> None:
+        result = self.c4()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts, {"theorems": 2})
+
+    def test_sanity_hash_is_recorded(self) -> None:
+        digest = hashlib.sha256(SANITY.encode()).hexdigest()
+        self.assertIn(digest, self.c4().detail)
+
+    def test_command_and_writable_set(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            self.c4()
+        call = spy.call_args
+        self.assertEqual(
+            call.args[0], ["lake", "-f", "lakefile.toml", "env", "lean", "Sanity.lean"]
+        )
+        sb = call.kwargs["sandbox"]
+        self.assertEqual(sb.writable, ("pristine/.lake/build", "pristine/.lake/config"))
+        self.assertEqual(sb.overlay_tree, "pristine")
+        self.assertEqual(call.kwargs["cwd_inside"], "/w/pristine")
+
+    def test_sorry_ax_fails(self) -> None:
+        os.environ["FAKE_LEAN_OUT"] = (
+            "'s1' depends on axioms: [sorryAx]\n's2' does not depend on any axioms\n"
+        )
+        self.fails("sorryAx")
+
+    def test_missing_result_fails(self) -> None:
+        os.environ["FAKE_LEAN_OUT"] = "'s1' does not depend on any axioms\n"
+        self.fails("s2")
+
+    def test_unexpected_result_fails(self) -> None:
+        os.environ["FAKE_LEAN_OUT"] = (
+            GOOD_LEAN_OUT + "'s3' does not depend on any axioms\n"
+        )
+        self.fails("s3")
+
+    def test_an_extra_line_fails(self) -> None:
+        os.environ["FAKE_LEAN_OUT"] = GOOD_LEAN_OUT + "some other message\n"
+        self.fails("#print axioms")
+
+    def test_empty_output_fails(self) -> None:
+        os.environ["FAKE_LEAN_OUT"] = ""
+        self.fails("s1")
+
+    def test_stderr_output_fails(self) -> None:
+        os.environ["FAKE_LEAN_ERR"] = "warning: x\n"
+        self.fails("stderr")
+
+    def test_lean_failure_fails(self) -> None:
+        os.environ["FAKE_LEAN_RC"] = "1"
+        self.fails("exited 1")
+
+    def test_example_command_fails(self) -> None:
+        self.set_sanity(SANITY + "example : True := trivial\n")
+        self.fails("example")
+
+    def test_axiom_command_fails(self) -> None:
+        self.set_sanity(SANITY + "axiom bad : False\n")
+        self.fails("axiom")
+
+    def test_axiom_modifier_form_fails(self) -> None:
+        self.set_sanity(SANITY + "private axiom bad : False\n")
+        self.fails("axiom")
+
+    def test_example_in_a_string_or_comment_is_not_a_command(self) -> None:
+        text = SANITY + '/- nested /- example -/ axiom -/\n#eval "example axiom"\n'
+        self.set_sanity(text)
+        self.assertEqual(self.c4().status, "pass")
+
+    def test_an_undeclared_sanity_theorem_fails(self) -> None:
+        self.set_sanity(SANITY.replace("theorem s2", "-- theorem s2\ndef x"))
+        self.fails("s2")
+
+    def test_an_extra_declared_theorem_fails(self) -> None:
+        self.set_sanity(SANITY + "theorem s3 : True := trivial\n")
+        self.fails("s3")
+
+    def test_a_lemma_counts_as_a_declared_theorem(self) -> None:
+        self.set_sanity(SANITY + "lemma s3 : True := trivial\n")
+        self.fails("s3")
+
+    def test_no_sanity_theorems_is_a_failure(self) -> None:
+        cfg = dataclasses.replace(self.cfg, sanity_theorems=())
+        self.set_sanity("import X\n")
+        self.fails("no sanity", self.ctx(cfg=cfg))
+
+    def test_missing_sanity_file_fails(self) -> None:
+        (self.run_dir / "pristine" / "Sanity.lean").unlink()
+        self.fails("Sanity.lean")
+
+    def test_unterminated_comment_fails(self) -> None:
+        self.set_sanity(SANITY + "/- never closed\n")
+        self.fails("comment")
+
+    def test_timeout_is_an_error(self) -> None:
+        timed_out = audit_external.Proc(
+            rc=-9, out="", err="", peak_rss_kb=None, timed_out=True, signal=9
+        )
+        with mock.patch.object(audit_external, "run_sandboxed", return_value=timed_out):
+            result = self.c4()
+        self.assertEqual(result.status, "error")
+
+
+class AppendExportHashTests(WorkspaceCase):
+    def test_line_format_and_append(self) -> None:
+        ctx = self.ctx()
+        first = self.run_dir / "exports" / "challenge" / "A.ndjson"
+        second = self.run_dir / "exports" / "challenge" / "B.ndjson"
+        first.parent.mkdir(parents=True)
+        first.write_bytes(b"one")
+        second.write_bytes(b"two")
+        got = audit_external.append_export_hash(ctx, first)
+        audit_external.append_export_hash(ctx, second)
+        self.assertEqual(got, hashlib.sha256(b"one").hexdigest())
+        lines = (self.run_dir / "exports.sha256").read_text().splitlines()
+        self.assertEqual(
+            lines,
+            [
+                f"{hashlib.sha256(b'one').hexdigest()}  exports/challenge/A.ndjson",
+                f"{hashlib.sha256(b'two').hexdigest()}  exports/challenge/B.ndjson",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

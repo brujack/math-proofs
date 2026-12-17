@@ -22,7 +22,7 @@ The source must also predate the audited commit, or the comparison cannot show w
 | DeepMind's toolchain and Mathlib at `a14440d1` | `lean-toolchain` and `lake-manifest.json` at that commit                                                                                                                                                                                 | `leanprover/lean4:v4.17.0`, Mathlib `5269898d6a51d047931107c8d72d934d8d5d3753`, not the audited v4.34.1 and `d13f23b`                                                                                                                                                                                                                                                               |
 | DeepMind's helper layer                        | the 19 `FormalConjecturesUtil` files and 278 `FormalConjecturesForMathlib` files at `03130077`, grepped for `notation`, `infix`, `macro_rules`, `default_instance` and `instance` touching `^`, `<`, `Insert`, `Singleton`, `gcd` or `ℕ` | none: the hits are attribute syntax, linters, `answer(`, topology, asymptotics and decidability instances                                                                                                                                                                                                                                                                           |
 | OpenAI's name                                  | `audits/beal-385/Sanity.lean`, `beal_unfold`                                                                                                                                                                                             | `BealConjecture.bealConjecture`, the same fully qualified name as DeepMind's                                                                                                                                                                                                                                                                                                        |
-| Committers and ancestry | `gh api repos/google-deepmind/formal-conjectures/commits/a14440d1… --jq .commit.committer`, the same for `openai/math@d8a83e95`, and `gh api .../compare/a14440d1…...main` | `a14440d1`: committer `GitHub`, `2025-08-29T08:45:32Z`, signature verified; `d8a83e95`: committer `GitHub`, `2026-12-15T07:46:08Z`; `a14440d1` is `behind_by 0` of `main`, the default branch |
+| Committers and ancestry | `gh api repos/google-deepmind/formal-conjectures/commits/a14440d1… --jq .commit.committer`, the same for `openai/math@d8a83e95`, and `gh api .../compare/a14440d1…...main` | `a14440d1`: committer `GitHub`, `2025-08-29T08:45:32Z`, signature verified; `d8a83e95`: committer `GitHub`, `2026-12-15T07:46:08Z` (`git log --format=%cI` in the clone prints `2026-12-14T23:46:08-08:00`, and for `a14440d1` `2025-08-29T09:45:32+01:00`: offsets differ per commit); `a14440d1` is `behind_by 0` of `main`, the default branch |
 | OpenAI's challenge file | the run's `pristine/ComparatorChallenges/Beal.lean`, header and definition block | header `Copyright 2025 The Formal Conjectures Authors.` … `This file was modified.`; its `def bealConjecture : Prop :=` block is byte-identical to DeepMind's at `a14440d1` (cut by the R7 rule, both blocks hash to `95e8d3df8d6e7990a9e446af1c54f3bb07ce05b2f6f0787340910d4bfbfbbdbd`) |
 
 Populations: one DeepMind file over its 13-commit history, against the one Beal comparator; the helper-layer grep covers DeepMind's `03130077` (297 files) and, repeated on the pinned `a14440d1`, its 49 `FormalConjectures/Util` and `FormalConjectures/ForMathlib` files (one hit, `Answer.lean:42`, an elaborator for `answer(`, which the body does not use). The FLT comparator's statement is Mathlib's own `FermatLastTheorem` on both sides and is out of scope (N2).
@@ -52,12 +52,12 @@ The fetch step fetches each source as it fetches the audited repo: a fresh blobl
 
 ### C14: statement source
 
-C14 runs right after C1 and is gated on it, because C1 is what verifies the challenge file against its pinned hash. It reads only the source clone, the copied source file, the audited repo's clone and the challenge file C1 verified; it runs on the host, like C1, since it executes no code from either repository (only `git` and file reads). For each entry, in order, the first failure being the entry's reason:
+C14 is in `ALWAYS_FIRST`, right after C1, and is gated on C1 passing; `make audit-pins` runs it too, after C1, so checking a bumped pin costs seconds, not a C2-to-C4 build. It reads only the source clone, the copied source file, the audited repo's clone and one file under `pristine/`: the named comparator's challenge, which it re-hashes against that comparator's `challenge_sha256` itself rather than trusting C1's earlier read. It runs on the host, like C1, since it executes no code from either repository (only `git` and file reads). For each entry, in order, the first failure being the entry's reason:
 
 1. `sources/<index>.lean` hashes to `sha256`, else `fail` with reason `<path>: sha256 mismatch: expected <sha256>, got <actual>`.
 2. `git -C sources/<index> merge-base --is-ancestor <commit> refs/remotes/origin/HEAD` exits 0, else `fail` with reason `<path>: <commit[:8]> is not on the default branch of <repo>`. A commit GitHub serves only as a pull-request head fails here.
-3. The source commit's committer date (`git log -1 --format=%cI`) is earlier than the audited commit's committer date in the audited clone, else `fail` with reason `<path>: committed <source date> is not before the audited commit <audited date>`.
-4. The definition block is cut from each file by the same rule: from the start of the line containing `definition`, through each following line while it is non-empty and begins with a space. Exactly one occurrence in each file and a non-empty block, else `fail` with reason `<file>: definition not found` or `<file>: definition not unique`, where `<file>` is the source `path` or the challenge path.
+3. The source commit's committer time (`git log -1 --format=%ct`, seconds since the epoch) is earlier than the audited commit's in the audited clone, else `fail` with reason `<path>: committed <source date> is not before the audited commit <audited date>`. Every date C14 prints is that instant in UTC, as `YYYY-MM-DD`; `%cI` is not used, since it carries the committer's own offset (`2025-08-29T09:45:32+01:00` for the pin).
+4. The challenge, `pristine/<challenge>`, hashes to the comparator's `challenge_sha256`, else `fail` with reason `<challenge path>: sha256 mismatch: expected <challenge_sha256>, got <actual>`. The definition block is cut from each file by the same rule: from the start of the line containing `definition`, through each following line while it is non-empty and begins with a space. Exactly one occurrence in each file and a non-empty block, else `fail` with reason `<file>: definition not found` or `<file>: definition not unique`, where `<file>` is the source `path` or the challenge path.
 5. The two blocks are equal as bytes, else `fail` with reason `<path>: definition differs from <challenge path> at line <n>` (the first differing line of the block, counted from 1).
 
 A passing entry's detail is `statement text identical to <owner>/<name> @ <commit[:8]>, committed <YYYY-MM-DD> by <committer name>, before the audited commit (<YYYY-MM-DD>)`. C14 with no `statement_sources` passes with detail `no independent statement source`.
@@ -72,16 +72,16 @@ The block rule cuts at line boundaries and compares bytes, so a source that stat
 
 ## Testing
 
-Unit tests with the existing fake tools and fixture git repositories: a matching source passes with the full detail line; a hash mismatch (both digests in the reason), a commit only reachable from a non-default ref, a source committed after the audited commit, a missing and a duplicate definition in either file, and a one-byte difference (reason names the line) each fail with their reason; no sources passes with `no independent statement source`; the block rule stops at a blank line and at an unindented line; and one test reads the real `audits/beal-385/audit.json` and asserts the R11 entry, so dropping it cannot pass unnoticed. A real run is V1; V2 runs C14's own code on edited copies.
+Unit tests with the existing fake tools and fixture git repositories: a matching source passes with the full detail line; a hash mismatch (both digests in the reason), a commit only reachable from a non-default ref, a source committed after the audited commit, a missing and a duplicate definition in either file, and a one-byte difference (reason names the line) each fail with their reason; no sources passes with `no independent statement source`; the block rule stops at a blank line and at an unindented line; the date gate compares instants across commits with different UTC offsets (a source at `T05:00Z` against an audited commit at `T07:46Z` that `%cI` would write as the previous day at `-08:00`) and prints UTC dates; and one test reads the real `audits/beal-385/audit.json` and asserts the R11 entry, so dropping it cannot pass unnoticed. A real run is V1; V2 runs C14's own code on edited copies.
 
 ## Requirements
 
 - **R1.** `audit.json` accepts an optional `statement_sources` list whose entries each have exactly the fields `repo`, `commit`, `path`, `sha256`, `definition` and `comparator`; any other field, a missing field, a `repo` the audited `repo` field's validation refuses, a `commit` that is not 40 lowercase hex, a `sha256` that is not 64 lowercase hex, a `path` with an empty, `.` or `..` component, an empty `definition`, or a `comparator` that names no comparator in the file is a setup error (exit 3).
 - **R2.** The fetch step makes a blobless clone of each source's `repo` at `commit` into `<run>/sources/<index>/` (`<index>` counting entries from 0) with the same clone helper as the audited repo, and copies `git cat-file blob <commit>:<path>` to `<run>/sources/<index>.lean`; a failed clone or a missing blob is a setup error (exit 3); nothing is written outside the run directory.
-- **R3.** C14 runs immediately after C1, gated on C1 passing, runs no Lean and no code from either repository, and reads no file under `sol/` or `pristine/`.
+- **R3.** C14 is in `ALWAYS_FIRST` immediately after C1, gated on C1 passing, and `make audit-pins` runs C1 and then C14; C14 runs no Lean and no code from either repository, reads no file under `sol/`, and reads exactly one file under `pristine/`, the named comparator's challenge, failing with reason `<challenge path>: sha256 mismatch: expected <challenge_sha256>, got <actual>` when it does not hash to that comparator's `challenge_sha256`.
 - **R4.** C14 fails an entry with reason `<path>: sha256 mismatch: expected <sha256>, got <actual>` when `sources/<index>.lean` does not hash to its `sha256`.
 - **R5.** C14 fails an entry with reason `<path>: <first 8 hex of commit> is not on the default branch of <repo>` when `git merge-base --is-ancestor <commit> refs/remotes/origin/HEAD` in the source clone exits non-zero.
-- **R6.** C14 fails an entry with reason `<path>: committed <source date> is not before the audited commit <audited date>` unless the source commit's committer date (`%cI`) is strictly earlier than the audited commit's.
+- **R6.** C14 fails an entry with reason `<path>: committed <source date> is not before the audited commit <audited date>` unless the source commit's committer time (`git log -1 --format=%ct`) is strictly less than the audited commit's; every date C14 prints is that instant in UTC as `YYYY-MM-DD`.
 - **R7.** C14 cuts a definition block from the source file and from the named comparator's challenge file by one rule (from the start of the line containing `definition`, through each following line while it is non-empty and begins with a space) and fails with reason `<file>: definition not found` when `definition` does not occur or the block is empty and `<file>: definition not unique` when it occurs more than once, `<file>` being the source `path` or the challenge path.
 - **R8.** C14 fails an entry with reason `<path>: definition differs from <challenge path> at line <n>` when the two blocks differ as bytes, `<n>` being the first differing line counted from 1.
 - **R9.** A passing entry's detail is `statement text identical to <owner>/<name> @ <first 8 hex of commit>, committed <YYYY-MM-DD> by <committer name>, before the audited commit (<YYYY-MM-DD>)`; C14 with no entries passes with detail `no independent statement source`.
@@ -146,3 +146,33 @@ Disposition: Addressed (operator, 2026-12-17: "C14 choose 1"): byte comparison (
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A — C14 compares two pinned files byte for byte and two git facts; no judge, no arms.
+
+## Multi-Lens Review, round 3
+
+Reviewed at commit: `c0aff1e` (the byte-comparison design)
+
+### Goal-Fit
+
+Finding: worth building, the cheapest mechanism for the claim. R3 forbade reading `pristine/`, but the file C1 verifies is `pristine/ComparatorChallenges/Beal.lean`; `%cI` carries per-commit offsets, so string comparison and printed dates are wrong without normalisation. Probed: `origin/HEAD` exists in a blobless clone; `a14440d1` is an ancestor, the PR commit `a82c7876` is not (exit 1) though it checks out through promisor fetch.
+Assumption: no uncertain assumption found (V2's R5 arm depends on GitHub continuing to serve PR-head objects; a test-harness dependency, not a design one).
+Disposition: Addressed (operator, 2026-12-17: "looks good"): R3 reads exactly the challenge and re-hashes it; R6 compares `%ct` instants and prints UTC dates.
+
+### Ergonomics
+
+Finding: the same R3 contradiction; the spec did not place C14 in `ALWAYS_FIRST` or the prerequisites, so `CHECKS=C14` would still cost a C2-to-C4 run and `make audit-pins` never reached it; the `%cI` dates.
+Assumption: whether R3's `pristine/` ban was a real requirement or a leftover; it was a leftover of moving C14 to the host.
+Disposition: Addressed (operator, 2026-12-17: "looks good"): C14 joins `ALWAYS_FIRST` after C1 and `make audit-pins` runs C1 and C14 (R3).
+
+### Risk
+
+Finding: the same two defects (dates; R3). Probed clean: ancestry gate refuses PR and fork commits, tags are never consulted, clone hooks are only samples and `GIT_EXTRA_ENV` nulls global and system config, the pinned hash and single definition occurrence hold, no ADR-0007 conflict. C14's git calls may fetch lazily from the promisor remote, so C14 runs on the host but is not offline.
+Assumption: no uncertain assumption found after measuring the date offsets.
+Disposition: Addressed (operator, 2026-12-17: "looks good"): R6 and the date unit test.
+
+### Adversarial Spec Review (comparison/judge designs only)
+
+N/A — byte comparison of two pinned files and two git facts; no judge, no arms.
+
+### Stopping
+
+Round 3's findings were wording and plumbing in text round 2 wrote (which file C14 reads, how dates compare, where C14 sits in the check order), all three lenses converged on them, and each round removed mechanism (round 2 dropped the Lean pipeline). Both stop signals agree; no round 4.

@@ -3924,6 +3924,23 @@ class C4Tests(ExportCase):
         self.set_sanity(SANITY + "/- never closed\n")
         self.fails("comment")
 
+    def test_raw_strings_hide_commands(self) -> None:
+        text = (
+            SANITY
+            + 'def r1 : String := r#"example axiom "quoted" "#\ndef r2 := r"axiom"\n'
+        )
+        self.set_sanity(text)
+        self.assertEqual(self.c4().status, "pass")
+
+    def test_a_raw_string_has_no_escapes(self) -> None:
+        self.set_sanity(SANITY + 'def r1 := r"a\\"\naxiom bad : False\n')
+        self.fails("axiom")
+
+    def test_unterminated_string_names_the_file_once(self) -> None:
+        self.set_sanity(SANITY + 'def r1 := r#"open "\n')
+        result = self.fails("unterminated string literal")
+        self.assertEqual(result.reason.count("Sanity.lean"), 1)
+
     def test_timeout_is_an_error(self) -> None:
         timed_out = audit_external.Proc(
             rc=-9, out="", err="", peak_rss_kb=None, timed_out=True, signal=9
@@ -4074,6 +4091,12 @@ def build_script(modules: tuple[str, ...] = C5_MODULES, extra: str = "") -> str:
             f"mkdir -p {folder}; printf 'olean %s' {name} > {folder}/{leaf}.olean"
         )
         lines.append(f"printf 'ilean' > {folder}/{leaf}.ilean")
+        for suffix in ("olean.private", "olean.server"):
+            lines.append(f"printf 'x' > {folder}/{leaf}.{suffix}")
+        ir = f"{BUILD}/ir/{'/'.join(dirs)}"
+        lines.append(
+            f"mkdir -p {ir}; printf 'c' > {ir}/{leaf}.c; printf 'h' > {ir}/{leaf}.hash"
+        )
     return "\n".join(lines) + "\n" + extra
 
 
@@ -4161,7 +4184,7 @@ class C5Tests(SolCase):
     def test_clean_build_passes_with_counts(self) -> None:
         result = self.c5()
         self.assertEqual((result.status, result.reason), ("pass", ""))
-        self.assertEqual(result.counts, {"modules": 3, "files": 6})
+        self.assertEqual(result.counts, {"modules": 3, "files": 18})
 
     def test_command_and_writable_set(self) -> None:
         with mock.patch.object(
@@ -4190,6 +4213,24 @@ class C5Tests(SolCase):
         first = lines[0]
         digest = hashlib.sha256((self.build() / first[66:]).read_bytes()).hexdigest()
         self.assertEqual(first[:66], digest + "  ")
+
+    def test_private_and_server_oleans_are_not_modules(self) -> None:
+        extra = f"printf x > {BUILD}/lib/lean/Beal/Ghost.olean.private\n"
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(extra=extra)
+        self.assertEqual(self.c5().status, "pass")
+        listed = "".join(self.manifest())
+        self.assertIn("Ghost.olean.private", listed)
+
+    def test_recorded_bwrap_binds_only_the_build(self) -> None:
+        os.environ["FAKE_LOG"] = str(self.tmp / "bwrap.log")
+        write_exec(self.bin / "bwrap", FAKE_BWRAP)
+        self.c5()
+        argv = (self.tmp / "bwrap.log").read_text().splitlines()
+        binds = [v for v in flag_values(argv, "--bind") if "/.lake/" in v[1]]
+        self.assertEqual(
+            binds, [(f"{self.run_dir}/sol/.lake/build", "/w/sol/.lake/build")]
+        )
+        self.assertIn((str(self.run_dir), "/w"), flag_values(argv, "--ro-bind"))
 
     def test_detail_carries_the_manifest_hash(self) -> None:
         result = self.c5()
@@ -4299,6 +4340,12 @@ class VerifyManifestTests(SolCase):
         os.symlink("/etc/hostname", self.build() / "lib/lean/Beal/A.ilean")
         self.assertIn("symlink", self.verify() or "")
 
+    def test_a_duplicated_manifest_line_is_reported(self) -> None:
+        path = self.run_dir / "manifest.txt"
+        lines = path.read_text().splitlines()
+        path.write_text("\n".join([*lines, lines[0]]) + "\n")
+        self.assertIn("malformed", self.verify() or "")
+
     def test_a_missing_manifest_is_reported(self) -> None:
         (self.run_dir / "manifest.txt").unlink()
         self.assertIn("manifest.txt", self.verify() or "")
@@ -4383,7 +4430,48 @@ class C6Tests(SolCase):
     def test_unreadable_closure_file_is_an_error_not_a_fail(self) -> None:
         (self.run_dir / "sol" / "Beal" / "A.lean").unlink()
         result = audit_external.check_c6(self.ctx())
+        self.assertEqual((result.status, result.counts), ("error", {}))
+
+    def counts(self, text: str) -> dict[str, int]:
+        self.put("Beal.A", text)
+        return audit_external.check_c6(self.ctx()).counts
+
+    def test_raw_strings_hide_their_contents(self) -> None:
+        text = (
+            'def a := r"axiom sorry"\n'
+            'def b := r#"say "sorry" and unsafe"#\n'
+            'def c := r##"x "# sorry"##\n'
+            'def d := r"a\\"\n'
+            "axiom z : False\n"
+        )
+        counts = self.counts(text)
+        self.assertEqual(
+            (counts["axiom"], counts["sorry"], counts["unsafe"]), (1, 0, 0)
+        )
+
+    def test_an_identifier_ending_in_r_is_not_a_raw_string(self) -> None:
+        self.assertEqual(self.counts('def bar := bar"sorry"\n')["sorry"], 0)
+        self.assertEqual(self.counts("def r := 1\naxiom a : False\n")["axiom"], 1)
+
+    def test_unterminated_raw_string_is_an_error(self) -> None:
+        self.put("Beal.A", 'def a := r#"never closed "\n')
+        result = audit_external.check_c6(self.ctx())
         self.assertEqual(result.status, "error")
+        self.assertRegex(result.reason, "Beal.A: unterminated string literal")
+
+    def test_io_needs_a_word_boundary(self) -> None:
+        self.assertEqual(self.counts("def x := BaseIO.pure 1\n")["IO."], 0)
+
+    def test_decide_kernel_forms(self) -> None:
+        self.assertEqual(self.counts("by decide  +kernel\n")["decide +kernel"], 1)
+        self.assertEqual(self.counts("by decide +kernel\n")["decide +kernel"], 1)
+        text = "by decide (kernel := true)\n"
+        self.assertEqual(self.counts(text)["decide +kernel"], 1)
+        self.assertEqual(self.counts("by decide\n")["decide +kernel"], 0)
+
+    def test_builtin_initialize_counts_as_initialize(self) -> None:
+        text = "builtin_initialize x : Nat <- pure 0\ninitialize y : Nat <- pure 0\n"
+        self.assertEqual(self.counts(text)["initialize"], 2)
 
 
 if __name__ == "__main__":

@@ -1766,6 +1766,8 @@ PRINT_AXIOMS = re.compile(KEYWORD_EDGE + r"#print\s+axioms\s+(\S+)")
 DECLARED_THEOREM = re.compile(
     KEYWORD_EDGE + r"(?:theorem|lemma)\s+([^\s:({\[]+)(?![\w.'])"
 )
+RAW_OPEN = re.compile(r'r(?P<hashes>#*)"')
+RAW_BEFORE = re.compile(r"[\w'.]")
 CHAR_QUOTES = ("'\\\"'", "'\"'")
 
 
@@ -2175,6 +2177,9 @@ def _skipped_end(text: str, pos: int) -> int | None:
         return len(text) if end < 0 else end
     if text[pos] == '"':
         return _string_end(text, pos)
+    raw = RAW_OPEN.match(text, pos)
+    if raw is not None and not (pos and RAW_BEFORE.match(text[pos - 1])):
+        return _raw_string_end(text, raw.end(), raw["hashes"])
     return None
 
 
@@ -2195,6 +2200,15 @@ def _blank_comments_and_strings(text: str) -> str:
     return "".join(out)
 
 
+def _raw_string_end(text: str, pos: int, hashes: str) -> int:
+    """Index after the raw string whose opening quote ends at `pos`: no escapes, closed
+    by a quote followed by as many `#` as opened it."""
+    close = text.find('"' + hashes, pos)
+    if close < 0:
+        raise SetupError("unterminated string literal")
+    return close + 1 + len(hashes)
+
+
 def _string_end(text: str, pos: int) -> int:
     """Index after the string literal opening at `pos` (a backslash escapes one char)."""
     pos += 1
@@ -2205,7 +2219,7 @@ def _string_end(text: str, pos: int) -> int:
             return pos + 1
         else:
             pos += 1
-    raise SetupError("Sanity.lean has an unterminated string literal")
+    raise SetupError("unterminated string literal")
 
 
 def _sanity_text(ctx: Ctx) -> tuple[str, str]:
@@ -2320,7 +2334,10 @@ C6_TOKENS: tuple[str, ...] = (
 )
 C6_PATTERNS = {
     "IO.": re.compile(r"(?<![\w'])IO\."),
-    "decide +kernel": re.compile(r"(?<![\w'])decide\s+\+kernel(?![\w'])"),
+    "decide +kernel": re.compile(
+        r"(?<![\w'])decide\s*(?:\+kernel(?![\w'])|\(\s*kernel\s*:=\s*true\s*\))"
+    ),
+    "initialize": re.compile(r"(?<![\w'])(?:builtin_)?initialize(?![\w'])"),
 }
 
 
@@ -2468,7 +2485,7 @@ def check_c6(ctx: Ctx) -> CheckResult:
             for token, number in _scan_module(ctx, name).items():
                 totals[token] += number
     except (SetupError, OSError) as exc:
-        return _finish(("C6", "source scan"), started, str(exc), totals, "error")
+        return _finish(("C6", "source scan"), started, str(exc), {}, "error")
     return _finish(("C6", "source scan"), started, "", totals)
 
 

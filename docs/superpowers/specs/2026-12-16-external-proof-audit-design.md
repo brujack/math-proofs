@@ -305,6 +305,11 @@ Unit tests with fake tool binaries on `PATH`, no Lean:
 - **N6.** The audit never runs the standalone comparator, landrun or `lake comparator --paranoid`.
 - **N7.** No log of C5, C7, C9, C10 or C11 is committed.
 
+## Amendments
+
+- R19 -> Every sandboxed check runs in its own `systemd-run --user --scope -p MemoryAccounting=yes` unit; after bwrap exits, a host-side shell in that scope reads the scope's cgroup `memory.peak` and the `oom_kill` count from `memory.events`, and `results.json` records each check's `peak_rss_kb` from `memory.peak` (whole process tree, tmpfs included); `/usr/bin/time` is not used. — audited code can forge a figure measured inside the sandbox (it replaced `/tmp/time.txt` and turned 300 MB into 3 kB, 5 of 5 runs); a user scope's `memory.peak` read on the host measured 322,588,672 bytes for the same 300 MB child (operator, 2026-12-17)
+- N5 -> No recorded file contains the operator's home path or the machine's hostname. — bwrap cannot hide bind sources in `/proc/self/mountinfo` without privilege, so host paths stay visible inside the sandbox; the guarantee is that no text audited code chooses is ever published (R20) (operator, 2026-12-17)
+
 ## Multi-Lens Review
 
 Reviewed at commit: `5038a55` (spec as first committed; round 1, four independent reviewers)

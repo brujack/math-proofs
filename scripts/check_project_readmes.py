@@ -21,6 +21,7 @@ Standard library only.
 
 import argparse
 import bisect
+import fnmatch
 import json
 import logging
 import os
@@ -264,6 +265,9 @@ MATHLIB_REV_RE = re.compile(r"[0-9a-f]{40}")
 # orphan rule: the fixtures hold deliberate probes and CheckProofs.lean is the gate's own.
 ORPHAN_EXEMPT_PREFIX = "tests/fixtures/"
 ORPHAN_EXEMPT_FILES = frozenset({"scripts/CheckProofs.lean"})
+# An external audit's sanity file is checked by `make audit` (C4), never by a library
+# build. Exactly one directory level between `audits/` and the file.
+ORPHAN_EXEMPT_GLOB = "audits/*/Sanity.lean"
 
 
 def _lib_findings(
@@ -707,6 +711,13 @@ def _plain_identifier_findings(root: Path, libs: list[tuple[str, str]]) -> list[
     return findings
 
 
+def _is_audit_sanity(path: str) -> bool:
+    """`fnmatch`'s `*` crosses `/`, so the segment count is checked as well."""
+    return path.count("/") == ORPHAN_EXEMPT_GLOB.count("/") and fnmatch.fnmatchcase(
+        path, ORPHAN_EXEMPT_GLOB
+    )
+
+
 def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     challenges = challenge_names(libs)
     return [
@@ -715,6 +726,7 @@ def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
         for path in _tracked_lean_files(root)
         if not path.startswith(ORPHAN_EXEMPT_PREFIX)
         and path not in ORPHAN_EXEMPT_FILES
+        and not _is_audit_sanity(path)
         and not any(_in_library(path, lib, src, challenges) for lib, src in libs)
     ]
 

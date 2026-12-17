@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -158,6 +158,40 @@ check-proofs:
 .NOTPARALLEL:
 fidelity:
 	$(NOGIT) bash scripts/fidelity.sh . $(LIB)
+
+# External proof audits (spec 2026-12-16-external-proof-audit-design). A missing FAMILY or
+# RUN is refused before anything runs. CHECKS and JOBS reach the tool only when set, and
+# every value is quoted so the shell never parses it.
+audit:
+	@[[ -n '$(FAMILY)' ]] || { printf 'make audit: FAMILY=<family> is required (e.g. FAMILY=beal-385)\n' >&2; exit 1; }
+	$(NOGIT) python3 scripts/audit_external.py --family '$(FAMILY)'$(if $(CHECKS), --checks '$(CHECKS)')$(if $(JOBS), --jobs $(JOBS))
+
+audit-pins:
+	@[[ -n '$(FAMILY)' ]] || { printf 'make audit-pins: FAMILY=<family> is required (e.g. FAMILY=beal-385)\n' >&2; exit 1; }
+	$(NOGIT) python3 scripts/audit_external.py --pins --family '$(FAMILY)'
+
+audit-record:
+	@[[ -n '$(RUN)' ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }
+	$(NOGIT) python3 scripts/audit_external.py --record '$(RUN)'
+
+audit-site:
+	$(NOGIT) python3 scripts/render_audit_site.py publish
+
+# Run directories are <AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>. The stamps sort
+# lexically, so the newest three per family are the last three. Every family is pruned.
+AUDIT_CACHE ?= $(HOME)/.cache/math-proofs
+audit-prune:
+	@runs_root='$(AUDIT_CACHE)/audit/runs'; \
+	if [[ ! -d "$$runs_root" ]]; then printf 'audit-prune: %s does not exist, nothing to prune\n' "$$runs_root"; exit 0; fi; \
+	for family_dir in "$$runs_root"/*/; do \
+		[[ -d "$$family_dir" ]] || continue; \
+		mapfile -t old < <(find "$$family_dir" -mindepth 1 -maxdepth 1 -type d | sort -r | tail -n +4); \
+		for run in "$${old[@]}"; do \
+			[[ -n "$$run" ]] || continue; \
+			printf 'audit-prune: deleting %s\n' "$$run"; \
+			rm -rf -- "$$run" || exit 1; \
+		done; \
+	done
 
 test: lint test-hooks test-python fidelity build check-proofs
 

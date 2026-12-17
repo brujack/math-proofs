@@ -1634,6 +1634,30 @@ class OrphanTests(StructureCase):
         self.track("scripts/CheckProofs.lean")
         self.assertEqual(self.findings(), [])
 
+    def test_audit_sanity_file_is_exempt(self) -> None:
+        self.project("euclid")
+        self.write("audits/x/Sanity.lean")
+        self.track("audits/x/Sanity.lean")
+        self.assertEqual(self.findings(), [])
+
+    def test_other_audit_lean_fails(self) -> None:
+        self.project("euclid")
+        self.write("audits/x/Other.lean")
+        self.track("audits/x/Other.lean")
+        self.assertIn(self.orphan("audits/x/Other.lean"), self.findings())
+
+    def test_nested_audit_sanity_fails(self) -> None:
+        self.project("euclid")
+        self.write("audits/x/y/Sanity.lean")
+        self.track("audits/x/y/Sanity.lean")
+        self.assertIn(self.orphan("audits/x/y/Sanity.lean"), self.findings())
+
+    def test_audit_sanity_outside_audits_fails(self) -> None:
+        self.project("euclid")
+        self.write("docs/x/Sanity.lean")
+        self.track("docs/x/Sanity.lean")
+        self.assertIn(self.orphan("docs/x/Sanity.lean"), self.findings())
+
     def test_other_script_lean_fails(self) -> None:
         self.project("euclid")
         self.write("scripts/Other.lean")

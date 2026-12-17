@@ -8282,5 +8282,96 @@ class PinsCliTests(PinsCase):
         self.assertEqual(self.main("--pins")[0], 0)
 
 
+class MakeTargetTests(unittest.TestCase):
+    """The audit make targets exist, pass the right flags and refuse missing input."""
+
+    def make(
+        self, *args: str, env: dict[str, str] | None = None
+    ) -> tuple[int, str, str]:
+        done = subprocess.run(
+            ["make", "-s", *args],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, **(env or {})},
+        )
+        return done.returncode, done.stdout, done.stderr
+
+    def test_all_targets_are_phony(self) -> None:
+        text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        phony = next(line for line in text.splitlines() if line.startswith(".PHONY"))
+        for target in (
+            "audit",
+            "audit-pins",
+            "audit-record",
+            "audit-site",
+            "audit-prune",
+        ):
+            self.assertIn(f" {target}", phony + " ")
+
+    def test_audit_passes_family_only_by_default(self) -> None:
+        rc, out, _ = self.make("-n", "audit", "FAMILY=beal-385")
+        self.assertEqual(rc, 0)
+        self.assertIn("scripts/audit_external.py --family 'beal-385'", out)
+        self.assertNotIn("--checks", out)
+        self.assertNotIn("--jobs", out)
+
+    def test_audit_passes_checks_and_jobs_when_set(self) -> None:
+        rc, out, _ = self.make("-n", "audit", "FAMILY=beal-385", "CHECKS=C4", "JOBS=2")
+        self.assertEqual(rc, 0)
+        self.assertIn("--family 'beal-385' --checks 'C4' --jobs 2", out)
+
+    def test_audit_pins_passes_pins_and_family(self) -> None:
+        rc, out, _ = self.make("-n", "audit-pins", "FAMILY=beal-385")
+        self.assertEqual(rc, 0)
+        self.assertIn("scripts/audit_external.py --pins --family 'beal-385'", out)
+
+    def test_audit_record_passes_run(self) -> None:
+        rc, out, _ = self.make("-n", "audit-record", "RUN=/some/run")
+        self.assertEqual(rc, 0)
+        self.assertIn("scripts/audit_external.py --record '/some/run'", out)
+
+    def test_audit_site_publishes(self) -> None:
+        rc, out, _ = self.make("-n", "audit-site")
+        self.assertEqual(rc, 0)
+        self.assertIn("scripts/render_audit_site.py publish", out)
+
+    def test_missing_family_or_run_is_refused(self) -> None:
+        for target, name in (
+            ("audit", "FAMILY"),
+            ("audit-pins", "FAMILY"),
+            ("audit-record", "RUN"),
+        ):
+            with self.subTest(target=target):
+                rc, out, err = self.make(target)
+                self.assertEqual(rc, 2)  # make's status for a failed recipe
+                self.assertEqual(out, "")
+                self.assertIn(f"{name}=", err)
+
+    def test_prune_keeps_newest_three_per_family(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp) / "audit" / "runs"
+            stamps = [f"2026121{day}T000000Z" for day in range(1, 6)]
+            for family in ("a-1", "b-2"):
+                for stamp in stamps:
+                    (runs / family / stamp).mkdir(parents=True)
+            rc, out, err = self.make("audit-prune", env={"AUDIT_CACHE": tmp})
+            kept = {
+                family: sorted(p.name for p in (runs / family).iterdir())
+                for family in ("a-1", "b-2")
+            }
+        self.assertEqual((rc, err), (0, ""))
+        for names in kept.values():
+            self.assertEqual(names, stamps[2:])
+        self.assertIn(str(runs / "a-1" / stamps[0]), out)
+        self.assertNotIn(stamps[4], out)
+
+    def test_prune_without_a_cache_is_a_no_op(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, _, err = self.make("audit-prune", env={"AUDIT_CACHE": tmp})
+        self.assertEqual((rc, err), (0, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

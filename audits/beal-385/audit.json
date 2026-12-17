@@ -48,5 +48,20 @@
     }
   ],
   "sanity": "audits/beal-385/Sanity.lean",
-  "sanity_theorems": []
+  "sanity_theorems": [
+    "beal_unfold",
+    "beal_instance",
+    "beal_needs_x",
+    "beal_needs_y",
+    "beal_needs_z",
+    "beal_needs_A",
+    "beal_needs_B",
+    "beal_C_redundant",
+    "flt_unfold",
+    "flt_type",
+    "flt_needs_n",
+    "flt_needs_a",
+    "flt_needs_b",
+    "flt_c_redundant"
+  ]
 }

@@ -25,6 +25,8 @@ worker/                the Lean worker (ADR-0006): lean_worker.py, pipeline.py, 
 scripts/worker_client.py  the worker's client (health, check, prove, selftest)
 scripts/verify_prove_journal.py  checks prove evidence against the worker's journal (spec 2026-12-11-fib-qwen4)
 scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (make lint-workflows)
+audits/                reviewed inputs of external proof audits: <family>/audit.json, Sanity.lean and the targets files; tools.json and patches/
+scripts/audit_external.py  the external-proof audit tool (make audit); scripts/render_audit_site.py renders and publishes the audit site (make audit-site)
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
@@ -53,6 +55,11 @@ make test-python     # unittest discover over tests/, GIT_* stripped [PY_SHARD=<
 make build           # lake exe cache get (when the manifest has mathlib), then lake build --wfail [LIB=<Lib>]
 make fidelity        # the statement-fidelity gate: each project proves exactly its reviewed challenge, via lake comparator in bwrap [LIB=<Lib>]
 make check-proofs    # the integrity gate: stage 1, build, then replay, axioms and syntax of every module [LIB=<Lib>]
+make audit           # audit an external Lean repo: FAMILY=<family> [CHECKS=C1,C4] [JOBS=n]; results land under ~/.cache/math-proofs/audit/runs/
+make audit-pins      # S0, fetch and closure only: FAMILY=<family>
+make audit-record    # record a finished run into docs/audits/: RUN=<run directory>
+make audit-site      # publish the audit site to gh-pages from origin/master
+make audit-prune     # keep the newest three run directories per family
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs (.NOTPARALLEL)
 ```
 

@@ -795,11 +795,10 @@ class StdlibOnlyTests(unittest.TestCase):
         return roots
 
     def test_scripts_import_only_stdlib(self) -> None:
-        self.assertTrue(SCRIPT.is_file())
         renderer = SCRIPTS / "render_audit_site.py"
+        self.assertTrue(SCRIPT.is_file())
+        self.assertTrue(renderer.is_file())
         for path in (SCRIPT, renderer):
-            if path == renderer and not path.exists():
-                continue  # the renderer arrives in Task 12
             with self.subTest(script=path.name):
                 self.assertLessEqual(
                     self.imported_roots(path), set(sys.stdlib_module_names)

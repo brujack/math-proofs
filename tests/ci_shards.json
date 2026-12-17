@@ -32,6 +32,7 @@
     "test_make_test_hooks.py",
     "test_pre_push_plan.py",
     "test_project_readmes.py",
+    "test_render_audit_site.py",
     "test_render_project_files.py",
     "test_root_pyright_scope.py",
     "test_verify_prove_journal.py",

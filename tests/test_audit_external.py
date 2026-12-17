@@ -2702,6 +2702,10 @@ GOOD_CHALLENGE = (
 FAKE_STATUS_GIT = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_STATUS_LOG"
 printf 'CFG %s %s\\n' "$GIT_CONFIG_NOSYSTEM" "$GIT_CONFIG_GLOBAL" >> "$FAKE_STATUS_LOG"
+[ -n "$FAKE_STATUS_SLEEP" ] && sleep "$FAKE_STATUS_SLEEP"
+case "$*" in
+*rev-parse*) cat "$2/.head"; exit 0 ;;
+esac
 printf '%s' "${FAKE_STATUS_OUT:-}"
 exit "${FAKE_STATUS_RC:-0}"
 """
@@ -2790,7 +2794,7 @@ class C1Tests(WorkspaceCase):
 
     def test_an_oai_import_in_the_challenge_fails(self) -> None:
         self.set_challenge("import OAI.Foo\n\ntheorem A.thm : True := sorry\n")
-        self.reject(r"T: challenge imports OAI\.Foo")
+        self.reject(r"T: ComparatorChallenges/T\.lean: imports OAI\.Foo")
 
     def test_an_unparsable_header_fails(self) -> None:
         self.set_challenge("prelude\n")
@@ -2800,25 +2804,25 @@ class C1Tests(WorkspaceCase):
         doc = good_config()
         doc["theorem_names"] = ["A.thm", "A.extra"]
         self.set_config(doc)
-        self.reject(r"T: theorem_names")
+        self.reject(r"T: ComparatorChallenges/T\.json: theorem_names")
 
     def test_a_non_empty_definition_names_fails(self) -> None:
         doc = good_config()
         doc["definition_names"] = ["A.def"]
         self.set_config(doc)
-        self.reject(r"T: definition_names")
+        self.reject(r"T: ComparatorChallenges/T\.json: definition_names")
 
     def test_an_extra_permitted_axiom_fails(self) -> None:
         doc = good_config()
         doc["permitted_axioms"] = ["propext", "sorryAx"]
         self.set_config(doc)
-        self.reject(r"T: permitted_axioms .*sorryAx")
+        self.reject(r"T: ComparatorChallenges/T\.json: permitted_axioms .*sorryAx")
 
     def test_an_external_kernels_key_fails(self) -> None:
         doc = good_config()
         doc["external_kernels"] = []
         self.set_config(doc)
-        self.reject(r"T: external_kernels")
+        self.reject(r"T: ComparatorChallenges/T\.json: external_kernels")
 
     def test_enable_nanoda_true_fails_but_false_passes(self) -> None:
         doc = good_config()
@@ -2827,11 +2831,71 @@ class C1Tests(WorkspaceCase):
         self.assertEqual(self.c1().status, "pass")
         doc["enable_nanoda"] = True
         self.set_config(doc)
-        self.reject(r"T: enable_nanoda")
+        self.reject(r"T: ComparatorChallenges/T\.json: enable_nanoda")
 
     def test_a_config_that_is_not_a_json_object_fails(self) -> None:
         (self.pristine / "ComparatorChallenges" / "T.json").write_text("[1]")
-        self.reject(r"T: config is not a JSON object")
+        self.reject(r"T: ComparatorChallenges/T\.json: config is not a JSON object")
+
+    def test_definition_names_absent_or_null_means_empty(self) -> None:
+        doc = good_config()
+        del doc["definition_names"]
+        self.set_config(doc)
+        self.assertEqual(self.c1().status, "pass")
+        doc["definition_names"] = None
+        self.set_config(doc)
+        self.assertEqual(self.c1().status, "pass")
+
+    def test_definition_names_with_a_bad_shape_or_entries_fails(self) -> None:
+        for value in ([1], ["x"], "x", {}):
+            with self.subTest(value=value):
+                doc = good_config()
+                doc["definition_names"] = value
+                self.set_config(doc)
+                self.reject(r"T: ComparatorChallenges/T\.json: definition_names")
+
+    def test_a_foreign_import_after_a_mathlib_import_fails(self) -> None:
+        self.set_challenge(
+            "import Mathlib\nimport OAI.Foo\n\ntheorem A.thm : True := sorry\n"
+        )
+        self.reject(r"T: ComparatorChallenges/T\.lean: imports OAI\.Foo")
+
+    def test_the_import_rule_is_an_allow_list(self) -> None:
+        self.set_challenge(
+            "import Batteries.Data.List\n\ntheorem A.thm : True := sorry\n"
+        )
+        self.reject(r"T: ComparatorChallenges/T\.lean: imports Batteries\.Data\.List")
+
+    def test_module_system_import_forms_are_checked(self) -> None:
+        for form in (
+            "public import OAI.Foo",
+            "meta import OAI.Foo",
+            "import all OAI.Foo",
+            "public meta import OAI.Foo",
+        ):
+            with self.subTest(form=form):
+                self.set_challenge(f"module\n{form}\n\ntheorem A.thm : True := sorry\n")
+                self.reject(r"T: ComparatorChallenges/T\.lean: imports OAI\.Foo")
+
+    def test_only_the_second_comparator_bad_names_it(self) -> None:
+        folder = self.pristine / "ComparatorChallenges"
+        (folder / "U.json").write_text(json.dumps(good_config()), encoding="utf-8")
+        (folder / "U.lean").write_text("import OAI.Foo\n", encoding="utf-8")
+
+        def cmp(name: str) -> Any:
+            return audit_external.Comparator(
+                name=name,
+                config=f"ComparatorChallenges/{name}.json",
+                challenge=f"ComparatorChallenges/{name}.lean",
+                config_sha256=self.sha(f"{name}.json"),
+                challenge_sha256=self.sha(f"{name}.lean"),
+                theorem_names=("A.thm",),
+            )
+
+        cfg = dataclasses.replace(self.cfg, comparators=(cmp("T"), cmp("U")))
+        result = audit_external.check_c1(self.ctx(cfg=cfg))
+        self.assertEqual(result.status, "fail")
+        self.assertRegex(result.reason, r"^U: ")
 
     def test_an_unpinned_hash_fails_closed(self) -> None:
         self.reject(r"T: config .*no pinned", config_sha256=None)
@@ -2852,6 +2916,8 @@ class C2Tests(WorkspaceCase):
         self.cfg = dataclasses.replace(self.cfg, mathlib_packages=9)
         self.revs = {n: f"{i:040x}" for i, n in enumerate(self.names)}
         self.install(self.names)
+        for name in self.names:
+            self.set_head(name, self.revs[name])
         self.write_manifest(self.pristine, self.revs)
         self.write_manifest(
             self.run_dir / "src" / "lean", {**self.revs, "extra": "f" * 40}
@@ -2861,6 +2927,10 @@ class C2Tests(WorkspaceCase):
         root.mkdir(parents=True, exist_ok=True)
         doc = {"packages": [{"name": n, "rev": r} for n, r in revs.items()]}
         (root / "lake-manifest.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    def set_head(self, name: str, rev: str) -> None:
+        pkg = self.pristine / ".lake" / "packages" / name
+        (pkg / ".head").write_text(rev + "\n", encoding="utf-8")
 
     def install(self, names: list[str]) -> None:
         for name in names:
@@ -2928,6 +2998,34 @@ class C2Tests(WorkspaceCase):
     def test_a_package_without_a_git_dir_fails(self) -> None:
         shutil.rmtree(self.pristine / ".lake" / "packages" / "p2" / ".git")
         self.reject(r"p2: .*not a git checkout")
+
+    def test_a_checked_out_head_that_differs_from_the_manifest_fails(self) -> None:
+        self.set_head("p4", "d" * 40)
+        self.reject(r"p4: HEAD d{40} differs from the audited manifest's")
+
+    def test_git_absent_from_path_is_an_error_not_a_fail(self) -> None:
+        empty = self.tmp / "nogit"
+        empty.mkdir()
+        os.environ["PATH"] = str(empty)
+        result = self.c2()
+        self.assertEqual(result.status, "error")
+        self.assertRegex(result.reason, r"git: cannot start")
+
+    def test_a_git_that_times_out_is_an_error_not_a_fail(self) -> None:
+        os.environ["FAKE_STATUS_SLEEP"] = "5"
+        self.addCleanup(os.environ.pop, "FAKE_STATUS_SLEEP", None)
+        with mock.patch.object(audit_external, "NET_TIMEOUT", 0.3):
+            result = self.c2()
+        self.assertEqual(result.status, "error")
+        self.assertRegex(result.reason, r"timed out")
+
+    def test_an_unreadable_build_subtree_is_an_error_not_a_fail(self) -> None:
+        locked = self.pristine / ".lake" / "packages" / "p0" / ".lake" / "build" / "lib"
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        result = self.c2()
+        self.assertEqual(result.status, "error")
+        self.assertRegex(result.reason, r"Permission denied")
 
     def test_an_empty_listing_fails(self) -> None:
         for name in self.names:

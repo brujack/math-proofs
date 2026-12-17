@@ -107,6 +107,10 @@ class SetupError(Exception):
     """The fetched source tree cannot be audited (R4)."""
 
 
+class ToolError(SetupError):
+    """A tool could not start or timed out: no judgment was reached (R18)."""
+
+
 @dataclass(frozen=True)
 class Comparator:
     name: str
@@ -1294,11 +1298,12 @@ def _outside(
     try:
         proc = run(argv, timeout=NET_TIMEOUT, cwd=cwd, env=_git_free_env(extra_env))
     except OSError as exc:
-        raise SetupError(f"{argv[0]}: cannot start: {exc.strerror}") from exc
-    if proc.timed_out or proc.rc != 0:
-        why = "timed out" if proc.timed_out else f"exited {proc.rc}"
-        tail = proc.err.strip()[-300:]
-        raise SetupError(f"{shlex.join(argv[:4])}: {why}: {tail}")
+        raise ToolError(f"{argv[0]}: cannot start: {exc.strerror}") from exc
+    tail = proc.err.strip()[-300:]
+    if proc.timed_out:
+        raise ToolError(f"{shlex.join(argv[:4])}: timed out: {tail}")
+    if proc.rc != 0:
+        raise SetupError(f"{shlex.join(argv[:4])}: exited {proc.rc}: {tail}")
     return proc
 
 
@@ -1522,12 +1527,16 @@ PACKAGES_DIR = (".lake", "packages")
 
 
 def _finish(
-    check: tuple[str, str], started: float, reason: str, counts: dict[str, int]
+    check: tuple[str, str],
+    started: float,
+    reason: str,
+    counts: dict[str, int],
+    status: str = "fail",
 ) -> CheckResult:
     return CheckResult(
         id=check[0],
         name=check[1],
-        status="fail" if reason else "pass",
+        status=status if reason else "pass",
         seconds=time.monotonic() - started,
         peak_rss_kb=None,
         counts=counts,
@@ -1571,8 +1580,10 @@ def _config_object(data: bytes) -> dict[str, Any]:
     return doc
 
 
-def _string_list(doc: dict[str, Any], key: str) -> list[str]:
+def _string_list(doc: dict[str, Any], key: str, *, optional: bool = False) -> list[str]:
     value = doc.get(key)
+    if optional and value is None:
+        return []
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise SetupError(f"{key} is missing or not a list of strings")
     return value
@@ -1581,7 +1592,7 @@ def _string_list(doc: dict[str, Any], key: str) -> list[str]:
 def _config_rules(doc: dict[str, Any], cmp: Comparator) -> None:
     if _string_list(doc, "theorem_names") != list(cmp.theorem_names):
         raise SetupError("theorem_names differs from the pin")
-    if _string_list(doc, "definition_names"):
+    if _string_list(doc, "definition_names", optional=True):
         raise SetupError("definition_names is not empty")
     extra = sorted(set(_string_list(doc, "permitted_axioms")) - PERMITTED_AXIOMS)
     if extra:
@@ -1599,8 +1610,11 @@ def _c1_comparator(pristine: Path, cmp: Comparator) -> None:
     config = _pinned_bytes(pristine, cmp.config, "config", cmp.config_sha256)
     foreign = _challenge_imports(challenge)
     if foreign is not None:
-        raise SetupError(f"challenge imports {foreign}")
-    _config_rules(_config_object(config), cmp)
+        raise SetupError(f"{cmp.challenge}: imports {foreign}")
+    try:
+        _config_rules(_config_object(config), cmp)
+    except SetupError as exc:
+        raise SetupError(f"{cmp.config}: {exc}") from exc
 
 
 def check_c1(ctx: Ctx) -> CheckResult:
@@ -1617,12 +1631,18 @@ def check_c1(ctx: Ctx) -> CheckResult:
     return _finish(("C1", "challenge pins and rules"), started, reason, {})
 
 
+def _raise_walk_error(exc: OSError) -> None:
+    raise exc
+
+
 def build_listing(pristine: Path) -> str:
     """Sorted `path<TAB>size<TAB>mtime_ns` of every file under each package's build."""
     lines: list[str] = []
     packages = pristine.joinpath(*PACKAGES_DIR)
     for build in sorted(packages.glob("*/.lake/build")):
-        for top, dirs, files in os.walk(build, followlinks=False):
+        for top, dirs, files in os.walk(
+            build, followlinks=False, onerror=_raise_walk_error
+        ):
             for name in (*dirs, *files):
                 path = Path(top) / name
                 info = path.lstat()
@@ -1651,7 +1671,7 @@ def _package_dirs(pristine: Path) -> list[Path]:
         ) from exc
 
 
-def _c2_revs(ctx: Ctx, names: list[str]) -> None:
+def _c2_revs(ctx: Ctx, names: list[str]) -> dict[str, str]:
     pristine = _manifest_revs(ctx.run_dir / "pristine", "pristine")
     audited = _manifest_revs(src_root(ctx), "audited")
     for name in names:
@@ -1663,17 +1683,30 @@ def _c2_revs(ctx: Ctx, names: list[str]) -> None:
             raise SetupError(
                 f"{name}: rev {pristine[name]} differs from the audited manifest's"
             )
+    return {name: audited[name] for name in names}
 
 
-def _c2_clean(pkg: Path) -> None:
+def _c2_git(pkg: Path, *args: str) -> str:
+    """Run git in a package; a ToolError passes through, a non-zero exit is a SetupError."""
+    try:
+        return _git(pkg, *args).out
+    except ToolError:
+        raise
+    except SetupError as exc:
+        raise SetupError(f"{pkg.name}: git {args[0]} failed: {exc}") from exc
+
+
+def _c2_package(pkg: Path, audited_rev: str) -> None:
+    """The package is a clean git checkout of the audited manifest's rev."""
     if pkg.is_symlink() or not (pkg / ".git").exists():
         raise SetupError(f"{pkg.name}: not a git checkout")
-    try:
-        proc = _git(pkg, "status", "--porcelain")
-    except SetupError as exc:
-        raise SetupError(f"{pkg.name}: git status failed: {exc}") from exc
-    if proc.out.strip():
+    if _c2_git(pkg, "status", "--porcelain").strip():
         raise SetupError(f"{pkg.name}: working tree is not clean")
+    head = _c2_git(pkg, "rev-parse", "HEAD").strip()
+    if head != audited_rev:
+        raise SetupError(
+            f"{pkg.name}: HEAD {head} differs from the audited manifest's {audited_rev}"
+        )
 
 
 def _c2_rules(ctx: Ctx) -> int:
@@ -1684,9 +1717,9 @@ def _c2_rules(ctx: Ctx) -> int:
     dirs = _package_dirs(pristine)
     if len(dirs) != expected:
         raise SetupError(f"{len(dirs)} packages, expected {expected}")
-    _c2_revs(ctx, [d.name for d in dirs])
+    revs = _c2_revs(ctx, [d.name for d in dirs])
     for pkg in dirs:
-        _c2_clean(pkg)
+        _c2_package(pkg, revs[pkg.name])
     ctx.pristine_listing = build_listing(pristine)
     if not ctx.pristine_listing:
         raise SetupError("package build listing is empty")
@@ -1696,12 +1729,15 @@ def _c2_rules(ctx: Ctx) -> int:
 def check_c2(ctx: Ctx) -> CheckResult:
     """C2 (R9): pristine Mathlib has the audited packages, clean, with a build to compare."""
     started = time.monotonic()
-    reason, count = "", 0
+    reason, count, status = "", 0, "fail"
     try:
         count = _c2_rules(ctx)
+    except (ToolError, OSError) as exc:
+        reason, status = str(exc), "error"
     except SetupError as exc:
         reason = str(exc)
-    return _finish(("C2", "pristine Mathlib"), started, reason, {"packages": count})
+    check = ("C2", "pristine Mathlib")
+    return _finish(check, started, reason, {"packages": count}, status)
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

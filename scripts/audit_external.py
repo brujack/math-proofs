@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import errno
+import hashlib
 import itertools
 import json
 import os
@@ -618,15 +620,21 @@ def _read_fd(path: Path, rel: str) -> bytes:
         os.close(fd)
 
 
-def _read_source(src_root: Path, parts: list[str]) -> str:
-    """Read a module file, refusing symlinks, non-regular files and oversize files."""
-    names = [*parts[:-1], parts[-1] + ".lean"]
+def _read_bytes(root: Path, names: list[str]) -> bytes:
+    """Read a file below root, refusing symlinks, non-regular files and oversize files."""
     rel = "/".join(names)
-    current = src_root
+    current = root
     for part in names[:-1]:
         current = current / part
         _lstat_dir(current, rel)
-    data = _read_fd(current / names[-1], rel)
+    return _read_fd(current / names[-1], rel)
+
+
+def _read_source(src_root: Path, parts: list[str]) -> str:
+    """Read a module file as UTF-8 text through `_read_bytes`."""
+    names = [*parts[:-1], parts[-1] + ".lean"]
+    rel = "/".join(names)
+    data = _read_bytes(src_root, names)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -828,6 +836,7 @@ def run(
     timeout: float,
     cwd: Path | None = None,
     pass_fds: tuple[int, ...] = (),
+    env: dict[str, str] | None = None,
 ) -> Proc:
     """Run argv in its own session; output goes to files and is bounded on read.
 
@@ -837,6 +846,7 @@ def run(
         child = subprocess.Popen(
             argv,
             cwd=cwd,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=out_file,
             stderr=err_file,
@@ -1144,6 +1154,341 @@ def check_s0(ctx: S0Context) -> CheckResult:
         detail="; ".join([*failures, *([error] if error else [])]),
         reason=failures[0] if failures else error,
     )
+
+
+# --- Workspace (R2, R8) and pinned tool builds (R14) ---------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+GIT_EXTRA_ENV = {"GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
+NET_TIMEOUT = 3600.0
+BUILD_TIMEOUT = 7200.0
+MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
+LAKEFILE = "lakefile.toml"
+CHALLENGE_LIB = "ComparatorChallenges"
+SOLUTION_LIB = "AuditSolution"
+PACKAGE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", re.ASCII)
+STAMP = ".built"
+HASH_CHUNK = 1 << 20
+PRISTINE_MOUNTS = (
+    "pristine/.lake/build",
+    "pristine/.lake/config",
+    "exports/challenge",
+    "exports/solution",
+    "cmp",
+)
+SOL_MOUNTS = ("sol/.lake/build", "sol/.lake/config", "sol/.lake/packages")
+
+
+@dataclass
+class Ctx:
+    cfg: AuditConfig
+    run_dir: Path
+    cache_root: Path
+    tools: dict[str, Path]
+    closure: dict[str, Header]
+    results: list[CheckResult]
+    jobs: int | None
+    timeout_scale: float
+    pins: ToolPins | None = None
+    repo_root: Path = REPO_ROOT
+    elan_dir: Path | None = None
+    scope: bool = True
+
+
+def new_run_dir(
+    cache_root: Path, family: str, now: datetime.datetime | None = None
+) -> Path:
+    """Create `audit/runs/<family>/<UTC stamp>` under cache_root; refuse an existing one."""
+    moment = now or datetime.datetime.now(datetime.timezone.utc)
+    stamp = moment.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = cache_root / "audit" / "runs" / family / stamp
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir()
+    except FileExistsError as exc:
+        raise SetupError(f"run directory {stamp} already exists") from exc
+    return path
+
+
+def _toml_string(text: str) -> str:
+    out = ['"']
+    for ch in text:
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _toml_value(value: bool | int | str | Sequence[str]) -> str:
+    """The generated lakefiles' only value types: bool, int, string, list of strings."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return _toml_string(value)
+    return "[" + ", ".join(_toml_string(item) for item in value) + "]"
+
+
+def _toolchain(cfg: AuditConfig) -> str:
+    if cfg.toolchain is None:
+        raise SetupError("audit.json has no toolchain")
+    return cfg.toolchain
+
+
+def _lakefile_text(cfg: AuditConfig, name: str, lib: str, glob: str) -> str:
+    """Our own lakefile.toml: one mathlib require, the config's leanOptions, one library."""
+    if cfg.mathlib_rev is None:
+        raise SetupError("audit.json has no mathlib_rev")
+    q = _toml_value
+    lines = [f"name = {q(name)}", f"defaultTargets = {q([lib])}", ""]
+    if cfg.lean_options:
+        lines.append("[leanOptions]")
+        lines += [f"{q(key)} = {q(value)}" for key, value in cfg.lean_options]
+        lines.append("")
+    lines += ["[[require]]", f"name = {q('mathlib')}", f"git = {q(MATHLIB_URL)}"]
+    lines += [f"rev = {q(cfg.mathlib_rev)}", ""]
+    lines += ["[[lean_lib]]", f"name = {q(lib)}", f"globs = {q([glob])}"]
+    return "\n".join(lines) + "\n"
+
+
+def _write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _mount_points(run_dir: Path, rels: tuple[str, ...]) -> None:
+    """bwrap needs a mount point for each writable bind under the read-only /w."""
+    for rel in rels:
+        (run_dir / rel).mkdir(parents=True, exist_ok=True)
+
+
+def _git_free_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}
+    env.update(extra or {})
+    return env
+
+
+def _outside(
+    argv: list[str], *, cwd: Path | None = None, extra_env: dict[str, str] | None = None
+) -> Proc:
+    """A network-capable step outside the sandbox: git, or Mathlib's own lake."""
+    try:
+        proc = run(argv, timeout=NET_TIMEOUT, cwd=cwd, env=_git_free_env(extra_env))
+    except OSError as exc:
+        raise SetupError(f"{argv[0]}: cannot start: {exc.strerror}") from exc
+    if proc.timed_out or proc.rc != 0:
+        why = "timed out" if proc.timed_out else f"exited {proc.rc}"
+        tail = proc.err.strip()[-300:]
+        raise SetupError(f"{shlex.join(argv[:4])}: {why}: {tail}")
+    return proc
+
+
+def _git(dest: Path, *args: str) -> Proc:
+    return _outside(["git", "-C", str(dest), *args], extra_env=GIT_EXTRA_ENV)
+
+
+def _clone_at(url: str, dest: Path, commit: str, subdir: str | None = None) -> None:
+    """Blobless clone of url, checked out detached at commit, which HEAD must equal."""
+    if not HEX40.fullmatch(commit):
+        raise SetupError(f"{commit!r} is not a 40-hex commit")
+    clone = ["git", "clone", "--filter=blob:none", "--no-checkout", "--"]
+    _outside([*clone, url, str(dest)], extra_env=GIT_EXTRA_ENV)
+    if subdir is not None:
+        _git(dest, "sparse-checkout", "set", "--cone", "--", subdir)
+    _git(dest, "checkout", "--detach", commit)
+    head = _git(dest, "rev-parse", "HEAD").out.strip()
+    if head != commit:
+        raise SetupError(f"{dest.name}: HEAD is {head!r}, expected {commit}")
+
+
+def fetch_src(ctx: Ctx) -> None:
+    """`src/`: sparse blobless clone at the pinned sha (network, after S0)."""
+    cfg = ctx.cfg
+    _clone_at(cfg.repo, ctx.run_dir / "src", cfg.sha, cfg.subdir)
+
+
+def write_pristine(ctx: Ctx) -> None:
+    """The generated, non-executing part of `pristine/` plus the run's mount points."""
+    cfg, root = ctx.cfg, ctx.run_dir / "pristine"
+    _mount_points(ctx.run_dir, PRISTINE_MOUNTS)
+    text = _lakefile_text(cfg, "pristine", CHALLENGE_LIB, f"{CHALLENGE_LIB}.+")
+    _write(root / LAKEFILE, text.encode())
+    _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
+    if cfg.sanity is not None:
+        data = _read_bytes(ctx.repo_root, cfg.sanity.split("/"))
+        _write(root / "Sanity.lean", data)
+
+
+def copy_challenges(ctx: Ctx) -> None:
+    """Copy each comparator's pinned config and challenge from `src/` into `pristine/`."""
+    src_root = ctx.run_dir / "src" / ctx.cfg.subdir
+    for cmp in ctx.cfg.comparators:
+        for rel in (cmp.config, cmp.challenge):
+            data = _read_bytes(src_root, rel.split("/"))
+            _write(ctx.run_dir / "pristine" / rel, data)
+
+
+def update_pristine(ctx: Ctx) -> None:
+    """Fetch Mathlib and its cache with network, outside: only Mathlib's code runs (R2)."""
+    root = ctx.run_dir / "pristine"
+    _outside(["lake", "-f", LAKEFILE, "update"], cwd=root)
+    _outside(["lake", "-f", LAKEFILE, "exe", "cache", "get"], cwd=root)
+
+
+def make_sol(ctx: Ctx) -> None:
+    """`sol/`: the closure byte for byte, pristine's manifest, our toolchain and lakefile."""
+    cfg, root = ctx.cfg, ctx.run_dir / "sol"
+    src_root = ctx.run_dir / "src" / cfg.subdir
+    for name in sorted(ctx.closure):
+        names = name.split(".")
+        names[-1] += ".lean"
+        _write(root.joinpath(*names), _read_bytes(src_root, names))
+    manifest = _read_bytes(ctx.run_dir / "pristine", ["lake-manifest.json"])
+    _write(root / "lake-manifest.json", manifest)
+    _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
+    text = _lakefile_text(cfg, "audit-solution", SOLUTION_LIB, f"{cfg.module_prefix}.+")
+    _write(root / LAKEFILE, text.encode())
+    _mount_points(ctx.run_dir, SOL_MOUNTS)
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(HASH_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _stamp_matches(tool_dir: Path, binary: Path) -> bool:
+    """The cache is trusted only while the binary still hashes to what the build stamped."""
+    try:
+        if binary.is_symlink() or not binary.is_file():
+            return False
+        return _file_sha256(binary) == (tool_dir / STAMP).read_text().strip()
+    except OSError:
+        return False
+
+
+def _tool_pin(ctx: Ctx, name: str) -> Tool:
+    if name not in TOOL_NAMES:
+        raise SetupError(f"unknown tool {name!r}")
+    if ctx.pins is None:
+        raise SetupError("no tool pins loaded")
+    tool: Tool = getattr(ctx.pins, name)
+    return tool
+
+
+def _tool_dir(ctx: Ctx, name: str, tool: Tool) -> Path:
+    toolchain = _toolchain(ctx.cfg).replace("/", "--").replace(":", "---")
+    patch = tool.patch_sha256[:12] if tool.patch_sha256 else "none"
+    key = f"{name}-{tool.commit}-{patch}"
+    return ctx.cache_root / "audit-tools" / toolchain / key
+
+
+def _verified_patch(ctx: Ctx, tool: Tool) -> bytes | None:
+    """The patch bytes, checked against the pinned SHA-256 at the moment of use."""
+    if tool.patch is None:
+        return None
+    data = _read_bytes(ctx.repo_root, tool.patch.split("/"))
+    if hashlib.sha256(data).hexdigest() != tool.patch_sha256:
+        raise SetupError(f"patch {tool.patch} does not match its pinned SHA-256")
+    return data
+
+
+def _apply_patch(tool_dir: Path, data: bytes) -> None:
+    with tempfile.TemporaryDirectory() as scratch:
+        patch = Path(scratch) / "tool.patch"
+        patch.write_bytes(data)
+        _git(tool_dir, "apply", "--", str(patch))
+
+
+def _package_pin(raw: Any) -> tuple[str, str, str]:
+    if not isinstance(raw, dict) or raw.get("type") != "git":
+        raise SetupError("lake-manifest.json: a package is not a git package")
+    name, url, rev = raw.get("name"), raw.get("url"), raw.get("rev")
+    if not isinstance(name, str) or not PACKAGE_NAME.fullmatch(name):
+        raise SetupError(f"lake-manifest.json: bad package name {name!r}")
+    if not isinstance(url, str) or not HTTPS_URL.fullmatch(url):
+        raise SetupError(f"lake-manifest.json: {name}: url is not https")
+    if not isinstance(rev, str) or not HEX40.fullmatch(rev):
+        raise SetupError(f"lake-manifest.json: {name}: rev is not 40 hex")
+    return name, url, rev
+
+
+def _manifest_packages(tool_dir: Path) -> list[tuple[str, str, str]]:
+    if not os.path.lexists(tool_dir / "lake-manifest.json"):
+        return []
+    try:
+        data = json.loads(_read_bytes(tool_dir, ["lake-manifest.json"]))
+        packages = data["packages"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SetupError(f"lake-manifest.json: unreadable: {exc}") from exc
+    if not isinstance(packages, list):
+        raise SetupError("lake-manifest.json: packages is not a list")
+    return [_package_pin(raw) for raw in packages]
+
+
+def _fresh_tool_source(
+    ctx: Ctx, tool_dir: Path, tool: Tool, patch: bytes | None
+) -> None:
+    """Clone, patch and complete the tool's source tree outside, with network."""
+    shutil.rmtree(tool_dir, ignore_errors=True)
+    _clone_at(tool.url, tool_dir, tool.commit)
+    if patch is not None:
+        _apply_patch(tool_dir, patch)
+    _write(tool_dir / "lean-toolchain", f"{_toolchain(ctx.cfg)}\n".encode())
+    packages = tool_dir / ".lake" / "packages"
+    packages.mkdir(parents=True, exist_ok=True)
+    for name, url, rev in _manifest_packages(tool_dir):
+        _clone_at(url, packages / name, rev)
+    if not (tool_dir / LAKEFILE).is_file():
+        raise SetupError(
+            f"{tool_dir.name}: no {LAKEFILE} (lakefile.lean is never evaluated)"
+        )
+
+
+def _build_in_sandbox(ctx: Ctx, tool_dir: Path, name: str) -> None:
+    tools_dir = ctx.cache_root / "audit-tools"
+    elan = ctx.elan_dir or Path.home() / ".elan"
+    sandbox = Sandbox(
+        run_dir=tool_dir,
+        tools_dir=tools_dir,
+        elan_dir=elan,
+        writable=(".lake",),
+        scope=ctx.scope,
+    )
+    proc = run_sandboxed(
+        ["lake", "-f", LAKEFILE, "build"],
+        cwd_inside="/w",
+        sandbox=sandbox,
+        timeout=BUILD_TIMEOUT,
+        label=f"build{name}",
+    )
+    if not proc.started or proc.timed_out or proc.rc != 0:
+        why = "timed out" if proc.timed_out else f"exited {proc.rc}"
+        raise SetupError(f"{name}: build {why}: {proc.err.strip()[-300:]}")
+
+
+def build_tool(ctx: Ctx, name: str) -> Path:
+    """Build a pinned tool into the keyed cache (R14) and return its binary's path."""
+    tool = _tool_pin(ctx, name)
+    patch = _verified_patch(ctx, tool)
+    tool_dir = _tool_dir(ctx, name, tool)
+    binary = tool_dir / ".lake" / "build" / "bin" / name
+    if not _stamp_matches(tool_dir, binary):
+        _fresh_tool_source(ctx, tool_dir, tool, patch)
+        _build_in_sandbox(ctx, tool_dir, name)
+        if binary.is_symlink() or not binary.is_file():
+            raise SetupError(f"{name}: the build produced no binary")
+        (tool_dir / STAMP).write_text(_file_sha256(binary) + "\n")
+    ctx.tools[name] = binary
+    return binary
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

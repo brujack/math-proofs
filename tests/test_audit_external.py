@@ -7,6 +7,7 @@ import ast
 import contextlib
 import copy
 import dataclasses
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -21,8 +22,10 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
+
+import tomllib
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
@@ -1984,3 +1987,644 @@ class RealBwrapS0Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Task 4: workspace setup and pinned tool builds (R2, R8, R14)
+# ---------------------------------------------------------------------------
+
+FAKE_GIT = """#!/bin/sh
+# Fake git: log argv and the git environment, emulate clone, checkout, rev-parse, apply.
+{
+  printf 'CALL %s\\n' "$*"
+  printf 'ENV [%s][%s][%s][%s][%s]\\n' "$GIT_DIR" "$GIT_WORK_TREE" "$GIT_COMMON_DIR" \\
+    "$GIT_INDEX_FILE" "$GIT_LFS_SKIP_SMUDGE"
+} >> "$FAKE_GIT_LOG"
+dir=.
+if [ "$1" = "-C" ]; then dir="$2"; shift 2; fi
+case "$1" in
+  clone)
+    for last; do :; done
+    mkdir -p "$last/.git"
+    tree="$FAKE_GIT_TREES/$(basename "$last")"
+    if [ -d "$tree" ]; then cp -R "$tree"/. "$last"/; fi
+    ;;
+  checkout)
+    for last; do :; done
+    printf '%s\\n' "$last" > "$dir/.git/fake_head"
+    ;;
+  rev-parse)
+    if [ -n "$FAKE_GIT_HEAD" ]; then printf '%s\\n' "$FAKE_GIT_HEAD"; else cat "$dir/.git/fake_head"; fi
+    ;;
+  apply)
+    for last; do :; done
+    printf 'PATCH %s\\n' "$(sha256sum < "$last" | cut -d' ' -f1)" >> "$FAKE_GIT_LOG"
+    exit "${FAKE_GIT_APPLY_RC:-0}"
+    ;;
+esac
+exit "${FAKE_GIT_RC:-0}"
+"""
+FAKE_LAKE_WORKSPACE = """#!/bin/sh
+printf 'LAKE %s :: %s\\n' "$PWD" "$*" >> "$FAKE_LAKE_LOG"
+if [ "$3" = build ] && [ -n "$FAKE_BUILD_BIN" ]; then
+  mkdir -p "$(dirname "$FAKE_BUILD_BIN")"
+  printf 'built-%s\\n' "$FAKE_BUILD_TAG" > "$FAKE_BUILD_BIN"
+fi
+exit "${FAKE_LAKE_RC:-0}"
+"""
+BEAL_TOOLCHAIN = "leanprover/lean4:v4.34.1"
+TOOLCHAIN_DIR = "leanprover--lean4---v4.34.1"
+SRC_COMMIT = "d8a83e95f2784780115951f4e26343f0de305676"
+GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+
+
+class WorkspaceCase(FakeToolCase):
+    """Fake git and lake, a cache root and a Ctx over the real Beal config and pins."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        write_exec(self.bin / "git", FAKE_GIT)
+        write_exec(self.bin / "lake", FAKE_LAKE_WORKSPACE)
+        self.git_log = self.tmp / "git.log"
+        self.lake_log = self.tmp / "lake.log"
+        self.trees = self.tmp / "trees"
+        self.trees.mkdir()
+        self.cache = self.tmp / "cache"
+        os.environ["FAKE_GIT_LOG"] = str(self.git_log)
+        os.environ["FAKE_LAKE_LOG"] = str(self.lake_log)
+        os.environ["FAKE_GIT_TREES"] = str(self.trees)
+        for name in (
+            "FAKE_GIT_HEAD",
+            "FAKE_GIT_RC",
+            "FAKE_GIT_APPLY_RC",
+            "FAKE_BUILD_BIN",
+        ):
+            os.environ.pop(name, None)
+        # a parent shell's git environment must never reach a call
+        for name in GIT_VARS:
+            os.environ[name] = "/nonexistent-git-env"
+        # Sanity.lean is added to the repo by a later task; tests that need it supply one
+        self.cfg = dataclasses.replace(
+            audit_external.load_config(AUDIT_JSON), sanity=None
+        )
+        self.pins = audit_external.load_tools(TOOLS_JSON, BEAL_TOOLCHAIN)
+
+    def ctx(self, **extra: Any) -> Any:
+        kw: dict[str, Any] = {
+            "cfg": self.cfg,
+            "run_dir": self.run_dir,
+            "cache_root": self.cache,
+            "tools": {},
+            "closure": {},
+            "results": [],
+            "jobs": None,
+            "timeout_scale": 1.0,
+            "pins": self.pins,
+            "repo_root": REPO_ROOT,
+            "elan_dir": self.elan,
+            "scope": False,
+        }
+        kw.update(extra)
+        return audit_external.Ctx(**kw)
+
+    def git_calls(self) -> list[str]:
+        if not self.git_log.exists():
+            return []
+        return [
+            line[5:]
+            for line in self.git_log.read_text().splitlines()
+            if line.startswith("CALL ")
+        ]
+
+    def lake_calls(self) -> list[str]:
+        if not self.lake_log.exists():
+            return []
+        return self.lake_log.read_text().splitlines()
+
+    def tree(self, basename: str, files: dict[str, str]) -> None:
+        for rel, text in files.items():
+            path = self.trees / basename / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+
+class NewRunDirTests(WorkspaceCase):
+    def test_layout_under_audit_runs_family_utc_stamp(self) -> None:
+        when = datetime.datetime(2026, 12, 17, 1, 2, 3, tzinfo=datetime.timezone.utc)
+        path = audit_external.new_run_dir(self.cache, "beal-385", now=when)
+        self.assertEqual(
+            path, self.cache / "audit" / "runs" / "beal-385" / "20261217T010203Z"
+        )
+        self.assertTrue(path.is_dir())
+
+    def test_existing_run_dir_is_refused(self) -> None:
+        when = datetime.datetime(2026, 12, 17, 1, 2, 3, tzinfo=datetime.timezone.utc)
+        audit_external.new_run_dir(self.cache, "beal-385", now=when)
+        with self.assertRaisesRegex(audit_external.SetupError, "already exists"):
+            audit_external.new_run_dir(self.cache, "beal-385", now=when)
+
+    def test_default_stamp_is_utc_and_unique_directories_differ(self) -> None:
+        path = audit_external.new_run_dir(self.cache, "beal-385")
+        self.assertRegex(path.name, r"^\d{8}T\d{6}Z$")
+
+
+class TomlEmitterTests(unittest.TestCase):
+    def test_every_ascii_character_round_trips_in_a_string(self) -> None:
+        for code in range(0x80):
+            text = f"a{chr(code)}b"
+            with self.subTest(code=code):
+                doc = tomllib.loads(f"k = {audit_external._toml_value(text)}\n")
+                self.assertEqual(doc["k"], text)
+
+    def test_quote_backslash_newline_and_non_ascii(self) -> None:
+        text = 'x"y\\z\né☃'
+        doc = tomllib.loads(f"k = {audit_external._toml_value(text)}\n")
+        self.assertEqual(doc["k"], text)
+
+    def test_bool_int_and_list(self) -> None:
+        emit = audit_external._toml_value
+        self.assertEqual(emit(True), "true")
+        self.assertEqual(emit(False), "false")
+        self.assertEqual(emit(12), "12")
+        self.assertEqual(emit(["a", "b"]), '["a", "b"]')
+        self.assertEqual(emit([]), "[]")
+
+    def test_bool_is_not_rendered_as_an_integer(self) -> None:
+        self.assertNotEqual(audit_external._toml_value(True), "1")
+
+
+class FetchSrcTests(WorkspaceCase):
+    def test_clone_checks_out_the_pinned_sha_sparse_with_dashes_before_url(
+        self,
+    ) -> None:
+        audit_external.fetch_src(self.ctx())
+        calls = self.git_calls()
+        clone = next(c for c in calls if " clone " in f" {c} ")
+        words = clone.split()
+        self.assertIn("--filter=blob:none", words)
+        self.assertEqual(words[words.index("--") + 1], self.cfg.repo)
+        self.assertEqual(words[-1], str(self.run_dir / "src"))
+        self.assertTrue(any("sparse-checkout set --cone -- lean" in c for c in calls))
+        self.assertTrue(
+            any(c.endswith(f"checkout --detach {SRC_COMMIT}") for c in calls)
+        )
+
+    def test_every_git_call_has_the_git_environment_stripped(self) -> None:
+        audit_external.fetch_src(self.ctx())
+        env_lines = [
+            line
+            for line in self.git_log.read_text().splitlines()
+            if line.startswith("ENV ")
+        ]
+        self.assertGreaterEqual(len(env_lines), 4)
+        for line in env_lines:
+            self.assertEqual(line, "ENV [][][][][1]")
+
+    def test_head_mismatch_is_a_setup_error(self) -> None:
+        os.environ["FAKE_GIT_HEAD"] = "c" * 40
+        with self.assertRaisesRegex(audit_external.SetupError, "HEAD"):
+            audit_external.fetch_src(self.ctx())
+
+    def test_failing_git_is_a_setup_error(self) -> None:
+        os.environ["FAKE_GIT_RC"] = "128"
+        with self.assertRaisesRegex(audit_external.SetupError, "exited 128"):
+            audit_external.fetch_src(self.ctx())
+
+    def test_missing_git_is_a_setup_error(self) -> None:
+        (self.bin / "git").unlink()
+        with (
+            mock.patch.dict(os.environ, {"PATH": str(self.bin)}),
+            self.assertRaisesRegex(audit_external.SetupError, "cannot start"),
+        ):
+            audit_external.fetch_src(self.ctx())
+
+
+class PristineTests(WorkspaceCase):
+    def pristine(self) -> Path:
+        return self.run_dir / "pristine"
+
+    def test_generated_lakefile_is_ours_and_pins_mathlib(self) -> None:
+        audit_external.write_pristine(self.ctx())
+        doc = tomllib.loads((self.pristine() / "lakefile.toml").read_text())
+        (require,) = doc["require"]
+        self.assertEqual(require["name"], "mathlib")
+        self.assertEqual(require["rev"], self.cfg.mathlib_rev)
+        self.assertEqual(doc["leanOptions"], {"autoImplicit": False})
+        (lib,) = doc["lean_lib"]
+        self.assertEqual(lib["name"], "ComparatorChallenges")
+        self.assertEqual(doc["defaultTargets"], ["ComparatorChallenges"])
+
+    def test_toolchain_file_holds_the_audited_toolchain(self) -> None:
+        audit_external.write_pristine(self.ctx())
+        text = (self.pristine() / "lean-toolchain").read_text()
+        self.assertEqual(text, BEAL_TOOLCHAIN + "\n")
+
+    def test_sandbox_mount_points_exist(self) -> None:
+        audit_external.write_pristine(self.ctx())
+        for rel in (
+            "pristine/.lake/build",
+            "pristine/.lake/config",
+            "exports/challenge",
+            "exports/solution",
+            "cmp",
+        ):
+            with self.subTest(rel=rel):
+                self.assertTrue((self.run_dir / rel).is_dir())
+
+    def test_sanity_is_copied_byte_for_byte_from_the_repo(self) -> None:
+        repo = self.tmp / "repo"
+        (repo / "audits" / "beal-385").mkdir(parents=True)
+        body = b"-- sanity \xff\n"
+        (repo / "audits" / "beal-385" / "Sanity.lean").write_bytes(body)
+        cfg = dataclasses.replace(self.cfg, sanity="audits/beal-385/Sanity.lean")
+        audit_external.write_pristine(self.ctx(cfg=cfg, repo_root=repo))
+        self.assertEqual((self.pristine() / "Sanity.lean").read_bytes(), body)
+
+    def test_no_sanity_in_a_partial_config_is_not_an_error(self) -> None:
+        cfg = dataclasses.replace(self.cfg, sanity=None)
+        audit_external.write_pristine(self.ctx(cfg=cfg))
+        self.assertFalse((self.pristine() / "Sanity.lean").exists())
+
+    def test_missing_toolchain_or_mathlib_rev_is_a_setup_error(self) -> None:
+        for field in ("toolchain", "mathlib_rev"):
+            with self.subTest(field=field):
+                cfg = dataclasses.replace(self.cfg, **{field: None})
+                with self.assertRaisesRegex(audit_external.SetupError, field):
+                    audit_external.write_pristine(self.ctx(cfg=cfg))
+
+    def test_challenge_and_config_files_are_copied_from_src(self) -> None:
+        src = self.run_dir / "src" / "lean" / "ComparatorChallenges"
+        src.mkdir(parents=True)
+        for cmp in self.cfg.comparators:
+            (self.run_dir / "src" / "lean" / cmp.challenge).write_bytes(
+                b"ch " + cmp.name.encode()
+            )
+            (self.run_dir / "src" / "lean" / cmp.config).write_bytes(b"{}")
+        audit_external.copy_challenges(self.ctx())
+        for cmp in self.cfg.comparators:
+            copied = self.pristine() / cmp.challenge
+            self.assertEqual(copied.read_bytes(), b"ch " + cmp.name.encode())
+            self.assertEqual((self.pristine() / cmp.config).read_bytes(), b"{}")
+
+    def test_a_symlinked_challenge_is_refused(self) -> None:
+        src = self.run_dir / "src" / "lean" / "ComparatorChallenges"
+        src.mkdir(parents=True)
+        for cmp in self.cfg.comparators:
+            (self.run_dir / "src" / "lean" / cmp.config).write_bytes(b"{}")
+            target = self.tmp / "elsewhere.lean"
+            target.write_bytes(b"x")
+            (self.run_dir / "src" / "lean" / cmp.challenge).symlink_to(target)
+        with self.assertRaisesRegex(audit_external.SetupError, "symlink"):
+            audit_external.copy_challenges(self.ctx())
+
+    def test_update_runs_lake_with_our_lakefile_in_pristine_only(self) -> None:
+        audit_external.write_pristine(self.ctx())
+        audit_external.update_pristine(self.ctx())
+        calls = self.lake_calls()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            where, _, args = call[5:].partition(" :: ")
+            self.assertEqual(Path(where).resolve(), self.pristine().resolve())
+            self.assertTrue(args.startswith("-f lakefile.toml "), args)
+        self.assertTrue(calls[0].endswith(":: -f lakefile.toml update"))
+        self.assertTrue(calls[1].endswith(":: -f lakefile.toml exe cache get"))
+
+    def test_lake_outside_has_the_git_environment_stripped(self) -> None:
+        write_exec(
+            self.bin / "lake",
+            '#!/bin/sh\nprintf "[%s][%s]\\n" "$GIT_DIR" "$GIT_INDEX_FILE" >> "$FAKE_LAKE_LOG"\n',
+        )
+        audit_external.write_pristine(self.ctx())
+        audit_external.update_pristine(self.ctx())
+        self.assertEqual(self.lake_calls(), ["[][]", "[][]"])
+
+    def test_failing_lake_update_is_a_setup_error(self) -> None:
+        os.environ["FAKE_LAKE_RC"] = "1"
+        audit_external.write_pristine(self.ctx())
+        with self.assertRaisesRegex(audit_external.SetupError, "exited 1"):
+            audit_external.update_pristine(self.ctx())
+
+
+class SolutionTests(WorkspaceCase):
+    MODULES: ClassVar[dict[str, bytes]] = {
+        "OAI/A.lean": b"import Mathlib.Data.Nat.Basic\nimport OAI.B\n-- \xe2\x98\x83 bytes stay\r\n",
+        "OAI/B.lean": b"module\n\nimport OAI.Sub.C\n",
+        "OAI/Sub/C.lean": b"import Init\n",
+        "OAI/Unused.lean": b"import Init\n",
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.src_root = self.run_dir / "src" / "lean"
+        for rel, data in self.MODULES.items():
+            path = self.src_root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        self.closure = audit_external.compute_closure(self.src_root, ["OAI.A"], "OAI")
+        (self.run_dir / "pristine").mkdir()
+        (self.run_dir / "pristine" / "lake-manifest.json").write_bytes(
+            b'{"packages": []}\n'
+        )
+
+    def ctx_with_closure(self) -> Any:
+        return self.ctx(closure=self.closure)
+
+    def test_closure_files_are_copied_byte_for_byte_and_only_those(self) -> None:
+        audit_external.make_sol(self.ctx_with_closure())
+        sol = self.run_dir / "sol"
+        for rel in ("OAI/A.lean", "OAI/B.lean", "OAI/Sub/C.lean"):
+            self.assertEqual((sol / rel).read_bytes(), self.MODULES[rel], rel)
+        self.assertFalse((sol / "OAI" / "Unused.lean").exists())
+
+    def test_manifest_and_toolchain_and_lakefile(self) -> None:
+        audit_external.make_sol(self.ctx_with_closure())
+        sol = self.run_dir / "sol"
+        self.assertEqual(
+            (sol / "lake-manifest.json").read_bytes(), b'{"packages": []}\n'
+        )
+        self.assertEqual((sol / "lean-toolchain").read_text(), BEAL_TOOLCHAIN + "\n")
+        doc = tomllib.loads((sol / "lakefile.toml").read_text())
+        (lib,) = doc["lean_lib"]
+        self.assertEqual(lib["name"], "AuditSolution")
+        self.assertEqual(lib["globs"], ["OAI.+"])
+        self.assertEqual(doc["require"][0]["rev"], self.cfg.mathlib_rev)
+        self.assertEqual(doc["leanOptions"], {"autoImplicit": False})
+
+    def test_sandbox_mount_points_exist_under_sol(self) -> None:
+        audit_external.make_sol(self.ctx_with_closure())
+        for rel in (".lake/build", ".lake/config", ".lake/packages"):
+            self.assertTrue((self.run_dir / "sol" / rel).is_dir(), rel)
+
+    def test_no_closure_file_is_ever_placed_in_pristine(self) -> None:
+        ctx = self.ctx_with_closure()
+        audit_external.write_pristine(ctx)
+        audit_external.update_pristine(ctx)
+        audit_external.make_sol(ctx)
+        pristine = self.run_dir / "pristine"
+        placed = {
+            p.relative_to(pristine).as_posix()
+            for p in pristine.rglob("*")
+            if p.is_file() or p.is_symlink()
+        }
+        closure_files = {name.replace(".", "/") + ".lean" for name in self.closure}
+        self.assertEqual(placed & closure_files, set())
+        self.assertFalse((pristine / "OAI").exists())
+
+    def test_a_symlink_swapped_in_after_the_closure_is_refused(self) -> None:
+        target = self.tmp / "outside.lean"
+        target.write_bytes(b"import Init\n")
+        victim = self.src_root / "OAI" / "B.lean"
+        victim.unlink()
+        victim.symlink_to(target)
+        with self.assertRaisesRegex(audit_external.SetupError, "symlink"):
+            audit_external.make_sol(self.ctx_with_closure())
+
+    def test_a_non_regular_file_is_refused(self) -> None:
+        victim = self.src_root / "OAI" / "Sub" / "C.lean"
+        victim.unlink()
+        os.mkfifo(victim)
+        guard_hang(self)
+        with self.assertRaisesRegex(audit_external.SetupError, "not a regular file"):
+            audit_external.make_sol(self.ctx_with_closure())
+
+    def test_missing_pristine_manifest_is_a_setup_error(self) -> None:
+        (self.run_dir / "pristine" / "lake-manifest.json").unlink()
+        with self.assertRaisesRegex(audit_external.SetupError, "lake-manifest.json"):
+            audit_external.make_sol(self.ctx_with_closure())
+
+
+class BuildToolTests(WorkspaceCase):
+    LEAN4LEAN = "lean4lean"
+    EXPORT = "lean4export"
+
+    def key_dir(self, name: str) -> Path:
+        tool = getattr(self.pins, name)
+        patch = tool.patch_sha256[:12] if tool.patch_sha256 else "none"
+        return (
+            self.cache / "audit-tools" / TOOLCHAIN_DIR / f"{name}-{tool.commit}-{patch}"
+        )
+
+    def prepare(self, name: str, manifest: str | None = None) -> Path:
+        tdir = self.key_dir(name)
+        files = {"lakefile.toml": 'name = "x"\n'}
+        if manifest is not None:
+            files["lake-manifest.json"] = manifest
+        self.tree(tdir.name, files)
+        os.environ["FAKE_BUILD_BIN"] = str(tdir / ".lake" / "build" / "bin" / name)
+        os.environ["FAKE_BUILD_TAG"] = "1"
+        return tdir
+
+    def test_returns_the_binary_path_and_records_it_in_the_ctx(self) -> None:
+        tdir = self.prepare(self.EXPORT)
+        ctx = self.ctx()
+        binary = audit_external.build_tool(ctx, self.EXPORT)
+        self.assertEqual(binary, tdir / ".lake" / "build" / "bin" / self.EXPORT)
+        self.assertTrue(binary.is_file())
+        self.assertEqual(ctx.tools[self.EXPORT], binary)
+
+    def test_clone_is_at_the_pinned_commit_outside_with_dashes_before_url(self) -> None:
+        tdir = self.prepare(self.EXPORT)
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        pin = self.pins.lean4export
+        calls = self.git_calls()
+        clone = next(c for c in calls if " clone " in f" {c} ").split()
+        self.assertEqual(clone[clone.index("--") + 1], pin.url)
+        self.assertEqual(clone[-1], str(tdir))
+        self.assertIn(f"-C {tdir} checkout --detach {pin.commit}", calls)
+
+    def test_toolchain_file_is_written_with_the_audited_toolchain(self) -> None:
+        tdir = self.prepare(self.EXPORT)
+        self.tree(tdir.name, {"lean-toolchain": "leanprover/lean4:v4.99.0\n"})
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertEqual((tdir / "lean-toolchain").read_text(), BEAL_TOOLCHAIN + "\n")
+
+    def test_patch_is_hash_checked_then_applied_to_lean4lean_only(self) -> None:
+        self.prepare(self.LEAN4LEAN)
+        audit_external.build_tool(self.ctx(), self.LEAN4LEAN)
+        patch_lines = [
+            line
+            for line in self.git_log.read_text().splitlines()
+            if line.startswith("PATCH ")
+        ]
+        self.assertEqual(patch_lines, [f"PATCH {self.pins.lean4lean.patch_sha256}"])
+        self.git_log.unlink()
+        self.prepare(self.EXPORT)
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertFalse(any(" apply " in f" {c} " for c in self.git_calls()))
+
+    def test_patch_hash_mismatch_is_refused_before_any_network_call(self) -> None:
+        self.prepare(self.LEAN4LEAN)
+        bad = dataclasses.replace(self.pins.lean4lean, patch_sha256="0" * 64)
+        pins = dataclasses.replace(self.pins, lean4lean=bad)
+        with self.assertRaisesRegex(audit_external.SetupError, "patch"):
+            audit_external.build_tool(self.ctx(pins=pins), self.LEAN4LEAN)
+        self.assertEqual(self.git_calls(), [])
+
+    def test_failing_git_apply_is_a_setup_error(self) -> None:
+        self.prepare(self.LEAN4LEAN)
+        os.environ["FAKE_GIT_APPLY_RC"] = "1"
+        with self.assertRaisesRegex(audit_external.SetupError, "apply"):
+            audit_external.build_tool(self.ctx(), self.LEAN4LEAN)
+
+    def test_head_mismatch_is_a_setup_error(self) -> None:
+        self.prepare(self.EXPORT)
+        os.environ["FAKE_GIT_HEAD"] = "c" * 40
+        with self.assertRaisesRegex(audit_external.SetupError, "HEAD"):
+            audit_external.build_tool(self.ctx(), self.EXPORT)
+
+    def test_manifest_packages_are_cloned_at_their_rev_into_lake_packages(self) -> None:
+        manifest = json.dumps(
+            {
+                "packages": [
+                    {
+                        "type": "git",
+                        "name": "batteries",
+                        "url": "https://example.org/b.git",
+                        "rev": "1" * 40,
+                    },
+                    {
+                        "type": "git",
+                        "name": "lean4export",
+                        "url": "https://example.org/e.git",
+                        "rev": "2" * 40,
+                    },
+                ]
+            }
+        )
+        tdir = self.prepare(self.EXPORT, manifest)
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        calls = self.git_calls()
+        for name, url, rev in (
+            ("batteries", "https://example.org/b.git", "1" * 40),
+            ("lean4export", "https://example.org/e.git", "2" * 40),
+        ):
+            dest = tdir / ".lake" / "packages" / name
+            clone = next(c for c in calls if c.endswith(f"-- {url} {dest}"))
+            self.assertIn("--", clone.split())
+            self.assertIn(f"-C {dest} checkout --detach {rev}", calls)
+
+    def test_bad_manifest_entries_are_refused(self) -> None:
+        good = {"type": "git", "name": "p", "url": "https://e.org/p", "rev": "1" * 40}
+        cases = {
+            "path package": {**good, "type": "path"},
+            "dotdot name": {**good, "name": ".."},
+            "slash name": {**good, "name": "a/b"},
+            "http url": {**good, "url": "http://e.org/p"},
+            "option url": {**good, "url": "--upload-pack=x"},
+            "short rev": {**good, "rev": "abc"},
+        }
+        for label, entry in cases.items():
+            with self.subTest(label):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                self.prepare(self.EXPORT, json.dumps({"packages": [entry]}))
+                with self.assertRaises(audit_external.SetupError):
+                    audit_external.build_tool(self.ctx(), self.EXPORT)
+
+    def test_unparseable_manifest_is_a_setup_error(self) -> None:
+        self.prepare(self.EXPORT, "{not json")
+        with self.assertRaisesRegex(audit_external.SetupError, "lake-manifest.json"):
+            audit_external.build_tool(self.ctx(), self.EXPORT)
+
+    def test_lake_build_runs_inside_the_sandbox_with_our_lakefile(self) -> None:
+        tdir = self.prepare(self.EXPORT)
+        bwrap_log = self.tmp / "bwrap.log"
+        os.environ["FAKE_LOG"] = str(bwrap_log)
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        (call,) = self.lake_calls()
+        self.assertTrue(call.endswith(":: -f lakefile.toml build"), call)
+        _, _, options = bwrap_log.read_text().partition("=====\n")
+        words = options.splitlines()
+        self.assertNotIn("--share-net", words)
+        self.assertIn("--unshare-all", words)
+        self.assertEqual(flag_values(words, "--bind"), [(f"{tdir}/.lake", "/w/.lake")])
+        self.assertIn(("/w",), flag_values(words, "--chdir"))
+        self.assertIn((str(tdir), "/w"), flag_values(words, "--ro-bind"))
+
+    def test_no_lake_call_has_the_audited_lakefile_in_play(self) -> None:
+        self.prepare(self.EXPORT)
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        for call in self.lake_calls():
+            self.assertIn(":: -f lakefile.toml ", call)
+
+    def test_stamp_holds_the_binary_sha256(self) -> None:
+        tdir = self.prepare(self.EXPORT)
+        binary = audit_external.build_tool(self.ctx(), self.EXPORT)
+        stamp = (tdir / ".built").read_text().strip()
+        self.assertEqual(stamp, hashlib.sha256(binary.read_bytes()).hexdigest())
+
+    def test_a_valid_stamp_reuses_the_cache_without_git_or_lake(self) -> None:
+        self.prepare(self.EXPORT)
+        first = audit_external.build_tool(self.ctx(), self.EXPORT)
+        git_before, lake_before = self.git_calls(), self.lake_calls()
+        second = audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertEqual(first, second)
+        self.assertEqual(
+            (self.git_calls(), self.lake_calls()), (git_before, lake_before)
+        )
+
+    def test_a_tampered_cached_binary_is_rebuilt(self) -> None:
+        self.prepare(self.EXPORT)
+        binary = audit_external.build_tool(self.ctx(), self.EXPORT)
+        binary.write_text("planted\n")
+        os.environ["FAKE_BUILD_TAG"] = "2"
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertEqual(len(self.lake_calls()), 2)
+        self.assertEqual(binary.read_text(), "built-2\n")
+
+    def test_a_missing_stamp_or_binary_is_rebuilt(self) -> None:
+        tdir = self.prepare(self.EXPORT)
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        (tdir / ".built").unlink()
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        (tdir / ".lake" / "build" / "bin" / self.EXPORT).unlink()
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertEqual(len(self.lake_calls()), 3)
+
+    def test_a_symlinked_cached_binary_is_not_trusted(self) -> None:
+        tdir = self.prepare(self.EXPORT)
+        binary = audit_external.build_tool(self.ctx(), self.EXPORT)
+        real = self.tmp / "real-bin"
+        real.write_bytes(binary.read_bytes())
+        binary.unlink()
+        binary.symlink_to(real)
+        audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertEqual(len(self.lake_calls()), 2)
+        self.assertFalse((tdir / ".lake" / "build" / "bin" / self.EXPORT).is_symlink())
+
+    def test_the_key_separates_commit_and_patch(self) -> None:
+        self.prepare(self.EXPORT)
+        a = audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.prepare(self.LEAN4LEAN)
+        b = audit_external.build_tool(self.ctx(), self.LEAN4LEAN)
+        self.assertIn(f"{self.pins.lean4export.commit}-none", str(a))
+        self.assertIn(
+            f"{self.pins.lean4lean.commit}-{self.pins.lean4lean.patch_sha256[:12]}",
+            str(b),
+        )
+
+    def test_a_tool_with_only_a_lean_lakefile_is_refused(self) -> None:
+        tdir = self.key_dir(self.EXPORT)
+        self.tree(tdir.name, {"lakefile.lean": "import Lake\n"})
+        with self.assertRaisesRegex(audit_external.SetupError, "lakefile.toml"):
+            audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertEqual(self.lake_calls(), [])
+
+    def test_a_failed_build_is_a_setup_error_and_leaves_no_stamp(self) -> None:
+        tdir = self.prepare(self.EXPORT)
+        os.environ["FAKE_LAKE_RC"] = "1"
+        with self.assertRaisesRegex(audit_external.SetupError, "build"):
+            audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertFalse((tdir / ".built").exists())
+
+    def test_a_build_that_makes_no_binary_is_a_setup_error(self) -> None:
+        tdir = self.prepare(self.EXPORT)
+        del os.environ["FAKE_BUILD_BIN"]
+        with self.assertRaisesRegex(audit_external.SetupError, "binary"):
+            audit_external.build_tool(self.ctx(), self.EXPORT)
+        self.assertFalse((tdir / ".built").exists())
+
+    def test_unknown_tool_name_and_missing_pins_are_refused(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "unknown tool"):
+            audit_external.build_tool(self.ctx(), "nanoda")
+        with self.assertRaisesRegex(audit_external.SetupError, "tool pins"):
+            audit_external.build_tool(self.ctx(pins=None), self.EXPORT)

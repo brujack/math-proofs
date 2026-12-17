@@ -4,7 +4,8 @@ Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json
 `audits/tools.json`), parse Lean module headers, compute the solution closure, build
 the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
 (R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C13 and the runner
-that sequences them and writes `results.json`. Standard library only (R24).
+that sequences them and writes `results.json`, `--pins` (S0, fetch and closure only) and
+`--record` (publish a finished run into `docs/audits/`). Standard library only (R24).
 
 Exit codes of `main` (R1): 0 pass, 1 fail or a `--checks` subset, 2 invalid input or
 usage, 3 error. `--partial` only validates a partial `audit.json`.
@@ -3676,8 +3677,10 @@ def run_audit(ctx: Ctx, plan: Sequence[str], *, subset: bool) -> int:
 
     However the drive ends, the live groups are killed and a verdict is written. An
     interrupt then returns the verdict's exit code. An internal crash (any other
-    exception, SystemExit included) propagates with its traceback and a non-zero exit,
-    after `results.json` already says verdict `error` with the `run` reason `Type: msg`.
+    exception, SystemExit included) records a `run` error with the reason `Type: msg`,
+    then the verdict is computed as usual and `results.json` written: `error` when no
+    check failed, `fail` if one did, `partial` for a `--checks` run. The crash then
+    propagates with its traceback and a non-zero exit.
     """
     write_results(ctx, "running")
     final = "error"
@@ -4085,7 +4088,10 @@ def _c12_vocabulary(text: str) -> str:
 
 
 def _cap_log(text: str) -> str:
-    """At most 1 MiB: the first and last 512 KiB around a line counting the cut bytes."""
+    """At most 1 MiB of kept log data plus the marker line (R20).
+
+    The kept data is the first and last 512 KiB around a line counting the cut bytes.
+    """
     data = text.encode("utf-8")
     if len(data) <= RECORD_CAP:
         return text

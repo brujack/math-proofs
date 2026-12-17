@@ -8322,27 +8322,115 @@ class MakeTargetTests(unittest.TestCase):
         ):
             self.assertIn(f" {target}", phony + " ")
 
+    def stubbed(
+        self, *args: str, env: dict[str, str] | None = None
+    ) -> tuple[int, str, str, list[str]]:
+        """Run make with a `python3` stub first on PATH that records its argv."""
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / "argv"
+            stub = Path(tmp) / "bin" / "python3"
+            stub.parent.mkdir()
+            stub.write_text(
+                f'#!/bin/bash\nprintf \'%s\\n\' "$@" > "{record}"\n',
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            path = f"{stub.parent}{os.pathsep}{os.environ['PATH']}"
+            rc, out, err = self.make(*args, env={**(env or {}), "PATH": path})
+            argv = (
+                record.read_text(encoding="utf-8").splitlines()
+                if record.exists()
+                else []
+            )
+        return rc, out, err, argv
+
     def test_audit_passes_family_only_by_default(self) -> None:
-        rc, out, _ = self.make("-n", "audit", "FAMILY=beal-385")
+        rc, _, _, argv = self.stubbed("audit", "FAMILY=beal-385")
         self.assertEqual(rc, 0)
-        self.assertIn("scripts/audit_external.py --family 'beal-385'", out)
-        self.assertNotIn("--checks", out)
-        self.assertNotIn("--jobs", out)
+        self.assertEqual(argv, ["scripts/audit_external.py", "--family", "beal-385"])
 
     def test_audit_passes_checks_and_jobs_when_set(self) -> None:
-        rc, out, _ = self.make("-n", "audit", "FAMILY=beal-385", "CHECKS=C4", "JOBS=2")
+        rc, _, _, argv = self.stubbed(
+            "audit", "FAMILY=beal-385", "CHECKS=C4,C10", "JOBS=2"
+        )
         self.assertEqual(rc, 0)
-        self.assertIn("--family 'beal-385' --checks 'C4' --jobs 2", out)
+        self.assertEqual(
+            argv,
+            [
+                "scripts/audit_external.py",
+                "--family",
+                "beal-385",
+                "--checks",
+                "C4,C10",
+                "--jobs",
+                "2",
+            ],
+        )
+
+    def test_audit_recipe_text_never_holds_a_value(self) -> None:
+        rc, out, _ = self.make("-n", "audit", "FAMILY=zq-fam-9", "CHECKS=CQ7", "JOBS=2")
+        self.assertEqual(rc, 0)
+        for value in ("zq-fam-9", "CQ7"):
+            self.assertNotIn(value, out)
+
+    def test_hostile_values_are_refused_and_never_run(self) -> None:
+        hostile = (
+            ("JOBS", "2; echo INJECTED", "FAMILY=beal-385"),
+            ("FAMILY", "x'; echo INJ2; '", None),
+            ("FAMILY", "Upper", None),
+            ("FAMILY", "-lead", None),
+            ("CHECKS", "C1;id", "FAMILY=beal-385"),
+            ("CHECKS", "c1", "FAMILY=beal-385"),
+            ("JOBS", "0", "FAMILY=beal-385"),
+        )
+        for name, value, family in hostile:
+            for mode in ([],):
+                with self.subTest(name=name, value=value, mode=mode):
+                    args = [*mode, "audit", f"{name}={value}"]
+                    if family:
+                        args.append(family)
+                    rc, out, err, argv = self.stubbed(*args)
+                    self.assertNotEqual(rc, 0)
+                    self.assertIn(name, err)
+                    self.assertNotIn("INJECTED", out)
+                    self.assertNotIn("INJ2", out)
+                    self.assertEqual(argv, [])
+
+    def test_hostile_values_never_execute(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "pwned"
+            for name, value, family in (
+                ("JOBS", f"2; touch {marker}", "FAMILY=beal-385"),
+                ("FAMILY", f"x'; touch {marker}; '", ""),
+                ("CHECKS", f"C1;touch {marker}", "FAMILY=beal-385"),
+            ):
+                args = ["audit", f"{name}={value}"] + ([family] if family else [])
+                rc, _, err, _ = self.stubbed(*args)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(name, err)
+            self.assertFalse(marker.exists())
+
+    def test_run_with_a_quote_or_newline_is_refused(self) -> None:
+        for value in ("/r'x", "/r\nx"):
+            with self.subTest(value=value):
+                rc, _, err, argv = self.stubbed("audit-record", f"RUN={value}")
+                self.assertNotEqual(rc, 0)
+                self.assertIn("RUN", err)
+                self.assertEqual(argv, [])
 
     def test_audit_pins_passes_pins_and_family(self) -> None:
-        rc, out, _ = self.make("-n", "audit-pins", "FAMILY=beal-385")
+        rc, _, _, argv = self.stubbed("audit-pins", "FAMILY=beal-385")
         self.assertEqual(rc, 0)
-        self.assertIn("scripts/audit_external.py --pins --family 'beal-385'", out)
+        self.assertEqual(
+            argv, ["scripts/audit_external.py", "--pins", "--family", "beal-385"]
+        )
 
     def test_audit_record_passes_run(self) -> None:
-        rc, out, _ = self.make("-n", "audit-record", "RUN=/some/run")
+        rc, _, _, argv = self.stubbed("audit-record", "RUN=/some/run dir")
         self.assertEqual(rc, 0)
-        self.assertIn("scripts/audit_external.py --record '/some/run'", out)
+        self.assertEqual(
+            argv, ["scripts/audit_external.py", "--record", "/some/run dir"]
+        )
 
     def test_audit_site_publishes(self) -> None:
         rc, out, _ = self.make("-n", "audit-site")

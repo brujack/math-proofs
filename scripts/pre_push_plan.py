@@ -30,6 +30,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 _STAGE1_NAMES = ("README.md", "CLAUDE.md")
 _STAGE1_EXACT = ("lakefile.toml", "LICENSE")
 _STAGE1_PREFIXES = ("docs/", ".github/workflows/")
+# Reviewed audit inputs: stage 1 checks audit.json, Sanity.lean and the targets files.
+_AUDITS_PREFIX = "audits/"
+_AUDIT_JSON = "audit.json"
+_AUDIT_TARGETS_SUFFIX = ".targets.txt"
 _ALL_PROJECTS_TRIGGERS = ("lakefile.toml", "lake-manifest.json", "lean-toolchain")
 # Anything that changes what a proof says or how the integrity gate reads it.
 _PROOFS_EXACT = (
@@ -79,6 +83,13 @@ def _load_checker() -> Checker:
     return load_checker()
 
 
+def _is_audit_input(path: str, name: str) -> bool:
+    """A reviewed audit file under `audits/`: `audit.json` or a targets list."""
+    return path.startswith(_AUDITS_PREFIX) and (
+        name == _AUDIT_JSON or name.endswith(_AUDIT_TARGETS_SUFFIX)
+    )
+
+
 def plan(paths: list[str], projects: list[str]) -> list[str]:
     """The actions for `paths`, given the declared `projects`."""
     stage1 = False
@@ -99,6 +110,7 @@ def plan(paths: list[str], projects: list[str]) -> list[str]:
             or path in _STAGE1_EXACT
             or name in _REVIEWED_CONFIGS
             or path.startswith(_STAGE1_PREFIXES)
+            or _is_audit_input(path, name)
         )
         all_projects = all_projects or path in _ALL_PROJECTS_TRIGGERS
         fidelity_all = fidelity_all or path in _FIDELITY_ALL_PROJECTS_EXACT

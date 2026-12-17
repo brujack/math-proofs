@@ -3684,26 +3684,36 @@ CHECK_LEAN = ("src", "lean", "lake", "Lake", "CLI", "Check.lean")
 TARGET_DEFS = ("builtinTargets", "primitiveTargets")
 TARGET_NAME = re.compile(r"``([A-Za-z_][\w.']*)")
 DEF_LINE = re.compile(r"def (\w+)")
-AXIOM_TARGETS = ("propext", "Classical.choice", "Quot.sound")
+ARRAY_LITERAL = re.compile(r"#\[(.*?)\]", re.DOTALL)
+PINS_TOOLCHAIN = "leanprover/lean4:v4.36.0"
+AXIOM_TARGETS = ("propext", "Quot.sound", "Classical.choice")  # Lake: getLegalAxioms
 
 
-def _target_def_names(text: str) -> list[str]:
-    """The double-backtick names inside `builtinTargets` and `primitiveTargets`.
+def _target_def_names(text: str) -> dict[str, list[str]]:
+    """The double-backtick names in the `#[...]` literals of each target def.
 
     A line's own `--` comment is dropped, and a top-level line that is not one of the
-    two defs ends the block, so no other definition's names are read.
+    two defs ends the block, so names outside the array literals (such as the
+    `Quot.sound` in an `if` condition) and in other definitions are not read.
     """
-    names: list[str] = []
-    inside = False
+    blocks: dict[str, list[str]] = {name: [] for name in TARGET_DEFS}
+    current: list[str] | None = None
     for line in text.splitlines():
         head = DEF_LINE.match(line)
         if head:
-            inside = head[1] in TARGET_DEFS
+            current = blocks.get(head[1])
         elif line.strip() and not line[0].isspace():
-            inside = False
-        if inside:
-            names += TARGET_NAME.findall(line.split("--", 1)[0])
-    return names
+            current = None
+        if current is not None:
+            current.append(line.split("--", 1)[0])
+    return {
+        name: [
+            found
+            for literal in ARRAY_LITERAL.findall("\n".join(lines))
+            for found in TARGET_NAME.findall(literal)
+        ]
+        for name, lines in blocks.items()
+    }
 
 
 def _check_lean_path(ctx: Ctx) -> Path:
@@ -3718,9 +3728,15 @@ def _draft_names(ctx: Ctx, cmp: Comparator) -> list[str]:
     except (OSError, UnicodeDecodeError) as exc:
         raise SetupError(f"{path.name}: cannot be read: {exc}") from exc
     found = _target_def_names(text)
-    if not found:
+    if not any(found.values()):
         raise SetupError(f"{path.name}: no builtinTargets or primitiveTargets names")
-    return list(dict.fromkeys([*cmp.theorem_names, *AXIOM_TARGETS, *found]))
+    ordered = [
+        *found["builtinTargets"],
+        *cmp.theorem_names,
+        *AXIOM_TARGETS,
+        *found["primitiveTargets"],
+    ]
+    return list(dict.fromkeys(ordered))
 
 
 def _write_drafts(ctx: Ctx) -> None:
@@ -3733,7 +3749,10 @@ def _write_drafts(ctx: Ctx) -> None:
 
 
 def _pins_s0(ctx: Ctx) -> None:
+    """S0 needs a `lean-toolchain` in the tree: the config's, else the comparator's."""
     _mount_points(ctx.run_dir, PRISTINE_MOUNTS)
+    toolchain = ctx.cfg.toolchain or PINS_TOOLCHAIN
+    _write(ctx.run_dir / "pristine" / "lean-toolchain", f"{toolchain}\n".encode())
     result = check_s0(S0Context(sandbox=_tree_sandbox(ctx, "pristine", ())))
     if result.status != "pass":
         raise SetupError(f"S0 {result.status}: {result.reason}")
@@ -3768,12 +3787,19 @@ class RecordRefused(Exception):
     """`--record` refuses a run: it is not about reviewed inputs, or is already recorded."""
 
 
-RECORD_DROPPED = ("C5", "C7", "C9", "C10", "C11")  # no log; `log` is null
-RECORD_CODED = ("C5", "C6", "C7", "C9", "C10", "C11")  # `detail` is a reason code
+RECORD_PUBLIC = (
+    "S0",
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+)  # the only `detail` and `reason` published
+RECORD_LOGGED = ("S0", "C1", "C2", "C3", "C4", "C6", "C12", "C13")  # the only logs
 RECORD_FINAL = ("pass", "fail", "error")
 RECORD_CAP = 1 << 20
 RECORD_HALF = RECORD_CAP // 2
 RECORD_BASE = "origin/master"
+DUPSKIP_DETAIL = re.compile(r"dupskip_sha256 ([0-9a-f]{64})", re.ASCII)
 STAMP_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z", re.ASCII)
 _KERNEL = "(?:" + "|".join(re.escape(k) for k in KERNEL_ORDER) + ")"
 C12_VOCABULARY = re.compile(
@@ -3816,11 +3842,57 @@ def _load_results(run_dir: Path) -> dict[str, Any]:
     return raw
 
 
+def _origin_git(repo: Path, *args: str) -> Proc:
+    argv = ["git", "-C", str(repo), *args]
+    return run(argv, timeout=NET_TIMEOUT, env=_git_free_env(GIT_EXTRA_ENV))
+
+
 def _origin_blob(repo: Path, rel: str) -> str | None:
-    argv = ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet"]
-    argv.append(f"{RECORD_BASE}:{rel}")
-    proc = run(argv, timeout=60.0, env=_git_free_env(GIT_EXTRA_ENV))
+    proc = _origin_git(repo, "rev-parse", "--verify", "--quiet", f"{RECORD_BASE}:{rel}")
     return proc.out.strip() if proc.rc == 0 and proc.out.strip() else None
+
+
+def _origin_json(repo: Path, rel: str) -> dict[str, Any]:
+    proc = _origin_git(repo, "show", f"{RECORD_BASE}:{rel}")
+    try:
+        found = json.loads(proc.out) if proc.rc == 0 else None
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise RecordRefused(f"{rel} at {RECORD_BASE} is not a readable JSON object")
+    return found
+
+
+def _fetch_origin(repo: Path) -> None:
+    proc = _origin_git(repo, "fetch", "--no-tags", "origin", "master")
+    if proc.rc != 0 or proc.timed_out:
+        tail = proc.err.strip()[-200:]
+        raise RecordRefused(f"git fetch origin master failed: {tail}")
+
+
+def _tool_patches(tools: dict[str, Any], toolchain: object) -> list[str]:
+    pins = tools.get(toolchain) if isinstance(toolchain, str) else None
+    if not isinstance(pins, dict):
+        raise RecordRefused(f"toolchain {toolchain!r} has no pins in audits/tools.json")
+    patches = [t.get("patch") for t in pins.values() if isinstance(t, dict)]
+    return [patch for patch in patches if isinstance(patch, str)]
+
+
+def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
+    """What a run must attest, derived from the reviewed files at `origin/master`."""
+    family = doc.get("family")
+    config_rel = f"audits/{family}/audit.json"
+    config = _origin_json(repo, config_rel)
+    required = [SCRIPT_REL, config_rel, "audits/tools.json"]
+    if isinstance(config.get("sanity"), str):
+        required.append(config["sanity"])
+    comparators = config.get("comparators")
+    for cmp in comparators if isinstance(comparators, list) else []:
+        if isinstance(cmp, dict) and isinstance(cmp.get("targets"), str):
+            required.append(cmp["targets"])
+    tools = _origin_json(repo, "audits/tools.json")
+    required += _tool_patches(tools, doc.get("toolchain"))
+    return list(dict.fromkeys(required))
 
 
 def _refuse_unreviewed(doc: dict[str, Any], repo: Path) -> None:
@@ -3833,17 +3905,31 @@ def _refuse_unreviewed(doc: dict[str, Any], repo: Path) -> None:
     inputs = doc.get("inputs")
     if not isinstance(inputs, dict) or not inputs:
         raise RecordRefused("inputs is missing or empty")
+    _fetch_origin(repo)
+    for rel in _required_inputs(doc, repo):
+        if rel not in inputs:
+            raise RecordRefused(f"required input {rel} is not attested")
     for rel, blob in sorted(inputs.items()):
         if blob is None or _origin_blob(repo, rel) != blob:
             raise RecordRefused(f"input {rel} differs from {RECORD_BASE}")
 
 
-def _record_target(doc: dict[str, Any], run_dir: Path, repo: Path) -> Path:
+def _own_run_family(doc: dict[str, Any], run_dir: Path, cache_root: Path) -> str:
+    """The run's family, once it is a run of this cache: `<cache>/audit/runs/<family>/<stamp>`."""
     family = doc.get("family")
     if not isinstance(family, str) or FAMILY.fullmatch(family) is None:
         raise RecordRefused(f"family {family!r} is not a family name")
     if STAMP_NAME.fullmatch(run_dir.name) is None:
         raise RecordRefused(f"{run_dir.name!r} is not a run stamp")
+    own = cache_root.resolve() / "audit" / "runs" / family / run_dir.name
+    if run_dir.resolve() != own:
+        raise RecordRefused(
+            f"{run_dir.name} is not a run of family {family} in this cache"
+        )
+    return family
+
+
+def _record_target(family: str, run_dir: Path, repo: Path) -> Path:
     target = repo / "docs" / "audits" / family / "runs" / run_dir.name
     if target.exists() or target.is_symlink():
         raise RecordRefused(f"{target.relative_to(repo)} exists; never overwritten")
@@ -3885,30 +3971,45 @@ def _cap_log(text: str) -> str:
     return joined.decode("utf-8", errors="replace")
 
 
+def _logged(check: dict[str, Any]) -> bool:
+    """A check's log is published only when it names its own `logs/<id>.log` (N7)."""
+    cid = check.get("id")
+    return cid in RECORD_LOGGED and check.get("log") == f"logs/{cid}.log"
+
+
 def _record_logs(
-    tmp: Path, run_dir: Path, pairs: list[tuple[re.Pattern[str], str]]
+    tmp: Path,
+    run_dir: Path,
+    doc: dict[str, Any],
+    pairs: list[tuple[re.Pattern[str], str]],
 ) -> None:
-    """Copy `logs/<id>.log` but never those of C5, C7, C9, C10 and C11 (N7)."""
+    """Copy the allow-listed logs the checks name; scrub, then cap."""
     (tmp / "logs").mkdir()
-    for path in sorted((run_dir / "logs").glob("*.log")):
-        if path.stem in RECORD_DROPPED:
+    for check in doc["checks"]:
+        if not _logged(check):
             continue
+        path = run_dir / "logs" / f"{check['id']}.log"
         text = _read_regular(path).decode("utf-8", errors="replace")
-        if path.stem == "C12":
+        if check["id"] == "C12":
             text = _c12_vocabulary(text)
         (tmp / "logs" / path.name).write_text(
             _cap_log(_scrub(text, pairs)), encoding="utf-8"
         )
 
 
-def _dupskip_summary(run_dir: Path) -> dict[str, Any] | None:
-    data = _read_optional(run_dir / "logs" / "C10.log")
-    if data is None:
+def _dupskip_summary(doc: dict[str, Any]) -> dict[str, Any] | None:
+    """C10's own count and hash, read before its detail is redacted."""
+    c10 = [
+        c for c in doc["checks"] if c.get("id") == "C10" and c.get("status") == "pass"
+    ]
+    if not c10:
         return None
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    names = sorted({m[1] for m in map(DUPSKIP.fullmatch, lines) if m})
-    digest = hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
-    return {"count": len(names), "sha256": digest}
+    counts, detail = c10[0].get("counts"), c10[0].get("detail")
+    count = counts.get("dupskips") if isinstance(counts, dict) else None
+    found = DUPSKIP_DETAIL.fullmatch(detail) if isinstance(detail, str) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0 or not found:
+        raise RecordRefused("C10 passed without a dupskips count and dupskip_sha256")
+    return {"count": count, "sha256": found[1]}
 
 
 def _manifest_summary(run_dir: Path) -> dict[str, Any] | None:
@@ -3919,16 +4020,15 @@ def _manifest_summary(run_dir: Path) -> dict[str, Any] | None:
 
 
 def _redact_check(check: dict[str, Any]) -> dict[str, Any]:
-    """C5 to C11 `detail` becomes `<id>: <status>`; the dropped logs' field is null."""
+    """Only S0 and C1 to C4 publish text; every other check gets `<id>: <status>`."""
     out = dict(check)
     cid = check.get("id")
-    if cid in RECORD_DROPPED:
-        out["log"] = None
-    if cid in RECORD_CODED:
+    if cid not in RECORD_PUBLIC:
         code = f"{cid}: {check.get('status')}"
         out["detail"] = code
-        if check.get("reason"):
-            out["reason"] = code
+        out["reason"] = code
+    if not _logged(check):
+        out["log"] = None
     return out
 
 
@@ -3936,14 +4036,14 @@ def _record_results(run_dir: Path, doc: dict[str, Any]) -> dict[str, Any]:
     return {
         **doc,
         "checks": [_redact_check(check) for check in doc["checks"]],
-        "dupskips": _dupskip_summary(run_dir),
+        "dupskips": _dupskip_summary(doc),
         "manifest": _manifest_summary(run_dir),
     }
 
 
 def _record_into(tmp: Path, run_dir: Path, doc: dict[str, Any]) -> None:
     pairs = _record_pairs(run_dir)
-    _record_logs(tmp, run_dir, pairs)
+    _record_logs(tmp, run_dir, doc, pairs)
     hashes = _read_optional(run_dir / "exports.sha256")
     if hashes is not None:
         text = _scrub(hashes.decode("utf-8", errors="replace"), pairs)
@@ -3952,25 +4052,37 @@ def _record_into(tmp: Path, run_dir: Path, doc: dict[str, Any]) -> None:
     (tmp / "results.json").write_text(json.dumps(redacted, indent=1) + "\n", "utf-8")
 
 
+def _set_modes(root: Path) -> None:
+    """Directories 0o755 and files 0o644, whatever the umask."""
+    for path in [root, *root.rglob("*")]:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
 def _record_copy(run_dir: Path, doc: dict[str, Any], target: Path) -> None:
-    """Build the recording in a temp directory beside the target, then rename it."""
+    """Claim the target with `mkdir` (it fails if it exists), build inside, undo on error."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(dir=target.parent, prefix=".record-"))
     try:
-        _record_into(tmp, run_dir, doc)
-        tmp.chmod(0o755)
-        os.rename(tmp, target)
+        os.mkdir(target)
+    except FileExistsError as exc:
+        raise RecordRefused(f"{target.name} exists; never overwritten") from exc
+    try:
+        _record_into(target, run_dir, doc)
+        _set_modes(target)
     except BaseException:
-        shutil.rmtree(tmp)
+        shutil.rmtree(target)
         raise
 
 
-def record(run_dir: Path, repo: Path) -> int:
-    """Copy a finished run of reviewed inputs into `docs/audits/<family>/runs/` (R20)."""
+def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
+    """Copy a finished run of reviewed inputs into `docs/audits/<family>/runs/` (R20).
+
+    Only a run of this machine's own cache is recorded: `cache_root/audit/runs/<family>/`.
+    """
     try:
         doc = _load_results(run_dir)
+        family = _own_run_family(doc, run_dir, cache_root)
         _refuse_unreviewed(doc, repo)
-        target = _record_target(doc, run_dir, repo)
+        target = _record_target(family, run_dir, repo)
         _record_copy(run_dir, doc, target)
     except RecordRefused as exc:
         print(f"audit-record: refused: {exc}", file=sys.stderr)
@@ -4023,7 +4135,7 @@ def _resolved_path(text: str) -> Path:
 def _refuse_record_misuse(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
-    others = (args.config, args.family, args.checks, args.jobs, args.cache_root)
+    others = (args.config, args.family, args.checks, args.jobs)
     if args.pins or args.partial or any(value is not None for value in others):
         parser.error("--record takes no other option")
 
@@ -4085,9 +4197,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return args
 
 
+def _default_cache_root() -> Path:
+    return (Path.home() / ".cache" / "math-proofs").resolve()
+
+
 def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
-    default = Path.home() / ".cache" / "math-proofs"
-    cache_root = args.cache_root or default.resolve()
+    cache_root = args.cache_root or _default_cache_root()
     tool_pins = None
     if not args.pins:
         tool_pins = load_tools(REPO_ROOT / "audits" / "tools.json", _toolchain(cfg))
@@ -4106,9 +4221,9 @@ def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
     )
 
 
-def _record_main(run_dir: Path) -> int:
+def _record_main(run_dir: Path, cache_root: Path | None) -> int:
     try:
-        return record(run_dir, REPO_ROOT)
+        return record(run_dir, REPO_ROOT, cache_root or _default_cache_root())
     except OSError as exc:
         print(f"audit-record: {exc}", file=sys.stderr)
         return 3
@@ -4117,7 +4232,7 @@ def _record_main(run_dir: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     if args.record is not None:
-        return _record_main(args.record)
+        return _record_main(args.record, args.cache_root)
     config_path = args.config or REPO_ROOT / "audits" / args.family / "audit.json"
     try:
         cfg = load_config(config_path, partial=args.partial or args.pins)

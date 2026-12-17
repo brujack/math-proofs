@@ -16,6 +16,7 @@ import os
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -6778,6 +6779,31 @@ RECORD_INPUTS = (
     "audits/tools.json",
     "audits/patches/p.patch",
 )
+RECORD_FILES = {
+    f"audits/{FAMILY_ID}/audit.json": json.dumps(
+        {
+            "family": FAMILY_ID,
+            "sanity": f"audits/{FAMILY_ID}/Sanity.lean",
+            "comparators": [
+                {"name": "Beal", "targets": f"audits/{FAMILY_ID}/Beal.targets.txt"}
+            ],
+        }
+    ),
+    "audits/tools.json": json.dumps(
+        {
+            "leanprover/lean4:v4.34.1": {
+                "lean4export": {"url": "https://x", "commit": "a" * 40},
+                "lean4lean": {
+                    "url": "https://x",
+                    "commit": "b" * 40,
+                    "patch": "audits/patches/p.patch",
+                    "patch_sha256": "c" * 64,
+                },
+            }
+        }
+    ),
+}
+DUPSKIP_SHA = "c" * 64
 DROPPED = ("C5", "C7", "C9", "C10", "C11")
 CODED = ("C5", "C6", "C7", "C9", "C10", "C11")
 ALL_CHECK_IDS = ("S0", "C1", "C2", "C3", "C4", *CODED, "C12", "C13")
@@ -6824,7 +6850,7 @@ def tree_files(root: Path) -> dict[str, bytes]:
     return {
         p.relative_to(root).as_posix(): p.read_bytes()
         for p in sorted(root.rglob("*"))
-        if p.is_file()
+        if p.is_file() and ".git" not in p.relative_to(root).parts
     }
 
 
@@ -6854,7 +6880,7 @@ class RecordCase(unittest.TestCase):
         for rel in RECORD_INPUTS:
             path = self.repo / rel
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f"content of {rel}\n", encoding="utf-8")
+            path.write_text(RECORD_FILES.get(rel, f"content of {rel}\n"), "utf-8")
         run_git(self.repo, "add", "--", *RECORD_INPUTS)
         run_git(self.repo, "commit", "-q", "-m", "inputs")
         run_git(self.repo, "remote", "add", "origin", str(self.origin))
@@ -6883,6 +6909,10 @@ class RecordCase(unittest.TestCase):
                     "reason": "",
                 }
             )
+        for check in checks:
+            if check["id"] == "C10":
+                check["detail"] = f"dupskip_sha256 {DUPSKIP_SHA}"
+                check["counts"] = {"dupskips": 3}
         return {
             "family": FAMILY_ID,
             "repo": "https://example.com/r.git",
@@ -6927,7 +6957,7 @@ class RecordCase(unittest.TestCase):
     def record(self) -> tuple[int, str]:
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            rc = audit_external.record(self.stage(), self.repo)
+            rc = audit_external.record(self.stage(), self.repo, self.cache)
         return rc, err.getvalue()
 
     def recorded(self, name: str) -> str:
@@ -7025,7 +7055,7 @@ class RecordRefusalTests(RecordCase):
         log.symlink_to(self.home)
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = audit_external.record(self.run_dir, self.repo)
+            rc = audit_external.record(self.run_dir, self.repo, self.cache)
         self.assertEqual(rc, 1)
         self.assertIn("C3.log", err.getvalue())
         self.assertFalse(self.target.exists())
@@ -7036,7 +7066,7 @@ class RecordRefusalTests(RecordCase):
         (self.run_dir / "results.json").unlink()
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = audit_external.record(self.run_dir, self.repo)
+            rc = audit_external.record(self.run_dir, self.repo, self.cache)
         self.assertEqual(rc, 1)
         self.assertIn("results.json", err.getvalue())
 
@@ -7045,7 +7075,7 @@ class RecordRefusalTests(RecordCase):
         (self.run_dir / "results.json").write_text("[]")
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = audit_external.record(self.run_dir, self.repo)
+            rc = audit_external.record(self.run_dir, self.repo, self.cache)
         self.assertEqual(rc, 1)
         self.assertFalse(self.target.exists())
 
@@ -7059,7 +7089,7 @@ class RecordRefusalTests(RecordCase):
         shutil.copytree(self.run_dir, odd)
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = audit_external.record(odd, self.repo)
+            rc = audit_external.record(odd, self.repo, self.cache)
         self.assertEqual(rc, 1)
         self.assertIn("stamp", err.getvalue())
 
@@ -7079,7 +7109,7 @@ class RecordRefusalTests(RecordCase):
             mock.patch.object(audit_external, "_record_logs", side_effect=OSError("x")),
             self.assertRaises(OSError),
         ):
-            audit_external.record(self.run_dir, self.repo)
+            audit_external.record(self.run_dir, self.repo, self.cache)
         self.assertEqual(tree_files(self.repo), before)
         self.assertEqual(list((self.repo / "docs").rglob(".record-*")), [])
         self.assertFalse(self.target.exists())
@@ -7150,35 +7180,121 @@ class RecordContentTests(RecordCase):
         self.assertEqual(self.recorded_check("C7")["detail"], "C7: error")
         self.assertEqual(self.recorded_check("C7")["reason"], "C7: error")
 
-    def test_other_checks_keep_their_detail(self) -> None:
+    def test_only_s0_and_c1_to_c4_keep_their_detail_and_reason(self) -> None:
+        for check in self.doc["checks"]:
+            check["reason"] = f"reason of {check['id']}"
         self.record()
-        for cid in ("S0", "C1", "C2", "C3", "C4", "C12", "C13"):
+        for cid in ("S0", "C1", "C2", "C3", "C4"):
             with self.subTest(cid=cid):
-                self.assertEqual(
-                    self.recorded_check(cid)["detail"],
-                    f"detail of {cid} from audited code",
-                )
+                check = self.recorded_check(cid)
+                self.assertEqual(check["detail"], f"detail of {cid} from audited code")
+                self.assertEqual(check["reason"], f"reason of {cid}")
 
-    def test_dupskip_names_become_a_count_and_a_hash(self) -> None:
-        names = ["Zeta.thm", "Alpha.def", "Alpha.def"]
-        self.logs["C10"] = "".join(
-            f"== m: exit 0 ==\ndupskip: skipped identical duplicate {n}\n"
-            for n in names
-        )
+    def test_every_other_check_publishes_a_coded_detail_and_reason(self) -> None:
+        for cid in ("setup", "prep", "run"):
+            self.doc["checks"].append(
+                {
+                    "id": cid,
+                    "name": cid,
+                    "status": "error",
+                    "seconds": 0.0,
+                    "peak_rss_kb": None,
+                    "counts": {},
+                    "log": "",
+                    "detail": f"{self.home}/secret from audited code",
+                    "reason": "audited text",
+                }
+            )
+        for check in self.doc["checks"]:
+            check["reason"] = check["reason"] or "audited reason"
         self.record()
-        want = hashlib.sha256(
-            "\n".join(sorted({"Zeta.thm", "Alpha.def"})).encode()
-        ).hexdigest()
-        self.assertEqual(self.recorded_doc()["dupskips"], {"count": 2, "sha256": want})
+        for cid in ("setup", "prep", "run", *CODED, "C12", "C13"):
+            with self.subTest(cid=cid):
+                check = self.recorded_check(cid)
+                status = "error" if cid in ("setup", "prep", "run") else "pass"
+                self.assertEqual(check["detail"], f"{cid}: {status}")
+                self.assertEqual(check["reason"], f"{cid}: {status}")
+        self.assertNotIn("secret", self.recorded("results.json"))
+
+    def test_public_detail_is_scrubbed(self) -> None:
+        for check in self.doc["checks"]:
+            if check["id"] == "C1":
+                check["detail"] = f"{self.home}/x"
+        self.record()
+        self.assertEqual(self.recorded_check("C1")["detail"], "~/x")
+
+    def test_only_a_log_field_naming_its_own_file_is_published(self) -> None:
+        for check in self.doc["checks"]:
+            if check["id"] == "S0":
+                check["log"] = "inline text of the probes"
+            if check["id"] == "C1":
+                check["log"] = ""
+            if check["id"] == "C2":
+                check["log"] = "logs/Evil.log"
+            if check["id"] == "C4":
+                check["log"] = "logs/C3.log"
+        self.logs["Evil"] = "stray\n"
+        self.stage()
+        (self.run_dir / "logs" / "Evil.log").write_text("stray\n")
+        shutil.rmtree(self.run_dir / "exports")
+        rc = audit_external.record(self.run_dir, self.repo, self.cache)
+        self.assertEqual(rc, 0)
+        for cid in ("S0", "C1", "C2", "C4"):
+            with self.subTest(cid=cid):
+                self.assertIsNone(self.recorded_check(cid)["log"])
+                self.assertFalse((self.target / "logs" / f"{cid}.log").exists())
+        self.assertFalse((self.target / "logs" / "Evil.log").exists())
+        self.assertTrue((self.target / "logs" / "C3.log").is_file())
+        self.assertTrue((self.target / "logs" / "C12.log").is_file())
+
+    def test_dupskips_come_from_the_c10_counts_and_detail(self) -> None:
+        self.logs["C10"] = "dupskip: skipped identical duplicate Zeta.thm\n"
+        self.record()
+        self.assertEqual(
+            self.recorded_doc()["dupskips"], {"count": 3, "sha256": DUPSKIP_SHA}
+        )
         for text in tree_files(self.target).values():
-            self.assertNotIn(b"Alpha.def", text)
             self.assertNotIn(b"Zeta.thm", text)
 
-    def test_a_run_without_a_c10_log_records_no_dupskips(self) -> None:
-        self.stage()
-        (self.run_dir / "logs" / "C10.log").unlink()
-        shutil.rmtree(self.run_dir / "exports")
-        audit_external.record(self.run_dir, self.repo)
+    def test_the_c10_log_is_not_parsed(self) -> None:
+        self.logs["C10"] = "dupskip: skipped identical duplicate A\n" * 9
+        self.record()
+        self.assertEqual(self.recorded_doc()["dupskips"]["count"], 3)
+
+    def test_a_malformed_c10_detail_or_count_is_refused(self) -> None:
+        bad = (
+            ("detail", "dupskip_sha256 " + "G" * 64),
+            ("detail", "dupskip_sha256 " + "c" * 63),
+            ("detail", "dupskip_sha256 " + "c" * 64 + " x"),
+            ("detail", ""),
+            ("counts", {}),
+            ("counts", {"dupskips": -1}),
+            ("counts", {"dupskips": True}),
+            ("counts", {"dupskips": "3"}),
+        )
+        for key, value in bad:
+            with self.subTest(key=key, value=value):
+                self.doc = self.base_doc()
+                for check in self.doc["checks"]:
+                    if check["id"] == "C10":
+                        check[key] = value
+                self.assert_refused("C10")
+                shutil.rmtree(self.run_dir)
+
+    def test_a_c10_that_did_not_pass_records_no_dupskips(self) -> None:
+        for check in self.doc["checks"]:
+            if check["id"] == "C10":
+                check["status"] = "fail"
+                check["detail"] = "audited text"
+                check["counts"] = {}
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertIsNone(self.recorded_doc()["dupskips"])
+
+    def test_a_run_without_a_c10_records_no_dupskips(self) -> None:
+        self.doc["checks"] = [c for c in self.doc["checks"] if c["id"] != "C10"]
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
         self.assertIsNone(self.recorded_doc()["dupskips"])
 
     def test_manifest_becomes_a_hash_and_a_line_count(self) -> None:
@@ -7196,7 +7312,7 @@ class RecordContentTests(RecordCase):
         self.stage()
         (self.run_dir / "manifest.txt").unlink()
         shutil.rmtree(self.run_dir / "exports")
-        audit_external.record(self.run_dir, self.repo)
+        audit_external.record(self.run_dir, self.repo, self.cache)
         self.assertIsNone(self.recorded_doc()["manifest"])
 
     def test_export_hashes_are_kept_as_hashes(self) -> None:
@@ -7207,7 +7323,7 @@ class RecordContentTests(RecordCase):
         self.record()
         raw = json.loads((self.run_dir / "results.json").read_text())
         details = {c["id"]: c["detail"] for c in raw["checks"]}
-        self.assertEqual(details["C10"], "detail of C10 from audited code")
+        self.assertEqual(details["C10"], f"dupskip_sha256 {DUPSKIP_SHA}")
 
 
 class RecordCapTests(RecordCase):
@@ -7240,7 +7356,7 @@ class RecordCapTests(RecordCase):
         self.stage()
         (self.run_dir / "logs" / "C3.log").write_bytes(b"ok \xff\xfe bad\n")
         shutil.rmtree(self.run_dir / "exports")
-        rc = audit_external.record(self.run_dir, self.repo)
+        rc = audit_external.record(self.run_dir, self.repo, self.cache)
         self.assertEqual(rc, 0)
         self.assertIn("ok", self.recorded("logs/C3.log"))
 
@@ -7392,6 +7508,203 @@ class RecordC12Tests(RecordCase):
             self.recorded_check("C12")["kernels"],
             [{"comparator": "Beal", "name": "nanoda", "verdict": "accepts"}],
         )
+
+
+class RecordRequiredInputTests(RecordCase):
+    REQUIRED = (
+        "scripts/audit_external.py",
+        f"audits/{FAMILY_ID}/audit.json",
+        f"audits/{FAMILY_ID}/Sanity.lean",
+        f"audits/{FAMILY_ID}/Beal.targets.txt",
+        "audits/tools.json",
+        "audits/patches/p.patch",
+    )
+
+    def test_dropping_each_required_input_is_refused(self) -> None:
+        for rel in self.REQUIRED:
+            with self.subTest(rel=rel):
+                self.doc = self.base_doc()
+                del self.doc["inputs"][rel]
+                self.assert_refused(rel)
+                shutil.rmtree(self.run_dir)
+
+    def test_extra_inputs_beyond_the_required_still_have_to_match(self) -> None:
+        self.doc["inputs"]["README.md"] = "0" * 40
+        self.assert_refused("README.md")
+
+    def test_a_config_without_sanity_does_not_require_one(self) -> None:
+        path = self.repo / f"audits/{FAMILY_ID}/audit.json"
+        path.write_text(
+            json.dumps(
+                {"comparators": [{"targets": f"audits/{FAMILY_ID}/Beal.targets.txt"}]}
+            )
+        )
+        run_git(self.repo, "commit", "-qam", "no sanity")
+        run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc = self.base_doc()
+        del self.doc["inputs"][f"audits/{FAMILY_ID}/Sanity.lean"]
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_a_toolchain_without_pins_is_refused(self) -> None:
+        self.doc["toolchain"] = "leanprover/lean4:v9.9.9"
+        self.assert_refused("toolchain")
+
+    def test_an_unreadable_origin_config_is_refused(self) -> None:
+        path = self.repo / f"audits/{FAMILY_ID}/audit.json"
+        path.write_text("{not json")
+        run_git(self.repo, "commit", "-qam", "broken")
+        run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc = self.base_doc()
+        self.assert_refused("audit.json")
+
+
+class RecordFetchTests(RecordCase):
+    def advance_origin(self) -> None:
+        other = self.tmp / "other"
+        run_git(self.tmp, "clone", "-q", str(self.origin), str(other))
+        (other / "scripts" / "audit_external.py").write_text("newer script\n")
+        run_git(other, "commit", "-qam", "newer")
+        run_git(other, "push", "-q", "origin", "master")
+
+    def test_the_run_is_judged_against_a_fresh_origin_master(self) -> None:
+        self.advance_origin()
+        self.assert_refused("scripts/audit_external.py")
+
+    def test_a_run_of_the_new_blob_records_after_the_fetch(self) -> None:
+        self.advance_origin()
+        run_git(self.repo, "fetch", "-q", "origin")
+        self.doc = self.base_doc()
+        run_git(self.repo, "reset", "-q", "--hard", "HEAD~0")
+        run_git(self.repo, "update-ref", "refs/remotes/origin/master", "HEAD~0")
+        self.doc["inputs"]["scripts/audit_external.py"] = run_git(
+            self.tmp / "other", "rev-parse", "HEAD:scripts/audit_external.py"
+        )
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_a_failing_fetch_is_a_refusal(self) -> None:
+        shutil.rmtree(self.origin)
+        self.assert_refused("fetch")
+
+    def test_the_fetch_asks_for_master_without_tags(self) -> None:
+        seen: list[list[str]] = []
+        real = audit_external.run
+
+        def spy(argv: list[str], **kw: Any) -> Any:
+            seen.append(list(argv))
+            return real(argv, **kw)
+
+        with mock.patch.object(audit_external, "run", spy):
+            self.record()
+        fetches = [a for a in seen if "fetch" in a]
+        self.assertEqual(len(fetches), 1)
+        self.assertEqual(fetches[0][-4:], ["fetch", "--no-tags", "origin", "master"])
+
+
+class RecordOwnRunTests(RecordCase):
+    def test_a_run_dir_outside_the_cache_is_refused(self) -> None:
+        self.stage()
+        elsewhere = self.tmp / "elsewhere" / "audit" / "runs" / FAMILY_ID / STAMP_ID
+        shutil.copytree(self.run_dir, elsewhere)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = audit_external.record(elsewhere, self.repo, self.cache)
+        self.assertEqual(rc, 1)
+        self.assertIn("cache", err.getvalue())
+        self.assertFalse(self.target.exists())
+
+    def test_a_family_that_differs_from_the_parent_directory_is_refused(self) -> None:
+        self.doc["family"] = "other-fam"
+        self.assert_refused("family")
+
+    def test_another_cache_root_can_be_named(self) -> None:
+        elsewhere = self.tmp / "cache2"
+        self.stage()
+        moved = elsewhere / "audit" / "runs" / FAMILY_ID / STAMP_ID
+        moved.parent.mkdir(parents=True)
+        shutil.copytree(self.run_dir, moved)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = audit_external.record(moved, self.repo, elsewhere)
+        self.assertEqual(rc, 0)
+
+    def test_a_symlinked_run_dir_resolves_to_its_real_place(self) -> None:
+        self.stage()
+        link = self.tmp / "link"
+        link.symlink_to(self.run_dir.parent)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = audit_external.record(link / STAMP_ID, self.repo, self.cache)
+        self.assertEqual(rc, 0, err.getvalue())
+
+    def test_cache_root_is_accepted_with_record_on_the_command_line(self) -> None:
+        self.stage()
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stderr(err),
+            mock.patch.object(audit_external, "REPO_ROOT", self.repo),
+        ):
+            rc = audit_external.main(
+                ["--record", str(self.run_dir), "--cache-root", str(self.cache)]
+            )
+        self.assertEqual(rc, 0, err.getvalue())
+
+    def test_a_cache_root_that_does_not_hold_the_run_is_refused_on_the_cli(
+        self,
+    ) -> None:
+        self.stage()
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stderr(err),
+            mock.patch.object(audit_external, "REPO_ROOT", self.repo),
+        ):
+            rc = audit_external.main(
+                ["--record", str(self.run_dir), "--cache-root", str(self.tmp)]
+            )
+        self.assertEqual(rc, 1)
+
+
+class RecordClaimTests(RecordCase):
+    def test_modes_are_644_for_files_and_755_for_directories(self) -> None:
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        found = [self.target, *self.target.rglob("*")]
+        self.assertGreater(len(found), 3)
+        for path in found:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            with self.subTest(path=path.name):
+                self.assertEqual(mode, 0o755 if path.is_dir() else 0o644)
+
+    def test_a_target_that_appears_before_the_claim_is_not_touched(self) -> None:
+        self.target.mkdir(parents=True)
+        (self.target / "keep").write_text("mine\n")
+        with mock.patch.object(
+            audit_external, "_record_target", return_value=self.target
+        ):
+            rc, err = self.record()
+        self.assertEqual(rc, 1)
+        self.assertIn("exists", err)
+        self.assertEqual((self.target / "keep").read_text(), "mine\n")
+        self.assertEqual([p.name for p in self.target.iterdir()], ["keep"])
+
+    def test_a_failure_removes_the_claimed_directory(self) -> None:
+        with (
+            mock.patch.object(audit_external, "_record_logs", side_effect=OSError("x")),
+            self.assertRaises(OSError),
+        ):
+            audit_external.record(self.stage(), self.repo, self.cache)
+        self.assertFalse(self.target.exists())
+
+    def test_scrubbing_happens_before_the_cap(self) -> None:
+        half = audit_external.RECORD_HALF
+        self.logs["C3"] = "x" * (half - 1) + str(self.home) + "/" + "y" * (3 * half)
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        out = self.recorded("logs/C3.log")
+        self.assertTrue(out.startswith("x" * (half - 1) + "~\n[... "))
+        self.assertNotIn(self.tmp.name, out)
 
 
 class RecordCliTests(RecordCase):
@@ -7617,6 +7930,26 @@ class PinsTests(PinsCase):
         rc, _out, _err = self.pins()
         self.assertEqual(rc, 3)
 
+    def seen_toolchain(self) -> str:
+        seen: list[str] = []
+
+        def spy(ctx: Any) -> Any:
+            path = ctx.sandbox.run_dir / "pristine" / "lean-toolchain"
+            seen.append(path.read_text(encoding="utf-8") if path.exists() else "")
+            return self.fake_check_s0(ctx)
+
+        with mock.patch.object(audit_external, "check_s0", spy):
+            self.assertEqual(self.pins()[0], 0)
+        return seen[0]
+
+    def test_a_toolchain_file_exists_before_s0_runs(self) -> None:
+        self.assertEqual(self.seen_toolchain(), "leanprover/lean4:v4.36.0\n")
+
+    def test_the_configured_toolchain_is_used_when_there_is_one(self) -> None:
+        self.config["toolchain"] = "leanprover/lean4:v4.34.1"
+        self.config["mathlib_rev"] = "e" * 40
+        self.assertEqual(self.seen_toolchain(), "leanprover/lean4:v4.34.1\n")
+
     def test_the_run_writes_no_results_json(self) -> None:
         self.pins()
         self.assertFalse((self.tmp / "run" / "results.json").exists())
@@ -7631,12 +7964,54 @@ class PinsDraftTests(PinsCase):
         self.assertEqual(rc, 0, err)
         names = self.names()
         self.assertEqual(
-            names[:4], ["Beal.main", "propext", "Classical.choice", "Quot.sound"]
+            names,
+            [
+                "Quot",
+                "Quot.mk",
+                "Quot.lift",
+                "Quot.ind",
+                "Beal.main",
+                "propext",
+                "Quot.sound",
+                "Classical.choice",
+                "Nat.add",
+                "Nat.sub",
+                "String.ofList",
+                "outParam",
+            ],
         )
-        for name in ("Nat.add", "Nat.sub", "String.ofList", "outParam"):
-            self.assertIn(name, names)
-        for name in ("Quot", "Quot.mk", "Quot.lift", "Quot.ind"):
-            self.assertIn(name, names)
+
+    def test_a_name_in_an_if_condition_is_not_a_target(self) -> None:
+        self.check_lean.write_text(
+            CHECK_LEAN.replace("#[``Quot, ``Quot.mk", "#[``Quot.mk"), encoding="utf-8"
+        )
+        self.pins()
+        self.assertEqual(self.names()[0], "Quot.mk")
+        self.assertEqual(self.names().count("Quot.sound"), 1)
+
+    def test_the_draft_for_beal_equals_the_reviewed_targets_on_the_real_lake(
+        self,
+    ) -> None:
+        real = Path.home() / ".elan"
+        check = real.joinpath(
+            "toolchains",
+            "leanprover--lean4---v4.36.0",
+            "src",
+            "lean",
+            "lake",
+            "Lake",
+            "CLI",
+            "Check.lean",
+        )
+        if not check.is_file():
+            self.skipTest("v4.36.0 toolchain source is not installed")
+        self.check_lean.write_text(check.read_text(encoding="utf-8"), encoding="utf-8")
+        self.config["comparators"][0]["theorem_names"] = [
+            "BealConjecture.beal_conjecture"
+        ]
+        self.assertEqual(self.pins()[0], 0)
+        want = (REPO_ROOT / "audits" / "beal-385" / "Beal.targets.txt").read_text()
+        self.assertEqual(self.names(), want.split())
 
     def test_commented_names_and_other_defs_are_not_targets(self) -> None:
         self.pins()

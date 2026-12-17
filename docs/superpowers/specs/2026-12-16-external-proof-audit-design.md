@@ -182,3 +182,31 @@ Unit tests with fake tool binaries on `PATH` (shell scripts printing fixed outpu
 - **N2.** No GitHub workflow runs the audit or deploys the site.
 - **N3.** The audit does not change `lakefile.toml`, `lake-manifest.json` or `lean-toolchain` of this repo.
 - **N4.** No export file (`*.ndjson`, `*.ndjson.zst`) is committed.
+
+## Multi-Lens Review
+
+Reviewed at commit: `5038a55` (spec as first committed; round 1, four independent reviewers)
+
+### Goal-Fit
+
+Finding: Worth building; premises verified (closure 924/925 modules, external imports only Mathlib and Lean; `run_cmd` at `lakefile.lean:307`; 428 of 457 OpenAI comparator configs have Mathlib-only closures, the other 29 import `PrimeNumberTheoremAnd` or `StrongPNT` and are refused by R4). Defects: (1) the design drops Sutherland's independence checks (pristine Mathlib, byte-identity, `con-leche --olean --compare`), and R3's porcelain check is blind to Mathlib's gitignored `.lake/build`, which C1's sandbox can write; (2) C16 likely always fails, since `Sanity.lean` imports challenge modules containing `sorry` under `--wfail`; (3) C3, C4, C6, C7 pass on empty output; Sutherland's four export SHA-256s are a pinnable reproduction check; (4) C8-C12 duplicate C14's external kernels, about 2.8 h extra here; (5) the run-history column changes no decision.
+Assumption: `lake build --wfail AuditSanity` passes although it imports challenge modules that log `sorry` warnings; settle by building a two-file challenge plus trivial `Sanity.lean` against Mathlib `d13f23b` with `--wfail`, cold and warm.
+Disposition:
+
+### Ergonomics
+
+Finding: (1) Blocker, measured: `lake comparator` starts its own bwrap and nested bwrap fails on `claude` (`apparmor_restrict_unprivileged_userns=1`, "No permissions to create a new namespace"), so C14 and probably C15 always FAIL; `scripts/fidelity.sh` runs comparator unwrapped; C14 also needs `--challenge-from-export`/`--solution-from-export`, else v4.36 Lake rebuilds a v4.34.1 workspace. (2) No resume or re-run rule for a multi-hour suite; existing workspace behaviour unspecified. (3) Evidence written into whichever checkout runs it; failed runs need hand cleanup; 5 MB threshold inconsistent with the truncated output size; renderer reads the working tree, not master. (4) C4's fixed 24-way parallelism ignores `tests/lean_pool.py` sizing on a shared box. (5) `OAI` hard-coded; `tools.json` one toolchain per tool; state why lean4lean and lean4export are built from source although v4.36.0 bundles them. (6) Empty-output passes in C3, C4, C6, C7.
+Assumption: v4.36.0's bundled checkers accept a v4.34.1 lean4export export; settle by exporting a core-only module with the pinned lean4export and running v4.36 `leanchecker --from-export` and `nanoda_bin` on it (Sutherland's page reports this combination passing).
+Disposition:
+
+### Risk
+
+Finding: (1) Critical, verified by probe: the sandbox does not contain the audited code. `--ro-bind / /` leaves unix sockets connectable (`/run/docker.sock` writable, operator in group `docker`; ssh-agent, dbus, gnupg sockets) and the environment is inherited (`SSH_AUTH_SOCK`, `CLAUDE_CODE_MESSAGING_TOKEN`, `ANSIBLE_VAULT_PASSWORD_FILE`); the IP-only probe passes. Fix: `--clearenv`, bind only `/usr`, `/lib*`, `/etc`, tmpfs `/run`, `--new-session`, probe `docker.sock`, sandbox `--build-tools`. (2) High: the writable workspace lets C1's elaborators rewrite challenge, configs, `Sanity.lean`, `lakefile.toml` and Mathlib before later checks; Lake prefers a planted `lakefile.lean` over `lakefile.toml` (v4.34.1 `Lake/Load/Package.lean:112-115`); a reused workspace then runs `lake update` outside the sandbox on tampered files. (3) High: empty-output passes in C3-C12. (4) Medium: 918 of 925 files start with `module` and use `public import`, `meta import`, `import all`; the specified header rule stops at `module`. (5) Medium: `/usr/bin/time -v` and absolute tool paths put `/home/bruce` into committed public logs. (6) Low: push `gh-pages` with a literal refspec.
+Assumption: lean4export, lean4lean and leanchecker load proof bodies from `.olean.private` for module-system files (918 of 925); if only the public level loads, every replay checks statements only. Settle by counting `OAI.*` theorem records with values in one export, and a negative control with a private axiom in a `module` file.
+Disposition:
+
+### Adversarial Spec Review (comparison/judge design)
+
+Finding: (1) Load-bearing: C1 runs audited build-time code in a writable workspace before C13-C15 compare statements, reversing the repo's rule that fidelity runs before build; a rewritten challenge (`bealConjecture := True`) passes every check. Fix: build and export the challenge in a separate read-only tree first, re-check hashes after every sandboxed step, add a V-test whose `elab` writes the challenge. (2) The challenge is trusted as fetched: no pinned hash, no operator review, no import rule. (3) C16 is decorative (no theorem mentions `bealConjecture`) and per-hypothesis coverage is wrong: one counterexample per hypothesis, each breaking only that one (x=2: `7^2+2^5=3^4`; y=2: `2^5+7^2=3^4`; z=2: `1^3+2^3=3^2`; A=0: `0^3+1^3=1^3`; B=0: `1^3+0^3=1^3`; `C ≠ 0` is redundant); tie them to the challenge with `bealConjecture ↔ <hand copy> := Iff.rfl`; FLT has none. (4) Empty-output passes in C1 (circular), C3-C13, C16; network probe fails open when the probe binary is missing. (5) Header parser stops at `module`. (6) C3 is in-band (a macro can redefine `#print axioms`); use `CheckProofs.lean`'s axioms mode or label C3 corroboration only. Not covered by design: Mathlib cache oleans never checked against source.
+Assumption: same as Risk: checkers see private proof bodies of module-system files; settle by counting valued `OAI.*` theorem records and non-permitted axioms in the C7 export.
+Disposition:

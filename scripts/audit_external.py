@@ -14,13 +14,16 @@ import re
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 PLACEHOLDER = "<64 hex>"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+FAMILY = re.compile(r"[a-z0-9][a-z0-9-]*")
+TOOLCHAIN = re.compile(r"leanprover/lean4:v\d+\.\d+\.\d+(?:-rc\d+)?")
 
 TOP_REQUIRED = (
     "family",
@@ -38,6 +41,7 @@ TOP_REQUIRED = (
     "sanity",
     "sanity_theorems",
 )
+TOP_OPTIONAL = ("expected_dupskips",)
 TOP_PARTIAL = (
     "family",
     "repo",
@@ -58,6 +62,7 @@ CMP_REQUIRED = (
     "theorem_names",
     "targets",
 )
+CMP_OPTIONAL = ("reference_challenge_export_sha256", "reference_solution_export_sha256")
 CMP_PARTIAL = ("name", "config", "challenge")
 CMP_HASHES = (
     "config_sha256",
@@ -65,6 +70,8 @@ CMP_HASHES = (
     "reference_challenge_export_sha256",
     "reference_solution_export_sha256",
 )
+TOOL_NAMES = ("lean4export", "lean4lean")
+TOOL_KEYS = ("url", "commit", "patch", "patch_sha256")
 
 
 class ConfigError(Exception):
@@ -98,27 +105,58 @@ class AuditConfig:
     toolchain: str | None = None
     mathlib_rev: str | None = None
     mathlib_packages: int | None = None
-    lean_options: dict[str, Any] | None = None
+    lean_options: tuple[tuple[str, bool | int | str], ...] | None = None
     expected_modules: int | None = None
     sanity: str | None = None
     sanity_theorems: tuple[str, ...] = ()
     expected_dupskips: tuple[str, ...] | None = None
 
 
-def _read_object(path: Path) -> dict[str, Any]:
+@dataclass(frozen=True)
+class Tool:
+    url: str
+    commit: str
+    patch: str | None = None
+    patch_sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolPins:
+    lean4export: Tool
+    lean4lean: Tool
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key}")
+        out[key] = value
+    return out
+
+
+def _read_object(path: Path, where: str) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicates
+        )
     except (OSError, ValueError) as exc:
-        raise ConfigError(f"cannot read {path.name}: {exc}") from exc
+        raise ConfigError(f"cannot read {where}: {exc}") from exc
     if not isinstance(data, dict):
-        raise ConfigError(f"{path.name}: top level is not an object")
+        raise ConfigError(f"{where}: top level is not an object")
     return data
 
 
-def _require(obj: dict[str, Any], keys: Sequence[str], where: str) -> None:
-    for key in keys:
+def _require(
+    obj: dict[str, Any], required: Sequence[str], optional: Sequence[str], where: str
+) -> None:
+    for key in required:
         if key not in obj:
             raise ConfigError(f"{where}: missing key {key}")
+    allowed = set(required) | set(optional)
+    for key in obj:
+        if key not in allowed:
+            raise ConfigError(f"{where}: unknown key {key}")
 
 
 def _text(obj: dict[str, Any], key: str, where: str) -> str:
@@ -132,12 +170,41 @@ def _opt_text(obj: dict[str, Any], key: str, where: str) -> str | None:
     return _text(obj, key, where) if key in obj else None
 
 
-def _int(obj: dict[str, Any], key: str, where: str) -> int | None:
+def _matching(
+    obj: dict[str, Any], key: str, pattern: re.Pattern[str], what: str, where: str
+) -> str | None:
+    if key not in obj:
+        return None
+    value = _text(obj, key, where)
+    if not pattern.fullmatch(value):
+        raise ConfigError(f"{where}: {key} {value!r} is not {what}")
+    return value
+
+
+def _rel_path(obj: dict[str, Any], key: str, where: str) -> str | None:
+    """A relative POSIX path of printable ASCII with no empty, `.` or `..` part."""
+    if key not in obj:
+        return None
+    value = _text(obj, key, where)
+    printable = all(0x20 <= ord(c) <= 0x7E for c in value)
+    parts = value.split("/")
+    bad = (
+        PurePosixPath(value).is_absolute()
+        or "\\" in value
+        or not printable
+        or any(part in ("", ".", "..") for part in parts)
+    )
+    if bad:
+        raise ConfigError(f"{where}: {key} {value!r} is not a plain relative path")
+    return value
+
+
+def _int(obj: dict[str, Any], key: str, where: str, minimum: int = 0) -> int | None:
     if key not in obj:
         return None
     value = obj[key]
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ConfigError(f"{where}: {key} must be a non-negative integer")
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ConfigError(f"{where}: {key} must be an integer of at least {minimum}")
     return value
 
 
@@ -148,6 +215,14 @@ def _strings(obj: dict[str, Any], key: str, where: str) -> tuple[str, ...] | Non
     if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
         raise ConfigError(f"{where}: {key} must be a list of non-empty strings")
     return tuple(value)
+
+
+def _dotted_list(obj: dict[str, Any], key: str, where: str) -> tuple[str, ...] | None:
+    names = _strings(obj, key, where)
+    for name in names or ():
+        if not DOTTED.fullmatch(name):
+            raise ConfigError(f"{where}: {key} entry {name!r} is not a Lean name")
+    return names
 
 
 def _hash(obj: dict[str, Any], key: str, where: str, *, partial: bool) -> str | None:
@@ -163,87 +238,190 @@ def _hash(obj: dict[str, Any], key: str, where: str, *, partial: bool) -> str | 
     return value
 
 
-def _check_prefix(prefix: str, roots: tuple[str, ...]) -> None:
-    if not IDENT.fullmatch(prefix):
-        raise ConfigError(f"module_prefix {prefix!r} is not a plain identifier")
+def _hex40(obj: dict[str, Any], key: str, where: str) -> str | None:
+    return _matching(obj, key, HEX40, "40 lowercase hex characters", where)
+
+
+def _check_roots(prefix: str, roots: tuple[str, ...], where: str) -> None:
     for root in roots:
         head, _, tail = root.partition(".")
-        parts = root.split(".")
-        if head != prefix or not tail or not all(IDENT.fullmatch(p) for p in parts):
-            raise ConfigError(f"closure root {root!r} is not a module under {prefix}")
+        if head != prefix or not tail or not DOTTED.fullmatch(root):
+            raise ConfigError(
+                f"{where}: closure root {root!r} is not a module under {prefix}"
+            )
 
 
-def _load_comparator(raw: Any, index: int, *, partial: bool) -> Comparator:
-    where = f"comparators[{index}]"
+def _check_solution_module(prefix: str, module: str | None, where: str) -> None:
+    if module is not None and not module.startswith(prefix + "."):
+        raise ConfigError(f"{where}: solution_module {module!r} is not under {prefix}")
+
+
+def _full_comparator_checks(cmp: Comparator, prefix: str, where: str) -> None:
+    if not cmp.theorem_names:
+        raise ConfigError(f"{where}: theorem_names must not be empty")
+    _check_solution_module(prefix, cmp.solution_module, where)
+
+
+def _load_comparator(
+    raw: Any, index: int, prefix: str, file: str, *, partial: bool
+) -> Comparator:
+    where = f"{file}: comparators[{index}]"
     if not isinstance(raw, dict):
         raise ConfigError(f"{where}: not an object")
-    _require(raw, CMP_PARTIAL if partial else CMP_REQUIRED, where)
+    _require(
+        raw, CMP_PARTIAL if partial else CMP_REQUIRED, _cmp_optional(partial), where
+    )
     hashes = {k: _hash(raw, k, where, partial=partial) for k in CMP_HASHES}
-    return Comparator(
-        name=_text(raw, "name", where),
-        config=_text(raw, "config", where),
-        challenge=_text(raw, "challenge", where),
-        challenge_module=_opt_text(raw, "challenge_module", where),
-        solution_module=_opt_text(raw, "solution_module", where),
-        theorem_names=_strings(raw, "theorem_names", where) or (),
-        targets=_opt_text(raw, "targets", where),
+    cmp = Comparator(
+        name=_matching(raw, "name", IDENT, "a plain identifier", where) or "",
+        config=_rel_path(raw, "config", where) or "",
+        challenge=_rel_path(raw, "challenge", where) or "",
+        challenge_module=_matching(
+            raw, "challenge_module", DOTTED, "a Lean name", where
+        ),
+        solution_module=_matching(raw, "solution_module", DOTTED, "a Lean name", where),
+        theorem_names=_dotted_list(raw, "theorem_names", where) or (),
+        targets=_rel_path(raw, "targets", where),
         **hashes,
+    )
+    if not partial:
+        _full_comparator_checks(cmp, prefix, where)
+    return cmp
+
+
+def _cmp_optional(partial: bool) -> tuple[str, ...]:
+    if partial:
+        return tuple(k for k in CMP_REQUIRED if k not in CMP_PARTIAL) + CMP_OPTIONAL
+    return CMP_OPTIONAL
+
+
+def _load_comparators(
+    raw: Any, prefix: str, file: str, *, partial: bool
+) -> tuple[Comparator, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise ConfigError(f"{file}: comparators must be a non-empty list")
+    comparators = tuple(
+        _load_comparator(c, i, prefix, file, partial=partial) for i, c in enumerate(raw)
+    )
+    names = [c.name for c in comparators]
+    if len(set(names)) != len(names):
+        raise ConfigError(f"{file}: duplicate comparator name")
+    return comparators
+
+
+def _option_value(key: str, value: Any, where: str) -> bool | int | str:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and not any(
+        ord(c) < 0x20 or ord(c) == 0x7F for c in value
+    ):
+        return value
+    raise ConfigError(
+        f"{where}: lean_options value for {key} is not a bool, int or plain string"
     )
 
 
-def _load_comparators(raw: Any, *, partial: bool) -> tuple[Comparator, ...]:
-    if not isinstance(raw, list) or not raw:
-        raise ConfigError("comparators must be a non-empty list")
-    return tuple(_load_comparator(c, i, partial=partial) for i, c in enumerate(raw))
-
-
-def _load_options(raw: dict[str, Any]) -> dict[str, Any] | None:
+def _load_options(
+    raw: dict[str, Any], where: str
+) -> tuple[tuple[str, bool | int | str], ...] | None:
     if "lean_options" not in raw:
         return None
     options = raw["lean_options"]
     if not isinstance(options, dict):
-        raise ConfigError("lean_options must be an object")
-    return options
+        raise ConfigError(f"{where}: lean_options must be an object")
+    for key in options:
+        if not DOTTED.fullmatch(key):
+            raise ConfigError(
+                f"{where}: lean_options key {key!r} is not an option name"
+            )
+    return tuple(sorted((k, _option_value(k, v, where)) for k, v in options.items()))
+
+
+def _load_dupskips(raw: dict[str, Any], where: str) -> tuple[str, ...] | None:
+    names = _strings(raw, "expected_dupskips", where)
+    if names is not None and list(names) != sorted(set(names)):
+        raise ConfigError(f"{where}: expected_dupskips must be sorted and unique")
+    return names
+
+
+def _load_family(raw: dict[str, Any], path: Path, where: str) -> str:
+    family = _matching(raw, "family", FAMILY, "a lowercase slug", where) or ""
+    if family != path.parent.name:
+        raise ConfigError(f"{where}: family {family!r} differs from its directory name")
+    return family
+
+
+def _https(raw: dict[str, Any], key: str, where: str) -> str:
+    value = _text(raw, key, where)
+    if not value.startswith("https://"):
+        raise ConfigError(f"{where}: {key} must start with https://")
+    return value
 
 
 def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
     """Load `audit.json`. `partial` is the `--pins` shape: placeholders allowed, few keys."""
-    raw = _read_object(path)
-    _require(raw, TOP_PARTIAL if partial else TOP_REQUIRED, path.name)
-    roots = _strings(raw, "closure_roots", path.name) or ()
+    where = f"{path.parent.name}/{path.name}"
+    raw = _read_object(path, where)
+    optional = TOP_OPTIONAL + (
+        tuple(k for k in TOP_REQUIRED if k not in TOP_PARTIAL) if partial else ()
+    )
+    _require(raw, TOP_PARTIAL if partial else TOP_REQUIRED, optional, where)
+    roots = _strings(raw, "closure_roots", where) or ()
     if not roots:
-        raise ConfigError("closure_roots must not be empty")
-    prefix = _text(raw, "module_prefix", path.name)
-    _check_prefix(prefix, roots)
-    sha = _text(raw, "sha", path.name)
-    if not HEX40.fullmatch(sha):
-        raise ConfigError("sha must be 40 lowercase hex characters")
+        raise ConfigError(f"{where}: closure_roots must not be empty")
+    prefix = _matching(raw, "module_prefix", IDENT, "a plain identifier", where) or ""
+    _check_roots(prefix, roots, where)
     return AuditConfig(
-        family=_text(raw, "family", path.name),
-        repo=_text(raw, "repo", path.name),
-        sha=sha,
-        subdir=_text(raw, "subdir", path.name),
+        family=_load_family(raw, path, where),
+        repo=_https(raw, "repo", where),
+        sha=_hex40(raw, "sha", where) or "",
+        subdir=_rel_path(raw, "subdir", where) or "",
         module_prefix=prefix,
         closure_roots=roots,
-        comparators=_load_comparators(raw["comparators"], partial=partial),
-        toolchain=_opt_text(raw, "toolchain", path.name),
-        mathlib_rev=_opt_text(raw, "mathlib_rev", path.name),
-        mathlib_packages=_int(raw, "mathlib_packages", path.name),
-        lean_options=_load_options(raw),
-        expected_modules=_int(raw, "expected_modules", path.name),
-        sanity=_opt_text(raw, "sanity", path.name),
-        sanity_theorems=_strings(raw, "sanity_theorems", path.name) or (),
-        expected_dupskips=_strings(raw, "expected_dupskips", path.name),
+        comparators=_load_comparators(
+            raw["comparators"], prefix, where, partial=partial
+        ),
+        toolchain=_matching(
+            raw, "toolchain", TOOLCHAIN, "a leanprover/lean4:vX.Y.Z toolchain", where
+        ),
+        mathlib_rev=_hex40(raw, "mathlib_rev", where),
+        mathlib_packages=_int(raw, "mathlib_packages", where, 1),
+        lean_options=_load_options(raw, where),
+        expected_modules=_int(raw, "expected_modules", where, 1),
+        sanity=_rel_path(raw, "sanity", where),
+        sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
+        expected_dupskips=_load_dupskips(raw, where),
     )
 
 
-def load_tools(path: Path, toolchain: str) -> dict[str, Any]:
-    """Return the tool pins for one audited toolchain from `tools.json`."""
-    tools = _read_object(path)
-    entry = tools.get(toolchain)
+def _load_tool(raw: Any, name: str, where: str) -> Tool:
+    where = f"{where}: {name}"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: not an object")
+    _require(raw, ("url", "commit"), ("patch", "patch_sha256"), where)
+    if ("patch" in raw) != ("patch_sha256" in raw):
+        raise ConfigError(f"{where}: patch and patch_sha256 come together")
+    return Tool(
+        url=_https(raw, "url", where),
+        commit=_hex40(raw, "commit", where) or "",
+        patch=_rel_path(raw, "patch", where),
+        patch_sha256=_matching(
+            raw, "patch_sha256", HEX64, "64 lowercase hex characters", where
+        ),
+    )
+
+
+def load_tools(path: Path, toolchain: str) -> ToolPins:
+    """Return the validated tool pins for one audited toolchain from `tools.json`."""
+    where = f"{path.parent.name}/{path.name}"
+    entry = _read_object(path, where).get(toolchain)
     if not isinstance(entry, dict):
-        raise ConfigError(f"{path.name}: no tool pins for toolchain {toolchain}")
-    return entry
+        raise ConfigError(f"{where}: no tool pins for toolchain {toolchain}")
+    _require(entry, TOOL_NAMES, (), f"{where}: {toolchain}")
+    pins = ToolPins(**{n: _load_tool(entry[n], n, where) for n in TOOL_NAMES})
+    if pins.lean4lean.patch is None:
+        raise ConfigError(f"{where}: lean4lean needs patch and patch_sha256")
+    return pins
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

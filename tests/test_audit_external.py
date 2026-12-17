@@ -73,7 +73,8 @@ class ConfigCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.dir = Path(self._tmp.name)
+        self.dir = Path(self._tmp.name) / "x-1"
+        self.dir.mkdir()
 
     def write(self, data: Any, name: str = "audit.json") -> Path:
         path = self.dir / name
@@ -106,7 +107,7 @@ class FullConfigTests(ConfigCase):
                 del data[key]
                 with self.assertRaises(audit_external.ConfigError) as ctx:
                     self.load(data)
-                self.assertIn(key, str(ctx.exception))
+                self.assertIn(f"missing key {key}", str(ctx.exception))
 
     def test_each_required_comparator_key_is_enforced(self) -> None:
         for key in comparator():
@@ -117,7 +118,7 @@ class FullConfigTests(ConfigCase):
                 del data["comparators"][0][key]
                 with self.assertRaises(audit_external.ConfigError) as ctx:
                     self.load(data)
-                self.assertIn(key, str(ctx.exception))
+                self.assertIn(f"missing key {key}", str(ctx.exception))
 
     def test_reference_hashes_are_optional(self) -> None:
         data = full_config()
@@ -209,6 +210,247 @@ class FullConfigTests(ConfigCase):
         field = "family"
         with self.assertRaises(dataclasses.FrozenInstanceError):
             setattr(cfg, field, "y")
+
+
+def reject(case: ConfigCase, data: Any, *, partial: bool = False) -> str:
+    with case.assertRaises(audit_external.ConfigError) as ctx:
+        case.load(data, partial=partial)
+    return str(ctx.exception)
+
+
+class HardeningTests(ConfigCase):
+    def mutate(self, mutator: Any, *, partial: bool = False) -> str:
+        data = full_config()
+        mutator(data)
+        return reject(self, data, partial=partial)
+
+    def test_relative_path_refusals(self) -> None:
+        bad_paths = [
+            "/abs/x",
+            "a/../b",
+            "..",
+            "a/./b",
+            "./a",
+            "a//b",
+            "a/",
+            "",
+            "a\\b",
+            "a\x00b",
+            "a\nb",
+            "a\tb",
+            "caf\u00e9",
+            "a\x7fb",
+            3,
+        ]
+        slots = {
+            "subdir": lambda d, v: d.__setitem__("subdir", v),
+            "sanity": lambda d, v: d.__setitem__("sanity", v),
+            "config": lambda d, v: d["comparators"][0].__setitem__("config", v),
+            "challenge": lambda d, v: d["comparators"][0].__setitem__("challenge", v),
+            "targets": lambda d, v: d["comparators"][0].__setitem__("targets", v),
+        }
+        for slot, setter in slots.items():
+            for bad in bad_paths:
+                for partial in (False, True):
+                    with self.subTest(slot=slot, bad=bad, partial=partial):
+                        data = full_config()
+                        setter(data, bad)
+                        reject(self, data, partial=partial)
+
+    def test_family_must_be_slug_matching_directory(self) -> None:
+        for bad in ("X-1", "-x", "x_1", "x 1", "other", ""):
+            for partial in (False, True):
+                with self.subTest(bad=bad, partial=partial):
+                    data = full_config()
+                    data["family"] = bad
+                    reject(self, data, partial=partial)
+
+    def test_family_slug_matching_other_directory_refused(self) -> None:
+        other = self.dir.parent / "y-2"
+        other.mkdir()
+        path = other / "audit.json"
+        path.write_text(json.dumps(full_config()), encoding="utf-8")
+        with self.assertRaises(audit_external.ConfigError) as ctx:
+            audit_external.load_config(path)
+        self.assertIn("y-2/audit.json", str(ctx.exception))
+
+    def test_mathlib_rev_must_be_hex40(self) -> None:
+        for bad in ("e" * 39, "E" * 40, "g" * 40, 5):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["mathlib_rev"] = bad
+                reject(self, data)
+
+    def test_toolchain_format(self) -> None:
+        for bad in (
+            "lean4:v4.34.1",
+            "leanprover/lean4:4.34.1",
+            "leanprover/lean4:v4.34",
+            "leanprover/lean4:v4.34.1 ",
+            "leanprover/lean4:nightly",
+        ):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["toolchain"] = bad
+                reject(self, data)
+        data = full_config()
+        data["toolchain"] = "leanprover/lean4:v4.36.0-rc2"
+        self.assertEqual(self.load(data).toolchain, "leanprover/lean4:v4.36.0-rc2")
+
+    def test_lean_options_validation(self) -> None:
+        bad_options: list[Any] = [
+            {"": True},
+            {"1x": True},
+            {"a..b": True},
+            {"a b": True},
+            {"a": 1.5},
+            {"a": None},
+            {"a": [1]},
+            {"a": "x\ny"},
+            {"a": "x\x00"},
+        ]
+        for bad in bad_options:
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["lean_options"] = bad
+                reject(self, data)
+        data = full_config()
+        data["lean_options"] = {"b.c": 3, "a": "s", "z": False}
+        cfg = self.load(data)
+        self.assertEqual(cfg.lean_options, (("a", "s"), ("b.c", 3), ("z", False)))
+
+    def test_config_is_hashable(self) -> None:
+        self.assertIsInstance(hash(self.load(full_config())), int)
+
+    def test_unknown_keys_refused_at_each_level(self) -> None:
+        data = full_config()
+        data["expected_modulez"] = 1
+        self.assertIn("unknown key expected_modulez", reject(self, data))
+        data = full_config()
+        data["comparators"][0]["theorem_name"] = ["x"]
+        message = reject(self, data)
+        self.assertIn("comparators[0]", message)
+        self.assertIn("unknown key theorem_name", message)
+        data = full_config()
+        data["extra"] = 1
+        self.assertIn("unknown key extra", reject(self, data, partial=True))
+
+    def test_optional_keys_are_known(self) -> None:
+        data = full_config()
+        data["expected_dupskips"] = ["a"]
+        self.assertEqual(self.load(data).expected_dupskips, ("a",))
+
+    def test_duplicate_json_keys_refused(self) -> None:
+        path = self.dir / "dup.json"
+        path.write_text('{"family": "x-1", "family": "x-1"}', encoding="utf-8")
+        with self.assertRaises(audit_external.ConfigError) as ctx:
+            audit_external.load_config(path)
+        self.assertIn("duplicate key family", str(ctx.exception))
+        tools = self.dir / "tools.json"
+        tools.write_text('{"a": {}, "a": {}}', encoding="utf-8")
+        with self.assertRaises(audit_external.ConfigError):
+            audit_external.load_tools(tools, "a")
+
+    def test_comparator_names(self) -> None:
+        data = full_config()
+        data["comparators"].append(comparator())
+        self.assertIn("duplicate comparator", reject(self, data))
+        for bad in ("a.b", "1x", "a b", ""):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["comparators"][0]["name"] = bad
+                reject(self, data)
+        data = full_config()
+        data["comparators"].append(comparator("Other"))
+        self.assertEqual(len(self.load(data).comparators), 2)
+
+    def test_full_mode_lean_names(self) -> None:
+        for key in ("challenge_module", "solution_module"):
+            for bad in ("", "A..B", "A.1x", "A b", ".A"):
+                with self.subTest(key=key, bad=bad):
+                    data = full_config()
+                    data["comparators"][0][key] = bad
+                    reject(self, data)
+        for bad in ([], ["a..b"], ["1x"], [""], [1], "a"):
+            with self.subTest(theorem_names=bad):
+                data = full_config()
+                data["comparators"][0]["theorem_names"] = bad
+                reject(self, data)
+
+    def test_solution_module_must_be_under_prefix(self) -> None:
+        for bad in ("Other.A.B", "OAI", "OAIX.A"):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["comparators"][0]["solution_module"] = bad
+                reject(self, data)
+
+    def test_repo_must_be_https(self) -> None:
+        for bad in (
+            "http://x/r.git",
+            "git@github.com:a/b.git",
+            "file:///r",
+            "ssh://x/r",
+        ):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["repo"] = bad
+                reject(self, data, partial=True)
+
+    def test_messages_name_the_file(self) -> None:
+        data = full_config()
+        data["sha"] = "d" * 41
+        self.assertIn("x-1/audit.json", reject(self, data))
+        data = full_config()
+        data["closure_roots"] = ["Other.A"]
+        self.assertIn("x-1/audit.json", reject(self, data))
+        data = full_config()
+        data["comparators"][0]["config_sha256"] = "zz"
+        self.assertIn("x-1/audit.json", reject(self, data))
+
+    def test_integer_minimums(self) -> None:
+        for key in ("expected_modules", "mathlib_packages"):
+            for bad in (0, -1, 1.5, True):
+                with self.subTest(key=key, bad=bad):
+                    data = full_config()
+                    data[key] = bad
+                    reject(self, data)
+
+    def test_expected_dupskips_sorted_unique(self) -> None:
+        for bad in (["b", "a"], ["a", "a"], "a", [1]):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["expected_dupskips"] = bad
+                reject(self, data)
+        data = full_config()
+        data["expected_dupskips"] = []
+        self.assertEqual(self.load(data).expected_dupskips, ())
+
+    def test_remaining_type_and_shape_gaps(self) -> None:
+        data = full_config()
+        data["comparators"] = [3]
+        reject(self, data)
+        for key in ("closure_roots", "sanity_theorems"):
+            for bad in ([""], [1]):
+                with self.subTest(key=key, bad=bad):
+                    data = full_config()
+                    data[key] = bad
+                    reject(self, data)
+        for key in ("challenge_module", "solution_module", "targets"):
+            with self.subTest(optional=key):
+                data = full_config()
+                data["comparators"][0][key] = 5
+                reject(self, data, partial=True)
+        data = full_config()
+        data["sha"] = "D" * 40
+        reject(self, data)
+        for bad in ("OAI.A..B", "OAI.1x", "OAI.A."):
+            with self.subTest(root=bad):
+                data = full_config()
+                data["closure_roots"] = [bad]
+                reject(self, data)
+        data = full_config()
+        data["mathlib_packages"] = -3
+        reject(self, data)
 
 
 class PartialConfigTests(ConfigCase):
@@ -305,11 +547,12 @@ class ReviewedInputTests(unittest.TestCase):
 
     def test_tools_json_pins_patch_by_sha256(self) -> None:
         tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.34.1")
-        l4l = tools["lean4lean"]
-        self.assertEqual(l4l["commit"], "0048ed71e784ecb5344de3c056cc415e8564f016")
-        patch = REPO_ROOT / l4l["patch"]
+        l4l = tools.lean4lean
+        self.assertEqual(l4l.commit, "0048ed71e784ecb5344de3c056cc415e8564f016")
+        assert l4l.patch is not None
+        patch = REPO_ROOT / l4l.patch
         self.assertEqual(
-            l4l["patch_sha256"], hashlib.sha256(patch.read_bytes()).hexdigest()
+            l4l.patch_sha256, hashlib.sha256(patch.read_bytes()).hexdigest()
         )
         text = patch.read_text(encoding="utf-8")
         self.assertNotIn("lean-toolchain", text)
@@ -334,15 +577,35 @@ class LoadToolsTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.path = Path(self._tmp.name) / "tools.json"
 
+    def entry(self) -> dict[str, Any]:
+        return {
+            "lean4export": {"url": "https://example.com/e", "commit": "a" * 40},
+            "lean4lean": {
+                "url": "https://example.com/l",
+                "commit": "b" * 40,
+                "patch": "audits/patches/p.patch",
+                "patch_sha256": H1,
+            },
+        }
+
+    def load(self, entry: Any) -> Any:
+        self.path.write_text(json.dumps({"tc": entry}), encoding="utf-8")
+        return audit_external.load_tools(self.path, "tc")
+
     def test_unknown_toolchain_refused(self) -> None:
-        self.path.write_text(json.dumps({"tc": {}}), encoding="utf-8")
+        self.path.write_text(json.dumps({"tc": self.entry()}), encoding="utf-8")
         with self.assertRaises(audit_external.ConfigError):
             audit_external.load_tools(self.path, "other")
 
-    def test_known_toolchain_returned(self) -> None:
-        data = {"tc": {"lean4export": {"url": "u", "commit": "c"}}}
-        self.path.write_text(json.dumps(data), encoding="utf-8")
-        self.assertEqual(audit_external.load_tools(self.path, "tc"), data["tc"])
+    def test_known_toolchain_returned_as_frozen_dataclasses(self) -> None:
+        tools = self.load(self.entry())
+        self.assertEqual(tools.lean4export.commit, "a" * 40)
+        self.assertIsNone(tools.lean4export.patch)
+        self.assertEqual(tools.lean4lean.patch_sha256, H1)
+        self.assertIsInstance(hash(tools), int)
+        field = "lean4lean"
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            setattr(tools, field, None)
 
     def test_unreadable_and_non_object_refused(self) -> None:
         with self.assertRaises(audit_external.ConfigError):
@@ -350,9 +613,61 @@ class LoadToolsTests(unittest.TestCase):
         self.path.write_text("[]", encoding="utf-8")
         with self.assertRaises(audit_external.ConfigError):
             audit_external.load_tools(self.path, "tc")
-        self.path.write_text(json.dumps({"tc": []}), encoding="utf-8")
+        for bad in ([], {}, {"lean4export": []}):
+            with self.subTest(bad=bad), self.assertRaises(audit_external.ConfigError):
+                self.load(bad)
+
+    def test_bad_values_refused(self) -> None:
+        cases = [
+            ("lean4export", "url", "http://example.com/e"),
+            ("lean4export", "url", 1),
+            ("lean4lean", "commit", "b" * 39),
+            ("lean4lean", "commit", "B" * 40),
+            ("lean4lean", "patch", "/abs.patch"),
+            ("lean4lean", "patch", "a/../b.patch"),
+            ("lean4lean", "patch_sha256", "z" * 64),
+            ("lean4lean", "patch_sha256", PLACEHOLDER),
+        ]
+        for tool, key, bad in cases:
+            with self.subTest(tool=tool, key=key, bad=bad):
+                entry = self.entry()
+                entry[tool][key] = bad
+                with self.assertRaises(audit_external.ConfigError):
+                    self.load(entry)
+
+    def test_missing_and_unknown_keys_refused(self) -> None:
+        for tool in ("lean4export", "lean4lean"):
+            entry = self.entry()
+            del entry[tool]
+            with (
+                self.subTest(missing=tool),
+                self.assertRaises(audit_external.ConfigError),
+            ):
+                self.load(entry)
+        for key in ("url", "commit"):
+            entry = self.entry()
+            del entry["lean4export"][key]
+            with (
+                self.subTest(missing=key),
+                self.assertRaises(audit_external.ConfigError),
+            ):
+                self.load(entry)
+        entry = self.entry()
+        entry["lean4lean"]["pach"] = "x"
+        with self.assertRaises(audit_external.ConfigError) as ctx:
+            self.load(entry)
+        self.assertIn("unknown key pach", str(ctx.exception))
+
+    def test_patch_and_sha_come_together_and_lean4lean_needs_them(self) -> None:
+        entry = self.entry()
+        del entry["lean4lean"]["patch_sha256"]
         with self.assertRaises(audit_external.ConfigError):
-            audit_external.load_tools(self.path, "tc")
+            self.load(entry)
+        entry = self.entry()
+        del entry["lean4lean"]["patch"]
+        del entry["lean4lean"]["patch_sha256"]
+        with self.assertRaises(audit_external.ConfigError):
+            self.load(entry)
 
 
 class MainTests(unittest.TestCase):
@@ -378,7 +693,8 @@ class MainTests(unittest.TestCase):
         data = copy.deepcopy(full_config())
         data["comparators"][0]["config_sha256"] = PLACEHOLDER
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "audit.json"
+            (Path(tmp) / "x-1").mkdir()
+            path = Path(tmp) / "x-1" / "audit.json"
             path.write_text(json.dumps(data), encoding="utf-8")
             self.assertEqual(self.run_main(["--config", str(path)])[0], 2)
             self.assertEqual(self.run_main(["--config", str(path), "--partial"])[0], 0)
@@ -397,14 +713,22 @@ class StdlibOnlyTests(unittest.TestCase):
         return roots
 
     def test_scripts_import_only_stdlib(self) -> None:
-        for name in ("audit_external.py", "render_audit_site.py"):
-            path = SCRIPTS / name
-            if not path.exists():
+        self.assertTrue(SCRIPT.is_file())
+        renderer = SCRIPTS / "render_audit_site.py"
+        for path in (SCRIPT, renderer):
+            if path == renderer and not path.exists():
                 continue  # the renderer arrives in Task 12
-            with self.subTest(script=name):
+            with self.subTest(script=path.name):
                 self.assertLessEqual(
                     self.imported_roots(path), set(sys.stdlib_module_names)
                 )
+
+    def test_non_stdlib_import_is_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.py"
+            probe.write_text("import json\nimport yaml\nfrom os import path\n")
+            roots = self.imported_roots(probe)
+        self.assertEqual(roots - set(sys.stdlib_module_names), {"yaml"})
 
 
 if __name__ == "__main__":

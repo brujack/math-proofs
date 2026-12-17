@@ -31,10 +31,10 @@ import sys
 import tempfile
 import time
 from collections import deque
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 PLACEHOLDER = "<64 hex>"
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
@@ -1749,21 +1749,41 @@ LEAN_WARNING = re.compile(r"(?P<file>[^\s:][^:]*):\d+:\d+: warning: (?P<msg>.*)"
 LAKE_WARNING = re.compile(r"warning: (?:(?P<file>[^\s:][^:]*):\d+:\d+: )?(?P<msg>.*)")
 AXIOMS_LISTED = re.compile(r"'(?P<name>.+)' depends on axioms: \[(?P<axioms>.+)\]")
 AXIOMS_NONE = re.compile(r"'(?P<name>.+)' does not depend on any axioms")
+MAX_LINE = 64 * 1024 * 1024
 SANITY_FILE = "Sanity.lean"
 SANITY_TIMEOUT = 3600.0
 EXPORT_SCRIPT = 'out=$1; shift; exec "$@" > "$out"'
 KEYWORD_EDGE = r"(?<![\w.'])"
 FORBIDDEN_COMMANDS = re.compile(KEYWORD_EDGE + r"(example|axiom)(?![\w.'])")
+FLAT_ONLY = ("namespace", "section", "private", "protected")
+BANNED_COMMANDS = re.compile(
+    KEYWORD_EDGE
+    + r"(namespace|section|private|protected|#eval|run_cmd|run_tac|elab|macro"
+    + r"|macro_rules|elab_rules|syntax|notation|initialize|builtin_initialize"
+    + r"|set_option)(?![\w.'])"
+)
+PRINT_AXIOMS = re.compile(KEYWORD_EDGE + r"#print\s+axioms\s+(\S+)")
 DECLARED_THEOREM = re.compile(
     KEYWORD_EDGE + r"(?:theorem|lemma)\s+([^\s:({\[]+)(?![\w.'])"
 )
 CHAR_QUOTES = ("'\\\"'", "'\"'")
 
 
+def _join_wrapped(out: str) -> list[str]:
+    """Lines of `out`, an indented line joined onto a result whose `[` is still open."""
+    lines: list[str] = []
+    for line in out.splitlines():
+        if lines and line[:1].isspace() and "[" in lines[-1] and "]" not in lines[-1]:
+            lines[-1] += " " + line.strip()
+        else:
+            lines.append(line)
+    return lines
+
+
 def parse_axioms(out: str) -> dict[str, frozenset[str]] | None:
     """Both `#print axioms` forms (R10); None on any other non-blank line."""
     found: dict[str, frozenset[str]] = {}
-    for line in out.splitlines():
+    for line in _join_wrapped(out):
         if not line.strip():
             continue
         listed, none = AXIOMS_LISTED.fullmatch(line), AXIOMS_NONE.fullmatch(line)
@@ -1781,82 +1801,132 @@ class ExportStats:
     theorems: frozenset[str]  # wanted names that have a `thm` record with a value
 
 
-def _intern_name(record: dict[str, Any], names: dict[int, tuple[int, str]]) -> None:
-    """Record one `in` line: index -> (parent index, component text)."""
-    index = record["in"]
-    part = record.get("str")
-    if part is not None:
-        names[index] = (part["pre"], part["str"])
-    else:
-        part = record["num"]
-        names[index] = (part["pre"], str(part["i"]))
+Component = tuple[str, str | int]  # ("s", text) or ("n", number)
+Name = tuple[Component, ...]
 
 
-def _resolve_name(index: int, names: dict[int, tuple[int, str]]) -> str:
-    """The dotted name of an interned index; index 0 is the anonymous name."""
-    parts: list[str] = []
-    while index != 0:
-        if index not in names or len(parts) > len(names):
-            raise SetupError(f"export: name {index} is not an interned name")
-        index, part = names[index]
-        parts.append(part)
-    return ".".join(reversed(parts))
+def _export_int(value: Any, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SetupError(f"export: {what} is not an integer")
+    return value
+
+
+def _component(kind: str, part: dict[str, Any]) -> Component:
+    if kind == "str":
+        if not isinstance(part["str"], str):
+            raise SetupError("export: a str name component is not text")
+        return ("s", part["str"])
+    number = _export_int(part["i"], "a num name component")
+    if number < 0:
+        raise SetupError("export: a num name component is negative")
+    return ("n", number)
+
+
+class _Names:
+    """The interned-name table: every `in` record binds a fresh index to a known parent."""
+
+    def __init__(self) -> None:
+        self.table: dict[int, tuple[int, Component]] = {}
+
+    def bind(self, record: dict[str, Any]) -> None:
+        index = _export_int(record["in"], "a name index")
+        if index == 0 or index in self.table:
+            raise SetupError(f"export: name index {index} is reserved or bound twice")
+        if ("str" in record) == ("num" in record):
+            raise SetupError(f"export: name {index} needs exactly one of str and num")
+        kind = "str" if "str" in record else "num"
+        part = record[kind]
+        parent = _export_int(part["pre"], "a name parent")
+        if parent != 0 and parent not in self.table:
+            raise SetupError(f"export: name {index} has an unbound parent {parent}")
+        self.table[index] = (parent, _component(kind, part))
+
+    def resolve(self, index: int) -> Name:
+        parts: list[Component] = []
+        while index != 0:
+            if index not in self.table:
+                raise SetupError(f"export: name {index} is not an interned name")
+            index, part = self.table[index]
+            parts.append(part)
+        return tuple(reversed(parts))
+
+
+@dataclass
+class _Scan:
+    names: _Names
+    wanted: dict[Name, str]  # pinned name components -> dotted text
+    seen: set[str]
+    found: set[str]
 
 
 def _load_record(line: bytes, number: int) -> dict[str, Any]:
     try:
         record = json.loads(line)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise SetupError(f"export: line {number} is not JSON: {exc}") from exc
     if not isinstance(record, dict):
         raise SetupError(f"export: line {number} is not a record")
     return record
 
 
-def _count_record(
-    kind: str,
-    line: bytes,
-    number: int,
-    state: tuple[dict[int, tuple[int, str]], frozenset[str], set[str]],
-) -> None:
-    names, wanted, found = state
+def _scan_theorem(body: dict[str, Any], scan: _Scan) -> None:
+    """A pinned name has one `thm` record; it counts as found only with an int `value`."""
+    label = scan.wanted.get(scan.names.resolve(_export_int(body["name"], "a thm name")))
+    if label is None:
+        return
+    if label in scan.seen:
+        raise SetupError(f"export: theorem {label} is declared twice")
+    scan.seen.add(label)
+    if "value" in body:
+        _export_int(body["value"], f"the value of theorem {label}")
+        scan.found.add(label)
+
+
+def _count_record(kind: str, line: bytes, number: int, scan: _Scan) -> None:
     try:
         if kind == "in":
-            _intern_name(_load_record(line, number), names)
-        elif kind == "thm" and wanted:
-            body = _load_record(line, number)["thm"]
-            if "value" in body and _resolve_name(body["name"], names) in wanted:
-                found.add(_resolve_name(body["name"], names))
+            scan.names.bind(_load_record(line, number))
+        elif kind == "thm" and scan.wanted:
+            _scan_theorem(_load_record(line, number)["thm"], scan)
     except (KeyError, TypeError) as exc:
         raise SetupError(f"export: line {number} is malformed: {exc!r}") from exc
 
 
+def _record_kind(line: bytes, number: int) -> str:
+    """The first key of a record line; line 1 must be `meta` and no other line may be."""
+    match = RECORD_KIND.match(line)
+    if match is None or (number == 1) != (match[1] == b"meta"):
+        where = "must start with a meta record" if number == 1 else "is not a record"
+        raise SetupError(f"export: line {number} {where}")
+    return match[1].decode("ascii")
+
+
 def export_stats(path: Path, names: frozenset[str] = frozenset()) -> ExportStats:
-    """Stream an NDJSON export, counting each record kind by its first key (R11)."""
+    """Stream an NDJSON export, counting each record kind by its first key (R11).
+
+    `names` are dotted theorem names made of text components only; one matches a
+    `thm` record whose resolved name has exactly those components.
+    """
     counts: dict[str, int] = dict.fromkeys(EXPORT_KINDS, 0)
-    state: tuple[dict[int, tuple[int, str]], frozenset[str], set[str]] = (
-        {},
-        names,
-        set(),
-    )
+    pinned: dict[Name, str] = {
+        tuple(("s", part) for part in n.split(".")): n for n in names
+    }
+    scan = _Scan(_Names(), pinned, set(), set())
     number = 0
     with path.open("rb") as handle:
-        for number, line in enumerate(handle, start=1):
-            match = RECORD_KIND.match(line)
-            if match is None or (number == 1) != (match[1] == b"meta"):
-                where = (
-                    "must start with a meta record"
-                    if number == 1
-                    else "is not a record"
+        while line := handle.readline(MAX_LINE + 1):
+            number += 1
+            if len(line) > MAX_LINE:
+                raise SetupError(
+                    f"export: line {number} is longer than {MAX_LINE} bytes"
                 )
-                raise SetupError(f"export: line {number} {where}")
-            kind = match[1].decode("ascii")
+            kind = _record_kind(line, number)
             if kind in counts:
                 counts[kind] += 1
-            _count_record(kind, line, number, state)
+            _count_record(kind, line, number, scan)
     if number == 0:
         raise SetupError("export: the file is empty, it must start with a meta record")
-    return ExportStats(counts, frozenset(state[2]))
+    return ExportStats(counts, frozenset(scan.found))
 
 
 def attest(sha: str, ref: str | None) -> str:
@@ -1875,6 +1945,39 @@ def append_export_hash(ctx: Ctx, path: Path) -> str:
     return digest
 
 
+class Step(NamedTuple):
+    """One sandboxed command in `pristine/`: its label, writable binds and timeout."""
+
+    label: str
+    writable: tuple[str, ...]
+    timeout: float
+
+
+C3_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge")
+C4_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config")
+
+
+@dataclass
+class Evidence:
+    """What a check's sandboxed steps produced: the largest peak and their output."""
+
+    peak_rss_kb: int | None = None
+    parts: list[str] = field(default_factory=list)
+
+    def add(self, label: str, proc: Proc) -> None:
+        if proc.peak_rss_kb is not None:
+            self.peak_rss_kb = max(self.peak_rss_kb or 0, proc.peak_rss_kb)
+        self.parts.append(f"== {label}: exit {proc.rc} ==\n{proc.out}{proc.err}")
+
+    def write(self, ctx: Ctx, check_id: str) -> str:
+        """Write `logs/<id>.log` under the run directory; return its relative name."""
+        if not self.parts:
+            return ""
+        rel = f"logs/{check_id}.log"
+        _write(ctx.run_dir / rel, "\n".join(self.parts).encode("utf-8"))
+        return rel
+
+
 def _pristine_sandbox(ctx: Ctx, writable: tuple[str, ...]) -> Sandbox:
     return Sandbox(
         run_dir=ctx.run_dir,
@@ -1886,26 +1989,32 @@ def _pristine_sandbox(ctx: Ctx, writable: tuple[str, ...]) -> Sandbox:
     )
 
 
-def _run_in_pristine(
-    ctx: Ctx, cmd: list[str], writable: tuple[str, ...], label: str
-) -> Proc:
+def _not_run_reason(proc: Proc) -> str | None:
+    """Why a step reached no judgment (R18), or None when it ran to an exit."""
+    if not proc.started:
+        return "the sandbox did not start"
+    if proc.timed_out:
+        return "timed out"
+    if proc.oom_killed or proc.signal is not None:
+        return f"killed (signal {proc.signal}, out of memory {proc.oom_killed})"
+    if proc.rc in NOT_RUNNABLE:
+        return f"the command could not run (exit {proc.rc})"
+    return None
+
+
+def _run_in_pristine(ctx: Ctx, cmd: list[str], step: Step, evidence: Evidence) -> Proc:
     """Run cmd in `/w/pristine`; a step that did not run to completion is a ToolError."""
     proc = run_sandboxed(
         cmd,
         cwd_inside="/w/pristine",
-        sandbox=_pristine_sandbox(ctx, writable),
-        timeout=BUILD_TIMEOUT,
-        label=label,
+        sandbox=_pristine_sandbox(ctx, step.writable),
+        timeout=step.timeout,
+        label=step.label,
     )
-    why = None
-    if not proc.started:
-        why = "the sandbox did not start"
-    elif proc.timed_out:
-        why = "timed out"
-    elif proc.oom_killed or proc.signal is not None:
-        why = f"killed (signal {proc.signal}, out of memory {proc.oom_killed})"
+    evidence.add(step.label, proc)
+    why = _not_run_reason(proc)
     if why is not None:
-        raise ToolError(f"{label}: {why}: {proc.err.strip()[-300:]}")
+        raise ToolError(f"{step.label}: {why}: {proc.err.strip()[-300:]}")
     return proc
 
 
@@ -1914,8 +2023,30 @@ def _require_exit_zero(proc: Proc, what: str) -> None:
         raise SetupError(f"{what}: exited {proc.rc}: {proc.err.strip()[-300:]}")
 
 
-C3_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge")
-C4_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config")
+def _run_check(
+    ctx: Ctx,
+    check: tuple[str, str],
+    rules: Callable[[Ctx, dict[str, int], Evidence], str],
+) -> CheckResult:
+    """Run a check's rules; fail on a judgment, error on no judgment; keep the evidence."""
+    started = time.monotonic()
+    counts: dict[str, int] = {}
+    evidence = Evidence()
+    reason, detail, log, status = "", "", "", "fail"
+    try:
+        try:
+            detail = rules(ctx, counts, evidence)
+        finally:
+            log = evidence.write(ctx, check[0])
+    except (ToolError, MeasurementError, OSError) as exc:
+        reason, status = str(exc), "error"
+    except SetupError as exc:
+        reason = str(exc)
+    result = _finish(check, started, reason, counts, status)
+    result.detail = detail or reason
+    result.log = log
+    result.peak_rss_kb = evidence.peak_rss_kb
+    return result
 
 
 def _warning_counts(cmps: tuple[Comparator, ...], text: str) -> dict[str, int]:
@@ -1935,13 +2066,14 @@ def _warning_counts(cmps: tuple[Comparator, ...], text: str) -> dict[str, int]:
     return counts
 
 
-def _c3_build(ctx: Ctx) -> None:
+def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
     cmps = ctx.cfg.comparators
     modules = [c.challenge_module for c in cmps if c.challenge_module]
     if len(modules) != len(cmps):
         raise SetupError("a comparator has no challenge_module")
+    step = Step("c3build", C3_WRITABLE, BUILD_TIMEOUT)
     proc = _run_in_pristine(
-        ctx, ["lake", "-f", LAKEFILE, "build", *modules], C3_WRITABLE, "c3build"
+        ctx, ["lake", "-f", LAKEFILE, "build", *modules], step, evidence
     )
     if proc.truncated_bytes:
         raise ToolError("c3build: build output truncated, warnings cannot be judged")
@@ -1988,11 +2120,15 @@ def _export_cmd(ctx: Ctx, cmp: Comparator, out: str) -> list[str]:
     return ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", out, *base, *names]
 
 
-def _c3_export(ctx: Ctx, cmp: Comparator, index: int, counts: dict[str, int]) -> str:
+def _c3_export(
+    ctx: Ctx, cmp: Comparator, index: int, scratch: tuple[dict[str, int], Evidence]
+) -> str:
     """Export one challenge, validate it and return its attestation (R11)."""
     rel = f"exports/challenge/{cmp.name}.ndjson"
     cmd = _export_cmd(ctx, cmp, f"/w/{rel}")
-    proc = _run_in_pristine(ctx, cmd, C3_WRITABLE, f"c3export{index}")
+    counts, evidence = scratch
+    step = Step(f"c3export{index}", C3_WRITABLE, BUILD_TIMEOUT)
+    proc = _run_in_pristine(ctx, cmd, step, evidence)
     path = ctx.run_dir / rel
     _require_exit_zero(proc, f"{cmp.name}: lean4export")
     if path.is_symlink() or not path.is_file():
@@ -2009,33 +2145,23 @@ def _c3_export(ctx: Ctx, cmp: Comparator, index: int, counts: dict[str, int]) ->
     return attest(digest, cmp.reference_challenge_export_sha256)
 
 
-def _c3_rules(ctx: Ctx, counts: dict[str, int]) -> str:
+def _c3_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     """Build, then export each comparator; return the per-comparator attestations."""
-    _c3_build(ctx)
-    notes: list[str] = []
-    for index, cmp in enumerate(ctx.cfg.comparators):
-        notes.append(f"{cmp.name}: {_c3_export(ctx, cmp, index, counts)}")
-    return "; ".join(notes)
+    _c3_build(ctx, evidence)
+    verdicts = [
+        _c3_export(ctx, cmp, index, (counts, evidence))
+        for index, cmp in enumerate(ctx.cfg.comparators)
+    ]
+    names = [cmp.name for cmp in ctx.cfg.comparators]
+    notes = "; ".join(f"{n}: {v}" for n, v in zip(names, verdicts, strict=True))
+    if "mismatch" in verdicts:
+        raise SetupError(f"reference hash differs: {notes}")
+    return notes
 
 
 def check_c3(ctx: Ctx) -> CheckResult:
     """C3 (R11): build the challenge modules and export each comparator's targets."""
-    started = time.monotonic()
-    counts: dict[str, int] = {}
-    reason, notes, status = "", "", "fail"
-    try:
-        notes = _c3_rules(ctx, counts)
-    except (ToolError, MeasurementError, OSError) as exc:
-        reason, status = str(exc), "error"
-    except SetupError as exc:
-        reason = str(exc)
-    if "mismatch" in notes and not reason:
-        reason = f"reference hash differs: {notes}"
-    result = _finish(
-        ("C3", "challenge build and export"), started, reason, counts, status
-    )
-    result.detail = notes or reason
-    return result
+    return _run_check(ctx, ("C3", "challenge build and export"), _c3_rules)
 
 
 def _skipped_end(text: str, pos: int) -> int | None:
@@ -2089,21 +2215,41 @@ def _sanity_text(ctx: Ctx) -> tuple[str, str]:
     return text, hashlib.sha256(data).hexdigest()
 
 
+def _refuse_commands(code: str) -> None:
+    """No `example` or `axiom`; no command that declares more, changes syntax or runs code."""
+    banned = FORBIDDEN_COMMANDS.search(code)
+    if banned is not None:
+        raise SetupError(f"{SANITY_FILE} has an `{banned[1]}` command")
+    other = BANNED_COMMANDS.search(code)
+    if other is None:
+        return
+    if other[1] in FLAT_ONLY:
+        raise SetupError(
+            f"{SANITY_FILE} must be flat: `{other[1]}` is not allowed, "
+            "so each name printed is the name declared"
+        )
+    raise SetupError(f"{SANITY_FILE} has a `{other[1]}` command")
+
+
 def _sanity_rules(text: str, expected: tuple[str, ...]) -> None:
-    """Refuse `example` and `axiom` commands; the declared theorems must be `expected`."""
+    """The file declares exactly `expected` theorems and prints each one's axioms once."""
     if not expected:
         raise SetupError("config declares no sanity theorems")
     try:
         code = _blank_comments_and_strings(text)
     except SetupError as exc:
         raise SetupError(f"{SANITY_FILE}: {exc}") from exc
-    banned = FORBIDDEN_COMMANDS.search(code)
-    if banned is not None:
-        raise SetupError(f"{SANITY_FILE} has an `{banned[1]}` command")
-    declared = DECLARED_THEOREM.findall(code)
-    if sorted(declared) != sorted(expected):
+    _refuse_commands(code)
+    declared = sorted(DECLARED_THEOREM.findall(code))
+    if declared != sorted(expected):
         raise SetupError(
-            f"{SANITY_FILE} declares {sorted(declared)}, sanity_theorems is {sorted(expected)}"
+            f"{SANITY_FILE} declares {declared}, sanity_theorems is {sorted(expected)}"
+        )
+    printed = sorted(PRINT_AXIOMS.findall(code))
+    if printed != sorted(expected):
+        raise SetupError(
+            f"{SANITY_FILE} has `#print axioms` for {printed}, "
+            f"sanity_theorems is {sorted(expected)}"
         )
 
 
@@ -2123,12 +2269,13 @@ def _judge_axioms(out: str, expected: tuple[str, ...]) -> None:
             raise SetupError(f"{name} depends on {', '.join(extra)}")
 
 
-def _c4_rules(ctx: Ctx, counts: dict[str, int]) -> str:
+def _c4_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     text, digest = _sanity_text(ctx)
     expected = ctx.cfg.sanity_theorems
     _sanity_rules(text, expected)
     cmd = ["lake", "-f", LAKEFILE, "env", "lean", SANITY_FILE]
-    proc = _run_in_pristine(ctx, cmd, C4_WRITABLE, "c4sanity")
+    step = Step("c4sanity", C4_WRITABLE, SANITY_TIMEOUT)
+    proc = _run_in_pristine(ctx, cmd, step, evidence)
     if proc.truncated_bytes:
         raise ToolError("c4sanity: output truncated, results cannot be judged")
     _require_exit_zero(proc, f"lean {SANITY_FILE}")
@@ -2143,18 +2290,7 @@ def _c4_rules(ctx: Ctx, counts: dict[str, int]) -> str:
 
 def check_c4(ctx: Ctx) -> CheckResult:
     """C4 (R10): `Sanity.lean` compiles and each sanity theorem uses permitted axioms only."""
-    started = time.monotonic()
-    counts: dict[str, int] = {}
-    reason, detail, status = "", "", "fail"
-    try:
-        detail = _c4_rules(ctx, counts)
-    except (ToolError, MeasurementError, OSError) as exc:
-        reason, status = str(exc), "error"
-    except SetupError as exc:
-        reason = str(exc)
-    result = _finish(("C4", "sanity theorems"), started, reason, counts, status)
-    result.detail = detail or reason
-    return result
+    return _run_check(ctx, ("C4", "sanity theorems"), _c4_rules)
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

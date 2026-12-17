@@ -3115,6 +3115,23 @@ class ParseAxiomsTests(unittest.TestCase):
     def test_an_empty_axiom_list_gives_none(self) -> None:
         self.assertIsNone(self.parse("'a' depends on axioms: []\n"))
 
+    def test_a_wrapped_list_is_joined(self) -> None:
+        name = "a_really_quite_long_sanity_theorem_name_that_goes_on_and_on_xx"
+        text = (
+            f"'{name}' depends on axioms: [propext,\n Classical.choice,\n Quot.sound]\n"
+        )
+        got = self.parse(text)
+        self.assertEqual(
+            got, {name: frozenset({"propext", "Classical.choice", "Quot.sound"})}
+        )
+
+    def test_an_unclosed_list_gives_none(self) -> None:
+        self.assertIsNone(self.parse("'a' depends on axioms: [propext,\n Quot.sound\n"))
+
+    def test_an_indented_stray_line_gives_none(self) -> None:
+        text = "'a' does not depend on any axioms\n  stray\n"
+        self.assertIsNone(self.parse(text))
+
     def test_empty_text_is_an_empty_result(self) -> None:
         self.assertEqual(self.parse(""), {})
 
@@ -3180,9 +3197,118 @@ class ExportStatsTests(unittest.TestCase):
         got = self.stats(ndjson(["A.b.t", "C.d"]), frozenset({"A.b.t", "Z.q"}))
         self.assertEqual(got.theorems, frozenset({"A.b.t"}))
 
-    def test_numeric_name_components_are_joined(self) -> None:
+    def test_numeric_component_never_equals_a_pinned_text_component(self) -> None:
         got = self.stats(ndjson(["A._private.3.t"]), frozenset({"A._private.3.t"}))
-        self.assertEqual(got.theorems, frozenset({"A._private.3.t"}))
+        self.assertEqual(got.theorems, frozenset())
+
+    def test_a_dotted_atomic_component_is_not_a_dotted_name(self) -> None:
+        text = (
+            ndjson([])
+            + '{"in":1,"str":{"pre":0,"str":"A.b"}}\n'
+            + '{"thm":{"name":1,"value":0}}\n'
+        )
+        got = self.stats(text, frozenset({"A.b"}))
+        self.assertEqual(got.theorems, frozenset())
+
+    def test_numeric_zero_is_not_the_text_zero(self) -> None:
+        text = (
+            ndjson([])
+            + '{"in":1,"str":{"pre":0,"str":"A"}}\n'
+            + '{"in":2,"num":{"i":0,"pre":1}}\n'
+            + '{"thm":{"name":2,"value":0}}\n'
+        )
+        got = self.stats(text, frozenset({"A.0"}))
+        self.assertEqual(got.theorems, frozenset())
+
+    def refused(self, lines: list[str], regex: str, names: str = "A") -> None:
+        text = ndjson([]) + "\n".join(lines) + "\n"
+        with self.assertRaisesRegex(audit_external.SetupError, regex):
+            self.stats(text, frozenset({names}))
+
+    def test_rebinding_an_index_is_refused(self) -> None:
+        self.refused(
+            [
+                '{"in":1,"str":{"pre":0,"str":"A"}}',
+                '{"in":1,"str":{"pre":0,"str":"B"}}',
+            ],
+            "twice",
+        )
+
+    def test_binding_the_anonymous_index_is_refused(self) -> None:
+        self.refused(['{"in":0,"str":{"pre":0,"str":"A"}}'], "reserved|twice")
+
+    def test_a_forward_parent_is_refused(self) -> None:
+        self.refused(['{"in":1,"str":{"pre":2,"str":"A"}}'], "unbound parent")
+
+    def test_a_boolean_index_is_refused(self) -> None:
+        self.refused(['{"in":true,"str":{"pre":0,"str":"A"}}'], "integer")
+
+    def test_a_boolean_parent_is_refused(self) -> None:
+        self.refused(['{"in":1,"str":{"pre":false,"str":"A"}}'], "integer")
+
+    def test_a_record_with_both_str_and_num_is_refused(self) -> None:
+        self.refused(
+            ['{"in":1,"str":{"pre":0,"str":"A"},"num":{"pre":0,"i":1}}'], "exactly one"
+        )
+
+    def test_a_record_with_neither_str_nor_num_is_refused(self) -> None:
+        self.refused(['{"in":1}'], "exactly one")
+
+    def test_a_non_text_str_component_is_refused(self) -> None:
+        self.refused(['{"in":1,"str":{"pre":0,"str":5}}'], "text")
+
+    def test_a_negative_num_component_is_refused(self) -> None:
+        self.refused(['{"in":1,"num":{"pre":0,"i":-1}}'], "negative|non-negative")
+
+    def test_a_null_theorem_value_is_refused(self) -> None:
+        self.refused(
+            ['{"in":1,"str":{"pre":0,"str":"A"}}', '{"thm":{"name":1,"value":null}}'],
+            "integer",
+        )
+
+    def test_a_second_pinned_theorem_is_refused(self) -> None:
+        self.refused(
+            [
+                '{"in":1,"str":{"pre":0,"str":"A"}}',
+                '{"thm":{"name":1,"value":0}}',
+                '{"thm":{"name":1,"value":0}}',
+            ],
+            "twice",
+        )
+
+    def test_a_second_pinned_theorem_without_value_is_refused(self) -> None:
+        self.refused(
+            [
+                '{"in":1,"str":{"pre":0,"str":"A"}}',
+                '{"thm":{"name":1,"value":0}}',
+                '{"thm":{"name":1}}',
+            ],
+            "twice",
+        )
+
+    def test_a_second_meta_line_is_refused(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "line 2"):
+            self.stats(ndjson([]) + '{"meta":{}}\n')
+
+    def test_deeply_nested_record_is_refused_not_crashed(self) -> None:
+        deep = "[" * 200000 + "]" * 200000
+        text = ndjson([]) + '{"in":1,"x":' + deep + "}\n"
+        with self.assertRaisesRegex(audit_external.SetupError, "line 2"):
+            self.stats(text)
+
+    def test_an_overlong_line_is_refused(self) -> None:
+        text = ndjson([]) + '{"in":1,"str":{"pre":0,"str":"' + "x" * 200 + '"}}\n'
+        with (
+            mock.patch.object(audit_external, "MAX_LINE", 100),
+            self.assertRaisesRegex(audit_external.SetupError, "longer than"),
+        ):
+            self.stats(text)
+
+    def test_a_line_exactly_at_the_limit_is_read(self) -> None:
+        text = ndjson([])
+        limit = len(text.splitlines()[0]) + 1
+        with mock.patch.object(audit_external, "MAX_LINE", limit):
+            self.assertEqual(self.stats(text).counts["thm"], 0)
 
     def test_a_theorem_without_a_value_is_not_found(self) -> None:
         got = self.stats(ndjson(["A.t"], value=False), frozenset({"A.t"}))
@@ -3572,6 +3698,98 @@ class C3Tests(ExportCase):
         self.assertEqual(result.status, "error")
         self.assertIn("truncated", result.reason)
 
+    def test_a_comparator_named_mismatchy_that_matches_passes(self) -> None:
+        digest = hashlib.sha256(ndjson(["A.thm", "Nat.add"]).encode()).hexdigest()
+        cmp = dataclasses.replace(
+            self.comparator("A", reference_challenge_export_sha256=digest),
+            name="mismatchy",
+        )
+        os.environ["FAKE_BUILD_ERR"] = self.sorry_warnings("A")
+        result = self.c3(self.with_cmps(cmp))
+        self.assertIn("mismatchy: match", result.detail)
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+
+    def test_a_symlinked_export_fails(self) -> None:
+        real = audit_external.run_sandboxed
+        other = self.tmp / "other.ndjson"
+        other.write_text(ndjson(["A.thm"]), encoding="utf-8")
+
+        def swap(cmd: list[str], **kw: Any) -> Any:
+            proc = real(cmd, **kw)
+            if kw["label"] == "c3export0":
+                path = self.export_path("A")
+                path.unlink()
+                path.symlink_to(other)
+            return proc
+
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=swap):
+            self.fails("not a regular file")
+
+    def test_a_missing_export_file_fails(self) -> None:
+        real = audit_external.run_sandboxed
+
+        def drop(cmd: list[str], **kw: Any) -> Any:
+            proc = real(cmd, **kw)
+            if kw["label"] == "c3export0":
+                self.export_path("A").unlink()
+            return proc
+
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=drop):
+            self.fails("not a regular file")
+
+    def test_a_not_runnable_step_is_an_error(self) -> None:
+        for rc in (126, 127):
+            proc = audit_external.Proc(
+                rc=rc, out="", err="", peak_rss_kb=1, timed_out=False, signal=None
+            )
+            with mock.patch.object(audit_external, "run_sandboxed", return_value=proc):
+                result = self.c3()
+            self.assertEqual(result.status, "error", rc)
+            self.assertIn(str(rc), result.reason)
+
+    def test_peak_is_the_maximum_over_the_steps(self) -> None:
+        real = audit_external.run_sandboxed
+        peaks = iter([100, 300, 200])
+
+        def measured(cmd: list[str], **kw: Any) -> Any:
+            proc = real(cmd, **kw)
+            proc.peak_rss_kb = next(peaks)
+            return proc
+
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=measured):
+            result = self.c3()
+        self.assertEqual((result.status, result.peak_rss_kb), ("pass", 300))
+
+    def test_the_log_holds_build_and_export_output(self) -> None:
+        os.environ["FAKE_BUILD_OUT"] = "build-stdout-marker\n"
+        result = self.c3()
+        self.assertEqual(result.log, "logs/C3.log")
+        text = (self.run_dir / "logs" / "C3.log").read_text()
+        self.assertIn("build-stdout-marker", text)
+        self.assertIn(SORRY, text)
+        self.assertIn("exporter stderr", text)
+
+    def test_the_log_is_written_for_a_failed_step_too(self) -> None:
+        os.environ["FAKE_BUILD_RC"] = "1"
+        os.environ["FAKE_BUILD_ERR"] = "error: boom\n"
+        result = self.c3()
+        self.assertEqual(result.log, "logs/C3.log")
+        self.assertIn("boom", (self.run_dir / "logs" / "C3.log").read_text())
+
+    def test_no_step_means_no_log(self) -> None:
+        ctx = self.with_cmps(self.comparator("A", challenge_module=None))
+        result = self.c3(ctx)
+        self.assertEqual((result.status, result.log), ("fail", ""))
+        self.assertFalse((self.run_dir / "logs").exists())
+
+    def test_build_and_export_get_the_build_timeout(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            self.c3()
+        timeouts = {c.kwargs["timeout"] for c in spy.call_args_list}
+        self.assertEqual(timeouts, {audit_external.BUILD_TIMEOUT})
+
 
 SANITY = """import ComparatorChallenges.A
 -- example : True := trivial
@@ -3674,7 +3892,10 @@ class C4Tests(ExportCase):
         self.fails("axiom")
 
     def test_example_in_a_string_or_comment_is_not_a_command(self) -> None:
-        text = SANITY + '/- nested /- example -/ axiom -/\n#eval "example axiom"\n'
+        text = (
+            SANITY
+            + '/- nested /- example -/ axiom -/\ndef msg : String := "example axiom"\n'
+        )
         self.set_sanity(text)
         self.assertEqual(self.c4().status, "pass")
 
@@ -3710,6 +3931,105 @@ class C4Tests(ExportCase):
         with mock.patch.object(audit_external, "run_sandboxed", return_value=timed_out):
             result = self.c4()
         self.assertEqual(result.status, "error")
+
+    def test_flat_file_is_required(self) -> None:
+        for word in ("namespace", "section", "private", "protected"):
+            with self.subTest(word=word):
+                self.set_sanity(SANITY + f"{word} X\n")
+                self.fails(rf"`{word}`.*flat|flat.*`{word}`")
+
+    def test_commands_that_could_change_meaning_are_refused(self) -> None:
+        for word in (
+            "#eval 1",
+            "run_cmd pure ()",
+            "run_tac pure ()",
+            'elab "x" : command => pure ()',
+            'macro "x" : command => `(#check 1)',
+            "macro_rules | `(x) => `(#check 1)",
+            "elab_rules : command | `(x) => pure ()",
+            'syntax "x" : command',
+            'notation "x" => 1',
+            "initialize foo : Nat <- pure 1",
+            "builtin_initialize foo : Nat <- pure 1",
+            "set_option autoImplicit true",
+        ):
+            with self.subTest(word=word):
+                self.set_sanity(SANITY + f"{word}\n")
+                self.fails("`" + word.split()[0] + "`")
+
+    def test_open_is_allowed(self) -> None:
+        self.set_sanity(SANITY + "open Nat in\ntheorem s3 : True := trivial\n")
+        os.environ["FAKE_LEAN_OUT"] = (
+            GOOD_LEAN_OUT + "'s3' does not depend on any axioms\n"
+        )
+        cfg = dataclasses.replace(self.cfg, sanity_theorems=("s1", "s2", "s3"))
+        self.assertEqual(self.c4(self.ctx(cfg=cfg)).status, "fail")  # no #print for s3
+        self.set_sanity(
+            SANITY + "open Nat\ntheorem s3 : True := trivial\n#print axioms s3\n"
+        )
+        self.assertEqual(self.c4(self.ctx(cfg=cfg)).status, "pass")
+
+    def test_each_name_needs_exactly_one_print_command(self) -> None:
+        self.set_sanity(SANITY.replace("#print axioms s2\n", ""))
+        self.fails(r"#print axioms.*s1")
+        self.set_sanity(SANITY + "#print axioms s1\n")
+        self.fails(r"#print axioms")
+
+    def test_a_print_command_for_an_unknown_name_fails(self) -> None:
+        self.set_sanity(SANITY + "#print axioms Nat.add\n")
+        self.fails("Nat.add")
+
+    def test_a_print_in_a_comment_does_not_count(self) -> None:
+        self.set_sanity(SANITY.replace("#print axioms s2\n", "-- #print axioms s2\n"))
+        self.fails(r"#print axioms")
+
+    def test_char_literal_quote_does_not_hide_an_example(self) -> None:
+        self.set_sanity(SANITY + "def c : Char := '\"'\nexample : True := trivial\n")
+        self.fails("example")
+
+    def test_char_literal_quote_does_not_raise_a_false_refusal(self) -> None:
+        self.set_sanity(SANITY + "def c : Char := '\"'\n-- example : True := trivial\n")
+        self.assertEqual(self.c4().status, "pass")
+
+    def test_escaped_char_literal_quote_is_handled(self) -> None:
+        self.set_sanity(SANITY + "def c : Char := '\\\"'\n-- example\n")
+        self.assertEqual(self.c4().status, "pass")
+
+    def test_run_gets_the_sanity_timeout(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+        ) as spy:
+            self.c4()
+        self.assertEqual(spy.call_args.kwargs["timeout"], audit_external.SANITY_TIMEOUT)
+
+    def test_a_not_runnable_step_is_an_error(self) -> None:
+        proc = audit_external.Proc(
+            rc=127, out="", err="", peak_rss_kb=1, timed_out=False, signal=None
+        )
+        with mock.patch.object(audit_external, "run_sandboxed", return_value=proc):
+            self.assertEqual(self.c4().status, "error")
+
+    def test_peak_and_log_are_recorded(self) -> None:
+        real = audit_external.run_sandboxed
+
+        def measured(cmd: list[str], **kw: Any) -> Any:
+            proc = real(cmd, **kw)
+            proc.peak_rss_kb = 777
+            return proc
+
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=measured):
+            result = self.c4()
+        self.assertEqual((result.status, result.peak_rss_kb), ("pass", 777))
+        self.assertEqual(result.log, "logs/C4.log")
+        self.assertIn(
+            "depends on axioms", (self.run_dir / "logs" / "C4.log").read_text()
+        )
+
+    def test_the_log_is_written_when_the_check_fails(self) -> None:
+        os.environ["FAKE_LEAN_OUT"] = "garbage\n"
+        result = self.fails("#print axioms")
+        self.assertEqual(result.log, "logs/C4.log")
+        self.assertIn("garbage", (self.run_dir / "logs" / "C4.log").read_text())
 
 
 class AppendExportHashTests(WorkspaceCase):

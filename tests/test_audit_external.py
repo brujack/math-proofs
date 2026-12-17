@@ -2137,7 +2137,11 @@ class WorkspaceCase(FakeToolCase):
             "scope": False,
         }
         kw.update(extra)
-        return audit_external.Ctx(**kw)
+        ctx = audit_external.Ctx(**kw)
+        # an unreadable file is the check's own failure to report, not the helper's
+        with contextlib.suppress(audit_external.SetupError):
+            audit_external.freeze_inputs(ctx)
+        return ctx
 
     def git_calls(self) -> list[str]:
         if not self.git_log.exists():
@@ -2317,7 +2321,9 @@ class PristineTests(WorkspaceCase):
         (repo / "audits" / "beal-385").mkdir(parents=True)
         body = b"-- sanity \xff\n"
         (repo / "audits" / "beal-385" / "Sanity.lean").write_bytes(body)
-        cfg = dataclasses.replace(self.cfg, sanity="audits/beal-385/Sanity.lean")
+        cfg = dataclasses.replace(
+            self.cfg, sanity="audits/beal-385/Sanity.lean", comparators=()
+        )
         audit_external.write_pristine(self.ctx(cfg=cfg, repo_root=repo))
         self.assertEqual((self.pristine() / "Sanity.lean").read_bytes(), body)
 
@@ -3592,6 +3598,36 @@ class C3Tests(ExportCase):
             "A.thm Quot.mk Nat.add",
             calls[0],
         )
+
+    def test_targets_rewritten_after_attestation_do_not_reach_the_export(self) -> None:
+        original = (self.repo / "audits" / "t" / "A.targets.txt").read_bytes()
+        ctx = self.ctx(cfg=self.cfg)
+        audit_external._collect_meta(ctx, self.repo / "audits" / "t" / "audit.json")
+        (self.repo / "audits" / "t" / "A.targets.txt").write_text("Evil.thm\n")
+        self.c3(ctx)
+        calls = [c for c in self.lake_calls() if "/tools/" in c]
+        self.assertIn("-- A.thm Quot.mk Nat.add", calls[0])
+        self.assertNotIn("Evil.thm", " ".join(calls))
+        self.assertEqual(
+            ctx.meta["inputs"]["audits/t/A.targets.txt"],
+            audit_external._git_blob_sha(original),
+        )
+
+    def test_frozen_blob_equals_git_hash_object(self) -> None:
+        path = self.repo / "audits" / "t" / "A.targets.txt"
+        real = subprocess.run(
+            ["/usr/bin/git", "hash-object", "--", str(path)],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={"PATH": "/usr/bin:/bin"},
+        ).stdout.strip()
+        self.assertEqual(audit_external._git_blob_sha(path.read_bytes()), real)
+
+    def test_a_check_without_frozen_targets_is_an_error(self) -> None:
+        ctx = self.ctx()
+        ctx.targets.clear()
+        self.fails("not frozen", ctx)
 
     def test_export_never_goes_through_the_capped_stdout(self) -> None:
         with mock.patch.object(
@@ -5329,6 +5365,38 @@ class C11Tests(ManifestFirstMixin, CmpCase):
         self.assertIn("B: unattested", result.detail)
         self.assertEqual(result.counts["A.thm"], 4)
         self.assertEqual(result.counts["A.axiom"], 3)
+
+    def test_targets_rewritten_after_attestation_do_not_reach_the_export(self) -> None:
+        assert self.repo is not None
+        original = (self.repo / "audits" / "t" / "A.targets.txt").read_bytes()
+        ctx = self.ctx()
+        audit_external._collect_meta(ctx, self.repo / "audits" / "t" / "audit.json")
+        (self.repo / "audits" / "t" / "A.targets.txt").write_text("Evil.thm\n")
+        (self.repo / "audits" / "t" / "B.targets.txt").write_text("Evil.thm\n")
+        self.c11(ctx)
+        calls = [c.split(" :: ")[1] for c in self.lake_env_calls()]
+        self.assertEqual(calls[0].split(" -- ")[1], "Beal.A.thm Quot.mk")
+        self.assertNotIn("Evil.thm", " ".join(calls))
+        self.assertEqual(
+            ctx.meta["inputs"]["audits/t/A.targets.txt"],
+            audit_external._git_blob_sha(original),
+        )
+
+    def test_a_sanity_rewritten_after_attestation_is_not_copied(self) -> None:
+        repo = self.tmp / "sanrepo"
+        (repo / "audits" / "t").mkdir(parents=True)
+        san = repo / "audits" / "t" / "Sanity.lean"
+        san.write_bytes(b"-- original\n")
+        cfg = dataclasses.replace(
+            self.cfg, sanity="audits/t/Sanity.lean", comparators=()
+        )
+        ctx = self.ctx(cfg=cfg, repo_root=repo)
+        audit_external._collect_meta(ctx, repo / "audits" / "t" / "audit.json")
+        san.write_bytes(b"-- evil\n")
+        audit_external.write_pristine(ctx)
+        self.assertEqual(
+            (self.run_dir / "pristine" / "Sanity.lean").read_bytes(), b"-- original\n"
+        )
 
     def test_export_command_and_hash_record(self) -> None:
         self.c11()

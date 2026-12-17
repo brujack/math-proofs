@@ -205,10 +205,6 @@ def _text(obj: dict[str, Any], key: str, where: str) -> str:
     return value
 
 
-def _opt_text(obj: dict[str, Any], key: str, where: str) -> str | None:
-    return _text(obj, key, where) if key in obj else None
-
-
 def _matching(
     obj: dict[str, Any], key: str, pattern: re.Pattern[str], what: str, where: str
 ) -> str | None:
@@ -1252,6 +1248,10 @@ class Ctx:
     deadline: float | None = None
     workers: int | None = None
     meta: dict[str, Any] = field(default_factory=dict)
+    # frozen at attestation (`freeze_inputs`): checks never re-read these from the tree
+    targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    sanity_bytes: bytes | None = None
+    frozen_blobs: dict[str, str] = field(default_factory=dict)
 
 
 def _limit(ctx: Ctx, fallback: float) -> float:
@@ -1406,8 +1406,9 @@ def write_pristine(ctx: Ctx) -> None:
     _write(root / LAKEFILE, text.encode())
     _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
     if cfg.sanity is not None:
-        data = _read_bytes(ctx.repo_root, cfg.sanity.split("/"))
-        _write(root / "Sanity.lean", data)
+        if ctx.sanity_bytes is None:
+            raise SetupError(f"{cfg.sanity}: not frozen at attestation")
+        _write(root / "Sanity.lean", ctx.sanity_bytes)
 
 
 def src_root(ctx: Ctx) -> Path:
@@ -2187,7 +2188,10 @@ def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
 def _target_names(ctx: Ctx, cmp: Comparator) -> list[str]:
     if cmp.targets is None:
         raise SetupError(f"{cmp.name}: no targets file")
-    names = _read_bytes(ctx.repo_root, cmp.targets.split("/")).decode("utf-8").split()
+    frozen = ctx.targets.get(cmp.name)
+    if frozen is None:
+        raise SetupError(f"{cmp.name}: targets file {cmp.targets} was not frozen")
+    names = list(frozen)
     if not names:
         raise SetupError(f"{cmp.name}: targets file {cmp.targets} is empty")
     return names
@@ -3333,6 +3337,32 @@ def _blob(root: Path, path: Path | str) -> str | None:
     return proc.out.strip() if proc.rc == 0 and proc.out.strip() else None
 
 
+def _git_blob_sha(data: bytes) -> str:
+    """The sha `git hash-object` gives for these exact bytes (`blob <len>\\0` + data)."""
+    header = b"blob %d\0" % len(data)
+    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
+
+
+def _freeze_file(ctx: Ctx, rel: str) -> bytes:
+    data = _read_bytes(ctx.repo_root, rel.split("/"))
+    ctx.frozen_blobs[rel] = _git_blob_sha(data)
+    return data
+
+
+def freeze_inputs(ctx: Ctx) -> None:
+    """Read each targets file and `Sanity.lean` once, so checks use the attested bytes."""
+    for cmp in ctx.cfg.comparators:
+        if cmp.targets is None:
+            continue
+        data = _freeze_file(ctx, cmp.targets)
+        try:
+            ctx.targets[cmp.name] = tuple(data.decode("utf-8").split())
+        except UnicodeDecodeError as exc:
+            raise SetupError(f"{cmp.targets} is not UTF-8") from exc
+    if ctx.cfg.sanity is not None:
+        ctx.sanity_bytes = _freeze_file(ctx, ctx.cfg.sanity)
+
+
 def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     cfg = ctx.cfg
     rels = [SCRIPT_REL, config_rel, "audits/tools.json"]
@@ -3346,7 +3376,10 @@ def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
 
 def _inputs(ctx: Ctx, config_path: Path) -> dict[str, str | None]:
     config_rel = f"audits/{ctx.cfg.family}/audit.json"
-    found = {rel: _blob(ctx.repo_root, rel) for rel in _input_paths(ctx, config_rel)}
+    found = {
+        rel: ctx.frozen_blobs.get(rel) or _blob(ctx.repo_root, rel)
+        for rel in _input_paths(ctx, config_rel)
+    }
     found[config_rel] = _blob(ctx.repo_root, config_path.resolve())
     return found
 
@@ -3383,6 +3416,7 @@ def _machine() -> dict[str, Any]:
 
 
 def _collect_meta(ctx: Ctx, config_path: Path) -> None:
+    freeze_inputs(ctx)
     ctx.meta = {
         "inputs": _inputs(ctx, config_path),
         "tree_clean": _tree_clean(ctx.repo_root),
@@ -4380,7 +4414,11 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     if args.pins:
         return pins(ctx)
-    _collect_meta(ctx, config_path)
+    try:
+        _collect_meta(ctx, config_path)
+    except SetupError as exc:
+        print(f"audit: {cfg.family}: setup: {exc}", file=sys.stderr)
+        return 3
     with _term_as_interrupt():
         return run_audit(ctx, plan_checks(args.checks), subset=args.checks is not None)
 

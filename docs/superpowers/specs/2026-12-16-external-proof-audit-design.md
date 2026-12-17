@@ -2,6 +2,7 @@
 
 - **Date:** 2026-12-16
 - **Status:** Approved (operator, 2026-12-17: "Spec good. Dispositions accepted")
+- **Approved:** 2026-12-17, operator: "Spec good. Dispositions accepted"
 - **Related:** ADR-0004 (the proof-integrity gate), ADR-0005 (the statement-fidelity gate), ADR-0003 (no workflow holds a write token), memory `math-proofs-axiom-check-needs-replay-and-out-of-band-collection`
 
 ## Problem

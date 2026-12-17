@@ -42,6 +42,24 @@ audit_external = importlib.util.module_from_spec(spec)
 sys.modules["audit_external"] = audit_external
 spec.loader.exec_module(audit_external)
 
+spec = importlib.util.spec_from_file_location(
+    "render_audit_site", SCRIPTS / "render_audit_site.py"
+)
+assert spec is not None and spec.loader is not None
+render_audit_site = importlib.util.module_from_spec(spec)
+sys.modules["render_audit_site"] = render_audit_site
+spec.loader.exec_module(render_audit_site)
+
+BEAL_INPUTS = {
+    "scripts/audit_external.py",
+    "audits/beal-385/audit.json",
+    "audits/beal-385/Sanity.lean",
+    "audits/beal-385/Beal.targets.txt",
+    "audits/beal-385/FermatLastTheorem.targets.txt",
+    "audits/tools.json",
+    "audits/patches/lean4lean-dupskip.patch",
+}
+
 H1 = "a" * 64
 H2 = "b" * 64
 PLACEHOLDER = "<64 hex>"
@@ -6368,15 +6386,36 @@ class ResultsFileTests(RunnerCase):
     def test_inputs_are_repo_relative_git_blob_shas(self) -> None:
         self.main()
         inputs = self.results()["inputs"]
-        for rel in (
-            "scripts/audit_external.py",
-            "audits/beal-385/audit.json",
-            "audits/tools.json",
-            "audits/beal-385/Beal.targets.txt",
-            "audits/patches/lean4lean-dupskip.patch",
-        ):
-            self.assertRegex(inputs[rel], r"^[0-9a-f]{40}$", rel)
-        self.assertTrue(all(not key.startswith("/") for key in inputs))
+        self.assertEqual(set(inputs), BEAL_INPUTS)
+        for rel, blob in inputs.items():
+            self.assertRegex(blob, r"^[0-9a-f]{40}$", rel)
+
+    def test_run_record_and_site_derive_the_same_input_set(self) -> None:
+        self.main()
+        doc = self.results()
+        ctx = self.seen["C3"]
+        run_side = set(audit_external._input_paths(ctx, "audits/beal-385/audit.json"))
+
+        def origin_json(repo: Path, rel: str) -> dict[str, Any]:
+            found = json.loads((repo / rel).read_text(encoding="utf-8"))
+            assert isinstance(found, dict)
+            return found
+
+        with mock.patch.object(audit_external, "_origin_json", origin_json):
+            record_side = set(audit_external._required_inputs(doc, REPO_ROOT))
+
+        class FileReader:
+            def blob(self, path: str) -> str | None:
+                return None
+
+            def json(self, path: str) -> dict[str, Any] | None:
+                return origin_json(REPO_ROOT, path)
+
+        site_side = render_audit_site._required_inputs(doc, "beal-385", FileReader())
+        self.assertIsNotNone(site_side)
+        self.assertEqual(run_side, BEAL_INPUTS)
+        self.assertEqual(record_side, run_side)
+        self.assertEqual(set(site_side or []), run_side)
 
     def test_machine_and_tools_are_recorded_without_a_path(self) -> None:
         self.main()

@@ -10,6 +10,7 @@ Exit codes of `main`: 0 ok, 2 unreadable or invalid reviewed input.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -510,14 +511,15 @@ def _next_token(text: str, pos: int) -> tuple[str | None, int]:
     return match.group(), match.end()
 
 
-def _import_name(text: str, pos: int) -> tuple[str, int]:
-    """Read `[all] ident` after an `import` keyword."""
+def _import_name(text: str, pos: int) -> tuple[str, bool, int]:
+    """Read `[all] ident` after an `import` keyword; return the name, the `all` flag, the end."""
     token, pos = _next_token(text, pos)
-    if token == "all":
+    is_all = token == "all"
+    if is_all:
         token, pos = _next_token(text, pos)
     if token is None:
         raise SetupError("module header has an import without a module name (R5)")
-    return token, pos
+    return token, is_all, pos
 
 
 def _modifiers(
@@ -528,6 +530,18 @@ def _modifiers(
         mods.append(token)
         token, pos = _next_token(text, pos)
     return tuple(mods), token, pos
+
+
+def _check_import_rules(mods: tuple[str, ...], is_all: bool, module: bool) -> None:
+    """Apply Lean's `Parser/Module.lean` rules for modifiers and `all`."""
+    if mods not in MODIFIER_ORDERS:
+        raise SetupError(
+            f"module header has import modifiers {' '.join(mods)!r} in an order Lean rejects (R5)"
+        )
+    if (mods or is_all) and not module:
+        raise SetupError("`public`, `meta` and `import all` require `module` (R5)")
+    if is_all and "public" in mods:
+        raise SetupError("`import all` cannot be `public` (R5)")
 
 
 def parse_header(text: str) -> Header:
@@ -548,11 +562,8 @@ def parse_header(text: str) -> Header:
         mods, token, after = _modifiers(text, token, after)
         if token != "import":
             return Header(tuple(imports), True)
-        if mods not in MODIFIER_ORDERS:
-            raise SetupError(
-                f"module header has import modifiers {' '.join(mods)!r} in an order Lean rejects (R5)"
-            )
-        name, pos = _import_name(text, after)
+        name, is_all, pos = _import_name(text, after)
+        _check_import_rules(mods, is_all, seen_module)
         imports.append(name)
 
 
@@ -566,14 +577,33 @@ def _check_module_name(name: str, where: str) -> list[str]:
     return parts
 
 
-def _lstat_checked(path: Path, rel: str) -> os.stat_result:
+def _lstat_dir(path: Path, rel: str) -> None:
     try:
         info = path.lstat()
     except OSError as exc:
         raise SetupError(f"{rel}: cannot be read: {exc.strerror}") from exc
     if stat.S_ISLNK(info.st_mode):
         raise SetupError(f"{rel} is a symlink")
-    return info
+
+
+def _read_fd(path: Path, rel: str) -> bytes:
+    """Open without following a symlink or blocking, fstat the fd, then read it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SetupError(f"{rel} is a symlink") from exc
+        raise SetupError(f"{rel}: cannot be read: {exc.strerror}") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise SetupError(f"{rel} is not a regular file")
+        if info.st_size > MAX_SOURCE_BYTES:
+            raise SetupError(f"{rel} is larger than 16 MiB")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
 
 
 def _read_source(src_root: Path, parts: list[str]) -> str:
@@ -581,17 +611,13 @@ def _read_source(src_root: Path, parts: list[str]) -> str:
     names = [*parts[:-1], parts[-1] + ".lean"]
     rel = "/".join(names)
     current = src_root
-    info = None
-    for part in names:
+    for part in names[:-1]:
         current = current / part
-        info = _lstat_checked(current, rel)
-    if info is None or not stat.S_ISREG(info.st_mode):
-        raise SetupError(f"{rel} is not a regular file")
-    if info.st_size > MAX_SOURCE_BYTES:
-        raise SetupError(f"{rel} is larger than 16 MiB")
+        _lstat_dir(current, rel)
+    data = _read_fd(current / names[-1], rel)
     try:
-        return current.read_bytes().decode("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
         raise SetupError(f"{rel}: cannot be read as UTF-8 text: {exc}") from exc
 
 
@@ -616,7 +642,10 @@ def compute_closure(src_root: Path, roots: list[str], prefix: str) -> dict[str, 
             if importer is None:
                 raise SetupError(f"{where} is outside the module prefix {prefix}")
             continue
-        header = parse_header(_read_source(src_root, parts))
+        try:
+            header = parse_header(_read_source(src_root, parts))
+        except SetupError as exc:
+            raise SetupError(f"{where}: {exc}") from exc
         closure[name] = header
         pending.extend((imported, name) for imported in header.imports)
     return closure

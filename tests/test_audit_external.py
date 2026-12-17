@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -816,6 +817,17 @@ public import OAI.NumberTheory.Beal.ProbeCalculus.Raise
 """
 
 
+def guard_hang(case: unittest.TestCase, seconds: int = 5) -> None:
+    """Fail the test instead of hanging when a read blocks (FIFO) or a walk loops."""
+
+    def on_alarm(_signum: int, _frame: Any) -> None:
+        raise AssertionError(f"test still running after {seconds} s")
+
+    signal.signal(signal.SIGALRM, on_alarm)
+    signal.alarm(seconds)
+    case.addCleanup(signal.alarm, 0)
+
+
 class ParseHeaderTests(unittest.TestCase):
     def parse(self, text: str) -> Any:
         return audit_external.parse_header(text)
@@ -827,11 +839,35 @@ class ParseHeaderTests(unittest.TestCase):
     def test_import_forms(self) -> None:
         text = (
             "module\nimport A.B\npublic import C\nmeta import D\n"
-            "public meta import E\nimport all F\npublic import all G\n"
+            "public meta import E\nimport all F\nmeta import all G\n"
         )
         header = self.parse(text)
         self.assertEqual(header.imports, ("A.B", "C", "D", "E", "F", "G"))
         self.assertFalse(header.has_commands)
+
+    def test_modifiers_require_module(self) -> None:
+        for text in (
+            "import A\npublic import B\n",
+            "meta import B\n",
+            "public meta import B\n",
+            "import all B\n",
+        ):
+            with self.subTest(text=text):
+                self.refused(text, "require `module` \\(R5\\)")
+
+    def test_public_import_all_refused(self) -> None:
+        self.refused("module\npublic import all A\n", "`import all` cannot be `public`")
+        self.refused(
+            "module\npublic meta import all A\n", "`import all` cannot be `public`"
+        )
+
+    def test_module_only_first(self) -> None:
+        header = self.parse("import A\nmodule\nimport B\n")
+        self.assertEqual(header.imports, ("A",))
+        self.assertTrue(header.has_commands)
+        header = self.parse("module\nmodule\nimport B\n")
+        self.assertEqual(header.imports, ())
+        self.assertTrue(header.has_commands)
 
     def test_no_module_line(self) -> None:
         self.assertEqual(self.parse("import A\n").imports, ("A",))
@@ -995,6 +1031,7 @@ class ClosureTests(unittest.TestCase):
         )
 
     def test_cycle_terminates_and_reads_each_module_once(self) -> None:
+        guard_hang(self)
         root = self.tree({"P/A.lean": "import P.B\n", "P/B.lean": "import P.A\n"})
         reads: list[str] = []
         original = audit_external._read_source
@@ -1052,9 +1089,14 @@ class ClosureTests(unittest.TestCase):
 
     def test_prelude_refused_in_closure(self) -> None:
         root = self.tree({"P/A.lean": "prelude\n"})
-        self.refused(root, ["P.A"], "uses `prelude` \\(R5\\)")
+        self.refused(root, ["P.A"], "root P.A: .*uses `prelude` \\(R5\\)")
+
+    def test_header_error_names_importer(self) -> None:
+        root = self.tree({"P/A.lean": "import P.B\n", "P/B.lean": "prelude\n"})
+        self.refused(root, ["P.A"], "P.A imports P.B: .*uses `prelude`")
 
     def test_fifo_refused(self) -> None:
+        guard_hang(self)
         root = self.tree({"P/B.lean": ""})
         os.mkfifo(root / "P" / "A.lean")
         self.refused(root, ["P.A"], r"P/A\.lean is not a regular file")

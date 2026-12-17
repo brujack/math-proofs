@@ -3,21 +3,24 @@
 Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
 `audits/tools.json`), parse Lean module headers, compute the solution closure, build
 the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
-(R19, host cgroup) and run the S0 sandbox self-test (R7). Later tasks add the run
-steps. Standard library only (R24).
+(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C13 and the runner
+that sequences them and writes `results.json`. Standard library only (R24).
 
-Exit codes of `main`: 0 ok, 2 unreadable or invalid reviewed input.
+Exit codes of `main` (R1): 0 pass, 1 fail or a `--checks` subset, 2 invalid input or
+usage, 3 error. `--partial` only validates a partial `audit.json`.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import datetime
 import errno
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import resource
@@ -1234,6 +1237,13 @@ class Ctx:
     scope: bool = True
     pristine_listing: str = ""
     solution_stats: dict[str, ExportStats] = field(default_factory=dict)
+    timeouts: dict[str, float] = field(default_factory=dict)
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+def _limit(ctx: Ctx, check_id: str, fallback: float) -> float:
+    """The run's timeout for a check (`timeout_for`), else the step's own constant."""
+    return ctx.timeouts.get(check_id, fallback)
 
 
 def new_run_dir(
@@ -2129,7 +2139,7 @@ def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
     modules = [c.challenge_module for c in cmps if c.challenge_module]
     if len(modules) != len(cmps):
         raise SetupError("a comparator has no challenge_module")
-    step = Step("c3build", C3_WRITABLE, BUILD_TIMEOUT)
+    step = Step("c3build", C3_WRITABLE, _limit(ctx, "C3", BUILD_TIMEOUT))
     proc = _run_in_tree(
         ctx, ["lake", "-f", LAKEFILE, "build", *modules], step, evidence
     )
@@ -2219,7 +2229,7 @@ def _c3_export(
 ) -> str:
     """Export one challenge, validate it and return its attestation (R11)."""
     counts, evidence = scratch
-    step = Step(f"c3export{index}", C3_WRITABLE, BUILD_TIMEOUT)
+    step = Step(f"c3export{index}", C3_WRITABLE, _limit(ctx, "C3", BUILD_TIMEOUT))
     job = ExportJob("challenge", cmp.challenge_module, "pristine", step)
     path = _run_export(ctx, cmp, job, evidence)
     digest, _ = _read_export(ctx, cmp, path, counts)
@@ -2374,7 +2384,7 @@ def _c4_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     expected = ctx.cfg.sanity_theorems
     _sanity_rules(text, expected)
     cmd = ["lake", "-f", LAKEFILE, "env", "lean", SANITY_FILE]
-    step = Step("c4sanity", C4_WRITABLE, SANITY_TIMEOUT)
+    step = Step("c4sanity", C4_WRITABLE, _limit(ctx, "C4", SANITY_TIMEOUT))
     proc = _run_in_tree(ctx, cmd, step, evidence)
     if proc.truncated_bytes:
         raise ToolError("c4sanity: output truncated, results cannot be judged")
@@ -2482,7 +2492,7 @@ def _manifest_text(hashes: dict[str, str]) -> str:
 
 
 def _c5_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
-    step = Step("c5build", C5_WRITABLE, BUILD_TIMEOUT)
+    step = Step("c5build", C5_WRITABLE, _limit(ctx, "C5", BUILD_TIMEOUT))
     cmd = ["lake", "-f", LAKEFILE, "build", "--wfail", SOLUTION_LIB]
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_exit_zero(proc, "solution build")
@@ -2634,7 +2644,7 @@ def _c7_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     source, names = _axioms_source(ctx)
     _write_fresh(ctx.run_dir / "sol" / AXIOMS_FILE, source)
     cmd = ["lake", "-f", LAKEFILE, "env", "lean", AXIOMS_FILE]
-    step = _read_only_step("c7axioms", AXIOMS_TIMEOUT)
+    step = _read_only_step("c7axioms", _limit(ctx, "C7", AXIOMS_TIMEOUT))
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_exit_zero(proc, f"lean {AXIOMS_FILE}")
     if proc.truncated_bytes:
@@ -2654,7 +2664,9 @@ def check_c7(ctx: Ctx) -> CheckResult:
 def _c9_one(ctx: Ctx, index: int, module: str, evidence: Evidence) -> None:
     cmd = ["lake", "-f", LAKEFILE, "env", _leanchecker_path(ctx)]
     cmd += ["-v", "--fresh", module]
-    step = _read_only_step(f"c9leanchecker{index}", LEANCHECKER_TIMEOUT)
+    step = _read_only_step(
+        f"c9leanchecker{index}", _limit(ctx, "C9", LEANCHECKER_TIMEOUT)
+    )
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_exit_zero(proc, f"leanchecker --fresh {module}")
     if proc.truncated_bytes:
@@ -2729,7 +2741,7 @@ def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invoca
             cmd,
             cwd_inside="/w/sol",
             sandbox=_tree_sandbox(ctx, "sol", ()),
-            timeout=LEAN4LEAN_TIMEOUT,
+            timeout=_limit(ctx, "C10", LEAN4LEAN_TIMEOUT),
             label=f"c10m{index}",
         )
     except (ProbeError, OSError) as exc:
@@ -2875,7 +2887,7 @@ def _c11_export(
 ) -> str:
     """Export one solution, validate it, keep its stats for C12; return its attestation."""
     counts, evidence = scratch
-    step = Step(f"c11export{index}", C11_WRITABLE, BUILD_TIMEOUT)
+    step = Step(f"c11export{index}", C11_WRITABLE, _limit(ctx, "C11", BUILD_TIMEOUT))
     job = ExportJob("solution", cmp.solution_module, "sol", step)
     path = _run_export(ctx, cmp, job, evidence)
     digest, stats = _read_export(ctx, cmp, path, counts)
@@ -3056,7 +3068,7 @@ def _c12_one(
 ) -> None:
     counts, evidence = scratch
     expected = _expected_count(ctx, cmp)
-    step = Step(f"c12cmp{index}", (), COMPARATOR_TIMEOUT)
+    step = Step(f"c12cmp{index}", (), _limit(ctx, "C12", COMPARATOR_TIMEOUT))
     proc = _run_step(
         _comparator_cmd(cmp.name), "/w/cmp", _comparator_sandbox(ctx), step, evidence
     )
@@ -3094,23 +3106,544 @@ def check_c12(ctx: Ctx) -> CheckResult:
     return _run_check(ctx, ("C12", "lake comparator"), _c12_rules)
 
 
+# --- C13, the check sequence, verdicts and results.json (R1, R9, R17, R18, R25) ------
+
+
+def _c13_listing(ctx: Ctx) -> None:
+    if build_listing(ctx.run_dir / "pristine") != ctx.pristine_listing:
+        raise SetupError("the pristine package build listing changed since C2")
+
+
+def _expected_exports(ctx: Ctx) -> list[str]:
+    return [
+        f"exports/{kind}/{cmp.name}.ndjson"
+        for cmp in ctx.cfg.comparators
+        for kind in ("challenge", "solution")
+    ]
+
+
+def _c13_exports(ctx: Ctx) -> None:
+    """`exports.sha256` has one challenge and one solution line per comparator, all intact."""
+    try:
+        recorded = _recorded_hashes(ctx)
+    except FileNotFoundError as exc:
+        raise SetupError("exports.sha256 is missing") from exc
+    expected = _expected_exports(ctx)
+    if sorted(recorded) != sorted(expected):
+        raise SetupError(
+            f"exports.sha256 has {len(recorded)} lines, expected {len(expected)}: "
+            "one challenge and one solution per comparator"
+        )
+    for rel in expected:
+        path = ctx.run_dir / rel
+        if path.is_symlink() or not path.is_file():
+            raise SetupError(f"{rel} is not a regular file")
+        if _file_sha256(path) != recorded[rel]:
+            raise SetupError(f"{rel} changed after its hash was recorded")
+
+
+def _c13_manifest(ctx: Ctx) -> None:
+    """`sol/.lake/build` re-hashes to `manifest.txt`, which lists one `.olean` per module."""
+    reason = verify_manifest(ctx)
+    if reason is not None:
+        raise SetupError(f"sol/.lake/build differs from manifest.txt: {reason}")
+    listed = _built_modules(list(_manifest_hashes(ctx)))
+    gap = sorted(listed ^ set(ctx.closure))
+    if gap:
+        raise SetupError(
+            f"manifest.txt .olean entries differ from the closure: {', '.join(gap[:5])}"
+        )
+
+
+def _c13_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _c13_listing(ctx)
+    _c13_exports(ctx)
+    _c13_manifest(ctx)
+    counts["exports"] = len(_expected_exports(ctx))
+    counts["modules"] = len(ctx.closure)
+    return "pristine listing, exports and manifest unchanged since they were recorded"
+
+
+def check_c13(ctx: Ctx) -> CheckResult:
+    """C13 (R9): nothing the audit relied on changed while the later checks ran."""
+    return _run_check(ctx, ("C13", "end-of-run integrity"), _c13_rules)
+
+
+CHECKS = (
+    "S0",
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+    "C5",
+    "C6",
+    "C7",
+    "C9",
+    "C10",
+    "C11",
+    "C12",
+    "C13",
+)
+ALWAYS_FIRST = ("S0", "C1", "C2", "C3", "C4")
+NEEDS = {
+    "C7": ("C5",),
+    "C9": ("C5",),
+    "C10": ("C5",),
+    "C11": ("C5",),
+    "C12": ("C11",),
+    "C13": ("C5",),
+}
+STOP_ON_NOT_PASS = ("S0", "C1", "C2")
+EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3}
+SIX_HOURS = 6 * 3600.0
+SCRIPT_REL = "scripts/audit_external.py"
+
+
+def plan_checks(requested: set[str] | None) -> list[str]:
+    """The checks to run, in order: S0 and C1 to C4 always, then what each requested one needs."""
+    if requested is None:
+        return list(CHECKS)
+    unknown = sorted(requested - set(CHECKS))
+    if unknown:
+        raise ValueError(f"unknown check ids: {', '.join(unknown)}")
+    wanted = set(ALWAYS_FIRST) | requested
+    pending = list(wanted)
+    while pending:
+        for need in NEEDS.get(pending.pop(), ()):
+            if need not in wanted:
+                wanted.add(need)
+                pending.append(need)
+    return [cid for cid in CHECKS if cid in wanted]
+
+
+def verdict(results: Sequence[CheckResult], partial: bool) -> str:
+    """R1, R18: any fail is `fail`, else any error is `error`; C6 never counts."""
+    counted = {r.status for r in results if r.id != "C6"}
+    if "fail" in counted:
+        return "fail"
+    if "error" in counted:
+        return "error"
+    return "partial" if partial else "pass"
+
+
+def _last_pass(ctx: Ctx) -> dict[str, Any] | None:
+    runs = ctx.repo_root / "docs" / "audits" / ctx.cfg.family / "runs"
+    for path in sorted(runs.glob("*/results.json"), reverse=True):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue  # an unreadable record says nothing about timing
+        if isinstance(doc, dict) and doc.get("verdict") == "pass":
+            return doc
+    return None
+
+
+def _recorded_time(doc: dict[str, Any], check_id: str) -> tuple[float, int] | None:
+    """The recorded seconds and workers of one check of a passed run."""
+    for entry in doc.get("checks", []):
+        if not isinstance(entry, dict) or entry.get("id") != check_id:
+            continue
+        seconds, counts = entry.get("seconds"), entry.get("counts")
+        workers = counts.get("workers") if isinstance(counts, dict) else None
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+            if isinstance(workers, int) and workers >= 1:
+                return float(seconds), workers
+            return float(seconds), 1
+    return None
+
+
+def _workers_now(ctx: Ctx, check_id: str) -> int:
+    if check_id != "C10":
+        return 1
+    try:
+        return worker_count(ctx.jobs, _usable_cpus(), _mem_available())
+    except ToolError:
+        return 1  # C10 itself reports the unreadable /proc/meminfo
+
+
+def timeout_for(ctx: Ctx, check_id: str) -> float:
+    """R18: scale x the last passed run's seconds x its workers / this run's, else six hours."""
+    doc = _last_pass(ctx)
+    recorded = _recorded_time(doc, check_id) if doc is not None else None
+    if recorded is None:
+        return SIX_HOURS
+    seconds, workers = recorded
+    return seconds * ctx.timeout_scale * workers / _workers_now(ctx, check_id)
+
+
+def _utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _blob(root: Path, path: Path | str) -> str | None:
+    """The git blob SHA of a file, or None when git cannot hash it."""
+    argv = ["git", "-C", str(root), "hash-object", "--", str(path)]
+    try:
+        proc = run(argv, timeout=60.0, env=_git_free_env())
+    except OSError:
+        return None
+    return proc.out.strip() if proc.rc == 0 and proc.out.strip() else None
+
+
+def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
+    cfg = ctx.cfg
+    rels = [SCRIPT_REL, config_rel, "audits/tools.json"]
+    if cfg.sanity is not None:
+        rels.append(cfg.sanity)
+    rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
+    if ctx.pins is not None:
+        rels += [t.patch for t in (ctx.pins.lean4export, ctx.pins.lean4lean) if t.patch]
+    return list(dict.fromkeys(rels))
+
+
+def _inputs(ctx: Ctx, config_path: Path) -> dict[str, str | None]:
+    config_rel = f"audits/{ctx.cfg.family}/audit.json"
+    found = {rel: _blob(ctx.repo_root, rel) for rel in _input_paths(ctx, config_rel)}
+    found[config_rel] = _blob(ctx.repo_root, config_path.resolve())
+    return found
+
+
+def _tree_clean(root: Path) -> bool:
+    argv = ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"]
+    try:
+        proc = run(argv, timeout=60.0, env=_git_free_env())
+    except OSError:
+        return False
+    return proc.rc == 0 and proc.out.strip() == ""
+
+
+def _proc_field(path: Path, key: str) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        name, _, rest = line.partition(":")
+        if name.strip() == key:
+            return rest.strip()
+    return None
+
+
+def _machine() -> dict[str, Any]:
+    total = (_proc_field(MEMINFO, "MemTotal") or "").split()
+    return {
+        "cpu_model": _proc_field(Path("/proc/cpuinfo"), "model name"),
+        "cpus": _usable_cpus(),
+        "mem_total_kb": int(total[0]) if total and total[0].isdecimal() else None,
+    }
+
+
+def _collect_meta(ctx: Ctx, config_path: Path) -> None:
+    ctx.meta = {
+        "inputs": _inputs(ctx, config_path),
+        "tree_clean": _tree_clean(ctx.repo_root),
+        "machine": _machine(),
+        "started": _utc_now(),
+    }
+
+
+def _binary_sha256(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        return _file_sha256(path)
+    except OSError:
+        return None
+
+
+def _tools_record(ctx: Ctx) -> list[dict[str, Any]]:
+    if ctx.pins is None:
+        return []
+    record = []
+    for name in TOOL_NAMES:
+        tool: Tool = getattr(ctx.pins, name)
+        record.append(
+            {
+                "name": name,
+                "commit": tool.commit,
+                "patch_sha256": tool.patch_sha256,
+                "binary_sha256": _binary_sha256(ctx.tools.get(name)),
+            }
+        )
+    return record
+
+
+def _scrub(node: Any, pairs: list[tuple[str, str]]) -> Any:
+    """Replace each host path in every string of a JSON value (N5)."""
+    if isinstance(node, str):
+        for old, new in pairs:
+            node = node.replace(old, new)
+        return node
+    if isinstance(node, dict):
+        return {_scrub(k, pairs): _scrub(v, pairs) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_scrub(item, pairs) for item in node]
+    return node
+
+
+def _path_pairs(ctx: Ctx) -> list[tuple[str, str]]:
+    pairs = [
+        (str(ctx.run_dir), "<run>"),
+        (str(ctx.cache_root), "<cache>"),
+        (str(ctx.repo_root), "<repo>"),
+        (str(Path.home()), "~"),
+    ]
+    return sorted((p for p in pairs if p[0] not in ("", "/")), key=lambda p: -len(p[0]))
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".results-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(name, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name)
+        raise
+
+
+def write_results(ctx: Ctx, run_verdict: str) -> None:
+    """Rewrite `results.json` atomically; `running` until the end (R18)."""
+    cfg = ctx.cfg
+    doc = {
+        "family": cfg.family,
+        "repo": cfg.repo,
+        "sha": cfg.sha,
+        "toolchain": cfg.toolchain,
+        "mathlib_rev": cfg.mathlib_rev,
+        "inputs": ctx.meta.get("inputs", {}),
+        "tree_clean": ctx.meta.get("tree_clean"),
+        "machine": ctx.meta.get("machine", {}),
+        "tools": _tools_record(ctx),
+        "started": ctx.meta.get("started"),
+        "finished": None if run_verdict == "running" else _utc_now(),
+        "checks": [dataclasses.asdict(r) for r in ctx.results],
+        "verdict": run_verdict,
+    }
+    text = json.dumps(_scrub(doc, _path_pairs(ctx)), indent=1) + "\n"
+    _atomic_write(ctx.run_dir / "results.json", text)
+
+
+def _report(ctx: Ctx, result: CheckResult) -> None:
+    ctx.results.append(result)
+    if result.status != "pass":
+        print(f"audit: {ctx.cfg.family}: {result.id}: {result.reason}", file=sys.stderr)
+    write_results(ctx, "running")
+
+
+def _attempt(
+    ctx: Ctx, label: str, step: Callable[[Ctx], object], *, always_error: bool = False
+) -> bool:
+    """Run a setup step; a SetupError becomes a pseudo-check and ends the run."""
+    started = time.monotonic()
+    try:
+        step(ctx)
+    except (SetupError, OSError) as exc:
+        no_judgment = always_error or isinstance(exc, (ToolError, OSError))
+        result = CheckResult(
+            id=label,
+            name=label,
+            status="error" if no_judgment else "fail",
+            seconds=time.monotonic() - started,
+            peak_rss_kb=None,
+            counts={},
+            log="",
+            detail=str(exc),
+            reason=str(exc),
+        )
+        _report(ctx, result)
+        return False
+    return True
+
+
+def _compute_closure(ctx: Ctx) -> None:
+    roots, prefix = list(ctx.cfg.closure_roots), ctx.cfg.module_prefix
+    ctx.closure = compute_closure(src_root(ctx), roots, prefix)
+
+
+def _build_tools(ctx: Ctx) -> None:
+    for name in TOOL_NAMES:
+        build_tool(ctx, name)
+
+
+def _setup_steps() -> list[Callable[[Ctx], object]]:
+    """Fetch, closure, the one unsandboxed lake run, the audited copies, tools, `sol/`."""
+    return [
+        fetch_src,
+        _compute_closure,
+        update_pristine,  # before copy_challenges: it must never see audited bytes
+        copy_challenges,
+        _build_tools,
+        make_sol,
+    ]
+
+
+def _check_function(check_id: str) -> Callable[[Ctx], CheckResult]:
+    function: Callable[[Ctx], CheckResult] = globals()[f"check_{check_id.lower()}"]
+    return function
+
+
+def _run_s0(ctx: Ctx) -> bool:
+    s0 = S0Context(sandbox=_tree_sandbox(ctx, "pristine", ()))
+    result = check_s0(s0)
+    _report(ctx, result)
+    return result.status == "pass"
+
+
+def _run_checks(ctx: Ctx, plan: Sequence[str]) -> None:
+    for cid in plan:
+        if cid == "C5" and not _attempt(ctx, "prep", prep_sol, always_error=True):
+            return
+        ctx.timeouts[cid] = timeout_for(ctx, cid)
+        result = _check_function(cid)(ctx)
+        _report(ctx, result)
+        if cid in STOP_ON_NOT_PASS and result.status != "pass":
+            return
+
+
+def _drive(ctx: Ctx, plan: Sequence[str]) -> None:
+    if not _attempt(ctx, "setup", write_pristine) or not _run_s0(ctx):
+        return
+    for step in _setup_steps():
+        if not _attempt(ctx, "setup", step):
+            return
+    _run_checks(ctx, [cid for cid in plan if cid != "S0"])
+
+
+def _interrupted() -> CheckResult:
+    return CheckResult(
+        id="run",
+        name="interrupted",
+        status="error",
+        seconds=0.0,
+        peak_rss_kb=None,
+        counts={},
+        log="",
+        detail="interrupted",
+        reason="interrupted",
+    )
+
+
+def run_audit(ctx: Ctx, plan: Sequence[str], *, subset: bool) -> int:
+    """Drive the plan, writing `results.json` after every check; return the exit code."""
+    write_results(ctx, "running")
+    try:
+        _drive(ctx, plan)
+        final = verdict(ctx.results, subset)
+    except KeyboardInterrupt:
+        kill_live_groups()
+        _report(ctx, _interrupted())
+        final = "error"
+    write_results(ctx, final)
+    return EXIT_CODES[final]
+
+
+@contextlib.contextmanager
+def _term_as_interrupt() -> Iterator[None]:
+    def raise_interrupt(signum: int, frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, raise_interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _check_ids(text: str) -> set[str]:
+    return {part.strip() for part in text.split(",") if part.strip()}
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {value}")
+    return value
+
+
+def _positive_float(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive number, not {text!r}")
+    return value
+
+
+def _family_name(text: str) -> str:
+    if FAMILY.fullmatch(text) is None:
+        raise argparse.ArgumentTypeError(f"not a family name: {text!r}")
+    return text
+
+
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="audit_external", description=__doc__)
-    parser.add_argument("--config", type=Path, required=True, help="path to audit.json")
-    parser.add_argument(
-        "--partial", action="store_true", help="accept a partial audit.json"
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--config", type=Path, help="path to audit.json")
+    source.add_argument(
+        "--family", type=_family_name, help="audits/<family>/audit.json in this repo"
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--partial",
+        action="store_true",
+        help="only validate a partial audit.json; run nothing",
+    )
+    parser.add_argument("--checks", type=_check_ids, help="comma-separated check ids")
+    parser.add_argument("--jobs", type=_positive_int, help="C10 worker limit")
+    parser.add_argument("--timeout-scale", type=_positive_float, default=3.0)
+    parser.add_argument("--cache-root", type=Path, help="default ~/.cache/math-proofs")
+    args = parser.parse_args(argv)
+    try:
+        plan_checks(args.checks)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
+
+
+def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
+    cache_root = args.cache_root or Path.home() / ".cache" / "math-proofs"
+    pins = load_tools(REPO_ROOT / "audits" / "tools.json", _toolchain(cfg))
+    (cache_root / "audit-tools").mkdir(parents=True, exist_ok=True)
+    return Ctx(
+        cfg=cfg,
+        run_dir=new_run_dir(cache_root, cfg.family),
+        cache_root=cache_root,
+        tools={},
+        closure={},
+        results=[],
+        jobs=args.jobs,
+        timeout_scale=args.timeout_scale,
+        pins=pins,
+        repo_root=REPO_ROOT,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    config_path = args.config or REPO_ROOT / "audits" / args.family / "audit.json"
     try:
-        load_config(args.config, partial=args.partial)
+        cfg = load_config(config_path, partial=args.partial)
     except ConfigError as exc:
         print(f"audit_external: {exc}", file=sys.stderr)
         return 2
-    return 0
+    if args.partial:
+        return 0
+    try:
+        ctx = _make_ctx(args, cfg)
+    except ConfigError as exc:
+        print(f"audit_external: {exc}", file=sys.stderr)
+        return 2
+    except (SetupError, OSError) as exc:
+        print(f"audit: {cfg.family}: setup: {exc}", file=sys.stderr)
+        return 3
+    _collect_meta(ctx, config_path)
+    with _term_as_interrupt():
+        return run_audit(ctx, plan_checks(args.checks), subset=args.checks is not None)
 
 
 if __name__ == "__main__":

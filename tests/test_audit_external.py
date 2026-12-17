@@ -6760,5 +6760,964 @@ class TreeCleanTests(unittest.TestCase):
             self.assertFalse(audit_external._tree_clean(plain))
 
 
+# --- Task 11: --pins and --record (R20, R22) ------------------------------------------
+
+FAMILY_ID = "fam-1"
+STAMP_ID = "20261217T120000Z"
+HOSTNAME = "claudebox"
+CLEAN_ENV = {
+    k: v
+    for k, v in os.environ.items()
+    if k not in GIT_VARS and not k.startswith("GIT_CONFIG")
+}
+RECORD_INPUTS = (
+    "scripts/audit_external.py",
+    f"audits/{FAMILY_ID}/audit.json",
+    f"audits/{FAMILY_ID}/Sanity.lean",
+    f"audits/{FAMILY_ID}/Beal.targets.txt",
+    "audits/tools.json",
+    "audits/patches/p.patch",
+)
+DROPPED = ("C5", "C7", "C9", "C10", "C11")
+CODED = ("C5", "C6", "C7", "C9", "C10", "C11")
+ALL_CHECK_IDS = ("S0", "C1", "C2", "C3", "C4", *CODED, "C12", "C13")
+C12_GOOD = [
+    "Running Lean paranoid kernel on solution",
+    "Lean paranoid kernel accepts the solution",
+    "Running con-leche kernel on solution",
+    "con-leche kernel accepts the solution",
+    "con-leche: accepted 125664 declarations (--verified)",
+    "con-ron: accepted 125664 declarations (--verified)",
+    "Running nanoda kernel on solution",
+    "nanoda kernel rejected the solution",
+    "Error while interacting with Lean default kernel",
+    "Your solution is okay!",
+    "WARNING: Sandbox disabled, this run is not trustworthy.",
+]
+
+
+def run_git(repo: Path, *args: str) -> str:
+    env = dict(CLEAN_ENV)
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    done = subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-C",
+            str(repo),
+            *args,
+        ],
+        check=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+def tree_files(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+class RecordCase(unittest.TestCase):
+    """A repo with a bare origin, a fake run directory and `record` over them."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        host = mock.patch.object(audit_external, "_hostname", return_value=HOSTNAME)
+        host.start()
+        self.addCleanup(host.stop)
+        quiet = mock.patch("sys.stdout", new_callable=io.StringIO)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        self.origin = self.tmp / "origin.git"
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        run_git(self.tmp, "init", "-q", "--bare", "-b", "master", str(self.origin))
+        run_git(self.repo, "init", "-q", "-b", "master")
+        for rel in RECORD_INPUTS:
+            path = self.repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"content of {rel}\n", encoding="utf-8")
+        run_git(self.repo, "add", "--", *RECORD_INPUTS)
+        run_git(self.repo, "commit", "-q", "-m", "inputs")
+        run_git(self.repo, "remote", "add", "origin", str(self.origin))
+        run_git(self.repo, "push", "-q", "origin", "master")
+        self.cache = self.home / ".cache" / "math-proofs"
+        self.run_dir = self.cache / "audit" / "runs" / FAMILY_ID / STAMP_ID
+        self.logs: dict[str, str] = {}
+        self.doc = self.base_doc()
+
+    def blob(self, rel: str) -> str:
+        return run_git(self.repo, "rev-parse", f"origin/master:{rel}")
+
+    def base_doc(self) -> dict[str, Any]:
+        checks = []
+        for cid in ALL_CHECK_IDS:
+            checks.append(
+                {
+                    "id": cid,
+                    "name": f"name {cid}",
+                    "status": "pass",
+                    "seconds": 1.0,
+                    "peak_rss_kb": None,
+                    "counts": {},
+                    "log": f"logs/{cid}.log",
+                    "detail": f"detail of {cid} from audited code",
+                    "reason": "",
+                }
+            )
+        return {
+            "family": FAMILY_ID,
+            "repo": "https://example.com/r.git",
+            "sha": "d" * 40,
+            "toolchain": "leanprover/lean4:v4.34.1",
+            "mathlib_rev": "e" * 40,
+            "inputs": {rel: self.blob(rel) for rel in RECORD_INPUTS},
+            "tree_clean": True,
+            "machine": {},
+            "tools": [],
+            "started": "2026-12-17T12:00:00Z",
+            "finished": "2026-12-17T16:00:00Z",
+            "checks": checks,
+            "verdict": "pass",
+        }
+
+    def stage(self) -> Path:
+        """Write the run directory from `self.doc` and `self.logs`."""
+        logs = self.run_dir / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        for cid in ALL_CHECK_IDS:
+            text = self.logs.get(cid, f"log of {cid}\n")
+            (logs / f"{cid}.log").write_text(text, encoding="utf-8")
+        (self.run_dir / "results.json").write_text(
+            json.dumps(self.doc, indent=1), encoding="utf-8"
+        )
+        (self.run_dir / "manifest.txt").write_text(
+            "aa  lib/lean/Secret.Audited.olean\nbb  lib/lean/Other.olean\n"
+        )
+        (self.run_dir / "exports.sha256").write_text(
+            f"{'a' * 64}  exports/challenge/Beal.ndjson\n"
+        )
+        export = self.run_dir / "exports" / "solution"
+        export.mkdir(parents=True)
+        (export / "Beal.ndjson").write_text("{}\n")
+        return self.run_dir
+
+    @property
+    def target(self) -> Path:
+        return self.repo / "docs" / "audits" / FAMILY_ID / "runs" / STAMP_ID
+
+    def record(self) -> tuple[int, str]:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = audit_external.record(self.stage(), self.repo)
+        return rc, err.getvalue()
+
+    def recorded(self, name: str) -> str:
+        return (self.target / name).read_text(encoding="utf-8")
+
+    def recorded_doc(self) -> dict[str, Any]:
+        doc = json.loads(self.recorded("results.json"))
+        assert isinstance(doc, dict)
+        return doc
+
+    def recorded_check(self, cid: str) -> dict[str, Any]:
+        found = [c for c in self.recorded_doc()["checks"] if c["id"] == cid]
+        self.assertEqual(len(found), 1)
+        return dict(found[0])
+
+    def assert_refused(self, why: str) -> None:
+        before = tree_files(self.repo)
+        rc, err = self.record()
+        self.assertEqual(rc, 1, err)
+        self.assertIn(why, err)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(tree_files(self.repo), before)
+        leftovers = list((self.repo / "docs").rglob(".record-*"))
+        self.assertEqual(leftovers, [])
+
+
+class RecordRefusalTests(RecordCase):
+    def test_a_clean_passing_run_records(self) -> None:
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertTrue((self.target / "results.json").is_file())
+
+    def test_a_running_run_is_refused(self) -> None:
+        self.doc["verdict"] = "running"
+        self.assert_refused("running")
+
+    def test_a_partial_run_is_refused(self) -> None:
+        self.doc["verdict"] = "partial"
+        self.assert_refused("partial")
+
+    def test_a_failed_run_still_records(self) -> None:
+        self.doc["verdict"] = "fail"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_a_dirty_tree_is_refused(self) -> None:
+        self.doc["tree_clean"] = False
+        self.assert_refused("tree_clean")
+
+    def test_a_missing_tree_clean_is_refused(self) -> None:
+        del self.doc["tree_clean"]
+        self.assert_refused("tree_clean")
+
+    def test_each_changed_input_blob_is_refused(self) -> None:
+        for rel in RECORD_INPUTS:
+            with self.subTest(rel=rel):
+                self.doc = self.base_doc()
+                self.doc["inputs"][rel] = "0" * 40
+                self.assert_refused(rel)
+                shutil.rmtree(self.run_dir)
+
+    def test_an_input_that_could_not_be_hashed_is_refused(self) -> None:
+        self.doc["inputs"][RECORD_INPUTS[0]] = None
+        self.assert_refused(RECORD_INPUTS[0])
+
+    def test_an_input_absent_at_origin_master_is_refused(self) -> None:
+        self.doc["inputs"]["audits/nowhere.json"] = "0" * 40
+        self.assert_refused("audits/nowhere.json")
+
+    def test_no_inputs_at_all_is_refused(self) -> None:
+        self.doc["inputs"] = {}
+        self.assert_refused("inputs")
+
+    def test_an_input_that_differs_only_in_the_working_tree_is_judged_by_origin(
+        self,
+    ) -> None:
+        (self.repo / RECORD_INPUTS[0]).write_text("edited locally\n")
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_an_existing_recorded_run_is_never_overwritten(self) -> None:
+        self.target.mkdir(parents=True)
+        marker = self.target / "results.json"
+        marker.write_text("old\n")
+        rc, err = self.record()
+        self.assertEqual(rc, 1)
+        self.assertIn("exists", err)
+        self.assertEqual(marker.read_text(), "old\n")
+        self.assertEqual([p.name for p in self.target.iterdir()], ["results.json"])
+
+    def test_a_symlinked_log_is_refused(self) -> None:
+        self.stage()
+        log = self.run_dir / "logs" / "C3.log"
+        log.unlink()
+        log.symlink_to(self.home)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = audit_external.record(self.run_dir, self.repo)
+        self.assertEqual(rc, 1)
+        self.assertIn("C3.log", err.getvalue())
+        self.assertFalse(self.target.exists())
+        self.assertEqual(list((self.repo / "docs").rglob(".record-*")), [])
+
+    def test_a_run_without_results_json_is_refused(self) -> None:
+        self.stage()
+        (self.run_dir / "results.json").unlink()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = audit_external.record(self.run_dir, self.repo)
+        self.assertEqual(rc, 1)
+        self.assertIn("results.json", err.getvalue())
+
+    def test_a_results_json_that_is_not_an_object_is_refused(self) -> None:
+        self.stage()
+        (self.run_dir / "results.json").write_text("[]")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = audit_external.record(self.run_dir, self.repo)
+        self.assertEqual(rc, 1)
+        self.assertFalse(self.target.exists())
+
+    def test_a_family_that_is_not_a_family_name_is_refused(self) -> None:
+        self.doc["family"] = "../x"
+        self.assert_refused("family")
+
+    def test_a_run_directory_that_is_not_a_stamp_is_refused(self) -> None:
+        self.stage()
+        odd = self.run_dir.parent / "not-a-stamp"
+        shutil.copytree(self.run_dir, odd)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = audit_external.record(odd, self.repo)
+        self.assertEqual(rc, 1)
+        self.assertIn("stamp", err.getvalue())
+
+    def test_a_stripped_git_environment_judges_the_given_repo(self) -> None:
+        other = self.tmp / "other"
+        other.mkdir()
+        run_git(other, "init", "-q")
+        env = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+        with mock.patch.dict(os.environ, env):
+            rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_a_failure_while_copying_leaves_nothing_behind(self) -> None:
+        before = tree_files(self.repo)
+        self.stage()
+        with (
+            mock.patch.object(audit_external, "_record_logs", side_effect=OSError("x")),
+            self.assertRaises(OSError),
+        ):
+            audit_external.record(self.run_dir, self.repo)
+        self.assertEqual(tree_files(self.repo), before)
+        self.assertEqual(list((self.repo / "docs").rglob(".record-*")), [])
+        self.assertFalse(self.target.exists())
+
+    def test_nothing_outside_the_target_is_written(self) -> None:
+        before = tree_files(self.repo)
+        run_before = None
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        run_before = tree_files(self.run_dir)
+        after = tree_files(self.repo)
+        added = sorted(set(after) - set(before))
+        prefix = f"docs/audits/{FAMILY_ID}/runs/{STAMP_ID}/"
+        self.assertTrue(added)
+        self.assertTrue(all(name.startswith(prefix) for name in added), added)
+        self.assertEqual({k: v for k, v in after.items() if k in before}, before)
+        self.assertIn("results.json", run_before)
+
+
+class RecordContentTests(RecordCase):
+    def test_the_run_is_copied_without_exports_or_dropped_logs(self) -> None:
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        names = sorted(tree_files(self.target))
+        self.assertEqual(
+            names,
+            sorted(
+                [
+                    "results.json",
+                    "exports.sha256",
+                    *(
+                        f"logs/{c}.log"
+                        for c in ("S0", "C1", "C2", "C3", "C4", "C6", "C12", "C13")
+                    ),
+                ]
+            ),
+        )
+        self.assertFalse([n for n in names if ".ndjson" in n])
+
+    def test_the_dropped_logs_have_a_null_log_field(self) -> None:
+        self.record()
+        for cid in DROPPED:
+            with self.subTest(cid=cid):
+                self.assertIsNone(self.recorded_check(cid)["log"])
+        for cid in ("S0", "C1", "C3", "C6", "C12", "C13"):
+            with self.subTest(cid=cid):
+                self.assertEqual(self.recorded_check(cid)["log"], f"logs/{cid}.log")
+
+    def test_c5_to_c11_detail_is_a_fixed_reason_code(self) -> None:
+        self.doc["checks"][[c["id"] for c in self.doc["checks"]].index("C10")][
+            "status"
+        ] = "fail"
+        self.record()
+        for cid in CODED:
+            with self.subTest(cid=cid):
+                check = self.recorded_check(cid)
+                want = "fail" if cid == "C10" else "pass"
+                self.assertEqual(check["detail"], f"{cid}: {want}")
+                self.assertNotIn("audited", json.dumps(check))
+        self.assertEqual(self.recorded_check("C10")["detail"], "C10: fail")
+
+    def test_error_status_is_coded_as_error(self) -> None:
+        for check in self.doc["checks"]:
+            if check["id"] == "C7":
+                check["status"] = "error"
+                check["reason"] = "text the audited code chose"
+        self.record()
+        self.assertEqual(self.recorded_check("C7")["detail"], "C7: error")
+        self.assertEqual(self.recorded_check("C7")["reason"], "C7: error")
+
+    def test_other_checks_keep_their_detail(self) -> None:
+        self.record()
+        for cid in ("S0", "C1", "C2", "C3", "C4", "C12", "C13"):
+            with self.subTest(cid=cid):
+                self.assertEqual(
+                    self.recorded_check(cid)["detail"],
+                    f"detail of {cid} from audited code",
+                )
+
+    def test_dupskip_names_become_a_count_and_a_hash(self) -> None:
+        names = ["Zeta.thm", "Alpha.def", "Alpha.def"]
+        self.logs["C10"] = "".join(
+            f"== m: exit 0 ==\ndupskip: skipped identical duplicate {n}\n"
+            for n in names
+        )
+        self.record()
+        want = hashlib.sha256(
+            "\n".join(sorted({"Zeta.thm", "Alpha.def"})).encode()
+        ).hexdigest()
+        self.assertEqual(self.recorded_doc()["dupskips"], {"count": 2, "sha256": want})
+        for text in tree_files(self.target).values():
+            self.assertNotIn(b"Alpha.def", text)
+            self.assertNotIn(b"Zeta.thm", text)
+
+    def test_a_run_without_a_c10_log_records_no_dupskips(self) -> None:
+        self.stage()
+        (self.run_dir / "logs" / "C10.log").unlink()
+        shutil.rmtree(self.run_dir / "exports")
+        audit_external.record(self.run_dir, self.repo)
+        self.assertIsNone(self.recorded_doc()["dupskips"])
+
+    def test_manifest_becomes_a_hash_and_a_line_count(self) -> None:
+        self.record()
+        data = (self.run_dir / "manifest.txt").read_bytes()
+        self.assertEqual(
+            self.recorded_doc()["manifest"],
+            {"sha256": hashlib.sha256(data).hexdigest(), "lines": 2},
+        )
+        self.assertFalse((self.target / "manifest.txt").exists())
+        for text in tree_files(self.target).values():
+            self.assertNotIn(b"Secret.Audited", text)
+
+    def test_a_run_without_a_manifest_records_none(self) -> None:
+        self.stage()
+        (self.run_dir / "manifest.txt").unlink()
+        shutil.rmtree(self.run_dir / "exports")
+        audit_external.record(self.run_dir, self.repo)
+        self.assertIsNone(self.recorded_doc()["manifest"])
+
+    def test_export_hashes_are_kept_as_hashes(self) -> None:
+        self.record()
+        self.assertIn("a" * 64, self.recorded("exports.sha256"))
+
+    def test_the_recording_is_not_the_original(self) -> None:
+        self.record()
+        raw = json.loads((self.run_dir / "results.json").read_text())
+        details = {c["id"]: c["detail"] for c in raw["checks"]}
+        self.assertEqual(details["C10"], "detail of C10 from audited code")
+
+
+class RecordCapTests(RecordCase):
+    CAP = 1 << 20
+
+    def log_after(self, text: str) -> str:
+        self.logs["C3"] = text
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        return self.recorded("logs/C3.log")
+
+    def test_a_log_of_exactly_the_cap_is_kept_whole(self) -> None:
+        text = "x" * (self.CAP - 1) + "\n"
+        self.assertEqual(self.log_after(text), text)
+
+    def test_a_log_one_byte_over_is_cut_by_one_byte(self) -> None:
+        text = "a" * (self.CAP + 1)
+        out = self.log_after(text)
+        self.assertIn("[... 1 bytes cut ...]", out)
+
+    def test_a_large_log_keeps_the_first_and_last_half_mebibyte(self) -> None:
+        half = self.CAP // 2
+        text = "H" * half + "M" * (3 * self.CAP) + "T" * half
+        out = self.log_after(text)
+        marker = f"[... {3 * self.CAP} bytes cut ...]"
+        self.assertEqual(out, "H" * half + "\n" + marker + "\n" + "T" * half)
+        self.assertLess(len(out.encode()), self.CAP + 100)
+
+    def test_an_invalid_utf8_log_is_recorded_as_text(self) -> None:
+        self.stage()
+        (self.run_dir / "logs" / "C3.log").write_bytes(b"ok \xff\xfe bad\n")
+        shutil.rmtree(self.run_dir / "exports")
+        rc = audit_external.record(self.run_dir, self.repo)
+        self.assertEqual(rc, 0)
+        self.assertIn("ok", self.recorded("logs/C3.log"))
+
+
+class RecordScrubTests(RecordCase):
+    def test_home_run_dir_and_host_are_replaced_in_logs(self) -> None:
+        self.logs["C3"] = (
+            f"home {self.home}/x run {self.run_dir}/pristine host {HOSTNAME}\n"
+        )
+        self.record()
+        self.assertEqual(
+            self.recorded("logs/C3.log"), "home ~/x run <run>/pristine host <host>\n"
+        )
+
+    def test_the_run_dir_wins_over_home_where_it_is_inside_it(self) -> None:
+        self.logs["C3"] = f"{self.run_dir}\n"
+        self.record()
+        self.assertEqual(self.recorded("logs/C3.log"), "<run>\n")
+
+    def test_hostname_only_where_it_stands_alone(self) -> None:
+        host = HOSTNAME
+        cases = {
+            f"at {host}": "at <host>",
+            f"({host})": "(<host>)",
+            f"{host}.local": "<host>.local",
+            f"/tmp/{host}-1000": f"/tmp/{host}-1000",
+            f"x{host}": f"x{host}",
+            f"{host}x": f"{host}x",
+            f"-{host}": f"-{host}",
+            f"{host}-1": f"{host}-1",
+            f"/{host}": f"/{host}",
+            f"_{host}": f"_{host}",
+        }
+        self.logs["C3"] = "\n".join(cases) + "\n"
+        self.record()
+        self.assertEqual(
+            self.recorded("logs/C3.log").splitlines(), list(cases.values())
+        )
+
+    def test_tmp_claude_1000_survives_a_host_named_claude(self) -> None:
+        self.logs["C3"] = "/tmp/claude-1000/s/x and claude here\n"
+        with mock.patch.object(audit_external, "_hostname", return_value="claude"):
+            self.record()
+        self.assertEqual(
+            self.recorded("logs/C3.log"), "/tmp/claude-1000/s/x and <host> here\n"
+        )
+
+    def test_results_json_strings_are_scrubbed_too(self) -> None:
+        for check in self.doc["checks"]:
+            if check["id"] == "C3":
+                check["detail"] = f"{self.home}/a on {HOSTNAME} in {self.run_dir}"
+        self.record()
+        self.assertEqual(self.recorded_check("C3")["detail"], "~/a on <host> in <run>")
+
+    def test_an_empty_hostname_replaces_nothing(self) -> None:
+        self.logs["C3"] = "plain text\n"
+        with mock.patch.object(audit_external, "_hostname", return_value=""):
+            self.record()
+        self.assertEqual(self.recorded("logs/C3.log"), "plain text\n")
+
+    def test_nothing_recorded_names_the_home_or_the_host(self) -> None:
+        self.logs["C3"] = f"{self.home} {HOSTNAME}\n"
+        self.logs["C12"] = "\n".join(C12_GOOD) + f"\n{self.home} {HOSTNAME}\n"
+        self.logs["C10"] = f"{self.home} {HOSTNAME}\n"
+        self.record()
+        for name, data in tree_files(self.target).items():
+            with self.subTest(name=name):
+                self.assertNotIn(str(self.home).encode(), data)
+                self.assertNotIn(HOSTNAME.encode(), data)
+                self.assertNotIn(b".ndjson\n{", data)
+        self.assertFalse([n for n in tree_files(self.target) if n.endswith(".ndjson")])
+        for cid in DROPPED:
+            self.assertFalse((self.target / "logs" / f"{cid}.log").exists())
+
+
+class RecordC12Tests(RecordCase):
+    def test_the_vocabulary_is_kept_and_other_lines_are_counted(self) -> None:
+        extra = [
+            "Running other kernel on solution",
+            "evil kernel accepts the solution",
+            "nanoda kernel accepts the solution and then some text",
+            " Your solution is okay!",
+            "Your solution is okay! ",
+            "con-leche: accepted 12x declarations (--verified)",
+            "con-ron: accepted -1 declarations (--verified)",
+            "Error while interacting with  kernel",
+            "== c12cmp0: exit 0 ==",
+            "",
+        ]
+        self.logs["C12"] = "\n".join([*C12_GOOD, *extra]) + "\n"
+        self.record()
+        out = self.recorded("logs/C12.log").splitlines()
+        self.assertEqual(out[: len(C12_GOOD)], C12_GOOD)
+        self.assertEqual(out[len(C12_GOOD) :], [f"[{len(extra)} lines withheld]"])
+
+    def test_every_kernel_name_is_accepted_for_each_line_kind(self) -> None:
+        kernels = ("Lean paranoid", "con-leche", "con-ron", "nanoda", "Lean default")
+        lines = []
+        for k in kernels:
+            lines += [
+                f"Running {k} kernel on solution",
+                f"{k} kernel accepts the solution",
+                f"{k}: accepted 7 declarations (--verified)",
+                f"{k} kernel rejected the solution",
+                f"Error while interacting with {k} kernel",
+            ]
+        self.logs["C12"] = "\n".join(lines) + "\n"
+        self.record()
+        self.assertEqual(self.recorded("logs/C12.log").splitlines(), lines)
+
+    def test_a_forged_line_with_trailing_text_is_dropped(self) -> None:
+        self.logs["C12"] = (
+            "nanoda kernel accepts the solution\n"
+            "nanoda kernel accepts the solution; secret audited text\n"
+            "Your solution is okay!SECRET\n"
+        )
+        self.record()
+        out = self.recorded("logs/C12.log")
+        self.assertNotIn("SECRET", out)
+        self.assertNotIn("secret", out)
+        self.assertEqual(
+            out.splitlines(),
+            ["nanoda kernel accepts the solution", "[2 lines withheld]"],
+        )
+
+    def test_a_log_with_only_vocabulary_has_no_withheld_line(self) -> None:
+        self.logs["C12"] = "\n".join(C12_GOOD) + "\n"
+        self.record()
+        self.assertNotIn("withheld", self.recorded("logs/C12.log"))
+
+    def test_other_logs_are_not_filtered(self) -> None:
+        self.logs["C13"] = "anything at all\n"
+        self.record()
+        self.assertEqual(self.recorded("logs/C13.log"), "anything at all\n")
+
+    def test_unicode_line_separators_cannot_smuggle_text(self) -> None:
+        self.logs["C12"] = "Your solution is okay! SECRET\n"
+        self.record()
+        self.assertNotIn("SECRET", self.recorded("logs/C12.log"))
+
+    def test_the_kernels_entries_of_c12_are_kept(self) -> None:
+        for check in self.doc["checks"]:
+            if check["id"] == "C12":
+                check["kernels"] = [
+                    {"comparator": "Beal", "name": "nanoda", "verdict": "accepts"}
+                ]
+        self.record()
+        self.assertEqual(
+            self.recorded_check("C12")["kernels"],
+            [{"comparator": "Beal", "name": "nanoda", "verdict": "accepts"}],
+        )
+
+
+class RecordCliTests(RecordCase):
+    def main(self, *argv: str) -> tuple[int, str]:
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stderr(err),
+            mock.patch.object(audit_external, "REPO_ROOT", self.repo),
+        ):
+            rc = audit_external.main(list(argv))
+        return rc, err.getvalue()
+
+    def test_record_flag_records_and_exits_zero(self) -> None:
+        rc, err = self.main("--record", str(self.stage()))
+        self.assertEqual(rc, 0, err)
+        self.assertTrue((self.target / "results.json").is_file())
+
+    def test_record_flag_exits_one_on_a_refusal(self) -> None:
+        self.doc["verdict"] = "running"
+        rc, err = self.main("--record", str(self.stage()))
+        self.assertEqual(rc, 1)
+        self.assertIn("running", err)
+
+    def test_record_takes_no_other_mode(self) -> None:
+        run = str(self.stage())
+        for extra in (
+            ["--pins"],
+            ["--partial"],
+            ["--checks", "C1"],
+            ["--jobs", "2"],
+        ):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit) as caught:
+                self.main("--record", run, "--family", FAMILY_ID, *extra)
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_a_cli_without_any_source_is_still_a_usage_error(self) -> None:
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            audit_external.main([])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_an_oserror_while_recording_is_exit_three(self) -> None:
+        with mock.patch.object(
+            audit_external, "_record_logs", side_effect=OSError("x")
+        ):
+            rc, _err = self.main("--record", str(self.stage()))
+        self.assertEqual(rc, 3)
+
+
+CHECK_LEAN = """\
+def primitiveTargets : M (Array Lean.Name) := do
+  -- List from `git grep new_persistent_expr_const src/kernel/`
+  return #[
+    -- ``Nat.zero,
+    ``Nat.add,
+    ``Nat.sub,
+    ``String.ofList, -- ``Not.Included,
+    ``outParam
+  ]
+
+def builtinTargets : M (Array Lean.Name) := do
+  let mut additional := #[]
+  if (← getLegalAxioms).contains ``Quot.sound then
+    additional := additional ++ #[``Quot, ``Quot.mk, ``Quot.lift, ``Quot.ind]
+  return additional
+
+def other : M Unit := do
+  let x := ``NotATarget
+"""
+
+
+class PinsCase(unittest.TestCase):
+    """`pins` over a partial config with `<64 hex>` placeholders and fakes."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.repo = self.tmp / "repo"
+        (self.repo / "audits" / "fam-1").mkdir(parents=True)
+        self.elan = self.tmp / ".elan"
+        lake = self.elan / "toolchains" / "leanprover--lean4---v4.36.0" / "src" / "lean"
+        check = lake / "lake" / "Lake" / "CLI" / "Check.lean"
+        check.parent.mkdir(parents=True)
+        check.write_text(CHECK_LEAN, encoding="utf-8")
+        self.check_lean = check
+        self.calls: list[str] = []
+        self.s0_status = "pass"
+        self.config = self.partial_config()
+        for target, name in (
+            (audit_external, "check_s0"),
+            (audit_external, "fetch_src"),
+        ):
+            patch = mock.patch.object(target, name, getattr(self, f"fake_{name}"))
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def partial_config(self) -> dict[str, Any]:
+        return {
+            "family": "fam-1",
+            "repo": "https://example.com/r.git",
+            "sha": "d" * 40,
+            "subdir": "lean",
+            "module_prefix": "OAI",
+            "closure_roots": ["OAI.A", "OAI.B"],
+            "comparators": [
+                {
+                    "name": "Beal",
+                    "config": "C/Beal.json",
+                    "config_sha256": PLACEHOLDER,
+                    "challenge": "C/Beal.lean",
+                    "challenge_sha256": PLACEHOLDER,
+                    "theorem_names": ["Beal.main"],
+                }
+            ],
+        }
+
+    def fake_check_s0(self, _ctx: Any) -> Any:
+        self.calls.append("s0")
+        return check_result("S0", self.s0_status, reason="the sandbox leaks")
+
+    def fake_fetch_src(self, ctx: Any) -> None:
+        self.calls.append("fetch")
+        root = ctx.run_dir / "src" / "lean"
+        (root / "C").mkdir(parents=True)
+        (root / "C" / "Beal.json").write_bytes(b'{"a": 1}\n')
+        (root / "C" / "Beal.lean").write_bytes(b"theorem x : True := trivial\n")
+        (root / "OAI").mkdir()
+        (root / "OAI" / "A.lean").write_text("import OAI.B\n")
+        (root / "OAI" / "B.lean").write_text("import Mathlib\n")
+
+    def config_path(self) -> Path:
+        path = self.tmp / "fam-1" / "audit.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(self.config), encoding="utf-8")
+        return path
+
+    def ctx(self) -> Any:
+        path = self.config_path()
+        cfg = audit_external.load_config(path, partial=True)
+        return audit_external.Ctx(
+            cfg=cfg,
+            run_dir=self.tmp / "run",
+            cache_root=self.tmp / "cache",
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            pins=None,
+            repo_root=self.repo,
+            elan_dir=self.elan,
+            scope=False,
+        )
+
+    def pins(self) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        ctx = self.ctx()
+        ctx.run_dir.mkdir()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = audit_external.pins(ctx)
+        return rc, out.getvalue(), err.getvalue()
+
+    def draft(self) -> Path:
+        return self.repo / "audits" / "fam-1" / "Beal.targets.txt.draft"
+
+
+class PinsTests(PinsCase):
+    def test_prints_the_closure_size_and_each_hash_of_the_fetched_files(self) -> None:
+        rc, out, err = self.pins()
+        self.assertEqual(rc, 0, err)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "closure: 2")
+        cfg = hashlib.sha256(b'{"a": 1}\n').hexdigest()
+        challenge = hashlib.sha256(b"theorem x : True := trivial\n").hexdigest()
+        self.assertEqual(lines[1], f"Beal config_sha256 {cfg}")
+        self.assertEqual(lines[2], f"Beal challenge_sha256 {challenge}")
+        self.assertEqual(len(lines), 3)
+
+    def test_runs_s0_first_then_the_fetch_and_nothing_else(self) -> None:
+        with (
+            mock.patch.object(audit_external, "build_tool") as build,
+            mock.patch.object(audit_external, "update_pristine") as update,
+            mock.patch.object(audit_external, "make_sol") as sol,
+        ):
+            rc, _out, err = self.pins()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls, ["s0", "fetch"])
+        for mocked in (build, update, sol):
+            mocked.assert_not_called()
+
+    def test_a_failing_s0_stops_before_the_fetch_with_exit_three(self) -> None:
+        self.s0_status = "fail"
+        rc, out, err = self.pins()
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.calls, ["s0"])
+        self.assertEqual(out, "")
+        self.assertIn("S0", err)
+
+    def test_an_s0_error_is_exit_three_too(self) -> None:
+        self.s0_status = "error"
+        self.assertEqual(self.pins()[0], 3)
+
+    def test_a_missing_challenge_file_is_exit_three(self) -> None:
+        self.config["comparators"][0]["challenge"] = "C/Missing.lean"
+        rc, _out, err = self.pins()
+        self.assertEqual(rc, 3)
+        self.assertIn("Missing.lean", err)
+
+    def test_a_failing_fetch_is_exit_three(self) -> None:
+        def fail(_ctx: Any) -> None:
+            raise audit_external.ToolError("git: exited 128")
+
+        with mock.patch.object(audit_external, "fetch_src", fail):
+            rc, _out, err = self.pins()
+        self.assertEqual(rc, 3)
+        self.assertIn("exited 128", err)
+
+    def test_a_closure_that_cannot_be_computed_is_exit_three(self) -> None:
+        self.config["closure_roots"] = ["OAI.Missing"]
+        rc, _out, _err = self.pins()
+        self.assertEqual(rc, 3)
+
+    def test_the_run_writes_no_results_json(self) -> None:
+        self.pins()
+        self.assertFalse((self.tmp / "run" / "results.json").exists())
+
+
+class PinsDraftTests(PinsCase):
+    def names(self) -> list[str]:
+        return self.draft().read_text(encoding="utf-8").split()
+
+    def test_a_comparator_without_targets_gets_a_draft(self) -> None:
+        rc, _out, err = self.pins()
+        self.assertEqual(rc, 0, err)
+        names = self.names()
+        self.assertEqual(
+            names[:4], ["Beal.main", "propext", "Classical.choice", "Quot.sound"]
+        )
+        for name in ("Nat.add", "Nat.sub", "String.ofList", "outParam"):
+            self.assertIn(name, names)
+        for name in ("Quot", "Quot.mk", "Quot.lift", "Quot.ind"):
+            self.assertIn(name, names)
+
+    def test_commented_names_and_other_defs_are_not_targets(self) -> None:
+        self.pins()
+        names = self.names()
+        for name in ("Nat.zero", "Not.Included", "NotATarget"):
+            self.assertNotIn(name, names)
+
+    def test_the_draft_has_no_duplicates(self) -> None:
+        self.pins()
+        names = self.names()
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_a_comparator_with_targets_gets_no_draft(self) -> None:
+        self.config["comparators"][0]["targets"] = "audits/fam-1/Beal.targets.txt"
+        self.assertEqual(self.pins()[0], 0)
+        self.assertFalse(self.draft().exists())
+
+    def test_check_lean_without_any_name_is_refused(self) -> None:
+        self.check_lean.write_text("def primitiveTargets := #[]\n", encoding="utf-8")
+        rc, _out, err = self.pins()
+        self.assertEqual(rc, 3)
+        self.assertIn("Check.lean", err)
+        self.assertFalse(self.draft().exists())
+
+    def test_a_missing_check_lean_is_exit_three(self) -> None:
+        self.check_lean.unlink()
+        self.assertEqual(self.pins()[0], 3)
+        self.assertFalse(self.draft().exists())
+
+    def test_the_draft_is_whitespace_separated_names_only(self) -> None:
+        self.pins()
+        text = self.draft().read_text(encoding="utf-8")
+        self.assertTrue(text.endswith("\n"))
+        self.assertNotIn("``", text)
+        self.assertNotIn(",", text)
+
+
+class PinsCliTests(PinsCase):
+    def main(self, *argv: str) -> tuple[int, str, str]:
+        path = self.config_path()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            mock.patch.dict(os.environ, {"HOME": str(self.tmp)}),
+            mock.patch.object(audit_external, "REPO_ROOT", self.repo),
+        ):
+            rc = audit_external.main(
+                ["--config", str(path), "--cache-root", str(self.tmp / "cache"), *argv]
+            )
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_pins_prints_and_exits_zero(self) -> None:
+        rc, out, err = self.main("--pins")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.splitlines()[0], "closure: 2")
+        self.assertEqual(self.calls, ["s0", "fetch"])
+        self.assertTrue(self.draft().is_file())
+
+    def test_a_bad_config_is_exit_two(self) -> None:
+        del self.config["closure_roots"]
+        rc, _out, err = self.main("--pins")
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.calls, [])
+        self.assertIn("closure_roots", err)
+
+    def test_a_failing_s0_is_exit_three(self) -> None:
+        self.s0_status = "fail"
+        self.assertEqual(self.main("--pins")[0], 3)
+
+    def test_pins_takes_no_checks_jobs_or_partial(self) -> None:
+        for extra in (["--checks", "C1"], ["--jobs", "2"], ["--partial"]):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit) as caught:
+                self.main("--pins", *extra)
+            self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_a_full_config_is_not_needed_for_the_tools_pins(self) -> None:
+        self.assertIsNone(self.config.get("toolchain"))
+        self.assertEqual(self.main("--pins")[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

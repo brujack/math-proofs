@@ -3429,20 +3429,27 @@ def _scrub(node: Any, pairs: list[tuple[re.Pattern[str], str]]) -> Any:
     return node
 
 
-def _path_pairs(ctx: Ctx) -> list[tuple[re.Pattern[str], str]]:
-    """Each host path, as given and resolved, matched only up to a path boundary."""
-    named = [
-        (ctx.run_dir, "<run>"),
-        (ctx.cache_root, "<cache>"),
-        (ctx.repo_root, "<repo>"),
-        (Path.home(), "~"),
-    ]
+def _pairs_for(
+    named: Sequence[tuple[Path, str]],
+) -> list[tuple[re.Pattern[str], str]]:
+    """Each path, as given and resolved, matched only up to a path boundary."""
     forms = {(str(path), new) for path, new in named}
     forms |= {(str(path.resolve()), new) for path, new in named}
     usable = sorted(
         (f for f in forms if f[0] not in ("", "/")), key=lambda f: -len(f[0])
     )
     return [(re.compile(re.escape(old) + r"(?![\w.+@-])"), new) for old, new in usable]
+
+
+def _path_pairs(ctx: Ctx) -> list[tuple[re.Pattern[str], str]]:
+    return _pairs_for(
+        [
+            (ctx.run_dir, "<run>"),
+            (ctx.cache_root, "<cache>"),
+            (ctx.repo_root, "<repo>"),
+            (Path.home(), "~"),
+        ]
+    )
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -3671,6 +3678,307 @@ def _term_as_interrupt() -> Iterator[None]:
             signal.signal(sig, handler)
 
 
+# --- --pins (R22) and --record (R20) -------------------------------------------------
+
+CHECK_LEAN = ("src", "lean", "lake", "Lake", "CLI", "Check.lean")
+TARGET_DEFS = ("builtinTargets", "primitiveTargets")
+TARGET_NAME = re.compile(r"``([A-Za-z_][\w.']*)")
+DEF_LINE = re.compile(r"def (\w+)")
+AXIOM_TARGETS = ("propext", "Classical.choice", "Quot.sound")
+
+
+def _target_def_names(text: str) -> list[str]:
+    """The double-backtick names inside `builtinTargets` and `primitiveTargets`.
+
+    A line's own `--` comment is dropped, and a top-level line that is not one of the
+    two defs ends the block, so no other definition's names are read.
+    """
+    names: list[str] = []
+    inside = False
+    for line in text.splitlines():
+        head = DEF_LINE.match(line)
+        if head:
+            inside = head[1] in TARGET_DEFS
+        elif line.strip() and not line[0].isspace():
+            inside = False
+        if inside:
+            names += TARGET_NAME.findall(line.split("--", 1)[0])
+    return names
+
+
+def _check_lean_path(ctx: Ctx) -> Path:
+    elan = ctx.elan_dir or Path.home() / ".elan"
+    return elan.joinpath("toolchains", COMPARATOR_TOOLCHAIN, *CHECK_LEAN)
+
+
+def _draft_names(ctx: Ctx, cmp: Comparator) -> list[str]:
+    path = _check_lean_path(ctx)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SetupError(f"{path.name}: cannot be read: {exc}") from exc
+    found = _target_def_names(text)
+    if not found:
+        raise SetupError(f"{path.name}: no builtinTargets or primitiveTargets names")
+    return list(dict.fromkeys([*cmp.theorem_names, *AXIOM_TARGETS, *found]))
+
+
+def _write_drafts(ctx: Ctx) -> None:
+    """`audits/<family>/<name>.targets.txt.draft` for each comparator without targets."""
+    for cmp in ctx.cfg.comparators:
+        if cmp.targets is None:
+            text = "\n".join(_draft_names(ctx, cmp)) + "\n"
+            draft = f"{cmp.name}.targets.txt.draft"
+            _write(ctx.repo_root / "audits" / ctx.cfg.family / draft, text.encode())
+
+
+def _pins_s0(ctx: Ctx) -> None:
+    _mount_points(ctx.run_dir, PRISTINE_MOUNTS)
+    result = check_s0(S0Context(sandbox=_tree_sandbox(ctx, "pristine", ())))
+    if result.status != "pass":
+        raise SetupError(f"S0 {result.status}: {result.reason}")
+
+
+def _pin_lines(ctx: Ctx) -> list[str]:
+    root = src_root(ctx)
+    lines = [f"closure: {len(ctx.closure)}"]
+    for cmp in ctx.cfg.comparators:
+        for label, rel in (("config", cmp.config), ("challenge", cmp.challenge)):
+            digest = hashlib.sha256(_read_bytes(root, rel.split("/"))).hexdigest()
+            lines.append(f"{cmp.name} {label}_sha256 {digest}")
+    return lines
+
+
+def pins(ctx: Ctx) -> int:
+    """S0, the fetch and the closure only (R22); print the pins, draft missing targets."""
+    try:
+        _pins_s0(ctx)
+        fetch_src(ctx)
+        _compute_closure(ctx)
+        lines = _pin_lines(ctx)
+        _write_drafts(ctx)
+    except (SetupError, OSError) as exc:
+        print(f"audit: {ctx.cfg.family}: pins: {exc}", file=sys.stderr)
+        return 3
+    print("\n".join(lines))
+    return 0
+
+
+class RecordRefused(Exception):
+    """`--record` refuses a run: it is not about reviewed inputs, or is already recorded."""
+
+
+RECORD_DROPPED = ("C5", "C7", "C9", "C10", "C11")  # no log; `log` is null
+RECORD_CODED = ("C5", "C6", "C7", "C9", "C10", "C11")  # `detail` is a reason code
+RECORD_FINAL = ("pass", "fail", "error")
+RECORD_CAP = 1 << 20
+RECORD_HALF = RECORD_CAP // 2
+RECORD_BASE = "origin/master"
+STAMP_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z", re.ASCII)
+_KERNEL = "(?:" + "|".join(re.escape(k) for k in KERNEL_ORDER) + ")"
+C12_VOCABULARY = re.compile(
+    "|".join(
+        [
+            f"Running {_KERNEL} kernel on solution",
+            f"{_KERNEL} kernel accepts the solution",
+            f"{_KERNEL}: accepted [0-9]+ declarations \\(--verified\\)",
+            re.escape("Your solution is okay!"),
+            f"{_KERNEL} kernel rejected the solution",
+            f"Error while interacting with {_KERNEL} kernel",
+            re.escape("WARNING: Sandbox disabled, this run is not trustworthy."),
+        ]
+    ),
+    re.ASCII,
+)
+
+
+def _read_regular(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise RecordRefused(f"{path.name} is not a regular file")
+    return path.read_bytes()
+
+
+def _read_optional(path: Path) -> bytes | None:
+    """The file's bytes, or None when the run has no such file."""
+    if not path.is_symlink() and not path.exists():
+        return None
+    return _read_regular(path)
+
+
+def _load_results(run_dir: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(_read_regular(run_dir / "results.json").decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RecordRefused(f"results.json cannot be read: {exc}") from exc
+    checks = raw.get("checks") if isinstance(raw, dict) else None
+    if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
+        raise RecordRefused("results.json is not a run record with a checks list")
+    return raw
+
+
+def _origin_blob(repo: Path, rel: str) -> str | None:
+    argv = ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet"]
+    argv.append(f"{RECORD_BASE}:{rel}")
+    proc = run(argv, timeout=60.0, env=_git_free_env(GIT_EXTRA_ENV))
+    return proc.out.strip() if proc.rc == 0 and proc.out.strip() else None
+
+
+def _refuse_unreviewed(doc: dict[str, Any], repo: Path) -> None:
+    """R20: a recorded result is always about the reviewed inputs of a clean tree."""
+    state = doc.get("verdict")
+    if state not in RECORD_FINAL:
+        raise RecordRefused(f"verdict is {state!r}, not a finished run")
+    if doc.get("tree_clean") is not True:
+        raise RecordRefused("tree_clean is not true: the tree had local changes")
+    inputs = doc.get("inputs")
+    if not isinstance(inputs, dict) or not inputs:
+        raise RecordRefused("inputs is missing or empty")
+    for rel, blob in sorted(inputs.items()):
+        if blob is None or _origin_blob(repo, rel) != blob:
+            raise RecordRefused(f"input {rel} differs from {RECORD_BASE}")
+
+
+def _record_target(doc: dict[str, Any], run_dir: Path, repo: Path) -> Path:
+    family = doc.get("family")
+    if not isinstance(family, str) or FAMILY.fullmatch(family) is None:
+        raise RecordRefused(f"family {family!r} is not a family name")
+    if STAMP_NAME.fullmatch(run_dir.name) is None:
+        raise RecordRefused(f"{run_dir.name!r} is not a run stamp")
+    target = repo / "docs" / "audits" / family / "runs" / run_dir.name
+    if target.exists() or target.is_symlink():
+        raise RecordRefused(f"{target.relative_to(repo)} exists; never overwritten")
+    return target
+
+
+def _hostname() -> str:
+    return socket.gethostname()
+
+
+def _record_pairs(run_dir: Path) -> list[tuple[re.Pattern[str], str]]:
+    """Run directory and home as paths, then the hostname only where it stands alone."""
+    pairs = _pairs_for([(run_dir, "<run>"), (Path.home(), "~")])
+    host = _hostname()
+    if host:
+        alone = r"(?<![\w/-])" + re.escape(host) + r"(?![\w-])"
+        pairs.append((re.compile(alone), "<host>"))
+    return pairs
+
+
+def _c12_vocabulary(text: str) -> str:
+    """Keep only Lake's fixed lines; one line says how many others were withheld."""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    kept = [line for line in lines if C12_VOCABULARY.fullmatch(line)]
+    withheld = len(lines) - len(kept)
+    out = "".join(f"{line}\n" for line in kept)
+    return out + (f"[{withheld} lines withheld]\n" if withheld else "")
+
+
+def _cap_log(text: str) -> str:
+    """At most 1 MiB: the first and last 512 KiB around a line counting the cut bytes."""
+    data = text.encode("utf-8")
+    if len(data) <= RECORD_CAP:
+        return text
+    marker = f"[... {len(data) - RECORD_CAP} bytes cut ...]".encode()
+    joined = data[:RECORD_HALF] + b"\n" + marker + b"\n" + data[-RECORD_HALF:]
+    return joined.decode("utf-8", errors="replace")
+
+
+def _record_logs(
+    tmp: Path, run_dir: Path, pairs: list[tuple[re.Pattern[str], str]]
+) -> None:
+    """Copy `logs/<id>.log` but never those of C5, C7, C9, C10 and C11 (N7)."""
+    (tmp / "logs").mkdir()
+    for path in sorted((run_dir / "logs").glob("*.log")):
+        if path.stem in RECORD_DROPPED:
+            continue
+        text = _read_regular(path).decode("utf-8", errors="replace")
+        if path.stem == "C12":
+            text = _c12_vocabulary(text)
+        (tmp / "logs" / path.name).write_text(
+            _cap_log(_scrub(text, pairs)), encoding="utf-8"
+        )
+
+
+def _dupskip_summary(run_dir: Path) -> dict[str, Any] | None:
+    data = _read_optional(run_dir / "logs" / "C10.log")
+    if data is None:
+        return None
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    names = sorted({m[1] for m in map(DUPSKIP.fullmatch, lines) if m})
+    digest = hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
+    return {"count": len(names), "sha256": digest}
+
+
+def _manifest_summary(run_dir: Path) -> dict[str, Any] | None:
+    data = _read_optional(run_dir / MANIFEST)
+    if data is None:
+        return None
+    return {"sha256": hashlib.sha256(data).hexdigest(), "lines": len(data.splitlines())}
+
+
+def _redact_check(check: dict[str, Any]) -> dict[str, Any]:
+    """C5 to C11 `detail` becomes `<id>: <status>`; the dropped logs' field is null."""
+    out = dict(check)
+    cid = check.get("id")
+    if cid in RECORD_DROPPED:
+        out["log"] = None
+    if cid in RECORD_CODED:
+        code = f"{cid}: {check.get('status')}"
+        out["detail"] = code
+        if check.get("reason"):
+            out["reason"] = code
+    return out
+
+
+def _record_results(run_dir: Path, doc: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **doc,
+        "checks": [_redact_check(check) for check in doc["checks"]],
+        "dupskips": _dupskip_summary(run_dir),
+        "manifest": _manifest_summary(run_dir),
+    }
+
+
+def _record_into(tmp: Path, run_dir: Path, doc: dict[str, Any]) -> None:
+    pairs = _record_pairs(run_dir)
+    _record_logs(tmp, run_dir, pairs)
+    hashes = _read_optional(run_dir / "exports.sha256")
+    if hashes is not None:
+        text = _scrub(hashes.decode("utf-8", errors="replace"), pairs)
+        (tmp / "exports.sha256").write_text(text, encoding="utf-8")
+    redacted = _scrub(_record_results(run_dir, doc), pairs)
+    (tmp / "results.json").write_text(json.dumps(redacted, indent=1) + "\n", "utf-8")
+
+
+def _record_copy(run_dir: Path, doc: dict[str, Any], target: Path) -> None:
+    """Build the recording in a temp directory beside the target, then rename it."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(dir=target.parent, prefix=".record-"))
+    try:
+        _record_into(tmp, run_dir, doc)
+        tmp.chmod(0o755)
+        os.rename(tmp, target)
+    except BaseException:
+        shutil.rmtree(tmp)
+        raise
+
+
+def record(run_dir: Path, repo: Path) -> int:
+    """Copy a finished run of reviewed inputs into `docs/audits/<family>/runs/` (R20)."""
+    try:
+        doc = _load_results(run_dir)
+        _refuse_unreviewed(doc, repo)
+        target = _record_target(doc, run_dir, repo)
+        _record_copy(run_dir, doc, target)
+    except RecordRefused as exc:
+        print(f"audit-record: refused: {exc}", file=sys.stderr)
+        return 1
+    print(f"recorded {target.relative_to(repo)}")
+    return 0
+
+
 def _check_ids(text: str) -> set[str]:
     return {part.strip() for part in text.split(",") if part.strip()}
 
@@ -3708,8 +4016,27 @@ def _absolute_path(text: str) -> Path:
     return path.resolve()
 
 
+def _resolved_path(text: str) -> Path:
+    return Path(text).resolve()
+
+
+def _refuse_record_misuse(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    others = (args.config, args.family, args.checks, args.jobs, args.cache_root)
+    if args.pins or args.partial or any(value is not None for value in others):
+        parser.error("--record takes no other option")
+
+
 def _refuse_misuse(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Usage errors that argparse's types cannot see (exit 2)."""
+    if args.record is not None:
+        _refuse_record_misuse(parser, args)
+        return
+    if args.config is None and args.family is None:
+        parser.error("one of --config, --family or --record is required")
+    if args.pins and (args.partial or args.checks is not None or args.jobs is not None):
+        parser.error("--pins takes no --partial, --checks or --jobs")
     if args.partial and any(
         value is not None for value in (args.checks, args.jobs, args.cache_root)
     ):
@@ -3726,7 +4053,7 @@ def _refuse_misuse(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="audit_external", description=__doc__)
-    source = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group()
     source.add_argument("--config", type=Path, help="path to audit.json")
     source.add_argument(
         "--family", type=_family_name, help="audits/<family>/audit.json in this repo"
@@ -3735,6 +4062,17 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--partial",
         action="store_true",
         help="only validate a partial audit.json; run nothing",
+    )
+    parser.add_argument(
+        "--pins",
+        action="store_true",
+        help="S0, fetch and closure only: print the pins, draft missing targets",
+    )
+    parser.add_argument(
+        "--record",
+        type=_resolved_path,
+        metavar="RUN_DIR",
+        help="record a finished run into docs/audits/<family>/runs/",
     )
     parser.add_argument("--checks", type=_check_ids, help="comma-separated check ids")
     parser.add_argument("--jobs", type=_positive_int, help="C10 worker limit")
@@ -3750,7 +4088,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
     default = Path.home() / ".cache" / "math-proofs"
     cache_root = args.cache_root or default.resolve()
-    pins = load_tools(REPO_ROOT / "audits" / "tools.json", _toolchain(cfg))
+    tool_pins = None
+    if not args.pins:
+        tool_pins = load_tools(REPO_ROOT / "audits" / "tools.json", _toolchain(cfg))
     (cache_root / "audit-tools").mkdir(parents=True, exist_ok=True)
     return Ctx(
         cfg=cfg,
@@ -3761,16 +4101,26 @@ def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
         results=[],
         jobs=args.jobs,
         timeout_scale=args.timeout_scale,
-        pins=pins,
+        pins=tool_pins,
         repo_root=REPO_ROOT,
     )
 
 
+def _record_main(run_dir: Path) -> int:
+    try:
+        return record(run_dir, REPO_ROOT)
+    except OSError as exc:
+        print(f"audit-record: {exc}", file=sys.stderr)
+        return 3
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    if args.record is not None:
+        return _record_main(args.record)
     config_path = args.config or REPO_ROOT / "audits" / args.family / "audit.json"
     try:
-        cfg = load_config(config_path, partial=args.partial)
+        cfg = load_config(config_path, partial=args.partial or args.pins)
     except ConfigError as exc:
         print(f"audit_external: {exc}", file=sys.stderr)
         return 2
@@ -3784,6 +4134,8 @@ def main(argv: list[str] | None = None) -> int:
     except (SetupError, OSError) as exc:
         print(f"audit: {cfg.family}: setup: {exc}", file=sys.stderr)
         return 3
+    if args.pins:
+        return pins(ctx)
     _collect_meta(ctx, config_path)
     with _term_as_interrupt():
         return run_audit(ctx, plan_checks(args.checks), subset=args.checks is not None)

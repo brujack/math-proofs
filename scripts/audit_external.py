@@ -3439,6 +3439,7 @@ SIX_HOURS = 6 * 3600.0
 MIN_TIMEOUT = 60.0
 SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
+TOOLCHAIN_REL = "scripts/audit_toolchain.py"
 
 
 def plan_checks(requested: set[str] | None) -> list[str]:
@@ -3568,7 +3569,7 @@ def freeze_inputs(ctx: Ctx) -> None:
 
 def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     cfg = ctx.cfg
-    rels = [SCRIPT_REL, SOURCES_REL, config_rel, "audits/tools.json"]
+    rels = [SCRIPT_REL, SOURCES_REL, TOOLCHAIN_REL, config_rel, "audits/tools.json"]
     if cfg.sanity is not None:
         rels.append(cfg.sanity)
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
@@ -4213,7 +4214,7 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
     family = doc.get("family")
     config_rel = f"audits/{family}/audit.json"
     config = _origin_json(repo, config_rel)
-    required = [SCRIPT_REL, SOURCES_REL, config_rel, "audits/tools.json"]
+    required = [SCRIPT_REL, SOURCES_REL, TOOLCHAIN_REL, config_rel, "audits/tools.json"]
     if isinstance(config.get("sanity"), str):
         required.append(config["sanity"])
     comparators = config.get("comparators")

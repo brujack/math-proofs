@@ -55,6 +55,7 @@ spec.loader.exec_module(render_audit_site)
 BEAL_INPUTS = {
     "scripts/audit_external.py",
     "scripts/audit_sources.py",
+    "scripts/audit_toolchain.py",
     "audits/beal-385/audit.json",
     "audits/beal-385/Sanity.lean",
     "audits/beal-385/Beal.targets.txt",
@@ -7599,6 +7600,7 @@ CLEAN_ENV = {
 RECORD_INPUTS = (
     "scripts/audit_external.py",
     "scripts/audit_sources.py",
+    "scripts/audit_toolchain.py",
     f"audits/{FAMILY_ID}/audit.json",
     f"audits/{FAMILY_ID}/Sanity.lean",
     f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -8585,6 +8587,8 @@ class RecordRequiredInputTests(RecordCase):
     REQUIRED = (
         "scripts/audit_external.py",
         "scripts/audit_sources.py",
+        "scripts/audit_toolchain.py",
+        "scripts/audit_toolchain.py",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",
         f"audits/{FAMILY_ID}/Beal.targets.txt",

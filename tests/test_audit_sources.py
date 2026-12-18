@@ -1262,5 +1262,43 @@ class JudgeSourceStatusTests(JudgeCase):
         )
 
 
+class RealBealSourceTests(unittest.TestCase):
+    """R11: the committed beal-385 audit.json carries exactly one reviewed statement source."""
+
+    def test_beal_entry_is_exactly_the_reviewed_one(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        sys.path.insert(0, str(root / "scripts"))
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "audit_external_real", root / "scripts" / "audit_external.py"
+            )
+            assert spec is not None and spec.loader is not None
+            audit_external = importlib.util.module_from_spec(spec)
+            sys.modules["audit_external_real"] = audit_external  # dataclasses needs it
+            spec.loader.exec_module(audit_external)
+        finally:
+            sys.path.remove(str(root / "scripts"))
+        cfg = audit_external.load_config(root / "audits" / "beal-385" / "audit.json")
+        self.assertEqual(len(cfg.statement_sources), 1)
+        src = cfg.statement_sources[0]
+        self.assertEqual(
+            src.repo, "https://github.com/google-deepmind/formal-conjectures"
+        )
+        self.assertEqual(src.commit, "a14440d1b227bf4c40b680d025d8e95d33b1cedb")
+        self.assertEqual(src.path, "FormalConjectures/Wikipedia/BealConjecture.lean")
+        self.assertEqual(
+            src.sha256,
+            "fb88787e7c0c08b4455473f2b9922989a1d583f7113039b6586ad7c8f9cba043",
+        )
+        self.assertEqual(
+            src.definitions,
+            (
+                "def bealConjecture : Prop :=",
+                "theorem beal_conjecture : bealConjecture :=",
+            ),
+        )
+        self.assertEqual(src.comparator, "Beal")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,32 @@
     "OAI.NumberTheory.Beal.FermatLastTheorem"
   ],
   "expected_modules": 925,
+  "expected_dupskips": [
+    "OAI.NumberTheory.Beal.Calibration.Act.idle.eq_1",
+    "OAI.NumberTheory.Beal.Calibration.SweepData.band.eq_1",
+    "OAI.NumberTheory.Beal.Calibration.SweepData.labels.congr_simp",
+    "OAI.NumberTheory.Beal.Cone.Body.cost.congr_simp",
+    "OAI.NumberTheory.Beal.Cone.Env.pi.congr_simp",
+    "OAI.NumberTheory.Beal.Cyclic.Shape.e.eq_1",
+    "OAI.NumberTheory.Beal.Cyclic.Shape.e.eq_2",
+    "OAI.NumberTheory.Beal.Eisenstein.sqrtm3.eq_1",
+    "OAI.NumberTheory.Beal.Leaf.width.congr_simp",
+    "OAI.NumberTheory.Beal.ModO.rep.congr_simp",
+    "OAI.NumberTheory.Beal.Mordell.Cubic.A.eq_1",
+    "OAI.NumberTheory.Beal.Mordell.Cubic.F.eq_1",
+    "OAI.NumberTheory.Beal.Mordell.det.eq_1",
+    "OAI.NumberTheory.Beal.Packet.env.congr_simp",
+    "OAI.NumberTheory.Beal.Packet.row.eq_1",
+    "OAI.NumberTheory.Beal.Segre.taps.eq_1",
+    "OAI.NumberTheory.ExtendedRiemannHypothesis.FlexPrice.mk.congr_simp",
+    "OAI.NumberTheory.ExtendedRiemannHypothesis.FlexPrice.real.congr_simp",
+    "OAI.NumberTheory.Transcendence.Arith.Place.weight.congr_simp",
+    "OAI.NumberTheory.Transcendence.Tensor.Layout.view.congr_simp",
+    "OAI.NumberTheory.Transcendence.Tensor.WireGeometry.Between.eq_1",
+    "OAI.NumberTheory.Transcendence.Tensor.Wires.cost.eq_1",
+    "OAI.NumberTheory.Transcendence.Tensor.Wires.layout.eq_1",
+    "OAI.NumberTheory.Transcendence.Tensor.tmul.eq_1"
+  ],
   "comparators": [
     {
       "name": "Beal",

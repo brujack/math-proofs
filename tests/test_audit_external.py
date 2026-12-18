@@ -6675,6 +6675,7 @@ class RunnerCase(unittest.TestCase):
         for name in (
             "write_pristine",
             "fetch_src",
+            "fetch_sources",
             "update_pristine",
             "copy_challenges",
             "make_sol",
@@ -6766,6 +6767,7 @@ class RunSequenceTests(RunnerCase):
                 "write_pristine",
                 "S0",
                 "fetch_src",
+                "fetch_sources",
                 "closure",
                 "update_pristine",
                 "copy_challenges",

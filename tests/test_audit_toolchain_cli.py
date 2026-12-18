@@ -43,10 +43,25 @@ if step == os.environ.get("FAKE_DOCKER_FAIL"):
 if step == "build":
     spec = next(a for a in argv if a.endswith(":/work"))
     rw = Path(spec[: -len(":/work")])
-    for rel, data in (("prefix/bin/lean", "lean"), ("prefix/lib/bundled/libz.so.1", "zlib")):
-        (rw / rel).parent.mkdir(parents=True, exist_ok=True)
-        (rw / rel).write_text(data, encoding="utf-8")
-    (rw / "facts.json").write_text(Path(os.environ["FAKE_FACTS"]).read_text(encoding="utf-8"), encoding="utf-8")
+    rogue = os.environ.get("FAKE_ROGUE", "")
+    outside = Path(os.environ["FAKE_OUTSIDE"])
+    facts = Path(os.environ["FAKE_FACTS"]).read_text(encoding="utf-8")
+    tree = outside / "prefix" if rogue == "prefix-link" else rw / "prefix"
+    for rel, data in (("bin/lean", "lean"), ("lib/bundled/libz.so.1", "zlib")):
+        if rogue != "no-prefix":
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_text(data, encoding="utf-8")
+    if rogue == "prefix-link":
+        (rw / "prefix").symlink_to(tree)
+    if rogue == "facts-link":
+        (outside / "facts.json").write_text(facts, encoding="utf-8")
+        (rw / "facts.json").symlink_to(outside / "facts.json")
+    else:
+        (rw / "facts.json").write_text(facts, encoding="utf-8")
+    if rogue == "stuck":
+        (rw / "stuck").mkdir()
+        (rw / "stuck" / "f").write_text("x", encoding="utf-8")
+        (rw / "stuck").chmod(0o500)
 """
 
 
@@ -66,6 +81,8 @@ class CliCase(unittest.TestCase):
         self.final = toolchain.tree_dir(self.cache, V434)
         self.docker_log = self.tmp / "docker.log"
         self.facts_path = self.tmp / "facts.json"
+        self.outside = self.tmp / "outside"
+        self.outside.mkdir()
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         docker = bin_dir / "docker"
@@ -76,6 +93,7 @@ class CliCase(unittest.TestCase):
             "HOME": str(self.tmp / "home"),
             "FAKE_DOCKER_LOG": str(self.docker_log),
             "FAKE_FACTS": str(self.facts_path),
+            "FAKE_OUTSIDE": str(self.outside),
             "GIT_DIR": str(self.tmp / "not-a-repo"),
             "GIT_INDEX_FILE": str(self.tmp / "not-an-index"),
         }
@@ -152,6 +170,106 @@ class CliCase(unittest.TestCase):
         self.assertEqual(names - expected, set())
         work = self.lean_src / "work"
         self.assertEqual(list(work.iterdir()) if work.is_dir() else [], [])
+
+
+class UntrustedOutputTests(CliCase):
+    def rogue(self, kind: str) -> tuple[int, str, str]:
+        with mock.patch.dict(os.environ, {"FAKE_ROGUE": kind}):
+            return self.build()
+
+    def test_a_symlinked_facts_file_is_refused_and_installs_nothing(self) -> None:
+        rc, _, err = self.rogue("facts-link")
+        self.assertEqual(rc, 1)
+        self.assertIn("facts.json", err)
+        self.assertIn("symbolic link", err)
+        self.assertFalse(self.final.exists())
+        self.assert_no_residue()
+
+    def test_a_symlinked_prefix_is_refused_and_nothing_outside_is_moved(self) -> None:
+        rc, _, err = self.rogue("prefix-link")
+        self.assertEqual(rc, 1)
+        self.assertIn("prefix", err)
+        self.assertIn("symbolic link", err)
+        self.assertTrue((self.outside / "prefix/bin/lean").is_file())
+        self.assertFalse(self.final.exists())
+        self.assert_no_residue()
+
+    def test_a_missing_prefix_is_a_build_output_failure_not_an_install_one(
+        self,
+    ) -> None:
+        rc, _, err = self.rogue("no-prefix")
+        self.assertEqual(rc, 1)
+        self.assertIn("build output: no prefix/", err)
+        self.assertNotIn("install:", err)
+        self.assert_no_residue()
+
+
+class HostFailureTests(CliCase):
+    def test_a_cache_path_blocked_by_a_file_exits_3_naming_it(self) -> None:
+        (self.cache / "audit-tools").write_text("in the way", encoding="utf-8")
+        rc, _, err = self.build()
+        self.assertEqual(rc, 3)
+        self.assertIn("audit-tools", err)
+        self.assertNotIn("Traceback", err)
+        self.assertFalse(self.docker_log.exists())
+
+    def test_a_build_log_path_that_is_a_directory_exits_3_naming_it(self) -> None:
+        log = self.lean_src / f"{toolchain.elan_name(V434)}.build.log"
+        log.mkdir(parents=True)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 3)
+        self.assertIn(str(log), err)
+        self.assertFalse(self.docker_log.exists())
+        self.assert_no_residue()
+
+    def test_an_os_error_after_docker_started_exits_1_naming_the_phase(self) -> None:
+        with mock.patch.object(toolchain, "install", side_effect=OSError("disk gone")):
+            rc, _, err = self.build()
+        self.assertEqual(rc, 1)
+        self.assertIn("install: disk gone", err)
+        self.assert_no_residue()
+
+
+class CleanupTests(CliCase):
+    def unstick(self) -> None:
+        for stuck in self.lean_src.glob("work/*/rw/stuck"):
+            stuck.chmod(0o700)
+        for stuck in self.lean_src.glob("*.old-*/old"):
+            stuck.chmod(0o700)
+
+    def test_an_undeletable_work_entry_fails_the_build_but_keeps_the_tree(self) -> None:
+        self.addCleanup(self.unstick)
+        rc, _, err = self.rogue_build("stuck")
+        self.assertEqual(rc, 1)
+        work = next((self.lean_src / "work").iterdir())
+        self.assertIn(str(work), err)
+        self.assertIn("installed", err)
+        self.assertIn("manifest sha256", err)
+        self.assertIsNone(toolchain.verify_tree(self.final))
+
+    def rogue_build(self, kind: str) -> tuple[int, str, str]:
+        with mock.patch.dict(os.environ, {"FAKE_ROGUE": kind}):
+            return self.build()
+
+    def test_an_undeletable_old_tree_warns_but_still_succeeds(self) -> None:
+        old = self.final / "old"
+        old.mkdir(parents=True)
+        (old / "f").write_text("x", encoding="utf-8")
+        old.chmod(0o500)
+        self.addCleanup(self.unstick)
+        rc, out, err = self.build()
+        self.assertEqual(rc, 0, err)
+        leftover = self.final.with_name(f"{self.final.name}.old-{os.getpid()}")
+        self.assertIn(str(leftover), err)
+        digest = toolchain.file_sha256(self.final / "MANIFEST.json")
+        self.assertIn(f"manifest sha256 {digest}", out.splitlines())
+        self.assertIsNone(toolchain.verify_tree(self.final))
+
+    def test_a_second_build_truncates_the_log(self) -> None:
+        self.build()
+        self.build()
+        log = self.lean_src / f"{toolchain.elan_name(V434)}.build.log"
+        self.assertEqual(log.read_text(encoding="utf-8").count("== image build"), 1)
 
 
 class BuildSuccessTests(CliCase):

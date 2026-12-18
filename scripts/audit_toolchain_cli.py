@@ -13,15 +13,17 @@ names it), 2 usage, 3 setup (a pin, a clone or the preflight refused before the 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TextIO
 
 import audit_external
@@ -29,7 +31,6 @@ import audit_toolchain
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PREFIX = "prefix"
-GIT_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 
 
 class BuildFailure(Exception):
@@ -44,13 +45,24 @@ class Request:
 
 
 def _env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in GIT_VARIABLES}
+    return {k: v for k, v in os.environ.items() if k not in audit_external.GIT_ENV}
+
+
+@contextlib.contextmanager
+def _setup_io(operation: str, path: Path) -> Iterator[None]:
+    """A host OSError before the first docker step is a setup error naming what failed."""
+    try:
+        yield
+    except OSError as exc:
+        raise audit_toolchain.ToolchainError(
+            f"cannot {operation} {path}: {exc.strerror or exc}"
+        ) from exc
 
 
 def run_step(step: str, argv: list[str], log: TextIO) -> None:
     """Run one docker call, streaming its output to the terminal and the build log."""
-    log.write(f"== {step}: {' '.join(argv)}\n")
     try:
+        log.write(f"== {step}: {' '.join(argv)}\n")
         with subprocess.Popen(
             argv,
             stdout=subprocess.PIPE,
@@ -64,58 +76,67 @@ def run_step(step: str, argv: list[str], log: TextIO) -> None:
                 log.write(line)
             code = proc.wait()
     except OSError as exc:
-        raise BuildFailure(f"{step}: cannot run {argv[0]}: {exc}") from exc
+        raise BuildFailure(f"{step}: {exc}") from exc
     if code != 0:
         raise BuildFailure(f"{step}: exited {code}")
 
 
-def _read_facts(path: Path) -> dict[str, object]:
+def _untrusted(path: Path, kind: int, what: str) -> None:
+    """Container output is untrusted: it must be the plain file or directory asked for."""
     try:
-        facts = json.loads(path.read_text(encoding="utf-8"))
+        mode = path.lstat().st_mode
+    except FileNotFoundError as exc:
+        raise BuildFailure(f"build output: no {what}") from exc
+    except OSError as exc:
+        raise BuildFailure(f"build output: {what}: {exc.strerror}") from exc
+    if stat.S_ISLNK(mode):
+        raise BuildFailure(f"build output: {what} is a symbolic link")
+    if stat.S_IFMT(mode) != kind:
+        raise BuildFailure(f"build output: {what} is not the expected kind of file")
+
+
+def _read_facts(rw: Path) -> dict[str, object]:
+    _untrusted(rw / "facts.json", stat.S_IFREG, "facts.json")
+    try:
+        facts = json.loads((rw / "facts.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as exc:
-        raise BuildFailure(f"facts.json: cannot read {path}: {exc}") from exc
+        raise BuildFailure(f"facts.json: cannot read: {exc}") from exc
     if not isinstance(facts, dict):
         raise BuildFailure("facts.json: not an object")
     return facts
 
 
-def _root(facts: dict[str, object]) -> str:
-    """The driver's root is relative to /work, which is `rw/`; the tree keeps `prefix/`."""
-    root = facts.get("root")
-    parts = PurePosixPath(root).parts if isinstance(root, str) else ()
-    if (
-        not parts
-        or parts[0] != PREFIX
-        or ".." in parts
-        or str(PurePosixPath(*parts)) != root
-    ):
-        raise BuildFailure(f"facts.json: root {root!r} is not under {PREFIX}/")
-    return str(root)
-
-
 def _finish(plan: audit_toolchain.Plan, work: Path, final: Path) -> str:
     """Check the build against the pins, write the manifest beside the output, install."""
-    facts = _read_facts(work / "rw" / "facts.json")
-    root = _root(facts)
+    rw = work / "rw"
+    facts = _read_facts(rw)
+    root = facts.get("root")
+    if not isinstance(root, str):
+        raise BuildFailure("facts.json: root is missing or not a string")
+    _untrusted(rw / PREFIX, stat.S_IFDIR, f"{PREFIX}/")
     final.parent.mkdir(parents=True, exist_ok=True)
     tree_tmp = Path(tempfile.mkdtemp(prefix=f"{final.name}.new-", dir=final.parent))
     try:
         audit_toolchain.check_facts(plan, facts)
-        shutil.move(work / "rw" / PREFIX, tree_tmp / PREFIX)
+        shutil.move(rw / PREFIX, tree_tmp / PREFIX)
         digest = audit_toolchain.write_manifest(tree_tmp, root, facts, plan)
-        audit_toolchain.install(tree_tmp, final)
+        leftover = audit_toolchain.install(tree_tmp, final)
     except audit_toolchain.ToolchainError as exc:
         raise BuildFailure(f"check: {exc}") from exc
     except OSError as exc:
         raise BuildFailure(f"install: {exc}") from exc
     finally:
         shutil.rmtree(tree_tmp, ignore_errors=True)
+    if leftover is not None:
+        print(
+            f"audit_toolchain: warning: the replaced tree could not be removed; "
+            f"delete {leftover} by hand",
+            file=sys.stderr,
+        )
     return digest
 
 
 def _docker_steps(plan: audit_toolchain.Plan, work: Path, log: TextIO) -> None:
-    audit_toolchain.git_config(plan, work)
-    audit_toolchain.write_job(plan, work, os.cpu_count() or 1)
     run_step(
         "image build",
         audit_toolchain.image_argv(plan.builder, plan.dockerfile.parent),
@@ -125,8 +146,29 @@ def _docker_steps(plan: audit_toolchain.Plan, work: Path, log: TextIO) -> None:
     run_step("build", audit_toolchain.build_argv(plan, work, plan.v4330_root), log)
 
 
+def _prepare(plan: audit_toolchain.Plan, work: Path) -> None:
+    with _setup_io("prepare the work directory", work):
+        audit_toolchain.clone_all(plan, work, audit_external.toolchain_clone)
+        audit_toolchain.git_config(plan, work)
+        audit_toolchain.write_job(plan, work, os.cpu_count() or 1)
+
+
+def _run(plan: audit_toolchain.Plan, work: Path, final: Path) -> str:
+    _prepare(plan, work)
+    log_path = final.parent / f"{final.name}.build.log"
+    with _setup_io("open the build log", log_path):
+        log = log_path.open("w", encoding="utf-8")
+    with log:
+        _docker_steps(plan, work, log)
+    return _finish(plan, work, final)
+
+
 def build(request: Request) -> str:
-    """Build one toolchain; return the manifest's sha256."""
+    """Build one toolchain; return the manifest's sha256.
+
+    The work directory is removed on exit. A removal that fails is reported naming the path;
+    after an otherwise successful build it still fails the build (the tree stays installed).
+    """
     plan = audit_toolchain.preflight(
         request.toolchain,
         request.tools_path,
@@ -135,16 +177,22 @@ def build(request: Request) -> str:
     )
     final = audit_toolchain.tree_dir(request.cache_root, request.toolchain)
     work_root = final.parent / "work"
-    work_root.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(dir=work_root))
+    with _setup_io("create the work directory under", work_root):
+        work_root.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(dir=work_root))
     try:
-        audit_toolchain.clone_all(plan, work, audit_external.toolchain_clone)
-        log_path = final.parent / f"{final.name}.build.log"
-        with log_path.open("w", encoding="utf-8") as log:
-            _docker_steps(plan, work, log)
-        return _finish(plan, work, final)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+        digest = _run(plan, work, final)
+    except BaseException:
+        for failure in audit_toolchain.remove_tree(work):
+            print(f"audit_toolchain: cannot remove {failure}", file=sys.stderr)
+        raise
+    leftovers = audit_toolchain.remove_tree(work)
+    if leftovers:
+        raise BuildFailure(
+            f"cannot remove the work directory {work}: {leftovers[0]}; the build "
+            f"succeeded and the tree is installed (manifest sha256 {digest})"
+        )
+    return digest
 
 
 def _parser() -> argparse.ArgumentParser:

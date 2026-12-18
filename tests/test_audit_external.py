@@ -9283,6 +9283,23 @@ class MakeTargetTests(unittest.TestCase):
         self.assertIn("scripts/audit_toolchain_cli.py", out)
         self.assertNotIn(toolchain_name, out)
 
+    def test_audit_external_reaches_only_the_allowed_toolchain_names(self) -> None:
+        """R9: the audit run uses the pins' constants and helpers, never the build."""
+        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+        used: set[str] = set()
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "audit_toolchain"
+            ):
+                used.add(node.attr)
+            elif isinstance(node, ast.ImportFrom) and node.module == "audit_toolchain":
+                used.update(alias.name for alias in node.names)
+        allowed = {"HEX40", "HEX64", "HTTPS_URL", "elan_name", "file_sha256"}
+        self.assertLessEqual(used, allowed)
+        self.assertTrue({"elan_name", "file_sha256"} <= used)
+
     def test_docker_is_never_part_of_make_audit(self) -> None:
         """R9: neither the audit tool nor its make recipes reach the source build."""
         # The sandbox probes name `/run/docker.sock`; what R9 bars is a docker command.

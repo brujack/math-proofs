@@ -680,6 +680,97 @@ class PreflightTests(HostCase):
         self.refused(V434, "two clones are named leangz")
 
 
+class LinkManifestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tree = Path(tmp.name) / "tree"
+        write_tree(self.tree, {"prefix/lib/a.so.1.0": b"a", "prefix/lib/z": b"z"})
+        (self.tree / "prefix/lib/a.so.1").symlink_to("a.so.1.0")
+        (self.tree / "prefix/lib/a.so").symlink_to("a.so.1")
+        (self.tree / "prefix/dir").symlink_to("lib")
+        self.links = {
+            "prefix/lib/a.so.1": "a.so.1.0",
+            "prefix/lib/a.so": "a.so.1",
+            "prefix/dir": "lib",
+        }
+        self.write()
+
+    def write(self, **changes: Any) -> None:
+        doc = json.loads((self.tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        doc["links"] = self.links
+        doc.update(changes)
+        (self.tree / "MANIFEST.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    def test_exactly_the_listed_links_verify_including_a_chain_and_a_directory(
+        self,
+    ) -> None:
+        self.assertIsNone(toolchain.verify_tree(self.tree))
+        self.assertEqual(toolchain.read_manifest(self.tree).links, self.links)
+
+    def test_unlisted_link_is_refused(self) -> None:
+        (self.tree / "prefix/lib/new").symlink_to("z")
+        self.assertEqual(
+            toolchain.verify_tree(self.tree), "prefix/lib/new: is a symlink"
+        )
+
+    def test_unlisted_directory_link_is_refused(self) -> None:
+        del self.links["prefix/dir"]
+        self.write()
+        self.assertEqual(toolchain.verify_tree(self.tree), "prefix/dir: is a symlink")
+
+    def test_changed_target_is_refused_naming_both(self) -> None:
+        (self.tree / "prefix/lib/a.so.1").unlink()
+        (self.tree / "prefix/lib/a.so.1").symlink_to("z")
+        self.assertEqual(
+            toolchain.verify_tree(self.tree),
+            "prefix/lib/a.so.1: link target is z, manifest a.so.1.0",
+        )
+
+    def test_a_file_where_a_link_is_listed_is_refused(self) -> None:
+        (self.tree / "prefix/lib/a.so").unlink()
+        (self.tree / "prefix/lib/a.so").write_bytes(b"x")
+        self.assertEqual(
+            toolchain.verify_tree(self.tree), "prefix/lib/a.so: is not a symlink"
+        )
+
+    def test_a_link_where_a_file_is_listed_is_refused(self) -> None:
+        (self.tree / "prefix/lib/z").unlink()
+        (self.tree / "prefix/lib/z").symlink_to("a.so.1.0")
+        self.assertEqual(toolchain.verify_tree(self.tree), "prefix/lib/z: is a symlink")
+
+    def test_a_missing_link_is_refused(self) -> None:
+        (self.tree / "prefix/lib/a.so").unlink()
+        self.assertEqual(toolchain.verify_tree(self.tree), "prefix/lib/a.so: missing")
+
+    def test_bad_links_sections_are_refused_by_the_reader(self) -> None:
+        cases: list[Any] = [
+            [],
+            {"": "x"},
+            {"/abs": "x"},
+            {"../x": "x"},
+            {"MANIFEST.json": "x"},
+            {"prefix/lib/z": "x"},
+            {"prefix/l": ""},
+            {"prefix/l": "/abs"},
+            {"prefix/l": "a\x00b"},
+            {"prefix/l": 1},
+        ]
+        for bad in cases:
+            self.links = bad
+            self.write()
+            with self.subTest(bad=bad):
+                self.assertRaises(
+                    toolchain.ToolchainError, toolchain.read_manifest, self.tree
+                )
+
+    def test_a_manifest_without_links_reads_as_no_links(self) -> None:
+        doc = json.loads((self.tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        del doc["links"]
+        (self.tree / "MANIFEST.json").write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(toolchain.read_manifest(self.tree).links, {})
+
+
 class VerifyTreeTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -1166,7 +1257,15 @@ class CheckFactsTests(HostCase):
 
     def test_version_must_name_the_toolchain_version(self) -> None:
         plan = self.plan()
-        for text in ("Lean (version 4.34.2, x)", "Lean (version 4.3.1, x)", "nothing"):
+        for text in (
+            "Lean (version 4.34.2, x)",
+            "Lean (version 4.3.1, x)",
+            "Lean (version 4.34.10, x)",
+            "Lean (version 4.34.1-rc1, x)",
+            "Lean (version 4.34.1-pre, x)",
+            "Lean (version 4.34.1.1, x)",
+            "nothing",
+        ):
             facts = good_facts(plan)
             facts["version"] = text
             with self.subTest(text=text):
@@ -1270,14 +1369,78 @@ class WriteManifestTests(HostCase):
         self.written()
         self.assertIsNone(toolchain.verify_tree(self.tmp / "tree"))
 
-    def test_a_symlink_under_the_root_fails_the_self_check(self) -> None:
+    def test_an_escaping_link_fails_the_build(self) -> None:
+        plan = self.plan()
+        for target in ("../../x", "/etc/passwd", "../../../prefix/bin/lean"):
+            tree = self.build_tree()
+            (tree / "prefix/bin/link").symlink_to(target)
+            with self.subTest(target=target):
+                with self.assertRaises(toolchain.ToolchainError) as ctx:
+                    toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
+                self.assertEqual(
+                    str(ctx.exception),
+                    f"prefix/bin/link: link target {target} leaves the tree",
+                )
+            shutil.rmtree(tree)
+
+    def test_links_inside_the_root_are_recorded_and_verify(self) -> None:
         plan = self.plan()
         tree = self.build_tree()
-        (tree / "prefix/bin/link").symlink_to("lean")
-        with self.assertRaises(toolchain.ToolchainError) as ctx:
+        (tree / "prefix/lib/libz.so").symlink_to("bundled/libz.so.1")
+        (tree / "prefix/lib/chain-a").symlink_to("chain-b")
+        (tree / "prefix/lib/chain-b").symlink_to("../bin/lean")
+        (tree / "prefix/lib/dirlink").symlink_to("bundled")
+        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
+        doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            doc["links"],
+            {
+                "prefix/lib/libz.so": "bundled/libz.so.1",
+                "prefix/lib/chain-a": "chain-b",
+                "prefix/lib/chain-b": "../bin/lean",
+                "prefix/lib/dirlink": "bundled",
+            },
+        )
+        self.assertNotIn("prefix/lib/dirlink", doc["files"])
+        self.assertIsNone(toolchain.verify_tree(tree))
+
+    def test_a_link_may_not_leave_a_nested_root(self) -> None:
+        plan = self.plan()
+        root = "prefix/lean-4.34.1-linux"
+        tree = self.build_tree(root)
+        (tree / root / "lib/up").symlink_to("../../other")
+        with self.assertRaisesRegex(toolchain.ToolchainError, "leaves the tree"):
+            toolchain.write_manifest(tree, root, good_facts(plan, root), plan)
+
+    def test_a_root_that_is_a_symlink_is_refused(self) -> None:
+        plan = self.plan()
+        tree = self.tmp / "tree"
+        real = self.tmp / "elsewhere"
+        (real / "bin").mkdir(parents=True)
+        (real / "bin/lean").write_text("x", encoding="utf-8")
+        tree.mkdir()
+        (tree / "prefix").symlink_to(real)
+        with self.assertRaisesRegex(toolchain.ToolchainError, "symbolic link"):
             toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
-        self.assertIn("prefix/bin/link", str(ctx.exception))
-        self.assertIn("self-check", str(ctx.exception))
+
+    def test_v433_hash_is_the_one_preflight_verified(self) -> None:
+        (self.cache / "audit-tools").mkdir(exist_ok=True)
+        tree433 = toolchain.tree_dir(self.cache, V433)
+        (tree433 / "prefix/bin").mkdir(parents=True)
+        write_tree(tree433, {"prefix/bin/lean": b"x"})
+        verified = hashlib.sha256((tree433 / "MANIFEST.json").read_bytes()).hexdigest()
+        plan = self.plan(V436)
+        self.assertEqual(plan.v4330_manifest_sha256, verified)
+        # a planted inner MANIFEST.json, and a manifest changed after preflight
+        (tree433 / "prefix" / "MANIFEST.json").write_text("{}", encoding="utf-8")
+        (tree433 / "MANIFEST.json").write_text("{}", encoding="utf-8")
+        tree = self.build_tree()
+        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
+        doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(doc["v4330_manifest_sha256"], verified)
+
+    def test_other_toolchains_carry_no_v433_hash(self) -> None:
+        self.assertIsNone(self.plan(V434).v4330_manifest_sha256)
 
     def test_a_root_that_is_not_in_the_tree_is_refused(self) -> None:
         plan = self.plan()
@@ -1308,6 +1471,21 @@ class InstallTests(unittest.TestCase):
         toolchain.install(self.new, self.final)
         self.assertEqual((self.final / "f").read_text(encoding="utf-8"), "new")
         self.assertEqual(sorted(p.name for p in self.final.parent.iterdir()), ["tc"])
+
+    def test_an_undeletable_aside_copy_is_returned_not_raised(self) -> None:
+        self.final.mkdir()
+        stuck = self.final / "stuck"
+        stuck.mkdir()
+        (stuck / "f").write_text("old", encoding="utf-8")
+        stuck.chmod(0o500)
+        aside = self.final.with_name(f"tc.old-{os.getpid()}")
+        self.addCleanup(lambda: (aside / "stuck").chmod(0o700))
+        leftover = toolchain.install(self.new, self.final)
+        self.assertEqual(leftover, aside)
+        self.assertEqual((self.final / "f").read_text(encoding="utf-8"), "new")
+
+    def test_a_clean_install_returns_none(self) -> None:
+        self.assertIsNone(toolchain.install(self.new, self.final))
 
     def test_failed_swap_restores_the_old_tree(self) -> None:
         self.final.mkdir()

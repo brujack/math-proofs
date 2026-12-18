@@ -11,11 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
-import shutil
 import stat
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
@@ -230,6 +230,8 @@ class Plan:
     clones: tuple[Clone, ...]
     dockerfile: Path
     v4330_root: Path | None
+    # SHA-256 of the v4.33.0 tree's MANIFEST.json as preflight verified it (v4.36.0 only).
+    v4330_manifest_sha256: str | None = None
 
 
 def tag_commit(url: str, tag: str, runner: Runner, project: str | None = None) -> str:
@@ -304,6 +306,7 @@ def tree_dir(cache_root: Path, toolchain: str) -> Path:
 class Manifest:
     root: str
     files: dict[str, str]
+    links: dict[str, str] = field(default_factory=dict)
 
 
 def _relative(value: Any) -> bool:
@@ -319,8 +322,24 @@ def _relative(value: Any) -> bool:
     )
 
 
+def _read_links(raw: Any, files: dict[str, Any], loc: str) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise ToolchainError(f"{loc}: links is not an object")
+    for rel, target in raw.items():
+        if not _relative(rel) or rel == MANIFEST_NAME or rel in files:
+            raise ToolchainError(f"{loc}: links: {rel!r} is not a plain relative path")
+        if (
+            not isinstance(target, str)
+            or not target
+            or "\x00" in target
+            or target.startswith("/")
+        ):
+            raise ToolchainError(f"{loc}: links: {rel}: target is not a relative path")
+    return dict(raw)
+
+
 def read_manifest(tree: Path) -> Manifest:
-    """Read `<tree>/MANIFEST.json`: `root` and `files` (path under the tree -> sha256).
+    """Read `<tree>/MANIFEST.json`: `root`, `files` (path -> sha256) and `links` (path -> target).
 
     This is the one reader of the format; the build writes the same keys, plus others
     this reader ignores.
@@ -340,7 +359,8 @@ def read_manifest(tree: Path) -> Manifest:
             raise ToolchainError(f"{loc}: files: {rel!r} is not a plain relative path")
         if not isinstance(digest, str) or not HEX64.fullmatch(digest):
             raise ToolchainError(f"{loc}: files: {rel}: sha256 is not 64 lowercase hex")
-    return Manifest(root=raw["root"], files=dict(files))
+    links = _read_links(raw.get("links", {}), files, loc)
+    return Manifest(root=raw["root"], files=dict(files), links=links)
 
 
 def _digest(handle: BinaryIO) -> str:
@@ -369,22 +389,36 @@ def hash_regular(path: Path) -> str:
         return _digest(handle)
 
 
-def _entry_difference(path: Path, rel: str, listed: dict[str, str]) -> str | None:
+def _link_difference(path: Path, rel: str, expected: str) -> str | None:
+    try:
+        found = os.readlink(path)
+    except OSError:
+        return f"{rel}: is not a symlink"
+    if found != expected:
+        return f"{rel}: link target is {found}, manifest {expected}"
+    return None
+
+
+def _entry_difference(path: Path, rel: str, manifest: Manifest) -> str | None:
     try:
         mode = path.lstat().st_mode
     except OSError as exc:
         return f"{rel}: cannot be examined: {exc.strerror}"
     if stat.S_ISLNK(mode):
+        if rel in manifest.links:
+            return _link_difference(path, rel, manifest.links[rel])
         return f"{rel}: is a symlink"
+    if rel in manifest.links:
+        return f"{rel}: is not a symlink"
     if not stat.S_ISREG(mode):
         return f"{rel}: is not a regular file"
-    if rel not in listed and rel != MANIFEST_NAME:
+    if rel not in manifest.files and rel != MANIFEST_NAME:
         return f"{rel}: is not in the manifest"
     return None
 
 
-def _unlisted(tree: Path, listed: dict[str, str]) -> str | None:
-    """First symlink, special file or unlisted regular file under the tree.
+def _unlisted(tree: Path, manifest: Manifest) -> str | None:
+    """First link, special file or file the manifest does not list, or lists differently.
 
     A directory that cannot be listed is a difference too: it could hold anything.
     """
@@ -398,18 +432,25 @@ def _unlisted(tree: Path, listed: dict[str, str]) -> str | None:
         dirnames.sort()
         base = Path(here)
         for name in dirnames:
-            if (base / name).is_symlink():
-                return f"{(base / name).relative_to(tree)}: is a symlink"
+            path = base / name
+            rel = str(path.relative_to(tree))
+            if path.is_symlink() or rel in manifest.links:
+                found = _entry_difference(path, rel, manifest)
+                if found is not None:
+                    return found
         for name in sorted(filenames):
             path = base / name
-            found = _entry_difference(path, str(path.relative_to(tree)), listed)
+            found = _entry_difference(path, str(path.relative_to(tree)), manifest)
             if found is not None:
                 return found
     return unreadable[0] if unreadable else None
 
 
-def _listed_difference(tree: Path, listed: dict[str, str]) -> str | None:
-    for rel, expected in sorted(listed.items()):
+def _listed_difference(tree: Path, manifest: Manifest) -> str | None:
+    for rel in sorted(manifest.links):
+        if not os.path.lexists(tree / rel):
+            return f"{rel}: missing"
+    for rel, expected in sorted(manifest.files.items()):
         path = tree / rel
         try:
             regular = stat.S_ISREG(path.lstat().st_mode)
@@ -432,10 +473,10 @@ def verify_tree(tree: Path) -> str | None:
         manifest = read_manifest(tree)
     except ToolchainError as exc:
         return str(exc)
-    return _unlisted(tree, manifest.files) or _listed_difference(tree, manifest.files)
+    return _unlisted(tree, manifest) or _listed_difference(tree, manifest)
 
 
-def _require_v433_tree(cache_root: Path) -> Path:
+def _require_v433_tree(cache_root: Path) -> tuple[Path, str]:
     tree = tree_dir(cache_root, V433)
     remedy = f"run make audit-toolchain TOOLCHAIN={V433}"
     if not tree.is_dir():
@@ -448,7 +489,7 @@ def _require_v433_tree(cache_root: Path) -> Path:
     root = tree / read_manifest(tree).root
     if not (root / "bin").is_dir():
         raise ToolchainError(f"{V433}: {root} has no bin/; {remedy}")
-    return root
+    return root, file_sha256(tree / MANIFEST_NAME)
 
 
 def preflight(
@@ -478,7 +519,8 @@ def preflight(
         builder=builder,
         clones=clones,
         dockerfile=dockerfile,
-        v4330_root=v4330,
+        v4330_root=v4330[0] if v4330 else None,
+        v4330_manifest_sha256=v4330[1] if v4330 else None,
     )
 
 
@@ -639,33 +681,67 @@ def check_facts(plan: Plan, facts: dict[str, Any]) -> None:
         raise ToolchainError(
             f"lean: githash {githash} differs from pin {plan.source.commit}"
         )
-    if not re.search(rf"version {re.escape(plan.version)}(?![0-9])", version):
+    if not re.search(rf"version {re.escape(plan.version)}(?=[,)\s]|$)", version):
         raise ToolchainError(
             f"lean: version {version!r} differs from pin {plan.version}"
         )
 
 
-def _manifest_files(tree: Path, root_rel: str) -> dict[str, str]:
-    """Every regular file under the root. A symlink or special file is left out on purpose:
-    verify_tree then reports it as unlisted, so the self-check refuses it."""
+def _link_leaves(rel: str, target: str, root_rel: str) -> bool:
+    """Whether a link's target, resolved lexically from the link's directory, is outside the root."""
+    if target.startswith("/") or "\x00" in target:
+        return True
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
+    return resolved != root_rel and not resolved.startswith(f"{root_rel}/")
+
+
+def _manifest_entries(
+    tree: Path, root_rel: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Regular files and symbolic links under the root, as (files, links).
+
+    A link must have a relative target that stays inside the root; anything else that is
+    not a regular file is left out on purpose, so the self-check refuses it as unlisted.
+    """
     files: dict[str, str] = {}
+    links: dict[str, str] = {}
     for here, dirnames, filenames in os.walk(tree / root_rel):
         dirnames.sort()
-        for name in sorted(filenames):
+        for name in sorted([*dirnames, *filenames]):
             path = Path(here) / name
-            if stat.S_ISREG(path.lstat().st_mode):
-                files[str(path.relative_to(tree))] = hash_regular(path)
-    return files
+            rel = str(path.relative_to(tree))
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                target = os.readlink(path)
+                if _link_leaves(rel, target, root_rel):
+                    raise ToolchainError(f"{rel}: link target {target} leaves the tree")
+                links[rel] = target
+            elif stat.S_ISREG(mode):
+                files[rel] = hash_regular(path)
+    return files, links
 
 
-def _v433_manifest_sha256(plan: Plan) -> str:
-    """The v4.33.0 tree's MANIFEST.json hash: the tree directory is above its recorded root."""
-    if plan.v4330_root is None:
-        raise ToolchainError(f"{plan.toolchain}: the plan has no {V433} tree")
-    for candidate in (plan.v4330_root, *plan.v4330_root.parents):
-        if (candidate / MANIFEST_NAME).is_file():
-            return file_sha256(candidate / MANIFEST_NAME)
-    raise ToolchainError(f"{V433}: no {MANIFEST_NAME} above {plan.v4330_root}")
+def _check_root(tree: Path, root_rel: str) -> None:
+    """The root and every directory above it must be real directories, never links."""
+    if not _relative(root_rel):
+        raise ToolchainError(f"manifest: root {root_rel!r} is not a relative path")
+    here = tree
+    for part in PurePosixPath(root_rel).parts:
+        here = here / part
+        try:
+            mode = here.lstat().st_mode
+        except OSError as exc:
+            raise ToolchainError(
+                f"manifest: root {root_rel!r}: {exc.strerror}"
+            ) from exc
+        if stat.S_ISLNK(mode):
+            raise ToolchainError(
+                f"manifest: root {root_rel!r}: {part} is a symbolic link"
+            )
+        if not stat.S_ISDIR(mode):
+            raise ToolchainError(
+                f"manifest: root {root_rel!r}: {part} is not a directory"
+            )
 
 
 def _commits(plan: Plan) -> dict[str, str]:
@@ -676,13 +752,12 @@ def write_manifest(
     tree_tmp: Path, root_rel: str, facts: dict[str, Any], plan: Plan
 ) -> str:
     """Write `<tree_tmp>/MANIFEST.json` (R8), self-check the tree, and return its sha256."""
-    if not _relative(root_rel) or not (tree_tmp / root_rel).is_dir():
-        raise ToolchainError(
-            f"manifest: root {root_rel!r} is not a directory in the tree"
-        )
+    _check_root(tree_tmp, root_rel)
+    files, links = _manifest_entries(tree_tmp, root_rel)
     document: dict[str, Any] = {
         "root": root_rel,
-        "files": _manifest_files(tree_tmp, root_rel),
+        "files": files,
+        "links": links,
         "image": plan.builder.image,
         "dockerfile_sha256": plan.builder.dockerfile_sha256,
         "packages_sha256": _fact(facts, "packages_sha256", str),
@@ -692,7 +767,9 @@ def write_manifest(
         "version": _fact(facts, "version", str),
     }
     if plan.version == CON_LECHE_VERSION:
-        document["v4330_manifest_sha256"] = _v433_manifest_sha256(plan)
+        if plan.v4330_manifest_sha256 is None:
+            raise ToolchainError(f"{plan.toolchain}: preflight verified no {V433} tree")
+        document["v4330_manifest_sha256"] = plan.v4330_manifest_sha256
     path = tree_tmp / MANIFEST_NAME
     path.write_text(
         json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -703,8 +780,12 @@ def write_manifest(
     return file_sha256(path)
 
 
-def install(tree_tmp: Path, final: Path) -> None:
-    """Move `tree_tmp` to `final`; an existing tree goes aside first and returns on failure."""
+def install(tree_tmp: Path, final: Path) -> Path | None:
+    """Move `tree_tmp` to `final`; an existing tree goes aside first and returns on failure.
+
+    Removing the aside copy afterwards is best effort: the new tree is already in place, so
+    a copy that cannot be removed is returned for the caller to report, never raised.
+    """
     aside = final.with_name(f"{final.name}.old-{os.getpid()}")
     final.parent.mkdir(parents=True, exist_ok=True)
     replaced = os.path.lexists(final)
@@ -716,5 +797,31 @@ def install(tree_tmp: Path, final: Path) -> None:
         if replaced:
             aside.rename(final)
         raise
-    if replaced:
-        shutil.rmtree(aside)
+    if replaced and remove_tree(aside):
+        return aside
+    return None
+
+
+def remove_tree(path: Path) -> list[str]:
+    """Remove a directory tree; return one `<path>: <reason>` per entry that could not go.
+
+    Written out rather than `shutil.rmtree(onexc=...)`: the type checker targets 3.11,
+    where only the deprecated `onerror` exists. Links are removed, never followed.
+    """
+    failures: list[str] = []
+
+    def remove(target: Path, remover: Callable[[Path], None]) -> None:
+        try:
+            remover(target)
+        except OSError as exc:
+            failures.append(f"{target}: {exc.strerror or exc}")
+
+    for here, dirnames, filenames in os.walk(path, topdown=False, onerror=None):
+        base = Path(here)
+        for name in filenames:
+            remove(base / name, Path.unlink)
+        for name in dirnames:
+            child = base / name
+            remove(child, Path.unlink if child.is_symlink() else Path.rmdir)
+    remove(path, Path.unlink if path.is_symlink() else Path.rmdir)
+    return failures

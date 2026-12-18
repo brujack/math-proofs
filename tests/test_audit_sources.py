@@ -435,5 +435,135 @@ class UncoveredLineTests(unittest.TestCase):
             sources.uncovered_line("import Mathlib\n", ["def a : Prop :="])
 
 
+class NamespacePathTests(unittest.TestCase):
+    """R14: the namespace path before a header, and the source-only context-line refusal."""
+
+    DEF = "def bealConjecture : Prop :="
+    THM = "theorem beal_conjecture : bealConjecture :="
+
+    DEEPMIND = (
+        "/-\nCopyright 2025\n-/\n"
+        "import FormalConjectures.Util.ProblemImports\n"
+        "\n/-!\n# Beal conjecture\n\n*Reference:* [Wikipedia](https://x)\n-/\n\n"
+        "namespace BealConjecture\n\n"
+        "def bealConjecture : Prop :=\n  True\n\n"
+        "/-- doc -/\n@[category research open, AMS 11]\n"
+        "theorem beal_conjecture : bealConjecture :=\n  by\n  sorry\n\n"
+        "end BealConjecture\n"
+    )
+    CHALLENGE = (
+        "/-\nCopyright\n-/\nimport Mathlib\n\nnamespace BealConjecture\n\n"
+        "def bealConjecture : Prop :=\n  True\n\n"
+        "theorem beal_conjecture : bealConjecture :=\n  sorry\n\n"
+        "end BealConjecture\n"
+    )
+
+    def test_deepmind_source_shape(self) -> None:
+        for header in (self.DEF, self.THM):
+            self.assertEqual(
+                sources.namespace_path(self.DEEPMIND, header, source=True),
+                ("BealConjecture",),
+            )
+
+    def test_challenge_shape(self) -> None:
+        for header in (self.DEF, self.THM):
+            self.assertEqual(
+                sources.namespace_path(self.CHALLENGE, header, source=False),
+                ("BealConjecture",),
+            )
+
+    def test_attack_pair_differs(self) -> None:
+        src = "import Lib\nnamespace Foo\ndef conj : Prop :=\n  p\ntheorem headline : conj := by\n  sorry\nend Foo\n"
+        chal = "import Lib\ndef conj : Prop :=\n  p\nnamespace Foo\ntheorem headline : conj := by\n  sorry\nend Foo\n"
+        self.assertEqual(
+            sources.namespace_path(src, "def conj : Prop :=", source=True), ("Foo",)
+        )
+        self.assertEqual(
+            sources.namespace_path(chal, "def conj : Prop :=", source=False), ()
+        )
+
+    def test_nested_push_and_pop(self) -> None:
+        text = "namespace A\nnamespace B\nend B\nnamespace C\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=False), ("A", "C")
+        )
+
+    def test_dotted_name_is_one_element(self) -> None:
+        text = "namespace A.B\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=False), ("A.B",)
+        )
+        split = "namespace A\nnamespace B\ndef x : Nat :=\n  1\n"
+        self.assertNotEqual(
+            sources.namespace_path(split, "def x : Nat :=", source=False), ("A.B",)
+        )
+
+    def test_mismatched_end_raises_with_line(self) -> None:
+        text = "namespace Foo\nend Bar\ndef x : Nat :=\n  1\n"
+        with self.assertRaises(sources.ContextError) as cm:
+            sources.namespace_path(text, "def x : Nat :=", source=False)
+        self.assertEqual(cm.exception.line, 2)
+        self.assertEqual(cm.exception.kind, "end Bar does not close namespace Foo")
+
+    def test_end_with_empty_stack(self) -> None:
+        text = "import X\nend Foo\ndef x : Nat :=\n  1\n"
+        with self.assertRaises(sources.ContextError) as cm:
+            sources.namespace_path(text, "def x : Nat :=", source=False)
+        self.assertEqual(cm.exception.line, 2)
+        self.assertEqual(cm.exception.kind, "end Foo does not close namespace nothing")
+
+    def test_bare_end_fails_closed(self) -> None:
+        text = "namespace Foo\nend\ndef x : Nat :=\n  1\n"
+        with self.assertRaises(sources.ContextError) as cm:
+            sources.namespace_path(text, "def x : Nat :=", source=False)
+        self.assertEqual(cm.exception.line, 2)
+        self.assertEqual(cm.exception.kind, "end does not close namespace Foo")
+        empty = "end\ndef x : Nat :=\n  1\n"
+        with self.assertRaises(sources.ContextError) as cm2:
+            sources.namespace_path(empty, "def x : Nat :=", source=False)
+        self.assertEqual(cm2.exception.kind, "end does not close namespace nothing")
+
+    def test_context_lines_refused_in_source(self) -> None:
+        for line in (
+            "open Nat",
+            "variable (n : Nat)",
+            "section",
+            "set_option autoImplicit true",
+            'local notation "x" => 1',
+            "noncomputable section",
+        ):
+            text = f"import X\n{line}\ndef x : Nat :=\n  1\n"
+            with self.subTest(line=line):
+                with self.assertRaises(sources.ContextError) as cm:
+                    sources.namespace_path(text, "def x : Nat :=", source=True)
+                self.assertEqual(cm.exception.line, 2)
+                self.assertEqual(cm.exception.kind, "context line")
+                self.assertEqual(
+                    sources.namespace_path(text, "def x : Nat :=", source=False), ()
+                )
+
+    def test_context_lines_after_header_ignored(self) -> None:
+        text = "import X\ndef x : Nat :=\n  1\nvariable (n : Nat)\nopen Nat\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+        )
+
+    def test_indented_lines_ignored(self) -> None:
+        text = "  namespace X\n  open Nat\n  end Y\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+        )
+
+    def test_doc_comment_line_with_context_word_fails_closed(self) -> None:
+        text = "/-!\nopen problem\n-/\nnamespace A\ndef x : Nat :=\n  1\n"
+        with self.assertRaises(sources.ContextError) as cm:
+            sources.namespace_path(text, "def x : Nat :=", source=True)
+        self.assertEqual((cm.exception.line, cm.exception.kind), (2, "context line"))
+
+    def test_block_error_propagates(self) -> None:
+        with self.assertRaises(sources.BlockError):
+            sources.namespace_path("import X\n", "def x : Nat :=", source=True)
+
+
 if __name__ == "__main__":
     unittest.main()

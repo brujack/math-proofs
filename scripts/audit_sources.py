@@ -218,16 +218,22 @@ def cut_block(text: str, header: str) -> str:
 COVERED_COMMAND = re.compile(r"(import|namespace|end) [A-Za-z_][A-Za-z0-9_.]*")
 
 
-def _licence_end(lines: Sequence[str]) -> int | None:
-    """Index of the closing `-/` of a licence comment opened by an exactly-`/-` line 1.
+def _licence_cover(lines: Sequence[str]) -> tuple[int, int | None]:
+    """`(covered, failing)`: leading lines the licence comment covers, and the line it fails at.
 
-    Returns -1 when there is no licence comment; None when it is malformed (no closing line)."""
+    A licence comment opens with an exactly-`/-` line 1 and closes at the first exactly-`-/`
+    line. No licence comment: `(0, None)`. No closing line: `(0, 1)`. An inner `/-` or `-/`
+    on a line between them: `(0, <that 1-based line>)`. Otherwise `(<closing index + 1>, None)`.
+    """
     if lines[0] != "/-":
-        return -1
-    for i in range(1, len(lines)):
-        if lines[i] == "-/":
-            return i
-    return None
+        return 0, None
+    close = next((i for i in range(1, len(lines)) if lines[i] == "-/"), None)
+    if close is None:
+        return 0, 1
+    for i in range(1, close):
+        if "/-" in lines[i] or "-/" in lines[i]:
+            return 0, i + 1
+    return close + 1, None
 
 
 def uncovered_line(text: str, headers: Sequence[str]) -> int | None:
@@ -244,20 +250,89 @@ def uncovered_line(text: str, headers: Sequence[str]) -> int | None:
     for header in headers:
         start, last = _block_span(text, header)
         covered[start:last] = [True] * (last - start)
-    licence_end = _licence_end(lines)
-    if licence_end is None:
-        return 1
-    if licence_end >= 0:
-        for i in range(1, licence_end):
-            if "/-" in lines[i] or "-/" in lines[i]:
-                return i + 1
-        covered[: licence_end + 1] = [True] * (licence_end + 1)
+    licence_lines, licence_failure = _licence_cover(lines)
+    if licence_failure is not None:
+        return licence_failure
+    covered[:licence_lines] = [True] * licence_lines
     for number, line in enumerate(lines, start=1):
         if covered[number - 1] or _is_blank(line):
             continue
         if COVERED_COMMAND.fullmatch(line) is None:
             return number
     return None
+
+
+class ContextError(Exception):
+    """A namespace or context refusal (R14): `line` is 1-based, `kind` the reason tail."""
+
+    def __init__(self, line: int, kind: str) -> None:
+        super().__init__(kind)
+        self.line = line
+        self.kind = kind
+
+
+# R14: first words of column-0 lines that change how a source block's names resolve.
+CONTEXT_WORDS = frozenset(
+    {
+        "open",
+        "variable",
+        "section",
+        "set_option",
+        "universe",
+        "notation",
+        "local",
+        "scoped",
+        "infix",
+        "infixl",
+        "infixr",
+        "prefix",
+        "postfix",
+        "macro",
+        "macro_rules",
+        "syntax",
+        "elab",
+        "attribute",
+        "export",
+        "omit",
+        "include",
+        "noncomputable",
+    }
+)
+NAMESPACE_LINE = re.compile(r"namespace ([A-Za-z_][A-Za-z0-9_.]*)")
+END_LINE = re.compile(r"end(?: ([A-Za-z_][A-Za-z0-9_.]*))?")
+
+
+def namespace_path(text: str, header: str, *, source: bool) -> tuple[str, ...]:
+    """R14: the namespaces open at the header's line, from column-0 lines before it.
+
+    `namespace X` appends X; `end X` pops it when X is the last name, else ContextError. A
+    bare `end` (no name) also raises, failing closed. A dotted `namespace A.B` is one element,
+    so it differs from `namespace A` + `namespace B`: the comparison then fails closed. With
+    `source` True, a column-0 line before the header whose first word is in CONTEXT_WORDS
+    raises ContextError("context line"); this includes a doc-comment line that happens to
+    start with such a word, which is the intended fail-closed behaviour. Challenge lines are
+    governed by R13, so `source` False skips that test. Indented lines never count. Splits on
+    "\\n" only. BlockError from the header propagates.
+    """
+    start, _ = _block_span(text, header)
+    stack: list[str] = []
+    for number, line in enumerate(text.split("\n")[:start], start=1):
+        opened = NAMESPACE_LINE.fullmatch(line)
+        if opened is not None:
+            stack.append(opened.group(1))
+            continue
+        closed = END_LINE.fullmatch(line)
+        if closed is not None:
+            name = closed.group(1)
+            if name is not None and stack and stack[-1] == name:
+                stack.pop()
+                continue
+            last = stack[-1] if stack else "nothing"
+            shown = "end" if name is None else f"end {name}"
+            raise ContextError(number, f"{shown} does not close namespace {last}")
+        if source and line.split(" ")[0] in CONTEXT_WORDS:
+            raise ContextError(number, "context line")
+    return tuple(stack)
 
 
 def first_difference(source_block: str, challenge_block: str) -> int | None:

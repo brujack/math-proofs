@@ -271,68 +271,147 @@ class ContextError(Exception):
         self.kind = kind
 
 
-# R14: first words of column-0 lines that change how a source block's names resolve.
-CONTEXT_WORDS = frozenset(
-    {
-        "open",
-        "variable",
-        "section",
-        "set_option",
-        "universe",
-        "notation",
-        "local",
-        "scoped",
-        "infix",
-        "infixl",
-        "infixr",
-        "prefix",
-        "postfix",
-        "macro",
-        "macro_rules",
-        "syntax",
-        "elab",
-        "attribute",
-        "export",
-        "omit",
-        "include",
-        "noncomputable",
-    }
-)
 NAMESPACE_LINE = re.compile(r"namespace ([A-Za-z_][A-Za-z0-9_.]*)")
 END_LINE = re.compile(r"end(?: ([A-Za-z_][A-Za-z0-9_.]*))?")
+IMPORT_LINE = re.compile(r"import [A-Za-z_][A-Za-z0-9_.]*")
 
 
-def namespace_path(text: str, header: str, *, source: bool) -> tuple[str, ...]:
-    """R14: the namespaces open at the header's line, from column-0 lines before it.
+def _close_namespace(stack: list[str], number: int, name: str | None) -> None:
+    """Pop `name` when it is the last namespace, else raise ContextError (R14)."""
+    if name is not None and stack and stack[-1] == name:
+        stack.pop()
+        return
+    last = stack[-1] if stack else "nothing"
+    shown = "end" if name is None else f"end {name}"
+    raise ContextError(number, f"{shown} does not close namespace {last}")
+
+
+def _apply_namespace_line(stack: list[str], number: int, line: str) -> bool:
+    """Apply a whole-line `namespace X` or `end [X]` to the stack; False for any other line."""
+    opened = NAMESPACE_LINE.fullmatch(line)
+    if opened is not None:
+        stack.append(opened.group(1))
+        return True
+    closed = END_LINE.fullmatch(line)
+    if closed is not None:
+        _close_namespace(stack, number, closed.group(1))
+        return True
+    return False
+
+
+class _SourceScan:
+    """R14: the allowlist walk over the source lines before a header.
+
+    Feed each line to `feed`; it raises ContextError for the first line the allowlist refuses
+    and keeps the namespace stack. `finish` rejects a comment span left open. Attribute lines
+    are held in `pending_attributes` until a non-trivial line shows they were not attached to
+    the header, which fails the earliest one.
+    """
+
+    def __init__(self, block_lines: set[int]) -> None:
+        self.stack: list[str] = []
+        self.block_lines = block_lines
+        self.comment_opener: int | None = None
+        self.pending_attributes: list[int] = []
+
+    def feed(self, number: int, line: str) -> None:
+        if self.comment_opener is not None:
+            self._comment_line(number, line, line)
+        elif number - 1 in self.block_lines:
+            self._non_trivial()
+        elif line.startswith("/-"):
+            self.comment_opener = number
+            self._comment_line(number, line, line[2:])
+        elif _is_blank(line):
+            return
+        elif line.startswith("@[") and line.rstrip(" ").endswith("]"):
+            self.pending_attributes.append(number)
+        else:
+            self._non_trivial()
+            self._plain_line(number, line)
+
+    def finish(self) -> None:
+        if self.comment_opener is not None:
+            raise ContextError(self.comment_opener, "unclosed comment")
+
+    def _comment_line(self, number: int, line: str, scanned: str) -> None:
+        """A line of a comment span: `scanned` is the part checked for a nested `/-`."""
+        if "/-" in scanned:
+            raise ContextError(number, "nested comment")
+        if line.rstrip(" ").endswith("-/"):
+            self.comment_opener = None
+
+    def _non_trivial(self) -> None:
+        """A line that is not blank, comment or attribute detaches every pending attribute."""
+        if self.pending_attributes:
+            raise ContextError(self.pending_attributes[0], "context line")
+
+    def _plain_line(self, number: int, line: str) -> None:
+        if _apply_namespace_line(self.stack, number, line):
+            return
+        if IMPORT_LINE.fullmatch(line) is None:
+            raise ContextError(number, "context line")
+
+
+def _source_namespace_path(
+    lines: Sequence[str], start: int, block_lines: set[int]
+) -> tuple[str, ...]:
+    scan = _SourceScan(block_lines)
+    for number, line in enumerate(lines[:start], start=1):
+        scan.feed(number, line)
+    scan.finish()
+    return tuple(scan.stack)
+
+
+def namespace_path(
+    text: str, header: str, *, source: bool, earlier: Sequence[str] = ()
+) -> tuple[str, ...]:
+    """R14: the namespaces open at the header's line, from the lines before it.
 
     `namespace X` appends X; `end X` pops it when X is the last name, else ContextError. A
-    bare `end` (no name) also raises, failing closed. A dotted `namespace A.B` is one element,
-    so it differs from `namespace A` + `namespace B`: the comparison then fails closed. With
-    `source` True, a column-0 line before the header whose first word is in CONTEXT_WORDS
-    raises ContextError("context line"); this includes a doc-comment line that happens to
-    start with such a word, which is the intended fail-closed behaviour. Challenge lines are
-    governed by R13, so `source` False skips that test. Indented lines never count. Splits on
-    "\\n" only. BlockError from the header propagates.
+    bare `end` also raises, failing closed. A dotted `namespace A.B` is one element, so it
+    differs from `namespace A` + `namespace B`: the comparison then fails closed. Splits on
+    "\\n" only. BlockError from the header or an `earlier` header propagates.
+
+    Challenge lines (`source` False) are governed by R13, so only the namespace lines count.
+    With `source` True every line before the header must be on the allowlist, else
+    ContextError(line, "context line"): blank; a comment span (opens at a line beginning
+    `/-`, closes at the first line whose text without trailing spaces ends in `-/`); a
+    whole-line `import`, `namespace` or `end`; a line of a block of `earlier` (R15 order: the
+    headers already compared); or an `@[...]` line followed up to the header only by
+    attributes, comment spans and blank lines. A `/-` inside a span raises "nested comment";
+    a span still open at the header raises "unclosed comment" at its opener. Namespace lines
+    inside a span are comment text and do not count.
     """
     start, _ = _block_span(text, header)
+    lines = text.split("\n")
+    if source:
+        block_lines: set[int] = set()
+        for earlier_header in earlier:
+            first, last = _block_span(text, earlier_header)
+            block_lines.update(range(first, last))
+        return _source_namespace_path(lines, start, block_lines)
     stack: list[str] = []
-    for number, line in enumerate(text.split("\n")[:start], start=1):
-        opened = NAMESPACE_LINE.fullmatch(line)
-        if opened is not None:
-            stack.append(opened.group(1))
-            continue
-        closed = END_LINE.fullmatch(line)
-        if closed is not None:
-            name = closed.group(1)
-            if name is not None and stack and stack[-1] == name:
-                stack.pop()
-                continue
-            last = stack[-1] if stack else "nothing"
-            shown = "end" if name is None else f"end {name}"
-            raise ContextError(number, f"{shown} does not close namespace {last}")
-        if source and line.split(" ")[0] in CONTEXT_WORDS:
-            raise ContextError(number, "context line")
+    for number, line in enumerate(lines[:start], start=1):
+        _apply_namespace_line(stack, number, line)
     return tuple(stack)
+
+
+def out_of_order(source: str, challenge: str, headers: Sequence[str]) -> str | None:
+    """R15: the first header, in source order, whose challenge block does not start later.
+
+    Headers are ordered by the line their block starts on in `source`; the first one whose
+    block starts no later in `challenge` than the previous header's block is returned, else
+    None. BlockError from either text propagates.
+    """
+    ordered = sorted(headers, key=lambda h: _block_span(source, h)[0])
+    previous = -1
+    for header in ordered:
+        start = _block_span(challenge, header)[0]
+        if start <= previous:
+            return header
+        previous = start
+    return None
 
 
 def first_difference(source_block: str, challenge_block: str) -> int | None:

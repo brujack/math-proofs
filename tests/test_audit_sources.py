@@ -459,11 +459,21 @@ class NamespacePathTests(unittest.TestCase):
     )
 
     def test_deepmind_source_shape(self) -> None:
-        for header in (self.DEF, self.THM):
-            self.assertEqual(
-                sources.namespace_path(self.DEEPMIND, header, source=True),
-                ("BealConjecture",),
-            )
+        self.assertEqual(
+            sources.namespace_path(self.DEEPMIND, self.DEF, source=True),
+            ("BealConjecture",),
+        )
+        self.assertEqual(
+            sources.namespace_path(
+                self.DEEPMIND, self.THM, source=True, earlier=(self.DEF,)
+            ),
+            ("BealConjecture",),
+        )
+
+    def test_theorem_without_earlier_fails_at_def_line(self) -> None:
+        with self.assertRaises(sources.ContextError) as cm:
+            sources.namespace_path(self.DEEPMIND, self.THM, source=True)
+        self.assertEqual((cm.exception.line, cm.exception.kind), (14, "context line"))
 
     def test_challenge_shape(self) -> None:
         for header in (self.DEF, self.THM):
@@ -523,6 +533,11 @@ class NamespacePathTests(unittest.TestCase):
             sources.namespace_path(empty, "def x : Nat :=", source=False)
         self.assertEqual(cm2.exception.kind, "end does not close namespace nothing")
 
+    def _refused(self, text: str, header: str = "def x : Nat :=", **kw: Any) -> Any:
+        with self.assertRaises(sources.ContextError) as cm:
+            sources.namespace_path(text, header, source=True, **kw)
+        return cm.exception.line, cm.exception.kind
+
     def test_context_lines_refused_in_source(self) -> None:
         for line in (
             "open Nat",
@@ -531,16 +546,91 @@ class NamespacePathTests(unittest.TestCase):
             "set_option autoImplicit true",
             'local notation "x" => 1',
             "noncomputable section",
+            "instance : Inhabited Nat := inferInstance",
+            "def max (a b : Nat) : Nat := a + b",
+            'scoped[NS] notation "x" => 1',
+            'notation3 "x" => 1',
+            "set_option x y in",
+            "namespace Foo -- the problem namespace",
+            "  namespace Foo",
+            "@[instance high] def addMax : Max Nat := inferInstance",
         ):
             text = f"import X\n{line}\ndef x : Nat :=\n  1\n"
             with self.subTest(line=line):
-                with self.assertRaises(sources.ContextError) as cm:
-                    sources.namespace_path(text, "def x : Nat :=", source=True)
-                self.assertEqual(cm.exception.line, 2)
-                self.assertEqual(cm.exception.kind, "context line")
+                self.assertEqual(self._refused(text), (2, "context line"))
                 self.assertEqual(
                     sources.namespace_path(text, "def x : Nat :=", source=False), ()
                 )
+
+    def test_namespace_lines_in_comment_ignored(self) -> None:
+        text = "/-\nnamespace Foo\n-/\n\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+        )
+
+    def test_earlier_block_lines_allowed(self) -> None:
+        text = "namespace Foo\ndef a : Nat :=\n  1\n\ndef x : Nat :=\n  2\n"
+        self.assertEqual(
+            sources.namespace_path(
+                text, "def x : Nat :=", source=True, earlier=("def a : Nat :=",)
+            ),
+            ("Foo",),
+        )
+        self.assertEqual(self._refused(text), (2, "context line"))
+
+    def test_attribute_directly_before_header(self) -> None:
+        text = "@[simp]\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+        )
+
+    def test_attribute_then_blank_and_doc_then_header(self) -> None:
+        text = "@[simp]\n\n/-- doc -/\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+        )
+
+    def test_attribute_followed_by_declaration_line(self) -> None:
+        text = "@[simp]\ndef y : Nat := 1\ndef x : Nat :=\n  1\n"
+        self.assertEqual(self._refused(text), (1, "context line"))
+
+    def test_attribute_followed_by_earlier_block_line(self) -> None:
+        text = "@[simp]\ndef a : Nat :=\n  1\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            self._refused(text, earlier=("def a : Nat :=",)), (1, "context line")
+        )
+
+    def test_attribute_without_closing_bracket(self) -> None:
+        text = "@[simp\ndef x : Nat :=\n  1\n"
+        self.assertEqual(self._refused(text), (1, "context line"))
+
+    def test_nested_comment(self) -> None:
+        text = "/- a /- b -/ -/\ndef x : Nat :=\n  1\n"
+        self.assertEqual(self._refused(text), (1, "nested comment"))
+        later = "/-\nfoo\n a /- b\n-/\ndef x : Nat :=\n  1\n"
+        self.assertEqual(self._refused(later), (3, "nested comment"))
+
+    def test_unclosed_comment(self) -> None:
+        text = "import X\n/- never closed\nmore\ndef x : Nat :=\n  1\n"
+        self.assertEqual(self._refused(text), (2, "unclosed comment"))
+
+    def test_comment_closing_on_line_before_header(self) -> None:
+        text = "/-\nx\n-/\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+        )
+
+    def test_header_on_line_one(self) -> None:
+        text = "def x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+        )
+
+    def test_mismatched_end_in_source(self) -> None:
+        text = "namespace Foo\nend Bar\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            self._refused(text), (2, "end Bar does not close namespace Foo")
+        )
 
     def test_context_lines_after_header_ignored(self) -> None:
         text = "import X\ndef x : Nat :=\n  1\nvariable (n : Nat)\nopen Nat\n"
@@ -548,21 +638,55 @@ class NamespacePathTests(unittest.TestCase):
             sources.namespace_path(text, "def x : Nat :=", source=True), ()
         )
 
-    def test_indented_lines_ignored(self) -> None:
+    def test_indented_lines_ignored_in_challenge(self) -> None:
         text = "  namespace X\n  open Nat\n  end Y\ndef x : Nat :=\n  1\n"
         self.assertEqual(
-            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+            sources.namespace_path(text, "def x : Nat :=", source=False), ()
         )
 
-    def test_doc_comment_line_with_context_word_fails_closed(self) -> None:
+    def test_comment_content_with_context_word_ignored(self) -> None:
         text = "/-!\nopen problem\n-/\nnamespace A\ndef x : Nat :=\n  1\n"
-        with self.assertRaises(sources.ContextError) as cm:
-            sources.namespace_path(text, "def x : Nat :=", source=True)
-        self.assertEqual((cm.exception.line, cm.exception.kind), (2, "context line"))
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ("A",)
+        )
 
     def test_block_error_propagates(self) -> None:
         with self.assertRaises(sources.BlockError):
             sources.namespace_path("import X\n", "def x : Nat :=", source=True)
+
+
+class OutOfOrderTests(unittest.TestCase):
+    """R15: blocks must keep their source order in the challenge."""
+
+    A = "def max (a b : Nat) : Nat := a + b"
+    B = "def P : Prop := max 1 1 = 2"
+    C = "def Q : Prop := True"
+    SRC = f"namespace Foo\n\n{A}\n\n{B}\n\n{C}\n"
+
+    def test_same_order(self) -> None:
+        chal = f"namespace Foo\n\n{self.A}\n\n{self.B}\n\n{self.C}\n"
+        self.assertIsNone(
+            sources.out_of_order(self.SRC, chal, [self.A, self.B, self.C])
+        )
+
+    def test_swapped_pair(self) -> None:
+        chal = f"namespace Foo\n\n{self.B}\n\n{self.A}\n"
+        src = f"namespace Foo\n\n{self.A}\n\n{self.B}\n"
+        self.assertEqual(sources.out_of_order(src, chal, [self.B, self.A]), self.B)
+
+    def test_one_of_three_out_of_place(self) -> None:
+        chal = f"{self.A}\n\n{self.C}\n\n{self.B}\n"
+        self.assertEqual(
+            sources.out_of_order(self.SRC, chal, [self.C, self.A, self.B]), self.C
+        )
+
+    def test_single_header_and_empty(self) -> None:
+        self.assertIsNone(sources.out_of_order(self.SRC, self.SRC, [self.A]))
+        self.assertIsNone(sources.out_of_order(self.SRC, self.SRC, []))
+
+    def test_block_error_propagates(self) -> None:
+        with self.assertRaises(sources.BlockError):
+            sources.out_of_order(self.SRC, f"{self.A}\n", [self.A, self.B])
 
 
 if __name__ == "__main__":

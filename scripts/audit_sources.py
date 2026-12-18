@@ -278,7 +278,10 @@ class ContextError(Exception):
 NAMESPACE_LINE = re.compile(r"namespace ([A-Za-z_][A-Za-z0-9_.]*)")
 END_LINE = re.compile(r"end(?: ([A-Za-z_][A-Za-z0-9_.]*))?")
 IMPORT_LINE = re.compile(r"import [A-Za-z_][A-Za-z0-9_.]*")
-ATTRIBUTE_LINE = re.compile(r'@\[[^\]"\'/-]*\]')
+# Only formal-conjectures metadata (`category`, `AMS`): any other attribute, such as
+# `@[irreducible]` or `@[instance]`, can change how a compared block elaborates.
+_METADATA_ITEM = r"(?:category [A-Za-z_]+(?: [A-Za-z_]+)?|AMS(?: [0-9]+)+)"
+ATTRIBUTE_LINE = re.compile(rf"@\[{_METADATA_ITEM}(?:, {_METADATA_ITEM})*\]")
 
 
 def _close_namespace(stack: list[str], number: int, name: str | None) -> None:
@@ -397,7 +400,7 @@ def namespace_path(
     `/-`, closes at the first line whose text without trailing spaces ends in `-/`, starting
     after the opener token (`/-`, `/--`, `/-!`) on the opener line; any other `-/` raises "comment close mid-line"); a
     whole-line `import`, `namespace` or `end`; a line of a block of `earlier` (R15 order: the
-    headers already compared); or an attribute line (fully `@[` to the first `]`, no quote, slash or hyphen inside) followed up to the header only by
+    headers already compared); or an attribute line (only `category` and `AMS` items, comma-separated) followed up to the header only by
     attributes, comment spans and blank lines. A `/-` inside a span raises "nested comment";
     a span still open at the header raises "unclosed comment" at its opener. Namespace lines
     inside a span are comment text and do not count.

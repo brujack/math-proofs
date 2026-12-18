@@ -21,6 +21,34 @@ _spec.loader.exec_module(sources)
 
 COMMIT = "a" * 40
 DIGEST = "b" * 64
+# R14: the formal-conjectures metadata shapes a source may carry before a header.
+ALLOWED_ATTRIBUTES = (
+    "@[category research open, AMS 11]",
+    "@[category high_school, AMS 11]",
+    "@[category API, AMS 11 12]",
+    "@[AMS 11, category research solved]",
+    "@[category test]",
+    "@[AMS 11 12]",
+)
+# R14: any other attribute may change how a compared block elaborates.
+REFUSED_ATTRIBUTES = (
+    "@[simp]",
+    "@[irreducible]",
+    "@[reducible]",
+    "@[instance]",
+    "@[to_dual (attr := simp)]",
+    "@[question]",
+    "@[category research open, question, AMS 11]",
+    "@[simp, category API, AMS 11]",
+    "@[category research open, AMS 11, simp]",
+    "@[category]",
+    "@[AMS]",
+    "@[AMS x]",
+    "@[category API,AMS 11]",
+    "@[category  API]",
+    "@[category research open extra, AMS 11]",
+    "@[]",
+)
 
 
 class Boom(Exception):
@@ -581,7 +609,7 @@ class NamespacePathTests(unittest.TestCase):
         self.assertEqual(sources.namespace_path(chal, header, source=False), ())
 
     def test_attribute_shape(self) -> None:
-        for line in ("@[category research open, AMS 11]", "@[to_dual (attr := simp)]"):
+        for line in ALLOWED_ATTRIBUTES:
             text = f"{line}\ndef x : Nat :=\n  1\n"
             with self.subTest(line=line):
                 self.assertEqual(
@@ -627,12 +655,22 @@ class NamespacePathTests(unittest.TestCase):
                 self.assertEqual(sources.namespace_path(text, header, source=True), ())
 
     def test_attribute_shapes_allowed(self) -> None:
-        for line in ("@[category research open, AMS 11]", "@[to_dual (attr := simp)]"):
+        for line in ALLOWED_ATTRIBUTES:
             with self.subTest(line=line):
                 text = f"{line}\ndef x : Nat :=\n  1\n"
                 self.assertEqual(
                     sources.namespace_path(text, "def x : Nat :=", source=True), ()
                 )
+
+    def test_attribute_other_than_category_or_ams_refused(self) -> None:
+        for line in REFUSED_ATTRIBUTES:
+            with self.subTest(line=line):
+                text = f"{line}\ndef x : Nat :=\n  1\n"
+                self.assertEqual(self._refused(text), (1, "context line"))
+
+    def test_statement_shaping_attribute_cannot_be_dropped(self) -> None:
+        src = "@[irreducible]\ndef foo : Nat := 1\n"
+        self.assertEqual(self._refused(src, "def foo : Nat := 1"), (1, "context line"))
 
     def test_attribute_with_quote_slash_or_hyphen_refused(self) -> None:
         for line in ('@[deprecated "x"]', '@[deprecated "]', "@[a-b]", "@[x /]"):
@@ -665,23 +703,23 @@ class NamespacePathTests(unittest.TestCase):
         self.assertEqual(self._refused(text), (2, "context line"))
 
     def test_attribute_directly_before_header(self) -> None:
-        text = "@[simp]\ndef x : Nat :=\n  1\n"
+        text = "@[category API, AMS 11]\ndef x : Nat :=\n  1\n"
         self.assertEqual(
             sources.namespace_path(text, "def x : Nat :=", source=True), ()
         )
 
     def test_attribute_then_blank_and_doc_then_header(self) -> None:
-        text = "@[simp]\n\n/-- doc -/\ndef x : Nat :=\n  1\n"
+        text = "@[category API, AMS 11]\n\n/-- doc -/\ndef x : Nat :=\n  1\n"
         self.assertEqual(
             sources.namespace_path(text, "def x : Nat :=", source=True), ()
         )
 
     def test_attribute_followed_by_declaration_line(self) -> None:
-        text = "@[simp]\ndef y : Nat := 1\ndef x : Nat :=\n  1\n"
+        text = "@[category API, AMS 11]\ndef y : Nat := 1\ndef x : Nat :=\n  1\n"
         self.assertEqual(self._refused(text), (1, "context line"))
 
     def test_attribute_followed_by_earlier_block_line(self) -> None:
-        text = "@[simp]\ndef a : Nat :=\n  1\ndef x : Nat :=\n  1\n"
+        text = "@[category API, AMS 11]\ndef a : Nat :=\n  1\ndef x : Nat :=\n  1\n"
         self.assertEqual(
             self._refused(text, earlier=("def a : Nat :=",)), (1, "context line")
         )

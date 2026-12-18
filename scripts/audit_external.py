@@ -3,9 +3,10 @@
 Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
 `audits/tools.json`), parse Lean module headers, compute the solution closure, build
 the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
-(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C13 and the runner
-that sequences them and writes `results.json`, `--pins` (S0, fetch and closure only) and
-`--record` (publish a finished run into `docs/audits/`). Standard library only (R24).
+(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C14 and the runner
+that sequences them and writes `results.json`, `--pins` (S0, the fetches and the closure
+only) and `--record` (publish a finished run into `docs/audits/`). Standard library only
+(R24).
 
 Exit codes of `main` (R1): 0 pass, 1 fail or a `--checks` subset, 2 invalid input or
 usage, 3 error. `--partial` only validates a partial `audit.json`.
@@ -3422,7 +3423,7 @@ SOURCES_REL = "scripts/audit_sources.py"
 
 
 def plan_checks(requested: set[str] | None) -> list[str]:
-    """The checks to run, in order: S0 and C1 to C4 always, then what each requested one needs."""
+    """The checks to run, in order: S0, C1, C14 and C2 to C4 always, then what each requested one needs."""
     if requested is None:
         return list(CHECKS)
     unknown = sorted(requested - set(CHECKS))
@@ -4030,7 +4031,7 @@ def _pin_lines(ctx: Ctx) -> list[str]:
 
 
 def pins(ctx: Ctx) -> int:
-    """S0, the fetch and the closure only (R22); print the pins, draft missing targets."""
+    """S0, the fetches (audited repo and statement sources) and the closure only (R22)."""
     try:
         _pins_s0(ctx)
         fetch_src(ctx)

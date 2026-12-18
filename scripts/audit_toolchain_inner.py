@@ -282,7 +282,7 @@ def ldd_text(elf: Path) -> str | None:
         )
     except OSError as exc:
         raise StepError(f"bundle_libraries: cannot run ldd: {exc}") from exc
-    if any(notice in done.stdout for notice in NOT_DYNAMIC):
+    if any(line.strip() in NOT_DYNAMIC for line in done.stdout.splitlines()):
         return None
     if done.returncode != 0:
         raise StepError(
@@ -412,6 +412,7 @@ def fetch(job: Job, layout: Layout) -> None:
         run(
             "fetch",
             ["cargo", "fetch", "--locked", "--manifest-path", str(manifest)],
+            cwd=manifest.parent,
             env=env,
         )
 

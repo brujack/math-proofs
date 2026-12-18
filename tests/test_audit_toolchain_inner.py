@@ -296,6 +296,16 @@ class BundleTests(FakeToolCase):
         inner.bundle_libraries(self.root)
         self.assertFalse(any("libInit.so" in a for a in self.patch_calls()))
 
+    def test_library_path_containing_the_static_phrase_is_still_bundled(self) -> None:
+        odd = self.tmp / "statically linked"
+        odd.mkdir()
+        (odd / "libodd.so.1").write_bytes(ELF)
+        self.ldd("app", f"libodd.so.1 => {odd}/libodd.so.1 (0x1)")
+        self.ldd("libodd.so.1", "libc.so.6 => /lib/libc.so.6 (0x2)")
+        inner.bundle_libraries(self.root)
+        self.assertTrue((self.root / "lib" / "bundled" / "libodd.so.1").is_file())
+        self.assertTrue(any(a.endswith("/bin/app") for a in self.patch_calls()))
+
     def test_symlinked_elf_is_not_patched(self) -> None:
         (self.root / "bin" / "app-link").symlink_to("app")
         self.ldd("app-link", "libc.so.6 => /lib/libc.so.6 (0x9)")
@@ -507,6 +517,7 @@ class FetchAndMainTests(FakeToolCase):
             [("cargo", f"fetch --locked --manifest-path {self.inp}/leangz/Cargo.toml")],
         )
         self.assertFalse((self.work / "src").exists())
+        self.assertEqual([c for _, c, _, _ in self.calls()], [f"{self.inp}/leangz"])
 
     def test_fetch_for_v4360_adds_nanoda_and_con_ron(self) -> None:
         self.make_clones("leangz", "nanoda", "con-ron")
@@ -514,6 +525,10 @@ class FetchAndMainTests(FakeToolCase):
         self.assertEqual(
             [a.rsplit(" ", 1)[1] for _, _, _, a in self.calls()],
             [f"{self.inp}/{n}/Cargo.toml" for n in ("leangz", "nanoda", "con-ron")],
+        )
+        self.assertEqual(
+            [c for _, c, _, _ in self.calls()],
+            [f"{self.inp}/{n}" for n in ("leangz", "nanoda", "con-ron")],
         )
 
     def test_fetch_missing_leangz_fails(self) -> None:
@@ -543,12 +558,13 @@ class FetchAndMainTests(FakeToolCase):
         git_vars = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
         with mock.patch.dict(os.environ, dict.fromkeys(git_vars, "x")):
             inner.fetch(make_job("4.33.0", ()), self.layout)
-        names = {
-            line.split("=", 1)[0]
+        env = dict(
+            line.split("=", 1)
             for line in Path(f"{self.log}.env").read_text(encoding="utf-8").splitlines()
-        }
-        self.assertIn("CARGO_HOME", names)
-        self.assertEqual(names & set(git_vars), set())
+            if "=" in line
+        )
+        self.assertEqual(env["CARGO_HOME"], str(self.work / "cargo"))
+        self.assertEqual(set(env) & set(git_vars), set())
 
     def write_job(self, **overrides: object) -> Path:
         job = {

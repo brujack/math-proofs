@@ -1,7 +1,8 @@
 # External proof audit: checking a statement against an independent source
 
 - **Date:** 2026-12-17
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2026-12-17, operator: "C14 is good"
 - **Related:** `docs/superpowers/specs/2026-12-16-external-proof-audit-design.md` (the audit tool, its checks S0 and C1 to C13), ADR-0007 (the audit sandbox and publication policy)
 
 ## Problem
@@ -188,17 +189,17 @@ Report: [round1.md](2026-12-17-audit-statement-source-design.external-review/rou
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | `definition` became `definitions`, a list; R11 carries `def bealConjecture : Prop :=` and `theorem beal_conjecture : bealConjecture :=`, so the audited theorem's line is compared too (operator chose the two-header list, 2026-12-17) | unjudged | |
-| F1.2 | Fixed | R2: `audit-pins` fetches each source and prints `source <index> sha256 <digest>` and runs neither C1 nor C14; R1 accepts the `<64 hex>` placeholder only in a partial config; R3 no longer mentions `audit-pins` | unjudged | |
-| F1.3 | Fixed | R5: exit 1 is `fail`, any other non-zero exit is `error` with git's first stderr line; R6 the same for `git log`; Testing adds the missing-`origin/HEAD` and missing-object cases expecting `error` | unjudged | |
-| F1.4 | Fixed | R1: a source `repo` must fully match `https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?`; Testing adds `https://github.com@evil.example/o/n` as a setup error | unjudged | |
-| F1.5 | Fixed | R9: C14 writes `repo`, `commit`, `path`, committer and dates into `results.json`; R10: the renderer links only from those fields after validation, never from master's `audit.json` | unjudged | |
-| F1.6 | Fixed | R7 states the join (`\n`, no trailing newline); R8 states `<n>` for a prefix block | unjudged | |
-| F1.7 | Fixed | V2's scratch config re-pins `sha256` to each edited copy | unjudged | |
-| F1.8 | Fixed | R10: the record re-hashes the copy against `sha256` and the page links it as `archived copy`, the reader if the source changes or disappears | unjudged | |
-| F1.9 | Fixed | R2: the clone is sparse to the directory of `path` | unjudged | |
-| F1.10 | Fixed | R9 names `%cn` | unjudged | |
-| F1.11 | Fixed | Design, "What C14 proves": a C14 `fail` counts toward the verdict, so a third-party history rewrite turns the audit `fail` until the pin is updated | unjudged | |
+| F1.1 | Fixed | `definition` became `definitions`, a list; R11 carries `def bealConjecture : Prop :=` and `theorem beal_conjecture : bealConjecture :=`, so the audited theorem's line is compared too (operator chose the two-header list, 2026-12-17) | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.2 | Fixed | R2: `audit-pins` fetches each source and prints `source <index> sha256 <digest>` and runs neither C1 nor C14; R1 accepts the `<64 hex>` placeholder only in a partial config; R3 no longer mentions `audit-pins` | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.3 | Fixed | R5: exit 1 is `fail`, any other non-zero exit is `error` with git's first stderr line; R6 the same for `git log`; Testing adds the missing-`origin/HEAD` and missing-object cases expecting `error` | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.4 | Fixed | R1: a source `repo` must fully match `https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?`; Testing adds `https://github.com@evil.example/o/n` as a setup error | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.5 | Fixed | R9: C14 writes `repo`, `commit`, `path`, committer and dates into `results.json`; R10: the renderer links only from those fields after validation, never from master's `audit.json` | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.6 | Fixed | R7 states the join (`\n`, no trailing newline); R8 states `<n>` for a prefix block | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.7 | Fixed | V2's scratch config re-pins `sha256` to each edited copy | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.8 | Fixed | R10: the record re-hashes the copy against `sha256` and the page links it as `archived copy`, the reader if the source changes or disappears | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.9 | Fixed | R2: the clone is sparse to the directory of `path` | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.10 | Fixed | R9 names `%cn` | unjudged || operator, 2026-12-17: "C14 is good" |
+| F1.11 | Fixed | Design, "What C14 proves": a C14 `fail` counts toward the verdict, so a third-party history rewrite turns the audit `fail` until the pin is updated | unjudged || operator, 2026-12-17: "C14 is good" |
 
 Stopped: reviewer recommended stopping in round 1
 

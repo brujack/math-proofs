@@ -924,7 +924,14 @@ class JudgeSourcePassTests(JudgeCase):
         )
 
     def test_one_header_counts_one_declaration(self) -> None:
-        self.assertIn("(1 declarations)", self.judge(headers=(H1,)).detail)
+        verdict = self.judge(headers=(H1,))
+        self.assertEqual(verdict.status, "pass")
+        self.assertEqual(
+            verdict.detail,
+            "statement text identical to google-deepmind/formal-conjectures @ "
+            f"{self.src_commit[:8]} (1 declarations), committed 2025-08-29 by "
+            "GitHub, before the audited commit (2025-08-29)",
+        )
 
 
 class JudgeSourceHashTests(JudgeCase):
@@ -1002,11 +1009,23 @@ class JudgeSourceOrderTests(JudgeCase):
     def test_equal_instants_fail(self) -> None:
         late = self.commit(self.src_clone, "2025-08-29T07:46:00+00:00", "GitHub")
         self.set_origin_head(self.src_clone, late)
-        self.assertEqual(self.judge(commit=late).status, "fail")
+        self.assertVerdict(
+            self.judge(commit=late),
+            "fail",
+            f"{PATH}: committed 2025-08-29 is not before the audited commit 2025-08-29",
+        )
 
     def test_date_is_utc_not_the_committer_offset(self) -> None:
         # 2025-08-29T07:46Z written at -08:00 is 08-28; the UTC date is 08-29
-        self.assertIn("audited commit (2025-08-29)", self.judge().detail)
+        verdict = self.judge()
+        self.assertEqual(verdict.status, "pass")
+        self.assertEqual(
+            verdict.detail,
+            "statement text identical to google-deepmind/formal-conjectures @ "
+            f"{self.src_commit[:8]} (2 declarations), committed 2025-08-29 by "
+            "GitHub, before the audited commit (2025-08-29)",
+        )
+        self.assertEqual(verdict.fields["audited_committed"], "2025-08-29")
 
     def test_log_failure_is_error(self) -> None:
         def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
@@ -1014,7 +1033,49 @@ class JudgeSourceOrderTests(JudgeCase):
                 return 128, "", "fatal: bad object\nmore"
             return real_git(dest, args)
 
-        self.assertVerdict(self.judge(git=fake), "error", "fatal: bad object")
+        self.assertVerdict(
+            self.judge(git=fake),
+            "error",
+            f"{PATH}: git log exited 128: fatal: bad object",
+        )
+
+    def test_log_failure_with_empty_stderr_still_has_a_reason(self) -> None:
+        def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+            if args[0] == "log":
+                return 128, "", ""
+            return real_git(dest, args)
+
+        self.assertVerdict(
+            self.judge(git=fake), "error", f"{PATH}: git log exited 128: "
+        )
+
+    def test_committer_time_out_of_range_is_error(self) -> None:
+        def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+            if args[0] == "log":
+                return 0, "999999999999\nName\n", ""
+            return real_git(dest, args)
+
+        self.assertVerdict(
+            self.judge(git=fake),
+            "error",
+            f"{PATH}: committer time 999999999999 out of range",
+        )
+
+    def test_audited_committer_time_out_of_range_is_error(self) -> None:
+        calls: list[str] = []
+
+        def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+            if args[0] == "log":
+                calls.append(args[-1])
+                if len(calls) == 2:
+                    return 0, "999999999999\nName\n", ""
+            return real_git(dest, args)
+
+        self.assertVerdict(
+            self.judge(git=fake),
+            "error",
+            f"{PATH}: committer time 999999999999 out of range",
+        )
 
     def test_unparsable_log_output_is_error(self) -> None:
         def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
@@ -1022,7 +1083,11 @@ class JudgeSourceOrderTests(JudgeCase):
                 return 0, "not-a-number\nName\n", ""
             return real_git(dest, args)
 
-        self.assertEqual(self.judge(git=fake).status, "error")
+        self.assertVerdict(
+            self.judge(git=fake),
+            "error",
+            f"{PATH}: git log gave no committer time for {self.src_commit[:8]}",
+        )
 
 
 class JudgeSourceBlockTests(JudgeCase):
@@ -1097,6 +1162,33 @@ class JudgeSourceBlockTests(JudgeCase):
         )
         self.assertVerdict(verdict, "fail", "A.lean: not valid UTF-8")
 
+    def test_invalid_utf8_challenge_fails(self) -> None:
+        source_file = self.tmp / "ok.lean"
+        source_file.write_bytes(SOURCE_TEXT.encode())
+        src = sources.StatementSource(
+            repo="https://github.com/o/n",
+            commit=self.src_commit,
+            path="A.lean",
+            sha256=sha256(SOURCE_TEXT),
+            definitions=(H1,),
+            comparator="Beal",
+        )
+        challenge_file = self.tmp / "c.lean"
+        challenge_file.write_bytes(b"\xff\xfe")
+        verdict = sources.judge_source(
+            0,
+            src,
+            source_file=source_file,
+            source_clone=self.src_clone,
+            audited_clone=self.aud_clone,
+            audited_commit=self.aud_commit,
+            challenge_file=challenge_file,
+            challenge_rel=CHALLENGE_REL,
+            challenge_sha256=hashlib.sha256(b"\xff\xfe").hexdigest(),
+            git=real_git,
+        )
+        self.assertVerdict(verdict, "fail", f"{CHALLENGE_REL}: not valid UTF-8")
+
 
 class JudgeSourceStructureTests(JudgeCase):
     def test_swapped_blocks_are_out_of_source_order(self) -> None:
@@ -1163,8 +1255,11 @@ class JudgeSourceStatusTests(JudgeCase):
     def test_first_failure_wins_per_entry_order(self) -> None:
         # source hash is judged before ancestry: a wrong pin never reaches git
         verdict = self.judge(pinned_source="0" * 64, commit="e" * 40)
-        self.assertEqual(verdict.status, "fail")
-        self.assertIn("sha256 mismatch", verdict.reason)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{PATH}: sha256 mismatch: expected {'0' * 64}, got {sha256(SOURCE_TEXT)}",
+        )
 
 
 if __name__ == "__main__":

@@ -1841,10 +1841,10 @@ def _c14_outcome(ctx: Ctx) -> tuple[str, str, list[dict[str, str]]]:
     status = _worst([v.status for v in verdicts])
     if status != "pass":
         reasons = [v.reason for v in verdicts if v.status == status]
-        return status, "; ".join(reasons), fields
+        return status, "; ".join(dict.fromkeys(reasons)), fields
     stray = _coverage_failures(ctx)
     if stray:
-        return "fail", "; ".join(stray[i] for i in sorted(stray)), fields
+        return "fail", "; ".join(dict.fromkeys(stray[i] for i in sorted(stray))), fields
     return "pass", "\n".join(v.detail for v in verdicts), fields
 
 
@@ -2295,6 +2295,11 @@ def _require_exit_zero(proc: Proc, what: str) -> None:
         raise SetupError(f"{what}: exited {proc.rc}: {proc.err.strip()[-300:]}")
 
 
+def _reason_of(check: tuple[str, str], exc: Exception) -> str:
+    """The exception's message; an empty one is named (R18), since `_finish` maps "" to pass."""
+    return str(exc) or f"{check[0]}: {type(exc).__name__} without a message"
+
+
 def _run_check(
     ctx: Ctx,
     check: tuple[str, str],
@@ -2311,9 +2316,9 @@ def _run_check(
         finally:
             log = evidence.write(ctx, check[0])
     except (ToolError, MeasurementError, OSError) as exc:
-        reason, status = str(exc), "error"
+        reason, status = _reason_of(check, exc), "error"
     except SetupError as exc:
-        reason = str(exc)
+        reason = _reason_of(check, exc)
     result = _finish(check, started, reason, counts, status)
     result.detail = detail or reason
     result.log = log

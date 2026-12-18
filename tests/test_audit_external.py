@@ -23,7 +23,7 @@ import tempfile
 import time
 import types
 import unittest
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest import mock
@@ -2668,8 +2668,12 @@ class CheckC14Tests(RealGitCase):
         self.assertEqual(result.detail, result.reason)
 
     def test_a_missing_origin_head_is_error_not_fail(self) -> None:
-        result = audit_external.check_c14(self.c14_ctx(self.add_source(on_main=False)))
+        src = self.add_source(on_main=False)
+        result = audit_external.check_c14(self.c14_ctx(src))
+        prefix = f"{src.path}: cannot check ancestry: "
         self.assertEqual(result.status, "error")
+        self.assertTrue(result.reason.startswith(prefix), result.reason)
+        self.assertGreater(len(result.reason), len(prefix))
 
     def test_a_commit_off_the_default_branch_is_fail(self) -> None:
         src = self.add_source()
@@ -2679,7 +2683,11 @@ class CheckC14Tests(RealGitCase):
         side_src = dataclasses.replace(src, commit=side)
         result = audit_external.check_c14(self.c14_ctx(side_src))
         self.assertEqual(result.status, "fail")
-        self.assertIn("is not on the default branch of", result.reason)
+        self.assertEqual(
+            result.reason,
+            f"{src.path}: {side[:8]} is not on the default branch of "
+            "google-deepmind/formal-conjectures",
+        )
 
     def test_error_outranks_fail_over_entries(self) -> None:
         failing = self.add_source(pin="0" * 64)
@@ -2693,7 +2701,11 @@ class CheckC14Tests(RealGitCase):
         bad = self.add_source(C14_ONLY_H2, pin="0" * 64, definitions=(C14_H2,))
         result = audit_external.check_c14(self.c14_ctx(good, bad))
         self.assertEqual(result.status, "fail")
-        self.assertIn("sha256 mismatch", result.reason)
+        self.assertEqual(
+            result.reason,
+            f"{bad.path}: sha256 mismatch: expected {'0' * 64}, "
+            f"got {_sha(C14_ONLY_H2)}",
+        )
 
     def test_challenge_rehash_mismatch_fails(self) -> None:
         src = self.add_source()
@@ -2702,7 +2714,11 @@ class CheckC14Tests(RealGitCase):
         )
         result = audit_external.check_c14(ctx)
         self.assertEqual(result.status, "fail")
-        self.assertIn(f"{C14_REL}: sha256 mismatch", result.reason)
+        self.assertEqual(
+            result.reason,
+            f"{C14_REL}: sha256 mismatch: expected {_sha(C14_CHALLENGE)}, "
+            f"got {_sha(C14_CHALLENGE + ' ')}",
+        )
 
     def test_a_decoy_copy_of_the_blocks_is_refused_as_not_unique(self) -> None:
         decoy = f"{C14_CHALLENGE}\n#exit\n\n{C14_BODY}"
@@ -2710,7 +2726,7 @@ class CheckC14Tests(RealGitCase):
             self.c14_ctx(self.add_source(), challenge=decoy)
         )
         self.assertEqual(result.status, "fail")
-        self.assertIn("not unique", result.reason)
+        self.assertEqual(result.reason, f"{C14_REL}: {C14_H1}: not unique")
 
     def test_r13_runs_after_blocks_pass_and_reports_the_line(self) -> None:
         result = audit_external.check_c14(
@@ -2734,7 +2750,63 @@ class CheckC14Tests(RealGitCase):
             self.c14_ctx(first, second, challenge=C14_STRAY)
         )
         self.assertEqual(result.status, "fail")
-        self.assertEqual(result.reason.count("not part of a compared block"), 2)
+        self.assertEqual(
+            result.reason, f"{C14_REL}: line 9: not part of a compared block"
+        )
+        ctx = self.c14_ctx(first, second, challenge=C14_STRAY)
+        self.assertEqual(
+            audit_external._coverage_failures(ctx),
+            {0: result.reason, 1: result.reason},
+        )
+
+    def test_a_log_failure_with_empty_stderr_is_error_not_pass(self) -> None:
+        src = self.add_source()
+        real = audit_external._source_git
+
+        def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+            if args[0] == "log":
+                return 128, "", ""
+            return real(dest, args)
+
+        with mock.patch.object(audit_external, "_source_git", fake):
+            result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(
+            (result.status, result.reason),
+            ("error", f"{src.path}: git log exited 128: "),
+        )
+
+    def test_a_messageless_error_is_error_with_the_r18_reason(self) -> None:
+        def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
+            raise audit_external.ToolError("")
+
+        result = audit_external._run_check(
+            self.c14_ctx(), ("C14", "independent statement source"), rules
+        )
+        self.assertEqual(
+            (result.status, result.reason),
+            ("error", "C14: ToolError without a message"),
+        )
+
+    def test_a_messageless_failure_is_fail_with_the_r18_reason(self) -> None:
+        def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
+            raise audit_external.SetupError("")
+
+        result = audit_external._run_check(
+            self.c14_ctx(), ("C14", "independent statement source"), rules
+        )
+        self.assertEqual(
+            (result.status, result.reason),
+            ("fail", "C14: SetupError without a message"),
+        )
+
+    def test_a_normal_return_still_passes(self) -> None:
+        def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
+            return "fine"
+
+        result = audit_external._run_check(
+            self.c14_ctx(), ("C14", "independent statement source"), rules
+        )
+        self.assertEqual((result.status, result.reason), ("pass", ""))
 
     def test_c14_reads_nothing_under_sol(self) -> None:
         src = self.add_source()

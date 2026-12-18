@@ -473,8 +473,14 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _utc_date(seconds: int) -> str:
-    return datetime.fromtimestamp(seconds, UTC).date().isoformat()
+def _utc_date(path: str, seconds: int) -> str:
+    """`seconds` as a UTC `YYYY-MM-DD`; a time Python cannot represent is `error` (R6)."""
+    try:
+        return datetime.fromtimestamp(seconds, UTC).date().isoformat()
+    except (ValueError, OverflowError, OSError) as exc:
+        raise _Refusal(
+            "error", f"{path}: committer time {seconds} out of range"
+        ) from exc
 
 
 def _first_line(text: str) -> str:
@@ -514,14 +520,18 @@ def _check_ancestry(git: GitRunner, clone: Path, src: StatementSource) -> None:
     raise _Refusal("error", f"{src.path}: cannot check ancestry: {_first_line(err)}")
 
 
-def _commit_time(git: GitRunner, clone: Path, commit: str) -> tuple[int, str]:
+def _commit_time(
+    git: GitRunner, clone: Path, commit: str, path: str
+) -> tuple[int, str]:
     """`(committer time as an int, committer name)` of `commit`; a git failure is `error` (R6)."""
     code, out, err = git(clone, ["log", "-1", "--format=%ct%n%cn", commit])
     if code != 0:
-        raise _Refusal("error", _first_line(err))
+        raise _Refusal("error", f"{path}: git log exited {code}: {_first_line(err)}")
     stamp, _, name = out.rstrip("\n").partition("\n")
     if not stamp.isdecimal():
-        raise _Refusal("error", f"git log gave no committer time for {commit[:8]}")
+        raise _Refusal(
+            "error", f"{path}: git log gave no committer time for {commit[:8]}"
+        )
     return int(stamp), name
 
 
@@ -529,7 +539,8 @@ def _check_order(
     src: StatementSource, source_time: int, audited_time: int
 ) -> tuple[str, str]:
     """R6: the source commit is strictly earlier; returns both dates in UTC."""
-    source_date, audited_date = _utc_date(source_time), _utc_date(audited_time)
+    source_date = _utc_date(src.path, source_time)
+    audited_date = _utc_date(src.path, audited_time)
     if source_time >= audited_time:
         raise _Refusal(
             "fail",
@@ -657,8 +668,8 @@ def judge_source(
         source_bytes = source_file.read_bytes()
         _check_pin(src.path, source_bytes, src.sha256)
         _check_ancestry(git, source_clone, src)
-        source_time, committer = _commit_time(git, source_clone, src.commit)
-        audited_time, _ = _commit_time(git, audited_clone, audited_commit)
+        source_time, committer = _commit_time(git, source_clone, src.commit, src.path)
+        audited_time, _ = _commit_time(git, audited_clone, audited_commit, src.path)
         source_date, audited_date = _check_order(src, source_time, audited_time)
         fields = _entry_fields(src, committer, source_date, audited_date)
         challenge_bytes = challenge_file.read_bytes()

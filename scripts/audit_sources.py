@@ -47,7 +47,7 @@ def owner_name(repo: str) -> str:
     return f"{match.group(1)}/{match.group(2)}"
 
 
-def _path_ok(path: object) -> bool:
+def _path_ok(path: object) -> TypeGuard[str]:
     if not isinstance(path, str) or path.startswith("/"):
         return False
     return all(part not in ("", ".", "..") for part in path.split("/"))
@@ -92,11 +92,11 @@ def _load_one(
         raise error(f"{where}: repo is not a github.com repository URL")
     if not isinstance(commit, str) or HEX40.fullmatch(commit) is None:
         raise error(f"{where}: commit is not 40 lowercase hex")
-    placeholder = partial and digest == PLACEHOLDER
-    if not placeholder and (
-        not isinstance(digest, str) or HEX64.fullmatch(digest) is None
-    ):
-        raise error(f"{where}: sha256 is not 64 lowercase hex")
+    checked_digest: str | None = None
+    if not (partial and digest == PLACEHOLDER):
+        if not isinstance(digest, str) or HEX64.fullmatch(digest) is None:
+            raise error(f"{where}: sha256 is not 64 lowercase hex")
+        checked_digest = digest
     if not _path_ok(path):
         raise error(
             f"{where}: path must be a relative path without empty, . or .. components"
@@ -110,8 +110,8 @@ def _load_one(
     return StatementSource(
         repo=repo,
         commit=commit,
-        path=str(path),
-        sha256=None if placeholder else str(digest),
+        path=path,
+        sha256=checked_digest,
         definitions=tuple(defs),
         comparator=comparator,
     )
@@ -142,12 +142,15 @@ def cut_block(text: str, header: str) -> str:
     Splits on "\\n" only, never splitlines(), so \\r, \\x0c and \\u2028 stay in the block and
     take part in the comparison. Lines are rejoined with "\\n", no trailing newline.
     """
-    if not header or header not in text:
+    first = text.find(header) if header else -1
+    if first == -1:
         raise BlockError("not found")
-    if text.count(header) > 1:
+    if text.find(header, first + 1) != -1:
         raise BlockError("not unique")
     lines = text.split("\n")
-    start = next(i for i, line in enumerate(lines) if header in line)
+    start = next((i for i, line in enumerate(lines) if header in line), None)
+    if start is None:
+        raise BlockError("not found")
     end = start + 1
     while end < len(lines) and lines[end].startswith(" "):
         end += 1

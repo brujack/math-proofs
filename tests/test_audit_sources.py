@@ -218,10 +218,26 @@ class CutBlockTests(unittest.TestCase):
             "def f : Prop :=\x0c\n  x y",
         )
 
+    def test_header_spanning_lines_is_not_found(self) -> None:
+        self.assertEqual(self.kind("a x\ny b", "x\ny"), "not found")
+
+    def test_overlapping_occurrences_are_not_unique(self) -> None:
+        self.assertEqual(self.kind("aaa", "aa"), "not unique")
+        self.assertEqual(self.kind("ababab", "abab"), "not unique")
+
+    def test_block_stops_at_unindented_line(self) -> None:
+        self.assertEqual(sources.cut_block("h :=\n  x\nz", "h :="), "h :=\n  x")
+
     def test_tab_does_not_continue(self) -> None:
         self.assertEqual(
             sources.cut_block("def f : Prop :=\n\tx", HEADER), "def f : Prop :="
         )
+
+
+class OwnerNameErrorTests(unittest.TestCase):
+    def test_non_github_url_raises_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            sources.owner_name("https://example.com/o/n")
 
 
 class FirstDifferenceTests(unittest.TestCase):
@@ -238,6 +254,7 @@ class FirstDifferenceTests(unittest.TestCase):
     def test_prefix_is_shorter_plus_one(self) -> None:
         self.assertEqual(sources.first_difference("a\nb", "a\nb\nc"), 3)
         self.assertEqual(sources.first_difference("a\nb\nc", "a\nb"), 3)
+        self.assertEqual(sources.first_difference("a", "a\nb\nc"), 2)
 
 
 if __name__ == "__main__":

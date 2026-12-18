@@ -72,7 +72,7 @@ id: 2
 description: AuditConfig.statement_sources from load_config, fetch_sources sparse clone and blob copy, audit-pins source digest lines
 model: sonnet
 tdd: required
-requirements: [R1, R2]
+requirements: [R1, R2, R16]
 acceptance:
   - cmd: .venv/bin/python -m unittest tests.test_audit_external -q
     exit_code: 0

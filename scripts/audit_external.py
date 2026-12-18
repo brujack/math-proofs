@@ -3,9 +3,10 @@
 Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
 `audits/tools.json`), parse Lean module headers, compute the solution closure, build
 the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
-(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C13 and the runner
-that sequences them and writes `results.json`, `--pins` (S0, fetch and closure only) and
-`--record` (publish a finished run into `docs/audits/`). Standard library only (R24).
+(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C14 and the runner
+that sequences them and writes `results.json`, `--pins` (S0, the fetches and the closure
+only) and `--record` (publish a finished run into `docs/audits/`). Standard library only
+(R24).
 
 Exit codes of `main` (R1): 0 pass, 1 fail or a `--checks` subset, 2 invalid input or
 usage, 3 error. `--partial` only validates a partial `audit.json`.
@@ -42,6 +43,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
+import audit_sources
+
 PLACEHOLDER = "<64 hex>"
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
@@ -71,7 +74,7 @@ TOP_REQUIRED = (
     "sanity",
     "sanity_theorems",
 )
-TOP_OPTIONAL = ("expected_dupskips",)
+TOP_OPTIONAL = ("expected_dupskips", "statement_sources")
 TOP_PARTIAL = (
     "family",
     "repo",
@@ -149,6 +152,7 @@ class AuditConfig:
     sanity: str | None = None
     sanity_theorems: tuple[str, ...] = ()
     expected_dupskips: tuple[str, ...] | None = None
+    statement_sources: tuple[audit_sources.StatementSource, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -428,6 +432,13 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         sanity=_rel_path(raw, "sanity", where),
         sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
         expected_dupskips=_load_dupskips(raw, where),
+        statement_sources=audit_sources.load_sources(
+            raw.get("statement_sources"),
+            [c["name"] for c in raw["comparators"]],
+            where,
+            partial=partial,
+            error=ConfigError,
+        ),
     )
 
 
@@ -1012,6 +1023,7 @@ class CheckResult:
     detail: str
     reason: str
     kernels: list[Any] | None = None
+    sources: list[dict[str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -1210,6 +1222,7 @@ GIT_EXTRA_ENV = {
 GIT_DROPPED_ENV = ("GIT_SSH_COMMAND", "GIT_ASKPASS")
 ROOT_PACKAGE = "audit"
 NET_TIMEOUT = 3600.0
+C14_GIT_TIMEOUT = 300.0
 BUILD_TIMEOUT = 7200.0
 MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
 LAKEFILE = "lakefile.toml"
@@ -1396,6 +1409,45 @@ def fetch_src(ctx: Ctx) -> None:
     """`src/`: sparse blobless clone at the pinned sha (network, after S0)."""
     cfg = ctx.cfg
     _clone_at(cfg.repo, ctx.run_dir / "src", cfg.sha, cfg.subdir)
+
+
+def _source_blob(clone: Path, src: audit_sources.StatementSource) -> bytes:
+    """The committed blob of `src`, byte for byte.
+
+    `_git` returns decoded text, so invalid UTF-8 would come back replaced. The copied
+    bytes are therefore trusted only when their git blob id equals the one git reports
+    for `<commit>:<path>`, and only for a regular file (a symlink would yield its target).
+    """
+    spec = f"{src.commit}:{src.path}"
+    listing = _git(clone, "ls-tree", src.commit, "--", src.path, judged=True).out
+    entries = [line for line in listing.split("\n") if line]
+    meta = entries[0].split("\t", 1)[0].split() if len(entries) == 1 else []
+    if len(meta) != 3 or meta[0] not in ("100644", "100755") or meta[1] != "blob":
+        raise SetupError(f"{spec}: not a regular file in the commit")
+    expected = _git(clone, "rev-parse", spec, judged=True).out.strip()
+    proc = _git(clone, "cat-file", "blob", spec, judged=True)
+    data = proc.out.encode("utf-8")
+    if proc.truncated_bytes or _git_blob_sha(data) != expected:
+        raise SetupError(f"{spec}: copied bytes do not match blob id {expected}")
+    return data
+
+
+def fetch_sources(ctx: Ctx) -> None:
+    """`sources/<i>.lean`: each independent statement source, from its own blobless clone.
+
+    Every clone and file lives under the run directory (N4). A file is written only after
+    its blob is verified, so a failure leaves no half-written `<i>.lean`.
+    """
+    for i, src in enumerate(ctx.cfg.statement_sources):
+        parent = str(PurePosixPath(src.path).parent)
+        clone = ctx.run_dir / "sources" / str(i)
+        try:
+            _clone_at(src.repo, clone, src.commit, None if parent == "." else parent)
+            data = _source_blob(clone, src)
+        except SetupError as exc:
+            # keep the subclass: a ToolError is "no judgment", a SetupError is a refusal
+            raise type(exc)(f"source {i} ({src.path}): {exc}") from exc
+        _write(ctx.run_dir / "sources" / f"{i}.lean", data)
 
 
 def write_pristine(ctx: Ctx) -> None:
@@ -1697,6 +1749,133 @@ def check_c1(ctx: Ctx) -> CheckResult:
             reason = f"{cmp.name}: {exc}"
             break
     return _finish(("C1", "challenge pins and rules"), started, reason, {})
+
+
+# --- C14 independent statement source (statement-source spec R3 to R9, R13 to R15) ---------
+
+
+def _source_git(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+    """`git -C dest args` as `(exit code, stdout, stderr)`; the exit code is the caller's answer.
+
+    A process that cannot start or times out is no answer: ToolError, so C14 is `error`.
+    """
+    argv = ["git", "-C", str(dest), *args]
+    try:
+        proc = run(argv, timeout=C14_GIT_TIMEOUT, env=_git_free_env(GIT_EXTRA_ENV))
+    except OSError as exc:
+        raise ToolError(f"git: cannot start: {exc.strerror}") from exc
+    if proc.timed_out:
+        raise ToolError(f"{shlex.join(argv[:4])}: timed out")
+    return proc.rc, proc.out, proc.err
+
+
+def _comparator_named(ctx: Ctx, name: str) -> Comparator:
+    for cmp in ctx.cfg.comparators:
+        if cmp.name == name:
+            return cmp
+    raise SetupError(f"statement source names unknown comparator {name}")
+
+
+def _judge_entries(ctx: Ctx) -> list[audit_sources.SourceVerdict]:
+    """Steps 1 to 6 of each entry (R4 to R8, R14, R15); every entry is judged."""
+    pristine = ctx.run_dir / "pristine"
+    verdicts = []
+    for i, src in enumerate(ctx.cfg.statement_sources):
+        cmp = _comparator_named(ctx, src.comparator)
+        if cmp.challenge_sha256 is None:
+            raise SetupError(f"{cmp.name}: no challenge_sha256 pin")
+        verdicts.append(
+            audit_sources.judge_source(
+                src,
+                audit_sources.SourceFiles(
+                    source_file=ctx.run_dir / "sources" / f"{i}.lean",
+                    source_clone=ctx.run_dir / "sources" / str(i),
+                    audited_clone=ctx.run_dir / "src",
+                    audited_commit=ctx.cfg.sha,
+                ),
+                audit_sources.ChallengeFile(
+                    path=pristine.joinpath(*cmp.challenge.split("/")),
+                    rel=cmp.challenge,
+                    sha256=cmp.challenge_sha256,
+                ),
+                git=_source_git,
+            )
+        )
+    return verdicts
+
+
+def _coverage_failures(ctx: Ctx) -> dict[int, str]:
+    """R13: entry index to reason, for each entry whose comparator's challenge has a stray line.
+
+    The challenge is read once more, through the pinned reader, so the text judged is the
+    pinned bytes. One comparator's entries share one verdict: the lines are covered by the
+    union of their headers.
+    """
+    failures: dict[int, str] = {}
+    named = {src.comparator for src in ctx.cfg.statement_sources}
+    for name in sorted(named):
+        cmp = _comparator_named(ctx, name)
+        indexes = [
+            i for i, s in enumerate(ctx.cfg.statement_sources) if s.comparator == name
+        ]
+        headers = list(
+            dict.fromkeys(
+                h for i in indexes for h in ctx.cfg.statement_sources[i].definitions
+            )
+        )
+        data = _pinned_bytes(
+            ctx.run_dir / "pristine", cmp.challenge, "challenge", cmp.challenge_sha256
+        )
+        line = audit_sources.uncovered_line(data.decode("utf-8"), headers)
+        if line is not None:
+            reason = f"{cmp.challenge}: line {line}: not part of a compared block"
+            failures.update(dict.fromkeys(indexes, reason))
+    return failures
+
+
+def _worst(statuses: Sequence[str]) -> str:
+    """error over fail over pass."""
+    return "error" if "error" in statuses else "fail" if "fail" in statuses else "pass"
+
+
+def _c14_outcome(ctx: Ctx) -> tuple[str, str, list[dict[str, str]]]:
+    """`(status, reason or passing detail, sources fields)` over every entry (R9, R13)."""
+    verdicts = _judge_entries(ctx)
+    fields = [v.fields for v in verdicts]
+    status = _worst([v.status for v in verdicts])
+    if status != "pass":
+        reasons = [v.reason for v in verdicts if v.status == status]
+        return status, "; ".join(dict.fromkeys(reasons)), fields
+    stray = _coverage_failures(ctx)
+    if stray:
+        return "fail", "; ".join(dict.fromkeys(stray[i] for i in sorted(stray))), fields
+    return "pass", "\n".join(v.detail for v in verdicts), fields
+
+
+def check_c14(ctx: Ctx) -> CheckResult:
+    """C14: each statement source is byte-identical to the challenge and predates the audit.
+
+    Runs no Lean and reads only the pinned comparator challenge under `pristine/` (R3). The
+    worst status over the entries wins, `error` over `fail` (R6); R13 runs only once every
+    entry passed. No entries pass with `no independent statement source` (R9).
+    """
+    outcome: list[tuple[str, str, list[dict[str, str]]]] = []
+
+    def rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+        if not ctx.cfg.statement_sources:
+            outcome.append(("pass", "", []))
+            return "no independent statement source"
+        outcome.append(_c14_outcome(ctx))
+        status, text, _ = outcome[-1]
+        if status == "error":
+            raise ToolError(text)
+        if status == "fail":
+            raise SetupError(text)
+        return text
+
+    result = _run_check(ctx, ("C14", "independent statement source"), rules)
+    result.sources = outcome[-1][2] if outcome else None
+    return result
 
 
 def _raise_walk_error(exc: OSError) -> None:
@@ -2120,6 +2299,11 @@ def _require_exit_zero(proc: Proc, what: str) -> None:
         raise SetupError(f"{what}: exited {proc.rc}: {proc.err.strip()[-300:]}")
 
 
+def _reason_of(check: tuple[str, str], exc: Exception) -> str:
+    """The exception's message; an empty one is named (R18), since `_finish` maps "" to pass."""
+    return str(exc) or f"{check[0]}: {type(exc).__name__} without a message"
+
+
 def _run_check(
     ctx: Ctx,
     check: tuple[str, str],
@@ -2136,9 +2320,9 @@ def _run_check(
         finally:
             log = evidence.write(ctx, check[0])
     except (ToolError, MeasurementError, OSError) as exc:
-        reason, status = str(exc), "error"
+        reason, status = _reason_of(check, exc), "error"
     except SetupError as exc:
-        reason = str(exc)
+        reason = _reason_of(check, exc)
     result = _finish(check, started, reason, counts, status)
     result.detail = detail or reason
     result.log = log
@@ -3210,6 +3394,7 @@ def check_c13(ctx: Ctx) -> CheckResult:
 CHECKS = (
     "S0",
     "C1",
+    "C14",
     "C2",
     "C3",
     "C4",
@@ -3222,8 +3407,9 @@ CHECKS = (
     "C12",
     "C13",
 )
-ALWAYS_FIRST = ("S0", "C1", "C2", "C3", "C4")
+ALWAYS_FIRST = ("S0", "C1", "C14", "C2", "C3", "C4")
 PREREQUISITES = {
+    "C14": ("C1",),
     "C7": ("C5",),
     "C9": ("C5",),
     "C10": ("C5",),
@@ -3236,10 +3422,11 @@ EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3}
 SIX_HOURS = 6 * 3600.0
 MIN_TIMEOUT = 60.0
 SCRIPT_REL = "scripts/audit_external.py"
+SOURCES_REL = "scripts/audit_sources.py"
 
 
 def plan_checks(requested: set[str] | None) -> list[str]:
-    """The checks to run, in order: S0 and C1 to C4 always, then what each requested one needs."""
+    """The checks to run, in order: S0, C1, C14 and C2 to C4 always, then what each requested one needs."""
     if requested is None:
         return list(CHECKS)
     unknown = sorted(requested - set(CHECKS))
@@ -3365,7 +3552,7 @@ def freeze_inputs(ctx: Ctx) -> None:
 
 def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     cfg = ctx.cfg
-    rels = [SCRIPT_REL, config_rel, "audits/tools.json"]
+    rels = [SCRIPT_REL, SOURCES_REL, config_rel, "audits/tools.json"]
     if cfg.sanity is not None:
         rels.append(cfg.sanity)
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
@@ -3604,6 +3791,7 @@ def _setup_steps() -> list[Callable[[Ctx], object]]:
     """Fetch, closure, the one unsandboxed lake run, the audited copies, tools, `sol/`."""
     return [
         fetch_src,
+        fetch_sources,
         _compute_closure,
         update_pristine,  # before copy_challenges: it must never see audited bytes
         copy_challenges,
@@ -3839,14 +4027,18 @@ def _pin_lines(ctx: Ctx) -> list[str]:
         for label, rel in (("config", cmp.config), ("challenge", cmp.challenge)):
             digest = hashlib.sha256(_read_bytes(root, rel.split("/"))).hexdigest()
             lines.append(f"{cmp.name} {label}_sha256 {digest}")
+    for i in range(len(ctx.cfg.statement_sources)):
+        digest = _file_sha256(ctx.run_dir / "sources" / f"{i}.lean")
+        lines.append(f"source {i} sha256 {digest}")
     return lines
 
 
 def pins(ctx: Ctx) -> int:
-    """S0, the fetch and the closure only (R22); print the pins, draft missing targets."""
+    """S0, the fetches (audited repo and statement sources) and the closure only (R22)."""
     try:
         _pins_s0(ctx)
         fetch_src(ctx)
+        fetch_sources(ctx)
         _compute_closure(ctx)
         lines = _pin_lines(ctx)
         _write_drafts(ctx)
@@ -3867,6 +4059,7 @@ RECORD_PUBLIC = (
     "C2",
     "C3",
     "C4",
+    "C14",
 )  # the only `detail` and `reason` published
 RECORD_LOGGED = ("S0", "C1", "C2", "C3", "C4", "C6", "C12", "C13")  # the only logs
 RECORD_FINAL = ("pass", "fail", "error")
@@ -4004,7 +4197,7 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
     family = doc.get("family")
     config_rel = f"audits/{family}/audit.json"
     config = _origin_json(repo, config_rel)
-    required = [SCRIPT_REL, config_rel, "audits/tools.json"]
+    required = [SCRIPT_REL, SOURCES_REL, config_rel, "audits/tools.json"]
     if isinstance(config.get("sanity"), str):
         required.append(config["sanity"])
     comparators = config.get("comparators")
@@ -4183,9 +4376,14 @@ def _manifest_summary(run_dir: Path) -> dict[str, Any] | None:
 
 
 def _redact_check(check: dict[str, Any]) -> dict[str, Any]:
-    """Only S0 and C1 to C4 publish text; every other check gets `<id>: <status>`."""
+    """Only S0, C1 to C4 and C14 publish text; every other check gets `<id>: <status>`.
+
+    `sources` (the link fields of C14's entries) is kept for C14 alone.
+    """
     out = dict(check)
     cid = check.get("id")
+    if cid != "C14":
+        out["sources"] = None
     if cid not in RECORD_PUBLIC:
         code = f"{cid}: {check.get('status')}"
         out["detail"] = code
@@ -4204,9 +4402,53 @@ def _record_results(run_dir: Path, doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _record_into(tmp: Path, run_dir: Path, doc: dict[str, Any]) -> None:
+def _verified_sources(
+    run_dir: Path, doc: dict[str, Any], repo: Path
+) -> list[tuple[int, bytes]]:
+    """Each `sources/<i>.lean` that still hashes to the attested config's `sha256` (R10).
+
+    Only a run holding a C14 entry has sources to archive; one that stopped before
+    C14 ran has none, and must still be recordable. A file that fails its pin is
+    skipped, not refused: C14 already failed that run on it, and the failure is
+    what the record publishes. `_refuse_unreviewed` has already shown the run's
+    `audit.json` blob equals `origin/master`'s, so reading it there is reading
+    what the run attested.
+    """
+    if not any(isinstance(c, dict) and c.get("id") == "C14" for c in doc["checks"]):
+        return []
+    config = _origin_json(repo, f"audits/{doc.get('family')}/audit.json")
+    entries = config.get("statement_sources")
+    found: list[tuple[int, bytes]] = []
+    for i, entry in enumerate(entries if isinstance(entries, list) else []):
+        rel = f"sources/{i}.lean"
+        path = run_dir / rel
+        if path.is_symlink() or not path.is_file():
+            raise RecordRefused(f"{rel} is not a regular file")
+        data = path.read_bytes()
+        want = entry.get("sha256") if isinstance(entry, dict) else None
+        if hashlib.sha256(data).hexdigest() == want:
+            found.append((i, data))
+    return found
+
+
+def _record_sources(tmp: Path, sources: list[tuple[int, bytes]]) -> None:
+    """Archive each source as `sources/<i>.lean.txt`, so stage 1 sees no stray `.lean`."""
+    if not sources:
+        return
+    (tmp / "sources").mkdir()
+    for i, data in sources:
+        (tmp / "sources" / f"{i}.lean.txt").write_bytes(data)
+
+
+def _record_into(
+    tmp: Path,
+    run_dir: Path,
+    doc: dict[str, Any],
+    sources: list[tuple[int, bytes]],
+) -> None:
     pairs = _record_pairs(run_dir)
     _record_logs(tmp, run_dir, doc, pairs)
+    _record_sources(tmp, sources)
     hashes = _read_optional(run_dir / "exports.sha256")
     if hashes is not None:
         text = _scrub(hashes.decode("utf-8", errors="replace"), pairs)
@@ -4221,7 +4463,12 @@ def _set_modes(root: Path) -> None:
         path.chmod(0o755 if path.is_dir() else 0o644)
 
 
-def _record_copy(run_dir: Path, doc: dict[str, Any], target: Path) -> None:
+def _record_copy(
+    run_dir: Path,
+    doc: dict[str, Any],
+    target: Path,
+    sources: list[tuple[int, bytes]],
+) -> None:
     """Claim the target with `mkdir` (it fails if it exists), build inside, undo on error."""
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -4229,7 +4476,7 @@ def _record_copy(run_dir: Path, doc: dict[str, Any], target: Path) -> None:
     except FileExistsError as exc:
         raise RecordRefused(f"{target.name} exists; never overwritten") from exc
     try:
-        _record_into(target, run_dir, doc)
+        _record_into(target, run_dir, doc, sources)
         _set_modes(target)
     except BaseException:
         shutil.rmtree(target)
@@ -4245,8 +4492,9 @@ def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
         doc = _load_results(run_dir)
         family = _own_run_family(doc, run_dir, cache_root)
         _refuse_unreviewed(doc, repo)
+        sources = _verified_sources(run_dir, doc, repo)
         target = _record_target(family, run_dir, repo)
-        _record_copy(run_dir, doc, target)
+        _record_copy(run_dir, doc, target, sources)
     except RecordRefused as exc:
         print(f"audit-record: refused: {exc}", file=sys.stderr)
         return 1

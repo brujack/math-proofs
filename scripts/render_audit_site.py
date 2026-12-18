@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol
@@ -36,7 +37,11 @@ GIT_KEEP = (
     "GIT_COMMITTER_EMAIL",
 )
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
+GITHUB_REPO = re.compile(
+    r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?"
+)
 SCRIPT_REL = "scripts/audit_external.py"
+SOURCES_REL = "scripts/audit_sources.py"
 TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
@@ -142,7 +147,14 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     patches = _patch_inputs(tools, doc.get("toolchain"))
     if patches is None:
         return None
-    required = [SCRIPT_REL, config_rel, TOOLS_REL, *_config_inputs(config), *patches]
+    required = [
+        SCRIPT_REL,
+        SOURCES_REL,
+        config_rel,
+        TOOLS_REL,
+        *_config_inputs(config),
+        *patches,
+    ]
     return list(dict.fromkeys(required))
 
 
@@ -294,6 +306,59 @@ def _log_links(run: Path, doc: Doc, out_dir: Path, stamp: str) -> str:
     return f"<h4>logs</h4><ul>{items}</ul>\n"
 
 
+def _source_url(entry: Doc) -> str | None:
+    """`https://github.com/<owner>/<name>/blob/<commit>/<path>`, only from validated run fields."""
+    repo, commit, path = entry.get("repo"), entry.get("commit"), entry.get("path")
+    if not (
+        isinstance(repo, str) and isinstance(commit, str) and isinstance(path, str)
+    ):
+        return None
+    found = GITHUB_REPO.fullmatch(repo)
+    if found is None or BLOB.fullmatch(commit) is None:
+        return None
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in [*parts, found[1], found[2]]):
+        return None
+    quoted = urllib.parse.quote(path, safe="/")
+    return f"https://github.com/{found[1]}/{found[2]}/blob/{commit}/{quoted}"
+
+
+def _archived_copy(run: Path, index: int, out_dir: Path, stamp: str) -> str:
+    """Copy `sources/<index>.lean.txt` beside the page and link it, or say it is missing."""
+    source = run / "sources" / f"{index}.lean.txt"
+    dest = f"{stamp}-source-{index}.lean.txt"
+    if (run / "sources").is_symlink() or source.is_symlink() or not source.is_file():
+        return _note("archived copy missing")
+    (out_dir / dest).write_bytes(source.read_bytes())
+    return f'<a href="{esc(dest)}">archived copy</a>'
+
+
+def _source_item(run: Path, index: int, entry: Doc, out_dir: Path, stamp: str) -> str:
+    label = esc(
+        f"{entry.get('repo')} @ {str(entry.get('commit'))[:8]} {entry.get('path')}"
+    )
+    url = _source_url(entry)
+    link = f'<a href="{esc(url)}">{label}</a>' if url else label
+    note = (
+        "" if url else _note("not linked: the recorded fields are not a valid source")
+    )
+    return f"<li>{link} {_archived_copy(run, index, out_dir, stamp)}{note}</li>"
+
+
+def _source_section(run: Path, doc: Doc, out_dir: Path, stamp: str) -> str:
+    """C14's recorded text and its entries; nothing for a run recorded before C14."""
+    found = [c for c in _checks(doc) if c.get("id") == "C14"]
+    if not found:
+        return ""
+    c14 = found[0]
+    text = c14.get("detail") or c14.get("reason")
+    entries = [_as_dict(e) for e in _as_list(c14.get("sources"))]
+    items = "".join(
+        _source_item(run, i, entry, out_dir, stamp) for i, entry in enumerate(entries)
+    )
+    return f"<h4>statement source</h4><pre>{esc(text)}</pre><ul>{items}</ul>\n"
+
+
 def _unreviewed(doc: Doc, family: str, reader: Reader) -> str:
     """The visible label of a run whose inputs differ from the rendered commit's blobs."""
     reviewed = _inputs_reviewed(doc, family, reader)
@@ -328,6 +393,7 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         + "<h4>pinned statements</h4>"
         + _table(["comparator", "theorems"], _statement_rows(doc))
         + _summary_text(doc)
+        + _source_section(run, doc, out_dir, stamp)
         + _export_hashes(run)
         + _log_links(run, doc, out_dir, stamp)
     )

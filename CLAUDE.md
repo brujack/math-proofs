@@ -27,6 +27,7 @@ scripts/verify_prove_journal.py  checks prove evidence against the worker's jour
 scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (make lint-workflows)
 audits/                reviewed inputs of external proof audits: <family>/audit.json, Sanity.lean and the targets files; tools.json and patches/
 scripts/audit_external.py  the external-proof audit tool (make audit); scripts/render_audit_site.py renders and publishes the audit site (make audit-site)
+scripts/audit_sources.py  C14's pure statement-source rules (block cut, comparison, source validation), stdlib only
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh

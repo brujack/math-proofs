@@ -23,7 +23,7 @@ import tempfile
 import time
 import types
 import unittest
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest import mock
@@ -36,6 +36,7 @@ SCRIPT = SCRIPTS / "audit_external.py"
 AUDIT_JSON = REPO_ROOT / "audits" / "beal-385" / "audit.json"
 TOOLS_JSON = REPO_ROOT / "audits" / "tools.json"
 
+sys.path.insert(0, str(SCRIPTS))  # audit_external imports its sibling audit_sources
 spec = importlib.util.spec_from_file_location("audit_external", SCRIPT)
 assert spec is not None and spec.loader is not None
 audit_external = importlib.util.module_from_spec(spec)
@@ -52,6 +53,7 @@ spec.loader.exec_module(render_audit_site)
 
 BEAL_INPUTS = {
     "scripts/audit_external.py",
+    "scripts/audit_sources.py",
     "audits/beal-385/audit.json",
     "audits/beal-385/Sanity.lean",
     "audits/beal-385/Beal.targets.txt",
@@ -100,6 +102,19 @@ def full_config() -> dict[str, Any]:
     }
 
 
+def source_entry(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "repo": "https://github.com/o/n",
+        "commit": "a" * 40,
+        "path": "A/B.lean",
+        "sha256": "b" * 64,
+        "definitions": ["def x : Prop :="],
+        "comparator": "Beal",
+    }
+    base.update(over)
+    return base
+
+
 class ConfigCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -125,6 +140,25 @@ class FullConfigTests(ConfigCase):
         self.assertIsNone(cfg.expected_dupskips)
         self.assertEqual(cfg.comparators[0].theorem_names, ("A.thm",))
         self.assertEqual(cfg.comparators[0].config_sha256, H1)
+
+    def test_no_statement_sources_by_default(self) -> None:
+        self.assertEqual(self.load(full_config()).statement_sources, ())
+
+    def test_statement_sources_load_as_a_tuple(self) -> None:
+        data = full_config()
+        data["statement_sources"] = [
+            source_entry(comparator=data["comparators"][0]["name"])
+        ]
+        cfg = self.load(data)
+        self.assertEqual(len(cfg.statement_sources), 1)
+        self.assertEqual(cfg.statement_sources[0].path, "A/B.lean")
+        self.assertEqual(cfg.statement_sources[0].commit, "a" * 40)
+
+    def test_a_bad_statement_source_is_a_config_error(self) -> None:
+        data = full_config()
+        data["statement_sources"] = [source_entry(repo="https://example.com/x")]
+        with self.assertRaises(audit_external.ConfigError):
+            self.load(data)
 
     def test_expected_dupskips_loads_as_tuple(self) -> None:
         data = full_config()
@@ -575,6 +609,18 @@ class PartialConfigTests(ConfigCase):
         self.assertIsNone(cfg.comparators[0].config_sha256)
         self.assertEqual(cfg.comparators[0].theorem_names, ())
 
+    def test_partial_accepts_statement_sources_with_placeholder_digest(self) -> None:
+        data = self.partial_config()
+        data["statement_sources"] = [source_entry(sha256=PLACEHOLDER)]
+        cfg = self.load(data, partial=True)
+        self.assertEqual(len(cfg.statement_sources), 1)
+
+    def test_partial_refuses_a_bad_statement_source(self) -> None:
+        data = self.partial_config()
+        data["statement_sources"] = [source_entry(commit="nope")]
+        with self.assertRaises(audit_external.ConfigError):
+            self.load(data, partial=True)
+
     def test_minimal_partial_refused_when_full(self) -> None:
         with self.assertRaises(audit_external.ConfigError):
             self.load(self.partial_config())
@@ -792,6 +838,16 @@ class MainTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("audit_external:", err)
 
+    def test_main_returns_2_on_a_refused_statement_source(self) -> None:
+        data = full_config()
+        data["statement_sources"] = [source_entry(repo="https://example.com/x")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            rc, err = self.run_main(["--config", str(path)])
+        self.assertEqual(rc, 2)
+        self.assertIn("audit_external:", err)
+
     def test_main_returns_0_on_valid_config(self) -> None:
         rc, _ = self.run_main(["--config", str(AUDIT_JSON), "--partial"])
         self.assertEqual(rc, 0)
@@ -821,13 +877,20 @@ class StdlibOnlyTests(unittest.TestCase):
 
     def test_scripts_import_only_stdlib(self) -> None:
         renderer = SCRIPTS / "render_audit_site.py"
+        sibling = (
+            SCRIPTS / "audit_sources.py"
+        )  # audit_external's one first-party import
         self.assertTrue(SCRIPT.is_file())
         self.assertTrue(renderer.is_file())
-        for path in (SCRIPT, renderer):
+        self.assertTrue(sibling.is_file())
+        stdlib = set(sys.stdlib_module_names)
+        for path in (renderer, sibling):
             with self.subTest(script=path.name):
-                self.assertLessEqual(
-                    self.imported_roots(path), set(sys.stdlib_module_names)
-                )
+                self.assertLessEqual(self.imported_roots(path), stdlib)
+        with self.subTest(script=SCRIPT.name):
+            self.assertLessEqual(
+                self.imported_roots(SCRIPT), stdlib | {"audit_sources"}
+            )
 
     def test_non_stdlib_import_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2291,6 +2354,534 @@ class FetchSrcTests(WorkspaceCase):
             self.assertRaisesRegex(audit_external.SetupError, "cannot start"),
         ):
             audit_external.fetch_src(self.ctx())
+
+
+class RealGitCase(unittest.TestCase):
+    """A real `git init` repo in a temp dir; the git environment is stripped for every call."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.upstream = self.tmp / "upstream"
+        self.run_dir = self.tmp / "run"
+        self.run_dir.mkdir()
+        self.env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in GIT_VARS and not k.startswith("GIT_")
+        }
+        self.env.update(
+            HOME=str(self.tmp),
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL="/dev/null",
+            GIT_AUTHOR_NAME="t",
+            GIT_AUTHOR_EMAIL="t@example.com",
+            GIT_COMMITTER_NAME="t",
+            GIT_COMMITTER_EMAIL="t@example.com",
+        )
+        self.git("init", "-q", "-b", "main", str(self.upstream), cwd=self.tmp)
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=cwd or self.upstream,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    def commit(self, rel: str, data: bytes) -> str:
+        path = self.upstream / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        self.git("add", "--", rel)
+        self.git("commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def source(self, commit: str, path: str) -> Any:
+        return audit_external.audit_sources.StatementSource(
+            repo=str(self.upstream),
+            commit=commit,
+            path=path,
+            sha256=None,
+            definitions=("def x",),
+            comparator="Beal",
+        )
+
+    def ctx(self, *sources: Any) -> Any:
+        cfg = dataclasses.replace(
+            audit_external.load_config(AUDIT_JSON),
+            sanity=None,
+            statement_sources=tuple(sources),
+        )
+        return audit_external.Ctx(
+            cfg=cfg,
+            run_dir=self.run_dir,
+            cache_root=self.tmp / "cache",
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            pins=None,
+            repo_root=REPO_ROOT,
+            elan_dir=self.tmp / "elan",
+            scope=False,
+        )
+
+
+class FetchSourcesTests(RealGitCase):
+    BLOB = "theorem x : True := trivial\r\n-- \u00e9\u2603\r\n".encode()
+
+    def test_no_sources_writes_nothing(self) -> None:
+        audit_external.fetch_sources(self.ctx())
+        self.assertFalse((self.run_dir / "sources").exists())
+
+    def test_blob_is_copied_byte_exact_from_a_subdirectory(self) -> None:
+        commit = self.commit("A/B.lean", self.BLOB)
+        audit_external.fetch_sources(self.ctx(self.source(commit, "A/B.lean")))
+        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), self.BLOB)
+
+    def test_a_file_at_the_repository_root_needs_no_subdirectory(self) -> None:
+        commit = self.commit("B.lean", self.BLOB)
+        audit_external.fetch_sources(self.ctx(self.source(commit, "B.lean")))
+        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), self.BLOB)
+
+    def test_truncated_utf8_is_refused_and_leaves_no_file(self) -> None:
+        commit = self.commit("A/B.lean", b"x \xf0\x9f\x98\n")
+        ctx = self.ctx(self.source(commit, "A/B.lean"))
+        with self.assertRaises(audit_external.SetupError):
+            audit_external.fetch_sources(ctx)
+        self.assertFalse((self.run_dir / "sources" / "0.lean").exists())
+
+    def test_a_symlink_path_is_refused_and_leaves_no_file(self) -> None:
+        self.commit("A/Real.lean", self.BLOB)
+        (self.upstream / "A" / "B.lean").symlink_to("Real.lean")
+        self.git("add", "--", "A/B.lean")
+        self.git("commit", "-q", "-m", "link")
+        commit = self.git("rev-parse", "HEAD")
+        ctx = self.ctx(self.source(commit, "A/B.lean"))
+        with self.assertRaisesRegex(audit_external.SetupError, "regular file"):
+            audit_external.fetch_sources(ctx)
+        self.assertFalse((self.run_dir / "sources" / "0.lean").exists())
+
+    def test_an_executable_blob_is_copied(self) -> None:
+        self.commit("A/B.lean", self.BLOB)
+        self.git("update-index", "--chmod=+x", "A/B.lean")
+        self.git("commit", "-q", "-m", "chmod")
+        commit = self.git("rev-parse", "HEAD")
+        audit_external.fetch_sources(self.ctx(self.source(commit, "A/B.lean")))
+        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), self.BLOB)
+
+    def test_a_blob_id_mismatch_is_refused_and_leaves_no_file(self) -> None:
+        commit = self.commit("A/B.lean", self.BLOB)
+        real_git = audit_external._git
+
+        def lying_git(dest: Path, *args: str, judged: bool = False) -> Any:
+            proc = real_git(dest, *args, judged=judged)
+            if args[:1] == ("rev-parse",) and args[1:2] != ("HEAD",):
+                return dataclasses.replace(proc, out="0" * 40 + "\n")
+            return proc
+
+        ctx = self.ctx(self.source(commit, "A/B.lean"))
+        with (
+            mock.patch.object(audit_external, "_git", lying_git),
+            self.assertRaisesRegex(audit_external.SetupError, "blob id"),
+        ):
+            audit_external.fetch_sources(ctx)
+        self.assertFalse((self.run_dir / "sources" / "0.lean").exists())
+
+    def test_each_source_has_its_own_clone_and_file(self) -> None:
+        first = self.commit("A/B.lean", b"one\n")
+        second = self.commit("C/D.lean", b"two\n")
+        audit_external.fetch_sources(
+            self.ctx(self.source(first, "A/B.lean"), self.source(second, "C/D.lean"))
+        )
+        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), b"one\n")
+        self.assertEqual((self.run_dir / "sources" / "1.lean").read_bytes(), b"two\n")
+
+    def test_a_missing_blob_is_a_setup_error_naming_index_and_path(self) -> None:
+        commit = self.commit("A/B.lean", self.BLOB)
+        ctx = self.ctx(self.source(commit, "A/Nope.lean"))
+        with self.assertRaisesRegex(audit_external.SetupError, r"source 0.*A/Nope"):
+            audit_external.fetch_sources(ctx)
+        self.assertFalse((self.run_dir / "sources" / "0.lean").exists())
+
+    def test_an_unknown_commit_is_a_setup_error_naming_the_source(self) -> None:
+        self.commit("A/B.lean", self.BLOB)
+        ctx = self.ctx(self.source("c" * 40, "A/B.lean"))
+        with self.assertRaisesRegex(audit_external.SetupError, r"source 0.*A/B.lean"):
+            audit_external.fetch_sources(ctx)
+
+
+C14_H1 = "def bealConjecture : Prop :="
+C14_H2 = "theorem beal_conjecture : bealConjecture :="
+C14_BODY = f"{C14_H1}\n  \u2200 A : \u2115, 2 < A\n\n{C14_H2}\n  sorry\n"
+C14_CHALLENGE = f"import Mathlib\n\n{C14_BODY}"
+C14_REL = "ComparatorChallenges/Beal.lean"
+C14_ONLY_H1 = "def bealConjecture : Prop :=\n  \u2200 A : \u2115, 2 < A\n"
+C14_ONLY_H2 = "theorem beal_conjecture : bealConjecture :=\n  sorry\n"
+C14_STRAY = f"{C14_CHALLENGE}\ntheorem extra : True := trivial\n"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+class CheckC14Tests(RealGitCase):
+    """check_c14 over real clones laid out as a run directory (R3, R9, R13)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.audited = self.run_dir / "src"
+        self.audited.mkdir()
+        self.git("init", "-q", "-b", "main", str(self.audited), cwd=self.tmp)
+        self.aud_commit = self.stamped(
+            self.audited, "2025-08-28T23:46:00-08:00", "Auditor"
+        )
+        self.next_index = 0
+
+    def stamped(self, repo: Path, when: str, committer: str) -> str:
+        env = {
+            "GIT_COMMITTER_DATE": when,
+            "GIT_AUTHOR_DATE": when,
+            "GIT_COMMITTER_NAME": committer,
+        }
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "c"],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        del proc
+        return self.git("-C", str(repo), "rev-parse", "HEAD")
+
+    def add_source(
+        self,
+        text: str = C14_BODY,
+        definitions: tuple[str, ...] = (C14_H1, C14_H2),
+        *,
+        pin: str | None = None,
+        on_main: bool = True,
+    ) -> Any:
+        """Lay out `sources/<i>` (a clone with origin/HEAD) and `sources/<i>.lean`."""
+        index = self.next_index
+        self.next_index += 1
+        clone = self.run_dir / "sources" / str(index)
+        clone.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main", str(clone), cwd=self.tmp)
+        commit = self.stamped(clone, "2025-08-29T05:00:00+00:00", "GitHub")
+        if on_main:
+            self.git("-C", str(clone), "update-ref", "refs/remotes/origin/main", commit)
+            self.git(
+                "-C",
+                str(clone),
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            )
+        (self.run_dir / "sources" / f"{index}.lean").write_bytes(text.encode())
+        return audit_external.audit_sources.StatementSource(
+            repo="https://github.com/google-deepmind/formal-conjectures",
+            commit=commit,
+            path="FormalConjectures/Wikipedia/BealConjecture.lean",
+            sha256=pin or _sha(text),
+            definitions=definitions,
+            comparator="Beal",
+        )
+
+    def c14_ctx(
+        self,
+        *sources: Any,
+        challenge: str = C14_CHALLENGE,
+        pinned: str | None = None,
+    ) -> Any:
+        target = self.run_dir / "pristine" / C14_REL
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(challenge.encode())
+        base = audit_external.load_config(AUDIT_JSON)
+        comparators = tuple(
+            dataclasses.replace(c, challenge_sha256=pinned or _sha(challenge))
+            if c.name == "Beal"
+            else c
+            for c in base.comparators
+        )
+        cfg = dataclasses.replace(
+            base,
+            sha=self.aud_commit,
+            comparators=comparators,
+            statement_sources=tuple(sources),
+            sanity=None,
+        )
+        return audit_external.Ctx(
+            cfg=cfg,
+            run_dir=self.run_dir,
+            cache_root=self.tmp / "cache",
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            pins=None,
+            repo_root=REPO_ROOT,
+            elan_dir=self.tmp / "elan",
+            scope=False,
+        )
+
+    def test_no_sources_passes(self) -> None:
+        result = audit_external.check_c14(self.c14_ctx())
+        self.assertEqual(
+            (result.id, result.status, result.detail, result.sources),
+            ("C14", "pass", "no independent statement source", []),
+        )
+
+    def test_a_passing_entry_has_the_r9_detail_and_fields(self) -> None:
+        src = self.add_source()
+        result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(result.status, "pass")
+        self.assertEqual(
+            result.detail,
+            "statement text identical to google-deepmind/formal-conjectures @ "
+            f"{src.commit[:8]} (2 declarations), committed 2025-08-29 by GitHub, "
+            "before the audited commit (2025-08-29)",
+        )
+        self.assertEqual(
+            result.sources,
+            [
+                {
+                    "repo": src.repo,
+                    "commit": src.commit,
+                    "path": src.path,
+                    "committer": "GitHub",
+                    "committed": "2025-08-29",
+                    "audited_committed": "2025-08-29",
+                }
+            ],
+        )
+
+    def test_a_block_difference_fails_with_the_r8_reason(self) -> None:
+        src = self.add_source(C14_BODY.replace("2 < A", "3 < A"))
+        result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.reason,
+            f"{src.path}: {C14_H1}: differs from {C14_REL} at line 2",
+        )
+        self.assertEqual(result.detail, result.reason)
+
+    def test_a_missing_origin_head_is_error_not_fail(self) -> None:
+        src = self.add_source(on_main=False)
+        result = audit_external.check_c14(self.c14_ctx(src))
+        prefix = f"{src.path}: cannot check ancestry: "
+        self.assertEqual(result.status, "error")
+        self.assertTrue(result.reason.startswith(prefix), result.reason)
+        self.assertGreater(len(result.reason), len(prefix))
+
+    def test_git_absent_from_path_is_an_error_not_a_fail(self) -> None:
+        src = self.add_source()
+        empty = self.tmp / "nogit"
+        empty.mkdir()
+        with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+            result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(result.status, "error")
+        self.assertRegex(result.reason, r"git: cannot start")
+
+    def test_a_git_that_times_out_is_an_error_not_a_fail(self) -> None:
+        src = self.add_source()
+        slow = self.tmp / "slowgit"
+        slow.mkdir()
+        fake = slow / "git"
+        fake.write_text("#!/bin/sh\nsleep 5\n")
+        fake.chmod(0o755)
+        path = f"{slow}{os.pathsep}{os.environ.get('PATH', '')}"
+        with (
+            mock.patch.dict(os.environ, {"PATH": path}),
+            mock.patch.object(audit_external, "C14_GIT_TIMEOUT", 0.3),
+        ):
+            result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(result.status, "error")
+        self.assertRegex(result.reason, r"^.*git -C .*: timed out$")
+
+    def test_a_commit_off_the_default_branch_is_fail(self) -> None:
+        src = self.add_source()
+        clone = self.run_dir / "sources" / "0"
+        self.git("-C", str(clone), "checkout", "-q", "-b", "side")
+        side = self.stamped(clone, "2025-08-29T05:00:00+00:00", "GitHub")
+        side_src = dataclasses.replace(src, commit=side)
+        result = audit_external.check_c14(self.c14_ctx(side_src))
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.reason,
+            f"{src.path}: {side[:8]} is not on the default branch of "
+            "google-deepmind/formal-conjectures",
+        )
+
+    def test_error_outranks_fail_over_entries(self) -> None:
+        failing = self.add_source(pin="0" * 64)
+        erroring = self.add_source(on_main=False)
+        result = audit_external.check_c14(self.c14_ctx(failing, erroring))
+        self.assertEqual(result.status, "error")
+        self.assertEqual(len(result.sources or []), 2)
+
+    def test_fail_outranks_pass_over_entries(self) -> None:
+        good = self.add_source(C14_ONLY_H1, definitions=(C14_H1,))
+        bad = self.add_source(C14_ONLY_H2, pin="0" * 64, definitions=(C14_H2,))
+        result = audit_external.check_c14(self.c14_ctx(good, bad))
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.reason,
+            f"{bad.path}: sha256 mismatch: expected {'0' * 64}, "
+            f"got {_sha(C14_ONLY_H2)}",
+        )
+
+    def test_challenge_rehash_mismatch_fails(self) -> None:
+        src = self.add_source()
+        ctx = self.c14_ctx(
+            src, challenge=C14_CHALLENGE + " ", pinned=_sha(C14_CHALLENGE)
+        )
+        result = audit_external.check_c14(ctx)
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.reason,
+            f"{C14_REL}: sha256 mismatch: expected {_sha(C14_CHALLENGE)}, "
+            f"got {_sha(C14_CHALLENGE + ' ')}",
+        )
+
+    def test_a_decoy_copy_of_the_blocks_is_refused_as_not_unique(self) -> None:
+        decoy = f"{C14_CHALLENGE}\n#exit\n\n{C14_BODY}"
+        result = audit_external.check_c14(
+            self.c14_ctx(self.add_source(), challenge=decoy)
+        )
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(result.reason, f"{C14_REL}: {C14_H1}: not unique")
+
+    def test_r13_runs_after_blocks_pass_and_reports_the_line(self) -> None:
+        result = audit_external.check_c14(
+            self.c14_ctx(self.add_source(), challenge=C14_STRAY)
+        )
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.reason, f"{C14_REL}: line 9: not part of a compared block"
+        )
+
+    def test_r13_unions_the_definitions_of_all_entries_of_a_comparator(self) -> None:
+        first = self.add_source(C14_ONLY_H1, definitions=(C14_H1,))
+        second = self.add_source(C14_ONLY_H2, definitions=(C14_H2,))
+        result = audit_external.check_c14(self.c14_ctx(first, second))
+        self.assertEqual(result.status, "pass")
+
+    def test_r13_failure_marks_every_entry_of_that_comparator(self) -> None:
+        first = self.add_source(C14_ONLY_H1, definitions=(C14_H1,))
+        second = self.add_source(C14_ONLY_H2, definitions=(C14_H2,))
+        result = audit_external.check_c14(
+            self.c14_ctx(first, second, challenge=C14_STRAY)
+        )
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.reason, f"{C14_REL}: line 9: not part of a compared block"
+        )
+        ctx = self.c14_ctx(first, second, challenge=C14_STRAY)
+        self.assertEqual(
+            audit_external._coverage_failures(ctx),
+            {0: result.reason, 1: result.reason},
+        )
+
+    def test_a_log_failure_with_empty_stderr_is_error_not_pass(self) -> None:
+        src = self.add_source()
+        real = audit_external._source_git
+
+        def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+            if args[0] == "log":
+                return 128, "", ""
+            return real(dest, args)
+
+        with mock.patch.object(audit_external, "_source_git", fake):
+            result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(
+            (result.status, result.reason),
+            ("error", f"{src.path}: git log exited 128: "),
+        )
+
+    def test_a_messageless_error_is_error_with_the_r18_reason(self) -> None:
+        def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
+            raise audit_external.ToolError("")
+
+        result = audit_external._run_check(
+            self.c14_ctx(), ("C14", "independent statement source"), rules
+        )
+        self.assertEqual(
+            (result.status, result.reason),
+            ("error", "C14: ToolError without a message"),
+        )
+
+    def test_a_messageless_failure_is_fail_with_the_r18_reason(self) -> None:
+        def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
+            raise audit_external.SetupError("")
+
+        result = audit_external._run_check(
+            self.c14_ctx(), ("C14", "independent statement source"), rules
+        )
+        self.assertEqual(
+            (result.status, result.reason),
+            ("fail", "C14: SetupError without a message"),
+        )
+
+    def test_a_normal_return_still_passes(self) -> None:
+        def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
+            return "fine"
+
+        result = audit_external._run_check(
+            self.c14_ctx(), ("C14", "independent statement source"), rules
+        )
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+
+    def test_c14_reads_nothing_under_sol(self) -> None:
+        src = self.add_source()
+        opened: list[str] = []
+        real = Path.read_bytes
+
+        def spy(path: Path) -> bytes:
+            opened.append(str(path))
+            return real(path)
+
+        with mock.patch.object(Path, "read_bytes", spy):
+            audit_external.check_c14(self.c14_ctx(src))
+        self.assertFalse([p for p in opened if "/sol/" in p])
+
+
+class C14RegistrationTests(unittest.TestCase):
+    def test_c14_is_registered_right_after_c1(self) -> None:
+        checks = audit_external.CHECKS
+        self.assertEqual(checks[checks.index("C1") + 1], "C14")
+        self.assertEqual(
+            audit_external.ALWAYS_FIRST, ("S0", "C1", "C14", "C2", "C3", "C4")
+        )
+
+    def test_plan_checks_orders_c14_after_c1(self) -> None:
+        plan = audit_external.plan_checks({"C14"})
+        self.assertEqual(plan[:3], ["S0", "C1", "C14"])
+
+    def test_c14_is_gated_on_c1_passing(self) -> None:
+        self.assertEqual(audit_external.PREREQUISITES["C14"], ("C1",))
+        ctx: Any = types.SimpleNamespace(results=[check_result("C1", "fail")])
+        self.assertEqual(audit_external._unmet(ctx, "C14"), ["C1"])
+        ctx.results = [check_result("C1", "pass")]
+        self.assertEqual(audit_external._unmet(ctx, "C14"), [])
+
+    def test_check_function_resolves(self) -> None:
+        self.assertIs(audit_external._check_function("C14"), audit_external.check_c14)
+
+
+class SetupStepsTests(unittest.TestCase):
+    def test_sources_are_fetched_right_after_src_and_before_challenges(self) -> None:
+        steps = audit_external._setup_steps()
+        names = [s.__name__ for s in steps]
+        self.assertEqual(names[:2], ["fetch_src", "fetch_sources"])
+        self.assertLess(names.index("fetch_sources"), names.index("copy_challenges"))
 
 
 class PristineTests(WorkspaceCase):
@@ -5788,7 +6379,7 @@ class C12Tests(CmpCase):
 # Task 10: C13, the check sequence, verdicts and results.json (R1, R9, R17, R18, R25)
 # ---------------------------------------------------------------------------
 
-ALWAYS_FIRST = ["S0", "C1", "C2", "C3", "C4"]
+ALWAYS_FIRST = ["S0", "C1", "C14", "C2", "C3", "C4"]
 FULL_PLAN = [*ALWAYS_FIRST, "C5", "C6", "C7", "C9", "C10", "C11", "C12", "C13"]
 ONE_DAY = 6 * 3600.0
 
@@ -5861,8 +6452,10 @@ class PlanChecksTests(unittest.TestCase):
                     audit_external.plan_checks({cid}), [*ALWAYS_FIRST, "C5", cid]
                 )
 
-    def test_the_first_five_always_run(self) -> None:
-        self.assertEqual(audit_external.plan_checks({"C6"})[:5], ALWAYS_FIRST)
+    def test_the_always_first_checks_always_run(self) -> None:
+        self.assertEqual(
+            audit_external.plan_checks({"C6"})[: len(ALWAYS_FIRST)], ALWAYS_FIRST
+        )
         self.assertEqual(audit_external.plan_checks(set()), ALWAYS_FIRST)
 
     def test_unknown_ids_and_c8_are_refused(self) -> None:
@@ -6082,6 +6675,7 @@ class RunnerCase(unittest.TestCase):
         for name in (
             "write_pristine",
             "fetch_src",
+            "fetch_sources",
             "update_pristine",
             "copy_challenges",
             "make_sol",
@@ -6100,7 +6694,7 @@ class RunnerCase(unittest.TestCase):
         )
         for name in (
             "s0",
-            *(f"c{n}" for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13)),
+            *(f"c{n}" for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14)),
         ):
             patches.append(
                 mock.patch.object(audit_external, f"check_{name}", self.check(name))
@@ -6173,6 +6767,7 @@ class RunSequenceTests(RunnerCase):
                 "write_pristine",
                 "S0",
                 "fetch_src",
+                "fetch_sources",
                 "closure",
                 "update_pristine",
                 "copy_challenges",
@@ -6180,6 +6775,7 @@ class RunSequenceTests(RunnerCase):
                 "build_tool lean4lean",
                 "make_sol",
                 "C1",
+                "C14",
                 "C2",
                 "C3",
                 "C4",
@@ -6257,7 +6853,7 @@ class RunSequenceTests(RunnerCase):
         self.statuses["C2"] = "error"
         rc, _ = self.main()
         self.assertEqual(rc, 3)
-        self.assertEqual(self.checks_called(), ["S0", "C1", "C2"])
+        self.assertEqual(self.checks_called(), ["S0", "C1", "C14", "C2"])
 
     def test_update_pristine_runs_before_copy_challenges(self) -> None:
         self.main()
@@ -6353,7 +6949,9 @@ class ResultsFileTests(RunnerCase):
         self.hooks["C3"] = peek
         self.main()
         self.assertEqual(observed["verdict"], "running")
-        self.assertEqual([c["id"] for c in observed["checks"]], ["S0", "C1", "C2"])
+        self.assertEqual(
+            [c["id"] for c in observed["checks"]], ["S0", "C1", "C14", "C2"]
+        )
         self.assertEqual(self.results()["verdict"], "pass")
 
     def test_the_documented_fields_are_present(self) -> None:
@@ -6390,6 +6988,7 @@ class ResultsFileTests(RunnerCase):
                 "detail",
                 "reason",
                 "kernels",
+                "sources",
             },
         )
 
@@ -6966,6 +7565,7 @@ CLEAN_ENV = {
 }
 RECORD_INPUTS = (
     "scripts/audit_external.py",
+    "scripts/audit_sources.py",
     f"audits/{FAMILY_ID}/audit.json",
     f"audits/{FAMILY_ID}/Sanity.lean",
     f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -7631,6 +8231,139 @@ class RecordContentTests(RecordCase):
         self.assertEqual(details["C10"], f"dupskip_sha256 {DUPSKIP_SHA}")
 
 
+SOURCE_BYTES = b"theorem t : True := trivial\n"
+C14_FIELDS = {
+    "repo": "https://github.com/o/n",
+    "commit": "f" * 40,
+    "path": "a/B.lean",
+    "committer": "Someone",
+    "committed": "2025-08-29",
+    "audited_committed": "2026-01-01",
+}
+
+
+class RecordSourcesTests(RecordCase):
+    """C14: published unredacted, its sources re-hashed and archived as `.lean.txt` (R10)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        config_rel = f"audits/{FAMILY_ID}/audit.json"
+        config = json.loads(RECORD_FILES[config_rel])
+        config["statement_sources"] = [
+            {
+                "repo": C14_FIELDS["repo"],
+                "commit": C14_FIELDS["commit"],
+                "path": C14_FIELDS["path"],
+                "sha256": hashlib.sha256(SOURCE_BYTES).hexdigest(),
+                "definitions": ["theorem t"],
+                "comparator": "Beal",
+            }
+        ]
+        (self.repo / config_rel).write_text(json.dumps(config), "utf-8")
+        run_git(self.repo, "add", "--", config_rel)
+        run_git(self.repo, "commit", "-q", "-m", "sources")
+        run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc["inputs"][config_rel] = self.blob(config_rel)
+        self.source_bytes = SOURCE_BYTES
+        self.write_sources = True
+        self.doc["checks"].append(
+            {
+                "id": "C14",
+                "name": "independent statement source",
+                "status": "pass",
+                "seconds": 1.0,
+                "peak_rss_kb": None,
+                "counts": {},
+                "log": "",
+                "detail": "statement text identical to o/n @ ffffffff",
+                "reason": "",
+                "sources": [dict(C14_FIELDS)],
+            }
+        )
+        for check in self.doc["checks"]:
+            check.setdefault("sources", None)
+        self.doc["checks"][0]["sources"] = [dict(C14_FIELDS)]
+
+    def stage(self) -> Path:
+        run = super().stage()
+        if self.write_sources:
+            (run / "sources").mkdir(exist_ok=True)
+            (run / "sources" / "0.lean").write_bytes(self.source_bytes)
+        return run
+
+    def test_the_source_is_archived_as_a_lean_txt_copy(self) -> None:
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        copy_ = self.target / "sources" / "0.lean.txt"
+        self.assertEqual(copy_.read_bytes(), SOURCE_BYTES)
+        self.assertEqual(sorted(self.target.glob("sources/*")), [copy_])
+
+    def test_c14_detail_and_sources_are_published(self) -> None:
+        self.record()
+        c14 = self.recorded_check("C14")
+        self.assertEqual(c14["detail"], "statement text identical to o/n @ ffffffff")
+        self.assertEqual(c14["sources"], [C14_FIELDS])
+        self.assertIsNone(c14["log"])
+
+    def test_sources_are_dropped_from_every_other_check(self) -> None:
+        self.record()
+        for check in self.recorded_doc()["checks"]:
+            if check["id"] != "C14":
+                with self.subTest(cid=check["id"]):
+                    self.assertIsNone(check["sources"])
+
+    def test_a_tampered_source_is_skipped_not_archived(self) -> None:
+        # a C14 that failed on R4 (hash mismatch) must still be recordable
+        self.source_bytes = b"theorem t : False := sorry\n"
+        self.doc["checks"][-1]["status"] = "fail"
+        self.doc["checks"][-1]["reason"] = "A/B.lean: sha256 mismatch"
+        self.doc["verdict"] = "fail"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "sources" / "0.lean.txt").exists())
+        self.assertEqual(self.recorded_check("C14")["status"], "fail")
+
+    def test_a_missing_source_refuses_the_record_naming_it(self) -> None:
+        before = tree_files(self.repo)
+        stage = self.stage()
+        (stage / "sources" / "0.lean").unlink()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = audit_external.record(stage, self.repo, self.cache)
+        self.assertEqual(rc, 1)
+        self.assertIn("sources/0.lean is not a regular file", err.getvalue())
+        self.assertEqual(tree_files(self.repo), before)
+
+    def test_a_failed_run_without_c14_records_without_sources(self) -> None:
+        # stopped at S0: no C14 entry and no sources/ directory in the run
+        self.write_sources = False
+        self.doc["checks"] = [c for c in self.doc["checks"] if c["id"] != "C14"]
+        self.doc["verdict"] = "fail"
+        self.doc["checks"][0]["status"] = "fail"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "sources").exists())
+
+    def test_sources_present_but_no_c14_entry_are_not_archived(self) -> None:
+        self.doc["checks"] = [c for c in self.doc["checks"] if c["id"] != "C14"]
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "sources").exists())
+
+    def test_a_run_without_sources_records_without_a_sources_directory(self) -> None:
+        # the run's own config has no statement_sources: C14 passes with none
+        self.doc["checks"][-1]["sources"] = []
+        config_rel = f"audits/{FAMILY_ID}/audit.json"
+        (self.repo / config_rel).write_text(RECORD_FILES[config_rel], "utf-8")
+        run_git(self.repo, "add", "--", config_rel)
+        run_git(self.repo, "commit", "-q", "-m", "none")
+        run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc["inputs"][config_rel] = self.blob(config_rel)
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "sources").exists())
+
+
 class RecordCapTests(RecordCase):
     CAP = 1 << 20
 
@@ -7818,6 +8551,7 @@ class RecordC12Tests(RecordCase):
 class RecordRequiredInputTests(RecordCase):
     REQUIRED = (
         "scripts/audit_external.py",
+        "scripts/audit_sources.py",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",
         f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -8268,6 +9002,53 @@ class PinsTests(PinsCase):
     def test_the_run_writes_no_results_json(self) -> None:
         self.pins()
         self.assertFalse((self.tmp / "run" / "results.json").exists())
+
+
+class PinsSourcesTests(PinsCase):
+    def with_sources(self) -> None:
+        self.config["statement_sources"] = [
+            source_entry(repo="https://github.com/o/n", sha256=PLACEHOLDER)
+        ]
+
+    def fake_fetch_sources(self, ctx: Any) -> None:
+        self.calls.append("fetch_sources")
+        (ctx.run_dir / "sources").mkdir()
+        (ctx.run_dir / "sources" / "0.lean").write_bytes(b"def x\r\n")
+
+    def test_prints_a_digest_line_per_source_after_the_challenge_lines(self) -> None:
+        self.with_sources()
+        with mock.patch.object(
+            audit_external, "fetch_sources", self.fake_fetch_sources
+        ):
+            rc, out, err = self.pins()
+        self.assertEqual(rc, 0, err)
+        lines = out.splitlines()
+        digest = hashlib.sha256(b"def x\r\n").hexdigest()
+        self.assertEqual(lines[-1], f"source 0 sha256 {digest}")
+        self.assertEqual(len(lines), 4)
+
+    def test_fetch_sources_runs_after_fetch_src_and_no_check_runs(self) -> None:
+        self.with_sources()
+        with (
+            mock.patch.object(audit_external, "fetch_sources", self.fake_fetch_sources),
+            mock.patch.object(audit_external, "check_c1") as c1,
+        ):
+            self.pins()
+        c1.assert_not_called()
+        self.assertEqual(self.calls, ["s0", "fetch", "fetch_sources"])
+
+    def test_a_failing_source_fetch_exits_3(self) -> None:
+        self.with_sources()
+        fail = mock.Mock(side_effect=audit_external.SetupError("source 0: boom"))
+        with mock.patch.object(audit_external, "fetch_sources", fail):
+            rc, _out, err = self.pins()
+        self.assertEqual(rc, 3)
+        self.assertIn("source 0: boom", err)
+
+    def test_no_sources_prints_no_source_line(self) -> None:
+        rc, out, _err = self.pins()
+        self.assertEqual(rc, 0)
+        self.assertNotIn("source ", out)
 
 
 class PinsDraftTests(PinsCase):

@@ -73,6 +73,19 @@
       "reference_solution_export_sha256": "5f1e6f05da1a521df8d139884c595243f3b5095ba95ff9b37433f0da27d9e287"
     }
   ],
+  "statement_sources": [
+    {
+      "repo": "https://github.com/google-deepmind/formal-conjectures",
+      "commit": "a14440d1b227bf4c40b680d025d8e95d33b1cedb",
+      "path": "FormalConjectures/Wikipedia/BealConjecture.lean",
+      "sha256": "fb88787e7c0c08b4455473f2b9922989a1d583f7113039b6586ad7c8f9cba043",
+      "definitions": [
+        "def bealConjecture : Prop :=",
+        "theorem beal_conjecture : bealConjecture :="
+      ],
+      "comparator": "Beal"
+    }
+  ],
   "sanity": "audits/beal-385/Sanity.lean",
   "sanity_theorems": [
     "beal_unfold",

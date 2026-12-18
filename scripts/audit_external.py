@@ -1786,15 +1786,18 @@ def _judge_entries(ctx: Ctx) -> list[audit_sources.SourceVerdict]:
             raise SetupError(f"{cmp.name}: no challenge_sha256 pin")
         verdicts.append(
             audit_sources.judge_source(
-                i,
                 src,
-                source_file=ctx.run_dir / "sources" / f"{i}.lean",
-                source_clone=ctx.run_dir / "sources" / str(i),
-                audited_clone=ctx.run_dir / "src",
-                audited_commit=ctx.cfg.sha,
-                challenge_file=pristine.joinpath(*cmp.challenge.split("/")),
-                challenge_rel=cmp.challenge,
-                challenge_sha256=cmp.challenge_sha256,
+                audit_sources.SourceFiles(
+                    source_file=ctx.run_dir / "sources" / f"{i}.lean",
+                    source_clone=ctx.run_dir / "sources" / str(i),
+                    audited_clone=ctx.run_dir / "src",
+                    audited_commit=ctx.cfg.sha,
+                ),
+                audit_sources.ChallengeFile(
+                    path=pristine.joinpath(*cmp.challenge.split("/")),
+                    rel=cmp.challenge,
+                    sha256=cmp.challenge_sha256,
+                ),
                 git=_source_git,
             )
         )

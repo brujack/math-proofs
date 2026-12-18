@@ -1,6 +1,7 @@
 """Tests of scripts/audit_sources.py: statement_sources validation (R1), the block cut (R7)
 and the first differing line (R8). The module is imported by path; no git, Lean or network."""
 
+import dataclasses
 import hashlib
 import importlib.util
 import os
@@ -842,6 +843,18 @@ def real_git(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
+@dataclasses.dataclass(frozen=True)
+class Case:
+    """One judge_source input: the two texts, optional pins, headers and source commit."""
+
+    source_text: str = SOURCE_TEXT
+    challenge_text: str = CHALLENGE_TEXT
+    pinned_source: str | None = None
+    pinned_challenge: str | None = None
+    headers: tuple[str, ...] = (H1, H2)
+    commit: str | None = None
+
+
 class JudgeCase(unittest.TestCase):
     """judge_source over two real fixture repositories (source clone and audited clone)."""
 
@@ -899,39 +912,41 @@ class JudgeCase(unittest.TestCase):
             "refs/remotes/origin/main",
         )
 
-    def judge(
-        self,
-        *,
-        source_text: str = SOURCE_TEXT,
-        challenge_text: str = CHALLENGE_TEXT,
-        pinned_source: str | None = None,
-        pinned_challenge: str | None = None,
-        headers: tuple[str, ...] = (H1, H2),
-        commit: str | None = None,
-        git: Callable[[Path, Sequence[str]], tuple[int, str, str]] = real_git,
-    ) -> Any:
-        source_file = self.tmp / "0.lean"
-        source_file.write_bytes(source_text.encode())
-        challenge_file = self.tmp / "Beal.lean"
-        challenge_file.write_bytes(challenge_text.encode())
-        src = sources.StatementSource(
-            repo="https://github.com/google-deepmind/formal-conjectures",
-            commit=commit or self.src_commit,
-            path="FormalConjectures/Wikipedia/BealConjecture.lean",
-            sha256=pinned_source or sha256(source_text),
-            definitions=headers,
-            comparator="Beal",
-        )
-        return sources.judge_source(
-            0,
-            src,
+    def files(self, source_file: Path) -> Any:
+        return sources.SourceFiles(
             source_file=source_file,
             source_clone=self.src_clone,
             audited_clone=self.aud_clone,
             audited_commit=self.aud_commit,
-            challenge_file=challenge_file,
-            challenge_rel=CHALLENGE_REL,
-            challenge_sha256=pinned_challenge or sha256(challenge_text),
+        )
+
+    def judge(
+        self,
+        case: Case | None = None,
+        *,
+        git: Callable[[Path, Sequence[str]], tuple[int, str, str]] = real_git,
+    ) -> Any:
+        case = case or Case()
+        source_file = self.tmp / "0.lean"
+        source_file.write_bytes(case.source_text.encode())
+        challenge_file = self.tmp / "Beal.lean"
+        challenge_file.write_bytes(case.challenge_text.encode())
+        src = sources.StatementSource(
+            repo="https://github.com/google-deepmind/formal-conjectures",
+            commit=case.commit or self.src_commit,
+            path="FormalConjectures/Wikipedia/BealConjecture.lean",
+            sha256=case.pinned_source or sha256(case.source_text),
+            definitions=case.headers,
+            comparator="Beal",
+        )
+        return sources.judge_source(
+            src,
+            self.files(source_file),
+            sources.ChallengeFile(
+                path=challenge_file,
+                rel=CHALLENGE_REL,
+                sha256=case.pinned_challenge or sha256(case.challenge_text),
+            ),
             git=git,
         )
 
@@ -966,7 +981,7 @@ class JudgeSourcePassTests(JudgeCase):
         )
 
     def test_one_header_counts_one_declaration(self) -> None:
-        verdict = self.judge(headers=(H1,))
+        verdict = self.judge(Case(headers=(H1,)))
         self.assertEqual(verdict.status, "pass")
         self.assertEqual(
             verdict.detail,
@@ -978,7 +993,7 @@ class JudgeSourcePassTests(JudgeCase):
 
 class JudgeSourceHashTests(JudgeCase):
     def test_source_hash_mismatch(self) -> None:
-        verdict = self.judge(pinned_source="0" * 64)
+        verdict = self.judge(Case(pinned_source="0" * 64))
         self.assertVerdict(
             verdict,
             "fail",
@@ -986,7 +1001,7 @@ class JudgeSourceHashTests(JudgeCase):
         )
 
     def test_challenge_hash_mismatch(self) -> None:
-        verdict = self.judge(pinned_challenge="1" * 64)
+        verdict = self.judge(Case(pinned_challenge="1" * 64))
         self.assertVerdict(
             verdict,
             "fail",
@@ -998,7 +1013,7 @@ class JudgeSourceHashTests(JudgeCase):
         def boom(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
             raise AssertionError("git ran before the hash check")
 
-        verdict = self.judge(pinned_source="0" * 64, git=boom)
+        verdict = self.judge(Case(pinned_source="0" * 64), git=boom)
         self.assertEqual(verdict.status, "fail")
 
 
@@ -1006,7 +1021,7 @@ class JudgeSourceAncestryTests(JudgeCase):
     def test_commit_off_the_default_branch_fails(self) -> None:
         self.git(self.src_clone, "checkout", "-q", "-b", "side")
         side = self.commit(self.src_clone, self.SRC_WHEN, "GitHub")
-        verdict = self.judge(commit=side)
+        verdict = self.judge(Case(commit=side))
         self.assertVerdict(
             verdict,
             "fail",
@@ -1022,7 +1037,7 @@ class JudgeSourceAncestryTests(JudgeCase):
         self.assertGreater(len(verdict.reason), len(f"{PATH}: cannot check ancestry: "))
 
     def test_missing_object_is_error_not_fail(self) -> None:
-        verdict = self.judge(commit="e" * 40)
+        verdict = self.judge(Case(commit="e" * 40))
         self.assertEqual(verdict.status, "error")
         self.assertTrue(verdict.reason.startswith(f"{PATH}: cannot check ancestry: "))
 
@@ -1041,7 +1056,7 @@ class JudgeSourceOrderTests(JudgeCase):
         self.git(self.src_clone, "checkout", "-q", "main")
         late = self.commit(self.src_clone, "2025-08-29T09:00:00+00:00", "GitHub")
         self.set_origin_head(self.src_clone, late)
-        verdict = self.judge(commit=late)
+        verdict = self.judge(Case(commit=late))
         self.assertVerdict(
             verdict,
             "fail",
@@ -1052,7 +1067,7 @@ class JudgeSourceOrderTests(JudgeCase):
         late = self.commit(self.src_clone, "2025-08-29T07:46:00+00:00", "GitHub")
         self.set_origin_head(self.src_clone, late)
         self.assertVerdict(
-            self.judge(commit=late),
+            self.judge(Case(commit=late)),
             "fail",
             f"{PATH}: committed 2025-08-29 is not before the audited commit 2025-08-29",
         )
@@ -1136,32 +1151,32 @@ class JudgeSourceBlockTests(JudgeCase):
     def test_header_missing_from_source(self) -> None:
         only_h1 = f"{H1}\n  \u2200 A B : \u2115, 2 < A \u2192 B = B\n"
         verdict = self.judge(
-            source_text=only_h1, challenge_text=f"import Mathlib\n\n{only_h1}"
+            Case(source_text=only_h1, challenge_text=f"import Mathlib\n\n{only_h1}")
         )
         self.assertVerdict(verdict, "fail", f"{PATH}: {H2}: not found")
 
     def test_header_missing_from_challenge(self) -> None:
         only_h1 = f"{H1}\n  \u2200 A B : \u2115, 2 < A \u2192 B = B\n"
-        verdict = self.judge(challenge_text=f"import Mathlib\n\n{only_h1}")
+        verdict = self.judge(Case(challenge_text=f"import Mathlib\n\n{only_h1}"))
         self.assertVerdict(verdict, "fail", f"{CHALLENGE_REL}: {H2}: not found")
 
     def test_duplicate_header_in_source(self) -> None:
-        verdict = self.judge(source_text=f"{SOURCE_TEXT}\n{H1}\n  False\n")
+        verdict = self.judge(Case(source_text=f"{SOURCE_TEXT}\n{H1}\n  False\n"))
         self.assertVerdict(verdict, "fail", f"{PATH}: {H1}: not unique")
 
     def test_duplicate_header_in_challenge(self) -> None:
-        verdict = self.judge(challenge_text=f"{CHALLENGE_TEXT}\n{H2}\n  sorry\n")
+        verdict = self.judge(Case(challenge_text=f"{CHALLENGE_TEXT}\n{H2}\n  sorry\n"))
         self.assertVerdict(verdict, "fail", f"{CHALLENGE_REL}: {H2}: not unique")
 
     def test_bad_block_end_in_source(self) -> None:
-        verdict = self.judge(source_text=f"{SOURCE_TEXT}\nfoo bar\n")
+        verdict = self.judge(Case(source_text=f"{SOURCE_TEXT}\nfoo bar\n"))
         self.assertVerdict(
             verdict, "fail", f"{PATH}: {H2}: block end is not a new command"
         )
 
     def test_one_byte_difference_names_header_and_line(self) -> None:
         changed = CHALLENGE_TEXT.replace("2 < A", "3 < A")
-        verdict = self.judge(challenge_text=changed)
+        verdict = self.judge(Case(challenge_text=changed))
         self.assertVerdict(
             verdict,
             "fail",
@@ -1170,7 +1185,7 @@ class JudgeSourceBlockTests(JudgeCase):
 
     def test_prefix_block_names_the_next_line(self) -> None:
         longer = CHALLENGE_TEXT.replace("  sorry\n", "  sorry\n  extra\n")
-        verdict = self.judge(challenge_text=longer)
+        verdict = self.judge(Case(challenge_text=longer))
         self.assertVerdict(
             verdict,
             "fail",
@@ -1191,15 +1206,9 @@ class JudgeSourceBlockTests(JudgeCase):
         challenge_file = self.tmp / "c.lean"
         challenge_file.write_bytes(b"x")
         verdict = sources.judge_source(
-            0,
             src,
-            source_file=source_file,
-            source_clone=self.src_clone,
-            audited_clone=self.aud_clone,
-            audited_commit=self.aud_commit,
-            challenge_file=challenge_file,
-            challenge_rel=CHALLENGE_REL,
-            challenge_sha256=sha256("x"),
+            self.files(source_file),
+            sources.ChallengeFile(challenge_file, CHALLENGE_REL, sha256("x")),
             git=real_git,
         )
         self.assertVerdict(verdict, "fail", "A.lean: not valid UTF-8")
@@ -1218,15 +1227,11 @@ class JudgeSourceBlockTests(JudgeCase):
         challenge_file = self.tmp / "c.lean"
         challenge_file.write_bytes(b"\xff\xfe")
         verdict = sources.judge_source(
-            0,
             src,
-            source_file=source_file,
-            source_clone=self.src_clone,
-            audited_clone=self.aud_clone,
-            audited_commit=self.aud_commit,
-            challenge_file=challenge_file,
-            challenge_rel=CHALLENGE_REL,
-            challenge_sha256=hashlib.sha256(b"\xff\xfe").hexdigest(),
+            self.files(source_file),
+            sources.ChallengeFile(
+                challenge_file, CHALLENGE_REL, hashlib.sha256(b"\xff\xfe").hexdigest()
+            ),
             git=real_git,
         )
         self.assertVerdict(verdict, "fail", f"{CHALLENGE_REL}: not valid UTF-8")
@@ -1237,14 +1242,14 @@ class JudgeSourceStructureTests(JudgeCase):
         swapped = (
             f"import Mathlib\n\n{H2}\n  sorry\n\n{H1}\n  ∀ A B : ℕ, 2 < A → B = B\n"
         )
-        verdict = self.judge(challenge_text=swapped)
+        verdict = self.judge(Case(challenge_text=swapped))
         self.assertVerdict(
             verdict, "fail", f"{CHALLENGE_REL}: {H2}: out of source order"
         )
 
     def test_namespace_differs(self) -> None:
         chal = f"namespace Foo\n\n{SOURCE_TEXT}\nend Foo\n"
-        verdict = self.judge(challenge_text=chal)
+        verdict = self.judge(Case(challenge_text=chal))
         self.assertVerdict(
             verdict,
             "fail",
@@ -1254,7 +1259,7 @@ class JudgeSourceStructureTests(JudgeCase):
     def test_namespace_paths_joined_with_dots(self) -> None:
         src = f"namespace A\nnamespace B\n\n{SOURCE_TEXT}\nend B\nend A\n"
         chal = f"namespace A\n\n{SOURCE_TEXT}\nend A\n"
-        verdict = self.judge(source_text=src, challenge_text=chal)
+        verdict = self.judge(Case(source_text=src, challenge_text=chal))
         self.assertVerdict(
             verdict,
             "fail",
@@ -1265,23 +1270,23 @@ class JudgeSourceStructureTests(JudgeCase):
         src = f"namespace Foo\n\n{SOURCE_TEXT}\nend Foo\n"
         chal = f"import Mathlib\n\nnamespace Foo\n\n{SOURCE_TEXT}\nend Foo\n"
         self.assertEqual(
-            self.judge(source_text=src, challenge_text=chal).status, "pass"
+            self.judge(Case(source_text=src, challenge_text=chal)).status, "pass"
         )
 
     def test_source_context_line_before_the_header(self) -> None:
         src = f"open Nat\n\n{SOURCE_TEXT}"
-        verdict = self.judge(source_text=src)
+        verdict = self.judge(Case(source_text=src))
         self.assertVerdict(verdict, "fail", f"{PATH}: line 1: context line before {H1}")
 
     def test_source_comment_error_uses_its_kind(self) -> None:
         src = f"/- a /- b -/\n\n{SOURCE_TEXT}"
-        verdict = self.judge(source_text=src)
+        verdict = self.judge(Case(source_text=src))
         self.assertEqual(verdict.status, "fail")
         self.assertRegex(verdict.reason, rf"^{PATH}: line 1: nested comment$")
 
     def test_challenge_end_without_namespace_fails_with_challenge_file(self) -> None:
         chal = f"import Mathlib\nend Foo\n\n{SOURCE_TEXT}"
-        verdict = self.judge(challenge_text=chal)
+        verdict = self.judge(Case(challenge_text=chal))
         self.assertVerdict(
             verdict,
             "fail",
@@ -1296,7 +1301,7 @@ class JudgeSourceStructureTests(JudgeCase):
 class JudgeSourceStatusTests(JudgeCase):
     def test_first_failure_wins_per_entry_order(self) -> None:
         # source hash is judged before ancestry: a wrong pin never reaches git
-        verdict = self.judge(pinned_source="0" * 64, commit="e" * 40)
+        verdict = self.judge(Case(pinned_source="0" * 64, commit="e" * 40))
         self.assertVerdict(
             verdict,
             "fail",

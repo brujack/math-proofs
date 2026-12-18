@@ -644,17 +644,30 @@ def _pass_detail(src: StatementSource, fields: dict[str, str]) -> str:
     )
 
 
+@dataclass(frozen=True)
+class SourceFiles:
+    """Where one entry's source lives in the run: the copied file and both clones."""
+
+    source_file: Path
+    source_clone: Path
+    audited_clone: Path
+    audited_commit: str
+
+
+@dataclass(frozen=True)
+class ChallengeFile:
+    """The comparator's challenge: its file in the run, its repo path and its pinned hash."""
+
+    path: Path
+    rel: str
+    sha256: str
+
+
 def judge_source(
-    index: int,
     src: StatementSource,
+    files: SourceFiles,
+    challenge: ChallengeFile,
     *,
-    source_file: Path,
-    source_clone: Path,
-    audited_clone: Path,
-    audited_commit: str,
-    challenge_file: Path,
-    challenge_rel: str,
-    challenge_sha256: str,
     git: GitRunner,
 ) -> SourceVerdict:
     """Judge one statement source (R3 to R9, R14, R15); the first failing step ends the entry.
@@ -663,20 +676,24 @@ def judge_source(
     committer time (R6); 4 the challenge's re-hash (R3); 5 to 6 each header's two blocks, byte
     compared (R7, R8); then the block order (R15) and each block's namespace (R14). R13, which
     needs every entry of a comparator, is judged by the caller. `git` returns
-    `(exit code, stdout, stderr)`; `index` only names the entry for the caller.
+    `(exit code, stdout, stderr)`.
     """
-    del index  # the caller keys verdicts by position; nothing here depends on it
+    challenge_rel = challenge.rel
     fields = {"repo": src.repo, "commit": src.commit, "path": src.path}
     try:
-        source_bytes = source_file.read_bytes()
+        source_bytes = files.source_file.read_bytes()
         _check_pin(src.path, source_bytes, src.sha256)
-        _check_ancestry(git, source_clone, src)
-        source_time, committer = _commit_time(git, source_clone, src.commit, src.path)
-        audited_time, _ = _commit_time(git, audited_clone, audited_commit, src.path)
+        _check_ancestry(git, files.source_clone, src)
+        source_time, committer = _commit_time(
+            git, files.source_clone, src.commit, src.path
+        )
+        audited_time, _ = _commit_time(
+            git, files.audited_clone, files.audited_commit, src.path
+        )
         source_date, audited_date = _check_order(src, source_time, audited_time)
         fields = _entry_fields(src, committer, source_date, audited_date)
-        challenge_bytes = challenge_file.read_bytes()
-        _check_pin(challenge_rel, challenge_bytes, challenge_sha256)
+        challenge_bytes = challenge.path.read_bytes()
+        _check_pin(challenge_rel, challenge_bytes, challenge.sha256)
         source_text = _decode(src.path, source_bytes)
         challenge_text = _decode(challenge_rel, challenge_bytes)
         _check_blocks(src, source_text, challenge_text, challenge_rel)

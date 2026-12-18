@@ -16,7 +16,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 
 HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
@@ -33,6 +33,8 @@ LEAN4EXPORT_VERSION = "4.34.1"
 LEAN_CLONE = "lean4"
 IMAGE_REPOSITORY = "math-proofs-audit-toolchain"
 HASH_CHUNK = 1 << 20
+# A character that would end or alter a git-config value written unquoted.
+UNSAFE_URL = re.compile(r'[;#"\\\s]')
 
 
 class ToolchainError(Exception):
@@ -229,17 +231,6 @@ class Plan:
     v4330_root: Path | None
 
 
-def git_runner(argv: list[str]) -> str:
-    """Run a network git command through audit_external's git-free environment."""
-    import audit_external  # lazy: audit_external imports this module at load time
-
-    try:
-        proc = audit_external._outside(argv, extra_env=audit_external.GIT_EXTRA_ENV)
-    except audit_external.SetupError as exc:
-        raise ToolchainError(str(exc)) from exc
-    return proc.out
-
-
 def tag_commit(url: str, tag: str, runner: Runner, project: str | None = None) -> str:
     """The commit a tag names: the peeled `^{}` line when there is one, else the plain line (R3)."""
     label = project or url.rstrip("/").rsplit("/", 1)[-1]
@@ -318,7 +309,13 @@ def _relative(value: Any) -> bool:
     if not isinstance(value, str) or not value:
         return False
     path = PurePosixPath(value)
-    return not path.is_absolute() and ".." not in path.parts and "." not in path.parts
+    return (
+        "\x00" not in value
+        and str(path) == value
+        and value != "."
+        and not path.is_absolute()
+        and ".." not in path.parts
+    )
 
 
 def read_manifest(tree: Path) -> Manifest:
@@ -345,17 +342,58 @@ def read_manifest(tree: Path) -> Manifest:
     return Manifest(root=raw["root"], files=dict(files))
 
 
-def _sha256_file(path: Path) -> str:
+def _digest(handle: BinaryIO) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(HASH_CHUNK):
-            digest.update(chunk)
+    while chunk := handle.read(HASH_CHUNK):
+        digest.update(chunk)
     return digest.hexdigest()
 
 
+def file_sha256(path: Path) -> str:
+    """SHA-256 of a file's bytes (shared with audit_external)."""
+    with path.open("rb") as handle:
+        return _digest(handle)
+
+
+def hash_regular(path: Path) -> str:
+    """SHA-256 of a regular file, never through a symlink or onto a special file.
+
+    The file is opened with O_NOFOLLOW and judged by fstat on the descriptor it hashes,
+    so a swap between a check and the read cannot change what is read.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"{path}: not a regular file")
+        return _digest(handle)
+
+
+def _entry_difference(path: Path, rel: str, listed: dict[str, str]) -> str | None:
+    try:
+        mode = path.lstat().st_mode
+    except OSError as exc:
+        return f"{rel}: cannot be examined: {exc.strerror}"
+    if stat.S_ISLNK(mode):
+        return f"{rel}: is a symlink"
+    if not stat.S_ISREG(mode):
+        return f"{rel}: is not a regular file"
+    if rel not in listed and rel != MANIFEST_NAME:
+        return f"{rel}: is not in the manifest"
+    return None
+
+
 def _unlisted(tree: Path, listed: dict[str, str]) -> str | None:
-    """First symlink, special file or unlisted regular file under the tree."""
-    for here, dirnames, filenames in os.walk(tree):
+    """First symlink, special file or unlisted regular file under the tree.
+
+    A directory that cannot be listed is a difference too: it could hold anything.
+    """
+    unreadable: list[str] = []
+
+    def record(exc: OSError) -> None:
+        where = Path(exc.filename).relative_to(tree) if exc.filename else tree.name
+        unreadable.append(f"{where}: cannot be listed: {exc.strerror}")
+
+    for here, dirnames, filenames in os.walk(tree, onerror=record):
         dirnames.sort()
         base = Path(here)
         for name in dirnames:
@@ -363,15 +401,10 @@ def _unlisted(tree: Path, listed: dict[str, str]) -> str | None:
                 return f"{(base / name).relative_to(tree)}: is a symlink"
         for name in sorted(filenames):
             path = base / name
-            rel = str(path.relative_to(tree))
-            mode = path.lstat().st_mode
-            if stat.S_ISLNK(mode):
-                return f"{rel}: is a symlink"
-            if not stat.S_ISREG(mode):
-                return f"{rel}: is not a regular file"
-            if rel not in listed and rel != MANIFEST_NAME:
-                return f"{rel}: is not in the manifest"
-    return None
+            found = _entry_difference(path, str(path.relative_to(tree)), listed)
+            if found is not None:
+                return found
+    return unreadable[0] if unreadable else None
 
 
 def _listed_difference(tree: Path, listed: dict[str, str]) -> str | None:
@@ -383,7 +416,10 @@ def _listed_difference(tree: Path, listed: dict[str, str]) -> str | None:
             return f"{rel}: missing"
         if not regular:
             return f"{rel}: is not a regular file"
-        actual = _sha256_file(path)
+        try:
+            actual = hash_regular(path)
+        except OSError as exc:
+            return f"{rel}: cannot be read: {exc.strerror or exc}"
         if actual != expected:
             return f"{rel}: changed (sha256 {actual}, manifest {expected})"
     return None
@@ -414,15 +450,23 @@ def _require_v433_tree(cache_root: Path) -> Path:
     return root
 
 
-def preflight(toolchain: str, tools_path: Path, cache_root: Path) -> Plan:
-    """Refuse everything refusable before the first clone (R3), in the binding order."""
+def preflight(
+    toolchain: str, tools_path: Path, cache_root: Path, runner: Runner
+) -> Plan:
+    """Refuse everything refusable before the first clone (R3), in the binding order.
+
+    `runner` runs the network `git ls-remote`; this module stays stdlib-only, so the caller
+    supplies audit_external's (`toolchain_git`).
+    """
     pins = load_source_pins(tools_path, toolchain)
     match = TOOLCHAIN_VERSION.fullmatch(toolchain)
     if match is None:
         raise ToolchainError(f"{toolchain}: not a leanprover/lean4:vX.Y.Z release tag")
     version = match.group(1)
     builder = load_builder(tools_path)
-    _check_tags(pins, git_runner)
+    clones = _clones(toolchain, tools_path, pins, builder, version)
+    check_clone_urls(clones)
+    _check_tags(pins, runner)
     dockerfile = tools_path.parent / "toolchain" / "Dockerfile"
     _check_dockerfile(dockerfile, builder)
     v4330 = _require_v433_tree(cache_root) if version == CON_LECHE_VERSION else None
@@ -431,31 +475,36 @@ def preflight(toolchain: str, tools_path: Path, cache_root: Path) -> Plan:
         version=version,
         source=pins,
         builder=builder,
-        clones=_clones(toolchain, tools_path, pins, builder, version),
+        clones=clones,
         dockerfile=dockerfile,
         v4330_root=v4330,
     )
 
 
-def _default_clone(url: str, dest: Path, commit: str) -> None:
-    import audit_external  # lazy: see git_runner
+def clone_all(plan: Plan, work: Path, clone: CloneFn) -> None:
+    """Clone every input at its pin into `work/in/<name>` (R4).
 
-    try:
-        audit_external._clone_at(url, dest, commit)
-    except audit_external.SetupError as exc:
-        raise ToolchainError(str(exc)) from exc
-
-
-def clone_all(plan: Plan, work: Path, clone: CloneFn = _default_clone) -> None:
-    """Clone every input at its pin into `work/in/<name>` (R4)."""
+    `clone` is audit_external's `toolchain_clone`: a full clone, because the build clones
+    these again offline and a blobless clone cannot serve that.
+    """
     inputs = work / "in"
     inputs.mkdir(parents=True, exist_ok=True)
     for item in plan.clones:
         clone(item.url, inputs / item.name, item.commit)
 
 
+def check_clone_urls(clones: tuple[Clone, ...]) -> None:
+    """Refuse a URL that would break the unquoted `insteadOf = <url>` line of the gitconfig."""
+    for clone in clones:
+        if UNSAFE_URL.search(clone.url):
+            raise ToolchainError(
+                f"{clone.name}: url has a character unsafe in a git config value"
+            )
+
+
 def git_config(plan: Plan, work: Path) -> str:
     """One `insteadOf` per clone, so Lean's fetches read /in; written to work/rw/gitconfig."""
+    check_clone_urls(plan.clones)
     text = "".join(
         f'[url "file:///in/{c.name}"]\n\tinsteadOf = {c.url}\n' for c in plan.clones
     )

@@ -23,13 +23,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "audit_toolchain.py"
 TOOLS = REPO_ROOT / "audits" / "tools.json"
 DOCKERFILE = REPO_ROOT / "audits" / "toolchain" / "Dockerfile"
-sys.path.insert(0, str(SCRIPT.parent))  # the lazy `import audit_external`
+sys.path.insert(0, str(SCRIPT.parent))
 _spec = importlib.util.spec_from_file_location("audit_toolchain", SCRIPT)
 assert _spec is not None and _spec.loader is not None
 toolchain = importlib.util.module_from_spec(_spec)
 sys.modules["audit_toolchain"] = toolchain
 _spec.loader.exec_module(toolchain)
 
+audit_external = importlib.import_module("audit_external")
 V433 = "leanprover/lean4:v4.33.0"
 V434 = "leanprover/lean4:v4.34.1"
 V436 = "leanprover/lean4:v4.36.0"
@@ -488,11 +489,15 @@ class HostCase(unittest.TestCase):
     def plan(self, tc: str = V434) -> Any:
         self.write_tools(tools_doc(tc))
         self.tags_ok()
-        return toolchain.preflight(tc, self.tools, self.cache)
+        return toolchain.preflight(
+            tc, self.tools, self.cache, audit_external.toolchain_git
+        )
 
     def refused(self, tc: str, message: str) -> None:
         with self.assertRaises(toolchain.ToolchainError) as ctx:
-            toolchain.preflight(tc, self.tools, self.cache)
+            toolchain.preflight(
+                tc, self.tools, self.cache, audit_external.toolchain_git
+            )
         self.assertIn(message, str(ctx.exception))
 
 
@@ -579,7 +584,7 @@ class PreflightTests(HostCase):
             "cadical", f"{'7' * 40}\trefs/tags/v1\n{CADICAL_SHA}\trefs/tags/v1^{{}}\n"
         )
         self.remote("mimalloc", f"{MIMALLOC_SHA}\trefs/tags/v2\n")
-        toolchain.preflight(V434, self.tools, self.cache)
+        toolchain.preflight(V434, self.tools, self.cache, audit_external.toolchain_git)
 
     def test_missing_tag_refused(self) -> None:
         self.write_tools(tools_doc(V434))
@@ -641,6 +646,27 @@ class PreflightTests(HostCase):
         self.write_tools(tools_doc(V436))
         self.tags_ok()
         self.refused(V436, "has no bin/")
+
+    def test_missing_lean4export_pin_refused_before_any_network_call(self) -> None:
+        doc = tools_doc(V434)
+        del doc[V434]["lean4export"]
+        self.write_tools(doc)
+        self.tags_ok()
+        self.refused(V434, "lean4export")
+        self.assertEqual(self.git_calls(), [])
+
+    def test_unsafe_url_refused_before_any_network_call(self) -> None:
+        for bad in ("a;b", "a#b", 'a"b', "a\\b"):
+            with self.subTest(bad=bad):
+                doc = tools_doc(V434)
+                doc[V434]["source"]["externals"]["cadical"]["url"] = (
+                    f"https://example.com/{bad}"
+                )
+                self.write_tools(doc)
+                self.refused(
+                    V434, "cadical: url has a character unsafe in a git config value"
+                )
+                self.assertEqual(self.git_calls(), [])
 
     def test_clone_name_clash_refused(self) -> None:
         doc = tools_doc(V434)
@@ -706,25 +732,101 @@ class VerifyTreeTests(unittest.TestCase):
             "MANIFEST.json: cannot read", toolchain.verify_tree(self.tree) or ""
         )
 
-    def test_malformed_manifests(self) -> None:
-        good = {"root": "prefix", "files": {"prefix/x": "a" * 64}}
-        cases: list[Any] = [
-            [],
-            {**good, "root": "/abs"},
-            {**good, "root": ""},
-            {**good, "files": []},
-            {**good, "files": {"../x": "a" * 64}},
-            {**good, "files": {"/x": "a" * 64}},
-            {**good, "files": {"MANIFEST.json": "a" * 64}},
-            {**good, "files": {"prefix/x": "A" * 64}},
-            {**good, "files": {"prefix/x": 3}},
-        ]
-        for case in cases:
-            with self.subTest(case=case):
-                (self.tree / "MANIFEST.json").write_text(
-                    json.dumps(case), encoding="utf-8"
+    def write_manifest(self, data: Any) -> None:
+        (self.tree / "MANIFEST.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def manifest_refused(self, data: Any, message: str) -> None:
+        self.write_manifest(data)
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.read_manifest(self.tree)
+        self.assertEqual(str(ctx.exception), f"tree/MANIFEST.json: {message}")
+        self.assertEqual(
+            toolchain.verify_tree(self.tree), f"tree/MANIFEST.json: {message}"
+        )
+
+    def test_bad_file_keys_refused_one_by_one(self) -> None:
+        for key in (
+            "../x",
+            "/etc/x",
+            "a/../b",
+            "MANIFEST.json",
+            "a\x00b",
+            "",
+            "a//b",
+            "./x",
+            "a/",
+            "a/./b",
+        ):
+            with self.subTest(key=key):
+                self.manifest_refused(
+                    {"root": "prefix", "files": {key: "a" * 64}},
+                    f"files: {key!r} is not a plain relative path",
                 )
-                self.assertIsNotNone(toolchain.verify_tree(self.tree))
+
+    def test_bad_roots_refused_one_by_one(self) -> None:
+        for root in ("/abs", "../x", "a/../b", "a\x00b", "", "./p", "p/", 3, None):
+            with self.subTest(root=root):
+                self.manifest_refused(
+                    {"root": root, "files": {}},
+                    "root is missing or not a relative path",
+                )
+
+    def test_bad_manifest_shapes_refused(self) -> None:
+        self.manifest_refused([], "root is missing or not a relative path")
+        self.manifest_refused(
+            {"root": "prefix", "files": []}, "files is missing or not an object"
+        )
+        self.manifest_refused(
+            {"root": "prefix", "files": {"prefix/x": "A" * 64}},
+            "files: prefix/x: sha256 is not 64 lowercase hex",
+        )
+        self.manifest_refused(
+            {"root": "prefix", "files": {"prefix/x": 3}},
+            "files: prefix/x: sha256 is not 64 lowercase hex",
+        )
+
+    def test_unreadable_directory_hides_nothing(self) -> None:
+        hidden = self.tree / "prefix" / "hidden"
+        hidden.mkdir()
+        (hidden / "evil").write_bytes(b"e")
+        hidden.chmod(0o300)
+        self.addCleanup(hidden.chmod, 0o700)
+        problem = toolchain.verify_tree(self.tree)
+        self.assertIsNotNone(problem)
+        self.assertRegex(problem or "", r"^prefix/hidden: cannot be listed: ")
+
+    def test_unreadable_listed_file_is_a_difference_not_an_exception(self) -> None:
+        path = self.tree / "prefix/lib/a.so"
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o600)
+        problem = toolchain.verify_tree(self.tree)
+        self.assertRegex(problem or "", r"^prefix/lib/a\.so: cannot be read: ")
+
+    def test_fifo_is_not_a_regular_file(self) -> None:
+        os.mkfifo(self.tree / "prefix/fifo")
+        self.assertEqual(
+            toolchain.verify_tree(self.tree), "prefix/fifo: is not a regular file"
+        )
+
+    def test_listed_directory_is_not_a_regular_file(self) -> None:
+        manifest = toolchain.read_manifest(self.tree)
+        files = {**manifest.files, "prefix/lib": "a" * 64}
+        self.write_manifest({"root": "prefix", "files": files})
+        self.assertEqual(
+            toolchain.verify_tree(self.tree), "prefix/lib: is not a regular file"
+        )
+
+    def test_hashing_refuses_a_symlink_and_a_fifo_without_blocking(self) -> None:
+        link = self.tree / "link"
+        link.symlink_to("prefix/lib/a.so")
+        os.mkfifo(self.tree / "fifo")
+        for name in ("link", "fifo"):
+            with self.subTest(name=name), self.assertRaises(OSError):
+                toolchain.hash_regular(self.tree / name)
+        self.assertEqual(
+            toolchain.hash_regular(self.tree / "prefix/lib/a.so"),
+            hashlib.sha256(b"a").hexdigest(),
+        )
 
     def test_read_manifest_ignores_extra_keys(self) -> None:
         data = {"root": "prefix", "files": {}, "image": "x"}
@@ -773,7 +875,7 @@ class CloneTests(HostCase):
         plan = dataclasses.replace(plan, clones=tuple(clones))
         work = self.tmp / "work"
         with mock.patch.dict(os.environ, {"PATH": REAL_PATH}):
-            toolchain.clone_all(plan, work)
+            toolchain.clone_all(plan, work, audit_external.toolchain_clone)
         self.assertEqual(
             sorted(p.name for p in (work / "in").iterdir()),
             sorted(c.name for c in clones),
@@ -798,8 +900,67 @@ class CloneTests(HostCase):
         plan = dataclasses.replace(
             plan, clones=(toolchain.Clone("lean4", "file:///nonexistent/x", "a" * 40),)
         )
-        with self.assertRaises(toolchain.ToolchainError):
-            toolchain.clone_all(plan, self.tmp / "w2")
+        with self.assertRaises(audit_external.SetupError):
+            toolchain.clone_all(plan, self.tmp / "w2", audit_external.toolchain_clone)
+
+
+class FullCloneTests(HostCase):
+    def make_upstream(self) -> tuple[Path, str, str]:
+        repo = Path(tempfile.mkdtemp(dir=self.tmp))
+        git(repo, "init", "-q")
+        git(repo, "config", "uploadpack.allowFilter", "true")
+        (repo / "f").write_text("1", encoding="utf-8")
+        git(repo, "add", "f")
+        git(repo, "commit", "-q", "-m", "first")
+        first = git(repo, "rev-parse", "HEAD")
+        (repo / "f").write_text("2", encoding="utf-8")
+        git(repo, "commit", "-q", "-am", "second")
+        return repo, first, git(repo, "rev-parse", "HEAD")
+
+    def test_toolchain_clones_are_full_and_reclonable_offline(self) -> None:
+        repo, first, _ = self.make_upstream()
+        dest = self.tmp / "host" / "cadical"
+        with mock.patch.dict(os.environ, {"PATH": REAL_PATH}):
+            audit_external.toolchain_clone(f"file://{repo}", dest, first)
+            again = self.tmp / "again"
+            subprocess.run(
+                [REAL_GIT, "clone", "-q", f"file://{dest}", str(again)],
+                check=True,
+                capture_output=True,
+                env={
+                    "PATH": REAL_PATH,
+                    "HOME": str(self.tmp),
+                    "GIT_ALLOW_PROTOCOL": "file",
+                    "GIT_CONFIG_GLOBAL": "/dev/null",
+                },
+            )
+        self.assertEqual(git(again, "show", "-s", "--format=%H", first), first)
+        self.assertEqual(git(again, "cat-file", "-t", f"{first}:f"), "blob")
+
+    def clone_argvs(self, **kwargs: bool) -> list[list[str]]:
+        repo, first, _ = self.make_upstream()
+        seen: list[list[str]] = []
+        real = audit_external._outside
+
+        def spy(argv: list[str], **kw: Any) -> Any:
+            seen.append(list(argv))
+            return real(argv, **kw)
+
+        with (
+            mock.patch.dict(os.environ, {"PATH": REAL_PATH}),
+            mock.patch.object(audit_external, "_outside", spy),
+        ):
+            audit_external._clone_at(
+                f"file://{repo}",
+                Path(tempfile.mkdtemp(dir=self.tmp)) / "dest",
+                first,
+                **kwargs,
+            )
+        return [a for a in seen if "clone" in a]
+
+    def test_clone_at_is_blobless_by_default_and_full_on_request(self) -> None:
+        self.assertIn("--filter=blob:none", self.clone_argvs()[0])
+        self.assertNotIn("--filter=blob:none", self.clone_argvs(blobless=False)[0])
 
 
 class ArgvTests(HostCase):
@@ -883,6 +1044,17 @@ class ArgvTests(HostCase):
             )
         written = (self.work_dir() / "rw" / "gitconfig").read_text(encoding="utf-8")
         self.assertEqual(written, text)
+
+    def test_git_config_refuses_unsafe_urls(self) -> None:
+        plan = self.plan(V434)
+        for bad in ("a;b", "a#b", 'a"b', "a\\b", "a b"):
+            with self.subTest(bad=bad):
+                clone = toolchain.Clone("cadical", f"https://x/{bad}", "a" * 40)
+                broken = dataclasses.replace(plan, clones=(clone,))
+                with self.assertRaisesRegex(
+                    toolchain.ToolchainError, "^cadical: url has"
+                ):
+                    toolchain.git_config(broken, self.work_dir())
 
     def work_dir(self) -> Path:
         return self.tmp / "work"

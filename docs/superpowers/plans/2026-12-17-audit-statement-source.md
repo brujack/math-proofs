@@ -2,7 +2,7 @@
 
 spec: docs/superpowers/specs/2026-12-17-audit-statement-source-design.md
 
-> **Status: DONE** — merged as PR #21 (1eb8121) on 2026-12-18; the spec's V1 (full run from master) and V2 (edited-copy controls) are not yet run.
+> **Status: DONE** — merged as PR #21 (1eb8121) on 2026-12-18; V2 passed and the V1 run passed (spec, "Post-merge verification"); the V1 published-page check follows publication.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

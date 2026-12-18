@@ -101,6 +101,8 @@ AUDIT_COLUMNS = ["Audit", "Proof", "Verdict"]
 # Each audit family's row links its page on the published audit site (gh-pages).
 SITE_URL = "https://brujack.github.io/math-proofs/"
 AUDIT_LINK_RE = re.compile(re.escape(SITE_URL) + r"([a-z0-9][a-z0-9-]*)/")
+
+
 # Exactly one backticked `<path>.lean:<dotted identifier>`; an identifier starts
 # with a Unicode letter or `_`.
 CELL_RE = re.compile(r"^`([^`:\s]+\.lean):([^\W\d][\w']*(?:\.[^\W\d][\w']*)*)`$")
@@ -1544,22 +1546,31 @@ def audit_families(root: Path) -> list[str]:
     return sorted(p.parent.name for p in (root / "audits").glob("*/audit.json"))
 
 
+def _row_family(cell: str) -> str | None:
+    """The audit family a row's first cell links on the audit site, as a link target."""
+    for link in LINK_RE.finditer(cell):
+        match = AUDIT_LINK_RE.fullmatch(link.group(1))
+        if match:
+            return match.group(1)
+    return None
+
+
 def _audit_row_findings(rows: list[list[str]], families: list[str]) -> list[str]:
     findings, seen = [], []
     for row in rows:
-        match = AUDIT_LINK_RE.search(row[0])
-        if match is None:
+        family = _row_family(row[0])
+        if family is None:
             findings.append(
                 f"README.md: ## Audits row has no {SITE_URL}<family>/ link: {row[0]}"
             )
-        elif match.group(1) not in families:
-            findings.append(f"README.md: ## Audits row names unknown audit {match[1]}")
-        elif match.group(1) in seen:
+        elif family not in families:
+            findings.append(f"README.md: ## Audits row names unknown audit {family}")
+        elif family in seen:
             findings.append(
-                f"README.md: audit {match[1]} has more than one row under ## Audits"
+                f"README.md: audit {family} has more than one row under ## Audits"
             )
         else:
-            seen.append(match.group(1))
+            seen.append(family)
     findings += [
         f"README.md: audit {family} has no row under ## Audits"
         for family in families

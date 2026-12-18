@@ -3393,6 +3393,27 @@ class RootTests(RepoCase):
             ],
         )
 
+    def test_site_url_outside_the_link_target_is_not_a_link(self) -> None:
+        self.audit("beal-385")
+        for cell in (
+            f"[a](https://evil.example/?u={SITE_URL}beal-385/)",
+            f"beal-385 {SITE_URL}beal-385/",
+            f"[beal-385]({SITE_URL}beal-385/extra)",
+        ):
+            with self.subTest(cell=cell):
+                self.write("README.md", root_readme([], ("beal-385",)))
+                self.edit("README.md", f"[beal-385]({SITE_URL}beal-385/)", cell)
+                self.assertEqual(
+                    self.findings(),
+                    [
+                        (
+                            "README.md: ## Audits row has no "
+                            f"{SITE_URL}<family>/ link: {cell}"
+                        ),
+                        "README.md: audit beal-385 has no row under ## Audits",
+                    ],
+                )
+
     def test_audit_table_header_is_fixed(self) -> None:
         self.write("README.md", root_readme([]))
         self.edit("README.md", "| Audit | Proof | Verdict |", "| Audit | Proof |")

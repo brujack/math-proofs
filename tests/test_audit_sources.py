@@ -793,6 +793,10 @@ class OutOfOrderTests(unittest.TestCase):
             sources.out_of_order(self.SRC, chal, [self.A, self.B, self.C])
         )
 
+    def test_two_headers_on_one_line_are_out_of_order(self) -> None:
+        # R15: a block that does not start on a later line fails, so an equal line does
+        self.assertEqual(sources.out_of_order("a b\n", "a b\n", ["a", "b"]), "b")
+
     def test_swapped_pair(self) -> None:
         chal = f"namespace Foo\n\n{self.B}\n\n{self.A}\n"
         src = f"namespace Foo\n\n{self.A}\n\n{self.B}\n"

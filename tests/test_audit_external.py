@@ -2681,6 +2681,31 @@ class CheckC14Tests(RealGitCase):
         self.assertTrue(result.reason.startswith(prefix), result.reason)
         self.assertGreater(len(result.reason), len(prefix))
 
+    def test_git_absent_from_path_is_an_error_not_a_fail(self) -> None:
+        src = self.add_source()
+        empty = self.tmp / "nogit"
+        empty.mkdir()
+        with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+            result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(result.status, "error")
+        self.assertRegex(result.reason, r"git: cannot start")
+
+    def test_a_git_that_times_out_is_an_error_not_a_fail(self) -> None:
+        src = self.add_source()
+        slow = self.tmp / "slowgit"
+        slow.mkdir()
+        fake = slow / "git"
+        fake.write_text("#!/bin/sh\nsleep 5\n")
+        fake.chmod(0o755)
+        path = f"{slow}{os.pathsep}{os.environ.get('PATH', '')}"
+        with (
+            mock.patch.dict(os.environ, {"PATH": path}),
+            mock.patch.object(audit_external, "C14_GIT_TIMEOUT", 0.3),
+        ):
+            result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(result.status, "error")
+        self.assertRegex(result.reason, r"^.*git -C .*: timed out$")
+
     def test_a_commit_off_the_default_branch_is_fail(self) -> None:
         src = self.add_source()
         clone = self.run_dir / "sources" / "0"

@@ -1,7 +1,8 @@
 # External proof audit: kernels built from source
 
 - **Date:** 2026-12-17
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2026-12-18, operator: "yes"
 - **Related:** `docs/superpowers/specs/2026-12-16-external-proof-audit-design.md` (the audit tool; C9, C11 and C12), `docs/superpowers/specs/2026-12-17-audit-statement-source-design.md` (C14), ADR-0007 (the audit sandbox and publication policy)
 
 ## Problem
@@ -210,13 +211,13 @@ Report: [round1.md](2026-12-17-audit-source-toolchain-design.external-review/rou
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | C15 and C16 run through `/src-tc/<v4.34.1>/bin/lake -f lakefile.toml env <absolute binary>`, so `LEAN_SYSROOT` and `LEAN_PATH` come from the source lake (Design, The checks; R11); R10's `ldd` runs under that environment; Testing adds a fake `lean` on `PATH` that fails if called and a `LEAN_SYSROOT` assertion | unjudged | |
-| F1.2 | Fixed | R4: copies keep `.git` with HEAD at the pin; R6: `lean --githash` must equal `source.commit` and `--version` the tag; R8 records both | unjudged | |
-| F1.3 | Fixed | Design states an independent, unstamped stage-1 build, not a reproduction of the stage-2 release; R15 puts it on the family page | unjudged | |
-| F1.4 | Fixed | R4: a networked `cargo fetch --locked` run, then the build in `docker run --network none` with `CARGO_NET_OFFLINE=true`; N5 forbids network in the build step; Testing asserts `--network none` in the argv | unjudged | |
-| F1.5 | Fixed | R4 clones `lean4export` on the host; R6 checks its commit | unjudged | |
-| F1.6 | Fixed | R10 lists `lake`, `lean`, `leanchecker`, `lean4export`, `leanchecker-paranoid`, `nanoda_bin`, `con-leche` and `con-ron` | unjudged | |
-| F1.7 | Fixed | R16: `source.manifest_sha256` pinned in a reviewed commit after V1's build; R10 requires it, so a rewritten tree and manifest in the cache is refused, not just drift | unjudged | |
-| F1.8 | Fixed | R8: the v4.36.0 manifest records the SHA-256 of the v4.33.0 tree's manifest | unjudged | |
+| F1.1 | Fixed | C15 and C16 run through `/src-tc/<v4.34.1>/bin/lake -f lakefile.toml env <absolute binary>`, so `LEAN_SYSROOT` and `LEAN_PATH` come from the source lake (Design, The checks; R11); R10's `ldd` runs under that environment; Testing adds a fake `lean` on `PATH` that fails if called and a `LEAN_SYSROOT` assertion | unjudged || operator, 2026-12-18: "yes" |
+| F1.2 | Fixed | R4: copies keep `.git` with HEAD at the pin; R6: `lean --githash` must equal `source.commit` and `--version` the tag; R8 records both | unjudged || operator, 2026-12-18: "yes" |
+| F1.3 | Fixed | Design states an independent, unstamped stage-1 build, not a reproduction of the stage-2 release; R15 puts it on the family page | unjudged || operator, 2026-12-18: "yes" |
+| F1.4 | Fixed | R4: a networked `cargo fetch --locked` run, then the build in `docker run --network none` with `CARGO_NET_OFFLINE=true`; N5 forbids network in the build step; Testing asserts `--network none` in the argv | unjudged || operator, 2026-12-18: "yes" |
+| F1.5 | Fixed | R4 clones `lean4export` on the host; R6 checks its commit | unjudged || operator, 2026-12-18: "yes" |
+| F1.6 | Fixed | R10 lists `lake`, `lean`, `leanchecker`, `lean4export`, `leanchecker-paranoid`, `nanoda_bin`, `con-leche` and `con-ron` | unjudged || operator, 2026-12-18: "yes" |
+| F1.7 | Fixed | R16: `source.manifest_sha256` pinned in a reviewed commit after V1's build; R10 requires it, so a rewritten tree and manifest in the cache is refused, not just drift | unjudged || operator, 2026-12-18: "yes" |
+| F1.8 | Fixed | R8: the v4.36.0 manifest records the SHA-256 of the v4.33.0 tree's manifest | unjudged || operator, 2026-12-18: "yes" |
 
 Stopped: reviewer recommended stopping in round 1

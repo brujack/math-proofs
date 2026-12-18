@@ -2,6 +2,8 @@
 
 spec: docs/superpowers/specs/2026-12-17-audit-statement-source-design.md
 
+> **Status: DONE** — merged as PR #21 (1eb8121) on 2026-12-18; the spec's V1 (full run from master) and V2 (edited-copy controls) are not yet run.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add C14, which ties the audited statement to an earlier, independent, pinned source by byte comparison, gated on default-branch ancestry and commit order, and publish it.

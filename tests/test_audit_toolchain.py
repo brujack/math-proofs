@@ -1,21 +1,29 @@
-"""Tests of scripts/audit_toolchain.py: the source and builder pins (R1, R2, R16) and the
-pinned Dockerfile (N5). The module is imported by path; no docker, git or network."""
+"""Tests of scripts/audit_toolchain.py: the source and builder pins (R1, R2, R16), the
+pinned Dockerfile (N5) and the build preflight, clones and docker argvs (R3, R4). The
+module is imported by path; docker and git over the network are fakes on PATH."""
 
 import copy
+import dataclasses
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "audit_toolchain.py"
 TOOLS = REPO_ROOT / "audits" / "tools.json"
 DOCKERFILE = REPO_ROOT / "audits" / "toolchain" / "Dockerfile"
+sys.path.insert(0, str(SCRIPT.parent))  # the lazy `import audit_external`
 _spec = importlib.util.spec_from_file_location("audit_toolchain", SCRIPT)
 assert _spec is not None and _spec.loader is not None
 toolchain = importlib.util.module_from_spec(_spec)
@@ -372,6 +380,531 @@ class LoaderTests(unittest.TestCase):
         data = sample()
         data["builder"]["leantar"]["commit"] = "d" * 39
         self.builder_refused(data, "tools.json: builder: leantar.commit")
+
+
+FAKE_GIT = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_GIT_LOG"
+if [ "$1" = ls-remote ]; then
+  f="$FAKE_GIT_DIR/$(basename "$2")"
+  if [ -f "$f" ]; then cat "$f"; fi
+  exit 0
+fi
+exit 1
+"""
+DOCKERFILE_TEXT = b"FROM ubuntu\n"
+CADICAL_SHA = "b" * 40
+MIMALLOC_SHA = "c" * 40
+
+
+def write_tree(tree: Path, files: dict[str, bytes]) -> None:
+    """A tree with a MANIFEST.json in the one format verify_tree reads."""
+    for rel, data in files.items():
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / rel).write_bytes(data)
+    manifest = {
+        "root": "prefix",
+        "files": {r: hashlib.sha256(d).hexdigest() for r, d in files.items()},
+    }
+    (tree / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def tools_doc(toolchain: str) -> dict[str, Any]:
+    ext = {
+        "cadical": {
+            "url": "https://example.com/cadical",
+            "commit": CADICAL_SHA,
+            "tag": "v1",
+        },
+        "mimalloc": {
+            "url": "https://example.com/mimalloc",
+            "commit": MIMALLOC_SHA,
+            "tag": "v2",
+        },
+    }
+    entry: dict[str, Any] = {
+        "source": {
+            "url": "https://example.com/lean4",
+            "commit": "a" * 40,
+            "targets": [],
+            "externals": ext,
+        }
+    }
+    if toolchain == V436:
+        entry["source"]["targets"] = ["nanoda"]
+        ext["nanoda"] = {"url": "https://example.com/nanoda_lib", "commit": "f" * 40}
+    else:
+        entry["lean4export"] = {
+            "url": "https://example.com/lean4export",
+            "commit": "9" * 40,
+        }
+    builder = sample()["builder"]
+    builder["dockerfile_sha256"] = hashlib.sha256(DOCKERFILE_TEXT).hexdigest()
+    return {"builder": builder, toolchain: entry}
+
+
+class HostCase(unittest.TestCase):
+    """A temp world: tools.json, a Dockerfile, a cache root, and a fake git on PATH."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.audits = self.tmp / "audits"
+        (self.audits / "toolchain").mkdir(parents=True)
+        (self.audits / "toolchain" / "Dockerfile").write_bytes(DOCKERFILE_TEXT)
+        self.tools = self.audits / "tools.json"
+        self.cache = self.tmp / "cache"
+        self.cache.mkdir()
+        self.fake = self.tmp / "fake"
+        (self.fake / "remote").mkdir(parents=True)
+        git = self.fake / "git"
+        git.write_text(FAKE_GIT, encoding="utf-8")
+        git.chmod(git.stat().st_mode | stat.S_IXUSR)
+        self.log = self.fake / "git.log"
+        self.log.write_text("", encoding="utf-8")
+        env = {
+            "PATH": f"{self.fake}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(self.tmp / "home"),
+            "FAKE_GIT_DIR": str(self.fake / "remote"),
+            "FAKE_GIT_LOG": str(self.log),
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def remote(self, project: str, text: str) -> None:
+        (self.fake / "remote" / project).write_text(text, encoding="utf-8")
+
+    def tags_ok(self) -> None:
+        self.remote("cadical", f"{CADICAL_SHA}\trefs/tags/v1\n")
+        self.remote("mimalloc", f"{MIMALLOC_SHA}\trefs/tags/v2\n")
+
+    def write_tools(self, doc: dict[str, Any]) -> None:
+        self.tools.write_text(json.dumps(doc), encoding="utf-8")
+
+    def git_calls(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines()
+
+    def plan(self, tc: str = V434) -> Any:
+        self.write_tools(tools_doc(tc))
+        self.tags_ok()
+        return toolchain.preflight(tc, self.tools, self.cache)
+
+    def refused(self, tc: str, message: str) -> None:
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.preflight(tc, self.tools, self.cache)
+        self.assertIn(message, str(ctx.exception))
+
+
+class TagCommitTests(unittest.TestCase):
+    def run_tag(self, out: str) -> str:
+        calls: list[list[str]] = []
+
+        def runner(argv: list[str]) -> str:
+            calls.append(argv)
+            return out
+
+        sha = toolchain.tag_commit("https://example.com/proj", "v1", runner)
+        self.assertEqual(
+            calls,
+            [
+                [
+                    "git",
+                    "ls-remote",
+                    "https://example.com/proj",
+                    "refs/tags/v1",
+                    "refs/tags/v1^{}",
+                ]
+            ],
+        )
+        return sha
+
+    def test_lightweight_tag_uses_the_plain_line(self) -> None:
+        self.assertEqual(self.run_tag(f"{'1' * 40}\trefs/tags/v1\n"), "1" * 40)
+
+    def test_annotated_tag_prefers_the_peeled_line_in_either_order(self) -> None:
+        plain = f"{'2' * 40}\trefs/tags/v1\n"
+        peeled = f"{'3' * 40}\trefs/tags/v1^{{}}\n"
+        for out in (plain + peeled, peeled + plain):
+            with self.subTest(out=out):
+                self.assertEqual(self.run_tag(out), "3" * 40)
+
+    def test_not_found_names_the_project_and_tag(self) -> None:
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.tag_commit(
+                "https://example.com/proj", "v1", lambda _argv: "", "cadical"
+            )
+        self.assertEqual(str(ctx.exception), "cadical: tag v1 not found")
+
+    def test_project_defaults_to_the_url_name(self) -> None:
+        with self.assertRaisesRegex(
+            toolchain.ToolchainError, "^proj: tag v1 not found$"
+        ):
+            toolchain.tag_commit("https://example.com/proj/", "v1", lambda _argv: "")
+
+    def test_other_refs_and_non_commits_are_not_the_tag(self) -> None:
+        other = f"{'4' * 40}\trefs/tags/v10\n"
+        with self.assertRaisesRegex(toolchain.ToolchainError, "not found"):
+            self.run_tag(other)
+        with self.assertRaisesRegex(toolchain.ToolchainError, "not a commit"):
+            self.run_tag("zz\trefs/tags/v1\n")
+
+
+class PreflightTests(HostCase):
+    def test_unpinned_toolchain_refused_before_any_git_call(self) -> None:
+        self.write_tools({"builder": tools_doc(V434)["builder"]})
+        self.refused(V434, "source is missing")
+        self.assertEqual(self.git_calls(), [])
+
+    def test_moved_tag_refused_before_any_clone_or_dockerfile_check(self) -> None:
+        self.write_tools(tools_doc(V434))
+        self.remote("cadical", f"{'0' * 40}\trefs/tags/v1\n")
+        self.remote("mimalloc", f"{MIMALLOC_SHA}\trefs/tags/v2\n")
+        (self.audits / "toolchain" / "Dockerfile").write_bytes(b"changed")
+        self.refused(
+            V434,
+            f"cadical: tag v1 now names {'0' * 40}, pinned {CADICAL_SHA}: update the reviewed pin",
+        )
+        calls = self.git_calls()
+        self.assertTrue(calls)
+        self.assertTrue(all(c.startswith("ls-remote ") for c in calls), calls)
+
+    def test_lightweight_tag_accepted(self) -> None:
+        plan = self.plan()
+        self.assertEqual(plan.version, "4.34.1")
+
+    def test_annotated_tag_peeled_line_accepted(self) -> None:
+        self.write_tools(tools_doc(V434))
+        self.remote(
+            "cadical", f"{'7' * 40}\trefs/tags/v1\n{CADICAL_SHA}\trefs/tags/v1^{{}}\n"
+        )
+        self.remote("mimalloc", f"{MIMALLOC_SHA}\trefs/tags/v2\n")
+        toolchain.preflight(V434, self.tools, self.cache)
+
+    def test_missing_tag_refused(self) -> None:
+        self.write_tools(tools_doc(V434))
+        self.remote("mimalloc", f"{MIMALLOC_SHA}\trefs/tags/v2\n")
+        self.refused(V434, "cadical: tag v1 not found")
+
+    def test_dockerfile_hash_mismatch_refused(self) -> None:
+        self.write_tools(tools_doc(V434))
+        self.tags_ok()
+        (self.audits / "toolchain" / "Dockerfile").write_bytes(b"FROM other\n")
+        self.refused(V434, "Dockerfile: sha256 is ")
+
+    def test_toolchain_name_must_be_a_release_tag(self) -> None:
+        doc = tools_doc(V434)
+        doc["leanprover/lean4:nightly"] = doc[V434]
+        self.write_tools(doc)
+        self.refused(
+            "leanprover/lean4:nightly", "not a leanprover/lean4:vX.Y.Z release tag"
+        )
+
+    def test_v434_clones_lean4export_not_con_leche(self) -> None:
+        plan = self.plan(V434)
+        names = [c.name for c in plan.clones]
+        self.assertEqual(
+            names, ["lean4", "cadical", "mimalloc", "leangz", "lean4export"]
+        )
+        pins = {c.name: c.commit for c in plan.clones}
+        self.assertEqual(pins["lean4"], "a" * 40)
+        self.assertEqual(pins["leangz"], "d" * 40)
+        self.assertEqual(pins["lean4export"], "9" * 40)
+        self.assertIsNone(plan.v4330_root)
+
+    def test_v436_without_v433_tree_refused_with_remedy(self) -> None:
+        self.write_tools(tools_doc(V436))
+        self.tags_ok()
+        self.refused(V436, f"make audit-toolchain TOOLCHAIN={V433}")
+
+    def test_v436_with_clean_v433_tree(self) -> None:
+        tree = toolchain.tree_dir(self.cache, V433)
+        write_tree(tree, {"prefix/bin/lean": b"lean", "prefix/lib/x": b"x"})
+        plan = self.plan(V436)
+        self.assertEqual(plan.v4330_root, tree / "prefix")
+        self.assertEqual(
+            [c.name for c in plan.clones],
+            ["lean4", "cadical", "mimalloc", "nanoda", "leangz", "con-leche"],
+        )
+
+    def test_v436_with_changed_v433_tree_refused_with_remedy(self) -> None:
+        tree = toolchain.tree_dir(self.cache, V433)
+        write_tree(tree, {"prefix/bin/lean": b"lean"})
+        (tree / "prefix/bin/lean").write_bytes(b"leaN")
+        self.write_tools(tools_doc(V436))
+        self.tags_ok()
+        self.refused(V436, "prefix/bin/lean: changed")
+        self.refused(V436, f"make audit-toolchain TOOLCHAIN={V433}")
+
+    def test_v436_tree_without_bin_refused(self) -> None:
+        write_tree(toolchain.tree_dir(self.cache, V433), {"prefix/lib/x": b"x"})
+        self.write_tools(tools_doc(V436))
+        self.tags_ok()
+        self.refused(V436, "has no bin/")
+
+    def test_clone_name_clash_refused(self) -> None:
+        doc = tools_doc(V434)
+        doc[V434]["source"]["externals"]["leangz"] = {
+            "url": "https://example.com/leangz",
+            "commit": "5" * 40,
+        }
+        self.write_tools(doc)
+        self.tags_ok()
+        self.refused(V434, "two clones are named leangz")
+
+
+class VerifyTreeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tree = Path(tmp.name) / "tree"
+        write_tree(self.tree, {"prefix/bin/lean": b"lean", "prefix/lib/a.so": b"a"})
+
+    def test_clean_tree(self) -> None:
+        self.assertIsNone(toolchain.verify_tree(self.tree))
+
+    def test_changed_byte(self) -> None:
+        (self.tree / "prefix/lib/a.so").write_bytes(b"b")
+        problem = toolchain.verify_tree(self.tree)
+        self.assertIsNotNone(problem)
+        self.assertIn("prefix/lib/a.so: changed", problem or "")
+
+    def test_missing_file(self) -> None:
+        (self.tree / "prefix/lib/a.so").unlink()
+        self.assertEqual(toolchain.verify_tree(self.tree), "prefix/lib/a.so: missing")
+
+    def test_extra_file(self) -> None:
+        (self.tree / "prefix/lib/extra").write_bytes(b"x")
+        self.assertEqual(
+            toolchain.verify_tree(self.tree), "prefix/lib/extra: is not in the manifest"
+        )
+
+    def test_symlinked_file_even_if_listed_target_exists(self) -> None:
+        (self.tree / "prefix/lib/link").symlink_to("a.so")
+        self.assertEqual(
+            toolchain.verify_tree(self.tree), "prefix/lib/link: is a symlink"
+        )
+
+    def test_symlinked_directory(self) -> None:
+        shutil.rmtree(self.tree / "prefix/lib")
+        outside = self.tree.parent / "outside"
+        outside.mkdir()
+        (outside / "a.so").write_bytes(b"a")
+        (self.tree / "prefix/lib").symlink_to(outside)
+        self.assertEqual(toolchain.verify_tree(self.tree), "prefix/lib: is a symlink")
+
+    def test_symlink_replacing_a_listed_file(self) -> None:
+        (self.tree / "prefix/lib/a.so").unlink()
+        (self.tree / "prefix/lib/a.so").symlink_to("../bin/lean")
+        self.assertEqual(
+            toolchain.verify_tree(self.tree), "prefix/lib/a.so: is a symlink"
+        )
+
+    def test_missing_manifest(self) -> None:
+        (self.tree / "MANIFEST.json").unlink()
+        self.assertIn(
+            "MANIFEST.json: cannot read", toolchain.verify_tree(self.tree) or ""
+        )
+
+    def test_malformed_manifests(self) -> None:
+        good = {"root": "prefix", "files": {"prefix/x": "a" * 64}}
+        cases: list[Any] = [
+            [],
+            {**good, "root": "/abs"},
+            {**good, "root": ""},
+            {**good, "files": []},
+            {**good, "files": {"../x": "a" * 64}},
+            {**good, "files": {"/x": "a" * 64}},
+            {**good, "files": {"MANIFEST.json": "a" * 64}},
+            {**good, "files": {"prefix/x": "A" * 64}},
+            {**good, "files": {"prefix/x": 3}},
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                (self.tree / "MANIFEST.json").write_text(
+                    json.dumps(case), encoding="utf-8"
+                )
+                self.assertIsNotNone(toolchain.verify_tree(self.tree))
+
+    def test_read_manifest_ignores_extra_keys(self) -> None:
+        data = {"root": "prefix", "files": {}, "image": "x"}
+        (self.tree / "MANIFEST.json").write_text(json.dumps(data), encoding="utf-8")
+        manifest = toolchain.read_manifest(self.tree)
+        self.assertEqual((manifest.root, manifest.files), ("prefix", {}))
+
+
+REAL_GIT = shutil.which("git") or "git"
+REAL_PATH = os.environ["PATH"]
+
+
+def git(cwd: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+    base = [
+        REAL_GIT,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    done = subprocess.run(
+        [*base, *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
+    )
+    return done.stdout.strip()
+
+
+class CloneTests(HostCase):
+    def test_clone_all_clones_each_name_at_its_pin(self) -> None:
+        plan = self.plan(V434)
+        clones = []
+        for name in (c.name for c in plan.clones):
+            repo = self.tmp / "upstream" / name
+            repo.mkdir(parents=True)
+            git(repo, "init", "-q")
+            (repo / "f").write_text(name, encoding="utf-8")
+            git(repo, "add", "f")
+            git(repo, "commit", "-q", "-m", "first")
+            first = git(repo, "rev-parse", "HEAD")
+            (repo / "f").write_text(name + "2", encoding="utf-8")
+            git(repo, "commit", "-q", "-am", "second")
+            clones.append(toolchain.Clone(name, f"file://{repo}", first))
+        plan = dataclasses.replace(plan, clones=tuple(clones))
+        work = self.tmp / "work"
+        with mock.patch.dict(os.environ, {"PATH": REAL_PATH}):
+            toolchain.clone_all(plan, work)
+        self.assertEqual(
+            sorted(p.name for p in (work / "in").iterdir()),
+            sorted(c.name for c in clones),
+        )
+        for clone in clones:
+            dest = work / "in" / clone.name
+            with self.subTest(name=clone.name):
+                self.assertEqual(git(dest, "rev-parse", "HEAD"), clone.commit)
+                self.assertEqual(git(dest, "config", "remote.origin.url"), clone.url)
+
+    def test_clone_all_calls_the_clone_function_once_per_clone_in_work_in(self) -> None:
+        plan = self.plan(V434)
+        seen: list[tuple[str, Path, str]] = []
+        work = self.tmp / "w"
+        toolchain.clone_all(plan, work, lambda u, d, c: seen.append((u, d, c)))
+        self.assertEqual(
+            seen, [(c.url, work / "in" / c.name, c.commit) for c in plan.clones]
+        )
+
+    def test_clone_failure_is_a_toolchain_error(self) -> None:
+        plan = self.plan(V434)
+        plan = dataclasses.replace(
+            plan, clones=(toolchain.Clone("lean4", "file:///nonexistent/x", "a" * 40),)
+        )
+        with self.assertRaises(toolchain.ToolchainError):
+            toolchain.clone_all(plan, self.tmp / "w2")
+
+
+class ArgvTests(HostCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.plan_v434 = self.plan(V434)
+        self.work = Path("/w")
+
+    @staticmethod
+    def values(argv: list[str], flag: str) -> list[str]:
+        return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == flag]
+
+    def test_build_argv_is_offline_with_one_writable_mount(self) -> None:
+        argv = toolchain.build_argv(self.plan_v434, self.work, None)
+        self.assertEqual(argv[:3], ["docker", "run", "--rm"])
+        self.assertEqual(argv[argv.index("--network") + 1], "none")
+        self.assertIn("CARGO_NET_OFFLINE=true", self.values(argv, "-e"))
+        mounts = self.values(argv, "-v")
+        self.assertEqual([m for m in mounts if not m.endswith(":ro")], ["/w/rw:/work"])
+        self.assertIn("/w/in:/in:ro", mounts)
+        driver = SCRIPT.parent / "audit_toolchain_inner.py"
+        self.assertIn(f"{driver}:/driver/inner.py:ro", mounts)
+        self.assertEqual(argv[argv.index("--user") + 1], f"{os.getuid()}:{os.getgid()}")
+        self.assertEqual(
+            argv[-4:], ["python3", "/driver/inner.py", "build", "/work/job.json"]
+        )
+        self.assertEqual(argv[-5], toolchain.image_tag(self.plan_v434.builder))
+
+    def test_environment_in_both_runs(self) -> None:
+        for argv in (
+            toolchain.build_argv(self.plan_v434, self.work, None),
+            toolchain.fetch_argv(self.plan_v434, self.work),
+        ):
+            env = self.values(argv, "-e")
+            for want in (
+                "HOME=/work/home",
+                "GIT_CONFIG_GLOBAL=/work/gitconfig",
+                "GIT_ALLOW_PROTOCOL=file",
+                "CARGO_HOME=/work/cargo",
+            ):
+                with self.subTest(want=want):
+                    self.assertIn(want, env)
+
+    def test_fetch_argv_has_network_and_no_offline(self) -> None:
+        argv = toolchain.fetch_argv(self.plan_v434, self.work)
+        self.assertNotIn("--network", argv)
+        self.assertNotIn("CARGO_NET_OFFLINE=true", argv)
+        self.assertEqual(
+            argv[-4:], ["python3", "/driver/inner.py", "fetch", "/work/job.json"]
+        )
+        mounts = self.values(argv, "-v")
+        self.assertEqual([m for m in mounts if not m.endswith(":ro")], ["/w/rw:/work"])
+
+    def test_v4330_root_is_mounted_read_only_in_the_build(self) -> None:
+        argv = toolchain.build_argv(self.plan_v434, self.work, Path("/t/prefix"))
+        self.assertIn("/t/prefix:/v4330:ro", self.values(argv, "-v"))
+        self.assertFalse(
+            any(
+                "/v4330" in m
+                for m in self.values(
+                    toolchain.build_argv(self.plan_v434, self.work, None), "-v"
+                )
+            )
+        )
+
+    def test_image_argv_tags_by_dockerfile_hash(self) -> None:
+        builder = self.plan_v434.builder
+        argv = toolchain.image_argv(builder, Path("/d"))
+        tag = f"math-proofs-audit-toolchain:{builder.dockerfile_sha256[:12]}"
+        self.assertEqual(
+            argv, ["docker", "build", "-t", tag, "-f", "/d/Dockerfile", "/d"]
+        )
+
+    def test_gitconfig_has_one_instead_of_per_clone(self) -> None:
+        plan = self.plan(V434)
+        text = toolchain.git_config(plan, self.work_dir())
+        self.assertEqual(text.count("insteadOf"), len(plan.clones))
+        for clone in plan.clones:
+            self.assertIn(
+                f'[url "file:///in/{clone.name}"]\n\tinsteadOf = {clone.url}\n', text
+            )
+        written = (self.work_dir() / "rw" / "gitconfig").read_text(encoding="utf-8")
+        self.assertEqual(written, text)
+
+    def work_dir(self) -> Path:
+        return self.tmp / "work"
+
+    def test_job_json_matches_the_drivers_keys(self) -> None:
+        plan = self.plan(V434)
+        toolchain.write_job(plan, self.work_dir(), 7)
+        job = json.loads(
+            (self.work_dir() / "rw" / "job.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            job,
+            {
+                "toolchain": V434,
+                "version": "4.34.1",
+                "commit": "a" * 40,
+                "targets": [],
+                "jobs": 7,
+                "externals": {"cadical": CADICAL_SHA, "mimalloc": MIMALLOC_SHA},
+            },
+        )
+        self.assertTrue((self.work_dir() / "rw" / "home").is_dir())
 
 
 if __name__ == "__main__":

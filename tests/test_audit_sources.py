@@ -1,9 +1,14 @@
 """Tests of scripts/audit_sources.py: statement_sources validation (R1), the block cut (R7)
 and the first differing line (R8). The module is imported by path; no git, Lean or network."""
 
+import hashlib
 import importlib.util
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -768,6 +773,398 @@ class OutOfOrderTests(unittest.TestCase):
     def test_block_error_propagates(self) -> None:
         with self.assertRaises(sources.BlockError):
             sources.out_of_order(self.SRC, f"{self.A}\n", [self.A, self.B])
+
+
+H1 = "def bealConjecture : Prop :="
+H2 = "theorem beal_conjecture : bealConjecture :="
+SOURCE_TEXT = f"{H1}\n  ∀ A B : ℕ, 2 < A → B = B\n\n{H2}\n  sorry\n"
+CHALLENGE_TEXT = f"import Mathlib\n\n{SOURCE_TEXT}"
+CHALLENGE_REL = "Chal/Beal.lean"
+
+
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def real_git(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+    """The `git` callable of judge_source, over a real git with the GIT_* variables unset."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(HOME=str(dest), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+    proc = subprocess.run(
+        ["git", "-C", str(dest), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+class JudgeCase(unittest.TestCase):
+    """judge_source over two real fixture repositories (source clone and audited clone)."""
+
+    SRC_WHEN = "2025-08-29T05:00:00+00:00"
+    AUD_WHEN = "2025-08-28T23:46:00-08:00"  # 2025-08-29T07:46Z, a UTC offset apart
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.src_clone = self.tmp / "source-clone"
+        self.aud_clone = self.tmp / "audited-clone"
+        for repo in (self.src_clone, self.aud_clone):
+            repo.mkdir()
+            self.git(repo, "init", "-q", "-b", "main")
+        self.src_commit = self.commit(self.src_clone, self.SRC_WHEN, "GitHub")
+        self.set_origin_head(self.src_clone, self.src_commit)
+        self.aud_commit = self.commit(self.aud_clone, self.AUD_WHEN, "Auditor")
+
+    def git(self, repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
+        full = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        full.update(
+            HOME=str(self.tmp),
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL="/dev/null",
+            GIT_AUTHOR_NAME="a",
+            GIT_AUTHOR_EMAIL="a@example.com",
+            GIT_COMMITTER_EMAIL="c@example.com",
+        )
+        full.update(env or {})
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            env=full,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    def commit(self, repo: Path, when: str, committer: str) -> str:
+        stamp = {
+            "GIT_COMMITTER_DATE": when,
+            "GIT_AUTHOR_DATE": when,
+            "GIT_COMMITTER_NAME": committer,
+        }
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "c", env=stamp)
+        return self.git(repo, "rev-parse", "HEAD")
+
+    def set_origin_head(self, repo: Path, commit: str) -> None:
+        self.git(repo, "update-ref", "refs/remotes/origin/main", commit)
+        self.git(
+            repo,
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        )
+
+    def judge(
+        self,
+        *,
+        source_text: str = SOURCE_TEXT,
+        challenge_text: str = CHALLENGE_TEXT,
+        pinned_source: str | None = None,
+        pinned_challenge: str | None = None,
+        headers: tuple[str, ...] = (H1, H2),
+        commit: str | None = None,
+        git: Callable[[Path, Sequence[str]], tuple[int, str, str]] = real_git,
+    ) -> Any:
+        source_file = self.tmp / "0.lean"
+        source_file.write_bytes(source_text.encode())
+        challenge_file = self.tmp / "Beal.lean"
+        challenge_file.write_bytes(challenge_text.encode())
+        src = sources.StatementSource(
+            repo="https://github.com/google-deepmind/formal-conjectures",
+            commit=commit or self.src_commit,
+            path="FormalConjectures/Wikipedia/BealConjecture.lean",
+            sha256=pinned_source or sha256(source_text),
+            definitions=headers,
+            comparator="Beal",
+        )
+        return sources.judge_source(
+            0,
+            src,
+            source_file=source_file,
+            source_clone=self.src_clone,
+            audited_clone=self.aud_clone,
+            audited_commit=self.aud_commit,
+            challenge_file=challenge_file,
+            challenge_rel=CHALLENGE_REL,
+            challenge_sha256=pinned_challenge or sha256(challenge_text),
+            git=git,
+        )
+
+    def assertVerdict(self, verdict: Any, status: str, reason: str) -> None:
+        self.assertEqual((verdict.status, verdict.reason), (status, reason))
+
+
+PATH = "FormalConjectures/Wikipedia/BealConjecture.lean"
+
+
+class JudgeSourcePassTests(JudgeCase):
+    def test_pass_detail_and_fields_cross_a_utc_offset(self) -> None:
+        verdict = self.judge()
+        self.assertEqual(verdict.status, "pass")
+        self.assertEqual(verdict.reason, "")
+        self.assertEqual(
+            verdict.detail,
+            "statement text identical to google-deepmind/formal-conjectures @ "
+            f"{self.src_commit[:8]} (2 declarations), committed 2025-08-29 by GitHub, "
+            "before the audited commit (2025-08-29)",
+        )
+        self.assertEqual(
+            verdict.fields,
+            {
+                "repo": "https://github.com/google-deepmind/formal-conjectures",
+                "commit": self.src_commit,
+                "path": PATH,
+                "committer": "GitHub",
+                "committed": "2025-08-29",
+                "audited_committed": "2025-08-29",
+            },
+        )
+
+    def test_one_header_counts_one_declaration(self) -> None:
+        self.assertIn("(1 declarations)", self.judge(headers=(H1,)).detail)
+
+
+class JudgeSourceHashTests(JudgeCase):
+    def test_source_hash_mismatch(self) -> None:
+        verdict = self.judge(pinned_source="0" * 64)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{PATH}: sha256 mismatch: expected {'0' * 64}, got {sha256(SOURCE_TEXT)}",
+        )
+
+    def test_challenge_hash_mismatch(self) -> None:
+        verdict = self.judge(pinned_challenge="1" * 64)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{CHALLENGE_REL}: sha256 mismatch: expected {'1' * 64}, "
+            f"got {sha256(CHALLENGE_TEXT)}",
+        )
+
+    def test_hash_is_checked_before_git(self) -> None:
+        def boom(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+            raise AssertionError("git ran before the hash check")
+
+        verdict = self.judge(pinned_source="0" * 64, git=boom)
+        self.assertEqual(verdict.status, "fail")
+
+
+class JudgeSourceAncestryTests(JudgeCase):
+    def test_commit_off_the_default_branch_fails(self) -> None:
+        self.git(self.src_clone, "checkout", "-q", "-b", "side")
+        side = self.commit(self.src_clone, self.SRC_WHEN, "GitHub")
+        verdict = self.judge(commit=side)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{PATH}: {side[:8]} is not on the default branch of "
+            "google-deepmind/formal-conjectures",
+        )
+
+    def test_missing_origin_head_is_error_not_fail(self) -> None:
+        self.git(self.src_clone, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+        verdict = self.judge()
+        self.assertEqual(verdict.status, "error")
+        self.assertTrue(verdict.reason.startswith(f"{PATH}: cannot check ancestry: "))
+        self.assertGreater(len(verdict.reason), len(f"{PATH}: cannot check ancestry: "))
+
+    def test_missing_object_is_error_not_fail(self) -> None:
+        verdict = self.judge(commit="e" * 40)
+        self.assertEqual(verdict.status, "error")
+        self.assertTrue(verdict.reason.startswith(f"{PATH}: cannot check ancestry: "))
+
+    def test_error_reason_uses_first_stderr_line(self) -> None:
+        def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+            return 128, "", "fatal: first\nsecond line\n"
+
+        verdict = self.judge(git=fake)
+        self.assertVerdict(
+            verdict, "error", f"{PATH}: cannot check ancestry: fatal: first"
+        )
+
+
+class JudgeSourceOrderTests(JudgeCase):
+    def test_source_committed_after_the_audited_commit_fails(self) -> None:
+        self.git(self.src_clone, "checkout", "-q", "main")
+        late = self.commit(self.src_clone, "2025-08-29T09:00:00+00:00", "GitHub")
+        self.set_origin_head(self.src_clone, late)
+        verdict = self.judge(commit=late)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{PATH}: committed 2025-08-29 is not before the audited commit 2025-08-29",
+        )
+
+    def test_equal_instants_fail(self) -> None:
+        late = self.commit(self.src_clone, "2025-08-29T07:46:00+00:00", "GitHub")
+        self.set_origin_head(self.src_clone, late)
+        self.assertEqual(self.judge(commit=late).status, "fail")
+
+    def test_date_is_utc_not_the_committer_offset(self) -> None:
+        # 2025-08-29T07:46Z written at -08:00 is 08-28; the UTC date is 08-29
+        self.assertIn("audited commit (2025-08-29)", self.judge().detail)
+
+    def test_log_failure_is_error(self) -> None:
+        def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+            if args[0] == "log":
+                return 128, "", "fatal: bad object\nmore"
+            return real_git(dest, args)
+
+        self.assertVerdict(self.judge(git=fake), "error", "fatal: bad object")
+
+    def test_unparsable_log_output_is_error(self) -> None:
+        def fake(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+            if args[0] == "log":
+                return 0, "not-a-number\nName\n", ""
+            return real_git(dest, args)
+
+        self.assertEqual(self.judge(git=fake).status, "error")
+
+
+class JudgeSourceBlockTests(JudgeCase):
+    def test_header_missing_from_source(self) -> None:
+        only_h1 = f"{H1}\n  \u2200 A B : \u2115, 2 < A \u2192 B = B\n"
+        verdict = self.judge(
+            source_text=only_h1, challenge_text=f"import Mathlib\n\n{only_h1}"
+        )
+        self.assertVerdict(verdict, "fail", f"{PATH}: {H2}: not found")
+
+    def test_header_missing_from_challenge(self) -> None:
+        only_h1 = f"{H1}\n  \u2200 A B : \u2115, 2 < A \u2192 B = B\n"
+        verdict = self.judge(challenge_text=f"import Mathlib\n\n{only_h1}")
+        self.assertVerdict(verdict, "fail", f"{CHALLENGE_REL}: {H2}: not found")
+
+    def test_duplicate_header_in_source(self) -> None:
+        verdict = self.judge(source_text=f"{SOURCE_TEXT}\n{H1}\n  False\n")
+        self.assertVerdict(verdict, "fail", f"{PATH}: {H1}: not unique")
+
+    def test_duplicate_header_in_challenge(self) -> None:
+        verdict = self.judge(challenge_text=f"{CHALLENGE_TEXT}\n{H2}\n  sorry\n")
+        self.assertVerdict(verdict, "fail", f"{CHALLENGE_REL}: {H2}: not unique")
+
+    def test_bad_block_end_in_source(self) -> None:
+        verdict = self.judge(source_text=f"{SOURCE_TEXT}\nfoo bar\n")
+        self.assertVerdict(
+            verdict, "fail", f"{PATH}: {H2}: block end is not a new command"
+        )
+
+    def test_one_byte_difference_names_header_and_line(self) -> None:
+        changed = CHALLENGE_TEXT.replace("2 < A", "3 < A")
+        verdict = self.judge(challenge_text=changed)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{PATH}: {H1}: differs from {CHALLENGE_REL} at line 2",
+        )
+
+    def test_prefix_block_names_the_next_line(self) -> None:
+        longer = CHALLENGE_TEXT.replace("  sorry\n", "  sorry\n  extra\n")
+        verdict = self.judge(challenge_text=longer)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{PATH}: {H2}: differs from {CHALLENGE_REL} at line 3",
+        )
+
+    def test_invalid_utf8_source_fails(self) -> None:
+        source_file = self.tmp / "bad.lean"
+        source_file.write_bytes(b"\xff\xfe")
+        src = sources.StatementSource(
+            repo="https://github.com/o/n",
+            commit=self.src_commit,
+            path="A.lean",
+            sha256=hashlib.sha256(b"\xff\xfe").hexdigest(),
+            definitions=(H1,),
+            comparator="Beal",
+        )
+        challenge_file = self.tmp / "c.lean"
+        challenge_file.write_bytes(b"x")
+        verdict = sources.judge_source(
+            0,
+            src,
+            source_file=source_file,
+            source_clone=self.src_clone,
+            audited_clone=self.aud_clone,
+            audited_commit=self.aud_commit,
+            challenge_file=challenge_file,
+            challenge_rel=CHALLENGE_REL,
+            challenge_sha256=sha256("x"),
+            git=real_git,
+        )
+        self.assertVerdict(verdict, "fail", "A.lean: not valid UTF-8")
+
+
+class JudgeSourceStructureTests(JudgeCase):
+    def test_swapped_blocks_are_out_of_source_order(self) -> None:
+        swapped = (
+            f"import Mathlib\n\n{H2}\n  sorry\n\n{H1}\n  ∀ A B : ℕ, 2 < A → B = B\n"
+        )
+        verdict = self.judge(challenge_text=swapped)
+        self.assertVerdict(
+            verdict, "fail", f"{CHALLENGE_REL}: {H2}: out of source order"
+        )
+
+    def test_namespace_differs(self) -> None:
+        chal = f"namespace Foo\n\n{SOURCE_TEXT}\nend Foo\n"
+        verdict = self.judge(challenge_text=chal)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{PATH}: {H1}: namespace (root) differs from {CHALLENGE_REL} namespace Foo",
+        )
+
+    def test_namespace_paths_joined_with_dots(self) -> None:
+        src = f"namespace A\nnamespace B\n\n{SOURCE_TEXT}\nend B\nend A\n"
+        chal = f"namespace A\n\n{SOURCE_TEXT}\nend A\n"
+        verdict = self.judge(source_text=src, challenge_text=chal)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{PATH}: {H1}: namespace A.B differs from {CHALLENGE_REL} namespace A",
+        )
+
+    def test_matching_namespaces_pass(self) -> None:
+        src = f"namespace Foo\n\n{SOURCE_TEXT}\nend Foo\n"
+        chal = f"import Mathlib\n\nnamespace Foo\n\n{SOURCE_TEXT}\nend Foo\n"
+        self.assertEqual(
+            self.judge(source_text=src, challenge_text=chal).status, "pass"
+        )
+
+    def test_source_context_line_before_the_header(self) -> None:
+        src = f"open Nat\n\n{SOURCE_TEXT}"
+        verdict = self.judge(source_text=src)
+        self.assertVerdict(verdict, "fail", f"{PATH}: line 1: context line before {H1}")
+
+    def test_source_comment_error_uses_its_kind(self) -> None:
+        src = f"/- a /- b -/\n\n{SOURCE_TEXT}"
+        verdict = self.judge(source_text=src)
+        self.assertEqual(verdict.status, "fail")
+        self.assertRegex(verdict.reason, rf"^{PATH}: line 1: nested comment$")
+
+    def test_challenge_end_without_namespace_fails_with_challenge_file(self) -> None:
+        chal = f"import Mathlib\nend Foo\n\n{SOURCE_TEXT}"
+        verdict = self.judge(challenge_text=chal)
+        self.assertVerdict(
+            verdict,
+            "fail",
+            f"{CHALLENGE_REL}: line 2: end Foo does not close namespace nothing",
+        )
+
+    def test_the_second_header_sees_the_first_block_as_earlier(self) -> None:
+        # the first block is allowed context for the second (R14 earlier blocks)
+        self.assertEqual(self.judge().status, "pass")
+
+
+class JudgeSourceStatusTests(JudgeCase):
+    def test_first_failure_wins_per_entry_order(self) -> None:
+        # source hash is judged before ancestry: a wrong pin never reaches git
+        verdict = self.judge(pinned_source="0" * 64, commit="e" * 40)
+        self.assertEqual(verdict.status, "fail")
+        self.assertIn("sha256 mismatch", verdict.reason)
 
 
 if __name__ == "__main__":

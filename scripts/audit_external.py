@@ -1022,6 +1022,7 @@ class CheckResult:
     detail: str
     reason: str
     kernels: list[Any] | None = None
+    sources: list[dict[str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -1220,6 +1221,7 @@ GIT_EXTRA_ENV = {
 GIT_DROPPED_ENV = ("GIT_SSH_COMMAND", "GIT_ASKPASS")
 ROOT_PACKAGE = "audit"
 NET_TIMEOUT = 3600.0
+C14_GIT_TIMEOUT = 300.0
 BUILD_TIMEOUT = 7200.0
 MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
 LAKEFILE = "lakefile.toml"
@@ -1746,6 +1748,130 @@ def check_c1(ctx: Ctx) -> CheckResult:
             reason = f"{cmp.name}: {exc}"
             break
     return _finish(("C1", "challenge pins and rules"), started, reason, {})
+
+
+# --- C14 independent statement source (statement-source spec R3 to R9, R13 to R15) ---------
+
+
+def _source_git(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+    """`git -C dest args` as `(exit code, stdout, stderr)`; the exit code is the caller's answer.
+
+    A process that cannot start or times out is no answer: ToolError, so C14 is `error`.
+    """
+    argv = ["git", "-C", str(dest), *args]
+    try:
+        proc = run(argv, timeout=C14_GIT_TIMEOUT, env=_git_free_env(GIT_EXTRA_ENV))
+    except OSError as exc:
+        raise ToolError(f"git: cannot start: {exc.strerror}") from exc
+    if proc.timed_out:
+        raise ToolError(f"{shlex.join(argv[:4])}: timed out")
+    return proc.rc, proc.out, proc.err
+
+
+def _comparator_named(ctx: Ctx, name: str) -> Comparator:
+    for cmp in ctx.cfg.comparators:
+        if cmp.name == name:
+            return cmp
+    raise SetupError(f"statement source names unknown comparator {name}")
+
+
+def _judge_entries(ctx: Ctx) -> list[audit_sources.SourceVerdict]:
+    """Steps 1 to 6 of each entry (R4 to R8, R14, R15); every entry is judged."""
+    pristine = ctx.run_dir / "pristine"
+    verdicts = []
+    for i, src in enumerate(ctx.cfg.statement_sources):
+        cmp = _comparator_named(ctx, src.comparator)
+        if cmp.challenge_sha256 is None:
+            raise SetupError(f"{cmp.name}: no challenge_sha256 pin")
+        verdicts.append(
+            audit_sources.judge_source(
+                i,
+                src,
+                source_file=ctx.run_dir / "sources" / f"{i}.lean",
+                source_clone=ctx.run_dir / "sources" / str(i),
+                audited_clone=ctx.run_dir / "src",
+                audited_commit=ctx.cfg.sha,
+                challenge_file=pristine.joinpath(*cmp.challenge.split("/")),
+                challenge_rel=cmp.challenge,
+                challenge_sha256=cmp.challenge_sha256,
+                git=_source_git,
+            )
+        )
+    return verdicts
+
+
+def _coverage_failures(ctx: Ctx) -> dict[int, str]:
+    """R13: entry index to reason, for each entry whose comparator's challenge has a stray line.
+
+    The challenge is read once more, through the pinned reader, so the text judged is the
+    pinned bytes. One comparator's entries share one verdict: the lines are covered by the
+    union of their headers.
+    """
+    failures: dict[int, str] = {}
+    named = {src.comparator for src in ctx.cfg.statement_sources}
+    for name in sorted(named):
+        cmp = _comparator_named(ctx, name)
+        indexes = [
+            i for i, s in enumerate(ctx.cfg.statement_sources) if s.comparator == name
+        ]
+        headers = list(
+            dict.fromkeys(
+                h for i in indexes for h in ctx.cfg.statement_sources[i].definitions
+            )
+        )
+        data = _pinned_bytes(
+            ctx.run_dir / "pristine", cmp.challenge, "challenge", cmp.challenge_sha256
+        )
+        line = audit_sources.uncovered_line(data.decode("utf-8"), headers)
+        if line is not None:
+            reason = f"{cmp.challenge}: line {line}: not part of a compared block"
+            failures.update(dict.fromkeys(indexes, reason))
+    return failures
+
+
+def _worst(statuses: Sequence[str]) -> str:
+    """error over fail over pass."""
+    return "error" if "error" in statuses else "fail" if "fail" in statuses else "pass"
+
+
+def _c14_outcome(ctx: Ctx) -> tuple[str, str, list[dict[str, str]]]:
+    """`(status, reason or passing detail, sources fields)` over every entry (R9, R13)."""
+    verdicts = _judge_entries(ctx)
+    fields = [v.fields for v in verdicts]
+    status = _worst([v.status for v in verdicts])
+    if status != "pass":
+        reasons = [v.reason for v in verdicts if v.status == status]
+        return status, "; ".join(reasons), fields
+    stray = _coverage_failures(ctx)
+    if stray:
+        return "fail", "; ".join(stray[i] for i in sorted(stray)), fields
+    return "pass", "\n".join(v.detail for v in verdicts), fields
+
+
+def check_c14(ctx: Ctx) -> CheckResult:
+    """C14: each statement source is byte-identical to the challenge and predates the audit.
+
+    Runs no Lean and reads only the pinned comparator challenge under `pristine/` (R3). The
+    worst status over the entries wins, `error` over `fail` (R6); R13 runs only once every
+    entry passed. No entries pass with `no independent statement source` (R9).
+    """
+    outcome: list[tuple[str, str, list[dict[str, str]]]] = []
+
+    def rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+        if not ctx.cfg.statement_sources:
+            outcome.append(("pass", "", []))
+            return "no independent statement source"
+        outcome.append(_c14_outcome(ctx))
+        status, text, _ = outcome[-1]
+        if status == "error":
+            raise ToolError(text)
+        if status == "fail":
+            raise SetupError(text)
+        return text
+
+    result = _run_check(ctx, ("C14", "independent statement source"), rules)
+    result.sources = outcome[-1][2] if outcome else None
+    return result
 
 
 def _raise_walk_error(exc: OSError) -> None:
@@ -3259,6 +3385,7 @@ def check_c13(ctx: Ctx) -> CheckResult:
 CHECKS = (
     "S0",
     "C1",
+    "C14",
     "C2",
     "C3",
     "C4",
@@ -3271,8 +3398,9 @@ CHECKS = (
     "C12",
     "C13",
 )
-ALWAYS_FIRST = ("S0", "C1", "C2", "C3", "C4")
+ALWAYS_FIRST = ("S0", "C1", "C14", "C2", "C3", "C4")
 PREREQUISITES = {
+    "C14": ("C1",),
     "C7": ("C5",),
     "C9": ("C5",),
     "C10": ("C5",),

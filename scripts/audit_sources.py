@@ -1,15 +1,19 @@
 """Pure helpers of check C14, the independent statement source (stdlib only).
 
-audit_external.py imports this module; it does not import audit_external. Nothing here runs
-git, reads a file or touches the network: config validation (R1), the block cut (R7) and the
-block comparison (R8) are functions of their arguments.
+audit_external.py imports this module; it does not import audit_external. Config validation
+(R1), the block cut (R7) and the block comparison (R8) are functions of their arguments;
+`judge_source` (R3 to R9, R14, R15) reads two files and asks git through a caller-supplied
+callable, so this module runs no process of its own and touches no network.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import TypeGuard
 
 GITHUB_REPO = re.compile(
@@ -441,3 +445,229 @@ def first_difference(source_block: str, challenge_block: str) -> int | None:
         if a != b:
             return number
     return min(len(left), len(right)) + 1
+
+
+GitRunner = Callable[[Path, Sequence[str]], tuple[int, str, str]]
+
+
+@dataclass(frozen=True)
+class SourceVerdict:
+    """One entry's C14 judgment: `status` pass, fail or error, with `fields` for results.json (R9)."""
+
+    status: str
+    reason: str
+    detail: str
+    fields: dict[str, str]
+
+
+class _Refusal(Exception):
+    """A rule of judge_source refused the entry: `status` is "fail" or "error"."""
+
+    def __init__(self, status: str, reason: str) -> None:
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _utc_date(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, UTC).date().isoformat()
+
+
+def _first_line(text: str) -> str:
+    lines = text.strip().split("\n")
+    return lines[0] if lines else ""
+
+
+def _check_pin(label: str, data: bytes, expected: str | None) -> None:
+    """R3, R4: the bytes hash to their pin, else a `fail` naming both digests."""
+    actual = _digest(data)
+    if actual != expected:
+        raise _Refusal(
+            "fail", f"{label}: sha256 mismatch: expected {expected}, got {actual}"
+        )
+
+
+def _decode(label: str, data: bytes) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _Refusal("fail", f"{label}: not valid UTF-8") from exc
+
+
+def _check_ancestry(git: GitRunner, clone: Path, src: StatementSource) -> None:
+    """R5: exit 0 continues, exit 1 fails, any other exit is `error` (no judgment)."""
+    code, _, err = git(
+        clone, ["merge-base", "--is-ancestor", src.commit, "refs/remotes/origin/HEAD"]
+    )
+    if code == 0:
+        return
+    if code == 1:
+        where = owner_name(src.repo)
+        raise _Refusal(
+            "fail",
+            f"{src.path}: {src.commit[:8]} is not on the default branch of {where}",
+        )
+    raise _Refusal("error", f"{src.path}: cannot check ancestry: {_first_line(err)}")
+
+
+def _commit_time(git: GitRunner, clone: Path, commit: str) -> tuple[int, str]:
+    """`(committer time as an int, committer name)` of `commit`; a git failure is `error` (R6)."""
+    code, out, err = git(clone, ["log", "-1", "--format=%ct%n%cn", commit])
+    if code != 0:
+        raise _Refusal("error", _first_line(err))
+    stamp, _, name = out.rstrip("\n").partition("\n")
+    if not stamp.isdecimal():
+        raise _Refusal("error", f"git log gave no committer time for {commit[:8]}")
+    return int(stamp), name
+
+
+def _check_order(
+    src: StatementSource, source_time: int, audited_time: int
+) -> tuple[str, str]:
+    """R6: the source commit is strictly earlier; returns both dates in UTC."""
+    source_date, audited_date = _utc_date(source_time), _utc_date(audited_time)
+    if source_time >= audited_time:
+        raise _Refusal(
+            "fail",
+            f"{src.path}: committed {source_date} is not before the audited commit "
+            f"{audited_date}",
+        )
+    return source_date, audited_date
+
+
+def _cut(label: str, text: str, header: str) -> str:
+    """R7: the block of `header` in `text`, or a `fail` naming `label` and the header."""
+    try:
+        return cut_block(text, header)
+    except BlockError as exc:
+        raise _Refusal("fail", f"{label}: {header}: {exc.kind}") from exc
+
+
+def _check_blocks(
+    src: StatementSource, source_text: str, challenge_text: str, challenge_rel: str
+) -> None:
+    """R7, R8: each header's two blocks are byte-identical, in definition order."""
+    for header in src.definitions:
+        source_block = _cut(src.path, source_text, header)
+        challenge_block = _cut(challenge_rel, challenge_text, header)
+        line = first_difference(source_block, challenge_block)
+        if line is not None:
+            raise _Refusal(
+                "fail",
+                f"{src.path}: {header}: differs from {challenge_rel} at line {line}",
+            )
+
+
+def _check_order_of_blocks(
+    src: StatementSource, source_text: str, challenge_text: str, challenge_rel: str
+) -> None:
+    """R15: the blocks keep their source order in the challenge."""
+    header = out_of_order(source_text, challenge_text, src.definitions)
+    if header is not None:
+        raise _Refusal("fail", f"{challenge_rel}: {header}: out of source order")
+
+
+def _namespace_path(
+    label: str, text: str, header: str, *, source: bool, earlier: Sequence[str]
+) -> tuple[str, ...]:
+    """R14: `namespace_path` with a ContextError turned into the entry's `fail` reason."""
+    try:
+        return namespace_path(text, header, source=source, earlier=earlier)
+    except ContextError as exc:
+        tail = (
+            f"context line before {header}" if exc.kind == "context line" else exc.kind
+        )
+        raise _Refusal("fail", f"{label}: line {exc.line}: {tail}") from exc
+
+
+def _shown(path: tuple[str, ...]) -> str:
+    return ".".join(path) or "(root)"
+
+
+def _check_namespaces(
+    src: StatementSource, source_text: str, challenge_text: str, challenge_rel: str
+) -> None:
+    """R14: each block sits in the same namespace in both files, with only allowed context."""
+    ordered = sorted(src.definitions, key=lambda h: _block_span(source_text, h)[0])
+    for position, header in enumerate(ordered):
+        from_source = _namespace_path(
+            src.path, source_text, header, source=True, earlier=ordered[:position]
+        )
+        from_challenge = _namespace_path(
+            challenge_rel, challenge_text, header, source=False, earlier=()
+        )
+        if from_source != from_challenge:
+            raise _Refusal(
+                "fail",
+                f"{src.path}: {header}: namespace {_shown(from_source)} differs from "
+                f"{challenge_rel} namespace {_shown(from_challenge)}",
+            )
+
+
+def _entry_fields(
+    src: StatementSource, committer: str, source_date: str, audited_date: str
+) -> dict[str, str]:
+    return {
+        "repo": src.repo,
+        "commit": src.commit,
+        "path": src.path,
+        "committer": committer,
+        "committed": source_date,
+        "audited_committed": audited_date,
+    }
+
+
+def _pass_detail(src: StatementSource, fields: dict[str, str]) -> str:
+    """R9: the passing entry's detail text."""
+    return (
+        f"statement text identical to {owner_name(src.repo)} @ {src.commit[:8]} "
+        f"({len(src.definitions)} declarations), committed {fields['committed']} by "
+        f"{fields['committer']}, before the audited commit ({fields['audited_committed']})"
+    )
+
+
+def judge_source(
+    index: int,
+    src: StatementSource,
+    *,
+    source_file: Path,
+    source_clone: Path,
+    audited_clone: Path,
+    audited_commit: str,
+    challenge_file: Path,
+    challenge_rel: str,
+    challenge_sha256: str,
+    git: GitRunner,
+) -> SourceVerdict:
+    """Judge one statement source (R3 to R9, R14, R15); the first failing step ends the entry.
+
+    Steps: 1 the source file hash (R4); 2 ancestry in the source clone (R5); 3 commit order by
+    committer time (R6); 4 the challenge's re-hash (R3); 5 to 6 each header's two blocks, byte
+    compared (R7, R8); then the block order (R15) and each block's namespace (R14). R13, which
+    needs every entry of a comparator, is judged by the caller. `git` returns
+    `(exit code, stdout, stderr)`; `index` only names the entry for the caller.
+    """
+    del index  # the caller keys verdicts by position; nothing here depends on it
+    fields = {"repo": src.repo, "commit": src.commit, "path": src.path}
+    try:
+        source_bytes = source_file.read_bytes()
+        _check_pin(src.path, source_bytes, src.sha256)
+        _check_ancestry(git, source_clone, src)
+        source_time, committer = _commit_time(git, source_clone, src.commit)
+        audited_time, _ = _commit_time(git, audited_clone, audited_commit)
+        source_date, audited_date = _check_order(src, source_time, audited_time)
+        fields = _entry_fields(src, committer, source_date, audited_date)
+        challenge_bytes = challenge_file.read_bytes()
+        _check_pin(challenge_rel, challenge_bytes, challenge_sha256)
+        source_text = _decode(src.path, source_bytes)
+        challenge_text = _decode(challenge_rel, challenge_bytes)
+        _check_blocks(src, source_text, challenge_text, challenge_rel)
+        _check_order_of_blocks(src, source_text, challenge_text, challenge_rel)
+        _check_namespaces(src, source_text, challenge_text, challenge_rel)
+    except _Refusal as refusal:
+        return SourceVerdict(refusal.status, refusal.reason, refusal.reason, fields)
+    return SourceVerdict("pass", "", _pass_detail(src, fields), fields)

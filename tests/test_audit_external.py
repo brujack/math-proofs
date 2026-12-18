@@ -2511,6 +2511,268 @@ class FetchSourcesTests(RealGitCase):
             audit_external.fetch_sources(ctx)
 
 
+C14_H1 = "def bealConjecture : Prop :="
+C14_H2 = "theorem beal_conjecture : bealConjecture :="
+C14_BODY = f"{C14_H1}\n  \u2200 A : \u2115, 2 < A\n\n{C14_H2}\n  sorry\n"
+C14_CHALLENGE = f"import Mathlib\n\n{C14_BODY}"
+C14_REL = "ComparatorChallenges/Beal.lean"
+C14_ONLY_H1 = "def bealConjecture : Prop :=\n  \u2200 A : \u2115, 2 < A\n"
+C14_ONLY_H2 = "theorem beal_conjecture : bealConjecture :=\n  sorry\n"
+C14_STRAY = f"{C14_CHALLENGE}\ntheorem extra : True := trivial\n"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+class CheckC14Tests(RealGitCase):
+    """check_c14 over real clones laid out as a run directory (R3, R9, R13)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.audited = self.run_dir / "src"
+        self.audited.mkdir()
+        self.git("init", "-q", "-b", "main", str(self.audited), cwd=self.tmp)
+        self.aud_commit = self.stamped(
+            self.audited, "2025-08-28T23:46:00-08:00", "Auditor"
+        )
+        self.next_index = 0
+
+    def stamped(self, repo: Path, when: str, committer: str) -> str:
+        env = {
+            "GIT_COMMITTER_DATE": when,
+            "GIT_AUTHOR_DATE": when,
+            "GIT_COMMITTER_NAME": committer,
+        }
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "c"],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        del proc
+        return self.git("-C", str(repo), "rev-parse", "HEAD")
+
+    def add_source(
+        self,
+        text: str = C14_BODY,
+        definitions: tuple[str, ...] = (C14_H1, C14_H2),
+        *,
+        pin: str | None = None,
+        on_main: bool = True,
+    ) -> Any:
+        """Lay out `sources/<i>` (a clone with origin/HEAD) and `sources/<i>.lean`."""
+        index = self.next_index
+        self.next_index += 1
+        clone = self.run_dir / "sources" / str(index)
+        clone.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main", str(clone), cwd=self.tmp)
+        commit = self.stamped(clone, "2025-08-29T05:00:00+00:00", "GitHub")
+        if on_main:
+            self.git("-C", str(clone), "update-ref", "refs/remotes/origin/main", commit)
+            self.git(
+                "-C",
+                str(clone),
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            )
+        (self.run_dir / "sources" / f"{index}.lean").write_bytes(text.encode())
+        return audit_external.audit_sources.StatementSource(
+            repo="https://github.com/google-deepmind/formal-conjectures",
+            commit=commit,
+            path="FormalConjectures/Wikipedia/BealConjecture.lean",
+            sha256=pin or _sha(text),
+            definitions=definitions,
+            comparator="Beal",
+        )
+
+    def c14_ctx(
+        self,
+        *sources: Any,
+        challenge: str = C14_CHALLENGE,
+        pinned: str | None = None,
+    ) -> Any:
+        target = self.run_dir / "pristine" / C14_REL
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(challenge.encode())
+        base = audit_external.load_config(AUDIT_JSON)
+        comparators = tuple(
+            dataclasses.replace(c, challenge_sha256=pinned or _sha(challenge))
+            if c.name == "Beal"
+            else c
+            for c in base.comparators
+        )
+        cfg = dataclasses.replace(
+            base,
+            sha=self.aud_commit,
+            comparators=comparators,
+            statement_sources=tuple(sources),
+            sanity=None,
+        )
+        return audit_external.Ctx(
+            cfg=cfg,
+            run_dir=self.run_dir,
+            cache_root=self.tmp / "cache",
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            pins=None,
+            repo_root=REPO_ROOT,
+            elan_dir=self.tmp / "elan",
+            scope=False,
+        )
+
+    def test_no_sources_passes(self) -> None:
+        result = audit_external.check_c14(self.c14_ctx())
+        self.assertEqual(
+            (result.id, result.status, result.detail, result.sources),
+            ("C14", "pass", "no independent statement source", []),
+        )
+
+    def test_a_passing_entry_has_the_r9_detail_and_fields(self) -> None:
+        src = self.add_source()
+        result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(result.status, "pass")
+        self.assertEqual(
+            result.detail,
+            "statement text identical to google-deepmind/formal-conjectures @ "
+            f"{src.commit[:8]} (2 declarations), committed 2025-08-29 by GitHub, "
+            "before the audited commit (2025-08-29)",
+        )
+        self.assertEqual(
+            result.sources,
+            [
+                {
+                    "repo": src.repo,
+                    "commit": src.commit,
+                    "path": src.path,
+                    "committer": "GitHub",
+                    "committed": "2025-08-29",
+                    "audited_committed": "2025-08-29",
+                }
+            ],
+        )
+
+    def test_a_block_difference_fails_with_the_r8_reason(self) -> None:
+        src = self.add_source(C14_BODY.replace("2 < A", "3 < A"))
+        result = audit_external.check_c14(self.c14_ctx(src))
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.reason,
+            f"{src.path}: {C14_H1}: differs from {C14_REL} at line 2",
+        )
+        self.assertEqual(result.detail, result.reason)
+
+    def test_a_missing_origin_head_is_error_not_fail(self) -> None:
+        result = audit_external.check_c14(self.c14_ctx(self.add_source(on_main=False)))
+        self.assertEqual(result.status, "error")
+
+    def test_a_commit_off_the_default_branch_is_fail(self) -> None:
+        src = self.add_source()
+        clone = self.run_dir / "sources" / "0"
+        self.git("-C", str(clone), "checkout", "-q", "-b", "side")
+        side = self.stamped(clone, "2025-08-29T05:00:00+00:00", "GitHub")
+        side_src = dataclasses.replace(src, commit=side)
+        result = audit_external.check_c14(self.c14_ctx(side_src))
+        self.assertEqual(result.status, "fail")
+        self.assertIn("is not on the default branch of", result.reason)
+
+    def test_error_outranks_fail_over_entries(self) -> None:
+        failing = self.add_source(pin="0" * 64)
+        erroring = self.add_source(on_main=False)
+        result = audit_external.check_c14(self.c14_ctx(failing, erroring))
+        self.assertEqual(result.status, "error")
+        self.assertEqual(len(result.sources or []), 2)
+
+    def test_fail_outranks_pass_over_entries(self) -> None:
+        good = self.add_source(C14_ONLY_H1, definitions=(C14_H1,))
+        bad = self.add_source(C14_ONLY_H2, pin="0" * 64, definitions=(C14_H2,))
+        result = audit_external.check_c14(self.c14_ctx(good, bad))
+        self.assertEqual(result.status, "fail")
+        self.assertIn("sha256 mismatch", result.reason)
+
+    def test_challenge_rehash_mismatch_fails(self) -> None:
+        src = self.add_source()
+        ctx = self.c14_ctx(
+            src, challenge=C14_CHALLENGE + " ", pinned=_sha(C14_CHALLENGE)
+        )
+        result = audit_external.check_c14(ctx)
+        self.assertEqual(result.status, "fail")
+        self.assertIn(f"{C14_REL}: sha256 mismatch", result.reason)
+
+    def test_a_decoy_copy_of_the_blocks_is_refused_as_not_unique(self) -> None:
+        decoy = f"{C14_CHALLENGE}\n#exit\n\n{C14_BODY}"
+        result = audit_external.check_c14(
+            self.c14_ctx(self.add_source(), challenge=decoy)
+        )
+        self.assertEqual(result.status, "fail")
+        self.assertIn("not unique", result.reason)
+
+    def test_r13_runs_after_blocks_pass_and_reports_the_line(self) -> None:
+        result = audit_external.check_c14(
+            self.c14_ctx(self.add_source(), challenge=C14_STRAY)
+        )
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.reason, f"{C14_REL}: line 9: not part of a compared block"
+        )
+
+    def test_r13_unions_the_definitions_of_all_entries_of_a_comparator(self) -> None:
+        first = self.add_source(C14_ONLY_H1, definitions=(C14_H1,))
+        second = self.add_source(C14_ONLY_H2, definitions=(C14_H2,))
+        result = audit_external.check_c14(self.c14_ctx(first, second))
+        self.assertEqual(result.status, "pass")
+
+    def test_r13_failure_marks_every_entry_of_that_comparator(self) -> None:
+        first = self.add_source(C14_ONLY_H1, definitions=(C14_H1,))
+        second = self.add_source(C14_ONLY_H2, definitions=(C14_H2,))
+        result = audit_external.check_c14(
+            self.c14_ctx(first, second, challenge=C14_STRAY)
+        )
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(result.reason.count("not part of a compared block"), 2)
+
+    def test_c14_reads_nothing_under_sol(self) -> None:
+        src = self.add_source()
+        opened: list[str] = []
+        real = Path.read_bytes
+
+        def spy(path: Path) -> bytes:
+            opened.append(str(path))
+            return real(path)
+
+        with mock.patch.object(Path, "read_bytes", spy):
+            audit_external.check_c14(self.c14_ctx(src))
+        self.assertFalse([p for p in opened if "/sol/" in p])
+
+
+class C14RegistrationTests(unittest.TestCase):
+    def test_c14_is_registered_right_after_c1(self) -> None:
+        checks = audit_external.CHECKS
+        self.assertEqual(checks[checks.index("C1") + 1], "C14")
+        self.assertEqual(
+            audit_external.ALWAYS_FIRST, ("S0", "C1", "C14", "C2", "C3", "C4")
+        )
+
+    def test_plan_checks_orders_c14_after_c1(self) -> None:
+        plan = audit_external.plan_checks({"C14"})
+        self.assertEqual(plan[:3], ["S0", "C1", "C14"])
+
+    def test_c14_is_gated_on_c1_passing(self) -> None:
+        self.assertEqual(audit_external.PREREQUISITES["C14"], ("C1",))
+        ctx: Any = types.SimpleNamespace(results=[check_result("C1", "fail")])
+        self.assertEqual(audit_external._unmet(ctx, "C14"), ["C1"])
+        ctx.results = [check_result("C1", "pass")]
+        self.assertEqual(audit_external._unmet(ctx, "C14"), [])
+
+    def test_check_function_resolves(self) -> None:
+        self.assertIs(audit_external._check_function("C14"), audit_external.check_c14)
+
+
 class SetupStepsTests(unittest.TestCase):
     def test_sources_are_fetched_right_after_src_and_before_challenges(self) -> None:
         steps = audit_external._setup_steps()
@@ -6012,7 +6274,7 @@ class C12Tests(CmpCase):
 # Task 10: C13, the check sequence, verdicts and results.json (R1, R9, R17, R18, R25)
 # ---------------------------------------------------------------------------
 
-ALWAYS_FIRST = ["S0", "C1", "C2", "C3", "C4"]
+ALWAYS_FIRST = ["S0", "C1", "C14", "C2", "C3", "C4"]
 FULL_PLAN = [*ALWAYS_FIRST, "C5", "C6", "C7", "C9", "C10", "C11", "C12", "C13"]
 ONE_DAY = 6 * 3600.0
 
@@ -6085,8 +6347,10 @@ class PlanChecksTests(unittest.TestCase):
                     audit_external.plan_checks({cid}), [*ALWAYS_FIRST, "C5", cid]
                 )
 
-    def test_the_first_five_always_run(self) -> None:
-        self.assertEqual(audit_external.plan_checks({"C6"})[:5], ALWAYS_FIRST)
+    def test_the_always_first_checks_always_run(self) -> None:
+        self.assertEqual(
+            audit_external.plan_checks({"C6"})[: len(ALWAYS_FIRST)], ALWAYS_FIRST
+        )
         self.assertEqual(audit_external.plan_checks(set()), ALWAYS_FIRST)
 
     def test_unknown_ids_and_c8_are_refused(self) -> None:
@@ -6324,7 +6588,7 @@ class RunnerCase(unittest.TestCase):
         )
         for name in (
             "s0",
-            *(f"c{n}" for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13)),
+            *(f"c{n}" for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14)),
         ):
             patches.append(
                 mock.patch.object(audit_external, f"check_{name}", self.check(name))
@@ -6404,6 +6668,7 @@ class RunSequenceTests(RunnerCase):
                 "build_tool lean4lean",
                 "make_sol",
                 "C1",
+                "C14",
                 "C2",
                 "C3",
                 "C4",
@@ -6481,7 +6746,7 @@ class RunSequenceTests(RunnerCase):
         self.statuses["C2"] = "error"
         rc, _ = self.main()
         self.assertEqual(rc, 3)
-        self.assertEqual(self.checks_called(), ["S0", "C1", "C2"])
+        self.assertEqual(self.checks_called(), ["S0", "C1", "C14", "C2"])
 
     def test_update_pristine_runs_before_copy_challenges(self) -> None:
         self.main()
@@ -6577,7 +6842,9 @@ class ResultsFileTests(RunnerCase):
         self.hooks["C3"] = peek
         self.main()
         self.assertEqual(observed["verdict"], "running")
-        self.assertEqual([c["id"] for c in observed["checks"]], ["S0", "C1", "C2"])
+        self.assertEqual(
+            [c["id"] for c in observed["checks"]], ["S0", "C1", "C14", "C2"]
+        )
         self.assertEqual(self.results()["verdict"], "pass")
 
     def test_the_documented_fields_are_present(self) -> None:
@@ -6614,6 +6881,7 @@ class ResultsFileTests(RunnerCase):
                 "detail",
                 "reason",
                 "kernels",
+                "sources",
             },
         )
 

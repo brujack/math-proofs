@@ -320,5 +320,120 @@ class FirstDifferenceTests(unittest.TestCase):
         self.assertEqual(sources.first_difference("a", "a\nb\nc"), 2)
 
 
+BEAL = (
+    "/-\nCopyright 2025 The Formal Conjectures Authors.\nThis file was modified.\n-/\n"
+    "import Mathlib\n\nnamespace BealConjecture\n\n"
+    "def bealConjecture : Prop :=\n  forall a b : Nat,\n    a = b\n\n"
+    "theorem beal_conjecture : bealConjecture := by\n  sorry\n\n"
+    "end BealConjecture\n"
+)
+BEAL_HEADERS = [
+    "def bealConjecture : Prop :=",
+    "theorem beal_conjecture : bealConjecture :=",
+]
+
+
+class CommandWordsTests(unittest.TestCase):
+    def test_exact_amended_r7_set(self) -> None:
+        self.assertEqual(
+            sources.COMMAND_WORDS,
+            {
+                "theorem",
+                "lemma",
+                "def",
+                "abbrev",
+                "instance",
+                "structure",
+                "inductive",
+                "class",
+                "opaque",
+                "axiom",
+                "mutual",
+                "noncomputable",
+                "private",
+                "protected",
+                "namespace",
+                "section",
+                "end",
+                "variable",
+                "universe",
+                "example",
+                "attribute",
+                "import",
+            },
+        )
+
+
+class UncoveredLineTests(unittest.TestCase):
+    def test_real_beal_shape_passes(self) -> None:
+        self.assertIsNone(sources.uncovered_line(BEAL, BEAL_HEADERS))
+
+    def test_exit_decoy(self) -> None:
+        text = (
+            "def f: Prop := True\ntheorem t : f := trivial\n#exit\n"
+            "def f : Prop :=\n  x\ntheorem other : True := trivial\n"
+        )
+        self.assertEqual(sources.uncovered_line(text, ["def f : Prop :="]), 1)
+
+    def test_decoy_inside_comment_not_at_line_one(self) -> None:
+        text = "import Mathlib\n/- start\ndef f : Prop :=\n  x\ntheorem t : True := trivial\n-/\n"
+        self.assertEqual(sources.uncovered_line(text, ["def f : Prop :="]), 2)
+
+    def test_stray_open_and_set_option(self) -> None:
+        self.assertEqual(sources.uncovered_line("import Mathlib\nopen Nat\n", []), 2)
+        self.assertEqual(
+            sources.uncovered_line("import Mathlib\nset_option x true\n", []), 2
+        )
+
+    def test_where_continuation(self) -> None:
+        text = "def f : Prop := g where\n/-- doc -/ g : Prop := False\n"
+        self.assertEqual(sources.uncovered_line(text, ["def f : Prop := g where"]), 2)
+
+    def test_licence_inner_comment_marker(self) -> None:
+        self.assertEqual(sources.uncovered_line("/-\na\n/- b\n-/\n", []), 3)
+        self.assertEqual(sources.uncovered_line("/-\na\nb -/ c\n-/\n", []), 3)
+
+    def test_licence_without_close_fails_at_opening_line(self) -> None:
+        self.assertEqual(sources.uncovered_line("/-\nfoo\nimport Mathlib\n", []), 1)
+
+    def test_licence_open_must_be_exact(self) -> None:
+        self.assertEqual(sources.uncovered_line("/- x\nfoo\n-/\n", []), 1)
+
+    def test_licence_only_file(self) -> None:
+        self.assertIsNone(sources.uncovered_line("/-\nx\n-/", []))
+
+    def test_import_namespace_end_names(self) -> None:
+        self.assertIsNone(sources.uncovered_line("import Mathlib.Foo\n", []))
+        self.assertEqual(sources.uncovered_line("import Mathlib -- c\n", []), 1)
+        self.assertEqual(sources.uncovered_line("import Mathlib\nnamespace\n", []), 2)
+        self.assertEqual(sources.uncovered_line("import Mathlib\nend\n", []), 2)
+
+    def test_two_headers_two_blocks(self) -> None:
+        text = "def a : Prop :=\n  x\n\ndef b : Prop :=\n  y\n"
+        self.assertIsNone(
+            sources.uncovered_line(text, ["def a : Prop :=", "def b : Prop :="])
+        )
+
+    def test_line_between_blocks(self) -> None:
+        text = "def a : Prop :=\n  x\nattribute [simp] a\ndef b : Prop :=\n  y\n"
+        self.assertEqual(
+            sources.uncovered_line(text, ["def a : Prop :=", "def b : Prop :="]), 3
+        )
+
+    def test_crlf_fails_closed(self) -> None:
+        text = "import Mathlib\r\nimport Foo\r\n"
+        self.assertEqual(sources.uncovered_line(text, []), 1)
+
+    def test_empty_and_no_trailing_newline(self) -> None:
+        self.assertIsNone(sources.uncovered_line("", []))
+        self.assertIsNone(
+            sources.uncovered_line("def a : Prop :=\n  x", ["def a : Prop :="])
+        )
+
+    def test_block_error_propagates(self) -> None:
+        with self.assertRaises(sources.BlockError):
+            sources.uncovered_line("import Mathlib\n", ["def a : Prop :="])
+
+
 if __name__ == "__main__":
     unittest.main()

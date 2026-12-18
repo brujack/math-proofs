@@ -174,14 +174,12 @@ def _starts_command(line: str) -> bool:
     return line.startswith(("/--", "@[")) or line.split(" ")[0] in COMMAND_WORDS
 
 
-def cut_block(text: str, header: str) -> str:
-    """R7: the header's line and every following line up to the next non-blank, unindented line.
+def _block_span(text: str, header: str) -> tuple[int, int]:
+    """R7: `(start, last)` line indices of the header's block, `last` exclusive.
 
-    A blank line is empty or only spaces. Blank and space-indented lines inside the block are
-    kept, trailing blank lines are dropped. The line that ends the block must start a command
-    (`_starts_command`) or be end of file, else BlockError("block end is not a new command").
-    Splits on "\\n" only, never splitlines(), so \\r, \\x0c and \\u2028 stay in the block and
-    take part in the comparison. Lines are rejoined with "\\n", no trailing newline.
+    `start` is the header's line; `last` is the end line after trailing blank lines are dropped.
+    Raises BlockError for an absent header, a header that occurs more than once or a block end
+    that is not a new command. Shared by `cut_block` and `uncovered_line` (R13).
     """
     first = text.find(header) if header else -1
     if first == -1:
@@ -200,7 +198,66 @@ def cut_block(text: str, header: str) -> str:
     last = end
     while last > start + 1 and _is_blank(lines[last - 1]):
         last -= 1
+    return start, last
+
+
+def cut_block(text: str, header: str) -> str:
+    """R7: the header's line and every following line up to the next non-blank, unindented line.
+
+    A blank line is empty or only spaces. Blank and space-indented lines inside the block are
+    kept, trailing blank lines are dropped. The line that ends the block must start a command
+    (`_starts_command`) or be end of file, else BlockError("block end is not a new command").
+    Splits on "\\n" only, never splitlines(), so \\r, \\x0c and \\u2028 stay in the block and
+    take part in the comparison. Lines are rejoined with "\\n", no trailing newline.
+    """
+    lines = text.split("\n")
+    start, last = _block_span(text, header)
     return "\n".join(lines[start:last])
+
+
+COVERED_COMMAND = re.compile(r"(import|namespace|end) [A-Za-z_][A-Za-z0-9_.]*")
+
+
+def _licence_end(lines: Sequence[str]) -> int | None:
+    """Index of the closing `-/` of a licence comment opened by an exactly-`/-` line 1.
+
+    Returns -1 when there is no licence comment; None when it is malformed (no closing line)."""
+    if lines[0] != "/-":
+        return -1
+    for i in range(1, len(lines)):
+        if lines[i] == "-/":
+            return i
+    return None
+
+
+def uncovered_line(text: str, headers: Sequence[str]) -> int | None:
+    """R13: the first 1-based line of `text` that nothing accounts for, else None.
+
+    A line is covered by a header's block (R7 span), by being blank, by the leading licence
+    comment (line 1 exactly `/-` to the first line exactly `-/`) or by a whole-line
+    `import`, `namespace` or `end` followed by one name. A licence comment with no closing
+    line fails closed at line 1; one with an inner `/-` or `-/` fails at that line. CRLF text
+    fails closed at its first `\\r`-ended uncovered line. BlockError from a header propagates.
+    """
+    lines = text.split("\n")
+    covered = [False] * len(lines)
+    for header in headers:
+        start, last = _block_span(text, header)
+        covered[start:last] = [True] * (last - start)
+    licence_end = _licence_end(lines)
+    if licence_end is None:
+        return 1
+    if licence_end >= 0:
+        for i in range(1, licence_end):
+            if "/-" in lines[i] or "-/" in lines[i]:
+                return i + 1
+        covered[: licence_end + 1] = [True] * (licence_end + 1)
+    for number, line in enumerate(lines, start=1):
+        if covered[number - 1] or _is_blank(line):
+            continue
+        if COVERED_COMMAND.fullmatch(line) is None:
+            return number
+    return None
 
 
 def first_difference(source_block: str, challenge_block: str) -> int | None:

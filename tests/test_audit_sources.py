@@ -1,0 +1,244 @@
+"""Tests of scripts/audit_sources.py: statement_sources validation (R1), the block cut (R7)
+and the first differing line (R8). The module is imported by path; no git, Lean or network."""
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "audit_sources.py"
+_spec = importlib.util.spec_from_file_location("audit_sources", SCRIPT)
+assert _spec is not None and _spec.loader is not None
+sources = importlib.util.module_from_spec(_spec)
+sys.modules["audit_sources"] = sources
+_spec.loader.exec_module(sources)
+
+COMMIT = "a" * 40
+DIGEST = "b" * 64
+
+
+class Boom(Exception):
+    """The caller-supplied error type."""
+
+
+def entry(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "repo": "https://github.com/o/n",
+        "commit": COMMIT,
+        "path": "A/B.lean",
+        "sha256": DIGEST,
+        "definitions": ["def x : Prop :="],
+        "comparator": "Beal",
+    }
+    base.update(over)
+    return base
+
+
+def load(raw: object, *, partial: bool = False) -> tuple[Any, ...]:
+    return sources.load_sources(raw, ["Beal"], "cfg", partial=partial, error=Boom)
+
+
+def message(raw: object, *, partial: bool = False) -> str:
+    try:
+        load(raw, partial=partial)
+    except Boom as exc:
+        return str(exc)
+    raise AssertionError("no error raised")
+
+
+class LoadSourcesTests(unittest.TestCase):
+    def test_absent_and_none_are_empty(self) -> None:
+        self.assertEqual(load(None), ())
+
+    def test_valid_entry(self) -> None:
+        (src,) = load([entry()])
+        self.assertEqual(
+            (
+                src.repo,
+                src.commit,
+                src.path,
+                src.sha256,
+                src.definitions,
+                src.comparator,
+            ),
+            (
+                "https://github.com/o/n",
+                COMMIT,
+                "A/B.lean",
+                DIGEST,
+                ("def x : Prop :=",),
+                "Beal",
+            ),
+        )
+
+    def test_dot_git_repo_accepted(self) -> None:
+        (src,) = load([entry(repo="https://github.com/o/n.git")])
+        self.assertEqual(sources.owner_name(src.repo), "o/n")
+
+    def test_not_a_list(self) -> None:
+        self.assertEqual(message({}), "cfg: statement_sources must be a list")
+
+    def test_entry_not_an_object(self) -> None:
+        self.assertEqual(message(["x"]), "cfg[0]: must be an object")
+
+    def test_unknown_key(self) -> None:
+        self.assertEqual(message([entry(extra=1)]), "cfg[0]: unknown key extra")
+
+    def test_missing_key(self) -> None:
+        e = entry()
+        del e["path"]
+        self.assertEqual(message([e]), "cfg[0]: missing key path")
+
+    def test_repo_must_fully_match(self) -> None:
+        for bad in (
+            "https://github.com@evil.example/o/n",
+            "https://github.com/o/n/extra",
+            "http://github.com/o/n",
+            "https://github.com/o/n.git ",
+            7,
+        ):
+            self.assertEqual(
+                message([entry(repo=bad)]),
+                "cfg[0]: repo is not a github.com repository URL",
+            )
+
+    def test_commit_must_be_lowercase_hex40(self) -> None:
+        for bad in ("a" * 39, "A" * 40, "g" * 40, 5):
+            self.assertEqual(
+                message([entry(commit=bad)]), "cfg[0]: commit is not 40 lowercase hex"
+            )
+
+    def test_sha256_must_be_hex64(self) -> None:
+        for bad in ("b" * 63, "B" * 64, None):
+            self.assertEqual(
+                message([entry(sha256=bad)]), "cfg[0]: sha256 is not 64 lowercase hex"
+            )
+
+    def test_placeholder_only_when_partial(self) -> None:
+        self.assertEqual(
+            message([entry(sha256="<64 hex>")]),
+            "cfg[0]: sha256 is not 64 lowercase hex",
+        )
+        (src,) = load([entry(sha256="<64 hex>")], partial=True)
+        self.assertIsNone(src.sha256)
+
+    def test_partial_still_rejects_other_bad_digest(self) -> None:
+        self.assertEqual(
+            message([entry(sha256="zz")], partial=True),
+            "cfg[0]: sha256 is not 64 lowercase hex",
+        )
+
+    def test_path_components(self) -> None:
+        for bad in ("", "a//b", ".", "a/./b", "..", "a/../b", "/a", "a/", 3):
+            self.assertEqual(
+                message([entry(path=bad)]),
+                "cfg[0]: path must be a relative path without empty, . or .. components",
+            )
+
+    def test_definitions_shape(self) -> None:
+        bad_defs: list[object] = [[], "x", ["a", "a"], ["a", ""], ["a", 1]]
+        for bad in bad_defs:
+            self.assertEqual(
+                message([entry(definitions=bad)]),
+                "cfg[0]: definitions must be a non-empty list of distinct non-empty strings",
+            )
+
+    def test_comparator_must_exist(self) -> None:
+        self.assertEqual(
+            message([entry(comparator="Nope")]),
+            "cfg[0]: comparator Nope names no comparator",
+        )
+
+    def test_second_entry_indexed(self) -> None:
+        self.assertEqual(
+            message([entry(), entry(commit="x")]),
+            "cfg[1]: commit is not 40 lowercase hex",
+        )
+
+
+class OwnerNameTests(unittest.TestCase):
+    def test_parse(self) -> None:
+        self.assertEqual(
+            sources.owner_name("https://github.com/google-deepmind/x.y"),
+            "google-deepmind/x.y",
+        )
+        self.assertEqual(sources.owner_name("https://github.com/o/n.git"), "o/n")
+
+
+HEADER = "def f : Prop :="
+
+
+class CutBlockTests(unittest.TestCase):
+    def kind(self, text: str, header: str = HEADER) -> str:
+        with self.assertRaises(sources.BlockError) as ctx:
+            sources.cut_block(text, header)
+        return ctx.exception.kind
+
+    def test_block_runs_while_indented(self) -> None:
+        text = "a\ndef f : Prop :=\n  x\n  y\n\nz\n"
+        self.assertEqual(sources.cut_block(text, HEADER), "def f : Prop :=\n  x\n  y")
+
+    def test_no_trailing_newline_and_end_of_file(self) -> None:
+        self.assertEqual(
+            sources.cut_block("def f : Prop :=\n  x", HEADER), "def f : Prop :=\n  x"
+        )
+        self.assertEqual(
+            sources.cut_block("def f : Prop :=", HEADER), "def f : Prop :="
+        )
+
+    def test_header_may_be_mid_line(self) -> None:
+        self.assertEqual(
+            sources.cut_block("@[x] def f : Prop :=\n  y", HEADER),
+            "@[x] def f : Prop :=\n  y",
+        )
+
+    def test_not_found(self) -> None:
+        self.assertEqual(self.kind("nothing here"), "not found")
+
+    def test_empty_header_is_not_found(self) -> None:
+        self.assertEqual(self.kind("abc", ""), "not found")
+
+    def test_not_unique(self) -> None:
+        self.assertEqual(
+            self.kind("def f : Prop :=\n  x\ndef f : Prop :=\n"), "not unique"
+        )
+
+    def test_same_line_twice_is_not_unique(self) -> None:
+        self.assertEqual(self.kind("def f : Prop := def f : Prop :="), "not unique")
+
+    def test_crlf_kept(self) -> None:
+        block = sources.cut_block("def f : Prop :=\r\n  x\r\n", HEADER)
+        self.assertEqual(block, "def f : Prop :=\r\n  x\r")
+        self.assertEqual(sources.first_difference(block, "def f : Prop :=\n  x"), 1)
+
+    def test_formfeed_and_line_separator_stay_in_block(self) -> None:
+        self.assertEqual(
+            sources.cut_block("def f : Prop :=\x0c\n  x y", HEADER),
+            "def f : Prop :=\x0c\n  x y",
+        )
+
+    def test_tab_does_not_continue(self) -> None:
+        self.assertEqual(
+            sources.cut_block("def f : Prop :=\n\tx", HEADER), "def f : Prop :="
+        )
+
+
+class FirstDifferenceTests(unittest.TestCase):
+    def test_identical(self) -> None:
+        self.assertIsNone(sources.first_difference("a\nb", "a\nb"))
+
+    def test_differing_line(self) -> None:
+        self.assertEqual(sources.first_difference("a\n2 < z", "a\n3 < z"), 2)
+        self.assertEqual(sources.first_difference("x", "y"), 1)
+
+    def test_one_added_space(self) -> None:
+        self.assertEqual(sources.first_difference("a\nb\nc", "a\nb\nc "), 3)
+
+    def test_prefix_is_shorter_plus_one(self) -> None:
+        self.assertEqual(sources.first_difference("a\nb", "a\nb\nc"), 3)
+        self.assertEqual(sources.first_difference("a\nb\nc", "a\nb"), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

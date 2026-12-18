@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -591,3 +592,129 @@ def build_argv(plan: Plan, work: Path, v4330_root: Path | None) -> list[str]:
     """The offline build run: no network, /work the only writable mount (R4)."""
     offline = ["--network", "none", "-e", "CARGO_NET_OFFLINE=true"]
     return _run_argv(plan, work, v4330_root, offline, "build")
+
+
+# ---------------------------------------------------------------------------
+# After the build: the R6 checks, the manifest (R8) and the install.
+# ---------------------------------------------------------------------------
+
+
+# A clone's name in messages and in the manifest's `commits`.
+COMMIT_NAMES = {LEAN_CLONE: "lean", "leangz": "leantar"}
+
+
+def _fact(facts: dict[str, Any], key: str, kind: type) -> Any:
+    value = facts.get(key)
+    if not isinstance(value, kind):
+        raise ToolchainError(f"facts.json: {key} is missing or not a {kind.__name__}")
+    return value
+
+
+def _checkout_difference(clone: Clone, checkouts: dict[str, Any]) -> str | None:
+    name = COMMIT_NAMES.get(clone.name, clone.name)
+    commits = checkouts.get(clone.url)
+    if not isinstance(commits, list) or not commits:
+        return f"{name}: no checkout of {clone.url} in the build; pinned {clone.commit}"
+    for found in commits:
+        if found != clone.commit:
+            return f"{name}: {found} differs from pin {clone.commit}"
+    return None
+
+
+def check_facts(plan: Plan, facts: dict[str, Any]) -> None:
+    """R6: the build used exactly the pinned commits, and the binary reports its own source.
+
+    Every pinned clone (Lean, externals, leangz, con-leche, lean4export) must appear in the
+    build's checkouts, each at only the pinned commit; `lean --githash` must be the Lean pin
+    and `lean --version` must name the toolchain's version.
+    """
+    checkouts = _fact(facts, "checkouts", dict)
+    githash = _fact(facts, "githash", str)
+    version = _fact(facts, "version", str)
+    for clone in plan.clones:
+        problem = _checkout_difference(clone, checkouts)
+        if problem is not None:
+            raise ToolchainError(problem)
+    if githash != plan.source.commit:
+        raise ToolchainError(
+            f"lean: githash {githash} differs from pin {plan.source.commit}"
+        )
+    if not re.search(rf"version {re.escape(plan.version)}(?![0-9])", version):
+        raise ToolchainError(
+            f"lean: version {version!r} differs from pin {plan.version}"
+        )
+
+
+def _manifest_files(tree: Path, root_rel: str) -> dict[str, str]:
+    """Every regular file under the root. A symlink or special file is left out on purpose:
+    verify_tree then reports it as unlisted, so the self-check refuses it."""
+    files: dict[str, str] = {}
+    for here, dirnames, filenames in os.walk(tree / root_rel):
+        dirnames.sort()
+        for name in sorted(filenames):
+            path = Path(here) / name
+            if stat.S_ISREG(path.lstat().st_mode):
+                files[str(path.relative_to(tree))] = hash_regular(path)
+    return files
+
+
+def _v433_manifest_sha256(plan: Plan) -> str:
+    """The v4.33.0 tree's MANIFEST.json hash: the tree directory is above its recorded root."""
+    if plan.v4330_root is None:
+        raise ToolchainError(f"{plan.toolchain}: the plan has no {V433} tree")
+    for candidate in (plan.v4330_root, *plan.v4330_root.parents):
+        if (candidate / MANIFEST_NAME).is_file():
+            return file_sha256(candidate / MANIFEST_NAME)
+    raise ToolchainError(f"{V433}: no {MANIFEST_NAME} above {plan.v4330_root}")
+
+
+def _commits(plan: Plan) -> dict[str, str]:
+    return {COMMIT_NAMES.get(c.name, c.name): c.commit for c in plan.clones}
+
+
+def write_manifest(
+    tree_tmp: Path, root_rel: str, facts: dict[str, Any], plan: Plan
+) -> str:
+    """Write `<tree_tmp>/MANIFEST.json` (R8), self-check the tree, and return its sha256."""
+    if not _relative(root_rel) or not (tree_tmp / root_rel).is_dir():
+        raise ToolchainError(
+            f"manifest: root {root_rel!r} is not a directory in the tree"
+        )
+    document: dict[str, Any] = {
+        "root": root_rel,
+        "files": _manifest_files(tree_tmp, root_rel),
+        "image": plan.builder.image,
+        "dockerfile_sha256": plan.builder.dockerfile_sha256,
+        "packages_sha256": _fact(facts, "packages_sha256", str),
+        "commits": _commits(plan),
+        "cargo_locks": _fact(facts, "cargo_locks", dict),
+        "githash": _fact(facts, "githash", str),
+        "version": _fact(facts, "version", str),
+    }
+    if plan.version == CON_LECHE_VERSION:
+        document["v4330_manifest_sha256"] = _v433_manifest_sha256(plan)
+    path = tree_tmp / MANIFEST_NAME
+    path.write_text(
+        json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    problem = verify_tree(tree_tmp)
+    if problem is not None:
+        raise ToolchainError(f"manifest self-check: {problem}")
+    return file_sha256(path)
+
+
+def install(tree_tmp: Path, final: Path) -> None:
+    """Move `tree_tmp` to `final`; an existing tree goes aside first and returns on failure."""
+    aside = final.with_name(f"{final.name}.old-{os.getpid()}")
+    final.parent.mkdir(parents=True, exist_ok=True)
+    replaced = os.path.lexists(final)
+    if replaced:
+        final.rename(aside)
+    try:
+        tree_tmp.rename(final)
+    except OSError:
+        if replaced:
+            aside.rename(final)
+        raise
+    if replaced:
+        shutil.rmtree(aside)

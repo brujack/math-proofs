@@ -21,6 +21,7 @@
     "test_audit_external.py",
     "test_audit_sources.py",
     "test_audit_toolchain.py",
+    "test_audit_toolchain_cli.py",
     "test_audit_toolchain_inner.py",
     "test_check_project_readmes.py",
     "test_check_proofs.py",

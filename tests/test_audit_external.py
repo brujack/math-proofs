@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -901,6 +902,8 @@ class StdlibOnlyTests(unittest.TestCase):
             SCRIPTS / "audit_toolchain.py",
             SCRIPTS / "audit_toolchain_inner.py",
         )
+        cli = SCRIPTS / "audit_toolchain_cli.py"
+        self.assertTrue(cli.is_file())
         self.assertTrue(SCRIPT.is_file())
         self.assertTrue(renderer.is_file())
         self.assertTrue(all(sibling.is_file() for sibling in siblings))
@@ -912,6 +915,14 @@ class StdlibOnlyTests(unittest.TestCase):
             self.assertLessEqual(
                 self.imported_roots(SCRIPT),
                 stdlib | {"audit_sources", "audit_toolchain"},
+            )
+        with self.subTest(script=cli.name):
+            self.assertLessEqual(
+                self.imported_roots(cli), stdlib | {"audit_toolchain", "audit_external"}
+            )
+        with self.subTest(script="audit_toolchain.py has no first-party import"):
+            self.assertLessEqual(
+                self.imported_roots(SCRIPTS / "audit_toolchain.py"), stdlib
             )
 
     def test_non_stdlib_import_is_detected(self) -> None:
@@ -9237,8 +9248,62 @@ class MakeTargetTests(unittest.TestCase):
             "audit-record",
             "audit-site",
             "audit-prune",
+            "audit-toolchain",
         ):
             self.assertIn(f" {target}", phony + " ")
+
+    def test_audit_toolchain_requires_a_well_formed_toolchain(self) -> None:
+        for args in (
+            (),
+            ("TOOLCHAIN=",),
+            ("TOOLCHAIN=leanprover/lean4:4.34.1",),
+            ("TOOLCHAIN=leanprover/lean4:v4.34",),
+            ("TOOLCHAIN=leanprover/lean4:v4.34.1; echo INJECTED",),
+            ("TOOLCHAIN=other/lean4:v4.34.1",),
+        ):
+            with self.subTest(args=args):
+                rc, out, err, argv = self.stubbed("audit-toolchain", *args)
+                self.assertEqual(rc, 2)
+                self.assertIn("TOOLCHAIN", err)
+                self.assertNotIn("INJECTED", out)
+                self.assertEqual(argv, [])
+
+    def test_audit_toolchain_runs_the_cli_with_the_toolchain_in_an_env_variable(
+        self,
+    ) -> None:
+        toolchain_name = "leanprover/lean4:v4.34.1"
+        rc, _, _, argv = self.stubbed("audit-toolchain", f"TOOLCHAIN={toolchain_name}")
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            argv,
+            ["scripts/audit_toolchain_cli.py", "build", "--toolchain", toolchain_name],
+        )
+        rc, out, _ = self.make("-n", "audit-toolchain", f"TOOLCHAIN={toolchain_name}")
+        self.assertEqual(rc, 0)
+        self.assertIn("scripts/audit_toolchain_cli.py", out)
+        self.assertNotIn(toolchain_name, out)
+
+    def test_docker_is_never_part_of_make_audit(self) -> None:
+        """R9: neither the audit tool nor its make recipes reach the source build."""
+        # The sandbox probes name `/run/docker.sock`; what R9 bars is a docker command.
+        commands = [
+            node.value
+            for node in ast.walk(ast.parse(SCRIPT.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and re.match(r"docker(\s|$)", node.value)
+        ]
+        self.assertEqual(commands, [])
+        text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        for target in ("audit", "audit-pins"):
+            recipe = re.search(rf"^{target}:\n((?:\t.*\n?)+)", text, re.MULTILINE)
+            self.assertIsNotNone(recipe, target)
+            with self.subTest(target=target):
+                self.assertNotIn("audit_toolchain", (recipe.group(1) if recipe else ""))
+        rc, out, _ = self.make("-n", "audit", "FAMILY=beal-385")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("audit_toolchain", out)
+        self.assertNotRegex(out, r"(?i)\bdocker\b")
 
     def stubbed(
         self, *args: str, env: dict[str, str] | None = None

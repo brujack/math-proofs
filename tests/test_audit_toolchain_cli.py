@@ -1,0 +1,298 @@
+"""Tests of scripts/audit_toolchain_cli.py: `build` end to end (R6, R8, R9).
+
+`docker` is a fake executable first on PATH; its `run ... build` writes a fake prefix tree
+and the facts.json it is told to into the /work mount it was given. The two network-facing
+git functions of audit_external are replaced in process: `ls-remote` answers the pinned tag
+commits, and a clone only makes the directory. Every test redirects HOME and the cache root.
+"""
+
+import contextlib
+import importlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+cli = importlib.import_module("audit_toolchain_cli")
+toolchain = importlib.import_module("audit_toolchain")
+audit_external = importlib.import_module("audit_external")
+
+V434 = "leanprover/lean4:v4.34.1"
+LEAN_COMMIT = "5045d0056413266e57c625dcd7c365b10e377c52"
+FAKE_DOCKER = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+argv = sys.argv[1:]
+step = "image build" if argv[0] == "build" else argv[-2]
+watched = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+with open(os.environ["FAKE_DOCKER_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"step": step, "git_env": [k for k in watched if k in os.environ]}) + "\\n")
+print(f"docker {step} output")
+print(f"docker {step} diagnostics", file=sys.stderr)
+if step == os.environ.get("FAKE_DOCKER_FAIL"):
+    sys.exit(7)
+if step == "build":
+    spec = next(a for a in argv if a.endswith(":/work"))
+    rw = Path(spec[: -len(":/work")])
+    for rel, data in (("prefix/bin/lean", "lean"), ("prefix/lib/bundled/libz.so.1", "zlib")):
+        (rw / rel).parent.mkdir(parents=True, exist_ok=True)
+        (rw / rel).write_text(data, encoding="utf-8")
+    (rw / "facts.json").write_text(Path(os.environ["FAKE_FACTS"]).read_text(encoding="utf-8"), encoding="utf-8")
+"""
+
+
+class CliCase(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        audits = self.tmp / "audits"
+        (audits / "toolchain").mkdir(parents=True)
+        shutil.copy(REPO_ROOT / "audits/toolchain/Dockerfile", audits / "toolchain")
+        self.tools = audits / "tools.json"
+        shutil.copy(REPO_ROOT / "audits/tools.json", self.tools)
+        self.cache = self.tmp / "cache"
+        self.cache.mkdir()
+        self.lean_src = self.cache / "audit-tools" / "lean-src"
+        self.final = toolchain.tree_dir(self.cache, V434)
+        self.docker_log = self.tmp / "docker.log"
+        self.facts_path = self.tmp / "facts.json"
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        docker = bin_dir / "docker"
+        docker.write_text(FAKE_DOCKER, encoding="utf-8")
+        docker.chmod(0o755)
+        env = {
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(self.tmp / "home"),
+            "FAKE_DOCKER_LOG": str(self.docker_log),
+            "FAKE_FACTS": str(self.facts_path),
+            "GIT_DIR": str(self.tmp / "not-a-repo"),
+            "GIT_INDEX_FILE": str(self.tmp / "not-an-index"),
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.clone_error: Exception | None = None
+        for name, fake in (
+            ("toolchain_git", self.ls_remote),
+            ("toolchain_clone", self.clone),
+        ):
+            mocked = mock.patch.object(audit_external, name, fake)
+            mocked.start()
+            self.addCleanup(mocked.stop)
+        self.plan = toolchain.preflight(
+            V434, self.tools, self.cache, audit_external.toolchain_git
+        )
+        self.set_facts(self.good_facts())
+
+    def ls_remote(self, argv: list[str]) -> str:
+        ref = argv[3]
+        pins = toolchain.load_source_pins(self.tools, V434)
+        for ext in pins.externals.values():
+            if ext.tag is not None and ref == f"refs/tags/{ext.tag}":
+                return f"{ext.commit}\t{ref}\n"
+        return ""
+
+    def clone(self, url: str, dest: Path, commit: str) -> None:
+        if self.clone_error is not None:
+            raise self.clone_error
+        dest.mkdir(parents=True)
+
+    def good_facts(self) -> dict[str, Any]:
+        return {
+            "root": "prefix",
+            "githash": LEAN_COMMIT,
+            "version": "Lean (version 4.34.1, x86_64-linux-gnu, commit x, Release)",
+            "checkouts": {c.url: [c.commit] for c in self.plan.clones},
+            "cargo_locks": {"src/leangz/Cargo.lock": "1" * 64},
+            "packages_sha256": "2" * 64,
+        }
+
+    def set_facts(self, facts: dict[str, Any]) -> None:
+        self.facts_path.write_text(json.dumps(facts), encoding="utf-8")
+
+    def build(self, toolchain_name: str = V434) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(
+                [
+                    "build",
+                    "--toolchain",
+                    toolchain_name,
+                    "--cache-root",
+                    str(self.cache),
+                    "--tools",
+                    str(self.tools),
+                ]
+            )
+        return rc, out.getvalue(), err.getvalue()
+
+    def assert_no_residue(self) -> None:
+        """Nothing but the tree itself, the log and an empty work/ is left behind."""
+        expected = {
+            "work",
+            toolchain.elan_name(V434),
+            f"{toolchain.elan_name(V434)}.build.log",
+        }
+        names = (
+            {p.name for p in self.lean_src.iterdir()}
+            if self.lean_src.is_dir()
+            else set()
+        )
+        self.assertEqual(names - expected, set())
+        work = self.lean_src / "work"
+        self.assertEqual(list(work.iterdir()) if work.is_dir() else [], [])
+
+
+class BuildSuccessTests(CliCase):
+    def test_installs_a_verifiable_tree_and_prints_the_manifest_hash(self) -> None:
+        rc, out, err = self.build()
+        self.assertEqual((rc, err.count("exited")), (0, 0), err)
+        digest = toolchain.file_sha256(self.final / "MANIFEST.json")
+        self.assertIn(f"manifest sha256 {digest}", out.splitlines())
+        self.assertIsNone(toolchain.verify_tree(self.final))
+        self.assert_no_residue()
+
+    def test_manifest_lists_the_bundled_library_and_the_root(self) -> None:
+        self.build()
+        manifest = json.loads(
+            (self.final / "MANIFEST.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["root"], "prefix")
+        self.assertIn("prefix/lib/bundled/libz.so.1", manifest["files"])
+        self.assertEqual(manifest["githash"], LEAN_COMMIT)
+
+    def test_docker_output_reaches_the_terminal_and_the_build_log(self) -> None:
+        _, out, _ = self.build()
+        log = (self.lean_src / f"{toolchain.elan_name(V434)}.build.log").read_text(
+            encoding="utf-8"
+        )
+        for step in ("image build", "fetch", "build"):
+            for text in (f"docker {step} output", f"docker {step} diagnostics"):
+                with self.subTest(text=text):
+                    self.assertIn(text, out)
+                    self.assertIn(text, log)
+
+    def test_docker_runs_in_order_and_never_sees_git_variables(self) -> None:
+        self.build()
+        calls = [
+            json.loads(line)
+            for line in self.docker_log.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual([c["step"] for c in calls], ["image build", "fetch", "build"])
+        self.assertEqual([c["git_env"] for c in calls], [[], [], []])
+
+    def test_an_existing_tree_is_replaced(self) -> None:
+        self.final.mkdir(parents=True)
+        (self.final / "stale").write_text("old", encoding="utf-8")
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.final / "stale").exists())
+        self.assertIsNone(toolchain.verify_tree(self.final))
+        self.assert_no_residue()
+
+
+class BuildFailureTests(CliCase):
+    def test_githash_mismatch_installs_nothing_and_removes_work(self) -> None:
+        facts = self.good_facts()
+        facts["githash"] = "0" * 40
+        self.set_facts(facts)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 1)
+        self.assertIn("lean", err)
+        self.assertIn("0" * 40, err)
+        self.assertFalse(self.final.exists())
+        self.assert_no_residue()
+
+    def test_external_at_another_commit_fails_naming_it(self) -> None:
+        facts = self.good_facts()
+        facts["checkouts"]["https://github.com/arminbiere/cadical"] = ["e" * 40]
+        self.set_facts(facts)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 1)
+        self.assertIn("cadical", err)
+        self.assertFalse(self.final.exists())
+        self.assert_no_residue()
+
+    def test_a_failed_rebuild_leaves_the_existing_tree(self) -> None:
+        self.final.mkdir(parents=True)
+        (self.final / "keep").write_text("old", encoding="utf-8")
+        facts = self.good_facts()
+        facts["githash"] = "0" * 40
+        self.set_facts(facts)
+        rc, _, _ = self.build()
+        self.assertEqual(rc, 1)
+        self.assertEqual((self.final / "keep").read_text(encoding="utf-8"), "old")
+        self.assert_no_residue()
+
+    def test_each_docker_step_failure_exits_1_naming_the_step(self) -> None:
+        for step in ("image build", "fetch", "build"):
+            with self.subTest(step=step):
+                with mock.patch.dict(os.environ, {"FAKE_DOCKER_FAIL": step}):
+                    rc, _, err = self.build()
+                self.assertEqual(rc, 1)
+                self.assertIn(f"{step}: exited 7", err)
+                self.assertFalse(self.final.exists())
+                self.assert_no_residue()
+
+    def test_missing_facts_file_is_a_failed_check_not_a_traceback(self) -> None:
+        self.facts_path.write_text("not json", encoding="utf-8")
+        rc, _, err = self.build()
+        self.assertEqual(rc, 1)
+        self.assertIn("facts.json", err)
+        self.assert_no_residue()
+
+    def test_a_facts_root_outside_prefix_is_refused(self) -> None:
+        facts = self.good_facts()
+        facts["root"] = "elsewhere"
+        self.set_facts(facts)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 1)
+        self.assertIn("root", err)
+        self.assert_no_residue()
+
+
+class SetupErrorTests(CliCase):
+    def test_an_unpinned_toolchain_exits_3_before_docker(self) -> None:
+        rc, _, err = self.build("leanprover/lean4:v4.99.0")
+        self.assertEqual(rc, 3)
+        self.assertIn("source is missing", err)
+        self.assertFalse(self.docker_log.exists())
+
+    def test_a_clone_failure_exits_3_and_removes_work(self) -> None:
+        self.clone_error = audit_external.SetupError("lean4: clone failed")
+        rc, _, err = self.build()
+        self.assertEqual(rc, 3)
+        self.assertIn("lean4: clone failed", err)
+        self.assertFalse(self.docker_log.exists())
+        self.assert_no_residue()
+
+    def test_a_changed_dockerfile_exits_3(self) -> None:
+        (self.tools.parent / "toolchain" / "Dockerfile").write_text(
+            "FROM x\n", encoding="utf-8"
+        )
+        rc, _, err = self.build()
+        self.assertEqual(rc, 3)
+        self.assertIn("Dockerfile: sha256 is", err)
+
+    def test_usage_errors_exit_2(self) -> None:
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            cli.main([])
+        self.assertEqual(ctx.exception.code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

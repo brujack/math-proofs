@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune audit-toolchain
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -183,6 +183,14 @@ audit-pins:
 	@[[ -n "$$FAMILY" ]] || { printf 'make audit-pins: FAMILY=<family> is required (e.g. FAMILY=beal-385)\n' >&2; exit 1; }; \
 	[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit-pins: FAMILY must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 1; }; \
 	$(NOGIT) python3 scripts/audit_external.py --pins --family "$$FAMILY"
+
+# Source-built Lean toolchains for the audit (spec 2026-12-17-audit-source-toolchain-design).
+# Kept apart from `audit`: this is the only target that runs docker, and no audit run builds.
+audit-toolchain: export TOOLCHAIN := $(TOOLCHAIN)
+audit-toolchain:
+	@[[ -n "$$TOOLCHAIN" ]] || { printf 'make audit-toolchain: TOOLCHAIN=leanprover/lean4:vX.Y.Z is required\n' >&2; exit 2; }; \
+	[[ "$$TOOLCHAIN" =~ ^leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+$$ ]] || { printf 'make audit-toolchain: TOOLCHAIN must match ^leanprover/lean4:v[0-9]+\\.[0-9]+\\.[0-9]+$$\n' >&2; exit 2; }; \
+	$(NOGIT) python3 scripts/audit_toolchain_cli.py build --toolchain "$$TOOLCHAIN"
 
 audit-record:
 	@[[ -n "$$RUN" ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }; \

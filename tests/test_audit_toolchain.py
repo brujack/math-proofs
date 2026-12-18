@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Any
@@ -816,15 +817,34 @@ class VerifyTreeTests(unittest.TestCase):
             toolchain.verify_tree(self.tree), "prefix/lib: is not a regular file"
         )
 
+    def hash_within_seconds(self, path: Path) -> str:
+        """hash_regular on a daemon thread: a dropped O_NONBLOCK fails here, not hangs."""
+        outcome: list[BaseException | str] = []
+
+        def target() -> None:
+            try:
+                outcome.append(toolchain.hash_regular(path))
+            except OSError as exc:
+                outcome.append(exc)
+
+        worker = threading.Thread(target=target, daemon=True)
+        worker.start()
+        worker.join(5)
+        self.assertFalse(worker.is_alive(), f"hash_regular({path.name}) blocked")
+        result = outcome[0]
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
     def test_hashing_refuses_a_symlink_and_a_fifo_without_blocking(self) -> None:
         link = self.tree / "link"
         link.symlink_to("prefix/lib/a.so")
         os.mkfifo(self.tree / "fifo")
         for name in ("link", "fifo"):
             with self.subTest(name=name), self.assertRaises(OSError):
-                toolchain.hash_regular(self.tree / name)
+                self.hash_within_seconds(self.tree / name)
         self.assertEqual(
-            toolchain.hash_regular(self.tree / "prefix/lib/a.so"),
+            self.hash_within_seconds(self.tree / "prefix/lib/a.so"),
             hashlib.sha256(b"a").hexdigest(),
         )
 
@@ -895,7 +915,7 @@ class CloneTests(HostCase):
             seen, [(c.url, work / "in" / c.name, c.commit) for c in plan.clones]
         )
 
-    def test_clone_failure_is_a_toolchain_error(self) -> None:
+    def test_clone_failure_is_a_setup_error(self) -> None:
         plan = self.plan(V434)
         plan = dataclasses.replace(
             plan, clones=(toolchain.Clone("lean4", "file:///nonexistent/x", "a" * 40),)
@@ -1077,6 +1097,227 @@ class ArgvTests(HostCase):
             },
         )
         self.assertTrue((self.work_dir() / "rw" / "home").is_dir())
+
+
+def good_facts(plan: Any, root: str = "prefix") -> dict[str, Any]:
+    """The facts.json a faithful build writes for `plan` (the driver's keys)."""
+    return {
+        "root": root,
+        "githash": plan.source.commit,
+        "version": f"Lean (version {plan.version}, x86_64-linux-gnu, commit x, Release)",
+        "checkouts": {c.url: [c.commit] for c in plan.clones},
+        "cargo_locks": {"src/leangz/Cargo.lock": "1" * 64},
+        "packages_sha256": "2" * 64,
+    }
+
+
+class CheckFactsTests(HostCase):
+    def refused_with(self, plan: Any, facts: dict[str, Any], *needles: str) -> None:
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.check_facts(plan, facts)
+        for needle in needles:
+            self.assertIn(needle, str(ctx.exception))
+
+    def test_faithful_facts_pass_for_every_toolchain(self) -> None:
+        for tc in (V434, V436):
+            if tc == V436:
+                (self.cache / "audit-tools").mkdir(exist_ok=True)
+                self.make_v433_tree()
+            with self.subTest(tc=tc):
+                plan = self.plan(tc)
+                toolchain.check_facts(plan, good_facts(plan))
+
+    def make_v433_tree(self) -> None:
+        tree = toolchain.tree_dir(self.cache, V433)
+        (tree / "prefix/bin").mkdir(parents=True)
+        write_tree(tree, {"prefix/bin/lean": b"x"})
+
+    def test_external_at_another_commit_names_it_and_both_values(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["checkouts"]["https://example.com/cadical"] = ["e" * 40]
+        self.refused_with(plan, facts, "cadical", "e" * 40, CADICAL_SHA)
+
+    def test_any_listed_commit_must_equal_the_pin(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["checkouts"]["https://example.com/lean4"] = ["a" * 40, "d" * 40]
+        self.refused_with(plan, facts, "lean", "d" * 40)
+
+    def test_missing_checkout_is_refused_for_every_clone(self) -> None:
+        plan = self.plan()
+        for clone in plan.clones:
+            facts = good_facts(plan)
+            del facts["checkouts"][clone.url]
+            with self.subTest(clone=clone.name):
+                self.refused_with(plan, facts, clone.name, clone.commit)
+
+    def test_empty_commit_list_is_a_missing_checkout(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["checkouts"]["https://example.com/cadical"] = []
+        self.refused_with(plan, facts, "cadical")
+
+    def test_githash_must_equal_the_source_commit(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["githash"] = "0" * 40
+        self.refused_with(plan, facts, "lean", "0" * 40, "a" * 40)
+
+    def test_version_must_name_the_toolchain_version(self) -> None:
+        plan = self.plan()
+        for text in ("Lean (version 4.34.2, x)", "Lean (version 4.3.1, x)", "nothing"):
+            facts = good_facts(plan)
+            facts["version"] = text
+            with self.subTest(text=text):
+                self.refused_with(plan, facts, "lean", text, "4.34.1")
+
+    def test_malformed_facts_are_refused_not_raised_as_key_errors(self) -> None:
+        plan = self.plan()
+        for key in ("githash", "version", "checkouts"):
+            facts = good_facts(plan)
+            del facts[key]
+            with self.subTest(key=key):
+                self.refused_with(plan, facts, key)
+        facts = good_facts(plan)
+        facts["checkouts"] = []
+        self.refused_with(plan, facts, "checkouts")
+
+
+class WriteManifestTests(HostCase):
+    def build_tree(self, root: str = "prefix") -> Path:
+        tree = self.tmp / "tree"
+        files = {
+            f"{root}/bin/lean": b"lean",
+            f"{root}/lib/bundled/libz.so.1": b"zlib",
+            f"{root}/lib/lean/Init.olean": b"init",
+        }
+        for rel, data in files.items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_bytes(data)
+        return tree
+
+    def written(self, tc: str = V434, root: str = "prefix") -> tuple[Any, Any, str]:
+        plan = self.plan(tc)
+        tree = self.build_tree(root)
+        digest = toolchain.write_manifest(tree, root, good_facts(plan, root), plan)
+        doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        return plan, doc, digest
+
+    def test_returns_the_sha256_of_the_manifest_file(self) -> None:
+        _, _, digest = self.written()
+        self.assertEqual(
+            digest,
+            hashlib.sha256(
+                (self.tmp / "tree" / "MANIFEST.json").read_bytes()
+            ).hexdigest(),
+        )
+
+    def test_lists_every_regular_file_including_bundled_libraries(self) -> None:
+        _, doc, _ = self.written()
+        self.assertEqual(doc["root"], "prefix")
+        self.assertEqual(
+            doc["files"],
+            {
+                "prefix/bin/lean": hashlib.sha256(b"lean").hexdigest(),
+                "prefix/lib/bundled/libz.so.1": hashlib.sha256(b"zlib").hexdigest(),
+                "prefix/lib/lean/Init.olean": hashlib.sha256(b"init").hexdigest(),
+            },
+        )
+
+    def test_nested_root_keeps_the_prefix_in_every_path(self) -> None:
+        _, doc, _ = self.written(root="prefix/lean-4.34.1-linux")
+        self.assertEqual(doc["root"], "prefix/lean-4.34.1-linux")
+        self.assertTrue(
+            all(k.startswith("prefix/lean-4.34.1-linux/") for k in doc["files"])
+        )
+
+    def test_records_the_pins_and_facts(self) -> None:
+        plan, doc, _ = self.written()
+        self.assertEqual(doc["image"], plan.builder.image)
+        self.assertEqual(doc["dockerfile_sha256"], plan.builder.dockerfile_sha256)
+        self.assertEqual(doc["packages_sha256"], "2" * 64)
+        self.assertEqual(doc["cargo_locks"], {"src/leangz/Cargo.lock": "1" * 64})
+        self.assertEqual(doc["githash"], plan.source.commit)
+        self.assertIn("version 4.34.1", doc["version"])
+        self.assertEqual(
+            doc["commits"],
+            {
+                "lean": "a" * 40,
+                "cadical": CADICAL_SHA,
+                "mimalloc": MIMALLOC_SHA,
+                "leantar": plan.builder.leantar.commit,
+                "lean4export": "9" * 40,
+            },
+        )
+        self.assertNotIn("v4330_manifest_sha256", doc)
+
+    def test_v436_records_con_leche_and_the_v433_manifest_hash(self) -> None:
+        (self.cache / "audit-tools").mkdir(exist_ok=True)
+        tree433 = toolchain.tree_dir(self.cache, V433)
+        (tree433 / "prefix/bin").mkdir(parents=True)
+        write_tree(tree433, {"prefix/bin/lean": b"x"})
+        plan, doc, _ = self.written(V436)
+        self.assertEqual(doc["commits"]["con-leche"], plan.builder.con_leche.commit)
+        self.assertEqual(doc["commits"]["nanoda"], "f" * 40)
+        self.assertNotIn("lean4export", doc["commits"])
+        self.assertEqual(
+            doc["v4330_manifest_sha256"],
+            hashlib.sha256((tree433 / "MANIFEST.json").read_bytes()).hexdigest(),
+        )
+
+    def test_the_written_tree_verifies(self) -> None:
+        self.written()
+        self.assertIsNone(toolchain.verify_tree(self.tmp / "tree"))
+
+    def test_a_symlink_under_the_root_fails_the_self_check(self) -> None:
+        plan = self.plan()
+        tree = self.build_tree()
+        (tree / "prefix/bin/link").symlink_to("lean")
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
+        self.assertIn("prefix/bin/link", str(ctx.exception))
+        self.assertIn("self-check", str(ctx.exception))
+
+    def test_a_root_that_is_not_in_the_tree_is_refused(self) -> None:
+        plan = self.plan()
+        tree = self.build_tree()
+        for root in ("prefix/nope", ".", "../x", "/abs"):
+            with self.subTest(root=root), self.assertRaises(toolchain.ToolchainError):
+                toolchain.write_manifest(tree, root, good_facts(plan, root), plan)
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.final = self.tmp / "lean-src" / "tc"
+        self.new = self.tmp / "lean-src" / "tc.new"
+        self.new.mkdir(parents=True)
+        (self.new / "f").write_text("new", encoding="utf-8")
+
+    def test_installs_into_a_missing_final(self) -> None:
+        toolchain.install(self.new, self.final)
+        self.assertEqual((self.final / "f").read_text(encoding="utf-8"), "new")
+        self.assertFalse(self.new.exists())
+
+    def test_replaces_an_existing_tree_and_leaves_no_aside_copy(self) -> None:
+        self.final.mkdir()
+        (self.final / "f").write_text("old", encoding="utf-8")
+        toolchain.install(self.new, self.final)
+        self.assertEqual((self.final / "f").read_text(encoding="utf-8"), "new")
+        self.assertEqual(sorted(p.name for p in self.final.parent.iterdir()), ["tc"])
+
+    def test_failed_swap_restores_the_old_tree(self) -> None:
+        self.final.mkdir()
+        (self.final / "f").write_text("old", encoding="utf-8")
+        with self.assertRaises(OSError):
+            toolchain.install(self.tmp / "missing", self.final)
+        self.assertEqual((self.final / "f").read_text(encoding="utf-8"), "old")
+        self.assertEqual(
+            sorted(p.name for p in self.final.parent.iterdir()), ["tc", "tc.new"]
+        )
 
 
 if __name__ == "__main__":

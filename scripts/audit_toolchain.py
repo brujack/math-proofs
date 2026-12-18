@@ -71,24 +71,31 @@ def elan_name(toolchain: str) -> str:
     return toolchain.replace("/", "--").replace(":", "---")
 
 
-def _read(path: Path) -> dict[str, Any]:
-    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in out:
-                raise ValueError(f"duplicate key {key}")
-            out[key] = value
-        return out
+def no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """`object_pairs_hook` that refuses a repeated key instead of keeping the last."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key}")
+        out[key] = value
+    return out
 
+
+def read_json_object(path: Path, where: str, error: type[Exception]) -> dict[str, Any]:
+    """Read a JSON object file, refusing duplicate keys; failures raise `error`."""
     try:
         data = json.loads(
-            path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicates
+            path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys
         )
     except (OSError, ValueError, RecursionError) as exc:
-        raise ToolchainError(f"cannot read {TOOLS_FILE}: {exc}") from exc
+        raise error(f"cannot read {where}: {exc}") from exc
     if not isinstance(data, dict):
-        raise ToolchainError(f"{TOOLS_FILE}: top level is not an object")
+        raise error(f"{where}: top level is not an object")
     return data
+
+
+def _read(path: Path) -> dict[str, Any]:
+    return read_json_object(path, TOOLS_FILE, ToolchainError)
 
 
 def _where(loc: str) -> str:

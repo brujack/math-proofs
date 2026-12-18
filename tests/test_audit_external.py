@@ -9316,7 +9316,14 @@ class MakeTargetTests(unittest.TestCase):
             and id(node) not in qualified
         ]
         self.assertEqual(bare, [])
-        allowed = {"HEX40", "HEX64", "HTTPS_URL", "elan_name", "file_sha256"}
+        allowed = {
+            "HEX40",
+            "HEX64",
+            "HTTPS_URL",
+            "elan_name",
+            "file_sha256",
+            "read_json_object",
+        }
         self.assertLessEqual(used, allowed)
         self.assertTrue({"elan_name", "file_sha256"} <= used)
 

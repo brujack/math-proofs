@@ -168,25 +168,8 @@ class ToolPins:
     lean4lean: Tool
 
 
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError(f"duplicate key {key}")
-        out[key] = value
-    return out
-
-
 def _read_object(path: Path, where: str) -> dict[str, Any]:
-    try:
-        data = json.loads(
-            path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicates
-        )
-    except (OSError, ValueError, RecursionError) as exc:
-        raise ConfigError(f"cannot read {where}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ConfigError(f"{where}: top level is not an object")
-    return data
+    return audit_toolchain.read_json_object(path, where, ConfigError)
 
 
 def _require(

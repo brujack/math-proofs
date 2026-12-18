@@ -131,7 +131,7 @@ depends_on: [1]
 **Interfaces (Produces):**
 
 - The CLI is `python3 /driver/inner.py fetch|build /work/job.json`. The job file holds `toolchain`, `version` (for example `4.34.1`), `commit`, `targets`, `externals` and `jobs`.
-- `fetch` mode runs `cargo fetch --locked` in `/work/src/{nanoda,con-ron,leangz}` (only those present), with `CARGO_HOME=/work/cargo`, and does nothing else.
+- `fetch` mode runs `cargo fetch --locked --manifest-path /in/<name>/Cargo.toml` for `leangz` (always; a missing clone fails) and, for v4.36.0, `nanoda` and `con-ron`, with `CARGO_HOME=/work/cargo`, and does nothing else. It reads the read-only host clones under `/in`: only `build` copies them into `/work/src`, once. (Amended 2026-12-18, Task 2 spec review: the fetch run has nothing in `/work/src`.)
 - `build` mode runs these steps in order. Each step is a function that raises `StepError("<step>: exited <rc>")`.
   1. `copy_inputs`: `cp -a /in/<name> /work/src/<name>` for each clone.
   2. `build_leantar`: `cargo build --release --locked --offline` in `leangz`, then prepend its `target/release` directory to `PATH`.

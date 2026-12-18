@@ -97,6 +97,10 @@ Unit tests with the existing fake tools and fixture git repositories: a matching
 - **N3.** No normalisation of whitespace, notation or `open` context before the byte comparison, and no Lean lexer or parser in Python.
 - **N4.** No cache directory outside the run directory for statement sources.
 
+## Amendments
+
+- R7 -> For each header in `definitions`, C14 cuts a block from the source file and from the named comparator's challenge file by one rule, and fails with reason `<file>: <header>: not found` when the header does not occur, `<file>: <header>: not unique` when it occurs more than once, and `<file>: <header>: block end is not a new command` when the block's end line is not a terminator, `<file>` being the source `path` or the challenge path. The file is split on `\n` only. The block starts at the line containing the header and takes every following line up to, not including, the first line that is non-blank and does not begin with a space, a blank line being one that is empty or holds only spaces; trailing blank lines are dropped and the lines are joined with `\n` and no trailing newline. The block ends at end of file, or at an end line that begins with `/--` or `@[`, or whose first space-delimited word is one of `theorem`, `lemma`, `def`, `abbrev`, `instance`, `structure`, `inductive`, `class`, `opaque`, `axiom`, `mutual`, `noncomputable`, `private`, `protected`, `namespace`, `section`, `end`, `variable`, `universe`, `example`, `attribute` or `import`; any other end line fails the entry. `--`, `/-` other than `/--`, `#`, `open` and `set_option` are not terminators, because a comment is whitespace and `#[`, `open ... in` and `set_option ... in` are terms, so each can be followed by a continuation of the statement. — a Lean term continues past a blank line and past an unindented line after a trailing binary operator, so the R7 rule as approved cut `P ∧\n\n  False` or `P\n∧ False` short and reported identical text for a changed statement (security finding in Task 1 review; operator, 2026-12-17: "Yes")
+
 ## Multi-Lens Review
 
 Reviewed at commit: `4c94189` (round 1, before the revision above)

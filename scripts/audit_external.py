@@ -4401,21 +4401,29 @@ def _record_results(run_dir: Path, doc: dict[str, Any]) -> dict[str, Any]:
 def _verified_sources(
     run_dir: Path, doc: dict[str, Any], repo: Path
 ) -> list[tuple[int, bytes]]:
-    """Each `sources/<i>.lean`, re-hashed against the attested config's `sha256` (R10).
+    """Each `sources/<i>.lean` that still hashes to the attested config's `sha256` (R10).
 
-    `_refuse_unreviewed` has already shown the run's `audit.json` blob equals
-    `origin/master`'s, so reading it there is reading what the run attested.
+    Only a run holding a C14 entry has sources to archive; one that stopped before
+    C14 ran has none, and must still be recordable. A file that fails its pin is
+    skipped, not refused: C14 already failed that run on it, and the failure is
+    what the record publishes. `_refuse_unreviewed` has already shown the run's
+    `audit.json` blob equals `origin/master`'s, so reading it there is reading
+    what the run attested.
     """
+    if not any(isinstance(c, dict) and c.get("id") == "C14" for c in doc["checks"]):
+        return []
     config = _origin_json(repo, f"audits/{doc.get('family')}/audit.json")
     entries = config.get("statement_sources")
     found: list[tuple[int, bytes]] = []
     for i, entry in enumerate(entries if isinstance(entries, list) else []):
         rel = f"sources/{i}.lean"
-        data = _read_regular(run_dir / rel)
+        path = run_dir / rel
+        if path.is_symlink() or not path.is_file():
+            raise RecordRefused(f"{rel} is not a regular file")
+        data = path.read_bytes()
         want = entry.get("sha256") if isinstance(entry, dict) else None
-        if hashlib.sha256(data).hexdigest() != want:
-            raise RecordRefused(f"{rel} does not hash to its sha256 in audit.json")
-        found.append((i, data))
+        if hashlib.sha256(data).hexdigest() == want:
+            found.append((i, data))
     return found
 
 

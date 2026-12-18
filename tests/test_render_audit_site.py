@@ -458,10 +458,28 @@ class StatementSourceTests(unittest.TestCase):
         self.assertIn("archived copy", page)
 
     def test_a_failed_c14_shows_its_reason(self) -> None:
-        page, _ = render_with_source(
-            c14_doc("fail", detail="a/B.lean: sha256 mismatch")
+        # a failed C14 is recorded with `detail` equal to `reason` (`_run_check`)
+        reason = "a/B.lean: sha256 mismatch: expected aa, got bb"
+        doc = results()
+        doc["checks"].append(
+            check("C14", "fail", detail=reason, reason=reason, sources=[C14_ENTRY])
         )
-        self.assertIn("a/B.lean: sha256 mismatch", page)
+        page, _ = render_with_source(doc)
+        self.assertIn(f"<pre>{esc_text(reason)}</pre>", page)
+
+    def test_an_empty_detail_falls_back_to_the_reason(self) -> None:
+        doc = results()
+        doc["checks"].append(
+            check(
+                "C14",
+                "fail",
+                detail="",
+                reason="a/B.lean: <not unique>",
+                sources=[C14_ENTRY],
+            )
+        )
+        page, _ = render_with_source(doc)
+        self.assertIn("<pre>a/B.lean: &lt;not unique&gt;</pre>", page)
 
     def test_no_sources_shows_the_recorded_detail_only(self) -> None:
         doc = results()
@@ -499,6 +517,57 @@ class StatementSourceTests(unittest.TestCase):
     def test_hostile_text_is_escaped(self) -> None:
         page, _ = render_with_source(c14_doc(detail=XSS, path=XSS))
         self.assertNotIn(XSS, page)
+        self.assertIn(site.esc(XSS), page)
+
+    def test_a_path_with_url_metacharacters_is_quoted_and_escaped(self) -> None:
+        path = 'a/b"c?d#e%f g.lean'
+        page, _ = render_with_source(c14_doc(path=path))
+        url = f"https://github.com/o/n/blob/{'f' * 40}/a/b%22c%3Fd%23e%25f%20g.lean"
+        self.assertIn(f'<a href="{url}">', page)
+        self.assertIn(
+            "https://github.com/o/n @ ffffffff a/b&quot;c?d#e%f g.lean</a>", page
+        )
+
+    def test_a_hostile_unlinked_repo_label_is_escaped(self) -> None:
+        for repo in ("https://github.com@evil.example/o/n", '"><script>x</script>'):
+            with self.subTest(repo=repo):
+                page, _ = render_with_source(c14_doc(repo=repo))
+                self.assertIn(f"{site.esc(repo)} @ ffffffff a/B.lean", page)
+                self.assertNotIn("<script>x", page)
+                self.assertNotIn('<a href="https://github.com@', page)
+                self.assertIn("not linked", page)
+
+    def test_a_symlinked_sources_directory_is_not_copied(self) -> None:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            run = write_run(audits, c14_doc())
+            real = root / "elsewhere"
+            real.mkdir()
+            (real / "0.lean.txt").write_text("LEAKED\n", "utf-8")
+            (run / "sources").symlink_to(real, target_is_directory=True)
+            site.render(audits, out, READER)
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+            self.assert_nothing_copied(out / FAMILY, page)
+
+    def test_a_symlinked_archived_copy_is_not_copied(self) -> None:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            run = write_run(audits, c14_doc())
+            (run / "sources").mkdir()
+            target = root / "secret.txt"
+            target.write_text("LEAKED\n", "utf-8")
+            (run / "sources" / "0.lean.txt").symlink_to(target)
+            site.render(audits, out, READER)
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+            self.assert_nothing_copied(out / FAMILY, page)
+
+    def assert_nothing_copied(self, family_out: Path, page: str) -> None:
+        self.assertIn("archived copy missing", page)
+        self.assertEqual(
+            [p.name for p in family_out.iterdir() if p.name.endswith(".lean.txt")], []
+        )
+        for path in family_out.iterdir():
+            self.assertNotIn("LEAKED", path.read_text(encoding="utf-8"))
 
     def test_the_link_comes_from_the_run_not_the_current_config(self) -> None:
         config = {**CONFIG, "statement_sources": [{**C14_ENTRY, "commit": "0" * 40}]}

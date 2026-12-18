@@ -8230,6 +8230,7 @@ class RecordSourcesTests(RecordCase):
         run_git(self.repo, "push", "-q", "origin", "master")
         self.doc["inputs"][config_rel] = self.blob(config_rel)
         self.source_bytes = SOURCE_BYTES
+        self.write_sources = True
         self.doc["checks"].append(
             {
                 "id": "C14",
@@ -8250,8 +8251,9 @@ class RecordSourcesTests(RecordCase):
 
     def stage(self) -> Path:
         run = super().stage()
-        (run / "sources").mkdir(exist_ok=True)
-        (run / "sources" / "0.lean").write_bytes(self.source_bytes)
+        if self.write_sources:
+            (run / "sources").mkdir(exist_ok=True)
+            (run / "sources" / "0.lean").write_bytes(self.source_bytes)
         return run
 
     def test_the_source_is_archived_as_a_lean_txt_copy(self) -> None:
@@ -8275,11 +8277,18 @@ class RecordSourcesTests(RecordCase):
                 with self.subTest(cid=check["id"]):
                     self.assertIsNone(check["sources"])
 
-    def test_a_tampered_source_refuses_the_record_naming_the_file(self) -> None:
+    def test_a_tampered_source_is_skipped_not_archived(self) -> None:
+        # a C14 that failed on R4 (hash mismatch) must still be recordable
         self.source_bytes = b"theorem t : False := sorry\n"
-        self.assert_refused("sources/0.lean")
+        self.doc["checks"][-1]["status"] = "fail"
+        self.doc["checks"][-1]["reason"] = "A/B.lean: sha256 mismatch"
+        self.doc["verdict"] = "fail"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "sources" / "0.lean.txt").exists())
+        self.assertEqual(self.recorded_check("C14")["status"], "fail")
 
-    def test_a_missing_source_refuses_the_record(self) -> None:
+    def test_a_missing_source_refuses_the_record_naming_it(self) -> None:
         before = tree_files(self.repo)
         stage = self.stage()
         (stage / "sources" / "0.lean").unlink()
@@ -8287,8 +8296,24 @@ class RecordSourcesTests(RecordCase):
         with contextlib.redirect_stderr(err):
             rc = audit_external.record(stage, self.repo, self.cache)
         self.assertEqual(rc, 1)
-        self.assertIn("0.lean", err.getvalue())
+        self.assertIn("sources/0.lean is not a regular file", err.getvalue())
         self.assertEqual(tree_files(self.repo), before)
+
+    def test_a_failed_run_without_c14_records_without_sources(self) -> None:
+        # stopped at S0: no C14 entry and no sources/ directory in the run
+        self.write_sources = False
+        self.doc["checks"] = [c for c in self.doc["checks"] if c["id"] != "C14"]
+        self.doc["verdict"] = "fail"
+        self.doc["checks"][0]["status"] = "fail"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "sources").exists())
+
+    def test_sources_present_but_no_c14_entry_are_not_archived(self) -> None:
+        self.doc["checks"] = [c for c in self.doc["checks"] if c["id"] != "C14"]
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "sources").exists())
 
     def test_a_run_without_sources_records_without_a_sources_directory(self) -> None:
         # the run's own config has no statement_sources: C14 passes with none

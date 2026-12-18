@@ -118,6 +118,10 @@ Unit tests with fake tools: the attestation passes on a matching tree and errors
 - **N4.** `stage0/` is not rebuilt from an older compiler; it stays trusted.
 - **N5.** No `elan` in the build image, no prebuilt binary downloaded by the build, and no network during the build step itself (only during `cargo fetch`).
 
+## Amendments
+
+- R3 -> `make audit-toolchain TOOLCHAIN=<toolchain>` refuses a `TOOLCHAIN` without a `source` pin; before cloning, runs `git ls-remote <url> refs/tags/<tag> refs/tags/<tag>^{}` for each external that names a `tag`, takes the commit of the `^{}` line when there is one and of the `refs/tags/<tag>` line otherwise, stops with `<project>: tag <tag> not found` when neither line is printed, and stops with `<project>: tag <tag> now names <commit>, pinned <commit>: update the reviewed pin` when that commit differs from the pin; checks `audits/toolchain/Dockerfile` against `dockerfile_sha256` before building the image `FROM` the pinned digest; and for v4.36.0 refuses to start unless the v4.33.0 tree is present and matches its manifest, naming `make audit-toolchain TOOLCHAIN=leanprover/lean4:v4.33.0`. — `cadical`'s `rel-2.1.2` is a lightweight tag, so `refs/tags/rel-2.1.2^{}` prints nothing and the approved R3 would stop every build; measured 2026-12-18 with `git ls-remote`: `rel-2.1.2` → `3ff42f04…` with no peeled line, while the three `mimalloc` tags are annotated and their `^{}` lines give the pins (plan-time amendment)
+
 ## Multi-Lens Review
 
 Reviewed at commit: `df8f96d` (round 1, before the revision above)

@@ -221,13 +221,10 @@ class LoaderTests(unittest.TestCase):
         self.assertIsNone(pins.externals["nanoda"].tag)
         self.assertIsInstance(hash(pins.externals["cadical"]), int)
 
-    def test_targets_and_manifest_are_optional(self) -> None:
+    def test_manifest_is_optional(self) -> None:
         data = sample()
-        del data["tc"]["source"]["targets"]
         del data["tc"]["source"]["manifest_sha256"]
-        pins = self.source(data)
-        self.assertEqual(pins.targets, ())
-        self.assertIsNone(pins.manifest_sha256)
+        self.assertIsNone(self.source(data).manifest_sha256)
 
     def test_valid_builder_round_trips(self) -> None:
         builder = self.builder(sample())
@@ -241,13 +238,37 @@ class LoaderTests(unittest.TestCase):
             toolchain.load_source_pins(self.path, "tc")
         with self.assertRaises(toolchain.ToolchainError):
             toolchain.load_builder(self.path)
-        for text in ("[]", "{", '{"tc": {}, "tc": {}}'):
+        for text in ("[]", "{"):
             self.path.write_text(text, encoding="utf-8")
             with (
                 self.subTest(text=text),
                 self.assertRaises(toolchain.ToolchainError),
             ):
                 toolchain.load_source_pins(self.path, "tc")
+
+    def test_duplicate_keys_refused_naming_the_key(self) -> None:
+        entry = json.dumps(sample()["tc"])
+        dup_source = entry.replace('"targets"', '"targets": [], "targets"', 1)
+        texts = {
+            "toolchain": f'{{"tc": {entry}, "tc": {entry}}}',
+            "source": f'{{"tc": {dup_source}}}',
+        }
+        for name, text in texts.items():
+            self.path.write_text(text, encoding="utf-8")
+            with self.subTest(name=name):
+                with self.assertRaises(toolchain.ToolchainError) as ctx:
+                    toolchain.load_source_pins(self.path, "tc")
+                self.assertIn("duplicate key", str(ctx.exception))
+
+    def test_bad_external_names_refused(self) -> None:
+        for name in ("", "../../x", "a/b", "-x", "a b"):
+            data = sample()
+            data["tc"]["source"]["externals"][name] = {
+                "url": "https://example.com/c",
+                "commit": "b" * 40,
+            }
+            with self.subTest(name=name):
+                self.source_refused(data, "tools.json: tc: source.externals")
 
     def test_unknown_toolchain_and_missing_source_refused(self) -> None:
         self.source_refused({}, "tools.json: tc: source")
@@ -256,7 +277,7 @@ class LoaderTests(unittest.TestCase):
         self.source_refused({"tc": {"source": []}}, "tools.json: tc: source")
 
     def test_missing_source_fields_refused(self) -> None:
-        for field in ("url", "commit", "externals"):
+        for field in ("url", "commit", "targets", "externals"):
             data = sample()
             del data["tc"]["source"][field]
             with self.subTest(field=field):
@@ -275,6 +296,10 @@ class LoaderTests(unittest.TestCase):
             ("commit", "A" * 40),
             ("targets", "nanoda"),
             ("targets", [""]),
+            ("targets", ["--eval=$(shell id)"]),
+            ("targets", ["-x"]),
+            ("targets", ["a/b"]),
+            ("targets", ["a b"]),
             ("targets", [1]),
             ("manifest_sha256", "z" * 64),
             ("manifest_sha256", "1" * 63),
@@ -291,6 +316,9 @@ class LoaderTests(unittest.TestCase):
             ("url", "git://example.com/c"),
             ("commit", "b" * 41),
             ("tag", ""),
+            ("tag", "-x; rm\n"),
+            ("tag", "-x"),
+            ("tag", "a/b"),
             ("tag", 1),
             ("extra", "x"),
         ]

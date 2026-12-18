@@ -17,6 +17,7 @@ from typing import Any
 HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 IMAGE = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}", re.ASCII)
 TOOLS_FILE = "tools.json"
 
@@ -110,8 +111,8 @@ def _external(raw: Any, loc: str, *, tagged: bool) -> External:
     tag = None
     if "tag" in obj:
         tag = obj["tag"]
-        if not isinstance(tag, str) or not tag:
-            raise ToolchainError(f"{loc}tag must be a non-empty string")
+        if not isinstance(tag, str) or not NAME.fullmatch(tag):
+            raise ToolchainError(f"{loc}tag must be a plain name")
     return External(
         url=_text(obj, "url", HTTPS_URL, "an https:// URL", loc),
         commit=_text(obj, "commit", HEX40, "40 lowercase hex characters", loc),
@@ -120,10 +121,20 @@ def _external(raw: Any, loc: str, *, tagged: bool) -> External:
 
 
 def _targets(obj: dict[str, Any], loc: str) -> tuple[str, ...]:
-    value = obj.get("targets", [])
-    if not isinstance(value, list) or not all(isinstance(t, str) and t for t in value):
-        raise ToolchainError(f"{loc}targets must be a list of non-empty strings")
+    value = obj["targets"]
+    if not isinstance(value, list) or not all(
+        isinstance(t, str) and NAME.fullmatch(t) for t in value
+    ):
+        raise ToolchainError(f"{loc}targets must be a list of plain names")
     return tuple(value)
+
+
+def _named(obj: dict[str, Any], loc: str) -> dict[str, Any]:
+    """Refuse a project name that could not be a plain clone directory name."""
+    for name in obj:
+        if not NAME.fullmatch(name):
+            raise ToolchainError(f"{loc}: name {name!r} is not a plain name")
+    return obj
 
 
 def load_source_pins(path: Path, toolchain: str) -> SourcePins:
@@ -133,7 +144,7 @@ def load_source_pins(path: Path, toolchain: str) -> SourcePins:
         raise ToolchainError(f"{TOOLS_FILE}: {toolchain}: source is missing")
     loc = f"{TOOLS_FILE}: {toolchain}: source."
     source = _object(entry.get("source"), loc)
-    _keys(source, ("url", "commit", "externals"), ("targets", "manifest_sha256"), loc)
+    _keys(source, ("url", "commit", "targets", "externals"), ("manifest_sha256",), loc)
     raw_externals = source["externals"]
     if not isinstance(raw_externals, dict):
         raise ToolchainError(f"{loc}externals must be an object")
@@ -148,7 +159,7 @@ def load_source_pins(path: Path, toolchain: str) -> SourcePins:
         targets=_targets(source, loc),
         externals={
             name: _external(raw, f"{loc}externals.{name}.", tagged=True)
-            for name, raw in raw_externals.items()
+            for name, raw in _named(raw_externals, f"{loc}externals").items()
         },
         manifest_sha256=manifest,
     )

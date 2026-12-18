@@ -45,13 +45,11 @@ from typing import Any, NamedTuple
 
 import audit_sources
 import audit_toolchain
+from audit_toolchain import HEX40, HEX64, HTTPS_URL
 
 PLACEHOLDER = "<64 hex>"
-HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
-HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
-HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
 OPTION_STRING = re.compile(r"[A-Za-z0-9_.:-]*", re.ASCII)
 INT_LIMIT = 2**63
 FAMILY = re.compile(r"[a-z0-9][a-z0-9-]*")

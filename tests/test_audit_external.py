@@ -760,6 +760,25 @@ class LoadToolsTests(unittest.TestCase):
         with self.assertRaises(dataclasses.FrozenInstanceError):
             setattr(tools, field, None)
 
+    def test_source_key_is_accepted_and_changes_nothing(self) -> None:
+        plain = self.load(self.entry())
+        entry = self.entry()
+        entry["source"] = {"url": "https://example.com/lean", "commit": "c" * 40}
+        self.assertEqual(self.load(entry), plain)
+
+    def test_non_object_source_refused(self) -> None:
+        entry = self.entry()
+        entry["source"] = "x"
+        with self.assertRaises(audit_external.ConfigError):
+            self.load(entry)
+
+    def test_leanchecker_path_uses_the_elan_directory_name(self) -> None:
+        ctx = types.SimpleNamespace(cfg=types.SimpleNamespace(toolchain=BEAL_TOOLCHAIN))
+        want = (
+            "/home/audit/.elan/toolchains/leanprover--lean4---v4.34.1/bin/leanchecker"
+        )
+        self.assertEqual(audit_external._leanchecker_path(ctx), want)
+
     def test_unreadable_and_non_object_refused(self) -> None:
         with self.assertRaises(audit_external.ConfigError):
             audit_external.load_tools(self.path, "tc")
@@ -877,19 +896,21 @@ class StdlibOnlyTests(unittest.TestCase):
 
     def test_scripts_import_only_stdlib(self) -> None:
         renderer = SCRIPTS / "render_audit_site.py"
-        sibling = (
-            SCRIPTS / "audit_sources.py"
-        )  # audit_external's one first-party import
+        siblings = (  # audit_external's first-party imports
+            SCRIPTS / "audit_sources.py",
+            SCRIPTS / "audit_toolchain.py",
+        )
         self.assertTrue(SCRIPT.is_file())
         self.assertTrue(renderer.is_file())
-        self.assertTrue(sibling.is_file())
+        self.assertTrue(all(sibling.is_file() for sibling in siblings))
         stdlib = set(sys.stdlib_module_names)
-        for path in (renderer, sibling):
+        for path in (renderer, *siblings):
             with self.subTest(script=path.name):
                 self.assertLessEqual(self.imported_roots(path), stdlib)
         with self.subTest(script=SCRIPT.name):
             self.assertLessEqual(
-                self.imported_roots(SCRIPT), stdlib | {"audit_sources"}
+                self.imported_roots(SCRIPT),
+                stdlib | {"audit_sources", "audit_toolchain"},
             )
 
     def test_non_stdlib_import_is_detected(self) -> None:

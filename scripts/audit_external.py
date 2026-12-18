@@ -44,6 +44,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 import audit_sources
+import audit_toolchain
 
 PLACEHOLDER = "<64 hex>"
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
@@ -465,7 +466,10 @@ def load_tools(path: Path, toolchain: str) -> ToolPins:
     entry = _read_object(path, where).get(toolchain)
     if not isinstance(entry, dict):
         raise ConfigError(f"{where}: no tool pins for toolchain {toolchain}")
-    _require(entry, TOOL_NAMES, (), f"{where}: {toolchain}")
+    _require(entry, TOOL_NAMES, ("source",), f"{where}: {toolchain}")
+    # `source` is validated by audit_toolchain.load_source_pins; C9, C11 and C12 never read it.
+    if "source" in entry and not isinstance(entry["source"], dict):
+        raise ConfigError(f"{where}: {toolchain}: source is not an object")
     pins = ToolPins(**{n: _load_tool(entry[n], n, where) for n in TOOL_NAMES})
     if pins.lean4lean.patch is None:
         raise ConfigError(f"{where}: lean4lean needs patch and patch_sha256")
@@ -2827,7 +2831,7 @@ def _manifest_gate(ctx: Ctx) -> None:
 
 def _leanchecker_path(ctx: Ctx) -> str:
     """`leanchecker` inside the audited toolchain, by the absolute path elan gives it."""
-    name = _toolchain(ctx.cfg).replace("/", "--").replace(":", "---")
+    name = audit_toolchain.elan_name(_toolchain(ctx.cfg))
     return str(ELAN_TOOLCHAINS / name / "bin" / "leanchecker")
 
 

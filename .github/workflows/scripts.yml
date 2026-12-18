@@ -6,6 +6,7 @@ on:
     paths:
       - "scripts/**"
       - "tests/**"
+      - "audits/**"
       - "worker/**"
       - "**/README.md"
       - "**/CLAUDE.md"

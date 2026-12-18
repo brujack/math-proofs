@@ -684,7 +684,13 @@ class ReviewedInputTests(unittest.TestCase):
             by_name["FermatLastTheorem"].challenge_sha256,
             "0e961f67571a87990206274bfbbabd7b7c8a559b089b33cd29b3992a3abc8223",
         )
-        self.assertIsNone(cfg.expected_dupskips)
+        dupskips = cfg.expected_dupskips
+        assert dupskips is not None
+        self.assertEqual(len(dupskips), 24)
+        self.assertEqual(list(dupskips), sorted(set(dupskips)))
+        self.assertTrue(
+            all(n.endswith((".congr_simp", ".eq_1", ".eq_2")) for n in dupskips)
+        )
 
     def test_targets_files_exist_for_each_comparator(self) -> None:
         cfg = audit_external.load_config(AUDIT_JSON)
@@ -5494,6 +5500,8 @@ class C10Tests(ManifestFirstMixin, AuditCase):
     def setUp(self) -> None:
         super().setUp()
         guard_hang(self, 30)
+        # The fixture closure is synthetic: the committed beal-385 dupskip pin does not apply.
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=None)
         for name, value in (
             ("_usable_cpus", 4),
             ("_mem_available", 64 << 30),

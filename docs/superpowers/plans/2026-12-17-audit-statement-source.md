@@ -34,7 +34,7 @@ id: 1
 description: New stdlib module with statement_sources validation, the block cut, the block comparison and owner/name parsing, with tests
 model: sonnet
 tdd: required
-requirements: [R1, R7, R8, R13]
+requirements: [R1, R7, R8, R13, R14]
 acceptance:
   - cmd: .venv/bin/python -m unittest tests.test_audit_sources -q
     exit_code: 0
@@ -61,6 +61,7 @@ depends_on: []
 - `first_difference(a: str, b: str) -> int | None`: R8 line number from 1, prefix → shorter count + 1, equal → `None`.
 
 - `uncovered_line(text: str, headers: Sequence[str]) -> int | None`: R13; the first 1-based line of `text` (split on `"\n"` only) covered by no block of `headers`, no blank line, no leading licence comment line and no `import`/`namespace`/`end <name>` line, else `None`; a licence comment without its closing `-/` or with an inner `/-`/`-/` returns that line. Shares the block span logic with `cut_block` (one helper returning `(start, last)` line indices), not a copy.
+- `namespace_path(text: str, header: str, *, source: bool) -> tuple[str, ...]`: R14; the column-0 `namespace X`/`end X` stack before the header's line; raises `ContextError(line, kind)` for an `end` that does not close the last name and, when `source` is true, for a context-word line (the R14 word list) before the header. One licence helper replaces `_licence_end`'s three-way sentinel: it returns the count of covered leading lines and the failing line or None.
 
 **Tests:** R1 refusals one per clause (unknown field, missing field, `https://github.com@evil.example/o/n`, `https://gitlab.com/g/p`, 39-hex commit, uppercase sha, `../x` path, empty `definitions`, duplicate header, unknown comparator, placeholder sha in a full config) and the accepted beal shape; `cut_block` runs past blank and indented lines, ends at each terminator and at end of file, fails at a non-command column-0 line; `COMMAND_WORDS` equals the amended R7 list; `uncovered_line` (R13) passes the real Beal challenge shape and returns the line of a `#exit` decoy, a decoy in a `/-` comment, a stray `open`, a continuation after a `where` block, a licence comment with an inner `/-` or no closing `-/`, and an `import` with a non-matching name; not found (absent header) and not unique; the block always includes the header line itself; `first_difference` equal, line 2 differs, prefix case; a block whose lines end `\r\n` against the same block ending `\n` differs (R8), proving no line-ending normalisation (N3).
 
@@ -95,7 +96,7 @@ id: 3
 description: C14 rules (hash, ancestry exit codes, %ct order, challenge re-hash, per-header blocks), detail and results fields, registered after C1 in ALWAYS_FIRST
 model: sonnet
 tdd: required
-requirements: [R3, R4, R5, R6, R9, R13]
+requirements: [R3, R4, R5, R6, R9, R13, R14]
 acceptance:
   - cmd: .venv/bin/python -m unittest tests.test_audit_sources tests.test_audit_external -q
     exit_code: 0
@@ -108,7 +109,7 @@ files_touched: [scripts/audit_sources.py, tests/test_audit_sources.py, scripts/a
 depends_on: [2]
 ```
 
-**Interfaces:** Produces in `audit_sources.py`: `judge_source(index: int, src: StatementSource, *, source_file: Path, source_clone: Path, audited_clone: Path, audited_commit: str, challenge_file: Path, challenge_rel: str, challenge_sha256: str, git: Callable[[Path, Sequence[str]], tuple[int, str, str]]) -> SourceVerdict` where `SourceVerdict(status: str, reason: str, detail: str, fields: dict[str, str])`; steps and exact reasons are spec R3–R9, in order 1 hash, 2 ancestry (`merge-base --is-ancestor <commit> refs/remotes/origin/HEAD`: 0 continue, 1 `fail`, else `error` with git's first stderr line), 3 `log -1 --format=%ct` in each clone compared as ints, dates `datetime.fromtimestamp(t, UTC).date().isoformat()`, committer `%cn`, 4 challenge re-hash, 5–6 each header. In `audit_external.py`: `check_c14(ctx)` via `_run_check`, passing `_git`-based runner; worst status over entries wins (`error` over `fail`); no sources → `pass` with `no independent statement source`; when every entry passes, for each comparator named by an entry, `uncovered_line(challenge text, union of that comparator's entries' definitions)` returning `n` fails each of its entries with `<challenge path>: line <n>: not part of a compared block` (R13); `CHECKS` gets `"C14"` after `"C1"`, `ALWAYS_FIRST` becomes `("S0", "C1", "C14", "C2", "C3", "C4")`; C14's `results.json` entry carries `sources: [fields...]` (`repo`, `commit`, `path`, `committer`, `committed`, `audited_committed`).
+**Interfaces:** Produces in `audit_sources.py`: `judge_source(index: int, src: StatementSource, *, source_file: Path, source_clone: Path, audited_clone: Path, audited_commit: str, challenge_file: Path, challenge_rel: str, challenge_sha256: str, git: Callable[[Path, Sequence[str]], tuple[int, str, str]]) -> SourceVerdict` where `SourceVerdict(status: str, reason: str, detail: str, fields: dict[str, str])`; steps and exact reasons are spec R3–R9, in order 1 hash, 2 ancestry (`merge-base --is-ancestor <commit> refs/remotes/origin/HEAD`: 0 continue, 1 `fail`, else `error` with git's first stderr line), 3 `log -1 --format=%ct` in each clone compared as ints, dates `datetime.fromtimestamp(t, UTC).date().isoformat()`, committer `%cn`, 4 challenge re-hash, 5–6 each header, then per header R14: `namespace_path` in both files, equal paths or `fail` with the R14 reasons. In `audit_external.py`: `check_c14(ctx)` via `_run_check`, passing `_git`-based runner; worst status over entries wins (`error` over `fail`); no sources → `pass` with `no independent statement source`; when every entry passes, for each comparator named by an entry, `uncovered_line(challenge text, union of that comparator's entries' definitions)` returning `n` fails each of its entries with `<challenge path>: line <n>: not part of a compared block` (R13); `CHECKS` gets `"C14"` after `"C1"`, `ALWAYS_FIRST` becomes `("S0", "C1", "C14", "C2", "C3", "C4")`; C14's `results.json` entry carries `sources: [fields...]` (`repo`, `commit`, `path`, `committer`, `committed`, `audited_committed`).
 
 **Tests (fixture repos made with `git init`, commits with `GIT_COMMITTER_DATE`):** pass with two headers and the exact detail; hash mismatch both digests; non-default-branch commit (exit 1) `fail`; no `origin/HEAD` and a missing object with no remote (exit 128) `error`, not `fail`; source after audited commit; offsets `T05:00Z` vs `T07:46Z` written `-08:00`; challenge re-hash mismatch; one-byte diff names header and line; prefix block; `plan_checks({"C14"})` order; mutation: deleting the exit-1 branch's `fail` must turn the non-default-branch test red (report it).
 

@@ -42,6 +42,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
+import audit_sources
+
 PLACEHOLDER = "<64 hex>"
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
@@ -71,7 +73,7 @@ TOP_REQUIRED = (
     "sanity",
     "sanity_theorems",
 )
-TOP_OPTIONAL = ("expected_dupskips",)
+TOP_OPTIONAL = ("expected_dupskips", "statement_sources")
 TOP_PARTIAL = (
     "family",
     "repo",
@@ -149,6 +151,7 @@ class AuditConfig:
     sanity: str | None = None
     sanity_theorems: tuple[str, ...] = ()
     expected_dupskips: tuple[str, ...] | None = None
+    statement_sources: tuple[audit_sources.StatementSource, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -428,6 +431,13 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         sanity=_rel_path(raw, "sanity", where),
         sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
         expected_dupskips=_load_dupskips(raw, where),
+        statement_sources=audit_sources.load_sources(
+            raw.get("statement_sources"),
+            [c["name"] for c in raw["comparators"]],
+            where,
+            partial=partial,
+            error=ConfigError,
+        ),
     )
 
 
@@ -1396,6 +1406,39 @@ def fetch_src(ctx: Ctx) -> None:
     """`src/`: sparse blobless clone at the pinned sha (network, after S0)."""
     cfg = ctx.cfg
     _clone_at(cfg.repo, ctx.run_dir / "src", cfg.sha, cfg.subdir)
+
+
+def _source_blob(clone: Path, src: audit_sources.StatementSource) -> bytes:
+    """The committed blob of `src`, byte for byte.
+
+    `_git` returns decoded text, so the blob is trusted only when its re-encoding has the
+    size git reports: invalid UTF-8 (replaced) or a truncated capture changes the length.
+    """
+    spec = f"{src.commit}:{src.path}"
+    expected = _git(clone, "cat-file", "-s", spec, judged=True).out.strip()
+    proc = _git(clone, "cat-file", "blob", spec, judged=True)
+    data = proc.out.encode("utf-8")
+    if proc.truncated_bytes or str(len(data)) != expected:
+        raise SetupError(f"{spec}: blob is not valid UTF-8 text or was truncated")
+    return data
+
+
+def fetch_sources(ctx: Ctx) -> None:
+    """`sources/<i>.lean`: each independent statement source, from its own blobless clone.
+
+    Every clone and file lives under the run directory (N4). A file is written only after
+    its blob is verified, so a failure leaves no half-written `<i>.lean`.
+    """
+    for i, src in enumerate(ctx.cfg.statement_sources):
+        parent = str(PurePosixPath(src.path).parent)
+        clone = ctx.run_dir / "sources" / str(i)
+        try:
+            _clone_at(src.repo, clone, src.commit, None if parent == "." else parent)
+            data = _source_blob(clone, src)
+        except SetupError as exc:
+            # keep the subclass: a ToolError is "no judgment", a SetupError is a refusal
+            raise type(exc)(f"source {i} ({src.path}): {exc}") from exc
+        _write(ctx.run_dir / "sources" / f"{i}.lean", data)
 
 
 def write_pristine(ctx: Ctx) -> None:
@@ -3604,6 +3647,7 @@ def _setup_steps() -> list[Callable[[Ctx], object]]:
     """Fetch, closure, the one unsandboxed lake run, the audited copies, tools, `sol/`."""
     return [
         fetch_src,
+        fetch_sources,
         _compute_closure,
         update_pristine,  # before copy_challenges: it must never see audited bytes
         copy_challenges,
@@ -3839,6 +3883,9 @@ def _pin_lines(ctx: Ctx) -> list[str]:
         for label, rel in (("config", cmp.config), ("challenge", cmp.challenge)):
             digest = hashlib.sha256(_read_bytes(root, rel.split("/"))).hexdigest()
             lines.append(f"{cmp.name} {label}_sha256 {digest}")
+    for i in range(len(ctx.cfg.statement_sources)):
+        digest = _file_sha256(ctx.run_dir / "sources" / f"{i}.lean")
+        lines.append(f"source {i} sha256 {digest}")
     return lines
 
 
@@ -3847,6 +3894,7 @@ def pins(ctx: Ctx) -> int:
     try:
         _pins_s0(ctx)
         fetch_src(ctx)
+        fetch_sources(ctx)
         _compute_closure(ctx)
         lines = _pin_lines(ctx)
         _write_drafts(ctx)

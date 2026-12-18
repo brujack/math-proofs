@@ -36,6 +36,7 @@ SCRIPT = SCRIPTS / "audit_external.py"
 AUDIT_JSON = REPO_ROOT / "audits" / "beal-385" / "audit.json"
 TOOLS_JSON = REPO_ROOT / "audits" / "tools.json"
 
+sys.path.insert(0, str(SCRIPTS))  # audit_external imports its sibling audit_sources
 spec = importlib.util.spec_from_file_location("audit_external", SCRIPT)
 assert spec is not None and spec.loader is not None
 audit_external = importlib.util.module_from_spec(spec)
@@ -100,6 +101,19 @@ def full_config() -> dict[str, Any]:
     }
 
 
+def source_entry(**over: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "repo": "https://github.com/o/n",
+        "commit": "a" * 40,
+        "path": "A/B.lean",
+        "sha256": "b" * 64,
+        "definitions": ["def x : Prop :="],
+        "comparator": "Beal",
+    }
+    base.update(over)
+    return base
+
+
 class ConfigCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -125,6 +139,25 @@ class FullConfigTests(ConfigCase):
         self.assertIsNone(cfg.expected_dupskips)
         self.assertEqual(cfg.comparators[0].theorem_names, ("A.thm",))
         self.assertEqual(cfg.comparators[0].config_sha256, H1)
+
+    def test_no_statement_sources_by_default(self) -> None:
+        self.assertEqual(self.load(full_config()).statement_sources, ())
+
+    def test_statement_sources_load_as_a_tuple(self) -> None:
+        data = full_config()
+        data["statement_sources"] = [
+            source_entry(comparator=data["comparators"][0]["name"])
+        ]
+        cfg = self.load(data)
+        self.assertEqual(len(cfg.statement_sources), 1)
+        self.assertEqual(cfg.statement_sources[0].path, "A/B.lean")
+        self.assertEqual(cfg.statement_sources[0].commit, "a" * 40)
+
+    def test_a_bad_statement_source_is_a_config_error(self) -> None:
+        data = full_config()
+        data["statement_sources"] = [source_entry(repo="https://example.com/x")]
+        with self.assertRaises(audit_external.ConfigError):
+            self.load(data)
 
     def test_expected_dupskips_loads_as_tuple(self) -> None:
         data = full_config()
@@ -575,6 +608,18 @@ class PartialConfigTests(ConfigCase):
         self.assertIsNone(cfg.comparators[0].config_sha256)
         self.assertEqual(cfg.comparators[0].theorem_names, ())
 
+    def test_partial_accepts_statement_sources_with_placeholder_digest(self) -> None:
+        data = self.partial_config()
+        data["statement_sources"] = [source_entry(sha256=PLACEHOLDER)]
+        cfg = self.load(data, partial=True)
+        self.assertEqual(len(cfg.statement_sources), 1)
+
+    def test_partial_refuses_a_bad_statement_source(self) -> None:
+        data = self.partial_config()
+        data["statement_sources"] = [source_entry(commit="nope")]
+        with self.assertRaises(audit_external.ConfigError):
+            self.load(data, partial=True)
+
     def test_minimal_partial_refused_when_full(self) -> None:
         with self.assertRaises(audit_external.ConfigError):
             self.load(self.partial_config())
@@ -815,13 +860,20 @@ class StdlibOnlyTests(unittest.TestCase):
 
     def test_scripts_import_only_stdlib(self) -> None:
         renderer = SCRIPTS / "render_audit_site.py"
+        sibling = (
+            SCRIPTS / "audit_sources.py"
+        )  # audit_external's one first-party import
         self.assertTrue(SCRIPT.is_file())
         self.assertTrue(renderer.is_file())
-        for path in (SCRIPT, renderer):
+        self.assertTrue(sibling.is_file())
+        stdlib = set(sys.stdlib_module_names)
+        for path in (renderer, sibling):
             with self.subTest(script=path.name):
-                self.assertLessEqual(
-                    self.imported_roots(path), set(sys.stdlib_module_names)
-                )
+                self.assertLessEqual(self.imported_roots(path), stdlib)
+        with self.subTest(script=SCRIPT.name):
+            self.assertLessEqual(
+                self.imported_roots(SCRIPT), stdlib | {"audit_sources"}
+            )
 
     def test_non_stdlib_import_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2285,6 +2337,141 @@ class FetchSrcTests(WorkspaceCase):
             self.assertRaisesRegex(audit_external.SetupError, "cannot start"),
         ):
             audit_external.fetch_src(self.ctx())
+
+
+class RealGitCase(unittest.TestCase):
+    """A real `git init` repo in a temp dir; the git environment is stripped for every call."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.upstream = self.tmp / "upstream"
+        self.run_dir = self.tmp / "run"
+        self.run_dir.mkdir()
+        self.env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in GIT_VARS and not k.startswith("GIT_")
+        }
+        self.env.update(
+            HOME=str(self.tmp),
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL="/dev/null",
+            GIT_AUTHOR_NAME="t",
+            GIT_AUTHOR_EMAIL="t@example.com",
+            GIT_COMMITTER_NAME="t",
+            GIT_COMMITTER_EMAIL="t@example.com",
+        )
+        self.git("init", "-q", "-b", "main", str(self.upstream), cwd=self.tmp)
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=cwd or self.upstream,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    def commit(self, rel: str, data: bytes) -> str:
+        path = self.upstream / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        self.git("add", "--", rel)
+        self.git("commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def source(self, commit: str, path: str) -> Any:
+        return audit_external.audit_sources.StatementSource(
+            repo=str(self.upstream),
+            commit=commit,
+            path=path,
+            sha256=None,
+            definitions=("def x",),
+            comparator="Beal",
+        )
+
+    def ctx(self, *sources: Any) -> Any:
+        cfg = dataclasses.replace(
+            audit_external.load_config(AUDIT_JSON),
+            sanity=None,
+            statement_sources=tuple(sources),
+        )
+        return audit_external.Ctx(
+            cfg=cfg,
+            run_dir=self.run_dir,
+            cache_root=self.tmp / "cache",
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            pins=None,
+            repo_root=REPO_ROOT,
+            elan_dir=self.tmp / "elan",
+            scope=False,
+        )
+
+
+class FetchSourcesTests(RealGitCase):
+    BLOB = "theorem x : True := trivial\r\n-- \u00e9\u2603\r\n".encode()
+
+    def test_no_sources_writes_nothing(self) -> None:
+        audit_external.fetch_sources(self.ctx())
+        self.assertFalse((self.run_dir / "sources").exists())
+
+    def test_blob_is_copied_byte_exact_from_a_subdirectory(self) -> None:
+        commit = self.commit("A/B.lean", self.BLOB)
+        audit_external.fetch_sources(self.ctx(self.source(commit, "A/B.lean")))
+        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), self.BLOB)
+
+    def test_a_file_at_the_repository_root_needs_no_subdirectory(self) -> None:
+        commit = self.commit("B.lean", self.BLOB)
+        audit_external.fetch_sources(self.ctx(self.source(commit, "B.lean")))
+        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), self.BLOB)
+
+    def test_invalid_utf8_is_copied_byte_exact_or_refused(self) -> None:
+        raw = b"\xff\xfe bad\n"
+        commit = self.commit("A/B.lean", raw)
+        ctx = self.ctx(self.source(commit, "A/B.lean"))
+        try:
+            audit_external.fetch_sources(ctx)
+        except audit_external.SetupError:
+            return
+        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), raw)
+
+    def test_each_source_has_its_own_clone_and_file(self) -> None:
+        first = self.commit("A/B.lean", b"one\n")
+        second = self.commit("C/D.lean", b"two\n")
+        audit_external.fetch_sources(
+            self.ctx(self.source(first, "A/B.lean"), self.source(second, "C/D.lean"))
+        )
+        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), b"one\n")
+        self.assertEqual((self.run_dir / "sources" / "1.lean").read_bytes(), b"two\n")
+
+    def test_a_missing_blob_is_a_setup_error_naming_index_and_path(self) -> None:
+        commit = self.commit("A/B.lean", self.BLOB)
+        ctx = self.ctx(self.source(commit, "A/Nope.lean"))
+        with self.assertRaisesRegex(audit_external.SetupError, r"source 0.*A/Nope"):
+            audit_external.fetch_sources(ctx)
+        self.assertFalse((self.run_dir / "sources" / "0.lean").exists())
+
+    def test_an_unknown_commit_is_a_setup_error_naming_the_source(self) -> None:
+        self.commit("A/B.lean", self.BLOB)
+        ctx = self.ctx(self.source("c" * 40, "A/B.lean"))
+        with self.assertRaisesRegex(audit_external.SetupError, r"source 0.*A/B.lean"):
+            audit_external.fetch_sources(ctx)
+
+
+class SetupStepsTests(unittest.TestCase):
+    def test_sources_are_fetched_right_after_src_and_before_challenges(self) -> None:
+        steps = audit_external._setup_steps()
+        names = [s.__name__ for s in steps]
+        self.assertEqual(names[:2], ["fetch_src", "fetch_sources"])
+        self.assertLess(names.index("fetch_sources"), names.index("copy_challenges"))
 
 
 class PristineTests(WorkspaceCase):
@@ -8260,6 +8447,53 @@ class PinsTests(PinsCase):
     def test_the_run_writes_no_results_json(self) -> None:
         self.pins()
         self.assertFalse((self.tmp / "run" / "results.json").exists())
+
+
+class PinsSourcesTests(PinsCase):
+    def with_sources(self) -> None:
+        self.config["statement_sources"] = [
+            source_entry(repo="https://github.com/o/n", sha256=PLACEHOLDER)
+        ]
+
+    def fake_fetch_sources(self, ctx: Any) -> None:
+        self.calls.append("fetch_sources")
+        (ctx.run_dir / "sources").mkdir()
+        (ctx.run_dir / "sources" / "0.lean").write_bytes(b"def x\r\n")
+
+    def test_prints_a_digest_line_per_source_after_the_challenge_lines(self) -> None:
+        self.with_sources()
+        with mock.patch.object(
+            audit_external, "fetch_sources", self.fake_fetch_sources
+        ):
+            rc, out, err = self.pins()
+        self.assertEqual(rc, 0, err)
+        lines = out.splitlines()
+        digest = hashlib.sha256(b"def x\r\n").hexdigest()
+        self.assertEqual(lines[-1], f"source 0 sha256 {digest}")
+        self.assertEqual(len(lines), 4)
+
+    def test_fetch_sources_runs_after_fetch_src_and_no_check_runs(self) -> None:
+        self.with_sources()
+        with (
+            mock.patch.object(audit_external, "fetch_sources", self.fake_fetch_sources),
+            mock.patch.object(audit_external, "check_c1") as c1,
+        ):
+            self.pins()
+        c1.assert_not_called()
+        self.assertEqual(self.calls, ["s0", "fetch", "fetch_sources"])
+
+    def test_a_failing_source_fetch_exits_3(self) -> None:
+        self.with_sources()
+        fail = mock.Mock(side_effect=audit_external.SetupError("source 0: boom"))
+        with mock.patch.object(audit_external, "fetch_sources", fail):
+            rc, _out, err = self.pins()
+        self.assertEqual(rc, 3)
+        self.assertIn("source 0: boom", err)
+
+    def test_no_sources_prints_no_source_line(self) -> None:
+        rc, out, _err = self.pins()
+        self.assertEqual(rc, 0)
+        self.assertNotIn("source ", out)
 
 
 class PinsDraftTests(PinsCase):

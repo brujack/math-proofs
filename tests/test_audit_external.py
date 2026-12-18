@@ -9287,6 +9287,7 @@ class MakeTargetTests(unittest.TestCase):
         """R9: the audit run uses the pins' constants and helpers, never the build."""
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
         used: set[str] = set()
+        qualified: set[int] = set()
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Attribute)
@@ -9294,8 +9295,23 @@ class MakeTargetTests(unittest.TestCase):
                 and node.value.id == "audit_toolchain"
             ):
                 used.add(node.attr)
+                qualified.add(id(node.value))
             elif isinstance(node, ast.ImportFrom) and node.module == "audit_toolchain":
                 used.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "audit_toolchain":
+                        self.assertIsNone(alias.asname, "no aliased import")
+        # getattr(audit_toolchain, ...), `x = audit_toolchain` and passing the module
+        # on would all hide a use from the attribute scan above.
+        bare = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name)
+            and node.id == "audit_toolchain"
+            and id(node) not in qualified
+        ]
+        self.assertEqual(bare, [])
         allowed = {"HEX40", "HEX64", "HTTPS_URL", "elan_name", "file_sha256"}
         self.assertLessEqual(used, allowed)
         self.assertTrue({"elan_name", "file_sha256"} <= used)

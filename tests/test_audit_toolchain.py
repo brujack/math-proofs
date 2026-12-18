@@ -739,6 +739,21 @@ class LinkManifestTests(unittest.TestCase):
         (self.tree / "prefix/lib/z").symlink_to("a.so.1.0")
         self.assertEqual(toolchain.verify_tree(self.tree), "prefix/lib/z: is a symlink")
 
+    def test_an_equivalent_spelling_of_the_target_is_refused(self) -> None:
+        (self.tree / "prefix/lib/d").mkdir()
+        (self.tree / "prefix/lib/x").symlink_to("z")
+        self.links = {**self.links, "prefix/lib/x": "z"}
+        self.write()
+        self.assertIsNone(toolchain.verify_tree(self.tree))
+        for spelling in ("./z", "d/../z", "z/", "../lib/z"):
+            (self.tree / "prefix/lib/x").unlink()
+            (self.tree / "prefix/lib/x").symlink_to(spelling)
+            with self.subTest(spelling=spelling):
+                self.assertEqual(
+                    toolchain.verify_tree(self.tree),
+                    f"prefix/lib/x: link target is {spelling}, manifest z",
+                )
+
     def test_a_missing_link_is_refused(self) -> None:
         (self.tree / "prefix/lib/a.so").unlink()
         self.assertEqual(toolchain.verify_tree(self.tree), "prefix/lib/a.so: missing")
@@ -769,6 +784,129 @@ class LinkManifestTests(unittest.TestCase):
         del doc["links"]
         (self.tree / "MANIFEST.json").write_text(json.dumps(doc), encoding="utf-8")
         self.assertEqual(toolchain.read_manifest(self.tree).links, {})
+
+
+class LinkResolutionTests(unittest.TestCase):
+    """Links are judged on disk: a lexically fine chain must still resolve inside the root."""
+
+    ROOT = "prefix/root"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.tree = self.tmp / "tree"
+        (self.tree / self.ROOT / "lib").mkdir(parents=True)
+        (self.tree / self.ROOT / "lib/libz.so.1.2.11").write_bytes(b"z")
+        (self.tree / "prefix/other").write_bytes(b"outside the root")
+        self.root = self.tree / self.ROOT
+
+    def links(self, links: dict[str, str]) -> None:
+        for rel, target in links.items():
+            (self.root / rel).symlink_to(target)
+
+    def manifest(self) -> dict[str, str]:
+        """Write the manifest a faithful build would write, but without write_manifest's
+        refusals, so verify_tree is tested on its own."""
+        files: dict[str, str] = {}
+        links: dict[str, str] = {}
+        for here, dirs, names in os.walk(self.tree / "prefix"):
+            for name in [*dirs, *names]:
+                path = Path(here) / name
+                rel = str(path.relative_to(self.tree))
+                if path.is_symlink():
+                    links[rel] = os.readlink(path)
+                elif path.is_file():
+                    files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+        doc = {"root": self.ROOT, "files": files, "links": links}
+        (self.tree / "MANIFEST.json").write_text(json.dumps(doc), encoding="utf-8")
+        return links
+
+    def verify(self) -> str | None:
+        self.manifest()
+        return toolchain.verify_tree(self.tree)
+
+    def test_legitimate_chains_and_directory_links_verify(self) -> None:
+        self.links(
+            {
+                "lib/libz.so": "libz.so.1",
+                "lib/libz.so.1": "libz.so.1.2.11",
+                "here": ".",
+                "sibling": "lib",
+                "lib/up-and-down": "../lib/libz.so.1.2.11",
+            }
+        )
+        self.assertIsNone(self.verify())
+
+    def test_the_reviewers_chain_is_refused_by_verify_tree(self) -> None:
+        deep = "/".join(["b"] * 12 + [".."] * 12) + "/etc/passwd"
+        self.links({"b": ".", "up": "b/..", "a": deep, "viaup": "up/other"})
+        problem = self.verify()
+        self.assertIsNotNone(problem)
+        self.assertRegex(problem or "", r"link target .* leaves the tree")
+
+    def test_each_escaping_link_is_refused_by_verify_tree(self) -> None:
+        deep = "/".join(["b"] * 12 + [".."] * 12) + "/etc/passwd"
+        for name, target in (("up", "b/.."), ("a", deep)):
+            self.links({"b": ".", name: target})
+            with self.subTest(name=name):
+                self.assertIn(f"{self.ROOT}/{name}: link target", self.verify() or "")
+                self.assertIn("leaves the tree", self.verify() or "")
+            for victim in self.root.iterdir():
+                if victim.is_symlink():
+                    victim.unlink()
+
+    def test_a_dangling_link_is_refused(self) -> None:
+        self.links({"gone": "lib/missing"})
+        self.assertIn("root/gone: link target lib/missing", self.verify() or "")
+
+    def test_a_link_loop_is_refused(self) -> None:
+        self.links({"loop-a": "loop-b", "loop-b": "loop-a"})
+        self.assertIn("link target", self.verify() or "")
+
+    def test_the_reviewers_chain_is_refused_by_write_manifest(self) -> None:
+        deep = "/".join(["b"] * 12 + [".."] * 12) + "/etc/passwd"
+        (self.tree / "prefix/other").unlink()
+        for name, target in (("up", "b/.."), ("a", deep)):
+            self.links({"b": ".", name: target})
+            with self.subTest(name=name):
+                with self.assertRaises(toolchain.ToolchainError) as ctx:
+                    toolchain.write_manifest(
+                        self.tree, self.ROOT, *self.facts_and_plan()
+                    )
+                self.assertRegex(str(ctx.exception), "link target .* leaves the tree")
+            for victim in self.root.iterdir():
+                if victim.is_symlink():
+                    victim.unlink()
+
+    def facts_and_plan(self) -> tuple[dict[str, Any], Any]:
+        plan = toolchain.Plan(
+            toolchain=V434,
+            version="4.34.1",
+            source=toolchain.SourcePins(
+                "https://example.com/lean4", "a" * 40, (), {}, None
+            ),
+            builder=toolchain.load_builder(TOOLS),
+            clones=(),
+            dockerfile=DOCKERFILE,
+            v4330_root=None,
+        )
+        facts = {
+            "root": self.ROOT,
+            "githash": "a" * 40,
+            "version": "version 4.34.1",
+            "checkouts": {},
+            "cargo_locks": {},
+            "packages_sha256": "2" * 64,
+        }
+        return facts, plan
+
+    def test_write_manifest_accepts_the_legitimate_chain(self) -> None:
+        self.links({"lib/libz.so": "libz.so.1", "lib/libz.so.1": "libz.so.1.2.11"})
+        self.links({"here": ".", "sibling": "lib"})
+        (self.tree / "prefix/other").unlink()
+        toolchain.write_manifest(self.tree, self.ROOT, *self.facts_and_plan())
+        self.assertIsNone(toolchain.verify_tree(self.tree))
 
 
 class VerifyTreeTests(unittest.TestCase):
@@ -1438,6 +1576,26 @@ class WriteManifestTests(HostCase):
         toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["v4330_manifest_sha256"], verified)
+
+    def test_v433_manifest_is_read_once_and_the_bytes_read_are_hashed(self) -> None:
+        (self.cache / "audit-tools").mkdir(exist_ok=True)
+        tree433 = toolchain.tree_dir(self.cache, V433)
+        (tree433 / "prefix/bin").mkdir(parents=True)
+        write_tree(tree433, {"prefix/bin/lean": b"x"})
+        genuine = (tree433 / "MANIFEST.json").read_bytes()
+        reads: list[Path] = []
+        original = toolchain._manifest_bytes
+
+        def swapping(tree: Path) -> bytes:
+            reads.append(tree)
+            return original(tree) if len(reads) == 1 else b"{}"
+
+        with mock.patch.object(toolchain, "_manifest_bytes", swapping):
+            plan = self.plan(V436)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(
+            plan.v4330_manifest_sha256, hashlib.sha256(genuine).hexdigest()
+        )
 
     def test_other_toolchains_carry_no_v433_hash(self) -> None:
         self.assertIsNone(self.plan(V434).v4330_manifest_sha256)

@@ -338,15 +338,25 @@ def _read_links(raw: Any, files: dict[str, Any], loc: str) -> dict[str, str]:
     return dict(raw)
 
 
+def _manifest_bytes(tree: Path) -> bytes:
+    return (tree / MANIFEST_NAME).read_bytes()
+
+
 def read_manifest(tree: Path) -> Manifest:
     """Read `<tree>/MANIFEST.json`: `root`, `files` (path -> sha256) and `links` (path -> target).
 
     This is the one reader of the format; the build writes the same keys, plus others
     this reader ignores.
     """
+    return _load_manifest(tree)[0]
+
+
+def _load_manifest(tree: Path) -> tuple[Manifest, str]:
+    """The parsed manifest and the SHA-256 of exactly the bytes that were parsed."""
     loc = f"{tree.name}/{MANIFEST_NAME}"
     try:
-        raw = json.loads((tree / MANIFEST_NAME).read_text(encoding="utf-8"))
+        data = _manifest_bytes(tree)
+        raw = json.loads(data)
     except (OSError, ValueError, RecursionError) as exc:
         raise ToolchainError(f"{loc}: cannot read: {exc}") from exc
     if not isinstance(raw, dict) or not _relative(raw.get("root")):
@@ -360,7 +370,8 @@ def read_manifest(tree: Path) -> Manifest:
         if not isinstance(digest, str) or not HEX64.fullmatch(digest):
             raise ToolchainError(f"{loc}: files: {rel}: sha256 is not 64 lowercase hex")
     links = _read_links(raw.get("links", {}), files, loc)
-    return Manifest(root=raw["root"], files=dict(files), links=links)
+    manifest = Manifest(root=raw["root"], files=dict(files), links=links)
+    return manifest, hashlib.sha256(data).hexdigest()
 
 
 def _digest(handle: BinaryIO) -> str:
@@ -446,10 +457,29 @@ def _unlisted(tree: Path, manifest: Manifest) -> str | None:
     return unreadable[0] if unreadable else None
 
 
+def link_problem(tree: Path, rel: str, target: str, root_rel: str) -> str | None:
+    """Why a link does not resolve inside the root on disk, or None if it does.
+
+    The lexical rule cannot see through a chain (`b -> .`, `up -> b/..`), so the link is
+    resolved for real: a dangling link, a loop and a landing outside the root all fail.
+    """
+    try:
+        real = os.path.realpath(tree / rel, strict=True)
+    except OSError:
+        return f"{rel}: link target {target} does not resolve"
+    root_real = os.path.realpath(tree / root_rel)
+    if os.path.commonpath([real, root_real]) != root_real:
+        return f"{rel}: link target {target} leaves the tree"
+    return None
+
+
 def _listed_difference(tree: Path, manifest: Manifest) -> str | None:
-    for rel in sorted(manifest.links):
+    for rel, target in sorted(manifest.links.items()):
         if not os.path.lexists(tree / rel):
             return f"{rel}: missing"
+        found = link_problem(tree, rel, target, manifest.root)
+        if found is not None:
+            return found
     for rel, expected in sorted(manifest.files.items()):
         path = tree / rel
         try:
@@ -467,13 +497,28 @@ def _listed_difference(tree: Path, manifest: Manifest) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class Verified:
+    """A tree check: the first difference (None if clean), and the manifest it was checked
+    against with the SHA-256 of the bytes parsed, so a caller never reads the file twice."""
+
+    problem: str | None
+    manifest: Manifest | None
+    manifest_sha256: str | None
+
+
+def verify(tree: Path) -> Verified:
+    try:
+        manifest, digest = _load_manifest(tree)
+    except ToolchainError as exc:
+        return Verified(str(exc), None, None)
+    problem = _unlisted(tree, manifest) or _listed_difference(tree, manifest)
+    return Verified(problem, manifest, digest)
+
+
 def verify_tree(tree: Path) -> str | None:
     """Re-hash a tree against its manifest; return the first difference, or None if clean."""
-    try:
-        manifest = read_manifest(tree)
-    except ToolchainError as exc:
-        return str(exc)
-    return _unlisted(tree, manifest) or _listed_difference(tree, manifest)
+    return verify(tree).problem
 
 
 def _require_v433_tree(cache_root: Path) -> tuple[Path, str]:
@@ -481,15 +526,17 @@ def _require_v433_tree(cache_root: Path) -> tuple[Path, str]:
     remedy = f"run make audit-toolchain TOOLCHAIN={V433}"
     if not tree.is_dir():
         raise ToolchainError(f"{V433}: no tree at {tree}; {remedy}")
-    problem = verify_tree(tree)
-    if problem is not None:
+    checked = verify(tree)
+    if checked.problem is not None:
         raise ToolchainError(
-            f"{V433}: tree differs from its manifest: {problem}; {remedy}"
+            f"{V433}: tree differs from its manifest: {checked.problem}; {remedy}"
         )
-    root = tree / read_manifest(tree).root
+    if checked.manifest is None or checked.manifest_sha256 is None:
+        raise ToolchainError(f"{V433}: no manifest was read; {remedy}")
+    root = tree / checked.manifest.root
     if not (root / "bin").is_dir():
         raise ToolchainError(f"{V433}: {root} has no bin/; {remedy}")
-    return root, file_sha256(tree / MANIFEST_NAME)
+    return root, checked.manifest_sha256
 
 
 def preflight(
@@ -715,6 +762,9 @@ def _manifest_entries(
                 target = os.readlink(path)
                 if _link_leaves(rel, target, root_rel):
                     raise ToolchainError(f"{rel}: link target {target} leaves the tree")
+                problem = link_problem(tree, rel, target, root_rel)
+                if problem is not None:
+                    raise ToolchainError(problem)
                 links[rel] = target
             elif stat.S_ISREG(mode):
                 files[rel] = hash_regular(path)

@@ -114,9 +114,10 @@ def _finish(plan: audit_toolchain.Plan, work: Path, final: Path) -> str:
     if not isinstance(root, str):
         raise BuildFailure("facts.json: root is missing or not a string")
     _untrusted(rw / PREFIX, stat.S_IFDIR, f"{PREFIX}/")
-    final.parent.mkdir(parents=True, exist_ok=True)
-    tree_tmp = Path(tempfile.mkdtemp(prefix=f"{final.name}.new-", dir=final.parent))
+    tree_tmp: Path | None = None
     try:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        tree_tmp = Path(tempfile.mkdtemp(prefix=f"{final.name}.new-", dir=final.parent))
         audit_toolchain.check_facts(plan, facts)
         shutil.move(rw / PREFIX, tree_tmp / PREFIX)
         digest = audit_toolchain.write_manifest(tree_tmp, root, facts, plan)
@@ -126,7 +127,8 @@ def _finish(plan: audit_toolchain.Plan, work: Path, final: Path) -> str:
     except OSError as exc:
         raise BuildFailure(f"install: {exc}") from exc
     finally:
-        shutil.rmtree(tree_tmp, ignore_errors=True)
+        if tree_tmp is not None:
+            shutil.rmtree(tree_tmp, ignore_errors=True)
     if leftover is not None:
         print(
             f"audit_toolchain: warning: the replaced tree could not be removed; "

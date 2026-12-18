@@ -230,6 +230,25 @@ class HostFailureTests(CliCase):
         self.assert_no_residue()
 
 
+class InstallPreparationTests(CliCase):
+    def test_a_temp_dir_failure_after_docker_is_an_install_failure(self) -> None:
+        real = tempfile.mkdtemp
+        calls: list[str] = []
+
+        def second_fails(*args: Any, **kwargs: Any) -> str:
+            calls.append("mkdtemp")
+            if len(calls) == 2:
+                raise OSError(28, "No space left on device")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(cli.tempfile, "mkdtemp", second_fails):
+            rc, _, err = self.build()
+        self.assertEqual(rc, 1)
+        self.assertIn("install: ", err)
+        self.assertIn("No space left", err)
+        self.assert_no_residue()
+
+
 class CleanupTests(CliCase):
     def unstick(self) -> None:
         for stuck in self.lean_src.glob("work/*/rw/stuck"):

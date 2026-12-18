@@ -28,6 +28,7 @@ scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (mak
 audits/                reviewed inputs of external proof audits: <family>/audit.json, Sanity.lean and the targets files; tools.json and patches/
 scripts/audit_external.py  the external-proof audit tool (make audit); scripts/render_audit_site.py renders and publishes the audit site (make audit-site)
 scripts/audit_sources.py  C14's pure statement-source rules (block cut, comparison, source validation), stdlib only
+scripts/audit_toolchain.py  the source-toolchain builder's pins, manifest and tree check (stdlib, no first-party import); scripts/audit_toolchain_cli.py runs the build (make audit-toolchain), the only caller of docker; scripts/audit_toolchain_inner.py runs inside the container; audits/toolchain/Dockerfile is the pinned image
 scripts/templates/     project.yml, the per-project workflow template
 .github/actions/       install-elan, the shared elan install step
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
@@ -61,6 +62,7 @@ make audit-pins      # S0, fetch and closure only: FAMILY=<family>
 make audit-record    # record a finished run into docs/audits/: RUN=<run directory>
 make audit-site      # publish the audit site to gh-pages from origin/master
 make audit-prune     # keep the newest three run directories per family
+make audit-toolchain # build Lean and the C12 kernels from pinned source in Docker: TOOLCHAIN=<toolchain>; v4.33.0 before v4.36.0; trees under ~/.cache/math-proofs/audit-tools/lean-src/
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs (.NOTPARALLEL)
 ```
 

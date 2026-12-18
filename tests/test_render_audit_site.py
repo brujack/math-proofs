@@ -412,6 +412,114 @@ class RenderTests(unittest.TestCase):
         self.assertIn("unreadable", page)
 
 
+C14_ENTRY = {
+    "repo": "https://github.com/o/n",
+    "commit": "f" * 40,
+    "path": "a/B.lean",
+    "committer": "Someone",
+    "committed": "2025-08-29",
+    "audited_committed": "2026-01-01",
+}
+C14_DETAIL = "statement text identical to o/n @ ffffffff (1 declarations)"
+C14_URL = f"https://github.com/o/n/blob/{'f' * 40}/a/B.lean"
+
+
+def c14_doc(
+    status: str = "pass", detail: str = C14_DETAIL, **entry: Any
+) -> dict[str, Any]:
+    doc = results()
+    doc["checks"].append(
+        check("C14", status, detail=detail, sources=[{**C14_ENTRY, **entry}])
+    )
+    return doc
+
+
+def render_with_source(doc: dict[str, Any], copy: bool = True) -> tuple[str, list[str]]:
+    """Render one run holding `sources/0.lean.txt`; return the page and the output file names."""
+    with tmpdir() as root:
+        audits, out = root / "audits", root / "out"
+        run = write_run(audits, doc)
+        if copy:
+            (run / "sources").mkdir()
+            (run / "sources" / "0.lean.txt").write_text("archived\n", "utf-8")
+        site.render(audits, out, READER)
+        page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        return page, sorted(p.name for p in (out / FAMILY).iterdir())
+
+
+class StatementSourceTests(unittest.TestCase):
+    def test_the_detail_and_both_links_are_shown(self) -> None:
+        page, names = render_with_source(c14_doc())
+        self.assertIn(esc_text(C14_DETAIL), page)
+        self.assertIn(f'href="{C14_URL}"', page)
+        archived = [n for n in names if n.endswith("0.lean.txt")]
+        self.assertEqual(len(archived), 1)
+        self.assertIn(f'href="{archived[0]}"', page)
+        self.assertIn("archived copy", page)
+
+    def test_a_failed_c14_shows_its_reason(self) -> None:
+        page, _ = render_with_source(
+            c14_doc("fail", detail="a/B.lean: sha256 mismatch")
+        )
+        self.assertIn("a/B.lean: sha256 mismatch", page)
+
+    def test_no_sources_shows_the_recorded_detail_only(self) -> None:
+        doc = results()
+        doc["checks"].append(
+            check("C14", detail="no independent statement source", sources=[])
+        )
+        page, _ = render_with_source(doc, copy=False)
+        self.assertIn("no independent statement source", page)
+        self.assertNotIn("github.com", page)
+
+    def test_a_run_without_c14_shows_no_statement_source_section(self) -> None:
+        page, _ = render_with_source(results(), copy=False)
+        self.assertNotIn("statement source", page.lower())
+
+    def test_a_credential_host_repo_is_not_linked(self) -> None:
+        page, _ = render_with_source(
+            c14_doc(repo="https://github.com@evil.example/o/n")
+        )
+        self.assertNotIn("evil.example/o/n/blob", page)
+        self.assertNotIn('<a href="https://github.com@', page)
+        self.assertIn("not linked", page)
+
+    def test_a_bad_commit_or_path_is_not_linked(self) -> None:
+        for field, value in (
+            ("commit", "main"),
+            ("path", "a/../B.lean"),
+            ("path", "/abs.lean"),
+            ("repo", "https://github.com/../n"),
+        ):
+            with self.subTest(field=field, value=value):
+                page, _ = render_with_source(c14_doc(**{field: value}))
+                self.assertNotIn("/blob/", page)
+                self.assertIn("not linked", page)
+
+    def test_hostile_text_is_escaped(self) -> None:
+        page, _ = render_with_source(c14_doc(detail=XSS, path=XSS))
+        self.assertNotIn(XSS, page)
+
+    def test_the_link_comes_from_the_run_not_the_current_config(self) -> None:
+        config = {**CONFIG, "statement_sources": [{**C14_ENTRY, "commit": "0" * 40}]}
+        reader = FakeReader(files={CONFIG_REL: config, "audits/tools.json": TOOLS})
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            write_run(audits, c14_doc())
+            site.render(audits, out, reader)
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        self.assertIn(C14_URL, page)
+        self.assertNotIn("0" * 40, page)
+
+    def test_a_missing_archived_copy_is_noted(self) -> None:
+        page, _ = render_with_source(c14_doc(), copy=False)
+        self.assertIn("archived copy missing", page)
+
+
+def esc_text(text: str) -> str:
+    return site.esc(text)
+
+
 class EscapeTests(unittest.TestCase):
     def hostile(self) -> dict[str, Any]:
         doc = results()

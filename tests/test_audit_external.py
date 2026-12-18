@@ -8196,6 +8196,114 @@ class RecordContentTests(RecordCase):
         self.assertEqual(details["C10"], f"dupskip_sha256 {DUPSKIP_SHA}")
 
 
+SOURCE_BYTES = b"theorem t : True := trivial\n"
+C14_FIELDS = {
+    "repo": "https://github.com/o/n",
+    "commit": "f" * 40,
+    "path": "a/B.lean",
+    "committer": "Someone",
+    "committed": "2025-08-29",
+    "audited_committed": "2026-01-01",
+}
+
+
+class RecordSourcesTests(RecordCase):
+    """C14: published unredacted, its sources re-hashed and archived as `.lean.txt` (R10)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        config_rel = f"audits/{FAMILY_ID}/audit.json"
+        config = json.loads(RECORD_FILES[config_rel])
+        config["statement_sources"] = [
+            {
+                "repo": C14_FIELDS["repo"],
+                "commit": C14_FIELDS["commit"],
+                "path": C14_FIELDS["path"],
+                "sha256": hashlib.sha256(SOURCE_BYTES).hexdigest(),
+                "definitions": ["theorem t"],
+                "comparator": "Beal",
+            }
+        ]
+        (self.repo / config_rel).write_text(json.dumps(config), "utf-8")
+        run_git(self.repo, "add", "--", config_rel)
+        run_git(self.repo, "commit", "-q", "-m", "sources")
+        run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc["inputs"][config_rel] = self.blob(config_rel)
+        self.source_bytes = SOURCE_BYTES
+        self.doc["checks"].append(
+            {
+                "id": "C14",
+                "name": "independent statement source",
+                "status": "pass",
+                "seconds": 1.0,
+                "peak_rss_kb": None,
+                "counts": {},
+                "log": "",
+                "detail": "statement text identical to o/n @ ffffffff",
+                "reason": "",
+                "sources": [dict(C14_FIELDS)],
+            }
+        )
+        for check in self.doc["checks"]:
+            check.setdefault("sources", None)
+        self.doc["checks"][0]["sources"] = [dict(C14_FIELDS)]
+
+    def stage(self) -> Path:
+        run = super().stage()
+        (run / "sources").mkdir(exist_ok=True)
+        (run / "sources" / "0.lean").write_bytes(self.source_bytes)
+        return run
+
+    def test_the_source_is_archived_as_a_lean_txt_copy(self) -> None:
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        copy_ = self.target / "sources" / "0.lean.txt"
+        self.assertEqual(copy_.read_bytes(), SOURCE_BYTES)
+        self.assertEqual(sorted(self.target.glob("sources/*")), [copy_])
+
+    def test_c14_detail_and_sources_are_published(self) -> None:
+        self.record()
+        c14 = self.recorded_check("C14")
+        self.assertEqual(c14["detail"], "statement text identical to o/n @ ffffffff")
+        self.assertEqual(c14["sources"], [C14_FIELDS])
+        self.assertIsNone(c14["log"])
+
+    def test_sources_are_dropped_from_every_other_check(self) -> None:
+        self.record()
+        for check in self.recorded_doc()["checks"]:
+            if check["id"] != "C14":
+                with self.subTest(cid=check["id"]):
+                    self.assertIsNone(check["sources"])
+
+    def test_a_tampered_source_refuses_the_record_naming_the_file(self) -> None:
+        self.source_bytes = b"theorem t : False := sorry\n"
+        self.assert_refused("sources/0.lean")
+
+    def test_a_missing_source_refuses_the_record(self) -> None:
+        before = tree_files(self.repo)
+        stage = self.stage()
+        (stage / "sources" / "0.lean").unlink()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = audit_external.record(stage, self.repo, self.cache)
+        self.assertEqual(rc, 1)
+        self.assertIn("0.lean", err.getvalue())
+        self.assertEqual(tree_files(self.repo), before)
+
+    def test_a_run_without_sources_records_without_a_sources_directory(self) -> None:
+        # the run's own config has no statement_sources: C14 passes with none
+        self.doc["checks"][-1]["sources"] = []
+        config_rel = f"audits/{FAMILY_ID}/audit.json"
+        (self.repo / config_rel).write_text(RECORD_FILES[config_rel], "utf-8")
+        run_git(self.repo, "add", "--", config_rel)
+        run_git(self.repo, "commit", "-q", "-m", "none")
+        run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc["inputs"][config_rel] = self.blob(config_rel)
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "sources").exists())
+
+
 class RecordCapTests(RecordCase):
     CAP = 1 << 20
 

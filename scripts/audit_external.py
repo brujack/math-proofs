@@ -4055,6 +4055,7 @@ RECORD_PUBLIC = (
     "C2",
     "C3",
     "C4",
+    "C14",
 )  # the only `detail` and `reason` published
 RECORD_LOGGED = ("S0", "C1", "C2", "C3", "C4", "C6", "C12", "C13")  # the only logs
 RECORD_FINAL = ("pass", "fail", "error")
@@ -4371,9 +4372,14 @@ def _manifest_summary(run_dir: Path) -> dict[str, Any] | None:
 
 
 def _redact_check(check: dict[str, Any]) -> dict[str, Any]:
-    """Only S0 and C1 to C4 publish text; every other check gets `<id>: <status>`."""
+    """Only S0, C1 to C4 and C14 publish text; every other check gets `<id>: <status>`.
+
+    `sources` (the link fields of C14's entries) is kept for C14 alone.
+    """
     out = dict(check)
     cid = check.get("id")
+    if cid != "C14":
+        out["sources"] = None
     if cid not in RECORD_PUBLIC:
         code = f"{cid}: {check.get('status')}"
         out["detail"] = code
@@ -4392,9 +4398,45 @@ def _record_results(run_dir: Path, doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _record_into(tmp: Path, run_dir: Path, doc: dict[str, Any]) -> None:
+def _verified_sources(
+    run_dir: Path, doc: dict[str, Any], repo: Path
+) -> list[tuple[int, bytes]]:
+    """Each `sources/<i>.lean`, re-hashed against the attested config's `sha256` (R10).
+
+    `_refuse_unreviewed` has already shown the run's `audit.json` blob equals
+    `origin/master`'s, so reading it there is reading what the run attested.
+    """
+    config = _origin_json(repo, f"audits/{doc.get('family')}/audit.json")
+    entries = config.get("statement_sources")
+    found: list[tuple[int, bytes]] = []
+    for i, entry in enumerate(entries if isinstance(entries, list) else []):
+        rel = f"sources/{i}.lean"
+        data = _read_regular(run_dir / rel)
+        want = entry.get("sha256") if isinstance(entry, dict) else None
+        if hashlib.sha256(data).hexdigest() != want:
+            raise RecordRefused(f"{rel} does not hash to its sha256 in audit.json")
+        found.append((i, data))
+    return found
+
+
+def _record_sources(tmp: Path, sources: list[tuple[int, bytes]]) -> None:
+    """Archive each source as `sources/<i>.lean.txt`, so stage 1 sees no stray `.lean`."""
+    if not sources:
+        return
+    (tmp / "sources").mkdir()
+    for i, data in sources:
+        (tmp / "sources" / f"{i}.lean.txt").write_bytes(data)
+
+
+def _record_into(
+    tmp: Path,
+    run_dir: Path,
+    doc: dict[str, Any],
+    sources: list[tuple[int, bytes]],
+) -> None:
     pairs = _record_pairs(run_dir)
     _record_logs(tmp, run_dir, doc, pairs)
+    _record_sources(tmp, sources)
     hashes = _read_optional(run_dir / "exports.sha256")
     if hashes is not None:
         text = _scrub(hashes.decode("utf-8", errors="replace"), pairs)
@@ -4409,7 +4451,12 @@ def _set_modes(root: Path) -> None:
         path.chmod(0o755 if path.is_dir() else 0o644)
 
 
-def _record_copy(run_dir: Path, doc: dict[str, Any], target: Path) -> None:
+def _record_copy(
+    run_dir: Path,
+    doc: dict[str, Any],
+    target: Path,
+    sources: list[tuple[int, bytes]],
+) -> None:
     """Claim the target with `mkdir` (it fails if it exists), build inside, undo on error."""
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -4417,7 +4464,7 @@ def _record_copy(run_dir: Path, doc: dict[str, Any], target: Path) -> None:
     except FileExistsError as exc:
         raise RecordRefused(f"{target.name} exists; never overwritten") from exc
     try:
-        _record_into(target, run_dir, doc)
+        _record_into(target, run_dir, doc, sources)
         _set_modes(target)
     except BaseException:
         shutil.rmtree(target)
@@ -4433,8 +4480,9 @@ def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
         doc = _load_results(run_dir)
         family = _own_run_family(doc, run_dir, cache_root)
         _refuse_unreviewed(doc, repo)
+        sources = _verified_sources(run_dir, doc, repo)
         target = _record_target(family, run_dir, repo)
-        _record_copy(run_dir, doc, target)
+        _record_copy(run_dir, doc, target, sources)
     except RecordRefused as exc:
         print(f"audit-record: refused: {exc}", file=sys.stderr)
         return 1

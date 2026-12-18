@@ -64,6 +64,16 @@ def write_exec(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+def make_job(version: str = "4.36.0", targets: tuple[str, ...] = ("nanoda", "con-ron")):
+    return inner.Job(
+        toolchain=f"leanprover/lean4:v{version}",
+        version=version,
+        commit=COMMIT,
+        targets=targets,
+        jobs=7,
+    )
+
+
 class FakeToolCase(unittest.TestCase):
     """A temp HOME and work tree, and a first-on-PATH directory of fake executables."""
 
@@ -264,7 +274,68 @@ class BundleTests(FakeToolCase):
         write_exec(self.bin / "ldd", "#!/bin/sh\necho boom >&2\nexit 2\n")
         with self.assertRaises(inner.StepError) as cm:
             inner.bundle_libraries(self.root)
-        self.assertIn("bundle_libraries: exited 2", str(cm.exception))
+        message = str(cm.exception)
+        self.assertIn("bundle_libraries", message)
+        self.assertIn("exited 2", message)
+        self.assertIn(f"{self.root}/bin/app", message)
+        self.assertIn("boom", message)
+
+    def test_captured_failure_keeps_the_last_twenty_lines(self) -> None:
+        write_exec(
+            self.bin / "patchelf",
+            '#!/bin/sh\ni=1\nwhile [ $i -le 30 ]; do echo "reason line $i"; i=$((i+1)); done\nexit 1\n',
+        )
+        with self.assertRaises(inner.StepError) as cm:
+            inner.bundle_libraries(self.root)
+        lines = str(cm.exception).splitlines()
+        self.assertIn("exited 1", lines[0])
+        self.assertEqual(lines[1:], [f"reason line {i}" for i in range(11, 31)])
+
+    def test_statically_linked_notice_is_left_alone(self) -> None:
+        self.ldd("libInit.so", "statically linked")
+        inner.bundle_libraries(self.root)
+        self.assertFalse(any("libInit.so" in a for a in self.patch_calls()))
+
+    def test_symlinked_elf_is_not_patched(self) -> None:
+        (self.root / "bin" / "app-link").symlink_to("app")
+        self.ldd("app-link", "libc.so.6 => /lib/libc.so.6 (0x9)")
+        inner.bundle_libraries(self.root)
+        self.assertFalse(any("app-link" in a for a in self.patch_calls()))
+
+    def test_same_name_with_different_bytes_fails(self) -> None:
+        other = self.tmp / "sys2"
+        other.mkdir()
+        (other / "libfoo.so.1").write_bytes(ELF + b"different")
+        self.ldd("libleanshared.so", f"libfoo.so.1 => {other}/libfoo.so.1 (0x6)")
+        with self.assertRaises(inner.StepError) as cm:
+            inner.bundle_libraries(self.root)
+        self.assertIn("libfoo.so.1", str(cm.exception))
+        self.assertIn("differs", str(cm.exception))
+
+    def test_same_name_with_identical_bytes_is_shared(self) -> None:
+        other = self.tmp / "sys2"
+        other.mkdir()
+        (other / "libfoo.so.1").write_bytes(ELF)
+        self.ldd("libleanshared.so", f"libfoo.so.1 => {other}/libfoo.so.1 (0x6)")
+        inner.bundle_libraries(self.root)
+        self.assertTrue((self.root / "lib" / "bundled" / "libfoo.so.1").is_file())
+
+    def test_sibling_directory_with_the_root_as_prefix_is_outside(self) -> None:
+        sibling = self.work / "prefix2"
+        sibling.mkdir()
+        (sibling / "libz.so.1").write_bytes(ELF)
+        self.ldd("app", f"libz.so.1 => {sibling}/libz.so.1 (0x1)")
+        inner.bundle_libraries(self.root)
+        self.assertTrue((self.root / "lib" / "bundled" / "libz.so.1").is_file())
+
+    def test_root_reached_through_a_symlink_still_counts_its_own_libraries(
+        self,
+    ) -> None:
+        link = self.tmp / "link"
+        link.symlink_to(self.root)
+        self.ldd("libleanshared.so", f"libInit.so => {link}/lib/lean/libInit.so (0x5)")
+        inner.bundle_libraries(link)
+        self.assertFalse((self.root / "lib" / "bundled" / "libInit.so").exists())
 
     def test_static_elf_is_left_alone(self) -> None:
         (self.ldd_dir / "libInit.so").unlink()
@@ -282,13 +353,7 @@ class BuildTests(FakeToolCase):
     def job(
         self, version: str = "4.36.0", targets: tuple[str, ...] = ("nanoda", "con-ron")
     ):
-        return inner.Job(
-            toolchain=f"leanprover/lean4:v{version}",
-            version=version,
-            commit=COMMIT,
-            targets=targets,
-            jobs=7,
-        )
+        return make_job(version, targets)
 
     def cmake_line(self) -> str:
         return (
@@ -393,6 +458,21 @@ class BuildTests(FakeToolCase):
             inner.build(self.job(), self.layout)
         self.assertTrue(str(cm.exception).startswith("build_leantar: "))
 
+    def test_git_directory_contents_are_not_scanned(self) -> None:
+        (self.inp / "lean4" / ".git").mkdir()
+        (self.inp / "lean4" / ".git" / "Cargo.lock").write_text("x", encoding="utf-8")
+        inner.build(self.job("4.33.0", ()), self.layout)
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        self.assertEqual(facts["cargo_locks"], {})
+
+    def test_build_children_never_see_git_variables(self) -> None:
+        write_exec(self.bin / "cargo", LOGGER + 'env > "$FAKE_LOG.env"\n')
+        with mock.patch.dict(os.environ, {"GIT_DIR": "x", "GIT_INDEX_FILE": "y"}):
+            inner.build(self.job("4.33.0", ()), self.layout)
+        text = Path(f"{self.log}.env").read_text(encoding="utf-8")
+        self.assertNotIn("GIT_DIR", text)
+        self.assertNotIn("GIT_INDEX_FILE", text)
+
     def test_facts_json(self) -> None:
         (self.inp / "lean4" / ".git").mkdir()
         (self.inp / "leangz" / "Cargo.lock").write_text("lock", encoding="utf-8")
@@ -414,23 +494,61 @@ class BuildTests(FakeToolCase):
 
 
 class FetchAndMainTests(FakeToolCase):
-    def test_fetch_runs_cargo_fetch_only_in_present_clones(self) -> None:
-        for name in ("nanoda", "leangz", "lean4"):
-            (self.work / "src" / name).mkdir(parents=True)
-        inner.fetch(self.layout)
-        rows = self.calls()
+    def make_clones(self, *names: str) -> None:
+        for name in names:
+            (self.inp / name).mkdir(parents=True)
+            (self.inp / name / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+
+    def test_fetch_reads_host_clones_under_in(self) -> None:
+        self.make_clones("leangz", "lean4")
+        inner.fetch(make_job("4.33.0", ()), self.layout)
         self.assertEqual(
-            sorted((Path(c).name, a) for _, c, _, a in rows),
-            [("leangz", "fetch --locked"), ("nanoda", "fetch --locked")],
+            [(n, a) for n, _, _, a in self.calls()],
+            [("cargo", f"fetch --locked --manifest-path {self.inp}/leangz/Cargo.toml")],
         )
-        self.assertTrue(all(n == "cargo" for n, _, _, _ in rows))
+        self.assertFalse((self.work / "src").exists())
+
+    def test_fetch_for_v4360_adds_nanoda_and_con_ron(self) -> None:
+        self.make_clones("leangz", "nanoda", "con-ron")
+        inner.fetch(make_job("4.36.0"), self.layout)
+        self.assertEqual(
+            [a.rsplit(" ", 1)[1] for _, _, _, a in self.calls()],
+            [f"{self.inp}/{n}/Cargo.toml" for n in ("leangz", "nanoda", "con-ron")],
+        )
+
+    def test_fetch_missing_leangz_fails(self) -> None:
+        with self.assertRaises(inner.StepError) as cm:
+            inner.fetch(make_job("4.33.0", ()), self.layout)
+        self.assertIn("fetch", str(cm.exception))
+        self.assertIn("leangz", str(cm.exception))
+        self.assertEqual(self.calls(), [])
+
+    def test_fetch_missing_nanoda_fails_for_v4360_only(self) -> None:
+        self.make_clones("leangz")
+        inner.fetch(make_job("4.34.1", ()), self.layout)
+        with self.assertRaises(inner.StepError) as cm:
+            inner.fetch(make_job("4.36.0"), self.layout)
+        self.assertIn("nanoda", str(cm.exception))
 
     def test_fetch_failure_names_the_step(self) -> None:
-        (self.work / "src" / "nanoda").mkdir(parents=True)
+        self.make_clones("leangz")
         write_exec(self.bin / "cargo", "#!/bin/sh\nexit 4\n")
         with self.assertRaises(inner.StepError) as cm:
-            inner.fetch(self.layout)
+            inner.fetch(make_job("4.33.0", ()), self.layout)
         self.assertEqual(str(cm.exception), "fetch: exited 4")
+
+    def test_fetch_env_has_cargo_home_and_no_git_variables(self) -> None:
+        self.make_clones("leangz")
+        write_exec(self.bin / "cargo", LOGGER + 'env > "$FAKE_LOG.env"\n')
+        git_vars = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+        with mock.patch.dict(os.environ, dict.fromkeys(git_vars, "x")):
+            inner.fetch(make_job("4.33.0", ()), self.layout)
+        names = {
+            line.split("=", 1)[0]
+            for line in Path(f"{self.log}.env").read_text(encoding="utf-8").splitlines()
+        }
+        self.assertIn("CARGO_HOME", names)
+        self.assertEqual(names & set(git_vars), set())
 
     def write_job(self, **overrides: object) -> Path:
         job = {
@@ -447,7 +565,7 @@ class FetchAndMainTests(FakeToolCase):
         return path
 
     def test_main_fetch_mode(self) -> None:
-        (self.work / "src" / "leangz").mkdir(parents=True)
+        self.make_clones("leangz")
         self.assertEqual(inner.main(["fetch", str(self.write_job())], self.layout), 0)
         self.assertEqual(len(self.calls()), 1)
 

@@ -13,6 +13,7 @@ raises `StepError("<step>: exited <rc>")` so the host log names the step that fa
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import json
 import os
@@ -35,9 +36,11 @@ GLIBC = frozenset(
 )
 ELF_MAGIC = b"\x7fELF"
 LEAN_CLONE = "lean4"
-CARGO_CLONES = ("nanoda", "con-ron", "leangz")
+FETCH_ALWAYS = ("leangz",)
+FETCH_FOR_CON_RON = ("nanoda", "con-ron")
+TAIL_LINES = 20
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
-NOT_DYNAMIC = "not a dynamic executable"
+NOT_DYNAMIC = ("not a dynamic executable", "statically linked")
 CON_LECHE_VERSION = "4.36.0"
 LEAN4EXPORT_VERSION = "4.34.1"
 
@@ -103,6 +106,12 @@ def clean_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in GIT_VARS}
 
 
+def tail(text: str) -> str:
+    """The last TAIL_LINES lines of captured output, for an error message."""
+    lines = text.strip().splitlines()[-TAIL_LINES:]
+    return "\n".join(lines)
+
+
 def run(
     step: str,
     argv: list[str],
@@ -127,9 +136,11 @@ def run(
         )
     except OSError as exc:
         raise StepError(f"{step}: cannot run {argv[0]}: {exc}") from exc
+    output = done.stdout or ""
     if done.returncode != 0:
-        raise StepError(f"{step}: exited {done.returncode}")
-    return done.stdout or ""
+        detail = f"\n{tail(output)}" if capture and output.strip() else ""
+        raise StepError(f"{step}: exited {done.returncode}{detail}")
+    return output
 
 
 def parse_ldd(text: str) -> list[tuple[str, str | None]]:
@@ -271,10 +282,12 @@ def ldd_text(elf: Path) -> str | None:
         )
     except OSError as exc:
         raise StepError(f"bundle_libraries: cannot run ldd: {exc}") from exc
-    if NOT_DYNAMIC in done.stdout:
+    if any(notice in done.stdout for notice in NOT_DYNAMIC):
         return None
     if done.returncode != 0:
-        raise StepError(f"bundle_libraries: exited {done.returncode}")
+        raise StepError(
+            f"bundle_libraries: ldd {elf} exited {done.returncode}\n{tail(done.stdout)}"
+        )
     return done.stdout
 
 
@@ -290,18 +303,25 @@ def ldd_closure(root: Path) -> dict[Path, list[tuple[str, str | None]]]:
 
 def bundle_round(root: Path, bundled: Path) -> bool:
     """Copy each outside library needed by an ELF under root; True when any was new."""
-    root_prefix = str(root.resolve()) + os.sep
+    root_prefix = os.path.realpath(root) + os.sep
     added = False
     for elf, libs in ldd_closure(root).items():
         for name, path in libs:
             if path is None:
                 raise StepError(f"bundle_libraries: {elf}: {name} not found")
-            if name in GLIBC or os.path.abspath(path).startswith(root_prefix):
+            if name in GLIBC or os.path.realpath(path).startswith(root_prefix):
                 continue
-            if not (bundled / name).exists():
-                bundled.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, bundled / name)
-                added = True
+            target = bundled / name
+            if target.exists():
+                if not filecmp.cmp(path, target, shallow=False):
+                    raise StepError(
+                        f"bundle_libraries: {name} resolves to {path}, which differs "
+                        f"from the bundled {target}"
+                    )
+                continue
+            bundled.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+            added = True
     return added
 
 
@@ -374,14 +394,26 @@ def facts(layout: Layout, root: Path) -> None:
     )
 
 
-def fetch(layout: Layout) -> None:
-    """`cargo fetch --locked` into /work/cargo for each Rust clone that is present."""
+def fetch(job: Job, layout: Layout) -> None:
+    """`cargo fetch --locked` against the read-only host clones under /in, into /work/cargo.
+
+    leangz is always fetched; nanoda and con-ron only for the toolchain that builds them.
+    A missing clone fails here, before the offline build could.
+    """
     env = clean_env()
     env["CARGO_HOME"] = str(layout.work / "cargo")
-    for name in CARGO_CLONES:
-        source = layout.src / name
-        if source.is_dir():
-            run("fetch", ["cargo", "fetch", "--locked"], cwd=source, env=env)
+    names = FETCH_ALWAYS + (
+        FETCH_FOR_CON_RON if job.version == CON_LECHE_VERSION else ()
+    )
+    for name in names:
+        manifest = layout.inp / name / "Cargo.toml"
+        if not manifest.is_file():
+            raise StepError(f"fetch: {manifest} is missing")
+        run(
+            "fetch",
+            ["cargo", "fetch", "--locked", "--manifest-path", str(manifest)],
+            env=env,
+        )
 
 
 def build(job: Job, layout: Layout) -> None:
@@ -406,7 +438,7 @@ def main(argv: list[str], layout: Layout = DEFAULT_LAYOUT) -> int:
     try:
         job = load_job(Path(argv[1]))
         if argv[0] == "fetch":
-            fetch(layout)
+            fetch(job, layout)
         else:
             build(job, layout)
     except StepError as exc:

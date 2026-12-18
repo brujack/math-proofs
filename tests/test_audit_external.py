@@ -53,6 +53,7 @@ spec.loader.exec_module(render_audit_site)
 
 BEAL_INPUTS = {
     "scripts/audit_external.py",
+    "scripts/audit_sources.py",
     "audits/beal-385/audit.json",
     "audits/beal-385/Sanity.lean",
     "audits/beal-385/Beal.targets.txt",
@@ -828,6 +829,16 @@ class MainTests(unittest.TestCase):
             bad = Path(tmp) / "audit.json"
             bad.write_text(json.dumps({"family": "x"}), encoding="utf-8")
             rc, err = self.run_main(["--config", str(bad)])
+        self.assertEqual(rc, 2)
+        self.assertIn("audit_external:", err)
+
+    def test_main_returns_2_on_a_refused_statement_source(self) -> None:
+        data = full_config()
+        data["statement_sources"] = [source_entry(repo="https://example.com/x")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "audit.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            rc, err = self.run_main(["--config", str(path)])
         self.assertEqual(rc, 2)
         self.assertIn("audit_external:", err)
 
@@ -2433,15 +2444,49 @@ class FetchSourcesTests(RealGitCase):
         audit_external.fetch_sources(self.ctx(self.source(commit, "B.lean")))
         self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), self.BLOB)
 
-    def test_invalid_utf8_is_copied_byte_exact_or_refused(self) -> None:
-        raw = b"\xff\xfe bad\n"
-        commit = self.commit("A/B.lean", raw)
+    def test_truncated_utf8_is_refused_and_leaves_no_file(self) -> None:
+        commit = self.commit("A/B.lean", b"x \xf0\x9f\x98\n")
         ctx = self.ctx(self.source(commit, "A/B.lean"))
-        try:
+        with self.assertRaises(audit_external.SetupError):
             audit_external.fetch_sources(ctx)
-        except audit_external.SetupError:
-            return
-        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), raw)
+        self.assertFalse((self.run_dir / "sources" / "0.lean").exists())
+
+    def test_a_symlink_path_is_refused_and_leaves_no_file(self) -> None:
+        self.commit("A/Real.lean", self.BLOB)
+        (self.upstream / "A" / "B.lean").symlink_to("Real.lean")
+        self.git("add", "--", "A/B.lean")
+        self.git("commit", "-q", "-m", "link")
+        commit = self.git("rev-parse", "HEAD")
+        ctx = self.ctx(self.source(commit, "A/B.lean"))
+        with self.assertRaisesRegex(audit_external.SetupError, "regular file"):
+            audit_external.fetch_sources(ctx)
+        self.assertFalse((self.run_dir / "sources" / "0.lean").exists())
+
+    def test_an_executable_blob_is_copied(self) -> None:
+        self.commit("A/B.lean", self.BLOB)
+        self.git("update-index", "--chmod=+x", "A/B.lean")
+        self.git("commit", "-q", "-m", "chmod")
+        commit = self.git("rev-parse", "HEAD")
+        audit_external.fetch_sources(self.ctx(self.source(commit, "A/B.lean")))
+        self.assertEqual((self.run_dir / "sources" / "0.lean").read_bytes(), self.BLOB)
+
+    def test_a_blob_id_mismatch_is_refused_and_leaves_no_file(self) -> None:
+        commit = self.commit("A/B.lean", self.BLOB)
+        real_git = audit_external._git
+
+        def lying_git(dest: Path, *args: str, judged: bool = False) -> Any:
+            proc = real_git(dest, *args, judged=judged)
+            if args[:1] == ("rev-parse",) and args[1:2] != ("HEAD",):
+                return dataclasses.replace(proc, out="0" * 40 + "\n")
+            return proc
+
+        ctx = self.ctx(self.source(commit, "A/B.lean"))
+        with (
+            mock.patch.object(audit_external, "_git", lying_git),
+            self.assertRaisesRegex(audit_external.SetupError, "blob id"),
+        ):
+            audit_external.fetch_sources(ctx)
+        self.assertFalse((self.run_dir / "sources" / "0.lean").exists())
 
     def test_each_source_has_its_own_clone_and_file(self) -> None:
         first = self.commit("A/B.lean", b"one\n")
@@ -7145,6 +7190,7 @@ CLEAN_ENV = {
 }
 RECORD_INPUTS = (
     "scripts/audit_external.py",
+    "scripts/audit_sources.py",
     f"audits/{FAMILY_ID}/audit.json",
     f"audits/{FAMILY_ID}/Sanity.lean",
     f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -7997,6 +8043,7 @@ class RecordC12Tests(RecordCase):
 class RecordRequiredInputTests(RecordCase):
     REQUIRED = (
         "scripts/audit_external.py",
+        "scripts/audit_sources.py",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",
         f"audits/{FAMILY_ID}/Beal.targets.txt",

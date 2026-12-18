@@ -1411,15 +1411,21 @@ def fetch_src(ctx: Ctx) -> None:
 def _source_blob(clone: Path, src: audit_sources.StatementSource) -> bytes:
     """The committed blob of `src`, byte for byte.
 
-    `_git` returns decoded text, so the blob is trusted only when its re-encoding has the
-    size git reports: invalid UTF-8 (replaced) or a truncated capture changes the length.
+    `_git` returns decoded text, so invalid UTF-8 would come back replaced. The copied
+    bytes are therefore trusted only when their git blob id equals the one git reports
+    for `<commit>:<path>`, and only for a regular file (a symlink would yield its target).
     """
     spec = f"{src.commit}:{src.path}"
-    expected = _git(clone, "cat-file", "-s", spec, judged=True).out.strip()
+    listing = _git(clone, "ls-tree", src.commit, "--", src.path, judged=True).out
+    entries = [line for line in listing.split("\n") if line]
+    meta = entries[0].split("\t", 1)[0].split() if len(entries) == 1 else []
+    if len(meta) != 3 or meta[0] not in ("100644", "100755") or meta[1] != "blob":
+        raise SetupError(f"{spec}: not a regular file in the commit")
+    expected = _git(clone, "rev-parse", spec, judged=True).out.strip()
     proc = _git(clone, "cat-file", "blob", spec, judged=True)
     data = proc.out.encode("utf-8")
-    if proc.truncated_bytes or str(len(data)) != expected:
-        raise SetupError(f"{spec}: blob is not valid UTF-8 text or was truncated")
+    if proc.truncated_bytes or _git_blob_sha(data) != expected:
+        raise SetupError(f"{spec}: copied bytes do not match blob id {expected}")
     return data
 
 
@@ -3279,6 +3285,7 @@ EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3}
 SIX_HOURS = 6 * 3600.0
 MIN_TIMEOUT = 60.0
 SCRIPT_REL = "scripts/audit_external.py"
+SOURCES_REL = "scripts/audit_sources.py"
 
 
 def plan_checks(requested: set[str] | None) -> list[str]:
@@ -3408,7 +3415,7 @@ def freeze_inputs(ctx: Ctx) -> None:
 
 def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     cfg = ctx.cfg
-    rels = [SCRIPT_REL, config_rel, "audits/tools.json"]
+    rels = [SCRIPT_REL, SOURCES_REL, config_rel, "audits/tools.json"]
     if cfg.sanity is not None:
         rels.append(cfg.sanity)
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
@@ -4052,7 +4059,7 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
     family = doc.get("family")
     config_rel = f"audits/{family}/audit.json"
     config = _origin_json(repo, config_rel)
-    required = [SCRIPT_REL, config_rel, "audits/tools.json"]
+    required = [SCRIPT_REL, SOURCES_REL, config_rel, "audits/tools.json"]
     if isinstance(config.get("sanity"), str):
         required.append(config["sanity"])
     comparators = config.get("comparators")

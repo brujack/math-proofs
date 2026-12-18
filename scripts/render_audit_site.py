@@ -37,6 +37,7 @@ GIT_KEEP = (
 )
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
 SCRIPT_REL = "scripts/audit_external.py"
+SOURCES_REL = "scripts/audit_sources.py"
 TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
@@ -142,7 +143,14 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     patches = _patch_inputs(tools, doc.get("toolchain"))
     if patches is None:
         return None
-    required = [SCRIPT_REL, config_rel, TOOLS_REL, *_config_inputs(config), *patches]
+    required = [
+        SCRIPT_REL,
+        SOURCES_REL,
+        config_rel,
+        TOOLS_REL,
+        *_config_inputs(config),
+        *patches,
+    ]
     return list(dict.fromkeys(required))
 
 

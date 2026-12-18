@@ -37,6 +37,7 @@ TOOLCHAIN = "leanprover/lean4:v4.34.1"
 CONFIG_REL = "audits/beal-385/audit.json"
 INPUTS = {
     "scripts/audit_external.py": "a" * 40,
+    "scripts/audit_sources.py": "9" * 40,
     CONFIG_REL: "b" * 40,
     "audits/tools.json": "c" * 40,
     "audits/beal-385/Sanity.lean": "d" * 40,
@@ -304,6 +305,10 @@ class RenderTests(unittest.TestCase):
         inputs = {k: v for k, v in INPUTS.items() if "Sanity" not in k}
         self.not_reviewed(results(inputs=inputs))
 
+    def test_the_sources_script_is_required(self) -> None:
+        inputs = {k: v for k, v in INPUTS.items() if not k.endswith("audit_sources.py")}
+        self.not_reviewed(results(inputs=inputs))
+
     def test_each_targets_file_is_required(self) -> None:
         inputs = {k: v for k, v in INPUTS.items() if "targets" not in k}
         self.not_reviewed(results(inputs=inputs))
@@ -320,7 +325,7 @@ class RenderTests(unittest.TestCase):
         inputs = {
             k: v
             for k, v in INPUTS.items()
-            if k.endswith(("external.py", "audit.json", "tools.json"))
+            if k.endswith(("external.py", "sources.py", "audit.json", "tools.json"))
         }
         _, page, _ = render_one(
             results(inputs=inputs), reader=FakeReader(inputs, files)

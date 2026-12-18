@@ -250,3 +250,12 @@ Stopped: reviewer recommended stopping in round 1
 
 - V1: no evidence recorded
 - V2: no evidence recorded
+
+## Post-merge verification (2026-12-18)
+
+- **V1.** Full `make audit FAMILY=beal-385` from master at `1a85f88`, run `20261218T175746Z` (17:57:46Z to 21:55:42Z, recorded in `docs/audits/beal-385/runs/20261218T175746Z/`): verdict `pass`, tree clean, S0 and C1 to C14 all `pass`. C14 `pass` with detail `statement text identical to google-deepmind/formal-conjectures @ a14440d1 (2 declarations), committed 2025-08-29 by GitHub, before the audited commit (2026-12-15)`, exactly the V1 text. The published-page half is checked after this record merges and `make audit-site` publishes it.
+- **V2.** `check_c14` called from Python on copies of run `20261218T050714Z` (a C14 run made from the PR #21 branch), each with a scratch config whose `sha256` is re-pinned to the edited copy; never through `make audit`. Results:
+  - unedited copy (control): `pass`, the V1 detail above;
+  - `2 < z` changed to `3 < z` in the definition block: `fail`, R8 reason `FormalConjectures/Wikipedia/BealConjecture.lean: def bealConjecture : Prop :=: differs from ComparatorChallenges/Beal.lean at line 2`;
+  - one space added inside the theorem block: `fail`, R8 reason `FormalConjectures/Wikipedia/BealConjecture.lean: theorem beal_conjecture : bealConjecture :=: differs from ComparatorChallenges/Beal.lean at line 2`;
+  - pin moved to the unmerged pull-request commit `a82c7876a111339dcd825d014fb2efce3fe3ad65` (fetched into the copied clone): `fail`, R5 reason `FormalConjectures/Wikipedia/BealConjecture.lean: a82c7876 is not on the default branch of google-deepmind/formal-conjectures`.

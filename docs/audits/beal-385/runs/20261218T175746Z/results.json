@@ -1,0 +1,405 @@
+{
+ "family": "beal-385",
+ "repo": "https://github.com/openai/math.git",
+ "sha": "d8a83e95f2784780115951f4e26343f0de305676",
+ "toolchain": "leanprover/lean4:v4.34.1",
+ "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+ "inputs": {
+  "scripts/audit_external.py": "d559c196956278899172e4c3aa9444cec938ae33",
+  "scripts/audit_sources.py": "9f0a33b491d2673b0a86b94349d956d0377b3dc3",
+  "audits/beal-385/audit.json": "0ec73873ab12ef933145d16115723ba98ee775b4",
+  "audits/tools.json": "d285bd71bd81ebe6f3faf4bd616133d5ab94ebe0",
+  "audits/beal-385/Sanity.lean": "4beeea1c6ed1a564d753422434865142203886cd",
+  "audits/beal-385/Beal.targets.txt": "4e9af12d7128ca3a99e409c7556b950a2a3201e7",
+  "audits/beal-385/FermatLastTheorem.targets.txt": "b44a739945f20eb18cef4e717f326a427685c4e6",
+  "audits/patches/lean4lean-dupskip.patch": "a597c1176814ff760d311bebd05c8332538c6e28"
+ },
+ "tree_clean": true,
+ "machine": {
+  "cpu_model": "AMD Ryzen Threadripper 3960X 24-Core Processor",
+  "threads": 48,
+  "usable_cpus": 48,
+  "mem_total_kb": 259339952
+ },
+ "tools": [
+  {
+   "name": "lean4export",
+   "commit": "076e8e57707e813375e8f9da8bf989799ace9680",
+   "patch_sha256": null,
+   "binary_sha256": "8c5d64ba68f4d3a68b3bcb7e1c5f188e35ae573b29470b8d4530a62324c9ddd1"
+  },
+  {
+   "name": "lean4lean",
+   "commit": "0048ed71e784ecb5344de3c056cc415e8564f016",
+   "patch_sha256": "c044280d95b9e108ed9c96113a4c99268954b5ed80b9036c1bd765740ab4a474",
+   "binary_sha256": "4b8e055fc7a3903807a1da277d078a3d5205aefc44e600e607989f892cc878e2"
+  }
+ ],
+ "started": "2026-12-18T17:57:46Z",
+ "finished": "2026-12-18T21:55:42Z",
+ "checks": [
+  {
+   "id": "S0",
+   "name": "sandbox self-test",
+   "status": "pass",
+   "seconds": 0.5492217456921935,
+   "peak_rss_kb": 17192,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C1",
+   "name": "challenge pins and rules",
+   "status": "pass",
+   "seconds": 0.0004904256202280521,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C14",
+   "name": "independent statement source",
+   "status": "pass",
+   "seconds": 0.07347830617800355,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "statement text identical to google-deepmind/formal-conjectures @ a14440d1 (2 declarations), committed 2025-08-29 by GitHub, before the audited commit (2026-12-15)",
+   "reason": "",
+   "kernels": null,
+   "sources": [
+    {
+     "repo": "https://github.com/google-deepmind/formal-conjectures",
+     "commit": "a14440d1b227bf4c40b680d025d8e95d33b1cedb",
+     "path": "FormalConjectures/Wikipedia/BealConjecture.lean",
+     "committer": "GitHub",
+     "committed": "2025-08-29",
+     "audited_committed": "2026-12-15"
+    }
+   ]
+  },
+  {
+   "id": "C2",
+   "name": "pristine Mathlib",
+   "status": "pass",
+   "seconds": 9.680883597116917,
+   "peak_rss_kb": null,
+   "counts": {
+    "packages": 9
+   },
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C3",
+   "name": "challenge build and export",
+   "status": "pass",
+   "seconds": 19.45787881175056,
+   "peak_rss_kb": 1836812,
+   "counts": {
+    "Beal.thm": 554,
+    "Beal.def": 545,
+    "Beal.inductive": 122,
+    "Beal.opaque": 0,
+    "Beal.quot": 4,
+    "Beal.axiom": 4,
+    "FermatLastTheorem.thm": 203,
+    "FermatLastTheorem.def": 364,
+    "FermatLastTheorem.inductive": 82,
+    "FermatLastTheorem.opaque": 0,
+    "FermatLastTheorem.quot": 4,
+    "FermatLastTheorem.axiom": 4
+   },
+   "log": "logs/C3.log",
+   "detail": "Beal: match; FermatLastTheorem: match",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C4",
+   "name": "sanity theorems",
+   "status": "pass",
+   "seconds": 5.680967232212424,
+   "peak_rss_kb": 826848,
+   "counts": {
+    "theorems": 14
+   },
+   "log": "logs/C4.log",
+   "detail": "sanity_sha256 698cda0e5551d0d058089f0f61b14543f1bb31a1710159b0b59b9519288c9546",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C5",
+   "name": "solution build",
+   "status": "pass",
+   "seconds": 324.287244677078,
+   "peak_rss_kb": 21135008,
+   "counts": {
+    "modules": 925,
+    "files": 14744
+   },
+   "log": null,
+   "detail": "C5: pass",
+   "reason": "C5: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C6",
+   "name": "source scan",
+   "status": "pass",
+   "seconds": 11.594413926824927,
+   "peak_rss_kb": null,
+   "counts": {
+    "axiom": 0,
+    "sorry": 0,
+    "admit": 0,
+    "native_decide": 0,
+    "implemented_by": 0,
+    "extern": 0,
+    "ofReduceBool": 0,
+    "skipKernelTC": 0,
+    "run_cmd": 0,
+    "initialize": 0,
+    "IO.": 0,
+    "unsafe": 0,
+    "decide +kernel": 22
+   },
+   "log": null,
+   "detail": "C6: pass",
+   "reason": "C6: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C7",
+   "name": "axioms (corroboration)",
+   "status": "pass",
+   "seconds": 5.108965825289488,
+   "peak_rss_kb": 574052,
+   "counts": {
+    "theorems": 2
+   },
+   "log": null,
+   "detail": "C7: pass",
+   "reason": "C7: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C9",
+   "name": "leanchecker --fresh",
+   "status": "pass",
+   "seconds": 2623.724846847821,
+   "peak_rss_kb": 4302708,
+   "counts": {
+    "modules": 2
+   },
+   "log": null,
+   "detail": "C9: pass",
+   "reason": "C9: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C10",
+   "name": "lean4lean replay",
+   "status": "pass",
+   "seconds": 614.6098793442361,
+   "peak_rss_kb": 89741892,
+   "counts": {
+    "workers": 22,
+    "modules": 925,
+    "replays": 1090,
+    "dupskips": 24
+   },
+   "log": null,
+   "detail": "C10: pass",
+   "reason": "C10: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C11",
+   "name": "solution export",
+   "status": "pass",
+   "seconds": 208.09908993542194,
+   "peak_rss_kb": 3004680,
+   "counts": {
+    "Beal.thm": 100341,
+    "Beal.def": 23337,
+    "Beal.inductive": 1926,
+    "Beal.opaque": 57,
+    "Beal.quot": 4,
+    "Beal.axiom": 3,
+    "FermatLastTheorem.thm": 100342,
+    "FermatLastTheorem.def": 23338,
+    "FermatLastTheorem.inductive": 1926,
+    "FermatLastTheorem.opaque": 57,
+    "FermatLastTheorem.quot": 4,
+    "FermatLastTheorem.axiom": 3
+   },
+   "log": null,
+   "detail": "C11: pass",
+   "reason": "C11: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C12",
+   "name": "lake comparator",
+   "status": "pass",
+   "seconds": 10171.633101397194,
+   "peak_rss_kb": 40809748,
+   "counts": {
+    "Beal.accepted": 125664,
+    "FermatLastTheorem.accepted": 125666
+   },
+   "log": "logs/C12.log",
+   "detail": "C12: pass",
+   "reason": "C12: pass",
+   "kernels": [
+    {
+     "comparator": "Beal",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Beal",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Beal",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Beal",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Beal",
+     "name": "Lean default",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "FermatLastTheorem",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "FermatLastTheorem",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "FermatLastTheorem",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "FermatLastTheorem",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "FermatLastTheorem",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null
+  },
+  {
+   "id": "C13",
+   "name": "end-of-run integrity",
+   "status": "pass",
+   "seconds": 12.205580647103488,
+   "peak_rss_kb": null,
+   "counts": {
+    "exports": 4,
+    "modules": 925
+   },
+   "log": null,
+   "detail": "C13: pass",
+   "reason": "C13: pass",
+   "kernels": null,
+   "sources": null
+  }
+ ],
+ "comparators": [
+  {
+   "name": "Beal",
+   "theorem_names": [
+    "BealConjecture.beal_conjecture"
+   ],
+   "challenge_export": {
+    "sha256": "069d854b015e734eb57e9eb2bf24cc6dacb49819f247e54cc638c59dbb95ed24",
+    "reference": "069d854b015e734eb57e9eb2bf24cc6dacb49819f247e54cc638c59dbb95ed24",
+    "attestation": "match"
+   },
+   "solution_export": {
+    "sha256": "b9e4094e62b206f789effa8c2a3a107f9eb1ebe6e44747bee0fe480480b0ac85",
+    "reference": "b9e4094e62b206f789effa8c2a3a107f9eb1ebe6e44747bee0fe480480b0ac85",
+    "attestation": "match"
+   }
+  },
+  {
+   "name": "FermatLastTheorem",
+   "theorem_names": [
+    "OAI.NumberTheory.Beal.fermatLastTheorem"
+   ],
+   "challenge_export": {
+    "sha256": "cc06f4cb26e97de652d2eed8ae5b5ca278946b0c4b53a5d35682f52d2bb4497d",
+    "reference": "cc06f4cb26e97de652d2eed8ae5b5ca278946b0c4b53a5d35682f52d2bb4497d",
+    "attestation": "match"
+   },
+   "solution_export": {
+    "sha256": "5f1e6f05da1a521df8d139884c595243f3b5095ba95ff9b37433f0da27d9e287",
+    "reference": "5f1e6f05da1a521df8d139884c595243f3b5095ba95ff9b37433f0da27d9e287",
+    "attestation": "match"
+   }
+  }
+ ],
+ "sanity_theorems": [
+  "beal_unfold",
+  "beal_instance",
+  "beal_needs_x",
+  "beal_needs_y",
+  "beal_needs_z",
+  "beal_needs_A",
+  "beal_needs_B",
+  "beal_C_redundant",
+  "flt_unfold",
+  "flt_type",
+  "flt_needs_n",
+  "flt_needs_a",
+  "flt_needs_b",
+  "flt_c_redundant"
+ ],
+ "verdict": "pass",
+ "dupskips": {
+  "count": 24,
+  "sha256": "833dde6ab0542ee347626b51fc9232e8f1a8ae56bb0e6db0fe032cd298918c03"
+ },
+ "manifest": {
+  "sha256": "242a5e3cf02775b99f5230e00141afe6a568157612ce763e463b812e48bfedf1",
+  "lines": 14744
+ }
+}

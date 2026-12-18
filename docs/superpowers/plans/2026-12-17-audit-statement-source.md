@@ -96,7 +96,7 @@ id: 3
 description: C14 rules (hash, ancestry exit codes, %ct order, challenge re-hash, per-header blocks), detail and results fields, registered after C1 in ALWAYS_FIRST
 model: sonnet
 tdd: required
-requirements: [R3, R4, R5, R6, R9, R13, R14, R15]
+requirements: [R3, R4, R5, R6, R9, R13, R14, R15, R17, R18]
 acceptance:
   - cmd: .venv/bin/python -m unittest tests.test_audit_sources tests.test_audit_external -q
     exit_code: 0

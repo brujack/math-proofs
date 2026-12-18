@@ -896,9 +896,10 @@ class StdlibOnlyTests(unittest.TestCase):
 
     def test_scripts_import_only_stdlib(self) -> None:
         renderer = SCRIPTS / "render_audit_site.py"
-        siblings = (  # audit_external's first-party imports
+        siblings = (  # audit_external's first-party imports, and the in-container driver
             SCRIPTS / "audit_sources.py",
             SCRIPTS / "audit_toolchain.py",
+            SCRIPTS / "audit_toolchain_inner.py",
         )
         self.assertTrue(SCRIPT.is_file())
         self.assertTrue(renderer.is_file())

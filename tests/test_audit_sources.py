@@ -568,6 +568,49 @@ class NamespacePathTests(unittest.TestCase):
             sources.namespace_path(text, "def x : Nat :=", source=True), ()
         )
 
+    def test_licence_comment_namespace_ignored_in_challenge(self) -> None:
+        header = "def P : Prop := isValidChar 55296"
+        src = f"namespace Nat\n\n{header}\n\nend Nat\n"
+        chal = f"/-\nnamespace Nat\n-/\n\n{header}\n"
+        self.assertEqual(sources.namespace_path(src, header, source=True), ("Nat",))
+        self.assertEqual(sources.namespace_path(chal, header, source=False), ())
+
+    def test_attribute_shape(self) -> None:
+        for line in ("@[category research open, AMS 11]", "@[to_dual (attr := simp)]"):
+            text = f"{line}\ndef x : Nat :=\n  1\n"
+            with self.subTest(line=line):
+                self.assertEqual(
+                    sources.namespace_path(text, "def x : Nat :=", source=True), ()
+                )
+        for line, at in (
+            ("@[instance] def i : Max Nat := ⟨fun a b => a + b⟩ -- ]", 1),
+            ("@[simp] theorem z : [1] = [1]", 1),
+            ("@[a] @[b]", 1),
+        ):
+            text = f"{line}\ndef x : Nat :=\n  1\n"
+            with self.subTest(line=line):
+                self.assertEqual(self._refused(text), (at, "context line"))
+
+    def test_comment_close_mid_line(self) -> None:
+        text = "/- c -/ instance : Max Nat := ⟨fun a b => a + b⟩\n-- -/\ndef x : Nat :=\n  1\n"
+        self.assertEqual(self._refused(text), (1, "comment close mid-line"))
+        text = "/-\n a -/ b\n-/\ndef x : Nat :=\n  1\n"
+        self.assertEqual(self._refused(text), (2, "comment close mid-line"))
+
+    def test_slash_dash_slash_opens_span(self) -> None:
+        text = "/-/\nx\n-/\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+        )
+        alone = "/-/\ndef x : Nat :=\n  1\n"
+        self.assertEqual(self._refused(alone), (1, "unclosed comment"))
+
+    def test_single_line_doc_comment(self) -> None:
+        text = "/-- doc -/\ndef x : Nat :=\n  1\n"
+        self.assertEqual(
+            sources.namespace_path(text, "def x : Nat :=", source=True), ()
+        )
+
     def test_earlier_block_lines_allowed(self) -> None:
         text = "namespace Foo\ndef a : Nat :=\n  1\n\ndef x : Nat :=\n  2\n"
         self.assertEqual(

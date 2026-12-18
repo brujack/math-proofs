@@ -274,6 +274,7 @@ class ContextError(Exception):
 NAMESPACE_LINE = re.compile(r"namespace ([A-Za-z_][A-Za-z0-9_.]*)")
 END_LINE = re.compile(r"end(?: ([A-Za-z_][A-Za-z0-9_.]*))?")
 IMPORT_LINE = re.compile(r"import [A-Za-z_][A-Za-z0-9_.]*")
+ATTRIBUTE_LINE = re.compile(r"@\[[^\]]*\]")
 
 
 def _close_namespace(stack: list[str], number: int, name: str | None) -> None:
@@ -316,15 +317,15 @@ class _SourceScan:
 
     def feed(self, number: int, line: str) -> None:
         if self.comment_opener is not None:
-            self._comment_line(number, line, line)
+            self._comment_line(number, line, opener=False)
         elif number - 1 in self.block_lines:
             self._non_trivial()
         elif line.startswith("/-"):
             self.comment_opener = number
-            self._comment_line(number, line, line[2:])
+            self._comment_line(number, line, opener=True)
         elif _is_blank(line):
             return
-        elif line.startswith("@[") and line.rstrip(" ").endswith("]"):
+        elif ATTRIBUTE_LINE.fullmatch(line) is not None:
             self.pending_attributes.append(number)
         else:
             self._non_trivial()
@@ -334,11 +335,21 @@ class _SourceScan:
         if self.comment_opener is not None:
             raise ContextError(self.comment_opener, "unclosed comment")
 
-    def _comment_line(self, number: int, line: str, scanned: str) -> None:
-        """A line of a comment span: `scanned` is the part checked for a nested `/-`."""
-        if "/-" in scanned:
+    def _comment_line(self, number: int, line: str, *, opener: bool) -> None:
+        """A line of a comment span; on the opener line the opening `/-` is not scanned.
+
+        The span closes when the line ends in `-/` (trailing spaces ignored) and, on the
+        opener line, that `-/` starts at index 2 or later, so `/-/` opens a span. Any other
+        `-/` in the line is a mid-line close, which this check refuses.
+        """
+        text = line.rstrip(" ")
+        body = text[2:] if opener else text
+        if "/-" in body:
             raise ContextError(number, "nested comment")
-        if line.rstrip(" ").endswith("-/"):
+        closes = text.endswith("-/") and (not opener or len(text) >= 4)
+        if "-/" in (body[:-2] if closes else body):
+            raise ContextError(number, "comment close mid-line")
+        if closes:
             self.comment_opener = None
 
     def _non_trivial(self) -> None:
@@ -373,12 +384,14 @@ def namespace_path(
     differs from `namespace A` + `namespace B`: the comparison then fails closed. Splits on
     "\\n" only. BlockError from the header or an `earlier` header propagates.
 
-    Challenge lines (`source` False) are governed by R13, so only the namespace lines count.
+    Challenge lines (`source` False) are governed by R13, so only the namespace lines count,
+    and those inside the R13 licence comment do not.
     With `source` True every line before the header must be on the allowlist, else
     ContextError(line, "context line"): blank; a comment span (opens at a line beginning
-    `/-`, closes at the first line whose text without trailing spaces ends in `-/`); a
+    `/-`, closes at the first line whose text without trailing spaces ends in `-/`, starting
+    at index 2 or later on the opener line; any other `-/` raises "comment close mid-line"); a
     whole-line `import`, `namespace` or `end`; a line of a block of `earlier` (R15 order: the
-    headers already compared); or an `@[...]` line followed up to the header only by
+    headers already compared); or an attribute line (fully `@[` to the first `]`) followed up to the header only by
     attributes, comment spans and blank lines. A `/-` inside a span raises "nested comment";
     a span still open at the header raises "unclosed comment" at its opener. Namespace lines
     inside a span are comment text and do not count.
@@ -391,8 +404,11 @@ def namespace_path(
             first, last = _block_span(text, earlier_header)
             block_lines.update(range(first, last))
         return _source_namespace_path(lines, start, block_lines)
+    # Lines inside the R13 licence comment are comment text; a failing licence comment
+    # reports 0 covered lines, and R13 already fails that challenge.
+    covered = _licence_cover(lines)[0]
     stack: list[str] = []
-    for number, line in enumerate(lines[:start], start=1):
+    for number, line in enumerate(lines[covered:start], start=covered + 1):
         _apply_namespace_line(stack, number, line)
     return tuple(stack)
 

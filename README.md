@@ -2,9 +2,17 @@
 
 [![CI](https://github.com/brujack/math-proofs/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/brujack/math-proofs/actions/workflows/ci.yml)
 
-Formal proofs in [Lean 4](https://lean-lang.org/) with [Mathlib](https://github.com/leanprover-community/mathlib4), starting simple and working up. The sibling repository [math](https://github.com/brujack/math) computes; this one proves.
+Formal proofs in [Lean 4](https://lean-lang.org/) with [Mathlib](https://github.com/leanprover-community/mathlib4), starting simple and working up, and independent audits of other people's Lean proofs. The sibling repository [math](https://github.com/brujack/math) computes; this one proves.
 
 Every proof is checked by Lean's kernel, and none uses `sorry`, an added axiom or `native_decide`. A proof that type-checks is correct only relative to its statement, so each theorem also carries checks that the statement means what it claims.
+
+The repository also re-checks other people's Lean proofs, with `make audit`. The first audit is of [openai/math](https://github.com/openai/math) at `d8a83e95`, whose Lean code proves Beal's conjecture and Fermat's Last Theorem. On 2026-12-18 every one of the audit's 14 checks passed, run from master in a bubblewrap sandbox with no network:
+
+- **The statement is the agreed one.** The Beal statement OpenAI's proof answers is byte-identical to the one in [Google DeepMind's Formal Conjectures](https://github.com/google-deepmind/formal-conjectures), committed there on 2025-08-29, well before OpenAI's commit.
+- **Five independent kernels accept both proofs.** These are Lean's own kernel, Lean's paranoid checker, [nanoda](https://github.com/ammkrn/nanoda_lib), [con-leche](https://github.com/leanprover/con-leche) and [con-ron](https://github.com/leanprover/con-ron), each reading an export of the declarations. `leanchecker --fresh` and the patched lean4lean replay every solution module too.
+- **No extra assumptions.** The proofs use no axioms beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`). No `sorry` and no `native_decide` appear, and the 925-module build matches its recorded hashes from start to end.
+
+[Published results](https://brujack.github.io/math-proofs/beal-385/index.html) · [recorded run](docs/audits/beal-385/runs/20261218T175746Z/results.json) · [what the audit trusts](docs/adr/0007-external-proof-audit.md). The kernels are still Lean's release binaries; checking them again with binaries built from source is the [next step](docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md).
 
 ## Projects
 

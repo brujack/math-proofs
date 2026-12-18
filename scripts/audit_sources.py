@@ -274,7 +274,7 @@ class ContextError(Exception):
 NAMESPACE_LINE = re.compile(r"namespace ([A-Za-z_][A-Za-z0-9_.]*)")
 END_LINE = re.compile(r"end(?: ([A-Za-z_][A-Za-z0-9_.]*))?")
 IMPORT_LINE = re.compile(r"import [A-Za-z_][A-Za-z0-9_.]*")
-ATTRIBUTE_LINE = re.compile(r"@\[[^\]]*\]")
+ATTRIBUTE_LINE = re.compile(r'@\[[^\]"\'/-]*\]')
 
 
 def _close_namespace(stack: list[str], number: int, name: str | None) -> None:
@@ -336,17 +336,19 @@ class _SourceScan:
             raise ContextError(self.comment_opener, "unclosed comment")
 
     def _comment_line(self, number: int, line: str, *, opener: bool) -> None:
-        """A line of a comment span; on the opener line the opening `/-` is not scanned.
+        """A line of a comment span; on the opener line the opener's own token is not scanned.
 
         The span closes when the line ends in `-/` (trailing spaces ignored) and, on the
-        opener line, that `-/` starts at index 2 or later, so `/-/` opens a span. Any other
+        opener line, that `-/` starts after the opener token (`/-` is 2 characters, `/--`
+        and `/-!` are 3), so `/-/`, `/--/` and `/-!/` open a span, as in Lean. Any other
         `-/` in the line is a mid-line close, which this check refuses.
         """
         text = line.rstrip(" ")
-        body = text[2:] if opener else text
+        token = (3 if text.startswith(("/--", "/-!")) else 2) if opener else 0
+        body = text[token:]
         if "/-" in body:
             raise ContextError(number, "nested comment")
-        closes = text.endswith("-/") and (not opener or len(text) >= 4)
+        closes = text.endswith("-/") and len(text) - 2 >= token
         if "-/" in (body[:-2] if closes else body):
             raise ContextError(number, "comment close mid-line")
         if closes:
@@ -389,9 +391,9 @@ def namespace_path(
     With `source` True every line before the header must be on the allowlist, else
     ContextError(line, "context line"): blank; a comment span (opens at a line beginning
     `/-`, closes at the first line whose text without trailing spaces ends in `-/`, starting
-    at index 2 or later on the opener line; any other `-/` raises "comment close mid-line"); a
+    after the opener token (`/-`, `/--`, `/-!`) on the opener line; any other `-/` raises "comment close mid-line"); a
     whole-line `import`, `namespace` or `end`; a line of a block of `earlier` (R15 order: the
-    headers already compared); or an attribute line (fully `@[` to the first `]`) followed up to the header only by
+    headers already compared); or an attribute line (fully `@[` to the first `]`, no quote, slash or hyphen inside) followed up to the header only by
     attributes, comment spans and blank lines. A `/-` inside a span raises "nested comment";
     a span still open at the header raises "unclosed comment" at its opener. Namespace lines
     inside a span are comment text and do not count.

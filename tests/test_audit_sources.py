@@ -605,6 +605,44 @@ class NamespacePathTests(unittest.TestCase):
         alone = "/-/\ndef x : Nat :=\n  1\n"
         self.assertEqual(self._refused(alone), (1, "unclosed comment"))
 
+    def test_doc_opener_tokens_open_a_span(self) -> None:
+        header = "def P : Prop := True"
+        for opener in ("/--/", "/-!/"):
+            with self.subTest(opener=opener):
+                text = f"{opener}\nnamespace Foo\n-/\n{header}\n"
+                self.assertEqual(sources.namespace_path(text, header, source=True), ())
+                alone = f"{opener}\n{header}\n"
+                self.assertEqual(self._refused(alone, header), (1, "unclosed comment"))
+
+    def test_doc_opener_closing_on_opener_line(self) -> None:
+        header = "def P : Prop := True"
+        for opener in ("/---/", "/-!-/"):
+            with self.subTest(opener=opener):
+                text = f"{opener}\n{header}\n"
+                self.assertEqual(sources.namespace_path(text, header, source=True), ())
+
+    def test_attribute_shapes_allowed(self) -> None:
+        for line in ("@[category research open, AMS 11]", "@[to_dual (attr := simp)]"):
+            with self.subTest(line=line):
+                text = f"{line}\ndef x : Nat :=\n  1\n"
+                self.assertEqual(
+                    sources.namespace_path(text, "def x : Nat :=", source=True), ()
+                )
+
+    def test_attribute_with_quote_slash_or_hyphen_refused(self) -> None:
+        for line in ('@[deprecated "x"]', '@[deprecated "]', "@[a-b]", "@[x /]"):
+            with self.subTest(line=line):
+                text = f"{line}\ndef x : Nat :=\n  1\n"
+                self.assertEqual(self._refused(text), (1, "context line"))
+
+    def test_attribute_quote_cannot_hide_an_instance(self) -> None:
+        header = "def P : Prop := max 1 1 = 2"
+        text = (
+            '@[deprecated "]\n/- x"] instance : Max Nat := ⟨fun a b => a + b⟩\n'
+            f"@[simp] -- -/\n{header}\n"
+        )
+        self.assertEqual(self._refused(text, header), (1, "context line"))
+
     def test_single_line_doc_comment(self) -> None:
         text = "/-- doc -/\ndef x : Nat :=\n  1\n"
         self.assertEqual(

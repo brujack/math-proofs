@@ -62,7 +62,7 @@ model: sonnet
 tdd: required
 requirements: [R1, R2, R16]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_toolchain tests.test_audit_external.LoadToolsTests tests.test_audit_external.StdlibOnlyTests tests.test_ci_shards -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_toolchain tests.test_audit_external.LoadToolsTests tests.test_audit_external.StdlibOnlyTests tests.test_ci_shards -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_toolchain.py scripts/audit_external.py tests/test_audit_toolchain.py tests/test_audit_external.py
     exit_code: 0
@@ -115,7 +115,7 @@ model: sonnet
 tdd: required
 requirements: [R5, R6, R7]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_toolchain_inner tests.test_ci_shards -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_toolchain_inner tests.test_ci_shards -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_toolchain_inner.py tests/test_audit_toolchain_inner.py
     exit_code: 0
@@ -177,7 +177,7 @@ model: sonnet
 tdd: required
 requirements: [R3, R4]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_toolchain -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_toolchain -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_toolchain.py tests/test_audit_toolchain.py
     exit_code: 0
@@ -233,7 +233,7 @@ model: sonnet
 tdd: required
 requirements: [R6, R8, R9]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_toolchain -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_toolchain -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_toolchain.py tests/test_audit_toolchain.py
     exit_code: 0
@@ -331,7 +331,7 @@ model: sonnet
 tdd: required
 requirements: [R10, R11, R16]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.BwrapArgvTests tests.test_audit_external.ResultsFileTests tests.test_audit_toolchain tests.test_ci_shards -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.BwrapArgvTests tests.test_audit_external.ResultsFileTests tests.test_audit_toolchain tests.test_ci_shards -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/ tests/test_audit_source_checks.py
     exit_code: 0
@@ -377,7 +377,7 @@ model: sonnet
 tdd: required
 requirements: [R11, R12, R13]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.C9Tests tests.test_audit_external.C3Tests tests.test_audit_external.C11Tests -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.C9Tests tests.test_audit_external.C3Tests tests.test_audit_external.C11Tests -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_external.py tests/test_audit_source_checks.py
     exit_code: 0
@@ -416,7 +416,7 @@ model: sonnet
 tdd: required
 requirements: [R11, R14, R15]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.C12Tests tests.test_audit_external.PlanChecksTests tests.test_audit_external.PrerequisiteTests tests.test_audit_external.RunSequenceTests -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.C12Tests tests.test_audit_external.PlanChecksTests tests.test_audit_external.PrerequisiteTests tests.test_audit_external.RunSequenceTests -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_external.py tests/test_audit_source_checks.py tests/test_audit_external.py
     exit_code: 0
@@ -450,7 +450,7 @@ model: sonnet
 tdd: required
 requirements: [R15]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_render_audit_site tests.test_audit_external.RecordContentTests tests.test_audit_external.RecordC12Tests -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_render_audit_site tests.test_audit_external.RecordContentTests tests.test_audit_external.RecordC12Tests -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/ tests/test_audit_source_checks.py tests/test_render_audit_site.py
     exit_code: 0

@@ -32,7 +32,7 @@ class StatementSource:
 
 
 class BlockError(Exception):
-    """A header that cannot be cut: `kind` is "not found" or "not unique" (R7)."""
+    """A header that cannot be cut (R7): `kind` is "not found", "not unique" or "block end is not a new command"."""
 
     def __init__(self, kind: str) -> None:
         super().__init__(kind)
@@ -136,9 +136,50 @@ def load_sources(
     )
 
 
-def cut_block(text: str, header: str) -> str:
-    """R7: the header's line, then each following line that is non-empty and starts with a space.
+# `--`, `/-`, `#`, `open` and `set_option` are absent: a comment is whitespace, and `#[`,
+# `open ... in` and `set_option ... in` are terms, so a continuation could follow them.
+COMMAND_WORDS = frozenset(
+    {
+        "theorem",
+        "lemma",
+        "def",
+        "abbrev",
+        "instance",
+        "structure",
+        "inductive",
+        "class",
+        "opaque",
+        "axiom",
+        "mutual",
+        "noncomputable",
+        "private",
+        "protected",
+        "namespace",
+        "section",
+        "end",
+        "variable",
+        "universe",
+        "example",
+        "attribute",
+        "import",
+    }
+)
 
+
+def _is_blank(line: str) -> bool:
+    return line.strip(" ") == ""
+
+
+def _starts_command(line: str) -> bool:
+    return line.startswith(("/--", "@[")) or line.split(" ")[0] in COMMAND_WORDS
+
+
+def cut_block(text: str, header: str) -> str:
+    """R7: the header's line and every following line up to the next non-blank, unindented line.
+
+    A blank line is empty or only spaces. Blank and space-indented lines inside the block are
+    kept, trailing blank lines are dropped. The line that ends the block must start a command
+    (`_starts_command`) or be end of file, else BlockError("block end is not a new command").
     Splits on "\\n" only, never splitlines(), so \\r, \\x0c and \\u2028 stay in the block and
     take part in the comparison. Lines are rejoined with "\\n", no trailing newline.
     """
@@ -152,9 +193,14 @@ def cut_block(text: str, header: str) -> str:
     if start is None:
         raise BlockError("not found")
     end = start + 1
-    while end < len(lines) and lines[end].startswith(" "):
+    while end < len(lines) and (_is_blank(lines[end]) or lines[end].startswith(" ")):
         end += 1
-    return "\n".join(lines[start:end])
+    if end < len(lines) and not _starts_command(lines[end]):
+        raise BlockError("block end is not a new command")
+    last = end
+    while last > start + 1 and _is_blank(lines[last - 1]):
+        last -= 1
+    return "\n".join(lines[start:last])
 
 
 def first_difference(source_block: str, challenge_block: str) -> int | None:

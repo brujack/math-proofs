@@ -167,6 +167,7 @@ class OwnerNameTests(unittest.TestCase):
 
 
 HEADER = "def f : Prop :="
+END_ERROR = "block end is not a new command"
 
 
 class CutBlockTests(unittest.TestCase):
@@ -176,7 +177,7 @@ class CutBlockTests(unittest.TestCase):
         return ctx.exception.kind
 
     def test_block_runs_while_indented(self) -> None:
-        text = "a\ndef f : Prop :=\n  x\n  y\n\nz\n"
+        text = "a\ndef f : Prop :=\n  x\n  y\n\ntheorem z\n"
         self.assertEqual(sources.cut_block(text, HEADER), "def f : Prop :=\n  x\n  y")
 
     def test_no_trailing_newline_and_end_of_file(self) -> None:
@@ -225,12 +226,74 @@ class CutBlockTests(unittest.TestCase):
         self.assertEqual(self.kind("aaa", "aa"), "not unique")
         self.assertEqual(self.kind("ababab", "abab"), "not unique")
 
-    def test_block_stops_at_unindented_line(self) -> None:
-        self.assertEqual(sources.cut_block("h :=\n  x\nz", "h :="), "h :=\n  x")
+    def test_unindented_non_command_ends_block_with_error(self) -> None:
+        self.assertEqual(self.kind("h :=\n  x\nz", "h :="), END_ERROR)
 
-    def test_tab_does_not_continue(self) -> None:
+    def test_tab_line_is_an_end_line_and_fails(self) -> None:
+        self.assertEqual(self.kind("def f : Prop :=\n\tx"), END_ERROR)
+
+    def test_continuation_after_blank_line(self) -> None:
+        text = "def f : Prop :=\n  P \u2227\n\n  False\ntheorem t"
         self.assertEqual(
-            sources.cut_block("def f : Prop :=\n\tx", HEADER), "def f : Prop :="
+            sources.cut_block(text, HEADER), "def f : Prop :=\n  P \u2227\n\n  False"
+        )
+
+    def test_column_zero_operator_continuation_fails(self) -> None:
+        self.assertEqual(self.kind("def f : Prop :=\n  P\n\u2227 False\n"), END_ERROR)
+
+    def test_terminators_end_block_cleanly(self) -> None:
+        for end in (
+            "/-- d -/",
+            "@[simp]",
+            "end Foo",
+            "end",
+            "theorem x",
+            "lemma y",
+            "namespace N",
+            "import X",
+        ):
+            with self.subTest(end=end):
+                self.assertEqual(
+                    sources.cut_block(f"def f : Prop :=\n  x\n{end}", HEADER),
+                    "def f : Prop :=\n  x",
+                )
+
+    def test_trailing_blank_lines_dropped(self) -> None:
+        self.assertEqual(
+            sources.cut_block("def f : Prop :=\n  x\n\n\n/-- d -/", HEADER),
+            "def f : Prop :=\n  x",
+        )
+
+    def test_blank_tail_at_end_of_file_dropped(self) -> None:
+        self.assertEqual(
+            sources.cut_block("def f : Prop :=\n  x\n\n  \n", HEADER),
+            "def f : Prop :=\n  x",
+        )
+
+    def test_non_terminators_fail(self) -> None:
+        for end in (
+            "-- c",
+            "/- c -/",
+            "#check x",
+            "#[1]",
+            "open Nat in",
+            "set_option x y in",
+            "defx",
+            "\r",
+        ):
+            with self.subTest(end=end):
+                self.assertEqual(self.kind(f"def f : Prop :=\n  x\n{end}"), END_ERROR)
+
+    def test_end_line_directly_after_header(self) -> None:
+        self.assertEqual(
+            sources.cut_block("def f : Prop :=\ntheorem t", HEADER), "def f : Prop :="
+        )
+        self.assertEqual(self.kind("def f : Prop :=\nz"), END_ERROR)
+
+    def test_space_only_lines_mid_block_kept_as_is(self) -> None:
+        text = "def f : Prop :=\n  x\n   \n  y\nend"
+        self.assertEqual(
+            sources.cut_block(text, HEADER), "def f : Prop :=\n  x\n   \n  y"
         )
 
 

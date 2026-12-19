@@ -231,11 +231,11 @@ def _check_number(check: Doc) -> int:
 
 
 def _check_rows(doc: Doc) -> list[list[str]]:
-    """The checks in the order recorded, with the fixed retired-C8 row in id order."""
+    """The checks in the order recorded, with the fixed retired-C8 row after C7."""
     keys = ("id", "name", "status", "seconds", "peak_rss_kb")
     checks = _checks(doc)
-    after = [i for i, c in enumerate(checks) if _check_number(c) > 8]
-    at = after[0] if after else len(checks)
+    # C14 is recorded early (before C2), so place C8 after the last check numbered below it
+    at = max((i + 1 for i, c in enumerate(checks) if _check_number(c) < 8), default=0)
     rows = [[esc(c.get(k)) for k in keys] for c in checks]
     rows.insert(at, [esc(C8_ROW), "", "", "", ""])
     return rows

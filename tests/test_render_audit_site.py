@@ -565,6 +565,14 @@ class KernelWordingTests(unittest.TestCase):
         for older in (results(), source_doc()):
             self.assertIn(row, page_text(render_with_manifests(older)))
 
+    def test_c8_row_follows_c7_when_c14_is_recorded_early(self) -> None:
+        doc = results()
+        ids = ("S0", "C1", "C14", "C2", "C7", "C9")
+        doc["checks"] = [check(cid) for cid in ids]
+        text = page_text(render_with_manifests(doc))
+        self.assertLess(text.index("check C7"), text.index("C8: retired"))
+        self.assertLess(text.index("C8: retired"), text.index("check C9"))
+
     def test_c8_row_goes_last_when_no_later_check_ran(self) -> None:
         doc = results()
         doc["checks"] = [check("S0"), check("C3")]

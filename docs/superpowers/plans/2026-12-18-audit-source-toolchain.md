@@ -62,7 +62,7 @@ model: sonnet
 tdd: required
 requirements: [R1, R2, R16]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_toolchain tests.test_audit_external.LoadToolsTests tests.test_audit_external.StdlibOnlyTests tests.test_ci_shards -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_toolchain tests.test_audit_external.LoadToolsTests tests.test_audit_external.StdlibOnlyTests tests.test_ci_shards -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_toolchain.py scripts/audit_external.py tests/test_audit_toolchain.py tests/test_audit_external.py
     exit_code: 0
@@ -115,7 +115,7 @@ model: sonnet
 tdd: required
 requirements: [R5, R6, R7]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_toolchain_inner tests.test_ci_shards -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_toolchain_inner tests.test_ci_shards -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_toolchain_inner.py tests/test_audit_toolchain_inner.py
     exit_code: 0
@@ -131,7 +131,7 @@ depends_on: [1]
 **Interfaces (Produces):**
 
 - The CLI is `python3 /driver/inner.py fetch|build /work/job.json`. The job file holds `toolchain`, `version` (for example `4.34.1`), `commit`, `targets`, `externals` and `jobs`.
-- `fetch` mode runs `cargo fetch --locked` in `/work/src/{nanoda,con-ron,leangz}` (only those present), with `CARGO_HOME=/work/cargo`, and does nothing else.
+- `fetch` mode runs `cargo fetch --locked --manifest-path /in/<name>/Cargo.toml` for `leangz` (always; a missing clone fails) and, for v4.36.0, `nanoda` and `con-ron`, with `CARGO_HOME=/work/cargo`, and does nothing else. It reads the read-only host clones under `/in`: only `build` copies them into `/work/src`, once. (Amended 2026-12-18, Task 2 spec review: the fetch run has nothing in `/work/src`.)
 - `build` mode runs these steps in order. Each step is a function that raises `StepError("<step>: exited <rc>")`.
   1. `copy_inputs`: `cp -a /in/<name> /work/src/<name>` for each clone.
   2. `build_leantar`: `cargo build --release --locked --offline` in `leangz`, then prepend its `target/release` directory to `PATH`.
@@ -177,7 +177,7 @@ model: sonnet
 tdd: required
 requirements: [R3, R4]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_toolchain -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_toolchain -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_toolchain.py tests/test_audit_toolchain.py
     exit_code: 0
@@ -233,18 +233,18 @@ model: sonnet
 tdd: required
 requirements: [R6, R8, R9]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_toolchain -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_toolchain tests.test_audit_toolchain_cli tests.test_audit_external.StdlibOnlyTests tests.test_ci_shards -q
     exit_code: 0
-  - cmd: .venv/bin/ruff check scripts/audit_toolchain.py tests/test_audit_toolchain.py
+  - cmd: .venv/bin/ruff check scripts/audit_toolchain.py scripts/audit_toolchain_cli.py tests/test_audit_toolchain.py tests/test_audit_toolchain_cli.py
     exit_code: 0
-  - cmd: .venv/bin/ruff format --check scripts/audit_toolchain.py tests/test_audit_toolchain.py
+  - cmd: .venv/bin/ruff format --check scripts/audit_toolchain.py scripts/audit_toolchain_cli.py tests/test_audit_toolchain.py tests/test_audit_toolchain_cli.py
     exit_code: 0
-  - cmd: .venv/bin/pyright scripts/audit_toolchain.py tests/test_audit_toolchain.py
+  - cmd: .venv/bin/pyright scripts/audit_toolchain.py scripts/audit_toolchain_cli.py tests/test_audit_toolchain.py tests/test_audit_toolchain_cli.py
     exit_code: 0
   - cmd: make lint
     exit_code: 0
 max_retries: 3
-files_touched: [scripts/audit_toolchain.py, tests/test_audit_toolchain.py, Makefile]
+files_touched: [scripts/audit_toolchain.py, scripts/audit_toolchain_cli.py, tests/test_audit_toolchain.py, tests/test_audit_toolchain_cli.py, tests/ci_shards.json, tests/test_audit_external.py, Makefile]
 depends_on: [3]
 ```
 
@@ -266,13 +266,13 @@ depends_on: [3]
   - `cargo_locks`, `githash` and `version`;
   - for v4.36.0, `v4330_manifest_sha256`.
 - `install(tree_tmp, final) -> None`: rename an existing `final` aside to `<final>.old-<pid>`, rename `tree_tmp` to `final`, then remove the aside copy.
-- `main(argv) -> int`:
+- `main(argv) -> int` lives in a new `scripts/audit_toolchain_cli.py` (amended 2026-12-18 after Task 3's review: `audit_toolchain.py` stays stdlib-only with no first-party import, so the CLI wires `audit_external.toolchain_git` and `toolchain_clone` into `preflight` and `clone_all`; `docker` stays out of `audit_external.py`). It catches `ToolchainError` and `audit_external.SetupError` (exit 3). Add the new test file to the `tooling-scripts` shard and extend `StdlibOnlyTests` to allow the CLI's first-party imports (`audit_toolchain`, `audit_external`):
   - `build --toolchain <t>` runs `preflight`, `clone_all`, the image build, fetch, build, `check_facts`, then `write_manifest` into a temp sibling, then `install`;
   - it prints `manifest sha256 <hex>`;
   - the work directory is removed in a `finally`;
   - all output is teed to the build log;
   - exit codes: 0 ok, 1 build step failed (naming the step), 3 setup error.
-- The Makefile target `audit-toolchain` validates `TOOLCHAIN` against `^leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+$`, then runs `$(NOGIT) python3 scripts/audit_toolchain.py build --toolchain "$$TOOLCHAIN"`. Add it to `.PHONY`.
+- The Makefile target `audit-toolchain` validates `TOOLCHAIN` against `^leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+$`, then runs `$(NOGIT) python3 scripts/audit_toolchain_cli.py build --toolchain "$$TOOLCHAIN"`. Add it to `.PHONY`.
 - Tests:
   - a githash mismatch leaves no tree under the final name, and `work/` is removed;
   - an external at a different commit fails, naming it;
@@ -331,7 +331,7 @@ model: sonnet
 tdd: required
 requirements: [R10, R11, R16]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.BwrapArgvTests tests.test_audit_external.ResultsFileTests tests.test_audit_toolchain tests.test_ci_shards -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.BwrapArgvTests tests.test_audit_external.ResultsFileTests tests.test_audit_toolchain tests.test_ci_shards -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/ tests/test_audit_source_checks.py
     exit_code: 0
@@ -377,7 +377,7 @@ model: sonnet
 tdd: required
 requirements: [R11, R12, R13]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.C9Tests tests.test_audit_external.C3Tests tests.test_audit_external.C11Tests -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.C9Tests tests.test_audit_external.C3Tests tests.test_audit_external.C11Tests -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_external.py tests/test_audit_source_checks.py
     exit_code: 0
@@ -416,7 +416,7 @@ model: sonnet
 tdd: required
 requirements: [R11, R14, R15]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.C12Tests tests.test_audit_external.PlanChecksTests tests.test_audit_external.PrerequisiteTests tests.test_audit_external.RunSequenceTests -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_audit_external.C12Tests tests.test_audit_external.PlanChecksTests tests.test_audit_external.PrerequisiteTests tests.test_audit_external.RunSequenceTests -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/audit_external.py tests/test_audit_source_checks.py tests/test_audit_external.py
     exit_code: 0
@@ -450,7 +450,7 @@ model: sonnet
 tdd: required
 requirements: [R15]
 acceptance:
-  - cmd: .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_render_audit_site tests.test_audit_external.RecordContentTests tests.test_audit_external.RecordC12Tests -q
+  - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_render_audit_site tests.test_audit_external.RecordContentTests tests.test_audit_external.RecordC12Tests -q
     exit_code: 0
   - cmd: .venv/bin/ruff check scripts/ tests/test_audit_source_checks.py tests/test_render_audit_site.py
     exit_code: 0

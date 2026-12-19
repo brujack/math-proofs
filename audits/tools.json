@@ -1,4 +1,35 @@
 {
+  "builder": {
+    "image": "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd",
+    "dockerfile_sha256": "31c8ca1fd657e47099ed5e38fba684e1865fa38b8b3c4a34d5f8d12b42f5ff29",
+    "leantar": {
+      "url": "https://github.com/digama0/leangz",
+      "commit": "46485d0eca748ed2d2678e70d59949bbc602f32c"
+    },
+    "con-leche": {
+      "url": "https://github.com/leanprover/con-leche",
+      "commit": "b46cb0e6138d975e657857526839a3c7d8a1df20"
+    }
+  },
+  "leanprover/lean4:v4.33.0": {
+    "source": {
+      "url": "https://github.com/leanprover/lean4",
+      "commit": "d8b18978322de05a8f3dba51ef03cf5461676c17",
+      "targets": [],
+      "externals": {
+        "cadical": {
+          "url": "https://github.com/arminbiere/cadical",
+          "commit": "3ff42f04384489916f017acd6d5e7cbfa7257be7",
+          "tag": "rel-2.1.2"
+        },
+        "mimalloc": {
+          "url": "https://github.com/microsoft/mimalloc",
+          "commit": "94036de6fe20bfd8a73d4a6d142fcf532ea604d9",
+          "tag": "v2.2.3"
+        }
+      }
+    }
+  },
   "leanprover/lean4:v4.34.1": {
     "lean4export": {
       "url": "https://github.com/leanprover/lean4export",
@@ -9,6 +40,54 @@
       "commit": "0048ed71e784ecb5344de3c056cc415e8564f016",
       "patch": "audits/patches/lean4lean-dupskip.patch",
       "patch_sha256": "c044280d95b9e108ed9c96113a4c99268954b5ed80b9036c1bd765740ab4a474"
+    },
+    "source": {
+      "url": "https://github.com/leanprover/lean4",
+      "commit": "5045d0056413266e57c625dcd7c365b10e377c52",
+      "targets": [],
+      "externals": {
+        "cadical": {
+          "url": "https://github.com/arminbiere/cadical",
+          "commit": "3ff42f04384489916f017acd6d5e7cbfa7257be7",
+          "tag": "rel-2.1.2"
+        },
+        "mimalloc": {
+          "url": "https://github.com/microsoft/mimalloc",
+          "commit": "1f06f694972279bbc7ec72902e8570f5784d0fc9",
+          "tag": "v3.4.4"
+        }
+      }
+    }
+  },
+  "leanprover/lean4:v4.36.0": {
+    "source": {
+      "url": "https://github.com/leanprover/lean4",
+      "commit": "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
+      "targets": [
+        "leanchecker-paranoid",
+        "nanoda",
+        "con-ron"
+      ],
+      "externals": {
+        "cadical": {
+          "url": "https://github.com/arminbiere/cadical",
+          "commit": "3ff42f04384489916f017acd6d5e7cbfa7257be7",
+          "tag": "rel-2.1.2"
+        },
+        "mimalloc": {
+          "url": "https://github.com/microsoft/mimalloc",
+          "commit": "acf2fdd329f9dc2a7ffe3f12a133fe7175e39378",
+          "tag": "v3.4.5"
+        },
+        "nanoda": {
+          "url": "https://github.com/ammkrn/nanoda_lib",
+          "commit": "4c544ed4099c8227f07d5de77ad1e69fb0740a27"
+        },
+        "con-ron": {
+          "url": "https://github.com/leanprover/con-ron",
+          "commit": "cb54c9a4e5f604a678b0230f96b8358b9fd73c82"
+        }
+      }
     }
   }
 }

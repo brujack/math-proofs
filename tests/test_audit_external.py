@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -54,6 +55,7 @@ spec.loader.exec_module(render_audit_site)
 BEAL_INPUTS = {
     "scripts/audit_external.py",
     "scripts/audit_sources.py",
+    "scripts/audit_toolchain.py",
     "audits/beal-385/audit.json",
     "audits/beal-385/Sanity.lean",
     "audits/beal-385/Beal.targets.txt",
@@ -760,6 +762,25 @@ class LoadToolsTests(unittest.TestCase):
         with self.assertRaises(dataclasses.FrozenInstanceError):
             setattr(tools, field, None)
 
+    def test_source_key_is_accepted_and_changes_nothing(self) -> None:
+        plain = self.load(self.entry())
+        entry = self.entry()
+        entry["source"] = {"url": "https://example.com/lean", "commit": "c" * 40}
+        self.assertEqual(self.load(entry), plain)
+
+    def test_non_object_source_refused(self) -> None:
+        entry = self.entry()
+        entry["source"] = "x"
+        with self.assertRaises(audit_external.ConfigError):
+            self.load(entry)
+
+    def test_leanchecker_path_uses_the_elan_directory_name(self) -> None:
+        ctx = types.SimpleNamespace(cfg=types.SimpleNamespace(toolchain=BEAL_TOOLCHAIN))
+        want = (
+            "/home/audit/.elan/toolchains/leanprover--lean4---v4.34.1/bin/leanchecker"
+        )
+        self.assertEqual(audit_external._leanchecker_path(ctx), want)
+
     def test_unreadable_and_non_object_refused(self) -> None:
         with self.assertRaises(audit_external.ConfigError):
             audit_external.load_tools(self.path, "tc")
@@ -877,19 +898,32 @@ class StdlibOnlyTests(unittest.TestCase):
 
     def test_scripts_import_only_stdlib(self) -> None:
         renderer = SCRIPTS / "render_audit_site.py"
-        sibling = (
-            SCRIPTS / "audit_sources.py"
-        )  # audit_external's one first-party import
+        siblings = (  # audit_external's first-party imports, and the in-container driver
+            SCRIPTS / "audit_sources.py",
+            SCRIPTS / "audit_toolchain.py",
+            SCRIPTS / "audit_toolchain_inner.py",
+        )
+        cli = SCRIPTS / "audit_toolchain_cli.py"
+        self.assertTrue(cli.is_file())
         self.assertTrue(SCRIPT.is_file())
         self.assertTrue(renderer.is_file())
-        self.assertTrue(sibling.is_file())
+        self.assertTrue(all(sibling.is_file() for sibling in siblings))
         stdlib = set(sys.stdlib_module_names)
-        for path in (renderer, sibling):
+        for path in (renderer, *siblings):
             with self.subTest(script=path.name):
                 self.assertLessEqual(self.imported_roots(path), stdlib)
         with self.subTest(script=SCRIPT.name):
             self.assertLessEqual(
-                self.imported_roots(SCRIPT), stdlib | {"audit_sources"}
+                self.imported_roots(SCRIPT),
+                stdlib | {"audit_sources", "audit_toolchain"},
+            )
+        with self.subTest(script=cli.name):
+            self.assertLessEqual(
+                self.imported_roots(cli), stdlib | {"audit_toolchain", "audit_external"}
+            )
+        with self.subTest(script="audit_toolchain.py has no first-party import"):
+            self.assertLessEqual(
+                self.imported_roots(SCRIPTS / "audit_toolchain.py"), stdlib
             )
 
     def test_non_stdlib_import_is_detected(self) -> None:
@@ -7566,6 +7600,7 @@ CLEAN_ENV = {
 RECORD_INPUTS = (
     "scripts/audit_external.py",
     "scripts/audit_sources.py",
+    "scripts/audit_toolchain.py",
     f"audits/{FAMILY_ID}/audit.json",
     f"audits/{FAMILY_ID}/Sanity.lean",
     f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -8552,6 +8587,8 @@ class RecordRequiredInputTests(RecordCase):
     REQUIRED = (
         "scripts/audit_external.py",
         "scripts/audit_sources.py",
+        "scripts/audit_toolchain.py",
+        "scripts/audit_toolchain.py",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",
         f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -9215,8 +9252,102 @@ class MakeTargetTests(unittest.TestCase):
             "audit-record",
             "audit-site",
             "audit-prune",
+            "audit-toolchain",
         ):
             self.assertIn(f" {target}", phony + " ")
+
+    def test_audit_toolchain_requires_a_well_formed_toolchain(self) -> None:
+        for args in (
+            (),
+            ("TOOLCHAIN=",),
+            ("TOOLCHAIN=leanprover/lean4:4.34.1",),
+            ("TOOLCHAIN=leanprover/lean4:v4.34",),
+            ("TOOLCHAIN=leanprover/lean4:v4.34.1; echo INJECTED",),
+            ("TOOLCHAIN=other/lean4:v4.34.1",),
+        ):
+            with self.subTest(args=args):
+                rc, out, err, argv = self.stubbed("audit-toolchain", *args)
+                self.assertEqual(rc, 2)
+                self.assertIn("TOOLCHAIN", err)
+                self.assertNotIn("INJECTED", out)
+                self.assertEqual(argv, [])
+
+    def test_audit_toolchain_runs_the_cli_with_the_toolchain_in_an_env_variable(
+        self,
+    ) -> None:
+        toolchain_name = "leanprover/lean4:v4.34.1"
+        rc, _, _, argv = self.stubbed("audit-toolchain", f"TOOLCHAIN={toolchain_name}")
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            argv,
+            ["scripts/audit_toolchain_cli.py", "build", "--toolchain", toolchain_name],
+        )
+        rc, out, _ = self.make("-n", "audit-toolchain", f"TOOLCHAIN={toolchain_name}")
+        self.assertEqual(rc, 0)
+        self.assertIn("scripts/audit_toolchain_cli.py", out)
+        self.assertNotIn(toolchain_name, out)
+
+    def test_audit_external_reaches_only_the_allowed_toolchain_names(self) -> None:
+        """R9: the audit run uses the pins' constants and helpers, never the build."""
+        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+        used: set[str] = set()
+        qualified: set[int] = set()
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "audit_toolchain"
+            ):
+                used.add(node.attr)
+                qualified.add(id(node.value))
+            elif isinstance(node, ast.ImportFrom) and node.module == "audit_toolchain":
+                used.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "audit_toolchain":
+                        self.assertIsNone(alias.asname, "no aliased import")
+        # getattr(audit_toolchain, ...), `x = audit_toolchain` and passing the module
+        # on would all hide a use from the attribute scan above.
+        bare = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name)
+            and node.id == "audit_toolchain"
+            and id(node) not in qualified
+        ]
+        self.assertEqual(bare, [])
+        allowed = {
+            "HEX40",
+            "HEX64",
+            "HTTPS_URL",
+            "elan_name",
+            "file_sha256",
+            "read_json_object",
+        }
+        self.assertLessEqual(used, allowed)
+        self.assertTrue({"elan_name", "file_sha256"} <= used)
+
+    def test_docker_is_never_part_of_make_audit(self) -> None:
+        """R9: neither the audit tool nor its make recipes reach the source build."""
+        # The sandbox probes name `/run/docker.sock`; what R9 bars is a docker command.
+        commands = [
+            node.value
+            for node in ast.walk(ast.parse(SCRIPT.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and re.match(r"docker(\s|$)", node.value)
+        ]
+        self.assertEqual(commands, [])
+        text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        for target in ("audit", "audit-pins"):
+            recipe = re.search(rf"^{target}:\n((?:\t.*\n?)+)", text, re.MULTILINE)
+            self.assertIsNotNone(recipe, target)
+            with self.subTest(target=target):
+                self.assertNotIn("audit_toolchain", (recipe.group(1) if recipe else ""))
+        rc, out, _ = self.make("-n", "audit", "FAMILY=beal-385")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("audit_toolchain", out)
+        self.assertNotRegex(out, r"(?i)\bdocker\b")
 
     def stubbed(
         self, *args: str, env: dict[str, str] | None = None

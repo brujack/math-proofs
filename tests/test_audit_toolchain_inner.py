@@ -1,0 +1,622 @@
+"""Tests of scripts/audit_toolchain_inner.py, the in-container build driver (R5, R6, R7, N5).
+
+The module is imported by path. Every external tool is a fake executable in a temp directory
+put first on PATH; nothing runs a real cmake, make, cargo, lake, lean, ldd, patchelf or git
+on the network, and HOME points into the temp directory.
+"""
+
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "scripts" / "audit_toolchain_inner.py"
+_spec = importlib.util.spec_from_file_location("audit_toolchain_inner", SCRIPT)
+assert _spec is not None and _spec.loader is not None
+inner = importlib.util.module_from_spec(_spec)
+sys.modules["audit_toolchain_inner"] = inner
+_spec.loader.exec_module(inner)
+
+ELF = b"\x7fELF" + b"\x00" * 12
+COMMIT = "a" * 40
+
+# Every fake logs "name :: cwd :: PATH :: argv" to $FAKE_LOG, then does its own small job.
+LOGGER = '#!/bin/sh\nprintf "%s :: %s :: %s :: %s\\n" "$(basename "$0")" "$PWD" "$PATH" "$*" >> "$FAKE_LOG"\n'
+FAKES = {
+    "cmake": LOGGER + 'exit "${FAKE_CMAKE_RC:-0}"\n',
+    "cargo": LOGGER,
+    "patchelf": LOGGER
+    + 'if [ "$1" = "--print-rpath" ]; then\n'
+    + '  f="$FAKE_RPATH_DIR/$(basename "$2")"\n'
+    + '  if [ -f "$f" ]; then cat "$f"; fi\n'
+    + "fi\n",
+    "make": LOGGER
+    + "for last; do :; done\n"
+    + 'if [ "$last" = "install" ]; then\n'
+    + '  mkdir -p "$FAKE_PREFIX/bin"\n'
+    + f'  printf \'#!/bin/sh\ncase "$1" in --githash) echo {COMMIT};; --version) echo "Lean (version 4.36.0)";; esac\n\''
+    + ' > "$FAKE_PREFIX/bin/lean"\n'
+    + '  chmod 755 "$FAKE_PREFIX/bin/lean"\n'
+    + "fi\n",
+    "lake": LOGGER
+    + "mkdir -p .lake/build/bin\n"
+    + 'echo built > ".lake/build/bin/$(basename "$PWD")"\n',
+    "ldd": '#!/bin/sh\nf="$FAKE_LDD_DIR/$(basename "$1")"\n'
+    + 'if [ -f "$f" ]; then cat "$f"; else echo "\\tnot a dynamic executable" >&2; exit 1; fi\n',
+    "git": '#!/bin/sh\nif [ "$3" = "config" ]; then echo "https://example.invalid/$(basename "$2")"\n'
+    + "else echo "
+    + COMMIT
+    + "; fi\n",
+    "dpkg-query": "#!/bin/sh\necho pkg-a 1.0\n",
+}
+
+
+def write_exec(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def make_job(version: str = "4.36.0", targets: tuple[str, ...] = ("nanoda", "con-ron")):
+    return inner.Job(
+        toolchain=f"leanprover/lean4:v{version}",
+        version=version,
+        commit=COMMIT,
+        targets=targets,
+        jobs=7,
+    )
+
+
+class FakeToolCase(unittest.TestCase):
+    """A temp HOME and work tree, and a first-on-PATH directory of fake executables."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin = self.tmp / "bin"
+        self.work = self.tmp / "work"
+        self.inp = self.tmp / "in"
+        self.v4330 = self.tmp / "v4330" / "bin"
+        self.log = self.tmp / "log"
+        self.ldd_dir = self.tmp / "ldd"
+        self.rpath_dir = self.tmp / "rpath"
+        for directory in (self.work, self.inp, self.ldd_dir, self.rpath_dir):
+            directory.mkdir()
+        self.log.write_text("", encoding="utf-8")
+        for name, body in FAKES.items():
+            write_exec(self.bin / name, body)
+        write_exec(self.v4330 / "lake", FAKES["lake"])
+        patcher = mock.patch.dict(
+            os.environ,
+            {
+                "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                "HOME": str(self.tmp),
+                "FAKE_LOG": str(self.log),
+                "FAKE_PREFIX": str(self.work / "prefix"),
+                "FAKE_LDD_DIR": str(self.ldd_dir),
+                "FAKE_RPATH_DIR": str(self.rpath_dir),
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.layout = inner.Layout(self.work, self.inp, self.v4330)
+
+    def calls(self) -> list[tuple[str, str, str, str]]:
+        rows = []
+        for line in self.log.read_text(encoding="utf-8").splitlines():
+            name, cwd, path, argv = line.split(" :: ", 3)
+            rows.append((name, cwd, path, argv))
+        return rows
+
+
+class ParseLddTests(unittest.TestCase):
+    def test_arrow_form(self) -> None:
+        text = "\tlibgmp.so.10 => /usr/lib/x86_64-linux-gnu/libgmp.so.10 (0x00007f)\n"
+        self.assertEqual(
+            inner.parse_ldd(text),
+            [("libgmp.so.10", "/usr/lib/x86_64-linux-gnu/libgmp.so.10")],
+        )
+
+    def test_bare_path_form(self) -> None:
+        text = "\t/lib64/ld-linux-x86-64.so.2 (0x00007f)\n"
+        self.assertEqual(
+            inner.parse_ldd(text),
+            [("ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.2")],
+        )
+
+    def test_not_found_is_none(self) -> None:
+        self.assertEqual(
+            inner.parse_ldd("\tlibuv.so.1 => not found\n"), [("libuv.so.1", None)]
+        )
+
+    def test_vdso_has_no_path_and_is_dropped(self) -> None:
+        text = "\tlinux-vdso.so.1 (0x00007ffc)\n\tlibm.so.6 => /lib/libm.so.6 (0x1)\n"
+        self.assertEqual(inner.parse_ldd(text), [("libm.so.6", "/lib/libm.so.6")])
+
+    def test_blank_and_static_lines_are_dropped(self) -> None:
+        self.assertEqual(inner.parse_ldd("\n\tnot a dynamic executable\n"), [])
+
+
+class FindRootTests(unittest.TestCase):
+    def make(self, tmp: Path, *rels: str) -> None:
+        for rel in rels:
+            write_exec(tmp / rel, "#!/bin/sh\n")
+
+    def test_depth_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            self.make(tmp, "bin/lean")
+            self.assertEqual(inner.find_root(tmp), tmp)
+
+    def test_depth_one(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            self.make(tmp, "lean-4.34.1-linux/bin/lean")
+            self.assertEqual(inner.find_root(tmp), tmp / "lean-4.34.1-linux")
+
+    def test_no_candidate_fails(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            self.assertRaises(inner.StepError) as cm,
+        ):
+            inner.find_root(Path(raw))
+        self.assertIn("find_root", str(cm.exception))
+
+    def test_missing_prefix_fails(self) -> None:
+        with self.assertRaises(inner.StepError) as cm:
+            inner.find_root(Path("/nonexistent-prefix-for-test"))
+        self.assertIn("find_root", str(cm.exception))
+
+    def test_two_candidates_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            self.make(tmp, "bin/lean", "x/bin/lean")
+            with self.assertRaises(inner.StepError) as cm:
+                inner.find_root(tmp)
+        self.assertIn("find_root", str(cm.exception))
+
+    def test_depth_two_is_not_a_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            self.make(tmp, "x/y/bin/lean", "bin/lean")
+            self.assertEqual(inner.find_root(tmp), tmp)
+
+
+class BundleTests(FakeToolCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = self.work / "prefix"
+        self.sys = self.tmp / "sys"
+        for rel in ("bin/app", "lib/lean/libleanshared.so"):
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_bytes(ELF)
+        (self.root / "bin" / "script").write_text("#!/bin/sh\n", encoding="utf-8")
+        for name in ("libfoo.so.1", "libbar.so.2", "libc.so.6"):
+            (self.sys / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.sys / name).write_bytes(ELF)
+        (self.root / "lib" / "lean" / "libInit.so").write_bytes(ELF)
+        self.ldd(
+            "app",
+            f"libfoo.so.1 => {self.sys}/libfoo.so.1 (0x1)",
+            f"libc.so.6 => {self.sys}/libc.so.6 (0x2)",
+            "linux-vdso.so.1 (0x3)",
+        )
+        self.ldd("libfoo.so.1", f"libbar.so.2 => {self.sys}/libbar.so.2 (0x4)")
+        self.ldd(
+            "libleanshared.so",
+            f"libInit.so => {self.root}/lib/lean/libInit.so (0x5)",
+            f"libfoo.so.1 => {self.sys}/libfoo.so.1 (0x6)",
+        )
+        self.ldd("libInit.so", "libc.so.6 => /lib/libc.so.6 (0x7)")
+        self.ldd("libbar.so.2", "libc.so.6 => /lib/libc.so.6 (0x8)")
+
+    def ldd(self, name: str, *lines: str) -> None:
+        body = "".join(f"\t{line}\n" for line in lines)
+        (self.ldd_dir / name).write_text(body, encoding="utf-8")
+
+    def patch_calls(self) -> list[str]:
+        return [argv for name, _, _, argv in self.calls() if name == "patchelf"]
+
+    def test_copies_closure_but_not_glibc_or_in_root_libraries(self) -> None:
+        inner.bundle_libraries(self.root)
+        bundled = sorted(p.name for p in (self.root / "lib" / "bundled").iterdir())
+        self.assertEqual(bundled, ["libbar.so.2", "libfoo.so.1"])
+
+    def test_rpath_is_relative_to_each_elf(self) -> None:
+        inner.bundle_libraries(self.root)
+        sets = [a for a in self.patch_calls() if "--set-rpath" in a]
+        expected = {
+            f"--force-rpath --set-rpath $ORIGIN/../lib/bundled {self.root}/bin/app",
+            f"--force-rpath --set-rpath $ORIGIN/../bundled {self.root}/lib/lean/libleanshared.so",
+            f"--force-rpath --set-rpath $ORIGIN/../bundled {self.root}/lib/lean/libInit.so",
+            f"--force-rpath --set-rpath $ORIGIN {self.root}/lib/bundled/libfoo.so.1",
+            f"--force-rpath --set-rpath $ORIGIN {self.root}/lib/bundled/libbar.so.2",
+        }
+        self.assertEqual(set(sets), expected)
+        self.assertEqual(len(sets), len(expected))
+
+    def test_non_elf_file_is_not_patched(self) -> None:
+        inner.bundle_libraries(self.root)
+        self.assertFalse(any("script" in a for a in self.patch_calls()))
+
+    def test_old_rpath_is_kept_after_the_new_entry(self) -> None:
+        (self.rpath_dir / "app").write_text("/opt/old:$ORIGIN/../x\n", encoding="utf-8")
+        inner.bundle_libraries(self.root)
+        self.assertIn(
+            f"--force-rpath --set-rpath $ORIGIN/../lib/bundled:/opt/old:$ORIGIN/../x {self.root}/bin/app",
+            self.patch_calls(),
+        )
+
+    def test_not_found_names_binary_and_library(self) -> None:
+        self.ldd("app", "libuv.so.1 => not found")
+        with self.assertRaises(inner.StepError) as cm:
+            inner.bundle_libraries(self.root)
+        message = str(cm.exception)
+        self.assertIn("bundle_libraries", message)
+        self.assertIn("app", message)
+        self.assertIn("libuv.so.1", message)
+
+    def test_ld_library_path_is_never_set(self) -> None:
+        with mock.patch.dict(os.environ, {"LD_LIBRARY_PATH": ""}):
+            os.environ.pop("LD_LIBRARY_PATH")
+            inner.bundle_libraries(self.root)
+            self.assertNotIn("LD_LIBRARY_PATH", os.environ)
+
+    def test_failing_ldd_that_is_not_static_is_a_step_error(self) -> None:
+        write_exec(self.bin / "ldd", "#!/bin/sh\necho boom >&2\nexit 2\n")
+        with self.assertRaises(inner.StepError) as cm:
+            inner.bundle_libraries(self.root)
+        message = str(cm.exception)
+        self.assertIn("bundle_libraries", message)
+        self.assertIn("exited 2", message)
+        self.assertIn(f"{self.root}/bin/app", message)
+        self.assertIn("boom", message)
+
+    def test_captured_failure_keeps_the_last_twenty_lines(self) -> None:
+        write_exec(
+            self.bin / "patchelf",
+            '#!/bin/sh\ni=1\nwhile [ $i -le 30 ]; do echo "reason line $i"; i=$((i+1)); done\nexit 1\n',
+        )
+        with self.assertRaises(inner.StepError) as cm:
+            inner.bundle_libraries(self.root)
+        lines = str(cm.exception).splitlines()
+        self.assertIn("exited 1", lines[0])
+        self.assertEqual(lines[1:], [f"reason line {i}" for i in range(11, 31)])
+
+    def test_statically_linked_notice_is_left_alone(self) -> None:
+        self.ldd("libInit.so", "statically linked")
+        inner.bundle_libraries(self.root)
+        self.assertFalse(any("libInit.so" in a for a in self.patch_calls()))
+
+    def test_library_path_containing_the_static_phrase_is_still_bundled(self) -> None:
+        odd = self.tmp / "statically linked"
+        odd.mkdir()
+        (odd / "libodd.so.1").write_bytes(ELF)
+        self.ldd("app", f"libodd.so.1 => {odd}/libodd.so.1 (0x1)")
+        self.ldd("libodd.so.1", "libc.so.6 => /lib/libc.so.6 (0x2)")
+        inner.bundle_libraries(self.root)
+        self.assertTrue((self.root / "lib" / "bundled" / "libodd.so.1").is_file())
+        self.assertTrue(any(a.endswith("/bin/app") for a in self.patch_calls()))
+
+    def test_symlinked_elf_is_not_patched(self) -> None:
+        (self.root / "bin" / "app-link").symlink_to("app")
+        self.ldd("app-link", "libc.so.6 => /lib/libc.so.6 (0x9)")
+        inner.bundle_libraries(self.root)
+        self.assertFalse(any("app-link" in a for a in self.patch_calls()))
+
+    def test_same_name_with_different_bytes_fails(self) -> None:
+        other = self.tmp / "sys2"
+        other.mkdir()
+        (other / "libfoo.so.1").write_bytes(ELF + b"different")
+        self.ldd("libleanshared.so", f"libfoo.so.1 => {other}/libfoo.so.1 (0x6)")
+        with self.assertRaises(inner.StepError) as cm:
+            inner.bundle_libraries(self.root)
+        self.assertIn("libfoo.so.1", str(cm.exception))
+        self.assertIn("differs", str(cm.exception))
+
+    def test_same_name_with_identical_bytes_is_shared(self) -> None:
+        other = self.tmp / "sys2"
+        other.mkdir()
+        (other / "libfoo.so.1").write_bytes(ELF)
+        self.ldd("libleanshared.so", f"libfoo.so.1 => {other}/libfoo.so.1 (0x6)")
+        inner.bundle_libraries(self.root)
+        self.assertTrue((self.root / "lib" / "bundled" / "libfoo.so.1").is_file())
+
+    def test_sibling_directory_with_the_root_as_prefix_is_outside(self) -> None:
+        sibling = self.work / "prefix2"
+        sibling.mkdir()
+        (sibling / "libz.so.1").write_bytes(ELF)
+        self.ldd("app", f"libz.so.1 => {sibling}/libz.so.1 (0x1)")
+        inner.bundle_libraries(self.root)
+        self.assertTrue((self.root / "lib" / "bundled" / "libz.so.1").is_file())
+
+    def test_root_reached_through_a_symlink_still_counts_its_own_libraries(
+        self,
+    ) -> None:
+        link = self.tmp / "link"
+        link.symlink_to(self.root)
+        self.ldd("libleanshared.so", f"libInit.so => {link}/lib/lean/libInit.so (0x5)")
+        inner.bundle_libraries(link)
+        self.assertFalse((self.root / "lib" / "bundled" / "libInit.so").exists())
+
+    def test_static_elf_is_left_alone(self) -> None:
+        (self.ldd_dir / "libInit.so").unlink()
+        inner.bundle_libraries(self.root)
+        self.assertFalse(any("libInit.so" in a for a in self.patch_calls()))
+
+
+class BuildTests(FakeToolCase):
+    def setUp(self) -> None:
+        super().setUp()
+        for name in ("lean4", "leangz", "con-leche", "lean4export"):
+            (self.inp / name).mkdir()
+            (self.inp / name / "marker").write_text(name, encoding="utf-8")
+
+    def job(
+        self, version: str = "4.36.0", targets: tuple[str, ...] = ("nanoda", "con-ron")
+    ):
+        return make_job(version, targets)
+
+    def cmake_line(self) -> str:
+        return (
+            "cmake --preset release -B build/release"
+            + f" -DCMAKE_INSTALL_PREFIX={self.work}/prefix"
+            + " -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++"
+        )
+
+    def sequence(self) -> list[str]:
+        return [
+            f"{n} {a}" for n, _, _, a in self.calls() if n not in ("git", "dpkg-query")
+        ]
+
+    def test_v4360_order_and_arguments(self) -> None:
+        inner.build(self.job(), self.layout)
+        lean = self.work / "src" / "lean4"
+        self.assertEqual(
+            self.sequence(),
+            [
+                "cargo build --release --locked --offline",
+                self.cmake_line(),
+                "make -C build/release -j7",
+                "make -C build/release/stage1 -j7 nanoda con-ron",
+                "make -C build/release install",
+                "lake build con-leche",
+            ],
+        )
+        by_name = {n: (c, p) for n, c, p, _ in self.calls()}
+        self.assertEqual(by_name["cmake"][0], str(lean))
+        self.assertEqual(self.calls()[0][1], str(self.work / "src" / "leangz"))
+        leantar = f"{self.work}/src/leangz/target/release"
+        self.assertTrue(by_name["cmake"][1].startswith(leantar + os.pathsep))
+        self.assertTrue((self.work / "prefix" / "bin" / "con-leche").is_file())
+
+    def test_con_leche_path_starts_at_v4330_and_has_no_other_lake(self) -> None:
+        inner.build(self.job(), self.layout)
+        _, cwd, raw_path, _ = next(c for c in self.calls() if c[0] == "lake")
+        path = raw_path.split(os.pathsep)
+        self.assertEqual(path[0], str(self.v4330))
+        self.assertNotIn(str(self.bin), path)
+        self.assertEqual(cwd, str(self.work / "src" / "con-leche"))
+
+    def test_stage1_make_is_skipped_without_targets(self) -> None:
+        inner.build(self.job("4.33.0", ()), self.layout)
+        self.assertEqual(
+            self.sequence(),
+            [
+                "cargo build --release --locked --offline",
+                self.cmake_line(),
+                "make -C build/release -j7",
+                "make -C build/release install",
+            ],
+        )
+
+    def test_v4341_builds_lean4export_with_root_bin_first(self) -> None:
+        inner.build(self.job("4.34.1", ()), self.layout)
+        self.assertEqual(self.sequence()[-1], "lake build")
+        name, cwd, path, _ = self.calls()[-1]
+        self.assertEqual(cwd, str(self.work / "src" / "lean4export"))
+        self.assertTrue(path.startswith(f"{self.work}/prefix/bin{os.pathsep}"))
+        self.assertTrue(
+            (self.work / "prefix" / "lean4export" / "lean4export").is_file()
+        )
+        self.assertEqual(name, "lake")
+
+    def test_inputs_are_copied_into_work_src(self) -> None:
+        inner.build(self.job("4.33.0", ()), self.layout)
+        for name in ("lean4", "leangz", "con-leche", "lean4export"):
+            self.assertEqual(
+                (self.work / "src" / name / "marker").read_text(encoding="utf-8"), name
+            )
+
+    def test_cargo_runs_with_cargo_home_under_work(self) -> None:
+        write_exec(
+            self.bin / "cargo", LOGGER + 'echo "$CARGO_HOME" > "$FAKE_LOG.home"\n'
+        )
+        inner.build(self.job("4.33.0", ()), self.layout)
+        home = Path(f"{self.log}.home").read_text(encoding="utf-8").strip()
+        self.assertEqual(home, str(self.work / "cargo"))
+
+    def test_failing_step_names_itself_and_stops(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"FAKE_CMAKE_RC": "3"}),
+            self.assertRaises(inner.StepError) as cm,
+        ):
+            inner.build(self.job(), self.layout)
+        self.assertEqual(str(cm.exception), "build_lean: exited 3")
+        self.assertFalse(any(n == "make" for n, _, _, _ in self.calls()))
+        self.assertFalse((self.work / "facts.json").exists())
+
+    def test_missing_tool_is_a_step_error(self) -> None:
+        (self.bin / "cargo").unlink()
+        only_cp = self.tmp / "only-cp"
+        only_cp.mkdir()
+        cp = shutil.which("cp")
+        assert cp is not None
+        (only_cp / "cp").symlink_to(cp)
+        with (
+            mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{only_cp}"}),
+            self.assertRaises(inner.StepError) as cm,
+        ):
+            inner.build(self.job(), self.layout)
+        self.assertTrue(str(cm.exception).startswith("build_leantar: "))
+
+    def test_git_directory_contents_are_not_scanned(self) -> None:
+        (self.inp / "lean4" / ".git").mkdir()
+        (self.inp / "lean4" / ".git" / "Cargo.lock").write_text("x", encoding="utf-8")
+        inner.build(self.job("4.33.0", ()), self.layout)
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        self.assertEqual(facts["cargo_locks"], {})
+
+    def test_build_children_never_see_git_variables(self) -> None:
+        write_exec(self.bin / "cargo", LOGGER + 'env > "$FAKE_LOG.env"\n')
+        with mock.patch.dict(os.environ, {"GIT_DIR": "x", "GIT_INDEX_FILE": "y"}):
+            inner.build(self.job("4.33.0", ()), self.layout)
+        text = Path(f"{self.log}.env").read_text(encoding="utf-8")
+        self.assertNotIn("GIT_DIR", text)
+        self.assertNotIn("GIT_INDEX_FILE", text)
+
+    def test_facts_json(self) -> None:
+        (self.inp / "lean4" / ".git").mkdir()
+        (self.inp / "leangz" / "Cargo.lock").write_text("lock", encoding="utf-8")
+        inner.build(self.job(), self.layout)
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        self.assertEqual(facts["root"], "prefix")
+        self.assertEqual(facts["githash"], COMMIT)
+        self.assertEqual(facts["version"], "Lean (version 4.36.0)")
+        self.assertEqual(
+            facts["checkouts"], {"https://example.invalid/lean4": [COMMIT]}
+        )
+        self.assertEqual(
+            facts["cargo_locks"],
+            {"src/leangz/Cargo.lock": hashlib.sha256(b"lock").hexdigest()},
+        )
+        self.assertEqual(
+            facts["packages_sha256"], hashlib.sha256(b"pkg-a 1.0\n").hexdigest()
+        )
+
+
+class FetchAndMainTests(FakeToolCase):
+    def make_clones(self, *names: str) -> None:
+        for name in names:
+            (self.inp / name).mkdir(parents=True)
+            (self.inp / name / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+
+    def test_fetch_reads_host_clones_under_in(self) -> None:
+        self.make_clones("leangz", "lean4")
+        inner.fetch(make_job("4.33.0", ()), self.layout)
+        self.assertEqual(
+            [(n, a) for n, _, _, a in self.calls()],
+            [("cargo", f"fetch --locked --manifest-path {self.inp}/leangz/Cargo.toml")],
+        )
+        self.assertFalse((self.work / "src").exists())
+        self.assertEqual([c for _, c, _, _ in self.calls()], [f"{self.inp}/leangz"])
+
+    def test_fetch_for_v4360_adds_nanoda_and_con_ron(self) -> None:
+        self.make_clones("leangz", "nanoda", "con-ron")
+        inner.fetch(make_job("4.36.0"), self.layout)
+        self.assertEqual(
+            [a.rsplit(" ", 1)[1] for _, _, _, a in self.calls()],
+            [f"{self.inp}/{n}/Cargo.toml" for n in ("leangz", "nanoda", "con-ron")],
+        )
+        self.assertEqual(
+            [c for _, c, _, _ in self.calls()],
+            [f"{self.inp}/{n}" for n in ("leangz", "nanoda", "con-ron")],
+        )
+
+    def test_fetch_missing_leangz_fails(self) -> None:
+        with self.assertRaises(inner.StepError) as cm:
+            inner.fetch(make_job("4.33.0", ()), self.layout)
+        self.assertIn("fetch", str(cm.exception))
+        self.assertIn("leangz", str(cm.exception))
+        self.assertEqual(self.calls(), [])
+
+    def test_fetch_missing_nanoda_fails_for_v4360_only(self) -> None:
+        self.make_clones("leangz")
+        inner.fetch(make_job("4.34.1", ()), self.layout)
+        with self.assertRaises(inner.StepError) as cm:
+            inner.fetch(make_job("4.36.0"), self.layout)
+        self.assertIn("nanoda", str(cm.exception))
+
+    def test_fetch_failure_names_the_step(self) -> None:
+        self.make_clones("leangz")
+        write_exec(self.bin / "cargo", "#!/bin/sh\nexit 4\n")
+        with self.assertRaises(inner.StepError) as cm:
+            inner.fetch(make_job("4.33.0", ()), self.layout)
+        self.assertEqual(str(cm.exception), "fetch: exited 4")
+
+    def test_fetch_env_has_cargo_home_and_no_git_variables(self) -> None:
+        self.make_clones("leangz")
+        write_exec(self.bin / "cargo", LOGGER + 'env > "$FAKE_LOG.env"\n')
+        git_vars = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+        with mock.patch.dict(os.environ, dict.fromkeys(git_vars, "x")):
+            inner.fetch(make_job("4.33.0", ()), self.layout)
+        env = dict(
+            line.split("=", 1)
+            for line in Path(f"{self.log}.env").read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+        self.assertEqual(env["CARGO_HOME"], str(self.work / "cargo"))
+        self.assertEqual(set(env) & set(git_vars), set())
+
+    def write_job(self, **overrides: object) -> Path:
+        job = {
+            "toolchain": "leanprover/lean4:v4.33.0",
+            "version": "4.33.0",
+            "commit": COMMIT,
+            "targets": [],
+            "externals": {},
+            "jobs": 2,
+        }
+        job.update(overrides)
+        path = self.tmp / "job.json"
+        path.write_text(json.dumps(job), encoding="utf-8")
+        return path
+
+    def test_main_fetch_mode(self) -> None:
+        self.make_clones("leangz")
+        self.assertEqual(inner.main(["fetch", str(self.write_job())], self.layout), 0)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_main_build_mode_returns_one_on_step_error(self) -> None:
+        for name in ("lean4", "leangz"):
+            (self.inp / name).mkdir()
+        with mock.patch.dict(os.environ, {"FAKE_CMAKE_RC": "5"}):
+            self.assertEqual(
+                inner.main(["build", str(self.write_job())], self.layout), 1
+            )
+
+    def test_main_rejects_bad_usage_and_bad_job(self) -> None:
+        self.assertEqual(inner.main(["build"], self.layout), 2)
+        self.assertEqual(inner.main(["wipe", str(self.write_job())], self.layout), 2)
+        self.assertEqual(
+            inner.main(["build", str(self.write_job(jobs=0))], self.layout), 1
+        )
+        self.assertEqual(
+            inner.main(["build", str(self.write_job(targets="x"))], self.layout), 1
+        )
+        self.assertEqual(
+            inner.main(["build", str(self.tmp / "missing.json")], self.layout), 1
+        )
+
+
+class PathWithoutTests(unittest.TestCase):
+    def test_drops_directories_holding_lake_or_elan(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            write_exec(tmp / "a" / "lake", "#!/bin/sh\n")
+            write_exec(tmp / "b" / "elan", "#!/bin/sh\n")
+            (tmp / "c").mkdir()
+            joined = os.pathsep.join(str(tmp / n) for n in "abc")
+            self.assertEqual(inner.path_without_lake(joined), str(tmp / "c"))
+
+
+if __name__ == "__main__":
+    unittest.main()

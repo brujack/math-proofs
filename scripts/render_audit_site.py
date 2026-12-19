@@ -42,6 +42,7 @@ GITHUB_REPO = re.compile(
 )
 SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
+TOOLCHAIN_REL = "scripts/audit_toolchain.py"
 TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
@@ -150,6 +151,7 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     required = [
         SCRIPT_REL,
         SOURCES_REL,
+        TOOLCHAIN_REL,
         config_rel,
         TOOLS_REL,
         *_config_inputs(config),

@@ -1,0 +1,884 @@
+"""Source-built Lean toolchains for the external-proof audit: pins, loader and elan naming.
+
+Stdlib only. `audit_external.py` imports this module so the elan directory name is defined
+once; this module never imports `audit_external`. The pins are reviewed inputs in
+`audits/tools.json`, and a missing or malformed one is a setup error before any clone or
+container starts, because a half-read pin would build something other than what was reviewed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import posixpath
+import re
+import stat
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any, BinaryIO
+
+HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
+HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
+IMAGE = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}", re.ASCII)
+TOOLS_FILE = "tools.json"
+MANIFEST_NAME = "MANIFEST.json"
+V433 = "leanprover/lean4:v4.33.0"
+TOOLCHAIN_VERSION = re.compile(r"leanprover/lean4:v(\d+\.\d+\.\d+)", re.ASCII)
+# Mirrored in audit_toolchain_inner.py, which is mounted alone and cannot import this module.
+CON_LECHE_VERSION = "4.36.0"
+LEAN4EXPORT_VERSION = "4.34.1"
+LEAN_CLONE = "lean4"
+IMAGE_REPOSITORY = "math-proofs-audit-toolchain"
+HASH_CHUNK = 1 << 20
+# A character that would end or alter a git-config value written unquoted.
+UNSAFE_URL = re.compile(r'[;#"\\\s]')
+
+
+class ToolchainError(Exception):
+    """A pin is missing or malformed, or the build cannot start (the CLI exits 3)."""
+
+
+@dataclass(frozen=True)
+class External:
+    url: str
+    commit: str
+    tag: str | None
+
+
+@dataclass(frozen=True)
+class SourcePins:
+    url: str
+    commit: str
+    targets: tuple[str, ...]
+    externals: dict[str, External]
+    manifest_sha256: str | None
+
+
+@dataclass(frozen=True)
+class Builder:
+    image: str
+    dockerfile_sha256: str
+    leantar: External
+    con_leche: External
+
+
+def elan_name(toolchain: str) -> str:
+    """Return elan's directory name for a toolchain, so a source tree sits beside it."""
+    return toolchain.replace("/", "--").replace(":", "---")
+
+
+def no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """`object_pairs_hook` that refuses a repeated key instead of keeping the last."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key}")
+        out[key] = value
+    return out
+
+
+def read_json_object(path: Path, where: str, error: type[Exception]) -> dict[str, Any]:
+    """Read a JSON object file, refusing duplicate keys; failures raise `error`."""
+    try:
+        data = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys
+        )
+    except (OSError, ValueError, RecursionError) as exc:
+        raise error(f"cannot read {where}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise error(f"{where}: top level is not an object")
+    return data
+
+
+def _read(path: Path) -> dict[str, Any]:
+    return read_json_object(path, TOOLS_FILE, ToolchainError)
+
+
+def _where(loc: str) -> str:
+    return loc.rstrip(": .")
+
+
+def _object(raw: Any, loc: str) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ToolchainError(f"{_where(loc)} is missing or not an object")
+    return raw
+
+
+def _keys(
+    obj: dict[str, Any], required: tuple[str, ...], optional: tuple[str, ...], loc: str
+) -> None:
+    for key in required:
+        if key not in obj:
+            raise ToolchainError(f"{loc}{key} is missing")
+    for key in obj:
+        if key not in required + optional:
+            raise ToolchainError(f"{loc}{key}: unknown key")
+
+
+def _text(
+    obj: dict[str, Any], key: str, pattern: re.Pattern[str], what: str, loc: str
+) -> str:
+    value = obj[key]
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise ToolchainError(f"{loc}{key} must be {what}")
+    return value
+
+
+def _external(raw: Any, loc: str, *, tagged: bool) -> External:
+    obj = _object(raw, loc)
+    _keys(obj, ("url", "commit"), ("tag",) if tagged else (), loc)
+    tag = None
+    if "tag" in obj:
+        tag = obj["tag"]
+        if not isinstance(tag, str) or not NAME.fullmatch(tag):
+            raise ToolchainError(f"{loc}tag must be a plain name")
+    return External(
+        url=_text(obj, "url", HTTPS_URL, "an https:// URL", loc),
+        commit=_text(obj, "commit", HEX40, "40 lowercase hex characters", loc),
+        tag=tag,
+    )
+
+
+def _targets(obj: dict[str, Any], loc: str) -> tuple[str, ...]:
+    value = obj["targets"]
+    if not isinstance(value, list) or not all(
+        isinstance(t, str) and NAME.fullmatch(t) for t in value
+    ):
+        raise ToolchainError(f"{loc}targets must be a list of plain names")
+    return tuple(value)
+
+
+def _named(obj: dict[str, Any], loc: str) -> dict[str, Any]:
+    """Refuse a project name that could not be a plain clone directory name."""
+    for name in obj:
+        if not NAME.fullmatch(name):
+            raise ToolchainError(f"{loc}: name {name!r} is not a plain name")
+    return obj
+
+
+def load_source_pins(path: Path, toolchain: str) -> SourcePins:
+    """Return the validated `source` pins of one toolchain (R1)."""
+    entry = _read(path).get(toolchain)
+    if not isinstance(entry, dict):
+        raise ToolchainError(f"{TOOLS_FILE}: {toolchain}: source is missing")
+    loc = f"{TOOLS_FILE}: {toolchain}: source."
+    source = _object(entry.get("source"), loc)
+    _keys(source, ("url", "commit", "targets", "externals"), ("manifest_sha256",), loc)
+    raw_externals = source["externals"]
+    if not isinstance(raw_externals, dict):
+        raise ToolchainError(f"{loc}externals must be an object")
+    manifest = None
+    if "manifest_sha256" in source:
+        manifest = _text(
+            source, "manifest_sha256", HEX64, "64 lowercase hex characters", loc
+        )
+    return SourcePins(
+        url=_text(source, "url", HTTPS_URL, "an https:// URL", loc),
+        commit=_text(source, "commit", HEX40, "40 lowercase hex characters", loc),
+        targets=_targets(source, loc),
+        externals={
+            name: _external(raw, f"{loc}externals.{name}.", tagged=True)
+            for name, raw in _named(raw_externals, f"{loc}externals").items()
+        },
+        manifest_sha256=manifest,
+    )
+
+
+def load_builder(path: Path) -> Builder:
+    """Return the validated top-level `builder` pins (R1)."""
+    loc = f"{TOOLS_FILE}: builder: "
+    raw = _object(_read(path).get("builder"), loc)
+    _keys(raw, ("image", "dockerfile_sha256", "leantar", "con-leche"), (), loc)
+    return Builder(
+        image=_text(raw, "image", IMAGE, "a reference with an @sha256: digest", loc),
+        dockerfile_sha256=_text(
+            raw, "dockerfile_sha256", HEX64, "64 lowercase hex characters", loc
+        ),
+        leantar=_external(raw["leantar"], f"{loc}leantar.", tagged=False),
+        con_leche=_external(raw["con-leche"], f"{loc}con-leche.", tagged=False),
+    )
+
+
+def load_lean4export(path: Path, toolchain: str) -> External:
+    """Return the `lean4export` pin a toolchain's entry carries (v4.34.1 builds it)."""
+    entry = _read(path).get(toolchain)
+    loc = f"{TOOLS_FILE}: {toolchain}: lean4export."
+    raw = entry.get("lean4export") if isinstance(entry, dict) else None
+    return _external(raw, loc, tagged=False)
+
+
+# ---------------------------------------------------------------------------
+# Host side of the build: preflight, clones and the two docker runs (R3, R4).
+# ---------------------------------------------------------------------------
+
+Runner = Callable[[list[str]], str]
+CloneFn = Callable[[str, Path, str], None]
+
+
+@dataclass(frozen=True)
+class Clone:
+    """One host clone: mounted at /in/<name> and copied into the build by the driver."""
+
+    name: str
+    url: str
+    commit: str
+
+
+@dataclass(frozen=True)
+class Plan:
+    toolchain: str
+    version: str
+    source: SourcePins
+    builder: Builder
+    clones: tuple[Clone, ...]
+    dockerfile: Path
+    v4330_root: Path | None
+    # SHA-256 of the v4.33.0 tree's MANIFEST.json as preflight verified it (v4.36.0 only).
+    v4330_manifest_sha256: str | None = None
+
+
+def tag_commit(url: str, tag: str, runner: Runner, project: str | None = None) -> str:
+    """The commit a tag names: the peeled `^{}` line when there is one, else the plain line (R3)."""
+    label = project or url.rstrip("/").rsplit("/", 1)[-1]
+    ref = f"refs/tags/{tag}"
+    out = runner(["git", "ls-remote", url, ref, f"{ref}^{{}}"])
+    found: dict[str, str] = {}
+    for line in out.splitlines():
+        sha, _, name = line.partition("\t")
+        found[name.strip()] = sha.strip()
+    sha = found.get(f"{ref}^{{}}") or found.get(ref)
+    if sha is None:
+        raise ToolchainError(f"{label}: tag {tag} not found")
+    if not HEX40.fullmatch(sha):
+        raise ToolchainError(
+            f"{label}: tag {tag}: ls-remote gave {sha!r}, not a commit"
+        )
+    return sha
+
+
+def _check_tags(pins: SourcePins, runner: Runner) -> None:
+    for name, ext in pins.externals.items():
+        if ext.tag is None:
+            continue
+        found = tag_commit(ext.url, ext.tag, runner, name)
+        if found != ext.commit:
+            raise ToolchainError(
+                f"{name}: tag {ext.tag} now names {found}, pinned {ext.commit}: "
+                "update the reviewed pin"
+            )
+
+
+def _check_dockerfile(dockerfile: Path, builder: Builder) -> None:
+    try:
+        digest = hashlib.sha256(dockerfile.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise ToolchainError(f"cannot read {dockerfile}: {exc}") from exc
+    if digest != builder.dockerfile_sha256:
+        raise ToolchainError(
+            f"{dockerfile.name}: sha256 is {digest}, builder.dockerfile_sha256 pins "
+            f"{builder.dockerfile_sha256}: update the reviewed pin"
+        )
+
+
+def _clones(
+    toolchain: str, tools_path: Path, pins: SourcePins, builder: Builder, version: str
+) -> tuple[Clone, ...]:
+    clones = [Clone(LEAN_CLONE, pins.url, pins.commit)]
+    clones += [Clone(n, e.url, e.commit) for n, e in pins.externals.items()]
+    clones.append(Clone("leangz", builder.leantar.url, builder.leantar.commit))
+    if version == CON_LECHE_VERSION:
+        clones.append(
+            Clone("con-leche", builder.con_leche.url, builder.con_leche.commit)
+        )
+    if version == LEAN4EXPORT_VERSION:
+        export = load_lean4export(tools_path, toolchain)
+        clones.append(Clone("lean4export", export.url, export.commit))
+    names = [c.name for c in clones]
+    for name in sorted(set(names)):
+        if names.count(name) > 1:
+            raise ToolchainError(f"{toolchain}: two clones are named {name}")
+    return tuple(clones)
+
+
+def tree_dir(cache_root: Path, toolchain: str) -> Path:
+    """Where a built tree and its MANIFEST.json live under the cache root."""
+    return cache_root / "audit-tools" / "lean-src" / elan_name(toolchain)
+
+
+@dataclass(frozen=True)
+class Manifest:
+    root: str
+    files: dict[str, str]
+    links: dict[str, str] = field(default_factory=dict)
+
+
+def _relative(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    path = PurePosixPath(value)
+    return (
+        "\x00" not in value
+        and str(path) == value
+        and value != "."
+        and not path.is_absolute()
+        and ".." not in path.parts
+    )
+
+
+def _read_links(raw: Any, files: dict[str, Any], loc: str) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise ToolchainError(f"{loc}: links is not an object")
+    for rel, target in raw.items():
+        if not _relative(rel) or rel == MANIFEST_NAME or rel in files:
+            raise ToolchainError(f"{loc}: links: {rel!r} is not a plain relative path")
+        if (
+            not isinstance(target, str)
+            or not target
+            or "\x00" in target
+            or target.startswith("/")
+        ):
+            raise ToolchainError(f"{loc}: links: {rel}: target is not a relative path")
+    return dict(raw)
+
+
+def _manifest_bytes(tree: Path) -> bytes:
+    return (tree / MANIFEST_NAME).read_bytes()
+
+
+def read_manifest(tree: Path) -> Manifest:
+    """Read `<tree>/MANIFEST.json`: `root`, `files` (path -> sha256) and `links` (path -> target).
+
+    This is the one reader of the format; the build writes the same keys, plus others
+    this reader ignores.
+    """
+    return _load_manifest(tree)[0]
+
+
+def _load_manifest(tree: Path) -> tuple[Manifest, str]:
+    """The parsed manifest and the SHA-256 of exactly the bytes that were parsed."""
+    loc = f"{tree.name}/{MANIFEST_NAME}"
+    try:
+        data = _manifest_bytes(tree)
+        raw = json.loads(data)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ToolchainError(f"{loc}: cannot read: {exc}") from exc
+    if not isinstance(raw, dict) or not _relative(raw.get("root")):
+        raise ToolchainError(f"{loc}: root is missing or not a relative path")
+    files = raw.get("files")
+    if not isinstance(files, dict):
+        raise ToolchainError(f"{loc}: files is missing or not an object")
+    for rel, digest in files.items():
+        if not _relative(rel) or rel == MANIFEST_NAME:
+            raise ToolchainError(f"{loc}: files: {rel!r} is not a plain relative path")
+        if not isinstance(digest, str) or not HEX64.fullmatch(digest):
+            raise ToolchainError(f"{loc}: files: {rel}: sha256 is not 64 lowercase hex")
+    links = _read_links(raw.get("links", {}), files, loc)
+    manifest = Manifest(root=raw["root"], files=dict(files), links=links)
+    return manifest, hashlib.sha256(data).hexdigest()
+
+
+def _digest(handle: BinaryIO) -> str:
+    digest = hashlib.sha256()
+    while chunk := handle.read(HASH_CHUNK):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def file_sha256(path: Path) -> str:
+    """SHA-256 of a file's bytes (shared with audit_external)."""
+    with path.open("rb") as handle:
+        return _digest(handle)
+
+
+def hash_regular(path: Path) -> str:
+    """SHA-256 of a regular file, never through a symlink or onto a special file.
+
+    The file is opened with O_NOFOLLOW and judged by fstat on the descriptor it hashes,
+    so a swap between a check and the read cannot change what is read.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"{path}: not a regular file")
+        return _digest(handle)
+
+
+def _link_difference(path: Path, rel: str, expected: str) -> str | None:
+    try:
+        found = os.readlink(path)
+    except OSError:
+        return f"{rel}: is not a symlink"
+    if found != expected:
+        return f"{rel}: link target is {found}, manifest {expected}"
+    return None
+
+
+def _entry_difference(path: Path, rel: str, manifest: Manifest) -> str | None:
+    try:
+        mode = path.lstat().st_mode
+    except OSError as exc:
+        return f"{rel}: cannot be examined: {exc.strerror}"
+    if stat.S_ISLNK(mode):
+        if rel in manifest.links:
+            return _link_difference(path, rel, manifest.links[rel])
+        return f"{rel}: is a symlink"
+    if rel in manifest.links:
+        return f"{rel}: is not a symlink"
+    if not stat.S_ISREG(mode):
+        return f"{rel}: is not a regular file"
+    if rel not in manifest.files and rel != MANIFEST_NAME:
+        return f"{rel}: is not in the manifest"
+    return None
+
+
+def _unlisted(tree: Path, manifest: Manifest) -> str | None:
+    """First link, special file or file the manifest does not list, or lists differently.
+
+    A directory that cannot be listed is a difference too: it could hold anything.
+    """
+    unreadable: list[str] = []
+
+    def record(exc: OSError) -> None:
+        where = Path(exc.filename).relative_to(tree) if exc.filename else tree.name
+        unreadable.append(f"{where}: cannot be listed: {exc.strerror}")
+
+    for here, dirnames, filenames in os.walk(tree, onerror=record):
+        dirnames.sort()
+        base = Path(here)
+        for name in dirnames:
+            path = base / name
+            rel = str(path.relative_to(tree))
+            if path.is_symlink() or rel in manifest.links:
+                found = _entry_difference(path, rel, manifest)
+                if found is not None:
+                    return found
+        for name in sorted(filenames):
+            path = base / name
+            found = _entry_difference(path, str(path.relative_to(tree)), manifest)
+            if found is not None:
+                return found
+    return unreadable[0] if unreadable else None
+
+
+def link_problem(tree: Path, rel: str, target: str, root_rel: str) -> str | None:
+    """Why a link does not resolve inside the root on disk, or None if it does.
+
+    The lexical rule cannot see through a chain (`b -> .`, `up -> b/..`), so the link is
+    resolved for real: a dangling link, a loop and a landing outside the root all fail.
+    """
+    try:
+        real = os.path.realpath(tree / rel, strict=True)
+    except OSError:
+        return f"{rel}: link target {target} does not resolve"
+    root_real = os.path.realpath(tree / root_rel)
+    if os.path.commonpath([real, root_real]) != root_real:
+        return f"{rel}: link target {target} leaves the tree"
+    return None
+
+
+def _listed_difference(tree: Path, manifest: Manifest) -> str | None:
+    for rel, target in sorted(manifest.links.items()):
+        if not os.path.lexists(tree / rel):
+            return f"{rel}: missing"
+        found = link_problem(tree, rel, target, manifest.root)
+        if found is not None:
+            return found
+    for rel, expected in sorted(manifest.files.items()):
+        path = tree / rel
+        try:
+            regular = stat.S_ISREG(path.lstat().st_mode)
+        except OSError:
+            return f"{rel}: missing"
+        if not regular:
+            return f"{rel}: is not a regular file"
+        try:
+            actual = hash_regular(path)
+        except OSError as exc:
+            return f"{rel}: cannot be read: {exc.strerror or exc}"
+        if actual != expected:
+            return f"{rel}: changed (sha256 {actual}, manifest {expected})"
+    return None
+
+
+@dataclass(frozen=True)
+class Verified:
+    """A tree check: the first difference (None if clean), and the manifest it was checked
+    against with the SHA-256 of the bytes parsed, so a caller never reads the file twice."""
+
+    problem: str | None
+    manifest: Manifest | None
+    manifest_sha256: str | None
+
+
+def verify(tree: Path) -> Verified:
+    try:
+        manifest, digest = _load_manifest(tree)
+    except ToolchainError as exc:
+        return Verified(str(exc), None, None)
+    problem = _unlisted(tree, manifest) or _listed_difference(tree, manifest)
+    return Verified(problem, manifest, digest)
+
+
+def verify_tree(tree: Path) -> str | None:
+    """Re-hash a tree against its manifest; return the first difference, or None if clean."""
+    return verify(tree).problem
+
+
+def _require_v433_tree(cache_root: Path) -> tuple[Path, str]:
+    tree = tree_dir(cache_root, V433)
+    remedy = f"run make audit-toolchain TOOLCHAIN={V433}"
+    if not tree.is_dir():
+        raise ToolchainError(f"{V433}: no tree at {tree}; {remedy}")
+    checked = verify(tree)
+    if checked.problem is not None:
+        raise ToolchainError(
+            f"{V433}: tree differs from its manifest: {checked.problem}; {remedy}"
+        )
+    if checked.manifest is None or checked.manifest_sha256 is None:
+        raise ToolchainError(f"{V433}: no manifest was read; {remedy}")
+    root = tree / checked.manifest.root
+    if not (root / "bin").is_dir():
+        raise ToolchainError(f"{V433}: {root} has no bin/; {remedy}")
+    return root, checked.manifest_sha256
+
+
+def preflight(
+    toolchain: str, tools_path: Path, cache_root: Path, runner: Runner
+) -> Plan:
+    """Refuse everything refusable before the first clone (R3), in the binding order.
+
+    `runner` runs the network `git ls-remote`; this module stays stdlib-only, so the caller
+    supplies audit_external's (`toolchain_git`).
+    """
+    pins = load_source_pins(tools_path, toolchain)
+    match = TOOLCHAIN_VERSION.fullmatch(toolchain)
+    if match is None:
+        raise ToolchainError(f"{toolchain}: not a leanprover/lean4:vX.Y.Z release tag")
+    version = match.group(1)
+    builder = load_builder(tools_path)
+    clones = _clones(toolchain, tools_path, pins, builder, version)
+    check_clone_urls(clones)
+    _check_tags(pins, runner)
+    dockerfile = tools_path.parent / "toolchain" / "Dockerfile"
+    _check_dockerfile(dockerfile, builder)
+    v4330 = _require_v433_tree(cache_root) if version == CON_LECHE_VERSION else None
+    return Plan(
+        toolchain=toolchain,
+        version=version,
+        source=pins,
+        builder=builder,
+        clones=clones,
+        dockerfile=dockerfile,
+        v4330_root=v4330[0] if v4330 else None,
+        v4330_manifest_sha256=v4330[1] if v4330 else None,
+    )
+
+
+def clone_all(plan: Plan, work: Path, clone: CloneFn) -> None:
+    """Clone every input at its pin into `work/in/<name>` (R4).
+
+    `clone` is audit_external's `toolchain_clone`: a full clone, because the build clones
+    these again offline and a blobless clone cannot serve that.
+    """
+    inputs = work / "in"
+    inputs.mkdir(parents=True, exist_ok=True)
+    for item in plan.clones:
+        clone(item.url, inputs / item.name, item.commit)
+
+
+def check_clone_urls(clones: tuple[Clone, ...]) -> None:
+    """Refuse a URL that would break the unquoted `insteadOf = <url>` line of the gitconfig."""
+    for clone in clones:
+        if UNSAFE_URL.search(clone.url):
+            raise ToolchainError(
+                f"{clone.name}: url has a character unsafe in a git config value"
+            )
+
+
+def git_config(plan: Plan, work: Path) -> str:
+    """One `insteadOf` per clone, so Lean's fetches read /in; written to work/rw/gitconfig."""
+    check_clone_urls(plan.clones)
+    text = "".join(
+        f'[url "file:///in/{c.name}"]\n\tinsteadOf = {c.url}\n' for c in plan.clones
+    )
+    rw = work / "rw"
+    rw.mkdir(parents=True, exist_ok=True)
+    (rw / "gitconfig").write_text(text, encoding="utf-8")
+    return text
+
+
+def write_job(plan: Plan, work: Path, jobs: int) -> None:
+    """Write work/rw/job.json for the driver (it ignores `externals`) and HOME's directory."""
+    rw = work / "rw"
+    (rw / "home").mkdir(parents=True, exist_ok=True)
+    job = {
+        "toolchain": plan.toolchain,
+        "version": plan.version,
+        "commit": plan.source.commit,
+        "targets": list(plan.source.targets),
+        "jobs": jobs,
+        "externals": {n: e.commit for n, e in plan.source.externals.items()},
+    }
+    (rw / "job.json").write_text(json.dumps(job, indent=2) + "\n", encoding="utf-8")
+
+
+def image_tag(builder: Builder) -> str:
+    return f"{IMAGE_REPOSITORY}:{builder.dockerfile_sha256[:12]}"
+
+
+def image_argv(builder: Builder, dockerfile_dir: Path) -> list[str]:
+    return [
+        "docker",
+        "build",
+        "-t",
+        image_tag(builder),
+        "-f",
+        str(dockerfile_dir / "Dockerfile"),
+        str(dockerfile_dir),
+    ]
+
+
+def _run_argv(
+    plan: Plan, work: Path, v4330_root: Path | None, extra: list[str], verb: str
+) -> list[str]:
+    driver = Path(__file__).resolve().parent / "audit_toolchain_inner.py"
+    argv = [
+        "docker",
+        "run",
+        "--rm",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "-v",
+        f"{work / 'in'}:/in:ro",
+        "-v",
+        f"{work / 'rw'}:/work",
+        "-v",
+        f"{driver}:/driver/inner.py:ro",
+    ]
+    if v4330_root is not None:
+        argv += ["-v", f"{v4330_root}:/v4330:ro"]
+    for name, value in (
+        ("HOME", "/work/home"),
+        ("GIT_CONFIG_GLOBAL", "/work/gitconfig"),
+        ("GIT_ALLOW_PROTOCOL", "file"),
+        ("CARGO_HOME", "/work/cargo"),
+    ):
+        argv += ["-e", f"{name}={value}"]
+    return [
+        *argv,
+        *extra,
+        image_tag(plan.builder),
+        "python3",
+        "/driver/inner.py",
+        verb,
+        "/work/job.json",
+    ]
+
+
+def fetch_argv(plan: Plan, work: Path) -> list[str]:
+    """The networked run: `cargo fetch --locked` only (R4)."""
+    return _run_argv(plan, work, None, [], "fetch")
+
+
+def build_argv(plan: Plan, work: Path, v4330_root: Path | None) -> list[str]:
+    """The offline build run: no network, /work the only writable mount (R4)."""
+    offline = ["--network", "none", "-e", "CARGO_NET_OFFLINE=true"]
+    return _run_argv(plan, work, v4330_root, offline, "build")
+
+
+# ---------------------------------------------------------------------------
+# After the build: the R6 checks, the manifest (R8) and the install.
+# ---------------------------------------------------------------------------
+
+
+# A clone's name in messages and in the manifest's `commits`.
+COMMIT_NAMES = {LEAN_CLONE: "lean", "leangz": "leantar"}
+
+
+def _fact(facts: dict[str, Any], key: str, kind: type) -> Any:
+    value = facts.get(key)
+    if not isinstance(value, kind):
+        raise ToolchainError(f"facts.json: {key} is missing or not a {kind.__name__}")
+    return value
+
+
+def _checkout_difference(clone: Clone, checkouts: dict[str, Any]) -> str | None:
+    name = COMMIT_NAMES.get(clone.name, clone.name)
+    commits = checkouts.get(clone.url)
+    if not isinstance(commits, list) or not commits:
+        return f"{name}: no checkout of {clone.url} in the build; pinned {clone.commit}"
+    for found in commits:
+        if found != clone.commit:
+            return f"{name}: {found} differs from pin {clone.commit}"
+    return None
+
+
+def check_facts(plan: Plan, facts: dict[str, Any]) -> None:
+    """R6: the build used exactly the pinned commits, and the binary reports its own source.
+
+    Every pinned clone (Lean, externals, leangz, con-leche, lean4export) must appear in the
+    build's checkouts, each at only the pinned commit; `lean --githash` must be the Lean pin
+    and `lean --version` must name the toolchain's version.
+    """
+    checkouts = _fact(facts, "checkouts", dict)
+    githash = _fact(facts, "githash", str)
+    version = _fact(facts, "version", str)
+    for clone in plan.clones:
+        problem = _checkout_difference(clone, checkouts)
+        if problem is not None:
+            raise ToolchainError(problem)
+    if githash != plan.source.commit:
+        raise ToolchainError(
+            f"lean: githash {githash} differs from pin {plan.source.commit}"
+        )
+    if not re.search(rf"version {re.escape(plan.version)}(?=[,)\s]|$)", version):
+        raise ToolchainError(
+            f"lean: version {version!r} differs from pin {plan.version}"
+        )
+
+
+def _link_leaves(rel: str, target: str, root_rel: str) -> bool:
+    """Whether a link's target, resolved lexically from the link's directory, is outside the root."""
+    if target.startswith("/") or "\x00" in target:
+        return True
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
+    return resolved != root_rel and not resolved.startswith(f"{root_rel}/")
+
+
+def _manifest_entries(
+    tree: Path, root_rel: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Regular files and symbolic links under the root, as (files, links).
+
+    A link must have a relative target that stays inside the root; anything else that is
+    not a regular file is left out on purpose, so the self-check refuses it as unlisted.
+    """
+    files: dict[str, str] = {}
+    links: dict[str, str] = {}
+    for here, dirnames, filenames in os.walk(tree / root_rel):
+        dirnames.sort()
+        for name in sorted([*dirnames, *filenames]):
+            path = Path(here) / name
+            rel = str(path.relative_to(tree))
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                target = os.readlink(path)
+                if _link_leaves(rel, target, root_rel):
+                    raise ToolchainError(f"{rel}: link target {target} leaves the tree")
+                problem = link_problem(tree, rel, target, root_rel)
+                if problem is not None:
+                    raise ToolchainError(problem)
+                links[rel] = target
+            elif stat.S_ISREG(mode):
+                files[rel] = hash_regular(path)
+    return files, links
+
+
+def _check_root(tree: Path, root_rel: str) -> None:
+    """The root and every directory above it must be real directories, never links."""
+    if not _relative(root_rel):
+        raise ToolchainError(f"manifest: root {root_rel!r} is not a relative path")
+    here = tree
+    for part in PurePosixPath(root_rel).parts:
+        here = here / part
+        try:
+            mode = here.lstat().st_mode
+        except OSError as exc:
+            raise ToolchainError(
+                f"manifest: root {root_rel!r}: {exc.strerror}"
+            ) from exc
+        if stat.S_ISLNK(mode):
+            raise ToolchainError(
+                f"manifest: root {root_rel!r}: {part} is a symbolic link"
+            )
+        if not stat.S_ISDIR(mode):
+            raise ToolchainError(
+                f"manifest: root {root_rel!r}: {part} is not a directory"
+            )
+
+
+def _commits(plan: Plan) -> dict[str, str]:
+    return {COMMIT_NAMES.get(c.name, c.name): c.commit for c in plan.clones}
+
+
+def write_manifest(
+    tree_tmp: Path, root_rel: str, facts: dict[str, Any], plan: Plan
+) -> str:
+    """Write `<tree_tmp>/MANIFEST.json` (R8), self-check the tree, and return its sha256."""
+    _check_root(tree_tmp, root_rel)
+    files, links = _manifest_entries(tree_tmp, root_rel)
+    document: dict[str, Any] = {
+        "root": root_rel,
+        "files": files,
+        "links": links,
+        "image": plan.builder.image,
+        "dockerfile_sha256": plan.builder.dockerfile_sha256,
+        "packages_sha256": _fact(facts, "packages_sha256", str),
+        "commits": _commits(plan),
+        "cargo_locks": _fact(facts, "cargo_locks", dict),
+        "githash": _fact(facts, "githash", str),
+        "version": _fact(facts, "version", str),
+    }
+    if plan.version == CON_LECHE_VERSION:
+        if plan.v4330_manifest_sha256 is None:
+            raise ToolchainError(f"{plan.toolchain}: preflight verified no {V433} tree")
+        document["v4330_manifest_sha256"] = plan.v4330_manifest_sha256
+    path = tree_tmp / MANIFEST_NAME
+    path.write_text(
+        json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    problem = verify_tree(tree_tmp)
+    if problem is not None:
+        raise ToolchainError(f"manifest self-check: {problem}")
+    return file_sha256(path)
+
+
+def install(tree_tmp: Path, final: Path) -> Path | None:
+    """Move `tree_tmp` to `final`; an existing tree goes aside first and returns on failure.
+
+    Removing the aside copy afterwards is best effort: the new tree is already in place, so
+    a copy that cannot be removed is returned for the caller to report, never raised.
+    """
+    aside = final.with_name(f"{final.name}.old-{os.getpid()}")
+    final.parent.mkdir(parents=True, exist_ok=True)
+    replaced = os.path.lexists(final)
+    if replaced:
+        final.rename(aside)
+    try:
+        tree_tmp.rename(final)
+    except OSError:
+        if replaced:
+            aside.rename(final)
+        raise
+    if replaced and remove_tree(aside):
+        return aside
+    return None
+
+
+def remove_tree(path: Path) -> list[str]:
+    """Remove a directory tree; return one `<path>: <reason>` per entry that could not go.
+
+    Written out rather than `shutil.rmtree(onexc=...)`: the type checker targets 3.11,
+    where only the deprecated `onerror` exists. Links are removed, never followed.
+    """
+    failures: list[str] = []
+
+    def remove(target: Path, remover: Callable[[Path], None]) -> None:
+        try:
+            remover(target)
+        except OSError as exc:
+            failures.append(f"{target}: {exc.strerror or exc}")
+
+    for here, dirnames, filenames in os.walk(path, topdown=False, onerror=None):
+        base = Path(here)
+        for name in filenames:
+            remove(base / name, Path.unlink)
+        for name in dirnames:
+            child = base / name
+            remove(child, Path.unlink if child.is_symlink() else Path.rmdir)
+    remove(path, Path.unlink if path.is_symlink() else Path.rmdir)
+    return failures

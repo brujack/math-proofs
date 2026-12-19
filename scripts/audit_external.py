@@ -44,13 +44,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 import audit_sources
+import audit_toolchain
+from audit_toolchain import HEX40, HEX64, HTTPS_URL, file_sha256
 
 PLACEHOLDER = "<64 hex>"
-HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
-HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
-HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
 OPTION_STRING = re.compile(r"[A-Za-z0-9_.:-]*", re.ASCII)
 INT_LIMIT = 2**63
 FAMILY = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -169,25 +168,8 @@ class ToolPins:
     lean4lean: Tool
 
 
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError(f"duplicate key {key}")
-        out[key] = value
-    return out
-
-
 def _read_object(path: Path, where: str) -> dict[str, Any]:
-    try:
-        data = json.loads(
-            path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicates
-        )
-    except (OSError, ValueError, RecursionError) as exc:
-        raise ConfigError(f"cannot read {where}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ConfigError(f"{where}: top level is not an object")
-    return data
+    return audit_toolchain.read_json_object(path, where, ConfigError)
 
 
 def _require(
@@ -465,7 +447,10 @@ def load_tools(path: Path, toolchain: str) -> ToolPins:
     entry = _read_object(path, where).get(toolchain)
     if not isinstance(entry, dict):
         raise ConfigError(f"{where}: no tool pins for toolchain {toolchain}")
-    _require(entry, TOOL_NAMES, (), f"{where}: {toolchain}")
+    _require(entry, TOOL_NAMES, ("source",), f"{where}: {toolchain}")
+    # `source` is validated by audit_toolchain.load_source_pins; C9, C11 and C12 never read it.
+    if "source" in entry and not isinstance(entry["source"], dict):
+        raise ConfigError(f"{where}: {toolchain}: source is not an object")
     pins = ToolPins(**{n: _load_tool(entry[n], n, where) for n in TOOL_NAMES})
     if pins.lean4lean.patch is None:
         raise ConfigError(f"{where}: lean4lean needs patch and patch_sha256")
@@ -1230,7 +1215,6 @@ CHALLENGE_LIB = "ComparatorChallenges"
 SOLUTION_LIB = "AuditSolution"
 PACKAGE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", re.ASCII)
 STAMP = ".built"
-HASH_CHUNK = 1 << 20
 PRISTINE_MOUNTS = (
     "pristine/.lake/packages",
     "pristine/.lake/build",
@@ -1391,11 +1375,24 @@ def _git(dest: Path, *args: str, judged: bool = False) -> Proc:
     return _outside(argv, extra_env=GIT_EXTRA_ENV, judged=judged)
 
 
-def _clone_at(url: str, dest: Path, commit: str, subdir: str | None = None) -> None:
-    """Blobless clone of url, checked out detached at commit, which HEAD must equal."""
+def _clone_at(
+    url: str,
+    dest: Path,
+    commit: str,
+    subdir: str | None = None,
+    *,
+    blobless: bool = True,
+) -> None:
+    """Clone of url (blobless unless `blobless=False`), detached at commit, which HEAD must equal."""
     if not HEX40.fullmatch(commit):
         raise SetupError(f"{commit!r} is not a 40-hex commit")
-    clone = ["git", "clone", "--filter=blob:none", "--no-checkout", "--"]
+    clone = [
+        "git",
+        "clone",
+        *(["--filter=blob:none"] if blobless else []),
+        "--no-checkout",
+        "--",
+    ]
     _outside([*clone, url, str(dest)], extra_env=GIT_EXTRA_ENV)
     if subdir is not None:
         _git(dest, "sparse-checkout", "set", "--cone", "--", subdir)
@@ -1403,6 +1400,16 @@ def _clone_at(url: str, dest: Path, commit: str, subdir: str | None = None) -> N
     head = _git(dest, "rev-parse", "HEAD").out.strip()
     if head != commit:
         raise SetupError(f"{dest.name}: HEAD is {head!r}, expected {commit}")
+
+
+def toolchain_git(argv: list[str]) -> str:
+    """The `git ls-remote` runner audit_toolchain.preflight takes (stdout of a checked run)."""
+    return _outside(argv, extra_env=GIT_EXTRA_ENV).out
+
+
+def toolchain_clone(url: str, dest: Path, commit: str) -> None:
+    """The clone audit_toolchain.clone_all takes: full, since the build re-clones it offline."""
+    _clone_at(url, dest, commit, blobless=False)
 
 
 def fetch_src(ctx: Ctx) -> None:
@@ -1506,20 +1513,12 @@ def make_sol(ctx: Ctx) -> None:
     _mount_points(ctx.run_dir, SOL_MOUNTS)
 
 
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(HASH_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _stamp_matches(tool_dir: Path, binary: Path) -> bool:
     """The cache is trusted only while the binary still hashes to what the build stamped."""
     try:
         if binary.is_symlink() or not binary.is_file():
             return False
-        return _file_sha256(binary) == (tool_dir / STAMP).read_text().strip()
+        return file_sha256(binary) == (tool_dir / STAMP).read_text().strip()
     except OSError:
         return False
 
@@ -1635,7 +1634,7 @@ def build_tool(ctx: Ctx, name: str) -> Path:
         _build_in_sandbox(ctx, tool_dir, name)
         if binary.is_symlink() or not binary.is_file():
             raise SetupError(f"{name}: the build produced no binary")
-        (tool_dir / STAMP).write_text(_file_sha256(binary) + "\n")
+        (tool_dir / STAMP).write_text(file_sha256(binary) + "\n")
     ctx.tools[name] = binary
     return binary
 
@@ -2203,7 +2202,7 @@ def attest(sha: str, ref: str | None) -> str:
 
 def append_export_hash(ctx: Ctx, path: Path) -> str:
     """Append `<sha256>  <path relative to the run>` to `exports.sha256`; return the hash."""
-    digest = _file_sha256(path)
+    digest = file_sha256(path)
     rel = path.relative_to(ctx.run_dir).as_posix()
     with (ctx.run_dir / "exports.sha256").open("a", encoding="utf-8") as handle:
         handle.write(f"{digest}  {rel}\n")
@@ -2691,7 +2690,7 @@ def _build_files(build: Path) -> list[str]:
 def _hash_build(build: Path) -> dict[str, str]:
     """`{path: sha256}` of every regular file under `build`; an absent build is a SetupError."""
     try:
-        return {rel: _file_sha256(build / rel) for rel in _build_files(build)}
+        return {rel: file_sha256(build / rel) for rel in _build_files(build)}
     except FileNotFoundError as exc:
         raise SetupError(f"{build.name} cannot be read: {exc.strerror}") from exc
 
@@ -2827,7 +2826,7 @@ def _manifest_gate(ctx: Ctx) -> None:
 
 def _leanchecker_path(ctx: Ctx) -> str:
     """`leanchecker` inside the audited toolchain, by the absolute path elan gives it."""
-    name = _toolchain(ctx.cfg).replace("/", "--").replace(":", "---")
+    name = audit_toolchain.elan_name(_toolchain(ctx.cfg))
     return str(ELAN_TOOLCHAINS / name / "bin" / "leanchecker")
 
 
@@ -3175,7 +3174,7 @@ def _challenge_unchanged(ctx: Ctx) -> None:
             raise SetupError(f"{cmp.name}: {rel} has no line in exports.sha256")
         if path.is_symlink() or not path.is_file():
             raise SetupError(f"{cmp.name}: {rel} is not a regular file")
-        if _file_sha256(path) != recorded[rel]:
+        if file_sha256(path) != recorded[rel]:
             raise SetupError(f"{cmp.name}: the challenge export changed after C3")
 
 
@@ -3360,7 +3359,7 @@ def _c13_exports(ctx: Ctx) -> None:
         path = ctx.run_dir / rel
         if path.is_symlink() or not path.is_file():
             raise SetupError(f"{rel} is not a regular file")
-        if _file_sha256(path) != recorded[rel]:
+        if file_sha256(path) != recorded[rel]:
             raise SetupError(f"{rel} changed after its hash was recorded")
 
 
@@ -3423,6 +3422,7 @@ SIX_HOURS = 6 * 3600.0
 MIN_TIMEOUT = 60.0
 SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
+TOOLCHAIN_REL = "scripts/audit_toolchain.py"
 
 
 def plan_checks(requested: set[str] | None) -> list[str]:
@@ -3552,7 +3552,7 @@ def freeze_inputs(ctx: Ctx) -> None:
 
 def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     cfg = ctx.cfg
-    rels = [SCRIPT_REL, SOURCES_REL, config_rel, "audits/tools.json"]
+    rels = [SCRIPT_REL, SOURCES_REL, TOOLCHAIN_REL, config_rel, "audits/tools.json"]
     if cfg.sanity is not None:
         rels.append(cfg.sanity)
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
@@ -3616,7 +3616,7 @@ def _binary_sha256(path: Path | None) -> str | None:
     if path is None:
         return None
     try:
-        return _file_sha256(path)
+        return file_sha256(path)
     except OSError:
         return None
 
@@ -4028,7 +4028,7 @@ def _pin_lines(ctx: Ctx) -> list[str]:
             digest = hashlib.sha256(_read_bytes(root, rel.split("/"))).hexdigest()
             lines.append(f"{cmp.name} {label}_sha256 {digest}")
     for i in range(len(ctx.cfg.statement_sources)):
-        digest = _file_sha256(ctx.run_dir / "sources" / f"{i}.lean")
+        digest = file_sha256(ctx.run_dir / "sources" / f"{i}.lean")
         lines.append(f"source {i} sha256 {digest}")
     return lines
 
@@ -4197,7 +4197,7 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
     family = doc.get("family")
     config_rel = f"audits/{family}/audit.json"
     config = _origin_json(repo, config_rel)
-    required = [SCRIPT_REL, SOURCES_REL, config_rel, "audits/tools.json"]
+    required = [SCRIPT_REL, SOURCES_REL, TOOLCHAIN_REL, config_rel, "audits/tools.json"]
     if isinstance(config.get("sanity"), str):
         required.append(config["sanity"])
     comparators = config.get("comparators")

@@ -60,7 +60,7 @@ TOOLS = {
 
 
 class FakeReader:
-    """What `origin/master` holds: blob SHAs by path and parsed JSON files by path."""
+    """A commit's blob SHAs and parsed JSON files by path; `recorded` gives the recording commit."""
 
     def __init__(
         self,

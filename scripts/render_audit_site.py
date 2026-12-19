@@ -194,7 +194,7 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
 
 
 def _blobs_match(inputs: Doc, reader: Reader) -> bool:
-    """Every recorded blob is 40-hex and equals master's; a None never matches."""
+    """Every recorded blob is 40-hex and equals the blob at `reader`; a None never matches."""
     for path, blob in inputs.items():
         if not isinstance(blob, str) or not BLOB.fullmatch(blob):
             return False
@@ -204,7 +204,7 @@ def _blobs_match(inputs: Doc, reader: Reader) -> bool:
 
 
 def _inputs_reviewed(doc: Doc, family: str, reader: Reader) -> bool:
-    """Fail closed: a finished run of this family, attesting every required input at master's blob."""
+    """Fail closed: a finished run of this family, attesting every required input at `reader`."""
     if doc.get("family") != family or doc.get("verdict") not in FINISHED:
         return False
     required = _required_inputs(doc, family, reader)

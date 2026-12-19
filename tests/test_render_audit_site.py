@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -3216,23 +3216,79 @@ class NoteReproduceLinkTests(unittest.TestCase):
         self.assertIn(TOOLCHAIN, section)
         self.assertIn(f"TOOLCHAIN=leanprover/{esc_text(XSS)}</code>", section)
 
+    PINNED_TOOLS: ClassVar[dict[str, Any]] = {
+        "leanprover/lean4:v4.33.0": {"source": {"commit": "c" * 40}},
+        "leanprover/lean4:v4.34.1": {"source": {"manifest_sha256": "d" * 64}},
+        "leanprover/lean4:v4.36.0": {"source": {"manifest_sha256": "e" * 64}},
+    }
     PIN = (
-        "C15 to C17 check each source-built toolchain against the manifest hash pinned "
-        "for it in <code>audits/tools.json</code>. A toolchain's manifest records the "
-        "build container's installed packages, so a toolchain built on another day will "
-        "not match this repository's pins: pin your own manifest hashes there before the "
+        "C15 to C17 check <code>leanprover/lean4:v4.34.1</code> and "
+        "<code>leanprover/lean4:v4.36.0</code> against the manifest hashes pinned in "
+        "<code>audits/tools.json</code>; <code>leanprover/lean4:v4.33.0</code> is built "
+        "only as a prerequisite and has no pin. A manifest hashes the built files and the "
+        "build container&#x27;s installed packages, so a toolchain built elsewhere may not "
+        "match this repository&#x27;s pins: pin your own manifest hashes there before the "
         "run, or those three checks report error. What should then match this run is "
-        "every check's verdict and the four export hashes."
+        "every check&#x27;s verdict and the export hashes."
     )
 
-    def test_pin_sentence_is_its_own_item(self) -> None:
-        section = self.section()
-        escaped = self.PIN.replace("'", "&#x27;")
-        self.assertIn(f"<li>{escaped}</li>", section)
+    def test_pin_sentence_names_pinned_and_prerequisite_toolchains(self) -> None:
+        section = self.section(tools=self.PINNED_TOOLS)
+        self.assertIn(f"<li>{self.PIN}</li>", section)
 
-    def test_pin_sentence_follows_the_reproduce_item_even_without_tools(self) -> None:
-        items = site._reproduce_items(FAMILY, STAMP, REC_SHA, None)
-        self.assertEqual(self.PIN.replace("'", "&#x27;"), items[1])
+    def test_pin_sentence_is_the_second_item(self) -> None:
+        items = site._reproduce_items(FAMILY, STAMP, REC_SHA, self.PINNED_TOOLS)
+        self.assertEqual(self.PIN, items[1])
+        self.assertIn("export hashes</a>", items[2])
+
+    def test_pin_sentence_without_a_prerequisite(self) -> None:
+        tools = {k: v for k, v in self.PINNED_TOOLS.items() if "v4.33.0" not in k}
+        note = site._pin_note(tools)
+        assert note is not None
+        self.assertIn(
+            "<code>leanprover/lean4:v4.36.0</code> against the manifest hashes pinned in "
+            "<code>audits/tools.json</code>. A manifest",
+            note,
+        )
+        self.assertNotIn("prerequisite", note)
+
+    def test_pin_sentence_plural_prerequisites(self) -> None:
+        tools = {**self.PINNED_TOOLS, "leanprover/lean4:v4.32.0": {}}
+        note = site._pin_note(tools)
+        assert note is not None
+        self.assertIn(
+            "<code>leanprover/lean4:v4.33.0</code> and <code>leanprover/lean4:v4.32.0</code>"
+            " are built only as prerequisites and have no pins.",
+            note,
+        )
+
+    def test_no_pin_sentence_without_a_pinned_toolchain(self) -> None:
+        for label, tools in (
+            ("absent", None),
+            ("no pins", TOOLS),
+            ("pin not a string", {"leanprover/x": {"source": {"manifest_sha256": 5}}}),
+            ("source not an object", {"leanprover/x": {"source": "d" * 64}}),
+        ):
+            with self.subTest(label):
+                self.assertIsNone(site._pin_note(tools))
+                items = site._reproduce_items(FAMILY, STAMP, REC_SHA, tools)
+                self.assertNotIn("C15 to C17", " ".join(items))
+        self.assertIsNotNone(site._pin_note(self.PINNED_TOOLS))
+
+    def test_pin_sentence_ignores_keys_outside_the_toolchain_prefix(self) -> None:
+        tools = {
+            **self.PINNED_TOOLS,
+            "builder": {"source": {"manifest_sha256": "f" * 64}},
+        }
+        self.assertEqual(self.PIN, site._pin_note(tools))
+
+    def test_pin_sentence_escapes_toolchain_keys(self) -> None:
+        note = site._pin_note(
+            {f"leanprover/{XSS}": {"source": {"manifest_sha256": "d" * 64}}}
+        )
+        assert note is not None
+        self.assertNotIn(XSS, note)
+        self.assertIn(f"<code>leanprover/{esc_text(XSS)}</code>", note)
 
     def test_export_hashes_link(self) -> None:
         href = (

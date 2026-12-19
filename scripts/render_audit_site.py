@@ -1101,13 +1101,50 @@ def _machine_recorded(doc: Doc) -> str:
 
 
 PIN_NOTE = (
-    "C15 to C17 check each source-built toolchain against the manifest hash pinned for it "
-    "in `audits/tools.json`. A toolchain's manifest records the build container's installed "
-    "packages, so a toolchain built on another day will not match this repository's pins: "
-    "pin your own manifest hashes there before the run, or those three checks report error. "
-    "What should then match this run is every check's verdict and the four export hashes."
+    "C15 to C17 check {pinned} against the manifest hashes pinned in "
+    "`audits/tools.json`{unpinned}. A manifest hashes the built files and the build "
+    "container's installed packages, so a toolchain built elsewhere may not match this "
+    "repository's pins: pin your own manifest hashes there before the run, or those three "
+    "checks report error. What should then match this run is every check's verdict and "
+    "the export hashes."
 )
 SOURCE_TOOLCHAIN_PREFIX = "leanprover/"
+
+
+def _joined(items: list[str]) -> str:
+    """ "a", "a and b", "a, b and c"."""
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _pin_note(tools: object) -> str | None:
+    """R8: the pin sentence naming the pinned and prerequisite toolchains, or None."""
+    entries = {
+        k: v
+        for k, v in _as_dict(tools).items()
+        if k.startswith(SOURCE_TOOLCHAIN_PREFIX)
+    }
+    pinned = [
+        k
+        for k, v in entries.items()
+        if isinstance(_as_dict(_as_dict(v).get("source")).get("manifest_sha256"), str)
+    ]
+    if not pinned:
+        return None
+    unpinned = [k for k in entries if k not in pinned]
+    one = len(unpinned) == 1
+    rest = (
+        f"; {_joined([f'<code>{esc(k)}</code>' for k in unpinned])}"
+        + (
+            " is built only as a prerequisite and has no pin"
+            if one
+            else " are built only as prerequisites and have no pins"
+        )
+        if unpinned
+        else ""
+    )
+    return _prose(PIN_NOTE).format(
+        pinned=_joined([f"<code>{esc(k)}</code>" for k in pinned]), unpinned=rest
+    )
 
 
 def _toolchain_steps(tools: object) -> str:
@@ -1121,7 +1158,10 @@ def _toolchain_steps(tools: object) -> str:
 def _reproduce_items(
     family: str, stamp: str, sha: str, tools: object = None
 ) -> list[str]:
-    """R8: the reproduce sentence, pin note and run-file links; links only for a 40-hex sha."""
+    """R8: the reproduce sentence, the pin note (when a toolchain is pinned) and the run-file links.
+
+    Nothing but the short "not recorded" sentence unless `sha` is 40 lowercase hex.
+    """
     command = f"<code>make audit FAMILY={esc(family)}</code>"
     if not BLOB.fullmatch(sha):
         return [f"Reproduce: clone math-proofs at {NOT_RECORDED}, then run {command}."]
@@ -1133,9 +1173,10 @@ def _reproduce_items(
         if steps
         else "then run"
     )
+    note = _pin_note(tools)
     return [
         f"Reproduce: clone math-proofs at {tree}, {middle} {command}.",
-        _prose(PIN_NOTE),
+        *([note] if note else []),
         _link(f"{run}/exports.sha256", "export hashes"),
         _link(f"{run}/results.json", "raw results"),
     ]

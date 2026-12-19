@@ -31,3 +31,16 @@ The spec is `docs/superpowers/specs/2026-12-16-external-proof-audit-design.md` (
 
 - ADR-0004 (proof-integrity gate), ADR-0005 (statement-fidelity gate), ADR-0006 (Lean worker sandbox).
 - Spec `docs/superpowers/specs/2026-12-16-external-proof-audit-design.md`; plan `docs/superpowers/plans/2026-12-17-external-proof-audit.md`.
+
+## Amendment 2026-12-19: source-built kernels (C15 to C17)
+
+Spec `docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md`; plan `docs/superpowers/plans/2026-12-18-audit-source-toolchain.md`.
+
+- **Three checks repeat the release checks with binaries built from pinned source.** C15 runs the source `leanchecker --fresh` over every solution module. C16 re-exports with the source `lean4export` and compares the bytes with the exports C3 and C11 recorded from the release binaries. C17 runs `lake comparator` from the `/src-tc/<v4.36.0>/bin` tree, so all five kernel configurations are source-built. They run after C12 and before C13.
+- **They run alongside the release checks, not instead of them.** A release-binary run and a source-built run whose exports match show that the release binaries did not change the result.
+- **Docker is used by the builder only.** `make audit-toolchain` builds the trees; `make audit` never starts docker (a test pins this). The build is an independent, unstamped stage-1 build of the pinned commit, not a reproduction of the shipped stage-2 binaries. Trusted base: Lean's `stage0/`, the base image and Ubuntu's packages (including the bundled GMP, libuv and OpenSSL), the crates under each `Cargo.lock`'s checksums, and the host's glibc.
+- **Libraries are bundled with `DT_RPATH`.** Every dynamic ELF in a tree gets a `DT_RPATH` naming `lib/bundled`, so the binaries load their libraries from the tree and only glibc from the host.
+- **Each tree is pinned by `source.manifest_sha256` (R16)** in `audits/tools.json`; the manifest names every file's hash.
+- **Attestation runs before C15 to C17.** The audit re-hashes both trees against their `MANIFEST.json`, requires each manifest to match its pin, compares the manifest commits with `audits/tools.json`, and traces every binary with `/lib64/ld-linux-x86-64.so.2 --list` inside the sandbox, under the environment the source `lake env` sets. Each loaded library must resolve inside the tree, or be glibc from `/lib/x86_64-linux-gnu/`, `/usr/lib/x86_64-linux-gnu/` or `/lib64/`. Any failure makes C15 to C17 `error`.
+- **C15 to C17 sandboxes bind no elan directory** and put a tmpfs over `.lake/config`, so no release `lake`, `lean` or kernel is reachable by any path.
+- **A machine without both source trees reports C15 to C17 `error`,** so a full run there ends `error` (exit 3). This is intended: the run is not complete without them.

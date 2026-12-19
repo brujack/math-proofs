@@ -3,10 +3,13 @@
 root, `ldd` is a fake behind `run_sandboxed`, and nothing reads the real cache or HOME."""
 
 import copy
+import dataclasses
 import hashlib
 import importlib
 import json
 import os
+import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -251,6 +254,8 @@ class AttestSourcesTests(AttestCase):
 
     def test_each_ldd_sandbox_has_the_shape_of_the_check_that_runs_there(self) -> None:
         audit_external.attest_sources(self.ctx)
+        for kind in ("challenge", "solution"):
+            self.assertTrue((self.tmp / "run" / "exports" / "source" / kind).is_dir())
         shapes: dict[str, set[tuple[Any, ...]]] = {}
         for _, sandbox, cwd in self.ldd_calls:
             argv = audit_external.bwrap_argv(sandbox)
@@ -288,12 +293,14 @@ class AttestSourcesTests(AttestCase):
             shapes["/w/pristine"],
             {
                 (
-                    audit_external.SOURCE_C3_WRITABLE,
+                    ("exports/source/challenge",),
                     "pristine",
                     True,
                     (
-                        (f"{run}/pristine/.lake/build", "/w/pristine/.lake/build"),
-                        (f"{run}/exports/challenge", "/w/exports/challenge"),
+                        (
+                            f"{run}/exports/source/challenge",
+                            "/w/exports/source/challenge",
+                        ),
                     ),
                     (("/w/pristine/.lake/packages",),),
                     TMPFS,
@@ -304,10 +311,15 @@ class AttestSourcesTests(AttestCase):
             shapes["/w/sol"],
             {
                 (
-                    audit_external.C11_WRITABLE,
+                    ("exports/source/solution",),
                     "sol",
                     True,
-                    ((f"{run}/exports/solution", "/w/exports/solution"),),
+                    (
+                        (
+                            f"{run}/exports/source/solution",
+                            "/w/exports/source/solution",
+                        ),
+                    ),
                     (("/w/sol/.lake/packages",),),
                     TMPFS,
                 )
@@ -605,52 +617,40 @@ class PinsAndRecordTests(unittest.TestCase):
 
 class SourceCheckCase(AttestCase):
     """C15 and C16 over fake source trees: `run_sandboxed` answers the attestation's `ldd` and
-    emulates the source `lake env` (the sysroot comes from the `lake` path) for the checks."""
+    records every other call, so these tests pin argv, sandbox shape and the rules. The real
+    execution under bwrap is `RealBwrapSourceChecksTests`."""
 
     def setUp(self) -> None:
         super().setUp()
         self.run_path = self.tmp / "run"
         for sub in ("pristine", "sol", "exports/challenge", "exports/solution"):
             (self.run_path / sub).mkdir(parents=True)
-        self.ctx.targets = {c.name: ("T",) for c in self.ctx.cfg.comparators}
+        self.targets = {
+            c.name: (f"{c.name}.t1", f"{c.name}.t2") for c in self.ctx.cfg.comparators
+        }
+        self.ctx.targets = self.targets
         self.calls: list[tuple[list[str], Any, str]] = []
-        self.sysroots: list[str] = []
         self.lc_out = "replaying {module} with --fresh\n"
         self.lc_rc = 0
         self.skip_write = False
         self.flip_one_byte = False
-        self.trap_elan()
         gate = mock.patch.object(audit_external, "_manifest_gate")
-        gate.start()
+        self.gate = gate.start()
         self.addCleanup(gate.stop)
-
-    def trap_elan(self) -> None:
-        """Release binaries that exit 99, in the elan directory a release run binds and
-        first on the host PATH: any release lookup by a C15 or C16 process would fail it."""
-        name = self.name(V434)
-        bins = [
-            self.tmp / "no-elan" / "toolchains" / name / "bin",
-            self.tmp / "hostbin",
-        ]
-        for directory in bins:
-            directory.mkdir(parents=True)
-            for tool in ("lake", "lean", "lean4export", "leanchecker"):
-                (directory / tool).write_text("#!/bin/sh\nexit 99\n")
-                (directory / tool).chmod(0o755)
-        patcher = mock.patch.dict(
-            os.environ, {"PATH": f"{bins[1]}{os.pathsep}{os.environ['PATH']}"}
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def release_bytes(self, kind: str, name: str) -> bytes:
         return f"{kind} {name} export\n".encode()
 
     def write_release(self) -> None:
+        """The release exports and the digests C3 and C11 recorded for them."""
+        lines = []
         for cmp in self.ctx.cfg.comparators:
             for kind in ("challenge", "solution"):
-                path = self.run_path / "exports" / kind / f"{cmp.name}.ndjson"
-                path.write_bytes(self.release_bytes(kind, cmp.name))
+                rel = f"exports/{kind}/{cmp.name}.ndjson"
+                data = self.release_bytes(kind, cmp.name)
+                (self.run_path / rel).write_bytes(data)
+                lines.append(f"{hashlib.sha256(data).hexdigest()}  {rel}\n")
+        (self.run_path / "exports.sha256").write_text("".join(lines), "utf-8")
 
     def fake_ldd(
         self,
@@ -670,19 +670,16 @@ class SourceCheckCase(AttestCase):
                 label=label,
             )
         self.calls.append((cmd, sandbox, cwd_inside))
-        lake = cmd[0] if cmd[0] != "/bin/sh" else cmd[5]
-        self.sysroots.append(str(Path(lake).parent.parent))  # the source `lake env`
         rc, out = 0, ""
         if cmd[0] == "/bin/sh":
-            self.write_export(cmd[4], cmd[7])
+            self.write_export(cmd[4])
         else:
-            module = cmd[-1]
-            rc, out = self.lc_rc, self.lc_out.format(module=module)
+            rc, out = self.lc_rc, self.lc_out.format(module=cmd[-1])
         return audit_external.Proc(
             rc=rc, out=out, err="", peak_rss_kb=None, timed_out=False, signal=None
         )
 
-    def write_export(self, out: str, module: str) -> None:
+    def write_export(self, out: str) -> None:
         if self.skip_write:
             return
         kind, name = Path(out).parent.name, Path(out).stem
@@ -703,7 +700,15 @@ class SourceCheckCase(AttestCase):
             self.assertFalse([a for a in cmd if ".elan" in a])
             self.assertFalse([d for d in dests if ".elan" in d])
             self.assertNotIn(str(self.ctx.elan_dir), argv)
-        self.assertTrue(all(r.startswith("/src-tc/") for r in self.sysroots))
+
+    def with_comparator(self, **changes: Any) -> None:
+        """Replace the first comparator's fields in the run's config."""
+        first, *rest = self.ctx.cfg.comparators
+        cmps = (dataclasses.replace(first, **changes), *rest)
+        self.ctx.cfg = dataclasses.replace(self.ctx.cfg, comparators=cmps)
+
+    def with_toolchain(self, toolchain: str) -> None:
+        self.ctx.cfg = dataclasses.replace(self.ctx.cfg, toolchain=toolchain)
 
 
 class C15Tests(SourceCheckCase):
@@ -733,12 +738,13 @@ class C15Tests(SourceCheckCase):
             ],
         )
 
-    def test_sandbox_is_the_attested_sol_shape_with_nothing_writable(self) -> None:
+    def test_sandbox_is_the_sol_shape_with_nothing_writable(self) -> None:
         self.run_c15()
         for _, sandbox, cwd in self.calls:
             self.assertEqual(cwd, "/w/sol")
             self.assertEqual(sandbox.writable, ())
             self.assertEqual(sandbox.overlay_tree, "sol")
+            self.assertTrue(sandbox.tunables)
             self.assertFalse(sandbox.bind_elan)
             self.assertEqual(sandbox.tmpfs_trees, audit_external.SOURCE_CONFIG_TMPFS)
             self.assertEqual(len(sandbox.src_trees), 2)
@@ -769,11 +775,28 @@ class C15Tests(SourceCheckCase):
         self.assertEqual(self.calls, [])
 
     def test_the_manifest_gate_runs_before_any_tool(self) -> None:
-        with mock.patch.object(
-            audit_external, "_manifest_gate", side_effect=audit_external.SetupError("m")
-        ):
-            result = self.run_c15()
+        self.gate.side_effect = audit_external.SetupError("m")
+        result = self.run_c15()
         self.assertEqual((result.status, self.calls), ("fail", []))
+
+    def test_a_comparator_without_a_solution_module_fails_and_runs_nothing(
+        self,
+    ) -> None:
+        self.with_comparator(solution_module=None)
+        result = self.run_c15()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("a comparator has no solution_module", result.reason)
+        self.assertEqual(self.calls, [])
+
+    def test_an_audited_toolchain_with_no_source_tree_is_an_error(self) -> None:
+        self.with_toolchain("leanprover/lean4:v4.33.0")
+        result = self.run_c15()
+        self.assertEqual(result.status, "error")
+        self.assertIn(
+            "audited toolchain leanprover/lean4:v4.33.0 has no attested source tree",
+            result.reason,
+        )
+        self.assertEqual(self.calls, [])
 
     def test_no_release_binary_is_reachable(self) -> None:
         result = self.run_c15()
@@ -789,6 +812,9 @@ class C16Tests(SourceCheckCase):
     def run_c16(self) -> Any:
         return audit_external.check_c16(self.ctx)
 
+    def recorded(self, kind: str, name: str) -> str:
+        return hashlib.sha256(self.release_bytes(kind, name)).hexdigest()
+
     def test_identical_exports_pass(self) -> None:
         result = self.run_c16()
         self.assertEqual((result.status, result.reason), ("pass", ""))
@@ -798,20 +824,38 @@ class C16Tests(SourceCheckCase):
         self.run_c16()
         root = f"/src-tc/{self.name(V434)}"
         for cmd, _, _ in self.calls:
-            self.assertEqual(cmd[:3], ["/bin/sh", "-c", audit_external.EXPORT_SCRIPT])
+            self.assertEqual(
+                cmd[:4], ["/bin/sh", "-c", audit_external.EXPORT_SCRIPT, "sh"]
+            )
             self.assertEqual(cmd[5:8], [f"{root}/bin/lake", "-f", "lakefile.toml"])
             self.assertEqual(cmd[8:10], ["env", f"{root}/lean4export/lean4export"])
+
+    def test_each_export_names_its_module_and_the_pinned_targets(self) -> None:
+        self.run_c16()
+        expected = []
+        for cmp in self.ctx.cfg.comparators:
+            for kind, module in (
+                ("challenge", cmp.challenge_module),
+                ("solution", cmp.solution_module),
+            ):
+                out = f"/w/exports/source/{kind}/{cmp.name}.ndjson"
+                expected.append((out, module, "--", *self.targets[cmp.name]))
+        got = [(c[4], *c[10:]) for c, _, _ in self.calls]
+        self.assertEqual(got, expected)
 
     def test_writable_sets_and_trees_are_exact(self) -> None:
         self.run_c16()
         shapes = sorted(
-            {(cwd, sb.writable, sb.overlay_tree) for _, sb, cwd in self.calls}
+            {
+                (cwd, sb.writable, sb.overlay_tree, sb.tunables)
+                for _, sb, cwd in self.calls
+            }
         )
         self.assertEqual(
             shapes,
             [
-                ("/w/pristine", ("exports/source/challenge",), "pristine"),
-                ("/w/sol", ("exports/source/solution",), "sol"),
+                ("/w/pristine", ("exports/source/challenge",), "pristine", True),
+                ("/w/sol", ("exports/source/solution",), "sol", True),
             ],
         )
         for _, sandbox, _ in self.calls:
@@ -822,10 +866,9 @@ class C16Tests(SourceCheckCase):
         seen: list[bool] = []
         real = self.write_export
 
-        def spy(out: str, module: str) -> None:
-            parent = self.run_path / out.removeprefix("/w/")
-            seen.append(parent.parent.is_dir())
-            real(out, module)
+        def spy(out: str) -> None:
+            seen.append((self.run_path / out.removeprefix("/w/")).parent.is_dir())
+            real(out)
 
         with mock.patch.object(self, "write_export", spy):
             self.run_c16()
@@ -847,19 +890,41 @@ class C16Tests(SourceCheckCase):
         self.flip_one_byte = True
         result = self.run_c16()
         self.assertEqual(result.status, "fail")
-        rel = hashlib.sha256(self.release_bytes("challenge", "Beal")).hexdigest()
         src = hashlib.sha256(b"X" + self.release_bytes("challenge", "Beal")[1:])
         self.assertIn(
             f"exports/challenge/Beal.ndjson: source-built export differs from release "
-            f"export ({src.hexdigest()} vs {rel})",
+            f"export ({src.hexdigest()} vs {self.recorded('challenge', 'Beal')})",
             result.reason,
         )
+
+    def test_the_verdict_follows_the_recorded_digest_not_the_release_file(self) -> None:
+        (self.run_path / "exports/challenge/Beal.ndjson").write_bytes(b"changed\n")
+        self.assertEqual(self.run_c16().status, "pass")
+        self.flip_one_byte = True
+        result = self.run_c16()
+        self.assertIn(self.recorded("challenge", "Beal"), result.reason)
+
+    def test_a_name_with_no_recorded_digest_is_an_error(self) -> None:
+        record = self.run_path / "exports.sha256"
+        kept = [
+            line
+            for line in record.read_text("utf-8").splitlines(keepends=True)
+            if "exports/solution/Beal.ndjson" not in line
+        ]
+        record.write_text("".join(kept), "utf-8")
+        result = self.run_c16()
+        self.assertEqual(result.status, "error")
+        self.assertIn("exports/solution/Beal.ndjson", result.reason)
+
+    def test_no_record_file_is_an_error(self) -> None:
+        (self.run_path / "exports.sha256").unlink()
+        self.assertEqual(self.run_c16().status, "error")
 
     def test_a_symlinked_source_export_is_missing(self) -> None:
         real = self.write_export
 
-        def link(out: str, module: str) -> None:
-            real(out, module)
+        def link(out: str) -> None:
+            real(out)
             path = self.run_path / out.removeprefix("/w/")
             target = path.with_suffix(".real")
             path.rename(target)
@@ -868,12 +933,6 @@ class C16Tests(SourceCheckCase):
         with mock.patch.object(self, "write_export", link):
             result = self.run_c16()
         self.assertIn("source-built export missing", result.reason)
-
-    def test_an_absent_release_export_is_a_setup_failure(self) -> None:
-        (self.run_path / "exports/challenge/Beal.ndjson").unlink()
-        result = self.run_c16()
-        self.assertEqual(result.status, "fail")
-        self.assertIn("release export", result.reason)
 
     def test_a_nonzero_exporter_fails(self) -> None:
         with mock.patch.object(
@@ -893,6 +952,19 @@ class C16Tests(SourceCheckCase):
         self.assertEqual(result.status, "error")
         self.assertEqual(self.calls, [])
 
+    def test_the_manifest_gate_runs_after_attestation_and_before_any_tool(self) -> None:
+        self.gate.side_effect = audit_external.SetupError("m")
+        result = self.run_c16()
+        self.assertEqual((result.status, self.calls), ("fail", []))
+        self.assertEqual(self.gate.call_count, 1)
+
+    def test_an_audited_toolchain_with_no_source_tree_is_an_error(self) -> None:
+        self.with_toolchain("leanprover/lean4:v4.36.0")
+        result = self.run_c16()
+        self.assertEqual(result.status, "error")
+        self.assertIn("has no attested source tree", result.reason)
+        self.assertEqual(self.calls, [])
+
     def test_no_release_binary_is_reachable(self) -> None:
         self.assertEqual(self.run_c16().status, "pass")
         self.assert_no_release_binary_reachable()
@@ -905,6 +977,179 @@ class C16Tests(SourceCheckCase):
         cmd = audit_external._export_cmd(self.ctx, cmp, "M", "/w/o")
         self.assertEqual(cmd[5:8], ["lake", "-f", "lakefile.toml"])
         self.assertEqual(cmd[8:10], ["env", "/tools/t/lean4export"])
+
+
+FAKE_LAKE = """#!/bin/sh
+# fake source lake: `-f FILE env BINARY ARGS...`; LEAN_SYSROOT is two levels above itself
+shift 3
+LEAN_SYSROOT="$(dirname "$(dirname "$0")")"
+export LEAN_SYSROOT
+PATH="$LEAN_SYSROOT/bin:$PATH"
+export PATH
+exec "$@"
+"""
+FAKE_LAKE_WITHOUT_SYSROOT = '#!/bin/sh\nshift 3\nexec "$@"\n'
+# Refuses to run unless it sees what the attested sandbox promises.
+FAKE_ENV_GUARD = """
+case "$LEAN_SYSROOT" in /src-tc/*) ;; *) echo "bad LEAN_SYSROOT=$LEAN_SYSROOT" >&2; exit 7 ;; esac
+if [ -e /home/audit/.elan ]; then echo "elan directory present" >&2; exit 8; fi
+case "$(command -v lean)" in /src-tc/*) ;; *) echo "lean is $(command -v lean)" >&2; exit 9 ;; esac
+"""
+FAKE_LEANCHECKER = "#!/bin/sh" + FAKE_ENV_GUARD + 'echo "replaying $3 with --fresh"\n'
+FAKE_EXPORTER = "#!/bin/sh" + FAKE_ENV_GUARD + 'echo "export $*"\n'
+FAKE_LEAN = '#!/bin/sh\necho "$0"\n'
+
+
+def real_bwrap_available() -> bool:
+    return shutil.which("bwrap") is not None
+
+
+class RealBwrapSourceChecksTests(unittest.TestCase):
+    """The real `check_c15` and `check_c16` through real `run_sandboxed` under bwrap, on fake
+    source trees. The fakes fail unless the sandbox gives them a `/src-tc` sysroot, no elan
+    directory and a `lean` under `/src-tc`, so a pass is evidence of the run shape. Skips
+    locally without bwrap; CI must have it."""
+
+    def setUp(self) -> None:
+        if not real_bwrap_available():
+            if "CI" in os.environ:
+                self.fail("bwrap is required under CI=true")
+            self.skipTest("bwrap is not installed")
+        signal.signal(signal.SIGALRM, self.on_alarm)
+        signal.alarm(180)
+        self.addCleanup(signal.alarm, 0)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.run_dir = self.tmp / "run"
+        self.elan = self.tmp / "elan"
+        self.trap_release_binaries()
+        roots = {
+            tc: self.tmp / "src" / audit_toolchain.elan_name(tc) for tc in (V434, V436)
+        }
+        for tc, root in roots.items():
+            self.write_tree(root, tc)
+        self.ctx = audit_external.Ctx(
+            cfg=audit_external.load_config(AUDIT_JSON),
+            run_dir=self.run_dir,
+            cache_root=self.tmp / "cache",
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            repo_root=REPO_ROOT,
+            elan_dir=self.elan,
+            scope=False,
+        )
+        self.ctx.source_roots = roots
+        self.ctx.targets = {
+            c.name: (f"{c.name}.t1", f"{c.name}.t2") for c in self.ctx.cfg.comparators
+        }
+        self.make_run_dir()
+        (self.tmp / "cache" / "audit-tools").mkdir(parents=True)
+        for target, value in (
+            ("attest_sources", None),
+            ("_manifest_gate", None),
+        ):
+            patcher = mock.patch.object(audit_external, target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def on_alarm(_signum: int, _frame: Any) -> None:
+        raise AssertionError("test still running after 180 s")
+
+    def trap_release_binaries(self) -> None:
+        """Release binaries that exit 99 in the elan directory a release run binds and first
+        on the host PATH: a C15 or C16 process that reached one would fail."""
+        name = audit_toolchain.elan_name(V434)
+        dirs = [
+            self.elan / "toolchains" / name / "bin",
+            self.elan / "bin",
+            self.tmp / "hostbin",
+        ]
+        for directory in dirs:
+            directory.mkdir(parents=True)
+            for tool in ("lake", "lean", "lean4export", "leanchecker"):
+                self.write_script(directory / tool, "#!/bin/sh\nexit 99\n")
+        patcher = mock.patch.dict(
+            os.environ, {"PATH": f"{dirs[2]}{os.pathsep}{os.environ['PATH']}"}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def write_script(path: Path, body: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, "utf-8")
+        path.chmod(0o755)
+
+    def write_tree(self, root: Path, toolchain: str) -> None:
+        self.write_script(root / "bin" / "lake", FAKE_LAKE)
+        self.write_script(root / "bin" / "lean", FAKE_LEAN)
+        if toolchain == V434:
+            self.write_script(root / "bin" / "leanchecker", FAKE_LEANCHECKER)
+            self.write_script(root / "lean4export" / "lean4export", FAKE_EXPORTER)
+
+    def make_run_dir(self) -> None:
+        """The mount points bwrap cannot create under the read-only /w, and the release
+        exports (what the fake exporter prints) with the digests C3 and C11 recorded."""
+        for tree in ("pristine", "sol"):
+            for sub in ("packages", "build", "config"):
+                (self.run_dir / tree / ".lake" / sub).mkdir(parents=True)
+        lines = []
+        for kind in ("challenge", "solution"):
+            (self.run_dir / "exports" / kind).mkdir(parents=True)
+            (self.run_dir / "exports" / "source" / kind).mkdir(parents=True)
+            for cmp in self.ctx.cfg.comparators:
+                data = self.expected_export(cmp, kind)
+                rel = f"exports/{kind}/{cmp.name}.ndjson"
+                (self.run_dir / rel).write_bytes(data)
+                lines.append(f"{hashlib.sha256(data).hexdigest()}  {rel}\n")
+        (self.run_dir / "exports.sha256").write_text("".join(lines), "utf-8")
+
+    def expected_export(self, cmp: Any, kind: str) -> bytes:
+        module = cmp.challenge_module if kind == "challenge" else cmp.solution_module
+        targets = " ".join(self.ctx.targets[cmp.name])
+        return f"export {module} -- {targets}\n".encode()
+
+    def test_c15_passes_in_the_sandbox_the_attestation_verified(self) -> None:
+        result = audit_external.check_c15(self.ctx)
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+
+    def test_c16_writes_each_source_export_through_the_bind_and_passes(self) -> None:
+        result = audit_external.check_c16(self.ctx)
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        for kind in ("challenge", "solution"):
+            for cmp in self.ctx.cfg.comparators:
+                path = self.run_dir / "exports" / "source" / kind / f"{cmp.name}.ndjson"
+                self.assertEqual(path.read_bytes(), self.expected_export(cmp, kind))
+
+    def test_a_lake_that_sets_no_sysroot_makes_c15_fail(self) -> None:
+        for root in self.ctx.source_roots.values():
+            self.write_script(root / "bin" / "lake", FAKE_LAKE_WITHOUT_SYSROOT)
+        result = audit_external.check_c15(self.ctx)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("exited 7", result.reason)
+
+    def test_the_sandbox_has_no_elan_directory_and_lean_resolves_under_src_tc(
+        self,
+    ) -> None:
+        probe = 'command -v lean; [ -e /home/audit/.elan ] && echo ELAN; echo "[$PATH]"; true'
+        proc = audit_external.run_sandboxed(
+            ["/bin/sh", "-c", probe],
+            cwd_inside="/w/sol",
+            sandbox=audit_external.source_sandbox(self.ctx, (), "sol"),
+            timeout=60,
+            label="probe",
+        )
+        self.assertEqual(proc.rc, 0, proc.err)
+        self.assertNotIn("ELAN", proc.out)
+        for line in proc.out.splitlines():
+            if line.startswith("/"):
+                self.assertTrue(line.startswith("/src-tc/"), line)
+        self.assertNotIn(str(self.elan), proc.out)
 
 
 if __name__ == "__main__":

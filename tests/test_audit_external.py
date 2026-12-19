@@ -5528,6 +5528,19 @@ class C9Tests(ManifestFirstMixin, AuditCase):
             self.assertEqual(call.kwargs["sandbox"].writable, ())
             self.assertEqual(call.kwargs["cwd_inside"], "/w/sol")
 
+    def test_a_comparator_without_a_solution_module_fails_and_runs_nothing(
+        self,
+    ) -> None:
+        first, second = self.cmps
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            comparators=(dataclasses.replace(first, solution_module=None), second),
+        )
+        result = audit_external.check_c9(self.ctx())
+        self.assertEqual(result.status, "fail")
+        self.assertIn("a comparator has no solution_module", result.reason)
+        self.assertEqual(self.env_calls(), [])
+
     def test_a_missing_line_fails(self) -> None:
         os.environ["FAKE_LC_OUT"] = "replaying Beal.A with --fresh\n"
         result = audit_external.check_c9(self.ctx())

@@ -56,9 +56,12 @@ KERNEL_HEADING = "five kernel configurations of four implementations"
 KERNEL_CONFIGS = (
     "Lean's kernel twice "
     "(comparator's default check, `Lean default`, and `leanchecker-paranoid`, "
-    "`Lean paranoid`), then nanoda, con-leche and con-ron. `leanchecker --fresh` (C9) "
-    "and the patched lean4lean (C10) are separate replays."
+    "`Lean paranoid`), then nanoda, con-leche and con-ron. "
 )
+KERNEL_REPLAYS = {
+    "C12": "`leanchecker --fresh` (C9) and the patched lean4lean (C10) are separate replays.",
+    "C17": "`leanchecker --fresh from source (C15)` is a separate replay.",
+}
 RELEASE_NOTE = (
     "This run has no source-built kernels: its kernels are Lean's release binaries, "
     "built by Lean's release process and not built from source by this audit."
@@ -75,7 +78,6 @@ SOURCE_TRUST = (
     "the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), "
     "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
 )
-SOURCE_V434_KERNELS = "leanchecker --fresh (C15), lean4export (C16)"
 CSS = (
     "body{font-family:sans-serif;margin:2em;max-width:70em}"
     "table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em}"
@@ -241,15 +243,19 @@ def _check_rows(doc: Doc) -> list[list[str]]:
     return rows
 
 
+def _kernel_entries(doc: Doc, cid: str) -> list[Doc]:
+    """The kernel verdicts one check recorded."""
+    return [
+        _as_dict(kernel)
+        for check in _checks(doc)
+        if check.get("id") == cid
+        for kernel in _as_list(check.get("kernels"))
+    ]
+
+
 def _kernel_rows(doc: Doc, cid: str) -> list[list[str]]:
-    rows = []
-    for check in _checks(doc):
-        if check.get("id") != cid:
-            continue
-        for kernel in _as_list(check.get("kernels")):
-            k = _as_dict(kernel)
-            rows.append([esc(k.get(f)) for f in ("comparator", "name", "verdict")])
-    return rows
+    keys = ("comparator", "name", "verdict")
+    return [[esc(k.get(f)) for f in keys] for k in _kernel_entries(doc, cid)]
 
 
 def _comparators(doc: Doc) -> list[Doc]:
@@ -301,13 +307,13 @@ def _kernel_section(doc: Doc, cid: str, title: str) -> str:
     """One kernel table under its R17 wording."""
     return (
         f"<h4>{esc(title)}: {esc(KERNEL_HEADING)}</h4>"
-        + f"<p>{esc(cid)}: {esc(KERNEL_CONFIGS)}</p>"
+        + f"<p>{esc(cid)}: {esc(KERNEL_CONFIGS + KERNEL_REPLAYS[cid])}</p>"
         + _table(["comparator", "kernel", "verdict"], _kernel_rows(doc, cid))
     )
 
 
 def _c17_section(doc: Doc) -> str:
-    if not any(c.get("id") == "C17" for c in _checks(doc)):
+    if not _kernel_entries(doc, "C17"):
         return ""
     return _kernel_section(doc, "C17", "C17 kernels from source")
 
@@ -336,16 +342,22 @@ def _manifest_commit(run: Path, toolchain: str) -> str:
     return str(commit) if commit is not None else "manifest has no lean commit"
 
 
-def _source_kernels(doc: Doc, toolchain: str) -> str:
+def _status(doc: Doc, cid: str) -> str:
+    """A check's recorded status, or `not run` when the run has no such check."""
+    found = [c for c in _checks(doc) if c.get("id") == cid]
+    return str(found[0].get("status")) if found else "not run"
+
+
+def _source_binaries(doc: Doc, toolchain: str) -> str:
+    """What the recorded C15 to C17 results say ran from this source tree."""
     if toolchain == "leanprover/lean4:v4.34.1":
-        return SOURCE_V434_KERNELS
-    names = {
-        str(_as_dict(k).get("name"))
-        for c in _checks(doc)
-        if c.get("id") == "C17"
-        for k in _as_list(c.get("kernels"))
-    }
-    return ", ".join(sorted(names))
+        return (
+            f"leanchecker --fresh (C15): {_status(doc, 'C15')}, "
+            f"lean4export (C16): {_status(doc, 'C16')}"
+        )
+    names = sorted({str(k.get("name")) for k in _kernel_entries(doc, "C17")})
+    label = ", ".join(names) if names else "lake comparator"
+    return f"{label} (C17): {_status(doc, 'C17')}"
 
 
 def _source_tree_section(run: Path, doc: Doc) -> str:
@@ -356,13 +368,13 @@ def _source_tree_section(run: Path, doc: Doc) -> str:
         [
             esc(toolchain),
             esc(_manifest_commit(run, str(toolchain))),
-            esc(_source_kernels(doc, str(toolchain))),
+            esc(_source_binaries(doc, str(toolchain))),
         ]
         for toolchain in _as_dict(doc.get("source_toolchains"))
     ]
     return (
         "<h4>kernels from source</h4>"
-        + _table(["toolchain", "commit", "kernels"], rows)
+        + _table(["toolchain", "commit", "binaries from source"], rows)
         + f"<p>{esc(SOURCE_TRUST)}</p>\n"
     )
 

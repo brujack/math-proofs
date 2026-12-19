@@ -487,6 +487,41 @@ def source_doc(**extra: Any) -> dict[str, Any]:
     return {**doc, **extra}
 
 
+def section(page: str, heading: str) -> str:
+    """The HTML from the `<h4>` that starts with `heading` to the next `<h4>`."""
+    start = page.index(f"<h4>{heading}")
+    end = page.find("<h4>", start + 1)
+    return page[start:] if end == -1 else page[start:end]
+
+
+def cells(table_html: str) -> list[list[str]]:
+    """The text of each data row's cells, entities decoded."""
+    rows = re.findall(r"<tr>((?:<td>.*?</td>)+)</tr>", table_html)
+    return [[html.unescape(c) for c in re.findall(r"<td>(.*?)</td>", r)] for r in rows]
+
+
+def source_run(
+    c15: str | None = "pass",
+    c16: str | None = "pass",
+    c17: str | None = "pass",
+    kernels: bool = True,
+) -> dict[str, Any]:
+    """A source run whose C15 to C17 carry the given statuses; None leaves the check out."""
+    doc = results(source_toolchains={V434: "a" * 64, V436: "b" * 64})
+    for cid, status in (("C15", c15), ("C16", c16), ("C17", c17)):
+        if status is None:
+            continue
+        extra: dict[str, Any] = {}
+        if cid == "C17" and kernels:
+            extra["kernels"] = [
+                {"comparator": "Beal", "name": "con-leche", "verdict": "accepts"},
+                {"comparator": "Beal", "name": "Lean paranoid", "verdict": "accepts"},
+                {"comparator": "Flt", "name": "con-leche", "verdict": "accepts"},
+            ]
+        doc["checks"].append(check(cid, status, **extra))
+    return doc
+
+
 def render_with_manifests(
     doc: dict[str, Any], manifests: dict[str, dict[str, Any]] | None = None
 ) -> str:
@@ -610,6 +645,106 @@ class KernelWordingTests(unittest.TestCase):
         self.assertGreater(text.index("C8: retired"), text.index("check C3"))
 
 
+class SourceCellTests(unittest.TestCase):
+    """The source table says what each recorded check did, not what it should have done."""
+
+    def rows(self, doc: dict[str, Any]) -> list[list[str]]:
+        page = render_with_manifests(doc)
+        return cells(section(page, "kernels from source"))
+
+    def test_the_column_is_binaries_from_source(self) -> None:
+        page = render_with_manifests(source_run())
+        table = section(page, "kernels from source")
+        self.assertIn("<th>binaries from source</th>", table)
+        self.assertNotIn("<th>kernels</th>", table)
+
+    def test_all_passing_cells(self) -> None:
+        rows = self.rows(source_run())
+        self.assertEqual(
+            rows[0][2], "leanchecker --fresh (C15): pass, lean4export (C16): pass"
+        )
+        self.assertEqual(rows[1][2], "Lean paranoid, con-leche (C17): pass")
+
+    def test_a_skipped_c15_is_not_claimed(self) -> None:
+        rows = self.rows(source_run(c15="error", c16="pass"))
+        self.assertEqual(
+            rows[0][2], "leanchecker --fresh (C15): error, lean4export (C16): pass"
+        )
+        rows = self.rows(source_run(c15=None, c16=None))
+        self.assertEqual(
+            rows[0][2], "leanchecker --fresh (C15): not run, lean4export (C16): not run"
+        )
+
+    def test_c17_error_with_no_kernels(self) -> None:
+        rows = self.rows(source_run(c17="error", kernels=False))
+        self.assertEqual(rows[1][2], "lake comparator (C17): error")
+        rows = self.rows(source_run(c17=None))
+        self.assertEqual(rows[1][2], "lake comparator (C17): not run")
+
+    def test_cells_are_escaped(self) -> None:
+        doc = source_run(c15=XSS)
+        page = render_with_manifests(doc)
+        self.assertNotIn(XSS, page)
+        self.assertEqual(
+            cells(section(page, "kernels from source"))[0][2].count(XSS), 1
+        )
+
+    def test_no_c17_section_when_c17_recorded_no_kernels(self) -> None:
+        for doc in (source_run(c17="error", kernels=False), source_run(c17=None)):
+            page = render_with_manifests(doc)
+            self.assertNotIn("C17 kernels from source", page)
+            self.assertNotIn("<h4>C17", page)
+
+    def test_c17_replay_sentence_names_the_source_side_replay(self) -> None:
+        page = render_with_manifests(source_run())
+        c17 = html.unescape(section(page, "C17 kernels from source"))
+        self.assertIn("leanchecker --fresh from source (C15)", c17)
+        self.assertNotIn("(C9)", c17)
+        self.assertNotIn("(C10)", c17)
+        c12 = html.unescape(section(page, "C12 kernels"))
+        self.assertIn("(C9)", c12)
+        self.assertNotIn("from source", c12)
+
+    def test_each_kernel_table_lists_only_its_own_check(self) -> None:
+        page = render_with_manifests(source_run())
+        c12 = [row[1] for row in cells(section(page, "C12 kernels"))]
+        c17 = [row[1] for row in cells(section(page, "C17 kernels from source"))]
+        self.assertEqual(c12, ["nanoda", "con-ron"])
+        self.assertEqual(c17, ["con-leche", "Lean paranoid", "con-leche"])
+
+
+class ManifestSymlinkTests(unittest.TestCase):
+    def render(self, link: str) -> str:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            run = write_run(audits, source_run())
+            elsewhere = root / "elsewhere"
+            elsewhere.mkdir()
+            name = "leanprover--lean4---v4.34.1.MANIFEST.json"
+            (elsewhere / name).write_text(
+                json.dumps({"commits": {"lean": LEAN_COMMIT}}), "utf-8"
+            )
+            if link == "directory":
+                (run / "source_toolchains").symlink_to(
+                    elsewhere, target_is_directory=True
+                )
+            else:
+                (run / "source_toolchains").mkdir()
+                (run / "source_toolchains" / name).symlink_to(elsewhere / name)
+            site.render(audits, out, READER)
+            return (out / FAMILY / "index.html").read_text(encoding="utf-8")
+
+    def test_a_symlinked_directory_is_not_read(self) -> None:
+        page = self.render("directory")
+        self.assertNotIn(LEAN_COMMIT, page)
+        self.assertIn("manifest missing", page)
+
+    def test_a_symlinked_manifest_is_not_read(self) -> None:
+        page = self.render("file")
+        self.assertNotIn(LEAN_COMMIT, page)
+        self.assertIn("manifest missing", page)
+
+
 class SourceTableTests(unittest.TestCase):
     def manifests(self) -> dict[str, dict[str, Any]]:
         return {
@@ -621,7 +756,7 @@ class SourceTableTests(unittest.TestCase):
         page = render_with_manifests(source_doc(), self.manifests())
         self.assertIn("<h4>kernels from source</h4>", page)
         section = page.split("<h4>kernels from source</h4>")[1].split("<h4>")[0]
-        for head in ("toolchain", "commit", "kernels"):
+        for head in ("toolchain", "commit", "binaries from source"):
             self.assertIn(f"<th>{head}</th>", section)
         for text in (V434, V436, LEAN_COMMIT, "6" * 40, "con-leche", "Lean paranoid"):
             self.assertIn(text, section)

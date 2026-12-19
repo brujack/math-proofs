@@ -4938,12 +4938,18 @@ def _record_manifests(tmp: Path, doc: dict[str, Any], cache_root: Path) -> None:
     recorded = doc.get("source_toolchains")
     if not isinstance(recorded, dict) or not recorded:
         return
-    (tmp / "source_toolchains").mkdir()
-    for toolchain, digest in recorded.items():
+    for toolchain in recorded:
         if toolchain not in SOURCE_TOOLCHAINS:
             raise RecordRefused(
                 f"source_toolchains: {toolchain!r} is not a source toolchain"
             )
+    if set(recorded) != set(SOURCE_TOOLCHAINS):  # R10 records both trees or none
+        raise RecordRefused(
+            f"source_toolchains: keys {sorted(recorded)} are not exactly "
+            f"{sorted(SOURCE_TOOLCHAINS)}"
+        )
+    (tmp / "source_toolchains").mkdir()
+    for toolchain, digest in recorded.items():
         tree = audit_toolchain.tree_dir(cache_root, toolchain)
         try:
             data = _read_regular(tree / "MANIFEST.json")

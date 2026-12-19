@@ -1492,10 +1492,6 @@ class RealBwrapSourceChecksTests(unittest.TestCase):
         self.assertNotIn(str(self.elan), proc.out)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 SOURCE_IDS = ("C15", "C16", "C17")
 
 
@@ -1583,6 +1579,18 @@ class RecordSourceTests(test_audit_external.RecordCase):
         (audit_toolchain.tree_dir(self.cache, V434) / "MANIFEST.json").unlink()
         self.assert_refused(f"{V434}: MANIFEST.json")
 
+    def test_a_partial_source_toolchains_is_refused(self) -> None:
+        del self.doc["source_toolchains"][V436]
+        self.assert_refused(f"source_toolchains: keys [{V434!r}] are not exactly")
+
+    def test_a_partial_record_names_both_expected_keys(self) -> None:
+        del self.doc["source_toolchains"][V434]
+        self.assert_refused(f"not exactly [{V434!r}, {V436!r}]")
+
     def test_an_unknown_toolchain_key_is_refused(self) -> None:
         self.doc["source_toolchains"]["../evil"] = "a" * 64
         self.assert_refused("source_toolchains: '../evil' is not a source toolchain")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9316,13 +9316,20 @@ class MakeTargetTests(unittest.TestCase):
             and id(node) not in qualified
         ]
         self.assertEqual(bare, [])
+        # R10's attestation reads the pins and re-hashes the installed trees; it never
+        # reaches the build (preflight, clone_all, the docker argv builders, install).
         allowed = {
             "HEX40",
             "HEX64",
             "HTTPS_URL",
+            "ToolchainError",
             "elan_name",
+            "expected_commits",
             "file_sha256",
+            "load_source_pins",
             "read_json_object",
+            "tree_dir",
+            "verify",
         }
         self.assertLessEqual(used, allowed)
         self.assertTrue({"elan_name", "file_sha256"} <= used)

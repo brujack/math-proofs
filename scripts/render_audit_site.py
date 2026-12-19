@@ -43,12 +43,17 @@ GIT_KEEP = (
 )
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
 SITE_REQUIRED = frozenset({"title", "author", "statements"})
-SITE_OPTIONAL = frozenset({"background", "references"})
+SITE_OPTIONAL = frozenset({"auditor", "background", "references"})
+STATEMENT_REQUIRED = frozenset({"text", "challenge_sha256"})
+STATEMENT_OPTIONAL = frozenset({"heading", "note"})
 FINISHED_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 PIN = re.compile(r"[0-9a-f]{64}", re.ASCII)
 GITHUB_REPO = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?"
 )
+AUDIT_REPO = "https://github.com/brujack/math-proofs"
+VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+INFO_ONLY = "info only"
 SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
 TOOLCHAIN_REL = "scripts/audit_toolchain.py"
@@ -100,6 +105,8 @@ Doc = dict[str, Any]
 class Reader(Protocol):
     """The reviewed side of a run's inputs: what a commit on `<remote>/master` holds."""
 
+    rev: str
+
     def blob(self, path: str) -> str | None: ...
 
     def json(self, path: str) -> Doc | None: ...
@@ -113,7 +120,7 @@ def esc(value: object) -> str:
 
 
 def _prose(text: str) -> str:
-    """Escape the renderer's own prose, then turn each backtick pair into a `<code>` span."""
+    """Escape renderer prose or a reviewed statement note, then turn each backtick pair into a `<code>` span."""
     return re.sub(r"`([^`]*)`", r"<code>\1</code>", esc(text))
 
 
@@ -151,6 +158,7 @@ def _note(text: str) -> str:
 def _page(title: str, body: str) -> str:
     return (
         '<!DOCTYPE html>\n<html><head><meta charset="utf-8">'
+        f"{VIEWPORT}"
         f"<title>{esc(title)}</title><style>{CSS}</style></head>"
         f"<body><h1>{esc(title)}</h1>\n{body}</body></html>\n"
     )
@@ -286,7 +294,7 @@ def _check_rows(doc: Doc) -> list[list[str]]:
         [
             esc(c.get("id")),
             esc(c.get("name")),
-            esc(c.get("status")),
+            esc(INFO_ONLY if c.get("id") == "C6" else c.get("status")),
             esc(_seconds(c.get("seconds"))),
             esc(_gib(c.get("peak_rss_kb"))),
         ]
@@ -321,10 +329,15 @@ def _nonempty_str(value: object) -> bool:
 
 def _statement_problem(name: str, value: object, pin: object) -> str | None:
     """Why one `statements` entry fails R1, or None."""
-    if not isinstance(value, dict) or set(value) != {"text", "challenge_sha256"}:
+    if (
+        not isinstance(value, dict)
+        or not STATEMENT_REQUIRED <= set(value)
+        or not set(value) <= STATEMENT_REQUIRED | STATEMENT_OPTIONAL
+    ):
         return f"statements.{name} must be an object with keys text, challenge_sha256"
-    if not _nonempty_str(value["text"]):
-        return f"statements.{name}.text must be a non-empty string"
+    for key in ("text", "heading", "note"):
+        if key in value and not _nonempty_str(value[key]):
+            return f"statements.{name}.{key} must be a non-empty string"
     if not (isinstance(pin, str) and PIN.fullmatch(pin)):
         return f"audit.json has no valid challenge_sha256 for {name}"
     if value["challenge_sha256"] != pin:
@@ -389,7 +402,7 @@ def _site_problem(site: Doc, audit: Doc | None) -> str | None:
             f"keys must be {sorted(SITE_REQUIRED)} plus optional {sorted(SITE_OPTIONAL)}"
             f" (missing {sorted(SITE_REQUIRED - keys)}, extra {sorted(keys - SITE_REQUIRED - SITE_OPTIONAL)})"
         )
-    for key in ("title", "author", "background"):
+    for key in ("title", "author", "auditor", "background"):
         if key in site and not _nonempty_str(site[key]):
             return f"{key} must be a non-empty string"
     problem = _statements_problem(site["statements"], audit)
@@ -793,6 +806,13 @@ VERIFICATION_STEPS = (
         ("S0", "C13"),
     ),
 )
+MATHLIB_TRUST = (
+    "Mathlib's definitions are type-checked by the kernels like every other "
+    "declaration; what is trusted is that they mean what their names say."
+)
+NO_STATEMENT_SOURCE = (
+    "No independent statement source is configured for this statement."
+)
 NO_SOURCE_CLAUSE = "no independent statement source is configured"
 SOURCE_CLAUSE = (
     "each statement with an independent source configured matches that source's "
@@ -855,7 +875,9 @@ def _statement_html(name: str, site_doc: Doc, doc: Doc, audit_pin: object) -> st
         return _note(STATEMENT_NOT_SHOWN["missing"])
     if statement.get("challenge_sha256") != audit_pin:
         return _note(STATEMENT_NOT_SHOWN["pin"])
-    return f"<p>{esc(statement.get('text'))}</p>\n"
+    note = statement.get("note")
+    note_html = f"<p>{_prose(note)}</p>\n" if note else ""
+    return f"<p>{esc(statement.get('text'))}</p>\n{note_html}"
 
 
 def _lean_link(doc: Doc, audit: Doc, cmp_cfg: Doc) -> str:
@@ -904,16 +926,24 @@ def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc) -> str:
         c.get("name"): c for c in map(_as_dict, _as_list(audit.get("comparators")))
     }
     pairs = _c14_pairs(doc, audit)
+    configured_sources = [
+        c for c in _as_list(audit.get("statement_sources")) if isinstance(c, dict)
+    ]
     out = []
     for cmp in _comparators(doc):
         name = str(cmp.get("name"))
         cfg = configured.get(name, {})
         names = ", ".join(str(t) for t in _as_list(cmp.get("theorem_names")))
-        out.append(f"<h2>{esc(name)}</h2>\n")
+        heading = _as_dict(_as_dict(site_doc.get("statements")).get(name)).get(
+            "heading"
+        )
+        out.append(f"<h2>{esc(heading or name)}</h2>\n")
         out.append(_statement_html(name, site_doc, doc, cfg.get("challenge_sha256")))
         out.append(f"<p>{esc(names)}</p>\n")
         out.append(_lean_link(doc, audit, cfg))
         out.extend(_source_link(e) for c, e in pairs if c.get("comparator") == name)
+        if not any(c.get("comparator") == name for c in configured_sources):
+            out.append(_note(NO_STATEMENT_SOURCE))
     return "".join(out)
 
 
@@ -993,7 +1023,7 @@ def _trust_html(doc: Doc, audit: Doc) -> str:
         f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
         f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`{_patch_text(doc).removeprefix(DUPSKIP_PATCH)}",
         "Lean's three axioms are propext, Classical.choice and Quot.sound.",
-        "Mathlib's definitions are trusted, not checked.",
+        MATHLIB_TRUST,
         SOURCE_TRUST if _has_source_toolchains(doc) else RELEASE_NOTE,
         LIMIT_SOURCED if sourced else LIMIT_UNSOURCED,
         LIMIT_MANUSCRIPT,
@@ -1059,7 +1089,20 @@ def _machine_recorded(doc: Doc) -> str:
     return esc(_machine_text(doc))
 
 
-def _reproduction_html(doc: Doc, family: str) -> str:
+def _reproduce_items(family: str, stamp: str, sha: str) -> list[str]:
+    """R8: the reproduce sentence and the raw-results link; links only for a 40-hex sha."""
+    command = f"<code>make audit FAMILY={esc(family)}</code>"
+    if not BLOB.fullmatch(sha):
+        return [f"Reproduce: clone math-proofs at {NOT_RECORDED}, then run {command}."]
+    tree = _link(f"{AUDIT_REPO}/tree/{sha}", sha[:7])
+    raw = f"{AUDIT_REPO}/blob/{sha}/{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json"
+    return [
+        f"Reproduce: clone math-proofs at {tree}, then run {command}.",
+        _link(raw, "raw results"),
+    ]
+
+
+def _reproduction_html(doc: Doc, family: str, stamp: str, sha: str) -> str:
     rev = doc.get("mathlib_rev")
     rev_html = (
         f'<span title="{esc(rev)}">{esc(rev[:8])}</span>'
@@ -1072,7 +1115,7 @@ def _reproduction_html(doc: Doc, family: str) -> str:
         f"Machine: {_machine_recorded(doc)}",
         f"Run time: {esc(_run_time(doc))}",
         f"Peak memory: {esc(_peak_memory(doc))}",
-        f"Reproduce with <code>make audit FAMILY={esc(family)}</code>",
+        *_reproduce_items(family, stamp, sha),
     ]
     return (
         "<h2>Reproduction</h2>\n<ul>\n"
@@ -1089,16 +1132,17 @@ def _verification_note(
     if recorded is None or not _inputs_reviewed(doc, family, recorded):
         return None
     audit = _as_dict(recorded.json(f"audits/{family}/audit.json"))
-    background = site_doc.get("background")
+    auditor, background = site_doc.get("auditor"), site_doc.get("background")
     return (
         _subject(site_doc, doc)
+        + (f"<p>{esc(auditor)}</p>\n" if auditor else "")
+        + _verdict_html(doc, audit)
         + (f"<p>{esc(background)}</p>\n" if background else "")
         + _theorem_html(site_doc, doc, audit)
-        + _verdict_html(doc, audit)
         + _verification_html(doc, audit)
         + _trust_html(doc, audit)
         + _references_html(site_doc)
-        + _reproduction_html(doc, family)
+        + _reproduction_html(doc, family, stamp, recorded.rev)
     )
 
 

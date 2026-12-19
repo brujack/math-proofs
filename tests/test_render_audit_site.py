@@ -67,7 +67,9 @@ class FakeReader:
         blobs: dict[str, Any] | None = None,
         files: dict[str, Any] | None = None,
         records: dict[str, Any] | None = None,
+        rev: str = "",
     ) -> None:
+        self.rev = rev
         self.blobs = dict(INPUTS) if blobs is None else blobs
         self.files = (
             {CONFIG_REL: CONFIG, "audits/tools.json": TOOLS} if files is None else files
@@ -2133,8 +2135,15 @@ def note_doc(**statuses: str) -> dict[str, Any]:
     return doc
 
 
+REC_SHA = "c0ffee0" + "1" * 33
+AUDIT_REPO = "https://github.com/brujack/math-proofs"
+
+
 def note_reader(
-    audit: Any = NOTE_AUDIT, site_doc: Any = None, recorded_audit: Any = None
+    audit: Any = NOTE_AUDIT,
+    site_doc: Any = None,
+    recorded_audit: Any = None,
+    rec_rev: str = REC_SHA,
 ) -> FakeReader:
     """A tip reader holding `site.json`; its recording commit holds `recorded_audit`."""
     files = {
@@ -2144,7 +2153,7 @@ def note_reader(
     }
     tip = FakeReader(blobs={**INPUTS, SITE_REL: "x"}, files=files)
     rec_files = {**files, CONFIG_REL: recorded_audit or audit}
-    rec = FakeReader(blobs={**INPUTS, SITE_REL: "x"}, files=rec_files)
+    rec = FakeReader(blobs={**INPUTS, SITE_REL: "x"}, files=rec_files, rev=rec_rev)
     tip.records = {results_rel(): rec}
     return tip
 
@@ -2838,7 +2847,12 @@ class NoteTrustBaseTests(unittest.TestCase):
         start = page.index("<h2>Trust base and limits</h2>")
         text = page_text(page[start:].split("<h2>References</h2>")[0])
         self.assertNotIn("<h2>Reproduction</h2>", text)
-        self.assertIn("Mathlib's definitions are trusted, not checked.", text)
+        self.assertIn(
+            "Mathlib's definitions are type-checked by the kernels like every other "
+            "declaration; what is trusted is that they mean what their names say.",
+            text,
+        )
+        self.assertNotIn("trusted, not checked", page)
         self.assertIn("propext, Classical.choice and Quot.sound", text)
         self.assertIn("five kernel configurations of four implementations", text)
         self.assertIn("structurally identical", text)
@@ -2944,7 +2958,7 @@ class NoteReproductionTests(unittest.TestCase):
 
     def unit(self, **extra: Any) -> str:
         """The reproduction section of a run the gate would refuse; unit level."""
-        return site._reproduction_html({**full_doc(), **extra}, FAMILY)
+        return site._reproduction_html({**full_doc(), **extra}, FAMILY, STAMP, REC_SHA)
 
     def test_bad_toolchain_machine_and_rev_are_not_recorded(self) -> None:
         for bad in (None, 7, ""):
@@ -3009,6 +3023,46 @@ SPECS = (
     ("beal-385", "https://github.com/org/one", "a" * 40, "https://github.com/src/one"),
     ("euclid", "https://github.com/org/two", "b" * 40, "https://github.com/src/two"),
 )
+
+
+class NoteReproduceLinkTests(unittest.TestCase):
+    """R8: the reproduction links name the recording commit."""
+
+    def section(self, **kwargs: Any) -> str:
+        page = note_page(full_doc(), **kwargs)
+        return page[page.index("<h2>Reproduction</h2>") :].split("</ul>")[0]
+
+    def test_reproduce_sentence_and_tree_link(self) -> None:
+        section = self.section()
+        self.assertIn(
+            f'Reproduce: clone math-proofs at <a href="{AUDIT_REPO}/tree/{REC_SHA}">'
+            f"{REC_SHA[:7]}</a>, then run <code>make audit FAMILY={FAMILY}</code>.",
+            section,
+        )
+
+    def test_raw_results_link(self) -> None:
+        self.assertIn(
+            f'<a href="{AUDIT_REPO}/blob/{REC_SHA}/docs/audits/{FAMILY}/runs/{STAMP}'
+            '/results.json">raw results</a>',
+            self.section(),
+        )
+
+    def test_unrecorded_commit_prints_not_recorded_and_no_link(self) -> None:
+        for bad in ("", "main", REC_SHA.upper(), REC_SHA[:39], REC_SHA + "0"):
+            with self.subTest(rev=bad):
+                section = self.section(rec_rev=bad)
+                self.assertIn(
+                    "Reproduce: clone math-proofs at not recorded, then run "
+                    f"<code>make audit FAMILY={FAMILY}</code>.",
+                    section,
+                )
+                self.assertNotIn("brujack", section)
+                self.assertNotIn("raw results", section)
+
+    def test_the_links_are_only_in_the_reproduction_section(self) -> None:
+        page = note_page(full_doc())
+        self.assertEqual(page.count("raw results"), 1)
+        self.assertEqual(page.count(f"{AUDIT_REPO}/tree/"), 1)
 
 
 class NoteLinkTests(unittest.TestCase):

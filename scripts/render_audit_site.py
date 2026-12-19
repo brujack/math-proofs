@@ -51,6 +51,7 @@ PIN = re.compile(r"[0-9a-f]{64}", re.ASCII)
 GITHUB_REPO = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?"
 )
+AUDIT_REPO = "https://github.com/brujack/math-proofs"
 SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
 TOOLCHAIN_REL = "scripts/audit_toolchain.py"
@@ -101,6 +102,8 @@ Doc = dict[str, Any]
 
 class Reader(Protocol):
     """The reviewed side of a run's inputs: what a commit on `<remote>/master` holds."""
+
+    rev: str
 
     def blob(self, path: str) -> str | None: ...
 
@@ -800,6 +803,10 @@ VERIFICATION_STEPS = (
         ("S0", "C13"),
     ),
 )
+MATHLIB_TRUST = (
+    "Mathlib's definitions are type-checked by the kernels like every other "
+    "declaration; what is trusted is that they mean what their names say."
+)
 NO_STATEMENT_SOURCE = (
     "No independent statement source is configured for this statement."
 )
@@ -1013,7 +1020,7 @@ def _trust_html(doc: Doc, audit: Doc) -> str:
         f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
         f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`{_patch_text(doc).removeprefix(DUPSKIP_PATCH)}",
         "Lean's three axioms are propext, Classical.choice and Quot.sound.",
-        "Mathlib's definitions are trusted, not checked.",
+        MATHLIB_TRUST,
         SOURCE_TRUST if _has_source_toolchains(doc) else RELEASE_NOTE,
         LIMIT_SOURCED if sourced else LIMIT_UNSOURCED,
         LIMIT_MANUSCRIPT,
@@ -1079,7 +1086,20 @@ def _machine_recorded(doc: Doc) -> str:
     return esc(_machine_text(doc))
 
 
-def _reproduction_html(doc: Doc, family: str) -> str:
+def _reproduce_items(family: str, stamp: str, sha: str) -> list[str]:
+    """R8: the reproduce sentence and the raw-results link; links only for a 40-hex sha."""
+    command = f"<code>make audit FAMILY={esc(family)}</code>"
+    if not BLOB.fullmatch(sha):
+        return [f"Reproduce: clone math-proofs at {NOT_RECORDED}, then run {command}."]
+    tree = _link(f"{AUDIT_REPO}/tree/{sha}", sha[:7])
+    raw = f"{AUDIT_REPO}/blob/{sha}/{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json"
+    return [
+        f"Reproduce: clone math-proofs at {tree}, then run {command}.",
+        _link(raw, "raw results"),
+    ]
+
+
+def _reproduction_html(doc: Doc, family: str, stamp: str, sha: str) -> str:
     rev = doc.get("mathlib_rev")
     rev_html = (
         f'<span title="{esc(rev)}">{esc(rev[:8])}</span>'
@@ -1092,7 +1112,7 @@ def _reproduction_html(doc: Doc, family: str) -> str:
         f"Machine: {_machine_recorded(doc)}",
         f"Run time: {esc(_run_time(doc))}",
         f"Peak memory: {esc(_peak_memory(doc))}",
-        f"Reproduce with <code>make audit FAMILY={esc(family)}</code>",
+        *_reproduce_items(family, stamp, sha),
     ]
     return (
         "<h2>Reproduction</h2>\n<ul>\n"
@@ -1119,7 +1139,7 @@ def _verification_note(
         + _verification_html(doc, audit)
         + _trust_html(doc, audit)
         + _references_html(site_doc)
-        + _reproduction_html(doc, family)
+        + _reproduction_html(doc, family, stamp, recorded.rev)
     )
 
 

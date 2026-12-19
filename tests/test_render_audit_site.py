@@ -588,6 +588,25 @@ class RecordedInputsTests(unittest.TestCase):
         render_one(results(), reader=reader)
         self.assertEqual(set(reader.asked), {results_rel()})
 
+    def test_a_tool_script_absent_at_the_recording_commit_is_not_required(self) -> None:
+        for gone in ("scripts/audit_sources.py", "scripts/audit_toolchain.py"):
+            with self.subTest(gone=gone):
+                inputs = {k: v for k, v in INPUTS.items() if k != gone}
+                at_record = FakeReader(inputs)
+                reader = FakeReader(records={results_rel(): at_record})
+                index, page, _ = render_one(results(inputs=inputs), reader=reader)
+                self.assertNotIn("inputs not reviewed", page)
+                self.assertNotIn("inputs not reviewed", index)
+                present = FakeReader(records={results_rel(): FakeReader()})
+                _, page, _ = render_one(results(inputs=inputs), reader=present)
+                self.assertIn("inputs not reviewed", page)
+
+    def test_the_audit_script_is_required_even_if_absent(self) -> None:
+        inputs = {k: v for k, v in INPUTS.items() if k != "scripts/audit_external.py"}
+        reader = FakeReader(records={results_rel(): FakeReader(inputs)})
+        _, page, _ = render_one(results(inputs=inputs), reader=reader)
+        self.assertIn("inputs not reviewed", page)
+
     def test_each_run_and_the_index_use_their_own_recording_commit(self) -> None:
         old, new = "20261201T000000Z", "20261202T000000Z"
         for records, index_label in (

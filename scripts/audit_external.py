@@ -3467,6 +3467,14 @@ def _source_root(ctx: Ctx, toolchain: str) -> str:
     return f"/src-tc/{audit_toolchain.elan_name(toolchain)}"
 
 
+def _attested_tree(ctx: Ctx, toolchain: str) -> str:
+    """The source root of `toolchain` after a successful attestation; a reason is a ToolError."""
+    reason = attest_sources(ctx)
+    if reason is not None:
+        raise ToolError(reason)
+    return _source_root(ctx, toolchain)
+
+
 def _attested_root(ctx: Ctx) -> str:
     """The v4.34.1 source root after a successful attestation; a reason is a ToolError.
 
@@ -3476,10 +3484,7 @@ def _attested_root(ctx: Ctx) -> str:
     toolchain = _toolchain(ctx.cfg)
     if toolchain != SOURCE_TOOLCHAINS[0]:
         raise ToolError(f"audited toolchain {toolchain} has no attested source tree")
-    reason = attest_sources(ctx)
-    if reason is not None:
-        raise ToolError(reason)
-    return _source_root(ctx, SOURCE_TOOLCHAINS[0])
+    return _attested_tree(ctx, SOURCE_TOOLCHAINS[0])
 
 
 def _c15_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
@@ -3611,12 +3616,14 @@ def _comparator_sandbox(ctx: Ctx) -> Sandbox:
     )
 
 
-def _comparator_cmd(name: str) -> list[str]:
+def _comparator_cmd(
+    name: str, bin_dir: PurePosixPath = COMPARATOR_BIN, subdir: str = "cmp"
+) -> list[str]:
     exports = "/w/exports"
     return [
-        str(COMPARATOR_BIN / "lake"),
+        str(bin_dir / "lake"),
         "comparator",
-        f"--config=/w/cmp/{name}.json",
+        f"--config=/w/{subdir}/{name}.json",
         f"--challenge-from-export={exports}/challenge/{name}.ndjson",
         f"--solution-from-export={exports}/solution/{name}.ndjson",
         "--inadvisably-no-sandbox",
@@ -3695,18 +3702,28 @@ def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:
         raise ToolError(f"{cmp.name}: error interacting with {', '.join(names)}")
 
 
-def _c12_one(
+@dataclass(frozen=True)
+class ComparatorRun:
+    """Where one `lake comparator` pass runs: C12 on the release toolchain, C17 on source."""
+
+    label: str  # step label prefix
+    subdir: str  # the run directory holding the generated configs
+    bin_dir: PurePosixPath  # the lake and the kernels' directory, by absolute path
+    sandbox: Sandbox
+
+
+def _comparator_one(
     ctx: Ctx,
+    run: ComparatorRun,
     cmp: Comparator,
     index: int,
     scratch: tuple[dict[str, int], Evidence],
 ) -> None:
     counts, evidence = scratch
     expected = _expected_count(ctx, cmp)
-    step = Step(f"c12cmp{index}", (), _limit(ctx, COMPARATOR_TIMEOUT))
-    proc = _run_step(
-        _comparator_cmd(cmp.name), "/w/cmp", _comparator_sandbox(ctx), step, evidence
-    )
+    step = Step(f"{run.label}{index}", (), _limit(ctx, COMPARATOR_TIMEOUT))
+    cmd = _comparator_cmd(cmp.name, run.bin_dir, run.subdir)
+    proc = _run_step(cmd, f"/w/{run.subdir}", run.sandbox, step, evidence)
     lines = [line.rstrip() for line in (proc.out + "\n" + proc.err).splitlines()]
     verdicts = _record_kernels(cmp, lines, evidence)
     _refuse_unjudged(cmp, proc, verdicts)
@@ -3717,28 +3734,56 @@ def _c12_one(
     counts[f"{cmp.name}.accepted"] = expected
 
 
-def _write_configs(ctx: Ctx) -> None:
+def _write_configs(
+    ctx: Ctx, bin_dir: PurePosixPath = COMPARATOR_BIN, subdir: str = "cmp"
+) -> None:
     """Generate every comparator's config before any comparator runs."""
-    _mount_points(ctx.run_dir, ("cmp",))
+    _mount_points(ctx.run_dir, (subdir,))
     for cmp in ctx.cfg.comparators:
-        doc = comparator_config(ctx.run_dir / "pristine", cmp, COMPARATOR_BIN)
+        doc = comparator_config(ctx.run_dir / "pristine", cmp, bin_dir)
         text = json.dumps(doc, indent=1) + "\n"
-        _write_fresh(ctx.run_dir / "cmp" / f"{cmp.name}.json", text)
+        _write_fresh(ctx.run_dir / subdir / f"{cmp.name}.json", text)
 
 
-def _c12_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+def _run_comparators(
+    ctx: Ctx, run: ComparatorRun, scratch: tuple[dict[str, int], Evidence]
+) -> None:
+    """C12 and C17: the challenge is unchanged, then one `lake comparator` per comparator."""
     for cmp in ctx.cfg.comparators:
         _expected_count(ctx, cmp)
     _challenge_unchanged(ctx)
-    _write_configs(ctx)
+    _write_configs(ctx, run.bin_dir, run.subdir)
     for index, cmp in enumerate(ctx.cfg.comparators):
-        _c12_one(ctx, cmp, index, (counts, evidence))
+        _comparator_one(ctx, run, cmp, index, scratch)
+
+
+def _c12_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    run = ComparatorRun("c12cmp", "cmp", COMPARATOR_BIN, _comparator_sandbox(ctx))
+    _run_comparators(ctx, run, (counts, evidence))
     return "five kernels accept each solution; counts match the C11 export"
 
 
 def check_c12(ctx: Ctx) -> CheckResult:
     """C12 (R15, R17): `lake comparator` per comparator on the two exports, one at a time."""
     return _run_check(ctx, ("C12", "lake comparator"), _c12_rules)
+
+
+def _c17_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    # the comparator's toolchain, not the audited one: only the attestation gates C17
+    root = _attested_tree(ctx, SOURCE_TOOLCHAINS[1])
+    run = ComparatorRun(
+        "c17cmp",
+        CMP_SOURCE,
+        PurePosixPath(root) / "bin",
+        source_sandbox(ctx, (), None, tunables=False),
+    )
+    _run_comparators(ctx, run, (counts, evidence))
+    return "five source-built kernels accept each solution; counts match the C11 export"
+
+
+def check_c17(ctx: Ctx) -> CheckResult:
+    """C17 (R11, R15): C12's `lake comparator` with the v4.36.0 source tree's lake and kernels."""
+    return _run_check(ctx, ("C17", "source lake comparator"), _c17_rules)
 
 
 # --- C13, the check sequence, verdicts and results.json (R1, R9, R17, R18, R25) ------
@@ -3818,6 +3863,9 @@ CHECKS = (
     "C10",
     "C11",
     "C12",
+    "C15",
+    "C16",
+    "C17",
     "C13",
 )
 ALWAYS_FIRST = ("S0", "C1", "C14", "C2", "C3", "C4")
@@ -3828,6 +3876,9 @@ PREREQUISITES = {
     "C10": ("C5",),
     "C11": ("C5",),
     "C12": ("C3", "C11"),
+    "C15": ("C5",),
+    "C16": ("C3", "C11"),
+    "C17": ("C3", "C11", "C16"),
     "C13": ("C3", "C5", "C11"),
 }
 STOP_ON_NOT_PASS = ("S0", "C1", "C2")

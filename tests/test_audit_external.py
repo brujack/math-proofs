@@ -6427,7 +6427,20 @@ class C12Tests(CmpCase):
 # ---------------------------------------------------------------------------
 
 ALWAYS_FIRST = ["S0", "C1", "C14", "C2", "C3", "C4"]
-FULL_PLAN = [*ALWAYS_FIRST, "C5", "C6", "C7", "C9", "C10", "C11", "C12", "C13"]
+FULL_PLAN = [
+    *ALWAYS_FIRST,
+    "C5",
+    "C6",
+    "C7",
+    "C9",
+    "C10",
+    "C11",
+    "C12",
+    "C15",
+    "C16",
+    "C17",
+    "C13",
+]
 ONE_DAY = 6 * 3600.0
 
 
@@ -6485,6 +6498,26 @@ class PlanChecksTests(unittest.TestCase):
     def test_c12_pulls_in_c5_and_c11_in_order(self) -> None:
         self.assertEqual(
             audit_external.plan_checks({"C12"}), [*ALWAYS_FIRST, "C5", "C11", "C12"]
+        )
+
+    def test_c17_pulls_in_c3_c5_c11_and_c16(self) -> None:
+        self.assertEqual(
+            audit_external.plan_checks({"C17"}),
+            [*ALWAYS_FIRST, "C5", "C11", "C16", "C17"],
+        )
+
+    def test_c15_pulls_in_c5_and_c16_in_c3_and_c11(self) -> None:
+        self.assertEqual(
+            audit_external.plan_checks({"C15"}), [*ALWAYS_FIRST, "C5", "C15"]
+        )
+        self.assertEqual(
+            audit_external.plan_checks({"C16"}), [*ALWAYS_FIRST, "C5", "C11", "C16"]
+        )
+
+    def test_the_source_checks_sit_between_c12_and_c13(self) -> None:
+        checks = audit_external.CHECKS
+        self.assertEqual(
+            checks[checks.index("C12") :], ("C12", "C15", "C16", "C17", "C13")
         )
 
     def test_c13_pulls_in_c5_and_c11(self) -> None:
@@ -6741,7 +6774,10 @@ class RunnerCase(unittest.TestCase):
         )
         for name in (
             "s0",
-            *(f"c{n}" for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14)),
+            *(
+                f"c{n}"
+                for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17)
+            ),
         ):
             patches.append(
                 mock.patch.object(audit_external, f"check_{name}", self.check(name))
@@ -6834,6 +6870,9 @@ class RunSequenceTests(RunnerCase):
                 "C10",
                 "C11",
                 "C12",
+                "C15",
+                "C16",
+                "C17",
                 "C13",
             ],
         )
@@ -7327,6 +7366,23 @@ class PrerequisiteTests(RunnerCase):
         by_id = {c["id"]: c for c in self.results()["checks"]}
         self.assertEqual(by_id["C12"]["reason"], "prerequisite C3 did not pass")
         self.assertEqual(by_id["C13"]["reason"], "prerequisite C3 did not pass")
+
+    def test_c17_needs_c16_and_c16_needs_c3_and_c11(self) -> None:
+        self.statuses["C16"] = "fail"
+        self.main()
+        self.assertNotIn("C17", self.calls)
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        self.assertEqual(by_id["C17"]["reason"], "prerequisite C16 did not pass")
+        self.statuses.clear()
+        self.statuses["C11"] = "fail"
+        self.calls.clear()
+        shutil.rmtree(self.cache, ignore_errors=True)
+        self.main()
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        for cid in ("C15", "C16", "C17"):
+            self.assertIn(cid, by_id)
+        self.assertNotIn("C16", self.calls)
+        self.assertEqual(by_id["C16"]["reason"], "prerequisite C11 did not pass")
 
     def test_c13_needs_c11(self) -> None:
         self.statuses["C11"] = "fail"
@@ -8600,7 +8656,6 @@ class RecordRequiredInputTests(RecordCase):
     REQUIRED = (
         "scripts/audit_external.py",
         "scripts/audit_sources.py",
-        "scripts/audit_toolchain.py",
         "scripts/audit_toolchain.py",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",

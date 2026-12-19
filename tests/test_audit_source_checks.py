@@ -8,6 +8,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -769,8 +770,10 @@ class C15Tests(SourceCheckCase):
 
     def test_an_attestation_reason_is_an_error_and_nothing_runs(self) -> None:
         (self.tree(V434) / "prefix" / "bin" / "lake").write_bytes(b"changed\n")
+        self.gate.side_effect = audit_external.SetupError("m")
         result = self.run_c15()
         self.assertEqual(result.status, "error")
+        self.gate.assert_not_called()
         self.assertIn(self.remedy(V434), result.reason)
         self.assertEqual(self.calls, [])
 
@@ -948,8 +951,10 @@ class C16Tests(SourceCheckCase):
 
     def test_an_attestation_reason_is_an_error_and_nothing_runs(self) -> None:
         (self.tree(V434) / "prefix" / "bin" / "lake").write_bytes(b"changed\n")
+        self.gate.side_effect = audit_external.SetupError("m")
         result = self.run_c16()
         self.assertEqual(result.status, "error")
+        self.gate.assert_not_called()
         self.assertEqual(self.calls, [])
 
     def test_the_manifest_gate_runs_after_attestation_and_before_any_tool(self) -> None:
@@ -979,6 +984,217 @@ class C16Tests(SourceCheckCase):
         self.assertEqual(cmd[8:10], ["env", "/tools/t/lean4export"])
 
 
+COMPARATOR_OK = (
+    "Running Lean paranoid kernel on solution\n"
+    "Lean paranoid kernel accepts the solution\n"
+    "Running con-leche kernel on solution\n"
+    "con-leche: accepted {n} declarations (--verified)\n"
+    "con-leche kernel accepts the solution\n"
+    "Running con-ron kernel on solution\n"
+    "con-ron: accepted {n} declarations (--verified)\n"
+    "con-ron kernel accepts the solution\n"
+    "Running nanoda kernel on solution\n"
+    "nanoda kernel accepts the solution\n"
+    "Running Lean default kernel on solution\n"
+    "Lean default kernel accepts the solution\n"
+    "Your solution is okay!\n"
+)
+DECLARATIONS = 100
+KERNELS = ("Lean paranoid", "con-leche", "con-ron", "nanoda", "Lean default")
+SOURCE_BIN = f"/src-tc/{audit_toolchain.elan_name(V436)}/bin"
+PROGRAM = re.compile(
+    r"(?:^|/)(?:lake|lean|leanchecker(?:-paranoid)?|nanoda_bin|con-leche|con-ron"
+    r"|lean4export)$"
+)
+
+
+class C17Tests(SourceCheckCase):
+    """C17 and the one-run argv test: `run_sandboxed` is the recording fake of
+    `SourceCheckCase`, answering `lake comparator` from `self.cmp_text`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_release()
+        self.cmp_text = COMPARATOR_OK.format(n=DECLARATIONS)
+        self.cmp_rc = 0
+        self.pin_configs()
+        self.ctx.solution_stats = {
+            c.name: audit_external.ExportStats(
+                {**dict.fromkeys(audit_external.COUNTED_KINDS, 0), "thm": DECLARATIONS},
+                frozenset(),
+            )
+            for c in self.ctx.cfg.comparators
+        }
+
+    def pin_configs(self) -> None:
+        """Pinned comparator configs in the pristine tree, hashed as C1 would have."""
+        cmps = []
+        for cmp in self.ctx.cfg.comparators:
+            data = json.dumps({"theorem_names": list(cmp.theorem_names)}).encode()
+            path = self.run_path / "pristine" / cmp.config
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            cmps.append(
+                dataclasses.replace(cmp, config_sha256=hashlib.sha256(data).hexdigest())
+            )
+        self.ctx.cfg = dataclasses.replace(self.ctx.cfg, comparators=tuple(cmps))
+
+    def fake_ldd(
+        self,
+        cmd: list[str],
+        *,
+        cwd_inside: str,
+        sandbox: Any,
+        timeout: float,
+        label: str,
+    ) -> Any:
+        if "comparator" not in cmd:
+            return super().fake_ldd(
+                cmd,
+                cwd_inside=cwd_inside,
+                sandbox=sandbox,
+                timeout=timeout,
+                label=label,
+            )
+        self.calls.append((cmd, sandbox, cwd_inside))
+        return audit_external.Proc(
+            rc=self.cmp_rc,
+            out=self.cmp_text,
+            err="",
+            peak_rss_kb=None,
+            timed_out=False,
+            signal=None,
+        )
+
+    def run_c17(self) -> Any:
+        return audit_external.check_c17(self.ctx)
+
+    def config(self, name: str) -> dict[str, Any]:
+        text = (self.run_path / "cmp-source" / f"{name}.json").read_text("utf-8")
+        return json.loads(text)
+
+    def test_passes_and_records_five_verdicts_per_comparator(self) -> None:
+        result = self.run_c17()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(
+            result.kernels,
+            [
+                {"comparator": c.name, "name": k, "verdict": "accepts"}
+                for c in self.ctx.cfg.comparators
+                for k in KERNELS
+            ],
+        )
+
+    def test_runs_the_source_lake_in_cmp_source_with_nothing_writable(self) -> None:
+        self.run_c17()
+        self.assertEqual(len(self.calls), 2)
+        for (cmd, sandbox, cwd), cmp in zip(
+            self.calls, self.ctx.cfg.comparators, strict=True
+        ):
+            self.assertEqual(cmd[:2], [f"{SOURCE_BIN}/lake", "comparator"])
+            self.assertIn(f"--config=/w/cmp-source/{cmp.name}.json", cmd)
+            self.assertEqual(cwd, "/w/cmp-source")
+            self.assertEqual(sandbox.writable, ())
+            self.assertFalse(sandbox.tunables)
+            self.assertFalse(sandbox.bind_elan)
+
+    def test_every_external_kernel_is_a_source_tree_path(self) -> None:
+        self.run_c17()
+        for cmp in self.ctx.cfg.comparators:
+            kernels = self.config(cmp.name)["external_kernels"]
+            self.assertEqual(len(kernels), 4)
+            for argv in kernels.values():
+                self.assertTrue(argv[0].startswith(f"{SOURCE_BIN}/"), argv)
+
+    def test_the_source_tree_is_not_the_audited_toolchain_gate(self) -> None:
+        self.with_toolchain("leanprover/lean4:v4.33.0")
+        self.assertEqual(self.run_c17().status, "pass")
+
+    def test_a_rejecting_kernel_is_a_fail_with_its_verdict(self) -> None:
+        self.cmp_text = self.cmp_text.replace(
+            "nanoda kernel accepts", "nanoda kernel rejected"
+        ).replace("Your solution is okay!\n", "")
+        self.cmp_rc = 1
+        result = self.run_c17()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("exited 1", result.reason)
+        nanoda = [k["verdict"] for k in result.kernels if k["name"] == "nanoda"]
+        self.assertEqual(nanoda, ["rejected"])
+
+    def test_a_count_differing_from_the_export_fails(self) -> None:
+        self.cmp_text = COMPARATOR_OK.format(n=DECLARATIONS + 1)
+        result = self.run_c17()
+        self.assertEqual(result.status, "fail")
+        self.assertIn(str(DECLARATIONS + 1), result.reason)
+
+    def test_a_changed_challenge_export_fails_and_runs_nothing(self) -> None:
+        name = self.ctx.cfg.comparators[0].name
+        (self.run_path / f"exports/challenge/{name}.ndjson").write_bytes(b"other\n")
+        result = self.run_c17()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("changed after C3", result.reason)
+        self.assertEqual(self.calls, [])
+
+    def test_an_attestation_reason_is_an_error_and_nothing_runs(self) -> None:
+        (self.tree(V436) / "prefix" / "bin" / "lake").write_bytes(b"changed\n")
+        result = self.run_c17()
+        self.assertEqual(result.status, "error")
+        self.assertIn(self.remedy(V436), result.reason)
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.run_path / "cmp-source" / "Beal.json").exists())
+
+    def test_no_release_binary_is_reachable(self) -> None:
+        self.assertEqual(self.run_c17().status, "pass")
+        self.assert_no_release_binary_reachable()
+
+    def test_comparator_defaults_still_name_the_release_toolchain(self) -> None:
+        cmd = audit_external._comparator_cmd("A")
+        self.assertEqual(cmd[0], str(audit_external.COMPARATOR_BIN / "lake"))
+        self.assertIn("--config=/w/cmp/A.json", cmd)
+        audit_external._write_configs(self.ctx)
+        kernels = self.config_in("cmp", self.ctx.cfg.comparators[0].name)
+        self.assertTrue(
+            kernels["nanoda"][0].startswith(str(audit_external.COMPARATOR_BIN))
+        )
+
+    def config_in(self, subdir: str, name: str) -> dict[str, list[str]]:
+        text = (self.run_path / subdir / f"{name}.json").read_text("utf-8")
+        return json.loads(text)["external_kernels"]
+
+    def test_one_run_of_c9_c12_c15_c16_c17_keeps_the_release_and_source_argv_apart(
+        self,
+    ) -> None:
+        by_check: dict[str, list[tuple[list[str], Any, str]]] = {}
+        for cid, check in (
+            ("C9", audit_external.check_c9),
+            ("C12", audit_external.check_c12),
+            ("C15", audit_external.check_c15),
+            ("C16", audit_external.check_c16),
+            ("C17", audit_external.check_c17),
+        ):
+            before = len(self.calls)
+            result = check(self.ctx)
+            self.assertEqual((cid, result.status, result.reason), (cid, "pass", ""))
+            by_check[cid] = self.calls[before:]
+        for cid in ("C9", "C12"):
+            argvs = [cmd for cmd, _, _ in by_check[cid]]
+            self.assertTrue(argvs, cid)
+            self.assertTrue(any("/home/audit/.elan/" in " ".join(c) for c in argvs))
+            for cmd in argvs:
+                self.assertNotIn("/src-tc/", " ".join(cmd), cid)
+                self.assertTrue(
+                    cmd[0] == "lake" or cmd[0].startswith("/home/audit/.elan/"), cmd
+                )
+        for cid in ("C15", "C16", "C17"):
+            self.assertTrue(by_check[cid], cid)
+            for cmd, _, _ in by_check[cid]:
+                self.assertNotIn(".elan", " ".join(cmd), cid)
+                programs = [a for a in cmd if PROGRAM.search(a)]
+                self.assertTrue(programs, cmd)
+                for program in programs:
+                    self.assertTrue(program.startswith("/src-tc/"), (cid, cmd))
+
+
 FAKE_LAKE = """#!/bin/sh
 # fake source lake: `-f FILE env BINARY ARGS...`; LEAN_SYSROOT is two levels above itself
 shift 3
@@ -998,6 +1214,37 @@ case "$(command -v lean)" in /src-tc/*) ;; *) echo "lean is $(command -v lean)" 
 FAKE_LEANCHECKER = "#!/bin/sh" + FAKE_ENV_GUARD + 'echo "replaying $3 with --fresh"\n'
 FAKE_EXPORTER = "#!/bin/sh" + FAKE_ENV_GUARD + 'echo "export $*"\n'
 FAKE_LEAN = '#!/bin/sh\necho "$0"\n'
+# A fake v4.36.0 `lake comparator`: runs each external kernel of the config it is given by its
+# own absolute path and prints Lake's vocabulary only for a kernel that exited 0.
+FAKE_COMPARATOR_LAKE = """#!/usr/bin/python3
+import json
+import subprocess
+import sys
+
+args = sys.argv[1:]
+config = next(a.partition("=")[2] for a in args if a.startswith("--config="))
+with open(config, encoding="utf-8") as handle:
+    kernels = json.load(handle)["external_kernels"]
+for name, argv in kernels.items():
+    print(f"Running {name} kernel on solution", flush=True)
+    done = subprocess.run(argv, check=False)
+    if done.returncode != 0:
+        print(f"{name} kernel rejected the solution", flush=True)
+        sys.exit(1)
+    print(f"{name} kernel accepts the solution", flush=True)
+    if name.startswith("con-"):
+        print(f"{name}: accepted COUNT declarations (--verified)", flush=True)
+print("Running Lean default kernel on solution")
+print("Lean default kernel accepts the solution")
+print("Your solution is okay!")
+"""
+# Exits 0 only when run from the source tree with no elan directory in the sandbox.
+FAKE_KERNEL = """#!/bin/sh
+case "$0" in /src-tc/*) ;; *) echo "kernel run from $0" >&2; exit 7 ;; esac
+if [ -e /home/audit/.elan ]; then echo "elan directory present" >&2; exit 8; fi
+exit 0
+"""
+SOURCE_KERNELS = ("leanchecker-paranoid", "nanoda_bin", "con-leche", "con-ron")
 
 
 def real_bwrap_available() -> bool:
@@ -1047,6 +1294,7 @@ class RealBwrapSourceChecksTests(unittest.TestCase):
             c.name: (f"{c.name}.t1", f"{c.name}.t2") for c in self.ctx.cfg.comparators
         }
         self.make_run_dir()
+        self.pin_comparator_inputs()
         (self.tmp / "cache" / "audit-tools").mkdir(parents=True)
         for target, value in (
             ("attest_sources", None),
@@ -1063,18 +1311,20 @@ class RealBwrapSourceChecksTests(unittest.TestCase):
     def trap_release_binaries(self) -> None:
         """Release binaries that exit 99 in the elan directory a release run binds and first
         on the host PATH: a C15 or C16 process that reached one would fail."""
-        name = audit_toolchain.elan_name(V434)
         dirs = [
-            self.elan / "toolchains" / name / "bin",
+            *(
+                self.elan / "toolchains" / audit_toolchain.elan_name(tc) / "bin"
+                for tc in (V434, V436)
+            ),
             self.elan / "bin",
             self.tmp / "hostbin",
         ]
         for directory in dirs:
             directory.mkdir(parents=True)
-            for tool in ("lake", "lean", "lean4export", "leanchecker"):
+            for tool in ("lake", "lean", "lean4export", "leanchecker", *SOURCE_KERNELS):
                 self.write_script(directory / tool, "#!/bin/sh\nexit 99\n")
         patcher = mock.patch.dict(
-            os.environ, {"PATH": f"{dirs[2]}{os.pathsep}{os.environ['PATH']}"}
+            os.environ, {"PATH": f"{dirs[-1]}{os.pathsep}{os.environ['PATH']}"}
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -1086,11 +1336,35 @@ class RealBwrapSourceChecksTests(unittest.TestCase):
         path.chmod(0o755)
 
     def write_tree(self, root: Path, toolchain: str) -> None:
-        self.write_script(root / "bin" / "lake", FAKE_LAKE)
+        lake = FAKE_LAKE if toolchain == V434 else self.comparator_lake()
+        self.write_script(root / "bin" / "lake", lake)
         self.write_script(root / "bin" / "lean", FAKE_LEAN)
+        if toolchain == V436:
+            for kernel in SOURCE_KERNELS:
+                self.write_script(root / "bin" / kernel, FAKE_KERNEL)
         if toolchain == V434:
             self.write_script(root / "bin" / "leanchecker", FAKE_LEANCHECKER)
             self.write_script(root / "lean4export" / "lean4export", FAKE_EXPORTER)
+
+    @staticmethod
+    def comparator_lake() -> str:
+        return FAKE_COMPARATOR_LAKE.replace("COUNT", str(DECLARATIONS))
+
+    def pin_comparator_inputs(self) -> None:
+        """What C1 and C11 leave for C17: pinned configs in pristine and the export stats."""
+        cmps = []
+        for cmp in self.ctx.cfg.comparators:
+            data = json.dumps({"theorem_names": list(cmp.theorem_names)}).encode()
+            path = self.run_dir / "pristine" / cmp.config
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            sha = hashlib.sha256(data).hexdigest()
+            cmps.append(dataclasses.replace(cmp, config_sha256=sha))
+        self.ctx.cfg = dataclasses.replace(self.ctx.cfg, comparators=tuple(cmps))
+        counts = {**dict.fromkeys(audit_external.COUNTED_KINDS, 0), "thm": DECLARATIONS}
+        self.ctx.solution_stats = {
+            c.name: audit_external.ExportStats(dict(counts), frozenset()) for c in cmps
+        }
 
     def make_run_dir(self) -> None:
         """The mount points bwrap cannot create under the read-only /w, and the release
@@ -1125,6 +1399,25 @@ class RealBwrapSourceChecksTests(unittest.TestCase):
             for cmp in self.ctx.cfg.comparators:
                 path = self.run_dir / "exports" / "source" / kind / f"{cmp.name}.ndjson"
                 self.assertEqual(path.read_bytes(), self.expected_export(cmp, kind))
+
+    def test_c17_runs_the_source_kernels_from_src_tc_and_passes(self) -> None:
+        result = audit_external.check_c17(self.ctx)
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(len(result.kernels or []), 2 * len(KERNELS))
+        self.assertEqual({k["verdict"] for k in result.kernels or []}, {"accepts"})
+        for cmp in self.ctx.cfg.comparators:
+            text = (self.run_dir / "cmp-source" / f"{cmp.name}.json").read_text("utf-8")
+            kernels = json.loads(text)["external_kernels"]
+            self.assertEqual(len(kernels), len(SOURCE_KERNELS))
+            for argv in kernels.values():
+                self.assertTrue(argv[0].startswith("/src-tc/"), argv)
+
+    def test_c17_fails_when_a_kernel_is_not_the_source_binary(self) -> None:
+        root = self.ctx.source_roots[V436]
+        self.write_script(root / "bin" / "nanoda_bin", "#!/bin/sh\nexit 3\n")
+        result = audit_external.check_c17(self.ctx)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("exited 1", result.reason)
 
     def test_a_lake_that_sets_no_sysroot_makes_c15_fail(self) -> None:
         for root in self.ctx.source_roots.values():

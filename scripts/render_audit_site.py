@@ -168,7 +168,12 @@ def _patch_inputs(tools: Doc, toolchain: object) -> list[str] | None:
 
 
 def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
-    """What a run must attest, as `audit_external._required_inputs` derives it from master."""
+    """What a run must attest, as `audit_external._required_inputs` derives it at `reader`.
+
+    The helper scripts became inputs as they were added (`audit_sources.py` with C14,
+    `audit_toolchain.py` with the source toolchains), so each is required only where the
+    recording commit holds it; `audit_external.py` is always required.
+    """
     config_rel = f"audits/{family}/audit.json"
     config, tools = reader.json(config_rel), reader.json(TOOLS_REL)
     if config is None or tools is None:
@@ -176,10 +181,10 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     patches = _patch_inputs(tools, doc.get("toolchain"))
     if patches is None:
         return None
+    helpers = [p for p in (SOURCES_REL, TOOLCHAIN_REL) if reader.blob(p) is not None]
     required = [
         SCRIPT_REL,
-        SOURCES_REL,
-        TOOLCHAIN_REL,
+        *helpers,
         config_rel,
         TOOLS_REL,
         *_config_inputs(config),

@@ -2744,6 +2744,42 @@ class NoteVerificationTests(unittest.TestCase):
             text,
         )
 
+    def _run_text(self, c13: dict[str, Any] | None) -> str:
+        doc = full_doc(C13="")
+        if c13 is not None:
+            doc["checks"].append(c13)
+        return page_text(note_page(doc))
+
+    def test_module_count_shown_from_a_passing_c13(self) -> None:
+        text = self._run_text(check("C13", counts={"modules": 925, "exports": 4}))
+        self.assertIn(
+            "the pristine build listing, the exports and the manifest (925 modules) "
+            "are unchanged at the end of the run",
+            text,
+        )
+        self.assertIn("S0, C13: all passed", text)
+
+    def test_module_count_absent_unless_a_positive_int_from_a_pass(self) -> None:
+        cases = {
+            "fail": check("C13", "fail", counts={"modules": 925}),
+            "no counts": {**check("C13"), "counts": None},
+            "no modules": check("C13", counts={"exports": 4}),
+            "zero": check("C13", counts={"modules": 0}),
+            "negative": check("C13", counts={"modules": -1}),
+            "string": check("C13", counts={"modules": "925"}),
+            "bool": check("C13", counts={"modules": True}),
+            "no c13": None,
+        }
+        for name, c13 in cases.items():
+            with self.subTest(name):
+                text = self._run_text(c13)
+                self.assertIn(
+                    "the pristine build listing, the exports and the manifest are "
+                    "unchanged at the end of the run",
+                    text,
+                )
+                self.assertNotIn(" modules)", text)
+
     def test_fail_and_error_start_not_established_and_name_the_check(self) -> None:
         for status in ("fail", "error"):
             with self.subTest(status):

@@ -37,6 +37,8 @@ GIT_KEEP = (
     "GIT_COMMITTER_EMAIL",
 )
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
+SITE_REQUIRED = frozenset({"title", "author", "statements"})
+SITE_OPTIONAL = frozenset({"background", "references"})
 PIN = re.compile(r"[0-9a-f]{64}", re.ASCII)
 GITHUB_REPO = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?"
@@ -302,7 +304,7 @@ def _comparators(doc: Doc) -> list[Doc]:
     return [_as_dict(item) for item in _as_list(doc.get("comparators"))]
 
 
-def _text(value: object) -> bool:
+def _nonempty_str(value: object) -> bool:
     return isinstance(value, str) and value != ""
 
 
@@ -310,7 +312,7 @@ def _statement_problem(name: str, value: object, pin: object) -> str | None:
     """Why one `statements` entry fails R1, or None."""
     if not isinstance(value, dict) or set(value) != {"text", "challenge_sha256"}:
         return f"statements.{name} must be an object with keys text, challenge_sha256"
-    if not _text(value["text"]):
+    if not _nonempty_str(value["text"]):
         return f"statements.{name}.text must be a non-empty string"
     if not (isinstance(pin, str) and PIN.fullmatch(pin)):
         return f"audit.json has no valid challenge_sha256 for {name}"
@@ -319,46 +321,70 @@ def _statement_problem(name: str, value: object, pin: object) -> str | None:
     return None
 
 
-def _reference_problem(ref: object) -> str | None:
+def _reference_problem(ref: object, index: int) -> str | None:
+    where = f"references[{index}]"
     if not isinstance(ref, dict) or set(ref) != {"title", "url"}:
-        return "references entries must be objects with keys title, url"
-    if not _text(ref["title"]):
-        return "references title must be a non-empty string"
+        return f"{where} must be an object with keys title, url"
+    if not _nonempty_str(ref["title"]):
+        return f"{where}.title must be a non-empty string"
     url = ref["url"]
-    if not (isinstance(url, str) and url.startswith("https://")):
-        return "references url must be a string starting https://"
+    parts = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+    if parts is None or parts.scheme != "https" or not parts.netloc:
+        return f"{where}.url must be an https URL with a host"
+    return None
+
+
+def _comparator_pins(audit: Doc) -> dict[str, object] | None:
+    """Comparator name to `challenge_sha256`; None unless names are unique strings."""
+    comparators = _comparators(audit)
+    names = [c.get("name") for c in comparators]
+    if not comparators or not all(isinstance(n, str) for n in names):
+        return None
+    if len(set(names)) != len(names):
+        return None
+    return {c["name"]: c.get("challenge_sha256") for c in comparators}
+
+
+def _statements_problem(statements: object, audit: Doc | None) -> str | None:
+    if audit is None:
+        return "audit.json is not readable"
+    pins = _comparator_pins(audit)
+    if pins is None:
+        return "audit.json comparators missing, empty or duplicated"
+    if not isinstance(statements, dict) or set(statements) != set(pins):
+        return f"statements keys must equal the comparators {sorted(pins)}"
+    for name, value in statements.items():
+        problem = _statement_problem(name, value, pins[name])
+        if problem is not None:
+            return problem
+    return None
+
+
+def _references_problem(refs: object) -> str | None:
+    if not isinstance(refs, list) or not refs:
+        return "references must be a non-empty list"
+    for index, ref in enumerate(refs):
+        problem = _reference_problem(ref, index)
+        if problem is not None:
+            return problem
     return None
 
 
 def _site_problem(site: Doc, audit: Doc | None) -> str | None:
     """Why `site` is not well-formed per R1 against the tip's `audit.json`, or None."""
-    required = {"title", "author", "statements"}
-    if not required <= set(site) or not set(site) <= required | {
-        "background",
-        "references",
-    }:
-        missing = sorted(required - set(site))
-        extra = sorted(set(site) - required - {"background", "references"})
-        return f"keys must be title, author, statements, background, references (missing {missing}, extra {extra})"
+    keys = set(site)
+    if not SITE_REQUIRED <= keys or not keys <= SITE_REQUIRED | SITE_OPTIONAL:
+        return (
+            f"keys must be {sorted(SITE_REQUIRED)} plus optional {sorted(SITE_OPTIONAL)}"
+            f" (missing {sorted(SITE_REQUIRED - keys)}, extra {sorted(keys - SITE_REQUIRED - SITE_OPTIONAL)})"
+        )
     for key in ("title", "author", "background"):
-        if key in site and not _text(site[key]):
+        if key in site and not _nonempty_str(site[key]):
             return f"{key} must be a non-empty string"
-    if audit is None:
-        return "audit.json is not readable"
-    pins = {c.get("name"): c.get("challenge_sha256") for c in _comparators(audit)}
-    statements = site["statements"]
-    if not isinstance(statements, dict) or set(statements) != set(pins):
-        return f"statements keys must equal the comparators {sorted(map(str, pins))}"
-    for name, value in statements.items():
-        problem = _statement_problem(name, value, pins[name])
-        if problem is not None:
-            return problem
-    if "references" not in site:
-        return None
-    refs = site["references"]
-    if not isinstance(refs, list) or not refs:
-        return "references must be a non-empty list"
-    return next((p for p in map(_reference_problem, refs) if p), None)
+    problem = _statements_problem(site["statements"], audit)
+    if problem is None and "references" in site:
+        problem = _references_problem(site["references"])
+    return problem
 
 
 def _site(family: str, reader: Reader) -> tuple[Doc | None, str | None]:
@@ -737,9 +763,9 @@ def render(audits_dir: Path, out: Path, reader: Reader) -> None:
     good, refused = _family_dirs(audits_dir)
     rows = []
     for family_dir in good:
-        note, problem = _site(family_dir.name, reader)
+        site_doc, problem = _site(family_dir.name, reader)
         stamp, latest = _family_page(family_dir, out / family_dir.name, reader, problem)
-        title = str(note["title"]) if note else ""
+        title = str(site_doc["title"]) if site_doc else ""
         rows.append(_index_row(family_dir.name, stamp, latest, reader, title))
     notes = [_note(f"skipped family directory: {n}") for n in refused]
     head = ["family", "verdict", "date", "machine", "total seconds"]

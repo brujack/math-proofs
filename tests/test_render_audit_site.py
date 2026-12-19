@@ -1860,83 +1860,140 @@ class SiteJsonTests(unittest.TestCase):
     def test_missing_required_key(self) -> None:
         for key in ("title", "author", "statements"):
             with self.subTest(key=key):
-                self.assertIn(key, str(self.mutated(lambda d, k=key: d.pop(k))))
+                got = self.mutated(lambda d, k=key: d.pop(k))
+                self.assertIn(f"missing ['{key}']", str(got))
 
     def test_extra_key(self) -> None:
-        self.assertIn("extra", str(self.mutated(lambda d: d.update(extra=1))))
+        got = self.mutated(lambda d: d.update(extra=1))
+        self.assertIn("extra ['extra']", str(got))
 
     def test_empty_or_non_string_text_fields(self) -> None:
         for key in ("title", "author", "background"):
             for bad in ("", 5):
                 with self.subTest(key=key, bad=bad):
                     got = self.mutated(lambda d, k=key, b=bad: d.update({k: b}))
-                    self.assertIn(key, str(got))
+                    self.assertEqual(f"{key} must be a non-empty string", got)
 
     def test_statements_keys_must_equal_comparators(self) -> None:
-        self.assertIn(
-            "statements", str(self.mutated(lambda d: d["statements"].pop("Flt")))
-        )
+        want = "statements keys must equal the comparators"
+        self.assertIn(want, str(self.mutated(lambda d: d["statements"].pop("Flt"))))
         extra = self.mutated(
             lambda d: d["statements"].update(Z={"text": "t", "challenge_sha256": PIN_A})
         )
-        self.assertIn("statements", str(extra))
+        self.assertIn(want, str(extra))
 
     def test_statements_must_be_an_object(self) -> None:
-        self.assertIn(
-            "statements", str(self.mutated(lambda d: d.update(statements=[])))
-        )
+        got = self.mutated(lambda d: d.update(statements=[]))
+        self.assertIn("statements keys must equal the comparators", str(got))
 
     def test_statement_shape(self) -> None:
+        def beal(d: dict[str, Any]) -> dict[str, Any]:
+            return d["statements"]["Beal"]
+
         cases = {
-            "extra key": lambda d: d["statements"]["Beal"].update(x=1),
-            "no text": lambda d: d["statements"]["Beal"].pop("text"),
-            "empty text": lambda d: d["statements"]["Beal"].update(text=""),
-            "no pin": lambda d: d["statements"]["Beal"].pop("challenge_sha256"),
-            "short pin": lambda d: d["statements"]["Beal"].update(
-                challenge_sha256="ab"
+            "extra key": (lambda d: beal(d).update(x=1), "must be an object with keys"),
+            "no text": (lambda d: beal(d).pop("text"), "must be an object with keys"),
+            "empty text": (lambda d: beal(d).update(text=""), ".text must be"),
+            "no pin": (
+                lambda d: beal(d).pop("challenge_sha256"),
+                "must be an object with keys",
             ),
-            "upper-case pin": lambda d: d["statements"]["Beal"].update(
-                challenge_sha256="A" * 64
+            "short pin": (
+                lambda d: beal(d).update(challenge_sha256="ab"),
+                "differs from",
             ),
-            "non-hex pin": lambda d: d["statements"]["Beal"].update(
-                challenge_sha256="g" * 64
+            "upper-case pin": (
+                lambda d: beal(d).update(challenge_sha256="A" * 64),
+                "differs from",
             ),
-            "wrong pin": lambda d: d["statements"]["Beal"].update(
-                challenge_sha256="c" * 64
+            "wrong pin": (
+                lambda d: beal(d).update(challenge_sha256="c" * 64),
+                "differs from",
             ),
-            "not an object": lambda d: d["statements"].update(Beal="text"),
+            "not an object": (
+                lambda d: d["statements"].update(Beal="text"),
+                "must be an object with keys",
+            ),
         }
-        for name, change in cases.items():
+        for name, (change, want) in cases.items():
             with self.subTest(name):
-                self.assertIn("Beal", str(self.mutated(change)))
+                got = str(self.mutated(change))
+                self.assertIn("statements.Beal", got)
+                self.assertIn(want, got)
+
+    def test_non_conforming_pin_on_both_sides_is_refused(self) -> None:
+        for bad in ("A" * 64, "a" * 63, "g" * 64, "a" * 65, "", None):
+            with self.subTest(bad=bad):
+                audit = {"comparators": [{"name": "Beal", "challenge_sha256": bad}]}
+                if bad is None:
+                    audit = {"comparators": [{"name": "Beal"}]}
+                doc = good_site()
+                del doc["statements"]["Flt"]
+                doc["statements"]["Beal"]["challenge_sha256"] = bad
+                self.assertEqual(
+                    "audit.json has no valid challenge_sha256 for Beal",
+                    self.problem(doc, audit),
+                )
 
     def test_pin_is_compared_with_the_audit_json_pin(self) -> None:
         audit = {"comparators": [{"name": "Beal", "challenge_sha256": PIN_B}]}
         doc = good_site()
         del doc["statements"]["Flt"]
-        self.assertIn("challenge_sha256", str(self.problem(doc, audit)))
+        self.assertIn("differs from", str(self.problem(doc, audit)))
+
+    def test_comparator_list_fails_closed(self) -> None:
+        want = "audit.json comparators missing, empty or duplicated"
+        entry = {"name": "Beal", "challenge_sha256": PIN_A}
+        cases = {
+            "empty": {"comparators": []},
+            "absent": {},
+            "not a list": {"comparators": {"name": "Beal"}},
+            "duplicate": {"comparators": [entry, entry]},
+            "non-string name": {"comparators": [{"name": 5}]},
+        }
+        for name, audit in cases.items():
+            with self.subTest(name):
+                doc = good_site()
+                doc["statements"] = {}
+                self.assertEqual(want, self.problem(doc, audit))
 
     def test_missing_audit_json_is_a_problem(self) -> None:
-        self.assertIn("audit.json", str(self.problem(good_site(), None)))
+        self.assertEqual("audit.json is not readable", self.problem(good_site(), None))
 
     def test_references_shape(self) -> None:
+        def ref(d: dict[str, Any]) -> dict[str, Any]:
+            return d["references"][0]
+
+        entry = "references[0] must be an object with keys title, url"
+        url = "references[0].url must be an https URL with a host"
         cases = {
-            "empty": lambda d: d.update(references=[]),
-            "not a list": lambda d: d.update(references={}),
-            "not an object": lambda d: d.update(references=["x"]),
-            "extra key": lambda d: d["references"][0].update(x=1),
-            "no title": lambda d: d["references"][0].pop("title"),
-            "empty title": lambda d: d["references"][0].update(title=""),
-            "no url": lambda d: d["references"][0].pop("url"),
-            "http": lambda d: d["references"][0].update(url="http://example.org/"),
-            "javascript": lambda d: d["references"][0].update(
-                url="javascript:alert(1)"
+            "empty": (lambda d: d.update(references=[]), "must be a non-empty list"),
+            "not a list": (
+                lambda d: d.update(references={}),
+                "must be a non-empty list",
             ),
-            "non-string url": lambda d: d["references"][0].update(url=5),
+            "not an object": (lambda d: d.update(references=["x"]), entry),
+            "extra key": (lambda d: ref(d).update(x=1), entry),
+            "no title": (lambda d: ref(d).pop("title"), entry),
+            "empty title": (
+                lambda d: ref(d).update(title=""),
+                "references[0].title must be a non-empty string",
+            ),
+            "no url": (lambda d: ref(d).pop("url"), entry),
+            "http": (lambda d: ref(d).update(url="http://example.org/"), url),
+            "javascript": (lambda d: ref(d).update(url="javascript:alert(1)"), url),
+            "no host": (lambda d: ref(d).update(url="https://"), url),
+            "non-string url": (lambda d: ref(d).update(url=5), url),
         }
-        for name, change in cases.items():
+        for name, (change, want) in cases.items():
             with self.subTest(name):
-                self.assertIn("references", str(self.mutated(change)))
+                self.assertIn(want, str(self.mutated(change)))
+
+    def test_reference_problem_names_the_failing_index(self) -> None:
+        got = self.mutated(
+            lambda d: d["references"].append({"title": "t", "url": "http://x/"})
+        )
+        self.assertIn("references[1].url", str(got))
 
 
 class SiteJsonGitTests(unittest.TestCase):
@@ -1958,8 +2015,7 @@ class SiteJsonGitTests(unittest.TestCase):
             repo, home, "-c", "user.name=T", "-c", "user.email=t@example.invalid",
             "commit", "-q", "-m", "seed",
         )  # fmt: skip
-        with mock.patch.dict(os.environ, {"HOME": str(home)}):
-            return site.GitReader(repo, "origin", "HEAD"), home
+        return site.GitReader(repo, "origin", "HEAD"), home
 
     def test_invalid_json_and_top_level_array_have_a_problem(self) -> None:
         for text in ("{not json", "[1, 2]"):

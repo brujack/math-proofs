@@ -66,11 +66,19 @@ class FakeReader:
         self,
         blobs: dict[str, Any] | None = None,
         files: dict[str, Any] | None = None,
+        records: dict[str, Any] | None = None,
     ) -> None:
         self.blobs = dict(INPUTS) if blobs is None else blobs
         self.files = (
             {CONFIG_REL: CONFIG, "audits/tools.json": TOOLS} if files is None else files
         )
+        self.records = records
+        self.asked: list[str] = []
+
+    def recorded(self, path: str) -> Any:
+        """The reader at the commit that recorded `path`: self unless `records` is given."""
+        self.asked.append(path)
+        return self if self.records is None else self.records.get(path)
 
     def blob(self, path: str) -> str | None:
         return self.blobs.get(path)
@@ -542,6 +550,62 @@ def render_with_manifests(
 def page_text(page: str) -> str:
     """The page with tags dropped and entities decoded."""
     return html.unescape(re.sub(r"<[^>]+>", " ", page))
+
+
+def results_rel(stamp: str = STAMP) -> str:
+    return f"docs/audits/{FAMILY}/runs/{stamp}/results.json"
+
+
+MOVED = {**INPUTS, "scripts/audit_external.py": "f" * 40}
+
+
+class RecordedInputsTests(unittest.TestCase):
+    """A run is judged against the master commit that recorded it, not master's tip."""
+
+    def labels(self, reader: Any) -> tuple[bool, bool]:
+        index, page, _ = render_one(results(), reader=reader)
+        return "inputs not reviewed" in index, "inputs not reviewed" in page
+
+    def test_a_run_stays_reviewed_after_master_changes_an_input(self) -> None:
+        reader = FakeReader(MOVED, records={results_rel(): FakeReader()})
+        self.assertEqual(self.labels(reader), (False, False))
+
+    def test_a_run_with_no_recording_commit_is_not_reviewed(self) -> None:
+        self.assertEqual(self.labels(FakeReader(records={})), (True, True))
+
+    def test_a_run_differing_from_its_recording_commit_is_not_reviewed(self) -> None:
+        reader = FakeReader(records={results_rel(): FakeReader(MOVED)})
+        self.assertEqual(self.labels(reader), (True, True))
+
+    def test_config_and_tools_are_read_at_the_recording_commit(self) -> None:
+        reader = FakeReader(files={}, records={results_rel(): FakeReader()})
+        self.assertEqual(self.labels(reader), (False, False))
+        gone = FakeReader(records={results_rel(): FakeReader(files={})})
+        self.assertEqual(self.labels(gone), (True, True))
+
+    def test_the_run_asks_for_its_own_results_path(self) -> None:
+        reader = FakeReader()
+        render_one(results(), reader=reader)
+        self.assertEqual(set(reader.asked), {results_rel()})
+
+    def test_each_run_and_the_index_use_their_own_recording_commit(self) -> None:
+        old, new = "20261201T000000Z", "20261202T000000Z"
+        for records, index_label in (
+            ({results_rel(old): FakeReader()}, True),
+            ({results_rel(new): FakeReader()}, False),
+        ):
+            with self.subTest(records=list(records)), tmpdir() as root:
+                write_run(root / "audits", results(), stamp=old)
+                write_run(root / "audits", results(), stamp=new)
+                site.render(root / "audits", root / "out", FakeReader(records=records))
+                index = (root / "out" / "index.html").read_text("utf-8")
+                page = (root / "out" / FAMILY / "index.html").read_text("utf-8")
+                heads = re.findall(r"<h3>(\d{8}T\d{6}Z): ([^<]*)</h3>", page)
+                self.assertEqual(
+                    {stamp: "inputs not reviewed" in text for stamp, text in heads},
+                    {stamp: results_rel(stamp) not in records for stamp in (old, new)},
+                )
+                self.assertEqual("inputs not reviewed" in index, index_label)
 
 
 class KernelWordingTests(unittest.TestCase):
@@ -1132,6 +1196,44 @@ class PublishTests(unittest.TestCase):
 
     def tree_files(self, ref: str) -> list[str]:
         return self.git("ls-tree", "-r", "--name-only", ref).splitlines()
+
+    def change_script_on_master(self) -> str:
+        """Commit and push a new `scripts/audit_external.py`; return its old blob."""
+        old = self.git("rev-parse", "HEAD:scripts/audit_external.py")
+        (self.repo / "scripts" / "audit_external.py").write_text("v2\n", "utf-8")
+        self.git("add", "scripts/audit_external.py")
+        self.git(
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "tool change",
+        )
+        self.git("push", "-q", "origin", "master")
+        return old
+
+    def test_recorded_reader_reads_the_commit_that_wrote_the_results(self) -> None:
+        old = self.change_script_on_master()
+        reader = site.GitReader(self.repo, "origin")
+        recorded = reader.recorded(f"docs/audits/{FAMILY}/runs/{STAMP}/results.json")
+        assert recorded is not None
+        self.assertEqual(recorded.blob("scripts/audit_external.py"), old)
+        self.assertNotEqual(reader.blob("scripts/audit_external.py"), old)
+        self.assertEqual(recorded.json(CONFIG_REL), CONFIG)
+
+    def test_recorded_is_none_for_a_path_master_never_held(self) -> None:
+        reader = site.GitReader(self.repo, "origin")
+        self.assertIsNone(reader.recorded(f"docs/audits/{FAMILY}/runs/x/results.json"))
+
+    def test_publish_keeps_a_run_reviewed_after_a_tool_change(self) -> None:
+        self.change_script_on_master()
+        self.assertEqual(self.publish(), 0)
+        page = self.git("show", f"gh-pages:{FAMILY}/index.html")
+        self.assertIn(STAMP, page)
+        self.assertNotIn("inputs not reviewed", page)
 
     def test_publish_creates_gh_pages_with_rendered_tree(self) -> None:
         self.assertEqual(self.publish(), 0)

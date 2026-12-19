@@ -790,6 +790,25 @@ class SourceTableTests(unittest.TestCase):
         self.assertIn("<h4>kernels from source</h4>", page)
         self.assertIn("manifest missing", page)
 
+    def test_an_unreadable_manifest_is_a_note(self) -> None:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            run = write_run(audits, source_doc())
+            (run / "logs" / "C17.log").write_text("log text\n", encoding="utf-8")
+            folder = run / "source_toolchains"
+            folder.mkdir()
+            (folder / "leanprover--lean4---v4.34.1.MANIFEST.json").write_text(
+                "{not json"
+            )
+            site.render(audits, out, READER)
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        self.assertIn("manifest unreadable", page)
+
+    def test_a_manifest_without_a_lean_commit_is_a_note(self) -> None:
+        none = {"leanprover--lean4---v4.34.1": {"commits": {}}}
+        page = render_with_manifests(source_doc(), none)
+        self.assertIn("manifest has no lean commit", page)
+
     def test_manifest_text_is_escaped(self) -> None:
         bad = {"leanprover--lean4---v4.34.1": {"commits": {"lean": XSS}}}
         page = render_with_manifests(source_doc(), bad)

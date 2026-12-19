@@ -433,6 +433,16 @@ class AttestSourcesTests(AttestCase):
         self.assertIn("lean", reason)
         self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
 
+    def test_a_tools_json_missing_the_commit_is_a_reason_not_a_crash(self) -> None:
+        del self.tools[V436]["source"]["commit"]
+        self.write_tools()
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertTrue(reason.startswith(f"source toolchain {V436}: tools.json: "))
+        self.assertIn("source.commit is missing", reason)
+        self.assertTrue(reason.endswith(f"; {self.remedy(V436)}"))
+        self.assertEqual(self.ldd_calls, [])
+
     def test_an_unpinned_manifest_is_not_pinned(self) -> None:
         del self.tools[V436]["source"]["manifest_sha256"]
         self.write_tools()
@@ -546,6 +556,15 @@ class AttestSourcesTests(AttestCase):
             self.outside(V434, binary, other),
         )
 
+    def test_a_foreign_library_resolving_to_a_glibc_file_is_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        path = "/lib/x86_64-linux-gnu/libc.so.6"
+        self.ldd[binary] = f"\tlibgmp.so.10 => {path} (0x0)\n" + GLIBC_LINES
+        self.assertEqual(
+            audit_external.attest_sources(self.ctx),
+            self.outside(V434, binary, path),
+        )
+
     def test_a_nonzero_exit_with_valid_output_is_refused(self) -> None:
         def failing(cmd: list[str], **_kw: Any) -> Any:
             return audit_external.Proc(
@@ -572,6 +591,39 @@ class AttestSourcesTests(AttestCase):
         self.assertIn("statically linked", reason)
 
     def test_an_ldd_that_did_not_run_is_an_error_reason(self) -> None:
+        cases = {
+            "timed out": {"timed_out": True},
+            "killed (signal None, out of memory True)": {"oom_killed": True},
+            "the sandbox did not start": {"started": False},
+            "the command could not run (exit 127)": {"rc": 127},
+        }
+        for expected, overrides in cases.items():
+            with self.subTest(expected):
+                self.ctx = self.make_ctx()  # attest_sources caches its verdict
+
+                def broken(
+                    cmd: list[str], over: dict[str, Any] = overrides, **_kw: Any
+                ) -> Any:
+                    fields: dict[str, Any] = {
+                        "rc": 0,
+                        "out": self.good_ldd(cmd[-1]),
+                        "err": "",
+                        "peak_rss_kb": None,
+                        "timed_out": False,
+                        "signal": None,
+                    }
+                    fields.update(over)
+                    return audit_external.Proc(**fields)
+
+                with mock.patch.object(audit_external, "run_sandboxed", broken):
+                    reason = audit_external.attest_sources(self.ctx)
+                assert reason is not None
+                self.assertTrue(reason.startswith(f"source toolchain {V434}: "))
+                self.assertIn(expected, reason)
+                self.assertNotIn("exit 0", reason)
+                self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
+
+    def test_an_ldd_exiting_one_is_the_plain_exit_reason(self) -> None:
         def broken(cmd: list[str], **_kw: Any) -> Any:
             return audit_external.Proc(
                 rc=1, out="", err="boom", peak_rss_kb=None, timed_out=False, signal=None

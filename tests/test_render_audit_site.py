@@ -1084,13 +1084,13 @@ class ReadabilityTests(unittest.TestCase):
         self.assertIn("<code>leanchecker --fresh</code>", page)
 
     def test_recorded_detail_backticks_stay_literal(self) -> None:
-        doc = results()
-        doc["checks"][1]["detail"] = "see `x`"
-        doc["checks"][1]["reason"] = "see `x`"
-        doc["checks"][1]["name"] = "name `x`"
-        page = render_with_manifests(doc)
-        self.assertIn("name `x`", page)
+        page, _ = render_with_source(c14_doc(detail="see `x`"))
+        self.assertIn("see `x`", page)
         self.assertNotIn("<code>x</code>", page)
+
+    def test_source_trust_renders_code_spans_in_the_raw_page(self) -> None:
+        page = render_with_manifests(source_doc())
+        self.assertIn("<code>stage0/</code>", page)
 
     def test_sandbox_note_is_inside_the_c12_section(self) -> None:
         page = render_with_manifests(results())
@@ -1098,6 +1098,8 @@ class ReadabilityTests(unittest.TestCase):
         self.assertEqual(page.count(marker), 1)
         self.assertGreater(page.index(marker), page.index("<h4>C12 kernels"))
         self.assertLess(page.index("<h3>"), page.index(marker))
+        start = page.index("<h4>C12 kernels")
+        self.assertLess(page.index(marker), page.index("<h4>", start + 1))
 
     def two_runs(self, newer_verdict: str) -> str:
         with tmpdir() as root:
@@ -1122,6 +1124,15 @@ class ReadabilityTests(unittest.TestCase):
         inside = page[page.index("<details>") :]
         self.assertIn("20261216T120000Z", inside)
         self.assertLess(page.index("20261218T120000Z"), page.index("<details>"))
+
+    def test_only_partial_run_is_entirely_in_other_runs(self) -> None:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            write_run(audits, results(verdict="partial"))
+            site.render(audits, out, READER)
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        self.assertIn("<summary>Other runs (1)</summary>", page)
+        self.assertLess(page.index("<details>"), page.index(STAMP))
 
     def test_single_run_has_no_details(self) -> None:
         self.assertNotIn("<details>", render_with_manifests(results()))

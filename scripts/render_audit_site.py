@@ -125,6 +125,11 @@ def _safe(name: str) -> bool:
     return bool(SAFE_NAME.fullmatch(name)) and name not in (".", "..")
 
 
+def _prose_note(text: str) -> str:
+    """A note of the renderer's own prose: backtick spans become `<code>`."""
+    return f'<p class="note">{_prose(text)}</p>'
+
+
 def _note(text: str) -> str:
     return f'<p class="note">{esc(text)}</p>'
 
@@ -339,7 +344,7 @@ def _has_source_toolchains(doc: Doc) -> bool:
 
 def _kernel_section(doc: Doc, cid: str, title: str) -> str:
     """One kernel table under its R17 wording."""
-    sandbox = f'<p class="note">{_prose(SANDBOX_NOTE)}</p>' if cid == "C12" else ""
+    sandbox = _prose_note(SANDBOX_NOTE) if cid == "C12" else ""
     return (
         f"<h4>{esc(title)}: {esc(KERNEL_HEADING)}</h4>"
         + f"<p>{esc(cid)}: {_prose(KERNEL_CONFIGS + KERNEL_REPLAYS[cid])}</p>"
@@ -357,7 +362,7 @@ def _c17_section(doc: Doc) -> str:
 def _release_note(doc: Doc) -> str:
     if _has_source_toolchains(doc):
         return ""
-    return f'<p class="note">{_prose(RELEASE_NOTE)}</p>'
+    return _prose_note(RELEASE_NOTE)
 
 
 def _elan_name(toolchain: str) -> str:
@@ -608,10 +613,8 @@ def _family_page(
     stamps, refused = _stamps(family_dir)
     sections = [_note(f"skipped run directory: {n}") for n in refused]
     runs = family_dir / "runs"
-    main = next(
-        (s for s in stamps if _finished(_read_results(runs / s))),
-        None,
-    )
+    docs = {s: _read_results(runs / s) for s in stamps}
+    main = next((s for s in stamps if _finished(docs[s])), None)
     if main is not None:
         sections.append(_run_section(runs / main, main, out_dir, reader))
     others = [_run_section(runs / s, s, out_dir, reader) for s in stamps if s != main]
@@ -625,7 +628,7 @@ def _family_page(
     (out_dir / "index.html").write_text(page, encoding="utf-8")
     if not stamps:
         return "", None
-    return stamps[0], _read_results(family_dir / "runs" / stamps[0])
+    return stamps[0], docs[stamps[0]]
 
 
 def _index_row(

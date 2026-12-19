@@ -1,6 +1,7 @@
 # Audit site: beal-385 as a verification note — Design
 
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2026-12-19, operator: "Spec good"
 - **Date:** 2026-12-19
 - **Scope:** the beal-385 family page and the index row of the audit site (`scripts/render_audit_site.py`), and a new renderer-only file `audits/<family>/site.json`
 
@@ -254,15 +255,15 @@ Report: [round1.md](2026-12-19-audit-site-verification-note-design.external-revi
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | 84.3 → 84.2 GiB in Measurements, V1 and both tests; `f'{88342324/1048576:.1f}'` prints `84.2` | unjudged | |
-| F1.2 | Fixed | section 1 now says the committed-file test forces a re-pin PR to touch `site.json` and the operator's review checks the sentence; new R17: CLAUDE.md's reviewed-file sentence lists `audits/<family>/site.json`, PR only | unjudged | |
-| F1.3 | Fixed | R5 and section 2 give three fallback sentences by cause (C1 not pass; no statement; pins differ); the test asserts the C1 case never says the challenge changed | unjudged | |
-| F1.4 | Fixed | section 5 and R13 decide presence with `Reader.blob` before `Reader.json`; Fallbacks add invalid JSON and a top-level array through a real git fixture | unjudged | |
-| F1.5 | Fixed | reproduction shows run time from `started` to `finished` (27,273 s, `7 h 35 min`), not the sum of check seconds | unjudged | |
-| F1.6 | Fixed | paragraph 3 names the patched lean4lean and its dupskip rule; the trust base carries the existing dupskip sentence | unjudged | |
-| F1.7 | Fixed | R15 and its test require `audits/beal-385/site.json` in the checked set | unjudged | |
-| F1.8 | Fixed | V2 states the read happens after publication (no branch preview) and a failed read opens a Backlog row | unjudged | |
-| F1.9 | Fixed | the section is "Other runs ({k})" and holds older runs and any newer `partial` or `running` run | unjudged | |
-| F1.10 | Fixed | the links test checks every `href` on a family page against R16's allow-list in a two-family fixture | unjudged | |
+| F1.1 | Fixed | 84.3 → 84.2 GiB in Measurements, V1 and both tests; `f'{88342324/1048576:.1f}'` prints `84.2` | unjudged | accepted (operator, 2026-12-19: "Spec good") |
+| F1.2 | Fixed | section 1 now says the committed-file test forces a re-pin PR to touch `site.json` and the operator's review checks the sentence; new R17: CLAUDE.md's reviewed-file sentence lists `audits/<family>/site.json`, PR only | unjudged | accepted (operator, 2026-12-19: "Spec good") |
+| F1.3 | Fixed | R5 and section 2 give three fallback sentences by cause (C1 not pass; no statement; pins differ); the test asserts the C1 case never says the challenge changed | unjudged | accepted (operator, 2026-12-19: "Spec good") |
+| F1.4 | Fixed | section 5 and R13 decide presence with `Reader.blob` before `Reader.json`; Fallbacks add invalid JSON and a top-level array through a real git fixture | unjudged | accepted (operator, 2026-12-19: "Spec good") |
+| F1.5 | Fixed | reproduction shows run time from `started` to `finished` (27,273 s, `7 h 35 min`), not the sum of check seconds | unjudged | accepted (operator, 2026-12-19: "Spec good") |
+| F1.6 | Fixed | paragraph 3 names the patched lean4lean and its dupskip rule; the trust base carries the existing dupskip sentence | unjudged | accepted (operator, 2026-12-19: "Spec good") |
+| F1.7 | Fixed | R15 and its test require `audits/beal-385/site.json` in the checked set | unjudged | accepted (operator, 2026-12-19: "Spec good") |
+| F1.8 | Fixed | V2 states the read happens after publication (no branch preview) and a failed read opens a Backlog row | unjudged | accepted (operator, 2026-12-19: "Spec good") |
+| F1.9 | Fixed | the section is "Other runs ({k})" and holds older runs and any newer `partial` or `running` run | unjudged | accepted (operator, 2026-12-19: "Spec good") |
+| F1.10 | Fixed | the links test checks every `href` on a family page against R16's allow-list in a two-family fixture | unjudged | accepted (operator, 2026-12-19: "Spec good") |
 
 Stopped: reviewer recommended stopping in round 1

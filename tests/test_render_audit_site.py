@@ -2234,6 +2234,128 @@ class NoteSubjectTests(unittest.TestCase):
         self.assertNotIn(XSS, page)
 
 
+class NoteOrderTests(unittest.TestCase):
+    """R4, R6: subject, auditor, verdict block, background, then the theorem section."""
+
+    def site_with_auditor(self) -> dict[str, Any]:
+        doc = good_site()
+        doc["auditor"] = "Audited by Someone"
+        return doc
+
+    def test_order_by_position(self) -> None:
+        page = note_page(site_doc=self.site_with_auditor())
+        marks = [
+            "<h1>A title</h1>",
+            "An independent audit of An author",
+            "<p>Audited by Someone</p>",
+            "checks passed",
+            "<p>Some background.</p>",
+            "Beal text.",
+            "<h2>The verification</h2>",
+        ]
+        spots = [page.index(m) for m in marks]
+        self.assertEqual(sorted(spots), spots)
+        self.assertEqual(len(set(spots)), len(spots))
+
+    def test_axiom_and_c14_sentences_sit_in_the_verdict_block(self) -> None:
+        page = note_page(site_doc=self.site_with_auditor())
+        background = page.index("<p>Some background.</p>")
+        self.assertLess(page.index("The proof uses no axiom beyond"), background)
+        self.assertLess(page.index("statement text of 3 declarations"), background)
+        self.assertLess(page.index("Audited by Someone"), page.index("checks passed"))
+
+    def test_auditor_is_escaped_and_absent_when_not_given(self) -> None:
+        doc = self.site_with_auditor()
+        doc["auditor"] = XSS
+        page = note_page(site_doc=doc)
+        self.assertIn(f"<p>{html.escape(XSS)}</p>", page)
+        self.assertNotIn(XSS, page)
+        plain = note_page()
+        self.assertNotIn("Audited by", plain)
+        self.assertLess(
+            plain.index("An independent audit"), plain.index("checks passed")
+        )
+
+    def test_no_background_keeps_the_verdict_before_the_theorems(self) -> None:
+        doc = self.site_with_auditor()
+        del doc["background"]
+        page = note_page(site_doc=doc)
+        self.assertNotIn("Some background.", page)
+        self.assertLess(page.index("checks passed"), page.index("Beal text."))
+
+
+NO_SOURCE_SENTENCE = (
+    '<p class="note">No independent statement source is configured for this '
+    "statement.</p>"
+)
+
+
+class NoteTheoremHeadingTests(unittest.TestCase):
+    """R5 follow-up: heading, note and the no-source sentence."""
+
+    def test_heading_replaces_the_comparator_name(self) -> None:
+        doc = good_site()
+        doc["statements"]["Beal"]["heading"] = "Beal's heading"
+        page = note_page(site_doc=doc)
+        self.assertIn("<h2>Beal&#x27;s heading</h2>", page)
+        self.assertNotIn("<h2>Beal</h2>", page)
+
+    def test_comparator_name_is_the_heading_without_one(self) -> None:
+        page = note_page()
+        self.assertIn("<h2>Beal</h2>", page)
+        self.assertIn("<h2>Flt</h2>", page)
+
+    def test_heading_is_escaped(self) -> None:
+        doc = good_site()
+        doc["statements"]["Beal"]["heading"] = XSS
+        page = note_page(site_doc=doc)
+        self.assertIn(f"<h2>{html.escape(XSS)}</h2>", page)
+        self.assertNotIn(XSS, page)
+
+    def test_note_follows_the_shown_text_with_code_spans(self) -> None:
+        doc = good_site()
+        doc["statements"]["Beal"]["note"] = "Uses `Foo` here."
+        page = note_page(site_doc=doc)
+        self.assertIn("<p>Beal text.</p>\n<p>Uses <code>Foo</code> here.</p>", page)
+
+    def test_note_is_escaped(self) -> None:
+        doc = good_site()
+        doc["statements"]["Beal"]["note"] = XSS
+        page = note_page(site_doc=doc)
+        self.assertIn(f"<p>{html.escape(XSS)}</p>", page)
+        self.assertNotIn(XSS, page)
+
+    def test_note_is_absent_when_the_text_is_not_shown(self) -> None:
+        doc = good_site()
+        doc["statements"]["Beal"]["note"] = "Hidden note."
+        shown = note_page(site_doc=doc)
+        self.assertIn("Hidden note.", shown)
+        hidden = note_page(note_doc(C1="fail"), site_doc=doc)
+        self.assertIn("C1 did not pass", hidden)
+        self.assertNotIn("Hidden note.", hidden)
+
+    def test_no_source_sentence_for_a_comparator_without_an_entry(self) -> None:
+        page = note_page()
+        self.assertEqual(page.count(NO_SOURCE_SENTENCE), 1)
+        flt = page[page.index("<h2>Flt</h2>") :]
+        self.assertIn(NO_SOURCE_SENTENCE, flt)
+        beal = page[page.index("<h2>Beal</h2>") : page.index("<h2>Flt</h2>")]
+        self.assertNotIn("No independent statement source", beal)
+
+    def test_no_source_sentence_for_every_comparator_when_none_configured(
+        self,
+    ) -> None:
+        bare = {**NOTE_AUDIT, "statement_sources": []}
+        page = note_page(recorded_audit=bare)
+        self.assertEqual(page.count(NO_SOURCE_SENTENCE), 2)
+
+    def test_configured_source_without_a_passing_c14_has_no_sentence(self) -> None:
+        page = note_page(note_doc(C14="fail"))
+        self.assertNotIn("independent statement source</a>", page)
+        beal = page[page.index("<h2>Beal</h2>") : page.index("<h2>Flt</h2>")]
+        self.assertNotIn("No independent statement source", beal)
+
+
 class NoteGateTests(unittest.TestCase):
     def check_gated(self, page: str) -> None:
         self.assertIn(GATE_NOTE, page)
@@ -2318,7 +2440,7 @@ class NoteTheoremTests(unittest.TestCase):
         for status in ("fail", "error"):
             page = note_page(note_doc(C14=status))
             self.assertIn("Beal text.", page)
-            self.assertNotIn("independent statement source", page)
+            self.assertNotIn("independent statement source</a>", page)
             self.assertNotIn("(C14)", page)
 
     def test_c14_source_not_matching_the_configured_one_is_not_linked(self) -> None:
@@ -2328,7 +2450,7 @@ class NoteTheoremTests(unittest.TestCase):
                 item["sources"][0]["path"] = "other/B.lean"
         page = note_page(doc)
         self.assertIn("Beal text.", page)
-        self.assertNotIn("independent statement source", page)
+        self.assertNotIn("independent statement source</a>", page)
 
     def test_c1_not_pass_shows_its_own_sentence(self) -> None:
         page = note_page(note_doc(C1="fail"))
@@ -2664,7 +2786,7 @@ class GateIsolationTests(unittest.TestCase):
                         check["sources"][0][key] = value
                 page = note_page(doc)
                 self.assertIn("Beal text.", page)
-                self.assertNotIn("independent statement source", page)
+                self.assertNotIn("independent statement source</a>", page)
 
     def test_no_background_renders_no_empty_paragraph(self) -> None:
         site_doc = good_site()

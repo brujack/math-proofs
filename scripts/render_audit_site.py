@@ -800,6 +800,9 @@ VERIFICATION_STEPS = (
         ("S0", "C13"),
     ),
 )
+NO_STATEMENT_SOURCE = (
+    "No independent statement source is configured for this statement."
+)
 NO_SOURCE_CLAUSE = "no independent statement source is configured"
 SOURCE_CLAUSE = (
     "each statement with an independent source configured matches that source's "
@@ -862,7 +865,9 @@ def _statement_html(name: str, site_doc: Doc, doc: Doc, audit_pin: object) -> st
         return _note(STATEMENT_NOT_SHOWN["missing"])
     if statement.get("challenge_sha256") != audit_pin:
         return _note(STATEMENT_NOT_SHOWN["pin"])
-    return f"<p>{esc(statement.get('text'))}</p>\n"
+    note = statement.get("note")
+    note_html = f"<p>{_prose(note)}</p>\n" if note else ""
+    return f"<p>{esc(statement.get('text'))}</p>\n{note_html}"
 
 
 def _lean_link(doc: Doc, audit: Doc, cmp_cfg: Doc) -> str:
@@ -911,16 +916,24 @@ def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc) -> str:
         c.get("name"): c for c in map(_as_dict, _as_list(audit.get("comparators")))
     }
     pairs = _c14_pairs(doc, audit)
+    configured_sources = [
+        c for c in _as_list(audit.get("statement_sources")) if isinstance(c, dict)
+    ]
     out = []
     for cmp in _comparators(doc):
         name = str(cmp.get("name"))
         cfg = configured.get(name, {})
         names = ", ".join(str(t) for t in _as_list(cmp.get("theorem_names")))
-        out.append(f"<h2>{esc(name)}</h2>\n")
+        heading = _as_dict(_as_dict(site_doc.get("statements")).get(name)).get(
+            "heading"
+        )
+        out.append(f"<h2>{esc(heading or name)}</h2>\n")
         out.append(_statement_html(name, site_doc, doc, cfg.get("challenge_sha256")))
         out.append(f"<p>{esc(names)}</p>\n")
         out.append(_lean_link(doc, audit, cfg))
         out.extend(_source_link(e) for c, e in pairs if c.get("comparator") == name)
+        if not any(c.get("comparator") == name for c in configured_sources):
+            out.append(_note(NO_STATEMENT_SOURCE))
     return "".join(out)
 
 
@@ -1096,12 +1109,13 @@ def _verification_note(
     if recorded is None or not _inputs_reviewed(doc, family, recorded):
         return None
     audit = _as_dict(recorded.json(f"audits/{family}/audit.json"))
-    background = site_doc.get("background")
+    auditor, background = site_doc.get("auditor"), site_doc.get("background")
     return (
         _subject(site_doc, doc)
+        + (f"<p>{esc(auditor)}</p>\n" if auditor else "")
+        + _verdict_html(doc, audit)
         + (f"<p>{esc(background)}</p>\n" if background else "")
         + _theorem_html(site_doc, doc, audit)
-        + _verdict_html(doc, audit)
         + _verification_html(doc, audit)
         + _trust_html(doc, audit)
         + _references_html(site_doc)

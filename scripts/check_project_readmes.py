@@ -84,7 +84,8 @@ REQUIRED_SUBHEADINGS = {
     "The proof in Lean": "From math to Lean",
 }
 ROOT_HEADINGS = (
-    "Projects",
+    "Proofs",
+    "Audits",
     "Quick Reference",
     "Development Setup",
     "Architectural Decisions",
@@ -96,6 +97,12 @@ CI_BADGE = (
 )
 TABLE_COLUMNS = ["Step", "Mathematics", "Lean"]
 ROOT_COLUMNS = ["Project", "Theorem", "CI"]
+AUDIT_COLUMNS = ["Audit", "Proof", "Verdict"]
+# Each audit family's row links its page on the published audit site (gh-pages).
+SITE_URL = "https://brujack.github.io/math-proofs/"
+AUDIT_LINK_RE = re.compile(re.escape(SITE_URL) + r"([a-z0-9][a-z0-9-]*)/")
+
+
 # Exactly one backticked `<path>.lean:<dotted identifier>`; an identifier starts
 # with a Unicode letter or `_`.
 CELL_RE = re.compile(r"^`([^`:\s]+\.lean):([^\W\d][\w']*(?:\.[^\W\d][\w']*)*)`$")
@@ -1452,7 +1459,7 @@ def check_project(root: Path, project: str) -> list[str]:
 
 
 def _project_rows(body: list[str]) -> tuple[list[str], list[list[str]]]:
-    """Structural findings of the `## Projects` tables and their body rows."""
+    """Structural findings of the `## Proofs` tables and their body rows."""
     findings: list[str] = []
     rows: list[list[str]] = []
     in_table, topic = False, False
@@ -1467,12 +1474,12 @@ def _project_rows(body: list[str]) -> tuple[list[str], list[list[str]]]:
             in_table = True
             if cells_ != ROOT_COLUMNS:
                 findings.append(
-                    "README.md: ## Projects table header is not "
+                    "README.md: ## Proofs table header is not "
                     + " | ".join(ROOT_COLUMNS)
                 )
             if not topic:
                 findings.append(
-                    "README.md: ## Projects table is not under a ### topic heading"
+                    "README.md: ## Proofs table is not under a ### topic heading"
                 )
         elif not _is_separator_row(line):
             rows.append(cells_)
@@ -1495,35 +1502,98 @@ def _row_findings(rows: list[list[str]], projects: list[str]) -> list[str]:
         project = _row_project(row[0])
         if project is None:
             findings.append(
-                f"README.md: ## Projects row has no <project>/README.md link: {row[0]}"
+                f"README.md: ## Proofs row has no <project>/README.md link: {row[0]}"
             )
         elif project not in projects:
             findings.append(f"README.md: row names undeclared project {project}")
         elif project in seen:
             findings.append(
-                f"README.md: project {project} has more than one row under ## Projects"
+                f"README.md: project {project} has more than one row under ## Proofs"
             )
         else:
             seen.append(project)
     findings += [
-        f"README.md: project {project} has no row under ## Projects"
+        f"README.md: project {project} has no row under ## Proofs"
         for project in projects
         if project not in seen
     ]
     return findings
 
 
+def _audit_rows(body: list[str]) -> tuple[list[str], list[list[str]]]:
+    """Structural findings of the `## Audits` tables and their body rows."""
+    findings: list[str] = []
+    rows: list[list[str]] = []
+    in_table = False
+    for line, fenced in zip(body, _fence_flags(body), strict=True):
+        if fenced or not line.strip().startswith("|"):
+            in_table = False
+            continue
+        if not in_table:
+            in_table = True
+            if _split_row(line) != AUDIT_COLUMNS:
+                findings.append(
+                    "README.md: ## Audits table header is not "
+                    + " | ".join(AUDIT_COLUMNS)
+                )
+        elif not _is_separator_row(line):
+            rows.append(_split_row(line))
+    return findings, rows
+
+
+def audit_families(root: Path) -> list[str]:
+    """Every `audits/<family>/` holding an `audit.json`: the audits the README lists."""
+    return sorted(p.parent.name for p in (root / "audits").glob("*/audit.json"))
+
+
+def _row_family(cell: str) -> str | None:
+    """The audit family a row's first cell links on the audit site, as a link target."""
+    for link in LINK_RE.finditer(cell):
+        match = AUDIT_LINK_RE.fullmatch(link.group(1))
+        if match:
+            return match.group(1)
+    return None
+
+
+def _audit_row_findings(rows: list[list[str]], families: list[str]) -> list[str]:
+    findings, seen = [], []
+    for row in rows:
+        family = _row_family(row[0])
+        if family is None:
+            findings.append(
+                f"README.md: ## Audits row has no {SITE_URL}<family>/ link: {row[0]}"
+            )
+        elif family not in families:
+            findings.append(f"README.md: ## Audits row names unknown audit {family}")
+        elif family in seen:
+            findings.append(
+                f"README.md: audit {family} has more than one row under ## Audits"
+            )
+        else:
+            seen.append(family)
+    findings += [
+        f"README.md: audit {family} has no row under ## Audits"
+        for family in families
+        if family not in seen
+    ]
+    return findings
+
+
 def check_root(root: Path) -> list[str]:
-    """Stage-1 findings for the root README: headings, links, and a one-to-one
-    correspondence between its project rows and the declared projects."""
+    """Stage-1 findings for the root README: headings, links, and one-to-one
+    correspondences between its project rows and the declared projects, and
+    between its audit rows and the audit families."""
     readme = root / "README.md"
     if not readme.is_file():
         return ["README.md is missing"]
     lines = _lines(readme)
     findings = _check_headings("README.md", lines, ROOT_HEADINGS)
-    table_findings, rows = _project_rows(_section(lines, "Projects"))
+    table_findings, rows = _project_rows(_section(lines, "Proofs"))
     findings += table_findings
     findings += _row_findings(rows, valid_projects(declared_libs(root)))
+    audit_findings, audit_rows = _audit_rows(_section(lines, "Audits"))
+    findings += audit_findings
+    findings += _audit_row_findings(audit_rows, audit_families(root))
     return findings + _check_links(root, readme, skip_github=True)
 
 

@@ -160,24 +160,37 @@ A summary. Back to the [root](../README.md).
 """
 
 
+SITE_URL = "https://brujack.github.io/math-proofs/"
+
+
 def root_row(project: str) -> str:
     badge = BADGE_URL.format(p=project)
     return f"| [{project}]({project}/README.md) | A theorem | ![CI]({badge}) |"
 
 
-def root_readme(projects: list[str]) -> str:
-    """A root README that passes every stage-1 rule for `projects`."""
+def audit_row(family: str) -> str:
+    return f"| [{family}]({SITE_URL}{family}/) | A proof | pass |"
+
+
+def root_readme(projects: list[str], audits: tuple[str, ...] = ()) -> str:
+    """A root README that passes every stage-1 rule for `projects` and `audits`."""
     rows = "".join(root_row(p) + "\n" for p in projects)
+    audit_rows = "".join(audit_row(f) + "\n" for f in audits)
     return f"""\
 # math-proofs
 
-## Projects
+## Proofs
 
 ### Number theory
 
 | Project | Theorem | CI |
 |---|---|---|
 {rows}
+## Audits
+
+| Audit | Proof | Verdict |
+|---|---|---|
+{audit_rows}
 ## Quick Reference
 
 ## Development Setup
@@ -3332,11 +3345,102 @@ class RootTests(RepoCase):
             ],
         )
 
+    def audit(self, family: str) -> None:
+        self.write(f"audits/{family}/audit.json", "{}\n")
+
+    def test_audit_rows_match_families(self) -> None:
+        self.audit("beal-385")
+        self.audit("other-1")
+        self.write("audits/patches/x.patch", "")
+        self.write("README.md", root_readme([], ("beal-385", "other-1")))
+        self.assertEqual(self.findings(), [])
+
+    def test_family_without_row_fails(self) -> None:
+        self.audit("beal-385")
+        self.write("README.md", root_readme([]))
+        self.assertEqual(
+            self.findings(), ["README.md: audit beal-385 has no row under ## Audits"]
+        )
+
+    def test_row_for_unknown_family_fails(self) -> None:
+        self.write("README.md", root_readme([], ("beal-385",)))
+        self.assertEqual(
+            self.findings(), ["README.md: ## Audits row names unknown audit beal-385"]
+        )
+
+    def test_duplicate_audit_row_fails(self) -> None:
+        self.audit("beal-385")
+        self.write("README.md", root_readme([], ("beal-385", "beal-385")))
+        self.assertEqual(
+            self.findings(),
+            ["README.md: audit beal-385 has more than one row under ## Audits"],
+        )
+
+    def test_audit_row_without_site_link_fails(self) -> None:
+        self.audit("beal-385")
+        self.write("README.md", root_readme([], ("beal-385",)))
+        self.edit(
+            "README.md", f"]({SITE_URL}beal-385/)", "](https://example.org/beal-385/)"
+        )
+        self.assertEqual(
+            self.findings(),
+            [
+                (
+                    "README.md: ## Audits row has no "
+                    f"{SITE_URL}<family>/ link: [beal-385](https://example.org/beal-385/)"
+                ),
+                "README.md: audit beal-385 has no row under ## Audits",
+            ],
+        )
+
+    def test_site_url_outside_the_link_target_is_not_a_link(self) -> None:
+        self.audit("beal-385")
+        for cell in (
+            f"[a](https://evil.example/?u={SITE_URL}beal-385/)",
+            f"beal-385 {SITE_URL}beal-385/",
+            f"[beal-385]({SITE_URL}beal-385/extra)",
+        ):
+            with self.subTest(cell=cell):
+                self.write("README.md", root_readme([], ("beal-385",)))
+                self.edit("README.md", f"[beal-385]({SITE_URL}beal-385/)", cell)
+                self.assertEqual(
+                    self.findings(),
+                    [
+                        (
+                            "README.md: ## Audits row has no "
+                            f"{SITE_URL}<family>/ link: {cell}"
+                        ),
+                        "README.md: audit beal-385 has no row under ## Audits",
+                    ],
+                )
+
+    def test_audit_table_header_is_fixed(self) -> None:
+        self.write("README.md", root_readme([]))
+        self.edit("README.md", "| Audit | Proof | Verdict |", "| Audit | Proof |")
+        self.assertEqual(
+            self.findings(),
+            ["README.md: ## Audits table header is not Audit | Proof | Verdict"],
+        )
+
+    def test_project_table_under_audits_is_not_a_project_row(self) -> None:
+        self.project("euclid")
+        text = (self.root / "README.md").read_text(encoding="utf-8")
+        row = root_row("euclid") + "\n"
+        moved = text.replace(row, "").replace(
+            "| Audit | Proof | Verdict |\n|---|---|---|\n",
+            "| Audit | Proof | Verdict |\n|---|---|---|\n" + row,
+        )
+        self.write("README.md", moved)
+        self.assertIn(
+            "README.md: project euclid has no row under ## Proofs", self.findings()
+        )
+
     def test_root_headings_constant(self) -> None:
         self.assertEqual(
             cpr.ROOT_HEADINGS,
             (
-                "Projects",
+                "Proofs",
+                "Audits",
                 "Quick Reference",
                 "Development Setup",
                 "Architectural Decisions",
@@ -3362,7 +3466,7 @@ class RootTests(RepoCase):
         self.edit("README.md", root_row("fermat-little") + "\n", "")
         self.assertEqual(
             self.findings(),
-            ["README.md: project fermat-little has no row under ## Projects"],
+            ["README.md: project fermat-little has no row under ## Proofs"],
         )
 
     def test_duplicate_row_fails(self) -> None:
@@ -3374,7 +3478,7 @@ class RootTests(RepoCase):
         )
         self.assertEqual(
             self.findings(),
-            ["README.md: project euclid has more than one row under ## Projects"],
+            ["README.md: project euclid has more than one row under ## Proofs"],
         )
 
     def test_row_naming_a_project_in_another_section_does_not_count(self) -> None:
@@ -3396,7 +3500,7 @@ class RootTests(RepoCase):
             f"## Quick Reference\n\n| a | b | c |\n|---|---|---|\n{root_row('euclid')}\n",
         )
         self.assertEqual(
-            self.findings(), ["README.md: project euclid has no row under ## Projects"]
+            self.findings(), ["README.md: project euclid has no row under ## Proofs"]
         )
 
     def test_project_cell_without_link_fails(self) -> None:
@@ -3405,8 +3509,8 @@ class RootTests(RepoCase):
         self.assertEqual(
             self.findings(),
             [
-                "README.md: ## Projects row has no <project>/README.md link: euclid",
-                "README.md: project euclid has no row under ## Projects",
+                "README.md: ## Proofs row has no <project>/README.md link: euclid",
+                "README.md: project euclid has no row under ## Proofs",
             ],
         )
 
@@ -3418,10 +3522,10 @@ class RootTests(RepoCase):
             self.findings(),
             [
                 (
-                    "README.md: ## Projects row has no <project>/README.md link: "
+                    "README.md: ## Proofs row has no <project>/README.md link: "
                     "[euclid](euclid/README.mdx)"
                 ),
-                "README.md: project euclid has no row under ## Projects",
+                "README.md: project euclid has no row under ## Proofs",
             ],
         )
 
@@ -3433,10 +3537,10 @@ class RootTests(RepoCase):
             self.findings(),
             [
                 (
-                    "README.md: ## Projects row has no <project>/README.md link: "
+                    "README.md: ## Proofs row has no <project>/README.md link: "
                     "[euclid](euclid/sub/README.md)"
                 ),
-                "README.md: project euclid has no row under ## Projects",
+                "README.md: project euclid has no row under ## Proofs",
             ],
         )
 
@@ -3460,7 +3564,7 @@ class RootTests(RepoCase):
         self.edit("README.md", "(euclid/README.md)", "(../euclid/README.md)")
         self.assertEqual(
             self.findings()[0],
-            "README.md: ## Projects row has no <project>/README.md link: "
+            "README.md: ## Proofs row has no <project>/README.md link: "
             "[euclid](../euclid/README.md)",
         )
 
@@ -3469,7 +3573,7 @@ class RootTests(RepoCase):
         self.edit("README.md", "| Project | Theorem | CI |", "| Name | Theorem | CI |")
         self.assertEqual(
             self.findings(),
-            ["README.md: ## Projects table header is not Project | Theorem | CI"],
+            ["README.md: ## Proofs table header is not Project | Theorem | CI"],
         )
 
     def test_table_outside_a_topic_fails(self) -> None:
@@ -3477,7 +3581,7 @@ class RootTests(RepoCase):
         self.edit("README.md", "### Number theory\n\n", "")
         self.assertEqual(
             self.findings(),
-            ["README.md: ## Projects table is not under a ### topic heading"],
+            ["README.md: ## Proofs table is not under a ### topic heading"],
         )
 
     def test_broken_link_fails(self) -> None:
@@ -3817,7 +3921,7 @@ class Stage1MainTests(RepoCase):
         self.edit("README.md", root_row("euclid") + "\n", "")
         self.assertEqual(
             self.run_main("--stage", "1")[:2],
-            (1, "README.md: project euclid has no row under ## Projects\n"),
+            (1, "README.md: project euclid has no row under ## Proofs\n"),
         )
 
     def test_import_findings_reach_main(self) -> None:

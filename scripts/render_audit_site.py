@@ -727,6 +727,89 @@ AXIOM_SENTENCE = (
 )
 
 
+VERIFICATION_STEPS = (
+    (
+        "The statement",
+        (
+            "The challenge files are pinned by hash and obey the challenge rules; {source}; "
+            "the challenge builds against pristine Mathlib into a reference export; "
+            "the sanity theorems about the statement hold."
+        ),
+        ("C1", "C14", "C3", "C4"),
+    ),
+    (
+        "The proof of that statement",
+        (
+            "Mathlib is checked unmodified; the solution builds in a sandbox; the solution "
+            "is exported; Lake's comparator confirms that the solution proves exactly the "
+            f"challenge's theorems, under {KERNEL_HEADING}."
+        ),
+        ("C2", "C5", "C11", "C12"),
+    ),
+    (
+        "Independent replays",
+        (
+            "Every module of the proof is replayed from scratch by `leanchecker --fresh`, "
+            "and by the patched lean4lean, a separate kernel implementation that skips a "
+            "declaration structurally identical to one already loaded (the dupskip patch, "
+            "named in the trust base)."
+        ),
+        ("C9", "C10"),
+    ),
+    (
+        "Axioms",
+        (
+            "The comparator configuration permits only propext, Classical.choice and "
+            "Quot.sound, the export declares no other axiom, and Lean's `#print axioms` agrees."
+        ),
+        ("C1", "C11", "C7"),
+    ),
+    (
+        "Toolchains built from source",
+        (
+            "The replay, the exports and the comparator are repeated with Lean and the "
+            "kernels built from pinned source; the exports are byte-identical to the "
+            "release-built ones."
+        ),
+        ("C15", "C16", "C17"),
+    ),
+    (
+        "The run itself",
+        (
+            "The sandbox passes its self-test before any audited code runs, and the "
+            "pristine build listing, the exports and the manifest are unchanged at the "
+            "end of the run."
+        ),
+        ("S0", "C13"),
+    ),
+)
+NO_SOURCE_CLAUSE = "no independent statement source is configured"
+SOURCE_CLAUSE = (
+    "each statement with an independent source configured matches that source's "
+    "declarations, and the source was committed before the audited commit"
+)
+C6_LINE = "C6 counts constructs the proof uses, for information only; it never fails: "
+LIMIT_SOURCED = (
+    "No check establishes that the Lean statement means what the English sentence "
+    "says, beyond C14's comparison with an earlier, independent statement."
+)
+LIMIT_UNSOURCED = (
+    "No check establishes that the Lean statement means what the English sentence says."
+)
+LIMIT_MANUSCRIPT = "The audit checks the Lean development only, not any accompanying paper or manuscript."
+LIMIT_LINKS = (
+    "The Lean statement links point into the audited repository; the run record keeps "
+    "hashes of the challenge files, not copies, so a link breaks if that repository "
+    "is removed or rewritten."
+)
+RUN_STAMP = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])Z",
+    re.ASCII,
+)
+SECONDS_PER_MINUTE = 60
+NOT_RECORDED = "not recorded"
+
+
 def _link(url: str, text: str) -> str:
     return f'<a href="{esc(url)}">{esc(text)}</a>'
 
@@ -847,6 +930,118 @@ def _verdict_html(doc: Doc, audit: Doc) -> str:
     return "".join(out)
 
 
+def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], sourced: bool) -> str:
+    """R7: one verification paragraph and its status line."""
+    heading, prose, ids = step
+    clause = SOURCE_CLAUSE if sourced else NO_SOURCE_CLAUSE
+    bad = [f"{cid} {_status(doc, cid)}" for cid in ids if _status(doc, cid) != "pass"]
+    lead = "Not established: " if bad else ""
+    status = ", ".join(bad) if bad else f"{', '.join(ids)}: all passed"
+    return (
+        f"<p>{lead}<strong>{esc(heading)}.</strong> "
+        f"{_prose(prose.replace('{source}', clause))}</p>\n"
+        f"<p>{esc(status)}</p>\n"
+    )
+
+
+def _c6_html(doc: Doc) -> str:
+    check = next((c for c in _checks(doc) if c.get("id") == "C6"), {})
+    counts = _as_dict(check.get("counts"))
+    shown = [
+        f"{token} {count}"
+        for token, count in counts.items()
+        if isinstance(count, int) and not isinstance(count, bool) and count
+    ]
+    if not shown:
+        return ""
+    return f"<p>{esc(C6_LINE + ', '.join(shown))}</p>\n"
+
+
+def _verification_html(doc: Doc, audit: Doc) -> str:
+    sourced = bool(_as_list(audit.get("statement_sources")))
+    steps = "".join(_step_html(doc, step, sourced) for step in VERIFICATION_STEPS)
+    return f"<h2>The verification</h2>\n{steps}{_c6_html(doc)}"
+
+
+def _trust_html(doc: Doc, audit: Doc) -> str:
+    """R8: the fixed prose of the trust base and its limits."""
+    sourced = bool(_as_list(audit.get("statement_sources")))
+    paragraphs = [
+        f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
+        f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`",
+        "Lean's three axioms are propext, Classical.choice and Quot.sound.",
+        "Mathlib's definitions are trusted, not checked.",
+        SOURCE_TRUST if _has_source_toolchains(doc) else RELEASE_NOTE,
+        LIMIT_SOURCED if sourced else LIMIT_UNSOURCED,
+        LIMIT_MANUSCRIPT,
+        LIMIT_LINKS,
+    ]
+    return "<h2>Trust base and limits</h2>\n" + "".join(
+        f"<p>{_prose(text)}</p>\n" for text in paragraphs
+    )
+
+
+def _references_html(site_doc: Doc) -> str:
+    refs = [r for r in _as_list(site_doc.get("references")) if isinstance(r, dict)]
+    if not refs:
+        return ""
+    items = "".join(
+        f"<li>{_link(str(r.get('url')), str(r.get('title')))}</li>\n" for r in refs
+    )
+    return f"<h2>References</h2>\n<ul>\n{items}</ul>\n"
+
+
+def _run_time(doc: Doc) -> str:
+    """`{h} h {m} min` from `started` to `finished`, same UTC date only."""
+    found = []
+    for key in ("started", "finished"):
+        value = doc.get(key)
+        match = RUN_STAMP.fullmatch(value) if isinstance(value, str) else None
+        if match is None:
+            return NOT_RECORDED
+        found.append(match)
+    if found[0].group(1) != found[1].group(1):
+        return NOT_RECORDED
+    first, last = ([int(g) for g in m.groups()[1:]] for m in found)
+    span = (last[0] - first[0]) * 3600 + (last[1] - first[1]) * 60 + last[2] - first[2]
+    if span < 0:
+        return NOT_RECORDED
+    minutes = (span + SECONDS_PER_MINUTE // 2) // SECONDS_PER_MINUTE
+    return f"{minutes // 60} h {minutes % 60} min"
+
+
+def _peak_memory(doc: Doc) -> str:
+    peaks = [
+        c["peak_rss_kb"]
+        for c in _checks(doc)
+        if isinstance(c.get("peak_rss_kb"), (int, float))
+        and not isinstance(c.get("peak_rss_kb"), bool)
+    ]
+    return _gib(max(peaks)) if peaks else NOT_MEASURED
+
+
+def _reproduction_html(doc: Doc, family: str) -> str:
+    rev = doc.get("mathlib_rev")
+    rev_html = (
+        f'<span title="{esc(rev)}">{esc(rev[:8])}</span>'
+        if isinstance(rev, str)
+        else NOT_RECORDED
+    )
+    items = [
+        f"Toolchain: {esc(doc.get('toolchain'))}",
+        f"Mathlib revision: {rev_html}",
+        f"Machine: {esc(_machine_text(doc))}",
+        f"Run time: {esc(_run_time(doc))}",
+        f"Peak memory: {esc(_peak_memory(doc))}",
+        f"Reproduce with <code>make audit FAMILY={esc(family)}</code>",
+    ]
+    return (
+        "<h2>Reproduction</h2>\n<ul>\n"
+        + "".join(f"<li>{item}</li>\n" for item in items)
+        + "</ul>\n"
+    )
+
+
 def _verification_note(
     site_doc: Doc, family: str, stamp: str, doc: Doc, reader: Reader
 ) -> str | None:
@@ -861,6 +1056,10 @@ def _verification_note(
         + (f"<p>{esc(background)}</p>\n" if background else "")
         + _theorem_html(site_doc, doc, audit)
         + _verdict_html(doc, audit)
+        + _verification_html(doc, audit)
+        + _trust_html(doc, audit)
+        + _references_html(site_doc)
+        + _reproduction_html(doc, family)
     )
 
 

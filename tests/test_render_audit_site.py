@@ -2459,6 +2459,333 @@ class NoteVerdictTests(unittest.TestCase):
         self.assertIn("checks passed (2026-12-17)</p>", note_page(doc))
 
 
+ALL_IDS = (
+    "S0", "C1", "C2", "C3", "C4", "C5", "C7", "C9", "C10", "C11", "C12", "C13",
+    "C14", "C15", "C16", "C17",
+)  # fmt: skip
+
+
+def full_doc(**statuses: str) -> dict[str, Any]:
+    """A reviewed-shaped run with every check of the six paragraphs; `statuses` overrides.
+
+    A status of "" drops the check, so the paragraph reports it as not run.
+    """
+    doc = note_doc()
+    present = {c["id"] for c in doc["checks"]}
+    doc["checks"] += [check(cid) for cid in ALL_IDS if cid not in present]
+    doc["checks"] = [
+        c for c in doc["checks"] if statuses.get(c["id"], c["status"]) != ""
+    ]
+    for c in doc["checks"]:
+        c["status"] = statuses.get(c["id"], c["status"])
+    return doc
+
+
+NO_SOURCE = "no independent statement source is configured"
+C6_COUNTS = {"sorry": 0, "decide +kernel": 22, "axiom": 0, "unsafe": 3}
+
+
+class NoteVerificationTests(unittest.TestCase):
+    def test_all_pass_paragraphs_read_all_passed(self) -> None:
+        page = note_page(full_doc())
+        self.assertIn("<h2>The verification</h2>", page)
+        for ids in (
+            "C1, C14, C3, C4", "C2, C5, C11, C12", "C9, C10", "C1, C11, C7",
+            "C15, C16, C17", "S0, C13",
+        ):  # fmt: skip
+            self.assertIn(f"<p>{ids}: all passed</p>", page)
+        self.assertNotIn("Not established:", page)
+
+    def test_paragraph_text_names_the_patch_and_the_unchanged_listing(self) -> None:
+        text = page_text(note_page(full_doc()))
+        self.assertIn("patched lean4lean", text)
+        self.assertIn("dupskip", text)
+        self.assertIn(
+            "the pristine build listing, the exports and the manifest are unchanged "
+            "at the end of the run",
+            text,
+        )
+
+    def test_fail_and_error_start_not_established_and_name_the_check(self) -> None:
+        for status in ("fail", "error"):
+            with self.subTest(status):
+                page = note_page(full_doc(C3=status))
+                self.assertIn(f"<p>C3 {status}</p>", page)
+                self.assertRegex(page, r"<p>Not established: <strong>The statement")
+                self.assertEqual(page.count("Not established:"), 1)
+                self.assertIn("<p>C2, C5, C11, C12: all passed</p>", page)
+
+    def test_an_absent_check_reads_not_run(self) -> None:
+        page = note_page(full_doc(C9="", C10="fail"))
+        self.assertIn("<p>C9 not run, C10 fail</p>", page)
+        self.assertIn("<p>C2, C5, C11, C12: all passed</p>", page)
+
+    def test_source_clause_follows_the_recording_commits_sources(self) -> None:
+        sourced = page_text(note_page(full_doc()))
+        self.assertNotIn(NO_SOURCE, sourced)
+        self.assertIn("committed before the audited commit", sourced)
+        bare = page_text(
+            note_page(
+                full_doc(), recorded_audit={**NOTE_AUDIT, "statement_sources": []}
+            )
+        )
+        self.assertIn(NO_SOURCE, bare)
+
+    def test_a_raised_c14_with_sources_configured_never_says_no_source(self) -> None:
+        doc = full_doc(C14="error")
+        for item in doc["checks"]:
+            if item["id"] == "C14":
+                item["sources"] = None
+        page = note_page(doc)
+        self.assertIn("<p>C14 error</p>", page)
+        self.assertNotIn(NO_SOURCE, page)
+
+    def test_c6_line_lists_only_non_zero_counts(self) -> None:
+        doc = full_doc()
+        for item in doc["checks"]:
+            if item["id"] == "C6":
+                item["counts"] = dict(C6_COUNTS)
+        page = note_page(doc)
+        self.assertIn(
+            "C6 counts constructs the proof uses, for information only; it never "
+            "fails: decide +kernel 22, unsafe 3</p>",
+            page,
+        )
+        self.assertNotIn("sorry 0", page)
+        self.assertNotIn("axiom 0", page)
+
+    def test_no_c6_line_when_every_count_is_zero(self) -> None:
+        doc = full_doc()
+        for item in doc["checks"]:
+            if item["id"] == "C6":
+                item["counts"] = {"sorry": 0}
+        self.assertNotIn("C6 counts constructs", note_page(doc))
+
+
+class NoteTrustBaseTests(unittest.TestCase):
+    SOURCED = (
+        "No check establishes that the Lean statement means what the English sentence "
+        "says, beyond C14&#x27;s comparison with an earlier, independent statement."
+    )
+    UNSOURCED = (
+        "No check establishes that the Lean statement means what the English sentence "
+        "says.</p>"
+    )
+
+    def test_fixed_limit_sentences(self) -> None:
+        page = note_page(full_doc())
+        self.assertIn("<h2>Trust base and limits</h2>", page)
+        self.assertIn(
+            "The audit checks the Lean development only, not any accompanying paper "
+            "or manuscript.",
+            page,
+        )
+        self.assertIn(
+            "The Lean statement links point into the audited repository; the run "
+            "record keeps hashes of the challenge files, not copies, so a link breaks "
+            "if that repository is removed or rewritten.",
+            page,
+        )
+        text = page_text(page)
+        self.assertIn("Mathlib's definitions are trusted, not checked.", text)
+        self.assertIn("propext, Classical.choice and Quot.sound", text)
+        self.assertIn("five kernel configurations of four implementations", text)
+        self.assertIn("structurally identical", text)
+
+    def test_c14_limit_follows_the_recording_commits_sources(self) -> None:
+        sourced = note_page(full_doc())
+        self.assertIn(self.SOURCED, sourced)
+        self.assertNotIn(self.UNSOURCED, sourced)
+        bare = note_page(
+            full_doc(), recorded_audit={**NOTE_AUDIT, "statement_sources": []}
+        )
+        self.assertIn(self.UNSOURCED, bare)
+        self.assertNotIn("beyond C14", bare)
+
+    def test_source_trust_or_release_note_by_toolchains(self) -> None:
+        plain = page_text(note_page(full_doc()))
+        self.assertIn("no source-built kernels", plain)
+        self.assertNotIn("not a reproduction of the shipped", plain)
+        doc = full_doc()
+        doc["source_toolchains"] = {"leanprover/lean4:v4.34.1": {"commit": "a" * 40}}
+        built = page_text(note_page(doc))
+        self.assertIn("not a reproduction of the shipped", built)
+        self.assertNotIn("no source-built kernels", built.split("Trust base")[1])
+
+
+class NoteReferencesTests(unittest.TestCase):
+    def test_references_render_as_links_and_escape_titles(self) -> None:
+        site_doc = good_site()
+        site_doc["references"] = [{"title": XSS, "url": "https://example.org/r"}]
+        page = note_page(site_doc=site_doc)
+        self.assertIn(
+            f'<li><a href="https://example.org/r">{esc_text(XSS)}</a></li>', page
+        )
+        self.assertNotIn(XSS, page)
+
+    def test_no_references_no_section(self) -> None:
+        site_doc = good_site()
+        del site_doc["references"]
+        page = note_page(site_doc=site_doc)
+        self.assertIn("<h2>Reproduction</h2>", page)
+        self.assertNotIn("<h2>References</h2>", page)
+        self.assertIn("<h2>References</h2>", note_page())
+
+
+class NoteReproductionTests(unittest.TestCase):
+    def repro(self, **extra: Any) -> str:
+        doc = full_doc()
+        doc.update(extra)
+        page = note_page(doc)
+        return page[page.index("<h2>Reproduction</h2>") :].split("</ul>")[0]
+
+    def test_reproduction_fields(self) -> None:
+        rev = "0123456789abcdef" * 2 + "01234567"
+        doc = full_doc()
+        doc.update(
+            mathlib_rev=rev,
+            started="2026-12-19T06:57:53Z",
+            finished="2026-12-19T14:32:26Z",
+        )
+        doc["checks"][0]["peak_rss_kb"] = 88342324
+        page = note_page(doc)
+        section = page[page.index("<h2>Reproduction</h2>") :]
+        self.assertIn(f"Toolchain: {TOOLCHAIN}", section)
+        self.assertIn(f'<span title="{rev}">01234567</span>', section)
+        self.assertIn("Test CPU 9000, 48 threads, 40 usable", section)
+        self.assertIn("Run time: 7 h 35 min", section)
+        self.assertIn("Peak memory: 84.2 GiB", section)
+        self.assertIn(f"<code>make audit FAMILY={FAMILY}</code>", section)
+
+    def test_run_time_needs_one_utc_date_and_well_formed_stamps(self) -> None:
+        cases = {
+            "cross-date": ("2026-12-19T23:00:00Z", "2026-12-20T01:00:00Z"),
+            "malformed": ("2026-12-19 06:57:53", "2026-12-19T14:32:26Z"),
+            "bad hour": ("2026-12-19T24:00:00Z", "2026-12-19T25:00:00Z"),
+            "reversed": ("2026-12-19T14:00:00Z", "2026-12-19T13:00:00Z"),
+        }
+        for label, (start, end) in cases.items():
+            with self.subTest(label):
+                section = self.repro(started=start, finished=end)
+                self.assertIn("Run time: not recorded", section)
+        ok = self.repro(started="2026-12-19T06:00:00Z", finished="2026-12-19T06:00:29Z")
+        self.assertIn("Run time: 0 h 0 min", ok)
+        up = self.repro(started="2026-12-19T06:00:00Z", finished="2026-12-19T06:00:30Z")
+        self.assertIn("Run time: 0 h 1 min", up)
+
+    def test_missing_peak_and_rev_are_stated(self) -> None:
+        doc = full_doc()
+        for item in doc["checks"]:
+            item["peak_rss_kb"] = None
+        page = note_page(doc)
+        section = page[page.index("<h2>Reproduction</h2>") :]
+        self.assertIn("Peak memory: not measured", section)
+        self.assertIn("Mathlib revision: not recorded", section)
+
+    def test_rev_and_machine_are_escaped(self) -> None:
+        section = self.repro(mathlib_rev=XSS * 2)
+        self.assertNotIn(XSS, section)
+        self.assertIn(esc_text(XSS * 2), section)
+
+
+def family_files(
+    family: str, repo: str, sha: str, src_repo: str
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Blobs, tip files and the run results of one reviewed family, renamed from beal-385."""
+
+    def rename(value: Any) -> Any:
+        return json.loads(json.dumps(value).replace(FAMILY, family))
+
+    audit = rename({**NOTE_AUDIT})
+    audit["statement_sources"] = [{**audit["statement_sources"][0], "repo": src_repo}]
+    site_doc = {**good_site(), "title": f"Title of {family}"}
+    site_doc["references"] = [{"title": "Ref", "url": f"https://example.org/{family}"}]
+    inputs = rename(INPUTS)
+    path = f"audits/{family}/"
+    files = {
+        f"{path}audit.json": audit,
+        f"{path}site.json": site_doc,
+        "audits/tools.json": TOOLS,
+    }
+    doc = rename(full_doc())
+    doc.update(repo=repo, sha=sha, inputs=inputs)
+    for item in doc["checks"]:
+        if item["id"] == "C14":
+            item["sources"] = [{**C14_ENTRY, "repo": src_repo}]
+    blobs = {**inputs, f"{path}site.json": "x"}
+    return blobs, files, doc
+
+
+class NoteLinkTests(unittest.TestCase):
+    def render_two(self) -> dict[str, str]:
+        specs = {
+            "beal-385": (
+                "https://github.com/org/one",
+                "a" * 40,
+                "https://github.com/src/one",
+            ),
+            "euclid": (
+                "https://github.com/org/two",
+                "b" * 40,
+                "https://github.com/src/two",
+            ),
+        }
+        blobs: dict[str, Any] = {}
+        files: dict[str, Any] = {}
+        docs = {}
+        for family, (repo, sha, src) in specs.items():
+            b, f, doc = family_files(family, repo, sha, src)
+            blobs.update(b)
+            files.update(f)
+            docs[family] = doc
+        reader = FakeReader(blobs=blobs, files=files)
+        with tmpdir() as root:
+            for doc in docs.values():
+                write_run(root / "audits", doc, stamp=STAMP)
+            site.render(root / "audits", root / "out", reader)
+            return {
+                f: (root / "out" / f / "index.html").read_text(encoding="utf-8")
+                for f in specs
+            }
+
+    def hrefs(self, page: str) -> list[str]:
+        return re.findall(r'href="([^"]*)"', page)
+
+    def test_every_href_is_in_the_pages_own_allow_list(self) -> None:
+        pages = self.render_two()
+        allowed = {
+            "beal-385": ("https://github.com/org/one", "https://github.com/src/one"),
+            "euclid": ("https://github.com/org/two", "https://github.com/src/two"),
+        }
+        for family, page in pages.items():
+            with self.subTest(family):
+                self.assertIn("An independent audit of", page)
+                links = self.hrefs(page)
+                external = [h for h in links if re.match(r"[a-z]+:", h)]
+                self.assertIn(f"https://example.org/{family}", external)
+                self.assertTrue(any(h.startswith(allowed[family][0]) for h in external))
+                self.assertTrue(any(h.startswith(allowed[family][1]) for h in external))
+                for href in external:
+                    self.assertTrue(
+                        href == f"https://example.org/{family}"
+                        or href.startswith(allowed[family]),
+                        href,
+                    )
+
+    def test_no_family_page_points_at_the_other_family(self) -> None:
+        pages = self.render_two()
+        pairs = (("beal-385", "euclid", "two"), ("euclid", "beal-385", "one"))
+        for family, other, other_repo in pairs:
+            with self.subTest(family):
+                links = self.hrefs(pages[family])
+                self.assertTrue(links)
+                for href in links:
+                    self.assertNotIn(f"/{other}/", href)
+                    self.assertNotIn(f"org/{other_repo}", href)
+                    self.assertNotIn(f"src/{other_repo}", href)
+                    self.assertNotIn(f"example.org/{other}", href)
+
+
 class CommittedSiteJsonTests(unittest.TestCase):
     def test_every_committed_site_json_is_well_formed(self) -> None:
         reader = WorkingTreeReader()

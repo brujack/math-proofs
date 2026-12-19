@@ -43,7 +43,9 @@ GIT_KEEP = (
 )
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
 SITE_REQUIRED = frozenset({"title", "author", "statements"})
-SITE_OPTIONAL = frozenset({"background", "references"})
+SITE_OPTIONAL = frozenset({"auditor", "background", "references"})
+STATEMENT_REQUIRED = frozenset({"text", "challenge_sha256"})
+STATEMENT_OPTIONAL = frozenset({"heading", "note"})
 FINISHED_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 PIN = re.compile(r"[0-9a-f]{64}", re.ASCII)
 GITHUB_REPO = re.compile(
@@ -321,10 +323,15 @@ def _nonempty_str(value: object) -> bool:
 
 def _statement_problem(name: str, value: object, pin: object) -> str | None:
     """Why one `statements` entry fails R1, or None."""
-    if not isinstance(value, dict) or set(value) != {"text", "challenge_sha256"}:
+    if (
+        not isinstance(value, dict)
+        or not STATEMENT_REQUIRED <= set(value)
+        or not set(value) <= STATEMENT_REQUIRED | STATEMENT_OPTIONAL
+    ):
         return f"statements.{name} must be an object with keys text, challenge_sha256"
-    if not _nonempty_str(value["text"]):
-        return f"statements.{name}.text must be a non-empty string"
+    for key in ("text", "heading", "note"):
+        if key in value and not _nonempty_str(value[key]):
+            return f"statements.{name}.{key} must be a non-empty string"
     if not (isinstance(pin, str) and PIN.fullmatch(pin)):
         return f"audit.json has no valid challenge_sha256 for {name}"
     if value["challenge_sha256"] != pin:
@@ -389,7 +396,7 @@ def _site_problem(site: Doc, audit: Doc | None) -> str | None:
             f"keys must be {sorted(SITE_REQUIRED)} plus optional {sorted(SITE_OPTIONAL)}"
             f" (missing {sorted(SITE_REQUIRED - keys)}, extra {sorted(keys - SITE_REQUIRED - SITE_OPTIONAL)})"
         )
-    for key in ("title", "author", "background"):
+    for key in ("title", "author", "auditor", "background"):
         if key in site and not _nonempty_str(site[key]):
             return f"{key} must be a non-empty string"
     problem = _statements_problem(site["statements"], audit)

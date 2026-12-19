@@ -1874,6 +1874,33 @@ class SiteJsonTests(unittest.TestCase):
                     got = self.mutated(lambda d, k=key, b=bad: d.update({k: b}))
                     self.assertEqual(f"{key} must be a non-empty string", got)
 
+    def test_auditor_heading_and_note_are_optional_text(self) -> None:
+        doc = good_site()
+        doc["auditor"] = "Audited by someone"
+        doc["statements"]["Beal"].update(heading="A heading", note="A note.")
+        self.assertIsNone(self.problem(doc))
+
+    def test_empty_or_non_string_auditor(self) -> None:
+        for bad in ("", 5):
+            with self.subTest(bad=bad):
+                got = self.mutated(lambda d, b=bad: d.update(auditor=b))
+                self.assertEqual("auditor must be a non-empty string", got)
+
+    def test_empty_or_non_string_heading_and_note(self) -> None:
+        for key in ("heading", "note"):
+            for bad in ("", 5):
+                with self.subTest(key=key, bad=bad):
+                    got = self.mutated(
+                        lambda d, k=key, b=bad: d["statements"]["Beal"].update({k: b})
+                    )
+                    self.assertEqual(
+                        f"statements.Beal.{key} must be a non-empty string", got
+                    )
+
+    def test_unknown_statement_key_is_still_refused(self) -> None:
+        got = self.mutated(lambda d: d["statements"]["Beal"].update(extra="x"))
+        self.assertIn("must be an object with keys", str(got))
+
     def test_statements_keys_must_equal_comparators(self) -> None:
         want = "statements keys must equal the comparators"
         self.assertIn(want, str(self.mutated(lambda d: d["statements"].pop("Flt"))))
@@ -2942,6 +2969,35 @@ class CommittedSiteJsonTests(unittest.TestCase):
                 self.assertIsNotNone(got)
             checked.append(path.relative_to(REPO_ROOT).as_posix())
         self.assertIn("audits/beal-385/site.json", checked)
+
+
+class BealSiteJsonTests(unittest.TestCase):
+    """R2: the committed beal-385 site.json carries the auditor, headings and the FLT note."""
+
+    def committed(self) -> dict[str, Any]:
+        loaded = json.loads(
+            (REPO_ROOT / "audits/beal-385/site.json").read_text(encoding="utf-8")
+        )
+        self.assertIsInstance(loaded, dict)
+        return loaded
+
+    def test_auditor_line(self) -> None:
+        self.assertEqual(
+            "Audited by Bruce Jackson, independently of OpenAI, December 2026",
+            self.committed()["auditor"],
+        )
+
+    def test_statement_headings_and_note(self) -> None:
+        statements = self.committed()["statements"]
+        self.assertEqual("Beal's conjecture", statements["Beal"]["heading"])
+        self.assertEqual(
+            "Fermat's Last Theorem", statements["FermatLastTheorem"]["heading"]
+        )
+        self.assertEqual(
+            "The Lean statement is Mathlib's own `FermatLastTheorem` definition.",
+            statements["FermatLastTheorem"]["note"],
+        )
+        self.assertNotIn("note", statements["Beal"])
 
 
 class MainTests(unittest.TestCase):

@@ -5,10 +5,12 @@ remote; nothing touches the network or a real remote.
 """
 
 import contextlib
+import html
 import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -460,6 +462,180 @@ def render_with_source(doc: dict[str, Any], copy: bool = True) -> tuple[str, lis
         site.render(audits, out, READER)
         page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
         return page, sorted(p.name for p in (out / FAMILY).iterdir())
+
+
+V434 = "leanprover/lean4:v4.34.1"
+V436 = "leanprover/lean4:v4.36.0"
+LEAN_COMMIT = "5" * 40
+
+
+def source_doc(**extra: Any) -> dict[str, Any]:
+    """A run whose C15 to C17 attested both source trees."""
+    doc = results(source_toolchains={V434: "a" * 64, V436: "b" * 64})
+    doc["checks"].append(
+        check(
+            "C17",
+            log="logs/C17.log",
+            kernels=[
+                {"comparator": "Beal", "name": "con-leche", "verdict": "accepts"},
+                {"comparator": "Beal", "name": "Lean paranoid", "verdict": "accepts"},
+            ],
+        )
+    )
+    return {**doc, **extra}
+
+
+def render_with_manifests(
+    doc: dict[str, Any], manifests: dict[str, dict[str, Any]] | None = None
+) -> str:
+    """The family page of a run whose `source_toolchains/` holds the given manifests."""
+    with tmpdir() as root:
+        audits, out = root / "audits", root / "out"
+        run = write_run(audits, doc)
+        (run / "logs" / "C17.log").write_text("log text\n", encoding="utf-8")
+        found = manifests or {}
+        for name, manifest in found.items():
+            folder = run / "source_toolchains"
+            folder.mkdir(exist_ok=True)
+            (folder / f"{name}.MANIFEST.json").write_text(json.dumps(manifest), "utf-8")
+        site.render(audits, out, READER)
+        return (out / FAMILY / "index.html").read_text(encoding="utf-8")
+
+
+def page_text(page: str) -> str:
+    """The page with tags dropped and entities decoded."""
+    return html.unescape(re.sub(r"<[^>]+>", " ", page))
+
+
+class KernelWordingTests(unittest.TestCase):
+    """R17: what the family page says about the kernels."""
+
+    def test_c12_says_five_configurations_of_four_implementations(self) -> None:
+        text = page_text(render_with_manifests(results()))
+        self.assertIn("five kernel configurations of four implementations", text)
+        self.assertIn("Lean default", text)
+        self.assertIn("leanchecker-paranoid", text)
+        self.assertIn("Lean paranoid", text)
+        for name in ("nanoda", "con-leche", "con-ron"):
+            self.assertIn(name, text)
+        self.assertIn("leanchecker --fresh", text)
+        self.assertIn("(C9)", text)
+        self.assertIn("patched lean4lean", text)
+        self.assertIn("(C10)", text)
+        self.assertNotIn("independent kernels", text)
+
+    def test_c17_section_carries_the_same_wording_from_source(self) -> None:
+        page = render_with_manifests(source_doc())
+        self.assertIn("<h4>C17 kernels from source", page)
+        text = page_text(page)
+        self.assertGreaterEqual(
+            text.count("five kernel configurations of four implementations"), 2
+        )
+        self.assertIn("con-leche", page.split("<h4>C17 kernels from source")[1])
+
+    def test_no_c17_section_without_a_c17_check(self) -> None:
+        self.assertNotIn("C17 kernels", render_with_manifests(results()))
+
+    def test_release_binary_note_only_without_source_toolchains(self) -> None:
+        note = "Lean's release binaries"
+        for doc in (results(), results(source_toolchains={})):
+            text = page_text(render_with_manifests(doc))
+            self.assertIn(note, text)
+            self.assertIn("not built from source by this audit", text)
+        self.assertNotIn(note, page_text(render_with_manifests(source_doc())))
+
+    def test_dupskip_sentence_and_patch_path(self) -> None:
+        for doc in (results(), source_doc()):
+            page = render_with_manifests(doc)
+            text = page_text(page)
+            self.assertIn("dupskips: 3", text)
+            self.assertIn("structurally identical to one already loaded", text)
+            self.assertIn("any declaration that differs still goes to the kernel", text)
+            self.assertIn("audits/patches/lean4lean-dupskip.patch", text)
+            self.assertNotIn("github.com", page)
+
+    def test_c8_row_sits_in_id_order_for_every_run(self) -> None:
+        row = "C8: retired (a strict subset of C9's --fresh replay)"
+        doc = results()
+        doc["checks"] = [check(cid) for cid in ("S0", "C3", "C7", "C9", "C12")]
+        text = page_text(render_with_manifests(doc))
+        self.assertIn(row, text)
+        order = [text.index(x) for x in ("check C7", row, "check C9")]
+        self.assertEqual(order, sorted(order))
+        for older in (results(), source_doc()):
+            self.assertIn(row, page_text(render_with_manifests(older)))
+
+    def test_c8_row_goes_last_when_no_later_check_ran(self) -> None:
+        doc = results()
+        doc["checks"] = [check("S0"), check("C3")]
+        text = page_text(render_with_manifests(doc))
+        self.assertGreater(text.index("C8: retired"), text.index("check C3"))
+
+
+class SourceTableTests(unittest.TestCase):
+    def manifests(self) -> dict[str, dict[str, Any]]:
+        return {
+            "leanprover--lean4---v4.34.1": {"commits": {"lean": LEAN_COMMIT}},
+            "leanprover--lean4---v4.36.0": {"commits": {"lean": "6" * 40}},
+        }
+
+    def test_table_lists_toolchain_commit_and_kernels(self) -> None:
+        page = render_with_manifests(source_doc(), self.manifests())
+        self.assertIn("<h4>kernels from source</h4>", page)
+        section = page.split("<h4>kernels from source</h4>")[1].split("<h4>")[0]
+        for head in ("toolchain", "commit", "kernels"):
+            self.assertIn(f"<th>{head}</th>", section)
+        for text in (V434, V436, LEAN_COMMIT, "6" * 40, "con-leche", "Lean paranoid"):
+            self.assertIn(text, section)
+
+    def test_trust_paragraph_states_the_r15_text(self) -> None:
+        page = render_with_manifests(source_doc(), self.manifests())
+        text = page_text(page)
+        for needle in (
+            "independent, unstamped stage-1 build",
+            "not a reproduction of the shipped stage-2 binaries",
+            "stage0/",
+            "base image",
+            "Ubuntu packages",
+            "GMP",
+            "libuv",
+            "OpenSSL",
+            "Cargo.lock",
+            "checksums",
+            "glibc",
+        ):
+            self.assertIn(needle, text)
+
+    def test_old_and_empty_runs_show_neither(self) -> None:
+        for doc in (results(), results(source_toolchains={})):
+            page = render_with_manifests(doc)
+            self.assertNotIn("kernels from source", page)
+            self.assertNotIn("unstamped", page)
+
+    def test_a_missing_manifest_is_a_note_not_a_crash(self) -> None:
+        page = render_with_manifests(source_doc())
+        self.assertIn("<h4>kernels from source</h4>", page)
+        self.assertIn("manifest missing", page)
+
+    def test_manifest_text_is_escaped(self) -> None:
+        bad = {"leanprover--lean4---v4.34.1": {"commits": {"lean": XSS}}}
+        page = render_with_manifests(source_doc(), bad)
+        self.assertNotIn(XSS, page)
+        self.assertIn(html.escape(XSS, quote=True), page)
+
+    def test_a_toolchain_key_is_escaped_and_never_a_path(self) -> None:
+        doc = source_doc(source_toolchains={XSS: "a" * 64, "../x": "b" * 64})
+        page = render_with_manifests(doc)
+        self.assertNotIn(XSS, page)
+        self.assertIn(html.escape(XSS, quote=True), page)
+
+    def test_c17_kernel_names_are_escaped(self) -> None:
+        doc = source_doc()
+        doc["checks"][-1]["kernels"] = [
+            {"comparator": XSS, "name": XSS, "verdict": XSS}
+        ]
+        page = render_with_manifests(doc)
+        self.assertNotIn(XSS, page)
 
 
 class StatementSourceTests(unittest.TestCase):

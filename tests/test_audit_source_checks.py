@@ -22,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 audit_external = importlib.import_module("audit_external")
 audit_toolchain = importlib.import_module("audit_toolchain")
+test_audit_external = importlib.import_module("test_audit_external")
 
 AUDIT_JSON = REPO_ROOT / "audits" / "beal-385" / "audit.json"
 TOOLS_JSON = REPO_ROOT / "audits" / "tools.json"
@@ -1493,3 +1494,95 @@ class RealBwrapSourceChecksTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SOURCE_IDS = ("C15", "C16", "C17")
+
+
+class RecordSourceTests(test_audit_external.RecordCase):
+    """Task 9: the record keeps C17's vocabulary, hides C15 and C16, copies the manifests."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.manifests: dict[str, bytes] = {}
+        for toolchain in (V434, V436):
+            tree = audit_toolchain.tree_dir(self.cache, toolchain)
+            tree.mkdir(parents=True)
+            data = json.dumps({"root": "prefix", "files": {}, "id": toolchain}).encode()
+            (tree / "MANIFEST.json").write_bytes(data)
+            self.manifests[toolchain] = data
+        for cid in SOURCE_IDS:
+            self.doc["checks"].append(
+                {
+                    "id": cid,
+                    "name": f"name {cid}",
+                    "status": "pass",
+                    "seconds": 1.0,
+                    "peak_rss_kb": None,
+                    "counts": {},
+                    "log": f"logs/{cid}.log",
+                    "detail": f"detail of {cid} from audited code",
+                    "reason": f"reason of {cid} from audited code",
+                }
+            )
+        self.doc["source_toolchains"] = {
+            tc: hashlib.sha256(data).hexdigest() for tc, data in self.manifests.items()
+        }
+
+    def stage(self) -> Path:
+        run = super().stage()
+        for cid in SOURCE_IDS:
+            text = self.logs.get(cid, f"log of {cid}\n")
+            (run / "logs" / f"{cid}.log").write_text(text, encoding="utf-8")
+        return run
+
+    def test_c17_log_keeps_only_the_lake_vocabulary(self) -> None:
+        extra = ["Running other kernel on solution", "secret audited text", ""]
+        good = test_audit_external.C12_GOOD
+        self.logs["C17"] = "\n".join([*good, *extra]) + "\n"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        out = self.recorded("logs/C17.log").splitlines()
+        self.assertEqual(out, [*good, f"[{len(extra)} lines withheld]"])
+
+    def test_c15_and_c16_publish_only_their_status(self) -> None:
+        self.logs["C15"] = "secret audited text\n"
+        self.logs["C16"] = "secret audited text\n"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        for cid in ("C15", "C16"):
+            check = self.recorded_check(cid)
+            self.assertEqual(check["detail"], f"{cid}: pass")
+            self.assertEqual(check["reason"], f"{cid}: pass")
+            self.assertIsNone(check["log"])
+            self.assertFalse((self.target / "logs" / f"{cid}.log").exists())
+
+    def test_the_manifests_are_copied_byte_for_byte(self) -> None:
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        for toolchain, data in self.manifests.items():
+            name = audit_toolchain.elan_name(toolchain)
+            copy_path = self.target / "source_toolchains" / f"{name}.MANIFEST.json"
+            self.assertEqual(copy_path.read_bytes(), data)
+        self.assertEqual(
+            self.recorded_doc()["source_toolchains"], self.doc["source_toolchains"]
+        )
+
+    def test_no_source_toolchains_copies_nothing(self) -> None:
+        self.doc["source_toolchains"] = {}
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "source_toolchains").exists())
+
+    def test_a_manifest_that_misses_its_recorded_hash_is_refused(self) -> None:
+        tree = audit_toolchain.tree_dir(self.cache, V436)
+        (tree / "MANIFEST.json").write_bytes(b"{}")
+        self.assert_refused(f"{V436}: MANIFEST.json does not hash to")
+
+    def test_a_missing_manifest_is_refused(self) -> None:
+        (audit_toolchain.tree_dir(self.cache, V434) / "MANIFEST.json").unlink()
+        self.assert_refused(f"{V434}: MANIFEST.json")
+
+    def test_an_unknown_toolchain_key_is_refused(self) -> None:
+        self.doc["source_toolchains"]["../evil"] = "a" * 64
+        self.assert_refused("source_toolchains: '../evil' is not a source toolchain")

@@ -52,6 +52,30 @@ SANDBOX_NOTE = (
     "Lake's `WARNING: Sandbox disabled` line appears in the comparator log because "
     "our own bwrap sandbox replaces Lake's."
 )
+KERNEL_HEADING = "five kernel configurations of four implementations"
+KERNEL_CONFIGS = (
+    "Lean's kernel twice "
+    "(comparator's default check, `Lean default`, and `leanchecker-paranoid`, "
+    "`Lean paranoid`), then nanoda, con-leche and con-ron. `leanchecker --fresh` (C9) "
+    "and the patched lean4lean (C10) are separate replays."
+)
+RELEASE_NOTE = (
+    "This run has no source-built kernels: its kernels are Lean's release binaries, "
+    "built by Lean's release process and not built from source by this audit."
+)
+DUPSKIP_NOTE = (
+    "The lean4lean patch skips a definition or theorem structurally identical to one "
+    "already loaded; any declaration that differs still goes to the kernel. Patch: "
+)
+DUPSKIP_PATCH = "audits/patches/lean4lean-dupskip.patch"
+C8_ROW = "C8: retired (a strict subset of C9's --fresh replay)"
+SOURCE_TRUST = (
+    "C15 to C17 check an independent, unstamped stage-1 build of the pinned commit, "
+    "not a reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, "
+    "the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), "
+    "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
+)
+SOURCE_V434_KERNELS = "leanchecker --fresh (C15), lean4export (C16)"
 CSS = (
     "body{font-family:sans-serif;margin:2em;max-width:70em}"
     "table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em}"
@@ -200,14 +224,28 @@ def _machine_text(doc: Doc) -> str:
     )
 
 
+def _check_number(check: Doc) -> int:
+    """The number of a `C<n>` id; S0 and anything else sort first."""
+    found = re.fullmatch(r"C([0-9]+)", str(check.get("id")), re.ASCII)
+    return int(found[1]) if found else 0
+
+
 def _check_rows(doc: Doc) -> list[list[str]]:
+    """The checks in the order recorded, with the fixed retired-C8 row in id order."""
     keys = ("id", "name", "status", "seconds", "peak_rss_kb")
-    return [[esc(c.get(k)) for k in keys] for c in _checks(doc)]
+    checks = _checks(doc)
+    after = [i for i, c in enumerate(checks) if _check_number(c) > 8]
+    at = after[0] if after else len(checks)
+    rows = [[esc(c.get(k)) for k in keys] for c in checks]
+    rows.insert(at, [esc(C8_ROW), "", "", "", ""])
+    return rows
 
 
-def _kernel_rows(doc: Doc) -> list[list[str]]:
+def _kernel_rows(doc: Doc, cid: str) -> list[list[str]]:
     rows = []
     for check in _checks(doc):
+        if check.get("id") != cid:
+            continue
         for kernel in _as_list(check.get("kernels")):
             k = _as_dict(kernel)
             rows.append([esc(k.get(f)) for f in ("comparator", "name", "verdict")])
@@ -255,12 +293,87 @@ def _statement_rows(doc: Doc) -> list[list[str]]:
     ]
 
 
+def _has_source_toolchains(doc: Doc) -> bool:
+    return bool(_as_dict(doc.get("source_toolchains")))
+
+
+def _kernel_section(doc: Doc, cid: str, title: str) -> str:
+    """One kernel table under its R17 wording."""
+    return (
+        f"<h4>{esc(title)}: {esc(KERNEL_HEADING)}</h4>"
+        + f"<p>{esc(cid)}: {esc(KERNEL_CONFIGS)}</p>"
+        + _table(["comparator", "kernel", "verdict"], _kernel_rows(doc, cid))
+    )
+
+
+def _c17_section(doc: Doc) -> str:
+    if not any(c.get("id") == "C17" for c in _checks(doc)):
+        return ""
+    return _kernel_section(doc, "C17", "C17 kernels from source")
+
+
+def _release_note(doc: Doc) -> str:
+    return "" if _has_source_toolchains(doc) else _note(RELEASE_NOTE)
+
+
+def _elan_name(toolchain: str) -> str:
+    return toolchain.replace("/", "--").replace(":", "---")
+
+
+def _manifest_commit(run: Path, toolchain: str) -> str:
+    """The `lean` commit of a recorded manifest, or a note-text for why there is none."""
+    name = _elan_name(toolchain)
+    path = run / "source_toolchains" / f"{name}.MANIFEST.json"
+    if not _safe(name) or (run / "source_toolchains").is_symlink():
+        return "manifest missing"
+    if path.is_symlink() or not path.is_file():
+        return "manifest missing"
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "manifest unreadable"
+    commit = _as_dict(_as_dict(loaded).get("commits")).get("lean")
+    return str(commit) if commit is not None else "manifest has no lean commit"
+
+
+def _source_kernels(doc: Doc, toolchain: str) -> str:
+    if toolchain == "leanprover/lean4:v4.34.1":
+        return SOURCE_V434_KERNELS
+    names = {
+        str(_as_dict(k).get("name"))
+        for c in _checks(doc)
+        if c.get("id") == "C17"
+        for k in _as_list(c.get("kernels"))
+    }
+    return ", ".join(sorted(names))
+
+
+def _source_tree_section(run: Path, doc: Doc) -> str:
+    """R15: the kernels that ran from source with their commits, and the trusted base."""
+    if not _has_source_toolchains(doc):
+        return ""
+    rows = [
+        [
+            esc(toolchain),
+            esc(_manifest_commit(run, str(toolchain))),
+            esc(_source_kernels(doc, str(toolchain))),
+        ]
+        for toolchain in _as_dict(doc.get("source_toolchains"))
+    ]
+    return (
+        "<h4>kernels from source</h4>"
+        + _table(["toolchain", "commit", "kernels"], rows)
+        + f"<p>{esc(SOURCE_TRUST)}</p>\n"
+    )
+
+
 def _summary_text(doc: Doc) -> str:
     dup = _as_dict(doc.get("dupskips"))
     man = _as_dict(doc.get("manifest"))
     sanity = ", ".join(str(n) for n in _as_list(doc.get("sanity_theorems")))
     return (
-        f"<p>dupskips: {esc(dup.get('count'))} (sha256 {esc(dup.get('sha256'))})</p>"
+        f"<p>dupskips: {esc(dup.get('count'))} (sha256 {esc(dup.get('sha256'))}). "
+        f"{esc(DUPSKIP_NOTE)}<code>{esc(DUPSKIP_PATCH)}</code></p>"
         f"<p>manifest: {esc(man.get('lines'))} lines (sha256 {esc(man.get('sha256'))})</p>"
         f"<p>sanity theorems: {esc(sanity)}</p>\n"
     )
@@ -385,8 +498,10 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
     return (
         head
         + _table(checks, _check_rows(doc))
-        + "<h4>C12 kernels</h4>"
-        + _table(["comparator", "kernel", "verdict"], _kernel_rows(doc))
+        + _release_note(doc)
+        + _kernel_section(doc, "C12", "C12 kernels")
+        + _c17_section(doc)
+        + _source_tree_section(run, doc)
         + "<h4>comparators</h4>"
         + _table(
             ["comparator", "export", "sha256", "reference hash"],

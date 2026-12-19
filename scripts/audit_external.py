@@ -4543,7 +4543,18 @@ RECORD_PUBLIC = (
     "C4",
     "C14",
 )  # the only `detail` and `reason` published
-RECORD_LOGGED = ("S0", "C1", "C2", "C3", "C4", "C6", "C12", "C13")  # the only logs
+RECORD_LOGGED = (
+    "S0",
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+    "C6",
+    "C12",
+    "C13",
+    "C17",
+)  # the only logs
+RECORD_VOCABULARY = ("C12", "C17")  # logs cut to Lake's fixed lines
 RECORD_FINAL = ("pass", "fail", "error")
 EXPORT_KEYS = ("challenge_export", "solution_export")
 RECORD_CAP = 1 << 20
@@ -4828,7 +4839,7 @@ def _record_logs(
             continue
         path = run_dir / "logs" / f"{check['id']}.log"
         text = _read_regular(path).decode("utf-8", errors="replace")
-        if check["id"] == "C12":
+        if check["id"] in RECORD_VOCABULARY:
             text = _c12_vocabulary(text)
         (tmp / "logs" / path.name).write_text(
             _cap_log(_scrub(text, pairs)), encoding="utf-8"
@@ -4922,14 +4933,40 @@ def _record_sources(tmp: Path, sources: list[tuple[int, bytes]]) -> None:
         (tmp / "sources" / f"{i}.lean.txt").write_bytes(data)
 
 
+def _record_manifests(tmp: Path, doc: dict[str, Any], cache_root: Path) -> None:
+    """Copy each source tree's `MANIFEST.json` once it hashes to the digest the run recorded (R15)."""
+    recorded = doc.get("source_toolchains")
+    if not isinstance(recorded, dict) or not recorded:
+        return
+    (tmp / "source_toolchains").mkdir()
+    for toolchain, digest in recorded.items():
+        if toolchain not in SOURCE_TOOLCHAINS:
+            raise RecordRefused(
+                f"source_toolchains: {toolchain!r} is not a source toolchain"
+            )
+        tree = audit_toolchain.tree_dir(cache_root, toolchain)
+        try:
+            data = _read_regular(tree / "MANIFEST.json")
+        except RecordRefused as exc:
+            raise RecordRefused(f"{toolchain}: {exc}") from exc
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise RecordRefused(
+                f"{toolchain}: MANIFEST.json does not hash to the recorded {digest}"
+            )
+        name = audit_toolchain.elan_name(toolchain)
+        (tmp / "source_toolchains" / f"{name}.MANIFEST.json").write_bytes(data)
+
+
 def _record_into(
     tmp: Path,
     run_dir: Path,
     doc: dict[str, Any],
     sources: list[tuple[int, bytes]],
+    cache_root: Path,
 ) -> None:
     pairs = _record_pairs(run_dir)
     _record_logs(tmp, run_dir, doc, pairs)
+    _record_manifests(tmp, doc, cache_root)
     _record_sources(tmp, sources)
     hashes = _read_optional(run_dir / "exports.sha256")
     if hashes is not None:
@@ -4950,6 +4987,7 @@ def _record_copy(
     doc: dict[str, Any],
     target: Path,
     sources: list[tuple[int, bytes]],
+    cache_root: Path,
 ) -> None:
     """Claim the target with `mkdir` (it fails if it exists), build inside, undo on error."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -4958,7 +4996,7 @@ def _record_copy(
     except FileExistsError as exc:
         raise RecordRefused(f"{target.name} exists; never overwritten") from exc
     try:
-        _record_into(target, run_dir, doc, sources)
+        _record_into(target, run_dir, doc, sources, cache_root)
         _set_modes(target)
     except BaseException:
         shutil.rmtree(target)
@@ -4976,7 +5014,7 @@ def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
         _refuse_unreviewed(doc, repo)
         sources = _verified_sources(run_dir, doc, repo)
         target = _record_target(family, run_dir, repo)
-        _record_copy(run_dir, doc, target, sources)
+        _record_copy(run_dir, doc, target, sources, cache_root)
     except RecordRefused as exc:
         print(f"audit-record: refused: {exc}", file=sys.stderr)
         return 1

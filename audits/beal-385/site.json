@@ -1,0 +1,33 @@
+{
+  "title": "Beal's conjecture and Fermat's Last Theorem",
+  "author": "OpenAI",
+  "background": "Andrew Beal posed the conjecture in 1993; the American Mathematical Society holds a prize for a proof or a counterexample published in a refereed journal. With x = y = z it contains Fermat's Last Theorem, which Andrew Wiles proved in 1995. OpenAI published a manuscript claiming a proof of Beal's conjecture in December 2026, with a separate Lean development; this audit checks only the Lean development, not the manuscript.",
+  "statements": {
+    "Beal": {
+      "text": "If A^x + B^y = C^z for positive whole numbers A, B, C and whole numbers x, y, z all greater than 2, then A, B and C share a common factor greater than 1.",
+      "challenge_sha256": "2e4ed8b5901ee6ae39be335874d5e455a0984dd2009f9e2dc7e397e3d90424a9"
+    },
+    "FermatLastTheorem": {
+      "text": "For every whole number n of at least 3, there are no positive whole numbers a, b, c with a^n + b^n = c^n.",
+      "challenge_sha256": "0e961f67571a87990206274bfbbabd7b7c8a559b089b33cd29b3992a3abc8223"
+    }
+  },
+  "references": [
+    {
+      "title": "Beal Prize, American Mathematical Society",
+      "url": "https://www.ams.org/prizes-awards/paview.cgi?parent_id=41"
+    },
+    {
+      "title": "Beal conjecture, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Beal_conjecture"
+    },
+    {
+      "title": "A. Wiles, Modular elliptic curves and Fermat's Last Theorem, Annals of Mathematics 141 (1995) 443-551",
+      "url": "https://doi.org/10.2307/2118559"
+    },
+    {
+      "title": "Fermat's Last Theorem, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Fermat%27s_Last_Theorem"
+    }
+  ]
+}

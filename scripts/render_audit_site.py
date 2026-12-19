@@ -37,6 +37,7 @@ GIT_KEEP = (
     "GIT_COMMITTER_EMAIL",
 )
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
+PIN = re.compile(r"[0-9a-f]{64}", re.ASCII)
 GITHUB_REPO = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?"
 )
@@ -299,6 +300,77 @@ def _kernel_rows(doc: Doc, cid: str) -> list[list[str]]:
 
 def _comparators(doc: Doc) -> list[Doc]:
     return [_as_dict(item) for item in _as_list(doc.get("comparators"))]
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _statement_problem(name: str, value: object, pin: object) -> str | None:
+    """Why one `statements` entry fails R1, or None."""
+    if not isinstance(value, dict) or set(value) != {"text", "challenge_sha256"}:
+        return f"statements.{name} must be an object with keys text, challenge_sha256"
+    if not _text(value["text"]):
+        return f"statements.{name}.text must be a non-empty string"
+    if not (isinstance(pin, str) and PIN.fullmatch(pin)):
+        return f"audit.json has no valid challenge_sha256 for {name}"
+    if value["challenge_sha256"] != pin:
+        return f"statements.{name}.challenge_sha256 differs from audit.json's"
+    return None
+
+
+def _reference_problem(ref: object) -> str | None:
+    if not isinstance(ref, dict) or set(ref) != {"title", "url"}:
+        return "references entries must be objects with keys title, url"
+    if not _text(ref["title"]):
+        return "references title must be a non-empty string"
+    url = ref["url"]
+    if not (isinstance(url, str) and url.startswith("https://")):
+        return "references url must be a string starting https://"
+    return None
+
+
+def _site_problem(site: Doc, audit: Doc | None) -> str | None:
+    """Why `site` is not well-formed per R1 against the tip's `audit.json`, or None."""
+    required = {"title", "author", "statements"}
+    if not required <= set(site) or not set(site) <= required | {
+        "background",
+        "references",
+    }:
+        missing = sorted(required - set(site))
+        extra = sorted(set(site) - required - {"background", "references"})
+        return f"keys must be title, author, statements, background, references (missing {missing}, extra {extra})"
+    for key in ("title", "author", "background"):
+        if key in site and not _text(site[key]):
+            return f"{key} must be a non-empty string"
+    if audit is None:
+        return "audit.json is not readable"
+    pins = {c.get("name"): c.get("challenge_sha256") for c in _comparators(audit)}
+    statements = site["statements"]
+    if not isinstance(statements, dict) or set(statements) != set(pins):
+        return f"statements keys must equal the comparators {sorted(map(str, pins))}"
+    for name, value in statements.items():
+        problem = _statement_problem(name, value, pins[name])
+        if problem is not None:
+            return problem
+    if "references" not in site:
+        return None
+    refs = site["references"]
+    if not isinstance(refs, list) or not refs:
+        return "references must be a non-empty list"
+    return next((p for p in map(_reference_problem, refs) if p), None)
+
+
+def _site(family: str, reader: Reader) -> tuple[Doc | None, str | None]:
+    """The family's `site.json` at the tip and why it is unusable: (None, None) when absent."""
+    path = f"audits/{family}/site.json"
+    if reader.blob(path) is None:
+        return None, None
+    doc = reader.json(path)
+    if doc is None:
+        return None, "site.json is not a JSON object or not valid JSON"
+    problem = _site_problem(doc, reader.json(f"audits/{family}/audit.json"))
+    return (None, problem) if problem else (doc, None)
 
 
 def _attest_text(export: Doc) -> str:
@@ -606,12 +678,14 @@ def _finished(doc: Doc | None) -> bool:
 
 
 def _family_page(
-    family_dir: Path, out_dir: Path, reader: Reader
+    family_dir: Path, out_dir: Path, reader: Reader, site_problem: str | None = None
 ) -> tuple[str, Doc | None]:
     """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
     stamps, refused = _stamps(family_dir)
     sections = [_note(f"skipped run directory: {n}") for n in refused]
+    if site_problem is not None:
+        sections.append(_note(f"site.json not used: {site_problem}"))
     runs = family_dir / "runs"
     docs = {s: _read_results(runs / s) for s in stamps}
     main = next((s for s in stamps if _finished(docs[s])), None)
@@ -632,9 +706,11 @@ def _family_page(
 
 
 def _index_row(
-    family: str, stamp: str, latest: Doc | None, reader: Reader
+    family: str, stamp: str, latest: Doc | None, reader: Reader, title: str = ""
 ) -> list[str]:
     link = f'<a href="{esc(family)}/index.html">{esc(family)}</a>'
+    if title:
+        link += f" {esc(title)}"
     if latest is None:
         return [link, "no readable run", "", "", ""]
     verdict = esc(_verdict_label(latest.get("verdict")))
@@ -661,8 +737,10 @@ def render(audits_dir: Path, out: Path, reader: Reader) -> None:
     good, refused = _family_dirs(audits_dir)
     rows = []
     for family_dir in good:
-        stamp, latest = _family_page(family_dir, out / family_dir.name, reader)
-        rows.append(_index_row(family_dir.name, stamp, latest, reader))
+        note, problem = _site(family_dir.name, reader)
+        stamp, latest = _family_page(family_dir, out / family_dir.name, reader, problem)
+        title = str(note["title"]) if note else ""
+        rows.append(_index_row(family_dir.name, stamp, latest, reader, title))
     notes = [_note(f"skipped family directory: {n}") for n in refused]
     head = ["family", "verdict", "date", "machine", "total seconds"]
     body = _table(head, rows) + "".join(notes)

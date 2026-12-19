@@ -1786,6 +1786,236 @@ class RedactionTests(unittest.TestCase):
         self.assertNotIn(self.URL, err.getvalue())
 
 
+PIN_A, PIN_B = "a" * 64, "b" * 64
+SITE_AUDIT = {
+    "comparators": [
+        {"name": "Beal", "challenge_sha256": PIN_A},
+        {"name": "Flt", "challenge_sha256": PIN_B},
+    ]
+}
+
+
+def good_site() -> dict[str, Any]:
+    return {
+        "title": "A title",
+        "author": "An author",
+        "background": "Some background.",
+        "statements": {
+            "Beal": {"text": "Beal text.", "challenge_sha256": PIN_A},
+            "Flt": {"text": "Flt text.", "challenge_sha256": PIN_B},
+        },
+        "references": [{"title": "Ref", "url": "https://example.org/r"}],
+    }
+
+
+def site_reader(doc: Any, audit: Any = SITE_AUDIT) -> FakeReader:
+    path = f"audits/{FAMILY}/site.json"
+    return FakeReader(
+        blobs={path: "x"},
+        files={path: doc, f"audits/{FAMILY}/audit.json": audit},
+    )
+
+
+class WorkingTreeReader:
+    """Just enough of `Reader` over the working tree for the site.json check."""
+
+    def blob(self, path: str) -> str | None:
+        return "present" if (REPO_ROOT / path).is_file() else None
+
+    def json(self, path: str) -> dict[str, Any] | None:
+        loaded = json.loads((REPO_ROOT / path).read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else None
+
+
+class SiteJsonTests(unittest.TestCase):
+    def problem(self, doc: Any, audit: Any = SITE_AUDIT) -> str | None:
+        got, problem = site._site(FAMILY, site_reader(doc, audit))
+        self.assertEqual(got is None, problem is not None)
+        return str(problem) if problem is not None else None
+
+    def mutated(self, change: Any) -> str | None:
+        doc = good_site()
+        change(doc)
+        return self.problem(doc)
+
+    def test_well_formed_site_is_returned_without_problem(self) -> None:
+        got, problem = site._site(FAMILY, site_reader(good_site()))
+        self.assertEqual((got, problem), (good_site(), None))
+
+    def test_optional_keys_may_be_absent(self) -> None:
+        doc = good_site()
+        del doc["background"], doc["references"]
+        self.assertIsNone(self.problem(doc))
+
+    def test_absent_file_is_silent(self) -> None:
+        reader = FakeReader(blobs={}, files={})
+        self.assertEqual(site._site(FAMILY, reader), (None, None))
+
+    def test_unreadable_json_has_a_problem(self) -> None:
+        reader = FakeReader(blobs={f"audits/{FAMILY}/site.json": "x"}, files={})
+        got, problem = site._site(FAMILY, reader)
+        self.assertIsNone(got)
+        self.assertIn("not valid JSON", str(problem))
+
+    def test_missing_required_key(self) -> None:
+        for key in ("title", "author", "statements"):
+            with self.subTest(key=key):
+                self.assertIn(key, str(self.mutated(lambda d, k=key: d.pop(k))))
+
+    def test_extra_key(self) -> None:
+        self.assertIn("extra", str(self.mutated(lambda d: d.update(extra=1))))
+
+    def test_empty_or_non_string_text_fields(self) -> None:
+        for key in ("title", "author", "background"):
+            for bad in ("", 5):
+                with self.subTest(key=key, bad=bad):
+                    got = self.mutated(lambda d, k=key, b=bad: d.update({k: b}))
+                    self.assertIn(key, str(got))
+
+    def test_statements_keys_must_equal_comparators(self) -> None:
+        self.assertIn(
+            "statements", str(self.mutated(lambda d: d["statements"].pop("Flt")))
+        )
+        extra = self.mutated(
+            lambda d: d["statements"].update(Z={"text": "t", "challenge_sha256": PIN_A})
+        )
+        self.assertIn("statements", str(extra))
+
+    def test_statements_must_be_an_object(self) -> None:
+        self.assertIn(
+            "statements", str(self.mutated(lambda d: d.update(statements=[])))
+        )
+
+    def test_statement_shape(self) -> None:
+        cases = {
+            "extra key": lambda d: d["statements"]["Beal"].update(x=1),
+            "no text": lambda d: d["statements"]["Beal"].pop("text"),
+            "empty text": lambda d: d["statements"]["Beal"].update(text=""),
+            "no pin": lambda d: d["statements"]["Beal"].pop("challenge_sha256"),
+            "short pin": lambda d: d["statements"]["Beal"].update(
+                challenge_sha256="ab"
+            ),
+            "upper-case pin": lambda d: d["statements"]["Beal"].update(
+                challenge_sha256="A" * 64
+            ),
+            "non-hex pin": lambda d: d["statements"]["Beal"].update(
+                challenge_sha256="g" * 64
+            ),
+            "wrong pin": lambda d: d["statements"]["Beal"].update(
+                challenge_sha256="c" * 64
+            ),
+            "not an object": lambda d: d["statements"].update(Beal="text"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.assertIn("Beal", str(self.mutated(change)))
+
+    def test_pin_is_compared_with_the_audit_json_pin(self) -> None:
+        audit = {"comparators": [{"name": "Beal", "challenge_sha256": PIN_B}]}
+        doc = good_site()
+        del doc["statements"]["Flt"]
+        self.assertIn("challenge_sha256", str(self.problem(doc, audit)))
+
+    def test_missing_audit_json_is_a_problem(self) -> None:
+        self.assertIn("audit.json", str(self.problem(good_site(), None)))
+
+    def test_references_shape(self) -> None:
+        cases = {
+            "empty": lambda d: d.update(references=[]),
+            "not a list": lambda d: d.update(references={}),
+            "not an object": lambda d: d.update(references=["x"]),
+            "extra key": lambda d: d["references"][0].update(x=1),
+            "no title": lambda d: d["references"][0].pop("title"),
+            "empty title": lambda d: d["references"][0].update(title=""),
+            "no url": lambda d: d["references"][0].pop("url"),
+            "http": lambda d: d["references"][0].update(url="http://example.org/"),
+            "javascript": lambda d: d["references"][0].update(
+                url="javascript:alert(1)"
+            ),
+            "non-string url": lambda d: d["references"][0].update(url=5),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.assertIn("references", str(self.mutated(change)))
+
+
+class SiteJsonGitTests(unittest.TestCase):
+    def reader_for(self, text: str) -> Any:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name) / "home"
+        home.mkdir()
+        repo = Path(tmp.name) / "repo"
+        repo.mkdir()
+        run_git(repo, home, "init", "-q", "-b", "master")
+        (repo / "audits" / FAMILY).mkdir(parents=True)
+        (repo / "audits" / FAMILY / "site.json").write_text(text, encoding="utf-8")
+        (repo / "audits" / FAMILY / "audit.json").write_text(
+            json.dumps(SITE_AUDIT), encoding="utf-8"
+        )
+        run_git(repo, home, "add", "audits")
+        run_git(
+            repo, home, "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+            "commit", "-q", "-m", "seed",
+        )  # fmt: skip
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            return site.GitReader(repo, "origin", "HEAD"), home
+
+    def test_invalid_json_and_top_level_array_have_a_problem(self) -> None:
+        for text in ("{not json", "[1, 2]"):
+            with self.subTest(text=text):
+                reader, home = self.reader_for(text)
+                with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                    got, problem = site._site(FAMILY, reader)
+                self.assertIsNone(got)
+                self.assertIn("not valid JSON", str(problem))
+
+    def test_well_formed_file_through_git(self) -> None:
+        reader, home = self.reader_for(json.dumps(good_site()))
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.assertEqual(site._site(FAMILY, reader), (good_site(), None))
+
+
+class SiteRenderTests(unittest.TestCase):
+    def render_family(self, doc: Any) -> tuple[str, str]:
+        index, family, _ = render_one(results(), reader=site_reader(doc))
+        return index, family
+
+    def test_index_row_shows_title_after_the_link(self) -> None:
+        doc = good_site()
+        doc["title"] = XSS
+        index, _ = self.render_family(doc)
+        link = f'<a href="{FAMILY}/index.html">{FAMILY}</a>'
+        self.assertIn(f"{link} {html.escape(XSS)}", index)
+        self.assertNotIn(XSS, index)
+
+    def test_malformed_site_keeps_the_page_and_adds_a_note(self) -> None:
+        doc = good_site()
+        doc["author"] = ""
+        index, family = self.render_family(doc)
+        self.assertIn("site.json not used: ", family)
+        self.assertIn("author", family)
+        self.assertNotIn("A title", index)
+
+    def test_absent_site_has_no_note(self) -> None:
+        _, family, _ = render_one(results())
+        self.assertNotIn("site.json", family)
+
+
+class CommittedSiteJsonTests(unittest.TestCase):
+    def test_every_committed_site_json_is_well_formed(self) -> None:
+        reader = WorkingTreeReader()
+        checked = []
+        for path in sorted((REPO_ROOT / "audits").glob("*/site.json")):
+            family = path.parent.name
+            got, problem = site._site(family, reader)
+            with self.subTest(family):
+                self.assertIsNone(problem)
+                self.assertIsNotNone(got)
+            checked.append(path.relative_to(REPO_ROOT).as_posix())
+        self.assertIn("audits/beal-385/site.json", checked)
+
+
 class MainTests(unittest.TestCase):
     def render_args(self, root: Path, *extra: str) -> list[str]:
         return [

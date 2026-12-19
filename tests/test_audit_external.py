@@ -6772,6 +6772,8 @@ class RunnerCase(unittest.TestCase):
         patches.append(
             mock.patch.object(audit_external, "_last_pass", return_value=None)
         )
+        self.attest = mock.Mock(return_value=None)
+        patches.append(mock.patch.object(audit_external, "attest_sources", self.attest))
         for name in (
             "s0",
             *(
@@ -7383,6 +7385,40 @@ class PrerequisiteTests(RunnerCase):
             self.assertIn(cid, by_id)
         self.assertNotIn("C16", self.calls)
         self.assertEqual(by_id["C16"]["reason"], "prerequisite C11 did not pass")
+
+    def test_a_failed_attestation_gives_c15_c16_c17_the_same_r10_reason(self) -> None:
+        reason = "source toolchain leanprover/lean4:v4.34.1: differs from its manifest"
+        self.attest.return_value = reason
+        rc, _ = self.main()
+        for cid in ("C15", "C16", "C17"):
+            self.assertNotIn(cid, self.calls)
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        for cid in ("C15", "C16", "C17"):
+            with self.subTest(cid=cid):
+                self.assertEqual(by_id[cid]["status"], "error")
+                self.assertEqual(by_id[cid]["reason"], reason)
+        self.assertEqual((rc, self.results()["verdict"]), (3, "error"))
+        self.assertIn("C13", self.calls)
+
+    def test_a_c16_failure_other_than_attestation_leaves_c17_a_prerequisite_error(
+        self,
+    ) -> None:
+        self.statuses["C16"] = "error"
+        self.main()
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        self.assertEqual(by_id["C17"]["reason"], "prerequisite C16 did not pass")
+
+    def test_an_errored_source_check_makes_the_run_error_and_c13_still_runs(
+        self,
+    ) -> None:
+        for cid in ("C15", "C17"):
+            with self.subTest(cid=cid):
+                self.calls.clear()
+                self.statuses = {cid: "error"}
+                shutil.rmtree(self.cache, ignore_errors=True)
+                rc, _ = self.main()
+                self.assertEqual((rc, self.results()["verdict"]), (3, "error"))
+                self.assertIn("C13", self.calls)
 
     def test_c13_needs_c11(self) -> None:
         self.statuses["C11"] = "fail"

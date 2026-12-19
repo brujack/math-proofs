@@ -3881,6 +3881,7 @@ PREREQUISITES = {
     "C17": ("C3", "C11", "C16"),
     "C13": ("C3", "C5", "C11"),
 }
+SOURCE_CHECKS = ("C15", "C16", "C17")
 STOP_ON_NOT_PASS = ("S0", "C1", "C2")
 EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3}
 SIX_HOURS = 6 * 3600.0
@@ -4284,8 +4285,7 @@ def _unmet(ctx: Ctx, check_id: str) -> list[str]:
     return [need for need in PREREQUISITES.get(check_id, ()) if need not in passed]
 
 
-def _not_run(check_id: str, unmet: list[str]) -> CheckResult:
-    reason = f"prerequisite {', '.join(unmet)} did not pass"
+def _not_run(check_id: str, reason: str) -> CheckResult:
     return CheckResult(
         id=check_id,
         name=f"{check_id} not run",
@@ -4300,9 +4300,15 @@ def _not_run(check_id: str, unmet: list[str]) -> CheckResult:
 
 
 def _run_one(ctx: Ctx, cid: str) -> CheckResult:
+    if cid in SOURCE_CHECKS:
+        # R10: an attestation failure is every source check's reason, ahead of C17's
+        # `prerequisite C16 did not pass`
+        attestation = attest_sources(ctx)
+        if attestation is not None:
+            return _not_run(cid, attestation)
     unmet = _unmet(ctx, cid)
     if unmet:
-        return _not_run(cid, unmet)
+        return _not_run(cid, f"prerequisite {', '.join(unmet)} did not pass")
     ctx.deadline = time.monotonic() + timeout_for(ctx, cid)
     return _check_function(cid)(ctx)
 

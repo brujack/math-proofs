@@ -1017,6 +1017,7 @@ class C17Tests(SourceCheckCase):
         self.write_release()
         self.cmp_text = COMPARATOR_OK.format(n=DECLARATIONS)
         self.cmp_rc = 0
+        self.labels: list[str] = []
         self.pin_configs()
         self.ctx.solution_stats = {
             c.name: audit_external.ExportStats(
@@ -1057,6 +1058,7 @@ class C17Tests(SourceCheckCase):
                 label=label,
             )
         self.calls.append((cmd, sandbox, cwd_inside))
+        self.labels.append(label)
         return audit_external.Proc(
             rc=self.cmp_rc,
             out=self.cmp_text,
@@ -1097,6 +1099,10 @@ class C17Tests(SourceCheckCase):
             self.assertEqual(sandbox.writable, ())
             self.assertFalse(sandbox.tunables)
             self.assertFalse(sandbox.bind_elan)
+
+    def test_step_labels_are_c17_not_c12(self) -> None:
+        self.run_c17()
+        self.assertEqual(self.labels, ["c17cmp0", "c17cmp1"])
 
     def test_every_external_kernel_is_a_source_tree_path(self) -> None:
         self.run_c17()

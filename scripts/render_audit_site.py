@@ -120,7 +120,7 @@ def esc(value: object) -> str:
 
 
 def _prose(text: str) -> str:
-    """Escape the renderer's own prose, then turn each backtick pair into a `<code>` span."""
+    """Escape renderer prose or a reviewed statement note, then turn each backtick pair into a `<code>` span."""
     return re.sub(r"`([^`]*)`", r"<code>\1</code>", esc(text))
 
 

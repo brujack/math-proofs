@@ -1944,6 +1944,10 @@ class SiteJsonTests(unittest.TestCase):
                 lambda d: d["statements"].update(Beal="text"),
                 "must be an object with keys",
             ),
+            "a list holding the key names": (
+                lambda d: d["statements"].update(Beal=["text", "challenge_sha256"]),
+                "must be an object with keys",
+            ),
         }
         for name, (change, want) in cases.items():
             with self.subTest(name):
@@ -2307,8 +2311,9 @@ class NoteTheoremHeadingTests(unittest.TestCase):
         doc = good_site()
         doc["statements"]["Beal"]["heading"] = "Beal's heading"
         page = note_page(site_doc=doc)
-        self.assertIn("<h2>Beal&#x27;s heading</h2>", page)
+        self.assertEqual(page.count("<h2>Beal&#x27;s heading</h2>"), 1)
         self.assertNotIn("<h2>Beal</h2>", page)
+        self.assertIn("<h2>Flt</h2>", page)
 
     def test_comparator_name_is_the_heading_without_one(self) -> None:
         page = note_page()
@@ -2344,6 +2349,11 @@ class NoteTheoremHeadingTests(unittest.TestCase):
         self.assertIn("C1 did not pass", hidden)
         self.assertNotIn("Hidden note.", hidden)
 
+    def test_no_note_renders_no_empty_paragraph(self) -> None:
+        page = note_page()
+        self.assertIn("<p>Beal text.</p>", page)
+        self.assertNotIn("<p></p>", page)
+
     def test_no_source_sentence_for_a_comparator_without_an_entry(self) -> None:
         page = note_page()
         self.assertEqual(page.count(NO_SOURCE_SENTENCE), 1)
@@ -2356,6 +2366,11 @@ class NoteTheoremHeadingTests(unittest.TestCase):
         self,
     ) -> None:
         bare = {**NOTE_AUDIT, "statement_sources": []}
+        page = note_page(recorded_audit=bare)
+        self.assertEqual(page.count(NO_SOURCE_SENTENCE), 2)
+
+    def test_no_source_sentence_when_the_key_is_absent(self) -> None:
+        bare = {k: v for k, v in NOTE_AUDIT.items() if k != "statement_sources"}
         page = note_page(recorded_audit=bare)
         self.assertEqual(page.count(NO_SOURCE_SENTENCE), 2)
 

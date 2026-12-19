@@ -2058,6 +2058,309 @@ class SiteRenderTests(unittest.TestCase):
         self.assertNotIn("site.json", family)
 
 
+SITE_REL = f"audits/{FAMILY}/site.json"
+SRC_REPO = "https://github.com/o/n"
+NOTE_SHA = "a" * 40
+GATE_NOTE = (
+    "The verification note is shown only for a recorded run whose inputs are reviewed."
+)
+SORRY = (
+    "(the proof is left as <code>sorry</code> in the challenge file by design; "
+    "the audit checks the separate proof)"
+)
+NOTE_AUDIT = {
+    **CONFIG,
+    "subdir": "proof",
+    "comparators": [
+        {
+            "name": "Beal",
+            "targets": "audits/beal-385/Beal.targets.txt",
+            "challenge": "challenge/Beal.lean",
+            "challenge_sha256": PIN_A,
+        },
+        {"name": "Flt", "challenge": "challenge/Flt.lean", "challenge_sha256": PIN_B},
+    ],
+    "statement_sources": [
+        {
+            "repo": SRC_REPO,
+            "commit": "f" * 40,
+            "path": "a/B.lean",
+            "comparator": "Beal",
+            "definitions": ["x", "y", "z"],
+        }
+    ],
+}
+
+
+def note_doc(**statuses: str) -> dict[str, Any]:
+    """A reviewed-shaped run with C1, C7, C11 and C14 (status `pass` unless overridden)."""
+    base = {"C1": "pass", "C7": "pass", "C11": "pass", "C14": "pass"}
+    base.update(statuses)
+    doc = results(repo="https://github.com/org/proj.git", sha=NOTE_SHA)
+    doc["checks"] += [check(cid, status) for cid, status in base.items() if status]
+    doc["checks"].append(check("C6", "pass"))
+    entry = {**C14_ENTRY, "repo": SRC_REPO}
+    for item in doc["checks"]:
+        if item["id"] == "C14":
+            item["sources"] = [entry]
+    return doc
+
+
+def note_reader(
+    audit: Any = NOTE_AUDIT, site_doc: Any = None, recorded_audit: Any = None
+) -> FakeReader:
+    """A tip reader holding `site.json`; its recording commit holds `recorded_audit`."""
+    files = {
+        CONFIG_REL: audit,
+        "audits/tools.json": TOOLS,
+        SITE_REL: good_site() if site_doc is None else site_doc,
+    }
+    tip = FakeReader(blobs={**INPUTS, SITE_REL: "x"}, files=files)
+    rec_files = {**files, CONFIG_REL: recorded_audit or audit}
+    rec = FakeReader(blobs={**INPUTS, SITE_REL: "x"}, files=rec_files)
+    tip.records = {results_rel(): rec}
+    return tip
+
+
+def note_page(doc: dict[str, Any] | None = None, **kwargs: Any) -> str:
+    reader = note_reader(**kwargs)
+    return render_one(note_doc() if doc is None else doc, reader=reader)[1]
+
+
+class NoteSubjectTests(unittest.TestCase):
+    def test_h1_title_and_linked_subject(self) -> None:
+        page = note_page()
+        self.assertIn("<h1>A title</h1>", page)
+        self.assertNotIn(f"<h1>{FAMILY}</h1>", page)
+        base = "https://github.com/org/proj"
+        self.assertIn(
+            f"An independent audit of An author's Lean proof in "
+            f'<a href="{base}">{base}</a>, at commit '
+            f'<a href="{base}/commit/{NOTE_SHA}">aaaaaaa</a>',
+            page,
+        )
+        self.assertIn("Some background.", page)
+
+    def test_other_repo_changes_the_link(self) -> None:
+        doc = note_doc()
+        doc["repo"] = "https://github.com/other/thing"
+        page = note_page(doc)
+        self.assertIn('href="https://github.com/other/thing/commit/', page)
+        self.assertNotIn("org/proj", page)
+
+    def test_markup_in_title_and_author_is_escaped(self) -> None:
+        site_doc = good_site()
+        site_doc["title"] = site_doc["author"] = XSS
+        page = note_page(site_doc=site_doc)
+        self.assertNotIn(XSS, page)
+        self.assertIn(f"<h1>{esc_text(XSS)}</h1>", page)
+        self.assertIn(f"audit of {esc_text(XSS)}", page)
+
+    def test_non_github_repo_has_no_links(self) -> None:
+        doc = note_doc()
+        doc["repo"] = "https://gitlab.com/org/proj.git"
+        page = note_page(doc)
+        self.assertIn("<h1>A title</h1>", page)
+        self.assertIn("in https://gitlab.com/org/proj, at commit aaaaaaa</p>", page)
+        self.assertNotIn("gitlab.com/org/proj/commit", page)
+
+    def test_short_or_uppercase_sha_has_no_links(self) -> None:
+        for sha in ("a" * 39, "A" * 40):
+            doc = note_doc()
+            doc["sha"] = sha
+            page = note_page(doc)
+            self.assertIn("<h1>A title</h1>", page)
+            self.assertIn(f"https://github.com/org/proj, at commit {sha[:7]}</p>", page)
+            self.assertNotIn('href="https://github.com/org/proj"', page)
+
+    def test_no_background_no_paragraph(self) -> None:
+        site_doc = good_site()
+        del site_doc["background"]
+        page = note_page(site_doc=site_doc)
+        self.assertIn("<h1>A title</h1>", page)
+        self.assertNotIn("Some background.", page)
+
+    def test_background_markup_is_escaped(self) -> None:
+        site_doc = good_site()
+        site_doc["background"] = XSS
+        page = note_page(site_doc=site_doc)
+        self.assertIn(f"<p>{esc_text(XSS)}</p>", page)
+        self.assertNotIn(XSS, page)
+
+
+class NoteGateTests(unittest.TestCase):
+    def check_gated(self, page: str) -> None:
+        self.assertIn(GATE_NOTE, page)
+        self.assertNotIn("An independent audit of", page)
+        self.assertIn(f"<h1>{FAMILY}</h1>", page)
+        self.assertIn("<table>", page)
+
+    def test_no_recording_commit_gives_todays_page(self) -> None:
+        reader = note_reader()
+        reader.records = {}
+        self.check_gated(render_one(note_doc(), reader=reader)[1])
+
+    def test_unreviewed_inputs_give_todays_page(self) -> None:
+        reader = note_reader()
+        assert reader.records is not None
+        reader.records[results_rel()].blobs = {**INPUTS, **MOVED}
+        page = render_one(note_doc(), reader=reader)[1]
+        self.check_gated(page)
+        self.assertIn("inputs not reviewed", page)
+
+    def test_reviewed_run_has_no_gate_note(self) -> None:
+        page = note_page()
+        self.assertNotIn(GATE_NOTE, page)
+        self.assertIn("An independent audit of", page)
+
+    def test_no_site_json_has_no_gate_note(self) -> None:
+        page = render_one(note_doc())[1]
+        self.assertNotIn(GATE_NOTE, page)
+        self.assertNotIn("An independent audit of", page)
+
+    def test_note_sits_above_the_run_section(self) -> None:
+        page = note_page()
+        self.assertLess(page.index("An independent audit of"), page.index("<h3>"))
+
+
+class NoteTheoremTests(unittest.TestCase):
+    def test_statement_names_and_lean_link_per_comparator(self) -> None:
+        page = note_page()
+        self.assertIn("<p>Beal text.</p>", page)
+        self.assertIn("<p>Flt text.</p>", page)
+        self.assertIn("<p>Beal.main</p>", page)
+        self.assertLess(page.index("Beal text."), page.index("Flt text."))
+        base = f"https://github.com/org/proj/blob/{NOTE_SHA}"
+        self.assertIn(
+            f'<a href="{base}/proof/challenge/Beal.lean">Lean statement</a> {SORRY}',
+            page,
+        )
+
+    def test_empty_subdir_drops_the_segment(self) -> None:
+        audit = {**NOTE_AUDIT, "subdir": ""}
+        page = note_page(audit=audit)
+        self.assertIn("Beal text.", page)
+        self.assertIn(f"/blob/{NOTE_SHA}/challenge/Beal.lean", page)
+        self.assertNotIn("//challenge", page)
+
+    def test_dotdot_challenge_path_gives_no_lean_link(self) -> None:
+        cmps = [dict(c) for c in NOTE_AUDIT["comparators"]]
+        cmps[0]["challenge"] = "../x/Beal.lean"
+        page = note_page(audit={**NOTE_AUDIT, "comparators": cmps})
+        self.assertIn("Beal text.", page)
+        self.assertNotIn("Lean statement</a> " + SORRY + "</p>\n<p>Flt", page)
+        self.assertEqual(page.count("Lean statement</a>"), 1)
+        self.assertIn("challenge/Flt.lean", page)
+
+    def test_independent_source_link_for_the_mapped_comparator_only(self) -> None:
+        page = note_page()
+        link = f'<a href="{C14_URL}">independent statement source</a>'
+        self.assertIn(link, page)
+        self.assertIn("(committed 2025-08-29)", page)
+        self.assertEqual(page.count("independent statement source</a>"), 1)
+        self.assertLess(
+            page.index("independent statement source"), page.index("Flt text.")
+        )
+
+    def test_c14_fail_or_error_has_no_source_link_or_sentence(self) -> None:
+        for status in ("fail", "error"):
+            page = note_page(note_doc(C14=status))
+            self.assertIn("Beal text.", page)
+            self.assertNotIn("independent statement source", page)
+            self.assertNotIn("(C14)", page)
+
+    def test_c14_source_not_matching_the_configured_one_is_not_linked(self) -> None:
+        doc = note_doc()
+        for item in doc["checks"]:
+            if item["id"] == "C14":
+                item["sources"][0]["path"] = "other/B.lean"
+        page = note_page(doc)
+        self.assertIn("Beal text.", page)
+        self.assertNotIn("independent statement source", page)
+
+    def test_c1_not_pass_shows_its_own_sentence(self) -> None:
+        page = note_page(note_doc(C1="fail"))
+        self.assertIn(
+            "C1 did not pass, so the plain-language statement is not shown.", page
+        )
+        self.assertNotIn("Beal text.", page)
+        self.assertNotIn("different version", page)
+        self.assertIn("Beal.main", page)
+
+    def test_missing_statement_shows_its_own_sentence(self) -> None:
+        site_doc = good_site()
+        del site_doc["statements"]["Beal"]
+        reader = note_reader(site_doc=site_doc)
+        reader.files[CONFIG_REL] = {
+            **NOTE_AUDIT,
+            "comparators": NOTE_AUDIT["comparators"][1:],
+        }
+        page = render_one(note_doc(), reader=reader)[1]
+        self.assertIn(
+            "No plain-language statement is recorded for this challenge.", page
+        )
+        self.assertIn("Flt text.", page)
+        self.assertNotIn("Beal text.", page)
+
+    def test_pin_mismatch_at_the_recording_commit(self) -> None:
+        cmps = [dict(c) for c in NOTE_AUDIT["comparators"]]
+        cmps[0]["challenge_sha256"] = "c" * 64
+        page = note_page(recorded_audit={**NOTE_AUDIT, "comparators": cmps})
+        self.assertIn(
+            "The plain-language statement was reviewed for a different version of this challenge.",
+            page,
+        )
+        self.assertNotIn("Beal text.", page)
+        self.assertIn("Flt text.", page)
+
+    def test_no_lean_text_in_the_note(self) -> None:
+        page = note_page()
+        head = page[: page.index("<h3>")]
+        self.assertIn("<h1>A title</h1>", head)
+        self.assertNotIn(":= by", head)
+        self.assertNotIn("theorem ", head)
+
+
+class NoteVerdictTests(unittest.TestCase):
+    AXIOMS = (
+        "The proof uses no axiom beyond Lean&#x27;s three standard axioms, propext, "
+        "Classical.choice and Quot.sound: its export declares no other (C11), the "
+        "comparator configuration permits no other (C1), and Lean&#x27;s own axiom report "
+        "agrees (C7)."
+    )
+
+    def test_count_excludes_c6_and_shows_date(self) -> None:
+        doc = note_doc(C7="fail")
+        page = note_page(doc)
+        total = len(doc["checks"]) - 1
+        self.assertIn(f"<p>{total - 1} of {total} checks passed (2026-12-17)</p>", page)
+
+    def test_axiom_sentence_present_when_all_pass(self) -> None:
+        self.assertIn(self.AXIOMS, note_page())
+
+    def test_axiom_sentence_absent_for_each_failing_check(self) -> None:
+        for cid in ("C1", "C11", "C7"):
+            for status in ("fail", "error", ""):
+                page = note_page(note_doc(**{cid: status}))
+                self.assertIn("checks passed", page)
+                self.assertNotIn("three standard axioms", page)
+
+    def test_c14_sentence_names_comparator_and_count(self) -> None:
+        page = note_page()
+        self.assertIn(
+            "<p>The Beal statement text of 3 declarations is identical to those in "
+            f"a/B.lean in {SRC_REPO}, committed 2025-08-29, before the audited commit "
+            "(2026-01-01) (C14).</p>",
+            page,
+        )
+
+    def test_c14_sentence_absent_without_a_pass_even_with_sources(self) -> None:
+        for status in ("fail", "error"):
+            page = note_page(note_doc(C14=status))
+            self.assertIn("checks passed", page)
+            self.assertNotIn("statement text of", page)
+
+
 class CommittedSiteJsonTests(unittest.TestCase):
     def test_every_committed_site_json_is_well_formed(self) -> None:
         reader = WorkingTreeReader()

@@ -703,18 +703,180 @@ def _finished(doc: Doc | None) -> bool:
     return doc is not None and doc.get("verdict") in FINISHED
 
 
+NOTE_GATE = (
+    "The verification note is shown only for a recorded run whose inputs are reviewed."
+)
+STATEMENT_NOT_SHOWN = {
+    "c1": "C1 did not pass, so the plain-language statement is not shown.",
+    "missing": "No plain-language statement is recorded for this challenge.",
+    "pin": "The plain-language statement was reviewed for a different version of this challenge.",
+}
+SORRY_CLAUSE = "(the proof is left as `sorry` in the challenge file by design; the audit checks the separate proof)"
+AXIOM_SENTENCE = (
+    "The proof uses no axiom beyond Lean's three standard axioms, propext, "
+    "Classical.choice and Quot.sound: its export declares no other (C11), the "
+    "comparator configuration permits no other (C1), and Lean's own axiom report "
+    "agrees (C7)."
+)
+
+
+def _link(url: str, text: str) -> str:
+    return f'<a href="{esc(url)}">{esc(text)}</a>'
+
+
+def _subject(site_doc: Doc, doc: Doc) -> str:
+    """R4: the sentence naming author, repository and commit; links only for a validated pair."""
+    repo, sha = str(doc.get("repo")), str(doc.get("sha"))
+    found = GITHUB_REPO.fullmatch(repo)
+    base = repo.removesuffix(".git")
+    short = sha[:7]
+    if found is not None and BLOB.fullmatch(sha):
+        base = f"https://github.com/{found[1]}/{found[2]}"
+        repo_html = _link(base, base)
+        short_html = _link(f"{base}/commit/{sha}", short)
+    else:
+        repo_html, short_html = esc(base), esc(short)
+    return (
+        f"<p>An independent audit of {esc(site_doc['author'])}'s Lean proof in "
+        f"{repo_html}, at commit {short_html}</p>\n"
+    )
+
+
+def _statement_html(name: str, site_doc: Doc, doc: Doc, audit_pin: object) -> str:
+    """R5: the plain-language statement, or the sentence saying why it is not shown."""
+    statement = _as_dict(site_doc.get("statements")).get(name)
+    if _status(doc, "C1") != "pass":
+        return _note(STATEMENT_NOT_SHOWN["c1"])
+    if not isinstance(statement, dict):
+        return _note(STATEMENT_NOT_SHOWN["missing"])
+    if statement.get("challenge_sha256") != audit_pin:
+        return _note(STATEMENT_NOT_SHOWN["pin"])
+    return f"<p>{esc(statement.get('text'))}</p>\n"
+
+
+def _lean_link(doc: Doc, audit: Doc, cmp_cfg: Doc) -> str:
+    """The "Lean statement" link to the challenge file at the audited commit, or nothing."""
+    subdir, challenge = audit.get("subdir"), cmp_cfg.get("challenge")
+    parts = [p for p in (subdir, challenge) if isinstance(p, str) and p]
+    url = _source_url(
+        {"repo": doc.get("repo"), "commit": doc.get("sha"), "path": "/".join(parts)}
+    )
+    if url is None or not isinstance(challenge, str) or not challenge:
+        return ""
+    return f"<p>{_link(url, 'Lean statement')} {_prose(SORRY_CLAUSE)}</p>\n"
+
+
+def _c14_pairs(doc: Doc, audit: Doc) -> list[tuple[Doc, Doc]]:
+    """Each configured statement source with its recorded entry, only when C14 passed.
+
+    The pair is mapped by index and kept only when repo, commit and path agree.
+    """
+    if _status(doc, "C14") != "pass":
+        return []
+    check = next(c for c in _checks(doc) if c.get("id") == "C14")
+    recorded = _as_list(check.get("sources"))
+    pairs = []
+    for i, cfg in enumerate(_as_list(audit.get("statement_sources"))):
+        entry = _as_dict(recorded[i]) if i < len(recorded) else {}
+        cfg = _as_dict(cfg)
+        if all(entry.get(k) == cfg.get(k) for k in ("repo", "commit", "path")):
+            pairs.append((cfg, entry))
+    return pairs
+
+
+def _source_link(entry: Doc) -> str:
+    url = _source_url(entry)
+    if url is None:
+        return ""
+    return f"<p>{_link(url, 'independent statement source')} (committed {esc(entry.get('committed'))})</p>\n"
+
+
+def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc) -> str:
+    """R5: one block per comparator of the run, in the run's order."""
+    configured = {
+        c.get("name"): c for c in map(_as_dict, _as_list(audit.get("comparators")))
+    }
+    pairs = _c14_pairs(doc, audit)
+    out = []
+    for cmp in _comparators(doc):
+        name = str(cmp.get("name"))
+        cfg = configured.get(name, {})
+        names = ", ".join(str(t) for t in _as_list(cmp.get("theorem_names")))
+        out.append(f"<h2>{esc(name)}</h2>\n")
+        out.append(_statement_html(name, site_doc, doc, cfg.get("challenge_sha256")))
+        out.append(f"<p>{esc(names)}</p>\n")
+        out.append(_lean_link(doc, audit, cfg))
+        out.extend(_source_link(e) for c, e in pairs if c.get("comparator") == name)
+    return "".join(out)
+
+
+def _source_sentence(cfg: Doc, entry: Doc) -> str:
+    return (
+        f"<p>The {esc(cfg.get('comparator'))} statement text of "
+        f"{len(_as_list(cfg.get('definitions')))} declarations is identical to those in "
+        f"{esc(entry.get('path'))} in {esc(entry.get('repo'))}, committed "
+        f"{esc(entry.get('committed'))}, before the audited commit "
+        f"({esc(entry.get('audited_committed'))}) (C14).</p>\n"
+    )
+
+
+def _verdict_html(doc: Doc, audit: Doc) -> str:
+    """R6: the count line, the axiom sentence and one sentence per mapped statement source."""
+    counted = [c for c in _checks(doc) if c.get("id") != "C6"]
+    passed = sum(1 for c in counted if c.get("status") == "pass")
+    date = str(doc.get("finished"))[:10]
+    out = [f"<p>{passed} of {len(counted)} checks passed ({esc(date)})</p>\n"]
+    if all(_status(doc, cid) == "pass" for cid in ("C1", "C11", "C7")):
+        out.append(f"<p>{esc(AXIOM_SENTENCE)}</p>\n")
+    out.extend(_source_sentence(c, e) for c, e in _c14_pairs(doc, audit))
+    return "".join(out)
+
+
+def _verification_note(
+    site_doc: Doc, family: str, stamp: str, doc: Doc, reader: Reader
+) -> str | None:
+    """R3 to R6: the note for a reviewed latest full run; None when the run is not reviewed."""
+    recorded = reader.recorded(f"{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json")
+    if recorded is None or not _inputs_reviewed(doc, family, recorded):
+        return None
+    audit = _as_dict(recorded.json(f"audits/{family}/audit.json"))
+    background = site_doc.get("background")
+    return (
+        _subject(site_doc, doc)
+        + (f"<p>{esc(background)}</p>\n" if background else "")
+        + _theorem_html(site_doc, doc, audit)
+        + _verdict_html(doc, audit)
+    )
+
+
 def _family_page(
-    family_dir: Path, out_dir: Path, reader: Reader, site_problem: str | None = None
+    family_dir: Path,
+    out_dir: Path,
+    reader: Reader,
+    site: tuple[Doc | None, str | None] = (None, None),
 ) -> tuple[str, Doc | None]:
     """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
     stamps, refused = _stamps(family_dir)
     sections = [_note(f"skipped run directory: {n}") for n in refused]
+    site_doc, site_problem = site
     if site_problem is not None:
         sections.append(_note(f"site.json not used: {site_problem}"))
     runs = family_dir / "runs"
     docs = {s: _read_results(runs / s) for s in stamps}
     main = next((s for s in stamps if _finished(docs[s])), None)
+    title = family_dir.name
+    if site_doc is not None:
+        shown = None
+        if main is not None:
+            shown = _verification_note(
+                site_doc, family_dir.name, main, _as_dict(docs[main]), reader
+            )
+        if shown is None:
+            sections.append(_note(NOTE_GATE))
+        else:
+            sections.append(shown)
+            title = str(site_doc["title"])
     if main is not None:
         sections.append(_run_section(runs / main, main, out_dir, reader))
     others = [_run_section(runs / s, s, out_dir, reader) for s in stamps if s != main]
@@ -724,7 +886,7 @@ def _family_page(
             + "".join(others)
             + "</details>\n"
         )
-    page = _page(family_dir.name, "".join(sections))
+    page = _page(title, "".join(sections))
     (out_dir / "index.html").write_text(page, encoding="utf-8")
     if not stamps:
         return "", None
@@ -764,7 +926,8 @@ def render(audits_dir: Path, out: Path, reader: Reader) -> None:
     rows = []
     for family_dir in good:
         site_doc, problem = _site(family_dir.name, reader)
-        stamp, latest = _family_page(family_dir, out / family_dir.name, reader, problem)
+        out_dir = out / family_dir.name
+        stamp, latest = _family_page(family_dir, out_dir, reader, (site_doc, problem))
         title = str(site_doc["title"]) if site_doc else ""
         rows.append(_index_row(family_dir.name, stamp, latest, reader, title))
     notes = [_note(f"skipped family directory: {n}") for n in refused]

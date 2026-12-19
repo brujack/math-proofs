@@ -1234,6 +1234,53 @@ class PublishTests(unittest.TestCase):
         self.git("push", "-q", "origin", "master")
         return old
 
+    def commit_file(self, rel: str, text: str, *, push: bool = True) -> str:
+        """Write `rel`, commit it (and push to origin master); return the commit."""
+        (self.repo / rel).write_text(text, "utf-8")
+        self.git("add", rel)
+        self.git(
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            f"change {rel}",
+        )
+        if push:
+            self.git("push", "-q", "origin", "master")
+        return self.git("rev-parse", "HEAD")
+
+    def results_path(self) -> str:
+        return f"docs/audits/{FAMILY}/runs/{STAMP}/results.json"
+
+    def test_recorded_reader_reads_json_at_the_recording_commit(self) -> None:
+        self.commit_file(CONFIG_REL, json.dumps({"comparators": []}))
+        reader = site.GitReader(self.repo, "origin")
+        recorded = reader.recorded(self.results_path())
+        assert recorded is not None
+        self.assertEqual(recorded.json(CONFIG_REL), CONFIG)
+        self.assertEqual(reader.json(CONFIG_REL), {"comparators": []})
+
+    def test_recorded_is_the_newest_commit_that_changed_the_results(self) -> None:
+        doc = json.loads((self.repo / self.results_path()).read_text("utf-8"))
+        second = self.commit_file(self.results_path(), json.dumps({**doc, "x": 1}))
+        recorded = site.GitReader(self.repo, "origin").recorded(self.results_path())
+        assert recorded is not None
+        self.assertEqual(recorded.rev, second)
+
+    def test_recorded_ignores_an_unpushed_local_commit(self) -> None:
+        pushed = self.git("rev-parse", "origin/master")
+        doc = json.loads((self.repo / self.results_path()).read_text("utf-8"))
+        local = self.commit_file(
+            self.results_path(), json.dumps({**doc, "x": 1}), push=False
+        )
+        recorded = site.GitReader(self.repo, "origin").recorded(self.results_path())
+        assert recorded is not None
+        self.assertNotEqual(recorded.rev, local)
+        self.assertEqual(recorded.rev, pushed)
+
     def test_recorded_reader_reads_the_commit_that_wrote_the_results(self) -> None:
         old = self.change_script_on_master()
         reader = site.GitReader(self.repo, "origin")

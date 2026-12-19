@@ -30,6 +30,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-19 | [audit site: beal-385 as a verification note](plans/2026-12-19-audit-site-verification-note.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | Done |
 | 2026-12-19 | [audit site: verification note follow-up](plans/2026-12-19-audit-site-note-followup.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | Done |
 | 2026-12-19 | [audit site: module count on the note](plans/2026-12-19-audit-site-module-count.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | Done |
+| 2026-12-19 | [audit site: reproduce steps on the note](plans/2026-12-19-audit-site-reproduce-steps.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | In Progress |
 
 ## Backlog
 

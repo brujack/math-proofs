@@ -2298,8 +2298,11 @@ SOURCE_TOOLCHAINS = ("leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0")
 # Where a glibc library may resolve on the host (R10); a workspace copy is refused.
 GLIBC_DIRS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64")
 INTERPRETER = "ld-linux-x86-64.so.2"
+# The trace is the dynamic loader's own `--list` (what ldd runs), not the /usr/bin/ldd bash
+# script: bash would itself load libc from the `LD_LIBRARY_PATH` the source `lake env` sets.
+LOADER = "/lib64/ld-linux-x86-64.so.2"
 VDSO = "linux-vdso.so.1"
-# Tree-relative paths of the binaries R10 checks with `ldd`, per toolchain.
+# Tree-relative paths of the binaries R10 checks with the loader trace, per toolchain.
 SOURCE_BINARIES = {
     SOURCE_TOOLCHAINS[0]: (
         "bin/lake",
@@ -2363,13 +2366,16 @@ def _under(path: str, directory: str) -> bool:
 
 
 def _ldd_line_reason(toolchain: str, binary: str, line: str, prefix: str) -> str | None:
-    """Why one `ldd` line is refused (R10), or None when it is accepted."""
+    """Why one loader-trace line is refused (R10), or None when it is accepted."""
     text = line.strip()
     if "not found" in text:
         name = text.split()[0]
         return _source_reason(toolchain, f"{binary} has library {name} not found")
     left, arrow, right = text.partition("=>")
-    name = left.split()[0]
+    words = left.split()
+    if not words:
+        return _source_reason(toolchain, f"{binary}: unparsed ldd line {text}")
+    name = words[0]
     resolved = right.split()
     if arrow:
         path = resolved[0] if resolved and resolved[0].startswith("/") else None
@@ -2381,17 +2387,20 @@ def _ldd_line_reason(toolchain: str, binary: str, line: str, prefix: str) -> str
         return _source_reason(toolchain, f"{binary}: unparsed ldd line {text}")
     if _under(path, prefix):
         return None
-    if posixpath.basename(name) in audit_toolchain.GLIBC and any(
-        _under(path, d) for d in GLIBC_DIRS
+    glibc = audit_toolchain.GLIBC
+    if (
+        posixpath.basename(name) in glibc
+        and posixpath.basename(path) in glibc
+        and any(_under(path, d) for d in GLIBC_DIRS)
     ):
         return None
-    return f"{binary} loads {path} from outside the tree"
+    return _source_reason(toolchain, f"{binary} loads {path} from outside the tree")
 
 
 def _ldd_reason(toolchain: str, binary: str, out: str, prefix: str) -> str | None:
     lines = [line for line in out.splitlines() if line.strip()]
     if not any(posixpath.basename(line.split()[0]) == INTERPRETER for line in lines):
-        what = f"{binary}: ldd output names no {INTERPRETER} interpreter"
+        what = f"{binary}: loader trace names no {INTERPRETER} interpreter"
         return _source_reason(toolchain, what)
     for line in lines:
         found = _ldd_line_reason(toolchain, binary, line, prefix)
@@ -2409,7 +2418,7 @@ def source_sandbox(
 ) -> Sandbox:
     """The sandbox of a C15 to C17 step: both source trees at /src-tc, no elan directory.
 
-    The attestation's `ldd` and the checks build theirs here, from the same binds the
+    The attestation's loader trace and the checks build theirs here, from the same binds the
     release-binary check of that directory uses, so the attested shape is the run shape.
     """
     if len(ctx.source_roots) != len(SOURCE_TOOLCHAINS):
@@ -2441,7 +2450,7 @@ def _ldd_sandbox(ctx: Ctx, cwd: str) -> Sandbox:
 
 
 def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
-    """(toolchain, binary, command, cwd) for every R10 `ldd`, each under its `lake env`."""
+    """(toolchain, binary, command, cwd) for every R10 loader trace, each under its `lake env`."""
     (ctx.run_dir / CMP_SOURCE).mkdir(exist_ok=True)
     runs = []
     for toolchain in SOURCE_TOOLCHAINS:
@@ -2453,7 +2462,7 @@ def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
         for cwd in ("/w/pristine", "/w/sol") if first else (f"/w/{CMP_SOURCE}",):
             for rel in SOURCE_BINARIES[toolchain]:
                 binary = f"/src-tc/{name}/{rel}"
-                runs.append((toolchain, binary, [*env, "/usr/bin/ldd", binary], cwd))
+                runs.append((toolchain, binary, [*env, LOADER, "--list", binary], cwd))
     return runs
 
 

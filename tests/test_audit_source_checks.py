@@ -40,6 +40,7 @@ GLIBC_LINES = (
     "\t/lib64/ld-linux-x86-64.so.2 (0x00007f03)\n"
 )
 MANIFEST_SHA = "a" * 64
+LOADER = "/lib64/ld-linux-x86-64.so.2"
 TMPFS = ("/w/pristine/.lake/config", "/w/sol/.lake/config")
 
 
@@ -201,7 +202,7 @@ class AttestCase(unittest.TestCase):
         label: str,
     ) -> Any:
         self.ldd_calls.append((cmd, sandbox, cwd_inside))
-        self.assertEqual(cmd[-2], "/usr/bin/ldd")
+        self.assertEqual(cmd[-3:-1], [audit_external.LOADER, "--list"])
         out = self.ldd.get(cmd[-1], self.good_ldd(cmd[-1]))
         return audit_external.Proc(
             rc=0,
@@ -215,6 +216,12 @@ class AttestCase(unittest.TestCase):
     def remedy(self, tc: str) -> str:
         return f"run make audit-toolchain TOOLCHAIN={tc}"
 
+    def outside(self, tc: str, binary: str, path: str) -> str:
+        return (
+            f"source toolchain {tc}: {binary} loads {path} from outside the tree; "
+            f"{self.remedy(tc)}"
+        )
+
 
 class AttestSourcesTests(AttestCase):
     def test_pass_runs_ldd_under_lake_env_in_each_working_directory(self) -> None:
@@ -224,11 +231,11 @@ class AttestSourcesTests(AttestCase):
         for cwd in ("/w/pristine", "/w/sol"):
             for rel in BINARIES[V434]:
                 lake = f"/src-tc/{n434}/bin/lake"
-                cmd = [lake, "-f", "lakefile.toml", "env", "/usr/bin/ldd"]
+                cmd = [lake, "-f", "lakefile.toml", "env", LOADER, "--list"]
                 expected.append(([*cmd, f"/src-tc/{n434}/{rel}"], cwd))
         for rel in BINARIES[V436]:
             lake = f"/src-tc/{n436}/bin/lake"
-            cmd = [lake, "env", "/usr/bin/ldd", f"/src-tc/{n436}/{rel}"]
+            cmd = [lake, "env", LOADER, "--list", f"/src-tc/{n436}/{rel}"]
             expected.append((cmd, "/w/cmp-source"))
         got = [(c[0], c[2]) for c in self.ldd_calls]
         self.assertEqual(sorted(got), sorted(expected))
@@ -401,7 +408,7 @@ class AttestSourcesTests(AttestCase):
         )
         self.assertEqual(
             audit_external.attest_sources(self.ctx),
-            f"{binary} loads /usr/lib/x86_64-linux-gnu/libgmp.so.10 from outside the tree",
+            self.outside(V436, binary, "/usr/lib/x86_64-linux-gnu/libgmp.so.10"),
         )
 
     def test_a_path_that_climbs_out_of_the_tree_is_outside(self) -> None:
@@ -410,8 +417,7 @@ class AttestSourcesTests(AttestCase):
         self.ldd[binary] = f"\tlibx.so => {sneaky} (0x1)\n" + GLIBC_LINES
         reason = audit_external.attest_sources(self.ctx)
         assert reason is not None
-        self.assertTrue(reason.endswith("from outside the tree"))
-        self.assertIn(binary, reason)
+        self.assertEqual(reason, self.outside(V434, binary, sneaky))
 
     def test_a_not_found_library_is_refused(self) -> None:
         binary = f"/src-tc/{self.name(V434)}/bin/lean"
@@ -430,7 +436,7 @@ class AttestSourcesTests(AttestCase):
         self.ldd[binary] = f"\tlibc.so.6 => {planted} (0x1)\n" + GLIBC_LINES
         self.assertEqual(
             audit_external.attest_sources(self.ctx),
-            f"{binary} loads {planted} from outside the tree",
+            self.outside(V434, binary, planted),
         )
 
     def test_glibc_libraries_from_the_host_directories_pass(self) -> None:
@@ -449,7 +455,7 @@ class AttestSourcesTests(AttestCase):
         self.ldd[binary] = f"\tlibx.so => {evil} (0x1)\n" + GLIBC_LINES
         self.assertEqual(
             audit_external.attest_sources(self.ctx),
-            f"{binary} loads {evil} from outside the tree",
+            self.outside(V434, binary, evil),
         )
 
     def refused(self, binary: str, out: str, rc_text: str) -> None:
@@ -471,6 +477,39 @@ class AttestSourcesTests(AttestCase):
     def test_a_line_with_no_path_is_refused(self) -> None:
         binary = f"/src-tc/{self.name(V434)}/bin/lake"
         self.refused(binary, "\tlibx.so =>\n" + GLIBC_LINES, "no path")
+
+    def test_a_line_starting_with_the_arrow_is_refused_not_raised(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        self.refused(binary, "\t=> /lib64/libx.so (0x1)\n" + GLIBC_LINES, "arrow")
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertIn("unparsed ldd line", reason)
+
+    def test_a_glibc_soname_must_resolve_to_a_glibc_file(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        other = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6"
+        self.ldd[binary] = f"\tlibc.so.6 => {other} (0x1)\n" + GLIBC_LINES
+        self.assertEqual(
+            audit_external.attest_sources(self.ctx),
+            self.outside(V434, binary, other),
+        )
+
+    def test_a_nonzero_exit_with_valid_output_is_refused(self) -> None:
+        def failing(cmd: list[str], **_kw: Any) -> Any:
+            return audit_external.Proc(
+                rc=3,
+                out=self.good_ldd(cmd[-1]),
+                err="",
+                peak_rss_kb=None,
+                timed_out=False,
+                signal=None,
+            )
+
+        with mock.patch.object(audit_external, "run_sandboxed", failing):
+            reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertIn("exit 3", reason)
+        self.assertTrue(reason.startswith(f"source toolchain {V434}: "))
 
     def test_an_unparsed_line_is_refused(self) -> None:
         binary = f"/src-tc/{self.name(V434)}/bin/lake"

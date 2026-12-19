@@ -2,7 +2,7 @@
 
 - **Status:** Draft
 - **Date:** 2026-12-19
-- **Scope:** the beal-385 family page and the index row of the audit site (`scripts/render_audit_site.py`), and an optional `site` object in `audits/<family>/audit.json` (`scripts/audit_external.py`)
+- **Scope:** the beal-385 family page and the index row of the audit site (`scripts/render_audit_site.py`), and a new renderer-only file `audits/<family>/site.json`
 
 ## Problem
 
@@ -15,33 +15,34 @@ The published audit site (https://brujack.github.io/math-proofs/) proves the aud
 - older runs sit at full length beside the latest one;
 - backticks in the renderer's own prose show as literal characters.
 
-The Backlog row "audit site per project, euclid and fib audits" (operator, 2026-12-17) already asks for each project page to be a mathematician's verification note: the theorem in ordinary notation and in Lean with its statement sources, what each check establishes, the trust base and its limits, then reproduction details and raw evidence last. The operator scoped this spec to the beal-385 page only (2026-12-19); the rename of family to project, the links-only root and the euclid and fib audits stay in that row, to follow once Beal is finished.
+The Backlog row "audit site per project, euclid and fib audits" (operator, 2026-12-17) already asks for each project page to be a mathematician's verification note: the theorem in ordinary notation and in Lean with its statement sources, what each check establishes, the trust base and its limits, then reproduction details and raw evidence last. The operator scoped this spec to the beal-385 page only (2026-12-19): background first, then the audit written as a mathematician would write it. The rename of family to project, the links-only root and the euclid and fib audits stay in that row, to follow once Beal is finished.
 
-## Measurements (2026-12-19, master `8b2cbc5`, `claude`)
+## Measurements (2026-12-19, master `8b2cbc5`, `claude`; one recorded run, `docs/audits/beal-385/runs/20261219T065753Z`)
 
-- `load_config` refuses any key it does not know (`scripts/audit_external.py:185`, `unknown key`), so a new `audit.json` field needs a schema change there.
-- Since #27, the renderer judges a run's inputs at the commit that recorded it, so a later change to `audits/beal-385/audit.json` or `scripts/audit_external.py` on master does not relabel recorded runs.
-- The recorded V2 run (`docs/audits/beal-385/runs/20261219T065753Z/results.json`) carries everything the intro states except the plain-language text: `repo` `https://github.com/openai/math.git`, `sha` `d8a83e95f2784780115951f4e26343f0de305676`, `toolchain` `leanprover/lean4:v4.34.1`, `mathlib_rev` `d13f23b7…`, 17 checks all `pass` (S0, C1–C7, C9–C17), `finished` `2026-12-19T14:32:26Z`, `machine` (AMD Ryzen Threadripper 3960X, 48 threads), a total of 26,987.6 s over the checks' `seconds`, and a largest `peak_rss_kb` of 88,342,324 (84.3 GiB).
-- C14's record carries `sources`: one entry, `https://github.com/google-deepmind/formal-conjectures`, path `FormalConjectures/Wikipedia/BealConjecture.lean`, commit `a14440d1…`, committed 2025-08-29, audited commit 2026-12-15; the recorded file `sources/0.lean.txt` holds `bealConjecture` and `flt_of_beal_conjecture`.
-- The run does not record an axiom set. `audit_external.py` fixes it: `PERMITTED_AXIOMS = {propext, Classical.choice, Quot.sound}` bounds C12's comparator config, and C7 checks against `AXIOM_TARGETS` (the same three).
-- The renderer's literal backticks come only from its own prose constants (`SANDBOX_NOTE`, `KERNEL_REPLAYS`, `SOURCE_TRUST`, the dupskip sentence); every run-data string already passes through `esc`.
-- The FermatLastTheorem challenge is `theorem fermatLastTheorem : FermatLastTheorem` with Mathlib's `FermatLastTheorem := ∀ n ≥ 3, FermatLastTheoremFor n`, `FermatLastTheoremFor n := ∀ a b c : ℕ, a ≠ 0 → b ≠ 0 → c ≠ 0 → a ^ n + b ^ n ≠ c ^ n`.
+- The run record carries every factual intro claim except the plain-language text: `repo` `https://github.com/openai/math.git`, `sha` `d8a83e95f2784780115951f4e26343f0de305676`, `toolchain` `leanprover/lean4:v4.34.1`, `mathlib_rev` `d13f23b7…`, 17 checks all `pass` (S0, C1–C7, C9–C17), `finished` `2026-12-19T14:32:26Z`, `machine` (AMD Ryzen Threadripper 3960X, 48 threads), a total of 26,987.6 s over the checks' `seconds`, and a largest `peak_rss_kb` of 88,342,324 (C10).
+- `peak_rss_kb` is KiB: `_parse_stats` returns cgroup `memory.peak` bytes `// 1024`. 88,342,324 KiB is 84.3 GiB.
+- C14's record carries `sources`: one entry, `https://github.com/google-deepmind/formal-conjectures`, path `FormalConjectures/Wikipedia/BealConjecture.lean`, commit `a14440d1…`, committed 2025-08-29, audited commit 2026-12-15, with no `comparator` key; the recorded file `sources/0.lean.txt` is the whole upstream file (licence header, `def bealConjecture`, `theorem beal_conjecture … := by sorry`, and the tactic proof of `flt_of_beal_conjecture`). `audit.json`'s `statement_sources` entry carries `comparator: "Beal"` and `definitions: ["def bealConjecture : Prop :=", "theorem beal_conjecture : bealConjecture :="]`; `audit_sources.cut_block(text, "def bealConjecture : Prop :=")` on the recorded file returns the three-line statement.
+- C14 passes with "no independent statement source" when `statement_sources` is empty. C6 is information only and never fails (its V2 counts include `decide +kernel: 22`); `verdict()` leaves it out.
+- The run records no axiom set. C7 is in-band corroboration (`#print axioms`); the out-of-band axiom checks are C11 (an export declaring an axiom outside `PERMITTED_AXIOMS = {propext, Classical.choice, Quot.sound}` fails) and C12 (the comparator config's `permitted_axioms` must stay within that set).
+- `audits/<family>/audit.json` is an attested input: `make audit-record` refuses a run whose `audit.json` blob differs from `origin/master` (`_refuse_unreviewed`). A presentation edit there would make any in-flight or unrecorded run unrecordable. Stage 1 has no rule for other files under `audits/<family>/`.
+- The renderer's literal backticks come only from its own prose constants (`SANDBOX_NOTE`, `KERNEL_REPLAYS`, `SOURCE_TRUST`, the dupskip sentence); every run-data string already passes through `esc`. `render_audit_site.py` imports only the standard library (external-audit spec R24).
+- The FermatLastTheorem challenge is `theorem fermatLastTheorem : FermatLastTheorem` (`lean/ComparatorChallenges/FermatLastTheorem.lean` at the audited commit), Mathlib's `FermatLastTheorem := ∀ n ≥ 3, FermatLastTheoremFor n` with `FermatLastTheoremFor n := ∀ a b c : ℕ, a ≠ 0 → b ≠ 0 → c ≠ 0 → a ^ n + b ^ n ≠ c ^ n`.
 
 ## Design
 
-### 1. The `site` object in `audit.json`
+### 1. `audits/<family>/site.json`
 
-An optional top-level `site` object:
+A new, optional, renderer-only file. It is not an input of `audit_external.py`: `load_config` and the attested inputs are unchanged, so editing it never blocks recording a run, and the renderer reads it at `<remote>/master`'s tip, so a wording fix reaches every run's page on the next publish. The operator's review of the PR that adds or changes it is the sign-off on the plain-language statements, as for a challenge.
 
 ```json
-"site": {
+{
   "title": "Beal's conjecture and Fermat's Last Theorem",
   "author": "OpenAI",
+  "background": "Andrew Beal posed the conjecture in 1993; the American Mathematical Society holds a prize for a proof or a counterexample published in a refereed journal. With x = y = z it contains Fermat's Last Theorem, which Andrew Wiles proved in 1995. OpenAI published a manuscript claiming a proof of Beal's conjecture in December 2026, with a separate Lean development; this audit checks only the Lean development, not the manuscript.",
   "statements": {
     "Beal": "If A^x + B^y = C^z for positive whole numbers A, B, C and whole numbers x, y, z all greater than 2, then A, B and C share a common factor greater than 1.",
     "FermatLastTheorem": "For every whole number n of at least 3, there are no positive whole numbers a, b, c with a^n + b^n = c^n."
   },
-  "background": "Andrew Beal posed the conjecture in 1993; the American Mathematical Society holds a prize for a proof or a counterexample published in a refereed journal. With x = y = z it contains Fermat's Last Theorem, which Andrew Wiles proved in 1995. OpenAI published a manuscript claiming a proof of Beal's conjecture in December 2026, with a separate Lean development; this audit checks only the Lean development, not the manuscript.",
   "references": [
     {"title": "Beal Prize, American Mathematical Society", "url": "https://www.ams.org/prizes-awards/paview.cgi?parent_id=41"},
     {"title": "Beal conjecture, Wikipedia", "url": "https://en.wikipedia.org/wiki/Beal_conjecture"},
@@ -51,79 +52,110 @@ An optional top-level `site` object:
 }
 ```
 
-`load_config` accepts it only when `title` and `author` are non-empty strings, `statements` is an object whose keys are exactly the config's comparator names and whose values are non-empty strings, the optional `background` is a non-empty string, the optional `references` is a non-empty list of objects each holding exactly a non-empty `title` string and a `url` string starting `https://`, and no other key appears in `site`, `statements` or a reference. Any other shape is a `ConfigError`. A family without `site` loads as today.
+The renderer accepts `site.json` only when it is a JSON object with exactly the keys `title`, `author`, `statements` and optionally `background` and `references`; `title`, `author` and `background` are non-empty strings; `statements` is an object whose keys equal the comparator names of the tip's `audits/<family>/audit.json` and whose values are non-empty strings; `references` is a non-empty list of objects each with exactly `title` (non-empty string) and `url` (string starting `https://`). The shape rule lives in one place, the renderer.
 
-The background and references are context, sourced from the references themselves (checked 2026-12-19: the AMS prize page, the Annals listing of Wiles' paper with DOI 10.2307/2118559, and press coverage of OpenAI's December 2026 release, which is not cited because it is not a primary source). The background never says the conjecture is proved; it says what the audit checks.
+The background and references are context, checked against the references (2026-12-19: the AMS prize page; the Annals listing of Wiles' paper, DOI 10.2307/2118559; press coverage of OpenAI's December 2026 release, not cited because it is not a primary source). The background never says the conjecture is proved; it says what the audit checks. The statements are drafted against the Lean (`1 < Finset.gcd {A, B, C} id` with `A B C ≠ 0` in `ℕ` and `2 < x, y, z`; Mathlib's `FermatLastTheorem` above).
 
-The statements are a plain-language reading of the Lean statements, so the operator's review of the PR that adds or changes `site` is their sign-off, as for a challenge. The beal-385 text above is drafted against the Lean (`1 < Finset.gcd {A, B, C} id` with `A B C ≠ 0` in `ℕ` and `2 < x, y, z`; Mathlib's `FermatLastTheorem` above).
+### 2. The family page as a verification note
 
-The renderer reads `site` from `<remote>/master`'s tip (`Reader.json`), not from a run's recording commit: the note is presentation, and a wording fix should reach every run without touching a record. A `site` the renderer cannot read or that fails the same shape rule leaves the page as today, with a note naming the problem.
+When a well-formed `site.json` is present, the family page opens with the note for the latest full run: the newest run whose `verdict` is `pass`, `fail` or `error`. In order:
 
-### 2. The family page
-
-When `site` is present, the family page opens with the note for the latest full run: the newest run whose `verdict` is `pass`, `fail` or `error` (a `--checks` run's `partial` and a `running` record are never latest). In order:
-
-1. **Title and subject.** `<h1>` is `site.title`. Below it: "An independent audit of {author}'s Lean proof in {repo}, at commit {short sha}", where {repo} links the recorded `repo` (`.git` dropped) and {short sha} is the first 7 hex of the recorded `sha`, linking `{repo}/commit/{sha}`. Repo and commit come only from the run record.
-2. **The theorem.** `site.background` as a paragraph, when present. Then, for each comparator, its plain-language statement from `site.statements`, then its pinned theorem names, then, where C14 recorded a source whose file declares them, the Lean statement source: repo, path, commit (short, linked) and committed date, with the recorded source text in a `<pre>`. A comparator with no recorded source shows its theorem names only.
-3. **Verdict.** "{p} of {n} checks passed ({finished date})", counting the latest run's checks. When C7 passed: "Every constant the proof uses depends only on Lean's three standard axioms: propext, Classical.choice and Quot.sound (C7)." When C14 passed with a source: "The statement text is identical to {source path} in {source repo}, committed {committed date}, before the audited commit ({audited date}) (C14)." Each sentence appears only when its check passed and its data is recorded.
-4. **The verification.** The audit written as an argument, not a table: six short paragraphs, in this order, each fixed renderer prose (`VERIFICATION_STEPS`, a tuple of heading, prose and check ids) followed by its checks' recorded status:
-   1. *The statement* (C1, C14, C3, C4): the challenge files are pinned by hash and obey the challenge rules; the Beal statement matches an independent source committed before the audited commit; the challenge builds against pristine Mathlib into a reference export; the sanity theorems about the statement hold.
-   2. *The proof of that statement* (C2, C5, C6, C11, C12): Mathlib is checked unmodified; the solution builds in a sandbox; a source scan finds no forbidden construct; the solution is exported; Lake's comparator confirms that the solution proves exactly the challenge's theorems, under five kernel configurations of four implementations.
+1. **Title and subject.** `<h1>` is `title`. Below it: "An independent audit of {author}'s Lean proof in {repo}, at commit {short sha}", where {repo} links the recorded `repo` with `.git` dropped and {short sha} is the first 7 characters of the recorded `sha`, linking `{repo}/commit/{sha}`.
+2. **Background.** `background` as a paragraph, when present.
+3. **The theorem.** For each comparator of the run, in the run's order: its plain-language statement from `statements`; then its Lean statement:
+   - when the recording commit's `audit.json` has a `statement_sources` entry with this `comparator`, and C14 recorded a source with the same repo, commit and path, the renderer cuts each of the entry's `definitions` headers from that source's recorded `sources/<i>.lean.txt` with `audit_sources.cut_block`: a `def` or `abbrev` block is shown whole; a `theorem` or `lemma` block is shown as its header line with the trailing `:=` removed, never its body. Below the blocks: the source's repo, path, short commit (linked) and committed date;
+   - otherwise, a link "challenge statement" to `{repo}/blob/{sha}/{subdir}/{challenge}` built from the recorded `repo` and `sha` and the recording commit's `subdir` and comparator `challenge`, plus the comparator's `theorem_names`.
+   A cut that fails (`BlockError`) shows the link form instead, with a note.
+4. **Verdict.** "{p} of {n} checks passed ({finished date})", counting the latest full run's checks other than C6. Then, only when C11, C12 and C7 all passed: "The proof uses no axiom beyond Lean's three standard axioms, propext, Classical.choice and Quot.sound: its export declares no other (C11), the comparator permits no other (C12), and Lean's own axiom report agrees (C7)." Then, for each comparator with a source as in item 3 and only when C14 passed: "The {comparator} statement ({k} declarations) is identical to {path} in {source repo}, committed {committed}, before the audited commit ({audited_committed}) (C14).", with {k} the entry's number of `definitions`.
+5. **The verification.** The audit written as an argument: six paragraphs from a renderer constant `VERIFICATION_STEPS` (heading, prose, check ids), in this order:
+   1. *The statement* (C1, C14, C3, C4): the challenge files are pinned by hash and obey the challenge rules; each statement with an independent source configured matches it, and the source was committed before the audited commit; the challenge builds against pristine Mathlib into a reference export; the sanity theorems about the statement hold. When the run has no C14 source, the source clause reads "no independent statement source is configured".
+   2. *The proof of that statement* (C2, C5, C11, C12): Mathlib is checked unmodified; the solution builds in a sandbox; the solution is exported; Lake's comparator confirms that the solution proves exactly the challenge's theorems, under five kernel configurations of four implementations.
    3. *Independent replays* (C9, C10): every module of the proof is replayed from scratch by `leanchecker --fresh` and by lean4lean, a separate kernel implementation.
-   4. *Axioms* (C7): every constant depends only on propext, Classical.choice and Quot.sound.
+   4. *Axioms* (C11, C12, C7): no axiom beyond propext, Classical.choice and Quot.sound, by the export and the comparator, corroborated by `#print axioms`.
    5. *Toolchains built from source* (C15, C16, C17): the replay, the exports and the comparator are repeated with Lean and the kernels built from pinned source; the exports are byte-identical to the release-built ones.
    6. *The run itself* (S0, C13): the sandbox passes its self-test before any audited code runs, and the inputs are unchanged at the end of the run.
+   After each paragraph: "{ids}: all passed" when every listed check's status is `pass`; else a line naming each listed check that is not `pass` with its status, and "{id} not run" for a listed id absent from the run, and the paragraph starts with "Not established:". After the paragraphs: "C6 (information only) counted: {token} {count}, …" from C6's recorded non-zero counts, or nothing when C6 is absent.
+6. **Trust base and limits.** Fixed renderer prose: the five kernel configurations of four implementations; the three axioms; that Mathlib's definitions are trusted, not checked; the source-built toolchains and what they trust (the existing `SOURCE_TRUST` text, or the existing release-binary note for a run without `source_toolchains`); the sentence "No check establishes that the Lean statement means what the English sentence says, beyond C14's comparison with an earlier, independent statement."; and the sentence "The audit checks the Lean development only, not any accompanying paper or manuscript."
+7. **References.** `references` as a list of links, when present; each `title` escaped, each `url` used only as an `https://` `href`.
+8. **Reproduction.** Toolchain, Mathlib rev (short, full in a `title` attribute), machine, threads, total time in hours and minutes, peak memory in GiB, and the command `make audit FAMILY=<family>`.
+9. **Raw evidence.** The existing run section (tables, kernel verdicts, source-built table, statement source, hashes, logs), with `SANDBOX_NOTE` moved from the page top into the C12 kernel section it explains.
+10. **Earlier runs.** Every other run's section inside one `<details><summary>Earlier runs ({k})</summary>`.
 
-   After each paragraph: "{ids}: all passed" when every listed check's status is `pass`, else "{ids}: {id} {status}, …" naming each check that did not pass, and "{id} not run" for a listed id absent from the run. A paragraph whose checks did not all pass keeps its prose but is introduced by "Not established:". The full check table stays in the raw evidence.
-5. **Trust base and limits.** Fixed renderer prose: the five kernel configurations of four implementations; the three axioms; that Mathlib's definitions are trusted, not checked; the source-built toolchains and what they trust (the existing `SOURCE_TRUST` text, or the existing release-binary note for a run without `source_toolchains`); that no check establishes that the Lean statement means what the English sentence says, beyond C14's comparison with an earlier, independent statement; and that the audit checks the Lean development only, not any accompanying paper or manuscript.
-6. **References.** `site.references` as a list of links, when present; each `title` is escaped and each `url` is used only as an `https://` `href`.
-7. **Reproduction.** Toolchain, Mathlib rev (short, full in a `title`), machine, threads, total time in hours and minutes, peak memory in GB, and the command `make audit FAMILY=beal-385`.
-8. **Raw evidence.** The existing run section (tables, kernel verdicts, source-built table, statement source, hashes, logs), with `SANDBOX_NOTE` moved from the page top to the C12 kernel section it explains.
-9. **Older runs.** Every other run's section inside one `<details><summary>Earlier runs ({k})</summary>`.
-
-Without `site`, the page keeps today's layout, with only the readability fixes below.
-
-The index row's family cell shows `site.title` after the family link when `site` is present.
+Without a well-formed `site.json`, the page keeps today's layout with the readability fixes below. The index row's family cell shows `title` after the family link when the family has a well-formed `site.json`.
 
 ### 3. Readability, on every page
 
 - A `seconds` value below 0.1 renders `<0.1 s`; otherwise one decimal place and ` s`.
-- `peak_rss_kb` renders in GB (decimal, 1 GB = 1,000,000 kB) with one decimal place; a null renders `not measured`.
-- The renderer's prose constants mark inline code with backticks, and a helper `_prose` escapes the text and turns each backtick pair into `<code>…</code>`. Run data never goes through `_prose`; it stays `esc` only, so a backtick in a recorded string renders literally.
+- `peak_rss_kb` (KiB) renders in GiB at 1,048,576 KiB per GiB with one decimal place and the unit `GiB`; a null renders `not measured`.
+- The renderer's prose constants mark inline code with backticks, and a helper `_prose` escapes the text and turns each backtick pair into `<code>…</code>`. Run data and `site.json` text never go through `_prose`; they stay `esc` only, so a backtick in them renders literally.
 
-### 4. Errors
+### 4. Reusing C14's cut
 
-A malformed `site` in `audit.json` fails `load_config`, so `make audit` refuses the family until it is fixed. The renderer falls back to today's page for a missing, unreadable or malformed `site`, and to "no recorded source" for a comparator without one; it never invents a value.
+`render_audit_site.py` imports `audit_sources` (stdlib only, already imported by `audit_external.py`) for `cut_block`, so the page shows exactly the block C14 compared. This amends the external-audit spec's R24 ("Both scripts import only the Python standard library") to allow the first-party, stdlib-only `scripts/audit_sources.py`; the amendment line is written in that spec on the feature branch.
 
-### 5. Testing
+### 5. Errors
 
-Renderer tests with a `FakeReader` holding a `site`: the intro renders title, author, linked repo and short sha from the run record; a run record with another `repo` changes the link (no hardcoding); statements render per comparator; the C7 sentence is absent when C7 is `fail` or missing; the C14 sentence renders the recorded dates and is absent without `sources`; the latest full run skips a newer `partial` run; older runs sit inside `<details>`; `<0.1 s`, GB and `not measured` formats; a backtick in a prose constant becomes `<code>` while one in a recorded `detail` stays literal; no `site` keeps today's page; a malformed `site` at the tip falls back with a note. `load_config` tests: a valid `site` loads, with and without `background` and `references`; a missing comparator key, an extra comparator key, an empty string, a non-string, an unknown key in `site`, an empty `references` list, a reference with an extra key, and a reference `url` of `http://…` or `javascript:…` each raise `ConfigError`. Renderer: background and references render when present and are absent otherwise; a reference title with markup is escaped.
+A missing `site.json` gives today's page. An unreadable or malformed one gives today's page plus a note naming the problem. A failed cut gives the challenge link with a note. The renderer never invents a value: every fact on the note comes from the run record, the recording commit's `audit.json`, or `site.json`.
+
+### 6. Testing
+
+Renderer tests, each with a positive control in the same fixture:
+
+- **Subject:** title, author, linked repo and short sha come from the run record; a record with another `repo` changes the link.
+- **Background and references:** render when present and are absent otherwise; a reference title with markup is escaped.
+- **Theorem:**
+  - a Beal-like comparator shows the `def` block cut from the recorded source, and the theorem header without `sorry`;
+  - a comparator without a source shows the challenge link and theorem names, never another comparator's source;
+  - a cut that fails falls back to the link.
+- **Verdict:**
+  - "{p} of {n}" excludes C6;
+  - the axiom sentence is present when C11, C12 and C7 pass, and absent when any one is `fail` or missing;
+  - the C14 sentence names comparator and declaration count, and is absent when C14 has sources but did not pass.
+- **Verification:**
+  - all-pass paragraphs read "{ids}: all passed";
+  - a paragraph with one `fail` starts "Not established:" and names it;
+  - an absent id reads "{id} not run";
+  - the statement paragraph reads "no independent statement source is configured" without a C14 source;
+  - the C6 line lists its counts.
+- **Placement and layout:** `SANDBOX_NOTE` sits in the C12 section, not at the page top; the latest full run skips a newer `partial` run; earlier runs sit inside `<details>` with their count.
+- **Readability:** `<0.1 s`, `84.3 GiB` from 88,342,324, `not measured`; a backtick in a prose constant becomes `<code>` while one in a recorded `detail` and in `site.json` text stays literal.
+- **Fallbacks:** no `site.json` keeps today's page; each malformed shape gets the note:
+  - a missing key;
+  - an extra key;
+  - an empty string;
+  - a statements key not matching the comparators;
+  - an empty `references`;
+  - a reference with an extra key;
+  - an `http://` URL;
+  - a `javascript:` URL.
+- **Index:** the row shows the title.
 
 ## Non-goals
 
-The rename of family to project, a links-only `gh-pages` root, and audit configs for euclid and fib stay in the Backlog row. No change to what any check does or records. No third-party package.
+The rename of family to project, a links-only `gh-pages` root, and audit configs for euclid and fib stay in the Backlog row. No change to what any check runs, decides or records, and no change to `load_config` or the attested inputs. No third-party package.
 
 ## Requirements
 
-- **R1.** `scripts/audit_external.py`'s `load_config` accepts an optional top-level `site` object only when `site.title` and `site.author` are non-empty strings, `site.statements` is an object whose keys equal the config's comparator names exactly and whose values are non-empty strings, the optional `site.background` is a non-empty string, and the optional `site.references` is a non-empty list of objects each with exactly the keys `title` (a non-empty string) and `url` (a string starting `https://`), with no other key in `site`, `site.statements` or any reference; any other shape raises `ConfigError`, and a config without `site` loads unchanged.
-- **R2.** `audits/beal-385/audit.json` carries a `site` object with `title` "Beal's conjecture and Fermat's Last Theorem", `author` "OpenAI", `statements.Beal` "If A^x + B^y = C^z for positive whole numbers A, B, C and whole numbers x, y, z all greater than 2, then A, B and C share a common factor greater than 1.", `statements.FermatLastTheorem` "For every whole number n of at least 3, there are no positive whole numbers a, b, c with a^n + b^n = c^n.", `background` "Andrew Beal posed the conjecture in 1993; the American Mathematical Society holds a prize for a proof or a counterexample published in a refereed journal. With x = y = z it contains Fermat's Last Theorem, which Andrew Wiles proved in 1995. OpenAI published a manuscript claiming a proof of Beal's conjecture in December 2026, with a separate Lean development; this audit checks only the Lean development, not the manuscript.", and `references` of four entries in this order: "Beal Prize, American Mathematical Society" at `https://www.ams.org/prizes-awards/paview.cgi?parent_id=41`; "Beal conjecture, Wikipedia" at `https://en.wikipedia.org/wiki/Beal_conjecture`; "A. Wiles, Modular elliptic curves and Fermat's Last Theorem, Annals of Mathematics 141 (1995) 443-551" at `https://doi.org/10.2307/2118559`; "Fermat's Last Theorem, Wikipedia" at `https://en.wikipedia.org/wiki/Fermat%27s_Last_Theorem`.
-- **R3.** `scripts/render_audit_site.py` reads `site` from `audits/<family>/audit.json` at `<remote>/master`'s tip and, when it is present and well-formed, opens the family page with `<h1>` equal to `site.title` and the sentence "An independent audit of {author}'s Lean proof in {repo}, at commit {short sha}", where {repo} is the latest full run's recorded `repo` without a trailing `.git`, linked, and {short sha} is the first 7 characters of its recorded `sha`, linked to `{repo}/commit/{sha}`.
+- **R1.** `scripts/render_audit_site.py` reads `audits/<family>/site.json` at `<remote>/master`'s tip and treats it as well-formed only when it is a JSON object with exactly the keys `title`, `author`, `statements` and optionally `background` and `references`, where `title`, `author` and `background` are non-empty strings, `statements` is an object whose keys equal the comparator names of the tip's `audits/<family>/audit.json` and whose values are non-empty strings, and `references` is a non-empty list of objects each with exactly the keys `title` (non-empty string) and `url` (a string starting `https://`).
+- **R2.** `audits/beal-385/site.json` holds `title` "Beal's conjecture and Fermat's Last Theorem", `author` "OpenAI", `background` "Andrew Beal posed the conjecture in 1993; the American Mathematical Society holds a prize for a proof or a counterexample published in a refereed journal. With x = y = z it contains Fermat's Last Theorem, which Andrew Wiles proved in 1995. OpenAI published a manuscript claiming a proof of Beal's conjecture in December 2026, with a separate Lean development; this audit checks only the Lean development, not the manuscript.", `statements.Beal` "If A^x + B^y = C^z for positive whole numbers A, B, C and whole numbers x, y, z all greater than 2, then A, B and C share a common factor greater than 1.", `statements.FermatLastTheorem` "For every whole number n of at least 3, there are no positive whole numbers a, b, c with a^n + b^n = c^n.", and `references` of four entries in this order: "Beal Prize, American Mathematical Society" at `https://www.ams.org/prizes-awards/paview.cgi?parent_id=41`; "Beal conjecture, Wikipedia" at `https://en.wikipedia.org/wiki/Beal_conjecture`; "A. Wiles, Modular elliptic curves and Fermat's Last Theorem, Annals of Mathematics 141 (1995) 443-551" at `https://doi.org/10.2307/2118559`; "Fermat's Last Theorem, Wikipedia" at `https://en.wikipedia.org/wiki/Fermat%27s_Last_Theorem`.
+- **R3.** With a well-formed `site.json`, the family page opens with `<h1>` equal to `title` and the sentence "An independent audit of {author}'s Lean proof in {repo}, at commit {short sha}", where {repo} is the latest full run's recorded `repo` without a trailing `.git`, linked, and {short sha} is the first 7 characters of its recorded `sha`, linked to `{repo}/commit/{sha}`; `background`, when present, follows as a paragraph.
 - **R4.** The latest full run is the newest run directory whose recorded `verdict` is `pass`, `fail` or `error`; a run whose verdict is `partial` or `running` is never the latest full run.
-- **R5.** For each comparator the note shows `site.statements[<name>]`, the comparator's recorded `theorem_names`, and, where C14 recorded a source, its repo, path, short commit linked to the commit, committed date, and the recorded source text in a `<pre>`; a comparator without a recorded source shows its theorem names only.
-- **R6.** The verdict line reads "{p} of {n} checks passed ({date})" from the latest full run's checks and `finished` date; the sentence "Every constant the proof uses depends only on Lean's three standard axioms: propext, Classical.choice and Quot.sound (C7)." appears only when C7's status is `pass`; the sentence "The statement text is identical to {path} in {source repo}, committed {committed}, before the audited commit ({audited_committed}) (C14)." appears only when C14's status is `pass` and its recorded `sources` is non-empty, with each value taken from the first source entry.
-- **R7.** The note has a "The verification" section of six paragraphs from a `VERIFICATION_STEPS` constant, in the order statement (C1, C14, C3, C4), proof (C2, C5, C6, C11, C12), independent replays (C9, C10), axioms (C7), toolchains built from source (C15, C16, C17) and the run itself (S0, C13); each paragraph is followed by "{ids}: all passed" when every listed check of the latest full run is `pass`, otherwise by a status line naming each listed check that is not `pass` (with its status) or absent ("not run"), and a paragraph whose checks did not all pass starts with "Not established:"; the note also has a "Trust base and limits" section of fixed renderer prose that includes the sentence "No check establishes that the Lean statement means what the English sentence says, beyond C14's comparison with an earlier, independent statement." and the sentence "The audit checks the Lean development only, not any accompanying paper or manuscript.", and a reproduction section with toolchain, Mathlib rev, machine, threads, total time, peak memory in GB and the command `make audit FAMILY=<family>`.
-- **R8.** `SANDBOX_NOTE` renders inside the C12 kernel section and no longer at the top of the family page.
-- **R9.** Every run section other than the latest full run's renders inside one `<details>` element whose `<summary>` reads "Earlier runs ({k})", where {k} is their count.
-- **R10.** A `seconds` value below 0.1 renders as `<0.1 s` and any other value with one decimal place; `peak_rss_kb` renders in GB at 1,000,000 kB per GB with one decimal place; a null `peak_rss_kb` renders `not measured`.
-- **R11.** The renderer's own prose constants render backtick-delimited spans as `<code>` elements after HTML escaping, and no recorded run string is rendered through that conversion.
-- **R12.** A family without `site`, or whose `site` at the tip is unreadable or fails R1's shape rule, renders today's page layout with R8 to R11 applied, plus a note naming the problem when `site` is present but malformed.
-- **R13.** The index row's family cell shows `site.title` after the family link when the family has a well-formed `site`.
-- **R14.** When `site.background` is present the note renders it as a paragraph before the statements; when `site.references` is present it renders a list of links whose text is each escaped `title` and whose `href` is each `url`; neither appears when absent.
-- **V1.** `make audit-site` after the merge publishes a beal-385 page whose top states the title, OpenAI, a link to `https://github.com/openai/math/commit/d8a83e95f2784780115951f4e26343f0de305676`, both statements, "17 of 17 checks passed (2026-12-19)", the C7 and C14 sentences, and the peak memory as 88.3 GB.
-- **V2.** A stranger read: regular Claude (or another reviewer without this repo's context) reads the published page and can say what was audited, what the theorem is, and what passed, from the top of the page alone.
-- **N1.** No rename of family to project, no change to the `gh-pages` root page beyond R13, and no audit config for euclid or fib.
-- **N2.** No change to what any check runs, decides or records in `results.json`.
-- **N3.** No third-party Python package in the renderer or in `audit_external.py`.
+- **R5.** For each comparator the note shows its `statements` text and then its Lean statement: when the recording commit's `audit.json` has a `statement_sources` entry for that comparator and C14 recorded a source with the same repo, commit and path, each of the entry's `definitions` headers cut from that source's recorded file with `audit_sources.cut_block`, a `def` or `abbrev` block whole and a `theorem` or `lemma` block as its header line without `:=` and without its body, followed by the source's repo, path, short linked commit and committed date; otherwise, or when the cut raises, a link to `{repo}/blob/{sha}/{subdir}/{challenge}` and the comparator's `theorem_names`; a comparator is never shown another comparator's source.
+- **R6.** The verdict line reads "{p} of {n} checks passed ({date})" over the latest full run's checks other than C6 and its `finished` date; the sentence "The proof uses no axiom beyond Lean's three standard axioms, propext, Classical.choice and Quot.sound: its export declares no other (C11), the comparator permits no other (C12), and Lean's own axiom report agrees (C7)." appears only when C11, C12 and C7 all have status `pass`; for each comparator with a source as in R5, the sentence "The {comparator} statement ({k} declarations) is identical to {path} in {source repo}, committed {committed}, before the audited commit ({audited_committed}) (C14)." appears only when C14's status is `pass`, with {k} the number of the entry's `definitions`.
+- **R7.** The note has a "The verification" section of six paragraphs from a `VERIFICATION_STEPS` constant, in the order statement (C1, C14, C3, C4), proof (C2, C5, C11, C12), independent replays (C9, C10), axioms (C11, C12, C7), toolchains built from source (C15, C16, C17) and the run itself (S0, C13); each paragraph is followed by "{ids}: all passed" when every listed check of the latest full run is `pass`, otherwise by a line naming each listed check that is not `pass` with its status or "{id} not run" when absent, and such a paragraph starts with "Not established:"; the statement paragraph's source clause reads "no independent statement source is configured" when C14 recorded no source; after the paragraphs a line "C6 (information only) counted: …" lists C6's recorded non-zero counts.
+- **R8.** The note has a "Trust base and limits" section of fixed renderer prose that includes the sentences "No check establishes that the Lean statement means what the English sentence says, beyond C14's comparison with an earlier, independent statement." and "The audit checks the Lean development only, not any accompanying paper or manuscript.", a references list when `references` is present (escaped `title` as link text, `url` as `href`), and a reproduction section with toolchain, Mathlib rev, machine, threads, total time, peak memory in GiB and the command `make audit FAMILY=<family>`.
+- **R9.** `SANDBOX_NOTE` renders inside the C12 kernel section and no longer at the top of the family page.
+- **R10.** Every run section other than the latest full run's renders inside one `<details>` element whose `<summary>` reads "Earlier runs ({k})", where {k} is their count.
+- **R11.** A `seconds` value below 0.1 renders as `<0.1 s` and any other value with one decimal place; `peak_rss_kb` renders in GiB at 1,048,576 KiB per GiB with one decimal place and the unit `GiB`; a null `peak_rss_kb` renders `not measured`.
+- **R12.** The renderer's own prose constants render backtick-delimited spans as `<code>` elements after HTML escaping, and no recorded run string and no `site.json` string is rendered through that conversion.
+- **R13.** A family without `site.json`, or whose `site.json` is unreadable or not well-formed per R1, renders today's page layout with R9 to R12 applied, plus a note naming the problem when the file is present but not well-formed.
+- **R14.** The index row's family cell shows `title` after the family link when the family has a well-formed `site.json`.
+- **R15.** `scripts/render_audit_site.py` imports `scripts/audit_sources.py` for `cut_block` and no other first-party module, and the external-audit spec (`docs/superpowers/specs/2026-12-16-external-proof-audit-design.md`) carries an amendment of its R24 allowing that import.
+- **V1.** `make audit-site` after the merge publishes a beal-385 page whose top states the title, OpenAI, a link to `https://github.com/openai/math/commit/d8a83e95f2784780115951f4e26343f0de305676`, both statements, Beal's `def bealConjecture` block without `sorry`, "16 of 16 checks passed (2026-12-19)", the axiom and C14 sentences, the C6 counts line, and the peak memory as 84.3 GiB.
+- **V2.** A stranger read: a reviewer without this repo's context reads the published page's top section and can say what was audited, what the theorem is and what passed, and does not read the Lean shown as an unfinished proof.
+- **N1.** No rename of family to project, no change to the `gh-pages` root page beyond R14, and no audit config for euclid or fib.
+- **N2.** No change to what any check runs, decides or records in `results.json`, and no change to `load_config` or to the inputs a run attests.
+- **N3.** No third-party Python package in the renderer.
 
 ## Multi-Lens Review
 
@@ -133,19 +165,19 @@ Reviewed at commit: `7b0e5d5` (Step 7 self-review commit, before Step 8 dispatch
 
 Finding: R5 renders C14's whole recorded file, so the first Lean a stranger sees is DeepMind's `theorem beal_conjecture … := by sorry` plus a tactic proof, and FermatLastTheorem gets no Lean statement at all (the run records challenge hashes, not text). Render only the statement block with `audit_sources.cut_block` (stdlib, what C14 compares; on the recorded file it returns the three-line `∀ {A B C x y z : ℕ}, …` body) and give FLT its Lean statement too. The recorded C14 `sources` entry has no `comparator` key, so attributing a source to a comparator needs the config's `statement_sources`. Tests miss R6, R7 (all paragraphs, "Not established:", "not run"), R8 and R13; a renderer emitting nothing for R7 passes every listed case.
 Assumption: a stranger shown the whole source file (with `sorry`) still reads the statement as proved; settle by giving the rendered top section to a context-free reader.
-Disposition:
+Disposition: Addressed (operator, 2026-12-19) — Lean shown as statement blocks cut with `audit_sources.cut_block` (theorem headers without their body); FLT links its challenge file at the audited commit; sources mapped to comparators through the recording commit's `statement_sources`; tests added for R6, R7 failure paths, SANDBOX_NOTE placement, the index title and source attribution.
 
 ### Ergonomics
 
 Finding: `site` inside `audit.json` couples presentation to an attested input: `_refuse_unreviewed` refuses `make audit-record` when the `audit.json` blob differs from origin/master, so any wording fix merged during or after a run (V2 took 7.6 h) makes that run unrecordable, for every family. A renderer-only `audits/<family>/site.json` avoids it and leaves `load_config` unchanged. Premise check: `peak_rss_kb` is KiB (`_parse_stats`: `peak // 1024`), so R10's 1 GB = 1,000,000 kB and V1's "88.3 GB" are wrong; the figure is 84.3 GiB (90.5 GB). C14 passes with no source when `statement_sources` is empty, and C6 is information-only (never fails), so paragraph prose "matches an independent source" and "finds no forbidden construct" over "all passed" can be false; "{p} of {n} checks passed" counts C6, which `verdict()` excludes.
 Assumption: the English statements are presentation, not attested claims; the operator decides whether a wording fix should need a fresh recorded run.
-Disposition:
+Disposition: Addressed (operator, 2026-12-19: "Move it, as we will be adding many more audits and proofs in the future") — the note moves to a renderer-only `audits/<family>/site.json`, outside the attested inputs, and `load_config` is unchanged; memory renders in GiB; C6 leaves every claim and the pass count; the statement paragraph guards on a recorded source.
 
 ### Risk
 
 Finding: two cited claims overstate their checks. C6 cannot fail and the recorded V2 C6 counts `decide +kernel: 22`, so "a source scan finds no forbidden construct … C6: all passed" is false for the run V1 would publish. C7 is "corroboration only" (in-band `#print axioms`); the out-of-band axiom checks are C11 (export axioms within `PERMITTED_AXIOMS`) and C12 (comparator `permitted_axioms`), so the axiom sentence must require C11, C12 and C7 and cite C11/C12. The C14 sentence says "identical to {path}" while C14 compares two declarations, and names no comparator. Also flags the attested-input coupling of `site` and that R12 would re-implement R1's shape rule in the renderer. Tests have no non-pass case for R7 and none for C14 with sources but status not pass, nor FLT not getting Beal's source.
 Assumption: the operator never revises the note's wording while a run is in flight or unrecorded; if they do, `site` belongs outside `audit.json`.
-Disposition:
+Disposition: Addressed (operator, 2026-12-19) — the axiom sentence needs C11, C12 and C7 and cites C11 and C12 first; the C14 sentence names its comparator and declaration count; `site.json`'s shape is checked in one place, the renderer; tests cover non-pass paragraphs and C14 with sources but not passing.
 
 ### Adversarial Spec Review (comparison/judge designs only)
 

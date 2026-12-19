@@ -7172,7 +7172,8 @@ class ResultsFileTests(RunnerCase):
 
         class FileReader:
             def blob(self, path: str) -> str | None:
-                return None
+                # The site requires a helper script only where the reader holds it.
+                return "0" * 40 if (REPO_ROOT / path).is_file() else None
 
             def json(self, path: str) -> dict[str, Any] | None:
                 return origin_json(REPO_ROOT, path)

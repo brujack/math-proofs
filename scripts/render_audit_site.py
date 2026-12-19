@@ -87,11 +87,13 @@ Doc = dict[str, Any]
 
 
 class Reader(Protocol):
-    """The reviewed side of a run's inputs: what `<remote>/master` holds."""
+    """The reviewed side of a run's inputs: what a commit on `<remote>/master` holds."""
 
     def blob(self, path: str) -> str | None: ...
 
     def json(self, path: str) -> Doc | None: ...
+
+    def recorded(self, path: str) -> "Reader | None": ...
 
 
 def esc(value: object) -> str:
@@ -166,7 +168,12 @@ def _patch_inputs(tools: Doc, toolchain: object) -> list[str] | None:
 
 
 def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
-    """What a run must attest, as `audit_external._required_inputs` derives it from master."""
+    """What a run must attest, as `audit_external._required_inputs` derives it at `reader`.
+
+    The helper scripts became inputs as they were added (`audit_sources.py` with C14,
+    `audit_toolchain.py` with the source toolchains), so each is required only where the
+    recording commit holds it; `audit_external.py` is always required.
+    """
     config_rel = f"audits/{family}/audit.json"
     config, tools = reader.json(config_rel), reader.json(TOOLS_REL)
     if config is None or tools is None:
@@ -174,10 +181,10 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     patches = _patch_inputs(tools, doc.get("toolchain"))
     if patches is None:
         return None
+    helpers = [p for p in (SOURCES_REL, TOOLCHAIN_REL) if reader.blob(p) is not None]
     required = [
         SCRIPT_REL,
-        SOURCES_REL,
-        TOOLCHAIN_REL,
+        *helpers,
         config_rel,
         TOOLS_REL,
         *_config_inputs(config),
@@ -187,7 +194,7 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
 
 
 def _blobs_match(inputs: Doc, reader: Reader) -> bool:
-    """Every recorded blob is 40-hex and equals master's; a None never matches."""
+    """Every recorded blob is 40-hex and equals the blob at `reader`; a None never matches."""
     for path, blob in inputs.items():
         if not isinstance(blob, str) or not BLOB.fullmatch(blob):
             return False
@@ -197,7 +204,7 @@ def _blobs_match(inputs: Doc, reader: Reader) -> bool:
 
 
 def _inputs_reviewed(doc: Doc, family: str, reader: Reader) -> bool:
-    """Fail closed: a finished run of this family, attesting every required input at master's blob."""
+    """Fail closed: a finished run of this family, attesting every required input at `reader`."""
     if doc.get("family") != family or doc.get("verdict") not in FINISHED:
         return False
     required = _required_inputs(doc, family, reader)
@@ -494,9 +501,15 @@ def _source_section(run: Path, doc: Doc, out_dir: Path, stamp: str) -> str:
     return f"<h4>statement source</h4><pre>{esc(text)}</pre><ul>{items}</ul>\n"
 
 
-def _unreviewed(doc: Doc, family: str, reader: Reader) -> str:
-    """The visible label of a run whose inputs differ from the rendered commit's blobs."""
-    reviewed = _inputs_reviewed(doc, family, reader)
+def _unreviewed(doc: Doc, family: str, stamp: str, reader: Reader) -> str:
+    """The label of a run whose inputs differ from the blobs of the commit that recorded it.
+
+    The recording commit is the newest `<remote>/master` commit that changed the run's
+    `results.json`: `audit-record` refuses a run whose inputs differ from master's, so that
+    commit's tree is what the run was reviewed against. No such commit is not reviewed.
+    """
+    recorded = reader.recorded(f"{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json")
+    reviewed = recorded is not None and _inputs_reviewed(doc, family, recorded)
     return "" if reviewed else f" ({esc('inputs not reviewed')})"
 
 
@@ -513,7 +526,7 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
     if doc is None:
         return _note(f"{stamp}: results.json unreadable")
     family = run.parent.parent.name
-    head = _run_header(stamp, doc, _unreviewed(doc, family, reader))
+    head = _run_header(stamp, doc, _unreviewed(doc, family, stamp, reader))
     checks = ["id", "name", "status", "seconds", "peak memory (kB)"]
     return (
         head
@@ -552,8 +565,10 @@ def _stamps(family_dir: Path) -> tuple[list[str], list[str]]:
     return plain, [n for n in names if n not in plain]
 
 
-def _family_page(family_dir: Path, out_dir: Path, reader: Reader) -> Doc | None:
-    """Write the family page; return the latest run's results."""
+def _family_page(
+    family_dir: Path, out_dir: Path, reader: Reader
+) -> tuple[str, Doc | None]:
+    """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
     stamps, refused = _stamps(family_dir)
     sections = [_note(SANDBOX_NOTE)]
@@ -563,17 +578,21 @@ def _family_page(family_dir: Path, out_dir: Path, reader: Reader) -> Doc | None:
         sections.append(_run_section(run, stamp, out_dir, reader))
     page = _page(family_dir.name, "".join(sections))
     (out_dir / "index.html").write_text(page, encoding="utf-8")
-    return _read_results(family_dir / "runs" / stamps[0]) if stamps else None
+    if not stamps:
+        return "", None
+    return stamps[0], _read_results(family_dir / "runs" / stamps[0])
 
 
-def _index_row(family: str, latest: Doc | None, reader: Reader) -> list[str]:
+def _index_row(
+    family: str, stamp: str, latest: Doc | None, reader: Reader
+) -> list[str]:
     link = f'<a href="{esc(family)}/index.html">{esc(family)}</a>'
     if latest is None:
         return [link, "no readable run", "", "", ""]
     verdict = esc(_verdict_label(latest.get("verdict")))
     return [
         link,
-        verdict + _unreviewed(latest, family, reader),
+        verdict + _unreviewed(latest, family, stamp, reader),
         esc(latest.get("started")),
         esc(_machine_text(latest)),
         esc(f"{_total_seconds(latest):.1f}"),
@@ -594,8 +613,8 @@ def render(audits_dir: Path, out: Path, reader: Reader) -> None:
     good, refused = _family_dirs(audits_dir)
     rows = []
     for family_dir in good:
-        latest = _family_page(family_dir, out / family_dir.name, reader)
-        rows.append(_index_row(family_dir.name, latest, reader))
+        stamp, latest = _family_page(family_dir, out / family_dir.name, reader)
+        rows.append(_index_row(family_dir.name, stamp, latest, reader))
     notes = [_note(f"skipped family directory: {n}") for n in refused]
     head = ["family", "verdict", "date", "machine", "total seconds"]
     body = _table(head, rows) + "".join(notes)
@@ -653,20 +672,32 @@ def _git_text(
 
 
 class GitReader:
-    """`Reader` over `<remote>/master` of a repository."""
+    """`Reader` over `<remote>/master` of a repository, or over one commit of it."""
 
-    def __init__(self, repo: Path, remote: str) -> None:
+    def __init__(self, repo: Path, remote: str, rev: str | None = None) -> None:
         self.repo, self.remote = repo, remote
+        self.rev = rev or f"{remote}/master"
 
     def blob(self, path: str) -> str | None:
         try:
-            return _git_text(self.repo, ["rev-parse", f"{self.remote}/master:{path}"])
+            return _git_text(self.repo, ["rev-parse", f"{self.rev}:{path}"])
         except PublishError:
             return None
 
+    def recorded(self, path: str) -> "GitReader | None":
+        """A reader at the newest `<remote>/master` commit that changed `path`, if any."""
+        try:
+            sha = _git_text(
+                self.repo,
+                ["log", "-1", "--format=%H", f"{self.remote}/master", "--", path],
+            )
+        except PublishError:
+            return None
+        return GitReader(self.repo, self.remote, sha) if BLOB.fullmatch(sha) else None
+
     def json(self, path: str) -> Doc | None:
         try:
-            raw = _git(self.repo, ["cat-file", "blob", f"{self.remote}/master:{path}"])
+            raw = _git(self.repo, ["cat-file", "blob", f"{self.rev}:{path}"])
             loaded = json.loads(raw)
         except (PublishError, ValueError):
             return None

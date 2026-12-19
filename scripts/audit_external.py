@@ -2642,13 +2642,25 @@ def _tool_inside(ctx: Ctx, name: str) -> PurePosixPath:
         raise SetupError(f"{name} is outside the tools directory") from exc
 
 
-def _export_cmd(ctx: Ctx, cmp: Comparator, module: str | None, out: str) -> list[str]:
-    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`."""
+def _export_cmd(
+    ctx: Ctx,
+    cmp: Comparator,
+    module: str | None,
+    out: str,
+    *,
+    lake: str = "lake",
+    exporter: str | None = None,
+) -> list[str]:
+    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`.
+
+    The defaults name the built tool under `/tools`; C16 passes the source toolchain's
+    `lake` and `lean4export` by absolute path.
+    """
     if module is None:
         raise SetupError(f"{cmp.name}: no module to export")
-    inside = _tool_inside(ctx, "lean4export")
+    inside = exporter if exporter is not None else str(_tool_inside(ctx, "lean4export"))
     names = _target_names(ctx, cmp)
-    base = ["lake", "-f", LAKEFILE, "env", str(inside), module, "--"]
+    base = [lake, "-f", LAKEFILE, "env", inside, module, "--"]
     return ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", out, *base, *names]
 
 
@@ -3131,6 +3143,11 @@ def _c9_one(ctx: Ctx, index: int, module: str, evidence: Evidence) -> None:
     cmd += ["-v", "--fresh", module]
     step = _read_only_step(f"c9leanchecker{index}", _limit(ctx, LEANCHECKER_TIMEOUT))
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
+    _judge_leanchecker(proc, step, module)
+
+
+def _judge_leanchecker(proc: Proc, step: Step, module: str) -> None:
+    """C9's and C15's pass rule: exit 0 and the line `replaying <module> with --fresh`."""
     _require_exit_zero(proc, f"leanchecker --fresh {module}")
     if proc.truncated_bytes:
         raise ToolError(f"{step.label}: output truncated, the line cannot be judged")
@@ -3389,6 +3406,121 @@ def _c11_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
 def check_c11(ctx: Ctx) -> CheckResult:
     """C11 (R11, R17): export each solution module, one at a time, and judge the export."""
     return _run_check(ctx, ("C11", "solution export"), _c11_rules)
+
+
+# ---- C15 and C16: the source-built leanchecker and lean4export (R11, R12, R13) ----
+
+
+def _source_root(ctx: Ctx, toolchain: str) -> str:
+    """Where the attested source tree of `toolchain` is bound inside the sandbox."""
+    if toolchain not in ctx.source_roots:
+        raise SetupError(f"source toolchain {toolchain} is not attested")
+    return f"/src-tc/{audit_toolchain.elan_name(toolchain)}"
+
+
+def _attested_root(ctx: Ctx) -> str:
+    """The v4.34.1 source root after a successful attestation; a reason is a ToolError."""
+    reason = attest_sources(ctx)
+    if reason is not None:
+        raise ToolError(reason)
+    return _source_root(ctx, SOURCE_TOOLCHAINS[0])
+
+
+def _c15_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    root = _attested_root(ctx)
+    _manifest_gate(ctx)
+    modules = _solution_modules(ctx.cfg)
+    if not modules or len(modules) != len(ctx.cfg.comparators):
+        raise SetupError("a comparator has no solution_module")
+    sandbox = source_sandbox(ctx, (), "sol")
+    for index, module in enumerate(modules):
+        cmd = [f"{root}/bin/lake", "-f", LAKEFILE, "env", f"{root}/bin/leanchecker"]
+        cmd += ["-v", "--fresh", module]
+        step = _read_only_step(
+            f"c15leanchecker{index}", _limit(ctx, LEANCHECKER_TIMEOUT)
+        )
+        proc = _run_step(cmd, "/w/sol", sandbox, step, evidence)
+        _judge_leanchecker(proc, step, module)
+    counts["modules"] = len(modules)
+    return "source-built leanchecker --fresh replayed each solution module"
+
+
+def check_c15(ctx: Ctx) -> CheckResult:
+    """C15 (R12): the source-built `leanchecker -v --fresh` per solution module."""
+    return _run_check(ctx, ("C15", "source leanchecker --fresh"), _c15_rules)
+
+
+def _source_export(
+    ctx: Ctx, cmp: Comparator, job: ExportJob, evidence: Evidence
+) -> Path | None:
+    """Export `job.module` with the source lean4export to `exports/source/<kind>/`.
+
+    Returns the host path, or None when no regular file was written.
+    """
+    root = _source_root(ctx, SOURCE_TOOLCHAINS[0])
+    rel = f"exports/source/{job.kind}/{cmp.name}.ndjson"
+    cmd = _export_cmd(
+        ctx,
+        cmp,
+        job.module,
+        f"/w/{rel}",
+        lake=f"{root}/bin/lake",
+        exporter=f"{root}/lean4export/lean4export",
+    )
+    sandbox = source_sandbox(ctx, (f"exports/source/{job.kind}",), job.tree)
+    proc = _run_step(cmd, f"/w/{job.tree}", sandbox, job.step, evidence)
+    _require_exit_zero(proc, f"{cmp.name}: source lean4export")
+    path = ctx.run_dir / rel
+    if path.is_symlink() or not path.is_file():
+        return None
+    return path
+
+
+def _compare_export(ctx: Ctx, cmp: Comparator, kind: str, source: Path | None) -> str:
+    """ "" when the source export equals the release export byte for byte, else the reason."""
+    name = f"exports/{kind}/{cmp.name}.ndjson"
+    if source is None:
+        return f"{name}: source-built export missing"
+    release = ctx.run_dir / name
+    if release.is_symlink() or not release.is_file():
+        raise SetupError(f"{name}: the release export is not a regular file")
+    src_sha, rel_sha = file_sha256(source), file_sha256(release)
+    if src_sha == rel_sha:
+        return ""
+    return f"{name}: source-built export differs from release export ({src_sha} vs {rel_sha})"
+
+
+def _c16_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _attested_root(ctx)
+    cmps = ctx.cfg.comparators
+    for kind in ("challenge", "solution"):
+        (ctx.run_dir / "exports" / "source" / kind).mkdir(parents=True, exist_ok=True)
+    problems: list[str] = []
+    for index, cmp in enumerate(cmps):
+        for kind, module, tree in (
+            ("challenge", cmp.challenge_module, "pristine"),
+            ("solution", cmp.solution_module, "sol"),
+        ):
+            step = Step(
+                f"c16{kind}{index}",
+                (f"exports/source/{kind}",),
+                _limit(ctx, BUILD_TIMEOUT),
+            )
+            path = _source_export(
+                ctx, cmp, ExportJob(kind, module, tree, step), evidence
+            )
+            problem = _compare_export(ctx, cmp, kind, path)
+            if problem:
+                problems.append(problem)
+    counts["exports"] = 2 * len(cmps)
+    if problems:
+        raise SetupError("; ".join(problems))
+    return "source-built exports are byte-identical to the release exports"
+
+
+def check_c16(ctx: Ctx) -> CheckResult:
+    """C16 (R13): re-export with the source lean4export and compare with C3's and C11's."""
+    return _run_check(ctx, ("C16", "source export comparison"), _c16_rules)
 
 
 def comparator_config(

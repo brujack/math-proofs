@@ -1627,6 +1627,25 @@ class RecordSourceTests(test_audit_external.RecordCase):
         (tree / "MANIFEST.json").write_bytes(b"{}")
         self.assert_refused(f"{V436}: MANIFEST.json does not hash to")
 
+    def refuse_malformed(self, bad: Any) -> None:
+        self.doc["source_toolchains"] = bad
+        self.assert_refused("source_toolchains: not an object of toolchain to sha256")
+
+    def test_a_list_source_toolchains_is_refused(self) -> None:
+        self.refuse_malformed([])
+
+    def test_a_string_source_toolchains_is_refused(self) -> None:
+        self.refuse_malformed("x")
+
+    def test_a_non_string_digest_is_refused(self) -> None:
+        self.refuse_malformed({V434: 7, V436: "a" * 64})
+
+    def test_an_absent_source_toolchains_still_records(self) -> None:
+        del self.doc["source_toolchains"]
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.target / "source_toolchains").exists())
+
     def test_a_missing_manifest_is_refused(self) -> None:
         (audit_toolchain.tree_dir(self.cache, V434) / "MANIFEST.json").unlink()
         self.assert_refused(f"{V434}: MANIFEST.json")

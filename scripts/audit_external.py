@@ -3,8 +3,8 @@
 Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
 `audits/tools.json`), parse Lean module headers, compute the solution closure, build
 the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
-(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C14 and the runner
-that sequences them and writes `results.json`, `--pins` (S0, the fetches and the closure
+(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C17 (C15 to C17 after the
+source-toolchain attestation) and the runner that sequences them and writes `results.json`, `--pins` (S0, the fetches and the closure
 only) and `--record` (publish a finished run into `docs/audits/`). Standard library only
 (R24).
 
@@ -4936,8 +4936,12 @@ def _record_sources(tmp: Path, sources: list[tuple[int, bytes]]) -> None:
 def _record_manifests(tmp: Path, doc: dict[str, Any], cache_root: Path) -> None:
     """Copy each source tree's `MANIFEST.json` once it hashes to the digest the run recorded (R15)."""
     recorded = doc.get("source_toolchains")
-    if not isinstance(recorded, dict) or not recorded:
+    if recorded is None or recorded == {}:
         return
+    if not isinstance(recorded, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in recorded.items()
+    ):
+        raise RecordRefused("source_toolchains: not an object of toolchain to sha256")
     for toolchain in recorded:
         if toolchain not in SOURCE_TOOLCHAINS:
             raise RecordRefused(

@@ -7400,6 +7400,27 @@ class PrerequisiteTests(RunnerCase):
         self.assertEqual((rc, self.results()["verdict"]), (3, "error"))
         self.assertIn("C13", self.calls)
 
+    def test_a_failed_c5_is_reported_for_c15_not_the_attestation_reason(self) -> None:
+        reason = "source toolchain x: run make audit-toolchain"
+        self.attest.return_value = reason
+        self.statuses["C5"] = "error"
+        self.main()
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        self.assertEqual(by_id["C15"]["reason"], "prerequisite C5 did not pass")
+        # C11 needs C5, so C16 and C17 name C11, not attestation
+        for cid in ("C16", "C17"):
+            self.assertEqual(by_id[cid]["reason"], "prerequisite C11 did not pass")
+
+    def test_a_failed_c3_is_reported_without_attesting_c16_or_c17(self) -> None:
+        self.attest.return_value = "source toolchain x: run make audit-toolchain"
+        self.statuses["C3"] = "fail"
+        self.main()
+        self.assertEqual(self.attest.call_count, 1)  # C15 only: it does not need C3
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        for cid in ("C16", "C17"):
+            with self.subTest(cid=cid):
+                self.assertEqual(by_id[cid]["reason"], "prerequisite C3 did not pass")
+
     def test_a_c16_failure_other_than_attestation_leaves_c17_a_prerequisite_error(
         self,
     ) -> None:

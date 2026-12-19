@@ -4300,13 +4300,18 @@ def _not_run(check_id: str, reason: str) -> CheckResult:
 
 
 def _run_one(ctx: Ctx, cid: str) -> CheckResult:
-    if cid in SOURCE_CHECKS:
-        # R10: an attestation failure is every source check's reason, ahead of C17's
-        # `prerequisite C16 did not pass`
-        attestation = attest_sources(ctx)
-        if attestation is not None:
-            return _not_run(cid, attestation)
     unmet = _unmet(ctx, cid)
+    if cid in SOURCE_CHECKS:
+        # A prerequisite that did not pass is the cause to report: attestation traces
+        # binaries over `/w/pristine` and `/w/sol`, so it can fail for that reason and name
+        # a misleading remedy. With those passed, an attestation failure (R10) is every
+        # source check's reason, ahead of C17's `prerequisite C16 did not pass`.
+        earlier = [need for need in unmet if need not in SOURCE_CHECKS]
+        if not earlier:
+            attestation = attest_sources(ctx)
+            if attestation is not None:
+                return _not_run(cid, attestation)
+        unmet = earlier or unmet
     if unmet:
         return _not_run(cid, f"prerequisite {', '.join(unmet)} did not pass")
     ctx.deadline = time.monotonic() + timeout_for(ctx, cid)

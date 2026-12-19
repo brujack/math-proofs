@@ -800,7 +800,7 @@ VERIFICATION_STEPS = (
         "The run itself",
         (
             "The sandbox passes its self-test before any audited code runs, and the "
-            "pristine build listing, the exports and the manifest are unchanged at the "
+            "pristine build listing{modules}, the exports and the manifest are unchanged at the "
             "end of the run."
         ),
         ("S0", "C13"),
@@ -977,6 +977,17 @@ def _verdict_html(doc: Doc, audit: Doc) -> str:
     return "".join(out)
 
 
+def _module_count(doc: Doc) -> str:
+    """R20: " ({m} modules)" from a passing C13's recorded count, else nothing."""
+    found = [c for c in _checks(doc) if c.get("id") == "C13"]
+    if not found or found[0].get("status") != "pass":
+        return ""
+    modules = _as_dict(found[0].get("counts")).get("modules")
+    if isinstance(modules, int) and not isinstance(modules, bool) and modules > 0:
+        return f" ({modules} modules)"
+    return ""
+
+
 def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], sourced: bool) -> str:
     """R7: one verification paragraph and its status line."""
     heading, prose, ids = step
@@ -987,7 +998,7 @@ def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], sourced: bool) 
     status = ", ".join(bad) if bad else f"{', '.join(ids)}: all passed"
     return (
         f"<p>{lead}<strong>{esc(heading)}.</strong> "
-        f"{_prose(prose.format(source=clause, kernels=KERNEL_HEADING))}</p>\n"
+        f"{_prose(prose.format(source=clause, kernels=KERNEL_HEADING, modules=_module_count(doc)))}</p>\n"
         f"<p>{esc(status)}</p>\n"
     )
 

@@ -197,7 +197,8 @@ class RenderTests(unittest.TestCase):
         _, page, _ = render_one(results())
         for text in (
             "check S0",
-            "2048",
+            "12.5 s",
+            "0.0 GiB",
             "nanoda",
             "accepts",
             "con-ron",
@@ -1049,6 +1050,81 @@ class StatementSourceTests(unittest.TestCase):
     def test_a_missing_archived_copy_is_noted(self) -> None:
         page, _ = render_with_source(c14_doc(), copy=False)
         self.assertIn("archived copy missing", page)
+
+
+class ReadabilityTests(unittest.TestCase):
+    """R9 to R12: number formats, prose code spans, and the family page layout."""
+
+    def test_seconds_formats(self) -> None:
+        self.assertEqual(site._seconds(0.09), "<0.1 s")
+        self.assertEqual(site._seconds(0.1), "0.1 s")
+        self.assertEqual(site._seconds(12.5), "12.5 s")
+        for bad in (None, "x", True):
+            self.assertEqual(site._seconds(bad), "not measured")
+
+    def test_gib_formats(self) -> None:
+        self.assertEqual(site._gib(88342324), "84.2 GiB")
+        for bad in (None, "x", True):
+            self.assertEqual(site._gib(bad), "not measured")
+
+    def test_check_table_uses_readable_numbers(self) -> None:
+        doc = results()
+        doc["checks"] = [check("C3", seconds=0.05, peak_rss_kb=None)]
+        page = render_with_manifests(doc)
+        self.assertIn("<th>peak memory</th>", page)
+        self.assertIn("&lt;0.1 s", page)
+        self.assertEqual(page.count("not measured"), 1)
+
+    def test_prose_turns_backticks_into_code(self) -> None:
+        self.assertEqual(site._prose("a `b<c` d"), "a <code>b&lt;c</code> d")
+
+    def test_constant_backticks_render_as_code(self) -> None:
+        page = render_with_manifests(results())
+        self.assertIn("<code>WARNING: Sandbox disabled</code>", page)
+        self.assertIn("<code>leanchecker --fresh</code>", page)
+
+    def test_recorded_detail_backticks_stay_literal(self) -> None:
+        doc = results()
+        doc["checks"][1]["detail"] = "see `x`"
+        doc["checks"][1]["reason"] = "see `x`"
+        doc["checks"][1]["name"] = "name `x`"
+        page = render_with_manifests(doc)
+        self.assertIn("name `x`", page)
+        self.assertNotIn("<code>x</code>", page)
+
+    def test_sandbox_note_is_inside_the_c12_section(self) -> None:
+        page = render_with_manifests(results())
+        marker = "Sandbox disabled"
+        self.assertEqual(page.count(marker), 1)
+        self.assertGreater(page.index(marker), page.index("<h4>C12 kernels"))
+        self.assertLess(page.index("<h3>"), page.index(marker))
+
+    def two_runs(self, newer_verdict: str) -> str:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            write_run(audits, results(), stamp="20261216T120000Z")
+            write_run(audits, results(verdict=newer_verdict), stamp="20261218T120000Z")
+            site.render(audits, out, READER)
+            return (out / FAMILY / "index.html").read_text(encoding="utf-8")
+
+    def test_newer_partial_run_goes_in_other_runs(self) -> None:
+        page = self.two_runs("partial")
+        self.assertEqual(page.count("<details>"), 1)
+        self.assertIn("<summary>Other runs (1)</summary>", page)
+        inside = page[page.index("<details>") :]
+        self.assertIn("20261218T120000Z", inside)
+        self.assertNotIn("20261216T120000Z", inside)
+        self.assertLess(page.index("20261216T120000Z"), page.index("<details>"))
+
+    def test_older_finished_runs_fold_when_newest_is_finished(self) -> None:
+        page = self.two_runs("pass")
+        self.assertIn("<summary>Other runs (1)</summary>", page)
+        inside = page[page.index("<details>") :]
+        self.assertIn("20261216T120000Z", inside)
+        self.assertLess(page.index("20261218T120000Z"), page.index("<details>"))
+
+    def test_single_run_has_no_details(self) -> None:
+        self.assertNotIn("<details>", render_with_manifests(results()))
 
 
 def esc_text(text: str) -> str:

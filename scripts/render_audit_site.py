@@ -48,6 +48,8 @@ URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
 LS_REMOTE_NO_MATCH = 2
 AUDITS_SUBDIR = "docs/audits"
+NOT_MEASURED = "not measured"
+KIB_PER_GIB = 1048576
 SANDBOX_NOTE = (
     "Lake's `WARNING: Sandbox disabled` line appears in the comparator log because "
     "our own bwrap sandbox replaces Lake's."
@@ -99,6 +101,23 @@ class Reader(Protocol):
 def esc(value: object) -> str:
     """`html.escape` with quotes, for any JSON or log value."""
     return html.escape(str(value), quote=True)
+
+
+def _prose(text: str) -> str:
+    """Escape the renderer's own prose, then turn each backtick pair into a `<code>` span."""
+    return re.sub(r"`([^`]*)`", r"<code>\1</code>", esc(text))
+
+
+def _seconds(value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return NOT_MEASURED
+    return "<0.1 s" if value < 0.1 else f"{value:.1f} s"
+
+
+def _gib(kib: object) -> str:
+    if isinstance(kib, bool) or not isinstance(kib, (int, float)):
+        return NOT_MEASURED
+    return f"{kib / KIB_PER_GIB:.1f} GiB"
 
 
 def _safe(name: str) -> bool:
@@ -241,11 +260,19 @@ def _check_number(check: Doc) -> int:
 
 def _check_rows(doc: Doc) -> list[list[str]]:
     """The checks in the order recorded, with the fixed retired-C8 row after C7."""
-    keys = ("id", "name", "status", "seconds", "peak_rss_kb")
     checks = _checks(doc)
     # C14 is recorded early (before C2), so place C8 after the last check numbered below it
     at = max((i + 1 for i, c in enumerate(checks) if _check_number(c) < 8), default=0)
-    rows = [[esc(c.get(k)) for k in keys] for c in checks]
+    rows = [
+        [
+            esc(c.get("id")),
+            esc(c.get("name")),
+            esc(c.get("status")),
+            esc(_seconds(c.get("seconds"))),
+            esc(_gib(c.get("peak_rss_kb"))),
+        ]
+        for c in checks
+    ]
     rows.insert(at, [esc(C8_ROW), "", "", "", ""])
     return rows
 
@@ -312,9 +339,11 @@ def _has_source_toolchains(doc: Doc) -> bool:
 
 def _kernel_section(doc: Doc, cid: str, title: str) -> str:
     """One kernel table under its R17 wording."""
+    sandbox = f'<p class="note">{_prose(SANDBOX_NOTE)}</p>' if cid == "C12" else ""
     return (
         f"<h4>{esc(title)}: {esc(KERNEL_HEADING)}</h4>"
-        + f"<p>{esc(cid)}: {esc(KERNEL_CONFIGS + KERNEL_REPLAYS[cid])}</p>"
+        + f"<p>{esc(cid)}: {_prose(KERNEL_CONFIGS + KERNEL_REPLAYS[cid])}</p>"
+        + sandbox
         + _table(["comparator", "kernel", "verdict"], _kernel_rows(doc, cid))
     )
 
@@ -326,7 +355,9 @@ def _c17_section(doc: Doc) -> str:
 
 
 def _release_note(doc: Doc) -> str:
-    return "" if _has_source_toolchains(doc) else _note(RELEASE_NOTE)
+    if _has_source_toolchains(doc):
+        return ""
+    return f'<p class="note">{_prose(RELEASE_NOTE)}</p>'
 
 
 def _elan_name(toolchain: str) -> str:
@@ -382,7 +413,7 @@ def _source_tree_section(run: Path, doc: Doc) -> str:
     return (
         "<h4>kernels from source</h4>"
         + _table(["toolchain", "commit", "binaries from source"], rows)
-        + f"<p>{esc(SOURCE_TRUST)}</p>\n"
+        + f"<p>{_prose(SOURCE_TRUST)}</p>\n"
     )
 
 
@@ -400,7 +431,7 @@ def _summary_text(doc: Doc) -> str:
     sanity = ", ".join(str(n) for n in _as_list(doc.get("sanity_theorems")))
     return (
         f"<p>dupskips: {esc(dup.get('count'))} (sha256 {esc(dup.get('sha256'))}). "
-        f"{esc(DUPSKIP_NOTE)}<code>{esc(_patch_text(doc))}</code></p>"
+        f"{_prose(DUPSKIP_NOTE)}<code>{esc(_patch_text(doc))}</code></p>"
         f"<p>manifest: {esc(man.get('lines'))} lines (sha256 {esc(man.get('sha256'))})</p>"
         f"<p>sanity theorems: {esc(sanity)}</p>\n"
     )
@@ -527,7 +558,7 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         return _note(f"{stamp}: results.json unreadable")
     family = run.parent.parent.name
     head = _run_header(stamp, doc, _unreviewed(doc, family, stamp, reader))
-    checks = ["id", "name", "status", "seconds", "peak memory (kB)"]
+    checks = ["id", "name", "status", "seconds", "peak memory"]
     return (
         head
         + _table(checks, _check_rows(doc))
@@ -565,17 +596,31 @@ def _stamps(family_dir: Path) -> tuple[list[str], list[str]]:
     return plain, [n for n in names if n not in plain]
 
 
+def _finished(doc: Doc | None) -> bool:
+    return doc is not None and doc.get("verdict") in FINISHED
+
+
 def _family_page(
     family_dir: Path, out_dir: Path, reader: Reader
 ) -> tuple[str, Doc | None]:
     """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
     stamps, refused = _stamps(family_dir)
-    sections = [_note(SANDBOX_NOTE)]
-    sections += [_note(f"skipped run directory: {n}") for n in refused]
-    for stamp in stamps:
-        run = family_dir / "runs" / stamp
-        sections.append(_run_section(run, stamp, out_dir, reader))
+    sections = [_note(f"skipped run directory: {n}") for n in refused]
+    runs = family_dir / "runs"
+    main = next(
+        (s for s in stamps if _finished(_read_results(runs / s))),
+        None,
+    )
+    if main is not None:
+        sections.append(_run_section(runs / main, main, out_dir, reader))
+    others = [_run_section(runs / s, s, out_dir, reader) for s in stamps if s != main]
+    if others:
+        sections.append(
+            f"<details><summary>Other runs ({len(others)})</summary>"
+            + "".join(others)
+            + "</details>\n"
+        )
     page = _page(family_dir.name, "".join(sections))
     (out_dir / "index.html").write_text(page, encoding="utf-8")
     if not stamps:

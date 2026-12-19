@@ -2149,8 +2149,12 @@ def note_reader(
     site_doc: Any = None,
     recorded_audit: Any = None,
     rec_rev: str = REC_SHA,
+    tools: Any = TOOLS,
 ) -> FakeReader:
-    """A tip reader holding `site.json`; its recording commit holds `recorded_audit`."""
+    """A tip reader holding `site.json`; its recording commit holds `recorded_audit`.
+
+    `tools` is `audits/tools.json` at the recording commit.
+    """
     files = {
         CONFIG_REL: audit,
         "audits/tools.json": TOOLS,
@@ -2158,6 +2162,7 @@ def note_reader(
     }
     tip = FakeReader(blobs={**INPUTS, SITE_REL: "x"}, files=files)
     rec_files = {**files, CONFIG_REL: recorded_audit or audit}
+    rec_files["audits/tools.json"] = tools
     rec = FakeReader(blobs={**INPUTS, SITE_REL: "x"}, files=rec_files, rev=rec_rev)
     tip.records = {results_rel(): rec}
     return tip
@@ -3152,7 +3157,9 @@ class NoteReproduceLinkTests(unittest.TestCase):
         section = self.section()
         self.assertIn(
             f'Reproduce: clone math-proofs at <a href="{AUDIT_REPO}/tree/{REC_SHA}">'
-            f"{REC_SHA[:7]}</a>, then run <code>make audit FAMILY={FAMILY}</code>.",
+            f"{REC_SHA[:7]}</a>, build the source toolchains in this order: "
+            f"<code>make audit-toolchain TOOLCHAIN={TOOLCHAIN}</code>; "
+            f"then run <code>make audit FAMILY={FAMILY}</code>.",
             section,
         )
 
@@ -3163,10 +3170,83 @@ class NoteReproduceLinkTests(unittest.TestCase):
             self.section(),
         )
 
+    def test_three_toolchains_in_file_order(self) -> None:
+        tools = {
+            "leanprover/lean4:v4.36.0": {},
+            "other/thing": {},
+            "leanprover/lean4:v4.33.0": {},
+            "leanprover/lean4:v4.34.1": {},
+        }
+        section = self.section(tools=tools)
+        steps = ", ".join(
+            f"<code>make audit-toolchain TOOLCHAIN={k}</code>"
+            for k in (
+                "leanprover/lean4:v4.36.0",
+                "leanprover/lean4:v4.33.0",
+                "leanprover/lean4:v4.34.1",
+            )
+        )
+        self.assertIn(
+            f"</a>, build the source toolchains in this order: {steps}; then run "
+            f"<code>make audit FAMILY={FAMILY}</code>.",
+            section,
+        )
+        self.assertNotIn("other/thing", section)
+
+    def test_short_sentence_when_tools_json_is_unusable(self) -> None:
+        """Unit level: a run whose tools.json is unusable never reaches the gate's note."""
+        for label, tools in (
+            ("absent", None),
+            ("no leanprover key", {"other/x": {}}),
+            ("a list", ["leanprover/x"]),
+            ("a string", "leanprover/x"),
+        ):
+            with self.subTest(label):
+                items = site._reproduce_items(FAMILY, STAMP, REC_SHA, tools)
+                self.assertIn(
+                    f"</a>, then run <code>make audit FAMILY={FAMILY}</code>.", items[0]
+                )
+                self.assertNotIn("audit-toolchain", items[0])
+        with_keys = site._reproduce_items(FAMILY, STAMP, REC_SHA, TOOLS)
+        self.assertIn("audit-toolchain", with_keys[0])
+
+    def test_hostile_toolchain_key_is_escaped(self) -> None:
+        section = self.section(tools={**TOOLS, f"leanprover/{XSS}": {}})
+        self.assertNotIn(XSS, section)
+        self.assertIn(TOOLCHAIN, section)
+        self.assertIn(f"TOOLCHAIN=leanprover/{esc_text(XSS)}</code>", section)
+
+    PIN = (
+        "C15 to C17 check each source-built toolchain against the manifest hash pinned "
+        "for it in <code>audits/tools.json</code>. A toolchain's manifest records the "
+        "build container's installed packages, so a toolchain built on another day will "
+        "not match this repository's pins: pin your own manifest hashes there before the "
+        "run, or those three checks report error. What should then match this run is "
+        "every check's verdict and the four export hashes."
+    )
+
+    def test_pin_sentence_is_its_own_item(self) -> None:
+        section = self.section()
+        escaped = self.PIN.replace("'", "&#x27;")
+        self.assertIn(f"<li>{escaped}</li>", section)
+
+    def test_pin_sentence_follows_the_reproduce_item_even_without_tools(self) -> None:
+        items = site._reproduce_items(FAMILY, STAMP, REC_SHA, None)
+        self.assertEqual(self.PIN.replace("'", "&#x27;"), items[1])
+
+    def test_export_hashes_link(self) -> None:
+        href = (
+            f"{AUDIT_REPO}/blob/{REC_SHA}/docs/audits/{FAMILY}/runs/{STAMP}"
+            "/exports.sha256"
+        )
+        self.assertIn(f'<a href="{href}">export hashes</a>', self.section())
+
     def test_unrecorded_commit_prints_not_recorded_and_no_link(self) -> None:
         for bad in ("", "main", REC_SHA.upper(), REC_SHA[:39], REC_SHA + "0"):
             with self.subTest(rev=bad):
                 section = self.section(rec_rev=bad)
+                self.assertNotIn("export hashes</a>", section)
+                self.assertNotIn("exports.sha256", section)
                 self.assertIn(
                     "Reproduce: clone math-proofs at not recorded, then run "
                     f"<code>make audit FAMILY={FAMILY}</code>.",
@@ -3178,6 +3258,7 @@ class NoteReproduceLinkTests(unittest.TestCase):
     def test_the_links_are_only_in_the_reproduction_section(self) -> None:
         page = note_page(full_doc())
         self.assertEqual(page.count("raw results"), 1)
+        self.assertEqual(page.count("export hashes</a>"), 1)
         self.assertEqual(page.count(f"{AUDIT_REPO}/tree/"), 1)
 
 
@@ -3221,6 +3302,7 @@ class NoteLinkTests(unittest.TestCase):
             f"https://example.org/{family}",
             f"{site.AUDIT_REPO}/tree/{AUDIT_REV}",
             f"{site.AUDIT_REPO}/blob/{AUDIT_REV}/docs/audits/{family}/runs/{STAMP}/results.json",
+            f"{site.AUDIT_REPO}/blob/{AUDIT_REV}/docs/audits/{family}/runs/{STAMP}/exports.sha256",
         }
         return (
             exact,

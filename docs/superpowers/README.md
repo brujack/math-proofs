@@ -27,6 +27,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-16 | External proof audit: re-check a published Lean proof (first run: OpenAI Beal, family 385) with Sutherland's check suite plus our sanity theorems; results on GitHub Pages | [spec](specs/2026-12-16-external-proof-audit-design.md), [plan](plans/2026-12-17-external-proof-audit.md) | Done (#18); V1 record, V2-V4 pending |
 | 2026-12-17 | Audit statement source: C14 checks that OpenAI's Beal challenge states DeepMind Formal Conjectures' text byte for byte, from a hash-pinned source file committed earlier on its default branch | [spec](specs/2026-12-17-audit-statement-source-design.md), [plan](plans/2026-12-17-audit-statement-source.md) | Done (PR #21, 1eb8121); V1 and V2 passed (#22) |
 | 2026-12-17 | Audit source toolchain: build Lean v4.34.1 and v4.36.0 and every C12 kernel from pinned source in Docker (`make audit-toolchain`); C15 to C17 repeat C9, the exports and C12 with them | [spec](specs/2026-12-17-audit-source-toolchain-design.md), [plan](plans/2026-12-18-audit-source-toolchain.md) | Done (2026-12-19; #24, #25; V2 and V3 pending) |
+| 2026-12-19 | [audit site: beal-385 as a verification note](plans/2026-12-19-audit-site-verification-note.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | In Progress |
 
 ## Backlog
 

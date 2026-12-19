@@ -35,6 +35,7 @@ GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 XSS = '<script>alert("x")</script>'
 FAMILY = "beal-385"
 STAMP = "20261217T120000Z"
+AUDIT_REV = "a" * 40  # a recording commit, so the audit-repo links render (R8, R16)
 TOOLCHAIN = "leanprover/lean4:v4.34.1"
 CONFIG_REL = "audits/beal-385/audit.json"
 INPUTS = {
@@ -2506,7 +2507,7 @@ class NoteTheoremTests(unittest.TestCase):
         self.assertIn("(committed 2025-08-29)", page)
         self.assertEqual(page.count("independent statement source</a>"), 1)
         self.assertLess(
-            page.index("independent statement source"), page.index("Flt text.")
+            page.index("independent statement source</a>"), page.index("Flt text.")
         )
 
     def test_c14_fail_or_error_has_no_source_link_or_sentence(self) -> None:
@@ -3140,7 +3141,7 @@ class NoteLinkTests(unittest.TestCase):
             blobs.update(b)
             files.update(f)
             docs[family] = doc
-        reader = FakeReader(blobs=blobs, files=files)
+        reader = FakeReader(blobs=blobs, files=files, rev=AUDIT_REV)
         with tmpdir() as root:
             for doc in docs.values():
                 write_run(root / "audits", doc, stamp=STAMP)
@@ -3167,6 +3168,8 @@ class NoteLinkTests(unittest.TestCase):
             f"{blob}/Flt.lean",
             f"{src}/blob/{'f' * 40}/a/B.lean",
             f"https://example.org/{family}",
+            f"{site.AUDIT_REPO}/tree/{AUDIT_REV}",
+            f"{site.AUDIT_REPO}/blob/{AUDIT_REV}/docs/audits/{family}/runs/{STAMP}/results.json",
         }
         return (
             exact,

@@ -124,3 +124,29 @@ The rename of family to project, a links-only `gh-pages` root, and audit configs
 - **N1.** No rename of family to project, no change to the `gh-pages` root page beyond R13, and no audit config for euclid or fib.
 - **N2.** No change to what any check runs, decides or records in `results.json`.
 - **N3.** No third-party Python package in the renderer or in `audit_external.py`.
+
+## Multi-Lens Review
+
+Reviewed at commit: `7b0e5d5` (Step 7 self-review commit, before Step 8 dispatch)
+
+### Goal-Fit
+
+Finding: R5 renders C14's whole recorded file, so the first Lean a stranger sees is DeepMind's `theorem beal_conjecture … := by sorry` plus a tactic proof, and FermatLastTheorem gets no Lean statement at all (the run records challenge hashes, not text). Render only the statement block with `audit_sources.cut_block` (stdlib, what C14 compares; on the recorded file it returns the three-line `∀ {A B C x y z : ℕ}, …` body) and give FLT its Lean statement too. The recorded C14 `sources` entry has no `comparator` key, so attributing a source to a comparator needs the config's `statement_sources`. Tests miss R6, R7 (all paragraphs, "Not established:", "not run"), R8 and R13; a renderer emitting nothing for R7 passes every listed case.
+Assumption: a stranger shown the whole source file (with `sorry`) still reads the statement as proved; settle by giving the rendered top section to a context-free reader.
+Disposition:
+
+### Ergonomics
+
+Finding: `site` inside `audit.json` couples presentation to an attested input: `_refuse_unreviewed` refuses `make audit-record` when the `audit.json` blob differs from origin/master, so any wording fix merged during or after a run (V2 took 7.6 h) makes that run unrecordable, for every family. A renderer-only `audits/<family>/site.json` avoids it and leaves `load_config` unchanged. Premise check: `peak_rss_kb` is KiB (`_parse_stats`: `peak // 1024`), so R10's 1 GB = 1,000,000 kB and V1's "88.3 GB" are wrong; the figure is 84.3 GiB (90.5 GB). C14 passes with no source when `statement_sources` is empty, and C6 is information-only (never fails), so paragraph prose "matches an independent source" and "finds no forbidden construct" over "all passed" can be false; "{p} of {n} checks passed" counts C6, which `verdict()` excludes.
+Assumption: the English statements are presentation, not attested claims; the operator decides whether a wording fix should need a fresh recorded run.
+Disposition:
+
+### Risk
+
+Finding: two cited claims overstate their checks. C6 cannot fail and the recorded V2 C6 counts `decide +kernel: 22`, so "a source scan finds no forbidden construct … C6: all passed" is false for the run V1 would publish. C7 is "corroboration only" (in-band `#print axioms`); the out-of-band axiom checks are C11 (export axioms within `PERMITTED_AXIOMS`) and C12 (comparator `permitted_axioms`), so the axiom sentence must require C11, C12 and C7 and cite C11/C12. The C14 sentence says "identical to {path}" while C14 compares two declarations, and names no comparator. Also flags the attested-input coupling of `site` and that R12 would re-implement R1's shape rule in the renderer. Tests have no non-pass case for R7 and none for C14 with sources but status not pass, nor FLT not getting Beal's source.
+Assumption: the operator never revises the note's wording while a run is in flight or unrecorded; if they do, `site` belongs outside `audit.json`.
+Disposition:
+
+### Adversarial Spec Review (comparison/judge designs only)
+
+N/A — spec has no comparison/evaluator/ambiguous-criteria trigger.

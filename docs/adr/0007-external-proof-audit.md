@@ -44,3 +44,11 @@ Spec `docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md`; plan 
 - **Attestation runs before C15 to C17.** The audit re-hashes both trees against their `MANIFEST.json`, requires each manifest to match its pin, compares the manifest commits with `audits/tools.json`, and traces every binary with `/lib64/ld-linux-x86-64.so.2 --list` inside the sandbox, under the environment the source `lake env` sets. Each loaded library must resolve inside the tree, or be glibc from `/lib/x86_64-linux-gnu/`, `/usr/lib/x86_64-linux-gnu/` or `/lib64/`. Any failure makes C15 to C17 `error`.
 - **C15 to C17 sandboxes bind no elan directory** and put a tmpfs over `.lake/config`, so no release `lake`, `lean` or kernel is reachable by any path.
 - **A machine without both source trees reports C15 to C17 `error`,** so a full run there ends `error` (exit 3). This is intended: the run is not complete without them.
+
+## Amendment 2026-12-19: the verification note and `site.json`
+
+A family's page on the audit site is a verification note for a mathematician: the theorem in plain words, what each group of checks established and what it did not, the trust base, references and how to reproduce the run. Its plain-language text lives in `audits/<family>/site.json`, written by hand and reviewed by the operator in a PR, never committed direct to master. `site.json` is renderer-only: it is not an audit input, so a wording fix never invalidates a run or blocks `make audit-record`, and decision 7 still holds, because the file is operator text, not text the audited code chose.
+
+Each statement in `site.json` is pinned to its challenge file's `challenge_sha256`. The renderer shows a statement only when C1 passed and the pin matches the run's recorded challenge, and shows the note only for the newest finished run whose inputs are reviewed at its recording commit. Facts on the page (counts, links, run time, module count) come from the recorded run, and each claim is shown only when the checks behind it passed. A family page links only to its own proof, files, references and the audit repository at the run's recording commit, never to another family (operator, 2026-12-19).
+
+Specs: `docs/superpowers/specs/2026-12-19-audit-site-verification-note-design.md` (amendments R1 to R20); PRs #28, #29, #30.

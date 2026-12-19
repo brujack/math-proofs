@@ -31,6 +31,7 @@ spec: docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md
   - `make audit-toolchain TOOLCHAIN=leanprover/lean4:v4.33.0`, then `v4.34.1`, then `v4.36.0`, each exit 0.
   - Record each build's time, compiler and manifest `root` in the PR 2 body.
   - `cmp` the source and release `lean4export` outputs on the C3 and C11 inputs of run `20261218T175746Z`. If they differ, stop: C16's rule is amended before Task 7.
+  - Done 2026-12-19 from master 8af0aa3: all three builds exit 0 (2199 s, 2282 s, 1941 s; GNU 15.2.0; `root` `prefix`); manifest SHA-256s `fea0a43b…d471`, `436ad48d…6e0e`, `480ba571…3026`; all four `lean4export` outputs identical to the release ones, so R13 stands unamended.
 - **Spec V2, after PR 2 merges:** a full `make audit FAMILY=beal-385` from master has C15, C16 and C17 `pass`. C16 reports all four exports byte-identical, and C17's log shows five kernels accepting each comparator.
 - **Spec V3:** on a copy of the V2 setup, C15 to C17 are `error`:
   - with one byte of one tree file changed, with the R10 reason;
@@ -347,6 +348,7 @@ depends_on: [5]
 **Interfaces (Produces):**
 
 - `Sandbox.src_trees: tuple[tuple[Path, str], ...] = ()`. `bwrap_options` emits `--ro-bind <host root> /src-tc/<name>` for each entry after the `/tools` bind. The default empty tuple leaves today's argv unchanged (N1; the existing `BwrapArgvTests` pass unchanged).
+- `Sandbox.bind_elan: bool = True`. When false, `bwrap_options` emits neither `--dir /home/audit` nor the `--ro-bind <elan> /home/audit/.elan` pair (R11 amendment): every C15 to C17 sandbox, the R10 `ldd` sandbox included, is built with `bind_elan=False` and non-empty `src_trees`. The default keeps today's argv. A test asserts no `.elan` path appears in a `bind_elan=False` argv.
 - `SOURCE_TOOLCHAINS = ("leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0")`.
 - `attest_sources(ctx) -> str | None` returns the first R10 reason. It runs once, before the first of C15 to C17, and caches its result in `ctx.source_attestation`. It checks:
   - `verify_tree`;
@@ -405,7 +407,8 @@ depends_on: [6]
   - C15 and C16 pass and fail on their rules with fake binaries;
   - C16 reports missing when the fake writes nothing, and differs on one byte, with both digests;
   - a fake `lean` first on `PATH` exits 99 if called, and the C15 and C16 runs stay green;
-  - the env seen by the fake has `LEAN_SYSROOT` starting with `/src-tc/` (the fake `lake env` sets it from its own path).
+  - the env seen by the fake has `LEAN_SYSROOT` starting with `/src-tc/` (the fake `lake env` sets it from its own path);
+  - fake release `lake`, `lean`, `lean4export` and `leanchecker` in the elan directory exit 99 if run, and C15 and C16 stay green (R11 amendment).
 
 ### Task 8: C17, registry and the argv test
 
@@ -439,7 +442,9 @@ depends_on: [7]
 - Tests:
   - C17 pass and fail with a fake `lake` (reuse the C12 fake's output vocabulary);
   - in one fake run of C9, C12, C15, C16 and C17, every argv that C9 and C12 log starts with `/home/audit/.elan/` or `lake`, and every argv that C15 to C17 log names only `/src-tc/` binaries;
-  - `plan_checks({"C17"})` includes C3, C5, C11 and C16.
+  - `plan_checks({"C17"})` includes C3, C5, C11 and C16;
+  - fake release `lake`, `leanchecker-paranoid`, `nanoda_bin`, `con-leche` and `con-ron` in the elan directory exit 99 if run, and C17 stays green; C17's argv has no `.elan` path (R11 amendment).
+- Remove the duplicate `"scripts/audit_toolchain.py"` entry from `RecordRequiredInputTests.REQUIRED` in `tests/test_audit_external.py` (PR 1 review leftover).
 
 ### Task 9: record and family page
 
@@ -448,7 +453,7 @@ id: 9
 description: record copies source_toolchains and manifests, publishes C15 and C16 by id and status and C17's log filtered like C12's; the family page lists source-run kernels with commits and the trusted base
 model: sonnet
 tdd: required
-requirements: [R15]
+requirements: [R15, R17]
 acceptance:
   - cmd: PYTHONPATH=tests .venv/bin/python -m unittest tests.test_audit_source_checks tests.test_render_audit_site tests.test_audit_external.RecordContentTests tests.test_audit_external.RecordC12Tests -q
     exit_code: 0
@@ -468,16 +473,17 @@ depends_on: [8]
 - `RECORD_LOGGED` adds `C17`, filtered by `_c12_vocabulary`. C15 and C16 are not in `RECORD_PUBLIC`.
 - `record` copies each tree's `MANIFEST.json` to `source_toolchains/<elan_name>.MANIFEST.json`, after checking its sha256 against `results.json`'s `source_toolchains`.
 - The family page gets a `<h4>kernels from source</h4>` table (`toolchain | commit | kernels`), built from the recorded `source_toolchains` and manifests. Below it is one paragraph that states the R15 text: an independent, unstamped stage-1 build, not a reproduction of the shipped stage-2 binaries; and the trusted list (`stage0/`, base image and Ubuntu packages including bundled GMP, libuv and OpenSSL, crates under each `Cargo.lock`'s checksums, host glibc). A run without `source_toolchains` shows neither.
-- Tests: the record keeps C17's vocabulary lines only, keeps C15's and C16's details out, and copies the manifests; the page renders the table and the paragraph, and omits both for an old run.
+- R17 on the page: the C12 heading and kernel list say five kernel configurations of four implementations (Lean's kernel twice: comparator's default check and `leanchecker-paranoid`; then nanoda, con-leche, con-ron), with `leanchecker --fresh` and the patched lean4lean named as separate replays; a run without `source_toolchains` gets a note that its kernels are Lean's release binaries, not built from source by this audit (a run with them does not); beside `dupskips: <n>` one sentence explains the patch (a definition or theorem structurally identical to one already loaded is skipped; any declaration that differs still goes to the kernel) and links `audits/patches/lean4lean-dupskip.patch` on GitHub at the recorded commit; the check table gets a fixed `C8: retired (a strict subset of C9's --fresh replay)` row in id order.
+- Tests: the record keeps C17's vocabulary lines only, keeps C15's and C16's details out, and copies the manifests; the page renders the table and the paragraph, and omits both for an old run; the release-binary note appears for a run without `source_toolchains` and not for one with them; the dupskip sentence and patch link, the C8 row and the four-implementation wording render.
 
 ### Task 10: PR 2 docs
 
 ```yaml-task
 id: 10
-description: ADR-0007 amendment for source-built kernels and Docker, CLAUDE.md checks list (docs-only, no behaviour change, so no TDD)
+description: ADR-0007 amendment for source-built kernels and Docker, CLAUDE.md checks list, README kernel wording, plan index row (docs-only, no behaviour change, so no TDD)
 model: sonnet
 tdd: not-applicable
-requirements: [R15]
+requirements: [R15, R17]
 acceptance:
   - cmd: python3 scripts/check_project_readmes.py --stage 1
     exit_code: 0
@@ -486,7 +492,7 @@ acceptance:
   - cmd: grep -q 'C17' docs/adr/0007-external-proof-audit.md
     exit_code: 0
 max_retries: 2
-files_touched: [docs/adr/0007-external-proof-audit.md, docs/adr/README.md, CLAUDE.md]
+files_touched: [docs/adr/0007-external-proof-audit.md, docs/adr/README.md, CLAUDE.md, README.md, docs/superpowers/README.md]
 depends_on: [9]
 ```
 
@@ -497,6 +503,8 @@ depends_on: [9]
   - `DT_RPATH` bundling;
   - the manifest pin.
 - Update the ADR index row and the CLAUDE.md audit lines to name C15 to C17.
+- README (R17): "Five independent kernels" becomes five kernel configurations of four implementations, Lean's kernel listed once with both modes, `leanchecker --fresh` and the patched lean4lean as separate replays; the release-binary sentence says the source-built re-check is C15 to C17.
+- `docs/superpowers/README.md`: the plan row reads `In progress (PR 2)` until merge.
 
 **Orchestrator, PR 2:** run `make test </dev/null`, run Phase 3, open a draft PR (whose body carries the V1 build times, compiler, roots and `cmp` result), mark it ready, and watch CI. After the merge, run V2 (a full run from master, then `make audit-record` and `make audit-site`) and V3 (on a copy).
 

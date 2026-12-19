@@ -2610,6 +2610,58 @@ class ReviewHardeningTests(unittest.TestCase):
         self.assertIn(f"<code>{site.DUPSKIP_PATCH}</code>", trust)
 
 
+class GateIsolationTests(unittest.TestCase):
+    """Each test pins one gate alone (Phase 3 test-quality round, 2026-12-19)."""
+
+    def reproduction(self, **extra: Any) -> str:
+        doc = full_doc()
+        doc.update(extra)
+        page = note_page(doc)
+        return page[page.index("<h2>Reproduction</h2>") :].split("</ul>")[0]
+
+    def test_run_time_refuses_different_dates_with_a_later_end_time(self) -> None:
+        section = self.reproduction(
+            started="2026-12-19T06:00:00Z", finished="2026-12-20T07:00:00Z"
+        )
+        self.assertIn("Run time: not recorded", section)
+
+    def test_c14_source_with_another_repo_or_commit_is_not_linked(self) -> None:
+        for key, value in (
+            ("repo", "https://github.com/other/src"),
+            ("commit", "e" * 40),
+        ):
+            with self.subTest(key=key):
+                doc = note_doc()
+                for check in doc["checks"]:
+                    if check["id"] == "C14":
+                        check["sources"][0][key] = value
+                page = note_page(doc)
+                self.assertIn("Beal text.", page)
+                self.assertNotIn("independent statement source", page)
+
+    def test_no_background_renders_no_empty_paragraph(self) -> None:
+        site_doc = good_site()
+        del site_doc["background"]
+        page = render_one(note_doc(), reader=note_reader(site_doc=site_doc))[1]
+        self.assertIn("Beal text.", page)
+        self.assertNotIn("<p>None</p>", page)
+
+    def test_dot_owner_has_no_links(self) -> None:
+        doc = note_doc()
+        doc["repo"] = "https://github.com/./x"
+        page = note_page(doc)
+        self.assertIn("Beal text.", page)
+        self.assertNotIn('href="https://github.com/./x"', page)
+
+    def test_empty_challenge_gives_no_lean_link(self) -> None:
+        cmps = [dict(c) for c in NOTE_AUDIT["comparators"]]
+        cmps[0]["challenge"] = ""
+        page = note_page(audit={**NOTE_AUDIT, "comparators": cmps})
+        self.assertIn("Beal text.", page)
+        self.assertEqual(page.count("Lean statement</a>"), 1)
+        self.assertIn("challenge/Flt.lean", page)
+
+
 class NoteTrustBaseTests(unittest.TestCase):
     SOURCED = (
         "No check establishes that the Lean statement means what the English sentence "

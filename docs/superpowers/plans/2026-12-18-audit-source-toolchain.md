@@ -1,5 +1,7 @@
 # Audit source toolchain (C15 to C17) Implementation Plan
 
+> **Status: DONE** (2026-12-19): PR 1 #24 and PR 2 #25 merged. Spec V2 (a full beal-385 run from master) and V3 (tamper tests) remain.
+
 spec: docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

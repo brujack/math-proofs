@@ -225,6 +225,66 @@ class AttestSourcesTests(AttestCase):
                     host, self.tree(V434 if name == n434 else V436) / "prefix"
                 )
 
+    def test_each_ldd_sandbox_has_the_shape_of_the_check_that_runs_there(self) -> None:
+        audit_external.attest_sources(self.ctx)
+        shapes: dict[str, set[tuple[Any, ...]]] = {}
+        for _, sandbox, cwd in self.ldd_calls:
+            argv = audit_external.bwrap_argv(sandbox)
+            # PATH still names .elan/bin, but no bind or directory may be an elan path
+            dests = [
+                d
+                for flag in ("--ro-bind", "--bind")
+                for _, d in flag_values(argv, flag)
+            ]
+            self.assertFalse([d for d in dests if ".elan" in d])
+            self.assertEqual(flag_values(argv, "--dir", 1), [])
+            shapes.setdefault(cwd, set()).add(
+                (
+                    sandbox.writable,
+                    sandbox.overlay_tree,
+                    sandbox.tunables,
+                    tuple(flag_values(argv, "--bind")),
+                    tuple(flag_values(argv, "--tmp-overlay", 1)),
+                )
+            )
+        run = str(self.tmp / "run")
+        self.assertEqual(
+            shapes["/w/pristine"],
+            {
+                (
+                    audit_external.C3_WRITABLE,
+                    "pristine",
+                    True,
+                    (
+                        (f"{run}/pristine/.lake/build", "/w/pristine/.lake/build"),
+                        (f"{run}/pristine/.lake/config", "/w/pristine/.lake/config"),
+                        (f"{run}/exports/challenge", "/w/exports/challenge"),
+                    ),
+                    (("/w/pristine/.lake/packages",),),
+                )
+            },
+        )
+        self.assertEqual(
+            shapes["/w/sol"],
+            {
+                (
+                    audit_external.SOURCE_SOL_WRITABLE,
+                    "sol",
+                    True,
+                    (
+                        (f"{run}/exports/solution", "/w/exports/solution"),
+                        (f"{run}/sol/.lake/config", "/w/sol/.lake/config"),
+                    ),
+                    (("/w/sol/.lake/packages",),),
+                )
+            },
+        )
+        self.assertEqual(shapes["/w/cmp-source"], {((), None, False, (), ())})
+
+    def test_source_sandbox_before_attestation_is_refused(self) -> None:
+        with self.assertRaises(audit_external.SetupError):
+            audit_external.source_sandbox(self.ctx, ())
+
     def test_manifest_digests_are_recorded(self) -> None:
         audit_external.attest_sources(self.ctx)
         self.assertEqual(self.ctx.source_manifests, self.digests)

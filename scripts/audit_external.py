@@ -1268,6 +1268,7 @@ class Ctx:
     source_attested: bool = False
     source_attestation: str | None = None
     source_manifests: dict[str, str] = field(default_factory=dict)
+    source_roots: dict[str, Path] = field(default_factory=dict)
 
 
 def _limit(ctx: Ctx, fallback: float) -> float:
@@ -2394,6 +2395,45 @@ def _ldd_reason(toolchain: str, binary: str, out: str, prefix: str) -> str | Non
     return None
 
 
+def source_sandbox(
+    ctx: Ctx,
+    writable: tuple[str, ...],
+    overlay_tree: str | None = None,
+    *,
+    tunables: bool = True,
+) -> Sandbox:
+    """The sandbox of a C15 to C17 step: both source trees at /src-tc, no elan directory.
+
+    The attestation's `ldd` and the checks build theirs here, from the same binds the
+    release-binary check of that directory uses, so the attested shape is the run shape.
+    """
+    if len(ctx.source_roots) != len(SOURCE_TOOLCHAINS):
+        raise SetupError("source_sandbox: the source trees are not attested")
+    return Sandbox(
+        run_dir=ctx.run_dir,
+        tools_dir=ctx.cache_root / "audit-tools",
+        elan_dir=ctx.elan_dir or Path.home() / ".elan",
+        writable=writable,
+        overlay_tree=overlay_tree,
+        tunables=tunables,
+        scope=ctx.scope,
+        src_trees=tuple(
+            (ctx.source_roots[t], audit_toolchain.elan_name(t))
+            for t in SOURCE_TOOLCHAINS
+        ),
+        bind_elan=False,
+    )
+
+
+def _ldd_sandbox(ctx: Ctx, cwd: str) -> Sandbox:
+    """C3's step shape in pristine, C11's in sol, C12's (comparator) in cmp-source."""
+    if cwd == "/w/pristine":
+        return source_sandbox(ctx, C3_WRITABLE, "pristine")
+    if cwd == "/w/sol":
+        return source_sandbox(ctx, SOURCE_SOL_WRITABLE, "sol")
+    return source_sandbox(ctx, (), None, tunables=False)
+
+
 def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
     """(toolchain, binary, command, cwd) for every R10 `ldd`, each under its `lake env`."""
     (ctx.run_dir / CMP_SOURCE).mkdir(exist_ok=True)
@@ -2411,12 +2451,12 @@ def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
     return runs
 
 
-def _ldd_binaries(ctx: Ctx, sandbox: Sandbox) -> str | None:
+def _ldd_binaries(ctx: Ctx) -> str | None:
     for toolchain, binary, cmd, cwd in _ldd_runs(ctx):
         proc = run_sandboxed(
             cmd,
             cwd_inside=cwd,
-            sandbox=sandbox,
+            sandbox=_ldd_sandbox(ctx, cwd),
             timeout=LDD_TIMEOUT,
             label=f"ldd {binary}",
         )
@@ -2446,17 +2486,8 @@ def _attest_all(ctx: Ctx) -> str | None:
             found[toolchain] = tree_found
     if first is not None:
         return first
-    sandbox = Sandbox(
-        run_dir=ctx.run_dir,
-        tools_dir=ctx.cache_root / "audit-tools",
-        elan_dir=ctx.elan_dir or Path.home() / ".elan",
-        scope=ctx.scope,
-        src_trees=tuple(
-            (found[t][0], audit_toolchain.elan_name(t)) for t in SOURCE_TOOLCHAINS
-        ),
-        bind_elan=False,
-    )
-    reason = _ldd_binaries(ctx, sandbox)
+    ctx.source_roots = {t: found[t][0] for t in SOURCE_TOOLCHAINS}
+    reason = _ldd_binaries(ctx)
     if reason is None:
         ctx.source_manifests.update({t: found[t][1] for t in SOURCE_TOOLCHAINS})
     return reason
@@ -3288,6 +3319,9 @@ def check_c10(ctx: Ctx) -> CheckResult:
 
 
 C11_WRITABLE = ("exports/solution",)
+# The source `lake env` in sol writes its own lakefile.olean cache under sol/.lake/config
+# (measured, e2e 2026-12-19), so C15's and C16's sol step binds it writable besides C11's.
+SOURCE_SOL_WRITABLE = (*C11_WRITABLE, "sol/.lake/config")
 COMPARATOR_TOOLCHAIN = "leanprover--lean4---v4.36.0"
 COMPARATOR_BIN = ELAN_TOOLCHAINS / COMPARATOR_TOOLCHAIN / "bin"
 COMPARATOR_TIMEOUT = 6 * 3600.0

@@ -1,15 +1,18 @@
 """Render recorded external-audit runs to a static site and publish it as `gh-pages` (R21).
 
 `render` turns `docs/audits/<family>/runs/<stamp>/results.json` (and its allow-listed logs)
-into escaped static HTML; with a well-formed renderer-only `audits/<family>/site.json`, the
-family page opens with a verification note for its newest finished run whose inputs are
-reviewed (spec 2026-12-19-audit-site-verification-note). `publish` extracts `docs/audits` from `<remote>/master` with
-`git archive`, renders it, builds the commit with plumbing (`hash-object`, a temporary index,
-`write-tree`, `commit-tree`, `update-ref`) and pushes `<sha>:refs/heads/gh-pages`. No
-`gh-pages` checkout exists and neither the working tree nor the index is touched.
+into escaped static HTML. With a well-formed renderer-only `audits/<family>/site.json`, the
+family page opens with a verification note for its newest finished run when that run's
+inputs are reviewed, and otherwise says the note is withheld (spec
+2026-12-19-audit-site-verification-note).
 
-Every string that comes from a recorded file or `site.json` passes through `html.escape`. Standard library
-only (R24); it shares no code with `audit_external.py`.
+`publish` extracts `docs/audits` from `<remote>/master` with `git archive`, renders it,
+builds the commit with plumbing (`hash-object`, a temporary index, `write-tree`,
+`commit-tree`, `update-ref`) and pushes `<sha>:refs/heads/gh-pages`. No `gh-pages`
+checkout exists and neither the working tree nor the index is touched.
+
+Every string that comes from a recorded file or `site.json` passes through `html.escape`.
+Standard library only (R24); it shares no code with `audit_external.py`.
 """
 
 import argparse
@@ -832,8 +835,9 @@ def _subject(site_doc: Doc, doc: Doc) -> str:
         repo_html = _link(base, base)
         short_html = _link(f"{base}/commit/{sha}", sha[:7])
     else:
-        # Unlinked text still goes to a public page: drop any userinfo, never print None.
-        plain = URL_USERINFO.sub("", repo).removesuffix(".git")
+        # Unlinked text still goes to a public page. A regex cannot scrub every userinfo
+        # form (an `@` or `/` inside a password), so any `@` withholds the URL; never None.
+        plain = "" if "@" in repo else repo.removesuffix(".git")
         repo_html = esc(plain or NOT_RECORDED)
         short_html = esc(sha[:7] or NOT_RECORDED)
     return (
@@ -983,7 +987,7 @@ def _verification_html(doc: Doc, audit: Doc) -> str:
 
 
 def _trust_html(doc: Doc, audit: Doc) -> str:
-    """R8: the fixed prose of the trust base and its limits."""
+    """R8: the trust base and its limits: fixed prose plus the recorded dupskip patch blob."""
     sourced = _sourced(audit)
     paragraphs = [
         f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),

@@ -2577,12 +2577,24 @@ class NoteVerificationTests(unittest.TestCase):
 class ReviewHardeningTests(unittest.TestCase):
     """Branch-review hardening: no credential, no invented value, the patch blob."""
 
-    def test_subject_scrubs_userinfo_from_an_unlinked_repo(self) -> None:
-        doc = {"repo": "https://tok:x@example.org/o/n.git", "sha": "d" * 40}
+    def test_subject_shows_an_unlinked_repo_without_credentials(self) -> None:
+        doc = {"repo": "https://example.org/o/n.git", "sha": "d" * 40}
         line = site._subject({"author": "OpenAI"}, doc)
-        self.assertNotIn("tok:x", line)
-        self.assertIn("https://example.org/o/n", line)
-        self.assertIn("at commit ddddddd</p>", line)
+        self.assertIn("in https://example.org/o/n, at commit ddddddd</p>", line)
+
+    def test_subject_never_prints_any_part_of_a_credential(self) -> None:
+        for repo in (
+            "https://tok:x@example.org/o/n.git",
+            "https://tok:p@ss@example.org/o/n.git",
+            "https://tok:p/ss@example.org/o/n.git",
+        ):
+            with self.subTest(repo=repo):
+                line = site._subject(
+                    {"author": "OpenAI"}, {"repo": repo, "sha": "d" * 40}
+                )
+                for part in ("tok", "ss", "@"):
+                    self.assertNotIn(part, line)
+                self.assertIn("in not recorded, at commit ddddddd</p>", line)
 
     def test_subject_says_not_recorded_for_missing_repo_and_sha(self) -> None:
         line = site._subject({"author": "OpenAI"}, {})

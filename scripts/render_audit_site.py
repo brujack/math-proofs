@@ -800,7 +800,7 @@ VERIFICATION_STEPS = (
         "The run itself",
         (
             "The sandbox passes its self-test before any audited code runs, and the "
-            "pristine build listing{modules}, the exports and the manifest are unchanged at the "
+            "pristine build listing, the exports and the manifest{modules} are unchanged at the "
             "end of the run."
         ),
         ("S0", "C13"),
@@ -989,7 +989,7 @@ def _module_count(doc: Doc) -> str:
 
 
 def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], sourced: bool) -> str:
-    """R7: one verification paragraph and its status line."""
+    """R7: one verification paragraph and its status line; R20: the C13 module count."""
     heading, prose, ids = step
     clause = SOURCE_CLAUSE if sourced else NO_SOURCE_CLAUSE
     statuses = {cid: _status(doc, cid) for cid in ids}

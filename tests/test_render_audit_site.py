@@ -2753,7 +2753,7 @@ class NoteVerificationTests(unittest.TestCase):
     def test_module_count_shown_from_a_passing_c13(self) -> None:
         text = self._run_text(check("C13", counts={"modules": 925, "exports": 4}))
         self.assertIn(
-            "the pristine build listing (925 modules), the exports and the manifest "
+            "the pristine build listing, the exports and the manifest (925 modules) "
             "are unchanged at the end of the run",
             text,
         )

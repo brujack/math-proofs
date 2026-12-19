@@ -684,6 +684,7 @@ SYMLINKS = (
     ("usr/lib", "/lib"),
     ("usr/lib64", "/lib64"),
 )
+TREE_TMPFS_SIZE = 64 * 2**20
 TMPFS_SIZES = (("/tmp", 4 * 2**30), ("/run", 64 * 2**20), ("/var", 64 * 2**20))
 # First thing the in-sandbox shell prints: bwrap's own setup failures cannot produce it.
 READY_LINE = "audit-sandbox-ready"
@@ -738,6 +739,8 @@ class Sandbox:
     src_trees: tuple[tuple[Path, str], ...] = ()
     # R11 amendment: C15 to C17 bind no elan directory, so no release binary is reachable
     bind_elan: bool = True
+    # tree-relative paths under /w mounted as a fresh bounded tmpfs, after every bind
+    tmpfs_trees: tuple[str, ...] = ()
 
 
 def _tree_binds(sb: Sandbox) -> list[str]:
@@ -779,6 +782,8 @@ def bwrap_options(sb: Sandbox) -> list[str]:
     if sb.overlay_tree is not None:
         opts += ["--overlay-src", f"{sb.run_dir}/pristine/.lake/packages"]
         opts += ["--tmp-overlay", f"/w/{sb.overlay_tree}/.lake/packages"]
+    for rel in sb.tmpfs_trees:
+        opts += ["--size", str(TREE_TMPFS_SIZE), "--tmpfs", f"/w/{rel}"]
     env = [("HOME", "/home/audit"), ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8")]
     if sb.tunables:
         env.append(("GLIBC_TUNABLES", GLIBC_TUNABLES))
@@ -2417,6 +2422,7 @@ def source_sandbox(
         overlay_tree=overlay_tree,
         tunables=tunables,
         scope=ctx.scope,
+        tmpfs_trees=SOURCE_CONFIG_TMPFS,
         src_trees=tuple(
             (ctx.source_roots[t], audit_toolchain.elan_name(t))
             for t in SOURCE_TOOLCHAINS
@@ -2428,9 +2434,9 @@ def source_sandbox(
 def _ldd_sandbox(ctx: Ctx, cwd: str) -> Sandbox:
     """C3's step shape in pristine, C11's in sol, C12's (comparator) in cmp-source."""
     if cwd == "/w/pristine":
-        return source_sandbox(ctx, C3_WRITABLE, "pristine")
+        return source_sandbox(ctx, SOURCE_C3_WRITABLE, "pristine")
     if cwd == "/w/sol":
-        return source_sandbox(ctx, SOURCE_SOL_WRITABLE, "sol")
+        return source_sandbox(ctx, C11_WRITABLE, "sol")
     return source_sandbox(ctx, (), None, tunables=False)
 
 
@@ -3319,9 +3325,12 @@ def check_c10(ctx: Ctx) -> CheckResult:
 
 
 C11_WRITABLE = ("exports/solution",)
-# The source `lake env` in sol writes its own lakefile.olean cache under sol/.lake/config
-# (measured, e2e 2026-12-19), so C15's and C16's sol step binds it writable besides C11's.
-SOURCE_SOL_WRITABLE = (*C11_WRITABLE, "sol/.lake/config")
+# C3's writable set without `pristine/.lake/config`: source sandboxes mount that as a fresh tmpfs.
+SOURCE_C3_WRITABLE = tuple(w for w in C3_WRITABLE if w != "pristine/.lake/config")
+# The source `lake env` writes its lakefile.olean cache under .lake/config; a tmpfs lets it
+# do so (measured, e2e 2026-12-19) without anything persisting into a later step or being
+# planted before one.
+SOURCE_CONFIG_TMPFS = ("pristine/.lake/config", "sol/.lake/config")
 COMPARATOR_TOOLCHAIN = "leanprover--lean4---v4.36.0"
 COMPARATOR_BIN = ELAN_TOOLCHAINS / COMPARATOR_TOOLCHAIN / "bin"
 COMPARATOR_TIMEOUT = 6 * 3600.0

@@ -40,6 +40,7 @@ GLIBC_LINES = (
     "\t/lib64/ld-linux-x86-64.so.2 (0x00007f03)\n"
 )
 MANIFEST_SHA = "a" * 64
+TMPFS = ("/w/pristine/.lake/config", "/w/sol/.lake/config")
 
 
 def flag_values(argv: list[str], flag: str, width: int = 2) -> list[tuple[str, ...]]:
@@ -75,6 +76,21 @@ class SandboxBindTests(unittest.TestCase):
             ("/elan-host", "/home/audit/.elan"), flag_values(argv, "--ro-bind")
         )
         self.assertIn(("/home/audit",), flag_values(argv, "--dir", 1))
+
+    def test_tmpfs_trees_follow_the_binds_with_a_bounded_size(self) -> None:
+        sb = self.sandbox(
+            writable=("a/b",), overlay_tree="a", tmpfs_trees=("sol/.lake/config",)
+        )
+        argv = audit_external.bwrap_argv(sb)
+        at = argv.index("/w/sol/.lake/config")
+        self.assertEqual(argv[at - 1], "--tmpfs")
+        self.assertEqual(argv[at - 3 : at - 1], ["--size", str(64 * 2**20)])
+        self.assertGreater(at, argv.index("--tmp-overlay"))
+        self.assertGreater(at, max(i for i, a in enumerate(argv) if a == "--bind"))
+
+    def test_default_has_no_tmpfs_under_w(self) -> None:
+        argv = audit_external.bwrap_argv(self.sandbox())
+        self.assertFalse([a for a in argv if a.startswith("/w/")])
 
     def test_bind_elan_false_binds_no_elan_directory_and_no_home(self) -> None:
         sb = self.sandbox(bind_elan=False, src_trees=((Path("/host/a"), "name-a"),))
@@ -238,6 +254,13 @@ class AttestSourcesTests(AttestCase):
             ]
             self.assertFalse([d for d in dests if ".elan" in d])
             self.assertEqual(flag_values(argv, "--dir", 1), [])
+            self.assertFalse([d for d in dests if d.endswith(".lake/config")])
+            # the tmpfs mounts come after every bind and overlay, so they win
+            if sandbox.writable or sandbox.overlay_tree:
+                binds = ("--bind", "--tmp-overlay")
+                last_bind = max(i for i, a in enumerate(argv) if a in binds)
+                tmpfs_at = argv.index("/w/sol/.lake/config")
+                self.assertGreater(tmpfs_at, last_bind)
             shapes.setdefault(cwd, set()).add(
                 (
                     sandbox.writable,
@@ -245,6 +268,11 @@ class AttestSourcesTests(AttestCase):
                     sandbox.tunables,
                     tuple(flag_values(argv, "--bind")),
                     tuple(flag_values(argv, "--tmp-overlay", 1)),
+                    tuple(
+                        t[0]
+                        for t in flag_values(argv, "--tmpfs", 1)
+                        if t[0] != "/tmp" and t[0] not in ("/run", "/var")
+                    ),
                 )
             )
         run = str(self.tmp / "run")
@@ -252,15 +280,15 @@ class AttestSourcesTests(AttestCase):
             shapes["/w/pristine"],
             {
                 (
-                    audit_external.C3_WRITABLE,
+                    audit_external.SOURCE_C3_WRITABLE,
                     "pristine",
                     True,
                     (
                         (f"{run}/pristine/.lake/build", "/w/pristine/.lake/build"),
-                        (f"{run}/pristine/.lake/config", "/w/pristine/.lake/config"),
                         (f"{run}/exports/challenge", "/w/exports/challenge"),
                     ),
                     (("/w/pristine/.lake/packages",),),
+                    TMPFS,
                 )
             },
         )
@@ -268,18 +296,16 @@ class AttestSourcesTests(AttestCase):
             shapes["/w/sol"],
             {
                 (
-                    audit_external.SOURCE_SOL_WRITABLE,
+                    audit_external.C11_WRITABLE,
                     "sol",
                     True,
-                    (
-                        (f"{run}/exports/solution", "/w/exports/solution"),
-                        (f"{run}/sol/.lake/config", "/w/sol/.lake/config"),
-                    ),
+                    ((f"{run}/exports/solution", "/w/exports/solution"),),
                     (("/w/sol/.lake/packages",),),
+                    TMPFS,
                 )
             },
         )
-        self.assertEqual(shapes["/w/cmp-source"], {((), None, False, (), ())})
+        self.assertEqual(shapes["/w/cmp-source"], {((), None, False, (), (), TMPFS)})
 
     def test_source_sandbox_before_attestation_is_refused(self) -> None:
         with self.assertRaises(audit_external.SetupError):

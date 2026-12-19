@@ -467,6 +467,8 @@ def render_with_source(doc: dict[str, Any], copy: bool = True) -> tuple[str, lis
 V434 = "leanprover/lean4:v4.34.1"
 V436 = "leanprover/lean4:v4.36.0"
 LEAN_COMMIT = "5" * 40
+PATCH_REL = "audits/patches/lean4lean-dupskip.patch"
+PATCH_BLOB = "a597c1176814ff760d311bebd05c8332538c6e28"
 
 
 def source_doc(**extra: Any) -> dict[str, Any]:
@@ -553,6 +555,34 @@ class KernelWordingTests(unittest.TestCase):
             self.assertIn("any declaration that differs still goes to the kernel", text)
             self.assertIn("audits/patches/lean4lean-dupskip.patch", text)
             self.assertNotIn("github.com", page)
+
+    def patch_text(self, blob: object, present: bool = True) -> str:
+        doc = results()
+        if present:
+            doc["inputs"][PATCH_REL] = blob
+        else:
+            doc["inputs"].pop(PATCH_REL, None)
+        text = page_text(render_with_manifests(doc))
+        return text[text.index("Patch:") :].split("\n")[0]
+
+    def test_patch_is_named_with_its_recorded_blob(self) -> None:
+        line = self.patch_text(PATCH_BLOB)
+        self.assertIn(f"{PATCH_REL} (blob {PATCH_BLOB})", line)
+
+    def test_patch_blob_is_omitted_unless_40_lowercase_hex(self) -> None:
+        for bad in (
+            PATCH_BLOB[:-1],
+            PATCH_BLOB.upper(),
+            PATCH_BLOB + "0",
+            XSS,
+            7,
+            None,
+        ):
+            with self.subTest(bad=bad):
+                line = self.patch_text(bad)
+                self.assertIn(PATCH_REL, line)
+                self.assertNotIn("blob", line)
+        self.assertNotIn("blob", self.patch_text(None, present=False))
 
     def test_c8_row_sits_in_id_order_for_every_run(self) -> None:
         row = "C8: retired (a strict subset of C9's --fresh replay)"

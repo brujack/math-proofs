@@ -367,13 +367,21 @@ def _source_tree_section(run: Path, doc: Doc) -> str:
     )
 
 
+def _patch_text(doc: Doc) -> str:
+    """The patch's path, with the git blob the run recorded for it when that is 40-hex."""
+    blob = _as_dict(doc.get("inputs")).get(DUPSKIP_PATCH)
+    if isinstance(blob, str) and BLOB.fullmatch(blob):
+        return f"{DUPSKIP_PATCH} (blob {blob})"
+    return DUPSKIP_PATCH
+
+
 def _summary_text(doc: Doc) -> str:
     dup = _as_dict(doc.get("dupskips"))
     man = _as_dict(doc.get("manifest"))
     sanity = ", ".join(str(n) for n in _as_list(doc.get("sanity_theorems")))
     return (
         f"<p>dupskips: {esc(dup.get('count'))} (sha256 {esc(dup.get('sha256'))}). "
-        f"{esc(DUPSKIP_NOTE)}<code>{esc(DUPSKIP_PATCH)}</code></p>"
+        f"{esc(DUPSKIP_NOTE)}<code>{esc(_patch_text(doc))}</code></p>"
         f"<p>manifest: {esc(man.get('lines'))} lines (sha256 {esc(man.get('sha256'))})</p>"
         f"<p>sanity theorems: {esc(sanity)}</p>\n"
     )

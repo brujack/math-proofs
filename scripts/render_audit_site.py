@@ -52,6 +52,8 @@ GITHUB_REPO = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?"
 )
 AUDIT_REPO = "https://github.com/brujack/math-proofs"
+VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+INFO_ONLY = "info only"
 SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
 TOOLCHAIN_REL = "scripts/audit_toolchain.py"
@@ -156,6 +158,7 @@ def _note(text: str) -> str:
 def _page(title: str, body: str) -> str:
     return (
         '<!DOCTYPE html>\n<html><head><meta charset="utf-8">'
+        f"{VIEWPORT}"
         f"<title>{esc(title)}</title><style>{CSS}</style></head>"
         f"<body><h1>{esc(title)}</h1>\n{body}</body></html>\n"
     )
@@ -291,7 +294,7 @@ def _check_rows(doc: Doc) -> list[list[str]]:
         [
             esc(c.get("id")),
             esc(c.get("name")),
-            esc(c.get("status")),
+            esc(INFO_ONLY if c.get("id") == "C6" else c.get("status")),
             esc(_seconds(c.get("seconds"))),
             esc(_gib(c.get("peak_rss_kb"))),
         ]

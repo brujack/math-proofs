@@ -2365,6 +2365,70 @@ class NoteTheoremHeadingTests(unittest.TestCase):
         self.assertNotIn("No independent statement source", beal)
 
 
+VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+
+
+class ViewportTests(unittest.TestCase):
+    """R18: every written page carries the viewport meta in its head."""
+
+    def test_index_and_family_pages(self) -> None:
+        index, family, _ = render_one(results())
+        for name, page in (("index", index), ("family", family)):
+            with self.subTest(page=name):
+                head = page.split("</head>")[0]
+                self.assertIn(VIEWPORT, head)
+                self.assertEqual(page.count(VIEWPORT), 1)
+
+    def test_note_family_page(self) -> None:
+        page = note_page()
+        self.assertIn(VIEWPORT, page.split("</head>")[0])
+
+    def test_the_positive_control_can_fail(self) -> None:
+        self.assertNotIn(VIEWPORT, "<html><head></head></html>")
+
+
+class C6InfoOnlyTests(unittest.TestCase):
+    """R19: C6's status cell reads `info only`; nothing else about the table changes."""
+
+    def row(self, page: str, cid: str) -> str:
+        found = re.search(rf"<tr><td>{cid}</td>.*?</tr>", page)
+        self.assertIsNotNone(found)
+        return found.group(0) if found else ""
+
+    def test_c6_status_cell_reads_info_only(self) -> None:
+        for recorded in ("pass", "fail", "error"):
+            with self.subTest(recorded=recorded):
+                doc = note_doc()
+                for item in doc["checks"]:
+                    if item["id"] == "C6":
+                        item["status"] = recorded
+                row = self.row(note_page(doc), "C6")
+                self.assertIn("<td>info only</td>", row)
+                self.assertNotIn(f"<td>{recorded}</td>", row)
+
+    def test_other_checks_keep_their_status(self) -> None:
+        page = note_page(note_doc(C7="fail"))
+        self.assertIn("<td>fail</td>", self.row(page, "C7"))
+        self.assertIn("<td>pass</td>", self.row(page, "C3"))
+        self.assertEqual(page.count("<td>info only</td>"), 1)
+
+    def test_every_run_section_has_it(self) -> None:
+        doc = note_doc()
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            write_run(audits, doc, stamp="20261216T120000Z")
+            write_run(audits, doc, stamp=STAMP)
+            site.render(audits, out, note_reader())
+            page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(page.count("<td>info only</td>"), 2)
+
+    def test_count_line_is_unchanged(self) -> None:
+        doc = note_doc()
+        total = len(doc["checks"]) - 1
+        page = note_page(doc)
+        self.assertIn(f"<p>{total} of {total} checks passed (2026-12-17)</p>", page)
+
+
 class NoteGateTests(unittest.TestCase):
     def check_gated(self, page: str) -> None:
         self.assertIn(GATE_NOTE, page)

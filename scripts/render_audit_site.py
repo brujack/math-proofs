@@ -39,6 +39,7 @@ GIT_KEEP = (
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
 SITE_REQUIRED = frozenset({"title", "author", "statements"})
 SITE_OPTIONAL = frozenset({"background", "references"})
+FINISHED_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 PIN = re.compile(r"[0-9a-f]{64}", re.ASCII)
 GITHUB_REPO = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?"
@@ -582,6 +583,14 @@ def _log_links(run: Path, doc: Doc, out_dir: Path, stamp: str) -> str:
     return f"<h4>logs</h4><ul>{items}</ul>\n"
 
 
+def _github_base(repo: str) -> str | None:
+    """`https://github.com/<owner>/<name>` for a GitHub repo URL, else None; no dot segments."""
+    found = GITHUB_REPO.fullmatch(repo)
+    if found is None or any(part in ("", ".", "..") for part in found.group(1, 2)):
+        return None
+    return f"https://github.com/{found[1]}/{found[2]}"
+
+
 def _source_url(entry: Doc) -> str | None:
     """`https://github.com/<owner>/<name>/blob/<commit>/<path>`, only from validated run fields."""
     repo, commit, path = entry.get("repo"), entry.get("commit"), entry.get("path")
@@ -589,14 +598,12 @@ def _source_url(entry: Doc) -> str | None:
         isinstance(repo, str) and isinstance(commit, str) and isinstance(path, str)
     ):
         return None
-    found = GITHUB_REPO.fullmatch(repo)
-    if found is None or BLOB.fullmatch(commit) is None:
+    base = _github_base(repo)
+    if base is None or BLOB.fullmatch(commit) is None:
         return None
-    parts = path.split("/")
-    if any(part in ("", ".", "..") for part in [*parts, found[1], found[2]]):
+    if any(part in ("", ".", "..") for part in path.split("/")):
         return None
-    quoted = urllib.parse.quote(path, safe="/")
-    return f"https://github.com/{found[1]}/{found[2]}/blob/{commit}/{quoted}"
+    return f"{base}/blob/{commit}/{urllib.parse.quote(path, safe='/')}"
 
 
 def _archived_copy(run: Path, index: int, out_dir: Path, stamp: str) -> str:
@@ -606,7 +613,7 @@ def _archived_copy(run: Path, index: int, out_dir: Path, stamp: str) -> str:
     if (run / "sources").is_symlink() or source.is_symlink() or not source.is_file():
         return _note("archived copy missing")
     (out_dir / dest).write_bytes(source.read_bytes())
-    return f'<a href="{esc(dest)}">archived copy</a>'
+    return _link(dest, "archived copy")
 
 
 def _source_item(run: Path, index: int, entry: Doc, out_dir: Path, stamp: str) -> str:
@@ -727,15 +734,12 @@ def _link(url: str, text: str) -> str:
 def _subject(site_doc: Doc, doc: Doc) -> str:
     """R4: the sentence naming author, repository and commit; links only for a validated pair."""
     repo, sha = str(doc.get("repo")), str(doc.get("sha"))
-    found = GITHUB_REPO.fullmatch(repo)
-    base = repo.removesuffix(".git")
-    short = sha[:7]
-    if found is not None and BLOB.fullmatch(sha):
-        base = f"https://github.com/{found[1]}/{found[2]}"
+    base, short = _github_base(repo), sha[:7]
+    if base is not None and BLOB.fullmatch(sha):
         repo_html = _link(base, base)
         short_html = _link(f"{base}/commit/{sha}", short)
     else:
-        repo_html, short_html = esc(base), esc(short)
+        repo_html, short_html = esc(repo.removesuffix(".git")), esc(short)
     return (
         f"<p>An independent audit of {esc(site_doc['author'])}'s Lean proof in "
         f"{repo_html}, at commit {short_html}</p>\n"
@@ -756,12 +760,12 @@ def _statement_html(name: str, site_doc: Doc, doc: Doc, audit_pin: object) -> st
 
 def _lean_link(doc: Doc, audit: Doc, cmp_cfg: Doc) -> str:
     """The "Lean statement" link to the challenge file at the audited commit, or nothing."""
-    subdir, challenge = audit.get("subdir"), cmp_cfg.get("challenge")
-    parts = [p for p in (subdir, challenge) if isinstance(p, str) and p]
-    url = _source_url(
-        {"repo": doc.get("repo"), "commit": doc.get("sha"), "path": "/".join(parts)}
-    )
-    if url is None or not isinstance(challenge, str) or not challenge:
+    subdir, challenge = audit.get("subdir", ""), cmp_cfg.get("challenge")
+    if not (isinstance(subdir, str) and isinstance(challenge, str) and challenge):
+        return ""
+    path = "/".join(p for p in (subdir, challenge) if p)
+    url = _source_url({"repo": doc.get("repo"), "commit": doc.get("sha"), "path": path})
+    if url is None:
         return ""
     return f"<p>{_link(url, 'Lean statement')} {_prose(SORRY_CLAUSE)}</p>\n"
 
@@ -777,9 +781,12 @@ def _c14_pairs(doc: Doc, audit: Doc) -> list[tuple[Doc, Doc]]:
     recorded = _as_list(check.get("sources"))
     pairs = []
     for i, cfg in enumerate(_as_list(audit.get("statement_sources"))):
-        entry = _as_dict(recorded[i]) if i < len(recorded) else {}
-        cfg = _as_dict(cfg)
-        if all(entry.get(k) == cfg.get(k) for k in ("repo", "commit", "path")):
+        if i >= len(recorded) or not isinstance(cfg, dict):
+            continue
+        entry = _as_dict(recorded[i])
+        if _source_url(cfg) is not None and all(
+            entry.get(k) == cfg.get(k) for k in ("repo", "commit", "path")
+        ):
             pairs.append((cfg, entry))
     return pairs
 
@@ -824,11 +831,19 @@ def _verdict_html(doc: Doc, audit: Doc) -> str:
     """R6: the count line, the axiom sentence and one sentence per mapped statement source."""
     counted = [c for c in _checks(doc) if c.get("id") != "C6"]
     passed = sum(1 for c in counted if c.get("status") == "pass")
-    date = str(doc.get("finished"))[:10]
-    out = [f"<p>{passed} of {len(counted)} checks passed ({esc(date)})</p>\n"]
+    finished = doc.get("finished")
+    when = ""
+    if isinstance(finished, str) and FINISHED_DATE.match(finished):
+        when = f" ({esc(finished[:10])})"
+    out = [f"<p>{passed} of {len(counted)} checks passed{when}</p>\n"]
     if all(_status(doc, cid) == "pass" for cid in ("C1", "C11", "C7")):
         out.append(f"<p>{esc(AXIOM_SENTENCE)}</p>\n")
-    out.extend(_source_sentence(c, e) for c, e in _c14_pairs(doc, audit))
+    names = {c.get("name") for c in _comparators(doc)}
+    out.extend(
+        _source_sentence(c, e)
+        for c, e in _c14_pairs(doc, audit)
+        if c.get("comparator") in names
+    )
     return "".join(out)
 
 

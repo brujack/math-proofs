@@ -2173,6 +2173,25 @@ class NoteSubjectTests(unittest.TestCase):
             self.assertIn(f"https://github.com/org/proj, at commit {sha[:7]}</p>", page)
             self.assertNotIn('href="https://github.com/org/proj"', page)
 
+    def test_dotdot_owner_has_no_links(self) -> None:
+        doc = note_doc()
+        doc["repo"] = "https://github.com/../x"
+        page = note_page(doc)
+        self.assertIn("<h1>A title</h1>", page)
+        self.assertIn("in https://github.com/../x, at commit aaaaaaa</p>", page)
+        self.assertNotIn("github.com/../x/commit", page)
+        self.assertNotIn('href="https://github.com/../x"', page)
+
+    def test_comparator_name_and_theorems_are_escaped(self) -> None:
+        doc = note_doc()
+        doc["comparators"][0]["name"] = XSS
+        doc["comparators"][0]["theorem_names"] = [XSS]
+        page = note_page(doc)
+        head = page.split("<h3>")[0]
+        self.assertIn(f"<h2>{esc_text(XSS)}</h2>", head)
+        self.assertIn(f"<p>{esc_text(XSS)}</p>", head)
+        self.assertNotIn(XSS, page)
+
     def test_no_background_no_paragraph(self) -> None:
         site_doc = good_site()
         del site_doc["background"]
@@ -2243,14 +2262,20 @@ class NoteTheoremTests(unittest.TestCase):
         self.assertIn(f"/blob/{NOTE_SHA}/challenge/Beal.lean", page)
         self.assertNotIn("//challenge", page)
 
-    def test_dotdot_challenge_path_gives_no_lean_link(self) -> None:
-        cmps = [dict(c) for c in NOTE_AUDIT["comparators"]]
-        cmps[0]["challenge"] = "../x/Beal.lean"
-        page = note_page(audit={**NOTE_AUDIT, "comparators": cmps})
-        self.assertIn("Beal text.", page)
-        self.assertNotIn("Lean statement</a> " + SORRY + "</p>\n<p>Flt", page)
-        self.assertEqual(page.count("Lean statement</a>"), 1)
-        self.assertIn("challenge/Flt.lean", page)
+    def test_bad_challenge_path_gives_no_lean_link(self) -> None:
+        for bad in ("../x/Beal.lean", "challenge//Beal.lean"):
+            cmps = [dict(c) for c in NOTE_AUDIT["comparators"]]
+            cmps[0]["challenge"] = bad
+            page = note_page(audit={**NOTE_AUDIT, "comparators": cmps})
+            self.assertIn("Beal text.", page)
+            self.assertEqual(page.count("Lean statement</a>"), 1)
+            self.assertIn("challenge/Flt.lean", page)
+
+    def test_non_string_subdir_gives_no_lean_link(self) -> None:
+        for bad in (5, ["proof"], None):
+            page = note_page(audit={**NOTE_AUDIT, "subdir": bad})
+            self.assertIn("Beal text.", page)
+            self.assertNotIn("Lean statement</a>", page)
 
     def test_independent_source_link_for_the_mapped_comparator_only(self) -> None:
         page = note_page()
@@ -2314,11 +2339,19 @@ class NoteTheoremTests(unittest.TestCase):
         self.assertIn("Flt text.", page)
 
     def test_no_lean_text_in_the_note(self) -> None:
-        page = note_page()
-        head = page[: page.index("<h3>")]
+        lean = "theorem Beal.main : P := by\nsorry"
+        doc = note_doc()
+        for item in doc["checks"]:
+            if item["id"] == "C14":
+                item["detail"] = lean
+        page = note_page(doc)
+        cut = page.index("<h3>")
+        head, tail = page[:cut], page[cut:]
         self.assertIn("<h1>A title</h1>", head)
+        self.assertIn("theorem Beal.main : P := by\nsorry", tail)
         self.assertNotIn(":= by", head)
-        self.assertNotIn("theorem ", head)
+        self.assertNotIn("theorem Beal", head)
+        self.assertNotIn("\nsorry", head)
 
 
 class NoteVerdictTests(unittest.TestCase):
@@ -2359,6 +2392,71 @@ class NoteVerdictTests(unittest.TestCase):
             page = note_page(note_doc(C14=status))
             self.assertIn("checks passed", page)
             self.assertNotIn("statement text of", page)
+
+    def c14_page(self, audit_sources: list[Any], recorded: list[Any]) -> str:
+        doc = note_doc()
+        for item in doc["checks"]:
+            if item["id"] == "C14":
+                item["sources"] = recorded
+        return note_page(doc, audit={**NOTE_AUDIT, "statement_sources": audit_sources})
+
+    def test_c14_pairs_fail_closed_on_malformed_input(self) -> None:
+        entry = {**C14_ENTRY, "repo": SRC_REPO}
+        good = NOTE_AUDIT["statement_sources"][0]
+        second = {**good, "comparator": "Flt"}
+        cases = {
+            "shorter": ([good, second], [entry]),
+            "non-dict": (["junk"], [entry]),
+            "both missing": ([{"comparator": "Beal"}], [{"committed": "x"}]),
+        }
+        for label, (configured, recorded) in cases.items():
+            with self.subTest(label):
+                page = self.c14_page(configured, recorded)
+                self.assertIn("checks passed", page)
+                self.assertNotIn("Flt statement text of", page)
+                if label == "shorter":
+                    self.assertIn("Beal statement text of", page)
+                    self.assertEqual(page.count("independent statement source</a>"), 1)
+                else:
+                    self.assertNotIn("(C14).", page)
+                    self.assertNotIn("independent statement source</a>", page)
+
+    def test_c14_sentence_only_for_a_run_comparator(self) -> None:
+        entry = {**C14_ENTRY, "repo": SRC_REPO}
+        good = NOTE_AUDIT["statement_sources"][0]
+        ghost = {**good, "comparator": "Ghost"}
+        page = self.c14_page([good, ghost], [entry, entry])
+        self.assertIn("Beal statement text of", page)
+        self.assertNotIn("Ghost statement text of", page)
+
+    def test_c14_fields_are_escaped(self) -> None:
+        entry = {
+            **C14_ENTRY,
+            "repo": SRC_REPO,
+            "path": XSS,
+            "committed": XSS,
+            "audited_committed": XSS,
+        }
+        good = {**NOTE_AUDIT["statement_sources"][0], "path": XSS}
+        page = self.c14_page([good], [entry])
+        self.assertIn("Beal statement text of", page)
+        self.assertNotIn(XSS, page.split("<h3>")[0])
+        self.assertIn(esc_text(XSS), page)
+
+    def test_bad_finished_has_no_date_parenthetical(self) -> None:
+        for bad in (XSS, None, 20261217, "17-12-2026"):
+            with self.subTest(bad=bad):
+                doc = note_doc()
+                doc["finished"] = bad
+                page = note_page(doc)
+                total = len(doc["checks"]) - 1
+                self.assertIn(f"<p>{total} of {total} checks passed</p>", page)
+                self.assertNotIn(XSS, page)
+
+    def test_finished_with_a_date_prefix_shows_the_date(self) -> None:
+        doc = note_doc()
+        doc["finished"] = "2026-12-17T13:00:00Z"
+        self.assertIn("checks passed (2026-12-17)</p>", note_page(doc))
 
 
 class CommittedSiteJsonTests(unittest.TestCase):

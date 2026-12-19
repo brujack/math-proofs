@@ -311,27 +311,72 @@ Stopped: reviewer recommended stopping in round 1
 - N1 -> No rename of family to project (a later rename that moves `docs/audits/<family>/runs/*/results.json` makes every run fail R3's reviewed check, so it must keep those paths and blobs), no change to the `gh-pages` root page beyond R14 and R18's viewport tag, and no audit config for euclid or fib. — R18, which the operator approved with the peer read, puts the viewport tag on every page, the root index included (reviewer A, 2026-12-19)
 - adds R20: In the verification section's "The run itself" paragraph, "the pristine build listing" is followed by " ({m} modules)", where {m} is C13's recorded `counts.modules` when C13's status is `pass` and that value is a positive integer; otherwise the paragraph is unchanged. — the README's beal-385 paragraph moved to the page, and the 925-module count was the one fact the page lacked (operator, 2026-12-19: "yes")
 - R20 -> In the verification section's "The run itself" paragraph, "the manifest" is followed by " ({m} modules)", where {m} is C13's recorded `counts.modules` when C13's status is `pass` and that value is a positive integer; otherwise the paragraph is unchanged. — C13 records `counts.modules` as the size of the solution closure, whose `.olean` files it matches against the manifest; it is not the size of the pristine build listing (branch code review, 2026-12-19)
+- finding R1 (2026-12-19, reviewer B): NOT-BUILT — diffB.patch has no site.json parsing or well-formedness code; per the task this was built by merged PRs #28/#29 and is outside what this diff can show.
+- R1 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R2 (2026-12-19, reviewer B): NOT-BUILT — diffB.patch does not touch audits/beal-385/site.json; outside this diff (built by #28/#29).
+- R2 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R3 (2026-12-19, reviewer B): NOT-BUILT — No latest-full-run selection or _inputs_reviewed gating in the diff; outside this diff (built by #28/#29).
+- R3 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R4 (2026-12-19, reviewer B): NOT-BUILT — No h1/subject-sentence/repo-link code in the diff; outside this diff (built by #28/#29).
+- R4 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R5 (2026-12-19, reviewer B): NOT-BUILT — No per-comparator statement rendering in the diff; outside this diff (built by #28/#29).
+- R5 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R6 (2026-12-19, reviewer B): NOT-BUILT — The diff shows only the tail of _verdict_html as context, not the verdict block logic; outside this diff (built by #28/#29).
+- R6 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R7 (2026-12-19, reviewer B): NOT-BUILT — The diff shows only the run-itself paragraph of VERIFICATION_STEPS (scripts/render_audit_site.py:800-806) and _step_html's format call, not the six paragraphs, status lines or C6 line; the edited run-itself prose still says the pristine build listing, the exports and the manifest are unchanged at the end of the run, with R20's insertion only, so nothing seen contradicts R7; the rest is outside this diff (built by #28/#29).
+- R7 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R8 (2026-12-19, reviewer B): NOT-BUILT — No trust-base, references or reproduction section in the diff; outside this diff (built by #28/#29).
+- R8 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R9 (2026-12-19, reviewer B): NOT-BUILT — No SANDBOX_NOTE placement in the diff; outside this diff (built by #28/#29).
+- R9 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R10 (2026-12-19, reviewer B): NOT-BUILT — No <details>/Other runs code in the diff; outside this diff (built by #28/#29).
+- R10 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R11 (2026-12-19, reviewer B): NOT-BUILT — No seconds/peak_rss_kb formatting in the diff; outside this diff (built by #28/#29).
+- R11 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R12 (2026-12-19, reviewer B): NOT-BUILT — The _prose conversion itself is not in the diff; the only new value passed into it is _module_count's output, built from an int (digits plus fixed text), not a recorded string, so R12 is not breached; the rest is outside this diff (built by #28/#29).
+- R12 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R13 (2026-12-19, reviewer B): NOT-BUILT — No missing/malformed site.json fallback in the diff; outside this diff (built by #28/#29).
+- R13 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R14 (2026-12-19, reviewer B): NOT-BUILT — No index-row title code in the diff; outside this diff (built by #28/#29).
+- R14 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R16 (2026-12-19, reviewer B): NOT-BUILT — The diff adds no link; link scope code is outside this diff (built by #28/#29).
+- R16 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R17 (2026-12-19, reviewer B): NOT-BUILT — CLAUDE.md is not in the diff; outside this diff (built by #28/#29).
+- R17 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R18 (2026-12-19, reviewer B): NOT-BUILT — No viewport meta code in the diff; outside this diff (built by #28/#29).
+- R18 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- finding R19 (2026-12-19, reviewer B): NOT-BUILT — No check-table C6 'info only' code in the diff; outside this diff (built by #28/#29).
+- R19 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
 
 ## Spec alignment (2026-12-19)
 
 - spec: docs/superpowers/specs/2026-12-19-audit-site-verification-note-design.md
 - anchor: 78dfa18d71b2316025dce72b424a97442efb166b
-- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19
+- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19, R20
 - out of scope: none
 
 ### Findings
 
 | ID | Reviewer | Verdict | Reason | Amendment |
 | --- | --- | --- | --- | --- |
-| R3 | B | NOT-BUILT | Not amended by this follow-up and no code for the latest-full-run selection or the 'not reviewed' fallback appears in this diff; per the task context it was built in the earlier merged PR, outside what this diff can show. | - R3 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves latest-full-run selection and the not-reviewed fallback unchanged and its 256-test suite still covers it — outside this diff, not a deviation |
-| R7 | B | NOT-BUILT | Not amended by this follow-up; only VERIFICATION_STEPS' tail and NO_SOURCE_CLAUSE appear as context, and per the task context the section was built in the earlier merged PR, outside what this diff can show. | - R7 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the verification section unchanged and its 256-test suite still covers it — outside this diff, not a deviation |
-| R9 | B | NOT-BUILT | No SANDBOX_NOTE placement appears in this diff; per the task context it was built in the earlier merged PR. | - R9 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the sandbox note placement unchanged and its 256-test suite still covers it — outside this diff, not a deviation |
-| R10 | B | NOT-BUILT | No <details>/'Other runs' code appears in this diff; per the task context it was built in the earlier merged PR. | - R10 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the folded older runs unchanged and its 256-test suite still covers it — outside this diff, not a deviation |
-| R11 | B | NOT-BUILT | _seconds and _gib are only called in context at 298-299, their bodies are not in this diff; per the task context they were built in the earlier merged PR. | - R11 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the number helpers _seconds and _gib unchanged and its 256-test suite still covers it — outside this diff, not a deviation |
-| R13 | B | NOT-BUILT | The fallback layout and problem note are not in this diff (only _site_problem's validation changes feed it); per the task context it was built in the earlier merged PR. | - R13 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the fallback layout and problem note unchanged and its 256-test suite still covers it — outside this diff, not a deviation |
-| R14 | B | NOT-BUILT | No index-row code appears in this diff; per the task context it was built in the earlier merged PR. | - R14 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the index row unchanged and its 256-test suite still covers it — outside this diff, not a deviation |
-| R17 | B | NOT-BUILT | CLAUDE.md is not in this diff; per the task context it was changed in the earlier merged PR. | - R17 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the CLAUDE.md site.json lines unchanged and its 256-test suite still covers it — outside this diff, not a deviation |
-| N1 | A | VIOLATED | _page builds the gh-pages root index too (ViewportTests.test_index_and_family_pages asserts the viewport on it), so the root page changes beyond R14; R18 mandates this, so N1's 'no change to the gh-pages root page beyond R14' needs amending to 'beyond R14 and R18' rather than the code changing. | - N1 -> No rename of family to project (a later rename that moves `docs/audits/<family>/runs/*/results.json` makes every run fail R3's reviewed check, so it must keep those paths and blobs), no change to the `gh-pages` root page beyond R14 and R18's viewport tag, and no audit config for euclid or fib. — R18, which the operator approved with the peer read, puts the viewport tag on every page, the root index included (reviewer A, 2026-12-19) |
+| R1 | B | NOT-BUILT | diffB.patch has no site.json parsing or well-formedness code; per the task this was built by merged PRs #28/#29 and is outside what this diff can show. | - R1 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R2 | B | NOT-BUILT | diffB.patch does not touch audits/beal-385/site.json; outside this diff (built by #28/#29). | - R2 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R3 | B | NOT-BUILT | No latest-full-run selection or _inputs_reviewed gating in the diff; outside this diff (built by #28/#29). | - R3 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R4 | B | NOT-BUILT | No h1/subject-sentence/repo-link code in the diff; outside this diff (built by #28/#29). | - R4 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R5 | B | NOT-BUILT | No per-comparator statement rendering in the diff; outside this diff (built by #28/#29). | - R5 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R6 | B | NOT-BUILT | The diff shows only the tail of _verdict_html as context, not the verdict block logic; outside this diff (built by #28/#29). | - R6 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R7 | B | NOT-BUILT | The diff shows only the run-itself paragraph of VERIFICATION_STEPS (scripts/render_audit_site.py:800-806) and _step_html's format call, not the six paragraphs, status lines or C6 line; the edited run-itself prose still says the pristine build listing, the exports and the manifest are unchanged at the end of the run, with R20's insertion only, so nothing seen contradicts R7; the rest is outside this diff (built by #28/#29). | - R7 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R8 | B | NOT-BUILT | No trust-base, references or reproduction section in the diff; outside this diff (built by #28/#29). | - R8 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R9 | B | NOT-BUILT | No SANDBOX_NOTE placement in the diff; outside this diff (built by #28/#29). | - R9 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R10 | B | NOT-BUILT | No <details>/Other runs code in the diff; outside this diff (built by #28/#29). | - R10 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R11 | B | NOT-BUILT | No seconds/peak_rss_kb formatting in the diff; outside this diff (built by #28/#29). | - R11 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R12 | B | NOT-BUILT | The _prose conversion itself is not in the diff; the only new value passed into it is _module_count's output, built from an int (digits plus fixed text), not a recorded string, so R12 is not breached; the rest is outside this diff (built by #28/#29). | - R12 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R13 | B | NOT-BUILT | No missing/malformed site.json fallback in the diff; outside this diff (built by #28/#29). | - R13 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R14 | B | NOT-BUILT | No index-row title code in the diff; outside this diff (built by #28/#29). | - R14 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R16 | B | NOT-BUILT | The diff adds no link; link scope code is outside this diff (built by #28/#29). | - R16 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R17 | B | NOT-BUILT | CLAUDE.md is not in the diff; outside this diff (built by #28/#29). | - R17 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R18 | B | NOT-BUILT | No viewport meta code in the diff; outside this diff (built by #28/#29). | - R18 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
+| R19 | B | NOT-BUILT | No check-table C6 'info only' code in the diff; outside this diff (built by #28/#29). | - R19 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation |
 
 ### Reviewed
 
@@ -345,6 +390,24 @@ Stopped: reviewer recommended stopping in round 1
 - R13 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the fallback layout and problem note unchanged and its 256-test suite still covers it — outside this diff, not a deviation
 - R14 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the index row unchanged and its 256-test suite still covers it — outside this diff, not a deviation
 - R17 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the CLAUDE.md site.json lines unchanged and its 256-test suite still covers it — outside this diff, not a deviation
+- R1 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R2 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R3 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R4 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R5 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R6 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R7 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R8 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R9 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R10 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R11 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R12 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R13 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R14 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R16 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R17 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R18 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
+- R19 reviewed: built by #28 and #29 and unchanged by this branch, which adds R20 only; outside this diff, not a deviation
 
 ### Verifications
 

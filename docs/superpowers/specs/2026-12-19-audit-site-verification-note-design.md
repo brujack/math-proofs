@@ -309,6 +309,7 @@ Stopped: reviewer recommended stopping in round 1
 - R17 reviewed: built by #28 (feat(audit-site): beal-385 page as a verification note), whose spec-alignment verdict recorded it; this follow-up leaves the CLAUDE.md site.json lines unchanged and its 256-test suite still covers it — outside this diff, not a deviation
 - finding N1 (2026-12-19, reviewer A): VIOLATED — _page builds the gh-pages root index too (ViewportTests.test_index_and_family_pages asserts the viewport on it), so the root page changes beyond R14; R18 mandates this, so N1's 'no change to the gh-pages root page beyond R14' needs amending to 'beyond R14 and R18' rather than the code changing.
 - N1 -> No rename of family to project (a later rename that moves `docs/audits/<family>/runs/*/results.json` makes every run fail R3's reviewed check, so it must keep those paths and blobs), no change to the `gh-pages` root page beyond R14 and R18's viewport tag, and no audit config for euclid or fib. — R18, which the operator approved with the peer read, puts the viewport tag on every page, the root index included (reviewer A, 2026-12-19)
+- adds R20: In the verification section's "The run itself" paragraph, "the pristine build listing" is followed by " ({m} modules)", where {m} is C13's recorded `counts.modules` when C13's status is `pass` and that value is a positive integer; otherwise the paragraph is unchanged. — the README's beal-385 paragraph moved to the page, and the 925-module count was the one fact the page lacked (operator, 2026-12-19: "yes")
 
 ## Spec alignment (2026-12-19)
 

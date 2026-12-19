@@ -2,6 +2,8 @@
 
 spec: docs/superpowers/specs/2026-12-19-audit-site-verification-note-design.md
 
+> **Status: DONE** (2026-12-19): merged as #29 and published.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development to implement this plan task-by-task.
 
 **Goal:** Apply the post-publication peer read: audit-repo and raw-results links, the auditor line, corrected Mathlib wording, per-statement headings and notes, "no independent source" for an unsourced statement, the verdict under the title, a viewport tag, and C6 shown as "info only".

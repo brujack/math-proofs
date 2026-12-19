@@ -2559,7 +2559,19 @@ class NoteVerificationTests(unittest.TestCase):
         for item in doc["checks"]:
             if item["id"] == "C6":
                 item["counts"] = {"sorry": 0}
-        self.assertNotIn("C6 counts constructs", note_page(doc))
+        page = note_page(doc)
+        self.assertIn("<h2>The verification</h2>", page)
+        self.assertNotIn("C6 counts constructs", page)
+
+    def test_c6_ignores_a_bool_count_and_escapes_the_token(self) -> None:
+        doc = full_doc()
+        for item in doc["checks"]:
+            if item["id"] == "C6":
+                item["counts"] = {"unsafe": True, XSS: 2}
+        page = note_page(doc)
+        self.assertIn(f"it never fails: {esc_text(XSS)} 2</p>", page)
+        self.assertNotIn("True", page)
+        self.assertNotIn(XSS, page)
 
 
 class NoteTrustBaseTests(unittest.TestCase):
@@ -2586,7 +2598,9 @@ class NoteTrustBaseTests(unittest.TestCase):
             "if that repository is removed or rewritten.",
             page,
         )
-        text = page_text(page)
+        start = page.index("<h2>Trust base and limits</h2>")
+        text = page_text(page[start:].split("<h2>References</h2>")[0])
+        self.assertNotIn("<h2>Reproduction</h2>", text)
         self.assertIn("Mathlib's definitions are trusted, not checked.", text)
         self.assertIn("propext, Classical.choice and Quot.sound", text)
         self.assertIn("five kernel configurations of four implementations", text)
@@ -2647,7 +2661,7 @@ class NoteReproductionTests(unittest.TestCase):
             started="2026-12-19T06:57:53Z",
             finished="2026-12-19T14:32:26Z",
         )
-        doc["checks"][0]["peak_rss_kb"] = 88342324
+        doc["checks"][-1]["peak_rss_kb"] = 88342324
         page = note_page(doc)
         section = page[page.index("<h2>Reproduction</h2>") :]
         self.assertIn(f"Toolchain: {TOOLCHAIN}", section)
@@ -2673,6 +2687,41 @@ class NoteReproductionTests(unittest.TestCase):
         up = self.repro(started="2026-12-19T06:00:00Z", finished="2026-12-19T06:00:30Z")
         self.assertIn("Run time: 0 h 1 min", up)
 
+    def peak_section(self, *peaks: Any) -> str:
+        doc = full_doc()
+        for item in doc["checks"]:
+            item["peak_rss_kb"] = None
+        for item, peak in zip(doc["checks"][-len(peaks) :], peaks, strict=True):
+            item["peak_rss_kb"] = peak
+        page = note_page(doc)
+        return page[page.index("<h2>Reproduction</h2>") :]
+
+    def test_peak_memory_takes_the_largest_real_number(self) -> None:
+        self.assertIn("Peak memory: 84.2 GiB", self.peak_section(1024, 88342324, 2048))
+        self.assertIn("Peak memory: 84.2 GiB", self.peak_section(True, 88342324))
+
+    def test_a_bool_or_string_peak_is_not_measured(self) -> None:
+        for peaks in ((True,), ("88342324",), (True, "88342324")):
+            with self.subTest(peaks=peaks):
+                self.assertIn("Peak memory: not measured", self.peak_section(*peaks))
+
+    def unit(self, **extra: Any) -> str:
+        """The reproduction section of a run the gate would refuse; unit level."""
+        return site._reproduction_html({**full_doc(), **extra}, FAMILY)
+
+    def test_bad_toolchain_machine_and_rev_are_not_recorded(self) -> None:
+        for bad in (None, 7, ""):
+            with self.subTest(bad=bad):
+                section = self.unit(toolchain=bad, mathlib_rev=bad)
+                self.assertIn("Toolchain: not recorded", section)
+                self.assertIn("Mathlib revision: not recorded", section)
+        for machine in (None, {"cpu_model": "X"}, {"threads": 4, "usable_cpus": 4}):
+            with self.subTest(machine=machine):
+                section = self.unit(machine=machine)
+                self.assertIn("Machine: not recorded", section)
+                self.assertNotIn("None", section)
+        self.assertIn("Machine: Test CPU 9000", self.unit())
+
     def test_missing_peak_and_rev_are_stated(self) -> None:
         doc = full_doc()
         for item in doc["checks"]:
@@ -2683,9 +2732,12 @@ class NoteReproductionTests(unittest.TestCase):
         self.assertIn("Mathlib revision: not recorded", section)
 
     def test_rev_and_machine_are_escaped(self) -> None:
-        section = self.repro(mathlib_rev=XSS * 2)
+        machine = {"cpu_model": XSS, "threads": 4, "usable_cpus": 4}
+        section = self.unit(mathlib_rev=XSS * 2, toolchain=XSS, machine=machine)
         self.assertNotIn(XSS, section)
         self.assertIn(esc_text(XSS * 2), section)
+        self.assertIn(f"Toolchain: {esc_text(XSS)}", section)
+        self.assertIn(f"Machine: {esc_text(XSS)}, 4 threads", section)
 
 
 def family_files(
@@ -2716,20 +2768,15 @@ def family_files(
     return blobs, files, doc
 
 
+SPECS = (
+    ("beal-385", "https://github.com/org/one", "a" * 40, "https://github.com/src/one"),
+    ("euclid", "https://github.com/org/two", "b" * 40, "https://github.com/src/two"),
+)
+
+
 class NoteLinkTests(unittest.TestCase):
     def render_two(self) -> dict[str, str]:
-        specs = {
-            "beal-385": (
-                "https://github.com/org/one",
-                "a" * 40,
-                "https://github.com/src/one",
-            ),
-            "euclid": (
-                "https://github.com/org/two",
-                "b" * 40,
-                "https://github.com/src/two",
-            ),
-        }
+        specs = {f: (r, sh, src) for f, r, sh, src in SPECS}
         blobs: dict[str, Any] = {}
         files: dict[str, Any] = {}
         docs = {}
@@ -2749,28 +2796,37 @@ class NoteLinkTests(unittest.TestCase):
             }
 
     def hrefs(self, page: str) -> list[str]:
-        return re.findall(r'href="([^"]*)"', page)
+        links = re.findall(r'<a href="([^"]*)"', page)
+        self.assertEqual(page.count("href="), len(links))
+        return [html.unescape(h) for h in links]
+
+    def allowed(
+        self, family: str, repo: str, sha: str, src: str
+    ) -> tuple[set[str], str]:
+        """Exact allowed external hrefs and the pattern of the family's own run files."""
+        blob = f"{repo}/blob/{sha}/proof/challenge"
+        exact = {
+            repo,
+            f"{repo}/commit/{sha}",
+            f"{blob}/Beal.lean",
+            f"{blob}/Flt.lean",
+            f"{src}/blob/{'f' * 40}/a/B.lean",
+            f"https://example.org/{family}",
+        }
+        return (
+            exact,
+            rf"{STAMP}-[A-Za-z0-9_.-]+\.txt",
+        )
 
     def test_every_href_is_in_the_pages_own_allow_list(self) -> None:
         pages = self.render_two()
-        allowed = {
-            "beal-385": ("https://github.com/org/one", "https://github.com/src/one"),
-            "euclid": ("https://github.com/org/two", "https://github.com/src/two"),
-        }
-        for family, page in pages.items():
+        for family, repo, sha, src in SPECS:
             with self.subTest(family):
-                self.assertIn("An independent audit of", page)
-                links = self.hrefs(page)
-                external = [h for h in links if re.match(r"[a-z]+:", h)]
-                self.assertIn(f"https://example.org/{family}", external)
-                self.assertTrue(any(h.startswith(allowed[family][0]) for h in external))
-                self.assertTrue(any(h.startswith(allowed[family][1]) for h in external))
-                for href in external:
-                    self.assertTrue(
-                        href == f"https://example.org/{family}"
-                        or href.startswith(allowed[family]),
-                        href,
-                    )
+                exact, own = self.allowed(family, repo, sha, src)
+                links = self.hrefs(pages[family])
+                self.assertEqual(exact, {h for h in links if h in exact})
+                for href in links:
+                    self.assertTrue(href in exact or re.fullmatch(own, href), href)
 
     def test_no_family_page_points_at_the_other_family(self) -> None:
         pages = self.render_two()

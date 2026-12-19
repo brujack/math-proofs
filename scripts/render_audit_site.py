@@ -112,14 +112,19 @@ def _prose(text: str) -> str:
     return re.sub(r"`([^`]*)`", r"<code>\1</code>", esc(text))
 
 
-def _seconds(value: object) -> str:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _is_number(value: object) -> bool:
+    """An int or float that is not a bool (`True` is an int in Python)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _seconds(value: Any) -> str:
+    if not _is_number(value):
         return NOT_MEASURED
     return "<0.1 s" if value < 0.1 else f"{value:.1f} s"
 
 
-def _gib(kib: object) -> str:
-    if isinstance(kib, bool) or not isinstance(kib, (int, float)):
+def _gib(kib: Any) -> str:
+    if not _is_number(kib):
         return NOT_MEASURED
     return f"{kib / KIB_PER_GIB:.1f} GiB"
 
@@ -172,8 +177,8 @@ def _verdict_label(verdict: object) -> str:
 def _total_seconds(doc: Doc) -> float:
     total = 0.0
     for check in _checks(doc):
-        seconds = check.get("seconds")
-        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+        seconds: Any = check.get("seconds")
+        if _is_number(seconds):
             total += seconds
     return total
 
@@ -742,7 +747,7 @@ VERIFICATION_STEPS = (
         (
             "Mathlib is checked unmodified; the solution builds in a sandbox; the solution "
             "is exported; Lake's comparator confirms that the solution proves exactly the "
-            f"challenge's theorems, under {KERNEL_HEADING}."
+            "challenge's theorems, under {kernels}."
         ),
         ("C2", "C5", "C11", "C12"),
     ),
@@ -807,6 +812,7 @@ RUN_STAMP = re.compile(
     re.ASCII,
 )
 SECONDS_PER_MINUTE = 60
+SECONDS_PER_HOUR = 3600
 NOT_RECORDED = "not recorded"
 
 
@@ -934,12 +940,13 @@ def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], sourced: bool) 
     """R7: one verification paragraph and its status line."""
     heading, prose, ids = step
     clause = SOURCE_CLAUSE if sourced else NO_SOURCE_CLAUSE
-    bad = [f"{cid} {_status(doc, cid)}" for cid in ids if _status(doc, cid) != "pass"]
+    statuses = {cid: _status(doc, cid) for cid in ids}
+    bad = [f"{cid} {status}" for cid, status in statuses.items() if status != "pass"]
     lead = "Not established: " if bad else ""
     status = ", ".join(bad) if bad else f"{', '.join(ids)}: all passed"
     return (
         f"<p>{lead}<strong>{esc(heading)}.</strong> "
-        f"{_prose(prose.replace('{source}', clause))}</p>\n"
+        f"{_prose(prose.format(source=clause, kernels=KERNEL_HEADING))}</p>\n"
         f"<p>{esc(status)}</p>\n"
     )
 
@@ -950,22 +957,27 @@ def _c6_html(doc: Doc) -> str:
     shown = [
         f"{token} {count}"
         for token, count in counts.items()
-        if isinstance(count, int) and not isinstance(count, bool) and count
+        if _is_number(count) and count
     ]
     if not shown:
         return ""
     return f"<p>{esc(C6_LINE + ', '.join(shown))}</p>\n"
 
 
+def _sourced(audit: Doc) -> bool:
+    """Whether the recording commit configures any independent statement source."""
+    return bool(_as_list(audit.get("statement_sources")))
+
+
 def _verification_html(doc: Doc, audit: Doc) -> str:
-    sourced = bool(_as_list(audit.get("statement_sources")))
+    sourced = _sourced(audit)
     steps = "".join(_step_html(doc, step, sourced) for step in VERIFICATION_STEPS)
     return f"<h2>The verification</h2>\n{steps}{_c6_html(doc)}"
 
 
 def _trust_html(doc: Doc, audit: Doc) -> str:
     """R8: the fixed prose of the trust base and its limits."""
-    sourced = bool(_as_list(audit.get("statement_sources")))
+    sourced = _sourced(audit)
     paragraphs = [
         f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
         f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`",
@@ -991,6 +1003,11 @@ def _references_html(site_doc: Doc) -> str:
     return f"<h2>References</h2>\n<ul>\n{items}</ul>\n"
 
 
+def _seconds_of_day(match: re.Match[str]) -> int:
+    hours, minutes, seconds = (int(g) for g in match.groups()[1:])
+    return hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE + seconds
+
+
 def _run_time(doc: Doc) -> str:
     """`{h} h {m} min` from `started` to `finished`, same UTC date only."""
     found = []
@@ -1000,37 +1017,48 @@ def _run_time(doc: Doc) -> str:
         if match is None:
             return NOT_RECORDED
         found.append(match)
-    if found[0].group(1) != found[1].group(1):
-        return NOT_RECORDED
-    first, last = ([int(g) for g in m.groups()[1:]] for m in found)
-    span = (last[0] - first[0]) * 3600 + (last[1] - first[1]) * 60 + last[2] - first[2]
-    if span < 0:
+    start, end = found
+    span = _seconds_of_day(end) - _seconds_of_day(start)
+    if start.group(1) != end.group(1) or span < 0:
         return NOT_RECORDED
     minutes = (span + SECONDS_PER_MINUTE // 2) // SECONDS_PER_MINUTE
-    return f"{minutes // 60} h {minutes % 60} min"
+    return f"{minutes // SECONDS_PER_MINUTE} h {minutes % SECONDS_PER_MINUTE} min"
 
 
 def _peak_memory(doc: Doc) -> str:
-    peaks = [
-        c["peak_rss_kb"]
-        for c in _checks(doc)
-        if isinstance(c.get("peak_rss_kb"), (int, float))
-        and not isinstance(c.get("peak_rss_kb"), bool)
-    ]
+    peaks: list[Any] = []
+    for check in _checks(doc):
+        peak: Any = check.get("peak_rss_kb")
+        if _is_number(peak):
+            peaks.append(peak)
     return _gib(max(peaks)) if peaks else NOT_MEASURED
+
+
+def _recorded(value: object) -> str:
+    """An escaped non-empty string, else NOT_RECORDED."""
+    return esc(value) if isinstance(value, str) and value else NOT_RECORDED
+
+
+def _machine_recorded(doc: Doc) -> str:
+    machine = doc.get("machine")
+    if not isinstance(machine, dict) or any(
+        k not in machine for k in ("cpu_model", "threads", "usable_cpus")
+    ):
+        return NOT_RECORDED
+    return esc(_machine_text(doc))
 
 
 def _reproduction_html(doc: Doc, family: str) -> str:
     rev = doc.get("mathlib_rev")
     rev_html = (
         f'<span title="{esc(rev)}">{esc(rev[:8])}</span>'
-        if isinstance(rev, str)
+        if isinstance(rev, str) and rev
         else NOT_RECORDED
     )
     items = [
-        f"Toolchain: {esc(doc.get('toolchain'))}",
+        f"Toolchain: {_recorded(doc.get('toolchain'))}",
         f"Mathlib revision: {rev_html}",
-        f"Machine: {esc(_machine_text(doc))}",
+        f"Machine: {_machine_recorded(doc)}",
         f"Run time: {esc(_run_time(doc))}",
         f"Peak memory: {esc(_peak_memory(doc))}",
         f"Reproduce with <code>make audit FAMILY={esc(family)}</code>",

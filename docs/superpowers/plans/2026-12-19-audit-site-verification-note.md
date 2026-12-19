@@ -2,6 +2,8 @@
 
 spec: docs/superpowers/specs/2026-12-19-audit-site-verification-note-design.md
 
+> **Status: DONE** (2026-12-19): merged as #28 and published.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Turn the beal-385 audit page into a mathematician's verification note, driven by a renderer-only `audits/beal-385/site.json` and the recorded run, with readable numbers and no cross-family links.

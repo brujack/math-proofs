@@ -9,4 +9,11 @@ useDefault = true
 description = "Allowlist for math-proofs repo"
 paths = [
   '''^\.gitleaks\.toml$''',
+  # Recorded source-toolchain manifests (make audit-record): JSON maps of
+  # source path to sha256, so a path holding "Token" or "Key" trips
+  # generic-api-key on a file hash (142 hits on the first record). 8.21.2's
+  # singular [allowlist] ORs paths and regexes, so a path-plus-hex AND is not
+  # expressible; the file's content is bound instead by the manifest_sha256
+  # pins in audits/tools.json.
+  '''^docs/audits/[a-z0-9][a-z0-9-]*/runs/[0-9]{8}T[0-9]{6}Z/source_toolchains/leanprover--lean4---v[0-9][0-9.]*\.MANIFEST\.json$''',
 ]

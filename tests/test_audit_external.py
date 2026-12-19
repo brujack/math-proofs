@@ -6739,6 +6739,9 @@ class C13Tests(SolCase):
         self.fails(r"Beal\.Extra")
 
 
+REAL_ATTEST = audit_external.attest_sources
+
+
 class RunnerCase(unittest.TestCase):
     """`main` end to end with every setup step and check replaced by a stub."""
 
@@ -7399,6 +7402,21 @@ class PrerequisiteTests(RunnerCase):
                 self.assertEqual(by_id[cid]["reason"], reason)
         self.assertEqual((rc, self.results()["verdict"]), (3, "error"))
         self.assertIn("C13", self.calls)
+
+    def test_an_error_inside_attestation_is_the_reason_and_the_run_goes_on(
+        self,
+    ) -> None:
+        self.attest.side_effect = REAL_ATTEST
+        failure = audit_external.MeasurementError("systemd-run scope failed: x")
+        with mock.patch.object(audit_external, "_attest_all", side_effect=failure):
+            rc, _ = self.main()
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        for cid in ("C15", "C16", "C17"):
+            with self.subTest(cid=cid):
+                self.assertEqual(by_id[cid]["status"], "error")
+                self.assertIn("systemd-run scope failed: x", by_id[cid]["reason"])
+        self.assertIn("C13", self.calls)
+        self.assertEqual((rc, self.results()["verdict"]), (3, "error"))
 
     def test_a_failed_c5_is_reported_for_c15_not_the_attestation_reason(self) -> None:
         reason = "source toolchain x: run make audit-toolchain"

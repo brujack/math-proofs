@@ -128,6 +128,7 @@ class AttestCase(unittest.TestCase):
         self.write_tools()
         self.ldd: dict[str, str] = {}
         self.ldd_calls: list[tuple[list[str], Any, str]] = []
+        self.ldd_labels: list[str] = []
         patcher = mock.patch.object(audit_external, "run_sandboxed", self.fake_ldd)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -207,6 +208,7 @@ class AttestCase(unittest.TestCase):
         label: str,
     ) -> Any:
         self.ldd_calls.append((cmd, sandbox, cwd_inside))
+        self.ldd_labels.append(label)
         self.assertEqual(cmd[-3:-1], [audit_external.LOADER, "--list"])
         out = self.ldd.get(cmd[-1], self.good_ldd(cmd[-1]))
         return audit_external.Proc(
@@ -331,6 +333,41 @@ class AttestSourcesTests(AttestCase):
     def test_source_sandbox_before_attestation_is_refused(self) -> None:
         with self.assertRaises(audit_external.SetupError):
             audit_external.source_sandbox(self.ctx, ())
+
+    def test_every_ldd_label_is_a_systemd_unit_label(self) -> None:
+        self.assertIsNone(audit_external.attest_sources(self.ctx))
+        self.assertEqual(len(self.ldd_labels), len(self.ldd_calls))
+        self.assertTrue(self.ldd_labels)
+        for label in self.ldd_labels:
+            self.assertIsNotNone(audit_external.UNIT_LABEL.fullmatch(label), label)
+        self.assertEqual(len(set(self.ldd_labels)), len(self.ldd_labels))
+
+    def test_an_error_while_attesting_is_the_reason_and_is_cached(self) -> None:
+        errors = (
+            audit_external.MeasurementError("systemd-run scope failed: x"),
+            OSError("disk full"),
+            audit_external.SetupError("not attested"),
+            audit_external.ToolError("no ldd"),
+        )
+        for exc in errors:
+            with self.subTest(exc=type(exc).__name__):
+                ctx = self.make_ctx()
+                with mock.patch.object(
+                    audit_external, "_attest_all", side_effect=exc
+                ) as attest:
+                    reason = audit_external.attest_sources(ctx)
+                    self.assertEqual(audit_external.attest_sources(ctx), reason)
+                self.assertEqual(attest.call_count, 1)
+                self.assertIn(f"{type(exc).__name__}: {exc}", reason or "")
+
+    def test_a_programming_error_while_attesting_is_not_a_reason(self) -> None:
+        with (
+            mock.patch.object(
+                audit_external, "_attest_all", side_effect=ValueError("bug")
+            ),
+            self.assertRaises(ValueError),
+        ):
+            audit_external.attest_sources(self.make_ctx())
 
     def test_manifest_digests_are_recorded(self) -> None:
         audit_external.attest_sources(self.ctx)
@@ -631,6 +668,7 @@ class SourceCheckCase(AttestCase):
         }
         self.ctx.targets = self.targets
         self.calls: list[tuple[list[str], Any, str]] = []
+        self.labels: list[str] = []
         self.lc_out = "replaying {module} with --fresh\n"
         self.lc_rc = 0
         self.skip_write = False
@@ -671,6 +709,7 @@ class SourceCheckCase(AttestCase):
                 label=label,
             )
         self.calls.append((cmd, sandbox, cwd_inside))
+        self.labels.append(label)
         rc, out = 0, ""
         if cmd[0] == "/bin/sh":
             self.write_export(cmd[4])
@@ -1017,7 +1056,6 @@ class C17Tests(SourceCheckCase):
         self.write_release()
         self.cmp_text = COMPARATOR_OK.format(n=DECLARATIONS)
         self.cmp_rc = 0
-        self.labels: list[str] = []
         self.pin_configs()
         self.ctx.solution_stats = {
             c.name: audit_external.ExportStats(
@@ -1182,6 +1220,8 @@ class C17Tests(SourceCheckCase):
             result = check(self.ctx)
             self.assertEqual((cid, result.status, result.reason), (cid, "pass", ""))
             by_check[cid] = self.calls[before:]
+        for label in (*self.labels, *self.ldd_labels):
+            self.assertIsNotNone(audit_external.UNIT_LABEL.fullmatch(label), label)
         for cid in ("C9", "C12"):
             argvs = [cmd for cmd, _, _ in by_check[cid]]
             self.assertTrue(argvs, cid)

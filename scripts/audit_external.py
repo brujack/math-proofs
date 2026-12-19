@@ -2471,13 +2471,13 @@ def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
 
 
 def _ldd_binaries(ctx: Ctx) -> str | None:
-    for toolchain, binary, cmd, cwd in _ldd_runs(ctx):
+    for index, (toolchain, binary, cmd, cwd) in enumerate(_ldd_runs(ctx)):
         proc = run_sandboxed(
             cmd,
             cwd_inside=cwd,
             sandbox=_ldd_sandbox(ctx, cwd),
             timeout=LDD_TIMEOUT,
-            label=f"ldd {binary}",
+            label=f"ldd{index}",  # a systemd unit label is alphanumeric
         )
         why = _not_run_reason(proc)
         if why is None and proc.rc != 0:
@@ -2515,7 +2515,13 @@ def _attest_all(ctx: Ctx) -> str | None:
 def attest_sources(ctx: Ctx) -> str | None:
     """The first R10 reason a source toolchain cannot be trusted, else None; run once."""
     if not ctx.source_attested:
-        ctx.source_attestation = _attest_all(ctx)
+        try:
+            ctx.source_attestation = _attest_all(ctx)
+        except (MeasurementError, OSError, SetupError, ToolError) as exc:
+            # no judgment is a reason too: the run goes on and C15 to C17 report it
+            ctx.source_attestation = (
+                f"source attestation could not run: {type(exc).__name__}: {exc}"
+            )
         ctx.source_attested = True
     return ctx.source_attestation
 
@@ -4302,10 +4308,9 @@ def _not_run(check_id: str, reason: str) -> CheckResult:
 def _run_one(ctx: Ctx, cid: str) -> CheckResult:
     unmet = _unmet(ctx, cid)
     if cid in SOURCE_CHECKS:
-        # A prerequisite that did not pass is the cause to report: attestation traces
-        # binaries over `/w/pristine` and `/w/sol`, so it can fail for that reason and name
-        # a misleading remedy. With those passed, an attestation failure (R10) is every
-        # source check's reason, ahead of C17's `prerequisite C16 did not pass`.
+        # A prerequisite that did not pass is reported first: it is the cause the operator
+        # must fix. Once the non-source prerequisites passed, an attestation failure (R10)
+        # is every source check's reason, ahead of C17's `prerequisite C16 did not pass`.
         earlier = [need for need in unmet if need not in SOURCE_CHECKS]
         if not earlier:
             attestation = attest_sources(ctx)

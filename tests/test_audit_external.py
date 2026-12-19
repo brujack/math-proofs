@@ -9319,6 +9319,7 @@ class MakeTargetTests(unittest.TestCase):
         # R10's attestation reads the pins and re-hashes the installed trees; it never
         # reaches the build (preflight, clone_all, the docker argv builders, install).
         allowed = {
+            "GLIBC",
             "HEX40",
             "HEX64",
             "HTTPS_URL",

@@ -32,6 +32,19 @@ TOOLCHAIN_VERSION = re.compile(r"leanprover/lean4:v(\d+\.\d+\.\d+)", re.ASCII)
 CON_LECHE_VERSION = "4.36.0"
 LEAN4EXPORT_VERSION = "4.34.1"
 LEAN_CLONE = "lean4"
+# R7's glibc set: libraries a tree may load from the host. Mirrored in audit_toolchain_inner.py
+# (a test pins the two equal).
+GLIBC = frozenset(
+    {
+        "linux-vdso.so.1",
+        "libc.so.6",
+        "libm.so.6",
+        "libdl.so.2",
+        "libpthread.so.0",
+        "librt.so.1",
+        "ld-linux-x86-64.so.2",
+    }
+)
 IMAGE_REPOSITORY = "math-proofs-audit-toolchain"
 HASH_CHUNK = 1 << 20
 # A character that would end or alter a git-config value written unquoted.

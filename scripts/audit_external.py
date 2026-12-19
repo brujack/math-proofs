@@ -2289,18 +2289,10 @@ def _not_run_reason(proc: Proc) -> str | None:
 # ---- source-toolchain attestation (R10, R11, R16) ----
 
 SOURCE_TOOLCHAINS = ("leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0")
-# Libraries the kernels may load from the host: the R7 glibc set.
-GLIBC = frozenset(
-    {
-        "linux-vdso.so.1",
-        "libc.so.6",
-        "libm.so.6",
-        "libdl.so.2",
-        "libpthread.so.0",
-        "librt.so.1",
-        "ld-linux-x86-64.so.2",
-    }
-)
+# Where a glibc library may resolve on the host (R10); a workspace copy is refused.
+GLIBC_DIRS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64")
+INTERPRETER = "ld-linux-x86-64.so.2"
+VDSO = "linux-vdso.so.1"
 # Tree-relative paths of the binaries R10 checks with `ldd`, per toolchain.
 SOURCE_BINARIES = {
     SOURCE_TOOLCHAINS[0]: (
@@ -2319,6 +2311,7 @@ SOURCE_BINARIES = {
     ),
 }
 LDD_TIMEOUT = 120.0
+CMP_SOURCE = "cmp-source"
 
 
 def _source_reason(toolchain: str, what: str) -> str:
@@ -2329,15 +2322,14 @@ def _source_reason(toolchain: str, what: str) -> str:
 
 
 def _pin_reason(
-    ctx: Ctx, tools: Path, toolchain: str, tree: Path
-) -> tuple[str | None, Path | None]:
+    tools: Path, toolchain: str, tree: Path
+) -> tuple[str | None, tuple[Path, str] | None]:
     """Re-hash one tree, then check its manifest pin and commits; the tree's root if clean."""
     if not tree.is_dir():
         return _source_reason(toolchain, f"no tree at {tree}"), None
     checked = audit_toolchain.verify(tree)
     if checked.manifest is None or checked.manifest_sha256 is None:
         return _source_reason(toolchain, checked.problem or "no manifest read"), None
-    ctx.source_manifests[toolchain] = checked.manifest_sha256
     if checked.problem is not None:
         return _source_reason(toolchain, checked.problem), None
     try:
@@ -2357,72 +2349,101 @@ def _pin_reason(
         )
         what = f"manifest commits differ from audits/tools.json at {bad}"
         return _source_reason(toolchain, what), None
-    return None, tree / checked.manifest.root
+    return None, (tree / checked.manifest.root, checked.manifest_sha256)
 
 
-def _ldd_library(line: str) -> tuple[str, str | None] | None:
-    """One `ldd` line as (soname or path, resolved path or None); None for a blank line."""
-    left, arrow, right = line.strip().partition("=>")
-    parts = left.split()
-    if not parts:
-        return None
-    if not arrow:
-        return parts[0], parts[0]
+def _under(path: str, directory: str) -> bool:
+    return posixpath.normpath(path).startswith(directory + "/")
+
+
+def _ldd_line_reason(toolchain: str, binary: str, line: str, prefix: str) -> str | None:
+    """Why one `ldd` line is refused (R10), or None when it is accepted."""
+    text = line.strip()
+    if "not found" in text:
+        name = text.split()[0]
+        return _source_reason(toolchain, f"{binary} has library {name} not found")
+    left, arrow, right = text.partition("=>")
+    name = left.split()[0]
     resolved = right.split()
-    return parts[0], resolved[0] if resolved else None
+    if arrow:
+        path = resolved[0] if resolved and resolved[0].startswith("/") else None
+    elif name == VDSO:
+        return None
+    else:
+        path = name if name.startswith("/") else None
+    if path is None:
+        return _source_reason(toolchain, f"{binary}: unparsed ldd line {text}")
+    if _under(path, prefix):
+        return None
+    if posixpath.basename(name) in audit_toolchain.GLIBC and any(
+        _under(path, d) for d in GLIBC_DIRS
+    ):
+        return None
+    return f"{binary} loads {path} from outside the tree"
 
 
 def _ldd_reason(toolchain: str, binary: str, out: str, prefix: str) -> str | None:
-    for line in out.splitlines():
-        found = _ldd_library(line)
-        if found is None:
-            continue
-        name, path = found
-        if "not found" in line:
-            what = f"{binary} has library {name} not found"
-            return _source_reason(toolchain, what)
-        if path is None or posixpath.basename(name) in GLIBC:
-            continue
-        if not posixpath.normpath(path).startswith(prefix + "/"):
-            return f"{binary} loads {path} from outside the tree"
+    lines = [line for line in out.splitlines() if line.strip()]
+    if not any(posixpath.basename(line.split()[0]) == INTERPRETER for line in lines):
+        what = f"{binary}: ldd output names no {INTERPRETER} interpreter"
+        return _source_reason(toolchain, what)
+    for line in lines:
+        found = _ldd_line_reason(toolchain, binary, line, prefix)
+        if found is not None:
+            return found
     return None
 
 
-def _ldd_binaries(sandbox: Sandbox) -> str | None:
+def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
+    """(toolchain, binary, command, cwd) for every R10 `ldd`, each under its `lake env`."""
+    (ctx.run_dir / CMP_SOURCE).mkdir(exist_ok=True)
+    runs = []
     for toolchain in SOURCE_TOOLCHAINS:
         name = audit_toolchain.elan_name(toolchain)
-        for rel in SOURCE_BINARIES[toolchain]:
-            binary = f"/src-tc/{name}/{rel}"
-            proc = run_sandboxed(
-                ["/usr/bin/ldd", binary],
-                cwd_inside="/w",
-                sandbox=sandbox,
-                timeout=LDD_TIMEOUT,
-                label=f"ldd {binary}",
-            )
-            why = _not_run_reason(proc)
-            if why is None and proc.rc != 0:
-                why = f"exit {proc.rc}"
-            if why is not None:
-                what = f"ldd {binary} failed ({why}): {proc.err.strip()[-200:]}"
-                return _source_reason(toolchain, what)
-            found = _ldd_reason(toolchain, binary, proc.out, f"/src-tc/{name}")
-            if found is not None:
-                return found
+        lake = f"/src-tc/{name}/bin/lake"
+        first = toolchain == SOURCE_TOOLCHAINS[0]
+        # C15 and C16 run in pristine and sol under `-f lakefile.toml`; C17 in cmp-source
+        env = [lake, "-f", "lakefile.toml", "env"] if first else [lake, "env"]
+        for cwd in ("/w/pristine", "/w/sol") if first else (f"/w/{CMP_SOURCE}",):
+            for rel in SOURCE_BINARIES[toolchain]:
+                binary = f"/src-tc/{name}/{rel}"
+                runs.append((toolchain, binary, [*env, "/usr/bin/ldd", binary], cwd))
+    return runs
+
+
+def _ldd_binaries(ctx: Ctx, sandbox: Sandbox) -> str | None:
+    for toolchain, binary, cmd, cwd in _ldd_runs(ctx):
+        proc = run_sandboxed(
+            cmd,
+            cwd_inside=cwd,
+            sandbox=sandbox,
+            timeout=LDD_TIMEOUT,
+            label=f"ldd {binary}",
+        )
+        why = _not_run_reason(proc)
+        if why is None and proc.rc != 0:
+            why = f"exit {proc.rc}"
+        if why is not None:
+            what = f"ldd {binary} failed ({why}): {proc.err.strip()[-200:]}"
+            return _source_reason(toolchain, what)
+        prefix = f"/src-tc/{audit_toolchain.elan_name(toolchain)}"
+        found = _ldd_reason(toolchain, binary, proc.out, prefix)
+        if found is not None:
+            return found
     return None
 
 
 def _attest_all(ctx: Ctx) -> str | None:
     tools = ctx.repo_root / "audits" / "tools.json"
-    roots: dict[str, Path] = {}
+    found: dict[str, tuple[Path, str]] = {}
     first: str | None = None
     for toolchain in SOURCE_TOOLCHAINS:
         tree = audit_toolchain.tree_dir(ctx.cache_root, toolchain)
-        reason, root = _pin_reason(ctx, tools, toolchain, tree)
+        reason, tree_found = _pin_reason(tools, toolchain, tree)
         if reason is not None:
             first = first or reason
-        elif root is not None:
-            roots[toolchain] = root
+        elif tree_found is not None:
+            found[toolchain] = tree_found
     if first is not None:
         return first
     sandbox = Sandbox(
@@ -2431,11 +2452,14 @@ def _attest_all(ctx: Ctx) -> str | None:
         elan_dir=ctx.elan_dir or Path.home() / ".elan",
         scope=ctx.scope,
         src_trees=tuple(
-            (roots[t], audit_toolchain.elan_name(t)) for t in SOURCE_TOOLCHAINS
+            (found[t][0], audit_toolchain.elan_name(t)) for t in SOURCE_TOOLCHAINS
         ),
         bind_elan=False,
     )
-    return _ldd_binaries(sandbox)
+    reason = _ldd_binaries(ctx, sandbox)
+    if reason is None:
+        ctx.source_manifests.update({t: found[t][1] for t in SOURCE_TOOLCHAINS})
+    return reason
 
 
 def attest_sources(ctx: Ctx) -> str | None:

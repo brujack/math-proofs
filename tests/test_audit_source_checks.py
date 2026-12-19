@@ -105,7 +105,7 @@ class AttestCase(unittest.TestCase):
             self.build_tree(tc)
         self.write_tools()
         self.ldd: dict[str, str] = {}
-        self.ldd_calls: list[tuple[list[str], Any]] = []
+        self.ldd_calls: list[tuple[list[str], Any, str]] = []
         patcher = mock.patch.object(audit_external, "run_sandboxed", self.fake_ldd)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -184,9 +184,9 @@ class AttestCase(unittest.TestCase):
         timeout: float,
         label: str,
     ) -> Any:
-        self.ldd_calls.append((cmd, sandbox))
-        self.assertEqual(cmd[0], "/usr/bin/ldd")
-        out = self.ldd.get(cmd[1], self.good_ldd(cmd[1]))
+        self.ldd_calls.append((cmd, sandbox, cwd_inside))
+        self.assertEqual(cmd[-2], "/usr/bin/ldd")
+        out = self.ldd.get(cmd[-1], self.good_ldd(cmd[-1]))
         return audit_external.Proc(
             rc=0,
             out=out,
@@ -201,35 +201,48 @@ class AttestCase(unittest.TestCase):
 
 
 class AttestSourcesTests(AttestCase):
-    def test_pass_checks_every_binary_in_a_sandbox_with_both_trees(self) -> None:
+    def test_pass_runs_ldd_under_lake_env_in_each_working_directory(self) -> None:
         self.assertIsNone(audit_external.attest_sources(self.ctx))
-        called = [c[0][1] for c in self.ldd_calls]
-        expected = [
-            f"/src-tc/{self.name(tc)}/{rel}"
-            for tc in (V434, V436)
-            for rel in BINARIES[tc]
-        ]
-        self.assertEqual(sorted(called), sorted(expected))
-        for _, sandbox in self.ldd_calls:
+        n434, n436 = self.name(V434), self.name(V436)
+        expected: list[tuple[list[str], str]] = []
+        for cwd in ("/w/pristine", "/w/sol"):
+            for rel in BINARIES[V434]:
+                lake = f"/src-tc/{n434}/bin/lake"
+                cmd = [lake, "-f", "lakefile.toml", "env", "/usr/bin/ldd"]
+                expected.append(([*cmd, f"/src-tc/{n434}/{rel}"], cwd))
+        for rel in BINARIES[V436]:
+            lake = f"/src-tc/{n436}/bin/lake"
+            cmd = [lake, "env", "/usr/bin/ldd", f"/src-tc/{n436}/{rel}"]
+            expected.append((cmd, "/w/cmp-source"))
+        got = [(c[0], c[2]) for c in self.ldd_calls]
+        self.assertEqual(sorted(got), sorted(expected))
+        self.assertTrue((self.tmp / "run" / "cmp-source").is_dir())
+        for _, sandbox, _ in self.ldd_calls:
             self.assertFalse(sandbox.bind_elan)
-            self.assertEqual(
-                {name for _, name in sandbox.src_trees},
-                {self.name(V434), self.name(V436)},
-            )
+            self.assertEqual({name for _, name in sandbox.src_trees}, {n434, n436})
             for host, name in sandbox.src_trees:
                 self.assertEqual(
-                    host,
-                    self.tree(V434 if name == self.name(V434) else V436) / "prefix",
+                    host, self.tree(V434 if name == n434 else V436) / "prefix"
                 )
 
     def test_manifest_digests_are_recorded(self) -> None:
         audit_external.attest_sources(self.ctx)
         self.assertEqual(self.ctx.source_manifests, self.digests)
 
+    def test_a_failed_attestation_records_no_manifest(self) -> None:
+        (self.tree(V436) / "prefix/bin/extra").write_bytes(b"x")
+        self.assertIsNotNone(audit_external.attest_sources(self.ctx))
+        self.assertEqual(self.ctx.source_manifests, {})
+        self.ldd[f"/src-tc/{self.name(V434)}/bin/lake"] = ""
+        self.ctx = self.make_ctx()
+        (self.tree(V436) / "prefix/bin/extra").unlink()
+        self.assertIsNotNone(audit_external.attest_sources(self.ctx))
+        self.assertEqual(self.ctx.source_manifests, {})
+
     def test_result_is_cached_and_ldd_runs_once(self) -> None:
         audit_external.attest_sources(self.ctx)
         count = len(self.ldd_calls)
-        self.assertEqual(count, 10)
+        self.assertEqual(count, 14)
         self.assertIsNone(audit_external.attest_sources(self.ctx))
         self.assertEqual(len(self.ldd_calls), count)
         self.assertIsNone(self.ctx.source_attestation)
@@ -325,15 +338,61 @@ class AttestSourcesTests(AttestCase):
         self.assertIn("not found", reason)
         self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
 
-    def test_glibc_set_libraries_pass_wherever_they_resolve(self) -> None:
+    def test_glibc_libraries_resolving_in_the_workspace_are_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lean"
+        planted = "/w/sol/.lake/build/lib/libc.so.6"
+        self.ldd[binary] = f"\tlibc.so.6 => {planted} (0x1)\n" + GLIBC_LINES
+        self.assertEqual(
+            audit_external.attest_sources(self.ctx),
+            f"{binary} loads {planted} from outside the tree",
+        )
+
+    def test_glibc_libraries_from_the_host_directories_pass(self) -> None:
         binary = f"/src-tc/{self.name(V434)}/bin/lake"
         self.ldd[binary] = (
             f"\tlibleanshared.so => /src-tc/{self.name(V434)}/lib/libleanshared.so (0x1)\n"
-            "\tlibdl.so.2 => /lib/x86_64-linux-gnu/libdl.so.2 (0x2)\n"
+            "\tlibdl.so.2 => /usr/lib/x86_64-linux-gnu/libdl.so.2 (0x2)\n"
             "\tlibpthread.so.0 => /lib/x86_64-linux-gnu/libpthread.so.0 (0x3)\n"
-            "\tlibrt.so.1 => /lib/x86_64-linux-gnu/librt.so.1 (0x4)\n" + GLIBC_LINES
+            "\tlibrt.so.1 => /lib64/librt.so.1 (0x4)\n" + GLIBC_LINES
         )
         self.assertIsNone(audit_external.attest_sources(self.ctx))
+
+    def test_a_sibling_prefix_is_outside_the_tree(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        evil = f"/src-tc/{self.name(V434)}-evil/lib/libx.so"
+        self.ldd[binary] = f"\tlibx.so => {evil} (0x1)\n" + GLIBC_LINES
+        self.assertEqual(
+            audit_external.attest_sources(self.ctx),
+            f"{binary} loads {evil} from outside the tree",
+        )
+
+    def refused(self, binary: str, out: str, rc_text: str) -> None:
+        self.ldd[binary] = out
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None, rc_text
+        self.assertIn(binary, reason, rc_text)
+        self.assertTrue(reason.startswith("source toolchain "), rc_text)
+
+    def test_empty_output_is_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        self.refused(binary, "", "empty")
+
+    def test_output_without_the_interpreter_is_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        out = f"\tlibleanshared.so => /src-tc/{self.name(V434)}/lib/libleanshared.so (0x1)\n"
+        self.refused(binary, out, "no interpreter")
+
+    def test_a_line_with_no_path_is_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        self.refused(binary, "\tlibx.so =>\n" + GLIBC_LINES, "no path")
+
+    def test_an_unparsed_line_is_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        self.refused(binary, "\tstatically linked\n" + GLIBC_LINES, "unparsed")
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertIn("unparsed ldd line", reason)
+        self.assertIn("statically linked", reason)
 
     def test_an_ldd_that_did_not_run_is_an_error_reason(self) -> None:
         def broken(cmd: list[str], **_kw: Any) -> Any:
@@ -395,6 +454,19 @@ class PinsAndRecordTests(unittest.TestCase):
             audit_external.write_results(ctx, "running")
             doc = json.loads((tmp / "results.json").read_text("utf-8"))
             self.assertEqual(doc["source_toolchains"], {V434: MANIFEST_SHA})
+
+    def test_the_glibc_set_matches_the_inner_builder(self) -> None:
+        import importlib.util
+
+        path = REPO_ROOT / "scripts" / "audit_toolchain_inner.py"
+        spec = importlib.util.spec_from_file_location("inner_glibc", path)
+        assert spec is not None and spec.loader is not None
+        inner = importlib.util.module_from_spec(spec)
+        sys.modules["inner_glibc"] = inner
+        self.addCleanup(sys.modules.pop, "inner_glibc", None)
+        spec.loader.exec_module(inner)
+        self.assertEqual(inner.GLIBC, audit_toolchain.GLIBC)
+        self.assertIs(audit_external.audit_toolchain.GLIBC, audit_toolchain.GLIBC)
 
     def test_manifest_commits_are_read(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

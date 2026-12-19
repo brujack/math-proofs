@@ -5528,6 +5528,19 @@ class C9Tests(ManifestFirstMixin, AuditCase):
             self.assertEqual(call.kwargs["sandbox"].writable, ())
             self.assertEqual(call.kwargs["cwd_inside"], "/w/sol")
 
+    def test_a_comparator_without_a_solution_module_fails_and_runs_nothing(
+        self,
+    ) -> None:
+        first, second = self.cmps
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            comparators=(dataclasses.replace(first, solution_module=None), second),
+        )
+        result = audit_external.check_c9(self.ctx())
+        self.assertEqual(result.status, "fail")
+        self.assertIn("a comparator has no solution_module", result.reason)
+        self.assertEqual(self.env_calls(), [])
+
     def test_a_missing_line_fails(self) -> None:
         os.environ["FAKE_LC_OUT"] = "replaying Beal.A with --fresh\n"
         result = audit_external.check_c9(self.ctx())
@@ -6414,7 +6427,20 @@ class C12Tests(CmpCase):
 # ---------------------------------------------------------------------------
 
 ALWAYS_FIRST = ["S0", "C1", "C14", "C2", "C3", "C4"]
-FULL_PLAN = [*ALWAYS_FIRST, "C5", "C6", "C7", "C9", "C10", "C11", "C12", "C13"]
+FULL_PLAN = [
+    *ALWAYS_FIRST,
+    "C5",
+    "C6",
+    "C7",
+    "C9",
+    "C10",
+    "C11",
+    "C12",
+    "C15",
+    "C16",
+    "C17",
+    "C13",
+]
 ONE_DAY = 6 * 3600.0
 
 
@@ -6472,6 +6498,26 @@ class PlanChecksTests(unittest.TestCase):
     def test_c12_pulls_in_c5_and_c11_in_order(self) -> None:
         self.assertEqual(
             audit_external.plan_checks({"C12"}), [*ALWAYS_FIRST, "C5", "C11", "C12"]
+        )
+
+    def test_c17_pulls_in_c3_c5_c11_and_c16(self) -> None:
+        self.assertEqual(
+            audit_external.plan_checks({"C17"}),
+            [*ALWAYS_FIRST, "C5", "C11", "C16", "C17"],
+        )
+
+    def test_c15_pulls_in_c5_and_c16_in_c3_and_c11(self) -> None:
+        self.assertEqual(
+            audit_external.plan_checks({"C15"}), [*ALWAYS_FIRST, "C5", "C15"]
+        )
+        self.assertEqual(
+            audit_external.plan_checks({"C16"}), [*ALWAYS_FIRST, "C5", "C11", "C16"]
+        )
+
+    def test_the_source_checks_sit_between_c12_and_c13(self) -> None:
+        checks = audit_external.CHECKS
+        self.assertEqual(
+            checks[checks.index("C12") :], ("C12", "C15", "C16", "C17", "C13")
         )
 
     def test_c13_pulls_in_c5_and_c11(self) -> None:
@@ -6693,6 +6739,9 @@ class C13Tests(SolCase):
         self.fails(r"Beal\.Extra")
 
 
+REAL_ATTEST = audit_external.attest_sources
+
+
 class RunnerCase(unittest.TestCase):
     """`main` end to end with every setup step and check replaced by a stub."""
 
@@ -6726,9 +6775,14 @@ class RunnerCase(unittest.TestCase):
         patches.append(
             mock.patch.object(audit_external, "_last_pass", return_value=None)
         )
+        self.attest = mock.Mock(return_value=None)
+        patches.append(mock.patch.object(audit_external, "attest_sources", self.attest))
         for name in (
             "s0",
-            *(f"c{n}" for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14)),
+            *(
+                f"c{n}"
+                for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17)
+            ),
         ):
             patches.append(
                 mock.patch.object(audit_external, f"check_{name}", self.check(name))
@@ -6821,6 +6875,9 @@ class RunSequenceTests(RunnerCase):
                 "C10",
                 "C11",
                 "C12",
+                "C15",
+                "C16",
+                "C17",
                 "C13",
             ],
         )
@@ -7314,6 +7371,93 @@ class PrerequisiteTests(RunnerCase):
         by_id = {c["id"]: c for c in self.results()["checks"]}
         self.assertEqual(by_id["C12"]["reason"], "prerequisite C3 did not pass")
         self.assertEqual(by_id["C13"]["reason"], "prerequisite C3 did not pass")
+
+    def test_c17_needs_c16_and_c16_needs_c3_and_c11(self) -> None:
+        self.statuses["C16"] = "fail"
+        self.main()
+        self.assertNotIn("C17", self.calls)
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        self.assertEqual(by_id["C17"]["reason"], "prerequisite C16 did not pass")
+        self.statuses.clear()
+        self.statuses["C11"] = "fail"
+        self.calls.clear()
+        shutil.rmtree(self.cache, ignore_errors=True)
+        self.main()
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        for cid in ("C15", "C16", "C17"):
+            self.assertIn(cid, by_id)
+        self.assertNotIn("C16", self.calls)
+        self.assertEqual(by_id["C16"]["reason"], "prerequisite C11 did not pass")
+
+    def test_a_failed_attestation_gives_c15_c16_c17_the_same_r10_reason(self) -> None:
+        reason = "source toolchain leanprover/lean4:v4.34.1: differs from its manifest"
+        self.attest.return_value = reason
+        rc, _ = self.main()
+        for cid in ("C15", "C16", "C17"):
+            self.assertNotIn(cid, self.calls)
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        for cid in ("C15", "C16", "C17"):
+            with self.subTest(cid=cid):
+                self.assertEqual(by_id[cid]["status"], "error")
+                self.assertEqual(by_id[cid]["reason"], reason)
+        self.assertEqual((rc, self.results()["verdict"]), (3, "error"))
+        self.assertIn("C13", self.calls)
+
+    def test_an_error_inside_attestation_is_the_reason_and_the_run_goes_on(
+        self,
+    ) -> None:
+        self.attest.side_effect = REAL_ATTEST
+        failure = audit_external.MeasurementError("systemd-run scope failed: x")
+        with mock.patch.object(audit_external, "_attest_all", side_effect=failure):
+            rc, _ = self.main()
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        for cid in ("C15", "C16", "C17"):
+            with self.subTest(cid=cid):
+                self.assertEqual(by_id[cid]["status"], "error")
+                self.assertIn("systemd-run scope failed: x", by_id[cid]["reason"])
+        self.assertIn("C13", self.calls)
+        self.assertEqual((rc, self.results()["verdict"]), (3, "error"))
+
+    def test_a_failed_c5_is_reported_for_c15_not_the_attestation_reason(self) -> None:
+        reason = "source toolchain x: run make audit-toolchain"
+        self.attest.return_value = reason
+        self.statuses["C5"] = "error"
+        self.main()
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        self.assertEqual(by_id["C15"]["reason"], "prerequisite C5 did not pass")
+        # C11 needs C5, so C16 and C17 name C11, not attestation
+        for cid in ("C16", "C17"):
+            self.assertEqual(by_id[cid]["reason"], "prerequisite C11 did not pass")
+
+    def test_a_failed_c3_is_reported_without_attesting_c16_or_c17(self) -> None:
+        self.attest.return_value = "source toolchain x: run make audit-toolchain"
+        self.statuses["C3"] = "fail"
+        self.main()
+        self.assertEqual(self.attest.call_count, 1)  # C15 only: it does not need C3
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        for cid in ("C16", "C17"):
+            with self.subTest(cid=cid):
+                self.assertEqual(by_id[cid]["reason"], "prerequisite C3 did not pass")
+
+    def test_a_c16_failure_other_than_attestation_leaves_c17_a_prerequisite_error(
+        self,
+    ) -> None:
+        self.statuses["C16"] = "error"
+        self.main()
+        by_id = {c["id"]: c for c in self.results()["checks"]}
+        self.assertEqual(by_id["C17"]["reason"], "prerequisite C16 did not pass")
+
+    def test_an_errored_source_check_makes_the_run_error_and_c13_still_runs(
+        self,
+    ) -> None:
+        for cid in ("C15", "C17"):
+            with self.subTest(cid=cid):
+                self.calls.clear()
+                self.statuses = {cid: "error"}
+                shutil.rmtree(self.cache, ignore_errors=True)
+                rc, _ = self.main()
+                self.assertEqual((rc, self.results()["verdict"]), (3, "error"))
+                self.assertIn("C13", self.calls)
 
     def test_c13_needs_c11(self) -> None:
         self.statuses["C11"] = "fail"
@@ -8588,7 +8732,6 @@ class RecordRequiredInputTests(RecordCase):
         "scripts/audit_external.py",
         "scripts/audit_sources.py",
         "scripts/audit_toolchain.py",
-        "scripts/audit_toolchain.py",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",
         f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -9316,13 +9459,21 @@ class MakeTargetTests(unittest.TestCase):
             and id(node) not in qualified
         ]
         self.assertEqual(bare, [])
+        # R10's attestation reads the pins and re-hashes the installed trees; it never
+        # reaches the build (preflight, clone_all, the docker argv builders, install).
         allowed = {
+            "GLIBC",
             "HEX40",
             "HEX64",
             "HTTPS_URL",
+            "ToolchainError",
             "elan_name",
+            "expected_commits",
             "file_sha256",
+            "load_source_pins",
             "read_json_object",
+            "tree_dir",
+            "verify",
         }
         self.assertLessEqual(used, allowed)
         self.assertTrue({"elan_name", "file_sha256"} <= used)

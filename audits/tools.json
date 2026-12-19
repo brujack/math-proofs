@@ -44,6 +44,7 @@
     "source": {
       "url": "https://github.com/leanprover/lean4",
       "commit": "5045d0056413266e57c625dcd7c365b10e377c52",
+      "manifest_sha256": "436ad48d885a8fb1f394110413551c5569111859b2705196b0a67b8e71af6e0e",
       "targets": [],
       "externals": {
         "cadical": {
@@ -63,6 +64,7 @@
     "source": {
       "url": "https://github.com/leanprover/lean4",
       "commit": "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
+      "manifest_sha256": "480ba5712c0fe71e6245b65c2977a244303cf02908bfd4cec9e9016eb49c3026",
       "targets": [
         "leanchecker-paranoid",
         "nanoda",

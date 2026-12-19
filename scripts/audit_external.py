@@ -3,8 +3,8 @@
 Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
 `audits/tools.json`), parse Lean module headers, compute the solution closure, build
 the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
-(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C14 and the runner
-that sequences them and writes `results.json`, `--pins` (S0, the fetches and the closure
+(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C17 (C15 to C17 after the
+source-toolchain attestation) and the runner that sequences them and writes `results.json`, `--pins` (S0, the fetches and the closure
 only) and `--record` (publish a finished run into `docs/audits/`). Standard library only
 (R24).
 
@@ -24,6 +24,7 @@ import itertools
 import json
 import math
 import os
+import posixpath
 import re
 import resource
 import shlex
@@ -683,6 +684,7 @@ SYMLINKS = (
     ("usr/lib", "/lib"),
     ("usr/lib64", "/lib64"),
 )
+TREE_TMPFS_SIZE = 64 * 2**20
 TMPFS_SIZES = (("/tmp", 4 * 2**30), ("/run", 64 * 2**20), ("/var", 64 * 2**20))
 # First thing the in-sandbox shell prints: bwrap's own setup failures cannot produce it.
 READY_LINE = "audit-sandbox-ready"
@@ -733,6 +735,31 @@ class Sandbox:
     tunables: bool = True
     share_net: bool = False
     scope: bool = True
+    # R11: (host tree root, elan directory name) bound read-only at /src-tc/<name>
+    src_trees: tuple[tuple[Path, str], ...] = ()
+    # R11 amendment: C15 to C17 bind no elan directory, so no release binary is reachable
+    bind_elan: bool = True
+    # tree-relative paths under /w mounted as a fresh bounded tmpfs, after every bind
+    tmpfs_trees: tuple[str, ...] = ()
+
+
+def _tree_binds(sb: Sandbox) -> list[str]:
+    """The elan, tools, run-directory and source-tree binds (R6, R11)."""
+    opts: list[str] = []
+    if sb.bind_elan:
+        opts += ["--dir", "/home/audit"]
+        opts += ["--ro-bind", str(sb.elan_dir), "/home/audit/.elan"]
+    opts += [
+        "--ro-bind",
+        str(sb.tools_dir),
+        "/tools",
+        "--ro-bind",
+        str(sb.run_dir),
+        "/w",
+    ]
+    for host_root, name in sb.src_trees:
+        opts += ["--ro-bind", str(host_root), f"/src-tc/{name}"]
+    return opts
 
 
 def bwrap_options(sb: Sandbox) -> list[str]:
@@ -749,21 +776,14 @@ def bwrap_options(sb: Sandbox) -> list[str]:
     opts += ["--proc", "/proc", "--dev", "/dev"]
     for path, size in TMPFS_SIZES:
         opts += ["--size", str(size), "--tmpfs", path]
-    opts += ["--dir", "/home/audit"]
-    opts += ["--ro-bind", str(sb.elan_dir), "/home/audit/.elan"]
-    opts += [
-        "--ro-bind",
-        str(sb.tools_dir),
-        "/tools",
-        "--ro-bind",
-        str(sb.run_dir),
-        "/w",
-    ]
+    opts += _tree_binds(sb)
     for rel in sb.writable:
         opts += ["--bind", f"{sb.run_dir}/{rel}", f"/w/{rel}"]
     if sb.overlay_tree is not None:
         opts += ["--overlay-src", f"{sb.run_dir}/pristine/.lake/packages"]
         opts += ["--tmp-overlay", f"/w/{sb.overlay_tree}/.lake/packages"]
+    for rel in sb.tmpfs_trees:
+        opts += ["--size", str(TREE_TMPFS_SIZE), "--tmpfs", f"/w/{rel}"]
     env = [("HOME", "/home/audit"), ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8")]
     if sb.tunables:
         env.append(("GLIBC_TUNABLES", GLIBC_TUNABLES))
@@ -1249,6 +1269,11 @@ class Ctx:
     targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
     sanity_bytes: bytes | None = None
     frozen_blobs: dict[str, str] = field(default_factory=dict)
+    # R10: the source-toolchain attestation, run once before the first of C15 to C17
+    source_attested: bool = False
+    source_attestation: str | None = None
+    source_manifests: dict[str, str] = field(default_factory=dict)
+    source_roots: dict[str, Path] = field(default_factory=dict)
 
 
 def _limit(ctx: Ctx, fallback: float) -> float:
@@ -2267,6 +2292,240 @@ def _not_run_reason(proc: Proc) -> str | None:
     return None
 
 
+# ---- source-toolchain attestation (R10, R11, R16) ----
+
+SOURCE_TOOLCHAINS = ("leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0")
+# Where a glibc library may resolve on the host (R10); a workspace copy is refused.
+GLIBC_DIRS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64")
+INTERPRETER = "ld-linux-x86-64.so.2"
+# The trace is the dynamic loader's own `--list` (what ldd runs), not the /usr/bin/ldd bash
+# script: bash would itself load libc from the `LD_LIBRARY_PATH` the source `lake env` sets.
+LOADER = "/lib64/ld-linux-x86-64.so.2"
+VDSO = "linux-vdso.so.1"
+# Tree-relative paths of the binaries R10 checks with the loader trace, per toolchain.
+SOURCE_BINARIES = {
+    SOURCE_TOOLCHAINS[0]: (
+        "bin/lake",
+        "bin/lean",
+        "bin/leanchecker",
+        "lean4export/lean4export",
+    ),
+    SOURCE_TOOLCHAINS[1]: (
+        "bin/lake",
+        "bin/lean",
+        "bin/leanchecker-paranoid",
+        "bin/nanoda_bin",
+        "bin/con-leche",
+        "bin/con-ron",
+    ),
+}
+LDD_TIMEOUT = 120.0
+CMP_SOURCE = "cmp-source"
+
+
+def _source_reason(toolchain: str, what: str) -> str:
+    return (
+        f"source toolchain {toolchain}: {what}; "
+        f"run make audit-toolchain TOOLCHAIN={toolchain}"
+    )
+
+
+def _pin_reason(
+    tools: Path, toolchain: str, tree: Path
+) -> tuple[str | None, tuple[Path, str] | None]:
+    """Re-hash one tree, then check its manifest pin and commits; the tree's root if clean."""
+    if not tree.is_dir():
+        return _source_reason(toolchain, f"no tree at {tree}"), None
+    checked = audit_toolchain.verify(tree)
+    if checked.manifest is None or checked.manifest_sha256 is None:
+        return _source_reason(toolchain, checked.problem or "no manifest read"), None
+    if checked.problem is not None:
+        return _source_reason(toolchain, checked.problem), None
+    try:
+        pinned = audit_toolchain.load_source_pins(tools, toolchain).manifest_sha256
+        expected = audit_toolchain.expected_commits(tools, toolchain)
+    except audit_toolchain.ToolchainError as exc:
+        return _source_reason(toolchain, str(exc)), None
+    if pinned is None:
+        return f"source toolchain {toolchain}: manifest not pinned", None
+    if pinned != checked.manifest_sha256:
+        what = f"manifest sha256 {checked.manifest_sha256} differs from pin {pinned}"
+        return _source_reason(toolchain, what), None
+    if checked.manifest.commits != expected:
+        names = sorted(set(expected) | set(checked.manifest.commits))
+        bad = next(
+            n for n in names if checked.manifest.commits.get(n) != expected.get(n)
+        )
+        what = f"manifest commits differ from audits/tools.json at {bad}"
+        return _source_reason(toolchain, what), None
+    return None, (tree / checked.manifest.root, checked.manifest_sha256)
+
+
+def _under(path: str, directory: str) -> bool:
+    return posixpath.normpath(path).startswith(directory + "/")
+
+
+def _ldd_line_reason(toolchain: str, binary: str, line: str, prefix: str) -> str | None:
+    """Why one loader-trace line is refused (R10), or None when it is accepted."""
+    text = line.strip()
+    if "not found" in text:
+        name = text.split()[0]
+        return _source_reason(toolchain, f"{binary} has library {name} not found")
+    left, arrow, right = text.partition("=>")
+    words = left.split()
+    if not words:
+        return _source_reason(toolchain, f"{binary}: unparsed ldd line {text}")
+    name = words[0]
+    resolved = right.split()
+    if arrow:
+        path = resolved[0] if resolved and resolved[0].startswith("/") else None
+    elif name == VDSO:
+        return None
+    else:
+        path = name if name.startswith("/") else None
+    if path is None:
+        return _source_reason(toolchain, f"{binary}: unparsed ldd line {text}")
+    if _under(path, prefix):
+        return None
+    glibc = audit_toolchain.GLIBC
+    if (
+        posixpath.basename(name) in glibc
+        and posixpath.basename(path) in glibc
+        and any(_under(path, d) for d in GLIBC_DIRS)
+    ):
+        return None
+    return _source_reason(toolchain, f"{binary} loads {path} from outside the tree")
+
+
+def _ldd_reason(toolchain: str, binary: str, out: str, prefix: str) -> str | None:
+    lines = [line for line in out.splitlines() if line.strip()]
+    if not any(posixpath.basename(line.split()[0]) == INTERPRETER for line in lines):
+        what = f"{binary}: loader trace names no {INTERPRETER} interpreter"
+        return _source_reason(toolchain, what)
+    for line in lines:
+        found = _ldd_line_reason(toolchain, binary, line, prefix)
+        if found is not None:
+            return found
+    return None
+
+
+def source_sandbox(
+    ctx: Ctx,
+    writable: tuple[str, ...],
+    overlay_tree: str | None = None,
+    *,
+    tunables: bool = True,
+) -> Sandbox:
+    """The sandbox of a C15 to C17 step: both source trees at /src-tc, no elan directory.
+
+    The attestation's loader traces and the checks build their sandboxes here. C16's runs have
+    exactly the attested shapes; C15's sol run drops the `/w/exports/source/solution` bind
+    and nothing else, and a bind under `/w/exports` cannot change which library a binary
+    resolves, so the attestation covers it.
+    """
+    if len(ctx.source_roots) != len(SOURCE_TOOLCHAINS):
+        raise SetupError("source_sandbox: the source trees are not attested")
+    return Sandbox(
+        run_dir=ctx.run_dir,
+        tools_dir=ctx.cache_root / "audit-tools",
+        elan_dir=ctx.elan_dir or Path.home() / ".elan",
+        writable=writable,
+        overlay_tree=overlay_tree,
+        tunables=tunables,
+        scope=ctx.scope,
+        tmpfs_trees=SOURCE_CONFIG_TMPFS,
+        src_trees=tuple(
+            (ctx.source_roots[t], audit_toolchain.elan_name(t))
+            for t in SOURCE_TOOLCHAINS
+        ),
+        bind_elan=False,
+    )
+
+
+def _ldd_sandbox(ctx: Ctx, cwd: str) -> Sandbox:
+    """C16's export shapes in pristine and sol, C17's (comparator) in cmp-source."""
+    if cwd == "/w/pristine":
+        return source_sandbox(ctx, ("exports/source/challenge",), "pristine")
+    if cwd == "/w/sol":
+        return source_sandbox(ctx, ("exports/source/solution",), "sol")
+    return source_sandbox(ctx, (), None, tunables=False)
+
+
+def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
+    """(toolchain, binary, command, cwd) for every R10 loader trace, each under its `lake env`."""
+    (ctx.run_dir / CMP_SOURCE).mkdir(exist_ok=True)
+    for kind in ("challenge", "solution"):
+        (ctx.run_dir / "exports" / "source" / kind).mkdir(parents=True, exist_ok=True)
+    runs = []
+    for toolchain in SOURCE_TOOLCHAINS:
+        name = audit_toolchain.elan_name(toolchain)
+        lake = f"/src-tc/{name}/bin/lake"
+        first = toolchain == SOURCE_TOOLCHAINS[0]
+        # C15 and C16 run in pristine and sol under `-f lakefile.toml`; C17 in cmp-source
+        env = [lake, "-f", "lakefile.toml", "env"] if first else [lake, "env"]
+        for cwd in ("/w/pristine", "/w/sol") if first else (f"/w/{CMP_SOURCE}",):
+            for rel in SOURCE_BINARIES[toolchain]:
+                binary = f"/src-tc/{name}/{rel}"
+                runs.append((toolchain, binary, [*env, LOADER, "--list", binary], cwd))
+    return runs
+
+
+def _ldd_binaries(ctx: Ctx) -> str | None:
+    for index, (toolchain, binary, cmd, cwd) in enumerate(_ldd_runs(ctx)):
+        proc = run_sandboxed(
+            cmd,
+            cwd_inside=cwd,
+            sandbox=_ldd_sandbox(ctx, cwd),
+            timeout=LDD_TIMEOUT,
+            label=f"ldd{index}",  # a systemd unit label is alphanumeric
+        )
+        why = _not_run_reason(proc)
+        if why is None and proc.rc != 0:
+            why = f"exit {proc.rc}"
+        if why is not None:
+            what = f"ldd {binary} failed ({why}): {proc.err.strip()[-200:]}"
+            return _source_reason(toolchain, what)
+        prefix = f"/src-tc/{audit_toolchain.elan_name(toolchain)}"
+        found = _ldd_reason(toolchain, binary, proc.out, prefix)
+        if found is not None:
+            return found
+    return None
+
+
+def _attest_all(ctx: Ctx) -> str | None:
+    tools = ctx.repo_root / "audits" / "tools.json"
+    found: dict[str, tuple[Path, str]] = {}
+    first: str | None = None
+    for toolchain in SOURCE_TOOLCHAINS:
+        tree = audit_toolchain.tree_dir(ctx.cache_root, toolchain)
+        reason, tree_found = _pin_reason(tools, toolchain, tree)
+        if reason is not None:
+            first = first or reason
+        elif tree_found is not None:
+            found[toolchain] = tree_found
+    if first is not None:
+        return first
+    ctx.source_roots = {t: found[t][0] for t in SOURCE_TOOLCHAINS}
+    reason = _ldd_binaries(ctx)
+    if reason is None:
+        ctx.source_manifests.update({t: found[t][1] for t in SOURCE_TOOLCHAINS})
+    return reason
+
+
+def attest_sources(ctx: Ctx) -> str | None:
+    """The first R10 reason a source toolchain cannot be trusted, else None; run once."""
+    if not ctx.source_attested:
+        try:
+            ctx.source_attestation = _attest_all(ctx)
+        except (MeasurementError, OSError, SetupError, ToolError) as exc:
+            # no judgment is a reason too: the run goes on and C15 to C17 report it
+            ctx.source_attestation = (
+                f"source attestation could not run: {type(exc).__name__}: {exc}"
+            )
+        ctx.source_attested = True
+    return ctx.source_attestation
+
+
 def _run_step(
     cmd: list[str], cwd: str, sandbox: Sandbox, step: Step, evidence: Evidence
 ) -> Proc:
@@ -2393,13 +2652,30 @@ def _tool_inside(ctx: Ctx, name: str) -> PurePosixPath:
         raise SetupError(f"{name} is outside the tools directory") from exc
 
 
-def _export_cmd(ctx: Ctx, cmp: Comparator, module: str | None, out: str) -> list[str]:
-    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`."""
+def _export_cmd(
+    ctx: Ctx,
+    cmp: Comparator,
+    module: str | None,
+    out: str,
+    *,
+    source_root: str | None = None,
+) -> list[str]:
+    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`.
+
+    By default `lake` is looked up and `lean4export` is the built tool under `/tools`; C16
+    passes the source toolchain's root, whose `lake` and `lean4export` are named by absolute path.
+    """
     if module is None:
         raise SetupError(f"{cmp.name}: no module to export")
-    inside = _tool_inside(ctx, "lean4export")
+    if source_root is None:
+        lake, inside = "lake", str(_tool_inside(ctx, "lean4export"))
+    else:
+        lake, inside = (
+            f"{source_root}/bin/lake",
+            f"{source_root}/lean4export/lean4export",
+        )
     names = _target_names(ctx, cmp)
-    base = ["lake", "-f", LAKEFILE, "env", str(inside), module, "--"]
+    base = [lake, "-f", LAKEFILE, "env", inside, module, "--"]
     return ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", out, *base, *names]
 
 
@@ -2410,16 +2686,44 @@ class ExportJob(NamedTuple):
     module: str | None
     tree: str
     step: Step
+    source: bool = (
+        False  # C16: the source toolchain's lean4export, under exports/source/
+    )
+
+
+def _export_plan(
+    ctx: Ctx, cmp: Comparator, job: ExportJob
+) -> tuple[str, list[str], Sandbox]:
+    """The export's path relative to the run, its command and its sandbox."""
+    if not job.source:
+        rel = f"exports/{job.kind}/{cmp.name}.ndjson"
+        cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}")
+        return rel, cmd, _tree_sandbox(ctx, job.tree, job.step.writable)
+    root = _source_root(ctx, SOURCE_TOOLCHAINS[0])
+    rel = f"exports/source/{job.kind}/{cmp.name}.ndjson"
+    cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}", source_root=root)
+    return rel, cmd, source_sandbox(ctx, job.step.writable, job.tree)
+
+
+def _export_file(
+    ctx: Ctx, cmp: Comparator, job: ExportJob, evidence: Evidence
+) -> Path | None:
+    """Run the export; the host path of the regular file it wrote, else None."""
+    rel, cmd, sandbox = _export_plan(ctx, cmp, job)
+    proc = _run_step(cmd, f"/w/{job.tree}", sandbox, job.step, evidence)
+    _require_exit_zero(
+        proc, f"{cmp.name}: {'source ' if job.source else ''}lean4export"
+    )
+    path = ctx.run_dir / rel
+    if path.is_symlink() or not path.is_file():
+        return None
+    return path
 
 
 def _run_export(ctx: Ctx, cmp: Comparator, job: ExportJob, evidence: Evidence) -> Path:
     """Export `job.module` to `exports/<kind>/<name>.ndjson`; return the host path."""
-    rel = f"exports/{job.kind}/{cmp.name}.ndjson"
-    cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}")
-    proc = _run_in_tree(ctx, cmd, job.step, evidence, job.tree)
-    path = ctx.run_dir / rel
-    _require_exit_zero(proc, f"{cmp.name}: lean4export")
-    if path.is_symlink() or not path.is_file():
+    path = _export_file(ctx, cmp, job, evidence)
+    if path is None:
         raise SetupError(f"{cmp.name}: the export is not a regular file")
     return path
 
@@ -2877,11 +3181,8 @@ def check_c7(ctx: Ctx) -> CheckResult:
     return _run_check(ctx, ("C7", "axioms (corroboration)"), _c7_rules)
 
 
-def _c9_one(ctx: Ctx, index: int, module: str, evidence: Evidence) -> None:
-    cmd = ["lake", "-f", LAKEFILE, "env", _leanchecker_path(ctx)]
-    cmd += ["-v", "--fresh", module]
-    step = _read_only_step(f"c9leanchecker{index}", _limit(ctx, LEANCHECKER_TIMEOUT))
-    proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
+def _judge_leanchecker(proc: Proc, step: Step, module: str) -> None:
+    """C9's and C15's pass rule: exit 0 and the line `replaying <module> with --fresh`."""
     _require_exit_zero(proc, f"leanchecker --fresh {module}")
     if proc.truncated_bytes:
         raise ToolError(f"{step.label}: output truncated, the line cannot be judged")
@@ -2890,14 +3191,36 @@ def _c9_one(ctx: Ctx, index: int, module: str, evidence: Evidence) -> None:
         raise SetupError(f"leanchecker printed no line `{wanted}`")
 
 
-def _c9_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
-    _manifest_gate(ctx)
+class Replay(NamedTuple):
+    """How a check runs `leanchecker --fresh`: step label prefix, `lake`, the checker, sandbox."""
+
+    label: str
+    lake: str
+    checker: str
+    sandbox: Sandbox
+
+
+def _replay_each(
+    ctx: Ctx, counts: dict[str, int], evidence: Evidence, how: Replay
+) -> None:
+    """`leanchecker -v --fresh` on each comparator's solution module, in `/w/sol`."""
     modules = _solution_modules(ctx.cfg)
     if not modules or len(modules) != len(ctx.cfg.comparators):
         raise SetupError("a comparator has no solution_module")
     for index, module in enumerate(modules):
-        _c9_one(ctx, index, module, evidence)
+        cmd = [how.lake, "-f", LAKEFILE, "env", how.checker, "-v", "--fresh", module]
+        step = _read_only_step(f"{how.label}{index}", _limit(ctx, LEANCHECKER_TIMEOUT))
+        proc = _run_step(cmd, "/w/sol", how.sandbox, step, evidence)
+        _judge_leanchecker(proc, step, module)
     counts["modules"] = len(modules)
+
+
+def _c9_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _manifest_gate(ctx)
+    how = Replay(
+        "c9leanchecker", "lake", _leanchecker_path(ctx), _tree_sandbox(ctx, "sol", ())
+    )
+    _replay_each(ctx, counts, evidence, how)
     return "leanchecker --fresh replayed each solution module"
 
 
@@ -3085,6 +3408,10 @@ def check_c10(ctx: Ctx) -> CheckResult:
 
 
 C11_WRITABLE = ("exports/solution",)
+# The source `lake env` writes its lakefile.olean cache under .lake/config; a tmpfs lets it
+# do so (measured, e2e 2026-12-19) without anything persisting into a later step or being
+# planted before one.
+SOURCE_CONFIG_TMPFS = ("pristine/.lake/config", "sol/.lake/config")
 COMPARATOR_TOOLCHAIN = "leanprover--lean4---v4.36.0"
 COMPARATOR_BIN = ELAN_TOOLCHAINS / COMPARATOR_TOOLCHAIN / "bin"
 COMPARATOR_TIMEOUT = 6 * 3600.0
@@ -3134,6 +3461,104 @@ def _c11_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
 def check_c11(ctx: Ctx) -> CheckResult:
     """C11 (R11, R17): export each solution module, one at a time, and judge the export."""
     return _run_check(ctx, ("C11", "solution export"), _c11_rules)
+
+
+# ---- C15 and C16: the source-built leanchecker and lean4export (R11, R12, R13) ----
+
+
+def _source_root(ctx: Ctx, toolchain: str) -> str:
+    """Where the attested source tree of `toolchain` is bound inside the sandbox."""
+    if toolchain not in ctx.source_roots:
+        raise SetupError(f"source toolchain {toolchain} is not attested")
+    return f"/src-tc/{audit_toolchain.elan_name(toolchain)}"
+
+
+def _attested_tree(ctx: Ctx, toolchain: str) -> str:
+    """The source root of `toolchain` after a successful attestation; a reason is a ToolError."""
+    reason = attest_sources(ctx)
+    if reason is not None:
+        raise ToolError(reason)
+    return _source_root(ctx, toolchain)
+
+
+def _attested_root(ctx: Ctx) -> str:
+    """The v4.34.1 source root after a successful attestation; a reason is a ToolError.
+
+    The C15 and C16 binaries are the v4.34.1 tree's, so an audit of another toolchain has
+    no source tree to run them from.
+    """
+    toolchain = _toolchain(ctx.cfg)
+    if toolchain != SOURCE_TOOLCHAINS[0]:
+        raise ToolError(f"audited toolchain {toolchain} has no attested source tree")
+    return _attested_tree(ctx, SOURCE_TOOLCHAINS[0])
+
+
+def _c15_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    root = _attested_root(ctx)
+    _manifest_gate(ctx)
+    how = Replay(
+        "c15leanchecker",
+        f"{root}/bin/lake",
+        f"{root}/bin/leanchecker",
+        source_sandbox(ctx, (), "sol"),
+    )
+    _replay_each(ctx, counts, evidence, how)
+    return "source-built leanchecker --fresh replayed each solution module"
+
+
+def check_c15(ctx: Ctx) -> CheckResult:
+    """C15 (R12): the source-built `leanchecker -v --fresh` per solution module."""
+    return _run_check(ctx, ("C15", "source leanchecker --fresh"), _c15_rules)
+
+
+def _compare_export(
+    cmp: Comparator, kind: str, source: Path | None, recorded: dict[str, str]
+) -> str:
+    """ "" when the source export hashes to the digest C3 or C11 recorded for the release
+    export, else the reason."""
+    name = f"exports/{kind}/{cmp.name}.ndjson"
+    if name not in recorded:
+        raise ToolError(f"{name}: exports.sha256 holds no digest of the release export")
+    if source is None:
+        return f"{name}: source-built export missing"
+    src_sha = file_sha256(source)
+    if src_sha == recorded[name]:
+        return ""
+    return (
+        f"{name}: source-built export differs from release export "
+        f"({src_sha} vs {recorded[name]})"
+    )
+
+
+def _c16_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    _attested_root(ctx)
+    _manifest_gate(ctx)
+    recorded = _recorded_hashes(ctx)
+    cmps = ctx.cfg.comparators
+    for kind in ("challenge", "solution"):
+        (ctx.run_dir / "exports" / "source" / kind).mkdir(parents=True, exist_ok=True)
+    problems: list[str] = []
+    for index, cmp in enumerate(cmps):
+        for kind, module, tree in (
+            ("challenge", cmp.challenge_module, "pristine"),
+            ("solution", cmp.solution_module, "sol"),
+        ):
+            writable = (f"exports/source/{kind}",)
+            step = Step(f"c16{kind}{index}", writable, _limit(ctx, BUILD_TIMEOUT))
+            job = ExportJob(kind, module, tree, step, source=True)
+            path = _export_file(ctx, cmp, job, evidence)
+            problem = _compare_export(cmp, kind, path, recorded)
+            if problem:
+                problems.append(problem)
+    counts["exports"] = 2 * len(cmps)
+    if problems:
+        raise SetupError("; ".join(problems))
+    return "source-built exports are byte-identical to the release exports"
+
+
+def check_c16(ctx: Ctx) -> CheckResult:
+    """C16 (R13): re-export with the source lean4export and compare with C3's and C11's."""
+    return _run_check(ctx, ("C16", "source export comparison"), _c16_rules)
 
 
 def comparator_config(
@@ -3197,12 +3622,14 @@ def _comparator_sandbox(ctx: Ctx) -> Sandbox:
     )
 
 
-def _comparator_cmd(name: str) -> list[str]:
+def _comparator_cmd(
+    name: str, bin_dir: PurePosixPath = COMPARATOR_BIN, subdir: str = "cmp"
+) -> list[str]:
     exports = "/w/exports"
     return [
-        str(COMPARATOR_BIN / "lake"),
+        str(bin_dir / "lake"),
         "comparator",
-        f"--config=/w/cmp/{name}.json",
+        f"--config=/w/{subdir}/{name}.json",
         f"--challenge-from-export={exports}/challenge/{name}.ndjson",
         f"--solution-from-export={exports}/solution/{name}.ndjson",
         "--inadvisably-no-sandbox",
@@ -3281,18 +3708,28 @@ def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:
         raise ToolError(f"{cmp.name}: error interacting with {', '.join(names)}")
 
 
-def _c12_one(
+@dataclass(frozen=True)
+class ComparatorRun:
+    """Where one `lake comparator` pass runs: C12 on the release toolchain, C17 on source."""
+
+    label: str  # step label prefix
+    subdir: str  # the run directory holding the generated configs
+    bin_dir: PurePosixPath  # the lake and the kernels' directory, by absolute path
+    sandbox: Sandbox
+
+
+def _comparator_one(
     ctx: Ctx,
+    run: ComparatorRun,
     cmp: Comparator,
     index: int,
     scratch: tuple[dict[str, int], Evidence],
 ) -> None:
     counts, evidence = scratch
     expected = _expected_count(ctx, cmp)
-    step = Step(f"c12cmp{index}", (), _limit(ctx, COMPARATOR_TIMEOUT))
-    proc = _run_step(
-        _comparator_cmd(cmp.name), "/w/cmp", _comparator_sandbox(ctx), step, evidence
-    )
+    step = Step(f"{run.label}{index}", (), _limit(ctx, COMPARATOR_TIMEOUT))
+    cmd = _comparator_cmd(cmp.name, run.bin_dir, run.subdir)
+    proc = _run_step(cmd, f"/w/{run.subdir}", run.sandbox, step, evidence)
     lines = [line.rstrip() for line in (proc.out + "\n" + proc.err).splitlines()]
     verdicts = _record_kernels(cmp, lines, evidence)
     _refuse_unjudged(cmp, proc, verdicts)
@@ -3303,28 +3740,56 @@ def _c12_one(
     counts[f"{cmp.name}.accepted"] = expected
 
 
-def _write_configs(ctx: Ctx) -> None:
+def _write_configs(
+    ctx: Ctx, bin_dir: PurePosixPath = COMPARATOR_BIN, subdir: str = "cmp"
+) -> None:
     """Generate every comparator's config before any comparator runs."""
-    _mount_points(ctx.run_dir, ("cmp",))
+    _mount_points(ctx.run_dir, (subdir,))
     for cmp in ctx.cfg.comparators:
-        doc = comparator_config(ctx.run_dir / "pristine", cmp, COMPARATOR_BIN)
+        doc = comparator_config(ctx.run_dir / "pristine", cmp, bin_dir)
         text = json.dumps(doc, indent=1) + "\n"
-        _write_fresh(ctx.run_dir / "cmp" / f"{cmp.name}.json", text)
+        _write_fresh(ctx.run_dir / subdir / f"{cmp.name}.json", text)
 
 
-def _c12_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+def _run_comparators(
+    ctx: Ctx, run: ComparatorRun, scratch: tuple[dict[str, int], Evidence]
+) -> None:
+    """C12 and C17: the challenge is unchanged, then one `lake comparator` per comparator."""
     for cmp in ctx.cfg.comparators:
         _expected_count(ctx, cmp)
     _challenge_unchanged(ctx)
-    _write_configs(ctx)
+    _write_configs(ctx, run.bin_dir, run.subdir)
     for index, cmp in enumerate(ctx.cfg.comparators):
-        _c12_one(ctx, cmp, index, (counts, evidence))
+        _comparator_one(ctx, run, cmp, index, scratch)
+
+
+def _c12_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    run = ComparatorRun("c12cmp", "cmp", COMPARATOR_BIN, _comparator_sandbox(ctx))
+    _run_comparators(ctx, run, (counts, evidence))
     return "five kernels accept each solution; counts match the C11 export"
 
 
 def check_c12(ctx: Ctx) -> CheckResult:
     """C12 (R15, R17): `lake comparator` per comparator on the two exports, one at a time."""
     return _run_check(ctx, ("C12", "lake comparator"), _c12_rules)
+
+
+def _c17_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    # the comparator's toolchain, not the audited one: only the attestation gates C17
+    root = _attested_tree(ctx, SOURCE_TOOLCHAINS[1])
+    run = ComparatorRun(
+        "c17cmp",
+        CMP_SOURCE,
+        PurePosixPath(root) / "bin",
+        source_sandbox(ctx, (), None, tunables=False),
+    )
+    _run_comparators(ctx, run, (counts, evidence))
+    return "five source-built kernels accept each solution; counts match the C11 export"
+
+
+def check_c17(ctx: Ctx) -> CheckResult:
+    """C17 (R11, R15): C12's `lake comparator` with the v4.36.0 source tree's lake and kernels."""
+    return _run_check(ctx, ("C17", "source lake comparator"), _c17_rules)
 
 
 # --- C13, the check sequence, verdicts and results.json (R1, R9, R17, R18, R25) ------
@@ -3404,6 +3869,9 @@ CHECKS = (
     "C10",
     "C11",
     "C12",
+    "C15",
+    "C16",
+    "C17",
     "C13",
 )
 ALWAYS_FIRST = ("S0", "C1", "C14", "C2", "C3", "C4")
@@ -3414,8 +3882,12 @@ PREREQUISITES = {
     "C10": ("C5",),
     "C11": ("C5",),
     "C12": ("C3", "C11"),
+    "C15": ("C5",),
+    "C16": ("C3", "C11"),
+    "C17": ("C3", "C11", "C16"),
     "C13": ("C3", "C5", "C11"),
 }
+SOURCE_CHECKS = ("C15", "C16", "C17")
 STOP_ON_NOT_PASS = ("S0", "C1", "C2")
 EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3}
 SIX_HOURS = 6 * 3600.0
@@ -3734,6 +4206,7 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
         "tree_clean": ctx.meta.get("tree_clean"),
         "machine": ctx.meta.get("machine", {}),
         "tools": _tools_record(ctx),
+        "source_toolchains": dict(ctx.source_manifests),
         "started": ctx.meta.get("started"),
         "finished": None if run_verdict == "running" else _utc_now(),
         "checks": [dataclasses.asdict(r) for r in ctx.results],
@@ -3818,8 +4291,7 @@ def _unmet(ctx: Ctx, check_id: str) -> list[str]:
     return [need for need in PREREQUISITES.get(check_id, ()) if need not in passed]
 
 
-def _not_run(check_id: str, unmet: list[str]) -> CheckResult:
-    reason = f"prerequisite {', '.join(unmet)} did not pass"
+def _not_run(check_id: str, reason: str) -> CheckResult:
     return CheckResult(
         id=check_id,
         name=f"{check_id} not run",
@@ -3835,8 +4307,18 @@ def _not_run(check_id: str, unmet: list[str]) -> CheckResult:
 
 def _run_one(ctx: Ctx, cid: str) -> CheckResult:
     unmet = _unmet(ctx, cid)
+    if cid in SOURCE_CHECKS:
+        # A prerequisite that did not pass is reported first: it is the cause the operator
+        # must fix. Once the non-source prerequisites passed, an attestation failure (R10)
+        # is every source check's reason, ahead of C17's `prerequisite C16 did not pass`.
+        earlier = [need for need in unmet if need not in SOURCE_CHECKS]
+        if not earlier:
+            attestation = attest_sources(ctx)
+            if attestation is not None:
+                return _not_run(cid, attestation)
+        unmet = earlier or unmet
     if unmet:
-        return _not_run(cid, unmet)
+        return _not_run(cid, f"prerequisite {', '.join(unmet)} did not pass")
     ctx.deadline = time.monotonic() + timeout_for(ctx, cid)
     return _check_function(cid)(ctx)
 
@@ -4061,7 +4543,18 @@ RECORD_PUBLIC = (
     "C4",
     "C14",
 )  # the only `detail` and `reason` published
-RECORD_LOGGED = ("S0", "C1", "C2", "C3", "C4", "C6", "C12", "C13")  # the only logs
+RECORD_LOGGED = (
+    "S0",
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+    "C6",
+    "C12",
+    "C13",
+    "C17",
+)  # the only logs
+RECORD_VOCABULARY = ("C12", "C17")  # logs cut to Lake's fixed lines
 RECORD_FINAL = ("pass", "fail", "error")
 EXPORT_KEYS = ("challenge_export", "solution_export")
 RECORD_CAP = 1 << 20
@@ -4346,7 +4839,7 @@ def _record_logs(
             continue
         path = run_dir / "logs" / f"{check['id']}.log"
         text = _read_regular(path).decode("utf-8", errors="replace")
-        if check["id"] == "C12":
+        if check["id"] in RECORD_VOCABULARY:
             text = _c12_vocabulary(text)
         (tmp / "logs" / path.name).write_text(
             _cap_log(_scrub(text, pairs)), encoding="utf-8"
@@ -4440,14 +4933,50 @@ def _record_sources(tmp: Path, sources: list[tuple[int, bytes]]) -> None:
         (tmp / "sources" / f"{i}.lean.txt").write_bytes(data)
 
 
+def _record_manifests(tmp: Path, doc: dict[str, Any], cache_root: Path) -> None:
+    """Copy each source tree's `MANIFEST.json` once it hashes to the digest the run recorded (R15)."""
+    recorded = doc.get("source_toolchains")
+    if recorded is None or recorded == {}:
+        return
+    if not isinstance(recorded, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in recorded.items()
+    ):
+        raise RecordRefused("source_toolchains: not an object of toolchain to sha256")
+    for toolchain in recorded:
+        if toolchain not in SOURCE_TOOLCHAINS:
+            raise RecordRefused(
+                f"source_toolchains: {toolchain!r} is not a source toolchain"
+            )
+    if set(recorded) != set(SOURCE_TOOLCHAINS):  # R10 records both trees or none
+        raise RecordRefused(
+            f"source_toolchains: keys {sorted(recorded)} are not exactly "
+            f"{sorted(SOURCE_TOOLCHAINS)}"
+        )
+    (tmp / "source_toolchains").mkdir()
+    for toolchain, digest in recorded.items():
+        tree = audit_toolchain.tree_dir(cache_root, toolchain)
+        try:
+            data = _read_regular(tree / "MANIFEST.json")
+        except RecordRefused as exc:
+            raise RecordRefused(f"{toolchain}: {exc}") from exc
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise RecordRefused(
+                f"{toolchain}: MANIFEST.json does not hash to the recorded {digest}"
+            )
+        name = audit_toolchain.elan_name(toolchain)
+        (tmp / "source_toolchains" / f"{name}.MANIFEST.json").write_bytes(data)
+
+
 def _record_into(
     tmp: Path,
     run_dir: Path,
     doc: dict[str, Any],
     sources: list[tuple[int, bytes]],
+    cache_root: Path,
 ) -> None:
     pairs = _record_pairs(run_dir)
     _record_logs(tmp, run_dir, doc, pairs)
+    _record_manifests(tmp, doc, cache_root)
     _record_sources(tmp, sources)
     hashes = _read_optional(run_dir / "exports.sha256")
     if hashes is not None:
@@ -4468,6 +4997,7 @@ def _record_copy(
     doc: dict[str, Any],
     target: Path,
     sources: list[tuple[int, bytes]],
+    cache_root: Path,
 ) -> None:
     """Claim the target with `mkdir` (it fails if it exists), build inside, undo on error."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -4476,7 +5006,7 @@ def _record_copy(
     except FileExistsError as exc:
         raise RecordRefused(f"{target.name} exists; never overwritten") from exc
     try:
-        _record_into(target, run_dir, doc, sources)
+        _record_into(target, run_dir, doc, sources, cache_root)
         _set_modes(target)
     except BaseException:
         shutil.rmtree(target)
@@ -4494,7 +5024,7 @@ def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
         _refuse_unreviewed(doc, repo)
         sources = _verified_sources(run_dir, doc, repo)
         target = _record_target(family, run_dir, repo)
-        _record_copy(run_dir, doc, target, sources)
+        _record_copy(run_dir, doc, target, sources, cache_root)
     except RecordRefused as exc:
         print(f"audit-record: refused: {exc}", file=sys.stderr)
         return 1

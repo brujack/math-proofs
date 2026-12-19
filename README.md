@@ -47,17 +47,16 @@ The audited code chooses no text in the published record ([ADR-0007](docs/adr/00
 **beal-385.** OpenAI's Lean code proves Beal's conjecture and Fermat's Last Theorem. On 2026-12-18 every one of the audit's 14 checks passed, run from master:
 
 - **The statement is the agreed one.** The Beal statement OpenAI's proof answers is byte-identical to the one in [Google DeepMind's Formal Conjectures](https://github.com/google-deepmind/formal-conjectures). That statement was committed there on 2025-08-29, well before OpenAI's commit.
-- **Five independent kernels accept both proofs.** Each kernel reads an export of the declarations:
-  - Lean's own kernel;
-  - Lean's paranoid checker;
+- **Five kernel configurations of four implementations accept both proofs.** Each reads an export of the declarations:
+  - Lean's own kernel, twice: comparator's default check and `leanchecker-paranoid`;
   - [nanoda](https://github.com/ammkrn/nanoda_lib);
   - [con-leche](https://github.com/leanprover/con-leche);
   - [con-ron](https://github.com/leanprover/con-ron).
 
-  `leanchecker --fresh` and the patched lean4lean also replay every solution module.
+  `leanchecker --fresh` and the patched lean4lean are separate replays of every solution module.
 - **No extra assumptions.** The proofs use no axioms beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`). No `sorry` or `native_decide` appears. The 925-module build matches its recorded hashes from start to end.
 
-See the [published results](https://brujack.github.io/math-proofs/beal-385/) and the [recorded run](docs/audits/beal-385/runs/20261218T175746Z/results.json). The kernels are still Lean's release binaries. The [next step](docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md) re-checks with binaries built from source.
+See the [published results](https://brujack.github.io/math-proofs/beal-385/) and the [recorded run](docs/audits/beal-385/runs/20261218T175746Z/results.json). The kernels in the published run are Lean's release binaries. Checks C15 to C17 re-check with binaries built from [pinned source](docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md); the first such run is still pending.
 
 ## Quick Reference
 

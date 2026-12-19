@@ -24,6 +24,7 @@ import itertools
 import json
 import math
 import os
+import posixpath
 import re
 import resource
 import shlex
@@ -733,6 +734,29 @@ class Sandbox:
     tunables: bool = True
     share_net: bool = False
     scope: bool = True
+    # R11: (host tree root, elan directory name) bound read-only at /src-tc/<name>
+    src_trees: tuple[tuple[Path, str], ...] = ()
+    # R11 amendment: C15 to C17 bind no elan directory, so no release binary is reachable
+    bind_elan: bool = True
+
+
+def _tree_binds(sb: Sandbox) -> list[str]:
+    """The elan, tools, run-directory and source-tree binds (R6, R11)."""
+    opts: list[str] = []
+    if sb.bind_elan:
+        opts += ["--dir", "/home/audit"]
+        opts += ["--ro-bind", str(sb.elan_dir), "/home/audit/.elan"]
+    opts += [
+        "--ro-bind",
+        str(sb.tools_dir),
+        "/tools",
+        "--ro-bind",
+        str(sb.run_dir),
+        "/w",
+    ]
+    for host_root, name in sb.src_trees:
+        opts += ["--ro-bind", str(host_root), f"/src-tc/{name}"]
+    return opts
 
 
 def bwrap_options(sb: Sandbox) -> list[str]:
@@ -749,16 +773,7 @@ def bwrap_options(sb: Sandbox) -> list[str]:
     opts += ["--proc", "/proc", "--dev", "/dev"]
     for path, size in TMPFS_SIZES:
         opts += ["--size", str(size), "--tmpfs", path]
-    opts += ["--dir", "/home/audit"]
-    opts += ["--ro-bind", str(sb.elan_dir), "/home/audit/.elan"]
-    opts += [
-        "--ro-bind",
-        str(sb.tools_dir),
-        "/tools",
-        "--ro-bind",
-        str(sb.run_dir),
-        "/w",
-    ]
+    opts += _tree_binds(sb)
     for rel in sb.writable:
         opts += ["--bind", f"{sb.run_dir}/{rel}", f"/w/{rel}"]
     if sb.overlay_tree is not None:
@@ -1249,6 +1264,10 @@ class Ctx:
     targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
     sanity_bytes: bytes | None = None
     frozen_blobs: dict[str, str] = field(default_factory=dict)
+    # R10: the source-toolchain attestation, run once before the first of C15 to C17
+    source_attested: bool = False
+    source_attestation: str | None = None
+    source_manifests: dict[str, str] = field(default_factory=dict)
 
 
 def _limit(ctx: Ctx, fallback: float) -> float:
@@ -2265,6 +2284,166 @@ def _not_run_reason(proc: Proc) -> str | None:
     if proc.rc in NOT_RUNNABLE:
         return f"the command could not run (exit {proc.rc})"
     return None
+
+
+# ---- source-toolchain attestation (R10, R11, R16) ----
+
+SOURCE_TOOLCHAINS = ("leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0")
+# Libraries the kernels may load from the host: the R7 glibc set.
+GLIBC = frozenset(
+    {
+        "linux-vdso.so.1",
+        "libc.so.6",
+        "libm.so.6",
+        "libdl.so.2",
+        "libpthread.so.0",
+        "librt.so.1",
+        "ld-linux-x86-64.so.2",
+    }
+)
+# Tree-relative paths of the binaries R10 checks with `ldd`, per toolchain.
+SOURCE_BINARIES = {
+    SOURCE_TOOLCHAINS[0]: (
+        "bin/lake",
+        "bin/lean",
+        "bin/leanchecker",
+        "lean4export/lean4export",
+    ),
+    SOURCE_TOOLCHAINS[1]: (
+        "bin/lake",
+        "bin/lean",
+        "bin/leanchecker-paranoid",
+        "bin/nanoda_bin",
+        "bin/con-leche",
+        "bin/con-ron",
+    ),
+}
+LDD_TIMEOUT = 120.0
+
+
+def _source_reason(toolchain: str, what: str) -> str:
+    return (
+        f"source toolchain {toolchain}: {what}; "
+        f"run make audit-toolchain TOOLCHAIN={toolchain}"
+    )
+
+
+def _pin_reason(
+    ctx: Ctx, tools: Path, toolchain: str, tree: Path
+) -> tuple[str | None, Path | None]:
+    """Re-hash one tree, then check its manifest pin and commits; the tree's root if clean."""
+    if not tree.is_dir():
+        return _source_reason(toolchain, f"no tree at {tree}"), None
+    checked = audit_toolchain.verify(tree)
+    if checked.manifest is None or checked.manifest_sha256 is None:
+        return _source_reason(toolchain, checked.problem or "no manifest read"), None
+    ctx.source_manifests[toolchain] = checked.manifest_sha256
+    if checked.problem is not None:
+        return _source_reason(toolchain, checked.problem), None
+    try:
+        pinned = audit_toolchain.load_source_pins(tools, toolchain).manifest_sha256
+        expected = audit_toolchain.expected_commits(tools, toolchain)
+    except audit_toolchain.ToolchainError as exc:
+        return _source_reason(toolchain, str(exc)), None
+    if pinned is None:
+        return f"source toolchain {toolchain}: manifest not pinned", None
+    if pinned != checked.manifest_sha256:
+        what = f"manifest sha256 {checked.manifest_sha256} differs from pin {pinned}"
+        return _source_reason(toolchain, what), None
+    if checked.manifest.commits != expected:
+        names = sorted(set(expected) | set(checked.manifest.commits))
+        bad = next(
+            n for n in names if checked.manifest.commits.get(n) != expected.get(n)
+        )
+        what = f"manifest commits differ from audits/tools.json at {bad}"
+        return _source_reason(toolchain, what), None
+    return None, tree / checked.manifest.root
+
+
+def _ldd_library(line: str) -> tuple[str, str | None] | None:
+    """One `ldd` line as (soname or path, resolved path or None); None for a blank line."""
+    left, arrow, right = line.strip().partition("=>")
+    parts = left.split()
+    if not parts:
+        return None
+    if not arrow:
+        return parts[0], parts[0]
+    resolved = right.split()
+    return parts[0], resolved[0] if resolved else None
+
+
+def _ldd_reason(toolchain: str, binary: str, out: str, prefix: str) -> str | None:
+    for line in out.splitlines():
+        found = _ldd_library(line)
+        if found is None:
+            continue
+        name, path = found
+        if "not found" in line:
+            what = f"{binary} has library {name} not found"
+            return _source_reason(toolchain, what)
+        if path is None or posixpath.basename(name) in GLIBC:
+            continue
+        if not posixpath.normpath(path).startswith(prefix + "/"):
+            return f"{binary} loads {path} from outside the tree"
+    return None
+
+
+def _ldd_binaries(sandbox: Sandbox) -> str | None:
+    for toolchain in SOURCE_TOOLCHAINS:
+        name = audit_toolchain.elan_name(toolchain)
+        for rel in SOURCE_BINARIES[toolchain]:
+            binary = f"/src-tc/{name}/{rel}"
+            proc = run_sandboxed(
+                ["/usr/bin/ldd", binary],
+                cwd_inside="/w",
+                sandbox=sandbox,
+                timeout=LDD_TIMEOUT,
+                label=f"ldd {binary}",
+            )
+            why = _not_run_reason(proc)
+            if why is None and proc.rc != 0:
+                why = f"exit {proc.rc}"
+            if why is not None:
+                what = f"ldd {binary} failed ({why}): {proc.err.strip()[-200:]}"
+                return _source_reason(toolchain, what)
+            found = _ldd_reason(toolchain, binary, proc.out, f"/src-tc/{name}")
+            if found is not None:
+                return found
+    return None
+
+
+def _attest_all(ctx: Ctx) -> str | None:
+    tools = ctx.repo_root / "audits" / "tools.json"
+    roots: dict[str, Path] = {}
+    first: str | None = None
+    for toolchain in SOURCE_TOOLCHAINS:
+        tree = audit_toolchain.tree_dir(ctx.cache_root, toolchain)
+        reason, root = _pin_reason(ctx, tools, toolchain, tree)
+        if reason is not None:
+            first = first or reason
+        elif root is not None:
+            roots[toolchain] = root
+    if first is not None:
+        return first
+    sandbox = Sandbox(
+        run_dir=ctx.run_dir,
+        tools_dir=ctx.cache_root / "audit-tools",
+        elan_dir=ctx.elan_dir or Path.home() / ".elan",
+        scope=ctx.scope,
+        src_trees=tuple(
+            (roots[t], audit_toolchain.elan_name(t)) for t in SOURCE_TOOLCHAINS
+        ),
+        bind_elan=False,
+    )
+    return _ldd_binaries(sandbox)
+
+
+def attest_sources(ctx: Ctx) -> str | None:
+    """The first R10 reason a source toolchain cannot be trusted, else None; run once."""
+    if not ctx.source_attested:
+        ctx.source_attestation = _attest_all(ctx)
+        ctx.source_attested = True
+    return ctx.source_attestation
 
 
 def _run_step(
@@ -3734,6 +3913,7 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
         "tree_clean": ctx.meta.get("tree_clean"),
         "machine": ctx.meta.get("machine", {}),
         "tools": _tools_record(ctx),
+        "source_toolchains": dict(ctx.source_manifests),
         "started": ctx.meta.get("started"),
         "finished": None if run_verdict == "running" else _utc_now(),
         "checks": [dataclasses.asdict(r) for r in ctx.results],

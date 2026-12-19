@@ -314,6 +314,7 @@ class Manifest:
     root: str
     files: dict[str, str]
     links: dict[str, str] = field(default_factory=dict)
+    commits: dict[str, str] = field(default_factory=dict)
 
 
 def _relative(value: Any) -> bool:
@@ -377,7 +378,13 @@ def _load_manifest(tree: Path) -> tuple[Manifest, str]:
         if not isinstance(digest, str) or not HEX64.fullmatch(digest):
             raise ToolchainError(f"{loc}: files: {rel}: sha256 is not 64 lowercase hex")
     links = _read_links(raw.get("links", {}), files, loc)
-    manifest = Manifest(root=raw["root"], files=dict(files), links=links)
+    commits = raw.get("commits")
+    manifest = Manifest(
+        root=raw["root"],
+        files=dict(files),
+        links=links,
+        commits=dict(commits) if isinstance(commits, dict) else {},
+    )
     return manifest, hashlib.sha256(data).hexdigest()
 
 
@@ -799,6 +806,21 @@ def _check_root(tree: Path, root_rel: str) -> None:
             raise ToolchainError(
                 f"manifest: root {root_rel!r}: {part} is not a directory"
             )
+
+
+def expected_commits(tools_path: Path, toolchain: str) -> dict[str, str]:
+    """The commits a tree's manifest must record, derived from the reviewed pins (R10)."""
+    match = TOOLCHAIN_VERSION.fullmatch(toolchain)
+    if match is None:
+        raise ToolchainError(f"{toolchain}: not a leanprover/lean4:vX.Y.Z release tag")
+    clones = _clones(
+        toolchain,
+        tools_path,
+        load_source_pins(tools_path, toolchain),
+        load_builder(tools_path),
+        match.group(1),
+    )
+    return {COMMIT_NAMES.get(c.name, c.name): c.commit for c in clones}
 
 
 def _commits(plan: Plan) -> dict[str, str]:

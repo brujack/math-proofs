@@ -1,0 +1,409 @@
+"""Tests of the source-toolchain attestation (R10, R11, R16): the `/src-tc` sandbox binds,
+`attest_sources` and the `source_toolchains` record. The trees are fakes under a temp cache
+root, `ldd` is a fake behind `run_sandboxed`, and nothing reads the real cache or HOME."""
+
+import copy
+import hashlib
+import importlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+audit_external = importlib.import_module("audit_external")
+audit_toolchain = importlib.import_module("audit_toolchain")
+
+AUDIT_JSON = REPO_ROOT / "audits" / "beal-385" / "audit.json"
+TOOLS_JSON = REPO_ROOT / "audits" / "tools.json"
+V434 = "leanprover/lean4:v4.34.1"
+V436 = "leanprover/lean4:v4.36.0"
+BINARIES = {
+    V434: ("bin/lake", "bin/lean", "bin/leanchecker", "lean4export/lean4export"),
+    V436: (
+        "bin/lake",
+        "bin/lean",
+        "bin/leanchecker-paranoid",
+        "bin/nanoda_bin",
+        "bin/con-leche",
+        "bin/con-ron",
+    ),
+}
+GLIBC_LINES = (
+    "\tlinux-vdso.so.1 (0x00007ffd)\n"
+    "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f01)\n"
+    "\tlibm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007f02)\n"
+    "\t/lib64/ld-linux-x86-64.so.2 (0x00007f03)\n"
+)
+MANIFEST_SHA = "a" * 64
+
+
+def flag_values(argv: list[str], flag: str, width: int = 2) -> list[tuple[str, ...]]:
+    return [tuple(argv[i + 1 : i + 1 + width]) for i, a in enumerate(argv) if a == flag]
+
+
+class SandboxBindTests(unittest.TestCase):
+    def sandbox(self, **extra: Any) -> Any:
+        kw: dict[str, Any] = {
+            "run_dir": Path("/run"),
+            "tools_dir": Path("/tools-host"),
+            "elan_dir": Path("/elan-host"),
+            "scope": False,
+        }
+        kw.update(extra)
+        return audit_external.Sandbox(**kw)
+
+    def test_src_trees_bind_read_only_after_the_tools_bind(self) -> None:
+        trees = ((Path("/host/a"), "name-a"), (Path("/host/b"), "name-b"))
+        argv = audit_external.bwrap_argv(self.sandbox(src_trees=trees))
+        binds = flag_values(argv, "--ro-bind")
+        self.assertIn(("/host/a", "/src-tc/name-a"), binds)
+        self.assertIn(("/host/b", "/src-tc/name-b"), binds)
+        self.assertLess(
+            binds.index(("/tools-host", "/tools")),
+            binds.index(("/host/a", "/src-tc/name-a")),
+        )
+
+    def test_default_binds_no_source_tree_and_keeps_the_elan_bind(self) -> None:
+        argv = audit_external.bwrap_argv(self.sandbox())
+        self.assertNotIn("/src-tc", " ".join(argv))
+        self.assertIn(
+            ("/elan-host", "/home/audit/.elan"), flag_values(argv, "--ro-bind")
+        )
+        self.assertIn(("/home/audit",), flag_values(argv, "--dir", 1))
+
+    def test_bind_elan_false_binds_no_elan_directory_and_no_home(self) -> None:
+        sb = self.sandbox(bind_elan=False, src_trees=((Path("/host/a"), "name-a"),))
+        argv = audit_external.bwrap_argv(sb)
+        # PATH still names .elan/bin, but nothing is bound there, so it resolves to nothing
+        binds = [dest for _, dest in flag_values(argv, "--ro-bind")]
+        self.assertFalse([d for d in binds if ".elan" in d])
+        self.assertNotIn("/home/audit/.elan", argv)
+        self.assertNotIn("/elan-host", argv)
+        self.assertEqual(flag_values(argv, "--dir", 1), [])
+
+
+class AttestCase(unittest.TestCase):
+    """A temp cache root holding fake v4.34.1 and v4.36.0 trees, a tools.json that pins
+    them, and a `run_sandboxed` that answers `ldd` from `self.ldd`."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.cache = self.tmp / "cache"
+        self.repo = self.tmp / "repo"
+        (self.repo / "audits").mkdir(parents=True)
+        (self.tmp / "run").mkdir()
+        self.tools: dict[str, Any] = json.loads(TOOLS_JSON.read_text("utf-8"))
+        self.digests: dict[str, str] = {}
+        for tc in (V434, V436):
+            self.build_tree(tc)
+        self.write_tools()
+        self.ldd: dict[str, str] = {}
+        self.ldd_calls: list[tuple[list[str], Any]] = []
+        patcher = mock.patch.object(audit_external, "run_sandboxed", self.fake_ldd)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.ctx = self.make_ctx()
+
+    def make_ctx(self) -> Any:
+        return audit_external.Ctx(
+            cfg=audit_external.load_config(AUDIT_JSON),
+            run_dir=self.tmp / "run",
+            cache_root=self.cache,
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            repo_root=self.repo,
+            elan_dir=self.tmp / "no-elan",
+            scope=False,
+        )
+
+    def tree(self, tc: str) -> Path:
+        return audit_toolchain.tree_dir(self.cache, tc)
+
+    def name(self, tc: str) -> str:
+        return audit_toolchain.elan_name(tc)
+
+    def commits(self, tc: str) -> dict[str, str]:
+        source = self.tools[tc]["source"]
+        found = {"lean": source["commit"]}
+        found.update({n: e["commit"] for n, e in source["externals"].items()})
+        found["leantar"] = self.tools["builder"]["leantar"]["commit"]
+        if tc == V434:
+            found["lean4export"] = self.tools[tc]["lean4export"]["commit"]
+        else:
+            found["con-leche"] = self.tools["builder"]["con-leche"]["commit"]
+        return found
+
+    def build_tree(self, tc: str) -> None:
+        tree = self.tree(tc)
+        files: dict[str, str] = {}
+        for rel in ("lib/libleanshared.so", *BINARIES[tc]):
+            path = tree / "prefix" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = f"{tc} {rel}\n".encode()
+            path.write_bytes(data)
+            files[f"prefix/{rel}"] = hashlib.sha256(data).hexdigest()
+        doc = {
+            "root": "prefix",
+            "files": files,
+            "links": {},
+            "commits": self.commits(tc),
+        }
+        (tree / "MANIFEST.json").write_text(json.dumps(doc, indent=1), "utf-8")
+        self.digests[tc] = hashlib.sha256(
+            (tree / "MANIFEST.json").read_bytes()
+        ).hexdigest()
+        self.tools[tc]["source"]["manifest_sha256"] = self.digests[tc]
+
+    def write_tools(self) -> None:
+        (self.repo / "audits" / "tools.json").write_text(
+            json.dumps(self.tools, indent=1), "utf-8"
+        )
+
+    def good_ldd(self, binary: str) -> str:
+        prefix = binary.split("/bin/")[0].split("/lean4export/")[0]
+        return (
+            f"\tlibleanshared.so => {prefix}/lib/libleanshared.so (0x1)\n" + GLIBC_LINES
+        )
+
+    def fake_ldd(
+        self,
+        cmd: list[str],
+        *,
+        cwd_inside: str,
+        sandbox: Any,
+        timeout: float,
+        label: str,
+    ) -> Any:
+        self.ldd_calls.append((cmd, sandbox))
+        self.assertEqual(cmd[0], "/usr/bin/ldd")
+        out = self.ldd.get(cmd[1], self.good_ldd(cmd[1]))
+        return audit_external.Proc(
+            rc=0,
+            out=out,
+            err="",
+            peak_rss_kb=None,
+            timed_out=False,
+            signal=None,
+        )
+
+    def remedy(self, tc: str) -> str:
+        return f"run make audit-toolchain TOOLCHAIN={tc}"
+
+
+class AttestSourcesTests(AttestCase):
+    def test_pass_checks_every_binary_in_a_sandbox_with_both_trees(self) -> None:
+        self.assertIsNone(audit_external.attest_sources(self.ctx))
+        called = [c[0][1] for c in self.ldd_calls]
+        expected = [
+            f"/src-tc/{self.name(tc)}/{rel}"
+            for tc in (V434, V436)
+            for rel in BINARIES[tc]
+        ]
+        self.assertEqual(sorted(called), sorted(expected))
+        for _, sandbox in self.ldd_calls:
+            self.assertFalse(sandbox.bind_elan)
+            self.assertEqual(
+                {name for _, name in sandbox.src_trees},
+                {self.name(V434), self.name(V436)},
+            )
+            for host, name in sandbox.src_trees:
+                self.assertEqual(
+                    host,
+                    self.tree(V434 if name == self.name(V434) else V436) / "prefix",
+                )
+
+    def test_manifest_digests_are_recorded(self) -> None:
+        audit_external.attest_sources(self.ctx)
+        self.assertEqual(self.ctx.source_manifests, self.digests)
+
+    def test_result_is_cached_and_ldd_runs_once(self) -> None:
+        audit_external.attest_sources(self.ctx)
+        count = len(self.ldd_calls)
+        self.assertEqual(count, 10)
+        self.assertIsNone(audit_external.attest_sources(self.ctx))
+        self.assertEqual(len(self.ldd_calls), count)
+        self.assertIsNone(self.ctx.source_attestation)
+
+    def test_a_failure_is_cached_too(self) -> None:
+        (self.tree(V434) / "prefix/bin/lake").write_bytes(b"x")
+        first = audit_external.attest_sources(self.ctx)
+        self.assertEqual(audit_external.attest_sources(self.ctx), first)
+        self.assertEqual(self.ctx.source_attestation, first)
+
+    def test_missing_tree_names_the_toolchain_and_the_remedy(self) -> None:
+        import shutil
+
+        shutil.rmtree(self.tree(V436))
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertTrue(reason.startswith(f"source toolchain {V436}: "))
+        self.assertTrue(reason.endswith(f"; {self.remedy(V436)}"))
+        self.assertEqual(self.ldd_calls, [])
+
+    def test_a_changed_byte_is_the_differs_reason(self) -> None:
+        (self.tree(V434) / "prefix/bin/leanchecker").write_bytes(b"changed\n")
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertTrue(reason.startswith(f"source toolchain {V434}: "))
+        self.assertIn("prefix/bin/leanchecker", reason)
+        self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
+
+    def test_an_extra_file_is_the_differs_reason(self) -> None:
+        (self.tree(V436) / "prefix/bin/extra").write_bytes(b"x")
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertIn("prefix/bin/extra", reason)
+        self.assertTrue(reason.endswith(f"; {self.remedy(V436)}"))
+
+    def test_a_commit_differing_from_tools_json_is_refused(self) -> None:
+        self.tools[V434]["source"]["commit"] = "1" * 40
+        self.write_tools()
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertTrue(reason.startswith(f"source toolchain {V434}: "))
+        self.assertIn("commits", reason)
+        self.assertIn("lean", reason)
+        self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
+
+    def test_an_unpinned_manifest_is_not_pinned(self) -> None:
+        del self.tools[V436]["source"]["manifest_sha256"]
+        self.write_tools()
+        self.assertEqual(
+            audit_external.attest_sources(self.ctx),
+            f"source toolchain {V436}: manifest not pinned",
+        )
+        self.assertEqual(self.ldd_calls, [])
+
+    def test_a_mismatching_pin_is_the_differs_reason(self) -> None:
+        self.tools[V434]["source"]["manifest_sha256"] = MANIFEST_SHA
+        self.write_tools()
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertTrue(reason.startswith(f"source toolchain {V434}: "))
+        self.assertIn(self.digests[V434], reason)
+        self.assertIn(MANIFEST_SHA, reason)
+        self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
+
+    def test_a_library_outside_the_tree_is_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V436)}/bin/con-ron"
+        self.ldd[binary] = (
+            "\tlibgmp.so.10 => /usr/lib/x86_64-linux-gnu/libgmp.so.10 (0x1)\n"
+            + GLIBC_LINES
+        )
+        self.assertEqual(
+            audit_external.attest_sources(self.ctx),
+            f"{binary} loads /usr/lib/x86_64-linux-gnu/libgmp.so.10 from outside the tree",
+        )
+
+    def test_a_path_that_climbs_out_of_the_tree_is_outside(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        sneaky = f"/src-tc/{self.name(V434)}/../elsewhere/libx.so"
+        self.ldd[binary] = f"\tlibx.so => {sneaky} (0x1)\n" + GLIBC_LINES
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertTrue(reason.endswith("from outside the tree"))
+        self.assertIn(binary, reason)
+
+    def test_a_not_found_library_is_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lean"
+        self.ldd[binary] = "\tlibgone.so.1 => not found\n" + GLIBC_LINES
+        reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertTrue(reason.startswith(f"source toolchain {V434}: "))
+        self.assertIn(binary, reason)
+        self.assertIn("libgone.so.1", reason)
+        self.assertIn("not found", reason)
+        self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
+
+    def test_glibc_set_libraries_pass_wherever_they_resolve(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        self.ldd[binary] = (
+            f"\tlibleanshared.so => /src-tc/{self.name(V434)}/lib/libleanshared.so (0x1)\n"
+            "\tlibdl.so.2 => /lib/x86_64-linux-gnu/libdl.so.2 (0x2)\n"
+            "\tlibpthread.so.0 => /lib/x86_64-linux-gnu/libpthread.so.0 (0x3)\n"
+            "\tlibrt.so.1 => /lib/x86_64-linux-gnu/librt.so.1 (0x4)\n" + GLIBC_LINES
+        )
+        self.assertIsNone(audit_external.attest_sources(self.ctx))
+
+    def test_an_ldd_that_did_not_run_is_an_error_reason(self) -> None:
+        def broken(cmd: list[str], **_kw: Any) -> Any:
+            return audit_external.Proc(
+                rc=1, out="", err="boom", peak_rss_kb=None, timed_out=False, signal=None
+            )
+
+        with mock.patch.object(audit_external, "run_sandboxed", broken):
+            reason = audit_external.attest_sources(self.ctx)
+        assert reason is not None
+        self.assertTrue(reason.startswith(f"source toolchain {V434}: "))
+        self.assertIn("ldd", reason)
+        self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
+
+
+class PinsAndRecordTests(unittest.TestCase):
+    def test_tools_json_pins_both_manifests(self) -> None:
+        tools = TOOLS_JSON
+        pins = {
+            tc: audit_toolchain.load_source_pins(tools, tc).manifest_sha256
+            for tc in (V434, V436)
+        }
+        self.assertEqual(
+            pins,
+            {
+                V434: "436ad48d885a8fb1f394110413551c5569111859b2705196b0a67b8e71af6e0e",
+                V436: "480ba5712c0fe71e6245b65c2977a244303cf02908bfd4cec9e9016eb49c3026",
+            },
+        )
+
+    def test_v433_stays_unpinned(self) -> None:
+        pins = audit_toolchain.load_source_pins(TOOLS_JSON, audit_toolchain.V433)
+        self.assertIsNone(pins.manifest_sha256)
+
+    def test_source_toolchains_constant(self) -> None:
+        self.assertEqual(audit_external.SOURCE_TOOLCHAINS, (V434, V436))
+
+    def test_results_json_records_source_toolchains(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            ctx = audit_external.Ctx(
+                cfg=audit_external.load_config(AUDIT_JSON),
+                run_dir=tmp,
+                cache_root=tmp / "cache",
+                tools={},
+                closure={},
+                results=[],
+                jobs=None,
+                timeout_scale=1.0,
+            )
+            audit_external.write_results(ctx, "running")
+            self.assertEqual(
+                json.loads((tmp / "results.json").read_text("utf-8"))[
+                    "source_toolchains"
+                ],
+                {},
+            )
+            ctx.source_manifests = {V434: MANIFEST_SHA}
+            audit_external.write_results(ctx, "running")
+            doc = json.loads((tmp / "results.json").read_text("utf-8"))
+            self.assertEqual(doc["source_toolchains"], {V434: MANIFEST_SHA})
+
+    def test_manifest_commits_are_read(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tree = Path(raw)
+            doc = {"root": "prefix", "files": {}, "commits": {"lean": "1" * 40}}
+            (tree / "MANIFEST.json").write_text(json.dumps(copy.deepcopy(doc)), "utf-8")
+            manifest = audit_toolchain.read_manifest(tree)
+            self.assertEqual(manifest.commits, {"lean": "1" * 40})
+
+
+if __name__ == "__main__":
+    unittest.main()

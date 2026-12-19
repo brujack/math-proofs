@@ -2,6 +2,8 @@
 
 spec: docs/superpowers/specs/2026-12-19-audit-site-verification-note-design.md
 
+> **Status: DONE** (2026-12-19): merged as #30 and published. Branch code review moved the count from the pristine build listing to the manifest (C13 counts the closure checked against the manifest); R20 was amended to match, so the wording below is superseded by it.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development to implement this plan task-by-task.
 
 **Goal:** Put the run's module count on the verification note (amendment R20), the one fact of the README's former beal-385 paragraph the page lacked.

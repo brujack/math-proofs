@@ -29,7 +29,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-17 | Audit source toolchain: build Lean v4.34.1 and v4.36.0 and every C12 kernel from pinned source in Docker (`make audit-toolchain`); C15 to C17 repeat C9, the exports and C12 with them | [spec](specs/2026-12-17-audit-source-toolchain-design.md), [plan](plans/2026-12-18-audit-source-toolchain.md) | Done (2026-12-19; #24, #25; V2 recorded #26; V3 measured 2026-12-19, spec amendment) |
 | 2026-12-19 | [audit site: beal-385 as a verification note](plans/2026-12-19-audit-site-verification-note.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | Done |
 | 2026-12-19 | [audit site: verification note follow-up](plans/2026-12-19-audit-site-note-followup.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | Done |
-| 2026-12-19 | [audit site: module count on the note](plans/2026-12-19-audit-site-module-count.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | In Progress |
+| 2026-12-19 | [audit site: module count on the note](plans/2026-12-19-audit-site-module-count.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | Done |
 
 ## Backlog
 

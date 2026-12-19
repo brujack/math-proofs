@@ -2,19 +2,24 @@
 
 [![CI](https://github.com/brujack/math-proofs/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/brujack/math-proofs/actions/workflows/ci.yml)
 
-Formal proofs in [Lean 4](https://lean-lang.org/) with [Mathlib](https://github.com/leanprover-community/mathlib4), starting simple and working up, and independent audits of other people's Lean proofs. The sibling repository [math](https://github.com/brujack/math) computes; this one proves.
+Formal mathematics in [Lean 4](https://lean-lang.org/) with [Mathlib](https://github.com/leanprover-community/mathlib4), in two parts:
 
-Every proof is checked by Lean's kernel, and none uses `sorry`, an added axiom or `native_decide`. A proof that type-checks is correct only relative to its statement, so each theorem also carries checks that the statement means what it claims.
+- **Proofs:** theorems proved here, starting simple and working up.
+- **Audits:** independent re-checks of Lean proofs other people have published.
 
-The repository also re-checks other people's Lean proofs, with `make audit`. The first audit is of [openai/math](https://github.com/openai/math) at `d8a83e95`, whose Lean code proves Beal's conjecture and Fermat's Last Theorem. On 2026-12-18 every one of the audit's 14 checks passed, run from master in a bubblewrap sandbox with no network:
+The sibling repository [math](https://github.com/brujack/math) computes; this one proves.
 
-- **The statement is the agreed one.** The Beal statement OpenAI's proof answers is byte-identical to the one in [Google DeepMind's Formal Conjectures](https://github.com/google-deepmind/formal-conjectures), committed there on 2025-08-29, well before OpenAI's commit.
-- **Five independent kernels accept both proofs.** These are Lean's own kernel, Lean's paranoid checker, [nanoda](https://github.com/ammkrn/nanoda_lib), [con-leche](https://github.com/leanprover/con-leche) and [con-ron](https://github.com/leanprover/con-ron), each reading an export of the declarations. `leanchecker --fresh` and the patched lean4lean replay every solution module too.
-- **No extra assumptions.** The proofs use no axioms beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`). No `sorry` and no `native_decide` appear, and the 925-module build matches its recorded hashes from start to end.
+**Start here: [the audit site](https://brujack.github.io/math-proofs/)** has the published audit results, one page per audited proof.
 
-[Published results](https://brujack.github.io/math-proofs/beal-385/index.html) · [recorded run](docs/audits/beal-385/runs/20261218T175746Z/results.json) · [what the audit trusts](docs/adr/0007-external-proof-audit.md). The kernels are still Lean's release binaries; checking them again with binaries built from source is the [next step](docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md).
+## Proofs
 
-## Projects
+Every proof here is checked by Lean's kernel. None uses `sorry`, an added axiom or `native_decide`. A proof that type-checks is correct only relative to its statement, so each theorem also carries checks that the statement means what it claims:
+
+- sanity theorems and a counterexample for each hypothesis;
+- an operator-reviewed challenge file that `make fidelity` compares the proof against;
+- `make check-proofs`, which replays every module through the kernel and checks every constant's axioms.
+
+Each project has its own page with the theorem, its statement in mathematics and Lean side by side, and its CI.
 
 ### Number theory
 
@@ -22,6 +27,37 @@ The repository also re-checks other people's Lean proofs, with `make audit`. The
 |---|---|---|
 | [euclid](euclid/README.md) | There are infinitely many primes | ![CI](https://github.com/brujack/math-proofs/actions/workflows/euclid.yml/badge.svg?event=pull_request) |
 | [fib](fib/README.md) | Fibonacci partial sums, coprime neighbours and the gcd identity | ![CI](https://github.com/brujack/math-proofs/actions/workflows/fib.yml/badge.svg?event=pull_request) |
+
+## Audits
+
+An audit takes someone else's published Lean proof, pinned to one commit, and re-checks it from scratch with `make audit`. The audit:
+
+- runs every step in a bubblewrap sandbox with no network;
+- builds the proof with the toolchain it names;
+- replays it through several independent kernels;
+- checks its axioms;
+- confirms the statement it proves is the one it claims to prove.
+
+The audited code chooses no text in the published record ([ADR-0007](docs/adr/0007-external-proof-audit.md)). Each run is recorded under [`docs/audits/`](docs/audits/) and published to [the audit site](https://brujack.github.io/math-proofs/).
+
+| Audit | Proof | Verdict |
+|---|---|---|
+| [beal-385](https://brujack.github.io/math-proofs/beal-385/) | [openai/math](https://github.com/openai/math) at `d8a83e95`: Beal's conjecture and Fermat's Last Theorem | pass, all 14 checks (2026-12-18) |
+
+**beal-385.** OpenAI's Lean code proves Beal's conjecture and Fermat's Last Theorem. On 2026-12-18 every one of the audit's 14 checks passed, run from master:
+
+- **The statement is the agreed one.** The Beal statement OpenAI's proof answers is byte-identical to the one in [Google DeepMind's Formal Conjectures](https://github.com/google-deepmind/formal-conjectures). That statement was committed there on 2025-08-29, well before OpenAI's commit.
+- **Five independent kernels accept both proofs.** Each kernel reads an export of the declarations:
+  - Lean's own kernel;
+  - Lean's paranoid checker;
+  - [nanoda](https://github.com/ammkrn/nanoda_lib);
+  - [con-leche](https://github.com/leanprover/con-leche);
+  - [con-ron](https://github.com/leanprover/con-ron).
+
+  `leanchecker --fresh` and the patched lean4lean also replay every solution module.
+- **No extra assumptions.** The proofs use no axioms beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`). No `sorry` or `native_decide` appears. The 925-module build matches its recorded hashes from start to end.
+
+See the [published results](https://brujack.github.io/math-proofs/beal-385/) and the [recorded run](docs/audits/beal-385/runs/20261218T175746Z/results.json). The kernels are still Lean's release binaries. The [next step](docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md) re-checks with binaries built from source.
 
 ## Quick Reference
 

@@ -31,6 +31,15 @@ The operator's requirement is that math-proofs look like `math` structurally, wi
 - Between A and B branch protection on `master` requires only `lint` and `secret-scan` (operator decision, 2026-12-04). `test` comes only from path-filtered workflows, so a required `test` would leave a PR outside those paths pending forever. The operator reads the project and `scripts` results before merging. B makes ci-gate required, or restores `test` (Backlog P1).
 - Isolating projects by import rule trades away sharing a lemma between projects until it is promoted into a project that owns it.
 
+## Amendment (2026-12-18): Proofs and Audits
+
+The root README's sections become six: Proofs, Audits, Quick Reference, Development Setup, Architectural Decisions, License (operator, 2026-12-18). The repository now does two things: it proves theorems, and it audits proofs others have published ([ADR-0007](0007-external-proof-audit.md)). One `## Projects` section described only the first.
+
+- `## Proofs` takes over the project tables and their rule from `## Projects`. Every table sits under a `###` topic heading with the header `Project | Theorem | CI`, and each declared project has exactly one row.
+- `## Audits` holds one table with the header `Audit | Proof | Verdict`. Each `audits/<family>/` that holds an `audit.json` has exactly one row, and the row's first cell links that family's page on the audit site, `https://brujack.github.io/math-proofs/<family>/`. The site is where most readers start, so the README points there, and a new audit cannot go unlisted.
+
+The checker (`scripts/check_project_readmes.py`, stage 1) enforces both. The section text that explains what each part does is free prose.
+
 ## Related
 
 - [Design spec](../superpowers/specs/2026-12-03-project-layout-and-readme-standard-design.md)

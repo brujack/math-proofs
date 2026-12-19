@@ -1,13 +1,18 @@
 """Render recorded external-audit runs to a static site and publish it as `gh-pages` (R21).
 
 `render` turns `docs/audits/<family>/runs/<stamp>/results.json` (and its allow-listed logs)
-into escaped static HTML. `publish` extracts `docs/audits` from `<remote>/master` with
-`git archive`, renders it, builds the commit with plumbing (`hash-object`, a temporary index,
-`write-tree`, `commit-tree`, `update-ref`) and pushes `<sha>:refs/heads/gh-pages`. No
-`gh-pages` checkout exists and neither the working tree nor the index is touched.
+into escaped static HTML. With a well-formed renderer-only `audits/<family>/site.json`, the
+family page opens with a verification note for its newest finished run when that run's
+inputs are reviewed, and otherwise says the note is withheld (spec
+2026-12-19-audit-site-verification-note).
 
-Every string that comes from a recorded file passes through `html.escape`. Standard library
-only (R24); it shares no code with `audit_external.py`.
+`publish` extracts `docs/audits` from `<remote>/master` with `git archive`, renders it,
+builds the commit with plumbing (`hash-object`, a temporary index, `write-tree`,
+`commit-tree`, `update-ref`) and pushes `<sha>:refs/heads/gh-pages`. No `gh-pages`
+checkout exists and neither the working tree nor the index is touched.
+
+Every string that comes from a recorded file or `site.json` passes through `html.escape`.
+Standard library only (R24); it shares no code with `audit_external.py`.
 """
 
 import argparse
@@ -37,6 +42,10 @@ GIT_KEEP = (
     "GIT_COMMITTER_EMAIL",
 )
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
+SITE_REQUIRED = frozenset({"title", "author", "statements"})
+SITE_OPTIONAL = frozenset({"background", "references"})
+FINISHED_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+PIN = re.compile(r"[0-9a-f]{64}", re.ASCII)
 GITHUB_REPO = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?"
 )
@@ -48,6 +57,8 @@ URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
 LS_REMOTE_NO_MATCH = 2
 AUDITS_SUBDIR = "docs/audits"
+NOT_MEASURED = "not measured"
+KIB_PER_GIB = 1048576
 SANDBOX_NOTE = (
     "Lake's `WARNING: Sandbox disabled` line appears in the comparator log because "
     "our own bwrap sandbox replaces Lake's."
@@ -101,9 +112,36 @@ def esc(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
+def _prose(text: str) -> str:
+    """Escape the renderer's own prose, then turn each backtick pair into a `<code>` span."""
+    return re.sub(r"`([^`]*)`", r"<code>\1</code>", esc(text))
+
+
+def _is_number(value: object) -> bool:
+    """An int or float that is not a bool (`True` is an int in Python)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _seconds(value: Any) -> str:
+    if not _is_number(value):
+        return NOT_MEASURED
+    return "<0.1 s" if value < 0.1 else f"{value:.1f} s"
+
+
+def _gib(kib: Any) -> str:
+    if not _is_number(kib):
+        return NOT_MEASURED
+    return f"{kib / KIB_PER_GIB:.1f} GiB"
+
+
 def _safe(name: str) -> bool:
     """A plain file name. `.` and `..` match SAFE_NAME's character class, so they are named out."""
     return bool(SAFE_NAME.fullmatch(name)) and name not in (".", "..")
+
+
+def _prose_note(text: str) -> str:
+    """A note of the renderer's own prose: backtick spans become `<code>`."""
+    return f'<p class="note">{_prose(text)}</p>'
 
 
 def _note(text: str) -> str:
@@ -144,8 +182,8 @@ def _verdict_label(verdict: object) -> str:
 def _total_seconds(doc: Doc) -> float:
     total = 0.0
     for check in _checks(doc):
-        seconds = check.get("seconds")
-        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+        seconds: Any = check.get("seconds")
+        if _is_number(seconds):
             total += seconds
     return total
 
@@ -241,11 +279,19 @@ def _check_number(check: Doc) -> int:
 
 def _check_rows(doc: Doc) -> list[list[str]]:
     """The checks in the order recorded, with the fixed retired-C8 row after C7."""
-    keys = ("id", "name", "status", "seconds", "peak_rss_kb")
     checks = _checks(doc)
     # C14 is recorded early (before C2), so place C8 after the last check numbered below it
     at = max((i + 1 for i, c in enumerate(checks) if _check_number(c) < 8), default=0)
-    rows = [[esc(c.get(k)) for k in keys] for c in checks]
+    rows = [
+        [
+            esc(c.get("id")),
+            esc(c.get("name")),
+            esc(c.get("status")),
+            esc(_seconds(c.get("seconds"))),
+            esc(_gib(c.get("peak_rss_kb"))),
+        ]
+        for c in checks
+    ]
     rows.insert(at, [esc(C8_ROW), "", "", "", ""])
     return rows
 
@@ -267,6 +313,101 @@ def _kernel_rows(doc: Doc, cid: str) -> list[list[str]]:
 
 def _comparators(doc: Doc) -> list[Doc]:
     return [_as_dict(item) for item in _as_list(doc.get("comparators"))]
+
+
+def _nonempty_str(value: object) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _statement_problem(name: str, value: object, pin: object) -> str | None:
+    """Why one `statements` entry fails R1, or None."""
+    if not isinstance(value, dict) or set(value) != {"text", "challenge_sha256"}:
+        return f"statements.{name} must be an object with keys text, challenge_sha256"
+    if not _nonempty_str(value["text"]):
+        return f"statements.{name}.text must be a non-empty string"
+    if not (isinstance(pin, str) and PIN.fullmatch(pin)):
+        return f"audit.json has no valid challenge_sha256 for {name}"
+    if value["challenge_sha256"] != pin:
+        return f"statements.{name}.challenge_sha256 differs from audit.json's"
+    return None
+
+
+def _reference_problem(ref: object, index: int) -> str | None:
+    where = f"references[{index}]"
+    if not isinstance(ref, dict) or set(ref) != {"title", "url"}:
+        return f"{where} must be an object with keys title, url"
+    if not _nonempty_str(ref["title"]):
+        return f"{where}.title must be a non-empty string"
+    url = ref["url"]
+    parts = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+    if parts is None or parts.scheme != "https" or not parts.netloc:
+        return f"{where}.url must be an https URL with a host"
+    return None
+
+
+def _comparator_pins(audit: Doc) -> dict[str, object] | None:
+    """Comparator name to `challenge_sha256`; None unless names are unique strings."""
+    comparators = _comparators(audit)
+    names = [c.get("name") for c in comparators]
+    if not comparators or not all(isinstance(n, str) for n in names):
+        return None
+    if len(set(names)) != len(names):
+        return None
+    return {c["name"]: c.get("challenge_sha256") for c in comparators}
+
+
+def _statements_problem(statements: object, audit: Doc | None) -> str | None:
+    if audit is None:
+        return "audit.json is not readable"
+    pins = _comparator_pins(audit)
+    if pins is None:
+        return "audit.json comparators missing, empty or duplicated"
+    if not isinstance(statements, dict) or set(statements) != set(pins):
+        return f"statements keys must equal the comparators {sorted(pins)}"
+    for name, value in statements.items():
+        problem = _statement_problem(name, value, pins[name])
+        if problem is not None:
+            return problem
+    return None
+
+
+def _references_problem(refs: object) -> str | None:
+    if not isinstance(refs, list) or not refs:
+        return "references must be a non-empty list"
+    for index, ref in enumerate(refs):
+        problem = _reference_problem(ref, index)
+        if problem is not None:
+            return problem
+    return None
+
+
+def _site_problem(site: Doc, audit: Doc | None) -> str | None:
+    """Why `site` is not well-formed per R1 against the tip's `audit.json`, or None."""
+    keys = set(site)
+    if not SITE_REQUIRED <= keys or not keys <= SITE_REQUIRED | SITE_OPTIONAL:
+        return (
+            f"keys must be {sorted(SITE_REQUIRED)} plus optional {sorted(SITE_OPTIONAL)}"
+            f" (missing {sorted(SITE_REQUIRED - keys)}, extra {sorted(keys - SITE_REQUIRED - SITE_OPTIONAL)})"
+        )
+    for key in ("title", "author", "background"):
+        if key in site and not _nonempty_str(site[key]):
+            return f"{key} must be a non-empty string"
+    problem = _statements_problem(site["statements"], audit)
+    if problem is None and "references" in site:
+        problem = _references_problem(site["references"])
+    return problem
+
+
+def _site(family: str, reader: Reader) -> tuple[Doc | None, str | None]:
+    """The family's `site.json` at the tip and why it is unusable: (None, None) when absent."""
+    path = f"audits/{family}/site.json"
+    if reader.blob(path) is None:
+        return None, None
+    doc = reader.json(path)
+    if doc is None:
+        return None, "site.json is not a JSON object or not valid JSON"
+    problem = _site_problem(doc, reader.json(f"audits/{family}/audit.json"))
+    return (None, problem) if problem else (doc, None)
 
 
 def _attest_text(export: Doc) -> str:
@@ -311,10 +452,12 @@ def _has_source_toolchains(doc: Doc) -> bool:
 
 
 def _kernel_section(doc: Doc, cid: str, title: str) -> str:
-    """One kernel table under its R17 wording."""
+    """One kernel table under its R17 wording; C12's also carries the sandbox note (R9)."""
+    sandbox = _prose_note(SANDBOX_NOTE) if cid == "C12" else ""
     return (
         f"<h4>{esc(title)}: {esc(KERNEL_HEADING)}</h4>"
-        + f"<p>{esc(cid)}: {esc(KERNEL_CONFIGS + KERNEL_REPLAYS[cid])}</p>"
+        + f"<p>{esc(cid)}: {_prose(KERNEL_CONFIGS + KERNEL_REPLAYS[cid])}</p>"
+        + sandbox
         + _table(["comparator", "kernel", "verdict"], _kernel_rows(doc, cid))
     )
 
@@ -326,7 +469,9 @@ def _c17_section(doc: Doc) -> str:
 
 
 def _release_note(doc: Doc) -> str:
-    return "" if _has_source_toolchains(doc) else _note(RELEASE_NOTE)
+    if _has_source_toolchains(doc):
+        return ""
+    return _prose_note(RELEASE_NOTE)
 
 
 def _elan_name(toolchain: str) -> str:
@@ -382,7 +527,7 @@ def _source_tree_section(run: Path, doc: Doc) -> str:
     return (
         "<h4>kernels from source</h4>"
         + _table(["toolchain", "commit", "binaries from source"], rows)
-        + f"<p>{esc(SOURCE_TRUST)}</p>\n"
+        + f"<p>{_prose(SOURCE_TRUST)}</p>\n"
     )
 
 
@@ -400,7 +545,7 @@ def _summary_text(doc: Doc) -> str:
     sanity = ", ".join(str(n) for n in _as_list(doc.get("sanity_theorems")))
     return (
         f"<p>dupskips: {esc(dup.get('count'))} (sha256 {esc(dup.get('sha256'))}). "
-        f"{esc(DUPSKIP_NOTE)}<code>{esc(_patch_text(doc))}</code></p>"
+        f"{_prose(DUPSKIP_NOTE)}<code>{esc(_patch_text(doc))}</code></p>"
         f"<p>manifest: {esc(man.get('lines'))} lines (sha256 {esc(man.get('sha256'))})</p>"
         f"<p>sanity theorems: {esc(sanity)}</p>\n"
     )
@@ -448,6 +593,14 @@ def _log_links(run: Path, doc: Doc, out_dir: Path, stamp: str) -> str:
     return f"<h4>logs</h4><ul>{items}</ul>\n"
 
 
+def _github_base(repo: str) -> str | None:
+    """`https://github.com/<owner>/<name>` for a GitHub repo URL, else None; no dot segments."""
+    found = GITHUB_REPO.fullmatch(repo)
+    if found is None or any(part in ("", ".", "..") for part in found.group(1, 2)):
+        return None
+    return f"https://github.com/{found[1]}/{found[2]}"
+
+
 def _source_url(entry: Doc) -> str | None:
     """`https://github.com/<owner>/<name>/blob/<commit>/<path>`, only from validated run fields."""
     repo, commit, path = entry.get("repo"), entry.get("commit"), entry.get("path")
@@ -455,14 +608,12 @@ def _source_url(entry: Doc) -> str | None:
         isinstance(repo, str) and isinstance(commit, str) and isinstance(path, str)
     ):
         return None
-    found = GITHUB_REPO.fullmatch(repo)
-    if found is None or BLOB.fullmatch(commit) is None:
+    base = _github_base(repo)
+    if base is None or BLOB.fullmatch(commit) is None:
         return None
-    parts = path.split("/")
-    if any(part in ("", ".", "..") for part in [*parts, found[1], found[2]]):
+    if any(part in ("", ".", "..") for part in path.split("/")):
         return None
-    quoted = urllib.parse.quote(path, safe="/")
-    return f"https://github.com/{found[1]}/{found[2]}/blob/{commit}/{quoted}"
+    return f"{base}/blob/{commit}/{urllib.parse.quote(path, safe='/')}"
 
 
 def _archived_copy(run: Path, index: int, out_dir: Path, stamp: str) -> str:
@@ -472,7 +623,7 @@ def _archived_copy(run: Path, index: int, out_dir: Path, stamp: str) -> str:
     if (run / "sources").is_symlink() or source.is_symlink() or not source.is_file():
         return _note("archived copy missing")
     (out_dir / dest).write_bytes(source.read_bytes())
-    return f'<a href="{esc(dest)}">archived copy</a>'
+    return _link(dest, "archived copy")
 
 
 def _source_item(run: Path, index: int, entry: Doc, out_dir: Path, stamp: str) -> str:
@@ -527,7 +678,7 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         return _note(f"{stamp}: results.json unreadable")
     family = run.parent.parent.name
     head = _run_header(stamp, doc, _unreviewed(doc, family, stamp, reader))
-    checks = ["id", "name", "status", "seconds", "peak memory (kB)"]
+    checks = ["id", "name", "status", "seconds", "peak memory"]
     return (
         head
         + _table(checks, _check_rows(doc))
@@ -565,28 +716,442 @@ def _stamps(family_dir: Path) -> tuple[list[str], list[str]]:
     return plain, [n for n in names if n not in plain]
 
 
+def _finished(doc: Doc | None) -> bool:
+    return doc is not None and doc.get("verdict") in FINISHED
+
+
+NOTE_GATE = (
+    "The verification note is shown only for a recorded run whose inputs are reviewed."
+)
+STATEMENT_NOT_SHOWN = {
+    "c1": "C1 did not pass, so the plain-language statement is not shown.",
+    "missing": "No plain-language statement is recorded for this challenge.",
+    "pin": "The plain-language statement was reviewed for a different version of this challenge.",
+}
+SORRY_CLAUSE = "(the proof is left as `sorry` in the challenge file by design; the audit checks the separate proof)"
+AXIOM_SENTENCE = (
+    "The proof uses no axiom beyond Lean's three standard axioms, propext, "
+    "Classical.choice and Quot.sound: its export declares no other (C11), the "
+    "comparator configuration permits no other (C1), and Lean's own axiom report "
+    "agrees (C7)."
+)
+
+
+VERIFICATION_STEPS = (
+    (
+        "The statement",
+        (
+            "The challenge files are pinned by hash and obey the challenge rules; {source}; "
+            "the challenge builds against pristine Mathlib into a reference export; "
+            "the sanity theorems about the statement hold."
+        ),
+        ("C1", "C14", "C3", "C4"),
+    ),
+    (
+        "The proof of that statement",
+        (
+            "Mathlib is checked unmodified; the solution builds in a sandbox; the solution "
+            "is exported; Lake's comparator confirms that the solution proves exactly the "
+            "challenge's theorems, under {kernels}."
+        ),
+        ("C2", "C5", "C11", "C12"),
+    ),
+    (
+        "Independent replays",
+        (
+            "Every module of the proof is replayed from scratch by `leanchecker --fresh`, "
+            "and by the patched lean4lean, a separate kernel implementation that skips a "
+            "declaration structurally identical to one already loaded (the dupskip patch, "
+            "named in the trust base)."
+        ),
+        ("C9", "C10"),
+    ),
+    (
+        "Axioms",
+        (
+            "The comparator configuration permits only propext, Classical.choice and "
+            "Quot.sound, the export declares no other axiom, and Lean's `#print axioms` agrees."
+        ),
+        ("C1", "C11", "C7"),
+    ),
+    (
+        "Toolchains built from source",
+        (
+            "The replay, the exports and the comparator are repeated with Lean and the "
+            "kernels built from pinned source; the exports are byte-identical to the "
+            "release-built ones."
+        ),
+        ("C15", "C16", "C17"),
+    ),
+    (
+        "The run itself",
+        (
+            "The sandbox passes its self-test before any audited code runs, and the "
+            "pristine build listing, the exports and the manifest are unchanged at the "
+            "end of the run."
+        ),
+        ("S0", "C13"),
+    ),
+)
+NO_SOURCE_CLAUSE = "no independent statement source is configured"
+SOURCE_CLAUSE = (
+    "each statement with an independent source configured matches that source's "
+    "declarations, and the source was committed before the audited commit"
+)
+C6_LINE = "C6 counts constructs the proof uses, for information only; it never fails: "
+LIMIT_SOURCED = (
+    "No check establishes that the Lean statement means what the English sentence "
+    "says, beyond C14's comparison with an earlier, independent statement."
+)
+LIMIT_UNSOURCED = (
+    "No check establishes that the Lean statement means what the English sentence says."
+)
+LIMIT_MANUSCRIPT = "The audit checks the Lean development only, not any accompanying paper or manuscript."
+LIMIT_LINKS = (
+    "The Lean statement links point into the audited repository; the run record keeps "
+    "hashes of the challenge files, not copies, so a link breaks if that repository "
+    "is removed or rewritten."
+)
+RUN_STAMP = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])Z",
+    re.ASCII,
+)
+SECONDS_PER_MINUTE = 60
+SECONDS_PER_HOUR = 3600
+NOT_RECORDED = "not recorded"
+
+
+def _link(url: str, text: str) -> str:
+    return f'<a href="{esc(url)}">{esc(text)}</a>'
+
+
+def _subject(site_doc: Doc, doc: Doc) -> str:
+    """R4: the sentence naming author, repository and commit; links only for a validated pair."""
+    repo, sha = doc.get("repo"), doc.get("sha")
+    repo = repo if isinstance(repo, str) and repo else ""
+    sha = sha if isinstance(sha, str) and sha else ""
+    base = _github_base(repo)
+    if base is not None and BLOB.fullmatch(sha):
+        repo_html = _link(base, base)
+        short_html = _link(f"{base}/commit/{sha}", sha[:7])
+    else:
+        # Unlinked text still goes to a public page. A regex cannot scrub every userinfo
+        # form (an `@` or `/` inside a password), so any `@` withholds the URL; never None.
+        plain = "" if "@" in repo else repo.removesuffix(".git")
+        repo_html = esc(plain or NOT_RECORDED)
+        short_html = esc(sha[:7] or NOT_RECORDED)
+    return (
+        f"<p>An independent audit of {esc(site_doc['author'])}'s Lean proof in "
+        f"{repo_html}, at commit {short_html}</p>\n"
+    )
+
+
+def _statement_html(name: str, site_doc: Doc, doc: Doc, audit_pin: object) -> str:
+    """R5: the plain-language statement, or the sentence saying why it is not shown."""
+    statement = _as_dict(site_doc.get("statements")).get(name)
+    if _status(doc, "C1") != "pass":
+        return _note(STATEMENT_NOT_SHOWN["c1"])
+    if not isinstance(statement, dict):
+        return _note(STATEMENT_NOT_SHOWN["missing"])
+    if statement.get("challenge_sha256") != audit_pin:
+        return _note(STATEMENT_NOT_SHOWN["pin"])
+    return f"<p>{esc(statement.get('text'))}</p>\n"
+
+
+def _lean_link(doc: Doc, audit: Doc, cmp_cfg: Doc) -> str:
+    """The "Lean statement" link to the challenge file at the audited commit, or nothing."""
+    subdir, challenge = audit.get("subdir", ""), cmp_cfg.get("challenge")
+    if not (isinstance(subdir, str) and isinstance(challenge, str) and challenge):
+        return ""
+    path = "/".join(p for p in (subdir, challenge) if p)
+    url = _source_url({"repo": doc.get("repo"), "commit": doc.get("sha"), "path": path})
+    if url is None:
+        return ""
+    return f"<p>{_link(url, 'Lean statement')} {_prose(SORRY_CLAUSE)}</p>\n"
+
+
+def _c14_pairs(doc: Doc, audit: Doc) -> list[tuple[Doc, Doc]]:
+    """Each configured statement source with its recorded entry, only when C14 passed.
+
+    The pair is mapped by index and kept only when repo, commit and path agree.
+    """
+    if _status(doc, "C14") != "pass":
+        return []
+    check = next(c for c in _checks(doc) if c.get("id") == "C14")
+    recorded = _as_list(check.get("sources"))
+    pairs = []
+    for i, cfg in enumerate(_as_list(audit.get("statement_sources"))):
+        if i >= len(recorded) or not isinstance(cfg, dict):
+            continue
+        entry = _as_dict(recorded[i])
+        if _source_url(cfg) is not None and all(
+            entry.get(k) == cfg.get(k) for k in ("repo", "commit", "path")
+        ):
+            pairs.append((cfg, entry))
+    return pairs
+
+
+def _source_link(entry: Doc) -> str:
+    url = _source_url(entry)
+    if url is None:
+        return ""
+    return f"<p>{_link(url, 'independent statement source')} (committed {esc(entry.get('committed'))})</p>\n"
+
+
+def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc) -> str:
+    """R5: one block per comparator of the run, in the run's order."""
+    configured = {
+        c.get("name"): c for c in map(_as_dict, _as_list(audit.get("comparators")))
+    }
+    pairs = _c14_pairs(doc, audit)
+    out = []
+    for cmp in _comparators(doc):
+        name = str(cmp.get("name"))
+        cfg = configured.get(name, {})
+        names = ", ".join(str(t) for t in _as_list(cmp.get("theorem_names")))
+        out.append(f"<h2>{esc(name)}</h2>\n")
+        out.append(_statement_html(name, site_doc, doc, cfg.get("challenge_sha256")))
+        out.append(f"<p>{esc(names)}</p>\n")
+        out.append(_lean_link(doc, audit, cfg))
+        out.extend(_source_link(e) for c, e in pairs if c.get("comparator") == name)
+    return "".join(out)
+
+
+def _source_sentence(cfg: Doc, entry: Doc) -> str:
+    return (
+        f"<p>The {esc(cfg.get('comparator'))} statement text of "
+        f"{len(_as_list(cfg.get('definitions')))} declarations is identical to those in "
+        f"{esc(entry.get('path'))} in {esc(entry.get('repo'))}, committed "
+        f"{esc(entry.get('committed'))}, before the audited commit "
+        f"({esc(entry.get('audited_committed'))}) (C14).</p>\n"
+    )
+
+
+def _verdict_html(doc: Doc, audit: Doc) -> str:
+    """R6: the count line, the axiom sentence and one sentence per mapped statement source."""
+    counted = [c for c in _checks(doc) if c.get("id") != "C6"]
+    passed = sum(1 for c in counted if c.get("status") == "pass")
+    finished = doc.get("finished")
+    when = ""
+    if isinstance(finished, str) and FINISHED_DATE.match(finished):
+        when = f" ({esc(finished[:10])})"
+    out = [f"<p>{passed} of {len(counted)} checks passed{when}</p>\n"]
+    if all(_status(doc, cid) == "pass" for cid in ("C1", "C11", "C7")):
+        out.append(f"<p>{esc(AXIOM_SENTENCE)}</p>\n")
+    names = {c.get("name") for c in _comparators(doc)}
+    out.extend(
+        _source_sentence(c, e)
+        for c, e in _c14_pairs(doc, audit)
+        if c.get("comparator") in names
+    )
+    return "".join(out)
+
+
+def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], sourced: bool) -> str:
+    """R7: one verification paragraph and its status line."""
+    heading, prose, ids = step
+    clause = SOURCE_CLAUSE if sourced else NO_SOURCE_CLAUSE
+    statuses = {cid: _status(doc, cid) for cid in ids}
+    bad = [f"{cid} {status}" for cid, status in statuses.items() if status != "pass"]
+    lead = "Not established: " if bad else ""
+    status = ", ".join(bad) if bad else f"{', '.join(ids)}: all passed"
+    return (
+        f"<p>{lead}<strong>{esc(heading)}.</strong> "
+        f"{_prose(prose.format(source=clause, kernels=KERNEL_HEADING))}</p>\n"
+        f"<p>{esc(status)}</p>\n"
+    )
+
+
+def _c6_html(doc: Doc) -> str:
+    check = next((c for c in _checks(doc) if c.get("id") == "C6"), {})
+    counts = _as_dict(check.get("counts"))
+    shown = [
+        f"{token} {count}"
+        for token, count in counts.items()
+        if _is_number(count) and count
+    ]
+    if not shown:
+        return ""
+    return f"<p>{esc(C6_LINE + ', '.join(shown))}</p>\n"
+
+
+def _sourced(audit: Doc) -> bool:
+    """Whether the recording commit configures any independent statement source."""
+    return bool(_as_list(audit.get("statement_sources")))
+
+
+def _verification_html(doc: Doc, audit: Doc) -> str:
+    sourced = _sourced(audit)
+    steps = "".join(_step_html(doc, step, sourced) for step in VERIFICATION_STEPS)
+    return f"<h2>The verification</h2>\n{steps}{_c6_html(doc)}"
+
+
+def _trust_html(doc: Doc, audit: Doc) -> str:
+    """R8: the trust base and its limits: fixed prose plus the recorded dupskip patch blob."""
+    sourced = _sourced(audit)
+    paragraphs = [
+        f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
+        f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`{_patch_text(doc).removeprefix(DUPSKIP_PATCH)}",
+        "Lean's three axioms are propext, Classical.choice and Quot.sound.",
+        "Mathlib's definitions are trusted, not checked.",
+        SOURCE_TRUST if _has_source_toolchains(doc) else RELEASE_NOTE,
+        LIMIT_SOURCED if sourced else LIMIT_UNSOURCED,
+        LIMIT_MANUSCRIPT,
+        LIMIT_LINKS,
+    ]
+    return "<h2>Trust base and limits</h2>\n" + "".join(
+        f"<p>{_prose(text)}</p>\n" for text in paragraphs
+    )
+
+
+def _references_html(site_doc: Doc) -> str:
+    refs = [r for r in _as_list(site_doc.get("references")) if isinstance(r, dict)]
+    if not refs:
+        return ""
+    items = "".join(
+        f"<li>{_link(str(r.get('url')), str(r.get('title')))}</li>\n" for r in refs
+    )
+    return f"<h2>References</h2>\n<ul>\n{items}</ul>\n"
+
+
+def _seconds_of_day(match: re.Match[str]) -> int:
+    hours, minutes, seconds = (int(g) for g in match.groups()[1:])
+    return hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE + seconds
+
+
+def _run_time(doc: Doc) -> str:
+    """`{h} h {m} min` from `started` to `finished`, same UTC date only."""
+    found = []
+    for key in ("started", "finished"):
+        value = doc.get(key)
+        match = RUN_STAMP.fullmatch(value) if isinstance(value, str) else None
+        if match is None:
+            return NOT_RECORDED
+        found.append(match)
+    start, end = found
+    span = _seconds_of_day(end) - _seconds_of_day(start)
+    if start.group(1) != end.group(1) or span < 0:
+        return NOT_RECORDED
+    minutes = (span + SECONDS_PER_MINUTE // 2) // SECONDS_PER_MINUTE
+    return f"{minutes // SECONDS_PER_MINUTE} h {minutes % SECONDS_PER_MINUTE} min"
+
+
+def _peak_memory(doc: Doc) -> str:
+    peaks: list[Any] = []
+    for check in _checks(doc):
+        peak: Any = check.get("peak_rss_kb")
+        if _is_number(peak):
+            peaks.append(peak)
+    return _gib(max(peaks)) if peaks else NOT_MEASURED
+
+
+def _recorded(value: object) -> str:
+    """An escaped non-empty string, else NOT_RECORDED."""
+    return esc(value) if isinstance(value, str) and value else NOT_RECORDED
+
+
+def _machine_recorded(doc: Doc) -> str:
+    machine = doc.get("machine")
+    if not isinstance(machine, dict) or any(
+        k not in machine for k in ("cpu_model", "threads", "usable_cpus")
+    ):
+        return NOT_RECORDED
+    return esc(_machine_text(doc))
+
+
+def _reproduction_html(doc: Doc, family: str) -> str:
+    rev = doc.get("mathlib_rev")
+    rev_html = (
+        f'<span title="{esc(rev)}">{esc(rev[:8])}</span>'
+        if isinstance(rev, str) and rev
+        else NOT_RECORDED
+    )
+    items = [
+        f"Toolchain: {_recorded(doc.get('toolchain'))}",
+        f"Mathlib revision: {rev_html}",
+        f"Machine: {_machine_recorded(doc)}",
+        f"Run time: {esc(_run_time(doc))}",
+        f"Peak memory: {esc(_peak_memory(doc))}",
+        f"Reproduce with <code>make audit FAMILY={esc(family)}</code>",
+    ]
+    return (
+        "<h2>Reproduction</h2>\n<ul>\n"
+        + "".join(f"<li>{item}</li>\n" for item in items)
+        + "</ul>\n"
+    )
+
+
+def _verification_note(
+    site_doc: Doc, family: str, stamp: str, doc: Doc, reader: Reader
+) -> str | None:
+    """R3 to R8: the note for the newest finished run, or None when its inputs are not reviewed."""
+    recorded = reader.recorded(f"{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json")
+    if recorded is None or not _inputs_reviewed(doc, family, recorded):
+        return None
+    audit = _as_dict(recorded.json(f"audits/{family}/audit.json"))
+    background = site_doc.get("background")
+    return (
+        _subject(site_doc, doc)
+        + (f"<p>{esc(background)}</p>\n" if background else "")
+        + _theorem_html(site_doc, doc, audit)
+        + _verdict_html(doc, audit)
+        + _verification_html(doc, audit)
+        + _trust_html(doc, audit)
+        + _references_html(site_doc)
+        + _reproduction_html(doc, family)
+    )
+
+
 def _family_page(
-    family_dir: Path, out_dir: Path, reader: Reader
+    family_dir: Path,
+    out_dir: Path,
+    reader: Reader,
+    site: tuple[Doc | None, str | None] = (None, None),
 ) -> tuple[str, Doc | None]:
     """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
     stamps, refused = _stamps(family_dir)
-    sections = [_note(SANDBOX_NOTE)]
-    sections += [_note(f"skipped run directory: {n}") for n in refused]
-    for stamp in stamps:
-        run = family_dir / "runs" / stamp
-        sections.append(_run_section(run, stamp, out_dir, reader))
-    page = _page(family_dir.name, "".join(sections))
+    sections = [_note(f"skipped run directory: {n}") for n in refused]
+    site_doc, site_problem = site
+    if site_problem is not None:
+        sections.append(_note(f"site.json not used: {site_problem}"))
+    runs = family_dir / "runs"
+    docs = {s: _read_results(runs / s) for s in stamps}
+    main = next((s for s in stamps if _finished(docs[s])), None)
+    title = family_dir.name
+    if site_doc is not None:
+        shown = None
+        if main is not None:
+            shown = _verification_note(
+                site_doc, family_dir.name, main, _as_dict(docs[main]), reader
+            )
+        if shown is None:
+            sections.append(_note(NOTE_GATE))
+        else:
+            sections.append(shown)
+            title = str(site_doc["title"])
+    if main is not None:
+        sections.append(_run_section(runs / main, main, out_dir, reader))
+    others = [_run_section(runs / s, s, out_dir, reader) for s in stamps if s != main]
+    if others:
+        sections.append(
+            f"<details><summary>Other runs ({len(others)})</summary>"
+            + "".join(others)
+            + "</details>\n"
+        )
+    page = _page(title, "".join(sections))
     (out_dir / "index.html").write_text(page, encoding="utf-8")
     if not stamps:
         return "", None
-    return stamps[0], _read_results(family_dir / "runs" / stamps[0])
+    return stamps[0], docs[stamps[0]]
 
 
 def _index_row(
-    family: str, stamp: str, latest: Doc | None, reader: Reader
+    family: str, stamp: str, latest: Doc | None, reader: Reader, title: str = ""
 ) -> list[str]:
     link = f'<a href="{esc(family)}/index.html">{esc(family)}</a>'
+    if title:
+        link += f" {esc(title)}"
     if latest is None:
         return [link, "no readable run", "", "", ""]
     verdict = esc(_verdict_label(latest.get("verdict")))
@@ -613,8 +1178,11 @@ def render(audits_dir: Path, out: Path, reader: Reader) -> None:
     good, refused = _family_dirs(audits_dir)
     rows = []
     for family_dir in good:
-        stamp, latest = _family_page(family_dir, out / family_dir.name, reader)
-        rows.append(_index_row(family_dir.name, stamp, latest, reader))
+        site_doc, problem = _site(family_dir.name, reader)
+        out_dir = out / family_dir.name
+        stamp, latest = _family_page(family_dir, out_dir, reader, (site_doc, problem))
+        title = str(site_doc["title"]) if site_doc else ""
+        rows.append(_index_row(family_dir.name, stamp, latest, reader, title))
     notes = [_note(f"skipped family directory: {n}") for n in refused]
     head = ["family", "verdict", "date", "machine", "total seconds"]
     body = _table(head, rows) + "".join(notes)

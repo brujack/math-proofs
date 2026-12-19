@@ -1,12 +1,14 @@
 """Render recorded external-audit runs to a static site and publish it as `gh-pages` (R21).
 
 `render` turns `docs/audits/<family>/runs/<stamp>/results.json` (and its allow-listed logs)
-into escaped static HTML. `publish` extracts `docs/audits` from `<remote>/master` with
+into escaped static HTML; with a well-formed renderer-only `audits/<family>/site.json`, the
+family page opens with a verification note for its newest finished run whose inputs are
+reviewed (spec 2026-12-19-audit-site-verification-note). `publish` extracts `docs/audits` from `<remote>/master` with
 `git archive`, renders it, builds the commit with plumbing (`hash-object`, a temporary index,
 `write-tree`, `commit-tree`, `update-ref`) and pushes `<sha>:refs/heads/gh-pages`. No
 `gh-pages` checkout exists and neither the working tree nor the index is touched.
 
-Every string that comes from a recorded file passes through `html.escape`. Standard library
+Every string that comes from a recorded file or `site.json` passes through `html.escape`. Standard library
 only (R24); it shares no code with `audit_external.py`.
 """
 
@@ -447,7 +449,7 @@ def _has_source_toolchains(doc: Doc) -> bool:
 
 
 def _kernel_section(doc: Doc, cid: str, title: str) -> str:
-    """One kernel table under its R17 wording."""
+    """One kernel table under its R17 wording; C12's also carries the sandbox note (R9)."""
     sandbox = _prose_note(SANDBOX_NOTE) if cid == "C12" else ""
     return (
         f"<h4>{esc(title)}: {esc(KERNEL_HEADING)}</h4>"
@@ -822,13 +824,18 @@ def _link(url: str, text: str) -> str:
 
 def _subject(site_doc: Doc, doc: Doc) -> str:
     """R4: the sentence naming author, repository and commit; links only for a validated pair."""
-    repo, sha = str(doc.get("repo")), str(doc.get("sha"))
-    base, short = _github_base(repo), sha[:7]
+    repo, sha = doc.get("repo"), doc.get("sha")
+    repo = repo if isinstance(repo, str) and repo else ""
+    sha = sha if isinstance(sha, str) and sha else ""
+    base = _github_base(repo)
     if base is not None and BLOB.fullmatch(sha):
         repo_html = _link(base, base)
-        short_html = _link(f"{base}/commit/{sha}", short)
+        short_html = _link(f"{base}/commit/{sha}", sha[:7])
     else:
-        repo_html, short_html = esc(repo.removesuffix(".git")), esc(short)
+        # Unlinked text still goes to a public page: drop any userinfo, never print None.
+        plain = URL_USERINFO.sub("", repo).removesuffix(".git")
+        repo_html = esc(plain or NOT_RECORDED)
+        short_html = esc(sha[:7] or NOT_RECORDED)
     return (
         f"<p>An independent audit of {esc(site_doc['author'])}'s Lean proof in "
         f"{repo_html}, at commit {short_html}</p>\n"
@@ -980,7 +987,7 @@ def _trust_html(doc: Doc, audit: Doc) -> str:
     sourced = _sourced(audit)
     paragraphs = [
         f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
-        f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`",
+        f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`{_patch_text(doc).removeprefix(DUPSKIP_PATCH)}",
         "Lean's three axioms are propext, Classical.choice and Quot.sound.",
         "Mathlib's definitions are trusted, not checked.",
         SOURCE_TRUST if _has_source_toolchains(doc) else RELEASE_NOTE,
@@ -1073,7 +1080,7 @@ def _reproduction_html(doc: Doc, family: str) -> str:
 def _verification_note(
     site_doc: Doc, family: str, stamp: str, doc: Doc, reader: Reader
 ) -> str | None:
-    """R3 to R6: the note for a reviewed latest full run; None when the run is not reviewed."""
+    """R3 to R8: the note for the newest finished run, or None when its inputs are not reviewed."""
     recorded = reader.recorded(f"{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json")
     if recorded is None or not _inputs_reviewed(doc, family, recorded):
         return None

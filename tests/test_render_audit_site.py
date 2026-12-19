@@ -1,4 +1,4 @@
-"""Tests of scripts/render_audit_site.py, Task 12: the static site and `gh-pages` publish (R21, R24).
+"""Tests of scripts/render_audit_site.py: the static site, `gh-pages` publish (R21, R24) and the verification note.
 
 The script is imported by path. Publish tests use a temporary repository and a local bare
 remote; nothing touches the network or a real remote.
@@ -2093,7 +2093,7 @@ NOTE_AUDIT = {
 
 
 def note_doc(**statuses: str) -> dict[str, Any]:
-    """A reviewed-shaped run with C1, C7, C11 and C14 (status `pass` unless overridden)."""
+    """A reviewed-shaped run with C1, C7, C11 and C14 (`pass` unless overridden), plus C6 `pass`."""
     base = {"C1": "pass", "C7": "pass", "C11": "pass", "C14": "pass"}
     base.update(statuses)
     doc = results(repo="https://github.com/org/proj.git", sha=NOTE_SHA)
@@ -2572,6 +2572,30 @@ class NoteVerificationTests(unittest.TestCase):
         self.assertIn(f"it never fails: {esc_text(XSS)} 2</p>", page)
         self.assertNotIn("True", page)
         self.assertNotIn(XSS, page)
+
+
+class ReviewHardeningTests(unittest.TestCase):
+    """Branch-review hardening: no credential, no invented value, the patch blob."""
+
+    def test_subject_scrubs_userinfo_from_an_unlinked_repo(self) -> None:
+        doc = {"repo": "https://tok:x@example.org/o/n.git", "sha": "d" * 40}
+        line = site._subject({"author": "OpenAI"}, doc)
+        self.assertNotIn("tok:x", line)
+        self.assertIn("https://example.org/o/n", line)
+        self.assertIn("at commit ddddddd</p>", line)
+
+    def test_subject_says_not_recorded_for_missing_repo_and_sha(self) -> None:
+        line = site._subject({"author": "OpenAI"}, {})
+        self.assertNotIn("None", line)
+        self.assertIn("in not recorded, at commit not recorded", line)
+        self.assertIn("OpenAI", line)
+
+    def test_trust_base_names_the_recorded_patch_blob(self) -> None:
+        doc = full_doc()
+        doc["inputs"] = {site.DUPSKIP_PATCH: "f" * 40}
+        trust = site._trust_html(doc, {})
+        self.assertIn(f"(blob {'f' * 40})", trust)
+        self.assertIn(f"<code>{site.DUPSKIP_PATCH}</code>", trust)
 
 
 class NoteTrustBaseTests(unittest.TestCase):

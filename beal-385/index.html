@@ -53,7 +53,9 @@
 <li>Machine: AMD Ryzen Threadripper 3960X 24-Core Processor, 48 threads, 48 usable</li>
 <li>Run time: 7 h 35 min</li>
 <li>Peak memory: 84.2 GiB</li>
-<li>Reproduce: clone math-proofs at <a href="https://github.com/brujack/math-proofs/tree/fe5642762a48ccfce55fd3df091ab1047c727f9d">fe56427</a>, then run <code>make audit FAMILY=beal-385</code>.</li>
+<li>Reproduce: clone math-proofs at <a href="https://github.com/brujack/math-proofs/tree/fe5642762a48ccfce55fd3df091ab1047c727f9d">fe56427</a>, build the source toolchains in this order: <code>make audit-toolchain TOOLCHAIN=leanprover/lean4:v4.33.0</code>, <code>make audit-toolchain TOOLCHAIN=leanprover/lean4:v4.34.1</code>, <code>make audit-toolchain TOOLCHAIN=leanprover/lean4:v4.36.0</code>; then run <code>make audit FAMILY=beal-385</code>.</li>
+<li>C15 to C17 check <code>leanprover/lean4:v4.34.1</code> and <code>leanprover/lean4:v4.36.0</code> against the manifest hashes pinned in <code>audits/tools.json</code>; <code>leanprover/lean4:v4.33.0</code> is built only as a prerequisite and has no pin. A manifest hashes the built files and the build container&#x27;s installed packages, so a toolchain built elsewhere may not match this repository&#x27;s pins: pin your own manifest hashes there before the run, or those three checks report error. What should then match this run is every check&#x27;s verdict and the export hashes.</li>
+<li><a href="https://github.com/brujack/math-proofs/blob/fe5642762a48ccfce55fd3df091ab1047c727f9d/docs/audits/beal-385/runs/20261219T065753Z/exports.sha256">export hashes</a></li>
 <li><a href="https://github.com/brujack/math-proofs/blob/fe5642762a48ccfce55fd3df091ab1047c727f9d/docs/audits/beal-385/runs/20261219T065753Z/results.json">raw results</a></li>
 </ul>
 <h3>20261219T065753Z: pass</h3><p>2026-12-19T06:57:53Z to 2026-12-19T14:32:26Z; AMD Ryzen Threadripper 3960X 24-Core Processor, 48 threads, 48 usable; total 26987.6 s</p>

@@ -1685,6 +1685,10 @@ class PlatformTests(unittest.TestCase):
         ):
             toolchain.check_platform(hangs)
 
+    def test_empty_output_is_refused_as_not_x86_64(self) -> None:
+        with self.assertRaisesRegex(toolchain.ToolchainError, "linux/amd64 only"):
+            toolchain.check_platform(lambda: (0, "\n"))
+
     def test_another_architecture_is_refused_naming_it(self) -> None:
         with self.assertRaisesRegex(
             toolchain.ToolchainError,

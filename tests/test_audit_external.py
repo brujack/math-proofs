@@ -7247,7 +7247,11 @@ class ResultsFileTests(RunnerCase):
                     "audits/tools.json",
                     str(ctx.exception),
                 )
-        tools = {**self._patch_tools(), "leanprover/lean4:v4.99.0": good}
+        tools = {
+            **self._patch_tools(),
+            "leanprover/lean4:v4.99.0": good,
+            "builder": {"source": {"lean_patch": 7}},
+        }
 
         def ok_json(repo: Path, rel: str) -> dict[str, Any]:
             return tools if rel == "audits/tools.json" else {}

@@ -3234,9 +3234,11 @@ class PatchedTextTests(unittest.TestCase):
         doc = source_note_doc()
         doc["inputs"]["audits/patches/lean4-two.patch"] = "f" * 40
         doc["inputs"]["audits/patches/lean4lean-dupskip.patch"] = "f" * 40
+        doc["inputs"]["audits/patches/lean4-notes.txt"] = "f" * 40
         reader = self.reader(patched_tools())
         reader.records = {}
         page = render_one(doc, reader=reader)[1]
+        self.assertNotIn("lean4-notes.txt", page)
         self.assertIn(
             f"<code>{READDIR_PATCH}</code> and "
             "<code>audits/patches/lean4-two.patch</code>",

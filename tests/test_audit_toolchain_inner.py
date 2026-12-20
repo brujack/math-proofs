@@ -566,7 +566,65 @@ class BuildTests(FakeToolCase):
     def test_a_crate_without_a_lock_checksum_is_refused(self) -> None:
         self.lock(("foo", "1.0.0", None))
         self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
-        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: ")
+        self.copy_refused(
+            "registry/cache/idx-1/foo-1.0.0.crate: no matching Cargo.lock checksum"
+        )
+
+    def outside_dir(self) -> Path:
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        return outside
+
+    def test_registry_as_a_plain_file_is_refused(self) -> None:
+        self.plant("registry")
+        self.copy_refused("registry: not a directory")
+
+    def test_registry_as_a_symlink_to_a_directory_is_refused(self) -> None:
+        self.cargo.mkdir(parents=True, exist_ok=True)
+        (self.cargo / "registry").symlink_to(self.outside_dir())
+        self.copy_refused("registry: not a directory")
+
+    def test_registry_index_as_a_symlink_to_a_directory_is_refused(self) -> None:
+        self.plant("registry/CACHEDIR.TAG")
+        (self.cargo / "registry" / "index").symlink_to(self.outside_dir())
+        self.copy_refused("registry/index: not allowed")
+
+    def test_registry_cache_as_a_symlink_to_a_directory_is_refused(self) -> None:
+        self.plant("registry/CACHEDIR.TAG")
+        (self.cargo / "registry" / "cache").symlink_to(self.outside_dir())
+        self.copy_refused("registry/cache: not allowed")
+
+    def test_registry_index_as_a_file_is_refused(self) -> None:
+        self.plant("registry/index")
+        self.copy_refused("registry/index: not allowed")
+
+    def test_a_fifo_named_as_a_pinned_crate_is_refused_without_blocking(self) -> None:
+        def blocked(_signum, _frame) -> None:
+            raise AssertionError("read_regular blocked on a FIFO")
+
+        previous = signal.signal(signal.SIGALRM, blocked)
+
+        def restore() -> None:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+        self.addCleanup(restore)
+        self.lock(("foo", "1.0.0", self.CRATE))
+        fifo = self.cargo / "registry/cache/idx-1/foo-1.0.0.crate"
+        fifo.parent.mkdir(parents=True)
+        os.mkfifo(fifo)
+        signal.alarm(10)
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: not a regular file")
+
+    def test_a_directory_named_as_a_pinned_crate_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        (self.cargo / "registry/cache/idx-1/foo-1.0.0.crate").mkdir(parents=True)
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: not a regular file")
+
+    def test_a_dangling_lock_file_symlink_is_refused(self) -> None:
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        (self.inp / "leangz" / "Cargo.lock").symlink_to(self.tmp / "missing.lock")
+        self.copy_refused("leangz/Cargo.lock: cannot read lock file")
 
     def test_a_symlinked_crate_is_refused(self) -> None:
         self.lock(("foo", "1.0.0", self.CRATE))
@@ -640,6 +698,14 @@ class BuildTests(FakeToolCase):
         with self.assertRaisesRegex(inner.StepError, "^copy_inputs: "):
             inner.copy_inputs(self.layout)
         self.assertEqual(list((self.work / "src" / "lean4").iterdir()), [])
+
+    def test_copy_inputs_refuses_a_dangling_symlink_at_the_destination(self) -> None:
+        (self.work / "src").mkdir(parents=True)
+        target = self.tmp / "dangling-target"
+        (self.work / "src" / "lean4").symlink_to(target)
+        with self.assertRaisesRegex(inner.StepError, "^copy_inputs: .* already exists"):
+            inner.copy_inputs(self.layout)
+        self.assertFalse(target.exists())
 
     def test_failing_step_names_itself_and_stops(self) -> None:
         with (
@@ -819,12 +885,13 @@ class BuildTests(FakeToolCase):
 
         def swap_after_check(step, argv, *args, **kwargs):
             out = original(step, argv, *args, **kwargs)
-            if argv[:3] == ["git", "apply", "--check"]:
+            if "--check" in argv:
                 (self.job_dir / "lean.patch").write_bytes(b"swapped\n")
             return out
 
         with mock.patch.object(inner, "run_bytes", swap_after_check):
             inner.build(job, self.layout)
+        self.assertEqual((self.job_dir / "lean.patch").read_bytes(), b"swapped\n")
         facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
         digests = [rec[0] for rec in self.apply_records()]
         self.assertEqual(len(digests), 2)

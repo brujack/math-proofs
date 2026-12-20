@@ -52,7 +52,7 @@
         "path": "audits/patches/lean4-readdir-sorted.patch",
         "sha256": "6f0e225d9a00bc0226de4939a965ad86e3e29f1a43cc0143f6dd619499af3f4c"
       },
-      "manifest_sha256": "0f7ff37b3c27464e3cb7cccf8e61342a214248c090f2a200e0ba4e896cb6e1e0",
+      "manifest_sha256": "31e0ef22c703024e101247a1d4a2d7a533c246eb29bf34a84ed558a6e0baac62",
       "targets": [],
       "externals": {
         "cadical": {
@@ -76,7 +76,7 @@
         "path": "audits/patches/lean4-readdir-sorted.patch",
         "sha256": "6f0e225d9a00bc0226de4939a965ad86e3e29f1a43cc0143f6dd619499af3f4c"
       },
-      "manifest_sha256": "f4140376bd19e1f181da13b714ac9e3e5c318097b4711feac56025b5d59dacfb",
+      "manifest_sha256": "7342e29ad5c58556d69b22966978757538470aa2d7cd67d9ec621d6223858f8d",
       "targets": [
         "leanchecker-paranoid",
         "nanoda",

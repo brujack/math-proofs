@@ -593,7 +593,10 @@ def provenance_problem(manifest: Manifest, pins: SourcePins) -> str | None:
     got = manifest.provenance["lean_patch_sha256"]
     want = pins.lean_patch.sha256 if pins.lean_patch else None
     if got != want:
-        return f"manifest lean_patch_sha256 {got} differs from audits/tools.json {want}"
+        return (
+            f"manifest lean_patch_sha256 {json.dumps(got)} differs from "
+            f"audits/tools.json {json.dumps(want)}"
+        )
     epoch = manifest.provenance.get("source_date_epoch")
     if not isinstance(epoch, int) or isinstance(epoch, bool):
         return "manifest source_date_epoch is missing or not an integer"

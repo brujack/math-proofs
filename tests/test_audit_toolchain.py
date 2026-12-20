@@ -417,6 +417,17 @@ def write_tree(tree: Path, files: dict[str, bytes], **provenance: Any) -> None:
     (tree / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
+V433_PATCH = b"a v4.33.0-only patch\n"
+V433_PATCH_SHA = hashlib.sha256(V433_PATCH).hexdigest()
+V433_PATCH_PATH = "audits/patches/v433.patch"
+
+
+def write_v433_tree(tree: Path, files: dict[str, bytes], **provenance: Any) -> None:
+    """A v4.33.0 tree as built with the fixture's V433 lean_patch (V436 has none)."""
+    provenance.setdefault("lean_patch_sha256", V433_PATCH_SHA)
+    write_tree(tree, files, **provenance)
+
+
 def tools_doc(toolchain: str) -> dict[str, Any]:
     ext = {
         "cadical": {
@@ -454,6 +465,11 @@ def tools_doc(toolchain: str) -> dict[str, Any]:
         doc[V433] = {"source": json.loads(json.dumps(entry["source"]))}
         doc[V433]["source"]["targets"] = []
         del doc[V433]["source"]["externals"]["nanoda"]
+        # only v4.33.0 is patched, so a check against v4.36.0's pins would be wrong
+        doc[V433]["source"]["lean_patch"] = {
+            "path": V433_PATCH_PATH,
+            "sha256": V433_PATCH_SHA,
+        }
     return doc
 
 
@@ -495,6 +511,9 @@ class HostCase(unittest.TestCase):
         self.remote("mimalloc", f"{MIMALLOC_SHA}\trefs/tags/v2\n")
 
     def write_tools(self, doc: dict[str, Any]) -> None:
+        patch = self.tmp / V433_PATCH_PATH
+        patch.parent.mkdir(parents=True, exist_ok=True)
+        patch.write_bytes(V433_PATCH)
         self.tools.write_text(json.dumps(doc), encoding="utf-8")
 
     def git_calls(self) -> list[str]:
@@ -631,6 +650,12 @@ class LeanPatchLoaderTests(unittest.TestCase):
         (self.repo / self.PATH).unlink()
         self.source_refused(self.with_patch(), "lean_patch", self.PATH)
 
+    def test_symlinked_patch_is_refused(self) -> None:
+        real = self.repo / "audits" / "patches" / "real.patch"
+        (self.repo / self.PATH).rename(real)
+        (self.repo / self.PATH).symlink_to(real)
+        self.source_refused(self.with_patch(), "lean_patch", self.PATH)
+
     def test_changed_file_is_refused(self) -> None:
         (self.repo / self.PATH).write_bytes(b"other\n")
         self.source_refused(
@@ -675,7 +700,7 @@ class ProvenanceProblemTests(unittest.TestCase):
         manifest = _manifest(lean_patch_sha256="3" * 64, source_date_epoch=1)
         self.assertEqual(
             toolchain.provenance_problem(manifest, _pins("2" * 64)),
-            f"manifest lean_patch_sha256 {'3' * 64} differs from audits/tools.json {'2' * 64}",
+            f'manifest lean_patch_sha256 "{"3" * 64}" differs from audits/tools.json "{"2" * 64}"',
         )
 
     def test_patch_pinned_but_manifest_null_is_refused(self) -> None:
@@ -688,7 +713,7 @@ class ProvenanceProblemTests(unittest.TestCase):
     def test_manifest_patch_with_no_pin_is_refused(self) -> None:
         manifest = _manifest(lean_patch_sha256="3" * 64, source_date_epoch=1)
         self.assertIn(
-            "differs from audits/tools.json None",
+            "differs from audits/tools.json null",
             toolchain.provenance_problem(manifest, _pins(None)) or "",
         )
 
@@ -748,8 +773,15 @@ class PinReasonProvenanceTests(HostCase):
 
     def test_a_different_patch_hash_is_refused(self) -> None:
         reason = self.pinned_reason(lean_patch_sha256="4" * 64)
-        self.assertIn(f"manifest lean_patch_sha256 {'4' * 64} differs", reason or "")
-        self.assertIn(f"make audit-toolchain TOOLCHAIN={V434}", reason or "")
+        self.assertIn(f'manifest lean_patch_sha256 "{"4" * 64}" differs', reason or "")
+        self.assertTrue(
+            (reason or "").endswith(
+                "; audits/tools.json lean_patch changed without re-pinning "
+                "source.manifest_sha256: rebuild with make audit-toolchain "
+                f"TOOLCHAIN={V434} and re-pin"
+            ),
+            reason,
+        )
 
     def test_a_bad_epoch_is_refused(self) -> None:
         reason = self.pinned_reason(source_date_epoch="0")
@@ -825,7 +857,7 @@ class PreflightTests(HostCase):
 
     def test_v436_with_clean_v433_tree(self) -> None:
         tree = toolchain.tree_dir(self.cache, V433)
-        write_tree(tree, {"prefix/bin/lean": b"lean", "prefix/lib/x": b"x"})
+        write_v433_tree(tree, {"prefix/bin/lean": b"lean", "prefix/lib/x": b"x"})
         plan = self.plan(V436)
         self.assertEqual(plan.v4330_root, tree / "prefix")
         self.assertEqual(
@@ -835,7 +867,7 @@ class PreflightTests(HostCase):
 
     def test_v436_with_changed_v433_tree_refused_with_remedy(self) -> None:
         tree = toolchain.tree_dir(self.cache, V433)
-        write_tree(tree, {"prefix/bin/lean": b"lean"})
+        write_v433_tree(tree, {"prefix/bin/lean": b"lean"})
         (tree / "prefix/bin/lean").write_bytes(b"leaN")
         self.write_tools(tools_doc(V436))
         self.tags_ok()
@@ -846,7 +878,7 @@ class PreflightTests(HostCase):
         self,
     ) -> None:
         tree = toolchain.tree_dir(self.cache, V433)
-        write_tree(tree, {"prefix/bin/lean": b"lean"})
+        write_v433_tree(tree, {"prefix/bin/lean": b"lean"})
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         del doc["lean_patch_sha256"]
         (tree / "MANIFEST.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -855,19 +887,37 @@ class PreflightTests(HostCase):
         self.refused(V436, "manifest has no lean_patch_sha256")
         self.refused(V436, f"make audit-toolchain TOOLCHAIN={V433}")
 
-    def test_v436_with_v433_tree_of_another_patch_refused_with_remedy(self) -> None:
+    def test_v436_accepts_the_v433_trees_own_patch_hash(self) -> None:
+        tree = toolchain.tree_dir(self.cache, V433)
+        write_tree(tree, {"prefix/bin/lean": b"lean"}, lean_patch_sha256=V433_PATCH_SHA)
+        self.assertEqual(self.plan(V436).v4330_root, tree / "prefix")
+
+    def test_v436_refuses_a_v433_tree_built_without_the_v433_patch(self) -> None:
         write_tree(
+            toolchain.tree_dir(self.cache, V433),
+            {"prefix/bin/lean": b"lean"},
+            lean_patch_sha256=None,
+        )
+        self.write_tools(tools_doc(V436))
+        self.tags_ok()
+        self.refused(
+            V436, f"differs from audits/tools.json {json.dumps(V433_PATCH_SHA)}"
+        )
+        self.refused(V436, f"make audit-toolchain TOOLCHAIN={V433}")
+
+    def test_v436_with_v433_tree_of_another_patch_refused_with_remedy(self) -> None:
+        write_v433_tree(
             toolchain.tree_dir(self.cache, V433),
             {"prefix/bin/lean": b"lean"},
             lean_patch_sha256="4" * 64,
         )
         self.write_tools(tools_doc(V436))
         self.tags_ok()
-        self.refused(V436, f"manifest lean_patch_sha256 {'4' * 64} differs")
+        self.refused(V436, f'manifest lean_patch_sha256 "{"4" * 64}" differs')
         self.refused(V436, f"make audit-toolchain TOOLCHAIN={V433}")
 
     def test_v436_with_v433_tree_of_a_bad_epoch_refused(self) -> None:
-        write_tree(
+        write_v433_tree(
             toolchain.tree_dir(self.cache, V433),
             {"prefix/bin/lean": b"lean"},
             source_date_epoch=True,
@@ -877,7 +927,7 @@ class PreflightTests(HostCase):
         self.refused(V436, "manifest source_date_epoch is missing or not an integer")
 
     def test_v436_tree_without_bin_refused(self) -> None:
-        write_tree(toolchain.tree_dir(self.cache, V433), {"prefix/lib/x": b"x"})
+        write_v433_tree(toolchain.tree_dir(self.cache, V433), {"prefix/lib/x": b"x"})
         self.write_tools(tools_doc(V436))
         self.tags_ok()
         self.refused(V436, "has no bin/")
@@ -1593,7 +1643,7 @@ class CheckFactsTests(HostCase):
     def make_v433_tree(self) -> None:
         tree = toolchain.tree_dir(self.cache, V433)
         (tree / "prefix/bin").mkdir(parents=True)
-        write_tree(tree, {"prefix/bin/lean": b"x"})
+        write_v433_tree(tree, {"prefix/bin/lean": b"x"})
 
     def test_external_at_another_commit_names_it_and_both_values(self) -> None:
         plan = self.plan()
@@ -1727,7 +1777,7 @@ class WriteManifestTests(HostCase):
         (self.cache / "audit-tools").mkdir(exist_ok=True)
         tree433 = toolchain.tree_dir(self.cache, V433)
         (tree433 / "prefix/bin").mkdir(parents=True)
-        write_tree(tree433, {"prefix/bin/lean": b"x"})
+        write_v433_tree(tree433, {"prefix/bin/lean": b"x"})
         plan, doc, _ = self.written(V436)
         self.assertEqual(doc["commits"]["con-leche"], plan.builder.con_leche.commit)
         self.assertEqual(doc["commits"]["nanoda"], "f" * 40)
@@ -1799,7 +1849,7 @@ class WriteManifestTests(HostCase):
         (self.cache / "audit-tools").mkdir(exist_ok=True)
         tree433 = toolchain.tree_dir(self.cache, V433)
         (tree433 / "prefix/bin").mkdir(parents=True)
-        write_tree(tree433, {"prefix/bin/lean": b"x"})
+        write_v433_tree(tree433, {"prefix/bin/lean": b"x"})
         verified = hashlib.sha256((tree433 / "MANIFEST.json").read_bytes()).hexdigest()
         plan = self.plan(V436)
         self.assertEqual(plan.v4330_manifest_sha256, verified)
@@ -1815,7 +1865,7 @@ class WriteManifestTests(HostCase):
         (self.cache / "audit-tools").mkdir(exist_ok=True)
         tree433 = toolchain.tree_dir(self.cache, V433)
         (tree433 / "prefix/bin").mkdir(parents=True)
-        write_tree(tree433, {"prefix/bin/lean": b"x"})
+        write_v433_tree(tree433, {"prefix/bin/lean": b"x"})
         genuine = (tree433 / "MANIFEST.json").read_bytes()
         reads: list[Path] = []
         original = toolchain._manifest_bytes

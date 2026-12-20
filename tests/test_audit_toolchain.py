@@ -79,6 +79,23 @@ class ElanNameTests(unittest.TestCase):
 
 
 class RealToolsTests(unittest.TestCase):
+    def test_every_source_toolchain_in_the_real_tools_json_loads(self) -> None:
+        data = json.loads(TOOLS.read_text(encoding="utf-8"))
+        names = [
+            key
+            for key, entry in data.items()
+            if key.startswith("leanprover/lean4:")
+            and isinstance(entry, dict)
+            and "source" in entry
+        ]
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(toolchain=name):
+                pins = toolchain.load_source_pins(TOOLS, name)
+                self.assertEqual(
+                    pins.lean_patch is not None, "lean_patch" in data[name]["source"]
+                )
+
     def test_v433_pins(self) -> None:
         pins = toolchain.load_source_pins(TOOLS, V433)
         self.assertEqual(pins.url, "https://github.com/leanprover/lean4")

@@ -4717,6 +4717,21 @@ def _fetch_origin(repo: Path) -> None:
         raise RecordRefused(f"git fetch origin master failed: {tail}")
 
 
+def _refuse_malformed_lean_patches(tools: dict[str, Any]) -> None:
+    """A `lean_patch` key without an object holding a string `path` cannot be attested."""
+    for key, entry in tools.items():
+        if not key.startswith("leanprover/lean4:") or not isinstance(entry, dict):
+            continue
+        source = entry.get("source")
+        if not isinstance(source, dict) or "lean_patch" not in source:
+            continue
+        patch = source["lean_patch"]
+        if not isinstance(patch, dict) or not isinstance(patch.get("path"), str):
+            raise RecordRefused(
+                f"{key}: source.lean_patch has no path in audits/tools.json"
+            )
+
+
 def _tool_patches(tools: dict[str, Any], toolchain: object) -> list[str]:
     pins = tools.get(toolchain) if isinstance(toolchain, str) else None
     if not isinstance(pins, dict):
@@ -4739,6 +4754,7 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
             required.append(cmp["targets"])
     tools = _origin_json(repo, "audits/tools.json")
     required += _tool_patches(tools, doc.get("toolchain"))
+    _refuse_malformed_lean_patches(tools)
     required += _lean_patches(tools)
     return list(dict.fromkeys(required))
 

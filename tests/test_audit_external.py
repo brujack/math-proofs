@@ -7203,6 +7203,59 @@ class ResultsFileTests(RunnerCase):
         self.assertEqual(audit_external._lean_patches(tools), ["a.patch", "b.patch"])
         self.assertEqual(audit_external._lean_patches({}), [])
 
+    def test_both_lean_patches_copies_agree(self) -> None:
+        def src(path: object) -> dict[str, Any]:
+            return {"source": {"lean_patch": {"path": path}}}
+
+        tools = {
+            "leanprover/lean4:v4.33.0": src("a.patch"),
+            "leanprover/lean4:v4.34.0": src("b.patch"),
+            "leanprover/lean4:v4.35.0": src("a.patch"),
+            "leanprover/lean4:v4.36.0": src("c.patch"),
+            "other": src("d.patch"),
+            "leanprover/lean4:v4.37.0": "odd",
+            "leanprover/lean4:v4.38.0": {"source": "odd"},
+            "leanprover/lean4:v4.39.0": {"source": {"lean_patch": "odd"}},
+            "leanprover/lean4:v4.40.0": src(7),
+        }
+        got = audit_external._lean_patches(tools)
+        self.assertEqual(got, ["a.patch", "b.patch", "c.patch"])
+        self.assertEqual(render_audit_site._lean_patches(tools), got)
+
+    def test_record_refuses_a_malformed_lean_patch(self) -> None:
+        good = {"source": {"lean_patch": {"path": "audits/patches/a.patch"}}}
+        bad_cases = (
+            {"source": {"lean_patch": {"path": 7}}},
+            {"source": {"lean_patch": []}},
+            {"source": {"lean_patch": {}}},
+        )
+        doc = {"family": "f", "toolchain": "leanprover/lean4:v4.34.1"}
+        for bad in bad_cases:
+            with self.subTest(bad=bad):
+                tools = {**self._patch_tools(), "leanprover/lean4:v4.99.0": bad}
+
+                def origin_json(repo: Path, rel: str, t: Any = tools) -> dict[str, Any]:
+                    return t if rel == "audits/tools.json" else {}
+
+                with (
+                    mock.patch.object(audit_external, "_origin_json", origin_json),
+                    self.assertRaises(audit_external.RecordRefused) as ctx,
+                ):
+                    audit_external._required_inputs(doc, REPO_ROOT)
+                self.assertIn(
+                    "leanprover/lean4:v4.99.0: source.lean_patch has no path in "
+                    "audits/tools.json",
+                    str(ctx.exception),
+                )
+        tools = {**self._patch_tools(), "leanprover/lean4:v4.99.0": good}
+
+        def ok_json(repo: Path, rel: str) -> dict[str, Any]:
+            return tools if rel == "audits/tools.json" else {}
+
+        with mock.patch.object(audit_external, "_origin_json", ok_json):
+            found = audit_external._required_inputs(doc, REPO_ROOT)
+        self.assertIn("audits/patches/a.patch", found)
+
     def _patch_tools(self) -> dict[str, Any]:
         def src(path: str) -> dict[str, Any]:
             return {"source": {"lean_patch": {"path": path, "sha256": "0" * 64}}}

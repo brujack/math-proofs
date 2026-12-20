@@ -1,7 +1,8 @@
 # Byte-Reproducible Source Toolchains — Design
 
 **Date:** 2026-12-20
-**Status:** Draft r5 (external review round 1), for operator review
+**Status:** Approved
+- **Approved:** 2026-12-20, operator: "Approved" (spec r5 and the external-review dispositions)
 **Decision record:** ADR-0008 (proof claims are measured, not asserted), determinism piece 1
 **Builds on:** `docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md` (R1 to R18)
 

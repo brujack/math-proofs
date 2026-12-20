@@ -27,6 +27,10 @@ The spec is `docs/superpowers/specs/2026-12-16-external-proof-audit-design.md` (
 - Each audit costs several hours of CPU and about 12 GB of disk; runs live under `~/.cache/math-proofs/audit/runs/` and `make audit-prune` keeps the newest three per family.
 - The audit never runs in CI; its unit tests do, with fake tools, plus one real-bwrap S0 test.
 
+## Amendments
+
+- **2026-12-20, patched, reproducible source toolchains.** The source-built trees are no longer "unstamped stage-1 builds of the pinned commit" with the trusted base above. Each source toolchain carries one local runtime patch, `audits/patches/lean4-readdir-sorted.patch` (sorted `readDir`, so Lake's archives do not depend on the filesystem), its build stamps are fixed to the pinned Lean commit's time, and the trusted base adds the pinned `leantar` (leangz), `con-leche` and `lean4export` sources, which run with write access to the source tree and the install prefix. The networked fetch run writes only a cargo cache, whose `.crate` files the build verifies against the pinned `Cargo.lock` checksums. The trees are byte-identical across machines (measured on two hosts, ADR-0008). Spec `docs/superpowers/specs/2026-12-20-reproducible-source-toolchains-design.md` (R5, R10, R13, R15) has the detail; the audit site's trust text for a patched run says the same.
+
 ## Related
 
 - ADR-0004 (proof-integrity gate), ADR-0005 (statement-fidelity gate), ADR-0006 (Lean worker sandbox).

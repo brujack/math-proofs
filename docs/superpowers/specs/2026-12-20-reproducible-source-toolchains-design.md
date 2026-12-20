@@ -29,6 +29,8 @@ These experiment hashes prove the method, not the pins: the implementation adds 
 
 ## Design
 
+> **Superseded in part by the Amendments below.** Item 2's patch staging into `work/rw` and path-based `git apply`, item 6's trusted list, and the closing paragraph's three mounts describe the r5 design. As built: the patch is host-written to `work/job` and mounted read-only at `/job` (R5), applied from stdin with `--whitespace=nowarn`; the networked fetch run writes only `work/cargo` and the build copies only verified crates (R13); and the patched trust text also names the leantar, con-leche and lean4export sources (R15).
+
 Scope: linux/amd64 hosts only (operator, 2026-12-20). The reproduction promise, the pins and the site's wording cover linux/amd64; other architectures are refused with a remedy, not offered a different hash.
 
 1. **Platform.** The Dockerfile's `FROM` pins the linux/amd64 manifest digest `ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c`, the amd64 child of the index `a8417def…` (same layers, so `packages_sha256` is unchanged and only `dockerfile_sha256` moves). `make audit-toolchain` refuses before cloning when the Docker daemon cannot be reached or its architecture (`docker info --format '{{.Architecture}}'`) is not `x86_64`; the daemon, not the host Python's `uname -m`, decides, because Rosetta reports `x86_64` on arm64.

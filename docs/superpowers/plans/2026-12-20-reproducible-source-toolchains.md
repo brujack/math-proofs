@@ -76,6 +76,8 @@ depends_on: []
 
 ### Task 2: Host side: platform check, patch staging, epoch, jobs, manifest fields
 
+> (Annotated in Phase 3.) Superseded in part by the spec's amendments: the refusal messages carry no `audit-toolchain:` prefix (amended R2), and the patch is staged in `work/job/lean.patch` and mounted read-only at `/job` (amended R5, R13), not `work/rw/lean.patch`; Task 3's path-based `git apply` became stdin with `--whitespace=nowarn`.
+
 ```yaml-task
 id: 2
 description: Refuse a non-x86_64 or unreachable Docker daemon, stage the verified patch, pass SOURCE_DATE_EPOCH, take --jobs and log it, and write the two provenance keys

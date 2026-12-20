@@ -123,6 +123,7 @@ Master status index for all specs and implementation plans in this directory.
 | P3       | R11 over-claims on partly patched runs | R11 shows "must reproduce" when any source toolchain carries `lean_patch`, so a run mixing patched and unpatched pins claims it for the unpatched ones too. Unreachable until a pin drops the patch (spec V7). |
 | P3       | a run reads `audits/tools.json` several times | `load_tools` at start, C15 to C17 and `_inputs` each read it again, so the patch list, the pins used and the recorded blob are not provably the same bytes. Recording refuses any disagreement with master; reading once and hashing those bytes would close it. |
 | P3       | `git apply` reads the Lean clone's `.git/config` | The patch is applied inside the clone whose config the networked fetch step can write (for example `apply.whitespace`). The manifest pin would catch any drift; running `git apply` with a clean config would remove the input. |
+| P3       | audit-toolchain test gaps left by Phase 3 | test-quality review (2026-12-20) advisories: no test shows `run_bytes` honours its `env` argument (both callers pass clean_env plus `CARGO_HOME`, which `git apply` ignores, so it is equivalent today); the FIFO tests' SIGALRM guard works only on the main thread; the dangling-lock test does not tell the OSError path from the ValueError path (shared message); `copy_refused` checks only the message, not that nothing reached `work/cargo` before a refusal. |
 
 ## Adding a new entry
 

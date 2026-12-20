@@ -21,6 +21,8 @@ from typing import Any, BinaryIO
 
 HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+PATCH_PATH = re.compile(r"audits/patches/[A-Za-z0-9._-]+\.patch", re.ASCII)
+PROVENANCE_KEYS = ("lean_patch_sha256", "source_date_epoch")
 HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 IMAGE = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}", re.ASCII)
@@ -63,12 +65,19 @@ class External:
 
 
 @dataclass(frozen=True)
+class LeanPatch:
+    path: str
+    sha256: str
+
+
+@dataclass(frozen=True)
 class SourcePins:
     url: str
     commit: str
     targets: tuple[str, ...]
     externals: dict[str, External]
     manifest_sha256: str | None
+    lean_patch: LeanPatch | None = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +182,24 @@ def _named(obj: dict[str, Any], loc: str) -> dict[str, Any]:
     return obj
 
 
+def _lean_patch(raw: Any, tools_path: Path, loc: str) -> LeanPatch:
+    """Validate `source.lean_patch` and check the file it names hashes to its pin."""
+    where = f"{loc}lean_patch: "
+    obj = _object(raw, where)
+    _keys(obj, ("path", "sha256"), (), where)
+    rel = _text(obj, "path", PATCH_PATH, "a path under audits/patches/", where)
+    digest = _text(obj, "sha256", HEX64, "64 lowercase hex characters", where)
+    try:
+        found = hash_regular(tools_path.parent.parent / rel)
+    except OSError as exc:
+        raise ToolchainError(f"{where}{rel} cannot be read: {exc}") from exc
+    if found != digest:
+        raise ToolchainError(
+            f"{where}sha256 differs from {rel}: the file hashes to {found}, pinned {digest}"
+        )
+    return LeanPatch(path=rel, sha256=digest)
+
+
 def load_source_pins(path: Path, toolchain: str) -> SourcePins:
     """Return the validated `source` pins of one toolchain (R1)."""
     entry = _read(path).get(toolchain)
@@ -180,7 +207,12 @@ def load_source_pins(path: Path, toolchain: str) -> SourcePins:
         raise ToolchainError(f"{TOOLS_FILE}: {toolchain}: source is missing")
     loc = f"{TOOLS_FILE}: {toolchain}: source."
     source = _object(entry.get("source"), loc)
-    _keys(source, ("url", "commit", "targets", "externals"), ("manifest_sha256",), loc)
+    _keys(
+        source,
+        ("url", "commit", "targets", "externals"),
+        ("manifest_sha256", "lean_patch"),
+        loc,
+    )
     raw_externals = source["externals"]
     if not isinstance(raw_externals, dict):
         raise ToolchainError(f"{loc}externals must be an object")
@@ -189,6 +221,9 @@ def load_source_pins(path: Path, toolchain: str) -> SourcePins:
         manifest = _text(
             source, "manifest_sha256", HEX64, "64 lowercase hex characters", loc
         )
+    patch = (
+        _lean_patch(source["lean_patch"], path, loc) if "lean_patch" in source else None
+    )
     return SourcePins(
         url=_text(source, "url", HTTPS_URL, "an https:// URL", loc),
         commit=_text(source, "commit", HEX40, "40 lowercase hex characters", loc),
@@ -198,6 +233,7 @@ def load_source_pins(path: Path, toolchain: str) -> SourcePins:
             for name, raw in _named(raw_externals, f"{loc}externals").items()
         },
         manifest_sha256=manifest,
+        lean_patch=patch,
     )
 
 
@@ -328,6 +364,7 @@ class Manifest:
     files: dict[str, str]
     links: dict[str, str] = field(default_factory=dict)
     commits: dict[str, str] = field(default_factory=dict)
+    provenance: dict[str, Any] = field(default_factory=dict)
 
 
 def _relative(value: Any) -> bool:
@@ -397,6 +434,7 @@ def _load_manifest(tree: Path) -> tuple[Manifest, str]:
         files=dict(files),
         links=links,
         commits=dict(commits) if isinstance(commits, dict) else {},
+        provenance={k: raw[k] for k in PROVENANCE_KEYS if k in raw},
     )
     return manifest, hashlib.sha256(data).hexdigest()
 
@@ -548,7 +586,21 @@ def verify_tree(tree: Path) -> str | None:
     return verify(tree).problem
 
 
-def _require_v433_tree(cache_root: Path) -> tuple[Path, str]:
+def provenance_problem(manifest: Manifest, pins: SourcePins) -> str | None:
+    """Why a manifest's recorded provenance does not match its toolchain's pins (R7), or None."""
+    if "lean_patch_sha256" not in manifest.provenance:
+        return "manifest has no lean_patch_sha256"
+    got = manifest.provenance["lean_patch_sha256"]
+    want = pins.lean_patch.sha256 if pins.lean_patch else None
+    if got != want:
+        return f"manifest lean_patch_sha256 {got} differs from audits/tools.json {want}"
+    epoch = manifest.provenance.get("source_date_epoch")
+    if not isinstance(epoch, int) or isinstance(epoch, bool):
+        return "manifest source_date_epoch is missing or not an integer"
+    return None
+
+
+def _require_v433_tree(cache_root: Path, tools_path: Path) -> tuple[Path, str]:
     tree = tree_dir(cache_root, V433)
     remedy = f"run make audit-toolchain TOOLCHAIN={V433}"
     if not tree.is_dir():
@@ -560,6 +612,9 @@ def _require_v433_tree(cache_root: Path) -> tuple[Path, str]:
         )
     if checked.manifest is None or checked.manifest_sha256 is None:
         raise ToolchainError(f"{V433}: no manifest was read; {remedy}")
+    problem = provenance_problem(checked.manifest, load_source_pins(tools_path, V433))
+    if problem is not None:
+        raise ToolchainError(f"{V433}: {problem}; {remedy}")
     root = tree / checked.manifest.root
     if not (root / "bin").is_dir():
         raise ToolchainError(f"{V433}: {root} has no bin/; {remedy}")
@@ -585,7 +640,11 @@ def preflight(
     _check_tags(pins, runner)
     dockerfile = tools_path.parent / "toolchain" / "Dockerfile"
     _check_dockerfile(dockerfile, builder)
-    v4330 = _require_v433_tree(cache_root) if version == CON_LECHE_VERSION else None
+    v4330 = (
+        _require_v433_tree(cache_root, tools_path)
+        if version == CON_LECHE_VERSION
+        else None
+    )
     return Plan(
         toolchain=toolchain,
         version=version,

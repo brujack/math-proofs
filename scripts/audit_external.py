@@ -2342,7 +2342,8 @@ def _pin_reason(
     if checked.problem is not None:
         return _source_reason(toolchain, checked.problem), None
     try:
-        pinned = audit_toolchain.load_source_pins(tools, toolchain).manifest_sha256
+        pins = audit_toolchain.load_source_pins(tools, toolchain)
+        pinned = pins.manifest_sha256
         expected = audit_toolchain.expected_commits(tools, toolchain)
     except audit_toolchain.ToolchainError as exc:
         return _source_reason(toolchain, str(exc)), None
@@ -2358,6 +2359,9 @@ def _pin_reason(
         )
         what = f"manifest commits differ from audits/tools.json at {bad}"
         return _source_reason(toolchain, what), None
+    problem = audit_toolchain.provenance_problem(checked.manifest, pins)
+    if problem is not None:
+        return _source_reason(toolchain, problem), None
     return None, (tree / checked.manifest.root, checked.manifest_sha256)
 
 

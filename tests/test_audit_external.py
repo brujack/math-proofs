@@ -9460,7 +9460,7 @@ class MakeTargetTests(unittest.TestCase):
             and id(node) not in qualified
         ]
         self.assertEqual(bare, [])
-        # R10's attestation reads the pins and re-hashes the installed trees; it never
+        # R10's attestation reads the pins, re-hashes the installed trees and compares their provenance (R7); it never
         # reaches the build (preflight, clone_all, the docker argv builders, install).
         allowed = {
             "GLIBC",
@@ -9472,6 +9472,7 @@ class MakeTargetTests(unittest.TestCase):
             "expected_commits",
             "file_sha256",
             "load_source_pins",
+            "provenance_problem",
             "read_json_object",
             "tree_dir",
             "verify",

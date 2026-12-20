@@ -1,5 +1,7 @@
 # Reproducible Source Toolchains Implementation Plan
 
+> **Status: DONE** (#33)
+
 spec: docs/superpowers/specs/2026-12-20-reproducible-source-toolchains-design.md
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

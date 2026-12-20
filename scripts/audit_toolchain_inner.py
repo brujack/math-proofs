@@ -291,25 +291,39 @@ def copy_crates(source: Path, dest: Path, layout: Layout) -> None:
             write_bytes(dest / registry.name / crate.name, body)
 
 
+# Cargo's own state, written by a real `cargo fetch`; the build re-creates it, so it is
+# neither copied nor refused. Everything else not on the allow-list is refused.
+CARGO_STATE_TOP = frozenset(
+    {".global-cache", ".package-cache", ".package-cache-mutate"}
+)
+CARGO_STATE_REGISTRY = frozenset({"CACHEDIR.TAG", "src"})
+
+
 def copy_cargo_cache(layout: Layout) -> None:
     """Copy only verified registry data into the build's CARGO_HOME (R13).
 
     Allowed: `registry/index` (directories and regular files) and `registry/cache/*/*.crate`
-    regular files whose sha256 equals a pinned Cargo.lock checksum. Anything else under /cargo
-    (`registry/src`, `git`, `config.toml`, a symlink) is refused, so nothing the networked fetch
-    run could have planted reaches the offline build.
+    regular files whose sha256 equals a pinned Cargo.lock checksum. Cargo's own state
+    (`.global-cache`, `.package-cache`, `.package-cache-mutate`, `registry/CACHEDIR.TAG`,
+    `registry/src`) is skipped: cargo re-creates it and re-extracts sources from the verified
+    crates. Anything else (`git`, `config.toml`, a symlink) is refused, so nothing the
+    networked fetch run could have planted reaches the offline build.
     """
     home = layout.work / "cargo"
     home.mkdir(parents=True, exist_ok=True)
     if not layout.cargo.is_dir():
         return
     for entry in sorted(os.scandir(layout.cargo), key=lambda e: e.name):
+        if entry.name in CARGO_STATE_TOP:
+            continue
         if entry.name != "registry":
             raise StepError(f"cargo_cache: {entry.name}: not allowed")
         if not stat.S_ISDIR(entry.stat(follow_symlinks=False).st_mode):
             raise StepError("cargo_cache: registry: not a directory")
         for part in sorted(os.scandir(entry.path), key=lambda e: e.name):
             rel = f"registry/{part.name}"
+            if part.name in CARGO_STATE_REGISTRY:
+                continue
             if part.name not in ("index", "cache") or not stat.S_ISDIR(
                 part.stat(follow_symlinks=False).st_mode
             ):

@@ -506,9 +506,44 @@ class BuildTests(FakeToolCase):
         )
         self.assertTrue((home / "registry/index/empty").is_dir())
 
-    def test_a_planted_registry_src_tree_is_refused(self) -> None:
+    def test_a_planted_registry_src_tree_is_skipped_not_copied(self) -> None:
         self.plant("registry/src/idx-1/foo-1.0.0/build.rs")
-        self.copy_refused("registry/src: ")
+        inner.copy_cargo_cache(self.layout)
+        self.assertFalse((self.work / "cargo" / "registry" / "src").exists())
+
+    def test_a_tampered_crate_still_refuses_beside_a_skipped_src(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        self.plant("registry/src/idx-1/foo-1.0.0/build.rs")
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", b"tampered")
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: sha256 ")
+
+    def test_a_real_cargo_fetch_layout_copies_only_index_and_verified_crates(
+        self,
+    ) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        self.plant(".global-cache", b"\xff garbage, not sqlite")
+        self.plant(".package-cache", b"")
+        self.plant(".package-cache-mutate", b"")
+        self.plant(
+            "registry/CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55\n"
+        )
+        self.plant("registry/src/idx-1/foo-1.0.0/build.rs", b"planted")
+        self.plant("registry/index/idx-1/config.json", b"{}")
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        inner.copy_cargo_cache(self.layout)
+        home = self.work / "cargo"
+        found = sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file())
+        self.assertEqual(
+            found,
+            [
+                "registry/cache/idx-1/foo-1.0.0.crate",
+                "registry/index/idx-1/config.json",
+            ],
+        )
+        self.assertEqual(sorted(p.name for p in home.iterdir()), ["registry"])
+        self.assertEqual(
+            sorted(p.name for p in (home / "registry").iterdir()), ["cache", "index"]
+        )
 
     def test_a_git_directory_is_refused(self) -> None:
         self.plant("git/db/x")

@@ -647,8 +647,8 @@ class PinsAndRecordTests(unittest.TestCase):
         self.assertEqual(
             pins,
             {
-                V434: "436ad48d885a8fb1f394110413551c5569111859b2705196b0a67b8e71af6e0e",
-                V436: "480ba5712c0fe71e6245b65c2977a244303cf02908bfd4cec9e9016eb49c3026",
+                V434: "0f7ff37b3c27464e3cb7cccf8e61342a214248c090f2a200e0ba4e896cb6e1e0",
+                V436: "f4140376bd19e1f181da13b714ac9e3e5c318097b4711feac56025b5d59dacfb",
             },
         )
 

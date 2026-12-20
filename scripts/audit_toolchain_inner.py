@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ FETCH_FOR_CON_RON = ("nanoda", "con-ron")
 TAIL_LINES = 20
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 NOT_DYNAMIC = ("not a dynamic executable", "statically linked")
+LEAN_PATCH_PATH = "/work/lean.patch"
 CON_LECHE_VERSION = "4.36.0"
 LEAN4EXPORT_VERSION = "4.34.1"
 
@@ -92,10 +94,8 @@ def load_job(path: Path) -> Job:
         if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1:
             raise StepError("job: jobs must be a positive integer")
         lean_patch = raw["lean_patch"]
-        if lean_patch is not None and (
-            not isinstance(lean_patch, str) or not lean_patch
-        ):
-            raise StepError("job: lean_patch must be a non-empty string or null")
+        if lean_patch is not None and lean_patch != LEAN_PATCH_PATH:
+            raise StepError(f"job: lean_patch must be null or {LEAN_PATCH_PATH}")
         return Job(
             toolchain=str(raw["toolchain"]),
             version=str(raw["version"]),
@@ -125,28 +125,47 @@ def run(
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
     capture: bool = False,
+    stdin_bytes: bytes | None = None,
 ) -> str:
     """Run argv (no shell) and return stdout, which is stdout and stderr merged when captured.
 
+    `stdin_bytes`, when given, is fed to the program's stdin and the output is decoded here
+    (errors replaced); otherwise stdin is /dev/null.
+
     A non-zero exit is a StepError naming the step; so is a program that cannot start.
     """
+    out_pipe = subprocess.PIPE if capture else None
+    err_pipe = subprocess.STDOUT if capture else None
     try:
-        done = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=env if env is not None else clean_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.STDOUT if capture else None,
-            text=True,
-            check=False,
-        )
+        if stdin_bytes is None:
+            text_done = subprocess.run(
+                argv,
+                cwd=cwd,
+                env=env if env is not None else clean_env(),
+                stdin=subprocess.DEVNULL,
+                text=True,
+                check=False,
+                stdout=out_pipe,
+                stderr=err_pipe,
+            )
+            code, output = text_done.returncode, text_done.stdout or ""
+        else:
+            byte_done = subprocess.run(
+                argv,
+                cwd=cwd,
+                env=env if env is not None else clean_env(),
+                input=stdin_bytes,
+                check=False,
+                stdout=out_pipe,
+                stderr=err_pipe,
+            )
+            code = byte_done.returncode
+            output = (byte_done.stdout or b"").decode("utf-8", errors="replace")
     except OSError as exc:
         raise StepError(f"{step}: cannot run {argv[0]}: {exc}") from exc
-    output = done.stdout or ""
-    if done.returncode != 0:
+    if code != 0:
         detail = f"\n{tail(output)}" if capture and output.strip() else ""
-        raise StepError(f"{step}: exited {done.returncode}{detail}")
+        raise StepError(f"{step}: exited {code}{detail}")
     return output
 
 
@@ -179,33 +198,48 @@ def copy_inputs(layout: Layout) -> None:
             run("copy_inputs", ["cp", "-a", str(clone), str(layout.src / clone.name)])
 
 
+def read_patch(path: Path) -> bytes:
+    """Read the patch once: a regular file, not a symbolic link, never a FIFO that blocks."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise StepError(f"lean_patch: cannot read {path}: {exc.strerror}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise StepError(f"lean_patch: {path} is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
+
+
 def apply_lean_patch(layout: Layout, job: Job, env: dict[str, str]) -> str | None:
     """Apply the job's lean patch to the Lean clone; return the sha256 of the bytes applied.
 
-    The job names the patch by its container path under /work; the layout maps it. The file
-    is read once and that read is hashed, so the digest the host compares with the one it
-    staged is of what `git apply` was given (the networked fetch step could write /work).
+    The file is read once, hashed, and those same bytes are given to `git apply` on stdin,
+    so the digest the host compares with the one it staged is of exactly what was applied
+    (the networked fetch step could write /work, and a path git re-opened could differ).
     `git apply --check` runs first so a patch that does not apply names itself.
     """
     if job.lean_patch is None:
         return None
-    try:
-        path = layout.work / Path(job.lean_patch).relative_to(DEFAULT_LAYOUT.work)
-    except ValueError as exc:
-        raise StepError(
-            f"lean_patch: {job.lean_patch} is not under {DEFAULT_LAYOUT.work}"
-        ) from exc
-    try:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError as exc:
-        raise StepError(f"lean_patch: cannot read {path}: {exc.strerror}") from exc
+    data = read_patch(
+        layout.work / Path(job.lean_patch).relative_to(DEFAULT_LAYOUT.work)
+    )
+    digest = hashlib.sha256(data).hexdigest()
     lean = layout.src / LEAN_CLONE
     try:
-        run("lean_patch", ["git", "apply", "--check", str(path)], cwd=lean, env=env)
+        run(
+            "lean_patch",
+            ["git", "apply", "--check", "-"],
+            cwd=lean,
+            env=env,
+            stdin_bytes=data,
+        )
     except StepError as exc:
         detail = str(exc).removeprefix("lean_patch: ")
         raise StepError(f"lean_patch: does not apply ({detail})") from exc
-    run("lean_patch", ["git", "apply", str(path)], cwd=lean, env=env)
+    run("lean_patch", ["git", "apply", "-"], cwd=lean, env=env, stdin_bytes=data)
     return digest
 
 

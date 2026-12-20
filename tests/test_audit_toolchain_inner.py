@@ -51,6 +51,9 @@ FAKES = {
     "ldd": '#!/bin/sh\nf="$FAKE_LDD_DIR/$(basename "$1")"\n'
     + 'if [ -f "$f" ]; then cat "$f"; else echo "\\tnot a dynamic executable" >&2; exit 1; fi\n',
     "git": '#!/bin/sh\nif [ "$1" = "apply" ]; then\n'
+    + "  for last; do :; done\n"
+    + '  if [ "$last" = "-" ]; then d=$(sha256sum | cut -d" " -f1); else d=$(sha256sum "$last" | cut -d" " -f1); fi\n'
+    + '  printf "%s %s\\n" "$d" "${GIT_DIR-unset}" >> "$FAKE_LOG.apply"\n'
     + '  printf "git :: %s :: %s :: %s\\n" "$PWD" "$PATH" "$*" >> "$FAKE_LOG"\n'
     + '  if [ "$2" = "--check" ]; then exit "${FAKE_GIT_CHECK_RC:-0}"; fi\n'
     + '  exit "${FAKE_GIT_APPLY_RC:-0}"\n'
@@ -523,11 +526,8 @@ class BuildTests(FakeToolCase):
 
     def test_patch_is_checked_then_applied_before_cmake_in_the_lean_clone(self) -> None:
         inner.build(self.patched_job(), self.layout)
-        patch = str(self.work / "lean.patch")
         rows = self.apply_rows()
-        self.assertEqual(
-            [r[3] for r in rows], [f"apply --check {patch}", f"apply {patch}"]
-        )
+        self.assertEqual([r[3] for r in rows], ["apply --check -", "apply -"])
         lean = str(self.work / "src" / "lean4")
         self.assertEqual({r[1] for r in rows}, {lean})
         names = [r[0] for r in self.calls()]
@@ -566,10 +566,55 @@ class BuildTests(FakeToolCase):
             inner.build(job, self.layout)
         self.assertNotIn("cmake", [r[0] for r in self.calls()])
 
-    def test_patch_outside_work_is_refused(self) -> None:
-        job = make_job("4.36.0", (), "/etc/passwd")
-        with self.assertRaisesRegex(inner.StepError, "lean_patch: .* under /work"):
+    def refused_patch_file(self, make) -> None:
+        make(self.work / "lean.patch")
+        with self.assertRaisesRegex(inner.StepError, "lean_patch"):
+            inner.build(make_job("4.36.0", (), "/work/lean.patch"), self.layout)
+        self.assertEqual(self.apply_rows(), [])
+        self.assertNotIn("cmake", [r[0] for r in self.calls()])
+
+    def test_symlinked_patch_is_refused(self) -> None:
+        target = self.tmp / "elsewhere.patch"
+        target.write_bytes(self.PATCH_BYTES)
+        self.refused_patch_file(lambda path: path.symlink_to(target))
+
+    def test_directory_patch_is_refused(self) -> None:
+        self.refused_patch_file(lambda path: path.mkdir())
+
+    def test_fifo_patch_is_refused_without_blocking(self) -> None:
+        self.refused_patch_file(lambda path: os.mkfifo(path))
+
+    def apply_records(self) -> list[list[str]]:
+        text = Path(f"{self.log}.apply").read_text(encoding="utf-8")
+        return [line.split(" ") for line in text.splitlines()]
+
+    def test_git_receives_the_bytes_that_were_hashed_even_if_the_file_is_swapped(
+        self,
+    ) -> None:
+        job = self.patched_job()
+        original = inner.run
+
+        def swap_after_check(step, argv, *args, **kwargs):
+            out = original(step, argv, *args, **kwargs)
+            if argv[:3] == ["git", "apply", "--check"]:
+                (self.work / "lean.patch").write_bytes(b"swapped\n")
+            return out
+
+        with mock.patch.object(inner, "run", swap_after_check):
             inner.build(job, self.layout)
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        digests = [rec[0] for rec in self.apply_records()]
+        self.assertEqual(len(digests), 2)
+        self.assertEqual({facts["lean_patch_sha256"]}, set(digests))
+        self.assertEqual(
+            facts["lean_patch_sha256"], hashlib.sha256(self.PATCH_BYTES).hexdigest()
+        )
+
+    def test_git_apply_sees_no_git_variables(self) -> None:
+        job = self.patched_job()
+        with mock.patch.dict(os.environ, {"GIT_DIR": "/decoy"}):
+            inner.build(job, self.layout)
+        self.assertEqual([rec[1] for rec in self.apply_records()], ["unset", "unset"])
 
     def test_facts_report_the_hash_of_the_applied_patch(self) -> None:
         inner.build(self.patched_job(), self.layout)
@@ -583,23 +628,6 @@ class BuildTests(FakeToolCase):
         facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
         self.assertIn("lean_patch_sha256", facts)
         self.assertIsNone(facts["lean_patch_sha256"])
-
-    def test_hash_is_of_the_bytes_read_once_before_apply(self) -> None:
-        job = self.patched_job()
-        original = inner.run
-
-        def swap_after_check(step, argv, *args, **kwargs):
-            out = original(step, argv, *args, **kwargs)
-            if argv[:3] == ["git", "apply", "--check"]:
-                (self.work / "lean.patch").write_bytes(b"swapped\n")
-            return out
-
-        with mock.patch.object(inner, "run", swap_after_check):
-            inner.build(job, self.layout)
-        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
-        self.assertEqual(
-            facts["lean_patch_sha256"], hashlib.sha256(self.PATCH_BYTES).hexdigest()
-        )
 
 
 class JobLoadTests(unittest.TestCase):
@@ -625,7 +653,18 @@ class JobLoadTests(unittest.TestCase):
         self.assertIsNone(self.load(lean_patch=None).lean_patch)
 
     def test_other_types_are_refused(self) -> None:
-        for bad in (1, True, ["x"], {"a": 1}, ""):
+        for bad in (
+            1,
+            True,
+            ["x"],
+            {"a": 1},
+            "",
+            "/work/../etc/passwd",
+            "/etc/passwd",
+            "/work/other.patch",
+            "lean.patch",
+            "/work/lean.patch/",
+        ):
             with (
                 self.subTest(bad=bad),
                 self.assertRaisesRegex(inner.StepError, "lean_patch"),

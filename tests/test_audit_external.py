@@ -9431,6 +9431,40 @@ class MakeTargetTests(unittest.TestCase):
         self.assertIn("scripts/audit_toolchain_cli.py", out)
         self.assertNotIn(toolchain_name, out)
 
+    TC = "leanprover/lean4:v4.34.1"
+    CLI_ARGV = ("scripts/audit_toolchain_cli.py", "build", "--toolchain", TC)
+
+    def test_audit_toolchain_passes_build_jobs_as_jobs(self) -> None:
+        rc, _, _, argv = self.stubbed(
+            "audit-toolchain", f"TOOLCHAIN={self.TC}", "BUILD_JOBS=3"
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(argv, [*self.CLI_ARGV, "--jobs", "3"])
+
+    def test_audit_toolchain_without_build_jobs_passes_no_jobs(self) -> None:
+        rc, _, _, argv = self.stubbed("audit-toolchain", f"TOOLCHAIN={self.TC}")
+        self.assertEqual(rc, 0)
+        self.assertEqual(argv, list(self.CLI_ARGV))
+
+    def test_audit_toolchain_ignores_jobs(self) -> None:
+        rc, _, _, argv = self.stubbed(
+            "audit-toolchain", f"TOOLCHAIN={self.TC}", "JOBS=9"
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(argv, list(self.CLI_ARGV))
+
+    def test_audit_toolchain_refuses_a_bad_build_jobs(self) -> None:
+        for bad in ("0", "abc", "01", "-1"):
+            with self.subTest(bad=bad):
+                rc, _, err, argv = self.stubbed(
+                    "audit-toolchain", f"TOOLCHAIN={self.TC}", f"BUILD_JOBS={bad}"
+                )
+                self.assertEqual(rc, 2)
+                self.assertIn(
+                    "make audit-toolchain: BUILD_JOBS must be a positive integer", err
+                )
+                self.assertEqual(argv, [])
+
     def test_audit_external_reaches_only_the_allowed_toolchain_names(self) -> None:
         """R9: the audit run uses the pins' constants and helpers, never the build."""
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))

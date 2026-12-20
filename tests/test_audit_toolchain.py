@@ -1791,14 +1791,21 @@ def good_facts(plan: Any, root: str = "prefix") -> dict[str, Any]:
         "version": f"Lean (version {plan.version}, x86_64-linux-gnu, commit x, Release)",
         "checkouts": {c.url: [c.commit] for c in plan.clones},
         "cargo_locks": {"src/leangz/Cargo.lock": "1" * 64},
+        "lean_patch_sha256": None,
         "packages_sha256": "2" * 64,
     }
 
 
 class CheckFactsTests(HostCase):
-    def refused_with(self, plan: Any, facts: dict[str, Any], *needles: str) -> None:
+    def refused_with(
+        self,
+        plan: Any,
+        facts: dict[str, Any],
+        *needles: str,
+        staged: str | None = None,
+    ) -> None:
         with self.assertRaises(toolchain.ToolchainError) as ctx:
-            toolchain.check_facts(plan, facts)
+            toolchain.check_facts(plan, facts, staged)
         for needle in needles:
             self.assertIn(needle, str(ctx.exception))
 
@@ -1809,7 +1816,7 @@ class CheckFactsTests(HostCase):
                 self.make_v433_tree()
             with self.subTest(tc=tc):
                 plan = self.plan(tc)
-                toolchain.check_facts(plan, good_facts(plan))
+                toolchain.check_facts(plan, good_facts(plan), None)
 
     def make_v433_tree(self) -> None:
         tree = toolchain.tree_dir(self.cache, V433)
@@ -1863,6 +1870,48 @@ class CheckFactsTests(HostCase):
             facts["version"] = text
             with self.subTest(text=text):
                 self.refused_with(plan, facts, "lean", text, "4.34.1")
+
+    def test_a_matching_patch_digest_passes(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["lean_patch_sha256"] = "5" * 64
+        toolchain.check_facts(plan, facts, "5" * 64)
+
+    def test_a_different_patch_digest_is_refused_with_both_values(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["lean_patch_sha256"] = "6" * 64
+        self.refused_with(
+            plan,
+            facts,
+            f'facts: lean_patch_sha256 "{"6" * 64}" differs from the staged patch "{"5" * 64}"',
+            staged="5" * 64,
+        )
+
+    def test_a_patch_reported_when_none_was_staged_is_refused(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["lean_patch_sha256"] = "6" * 64
+        self.refused_with(
+            plan,
+            facts,
+            f'lean_patch_sha256 "{"6" * 64}" differs from the staged patch null',
+        )
+
+    def test_no_patch_reported_when_one_was_staged_is_refused(self) -> None:
+        plan = self.plan()
+        self.refused_with(
+            plan,
+            good_facts(plan),
+            f'lean_patch_sha256 null differs from the staged patch "{"5" * 64}"',
+            staged="5" * 64,
+        )
+
+    def test_a_missing_patch_key_is_refused_even_when_none_was_staged(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        del facts["lean_patch_sha256"]
+        self.refused_with(plan, facts, "lean_patch_sha256")
 
     def test_malformed_facts_are_refused_not_raised_as_key_errors(self) -> None:
         plan = self.plan()

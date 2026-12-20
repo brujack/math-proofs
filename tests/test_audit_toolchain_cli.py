@@ -157,6 +157,7 @@ class CliCase(unittest.TestCase):
             "version": "Lean (version 4.34.1, x86_64-linux-gnu, commit x, Release)",
             "checkouts": {c.url: [c.commit] for c in self.plan.clones},
             "cargo_locks": {"src/leangz/Cargo.lock": "1" * 64},
+            "lean_patch_sha256": None,
             "packages_sha256": "2" * 64,
         }
 
@@ -573,13 +574,35 @@ class PatchedBuildTests(CliCase):
         self.tools.write_text(json.dumps(doc), encoding="utf-8")
 
     def test_the_container_sees_the_staged_patch_named_in_job_json(self) -> None:
+        self.report_patch(self.pin)
         rc, _, err = self.build()
         self.assertEqual(rc, 0, err)
         seen = self.seen()
         self.assertEqual(seen["job"]["lean_patch"], "/work/lean.patch")
         self.assertEqual(seen["patch_sha256"], self.pin)
 
+    def report_patch(self, digest: str | None) -> None:
+        facts = self.good_facts()
+        facts["lean_patch_sha256"] = digest
+        self.set_facts(facts)
+
+    def test_a_container_that_reports_another_hash_is_refused(self) -> None:
+        self.report_patch("0" * 64)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 1)
+        self.assertIn("lean_patch_sha256", err)
+        self.assertIn("differs from the staged patch", err)
+        self.assertFalse(self.final.exists())
+
+    def test_a_container_that_reports_no_patch_is_refused(self) -> None:
+        self.report_patch(None)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 1)
+        self.assertIn("differs from the staged patch", err)
+        self.assertFalse(self.final.exists())
+
     def test_the_manifest_records_the_pin(self) -> None:
+        self.report_patch(self.pin)
         rc, _, err = self.build()
         self.assertEqual(rc, 0, err)
         manifest = toolchain.read_manifest(self.final)

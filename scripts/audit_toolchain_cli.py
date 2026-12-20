@@ -150,7 +150,7 @@ def _finish(
     try:
         final.parent.mkdir(parents=True, exist_ok=True)
         tree_tmp = Path(tempfile.mkdtemp(prefix=f"{final.name}.new-", dir=final.parent))
-        audit_toolchain.check_facts(plan, facts)
+        audit_toolchain.check_facts(plan, facts, prov.patch_sha256)
         shutil.move(rw / PREFIX, tree_tmp / PREFIX)
         digest = audit_toolchain.write_manifest(
             tree_tmp, root, facts, plan, prov.epoch, prov.patch_sha256

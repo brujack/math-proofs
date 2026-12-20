@@ -883,16 +883,26 @@ def _checkout_difference(clone: Clone, checkouts: dict[str, Any]) -> str | None:
     return None
 
 
-def check_facts(plan: Plan, facts: dict[str, Any]) -> None:
+def check_facts(plan: Plan, facts: dict[str, Any], staged: str | None) -> None:
     """R6: the build used exactly the pinned commits, and the binary reports its own source.
 
     Every pinned clone (Lean, externals, leangz, con-leche, lean4export) must appear in the
     build's checkouts, each at only the pinned commit; `lean --githash` must be the Lean pin
-    and `lean --version` must name the toolchain's version.
+    and `lean --version` must name the toolchain's version. `lean_patch_sha256` must equal
+    `staged`, the digest the host measured when it staged the patch (None when none was):
+    the container writes /work, so only a value the host measured is evidence.
     """
     checkouts = _fact(facts, "checkouts", dict)
     githash = _fact(facts, "githash", str)
     version = _fact(facts, "version", str)
+    if "lean_patch_sha256" not in facts:
+        raise ToolchainError("facts.json: lean_patch_sha256 is missing")
+    reported = facts["lean_patch_sha256"]
+    if reported != staged:
+        raise ToolchainError(
+            f"facts: lean_patch_sha256 {json.dumps(reported)} differs from the "
+            f"staged patch {json.dumps(staged)}"
+        )
     for clone in plan.clones:
         problem = _checkout_difference(clone, checkouts)
         if problem is not None:

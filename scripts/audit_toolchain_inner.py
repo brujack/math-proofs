@@ -76,6 +76,7 @@ class Job:
     commit: str
     targets: tuple[str, ...]
     jobs: int
+    lean_patch: str | None
 
 
 def load_job(path: Path) -> Job:
@@ -90,12 +91,18 @@ def load_job(path: Path) -> Job:
             raise StepError("job: targets must be a list of strings")
         if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1:
             raise StepError("job: jobs must be a positive integer")
+        lean_patch = raw["lean_patch"]
+        if lean_patch is not None and (
+            not isinstance(lean_patch, str) or not lean_patch
+        ):
+            raise StepError("job: lean_patch must be a non-empty string or null")
         return Job(
             toolchain=str(raw["toolchain"]),
             version=str(raw["version"]),
             commit=str(raw["commit"]),
             targets=tuple(targets),
             jobs=jobs,
+            lean_patch=lean_patch,
         )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise StepError(f"job: cannot read {path}: {exc!r}") from exc
@@ -170,6 +177,36 @@ def copy_inputs(layout: Layout) -> None:
     for clone in sorted(layout.inp.iterdir()):
         if clone.is_dir():
             run("copy_inputs", ["cp", "-a", str(clone), str(layout.src / clone.name)])
+
+
+def apply_lean_patch(layout: Layout, job: Job, env: dict[str, str]) -> str | None:
+    """Apply the job's lean patch to the Lean clone; return the sha256 of the bytes applied.
+
+    The job names the patch by its container path under /work; the layout maps it. The file
+    is read once and that read is hashed, so the digest the host compares with the one it
+    staged is of what `git apply` was given (the networked fetch step could write /work).
+    `git apply --check` runs first so a patch that does not apply names itself.
+    """
+    if job.lean_patch is None:
+        return None
+    try:
+        path = layout.work / Path(job.lean_patch).relative_to(DEFAULT_LAYOUT.work)
+    except ValueError as exc:
+        raise StepError(
+            f"lean_patch: {job.lean_patch} is not under {DEFAULT_LAYOUT.work}"
+        ) from exc
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise StepError(f"lean_patch: cannot read {path}: {exc.strerror}") from exc
+    lean = layout.src / LEAN_CLONE
+    try:
+        run("lean_patch", ["git", "apply", "--check", str(path)], cwd=lean, env=env)
+    except StepError as exc:
+        detail = str(exc).removeprefix("lean_patch: ")
+        raise StepError(f"lean_patch: does not apply ({detail})") from exc
+    run("lean_patch", ["git", "apply", str(path)], cwd=lean, env=env)
+    return digest
 
 
 def build_leantar(layout: Layout, env: dict[str, str]) -> None:
@@ -359,7 +396,7 @@ def git_text(step: str, repo: Path, *args: str) -> str:
     return run(step, ["git", "-C", str(repo), *args], capture=True).strip()
 
 
-def facts(layout: Layout, root: Path) -> None:
+def facts(layout: Layout, root: Path, patch_sha256: str | None) -> None:
     """Write /work/facts.json for the host's R6 checks and the manifest (R8)."""
     checkouts: dict[str, set[str]] = {}
     locks: dict[str, str] = {}
@@ -387,6 +424,7 @@ def facts(layout: Layout, root: Path) -> None:
             url: sorted(commits) for url, commits in sorted(checkouts.items())
         },
         "cargo_locks": dict(sorted(locks.items())),
+        "lean_patch_sha256": patch_sha256,
         "packages_sha256": hashlib.sha256(packages.encode("utf-8")).hexdigest(),
     }
     (layout.work / "facts.json").write_text(
@@ -421,6 +459,7 @@ def build(job: Job, layout: Layout) -> None:
     env = clean_env()
     env["CARGO_HOME"] = str(layout.work / "cargo")
     copy_inputs(layout)
+    patch_sha256 = apply_lean_patch(layout, job, env)
     build_leantar(layout, env)
     build_lean(layout, job, env)
     root = find_root(layout.prefix)
@@ -429,7 +468,7 @@ def build(job: Job, layout: Layout) -> None:
     if job.version == LEAN4EXPORT_VERSION:
         lean4export(layout, root, env)
     bundle_libraries(root)
-    facts(layout, root)
+    facts(layout, root, patch_sha256)
 
 
 def main(argv: list[str], layout: Layout = DEFAULT_LAYOUT) -> int:

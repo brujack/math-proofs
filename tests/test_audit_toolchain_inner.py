@@ -50,7 +50,12 @@ FAKES = {
     + 'echo built > ".lake/build/bin/$(basename "$PWD")"\n',
     "ldd": '#!/bin/sh\nf="$FAKE_LDD_DIR/$(basename "$1")"\n'
     + 'if [ -f "$f" ]; then cat "$f"; else echo "\\tnot a dynamic executable" >&2; exit 1; fi\n',
-    "git": '#!/bin/sh\nif [ "$3" = "config" ]; then echo "https://example.invalid/$(basename "$2")"\n'
+    "git": '#!/bin/sh\nif [ "$1" = "apply" ]; then\n'
+    + '  printf "git :: %s :: %s :: %s\\n" "$PWD" "$PATH" "$*" >> "$FAKE_LOG"\n'
+    + '  if [ "$2" = "--check" ]; then exit "${FAKE_GIT_CHECK_RC:-0}"; fi\n'
+    + '  exit "${FAKE_GIT_APPLY_RC:-0}"\n'
+    + "fi\n"
+    + 'if [ "$3" = "config" ]; then echo "https://example.invalid/$(basename "$2")"\n'
     + "else echo "
     + COMMIT
     + "; fi\n",
@@ -64,13 +69,18 @@ def write_exec(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def make_job(version: str = "4.36.0", targets: tuple[str, ...] = ("nanoda", "con-ron")):
+def make_job(
+    version: str = "4.36.0",
+    targets: tuple[str, ...] = ("nanoda", "con-ron"),
+    lean_patch: str | None = None,
+):
     return inner.Job(
         toolchain=f"leanprover/lean4:v{version}",
         version=version,
         commit=COMMIT,
         targets=targets,
         jobs=7,
+        lean_patch=lean_patch,
     )
 
 
@@ -502,6 +512,144 @@ class BuildTests(FakeToolCase):
             facts["packages_sha256"], hashlib.sha256(b"pkg-a 1.0\n").hexdigest()
         )
 
+    PATCH_BYTES = b"--- a/x\n+++ b/x\n"
+
+    def patched_job(self):
+        (self.work / "lean.patch").write_bytes(self.PATCH_BYTES)
+        return make_job("4.36.0", (), "/work/lean.patch")
+
+    def apply_rows(self) -> list[tuple[str, str, str, str]]:
+        return [r for r in self.calls() if r[0] == "git" and r[3].startswith("apply")]
+
+    def test_patch_is_checked_then_applied_before_cmake_in_the_lean_clone(self) -> None:
+        inner.build(self.patched_job(), self.layout)
+        patch = str(self.work / "lean.patch")
+        rows = self.apply_rows()
+        self.assertEqual(
+            [r[3] for r in rows], [f"apply --check {patch}", f"apply {patch}"]
+        )
+        lean = str(self.work / "src" / "lean4")
+        self.assertEqual({r[1] for r in rows}, {lean})
+        names = [r[0] for r in self.calls()]
+        self.assertLess(names.index("git"), names.index("cmake"))
+        applied = [i for i, r in enumerate(self.calls()) if r[3].startswith("apply ")]
+        self.assertLess(max(applied), names.index("cmake"))
+
+    def test_patch_that_does_not_apply_stops_before_cmake(self) -> None:
+        job = self.patched_job()
+        with (
+            mock.patch.dict(os.environ, {"FAKE_GIT_CHECK_RC": "1"}),
+            self.assertRaises(inner.StepError) as ctx,
+        ):
+            inner.build(job, self.layout)
+        self.assertTrue(str(ctx.exception).startswith("lean_patch: does not apply"))
+        self.assertEqual([r[3] for r in self.apply_rows()][-1][:13], "apply --check")
+        self.assertNotIn("cmake", [r[0] for r in self.calls()])
+
+    def test_apply_failure_after_a_clean_check_is_a_step_error(self) -> None:
+        job = self.patched_job()
+        with (
+            mock.patch.dict(os.environ, {"FAKE_GIT_APPLY_RC": "1"}),
+            self.assertRaises(inner.StepError) as ctx,
+        ):
+            inner.build(job, self.layout)
+        self.assertTrue(str(ctx.exception).startswith("lean_patch: "))
+        self.assertNotIn("cmake", [r[0] for r in self.calls()])
+
+    def test_no_patch_runs_no_git_apply(self) -> None:
+        inner.build(self.job(), self.layout)
+        self.assertEqual(self.apply_rows(), [])
+
+    def test_missing_patch_file_is_a_step_error(self) -> None:
+        job = make_job("4.36.0", (), "/work/lean.patch")
+        with self.assertRaisesRegex(inner.StepError, "lean_patch: cannot read"):
+            inner.build(job, self.layout)
+        self.assertNotIn("cmake", [r[0] for r in self.calls()])
+
+    def test_patch_outside_work_is_refused(self) -> None:
+        job = make_job("4.36.0", (), "/etc/passwd")
+        with self.assertRaisesRegex(inner.StepError, "lean_patch: .* under /work"):
+            inner.build(job, self.layout)
+
+    def test_facts_report_the_hash_of_the_applied_patch(self) -> None:
+        inner.build(self.patched_job(), self.layout)
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            facts["lean_patch_sha256"], hashlib.sha256(self.PATCH_BYTES).hexdigest()
+        )
+
+    def test_facts_report_null_without_a_patch(self) -> None:
+        inner.build(self.job(), self.layout)
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        self.assertIn("lean_patch_sha256", facts)
+        self.assertIsNone(facts["lean_patch_sha256"])
+
+    def test_hash_is_of_the_bytes_read_once_before_apply(self) -> None:
+        job = self.patched_job()
+        original = inner.run
+
+        def swap_after_check(step, argv, *args, **kwargs):
+            out = original(step, argv, *args, **kwargs)
+            if argv[:3] == ["git", "apply", "--check"]:
+                (self.work / "lean.patch").write_bytes(b"swapped\n")
+            return out
+
+        with mock.patch.object(inner, "run", swap_after_check):
+            inner.build(job, self.layout)
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            facts["lean_patch_sha256"], hashlib.sha256(self.PATCH_BYTES).hexdigest()
+        )
+
+
+class JobLoadTests(unittest.TestCase):
+    def load(self, **overrides):
+        job = {
+            "toolchain": "t",
+            "version": "4.36.0",
+            "commit": COMMIT,
+            "targets": [],
+            "jobs": 1,
+            "lean_patch": None,
+        }
+        job.update(overrides)
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "job.json"
+            path.write_text(json.dumps(job), encoding="utf-8")
+            return inner.load_job(path)
+
+    def test_lean_patch_string_and_null_load(self) -> None:
+        self.assertEqual(
+            self.load(lean_patch="/work/lean.patch").lean_patch, "/work/lean.patch"
+        )
+        self.assertIsNone(self.load(lean_patch=None).lean_patch)
+
+    def test_other_types_are_refused(self) -> None:
+        for bad in (1, True, ["x"], {"a": 1}, ""):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(inner.StepError, "lean_patch"),
+            ):
+                self.load(lean_patch=bad)
+
+    def test_missing_key_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "job.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "toolchain": "t",
+                        "version": "v",
+                        "commit": "c",
+                        "targets": [],
+                        "jobs": 1,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(inner.StepError, "lean_patch"):
+                inner.load_job(path)
+
 
 class FetchAndMainTests(FakeToolCase):
     def make_clones(self, *names: str) -> None:
@@ -574,6 +722,7 @@ class FetchAndMainTests(FakeToolCase):
             "targets": [],
             "externals": {},
             "jobs": 2,
+            "lean_patch": None,
         }
         job.update(overrides)
         path = self.tmp / "job.json"

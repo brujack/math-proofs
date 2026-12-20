@@ -45,10 +45,12 @@ acceptance:
     exit_code: 0
   - cmd: make lint
     exit_code: 0
-  - cmd: pyright scripts/audit_toolchain.py scripts/audit_external.py tests/test_audit_toolchain.py tests/test_audit_external.py
+  - cmd: pyright scripts/audit_toolchain.py scripts/audit_external.py tests/test_audit_toolchain.py tests/test_audit_external.py tests/test_audit_source_checks.py
+    exit_code: 0
+  - cmd: python3 -m unittest discover -s tests -p test_audit_source_checks.py
     exit_code: 0
 max_retries: 3
-files_touched: [scripts/audit_toolchain.py, scripts/audit_external.py, tests/test_audit_toolchain.py, tests/test_audit_external.py]
+files_touched: [scripts/audit_toolchain.py, scripts/audit_external.py, tests/test_audit_toolchain.py, tests/test_audit_external.py, tests/test_audit_source_checks.py]
 depends_on: []
 ```
 
@@ -67,6 +69,8 @@ depends_on: []
   - `provenance_problem(manifest: Manifest, pins: SourcePins) -> str | None`.
   - `_require_v433_tree` takes `tools_path` and checks provenance after `verify`; `preflight` passes it. `_pin_reason` checks provenance after commits.
 - [ ] Run the gates; commit with `caveman:caveman-commit`.
+
+- [ ] (Added in Phase 2, plan defect.) `tests/test_audit_source_checks.py` builds its own pinned trees (`build_tree`, `write_tree`); give them the provenance keys consistent with their fixture `tools.json`, so `_pin_reason` accepts them.
 
 **Interfaces:** Produces `LeanPatch`, `SourcePins.lean_patch`, `Manifest.provenance`, `provenance_problem`, `_require_v433_tree(cache_root: Path, tools_path: Path)`.
 

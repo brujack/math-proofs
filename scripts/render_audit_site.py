@@ -94,6 +94,17 @@ SOURCE_TRUST = (
     "the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), "
     "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
 )
+SOURCE_TRUST_PATCHED = (
+    "C15 to C17 check an independent stage-1 build of the pinned commit plus one local "
+    "runtime patch, `audits/patches/lean4-readdir-sorted.patch`, which sorts directory "
+    "listings so Lake's archives do not depend on the filesystem; upstream fixed the "
+    "same issue in Lake (leanprover/lean4#17094), which the pinned versions predate, and "
+    "Lean's own `libLake.a` is built by the stage0 Lake, so the sort is applied in the "
+    "runtime. Build stamps are fixed to the pinned commit's time. This is not a "
+    "reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, the base "
+    "image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), the "
+    "crates under each `Cargo.lock`'s checksums, and the host's glibc."
+)
 CSS = (
     "body{font-family:sans-serif;margin:2em;max-width:70em}"
     "table{border-collapse:collapse}td,th{border:1px solid #999;padding:.2em .5em}"
@@ -540,7 +551,7 @@ def _source_binaries(doc: Doc, toolchain: str) -> str:
     return f"{label} (C17): {_status(doc, 'C17')}"
 
 
-def _source_tree_section(run: Path, doc: Doc) -> str:
+def _source_tree_section(run: Path, doc: Doc, tools: object) -> str:
     """R15: the kernels that ran from source with their commits, and the trusted base."""
     if not _has_source_toolchains(doc):
         return ""
@@ -555,7 +566,7 @@ def _source_tree_section(run: Path, doc: Doc) -> str:
     return (
         "<h4>kernels from source</h4>"
         + _table(["toolchain", "commit", "binaries from source"], rows)
-        + f"<p>{_prose(SOURCE_TRUST)}</p>\n"
+        + f"<p>{_source_trust(tools)}</p>\n"
     )
 
 
@@ -700,6 +711,12 @@ def _run_header(stamp: str, doc: Doc, label: str) -> str:
     )
 
 
+def _run_tools(family: str, stamp: str, reader: Reader) -> Doc | None:
+    """`audits/tools.json` at the commit that recorded the run; None without one."""
+    recorded = reader.recorded(f"{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json")
+    return None if recorded is None else recorded.json(TOOLS_REL)
+
+
 def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
     doc = _read_results(run)
     if doc is None:
@@ -713,7 +730,7 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         + _release_note(doc)
         + _kernel_section(doc, "C12", "C12 kernels")
         + _c17_section(doc)
-        + _source_tree_section(run, doc)
+        + _source_tree_section(run, doc, _run_tools(family, stamp, reader))
         + "<h4>comparators</h4>"
         + _table(
             ["comparator", "export", "sha256", "reference hash"],
@@ -1042,21 +1059,31 @@ def _verification_html(doc: Doc, audit: Doc) -> str:
     return f"<h2>The verification</h2>\n{steps}{_c6_html(doc)}"
 
 
-def _trust_html(doc: Doc, audit: Doc) -> str:
+def _trust_html(doc: Doc, audit: Doc, tools: object) -> str:
     """R8: the trust base and its limits: fixed prose plus the recorded dupskip patch blob."""
     sourced = _sourced(audit)
     paragraphs = [
-        f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
-        f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`{_patch_text(doc).removeprefix(DUPSKIP_PATCH)}",
-        "Lean's three axioms are propext, Classical.choice and Quot.sound.",
-        MATHLIB_TRUST,
-        SOURCE_TRUST if _has_source_toolchains(doc) else RELEASE_NOTE,
-        LIMIT_SOURCED if sourced else LIMIT_UNSOURCED,
-        LIMIT_MANUSCRIPT,
-        LIMIT_LINKS,
+        _prose(text)
+        for text in (
+            f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
+            f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`{_patch_text(doc).removeprefix(DUPSKIP_PATCH)}",
+            "Lean's three axioms are propext, Classical.choice and Quot.sound.",
+            MATHLIB_TRUST,
+        )
+    ]
+    paragraphs.append(
+        _source_trust(tools) if _has_source_toolchains(doc) else _prose(RELEASE_NOTE)
+    )
+    paragraphs += [
+        _prose(text)
+        for text in (
+            LIMIT_SOURCED if sourced else LIMIT_UNSOURCED,
+            LIMIT_MANUSCRIPT,
+            LIMIT_LINKS,
+        )
     ]
     return "<h2>Trust base and limits</h2>\n" + "".join(
-        f"<p>{_prose(text)}</p>\n" for text in paragraphs
+        f"<p>{html_text}</p>\n" for html_text in paragraphs
     )
 
 
@@ -1123,12 +1150,48 @@ PIN_NOTE = (
     "checks report error. What should then match this run is every check's verdict and "
     "the export hashes."
 )
+PIN_NOTE_PATCHED = (
+    "C15 to C17 check {pinned} against the manifest hashes pinned in "
+    "`audits/tools.json`{unpinned}. A toolchain built from these pins on a linux/amd64 "
+    "host must reproduce them, while the pinned Ubuntu snapshot and upstream "
+    "repositories still serve the pinned inputs; a mismatch is a reproducibility "
+    "failure. What should then match this run is every check's verdict and the export "
+    "hashes."
+)
 SOURCE_TOOLCHAIN_PREFIX = "leanprover/"
 
 
 def _joined(items: list[str]) -> str:
     """ "a", "a and b", "a, b and c"."""
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _patched_toolchains(tools: object) -> list[str]:
+    """R10: the `leanprover/` toolchains whose recorded source carries `lean_patch`, in key order."""
+    return [
+        k
+        for k, v in _as_dict(tools).items()
+        if k.startswith(SOURCE_TOOLCHAIN_PREFIX)
+        and _as_dict(_as_dict(v).get("source")).get("lean_patch")
+    ]
+
+
+def _source_trust(tools: object) -> str:
+    """R10: the source-toolchain trust paragraph as HTML, with the patch disclosed on patched runs.
+
+    When only some source toolchains carry the patch the text names them.
+    """
+    patched = _patched_toolchains(tools)
+    if not patched:
+        return _prose(SOURCE_TRUST)
+    text = _prose(SOURCE_TRUST_PATCHED)
+    every = [k for k in _as_dict(tools) if k.startswith(SOURCE_TOOLCHAIN_PREFIX)]
+    if patched == every:
+        return text
+    names = _joined([f"<code>{esc(k)}</code>" for k in patched])
+    return text.replace(
+        "plus one local runtime patch,", f"plus, for {names}, one local runtime patch,"
+    )
 
 
 def _pin_note(tools: object) -> str | None:
@@ -1157,7 +1220,8 @@ def _pin_note(tools: object) -> str | None:
         if unpinned
         else ""
     )
-    return _prose(PIN_NOTE).format(
+    note = PIN_NOTE_PATCHED if _patched_toolchains(tools) else PIN_NOTE
+    return _prose(note).format(
         pinned=_joined([f"<code>{esc(k)}</code>" for k in pinned]), unpinned=rest
     )
 
@@ -1237,7 +1301,7 @@ def _verification_note(
         + (f"<p>{esc(background)}</p>\n" if background else "")
         + _theorem_html(site_doc, doc, audit)
         + _verification_html(doc, audit)
-        + _trust_html(doc, audit)
+        + _trust_html(doc, audit, recorded.json(TOOLS_REL))
         + _references_html(site_doc)
         + _reproduction_html(doc, family, stamp, recorded.rev, recorded.json(TOOLS_REL))
     )

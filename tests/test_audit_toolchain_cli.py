@@ -25,7 +25,9 @@ cli = importlib.import_module("audit_toolchain_cli")
 toolchain = importlib.import_module("audit_toolchain")
 audit_external = importlib.import_module("audit_external")
 
+REAL_DOCKER_INFO = cli.docker_info
 V434 = "leanprover/lean4:v4.34.1"
+EPOCH = 1700000000
 LEAN_COMMIT = "5045d0056413266e57c625dcd7c365b10e377c52"
 FAKE_DOCKER = """#!/usr/bin/env python3
 import json, os, sys
@@ -35,7 +37,7 @@ argv = sys.argv[1:]
 step = "image build" if argv[0] == "build" else argv[-2]
 watched = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 with open(os.environ["FAKE_DOCKER_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps({"step": step, "git_env": [k for k in watched if k in os.environ]}) + "\\n")
+    log.write(json.dumps({"step": step, "argv": argv, "git_env": [k for k in watched if k in os.environ]}) + "\\n")
 print(f"docker {step} output")
 print(f"docker {step} diagnostics", file=sys.stderr)
 if step == os.environ.get("FAKE_DOCKER_FAIL"):
@@ -101,6 +103,12 @@ class CliCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.clone_error: Exception | None = None
+        self.clones: list[str] = []
+        self.arch: tuple[int, str] = (0, "x86_64\n")
+        self.epoch_out = f"{EPOCH}\n"
+        info = mock.patch.object(cli, "docker_info", lambda: self.arch)
+        info.start()
+        self.addCleanup(info.stop)
         for name, fake in (
             ("toolchain_git", self.ls_remote),
             ("toolchain_clone", self.clone),
@@ -114,6 +122,8 @@ class CliCase(unittest.TestCase):
         self.set_facts(self.good_facts())
 
     def ls_remote(self, argv: list[str]) -> str:
+        if argv[3] == "log":
+            return self.epoch_out
         ref = argv[3]
         pins = toolchain.load_source_pins(self.tools, V434)
         for ext in pins.externals.values():
@@ -122,6 +132,7 @@ class CliCase(unittest.TestCase):
         return ""
 
     def clone(self, url: str, dest: Path, commit: str) -> None:
+        self.clones.append(url)
         if self.clone_error is not None:
             raise self.clone_error
         dest.mkdir(parents=True)
@@ -139,7 +150,7 @@ class CliCase(unittest.TestCase):
     def set_facts(self, facts: dict[str, Any]) -> None:
         self.facts_path.write_text(json.dumps(facts), encoding="utf-8")
 
-    def build(self, toolchain_name: str = V434) -> tuple[int, str, str]:
+    def build(self, toolchain_name: str = V434, *extra: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = cli.main(
@@ -151,6 +162,7 @@ class CliCase(unittest.TestCase):
                     str(self.cache),
                     "--tools",
                     str(self.tools),
+                    *extra,
                 ]
             )
         return rc, out.getvalue(), err.getvalue()
@@ -397,6 +409,111 @@ class BuildFailureTests(CliCase):
         self.assertEqual(rc, 1)
         self.assertIn("root", err)
         self.assert_no_residue()
+
+
+class PlatformRefusalTests(CliCase):
+    def assert_refused_before_any_clone(self, rc: int, err: str) -> None:
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.clones, [])
+        self.assertFalse(self.docker_log.exists())
+        self.assertFalse(self.final.exists())
+        self.assertNotIn("Traceback", err)
+
+    def test_a_non_x86_64_daemon_is_refused_before_any_clone(self) -> None:
+        self.arch = (0, "aarch64\n")
+        rc, _, err = self.build()
+        self.assert_refused_before_any_clone(rc, err)
+        self.assertIn("linux/amd64 only", err)
+        self.assertIn("aarch64", err)
+
+    def test_an_unreachable_daemon_is_refused_before_any_clone(self) -> None:
+        self.arch = (1, "")
+        rc, _, err = self.build()
+        self.assert_refused_before_any_clone(rc, err)
+        self.assertIn("cannot reach the Docker daemon", err)
+
+    def test_x86_64_builds_and_clones(self) -> None:
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        self.assertNotEqual(self.clones, [])
+
+    def test_the_default_probe_reports_a_missing_docker_as_unreachable(self) -> None:
+        with mock.patch.object(cli.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(REAL_DOCKER_INFO(), (127, ""))
+
+    def test_the_default_probe_returns_the_daemons_answer(self) -> None:
+        done = mock.Mock(returncode=0, stdout="x86_64\n")
+        with mock.patch.object(cli.subprocess, "run", return_value=done) as run:
+            self.assertEqual(REAL_DOCKER_INFO(), (0, "x86_64\n"))
+        self.assertEqual(
+            run.call_args.args[0], ["docker", "info", "--format", "{{.Architecture}}"]
+        )
+
+
+class ProvenanceAndJobsTests(CliCase):
+    def build_log(self) -> str:
+        return (self.lean_src / f"{toolchain.elan_name(V434)}.build.log").read_text(
+            encoding="utf-8"
+        )
+
+    def docker_calls(self) -> list[dict[str, Any]]:
+        return [
+            json.loads(line)
+            for line in self.docker_log.read_text(encoding="utf-8").splitlines()
+        ]
+
+    def test_the_manifest_records_both_provenance_keys(self) -> None:
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        manifest = toolchain.read_manifest(self.final)
+        self.assertEqual(manifest.provenance["source_date_epoch"], EPOCH)
+        self.assertIsNone(manifest.provenance["lean_patch_sha256"])
+        self.assertIsNone(
+            toolchain.provenance_problem(
+                manifest, toolchain.load_source_pins(self.tools, V434)
+            )
+        )
+
+    def test_only_the_build_run_gets_the_epoch(self) -> None:
+        self.build()
+        for call in self.docker_calls():
+            with self.subTest(step=call["step"]):
+                has = f"SOURCE_DATE_EPOCH={EPOCH}" in call["argv"]
+                self.assertEqual(has, call["step"] == "build")
+
+    def test_a_non_integer_commit_time_is_a_setup_error(self) -> None:
+        self.epoch_out = "yesterday\n"
+        rc, _, err = self.build()
+        self.assertEqual(rc, 3)
+        self.assertIn("not a decimal integer", err)
+        self.assertFalse(self.docker_log.exists())
+        self.assert_no_residue()
+
+    def test_jobs_is_the_first_line_of_the_build_log_and_in_the_job(self) -> None:
+        rc, _, err = self.build(V434, "--jobs", "3")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.build_log().splitlines()[0], "jobs: 3")
+
+    def test_jobs_defaults_to_the_cpu_count(self) -> None:
+        with mock.patch.object(os, "cpu_count", return_value=5):
+            args = cli._parser().parse_args(["build", "--toolchain", V434])
+        self.assertEqual(args.jobs, 5)
+
+    def test_jobs_defaults_to_one_when_the_cpu_count_is_unknown(self) -> None:
+        with mock.patch.object(os, "cpu_count", return_value=None):
+            args = cli._parser().parse_args(["build", "--toolchain", V434])
+        self.assertEqual(args.jobs, 1)
+
+    def test_a_bad_jobs_value_is_a_usage_error(self) -> None:
+        for bad in ("0", "-1", "two", "1.5", ""):
+            with self.subTest(bad=bad):
+                with (
+                    contextlib.redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit) as ctx,
+                ):
+                    cli.main(["build", "--toolchain", V434, "--jobs", bad])
+                self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(self.clones, [])
 
 
 class SetupErrorTests(CliCase):

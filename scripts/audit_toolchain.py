@@ -182,13 +182,8 @@ def _named(obj: dict[str, Any], loc: str) -> dict[str, Any]:
     return obj
 
 
-def _lean_patch(raw: Any, tools_path: Path, loc: str) -> LeanPatch:
-    """Validate `source.lean_patch` and check the file it names hashes to its pin."""
-    where = f"{loc}lean_patch: "
-    obj = _object(raw, where)
-    _keys(obj, ("path", "sha256"), (), where)
-    rel = _text(obj, "path", PATCH_PATH, "a path under audits/patches/", where)
-    digest = _text(obj, "sha256", HEX64, "64 lowercase hex characters", where)
+def _check_patch_file(tools_path: Path, rel: str, digest: str, where: str) -> None:
+    """Refuse a patch file that cannot be read or does not hash to its pin (R5, R7)."""
     try:
         found = hash_regular(tools_path.parent.parent / rel)
     except OSError as exc:
@@ -197,6 +192,16 @@ def _lean_patch(raw: Any, tools_path: Path, loc: str) -> LeanPatch:
         raise ToolchainError(
             f"{where}sha256 differs from {rel}: the file hashes to {found}, pinned {digest}"
         )
+
+
+def _lean_patch(raw: Any, tools_path: Path, loc: str) -> LeanPatch:
+    """Validate `source.lean_patch` and check the file it names hashes to its pin."""
+    where = f"{loc}lean_patch: "
+    obj = _object(raw, where)
+    _keys(obj, ("path", "sha256"), (), where)
+    rel = _text(obj, "path", PATCH_PATH, "a path under audits/patches/", where)
+    digest = _text(obj, "sha256", HEX64, "64 lowercase hex characters", where)
+    _check_patch_file(tools_path, rel, digest, where)
     return LeanPatch(path=rel, sha256=digest)
 
 
@@ -693,7 +698,55 @@ def git_config(plan: Plan, work: Path) -> str:
     return text
 
 
-def write_job(plan: Plan, work: Path, jobs: int) -> None:
+def check_platform(info: Callable[[], tuple[int, str]]) -> None:
+    """Refuse a Docker daemon that is unreachable or not x86_64 (R2), before any clone."""
+    rc, out = info()
+    if rc != 0:
+        raise ToolchainError(
+            f"cannot reach the Docker daemon (docker info exited {rc})"
+        )
+    arch = out.strip()
+    if arch != "x86_64":
+        raise ToolchainError(
+            f"linux/amd64 only (the Docker daemon reports {arch}); "
+            "build on an x86_64 Linux host, not under emulation"
+        )
+
+
+def stage_lean_patch(plan: Plan, tools_path: Path, work: Path) -> str | None:
+    """Re-hash the pinned patch and copy it to work/rw/lean.patch; return its SHA-256 (R5)."""
+    pin = plan.source.lean_patch
+    if pin is None:
+        return None
+    where = f"{TOOLS_FILE}: {plan.toolchain}: source.lean_patch: "
+    _check_patch_file(tools_path, pin.path, pin.sha256, where)
+    rw = work / "rw"
+    rw.mkdir(parents=True, exist_ok=True)
+    (rw / "lean.patch").write_bytes((tools_path.parent.parent / pin.path).read_bytes())
+    return pin.sha256
+
+
+def source_date_epoch(work: Path, commit: str, runner: Runner) -> int:
+    """The pinned Lean commit's committer time, read from the clone `clone_all` made (R6)."""
+    out = runner(
+        [
+            "git",
+            "-C",
+            str(work / "in" / LEAN_CLONE),
+            "log",
+            "-1",
+            "--format=%ct",
+            commit,
+        ]
+    ).strip()
+    if not re.fullmatch(r"[0-9]+", out, re.ASCII):
+        raise ToolchainError(
+            f"{LEAN_CLONE}: commit time of {commit} is not a decimal integer: {out!r}"
+        )
+    return int(out)
+
+
+def write_job(plan: Plan, work: Path, jobs: int, lean_patch: bool) -> None:
     """Write work/rw/job.json for the driver (it ignores `externals`) and HOME's directory."""
     rw = work / "rw"
     (rw / "home").mkdir(parents=True, exist_ok=True)
@@ -703,6 +756,7 @@ def write_job(plan: Plan, work: Path, jobs: int) -> None:
         "commit": plan.source.commit,
         "targets": list(plan.source.targets),
         "jobs": jobs,
+        "lean_patch": "/work/lean.patch" if lean_patch else None,
         "externals": {n: e.commit for n, e in plan.source.externals.items()},
     }
     (rw / "job.json").write_text(json.dumps(job, indent=2) + "\n", encoding="utf-8")
@@ -766,9 +820,18 @@ def fetch_argv(plan: Plan, work: Path) -> list[str]:
     return _run_argv(plan, work, None, [], "fetch")
 
 
-def build_argv(plan: Plan, work: Path, v4330_root: Path | None) -> list[str]:
+def build_argv(
+    plan: Plan, work: Path, v4330_root: Path | None, epoch: int
+) -> list[str]:
     """The offline build run: no network, /work the only writable mount (R4)."""
-    offline = ["--network", "none", "-e", "CARGO_NET_OFFLINE=true"]
+    offline = [
+        "--network",
+        "none",
+        "-e",
+        "CARGO_NET_OFFLINE=true",
+        "-e",
+        f"SOURCE_DATE_EPOCH={epoch}",
+    ]
     return _run_argv(plan, work, v4330_root, offline, "build")
 
 
@@ -903,7 +966,7 @@ def _commits(plan: Plan) -> dict[str, str]:
 
 
 def write_manifest(
-    tree_tmp: Path, root_rel: str, facts: dict[str, Any], plan: Plan
+    tree_tmp: Path, root_rel: str, facts: dict[str, Any], plan: Plan, epoch: int
 ) -> str:
     """Write `<tree_tmp>/MANIFEST.json` (R8), self-check the tree, and return its sha256."""
     _check_root(tree_tmp, root_rel)
@@ -919,6 +982,10 @@ def write_manifest(
         "cargo_locks": _fact(facts, "cargo_locks", dict),
         "githash": _fact(facts, "githash", str),
         "version": _fact(facts, "version", str),
+        "lean_patch_sha256": plan.source.lean_patch.sha256
+        if plan.source.lean_patch
+        else None,
+        "source_date_epoch": epoch,
     }
     if plan.version == CON_LECHE_VERSION:
         if plan.v4330_manifest_sha256 is None:

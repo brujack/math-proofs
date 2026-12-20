@@ -21,7 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -42,6 +42,23 @@ class Request:
     toolchain: str
     cache_root: Path
     tools_path: Path
+    jobs: int
+
+
+def docker_info() -> tuple[int, str]:
+    """Ask the daemon its architecture: (exit code, stdout); an absent docker is exit 127."""
+    try:
+        proc = subprocess.run(
+            ["docker", "info", "--format", "{{.Architecture}}"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env=_env(),
+            check=False,
+        )
+    except OSError:
+        return 127, ""
+    return proc.returncode, proc.stdout
 
 
 def _env() -> dict[str, str]:
@@ -106,7 +123,7 @@ def _read_facts(rw: Path) -> dict[str, object]:
     return facts
 
 
-def _finish(plan: audit_toolchain.Plan, work: Path, final: Path) -> str:
+def _finish(plan: audit_toolchain.Plan, work: Path, final: Path, epoch: int) -> str:
     """Check the build against the pins, write the manifest beside the output, install."""
     rw = work / "rw"
     facts = _read_facts(rw)
@@ -120,7 +137,7 @@ def _finish(plan: audit_toolchain.Plan, work: Path, final: Path) -> str:
         tree_tmp = Path(tempfile.mkdtemp(prefix=f"{final.name}.new-", dir=final.parent))
         audit_toolchain.check_facts(plan, facts)
         shutil.move(rw / PREFIX, tree_tmp / PREFIX)
-        digest = audit_toolchain.write_manifest(tree_tmp, root, facts, plan)
+        digest = audit_toolchain.write_manifest(tree_tmp, root, facts, plan, epoch)
         leftover = audit_toolchain.install(tree_tmp, final)
     except audit_toolchain.ToolchainError as exc:
         raise BuildFailure(f"check: {exc}") from exc
@@ -138,39 +155,52 @@ def _finish(plan: audit_toolchain.Plan, work: Path, final: Path) -> str:
     return digest
 
 
-def _docker_steps(plan: audit_toolchain.Plan, work: Path, log: TextIO) -> None:
+def _docker_steps(
+    plan: audit_toolchain.Plan, work: Path, log: TextIO, epoch: int
+) -> None:
     run_step(
         "image build",
         audit_toolchain.image_argv(plan.builder, plan.dockerfile.parent),
         log,
     )
     run_step("fetch", audit_toolchain.fetch_argv(plan, work), log)
-    run_step("build", audit_toolchain.build_argv(plan, work, plan.v4330_root), log)
+    run_step(
+        "build", audit_toolchain.build_argv(plan, work, plan.v4330_root, epoch), log
+    )
 
 
-def _prepare(plan: audit_toolchain.Plan, work: Path) -> None:
+def _prepare(plan: audit_toolchain.Plan, work: Path, request: Request) -> int:
+    """Clone, stage the patch, write the job; return SOURCE_DATE_EPOCH for the build."""
     with _setup_io("prepare the work directory", work):
         audit_toolchain.clone_all(plan, work, audit_external.toolchain_clone)
         audit_toolchain.git_config(plan, work)
-        audit_toolchain.write_job(plan, work, os.cpu_count() or 1)
+        staged = audit_toolchain.stage_lean_patch(plan, request.tools_path, work)
+        audit_toolchain.write_job(plan, work, request.jobs, staged is not None)
+    return audit_toolchain.source_date_epoch(
+        work, plan.source.commit, audit_external.toolchain_git
+    )
 
 
-def _run(plan: audit_toolchain.Plan, work: Path, final: Path) -> str:
-    _prepare(plan, work)
+def _run(plan: audit_toolchain.Plan, work: Path, final: Path, request: Request) -> str:
+    epoch = _prepare(plan, work, request)
     log_path = final.parent / f"{final.name}.build.log"
     with _setup_io("open the build log", log_path):
         log = log_path.open("w", encoding="utf-8")
     with log:
-        _docker_steps(plan, work, log)
-    return _finish(plan, work, final)
+        log.write(f"jobs: {request.jobs}\n")
+        _docker_steps(plan, work, log, epoch)
+    return _finish(plan, work, final, epoch)
 
 
-def build(request: Request) -> str:
+def build(request: Request, info: Callable[[], tuple[int, str]] | None = None) -> str:
     """Build one toolchain; return the manifest's sha256.
+
+    The platform check runs first, before any pin is read or clone made.
 
     The work directory is removed on exit. A removal that fails is reported naming the path;
     after an otherwise successful build it still fails the build (the tree stays installed).
     """
+    audit_toolchain.check_platform(info if info is not None else docker_info)
     plan = audit_toolchain.preflight(
         request.toolchain,
         request.tools_path,
@@ -183,7 +213,7 @@ def build(request: Request) -> str:
         work_root.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(dir=work_root))
     try:
-        digest = _run(plan, work, final)
+        digest = _run(plan, work, final, request)
     except BaseException:
         for failure in audit_toolchain.remove_tree(work):
             print(f"audit_toolchain: cannot remove {failure}", file=sys.stderr)
@@ -197,6 +227,16 @@ def build(request: Request) -> str:
     return digest
 
 
+def _jobs(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is below 1")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="audit_toolchain_cli.py")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -208,12 +248,18 @@ def _parser() -> argparse.ArgumentParser:
     build_cmd.add_argument(
         "--tools", type=Path, default=REPO_ROOT / "audits" / "tools.json"
     )
+    build_cmd.add_argument(
+        "--jobs",
+        type=_jobs,
+        default=os.cpu_count() or 1,
+        help="parallel build jobs (default: the CPU count)",
+    )
     return parser
 
 
 def main(argv: Sequence[str]) -> int:
     args = _parser().parse_args(argv)
-    request = Request(args.toolchain, args.cache_root, args.tools)
+    request = Request(args.toolchain, args.cache_root, args.tools, args.jobs)
     try:
         digest = build(request)
     except BuildFailure as exc:

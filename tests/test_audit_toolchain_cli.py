@@ -7,11 +7,13 @@ commits, and a clone only makes the directory. Every test redirects HOME and the
 """
 
 import contextlib
+import hashlib
 import importlib
 import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -45,6 +47,13 @@ if step == os.environ.get("FAKE_DOCKER_FAIL"):
 if step == "build":
     spec = next(a for a in argv if a.endswith(":/work"))
     rw = Path(spec[: -len(":/work")])
+    import hashlib
+    seen = {"job": json.loads((rw / "job.json").read_text(encoding="utf-8"))}
+    staged = rw / "lean.patch"
+    seen["patch_sha256"] = (
+        hashlib.sha256(staged.read_bytes()).hexdigest() if staged.is_file() else None
+    )
+    Path(os.environ["FAKE_SEEN"]).write_text(json.dumps(seen), encoding="utf-8")
     rogue = os.environ.get("FAKE_ROGUE", "")
     outside = Path(os.environ["FAKE_OUTSIDE"])
     facts = Path(os.environ["FAKE_FACTS"]).read_text(encoding="utf-8")
@@ -95,6 +104,7 @@ class CliCase(unittest.TestCase):
             "HOME": str(self.tmp / "home"),
             "FAKE_DOCKER_LOG": str(self.docker_log),
             "FAKE_FACTS": str(self.facts_path),
+            "FAKE_SEEN": str(self.tmp / "seen.json"),
             "FAKE_OUTSIDE": str(self.outside),
             "GIT_DIR": str(self.tmp / "not-a-repo"),
             "GIT_INDEX_FILE": str(self.tmp / "not-an-index"),
@@ -104,6 +114,7 @@ class CliCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.clone_error: Exception | None = None
         self.clones: list[str] = []
+        self.git_calls: list[list[str]] = []
         self.arch: tuple[int, str] = (0, "x86_64\n")
         self.epoch_out = f"{EPOCH}\n"
         info = mock.patch.object(cli, "docker_info", lambda: self.arch)
@@ -120,8 +131,10 @@ class CliCase(unittest.TestCase):
             V434, self.tools, self.cache, audit_external.toolchain_git
         )
         self.set_facts(self.good_facts())
+        self.git_calls.clear()
 
     def ls_remote(self, argv: list[str]) -> str:
+        self.git_calls.append(argv)
         if argv[3] == "log":
             return self.epoch_out
         ref = argv[3]
@@ -166,6 +179,9 @@ class CliCase(unittest.TestCase):
                 ]
             )
         return rc, out.getvalue(), err.getvalue()
+
+    def seen(self) -> dict[str, Any]:
+        return json.loads((self.tmp / "seen.json").read_text(encoding="utf-8"))
 
     def assert_no_residue(self) -> None:
         """Nothing but the tree itself, the log and an empty work/ is left behind."""
@@ -415,6 +431,7 @@ class PlatformRefusalTests(CliCase):
     def assert_refused_before_any_clone(self, rc: int, err: str) -> None:
         self.assertEqual(rc, 3)
         self.assertEqual(self.clones, [])
+        self.assertEqual(self.git_calls, [])
         self.assertFalse(self.docker_log.exists())
         self.assertFalse(self.final.exists())
         self.assertNotIn("Traceback", err)
@@ -431,6 +448,21 @@ class PlatformRefusalTests(CliCase):
         rc, _, err = self.build()
         self.assert_refused_before_any_clone(rc, err)
         self.assertIn("cannot reach the Docker daemon", err)
+
+    def test_a_timed_out_probe_is_refused_before_any_clone(self) -> None:
+        def hangs() -> tuple[int, str]:
+            raise subprocess.TimeoutExpired(["docker", "info"], 30)
+
+        with mock.patch.object(cli, "docker_info", hangs):
+            rc, _, err = self.build()
+        self.assert_refused_before_any_clone(rc, err)
+        self.assertIn("docker info timed out", err)
+
+    def test_the_default_probe_passes_a_timeout(self) -> None:
+        done = mock.Mock(returncode=0, stdout="x86_64\n")
+        with mock.patch.object(cli.subprocess, "run", return_value=done) as run:
+            REAL_DOCKER_INFO()
+        self.assertEqual(run.call_args.kwargs["timeout"], 30)
 
     def test_x86_64_builds_and_clones(self) -> None:
         rc, _, err = self.build()
@@ -489,10 +521,20 @@ class ProvenanceAndJobsTests(CliCase):
         self.assertFalse(self.docker_log.exists())
         self.assert_no_residue()
 
-    def test_jobs_is_the_first_line_of_the_build_log_and_in_the_job(self) -> None:
+    def test_jobs_is_the_first_line_of_the_build_log(self) -> None:
         rc, _, err = self.build(V434, "--jobs", "3")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.build_log().splitlines()[0], "jobs: 3")
+
+    def test_jobs_reaches_job_json_as_the_container_read_it(self) -> None:
+        rc, _, err = self.build(V434, "--jobs", "3")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.seen()["job"]["jobs"], 3)
+
+    def test_an_unpatched_toolchain_has_a_null_patch_in_job_json(self) -> None:
+        self.build()
+        self.assertIsNone(self.seen()["job"]["lean_patch"])
+        self.assertIsNone(self.seen()["patch_sha256"])
 
     def test_jobs_defaults_to_the_cpu_count(self) -> None:
         with mock.patch.object(os, "cpu_count", return_value=5):
@@ -514,6 +556,48 @@ class ProvenanceAndJobsTests(CliCase):
                     cli.main(["build", "--toolchain", V434, "--jobs", bad])
                 self.assertEqual(ctx.exception.code, 2)
         self.assertEqual(self.clones, [])
+
+
+class PatchedBuildTests(CliCase):
+    PATCH = b"--- a/x\n+++ b/x\n"
+    REL = "audits/patches/test.patch"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.patch_file = self.tmp / self.REL
+        self.patch_file.parent.mkdir(parents=True)
+        self.patch_file.write_bytes(self.PATCH)
+        self.pin = hashlib.sha256(self.PATCH).hexdigest()
+        doc = json.loads(self.tools.read_text(encoding="utf-8"))
+        doc[V434]["source"]["lean_patch"] = {"path": self.REL, "sha256": self.pin}
+        self.tools.write_text(json.dumps(doc), encoding="utf-8")
+
+    def test_the_container_sees_the_staged_patch_named_in_job_json(self) -> None:
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        seen = self.seen()
+        self.assertEqual(seen["job"]["lean_patch"], "/work/lean.patch")
+        self.assertEqual(seen["patch_sha256"], self.pin)
+
+    def test_the_manifest_records_the_pin(self) -> None:
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        manifest = toolchain.read_manifest(self.final)
+        self.assertEqual(manifest.provenance["lean_patch_sha256"], self.pin)
+        self.assertIsNone(
+            toolchain.provenance_problem(
+                manifest, toolchain.load_source_pins(self.tools, V434)
+            )
+        )
+
+    def test_a_tampered_patch_exits_3_with_no_docker_and_no_residue(self) -> None:
+        self.patch_file.write_bytes(b"tampered\n")
+        rc, _, err = self.build()
+        self.assertEqual(rc, 3)
+        self.assertIn("sha256 differs", err)
+        self.assertFalse(self.docker_log.exists())
+        self.assertFalse(self.final.exists())
+        self.assert_no_residue()
 
 
 class SetupErrorTests(CliCase):

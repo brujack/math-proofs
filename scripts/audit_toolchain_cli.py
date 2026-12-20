@@ -31,6 +31,7 @@ import audit_toolchain
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PREFIX = "prefix"
+DOCKER_INFO_TIMEOUT = 30
 
 
 class BuildFailure(Exception):
@@ -45,8 +46,19 @@ class Request:
     jobs: int
 
 
+@dataclass(frozen=True)
+class Provenance:
+    """What the host measured before the build and the manifest must record."""
+
+    epoch: int
+    patch_sha256: str | None
+
+
 def docker_info() -> tuple[int, str]:
-    """Ask the daemon its architecture: (exit code, stdout); an absent docker is exit 127."""
+    """Ask the daemon its architecture: (exit code, stdout); an absent docker is exit 127.
+
+    A hung daemon raises subprocess.TimeoutExpired, which `check_platform` refuses.
+    """
     try:
         proc = subprocess.run(
             ["docker", "info", "--format", "{{.Architecture}}"],
@@ -55,6 +67,7 @@ def docker_info() -> tuple[int, str]:
             errors="replace",
             env=_env(),
             check=False,
+            timeout=DOCKER_INFO_TIMEOUT,
         )
     except OSError:
         return 127, ""
@@ -123,7 +136,9 @@ def _read_facts(rw: Path) -> dict[str, object]:
     return facts
 
 
-def _finish(plan: audit_toolchain.Plan, work: Path, final: Path, epoch: int) -> str:
+def _finish(
+    plan: audit_toolchain.Plan, work: Path, final: Path, prov: Provenance
+) -> str:
     """Check the build against the pins, write the manifest beside the output, install."""
     rw = work / "rw"
     facts = _read_facts(rw)
@@ -137,7 +152,9 @@ def _finish(plan: audit_toolchain.Plan, work: Path, final: Path, epoch: int) -> 
         tree_tmp = Path(tempfile.mkdtemp(prefix=f"{final.name}.new-", dir=final.parent))
         audit_toolchain.check_facts(plan, facts)
         shutil.move(rw / PREFIX, tree_tmp / PREFIX)
-        digest = audit_toolchain.write_manifest(tree_tmp, root, facts, plan, epoch)
+        digest = audit_toolchain.write_manifest(
+            tree_tmp, root, facts, plan, prov.epoch, prov.patch_sha256
+        )
         leftover = audit_toolchain.install(tree_tmp, final)
     except audit_toolchain.ToolchainError as exc:
         raise BuildFailure(f"check: {exc}") from exc
@@ -169,27 +186,28 @@ def _docker_steps(
     )
 
 
-def _prepare(plan: audit_toolchain.Plan, work: Path, request: Request) -> int:
-    """Clone, stage the patch, write the job; return SOURCE_DATE_EPOCH for the build."""
+def _prepare(plan: audit_toolchain.Plan, work: Path, request: Request) -> Provenance:
+    """Clone, stage the patch, write the job; return what the manifest must record."""
     with _setup_io("prepare the work directory", work):
         audit_toolchain.clone_all(plan, work, audit_external.toolchain_clone)
         audit_toolchain.git_config(plan, work)
         staged = audit_toolchain.stage_lean_patch(plan, request.tools_path, work)
         audit_toolchain.write_job(plan, work, request.jobs, staged is not None)
-    return audit_toolchain.source_date_epoch(
+    epoch = audit_toolchain.source_date_epoch(
         work, plan.source.commit, audit_external.toolchain_git
     )
+    return Provenance(epoch, staged)
 
 
 def _run(plan: audit_toolchain.Plan, work: Path, final: Path, request: Request) -> str:
-    epoch = _prepare(plan, work, request)
+    prov = _prepare(plan, work, request)
     log_path = final.parent / f"{final.name}.build.log"
     with _setup_io("open the build log", log_path):
         log = log_path.open("w", encoding="utf-8")
     with log:
         log.write(f"jobs: {request.jobs}\n")
-        _docker_steps(plan, work, log, epoch)
-    return _finish(plan, work, final, epoch)
+        _docker_steps(plan, work, log, prov.epoch)
+    return _finish(plan, work, final, prov)
 
 
 def build(request: Request, info: Callable[[], tuple[int, str]] | None = None) -> str:

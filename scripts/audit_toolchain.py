@@ -14,6 +14,7 @@ import os
 import posixpath
 import re
 import stat
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -182,16 +183,18 @@ def _named(obj: dict[str, Any], loc: str) -> dict[str, Any]:
     return obj
 
 
-def _check_patch_file(tools_path: Path, rel: str, digest: str, where: str) -> None:
-    """Refuse a patch file that cannot be read or does not hash to its pin (R5, R7)."""
+def _read_pinned_patch(tools_path: Path, rel: str, digest: str, where: str) -> bytes:
+    """The patch's bytes, read once and refused unless they hash to the pin (R5, R7)."""
     try:
-        found = hash_regular(tools_path.parent.parent / rel)
+        data = read_regular(tools_path.parent.parent / rel)
     except OSError as exc:
         raise ToolchainError(f"{where}{rel} cannot be read: {exc}") from exc
+    found = hashlib.sha256(data).hexdigest()
     if found != digest:
         raise ToolchainError(
             f"{where}sha256 differs from {rel}: the file hashes to {found}, pinned {digest}"
         )
+    return data
 
 
 def _lean_patch(raw: Any, tools_path: Path, loc: str) -> LeanPatch:
@@ -201,7 +204,7 @@ def _lean_patch(raw: Any, tools_path: Path, loc: str) -> LeanPatch:
     _keys(obj, ("path", "sha256"), (), where)
     rel = _text(obj, "path", PATCH_PATH, "a path under audits/patches/", where)
     digest = _text(obj, "sha256", HEX64, "64 lowercase hex characters", where)
-    _check_patch_file(tools_path, rel, digest, where)
+    _read_pinned_patch(tools_path, rel, digest, where)
     return LeanPatch(path=rel, sha256=digest)
 
 
@@ -457,16 +460,29 @@ def file_sha256(path: Path) -> str:
         return _digest(handle)
 
 
-def hash_regular(path: Path) -> str:
-    """SHA-256 of a regular file, never through a symlink or onto a special file.
+def _open_regular(path: Path) -> BinaryIO:
+    """Open a regular file for reading, never through a symlink or onto a special file.
 
-    The file is opened with O_NOFOLLOW and judged by fstat on the descriptor it hashes,
+    The file is opened with O_NOFOLLOW and judged by fstat on the descriptor it returns,
     so a swap between a check and the read cannot change what is read.
     """
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise OSError(f"{path}: not a regular file")
+    handle = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        handle.close()
+        raise OSError(f"{path}: not a regular file")
+    return handle
+
+
+def read_regular(path: Path) -> bytes:
+    """All the bytes of a regular file, read from one descriptor."""
+    with _open_regular(path) as handle:
+        return handle.read()
+
+
+def hash_regular(path: Path) -> str:
+    """SHA-256 of a regular file, in chunks, with `read_regular`'s refusals."""
+    with _open_regular(path) as handle:
         return _digest(handle)
 
 
@@ -700,7 +716,12 @@ def git_config(plan: Plan, work: Path) -> str:
 
 def check_platform(info: Callable[[], tuple[int, str]]) -> None:
     """Refuse a Docker daemon that is unreachable or not x86_64 (R2), before any clone."""
-    rc, out = info()
+    try:
+        rc, out = info()
+    except subprocess.TimeoutExpired as exc:
+        raise ToolchainError(
+            "cannot reach the Docker daemon (docker info timed out)"
+        ) from exc
     if rc != 0:
         raise ToolchainError(
             f"cannot reach the Docker daemon (docker info exited {rc})"
@@ -719,11 +740,11 @@ def stage_lean_patch(plan: Plan, tools_path: Path, work: Path) -> str | None:
     if pin is None:
         return None
     where = f"{TOOLS_FILE}: {plan.toolchain}: source.lean_patch: "
-    _check_patch_file(tools_path, pin.path, pin.sha256, where)
+    data = _read_pinned_patch(tools_path, pin.path, pin.sha256, where)
     rw = work / "rw"
     rw.mkdir(parents=True, exist_ok=True)
-    (rw / "lean.patch").write_bytes((tools_path.parent.parent / pin.path).read_bytes())
-    return pin.sha256
+    (rw / "lean.patch").write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
 
 
 def source_date_epoch(work: Path, commit: str, runner: Runner) -> int:
@@ -966,7 +987,12 @@ def _commits(plan: Plan) -> dict[str, str]:
 
 
 def write_manifest(
-    tree_tmp: Path, root_rel: str, facts: dict[str, Any], plan: Plan, epoch: int
+    tree_tmp: Path,
+    root_rel: str,
+    facts: dict[str, Any],
+    plan: Plan,
+    epoch: int,
+    patch_sha256: str | None,
 ) -> str:
     """Write `<tree_tmp>/MANIFEST.json` (R8), self-check the tree, and return its sha256."""
     _check_root(tree_tmp, root_rel)
@@ -982,9 +1008,7 @@ def write_manifest(
         "cargo_locks": _fact(facts, "cargo_locks", dict),
         "githash": _fact(facts, "githash", str),
         "version": _fact(facts, "version", str),
-        "lean_patch_sha256": plan.source.lean_patch.sha256
-        if plan.source.lean_patch
-        else None,
+        "lean_patch_sha256": patch_sha256,
         "source_date_epoch": epoch,
     }
     if plan.version == CON_LECHE_VERSION:

@@ -1156,7 +1156,7 @@ class LinkResolutionTests(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaises(toolchain.ToolchainError) as ctx:
                     toolchain.write_manifest(
-                        self.tree, self.ROOT, *self.facts_and_plan(), EPOCH
+                        self.tree, self.ROOT, *self.facts_and_plan(), EPOCH, None
                     )
                 self.assertRegex(str(ctx.exception), "link target .* leaves the tree")
             for victim in self.root.iterdir():
@@ -1189,7 +1189,9 @@ class LinkResolutionTests(unittest.TestCase):
         self.links({"lib/libz.so": "libz.so.1", "lib/libz.so.1": "libz.so.1.2.11"})
         self.links({"here": ".", "sibling": "lib"})
         (self.tree / "prefix/other").unlink()
-        toolchain.write_manifest(self.tree, self.ROOT, *self.facts_and_plan(), EPOCH)
+        toolchain.write_manifest(
+            self.tree, self.ROOT, *self.facts_and_plan(), EPOCH, None
+        )
         self.assertIsNone(toolchain.verify_tree(self.tree))
 
 
@@ -1632,6 +1634,16 @@ class PlatformTests(unittest.TestCase):
         ):
             toolchain.check_platform(lambda: (1, "x86_64\n"))
 
+    def test_a_timed_out_probe_is_refused_as_unreachable(self) -> None:
+        def hangs() -> tuple[int, str]:
+            raise subprocess.TimeoutExpired(["docker", "info"], 30)
+
+        with self.assertRaisesRegex(
+            toolchain.ToolchainError,
+            r"^cannot reach the Docker daemon \(docker info timed out\)$",
+        ):
+            toolchain.check_platform(hangs)
+
     def test_another_architecture_is_refused_naming_it(self) -> None:
         with self.assertRaisesRegex(
             toolchain.ToolchainError,
@@ -1671,6 +1683,42 @@ class StageLeanPatchTests(HostCase):
         )
         self.assertFalse((work / "rw" / "lean.patch").exists())
 
+    def test_a_rewrite_between_check_and_copy_cannot_change_the_staged_bytes(
+        self,
+    ) -> None:
+        plan = self.patched_plan()
+        path = self.tmp / V433_PATCH_PATH
+        real = toolchain.hash_regular
+
+        def swap_after(target: Path) -> str:
+            found = real(target)
+            path.write_bytes(b"swapped in after the check\n")
+            return found
+
+        work = self.tmp / "work"
+        with mock.patch.object(toolchain, "hash_regular", swap_after):
+            try:
+                toolchain.stage_lean_patch(plan, self.tools, work)
+            except toolchain.ToolchainError:
+                return
+        self.assertEqual((work / "rw" / "lean.patch").read_bytes(), V433_PATCH)
+
+    def test_staging_returns_the_digest_of_the_bytes_it_wrote(self) -> None:
+        work = self.tmp / "work"
+        got = toolchain.stage_lean_patch(self.patched_plan(), self.tools, work)
+        staged = (work / "rw" / "lean.patch").read_bytes()
+        self.assertEqual(got, hashlib.sha256(staged).hexdigest())
+
+    def test_a_symlinked_patch_is_refused(self) -> None:
+        plan = self.patched_plan()
+        path = self.tmp / V433_PATCH_PATH
+        real = self.tmp / "real.patch"
+        real.write_bytes(V433_PATCH)
+        path.unlink()
+        path.symlink_to(real)
+        with self.assertRaises(toolchain.ToolchainError):
+            toolchain.stage_lean_patch(plan, self.tools, self.tmp / "work")
+
     def test_a_missing_patch_is_refused(self) -> None:
         plan = self.patched_plan()
         (self.tmp / V433_PATCH_PATH).unlink()
@@ -1682,6 +1730,25 @@ class StageLeanPatchTests(HostCase):
         toolchain.write_job(plan, self.tmp / "work", 2, True)
         job = json.loads((self.tmp / "work/rw/job.json").read_text(encoding="utf-8"))
         self.assertEqual(job["lean_patch"], "/work/lean.patch")
+
+
+class ReadRegularTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def test_returns_the_bytes_of_a_regular_file(self) -> None:
+        (self.tmp / "f").write_bytes(b"abc")
+        self.assertEqual(toolchain.read_regular(self.tmp / "f"), b"abc")
+
+    def test_refuses_a_symlink_and_a_directory(self) -> None:
+        (self.tmp / "f").write_bytes(b"abc")
+        (self.tmp / "l").symlink_to(self.tmp / "f")
+        (self.tmp / "d").mkdir()
+        for name in ("l", "d"):
+            with self.subTest(name=name), self.assertRaises(OSError):
+                toolchain.read_regular(self.tmp / name)
 
 
 class SourceDateEpochTests(unittest.TestCase):
@@ -1826,7 +1893,7 @@ class WriteManifestTests(HostCase):
         plan = self.plan(tc)
         tree = self.build_tree(root)
         digest = toolchain.write_manifest(
-            tree, root, good_facts(plan, root), plan, EPOCH
+            tree, root, good_facts(plan, root), plan, EPOCH, None
         )
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         return plan, doc, digest
@@ -1838,14 +1905,26 @@ class WriteManifestTests(HostCase):
         manifest = toolchain.read_manifest(self.tmp / "tree")
         self.assertIsNone(toolchain.provenance_problem(manifest, plan.source))
 
-    def test_a_pinned_patch_is_recorded_by_its_pin(self) -> None:
+    def test_the_recorded_digest_is_the_one_passed_not_the_pin(self) -> None:
         plan = self.plan(V434)
         pin = toolchain.LeanPatch(V433_PATCH_PATH, V433_PATCH_SHA)
         plan = dataclasses.replace(
             plan, source=dataclasses.replace(plan.source, lean_patch=pin)
         )
         tree = self.build_tree()
-        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH)
+        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH, None)
+        self.assertIsNone(toolchain.read_manifest(tree).provenance["lean_patch_sha256"])
+
+    def test_the_staged_patch_digest_is_recorded(self) -> None:
+        plan = self.plan(V434)
+        pin = toolchain.LeanPatch(V433_PATCH_PATH, V433_PATCH_SHA)
+        plan = dataclasses.replace(
+            plan, source=dataclasses.replace(plan.source, lean_patch=pin)
+        )
+        tree = self.build_tree()
+        toolchain.write_manifest(
+            tree, "prefix", good_facts(plan), plan, EPOCH, V433_PATCH_SHA
+        )
         manifest = toolchain.read_manifest(tree)
         self.assertEqual(manifest.provenance["lean_patch_sha256"], V433_PATCH_SHA)
         self.assertIsNone(toolchain.provenance_problem(manifest, plan.source))
@@ -1924,7 +2003,7 @@ class WriteManifestTests(HostCase):
             with self.subTest(target=target):
                 with self.assertRaises(toolchain.ToolchainError) as ctx:
                     toolchain.write_manifest(
-                        tree, "prefix", good_facts(plan), plan, EPOCH
+                        tree, "prefix", good_facts(plan), plan, EPOCH, None
                     )
                 self.assertEqual(
                     str(ctx.exception),
@@ -1939,7 +2018,7 @@ class WriteManifestTests(HostCase):
         (tree / "prefix/lib/chain-a").symlink_to("chain-b")
         (tree / "prefix/lib/chain-b").symlink_to("../bin/lean")
         (tree / "prefix/lib/dirlink").symlink_to("bundled")
-        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH)
+        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH, None)
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         self.assertEqual(
             doc["links"],
@@ -1959,7 +2038,9 @@ class WriteManifestTests(HostCase):
         tree = self.build_tree(root)
         (tree / root / "lib/up").symlink_to("../../other")
         with self.assertRaisesRegex(toolchain.ToolchainError, "leaves the tree"):
-            toolchain.write_manifest(tree, root, good_facts(plan, root), plan, EPOCH)
+            toolchain.write_manifest(
+                tree, root, good_facts(plan, root), plan, EPOCH, None
+            )
 
     def test_a_root_that_is_a_symlink_is_refused(self) -> None:
         plan = self.plan()
@@ -1970,7 +2051,9 @@ class WriteManifestTests(HostCase):
         tree.mkdir()
         (tree / "prefix").symlink_to(real)
         with self.assertRaisesRegex(toolchain.ToolchainError, "symbolic link"):
-            toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH)
+            toolchain.write_manifest(
+                tree, "prefix", good_facts(plan), plan, EPOCH, None
+            )
 
     def test_v433_hash_is_the_one_preflight_verified(self) -> None:
         (self.cache / "audit-tools").mkdir(exist_ok=True)
@@ -1984,7 +2067,7 @@ class WriteManifestTests(HostCase):
         (tree433 / "prefix" / "MANIFEST.json").write_text("{}", encoding="utf-8")
         (tree433 / "MANIFEST.json").write_text("{}", encoding="utf-8")
         tree = self.build_tree()
-        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH)
+        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH, None)
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["v4330_manifest_sha256"], verified)
 
@@ -2017,7 +2100,7 @@ class WriteManifestTests(HostCase):
         for root in ("prefix/nope", ".", "../x", "/abs"):
             with self.subTest(root=root), self.assertRaises(toolchain.ToolchainError):
                 toolchain.write_manifest(
-                    tree, root, good_facts(plan, root), plan, EPOCH
+                    tree, root, good_facts(plan, root), plan, EPOCH, None
                 )
 
 

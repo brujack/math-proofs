@@ -1,7 +1,7 @@
 # Byte-Reproducible Source Toolchains — Design
 
 **Date:** 2026-12-20
-**Status:** Draft r2 (Step 8 round 1 revisions), for operator review
+**Status:** Draft r3 (Step 8 round 2 revisions), for operator review
 **Decision record:** ADR-0008 (proof claims are measured, not asserted), determinism piece 1
 **Builds on:** `docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md` (R1 to R18)
 
@@ -20,6 +20,7 @@
 | Raw `readdir` order | the same 128 file names list in different `ls -U` order on the two machines (per-filesystem ext4 hash seed) |
 | Cause in source | `Lean.forEachModuleInDir` iterates `readDir` unsorted; upstream fixed it in Lake (`LeanLib.getModuleArray` sorts, leanprover/lean4#17094, merged 2026-12-12, for #17020); none of the three pinned versions contains it; Lean's own `libLake.a` is built in stage 1 by the stage0 Lake, so only a runtime change reaches it |
 | Experiment (commit `3688b1d` on `exp/repro`): `SOURCE_DATE_EPOCH` = pinned Lean commit time, `lean_io_read_dir` sorted in `src/runtime/io.cpp` and `stage0/src/runtime/io.cpp` | `MANIFEST.json` equal on both machines: v4.33.0 `c5b5b3b0…`, 17,426/17,426 files; v4.34.1 `f4967bef…`, 17,672/17,672; v4.36.0 `c5df9624…`, 18,174/18,174 |
+| Experiment at 2 CPUs (`claude`, `--cpuset-cpus=0-1`, `make -j2` forced in-process; the job count is not printed in that log) | v4.33.0 `MANIFEST.json` `c5b5b3b0…`, equal to both machines' builds; 87 min against 10 min unrestricted |
 | Clone time | cold `git clone` of lean4 from GitHub: about 28 min on the 7950X, 31 min for the mirror on `claude`; the mirror copied to the 7950X over the LAN in 17 s; a build from the mirror took 8 to 13 min in total |
 
 These experiment hashes prove the method, not the pins: the implementation adds fields to the manifest, so its hashes will differ.
@@ -28,42 +29,44 @@ These experiment hashes prove the method, not the pins: the implementation adds 
 
 Scope: linux/amd64 hosts only (operator, 2026-12-20). The reproduction promise, the pins and the site's wording cover linux/amd64; other architectures are refused with a remedy, not offered a different hash.
 
-1. **Platform.** The Dockerfile's `FROM` pins the linux/amd64 manifest digest `ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c` instead of the multi-architecture index `a8417def…`, and `make audit-toolchain` refuses a host whose `uname -m` is not `x86_64` before cloning, naming the remedy.
-2. **Sorted `readDir`, a local patch.** `audits/patches/lean4-readdir-sorted.patch` changes `lean_io_read_dir` in `src/runtime/io.cpp` and `stage0/src/runtime/io.cpp` to collect entry names, sort them bytewise with `std::sort`, then build the array. It is a local patch, not a backport: upstream fixed the same symptom in Lake (`LeanLib.getModuleArray`, leanprover/lean4#17094, for #17020), which none of the pinned versions contains, and Lean's own `libLake.a` is built in stage 1 by the stage0 Lake, which a `src/` change does not reach. `tools.json`'s `builder` gains `lean_patch` (`path`, `sha256`). The host checks the hash, copies the verified bytes into the build's writable `work/rw`, and the container re-checks the hash of that copy, then applies it with `git apply --check` and `git apply` before CMake. The patch is retired once the pinned Lean and its stage0 both contain #17094.
+1. **Platform.** The Dockerfile's `FROM` pins the linux/amd64 manifest digest `ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c`, the amd64 child of the index `a8417def…` (same layers, so `packages_sha256` is unchanged and only `dockerfile_sha256` moves). `make audit-toolchain` refuses before cloning when the Docker daemon's architecture (`docker info --format '{{.Architecture}}'`) is not `x86_64`; the daemon, not the host Python's `uname -m`, decides, because Rosetta reports `x86_64` on arm64.
+2. **Sorted `readDir`, a local patch per toolchain.** `audits/patches/lean4-readdir-sorted.patch` changes `lean_io_read_dir` in `src/runtime/io.cpp` and `stage0/src/runtime/io.cpp` to collect entry names, sort them bytewise with `std::sort`, then build the array. It is a local patch, not a backport: upstream fixed the same symptom in Lake (`LeanLib.getModuleArray`, leanprover/lean4#17094, for #17020), which none of the pinned versions contains, and Lean's own `libLake.a` is built in stage 1 by the stage0 Lake, which a `src/` change does not reach. Each toolchain's `source` carries an optional `lean_patch` (`path`, `sha256`); all three current pins carry it, and a future pin whose Lean and stage0 contain #17094 omits it. The host checks the hash and copies the verified bytes into the build's writable `work/rw`; the container applies that copy with `git apply --check` and `git apply` before CMake. One diff applies to all three pinned versions (`git apply --check`, 9 of 9).
 3. **`SOURCE_DATE_EPOCH`.** After the host clone passes its pinned-commit check, the build reads `git log -1 --format=%ct` of the pinned Lean commit, parses it as an integer and passes `-e SOURCE_DATE_EPOCH=<n>` to the build `docker run`.
-4. **Manifest provenance.** `MANIFEST.json` gains `lean_patch_sha256` and `source_date_epoch`; the tree check refuses a tree whose patch hash differs from `tools.json`, and the pinned manifest hash covers both values.
-5. **Disclosure.** A run's required inputs include the patch file, and the audit site's source-toolchain text names it: the toolchains are "Lean vX built from pinned source plus one local runtime patch", with a link to the patch at the recording commit, its SHA-256, and the sentence on why it is local rather than #17094.
-6. **Local mirrors (speed, not proof).** `~/.cache/math-proofs/audit-tools/mirrors/<host>/<path>.git` holds a bare mirror of each pinned URL, every path component a plain name. The build runs `git -C <mirror> cat-file -e <commit>^{commit}` and only if that fails `git -c gc.auto=0 -C <mirror> fetch origin` (no `--prune`, so a pinned commit is never collected); it clones from the mirror, sets `origin` to the pinned URL, and the existing pinned-commit checks run unchanged. Preflight runs `git ls-remote <url>` for every pin, tagged or not, and stops if upstream no longer advertises a ref containing the pinned commit.
-7. **Job count.** Unchanged (`make -j<os.cpu_count()>`): measured not to affect output at 48 and 32 jobs; the 2-job case is V2.
+4. **Manifest provenance.** `MANIFEST.json` gains `lean_patch_sha256` (null when the toolchain carries no patch) and `source_date_epoch`; the tree check compares both, and the pinned manifest hash covers them.
+5. **Job count, recorded and overridable.** The default stays `os.cpu_count()`; `make audit-toolchain JOBS=<n>` overrides it, and the build log prints the job count used. Output was measured equal at 48, 32 and 2 jobs (Measurements).
+6. **Disclosure on the site.** The source-toolchain text, the pin sentence and the patch list describe the build once: Lean built from the pinned commit plus one named local runtime patch, build stamps fixed to the commit's time, reproducible on linux/amd64 while the pinned snapshot and upstream repositories still serve the pinned inputs. A run's required inputs include the patch only where that run's own `tools.json` carries `lean_patch`, so the three recorded runs, which predate it, render unchanged.
+
+Local git mirrors, which cut a rebuild's clone from about 28 min to seconds, are speed, not proof; they move to their own spec (Backlog), and nothing here depends on them.
 
 The build container fixes the environment that could vary: fixed mounts (`/in`, `/work`, `/driver`) and only the variables `_run_argv` sets, so the host's working directory, `TZ` and `LANG` do not reach it. The container hostname is Docker's random id, which differed in every experiment build, all of which matched.
 
 ## Requirements
 
 - **R1.** The Dockerfile's `FROM` is `ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c` and `tools.json` `builder.image` names the same digest.
-- **R2.** `make audit-toolchain` stops before any clone when `uname -m` is not `x86_64`, with `audit-toolchain: linux/amd64 only (this host is <arch>); build on an x86_64 Linux host, not under emulation`.
+- **R2.** `make audit-toolchain` stops before any clone when `docker info --format '{{.Architecture}}'` does not print `x86_64`, with `audit-toolchain: linux/amd64 only (the Docker daemon reports <arch>); build on an x86_64 Linux host, not under emulation`.
 - **R3.** `audits/patches/lean4-readdir-sorted.patch` changes only `src/runtime/io.cpp` and `stage0/src/runtime/io.cpp`, making `lean_io_read_dir` collect entry names, sort them with `std::sort` and then build the result array.
-- **R4.** `tools.json` `builder` carries `lean_patch` with `path` `audits/patches/lean4-readdir-sorted.patch` and `sha256` equal to that file's SHA-256; loading a `tools.json` without it, or whose hash does not match the file, is refused.
-- **R5.** The host copies the hash-verified patch bytes into `work/rw`; inside the container the build re-checks that copy's SHA-256 against the pinned value, then runs `git apply --check` and `git apply` on the Lean clone before CMake, and stops with `lean_patch: hash mismatch` or `lean_patch: does not apply` when a step fails.
+- **R4.** Each of the three toolchains' `source` in `tools.json` carries `lean_patch` with `path` `audits/patches/lean4-readdir-sorted.patch` and `sha256` equal to that file's SHA-256; `lean_patch` is optional in the loader, and one whose `sha256` does not match its file, or whose `path` is not under `audits/patches/`, is refused.
+- **R5.** For a toolchain with `lean_patch`, the host copies the hash-verified bytes into `work/rw`, and the container runs `git apply --check` then `git apply` on the Lean clone before CMake, stopping with `lean_patch: does not apply` when the check fails.
 - **R6.** After the host clone's pinned-commit check, the build passes `-e SOURCE_DATE_EPOCH=<n>` to the build `docker run`, `<n>` being `git log -1 --format=%ct` of the pinned Lean commit parsed as an integer.
-- **R7.** `MANIFEST.json` records `lean_patch_sha256` and an integer `source_date_epoch`; the tree check refuses a tree whose `lean_patch_sha256` differs from `tools.json`'s or whose `source_date_epoch` is missing or not an integer.
-- **R8.** A run's required inputs include `audits/patches/lean4-readdir-sorted.patch`, and the audit site's source-toolchain text says each tree is Lean built from pinned source plus one local runtime patch, links the patch at the recording commit with its SHA-256, and says: "Upstream fixed the same issue in Lake (leanprover/lean4#17094), which the pinned versions predate; Lean's own `libLake.a` is built by the stage0 Lake, so the sort is applied in the runtime instead."
-- **R9.** Every input is cloned from a bare mirror at `~/.cache/math-proofs/audit-tools/mirrors/<host>/<path>.git` (each component a plain name, else refused), created with `git clone --mirror <url>` when absent and fetched with `git -c gc.auto=0 fetch origin`, without `--prune`, only when `git cat-file -e <commit>^{commit}` fails; the clone's `origin` is set to the pinned URL before the existing pinned-commit checks.
-- **R10.** Preflight runs `git ls-remote <url>` for every pin and stops with `<name>: upstream no longer advertises <commit>` when no advertised ref's history contains the pinned commit.
-- **R11.** `tools.json` pins v4.34.1's and v4.36.0's `manifest_sha256` to the hashes of trees built by this implementation (V1).
-- **R12.** The audit site's pin sentence says a toolchain built from these pins on a linux/amd64 host must reproduce them and that a mismatch is a reproducibility failure; it no longer tells the reader to pin their own manifest hashes.
+- **R7.** `MANIFEST.json` records `lean_patch_sha256` (the patch's SHA-256, or null for a toolchain without `lean_patch`) and an integer `source_date_epoch`; the tree check refuses a tree whose `lean_patch_sha256` differs from its toolchain's `tools.json` value or whose `source_date_epoch` is missing or not an integer.
+- **R8.** `make audit-toolchain JOBS=<n>` passes `<n>` as the build's job count (default `os.cpu_count()`), a non-positive or non-integer value is refused, and the build log prints `jobs: <n>`.
+- **R9.** `_tool_patches` and the renderer's `_patch_inputs` include a toolchain's `lean_patch.path` exactly when the `tools.json` they read (the run's own, at its recording commit) carries it.
+- **R10.** The site's `SOURCE_TRUST` reads: "C15 to C17 check an independent stage-1 build of the pinned commit plus one local runtime patch, `audits/patches/lean4-readdir-sorted.patch`, which sorts directory listings so Lake's archives do not depend on the filesystem; upstream fixed the same issue in Lake (leanprover/lean4#17094), which the pinned versions predate, and Lean's own `libLake.a` is built by the stage0 Lake, so the sort is applied in the runtime. Build stamps are fixed to the pinned commit's time. This is not a reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), the crates under each `Cargo.lock`'s checksums, and the host's glibc."
+- **R11.** The site's `PIN_NOTE` reads: "C15 to C17 check {pinned} against the manifest hashes pinned in `audits/tools.json`{unpinned}. A toolchain built from these pins on a linux/amd64 host must reproduce them, while the pinned Ubuntu snapshot and upstream repositories still serve the pinned inputs; a mismatch is a reproducibility failure. What should then match this run is every check's verdict and the export hashes."
+- **R12.** `tools.json` pins v4.34.1's and v4.36.0's `manifest_sha256` to the hashes of trees built by this implementation (V1).
 
-- **V1.** Each of v4.33.0, v4.34.1 and v4.36.0, built by this implementation on `claude` and on the 7950X, gives an equal `MANIFEST.json` hash on both; only then are R11's pins set, from those builds.
-- **V2.** A build of v4.33.0 limited to 2 CPUs (`--cpuset-cpus=0-1`, `make -j2`) gives the same `MANIFEST.json` hash as V1.
-- **V3.** A build of v4.33.0 with the work directory on tmpfs gives the same `MANIFEST.json` hash as V1 (a filesystem whose directory order follows creation order).
-- **V4.** A build run with a different `--user` uid gives the same `MANIFEST.json` hash as V1.
-- **V5.** Each is refused, while V1's builds are accepted: a tree with one byte of one file changed; a `tools.json` whose patch hash does not match the file; a correct `tools.json` with a tree whose manifest records a different `lean_patch_sha256`; a host with `uname -m` other than `x86_64` (the gate can reject).
-- **V6.** A rebuild with the mirrors present spends under 60 s cloning, and every clone is at its pinned HEAD with the mirror as its source, with the clone phase's start and end times recorded.
+- **V1.** Each of v4.33.0, v4.34.1 and v4.36.0, built by this implementation on `claude` and on the 7950X, gives an equal `MANIFEST.json` hash on both, with equal file counts and `bin/lean` present in each tree; only then are R12's pins set, from those builds.
+- **V2.** A build of v4.33.0 on `claude` limited to 2 CPUs (`--cpuset-cpus=0-1`, `JOBS=2`, the log showing `jobs: 2`) gives V1's `MANIFEST.json` hash and file count.
+- **V3.** A build of v4.33.0 whose work directory is on tmpfs (`findmnt -no FSTYPE` of it printing `tmpfs`, recorded) gives V1's `MANIFEST.json` hash and file count.
+- **V4.** A build of v4.33.0 by a host account with a different uid (`id -u` recorded) gives V1's `MANIFEST.json` hash and file count.
+- **V5.** Each is refused, while V1's builds are accepted: a tree with one byte of one file changed; a `tools.json` whose `lean_patch.sha256` does not match the file; a correct `tools.json` with a tree whose manifest records a different `lean_patch_sha256`; a Docker daemon reporting an architecture other than `x86_64`.
+- **V6.** The three recorded beal-385 runs render byte-identically before and after this change.
 
-- **N1.** No change to what C15 to C17 check or record beyond the input list (R8).
+- **N1.** No change to what C15 to C17 check or record beyond the input list (R9).
 - **N2.** No toolchain version or Mathlib bump.
 - **N3.** No network access during the build step and no host package installation (source-toolchain spec N2, N5).
 - **N4.** No support for architectures other than linux/amd64.
+- **N5.** No local git mirrors (own spec, Backlog).
 
 ## Multi-Lens Review
 
@@ -86,6 +89,13 @@ Disposition: Addressed: linux/amd64 only (operator, 2026-12-20): R1 pins the amd
 Finding: Patch and SOURCE_DATE_EPOCH change no verdict (every `.olean`, `bin/lean`, `bin/leanchecker` identical to the unpatched trees). Mirrors add the risk: `fetch --prune` with auto-gc can delete a previously pinned commit; untagged pins no longer prove upstream still serves them; mirror paths need plain components. R3 did not say how the patch reaches the container. V3 did not reach R5's tree check.
 Assumption: two-host ext4 equality carries to other builders and filesystems; settled by a build on a different filesystem.
 Disposition: Addressed: R9 drops `--prune` and sets `gc.auto=0`, plain path components; R10 preflights every pin; R5 copies the verified bytes and re-checks in the container; V5 adds an older-patch tree; V3 measures a tmpfs work directory.
+
+### Round 2 (reviewed at `f943be1`)
+
+Goal-fit: Worth building; the mirror half (R9, R10, V6) serves no part of the stated problem and R10 cannot be built: `git ls-remote` gives tips, not history, and 4 of 7 pins (con-leche, nanoda_lib, con-ron, lean4lean) are not tips. V2 had no job-count mechanism; V3 and V4 did not record their conditions. R2's `uname -m` reports `x86_64` under Rosetta. Assumption: the snapshot's TLS chain reaches ISRG Root X1 only through the Root YR cross-sign; settled by Let's Encrypt's published end date for it.
+Ergonomics: Same R10 defect; a builder-wide patch cannot be retired per toolchain; `SOURCE_TRUST` ("unstamped stage-1 build of the pinned commit") contradicts R8; V2's `os.cpu_count()` ignores the cpuset. Assumption: CPU vendor and host filesystem do not change the output; settled by a tmpfs or other-filesystem build and an Intel or CI-runner build.
+Risk: Same R10 defect; R10 passes on a `refs/pull/*` ref; no `--prune` does not protect a force-pushed pin; an always-required patch input would stop the three recorded runs rendering; V1 passes on equal empty builds. Assumption: two ext4 hosts span the variance; settled by V3 then V2.
+Disposition: Addressed in r3: mirrors removed to their own spec (N5, Backlog); the patch is per toolchain and optional (R4, R7); the patch input is conditional on the run's own `tools.json` (R9) and V6 checks the recorded runs render unchanged; R10 and R11 rewrite `SOURCE_TRUST` and `PIN_NOTE` as one account, with the snapshot time bound; R2 asks the Docker daemon; R8 adds `JOBS` and logs it; V1 to V4 record file counts and conditions. V2 measured early (2 CPUs, equal hash); the TLS cross-sign date is already a Backlog row (P3, Root YR cross-certificate expiring 2032-09-02), and R11's time bound covers it.
 
 ### Adversarial Spec Review (comparison/judge designs only)
 

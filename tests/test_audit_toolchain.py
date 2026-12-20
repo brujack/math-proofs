@@ -1688,19 +1688,19 @@ class StageLeanPatchTests(HostCase):
     ) -> None:
         plan = self.patched_plan()
         path = self.tmp / V433_PATCH_PATH
-        real = toolchain.hash_regular
+        real = toolchain.read_regular
+        reads: list[Path] = []
 
-        def swap_after(target: Path) -> str:
+        def swap_after(target: Path) -> bytes:
+            reads.append(target)
             found = real(target)
             path.write_bytes(b"swapped in after the check\n")
             return found
 
         work = self.tmp / "work"
-        with mock.patch.object(toolchain, "hash_regular", swap_after):
-            try:
-                toolchain.stage_lean_patch(plan, self.tools, work)
-            except toolchain.ToolchainError:
-                return
+        with mock.patch.object(toolchain, "read_regular", swap_after):
+            toolchain.stage_lean_patch(plan, self.tools, work)
+        self.assertEqual(len(reads), 1)
         self.assertEqual((work / "rw" / "lean.patch").read_bytes(), V433_PATCH)
 
     def test_staging_returns_the_digest_of_the_bytes_it_wrote(self) -> None:

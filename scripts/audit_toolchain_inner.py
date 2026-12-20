@@ -4,10 +4,12 @@ Stdlib only, and self-contained: the container mounts this one file at /driver/i
 it cannot import `audit_toolchain`. Usage: `python3 /driver/inner.py fetch|build /work/job.json`.
 
 `fetch` runs `cargo fetch --locked` with network and nothing else. `build` runs with no
-network: copy the host's clones, build `leantar`, build Lean, find the tree root, build the
-per-toolchain extra binary, bundle every library outside the root and bind it with DT_RPATH,
-then write `facts.json` for the host's post-build checks. Every step is a function that
-raises `StepError("<step>: exited <rc>")` so the host log names the step that failed.
+network: copy the host's clones, apply the job's `lean_patch` to the Lean clone (when it
+names one), build `leantar`, build Lean, find the tree root, build the per-toolchain extra
+binary, bundle every library outside the root and bind it with DT_RPATH, then write
+`facts.json` for the host's post-build checks. Every step is a function that raises a
+`StepError` whose message starts with the step's name (`<step>: exited <rc>` for a failed
+command), so the host log names the step that failed.
 `LD_LIBRARY_PATH` is never set anywhere.
 """
 

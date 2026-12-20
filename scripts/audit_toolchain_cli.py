@@ -3,8 +3,9 @@
 The one place the host side is wired together: it runs `audit_toolchain.preflight` and
 `clone_all` with `audit_external`'s git functions, drives the three docker steps, checks
 what the build reports against the pins (R6), and installs the tree and its MANIFEST.json
-(R8) with one rename. `docker` is named only in `audit_toolchain.py`'s argv builders, never
-in `audit_external.py` (R9), and no `make audit` path reaches this module.
+(R8) with one rename. `docker` is named only in `audit_toolchain.py`'s argv builders and in
+this module's `docker_info` platform probe, never in `audit_external.py` (R9), and no
+`make audit` path reaches this module.
 
 Exit codes: 0 built and installed, 1 a build step or a post-build check failed (the message
 names it), 2 usage, 3 setup (a pin, a clone or the preflight refused before the build).

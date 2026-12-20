@@ -95,8 +95,8 @@ SOURCE_TRUST = (
     "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
 )
 SOURCE_TRUST_PATCHED = (
-    "C15 to C17 check an independent stage-1 build of the pinned commit plus one local "
-    "runtime patch, `audits/patches/lean4-readdir-sorted.patch`, which sorts directory "
+    "C15 to C17 check an independent stage-1 build of the pinned commit plus{scope} one "
+    "local runtime patch, `audits/patches/lean4-readdir-sorted.patch`, which sorts directory "
     "listings so Lake's archives do not depend on the filesystem; upstream fixed the "
     "same issue in Lake (leanprover/lean4#17094), which the pinned versions predate, and "
     "Lean's own `libLake.a` is built by the stage0 Lake, so the sort is applied in the "
@@ -691,14 +691,17 @@ def _source_section(run: Path, doc: Doc, out_dir: Path, stamp: str) -> str:
     return f"<h4>statement source</h4><pre>{esc(text)}</pre><ul>{items}</ul>\n"
 
 
-def _unreviewed(doc: Doc, family: str, stamp: str, reader: Reader) -> str:
+def _results_rel(family: str, stamp: str) -> str:
+    return f"{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json"
+
+
+def _unreviewed(doc: Doc, family: str, recorded: Reader | None) -> str:
     """The label of a run whose inputs differ from the blobs of the commit that recorded it.
 
     The recording commit is the newest `<remote>/master` commit that changed the run's
     `results.json`: `audit-record` refuses a run whose inputs differ from master's, so that
     commit's tree is what the run was reviewed against. No such commit is not reviewed.
     """
-    recorded = reader.recorded(f"{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json")
     reviewed = recorded is not None and _inputs_reviewed(doc, family, recorded)
     return "" if reviewed else f" ({esc('inputs not reviewed')})"
 
@@ -711,18 +714,13 @@ def _run_header(stamp: str, doc: Doc, label: str) -> str:
     )
 
 
-def _run_tools(family: str, stamp: str, reader: Reader) -> Doc | None:
-    """`audits/tools.json` at the commit that recorded the run; None without one."""
-    recorded = reader.recorded(f"{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json")
-    return None if recorded is None else recorded.json(TOOLS_REL)
-
-
 def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
     doc = _read_results(run)
     if doc is None:
         return _note(f"{stamp}: results.json unreadable")
     family = run.parent.parent.name
-    head = _run_header(stamp, doc, _unreviewed(doc, family, stamp, reader))
+    recorded = reader.recorded(_results_rel(family, stamp))
+    head = _run_header(stamp, doc, _unreviewed(doc, family, recorded))
     checks = ["id", "name", "status", "seconds", "peak memory"]
     return (
         head
@@ -730,7 +728,9 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         + _release_note(doc)
         + _kernel_section(doc, "C12", "C12 kernels")
         + _c17_section(doc)
-        + _source_tree_section(run, doc, _run_tools(family, stamp, reader))
+        + _source_tree_section(
+            run, doc, None if recorded is None else recorded.json(TOOLS_REL)
+        )
         + "<h4>comparators</h4>"
         + _table(
             ["comparator", "export", "sha256", "reference hash"],
@@ -1159,6 +1159,7 @@ PIN_NOTE_PATCHED = (
     "hashes."
 )
 SOURCE_TOOLCHAIN_PREFIX = "leanprover/"
+LEAN_TOOLCHAIN_PREFIX = "leanprover/lean4:"
 
 
 def _joined(items: list[str]) -> str:
@@ -1166,13 +1167,26 @@ def _joined(items: list[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
+def _source_toolchains_of(tools: object) -> dict[str, dict[str, Any]]:
+    """The `leanprover/lean4:` entries with an object `source`, as `audit_external._lean_patches` reads them."""
+    return {
+        k: _as_dict(_as_dict(v).get("source"))
+        for k, v in _as_dict(tools).items()
+        if k.startswith(LEAN_TOOLCHAIN_PREFIX)
+        and isinstance(_as_dict(v).get("source"), dict)
+    }
+
+
 def _patched_toolchains(tools: object) -> list[str]:
-    """R10: the `leanprover/` toolchains whose recorded source carries `lean_patch`, in key order."""
+    """R10: the toolchains whose source has a `lean_patch` object with a string `path`, in key order.
+
+    This is `audit_external._lean_patches`' predicate, copied because the renderer
+    imports nothing from the audit tool.
+    """
     return [
         k
-        for k, v in _as_dict(tools).items()
-        if k.startswith(SOURCE_TOOLCHAIN_PREFIX)
-        and _as_dict(_as_dict(v).get("source")).get("lean_patch")
+        for k, source in _source_toolchains_of(tools).items()
+        if isinstance(_as_dict(source.get("lean_patch")).get("path"), str)
     ]
 
 
@@ -1184,14 +1198,11 @@ def _source_trust(tools: object) -> str:
     patched = _patched_toolchains(tools)
     if not patched:
         return _prose(SOURCE_TRUST)
-    text = _prose(SOURCE_TRUST_PATCHED)
-    every = [k for k in _as_dict(tools) if k.startswith(SOURCE_TOOLCHAIN_PREFIX)]
-    if patched == every:
-        return text
-    names = _joined([f"<code>{esc(k)}</code>" for k in patched])
-    return text.replace(
-        "plus one local runtime patch,", f"plus, for {names}, one local runtime patch,"
-    )
+    scope = ""
+    if patched != list(_source_toolchains_of(tools)):
+        names = _joined([f"<code>{esc(k)}</code>" for k in patched])
+        scope = f", for {names},"
+    return _prose(SOURCE_TRUST_PATCHED).format(scope=scope)
 
 
 def _pin_note(tools: object) -> str | None:
@@ -1293,6 +1304,7 @@ def _verification_note(
     if recorded is None or not _inputs_reviewed(doc, family, recorded):
         return None
     audit = _as_dict(recorded.json(f"audits/{family}/audit.json"))
+    tools = recorded.json(TOOLS_REL)
     auditor, background = site_doc.get("auditor"), site_doc.get("background")
     return (
         _subject(site_doc, doc)
@@ -1301,9 +1313,9 @@ def _verification_note(
         + (f"<p>{esc(background)}</p>\n" if background else "")
         + _theorem_html(site_doc, doc, audit)
         + _verification_html(doc, audit)
-        + _trust_html(doc, audit, recorded.json(TOOLS_REL))
+        + _trust_html(doc, audit, tools)
         + _references_html(site_doc)
-        + _reproduction_html(doc, family, stamp, recorded.rev, recorded.json(TOOLS_REL))
+        + _reproduction_html(doc, family, stamp, recorded.rev, tools)
     )
 
 
@@ -1362,7 +1374,8 @@ def _index_row(
     verdict = esc(_verdict_label(latest.get("verdict")))
     return [
         link,
-        verdict + _unreviewed(latest, family, stamp, reader),
+        verdict
+        + _unreviewed(latest, family, reader.recorded(_results_rel(family, stamp))),
         esc(latest.get("started")),
         esc(_machine_text(latest)),
         esc(f"{_total_seconds(latest):.1f}"),

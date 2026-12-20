@@ -3084,13 +3084,23 @@ class PatchedTextTests(unittest.TestCase):
         return render_one(source_note_doc(), reader=self.reader(tools))[1]
 
     def trust(self, text: str) -> str:
-        return f"<p>{site._prose(text)}</p>"
+        return f"<p>{site._prose(text).replace('{scope}', '')}</p>"
 
     def test_unpatched_run_keeps_todays_text_in_both_places(self) -> None:
         page = self.page(patched_tools())
         self.assertEqual(page.count(self.trust(site.SOURCE_TRUST)), 2)
         self.assertNotIn("local runtime patch", page)
-        self.assertIn(site._pin_note(patched_tools()) or "", page)
+        note = site._pin_note(patched_tools())
+        assert note is not None
+        self.assertIn(note, page)
+        today = (
+            "A manifest hashes the built files and the build container&#x27;s installed "
+            "packages, so a toolchain built elsewhere may not match this repository&#x27;s "
+            "pins: pin your own manifest hashes there before the run, or those three "
+            "checks report error."
+        )
+        self.assertIn(today, note)
+        self.assertIn(today, page)
         self.assertNotIn("must reproduce them", page)
 
     def test_fully_patched_run_renders_the_patched_text_in_both_places(self) -> None:
@@ -3124,13 +3134,42 @@ class PatchedTextTests(unittest.TestCase):
         self.assertNotIn("<code>leanprover/lean4:v4.34.1</code>, one local", page)
 
     def test_two_patched_toolchains_are_joined(self) -> None:
-        tools = {**patched_tools(V434, V436), "leanprover/lean4:v4.33.0": {}}
+        tools = {
+            **patched_tools(V434, V436),
+            "leanprover/lean4:v4.33.0": {"source": {}},
+        }
         text = site._source_trust(tools)
         self.assertIn(
             "plus, for <code>leanprover/lean4:v4.34.1</code> and "
             "<code>leanprover/lean4:v4.36.0</code>, one local runtime patch,",
             text,
         )
+
+    def test_a_toolchain_without_a_source_block_does_not_force_the_partial_form(
+        self,
+    ) -> None:
+        tools = {**patched_tools(V434, V436), "leanprover/lean4:v4.33.0": {}}
+        self.assertEqual(
+            site._source_trust(tools),
+            site._prose(site.SOURCE_TRUST_PATCHED).format(scope=""),
+        )
+
+    def test_the_constant_names_the_patch_the_real_tools_json_pins(self) -> None:
+        tools = json.loads(
+            (
+                Path(__file__).resolve().parent.parent / "audits" / "tools.json"
+            ).read_text(encoding="utf-8")
+        )
+        patched = site._patched_toolchains(tools)
+        self.assertTrue(patched)
+        for key in patched:
+            path = tools[key]["source"]["lean_patch"]["path"]
+            self.assertIn(f"`{path}`", site.SOURCE_TRUST_PATCHED)
+
+    def test_scope_placeholder_survives_prose_and_format(self) -> None:
+        self.assertIn("plus{scope} one local runtime patch,", site.SOURCE_TRUST_PATCHED)
+        self.assertIn("plus{scope} one local", site._prose(site.SOURCE_TRUST_PATCHED))
+        self.assertEqual(site.SOURCE_TRUST_PATCHED.count("{"), 1)
 
     def test_patched_toolchains_in_key_order(self) -> None:
         self.assertEqual(
@@ -3146,6 +3185,11 @@ class PatchedTextTests(unittest.TestCase):
             {V434: "x"},
             {V434: {"source": "x"}},
             {V434: {"source": {"lean_patch": None}}},
+            {V434: {"source": {"lean_patch": "x"}}},
+            {V434: {"source": {"lean_patch": {}}}},
+            {V434: {"source": {"lean_patch": {"path": 5}}}},
+            {V434: {"source": {"lean_patch": {"sha256": "f" * 64}}}},
+            {"leanprover/other:v1": {"source": {"lean_patch": {"path": "p"}}}},
             {"builder": {"source": {"lean_patch": {"path": "p"}}}},
         )
         for tools in odd:
@@ -3169,12 +3213,14 @@ class PatchedTextTests(unittest.TestCase):
 
     def test_escaped_toolchain_names_in_the_partial_form(self) -> None:
         tools = {
-            f"leanprover/{XSS}": {"source": {"lean_patch": {"path": READDIR_PATCH}}},
+            f"leanprover/lean4:{XSS}": {
+                "source": {"lean_patch": {"path": READDIR_PATCH}}
+            },
             V436: {"source": {}},
         }
         text = site._source_trust(tools)
         self.assertNotIn(XSS, text)
-        self.assertIn(f"<code>leanprover/{esc_text(XSS)}</code>", text)
+        self.assertIn(f"<code>leanprover/lean4:{esc_text(XSS)}</code>", text)
 
 
 class NoteReferencesTests(unittest.TestCase):

@@ -187,10 +187,17 @@ audit-pins:
 # Source-built Lean toolchains for the audit (spec 2026-12-17-audit-source-toolchain-design).
 # Kept apart from `audit`: this is the only target that runs docker, and no audit run builds.
 audit-toolchain: export TOOLCHAIN := $(TOOLCHAIN)
+audit-toolchain: export BUILD_JOBS := $(BUILD_JOBS)
 audit-toolchain:
 	@[[ -n "$$TOOLCHAIN" ]] || { printf 'make audit-toolchain: TOOLCHAIN=leanprover/lean4:vX.Y.Z is required\n' >&2; exit 2; }; \
 	[[ "$$TOOLCHAIN" =~ ^leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+$$ ]] || { printf 'make audit-toolchain: TOOLCHAIN must match ^leanprover/lean4:v[0-9]+\\.[0-9]+\\.[0-9]+$$\n' >&2; exit 2; }; \
-	$(NOGIT) python3 scripts/audit_toolchain_cli.py build --toolchain "$$TOOLCHAIN"
+	if [[ -n "$$BUILD_JOBS" ]]; then \
+		[[ "$$BUILD_JOBS" =~ ^[1-9][0-9]*$$ ]] || { printf 'make audit-toolchain: BUILD_JOBS must be a positive integer\n' >&2; exit 2; }; \
+		jobs_args=(--jobs "$$BUILD_JOBS"); \
+	else \
+		jobs_args=(); \
+	fi; \
+	$(NOGIT) python3 scripts/audit_toolchain_cli.py build --toolchain "$$TOOLCHAIN" "$${jobs_args[@]}"
 
 audit-record:
 	@[[ -n "$$RUN" ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }; \

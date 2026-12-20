@@ -1,4 +1,4 @@
-FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c
 # Packages come from a dated Ubuntu snapshot so the image's package set does not drift
 # with the live archive (spec R18). The base image has no CA bundle, so apt reaches the
 # snapshot over HTTPS with only the repository's ISRG Root X1, checked by hash first.

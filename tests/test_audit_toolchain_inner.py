@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -50,7 +51,15 @@ FAKES = {
     + 'echo built > ".lake/build/bin/$(basename "$PWD")"\n',
     "ldd": '#!/bin/sh\nf="$FAKE_LDD_DIR/$(basename "$1")"\n'
     + 'if [ -f "$f" ]; then cat "$f"; else echo "\\tnot a dynamic executable" >&2; exit 1; fi\n',
-    "git": '#!/bin/sh\nif [ "$3" = "config" ]; then echo "https://example.invalid/$(basename "$2")"\n'
+    "git": '#!/bin/sh\nif [ "$1" = "apply" ]; then\n'
+    + "  for last; do :; done\n"
+    + '  if [ "$last" = "-" ]; then d=$(sha256sum | cut -d" " -f1); else d=$(sha256sum "$last" | cut -d" " -f1); fi\n'
+    + '  printf "%s %s\\n" "$d" "${GIT_DIR-unset}" >> "$FAKE_LOG.apply"\n'
+    + '  printf "git :: %s :: %s :: %s\\n" "$PWD" "$PATH" "$*" >> "$FAKE_LOG"\n'
+    + '  if [ "$3" = "--check" ]; then exit "${FAKE_GIT_CHECK_RC:-0}"; fi\n'
+    + '  exit "${FAKE_GIT_APPLY_RC:-0}"\n'
+    + "fi\n"
+    + 'if [ "$3" = "config" ]; then echo "https://example.invalid/$(basename "$2")"\n'
     + "else echo "
     + COMMIT
     + "; fi\n",
@@ -64,13 +73,18 @@ def write_exec(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def make_job(version: str = "4.36.0", targets: tuple[str, ...] = ("nanoda", "con-ron")):
+def make_job(
+    version: str = "4.36.0",
+    targets: tuple[str, ...] = ("nanoda", "con-ron"),
+    lean_patch: str | None = None,
+):
     return inner.Job(
         toolchain=f"leanprover/lean4:v{version}",
         version=version,
         commit=COMMIT,
         targets=targets,
         jobs=7,
+        lean_patch=lean_patch,
     )
 
 
@@ -88,7 +102,15 @@ class FakeToolCase(unittest.TestCase):
         self.log = self.tmp / "log"
         self.ldd_dir = self.tmp / "ldd"
         self.rpath_dir = self.tmp / "rpath"
-        for directory in (self.work, self.inp, self.ldd_dir, self.rpath_dir):
+        self.job_dir = self.tmp / "job"
+        self.cargo = self.tmp / "cargo"
+        for directory in (
+            self.work,
+            self.inp,
+            self.job_dir,
+            self.ldd_dir,
+            self.rpath_dir,
+        ):
             directory.mkdir()
         self.log.write_text("", encoding="utf-8")
         for name, body in FAKES.items():
@@ -107,7 +129,9 @@ class FakeToolCase(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.layout = inner.Layout(self.work, self.inp, self.v4330)
+        self.layout = inner.Layout(
+            self.work, self.inp, self.v4330, self.job_dir, self.cargo
+        )
 
     def calls(self) -> list[tuple[str, str, str, str]]:
         rows = []
@@ -444,6 +468,245 @@ class BuildTests(FakeToolCase):
         home = Path(f"{self.log}.home").read_text(encoding="utf-8").strip()
         self.assertEqual(home, str(self.work / "cargo"))
 
+    CRATE = b"crate bytes\n"
+
+    def lock(self, *packages: tuple[str, str, bytes | None]) -> None:
+        """Write a Cargo.lock under the leangz clone naming each (name, version, crate bytes)."""
+        text = ""
+        for name, version, body in packages:
+            text += f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+            if body is not None:
+                text += f'checksum = "{hashlib.sha256(body).hexdigest()}"\n'
+        (self.inp / "leangz" / "Cargo.lock").write_text(text, encoding="utf-8")
+
+    def plant(self, rel: str, body: bytes = b"x") -> Path:
+        path = self.cargo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        return path
+
+    def copy_refused(self, needle: str) -> None:
+        with self.assertRaisesRegex(inner.StepError, f"^cargo_cache: {needle}"):
+            inner.copy_cargo_cache(self.layout)
+
+    def test_a_verified_crate_and_the_index_are_copied_byte_for_byte(self) -> None:
+        self.lock(("foo-bar", "1.2.3", self.CRATE), ("local", "0.1.0", None))
+        self.plant("registry/cache/idx-1/foo-bar-1.2.3.crate", self.CRATE)
+        self.plant("registry/index/idx-1/.cache/fo/o-/foo-bar", b"\x00\x01")
+        (self.cargo / "registry" / "index" / "empty").mkdir()
+        inner.copy_cargo_cache(self.layout)
+        home = self.work / "cargo"
+        self.assertEqual(
+            (home / "registry/cache/idx-1/foo-bar-1.2.3.crate").read_bytes(),
+            self.CRATE,
+        )
+        self.assertEqual(
+            (home / "registry/index/idx-1/.cache/fo/o-/foo-bar").read_bytes(),
+            b"\x00\x01",
+        )
+        self.assertTrue((home / "registry/index/empty").is_dir())
+
+    def test_a_planted_registry_src_tree_is_skipped_not_copied(self) -> None:
+        self.plant("registry/src/idx-1/foo-1.0.0/build.rs")
+        inner.copy_cargo_cache(self.layout)
+        self.assertFalse((self.work / "cargo" / "registry" / "src").exists())
+
+    def test_a_tampered_crate_still_refuses_beside_a_skipped_src(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        self.plant("registry/src/idx-1/foo-1.0.0/build.rs")
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", b"tampered")
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: sha256 ")
+
+    def test_a_real_cargo_fetch_layout_copies_only_index_and_verified_crates(
+        self,
+    ) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        self.plant(".global-cache", b"\xff garbage, not sqlite")
+        self.plant(".package-cache", b"")
+        self.plant(".package-cache-mutate", b"")
+        self.plant(
+            "registry/CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55\n"
+        )
+        self.plant("registry/src/idx-1/foo-1.0.0/build.rs", b"planted")
+        self.plant("registry/index/idx-1/config.json", b"{}")
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        inner.copy_cargo_cache(self.layout)
+        home = self.work / "cargo"
+        found = sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file())
+        self.assertEqual(
+            found,
+            [
+                "registry/cache/idx-1/foo-1.0.0.crate",
+                "registry/index/idx-1/config.json",
+            ],
+        )
+        self.assertEqual(sorted(p.name for p in home.iterdir()), ["registry"])
+        self.assertEqual(
+            sorted(p.name for p in (home / "registry").iterdir()), ["cache", "index"]
+        )
+
+    def test_a_git_directory_is_refused(self) -> None:
+        self.plant("git/db/x")
+        self.copy_refused("git: ")
+
+    def test_an_extra_top_level_entry_is_refused(self) -> None:
+        self.plant("config.toml", b'[build]\nrustc-wrapper = "/x"\n')
+        self.copy_refused("config.toml: ")
+
+    def test_a_tampered_crate_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", b"tampered")
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: sha256 ")
+
+    def test_an_unknown_crate_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        self.plant("registry/cache/idx-1/evil-1.0.0.crate", self.CRATE)
+        self.copy_refused("registry/cache/idx-1/evil-1.0.0.crate: ")
+
+    def test_a_crate_without_a_lock_checksum_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", None))
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        self.copy_refused(
+            "registry/cache/idx-1/foo-1.0.0.crate: no matching Cargo.lock checksum"
+        )
+
+    def outside_dir(self) -> Path:
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        return outside
+
+    def test_registry_as_a_plain_file_is_refused(self) -> None:
+        self.plant("registry")
+        self.copy_refused("registry: not a directory")
+
+    def test_registry_as_a_symlink_to_a_directory_is_refused(self) -> None:
+        self.cargo.mkdir(parents=True, exist_ok=True)
+        (self.cargo / "registry").symlink_to(self.outside_dir())
+        self.copy_refused("registry: not a directory")
+
+    def test_registry_index_as_a_symlink_to_a_directory_is_refused(self) -> None:
+        self.plant("registry/CACHEDIR.TAG")
+        (self.cargo / "registry" / "index").symlink_to(self.outside_dir())
+        self.copy_refused("registry/index: not allowed")
+
+    def test_registry_cache_as_a_symlink_to_a_directory_is_refused(self) -> None:
+        self.plant("registry/CACHEDIR.TAG")
+        (self.cargo / "registry" / "cache").symlink_to(self.outside_dir())
+        self.copy_refused("registry/cache: not allowed")
+
+    def test_registry_index_as_a_file_is_refused(self) -> None:
+        self.plant("registry/index")
+        self.copy_refused("registry/index: not allowed")
+
+    def test_a_fifo_named_as_a_pinned_crate_is_refused_without_blocking(self) -> None:
+        def blocked(_signum, _frame) -> None:
+            raise AssertionError("read_regular blocked on a FIFO")
+
+        previous = signal.signal(signal.SIGALRM, blocked)
+
+        def restore() -> None:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+        self.addCleanup(restore)
+        self.lock(("foo", "1.0.0", self.CRATE))
+        fifo = self.cargo / "registry/cache/idx-1/foo-1.0.0.crate"
+        fifo.parent.mkdir(parents=True)
+        os.mkfifo(fifo)
+        signal.alarm(10)
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: not a regular file")
+
+    def test_a_directory_named_as_a_pinned_crate_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        (self.cargo / "registry/cache/idx-1/foo-1.0.0.crate").mkdir(parents=True)
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: not a regular file")
+
+    def test_a_dangling_lock_file_symlink_is_refused(self) -> None:
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        (self.inp / "leangz" / "Cargo.lock").symlink_to(self.tmp / "missing.lock")
+        self.copy_refused("leangz/Cargo.lock: cannot read lock file")
+
+    def test_a_symlinked_crate_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        real = self.tmp / "elsewhere"
+        real.write_bytes(self.CRATE)
+        link = self.cargo / "registry/cache/idx-1/foo-1.0.0.crate"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(real)
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: ")
+
+    def test_a_symlink_in_the_index_is_refused(self) -> None:
+        self.plant("registry/index/real")
+        (self.cargo / "registry/index/link").symlink_to(
+            self.cargo / "registry/index/real"
+        )
+        self.copy_refused("registry/index/link: ")
+
+    def test_a_non_crate_file_in_the_cache_is_refused(self) -> None:
+        self.plant("registry/cache/idx-1/notes.txt")
+        self.copy_refused("registry/cache/idx-1/notes.txt: ")
+
+    def test_a_file_directly_under_cache_is_refused(self) -> None:
+        self.plant("registry/cache/loose.crate")
+        self.copy_refused("registry/cache/loose.crate: ")
+
+    def test_an_unknown_registry_entry_is_refused(self) -> None:
+        self.plant("registry/other/x")
+        self.copy_refused("registry/other: ")
+
+    def test_a_malformed_lock_file_is_refused_when_a_crate_needs_it(self) -> None:
+        (self.inp / "leangz" / "Cargo.lock").write_text("not toml [", encoding="utf-8")
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        self.copy_refused("leangz/Cargo.lock: ")
+
+    def test_two_locks_pinning_one_crate_differently_are_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        other = self.inp / "nanoda"
+        other.mkdir()
+        (other / "Cargo.lock").write_text(
+            f'[[package]]\nname = "foo"\nversion = "1.0.0"\nchecksum = "{"0" * 64}"\n',
+            encoding="utf-8",
+        )
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        self.copy_refused("foo-1.0.0.crate: ")
+
+    def test_two_locks_agreeing_on_one_crate_are_accepted(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        other = self.inp / "nanoda"
+        other.mkdir()
+        (other / "Cargo.lock").write_text(
+            (self.inp / "leangz" / "Cargo.lock").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        inner.copy_cargo_cache(self.layout)
+
+    def test_git_directories_in_a_clone_are_not_read_for_locks(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        git = self.inp / "leangz" / ".git"
+        git.mkdir()
+        (git / "Cargo.lock").write_text("not toml [", encoding="utf-8")
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        inner.copy_cargo_cache(self.layout)
+
+    def test_build_without_a_cargo_cache_still_runs(self) -> None:
+        inner.build(self.job("4.33.0", ()), self.layout)
+        self.assertEqual(list((self.work / "cargo").iterdir()), [])
+
+    def test_copy_inputs_refuses_a_pre_existing_source_tree(self) -> None:
+        (self.work / "src" / "lean4").mkdir(parents=True)
+        with self.assertRaisesRegex(inner.StepError, "^copy_inputs: "):
+            inner.copy_inputs(self.layout)
+        self.assertEqual(list((self.work / "src" / "lean4").iterdir()), [])
+
+    def test_copy_inputs_refuses_a_dangling_symlink_at_the_destination(self) -> None:
+        (self.work / "src").mkdir(parents=True)
+        target = self.tmp / "dangling-target"
+        (self.work / "src" / "lean4").symlink_to(target)
+        with self.assertRaisesRegex(inner.StepError, "^copy_inputs: .* already exists"):
+            inner.copy_inputs(self.layout)
+        self.assertFalse(target.exists())
+
     def test_failing_step_names_itself_and_stops(self) -> None:
         with (
             mock.patch.dict(os.environ, {"FAKE_CMAKE_RC": "3"}),
@@ -501,6 +764,221 @@ class BuildTests(FakeToolCase):
         self.assertEqual(
             facts["packages_sha256"], hashlib.sha256(b"pkg-a 1.0\n").hexdigest()
         )
+
+    PATCH_BYTES = b"--- a/x\n+++ b/x\n"
+
+    def patched_job(self):
+        (self.job_dir / "lean.patch").write_bytes(self.PATCH_BYTES)
+        return make_job("4.36.0", (), "/job/lean.patch")
+
+    def apply_rows(self) -> list[tuple[str, str, str, str]]:
+        return [r for r in self.calls() if r[0] == "git" and r[3].startswith("apply")]
+
+    def test_patch_is_checked_then_applied_before_cmake_in_the_lean_clone(self) -> None:
+        inner.build(self.patched_job(), self.layout)
+        rows = self.apply_rows()
+        self.assertEqual(
+            [r[3] for r in rows],
+            [
+                "apply --whitespace=nowarn --check -",
+                "apply --whitespace=nowarn -",
+            ],
+        )
+        lean = str(self.work / "src" / "lean4")
+        self.assertEqual({r[1] for r in rows}, {lean})
+        names = [r[0] for r in self.calls()]
+        self.assertLess(names.index("git"), names.index("cmake"))
+        applied = [i for i, r in enumerate(self.calls()) if r[3].startswith("apply ")]
+        self.assertLess(max(applied), names.index("cmake"))
+
+    def test_patch_that_does_not_apply_stops_before_cmake(self) -> None:
+        job = self.patched_job()
+        with (
+            mock.patch.dict(os.environ, {"FAKE_GIT_CHECK_RC": "1"}),
+            self.assertRaises(inner.StepError) as ctx,
+        ):
+            inner.build(job, self.layout)
+        self.assertTrue(str(ctx.exception).startswith("lean_patch: does not apply"))
+        self.assertEqual(
+            [r[3] for r in self.apply_rows()][-1], "apply --whitespace=nowarn --check -"
+        )
+        self.assertNotIn("cmake", [r[0] for r in self.calls()])
+
+    def test_apply_failure_after_a_clean_check_is_a_step_error(self) -> None:
+        job = self.patched_job()
+        with (
+            mock.patch.dict(os.environ, {"FAKE_GIT_APPLY_RC": "1"}),
+            self.assertRaises(inner.StepError) as ctx,
+        ):
+            inner.build(job, self.layout)
+        self.assertTrue(str(ctx.exception).startswith("lean_patch: "))
+        self.assertNotIn("cmake", [r[0] for r in self.calls()])
+
+    def test_no_patch_runs_no_git_apply(self) -> None:
+        inner.build(self.job(), self.layout)
+        self.assertEqual(self.apply_rows(), [])
+
+    def test_missing_patch_file_is_a_step_error(self) -> None:
+        job = make_job("4.36.0", (), "/job/lean.patch")
+        with self.assertRaisesRegex(inner.StepError, "lean_patch: cannot read"):
+            inner.build(job, self.layout)
+        self.assertNotIn("cmake", [r[0] for r in self.calls()])
+
+    def refused_patch_file(self, make) -> None:
+        make(self.job_dir / "lean.patch")
+        with self.assertRaisesRegex(inner.StepError, "lean_patch"):
+            inner.build(make_job("4.36.0", (), "/job/lean.patch"), self.layout)
+        self.assertEqual(self.apply_rows(), [])
+        self.assertNotIn("cmake", [r[0] for r in self.calls()])
+
+    def test_symlinked_patch_is_refused(self) -> None:
+        target = self.tmp / "elsewhere.patch"
+        target.write_bytes(self.PATCH_BYTES)
+        self.refused_patch_file(lambda path: path.symlink_to(target))
+
+    def test_directory_patch_is_refused(self) -> None:
+        self.refused_patch_file(lambda path: path.mkdir())
+
+    def test_fifo_patch_is_refused_without_blocking(self) -> None:
+        def blocked(_signum, _frame) -> None:
+            raise AssertionError("read_patch blocked on a FIFO")
+
+        previous = signal.signal(signal.SIGALRM, blocked)
+
+        def restore() -> None:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+        self.addCleanup(restore)
+        signal.alarm(10)
+        self.refused_patch_file(lambda path: os.mkfifo(path))
+
+    def test_a_read_error_after_open_is_a_step_error_and_closes_the_file(self) -> None:
+        path = self.job_dir / "lean.patch"
+        path.write_bytes(self.PATCH_BYTES)
+        opened: list[int] = []
+        real_open = os.open
+
+        def spy_open(*args, **kwargs) -> int:
+            fd = real_open(*args, **kwargs)
+            opened.append(fd)
+            return fd
+
+        with (
+            mock.patch.object(inner.os, "open", spy_open),
+            mock.patch.object(inner.os, "fstat", side_effect=OSError(5, "boom")),
+            self.assertRaisesRegex(inner.StepError, "lean_patch: cannot read .*: "),
+        ):
+            inner.read_patch(path)
+        with self.assertRaises(OSError):
+            os.fstat(opened[0])
+
+    def apply_records(self) -> list[list[str]]:
+        text = Path(f"{self.log}.apply").read_text(encoding="utf-8")
+        return [line.split(" ") for line in text.splitlines()]
+
+    def test_git_receives_the_bytes_that_were_hashed_even_if_the_file_is_swapped(
+        self,
+    ) -> None:
+        job = self.patched_job()
+        original = inner.run_bytes
+
+        def swap_after_check(step, argv, *args, **kwargs):
+            out = original(step, argv, *args, **kwargs)
+            if "--check" in argv:
+                (self.job_dir / "lean.patch").write_bytes(b"swapped\n")
+            return out
+
+        with mock.patch.object(inner, "run_bytes", swap_after_check):
+            inner.build(job, self.layout)
+        self.assertEqual((self.job_dir / "lean.patch").read_bytes(), b"swapped\n")
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        digests = [rec[0] for rec in self.apply_records()]
+        self.assertEqual(len(digests), 2)
+        self.assertEqual({facts["lean_patch_sha256"]}, set(digests))
+        self.assertEqual(
+            facts["lean_patch_sha256"], hashlib.sha256(self.PATCH_BYTES).hexdigest()
+        )
+
+    def test_git_apply_sees_no_git_variables(self) -> None:
+        job = self.patched_job()
+        with mock.patch.dict(os.environ, {"GIT_DIR": "/decoy"}):
+            inner.build(job, self.layout)
+        self.assertEqual([rec[1] for rec in self.apply_records()], ["unset", "unset"])
+
+    def test_facts_report_the_hash_of_the_applied_patch(self) -> None:
+        inner.build(self.patched_job(), self.layout)
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            facts["lean_patch_sha256"], hashlib.sha256(self.PATCH_BYTES).hexdigest()
+        )
+
+    def test_facts_report_null_without_a_patch(self) -> None:
+        inner.build(self.job(), self.layout)
+        facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
+        self.assertIn("lean_patch_sha256", facts)
+        self.assertIsNone(facts["lean_patch_sha256"])
+
+
+class JobLoadTests(unittest.TestCase):
+    def load(self, **overrides):
+        job = {
+            "toolchain": "t",
+            "version": "4.36.0",
+            "commit": COMMIT,
+            "targets": [],
+            "jobs": 1,
+            "lean_patch": None,
+        }
+        job.update(overrides)
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "job.json"
+            path.write_text(json.dumps(job), encoding="utf-8")
+            return inner.load_job(path)
+
+    def test_lean_patch_string_and_null_load(self) -> None:
+        self.assertEqual(
+            self.load(lean_patch="/job/lean.patch").lean_patch, "/job/lean.patch"
+        )
+        self.assertIsNone(self.load(lean_patch=None).lean_patch)
+
+    def test_other_types_are_refused(self) -> None:
+        for bad in (
+            1,
+            True,
+            ["x"],
+            {"a": 1},
+            "",
+            "/job/../etc/passwd",
+            "/etc/passwd",
+            "/job/other.patch",
+            "/work/lean.patch",
+            "lean.patch",
+            "/work/lean.patch/",
+        ):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(inner.StepError, "lean_patch"),
+            ):
+                self.load(lean_patch=bad)
+
+    def test_missing_key_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "job.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "toolchain": "t",
+                        "version": "v",
+                        "commit": "c",
+                        "targets": [],
+                        "jobs": 1,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(inner.StepError, "lean_patch"):
+                inner.load_job(path)
 
 
 class FetchAndMainTests(FakeToolCase):
@@ -563,7 +1041,7 @@ class FetchAndMainTests(FakeToolCase):
             for line in Path(f"{self.log}.env").read_text(encoding="utf-8").splitlines()
             if "=" in line
         )
-        self.assertEqual(env["CARGO_HOME"], str(self.work / "cargo"))
+        self.assertEqual(env["CARGO_HOME"], str(self.cargo))
         self.assertEqual(set(env) & set(git_vars), set())
 
     def write_job(self, **overrides: object) -> Path:
@@ -574,6 +1052,7 @@ class FetchAndMainTests(FakeToolCase):
             "targets": [],
             "externals": {},
             "jobs": 2,
+            "lean_patch": None,
         }
         job.update(overrides)
         path = self.tmp / "job.json"

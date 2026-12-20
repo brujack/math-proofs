@@ -45,10 +45,12 @@ acceptance:
     exit_code: 0
   - cmd: make lint
     exit_code: 0
-  - cmd: pyright scripts/audit_toolchain.py scripts/audit_external.py tests/test_audit_toolchain.py tests/test_audit_external.py
+  - cmd: pyright scripts/audit_toolchain.py scripts/audit_external.py tests/test_audit_toolchain.py tests/test_audit_external.py tests/test_audit_source_checks.py
+    exit_code: 0
+  - cmd: python3 -m unittest discover -s tests -p test_audit_source_checks.py
     exit_code: 0
 max_retries: 3
-files_touched: [scripts/audit_toolchain.py, scripts/audit_external.py, tests/test_audit_toolchain.py, tests/test_audit_external.py]
+files_touched: [scripts/audit_toolchain.py, scripts/audit_external.py, tests/test_audit_toolchain.py, tests/test_audit_external.py, tests/test_audit_source_checks.py]
 depends_on: []
 ```
 
@@ -68,9 +70,13 @@ depends_on: []
   - `_require_v433_tree` takes `tools_path` and checks provenance after `verify`; `preflight` passes it. `_pin_reason` checks provenance after commits.
 - [ ] Run the gates; commit with `caveman:caveman-commit`.
 
+- [ ] (Added in Phase 2, plan defect.) `tests/test_audit_source_checks.py` builds its own pinned trees (`build_tree`, `write_tree`); give them the provenance keys consistent with their fixture `tools.json`, so `_pin_reason` accepts them.
+
 **Interfaces:** Produces `LeanPatch`, `SourcePins.lean_patch`, `Manifest.provenance`, `provenance_problem`, `_require_v433_tree(cache_root: Path, tools_path: Path)`.
 
 ### Task 2: Host side: platform check, patch staging, epoch, jobs, manifest fields
+
+> (Annotated in Phase 3.) Superseded in part by the spec's amendments: the refusal messages carry no `audit-toolchain:` prefix (amended R2), and the patch is staged in `work/job/lean.patch` and mounted read-only at `/job` (amended R5, R13), not `work/rw/lean.patch`; Task 3's path-based `git apply` became stdin with `--whitespace=nowarn`.
 
 ```yaml-task
 id: 2
@@ -124,8 +130,10 @@ acceptance:
   - cmd: make audit-toolchain TOOLCHAIN=leanprover/lean4:v4.33.0 BUILD_JOBS=0 NOGIT=false
     exit_code: 2
     stderr_match: 'BUILD_JOBS must be a positive integer'
+  - cmd: python3 -m unittest tests.test_audit_toolchain
+    exit_code: 0
 max_retries: 3
-files_touched: [scripts/audit_toolchain_inner.py, tests/test_audit_toolchain_inner.py, Makefile]
+files_touched: [scripts/audit_toolchain_inner.py, tests/test_audit_toolchain_inner.py, Makefile, scripts/audit_toolchain.py, tests/test_audit_toolchain.py, scripts/audit_toolchain_cli.py, tests/test_audit_toolchain_cli.py, tests/test_audit_external.py]
 depends_on: [2]
 ```
 
@@ -133,6 +141,8 @@ depends_on: [2]
 
 - [ ] Failing tests (fake `run` as the existing inner tests do): `load_job` reads `lean_patch` as `str | None`, refusing other types; `build` with `lean_patch` runs `["git", "apply", "--check", path]` then `["git", "apply", path]` with `cwd=src/lean4` before the first `cmake`; a failing `--check` raises `StepError` whose text starts `lean_patch: does not apply`; with `null` no `git apply` runs.
 - [ ] Implement `apply_lean_patch(layout, job, env)` and call it in `build` after `copy_inputs`.
+- [ ] (Added in Phase 2, review.) The container passes the hashed bytes to `git apply --check -` and `git apply -` on stdin, so the reported digest is what git applied; `load_job` accepts only `null` or the literal `/work/lean.patch`, read with `O_NOFOLLOW` and an `S_ISREG` check. `tests/test_audit_external.py::MakeTargetTests` pins the Makefile: `BUILD_JOBS=3` appends `--jobs 3`, unset appends nothing, and `0`, `abc`, `01`, `-1` exit 2 with the message and run nothing.
+- [ ] (Added in Phase 2, security review.) The manifest must record a measured value, and nothing the networked fetch container can write may be trusted. `apply_lean_patch` hashes the exact file it applies, and `facts` writes it as `facts.json`'s `lean_patch_sha256` (null when the job names no patch). On the host, `check_facts(plan, facts, staged)` takes the digest `stage_lean_patch` returned and refuses a missing or different `lean_patch_sha256` with `facts: lean_patch_sha256 <got> differs from the staged patch <want>` (values rendered with `json.dumps`); the CLI passes the staged digest through. Tests cover a tampered `/work/lean.patch` between staging and build (the fake driver reports a different hash) and the unpatched case (null on both sides).
 - [ ] Makefile: `audit-toolchain: export BUILD_JOBS := $(BUILD_JOBS)`; when set, it must match `^[1-9][0-9]*$` or the recipe prints `make audit-toolchain: BUILD_JOBS must be a positive integer` to stderr and exits 2; then it appends `--jobs "$$BUILD_JOBS"`. `JOBS` is not read.
 - [ ] The last gate overrides `NOGIT=false` so no build can start: on the base tree it exits 2 without the message (fails), with the check it exits 2 with it.
 - [ ] Run the gates; commit.
@@ -156,7 +166,7 @@ acceptance:
   - cmd: make lint
     exit_code: 0
 max_retries: 2
-files_touched: [audits/patches/lean4-readdir-sorted.patch, audits/tools.json, audits/toolchain/Dockerfile, tests/test_audit_toolchain.py]
+files_touched: [audits/patches/lean4-readdir-sorted.patch, audits/tools.json, audits/toolchain/Dockerfile, tests/test_audit_toolchain.py, tests/test_audit_source_checks.py]
 depends_on: [3]
 ```
 
@@ -167,6 +177,7 @@ Data only (TDD waived: the loader and its tests are Task 1's; this task's gates 
 - [ ] `audits/toolchain/Dockerfile` line 1: `FROM ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c`.
 - [ ] `tests/test_audit_toolchain.py` `IMAGE` constant: the same digest.
 - [ ] The two `manifest_sha256` pins stay as they are until Task 7.
+- [ ] (Added in Phase 2, re-plan.) `tests/test_audit_source_checks.py` builds its fixture repo from the real `tools.json`: copy the real patch into the fixture repo and record its SHA-256 as `lean_patch_sha256` in the fixture manifests, so the fixture stays consistent with the real pins.
 - [ ] Run the gates; commit.
 
 ### Task 5: The patch is a recorded and required input
@@ -186,7 +197,7 @@ acceptance:
   - cmd: pyright scripts/audit_external.py scripts/render_audit_site.py tests/test_audit_external.py tests/test_render_audit_site.py
     exit_code: 0
 max_retries: 3
-files_touched: [scripts/audit_external.py, scripts/render_audit_site.py, tests/test_audit_external.py, tests/test_render_audit_site.py]
+files_touched: [scripts/audit_external.py, scripts/render_audit_site.py, tests/test_audit_external.py, tests/test_render_audit_site.py, tests/test_audit_toolchain.py]
 depends_on: [4]
 ```
 

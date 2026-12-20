@@ -121,6 +121,13 @@ class AttestCase(unittest.TestCase):
         self.cache = self.tmp / "cache"
         self.repo = self.tmp / "repo"
         (self.repo / "audits").mkdir(parents=True)
+        # the fixture tools.json is the real one, so it pins the real lean_patch file
+        patch_rel = Path("audits/patches/lean4-readdir-sorted.patch")
+        (self.repo / patch_rel).parent.mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / patch_rel, self.repo / patch_rel)
+        self.patch_sha = hashlib.sha256(
+            (REPO_ROOT / patch_rel).read_bytes()
+        ).hexdigest()
         (self.tmp / "run").mkdir()
         self.tools: dict[str, Any] = json.loads(TOOLS_JSON.read_text("utf-8"))
         self.digests: dict[str, str] = {}
@@ -181,6 +188,11 @@ class AttestCase(unittest.TestCase):
             "files": files,
             "links": {},
             "commits": self.commits(tc),
+            # provenance is the lean_patch pin when the toolchain carries one, else null
+            "lean_patch_sha256": (
+                self.patch_sha if "lean_patch" in self.tools[tc]["source"] else None
+            ),
+            "source_date_epoch": 0,
         }
         (tree / "MANIFEST.json").write_text(json.dumps(doc, indent=1), "utf-8")
         self.digests[tc] = hashlib.sha256(
@@ -647,8 +659,8 @@ class PinsAndRecordTests(unittest.TestCase):
         self.assertEqual(
             pins,
             {
-                V434: "0f7ff37b3c27464e3cb7cccf8e61342a214248c090f2a200e0ba4e896cb6e1e0",
-                V436: "f4140376bd19e1f181da13b714ac9e3e5c318097b4711feac56025b5d59dacfb",
+                V434: "31e0ef22c703024e101247a1d4a2d7a533c246eb29bf34a84ed558a6e0baac62",
+                V436: "7342e29ad5c58556d69b22966978757538470aa2d7cd67d9ec621d6223858f8d",
             },
         )
 

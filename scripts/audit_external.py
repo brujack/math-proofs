@@ -2342,7 +2342,8 @@ def _pin_reason(
     if checked.problem is not None:
         return _source_reason(toolchain, checked.problem), None
     try:
-        pinned = audit_toolchain.load_source_pins(tools, toolchain).manifest_sha256
+        pins = audit_toolchain.load_source_pins(tools, toolchain)
+        pinned = pins.manifest_sha256
         expected = audit_toolchain.expected_commits(tools, toolchain)
     except audit_toolchain.ToolchainError as exc:
         return _source_reason(toolchain, str(exc)), None
@@ -2358,6 +2359,15 @@ def _pin_reason(
         )
         what = f"manifest commits differ from audits/tools.json at {bad}"
         return _source_reason(toolchain, what), None
+    problem = audit_toolchain.provenance_problem(checked.manifest, pins)
+    if problem is not None:
+        # the manifest pin matched, so the pinned manifest disagrees with tools.json:
+        # a rebuild alone leaves the pin stale
+        return (
+            f"source toolchain {toolchain}: {problem}; the pinned manifest disagrees "
+            "with audits/tools.json: rebuild with make audit-toolchain "
+            f"TOOLCHAIN={toolchain} and re-pin source.manifest_sha256"
+        ), None
     return None, (tree / checked.manifest.root, checked.manifest_sha256)
 
 
@@ -4022,6 +4032,35 @@ def freeze_inputs(ctx: Ctx) -> None:
         ctx.sanity_bytes = _freeze_file(ctx, ctx.cfg.sanity)
 
 
+def _lean_patches(tools: dict[str, Any]) -> list[str]:
+    """Each source toolchain's `source.lean_patch.path`, in key order, once; odd entries add none."""
+    found: list[str] = []
+    for key, entry in tools.items():
+        if not key.startswith("leanprover/lean4:") or not isinstance(entry, dict):
+            continue
+        source = entry.get("source")
+        patch = source.get("lean_patch") if isinstance(source, dict) else None
+        path = patch.get("path") if isinstance(patch, dict) else None
+        if isinstance(path, str):
+            found.append(path)
+    return list(dict.fromkeys(found))
+
+
+def _run_lean_patches(ctx: Ctx) -> list[str]:
+    """The lean patches of the `tools.json` this run read.
+
+    An unreadable or non-object file lists none: the run already records that file's
+    own blob, and a missing blob is refused at record time.
+    """
+    try:
+        found = json.loads(
+            (ctx.repo_root / "audits" / "tools.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return []
+    return _lean_patches(found) if isinstance(found, dict) else []
+
+
 def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     cfg = ctx.cfg
     rels = [SCRIPT_REL, SOURCES_REL, TOOLCHAIN_REL, config_rel, "audits/tools.json"]
@@ -4030,6 +4069,7 @@ def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
     if ctx.pins is not None:
         rels += [t.patch for t in (ctx.pins.lean4export, ctx.pins.lean4lean) if t.patch]
+    rels += _run_lean_patches(ctx)
     return list(dict.fromkeys(rels))
 
 
@@ -4677,6 +4717,21 @@ def _fetch_origin(repo: Path) -> None:
         raise RecordRefused(f"git fetch origin master failed: {tail}")
 
 
+def _refuse_malformed_lean_patches(tools: dict[str, Any]) -> None:
+    """A `lean_patch` key without an object holding a string `path` cannot be attested."""
+    for key, entry in tools.items():
+        if not key.startswith("leanprover/lean4:") or not isinstance(entry, dict):
+            continue
+        source = entry.get("source")
+        if not isinstance(source, dict) or "lean_patch" not in source:
+            continue
+        patch = source["lean_patch"]
+        if not isinstance(patch, dict) or not isinstance(patch.get("path"), str):
+            raise RecordRefused(
+                f"{key}: source.lean_patch has no path in audits/tools.json"
+            )
+
+
 def _tool_patches(tools: dict[str, Any], toolchain: object) -> list[str]:
     pins = tools.get(toolchain) if isinstance(toolchain, str) else None
     if not isinstance(pins, dict):
@@ -4699,6 +4754,8 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
             required.append(cmp["targets"])
     tools = _origin_json(repo, "audits/tools.json")
     required += _tool_patches(tools, doc.get("toolchain"))
+    _refuse_malformed_lean_patches(tools)
+    required += _lean_patches(tools)
     return list(dict.fromkeys(required))
 
 

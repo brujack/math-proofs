@@ -605,6 +605,54 @@ class RecordedInputsTests(unittest.TestCase):
                 _, page, _ = render_one(results(inputs=inputs), reader=present)
                 self.assertIn("inputs not reviewed", page)
 
+    def required(self, tools: dict[str, Any]) -> list[str]:
+        reader = FakeReader(files={CONFIG_REL: CONFIG, "audits/tools.json": tools})
+        found = site._required_inputs({"toolchain": TOOLCHAIN}, FAMILY, reader)
+        assert found is not None
+        return found
+
+    def test_a_tools_json_without_lean_patch_requires_exactly_the_old_list(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.required(TOOLS),
+            [
+                "scripts/audit_external.py",
+                "scripts/audit_sources.py",
+                "scripts/audit_toolchain.py",
+                CONFIG_REL,
+                "audits/tools.json",
+                "audits/beal-385/Sanity.lean",
+                "audits/beal-385/Beal.targets.txt",
+                "audits/patches/p.patch",
+            ],
+        )
+
+    def test_every_source_toolchains_lean_patch_is_required_once(self) -> None:
+        def src(path: object) -> dict[str, Any]:
+            return {"source": {"lean_patch": {"path": path, "sha256": "0" * 64}}}
+
+        tools = {
+            **TOOLS,
+            "builder": src("audits/patches/builder.patch"),
+            "leanprover/lean4:v4.33.0": src("audits/patches/a.patch"),
+            "leanprover/lean4:v4.36.0": src("audits/patches/b.patch"),
+            "leanprover/lean4:v4.35.0": src("audits/patches/a.patch"),
+            "leanprover/lean4:v4.37.0": src(7),
+            "leanprover/lean4:v4.38.0": {"source": "odd"},
+            "leanprover/lean4:v4.39.0": {"source": {"lean_patch": []}},
+            "leanprover/lean4:v4.40.0": "odd",
+        }
+        self.assertEqual(
+            site._lean_patches(tools),
+            ["audits/patches/a.patch", "audits/patches/b.patch"],
+        )
+        found = self.required(tools)
+        self.assertEqual(found.count("audits/patches/a.patch"), 1)
+        self.assertIn("audits/patches/b.patch", found)
+        self.assertIn("audits/patches/p.patch", found)
+        self.assertNotIn("audits/patches/builder.patch", found)
+
     def test_the_audit_script_is_required_even_if_absent(self) -> None:
         inputs = {k: v for k, v in INPUTS.items() if k != "scripts/audit_external.py"}
         reader = FakeReader(records={results_rel(): FakeReader(inputs)})
@@ -2884,7 +2932,7 @@ class ReviewHardeningTests(unittest.TestCase):
     def test_trust_base_names_the_recorded_patch_blob(self) -> None:
         doc = full_doc()
         doc["inputs"] = {site.DUPSKIP_PATCH: "f" * 40}
-        trust = site._trust_html(doc, {})
+        trust = site._trust_html(doc, {}, None)
         self.assertIn(f"(blob {'f' * 40})", trust)
         self.assertIn(f"<code>{site.DUPSKIP_PATCH}</code>", trust)
 
@@ -2997,6 +3045,268 @@ class NoteTrustBaseTests(unittest.TestCase):
         built = page_text(note_page(doc))
         self.assertIn("not a reproduction of the shipped", built)
         self.assertNotIn("no source-built kernels", built.split("Trust base")[1])
+
+
+READDIR_PATCH = "audits/patches/lean4-readdir-sorted.patch"
+
+
+def patched_tools(*patched: str) -> dict[str, Any]:
+    """A tools.json of the two source toolchains; those named in `patched` carry lean_patch."""
+    return {
+        key: {
+            "source": {
+                "manifest_sha256": "d" * 64,
+                **({"lean_patch": {"path": READDIR_PATCH}} if key in patched else {}),
+            }
+        }
+        for key in (V434, V436)
+    }
+
+
+def source_note_doc() -> dict[str, Any]:
+    doc = full_doc()
+    doc["source_toolchains"] = {V434: "a" * 64, V436: "b" * 64}
+    doc["inputs"][READDIR_PATCH] = "e" * 40
+    return doc
+
+
+class PatchedTextTests(unittest.TestCase):
+    """R10 and R11: the source-trust and pin text follow the run's own recorded tools.json."""
+
+    def reader(self, tools: Any) -> FakeReader:
+        """A reviewed-run reader whose every commit also holds the patch blob."""
+        reader = note_reader(tools=tools)
+        for held in (reader, *(reader.records or {}).values()):
+            held.blobs[READDIR_PATCH] = "e" * 40
+        return reader
+
+    def page(self, tools: Any) -> str:
+        return render_one(source_note_doc(), reader=self.reader(tools))[1]
+
+    def trust(self, text: str) -> str:
+        shown = site._prose(text).replace("{scope}", "")
+        return f"<p>{shown.replace('{patches}', f'<code>{READDIR_PATCH}</code>')}</p>"
+
+    def test_unpatched_run_keeps_todays_text_in_both_places(self) -> None:
+        page = self.page(patched_tools())
+        self.assertEqual(page.count(self.trust(site.SOURCE_TRUST)), 2)
+        self.assertNotIn("local runtime patch", page)
+        note = site._pin_note(patched_tools())
+        assert note is not None
+        self.assertIn(note, page)
+        today = (
+            "A manifest hashes the built files and the build container&#x27;s installed "
+            "packages, so a toolchain built elsewhere may not match this repository&#x27;s "
+            "pins: pin your own manifest hashes there before the run, or those three "
+            "checks report error."
+        )
+        self.assertIn(today, note)
+        self.assertIn(today, page)
+        self.assertNotIn("must reproduce them", page)
+
+    def test_fully_patched_run_renders_the_patched_text_in_both_places(self) -> None:
+        tools = patched_tools(V434, V436)
+        page = self.page(tools)
+        self.assertEqual(page.count(self.trust(site.SOURCE_TRUST_PATCHED)), 2)
+        self.assertNotIn(self.trust(site.SOURCE_TRUST), page)
+        self.assertIn("plus one local runtime patch,", page)
+        self.assertIn("leanprover/lean4#17094", page)
+        note = site._pin_note(tools)
+        assert note is not None
+        self.assertIn(note, page)
+        self.assertIn("must reproduce them", note)
+        self.assertIn("pinned Ubuntu snapshot and upstream repositories", note)
+        self.assertNotIn("pin your own manifest hashes", note)
+        self.assertIn(
+            "<code>leanprover/lean4:v4.34.1</code> and "
+            "<code>leanprover/lean4:v4.36.0</code> against the manifest hashes "
+            "pinned in <code>audits/tools.json</code>. A toolchain",
+            note,
+        )
+
+    def test_partly_patched_run_names_the_patched_toolchains(self) -> None:
+        page = self.page(patched_tools(V436))
+        self.assertIn(
+            "plus, for <code>leanprover/lean4:v4.36.0</code>, one local runtime patch,",
+            page,
+        )
+        self.assertEqual(page.count("one local runtime patch,"), 2)
+        self.assertNotIn("plus one local runtime patch,", page)
+        self.assertNotIn("<code>leanprover/lean4:v4.34.1</code>, one local", page)
+
+    def test_two_patched_toolchains_are_joined(self) -> None:
+        tools = {
+            **patched_tools(V434, V436),
+            "leanprover/lean4:v4.33.0": {"source": {}},
+        }
+        text = site._source_trust(tools)
+        self.assertIn(
+            "plus, for <code>leanprover/lean4:v4.34.1</code> and "
+            "<code>leanprover/lean4:v4.36.0</code>, one local runtime patch,",
+            text,
+        )
+
+    def test_a_toolchain_without_a_source_block_does_not_force_the_partial_form(
+        self,
+    ) -> None:
+        tools = {**patched_tools(V434, V436), "leanprover/lean4:v4.33.0": {}}
+        self.assertEqual(
+            site._source_trust(tools),
+            site._prose(site.SOURCE_TRUST_PATCHED).format(
+                scope="", patches=f"<code>{READDIR_PATCH}</code>"
+            ),
+        )
+
+    def test_the_text_names_the_patch_the_real_tools_json_pins(self) -> None:
+        tools = json.loads(
+            (
+                Path(__file__).resolve().parent.parent / "audits" / "tools.json"
+            ).read_text(encoding="utf-8")
+        )
+        patched = site._patched_toolchains(tools)
+        self.assertTrue(patched)
+        text = site._source_trust(tools)
+        for key in patched:
+            path = tools[key]["source"]["lean_patch"]["path"]
+            self.assertIn(f"<code>{path}</code>", text)
+
+    def test_the_text_names_the_recorded_path_not_a_constant(self) -> None:
+        other = "audits/patches/lean4-other.patch"
+        tools = {
+            V434: {"source": {"lean_patch": {"path": other}}},
+            V436: {"source": {"lean_patch": {"path": other}}},
+        }
+        text = site._source_trust(tools)
+        self.assertEqual(text.count(f"<code>{other}</code>"), 1)
+        self.assertNotIn(READDIR_PATCH, text)
+
+    def test_distinct_paths_are_joined_and_escaped(self) -> None:
+        tools = {
+            V434: {"source": {"lean_patch": {"path": "audits/patches/a.patch"}}},
+            V436: {"source": {"lean_patch": {"path": f"audits/{XSS}.patch"}}},
+        }
+        text = site._source_trust(tools)
+        self.assertIn(
+            "plus local runtime patches "
+            f"<code>audits/patches/a.patch</code> and <code>audits/{esc_text(XSS)}.patch</code>, "
+            "which sort directory listings",
+            text,
+        )
+        self.assertNotIn("one local runtime patch", text)
+        self.assertNotIn(XSS, text)
+
+    def test_the_patched_text_names_the_write_access_sources_as_trusted(self) -> None:
+        for text in (
+            site._source_trust(patched_tools(V434, V436)),
+            site._source_trust(
+                {
+                    V434: {
+                        "source": {"lean_patch": {"path": "audits/patches/a.patch"}}
+                    },
+                    V436: {
+                        "source": {"lean_patch": {"path": "audits/patches/b.patch"}}
+                    },
+                }
+            ),
+        ):
+            self.assertIn(
+                "Trusted: Lean&#x27;s <code>stage0/</code>, the pinned "
+                "<code>leantar</code> (leangz), <code>con-leche</code> and "
+                "<code>lean4export</code> sources",
+                text,
+            )
+            self.assertIn(
+                "write access to the source tree and the install prefix", text
+            )
+
+    def test_the_unpatched_text_does_not_name_the_write_access_sources(self) -> None:
+        self.assertNotIn("con-leche", site.SOURCE_TRUST)
+        self.assertNotIn("write access", site.SOURCE_TRUST)
+
+    def test_an_unrecorded_run_with_a_lean_patch_input_is_patched(self) -> None:
+        reader = self.reader(patched_tools())
+        reader.records = {}
+        page = render_one(source_note_doc(), reader=reader)[1]
+        self.assertIn(self.trust(site.SOURCE_TRUST_PATCHED), page)
+        self.assertNotIn(self.trust(site.SOURCE_TRUST), page)
+
+    def test_an_unrecorded_run_names_every_lean4_patch_input(self) -> None:
+        doc = source_note_doc()
+        doc["inputs"]["audits/patches/lean4-two.patch"] = "f" * 40
+        doc["inputs"]["audits/patches/lean4lean-dupskip.patch"] = "f" * 40
+        doc["inputs"]["audits/patches/lean4-notes.txt"] = "f" * 40
+        reader = self.reader(patched_tools())
+        reader.records = {}
+        page = render_one(doc, reader=reader)[1]
+        self.assertNotIn("lean4-notes.txt", page)
+        self.assertIn(
+            f"<code>{READDIR_PATCH}</code> and "
+            "<code>audits/patches/lean4-two.patch</code>",
+            page,
+        )
+        self.assertNotIn(
+            "<code>audits/patches/lean4lean-dupskip.patch</code> and", page
+        )
+
+    def test_scope_placeholder_survives_prose_and_format(self) -> None:
+        self.assertIn("plus{scope} one local runtime patch,", site.SOURCE_TRUST_PATCHED)
+        self.assertIn("plus{scope} one local", site._prose(site.SOURCE_TRUST_PATCHED))
+        self.assertIn("patch, {patches}, which", site.SOURCE_TRUST_PATCHED)
+        self.assertEqual(site.SOURCE_TRUST_PATCHED.count("{"), 2)
+
+    def test_patched_toolchains_in_key_order(self) -> None:
+        self.assertEqual(
+            site._patched_toolchains(patched_tools(V436, V434)), [V434, V436]
+        )
+        self.assertEqual(site._patched_toolchains(patched_tools()), [])
+
+    def test_odd_tools_json_gets_todays_text(self) -> None:
+        odd = (
+            None,
+            [],
+            "x",
+            {V434: "x"},
+            {V434: {"source": "x"}},
+            {V434: {"source": {"lean_patch": None}}},
+            {V434: {"source": {"lean_patch": "x"}}},
+            {V434: {"source": {"lean_patch": {}}}},
+            {V434: {"source": {"lean_patch": {"path": 5}}}},
+            {V434: {"source": {"lean_patch": {"sha256": "f" * 64}}}},
+            {"leanprover/other:v1": {"source": {"lean_patch": {"path": "p"}}}},
+            {"builder": {"source": {"lean_patch": {"path": "p"}}}},
+        )
+        for tools in odd:
+            with self.subTest(tools=tools):
+                self.assertEqual(site._patched_toolchains(tools), [])
+                self.assertEqual(
+                    site._source_trust(tools), site._prose(site.SOURCE_TRUST)
+                )
+
+    def test_no_recording_commit_and_no_lean_patch_input_gets_todays_text(self) -> None:
+        doc = source_note_doc()
+        del doc["inputs"][READDIR_PATCH]
+        doc["inputs"]["audits/patches/lean4lean-dupskip.patch"] = "e" * 40
+        reader = self.reader(patched_tools(V434, V436))
+        reader.records = {}
+        page = render_one(doc, reader=reader)[1]
+        self.assertIn(self.trust(site.SOURCE_TRUST), page)
+        self.assertNotIn("local runtime patch", page)
+
+    def test_unreadable_tools_json_gets_todays_text(self) -> None:
+        page = self.page(None)
+        self.assertIn(self.trust(site.SOURCE_TRUST), page)
+        self.assertNotIn("local runtime patch", page)
+
+    def test_escaped_toolchain_names_in_the_partial_form(self) -> None:
+        tools = {
+            f"leanprover/lean4:{XSS}": {
+                "source": {"lean_patch": {"path": READDIR_PATCH}}
+            },
+            V436: {"source": {}},
+        }
+        text = site._source_trust(tools)
+        self.assertNotIn(XSS, text)
+        self.assertIn(f"<code>leanprover/lean4:{esc_text(XSS)}</code>", text)
 
 
 class NoteReferencesTests(unittest.TestCase):

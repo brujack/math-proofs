@@ -62,6 +62,7 @@ BEAL_INPUTS = {
     "audits/beal-385/FermatLastTheorem.targets.txt",
     "audits/tools.json",
     "audits/patches/lean4lean-dupskip.patch",
+    "audits/patches/lean4-readdir-sorted.patch",
 }
 
 H1 = "a" * 64
@@ -7184,6 +7185,138 @@ class ResultsFileTests(RunnerCase):
         self.assertEqual(record_side, run_side)
         self.assertEqual(set(site_side or []), run_side)
 
+    def test_lean_patches_are_listed_once_in_key_order(self) -> None:
+        def src(path: object) -> dict[str, Any]:
+            return {"source": {"lean_patch": {"path": path, "sha256": "0" * 64}}}
+
+        tools = {
+            "builder": src("builder.patch"),
+            "leanprover/lean4:v4.33.0": src("a.patch"),
+            "leanprover/lean4:v4.34.1": {"lean4export": {}},
+            "leanprover/lean4:v4.35.0": src("a.patch"),
+            "leanprover/lean4:v4.36.0": src("b.patch"),
+            "leanprover/lean4:v4.37.0": src(7),
+            "leanprover/lean4:v4.38.0": {"source": "odd"},
+            "leanprover/lean4:v4.39.0": {"source": {"lean_patch": []}},
+            "leanprover/lean4:v4.40.0": "odd",
+        }
+        self.assertEqual(audit_external._lean_patches(tools), ["a.patch", "b.patch"])
+        self.assertEqual(audit_external._lean_patches({}), [])
+
+    def test_both_lean_patches_copies_agree(self) -> None:
+        def src(path: object) -> dict[str, Any]:
+            return {"source": {"lean_patch": {"path": path}}}
+
+        tools = {
+            "leanprover/lean4:v4.33.0": src("a.patch"),
+            "leanprover/lean4:v4.34.0": src("b.patch"),
+            "leanprover/lean4:v4.35.0": src("a.patch"),
+            "leanprover/lean4:v4.36.0": src("c.patch"),
+            "other": src("d.patch"),
+            "leanprover/lean4:v4.37.0": "odd",
+            "leanprover/lean4:v4.38.0": {"source": "odd"},
+            "leanprover/lean4:v4.39.0": {"source": {"lean_patch": "odd"}},
+            "leanprover/lean4:v4.40.0": src(7),
+        }
+        got = audit_external._lean_patches(tools)
+        self.assertEqual(got, ["a.patch", "b.patch", "c.patch"])
+        self.assertEqual(render_audit_site._lean_patches(tools), got)
+
+    def test_record_refuses_a_malformed_lean_patch(self) -> None:
+        good = {"source": {"lean_patch": {"path": "audits/patches/a.patch"}}}
+        bad_cases = (
+            {"source": {"lean_patch": {"path": 7}}},
+            {"source": {"lean_patch": []}},
+            {"source": {"lean_patch": {}}},
+        )
+        doc = {"family": "f", "toolchain": "leanprover/lean4:v4.34.1"}
+        for bad in bad_cases:
+            with self.subTest(bad=bad):
+                tools = {**self._patch_tools(), "leanprover/lean4:v4.99.0": bad}
+
+                def origin_json(repo: Path, rel: str, t: Any = tools) -> dict[str, Any]:
+                    return t if rel == "audits/tools.json" else {}
+
+                with (
+                    mock.patch.object(audit_external, "_origin_json", origin_json),
+                    self.assertRaises(audit_external.RecordRefused) as ctx,
+                ):
+                    audit_external._required_inputs(doc, REPO_ROOT)
+                self.assertIn(
+                    "leanprover/lean4:v4.99.0: source.lean_patch has no path in "
+                    "audits/tools.json",
+                    str(ctx.exception),
+                )
+        tools = {
+            **self._patch_tools(),
+            "leanprover/lean4:v4.99.0": good,
+            "builder": {"source": {"lean_patch": 7}},
+        }
+
+        def ok_json(repo: Path, rel: str) -> dict[str, Any]:
+            return tools if rel == "audits/tools.json" else {}
+
+        with mock.patch.object(audit_external, "_origin_json", ok_json):
+            found = audit_external._required_inputs(doc, REPO_ROOT)
+        self.assertIn("audits/patches/a.patch", found)
+
+    def _patch_tools(self) -> dict[str, Any]:
+        def src(path: str) -> dict[str, Any]:
+            return {"source": {"lean_patch": {"path": path, "sha256": "0" * 64}}}
+
+        return {
+            "leanprover/lean4:v4.33.0": src("audits/patches/a.patch"),
+            "leanprover/lean4:v4.34.1": {
+                "lean4export": {"commit": "a" * 40},
+                "lean4lean": {"commit": "b" * 40, "patch": "audits/patches/p.patch"},
+            },
+            "leanprover/lean4:v4.36.0": src("audits/patches/b.patch"),
+        }
+
+    def test_a_run_records_every_lean_patch_of_the_tools_json_it_read(self) -> None:
+        cfg = types.SimpleNamespace(sanity=None, comparators=())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "audits").mkdir()
+            ctx = types.SimpleNamespace(cfg=cfg, pins=None, repo_root=root)
+            base = audit_external._input_paths(ctx, "audits/f/audit.json")
+            self.assertNotIn("audits/patches/a.patch", base)  # no tools.json at all
+            (root / "audits" / "tools.json").write_text("{not json", "utf-8")
+            self.assertEqual(
+                audit_external._input_paths(ctx, "audits/f/audit.json"), base
+            )
+            (root / "audits" / "tools.json").write_text("[]", "utf-8")
+            self.assertEqual(
+                audit_external._input_paths(ctx, "audits/f/audit.json"), base
+            )
+            (root / "audits" / "tools.json").write_text(
+                json.dumps(self._patch_tools()), "utf-8"
+            )
+            got = audit_external._input_paths(ctx, "audits/f/audit.json")
+        self.assertEqual(got[: len(base)], base)
+        self.assertEqual(
+            got[len(base) :], ["audits/patches/a.patch", "audits/patches/b.patch"]
+        )
+
+    def test_record_requires_every_lean_patch_not_just_the_runs_toolchain(self) -> None:
+        tools = self._patch_tools()
+        config = {"sanity": None, "comparators": []}
+
+        def origin_json(repo: Path, rel: str) -> dict[str, Any]:
+            return tools if rel == "audits/tools.json" else config
+
+        doc = {"family": "f", "toolchain": "leanprover/lean4:v4.34.1"}
+        with mock.patch.object(audit_external, "_origin_json", origin_json):
+            with_patch = audit_external._required_inputs(doc, REPO_ROOT)
+            for key in ("leanprover/lean4:v4.33.0", "leanprover/lean4:v4.36.0"):
+                del tools[key]
+            without = audit_external._required_inputs(doc, REPO_ROOT)
+        self.assertEqual(
+            with_patch,
+            [*without, "audits/patches/a.patch", "audits/patches/b.patch"],
+        )
+        self.assertIn("audits/patches/p.patch", without)
+
     def test_machine_and_tools_are_recorded_without_a_path(self) -> None:
         self.main()
         doc = self.results()
@@ -9431,6 +9564,47 @@ class MakeTargetTests(unittest.TestCase):
         self.assertIn("scripts/audit_toolchain_cli.py", out)
         self.assertNotIn(toolchain_name, out)
 
+    TC = "leanprover/lean4:v4.34.1"
+    CLI_ARGV = ("scripts/audit_toolchain_cli.py", "build", "--toolchain", TC)
+
+    def test_audit_toolchain_passes_build_jobs_as_jobs(self) -> None:
+        rc, _, _, argv = self.stubbed(
+            "audit-toolchain", f"TOOLCHAIN={self.TC}", "BUILD_JOBS=3"
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(argv, [*self.CLI_ARGV, "--jobs", "3"])
+
+    def test_audit_toolchain_without_build_jobs_passes_no_jobs(self) -> None:
+        rc, _, _, argv = self.stubbed("audit-toolchain", f"TOOLCHAIN={self.TC}")
+        self.assertEqual(rc, 0)
+        self.assertEqual(argv, list(self.CLI_ARGV))
+
+    def test_audit_toolchain_with_an_empty_build_jobs_passes_no_jobs(self) -> None:
+        rc, _, _, argv = self.stubbed(
+            "audit-toolchain", f"TOOLCHAIN={self.TC}", "BUILD_JOBS="
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(argv, list(self.CLI_ARGV))
+
+    def test_audit_toolchain_ignores_jobs(self) -> None:
+        rc, _, _, argv = self.stubbed(
+            "audit-toolchain", f"TOOLCHAIN={self.TC}", "JOBS=9"
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(argv, list(self.CLI_ARGV))
+
+    def test_audit_toolchain_refuses_a_bad_build_jobs(self) -> None:
+        for bad in ("0", "abc", "01", "-1"):
+            with self.subTest(bad=bad):
+                rc, _, err, argv = self.stubbed(
+                    "audit-toolchain", f"TOOLCHAIN={self.TC}", f"BUILD_JOBS={bad}"
+                )
+                self.assertEqual(rc, 2)
+                self.assertIn(
+                    "make audit-toolchain: BUILD_JOBS must be a positive integer", err
+                )
+                self.assertEqual(argv, [])
+
     def test_audit_external_reaches_only_the_allowed_toolchain_names(self) -> None:
         """R9: the audit run uses the pins' constants and helpers, never the build."""
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
@@ -9460,7 +9634,7 @@ class MakeTargetTests(unittest.TestCase):
             and id(node) not in qualified
         ]
         self.assertEqual(bare, [])
-        # R10's attestation reads the pins and re-hashes the installed trees; it never
+        # R10's attestation reads the pins, re-hashes the installed trees and compares their provenance (R7); it never
         # reaches the build (preflight, clone_all, the docker argv builders, install).
         allowed = {
             "GLIBC",
@@ -9472,6 +9646,7 @@ class MakeTargetTests(unittest.TestCase):
             "expected_commits",
             "file_sha256",
             "load_source_pins",
+            "provenance_problem",
             "read_json_object",
             "tree_dir",
             "verify",

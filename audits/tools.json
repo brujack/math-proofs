@@ -1,7 +1,7 @@
 {
   "builder": {
-    "image": "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd",
-    "dockerfile_sha256": "3c2a8ec69c8742356aa88958297f3f7a5182867e52d610beeb3d6bf6a31b6543",
+    "image": "ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c",
+    "dockerfile_sha256": "31e995edb5b9ed826fffa00286c0d82a02dedaf96468f2d71afb8504f4f8f8ae",
     "leantar": {
       "url": "https://github.com/digama0/leangz",
       "commit": "46485d0eca748ed2d2678e70d59949bbc602f32c"
@@ -15,6 +15,10 @@
     "source": {
       "url": "https://github.com/leanprover/lean4",
       "commit": "d8b18978322de05a8f3dba51ef03cf5461676c17",
+      "lean_patch": {
+        "path": "audits/patches/lean4-readdir-sorted.patch",
+        "sha256": "6f0e225d9a00bc0226de4939a965ad86e3e29f1a43cc0143f6dd619499af3f4c"
+      },
       "targets": [],
       "externals": {
         "cadical": {
@@ -44,7 +48,11 @@
     "source": {
       "url": "https://github.com/leanprover/lean4",
       "commit": "5045d0056413266e57c625dcd7c365b10e377c52",
-      "manifest_sha256": "0f7ff37b3c27464e3cb7cccf8e61342a214248c090f2a200e0ba4e896cb6e1e0",
+      "lean_patch": {
+        "path": "audits/patches/lean4-readdir-sorted.patch",
+        "sha256": "6f0e225d9a00bc0226de4939a965ad86e3e29f1a43cc0143f6dd619499af3f4c"
+      },
+      "manifest_sha256": "31e0ef22c703024e101247a1d4a2d7a533c246eb29bf34a84ed558a6e0baac62",
       "targets": [],
       "externals": {
         "cadical": {
@@ -64,7 +72,11 @@
     "source": {
       "url": "https://github.com/leanprover/lean4",
       "commit": "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
-      "manifest_sha256": "f4140376bd19e1f181da13b714ac9e3e5c318097b4711feac56025b5d59dacfb",
+      "lean_patch": {
+        "path": "audits/patches/lean4-readdir-sorted.patch",
+        "sha256": "6f0e225d9a00bc0226de4939a965ad86e3e29f1a43cc0143f6dd619499af3f4c"
+      },
+      "manifest_sha256": "7342e29ad5c58556d69b22966978757538470aa2d7cd67d9ec621d6223858f8d",
       "targets": [
         "leanchecker-paranoid",
         "nanoda",

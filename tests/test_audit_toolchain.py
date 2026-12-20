@@ -35,7 +35,7 @@ audit_external = importlib.import_module("audit_external")
 V433 = "leanprover/lean4:v4.33.0"
 V434 = "leanprover/lean4:v4.34.1"
 V436 = "leanprover/lean4:v4.36.0"
-IMAGE = "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
+IMAGE = "ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c"
 CADICAL = toolchain.External(
     "https://github.com/arminbiere/cadical",
     "3ff42f04384489916f017acd6d5e7cbfa7257be7",
@@ -79,6 +79,23 @@ class ElanNameTests(unittest.TestCase):
 
 
 class RealToolsTests(unittest.TestCase):
+    def test_every_source_toolchain_in_the_real_tools_json_loads(self) -> None:
+        data = json.loads(TOOLS.read_text(encoding="utf-8"))
+        names = [
+            key
+            for key, entry in data.items()
+            if key.startswith("leanprover/lean4:")
+            and isinstance(entry, dict)
+            and "source" in entry
+        ]
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(toolchain=name):
+                pins = toolchain.load_source_pins(TOOLS, name)
+                self.assertEqual(
+                    pins.lean_patch is not None, "lean_patch" in data[name]["source"]
+                )
+
     def test_v433_pins(self) -> None:
         pins = toolchain.load_source_pins(TOOLS, V433)
         self.assertEqual(pins.url, "https://github.com/leanprover/lean4")
@@ -396,18 +413,37 @@ exit 1
 DOCKERFILE_TEXT = b"FROM ubuntu\n"
 CADICAL_SHA = "b" * 40
 MIMALLOC_SHA = "c" * 40
+EPOCH = 1700000000
 
 
-def write_tree(tree: Path, files: dict[str, bytes]) -> None:
-    """A tree with a MANIFEST.json in the one format verify_tree reads."""
+def write_tree(tree: Path, files: dict[str, bytes], **provenance: Any) -> None:
+    """A tree with a MANIFEST.json in the one format verify_tree reads.
+
+    It carries the provenance keys of a build without a lean_patch unless a keyword
+    overrides them.
+    """
     for rel, data in files.items():
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
         (tree / rel).write_bytes(data)
     manifest = {
         "root": "prefix",
         "files": {r: hashlib.sha256(d).hexdigest() for r, d in files.items()},
+        "lean_patch_sha256": None,
+        "source_date_epoch": 0,
+        **provenance,
     }
     (tree / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+V433_PATCH = b"a v4.33.0-only patch\n"
+V433_PATCH_SHA = hashlib.sha256(V433_PATCH).hexdigest()
+V433_PATCH_PATH = "audits/patches/lean4-v433.patch"
+
+
+def write_v433_tree(tree: Path, files: dict[str, bytes], **provenance: Any) -> None:
+    """A v4.33.0 tree as built with the fixture's V433 lean_patch (V436 has none)."""
+    provenance.setdefault("lean_patch_sha256", V433_PATCH_SHA)
+    write_tree(tree, files, **provenance)
 
 
 def tools_doc(toolchain: str) -> dict[str, Any]:
@@ -441,7 +477,18 @@ def tools_doc(toolchain: str) -> dict[str, Any]:
         }
     builder = sample()["builder"]
     builder["dockerfile_sha256"] = hashlib.sha256(DOCKERFILE_TEXT).hexdigest()
-    return {"builder": builder, toolchain: entry}
+    doc: dict[str, Any] = {"builder": builder, toolchain: entry}
+    if toolchain == V436:
+        # a v4.36.0 build re-reads the v4.33.0 pins to check that tree's provenance
+        doc[V433] = {"source": json.loads(json.dumps(entry["source"]))}
+        doc[V433]["source"]["targets"] = []
+        del doc[V433]["source"]["externals"]["nanoda"]
+        # only v4.33.0 is patched, so a check against v4.36.0's pins would be wrong
+        doc[V433]["source"]["lean_patch"] = {
+            "path": V433_PATCH_PATH,
+            "sha256": V433_PATCH_SHA,
+        }
+    return doc
 
 
 class HostCase(unittest.TestCase):
@@ -482,6 +529,9 @@ class HostCase(unittest.TestCase):
         self.remote("mimalloc", f"{MIMALLOC_SHA}\trefs/tags/v2\n")
 
     def write_tools(self, doc: dict[str, Any]) -> None:
+        patch = self.tmp / V433_PATCH_PATH
+        patch.parent.mkdir(parents=True, exist_ok=True)
+        patch.write_bytes(V433_PATCH)
         self.tools.write_text(json.dumps(doc), encoding="utf-8")
 
     def git_calls(self) -> list[str]:
@@ -556,6 +606,214 @@ class TagCommitTests(unittest.TestCase):
             self.run_tag("zz\trefs/tags/v1\n")
 
 
+class LeanPatchLoaderTests(unittest.TestCase):
+    PATH = "audits/patches/lean4-x.patch"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        (self.repo / "audits" / "patches").mkdir(parents=True)
+        self.tools = self.repo / "audits" / "tools.json"
+        self.body = b"patch body\n"
+        (self.repo / self.PATH).write_bytes(self.body)
+        self.digest = hashlib.sha256(self.body).hexdigest()
+
+    def source(self, data: dict[str, Any]) -> Any:
+        self.tools.write_text(json.dumps(data), encoding="utf-8")
+        return toolchain.load_source_pins(self.tools, "tc")
+
+    def source_refused(self, data: Any, *needles: str) -> None:
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            self.source(data)
+        for needle in needles:
+            self.assertIn(needle, str(ctx.exception))
+
+    def with_patch(self, **patch: Any) -> dict[str, Any]:
+        data = sample()
+        data["tc"]["source"]["lean_patch"] = {
+            "path": self.PATH,
+            "sha256": self.digest,
+            **patch,
+        }
+        return data
+
+    def test_no_lean_patch_loads_as_none(self) -> None:
+        self.assertIsNone(self.source(sample()).lean_patch)
+
+    def test_lean_patch_round_trips(self) -> None:
+        pins = self.source(self.with_patch())
+        self.assertEqual(pins.lean_patch, toolchain.LeanPatch(self.PATH, self.digest))
+
+    def test_bad_paths_are_refused(self) -> None:
+        for bad in (
+            "audits/patches/../x.patch",
+            "x.patch",
+            "audits/patches/x.diff",
+            "audits/patches/x.patch",
+            "audits/patches/lean4.patch",
+            "audits/patches/lean4lean-x.patch",
+        ):
+            with self.subTest(bad=bad):
+                self.source_refused(self.with_patch(path=bad), "lean_patch", "path")
+
+    def test_bad_sha256_is_refused(self) -> None:
+        for bad in ("A" * 64, "1" * 63, 5):
+            with self.subTest(bad=bad):
+                self.source_refused(self.with_patch(sha256=bad), "lean_patch", "sha256")
+
+    def test_extra_and_missing_keys_are_refused(self) -> None:
+        self.source_refused(self.with_patch(extra="x"), "extra: unknown key")
+        data = self.with_patch()
+        del data["tc"]["source"]["lean_patch"]["sha256"]
+        self.source_refused(data, "sha256 is missing")
+        data = self.with_patch()
+        data["tc"]["source"]["lean_patch"] = "x"
+        self.source_refused(data, "lean_patch", "not an object")
+
+    def test_missing_file_is_refused(self) -> None:
+        (self.repo / self.PATH).unlink()
+        self.source_refused(self.with_patch(), "lean_patch", self.PATH)
+
+    def test_symlinked_patch_is_refused(self) -> None:
+        real = self.repo / "audits" / "patches" / "real.patch"
+        (self.repo / self.PATH).rename(real)
+        (self.repo / self.PATH).symlink_to(real)
+        self.source_refused(self.with_patch(), "lean_patch", self.PATH)
+
+    def test_changed_file_is_refused(self) -> None:
+        (self.repo / self.PATH).write_bytes(b"other\n")
+        self.source_refused(
+            self.with_patch(), f"lean_patch: sha256 differs from {self.PATH}"
+        )
+
+
+def _manifest(**provenance: Any) -> Any:
+    return toolchain.Manifest(root="prefix", files={}, provenance=provenance)
+
+
+def _pins(patch_sha: str | None) -> Any:
+    patch = (
+        toolchain.LeanPatch("audits/patches/lean4-x.patch", patch_sha)
+        if patch_sha
+        else None
+    )
+    return toolchain.SourcePins(
+        url="https://example.com/l",
+        commit="a" * 40,
+        targets=(),
+        externals={},
+        manifest_sha256=None,
+        lean_patch=patch,
+    )
+
+
+class ProvenanceProblemTests(unittest.TestCase):
+    def test_matching_patch_and_integer_epoch_is_clean(self) -> None:
+        manifest = _manifest(lean_patch_sha256="2" * 64, source_date_epoch=1)
+        self.assertIsNone(toolchain.provenance_problem(manifest, _pins("2" * 64)))
+
+    def test_null_with_no_patch_is_clean(self) -> None:
+        manifest = _manifest(lean_patch_sha256=None, source_date_epoch=0)
+        self.assertIsNone(toolchain.provenance_problem(manifest, _pins(None)))
+
+    def test_missing_key_is_refused(self) -> None:
+        self.assertEqual(
+            toolchain.provenance_problem(_manifest(source_date_epoch=1), _pins(None)),
+            "manifest has no lean_patch_sha256",
+        )
+
+    def test_differing_hash_is_refused(self) -> None:
+        manifest = _manifest(lean_patch_sha256="3" * 64, source_date_epoch=1)
+        self.assertEqual(
+            toolchain.provenance_problem(manifest, _pins("2" * 64)),
+            f'manifest lean_patch_sha256 "{"3" * 64}" differs from audits/tools.json "{"2" * 64}"',
+        )
+
+    def test_patch_pinned_but_manifest_null_is_refused(self) -> None:
+        manifest = _manifest(lean_patch_sha256=None, source_date_epoch=1)
+        self.assertIn(
+            "differs from audits/tools.json",
+            toolchain.provenance_problem(manifest, _pins("2" * 64)) or "",
+        )
+
+    def test_manifest_patch_with_no_pin_is_refused(self) -> None:
+        manifest = _manifest(lean_patch_sha256="3" * 64, source_date_epoch=1)
+        self.assertIn(
+            "differs from audits/tools.json null",
+            toolchain.provenance_problem(manifest, _pins(None)) or "",
+        )
+
+    def test_epoch_must_be_a_real_integer(self) -> None:
+        want = "manifest source_date_epoch is missing or not an integer"
+        for epoch in (True, False, "1", 1.0, None):
+            with self.subTest(epoch=epoch):
+                manifest = _manifest(lean_patch_sha256=None, source_date_epoch=epoch)
+                self.assertEqual(
+                    toolchain.provenance_problem(manifest, _pins(None)), want
+                )
+        self.assertEqual(
+            toolchain.provenance_problem(
+                _manifest(lean_patch_sha256=None), _pins(None)
+            ),
+            want,
+        )
+
+    def test_read_manifest_keeps_exactly_the_provenance_keys_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            write_tree(tree, {"prefix/bin/lean": b"x"}, source_date_epoch=7)
+            self.assertEqual(
+                toolchain.read_manifest(tree).provenance,
+                {"lean_patch_sha256": None, "source_date_epoch": 7},
+            )
+            doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+            del doc["lean_patch_sha256"]
+            (tree / "MANIFEST.json").write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual(
+                toolchain.read_manifest(tree).provenance, {"source_date_epoch": 7}
+            )
+
+
+class PinReasonProvenanceTests(HostCase):
+    """audit_external._pin_reason refuses a pinned tree whose provenance differs (R7)."""
+
+    def pinned_reason(self, **provenance: Any) -> str | None:
+        doc = tools_doc(V434)
+        self.write_tools(doc)
+        tree = toolchain.tree_dir(self.cache, V434)
+        write_tree(tree, {"prefix/bin/lean": b"x"}, **provenance)
+        manifest = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        manifest["commits"] = toolchain.expected_commits(self.tools, V434)
+        (tree / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # the pin is the altered manifest's own hash, so only provenance can refuse it
+        doc[V434]["source"]["manifest_sha256"] = toolchain.file_sha256(
+            tree / "MANIFEST.json"
+        )
+        self.write_tools(doc)
+        reason, found = audit_external._pin_reason(self.tools, V434, tree)
+        self.assertEqual(found is None, reason is not None)
+        return reason
+
+    REPIN = (
+        "; the pinned manifest disagrees with audits/tools.json: rebuild with "
+        f"make audit-toolchain TOOLCHAIN={V434} and re-pin source.manifest_sha256"
+    )
+
+    def test_matching_provenance_is_accepted(self) -> None:
+        self.assertIsNone(self.pinned_reason())
+
+    def test_a_different_patch_hash_is_refused(self) -> None:
+        reason = self.pinned_reason(lean_patch_sha256="4" * 64)
+        self.assertIn(f'manifest lean_patch_sha256 "{"4" * 64}" differs', reason or "")
+        self.assertTrue((reason or "").endswith(self.REPIN), reason)
+
+    def test_a_bad_epoch_is_refused(self) -> None:
+        reason = self.pinned_reason(source_date_epoch="0")
+        self.assertIn("source_date_epoch is missing or not an integer", reason or "")
+        self.assertTrue((reason or "").endswith(self.REPIN), reason)
+
+
 class PreflightTests(HostCase):
     def test_unpinned_toolchain_refused_before_any_git_call(self) -> None:
         self.write_tools({"builder": tools_doc(V434)["builder"]})
@@ -625,7 +883,7 @@ class PreflightTests(HostCase):
 
     def test_v436_with_clean_v433_tree(self) -> None:
         tree = toolchain.tree_dir(self.cache, V433)
-        write_tree(tree, {"prefix/bin/lean": b"lean", "prefix/lib/x": b"x"})
+        write_v433_tree(tree, {"prefix/bin/lean": b"lean", "prefix/lib/x": b"x"})
         plan = self.plan(V436)
         self.assertEqual(plan.v4330_root, tree / "prefix")
         self.assertEqual(
@@ -635,15 +893,67 @@ class PreflightTests(HostCase):
 
     def test_v436_with_changed_v433_tree_refused_with_remedy(self) -> None:
         tree = toolchain.tree_dir(self.cache, V433)
-        write_tree(tree, {"prefix/bin/lean": b"lean"})
+        write_v433_tree(tree, {"prefix/bin/lean": b"lean"})
         (tree / "prefix/bin/lean").write_bytes(b"leaN")
         self.write_tools(tools_doc(V436))
         self.tags_ok()
         self.refused(V436, "prefix/bin/lean: changed")
         self.refused(V436, f"make audit-toolchain TOOLCHAIN={V433}")
 
+    def test_v436_with_v433_tree_missing_the_patch_key_refused_with_remedy(
+        self,
+    ) -> None:
+        tree = toolchain.tree_dir(self.cache, V433)
+        write_v433_tree(tree, {"prefix/bin/lean": b"lean"})
+        doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        del doc["lean_patch_sha256"]
+        (tree / "MANIFEST.json").write_text(json.dumps(doc), encoding="utf-8")
+        self.write_tools(tools_doc(V436))
+        self.tags_ok()
+        self.refused(V436, "manifest has no lean_patch_sha256")
+        self.refused(V436, f"make audit-toolchain TOOLCHAIN={V433}")
+
+    def test_v436_accepts_the_v433_trees_own_patch_hash(self) -> None:
+        tree = toolchain.tree_dir(self.cache, V433)
+        write_tree(tree, {"prefix/bin/lean": b"lean"}, lean_patch_sha256=V433_PATCH_SHA)
+        self.assertEqual(self.plan(V436).v4330_root, tree / "prefix")
+
+    def test_v436_refuses_a_v433_tree_built_without_the_v433_patch(self) -> None:
+        write_tree(
+            toolchain.tree_dir(self.cache, V433),
+            {"prefix/bin/lean": b"lean"},
+            lean_patch_sha256=None,
+        )
+        self.write_tools(tools_doc(V436))
+        self.tags_ok()
+        self.refused(
+            V436, f"differs from audits/tools.json {json.dumps(V433_PATCH_SHA)}"
+        )
+        self.refused(V436, f"make audit-toolchain TOOLCHAIN={V433}")
+
+    def test_v436_with_v433_tree_of_another_patch_refused_with_remedy(self) -> None:
+        write_v433_tree(
+            toolchain.tree_dir(self.cache, V433),
+            {"prefix/bin/lean": b"lean"},
+            lean_patch_sha256="4" * 64,
+        )
+        self.write_tools(tools_doc(V436))
+        self.tags_ok()
+        self.refused(V436, f'manifest lean_patch_sha256 "{"4" * 64}" differs')
+        self.refused(V436, f"make audit-toolchain TOOLCHAIN={V433}")
+
+    def test_v436_with_v433_tree_of_a_bad_epoch_refused(self) -> None:
+        write_v433_tree(
+            toolchain.tree_dir(self.cache, V433),
+            {"prefix/bin/lean": b"lean"},
+            source_date_epoch=True,
+        )
+        self.write_tools(tools_doc(V436))
+        self.tags_ok()
+        self.refused(V436, "manifest source_date_epoch is missing or not an integer")
+
     def test_v436_tree_without_bin_refused(self) -> None:
-        write_tree(toolchain.tree_dir(self.cache, V433), {"prefix/lib/x": b"x"})
+        write_v433_tree(toolchain.tree_dir(self.cache, V433), {"prefix/lib/x": b"x"})
         self.write_tools(tools_doc(V436))
         self.tags_ok()
         self.refused(V436, "has no bin/")
@@ -872,7 +1182,10 @@ class LinkResolutionTests(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaises(toolchain.ToolchainError) as ctx:
                     toolchain.write_manifest(
-                        self.tree, self.ROOT, *self.facts_and_plan()
+                        self.tree,
+                        self.ROOT,
+                        *self.facts_and_plan(),
+                        toolchain.Provenance(EPOCH, None),
                     )
                 self.assertRegex(str(ctx.exception), "link target .* leaves the tree")
             for victim in self.root.iterdir():
@@ -905,7 +1218,12 @@ class LinkResolutionTests(unittest.TestCase):
         self.links({"lib/libz.so": "libz.so.1", "lib/libz.so.1": "libz.so.1.2.11"})
         self.links({"here": ".", "sibling": "lib"})
         (self.tree / "prefix/other").unlink()
-        toolchain.write_manifest(self.tree, self.ROOT, *self.facts_and_plan())
+        toolchain.write_manifest(
+            self.tree,
+            self.ROOT,
+            *self.facts_and_plan(),
+            toolchain.Provenance(EPOCH, None),
+        )
         self.assertIsNone(toolchain.verify_tree(self.tree))
 
 
@@ -1222,55 +1540,71 @@ class ArgvTests(HostCase):
     def values(argv: list[str], flag: str) -> list[str]:
         return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == flag]
 
-    def test_build_argv_is_offline_with_one_writable_mount(self) -> None:
-        argv = toolchain.build_argv(self.plan_v434, self.work, None)
+    def test_build_argv_is_offline_with_job_and_cargo_read_only(self) -> None:
+        argv = toolchain.build_argv(self.plan_v434, self.work, None, EPOCH)
         self.assertEqual(argv[:3], ["docker", "run", "--rm"])
         self.assertEqual(argv[argv.index("--network") + 1], "none")
         self.assertIn("CARGO_NET_OFFLINE=true", self.values(argv, "-e"))
         mounts = self.values(argv, "-v")
         self.assertEqual([m for m in mounts if not m.endswith(":ro")], ["/w/rw:/work"])
         self.assertIn("/w/in:/in:ro", mounts)
+        self.assertIn("/w/job:/job:ro", mounts)
+        self.assertIn("/w/cargo:/cargo:ro", mounts)
         driver = SCRIPT.parent / "audit_toolchain_inner.py"
         self.assertIn(f"{driver}:/driver/inner.py:ro", mounts)
         self.assertEqual(argv[argv.index("--user") + 1], f"{os.getuid()}:{os.getgid()}")
         self.assertEqual(
-            argv[-4:], ["python3", "/driver/inner.py", "build", "/work/job.json"]
+            argv[-4:], ["python3", "/driver/inner.py", "build", "/job/job.json"]
         )
         self.assertEqual(argv[-5], toolchain.image_tag(self.plan_v434.builder))
 
-    def test_environment_in_both_runs(self) -> None:
-        for argv in (
-            toolchain.build_argv(self.plan_v434, self.work, None),
-            toolchain.fetch_argv(self.plan_v434, self.work),
+    def test_build_run_carries_the_source_date_epoch_and_fetch_does_not(self) -> None:
+        build = self.values(
+            toolchain.build_argv(self.plan_v434, self.work, None, EPOCH), "-e"
+        )
+        self.assertIn(f"SOURCE_DATE_EPOCH={EPOCH}", build)
+        fetch = self.values(toolchain.fetch_argv(self.plan_v434, self.work), "-e")
+        self.assertFalse([e for e in fetch if e.startswith("SOURCE_DATE_EPOCH")])
+
+    def test_environment_per_run(self) -> None:
+        build = self.values(
+            toolchain.build_argv(self.plan_v434, self.work, None, EPOCH), "-e"
+        )
+        fetch = self.values(toolchain.fetch_argv(self.plan_v434, self.work), "-e")
+        for env, extra in (
+            (build, ("HOME=/work/home", "CARGO_HOME=/work/cargo")),
+            (fetch, ("HOME=/tmp/home", "CARGO_HOME=/cargo")),
         ):
-            env = self.values(argv, "-e")
             for want in (
-                "HOME=/work/home",
-                "GIT_CONFIG_GLOBAL=/work/gitconfig",
+                "GIT_CONFIG_GLOBAL=/job/gitconfig",
                 "GIT_ALLOW_PROTOCOL=file",
-                "CARGO_HOME=/work/cargo",
+                *extra,
             ):
                 with self.subTest(want=want):
                     self.assertIn(want, env)
 
-    def test_fetch_argv_has_network_and_no_offline(self) -> None:
+    def test_fetch_argv_has_network_and_only_the_cargo_mount_writable(self) -> None:
         argv = toolchain.fetch_argv(self.plan_v434, self.work)
         self.assertNotIn("--network", argv)
         self.assertNotIn("CARGO_NET_OFFLINE=true", argv)
         self.assertEqual(
-            argv[-4:], ["python3", "/driver/inner.py", "fetch", "/work/job.json"]
+            argv[-4:], ["python3", "/driver/inner.py", "fetch", "/job/job.json"]
         )
         mounts = self.values(argv, "-v")
-        self.assertEqual([m for m in mounts if not m.endswith(":ro")], ["/w/rw:/work"])
+        self.assertEqual(
+            [m for m in mounts if not m.endswith(":ro")], ["/w/cargo:/cargo"]
+        )
+        self.assertIn("/w/job:/job:ro", mounts)
+        self.assertFalse([m for m in mounts if ":/work" in m])
 
     def test_v4330_root_is_mounted_read_only_in_the_build(self) -> None:
-        argv = toolchain.build_argv(self.plan_v434, self.work, Path("/t/prefix"))
+        argv = toolchain.build_argv(self.plan_v434, self.work, Path("/t/prefix"), EPOCH)
         self.assertIn("/t/prefix:/v4330:ro", self.values(argv, "-v"))
         self.assertFalse(
             any(
                 "/v4330" in m
                 for m in self.values(
-                    toolchain.build_argv(self.plan_v434, self.work, None), "-v"
+                    toolchain.build_argv(self.plan_v434, self.work, None, EPOCH), "-v"
                 )
             )
         )
@@ -1291,7 +1625,7 @@ class ArgvTests(HostCase):
             self.assertIn(
                 f'[url "file:///in/{clone.name}"]\n\tinsteadOf = {clone.url}\n', text
             )
-        written = (self.work_dir() / "rw" / "gitconfig").read_text(encoding="utf-8")
+        written = (self.work_dir() / "job" / "gitconfig").read_text(encoding="utf-8")
         self.assertEqual(written, text)
 
     def test_git_config_refuses_unsafe_urls(self) -> None:
@@ -1310,9 +1644,9 @@ class ArgvTests(HostCase):
 
     def test_job_json_matches_the_drivers_keys(self) -> None:
         plan = self.plan(V434)
-        toolchain.write_job(plan, self.work_dir(), 7)
+        toolchain.write_job(plan, self.work_dir(), 7, False)
         job = json.loads(
-            (self.work_dir() / "rw" / "job.json").read_text(encoding="utf-8")
+            (self.work_dir() / "job" / "job.json").read_text(encoding="utf-8")
         )
         self.assertEqual(
             job,
@@ -1322,10 +1656,176 @@ class ArgvTests(HostCase):
                 "commit": "a" * 40,
                 "targets": [],
                 "jobs": 7,
+                "lean_patch": None,
                 "externals": {"cadical": CADICAL_SHA, "mimalloc": MIMALLOC_SHA},
             },
         )
         self.assertTrue((self.work_dir() / "rw" / "home").is_dir())
+        self.assertTrue((self.work_dir() / "cargo").is_dir())
+
+
+class PlatformTests(unittest.TestCase):
+    def test_x86_64_passes_with_surrounding_whitespace(self) -> None:
+        toolchain.check_platform(lambda: (0, "x86_64\n"))
+
+    def test_an_unreachable_daemon_names_the_exit_code(self) -> None:
+        with self.assertRaisesRegex(
+            toolchain.ToolchainError,
+            r"^cannot reach the Docker daemon \(docker info exited 1\)$",
+        ):
+            toolchain.check_platform(lambda: (1, "x86_64\n"))
+
+    def test_a_timed_out_probe_is_refused_as_unreachable(self) -> None:
+        def hangs() -> tuple[int, str]:
+            raise subprocess.TimeoutExpired(["docker", "info"], 30)
+
+        with self.assertRaisesRegex(
+            toolchain.ToolchainError,
+            r"^cannot reach the Docker daemon \(docker info timed out\)$",
+        ):
+            toolchain.check_platform(hangs)
+
+    def test_empty_output_is_refused_as_not_x86_64(self) -> None:
+        with self.assertRaisesRegex(toolchain.ToolchainError, "linux/amd64 only"):
+            toolchain.check_platform(lambda: (0, "\n"))
+
+    def test_another_architecture_is_refused_naming_it(self) -> None:
+        with self.assertRaisesRegex(
+            toolchain.ToolchainError,
+            r"^linux/amd64 only \(the Docker daemon reports aarch64\); "
+            r"build on an x86_64 Linux host, not under emulation$",
+        ):
+            toolchain.check_platform(lambda: (0, "aarch64\n"))
+
+
+class StageLeanPatchTests(HostCase):
+    def patched_plan(self) -> Any:
+        plan = self.plan(V434)
+        pin = toolchain.LeanPatch(V433_PATCH_PATH, V433_PATCH_SHA)
+        return dataclasses.replace(
+            plan, source=dataclasses.replace(plan.source, lean_patch=pin)
+        )
+
+    def test_no_pin_stages_nothing_and_returns_none(self) -> None:
+        work = self.tmp / "work"
+        self.assertIsNone(toolchain.stage_lean_patch(self.plan(V434), self.tools, work))
+        self.assertFalse((work / "job" / "lean.patch").exists())
+
+    def test_a_pinned_patch_is_copied_byte_for_byte(self) -> None:
+        work = self.tmp / "work"
+        got = toolchain.stage_lean_patch(self.patched_plan(), self.tools, work)
+        self.assertEqual(got, V433_PATCH_SHA)
+        self.assertEqual((work / "job" / "lean.patch").read_bytes(), V433_PATCH)
+
+    def test_a_changed_patch_is_refused_with_the_loaders_message(self) -> None:
+        plan = self.patched_plan()
+        (self.tmp / V433_PATCH_PATH).write_bytes(b"edited\n")
+        work = self.tmp / "work"
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.stage_lean_patch(plan, self.tools, work)
+        self.assertIn(
+            f"lean_patch: sha256 differs from {V433_PATCH_PATH}", str(ctx.exception)
+        )
+        self.assertFalse((work / "job" / "lean.patch").exists())
+
+    def test_a_rewrite_between_check_and_copy_cannot_change_the_staged_bytes(
+        self,
+    ) -> None:
+        plan = self.patched_plan()
+        path = self.tmp / V433_PATCH_PATH
+        real = toolchain.read_regular
+        reads: list[Path] = []
+
+        def swap_after(target: Path) -> bytes:
+            reads.append(target)
+            found = real(target)
+            path.write_bytes(b"swapped in after the check\n")
+            return found
+
+        work = self.tmp / "work"
+        with mock.patch.object(toolchain, "read_regular", swap_after):
+            toolchain.stage_lean_patch(plan, self.tools, work)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual((work / "job" / "lean.patch").read_bytes(), V433_PATCH)
+
+    def test_staging_returns_the_digest_of_the_bytes_it_wrote(self) -> None:
+        work = self.tmp / "work"
+        got = toolchain.stage_lean_patch(self.patched_plan(), self.tools, work)
+        staged = (work / "job" / "lean.patch").read_bytes()
+        self.assertEqual(got, hashlib.sha256(staged).hexdigest())
+
+    def test_a_symlinked_patch_is_refused(self) -> None:
+        plan = self.patched_plan()
+        path = self.tmp / V433_PATCH_PATH
+        real = self.tmp / "real.patch"
+        real.write_bytes(V433_PATCH)
+        path.unlink()
+        path.symlink_to(real)
+        with self.assertRaises(toolchain.ToolchainError):
+            toolchain.stage_lean_patch(plan, self.tools, self.tmp / "work")
+
+    def test_a_missing_patch_is_refused(self) -> None:
+        plan = self.patched_plan()
+        (self.tmp / V433_PATCH_PATH).unlink()
+        with self.assertRaisesRegex(toolchain.ToolchainError, "cannot be read"):
+            toolchain.stage_lean_patch(plan, self.tools, self.tmp / "work")
+
+    def test_job_json_names_the_staged_patch(self) -> None:
+        plan = self.patched_plan()
+        toolchain.write_job(plan, self.tmp / "work", 2, True)
+        job = json.loads((self.tmp / "work/job/job.json").read_text(encoding="utf-8"))
+        self.assertEqual(job["lean_patch"], "/job/lean.patch")
+
+
+class ReadRegularTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def test_returns_the_bytes_of_a_regular_file(self) -> None:
+        (self.tmp / "f").write_bytes(b"abc")
+        self.assertEqual(toolchain.read_regular(self.tmp / "f"), b"abc")
+
+    def test_refuses_a_symlink_and_a_directory(self) -> None:
+        (self.tmp / "f").write_bytes(b"abc")
+        (self.tmp / "l").symlink_to(self.tmp / "f")
+        (self.tmp / "d").mkdir()
+        for name in ("l", "d"):
+            with self.subTest(name=name), self.assertRaises(OSError):
+                toolchain.read_regular(self.tmp / name)
+
+
+class SourceDateEpochTests(unittest.TestCase):
+    def epoch(self, out: str) -> int:
+        calls: list[list[str]] = []
+
+        def runner(argv: list[str]) -> str:
+            calls.append(argv)
+            return out
+
+        got = toolchain.source_date_epoch(Path("/w"), "a" * 40, runner)
+        self.assertEqual(
+            calls,
+            [["git", "-C", "/w/in/lean4", "log", "-1", "--format=%ct", "a" * 40]],
+        )
+        return got
+
+    def test_a_decimal_integer_is_returned(self) -> None:
+        self.assertEqual(self.epoch("1700000000\n"), 1700000000)
+
+    def test_zero_is_accepted(self) -> None:
+        self.assertEqual(self.epoch("0\n"), 0)
+
+    def test_anything_else_is_refused(self) -> None:
+        for bad in ("", "abc\n", "-5\n", "1.5\n", "12 34\n", "\u0663\n"):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(
+                    toolchain.ToolchainError, "not a decimal integer"
+                ),
+            ):
+                self.epoch(bad)
 
 
 def good_facts(plan: Any, root: str = "prefix") -> dict[str, Any]:
@@ -1336,14 +1836,21 @@ def good_facts(plan: Any, root: str = "prefix") -> dict[str, Any]:
         "version": f"Lean (version {plan.version}, x86_64-linux-gnu, commit x, Release)",
         "checkouts": {c.url: [c.commit] for c in plan.clones},
         "cargo_locks": {"src/leangz/Cargo.lock": "1" * 64},
+        "lean_patch_sha256": None,
         "packages_sha256": "2" * 64,
     }
 
 
 class CheckFactsTests(HostCase):
-    def refused_with(self, plan: Any, facts: dict[str, Any], *needles: str) -> None:
+    def refused_with(
+        self,
+        plan: Any,
+        facts: dict[str, Any],
+        *needles: str,
+        staged: str | None = None,
+    ) -> None:
         with self.assertRaises(toolchain.ToolchainError) as ctx:
-            toolchain.check_facts(plan, facts)
+            toolchain.check_facts(plan, facts, staged)
         for needle in needles:
             self.assertIn(needle, str(ctx.exception))
 
@@ -1354,12 +1861,12 @@ class CheckFactsTests(HostCase):
                 self.make_v433_tree()
             with self.subTest(tc=tc):
                 plan = self.plan(tc)
-                toolchain.check_facts(plan, good_facts(plan))
+                toolchain.check_facts(plan, good_facts(plan), None)
 
     def make_v433_tree(self) -> None:
         tree = toolchain.tree_dir(self.cache, V433)
         (tree / "prefix/bin").mkdir(parents=True)
-        write_tree(tree, {"prefix/bin/lean": b"x"})
+        write_v433_tree(tree, {"prefix/bin/lean": b"x"})
 
     def test_external_at_another_commit_names_it_and_both_values(self) -> None:
         plan = self.plan()
@@ -1409,6 +1916,48 @@ class CheckFactsTests(HostCase):
             with self.subTest(text=text):
                 self.refused_with(plan, facts, "lean", text, "4.34.1")
 
+    def test_a_matching_patch_digest_passes(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["lean_patch_sha256"] = "5" * 64
+        toolchain.check_facts(plan, facts, "5" * 64)
+
+    def test_a_different_patch_digest_is_refused_with_both_values(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["lean_patch_sha256"] = "6" * 64
+        self.refused_with(
+            plan,
+            facts,
+            f'facts: lean_patch_sha256 "{"6" * 64}" differs from the staged patch "{"5" * 64}"',
+            staged="5" * 64,
+        )
+
+    def test_a_patch_reported_when_none_was_staged_is_refused(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        facts["lean_patch_sha256"] = "6" * 64
+        self.refused_with(
+            plan,
+            facts,
+            f'lean_patch_sha256 "{"6" * 64}" differs from the staged patch null',
+        )
+
+    def test_no_patch_reported_when_one_was_staged_is_refused(self) -> None:
+        plan = self.plan()
+        self.refused_with(
+            plan,
+            good_facts(plan),
+            f'lean_patch_sha256 null differs from the staged patch "{"5" * 64}"',
+            staged="5" * 64,
+        )
+
+    def test_a_missing_patch_key_is_refused_even_when_none_was_staged(self) -> None:
+        plan = self.plan()
+        facts = good_facts(plan)
+        del facts["lean_patch_sha256"]
+        self.refused_with(plan, facts, "lean_patch_sha256")
+
     def test_malformed_facts_are_refused_not_raised_as_key_errors(self) -> None:
         plan = self.plan()
         for key in ("githash", "version", "checkouts"):
@@ -1437,9 +1986,48 @@ class WriteManifestTests(HostCase):
     def written(self, tc: str = V434, root: str = "prefix") -> tuple[Any, Any, str]:
         plan = self.plan(tc)
         tree = self.build_tree(root)
-        digest = toolchain.write_manifest(tree, root, good_facts(plan, root), plan)
+        digest = toolchain.write_manifest(
+            tree, root, good_facts(plan, root), plan, toolchain.Provenance(EPOCH, None)
+        )
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         return plan, doc, digest
+
+    def test_provenance_keys_round_trip_and_pass_the_check(self) -> None:
+        plan, doc, _ = self.written()
+        self.assertEqual(doc["source_date_epoch"], EPOCH)
+        self.assertIsNone(doc["lean_patch_sha256"])
+        manifest = toolchain.read_manifest(self.tmp / "tree")
+        self.assertIsNone(toolchain.provenance_problem(manifest, plan.source))
+
+    def test_the_recorded_digest_is_the_one_passed_not_the_pin(self) -> None:
+        plan = self.plan(V434)
+        pin = toolchain.LeanPatch(V433_PATCH_PATH, V433_PATCH_SHA)
+        plan = dataclasses.replace(
+            plan, source=dataclasses.replace(plan.source, lean_patch=pin)
+        )
+        tree = self.build_tree()
+        toolchain.write_manifest(
+            tree, "prefix", good_facts(plan), plan, toolchain.Provenance(EPOCH, None)
+        )
+        self.assertIsNone(toolchain.read_manifest(tree).provenance["lean_patch_sha256"])
+
+    def test_the_staged_patch_digest_is_recorded(self) -> None:
+        plan = self.plan(V434)
+        pin = toolchain.LeanPatch(V433_PATCH_PATH, V433_PATCH_SHA)
+        plan = dataclasses.replace(
+            plan, source=dataclasses.replace(plan.source, lean_patch=pin)
+        )
+        tree = self.build_tree()
+        toolchain.write_manifest(
+            tree,
+            "prefix",
+            good_facts(plan),
+            plan,
+            toolchain.Provenance(EPOCH, V433_PATCH_SHA),
+        )
+        manifest = toolchain.read_manifest(tree)
+        self.assertEqual(manifest.provenance["lean_patch_sha256"], V433_PATCH_SHA)
+        self.assertIsNone(toolchain.provenance_problem(manifest, plan.source))
 
     def test_returns_the_sha256_of_the_manifest_file(self) -> None:
         _, _, digest = self.written()
@@ -1493,7 +2081,7 @@ class WriteManifestTests(HostCase):
         (self.cache / "audit-tools").mkdir(exist_ok=True)
         tree433 = toolchain.tree_dir(self.cache, V433)
         (tree433 / "prefix/bin").mkdir(parents=True)
-        write_tree(tree433, {"prefix/bin/lean": b"x"})
+        write_v433_tree(tree433, {"prefix/bin/lean": b"x"})
         plan, doc, _ = self.written(V436)
         self.assertEqual(doc["commits"]["con-leche"], plan.builder.con_leche.commit)
         self.assertEqual(doc["commits"]["nanoda"], "f" * 40)
@@ -1514,7 +2102,13 @@ class WriteManifestTests(HostCase):
             (tree / "prefix/bin/link").symlink_to(target)
             with self.subTest(target=target):
                 with self.assertRaises(toolchain.ToolchainError) as ctx:
-                    toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
+                    toolchain.write_manifest(
+                        tree,
+                        "prefix",
+                        good_facts(plan),
+                        plan,
+                        toolchain.Provenance(EPOCH, None),
+                    )
                 self.assertEqual(
                     str(ctx.exception),
                     f"prefix/bin/link: link target {target} leaves the tree",
@@ -1528,7 +2122,9 @@ class WriteManifestTests(HostCase):
         (tree / "prefix/lib/chain-a").symlink_to("chain-b")
         (tree / "prefix/lib/chain-b").symlink_to("../bin/lean")
         (tree / "prefix/lib/dirlink").symlink_to("bundled")
-        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
+        toolchain.write_manifest(
+            tree, "prefix", good_facts(plan), plan, toolchain.Provenance(EPOCH, None)
+        )
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         self.assertEqual(
             doc["links"],
@@ -1548,7 +2144,13 @@ class WriteManifestTests(HostCase):
         tree = self.build_tree(root)
         (tree / root / "lib/up").symlink_to("../../other")
         with self.assertRaisesRegex(toolchain.ToolchainError, "leaves the tree"):
-            toolchain.write_manifest(tree, root, good_facts(plan, root), plan)
+            toolchain.write_manifest(
+                tree,
+                root,
+                good_facts(plan, root),
+                plan,
+                toolchain.Provenance(EPOCH, None),
+            )
 
     def test_a_root_that_is_a_symlink_is_refused(self) -> None:
         plan = self.plan()
@@ -1559,13 +2161,19 @@ class WriteManifestTests(HostCase):
         tree.mkdir()
         (tree / "prefix").symlink_to(real)
         with self.assertRaisesRegex(toolchain.ToolchainError, "symbolic link"):
-            toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
+            toolchain.write_manifest(
+                tree,
+                "prefix",
+                good_facts(plan),
+                plan,
+                toolchain.Provenance(EPOCH, None),
+            )
 
     def test_v433_hash_is_the_one_preflight_verified(self) -> None:
         (self.cache / "audit-tools").mkdir(exist_ok=True)
         tree433 = toolchain.tree_dir(self.cache, V433)
         (tree433 / "prefix/bin").mkdir(parents=True)
-        write_tree(tree433, {"prefix/bin/lean": b"x"})
+        write_v433_tree(tree433, {"prefix/bin/lean": b"x"})
         verified = hashlib.sha256((tree433 / "MANIFEST.json").read_bytes()).hexdigest()
         plan = self.plan(V436)
         self.assertEqual(plan.v4330_manifest_sha256, verified)
@@ -1573,7 +2181,9 @@ class WriteManifestTests(HostCase):
         (tree433 / "prefix" / "MANIFEST.json").write_text("{}", encoding="utf-8")
         (tree433 / "MANIFEST.json").write_text("{}", encoding="utf-8")
         tree = self.build_tree()
-        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan)
+        toolchain.write_manifest(
+            tree, "prefix", good_facts(plan), plan, toolchain.Provenance(EPOCH, None)
+        )
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["v4330_manifest_sha256"], verified)
 
@@ -1581,7 +2191,7 @@ class WriteManifestTests(HostCase):
         (self.cache / "audit-tools").mkdir(exist_ok=True)
         tree433 = toolchain.tree_dir(self.cache, V433)
         (tree433 / "prefix/bin").mkdir(parents=True)
-        write_tree(tree433, {"prefix/bin/lean": b"x"})
+        write_v433_tree(tree433, {"prefix/bin/lean": b"x"})
         genuine = (tree433 / "MANIFEST.json").read_bytes()
         reads: list[Path] = []
         original = toolchain._manifest_bytes
@@ -1605,7 +2215,13 @@ class WriteManifestTests(HostCase):
         tree = self.build_tree()
         for root in ("prefix/nope", ".", "../x", "/abs"):
             with self.subTest(root=root), self.assertRaises(toolchain.ToolchainError):
-                toolchain.write_manifest(tree, root, good_facts(plan, root), plan)
+                toolchain.write_manifest(
+                    tree,
+                    root,
+                    good_facts(plan, root),
+                    plan,
+                    toolchain.Provenance(EPOCH, None),
+                )
 
 
 class InstallTests(unittest.TestCase):

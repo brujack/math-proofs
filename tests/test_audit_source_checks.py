@@ -181,6 +181,9 @@ class AttestCase(unittest.TestCase):
             "files": files,
             "links": {},
             "commits": self.commits(tc),
+            # the fixture tools.json carries no lean_patch, so provenance is the null pin
+            "lean_patch_sha256": None,
+            "source_date_epoch": 0,
         }
         (tree / "MANIFEST.json").write_text(json.dumps(doc, indent=1), "utf-8")
         self.digests[tc] = hashlib.sha256(

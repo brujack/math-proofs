@@ -23,12 +23,17 @@ Every claim the repo makes about a proof or an audit is backed by a named mechan
 | The environment is fixed | toolchain and Mathlib pinned by commit, the build image by digest, its packages by a dated snapshot |
 | The build is reproducible | byte-identical toolchain trees and proof artifacts, compared across machines |
 | The result is reproducible | a hashed deterministic core of each audit record, equal across machines for the same commit |
+| The gate can reject | a known-bad input the gate has been shown to refuse: the check-proofs and fidelity probe suites, mutation controls on gate code, the audit's tamper runs (V3) |
 
 Determinism is the first instalment, delivered as three specs, each with its own equality as its success criterion:
 
 1. **Byte-reproducible source toolchains.** The build sets `SOURCE_DATE_EPOCH` to the committer time of the toolchain's pinned Lean commit, and removes any other source of variation the cross-machine comparison finds. Success: identical `MANIFEST.json` hashes for a toolchain built on two machines.
-2. **A deterministic core in the audit record.** `results.json` separates what must reproduce (inputs, pins, statuses, counts, export and manifest hashes) from measurements (seconds, memory, machine, start time) and records a hash of the core. Success: two machines auditing the same commit record the same core hash.
+2. **A deterministic core in the audit record.** `results.json` separates what must reproduce (inputs, pins, statuses, export and manifest hashes, and the counts that describe the proof, such as modules, replays, dupskips and accepted declarations) from measurements: seconds, memory, machine, start time, and any value set by the machine's resources or the run's scheduling, such as C10's `workers` (21 in the first beal-385 run and 22 in the next two, on the same machine, while every other count was identical across all three). It records a hash of the core. Success: two machines auditing the same commit record the same core hash.
 3. **Artifact hashes for the repo's own proofs.** Each project's export and `.olean` hashes are recorded per commit. Success: a rebuild either matches them bit for bit or names the first differing file.
+
+An equality check that has never caught a difference is itself only asserted, so every gate, determinism checks included, carries the row "the gate can reject": a known-bad input it has been shown to refuse.
+
+Determinism is not correctness. Two machines running the same image can agree on a wrong answer. Reproducibility shows that a result does not depend on where or when it was computed; correctness rests on independence instead: four separate kernel implementations that must all accept the proof, and a statement checked against an independent source committed before the proof. The repo needs both, and neither substitutes for the other.
 
 ## Consequences
 

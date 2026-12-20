@@ -1100,20 +1100,91 @@ def _machine_recorded(doc: Doc) -> str:
     return esc(_machine_text(doc))
 
 
-def _reproduce_items(family: str, stamp: str, sha: str) -> list[str]:
-    """R8: the reproduce sentence and the raw-results link; links only for a 40-hex sha."""
+PIN_NOTE = (
+    "C15 to C17 check {pinned} against the manifest hashes pinned in "
+    "`audits/tools.json`{unpinned}. A manifest hashes the built files and the build "
+    "container's installed packages, so a toolchain built elsewhere may not match this "
+    "repository's pins: pin your own manifest hashes there before the run, or those three "
+    "checks report error. What should then match this run is every check's verdict and "
+    "the export hashes."
+)
+SOURCE_TOOLCHAIN_PREFIX = "leanprover/"
+
+
+def _joined(items: list[str]) -> str:
+    """ "a", "a and b", "a, b and c"."""
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _pin_note(tools: object) -> str | None:
+    """R8: the pin sentence naming the pinned and prerequisite toolchains, or None."""
+    entries = {
+        k: v
+        for k, v in _as_dict(tools).items()
+        if k.startswith(SOURCE_TOOLCHAIN_PREFIX)
+    }
+    pinned = [
+        k
+        for k, v in entries.items()
+        if isinstance(_as_dict(_as_dict(v).get("source")).get("manifest_sha256"), str)
+    ]
+    if not pinned:
+        return None
+    unpinned = [k for k in entries if k not in pinned]
+    one = len(unpinned) == 1
+    rest = (
+        f"; {_joined([f'<code>{esc(k)}</code>' for k in unpinned])}"
+        + (
+            " is built only as a prerequisite and has no pin"
+            if one
+            else " are built only as prerequisites and have no pins"
+        )
+        if unpinned
+        else ""
+    )
+    return _prose(PIN_NOTE).format(
+        pinned=_joined([f"<code>{esc(k)}</code>" for k in pinned]), unpinned=rest
+    )
+
+
+def _toolchain_steps(tools: object) -> str:
+    """The `make audit-toolchain` steps for each `leanprover/` key, in file order."""
+    keys = [k for k in _as_dict(tools) if k.startswith(SOURCE_TOOLCHAIN_PREFIX)]
+    return ", ".join(
+        f"<code>make audit-toolchain TOOLCHAIN={esc(k)}</code>" for k in keys
+    )
+
+
+def _reproduce_items(
+    family: str, stamp: str, sha: str, tools: object = None
+) -> list[str]:
+    """R8: the reproduce sentence, the pin note (when a toolchain is pinned) and the run-file links.
+
+    Nothing but the short "not recorded" sentence unless `sha` is 40 lowercase hex.
+    """
     command = f"<code>make audit FAMILY={esc(family)}</code>"
     if not BLOB.fullmatch(sha):
         return [f"Reproduce: clone math-proofs at {NOT_RECORDED}, then run {command}."]
     tree = _link(f"{AUDIT_REPO}/tree/{sha}", sha[:7])
-    raw = f"{AUDIT_REPO}/blob/{sha}/{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json"
+    run = f"{AUDIT_REPO}/blob/{sha}/{AUDITS_SUBDIR}/{family}/runs/{stamp}"
+    steps = _toolchain_steps(tools)
+    middle = (
+        f"build the source toolchains in this order: {steps}; then run"
+        if steps
+        else "then run"
+    )
+    note = _pin_note(tools)
     return [
-        f"Reproduce: clone math-proofs at {tree}, then run {command}.",
-        _link(raw, "raw results"),
+        f"Reproduce: clone math-proofs at {tree}, {middle} {command}.",
+        *([note] if note else []),
+        _link(f"{run}/exports.sha256", "export hashes"),
+        _link(f"{run}/results.json", "raw results"),
     ]
 
 
-def _reproduction_html(doc: Doc, family: str, stamp: str, sha: str) -> str:
+def _reproduction_html(
+    doc: Doc, family: str, stamp: str, sha: str, tools: object = None
+) -> str:
     rev = doc.get("mathlib_rev")
     rev_html = (
         f'<span title="{esc(rev)}">{esc(rev[:8])}</span>'
@@ -1126,7 +1197,7 @@ def _reproduction_html(doc: Doc, family: str, stamp: str, sha: str) -> str:
         f"Machine: {_machine_recorded(doc)}",
         f"Run time: {esc(_run_time(doc))}",
         f"Peak memory: {esc(_peak_memory(doc))}",
-        *_reproduce_items(family, stamp, sha),
+        *_reproduce_items(family, stamp, sha, tools),
     ]
     return (
         "<h2>Reproduction</h2>\n<ul>\n"
@@ -1153,7 +1224,7 @@ def _verification_note(
         + _verification_html(doc, audit)
         + _trust_html(doc, audit)
         + _references_html(site_doc)
-        + _reproduction_html(doc, family, stamp, recorded.rev)
+        + _reproduction_html(doc, family, stamp, recorded.rev, recorded.json(TOOLS_REL))
     )
 
 

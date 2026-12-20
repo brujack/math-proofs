@@ -2361,12 +2361,12 @@ def _pin_reason(
         return _source_reason(toolchain, what), None
     problem = audit_toolchain.provenance_problem(checked.manifest, pins)
     if problem is not None:
-        # the manifest pin matched, so tools.json disagrees with itself: a rebuild alone
-        # leaves the pin stale
+        # the manifest pin matched, so the pinned manifest disagrees with tools.json:
+        # a rebuild alone leaves the pin stale
         return (
-            f"source toolchain {toolchain}: {problem}; audits/tools.json lean_patch "
-            "changed without re-pinning source.manifest_sha256: rebuild with "
-            f"make audit-toolchain TOOLCHAIN={toolchain} and re-pin"
+            f"source toolchain {toolchain}: {problem}; the pinned manifest disagrees "
+            "with audits/tools.json: rebuild with make audit-toolchain "
+            f"TOOLCHAIN={toolchain} and re-pin source.manifest_sha256"
         ), None
     return None, (tree / checked.manifest.root, checked.manifest_sha256)
 

@@ -768,24 +768,23 @@ class PinReasonProvenanceTests(HostCase):
         self.assertEqual(found is None, reason is not None)
         return reason
 
+    REPIN = (
+        "; the pinned manifest disagrees with audits/tools.json: rebuild with "
+        f"make audit-toolchain TOOLCHAIN={V434} and re-pin source.manifest_sha256"
+    )
+
     def test_matching_provenance_is_accepted(self) -> None:
         self.assertIsNone(self.pinned_reason())
 
     def test_a_different_patch_hash_is_refused(self) -> None:
         reason = self.pinned_reason(lean_patch_sha256="4" * 64)
         self.assertIn(f'manifest lean_patch_sha256 "{"4" * 64}" differs', reason or "")
-        self.assertTrue(
-            (reason or "").endswith(
-                "; audits/tools.json lean_patch changed without re-pinning "
-                "source.manifest_sha256: rebuild with make audit-toolchain "
-                f"TOOLCHAIN={V434} and re-pin"
-            ),
-            reason,
-        )
+        self.assertTrue((reason or "").endswith(self.REPIN), reason)
 
     def test_a_bad_epoch_is_refused(self) -> None:
         reason = self.pinned_reason(source_date_epoch="0")
         self.assertIn("source_date_epoch is missing or not an integer", reason or "")
+        self.assertTrue((reason or "").endswith(self.REPIN), reason)
 
 
 class PreflightTests(HostCase):

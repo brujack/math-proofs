@@ -605,6 +605,54 @@ class RecordedInputsTests(unittest.TestCase):
                 _, page, _ = render_one(results(inputs=inputs), reader=present)
                 self.assertIn("inputs not reviewed", page)
 
+    def required(self, tools: dict[str, Any]) -> list[str]:
+        reader = FakeReader(files={CONFIG_REL: CONFIG, "audits/tools.json": tools})
+        found = site._required_inputs({"toolchain": TOOLCHAIN}, FAMILY, reader)
+        assert found is not None
+        return found
+
+    def test_a_tools_json_without_lean_patch_requires_exactly_the_old_list(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.required(TOOLS),
+            [
+                "scripts/audit_external.py",
+                "scripts/audit_sources.py",
+                "scripts/audit_toolchain.py",
+                CONFIG_REL,
+                "audits/tools.json",
+                "audits/beal-385/Sanity.lean",
+                "audits/beal-385/Beal.targets.txt",
+                "audits/patches/p.patch",
+            ],
+        )
+
+    def test_every_source_toolchains_lean_patch_is_required_once(self) -> None:
+        def src(path: object) -> dict[str, Any]:
+            return {"source": {"lean_patch": {"path": path, "sha256": "0" * 64}}}
+
+        tools = {
+            **TOOLS,
+            "builder": src("audits/patches/builder.patch"),
+            "leanprover/lean4:v4.33.0": src("audits/patches/a.patch"),
+            "leanprover/lean4:v4.36.0": src("audits/patches/b.patch"),
+            "leanprover/lean4:v4.35.0": src("audits/patches/a.patch"),
+            "leanprover/lean4:v4.37.0": src(7),
+            "leanprover/lean4:v4.38.0": {"source": "odd"},
+            "leanprover/lean4:v4.39.0": {"source": {"lean_patch": []}},
+            "leanprover/lean4:v4.40.0": "odd",
+        }
+        self.assertEqual(
+            site._lean_patches(tools),
+            ["audits/patches/a.patch", "audits/patches/b.patch"],
+        )
+        found = self.required(tools)
+        self.assertEqual(found.count("audits/patches/a.patch"), 1)
+        self.assertIn("audits/patches/b.patch", found)
+        self.assertIn("audits/patches/p.patch", found)
+        self.assertNotIn("audits/patches/builder.patch", found)
+
     def test_the_audit_script_is_required_even_if_absent(self) -> None:
         inputs = {k: v for k, v in INPUTS.items() if k != "scripts/audit_external.py"}
         reader = FakeReader(records={results_rel(): FakeReader(inputs)})

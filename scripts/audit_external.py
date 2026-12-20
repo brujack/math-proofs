@@ -4032,6 +4032,35 @@ def freeze_inputs(ctx: Ctx) -> None:
         ctx.sanity_bytes = _freeze_file(ctx, ctx.cfg.sanity)
 
 
+def _lean_patches(tools: dict[str, Any]) -> list[str]:
+    """Each source toolchain's `source.lean_patch.path`, in key order, once; odd entries add none."""
+    found: list[str] = []
+    for key, entry in tools.items():
+        if not key.startswith("leanprover/lean4:") or not isinstance(entry, dict):
+            continue
+        source = entry.get("source")
+        patch = source.get("lean_patch") if isinstance(source, dict) else None
+        path = patch.get("path") if isinstance(patch, dict) else None
+        if isinstance(path, str):
+            found.append(path)
+    return list(dict.fromkeys(found))
+
+
+def _run_lean_patches(ctx: Ctx) -> list[str]:
+    """The lean patches of the `tools.json` this run read.
+
+    An unreadable or non-object file lists none: the run already records that file's
+    own blob, and a missing blob is refused at record time.
+    """
+    try:
+        found = json.loads(
+            (ctx.repo_root / "audits" / "tools.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return []
+    return _lean_patches(found) if isinstance(found, dict) else []
+
+
 def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     cfg = ctx.cfg
     rels = [SCRIPT_REL, SOURCES_REL, TOOLCHAIN_REL, config_rel, "audits/tools.json"]
@@ -4040,6 +4069,7 @@ def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
     if ctx.pins is not None:
         rels += [t.patch for t in (ctx.pins.lean4export, ctx.pins.lean4lean) if t.patch]
+    rels += _run_lean_patches(ctx)
     return list(dict.fromkeys(rels))
 
 
@@ -4709,6 +4739,7 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
             required.append(cmp["targets"])
     tools = _origin_json(repo, "audits/tools.json")
     required += _tool_patches(tools, doc.get("toolchain"))
+    required += _lean_patches(tools)
     return list(dict.fromkeys(required))
 
 

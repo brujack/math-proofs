@@ -62,6 +62,7 @@ BEAL_INPUTS = {
     "audits/beal-385/FermatLastTheorem.targets.txt",
     "audits/tools.json",
     "audits/patches/lean4lean-dupskip.patch",
+    "audits/patches/lean4-readdir-sorted.patch",
 }
 
 H1 = "a" * 64
@@ -7183,6 +7184,81 @@ class ResultsFileTests(RunnerCase):
         self.assertEqual(run_side, BEAL_INPUTS)
         self.assertEqual(record_side, run_side)
         self.assertEqual(set(site_side or []), run_side)
+
+    def test_lean_patches_are_listed_once_in_key_order(self) -> None:
+        def src(path: object) -> dict[str, Any]:
+            return {"source": {"lean_patch": {"path": path, "sha256": "0" * 64}}}
+
+        tools = {
+            "builder": src("builder.patch"),
+            "leanprover/lean4:v4.33.0": src("a.patch"),
+            "leanprover/lean4:v4.34.1": {"lean4export": {}},
+            "leanprover/lean4:v4.35.0": src("a.patch"),
+            "leanprover/lean4:v4.36.0": src("b.patch"),
+            "leanprover/lean4:v4.37.0": src(7),
+            "leanprover/lean4:v4.38.0": {"source": "odd"},
+            "leanprover/lean4:v4.39.0": {"source": {"lean_patch": []}},
+            "leanprover/lean4:v4.40.0": "odd",
+        }
+        self.assertEqual(audit_external._lean_patches(tools), ["a.patch", "b.patch"])
+        self.assertEqual(audit_external._lean_patches({}), [])
+
+    def _patch_tools(self) -> dict[str, Any]:
+        def src(path: str) -> dict[str, Any]:
+            return {"source": {"lean_patch": {"path": path, "sha256": "0" * 64}}}
+
+        return {
+            "leanprover/lean4:v4.33.0": src("audits/patches/a.patch"),
+            "leanprover/lean4:v4.34.1": {
+                "lean4export": {"commit": "a" * 40},
+                "lean4lean": {"commit": "b" * 40, "patch": "audits/patches/p.patch"},
+            },
+            "leanprover/lean4:v4.36.0": src("audits/patches/b.patch"),
+        }
+
+    def test_a_run_records_every_lean_patch_of_the_tools_json_it_read(self) -> None:
+        cfg = types.SimpleNamespace(sanity=None, comparators=())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "audits").mkdir()
+            ctx = types.SimpleNamespace(cfg=cfg, pins=None, repo_root=root)
+            base = audit_external._input_paths(ctx, "audits/f/audit.json")
+            self.assertNotIn("audits/patches/a.patch", base)  # no tools.json at all
+            (root / "audits" / "tools.json").write_text("{not json", "utf-8")
+            self.assertEqual(
+                audit_external._input_paths(ctx, "audits/f/audit.json"), base
+            )
+            (root / "audits" / "tools.json").write_text("[]", "utf-8")
+            self.assertEqual(
+                audit_external._input_paths(ctx, "audits/f/audit.json"), base
+            )
+            (root / "audits" / "tools.json").write_text(
+                json.dumps(self._patch_tools()), "utf-8"
+            )
+            got = audit_external._input_paths(ctx, "audits/f/audit.json")
+        self.assertEqual(got[: len(base)], base)
+        self.assertEqual(
+            got[len(base) :], ["audits/patches/a.patch", "audits/patches/b.patch"]
+        )
+
+    def test_record_requires_every_lean_patch_not_just_the_runs_toolchain(self) -> None:
+        tools = self._patch_tools()
+        config = {"sanity": None, "comparators": []}
+
+        def origin_json(repo: Path, rel: str) -> dict[str, Any]:
+            return tools if rel == "audits/tools.json" else config
+
+        doc = {"family": "f", "toolchain": "leanprover/lean4:v4.34.1"}
+        with mock.patch.object(audit_external, "_origin_json", origin_json):
+            with_patch = audit_external._required_inputs(doc, REPO_ROOT)
+            for key in ("leanprover/lean4:v4.33.0", "leanprover/lean4:v4.36.0"):
+                del tools[key]
+            without = audit_external._required_inputs(doc, REPO_ROOT)
+        self.assertEqual(
+            with_patch,
+            [*without, "audits/patches/a.patch", "audits/patches/b.patch"],
+        )
+        self.assertIn("audits/patches/p.patch", without)
 
     def test_machine_and_tools_are_recorded_without_a_path(self) -> None:
         self.main()

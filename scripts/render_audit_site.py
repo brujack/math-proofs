@@ -213,6 +213,20 @@ def _patch_inputs(tools: Doc, toolchain: object) -> list[str] | None:
     return [patch for patch in patches if isinstance(patch, str)]
 
 
+def _lean_patches(tools: Doc) -> list[str]:
+    """Each source toolchain's `source.lean_patch.path`, in key order, once; odd entries add none."""
+    found: list[str] = []
+    for key, entry in tools.items():
+        if not str(key).startswith("leanprover/lean4:"):
+            continue
+        path = _as_dict(_as_dict(_as_dict(entry).get("source")).get("lean_patch")).get(
+            "path"
+        )
+        if isinstance(path, str):
+            found.append(path)
+    return list(dict.fromkeys(found))
+
+
 def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     """What a run must attest, as `audit_external._required_inputs` derives it at `reader`.
 
@@ -235,6 +249,7 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
         TOOLS_REL,
         *_config_inputs(config),
         *patches,
+        *_lean_patches(tools),
     ]
     return list(dict.fromkeys(required))
 

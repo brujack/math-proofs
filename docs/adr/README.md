@@ -11,3 +11,4 @@ Repo-specific decisions for the `math-proofs` repository. Cross-cutting decision
 | [0005](0005-statement-fidelity-gate.md)                 | The statement-fidelity gate is an operator-reviewed challenge compared by `lake comparator`             | 2026-12-08 | Accepted |
 | [0006](0006-lean-worker.md)                             | The Lean worker is a deployed checking service whose pass certifies only the target, contained by bwrap | 2026-12-09 | Accepted |
 | [0007](0007-external-proof-audit.md)                   | External proofs are re-checked by a sandboxed audit tool whose published record holds no audited text (amended 2026-12-19: C15 to C17, source-built kernels; the verification note and `site.json`)  | 2026-12-17 | Accepted |
+| [0008](0008-proof-claims-are-measured-not-asserted.md) | Proof claims are measured, not asserted: every claim names its mechanism, and equality claims their measured hashes, machines and commit | 2026-12-19 | Accepted |

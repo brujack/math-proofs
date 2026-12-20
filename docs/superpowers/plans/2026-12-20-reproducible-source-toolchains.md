@@ -164,7 +164,7 @@ acceptance:
   - cmd: make lint
     exit_code: 0
 max_retries: 2
-files_touched: [audits/patches/lean4-readdir-sorted.patch, audits/tools.json, audits/toolchain/Dockerfile, tests/test_audit_toolchain.py]
+files_touched: [audits/patches/lean4-readdir-sorted.patch, audits/tools.json, audits/toolchain/Dockerfile, tests/test_audit_toolchain.py, tests/test_audit_source_checks.py]
 depends_on: [3]
 ```
 
@@ -175,6 +175,7 @@ Data only (TDD waived: the loader and its tests are Task 1's; this task's gates 
 - [ ] `audits/toolchain/Dockerfile` line 1: `FROM ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c`.
 - [ ] `tests/test_audit_toolchain.py` `IMAGE` constant: the same digest.
 - [ ] The two `manifest_sha256` pins stay as they are until Task 7.
+- [ ] (Added in Phase 2, re-plan.) `tests/test_audit_source_checks.py` builds its fixture repo from the real `tools.json`: copy the real patch into the fixture repo and record its SHA-256 as `lean_patch_sha256` in the fixture manifests, so the fixture stays consistent with the real pins.
 - [ ] Run the gates; commit.
 
 ### Task 5: The patch is a recorded and required input

@@ -32,7 +32,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-19 | [audit site: module count on the note](plans/2026-12-19-audit-site-module-count.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | Done |
 | 2026-12-19 | [audit site: reproduce steps on the note](plans/2026-12-19-audit-site-reproduce-steps.md) | [spec](specs/2026-12-19-audit-site-verification-note-design.md) | Done |
 | 2026-12-19 | [audit toolchain: dated Ubuntu snapshot](plans/2026-12-19-audit-toolchain-snapshot.md) | [spec](specs/2026-12-17-audit-source-toolchain-design.md) | Done |
-| 2026-12-20 | [Byte-reproducible source toolchains (ADR-0008 piece 1)](plans/2026-12-20-reproducible-source-toolchains.md): amd64 only, disclosed local `readDir` patch, `SOURCE_DATE_EPOCH`, pins from two-machine equal builds | [spec](specs/2026-12-20-reproducible-source-toolchains-design.md) | In Progress |
+| 2026-12-20 | [Byte-reproducible source toolchains (ADR-0008 piece 1)](plans/2026-12-20-reproducible-source-toolchains.md): amd64 only, disclosed local `readDir` patch, `SOURCE_DATE_EPOCH`, pins from two-machine equal builds | [spec](specs/2026-12-20-reproducible-source-toolchains-design.md) | Done (#33) |
 
 ## Backlog
 

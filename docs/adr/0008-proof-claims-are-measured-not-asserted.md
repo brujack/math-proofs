@@ -42,6 +42,10 @@ Determinism is not correctness. Two machines running the same image can agree on
 - Each determinism fix needs a cross-machine measurement before it is claimed, which costs build and audit time on a second machine. The second machine is used for these measurements only; math-proofs workloads run on `claude`.
 - Measurements stay outside the deterministic core, so timing and memory figures remain recorded without making records unequal.
 
+## Amendments
+
+- **2026-12-20, every audit runs on two machines.** Operator: "All audits going forward need to pass on both claude and workstation to prove consistency." Every external audit runs on `claude` (Threadripper 3960X) and on workstation (Ryzen 9 7950X) from the same commit and the same two-machine-equal toolchain trees, and is reported only when both pass with the same result: equal per-check verdicts and export hashes now, and equal hashed deterministic cores once piece 2 lands. A difference is a reproducibility finding. This replaces, for audits, the consequence that the second machine is used for measurements only; other math-proofs workloads still run on `claude`.
+
 ## Related
 
 - [ADR-0004](0004-proof-integrity-gate.md), [ADR-0005](0005-statement-fidelity-gate.md), [ADR-0007](0007-external-proof-audit.md)

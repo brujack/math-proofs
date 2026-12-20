@@ -85,7 +85,12 @@ class CliCase(unittest.TestCase):
         (audits / "toolchain").mkdir(parents=True)
         shutil.copy(REPO_ROOT / "audits/toolchain/Dockerfile", audits / "toolchain")
         self.tools = audits / "tools.json"
-        shutil.copy(REPO_ROOT / "audits/tools.json", self.tools)
+        # an unpatched build: PatchedBuildTests adds its own lean_patch, and
+        # test_audit_toolchain validates the real pins and patch file
+        doc = json.loads((REPO_ROOT / "audits/tools.json").read_text(encoding="utf-8"))
+        for entry in doc.values():
+            entry.get("source", {}).pop("lean_patch", None)
+        self.tools.write_text(json.dumps(doc, indent=2), encoding="utf-8")
         self.cache = self.tmp / "cache"
         self.cache.mkdir()
         self.lean_src = self.cache / "audit-tools" / "lean-src"

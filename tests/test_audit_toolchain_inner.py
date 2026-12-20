@@ -815,7 +815,7 @@ class BuildTests(FakeToolCase):
         self,
     ) -> None:
         job = self.patched_job()
-        original = inner.run
+        original = inner.run_bytes
 
         def swap_after_check(step, argv, *args, **kwargs):
             out = original(step, argv, *args, **kwargs)
@@ -823,7 +823,7 @@ class BuildTests(FakeToolCase):
                 (self.job_dir / "lean.patch").write_bytes(b"swapped\n")
             return out
 
-        with mock.patch.object(inner, "run", swap_after_check):
+        with mock.patch.object(inner, "run_bytes", swap_after_check):
             inner.build(job, self.layout)
         facts = json.loads((self.work / "facts.json").read_text(encoding="utf-8"))
         digests = [rec[0] for rec in self.apply_records()]

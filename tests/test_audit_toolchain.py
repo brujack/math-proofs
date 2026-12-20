@@ -1182,7 +1182,10 @@ class LinkResolutionTests(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaises(toolchain.ToolchainError) as ctx:
                     toolchain.write_manifest(
-                        self.tree, self.ROOT, *self.facts_and_plan(), EPOCH, None
+                        self.tree,
+                        self.ROOT,
+                        *self.facts_and_plan(),
+                        toolchain.Provenance(EPOCH, None),
                     )
                 self.assertRegex(str(ctx.exception), "link target .* leaves the tree")
             for victim in self.root.iterdir():
@@ -1216,7 +1219,10 @@ class LinkResolutionTests(unittest.TestCase):
         self.links({"here": ".", "sibling": "lib"})
         (self.tree / "prefix/other").unlink()
         toolchain.write_manifest(
-            self.tree, self.ROOT, *self.facts_and_plan(), EPOCH, None
+            self.tree,
+            self.ROOT,
+            *self.facts_and_plan(),
+            toolchain.Provenance(EPOCH, None),
         )
         self.assertIsNone(toolchain.verify_tree(self.tree))
 
@@ -1977,7 +1983,7 @@ class WriteManifestTests(HostCase):
         plan = self.plan(tc)
         tree = self.build_tree(root)
         digest = toolchain.write_manifest(
-            tree, root, good_facts(plan, root), plan, EPOCH, None
+            tree, root, good_facts(plan, root), plan, toolchain.Provenance(EPOCH, None)
         )
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         return plan, doc, digest
@@ -1996,7 +2002,9 @@ class WriteManifestTests(HostCase):
             plan, source=dataclasses.replace(plan.source, lean_patch=pin)
         )
         tree = self.build_tree()
-        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH, None)
+        toolchain.write_manifest(
+            tree, "prefix", good_facts(plan), plan, toolchain.Provenance(EPOCH, None)
+        )
         self.assertIsNone(toolchain.read_manifest(tree).provenance["lean_patch_sha256"])
 
     def test_the_staged_patch_digest_is_recorded(self) -> None:
@@ -2007,7 +2015,11 @@ class WriteManifestTests(HostCase):
         )
         tree = self.build_tree()
         toolchain.write_manifest(
-            tree, "prefix", good_facts(plan), plan, EPOCH, V433_PATCH_SHA
+            tree,
+            "prefix",
+            good_facts(plan),
+            plan,
+            toolchain.Provenance(EPOCH, V433_PATCH_SHA),
         )
         manifest = toolchain.read_manifest(tree)
         self.assertEqual(manifest.provenance["lean_patch_sha256"], V433_PATCH_SHA)
@@ -2087,7 +2099,11 @@ class WriteManifestTests(HostCase):
             with self.subTest(target=target):
                 with self.assertRaises(toolchain.ToolchainError) as ctx:
                     toolchain.write_manifest(
-                        tree, "prefix", good_facts(plan), plan, EPOCH, None
+                        tree,
+                        "prefix",
+                        good_facts(plan),
+                        plan,
+                        toolchain.Provenance(EPOCH, None),
                     )
                 self.assertEqual(
                     str(ctx.exception),
@@ -2102,7 +2118,9 @@ class WriteManifestTests(HostCase):
         (tree / "prefix/lib/chain-a").symlink_to("chain-b")
         (tree / "prefix/lib/chain-b").symlink_to("../bin/lean")
         (tree / "prefix/lib/dirlink").symlink_to("bundled")
-        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH, None)
+        toolchain.write_manifest(
+            tree, "prefix", good_facts(plan), plan, toolchain.Provenance(EPOCH, None)
+        )
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         self.assertEqual(
             doc["links"],
@@ -2123,7 +2141,11 @@ class WriteManifestTests(HostCase):
         (tree / root / "lib/up").symlink_to("../../other")
         with self.assertRaisesRegex(toolchain.ToolchainError, "leaves the tree"):
             toolchain.write_manifest(
-                tree, root, good_facts(plan, root), plan, EPOCH, None
+                tree,
+                root,
+                good_facts(plan, root),
+                plan,
+                toolchain.Provenance(EPOCH, None),
             )
 
     def test_a_root_that_is_a_symlink_is_refused(self) -> None:
@@ -2136,7 +2158,11 @@ class WriteManifestTests(HostCase):
         (tree / "prefix").symlink_to(real)
         with self.assertRaisesRegex(toolchain.ToolchainError, "symbolic link"):
             toolchain.write_manifest(
-                tree, "prefix", good_facts(plan), plan, EPOCH, None
+                tree,
+                "prefix",
+                good_facts(plan),
+                plan,
+                toolchain.Provenance(EPOCH, None),
             )
 
     def test_v433_hash_is_the_one_preflight_verified(self) -> None:
@@ -2151,7 +2177,9 @@ class WriteManifestTests(HostCase):
         (tree433 / "prefix" / "MANIFEST.json").write_text("{}", encoding="utf-8")
         (tree433 / "MANIFEST.json").write_text("{}", encoding="utf-8")
         tree = self.build_tree()
-        toolchain.write_manifest(tree, "prefix", good_facts(plan), plan, EPOCH, None)
+        toolchain.write_manifest(
+            tree, "prefix", good_facts(plan), plan, toolchain.Provenance(EPOCH, None)
+        )
         doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["v4330_manifest_sha256"], verified)
 
@@ -2184,7 +2212,11 @@ class WriteManifestTests(HostCase):
         for root in ("prefix/nope", ".", "../x", "/abs"):
             with self.subTest(root=root), self.assertRaises(toolchain.ToolchainError):
                 toolchain.write_manifest(
-                    tree, root, good_facts(plan, root), plan, EPOCH, None
+                    tree,
+                    root,
+                    good_facts(plan, root),
+                    plan,
+                    toolchain.Provenance(EPOCH, None),
                 )
 
 

@@ -130,54 +130,58 @@ def tail(text: str) -> str:
     return "\n".join(lines)
 
 
+def _finish_run(
+    step: str, argv: list[str], code: int, output: str, capture: bool
+) -> str:
+    """Turn a finished program into its output, or a StepError naming the step."""
+    if code != 0:
+        detail = f"\n{tail(output)}" if capture and output.strip() else ""
+        raise StepError(f"{step}: exited {code}{detail}")
+    return output
+
+
 def run(
     step: str,
     argv: list[str],
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
     capture: bool = False,
-    stdin_bytes: bytes | None = None,
 ) -> str:
     """Run argv (no shell) and return stdout, which is stdout and stderr merged when captured.
 
-    `stdin_bytes`, when given, is fed to the program's stdin and the output is decoded here
-    (errors replaced); otherwise stdin is /dev/null.
-
-    A non-zero exit is a StepError naming the step; so is a program that cannot start.
+    stdin is /dev/null. A non-zero exit is a StepError naming the step; so is a program
+    that cannot start.
     """
-    out_pipe = subprocess.PIPE if capture else None
-    err_pipe = subprocess.STDOUT if capture else None
     try:
-        if stdin_bytes is None:
-            text_done = subprocess.run(
-                argv,
-                cwd=cwd,
-                env=env if env is not None else clean_env(),
-                stdin=subprocess.DEVNULL,
-                text=True,
-                check=False,
-                stdout=out_pipe,
-                stderr=err_pipe,
-            )
-            code, output = text_done.returncode, text_done.stdout or ""
-        else:
-            byte_done = subprocess.run(
-                argv,
-                cwd=cwd,
-                env=env if env is not None else clean_env(),
-                input=stdin_bytes,
-                check=False,
-                stdout=out_pipe,
-                stderr=err_pipe,
-            )
-            code = byte_done.returncode
-            output = (byte_done.stdout or b"").decode("utf-8", errors="replace")
+        done = subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env if env is not None else clean_env(),
+            stdin=subprocess.DEVNULL,
+            text=True,
+            check=False,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.STDOUT if capture else None,
+        )
     except OSError as exc:
         raise StepError(f"{step}: cannot run {argv[0]}: {exc}") from exc
-    if code != 0:
-        detail = f"\n{tail(output)}" if capture and output.strip() else ""
-        raise StepError(f"{step}: exited {code}{detail}")
-    return output
+    return _finish_run(step, argv, done.returncode, done.stdout or "", capture)
+
+
+def run_bytes(
+    step: str, argv: list[str], cwd: Path | None, env: dict[str, str], data: bytes
+) -> str:
+    """Run argv (no shell) with `data` on stdin; the output is not captured.
+
+    Errors are the same as `run`'s.
+    """
+    try:
+        done = subprocess.run(
+            argv, cwd=cwd, env=env, input=data, check=False, stdout=None, stderr=None
+        )
+    except OSError as exc:
+        raise StepError(f"{step}: cannot run {argv[0]}: {exc}") from exc
+    return _finish_run(step, argv, done.returncode, "", False)
 
 
 def parse_ldd(text: str) -> list[tuple[str, str | None]]:
@@ -381,22 +385,18 @@ def apply_lean_patch(layout: Layout, job: Job, env: dict[str, str]) -> str | Non
     digest = hashlib.sha256(data).hexdigest()
     lean = layout.src / LEAN_CLONE
     try:
-        run(
+        run_bytes(
             "lean_patch",
             ["git", "apply", "--whitespace=nowarn", "--check", "-"],
-            cwd=lean,
-            env=env,
-            stdin_bytes=data,
+            lean,
+            env,
+            data,
         )
     except StepError as exc:
         detail = str(exc).removeprefix("lean_patch: ")
         raise StepError(f"lean_patch: does not apply ({detail})") from exc
-    run(
-        "lean_patch",
-        ["git", "apply", "--whitespace=nowarn", "-"],
-        cwd=lean,
-        env=env,
-        stdin_bytes=data,
+    run_bytes(
+        "lean_patch", ["git", "apply", "--whitespace=nowarn", "-"], lean, env, data
     )
     return digest
 

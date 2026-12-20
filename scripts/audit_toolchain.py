@@ -1015,13 +1015,20 @@ def _commits(plan: Plan) -> dict[str, str]:
     return {COMMIT_NAMES.get(c.name, c.name): c.commit for c in plan.clones}
 
 
+@dataclass(frozen=True)
+class Provenance:
+    """What the host measured before the build and the manifest must record."""
+
+    epoch: int
+    patch_sha256: str | None
+
+
 def write_manifest(
     tree_tmp: Path,
     root_rel: str,
     facts: dict[str, Any],
     plan: Plan,
-    epoch: int,
-    patch_sha256: str | None,
+    prov: Provenance,
 ) -> str:
     """Write `<tree_tmp>/MANIFEST.json` (R8), self-check the tree, and return its sha256."""
     _check_root(tree_tmp, root_rel)
@@ -1037,8 +1044,8 @@ def write_manifest(
         "cargo_locks": _fact(facts, "cargo_locks", dict),
         "githash": _fact(facts, "githash", str),
         "version": _fact(facts, "version", str),
-        "lean_patch_sha256": patch_sha256,
-        "source_date_epoch": epoch,
+        "lean_patch_sha256": prov.patch_sha256,
+        "source_date_epoch": prov.epoch,
     }
     if plan.version == CON_LECHE_VERSION:
         if plan.v4330_manifest_sha256 is None:

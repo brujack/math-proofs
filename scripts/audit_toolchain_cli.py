@@ -47,14 +47,6 @@ class Request:
     jobs: int
 
 
-@dataclass(frozen=True)
-class Provenance:
-    """What the host measured before the build and the manifest must record."""
-
-    epoch: int
-    patch_sha256: str | None
-
-
 def docker_info() -> tuple[int, str]:
     """Ask the daemon its architecture: (exit code, stdout); an absent docker is exit 127.
 
@@ -138,7 +130,10 @@ def _read_facts(rw: Path) -> dict[str, object]:
 
 
 def _finish(
-    plan: audit_toolchain.Plan, work: Path, final: Path, prov: Provenance
+    plan: audit_toolchain.Plan,
+    work: Path,
+    final: Path,
+    prov: audit_toolchain.Provenance,
 ) -> str:
     """Check the build against the pins, write the manifest beside the output, install."""
     rw = work / "rw"
@@ -153,9 +148,7 @@ def _finish(
         tree_tmp = Path(tempfile.mkdtemp(prefix=f"{final.name}.new-", dir=final.parent))
         audit_toolchain.check_facts(plan, facts, prov.patch_sha256)
         shutil.move(rw / PREFIX, tree_tmp / PREFIX)
-        digest = audit_toolchain.write_manifest(
-            tree_tmp, root, facts, plan, prov.epoch, prov.patch_sha256
-        )
+        digest = audit_toolchain.write_manifest(tree_tmp, root, facts, plan, prov)
         leftover = audit_toolchain.install(tree_tmp, final)
     except audit_toolchain.ToolchainError as exc:
         raise BuildFailure(f"check: {exc}") from exc
@@ -187,7 +180,9 @@ def _docker_steps(
     )
 
 
-def _prepare(plan: audit_toolchain.Plan, work: Path, request: Request) -> Provenance:
+def _prepare(
+    plan: audit_toolchain.Plan, work: Path, request: Request
+) -> audit_toolchain.Provenance:
     """Clone, stage the patch, write the job; return what the manifest must record."""
     with _setup_io("prepare the work directory", work):
         audit_toolchain.clone_all(plan, work, audit_external.toolchain_clone)
@@ -197,7 +192,7 @@ def _prepare(plan: audit_toolchain.Plan, work: Path, request: Request) -> Proven
     epoch = audit_toolchain.source_date_epoch(
         work, plan.source.commit, audit_external.toolchain_git
     )
-    return Provenance(epoch, staged)
+    return audit_toolchain.Provenance(epoch, staged)
 
 
 def _run(plan: audit_toolchain.Plan, work: Path, final: Path, request: Request) -> str:

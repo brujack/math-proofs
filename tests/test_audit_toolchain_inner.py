@@ -56,7 +56,7 @@ FAKES = {
     + '  if [ "$last" = "-" ]; then d=$(sha256sum | cut -d" " -f1); else d=$(sha256sum "$last" | cut -d" " -f1); fi\n'
     + '  printf "%s %s\\n" "$d" "${GIT_DIR-unset}" >> "$FAKE_LOG.apply"\n'
     + '  printf "git :: %s :: %s :: %s\\n" "$PWD" "$PATH" "$*" >> "$FAKE_LOG"\n'
-    + '  if [ "$2" = "--check" ]; then exit "${FAKE_GIT_CHECK_RC:-0}"; fi\n'
+    + '  if [ "$3" = "--check" ]; then exit "${FAKE_GIT_CHECK_RC:-0}"; fi\n'
     + '  exit "${FAKE_GIT_APPLY_RC:-0}"\n'
     + "fi\n"
     + 'if [ "$3" = "config" ]; then echo "https://example.invalid/$(basename "$2")"\n'
@@ -102,7 +102,15 @@ class FakeToolCase(unittest.TestCase):
         self.log = self.tmp / "log"
         self.ldd_dir = self.tmp / "ldd"
         self.rpath_dir = self.tmp / "rpath"
-        for directory in (self.work, self.inp, self.ldd_dir, self.rpath_dir):
+        self.job_dir = self.tmp / "job"
+        self.cargo = self.tmp / "cargo"
+        for directory in (
+            self.work,
+            self.inp,
+            self.job_dir,
+            self.ldd_dir,
+            self.rpath_dir,
+        ):
             directory.mkdir()
         self.log.write_text("", encoding="utf-8")
         for name, body in FAKES.items():
@@ -121,7 +129,9 @@ class FakeToolCase(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.layout = inner.Layout(self.work, self.inp, self.v4330)
+        self.layout = inner.Layout(
+            self.work, self.inp, self.v4330, self.job_dir, self.cargo
+        )
 
     def calls(self) -> list[tuple[str, str, str, str]]:
         rows = []
@@ -458,6 +468,33 @@ class BuildTests(FakeToolCase):
         home = Path(f"{self.log}.home").read_text(encoding="utf-8").strip()
         self.assertEqual(home, str(self.work / "cargo"))
 
+    def test_build_copies_registry_and_git_but_never_a_planted_config(self) -> None:
+        for sub in ("registry", "git"):
+            (self.cargo / sub).mkdir(parents=True)
+            (self.cargo / sub / "crate").write_text(sub, encoding="utf-8")
+        (self.cargo / "config.toml").write_text(
+            '[build]\nrustc-wrapper = "/x"\n', encoding="utf-8"
+        )
+        (self.cargo / "config").write_text("x", encoding="utf-8")
+        (self.cargo / "bin").mkdir()
+        inner.build(self.job("4.33.0", ()), self.layout)
+        home = self.work / "cargo"
+        self.assertEqual(
+            (home / "registry" / "crate").read_text(encoding="utf-8"), "registry"
+        )
+        self.assertEqual((home / "git" / "crate").read_text(encoding="utf-8"), "git")
+        self.assertEqual(sorted(p.name for p in home.iterdir()), ["git", "registry"])
+
+    def test_build_without_a_cargo_cache_still_runs(self) -> None:
+        inner.build(self.job("4.33.0", ()), self.layout)
+        self.assertEqual(list((self.work / "cargo").iterdir()), [])
+
+    def test_copy_inputs_refuses_a_pre_existing_source_tree(self) -> None:
+        (self.work / "src" / "lean4").mkdir(parents=True)
+        with self.assertRaisesRegex(inner.StepError, "^copy_inputs: "):
+            inner.copy_inputs(self.layout)
+        self.assertEqual(list((self.work / "src" / "lean4").iterdir()), [])
+
     def test_failing_step_names_itself_and_stops(self) -> None:
         with (
             mock.patch.dict(os.environ, {"FAKE_CMAKE_RC": "3"}),
@@ -519,8 +556,8 @@ class BuildTests(FakeToolCase):
     PATCH_BYTES = b"--- a/x\n+++ b/x\n"
 
     def patched_job(self):
-        (self.work / "lean.patch").write_bytes(self.PATCH_BYTES)
-        return make_job("4.36.0", (), "/work/lean.patch")
+        (self.job_dir / "lean.patch").write_bytes(self.PATCH_BYTES)
+        return make_job("4.36.0", (), "/job/lean.patch")
 
     def apply_rows(self) -> list[tuple[str, str, str, str]]:
         return [r for r in self.calls() if r[0] == "git" and r[3].startswith("apply")]
@@ -528,7 +565,13 @@ class BuildTests(FakeToolCase):
     def test_patch_is_checked_then_applied_before_cmake_in_the_lean_clone(self) -> None:
         inner.build(self.patched_job(), self.layout)
         rows = self.apply_rows()
-        self.assertEqual([r[3] for r in rows], ["apply --check -", "apply -"])
+        self.assertEqual(
+            [r[3] for r in rows],
+            [
+                "apply --whitespace=nowarn --check -",
+                "apply --whitespace=nowarn -",
+            ],
+        )
         lean = str(self.work / "src" / "lean4")
         self.assertEqual({r[1] for r in rows}, {lean})
         names = [r[0] for r in self.calls()]
@@ -544,7 +587,9 @@ class BuildTests(FakeToolCase):
         ):
             inner.build(job, self.layout)
         self.assertTrue(str(ctx.exception).startswith("lean_patch: does not apply"))
-        self.assertEqual([r[3] for r in self.apply_rows()][-1][:13], "apply --check")
+        self.assertEqual(
+            [r[3] for r in self.apply_rows()][-1], "apply --whitespace=nowarn --check -"
+        )
         self.assertNotIn("cmake", [r[0] for r in self.calls()])
 
     def test_apply_failure_after_a_clean_check_is_a_step_error(self) -> None:
@@ -562,15 +607,15 @@ class BuildTests(FakeToolCase):
         self.assertEqual(self.apply_rows(), [])
 
     def test_missing_patch_file_is_a_step_error(self) -> None:
-        job = make_job("4.36.0", (), "/work/lean.patch")
+        job = make_job("4.36.0", (), "/job/lean.patch")
         with self.assertRaisesRegex(inner.StepError, "lean_patch: cannot read"):
             inner.build(job, self.layout)
         self.assertNotIn("cmake", [r[0] for r in self.calls()])
 
     def refused_patch_file(self, make) -> None:
-        make(self.work / "lean.patch")
+        make(self.job_dir / "lean.patch")
         with self.assertRaisesRegex(inner.StepError, "lean_patch"):
-            inner.build(make_job("4.36.0", (), "/work/lean.patch"), self.layout)
+            inner.build(make_job("4.36.0", (), "/job/lean.patch"), self.layout)
         self.assertEqual(self.apply_rows(), [])
         self.assertNotIn("cmake", [r[0] for r in self.calls()])
 
@@ -597,7 +642,7 @@ class BuildTests(FakeToolCase):
         self.refused_patch_file(lambda path: os.mkfifo(path))
 
     def test_a_read_error_after_open_is_a_step_error_and_closes_the_file(self) -> None:
-        path = self.work / "lean.patch"
+        path = self.job_dir / "lean.patch"
         path.write_bytes(self.PATCH_BYTES)
         opened: list[int] = []
         real_open = os.open
@@ -629,7 +674,7 @@ class BuildTests(FakeToolCase):
         def swap_after_check(step, argv, *args, **kwargs):
             out = original(step, argv, *args, **kwargs)
             if argv[:3] == ["git", "apply", "--check"]:
-                (self.work / "lean.patch").write_bytes(b"swapped\n")
+                (self.job_dir / "lean.patch").write_bytes(b"swapped\n")
             return out
 
         with mock.patch.object(inner, "run", swap_after_check):
@@ -680,7 +725,7 @@ class JobLoadTests(unittest.TestCase):
 
     def test_lean_patch_string_and_null_load(self) -> None:
         self.assertEqual(
-            self.load(lean_patch="/work/lean.patch").lean_patch, "/work/lean.patch"
+            self.load(lean_patch="/job/lean.patch").lean_patch, "/job/lean.patch"
         )
         self.assertIsNone(self.load(lean_patch=None).lean_patch)
 
@@ -691,9 +736,10 @@ class JobLoadTests(unittest.TestCase):
             ["x"],
             {"a": 1},
             "",
-            "/work/../etc/passwd",
+            "/job/../etc/passwd",
             "/etc/passwd",
-            "/work/other.patch",
+            "/job/other.patch",
+            "/work/lean.patch",
             "lean.patch",
             "/work/lean.patch/",
         ):
@@ -782,7 +828,7 @@ class FetchAndMainTests(FakeToolCase):
             for line in Path(f"{self.log}.env").read_text(encoding="utf-8").splitlines()
             if "=" in line
         )
-        self.assertEqual(env["CARGO_HOME"], str(self.work / "cargo"))
+        self.assertEqual(env["CARGO_HOME"], str(self.cargo))
         self.assertEqual(set(env) & set(git_vars), set())
 
     def write_job(self, **overrides: object) -> Path:

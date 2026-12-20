@@ -1525,7 +1525,7 @@ class ArgvTests(HostCase):
     def values(argv: list[str], flag: str) -> list[str]:
         return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == flag]
 
-    def test_build_argv_is_offline_with_one_writable_mount(self) -> None:
+    def test_build_argv_is_offline_with_job_and_cargo_read_only(self) -> None:
         argv = toolchain.build_argv(self.plan_v434, self.work, None, EPOCH)
         self.assertEqual(argv[:3], ["docker", "run", "--rm"])
         self.assertEqual(argv[argv.index("--network") + 1], "none")
@@ -1533,11 +1533,13 @@ class ArgvTests(HostCase):
         mounts = self.values(argv, "-v")
         self.assertEqual([m for m in mounts if not m.endswith(":ro")], ["/w/rw:/work"])
         self.assertIn("/w/in:/in:ro", mounts)
+        self.assertIn("/w/job:/job:ro", mounts)
+        self.assertIn("/w/cargo:/cargo:ro", mounts)
         driver = SCRIPT.parent / "audit_toolchain_inner.py"
         self.assertIn(f"{driver}:/driver/inner.py:ro", mounts)
         self.assertEqual(argv[argv.index("--user") + 1], f"{os.getuid()}:{os.getgid()}")
         self.assertEqual(
-            argv[-4:], ["python3", "/driver/inner.py", "build", "/work/job.json"]
+            argv[-4:], ["python3", "/driver/inner.py", "build", "/job/job.json"]
         )
         self.assertEqual(argv[-5], toolchain.image_tag(self.plan_v434.builder))
 
@@ -1549,30 +1551,36 @@ class ArgvTests(HostCase):
         fetch = self.values(toolchain.fetch_argv(self.plan_v434, self.work), "-e")
         self.assertFalse([e for e in fetch if e.startswith("SOURCE_DATE_EPOCH")])
 
-    def test_environment_in_both_runs(self) -> None:
-        for argv in (
-            toolchain.build_argv(self.plan_v434, self.work, None, EPOCH),
-            toolchain.fetch_argv(self.plan_v434, self.work),
+    def test_environment_per_run(self) -> None:
+        build = self.values(
+            toolchain.build_argv(self.plan_v434, self.work, None, EPOCH), "-e"
+        )
+        fetch = self.values(toolchain.fetch_argv(self.plan_v434, self.work), "-e")
+        for env, extra in (
+            (build, ("HOME=/work/home", "CARGO_HOME=/work/cargo")),
+            (fetch, ("HOME=/tmp/home", "CARGO_HOME=/cargo")),
         ):
-            env = self.values(argv, "-e")
             for want in (
-                "HOME=/work/home",
-                "GIT_CONFIG_GLOBAL=/work/gitconfig",
+                "GIT_CONFIG_GLOBAL=/job/gitconfig",
                 "GIT_ALLOW_PROTOCOL=file",
-                "CARGO_HOME=/work/cargo",
+                *extra,
             ):
                 with self.subTest(want=want):
                     self.assertIn(want, env)
 
-    def test_fetch_argv_has_network_and_no_offline(self) -> None:
+    def test_fetch_argv_has_network_and_only_the_cargo_mount_writable(self) -> None:
         argv = toolchain.fetch_argv(self.plan_v434, self.work)
         self.assertNotIn("--network", argv)
         self.assertNotIn("CARGO_NET_OFFLINE=true", argv)
         self.assertEqual(
-            argv[-4:], ["python3", "/driver/inner.py", "fetch", "/work/job.json"]
+            argv[-4:], ["python3", "/driver/inner.py", "fetch", "/job/job.json"]
         )
         mounts = self.values(argv, "-v")
-        self.assertEqual([m for m in mounts if not m.endswith(":ro")], ["/w/rw:/work"])
+        self.assertEqual(
+            [m for m in mounts if not m.endswith(":ro")], ["/w/cargo:/cargo"]
+        )
+        self.assertIn("/w/job:/job:ro", mounts)
+        self.assertFalse([m for m in mounts if ":/work" in m])
 
     def test_v4330_root_is_mounted_read_only_in_the_build(self) -> None:
         argv = toolchain.build_argv(self.plan_v434, self.work, Path("/t/prefix"), EPOCH)
@@ -1602,7 +1610,7 @@ class ArgvTests(HostCase):
             self.assertIn(
                 f'[url "file:///in/{clone.name}"]\n\tinsteadOf = {clone.url}\n', text
             )
-        written = (self.work_dir() / "rw" / "gitconfig").read_text(encoding="utf-8")
+        written = (self.work_dir() / "job" / "gitconfig").read_text(encoding="utf-8")
         self.assertEqual(written, text)
 
     def test_git_config_refuses_unsafe_urls(self) -> None:
@@ -1623,7 +1631,7 @@ class ArgvTests(HostCase):
         plan = self.plan(V434)
         toolchain.write_job(plan, self.work_dir(), 7, False)
         job = json.loads(
-            (self.work_dir() / "rw" / "job.json").read_text(encoding="utf-8")
+            (self.work_dir() / "job" / "job.json").read_text(encoding="utf-8")
         )
         self.assertEqual(
             job,
@@ -1638,6 +1646,7 @@ class ArgvTests(HostCase):
             },
         )
         self.assertTrue((self.work_dir() / "rw" / "home").is_dir())
+        self.assertTrue((self.work_dir() / "cargo").is_dir())
 
 
 class PlatformTests(unittest.TestCase):
@@ -1681,13 +1690,13 @@ class StageLeanPatchTests(HostCase):
     def test_no_pin_stages_nothing_and_returns_none(self) -> None:
         work = self.tmp / "work"
         self.assertIsNone(toolchain.stage_lean_patch(self.plan(V434), self.tools, work))
-        self.assertFalse((work / "rw" / "lean.patch").exists())
+        self.assertFalse((work / "job" / "lean.patch").exists())
 
     def test_a_pinned_patch_is_copied_byte_for_byte(self) -> None:
         work = self.tmp / "work"
         got = toolchain.stage_lean_patch(self.patched_plan(), self.tools, work)
         self.assertEqual(got, V433_PATCH_SHA)
-        self.assertEqual((work / "rw" / "lean.patch").read_bytes(), V433_PATCH)
+        self.assertEqual((work / "job" / "lean.patch").read_bytes(), V433_PATCH)
 
     def test_a_changed_patch_is_refused_with_the_loaders_message(self) -> None:
         plan = self.patched_plan()
@@ -1698,7 +1707,7 @@ class StageLeanPatchTests(HostCase):
         self.assertIn(
             f"lean_patch: sha256 differs from {V433_PATCH_PATH}", str(ctx.exception)
         )
-        self.assertFalse((work / "rw" / "lean.patch").exists())
+        self.assertFalse((work / "job" / "lean.patch").exists())
 
     def test_a_rewrite_between_check_and_copy_cannot_change_the_staged_bytes(
         self,
@@ -1718,12 +1727,12 @@ class StageLeanPatchTests(HostCase):
         with mock.patch.object(toolchain, "read_regular", swap_after):
             toolchain.stage_lean_patch(plan, self.tools, work)
         self.assertEqual(len(reads), 1)
-        self.assertEqual((work / "rw" / "lean.patch").read_bytes(), V433_PATCH)
+        self.assertEqual((work / "job" / "lean.patch").read_bytes(), V433_PATCH)
 
     def test_staging_returns_the_digest_of_the_bytes_it_wrote(self) -> None:
         work = self.tmp / "work"
         got = toolchain.stage_lean_patch(self.patched_plan(), self.tools, work)
-        staged = (work / "rw" / "lean.patch").read_bytes()
+        staged = (work / "job" / "lean.patch").read_bytes()
         self.assertEqual(got, hashlib.sha256(staged).hexdigest())
 
     def test_a_symlinked_patch_is_refused(self) -> None:
@@ -1745,8 +1754,8 @@ class StageLeanPatchTests(HostCase):
     def test_job_json_names_the_staged_patch(self) -> None:
         plan = self.patched_plan()
         toolchain.write_job(plan, self.tmp / "work", 2, True)
-        job = json.loads((self.tmp / "work/rw/job.json").read_text(encoding="utf-8"))
-        self.assertEqual(job["lean_patch"], "/work/lean.patch")
+        job = json.loads((self.tmp / "work/job/job.json").read_text(encoding="utf-8"))
+        self.assertEqual(job["lean_patch"], "/job/lean.patch")
 
 
 class ReadRegularTests(unittest.TestCase):

@@ -1,10 +1,15 @@
 """In-container driver of the source toolchain build (R5, R6, R7, N5).
 
 Stdlib only, and self-contained: the container mounts this one file at /driver/inner.py, so
-it cannot import `audit_toolchain`. Usage: `python3 /driver/inner.py fetch|build /work/job.json`.
+it cannot import `audit_toolchain`. Usage: `python3 /driver/inner.py fetch|build /job/job.json`.
+
+Mounts (R13): `/in` (clones) and `/job` (job.json, gitconfig, lean.patch) are host-written and
+read-only in both runs. `fetch` has no `/work`; its only writable mount is `/cargo`.
+`build` has `/work` writable and `/cargo` read-only.
 
 `fetch` runs `cargo fetch --locked` with network and nothing else. `build` runs with no
-network: copy the host's clones, apply the job's `lean_patch` to the Lean clone (when it
+network: copy only `/cargo/registry` and `/cargo/git` into `/work/cargo` (never a config the
+fetch run could have written), copy the host's clones (refusing a pre-existing destination), apply the job's `lean_patch` to the Lean clone (when it
 names one), build `leantar`, build Lean, find the tree root, build the per-toolchain extra
 binary, bundle every library outside the root and bind it with DT_RPATH, then write
 `facts.json` for the host's post-build checks. Every step is a function that raises a
@@ -44,7 +49,8 @@ FETCH_FOR_CON_RON = ("nanoda", "con-ron")
 TAIL_LINES = 20
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 NOT_DYNAMIC = ("not a dynamic executable", "statically linked")
-LEAN_PATCH_PATH = "/work/lean.patch"
+LEAN_PATCH_PATH = "/job/lean.patch"
+CARGO_CACHE_DIRS = ("registry", "git")
 CON_LECHE_VERSION = "4.36.0"
 LEAN4EXPORT_VERSION = "4.34.1"
 
@@ -60,6 +66,8 @@ class Layout:
     work: Path = Path("/work")
     inp: Path = Path("/in")
     v4330_bin: Path = Path("/v4330/bin")
+    job: Path = Path("/job")
+    cargo: Path = Path("/cargo")
 
     @property
     def src(self) -> Path:
@@ -197,7 +205,23 @@ def copy_inputs(layout: Layout) -> None:
     layout.src.mkdir(parents=True, exist_ok=True)
     for clone in sorted(layout.inp.iterdir()):
         if clone.is_dir():
-            run("copy_inputs", ["cp", "-a", str(clone), str(layout.src / clone.name)])
+            dest = layout.src / clone.name
+            if os.path.lexists(dest):
+                raise StepError(f"copy_inputs: {dest} already exists")
+            run("copy_inputs", ["cp", "-a", str(clone), str(dest)])
+
+
+def copy_cargo_cache(layout: Layout) -> None:
+    """Copy only the fetched crate sources into the build's CARGO_HOME (R13).
+
+    Nothing else under /cargo (`config`, `config.toml`, `bin`) reaches the build.
+    """
+    home = layout.work / "cargo"
+    home.mkdir(parents=True, exist_ok=True)
+    for name in CARGO_CACHE_DIRS:
+        source = layout.cargo / name
+        if source.is_dir():
+            run("cargo_cache", ["cp", "-a", str(source), str(home / name)])
 
 
 def read_patch(path: Path) -> bytes:
@@ -222,18 +246,18 @@ def apply_lean_patch(layout: Layout, job: Job, env: dict[str, str]) -> str | Non
 
     The file is read once, hashed, and those same bytes are given to `git apply` on stdin,
     so the digest the host compares with the one it staged is of exactly what was applied
-    (the networked fetch step could write /work, and a path git re-opened could differ).
+    (a path git re-opened could differ from the bytes hashed).
     `git apply --check` runs first so a patch that does not apply names itself.
     """
     if job.lean_patch is None:
         return None
-    data = read_patch(layout.work / "lean.patch")
+    data = read_patch(layout.job / "lean.patch")
     digest = hashlib.sha256(data).hexdigest()
     lean = layout.src / LEAN_CLONE
     try:
         run(
             "lean_patch",
-            ["git", "apply", "--check", "-"],
+            ["git", "apply", "--whitespace=nowarn", "--check", "-"],
             cwd=lean,
             env=env,
             stdin_bytes=data,
@@ -241,7 +265,13 @@ def apply_lean_patch(layout: Layout, job: Job, env: dict[str, str]) -> str | Non
     except StepError as exc:
         detail = str(exc).removeprefix("lean_patch: ")
         raise StepError(f"lean_patch: does not apply ({detail})") from exc
-    run("lean_patch", ["git", "apply", "-"], cwd=lean, env=env, stdin_bytes=data)
+    run(
+        "lean_patch",
+        ["git", "apply", "--whitespace=nowarn", "-"],
+        cwd=lean,
+        env=env,
+        stdin_bytes=data,
+    )
     return digest
 
 
@@ -469,13 +499,13 @@ def facts(layout: Layout, root: Path, patch_sha256: str | None) -> None:
 
 
 def fetch(job: Job, layout: Layout) -> None:
-    """`cargo fetch --locked` against the read-only host clones under /in, into /work/cargo.
+    """`cargo fetch --locked` against the read-only host clones under /in, into /cargo.
 
     leangz is always fetched; nanoda and con-ron only for the toolchain that builds them.
     A missing clone fails here, before the offline build could.
     """
     env = clean_env()
-    env["CARGO_HOME"] = str(layout.work / "cargo")
+    env["CARGO_HOME"] = str(layout.cargo)
     names = FETCH_ALWAYS + (
         FETCH_FOR_CON_RON if job.version == CON_LECHE_VERSION else ()
     )
@@ -494,6 +524,7 @@ def fetch(job: Job, layout: Layout) -> None:
 def build(job: Job, layout: Layout) -> None:
     env = clean_env()
     env["CARGO_HOME"] = str(layout.work / "cargo")
+    copy_cargo_cache(layout)
     copy_inputs(layout)
     patch_sha256 = apply_lean_patch(layout, job, env)
     build_leantar(layout, env)

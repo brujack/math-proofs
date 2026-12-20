@@ -47,9 +47,12 @@ if step == os.environ.get("FAKE_DOCKER_FAIL"):
 if step == "build":
     spec = next(a for a in argv if a.endswith(":/work"))
     rw = Path(spec[: -len(":/work")])
+    jobspec = next(a for a in argv if a.endswith(":/job:ro"))
+    job = Path(jobspec[: -len(":/job:ro")])
     import hashlib
-    seen = {"job": json.loads((rw / "job.json").read_text(encoding="utf-8"))}
-    staged = rw / "lean.patch"
+    seen = {"job": json.loads((job / "job.json").read_text(encoding="utf-8"))}
+    seen["driver_arg"] = argv[-1]
+    staged = job / "lean.patch"
     seen["patch_sha256"] = (
         hashlib.sha256(staged.read_bytes()).hexdigest() if staged.is_file() else None
     )
@@ -540,6 +543,7 @@ class ProvenanceAndJobsTests(CliCase):
     def test_an_unpatched_toolchain_has_a_null_patch_in_job_json(self) -> None:
         self.build()
         self.assertIsNone(self.seen()["job"]["lean_patch"])
+        self.assertEqual(self.seen()["driver_arg"], "/job/job.json")
         self.assertIsNone(self.seen()["patch_sha256"])
 
     def test_jobs_defaults_to_the_cpu_count(self) -> None:
@@ -583,7 +587,7 @@ class PatchedBuildTests(CliCase):
         rc, _, err = self.build()
         self.assertEqual(rc, 0, err)
         seen = self.seen()
-        self.assertEqual(seen["job"]["lean_patch"], "/work/lean.patch")
+        self.assertEqual(seen["job"]["lean_patch"], "/job/lean.patch")
         self.assertEqual(seen["patch_sha256"], self.pin)
 
     def report_patch(self, digest: str | None) -> None:

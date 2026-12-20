@@ -88,6 +88,7 @@ DUPSKIP_NOTE = (
 )
 DUPSKIP_PATCH = "audits/patches/lean4lean-dupskip.patch"
 C8_ROW = "C8: retired (a strict subset of C9's --fresh replay)"
+LEAN_PATCH_INPUT_PREFIX = "audits/patches/lean4-"
 SOURCE_TRUST = (
     "C15 to C17 check an independent, unstamped stage-1 build of the pinned commit, "
     "not a reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, "
@@ -96,7 +97,7 @@ SOURCE_TRUST = (
 )
 SOURCE_TRUST_PATCHED = (
     "C15 to C17 check an independent stage-1 build of the pinned commit plus{scope} one "
-    "local runtime patch, `audits/patches/lean4-readdir-sorted.patch`, which sorts directory "
+    "local runtime patch, {patches}, which sorts directory "
     "listings so Lake's archives do not depend on the filesystem; upstream fixed the "
     "same issue in Lake (leanprover/lean4#17094), which the pinned versions predate, and "
     "Lean's own `libLake.a` is built by the stage0 Lake, so the sort is applied in the "
@@ -551,7 +552,9 @@ def _source_binaries(doc: Doc, toolchain: str) -> str:
     return f"{label} (C17): {_status(doc, 'C17')}"
 
 
-def _source_tree_section(run: Path, doc: Doc, tools: object) -> str:
+def _source_tree_section(
+    run: Path, doc: Doc, tools: object, recorded: bool = True
+) -> str:
     """R15: the kernels that ran from source with their commits, and the trusted base."""
     if not _has_source_toolchains(doc):
         return ""
@@ -566,7 +569,7 @@ def _source_tree_section(run: Path, doc: Doc, tools: object) -> str:
     return (
         "<h4>kernels from source</h4>"
         + _table(["toolchain", "commit", "binaries from source"], rows)
-        + f"<p>{_source_trust(tools)}</p>\n"
+        + f"<p>{_source_trust(tools, None if recorded else _input_patch_paths(doc))}</p>\n"
     )
 
 
@@ -729,7 +732,10 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         + _kernel_section(doc, "C12", "C12 kernels")
         + _c17_section(doc)
         + _source_tree_section(
-            run, doc, None if recorded is None else recorded.json(TOOLS_REL)
+            run,
+            doc,
+            None if recorded is None else recorded.json(TOOLS_REL),
+            recorded is not None,
         )
         + "<h4>comparators</h4>"
         + _table(
@@ -1190,19 +1196,44 @@ def _patched_toolchains(tools: object) -> list[str]:
     ]
 
 
-def _source_trust(tools: object) -> str:
-    """R10: the source-toolchain trust paragraph as HTML, with the patch disclosed on patched runs.
+def _patch_paths(tools: object) -> list[str]:
+    """R14: the distinct `lean_patch.path` values of the patched toolchains, in key order."""
+    source = _source_toolchains_of(tools)
+    paths = [
+        str(_as_dict(source[k].get("lean_patch"))["path"])
+        for k in _patched_toolchains(tools)
+    ]
+    return list(dict.fromkeys(paths))
 
-    When only some source toolchains carry the patch the text names them.
+
+def _input_patch_paths(doc: Doc) -> list[str]:
+    """R14: for a run with no recording commit, the `audits/patches/lean4-*.patch` input keys."""
+    return sorted(
+        k
+        for k in _as_dict(doc.get("inputs"))
+        if k.startswith(LEAN_PATCH_INPUT_PREFIX) and k.endswith(".patch")
+    )
+
+
+def _source_trust(tools: object, unrecorded: list[str] | None = None) -> str:
+    """R10, R14: the source-toolchain trust paragraph as HTML, with the patch disclosed on patched runs.
+
+    The patch paths come from the run's recorded `tools.json`; a run with no recording commit
+    passes `unrecorded`, the lean patch paths its `results.json` inputs name. When only some
+    source toolchains carry the patch the text names them.
     """
     patched = _patched_toolchains(tools)
-    if not patched:
+    paths = _patch_paths(tools)
+    if not patched and unrecorded:
+        paths = unrecorded
+    elif not patched:
         return _prose(SOURCE_TRUST)
     scope = ""
-    if patched != list(_source_toolchains_of(tools)):
+    if patched and patched != list(_source_toolchains_of(tools)):
         names = _joined([f"<code>{esc(k)}</code>" for k in patched])
         scope = f", for {names},"
-    return _prose(SOURCE_TRUST_PATCHED).format(scope=scope)
+    shown = _joined([f"<code>{esc(path)}</code>" for path in paths])
+    return _prose(SOURCE_TRUST_PATCHED).format(scope=scope, patches=shown)
 
 
 def _pin_note(tools: object) -> str | None:

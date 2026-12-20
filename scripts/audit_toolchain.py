@@ -703,14 +703,14 @@ def check_clone_urls(clones: tuple[Clone, ...]) -> None:
 
 
 def git_config(plan: Plan, work: Path) -> str:
-    """One `insteadOf` per clone, so Lean's fetches read /in; written to work/rw/gitconfig."""
+    """One `insteadOf` per clone, so Lean's fetches read /in; written to work/job/gitconfig."""
     check_clone_urls(plan.clones)
     text = "".join(
         f'[url "file:///in/{c.name}"]\n\tinsteadOf = {c.url}\n' for c in plan.clones
     )
-    rw = work / "rw"
-    rw.mkdir(parents=True, exist_ok=True)
-    (rw / "gitconfig").write_text(text, encoding="utf-8")
+    job = work / "job"
+    job.mkdir(parents=True, exist_ok=True)
+    (job / "gitconfig").write_text(text, encoding="utf-8")
     return text
 
 
@@ -735,15 +735,15 @@ def check_platform(info: Callable[[], tuple[int, str]]) -> None:
 
 
 def stage_lean_patch(plan: Plan, tools_path: Path, work: Path) -> str | None:
-    """Re-hash the pinned patch and copy it to work/rw/lean.patch; return its SHA-256 (R5)."""
+    """Re-hash the pinned patch and copy it to work/job/lean.patch; return its SHA-256 (R5)."""
     pin = plan.source.lean_patch
     if pin is None:
         return None
     where = f"{TOOLS_FILE}: {plan.toolchain}: source.lean_patch: "
     data = _read_pinned_patch(tools_path, pin.path, pin.sha256, where)
-    rw = work / "rw"
-    rw.mkdir(parents=True, exist_ok=True)
-    (rw / "lean.patch").write_bytes(data)
+    job = work / "job"
+    job.mkdir(parents=True, exist_ok=True)
+    (job / "lean.patch").write_bytes(data)
     return hashlib.sha256(data).hexdigest()
 
 
@@ -768,19 +768,24 @@ def source_date_epoch(work: Path, commit: str, runner: Runner) -> int:
 
 
 def write_job(plan: Plan, work: Path, jobs: int, lean_patch: bool) -> None:
-    """Write work/rw/job.json for the driver (it ignores `externals`) and HOME's directory."""
-    rw = work / "rw"
-    (rw / "home").mkdir(parents=True, exist_ok=True)
+    """Write work/job/job.json for the driver (it ignores `externals`), and make the
+    build's HOME (work/rw/home) and the fetch's CARGO_HOME (work/cargo) so docker does not."""
+    job_dir = work / "job"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (work / "rw" / "home").mkdir(parents=True, exist_ok=True)
+    (work / "cargo").mkdir(parents=True, exist_ok=True)
     job = {
         "toolchain": plan.toolchain,
         "version": plan.version,
         "commit": plan.source.commit,
         "targets": list(plan.source.targets),
         "jobs": jobs,
-        "lean_patch": "/work/lean.patch" if lean_patch else None,
+        "lean_patch": "/job/lean.patch" if lean_patch else None,
         "externals": {n: e.commit for n, e in plan.source.externals.items()},
     }
-    (rw / "job.json").write_text(json.dumps(job, indent=2) + "\n", encoding="utf-8")
+    (job_dir / "job.json").write_text(
+        json.dumps(job, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def image_tag(builder: Builder) -> str:
@@ -800,9 +805,20 @@ def image_argv(builder: Builder, dockerfile_dir: Path) -> list[str]:
 
 
 def _run_argv(
-    plan: Plan, work: Path, v4330_root: Path | None, extra: list[str], verb: str
+    plan: Plan,
+    work: Path,
+    v4330_root: Path | None,
+    extra: list[str],
+    verb: str,
 ) -> list[str]:
+    """The `docker run` argv shared by both runs (R13).
+
+    `/job` is host-written and read-only in both. The fetch run's only writable mount is
+    `/cargo` (work/cargo) and it has no `/work`; the build run gets `/work` (work/rw)
+    writable and `/cargo` read-only.
+    """
     driver = Path(__file__).resolve().parent / "audit_toolchain_inner.py"
+    fetching = verb == "fetch"
     argv = [
         "docker",
         "run",
@@ -812,17 +828,20 @@ def _run_argv(
         "-v",
         f"{work / 'in'}:/in:ro",
         "-v",
-        f"{work / 'rw'}:/work",
+        f"{work / 'job'}:/job:ro",
         "-v",
-        f"{driver}:/driver/inner.py:ro",
+        f"{work / 'cargo'}:/cargo" + ("" if fetching else ":ro"),
     ]
+    if not fetching:
+        argv += ["-v", f"{work / 'rw'}:/work"]
+    argv += ["-v", f"{driver}:/driver/inner.py:ro"]
     if v4330_root is not None:
         argv += ["-v", f"{v4330_root}:/v4330:ro"]
     for name, value in (
-        ("HOME", "/work/home"),
-        ("GIT_CONFIG_GLOBAL", "/work/gitconfig"),
+        ("HOME", "/tmp/home" if fetching else "/work/home"),
+        ("GIT_CONFIG_GLOBAL", "/job/gitconfig"),
         ("GIT_ALLOW_PROTOCOL", "file"),
-        ("CARGO_HOME", "/work/cargo"),
+        ("CARGO_HOME", "/cargo" if fetching else "/work/cargo"),
     ):
         argv += ["-e", f"{name}={value}"]
     return [
@@ -832,19 +851,19 @@ def _run_argv(
         "python3",
         "/driver/inner.py",
         verb,
-        "/work/job.json",
+        "/job/job.json",
     ]
 
 
 def fetch_argv(plan: Plan, work: Path) -> list[str]:
-    """The networked run: `cargo fetch --locked` only (R4)."""
+    """The networked run: `cargo fetch --locked` only, writing only /cargo (R4, R13)."""
     return _run_argv(plan, work, None, [], "fetch")
 
 
 def build_argv(
     plan: Plan, work: Path, v4330_root: Path | None, epoch: int
 ) -> list[str]:
-    """The offline build run: no network, /work the only writable mount (R4)."""
+    """The offline build run: no network, /work the only writable mount (R4, R13)."""
     offline = [
         "--network",
         "none",

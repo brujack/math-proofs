@@ -437,7 +437,7 @@ def write_tree(tree: Path, files: dict[str, bytes], **provenance: Any) -> None:
 
 V433_PATCH = b"a v4.33.0-only patch\n"
 V433_PATCH_SHA = hashlib.sha256(V433_PATCH).hexdigest()
-V433_PATCH_PATH = "audits/patches/v433.patch"
+V433_PATCH_PATH = "audits/patches/lean4-v433.patch"
 
 
 def write_v433_tree(tree: Path, files: dict[str, bytes], **provenance: Any) -> None:
@@ -607,7 +607,7 @@ class TagCommitTests(unittest.TestCase):
 
 
 class LeanPatchLoaderTests(unittest.TestCase):
-    PATH = "audits/patches/x.patch"
+    PATH = "audits/patches/lean4-x.patch"
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -646,7 +646,14 @@ class LeanPatchLoaderTests(unittest.TestCase):
         self.assertEqual(pins.lean_patch, toolchain.LeanPatch(self.PATH, self.digest))
 
     def test_bad_paths_are_refused(self) -> None:
-        for bad in ("audits/patches/../x.patch", "x.patch", "audits/patches/x.diff"):
+        for bad in (
+            "audits/patches/../x.patch",
+            "x.patch",
+            "audits/patches/x.diff",
+            "audits/patches/x.patch",
+            "audits/patches/lean4.patch",
+            "audits/patches/lean4lean-x.patch",
+        ):
             with self.subTest(bad=bad):
                 self.source_refused(self.with_patch(path=bad), "lean_patch", "path")
 
@@ -687,7 +694,9 @@ def _manifest(**provenance: Any) -> Any:
 
 def _pins(patch_sha: str | None) -> Any:
     patch = (
-        toolchain.LeanPatch("audits/patches/x.patch", patch_sha) if patch_sha else None
+        toolchain.LeanPatch("audits/patches/lean4-x.patch", patch_sha)
+        if patch_sha
+        else None
     )
     return toolchain.SourcePins(
         url="https://example.com/l",

@@ -8,7 +8,7 @@ read-only in both runs. `fetch` has no `/work`; its only writable mount is `/car
 `build` has `/work` writable and `/cargo` read-only.
 
 `fetch` runs `cargo fetch --locked` with network and nothing else. `build` runs with no
-network: copy only `/cargo/registry` and `/cargo/git` into `/work/cargo` (never a config the
+network: copy only `/cargo/registry/index` and sha256-verified `.crate` files into `/work/cargo` (never a config the
 fetch run could have written), copy the host's clones (refusing a pre-existing destination), apply the job's `lean_patch` to the Lean clone (when it
 names one), build `leantar`, build Lean, find the tree root, build the per-toolchain extra
 binary, bundle every library outside the root and bind it with DT_RPATH, then write
@@ -31,6 +31,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import tomllib
+
 GLIBC = frozenset(
     {
         "linux-vdso.so.1",
@@ -50,7 +52,6 @@ TAIL_LINES = 20
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 NOT_DYNAMIC = ("not a dynamic executable", "statically linked")
 LEAN_PATCH_PATH = "/job/lean.patch"
-CARGO_CACHE_DIRS = ("registry", "git")
 CON_LECHE_VERSION = "4.36.0"
 LEAN4EXPORT_VERSION = "4.34.1"
 
@@ -211,17 +212,114 @@ def copy_inputs(layout: Layout) -> None:
             run("copy_inputs", ["cp", "-a", str(clone), str(dest)])
 
 
-def copy_cargo_cache(layout: Layout) -> None:
-    """Copy only the fetched crate sources into the build's CARGO_HOME (R13).
+def lock_checksums(layout: Layout) -> dict[str, str]:
+    """Map `<name>-<version>.crate` to its sha256 from every Cargo.lock under the clones."""
+    sums: dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(layout.inp):
+        dirnames.sort()
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+        if "Cargo.lock" not in filenames:
+            continue
+        lock = Path(dirpath) / "Cargo.lock"
+        try:
+            document = tomllib.loads(lock.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            rel = lock.relative_to(layout.inp)
+            raise StepError(
+                f"cargo_cache: {rel}: cannot read lock file: {exc}"
+            ) from exc
+        for package in document.get("package", []):
+            checksum = package.get("checksum")
+            if isinstance(checksum, str):
+                sums[f"{package['name']}-{package['version']}.crate"] = checksum
+    return sums
 
-    Nothing else under /cargo (`config`, `config.toml`, `bin`) reaches the build.
+
+def read_regular(path: Path, rel: str) -> bytes:
+    """Read a regular file once, never through a symlink or a FIFO."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise StepError(f"cargo_cache: {rel}: cannot open: {exc.strerror}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise StepError(f"cargo_cache: {rel}: not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    except OSError as exc:
+        raise StepError(f"cargo_cache: {rel}: cannot read: {exc.strerror}") from exc
+    finally:
+        os.close(fd)
+
+
+def write_bytes(dest: Path, body: bytes) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(body)
+
+
+def copy_index(source: Path, dest: Path, rel: str) -> None:
+    """Copy `registry/index` as directories and regular files only."""
+    for entry in sorted(os.scandir(source), key=lambda e: e.name):
+        here = f"{rel}/{entry.name}"
+        mode = entry.stat(follow_symlinks=False).st_mode
+        if stat.S_ISDIR(mode):
+            (dest / entry.name).mkdir(parents=True, exist_ok=True)
+            copy_index(Path(entry.path), dest / entry.name, here)
+        elif stat.S_ISREG(mode):
+            write_bytes(dest / entry.name, read_regular(Path(entry.path), here))
+        else:
+            raise StepError(f"cargo_cache: {here}: not a regular file or directory")
+
+
+def copy_crates(source: Path, dest: Path, layout: Layout) -> None:
+    """Copy `registry/cache/<registry dir>/*.crate` whose sha256 the Cargo.lock files pin."""
+    sums: dict[str, str] | None = None
+    for registry in sorted(os.scandir(source), key=lambda e: e.name):
+        rel = f"registry/cache/{registry.name}"
+        if not stat.S_ISDIR(registry.stat(follow_symlinks=False).st_mode):
+            raise StepError(f"cargo_cache: {rel}: not a directory")
+        for crate in sorted(os.scandir(registry.path), key=lambda e: e.name):
+            here = f"{rel}/{crate.name}"
+            if sums is None:
+                sums = lock_checksums(layout)
+            if crate.name not in sums:
+                raise StepError(f"cargo_cache: {here}: no matching Cargo.lock checksum")
+            body = read_regular(Path(crate.path), here)
+            if hashlib.sha256(body).hexdigest() != sums[crate.name]:
+                raise StepError(f"cargo_cache: {here}: sha256 differs from Cargo.lock")
+            write_bytes(dest / registry.name / crate.name, body)
+
+
+def copy_cargo_cache(layout: Layout) -> None:
+    """Copy only verified registry data into the build's CARGO_HOME (R13).
+
+    Allowed: `registry/index` (directories and regular files) and `registry/cache/*/*.crate`
+    regular files whose sha256 equals a pinned Cargo.lock checksum. Anything else under /cargo
+    (`registry/src`, `git`, `config.toml`, a symlink) is refused, so nothing the networked fetch
+    run could have planted reaches the offline build.
     """
     home = layout.work / "cargo"
     home.mkdir(parents=True, exist_ok=True)
-    for name in CARGO_CACHE_DIRS:
-        source = layout.cargo / name
-        if source.is_dir():
-            run("cargo_cache", ["cp", "-a", str(source), str(home / name)])
+    if not layout.cargo.is_dir():
+        return
+    for entry in sorted(os.scandir(layout.cargo), key=lambda e: e.name):
+        if entry.name != "registry":
+            raise StepError(f"cargo_cache: {entry.name}: not allowed")
+        if not stat.S_ISDIR(entry.stat(follow_symlinks=False).st_mode):
+            raise StepError("cargo_cache: registry: not a directory")
+        for part in sorted(os.scandir(entry.path), key=lambda e: e.name):
+            rel = f"registry/{part.name}"
+            if part.name not in ("index", "cache") or not stat.S_ISDIR(
+                part.stat(follow_symlinks=False).st_mode
+            ):
+                raise StepError(f"cargo_cache: {rel}: not allowed")
+            dest = home / "registry" / part.name
+            dest.mkdir(parents=True, exist_ok=True)
+            if part.name == "index":
+                copy_index(Path(part.path), dest, rel)
+            else:
+                copy_crates(Path(part.path), dest, layout)
 
 
 def read_patch(path: Path) -> bytes:

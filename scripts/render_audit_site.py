@@ -95,16 +95,25 @@ SOURCE_TRUST = (
     "the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), "
     "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
 )
-SOURCE_TRUST_PATCHED = (
-    "C15 to C17 check an independent stage-1 build of the pinned commit plus{scope} one "
-    "local runtime patch, {patches}, which sorts directory "
-    "listings so Lake's archives do not depend on the filesystem; upstream fixed the "
+_PATCHED_HEAD = (
+    "C15 to C17 check an independent stage-1 build of the pinned commit plus{scope} "
+)
+_PATCHED_TAIL = (
+    " directory listings so Lake's archives do not depend on the filesystem; upstream fixed the "
     "same issue in Lake (leanprover/lean4#17094), which the pinned versions predate, and "
     "Lean's own `libLake.a` is built by the stage0 Lake, so the sort is applied in the "
     "runtime. Build stamps are fixed to the pinned commit's time. This is not a "
-    "reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, the base "
+    "reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, the pinned "
+    "`leantar` (leangz), `con-leche` and `lean4export` sources, which run with write access "
+    "to the source tree and the install prefix, the base "
     "image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), the "
     "crates under each `Cargo.lock`'s checksums, and the host's glibc."
+)
+SOURCE_TRUST_PATCHED = (
+    _PATCHED_HEAD + "one local runtime patch, {patches}, which sorts" + _PATCHED_TAIL
+)
+SOURCE_TRUST_PATCHED_MANY = (
+    _PATCHED_HEAD + "local runtime patches {patches}, which sort" + _PATCHED_TAIL
 )
 CSS = (
     "body{font-family:sans-serif;margin:2em;max-width:70em}"
@@ -1233,7 +1242,8 @@ def _source_trust(tools: object, unrecorded: list[str] | None = None) -> str:
         names = _joined([f"<code>{esc(k)}</code>" for k in patched])
         scope = f", for {names},"
     shown = _joined([f"<code>{esc(path)}</code>" for path in paths])
-    return _prose(SOURCE_TRUST_PATCHED).format(scope=scope, patches=shown)
+    template = SOURCE_TRUST_PATCHED if len(paths) == 1 else SOURCE_TRUST_PATCHED_MANY
+    return _prose(template).format(scope=scope, patches=shown)
 
 
 def _pin_note(tools: object) -> str | None:

@@ -468,22 +468,111 @@ class BuildTests(FakeToolCase):
         home = Path(f"{self.log}.home").read_text(encoding="utf-8").strip()
         self.assertEqual(home, str(self.work / "cargo"))
 
-    def test_build_copies_registry_and_git_but_never_a_planted_config(self) -> None:
-        for sub in ("registry", "git"):
-            (self.cargo / sub).mkdir(parents=True)
-            (self.cargo / sub / "crate").write_text(sub, encoding="utf-8")
-        (self.cargo / "config.toml").write_text(
-            '[build]\nrustc-wrapper = "/x"\n', encoding="utf-8"
-        )
-        (self.cargo / "config").write_text("x", encoding="utf-8")
-        (self.cargo / "bin").mkdir()
-        inner.build(self.job("4.33.0", ()), self.layout)
+    CRATE = b"crate bytes\n"
+
+    def lock(self, *packages: tuple[str, str, bytes | None]) -> None:
+        """Write a Cargo.lock under the leangz clone naming each (name, version, crate bytes)."""
+        text = ""
+        for name, version, body in packages:
+            text += f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+            if body is not None:
+                text += f'checksum = "{hashlib.sha256(body).hexdigest()}"\n'
+        (self.inp / "leangz" / "Cargo.lock").write_text(text, encoding="utf-8")
+
+    def plant(self, rel: str, body: bytes = b"x") -> Path:
+        path = self.cargo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        return path
+
+    def copy_refused(self, needle: str) -> None:
+        with self.assertRaisesRegex(inner.StepError, f"^cargo_cache: {needle}"):
+            inner.copy_cargo_cache(self.layout)
+
+    def test_a_verified_crate_and_the_index_are_copied_byte_for_byte(self) -> None:
+        self.lock(("foo-bar", "1.2.3", self.CRATE), ("local", "0.1.0", None))
+        self.plant("registry/cache/idx-1/foo-bar-1.2.3.crate", self.CRATE)
+        self.plant("registry/index/idx-1/.cache/fo/o-/foo-bar", b"\x00\x01")
+        (self.cargo / "registry" / "index" / "empty").mkdir()
+        inner.copy_cargo_cache(self.layout)
         home = self.work / "cargo"
         self.assertEqual(
-            (home / "registry" / "crate").read_text(encoding="utf-8"), "registry"
+            (home / "registry/cache/idx-1/foo-bar-1.2.3.crate").read_bytes(),
+            self.CRATE,
         )
-        self.assertEqual((home / "git" / "crate").read_text(encoding="utf-8"), "git")
-        self.assertEqual(sorted(p.name for p in home.iterdir()), ["git", "registry"])
+        self.assertEqual(
+            (home / "registry/index/idx-1/.cache/fo/o-/foo-bar").read_bytes(),
+            b"\x00\x01",
+        )
+        self.assertTrue((home / "registry/index/empty").is_dir())
+
+    def test_a_planted_registry_src_tree_is_refused(self) -> None:
+        self.plant("registry/src/idx-1/foo-1.0.0/build.rs")
+        self.copy_refused("registry/src: ")
+
+    def test_a_git_directory_is_refused(self) -> None:
+        self.plant("git/db/x")
+        self.copy_refused("git: ")
+
+    def test_an_extra_top_level_entry_is_refused(self) -> None:
+        self.plant("config.toml", b'[build]\nrustc-wrapper = "/x"\n')
+        self.copy_refused("config.toml: ")
+
+    def test_a_tampered_crate_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", b"tampered")
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: sha256 ")
+
+    def test_an_unknown_crate_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        self.plant("registry/cache/idx-1/evil-1.0.0.crate", self.CRATE)
+        self.copy_refused("registry/cache/idx-1/evil-1.0.0.crate: ")
+
+    def test_a_crate_without_a_lock_checksum_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", None))
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: ")
+
+    def test_a_symlinked_crate_is_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        real = self.tmp / "elsewhere"
+        real.write_bytes(self.CRATE)
+        link = self.cargo / "registry/cache/idx-1/foo-1.0.0.crate"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(real)
+        self.copy_refused("registry/cache/idx-1/foo-1.0.0.crate: ")
+
+    def test_a_symlink_in_the_index_is_refused(self) -> None:
+        self.plant("registry/index/real")
+        (self.cargo / "registry/index/link").symlink_to(
+            self.cargo / "registry/index/real"
+        )
+        self.copy_refused("registry/index/link: ")
+
+    def test_a_non_crate_file_in_the_cache_is_refused(self) -> None:
+        self.plant("registry/cache/idx-1/notes.txt")
+        self.copy_refused("registry/cache/idx-1/notes.txt: ")
+
+    def test_a_file_directly_under_cache_is_refused(self) -> None:
+        self.plant("registry/cache/loose.crate")
+        self.copy_refused("registry/cache/loose.crate: ")
+
+    def test_an_unknown_registry_entry_is_refused(self) -> None:
+        self.plant("registry/other/x")
+        self.copy_refused("registry/other: ")
+
+    def test_a_malformed_lock_file_is_refused_when_a_crate_needs_it(self) -> None:
+        (self.inp / "leangz" / "Cargo.lock").write_text("not toml [", encoding="utf-8")
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        self.copy_refused("leangz/Cargo.lock: ")
+
+    def test_git_directories_in_a_clone_are_not_read_for_locks(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        git = self.inp / "leangz" / ".git"
+        git.mkdir()
+        (git / "Cargo.lock").write_text("not toml [", encoding="utf-8")
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        inner.copy_cargo_cache(self.layout)
 
     def test_build_without_a_cargo_cache_still_runs(self) -> None:
         inner.build(self.job("4.33.0", ()), self.layout)

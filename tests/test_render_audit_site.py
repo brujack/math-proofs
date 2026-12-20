@@ -3187,10 +3187,41 @@ class PatchedTextTests(unittest.TestCase):
         }
         text = site._source_trust(tools)
         self.assertIn(
-            f"<code>audits/patches/a.patch</code> and <code>audits/{esc_text(XSS)}.patch</code>",
+            "plus local runtime patches "
+            f"<code>audits/patches/a.patch</code> and <code>audits/{esc_text(XSS)}.patch</code>, "
+            "which sort directory listings",
             text,
         )
+        self.assertNotIn("one local runtime patch", text)
         self.assertNotIn(XSS, text)
+
+    def test_the_patched_text_names_the_write_access_sources_as_trusted(self) -> None:
+        for text in (
+            site._source_trust(patched_tools(V434, V436)),
+            site._source_trust(
+                {
+                    V434: {
+                        "source": {"lean_patch": {"path": "audits/patches/a.patch"}}
+                    },
+                    V436: {
+                        "source": {"lean_patch": {"path": "audits/patches/b.patch"}}
+                    },
+                }
+            ),
+        ):
+            self.assertIn(
+                "Trusted: Lean&#x27;s <code>stage0/</code>, the pinned "
+                "<code>leantar</code> (leangz), <code>con-leche</code> and "
+                "<code>lean4export</code> sources",
+                text,
+            )
+            self.assertIn(
+                "write access to the source tree and the install prefix", text
+            )
+
+    def test_the_unpatched_text_does_not_name_the_write_access_sources(self) -> None:
+        self.assertNotIn("con-leche", site.SOURCE_TRUST)
+        self.assertNotIn("write access", site.SOURCE_TRUST)
 
     def test_an_unrecorded_run_with_a_lean_patch_input_is_patched(self) -> None:
         reader = self.reader(patched_tools())

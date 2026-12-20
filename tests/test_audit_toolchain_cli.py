@@ -570,7 +570,7 @@ class ProvenanceAndJobsTests(CliCase):
 
 class PatchedBuildTests(CliCase):
     PATCH = b"--- a/x\n+++ b/x\n"
-    REL = "audits/patches/test.patch"
+    REL = "audits/patches/lean4-test.patch"
 
     def setUp(self) -> None:
         super().setUp()

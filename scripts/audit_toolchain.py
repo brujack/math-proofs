@@ -22,7 +22,7 @@ from typing import Any, BinaryIO
 
 HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
-PATCH_PATH = re.compile(r"audits/patches/[A-Za-z0-9._-]+\.patch", re.ASCII)
+PATCH_PATH = re.compile(r"audits/patches/lean4-[A-Za-z0-9._-]+\.patch", re.ASCII)
 PROVENANCE_KEYS = ("lean_patch_sha256", "source_date_epoch")
 HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)

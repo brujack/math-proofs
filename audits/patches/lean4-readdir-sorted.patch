@@ -1,0 +1,54 @@
+--- a/src/runtime/io.cpp
++++ b/src/runtime/io.cpp
+@@ -1074,17 +1074,22 @@
+     if (!dp) {
+         return io_result_mk_error(decode_io_error(errno, dirname));
+     }
++    std::vector<std::string> names;
+     while (dirent * entry = readdir(dp)) {
+         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+             continue;
+         }
++        names.push_back(entry->d_name);
++    }
++    lean_always_assert(closedir(dp) == 0);
++    std::sort(names.begin(), names.end());
++    for (auto const & name : names) {
+         object * lentry = alloc_cnstr(0, 2, 0);
+         lean_inc(dirname);
+         cnstr_set(lentry, 0, dirname);
+-        cnstr_set(lentry, 1, lean_mk_string(entry->d_name));
++        cnstr_set(lentry, 1, lean_mk_string(name.c_str()));
+         arr = lean_array_push(arr, lentry);
+     }
+-    lean_always_assert(closedir(dp) == 0);
+     return io_result_mk_ok(arr);
+ }
+ 
+--- a/stage0/src/runtime/io.cpp
++++ b/stage0/src/runtime/io.cpp
+@@ -1074,17 +1074,22 @@
+     if (!dp) {
+         return io_result_mk_error(decode_io_error(errno, dirname));
+     }
++    std::vector<std::string> names;
+     while (dirent * entry = readdir(dp)) {
+         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+             continue;
+         }
++        names.push_back(entry->d_name);
++    }
++    lean_always_assert(closedir(dp) == 0);
++    std::sort(names.begin(), names.end());
++    for (auto const & name : names) {
+         object * lentry = alloc_cnstr(0, 2, 0);
+         lean_inc(dirname);
+         cnstr_set(lentry, 0, dirname);
+-        cnstr_set(lentry, 1, lean_mk_string(entry->d_name));
++        cnstr_set(lentry, 1, lean_mk_string(name.c_str()));
+         arr = lean_array_push(arr, lentry);
+     }
+-    lean_always_assert(closedir(dp) == 0);
+     return io_result_mk_ok(arr);
+ }
+ 

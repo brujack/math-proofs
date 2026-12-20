@@ -121,6 +121,13 @@ class AttestCase(unittest.TestCase):
         self.cache = self.tmp / "cache"
         self.repo = self.tmp / "repo"
         (self.repo / "audits").mkdir(parents=True)
+        # the fixture tools.json is the real one, so it pins the real lean_patch file
+        patch_rel = Path("audits/patches/lean4-readdir-sorted.patch")
+        (self.repo / patch_rel).parent.mkdir(parents=True)
+        shutil.copyfile(REPO_ROOT / patch_rel, self.repo / patch_rel)
+        self.patch_sha = hashlib.sha256(
+            (REPO_ROOT / patch_rel).read_bytes()
+        ).hexdigest()
         (self.tmp / "run").mkdir()
         self.tools: dict[str, Any] = json.loads(TOOLS_JSON.read_text("utf-8"))
         self.digests: dict[str, str] = {}
@@ -181,8 +188,10 @@ class AttestCase(unittest.TestCase):
             "files": files,
             "links": {},
             "commits": self.commits(tc),
-            # the fixture tools.json carries no lean_patch, so provenance is the null pin
-            "lean_patch_sha256": None,
+            # provenance is the lean_patch pin when the toolchain carries one, else null
+            "lean_patch_sha256": (
+                self.patch_sha if "lean_patch" in self.tools[tc]["source"] else None
+            ),
             "source_date_epoch": 0,
         }
         (tree / "MANIFEST.json").write_text(json.dumps(doc, indent=1), "utf-8")

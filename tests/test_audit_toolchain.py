@@ -35,7 +35,7 @@ audit_external = importlib.import_module("audit_external")
 V433 = "leanprover/lean4:v4.33.0"
 V434 = "leanprover/lean4:v4.34.1"
 V436 = "leanprover/lean4:v4.36.0"
-IMAGE = "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
+IMAGE = "ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c"
 CADICAL = toolchain.External(
     "https://github.com/arminbiere/cadical",
     "3ff42f04384489916f017acd6d5e7cbfa7257be7",

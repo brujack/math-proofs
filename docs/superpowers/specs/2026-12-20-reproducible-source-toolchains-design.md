@@ -74,6 +74,11 @@ The build container fixes the environment that could vary: fixed mounts (`/in`, 
 - **N4.** No support for architectures other than linux/amd64.
 - **N5.** No local git mirrors (own spec, Backlog).
 
+## Amendments
+
+- N1 -> No change to what C15 to C17 check or record beyond the input list (R9) and R7's provenance refusal in the tree check (`_pin_reason`, `_require_v433_tree`). — R7 requires that refusal and `_pin_reason` is the tree check for the pinned toolchains; the plan's non-goal check found N1's wording excluded it.
+- N5 -> No local git mirrors in the shipped code (own spec, Backlog); evidence builds may clone from mirrors through a harness outside the repo, since the pinned-commit check is unchanged and no byte comes from the clone source. — the plan's V1 evidence runs use the experiment wrapper; N5's wording left that unclear.
+
 ## Multi-Lens Review
 
 Reviewed at commit: `f5185e7` (round 1)

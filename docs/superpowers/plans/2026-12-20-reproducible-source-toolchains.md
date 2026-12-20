@@ -195,7 +195,7 @@ acceptance:
   - cmd: pyright scripts/audit_external.py scripts/render_audit_site.py tests/test_audit_external.py tests/test_render_audit_site.py
     exit_code: 0
 max_retries: 3
-files_touched: [scripts/audit_external.py, scripts/render_audit_site.py, tests/test_audit_external.py, tests/test_render_audit_site.py]
+files_touched: [scripts/audit_external.py, scripts/render_audit_site.py, tests/test_audit_external.py, tests/test_render_audit_site.py, tests/test_audit_toolchain.py]
 depends_on: [4]
 ```
 

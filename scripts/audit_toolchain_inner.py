@@ -213,8 +213,14 @@ def copy_inputs(layout: Layout) -> None:
 
 
 def lock_checksums(layout: Layout) -> dict[str, str]:
-    """Map `<name>-<version>.crate` to its sha256 from every Cargo.lock under the clones."""
+    """Map `<name>-<version>.crate` to its sha256 from every Cargo.lock under the clones.
+
+    Two lock files pinning the same name and version to different checksums are refused:
+    the cache holds one file per name and version, so either choice would serve one
+    project a crate its own lock never pinned.
+    """
     sums: dict[str, str] = {}
+    origin: dict[str, str] = {}
     for dirpath, dirnames, filenames in os.walk(layout.inp):
         dirnames.sort()
         if ".git" in dirnames:
@@ -232,7 +238,15 @@ def lock_checksums(layout: Layout) -> dict[str, str]:
         for package in document.get("package", []):
             checksum = package.get("checksum")
             if isinstance(checksum, str):
-                sums[f"{package['name']}-{package['version']}.crate"] = checksum
+                key = f"{package['name']}-{package['version']}.crate"
+                rel = str(lock.relative_to(layout.inp))
+                if sums.get(key, checksum) != checksum:
+                    raise StepError(
+                        f"cargo_cache: {key}: conflicting Cargo.lock checksums "
+                        f"({origin[key]}, {rel})"
+                    )
+                sums[key] = checksum
+                origin.setdefault(key, rel)
     return sums
 
 

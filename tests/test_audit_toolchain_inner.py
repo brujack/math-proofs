@@ -601,6 +601,28 @@ class BuildTests(FakeToolCase):
         self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
         self.copy_refused("leangz/Cargo.lock: ")
 
+    def test_two_locks_pinning_one_crate_differently_are_refused(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        other = self.inp / "nanoda"
+        other.mkdir()
+        (other / "Cargo.lock").write_text(
+            f'[[package]]\nname = "foo"\nversion = "1.0.0"\nchecksum = "{"0" * 64}"\n',
+            encoding="utf-8",
+        )
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        self.copy_refused("foo-1.0.0.crate: ")
+
+    def test_two_locks_agreeing_on_one_crate_are_accepted(self) -> None:
+        self.lock(("foo", "1.0.0", self.CRATE))
+        other = self.inp / "nanoda"
+        other.mkdir()
+        (other / "Cargo.lock").write_text(
+            (self.inp / "leangz" / "Cargo.lock").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        self.plant("registry/cache/idx-1/foo-1.0.0.crate", self.CRATE)
+        inner.copy_cargo_cache(self.layout)
+
     def test_git_directories_in_a_clone_are_not_read_for_locks(self) -> None:
         self.lock(("foo", "1.0.0", self.CRATE))
         git = self.inp / "leangz" / ".git"

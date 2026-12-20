@@ -128,8 +128,10 @@ acceptance:
   - cmd: make audit-toolchain TOOLCHAIN=leanprover/lean4:v4.33.0 BUILD_JOBS=0 NOGIT=false
     exit_code: 2
     stderr_match: 'BUILD_JOBS must be a positive integer'
+  - cmd: python3 -m unittest tests.test_audit_toolchain
+    exit_code: 0
 max_retries: 3
-files_touched: [scripts/audit_toolchain_inner.py, tests/test_audit_toolchain_inner.py, Makefile]
+files_touched: [scripts/audit_toolchain_inner.py, tests/test_audit_toolchain_inner.py, Makefile, scripts/audit_toolchain.py, tests/test_audit_toolchain.py, scripts/audit_toolchain_cli.py, tests/test_audit_toolchain_cli.py]
 depends_on: [2]
 ```
 
@@ -137,6 +139,7 @@ depends_on: [2]
 
 - [ ] Failing tests (fake `run` as the existing inner tests do): `load_job` reads `lean_patch` as `str | None`, refusing other types; `build` with `lean_patch` runs `["git", "apply", "--check", path]` then `["git", "apply", path]` with `cwd=src/lean4` before the first `cmake`; a failing `--check` raises `StepError` whose text starts `lean_patch: does not apply`; with `null` no `git apply` runs.
 - [ ] Implement `apply_lean_patch(layout, job, env)` and call it in `build` after `copy_inputs`.
+- [ ] (Added in Phase 2, security review.) The manifest must record a measured value, and nothing the networked fetch container can write may be trusted. `apply_lean_patch` hashes the exact file it applies, and `facts` writes it as `facts.json`'s `lean_patch_sha256` (null when the job names no patch). On the host, `check_facts(plan, facts, staged)` takes the digest `stage_lean_patch` returned and refuses a missing or different `lean_patch_sha256` with `facts: lean_patch_sha256 <got> differs from the staged patch <want>` (values rendered with `json.dumps`); the CLI passes the staged digest through. Tests cover a tampered `/work/lean.patch` between staging and build (the fake driver reports a different hash) and the unpatched case (null on both sides).
 - [ ] Makefile: `audit-toolchain: export BUILD_JOBS := $(BUILD_JOBS)`; when set, it must match `^[1-9][0-9]*$` or the recipe prints `make audit-toolchain: BUILD_JOBS must be a positive integer` to stderr and exits 2; then it appends `--jobs "$$BUILD_JOBS"`. `JOBS` is not read.
 - [ ] The last gate overrides `NOGIT=false` so no build can start: on the base tree it exits 2 without the message (fails), with the check it exits 2 with it.
 - [ ] Run the gates; commit.

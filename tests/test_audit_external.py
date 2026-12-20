@@ -9446,6 +9446,13 @@ class MakeTargetTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(argv, list(self.CLI_ARGV))
 
+    def test_audit_toolchain_with_an_empty_build_jobs_passes_no_jobs(self) -> None:
+        rc, _, _, argv = self.stubbed(
+            "audit-toolchain", f"TOOLCHAIN={self.TC}", "BUILD_JOBS="
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(argv, list(self.CLI_ARGV))
+
     def test_audit_toolchain_ignores_jobs(self) -> None:
         rc, _, _, argv = self.stubbed(
             "audit-toolchain", f"TOOLCHAIN={self.TC}", "JOBS=9"

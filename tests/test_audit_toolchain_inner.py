@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -582,7 +583,38 @@ class BuildTests(FakeToolCase):
         self.refused_patch_file(lambda path: path.mkdir())
 
     def test_fifo_patch_is_refused_without_blocking(self) -> None:
+        def blocked(_signum, _frame) -> None:
+            raise AssertionError("read_patch blocked on a FIFO")
+
+        previous = signal.signal(signal.SIGALRM, blocked)
+
+        def restore() -> None:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+        self.addCleanup(restore)
+        signal.alarm(10)
         self.refused_patch_file(lambda path: os.mkfifo(path))
+
+    def test_a_read_error_after_open_is_a_step_error_and_closes_the_file(self) -> None:
+        path = self.work / "lean.patch"
+        path.write_bytes(self.PATCH_BYTES)
+        opened: list[int] = []
+        real_open = os.open
+
+        def spy_open(*args, **kwargs) -> int:
+            fd = real_open(*args, **kwargs)
+            opened.append(fd)
+            return fd
+
+        with (
+            mock.patch.object(inner.os, "open", spy_open),
+            mock.patch.object(inner.os, "fstat", side_effect=OSError(5, "boom")),
+            self.assertRaisesRegex(inner.StepError, "lean_patch: cannot read .*: "),
+        ):
+            inner.read_patch(path)
+        with self.assertRaises(OSError):
+            os.fstat(opened[0])
 
     def apply_records(self) -> list[list[str]]:
         text = Path(f"{self.log}.apply").read_text(encoding="utf-8")

@@ -209,6 +209,8 @@ def read_patch(path: Path) -> bytes:
             raise StepError(f"lean_patch: {path} is not a regular file")
         with os.fdopen(fd, "rb", closefd=False) as handle:
             return handle.read()
+    except OSError as exc:
+        raise StepError(f"lean_patch: cannot read {path}: {exc.strerror}") from exc
     finally:
         os.close(fd)
 
@@ -223,9 +225,7 @@ def apply_lean_patch(layout: Layout, job: Job, env: dict[str, str]) -> str | Non
     """
     if job.lean_patch is None:
         return None
-    data = read_patch(
-        layout.work / Path(job.lean_patch).relative_to(DEFAULT_LAYOUT.work)
-    )
+    data = read_patch(layout.work / "lean.patch")
     digest = hashlib.sha256(data).hexdigest()
     lean = layout.src / LEAN_CLONE
     try:

@@ -2,6 +2,8 @@
 
 spec: docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md
 
+> **Status: DONE** (2026-12-19): merged as #32. V4 measured: all three trees rebuilt from the snapshot image record packages_sha256 75b3c271…; 17668/17672 (v4.34.1) and 18168/18174 (v4.36.0) files identical to run 20261219T065753Z's manifests; a v4.33.0 build on the 7950X matched claude's in 17421/17426 files (the rest: build stamps, and Lake archive order from unsorted readDir, leanprover/lean4#17334).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development to implement this plan task-by-task.
 
 **Goal:** Stop the source-toolchain image's package set from drifting with the live Ubuntu archive (R18): install from the dated snapshot `20261218T200000Z` over HTTPS with a pinned ISRG Root X1, then rebuild the three trees and re-pin their manifests (V4).

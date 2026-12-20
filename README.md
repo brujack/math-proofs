@@ -60,7 +60,7 @@ make build           # lake build --wfail over every declared library; build LIB
 make check-proofs    # the proof-integrity gate: replay, axiom and syntax checks of every module; LIB=<Lib> checks one
 make audit FAMILY=<family>  # re-check an external Lean proof in bwrap (audits/<family>/); results under ~/.cache/math-proofs/audit/runs/
 make audit-record RUN=<dir> # record a finished run into docs/audits/; make audit-site publishes it to gh-pages
-make audit-toolchain TOOLCHAIN=<toolchain> [BUILD_JOBS=n]  # build Lean and the C12 kernels from pinned source in Docker, linux/amd64 only (v4.33.0 before v4.36.0); the trees are byte-reproducible
+make audit-toolchain TOOLCHAIN=<toolchain> [BUILD_JOBS=n]  # build Lean and the C12 kernels from pinned source in Docker, linux/amd64 only (v4.33.0 before v4.36.0); the trees are byte-identical on two AMD hosts, cross-vendor check pending (spec 2026-12-20 V8)
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs
 ```
 

@@ -86,6 +86,8 @@ The build container fixes the environment that could vary: fixed mounts (`/in`, 
 - R2 -> `make audit-toolchain` stops before any pin is read when `docker info --format '{{.Architecture}}'` exits non-zero or times out, printing `audit_toolchain: cannot reach the Docker daemon (docker info exited <rc>)` (or `... timed out`), and when it exits 0 but does not print `x86_64`, printing `audit_toolchain: linux/amd64 only (the Docker daemon reports <arch>); build on an x86_64 Linux host, not under emulation`. — the CLI prefixes every refusal with `audit_toolchain:`, so the message body carries no prefix of its own; the reviewer measured the printed lines; a hung daemon needs a timeout.
 - N1 -> No change to what C15 to C17 check or record beyond the input list (R9) and R7's provenance refusal in the tree check (`_pin_reason`, `_require_v433_tree`). — R7 requires that refusal and `_pin_reason` is the tree check for the pinned toolchains; the plan's non-goal check found N1's wording excluded it.
 - N5 -> No local git mirrors in the shipped code (own spec, Backlog); evidence builds may clone from mirrors through a harness outside the repo, since the pinned-commit check is unchanged and no byte comes from the clone source. — the plan's V1 evidence runs use the experiment wrapper; N5's wording left that unclear.
+- finding R9 (2026-12-20, reviewer both): DIFFERS — The lean patch paths are appended in audit_external._required_inputs (after _tool_patches) and in the renderer's _required_inputs (after _patch_inputs), not inside _tool_patches or _patch_inputs; they are taken from every leanprover/lean4: entry of tools.json, not only the source toolchains the run uses; and audit_external._required_inputs reads origin master's tools.json (_origin_json), not the run's own, while _input_paths reads the working-tree copy.
+- R9 -> A run's recorded and required inputs include the `lean_patch.path` of every `leanprover/lean4:` entry of the `tools.json` they read that carries one (today exactly the three source toolchains a run uses), in all three places that list them: `_input_paths` (what a run records, from the run's own `tools.json`), `audit_external._required_inputs` (what recording requires, from origin master's `tools.json`, as every other required input is) and the renderer's `_required_inputs` (from the run's `tools.json` at its recording commit); a `tools.json` with no `lean_patch` lists none. — the paths are appended beside `_tool_patches` and `_patch_inputs` rather than inside them, and keyed on every source toolchain rather than the run's own, because a run's C15 to C17 use all three trees; the sets are equal for today's data and recording already requires every input to equal origin master's blob.
 
 ## Multi-Lens Review
 
@@ -146,3 +148,31 @@ Report: [round1.md](2026-12-20-reproducible-source-toolchains-design.external-re
 | F1.8 | Fixed | R10 and R11 apply when any source toolchain carries `lean_patch`, and R10's text names the toolchains that carry it when not all do | unjudged | |
 
 Stopped: reviewer recommended stopping in round 1
+
+## Spec alignment (2026-12-20)
+
+- spec: docs/superpowers/specs/2026-12-20-reproducible-source-toolchains-design.md
+- anchor: d28ba433ddf132dd105daf8ed82535c4ddf5dd0a
+- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15
+- out of scope: none
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+| R9 | both | DIFFERS | The lean patch paths are appended in audit_external._required_inputs (after _tool_patches) and in the renderer's _required_inputs (after _patch_inputs), not inside _tool_patches or _patch_inputs; they are taken from every leanprover/lean4: entry of tools.json, not only the source toolchains the run uses; and audit_external._required_inputs reads origin master's tools.json (_origin_json), not the run's own, while _input_paths reads the working-tree copy. | - R9 -> A run's recorded and required inputs include the `lean_patch.path` of every `leanprover/lean4:` entry of the `tools.json` they read that carries one (today exactly the three source toolchains a run uses), in all three places that list them: `_input_paths` (what a run records, from the run's own `tools.json`), `audit_external._required_inputs` (what recording requires, from origin master's `tools.json`, as every other required input is) and the renderer's `_required_inputs` (from the run's `tools.json` at its recording commit); a `tools.json` with no `lean_patch` lists none. — the paths are appended beside `_tool_patches` and `_patch_inputs` rather than inside them, and keyed on every source toolchain rather than the run's own, because a run's C15 to C17 use all three trees; the sets are equal for today's data and recording already requires every input to equal origin master's blob. |
+
+### Reviewed
+
+- none
+
+### Verifications
+
+- V1: Built from the shipped code (6fea878) on claude (Threadripper 3960X, 48 jobs) and the 7950X (Ryzen 9 7950X, 32 jobs): v4.33.0 e32429d57d8552a2 17,426 files, v4.34.1 31e0ef22c703024e 17,672, v4.36.0 7342e29ad5c58556 18,174, equal on both, bin/lean present; the same hashes at f6c4136, 15343cd and 499f435; R12's pins equal the installed manifests.
+- V2: v4.33.0 on claude with --cpuset-cpus=0-1 and --jobs 2 (log: jobs: 2) at 223f41f: e32429d57d8552a2, 17,426 files, 88 min.
+- V3: v4.33.0 with the work directory on tmpfs (findmnt: tmpfs) at ca36c18: e32429d57d8552a2, 17,426 files.
+- V4: v4.33.0 by a temporary account, uid 1001, plain make audit-toolchain with a cold GitHub clone at 223f41f: e32429d57d8552a2, 17,426 files; account removed afterwards.
+- V5: Refusals by unit tests (one-byte tree change, mismatched lean_patch hash, v4.33.0 tree with other or no lean_patch_sha256 via _require_v433_tree, non-x86_64 or unreachable daemon); acceptance: _pin_reason accepts the V1 trees (v4.34.1 31e0ef22, v4.36.0 7342e29a).
+- V6: render --no-fetch of the real site at 0e6540e and at each later fix: diff -r empty (15 files); fixture tests render R10, R11, R14 and R15 text.
+- V7: No pin drops lean_patch; nothing to run.
+- V8: Open: no non-AMD build yet; Backlog row 'V8 gates the reproduction promise by hand'; no patched run is published before it.

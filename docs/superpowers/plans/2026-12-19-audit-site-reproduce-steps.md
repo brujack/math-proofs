@@ -2,6 +2,8 @@
 
 spec: docs/superpowers/specs/2026-12-19-audit-site-verification-note-design.md
 
+> **Status: DONE** (2026-12-19): merged as #31 and published. Review narrowed the pin note to the pinned toolchains (v4.34.1, v4.36.0) and named v4.33.0 as an unpinned prerequisite; the latest R8 amendment is the contract.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development to implement this plan task-by-task.
 
 **Goal:** Make the note's reproduction section followable by a stranger (amendments R8, R16 of 2026-12-19, peer read): list the source-toolchain builds before `make audit`, say C15 to C17 need the reader's own manifest pins, and link the run's export hashes.

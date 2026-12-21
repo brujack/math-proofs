@@ -2815,18 +2815,22 @@ def _warning_counts(
     """Count the `sorry` warnings per comparator; any other warning is a SetupError.
 
     With an `advisory` sink (R19, v4.36.0 and later) Lake's module-system advisory on a
-    comparator's challenge is also accepted, and counted into the sink per comparator.
+    comparator's challenge is also accepted, and counted once per imported module into the sink per comparator.
     """
     counts = dict.fromkeys((c.name for c in cmps), 0)
     if advisory is not None:
         advisory.update(dict.fromkeys(counts, 0))
+    seen: set[tuple[str, str]] = set()
     for line in text.splitlines():
         note = MODULE_SYSTEM_ADVISORY.fullmatch(line)
         if note is not None and advisory is not None:
             owner = _challenge_owner(cmps, note["file"])
             if len(owner) != 1:
                 raise SetupError(f"build warning: {line.strip()[:200]}")
-            advisory[owner[0].name] += 1
+            # Lake replays the warnings after `irArts`: one count per (file, module).
+            if (owner[0].name, note["module"]) not in seen:
+                seen.add((owner[0].name, note["module"]))
+                advisory[owner[0].name] += 1
             continue
         match = LEAN_WARNING.fullmatch(line) or LAKE_WARNING.fullmatch(line)
         if match is None:

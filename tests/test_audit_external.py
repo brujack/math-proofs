@@ -4662,10 +4662,10 @@ class C3Tests(ExportCase):
 
     def advisory_lines(self) -> str:
         return "".join(
-            f"warning: ComparatorChallenges/{n}.lean: imports `Mathlib.{n}` from "
+            f"warning: ComparatorChallenges/{n}.lean: imports `Mathlib.{n}{i}` from "
             "package `mathlib`, which is designed for use with the module system; "
             "consider adding `module` to the start of this file\n"
-            for n in ("A", "A", "B")
+            for i, n in enumerate(("A", "A", "B"))
         )
 
     def test_module_system_warning_fails_below_v4_36_0(self) -> None:
@@ -10416,6 +10416,22 @@ class RootModuleProjectTests(WorkspaceCase):
                 "Mathlib.Data.Set.Finite.Basic",
             )
             + f"XChallenge.lean:6:8: warning: {SORRY}\n"
+        )
+        counts, advisory = self.counted(text)
+        self.assertEqual((counts, advisory), ({"X": 1}, {"X": 3}))
+
+    def test_replayed_module_system_warnings_count_once_per_module(self) -> None:
+        block = self.advisories(
+            "Mathlib.Data.Nat.Prime.Infinite",
+            "Mathlib.Data.Nat.PrimeFin",
+            "Mathlib.Data.Set.Finite.Basic",
+        )
+        text = (
+            "⚠ [1/2] Built XChallenge (1.5s)\n"
+            + block
+            + f"XChallenge.lean:6:8: warning: {SORRY}\n"
+            + "⚠ [2/2] Ran XChallenge:irArts\n"
+            + block
         )
         counts, advisory = self.counted(text)
         self.assertEqual((counts, advisory), ({"X": 1}, {"X": 3}))

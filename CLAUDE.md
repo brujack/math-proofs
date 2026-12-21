@@ -62,7 +62,7 @@ make audit-pins      # S0, fetch and closure only: FAMILY=<family>
 make audit-record    # record a finished run into docs/audits/: RUN=<run directory>
 make audit-site      # publish the audit site to gh-pages from origin/master
 make audit-prune     # keep the newest three run directories per family
-make audit-toolchain # build Lean and the C12 kernels from pinned source in Docker (linux/amd64 only): TOOLCHAIN=<toolchain> [BUILD_JOBS=n]; v4.33.0 before v4.36.0; trees under ~/.cache/math-proofs/audit-tools/lean-src/, byte-identical on two AMD hosts with a cross-vendor check pending (V8; each source toolchain carries audits/patches/lean4-readdir-sorted.patch; SOURCE_DATE_EPOCH is the pinned Lean commit time)
+make audit-toolchain # build Lean and the C12 kernels from pinned source in Docker (linux/amd64 only): TOOLCHAIN=<toolchain> [BUILD_JOBS=n]; v4.33.0 before v4.36.0; trees under ~/.cache/math-proofs/audit-tools/lean-src/, byte-identical on AMD and Intel hosts (spec 2026-12-20 V1, V8; each source toolchain carries audits/patches/lean4-readdir-sorted.patch; SOURCE_DATE_EPOCH is the pinned Lean commit time)
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs (.NOTPARALLEL)
 ```
 

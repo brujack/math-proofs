@@ -178,3 +178,7 @@ Stopped: reviewer recommended stopping in round 1
 - V6: render --no-fetch of the real site at 0e6540e and at each later fix: diff -r empty (15 files); fixture tests render R10, R11, R14 and R15 text.
 - V7: No pin drops lean_patch; nothing to run.
 - V8: Open: no non-AMD build yet; Backlog row 'V8 gates the reproduction promise by hand'; no patched run is published before it.
+
+## V8 result (2026-12-21)
+
+V8 passed. v4.33.0 built from `6fea878` (the build code #33 shipped) on a GitHub-hosted `ubuntu-latest` runner, `INTEL(R) XEON(R) PLATINUM 8573C`, 2 vCPUs, Docker 29.4.2 (`x86_64`), log `jobs: 2`, build step 22:03:08Z to 00:13:21Z: MANIFEST.json sha256 `e32429d57d8552a29139419f5bf37c2dad15a318b2b623e1faec3b405d997abf`, 17,426 files, `bin/lean` present, `lean_patch_sha256` `6f0e225d…`, `source_date_epoch` 1785748881. That equals the V1 result on the Threadripper 3960X and the Ryzen 9 7950X, so the v4.33.0 tree is byte-identical across AMD and Intel hosts and R11's sentence may be published. Runner availability: of 10 runners drawn that day, 9 were AMD EPYC (7763, 9V74) and 1 Intel; the run used an 8-way matrix that stops each non-Intel job at its CPU check.

@@ -638,8 +638,9 @@ class SourceStageTests(unittest.TestCase):
     def test_real_tools_json_stages_and_parity_keys(self) -> None:
         pins = {n: toolchain.load_source_pins(TOOLS, n) for n in (V433, V434, V436)}
         self.assertEqual([pins[n].stage for n in (V433, V434, V436)], [1, 1, 2])
-        self.assertIsNone(pins[V433].release_lib_sha256)
-        self.assertIsNone(pins[V434].parity_allow)
+        for name in (V433, V434):
+            self.assertIsNone(pins[name].release_lib_sha256)
+            self.assertIsNone(pins[name].parity_allow)
         self.assertEqual(pins[V436].release_lib_sha256, self.DIGEST)
         self.assertEqual(pins[V436].parity_allow, ("Leanc.ilean", "Leanc.olean"))
 
@@ -652,6 +653,22 @@ class SourceStageTests(unittest.TestCase):
         self.assertEqual(two.stage, 2)
         self.assertEqual(two.release_lib_sha256, self.DIGEST)
         self.assertEqual(two.parity_allow, ("Leanc.ilean", "Leanc.olean"))
+
+    def test_stage_has_no_default(self) -> None:
+        fields: dict[str, Any] = {
+            "url": "https://example.com/l",
+            "commit": "a" * 40,
+            "targets": (),
+            "externals": {},
+            "manifest_sha256": None,
+        }
+        with self.assertRaises(TypeError):
+            toolchain.SourcePins(**fields)
+
+    def test_duplicate_parity_allow_refused(self) -> None:
+        data = self.stage2()
+        data["tc"]["source"]["parity_allow"] = ["Leanc.olean", "Leanc.olean"]
+        self.source_refused(data, "parity_allow has a duplicate entry")
 
     def test_empty_parity_allow_is_valid(self) -> None:
         data = self.stage2()
@@ -719,7 +736,10 @@ class SourceStageTests(unittest.TestCase):
             data = self.stage2()
             data["tc"]["source"]["parity_allow"] = ["Leanc.ilean", bad]
             with self.subTest(path=bad):
-                self.source_refused(data, "parity_allow")
+                self.source_refused(
+                    data,
+                    f"parity_allow: {bad!r} is not a relative path of a lib/lean artifact",
+                )
 
     def test_all_six_suffixes_accepted(self) -> None:
         names = [
@@ -837,6 +857,7 @@ def _pins(patch_sha: str | None) -> Any:
         externals={},
         manifest_sha256=None,
         lean_patch=patch,
+        stage=1,
     )
 
 
@@ -1329,7 +1350,7 @@ class LinkResolutionTests(unittest.TestCase):
             toolchain=V434,
             version="4.34.1",
             source=toolchain.SourcePins(
-                "https://example.com/lean4", "a" * 40, (), {}, None
+                "https://example.com/lean4", "a" * 40, (), {}, None, stage=1
             ),
             builder=toolchain.load_builder(TOOLS),
             clones=(),

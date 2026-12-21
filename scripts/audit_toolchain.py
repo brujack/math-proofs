@@ -89,7 +89,7 @@ class SourcePins:
     manifest_sha256: str | None
     lean_patch: LeanPatch | None = None
     # 1 builds the stage-1 tree; 2 builds stage 2 and compares lib/lean with the release.
-    stage: int = 1
+    stage: int = field(kw_only=True)
     release_lib_sha256: str | None = None
     parity_allow: tuple[str, ...] | None = None
 
@@ -245,6 +245,8 @@ def _parity_allow(source: dict[str, Any], loc: str) -> tuple[str, ...]:
             raise ToolchainError(
                 f"{loc}parity_allow: {path!r} is not a relative path of a lib/lean artifact"
             )
+    if len(set(value)) != len(value):
+        raise ToolchainError(f"{loc}parity_allow has a duplicate entry")
     return tuple(value)
 
 

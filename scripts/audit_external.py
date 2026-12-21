@@ -2612,7 +2612,7 @@ def source_sandbox(
     *,
     tunables: bool = True,
 ) -> Sandbox:
-    """The sandbox of a C15 to C17 step: both source trees at /src-tc, no elan directory.
+    """The sandbox of a C15 to C17 step: the audit's source trees at /src-tc, no elan directory.
 
     The attestation's loader traces and the checks build their sandboxes here. C16's runs have
     exactly the attested shapes; C15's sol run drops the `/w/exports/source/solution` bind
@@ -2944,15 +2944,13 @@ def _export_cmd(
 
 
 class ExportJob(NamedTuple):
-    """One lean4export run: which export, of which module, in which tree and step."""
+    """One exporter run (lean4export, or core leanexport from v4.35.0): which export, of which module, in which tree and step."""
 
     kind: str  # `challenge` or `solution`
     module: str | None
     tree: str
     step: Step
-    source: bool = (
-        False  # C16: the source toolchain's lean4export, under exports/source/
-    )
+    source: bool = False  # C16: the source toolchain's exporter, under exports/source/
 
 
 def _export_plan(
@@ -3725,7 +3723,7 @@ def check_c11(ctx: Ctx) -> CheckResult:
     return _run_check(ctx, ("C11", "solution export"), _c11_rules)
 
 
-# ---- C15 and C16: the source-built leanchecker and lean4export (R11, R12, R13) ----
+# ---- C15 and C16: the source-built leanchecker and exporter (R11, R12, R13) ----
 
 
 def _source_root(ctx: Ctx, toolchain: str) -> str:
@@ -3830,7 +3828,7 @@ def _c16_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
 
 
 def check_c16(ctx: Ctx) -> CheckResult:
-    """C16 (R13): re-export with the source lean4export and compare with C3's and C11's."""
+    """C16 (R13): re-export with the source exporter and compare with C3's and C11's."""
     return _run_check(ctx, ("C16", "source export comparison"), _c16_rules)
 
 

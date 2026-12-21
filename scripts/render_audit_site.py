@@ -144,7 +144,7 @@ class Reader(Protocol):
 
     def json(self, path: str) -> Doc | None: ...
 
-    def text(self, path: str) -> str | None: ...
+    def text(self, path: str, commit: str | None = None) -> str | None: ...
 
     def recorded(self, path: str) -> "Reader | None": ...
 
@@ -583,12 +583,16 @@ def _source_binaries(doc: Doc, toolchain: str) -> str:
     names = sorted({str(k.get("name")) for k in _kernel_entries(doc, "C17")})
     label = ", ".join(names) if names else "lake comparator"
     comparator_role = f"{label} (C17): {_status(doc, 'C17')}"
-    if toolchain == doc.get("toolchain") and _exports_in_core(toolchain):
-        return (
-            f"leanchecker (C15): {_status(doc, 'C15')}, "
-            f"leanexport (C16): {_status(doc, 'C16')}, {comparator_role}"
-        )
-    return comparator_role
+    if toolchain != doc.get("toolchain") or not _exports_in_core(toolchain):
+        return comparator_role
+    audited_role = (
+        f"leanchecker (C15): {_status(doc, 'C15')}, "
+        f"leanexport (C16): {_status(doc, 'C16')}"
+    )
+    trees = list(_as_dict(doc.get("source_toolchains")))
+    if trees and trees[-1] != toolchain:
+        return audited_role
+    return f"{audited_role}, {comparator_role}"
 
 
 def _source_tree_section(
@@ -625,21 +629,26 @@ def _lean4lean_pin(tools: object, doc: Doc) -> Doc:
     return _as_dict(_as_dict(entry).get("lean4lean"))
 
 
-def _patch_path(tools: object, doc: Doc) -> str:
-    """The patch the pin names (v4.36.0 has its own file), else the dupskip patch."""
+def _patch_path(tools: object, doc: Doc) -> str | None:
+    """The patch the recorded pin names (v4.36.0 has its own file), or None when unrecorded."""
     patch = _lean4lean_pin(tools, doc).get("patch")
-    return patch if isinstance(patch, str) and patch else DUPSKIP_PATCH
+    return patch if isinstance(patch, str) and patch else None
 
 
-def _patch_text(doc: Doc, path: str = DUPSKIP_PATCH) -> str:
-    """The patch's path, with the git blob the run recorded for it when that is 40-hex."""
+def _patch_text(doc: Doc, path: str | None = DUPSKIP_PATCH) -> str:
+    """The patch's path, with the git blob the run recorded for it when that is 40-hex.
+
+    `None` (no recorded pin) reads "not recorded".
+    """
+    if path is None:
+        return NOT_RECORDED
     blob = _as_dict(doc.get("inputs")).get(path)
     if isinstance(blob, str) and BLOB.fullmatch(blob):
         return f"{path} (blob {blob})"
     return path
 
 
-def _summary_text(doc: Doc, patch: str = DUPSKIP_PATCH) -> str:
+def _summary_text(doc: Doc, patch: str | None = DUPSKIP_PATCH) -> str:
     dup = _as_dict(doc.get("dupskips"))
     man = _as_dict(doc.get("manifest"))
     sanity = ", ".join(str(n) for n in _as_list(doc.get("sanity_theorems")))
@@ -1016,20 +1025,41 @@ def _source_link(entry: Doc) -> str:
     return f"<p>{_link(url, 'independent statement source')} (committed {esc(entry.get('committed'))})</p>\n"
 
 
-def _has_type_of(audit: Doc, cfg: Doc, recorded: Reader) -> bool:
-    """Whether the pinned challenge file has a `type_of%` theorem.
+TYPE_OF_THEOREM = re.compile(r"^theorem\s+\S+\s*:\s*type_of%", re.MULTILINE)
+CHALLENGE_UNVERIFIED = (
+    "The challenge text could not be verified against its pin, so this page does not "
+    "say whether it has `type_of%` theorems."
+)
 
-    The text counts only when it hashes to the config's `challenge_sha256`; a file the
-    recording commit does not hold (an external repository) or that differs is unverified.
+
+def _declares_type_of(text: str) -> bool:
+    """Whether a theorem's type is a `type_of%` term (a docstring or comment mention is not)."""
+    return TYPE_OF_THEOREM.search(text) is not None
+
+
+def _challenge_text(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str | None:
+    """The challenge file at the audited commit, only when it hashes to its pin.
+
+    Only an audit of this repository can be read: its `sha` is the commit the pin hashes.
     """
+    repo, sha = doc.get("repo"), doc.get("sha")
+    if not (isinstance(repo, str) and _github_base(repo) == AUDIT_REPO):
+        return None
     subdir, challenge = audit.get("subdir", ""), cfg.get("challenge")
-    if not (isinstance(subdir, str) and isinstance(challenge, str) and challenge):
-        return False
-    text = recorded.text("/".join(p for p in (subdir, challenge) if p))
-    pin = cfg.get("challenge_sha256")
-    if text is None or hashlib.sha256(text.encode("utf-8")).hexdigest() != pin:
-        return False
-    return "type_of%" in text
+    if not (
+        isinstance(sha, str)
+        and BLOB.fullmatch(sha)
+        and isinstance(subdir, str)
+        and isinstance(challenge, str)
+        and challenge
+    ):
+        return None
+    text = recorded.text("/".join(p for p in (subdir, challenge) if p), sha)
+    if text is None or hashlib.sha256(text.encode("utf-8")).hexdigest() != cfg.get(
+        "challenge_sha256"
+    ):
+        return None
+    return text
 
 
 def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:
@@ -1056,7 +1086,10 @@ def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:
         out.extend(_source_link(e) for c, e in pairs if c.get("comparator") == name)
         if not any(c.get("comparator") == name for c in configured_sources):
             out.append(_note(NO_STATEMENT_SOURCE))
-            if _has_type_of(audit, cfg, recorded):
+            text = _challenge_text(audit, cfg, doc, recorded)
+            if text is None:
+                out.append(_prose_note(CHALLENGE_UNVERIFIED))
+            elif _declares_type_of(text):
                 out.append(_prose_note(TYPE_OF_EXPLANATION))
         if not any(
             _nonempty_str(cfg.get(k))
@@ -1149,6 +1182,13 @@ def _verification_html(doc: Doc, audit: Doc) -> str:
     return f"<h2>The verification</h2>\n{steps}{_c6_html(doc)}"
 
 
+def _trust_patch(doc: Doc, patch: str | None) -> str:
+    """The patch path as a code span, then its recorded blob; `not recorded` without a pin."""
+    if patch is None:
+        return NOT_RECORDED
+    return f"`{patch}`{_patch_text(doc, patch).removeprefix(patch)}"
+
+
 def _trust_html(doc: Doc, audit: Doc, tools: object) -> str:
     """R8: the trust base and its limits: fixed prose plus the recorded dupskip patch blob."""
     sourced = _sourced(audit)
@@ -1161,7 +1201,7 @@ def _trust_html(doc: Doc, audit: Doc, tools: object) -> str:
         _prose(text)
         for text in (
             f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
-            f"{DUPSKIP_NOTE}`{patch}`{_patch_text(doc, patch).removeprefix(patch)}",
+            f"{DUPSKIP_NOTE}{_trust_patch(doc, patch)}",
         )
     ]
     paragraphs.append(f"{esc(LEAN4LEAN_COMMIT)}{commit_html}")
@@ -1622,11 +1662,12 @@ class GitReader:
             return None
         return loaded if isinstance(loaded, dict) else None
 
-    def text(self, path: str) -> str | None:
+    def text(self, path: str, commit: str | None = None) -> str | None:
+        """`path` as UTF-8 at `commit`, else at this reader's revision; None if unreadable."""
         try:
-            return _git(self.repo, ["cat-file", "blob", f"{self.rev}:{path}"]).decode(
-                "utf-8"
-            )
+            return _git(
+                self.repo, ["cat-file", "blob", f"{commit or self.rev}:{path}"]
+            ).decode("utf-8")
         except (PublishError, UnicodeDecodeError):
             return None
 

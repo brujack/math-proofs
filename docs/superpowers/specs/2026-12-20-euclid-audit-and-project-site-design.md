@@ -173,3 +173,48 @@ Stopped: reviewer recommended stopping in round 2
 - R1 -> `audits/tools.json`'s `leanprover/lean4:v4.36.0` entry has a `lean4lean` pin at commit `23fd0341e823a332ce5df21a1897c8afcbf34471` with `patch` `audits/patches/lean4lean-v4.36.0.patch` and its `patch_sha256`, and no `lean4export` key; the `leanprover/lean4:v4.34.1` entry keeps `audits/patches/lean4lean-dupskip.patch` unchanged — V2 measured lean4lean `23fd0341` (patched and unpatched) segfaulting in `lean_name_eq` under `findOLean`, a use-after-free (R20); the fix is a second hunk, and one patch file per tool pin means the v4.36.0 pin needs its own file, while Beal's recorded input blob must not change.
 - adds R20 [A]: `audits/patches/lean4lean-v4.36.0.patch` holds the dupskip hunk of `lean4lean-dupskip.patch` unchanged plus one `Main.lean` hunk that, before the replay tasks start, calls `findOLean` once for each package root on the search path, so Lean's `oleanRootCacheRef` holds only heap-allocated root names; the patch touches only `Lean4Lean/Replay.lean` and `Main.lean` and applies with `git apply` at `23fd0341` — gdb on `claude` (2026-12-21) put the crash in `lean_name_eq` from `findOLean` in `importModulesCore`: one replay task caches a root `Name` that lives in its compacted olean regions and frees them on return, and a concurrent task's lookup reads freed memory; `lean4lean <prefix>` replays every module under the prefix as parallel tasks, so any C10 run with two or more matching modules can hit it; measured 29 of 50 runs crashing unfixed and 0 of 50 fixed on two-module probes (operator, 2026-12-21: fix locally).
 - V2 -> Before PR A+B merges, on its branch, lean4lean at `23fd0341` patched with `audits/patches/lean4lean-v4.36.0.patch` builds and `make audit FAMILY=euclid CHECKS=C5,C10` passes against the committed Euclid config. — the v4.36.0 pin's patch changed (R1, R20).
+- finding R10 (2026-12-21, reviewer both): NOT-BUILT — The family key, the directories and docs/audits/ are unchanged, but scripts/render_audit_site.py is not in the diff, so nothing makes the rendered labels say 'project'.
+- R10 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+- finding R11 (2026-12-21, reviewer both): NOT-BUILT — I looked for a renderer change or test for a root page with one line per project and no verdict, and found none: render_audit_site.py and its tests are absent from the diff.
+- R11 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+- finding R12 (2026-12-21, reviewer both): NOT-BUILT — Neither the 'No reference export: Mathlib and the exports are unattested.' text nor the 'No independent statement source.' text, nor the type_of% explanation, appears anywhere in the diff.
+- R12 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+- finding R13 (2026-12-21, reviewer both): NOT-BUILT — The diff has no renderer exporter-text change and no renderer test on a v4.36.0 record; the leanexport changes are only in audit_external.py's run commands.
+- R13 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+- finding R16 (2026-12-21, reviewer both): NOT-BUILT — No renderer or site.json change names the C10 lean4lean commit on a project page; the euclid site.json holds no lean4lean commit, and render_audit_site.py is not in the diff.
+- R16 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+
+## Spec alignment (2026-12-21)
+
+- spec: docs/superpowers/specs/2026-12-20-euclid-audit-and-project-site-design.md
+- anchor: cde7e5da055e92a568aee67d671c6fade562a974
+- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R18, R19, R20
+- out of scope: none
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+| R10 | both | NOT-BUILT | The family key, the directories and docs/audits/ are unchanged, but scripts/render_audit_site.py is not in the diff, so nothing makes the rendered labels say 'project'. | - R10 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2 |
+| R11 | both | NOT-BUILT | I looked for a renderer change or test for a root page with one line per project and no verdict, and found none: render_audit_site.py and its tests are absent from the diff. | - R11 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2 |
+| R12 | both | NOT-BUILT | Neither the 'No reference export: Mathlib and the exports are unattested.' text nor the 'No independent statement source.' text, nor the type_of% explanation, appears anywhere in the diff. | - R12 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2 |
+| R13 | both | NOT-BUILT | The diff has no renderer exporter-text change and no renderer test on a v4.36.0 record; the leanexport changes are only in audit_external.py's run commands. | - R13 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2 |
+| R16 | both | NOT-BUILT | No renderer or site.json change names the C10 lean4lean commit on a project page; the euclid site.json holds no lean4lean commit, and render_audit_site.py is not in the diff. | - R16 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2 |
+
+### Reviewed
+
+- R19 reviewed: the count is recorded per comparator as `<comparator name>.module_system_warnings` in C3 `counts`, following C3's existing `<name>.<kind>` key convention; this is the per-comparator key R19 names.
+- R10 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+- R11 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+- R12 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+- R13 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+- R16 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+
+### Verifications
+
+- V1: no evidence recorded
+- V2: make audit FAMILY=euclid CHECKS=C5,C10 on claude at ba1836d (lean4lean 23fd0341 + lean4lean-v4.36.0.patch, sha 9f9826da...): run 20261221T145018Z, tree_clean true, S0 C1 C2 C3 C4 C5 C10 C14 all pass (C10: 2 modules, 3 replays, 0 dupskips); verdict partial is the subset-run verdict. Later commits change only comments and CLAUDE.md prose.
+- V3: no evidence recorded
+- V4: no evidence recorded
+- V5: no evidence recorded
+- V6: no evidence recorded

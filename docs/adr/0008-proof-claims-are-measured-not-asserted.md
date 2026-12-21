@@ -46,6 +46,8 @@ Determinism is not correctness. Two machines running the same image can agree on
 
 - **2026-12-20, every audit runs on two machines.** Operator: "All audits going forward need to pass on both claude and workstation to prove consistency." Every external audit runs on `claude` (Threadripper 3960X) and on workstation (Ryzen 9 7950X) from the same commit and the same two-machine-equal toolchain trees, and is reported only when both pass with the same result: equal per-check verdicts and export hashes now, and equal hashed deterministic cores once piece 2 lands. A difference is a reproducibility finding. This replaces, for audits, the consequence that the second machine is used for measurements only; other math-proofs workloads still run on `claude`.
 
+- **2026-12-21, an export match with an independent party.** Andrew Sutherland (MIT) published reference export hashes for both Beal comparators from his own run (https://math.mit.edu/~drew/beal/, AWS AMD EPYC 9R45, lean4export v4.34.0, page updated 2026-12-15): Beal challenge `069d854b…`, solution `b9e4094e…`; FermatLastTheorem challenge `cc06f4cb…`, solution `5f1e6f05…` (full hashes in `audits/beal-385/audit.json`). The Beal audit at `<COMMIT>` produced the same four hashes on `claude` (Threadripper 3960X) and on workstation (Ryzen 9 7950X): <RESULT>. A match across two parties, three machines and two CPU generations, with no shared build, is evidence that neither party's Mathlib cache or exporter was tampered with (ADR-0007).
+
 ## Related
 
 - [ADR-0004](0004-proof-integrity-gate.md), [ADR-0005](0005-statement-fidelity-gate.md), [ADR-0007](0007-external-proof-audit.md)

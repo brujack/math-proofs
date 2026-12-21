@@ -73,7 +73,7 @@
       "url": "https://github.com/digama0/lean4lean",
       "commit": "23fd0341e823a332ce5df21a1897c8afcbf34471",
       "patch": "audits/patches/lean4lean-v4.36.0.patch",
-      "patch_sha256": "822945b3438c425c3d62e4ecf0aa2ab18f058735d723cb03d6b6c4e1752fe218"
+      "patch_sha256": "9f9826da439f4dd7a06771ac3d37f8aa5950973c2f0747d6f630383c93bfba15"
     },
     "source": {
       "url": "https://github.com/leanprover/lean4",

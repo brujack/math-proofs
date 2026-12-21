@@ -809,7 +809,12 @@ class ReviewedInputTests(unittest.TestCase):
         tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.34.1")
         l4l = tools.lean4lean
         self.assertEqual(l4l.commit, "0048ed71e784ecb5344de3c056cc415e8564f016")
-        assert l4l.patch is not None
+        # Beal's recorded input blob: the v4.34.1 patch must never change.
+        self.assertEqual(l4l.patch, "audits/patches/lean4lean-dupskip.patch")
+        self.assertEqual(
+            l4l.patch_sha256,
+            "c044280d95b9e108ed9c96113a4c99268954b5ed80b9036c1bd765740ab4a474",
+        )
         patch = REPO_ROOT / l4l.patch
         self.assertEqual(
             l4l.patch_sha256, hashlib.sha256(patch.read_bytes()).hexdigest()
@@ -821,20 +826,17 @@ class ReviewedInputTests(unittest.TestCase):
             touched, ["diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean"]
         )
 
-    def test_v4_34_1_pin_keeps_dupskip_patch(self) -> None:
-        tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.34.1")
-        l4l = tools.lean4lean
-        self.assertEqual(l4l.patch, "audits/patches/lean4lean-dupskip.patch")
-        self.assertEqual(
-            l4l.patch_sha256,
-            "c044280d95b9e108ed9c96113a4c99268954b5ed80b9036c1bd765740ab4a474",
-        )
-
     def test_v4_36_0_pin_patch_primes_root_cache(self) -> None:
         tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.36.0")
         l4l = tools.lean4lean
         self.assertEqual(l4l.commit, "23fd0341e823a332ce5df21a1897c8afcbf34471")
         self.assertEqual(l4l.patch, "audits/patches/lean4lean-v4.36.0.patch")
+        # A literal pin: any edit to the patch, Main.lean hunk included, needs a
+        # visible test edit (the sha check below alone follows a re-hash).
+        self.assertEqual(
+            l4l.patch_sha256,
+            "9f9826da439f4dd7a06771ac3d37f8aa5950973c2f0747d6f630383c93bfba15",
+        )
         patch = REPO_ROOT / l4l.patch
         self.assertEqual(
             l4l.patch_sha256, hashlib.sha256(patch.read_bytes()).hexdigest()

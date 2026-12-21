@@ -34,10 +34,10 @@ index b54da43..92fa9b8 100644
          try addDecl d catch e => throw <| IO.userError s!"at {name}: {e.toString}"
        match ci with
 diff --git a/Main.lean b/Main.lean
-index 417e97b..e53a00e 100644
+index 417e97b..1f85747 100644
 --- a/Main.lean
 +++ b/Main.lean
-@@ -132,6 +132,18 @@ unsafe def main (args : List String) : IO UInt32 := do
+@@ -132,6 +132,19 @@ unsafe def main (args : List String) : IO UInt32 := do
        if verbose then IO.println s!"replaying {m} with --fresh"
        n := n + (← replayFromFresh m verbose compare (fuel := fuel))
    else
@@ -46,7 +46,8 @@ index 417e97b..e53a00e 100644
 +    -- regions, and `replayFromImports` frees those regions on return: a concurrent task's
 +    -- cache lookup then reads freed memory (`lean_name_eq` segfault, seen with two module-system
 +    -- targets on v4.36.0). Fill the cache here first with heap-allocated roots for every package
-+    -- on the search path, so no task ever inserts a region-backed name.
++    -- on the search path, so no task inserts a region-backed name. This covers every root of a
++    -- Lake `LEAN_PATH`; a symlinked or nested search-path entry can still miss the cache.
 +    let mut roots : NameSet := {}
 +    for path in (← SearchPath.findAllWithExt sp "olean") do
 +      if let some m := (← searchModuleNameOfFileName path sp) then

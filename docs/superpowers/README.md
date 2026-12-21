@@ -34,7 +34,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-19 | [audit toolchain: dated Ubuntu snapshot](plans/2026-12-19-audit-toolchain-snapshot.md) | [spec](specs/2026-12-17-audit-source-toolchain-design.md) | Done |
 | 2026-12-20 | [Byte-reproducible source toolchains (ADR-0008 piece 1)](plans/2026-12-20-reproducible-source-toolchains.md): amd64 only, disclosed local `readDir` patch, `SOURCE_DATE_EPOCH`, pins from two-machine equal builds | [spec](specs/2026-12-20-reproducible-source-toolchains-design.md) | Done (#33) |
 | 2026-12-20 | [Euclid audit, v4.36.0 audit support and the per-project site](plans/2026-12-20-euclid-audit-and-project-site.md) | [spec](specs/2026-12-20-euclid-audit-and-project-site-design.md) | In progress |
-| 2026-12-21 | v4.36.0 source toolchain builds stage2, checked against the release (plan pending) | [spec](specs/2026-12-21-source-toolchain-stage2-design.md) | Approved |
+| 2026-12-21 | [v4.36.0 source toolchain builds stage2, checked against the release](plans/2026-12-21-source-toolchain-stage2.md) | [spec](specs/2026-12-21-source-toolchain-stage2-design.md) | In progress |
 
 ## Backlog
 

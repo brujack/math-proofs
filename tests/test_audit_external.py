@@ -4660,6 +4660,29 @@ class C3Tests(ExportCase):
         os.environ["FAKE_BUILD_ERR"] += "warning: manifest out of date\n"
         self.fails("manifest out of date")
 
+    def advisory_lines(self) -> str:
+        return "".join(
+            f"warning: ComparatorChallenges/{n}.lean: imports `Mathlib.{n}` from "
+            "package `mathlib`, which is designed for use with the module system; "
+            "consider adding `module` to the start of this file\n"
+            for n in ("A", "A", "B")
+        )
+
+    def test_module_system_warning_fails_below_v4_36_0(self) -> None:
+        os.environ["FAKE_BUILD_ERR"] += self.advisory_lines()
+        self.fails("module system")
+
+    def test_module_system_warnings_are_counted_per_comparator_from_v4_36_0(
+        self,
+    ) -> None:
+        os.environ["FAKE_BUILD_ERR"] += self.advisory_lines()
+        cfg = dataclasses.replace(self.cfg, toolchain="leanprover/lean4:v4.36.0")
+        counts: dict[str, int] = {}
+        audit_external._c3_build(self.ctx(cfg=cfg), audit_external.Evidence(), counts)
+        self.assertEqual(
+            counts, {"A.module_system_warnings": 2, "B.module_system_warnings": 1}
+        )
+
     def test_a_sorry_warning_in_another_file_fails(self) -> None:
         os.environ["FAKE_BUILD_ERR"] += f"Mathlib/X.lean:1:1: warning: {SORRY}\n"
         self.fails("Mathlib/X.lean")
@@ -10368,6 +10391,83 @@ class RootModuleProjectTests(WorkspaceCase):
             with self.subTest(order=[c.name for c in order]):
                 counts = audit_external._warning_counts(order, text)
                 self.assertEqual(counts, {"B": 1, "XB": 2})
+
+    ADVISORY = (
+        "warning: XChallenge.lean: imports `{module}` from package `{package}`, "
+        "which is designed for use with the module system; consider adding "
+        "`module` to the start of this file\n"
+    )
+
+    def advisories(self, *modules: str, package: str = "mathlib") -> str:
+        return "".join(self.ADVISORY.format(module=m, package=package) for m in modules)
+
+    def counted(self, text: str) -> tuple[dict[str, int], dict[str, int]]:
+        advisory: dict[str, int] = {}
+        counts = audit_external._warning_counts(
+            (self.root_cmp,), text, advisory=advisory
+        )
+        return counts, advisory
+
+    def test_module_system_warnings_are_accepted_and_counted(self) -> None:
+        text = (
+            self.advisories(
+                "Mathlib.Data.Nat.Prime.Infinite",
+                "Mathlib.Data.Nat.PrimeFin",
+                "Mathlib.Data.Set.Finite.Basic",
+            )
+            + f"XChallenge.lean:6:8: warning: {SORRY}\n"
+        )
+        counts, advisory = self.counted(text)
+        self.assertEqual((counts, advisory), ({"X": 1}, {"X": 3}))
+
+    def test_module_system_warning_is_refused_without_the_advisory_sink(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "module system"):
+            audit_external._warning_counts(
+                (self.root_cmp,), self.advisories("Mathlib.Data.Nat.PrimeFin")
+            )
+
+    def test_module_system_warning_on_another_file_is_refused(self) -> None:
+        text = self.advisories("Mathlib.Data.Nat.PrimeFin").replace(
+            "XChallenge.lean", "Other.lean"
+        )
+        with self.assertRaisesRegex(audit_external.SetupError, "Other.lean"):
+            self.counted(text)
+
+    def test_module_system_warning_near_misses_are_refused(self) -> None:
+        good = self.advisories("Mathlib.Data.Nat.PrimeFin")
+        for label, text in {
+            "trailing text": good.rstrip("\n") + " now\n",
+            "trailing space": good.rstrip("\n") + " \n",
+            "other advice": good.replace("consider adding", "consider removing"),
+            "empty module": good.replace("`Mathlib.Data.Nat.PrimeFin`", "``"),
+            "undotted gap": good.replace("Mathlib.Data", "Mathlib..Data"),
+            "module with space": good.replace("Nat.PrimeFin", "Nat PrimeFin"),
+            "empty package": good.replace("`mathlib`", "``"),
+        }.items():
+            with (
+                self.subTest(label=label),
+                self.assertRaises(audit_external.SetupError),
+            ):
+                self.counted(text)
+
+    def test_unrelated_warning_is_still_refused_with_the_sink(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "unused variable"):
+            self.counted("XChallenge.lean:9:0: warning: unused variable\n")
+
+    def test_module_system_toolchain_starts_at_v4_36_0(self) -> None:
+        for toolchain, expected in {
+            "leanprover/lean4:v4.34.1": False,
+            "leanprover/lean4:v4.35.0": False,
+            "leanprover/lean4:v4.36.0": True,
+            "leanprover/lean4:v4.37.2": True,
+            "leanprover/lean4:v5.0.0": True,
+        }.items():
+            with self.subTest(toolchain=toolchain):
+                self.assertIs(
+                    audit_external._module_system_toolchain(toolchain), expected
+                )
+        with self.assertRaises(audit_external.ConfigError):
+            audit_external._module_system_toolchain("leanprover/lean4:v4.36.0-rc1")
 
     def test_judge_entries_read_the_mapped_pristine_path(self) -> None:
         source = audit_external.audit_sources.StatementSource(

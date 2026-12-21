@@ -508,13 +508,14 @@ def _load_tool(raw: Any, name: str, where: str) -> Tool:
 
 
 CORE_EXPORTER_FROM = (4, 35, 0)
+MODULE_SYSTEM_ADVISORY_FROM = (4, 36, 0)
 TOOLCHAIN_VERSION = re.compile(
     r"leanprover/lean4:v([0-9]+)\.([0-9]+)\.([0-9]+)(-rc[0-9]+)?", re.ASCII
 )
 
 
-def _core_exporter(toolchain: str) -> bool:
-    """True when Lean core ships `leanexport` (v4.35.0 and later)."""
+def _release_version(toolchain: str) -> tuple[int, int, int]:
+    """The (major, minor, patch) of a release toolchain; anything else is a ConfigError."""
     found = TOOLCHAIN_VERSION.fullmatch(toolchain)
     if found is None:
         raise ConfigError(
@@ -524,7 +525,18 @@ def _core_exporter(toolchain: str) -> bool:
         raise ConfigError(
             f"{toolchain}: audits pin release toolchains only; an -rc toolchain is refused"
         )
-    return tuple(int(part) for part in found.groups()[:3]) >= CORE_EXPORTER_FROM
+    major, minor, patch = (int(part) for part in found.groups()[:3])
+    return major, minor, patch
+
+
+def _core_exporter(toolchain: str) -> bool:
+    """True when Lean core ships `leanexport` (v4.35.0 and later)."""
+    return _release_version(toolchain) >= CORE_EXPORTER_FROM
+
+
+def _module_system_toolchain(toolchain: str) -> bool:
+    """True when C3 accepts Lake's module-system advisory on a challenge (R19, v4.36.0+)."""
+    return _release_version(toolchain) >= MODULE_SYSTEM_ADVISORY_FROM
 
 
 def load_tools(path: Path, toolchain: str) -> ToolPins:
@@ -2169,6 +2181,15 @@ RECORD_KIND = re.compile(rb'\{"([A-Za-z_]+)"')
 SORRY_WARNING = "declaration uses `sorry`"
 LEAN_WARNING = re.compile(r"(?P<file>[^\s:][^:]*):\d+:\d+: warning: (?P<msg>.*)")
 LAKE_WARNING = re.compile(r"warning: (?:(?P<file>[^\s:][^:]*):\d+:\d+: )?(?P<msg>.*)")
+# R19: Lake's advisory carries no `:line:col:`; only the module and package vary.
+MODULE_SYSTEM_ADVISORY = re.compile(
+    r"warning: (?P<file>[^\s:][^:]*): imports "
+    r"`(?P<module>[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)` "
+    r"from package `(?P<package>[A-Za-z0-9_.-]+)`, "
+    r"which is designed for use with the module system; "
+    r"consider adding `module` to the start of this file",
+    re.ASCII,
+)
 AXIOMS_LISTED = re.compile(r"'(?P<name>.+)' depends on axioms: \[(?P<axioms>.+)\]")
 AXIOMS_NONE = re.compile(r"'(?P<name>.+)' does not depend on any axioms")
 MAX_LINE = 64 * 1024 * 1024
@@ -2778,22 +2799,47 @@ def _run_check(
     return result
 
 
-def _warning_counts(cmps: tuple[Comparator, ...], text: str) -> dict[str, int]:
-    """Count the `sorry` warnings per comparator; any other warning is a SetupError."""
+def _challenge_owner(
+    cmps: tuple[Comparator, ...], file: str | None
+) -> list[Comparator]:
+    """The comparators whose mapped pristine challenge path is `file`."""
+    rel = (file or "").removeprefix("./").removeprefix("/w/pristine/")
+    return [c for c in cmps if rel == _pristine_challenge_rel(c)]
+
+
+def _warning_counts(
+    cmps: tuple[Comparator, ...],
+    text: str,
+    advisory: dict[str, int] | None = None,
+) -> dict[str, int]:
+    """Count the `sorry` warnings per comparator; any other warning is a SetupError.
+
+    With an `advisory` sink (R19, v4.36.0 and later) Lake's module-system advisory on a
+    comparator's challenge is also accepted, and counted into the sink per comparator.
+    """
     counts = dict.fromkeys((c.name for c in cmps), 0)
+    if advisory is not None:
+        advisory.update(dict.fromkeys(counts, 0))
     for line in text.splitlines():
+        note = MODULE_SYSTEM_ADVISORY.fullmatch(line)
+        if note is not None and advisory is not None:
+            owner = _challenge_owner(cmps, note["file"])
+            if len(owner) != 1:
+                raise SetupError(f"build warning: {line.strip()[:200]}")
+            advisory[owner[0].name] += 1
+            continue
         match = LEAN_WARNING.fullmatch(line) or LAKE_WARNING.fullmatch(line)
         if match is None:
             continue
-        file = (match["file"] or "").removeprefix("./").removeprefix("/w/pristine/")
-        owner = [c for c in cmps if file == _pristine_challenge_rel(c)]
+        owner = _challenge_owner(cmps, match["file"])
         if match["msg"] != SORRY_WARNING or len(owner) != 1:
             raise SetupError(f"build warning: {line.strip()[:200]}")
         counts[owner[0].name] += 1
     return counts
 
 
-def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
+def _c3_build(ctx: Ctx, evidence: Evidence, counts: dict[str, int]) -> None:
+    """Build the challenge modules; fail on any warning but the expected ones (R11, R19)."""
     cmps = ctx.cfg.comparators
     modules = [c.challenge_module for c in cmps if c.challenge_module]
     if len(modules) != len(cmps):
@@ -2805,13 +2851,18 @@ def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
     if proc.truncated_bytes:
         raise ToolError("c3build: build output truncated, warnings cannot be judged")
     _require_exit_zero(proc, "challenge build")
-    counts = _warning_counts(cmps, proc.out + "\n" + proc.err)
+    advisory: dict[str, int] | None = (
+        {} if _module_system_toolchain(_toolchain(ctx.cfg)) else None
+    )
+    sorries = _warning_counts(cmps, proc.out + "\n" + proc.err, advisory)
     for cmp in cmps:
-        if counts[cmp.name] != len(cmp.theorem_names):
+        if sorries[cmp.name] != len(cmp.theorem_names):
             raise SetupError(
-                f"{cmp.name}: {counts[cmp.name]} `sorry` warnings, "
+                f"{cmp.name}: {sorries[cmp.name]} `sorry` warnings, "
                 f"expected {len(cmp.theorem_names)}"
             )
+    for name, number in (advisory or {}).items():
+        counts[f"{name}.module_system_warnings"] = number
 
 
 def _target_names(ctx: Ctx, cmp: Comparator) -> list[str]:
@@ -2972,7 +3023,7 @@ def _attestation_notes(cmps: tuple[Comparator, ...], verdicts: list[str]) -> str
 
 def _c3_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     """Build, then export each comparator; return the per-comparator attestations."""
-    _c3_build(ctx, evidence)
+    _c3_build(ctx, evidence, counts)
     verdicts = [
         _c3_export(ctx, cmp, index, (counts, evidence))
         for index, cmp in enumerate(ctx.cfg.comparators)

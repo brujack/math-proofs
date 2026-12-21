@@ -38,6 +38,7 @@
     "exists_prime_gt_zero_instance",
     "exists_prime_gt_seven_instance",
     "strict_implies_mathlib_form",
+    "mathlib_form_implies_strict",
     "infinite_primes_unfold",
     "primes_nonempty",
     "mathlib_form_type",

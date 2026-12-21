@@ -19,10 +19,17 @@ theorem exists_prime_gt_seven_instance : ∃ p : ℕ, 7 < p ∧ Nat.Prime p :=
 
 -- The strict form implies Mathlib's non-strict form, so the headline is not weaker.
 theorem strict_implies_mathlib_form
-    (h : ∀ n : ℕ, ∃ p, n < p ∧ Nat.Prime p) : ∀ n : ℕ, ∃ p, n ≤ p ∧ Nat.Prime p := by
+    (h : ∀ n : ℕ, ∃ p, n < p ∧ Nat.Prime p) : type_of% @Nat.exists_infinite_primes := by
   intro n
   obtain ⟨p, hp, hpp⟩ := h n
   exact ⟨p, hp.le, hpp⟩
+
+-- Mathlib's non-strict form at n + 1 gives the strict form, so the two are equivalent.
+theorem mathlib_form_implies_strict
+    (h : type_of% @Nat.exists_infinite_primes) : ∀ n : ℕ, ∃ p, n < p ∧ Nat.Prime p := by
+  intro n
+  obtain ⟨p, hp, hpp⟩ := h (n + 1)
+  exact ⟨p, hp, hpp⟩
 
 -- The infinite-primes statement has the hand-written type: the set of primes is infinite.
 theorem infinite_primes_unfold :
@@ -47,6 +54,7 @@ theorem infinite_primes_mathlib_form_type :
 #print axioms exists_prime_gt_zero_instance
 #print axioms exists_prime_gt_seven_instance
 #print axioms strict_implies_mathlib_form
+#print axioms mathlib_form_implies_strict
 #print axioms infinite_primes_unfold
 #print axioms primes_nonempty
 #print axioms mathlib_form_type

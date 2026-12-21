@@ -30,7 +30,7 @@ Each project has its own page with the theorem, its statement in mathematics and
 
 ## Audits
 
-An audit takes someone else's published Lean proof, pinned to one commit, and re-checks it from scratch with `make audit`. The audit:
+An audit takes a published Lean proof, pinned to one commit, and re-checks it from scratch with `make audit`. The audit:
 
 - runs every step in a bubblewrap sandbox with no network;
 - builds the proof with the toolchain it names;

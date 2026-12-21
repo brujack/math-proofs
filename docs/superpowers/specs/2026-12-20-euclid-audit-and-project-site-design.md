@@ -1,7 +1,8 @@
 # Euclid Audit, v4.36.0 Audit Support and the Per-Project Site — Design
 
 **Date:** 2026-12-20
-**Status:** Draft
+**Status:** Approved
+- **Approved:** 2026-12-21, operator: "Spec approved"
 **Decision record:** ADR-0008 (proof claims are measured, not asserted)
 **Builds on:** `docs/superpowers/specs/2026-12-17-audit-source-toolchain-design.md`, `docs/superpowers/specs/2026-12-19-audit-site-verification-note-design.md`, `docs/superpowers/specs/2026-12-20-reproducible-source-toolchains-design.md`
 **Backlog row:** P2 "audit site per project, euclid and fib audits"
@@ -156,10 +157,10 @@ Report: [round2.md](2026-12-20-euclid-audit-and-project-site-design.external-rev
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F2.1 | Fixed | A7 names one pristine-path mapping from `challenge_module` used by C1, C3's `_warning_counts` and C14's `_judge_entries` and `_coverage_failures`, with `src/` reads keeping `challenge`; R8's fixture has a challenge source path that differs from its module path | unjudged | |
-| F2.2 | Fixed | A7 and R8 now say Beal's challenge copies land at the same paths and build the same modules, and A7 states its generated pristine lakefile text changes; V1 remains the hash proof | unjudged | |
-| F2.3 | Fixed | A7 and R8: `_config_rules` refuses an `audit.json` `challenge_module` or `solution_module` that differs from the pinned `comparator.json` | unjudged | |
-| F2.4 | Fixed | A7 and R8: the loader refuses a `challenge_module` colliding with a tool-written pristine file (`Sanity`, `lakefile`, `AuditAxioms`) | unjudged | |
-| F2.5 | Fixed | A2: `ToolPins.lean4export` becomes optional and every reader, `_input_paths` included, handles its absence | unjudged | |
+| F2.1 | Fixed | A7 names one pristine-path mapping from `challenge_module` used by C1, C3's `_warning_counts` and C14's `_judge_entries` and `_coverage_failures`, with `src/` reads keeping `challenge`; R8's fixture has a challenge source path that differs from its module path | unjudged | operator: "Spec approved" (2026-12-21) |
+| F2.2 | Fixed | A7 and R8 now say Beal's challenge copies land at the same paths and build the same modules, and A7 states its generated pristine lakefile text changes; V1 remains the hash proof | unjudged | operator: "Spec approved" (2026-12-21) |
+| F2.3 | Fixed | A7 and R8: `_config_rules` refuses an `audit.json` `challenge_module` or `solution_module` that differs from the pinned `comparator.json` | unjudged | operator: "Spec approved" (2026-12-21) |
+| F2.4 | Fixed | A7 and R8: the loader refuses a `challenge_module` colliding with a tool-written pristine file (`Sanity`, `lakefile`, `AuditAxioms`) | unjudged | operator: "Spec approved" (2026-12-21) |
+| F2.5 | Fixed | A2: `ToolPins.lean4export` becomes optional and every reader, `_input_paths` included, handles its absence | unjudged | operator: "Spec approved" (2026-12-21) |
 
 Stopped: reviewer recommended stopping in round 2

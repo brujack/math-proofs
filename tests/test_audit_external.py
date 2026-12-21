@@ -460,7 +460,23 @@ class HardeningTests(ConfigCase):
         self.assertIn("ComparatorChallenges.Beal", reject(self, data))
 
     def test_dependency_namespace_challenge_module_is_refused(self) -> None:
-        for head in ("Mathlib", "Init", "Lean", "Std", "Lake"):
+        for head in (
+            "Mathlib",
+            "Init",
+            "Lean",
+            "Std",
+            "Lake",
+            "Archive",
+            "Counterexamples",
+            "Batteries",
+            "Aesop",
+            "Qq",
+            "ProofWidgets",
+            "Plausible",
+            "ImportGraph",
+            "LeanSearchClient",
+            "Cli",
+        ):
             with self.subTest(head=head):
                 data = full_config()
                 data["comparators"][0]["challenge_module"] = f"{head}.Foo"

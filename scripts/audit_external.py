@@ -290,7 +290,23 @@ PRISTINE_TOOL_FILES = (
     "lake-manifest.json",
     "Sanity.lean",
 )
-DEPENDENCY_NAMESPACES = ("Mathlib", "Init", "Lean", "Std", "Lake")
+DEPENDENCY_NAMESPACES = (
+    "Mathlib",
+    "Init",
+    "Lean",
+    "Std",
+    "Lake",
+    "Archive",
+    "Counterexamples",
+    "Batteries",
+    "Aesop",
+    "Qq",
+    "ProofWidgets",
+    "Plausible",
+    "ImportGraph",
+    "LeanSearchClient",
+    "Cli",
+)
 
 
 def _load_comparator(

@@ -18,6 +18,10 @@
   },
   "references": [
     {
+      "title": "A. V. Sutherland, Beal's conjecture and Fermat's Last Theorem: verification status (independent check suite and the reference export hashes this audit compares against, December 2026)",
+      "url": "https://math.mit.edu/~drew/beal/"
+    },
+    {
       "title": "Beal Prize, American Mathematical Society",
       "url": "https://www.ams.org/prizes-awards/paview.cgi?parent_id=41"
     },

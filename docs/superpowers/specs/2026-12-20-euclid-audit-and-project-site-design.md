@@ -183,6 +183,7 @@ Stopped: reviewer recommended stopping in round 2
 - R13 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
 - finding R16 (2026-12-21, reviewer both): NOT-BUILT — No renderer or site.json change names the C10 lean4lean commit on a project page; the euclid site.json holds no lean4lean commit, and render_audit_site.py is not in the diff.
 - R16 reviewed: [C] site requirement built by PR 2 (plan Task 7, scripts/render_audit_site.py); this branch is PR 1 (Tasks 1-6, 8-10), and no Euclid record exists to render until V3 after PR 2
+- N5 -> No agent runs `make audit-site` unless the operator instructs that run. — operator 2026-12-21: the agent published the site twice on the operator's instruction, after #34 and #35, and the operator amended N5 rather than record exceptions.
 
 ## Spec alignment (2026-12-21)
 

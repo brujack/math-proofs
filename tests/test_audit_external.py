@@ -887,7 +887,13 @@ class LoadToolsTests(unittest.TestCase):
         for toolchain, want in cases.items():
             with self.subTest(toolchain=toolchain):
                 self.assertIs(audit_external._core_exporter(toolchain), want)
-        for bad in ("tc", "leanprover/lean4:v4.35", "leanprover/lean4:nightly"):
+        for bad in (
+            "tc",
+            "leanprover/lean4:v4.35",
+            "leanprover/lean4:nightly",
+            "leanprover/lean4:v4.35.0\n",
+            "leanprover/lean4:v\u0664.35.0",
+        ):
             with self.subTest(bad=bad), self.assertRaises(audit_external.ConfigError):
                 audit_external._core_exporter(bad)
 
@@ -901,6 +907,66 @@ class LoadToolsTests(unittest.TestCase):
             got = audit_external._input_paths(ctx, "audits/f/audit.json")
         self.assertIn("audits/patches/p.patch", got)
         self.assertEqual(got.count("audits/patches/p.patch"), 1)
+
+    def test_rc_toolchains_are_refused(self) -> None:
+        for rc in ("leanprover/lean4:v4.35.0-rc1", "leanprover/lean4:v4.34.0-rc2"):
+            with (
+                self.subTest(rc=rc),
+                self.assertRaises(audit_external.ConfigError) as ctx,
+            ):
+                audit_external._core_exporter(rc)
+            self.assertEqual(
+                str(ctx.exception),
+                f"{rc}: audits pin release toolchains only; "
+                "an -rc toolchain is refused",
+            )
+
+    def test_tools_record_has_only_lean4lean_without_an_exporter_pin(self) -> None:
+        pins = self.load_core(self.core_entry())
+        ctx = types.SimpleNamespace(pins=pins, tools={})
+        record = audit_external._tools_record(ctx)
+        self.assertEqual([r["name"] for r in record], ["lean4lean"])
+        self.assertEqual(record[0]["commit"], "b" * 40)
+
+    def test_tools_record_from_the_committed_v4_36_0_pins(self) -> None:
+        pins = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.36.0")
+        record = audit_external._tools_record(
+            types.SimpleNamespace(pins=pins, tools={})
+        )
+        self.assertEqual(len(record), 1)
+        self.assertEqual(record[0]["name"], "lean4lean")
+        self.assertEqual(
+            record[0]["commit"], "23fd0341e823a332ce5df21a1897c8afcbf34471"
+        )
+
+    def test_build_tools_builds_only_the_pinned_tools(self) -> None:
+        built: list[str] = []
+
+        def stub(_ctx: object, name: str) -> Path:
+            built.append(name)
+            return Path(name)
+
+        core = types.SimpleNamespace(pins=self.load_core(self.core_entry()))
+        with mock.patch.object(audit_external, "build_tool", stub):
+            audit_external._build_tools(core)
+        self.assertEqual(built, ["lean4lean"])
+        built.clear()
+        pre = types.SimpleNamespace(pins=self.load(self.entry()))
+        with mock.patch.object(audit_external, "build_tool", stub):
+            audit_external._build_tools(pre)
+        self.assertEqual(built, ["lean4export", "lean4lean"])
+
+    def test_input_paths_for_a_pre_core_config_list_both_patches(self) -> None:
+        entry = self.entry()
+        entry["lean4export"]["patch"] = "audits/patches/e.patch"
+        entry["lean4export"]["patch_sha256"] = H1
+        pins = self.load(entry)
+        cfg = types.SimpleNamespace(sanity=None, comparators=())
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = types.SimpleNamespace(cfg=cfg, pins=pins, repo_root=Path(tmp))
+            got = audit_external._input_paths(ctx, "audits/f/audit.json")
+        self.assertIn("audits/patches/e.patch", got)
+        self.assertIn("audits/patches/p.patch", got)
 
     def test_tool_pin_refuses_an_absent_lean4export(self) -> None:
         pins = self.load_core(self.core_entry())

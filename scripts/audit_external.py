@@ -443,17 +443,23 @@ def _load_tool(raw: Any, name: str, where: str) -> Tool:
 
 
 CORE_EXPORTER_FROM = (4, 35, 0)
-TOOLCHAIN_VERSION = re.compile(r"^leanprover/lean4:v(\d+)\.(\d+)\.(\d+)$")
+TOOLCHAIN_VERSION = re.compile(
+    r"leanprover/lean4:v([0-9]+)\.([0-9]+)\.([0-9]+)(-rc[0-9]+)?", re.ASCII
+)
 
 
 def _core_exporter(toolchain: str) -> bool:
     """True when Lean core ships `leanexport` (v4.35.0 and later)."""
-    found = TOOLCHAIN_VERSION.match(toolchain)
+    found = TOOLCHAIN_VERSION.fullmatch(toolchain)
     if found is None:
         raise ConfigError(
             f"toolchain {toolchain!r}: not leanprover/lean4:vMAJOR.MINOR.PATCH"
         )
-    return tuple(int(part) for part in found.groups()) >= CORE_EXPORTER_FROM
+    if found.group(4) is not None:
+        raise ConfigError(
+            f"{toolchain}: audits pin release toolchains only; an -rc toolchain is refused"
+        )
+    return tuple(int(part) for part in found.groups()[:3]) >= CORE_EXPORTER_FROM
 
 
 def load_tools(path: Path, toolchain: str) -> ToolPins:

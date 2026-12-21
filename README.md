@@ -30,7 +30,7 @@ Each project has its own page with the theorem, its statement in mathematics and
 
 ## Audits
 
-An audit takes someone else's published Lean proof, pinned to one commit, and re-checks it from scratch with `make audit`. The audit:
+An audit takes a published Lean proof, pinned to one commit, and re-checks it from scratch with `make audit`. The audit:
 
 - runs every step in a bubblewrap sandbox with no network;
 - builds the proof with the toolchain it names;
@@ -43,6 +43,7 @@ The audited code chooses no text in the published record ([ADR-0007](docs/adr/00
 | Audit | Proof | Verdict |
 |---|---|---|
 | [beal-385](https://brujack.github.io/math-proofs/beal-385/) | [openai/math](https://github.com/openai/math) at `d8a83e95`: Beal's conjecture and Fermat's Last Theorem | pass, 17 of 17 checks on two machines (2026-12-21) |
+| [euclid](https://brujack.github.io/math-proofs/euclid/) | [euclid](euclid/) at `e3abfc67`: Euclid's theorem, there are infinitely many primes | not yet recorded |
 
 Each audit's page on the site is its verification note: what was proved and by whom, the statement in plain words, what each check established and what it did not, the trust base, references, and how to reproduce the run.
 

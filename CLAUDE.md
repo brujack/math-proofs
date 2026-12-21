@@ -26,7 +26,7 @@ scripts/worker_client.py  the worker's client (health, check, prove, selftest)
 scripts/verify_prove_journal.py  checks prove evidence against the worker's journal (spec 2026-12-11-fib-qwen4)
 scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (make lint-workflows)
 audits/                reviewed inputs of external proof audits: <family>/audit.json, Sanity.lean and the targets files; tools.json and patches/; <family>/site.json is the renderer-only text of the audit site's verification note (not an audit input)
-scripts/audit_external.py  the external-proof audit tool (make audit; C15 to C17 re-check with the source-built kernels from `make audit-toolchain`, and report `error` without both trees); scripts/render_audit_site.py renders and publishes the audit site (make audit-site)
+scripts/audit_external.py  the external-proof audit tool (make audit; C15 to C17 re-check with the source-built kernels from `make audit-toolchain`, and report `error` without the audit's source trees: the audited toolchain's and v4.36.0's, one tree when they coincide); scripts/render_audit_site.py renders and publishes the audit site (make audit-site)
 scripts/audit_sources.py  C14's pure statement-source rules (block cut, comparison, source validation), stdlib only
 scripts/audit_toolchain.py  the source-toolchain builder's pins, manifest and tree check (stdlib, no first-party import); scripts/audit_toolchain_cli.py runs the build (make audit-toolchain), the only caller of docker; scripts/audit_toolchain_inner.py runs inside the container; audits/toolchain/Dockerfile is the pinned image
 scripts/templates/     project.yml, the per-project workflow template

@@ -668,9 +668,6 @@ class PinsAndRecordTests(unittest.TestCase):
         pins = audit_toolchain.load_source_pins(TOOLS_JSON, audit_toolchain.V433)
         self.assertIsNone(pins.manifest_sha256)
 
-    def test_source_toolchains_constant(self) -> None:
-        self.assertEqual(audit_external.SOURCE_TOOLCHAINS, (V434, V436))
-
     def test_results_json_records_source_toolchains(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
@@ -716,6 +713,124 @@ class PinsAndRecordTests(unittest.TestCase):
             (tree / "MANIFEST.json").write_text(json.dumps(copy.deepcopy(doc)), "utf-8")
             manifest = audit_toolchain.read_manifest(tree)
             self.assertEqual(manifest.commits, {"lean": "1" * 40})
+
+
+class SourceRoleTests(AttestCase):
+    """Source toolchains are the audited and comparator toolchains, attested by role."""
+
+    def cfg_for(self, toolchain: str) -> Any:
+        return dataclasses.replace(self.ctx.cfg, toolchain=toolchain)
+
+    def test_source_toolchains_are_audited_then_comparator_deduplicated(self) -> None:
+        self.assertEqual(audit_external.COMPARATOR_SOURCE, V436)
+        self.assertEqual(
+            audit_external.source_toolchains(self.cfg_for(V434)), (V434, V436)
+        )
+        self.assertEqual(audit_external.source_toolchains(self.cfg_for(V436)), (V436,))
+
+    def test_source_toolchains_refuse_a_config_without_a_toolchain(self) -> None:
+        cfg = dataclasses.replace(self.ctx.cfg, toolchain=None)
+        with self.assertRaises(audit_external.SetupError):
+            audit_external.source_toolchains(cfg)
+
+    def test_ldd_runs_of_a_v4_34_1_config_are_unchanged(self) -> None:
+        n434, n436 = self.name(V434), self.name(V436)
+        expected: list[tuple[str, str, list[str], str]] = []
+        for cwd in ("/w/pristine", "/w/sol"):
+            for rel in BINARIES[V434]:
+                binary = f"/src-tc/{n434}/{rel}"
+                lake = f"/src-tc/{n434}/bin/lake"
+                cmd = [lake, "-f", "lakefile.toml", "env", LOADER, "--list", binary]
+                expected.append((V434, binary, cmd, cwd))
+        for rel in BINARIES[V436]:
+            binary = f"/src-tc/{n436}/{rel}"
+            cmd = [f"/src-tc/{n436}/bin/lake", "env", LOADER, "--list", binary]
+            expected.append((V436, binary, cmd, "/w/cmp-source"))
+        self.assertEqual(audit_external._ldd_runs(self.ctx), expected)
+
+    def test_ldd_runs_of_a_v4_36_0_config_trace_one_tree_in_both_shapes(self) -> None:
+        self.ctx.cfg = self.cfg_for(V436)
+        n436 = self.name(V436)
+        lake = f"/src-tc/{n436}/bin/lake"
+        audited = ("bin/lake", "bin/lean", "bin/leanchecker", "bin/leanexport")
+        expected: list[tuple[str, str, list[str], str]] = []
+        for cwd in ("/w/pristine", "/w/sol"):
+            for rel in audited:
+                binary = f"/src-tc/{n436}/{rel}"
+                cmd = [lake, "-f", "lakefile.toml", "env", LOADER, "--list", binary]
+                expected.append((V436, binary, cmd, cwd))
+        for rel in BINARIES[V436]:
+            binary = f"/src-tc/{n436}/{rel}"
+            cmd = [lake, "env", LOADER, "--list", binary]
+            expected.append((V436, binary, cmd, "/w/cmp-source"))
+        self.assertEqual(audit_external._ldd_runs(self.ctx), expected)
+
+    def test_audited_role_binaries_follow_the_core_exporter(self) -> None:
+        self.assertEqual(audit_external.audited_role_binaries(V434), BINARIES[V434][:4])
+        self.assertEqual(
+            audit_external.audited_role_binaries(V436),
+            ("bin/lake", "bin/lean", "bin/leanchecker", "bin/leanexport"),
+        )
+        self.assertEqual(audit_external.COMPARATOR_ROLE_BINARIES, BINARIES[V436])
+
+    def test_source_set_is_the_one_dedup_rule(self) -> None:
+        self.assertEqual(audit_external._source_set(V434), (V434, V436))
+        self.assertEqual(audit_external._source_set(V436), (V436,))
+
+    def attested(self, toolchain: str) -> None:
+        self.ctx.cfg = self.cfg_for(toolchain)
+        self.assertIsNone(audit_external.attest_sources(self.ctx))
+
+    def test_role_binary_resolves_a_binary_of_the_trees_roles(self) -> None:
+        self.attested(V434)
+        n434, n436 = self.name(V434), self.name(V436)
+        got = audit_external._role_binary
+        self.assertEqual(
+            got(self.ctx, V434, "bin/leanchecker"), f"/src-tc/{n434}/bin/leanchecker"
+        )
+        self.assertEqual(
+            got(self.ctx, V434, "lean4export/lean4export"),
+            f"/src-tc/{n434}/lean4export/lean4export",
+        )
+        self.assertEqual(
+            got(self.ctx, V436, "bin/con-ron"), f"/src-tc/{n436}/bin/con-ron"
+        )
+
+    def test_role_binary_refuses_a_binary_outside_the_trees_roles(self) -> None:
+        self.attested(V434)
+        for toolchain, rel in (
+            (V434, "bin/leanchecker-paranoid"),
+            (V434, "bin/leanexport"),
+            (V436, "bin/leanchecker"),
+            (V436, "lean4export/lean4export"),
+        ):
+            with self.assertRaisesRegex(
+                audit_external.ToolError, f"{toolchain}.*{rel}"
+            ):
+                audit_external._role_binary(self.ctx, toolchain, rel)
+
+    def test_role_binary_refuses_the_old_exporter_in_a_v4_36_0_audit(self) -> None:
+        self.attested(V436)
+        with self.assertRaisesRegex(
+            audit_external.ToolError, "lean4export/lean4export"
+        ):
+            audit_external._role_binary(self.ctx, V436, "lean4export/lean4export")
+
+    def test_role_binary_refuses_a_toolchain_outside_the_source_set(self) -> None:
+        self.attested(V436)
+        with self.assertRaisesRegex(audit_external.ToolError, V434):
+            audit_external._role_binary(self.ctx, V434, "bin/lake")
+
+    def test_a_v4_36_0_audit_attests_one_tree(self) -> None:
+        self.ctx.cfg = self.cfg_for(V436)
+        self.assertIsNone(audit_external.attest_sources(self.ctx))
+        self.assertEqual(set(self.ctx.source_roots), {V436})
+        self.assertEqual(self.ctx.source_manifests, {V436: self.digests[V436]})
+        names = {name for _, sb, _ in self.ldd_calls for _, name in sb.src_trees}
+        self.assertEqual(names, {self.name(V436)})
+        self.assertEqual(
+            audit_external._attested_root(self.ctx), f"/src-tc/{self.name(V436)}"
+        )
 
 
 class SourceCheckCase(AttestCase):
@@ -899,10 +1014,8 @@ class C15Tests(SourceCheckCase):
         self.with_toolchain("leanprover/lean4:v4.33.0")
         result = self.run_c15()
         self.assertEqual(result.status, "error")
-        self.assertIn(
-            "audited toolchain leanprover/lean4:v4.33.0 has no attested source tree",
-            result.reason,
-        )
+        self.assertIn("source toolchain leanprover/lean4:v4.33.0", result.reason)
+        self.assertIn("make audit-toolchain", result.reason)
         self.assertEqual(self.calls, [])
 
     def test_no_release_binary_is_reachable(self) -> None:
@@ -1067,11 +1180,23 @@ class C16Tests(SourceCheckCase):
         self.assertEqual((result.status, self.calls), ("fail", []))
         self.assertEqual(self.gate.call_count, 1)
 
+    def test_a_v4_36_0_audit_exports_with_the_source_trees_leanexport(self) -> None:
+        self.with_toolchain(V436)
+        result = self.run_c16()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        root = f"/src-tc/{self.name(V436)}"
+        self.assertEqual(len(self.calls), 4)
+        for cmd, _, _ in self.calls:
+            self.assertEqual(cmd[5:8], [f"{root}/bin/lake", "-f", "lakefile.toml"])
+            self.assertEqual(cmd[8:10], ["env", f"{root}/bin/leanexport"])
+            self.assertNotIn("lean4export", " ".join(cmd))
+
     def test_an_audited_toolchain_with_no_source_tree_is_an_error(self) -> None:
-        self.with_toolchain("leanprover/lean4:v4.36.0")
+        self.with_toolchain("leanprover/lean4:v4.33.0")
         result = self.run_c16()
         self.assertEqual(result.status, "error")
-        self.assertIn("has no attested source tree", result.reason)
+        self.assertIn("source toolchain leanprover/lean4:v4.33.0", result.reason)
+        self.assertIn("make audit-toolchain", result.reason)
         self.assertEqual(self.calls, [])
 
     def test_no_release_binary_is_reachable(self) -> None:
@@ -1084,8 +1209,91 @@ class C16Tests(SourceCheckCase):
             "lean4export": self.cache / "audit-tools" / "t" / "lean4export"
         }
         cmd = audit_external._export_cmd(self.ctx, cmp, "M", "/w/o")
-        self.assertEqual(cmd[5:8], ["lake", "-f", "lakefile.toml"])
-        self.assertEqual(cmd[8:10], ["env", "/tools/t/lean4export"])
+        self.assertEqual(
+            cmd,
+            [
+                "/bin/sh",
+                "-c",
+                audit_external.EXPORT_SCRIPT,
+                "sh",
+                "/w/o",
+                "lake",
+                "-f",
+                "lakefile.toml",
+                "env",
+                "/tools/t/lean4export",
+                "M",
+                "--",
+                *self.targets[cmp.name],
+            ],
+        )
+
+    def test_a_v4_36_0_release_export_runs_the_release_toolchains_leanexport(
+        self,
+    ) -> None:
+        self.with_toolchain(V436)
+        cmp = self.ctx.cfg.comparators[0]
+        self.ctx.tools = {}
+        cmd = audit_external._export_cmd(self.ctx, cmp, "M", "/w/o")
+        self.assertEqual(
+            cmd,
+            [
+                "/bin/sh",
+                "-c",
+                audit_external.EXPORT_SCRIPT,
+                "sh",
+                "/w/o",
+                "lake",
+                "-f",
+                "lakefile.toml",
+                "env",
+                "/home/audit/.elan/toolchains/leanprover--lean4---v4.36.0/bin/leanexport",
+                "M",
+                "--",
+                *self.targets[cmp.name],
+            ],
+        )
+
+    def test_the_exit_label_names_the_exporter_actually_run(self) -> None:
+        proc = audit_external.Proc(
+            rc=1, out="", err="boom", peak_rss_kb=None, timed_out=False, signal=None
+        )
+        cmp = self.ctx.cfg.comparators[0]
+        step = audit_external.Step("x", (), 10.0)
+        for toolchain, label in ((V434, "lean4export"), (V436, "leanexport")):
+            self.with_toolchain(toolchain)
+            for source, prefix in ((False, ""), (True, "source ")):
+                job = audit_external.ExportJob(
+                    "challenge", "M", "pristine", step, source=source
+                )
+                with (
+                    mock.patch.object(audit_external, "_run_step", return_value=proc),
+                    mock.patch.object(
+                        audit_external,
+                        "_export_plan",
+                        return_value=("exports/x", ["x"], None),
+                    ),
+                    self.assertRaises(audit_external.SetupError) as raised,
+                ):
+                    audit_external._export_file(
+                        self.ctx, cmp, job, audit_external.Evidence()
+                    )
+                self.assertIn(f"{cmp.name}: {prefix}{label}", str(raised.exception))
+
+    def test_a_v4_34_1_source_export_keeps_lean4export(self) -> None:
+        cmp = self.ctx.cfg.comparators[0]
+        cmd = audit_external._export_cmd(self.ctx, cmp, "M", "/w/o", source=True)
+        root = f"/src-tc/{self.name(V434)}"
+        self.assertEqual(
+            cmd[5:10],
+            [
+                f"{root}/bin/lake",
+                "-f",
+                "lakefile.toml",
+                "env",
+                f"{root}/lean4export/lean4export",
+            ],
+        )
 
 
 COMPARATOR_OK = (
@@ -1215,9 +1423,24 @@ class C17Tests(SourceCheckCase):
             for argv in kernels.values():
                 self.assertTrue(argv[0].startswith(f"{SOURCE_BIN}/"), argv)
 
-    def test_the_source_tree_is_not_the_audited_toolchain_gate(self) -> None:
-        self.with_toolchain("leanprover/lean4:v4.33.0")
+    def test_a_v4_36_0_audit_runs_c17_from_its_one_tree(self) -> None:
+        self.with_toolchain(V436)
         self.assertEqual(self.run_c17().status, "pass")
+
+    def test_a_kernel_outside_the_comparator_set_is_refused(self) -> None:
+        with mock.patch.dict(
+            audit_external.EXTERNAL_KERNELS, {"extra": ("not-a-kernel",)}
+        ):
+            result = self.run_c17()
+        self.assertEqual(result.status, "error")
+        self.assertIn("bin/not-a-kernel", result.reason)
+        self.assertEqual(self.calls, [])
+
+    def test_an_audited_toolchain_with_no_source_tree_is_a_c17_error(self) -> None:
+        self.with_toolchain("leanprover/lean4:v4.33.0")
+        result = self.run_c17()
+        self.assertEqual(result.status, "error")
+        self.assertIn("make audit-toolchain", result.reason)
 
     def test_a_rejecting_kernel_is_a_fail_with_its_verdict(self) -> None:
         self.cmp_text = self.cmp_text.replace(
@@ -1661,6 +1884,41 @@ class RecordSourceTests(test_audit_external.RecordCase):
     def test_a_missing_manifest_is_refused(self) -> None:
         (audit_toolchain.tree_dir(self.cache, V434) / "MANIFEST.json").unlink()
         self.assert_refused(f"{V434}: MANIFEST.json")
+
+    def reviewed_toolchain(self, toolchain: str) -> None:
+        """Commit the config at origin with `toolchain`, and record the run against it."""
+        rel = f"audits/{test_audit_external.FAMILY_ID}/audit.json"
+        config = json.loads(test_audit_external.RECORD_FILES[rel])
+        config["toolchain"] = toolchain
+        (self.repo / rel).write_text(json.dumps(config), "utf-8")
+        test_audit_external.run_git(self.repo, "add", "--", rel)
+        test_audit_external.run_git(self.repo, "commit", "-q", "-m", "toolchain")
+        test_audit_external.run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc["inputs"][rel] = self.blob(rel)
+        self.doc["toolchain"] = toolchain
+
+    def test_a_v4_36_0_record_holds_only_the_one_tree(self) -> None:
+        self.reviewed_toolchain(V436)
+        self.doc["source_toolchains"] = {V436: self.doc["source_toolchains"][V436]}
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        folder = self.target / "source_toolchains"
+        self.assertEqual(
+            [p.name for p in folder.iterdir()],
+            [f"{audit_toolchain.elan_name(V436)}.MANIFEST.json"],
+        )
+
+    def test_a_v4_36_0_record_with_both_trees_is_refused(self) -> None:
+        self.reviewed_toolchain(V436)
+        self.assert_refused(f"source_toolchains: {V434!r} is not a source toolchain")
+
+    def test_manifests_of_a_record_without_a_toolchain_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            doc = {"source_toolchains": {V434: MANIFEST_SHA}}
+            with self.assertRaisesRegex(
+                audit_external.RecordRefused, "toolchain: not a string"
+            ):
+                audit_external._record_manifests(Path(raw), doc, self.cache)
 
     def test_a_partial_source_toolchains_is_refused(self) -> None:
         del self.doc["source_toolchains"][V436]

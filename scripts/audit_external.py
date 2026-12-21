@@ -74,7 +74,8 @@ TOP_REQUIRED = (
     "sanity",
     "sanity_theorems",
 )
-TOP_OPTIONAL = ("expected_dupskips", "statement_sources")
+TOP_OPTIONAL = ("expected_dupskips", "statement_sources", "manifest")
+MANIFEST_NAME = "lake-manifest.json"
 TOP_PARTIAL = (
     "family",
     "repo",
@@ -153,6 +154,7 @@ class AuditConfig:
     sanity_theorems: tuple[str, ...] = ()
     expected_dupskips: tuple[str, ...] | None = None
     statement_sources: tuple[audit_sources.StatementSource, ...] = ()
+    manifest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,7 +167,7 @@ class Tool:
 
 @dataclass(frozen=True)
 class ToolPins:
-    lean4export: Tool
+    lean4export: Tool | None
     lean4lean: Tool
 
 
@@ -221,6 +223,16 @@ def _rel_path(obj: dict[str, Any], key: str, where: str) -> str | None:
     return value
 
 
+def _manifest_path(raw: dict[str, Any], where: str) -> str | None:
+    """The optional `manifest` key: a plain relative path whose last part is `lake-manifest.json`."""
+    value = _rel_path(raw, "manifest", where)
+    if value is not None and value.split("/")[-1] != MANIFEST_NAME:
+        raise ConfigError(
+            f"{where}: manifest {value!r} does not end in {MANIFEST_NAME}"
+        )
+    return value
+
+
 def _int(obj: dict[str, Any], key: str, where: str, minimum: int = 0) -> int | None:
     if key not in obj:
         return None
@@ -266,21 +278,47 @@ def _hex40(obj: dict[str, Any], key: str, where: str) -> str | None:
 
 def _check_roots(prefix: str, roots: tuple[str, ...], where: str) -> None:
     for root in roots:
-        head, _, tail = root.partition(".")
-        if head != prefix or not tail or not DOTTED.fullmatch(root):
+        head = root.partition(".")[0]
+        if head != prefix or not DOTTED.fullmatch(root):
             raise ConfigError(
                 f"{where}: closure root {root!r} is not a module under {prefix}"
             )
 
 
 def _check_solution_module(prefix: str, module: str | None, where: str) -> None:
-    if module is not None and not module.startswith(prefix + "."):
+    if module is not None and module != prefix and not module.startswith(prefix + "."):
         raise ConfigError(f"{where}: solution_module {module!r} is not under {prefix}")
 
 
 def _full_comparator_checks(cmp: Comparator, where: str) -> None:
     if not cmp.theorem_names:
         raise ConfigError(f"{where}: theorem_names must not be empty")
+
+
+PRISTINE_TOOL_MODULES = ("Sanity", "lakefile", "AuditAxioms")
+PRISTINE_TOOL_FILES = (
+    "lakefile.toml",
+    "lean-toolchain",
+    "lake-manifest.json",
+    "Sanity.lean",
+)
+DEPENDENCY_NAMESPACES = (
+    "Mathlib",
+    "Init",
+    "Lean",
+    "Std",
+    "Lake",
+    "Archive",
+    "Counterexamples",
+    "Batteries",
+    "Aesop",
+    "Qq",
+    "ProofWidgets",
+    "Plausible",
+    "ImportGraph",
+    "LeanSearchClient",
+    "Cli",
+)
 
 
 def _load_comparator(
@@ -306,6 +344,15 @@ def _load_comparator(
         **hashes,
     )
     _check_solution_module(prefix, cmp.solution_module, where)
+    if cmp.challenge_module in PRISTINE_TOOL_MODULES:
+        raise ConfigError(
+            f"{where}: challenge_module {cmp.challenge_module!r} collides with a "
+            "tool-written pristine file"
+        )
+    if (cmp.challenge_module or "").partition(".")[0] in DEPENDENCY_NAMESPACES:
+        raise ConfigError(
+            f"{where}: challenge_module {cmp.challenge_module!r} is in a dependency namespace"
+        )
     if not partial:
         _full_comparator_checks(cmp, where)
     return cmp
@@ -330,7 +377,24 @@ def _load_comparators(
     if dupes:
         dupe = dupes[0]
         raise ConfigError(f"{file}: duplicate comparator name {dupe}")
+    _check_pristine_paths(comparators, file)
     return comparators
+
+
+def _check_pristine_paths(comparators: tuple[Comparator, ...], file: str) -> None:
+    """No two comparators share a challenge module or a config, and no config path is
+    a file the tool writes into `pristine/` or a comparator's mapped challenge path."""
+    modules = [c.challenge_module for c in comparators if c.challenge_module]
+    for module in modules:
+        if modules.count(module) > 1:
+            raise ConfigError(f"{file}: duplicate challenge_module {module}")
+    mapped = {m.replace(".", "/") + ".lean" for m in modules}
+    configs = [c.config for c in comparators]
+    for cfg in configs:
+        if cfg in PRISTINE_TOOL_FILES or cfg in mapped or configs.count(cfg) > 1:
+            raise ConfigError(
+                f"{file}: config {cfg!r} collides with another pristine file"
+            )
 
 
 def _option_value(key: str, value: Any, where: str) -> bool | int | str:
@@ -415,6 +479,7 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         sanity=_rel_path(raw, "sanity", where),
         sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
         expected_dupskips=_load_dupskips(raw, where),
+        manifest=_manifest_path(raw, where),
         statement_sources=audit_sources.load_sources(
             raw.get("statement_sources"),
             [c["name"] for c in raw["comparators"]],
@@ -442,17 +507,65 @@ def _load_tool(raw: Any, name: str, where: str) -> Tool:
     )
 
 
+CORE_EXPORTER_FROM = (4, 35, 0)
+MODULE_SYSTEM_ADVISORY_FROM = (4, 36, 0)
+TOOLCHAIN_VERSION = re.compile(
+    r"leanprover/lean4:v([0-9]+)\.([0-9]+)\.([0-9]+)(-rc[0-9]+)?", re.ASCII
+)
+
+
+def _release_version(toolchain: str) -> tuple[int, int, int]:
+    """The (major, minor, patch) of a release toolchain; anything else is a ConfigError."""
+    found = TOOLCHAIN_VERSION.fullmatch(toolchain)
+    if found is None:
+        raise ConfigError(
+            f"toolchain {toolchain!r}: not leanprover/lean4:vMAJOR.MINOR.PATCH"
+        )
+    if found.group(4) is not None:
+        raise ConfigError(
+            f"{toolchain}: audits pin release toolchains only; an -rc toolchain is refused"
+        )
+    major, minor, patch = (int(part) for part in found.groups()[:3])
+    return major, minor, patch
+
+
+def _core_exporter(toolchain: str) -> bool:
+    """True when Lean core ships `leanexport` (v4.35.0 and later)."""
+    return _release_version(toolchain) >= CORE_EXPORTER_FROM
+
+
+def _module_system_toolchain(toolchain: str) -> bool:
+    """True when C3 accepts Lake's module-system advisory on a challenge (R19, v4.36.0+)."""
+    return _release_version(toolchain) >= MODULE_SYSTEM_ADVISORY_FROM
+
+
 def load_tools(path: Path, toolchain: str) -> ToolPins:
-    """Return the validated tool pins for one audited toolchain from `tools.json`."""
+    """Return the validated tool pins for one audited toolchain from `tools.json`.
+
+    `lean4export` is required below v4.35.0 and refused from v4.35.0, where Lean core
+    ships `leanexport`.
+    """
     where = f"{path.parent.name}/{path.name}"
     entry = _read_object(path, where).get(toolchain)
     if not isinstance(entry, dict):
         raise ConfigError(f"{where}: no tool pins for toolchain {toolchain}")
-    _require(entry, TOOL_NAMES, ("source",), f"{where}: {toolchain}")
+    core = _core_exporter(toolchain)
+    if core and "lean4export" in entry:
+        raise ConfigError(
+            f"{where}: {toolchain}: lean4export is in core from v4.35.0; "
+            "remove the lean4export pin"
+        )
+    names = ("lean4lean",) if core else TOOL_NAMES
+    _require(entry, names, ("source",), f"{where}: {toolchain}")
     # `source` is validated by audit_toolchain.load_source_pins; C9, C11 and C12 never read it.
     if "source" in entry and not isinstance(entry["source"], dict):
         raise ConfigError(f"{where}: {toolchain}: source is not an object")
-    pins = ToolPins(**{n: _load_tool(entry[n], n, where) for n in TOOL_NAMES})
+    pins = ToolPins(
+        lean4export=None
+        if core
+        else _load_tool(entry["lean4export"], "lean4export", where),
+        lean4lean=_load_tool(entry["lean4lean"], "lean4lean", where),
+    )
     if pins.lean4lean.patch is None:
         raise ConfigError(f"{where}: lean4lean needs patch and patch_sha256")
     return pins
@@ -460,9 +573,11 @@ def load_tools(path: Path, toolchain: str) -> ToolPins:
 
 # ---- Lean header parser and solution closure (R4, R5) ----
 #
-# Lean v4.34.1's header grammar is `optional module >> optional prelude >> many import`
-# with `import := [public] [meta] "import" [all] ident`. Anything else in the header
-# is refused (fail closed); the first token that is not an import ends the header.
+# Lean v4.34.1 and v4.36.0 (611c117) have the same header grammar, `optional module >>
+# optional prelude >> many import` with `import := [public] [meta] "import" [all] ident`
+# (v4.36.0 Parser/Module/Syntax.lean). Anything else in the header is refused (fail
+# closed); the first token that is not an import ends the header. Tests pin both
+# euclid headers (test_euclid_headers_at_v4_36_0).
 
 TOKEN = re.compile(r"(?:(?!--|/-)\S)+")
 MODIFIER_ORDERS = ((), ("public",), ("meta",), ("public", "meta"))
@@ -1332,8 +1447,18 @@ def _toolchain(cfg: AuditConfig) -> str:
     return cfg.toolchain
 
 
-def _lakefile_text(cfg: AuditConfig, name: str, lib: str, glob: str) -> str:
-    """Our own lakefile.toml: one mathlib require, the config's leanOptions, one library."""
+def _lakefile_text(
+    cfg: AuditConfig,
+    name: str,
+    lib: str,
+    *,
+    glob: str | None = None,
+    roots: Sequence[str] | None = None,
+) -> str:
+    """Our own lakefile.toml: one mathlib require, the config's leanOptions, one library.
+
+    The library is selected by `glob` (a submodule glob) or by explicit `roots`.
+    """
     if cfg.mathlib_rev is None:
         raise SetupError("audit.json has no mathlib_rev")
     q = _toml_value
@@ -1344,7 +1469,11 @@ def _lakefile_text(cfg: AuditConfig, name: str, lib: str, glob: str) -> str:
         lines.append("")
     lines += ["[[require]]", f"name = {q('mathlib')}", f"git = {q(MATHLIB_URL)}"]
     lines += [f"rev = {q(cfg.mathlib_rev)}", ""]
-    lines += ["[[lean_lib]]", f"name = {q(lib)}", f"globs = {q([glob])}"]
+    lines += ["[[lean_lib]]", f"name = {q(lib)}"]
+    if roots is not None:
+        lines.append(f"roots = {q(list(roots))}")
+    if glob is not None:
+        lines.append(f"globs = {q([glob])}")
     return "\n".join(lines) + "\n"
 
 
@@ -1486,7 +1615,8 @@ def write_pristine(ctx: Ctx) -> None:
     """The generated, non-executing part of `pristine/` plus the run's mount points."""
     cfg, root = ctx.cfg, ctx.run_dir / "pristine"
     _mount_points(ctx.run_dir, PRISTINE_MOUNTS)
-    text = _lakefile_text(cfg, ROOT_PACKAGE, CHALLENGE_LIB, f"{CHALLENGE_LIB}.+")
+    roots = [_challenge_module(cmp) for cmp in cfg.comparators]
+    text = _lakefile_text(cfg, ROOT_PACKAGE, CHALLENGE_LIB, roots=roots)
     _write(root / LAKEFILE, text.encode())
     _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
     if cfg.sanity is not None:
@@ -1506,13 +1636,28 @@ def src_root(ctx: Ctx) -> Path:
     return current
 
 
+def _challenge_module(cmp: Comparator) -> str:
+    if cmp.challenge_module is None:
+        raise SetupError(f"{cmp.name}: no challenge_module")
+    return cmp.challenge_module
+
+
+def _pristine_challenge_rel(cmp: Comparator) -> str:
+    """Where the challenge lives under `pristine/`: its module path, whatever its source path.
+
+    Every reader of the pristine copy and the copy's destination use this one mapping.
+    """
+    return _challenge_module(cmp).replace(".", "/") + ".lean"
+
+
 def copy_challenges(ctx: Ctx) -> None:
     """Copy each comparator's pinned config and challenge from `src/` into `pristine/`."""
     root = src_root(ctx)
+    pristine = ctx.run_dir / "pristine"
     for cmp in ctx.cfg.comparators:
-        for rel in (cmp.config, cmp.challenge):
-            data = _read_bytes(root, rel.split("/"))
-            _write(ctx.run_dir / "pristine" / rel, data)
+        _write(pristine / cmp.config, _read_bytes(root, cmp.config.split("/")))
+        data = _read_bytes(root, cmp.challenge.split("/"))
+        _write(pristine / _pristine_challenge_rel(cmp), data)
 
 
 def update_pristine(ctx: Ctx) -> None:
@@ -1533,7 +1678,13 @@ def make_sol(ctx: Ctx) -> None:
     manifest = _read_bytes(ctx.run_dir / "pristine", ["lake-manifest.json"])
     _write(root / "lake-manifest.json", manifest)
     _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
-    text = _lakefile_text(cfg, ROOT_PACKAGE, SOLUTION_LIB, f"{cfg.module_prefix}.+")
+    covers_root = cfg.module_prefix in cfg.closure_roots or any(
+        c.solution_module == cfg.module_prefix for c in cfg.comparators
+    )
+    suffix = "*" if covers_root else "+"
+    text = _lakefile_text(
+        cfg, ROOT_PACKAGE, SOLUTION_LIB, glob=f"{cfg.module_prefix}.{suffix}"
+    )
     _write(root / LAKEFILE, text.encode())
     _mount_points(ctx.run_dir, SOL_MOUNTS)
 
@@ -1553,7 +1704,9 @@ def _tool_pin(ctx: Ctx, name: str) -> Tool:
         raise SetupError(f"unknown tool {name!r}")
     if ctx.pins is None:
         raise SetupError("no tool pins loaded")
-    tool: Tool = getattr(ctx.pins, name)
+    tool: Tool | None = getattr(ctx.pins, name)
+    if tool is None:
+        raise SetupError(f"{name}: not pinned for {_toolchain(ctx.cfg)}")
     return tool
 
 
@@ -1734,6 +1887,9 @@ def _string_list(doc: dict[str, Any], key: str, *, optional: bool = False) -> li
 
 
 def _config_rules(doc: dict[str, Any], cmp: Comparator) -> None:
+    for key in ("challenge_module", "solution_module"):
+        if doc.get(key) != getattr(cmp, key):
+            raise SetupError(f"{key} differs from audit.json's")
     if _string_list(doc, "theorem_names") != list(cmp.theorem_names):
         raise SetupError("theorem_names differs from the pin")
     if _string_list(doc, "definition_names", optional=True):
@@ -1748,13 +1904,12 @@ def _config_rules(doc: dict[str, Any], cmp: Comparator) -> None:
 
 
 def _c1_comparator(pristine: Path, cmp: Comparator) -> None:
-    challenge = _pinned_bytes(
-        pristine, cmp.challenge, "challenge", cmp.challenge_sha256
-    )
+    rel = _pristine_challenge_rel(cmp)
+    challenge = _pinned_bytes(pristine, rel, "challenge", cmp.challenge_sha256)
     config = _pinned_bytes(pristine, cmp.config, "config", cmp.config_sha256)
     foreign = _challenge_imports(challenge)
     if foreign is not None:
-        raise SetupError(f"{cmp.challenge}: imports {foreign}")
+        raise SetupError(f"{rel}: imports {foreign}")
     try:
         _config_rules(_config_object(config), cmp)
     except SetupError as exc:
@@ -1818,7 +1973,7 @@ def _judge_entries(ctx: Ctx) -> list[audit_sources.SourceVerdict]:
                     audited_commit=ctx.cfg.sha,
                 ),
                 audit_sources.ChallengeFile(
-                    path=pristine.joinpath(*cmp.challenge.split("/")),
+                    path=pristine.joinpath(*_pristine_challenge_rel(cmp).split("/")),
                     rel=cmp.challenge,
                     sha256=cmp.challenge_sha256,
                 ),
@@ -1848,7 +2003,10 @@ def _coverage_failures(ctx: Ctx) -> dict[int, str]:
             )
         )
         data = _pinned_bytes(
-            ctx.run_dir / "pristine", cmp.challenge, "challenge", cmp.challenge_sha256
+            ctx.run_dir / "pristine",
+            _pristine_challenge_rel(cmp),
+            "challenge",
+            cmp.challenge_sha256,
         )
         line = audit_sources.uncovered_line(data.decode("utf-8"), headers)
         if line is not None:
@@ -1923,13 +2081,13 @@ def build_listing(pristine: Path) -> str:
     return "\n".join(sorted(lines))
 
 
-def _manifest_revs(root: Path, where: str) -> dict[str, str]:
-    """Package name to rev from `root/lake-manifest.json`, read through the safe reader."""
+def _manifest_revs(root: Path, where: str, names: list[str]) -> dict[str, str]:
+    """Package name to rev from the manifest at `names` below `root`, read through the safe reader."""
     try:
-        packages = json.loads(_read_bytes(root, ["lake-manifest.json"]))["packages"]
+        packages = json.loads(_read_bytes(root, names))["packages"]
         return {p["name"]: p["rev"] for p in packages if "rev" in p}
     except (ValueError, KeyError, TypeError) as exc:
-        raise SetupError(f"{where} lake-manifest.json: unreadable: {exc}") from exc
+        raise SetupError(f"{where} {'/'.join(names)}: unreadable: {exc}") from exc
 
 
 def _package_dirs(pristine: Path) -> list[Path]:
@@ -1943,8 +2101,13 @@ def _package_dirs(pristine: Path) -> list[Path]:
 
 
 def _c2_revs(ctx: Ctx, names: list[str]) -> dict[str, str]:
-    pristine = _manifest_revs(ctx.run_dir / "pristine", "pristine")
-    audited = _manifest_revs(src_root(ctx), "audited")
+    pristine = _manifest_revs(ctx.run_dir / "pristine", "pristine", [MANIFEST_NAME])
+    if ctx.cfg.manifest is None:
+        audited = _manifest_revs(src_root(ctx), "audited", [MANIFEST_NAME])
+    else:
+        audited = _manifest_revs(
+            ctx.run_dir / "src", "audited", ctx.cfg.manifest.split("/")
+        )
     for name in names:
         if name not in pristine:
             raise SetupError(f"{name}: not in the pristine manifest")
@@ -2018,6 +2181,15 @@ RECORD_KIND = re.compile(rb'\{"([A-Za-z_]+)"')
 SORRY_WARNING = "declaration uses `sorry`"
 LEAN_WARNING = re.compile(r"(?P<file>[^\s:][^:]*):\d+:\d+: warning: (?P<msg>.*)")
 LAKE_WARNING = re.compile(r"warning: (?:(?P<file>[^\s:][^:]*):\d+:\d+: )?(?P<msg>.*)")
+# R19: Lake's advisory carries no `:line:col:`; only the module and package vary.
+MODULE_SYSTEM_ADVISORY = re.compile(
+    r"warning: (?P<file>[^\s:][^:]*): imports "
+    r"`(?P<module>[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)` "
+    r"from package `(?P<package>[A-Za-z0-9_.-]+)`, "
+    r"which is designed for use with the module system; "
+    r"consider adding `module` to the start of this file",
+    re.ASCII,
+)
 AXIOMS_LISTED = re.compile(r"'(?P<name>.+)' depends on axioms: \[(?P<axioms>.+)\]")
 AXIOMS_NONE = re.compile(r"'(?P<name>.+)' does not depend on any axioms")
 MAX_LINE = 64 * 1024 * 1024
@@ -2294,7 +2466,8 @@ def _not_run_reason(proc: Proc) -> str | None:
 
 # ---- source-toolchain attestation (R10, R11, R16) ----
 
-SOURCE_TOOLCHAINS = ("leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0")
+# The comparator's source toolchain is fixed; the audited one is the config's.
+COMPARATOR_SOURCE = "leanprover/lean4:v4.36.0"
 # Where a glibc library may resolve on the host (R10); a workspace copy is refused.
 GLIBC_DIRS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64")
 INTERPRETER = "ld-linux-x86-64.so.2"
@@ -2302,25 +2475,38 @@ INTERPRETER = "ld-linux-x86-64.so.2"
 # script: bash would itself load libc from the `LD_LIBRARY_PATH` the source `lake env` sets.
 LOADER = "/lib64/ld-linux-x86-64.so.2"
 VDSO = "linux-vdso.so.1"
-# Tree-relative paths of the binaries R10 checks with the loader trace, per toolchain.
-SOURCE_BINARIES = {
-    SOURCE_TOOLCHAINS[0]: (
-        "bin/lake",
-        "bin/lean",
-        "bin/leanchecker",
-        "lean4export/lean4export",
-    ),
-    SOURCE_TOOLCHAINS[1]: (
-        "bin/lake",
-        "bin/lean",
-        "bin/leanchecker-paranoid",
-        "bin/nanoda_bin",
-        "bin/con-leche",
-        "bin/con-ron",
-    ),
-}
+# Tree-relative paths of the binaries R10 checks with the loader trace, per role: the audited
+# role is C15 and C16's tree, the comparator role is C17's.
+COMPARATOR_ROLE_BINARIES = (
+    "bin/lake",
+    "bin/lean",
+    "bin/leanchecker-paranoid",
+    "bin/nanoda_bin",
+    "bin/con-leche",
+    "bin/con-ron",
+)
 LDD_TIMEOUT = 120.0
 CMP_SOURCE = "cmp-source"
+
+
+def _source_set(toolchain: str) -> tuple[str, ...]:
+    """The audited toolchain, then the comparator's, de-duplicated."""
+    if toolchain == COMPARATOR_SOURCE:
+        return (toolchain,)
+    return (toolchain, COMPARATOR_SOURCE)
+
+
+def source_toolchains(cfg: AuditConfig) -> tuple[str, ...]:
+    """The source toolchains of an audit: its own and the comparator's."""
+    return _source_set(_toolchain(cfg))
+
+
+def audited_role_binaries(toolchain: str) -> tuple[str, ...]:
+    """The binaries C15 and C16 run from the audited toolchain's tree."""
+    exporter = (
+        "bin/leanexport" if _core_exporter(toolchain) else "lean4export/lean4export"
+    )
+    return ("bin/lake", "bin/lean", "bin/leanchecker", exporter)
 
 
 def _source_reason(toolchain: str, what: str) -> str:
@@ -2426,14 +2612,15 @@ def source_sandbox(
     *,
     tunables: bool = True,
 ) -> Sandbox:
-    """The sandbox of a C15 to C17 step: both source trees at /src-tc, no elan directory.
+    """The sandbox of a C15 to C17 step: the audit's source trees at /src-tc, no elan directory.
 
     The attestation's loader traces and the checks build their sandboxes here. C16's runs have
     exactly the attested shapes; C15's sol run drops the `/w/exports/source/solution` bind
     and nothing else, and a bind under `/w/exports` cannot change which library a binary
     resolves, so the attestation covers it.
     """
-    if len(ctx.source_roots) != len(SOURCE_TOOLCHAINS):
+    toolchains = source_toolchains(ctx.cfg)
+    if len(ctx.source_roots) != len(toolchains):
         raise SetupError("source_sandbox: the source trees are not attested")
     return Sandbox(
         run_dir=ctx.run_dir,
@@ -2445,8 +2632,7 @@ def source_sandbox(
         scope=ctx.scope,
         tmpfs_trees=SOURCE_CONFIG_TMPFS,
         src_trees=tuple(
-            (ctx.source_roots[t], audit_toolchain.elan_name(t))
-            for t in SOURCE_TOOLCHAINS
+            (ctx.source_roots[t], audit_toolchain.elan_name(t)) for t in toolchains
         ),
         bind_elan=False,
     )
@@ -2466,17 +2652,30 @@ def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
     (ctx.run_dir / CMP_SOURCE).mkdir(exist_ok=True)
     for kind in ("challenge", "solution"):
         (ctx.run_dir / "exports" / "source" / kind).mkdir(parents=True, exist_ok=True)
+    audited = _toolchain(ctx.cfg)
     runs = []
-    for toolchain in SOURCE_TOOLCHAINS:
+    for toolchain in source_toolchains(ctx.cfg):
         name = audit_toolchain.elan_name(toolchain)
         lake = f"/src-tc/{name}/bin/lake"
-        first = toolchain == SOURCE_TOOLCHAINS[0]
-        # C15 and C16 run in pristine and sol under `-f lakefile.toml`; C17 in cmp-source
-        env = [lake, "-f", "lakefile.toml", "env"] if first else [lake, "env"]
-        for cwd in ("/w/pristine", "/w/sol") if first else (f"/w/{CMP_SOURCE}",):
-            for rel in SOURCE_BINARIES[toolchain]:
-                binary = f"/src-tc/{name}/{rel}"
-                runs.append((toolchain, binary, [*env, LOADER, "--list", binary], cwd))
+        # a tree playing both roles is traced in both shapes
+        roles: list[tuple[list[str], tuple[str, ...], tuple[str, ...]]] = []
+        if toolchain == audited:
+            # C15 and C16 run in pristine and sol under `-f lakefile.toml`
+            env = [lake, "-f", "lakefile.toml", "env"]
+            roles.append(
+                (env, ("/w/pristine", "/w/sol"), audited_role_binaries(toolchain))
+            )
+        if toolchain == COMPARATOR_SOURCE:
+            # C17 runs in cmp-source
+            roles.append(
+                ([lake, "env"], (f"/w/{CMP_SOURCE}",), COMPARATOR_ROLE_BINARIES)
+            )
+        for env, cwds, binaries in roles:
+            for cwd in cwds:
+                for rel in binaries:
+                    binary = f"/src-tc/{name}/{rel}"
+                    cmd = [*env, LOADER, "--list", binary]
+                    runs.append((toolchain, binary, cmd, cwd))
     return runs
 
 
@@ -2506,7 +2705,8 @@ def _attest_all(ctx: Ctx) -> str | None:
     tools = ctx.repo_root / "audits" / "tools.json"
     found: dict[str, tuple[Path, str]] = {}
     first: str | None = None
-    for toolchain in SOURCE_TOOLCHAINS:
+    toolchains = source_toolchains(ctx.cfg)
+    for toolchain in toolchains:
         tree = audit_toolchain.tree_dir(ctx.cache_root, toolchain)
         reason, tree_found = _pin_reason(tools, toolchain, tree)
         if reason is not None:
@@ -2515,10 +2715,10 @@ def _attest_all(ctx: Ctx) -> str | None:
             found[toolchain] = tree_found
     if first is not None:
         return first
-    ctx.source_roots = {t: found[t][0] for t in SOURCE_TOOLCHAINS}
+    ctx.source_roots = {t: found[t][0] for t in toolchains}
     reason = _ldd_binaries(ctx)
     if reason is None:
-        ctx.source_manifests.update({t: found[t][1] for t in SOURCE_TOOLCHAINS})
+        ctx.source_manifests.update({t: found[t][1] for t in toolchains})
     return reason
 
 
@@ -2599,24 +2799,52 @@ def _run_check(
     return result
 
 
-def _warning_counts(cmps: tuple[Comparator, ...], text: str) -> dict[str, int]:
-    """Count the `sorry` warnings per comparator; any other warning is a SetupError."""
+def _challenge_owner(
+    cmps: tuple[Comparator, ...], file: str | None
+) -> list[Comparator]:
+    """The comparators whose mapped pristine challenge path is `file`."""
+    rel = (file or "").removeprefix("./").removeprefix("/w/pristine/")
+    return [c for c in cmps if rel == _pristine_challenge_rel(c)]
+
+
+def _warning_counts(
+    cmps: tuple[Comparator, ...],
+    text: str,
+    advisory: dict[str, int] | None = None,
+) -> dict[str, int]:
+    """Count the `sorry` warnings per comparator; any other warning is a SetupError.
+
+    With an `advisory` sink (R19, v4.36.0 and later) Lake's module-system advisory on a
+    comparator's challenge is also accepted, and counted once per imported module into the sink per comparator.
+    """
     counts = dict.fromkeys((c.name for c in cmps), 0)
+    if advisory is not None:
+        advisory.update(dict.fromkeys(counts, 0))
+    seen: set[tuple[str, str, str]] = set()
     for line in text.splitlines():
+        note = MODULE_SYSTEM_ADVISORY.fullmatch(line)
+        if note is not None and advisory is not None:
+            owner = _challenge_owner(cmps, note["file"])
+            if len(owner) != 1:
+                raise SetupError(f"build warning: {line.strip()[:200]}")
+            # Lake replays the warnings after `irArts`: one count per (file, module).
+            key = (owner[0].name, note["module"], note["package"])
+            if key not in seen:
+                seen.add(key)
+                advisory[owner[0].name] += 1
+            continue
         match = LEAN_WARNING.fullmatch(line) or LAKE_WARNING.fullmatch(line)
         if match is None:
             continue
-        file = (match["file"] or "").removeprefix("./")
-        owner = [
-            c for c in cmps if file == c.challenge or file.endswith("/" + c.challenge)
-        ]
-        if match["msg"] != SORRY_WARNING or not owner:
+        owner = _challenge_owner(cmps, match["file"])
+        if match["msg"] != SORRY_WARNING or len(owner) != 1:
             raise SetupError(f"build warning: {line.strip()[:200]}")
         counts[owner[0].name] += 1
     return counts
 
 
-def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
+def _c3_build(ctx: Ctx, evidence: Evidence, counts: dict[str, int]) -> None:
+    """Build the challenge modules; fail on any warning but the expected ones (R11, R19)."""
     cmps = ctx.cfg.comparators
     modules = [c.challenge_module for c in cmps if c.challenge_module]
     if len(modules) != len(cmps):
@@ -2628,13 +2856,18 @@ def _c3_build(ctx: Ctx, evidence: Evidence) -> None:
     if proc.truncated_bytes:
         raise ToolError("c3build: build output truncated, warnings cannot be judged")
     _require_exit_zero(proc, "challenge build")
-    counts = _warning_counts(cmps, proc.out + "\n" + proc.err)
+    advisory: dict[str, int] | None = (
+        {} if _module_system_toolchain(_toolchain(ctx.cfg)) else None
+    )
+    sorries = _warning_counts(cmps, proc.out + "\n" + proc.err, advisory)
     for cmp in cmps:
-        if counts[cmp.name] != len(cmp.theorem_names):
+        if sorries[cmp.name] != len(cmp.theorem_names):
             raise SetupError(
-                f"{cmp.name}: {counts[cmp.name]} `sorry` warnings, "
+                f"{cmp.name}: {sorries[cmp.name]} `sorry` warnings, "
                 f"expected {len(cmp.theorem_names)}"
             )
+    for name, number in (advisory or {}).items():
+        counts[f"{name}.module_system_warnings"] = number
 
 
 def _target_names(ctx: Ctx, cmp: Comparator) -> list[str]:
@@ -2662,27 +2895,48 @@ def _tool_inside(ctx: Ctx, name: str) -> PurePosixPath:
         raise SetupError(f"{name} is outside the tools directory") from exc
 
 
+def _release_leanexport(toolchain: str) -> str:
+    """The audited release toolchain's `leanexport` by absolute path.
+
+    `lake env` puts the tree's `.lake/build/bin` first on PATH, so a bare name could resolve
+    to a binary the audited build wrote.
+    """
+    return str(
+        ELAN_TOOLCHAINS / audit_toolchain.elan_name(toolchain) / "bin" / "leanexport"
+    )
+
+
 def _export_cmd(
     ctx: Ctx,
     cmp: Comparator,
     module: str | None,
     out: str,
     *,
-    source_root: str | None = None,
+    source: bool = False,
 ) -> list[str]:
-    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`.
+    """The exporter through `lake env`, stdout redirected inside the sandbox to `out`.
 
-    By default `lake` is looked up and `lean4export` is the built tool under `/tools`; C16
-    passes the source toolchain's root, whose `lake` and `lean4export` are named by absolute path.
+    Below v4.35.0 the exporter is the pinned `lean4export`; from v4.35.0 it is Lean core's
+    `leanexport`. By default `lake` is looked up and the exporter is the built tool under
+    `/tools` or, for core, `leanexport` on the release toolchain's PATH; C16 sets `source`,
+    and the audited source tree's `lake` and exporter are named by absolute path through the
+    role resolver.
     """
     if module is None:
         raise SetupError(f"{cmp.name}: no module to export")
-    if source_root is None:
-        lake, inside = "lake", str(_tool_inside(ctx, "lean4export"))
+    audited = _toolchain(ctx.cfg)
+    core = _core_exporter(audited)
+    if not source:
+        lake = "lake"
+        inside = (
+            _release_leanexport(audited)
+            if core
+            else str(_tool_inside(ctx, "lean4export"))
+        )
     else:
-        lake, inside = (
-            f"{source_root}/bin/lake",
-            f"{source_root}/lean4export/lean4export",
+        lake = _role_binary(ctx, audited, "bin/lake")
+        inside = _role_binary(
+            ctx, audited, "bin/leanexport" if core else "lean4export/lean4export"
         )
     names = _target_names(ctx, cmp)
     base = [lake, "-f", LAKEFILE, "env", inside, module, "--"]
@@ -2690,15 +2944,13 @@ def _export_cmd(
 
 
 class ExportJob(NamedTuple):
-    """One lean4export run: which export, of which module, in which tree and step."""
+    """One exporter run (lean4export, or core leanexport from v4.35.0): which export, of which module, in which tree and step."""
 
     kind: str  # `challenge` or `solution`
     module: str | None
     tree: str
     step: Step
-    source: bool = (
-        False  # C16: the source toolchain's lean4export, under exports/source/
-    )
+    source: bool = False  # C16: the source toolchain's exporter, under exports/source/
 
 
 def _export_plan(
@@ -2709,9 +2961,8 @@ def _export_plan(
         rel = f"exports/{job.kind}/{cmp.name}.ndjson"
         cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}")
         return rel, cmd, _tree_sandbox(ctx, job.tree, job.step.writable)
-    root = _source_root(ctx, SOURCE_TOOLCHAINS[0])
     rel = f"exports/source/{job.kind}/{cmp.name}.ndjson"
-    cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}", source_root=root)
+    cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}", source=True)
     return rel, cmd, source_sandbox(ctx, job.step.writable, job.tree)
 
 
@@ -2721,9 +2972,8 @@ def _export_file(
     """Run the export; the host path of the regular file it wrote, else None."""
     rel, cmd, sandbox = _export_plan(ctx, cmp, job)
     proc = _run_step(cmd, f"/w/{job.tree}", sandbox, job.step, evidence)
-    _require_exit_zero(
-        proc, f"{cmp.name}: {'source ' if job.source else ''}lean4export"
-    )
+    exporter = "leanexport" if _core_exporter(_toolchain(ctx.cfg)) else "lean4export"
+    _require_exit_zero(proc, f"{cmp.name}: {'source ' if job.source else ''}{exporter}")
     path = ctx.run_dir / rel
     if path.is_symlink() or not path.is_file():
         return None
@@ -2776,7 +3026,7 @@ def _attestation_notes(cmps: tuple[Comparator, ...], verdicts: list[str]) -> str
 
 def _c3_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     """Build, then export each comparator; return the per-comparator attestations."""
-    _c3_build(ctx, evidence)
+    _c3_build(ctx, evidence, counts)
     verdicts = [
         _c3_export(ctx, cmp, index, (counts, evidence))
         for index, cmp in enumerate(ctx.cfg.comparators)
@@ -3473,7 +3723,7 @@ def check_c11(ctx: Ctx) -> CheckResult:
     return _run_check(ctx, ("C11", "solution export"), _c11_rules)
 
 
-# ---- C15 and C16: the source-built leanchecker and lean4export (R11, R12, R13) ----
+# ---- C15 and C16: the source-built leanchecker and exporter (R11, R12, R13) ----
 
 
 def _source_root(ctx: Ctx, toolchain: str) -> str:
@@ -3491,27 +3741,38 @@ def _attested_tree(ctx: Ctx, toolchain: str) -> str:
     return _source_root(ctx, toolchain)
 
 
-def _attested_root(ctx: Ctx) -> str:
-    """The v4.34.1 source root after a successful attestation; a reason is a ToolError.
+def _role_binary(ctx: Ctx, toolchain: str, rel: str) -> str:
+    """The sandbox path of tree-relative `rel`, only when a role the tree plays names it (R15).
 
-    The C15 and C16 binaries are the v4.34.1 tree's, so an audit of another toolchain has
-    no source tree to run them from.
+    The tree plays the audited role when it is the audited toolchain and the comparator role
+    when it is the comparator's source toolchain; a binary no role names is not attested.
     """
-    toolchain = _toolchain(ctx.cfg)
-    if toolchain != SOURCE_TOOLCHAINS[0]:
-        raise ToolError(f"audited toolchain {toolchain} has no attested source tree")
-    return _attested_tree(ctx, SOURCE_TOOLCHAINS[0])
+    audited = _toolchain(ctx.cfg)
+    allowed: tuple[str, ...] = ()
+    if toolchain == audited:
+        allowed += audited_role_binaries(toolchain)
+    if toolchain == COMPARATOR_SOURCE:
+        allowed += COMPARATOR_ROLE_BINARIES
+    if rel not in allowed:
+        raise ToolError(
+            f"source toolchain {toolchain}: {rel} is not a binary of a role "
+            f"the tree plays in this audit"
+        )
+    return f"{_attested_tree(ctx, toolchain)}/{rel}"
+
+
+def _attested_root(ctx: Ctx) -> str:
+    """The audited toolchain's source root after a successful attestation; a reason is a
+    ToolError. The C15 and C16 binaries are this tree's."""
+    return _attested_tree(ctx, _toolchain(ctx.cfg))
 
 
 def _c15_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
-    root = _attested_root(ctx)
+    audited = _toolchain(ctx.cfg)
+    lake = _role_binary(ctx, audited, "bin/lake")
+    checker = _role_binary(ctx, audited, "bin/leanchecker")
     _manifest_gate(ctx)
-    how = Replay(
-        "c15leanchecker",
-        f"{root}/bin/lake",
-        f"{root}/bin/leanchecker",
-        source_sandbox(ctx, (), "sol"),
-    )
+    how = Replay("c15leanchecker", lake, checker, source_sandbox(ctx, (), "sol"))
     _replay_each(ctx, counts, evidence, how)
     return "source-built leanchecker --fresh replayed each solution module"
 
@@ -3567,7 +3828,7 @@ def _c16_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
 
 
 def check_c16(ctx: Ctx) -> CheckResult:
-    """C16 (R13): re-export with the source lean4export and compare with C3's and C11's."""
+    """C16 (R13): re-export with the source exporter and compare with C3's and C11's."""
     return _run_check(ctx, ("C16", "source export comparison"), _c16_rules)
 
 
@@ -3786,11 +4047,13 @@ def check_c12(ctx: Ctx) -> CheckResult:
 
 def _c17_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     # the comparator's toolchain, not the audited one: only the attestation gates C17
-    root = _attested_tree(ctx, SOURCE_TOOLCHAINS[1])
+    lake = _role_binary(ctx, COMPARATOR_SOURCE, "bin/lake")
+    for program, *_ in EXTERNAL_KERNELS.values():
+        _role_binary(ctx, COMPARATOR_SOURCE, f"bin/{program}")
     run = ComparatorRun(
         "c17cmp",
         CMP_SOURCE,
-        PurePosixPath(root) / "bin",
+        PurePosixPath(lake).parent,
         source_sandbox(ctx, (), None, tunables=False),
     )
     _run_comparators(ctx, run, (counts, evidence))
@@ -4068,7 +4331,11 @@ def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
         rels.append(cfg.sanity)
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
     if ctx.pins is not None:
-        rels += [t.patch for t in (ctx.pins.lean4export, ctx.pins.lean4lean) if t.patch]
+        rels += [
+            t.patch
+            for t in (ctx.pins.lean4export, ctx.pins.lean4lean)
+            if t is not None and t.patch
+        ]
     rels += _run_lean_patches(ctx)
     return list(dict.fromkeys(rels))
 
@@ -4138,7 +4405,9 @@ def _tools_record(ctx: Ctx) -> list[dict[str, Any]]:
         return []
     record = []
     for name in TOOL_NAMES:
-        tool: Tool = getattr(ctx.pins, name)
+        tool: Tool | None = getattr(ctx.pins, name)
+        if tool is None:
+            continue
         record.append(
             {
                 "name": name,
@@ -4297,7 +4566,8 @@ def _compute_closure(ctx: Ctx) -> None:
 
 def _build_tools(ctx: Ctx) -> None:
     for name in TOOL_NAMES:
-        build_tool(ctx, name)
+        if getattr(ctx.pins, name) is not None:
+            build_tool(ctx, name)
 
 
 def _setup_steps() -> list[Callable[[Ctx], object]]:
@@ -4809,6 +5079,16 @@ def _config_pins(config: dict[str, Any]) -> list[tuple[Any, ...]]:
 def _refuse_config_drift(doc: dict[str, Any], repo: Path) -> None:
     """The recorded names, theorems, references and sanity list are `audit.json`'s own."""
     config = _origin_json(repo, f"audits/{doc.get('family')}/audit.json")
+    recorded_tc, config_tc = doc.get("toolchain"), config.get("toolchain")
+    if not isinstance(recorded_tc, str) or TOOLCHAIN.fullmatch(recorded_tc) is None:
+        raise RecordRefused(
+            f"toolchain {recorded_tc!r} is not a leanprover/lean4:vX.Y.Z toolchain"
+        )
+    if recorded_tc != config_tc:
+        raise RecordRefused(
+            f"toolchain {recorded_tc!r} differs from {config_tc!r} in audit.json "
+            f"at {RECORD_BASE}"
+        )
     if _recorded_pins(doc) != _config_pins(config):
         raise RecordRefused(
             f"comparators differ from audits/.../audit.json at {RECORD_BASE}"
@@ -4999,15 +5279,19 @@ def _record_manifests(tmp: Path, doc: dict[str, Any], cache_root: Path) -> None:
         isinstance(k, str) and isinstance(v, str) for k, v in recorded.items()
     ):
         raise RecordRefused("source_toolchains: not an object of toolchain to sha256")
+    audited = doc.get("toolchain")
+    if not isinstance(audited, str):
+        raise RecordRefused("toolchain: not a string")
+    expected = _source_set(audited)
     for toolchain in recorded:
-        if toolchain not in SOURCE_TOOLCHAINS:
+        if toolchain not in expected:
             raise RecordRefused(
                 f"source_toolchains: {toolchain!r} is not a source toolchain"
             )
-    if set(recorded) != set(SOURCE_TOOLCHAINS):  # R10 records both trees or none
+    if set(recorded) != set(expected):  # R10 records every source tree or none
         raise RecordRefused(
             f"source_toolchains: keys {sorted(recorded)} are not exactly "
-            f"{sorted(SOURCE_TOOLCHAINS)}"
+            f"{sorted(expected)}"
         )
     (tmp / "source_toolchains").mkdir()
     for toolchain, digest in recorded.items():

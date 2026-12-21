@@ -1,0 +1,24 @@
+{
+  "title": "Euclid's theorem: there are infinitely many primes",
+  "author": "Bruce Jackson",
+  "auditor": "Audited by Bruce Jackson, December 2026",
+  "background": "Euclid proved in the Elements (Book IX, Proposition 20) that there are infinitely many primes. This is the Lean 4 proof in this repository, checked by the same audit tool as an external proof. It cites neither Mathlib's proof nor anything that reaches it.",
+  "statements": {
+    "Euclid": {
+      "heading": "Euclid's theorem",
+      "text": "For every natural number n there is a prime p with n < p, so the set of prime numbers is infinite.",
+      "note": "The challenge states both forms, and also states the two forms of Mathlib's `Nat.exists_infinite_primes` and `Nat.infinite_setOfPred_prime` by their own Lean types (`type_of%`), so the proof matches Mathlib's statements without citing its proofs.",
+      "challenge_sha256": "395a907de37cdcd5565af05be727b7a4300550363039968f7c9b63cb0f5b5f10"
+    }
+  },
+  "references": [
+    {
+      "title": "Euclid's theorem, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Euclid%27s_theorem"
+    },
+    {
+      "title": "The mathlib Community, The Lean mathematical library, arXiv:1910.09336",
+      "url": "https://arxiv.org/abs/1910.09336"
+    }
+  ]
+}

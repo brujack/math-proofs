@@ -144,6 +144,34 @@ class FullConfigTests(ConfigCase):
         self.assertEqual(cfg.comparators[0].theorem_names, ("A.thm",))
         self.assertEqual(cfg.comparators[0].config_sha256, H1)
 
+    def test_manifest_is_absent_by_default(self) -> None:
+        self.assertIsNone(self.load(full_config()).manifest)
+
+    def test_manifest_path_loads(self) -> None:
+        data = full_config()
+        data["manifest"] = "lake-manifest.json"
+        self.assertEqual(self.load(data).manifest, "lake-manifest.json")
+        data["manifest"] = "euclid/lake-manifest.json"
+        self.assertEqual(self.load(data).manifest, "euclid/lake-manifest.json")
+
+    def test_bad_manifest_paths_are_refused(self) -> None:
+        for bad in (
+            "foo.json",
+            "../lake-manifest.json",
+            "/abs/lake-manifest.json",
+            "x/../lake-manifest.json",
+            "x/lake-manifest.jsonl",
+            "xlake-manifest.json",
+            7,
+        ):
+            data = full_config()
+            data["manifest"] = bad
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(audit_external.ConfigError, "manifest"),
+            ):
+                self.load(data)
+
     def test_no_statement_sources_by_default(self) -> None:
         self.assertEqual(self.load(full_config()).statement_sources, ())
 
@@ -446,11 +474,87 @@ class HardeningTests(ConfigCase):
                 reject(self, data)
 
     def test_solution_module_must_be_under_prefix(self) -> None:
-        for bad in ("Other.A.B", "OAI", "OAIX.A"):
+        for bad in ("Other.A.B", "OAIX.A", "OAI."):
             with self.subTest(bad=bad):
                 data = full_config()
                 data["comparators"][0]["solution_module"] = bad
                 reject(self, data)
+
+    def test_duplicate_challenge_module_is_refused(self) -> None:
+        data = full_config()
+        other = comparator("Other")
+        other["challenge_module"] = data["comparators"][0]["challenge_module"]
+        data["comparators"].append(other)
+        self.assertIn("ComparatorChallenges.Beal", reject(self, data))
+
+    def test_dependency_namespace_challenge_module_is_refused(self) -> None:
+        for head in (
+            "Mathlib",
+            "Init",
+            "Lean",
+            "Std",
+            "Lake",
+            "Archive",
+            "Counterexamples",
+            "Batteries",
+            "Aesop",
+            "Qq",
+            "ProofWidgets",
+            "Plausible",
+            "ImportGraph",
+            "LeanSearchClient",
+            "Cli",
+        ):
+            with self.subTest(head=head):
+                data = full_config()
+                data["comparators"][0]["challenge_module"] = f"{head}.Foo"
+                self.assertIn(head, reject(self, data))
+        data = full_config()
+        data["comparators"][0]["challenge_module"] = "Mathlibish.Foo"
+        self.load(data)
+
+    def test_config_path_collisions_are_refused(self) -> None:
+        for bad in (
+            "lakefile.toml",
+            "lean-toolchain",
+            "lake-manifest.json",
+            "Sanity.lean",
+            "ComparatorChallenges/Beal.lean",
+        ):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["comparators"][0]["config"] = bad
+                self.assertIn(bad, reject(self, data))
+
+    def test_another_comparators_challenge_path_is_refused_as_config(self) -> None:
+        data = full_config()
+        other = comparator("Other")
+        other["config"] = "ComparatorChallenges/Beal.lean"
+        data["comparators"].append(other)
+        self.assertIn("ComparatorChallenges/Beal.lean", reject(self, data))
+
+    def test_shared_config_path_is_refused(self) -> None:
+        data = full_config()
+        other = comparator("Other")
+        other["config"] = data["comparators"][0]["config"]
+        data["comparators"].append(other)
+        self.assertIn(other["config"], reject(self, data))
+
+    def test_root_module_project_loads(self) -> None:
+        data = full_config()
+        data["module_prefix"] = "X"
+        data["closure_roots"] = ["X"]
+        data["comparators"][0]["solution_module"] = "X"
+        cfg = self.load(data)
+        self.assertEqual(cfg.closure_roots, ("X",))
+        self.assertEqual(cfg.comparators[0].solution_module, "X")
+
+    def test_challenge_module_colliding_with_a_tool_file_is_refused(self) -> None:
+        for bad in ("Sanity", "lakefile", "AuditAxioms"):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["comparators"][0]["challenge_module"] = bad
+                self.assertIn(bad, reject(self, data))
 
     def test_repo_must_be_https(self) -> None:
         for bad in (
@@ -705,7 +809,12 @@ class ReviewedInputTests(unittest.TestCase):
         tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.34.1")
         l4l = tools.lean4lean
         self.assertEqual(l4l.commit, "0048ed71e784ecb5344de3c056cc415e8564f016")
-        assert l4l.patch is not None
+        # Beal's recorded input blob: the v4.34.1 patch must never change.
+        self.assertEqual(l4l.patch, "audits/patches/lean4lean-dupskip.patch")
+        self.assertEqual(
+            l4l.patch_sha256,
+            "c044280d95b9e108ed9c96113a4c99268954b5ed80b9036c1bd765740ab4a474",
+        )
         patch = REPO_ROOT / l4l.patch
         self.assertEqual(
             l4l.patch_sha256, hashlib.sha256(patch.read_bytes()).hexdigest()
@@ -717,17 +826,58 @@ class ReviewedInputTests(unittest.TestCase):
             touched, ["diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean"]
         )
 
+    def test_v4_36_0_pin_patch_primes_root_cache(self) -> None:
+        tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.36.0")
+        l4l = tools.lean4lean
+        self.assertEqual(l4l.commit, "23fd0341e823a332ce5df21a1897c8afcbf34471")
+        self.assertEqual(l4l.patch, "audits/patches/lean4lean-v4.36.0.patch")
+        # A literal pin: any edit to the patch, Main.lean hunk included, needs a
+        # visible test edit (the sha check below alone follows a re-hash).
+        self.assertEqual(
+            l4l.patch_sha256,
+            "9f9826da439f4dd7a06771ac3d37f8aa5950973c2f0747d6f630383c93bfba15",
+        )
+        patch = REPO_ROOT / l4l.patch
+        self.assertEqual(
+            l4l.patch_sha256, hashlib.sha256(patch.read_bytes()).hexdigest()
+        )
+        text = patch.read_text(encoding="utf-8")
+        self.assertNotIn("lean-toolchain", text)
+        touched = [ln for ln in text.splitlines() if ln.startswith("diff --git")]
+        self.assertEqual(
+            touched,
+            [
+                "diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean",
+                "diff --git a/Main.lean b/Main.lean",
+            ],
+        )
+
+        def replay_hunks(body: str) -> list[str]:
+            section = body.split("diff --git a/Main.lean", 1)[0]
+            lines = section.splitlines()
+            start = next(i for i, ln in enumerate(lines) if ln.startswith("@@"))
+            return lines[start:]
+
+        dupskip = (REPO_ROOT / "audits/patches/lean4lean-dupskip.patch").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(replay_hunks(text), replay_hunks(dupskip))
+
     def test_committed_inputs_carry_no_home_path(self) -> None:
         for path in (
             AUDIT_JSON,
             TOOLS_JSON,
             REPO_ROOT / "audits" / "patches" / "lean4lean-dupskip.patch",
+            REPO_ROOT / "audits" / "patches" / "lean4lean-v4.36.0.patch",
         ):
             with self.subTest(path=path.name):
                 self.assertNotIn("/home/", path.read_text(encoding="utf-8"))
 
 
 class LoadToolsTests(unittest.TestCase):
+    TC = "leanprover/lean4:v4.34.1"
+    CORE_TC = "leanprover/lean4:v4.36.0"
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -745,11 +895,11 @@ class LoadToolsTests(unittest.TestCase):
         }
 
     def load(self, entry: Any) -> Any:
-        self.path.write_text(json.dumps({"tc": entry}), encoding="utf-8")
-        return audit_external.load_tools(self.path, "tc")
+        self.path.write_text(json.dumps({self.TC: entry}), encoding="utf-8")
+        return audit_external.load_tools(self.path, self.TC)
 
     def test_unknown_toolchain_refused(self) -> None:
-        self.path.write_text(json.dumps({"tc": self.entry()}), encoding="utf-8")
+        self.path.write_text(json.dumps({self.TC: self.entry()}), encoding="utf-8")
         with self.assertRaises(audit_external.ConfigError):
             audit_external.load_tools(self.path, "other")
 
@@ -784,10 +934,10 @@ class LoadToolsTests(unittest.TestCase):
 
     def test_unreadable_and_non_object_refused(self) -> None:
         with self.assertRaises(audit_external.ConfigError):
-            audit_external.load_tools(self.path, "tc")
+            audit_external.load_tools(self.path, self.TC)
         self.path.write_text("[]", encoding="utf-8")
         with self.assertRaises(audit_external.ConfigError):
-            audit_external.load_tools(self.path, "tc")
+            audit_external.load_tools(self.path, self.TC)
         for bad in ([], {}, {"lean4export": []}):
             with self.subTest(bad=bad), self.assertRaises(audit_external.ConfigError):
                 self.load(bad)
@@ -843,6 +993,141 @@ class LoadToolsTests(unittest.TestCase):
         del entry["lean4lean"]["patch_sha256"]
         with self.assertRaises(audit_external.ConfigError):
             self.load(entry)
+
+    def core_entry(self) -> dict[str, Any]:
+        entry = self.entry()
+        del entry["lean4export"]
+        return entry
+
+    def load_core(self, entry: Any) -> Any:
+        self.path.write_text(json.dumps({self.CORE_TC: entry}), encoding="utf-8")
+        return audit_external.load_tools(self.path, self.CORE_TC)
+
+    def test_core_exporter_toolchain_has_no_lean4export_pin(self) -> None:
+        tools = self.load_core(self.core_entry())
+        self.assertIsNone(tools.lean4export)
+        self.assertEqual(tools.lean4lean.commit, "b" * 40)
+
+    def test_core_exporter_toolchain_refuses_a_lean4export_pin(self) -> None:
+        with self.assertRaises(audit_external.ConfigError) as ctx:
+            self.load_core(self.entry())
+        self.assertTrue(
+            str(ctx.exception).endswith(
+                "leanprover/lean4:v4.36.0: lean4export is in core from v4.35.0; "
+                "remove the lean4export pin"
+            )
+        )
+
+    def test_pre_core_toolchain_still_requires_lean4export(self) -> None:
+        with self.assertRaises(audit_external.ConfigError) as ctx:
+            self.load(self.core_entry())
+        self.assertIn("missing key lean4export", str(ctx.exception))
+
+    def test_core_exporter_boundary_and_unparsable_toolchain(self) -> None:
+        cases = {
+            "leanprover/lean4:v4.34.1": False,
+            "leanprover/lean4:v4.35.0": True,
+            "leanprover/lean4:v4.36.0": True,
+            "leanprover/lean4:v5.0.0": True,
+            "leanprover/lean4:v4.9.12": False,
+        }
+        for toolchain, want in cases.items():
+            with self.subTest(toolchain=toolchain):
+                self.assertIs(audit_external._core_exporter(toolchain), want)
+        for bad in (
+            "tc",
+            "leanprover/lean4:v4.35",
+            "leanprover/lean4:nightly",
+            "leanprover/lean4:v4.35.0\n",
+            "leanprover/lean4:v\u0664.35.0",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(audit_external.ConfigError):
+                audit_external._core_exporter(bad)
+
+    def test_input_paths_for_a_core_exporter_config_list_no_exporter_patch(
+        self,
+    ) -> None:
+        pins = self.load_core(self.core_entry())
+        cfg = types.SimpleNamespace(sanity=None, comparators=())
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = types.SimpleNamespace(cfg=cfg, pins=pins, repo_root=Path(tmp))
+            got = audit_external._input_paths(ctx, "audits/f/audit.json")
+        self.assertIn("audits/patches/p.patch", got)
+        self.assertEqual(got.count("audits/patches/p.patch"), 1)
+
+    def test_rc_toolchains_are_refused(self) -> None:
+        for rc in ("leanprover/lean4:v4.35.0-rc1", "leanprover/lean4:v4.34.0-rc2"):
+            with (
+                self.subTest(rc=rc),
+                self.assertRaises(audit_external.ConfigError) as ctx,
+            ):
+                audit_external._core_exporter(rc)
+            self.assertEqual(
+                str(ctx.exception),
+                f"{rc}: audits pin release toolchains only; "
+                "an -rc toolchain is refused",
+            )
+
+    def test_tools_record_has_only_lean4lean_without_an_exporter_pin(self) -> None:
+        pins = self.load_core(self.core_entry())
+        ctx = types.SimpleNamespace(pins=pins, tools={})
+        record = audit_external._tools_record(ctx)
+        self.assertEqual([r["name"] for r in record], ["lean4lean"])
+        self.assertEqual(record[0]["commit"], "b" * 40)
+
+    def test_tools_record_from_the_committed_v4_36_0_pins(self) -> None:
+        pins = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.36.0")
+        record = audit_external._tools_record(
+            types.SimpleNamespace(pins=pins, tools={})
+        )
+        self.assertEqual(len(record), 1)
+        self.assertEqual(record[0]["name"], "lean4lean")
+        self.assertEqual(
+            record[0]["commit"], "23fd0341e823a332ce5df21a1897c8afcbf34471"
+        )
+
+    def test_build_tools_builds_only_the_pinned_tools(self) -> None:
+        built: list[str] = []
+
+        def stub(_ctx: object, name: str) -> Path:
+            built.append(name)
+            return Path(name)
+
+        core = types.SimpleNamespace(pins=self.load_core(self.core_entry()))
+        with mock.patch.object(audit_external, "build_tool", stub):
+            audit_external._build_tools(core)
+        self.assertEqual(built, ["lean4lean"])
+        built.clear()
+        pre = types.SimpleNamespace(pins=self.load(self.entry()))
+        with mock.patch.object(audit_external, "build_tool", stub):
+            audit_external._build_tools(pre)
+        self.assertEqual(built, ["lean4export", "lean4lean"])
+
+    def test_input_paths_for_a_pre_core_config_list_both_patches(self) -> None:
+        entry = self.entry()
+        entry["lean4export"]["patch"] = "audits/patches/e.patch"
+        entry["lean4export"]["patch_sha256"] = H1
+        pins = self.load(entry)
+        cfg = types.SimpleNamespace(sanity=None, comparators=())
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = types.SimpleNamespace(cfg=cfg, pins=pins, repo_root=Path(tmp))
+            got = audit_external._input_paths(ctx, "audits/f/audit.json")
+        self.assertIn("audits/patches/e.patch", got)
+        self.assertIn("audits/patches/p.patch", got)
+
+    def test_tool_pin_refuses_an_absent_lean4export(self) -> None:
+        pins = self.load_core(self.core_entry())
+        cfg = types.SimpleNamespace(toolchain=self.CORE_TC)
+        ctx = types.SimpleNamespace(cfg=cfg, pins=pins)
+        with self.assertRaises(audit_external.SetupError):
+            audit_external._tool_pin(ctx, "lean4export")
+
+    def test_tools_json_v4_36_0_pins_lean4lean_and_no_exporter(self) -> None:
+        tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.36.0")
+        self.assertIsNone(tools.lean4export)
+        self.assertEqual(
+            tools.lean4lean.commit, "23fd0341e823a332ce5df21a1897c8afcbf34471"
+        )
 
 
 class MainTests(unittest.TestCase):
@@ -1036,6 +1321,42 @@ class ParseHeaderTests(unittest.TestCase):
         self.refused("meta public import A\n", "order Lean rejects")
         self.refused("public public import A\n", "order Lean rejects")
         self.refused("meta meta import A\n", "order Lean rejects")
+
+    def test_euclid_headers_at_v4_36_0(self) -> None:
+        # Real headers of euclid/Euclid.lean and euclid/Euclid/Basic.lean at e3abfc6.
+        top = self.parse("module\n\npublic import Euclid.Basic\n")
+        self.assertEqual(top.imports, ("Euclid.Basic",))
+        self.assertFalse(top.has_commands)
+        basic = self.parse(
+            "module\n\n"
+            "public import Mathlib.Data.Nat.Prime.Infinite\n"
+            "public import Mathlib.Data.Nat.PrimeFin\n"
+            "public import Mathlib.Data.Set.Finite.Basic\n"
+            "import Mathlib.Algebra.Order.ZeroLEOne\n"
+            "import Mathlib.Data.Nat.Factorial.Basic\n"
+            "import Mathlib.Data.Nat.Prime.Defs\n"
+            "import Mathlib.Data.Set.Finite.Lattice\n"
+            "import Mathlib.Tactic.NormNum.Prime\n\n"
+            "/-!\n# Euclid's theorem\n-/\n\npublic section\n"
+        )
+        self.assertEqual(
+            basic.imports,
+            (
+                "Mathlib.Data.Nat.Prime.Infinite",
+                "Mathlib.Data.Nat.PrimeFin",
+                "Mathlib.Data.Set.Finite.Basic",
+                "Mathlib.Algebra.Order.ZeroLEOne",
+                "Mathlib.Data.Nat.Factorial.Basic",
+                "Mathlib.Data.Nat.Prime.Defs",
+                "Mathlib.Data.Set.Finite.Lattice",
+                "Mathlib.Tactic.NormNum.Prime",
+            ),
+        )
+        self.assertTrue(basic.has_commands)
+
+    def test_modifier_order_outside_v4_36_0_grammar_refused(self) -> None:
+        # v4.36.0: `optional public >> optional meta >> "import "`, so `meta public` is no import.
+        self.refused("module\nmeta public import A\n", "order Lean rejects")
 
     def test_modifier_without_import_is_a_command(self) -> None:
         header = self.parse("import A\npublic def x := 1\n")
@@ -2178,7 +2499,14 @@ SRC_COMMIT = "d8a83e95f2784780115951f4e26343f0de305676"
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 
 
-def expected_lakefile(cfg: Any, lib: str, glob: str) -> dict[str, Any]:
+def expected_lakefile(
+    cfg: Any, lib: str, glob: str | None = None, roots: list[str] | None = None
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {"name": lib}
+    if roots is not None:
+        entry["roots"] = roots
+    if glob is not None:
+        entry["globs"] = [glob]
     return {
         "name": "audit",
         "defaultTargets": [lib],
@@ -2190,7 +2518,7 @@ def expected_lakefile(cfg: Any, lib: str, glob: str) -> dict[str, Any]:
                 "rev": cfg.mathlib_rev,
             }
         ],
-        "lean_lib": [{"name": lib, "globs": [glob]}],
+        "lean_lib": [entry],
     }
 
 
@@ -2923,13 +3251,19 @@ class PristineTests(WorkspaceCase):
     def pristine(self) -> Path:
         return self.run_dir / "pristine"
 
-    def expected_lakefile(self, lib: str, glob: str | None = None) -> dict[str, Any]:
-        return expected_lakefile(self.cfg, lib, glob or f"{lib}.+")
+    def expected_lakefile(self, lib: str, roots: list[str]) -> dict[str, Any]:
+        return expected_lakefile(self.cfg, lib, roots=roots)
 
     def test_generated_lakefile_is_ours_and_pins_mathlib(self) -> None:
         audit_external.write_pristine(self.ctx())
         doc = tomllib.loads((self.pristine() / "lakefile.toml").read_text())
-        self.assertEqual(doc, self.expected_lakefile("ComparatorChallenges"))
+        self.assertEqual(
+            doc,
+            self.expected_lakefile(
+                "ComparatorChallenges",
+                [c.challenge_module for c in self.cfg.comparators],
+            ),
+        )
 
     def test_toolchain_file_holds_the_audited_toolchain(self) -> None:
         audit_external.write_pristine(self.ctx())
@@ -3063,7 +3397,9 @@ class SolutionTests(WorkspaceCase):
         )
         self.assertEqual((sol / "lean-toolchain").read_text(), BEAL_TOOLCHAIN + "\n")
         doc = tomllib.loads((sol / "lakefile.toml").read_text())
-        self.assertEqual(doc, expected_lakefile(self.cfg, "AuditSolution", "OAI.+"))
+        self.assertEqual(
+            doc, expected_lakefile(self.cfg, "AuditSolution", glob="OAI.+")
+        )
 
     def test_root_package_name_matches_the_copied_manifest_root(self) -> None:
         ctx = self.ctx_with_closure()
@@ -3427,6 +3763,8 @@ class C1Tests(WorkspaceCase):
             name="T",
             config="ComparatorChallenges/T.json",
             challenge="ComparatorChallenges/T.lean",
+            challenge_module="ComparatorChallenges.T",
+            solution_module="OAI.A",
             config_sha256=pins["config_sha256"],
             challenge_sha256=pins["challenge_sha256"],
             theorem_names=pins.get("theorem_names", ("A.thm",)),
@@ -3477,6 +3815,22 @@ class C1Tests(WorkspaceCase):
     def test_an_unparsable_header_fails(self) -> None:
         self.set_challenge("prelude\n")
         self.reject(r"T: challenge header")
+
+    def test_a_differing_module_name_in_the_config_fails(self) -> None:
+        for key in ("challenge_module", "solution_module"):
+            with self.subTest(key=key):
+                doc = good_config()
+                doc[key] = "Other.Name"
+                self.set_config(doc)
+                self.reject(rf"T: ComparatorChallenges/T\.json: {key}")
+
+    def test_a_missing_module_name_in_the_config_fails(self) -> None:
+        for key in ("challenge_module", "solution_module"):
+            with self.subTest(key=key):
+                doc = good_config()
+                del doc[key]
+                self.set_config(doc)
+                self.reject(rf"T: ComparatorChallenges/T\.json: {key}")
 
     def test_a_changed_theorem_names_fails(self) -> None:
         doc = good_config()
@@ -3557,7 +3911,8 @@ class C1Tests(WorkspaceCase):
 
     def test_only_the_second_comparator_bad_names_it(self) -> None:
         folder = self.pristine / "ComparatorChallenges"
-        (folder / "U.json").write_text(json.dumps(good_config()), encoding="utf-8")
+        doc = {**good_config(), "challenge_module": "ComparatorChallenges.U"}
+        (folder / "U.json").write_text(json.dumps(doc), encoding="utf-8")
         (folder / "U.lean").write_text("import OAI.Foo\n", encoding="utf-8")
 
         def cmp(name: str) -> Any:
@@ -3565,6 +3920,8 @@ class C1Tests(WorkspaceCase):
                 name=name,
                 config=f"ComparatorChallenges/{name}.json",
                 challenge=f"ComparatorChallenges/{name}.lean",
+                challenge_module=f"ComparatorChallenges.{name}",
+                solution_module="OAI.A",
                 config_sha256=self.sha(f"{name}.json"),
                 challenge_sha256=self.sha(f"{name}.lean"),
                 theorem_names=("A.thm",),
@@ -3656,6 +4013,42 @@ class C2Tests(WorkspaceCase):
             self.run_dir / "src" / "lean", {**self.revs, "p3": "e" * 40}
         )
         self.reject(r"p3: rev .* audited manifest")
+
+    def with_manifest_key(self, value: str) -> None:
+        self.cfg = dataclasses.replace(self.cfg, manifest=value)
+
+    def test_the_manifest_key_reads_a_manifest_above_the_subdir(self) -> None:
+        (self.run_dir / "src" / "lean" / "lake-manifest.json").unlink()
+        self.write_manifest(self.run_dir / "src", {**self.revs, "extra": "f" * 40})
+        self.with_manifest_key("lake-manifest.json")
+        self.assertEqual(self.c2().status, "pass")
+
+    def test_the_manifest_key_is_the_one_read(self) -> None:
+        self.write_manifest(self.run_dir / "src", {**self.revs, "p3": "e" * 40})
+        self.with_manifest_key("lake-manifest.json")
+        self.reject(r"p3: rev .* audited manifest")
+
+    def test_without_the_key_the_subdir_manifest_is_read(self) -> None:
+        self.write_manifest(self.run_dir / "src", {"p0": "e" * 40})
+        self.assertEqual(self.c2().status, "pass")
+
+    def test_a_missing_manifest_at_the_key_path_fails(self) -> None:
+        self.with_manifest_key("lake-manifest.json")
+        self.reject(r"lake-manifest\.json: cannot be read")
+
+    def test_a_symlinked_manifest_is_refused(self) -> None:
+        real = self.tmp / "real.json"
+        real.write_text(json.dumps({"packages": []}), encoding="utf-8")
+        (self.run_dir / "src" / "lake-manifest.json").symlink_to(real)
+        self.with_manifest_key("lake-manifest.json")
+        self.reject(r"symlink")
+
+    def test_a_symlinked_manifest_directory_is_refused(self) -> None:
+        elsewhere = self.tmp / "elsewhere"
+        self.write_manifest(elsewhere, self.revs)
+        (self.run_dir / "src" / "up").symlink_to(elsewhere)
+        self.with_manifest_key("up/lake-manifest.json")
+        self.reject(r"symlink")
 
     def test_a_package_missing_from_the_audited_manifest_fails(self) -> None:
         self.write_manifest(self.run_dir / "src" / "lean", {"p0": self.revs["p0"]})
@@ -4309,6 +4702,29 @@ class C3Tests(ExportCase):
     def test_a_lake_level_warning_fails(self) -> None:
         os.environ["FAKE_BUILD_ERR"] += "warning: manifest out of date\n"
         self.fails("manifest out of date")
+
+    def advisory_lines(self) -> str:
+        return "".join(
+            f"warning: ComparatorChallenges/{n}.lean: imports `Mathlib.{n}{i}` from "
+            "package `mathlib`, which is designed for use with the module system; "
+            "consider adding `module` to the start of this file\n"
+            for i, n in enumerate(("A", "A", "B"))
+        )
+
+    def test_module_system_warning_fails_below_v4_36_0(self) -> None:
+        os.environ["FAKE_BUILD_ERR"] += self.advisory_lines()
+        self.fails("module system")
+
+    def test_module_system_warnings_are_counted_per_comparator_from_v4_36_0(
+        self,
+    ) -> None:
+        os.environ["FAKE_BUILD_ERR"] += self.advisory_lines()
+        cfg = dataclasses.replace(self.cfg, toolchain="leanprover/lean4:v4.36.0")
+        counts: dict[str, int] = {}
+        audit_external._c3_build(self.ctx(cfg=cfg), audit_external.Evidence(), counts)
+        self.assertEqual(
+            counts, {"A.module_system_warnings": 2, "B.module_system_warnings": 1}
+        )
 
     def test_a_sorry_warning_in_another_file_fails(self) -> None:
         os.environ["FAKE_BUILD_ERR"] += f"Mathlib/X.lean:1:1: warning: {SORRY}\n"
@@ -7889,6 +8305,7 @@ RECORD_FILES = {
     f"audits/{FAMILY_ID}/audit.json": json.dumps(
         {
             "family": FAMILY_ID,
+            "toolchain": "leanprover/lean4:v4.34.1",
             "sanity": f"audits/{FAMILY_ID}/Sanity.lean",
             "comparators": [
                 {
@@ -7911,7 +8328,15 @@ RECORD_FILES = {
                     "patch": "audits/patches/p.patch",
                     "patch_sha256": "c" * 64,
                 },
-            }
+            },
+            "leanprover/lean4:v4.36.0": {
+                "lean4lean": {
+                    "url": "https://x",
+                    "commit": "b" * 40,
+                    "patch": "audits/patches/p.patch",
+                    "patch_sha256": "c" * 64,
+                },
+            },
         }
     ),
 }
@@ -8203,6 +8628,22 @@ class RecordRefusalTests(RecordCase):
     def test_sanity_theorems_that_differ_from_master_are_refused(self) -> None:
         self.doc["sanity_theorems"] = ["S.two"]
         self.assert_refused("audit.json")
+
+    def test_a_toolchain_that_differs_from_the_reviewed_config_is_refused(self) -> None:
+        self.doc["toolchain"] = "leanprover/lean4:v4.36.0"
+        self.assert_refused(
+            "toolchain 'leanprover/lean4:v4.36.0' differs from "
+            "'leanprover/lean4:v4.34.1' in audit.json"
+        )
+
+    def test_a_toolchain_off_the_grammar_is_refused(self) -> None:
+        # the tools.json lookup refuses it first in `record`; the drift check holds alone
+        for bad in ("leanprover/lean4:v4.34.1/../../x", 7, None):
+            doc = {**self.doc, "toolchain": bad}
+            with self.assertRaisesRegex(
+                audit_external.RecordRefused, "is not a leanprover/lean4:vX.Y.Z"
+            ):
+                audit_external._refuse_config_drift(doc, self.repo)
 
     def test_malformed_sanity_theorems_are_refused(self) -> None:
         self.doc["sanity_theorems"] = "S.one"
@@ -8890,6 +9331,7 @@ class RecordRequiredInputTests(RecordCase):
         path.write_text(
             json.dumps(
                 {
+                    "toolchain": "leanprover/lean4:v4.34.1",
                     "comparators": [
                         {
                             "name": "Beal",
@@ -9850,6 +10292,350 @@ class WorktreeBuildDirTests(SolCase):
         )
         self.assertEqual(done.returncode, 98, done.stderr)
         self.assertEqual(self.listing(), before)
+
+
+class RootModuleProjectTests(WorkspaceCase):
+    """A project whose module prefix is itself a module (R8): `X`, challenge `XChallenge`."""
+
+    SRC = "challenge/XChallenge.lean"
+    CHALLENGE = "import Mathlib\n\ntheorem X.thm : True := sorry\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root_cmp = audit_external.Comparator(
+            name="X",
+            config="comparator.json",
+            challenge=self.SRC,
+            challenge_module="XChallenge",
+            solution_module="X",
+            theorem_names=("X.thm",),
+            config_sha256=None,
+            challenge_sha256=None,
+        )
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            module_prefix="X",
+            closure_roots=("X",),
+            comparators=(self.root_cmp,),
+        )
+        self.src = self.run_dir / "src" / "lean"
+        (self.src / "challenge").mkdir(parents=True)
+        (self.src / self.SRC).write_text(self.CHALLENGE, encoding="utf-8")
+        (self.src / "comparator.json").write_text("{}", encoding="utf-8")
+
+    def test_the_mapping_is_the_module_path(self) -> None:
+        self.assertEqual(
+            audit_external._pristine_challenge_rel(self.root_cmp), "XChallenge.lean"
+        )
+        dotted = dataclasses.replace(self.root_cmp, challenge_module="A.B.C")
+        self.assertEqual(audit_external._pristine_challenge_rel(dotted), "A/B/C.lean")
+
+    def test_the_mapping_needs_a_challenge_module(self) -> None:
+        bare = dataclasses.replace(self.root_cmp, challenge_module=None)
+        with self.assertRaisesRegex(audit_external.SetupError, "challenge_module"):
+            audit_external._pristine_challenge_rel(bare)
+
+    def test_copy_writes_the_challenge_at_its_module_path(self) -> None:
+        audit_external.copy_challenges(self.ctx())
+        pristine = self.run_dir / "pristine"
+        self.assertEqual(
+            (pristine / "XChallenge.lean").read_text(encoding="utf-8"), self.CHALLENGE
+        )
+        self.assertFalse((pristine / "challenge").exists())
+        self.assertEqual((pristine / "comparator.json").read_bytes(), b"{}")
+
+    def test_pristine_lakefile_roots_are_the_challenge_modules(self) -> None:
+        audit_external.write_pristine(self.ctx())
+        doc = tomllib.loads((self.run_dir / "pristine" / "lakefile.toml").read_text())
+        self.assertEqual(
+            doc["lean_lib"], [{"name": "ComparatorChallenges", "roots": ["XChallenge"]}]
+        )
+
+    def test_solution_glob_covers_the_root_module(self) -> None:
+        (self.run_dir / "pristine").mkdir()
+        (self.run_dir / "pristine" / "lake-manifest.json").write_bytes(b"{}\n")
+        (self.src / "X.lean").write_text("import Init\n", encoding="utf-8")
+        ctx = self.ctx(closure={"X": None})
+        audit_external.make_sol(ctx)
+        doc = tomllib.loads((self.run_dir / "sol" / "lakefile.toml").read_text())
+        self.assertEqual(doc["lean_lib"][0]["globs"], ["X.*"])
+
+    def test_warning_is_attributed_by_module_path_not_source_path(self) -> None:
+        text = f"XChallenge.lean:5:8: warning: {SORRY}\n"
+        counts = audit_external._warning_counts((self.root_cmp,), text)
+        self.assertEqual(counts, {"X": 1})
+
+    def test_c1_reads_the_pinned_bytes_from_the_mapped_path(self) -> None:
+        audit_external.copy_challenges(self.ctx())
+        pristine = self.run_dir / "pristine"
+        cmp = dataclasses.replace(
+            self.root_cmp,
+            config_sha256=hashlib.sha256(b"{}").hexdigest(),
+            challenge_sha256=hashlib.sha256(self.CHALLENGE.encode()).hexdigest(),
+        )
+        (pristine / "comparator.json").write_text(
+            json.dumps(
+                {
+                    **good_config(),
+                    "challenge_module": "XChallenge",
+                    "solution_module": "X",
+                    "theorem_names": ["X.thm"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        cmp = dataclasses.replace(
+            cmp,
+            config_sha256=hashlib.sha256(
+                (pristine / "comparator.json").read_bytes()
+            ).hexdigest(),
+        )
+        cfg = dataclasses.replace(self.cfg, comparators=(cmp,))
+        result = audit_external.check_c1(self.ctx(cfg=cfg))
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+
+    def test_coverage_reads_the_challenge_from_the_mapped_path(self) -> None:
+        header = "theorem X.thm : True :="
+        source = audit_external.audit_sources.StatementSource(
+            repo="https://github.com/o/n",
+            commit="a" * 40,
+            path="X.lean",
+            sha256="b" * 64,
+            definitions=(header,),
+            comparator="X",
+        )
+        text = f"import Mathlib\n\n{header} sorry\n\ntheorem stray : True := sorry\n"
+        pristine = self.run_dir / "pristine"
+        pristine.mkdir()
+        (pristine / "XChallenge.lean").write_text(text, encoding="utf-8")
+        cmp = dataclasses.replace(
+            self.root_cmp, challenge_sha256=hashlib.sha256(text.encode()).hexdigest()
+        )
+        cfg = dataclasses.replace(
+            self.cfg, comparators=(cmp,), statement_sources=(source,)
+        )
+        failures = audit_external._coverage_failures(self.ctx(cfg=cfg))
+        self.assertEqual(list(failures), [0])
+        self.assertIn("not part of a compared block", failures[0])
+
+    def test_warning_ownership_is_exact_in_either_order(self) -> None:
+        short = dataclasses.replace(
+            self.root_cmp, name="B", challenge_module="B", challenge="B.lean"
+        )
+        deep = dataclasses.replace(
+            self.root_cmp, name="XB", challenge_module="X.B", challenge="X/B.lean"
+        )
+        text = (
+            f"B.lean:5:8: warning: {SORRY}\n"
+            f"./X/B.lean:5:8: warning: {SORRY}\n"
+            f"/w/pristine/X/B.lean:5:8: warning: {SORRY}\n"
+        )
+        for order in ((short, deep), (deep, short)):
+            with self.subTest(order=[c.name for c in order]):
+                counts = audit_external._warning_counts(order, text)
+                self.assertEqual(counts, {"B": 1, "XB": 2})
+
+    ADVISORY = (
+        "warning: XChallenge.lean: imports `{module}` from package `{package}`, "
+        "which is designed for use with the module system; consider adding "
+        "`module` to the start of this file\n"
+    )
+
+    def advisories(self, *modules: str, package: str = "mathlib") -> str:
+        return "".join(self.ADVISORY.format(module=m, package=package) for m in modules)
+
+    def counted(self, text: str) -> tuple[dict[str, int], dict[str, int]]:
+        advisory: dict[str, int] = {}
+        counts = audit_external._warning_counts(
+            (self.root_cmp,), text, advisory=advisory
+        )
+        return counts, advisory
+
+    def test_module_system_warnings_are_accepted_and_counted(self) -> None:
+        text = (
+            self.advisories(
+                "Mathlib.Data.Nat.Prime.Infinite",
+                "Mathlib.Data.Nat.PrimeFin",
+                "Mathlib.Data.Set.Finite.Basic",
+            )
+            + f"XChallenge.lean:6:8: warning: {SORRY}\n"
+        )
+        counts, advisory = self.counted(text)
+        self.assertEqual((counts, advisory), ({"X": 1}, {"X": 3}))
+
+    def test_replayed_module_system_warnings_count_once_per_module(self) -> None:
+        block = self.advisories(
+            "Mathlib.Data.Nat.Prime.Infinite",
+            "Mathlib.Data.Nat.PrimeFin",
+            "Mathlib.Data.Set.Finite.Basic",
+        )
+        text = (
+            "⚠ [1/2] Built XChallenge (1.5s)\n"
+            + block
+            + f"XChallenge.lean:6:8: warning: {SORRY}\n"
+            + "⚠ [2/2] Ran XChallenge:irArts\n"
+            + block
+        )
+        counts, advisory = self.counted(text)
+        self.assertEqual((counts, advisory), ({"X": 1}, {"X": 3}))
+
+    def test_same_module_under_two_packages_counts_twice(self) -> None:
+        text = self.advisories("Mathlib.Data.Nat.PrimeFin") + self.advisories(
+            "Mathlib.Data.Nat.PrimeFin", package="other"
+        )
+        counts, advisory = self.counted(text)
+        self.assertEqual((counts, advisory), ({"X": 0}, {"X": 2}))
+
+    def test_module_system_warning_is_refused_without_the_advisory_sink(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "module system"):
+            audit_external._warning_counts(
+                (self.root_cmp,), self.advisories("Mathlib.Data.Nat.PrimeFin")
+            )
+
+    def test_module_system_warning_on_another_file_is_refused(self) -> None:
+        text = self.advisories("Mathlib.Data.Nat.PrimeFin").replace(
+            "XChallenge.lean", "Other.lean"
+        )
+        with self.assertRaisesRegex(audit_external.SetupError, "Other.lean"):
+            self.counted(text)
+
+    def test_module_system_warning_near_misses_are_refused(self) -> None:
+        good = self.advisories("Mathlib.Data.Nat.PrimeFin")
+        for label, text in {
+            "trailing text": good.rstrip("\n") + " now\n",
+            "trailing space": good.rstrip("\n") + " \n",
+            "other advice": good.replace("consider adding", "consider removing"),
+            "empty module": good.replace("`Mathlib.Data.Nat.PrimeFin`", "``"),
+            "undotted gap": good.replace("Mathlib.Data", "Mathlib..Data"),
+            "module with space": good.replace("Nat.PrimeFin", "Nat PrimeFin"),
+            "empty package": good.replace("`mathlib`", "``"),
+            "package with space": good.replace("`mathlib`", "`math lib`"),
+            "package with backtick": good.replace("`mathlib`", "`ma`th`"),
+            "text riding in the package": good.replace("`mathlib`", "`x`, evil `y`"),
+        }.items():
+            with (
+                self.subTest(label=label),
+                self.assertRaises(audit_external.SetupError),
+            ):
+                self.counted(text)
+
+    def test_unrelated_warning_is_still_refused_with_the_sink(self) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, "unused variable"):
+            self.counted("XChallenge.lean:9:0: warning: unused variable\n")
+
+    def test_module_system_toolchain_starts_at_v4_36_0(self) -> None:
+        for toolchain, expected in {
+            "leanprover/lean4:v4.34.1": False,
+            "leanprover/lean4:v4.35.0": False,
+            "leanprover/lean4:v4.36.0": True,
+            "leanprover/lean4:v4.37.2": True,
+            "leanprover/lean4:v5.0.0": True,
+        }.items():
+            with self.subTest(toolchain=toolchain):
+                self.assertIs(
+                    audit_external._module_system_toolchain(toolchain), expected
+                )
+        with self.assertRaises(audit_external.ConfigError):
+            audit_external._module_system_toolchain("leanprover/lean4:v4.36.0-rc1")
+
+    def test_judge_entries_read_the_mapped_pristine_path(self) -> None:
+        source = audit_external.audit_sources.StatementSource(
+            repo="https://github.com/o/n",
+            commit="a" * 40,
+            path="X.lean",
+            sha256="b" * 64,
+            definitions=("theorem X.thm",),
+            comparator="X",
+        )
+        cmp = dataclasses.replace(self.root_cmp, challenge_sha256="c" * 64)
+        cfg = dataclasses.replace(
+            self.cfg, comparators=(cmp,), statement_sources=(source,)
+        )
+        self.assertFalse((self.run_dir / "pristine" / self.SRC).exists())
+        with mock.patch.object(
+            audit_external.audit_sources, "judge_source", return_value="verdict"
+        ) as judge:
+            audit_external._judge_entries(self.ctx(cfg=cfg))
+        challenge = judge.call_args.args[2]
+        self.assertEqual(challenge.path, self.run_dir / "pristine" / "XChallenge.lean")
+
+    def make_sol_lakefile(self, **changes: Any) -> dict[str, Any]:
+        (self.run_dir / "pristine").mkdir()
+        (self.run_dir / "pristine" / "lake-manifest.json").write_bytes(b"{}\n")
+        cfg = dataclasses.replace(self.cfg, **changes)
+        audit_external.make_sol(self.ctx(cfg=cfg))
+        return tomllib.loads((self.run_dir / "sol" / "lakefile.toml").read_text())
+
+    def test_closure_root_alone_equal_to_the_prefix_covers_the_root(self) -> None:
+        (self.src / "X.lean").write_text("import Init\n", encoding="utf-8")
+        other = dataclasses.replace(self.root_cmp, solution_module="X.A")
+        doc = self.make_sol_lakefile(comparators=(other,))
+        self.assertEqual(doc["lean_lib"][0]["globs"], ["X.*"])
+
+    def test_solution_module_alone_equal_to_the_prefix_covers_the_root(self) -> None:
+        (self.src / "X.lean").write_text("import Init\n", encoding="utf-8")
+        doc = self.make_sol_lakefile(closure_roots=("X.A",))
+        self.assertEqual(doc["lean_lib"][0]["globs"], ["X.*"])
+
+
+ROOT_SRC = "challenge/XChallenge.lean"
+
+
+class RootModuleC3Tests(ExportCase):
+    """C3 on a root-module project: the build names `XChallenge`, whatever the source path."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.repo / "audits" / "t" / "X.targets.txt").write_text(
+            "X.thm Quot.mk Nat.add\n", encoding="utf-8"
+        )
+        (self.exports / "XChallenge.ndjson").write_text(
+            ndjson(["X.thm", "Nat.add"]), encoding="utf-8"
+        )
+        cmp = self.comparator(
+            "X",
+            challenge=ROOT_SRC,
+            challenge_module="XChallenge",
+            solution_module="X",
+            targets="audits/t/X.targets.txt",
+        )
+        self.cfg = dataclasses.replace(
+            self.cfg, module_prefix="X", closure_roots=("X",), comparators=(cmp,)
+        )
+        os.environ["FAKE_BUILD_ERR"] = f"XChallenge.lean:5:8: warning: {SORRY}\n"
+
+    def test_build_names_the_module_and_the_warning_is_attributed(self) -> None:
+        result = audit_external.check_c3(self.ctx())
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts["X.thm"], 2)
+        build = [c for c in self.lake_calls() if " build " in c]
+        self.assertEqual(len(build), 1)
+        self.assertTrue(build[0].endswith(":: -f lakefile.toml build XChallenge"))
+
+
+class RootModuleC5Tests(SolCase):
+    """C5 on a root-module project: `lib/lean/X.olean` is the whole closure."""
+
+    def test_built_set_includes_the_root_olean_and_equals_the_closure(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(("X", "X.A"))
+        cfg = dataclasses.replace(
+            self.cfg, module_prefix="X", closure_roots=("X",), expected_modules=2
+        )
+        ctx = self.ctx(cfg=cfg, closure=dict.fromkeys(("X", "X.A")))
+        result = audit_external.check_c5(ctx)
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts["modules"], 2)
+        listed = (self.run_dir / "manifest.txt").read_text()
+        self.assertIn("lib/lean/X.olean", listed)
+        self.assertIn("lib/lean/X/A.olean", listed)
+
+    def test_a_missing_root_olean_fails(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(("X.A",))
+        cfg = dataclasses.replace(
+            self.cfg, module_prefix="X", closure_roots=("X",), expected_modules=2
+        )
+        ctx = self.ctx(cfg=cfg, closure=dict.fromkeys(("X", "X.A")))
+        self.assertEqual(audit_external.check_c5(ctx).status, "fail")
 
 
 if __name__ == "__main__":

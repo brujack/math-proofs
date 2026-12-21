@@ -100,6 +100,7 @@ EXPORTER_NOTE = (
 )
 LEAN4LEAN_COMMIT = "lean4lean commit: "
 LEAN_PATCH_INPUT_PREFIX = "audits/patches/lean4-"
+LEAN4LEAN_PATCH_INPUT_PREFIX = "audits/patches/lean4lean-"
 SOURCE_TRUST = (
     "C15 to C17 check an independent, unstamped stage-1 build of the pinned commit, "
     "not a reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, "
@@ -631,8 +632,24 @@ def _lean4lean_pin(tools: object, doc: Doc) -> Doc:
     return _as_dict(_as_dict(entry).get("lean4lean"))
 
 
+def _input_lean4lean_patch(doc: Doc) -> str | None:
+    """The run's own lean4lean patch input, when exactly one `lean4lean-*.patch` is recorded."""
+    found = [
+        k
+        for k in _as_dict(doc.get("inputs"))
+        if k.startswith(LEAN4LEAN_PATCH_INPUT_PREFIX) and k.endswith(".patch")
+    ]
+    return found[0] if len(found) == 1 else None
+
+
 def _patch_path(tools: object, doc: Doc) -> str | None:
-    """The patch the recorded pin names (v4.36.0 has its own file), or None when unrecorded."""
+    """The patch the recorded pin names (v4.36.0 has its own file).
+
+    Without a readable `tools.json` (a run with no recording commit) the run's own
+    inputs name it, as `_input_patch_paths` does for the Lean patches; else None.
+    """
+    if tools is None:
+        return _input_lean4lean_patch(doc)
     patch = _lean4lean_pin(tools, doc).get("patch")
     return patch if isinstance(patch, str) and patch else None
 
@@ -1199,7 +1216,11 @@ def _trust_patch(doc: Doc, patch: str | None) -> str:
 
 
 def _trust_html(doc: Doc, audit: Doc, tools: object) -> str:
-    """R8: the trust base and its limits: fixed prose plus the recorded dupskip patch blob."""
+    """R8: the trust base and its limits.
+
+    Fixed prose, the recorded lean4lean patch with its blob, the lean4lean commit, the
+    exporter note (v4.35.0 and later), the source-toolchain or release note, and the limits.
+    """
     sourced = _sourced(audit)
     in_core = _exports_in_core(doc.get("toolchain"))
     patch = _patch_path(tools, doc)

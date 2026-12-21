@@ -4242,10 +4242,46 @@ class UnrecordedPinTests(unittest.TestCase):
             site._summary_text({}, site.DUPSKIP_PATCH),
         )
 
-    def test_a_run_with_no_recording_commit_names_no_patch(self) -> None:
-        text = squash(render_one(results(), reader=FakeReader(records={}))[1])
-        self.assertIn("Patch: not recorded", text)
-        self.assertNotIn("lean4lean-dupskip.patch", text)
+    def unrecorded(self, *patches: str) -> dict[str, Any]:
+        doc = results()
+        doc["inputs"] = {
+            k: v for k, v in doc["inputs"].items() if "lean4lean-" not in k
+        } | dict.fromkeys(patches, "a" * 40)
+        return doc
+
+    def test_an_unrecorded_run_names_its_own_lean4lean_patch_input(self) -> None:
+        doc = self.unrecorded(site.DUPSKIP_PATCH)
+        text = squash(render_one(doc, reader=FakeReader(records={}))[1])
+        self.assertIn(f"Patch: {site.DUPSKIP_PATCH} (blob {'a' * 40})", text)
+        self.assertNotIn("Patch: not recorded", text)
+
+    def test_an_unrecorded_run_without_a_lean4lean_input_says_not_recorded(
+        self,
+    ) -> None:
+        text = squash(render_one(self.unrecorded(), reader=FakeReader(records={}))[1])
+        self.assertEqual(text.count("Patch: not recorded"), 1)
+
+    def test_an_ambiguous_unrecorded_run_says_not_recorded(self) -> None:
+        doc = self.unrecorded(site.DUPSKIP_PATCH, V436_PATCH)
+        self.assertIsNone(site._patch_path(None, doc))
+        self.assertIsNone(site._patch_path({}, doc))
+
+    def test_a_recorded_pin_wins_over_the_inputs(self) -> None:
+        doc = self.unrecorded(site.DUPSKIP_PATCH)
+        self.assertEqual(site._patch_path(project_tools(), project_doc()), V436_PATCH)
+        self.assertEqual(
+            site._patch_path({TOOLCHAIN: {"lean4lean": {"patch": "x.patch"}}}, doc),
+            "x.patch",
+        )
+
+    def test_summary_and_trust_agree_when_unrecorded(self) -> None:
+        for doc in (self.unrecorded(site.DUPSKIP_PATCH), self.unrecorded()):
+            with self.subTest(inputs=list(doc["inputs"])):
+                patch = site._patch_path(None, doc)
+                shown = site._patch_text(doc, patch)
+                self.assertIn(shown, page_text(site._summary_text(doc, patch)))
+                trust = page_text(site._trust_html(doc, {}, None))
+                self.assertIn(f"Patch: {shown}", " ".join(trust.split()))
 
 
 class SourceRoleTests(unittest.TestCase):

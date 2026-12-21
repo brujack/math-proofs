@@ -731,7 +731,7 @@ class KernelWordingTests(unittest.TestCase):
         else:
             doc["inputs"].pop(PATCH_REL, None)
         text = page_text(render_with_manifests(doc))
-        return text[text.index("Patch:") :].split("\n")[0]
+        return " ".join(text[text.index("Patch:") :].split("\n")[0].split())
 
     def test_patch_is_named_with_its_recorded_blob(self) -> None:
         line = self.patch_text(PATCH_BLOB)
@@ -4263,24 +4263,55 @@ class UnrecordedPinTests(unittest.TestCase):
 
     def test_an_ambiguous_unrecorded_run_says_not_recorded(self) -> None:
         doc = self.unrecorded(site.DUPSKIP_PATCH, V436_PATCH)
-        self.assertIsNone(site._patch_path(None, doc))
-        self.assertIsNone(site._patch_path({}, doc))
+        self.assertIsNone(site._patch_path(None, doc, recorded=False))
+        self.assertIsNone(site._patch_path({}, doc, recorded=True))
 
     def test_a_recorded_pin_wins_over_the_inputs(self) -> None:
         doc = self.unrecorded(site.DUPSKIP_PATCH)
-        self.assertEqual(site._patch_path(project_tools(), project_doc()), V436_PATCH)
         self.assertEqual(
-            site._patch_path({TOOLCHAIN: {"lean4lean": {"patch": "x.patch"}}}, doc),
+            site._patch_path(project_tools(), project_doc(), recorded=True), V436_PATCH
+        )
+        self.assertEqual(
+            site._patch_path(
+                {TOOLCHAIN: {"lean4lean": {"patch": "x.patch"}}}, doc, recorded=True
+            ),
             "x.patch",
         )
+
+    def test_a_recorded_run_with_unreadable_tools_json_names_no_input_patch(
+        self,
+    ) -> None:
+        doc = self.unrecorded(site.DUPSKIP_PATCH)
+        self.assertIsNone(site._patch_path(None, doc, recorded=True))
+        self.assertIn("Patch: not recorded", page_text(site._trust_html(doc, {}, None)))
+        recorded = FakeReader(records={results_rel(): FakeReader(files={})})
+        text = squash(render_one(doc, reader=recorded)[1])
+        self.assertIn("Patch: not recorded", text)
+        self.assertNotIn(site.DUPSKIP_PATCH, text)
+
+    def test_a_hostile_patch_path_is_one_escaped_code_span(self) -> None:
+        hostile = "audits/patches/lean4lean-x`<b>`.patch"
+        doc = self.unrecorded(hostile)
+        patch = site._patch_path(None, doc, recorded=False)
+        self.assertEqual(patch, hostile)
+        for out in (
+            site._trust_html(doc, {}, None, recorded=False),
+            site._summary_text(doc, patch),
+        ):
+            self.assertIn(f"<code>{html.escape(hostile)}</code>", out)
+            self.assertNotIn("<b>", out)
+            self.assertEqual(out.count(f"<code>{html.escape(hostile)}</code>"), 1)
+        tools = {TOOLCHAIN: {"lean4lean": {"patch": hostile}}}
+        recorded_out = site._trust_html(doc, {}, tools)
+        self.assertIn(f"<code>{html.escape(hostile)}</code>", recorded_out)
 
     def test_summary_and_trust_agree_when_unrecorded(self) -> None:
         for doc in (self.unrecorded(site.DUPSKIP_PATCH), self.unrecorded()):
             with self.subTest(inputs=list(doc["inputs"])):
-                patch = site._patch_path(None, doc)
+                patch = site._patch_path(None, doc, recorded=False)
                 shown = site._patch_text(doc, patch)
-                self.assertIn(shown, page_text(site._summary_text(doc, patch)))
-                trust = page_text(site._trust_html(doc, {}, None))
+                self.assertIn(shown, squash(site._summary_text(doc, patch)))
+                trust = page_text(site._trust_html(doc, {}, None, recorded=False))
                 self.assertIn(f"Patch: {shown}", " ".join(trust.split()))
 
 

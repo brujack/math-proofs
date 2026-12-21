@@ -642,13 +642,14 @@ def _input_lean4lean_patch(doc: Doc) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
-def _patch_path(tools: object, doc: Doc) -> str | None:
+def _patch_path(tools: object, doc: Doc, recorded: bool) -> str | None:
     """The patch the recorded pin names (v4.36.0 has its own file).
 
-    Without a readable `tools.json` (a run with no recording commit) the run's own
-    inputs name it, as `_input_patch_paths` does for the Lean patches; else None.
+    A run with no recording commit (`recorded` false) has no `tools.json`, so its own
+    inputs name it, as `_input_patch_paths` does for the Lean patches. A recorded run
+    whose `tools.json` is unreadable names none: its inputs are not the recorded pin.
     """
-    if tools is None:
+    if not recorded:
         return _input_lean4lean_patch(doc)
     patch = _lean4lean_pin(tools, doc).get("patch")
     return patch if isinstance(patch, str) and patch else None
@@ -667,15 +668,21 @@ def _patch_text(doc: Doc, path: str | None = DUPSKIP_PATCH) -> str:
     return path
 
 
+def _patch_html(doc: Doc, path: str | None) -> str:
+    """The patch as one escaped code span, then its recorded blob; never through `_prose`.
+
+    The path can come from a run's own `results.json`, so it is escaped, not converted.
+    """
+    if path is None:
+        return NOT_RECORDED
+    return f"<code>{esc(path)}</code>{esc(_patch_text(doc, path).removeprefix(path))}"
+
+
 def _summary_text(doc: Doc, patch: str | None = DUPSKIP_PATCH) -> str:
     dup = _as_dict(doc.get("dupskips"))
     man = _as_dict(doc.get("manifest"))
     sanity = ", ".join(str(n) for n in _as_list(doc.get("sanity_theorems")))
-    patch_html = (
-        NOT_RECORDED
-        if patch is None
-        else f"<code>{esc(_patch_text(doc, patch))}</code>"
-    )
+    patch_html = _patch_html(doc, patch)
     return (
         f"<p>dupskips: {esc(dup.get('count'))} (sha256 {esc(dup.get('sha256'))}). "
         f"{_prose(DUPSKIP_NOTE)}{patch_html}</p>"
@@ -831,7 +838,7 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         )
         + "<h4>pinned statements</h4>"
         + _table(["comparator", "theorems"], _statement_rows(doc))
-        + _summary_text(doc, _patch_path(tools, doc))
+        + _summary_text(doc, _patch_path(tools, doc, recorded is not None))
         + _source_section(run, doc, out_dir, stamp)
         + _export_hashes(run)
         + _log_links(run, doc, out_dir, stamp)
@@ -1208,14 +1215,7 @@ def _verification_html(doc: Doc, audit: Doc) -> str:
     return f"<h2>The verification</h2>\n{steps}{_c6_html(doc)}"
 
 
-def _trust_patch(doc: Doc, patch: str | None) -> str:
-    """The patch path as a code span, then its recorded blob; `not recorded` without a pin."""
-    if patch is None:
-        return NOT_RECORDED
-    return f"`{patch}`{_patch_text(doc, patch).removeprefix(patch)}"
-
-
-def _trust_html(doc: Doc, audit: Doc, tools: object) -> str:
+def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> str:
     """R8: the trust base and its limits.
 
     Fixed prose, the recorded lean4lean patch with its blob, the lean4lean commit, the
@@ -1223,7 +1223,7 @@ def _trust_html(doc: Doc, audit: Doc, tools: object) -> str:
     """
     sourced = _sourced(audit)
     in_core = _exports_in_core(doc.get("toolchain"))
-    patch = _patch_path(tools, doc)
+    patch = _patch_path(tools, doc, recorded)
     commit = _lean4lean_pin(tools, doc).get("commit")
     recorded_commit = isinstance(commit, str) and BLOB.fullmatch(commit)
     commit_html = f"<code>{esc(commit)}</code>" if recorded_commit else NOT_RECORDED
@@ -1231,9 +1231,9 @@ def _trust_html(doc: Doc, audit: Doc, tools: object) -> str:
         _prose(text)
         for text in (
             f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
-            f"{DUPSKIP_NOTE}{_trust_patch(doc, patch)}",
         )
     ]
+    paragraphs.append(f"{_prose(DUPSKIP_NOTE)}{_patch_html(doc, patch)}")
     paragraphs.append(f"{esc(LEAN4LEAN_COMMIT)}{commit_html}")
     paragraphs += [
         _prose(text)

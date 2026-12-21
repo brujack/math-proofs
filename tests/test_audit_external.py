@@ -144,6 +144,34 @@ class FullConfigTests(ConfigCase):
         self.assertEqual(cfg.comparators[0].theorem_names, ("A.thm",))
         self.assertEqual(cfg.comparators[0].config_sha256, H1)
 
+    def test_manifest_is_absent_by_default(self) -> None:
+        self.assertIsNone(self.load(full_config()).manifest)
+
+    def test_manifest_path_loads(self) -> None:
+        data = full_config()
+        data["manifest"] = "lake-manifest.json"
+        self.assertEqual(self.load(data).manifest, "lake-manifest.json")
+        data["manifest"] = "euclid/lake-manifest.json"
+        self.assertEqual(self.load(data).manifest, "euclid/lake-manifest.json")
+
+    def test_bad_manifest_paths_are_refused(self) -> None:
+        for bad in (
+            "foo.json",
+            "../lake-manifest.json",
+            "/abs/lake-manifest.json",
+            "x/../lake-manifest.json",
+            "x/lake-manifest.jsonl",
+            "xlake-manifest.json",
+            7,
+        ):
+            data = full_config()
+            data["manifest"] = bad
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(audit_external.ConfigError, "manifest"),
+            ):
+                self.load(data)
+
     def test_no_statement_sources_by_default(self) -> None:
         self.assertEqual(self.load(full_config()).statement_sources, ())
 
@@ -3942,6 +3970,42 @@ class C2Tests(WorkspaceCase):
             self.run_dir / "src" / "lean", {**self.revs, "p3": "e" * 40}
         )
         self.reject(r"p3: rev .* audited manifest")
+
+    def with_manifest_key(self, value: str) -> None:
+        self.cfg = dataclasses.replace(self.cfg, manifest=value)
+
+    def test_the_manifest_key_reads_a_manifest_above_the_subdir(self) -> None:
+        (self.run_dir / "src" / "lean" / "lake-manifest.json").unlink()
+        self.write_manifest(self.run_dir / "src", {**self.revs, "extra": "f" * 40})
+        self.with_manifest_key("lake-manifest.json")
+        self.assertEqual(self.c2().status, "pass")
+
+    def test_the_manifest_key_is_the_one_read(self) -> None:
+        self.write_manifest(self.run_dir / "src", {**self.revs, "p3": "e" * 40})
+        self.with_manifest_key("lake-manifest.json")
+        self.reject(r"p3: rev .* audited manifest")
+
+    def test_without_the_key_the_subdir_manifest_is_read(self) -> None:
+        self.write_manifest(self.run_dir / "src", {"p0": "e" * 40})
+        self.assertEqual(self.c2().status, "pass")
+
+    def test_a_missing_manifest_at_the_key_path_fails(self) -> None:
+        self.with_manifest_key("lake-manifest.json")
+        self.reject(r"lake-manifest\.json: cannot be read")
+
+    def test_a_symlinked_manifest_is_refused(self) -> None:
+        real = self.tmp / "real.json"
+        real.write_text(json.dumps({"packages": []}), encoding="utf-8")
+        (self.run_dir / "src" / "lake-manifest.json").symlink_to(real)
+        self.with_manifest_key("lake-manifest.json")
+        self.reject(r"symlink")
+
+    def test_a_symlinked_manifest_directory_is_refused(self) -> None:
+        elsewhere = self.tmp / "elsewhere"
+        self.write_manifest(elsewhere, self.revs)
+        (self.run_dir / "src" / "up").symlink_to(elsewhere)
+        self.with_manifest_key("up/lake-manifest.json")
+        self.reject(r"symlink")
 
     def test_a_package_missing_from_the_audited_manifest_fails(self) -> None:
         self.write_manifest(self.run_dir / "src" / "lean", {"p0": self.revs["p0"]})

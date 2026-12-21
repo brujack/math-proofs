@@ -74,7 +74,8 @@ TOP_REQUIRED = (
     "sanity",
     "sanity_theorems",
 )
-TOP_OPTIONAL = ("expected_dupskips", "statement_sources")
+TOP_OPTIONAL = ("expected_dupskips", "statement_sources", "manifest")
+MANIFEST_NAME = "lake-manifest.json"
 TOP_PARTIAL = (
     "family",
     "repo",
@@ -153,6 +154,7 @@ class AuditConfig:
     sanity_theorems: tuple[str, ...] = ()
     expected_dupskips: tuple[str, ...] | None = None
     statement_sources: tuple[audit_sources.StatementSource, ...] = ()
+    manifest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -218,6 +220,16 @@ def _rel_path(obj: dict[str, Any], key: str, where: str) -> str | None:
     )
     if bad:
         raise ConfigError(f"{where}: {key} {value!r} is not a plain relative path")
+    return value
+
+
+def _manifest_path(raw: dict[str, Any], where: str) -> str | None:
+    """The optional `manifest` key: a plain relative path whose last part is `lake-manifest.json`."""
+    value = _rel_path(raw, "manifest", where)
+    if value is not None and value.split("/")[-1] != MANIFEST_NAME:
+        raise ConfigError(
+            f"{where}: manifest {value!r} does not end in {MANIFEST_NAME}"
+        )
     return value
 
 
@@ -467,6 +479,7 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         sanity=_rel_path(raw, "sanity", where),
         sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
         expected_dupskips=_load_dupskips(raw, where),
+        manifest=_manifest_path(raw, where),
         statement_sources=audit_sources.load_sources(
             raw.get("statement_sources"),
             [c["name"] for c in raw["comparators"]],
@@ -2056,13 +2069,13 @@ def build_listing(pristine: Path) -> str:
     return "\n".join(sorted(lines))
 
 
-def _manifest_revs(root: Path, where: str) -> dict[str, str]:
-    """Package name to rev from `root/lake-manifest.json`, read through the safe reader."""
+def _manifest_revs(root: Path, where: str, names: list[str]) -> dict[str, str]:
+    """Package name to rev from the manifest at `names` below `root`, read through the safe reader."""
     try:
-        packages = json.loads(_read_bytes(root, ["lake-manifest.json"]))["packages"]
+        packages = json.loads(_read_bytes(root, names))["packages"]
         return {p["name"]: p["rev"] for p in packages if "rev" in p}
     except (ValueError, KeyError, TypeError) as exc:
-        raise SetupError(f"{where} lake-manifest.json: unreadable: {exc}") from exc
+        raise SetupError(f"{where} {'/'.join(names)}: unreadable: {exc}") from exc
 
 
 def _package_dirs(pristine: Path) -> list[Path]:
@@ -2076,8 +2089,13 @@ def _package_dirs(pristine: Path) -> list[Path]:
 
 
 def _c2_revs(ctx: Ctx, names: list[str]) -> dict[str, str]:
-    pristine = _manifest_revs(ctx.run_dir / "pristine", "pristine")
-    audited = _manifest_revs(src_root(ctx), "audited")
+    pristine = _manifest_revs(ctx.run_dir / "pristine", "pristine", [MANIFEST_NAME])
+    if ctx.cfg.manifest is None:
+        audited = _manifest_revs(src_root(ctx), "audited", [MANIFEST_NAME])
+    else:
+        audited = _manifest_revs(
+            ctx.run_dir / "src", "audited", ctx.cfg.manifest.split("/")
+        )
     for name in names:
         if name not in pristine:
             raise SetupError(f"{name}: not in the pristine manifest")

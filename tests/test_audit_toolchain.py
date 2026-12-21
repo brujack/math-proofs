@@ -65,6 +65,7 @@ def sample() -> dict[str, Any]:
                     "nanoda": {"url": "https://example.com/n", "commit": "f" * 40},
                 },
                 "manifest_sha256": "1" * 64,
+                "stage": 1,
             }
         },
     }
@@ -463,6 +464,7 @@ def tools_doc(toolchain: str) -> dict[str, Any]:
         "source": {
             "url": "https://example.com/lean4",
             "commit": "a" * 40,
+            "stage": 1,
             "targets": [],
             "externals": ext,
         }
@@ -604,6 +606,136 @@ class TagCommitTests(unittest.TestCase):
             self.run_tag(other)
         with self.assertRaisesRegex(toolchain.ToolchainError, "not a commit"):
             self.run_tag("zz\trefs/tags/v1\n")
+
+
+class SourceStageTests(unittest.TestCase):
+    """R1 and R3: `stage` on every source entry, the stage-2 parity keys."""
+
+    DIGEST = "dd99754c56e33dc1502ab428ac06ccd7e2e9b4e29b4a8ff1cd769b4d8eee5562"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "tools.json"
+
+    def source(self, data: dict[str, Any]) -> Any:
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        return toolchain.load_source_pins(self.path, "tc")
+
+    def source_refused(self, data: dict[str, Any], needle: str) -> None:
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            self.source(data)
+        self.assertIn(needle, str(ctx.exception))
+
+    def stage2(self) -> dict[str, Any]:
+        data = sample()
+        src = data["tc"]["source"]
+        src["stage"] = 2
+        src["release_lib_sha256"] = self.DIGEST
+        src["parity_allow"] = ["Leanc.ilean", "Leanc.olean"]
+        return data
+
+    def test_real_tools_json_stages_and_parity_keys(self) -> None:
+        pins = {n: toolchain.load_source_pins(TOOLS, n) for n in (V433, V434, V436)}
+        self.assertEqual([pins[n].stage for n in (V433, V434, V436)], [1, 1, 2])
+        self.assertIsNone(pins[V433].release_lib_sha256)
+        self.assertIsNone(pins[V434].parity_allow)
+        self.assertEqual(pins[V436].release_lib_sha256, self.DIGEST)
+        self.assertEqual(pins[V436].parity_allow, ("Leanc.ilean", "Leanc.olean"))
+
+    def test_valid_stage_one_and_two_round_trip(self) -> None:
+        one = self.source(sample())
+        self.assertEqual(one.stage, 1)
+        self.assertIsNone(one.release_lib_sha256)
+        self.assertIsNone(one.parity_allow)
+        two = self.source(self.stage2())
+        self.assertEqual(two.stage, 2)
+        self.assertEqual(two.release_lib_sha256, self.DIGEST)
+        self.assertEqual(two.parity_allow, ("Leanc.ilean", "Leanc.olean"))
+
+    def test_empty_parity_allow_is_valid(self) -> None:
+        data = self.stage2()
+        data["tc"]["source"]["parity_allow"] = []
+        self.assertEqual(self.source(data).parity_allow, ())
+
+    def test_missing_stage_refused(self) -> None:
+        data = sample()
+        del data["tc"]["source"]["stage"]
+        self.source_refused(data, "stage is missing")
+
+    def test_bad_stage_values_refused(self) -> None:
+        for bad in (3, 0, True, False, "2", 2.0, None):
+            data = sample()
+            data["tc"]["source"]["stage"] = bad
+            with self.subTest(stage=bad):
+                self.source_refused(data, "stage must be the integer 1 or 2")
+
+    def test_stage_two_missing_either_key_refused(self) -> None:
+        for key in ("release_lib_sha256", "parity_allow"):
+            data = self.stage2()
+            del data["tc"]["source"][key]
+            with self.subTest(key=key):
+                self.source_refused(data, f"{key} is missing")
+
+    def test_stage_one_carrying_either_key_refused(self) -> None:
+        for key, value in (
+            ("release_lib_sha256", self.DIGEST),
+            ("parity_allow", []),
+        ):
+            data = sample()
+            data["tc"]["source"][key] = value
+            with self.subTest(key=key):
+                self.source_refused(data, f"{key} is only for a stage 2 entry")
+
+    def test_bad_digest_refused(self) -> None:
+        for bad in ("A" * 64, "a" * 63, "a" * 65, "g" * 64, 5, None):
+            data = self.stage2()
+            data["tc"]["source"]["release_lib_sha256"] = bad
+            with self.subTest(digest=bad):
+                self.source_refused(data, "release_lib_sha256 must be 64 lowercase hex")
+
+    def test_parity_allow_not_a_list_refused(self) -> None:
+        for bad in ("Leanc.olean", {"a": 1}, None, 3):
+            data = self.stage2()
+            data["tc"]["source"]["parity_allow"] = bad
+            with self.subTest(value=bad):
+                self.source_refused(data, "parity_allow must be a list")
+
+    def test_bad_parity_allow_paths_refused(self) -> None:
+        bad_paths = (
+            "/abs/Leanc.olean",
+            "../Leanc.olean",
+            "a/../b.olean",
+            "a/*.olean",
+            "a?.olean",
+            "a[1].olean",
+            "Leanc.txt",
+            "Leanc.olean.bak",
+            "Leanc",
+            "",
+            5,
+        )
+        for bad in bad_paths:
+            data = self.stage2()
+            data["tc"]["source"]["parity_allow"] = ["Leanc.ilean", bad]
+            with self.subTest(path=bad):
+                self.source_refused(data, "parity_allow")
+
+    def test_all_six_suffixes_accepted(self) -> None:
+        names = [
+            f"X{s}"
+            for s in (
+                ".olean",
+                ".olean.private",
+                ".olean.server",
+                ".ilean",
+                ".ir",
+                ".sig",
+            )
+        ]
+        data = self.stage2()
+        data["tc"]["source"]["parity_allow"] = names
+        self.assertEqual(self.source(data).parity_allow, tuple(names))
 
 
 class LeanPatchLoaderTests(unittest.TestCase):

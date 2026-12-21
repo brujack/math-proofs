@@ -22,6 +22,15 @@ from typing import Any, BinaryIO
 
 HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+# The file kinds under lib/lean that a stage-2 release comparison covers.
+ARTIFACT_SUFFIXES = (
+    ".olean",
+    ".olean.private",
+    ".olean.server",
+    ".ilean",
+    ".ir",
+    ".sig",
+)
 PATCH_PATH = re.compile(r"audits/patches/lean4-[A-Za-z0-9._-]+\.patch", re.ASCII)
 PROVENANCE_KEYS = ("lean_patch_sha256", "source_date_epoch")
 HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
@@ -79,6 +88,10 @@ class SourcePins:
     externals: dict[str, External]
     manifest_sha256: str | None
     lean_patch: LeanPatch | None = None
+    # 1 builds the stage-1 tree; 2 builds stage 2 and compares lib/lean with the release.
+    stage: int = 1
+    release_lib_sha256: str | None = None
+    parity_allow: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +221,52 @@ def _lean_patch(raw: Any, tools_path: Path, loc: str) -> LeanPatch:
     return LeanPatch(path=rel, sha256=digest)
 
 
+def _stage(source: dict[str, Any], loc: str) -> int:
+    """The entry's `stage`, which must be the integer 1 or 2 (a bool is not an integer here)."""
+    value = source["stage"]
+    if type(value) is not int or value not in (1, 2):
+        raise ToolchainError(f"{loc}stage must be the integer 1 or 2")
+    return value
+
+
+def _parity_allow(source: dict[str, Any], loc: str) -> tuple[str, ...]:
+    """The paths a stage-2 comparison may find different: plain relative artifact paths (R3)."""
+    value = source["parity_allow"]
+    if not isinstance(value, list):
+        raise ToolchainError(f"{loc}parity_allow must be a list")
+    for path in value:
+        if (
+            not isinstance(path, str)
+            or path.startswith("/")
+            or ".." in path
+            or any(c in path for c in "*?[")
+            or not path.endswith(ARTIFACT_SUFFIXES)
+        ):
+            raise ToolchainError(
+                f"{loc}parity_allow: {path!r} is not a relative path of a lib/lean artifact"
+            )
+    return tuple(value)
+
+
+def _stage_keys(
+    source: dict[str, Any], stage: int, loc: str
+) -> tuple[str | None, tuple[str, ...] | None]:
+    """The stage-2 parity keys, required at stage 2 and refused at stage 1 (R3)."""
+    keys = ("release_lib_sha256", "parity_allow")
+    if stage == 1:
+        for key in keys:
+            if key in source:
+                raise ToolchainError(f"{loc}{key} is only for a stage 2 entry")
+        return None, None
+    for key in keys:
+        if key not in source:
+            raise ToolchainError(f"{loc}{key} is missing")
+    digest = _text(
+        source, "release_lib_sha256", HEX64, "64 lowercase hex characters", loc
+    )
+    return digest, _parity_allow(source, loc)
+
+
 def load_source_pins(path: Path, toolchain: str) -> SourcePins:
     """Return the validated `source` pins of one toolchain (R1)."""
     entry = _read(path).get(toolchain)
@@ -217,10 +276,12 @@ def load_source_pins(path: Path, toolchain: str) -> SourcePins:
     source = _object(entry.get("source"), loc)
     _keys(
         source,
-        ("url", "commit", "targets", "externals"),
-        ("manifest_sha256", "lean_patch"),
+        ("url", "commit", "targets", "externals", "stage"),
+        ("manifest_sha256", "lean_patch", "release_lib_sha256", "parity_allow"),
         loc,
     )
+    stage = _stage(source, loc)
+    release_digest, parity_allow = _stage_keys(source, stage, loc)
     raw_externals = source["externals"]
     if not isinstance(raw_externals, dict):
         raise ToolchainError(f"{loc}externals must be an object")
@@ -242,6 +303,9 @@ def load_source_pins(path: Path, toolchain: str) -> SourcePins:
         },
         manifest_sha256=manifest,
         lean_patch=patch,
+        stage=stage,
+        release_lib_sha256=release_digest,
+        parity_allow=parity_allow,
     )
 
 

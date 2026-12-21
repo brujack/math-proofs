@@ -4100,11 +4100,6 @@ class AbsentFieldTests(unittest.TestCase):
         self.assertIn(TYPE_OF_EXPLANATION, text)
         self.assertNotIn(UNVERIFIED, text)
 
-    def test_a_docstring_mention_of_type_of_is_not_a_type_of_theorem(self) -> None:
-        text = page_text(project_page(challenge_text=DOC_ONLY_TEXT))
-        self.assertNotIn(TYPE_OF_EXPLANATION, text)
-        self.assertNotIn(UNVERIFIED, text)
-
     def test_type_of_is_found_in_every_theorem_form(self) -> None:
         for text in (
             "theorem a : type_of% @Nat.foo := sorry\n",
@@ -4112,35 +4107,22 @@ class AbsentFieldTests(unittest.TestCase):
             "protected theorem a : type_of% @Nat.foo := sorry\n",
             "@[simp] theorem a : type_of% @Nat.foo := sorry\n",
             "theorem a :\n    type_of% @Nat.foo := sorry\n",
-            "/- c -/ theorem a : type_of% @Nat.foo := sorry\n",
         ):
             with self.subTest(text=text):
-                self.assertTrue(site._declares_type_of(text))
+                page = page_text(project_page(challenge_text=text))
+                self.assertIn(TYPE_OF_EXPLANATION, page)
 
-    def test_type_of_in_a_comment_or_string_is_not_found(self) -> None:
-        for text in (
-            DOC_ONLY_TEXT,
-            "-- type_of% is used below\ntheorem a : 1 = 1 := sorry\n",
-            "theorem a : 1 = 1 := sorry -- type_of%\n",
-            "/- outer /- nested type_of% -/ still type_of% -/\ntheorem a : 1 = 1 := sorry\n",
-            '/-- "-/" -/\ntheorem a : 1 = 1 := sorry /- type_of% -/\n',
-            'theorem a : "type_of%" = "x" := sorry\n',
-        ):
-            with self.subTest(text=text):
-                self.assertFalse(site._declares_type_of(text))
-
-    def test_code_after_a_closed_nested_comment_is_found(self) -> None:
-        text = "/- a /- b -/ c -/ theorem a : type_of% @Nat.foo := sorry\n"
-        self.assertTrue(site._declares_type_of(text))
-
-    def test_a_string_holding_a_comment_opener_does_not_hide_code(self) -> None:
-        text = 'def s := "--"\ntheorem a : type_of% @Nat.foo := sorry\n'
-        self.assertTrue(site._declares_type_of(text))
+    def test_a_comment_mention_of_type_of_deliberately_triggers_the_explanation(
+        self,
+    ) -> None:
+        # Over-disclosure is the safe failure: a substring cannot miss a real use.
+        page = page_text(project_page(challenge_text=DOC_ONLY_TEXT))
+        self.assertIn(TYPE_OF_EXPLANATION, page)
 
     def test_the_real_euclid_challenge_has_type_of_theorems(self) -> None:
         real = (REPO_ROOT / CHALLENGE_REL).read_text(encoding="utf-8")
-        self.assertTrue(site._declares_type_of(real))
-        self.assertFalse(site._declares_type_of(PLAIN_TEXT))
+        page = page_text(project_page(challenge_text=real))
+        self.assertIn(TYPE_OF_EXPLANATION, page)
 
 
 class ToolchainTextTests(unittest.TestCase):
@@ -4293,10 +4275,19 @@ class SourceRoleTests(unittest.TestCase):
         self.assertEqual(site._source_binaries(doc, V436), "con-leche (C17): pass")
 
     def test_the_comparator_toolchain_mirrors_the_audit_tool(self) -> None:
-        tool = (REPO_ROOT / "scripts" / "audit_external.py").read_text(encoding="utf-8")
-        found = re.search(r'^COMPARATOR_SOURCE = "([^"]+)"$', tool, re.MULTILINE)
-        assert found is not None
-        self.assertEqual(site.COMPARATOR_SOURCE, found.group(1))
+        path = REPO_ROOT / "scripts" / "audit_external.py"
+        found = importlib.util.spec_from_file_location("audit_external_probe", path)
+        if found is None or found.loader is None:
+            self.fail("cannot load audit_external.py")
+        tool = importlib.util.module_from_spec(found)
+        # audit_external imports its stdlib-only sibling modules by bare name.
+        # `@dataclass` looks the module up by name, so it must be registered while it runs.
+        with (
+            mock.patch.object(sys, "path", [str(path.parent), *sys.path]),
+            mock.patch.dict(sys.modules, {found.name: tool}),
+        ):
+            found.loader.exec_module(tool)
+        self.assertEqual(site.COMPARATOR_SOURCE, tool.COMPARATOR_SOURCE)
 
     def test_a_single_tree_plays_both_roles(self) -> None:
         doc = self.doc(V436, V436)

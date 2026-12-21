@@ -1038,43 +1038,6 @@ CHALLENGE_UNVERIFIED = (
 )
 
 
-def _strip_lean_comments(text: str) -> str:
-    """`text` without Lean comments (`/- -/` nests, `--` to end of line) and string contents."""
-    out: list[str] = []
-    depth, i, n = 0, 0, len(text)
-    while i < n:
-        pair = text[i : i + 2]
-        if pair == "/-":
-            depth += 1
-            i += 2
-        elif depth and pair == "-/":
-            depth -= 1
-            i += 2
-        elif depth:
-            i += 1
-        elif pair == "--":
-            end = text.find("\n", i)
-            i = n if end == -1 else end
-        elif text[i] == '"':
-            i += 1
-            while i < n and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-            i += 1
-        else:
-            out.append(text[i])
-            i += 1
-    return "".join(out)
-
-
-def _declares_type_of(text: str) -> bool:
-    """Whether code, outside comments and strings, uses a `type_of%` term.
-
-    A theorem statement is the only place a challenge file can use it, so any
-    use counts, whatever binders or attributes the theorem has.
-    """
-    return "type_of%" in _strip_lean_comments(text)
-
-
 def _challenge_text(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str | None:
     """The challenge file at the audited commit, only when it hashes to its pin.
 
@@ -1108,7 +1071,7 @@ def _challenge_note(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str:
     text = _challenge_text(audit, cfg, doc, recorded)
     if text is None:
         return _prose_note(CHALLENGE_UNVERIFIED)
-    return _prose_note(TYPE_OF_EXPLANATION) if _declares_type_of(text) else ""
+    return _prose_note(TYPE_OF_EXPLANATION) if "type_of%" in text else ""
 
 
 def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:

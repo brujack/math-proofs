@@ -2728,6 +2728,17 @@ def _tool_inside(ctx: Ctx, name: str) -> PurePosixPath:
         raise SetupError(f"{name} is outside the tools directory") from exc
 
 
+def _release_leanexport(toolchain: str) -> str:
+    """The audited release toolchain's `leanexport` by absolute path.
+
+    `lake env` puts the tree's `.lake/build/bin` first on PATH, so a bare name could resolve
+    to a binary the audited build wrote.
+    """
+    return str(
+        ELAN_TOOLCHAINS / audit_toolchain.elan_name(toolchain) / "bin" / "leanexport"
+    )
+
+
 def _export_cmd(
     ctx: Ctx,
     cmp: Comparator,
@@ -2750,7 +2761,11 @@ def _export_cmd(
     core = _core_exporter(audited)
     if not source:
         lake = "lake"
-        inside = "leanexport" if core else str(_tool_inside(ctx, "lean4export"))
+        inside = (
+            _release_leanexport(audited)
+            if core
+            else str(_tool_inside(ctx, "lean4export"))
+        )
     else:
         lake = _role_binary(ctx, audited, "bin/lake")
         inside = _role_binary(
@@ -2792,9 +2807,8 @@ def _export_file(
     """Run the export; the host path of the regular file it wrote, else None."""
     rel, cmd, sandbox = _export_plan(ctx, cmp, job)
     proc = _run_step(cmd, f"/w/{job.tree}", sandbox, job.step, evidence)
-    _require_exit_zero(
-        proc, f"{cmp.name}: {'source ' if job.source else ''}lean4export"
-    )
+    exporter = "leanexport" if _core_exporter(_toolchain(ctx.cfg)) else "lean4export"
+    _require_exit_zero(proc, f"{cmp.name}: {'source ' if job.source else ''}{exporter}")
     path = ctx.run_dir / rel
     if path.is_symlink() or not path.is_file():
         return None

@@ -1228,7 +1228,9 @@ class C16Tests(SourceCheckCase):
             ],
         )
 
-    def test_a_v4_36_0_release_export_runs_leanexport_from_the_path(self) -> None:
+    def test_a_v4_36_0_release_export_runs_the_release_toolchains_leanexport(
+        self,
+    ) -> None:
         self.with_toolchain(V436)
         cmp = self.ctx.cfg.comparators[0]
         self.ctx.tools = {}
@@ -1245,12 +1247,38 @@ class C16Tests(SourceCheckCase):
                 "-f",
                 "lakefile.toml",
                 "env",
-                "leanexport",
+                "/home/audit/.elan/toolchains/leanprover--lean4---v4.36.0/bin/leanexport",
                 "M",
                 "--",
                 *self.targets[cmp.name],
             ],
         )
+
+    def test_the_exit_label_names_the_exporter_actually_run(self) -> None:
+        proc = audit_external.Proc(
+            rc=1, out="", err="boom", peak_rss_kb=None, timed_out=False, signal=None
+        )
+        cmp = self.ctx.cfg.comparators[0]
+        step = audit_external.Step("x", (), 10.0)
+        for toolchain, label in ((V434, "lean4export"), (V436, "leanexport")):
+            self.with_toolchain(toolchain)
+            for source, prefix in ((False, ""), (True, "source ")):
+                job = audit_external.ExportJob(
+                    "challenge", "M", "pristine", step, source=source
+                )
+                with (
+                    mock.patch.object(audit_external, "_run_step", return_value=proc),
+                    mock.patch.object(
+                        audit_external,
+                        "_export_plan",
+                        return_value=("exports/x", ["x"], None),
+                    ),
+                    self.assertRaises(audit_external.SetupError) as raised,
+                ):
+                    audit_external._export_file(
+                        self.ctx, cmp, job, audit_external.Evidence()
+                    )
+                self.assertIn(f"{cmp.name}: {prefix}{label}", str(raised.exception))
 
     def test_a_v4_34_1_source_export_keeps_lean4export(self) -> None:
         cmp = self.ctx.cfg.comparators[0]

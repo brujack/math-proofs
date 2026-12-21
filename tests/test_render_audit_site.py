@@ -4276,17 +4276,17 @@ class SourceRoleTests(unittest.TestCase):
 
     def test_the_comparator_toolchain_mirrors_the_audit_tool(self) -> None:
         path = REPO_ROOT / "scripts" / "audit_external.py"
-        found = importlib.util.spec_from_file_location("audit_external_probe", path)
-        if found is None or found.loader is None:
+        spec = importlib.util.spec_from_file_location("audit_external_probe", path)
+        if spec is None or spec.loader is None:
             self.fail("cannot load audit_external.py")
-        tool = importlib.util.module_from_spec(found)
+        tool = importlib.util.module_from_spec(spec)
         # audit_external imports its stdlib-only sibling modules by bare name.
         # `@dataclass` looks the module up by name, so it must be registered while it runs.
         with (
             mock.patch.object(sys, "path", [str(path.parent), *sys.path]),
-            mock.patch.dict(sys.modules, {found.name: tool}),
+            mock.patch.dict(sys.modules, {spec.name: tool}),
         ):
-            found.loader.exec_module(tool)
+            spec.loader.exec_module(tool)
         self.assertEqual(site.COMPARATOR_SOURCE, tool.COMPARATOR_SOURCE)
 
     def test_a_single_tree_plays_both_roles(self) -> None:

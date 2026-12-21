@@ -284,6 +284,13 @@ def _full_comparator_checks(cmp: Comparator, where: str) -> None:
 
 
 PRISTINE_TOOL_MODULES = ("Sanity", "lakefile", "AuditAxioms")
+PRISTINE_TOOL_FILES = (
+    "lakefile.toml",
+    "lean-toolchain",
+    "lake-manifest.json",
+    "Sanity.lean",
+)
+DEPENDENCY_NAMESPACES = ("Mathlib", "Init", "Lean", "Std", "Lake")
 
 
 def _load_comparator(
@@ -314,6 +321,10 @@ def _load_comparator(
             f"{where}: challenge_module {cmp.challenge_module!r} collides with a "
             "tool-written pristine file"
         )
+    if (cmp.challenge_module or "").partition(".")[0] in DEPENDENCY_NAMESPACES:
+        raise ConfigError(
+            f"{where}: challenge_module {cmp.challenge_module!r} is in a dependency namespace"
+        )
     if not partial:
         _full_comparator_checks(cmp, where)
     return cmp
@@ -338,7 +349,24 @@ def _load_comparators(
     if dupes:
         dupe = dupes[0]
         raise ConfigError(f"{file}: duplicate comparator name {dupe}")
+    _check_pristine_paths(comparators, file)
     return comparators
+
+
+def _check_pristine_paths(comparators: tuple[Comparator, ...], file: str) -> None:
+    """No two comparators share a challenge module or a config, and no config path is
+    a file the tool writes into `pristine/` or a comparator's mapped challenge path."""
+    modules = [c.challenge_module for c in comparators if c.challenge_module]
+    for module in modules:
+        if modules.count(module) > 1:
+            raise ConfigError(f"{file}: duplicate challenge_module {module}")
+    mapped = {m.replace(".", "/") + ".lean" for m in modules}
+    configs = [c.config for c in comparators]
+    for cfg in configs:
+        if cfg in PRISTINE_TOOL_FILES or cfg in mapped or configs.count(cfg) > 1:
+            raise ConfigError(
+                f"{file}: config {cfg!r} collides with another pristine file"
+            )
 
 
 def _option_value(key: str, value: Any, where: str) -> bool | int | str:
@@ -2723,14 +2751,9 @@ def _warning_counts(cmps: tuple[Comparator, ...], text: str) -> dict[str, int]:
         match = LEAN_WARNING.fullmatch(line) or LAKE_WARNING.fullmatch(line)
         if match is None:
             continue
-        file = (match["file"] or "").removeprefix("./")
-        owner = [
-            c
-            for c in cmps
-            if file == _pristine_challenge_rel(c)
-            or file.endswith("/" + _pristine_challenge_rel(c))
-        ]
-        if match["msg"] != SORRY_WARNING or not owner:
+        file = (match["file"] or "").removeprefix("./").removeprefix("/w/pristine/")
+        owner = [c for c in cmps if file == _pristine_challenge_rel(c)]
+        if match["msg"] != SORRY_WARNING or len(owner) != 1:
             raise SetupError(f"build warning: {line.strip()[:200]}")
         counts[owner[0].name] += 1
     return counts

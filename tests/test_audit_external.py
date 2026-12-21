@@ -452,6 +452,50 @@ class HardeningTests(ConfigCase):
                 data["comparators"][0]["solution_module"] = bad
                 reject(self, data)
 
+    def test_duplicate_challenge_module_is_refused(self) -> None:
+        data = full_config()
+        other = comparator("Other")
+        other["challenge_module"] = data["comparators"][0]["challenge_module"]
+        data["comparators"].append(other)
+        self.assertIn("ComparatorChallenges.Beal", reject(self, data))
+
+    def test_dependency_namespace_challenge_module_is_refused(self) -> None:
+        for head in ("Mathlib", "Init", "Lean", "Std", "Lake"):
+            with self.subTest(head=head):
+                data = full_config()
+                data["comparators"][0]["challenge_module"] = f"{head}.Foo"
+                self.assertIn(head, reject(self, data))
+        data = full_config()
+        data["comparators"][0]["challenge_module"] = "Mathlibish.Foo"
+        self.load(data)
+
+    def test_config_path_collisions_are_refused(self) -> None:
+        for bad in (
+            "lakefile.toml",
+            "lean-toolchain",
+            "lake-manifest.json",
+            "Sanity.lean",
+            "ComparatorChallenges/Beal.lean",
+        ):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["comparators"][0]["config"] = bad
+                self.assertIn(bad, reject(self, data))
+
+    def test_another_comparators_challenge_path_is_refused_as_config(self) -> None:
+        data = full_config()
+        other = comparator("Other")
+        other["config"] = "ComparatorChallenges/Beal.lean"
+        data["comparators"].append(other)
+        self.assertIn("ComparatorChallenges/Beal.lean", reject(self, data))
+
+    def test_shared_config_path_is_refused(self) -> None:
+        data = full_config()
+        other = comparator("Other")
+        other["config"] = data["comparators"][0]["config"]
+        data["comparators"].append(other)
+        self.assertIn(other["config"], reject(self, data))
+
     def test_root_module_project_loads(self) -> None:
         data = full_config()
         data["module_prefix"] = "X"
@@ -10104,10 +10148,6 @@ class WorktreeBuildDirTests(SolCase):
         self.assertEqual(self.listing(), before)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RootModuleProjectTests(WorkspaceCase):
     """A project whose module prefix is itself a module (R8): `X`, challenge `XChallenge`."""
 
@@ -10231,3 +10271,123 @@ class RootModuleProjectTests(WorkspaceCase):
         failures = audit_external._coverage_failures(self.ctx(cfg=cfg))
         self.assertEqual(list(failures), [0])
         self.assertIn("not part of a compared block", failures[0])
+
+    def test_warning_ownership_is_exact_in_either_order(self) -> None:
+        short = dataclasses.replace(
+            self.root_cmp, name="B", challenge_module="B", challenge="B.lean"
+        )
+        deep = dataclasses.replace(
+            self.root_cmp, name="XB", challenge_module="X.B", challenge="X/B.lean"
+        )
+        text = (
+            f"B.lean:5:8: warning: {SORRY}\n"
+            f"./X/B.lean:5:8: warning: {SORRY}\n"
+            f"/w/pristine/X/B.lean:5:8: warning: {SORRY}\n"
+        )
+        for order in ((short, deep), (deep, short)):
+            with self.subTest(order=[c.name for c in order]):
+                counts = audit_external._warning_counts(order, text)
+                self.assertEqual(counts, {"B": 1, "XB": 2})
+
+    def test_judge_entries_read_the_mapped_pristine_path(self) -> None:
+        source = audit_external.audit_sources.StatementSource(
+            repo="https://github.com/o/n",
+            commit="a" * 40,
+            path="X.lean",
+            sha256="b" * 64,
+            definitions=("theorem X.thm",),
+            comparator="X",
+        )
+        cmp = dataclasses.replace(self.root_cmp, challenge_sha256="c" * 64)
+        cfg = dataclasses.replace(
+            self.cfg, comparators=(cmp,), statement_sources=(source,)
+        )
+        self.assertFalse((self.run_dir / "pristine" / self.SRC).exists())
+        with mock.patch.object(
+            audit_external.audit_sources, "judge_source", return_value="verdict"
+        ) as judge:
+            audit_external._judge_entries(self.ctx(cfg=cfg))
+        challenge = judge.call_args.args[2]
+        self.assertEqual(challenge.path, self.run_dir / "pristine" / "XChallenge.lean")
+
+    def make_sol_lakefile(self, **changes: Any) -> dict[str, Any]:
+        (self.run_dir / "pristine").mkdir()
+        (self.run_dir / "pristine" / "lake-manifest.json").write_bytes(b"{}\n")
+        cfg = dataclasses.replace(self.cfg, **changes)
+        audit_external.make_sol(self.ctx(cfg=cfg))
+        return tomllib.loads((self.run_dir / "sol" / "lakefile.toml").read_text())
+
+    def test_closure_root_alone_equal_to_the_prefix_covers_the_root(self) -> None:
+        (self.src / "X.lean").write_text("import Init\n", encoding="utf-8")
+        other = dataclasses.replace(self.root_cmp, solution_module="X.A")
+        doc = self.make_sol_lakefile(comparators=(other,))
+        self.assertEqual(doc["lean_lib"][0]["globs"], ["X.*"])
+
+    def test_solution_module_alone_equal_to_the_prefix_covers_the_root(self) -> None:
+        (self.src / "X.lean").write_text("import Init\n", encoding="utf-8")
+        doc = self.make_sol_lakefile(closure_roots=("X.A",))
+        self.assertEqual(doc["lean_lib"][0]["globs"], ["X.*"])
+
+
+ROOT_SRC = "challenge/XChallenge.lean"
+
+
+class RootModuleC3Tests(ExportCase):
+    """C3 on a root-module project: the build names `XChallenge`, whatever the source path."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.repo / "audits" / "t" / "X.targets.txt").write_text(
+            "X.thm Quot.mk Nat.add\n", encoding="utf-8"
+        )
+        (self.exports / "XChallenge.ndjson").write_text(
+            ndjson(["X.thm", "Nat.add"]), encoding="utf-8"
+        )
+        cmp = self.comparator(
+            "X",
+            challenge=ROOT_SRC,
+            challenge_module="XChallenge",
+            solution_module="X",
+            targets="audits/t/X.targets.txt",
+        )
+        self.cfg = dataclasses.replace(
+            self.cfg, module_prefix="X", closure_roots=("X",), comparators=(cmp,)
+        )
+        os.environ["FAKE_BUILD_ERR"] = f"XChallenge.lean:5:8: warning: {SORRY}\n"
+
+    def test_build_names_the_module_and_the_warning_is_attributed(self) -> None:
+        result = audit_external.check_c3(self.ctx())
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts["X.thm"], 2)
+        build = [c for c in self.lake_calls() if " build " in c]
+        self.assertEqual(len(build), 1)
+        self.assertTrue(build[0].endswith(":: -f lakefile.toml build XChallenge"))
+
+
+class RootModuleC5Tests(SolCase):
+    """C5 on a root-module project: `lib/lean/X.olean` is the whole closure."""
+
+    def test_built_set_includes_the_root_olean_and_equals_the_closure(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(("X", "X.A"))
+        cfg = dataclasses.replace(
+            self.cfg, module_prefix="X", closure_roots=("X",), expected_modules=2
+        )
+        ctx = self.ctx(cfg=cfg, closure=dict.fromkeys(("X", "X.A")))
+        result = audit_external.check_c5(ctx)
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts["modules"], 2)
+        listed = (self.run_dir / "manifest.txt").read_text()
+        self.assertIn("lib/lean/X.olean", listed)
+        self.assertIn("lib/lean/X/A.olean", listed)
+
+    def test_a_missing_root_olean_fails(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(("X.A",))
+        cfg = dataclasses.replace(
+            self.cfg, module_prefix="X", closure_roots=("X",), expected_modules=2
+        )
+        ctx = self.ctx(cfg=cfg, closure=dict.fromkeys(("X", "X.A")))
+        self.assertEqual(audit_external.check_c5(ctx).status, "fail")
+
+
+if __name__ == "__main__":
+    unittest.main()

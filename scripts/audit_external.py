@@ -496,9 +496,11 @@ def load_tools(path: Path, toolchain: str) -> ToolPins:
 
 # ---- Lean header parser and solution closure (R4, R5) ----
 #
-# Lean v4.34.1's header grammar is `optional module >> optional prelude >> many import`
-# with `import := [public] [meta] "import" [all] ident`. Anything else in the header
-# is refused (fail closed); the first token that is not an import ends the header.
+# Lean v4.34.1 and v4.36.0 (611c117) have the same header grammar, `optional module >>
+# optional prelude >> many import` with `import := [public] [meta] "import" [all] ident`
+# (v4.36.0 Parser/Module/Syntax.lean). Anything else in the header is refused (fail
+# closed); the first token that is not an import ends the header. Tests pin both
+# euclid headers (test_euclid_headers_at_v4_36_0).
 
 TOKEN = re.compile(r"(?:(?!--|/-)\S)+")
 MODIFIER_ORDERS = ((), ("public",), ("meta",), ("public", "meta"))

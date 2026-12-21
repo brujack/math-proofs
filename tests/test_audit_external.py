@@ -1175,6 +1175,42 @@ class ParseHeaderTests(unittest.TestCase):
         self.refused("public public import A\n", "order Lean rejects")
         self.refused("meta meta import A\n", "order Lean rejects")
 
+    def test_euclid_headers_at_v4_36_0(self) -> None:
+        # Real headers of euclid/Euclid.lean and euclid/Euclid/Basic.lean at e3abfc6.
+        top = self.parse("module\n\npublic import Euclid.Basic\n")
+        self.assertEqual(top.imports, ("Euclid.Basic",))
+        self.assertFalse(top.has_commands)
+        basic = self.parse(
+            "module\n\n"
+            "public import Mathlib.Data.Nat.Prime.Infinite\n"
+            "public import Mathlib.Data.Nat.PrimeFin\n"
+            "public import Mathlib.Data.Set.Finite.Basic\n"
+            "import Mathlib.Algebra.Order.ZeroLEOne\n"
+            "import Mathlib.Data.Nat.Factorial.Basic\n"
+            "import Mathlib.Data.Nat.Prime.Defs\n"
+            "import Mathlib.Data.Set.Finite.Lattice\n"
+            "import Mathlib.Tactic.NormNum.Prime\n\n"
+            "/-!\n# Euclid's theorem\n-/\n\npublic section\n"
+        )
+        self.assertEqual(
+            basic.imports,
+            (
+                "Mathlib.Data.Nat.Prime.Infinite",
+                "Mathlib.Data.Nat.PrimeFin",
+                "Mathlib.Data.Set.Finite.Basic",
+                "Mathlib.Algebra.Order.ZeroLEOne",
+                "Mathlib.Data.Nat.Factorial.Basic",
+                "Mathlib.Data.Nat.Prime.Defs",
+                "Mathlib.Data.Set.Finite.Lattice",
+                "Mathlib.Tactic.NormNum.Prime",
+            ),
+        )
+        self.assertTrue(basic.has_commands)
+
+    def test_modifier_order_outside_v4_36_0_grammar_refused(self) -> None:
+        # v4.36.0: `optional public >> optional meta >> "import "`, so `meta public` is no import.
+        self.refused("module\nmeta public import A\n", "order Lean rejects")
+
     def test_modifier_without_import_is_a_command(self) -> None:
         header = self.parse("import A\npublic def x := 1\n")
         self.assertEqual(header.imports, ("A",))

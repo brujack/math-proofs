@@ -164,3 +164,7 @@ Report: [round2.md](2026-12-20-euclid-audit-and-project-site-design.external-rev
 | F2.5 | Fixed | A2: `ToolPins.lean4export` becomes optional and every reader, `_input_paths` included, handles its absence | unjudged | operator: "Spec approved" (2026-12-21) |
 
 Stopped: reviewer recommended stopping in round 2
+
+## Amendments
+
+- adds R18 [A]: The audit config accepts an optional `manifest` key, the repo-relative path of the audited `lake-manifest.json` (a plain relative path ending `lake-manifest.json`, refused otherwise); C2 reads the audited manifest from it, and without the key from `<subdir>/lake-manifest.json` as today; `audits/euclid/audit.json` sets `manifest` to `lake-manifest.json` — Phase 2 Task 6 measured C2 failing with `lake-manifest.json: cannot be read` because math-proofs keeps its manifest at the repo root, not under `euclid/`; an explicit reviewed path keeps the allow-path tight, where a fallback search would widen it.

@@ -1,0 +1,58 @@
+diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
+index b54da43..92fa9b8 100644
+--- a/Lean4Lean/Replay.lean
++++ b/Lean4Lean/Replay.lean
+@@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
+ deriving instance BEq for RecursorVal
+ 
+ 
++/-- Identity of two constants for the duplicate skip: same kind, name, universe parameters,
++type and value. Only definitions and theorems are compared; anything else is never skipped. -/
++def sameDefnOrThm : ConstantInfo → ConstantInfo → Bool
++  | .defnInfo a, .defnInfo b =>
++    a.name == b.name && a.levelParams == b.levelParams && a.type == b.type &&
++      a.value == b.value && a.safety == b.safety
++  | .thmInfo a, .thmInfo b =>
++    a.name == b.name && a.levelParams == b.levelParams && a.type == b.type && a.value == b.value
++  | _, _ => false
+ 
+ mutual
+ /--
+@@ -182,6 +191,14 @@ partial def replayConstant (name : Name) : M Unit := do
+     replayConstants usedConstants
+     -- Check that this name is still pending: a mutual block may have taken care of it.
+     if (← get).pending.contains name then
++      -- dupskip: a definition or theorem the imports already hold, structurally identical,
++      -- is skipped (the module system realizes some auxiliary constants in several modules).
++      -- A same-named constant that differs in any field still goes to `addDecl` and fails.
++      if let some existing := (← get).env.find? name then
++        if sameDefnOrThm existing ci then
++          modify fun s => { s with pending := s.pending.erase name }
++          println! "dupskip: skipped identical duplicate {name}"
++          return
+       let addDeclAt (d : Declaration) :=
+         try addDecl d catch e => throw <| IO.userError s!"at {name}: {e.toString}"
+       match ci with
+diff --git a/Main.lean b/Main.lean
+index 417e97b..e53a00e 100644
+--- a/Main.lean
++++ b/Main.lean
+@@ -132,6 +132,18 @@ unsafe def main (args : List String) : IO UInt32 := do
+       if verbose then IO.println s!"replaying {m} with --fresh"
+       n := n + (← replayFromFresh m verbose compare (fuel := fuel))
+   else
++    -- `findOLean` caches each package root `Name` in a global ref. Inside a replay task the
++    -- root comes from an imported module's name, which lives in that task's compacted olean
++    -- regions, and `replayFromImports` frees those regions on return: a concurrent task's
++    -- cache lookup then reads freed memory (`lean_name_eq` segfault, seen with two module-system
++    -- targets on v4.36.0). Fill the cache here first with heap-allocated roots for every package
++    -- on the search path, so no task ever inserts a region-backed name.
++    let mut roots : NameSet := {}
++    for path in (← SearchPath.findAllWithExt sp "olean") do
++      if let some m := (← searchModuleNameOfFileName path sp) then
++        unless roots.contains m.getRoot do
++          roots := roots.insert m.getRoot
++          discard <| findOLean m
+     let mut tasks := #[]
+     for m in targetModules do
+       tasks := tasks.push (m, ← IO.asTask (replayFromImports m verbose compare (fuel := fuel)))

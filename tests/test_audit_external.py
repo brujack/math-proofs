@@ -821,11 +821,52 @@ class ReviewedInputTests(unittest.TestCase):
             touched, ["diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean"]
         )
 
+    def test_v4_34_1_pin_keeps_dupskip_patch(self) -> None:
+        tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.34.1")
+        l4l = tools.lean4lean
+        self.assertEqual(l4l.patch, "audits/patches/lean4lean-dupskip.patch")
+        self.assertEqual(
+            l4l.patch_sha256,
+            "c044280d95b9e108ed9c96113a4c99268954b5ed80b9036c1bd765740ab4a474",
+        )
+
+    def test_v4_36_0_pin_patch_primes_root_cache(self) -> None:
+        tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.36.0")
+        l4l = tools.lean4lean
+        self.assertEqual(l4l.commit, "23fd0341e823a332ce5df21a1897c8afcbf34471")
+        self.assertEqual(l4l.patch, "audits/patches/lean4lean-v4.36.0.patch")
+        patch = REPO_ROOT / l4l.patch
+        self.assertEqual(
+            l4l.patch_sha256, hashlib.sha256(patch.read_bytes()).hexdigest()
+        )
+        text = patch.read_text(encoding="utf-8")
+        self.assertNotIn("lean-toolchain", text)
+        touched = [ln for ln in text.splitlines() if ln.startswith("diff --git")]
+        self.assertEqual(
+            touched,
+            [
+                "diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean",
+                "diff --git a/Main.lean b/Main.lean",
+            ],
+        )
+
+        def replay_hunks(body: str) -> list[str]:
+            section = body.split("diff --git a/Main.lean", 1)[0]
+            lines = section.splitlines()
+            start = next(i for i, ln in enumerate(lines) if ln.startswith("@@"))
+            return lines[start:]
+
+        dupskip = (REPO_ROOT / "audits/patches/lean4lean-dupskip.patch").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(replay_hunks(text), replay_hunks(dupskip))
+
     def test_committed_inputs_carry_no_home_path(self) -> None:
         for path in (
             AUDIT_JSON,
             TOOLS_JSON,
             REPO_ROOT / "audits" / "patches" / "lean4lean-dupskip.patch",
+            REPO_ROOT / "audits" / "patches" / "lean4lean-v4.36.0.patch",
         ):
             with self.subTest(path=path.name):
                 self.assertNotIn("/home/", path.read_text(encoding="utf-8"))

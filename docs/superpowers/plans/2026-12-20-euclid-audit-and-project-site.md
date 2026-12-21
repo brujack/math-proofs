@@ -121,7 +121,7 @@ depends_on: [2]
 
 **Files:** `scripts/audit_external.py`: `_export_cmd`, the lean4export build step (`_tool_inside`, `_tool_dir` callers), `_c16_rules`.
 
-- [ ] Write failing tests: for a v4.36.0 config `_export_cmd(ctx, cmp, "Euclid", out)` builds `["lake", "-f", "lakefile.toml", "env", "leanexport", "Euclid", "--", ...]` and the source form names `/src-tc/leanprover--lean4---v4.36.0/bin/leanexport`; for a v4.34.1 config both forms are unchanged (assert exact lists); no lean4export build runs for a v4.36.0 audit; `_c16_rules` on a v4.36.0 config uses the audited tree.
+- [ ] Write failing tests: for a v4.36.0 config `_export_cmd(ctx, cmp, "Euclid", out)` builds `["lake", "-f", "lakefile.toml", "env", "/home/audit/.elan/toolchains/leanprover--lean4---v4.36.0/bin/leanexport", "Euclid", "--", ...]` (absolute, like `_leanchecker_path`: a bare `leanexport` resolves through `lake env`'s PATH, whose first entry is the tree's writable `.lake/build/bin`; corrected 2026-12-21 after Task 3 review) and the source form names `/src-tc/leanprover--lean4---v4.36.0/bin/leanexport`; for a v4.34.1 config both forms are unchanged (assert exact lists); no lean4export build runs for a v4.36.0 audit; `_c16_rules` on a v4.36.0 config uses the audited tree.
 - [ ] Implement: `_export_cmd` picks by `_core_exporter(_toolchain(ctx.cfg))`; the tool-build step builds only the pinned tools present (`lean4lean` always, `lean4export` only when not `None`).
 - [ ] Run the gates; commit.
 

@@ -3873,7 +3873,9 @@ def project_tools() -> dict[str, Any]:
 
 
 def project_audit(
-    challenge_text: str = PLAIN_TEXT, sourced: bool = False
+    challenge_text: str = PLAIN_TEXT,
+    sourced: bool = False,
+    challenge_file: str = "challenge/EuclidChallenge.lean",
 ) -> dict[str, Any]:
     """An Euclid-shaped config: no reference exports, and a source only when `sourced`."""
     audit: dict[str, Any] = {
@@ -3883,7 +3885,7 @@ def project_audit(
             {
                 "name": "Beal",
                 "targets": "audits/beal-385/Beal.targets.txt",
-                "challenge": "challenge/EuclidChallenge.lean",
+                "challenge": challenge_file,
                 "challenge_sha256": sha256_of(challenge_text),
             }
         ],
@@ -3934,6 +3936,7 @@ def project_page(
     tools: dict[str, Any] | None = None,
     texts: dict[str, str] | None = None,
     challenge_pin: str | None = None,
+    challenge_file: str = "challenge/EuclidChallenge.lean",
 ) -> str:
     """Render a project page.
 
@@ -3941,7 +3944,7 @@ def project_page(
     `texts` replaces the reader's challenge files (default: `challenge_text` at the audited sha).
     """
     pinned = challenge_text if challenge_pin is None else challenge_pin
-    audit = project_audit(pinned, sourced)
+    audit = project_audit(pinned, sourced, challenge_file)
     reader = note_reader(
         audit=audit,
         site_doc=project_site(pinned),
@@ -3993,6 +3996,23 @@ class RootPageTests(unittest.TestCase):
         sha = "ab12cd3" + "0" * 33
         index, _, _ = render_one(results(repo="https://github.com/o/r.git", sha=sha))
         self.assertIn("https://github.com/o/r at ab12cd3", index)
+
+    def test_root_line_ends_with_the_short_commit_and_escapes_the_repo(self) -> None:
+        sha = "ab12cd3" + "0" * 33
+        repo = f"https://github.com/o/{XSS}"
+        index, _, _ = render_one(results(repo=repo, sha=sha))
+        self.assertIn(f"{html.escape(repo)} at ab12cd3</li>", index)
+        self.assertNotIn(XSS, index)
+        self.assertNotIn(sha, index)
+
+    def test_root_shows_no_repo_when_the_commit_is_empty(self) -> None:
+        for sha in ("", None, 7):
+            with self.subTest(sha=sha):
+                index, _, _ = render_one(
+                    results(repo="https://github.com/o/r.git", sha=sha)
+                )
+                self.assertNotIn("github.com/o/r", index)
+                self.assertNotIn(" at ", page_text(index.split("<ul>")[1]))
 
     def test_root_withholds_a_repo_url_with_userinfo(self) -> None:
         index, _, _ = render_one(
@@ -4071,6 +4091,22 @@ class AbsentFieldTests(unittest.TestCase):
     def test_missing_challenge_text_is_unverified(self) -> None:
         text = page_text(project_page(challenge_text=TYPE_OF_TEXT, texts={}))
         self.assertIn(NO_SOURCE_TEXT, text)
+        self.assertIn(UNVERIFIED, text)
+        self.assertNotIn(TYPE_OF_EXPLANATION, text)
+
+    def test_a_sha_that_is_not_a_commit_hash_is_unverified(self) -> None:
+        doc = project_doc()
+        doc["sha"] = "master"
+        texts = {f"master:{CHALLENGE_REL}": TYPE_OF_TEXT}
+        text = page_text(project_page(doc, challenge_text=TYPE_OF_TEXT, texts=texts))
+        self.assertIn(UNVERIFIED, text)
+        self.assertNotIn(TYPE_OF_EXPLANATION, text)
+
+    def test_an_empty_challenge_path_is_unverified(self) -> None:
+        texts = {f"{EUCLID_SHA}:euclid": TYPE_OF_TEXT}
+        text = page_text(
+            project_page(challenge_text=TYPE_OF_TEXT, texts=texts, challenge_file="")
+        )
         self.assertIn(UNVERIFIED, text)
         self.assertNotIn(TYPE_OF_EXPLANATION, text)
 
@@ -4224,6 +4260,14 @@ class Lean4leanCommitTests(unittest.TestCase):
             "lean4lean commit: not recorded", page_text(project_page(tools=tools))
         )
 
+    def test_a_malformed_patch_pin_says_not_recorded(self) -> None:
+        for patch in (7, "", None):
+            with self.subTest(patch=patch):
+                tools = project_tools()
+                tools[V436]["lean4lean"]["patch"] = patch
+                text = squash(project_page(tools=tools))
+                self.assertIn("Patch: not recorded", text)
+
 
 class UnrecordedPinTests(unittest.TestCase):
     """A patch the tools.json does not record is not named as if it were."""
@@ -4244,9 +4288,13 @@ class UnrecordedPinTests(unittest.TestCase):
 
     def unrecorded(self, *patches: str) -> dict[str, Any]:
         doc = results()
-        doc["inputs"] = {
-            k: v for k, v in doc["inputs"].items() if "lean4lean-" not in k
-        } | dict.fromkeys(patches, "a" * 40)
+        doc["inputs"] = (
+            {k: v for k, v in doc["inputs"].items() if "lean4lean-" not in k}
+            | dict.fromkeys(patches, "a" * 40)
+            # neither of these is a lean4lean patch: the prefix and the suffix both count
+            | {"audits/patches/lean4-readdir-sorted.patch": "b" * 40}
+            | {"audits/patches/lean4lean-x.txt": "c" * 40}
+        )
         return doc
 
     def test_an_unrecorded_run_names_its_own_lean4lean_patch_input(self) -> None:
@@ -4355,6 +4403,11 @@ class SourceRoleTests(unittest.TestCase):
         ):
             spec.loader.exec_module(tool)
         self.assertEqual(site.COMPARATOR_SOURCE, tool.COMPARATOR_SOURCE)
+
+    def test_a_tree_before_core_leanexport_has_only_the_comparator_role(self) -> None:
+        v433 = "leanprover/lean4:v4.33.0"
+        doc = self.doc(v433, v433)
+        self.assertEqual(site._source_binaries(doc, v433), "con-leche (C17): pass")
 
     def test_a_single_tree_plays_both_roles(self) -> None:
         doc = self.doc(V436, V436)

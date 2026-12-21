@@ -165,7 +165,7 @@ class Tool:
 
 @dataclass(frozen=True)
 class ToolPins:
-    lean4export: Tool
+    lean4export: Tool | None
     lean4lean: Tool
 
 
@@ -442,17 +442,47 @@ def _load_tool(raw: Any, name: str, where: str) -> Tool:
     )
 
 
+CORE_EXPORTER_FROM = (4, 35, 0)
+TOOLCHAIN_VERSION = re.compile(r"^leanprover/lean4:v(\d+)\.(\d+)\.(\d+)$")
+
+
+def _core_exporter(toolchain: str) -> bool:
+    """True when Lean core ships `leanexport` (v4.35.0 and later)."""
+    found = TOOLCHAIN_VERSION.match(toolchain)
+    if found is None:
+        raise ConfigError(
+            f"toolchain {toolchain!r}: not leanprover/lean4:vMAJOR.MINOR.PATCH"
+        )
+    return tuple(int(part) for part in found.groups()) >= CORE_EXPORTER_FROM
+
+
 def load_tools(path: Path, toolchain: str) -> ToolPins:
-    """Return the validated tool pins for one audited toolchain from `tools.json`."""
+    """Return the validated tool pins for one audited toolchain from `tools.json`.
+
+    `lean4export` is required below v4.35.0 and refused from v4.35.0, where Lean core
+    ships `leanexport`.
+    """
     where = f"{path.parent.name}/{path.name}"
     entry = _read_object(path, where).get(toolchain)
     if not isinstance(entry, dict):
         raise ConfigError(f"{where}: no tool pins for toolchain {toolchain}")
-    _require(entry, TOOL_NAMES, ("source",), f"{where}: {toolchain}")
+    core = _core_exporter(toolchain)
+    if core and "lean4export" in entry:
+        raise ConfigError(
+            f"{where}: {toolchain}: lean4export is in core from v4.35.0; "
+            "remove the lean4export pin"
+        )
+    names = ("lean4lean",) if core else TOOL_NAMES
+    _require(entry, names, ("source",), f"{where}: {toolchain}")
     # `source` is validated by audit_toolchain.load_source_pins; C9, C11 and C12 never read it.
     if "source" in entry and not isinstance(entry["source"], dict):
         raise ConfigError(f"{where}: {toolchain}: source is not an object")
-    pins = ToolPins(**{n: _load_tool(entry[n], n, where) for n in TOOL_NAMES})
+    pins = ToolPins(
+        lean4export=None
+        if core
+        else _load_tool(entry["lean4export"], "lean4export", where),
+        lean4lean=_load_tool(entry["lean4lean"], "lean4lean", where),
+    )
     if pins.lean4lean.patch is None:
         raise ConfigError(f"{where}: lean4lean needs patch and patch_sha256")
     return pins
@@ -1553,7 +1583,9 @@ def _tool_pin(ctx: Ctx, name: str) -> Tool:
         raise SetupError(f"unknown tool {name!r}")
     if ctx.pins is None:
         raise SetupError("no tool pins loaded")
-    tool: Tool = getattr(ctx.pins, name)
+    tool: Tool | None = getattr(ctx.pins, name)
+    if tool is None:
+        raise SetupError(f"{name}: not pinned for {_toolchain(ctx.cfg)}")
     return tool
 
 
@@ -4068,7 +4100,11 @@ def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
         rels.append(cfg.sanity)
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
     if ctx.pins is not None:
-        rels += [t.patch for t in (ctx.pins.lean4export, ctx.pins.lean4lean) if t.patch]
+        rels += [
+            t.patch
+            for t in (ctx.pins.lean4export, ctx.pins.lean4lean)
+            if t is not None and t.patch
+        ]
     rels += _run_lean_patches(ctx)
     return list(dict.fromkeys(rels))
 
@@ -4138,7 +4174,9 @@ def _tools_record(ctx: Ctx) -> list[dict[str, Any]]:
         return []
     record = []
     for name in TOOL_NAMES:
-        tool: Tool = getattr(ctx.pins, name)
+        tool: Tool | None = getattr(ctx.pins, name)
+        if tool is None:
+            continue
         record.append(
             {
                 "name": name,
@@ -4297,7 +4335,8 @@ def _compute_closure(ctx: Ctx) -> None:
 
 def _build_tools(ctx: Ctx) -> None:
     for name in TOOL_NAMES:
-        build_tool(ctx, name)
+        if getattr(ctx.pins, name) is not None:
+            build_tool(ctx, name)
 
 
 def _setup_steps() -> list[Callable[[Ctx], object]]:

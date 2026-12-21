@@ -728,6 +728,9 @@ class ReviewedInputTests(unittest.TestCase):
 
 
 class LoadToolsTests(unittest.TestCase):
+    TC = "leanprover/lean4:v4.34.1"
+    CORE_TC = "leanprover/lean4:v4.36.0"
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -745,11 +748,11 @@ class LoadToolsTests(unittest.TestCase):
         }
 
     def load(self, entry: Any) -> Any:
-        self.path.write_text(json.dumps({"tc": entry}), encoding="utf-8")
-        return audit_external.load_tools(self.path, "tc")
+        self.path.write_text(json.dumps({self.TC: entry}), encoding="utf-8")
+        return audit_external.load_tools(self.path, self.TC)
 
     def test_unknown_toolchain_refused(self) -> None:
-        self.path.write_text(json.dumps({"tc": self.entry()}), encoding="utf-8")
+        self.path.write_text(json.dumps({self.TC: self.entry()}), encoding="utf-8")
         with self.assertRaises(audit_external.ConfigError):
             audit_external.load_tools(self.path, "other")
 
@@ -784,10 +787,10 @@ class LoadToolsTests(unittest.TestCase):
 
     def test_unreadable_and_non_object_refused(self) -> None:
         with self.assertRaises(audit_external.ConfigError):
-            audit_external.load_tools(self.path, "tc")
+            audit_external.load_tools(self.path, self.TC)
         self.path.write_text("[]", encoding="utf-8")
         with self.assertRaises(audit_external.ConfigError):
-            audit_external.load_tools(self.path, "tc")
+            audit_external.load_tools(self.path, self.TC)
         for bad in ([], {}, {"lean4export": []}):
             with self.subTest(bad=bad), self.assertRaises(audit_external.ConfigError):
                 self.load(bad)
@@ -843,6 +846,75 @@ class LoadToolsTests(unittest.TestCase):
         del entry["lean4lean"]["patch_sha256"]
         with self.assertRaises(audit_external.ConfigError):
             self.load(entry)
+
+    def core_entry(self) -> dict[str, Any]:
+        entry = self.entry()
+        del entry["lean4export"]
+        return entry
+
+    def load_core(self, entry: Any) -> Any:
+        self.path.write_text(json.dumps({self.CORE_TC: entry}), encoding="utf-8")
+        return audit_external.load_tools(self.path, self.CORE_TC)
+
+    def test_core_exporter_toolchain_has_no_lean4export_pin(self) -> None:
+        tools = self.load_core(self.core_entry())
+        self.assertIsNone(tools.lean4export)
+        self.assertEqual(tools.lean4lean.commit, "b" * 40)
+
+    def test_core_exporter_toolchain_refuses_a_lean4export_pin(self) -> None:
+        with self.assertRaises(audit_external.ConfigError) as ctx:
+            self.load_core(self.entry())
+        self.assertTrue(
+            str(ctx.exception).endswith(
+                "leanprover/lean4:v4.36.0: lean4export is in core from v4.35.0; "
+                "remove the lean4export pin"
+            )
+        )
+
+    def test_pre_core_toolchain_still_requires_lean4export(self) -> None:
+        with self.assertRaises(audit_external.ConfigError) as ctx:
+            self.load(self.core_entry())
+        self.assertIn("missing key lean4export", str(ctx.exception))
+
+    def test_core_exporter_boundary_and_unparsable_toolchain(self) -> None:
+        cases = {
+            "leanprover/lean4:v4.34.1": False,
+            "leanprover/lean4:v4.35.0": True,
+            "leanprover/lean4:v4.36.0": True,
+            "leanprover/lean4:v5.0.0": True,
+            "leanprover/lean4:v4.9.12": False,
+        }
+        for toolchain, want in cases.items():
+            with self.subTest(toolchain=toolchain):
+                self.assertIs(audit_external._core_exporter(toolchain), want)
+        for bad in ("tc", "leanprover/lean4:v4.35", "leanprover/lean4:nightly"):
+            with self.subTest(bad=bad), self.assertRaises(audit_external.ConfigError):
+                audit_external._core_exporter(bad)
+
+    def test_input_paths_for_a_core_exporter_config_list_no_exporter_patch(
+        self,
+    ) -> None:
+        pins = self.load_core(self.core_entry())
+        cfg = types.SimpleNamespace(sanity=None, comparators=())
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = types.SimpleNamespace(cfg=cfg, pins=pins, repo_root=Path(tmp))
+            got = audit_external._input_paths(ctx, "audits/f/audit.json")
+        self.assertIn("audits/patches/p.patch", got)
+        self.assertEqual(got.count("audits/patches/p.patch"), 1)
+
+    def test_tool_pin_refuses_an_absent_lean4export(self) -> None:
+        pins = self.load_core(self.core_entry())
+        cfg = types.SimpleNamespace(toolchain=self.CORE_TC)
+        ctx = types.SimpleNamespace(cfg=cfg, pins=pins)
+        with self.assertRaises(audit_external.SetupError):
+            audit_external._tool_pin(ctx, "lean4export")
+
+    def test_tools_json_v4_36_0_pins_lean4lean_and_no_exporter(self) -> None:
+        tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.36.0")
+        self.assertIsNone(tools.lean4export)
+        self.assertEqual(
+            tools.lean4lean.commit, "23fd0341e823a332ce5df21a1897c8afcbf34471"
+        )
 
 
 class MainTests(unittest.TestCase):

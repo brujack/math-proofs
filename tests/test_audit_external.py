@@ -8049,7 +8049,15 @@ RECORD_FILES = {
                     "patch": "audits/patches/p.patch",
                     "patch_sha256": "c" * 64,
                 },
-            }
+            },
+            "leanprover/lean4:v4.36.0": {
+                "lean4lean": {
+                    "url": "https://x",
+                    "commit": "b" * 40,
+                    "patch": "audits/patches/p.patch",
+                    "patch_sha256": "c" * 64,
+                },
+            },
         }
     ),
 }

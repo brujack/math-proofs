@@ -2332,7 +2332,8 @@ def _not_run_reason(proc: Proc) -> str | None:
 
 # ---- source-toolchain attestation (R10, R11, R16) ----
 
-SOURCE_TOOLCHAINS = ("leanprover/lean4:v4.34.1", "leanprover/lean4:v4.36.0")
+# The comparator's source toolchain is fixed; the audited one is the config's.
+COMPARATOR_SOURCE = "leanprover/lean4:v4.36.0"
 # Where a glibc library may resolve on the host (R10); a workspace copy is refused.
 GLIBC_DIRS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64")
 INTERPRETER = "ld-linux-x86-64.so.2"
@@ -2340,25 +2341,34 @@ INTERPRETER = "ld-linux-x86-64.so.2"
 # script: bash would itself load libc from the `LD_LIBRARY_PATH` the source `lake env` sets.
 LOADER = "/lib64/ld-linux-x86-64.so.2"
 VDSO = "linux-vdso.so.1"
-# Tree-relative paths of the binaries R10 checks with the loader trace, per toolchain.
-SOURCE_BINARIES = {
-    SOURCE_TOOLCHAINS[0]: (
-        "bin/lake",
-        "bin/lean",
-        "bin/leanchecker",
-        "lean4export/lean4export",
-    ),
-    SOURCE_TOOLCHAINS[1]: (
-        "bin/lake",
-        "bin/lean",
-        "bin/leanchecker-paranoid",
-        "bin/nanoda_bin",
-        "bin/con-leche",
-        "bin/con-ron",
-    ),
-}
+# Tree-relative paths of the binaries R10 checks with the loader trace, per role: the audited
+# role is C15 and C16's tree, the comparator role is C17's.
+COMPARATOR_ROLE_BINARIES = (
+    "bin/lake",
+    "bin/lean",
+    "bin/leanchecker-paranoid",
+    "bin/nanoda_bin",
+    "bin/con-leche",
+    "bin/con-ron",
+)
 LDD_TIMEOUT = 120.0
 CMP_SOURCE = "cmp-source"
+
+
+def source_toolchains(cfg: AuditConfig) -> tuple[str, ...]:
+    """The audited toolchain, then the comparator's, de-duplicated."""
+    audited = _toolchain(cfg)
+    if audited == COMPARATOR_SOURCE:
+        return (audited,)
+    return (audited, COMPARATOR_SOURCE)
+
+
+def audited_role_binaries(toolchain: str) -> tuple[str, ...]:
+    """The binaries C15 and C16 run from the audited toolchain's tree."""
+    exporter = (
+        "bin/leanexport" if _core_exporter(toolchain) else "lean4export/lean4export"
+    )
+    return ("bin/lake", "bin/lean", "bin/leanchecker", exporter)
 
 
 def _source_reason(toolchain: str, what: str) -> str:
@@ -2471,7 +2481,8 @@ def source_sandbox(
     and nothing else, and a bind under `/w/exports` cannot change which library a binary
     resolves, so the attestation covers it.
     """
-    if len(ctx.source_roots) != len(SOURCE_TOOLCHAINS):
+    toolchains = source_toolchains(ctx.cfg)
+    if len(ctx.source_roots) != len(toolchains):
         raise SetupError("source_sandbox: the source trees are not attested")
     return Sandbox(
         run_dir=ctx.run_dir,
@@ -2483,8 +2494,7 @@ def source_sandbox(
         scope=ctx.scope,
         tmpfs_trees=SOURCE_CONFIG_TMPFS,
         src_trees=tuple(
-            (ctx.source_roots[t], audit_toolchain.elan_name(t))
-            for t in SOURCE_TOOLCHAINS
+            (ctx.source_roots[t], audit_toolchain.elan_name(t)) for t in toolchains
         ),
         bind_elan=False,
     )
@@ -2504,17 +2514,30 @@ def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
     (ctx.run_dir / CMP_SOURCE).mkdir(exist_ok=True)
     for kind in ("challenge", "solution"):
         (ctx.run_dir / "exports" / "source" / kind).mkdir(parents=True, exist_ok=True)
+    audited = _toolchain(ctx.cfg)
     runs = []
-    for toolchain in SOURCE_TOOLCHAINS:
+    for toolchain in source_toolchains(ctx.cfg):
         name = audit_toolchain.elan_name(toolchain)
         lake = f"/src-tc/{name}/bin/lake"
-        first = toolchain == SOURCE_TOOLCHAINS[0]
-        # C15 and C16 run in pristine and sol under `-f lakefile.toml`; C17 in cmp-source
-        env = [lake, "-f", "lakefile.toml", "env"] if first else [lake, "env"]
-        for cwd in ("/w/pristine", "/w/sol") if first else (f"/w/{CMP_SOURCE}",):
-            for rel in SOURCE_BINARIES[toolchain]:
-                binary = f"/src-tc/{name}/{rel}"
-                runs.append((toolchain, binary, [*env, LOADER, "--list", binary], cwd))
+        # a tree playing both roles is traced in both shapes
+        roles: list[tuple[list[str], tuple[str, ...], tuple[str, ...]]] = []
+        if toolchain == audited:
+            # C15 and C16 run in pristine and sol under `-f lakefile.toml`
+            env = [lake, "-f", "lakefile.toml", "env"]
+            roles.append(
+                (env, ("/w/pristine", "/w/sol"), audited_role_binaries(toolchain))
+            )
+        if toolchain == COMPARATOR_SOURCE:
+            # C17 runs in cmp-source
+            roles.append(
+                ([lake, "env"], (f"/w/{CMP_SOURCE}",), COMPARATOR_ROLE_BINARIES)
+            )
+        for env, cwds, binaries in roles:
+            for cwd in cwds:
+                for rel in binaries:
+                    binary = f"/src-tc/{name}/{rel}"
+                    cmd = [*env, LOADER, "--list", binary]
+                    runs.append((toolchain, binary, cmd, cwd))
     return runs
 
 
@@ -2544,7 +2567,8 @@ def _attest_all(ctx: Ctx) -> str | None:
     tools = ctx.repo_root / "audits" / "tools.json"
     found: dict[str, tuple[Path, str]] = {}
     first: str | None = None
-    for toolchain in SOURCE_TOOLCHAINS:
+    toolchains = source_toolchains(ctx.cfg)
+    for toolchain in toolchains:
         tree = audit_toolchain.tree_dir(ctx.cache_root, toolchain)
         reason, tree_found = _pin_reason(tools, toolchain, tree)
         if reason is not None:
@@ -2553,10 +2577,10 @@ def _attest_all(ctx: Ctx) -> str | None:
             found[toolchain] = tree_found
     if first is not None:
         return first
-    ctx.source_roots = {t: found[t][0] for t in SOURCE_TOOLCHAINS}
+    ctx.source_roots = {t: found[t][0] for t in toolchains}
     reason = _ldd_binaries(ctx)
     if reason is None:
-        ctx.source_manifests.update({t: found[t][1] for t in SOURCE_TOOLCHAINS})
+        ctx.source_manifests.update({t: found[t][1] for t in toolchains})
     return reason
 
 
@@ -2747,7 +2771,7 @@ def _export_plan(
         rel = f"exports/{job.kind}/{cmp.name}.ndjson"
         cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}")
         return rel, cmd, _tree_sandbox(ctx, job.tree, job.step.writable)
-    root = _source_root(ctx, SOURCE_TOOLCHAINS[0])
+    root = _source_root(ctx, _toolchain(ctx.cfg))
     rel = f"exports/source/{job.kind}/{cmp.name}.ndjson"
     cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}", source_root=root)
     return rel, cmd, source_sandbox(ctx, job.step.writable, job.tree)
@@ -3530,15 +3554,9 @@ def _attested_tree(ctx: Ctx, toolchain: str) -> str:
 
 
 def _attested_root(ctx: Ctx) -> str:
-    """The v4.34.1 source root after a successful attestation; a reason is a ToolError.
-
-    The C15 and C16 binaries are the v4.34.1 tree's, so an audit of another toolchain has
-    no source tree to run them from.
-    """
-    toolchain = _toolchain(ctx.cfg)
-    if toolchain != SOURCE_TOOLCHAINS[0]:
-        raise ToolError(f"audited toolchain {toolchain} has no attested source tree")
-    return _attested_tree(ctx, SOURCE_TOOLCHAINS[0])
+    """The audited toolchain's source root after a successful attestation; a reason is a
+    ToolError. The C15 and C16 binaries are this tree's."""
+    return _attested_tree(ctx, _toolchain(ctx.cfg))
 
 
 def _c15_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
@@ -3824,7 +3842,7 @@ def check_c12(ctx: Ctx) -> CheckResult:
 
 def _c17_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     # the comparator's toolchain, not the audited one: only the attestation gates C17
-    root = _attested_tree(ctx, SOURCE_TOOLCHAINS[1])
+    root = _attested_tree(ctx, COMPARATOR_SOURCE)
     run = ComparatorRun(
         "c17cmp",
         CMP_SOURCE,
@@ -5044,15 +5062,21 @@ def _record_manifests(tmp: Path, doc: dict[str, Any], cache_root: Path) -> None:
         isinstance(k, str) and isinstance(v, str) for k, v in recorded.items()
     ):
         raise RecordRefused("source_toolchains: not an object of toolchain to sha256")
+    audited = doc.get("toolchain")
+    if not isinstance(audited, str):
+        raise RecordRefused("toolchain: not a string")
+    expected = (
+        (audited,) if audited == COMPARATOR_SOURCE else (audited, COMPARATOR_SOURCE)
+    )
     for toolchain in recorded:
-        if toolchain not in SOURCE_TOOLCHAINS:
+        if toolchain not in expected:
             raise RecordRefused(
                 f"source_toolchains: {toolchain!r} is not a source toolchain"
             )
-    if set(recorded) != set(SOURCE_TOOLCHAINS):  # R10 records both trees or none
+    if set(recorded) != set(expected):  # R10 records every source tree or none
         raise RecordRefused(
             f"source_toolchains: keys {sorted(recorded)} are not exactly "
-            f"{sorted(SOURCE_TOOLCHAINS)}"
+            f"{sorted(expected)}"
         )
     (tmp / "source_toolchains").mkdir()
     for toolchain, digest in recorded.items():

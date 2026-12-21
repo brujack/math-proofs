@@ -4066,6 +4066,13 @@ class FakeStageTwoTests(RepoCase):
         mode_patcher = mock.patch.object(cpr, "_tracked_as_symlink", return_value=False)
         mode_patcher.start()
         self.addCleanup(mode_patcher.stop)
+        # FakeProc.pid is a made-up number, and a timeout path SIGKILLs that process
+        # group: unpatched, a test signals whatever real group holds the pid (root's
+        # livepatch daemon on one host, so PermissionError; on another, the operator's
+        # own processes). Tests that assert on the call patch it again inside.
+        kill_patcher = mock.patch.object(cpr.os, "killpg")
+        kill_patcher.start()
+        self.addCleanup(kill_patcher.stop)
 
     def run_stage_two(self, fake: FakeRun, *argv: str) -> tuple[int, str, str]:
         with (

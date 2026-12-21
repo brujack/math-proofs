@@ -10436,6 +10436,13 @@ class RootModuleProjectTests(WorkspaceCase):
         counts, advisory = self.counted(text)
         self.assertEqual((counts, advisory), ({"X": 1}, {"X": 3}))
 
+    def test_same_module_under_two_packages_counts_twice(self) -> None:
+        text = self.advisories("Mathlib.Data.Nat.PrimeFin") + self.advisories(
+            "Mathlib.Data.Nat.PrimeFin", package="other"
+        )
+        counts, advisory = self.counted(text)
+        self.assertEqual((counts, advisory), ({"X": 0}, {"X": 2}))
+
     def test_module_system_warning_is_refused_without_the_advisory_sink(self) -> None:
         with self.assertRaisesRegex(audit_external.SetupError, "module system"):
             audit_external._warning_counts(

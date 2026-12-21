@@ -2820,7 +2820,7 @@ def _warning_counts(
     counts = dict.fromkeys((c.name for c in cmps), 0)
     if advisory is not None:
         advisory.update(dict.fromkeys(counts, 0))
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
     for line in text.splitlines():
         note = MODULE_SYSTEM_ADVISORY.fullmatch(line)
         if note is not None and advisory is not None:
@@ -2828,8 +2828,9 @@ def _warning_counts(
             if len(owner) != 1:
                 raise SetupError(f"build warning: {line.strip()[:200]}")
             # Lake replays the warnings after `irArts`: one count per (file, module).
-            if (owner[0].name, note["module"]) not in seen:
-                seen.add((owner[0].name, note["module"]))
+            key = (owner[0].name, note["module"], note["package"])
+            if key not in seen:
+                seen.add(key)
                 advisory[owner[0].name] += 1
             continue
         match = LEAN_WARNING.fullmatch(line) or LAKE_WARNING.fullmatch(line)

@@ -2355,12 +2355,16 @@ LDD_TIMEOUT = 120.0
 CMP_SOURCE = "cmp-source"
 
 
-def source_toolchains(cfg: AuditConfig) -> tuple[str, ...]:
+def _source_set(toolchain: str) -> tuple[str, ...]:
     """The audited toolchain, then the comparator's, de-duplicated."""
-    audited = _toolchain(cfg)
-    if audited == COMPARATOR_SOURCE:
-        return (audited,)
-    return (audited, COMPARATOR_SOURCE)
+    if toolchain == COMPARATOR_SOURCE:
+        return (toolchain,)
+    return (toolchain, COMPARATOR_SOURCE)
+
+
+def source_toolchains(cfg: AuditConfig) -> tuple[str, ...]:
+    """The source toolchains of an audit: its own and the comparator's."""
+    return _source_set(_toolchain(cfg))
 
 
 def audited_role_binaries(toolchain: str) -> tuple[str, ...]:
@@ -2730,22 +2734,22 @@ def _export_cmd(
     module: str | None,
     out: str,
     *,
-    source_root: str | None = None,
+    source: bool = False,
 ) -> list[str]:
     """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`.
 
     By default `lake` is looked up and `lean4export` is the built tool under `/tools`; C16
-    passes the source toolchain's root, whose `lake` and `lean4export` are named by absolute path.
+    sets `source`, and the audited source tree's `lake` and `lean4export` are named by
+    absolute path through the role resolver.
     """
     if module is None:
         raise SetupError(f"{cmp.name}: no module to export")
-    if source_root is None:
+    if not source:
         lake, inside = "lake", str(_tool_inside(ctx, "lean4export"))
     else:
-        lake, inside = (
-            f"{source_root}/bin/lake",
-            f"{source_root}/lean4export/lean4export",
-        )
+        audited = _toolchain(ctx.cfg)
+        lake = _role_binary(ctx, audited, "bin/lake")
+        inside = _role_binary(ctx, audited, "lean4export/lean4export")
     names = _target_names(ctx, cmp)
     base = [lake, "-f", LAKEFILE, "env", inside, module, "--"]
     return ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", out, *base, *names]
@@ -2771,9 +2775,8 @@ def _export_plan(
         rel = f"exports/{job.kind}/{cmp.name}.ndjson"
         cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}")
         return rel, cmd, _tree_sandbox(ctx, job.tree, job.step.writable)
-    root = _source_root(ctx, _toolchain(ctx.cfg))
     rel = f"exports/source/{job.kind}/{cmp.name}.ndjson"
-    cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}", source_root=root)
+    cmd = _export_cmd(ctx, cmp, job.module, f"/w/{rel}", source=True)
     return rel, cmd, source_sandbox(ctx, job.step.writable, job.tree)
 
 
@@ -3553,6 +3556,26 @@ def _attested_tree(ctx: Ctx, toolchain: str) -> str:
     return _source_root(ctx, toolchain)
 
 
+def _role_binary(ctx: Ctx, toolchain: str, rel: str) -> str:
+    """The sandbox path of tree-relative `rel`, only when a role the tree plays names it (R15).
+
+    The tree plays the audited role when it is the audited toolchain and the comparator role
+    when it is the comparator's source toolchain; a binary no role names is not attested.
+    """
+    audited = _toolchain(ctx.cfg)
+    allowed: tuple[str, ...] = ()
+    if toolchain == audited:
+        allowed += audited_role_binaries(toolchain)
+    if toolchain == COMPARATOR_SOURCE:
+        allowed += COMPARATOR_ROLE_BINARIES
+    if rel not in allowed:
+        raise ToolError(
+            f"source toolchain {toolchain}: {rel} is not a binary of a role "
+            f"the tree plays in this audit"
+        )
+    return f"{_attested_tree(ctx, toolchain)}/{rel}"
+
+
 def _attested_root(ctx: Ctx) -> str:
     """The audited toolchain's source root after a successful attestation; a reason is a
     ToolError. The C15 and C16 binaries are this tree's."""
@@ -3560,14 +3583,11 @@ def _attested_root(ctx: Ctx) -> str:
 
 
 def _c15_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
-    root = _attested_root(ctx)
+    audited = _toolchain(ctx.cfg)
+    lake = _role_binary(ctx, audited, "bin/lake")
+    checker = _role_binary(ctx, audited, "bin/leanchecker")
     _manifest_gate(ctx)
-    how = Replay(
-        "c15leanchecker",
-        f"{root}/bin/lake",
-        f"{root}/bin/leanchecker",
-        source_sandbox(ctx, (), "sol"),
-    )
+    how = Replay("c15leanchecker", lake, checker, source_sandbox(ctx, (), "sol"))
     _replay_each(ctx, counts, evidence, how)
     return "source-built leanchecker --fresh replayed each solution module"
 
@@ -3842,11 +3862,13 @@ def check_c12(ctx: Ctx) -> CheckResult:
 
 def _c17_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     # the comparator's toolchain, not the audited one: only the attestation gates C17
-    root = _attested_tree(ctx, COMPARATOR_SOURCE)
+    lake = _role_binary(ctx, COMPARATOR_SOURCE, "bin/lake")
+    for program, *_ in EXTERNAL_KERNELS.values():
+        _role_binary(ctx, COMPARATOR_SOURCE, f"bin/{program}")
     run = ComparatorRun(
         "c17cmp",
         CMP_SOURCE,
-        PurePosixPath(root) / "bin",
+        PurePosixPath(lake).parent,
         source_sandbox(ctx, (), None, tunables=False),
     )
     _run_comparators(ctx, run, (counts, evidence))
@@ -4872,6 +4894,16 @@ def _config_pins(config: dict[str, Any]) -> list[tuple[Any, ...]]:
 def _refuse_config_drift(doc: dict[str, Any], repo: Path) -> None:
     """The recorded names, theorems, references and sanity list are `audit.json`'s own."""
     config = _origin_json(repo, f"audits/{doc.get('family')}/audit.json")
+    recorded_tc, config_tc = doc.get("toolchain"), config.get("toolchain")
+    if not isinstance(recorded_tc, str) or TOOLCHAIN.fullmatch(recorded_tc) is None:
+        raise RecordRefused(
+            f"toolchain {recorded_tc!r} is not a leanprover/lean4:vX.Y.Z toolchain"
+        )
+    if recorded_tc != config_tc:
+        raise RecordRefused(
+            f"toolchain {recorded_tc!r} differs from {config_tc!r} in audit.json "
+            f"at {RECORD_BASE}"
+        )
     if _recorded_pins(doc) != _config_pins(config):
         raise RecordRefused(
             f"comparators differ from audits/.../audit.json at {RECORD_BASE}"
@@ -5065,9 +5097,7 @@ def _record_manifests(tmp: Path, doc: dict[str, Any], cache_root: Path) -> None:
     audited = doc.get("toolchain")
     if not isinstance(audited, str):
         raise RecordRefused("toolchain: not a string")
-    expected = (
-        (audited,) if audited == COMPARATOR_SOURCE else (audited, COMPARATOR_SOURCE)
-    )
+    expected = _source_set(audited)
     for toolchain in recorded:
         if toolchain not in expected:
             raise RecordRefused(

@@ -8027,6 +8027,7 @@ RECORD_FILES = {
     f"audits/{FAMILY_ID}/audit.json": json.dumps(
         {
             "family": FAMILY_ID,
+            "toolchain": "leanprover/lean4:v4.34.1",
             "sanity": f"audits/{FAMILY_ID}/Sanity.lean",
             "comparators": [
                 {
@@ -8349,6 +8350,22 @@ class RecordRefusalTests(RecordCase):
     def test_sanity_theorems_that_differ_from_master_are_refused(self) -> None:
         self.doc["sanity_theorems"] = ["S.two"]
         self.assert_refused("audit.json")
+
+    def test_a_toolchain_that_differs_from_the_reviewed_config_is_refused(self) -> None:
+        self.doc["toolchain"] = "leanprover/lean4:v4.36.0"
+        self.assert_refused(
+            "toolchain 'leanprover/lean4:v4.36.0' differs from "
+            "'leanprover/lean4:v4.34.1' in audit.json"
+        )
+
+    def test_a_toolchain_off_the_grammar_is_refused(self) -> None:
+        # the tools.json lookup refuses it first in `record`; the drift check holds alone
+        for bad in ("leanprover/lean4:v4.34.1/../../x", 7, None):
+            doc = {**self.doc, "toolchain": bad}
+            with self.assertRaisesRegex(
+                audit_external.RecordRefused, "is not a leanprover/lean4:vX.Y.Z"
+            ):
+                audit_external._refuse_config_drift(doc, self.repo)
 
     def test_malformed_sanity_theorems_are_refused(self) -> None:
         self.doc["sanity_theorems"] = "S.one"
@@ -9036,6 +9053,7 @@ class RecordRequiredInputTests(RecordCase):
         path.write_text(
             json.dumps(
                 {
+                    "toolchain": "leanprover/lean4:v4.34.1",
                     "comparators": [
                         {
                             "name": "Beal",

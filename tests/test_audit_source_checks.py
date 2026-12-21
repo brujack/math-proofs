@@ -773,6 +773,54 @@ class SourceRoleTests(AttestCase):
         )
         self.assertEqual(audit_external.COMPARATOR_ROLE_BINARIES, BINARIES[V436])
 
+    def test_source_set_is_the_one_dedup_rule(self) -> None:
+        self.assertEqual(audit_external._source_set(V434), (V434, V436))
+        self.assertEqual(audit_external._source_set(V436), (V436,))
+
+    def attested(self, toolchain: str) -> None:
+        self.ctx.cfg = self.cfg_for(toolchain)
+        self.assertIsNone(audit_external.attest_sources(self.ctx))
+
+    def test_role_binary_resolves_a_binary_of_the_trees_roles(self) -> None:
+        self.attested(V434)
+        n434, n436 = self.name(V434), self.name(V436)
+        got = audit_external._role_binary
+        self.assertEqual(
+            got(self.ctx, V434, "bin/leanchecker"), f"/src-tc/{n434}/bin/leanchecker"
+        )
+        self.assertEqual(
+            got(self.ctx, V434, "lean4export/lean4export"),
+            f"/src-tc/{n434}/lean4export/lean4export",
+        )
+        self.assertEqual(
+            got(self.ctx, V436, "bin/con-ron"), f"/src-tc/{n436}/bin/con-ron"
+        )
+
+    def test_role_binary_refuses_a_binary_outside_the_trees_roles(self) -> None:
+        self.attested(V434)
+        for toolchain, rel in (
+            (V434, "bin/leanchecker-paranoid"),
+            (V434, "bin/leanexport"),
+            (V436, "bin/leanchecker"),
+            (V436, "lean4export/lean4export"),
+        ):
+            with self.assertRaisesRegex(
+                audit_external.ToolError, f"{toolchain}.*{rel}"
+            ):
+                audit_external._role_binary(self.ctx, toolchain, rel)
+
+    def test_role_binary_refuses_the_old_exporter_in_a_v4_36_0_audit(self) -> None:
+        self.attested(V436)
+        with self.assertRaisesRegex(
+            audit_external.ToolError, "lean4export/lean4export"
+        ):
+            audit_external._role_binary(self.ctx, V436, "lean4export/lean4export")
+
+    def test_role_binary_refuses_a_toolchain_outside_the_source_set(self) -> None:
+        self.attested(V436)
+        with self.assertRaisesRegex(audit_external.ToolError, V434):
+            audit_external._role_binary(self.ctx, V434, "bin/lake")
+
     def test_a_v4_36_0_audit_attests_one_tree(self) -> None:
         self.ctx.cfg = self.cfg_for(V436)
         self.assertIsNone(audit_external.attest_sources(self.ctx))
@@ -1132,6 +1180,14 @@ class C16Tests(SourceCheckCase):
         self.assertEqual((result.status, self.calls), ("fail", []))
         self.assertEqual(self.gate.call_count, 1)
 
+    def test_a_v4_36_0_audit_fails_closed_until_the_core_exporter_lands(self) -> None:
+        # C16 still names lean4export/lean4export; no v4.36.0 role holds it
+        self.with_toolchain(V436)
+        result = self.run_c16()
+        self.assertEqual(result.status, "error")
+        self.assertIn("lean4export/lean4export", result.reason)
+        self.assertEqual(self.calls, [])
+
     def test_an_audited_toolchain_with_no_source_tree_is_an_error(self) -> None:
         self.with_toolchain("leanprover/lean4:v4.33.0")
         result = self.run_c16()
@@ -1284,6 +1340,15 @@ class C17Tests(SourceCheckCase):
     def test_a_v4_36_0_audit_runs_c17_from_its_one_tree(self) -> None:
         self.with_toolchain(V436)
         self.assertEqual(self.run_c17().status, "pass")
+
+    def test_a_kernel_outside_the_comparator_set_is_refused(self) -> None:
+        with mock.patch.dict(
+            audit_external.EXTERNAL_KERNELS, {"extra": ("not-a-kernel",)}
+        ):
+            result = self.run_c17()
+        self.assertEqual(result.status, "error")
+        self.assertIn("bin/not-a-kernel", result.reason)
+        self.assertEqual(self.calls, [])
 
     def test_an_audited_toolchain_with_no_source_tree_is_a_c17_error(self) -> None:
         self.with_toolchain("leanprover/lean4:v4.33.0")
@@ -1734,8 +1799,20 @@ class RecordSourceTests(test_audit_external.RecordCase):
         (audit_toolchain.tree_dir(self.cache, V434) / "MANIFEST.json").unlink()
         self.assert_refused(f"{V434}: MANIFEST.json")
 
+    def reviewed_toolchain(self, toolchain: str) -> None:
+        """Commit the config at origin with `toolchain`, and record the run against it."""
+        rel = f"audits/{test_audit_external.FAMILY_ID}/audit.json"
+        config = json.loads(test_audit_external.RECORD_FILES[rel])
+        config["toolchain"] = toolchain
+        (self.repo / rel).write_text(json.dumps(config), "utf-8")
+        test_audit_external.run_git(self.repo, "add", "--", rel)
+        test_audit_external.run_git(self.repo, "commit", "-q", "-m", "toolchain")
+        test_audit_external.run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc["inputs"][rel] = self.blob(rel)
+        self.doc["toolchain"] = toolchain
+
     def test_a_v4_36_0_record_holds_only_the_one_tree(self) -> None:
-        self.doc["toolchain"] = V436
+        self.reviewed_toolchain(V436)
         self.doc["source_toolchains"] = {V436: self.doc["source_toolchains"][V436]}
         rc, err = self.record()
         self.assertEqual(rc, 0, err)
@@ -1746,7 +1823,7 @@ class RecordSourceTests(test_audit_external.RecordCase):
         )
 
     def test_a_v4_36_0_record_with_both_trees_is_refused(self) -> None:
-        self.doc["toolchain"] = V436
+        self.reviewed_toolchain(V436)
         self.assert_refused(f"source_toolchains: {V434!r} is not a source toolchain")
 
     def test_manifests_of_a_record_without_a_toolchain_are_refused(self) -> None:

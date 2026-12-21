@@ -2736,20 +2736,26 @@ def _export_cmd(
     *,
     source: bool = False,
 ) -> list[str]:
-    """`lean4export` through `lake env`, stdout redirected inside the sandbox to `out`.
+    """The exporter through `lake env`, stdout redirected inside the sandbox to `out`.
 
-    By default `lake` is looked up and `lean4export` is the built tool under `/tools`; C16
-    sets `source`, and the audited source tree's `lake` and `lean4export` are named by
-    absolute path through the role resolver.
+    Below v4.35.0 the exporter is the pinned `lean4export`; from v4.35.0 it is Lean core's
+    `leanexport`. By default `lake` is looked up and the exporter is the built tool under
+    `/tools` or, for core, `leanexport` on the release toolchain's PATH; C16 sets `source`,
+    and the audited source tree's `lake` and exporter are named by absolute path through the
+    role resolver.
     """
     if module is None:
         raise SetupError(f"{cmp.name}: no module to export")
+    audited = _toolchain(ctx.cfg)
+    core = _core_exporter(audited)
     if not source:
-        lake, inside = "lake", str(_tool_inside(ctx, "lean4export"))
+        lake = "lake"
+        inside = "leanexport" if core else str(_tool_inside(ctx, "lean4export"))
     else:
-        audited = _toolchain(ctx.cfg)
         lake = _role_binary(ctx, audited, "bin/lake")
-        inside = _role_binary(ctx, audited, "lean4export/lean4export")
+        inside = _role_binary(
+            ctx, audited, "bin/leanexport" if core else "lean4export/lean4export"
+        )
     names = _target_names(ctx, cmp)
     base = [lake, "-f", LAKEFILE, "env", inside, module, "--"]
     return ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", out, *base, *names]

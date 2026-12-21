@@ -1180,13 +1180,16 @@ class C16Tests(SourceCheckCase):
         self.assertEqual((result.status, self.calls), ("fail", []))
         self.assertEqual(self.gate.call_count, 1)
 
-    def test_a_v4_36_0_audit_fails_closed_until_the_core_exporter_lands(self) -> None:
-        # C16 still names lean4export/lean4export; no v4.36.0 role holds it
+    def test_a_v4_36_0_audit_exports_with_the_source_trees_leanexport(self) -> None:
         self.with_toolchain(V436)
         result = self.run_c16()
-        self.assertEqual(result.status, "error")
-        self.assertIn("lean4export/lean4export", result.reason)
-        self.assertEqual(self.calls, [])
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        root = f"/src-tc/{self.name(V436)}"
+        self.assertEqual(len(self.calls), 4)
+        for cmd, _, _ in self.calls:
+            self.assertEqual(cmd[5:8], [f"{root}/bin/lake", "-f", "lakefile.toml"])
+            self.assertEqual(cmd[8:10], ["env", f"{root}/bin/leanexport"])
+            self.assertNotIn("lean4export", " ".join(cmd))
 
     def test_an_audited_toolchain_with_no_source_tree_is_an_error(self) -> None:
         self.with_toolchain("leanprover/lean4:v4.33.0")
@@ -1206,8 +1209,63 @@ class C16Tests(SourceCheckCase):
             "lean4export": self.cache / "audit-tools" / "t" / "lean4export"
         }
         cmd = audit_external._export_cmd(self.ctx, cmp, "M", "/w/o")
-        self.assertEqual(cmd[5:8], ["lake", "-f", "lakefile.toml"])
-        self.assertEqual(cmd[8:10], ["env", "/tools/t/lean4export"])
+        self.assertEqual(
+            cmd,
+            [
+                "/bin/sh",
+                "-c",
+                audit_external.EXPORT_SCRIPT,
+                "sh",
+                "/w/o",
+                "lake",
+                "-f",
+                "lakefile.toml",
+                "env",
+                "/tools/t/lean4export",
+                "M",
+                "--",
+                *self.targets[cmp.name],
+            ],
+        )
+
+    def test_a_v4_36_0_release_export_runs_leanexport_from_the_path(self) -> None:
+        self.with_toolchain(V436)
+        cmp = self.ctx.cfg.comparators[0]
+        self.ctx.tools = {}
+        cmd = audit_external._export_cmd(self.ctx, cmp, "M", "/w/o")
+        self.assertEqual(
+            cmd,
+            [
+                "/bin/sh",
+                "-c",
+                audit_external.EXPORT_SCRIPT,
+                "sh",
+                "/w/o",
+                "lake",
+                "-f",
+                "lakefile.toml",
+                "env",
+                "leanexport",
+                "M",
+                "--",
+                *self.targets[cmp.name],
+            ],
+        )
+
+    def test_a_v4_34_1_source_export_keeps_lean4export(self) -> None:
+        cmp = self.ctx.cfg.comparators[0]
+        cmd = audit_external._export_cmd(self.ctx, cmp, "M", "/w/o", source=True)
+        root = f"/src-tc/{self.name(V434)}"
+        self.assertEqual(
+            cmd[5:10],
+            [
+                f"{root}/bin/lake",
+                "-f",
+                "lakefile.toml",
+                "env",
+                f"{root}/lean4export/lean4export",
+            ],
+        )
 
 
 COMPARATOR_OK = (

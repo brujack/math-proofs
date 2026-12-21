@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 import unittest
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest import mock
@@ -3929,34 +3930,45 @@ def project_doc(toolchain: str = V436) -> dict[str, Any]:
     return doc
 
 
+@dataclass(frozen=True)
+class ChallengeFiles:
+    """How a fixture's challenge file differs from the default, one thing per field.
+
+    `pin` is the text whose hash the config pins (default: the challenge text);
+    `texts` replaces the reader's challenge files (default: the challenge text at the
+    audited sha); `file` is the config's challenge path.
+    """
+
+    pin: str | None = None
+    texts: dict[str, str] | None = None
+    file: str = "challenge/EuclidChallenge.lean"
+
+
 def project_page(
     doc: dict[str, Any] | None = None,
     challenge_text: str = PLAIN_TEXT,
     sourced: bool = False,
     tools: dict[str, Any] | None = None,
-    texts: dict[str, str] | None = None,
-    challenge_pin: str | None = None,
-    challenge_file: str = "challenge/EuclidChallenge.lean",
+    files: ChallengeFiles | None = None,
 ) -> str:
-    """Render a project page.
-
-    `challenge_pin` is the text whose hash the config pins (default `challenge_text`);
-    `texts` replaces the reader's challenge files (default: `challenge_text` at the audited sha).
-    """
-    pinned = challenge_text if challenge_pin is None else challenge_pin
-    audit = project_audit(pinned, sourced, challenge_file)
+    """Render a project page."""
+    files = files or ChallengeFiles()
+    pinned = challenge_text if files.pin is None else files.pin
+    audit = project_audit(pinned, sourced, files.file)
     reader = note_reader(
         audit=audit,
         site_doc=project_site(pinned),
         tools=project_tools() if tools is None else tools,
     )
-    files = (
-        {f"{EUCLID_SHA}:{CHALLENGE_REL}": challenge_text} if texts is None else texts
+    texts = (
+        {f"{EUCLID_SHA}:{CHALLENGE_REL}": challenge_text}
+        if files.texts is None
+        else files.texts
     )
     for held in (reader, *(reader.records or {}).values()):
         held.blobs[V436_PATCH] = "7" * 40
         held.blobs[READDIR_PATCH] = "e" * 40
-        held.texts.update(files)
+        held.texts.update(texts)
     return render_one(project_doc() if doc is None else doc, reader=reader)[1]
 
 
@@ -4083,13 +4095,17 @@ class AbsentFieldTests(unittest.TestCase):
 
     def test_challenge_text_that_does_not_match_the_pin_is_unverified(self) -> None:
         text = page_text(
-            project_page(challenge_text=TYPE_OF_TEXT, challenge_pin=PLAIN_TEXT)
+            project_page(
+                challenge_text=TYPE_OF_TEXT, files=ChallengeFiles(pin=PLAIN_TEXT)
+            )
         )
         self.assertIn(UNVERIFIED, text)
         self.assertNotIn(TYPE_OF_EXPLANATION, text)
 
     def test_missing_challenge_text_is_unverified(self) -> None:
-        text = page_text(project_page(challenge_text=TYPE_OF_TEXT, texts={}))
+        text = page_text(
+            project_page(challenge_text=TYPE_OF_TEXT, files=ChallengeFiles(texts={}))
+        )
         self.assertIn(NO_SOURCE_TEXT, text)
         self.assertIn(UNVERIFIED, text)
         self.assertNotIn(TYPE_OF_EXPLANATION, text)
@@ -4098,14 +4114,20 @@ class AbsentFieldTests(unittest.TestCase):
         doc = project_doc()
         doc["sha"] = "master"
         texts = {f"master:{CHALLENGE_REL}": TYPE_OF_TEXT}
-        text = page_text(project_page(doc, challenge_text=TYPE_OF_TEXT, texts=texts))
+        text = page_text(
+            project_page(
+                doc, challenge_text=TYPE_OF_TEXT, files=ChallengeFiles(texts=texts)
+            )
+        )
         self.assertIn(UNVERIFIED, text)
         self.assertNotIn(TYPE_OF_EXPLANATION, text)
 
     def test_an_empty_challenge_path_is_unverified(self) -> None:
         texts = {f"{EUCLID_SHA}:euclid": TYPE_OF_TEXT}
         text = page_text(
-            project_page(challenge_text=TYPE_OF_TEXT, texts=texts, challenge_file="")
+            project_page(
+                challenge_text=TYPE_OF_TEXT, files=ChallengeFiles(texts=texts, file="")
+            )
         )
         self.assertIn(UNVERIFIED, text)
         self.assertNotIn(TYPE_OF_EXPLANATION, text)
@@ -4132,7 +4154,9 @@ class AbsentFieldTests(unittest.TestCase):
             f"{EUCLID_SHA}:{CHALLENGE_REL}": TYPE_OF_TEXT,
             CHALLENGE_REL: "theorem changed_later : 1 = 1 := sorry\n",
         }
-        text = page_text(project_page(challenge_text=TYPE_OF_TEXT, texts=later))
+        text = page_text(
+            project_page(challenge_text=TYPE_OF_TEXT, files=ChallengeFiles(texts=later))
+        )
         self.assertIn(TYPE_OF_EXPLANATION, text)
         self.assertNotIn(UNVERIFIED, text)
 

@@ -1,0 +1,47 @@
+{
+  "family": "euclid",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "e3abfc67d55a395f983bdc15ba924226975418e0",
+  "subdir": "euclid",
+  "module_prefix": "Euclid",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "Euclid"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "Euclid",
+      "config": "comparator.json",
+      "config_sha256": "eb35ace8f8d8abcfecf56bf0ede8beaa78721d8e4b604716644c66b254cc5698",
+      "challenge": "challenge/EuclidChallenge.lean",
+      "challenge_sha256": "395a907de37cdcd5565af05be727b7a4300550363039968f7c9b63cb0f5b5f10",
+      "challenge_module": "EuclidChallenge",
+      "solution_module": "Euclid",
+      "theorem_names": [
+        "Euclid.exists_prime_gt",
+        "Euclid.infinite_primes",
+        "Euclid.mathlib_form",
+        "Euclid.infinite_primes_mathlib_form"
+      ],
+      "targets": "audits/euclid/Euclid.targets.txt"
+    }
+  ],
+  "sanity": "audits/euclid/Sanity.lean",
+  "sanity_theorems": [
+    "exists_prime_gt_unfold",
+    "exists_prime_gt_zero_instance",
+    "exists_prime_gt_seven_instance",
+    "strict_implies_mathlib_form",
+    "infinite_primes_unfold",
+    "primes_nonempty",
+    "mathlib_form_type",
+    "infinite_primes_mathlib_form_type"
+  ],
+  "manifest": "lake-manifest.json"
+}

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/brujack/math-proofs/actions/workflows/euclid.yml/badge.svg?event=pull_request)](https://github.com/brujack/math-proofs/actions/workflows/euclid.yml)
 
-Euclid's theorem in Lean 4: there are infinitely many primes. Back to the [root](../README.md).
+Euclid's theorem in Lean 4: there are infinitely many primes. Back to the [root](../README.md). Its audit is on [the audit site](https://brujack.github.io/math-proofs/euclid/).
 
 ## What it proves
 

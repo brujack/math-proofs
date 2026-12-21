@@ -42,7 +42,7 @@ The audited code chooses no text in the published record ([ADR-0007](docs/adr/00
 
 | Audit | Proof | Verdict |
 |---|---|---|
-| [beal-385](https://brujack.github.io/math-proofs/beal-385/) | [openai/math](https://github.com/openai/math) at `d8a83e95`: Beal's conjecture and Fermat's Last Theorem | pass, 16 of 16 checks (2026-12-19) |
+| [beal-385](https://brujack.github.io/math-proofs/beal-385/) | [openai/math](https://github.com/openai/math) at `d8a83e95`: Beal's conjecture and Fermat's Last Theorem | pass, 17 of 17 checks on two machines (2026-12-21) |
 
 Each audit's page on the site is its verification note: what was proved and by whom, the statement in plain words, what each check established and what it did not, the trust base, references, and how to reproduce the run.
 

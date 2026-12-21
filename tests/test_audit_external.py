@@ -446,11 +446,27 @@ class HardeningTests(ConfigCase):
                 reject(self, data)
 
     def test_solution_module_must_be_under_prefix(self) -> None:
-        for bad in ("Other.A.B", "OAI", "OAIX.A"):
+        for bad in ("Other.A.B", "OAIX.A", "OAI."):
             with self.subTest(bad=bad):
                 data = full_config()
                 data["comparators"][0]["solution_module"] = bad
                 reject(self, data)
+
+    def test_root_module_project_loads(self) -> None:
+        data = full_config()
+        data["module_prefix"] = "X"
+        data["closure_roots"] = ["X"]
+        data["comparators"][0]["solution_module"] = "X"
+        cfg = self.load(data)
+        self.assertEqual(cfg.closure_roots, ("X",))
+        self.assertEqual(cfg.comparators[0].solution_module, "X")
+
+    def test_challenge_module_colliding_with_a_tool_file_is_refused(self) -> None:
+        for bad in ("Sanity", "lakefile", "AuditAxioms"):
+            with self.subTest(bad=bad):
+                data = full_config()
+                data["comparators"][0]["challenge_module"] = bad
+                self.assertIn(bad, reject(self, data))
 
     def test_repo_must_be_https(self) -> None:
         for bad in (
@@ -2352,7 +2368,14 @@ SRC_COMMIT = "d8a83e95f2784780115951f4e26343f0de305676"
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 
 
-def expected_lakefile(cfg: Any, lib: str, glob: str) -> dict[str, Any]:
+def expected_lakefile(
+    cfg: Any, lib: str, glob: str | None = None, roots: list[str] | None = None
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {"name": lib}
+    if roots is not None:
+        entry["roots"] = roots
+    if glob is not None:
+        entry["globs"] = [glob]
     return {
         "name": "audit",
         "defaultTargets": [lib],
@@ -2364,7 +2387,7 @@ def expected_lakefile(cfg: Any, lib: str, glob: str) -> dict[str, Any]:
                 "rev": cfg.mathlib_rev,
             }
         ],
-        "lean_lib": [{"name": lib, "globs": [glob]}],
+        "lean_lib": [entry],
     }
 
 
@@ -3097,13 +3120,19 @@ class PristineTests(WorkspaceCase):
     def pristine(self) -> Path:
         return self.run_dir / "pristine"
 
-    def expected_lakefile(self, lib: str, glob: str | None = None) -> dict[str, Any]:
-        return expected_lakefile(self.cfg, lib, glob or f"{lib}.+")
+    def expected_lakefile(self, lib: str, roots: list[str]) -> dict[str, Any]:
+        return expected_lakefile(self.cfg, lib, roots=roots)
 
     def test_generated_lakefile_is_ours_and_pins_mathlib(self) -> None:
         audit_external.write_pristine(self.ctx())
         doc = tomllib.loads((self.pristine() / "lakefile.toml").read_text())
-        self.assertEqual(doc, self.expected_lakefile("ComparatorChallenges"))
+        self.assertEqual(
+            doc,
+            self.expected_lakefile(
+                "ComparatorChallenges",
+                [c.challenge_module for c in self.cfg.comparators],
+            ),
+        )
 
     def test_toolchain_file_holds_the_audited_toolchain(self) -> None:
         audit_external.write_pristine(self.ctx())
@@ -3237,7 +3266,9 @@ class SolutionTests(WorkspaceCase):
         )
         self.assertEqual((sol / "lean-toolchain").read_text(), BEAL_TOOLCHAIN + "\n")
         doc = tomllib.loads((sol / "lakefile.toml").read_text())
-        self.assertEqual(doc, expected_lakefile(self.cfg, "AuditSolution", "OAI.+"))
+        self.assertEqual(
+            doc, expected_lakefile(self.cfg, "AuditSolution", glob="OAI.+")
+        )
 
     def test_root_package_name_matches_the_copied_manifest_root(self) -> None:
         ctx = self.ctx_with_closure()
@@ -3601,6 +3632,8 @@ class C1Tests(WorkspaceCase):
             name="T",
             config="ComparatorChallenges/T.json",
             challenge="ComparatorChallenges/T.lean",
+            challenge_module="ComparatorChallenges.T",
+            solution_module="OAI.A",
             config_sha256=pins["config_sha256"],
             challenge_sha256=pins["challenge_sha256"],
             theorem_names=pins.get("theorem_names", ("A.thm",)),
@@ -3651,6 +3684,22 @@ class C1Tests(WorkspaceCase):
     def test_an_unparsable_header_fails(self) -> None:
         self.set_challenge("prelude\n")
         self.reject(r"T: challenge header")
+
+    def test_a_differing_module_name_in_the_config_fails(self) -> None:
+        for key in ("challenge_module", "solution_module"):
+            with self.subTest(key=key):
+                doc = good_config()
+                doc[key] = "Other.Name"
+                self.set_config(doc)
+                self.reject(rf"T: ComparatorChallenges/T\.json: {key}")
+
+    def test_a_missing_module_name_in_the_config_fails(self) -> None:
+        for key in ("challenge_module", "solution_module"):
+            with self.subTest(key=key):
+                doc = good_config()
+                del doc[key]
+                self.set_config(doc)
+                self.reject(rf"T: ComparatorChallenges/T\.json: {key}")
 
     def test_a_changed_theorem_names_fails(self) -> None:
         doc = good_config()
@@ -3731,7 +3780,8 @@ class C1Tests(WorkspaceCase):
 
     def test_only_the_second_comparator_bad_names_it(self) -> None:
         folder = self.pristine / "ComparatorChallenges"
-        (folder / "U.json").write_text(json.dumps(good_config()), encoding="utf-8")
+        doc = {**good_config(), "challenge_module": "ComparatorChallenges.U"}
+        (folder / "U.json").write_text(json.dumps(doc), encoding="utf-8")
         (folder / "U.lean").write_text("import OAI.Foo\n", encoding="utf-8")
 
         def cmp(name: str) -> Any:
@@ -3739,6 +3789,8 @@ class C1Tests(WorkspaceCase):
                 name=name,
                 config=f"ComparatorChallenges/{name}.json",
                 challenge=f"ComparatorChallenges/{name}.lean",
+                challenge_module=f"ComparatorChallenges.{name}",
+                solution_module="OAI.A",
                 config_sha256=self.sha(f"{name}.json"),
                 challenge_sha256=self.sha(f"{name}.lean"),
                 theorem_names=("A.thm",),
@@ -10054,3 +10106,128 @@ class WorktreeBuildDirTests(SolCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RootModuleProjectTests(WorkspaceCase):
+    """A project whose module prefix is itself a module (R8): `X`, challenge `XChallenge`."""
+
+    SRC = "challenge/XChallenge.lean"
+    CHALLENGE = "import Mathlib\n\ntheorem X.thm : True := sorry\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root_cmp = audit_external.Comparator(
+            name="X",
+            config="comparator.json",
+            challenge=self.SRC,
+            challenge_module="XChallenge",
+            solution_module="X",
+            theorem_names=("X.thm",),
+            config_sha256=None,
+            challenge_sha256=None,
+        )
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            module_prefix="X",
+            closure_roots=("X",),
+            comparators=(self.root_cmp,),
+        )
+        self.src = self.run_dir / "src" / "lean"
+        (self.src / "challenge").mkdir(parents=True)
+        (self.src / self.SRC).write_text(self.CHALLENGE, encoding="utf-8")
+        (self.src / "comparator.json").write_text("{}", encoding="utf-8")
+
+    def test_the_mapping_is_the_module_path(self) -> None:
+        self.assertEqual(
+            audit_external._pristine_challenge_rel(self.root_cmp), "XChallenge.lean"
+        )
+        dotted = dataclasses.replace(self.root_cmp, challenge_module="A.B.C")
+        self.assertEqual(audit_external._pristine_challenge_rel(dotted), "A/B/C.lean")
+
+    def test_the_mapping_needs_a_challenge_module(self) -> None:
+        bare = dataclasses.replace(self.root_cmp, challenge_module=None)
+        with self.assertRaisesRegex(audit_external.SetupError, "challenge_module"):
+            audit_external._pristine_challenge_rel(bare)
+
+    def test_copy_writes_the_challenge_at_its_module_path(self) -> None:
+        audit_external.copy_challenges(self.ctx())
+        pristine = self.run_dir / "pristine"
+        self.assertEqual(
+            (pristine / "XChallenge.lean").read_text(encoding="utf-8"), self.CHALLENGE
+        )
+        self.assertFalse((pristine / "challenge").exists())
+        self.assertEqual((pristine / "comparator.json").read_bytes(), b"{}")
+
+    def test_pristine_lakefile_roots_are_the_challenge_modules(self) -> None:
+        audit_external.write_pristine(self.ctx())
+        doc = tomllib.loads((self.run_dir / "pristine" / "lakefile.toml").read_text())
+        self.assertEqual(
+            doc["lean_lib"], [{"name": "ComparatorChallenges", "roots": ["XChallenge"]}]
+        )
+
+    def test_solution_glob_covers_the_root_module(self) -> None:
+        (self.run_dir / "pristine").mkdir()
+        (self.run_dir / "pristine" / "lake-manifest.json").write_bytes(b"{}\n")
+        (self.src / "X.lean").write_text("import Init\n", encoding="utf-8")
+        ctx = self.ctx(closure={"X": None})
+        audit_external.make_sol(ctx)
+        doc = tomllib.loads((self.run_dir / "sol" / "lakefile.toml").read_text())
+        self.assertEqual(doc["lean_lib"][0]["globs"], ["X.*"])
+
+    def test_warning_is_attributed_by_module_path_not_source_path(self) -> None:
+        text = f"XChallenge.lean:5:8: warning: {SORRY}\n"
+        counts = audit_external._warning_counts((self.root_cmp,), text)
+        self.assertEqual(counts, {"X": 1})
+
+    def test_c1_reads_the_pinned_bytes_from_the_mapped_path(self) -> None:
+        audit_external.copy_challenges(self.ctx())
+        pristine = self.run_dir / "pristine"
+        cmp = dataclasses.replace(
+            self.root_cmp,
+            config_sha256=hashlib.sha256(b"{}").hexdigest(),
+            challenge_sha256=hashlib.sha256(self.CHALLENGE.encode()).hexdigest(),
+        )
+        (pristine / "comparator.json").write_text(
+            json.dumps(
+                {
+                    **good_config(),
+                    "challenge_module": "XChallenge",
+                    "solution_module": "X",
+                    "theorem_names": ["X.thm"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        cmp = dataclasses.replace(
+            cmp,
+            config_sha256=hashlib.sha256(
+                (pristine / "comparator.json").read_bytes()
+            ).hexdigest(),
+        )
+        cfg = dataclasses.replace(self.cfg, comparators=(cmp,))
+        result = audit_external.check_c1(self.ctx(cfg=cfg))
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+
+    def test_coverage_reads_the_challenge_from_the_mapped_path(self) -> None:
+        header = "theorem X.thm : True :="
+        source = audit_external.audit_sources.StatementSource(
+            repo="https://github.com/o/n",
+            commit="a" * 40,
+            path="X.lean",
+            sha256="b" * 64,
+            definitions=(header,),
+            comparator="X",
+        )
+        text = f"import Mathlib\n\n{header} sorry\n\ntheorem stray : True := sorry\n"
+        pristine = self.run_dir / "pristine"
+        pristine.mkdir()
+        (pristine / "XChallenge.lean").write_text(text, encoding="utf-8")
+        cmp = dataclasses.replace(
+            self.root_cmp, challenge_sha256=hashlib.sha256(text.encode()).hexdigest()
+        )
+        cfg = dataclasses.replace(
+            self.cfg, comparators=(cmp,), statement_sources=(source,)
+        )
+        failures = audit_external._coverage_failures(self.ctx(cfg=cfg))
+        self.assertEqual(list(failures), [0])
+        self.assertIn("not part of a compared block", failures[0])

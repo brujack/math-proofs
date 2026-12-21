@@ -266,21 +266,24 @@ def _hex40(obj: dict[str, Any], key: str, where: str) -> str | None:
 
 def _check_roots(prefix: str, roots: tuple[str, ...], where: str) -> None:
     for root in roots:
-        head, _, tail = root.partition(".")
-        if head != prefix or not tail or not DOTTED.fullmatch(root):
+        head = root.partition(".")[0]
+        if head != prefix or not DOTTED.fullmatch(root):
             raise ConfigError(
                 f"{where}: closure root {root!r} is not a module under {prefix}"
             )
 
 
 def _check_solution_module(prefix: str, module: str | None, where: str) -> None:
-    if module is not None and not module.startswith(prefix + "."):
+    if module is not None and module != prefix and not module.startswith(prefix + "."):
         raise ConfigError(f"{where}: solution_module {module!r} is not under {prefix}")
 
 
 def _full_comparator_checks(cmp: Comparator, where: str) -> None:
     if not cmp.theorem_names:
         raise ConfigError(f"{where}: theorem_names must not be empty")
+
+
+PRISTINE_TOOL_MODULES = ("Sanity", "lakefile", "AuditAxioms")
 
 
 def _load_comparator(
@@ -306,6 +309,11 @@ def _load_comparator(
         **hashes,
     )
     _check_solution_module(prefix, cmp.solution_module, where)
+    if cmp.challenge_module in PRISTINE_TOOL_MODULES:
+        raise ConfigError(
+            f"{where}: challenge_module {cmp.challenge_module!r} collides with a "
+            "tool-written pristine file"
+        )
     if not partial:
         _full_comparator_checks(cmp, where)
     return cmp
@@ -1370,8 +1378,18 @@ def _toolchain(cfg: AuditConfig) -> str:
     return cfg.toolchain
 
 
-def _lakefile_text(cfg: AuditConfig, name: str, lib: str, glob: str) -> str:
-    """Our own lakefile.toml: one mathlib require, the config's leanOptions, one library."""
+def _lakefile_text(
+    cfg: AuditConfig,
+    name: str,
+    lib: str,
+    *,
+    glob: str | None = None,
+    roots: Sequence[str] | None = None,
+) -> str:
+    """Our own lakefile.toml: one mathlib require, the config's leanOptions, one library.
+
+    The library is selected by `glob` (a submodule glob) or by explicit `roots`.
+    """
     if cfg.mathlib_rev is None:
         raise SetupError("audit.json has no mathlib_rev")
     q = _toml_value
@@ -1382,7 +1400,11 @@ def _lakefile_text(cfg: AuditConfig, name: str, lib: str, glob: str) -> str:
         lines.append("")
     lines += ["[[require]]", f"name = {q('mathlib')}", f"git = {q(MATHLIB_URL)}"]
     lines += [f"rev = {q(cfg.mathlib_rev)}", ""]
-    lines += ["[[lean_lib]]", f"name = {q(lib)}", f"globs = {q([glob])}"]
+    lines += ["[[lean_lib]]", f"name = {q(lib)}"]
+    if roots is not None:
+        lines.append(f"roots = {q(list(roots))}")
+    if glob is not None:
+        lines.append(f"globs = {q([glob])}")
     return "\n".join(lines) + "\n"
 
 
@@ -1524,7 +1546,8 @@ def write_pristine(ctx: Ctx) -> None:
     """The generated, non-executing part of `pristine/` plus the run's mount points."""
     cfg, root = ctx.cfg, ctx.run_dir / "pristine"
     _mount_points(ctx.run_dir, PRISTINE_MOUNTS)
-    text = _lakefile_text(cfg, ROOT_PACKAGE, CHALLENGE_LIB, f"{CHALLENGE_LIB}.+")
+    roots = [_challenge_module(cmp) for cmp in cfg.comparators]
+    text = _lakefile_text(cfg, ROOT_PACKAGE, CHALLENGE_LIB, roots=roots)
     _write(root / LAKEFILE, text.encode())
     _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
     if cfg.sanity is not None:
@@ -1544,13 +1567,28 @@ def src_root(ctx: Ctx) -> Path:
     return current
 
 
+def _challenge_module(cmp: Comparator) -> str:
+    if cmp.challenge_module is None:
+        raise SetupError(f"{cmp.name}: no challenge_module")
+    return cmp.challenge_module
+
+
+def _pristine_challenge_rel(cmp: Comparator) -> str:
+    """Where the challenge lives under `pristine/`: its module path, whatever its source path.
+
+    Every reader of the pristine copy and the copy's destination use this one mapping.
+    """
+    return _challenge_module(cmp).replace(".", "/") + ".lean"
+
+
 def copy_challenges(ctx: Ctx) -> None:
     """Copy each comparator's pinned config and challenge from `src/` into `pristine/`."""
     root = src_root(ctx)
+    pristine = ctx.run_dir / "pristine"
     for cmp in ctx.cfg.comparators:
-        for rel in (cmp.config, cmp.challenge):
-            data = _read_bytes(root, rel.split("/"))
-            _write(ctx.run_dir / "pristine" / rel, data)
+        _write(pristine / cmp.config, _read_bytes(root, cmp.config.split("/")))
+        data = _read_bytes(root, cmp.challenge.split("/"))
+        _write(pristine / _pristine_challenge_rel(cmp), data)
 
 
 def update_pristine(ctx: Ctx) -> None:
@@ -1571,7 +1609,13 @@ def make_sol(ctx: Ctx) -> None:
     manifest = _read_bytes(ctx.run_dir / "pristine", ["lake-manifest.json"])
     _write(root / "lake-manifest.json", manifest)
     _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
-    text = _lakefile_text(cfg, ROOT_PACKAGE, SOLUTION_LIB, f"{cfg.module_prefix}.+")
+    covers_root = cfg.module_prefix in cfg.closure_roots or any(
+        c.solution_module == cfg.module_prefix for c in cfg.comparators
+    )
+    suffix = "*" if covers_root else "+"
+    text = _lakefile_text(
+        cfg, ROOT_PACKAGE, SOLUTION_LIB, glob=f"{cfg.module_prefix}.{suffix}"
+    )
     _write(root / LAKEFILE, text.encode())
     _mount_points(ctx.run_dir, SOL_MOUNTS)
 
@@ -1774,6 +1818,9 @@ def _string_list(doc: dict[str, Any], key: str, *, optional: bool = False) -> li
 
 
 def _config_rules(doc: dict[str, Any], cmp: Comparator) -> None:
+    for key in ("challenge_module", "solution_module"):
+        if doc.get(key) != getattr(cmp, key):
+            raise SetupError(f"{key} differs from audit.json's")
     if _string_list(doc, "theorem_names") != list(cmp.theorem_names):
         raise SetupError("theorem_names differs from the pin")
     if _string_list(doc, "definition_names", optional=True):
@@ -1788,13 +1835,12 @@ def _config_rules(doc: dict[str, Any], cmp: Comparator) -> None:
 
 
 def _c1_comparator(pristine: Path, cmp: Comparator) -> None:
-    challenge = _pinned_bytes(
-        pristine, cmp.challenge, "challenge", cmp.challenge_sha256
-    )
+    rel = _pristine_challenge_rel(cmp)
+    challenge = _pinned_bytes(pristine, rel, "challenge", cmp.challenge_sha256)
     config = _pinned_bytes(pristine, cmp.config, "config", cmp.config_sha256)
     foreign = _challenge_imports(challenge)
     if foreign is not None:
-        raise SetupError(f"{cmp.challenge}: imports {foreign}")
+        raise SetupError(f"{rel}: imports {foreign}")
     try:
         _config_rules(_config_object(config), cmp)
     except SetupError as exc:
@@ -1858,7 +1904,7 @@ def _judge_entries(ctx: Ctx) -> list[audit_sources.SourceVerdict]:
                     audited_commit=ctx.cfg.sha,
                 ),
                 audit_sources.ChallengeFile(
-                    path=pristine.joinpath(*cmp.challenge.split("/")),
+                    path=pristine.joinpath(*_pristine_challenge_rel(cmp).split("/")),
                     rel=cmp.challenge,
                     sha256=cmp.challenge_sha256,
                 ),
@@ -1888,7 +1934,10 @@ def _coverage_failures(ctx: Ctx) -> dict[int, str]:
             )
         )
         data = _pinned_bytes(
-            ctx.run_dir / "pristine", cmp.challenge, "challenge", cmp.challenge_sha256
+            ctx.run_dir / "pristine",
+            _pristine_challenge_rel(cmp),
+            "challenge",
+            cmp.challenge_sha256,
         )
         line = audit_sources.uncovered_line(data.decode("utf-8"), headers)
         if line is not None:
@@ -2676,7 +2725,10 @@ def _warning_counts(cmps: tuple[Comparator, ...], text: str) -> dict[str, int]:
             continue
         file = (match["file"] or "").removeprefix("./")
         owner = [
-            c for c in cmps if file == c.challenge or file.endswith("/" + c.challenge)
+            c
+            for c in cmps
+            if file == _pristine_challenge_rel(c)
+            or file.endswith("/" + _pristine_challenge_rel(c))
         ]
         if match["msg"] != SORRY_WARNING or not owner:
             raise SetupError(f"build warning: {line.strip()[:200]}")

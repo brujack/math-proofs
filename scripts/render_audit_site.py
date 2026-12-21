@@ -89,6 +89,9 @@ DUPSKIP_NOTE = (
 )
 DUPSKIP_PATCH = "audits/patches/lean4lean-dupskip.patch"
 C8_ROW = "C8: retired (a strict subset of C9's --fresh replay)"
+COMPARATOR_SOURCE = (
+    "leanprover/lean4:v4.36.0"  # audit_external.COMPARATOR_SOURCE, mirrored
+)
 LEAN_VERSION = re.compile(r"leanprover/lean4:v(\d+)\.(\d+)\.(\d+)", re.ASCII)
 CORE_EXPORT_FROM = (4, 35, 0)
 EXPORTER_NOTE = (
@@ -589,8 +592,7 @@ def _source_binaries(doc: Doc, toolchain: str) -> str:
         f"leanchecker (C15): {_status(doc, 'C15')}, "
         f"leanexport (C16): {_status(doc, 'C16')}"
     )
-    trees = list(_as_dict(doc.get("source_toolchains")))
-    if trees and trees[-1] != toolchain:
+    if toolchain != COMPARATOR_SOURCE:
         return audited_role
     return f"{audited_role}, {comparator_role}"
 
@@ -652,9 +654,14 @@ def _summary_text(doc: Doc, patch: str | None = DUPSKIP_PATCH) -> str:
     dup = _as_dict(doc.get("dupskips"))
     man = _as_dict(doc.get("manifest"))
     sanity = ", ".join(str(n) for n in _as_list(doc.get("sanity_theorems")))
+    patch_html = (
+        NOT_RECORDED
+        if patch is None
+        else f"<code>{esc(_patch_text(doc, patch))}</code>"
+    )
     return (
         f"<p>dupskips: {esc(dup.get('count'))} (sha256 {esc(dup.get('sha256'))}). "
-        f"{_prose(DUPSKIP_NOTE)}<code>{esc(_patch_text(doc, patch))}</code></p>"
+        f"{_prose(DUPSKIP_NOTE)}{patch_html}</p>"
         f"<p>manifest: {esc(man.get('lines'))} lines (sha256 {esc(man.get('sha256'))})</p>"
         f"<p>sanity theorems: {esc(sanity)}</p>\n"
     )
@@ -1025,26 +1032,55 @@ def _source_link(entry: Doc) -> str:
     return f"<p>{_link(url, 'independent statement source')} (committed {esc(entry.get('committed'))})</p>\n"
 
 
-TYPE_OF_THEOREM = re.compile(r"^theorem\s+\S+\s*:\s*type_of%", re.MULTILINE)
 CHALLENGE_UNVERIFIED = (
     "The challenge text could not be verified against its pin, so this page does not "
     "say whether it has `type_of%` theorems."
 )
 
 
+def _strip_lean_comments(text: str) -> str:
+    """`text` without Lean comments (`/- -/` nests, `--` to end of line) and string contents."""
+    out: list[str] = []
+    depth, i, n = 0, 0, len(text)
+    while i < n:
+        pair = text[i : i + 2]
+        if pair == "/-":
+            depth += 1
+            i += 2
+        elif depth and pair == "-/":
+            depth -= 1
+            i += 2
+        elif depth:
+            i += 1
+        elif pair == "--":
+            end = text.find("\n", i)
+            i = n if end == -1 else end
+        elif text[i] == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
 def _declares_type_of(text: str) -> bool:
-    """Whether a theorem's type is a `type_of%` term (a docstring or comment mention is not)."""
-    return TYPE_OF_THEOREM.search(text) is not None
+    """Whether code, outside comments and strings, uses a `type_of%` term.
+
+    A theorem statement is the only place a challenge file can use it, so any
+    use counts, whatever binders or attributes the theorem has.
+    """
+    return "type_of%" in _strip_lean_comments(text)
 
 
 def _challenge_text(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str | None:
     """The challenge file at the audited commit, only when it hashes to its pin.
 
-    Only an audit of this repository can be read: its `sha` is the commit the pin hashes.
+    The caller checks the audit is of this repository: only then is `sha` a commit here.
     """
-    repo, sha = doc.get("repo"), doc.get("sha")
-    if not (isinstance(repo, str) and _github_base(repo) == AUDIT_REPO):
-        return None
+    sha = doc.get("sha")
     subdir, challenge = audit.get("subdir", ""), cfg.get("challenge")
     if not (
         isinstance(sha, str)
@@ -1060,6 +1096,19 @@ def _challenge_text(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str | N
     ):
         return None
     return text
+
+
+def _is_this_repo(doc: Doc) -> bool:
+    repo = doc.get("repo")
+    return isinstance(repo, str) and _github_base(repo) == AUDIT_REPO
+
+
+def _challenge_note(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str:
+    """For an audit of this repository: the `type_of%` explanation, or that the pin is unverified."""
+    text = _challenge_text(audit, cfg, doc, recorded)
+    if text is None:
+        return _prose_note(CHALLENGE_UNVERIFIED)
+    return _prose_note(TYPE_OF_EXPLANATION) if _declares_type_of(text) else ""
 
 
 def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:
@@ -1086,11 +1135,8 @@ def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:
         out.extend(_source_link(e) for c, e in pairs if c.get("comparator") == name)
         if not any(c.get("comparator") == name for c in configured_sources):
             out.append(_note(NO_STATEMENT_SOURCE))
-            text = _challenge_text(audit, cfg, doc, recorded)
-            if text is None:
-                out.append(_prose_note(CHALLENGE_UNVERIFIED))
-            elif _declares_type_of(text):
-                out.append(_prose_note(TYPE_OF_EXPLANATION))
+            if _is_this_repo(doc):
+                out.append(_challenge_note(audit, cfg, doc, recorded))
         if not any(
             _nonempty_str(cfg.get(k))
             for k in (

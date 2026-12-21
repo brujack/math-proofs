@@ -4074,12 +4074,15 @@ class AbsentFieldTests(unittest.TestCase):
         self.assertIn(UNVERIFIED, text)
         self.assertNotIn(TYPE_OF_EXPLANATION, text)
 
-    def test_challenge_of_an_external_repository_is_unverified(self) -> None:
-        doc = project_doc()
-        doc["repo"] = "https://github.com/other/proj.git"
-        text = page_text(project_page(doc, challenge_text=TYPE_OF_TEXT))
-        self.assertIn(UNVERIFIED, text)
-        self.assertNotIn(TYPE_OF_EXPLANATION, text)
+    def test_an_external_repository_gets_only_the_spec_sentence(self) -> None:
+        for repo in ("https://github.com/openai/math.git", "not a url", None):
+            with self.subTest(repo=repo):
+                doc = project_doc()
+                doc["repo"] = repo
+                text = page_text(project_page(doc, challenge_text=TYPE_OF_TEXT))
+                self.assertIn(NO_SOURCE_TEXT, text)
+                self.assertNotIn(UNVERIFIED, text)
+                self.assertNotIn(TYPE_OF_EXPLANATION, text)
 
     def test_a_verified_challenge_without_type_of_says_nothing_extra(self) -> None:
         text = page_text(project_page())
@@ -4102,10 +4105,41 @@ class AbsentFieldTests(unittest.TestCase):
         self.assertNotIn(TYPE_OF_EXPLANATION, text)
         self.assertNotIn(UNVERIFIED, text)
 
+    def test_type_of_is_found_in_every_theorem_form(self) -> None:
+        for text in (
+            "theorem a : type_of% @Nat.foo := sorry\n",
+            "theorem a (n : Nat) : type_of% @Nat.foo := sorry\n",
+            "protected theorem a : type_of% @Nat.foo := sorry\n",
+            "@[simp] theorem a : type_of% @Nat.foo := sorry\n",
+            "theorem a :\n    type_of% @Nat.foo := sorry\n",
+            "/- c -/ theorem a : type_of% @Nat.foo := sorry\n",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(site._declares_type_of(text))
+
+    def test_type_of_in_a_comment_or_string_is_not_found(self) -> None:
+        for text in (
+            DOC_ONLY_TEXT,
+            "-- type_of% is used below\ntheorem a : 1 = 1 := sorry\n",
+            "theorem a : 1 = 1 := sorry -- type_of%\n",
+            "/- outer /- nested type_of% -/ still type_of% -/\ntheorem a : 1 = 1 := sorry\n",
+            '/-- "-/" -/\ntheorem a : 1 = 1 := sorry /- type_of% -/\n',
+            'theorem a : "type_of%" = "x" := sorry\n',
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(site._declares_type_of(text))
+
+    def test_code_after_a_closed_nested_comment_is_found(self) -> None:
+        text = "/- a /- b -/ c -/ theorem a : type_of% @Nat.foo := sorry\n"
+        self.assertTrue(site._declares_type_of(text))
+
+    def test_a_string_holding_a_comment_opener_does_not_hide_code(self) -> None:
+        text = 'def s := "--"\ntheorem a : type_of% @Nat.foo := sorry\n'
+        self.assertTrue(site._declares_type_of(text))
+
     def test_the_real_euclid_challenge_has_type_of_theorems(self) -> None:
         real = (REPO_ROOT / CHALLENGE_REL).read_text(encoding="utf-8")
         self.assertTrue(site._declares_type_of(real))
-        self.assertFalse(site._declares_type_of(DOC_ONLY_TEXT))
         self.assertFalse(site._declares_type_of(PLAIN_TEXT))
 
 
@@ -4216,8 +4250,15 @@ class UnrecordedPinTests(unittest.TestCase):
         tools = project_tools()
         del tools[V436]["lean4lean"]
         text = squash(project_page(tools=tools))
-        self.assertIn("Patch: not recorded", text)
+        self.assertEqual(text.count("Patch: not recorded"), 2)
         self.assertNotIn("lean4lean-dupskip.patch", text)
+
+    def test_the_summary_does_not_wrap_not_recorded_in_code(self) -> None:
+        self.assertIn("Patch: not recorded</p>", site._summary_text({}, None))
+        self.assertIn(
+            f"Patch: <code>{site.DUPSKIP_PATCH}</code></p>",
+            site._summary_text({}, site.DUPSKIP_PATCH),
+        )
 
     def test_a_run_with_no_recording_commit_names_no_patch(self) -> None:
         text = squash(render_one(results(), reader=FakeReader(records={}))[1])
@@ -4242,6 +4283,20 @@ class SourceRoleTests(unittest.TestCase):
             "leanchecker (C15): pass, leanexport (C16): pass",
         )
         self.assertEqual(site._source_binaries(doc, V436), "con-leche (C17): pass")
+
+    def test_the_role_does_not_depend_on_key_order(self) -> None:
+        doc = self.doc(self.V435, V436, self.V435)
+        self.assertEqual(
+            site._source_binaries(doc, self.V435),
+            "leanchecker (C15): pass, leanexport (C16): pass",
+        )
+        self.assertEqual(site._source_binaries(doc, V436), "con-leche (C17): pass")
+
+    def test_the_comparator_toolchain_mirrors_the_audit_tool(self) -> None:
+        tool = (REPO_ROOT / "scripts" / "audit_external.py").read_text(encoding="utf-8")
+        found = re.search(r'^COMPARATOR_SOURCE = "([^"]+)"$', tool, re.MULTILINE)
+        assert found is not None
+        self.assertEqual(site.COMPARATOR_SOURCE, found.group(1))
 
     def test_a_single_tree_plays_both_roles(self) -> None:
         doc = self.doc(V436, V436)

@@ -10509,6 +10509,9 @@ class RootModuleProjectTests(WorkspaceCase):
             "undotted gap": good.replace("Mathlib.Data", "Mathlib..Data"),
             "module with space": good.replace("Nat.PrimeFin", "Nat PrimeFin"),
             "empty package": good.replace("`mathlib`", "``"),
+            "package with space": good.replace("`mathlib`", "`math lib`"),
+            "package with backtick": good.replace("`mathlib`", "`ma`th`"),
+            "text riding in the package": good.replace("`mathlib`", "`x`, evil `y`"),
         }.items():
             with (
                 self.subTest(label=label),

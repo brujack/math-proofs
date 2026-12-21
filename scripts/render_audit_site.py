@@ -16,6 +16,7 @@ Standard library only (R24); it shares no code with `audit_external.py`.
 """
 
 import argparse
+import hashlib
 import html
 import io
 import json
@@ -88,6 +89,13 @@ DUPSKIP_NOTE = (
 )
 DUPSKIP_PATCH = "audits/patches/lean4lean-dupskip.patch"
 C8_ROW = "C8: retired (a strict subset of C9's --fresh replay)"
+LEAN_VERSION = re.compile(r"leanprover/lean4:v(\d+)\.(\d+)\.(\d+)", re.ASCII)
+CORE_EXPORT_FROM = (4, 35, 0)
+EXPORTER_NOTE = (
+    "C3 and C11 export with Lean's release `bin/leanexport`; the source-built "
+    "`prefix/bin/leanexport` re-exports in C16 and its output is compared with theirs."
+)
+LEAN4LEAN_COMMIT = "lean4lean commit: "
 LEAN_PATCH_INPUT_PREFIX = "audits/patches/lean4-"
 SOURCE_TRUST = (
     "C15 to C17 check an independent, unstamped stage-1 build of the pinned commit, "
@@ -108,6 +116,10 @@ _PATCHED_TAIL = (
     "to the source tree and the install prefix, the base "
     "image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), the "
     "crates under each `Cargo.lock`'s checksums, and the host's glibc."
+)
+CORE_EXPORT_SOURCES = (
+    "`leantar` (leangz), `con-leche` and `lean4export`",
+    "`leantar` (leangz) and `con-leche`",
 )
 SOURCE_TRUST_PATCHED = (
     _PATCHED_HEAD + "one local runtime patch, {patches}, which sorts" + _PATCHED_TAIL
@@ -131,6 +143,8 @@ class Reader(Protocol):
     def blob(self, path: str) -> str | None: ...
 
     def json(self, path: str) -> Doc | None: ...
+
+    def text(self, path: str) -> str | None: ...
 
     def recorded(self, path: str) -> "Reader | None": ...
 
@@ -549,8 +563,18 @@ def _status(doc: Doc, cid: str) -> str:
     return str(found[0].get("status")) if found else "not run"
 
 
+def _exports_in_core(toolchain: object) -> bool:
+    """Whether Lean's own `leanexport` exists: v4.35.0 or later; an unparsable name is no."""
+    found = LEAN_VERSION.fullmatch(toolchain) if isinstance(toolchain, str) else None
+    return found is not None and tuple(map(int, found.groups())) >= CORE_EXPORT_FROM
+
+
 def _source_binaries(doc: Doc, toolchain: str) -> str:
-    """What the recorded C15 to C17 results say ran from this source tree."""
+    """What the recorded C15 to C17 results say ran from this source tree.
+
+    A tree's binaries are the union of its roles: the audited toolchain's (C15, C16)
+    and the comparator's (C17).
+    """
     if toolchain == "leanprover/lean4:v4.34.1":
         return (
             f"leanchecker --fresh (C15): {_status(doc, 'C15')}, "
@@ -558,7 +582,13 @@ def _source_binaries(doc: Doc, toolchain: str) -> str:
         )
     names = sorted({str(k.get("name")) for k in _kernel_entries(doc, "C17")})
     label = ", ".join(names) if names else "lake comparator"
-    return f"{label} (C17): {_status(doc, 'C17')}"
+    comparator_role = f"{label} (C17): {_status(doc, 'C17')}"
+    if toolchain == doc.get("toolchain") and _exports_in_core(toolchain):
+        return (
+            f"leanchecker (C15): {_status(doc, 'C15')}, "
+            f"leanexport (C16): {_status(doc, 'C16')}, {comparator_role}"
+        )
+    return comparator_role
 
 
 def _source_tree_section(
@@ -578,25 +608,44 @@ def _source_tree_section(
     return (
         "<h4>kernels from source</h4>"
         + _table(["toolchain", "commit", "binaries from source"], rows)
-        + f"<p>{_source_trust(tools, None if recorded else _input_patch_paths(doc))}</p>\n"
+        + "<p>"
+        + _source_trust(
+            tools,
+            None if recorded else _input_patch_paths(doc),
+            _exports_in_core(doc.get("toolchain")),
+        )
+        + "</p>\n"
     )
 
 
-def _patch_text(doc: Doc) -> str:
+def _lean4lean_pin(tools: object, doc: Doc) -> Doc:
+    """The recorded `tools.json` lean4lean pin of the run's audited toolchain, or `{}`."""
+    name = doc.get("toolchain")
+    entry = _as_dict(tools).get(name) if isinstance(name, str) else None
+    return _as_dict(_as_dict(entry).get("lean4lean"))
+
+
+def _patch_path(tools: object, doc: Doc) -> str:
+    """The patch the pin names (v4.36.0 has its own file), else the dupskip patch."""
+    patch = _lean4lean_pin(tools, doc).get("patch")
+    return patch if isinstance(patch, str) and patch else DUPSKIP_PATCH
+
+
+def _patch_text(doc: Doc, path: str = DUPSKIP_PATCH) -> str:
     """The patch's path, with the git blob the run recorded for it when that is 40-hex."""
-    blob = _as_dict(doc.get("inputs")).get(DUPSKIP_PATCH)
+    blob = _as_dict(doc.get("inputs")).get(path)
     if isinstance(blob, str) and BLOB.fullmatch(blob):
-        return f"{DUPSKIP_PATCH} (blob {blob})"
-    return DUPSKIP_PATCH
+        return f"{path} (blob {blob})"
+    return path
 
 
-def _summary_text(doc: Doc) -> str:
+def _summary_text(doc: Doc, patch: str = DUPSKIP_PATCH) -> str:
     dup = _as_dict(doc.get("dupskips"))
     man = _as_dict(doc.get("manifest"))
     sanity = ", ".join(str(n) for n in _as_list(doc.get("sanity_theorems")))
     return (
         f"<p>dupskips: {esc(dup.get('count'))} (sha256 {esc(dup.get('sha256'))}). "
-        f"{_prose(DUPSKIP_NOTE)}<code>{esc(_patch_text(doc))}</code></p>"
+        f"{_prose(DUPSKIP_NOTE)}<code>{esc(_patch_text(doc, patch))}</code></p>"
         f"<p>manifest: {esc(man.get('lines'))} lines (sha256 {esc(man.get('sha256'))})</p>"
         f"<p>sanity theorems: {esc(sanity)}</p>\n"
     )
@@ -732,6 +781,7 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         return _note(f"{stamp}: results.json unreadable")
     family = run.parent.parent.name
     recorded = reader.recorded(_results_rel(family, stamp))
+    tools = None if recorded is None else recorded.json(TOOLS_REL)
     head = _run_header(stamp, doc, _unreviewed(doc, family, recorded))
     checks = ["id", "name", "status", "seconds", "peak memory"]
     return (
@@ -740,12 +790,7 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         + _release_note(doc)
         + _kernel_section(doc, "C12", "C12 kernels")
         + _c17_section(doc)
-        + _source_tree_section(
-            run,
-            doc,
-            None if recorded is None else recorded.json(TOOLS_REL),
-            recorded is not None,
-        )
+        + _source_tree_section(run, doc, tools, recorded is not None)
         + "<h4>comparators</h4>"
         + _table(
             ["comparator", "export", "sha256", "reference hash"],
@@ -753,7 +798,7 @@ def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
         )
         + "<h4>pinned statements</h4>"
         + _table(["comparator", "theorems"], _statement_rows(doc))
-        + _summary_text(doc)
+        + _summary_text(doc, _patch_path(tools, doc))
         + _source_section(run, doc, out_dir, stamp)
         + _export_hashes(run)
         + _log_links(run, doc, out_dir, stamp)
@@ -857,8 +902,12 @@ MATHLIB_TRUST = (
     "Mathlib's definitions are type-checked by the kernels like every other "
     "declaration; what is trusted is that they mean what their names say."
 )
-NO_STATEMENT_SOURCE = (
-    "No independent statement source is configured for this statement."
+NO_STATEMENT_SOURCE = "No independent statement source."
+NO_REFERENCE_EXPORT = "No reference export: Mathlib and the exports are unattested."
+TYPE_OF_EXPLANATION = (
+    "Each `type_of%` theorem takes its type from Mathlib's own constant, so the "
+    "comparator checks the statement against Mathlib's constant, not against a copy of "
+    "its text; the headline forms are tied to Mathlib's only through the operator's review."
 )
 NO_SOURCE_CLAUSE = "no independent statement source is configured"
 SOURCE_CLAUSE = (
@@ -967,7 +1016,23 @@ def _source_link(entry: Doc) -> str:
     return f"<p>{_link(url, 'independent statement source')} (committed {esc(entry.get('committed'))})</p>\n"
 
 
-def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc) -> str:
+def _has_type_of(audit: Doc, cfg: Doc, recorded: Reader) -> bool:
+    """Whether the pinned challenge file has a `type_of%` theorem.
+
+    The text counts only when it hashes to the config's `challenge_sha256`; a file the
+    recording commit does not hold (an external repository) or that differs is unverified.
+    """
+    subdir, challenge = audit.get("subdir", ""), cfg.get("challenge")
+    if not (isinstance(subdir, str) and isinstance(challenge, str) and challenge):
+        return False
+    text = recorded.text("/".join(p for p in (subdir, challenge) if p))
+    pin = cfg.get("challenge_sha256")
+    if text is None or hashlib.sha256(text.encode("utf-8")).hexdigest() != pin:
+        return False
+    return "type_of%" in text
+
+
+def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:
     """R5: one block per comparator of the run, in the run's order."""
     configured = {
         c.get("name"): c for c in map(_as_dict, _as_list(audit.get("comparators")))
@@ -991,6 +1056,16 @@ def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc) -> str:
         out.extend(_source_link(e) for c, e in pairs if c.get("comparator") == name)
         if not any(c.get("comparator") == name for c in configured_sources):
             out.append(_note(NO_STATEMENT_SOURCE))
+            if _has_type_of(audit, cfg, recorded):
+                out.append(_prose_note(TYPE_OF_EXPLANATION))
+        if not any(
+            _nonempty_str(cfg.get(k))
+            for k in (
+                "reference_challenge_export_sha256",
+                "reference_solution_export_sha256",
+            )
+        ):
+            out.append(_note(NO_REFERENCE_EXPORT))
     return "".join(out)
 
 
@@ -1077,17 +1152,31 @@ def _verification_html(doc: Doc, audit: Doc) -> str:
 def _trust_html(doc: Doc, audit: Doc, tools: object) -> str:
     """R8: the trust base and its limits: fixed prose plus the recorded dupskip patch blob."""
     sourced = _sourced(audit)
+    in_core = _exports_in_core(doc.get("toolchain"))
+    patch = _patch_path(tools, doc)
+    commit = _lean4lean_pin(tools, doc).get("commit")
+    recorded_commit = isinstance(commit, str) and BLOB.fullmatch(commit)
+    commit_html = f"<code>{esc(commit)}</code>" if recorded_commit else NOT_RECORDED
     paragraphs = [
         _prose(text)
         for text in (
             f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
-            f"{DUPSKIP_NOTE}`{DUPSKIP_PATCH}`{_patch_text(doc).removeprefix(DUPSKIP_PATCH)}",
+            f"{DUPSKIP_NOTE}`{patch}`{_patch_text(doc, patch).removeprefix(patch)}",
+        )
+    ]
+    paragraphs.append(f"{esc(LEAN4LEAN_COMMIT)}{commit_html}")
+    paragraphs += [
+        _prose(text)
+        for text in (
             "Lean's three axioms are propext, Classical.choice and Quot.sound.",
             MATHLIB_TRUST,
+            *((EXPORTER_NOTE,) if in_core else ()),
         )
     ]
     paragraphs.append(
-        _source_trust(tools) if _has_source_toolchains(doc) else _prose(RELEASE_NOTE)
+        _source_trust(tools, None, in_core)
+        if _has_source_toolchains(doc)
+        else _prose(RELEASE_NOTE)
     )
     paragraphs += [
         _prose(text)
@@ -1224,12 +1313,15 @@ def _input_patch_paths(doc: Doc) -> list[str]:
     )
 
 
-def _source_trust(tools: object, unrecorded: list[str] | None = None) -> str:
+def _source_trust(
+    tools: object, unrecorded: list[str] | None = None, exports_in_core: bool = False
+) -> str:
     """R10, R14: the source-toolchain trust paragraph as HTML, with the patch disclosed on patched runs.
 
     The patch paths come from the run's recorded `tools.json`; a run with no recording commit
     passes `unrecorded`, the lean patch paths its `results.json` inputs name. When only some
-    source toolchains carry the patch the text names them.
+    source toolchains carry the patch the text names them. From v4.35.0 the exporter is part
+    of Lean, so `exports_in_core` drops the pinned `lean4export` source from the trusted list.
     """
     patched = _patched_toolchains(tools)
     paths = _patch_paths(tools)
@@ -1243,6 +1335,8 @@ def _source_trust(tools: object, unrecorded: list[str] | None = None) -> str:
         scope = f", for {names},"
     shown = _joined([f"<code>{esc(path)}</code>" for path in paths])
     template = SOURCE_TRUST_PATCHED if len(paths) == 1 else SOURCE_TRUST_PATCHED_MANY
+    if exports_in_core:
+        template = template.replace(*CORE_EXPORT_SOURCES)
     return _prose(template).format(scope=scope, patches=shown)
 
 
@@ -1352,7 +1446,7 @@ def _verification_note(
         + (f"<p>{esc(auditor)}</p>\n" if auditor else "")
         + _verdict_html(doc, audit)
         + (f"<p>{esc(background)}</p>\n" if background else "")
-        + _theorem_html(site_doc, doc, audit)
+        + _theorem_html(site_doc, doc, audit, recorded)
         + _verification_html(doc, audit)
         + _trust_html(doc, audit, tools)
         + _references_html(site_doc)
@@ -1404,23 +1498,22 @@ def _family_page(
     return stamps[0], docs[stamps[0]]
 
 
-def _index_row(
-    family: str, stamp: str, latest: Doc | None, reader: Reader, title: str = ""
-) -> list[str]:
-    link = f'<a href="{esc(family)}/index.html">{esc(family)}</a>'
-    if title:
-        link += f" {esc(title)}"
-    if latest is None:
-        return [link, "no readable run", "", "", ""]
-    verdict = esc(_verdict_label(latest.get("verdict")))
-    return [
-        link,
-        verdict
-        + _unreviewed(latest, family, reader.recorded(_results_rel(family, stamp))),
-        esc(latest.get("started")),
-        esc(_machine_text(latest)),
-        esc(f"{_total_seconds(latest):.1f}"),
-    ]
+def _root_subject(latest: Doc | None) -> str:
+    """The audited repository at its short commit for a root line; empty unless both are recorded.
+
+    A repository URL holding `@` (possible userinfo) is withheld, as in `_subject`.
+    """
+    repo, sha = _as_dict(latest).get("repo"), _as_dict(latest).get("sha")
+    if not (isinstance(repo, str) and isinstance(sha, str) and sha):
+        return ""
+    plain = "" if "@" in repo else repo.removesuffix(".git")
+    return f": {esc(plain)} at {esc(sha[:7])}" if plain else ""
+
+
+def _root_line(family: str, latest: Doc | None, title: str = "") -> str:
+    """R11: one project, a link to its page and no verdict."""
+    link = f'<a href="{esc(family)}/index.html">{esc(title or family)}</a>'
+    return f"<li>{link}{_root_subject(latest)}</li>\n"
 
 
 def _family_dirs(audits_dir: Path) -> tuple[list[Path], list[str]]:
@@ -1432,19 +1525,18 @@ def _family_dirs(audits_dir: Path) -> tuple[list[Path], list[str]]:
 
 
 def render(audits_dir: Path, out: Path, reader: Reader) -> None:
-    """Write `index.html`, one page per family and `.nojekyll` under `out`."""
+    """Write `index.html`, one page per project (family directory) and `.nojekyll` under `out`."""
     out.mkdir(parents=True, exist_ok=True)
     good, refused = _family_dirs(audits_dir)
     rows = []
     for family_dir in good:
         site_doc, problem = _site(family_dir.name, reader)
         out_dir = out / family_dir.name
-        stamp, latest = _family_page(family_dir, out_dir, reader, (site_doc, problem))
+        _, latest = _family_page(family_dir, out_dir, reader, (site_doc, problem))
         title = str(site_doc["title"]) if site_doc else ""
-        rows.append(_index_row(family_dir.name, stamp, latest, reader, title))
-    notes = [_note(f"skipped family directory: {n}") for n in refused]
-    head = ["family", "verdict", "date", "machine", "total seconds"]
-    body = _table(head, rows) + "".join(notes)
+        rows.append(_root_line(family_dir.name, latest, title))
+    notes = [_note(f"skipped project directory: {n}") for n in refused]
+    body = "<h2>Projects</h2>\n<ul>\n" + "".join(rows) + "</ul>\n" + "".join(notes)
     (out / "index.html").write_text(_page("External proof audits", body), "utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")
 
@@ -1529,6 +1621,14 @@ class GitReader:
         except (PublishError, ValueError):
             return None
         return loaded if isinstance(loaded, dict) else None
+
+    def text(self, path: str) -> str | None:
+        try:
+            return _git(self.repo, ["cat-file", "blob", f"{self.rev}:{path}"]).decode(
+                "utf-8"
+            )
+        except (PublishError, UnicodeDecodeError):
+            return None
 
 
 def _fetch_master(repo: Path, remote: str) -> None:

@@ -4066,6 +4066,13 @@ class FakeStageTwoTests(RepoCase):
         mode_patcher = mock.patch.object(cpr, "_tracked_as_symlink", return_value=False)
         mode_patcher.start()
         self.addCleanup(mode_patcher.stop)
+        # FakeProc.pid is a made-up number, and the timeout and interrupt paths SIGKILL
+        # that process group: unpatched, a test signals whatever real group holds the pid (root's
+        # livepatch daemon on one host, so PermissionError; on another, the operator's
+        # own processes). Tests that assert on the call patch it again inside.
+        kill_patcher = mock.patch.object(cpr.os, "killpg")
+        kill_patcher.start()
+        self.addCleanup(kill_patcher.stop)
 
     def run_stage_two(self, fake: FakeRun, *argv: str) -> tuple[int, str, str]:
         with (
@@ -4293,6 +4300,20 @@ class FakeStageTwoTests(RepoCase):
             raise subprocess.TimeoutExpired(argv, 1800)
 
         with mock.patch.object(cpr.os, "killpg") as killpg:
+            code, _, err = self.run_stage_two(FakeRun(answer))
+        killpg.assert_called_once_with(FakeProc.pid, signal.SIGKILL)
+        self.assertEqual(code, 1)
+        self.assertIn("timed out after 1800", err)
+
+    def test_a_group_that_already_exited_is_not_an_error(self) -> None:
+        self.project("euclid")
+
+        def answer(argv: list[str], kwargs: dict[str, Any]):
+            raise subprocess.TimeoutExpired(argv, 1800)
+
+        with mock.patch.object(
+            cpr.os, "killpg", side_effect=ProcessLookupError
+        ) as killpg:
             code, _, err = self.run_stage_two(FakeRun(answer))
         killpg.assert_called_once_with(FakeProc.pid, signal.SIGKILL)
         self.assertEqual(code, 1)

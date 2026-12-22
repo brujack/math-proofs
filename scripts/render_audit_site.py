@@ -1383,6 +1383,32 @@ def _input_patch_paths(doc: Doc) -> list[str]:
     )
 
 
+def _stage_text(tools: object) -> str:
+    """R8: one sentence per source tree naming its build stage, only when a tree is stage 2.
+
+    The stage is the run's recorded `source.stage` (a missing key is 1); the allowed
+    paths are its recorded `source.parity_allow`. Everything is escaped, none of it is
+    passed through `_prose`, so a backtick in a path stays literal.
+    """
+    trees = _source_toolchains_of(tools)
+    if all(source.get("stage", 1) != 2 for source in trees.values()):
+        return ""
+    sentences = []
+    for key, source in trees.items():
+        if source.get("stage", 1) == 2:
+            allowed = ", ".join(esc(p) for p in source.get("parity_allow") or [])
+            sentences.append(
+                f"{esc(key)}: a stage-2 build of the pinned commit whose Lean library "
+                f"matches the shipped release in every artifact file except {allowed}"
+            )
+        else:
+            sentences.append(
+                f"{esc(key)}: an independent, unstamped stage-1 build of the pinned "
+                "commit, not a reproduction of the shipped binaries"
+            )
+    return "</p><p>" + "</p><p>".join(sentences)
+
+
 def _source_trust(
     tools: object, unrecorded: list[str] | None = None, exports_in_core: bool = False
 ) -> str:
@@ -1398,7 +1424,7 @@ def _source_trust(
     if not patched and unrecorded:
         paths = unrecorded
     elif not patched:
-        return _prose(SOURCE_TRUST)
+        return _prose(SOURCE_TRUST) + _stage_text(tools)
     scope = ""
     if patched and patched != list(_source_toolchains_of(tools)):
         names = _joined([f"<code>{esc(k)}</code>" for k in patched])
@@ -1407,7 +1433,7 @@ def _source_trust(
     template = SOURCE_TRUST_PATCHED if len(paths) == 1 else SOURCE_TRUST_PATCHED_MANY
     if exports_in_core:
         template = template.replace(*CORE_EXPORT_SOURCES)
-    return _prose(template).format(scope=scope, patches=shown)
+    return _prose(template).format(scope=scope, patches=shown) + _stage_text(tools)
 
 
 def _pin_note(tools: object) -> str | None:

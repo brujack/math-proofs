@@ -4485,3 +4485,93 @@ class BealRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+MASTER_RECORDED_TRUST = (
+    "C15 to C17 check an independent stage-1 build of the pinned commit plus one local "
+    "runtime patch, <code>audits/patches/lean4-readdir-sorted.patch</code>, which sorts "
+    "directory listings so Lake&#x27;s archives do not depend on the filesystem; upstream "
+    "fixed the same issue in Lake (leanprover/lean4#17094), which the pinned versions "
+    "predate, and Lean&#x27;s own <code>libLake.a</code> is built by the stage0 Lake, so "
+    "the sort is applied in the runtime. Build stamps are fixed to the pinned commit&#x27;s "
+    "time. This is not a reproduction of the shipped stage-2 binaries. Trusted: Lean&#x27;s "
+    "<code>stage0/</code>, the pinned <code>leantar</code> (leangz), <code>con-leche</code> "
+    "and <code>lean4export</code> sources, which run with write access to the source tree "
+    "and the install prefix, the base image and Ubuntu packages (including the bundled "
+    "GMP, libuv and OpenSSL), the crates under each <code>Cargo.lock</code>&#x27;s "
+    "checksums, and the host&#x27;s glibc."
+)
+STAGE1_SENTENCE = (
+    "leanprover/lean4:v4.34.1: an independent, unstamped stage-1 build of the pinned "
+    "commit, not a reproduction of the shipped binaries"
+)
+STAGE2_SENTENCE = (
+    "leanprover/lean4:v4.36.0: a stage-2 build of the pinned commit whose Lean library "
+    "matches the shipped release in every artifact file except Leanc.ilean, Leanc.olean"
+)
+
+
+def staged_tools(**stages: Any) -> dict[str, Any]:
+    """tools.json entries keyed v4.34.1 and v4.36.0; a stage of None leaves the key out."""
+    out: dict[str, Any] = {}
+    for name, key in (("v434", V434), ("v436", V436)):
+        if name not in stages:
+            continue
+        source: dict[str, Any] = {"manifest_sha256": "a" * 64}
+        if stages[name] is not None:
+            source["stage"] = stages[name]
+        if stages[name] == 2:
+            source["parity_allow"] = ["Leanc.ilean", "Leanc.olean"]
+        out[key] = {"source": source}
+    return out
+
+
+class SourceStageTrustTests(unittest.TestCase):
+    """R8: each source tree's build stage, read from the run's recorded tools.json."""
+
+    def test_all_stage_1_run_renders_the_text_origin_master_rendered(self) -> None:
+        patch = {"path": "audits/patches/lean4-readdir-sorted.patch"}
+        tools = {
+            key: {"source": {"manifest_sha256": "a" * 64, "lean_patch": patch}}
+            for key in (V434, V436)
+        }
+        self.assertEqual(site._source_trust(tools), MASTER_RECORDED_TRUST)
+
+    def test_all_stage_1_text_has_no_stage_sentence(self) -> None:
+        for stage in (1, None):
+            text = site._source_trust(staged_tools(v434=stage, v436=stage))
+            self.assertEqual(text, site._prose(site.SOURCE_TRUST))
+
+    def test_mixed_run_shows_both_sentences(self) -> None:
+        text = site._source_trust(staged_tools(v434=1, v436=2))
+        self.assertIn(site._prose(site.SOURCE_TRUST), text)
+        self.assertIn(STAGE1_SENTENCE, text)
+        self.assertIn(STAGE2_SENTENCE, text)
+        self.assertLess(text.index(STAGE1_SENTENCE), text.index(STAGE2_SENTENCE))
+
+    def test_stage_2_only_run_shows_exactly_the_stage_2_sentence(self) -> None:
+        text = site._source_trust(staged_tools(v436=2))
+        self.assertEqual(text.count(STAGE2_SENTENCE), 1)
+        self.assertNotIn(
+            "an independent, unstamped stage-1 build of the pinned commit, not a reproduction of the shipped binaries",
+            text,
+        )
+
+    def test_missing_stage_key_is_stage_1(self) -> None:
+        text = site._source_trust(staged_tools(v434=None, v436=2))
+        self.assertIn(STAGE1_SENTENCE, text)
+
+    def test_toolchain_and_paths_are_escaped(self) -> None:
+        key = "leanprover/lean4:v9<b>"
+        tools = {
+            key: {"source": {"stage": 2, "parity_allow": ["a<i>.olean", "b&.olean"]}}
+        }
+        text = site._source_trust(tools)
+        self.assertNotIn("<b>", text)
+        self.assertNotIn("<i>", text)
+        self.assertIn("leanprover/lean4:v9&lt;b&gt;: a stage-2 build", text)
+        self.assertIn("except a&lt;i&gt;.olean, b&amp;.olean", text)
+
+    def test_backticks_in_a_path_are_not_turned_into_code(self) -> None:
+        tools = {V436: {"source": {"stage": 2, "parity_allow": ["a`b`c"]}}}
+        self.assertNotIn("<code>b</code>", site._source_trust(tools))

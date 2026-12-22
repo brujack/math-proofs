@@ -10,14 +10,24 @@ Nothing here runs lake or touches the network: callers pass directories and rece
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import datetime
+import fcntl
 import hashlib
 import json
 import os
+import platform
 import re
+import shutil
 import stat
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+import subprocess
+import sys
+import time
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol, TextIO
 
 import audit_toolchain
 
@@ -448,6 +458,7 @@ def bwrap_argv(
     cmd: Sequence[str],
     *,
     ci: bool = True,
+    extra_env: Mapping[str, str] | None = None,
 ) -> list[str]:
     """The sandboxed command line of one builder step (R5).
 
@@ -455,9 +466,13 @@ def bwrap_argv(
     "build", "retry" or "fetch"; only fetch has the network and, besides `tree`,
     the read-only `/etc/ssl` and `/etc/resolv.conf`. Nothing from the host's Mathlib or
     Lake caches is bound; `~/.elan` appears only through a release toolchain's prefix.
+    `extra_env` may carry `LEAN_PATH` only: a retry runs the `lean` command the build log printed.
     """
     if step not in _STEPS:
         raise ValueError(f"unknown builder step {step!r}")
+    extra = dict(extra_env or {})
+    if not extra.keys() <= {"LEAN_PATH"}:
+        raise ValueError(f"extra_env may set LEAN_PATH only, got {sorted(extra)}")
     home = _refuse_host_path("home", home)
     tree = _refuse_host_path("tree", tree)
     prefix = str(tc.bin_dir.parent)
@@ -482,6 +497,8 @@ def bwrap_argv(
         "--setenv", "LANG", "C.UTF-8",
         "--setenv", "HOME", "/home/builder",
     ]  # fmt: skip
+    if "LEAN_PATH" in extra:
+        argv += ["--setenv", "LEAN_PATH", extra["LEAN_PATH"]]
     if ci:
         argv += ["--setenv", "CI", "true"]
     if step == "fetch":
@@ -535,3 +552,542 @@ def parse_lean_commands(log: str) -> list[LeanCommand]:
             )
         )
     return commands
+
+
+# ---------------------------------------------------------------------------------------------
+# The builder (spec R1, R5, R7 to R9, R16): every step runs through an injected Runner, so the
+# orchestration is tested without git, lake, lean or bwrap.
+# ---------------------------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MAX_ATTEMPTS = 20
+_SCRATCH_PREFIX = ".scratch-"
+_CPU_LINE = re.compile(r"model name\s*:\s*(.+)")
+
+
+class Runner(Protocol):
+    """The only way the builder starts a process (R5): tests inject a fake."""
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        log: Path | None = None,
+    ) -> int: ...
+
+
+class SubprocessRunner:
+    """The real runner: stdin is /dev/null, output goes to `log` (or nowhere), never the terminal."""
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        log: Path | None = None,
+    ) -> int:
+        environment = None if env is None else dict(env)
+        if log is None:
+            return subprocess.run(
+                list(argv),
+                cwd=cwd,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            ).returncode
+        with log.open("wb") as sink:
+            return subprocess.run(
+                list(argv),
+                cwd=cwd,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+                check=False,
+            ).returncode
+
+
+class _StepFailed(Exception):
+    """A builder step failed with the exit code its failure class maps to (spec §8)."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass
+class _Ctx:
+    rev: str
+    toolchain: str
+    tc: Toolchain
+    runner: Runner
+    ci: bool
+    out: TextIO
+    root: Path  # mathlib-src
+    scratch: Path
+    env: dict[str, str]
+    timings: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def src(self) -> Path:
+        return self.scratch / "src"
+
+    @property
+    def cache(self) -> Path:
+        return self.scratch / "cache"
+
+    @property
+    def home(self) -> Path:
+        return self.scratch / "home"
+
+
+def module_of_key(key: str) -> str | None:
+    """The module a compared key belongs to: `<pkg>/lib/lean/A/B/C.<ext>` and `<pkg>/ir/A/B/C.c` give `A.B.C`."""
+    parts = key.split("/")[1:]
+    if parts[:2] == ["lib", "lean"]:
+        tail = parts[2:]
+    elif parts[:1] == ["ir"]:
+        tail = parts[1:]
+    else:
+        return None
+    if not tail:
+        return None
+    stem = tail[-1].split(".")[0]
+    if not stem or not all(tail[:-1]):
+        return None
+    return ".".join([*tail[:-1], stem])
+
+
+def _key_path(packages: Path, key: str) -> Path:
+    pkg, _, rest = key.partition("/")
+    return packages / pkg / _BUILD / rest
+
+
+def _module_keys(keys: Iterable[str]) -> dict[str, list[str]]:
+    """Compared keys grouped by module; a key with no module is left out."""
+    grouped: dict[str, list[str]] = {}
+    for key in sorted(keys):
+        module = module_of_key(key)
+        if module is not None:
+            grouped.setdefault(module, []).append(key)
+    return grouped
+
+
+def _tail(log: Path, lines: int = 5) -> str:
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return "\n".join(text.splitlines()[-lines:])
+
+
+@contextlib.contextmanager
+def _timed(ctx: _Ctx, step: str) -> Iterator[None]:
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        ctx.timings[step] = round(time.monotonic() - start, 3)
+
+
+def _run_logged(ctx: _Ctx, argv: Sequence[str], name: str) -> tuple[int, Path]:
+    log = ctx.scratch / name
+    return ctx.runner.run(argv, env=ctx.env, log=log), log
+
+
+def _git(ctx: _Ctx, args: Sequence[str], name: str) -> None:
+    rc, log = _run_logged(ctx, ["git", *args], name)
+    if rc != 0:
+        raise _StepFailed(
+            3, f"git {' '.join(args[:2])} failed (exit {rc}): {_tail(log)}"
+        )
+
+
+def _clone(ctx: _Ctx, url: str, dest: Path, rev: str, name: str) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _git(ctx, ["clone", "--quiet", "--", url, str(dest)], f"{name}-clone.log")
+    _git(
+        ctx,
+        ["-C", str(dest), "checkout", "--quiet", "--detach", rev, "--"],
+        f"{name}-checkout.log",
+    )
+
+
+def _fetch_sources(ctx: _Ctx) -> list[Package]:
+    packages_dir = ctx.src / ".lake" / "packages"
+    mathlib_dir = packages_dir / "mathlib"
+    _clone(ctx, MATHLIB_URL, mathlib_dir, ctx.rev, "mathlib")
+    try:
+        manifest = read_manifest((mathlib_dir / "lake-manifest.json").read_bytes())
+    except OSError as exc:
+        raise _StepFailed(
+            3, f"cannot read Mathlib's lake-manifest.json: {exc}"
+        ) from exc
+    for pkg in manifest.packages:
+        _clone(ctx, pkg.url, packages_dir / pkg.name, pkg.rev, pkg.name)
+    write_root(ctx.src, ctx.rev, manifest.packages, version=manifest.version)
+    return manifest.packages
+
+
+def _sandbox(
+    ctx: _Ctx,
+    step: str,
+    tree: Path,
+    cmd: Sequence[str],
+    log: Path,
+    extra_env: Mapping[str, str] | None = None,
+) -> int:
+    argv = bwrap_argv(step, ctx.tc, tree, ctx.home, cmd, ci=ctx.ci, extra_env=extra_env)
+    return ctx.runner.run(argv, env=ctx.env, log=log)
+
+
+def _build_step(ctx: _Ctx) -> Path:
+    log = ctx.scratch / "build.log"
+    rc = _sandbox(
+        ctx, "build", ctx.src, ["lake", "build", "-v", "Mathlib", "cache"], log
+    )
+    if rc != 0:
+        raise _StepFailed(1, f"lake build failed (exit {rc}): {_tail(log)}")
+    return log
+
+
+def _ignore_build(directory: str, names: list[str]) -> list[str]:
+    return [n for n in names if n == "build" and os.path.basename(directory) == ".lake"]
+
+
+def _fetch_cache(ctx: _Ctx) -> None:
+    shutil.copytree(
+        ctx.src, ctx.cache, symlinks=True, ignore=_ignore_build, dirs_exist_ok=True
+    )
+    log = ctx.scratch / "cache.log"
+    rc = _sandbox(ctx, "fetch", ctx.cache, ["lake", "exe", "cache", "get"], log)
+    if rc != 0:
+        raise _StepFailed(3, f"lake exe cache get failed (exit {rc}): {_tail(log)}")
+
+
+def _hash_keys(packages: Path, keys: Iterable[str]) -> dict[str, str | None]:
+    """sha256 of each key's file under `packages`, None where the file does not exist."""
+    out: dict[str, str | None] = {}
+    for key in keys:
+        path = _key_path(packages, key)
+        out[key] = _hash_file(path) if path.is_file() else None
+    return out
+
+
+def _snapshot(packages: Path, keys: Iterable[str], dest: Path) -> None:
+    for key in keys:
+        path = _key_path(packages, key)
+        if path.is_file():
+            target = dest / key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+
+
+def _attempt(ctx: _Ctx, cmd: LeanCommand, keys: list[str], n: int) -> int:
+    packages = ctx.src / ".lake" / "packages"
+    for key in keys:
+        _key_path(packages, key).unlink(missing_ok=True)
+    log = ctx.scratch / f"retry-{cmd.module}-{n}.log"
+    return _sandbox(ctx, "retry", ctx.src, cmd.argv, log, {"LEAN_PATH": cmd.lean_path})
+
+
+def _retry_module(
+    ctx: _Ctx, cmd: LeanCommand, keys: list[str], cache: dict[str, str]
+) -> tuple[int | None, dict[str, str | None]]:
+    """Up to MAX_ATTEMPTS rebuilds of one module; (attempt number that matched, or None, last hashes)."""
+    packages = ctx.src / ".lake" / "packages"
+    snapshots = ctx.scratch / "attempts" / cmd.module
+    wanted = [key for key in keys if key in cache]
+    hashes: dict[str, str | None] = {}
+    for n in range(1, MAX_ATTEMPTS + 1):
+        rc = _attempt(ctx, cmd, keys, n)
+        _snapshot(packages, keys, snapshots / str(n))
+        hashes = _hash_keys(packages, wanted)
+        if rc == 0 and all(hashes[key] == cache[key] for key in wanted):
+            shutil.rmtree(snapshots)
+            return n, hashes
+    return None, hashes
+
+
+def _differing_commands(
+    ctx: _Ctx, differing: list[str], log: Path
+) -> list[LeanCommand]:
+    """The lean commands of the differing modules, in log order."""
+    modules: set[str] = set()
+    for key in differing:
+        module = module_of_key(key)
+        if module is None:
+            raise _StepFailed(
+                1, f"{key}: differs, and belongs to no module that can be rebuilt"
+            )
+        modules.add(module)
+    commands: dict[str, LeanCommand] = {}
+    for cmd in parse_lean_commands(log.read_text(encoding="utf-8", errors="replace")):
+        commands.setdefault(cmd.module, cmd)
+    missing = sorted(modules - set(commands))
+    if missing:
+        raise _StepFailed(
+            1, f"no lean command in the build log for: {', '.join(missing)}"
+        )
+    return [cmd for module, cmd in commands.items() if module in modules]
+
+
+@dataclass
+class _Retried:
+    kept: dict[str, str]
+    attempts: dict[str, int]
+    failed: dict[str, dict[str, str | None]]
+
+
+def _retry_all(
+    ctx: _Ctx,
+    commands: list[LeanCommand],
+    first: dict[str, str],
+    cache: dict[str, str],
+) -> _Retried:
+    all_keys = _module_keys(first.keys() | cache.keys())
+    result = _Retried(kept={}, attempts={}, failed={})
+    for cmd in commands:
+        keys = all_keys[cmd.module]
+        matched, hashes = _retry_module(ctx, cmd, keys, cache)
+        if matched is None:
+            result.failed[cmd.module] = hashes
+            continue
+        result.attempts[cmd.module] = matched
+        result.kept.update({k: h for k, h in hashes.items() if h is not None})
+    return result
+
+
+def _save_failed(ctx: _Ctx, retried: _Retried, cache: dict[str, str]) -> Path:
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest = ctx.root / f"failed-{ctx.rev}-{stamp}"
+    cache_packages = ctx.cache / ".lake" / "packages"
+    for module in retried.failed:
+        attempts = ctx.scratch / "attempts" / module
+        if attempts.is_dir():
+            shutil.copytree(attempts, dest / module, dirs_exist_ok=True)
+        keys = [k for k in cache if module_of_key(k) == module]
+        _snapshot(cache_packages, keys, dest / module / "cache")
+    return dest
+
+
+def _failure_lines(retried: _Retried, cache: dict[str, str]) -> list[str]:
+    lines = []
+    for module, hashes in retried.failed.items():
+        for key, got in hashes.items():
+            if got != cache[key]:
+                lines.append(
+                    f"module {module}: {key}: source sha256 {got or 'missing'}, cache sha256 {cache[key]}"
+                )
+    return lines
+
+
+def _compare_and_retry(
+    ctx: _Ctx,
+    log: Path,
+    first: dict[str, str],
+    cache: dict[str, str],
+    with_build: set[str],
+) -> _Retried:
+    comparison = compare(first, cache, with_build)
+    if comparison.problems:
+        raise _StepFailed(1, "\n".join(comparison.problems))
+    if not comparison.differing:
+        return _Retried(kept={}, attempts={}, failed={})
+    commands = _differing_commands(ctx, comparison.differing, log)
+    with _timed(ctx, "retry"):
+        retried = _retry_all(ctx, commands, first, cache)
+    if retried.failed:
+        dest = _save_failed(ctx, retried, cache)
+        lines = _failure_lines(retried, cache)
+        names = ", ".join(retried.failed)
+        raise _StepFailed(
+            1,
+            f"still differing after {MAX_ATTEMPTS} attempts: {names}\n"
+            + "\n".join(lines)
+            + f"\noutputs kept in {dest}",
+        )
+    return retried
+
+
+def _machine(cpuinfo: Path = Path("/proc/cpuinfo")) -> dict[str, str]:
+    cpu = ""
+    try:
+        match = _CPU_LINE.search(cpuinfo.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        match = None
+    if match:
+        cpu = match.group(1).strip()
+    return {"platform": platform.platform(), "cpu": cpu}
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _publish(
+    ctx: _Ctx,
+    packages: list[Package],
+    first: dict[str, str],
+    retried: _Retried,
+) -> None:
+    final = {**first, **retried.kept}
+    pins = [("mathlib", ctx.rev), *[(p.name, p.rev) for p in packages]]
+    manifest = manifest_bytes(ctx.rev, ctx.toolchain, ctx.tc, pins, final)
+    build = {
+        "machine": _machine(),
+        "first_build_sha256": list_sha256(first),
+        "retried": retried.attempts,
+        "timings": ctx.timings,
+    }
+    dest = ctx.root / ctx.rev
+    dest.mkdir(parents=True, exist_ok=True)
+    _write_atomic(dest / "MANIFEST.json", manifest)
+    _write_atomic(
+        dest / "BUILD.json",
+        (json.dumps(build, sort_keys=True, indent=2) + "\n").encode(),
+    )
+    entry = {
+        ctx.rev: {
+            "toolchain": ctx.toolchain,
+            "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+        }
+    }
+    print(f'"mathlib": {json.dumps(entry)}', file=ctx.out)
+
+
+def _execute(ctx: _Ctx) -> None:
+    """Steps 1 to 5 under the lock; raises _StepFailed, UsageError or BuildError."""
+    packages_root = ctx.src / ".lake" / "packages"
+    with _timed(ctx, "fetch_sources"):
+        packages = _fetch_sources(ctx)
+    with _timed(ctx, "build"):
+        log = _build_step(ctx)
+        first = compared_set(packages_root)
+        with_build = packages_with_build(packages_root)
+    with _timed(ctx, "fetch_cache"):
+        _fetch_cache(ctx)
+        cache = compared_set(ctx.cache / ".lake" / "packages")
+        with_build |= packages_with_build(ctx.cache / ".lake" / "packages")
+    with _timed(ctx, "compare"):
+        retried = _compare_and_retry(ctx, log, first, cache, with_build)
+    if ctx.ci:
+        _publish(ctx, packages, first, retried)
+    else:
+        print("control run: CI unset, nothing published", file=ctx.out)
+
+
+def _read_audit(repo: Path, family: str) -> tuple[str, str]:
+    path = repo / "audits" / family / "audit.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"{path}: cannot read: {exc}") from exc
+    rev = doc.get("mathlib_rev") if isinstance(doc, dict) else None
+    toolchain = doc.get("toolchain") if isinstance(doc, dict) else None
+    if not isinstance(rev, str) or not _COMMIT.fullmatch(rev):
+        raise UsageError(
+            f"{path}: mathlib_rev {rev!r} is not a 40-character lowercase hex commit"
+        )
+    if not isinstance(toolchain, str) or not toolchain:
+        raise UsageError(f"{path}: toolchain is missing")
+    return rev, toolchain
+
+
+@contextlib.contextmanager
+def _locked(root: Path) -> Iterator[None]:
+    """Hold the exclusive builder lock, then sweep scratch directories a killed run left."""
+    root.mkdir(parents=True, exist_ok=True)
+    lock = root / ".lock"
+    with lock.open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise UsageError(f"another builder holds the lock {lock}") from None
+        for entry in root.iterdir():
+            if entry.name.startswith(_SCRATCH_PREFIX):
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+        yield
+
+
+def build(
+    family: str,
+    *,
+    repo: Path,
+    cache_root: Path,
+    elan_root: Path,
+    runner: Runner,
+    ci: bool = True,
+    out: TextIO,
+    err: TextIO | None = None,
+) -> int:
+    """Build Mathlib from source for the family's rev and compare it with the cache (spec §3).
+
+    Returns 0 on success, 2 for a usage, lock or toolchain problem, 3 for a failed fetch and
+    1 for a failed build, comparison or retry. Messages go to `err`.
+    """
+    err = err if err is not None else sys.stderr
+    try:
+        rev, toolchain = _read_audit(repo, family)
+        try:
+            tc = select_toolchain(
+                repo / "audits" / "tools.json", toolchain, cache_root, elan_root
+            )
+        except BuildError as exc:
+            raise UsageError(str(exc)) from exc
+        root = cache_root / "audit-tools" / "mathlib-src"
+        with _locked(root):
+            scratch = root / f"{_SCRATCH_PREFIX}{os.getpid()}"
+            for sub in ("src", "cache", "home"):
+                (scratch / sub).mkdir(parents=True)
+            ctx = _Ctx(
+                rev, toolchain, tc, runner, ci, out, root, scratch, git_env(os.environ)
+            )
+            try:
+                _execute(ctx)
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+    except UsageError as exc:
+        print(f"audit_mathlib: {exc}", file=err)
+        return 2
+    except _StepFailed as exc:
+        print(f"audit_mathlib: {exc}", file=err)
+        return exc.code
+    except BuildError as exc:
+        print(f"audit_mathlib: {exc}", file=err)
+        return 1
+    return 0
+
+
+def main(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="audit_mathlib")
+    parser.add_argument("--family", required=True)
+    parser.add_argument("--control-ci-unset", action="store_true")
+    parser.add_argument(
+        "--cache-root", type=Path, default=Path.home() / ".cache" / "math-proofs"
+    )
+    parser.add_argument("--elan-root", type=Path, default=Path.home() / ".elan")
+    args = parser.parse_args(argv)
+    return build(
+        args.family,
+        repo=REPO_ROOT,
+        cache_root=args.cache_root,
+        elan_root=args.elan_root,
+        runner=SubprocessRunner(),
+        ci=not args.control_ci_unset,
+        out=sys.stdout,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

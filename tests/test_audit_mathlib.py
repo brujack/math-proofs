@@ -4,14 +4,19 @@ project, the sandbox argv and the build-log parsing (spec 2026-12-22-mathlib-fro
 R1 to R6, R10). The module is imported by path."""
 
 import ast
+import contextlib
+import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -1180,6 +1185,646 @@ class ParseLeanCommandsTests(unittest.TestCase):
         )
         (cmd,) = mathlib.parse_lean_commands(line)
         self.assertEqual(cmd.module, "Foo.Baz")
+
+
+class BwrapExtraEnvTests(unittest.TestCase):
+    TC = mathlib.Toolchain(
+        kind="source",
+        bin_dir=Path("/x/lean-src/v/prefix/bin"),
+        tree_manifest_sha256=None,
+    )
+
+    def argv(self, **kw):
+        return mathlib.bwrap_argv(
+            "retry", self.TC, Path("/w/tree"), Path("/w/home"), ("lean", "a.lean"), **kw
+        )
+
+    def test_lean_path_is_set_inside_the_sandbox(self) -> None:
+        got = self.argv(extra_env={"LEAN_PATH": "/a:/b"})
+        index = got.index("LEAN_PATH")
+        self.assertEqual(got[index - 1 : index + 2], ["--setenv", "LEAN_PATH", "/a:/b"])
+
+    def test_default_has_no_lean_path(self) -> None:
+        self.assertNotIn("LEAN_PATH", self.argv())
+
+    def test_any_other_variable_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            self.argv(extra_env={"PATH": "/evil"})
+
+
+class ModuleOfKeyTests(unittest.TestCase):
+    def test_lib_and_ir_keys_map_to_the_module(self) -> None:
+        for key in (
+            "mathlib/lib/lean/A/B/C.olean",
+            "mathlib/lib/lean/A/B/C.ilean",
+            "mathlib/lib/lean/A/B/C.olean.server",
+            "mathlib/ir/A/B/C.c",
+        ):
+            self.assertEqual(mathlib.module_of_key(key), "A.B.C", key)
+
+    def test_top_level_module(self) -> None:
+        self.assertEqual(mathlib.module_of_key("p/lib/lean/Mathlib.olean"), "Mathlib")
+
+    def test_other_keys_map_to_none(self) -> None:
+        for key in ("p/lib/libfoo.a", "p/other/A.olean", "p", "p/ir/", "p/lib/lean/.x"):
+            self.assertIsNone(mathlib.module_of_key(key), key)
+
+
+REV = "a" * 40
+TS = "leanprover/lean4:v4.34.1"
+
+
+def mod_files(pkg: str, module: str, tag: str) -> dict[str, bytes]:
+    rel = module.replace(".", "/")
+    return {
+        f"{pkg}/lib/lean/{rel}.olean": f"olean-{tag}".encode(),
+        f"{pkg}/ir/{rel}.c": f"c-{tag}".encode(),
+    }
+
+
+def write_files(tree: Path, files: dict[str, bytes]) -> None:
+    for key, data in files.items():
+        pkg, _, rest = key.partition("/")
+        put(tree / ".lake" / "packages" / pkg / ".lake" / "build", rest, data)
+
+
+class FakeRunner:
+    """Stands in for git, lake, lean and bwrap: nothing real runs."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[list[str], Path | None, dict[str, str] | None]] = []
+        self.modules: dict[str, str] = {}  # module -> package, in log order
+        self.first: dict[str, bytes] = {}
+        self.cache: dict[str, bytes] = {}
+        self.attempts: dict[str, list[tuple[int, dict[str, bytes]]]] = {}
+        self.fail: set[str] = set()
+        self.manifest = mathlib_manifest(manifest_entry("batteries"))
+        self.retry_log: list[tuple[str, int, list[str], dict[str, bool]]] = []
+        self.trees: list[Path] = []
+        self.retry_hook: Callable[[str, Path], None] | None = None
+
+    def add(self, module: str, first: str, cache: str, pkg: str = "batteries") -> None:
+        self.modules[module] = pkg
+        self.first.update(mod_files(pkg, module, first))
+        self.cache.update(mod_files(pkg, module, cache))
+
+    @staticmethod
+    def tree_of(argv: list[str]) -> Path:
+        return Path(argv[argv.index("--chdir") + 1])
+
+    def run(self, argv, *, cwd=None, env=None, log=None) -> int:
+        argv = list(argv)
+        self.calls.append((argv, cwd, None if env is None else dict(env)))
+        if argv[0] == "git":
+            return self.git(argv)
+        if "--share-net" in argv:
+            return self.fetch(argv)
+        if "build" in argv[argv.index("--") :][:3]:
+            return self.build(argv, log)
+        return self.retry(argv)
+
+    def git(self, argv: list[str]) -> int:
+        if "clone" in argv:
+            url, dest = argv[-2], Path(argv[-1])
+            is_mathlib = url == mathlib.MATHLIB_URL
+            if ("clone-mathlib" if is_mathlib else "clone-pkg") in self.fail:
+                return 128
+            dest.mkdir(parents=True)
+            if is_mathlib:
+                (dest / "lake-manifest.json").write_bytes(self.manifest)
+            return 0
+        return 1 if "checkout" in self.fail else 0
+
+    def build(self, argv: list[str], log: Path | None) -> int:
+        tree = self.tree_of(argv)
+        self.trees.append(tree)
+        if "build" in self.fail:
+            return 1
+        write_files(tree, self.first)
+        assert log is not None
+        lines = []
+        for module, pkg in self.modules.items():
+            rel = module.replace(".", "/")
+            ir = f"{tree}/.lake/packages/{pkg}/.lake/build/ir/{rel}"
+            lines.append(
+                f"trace: .> LEAN_PATH=/lp:/lq /t/bin/lean /s/{rel}.lean -o /o.olean "
+                f"--setup {ir}.setup.json --json\n"
+            )
+        log.write_text("".join(lines), encoding="utf-8")
+        return 0
+
+    def fetch(self, argv: list[str]) -> int:
+        if "fetch" in self.fail:
+            return 1
+        write_files(self.tree_of(argv), self.cache)
+        return 0
+
+    def retry(self, argv: list[str]) -> int:
+        tree = self.tree_of(argv)
+        setup = argv[argv.index("--setup") + 1]
+        module = mathlib._module_of(setup)
+        assert module is not None
+        n = 1 + sum(1 for entry in self.retry_log if entry[0] == module)
+        seen = {
+            key: (
+                tree
+                / ".lake/packages"
+                / key.split("/", 1)[0]
+                / ".lake/build"
+                / key.split("/", 1)[1]
+            ).exists()
+            for key in self.first
+            if mathlib.module_of_key(key) == module
+        }
+        if self.retry_hook is not None:
+            self.retry_hook(module, tree)
+        plan = self.attempts[module]
+        rc, files = plan[min(n, len(plan)) - 1]
+        write_files(tree, files)
+        lean_path = argv[argv.index("LEAN_PATH") + 1] if "LEAN_PATH" in argv else ""
+        self.retry_log.append((module, n, [lean_path], seen))
+        return rc
+
+    def git_argvs(self) -> list[list[str]]:
+        return [argv for argv, _, _ in self.calls if argv[0] == "git"]
+
+
+class BuilderCase(TempCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = self.root / "repo"
+        self.cache_root = self.root / "cache"
+        self.elan = self.root / "elan"
+        (self.repo / "audits" / "fam").mkdir(parents=True)
+        shutil.copy(TOOLS, self.repo / "audits" / "tools.json")
+        shutil.copytree(TOOLS.parent / "patches", self.repo / "audits" / "patches")
+        self.write_audit({"toolchain": TS, "mathlib_rev": REV})
+        self.src_root = self.cache_root / "audit-tools" / "mathlib-src"
+
+    def write_audit(self, doc: dict[str, object]) -> None:
+        (self.repo / "audits" / "fam" / "audit.json").write_text(json.dumps(doc))
+
+    def build(self, fake: FakeRunner, *, ci: bool = True, family: str = "fam"):
+        out, err = io.StringIO(), io.StringIO()
+        code = mathlib.build(
+            family,
+            repo=self.repo,
+            cache_root=self.cache_root,
+            elan_root=self.elan,
+            runner=fake,
+            ci=ci,
+            out=out,
+            err=err,
+        )
+        return code, out.getvalue(), err.getvalue()
+
+    def published(self, name: str) -> dict:
+        return json.loads((self.src_root / REV / name).read_text())
+
+    def scratch_dirs(self) -> list[str]:
+        return sorted(p.name for p in self.src_root.glob(".scratch-*"))
+
+
+class BuildHappyPathTests(BuilderCase):
+    def fake(self) -> FakeRunner:
+        fake = FakeRunner()
+        fake.add("Batteries.Tactic.Foo", "same", "same")
+        fake.add("Batteries.Bar", "same2", "same2")
+        return fake
+
+    def test_publishes_both_records_and_prints_the_pin(self) -> None:
+        code, out, err = self.build(self.fake())
+        self.assertEqual((code, err), (0, ""))
+        manifest_path = self.src_root / REV / "MANIFEST.json"
+        digest = sha(manifest_path.read_bytes())
+        self.assertIn(
+            f'"mathlib": {{"{REV}": {{"toolchain": "{TS}", "manifest_sha256": "{digest}"}}}}',
+            out,
+        )
+        self.assertTrue((self.src_root / REV / "BUILD.json").is_file())
+        self.assertEqual(self.scratch_dirs(), [])
+        self.assertEqual(
+            sorted(p.name for p in (self.src_root / REV).iterdir()),
+            ["BUILD.json", "MANIFEST.json"],
+        )
+
+    def test_manifest_holds_source_hashes_and_packages(self) -> None:
+        fake = self.fake()
+        self.build(fake)
+        doc = self.published("MANIFEST.json")
+        want = {k: sha(v) for k, v in fake.first.items()}
+        self.assertEqual(dict(doc["files"]), want)
+        self.assertEqual(doc["rev"], REV)
+        self.assertEqual(doc["toolchain"], TS)
+        self.assertEqual(
+            doc["packages"],
+            [
+                {"name": "batteries", "commit": PKG_REV},
+                {"name": "mathlib", "commit": REV},
+            ],
+        )
+
+    def test_provenance_manifest_carries_the_source_hash_not_the_cache_hash(
+        self,
+    ) -> None:
+        fake = FakeRunner()
+        fake.add("Batteries.Foo", "src", "cac")
+        passing = mathlib.Comparison(differing=[], one_sided=[], problems=[])
+        with mock.patch.object(mathlib, "compare", return_value=passing):
+            code, _, _ = self.build(fake)
+        self.assertEqual(code, 0)
+        files = dict(self.published("MANIFEST.json")["files"])
+        for key, data in fake.first.items():
+            self.assertEqual(files[key], sha(data))
+            self.assertNotEqual(files[key], sha(fake.cache[key]))
+
+    def test_first_build_sha_equals_manifest_list_without_retry(self) -> None:
+        self.build(self.fake())
+        files = dict(self.published("MANIFEST.json")["files"])
+        build = self.published("BUILD.json")
+        self.assertEqual(build["first_build_sha256"], mathlib.list_sha256(files))
+        self.assertEqual(build["retried"], {})
+        self.assertIn("machine", build)
+        self.assertTrue(set(build["timings"]) >= {"build", "fetch_cache"})
+
+    def test_rerun_replaces_both_records(self) -> None:
+        stale = self.src_root / REV
+        stale.mkdir(parents=True)
+        (stale / "MANIFEST.json").write_text("stale")
+        (stale / "BUILD.json").write_text("stale")
+        code, _, _ = self.build(self.fake())
+        self.assertEqual(code, 0)
+        self.assertEqual(self.published("MANIFEST.json")["rev"], REV)
+        self.assertIn("machine", self.published("BUILD.json"))
+
+    def test_sandbox_and_git_environment(self) -> None:
+        fake = self.fake()
+        self.build(fake)
+        for _, _, env in fake.calls:
+            assert env is not None
+            self.assertNotIn("GIT_DIR", env)
+            self.assertEqual(env["GIT_CONFIG_GLOBAL"], "/dev/null")
+        steps = [argv for argv, _, _ in fake.calls if argv[0] == "bwrap"]
+        self.assertEqual(len(steps), 2)
+        self.assertNotIn("--share-net", steps[0])
+        self.assertIn("--share-net", steps[1])
+        self.assertEqual(steps[0][-5:], ["lake", "build", "-v", "Mathlib", "cache"])
+        self.assertEqual(steps[1][-4:], ["lake", "exe", "cache", "get"])
+        self.assertEqual(len(fake.trees), 1)
+        self.assertTrue(str(fake.trees[0]).endswith("/src"))
+
+    def test_every_clone_has_double_dash_before_the_url(self) -> None:
+        fake = self.fake()
+        self.build(fake)
+        clones = [a for a in fake.git_argvs() if "clone" in a]
+        self.assertEqual(len(clones), 2)
+        for argv in clones:
+            self.assertEqual(argv[argv.index("--") + 1], argv[-2])
+            self.assertTrue(argv[-2].startswith("https://"))
+        for argv in fake.git_argvs():
+            self.assertIn("--", argv)
+
+    def test_ci_unset_control_run_publishes_nothing(self) -> None:
+        fake = self.fake()
+        code, out, _ = self.build(fake, ci=False)
+        self.assertEqual(code, 0)
+        self.assertIn("control run: CI unset, nothing published", out)
+        self.assertNotIn('"mathlib"', out)
+        self.assertFalse((self.src_root / REV).exists())
+        for argv, _, _ in fake.calls:
+            if argv[0] == "bwrap":
+                self.assertNotIn("CI", argv)
+        self.assertEqual(self.scratch_dirs(), [])
+
+
+class BuildFailureTests(BuilderCase):
+    def fake(self) -> FakeRunner:
+        fake = FakeRunner()
+        fake.add("Batteries.Foo", "same", "same")
+        return fake
+
+    def check_nothing_published(self) -> None:
+        self.assertFalse((self.src_root / REV).exists())
+        self.assertEqual(self.scratch_dirs(), [])
+
+    def test_mathlib_clone_failure_is_3(self) -> None:
+        fake = self.fake()
+        fake.fail.add("clone-mathlib")
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 3)
+        self.assertIn("clone", err)
+        self.check_nothing_published()
+
+    def test_package_clone_failure_is_3(self) -> None:
+        fake = self.fake()
+        fake.fail.add("clone-pkg")
+        self.assertEqual(self.build(fake)[0], 3)
+        self.check_nothing_published()
+
+    def test_checkout_failure_is_3(self) -> None:
+        fake = self.fake()
+        fake.fail.add("checkout")
+        self.assertEqual(self.build(fake)[0], 3)
+
+    def test_build_failure_is_1(self) -> None:
+        fake = self.fake()
+        fake.fail.add("build")
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("build", err)
+        self.check_nothing_published()
+
+    def test_fetch_failure_is_3(self) -> None:
+        fake = self.fake()
+        fake.fail.add("fetch")
+        self.assertEqual(self.build(fake)[0], 3)
+        self.check_nothing_published()
+
+    def test_bad_mathlib_rev_is_2(self) -> None:
+        self.write_audit({"toolchain": TS, "mathlib_rev": "ABC"})
+        fake = self.fake()
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 2)
+        self.assertIn("mathlib_rev", err)
+        self.assertEqual(fake.calls, [])
+
+    def test_missing_fields_and_family_are_2(self) -> None:
+        self.write_audit({"toolchain": TS})
+        self.assertEqual(self.build(self.fake())[0], 2)
+        self.write_audit({"mathlib_rev": REV})
+        self.assertEqual(self.build(self.fake())[0], 2)
+        self.assertEqual(self.build(self.fake(), family="nope")[0], 2)
+
+    def test_unpinned_package_is_2_before_build(self) -> None:
+        fake = self.fake()
+        fake.manifest = mathlib_manifest(manifest_entry("batteries", rev="main"))
+        code, _, _ = self.build(fake)
+        self.assertEqual(code, 2)
+        self.assertFalse(any(a[0] == "bwrap" for a, _, _ in fake.calls))
+
+    def test_lock_held_is_2_naming_the_lock(self) -> None:
+        self.src_root.mkdir(parents=True)
+        lock = self.src_root / ".lock"
+        with lock.open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            code, _, err = self.build(self.fake())
+        self.assertEqual(code, 2)
+        self.assertIn(str(lock), err)
+
+    def test_stale_scratch_is_swept_and_other_entries_kept(self) -> None:
+        stale = self.src_root / ".scratch-1"
+        put(stale, "src/x", b"1")
+        (self.src_root / ".scratch-2").write_text("file")
+        keep = self.src_root / "keep-me"
+        put(keep, "f")
+        other = self.src_root / "failed-old"
+        put(other, "f")
+        self.assertEqual(self.build(self.fake())[0], 0)
+        self.assertFalse(stale.exists())
+        self.assertFalse((self.src_root / ".scratch-2").exists())
+        self.assertTrue(keep.is_dir() and other.is_dir())
+
+    def test_selecting_a_toolchain_that_fails_is_2(self) -> None:
+        self.write_audit({"toolchain": "leanprover/lean4:v9.9.9", "mathlib_rev": REV})
+        self.assertEqual(self.build(self.fake())[0], 2)
+
+    def test_comparison_problems_are_1(self) -> None:
+        fake = self.fake()
+        fake.cache.update(mod_files("batteries", "Batteries.Extra", "x"))
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("present on one side only", err)
+        self.check_nothing_published()
+
+    def test_differing_key_without_a_module_is_1(self) -> None:
+        fake = self.fake()
+        fake.first["batteries/lib/libfoo.a"] = b"1"
+        fake.cache["batteries/lib/libfoo.a"] = b"2"
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("libfoo.a", err)
+
+    def test_differing_module_without_a_lean_command_is_1(self) -> None:
+        fake = FakeRunner()
+        fake.add("Batteries.Foo", "a", "b")
+        fake.modules.clear()
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("Batteries.Foo", err)
+
+
+class BuildRetryTests(BuilderCase):
+    def differing(self, *modules: str) -> FakeRunner:
+        fake = FakeRunner()
+        for module in modules:
+            fake.add(module, "first", "cache")
+        return fake
+
+    def good(self, fake: FakeRunner, module: str):
+        return (
+            0,
+            {k: v for k, v in fake.cache.items() if mathlib.module_of_key(k) == module},
+        )
+
+    def bad(self, module: str, tag: str):
+        return (0, mod_files("batteries", module, tag))
+
+    def test_match_on_second_attempt_is_recorded_in_build_only(self) -> None:
+        fake = self.differing("B.One")
+        fake.attempts["B.One"] = [self.bad("B.One", "wrong"), self.good(fake, "B.One")]
+        code, _, _ = self.build(fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.published("BUILD.json")["retried"], {"B.One": 2})
+        files = dict(self.published("MANIFEST.json")["files"])
+        for key, data in fake.cache.items():
+            self.assertEqual(files[key], sha(data))
+        self.assertNotIn("retried", json.dumps(self.published("MANIFEST.json")))
+        first = {k: sha(v) for k, v in fake.first.items()}
+        self.assertEqual(
+            self.published("BUILD.json")["first_build_sha256"],
+            mathlib.list_sha256(first),
+        )
+
+    def test_retry_uses_the_logged_lean_path_and_argv(self) -> None:
+        fake = self.differing("B.One")
+        fake.attempts["B.One"] = [self.good(fake, "B.One")]
+        self.build(fake)
+        argv = next(a for a, _, _ in fake.calls if "--setup" in a)
+        self.assertEqual(argv[argv.index("LEAN_PATH") + 1], "/lp:/lq")
+        self.assertEqual(argv[argv.index("--") + 1], "/t/bin/lean")
+        self.assertNotIn("--share-net", argv)
+
+    def test_exactly_twenty_attempts_then_failed_dir_and_exit_1(self) -> None:
+        fake = self.differing("B.One")
+        fake.attempts["B.One"] = [self.bad("B.One", "wrong")]
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(fake.retry_log), 20)
+        self.assertIn("B.One", err)
+        for key, data in mod_files("batteries", "B.One", "wrong").items():
+            self.assertIn(key, err)
+            self.assertIn(sha(data), err)
+            self.assertIn(sha(fake.cache[key]), err)
+        (failed,) = self.src_root.glob(f"failed-{REV}-*")
+        self.assertRegex(failed.name, rf"^failed-{REV}-\d{{8}}T\d{{6}}Z$")
+        module_dir = failed / "B.One"
+        self.assertEqual(
+            sorted(p.name for p in module_dir.iterdir() if p.name != "cache"),
+            sorted(str(n) for n in range(1, 21)),
+        )
+        key = "batteries/lib/lean/B/One.olean"
+        self.assertEqual((module_dir / "7" / key).read_bytes(), b"olean-wrong")
+        self.assertEqual((module_dir / "cache" / key).read_bytes(), b"olean-cache")
+        self.assertFalse((self.src_root / REV).exists())
+        self.assertEqual(self.scratch_dirs(), [])
+
+    def test_failed_exit_does_not_stop_the_other_module(self) -> None:
+        fake = self.differing("B.One", "B.Two")
+        fake.attempts["B.One"] = [self.bad("B.One", "wrong")]
+        fake.attempts["B.Two"] = [self.good(fake, "B.Two")]
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(sum(1 for e in fake.retry_log if e[0] == "B.One"), 20)
+        self.assertEqual(sum(1 for e in fake.retry_log if e[0] == "B.Two"), 1)
+        self.assertIn("B.One", err)
+        self.assertNotIn("B.Two:", err)
+
+    def test_nonzero_rc_attempt_is_not_a_match(self) -> None:
+        fake = self.differing("B.One")
+        fake.attempts["B.One"] = [
+            (1, self.good(fake, "B.One")[1]),
+            self.good(fake, "B.One"),
+        ]
+        self.assertEqual(self.build(fake)[0], 0)
+        self.assertEqual(self.published("BUILD.json")["retried"], {"B.One": 2})
+
+    def test_attempt_leaving_a_cache_file_unwritten_is_not_a_match(self) -> None:
+        fake = self.differing("B.One")
+        partial = {k: v for k, v in fake.cache.items() if k.endswith(".olean")}
+        fake.attempts["B.One"] = [(0, partial), self.good(fake, "B.One")]
+        self.assertEqual(self.build(fake)[0], 0)
+        self.assertEqual(self.published("BUILD.json")["retried"], {"B.One": 2})
+
+    def test_files_are_deleted_before_each_attempt(self) -> None:
+        fake = self.differing("B.One")
+        fake.attempts["B.One"] = [self.bad("B.One", "w"), self.good(fake, "B.One")]
+        self.build(fake)
+        self.assertEqual(len(fake.retry_log), 2)
+        for _, _, _, seen in fake.retry_log:
+            self.assertEqual(set(seen.values()), {False})
+
+    def test_retry_order_follows_the_log_and_only_differing_modules_run(self) -> None:
+        fake = FakeRunner()
+        fake.add("B.Late", "first", "cache")
+        fake.add("B.Same", "s", "s")
+        fake.add("B.Early", "first", "cache")
+        # log order is insertion order: Late, Same, Early
+        fake.attempts["B.Late"] = [self.good(fake, "B.Late")]
+        fake.attempts["B.Early"] = [self.good(fake, "B.Early")]
+        self.assertEqual(self.build(fake)[0], 0)
+        self.assertEqual([e[0] for e in fake.retry_log], ["B.Late", "B.Early"])
+
+    def test_kept_attempt_files_are_in_src_when_the_next_module_runs(self) -> None:
+        fake = self.differing("B.One", "B.Two")
+        fake.attempts["B.One"] = [self.good(fake, "B.One")]
+        seen: dict[str, bool] = {}
+
+        def spying(module: str, tree: Path) -> None:
+            if module == "B.Two":
+                kept = (
+                    tree / ".lake/packages/batteries/.lake/build/lib/lean/B/One.olean"
+                )
+                seen["one"] = kept.read_bytes() == b"olean-cache"
+
+        fake.retry_hook = spying
+        fake.attempts["B.Two"] = [self.good(fake, "B.Two")]
+        self.assertEqual(self.build(fake)[0], 0)
+        self.assertEqual(seen, {"one": True})
+
+
+class SubprocessRunnerTests(TempCase):
+    def test_returns_exit_code_and_writes_the_log(self) -> None:
+        log = self.root / "out.log"
+        rc = mathlib.SubprocessRunner().run(
+            ["sh", "-c", "echo out; echo err >&2; exit 3"], log=log
+        )
+        self.assertEqual(rc, 3)
+        self.assertEqual(sorted(log.read_text().split()), ["err", "out"])
+
+    def test_stdin_is_devnull_and_env_is_used(self) -> None:
+        rc = mathlib.SubprocessRunner().run(
+            ["sh", "-c", 'cat >/dev/null; [ "$V" = 1 ]'],
+            env={"V": "1", "PATH": os.environ["PATH"]},
+        )
+        self.assertEqual(rc, 0)
+
+    def test_no_log_discards_output(self) -> None:
+        self.assertEqual(mathlib.SubprocessRunner().run(["sh", "-c", "echo hi"]), 0)
+
+    def test_cwd(self) -> None:
+        rc = mathlib.SubprocessRunner().run(
+            ["sh", "-c", f'[ "$(pwd -P)" = "{self.root.resolve()}" ]'], cwd=self.root
+        )
+        self.assertEqual(rc, 0)
+
+
+class MainTests(BuilderCase):
+    def run_main(self, argv: list[str]):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = mathlib.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_unknown_family_is_2_on_stderr(self) -> None:
+        with mock.patch.object(mathlib, "REPO_ROOT", self.repo):
+            code, _, err = self.run_main(
+                [
+                    "--family",
+                    "nope",
+                    "--cache-root",
+                    str(self.cache_root),
+                    "--elan-root",
+                    str(self.elan),
+                ]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("nope", err)
+
+    def test_family_is_required(self) -> None:
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            mathlib.main([])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_control_flag_reaches_build(self) -> None:
+        with (
+            mock.patch.object(mathlib, "build", return_value=0) as build,
+            mock.patch.object(mathlib, "REPO_ROOT", self.repo),
+        ):
+            code, _, _ = self.run_main(["--family", "fam", "--control-ci-unset"])
+        self.assertEqual(code, 0)
+        self.assertIs(build.call_args.kwargs["ci"], False)
+        self.assertEqual(
+            build.call_args.kwargs["cache_root"], Path.home() / ".cache" / "math-proofs"
+        )
+        self.assertEqual(build.call_args.kwargs["elan_root"], Path.home() / ".elan")
+
+
+class MakeTargetTests(unittest.TestCase):
+    def test_phony_and_missing_family_exits_2(self) -> None:
+        text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertRegex(text.splitlines()[4], r"\baudit-mathlib\b")
+        done = subprocess.run(
+            ["make", "-s", "-C", str(REPO_ROOT), "audit-mathlib", "FAMILY="],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("FAMILY=<family> is required", done.stderr)
 
 
 class ImportTests(unittest.TestCase):

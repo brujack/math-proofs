@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune audit-toolchain audit-release-digest
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune audit-toolchain audit-release-digest audit-mathlib
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -205,6 +205,13 @@ audit-release-digest:
 	@[[ -n "$$TOOLCHAIN" ]] || { printf 'make audit-release-digest: TOOLCHAIN=leanprover/lean4:vX.Y.Z is required\n' >&2; exit 2; }; \
 	[[ "$$TOOLCHAIN" =~ ^leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+$$ ]] || { printf 'make audit-release-digest: TOOLCHAIN must match ^leanprover/lean4:v[0-9]+\\.[0-9]+\\.[0-9]+$$\n' >&2; exit 2; }; \
 	$(NOGIT) python3 scripts/audit_toolchain_cli.py release-digest --toolchain "$$TOOLCHAIN"
+
+# Mathlib built from source and compared with the cache (spec 2026-12-22-mathlib-from-source-design).
+# Builds and clones into ~/.cache/math-proofs/audit-tools/mathlib-src/; `audit` itself never builds.
+audit-mathlib: export FAMILY := $(FAMILY)
+audit-mathlib:
+	@[[ -n "$$FAMILY" ]] || { printf 'make audit-mathlib: FAMILY=<family> is required\n' >&2; exit 2; }; \
+	$(NOGIT) python3 scripts/audit_mathlib.py --family "$$FAMILY"
 
 audit-record:
 	@[[ -n "$$RUN" ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }; \

@@ -19,6 +19,7 @@
   ],
   "tooling-scripts": [
     "test_audit_external.py",
+    "test_audit_mathlib.py",
     "test_audit_source_checks.py",
     "test_audit_sources.py",
     "test_audit_toolchain.py",

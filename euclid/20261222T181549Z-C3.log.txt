@@ -1,0 +1,16 @@
+== c3build: exit 0 ==
+⚠ [1682/1683] Built EuclidChallenge (604ms)
+warning: EuclidChallenge.lean: imports `Mathlib.Data.Nat.Prime.Infinite` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EuclidChallenge.lean: imports `Mathlib.Data.Nat.PrimeFin` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EuclidChallenge.lean: imports `Mathlib.Data.Set.Finite.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EuclidChallenge.lean:6:8: declaration uses `sorry`
+warning: EuclidChallenge.lean:9:8: declaration uses `sorry`
+warning: EuclidChallenge.lean:12:8: declaration uses `sorry`
+warning: EuclidChallenge.lean:15:8: declaration uses `sorry`
+⚠ [1683/1683] Ran EuclidChallenge:irArts
+warning: EuclidChallenge.lean: imports `Mathlib.Data.Nat.Prime.Infinite` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EuclidChallenge.lean: imports `Mathlib.Data.Nat.PrimeFin` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EuclidChallenge.lean: imports `Mathlib.Data.Set.Finite.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+Build completed successfully (1683 jobs).
+
+== c3export0: exit 0 ==

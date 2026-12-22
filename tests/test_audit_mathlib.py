@@ -550,12 +550,17 @@ class ReadPackagesTests(unittest.TestCase):
 
     def test_defaults_when_optional_fields_absent(self) -> None:
         entry = manifest_entry("p")
-        for key in ("scope", "inputRev", "configFile"):
+        for key in ("scope", "inputRev"):
             del entry[key]
         (got,) = mathlib.read_packages(mathlib_manifest(entry))
-        self.assertEqual(
-            (got.scope, got.input_rev, got.config_file), ("", PKG_REV, "lakefile.toml")
-        )
+        self.assertEqual((got.scope, got.input_rev), ("", PKG_REV))
+
+    def test_absent_config_file_is_refused(self) -> None:
+        entry = manifest_entry("p")
+        del entry["configFile"]
+        with self.assertRaises(mathlib.UsageError) as ctx:
+            mathlib.read_packages(mathlib_manifest(entry))
+        self.assertIn("p", str(ctx.exception))
 
 
 class ReadPackagesRulesTests(unittest.TestCase):
@@ -641,32 +646,64 @@ class ReadPackagesRulesTests(unittest.TestCase):
 class ReadManifestTests(unittest.TestCase):
     """R3: the manifest version and fixed toolchain are Mathlib's own."""
 
-    def test_version_and_fixed_toolchain(self) -> None:
-        raw = json.dumps(
-            {
-                "version": "1.2.0",
-                "fixedToolchain": "leanprover/lean4:v4.33.0",
-                "packages": [manifest_entry("p")],
-            }
-        ).encode()
-        got = mathlib.read_manifest(raw)
-        self.assertEqual(got.version, "1.2.0")
-        self.assertEqual(got.fixed_toolchain, "leanprover/lean4:v4.33.0")
-        self.assertEqual([p.name for p in got.packages], ["p"])
-
-    def test_fixed_toolchain_absent_is_none(self) -> None:
-        got = mathlib.read_manifest(mathlib_manifest(manifest_entry("p")))
-        self.assertEqual(got.version, "1.3.0")
-        self.assertIsNone(got.fixed_toolchain)
+    def test_fixed_toolchain_is_a_bool_defaulting_to_false(self) -> None:
+        for value, want in ((True, True), (False, False)):
+            raw = json.dumps(
+                {"version": "1.2.0", "fixedToolchain": value, "packages": []}
+            ).encode()
+            with self.subTest(value=value):
+                got = mathlib.read_manifest(raw)
+                self.assertIs(got.fixed_toolchain, want)
+                self.assertEqual(got.version, "1.2.0")
+        absent = mathlib.read_manifest(mathlib_manifest(manifest_entry("p")))
+        self.assertIs(absent.fixed_toolchain, False)
 
     def test_bad_version_or_toolchain_refused(self) -> None:
         for doc in (
             {"packages": []},
             {"version": 1, "packages": []},
             {"version": "1.3.0", "fixedToolchain": 3, "packages": []},
+            {"version": "1.3.0", "fixedToolchain": "true", "packages": []},
+            {"version": "1.3.0", "fixedToolchain": None, "packages": []},
         ):
             with self.subTest(doc=doc), self.assertRaises(mathlib.UsageError):
                 mathlib.read_manifest(json.dumps(doc).encode())
+
+
+class RealManifestTests(TempCase):
+    """R2, R3 against bytes copied from real audit runs: Mathlib's own manifest at two revs."""
+
+    FIXTURES = REPO_ROOT / "tests" / "fixtures" / "mathlib-manifests"
+    CASES = (
+        ("d13f23b", "d13f23b723b8a846827a245b89c10fc7d3f11612", "1.2.0"),
+        ("fc4f59e", "fc4f59e577feb1a4956671bc04ac18aaaf8cd842", "1.3.0"),
+    )
+
+    def test_real_manifests_are_read(self) -> None:
+        for stem, _, version in self.CASES:
+            with self.subTest(stem=stem):
+                got = mathlib.read_manifest(
+                    (self.FIXTURES / f"{stem}.json").read_bytes()
+                )
+                self.assertEqual(got.version, version)
+                self.assertIs(got.fixed_toolchain, True)
+                self.assertEqual(len(got.packages), 8)
+
+    def test_generated_root_equals_the_real_one(self) -> None:
+        for stem, rev, _ in self.CASES:
+            with self.subTest(stem=stem):
+                mathlib_doc = mathlib.read_manifest(
+                    (self.FIXTURES / f"{stem}.json").read_bytes()
+                )
+                dest = self.root / stem
+                dest.mkdir()
+                mathlib.write_root(
+                    dest, rev, mathlib_doc.packages, version=mathlib_doc.version
+                )
+                got = json.loads((dest / "lake-manifest.json").read_bytes())
+                want = json.loads((self.FIXTURES / f"{stem}.root.json").read_bytes())
+                self.assertIs(got["fixedToolchain"], False)
+                self.assertEqual(got, want)
 
 
 class WriteRootTests(TempCase):
@@ -718,24 +755,17 @@ class WriteRootTests(TempCase):
         for entry in doc["packages"]:
             self.assertEqual(entry["manifestFile"], "lake-manifest.json")
 
-    def test_default_version_is_1_3_0_without_fixed_toolchain(self) -> None:
+    def test_default_version_is_1_3_0_and_fixed_toolchain_is_json_false(self) -> None:
         doc = json.loads((self.dest / "lake-manifest.json").read_bytes())
         self.assertEqual(doc["version"], "1.3.0")
-        self.assertNotIn("fixedToolchain", doc)
+        self.assertIs(doc["fixedToolchain"], False)
 
-    def test_copies_version_and_fixed_toolchain(self) -> None:
+    def test_copies_version(self) -> None:
         other = self.root / "v12"
         other.mkdir()
-        mathlib.write_root(
-            other,
-            REV,
-            self.packages,
-            version="1.2.0",
-            fixed_toolchain="leanprover/lean4:v4.33.0",
-        )
+        mathlib.write_root(other, REV, self.packages, version="1.2.0")
         doc = json.loads((other / "lake-manifest.json").read_bytes())
         self.assertEqual(doc["version"], "1.2.0")
-        self.assertEqual(doc["fixedToolchain"], "leanprover/lean4:v4.33.0")
 
     def test_mathlib_entry_uses_lakefile_lean(self) -> None:
         doc = json.loads((self.dest / "lake-manifest.json").read_bytes())
@@ -918,6 +948,44 @@ class BwrapArgvTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mathlib.bwrap_argv("build", self.tc(), self.TREE, path, self.CMD)
 
+    def test_dotdot_and_symlink_into_cache_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            cache = Path.home() / ".cache" / "mathlib"
+            link = tmp / "link"
+            link.symlink_to(cache)
+            sneaky = [
+                cache.parent / "other" / ".." / "mathlib" / "x",
+                link,
+                link / "sub",
+            ]
+            home_link = tmp / "homelink"
+            home_link.symlink_to(Path.home())
+            sneaky.append(home_link)
+            for path in sneaky:
+                with self.subTest(path=path):
+                    with self.assertRaises(ValueError):
+                        mathlib.bwrap_argv(
+                            "build", self.tc(), path, self.HOME, self.CMD
+                        )
+                    with self.assertRaises(ValueError):
+                        mathlib.bwrap_argv(
+                            "build", self.tc(), self.TREE, path, self.CMD
+                        )
+
+    def test_symlinked_home_resolves_before_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            fake_home = Path(raw) / "h"
+            real = Path(raw) / "real"
+            (real / ".cache" / "mathlib").mkdir(parents=True)
+            fake_home.symlink_to(real)
+            with mock.patch.object(Path, "home", return_value=fake_home):
+                for path in (real, real / ".cache" / "mathlib" / "x"):
+                    with self.subTest(path=path), self.assertRaises(ValueError):
+                        mathlib.bwrap_argv(
+                            "build", self.tc(), path, self.HOME, self.CMD
+                        )
+
     def test_accepts_sibling_of_cache_paths(self) -> None:
         tree = Path.home() / ".cache" / "mathlib-src"
         got = mathlib.bwrap_argv("build", self.tc(), tree, self.HOME, self.CMD)
@@ -1041,6 +1109,14 @@ class ParseLeanCommandsTests(unittest.TestCase):
                 "--json",
             ),
         )
+
+    def test_double_space_is_kept_as_an_empty_word(self) -> None:
+        line = (
+            "trace: .> LEAN_PATH=/a /x/bin/lean  f.lean --setup "
+            "/w/.lake/build/ir/Foo.setup.json --json\n"
+        )
+        (cmd,) = mathlib.parse_lean_commands(line)
+        self.assertEqual(cmd.argv[:3], ("/x/bin/lean", "", "f.lean"))
 
     def test_module_anchors_on_last_lake_build_ir(self) -> None:
         line = (

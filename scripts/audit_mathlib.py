@@ -55,7 +55,7 @@ class MathlibManifest:
     """Mathlib's own manifest: its version, fixed toolchain (if any) and packages (R2, R3)."""
 
     version: str
-    fixed_toolchain: str | None
+    fixed_toolchain: bool
     packages: list[Package]
 
 
@@ -300,7 +300,7 @@ def _read_package(index: int, entry: object, seen: set[str]) -> Package:
         raise UsageError(
             f"{name}: rev {rev!r} is not a 40-character lowercase hex commit"
         )
-    config_file = _optional_str(entry, "configFile", "lakefile.toml", name)
+    config_file = entry.get("configFile")
     if config_file not in _CONFIG_FILES:
         raise UsageError(
             f"{name}: configFile {config_file!r} is not one of {_CONFIG_FILES}"
@@ -329,9 +329,9 @@ def read_manifest(manifest_json: bytes) -> MathlibManifest:
     version = doc.get("version")
     if not isinstance(version, str):
         raise UsageError("Mathlib manifest has no string 'version'")
-    fixed = doc.get("fixedToolchain")
-    if fixed is not None and not isinstance(fixed, str):
-        raise UsageError("Mathlib manifest 'fixedToolchain' is not a string")
+    fixed = doc.get("fixedToolchain", False)
+    if not isinstance(fixed, bool):
+        raise UsageError("Mathlib manifest 'fixedToolchain' is not a boolean")
     seen: set[str] = set()
     packages = [_read_package(i, entry, seen) for i, entry in enumerate(entries)]
     return MathlibManifest(version=version, fixed_toolchain=fixed, packages=packages)
@@ -363,11 +363,11 @@ def write_root(
     packages: list[Package],
     *,
     version: str = MANIFEST_VERSION,
-    fixed_toolchain: str | None = None,
 ) -> None:
     """Write the generated root project: Mathlib at `rev` plus every package at its commit (R3).
 
-    `version` and `fixed_toolchain` are Mathlib's own manifest values; a bad `rev` is
+    `version` is Mathlib's own manifest version. The root's `fixedToolchain` is the JSON
+    boolean false, as in the real generated roots (Mathlib's own is true). A bad `rev` is
     refused before anything is written.
     """
     if not _COMMIT.fullmatch(rev):
@@ -396,9 +396,8 @@ def write_root(
         + [_manifest_entry(pkg, inherited=True) for pkg in packages],
         "name": "audit",
         "lakeDir": ".lake",
+        "fixedToolchain": False,
     }
-    if fixed_toolchain is not None:
-        doc["fixedToolchain"] = fixed_toolchain
     (dest / "lakefile.toml").write_text(lakefile, encoding="utf-8")
     (dest / "lake-manifest.json").write_text(
         json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8"
@@ -418,13 +417,18 @@ def git_env(base: Mapping[str, str]) -> dict[str, str]:
 def _refuse_host_path(label: str, path: Path) -> None:
     """Refuse the user's home and the host Mathlib and Lake caches as a bind source (R5).
 
-    A path equal to, containing or below a cache directory is refused; so is home itself.
+    Paths are compared after `realpath`, so `..` and symlinks cannot hide an overlap. A path
+    equal to, containing or below a cache directory is refused; home itself contains both.
     """
+    resolved = Path(os.path.realpath(path))
     home = Path.home()
-    if path == home:
-        raise ValueError(f"{label}: {path} is the user's home directory")
     for cache in (home / ".cache" / "mathlib", home / ".cache" / "lake"):
-        if path == cache or path.is_relative_to(cache) or cache.is_relative_to(path):
+        real_cache = Path(os.path.realpath(cache))
+        if (
+            resolved == real_cache
+            or resolved.is_relative_to(real_cache)
+            or real_cache.is_relative_to(resolved)
+        ):
             raise ValueError(f"{label}: {path} overlaps the host cache {cache}")
 
 

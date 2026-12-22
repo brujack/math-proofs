@@ -2765,6 +2765,63 @@ class ParityTests(HostCase):
             paths, ["A.olean", "B.sig", "Init.ir", "Init/X.olean", "Z.txt"]
         )
 
+    def test_a_path_with_two_refusal_lines_counts_once(self) -> None:
+        tree_lib, rel_lib = self.libs({"B.ir": b"1"}, {"A.olean": b"1", "B.ir": b"1"})
+        (tree_lib / "A.olean").symlink_to(tree_lib / "B.ir")
+        result = toolchain.parity(V436, tree_lib, rel_lib, ())
+        self.assertEqual(
+            self.lines(result),
+            ["A.olean: not a regular file", "A.olean only in release"],
+        )
+        self.assertEqual(
+            toolchain.parity_message(V436, result).splitlines()[-1],
+            f"{PARITY}1 paths refused",
+        )
+
+    def test_an_unreadable_built_file_is_a_toolchain_error_not_a_traceback(
+        self,
+    ) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"A.olean": b"2"})
+        (tree_lib / "A.olean").chmod(0)
+        self.addCleanup((tree_lib / "A.olean").chmod, 0o644)
+        if os.access(tree_lib / "A.olean", os.R_OK):
+            self.skipTest("running as a user that reads mode 0 files")
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.parity(V436, tree_lib, rel_lib, ())
+        self.assertIn(f"cannot read {tree_lib / 'A.olean'}", str(ctx.exception))
+
+    def test_a_built_entry_that_cannot_be_examined_is_a_toolchain_error(self) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"A.olean": b"1"})
+        real = Path.lstat
+
+        def failing(path: Path, **kwargs: Any) -> os.stat_result:
+            if path.name == "A.olean":
+                raise PermissionError(13, "Permission denied")
+            return real(path, **kwargs)
+
+        with (
+            mock.patch.object(Path, "lstat", failing),
+            self.assertRaises(toolchain.ToolchainError) as ctx,
+        ):
+            toolchain.parity(V436, tree_lib, rel_lib, ())
+        self.assertIn(f"cannot read {tree_lib / 'A.olean'}", str(ctx.exception))
+
+    def test_a_release_file_that_vanished_is_a_toolchain_error(self) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"B.ir": b"1"})
+        listing = [("A.olean", "0" * 64)]
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.parity(V436, tree_lib, rel_lib, (), listing)
+        self.assertIn(f"cannot read {rel_lib / 'A.olean'}", str(ctx.exception))
+
+    def test_the_release_size_is_read_without_following_a_symlink(self) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"A.olean": b"2"})
+        target = self.tmp / "target"
+        target.write_bytes(b"x" * 1000)
+        (rel_lib / "A.olean").unlink()
+        (rel_lib / "A.olean").symlink_to(target)
+        result = toolchain.parity(V436, tree_lib, rel_lib, (), [("A.olean", "0" * 64)])
+        self.assertIn(f"vs release {len(os.fspath(target))} bytes", result.problems[0])
+
     def test_the_summary_counts_every_refused_path(self) -> None:
         result = self.compare({"A.ir": b"1", "B.ir": b"1"}, {"A.ir": b"2"})
         self.assertEqual(
@@ -2846,7 +2903,7 @@ class ReleaseParityManifestTests(HostCase):
             plan.source,
             stage=stage,
             release_lib_sha256="0" * 64 if stage == 2 else None,
-            parity_allow=("Leanc.olean",) if stage == 2 else None,
+            parity_allow=("Leanc.ilean", "Leanc.olean") if stage == 2 else None,
         )
         return dataclasses.replace(plan, source=source)
 
@@ -2868,8 +2925,7 @@ class ReleaseParityManifestTests(HostCase):
             "prefix",
             good_facts(plan),
             plan,
-            toolchain.Provenance(EPOCH, None),
-            parity,
+            toolchain.Provenance(EPOCH, None, parity),
         )
         return tree
 
@@ -2936,6 +2992,81 @@ class ReleaseParityManifestTests(HostCase):
                 self.assertEqual(
                     toolchain.provenance_problem(manifest, self.stage2_plan(2).source),
                     "manifest release_parity is malformed",
+                )
+
+
+class BuiltLibTests(HostCase):
+    def test_a_plain_chain_gives_the_lib_path(self) -> None:
+        (self.tmp / "t" / "prefix" / "lib" / "lean").mkdir(parents=True)
+        self.assertEqual(
+            toolchain.built_lib(self.tmp / "t", "prefix"),
+            self.tmp / "t" / "prefix" / "lib" / "lean",
+        )
+
+    def test_lib_as_a_symlink_is_refused(self) -> None:
+        other = self.tmp / "other" / "lean"
+        other.mkdir(parents=True)
+        (self.tmp / "t" / "prefix").mkdir(parents=True)
+        (self.tmp / "t" / "prefix" / "lib").symlink_to(other.parent)
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.built_lib(self.tmp / "t", "prefix")
+        self.assertIn("lib is a symbolic link", str(ctx.exception))
+
+    def test_lib_lean_as_a_symlink_is_refused(self) -> None:
+        release = self.tmp / "release"
+        release.mkdir()
+        (self.tmp / "t" / "prefix" / "lib").mkdir(parents=True)
+        (self.tmp / "t" / "prefix" / "lib" / "lean").symlink_to(release)
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.built_lib(self.tmp / "t", "prefix")
+        self.assertIn("lean is a symbolic link", str(ctx.exception))
+
+    def test_a_missing_lib_lean_is_refused(self) -> None:
+        (self.tmp / "t" / "prefix").mkdir(parents=True)
+        with self.assertRaises(toolchain.ToolchainError):
+            toolchain.built_lib(self.tmp / "t", "prefix")
+
+
+class ReleaseParityShapeTests(unittest.TestCase):
+    def problem(self, value: Any) -> str | None:
+        pins = dataclasses.replace(
+            _pins(None),
+            stage=2,
+            release_lib_sha256="0" * 64,
+            parity_allow=("A.olean", "B.olean"),
+        )
+        manifest = _manifest(
+            lean_patch_sha256=None, source_date_epoch=1, release_parity=value
+        )
+        return toolchain.provenance_problem(manifest, pins)
+
+    def good(self, **change: Any) -> dict[str, Any]:
+        return {
+            "compared": 5,
+            "identical": 3,
+            "allowed": ["A.olean", "B.olean"],
+            **change,
+        }
+
+    def test_a_consistent_record_is_clean(self) -> None:
+        self.assertIsNone(self.problem(self.good()))
+        self.assertIsNone(self.problem({"compared": 0, "identical": 0, "allowed": []}))
+
+    def test_each_inconsistency_is_malformed(self) -> None:
+        for name, bad in {
+            "identical above compared": self.good(compared=2, identical=3, allowed=[]),
+            "unsorted allowed": self.good(allowed=["B.olean", "A.olean"]),
+            "duplicate allowed": self.good(
+                compared=5, identical=3, allowed=["A.olean", "A.olean"]
+            ),
+            "compared is not identical plus allowed": self.good(compared=9),
+            "allowed not in the pin": self.good(allowed=["A.olean", "C.olean"]),
+            "negative": self.good(compared=-1),
+            "bool identical": self.good(identical=True),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    self.problem(bad), "manifest release_parity is malformed"
                 )
 
 

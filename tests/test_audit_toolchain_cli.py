@@ -863,6 +863,24 @@ class ParitySubcommandTests(ParityCase):
         self.assertEqual(rc, 3)
         self.assertIn("MANIFEST.json", err)
 
+    def test_a_symlinked_lib_lean_exits_3_and_never_reads_the_release(self) -> None:
+        lib = self.tree / "prefix" / "lib" / "lean"
+        shutil.rmtree(lib)
+        lib.symlink_to(toolchain.release_lib(self.elan, V436))
+        rc, out, err = self.parity()
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("lean is a symbolic link", err)
+
+    def test_an_unreadable_built_file_exits_3_without_a_traceback(self) -> None:
+        built = self.tree / "prefix" / "lib" / "lean" / "Init.ir"
+        built.chmod(0)
+        self.addCleanup(built.chmod, 0o644)
+        if os.access(built, os.R_OK):
+            self.skipTest("running as a user that reads mode 0 files")
+        rc, _out, err = self.parity()
+        self.assertEqual(rc, 3)
+        self.assertIn(f"cannot read {built}", err)
+
     def test_it_builds_and_publishes_nothing(self) -> None:
         self.write_built({**BUILT_FILES, "Init.ir": b"IR"})
         before = sorted(p.relative_to(self.tmp) for p in self.tmp.rglob("*"))

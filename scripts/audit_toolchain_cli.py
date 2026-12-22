@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import json
 import os
 import shutil
@@ -155,17 +156,17 @@ def _finish(
         tree_tmp = Path(tempfile.mkdtemp(prefix=f"{final.name}.new-", dir=final.parent))
         audit_toolchain.check_facts(plan, facts, prov.patch_sha256)
         shutil.move(rw / PREFIX, tree_tmp / PREFIX)
-        parity = None
         if plan.source.stage == 2:
-            parity = audit_toolchain.compare_with_release(
-                plan.toolchain,
-                plan.source,
-                audit_toolchain.built_lib(tree_tmp, root),
-                elan_dir,
+            prov = dataclasses.replace(
+                prov,
+                release_parity=audit_toolchain.compare_with_release(
+                    plan.toolchain,
+                    plan.source,
+                    audit_toolchain.built_lib(tree_tmp, root),
+                    elan_dir,
+                ),
             )
-        digest = audit_toolchain.write_manifest(
-            tree_tmp, root, facts, plan, prov, parity
-        )
+        digest = audit_toolchain.write_manifest(tree_tmp, root, facts, plan, prov)
         leftover = audit_toolchain.install(tree_tmp, final)
     except audit_toolchain.ParityMismatch:
         raise

@@ -48,21 +48,52 @@ def _hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _refuse_unlistable(pkg: str, exc: OSError) -> None:
+    raise BuildError(f"{pkg}: cannot list {exc.filename}: {exc.strerror}") from exc
+
+
+def _require_dir(path: Path, label: str) -> bool:
+    """True for a real directory, False when absent; refuse a link or any other entry."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise BuildError(f"{label}: cannot inspect: {exc.strerror}") from exc
+    if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+        raise BuildError(f"{label}: not a plain directory (symlink or other entry)")
+    return True
+
+
+def _check_utf8(name: str, label: str) -> None:
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise BuildError(f"{label!r}: file name is not valid UTF-8") from None
+
+
+def _has_build(packages_root: Path, pkg: str) -> bool:
+    """Whether the package has a `.lake/build`; a link on the way is refused, not skipped."""
+    _check_utf8(pkg, pkg)
+    return (
+        _require_dir(packages_root / pkg, pkg)
+        and _require_dir(packages_root / pkg / ".lake", f"{pkg}/.lake")
+        and _require_dir(packages_root / pkg / _BUILD, f"{pkg}/.lake/build")
+    )
+
+
 def _walk_build(build: Path, pkg: str, out: dict[str, str]) -> None:
     """Add every compared file below one package's build directory to `out`."""
-    for dirpath, dirnames, filenames in os.walk(build):
+    for dirpath, dirnames, filenames in os.walk(
+        build, onerror=lambda exc: _refuse_unlistable(pkg, exc)
+    ):
         here = Path(dirpath)
         if here == build and "bin" in dirnames:
             dirnames.remove("bin")
         for name in sorted(dirnames) + sorted(filenames):
             full = here / name
             rel = full.relative_to(build).as_posix()
-            try:
-                name.encode("utf-8")
-            except UnicodeEncodeError:
-                raise BuildError(
-                    f"{pkg}/{rel!r}: file name is not valid UTF-8"
-                ) from None
+            _check_utf8(name, f"{pkg}/{rel}")
             mode = os.lstat(full).st_mode
             if stat.S_ISLNK(mode) or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
                 raise BuildError(f"{pkg}/{rel}: not a regular file or directory")
@@ -74,7 +105,7 @@ def _walk_build(build: Path, pkg: str, out: dict[str, str]) -> None:
 
 
 def compared_set(packages_root: Path) -> dict[str, str]:
-    """Map `<pkg>/<path under .lake/build>` to its sha256 for every compared file (R4)."""
+    """Map `<pkg>/<path under .lake/build>` to its sha256 for every compared file (R6)."""
     out: dict[str, str] = {}
     for pkg in sorted(packages_with_build(packages_root)):
         _walk_build(packages_root / pkg / _BUILD, pkg, out)
@@ -82,12 +113,14 @@ def compared_set(packages_root: Path) -> dict[str, str]:
 
 
 def packages_with_build(packages_root: Path) -> set[str]:
-    """Names of the packages that have a `.lake/build` directory."""
-    if not packages_root.is_dir():
+    """Names of the packages that have a `.lake/build`; a link or non-directory on the way is refused."""
+    if not _require_dir(packages_root, str(packages_root)):
         return set()
-    return {
-        entry.name for entry in packages_root.iterdir() if (entry / _BUILD).is_dir()
-    }
+    try:
+        names = [entry.name for entry in os.scandir(packages_root)]
+    except OSError as exc:
+        raise BuildError(f"{packages_root}: cannot list: {exc.strerror}") from exc
+    return {name for name in sorted(names) if _has_build(packages_root, name)}
 
 
 def compare(
@@ -116,11 +149,11 @@ def compare(
 def select_toolchain(
     tools: Path, toolchain: str, cache_root: Path, elan_root: Path
 ) -> Toolchain:
-    """Pick the Lean that builds: the verified source tree at stage 2, elan's release at stage 1 (R1)."""
+    """Pick the Lean that builds: the verified source tree at stage 2, elan's release at stage 1 (R4)."""
     try:
         pins = audit_toolchain.load_source_pins(tools, toolchain)
     except audit_toolchain.ToolchainError as err:
-        raise BuildError(f"{toolchain}: {err}") from err
+        raise BuildError(str(err)) from err
     if pins.stage != 2:
         bin_dir = (
             elan_root / "toolchains" / audit_toolchain.elan_name(toolchain) / "bin"
@@ -163,7 +196,7 @@ def manifest_bytes(
     packages: list[tuple[str, str]],
     files: dict[str, str],
 ) -> bytes:
-    """Canonical bytes of a build's manifest (R6): equal inputs give equal bytes."""
+    """Canonical bytes of a build's manifest (R10): equal inputs give equal bytes."""
     doc: dict[str, object] = {
         "rev": rev,
         "toolchain": toolchain,

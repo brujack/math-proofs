@@ -417,10 +417,13 @@ def write_root(
 def git_env(base: Mapping[str, str]) -> dict[str, str]:
     """Environment for the builder's git calls (R5): no `GIT_*` variable survives, since
     `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` and `GIT_CONFIG_PARAMETERS` can rewrite URLs;
-    user and system config are then pointed at /dev/null."""
+    user and system config are then pointed at /dev/null. Credential prompts are off
+    (`GIT_TERMINAL_PROMPT=0`, no `SSH_ASKPASS`), so a git call fails instead of hanging."""
     env = {k: v for k, v in base.items() if not k.startswith("GIT_")}
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.pop("SSH_ASKPASS", None)
     return env
 
 
@@ -641,10 +644,6 @@ class _Ctx:
     def cache(self) -> Path:
         return self.scratch / "cache"
 
-    @property
-    def home(self) -> Path:
-        return self.scratch / "home"
-
 
 def module_of_key(key: str) -> str | None:
     """The module a compared key belongs to: `<pkg>/lib/lean/A/B/C.<ext>` and `<pkg>/ir/A/B/C.c` give `A.B.C`."""
@@ -740,16 +739,23 @@ def _sandbox(
     tree: Path,
     cmd: Sequence[str],
     log: Path,
+    label: str,
     extra_env: Mapping[str, str] | None = None,
 ) -> int:
-    argv = bwrap_argv(step, ctx.tc, tree, ctx.home, cmd, ci=ctx.ci, extra_env=extra_env)
+    """Run one sandboxed step with its own fresh, empty home `scratch/home-<label>`."""
+    home = ctx.scratch / f"home-{label}"
+    home.mkdir()
+    try:
+        argv = bwrap_argv(step, ctx.tc, tree, home, cmd, ci=ctx.ci, extra_env=extra_env)
+    except ValueError as exc:
+        raise UsageError(str(exc)) from exc
     return ctx.runner.run(argv, env=ctx.env, log=log)
 
 
 def _build_step(ctx: _Ctx) -> Path:
     log = ctx.scratch / "build.log"
     rc = _sandbox(
-        ctx, "build", ctx.src, ["lake", "build", "-v", "Mathlib", "cache"], log
+        ctx, "build", ctx.src, ["lake", "build", "-v", "Mathlib", "cache"], log, "build"
     )
     if rc != 0:
         raise _StepFailed(1, f"lake build failed (exit {rc}): {_tail(log)}")
@@ -761,31 +767,68 @@ def _ignore_build(directory: str, names: list[str]) -> list[str]:
 
 
 def _fetch_cache(ctx: _Ctx) -> None:
-    shutil.copytree(
-        ctx.src, ctx.cache, symlinks=True, ignore=_ignore_build, dirs_exist_ok=True
-    )
+    try:
+        shutil.copytree(
+            ctx.src, ctx.cache, symlinks=True, ignore=_ignore_build, dirs_exist_ok=True
+        )
+    except OSError as exc:
+        raise _StepFailed(3, f"cannot copy the sources for the cache: {exc}") from exc
     log = ctx.scratch / "cache.log"
-    rc = _sandbox(ctx, "fetch", ctx.cache, ["lake", "exe", "cache", "get"], log)
+    rc = _sandbox(
+        ctx, "fetch", ctx.cache, ["lake", "exe", "cache", "get"], log, "fetch"
+    )
     if rc != 0:
         raise _StepFailed(3, f"lake exe cache get failed (exit {rc}): {_tail(log)}")
 
 
-def _hash_keys(packages: Path, keys: Iterable[str]) -> dict[str, str | None]:
-    """sha256 of each key's file under `packages`, None where the file does not exist."""
-    out: dict[str, str | None] = {}
-    for key in keys:
-        path = _key_path(packages, key)
-        out[key] = _hash_file(path) if path.is_file() else None
-    return out
+def _open_nofollow(path: Path) -> int:
+    return os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
 
 
-def _snapshot(packages: Path, keys: Iterable[str], dest: Path) -> None:
-    for key in keys:
-        path = _key_path(packages, key)
-        if path.is_file():
-            target = dest / key
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
+def _hash_nofollow(path: Path) -> str:
+    """sha256 of a regular file; a symlink at `path` raises OSError instead of being followed."""
+    digest = hashlib.sha256()
+    with os.fdopen(_open_nofollow(path), "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _copy_nofollow(path: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(_open_nofollow(path), "rb") as source, dest.open("wb") as sink:
+        shutil.copyfileobj(source, sink)
+
+
+def _inspect_key(packages: Path, key: str) -> tuple[bool, str | None]:
+    """(file exists, violation) for one compared key after a retry attempt (R8, same rules as
+    the first build): a symlink or other non-regular entry at the key or on the way is a violation."""
+    pkg, _, rest = key.partition("/")
+    parts = [pkg, *_BUILD.parts, *rest.split("/")]
+    current = packages
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            mode = os.lstat(current).st_mode
+        except FileNotFoundError:
+            return False, None
+        last = index == len(parts) - 1
+        if stat.S_ISLNK(mode):
+            return False, f"{key}: {part} is a symlink"
+        if not (stat.S_ISREG(mode) if last else stat.S_ISDIR(mode)):
+            return False, f"{key}: {part} is not a regular file or directory"
+    return True, None
+
+
+@dataclass
+class _Outcome:
+    """One module's retries: the attempts made, the last hashes of the cache's files and, when
+    it failed outright (lean crashed, files missing, a refused entry), why."""
+
+    attempts: int
+    hashes: dict[str, str | None]
+    matched: bool = False
+    crash: str | None = None
 
 
 def _attempt(ctx: _Ctx, cmd: LeanCommand, keys: list[str], n: int) -> int:
@@ -793,25 +836,62 @@ def _attempt(ctx: _Ctx, cmd: LeanCommand, keys: list[str], n: int) -> int:
     for key in keys:
         _key_path(packages, key).unlink(missing_ok=True)
     log = ctx.scratch / f"retry-{cmd.module}-{n}.log"
-    return _sandbox(ctx, "retry", ctx.src, cmd.argv, log, {"LEAN_PATH": cmd.lean_path})
+    label = f"retry-{cmd.module}-{n}"
+    return _sandbox(
+        ctx, "retry", ctx.src, cmd.argv, log, label, {"LEAN_PATH": cmd.lean_path}
+    )
+
+
+def _crash_reason(module: str, rc: int, missing: list[str]) -> str | None:
+    parts = []
+    if rc != 0:
+        parts.append(f"lean exit {rc}")
+    if missing:
+        parts.append("did not write: " + ", ".join(missing))
+    return f"module {module}: " + "; ".join(parts) if parts else None
+
+
+def _check_attempt(
+    packages: Path, cmd: LeanCommand, keys: list[str], wanted: list[str], rc: int
+) -> tuple[dict[str, str | None], str | None]:
+    """After an attempt: hashes of the cache's files and the crash reason, if any (R8)."""
+    present: set[str] = set()
+    for key in keys:
+        exists, violation = _inspect_key(packages, key)
+        if violation is not None:
+            return {}, f"module {cmd.module}: refused, {violation}"
+        if exists:
+            present.add(key)
+    hashes = {
+        key: _hash_nofollow(_key_path(packages, key)) if key in present else None
+        for key in wanted
+    }
+    missing = [key for key in wanted if hashes[key] is None]
+    return hashes, _crash_reason(cmd.module, rc, missing)
 
 
 def _retry_module(
     ctx: _Ctx, cmd: LeanCommand, keys: list[str], cache: dict[str, str]
-) -> tuple[int | None, dict[str, str | None]]:
-    """Up to MAX_ATTEMPTS rebuilds of one module; (attempt number that matched, or None, last hashes)."""
+) -> _Outcome:
+    """Up to MAX_ATTEMPTS rebuilds of one module; a crashed attempt fails the module at once."""
     packages = ctx.src / ".lake" / "packages"
     snapshots = ctx.scratch / "attempts" / cmd.module
     wanted = [key for key in keys if key in cache]
-    hashes: dict[str, str | None] = {}
+    outcome = _Outcome(attempts=0, hashes={})
     for n in range(1, MAX_ATTEMPTS + 1):
         rc = _attempt(ctx, cmd, keys, n)
-        _snapshot(packages, keys, snapshots / str(n))
-        hashes = _hash_keys(packages, wanted)
-        if rc == 0 and all(hashes[key] == cache[key] for key in wanted):
+        hashes, crash = _check_attempt(packages, cmd, keys, wanted, rc)
+        for key in keys:
+            if _inspect_key(packages, key) == (True, None):
+                _copy_nofollow(_key_path(packages, key), snapshots / str(n) / key)
+        outcome = _Outcome(attempts=n, hashes=hashes, crash=crash)
+        if crash is not None:
+            return outcome
+        if all(hashes[key] == cache[key] for key in wanted):
             shutil.rmtree(snapshots)
-            return n, hashes
-    return None, hashes
+            outcome.matched = True
+            return outcome
+    return outcome
 
 
 def _differing_commands(
@@ -841,7 +921,7 @@ def _differing_commands(
 class _Retried:
     kept: dict[str, str]
     attempts: dict[str, int]
-    failed: dict[str, dict[str, str | None]]
+    failed: dict[str, _Outcome]
 
 
 def _retry_all(
@@ -853,13 +933,12 @@ def _retry_all(
     all_keys = _module_keys(first.keys() | cache.keys())
     result = _Retried(kept={}, attempts={}, failed={})
     for cmd in commands:
-        keys = all_keys[cmd.module]
-        matched, hashes = _retry_module(ctx, cmd, keys, cache)
-        if matched is None:
-            result.failed[cmd.module] = hashes
+        outcome = _retry_module(ctx, cmd, all_keys[cmd.module], cache)
+        if not outcome.matched:
+            result.failed[cmd.module] = outcome
             continue
-        result.attempts[cmd.module] = matched
-        result.kept.update({k: h for k, h in hashes.items() if h is not None})
+        result.attempts[cmd.module] = outcome.attempts
+        result.kept.update({k: h for k, h in outcome.hashes.items() if h is not None})
     return result
 
 
@@ -871,19 +950,27 @@ def _save_failed(ctx: _Ctx, retried: _Retried, cache: dict[str, str]) -> Path:
         attempts = ctx.scratch / "attempts" / module
         if attempts.is_dir():
             shutil.copytree(attempts, dest / module, dirs_exist_ok=True)
-        keys = [k for k in cache if module_of_key(k) == module]
-        _snapshot(cache_packages, keys, dest / module / "cache")
+        for key in cache:
+            if module_of_key(key) == module and _inspect_key(cache_packages, key) == (
+                True,
+                None,
+            ):
+                source = _key_path(cache_packages, key)
+                _copy_nofollow(source, dest / module / "cache" / key)
     return dest
 
 
 def _failure_lines(retried: _Retried, cache: dict[str, str]) -> list[str]:
     lines = []
-    for module, hashes in retried.failed.items():
-        for key, got in hashes.items():
-            if got != cache[key]:
-                lines.append(
-                    f"module {module}: {key}: source sha256 {got or 'missing'}, cache sha256 {cache[key]}"
-                )
+    for module, outcome in retried.failed.items():
+        if outcome.crash is not None:
+            lines.append(outcome.crash)
+            continue
+        lines.extend(
+            f"module {module}: {key}: source sha256 {got or 'missing'}, cache sha256 {cache[key]}"
+            for key, got in outcome.hashes.items()
+            if got != cache[key]
+        )
     return lines
 
 
@@ -908,7 +995,7 @@ def _compare_and_retry(
         names = ", ".join(retried.failed)
         raise _StepFailed(
             1,
-            f"still differing after {MAX_ATTEMPTS} attempts: {names}\n"
+            f"modules failed or still differing after {MAX_ATTEMPTS} attempts: {names}\n"
             + "\n".join(lines)
             + f"\noutputs kept in {dest}",
         )
@@ -926,12 +1013,6 @@ def _machine(cpuinfo: Path = Path("/proc/cpuinfo")) -> dict[str, str]:
     return {"platform": platform.platform(), "cpu": cpu}
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
-
-
 def _publish(
     ctx: _Ctx,
     packages: list[Package],
@@ -947,13 +1028,22 @@ def _publish(
         "retried": retried.attempts,
         "timings": ctx.timings,
     }
+    build_bytes = (json.dumps(build, sort_keys=True, indent=2) + "\n").encode()
     dest = ctx.root / ctx.rev
     dest.mkdir(parents=True, exist_ok=True)
-    _write_atomic(dest / "MANIFEST.json", manifest)
-    _write_atomic(
-        dest / "BUILD.json",
-        (json.dumps(build, sort_keys=True, indent=2) + "\n").encode(),
-    )
+    targets = [(dest / "MANIFEST.json", manifest), (dest / "BUILD.json", build_bytes)]
+    temps = [path.with_name(path.name + ".tmp") for path, _ in targets]
+    written: list[Path] = []
+    try:
+        for tmp, (_, data) in zip(temps, targets, strict=True):
+            tmp.write_bytes(data)
+            written.append(tmp)
+    except OSError:
+        for tmp in written:
+            tmp.unlink(missing_ok=True)
+        raise
+    for tmp, (path, _) in zip(temps, targets, strict=True):
+        os.replace(tmp, path)
     entry = {
         ctx.rev: {
             "toolchain": ctx.toolchain,
@@ -980,11 +1070,14 @@ def _execute(ctx: _Ctx) -> None:
         retried = _compare_and_retry(ctx, log, first, cache, with_build)
     if ctx.ci:
         _publish(ctx, packages, first, retried)
-    else:
-        print("control run: CI unset, nothing published", file=ctx.out)
+
+
+_FAMILY = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
 def _read_audit(repo: Path, family: str) -> tuple[str, str]:
+    if not _FAMILY.fullmatch(family):
+        raise UsageError(f"family {family!r} must match ^[a-z0-9][a-z0-9-]*$")
     path = repo / "audits" / family / "audit.json"
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1036,7 +1129,24 @@ def build(
     Returns 0 on success, 2 for a usage, lock or toolchain problem, 3 for a failed fetch and
     1 for a failed build, comparison or retry. Messages go to `err`.
     """
-    err = err if err is not None else sys.stderr
+    sink: TextIO = err if err is not None else sys.stderr
+    try:
+        return _build(family, repo, cache_root, elan_root, runner, ci, out, sink)
+    finally:
+        if not ci:
+            print("control run: CI unset, nothing published", file=out)
+
+
+def _build(
+    family: str,
+    repo: Path,
+    cache_root: Path,
+    elan_root: Path,
+    runner: Runner,
+    ci: bool,
+    out: TextIO,
+    err: TextIO,
+) -> int:
     try:
         rev, toolchain = _read_audit(repo, family)
         try:
@@ -1048,7 +1158,7 @@ def build(
         root = cache_root / "audit-tools" / "mathlib-src"
         with _locked(root):
             scratch = root / f"{_SCRATCH_PREFIX}{os.getpid()}"
-            for sub in ("src", "cache", "home"):
+            for sub in ("src", "cache"):
                 (scratch / sub).mkdir(parents=True)
             ctx = _Ctx(
                 rev, toolchain, tc, runner, ci, out, root, scratch, git_env(os.environ)
@@ -1063,7 +1173,7 @@ def build(
     except _StepFailed as exc:
         print(f"audit_mathlib: {exc}", file=err)
         return exc.code
-    except BuildError as exc:
+    except (BuildError, OSError) as exc:
         print(f"audit_mathlib: {exc}", file=err)
         return 1
     return 0

@@ -211,6 +211,7 @@ audit-release-digest:
 audit-mathlib: export FAMILY := $(FAMILY)
 audit-mathlib:
 	@[[ -n "$$FAMILY" ]] || { printf 'make audit-mathlib: FAMILY=<family> is required\n' >&2; exit 2; }; \
+	[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit-mathlib: FAMILY must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 2; }; \
 	$(NOGIT) python3 scripts/audit_mathlib.py --family "$$FAMILY"
 
 audit-record:

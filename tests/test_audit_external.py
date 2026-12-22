@@ -26,7 +26,7 @@ import types
 import unittest
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 from unittest import mock
 
 import tomllib
@@ -4413,6 +4413,21 @@ class C18Tests(unittest.TestCase):
         for text in (result.reason, result.detail):
             for root in (self.tmp, self.run_dir, self.cache, self.repo):
                 self.assertNotIn(str(root), text)
+
+    def scrub(self, text: str) -> str:
+        ctx = types.SimpleNamespace(
+            run_dir=self.run_dir, cache_root=self.cache, repo_root=self.repo
+        )
+        return audit_external._c18_scrub(text, cast(Any, ctx))
+
+    def test_scrub_replaces_a_root_only_up_to_a_path_boundary(self) -> None:
+        self.assertEqual(self.scrub(f"{self.run_dir}/x: bad"), "<run>/x: bad")
+        for sibling in (f"{self.run_dir}2/x", f"{self.repo}-old/y"):
+            self.assertEqual(self.scrub(sibling), sibling)
+
+    def test_scrub_maps_home(self) -> None:
+        home = Path.home()
+        self.assertEqual(self.scrub(f"{home}/.elan/bin"), "~/.elan/bin")
 
     def test_a_missing_manifest_names_no_host_path(self) -> None:
         self.manifest.unlink()

@@ -2447,21 +2447,12 @@ def _c18_rules(ctx: Ctx) -> tuple[int, str]:
 
 
 def _c18_scrub(text: str, ctx: Ctx) -> str:
-    """The text with host roots removed: C18 text is published, so it names no host path.
+    """The text through `_path_pairs`: C18 text is published, so it names no host path.
 
-    A path under the run becomes relative to it (`pristine/.lake/...`); the cache and repo roots
-    become `<cache>` and `<repo>`.
+    The run, cache and repo roots become `<run>`, `<cache>` and `<repo>`, and home becomes `~`,
+    each as given and resolved and only up to a path boundary, as results.json is scrubbed.
     """
-    roots = (
-        (ctx.run_dir, ""),
-        (ctx.cache_root, "<cache>"),
-        (ctx.repo_root, "<repo>"),
-    )
-    for root, label in sorted(roots, key=lambda item: -len(str(item[0]))):
-        text = text.replace(f"{root}/", f"{label}/" if label else "").replace(
-            str(root), label or "."
-        )
-    return text
+    return _scrub(text, _path_pairs(ctx))
 
 
 def check_c18(ctx: Ctx) -> CheckResult:
@@ -4479,7 +4470,7 @@ MATHLIB_REL = "scripts/audit_mathlib.py"
 
 
 def plan_checks(requested: set[str] | None) -> list[str]:
-    """The checks to run, in order: S0, C1, C14, C2 to C4 and C18 always, then what each requested one needs."""
+    """The checks to run, in order: S0, C1, C14, C2, C18, C3 and C4 always, then what each requested one needs."""
     if requested is None:
         return list(CHECKS)
     unknown = sorted(requested - set(CHECKS))

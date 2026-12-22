@@ -506,6 +506,7 @@ class HostCase(unittest.TestCase):
         self.tools = self.audits / "tools.json"
         self.cache = self.tmp / "cache"
         self.cache.mkdir()
+        self.elan = self.tmp / "elan"
         self.fake = self.tmp / "fake"
         (self.fake / "remote").mkdir(parents=True)
         git = self.fake / "git"
@@ -543,13 +544,13 @@ class HostCase(unittest.TestCase):
         self.write_tools(tools_doc(tc))
         self.tags_ok()
         return toolchain.preflight(
-            tc, self.tools, self.cache, audit_external.toolchain_git
+            tc, self.tools, self.cache, audit_external.toolchain_git, self.elan
         )
 
     def refused(self, tc: str, message: str) -> None:
         with self.assertRaises(toolchain.ToolchainError) as ctx:
             toolchain.preflight(
-                tc, self.tools, self.cache, audit_external.toolchain_git
+                tc, self.tools, self.cache, audit_external.toolchain_git, self.elan
             )
         self.assertIn(message, str(ctx.exception))
 
@@ -996,7 +997,9 @@ class PreflightTests(HostCase):
             "cadical", f"{'7' * 40}\trefs/tags/v1\n{CADICAL_SHA}\trefs/tags/v1^{{}}\n"
         )
         self.remote("mimalloc", f"{MIMALLOC_SHA}\trefs/tags/v2\n")
-        toolchain.preflight(V434, self.tools, self.cache, audit_external.toolchain_git)
+        toolchain.preflight(
+            V434, self.tools, self.cache, audit_external.toolchain_git, self.elan
+        )
 
     def test_missing_tag_refused(self) -> None:
         self.write_tools(tools_doc(V434))
@@ -2423,6 +2426,174 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(
             sorted(p.name for p in self.final.parent.iterdir()), ["tc", "tc.new"]
         )
+
+
+def expected_digest(files: dict[str, bytes]) -> str:
+    """The release digest by Design 2's serialization, computed here and not by the code under test."""
+    suffixes = (".olean", ".olean.private", ".olean.server", ".ilean", ".ir", ".sig")
+    lines = [
+        f"{hashlib.sha256(data).hexdigest()}  {rel}\n"
+        for rel, data in sorted(files.items(), key=lambda item: item[0].encode("utf-8"))
+        if rel.endswith(suffixes)
+    ]
+    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+
+
+def write_release(elan: Path, tc: str, files: dict[str, bytes]) -> Path:
+    lib = elan / "toolchains" / toolchain.elan_name(tc) / "lib" / "lean"
+    for rel, data in files.items():
+        (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+        (lib / rel).write_bytes(data)
+    return lib
+
+
+RELEASE_FILES = {
+    "Init.ir": b"ir",
+    "Init/X.olean": b"x",
+    "Init/Y.olean.private": b"y",
+    "Lean.ilean": b"i",
+    "Std.sig": b"s",
+    "libleanshared.so": b"native",
+    "libInit.a": b"archive",
+}
+
+
+class ReleaseListingTests(HostCase):
+    def stage2_doc(self, digest: str, allow: list[str]) -> dict[str, Any]:
+        doc = tools_doc(V436)
+        src = doc[V436]["source"]
+        src["stage"] = 2
+        src["release_lib_sha256"] = digest
+        src["parity_allow"] = allow
+        return doc
+
+    def stage2_refusal(self, doc: dict[str, Any]) -> str:
+        self.write_tools(doc)
+        self.tags_ok()
+        with (
+            mock.patch.object(audit_external, "toolchain_clone") as clone,
+            self.assertRaises(toolchain.ToolchainError) as ctx,
+        ):
+            toolchain.preflight(
+                V436, self.tools, self.cache, audit_external.toolchain_git, self.elan
+            )
+        clone.assert_not_called()
+        # the network tag check comes after the release checks, so a refusal costs seconds
+        self.assertEqual(self.git_calls(), [])
+        return str(ctx.exception)
+
+    def test_release_lib_path(self) -> None:
+        self.assertEqual(
+            toolchain.release_lib(Path("/e"), V436),
+            Path("/e/toolchains/leanprover--lean4---v4.36.0/lib/lean"),
+        )
+
+    def test_listing_is_the_artifact_files_in_utf8_byte_order(self) -> None:
+        lib = write_release(self.elan, V436, RELEASE_FILES)
+        (lib / "link.olean").symlink_to(lib / "Init.ir")
+        listing = toolchain.release_listing(lib)
+        self.assertEqual(
+            [rel for rel, _ in listing],
+            [
+                "Init.ir",
+                "Init/X.olean",
+                "Init/Y.olean.private",
+                "Lean.ilean",
+                "Std.sig",
+            ],
+        )
+        self.assertEqual(listing[0], ("Init.ir", hashlib.sha256(b"ir").hexdigest()))
+
+    def test_init_ir_sorts_before_init_slash_x(self) -> None:
+        # '.' is 0x2e and '/' is 0x2f; a walk that sorts each directory puts Init/ first
+        lib = write_release(self.elan, V436, {"Init/X.olean": b"x", "Init.ir": b"ir"})
+        self.assertEqual(
+            [rel for rel, _ in toolchain.release_listing(lib)],
+            ["Init.ir", "Init/X.olean"],
+        )
+
+    def test_path_order_wins_where_hash_order_disagrees(self) -> None:
+        by_hash = sorted(
+            (hashlib.sha256(bytes([n])).hexdigest(), bytes([n])) for n in range(8)
+        )
+        high, low = by_hash[-1][1], by_hash[0][1]
+        files = {"a.olean": high, "b.olean": low}
+        self.assertGreater(
+            hashlib.sha256(files["a.olean"]).hexdigest(),
+            hashlib.sha256(files["b.olean"]).hexdigest(),
+        )
+        lib = write_release(self.elan, V436, files)
+        listing = toolchain.release_listing(lib)
+        self.assertEqual([rel for rel, _ in listing], ["a.olean", "b.olean"])
+        self.assertEqual(toolchain.listing_digest(listing), expected_digest(files))
+
+    def test_digest_matches_the_independent_serialization(self) -> None:
+        lib = write_release(self.elan, V436, RELEASE_FILES)
+        self.assertEqual(
+            toolchain.listing_digest(toolchain.release_listing(lib)),
+            expected_digest(RELEASE_FILES),
+        )
+
+    def test_digest_of_an_empty_listing_is_the_hash_of_nothing(self) -> None:
+        self.assertEqual(toolchain.listing_digest([]), hashlib.sha256(b"").hexdigest())
+
+    def test_missing_release_is_refused_with_the_remedy(self) -> None:
+        message = self.stage2_refusal(self.stage2_doc("0" * 64, ["Leanc.olean"]))
+        lib = toolchain.release_lib(self.elan, V436)
+        self.assertEqual(
+            message,
+            f"audit-toolchain: {V436}: release parity: no release toolchain at {lib}; "
+            f"install it with: elan toolchain install {V436}",
+        )
+
+    def test_digest_mismatch_is_refused(self) -> None:
+        write_release(self.elan, V436, {**RELEASE_FILES, "Leanc.olean": b"c"})
+        want = "0" * 64
+        got = expected_digest({**RELEASE_FILES, "Leanc.olean": b"c"})
+        message = self.stage2_refusal(self.stage2_doc(want, ["Leanc.olean"]))
+        self.assertEqual(
+            message,
+            f"audit-toolchain: {V436}: release parity: release lib/lean digest {got} "
+            f"does not match the pinned {want}",
+        )
+
+    def test_parity_allow_path_absent_from_the_release_is_refused(self) -> None:
+        files = {**RELEASE_FILES, "Leanc.olean": b"c"}
+        write_release(self.elan, V436, files)
+        message = self.stage2_refusal(
+            self.stage2_doc(expected_digest(files), ["Leanc.olean", "Nope.olean"])
+        )
+        self.assertEqual(
+            message,
+            f"audit-toolchain: {V436}: release parity: parity_allow path Nope.olean "
+            "is not in the release lib/lean",
+        )
+
+    def test_a_matching_release_passes_preflight(self) -> None:
+        files = {**RELEASE_FILES, "Leanc.olean": b"c"}
+        write_release(self.elan, V436, files)
+        write_v433_tree(
+            toolchain.tree_dir(self.cache, V433), {"prefix/bin/lean": b"lean"}
+        )
+        self.write_tools(self.stage2_doc(expected_digest(files), ["Leanc.olean"]))
+        self.tags_ok()
+        plan = toolchain.preflight(
+            V436, self.tools, self.cache, audit_external.toolchain_git, self.elan
+        )
+        self.assertEqual(plan.source.stage, 2)
+
+    def test_stage_one_skips_the_release_checks(self) -> None:
+        # no release exists under self.elan
+        self.assertEqual(self.plan(V434).source.stage, 1)
+
+    def test_an_unreadable_release_file_is_refused_not_skipped(self) -> None:
+        lib = write_release(self.elan, V436, RELEASE_FILES)
+        (lib / "Init.ir").chmod(0)
+        self.addCleanup((lib / "Init.ir").chmod, 0o644)
+        if os.access(lib / "Init.ir", os.R_OK):
+            self.skipTest("running as a user that reads mode 0 files")
+        with self.assertRaises(toolchain.ToolchainError):
+            toolchain.release_listing(lib)
 
 
 if __name__ == "__main__":

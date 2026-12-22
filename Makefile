@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune audit-toolchain
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune audit-toolchain audit-release-digest
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -198,6 +198,13 @@ audit-toolchain:
 		jobs_args=(); \
 	fi; \
 	$(NOGIT) python3 scripts/audit_toolchain_cli.py build --toolchain "$$TOOLCHAIN" "$${jobs_args[@]}"
+
+# Prints `<count> <digest>` of a release toolchain's lib/lean: the form of a stage-2 pin.
+audit-release-digest: export TOOLCHAIN := $(TOOLCHAIN)
+audit-release-digest:
+	@[[ -n "$$TOOLCHAIN" ]] || { printf 'make audit-release-digest: TOOLCHAIN=leanprover/lean4:vX.Y.Z is required\n' >&2; exit 2; }; \
+	[[ "$$TOOLCHAIN" =~ ^leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+$$ ]] || { printf 'make audit-release-digest: TOOLCHAIN must match ^leanprover/lean4:v[0-9]+\\.[0-9]+\\.[0-9]+$$\n' >&2; exit 2; }; \
+	$(NOGIT) python3 scripts/audit_toolchain_cli.py release-digest --toolchain "$$TOOLCHAIN"
 
 audit-record:
 	@[[ -n "$$RUN" ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }; \

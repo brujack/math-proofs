@@ -29,6 +29,7 @@ audit_external = importlib.import_module("audit_external")
 
 REAL_DOCKER_INFO = cli.docker_info
 V434 = "leanprover/lean4:v4.34.1"
+V436 = "leanprover/lean4:v4.36.0"
 EPOCH = 1700000000
 LEAN_COMMIT = "5045d0056413266e57c625dcd7c365b10e377c52"
 FAKE_DOCKER = """#!/usr/bin/env python3
@@ -135,8 +136,9 @@ class CliCase(unittest.TestCase):
             mocked = mock.patch.object(audit_external, name, fake)
             mocked.start()
             self.addCleanup(mocked.stop)
+        self.elan = self.tmp / "elan"
         self.plan = toolchain.preflight(
-            V434, self.tools, self.cache, audit_external.toolchain_git
+            V434, self.tools, self.cache, audit_external.toolchain_git, self.elan
         )
         self.set_facts(self.good_facts())
         self.git_calls.clear()
@@ -662,6 +664,74 @@ class SetupErrorTests(CliCase):
         ):
             cli.main([])
         self.assertEqual(ctx.exception.code, 2)
+
+
+RELEASE_FILES = {
+    "Init.ir": b"ir",
+    "Init/X.olean": b"x",
+    "Lean.ilean": b"i",
+    "libleanshared.so": b"native",
+}
+
+
+def write_release(elan: Path, tc: str, files: dict[str, bytes]) -> None:
+    lib = elan / "toolchains" / toolchain.elan_name(tc) / "lib" / "lean"
+    for rel, data in files.items():
+        (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+        (lib / rel).write_bytes(data)
+
+
+def expected_digest(lines: list[tuple[str, bytes]]) -> str:
+    """Design 2's serialization, built here: sorted by path bytes, each line ends in a newline."""
+    text = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {rel}\n"
+        for rel, data in sorted(lines, key=lambda item: item[0].encode("utf-8"))
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class ReleaseDigestTests(CliCase):
+    def digest(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["release-digest", "--toolchain", V436, "--elan-dir", *extra])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_prints_count_and_the_independently_computed_digest(self) -> None:
+        write_release(self.elan, V436, RELEASE_FILES)
+        want = expected_digest(
+            [(r, d) for r, d in RELEASE_FILES.items() if not r.endswith(".so")]
+        )
+        rc, out, err = self.digest(str(self.elan))
+        self.assertEqual((rc, out, err), (0, f"3 {want}\n", ""))
+
+    def test_init_ir_and_init_slash_x_are_in_byte_order(self) -> None:
+        write_release(self.elan, V436, {"Init/X.olean": b"x", "Init.ir": b"ir"})
+        want = expected_digest([("Init.ir", b"ir"), ("Init/X.olean", b"x")])
+        wrong = expected_digest(
+            [("Init/X.olean", b"x")]
+        )  # only to prove the test can fail
+        self.assertNotEqual(want, wrong)
+        self.assertEqual(self.digest(str(self.elan))[1], f"2 {want}\n")
+
+    def test_a_missing_release_exits_3_with_the_remedy(self) -> None:
+        rc, out, err = self.digest(str(self.elan))
+        lib = toolchain.release_lib(self.elan, V436)
+        self.assertEqual(rc, 3)
+        self.assertEqual(out, "")
+        self.assertEqual(
+            err,
+            f"audit-toolchain: {V436}: release parity: no release toolchain at {lib}; "
+            f"install it with: elan toolchain install {V436}\n",
+        )
+
+    def test_stage_two_build_refuses_a_missing_release_before_any_clone(self) -> None:
+        rc, _out, err = self.build(V436, "--elan-dir", str(self.elan))
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.clones, [])
+        self.assertEqual(self.git_calls, [])
+        self.assertFalse(self.docker_log.exists())
+        self.assertIn("release parity: no release toolchain at", err)
 
 
 if __name__ == "__main__":

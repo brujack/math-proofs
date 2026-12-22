@@ -67,6 +67,10 @@ class ToolchainError(Exception):
     """A pin is missing or malformed, or the build cannot start (the CLI exits 3)."""
 
 
+class ReleaseParityError(ToolchainError):
+    """A release-parity refusal; its text is the whole `audit-toolchain: ...` line."""
+
+
 @dataclass(frozen=True)
 class External:
     url: str
@@ -711,8 +715,80 @@ def _require_v433_tree(cache_root: Path, tools_path: Path) -> tuple[Path, str]:
     return root, checked.manifest_sha256
 
 
+def release_lib(elan_dir: Path, toolchain: str) -> Path:
+    """The release toolchain's `lib/lean` under an elan directory."""
+    return elan_dir / "toolchains" / elan_name(toolchain) / "lib" / "lean"
+
+
+def release_listing(lib: Path) -> list[tuple[str, str]]:
+    """`(path, sha256)` of every artifact file under `lib`, ordered by path as UTF-8 bytes (R4).
+
+    The whole tree is collected and then sorted once: a walk that sorts each directory's
+    entries puts `Init/X.olean` before `Init.ir`, which byte order does not. Symlinks are
+    not followed or listed, as with `find -type f`.
+    """
+
+    def refuse(exc: OSError) -> None:
+        raise ToolchainError(f"cannot list {lib}: {exc}") from exc
+
+    found: list[tuple[str, str]] = []
+    for here, _dirs, names in os.walk(lib, onerror=refuse):
+        for name in names:
+            path = Path(here, name)
+            if not name.endswith(ARTIFACT_SUFFIXES) or path.is_symlink():
+                continue
+            try:
+                digest = hash_regular(path)
+            except OSError as exc:
+                raise ToolchainError(f"cannot read {path}: {exc}") from exc
+            found.append((path.relative_to(lib).as_posix(), digest))
+    found.sort(key=lambda item: item[0].encode("utf-8"))
+    return found
+
+
+def listing_digest(listing: list[tuple[str, str]]) -> str:
+    """SHA-256 of the listing's `"<sha256>  <path>\\n"` lines (R4)."""
+    text = "".join(f"{digest}  {rel}\n" for rel, digest in listing)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def load_release_listing(elan_dir: Path, toolchain: str) -> list[tuple[str, str]]:
+    """The release's listing, refused with the remedy when the release is not installed."""
+    lib = release_lib(elan_dir, toolchain)
+    if not lib.is_dir():
+        raise ReleaseParityError(
+            f"audit-toolchain: {toolchain}: release parity: no release toolchain at "
+            f"{lib}; install it with: elan toolchain install {toolchain}"
+        )
+    return release_listing(lib)
+
+
+def _check_release(toolchain: str, pins: SourcePins, elan_dir: Path) -> None:
+    """A stage-2 toolchain's release must be installed, match its pin and hold every allowed path."""
+    if pins.stage != 2 or pins.release_lib_sha256 is None or pins.parity_allow is None:
+        return
+    listing = load_release_listing(elan_dir, toolchain)
+    got = listing_digest(listing)
+    if got != pins.release_lib_sha256:
+        raise ReleaseParityError(
+            f"audit-toolchain: {toolchain}: release parity: release lib/lean digest "
+            f"{got} does not match the pinned {pins.release_lib_sha256}"
+        )
+    present = {rel for rel, _ in listing}
+    for rel in pins.parity_allow:
+        if rel not in present:
+            raise ReleaseParityError(
+                f"audit-toolchain: {toolchain}: release parity: parity_allow path "
+                f"{rel} is not in the release lib/lean"
+            )
+
+
 def preflight(
-    toolchain: str, tools_path: Path, cache_root: Path, runner: Runner
+    toolchain: str,
+    tools_path: Path,
+    cache_root: Path,
+    runner: Runner,
+    elan_dir: Path,
 ) -> Plan:
     """Refuse everything refusable before the first clone (R3), in the binding order.
 
@@ -727,6 +803,7 @@ def preflight(
     builder = load_builder(tools_path)
     clones = _clones(toolchain, tools_path, pins, builder, version)
     check_clone_urls(clones)
+    _check_release(toolchain, pins, elan_dir)
     _check_tags(pins, runner)
     dockerfile = tools_path.parent / "toolchain" / "Dockerfile"
     _check_dockerfile(dockerfile, builder)

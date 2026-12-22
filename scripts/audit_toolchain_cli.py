@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
@@ -33,6 +33,7 @@ import audit_toolchain
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PREFIX = "prefix"
 DOCKER_INFO_TIMEOUT = 30
+DEFAULT_ELAN_DIR = Path.home() / ".elan"
 
 
 class BuildFailure(Exception):
@@ -45,6 +46,7 @@ class Request:
     cache_root: Path
     tools_path: Path
     jobs: int
+    elan_dir: Path = field(default_factory=lambda: DEFAULT_ELAN_DIR)
 
 
 def docker_info() -> tuple[int, str]:
@@ -220,6 +222,7 @@ def build(request: Request, info: Callable[[], tuple[int, str]] | None = None) -
         request.tools_path,
         request.cache_root,
         audit_external.toolchain_git,
+        request.elan_dir,
     )
     final = audit_toolchain.tree_dir(request.cache_root, request.toolchain)
     work_root = final.parent / "work"
@@ -268,19 +271,43 @@ def _parser() -> argparse.ArgumentParser:
         default=os.cpu_count() or 1,
         help="parallel build jobs (default: the CPU count)",
     )
+    build_cmd.add_argument("--elan-dir", type=Path, default=DEFAULT_ELAN_DIR)
+    digest_cmd = sub.add_parser(
+        "release-digest", help="print the release lib/lean file count and digest"
+    )
+    digest_cmd.add_argument("--toolchain", required=True)
+    digest_cmd.add_argument("--elan-dir", type=Path, default=DEFAULT_ELAN_DIR)
     return parser
+
+
+def _refusal(exc: audit_toolchain.ToolchainError | audit_external.SetupError) -> str:
+    """A release-parity refusal is already a whole line; the others take the module's prefix."""
+    if isinstance(exc, audit_toolchain.ReleaseParityError):
+        return str(exc)
+    return f"audit_toolchain: {exc}"
+
+
+def release_digest(toolchain: str, elan_dir: Path) -> str:
+    """`<count> <digest>` of the release `lib/lean` listing, the form a pin is copied from."""
+    listing = audit_toolchain.load_release_listing(elan_dir, toolchain)
+    return f"{len(listing)} {audit_toolchain.listing_digest(listing)}"
 
 
 def main(argv: Sequence[str]) -> int:
     args = _parser().parse_args(argv)
-    request = Request(args.toolchain, args.cache_root, args.tools, args.jobs)
     try:
+        if args.command == "release-digest":
+            print(release_digest(args.toolchain, args.elan_dir))
+            return 0
+        request = Request(
+            args.toolchain, args.cache_root, args.tools, args.jobs, args.elan_dir
+        )
         digest = build(request)
     except BuildFailure as exc:
         print(f"audit_toolchain: {exc}", file=sys.stderr)
         return 1
     except (audit_toolchain.ToolchainError, audit_external.SetupError) as exc:
-        print(f"audit_toolchain: {exc}", file=sys.stderr)
+        print(_refusal(exc), file=sys.stderr)
         return 3
     print(f"manifest sha256 {digest}")
     return 0

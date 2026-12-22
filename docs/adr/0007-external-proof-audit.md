@@ -60,3 +60,15 @@ Specs: `docs/superpowers/specs/2026-12-19-audit-site-verification-note-design.md
 ## Amendment 2026-12-21: stage-2 source tree checked against the release
 
 The `v4.36.0` source tree is a stage-2 build checked against the shipped release (release parity): its Lean library matches the release in every artifact file except the allowed differences listed in `audits/tools.json` `parity_allow`; the audit site names each source tree's stage.
+
+## Amendment 2026-12-22: C18, Mathlib from source
+
+Spec `docs/superpowers/specs/2026-12-22-mathlib-from-source-design.md` (sections 1, 3, 5, 6, 9); plan `docs/superpowers/plans/2026-12-22-mathlib-from-source.md`.
+
+- **C18 runs after C2 and before C3, and a non-pass stops the run,** like S0, C1 and C2.
+- **What it compares.** Every Mathlib build file in `pristine/` against the manifest of a from-source build of the pinned commit, which `make audit-mathlib` made offline in bwrap with `CI=true` and checked against `lake exe cache get`. C18 reads only `MANIFEST.json`, the pin and `pristine/`; it builds nothing.
+- **The pin** lives in `audits/tools.json` `mathlib`, one entry per rev, reviewed like the toolchain pins.
+- **The toolchain.** The builder uses the verified source tree when the audit's toolchain pin is stage 2, and the release when it is stage 1. In the release case the build and Mathlib's CI share one Lean binary, and the audit site says so.
+- **Limit: the shared `stage0` bootstrap.** The source toolchain and the release both descend from upstream's committed `stage0/`, so a defect carried through it would be shared by both arms.
+- **Limit: overlay rebuilds are unchecked.** Checks that run with the pristine packages as a `--tmp-overlay` can rebuild a Mathlib module in the overlay with bytes C18 never compared. This is a Backlog row.
+- **Verification V1 to V7** are in the spec.

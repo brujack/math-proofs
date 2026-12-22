@@ -26,7 +26,8 @@ scripts/worker_client.py  the worker's client (health, check, prove, selftest)
 scripts/verify_prove_journal.py  checks prove evidence against the worker's journal (spec 2026-12-11-fib-qwen4)
 scripts/install-actionlint.sh  pinned, checksum-verified actionlint install (make lint-workflows)
 audits/                reviewed inputs of external proof audits: <family>/audit.json, Sanity.lean and the targets files; tools.json and patches/; <family>/site.json is the renderer-only text of the audit site's verification note (not an audit input)
-scripts/audit_external.py  the external-proof audit tool (make audit; C15 to C17 re-check with the source-built kernels from `make audit-toolchain`, and report `error` without the audit's source trees: the audited toolchain's and v4.36.0's, one tree when they coincide); scripts/render_audit_site.py renders and publishes the audit site (make audit-site)
+scripts/audit_external.py  the external-proof audit tool (make audit; C15 to C17 re-check with the source-built kernels from `make audit-toolchain`, and report `error` without the audit's source trees: the audited toolchain's and v4.36.0's, one tree when they coincide; C18 checks pristine's Mathlib build files against the `make audit-mathlib` manifest); scripts/render_audit_site.py renders and publishes the audit site (make audit-site)
+scripts/audit_mathlib.py  the Mathlib-from-source builder (make audit-mathlib; standard library plus audit_toolchain only); publishes MANIFEST.json and BUILD.json under ~/.cache/math-proofs/audit-tools/mathlib-src/<rev>/
 scripts/audit_sources.py  C14's pure statement-source rules (block cut, comparison, source validation), stdlib only
 scripts/audit_toolchain.py  the source-toolchain builder's pins, manifest and tree check (stdlib, no first-party import); scripts/audit_toolchain_cli.py runs the build (make audit-toolchain), the only caller of docker; scripts/audit_toolchain_inner.py runs inside the container; audits/toolchain/Dockerfile is the pinned image
 scripts/templates/     project.yml, the per-project workflow template
@@ -65,6 +66,8 @@ make audit-prune     # keep the newest three run directories per family
 make audit-toolchain # build Lean and the C12 kernels from pinned source in Docker (linux/amd64 only): TOOLCHAIN=<toolchain> [BUILD_JOBS=n]; v4.33.0 before v4.36.0; v4.36.0 builds stage 2 and is checked against the release; trees under ~/.cache/math-proofs/audit-tools/lean-src/, byte-identical on AMD and Intel hosts (spec 2026-12-20 V1, V8; each source toolchain carries audits/patches/lean4-readdir-sorted.patch; SOURCE_DATE_EPOCH is the pinned Lean commit time)
 make audit-release-digest # print `<count> <digest>` of the installed release's lib/lean listing: TOOLCHAIN=<toolchain>
                      # parity: `python3 scripts/audit_toolchain_cli.py parity --toolchain <t> --tree <dir>` compares an existing stage-2 tree with the release, builds nothing
+make audit-mathlib # build Mathlib from pinned source offline in bwrap with CI=true, compare it with `lake exe cache get`, print the audits/tools.json `mathlib` entry: FAMILY=<family>; uses the stage-2 source toolchain tree when the pin is stage 2, the release otherwise
+                     # debug: `python3 scripts/audit_mathlib.py --family <f> --control-ci-unset` builds without CI=true
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs (.NOTPARALLEL)
 ```
 

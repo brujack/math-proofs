@@ -4544,7 +4544,7 @@ class SourceStageTrustTests(unittest.TestCase):
 
     def test_mixed_run_shows_both_sentences(self) -> None:
         text = site._source_trust(staged_tools(v434=1, v436=2))
-        self.assertIn(site._prose(site.SOURCE_TRUST), text)
+        self.assertIn(site._prose(site.SOURCE_TRUST_STAGED), text)
         self.assertIn(STAGE1_SENTENCE, text)
         self.assertIn(STAGE2_SENTENCE, text)
         self.assertLess(text.index(STAGE1_SENTENCE), text.index(STAGE2_SENTENCE))
@@ -4575,3 +4575,60 @@ class SourceStageTrustTests(unittest.TestCase):
     def test_backticks_in_a_path_are_not_turned_into_code(self) -> None:
         tools = {V436: {"source": {"stage": 2, "parity_allow": ["a`b`c"]}}}
         self.assertNotIn("<code>b</code>", site._source_trust(tools))
+
+
+class StageNeutralLeadTests(unittest.TestCase):
+    """A run with a stage-2 tree never claims, in its lead, that every tree is stage 1."""
+
+    BANNED = (
+        "stage-1 build of the pinned commit",
+        "not a reproduction of the shipped stage-2 binaries",
+    )
+    PATCH: ClassVar[dict[str, str]] = {
+        "path": "audits/patches/lean4-readdir-sorted.patch"
+    }
+
+    def tools(self, stages: dict[str, int], patched: bool) -> dict[str, Any]:
+        return {
+            key: {
+                "source": {
+                    "stage": stage,
+                    **({"parity_allow": ["Leanc.olean"]} if stage == 2 else {}),
+                    **({"lean_patch": self.PATCH} if patched else {}),
+                }
+            }
+            for key, stage in stages.items()
+        }
+
+    def test_stage_2_runs_drop_the_stage_1_claims(self) -> None:
+        for stages in ({V434: 1, V436: 2}, {V436: 2}):
+            for patched in (False, True):
+                with self.subTest(stages=list(stages), patched=patched):
+                    text = site._source_trust(self.tools(stages, patched))
+                    lead = text.split("</p><p>")[0]
+                    for banned in self.BANNED:
+                        self.assertNotIn(banned, lead)
+                    self.assertIn("independent", lead)
+                    self.assertIn("Trusted:", lead)
+
+    def test_unpatched_lead_text(self) -> None:
+        text = site._source_trust(self.tools({V436: 2}, False))
+        self.assertTrue(
+            text.startswith(
+                "C15 to C17 check independent, unstamped builds of the pinned "
+                "commits, each described below. Trusted: "
+            )
+        )
+
+    def test_patched_lead_text(self) -> None:
+        text = site._source_trust(self.tools({V436: 2}, True))
+        self.assertTrue(
+            text.startswith(
+                "C15 to C17 check independent builds of the pinned commits plus one "
+                "local runtime patch,"
+            )
+        )
+
+    def test_mixed_run_keeps_the_per_tree_stage_1_sentence(self) -> None:
+        text = site._source_trust(self.tools({V434: 1, V436: 2}, True))
+        self.assertIn(STAGE1_SENTENCE, text)

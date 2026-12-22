@@ -107,15 +107,27 @@ SOURCE_TRUST = (
     "the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), "
     "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
 )
+SOURCE_TRUST_STAGED = (
+    "C15 to C17 check independent, unstamped builds of the pinned commits, each "
+    "described below. Trusted: Lean's `stage0/`, "
+    "the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), "
+    "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
+)
 _PATCHED_HEAD = (
     "C15 to C17 check an independent stage-1 build of the pinned commit plus{scope} "
 )
-_PATCHED_TAIL = (
+_PATCHED_HEAD_STAGED = (
+    "C15 to C17 check independent builds of the pinned commits plus{scope} "
+)
+_PATCHED_REPRO = " This is not a reproduction of the shipped stage-2 binaries."
+_PATCHED_TAIL_TIME = (
     " directory listings so Lake's archives do not depend on the filesystem; upstream fixed the "
     "same issue in Lake (leanprover/lean4#17094), which the pinned versions predate, and "
     "Lean's own `libLake.a` is built by the stage0 Lake, so the sort is applied in the "
-    "runtime. Build stamps are fixed to the pinned commit's time. This is not a "
-    "reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, the pinned "
+    "runtime. Build stamps are fixed to the pinned commit's time."
+)
+_PATCHED_TAIL_TRUSTED = (
+    " Trusted: Lean's `stage0/`, the pinned "
     "`leantar` (leangz), `con-leche` and `lean4export` sources, which run with write access "
     "to the source tree and the install prefix, the base "
     "image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), the "
@@ -125,11 +137,23 @@ CORE_EXPORT_SOURCES = (
     "`leantar` (leangz), `con-leche` and `lean4export`",
     "`leantar` (leangz) and `con-leche`",
 )
+_PATCHED_TAIL = _PATCHED_TAIL_TIME + _PATCHED_REPRO + _PATCHED_TAIL_TRUSTED
+_PATCHED_TAIL_STAGED = _PATCHED_TAIL_TIME + _PATCHED_TAIL_TRUSTED
 SOURCE_TRUST_PATCHED = (
     _PATCHED_HEAD + "one local runtime patch, {patches}, which sorts" + _PATCHED_TAIL
 )
 SOURCE_TRUST_PATCHED_MANY = (
     _PATCHED_HEAD + "local runtime patches {patches}, which sort" + _PATCHED_TAIL
+)
+SOURCE_TRUST_PATCHED_STAGED = (
+    _PATCHED_HEAD_STAGED
+    + "one local runtime patch, {patches}, which sorts"
+    + _PATCHED_TAIL_STAGED
+)
+SOURCE_TRUST_PATCHED_MANY_STAGED = (
+    _PATCHED_HEAD_STAGED
+    + "local runtime patches {patches}, which sort"
+    + _PATCHED_TAIL_STAGED
 )
 CSS = (
     "body{font-family:sans-serif;margin:2em;max-width:70em}"
@@ -1383,6 +1407,13 @@ def _input_patch_paths(doc: Doc) -> list[str]:
     )
 
 
+def _has_stage_2(tools: object) -> bool:
+    """R8: whether any source tree's recorded `stage` is 2 (a missing key is 1)."""
+    return any(
+        source.get("stage", 1) == 2 for source in _source_toolchains_of(tools).values()
+    )
+
+
 def _stage_text(tools: object) -> str:
     """R8: one sentence per source tree naming its build stage, only when a tree is stage 2.
 
@@ -1391,7 +1422,7 @@ def _stage_text(tools: object) -> str:
     passed through `_prose`, so a backtick in a path stays literal.
     """
     trees = _source_toolchains_of(tools)
-    if all(source.get("stage", 1) != 2 for source in trees.values()):
+    if not _has_stage_2(tools):
         return ""
     sentences = []
     for key, source in trees.items():
@@ -1424,13 +1455,20 @@ def _source_trust(
     if not patched and unrecorded:
         paths = unrecorded
     elif not patched:
-        return _prose(SOURCE_TRUST) + _stage_text(tools)
+        plain = SOURCE_TRUST_STAGED if _has_stage_2(tools) else SOURCE_TRUST
+        return _prose(plain) + _stage_text(tools)
     scope = ""
     if patched and patched != list(_source_toolchains_of(tools)):
         names = _joined([f"<code>{esc(k)}</code>" for k in patched])
         scope = f", for {names},"
     shown = _joined([f"<code>{esc(path)}</code>" for path in paths])
-    template = SOURCE_TRUST_PATCHED if len(paths) == 1 else SOURCE_TRUST_PATCHED_MANY
+    one = len(paths) == 1
+    if _has_stage_2(tools):
+        template = (
+            SOURCE_TRUST_PATCHED_STAGED if one else SOURCE_TRUST_PATCHED_MANY_STAGED
+        )
+    else:
+        template = SOURCE_TRUST_PATCHED if one else SOURCE_TRUST_PATCHED_MANY
     if exports_in_core:
         template = template.replace(*CORE_EXPORT_SOURCES)
     return _prose(template).format(scope=scope, patches=shown) + _stage_text(tools)

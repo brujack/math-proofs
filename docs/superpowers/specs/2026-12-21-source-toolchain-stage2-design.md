@@ -122,6 +122,10 @@ ADR-0007 gets an amendment line saying the same. The manifest's `release_parity`
 - **N5.** v4.33.0's and v4.34.1's build commands, trees, manifests and pins do not change; their `audits/tools.json` entries change only by the added `stage: 1` key.
 - **N6.** No default-cache-root tree is replaced before V1 to V4 have passed.
 
+## Amendments
+
+- R8 -> `scripts/render_audit_site.py` reads each source toolchain's `stage` from the run's recorded `tools.json` (a missing key is stage 1), for the source toolchains the run itself recorded (its `source_toolchains`), never for other pinned toolchains; a run whose source toolchains are all stage 1 renders today's source-trust text unchanged; a run with a stage-2 toolchain states per source tree either `<toolchain>: an independent stage-1 build of the pinned commit, not a reproduction of the shipped binaries` or `<toolchain>: a stage-2 build of the pinned commit whose Lean library matches the shipped release in every artifact file except <allowed paths>`, with the allowed paths from the recorded `parity_allow` (the sentence ends after `every artifact file` when `parity_allow` is empty); `docs/adr/0007-external-proof-audit.md` gains an amendment line saying the v4.36.0 source tree is a stage-2 build checked against the release. — every pinned toolchain carries `lean_patch`, and ADR-0007's 2026-12-20 amendment says patched trees are no longer unstamped, so `unstamped` was false for every real tree; listing every pin described trees a run never checked (a Euclid run checks v4.36.0 only); an empty allow list left a dangling `except` (branch code review and Task 5 review, 2026-12-21).
+
 ## Multi-Lens Review
 
 Reviewed at commit: `ad6098c` (round 1)

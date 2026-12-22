@@ -192,3 +192,36 @@ Unit tests with fixture trees and a fake runner, written red first:
 - **N4.** The builder uses no Docker and builds no toolchain; it uses the pinned stage-2 source tree or the installed release, per R4.
 - **N5.** Recorded audit runs under `docs/audits/` are not edited or re-recorded.
 - **N6.** The builder does not read or write the host's `~/.cache/mathlib` or `~/.cache/lake`, and reads `~/.elan` only for the release toolchain.
+
+## Multi-Lens Review
+
+Reviewed at commit: `571f73e` (round 1: goal-fit, ergonomics, risk, adversarial); later rounds are stamped per round. The adversarial gate applies: this is a comparison design. Findings are summarised; dispositions are the operator's.
+
+### Round 1 (`571f73e`, four lenses)
+
+Finding: rows 1–9: the build flags and the `CI` cause were unmeasured, the strace of what Lean reads was missing, the compared set was undefined, the v4.34.1 `Walk/Operations` race had no rule, C18's place and stop rule were unstated, and the fixtures and tests were missing. Row 10: C5's overlay can rebuild Mathlib unchecked.
+Assumption: that `CI=true` alone reproduces the cache (measured: 45,585 of 45,585).
+Disposition: rows 1–9 Addressed (round 2, `ec5ae5b`); row 10 Accepted, reason: changes C5's pass condition, recorded as a limitation and a Backlog row.
+
+### Round 2 (`ec5ae5b`, four lenses)
+
+Finding: rows 1–9: the builder failed every cache (the `cache` target was missing); `Cli` has no build directory; layout and contents were undefined; the dependent rebuild added nothing; the site sentence overclaimed; the two arms could share host caches; the excluded kinds were unmeasured; remedies and V5 were wrong; cache immutability was unstated.
+Assumption: that `lake build cache` closes the one-sided files (measured: 63,946 compared, 0 differ, 0 on one side).
+Disposition: rows 1–9 Addressed (round 3, `2f59484`).
+
+### Round 3 (`2f59484`, risk and adversarial, scoped)
+
+Finding: both arms built with the release toolchain that Mathlib's CI used, so a wrong elaborator would agree with itself. Rows 2–9: manifest provenance, C18 coverage, the unpinned retry count, kept-attempt write-back, the host `~/.cache/mathlib`, V5 statistics, V6 vacuity, wording.
+Assumption: what `cache get` writes lands only under the build directories; that the cache is immutable per rev.
+Disposition: Addressed (round 4, `cc0c5e3`): the v4.36 arm uses the stage-2 source toolchain (measured: only `mathlib/bin/cache` differs), `bin/` is excluded, Beal stays on the release toolchain with that stated, and rows 2–9 are folded in.
+
+### Round 4 (`cc0c5e3`, risk and adversarial, scoped)
+
+Finding: rows 1–10: C18 coverage swept in the package checkouts; `Cli`'s empty ignored set; `BUILD.json` as a C18 input; no real builder positive control; no count check; V5 and V6 vacuity, and the argv source; the silent release fallback and the stage-1 default trees; the sandbox options; wording (`Cache` self-comparison, `stage0`, the patch, the `.lake/config` allowance).
+Assumption: that the v4.34.1 `Walk/Operations` retry matches often enough (measured on `claude`: 16/40 with the default argv, four variants, no deterministic `-j`).
+Disposition: rows 1–10 Addressed (round 5, `6b089c4`), with retries raised to 20 and V5 set at ≥14/40 per machine (operator, 2026-12-22).
+
+### Adversarial Spec Review
+
+Run in every round (rounds 1–4 above).
+Disposition: as per round.

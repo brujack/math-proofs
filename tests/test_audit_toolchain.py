@@ -3062,6 +3062,9 @@ class ReleaseParityShapeTests(unittest.TestCase):
             "compared is not identical plus allowed": self.good(compared=9),
             "allowed not in the pin": self.good(allowed=["A.olean", "C.olean"]),
             "negative": self.good(compared=-1),
+            "negative counts that still sum": self.good(
+                compared=-1, identical=-1, allowed=[]
+            ),
             "bool identical": self.good(identical=True),
         }.items():
             with self.subTest(name):

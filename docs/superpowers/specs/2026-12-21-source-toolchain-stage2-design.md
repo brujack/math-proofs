@@ -199,8 +199,6 @@ Stopped: reviewer recommended stopping in round 1
 
 | ID | Reviewer | Verdict | Reason | Amendment |
 | --- | --- | --- | --- | --- |
-| R5 | both | DIFFERS | An allowed path that is identical to the release is refused with `<path> is in parity_allow but identical to the release`, a fourth line format not among the three the requirement says each refusal line takes (differs / only in / unexpected file type); everything else (digest recheck, byte-ordered lines, not-a-regular-file, `<n> paths refused`, exit 1, nothing published, `parity` subcommand) matches. | - R5 -> After the container build of a stage-2 toolchain and before publishing to the cache, `audit_toolchain_cli` recomputes the release digest and refuses if it differs from `release_lib_sha256`, then compares every file under `<tree root>/lib/lean` with the same relative path under the release `lib/lean` in path order compared as UTF-8 bytes, and refuses the tree when an artifact file (the six extensions of R4) differs and is not in `parity_allow`, exists on one side only, or is in `parity_allow` and identical, or when the built `lib/lean` holds a file whose name ends in none of the six extensions nor `.a` nor `.so`; the refusal prints one line per refusal, in path order, each `audit-toolchain: <toolchain>: release parity: <path> differs (<size> bytes <sha256 first 12> vs release <size> bytes <sha256 first 12>); if expected, add it to parity_allow in audits/tools.json by PR`, `audit-toolchain: <toolchain>: release parity: <path> only in <tree\|release>`, `audit-toolchain: <toolchain>: release parity: <path> is in parity_allow but identical to the release` or `audit-toolchain: <toolchain>: release parity: <path>: unexpected file type`, then `audit-toolchain: <toolchain>: release parity: <n> paths refused`, where `<n>` counts distinct paths (a path can carry two lines, such as a non-regular built entry the release also holds), and exits 1 with nothing published under the cache root; it compares regular files only, opened without following symlinks, and refuses any other entry type in the built `lib/lean` with `audit-toolchain: <toolchain>: release parity: <path>: not a regular file`. The same function runs on an existing tree, with no build and no publish, through `audit_toolchain_cli.py parity --toolchain <toolchain> --tree <tree dir> [--elan-dir <dir>]`. — the allowed-and-identical case needs its own line, which R5 named as a refusal condition but gave no text for, and a non-regular built entry that the release also holds is refused twice, so the count is of paths, not lines (Phase 2 Task 3 review). |
-| R7 | both | NOT-BUILT | The audits/tools.json hunk for v4.36.0 adds only stage, release_lib_sha256 and parity_allow; its manifest_sha256 is not changed to the stage-2 tree's MANIFEST.json digest anywhere in the diff. | - R7 reviewed: not built yet by design — the plan's Task 6 pins v4.36.0's `manifest_sha256` to the stage-2 tree's MANIFEST.json digest measured in V1 on both machines, and V1's builds are running; this gate re-runs after that commit. |
 
 ### Reviewed
 
@@ -208,8 +206,8 @@ Stopped: reviewer recommended stopping in round 1
 
 ### Verifications
 
-- V1: no evidence recorded
+- V1: claude (3960X) and workstation (7950X), scratch /var/tmp/stage2-v1: v4.33.0 MANIFEST.json e32429d57d8552a29139419f5bf37c2dad15a318b2b623e1faec3b405d997abf on both; v4.36.0 stage 2 ecec6cbc274ac6bcfcef8f537cccfc6135c65905a157e3c92877dad9a2f8c339 on both (byte-identical), release_parity compared 15534, identical 15532, allowed [Leanc.ilean, Leanc.olean]; prefix/bin holds leanchecker-paranoid, nanoda_bin, con-ron on both; v4.34.1 31e0ef22c703024e101247a1d4a2d7a533c246eb29bf34a84ed558a6e0baac62 on both.
 - V2: no evidence recorded
 - V3: no evidence recorded
-- V4: no evidence recorded
-- V5: no evidence recorded
+- V4: parity on the default-root stage-1 v4.36.0 tree exits 1; first line names Init.ir; last line 12948 paths refused.
+- V5: make audit-release-digest TOOLCHAIN=leanprover/lean4:v4.36.0 prints 15534 dd99754c56e33dc1502ab428ac06ccd7e2e9b4e29b4a8ff1cd769b4d8eee5562 on claude and workstation.

@@ -2505,7 +2505,7 @@ class ReleaseListingTests(HostCase):
         self.assertEqual(listing[0], ("Init.ir", hashlib.sha256(b"ir").hexdigest()))
 
     def test_init_ir_sorts_before_init_slash_x(self) -> None:
-        # '.' is 0x2e and '/' is 0x2f; a walk that sorts each directory puts Init/ first
+        # '.' is 0x2e and '/' is 0x2f, so the byte order puts Init.ir first
         lib = write_release(self.elan, V436, {"Init/X.olean": b"x", "Init.ir": b"ir"})
         self.assertEqual(
             [rel for rel, _ in toolchain.release_listing(lib)],
@@ -2585,6 +2585,45 @@ class ReleaseListingTests(HostCase):
     def test_stage_one_skips_the_release_checks(self) -> None:
         # no release exists under self.elan
         self.assertEqual(self.plan(V434).source.stage, 1)
+
+    def test_byte_order_beats_a_per_directory_sort(self) -> None:
+        # os.walk yields a directory's files before descending, so sorting each directory
+        # gives A.olean, Init.ir, B/x.olean; the byte order is A.olean, B/x.olean, Init.ir
+        lib = write_release(
+            self.elan, V436, {"A.olean": b"a", "B/x.olean": b"b", "Init.ir": b"i"}
+        )
+        self.assertEqual(
+            [rel for rel, _ in toolchain.release_listing(lib)],
+            ["A.olean", "B/x.olean", "Init.ir"],
+        )
+
+    def test_a_non_utf8_file_name_is_refused_by_repr(self) -> None:
+        lib = write_release(self.elan, V436, {"A.olean": b"a"})
+        bad = os.fsdecode(b"\xff.olean")
+        (lib / bad).write_bytes(b"x")
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.release_listing(lib)
+        self.assertIn(repr(bad), str(ctx.exception))
+
+    def test_a_non_regular_artifact_names_its_path_once(self) -> None:
+        lib = write_release(self.elan, V436, {"A.olean": b"a"})
+        os.mkfifo(lib / "pipe.olean")
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.release_listing(lib)
+        message = str(ctx.exception)
+        self.assertEqual(message.count(str(lib / "pipe.olean")), 1)
+        self.assertIn("not a regular file", message)
+
+    def test_a_stage_two_pin_without_its_keys_is_refused(self) -> None:
+        pins = toolchain.load_source_pins(TOOLS, V434)
+        for keys in (
+            {"release_lib_sha256": None, "parity_allow": ("Leanc.olean",)},
+            {"release_lib_sha256": "0" * 64, "parity_allow": None},
+        ):
+            with self.subTest(keys=keys):
+                bad = dataclasses.replace(pins, stage=2, **keys)
+                with self.assertRaises(toolchain.ReleaseParityError):
+                    toolchain.check_release(V434, bad, self.elan)
 
     def test_an_unreadable_release_file_is_refused_not_skipped(self) -> None:
         lib = write_release(self.elan, V436, RELEASE_FILES)

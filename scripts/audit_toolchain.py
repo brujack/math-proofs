@@ -724,7 +724,7 @@ def release_listing(lib: Path) -> list[tuple[str, str]]:
     """`(path, sha256)` of every artifact file under `lib`, ordered by path as UTF-8 bytes (R4).
 
     The whole tree is collected and then sorted once: a walk that sorts each directory's
-    entries puts `Init/X.olean` before `Init.ir`, which byte order does not. Symlinks are
+    entries puts `Init.ir` before `B/x.olean`, which byte order does not. Symlinks are
     not followed or listed, as with `find -type f`.
     """
 
@@ -740,8 +740,17 @@ def release_listing(lib: Path) -> list[tuple[str, str]]:
             try:
                 digest = hash_regular(path)
             except OSError as exc:
-                raise ToolchainError(f"cannot read {path}: {exc}") from exc
-            found.append((path.relative_to(lib).as_posix(), digest))
+                raise ToolchainError(
+                    f"cannot read {path}: {exc.strerror or 'not a regular file'}"
+                ) from exc
+            rel = path.relative_to(lib).as_posix()
+            try:
+                rel.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ToolchainError(
+                    f"{lib}: file name {rel!r} is not valid UTF-8"
+                ) from exc
+            found.append((rel, digest))
     found.sort(key=lambda item: item[0].encode("utf-8"))
     return found
 
@@ -763,10 +772,15 @@ def load_release_listing(elan_dir: Path, toolchain: str) -> list[tuple[str, str]
     return release_listing(lib)
 
 
-def _check_release(toolchain: str, pins: SourcePins, elan_dir: Path) -> None:
+def check_release(toolchain: str, pins: SourcePins, elan_dir: Path) -> None:
     """A stage-2 toolchain's release must be installed, match its pin and hold every allowed path."""
-    if pins.stage != 2 or pins.release_lib_sha256 is None or pins.parity_allow is None:
+    if pins.stage != 2:
         return
+    if pins.release_lib_sha256 is None or pins.parity_allow is None:
+        raise ReleaseParityError(
+            f"audit-toolchain: {toolchain}: release parity: a stage 2 pin lacks "
+            "release_lib_sha256 or parity_allow"
+        )
     listing = load_release_listing(elan_dir, toolchain)
     got = listing_digest(listing)
     if got != pins.release_lib_sha256:
@@ -803,7 +817,7 @@ def preflight(
     builder = load_builder(tools_path)
     clones = _clones(toolchain, tools_path, pins, builder, version)
     check_clone_urls(clones)
-    _check_release(toolchain, pins, elan_dir)
+    check_release(toolchain, pins, elan_dir)
     _check_tags(pins, runner)
     dockerfile = tools_path.parent / "toolchain" / "Dockerfile"
     _check_dockerfile(dockerfile, builder)

@@ -708,9 +708,11 @@ class ReleaseDigestTests(CliCase):
     def test_init_ir_and_init_slash_x_are_in_byte_order(self) -> None:
         write_release(self.elan, V436, {"Init/X.olean": b"x", "Init.ir": b"ir"})
         want = expected_digest([("Init.ir", b"ir"), ("Init/X.olean", b"x")])
-        wrong = expected_digest(
-            [("Init/X.olean", b"x")]
-        )  # only to prove the test can fail
+        reversed_lines = (
+            f"{hashlib.sha256(b'x').hexdigest()}  Init/X.olean\n"
+            f"{hashlib.sha256(b'ir').hexdigest()}  Init.ir\n"
+        )
+        wrong = hashlib.sha256(reversed_lines.encode("utf-8")).hexdigest()
         self.assertNotEqual(want, wrong)
         self.assertEqual(self.digest(str(self.elan))[1], f"2 {want}\n")
 

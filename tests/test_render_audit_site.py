@@ -4483,10 +4483,6 @@ class BealRegressionTests(unittest.TestCase):
         self.assertIn("leantar (leangz), con-leche and lean4export sources", page)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 MASTER_RECORDED_TRUST = (
     "C15 to C17 check an independent stage-1 build of the pinned commit plus one local "
     "runtime patch, <code>audits/patches/lean4-readdir-sorted.patch</code>, which sorts "
@@ -4572,6 +4568,24 @@ class SourceStageTrustTests(unittest.TestCase):
         self.assertIn("leanprover/lean4:v9&lt;b&gt;: a stage-2 build", text)
         self.assertIn("except a&lt;i&gt;.olean, b&amp;.olean", text)
 
+    def test_empty_parity_allow_renders_exact_parity_without_except(self) -> None:
+        tools = {V436: {"source": {"stage": 2, "parity_allow": []}}}
+        text = site._source_trust(tools)
+        self.assertTrue(
+            text.endswith(
+                f"{V436}: a stage-2 build of the pinned commit whose Lean library "
+                "matches the shipped release in every artifact file"
+            )
+        )
+        self.assertNotIn("except", text)
+
+    def test_stage_2_without_parity_allow_is_refused_naming_the_toolchain(
+        self,
+    ) -> None:
+        tools = {V436: {"source": {"stage": 2}}}
+        with self.assertRaisesRegex(ValueError, re.escape(V436)):
+            site._source_trust(tools)
+
     def test_backticks_in_a_path_are_not_turned_into_code(self) -> None:
         tools = {V436: {"source": {"stage": 2, "parity_allow": ["a`b`c"]}}}
         self.assertNotIn("<code>b</code>", site._source_trust(tools))
@@ -4632,3 +4646,7 @@ class StageNeutralLeadTests(unittest.TestCase):
     def test_mixed_run_keeps_the_per_tree_stage_1_sentence(self) -> None:
         text = site._source_trust(self.tools({V434: 1, V436: 2}, True))
         self.assertIn(STAGE1_SENTENCE, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

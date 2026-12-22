@@ -101,17 +101,18 @@ EXPORTER_NOTE = (
 LEAN4LEAN_COMMIT = "lean4lean commit: "
 LEAN_PATCH_INPUT_PREFIX = "audits/patches/lean4-"
 LEAN4LEAN_PATCH_INPUT_PREFIX = "audits/patches/lean4lean-"
-SOURCE_TRUST = (
-    "C15 to C17 check an independent, unstamped stage-1 build of the pinned commit, "
-    "not a reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, "
+_SOURCE_TRUSTED = (
+    "Trusted: Lean's `stage0/`, "
     "the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), "
     "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
 )
+SOURCE_TRUST = (
+    "C15 to C17 check an independent, unstamped stage-1 build of the pinned commit, "
+    "not a reproduction of the shipped stage-2 binaries. " + _SOURCE_TRUSTED
+)
 SOURCE_TRUST_STAGED = (
     "C15 to C17 check independent, unstamped builds of the pinned commits, each "
-    "described below. Trusted: Lean's `stage0/`, "
-    "the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), "
-    "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
+    "described below. " + _SOURCE_TRUSTED
 )
 _PATCHED_HEAD = (
     "C15 to C17 check an independent stage-1 build of the pinned commit plus{scope} "
@@ -1427,10 +1428,15 @@ def _stage_text(tools: object) -> str:
     sentences = []
     for key, source in trees.items():
         if source.get("stage", 1) == 2:
-            allowed = ", ".join(esc(p) for p in source.get("parity_allow") or [])
+            allow = source.get("parity_allow")
+            if not isinstance(allow, list):
+                raise ValueError(
+                    f"{key}: a stage-2 source tree records no parity_allow list"
+                )
+            exceptions = " except " + ", ".join(esc(p) for p in allow) if allow else ""
             sentences.append(
                 f"{esc(key)}: a stage-2 build of the pinned commit whose Lean library "
-                f"matches the shipped release in every artifact file except {allowed}"
+                f"matches the shipped release in every artifact file{exceptions}"
             )
         else:
             sentences.append(

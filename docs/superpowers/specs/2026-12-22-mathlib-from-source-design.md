@@ -1,9 +1,10 @@
 # Mathlib Built From Source, Checked Against the Downloaded Cache — Design
 
 **Date:** 2026-12-22
-**Status:** Draft (round 5, after Step 8 round 4)
+**Status:** Approved
 **Decision record:** ADR-0008 (proof claims are measured, not asserted)
 **Builds on:** `docs/superpowers/specs/2026-12-21-source-toolchain-stage2-design.md` (release parity for the Lean library) and ADR-0007 (external proof audit)
+- **Approved:** 2026-12-22, operator: "yes"
 
 ## Problem
 
@@ -238,12 +239,12 @@ Report: [round1.md](2026-12-22-mathlib-from-source-design.external-review/round1
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | Confirmed: `origin/feat/toolchain-stage2:audits/tools.json` stages are v4.33.0 1, v4.34.1 1, v4.36.0 2, and `load_source_pins` requires `stage` (1 or 2). §1, R4 and the Testing list now read the pin with `load_source_pins`: `stage` 2 source, `stage` 1 release, no `source` pin or a refused pin exit 2; the test loads the real file; the prerequisites sentence corrected. | unjudged | |
-| F1.2 | Fixed | V5 is now a recorded 40-run measurement per machine: every run exits 0 and writes every compared file, at least one cache match per machine, counts in the PR body, no rate threshold (operator, 2026-12-22). | unjudged | |
-| F1.3 | Fixed | §3 step 5, §8 and R8: every differing module is retried even after one exhausts its attempts; the builder then exits 1 naming each, and copies each failing module's files. V7 follows. | unjudged | |
-| F1.4 | Fixed | Measurements now state that `cache get` under the source toolchain is unmeasured, that `lean --githash` is `611c117b…` for both toolchains, and that V1 is the first run of that form. | unjudged | |
-| F1.5 | Fixed | §3 step 4 and R8: the retry order is the order the step-2 log printed the `lean` commands, a dependency order. | unjudged | |
-| F1.6 | Fixed | §3 and R5: the builder's `git` calls ignore host and system Git configuration and run without the four `GIT_*` variables; the bwrap rule is for steps that run Lake or Lean. | unjudged | |
-| F1.7 | Fixed | §6 Coverage and R14: excluded kinds are accepted only inside a package's `.lake/build`. | unjudged | |
+| F1.1 | Fixed | Confirmed: `origin/feat/toolchain-stage2:audits/tools.json` stages are v4.33.0 1, v4.34.1 1, v4.36.0 2, and `load_source_pins` requires `stage` (1 or 2). §1, R4 and the Testing list now read the pin with `load_source_pins`: `stage` 2 source, `stage` 1 release, no `source` pin or a refused pin exit 2; the test loads the real file; the prerequisites sentence corrected. | unjudged | accepted, operator: "yes" (2026-12-22) |
+| F1.2 | Fixed | V5 is now a recorded 40-run measurement per machine: every run exits 0 and writes every compared file, at least one cache match per machine, counts in the PR body, no rate threshold (operator, 2026-12-22). | unjudged | accepted, operator: "yes" (2026-12-22) |
+| F1.3 | Fixed | §3 step 5, §8 and R8: every differing module is retried even after one exhausts its attempts; the builder then exits 1 naming each, and copies each failing module's files. V7 follows. | unjudged | accepted, operator: "yes" (2026-12-22) |
+| F1.4 | Fixed | Measurements now state that `cache get` under the source toolchain is unmeasured, that `lean --githash` is `611c117b…` for both toolchains, and that V1 is the first run of that form. | unjudged | accepted, operator: "yes" (2026-12-22) |
+| F1.5 | Fixed | §3 step 4 and R8: the retry order is the order the step-2 log printed the `lean` commands, a dependency order. | unjudged | accepted, operator: "yes" (2026-12-22) |
+| F1.6 | Fixed | §3 and R5: the builder's `git` calls ignore host and system Git configuration and run without the four `GIT_*` variables; the bwrap rule is for steps that run Lake or Lean. | unjudged | accepted, operator: "yes" (2026-12-22) |
+| F1.7 | Fixed | §6 Coverage and R14: excluded kinds are accepted only inside a package's `.lake/build`. | unjudged | accepted, operator: "yes" (2026-12-22) |
 
 Stopped: reviewer recommended stopping in round 1

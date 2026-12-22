@@ -703,12 +703,45 @@ class RealManifestTests(TempCase):
                 dest = self.root / stem
                 dest.mkdir()
                 mathlib.write_root(
-                    dest, rev, mathlib_doc.packages, version=mathlib_doc.version
+                    dest,
+                    rev,
+                    mathlib_doc.packages,
+                    toolchain=TS,
+                    version=mathlib_doc.version,
                 )
                 got = json.loads((dest / "lake-manifest.json").read_bytes())
                 want = json.loads((self.FIXTURES / f"{stem}.root.json").read_bytes())
                 self.assertIs(got["fixedToolchain"], False)
                 self.assertEqual(got, want)
+
+
+class WriteRootToolchainTests(TempCase):
+    def write(self, toolchain: str) -> Path:
+        dest = self.root / "root-tc"
+        dest.mkdir(exist_ok=True)
+        mathlib.write_root(dest, REV, [], toolchain=toolchain)
+        return dest
+
+    def test_lean_toolchain_is_the_string_and_one_newline(self) -> None:
+        dest = self.write("leanprover/lean4:v4.36.0")
+        self.assertEqual(
+            (dest / "lean-toolchain").read_bytes(), b"leanprover/lean4:v4.36.0\n"
+        )
+
+    def test_bad_toolchain_refused_before_anything_is_written(self) -> None:
+        for bad in (
+            "",
+            "leanprover/lean4:v4.36.0\n",
+            "leanprover/lean4:v4.36",
+            "leanprover/lean4:v4.36.0-rc1",
+            "x leanprover/lean4:v4.36.0",
+        ):
+            with self.subTest(bad=bad):
+                dest = self.root / "bad"
+                dest.mkdir(exist_ok=True)
+                with self.assertRaises(mathlib.UsageError):
+                    mathlib.write_root(dest, REV, [], toolchain=bad)
+                self.assertEqual(list(dest.iterdir()), [])
 
 
 class WriteRootTests(TempCase):
@@ -723,7 +756,7 @@ class WriteRootTests(TempCase):
         )
         self.dest = self.root / "root"
         self.dest.mkdir()
-        mathlib.write_root(self.dest, REV, self.packages)
+        mathlib.write_root(self.dest, REV, self.packages, toolchain=TS)
 
     def test_lakefile_requires_mathlib_at_rev(self) -> None:
         import tomllib
@@ -768,7 +801,7 @@ class WriteRootTests(TempCase):
     def test_copies_version(self) -> None:
         other = self.root / "v12"
         other.mkdir()
-        mathlib.write_root(other, REV, self.packages, version="1.2.0")
+        mathlib.write_root(other, REV, self.packages, toolchain=TS, version="1.2.0")
         doc = json.loads((other / "lake-manifest.json").read_bytes())
         self.assertEqual(doc["version"], "1.2.0")
 
@@ -782,13 +815,13 @@ class WriteRootTests(TempCase):
         empty.mkdir()
         for rev in ("A" * 40, "a" * 39, "main", "", "a" * 40 + "\n"):
             with self.subTest(rev=rev), self.assertRaises(mathlib.UsageError):
-                mathlib.write_root(empty, rev, self.packages)
+                mathlib.write_root(empty, rev, self.packages, toolchain=TS)
             self.assertEqual(list(empty.iterdir()), [])
 
     def test_write_is_deterministic(self) -> None:
         other = self.root / "other"
         other.mkdir()
-        mathlib.write_root(other, REV, self.packages)
+        mathlib.write_root(other, REV, self.packages, toolchain=TS)
         for name in ("lakefile.toml", "lake-manifest.json"):
             self.assertEqual(
                 (self.dest / name).read_bytes(), (other / name).read_bytes()
@@ -1289,6 +1322,7 @@ class FakeRunner:
         self.manifest = mathlib_manifest(manifest_entry("batteries"))
         self.retry_log: list[tuple[str, int, list[str], dict[str, bool]]] = []
         self.trees: list[Path] = []
+        self.fetch_toolchains: list[tuple[str, bytes | None]] = []
         self.retry_hook: Callable[[str, Path], None] | None = None
         self.call_hook: Callable[[list[str]], None] | None = None
         self.homes: list[
@@ -1362,6 +1396,19 @@ class FakeRunner:
         return 0
 
     def fetch(self, argv: list[str]) -> int:
+        tree = self.tree_of(argv)
+        src = tree.parent / "src" / "lean-toolchain"
+        self.fetch_toolchains.append(
+            (
+                tree.name,
+                (tree / "lean-toolchain").read_bytes()
+                if (tree / "lean-toolchain").is_file()
+                else None,
+            )
+        )
+        self.fetch_toolchains.append(
+            ("src", src.read_bytes() if src.is_file() else None)
+        )
         if "fetch" in self.fail:
             return 1
         write_files(self.tree_of(argv), self.cache)
@@ -1455,6 +1502,12 @@ class BuildHappyPathTests(BuilderCase):
             sorted(p.name for p in (self.src_root / REV).iterdir()),
             ["BUILD.json", "MANIFEST.json"],
         )
+
+    def test_lean_toolchain_in_src_and_cache_at_the_fetch_step(self) -> None:
+        fake = self.fake()
+        self.build(fake)
+        want = f"{TS}\n".encode()
+        self.assertEqual(fake.fetch_toolchains, [("cache", want), ("src", want)])
 
     def test_manifest_holds_source_hashes_and_packages(self) -> None:
         fake = self.fake()

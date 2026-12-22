@@ -271,6 +271,7 @@ def manifest_bytes(
 MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
 MANIFEST_VERSION = "1.3.0"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+_TOOLCHAIN = re.compile(r"leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+")
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 _URL = re.compile(r"https://[!-~]+")
 _CONFIG_FILES = ("lakefile.lean", "lakefile.toml")
@@ -373,14 +374,20 @@ def write_root(
     rev: str,
     packages: list[Package],
     *,
+    toolchain: str,
     version: str = MANIFEST_VERSION,
 ) -> None:
     """Write the generated root project: Mathlib at `rev` plus every package at its commit (R3).
 
     `version` is Mathlib's own manifest version. The root's `fixedToolchain` is the JSON
-    boolean false, as in the real generated roots (Mathlib's own is true). A bad `rev` is
-    refused before anything is written.
+    boolean false, as in the real generated roots (Mathlib's own is true). `lean-toolchain` is
+    the toolchain string and one newline, which Mathlib's cache tool reads. A bad `rev` or
+    `toolchain` is refused before anything is written.
     """
+    if not _TOOLCHAIN.fullmatch(toolchain):
+        raise UsageError(
+            f"toolchain {toolchain!r} is not leanprover/lean4:vMAJOR.MINOR.PATCH"
+        )
     if not _COMMIT.fullmatch(rev):
         raise UsageError(
             f"mathlib rev {rev!r} is not a 40-character lowercase hex commit"
@@ -409,6 +416,7 @@ def write_root(
         "lakeDir": ".lake",
         "fixedToolchain": False,
     }
+    (dest / "lean-toolchain").write_bytes(f"{toolchain}\n".encode("ascii"))
     (dest / "lakefile.toml").write_text(lakefile, encoding="utf-8")
     (dest / "lake-manifest.json").write_text(
         json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8"
@@ -737,7 +745,13 @@ def _fetch_sources(ctx: _Ctx) -> list[Package]:
         ) from exc
     for pkg in manifest.packages:
         _clone(ctx, pkg.url, packages_dir / pkg.name, pkg.rev, pkg.name)
-    write_root(ctx.src, ctx.rev, manifest.packages, version=manifest.version)
+    write_root(
+        ctx.src,
+        ctx.rev,
+        manifest.packages,
+        toolchain=ctx.toolchain,
+        version=manifest.version,
+    )
     return manifest.packages
 
 

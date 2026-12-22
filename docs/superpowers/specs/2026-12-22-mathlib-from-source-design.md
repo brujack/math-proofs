@@ -196,6 +196,10 @@ Unit tests with fixture trees and a fake runner, written red first:
 - **N5.** Recorded audit runs under `docs/audits/` are not edited or re-recorded.
 - **N6.** The builder does not read or write the host's `~/.cache/mathlib` or `~/.cache/lake`, and reads `~/.elan` only for the release toolchain.
 
+## Amendments
+
+- R5 -> The builder's `git` calls run with every environment variable whose name starts `GIT_` removed and with `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_SYSTEM=/dev/null` set. Every builder step that runs Lake or Lean runs under `bwrap --unshare-all --new-session --die-with-parent --clearenv` with only `PATH`, `LANG=C.UTF-8`, `CI=true` and `HOME=/home/builder` set; with `--proc /proc`, `--dev /dev`, `--tmpfs /tmp`, symlinks `/lib64`, `/lib` and `/bin` into `/usr`; `/usr`, `/etc/ld.so.cache` and the toolchain directory read-only; and a scratch `home/` directory read-write at `/home/builder`, which is never the user's home directory and never is, contains or lies under `~/.cache/mathlib` or `~/.cache/lake`. The build and every retry bind the source tree read-write, not the cache tree, and have no network; the cache fetch adds `--share-net`, binds the cache tree read-write and not the source tree, and of other host paths only `/etc/ssl` and `/etc/resolv.conf`, read-only. — Phase 2 review: `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*`/`GIT_CONFIG_PARAMETERS` can carry `url.*.insteadOf`, so only dropping the four repo selectors left host Git configuration able to rewrite a URL; `--new-session` stops TIOCSTI injection into the controlling terminal (the audit's own sandbox already sets it); the home-path refusal makes N6 hold in `bwrap_argv` itself rather than only in its caller.
+
 ## Multi-Lens Review
 
 Reviewed at commit: `571f73e` (round 1: goal-fit, ergonomics, risk, adversarial); later rounds are stamped per round. The adversarial gate applies: this is a comparison design. Findings are summarised; dispositions are the operator's.

@@ -35,6 +35,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-20 | [Byte-reproducible source toolchains (ADR-0008 piece 1)](plans/2026-12-20-reproducible-source-toolchains.md): amd64 only, disclosed local `readDir` patch, `SOURCE_DATE_EPOCH`, pins from two-machine equal builds | [spec](specs/2026-12-20-reproducible-source-toolchains-design.md) | Done (#33) |
 | 2026-12-20 | [Euclid audit, v4.36.0 audit support and the per-project site](plans/2026-12-20-euclid-audit-and-project-site.md) | [spec](specs/2026-12-20-euclid-audit-and-project-site-design.md) | In progress |
 | 2026-12-21 | [v4.36.0 source toolchain builds stage2, checked against the release](plans/2026-12-21-source-toolchain-stage2.md) | [spec](specs/2026-12-21-source-toolchain-stage2-design.md) | In progress |
+| 2026-12-22 | Mathlib built from source, checked against the downloaded cache | [spec](specs/2026-12-22-mathlib-from-source-design.md), [plan](plans/2026-12-22-mathlib-from-source.md) | Planned (starts after #38 merges) |
 
 ## Backlog
 
@@ -140,6 +141,7 @@ Master status index for all specs and implementation plans in this directory.
 | P3       | site labels a pre-v4.35 audited tree C17-only | `_source_binaries` returns only the comparator (C17) line for an audited tree whose toolchain is below v4.35.0 and is not v4.34.1, so a v4.33.0 audit's page would omit C15/C16. Pre-existing and unreachable today (`load_tools` refuses a toolchain with no lean4lean pin); found by #37's test-quality and bug-scan reviews. Decide the right labels before any pre-v4.34 audit is added. |
 | P3       | two #37 renderer test names misdescribe their cases | `RootPageTests.test_root_shows_no_repo_when_the_commit_is_empty` also covers a non-string commit (`7`); `SourceRoleTests.test_a_tree_before_core_leanexport_has_only_the_comparator_role` builds an audited v4.33.0 tree, not the comparator's. Rename when that file is next touched (branch-code-review scored 10 and 20, dropped). |
 | P3       | site's stage-2 sentence says "every artifact file" | R8's stage-2 sentence (`... matches the shipped release in every artifact file except ...`) means only the six Lean library suffixes under `lib/lean` (`ARTIFACT_SUFFIXES`); `.a`, `.so` and `bin/` are never compared and the page never says so. Rewording needs an R8 amendment (spec `2026-12-21-source-toolchain-stage2-design`, Task 5 review). |
+| P3       | Overlay rebuilds of Mathlib are unchecked | S0, C3, C4, C5, C9, C10, C11, C15 and C16 run with the pristine packages as a `--tmp-overlay`, so Lake could rebuild a Mathlib module there, from the C2-verified pinned source, with bytes C18 (spec 2026-12-22-mathlib-from-source) never compared; the overlay is discarded afterwards. Fix: require each overlay's upper layer to hold no package build file after the step (changes those checks' pass conditions, so a spec of its own). |
 
 ## Adding a new entry
 

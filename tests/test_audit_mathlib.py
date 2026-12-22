@@ -2290,6 +2290,37 @@ class MakeTargetTests(unittest.TestCase):
             self.assertIn("FAMILY must match", done.stderr)
 
 
+MATHLIB_PINS = {
+    "d13f23b723b8a846827a245b89c10fc7d3f11612": {
+        "toolchain": "leanprover/lean4:v4.34.1",
+        "manifest_sha256": "8ede903ad4897d6227a45040efb0cabce7576e6d88e6cae1ca66fa2177d0b3d8",
+    },
+    "fc4f59e577feb1a4956671bc04ac18aaaf8cd842": {
+        "toolchain": "leanprover/lean4:v4.36.0",
+        "manifest_sha256": "7c2fd00ee95c8b36d60daf89dfa5d67edf9a8128b372604c536d29c4957596f3",
+    },
+}
+
+
+class MathlibPinTests(unittest.TestCase):
+    """audits/tools.json pins the measured manifest of each audited Mathlib rev (R11)."""
+
+    def test_tools_json_holds_exactly_the_two_pins(self) -> None:
+        tools = json.loads(TOOLS.read_text(encoding="utf-8"))
+        self.assertEqual(tools["mathlib"], MATHLIB_PINS)
+
+    def test_pins_match_the_audit_families(self) -> None:
+        tools = json.loads(TOOLS.read_text(encoding="utf-8"))
+        for family in ("euclid", "beal-385"):
+            audit = json.loads(
+                (REPO_ROOT / "audits" / family / "audit.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            pin = tools["mathlib"][audit["mathlib_rev"]]
+            self.assertEqual(pin["toolchain"], audit["toolchain"], family)
+
+
 class ImportTests(unittest.TestCase):
     def test_only_standard_library_and_audit_toolchain(self) -> None:
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))

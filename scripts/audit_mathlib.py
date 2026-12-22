@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import errno
 import fcntl
 import hashlib
 import json
@@ -662,11 +663,6 @@ def module_of_key(key: str) -> str | None:
     return ".".join([*tail[:-1], stem])
 
 
-def _key_path(packages: Path, key: str) -> Path:
-    pkg, _, rest = key.partition("/")
-    return packages / pkg / _BUILD / rest
-
-
 def _module_keys(keys: Iterable[str]) -> dict[str, list[str]]:
     """Compared keys grouped by module; a key with no module is left out."""
     grouped: dict[str, list[str]] = {}
@@ -781,60 +777,136 @@ def _fetch_cache(ctx: _Ctx) -> None:
         raise _StepFailed(3, f"lake exe cache get failed (exit {rc}): {_tail(log)}")
 
 
-def _open_nofollow(path: Path) -> int:
-    return os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+class _FatalPath(Exception):
+    """A symlink or non-directory where a shared directory must be: the retry phase cannot go on."""
 
 
-def _hash_nofollow(path: Path) -> str:
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _open_nofollow(path: Path | str, dir_fd: int | None = None) -> int:
+    return os.open(path, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+
+
+def _hash_nofollow(path: Path | str, dir_fd: int | None = None) -> str:
     """sha256 of a regular file; a symlink at `path` raises OSError instead of being followed."""
     digest = hashlib.sha256()
-    with os.fdopen(_open_nofollow(path), "rb") as handle:
+    with os.fdopen(_open_nofollow(path, dir_fd), "rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
 
-def _copy_nofollow(path: Path, dest: Path) -> None:
+def _copy_nofollow(path: Path | str, dest: Path, dir_fd: int | None = None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with os.fdopen(_open_nofollow(path), "rb") as source, dest.open("wb") as sink:
+    with (
+        os.fdopen(_open_nofollow(path, dir_fd), "rb") as source,
+        dest.open("wb") as sink,
+    ):
         shutil.copyfileobj(source, sink)
 
 
-def _inspect_key(packages: Path, key: str) -> tuple[bool, str | None]:
-    """(file exists, violation) for one compared key after a retry attempt (R8, same rules as
-    the first build): a symlink or other non-regular entry at the key or on the way is a violation."""
+def _open_parent(root: Path, key: str) -> tuple[int, str] | None:
+    """Open the directory holding a key's file, walking down from `root` one component at a
+    time with O_NOFOLLOW (`.lake`, `packages`, the package, `.lake`, `build`, then the key's
+    own directories). Returns (directory fd, file name), or None when a directory is absent.
+    A symlink or non-directory on the way raises _FatalPath naming it; the caller closes the fd."""
     pkg, _, rest = key.partition("/")
-    parts = [pkg, *_BUILD.parts, *rest.split("/")]
-    current = packages
-    for index, part in enumerate(parts):
-        current = current / part
-        try:
-            mode = os.lstat(current).st_mode
-        except FileNotFoundError:
-            return False, None
-        last = index == len(parts) - 1
-        if stat.S_ISLNK(mode):
-            return False, f"{key}: {part} is a symlink"
-        if not (stat.S_ISREG(mode) if last else stat.S_ISDIR(mode)):
-            return False, f"{key}: {part} is not a regular file or directory"
+    parts = [".lake", "packages", pkg, *_BUILD.parts, *rest.split("/")]
+    fd = os.open(root, _DIR_FLAGS)
+    shown = str(root)
+    try:
+        for part in parts[:-1]:
+            shown = f"{shown}/{part}"
+            try:
+                nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+                    raise
+                raise _FatalPath(f"{shown} is a symlink or not a directory") from exc
+            os.close(fd)
+            fd = nxt
+        opened, fd = fd, -1
+        return opened, parts[-1]
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _probe(root: Path, key: str) -> tuple[bool, str | None]:
+    """(file exists, leaf violation) for a key under `root`; a bad directory on the way raises."""
+    opened = _open_parent(root, key)
+    if opened is None:
+        return False, None
+    fd, name = opened
+    try:
+        mode = os.lstat(name, dir_fd=fd).st_mode
+    except FileNotFoundError:
+        return False, None
+    finally:
+        os.close(fd)
+    if stat.S_ISLNK(mode):
+        return False, f"{key} is a symlink"
+    if not stat.S_ISREG(mode):
+        return False, f"{key} is not a regular file"
     return True, None
+
+
+def _remove_key(root: Path, key: str) -> None:
+    """Delete a key's file (or the symlink standing in for it), never following a link."""
+    opened = _open_parent(root, key)
+    if opened is None:
+        return
+    fd, name = opened
+    try:
+        if not stat.S_ISDIR(os.lstat(name, dir_fd=fd).st_mode):
+            os.unlink(name, dir_fd=fd)
+    except FileNotFoundError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _hash_key(root: Path, key: str) -> str:
+    opened = _open_parent(root, key)
+    if opened is None:
+        raise FileNotFoundError(key)
+    fd, name = opened
+    try:
+        return _hash_nofollow(name, fd)
+    finally:
+        os.close(fd)
+
+
+def _copy_key(root: Path, key: str, dest: Path) -> None:
+    opened = _open_parent(root, key)
+    if opened is None:
+        raise FileNotFoundError(key)
+    fd, name = opened
+    try:
+        _copy_nofollow(name, dest, fd)
+    finally:
+        os.close(fd)
 
 
 @dataclass
 class _Outcome:
     """One module's retries: the attempts made, the last hashes of the cache's files and, when
-    it failed outright (lean crashed, files missing, a refused entry), why."""
+    it failed outright (lean crashed, files missing, a refused entry), why. `fatal` marks a
+    shared directory that was replaced: no module after it is attempted."""
 
     attempts: int
     hashes: dict[str, str | None]
     matched: bool = False
     crash: str | None = None
+    fatal: bool = False
 
 
 def _attempt(ctx: _Ctx, cmd: LeanCommand, keys: list[str], n: int) -> int:
-    packages = ctx.src / ".lake" / "packages"
     for key in keys:
-        _key_path(packages, key).unlink(missing_ok=True)
+        _remove_key(ctx.src, key)
     log = ctx.scratch / f"retry-{cmd.module}-{n}.log"
     label = f"retry-{cmd.module}-{n}"
     return _sandbox(
@@ -852,43 +924,50 @@ def _crash_reason(module: str, rc: int, missing: list[str]) -> str | None:
 
 
 def _check_attempt(
-    packages: Path, cmd: LeanCommand, keys: list[str], wanted: list[str], rc: int
+    src: Path, cmd: LeanCommand, keys: list[str], wanted: list[str], rc: int
 ) -> tuple[dict[str, str | None], str | None]:
     """After an attempt: hashes of the cache's files and the crash reason, if any (R8)."""
     present: set[str] = set()
     for key in keys:
-        exists, violation = _inspect_key(packages, key)
+        exists, violation = _probe(src, key)
         if violation is not None:
             return {}, f"module {cmd.module}: refused, {violation}"
         if exists:
             present.add(key)
-    hashes = {
-        key: _hash_nofollow(_key_path(packages, key)) if key in present else None
-        for key in wanted
-    }
+    hashes = {key: _hash_key(src, key) if key in present else None for key in wanted}
     missing = [key for key in wanted if hashes[key] is None]
     return hashes, _crash_reason(cmd.module, rc, missing)
+
+
+def _run_attempt(
+    ctx: _Ctx, cmd: LeanCommand, keys: list[str], wanted: list[str], n: int
+) -> _Outcome:
+    rc = _attempt(ctx, cmd, keys, n)
+    hashes, crash = _check_attempt(ctx.src, cmd, keys, wanted, rc)
+    snapshots = ctx.scratch / "attempts" / cmd.module / str(n)
+    for key in keys:
+        if _probe(ctx.src, key) == (True, None):
+            _copy_key(ctx.src, key, snapshots / key)
+    return _Outcome(attempts=n, hashes=hashes, crash=crash)
 
 
 def _retry_module(
     ctx: _Ctx, cmd: LeanCommand, keys: list[str], cache: dict[str, str]
 ) -> _Outcome:
-    """Up to MAX_ATTEMPTS rebuilds of one module; a crashed attempt fails the module at once."""
-    packages = ctx.src / ".lake" / "packages"
-    snapshots = ctx.scratch / "attempts" / cmd.module
+    """Up to MAX_ATTEMPTS rebuilds of one module; a crashed attempt fails the module at once and
+    a replaced shared directory fails the whole phase."""
     wanted = [key for key in keys if key in cache]
     outcome = _Outcome(attempts=0, hashes={})
     for n in range(1, MAX_ATTEMPTS + 1):
-        rc = _attempt(ctx, cmd, keys, n)
-        hashes, crash = _check_attempt(packages, cmd, keys, wanted, rc)
-        for key in keys:
-            if _inspect_key(packages, key) == (True, None):
-                _copy_nofollow(_key_path(packages, key), snapshots / str(n) / key)
-        outcome = _Outcome(attempts=n, hashes=hashes, crash=crash)
-        if crash is not None:
+        try:
+            outcome = _run_attempt(ctx, cmd, keys, wanted, n)
+        except _FatalPath as exc:
+            reason = f"module {cmd.module}: refused, {exc}"
+            return _Outcome(attempts=n, hashes={}, crash=reason, fatal=True)
+        if outcome.crash is not None:
             return outcome
-        if all(hashes[key] == cache[key] for key in wanted):
-            shutil.rmtree(snapshots)
+        if all(outcome.hashes[key] == cache[key] for key in wanted):
+            shutil.rmtree(ctx.scratch / "attempts" / cmd.module)
             outcome.matched = True
             return outcome
     return outcome
@@ -936,6 +1015,8 @@ def _retry_all(
         outcome = _retry_module(ctx, cmd, all_keys[cmd.module], cache)
         if not outcome.matched:
             result.failed[cmd.module] = outcome
+            if outcome.fatal:
+                break
             continue
         result.attempts[cmd.module] = outcome.attempts
         result.kept.update({k: h for k, h in outcome.hashes.items() if h is not None})
@@ -945,18 +1026,13 @@ def _retry_all(
 def _save_failed(ctx: _Ctx, retried: _Retried, cache: dict[str, str]) -> Path:
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dest = ctx.root / f"failed-{ctx.rev}-{stamp}"
-    cache_packages = ctx.cache / ".lake" / "packages"
     for module in retried.failed:
         attempts = ctx.scratch / "attempts" / module
         if attempts.is_dir():
             shutil.copytree(attempts, dest / module, dirs_exist_ok=True)
         for key in cache:
-            if module_of_key(key) == module and _inspect_key(cache_packages, key) == (
-                True,
-                None,
-            ):
-                source = _key_path(cache_packages, key)
-                _copy_nofollow(source, dest / module / "cache" / key)
+            if module_of_key(key) == module and _probe(ctx.cache, key) == (True, None):
+                _copy_key(ctx.cache, key, dest / module / "cache" / key)
     return dest
 
 

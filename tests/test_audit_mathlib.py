@@ -1945,6 +1945,72 @@ class BuildRetryTests(BuilderCase):
         self.assertEqual(code, 1)
         self.assertIn("symlink", err)
 
+    def two_in_one_package(self) -> FakeRunner:
+        fake = self.differing("B.One", "B.Two")
+        fake.attempts["B.One"] = [self.good(fake, "B.One")]
+        fake.attempts["B.Two"] = [self.good(fake, "B.Two")]
+        return fake
+
+    def test_a_shared_directory_swapped_for_a_link_stops_the_whole_phase(self) -> None:
+        fake = self.two_in_one_package()
+        outside = self.root / "outside-ir"
+        sentinel = put(outside, "B/Two.c", b"sentinel")
+
+        def link_ir(module: str, tree: Path) -> None:
+            ir = tree / ".lake/packages/batteries/.lake/build/ir"
+            shutil.rmtree(ir)
+            ir.symlink_to(outside)
+
+        fake.retry_hook = link_ir
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual([e[0] for e in fake.retry_log], ["B.One"])
+        self.assertEqual(sentinel.read_bytes(), b"sentinel")
+        self.assertIn("symlink", err)
+        self.assertIn(".lake/packages/batteries/.lake/build/ir", err)
+        self.assertTrue(list(self.src_root.glob(f"failed-{REV}-*")))
+        self.assertFalse((self.src_root / REV).exists())
+
+    def test_the_packages_directory_swapped_for_a_link_stops_the_whole_phase(
+        self,
+    ) -> None:
+        fake = self.two_in_one_package()
+        moved = self.root / "moved-packages"
+        done: list[bool] = []
+
+        def link_packages(module: str, tree: Path) -> None:
+            if not done:
+                done.append(True)
+                packages = tree / ".lake" / "packages"
+                shutil.move(packages, moved)
+                packages.symlink_to(moved)
+
+        fake.retry_hook = link_packages
+        sentinel = moved / "batteries/.lake/build/ir/B/Two.c"
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual([e[0] for e in fake.retry_log], ["B.One"])
+        self.assertTrue(sentinel.is_file())
+        self.assertIn("symlink", err)
+        self.assertIn(".lake/packages", err)
+
+    def test_the_src_lake_directory_swapped_for_a_link_is_refused(self) -> None:
+        fake = self.two_in_one_package()
+        moved = self.root / "moved-lake"
+        done: list[bool] = []
+
+        def link_lake(module: str, tree: Path) -> None:
+            if not done:
+                done.append(True)
+                shutil.move(tree / ".lake", moved)
+                (tree / ".lake").symlink_to(moved)
+
+        fake.retry_hook = link_lake
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual([e[0] for e in fake.retry_log], ["B.One"])
+        self.assertIn("symlink", err)
+
     def test_hash_and_copy_refuse_a_symlink(self) -> None:
         target = put(self.root, "t", b"x")
         link = self.root / "l"
@@ -1992,6 +2058,20 @@ class BuildRetryTests(BuilderCase):
         self.assertEqual(seen, {"one": True})
 
 
+@contextlib.contextmanager
+def pipe_on_stdin():
+    """Make fd 0 a pipe for the duration, so a child that inherited it would not see /dev/null."""
+    read_end, write_end = os.pipe()
+    saved = os.dup(0)
+    os.dup2(read_end, 0)
+    try:
+        yield
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read_end, write_end):
+            os.close(fd)
+
+
 class SubprocessRunnerTests(TempCase):
     def test_returns_exit_code_and_writes_the_log(self) -> None:
         log = self.root / "out.log"
@@ -2008,16 +2088,12 @@ class SubprocessRunnerTests(TempCase):
         )
         self.assertEqual(rc, 0)
 
-    def test_stdin_is_dev_null(self) -> None:
-        rc = mathlib.SubprocessRunner().run(
-            ["sh", "-c", '[ "$(readlink /proc/self/fd/0)" = /dev/null ]']
-        )
-        self.assertEqual(rc, 0)
-        log = self.root / "o.log"
-        rc = mathlib.SubprocessRunner().run(
-            ["sh", "-c", '[ "$(readlink /proc/self/fd/0)" = /dev/null ]'], log=log
-        )
-        self.assertEqual(rc, 0)
+    def test_stdin_is_dev_null_even_when_ours_is_a_pipe(self) -> None:
+        check = ["sh", "-c", '[ "$(readlink /proc/self/fd/0)" = /dev/null ]']
+        with pipe_on_stdin():
+            self.assertEqual(mathlib.SubprocessRunner().run(check), 0)
+            log = self.root / "o.log"
+            self.assertEqual(mathlib.SubprocessRunner().run(check, log=log), 0)
 
     def test_no_log_discards_output(self) -> None:
         self.assertEqual(mathlib.SubprocessRunner().run(["sh", "-c", "echo hi"]), 0)

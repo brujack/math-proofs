@@ -3,7 +3,7 @@
 Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
 `audits/tools.json`), parse Lean module headers, compute the solution closure, build
 the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
-(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C17 (C15 to C17 after the
+(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C18 (C15 to C17 after the
 source-toolchain attestation) and the runner that sequences them and writes `results.json`, `--pins` (S0, the fetches and the closure
 only) and `--record` (publish a finished run into `docs/audits/`). Standard library only
 (R24).
@@ -2314,8 +2314,8 @@ def _c18_package_entries(packages: Path, manifest: _C18Manifest) -> None:
         )
 
 
-def _c18_walk(top: Path) -> Iterator[tuple[Path, bool]]:
-    """Every entry below `top` as (path, is_file); a link or special entry is a SetupError."""
+def _c18_walk(top: Path) -> Iterator[Path]:
+    """Every regular file below `top`; a link or special entry is a SetupError."""
     mode = _c18_lstat_mode(top)
     if mode is None:
         return
@@ -2328,7 +2328,7 @@ def _c18_walk(top: Path) -> Iterator[tuple[Path, bool]]:
             if not (stat.S_ISDIR(kind) or stat.S_ISREG(kind)):
                 raise SetupError(f"{entry}: symlink or other non-regular entry")
             if stat.S_ISREG(kind):
-                yield entry, True
+                yield entry
 
 
 def _c18_outside_packages(dot_lake: Path) -> Iterator[Path]:
@@ -2347,7 +2347,7 @@ def _c18_outside_packages(dot_lake: Path) -> Iterator[Path]:
         if entry.is_file():
             yield path
         else:
-            yield from (p for p, _ in _c18_walk(path))
+            yield from _c18_walk(path)
 
 
 def _c18_config_ok(rel: PurePosixPath) -> bool:
@@ -2371,7 +2371,7 @@ def _c18_coverage(pristine: Path, manifest: _C18Manifest) -> None:
     packages = dot_lake / "packages"
     for name in sorted(manifest.commits):
         lake = packages / name / ".lake"
-        for path, _ in _c18_walk(lake):
+        for path in _c18_walk(lake):
             rel = path.relative_to(lake)
             if rel.parts[0] != "build":
                 raise SetupError(
@@ -2446,6 +2446,24 @@ def _c18_rules(ctx: Ctx) -> tuple[int, str]:
     return len(found), manifest.lean
 
 
+def _c18_scrub(text: str, ctx: Ctx) -> str:
+    """The text with host roots removed: C18 text is published, so it names no host path.
+
+    A path under the run becomes relative to it (`pristine/.lake/...`); the cache and repo roots
+    become `<cache>` and `<repo>`.
+    """
+    roots = (
+        (ctx.run_dir, ""),
+        (ctx.cache_root, "<cache>"),
+        (ctx.repo_root, "<repo>"),
+    )
+    for root, label in sorted(roots, key=lambda item: -len(str(item[0]))):
+        text = text.replace(f"{root}/", f"{label}/" if label else "").replace(
+            str(root), label or "."
+        )
+    return text
+
+
 def check_c18(ctx: Ctx) -> CheckResult:
     """C18 (R12 to R14): pristine Mathlib's build equals a from-source build of the pinned commit."""
     started = time.monotonic()
@@ -2453,9 +2471,9 @@ def check_c18(ctx: Ctx) -> CheckResult:
     try:
         count, lean = _c18_rules(ctx)
     except (_C18Unauditable, ToolError, OSError) as exc:
-        reason, status = str(exc), "error"
+        reason, status = _c18_scrub(str(exc), ctx), "error"
     except SetupError as exc:
-        reason = str(exc)
+        reason = _c18_scrub(str(exc), ctx)
     result = _finish(
         ("C18", "Mathlib from source"), started, reason, {"files": count}, status
     )
@@ -4461,7 +4479,7 @@ MATHLIB_REL = "scripts/audit_mathlib.py"
 
 
 def plan_checks(requested: set[str] | None) -> list[str]:
-    """The checks to run, in order: S0, C1, C14 and C2 to C4 always, then what each requested one needs."""
+    """The checks to run, in order: S0, C1, C14, C2 to C4 and C18 always, then what each requested one needs."""
     if requested is None:
         return list(CHECKS)
     unknown = sorted(requested - set(CHECKS))
@@ -5149,6 +5167,7 @@ RECORD_PUBLIC = (
     "C3",
     "C4",
     "C14",
+    "C18",
 )  # the only `detail` and `reason` published
 RECORD_LOGGED = (
     "S0",
@@ -5510,7 +5529,7 @@ def _manifest_summary(run_dir: Path) -> dict[str, Any] | None:
 
 
 def _redact_check(check: dict[str, Any]) -> dict[str, Any]:
-    """Only S0, C1 to C4 and C14 publish text; every other check gets `<id>: <status>`.
+    """Only S0, C1 to C4, C14 and C18 publish text; every other check gets `<id>: <status>`.
 
     `sources` (the link fields of C14's entries) is kept for C14 alone.
     """

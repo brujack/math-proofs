@@ -5,7 +5,11 @@ root project (R3), the git environment and sandbox argv (R5) and the lean-comman
 `lake build -v` log (R3).
 
 Standard library only, plus `audit_toolchain` for the source-toolchain pins and tree check.
-Nothing here runs lake or touches the network: callers pass directories and receive values.
+The module has two parts. The pure core (the compared set, comparison, toolchain choice,
+manifest, package list, generated root project, argv and log parsing) runs nothing and touches
+no network: callers pass directories and receive values. The builder (`SubprocessRunner`,
+`_fetch_sources`, `_locked`, `_publish`, `main`) fetches sources, runs lake and publishes the
+manifest; every process it starts goes through the injected `Runner`.
 """
 
 from __future__ import annotations

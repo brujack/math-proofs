@@ -4220,6 +4220,37 @@ class C18RegistrationTests(unittest.TestCase):
         self.assertEqual(plan[plan.index("C2") :][:3], ["C2", "C18", "C3"])
 
 
+class C18RecordTests(unittest.TestCase):
+    """A recorded run is published, so C18's detail and reason must survive `_redact_check`."""
+
+    def test_c18_is_public(self) -> None:
+        self.assertIn("C18", audit_external.RECORD_PUBLIC)
+
+    def test_redact_keeps_c18_detail_and_reason(self) -> None:
+        check = {
+            "id": "C18",
+            "status": "pass",
+            "detail": "lean=source",
+            "reason": "",
+            "log": None,
+            "sources": None,
+        }
+        out = audit_external._redact_check(check)
+        self.assertEqual(out["detail"], "lean=source")
+        self.assertEqual(out["reason"], "")
+
+    def test_redact_keeps_a_c18_failure_reason(self) -> None:
+        check = {
+            "id": "C18",
+            "status": "fail",
+            "detail": "x: only in pristine",
+            "reason": "x: only in pristine",
+            "log": None,
+        }
+        out = audit_external._redact_check(check)
+        self.assertEqual(out["reason"], "x: only in pristine")
+
+
 class C18Tests(unittest.TestCase):
     REV = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
     FAMILY = "euclid"
@@ -4374,6 +4405,41 @@ class C18Tests(unittest.TestCase):
         self.assertEqual((result.status, result.reason), ("pass", ""))
         self.assertEqual(result.counts, {"files": 4})
         self.assertEqual(result.detail, "lean=source")
+
+    def assert_no_host_path(self) -> None:
+        """Recorded C18 text is published, so no failure may embed the run or cache root."""
+        result = self.c18()
+        self.assertNotEqual(result.status, "pass")
+        for text in (result.reason, result.detail):
+            for root in (self.tmp, self.run_dir, self.cache, self.repo):
+                self.assertNotIn(str(root), text)
+
+    def test_a_missing_manifest_names_no_host_path(self) -> None:
+        self.manifest.unlink()
+        self.assert_no_host_path()
+
+    def test_a_changed_manifest_names_no_host_path(self) -> None:
+        self.manifest.write_bytes(self.manifest.read_bytes() + b" ")
+        self.assert_no_host_path()
+
+    def test_a_symlink_names_no_host_path(self) -> None:
+        build = self.pkgs / "mathlib" / ".lake" / "build" / "Mathlib"
+        (build / "L.olean").symlink_to("A.olean")
+        self.assert_no_host_path()
+
+    def test_a_fifo_names_no_host_path(self) -> None:
+        build = self.pkgs / "mathlib" / ".lake" / "build" / "Mathlib"
+        os.mkfifo(build / "fifo")
+        self.assert_no_host_path()
+
+    def test_a_stray_file_names_no_host_path(self) -> None:
+        (self.pristine / ".lake" / "other").write_bytes(b"o")
+        self.assert_no_host_path()
+
+    def test_a_non_directory_packages_names_no_host_path(self) -> None:
+        shutil.rmtree(self.pkgs)
+        self.pkgs.write_bytes(b"x")
+        self.assert_no_host_path()
 
     def test_a_release_manifest_reports_release(self) -> None:
         self.publish(lean="release")

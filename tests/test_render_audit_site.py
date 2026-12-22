@@ -4721,6 +4721,44 @@ def c18_page(detail: str = "lean=source", files: object = 7, **audit: Any) -> st
     return note_page(doc, audit={**NOTE_AUDIT, **pins})
 
 
+def load_audit_external() -> Any:
+    """The audit tool, imported by path (it imports its sibling modules from scripts/)."""
+    scripts = str(REPO_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    found = importlib.util.spec_from_file_location(
+        "audit_external_for_site_tests", REPO_ROOT / "scripts" / "audit_external.py"
+    )
+    assert found is not None and found.loader is not None
+    module = importlib.util.module_from_spec(found)
+    sys.modules[found.name] = module
+    found.loader.exec_module(module)
+    return module
+
+
+class C18RecordedSentenceTests(unittest.TestCase):
+    """The sentence must survive recording: render from a C18 result that went through redaction."""
+
+    def test_sentence_renders_from_a_redacted_result(self) -> None:
+        audit_external = load_audit_external()
+
+        raw = check(
+            "C18",
+            name="Mathlib from source",
+            detail="lean=source",
+            counts={"files": 7},
+            sources=None,
+            log=None,
+        )
+        redacted = audit_external._redact_check(raw)
+        doc = note_doc()
+        doc["checks"].append(redacted)
+        pins = {"toolchain": TOOLCHAIN, "mathlib_rev": C18_REV}
+        page = note_page(doc, audit={**NOTE_AUDIT, **pins})
+        want = C18_SOURCE.format(rev=C18_REV, tc=TOOLCHAIN, n=7)
+        self.assertIn(f"<p>{want}</p>", page)
+
+
 class C18SentenceTests(unittest.TestCase):
     """R15: the C18 sentence in the trust base, built only from recorded fields."""
 

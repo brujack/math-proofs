@@ -199,7 +199,7 @@ audit-toolchain:
 	fi; \
 	$(NOGIT) python3 scripts/audit_toolchain_cli.py build --toolchain "$$TOOLCHAIN" "$${jobs_args[@]}"
 
-# Prints `<count> <digest>` of a release toolchain's lib/lean: the form of a stage-2 pin.
+# Prints `<count> <digest>` of a release toolchain's lib/lean; the digest is the value pinned as `release_lib_sha256`.
 audit-release-digest: export TOOLCHAIN := $(TOOLCHAIN)
 audit-release-digest:
 	@[[ -n "$$TOOLCHAIN" ]] || { printf 'make audit-release-digest: TOOLCHAIN=leanprover/lean4:vX.Y.Z is required\n' >&2; exit 2; }; \

@@ -4,6 +4,11 @@ Stdlib only. `audit_external.py` imports this module so the elan directory name 
 once; this module never imports `audit_external`. The pins are reviewed inputs in
 `audits/tools.json`, and a missing or malformed one is a setup error before any clone or
 container starts, because a half-read pin would build something other than what was reviewed.
+
+It also reads a release toolchain's `lib/lean` listing (`load_release_listing`,
+`listing_digest`, the `release-digest` subcommand's value) and compares a stage-2 tree with
+it (`compare_with_release`, the `parity` subcommand), against the pins' `release_lib_sha256`
+and `parity_allow`.
 """
 
 from __future__ import annotations
@@ -879,8 +884,8 @@ def check_release(toolchain: str, pins: SourcePins, elan_dir: Path) -> None:
 class ParityResult:
     """The comparison of a built `lib/lean` with the release (R5).
 
-    `problems` holds one whole refusal line per offending path in path byte order;
-    `compared` counts artifact paths on both sides, `identical` those equal, `allowed`
+    `problems` holds one whole refusal line per refusal, in path byte order (a path can
+    carry two); `paths_refused` counts the distinct refused paths. `compared` counts artifact paths on both sides, `identical` those equal, `allowed`
     the sorted `parity_allow` paths that differed.
     """
 

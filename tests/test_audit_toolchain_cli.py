@@ -717,6 +717,15 @@ class ReleaseDigestTests(CliCase):
         self.assertNotEqual(want, wrong)
         self.assertEqual(self.digest(str(self.elan))[1], f"2 {want}\n")
 
+    def test_default_elan_dir_follows_home_set_after_import(self) -> None:
+        home_elan = self.tmp / "home" / ".elan"
+        write_release(home_elan, V436, RELEASE_FILES)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["release-digest", "--toolchain", V436])
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.getvalue().startswith("3 "))
+
     def test_a_missing_release_exits_3_with_the_remedy(self) -> None:
         rc, out, err = self.digest(str(self.elan))
         lib = toolchain.release_lib(self.elan, V436)

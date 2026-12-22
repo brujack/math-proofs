@@ -645,6 +645,7 @@ def _source_tree_section(
             tools,
             None if recorded else _input_patch_paths(doc),
             _exports_in_core(doc.get("toolchain")),
+            doc.get("source_toolchains"),
         )
         + "</p>\n"
     )
@@ -1269,7 +1270,7 @@ def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> s
         )
     ]
     paragraphs.append(
-        _source_trust(tools, None, in_core)
+        _source_trust(tools, None, in_core, doc.get("source_toolchains"))
         if _has_source_toolchains(doc)
         else _prose(RELEASE_NOTE)
     )
@@ -1408,22 +1409,31 @@ def _input_patch_paths(doc: Doc) -> list[str]:
     )
 
 
-def _has_stage_2(tools: object) -> bool:
-    """R8: whether any source tree's recorded `stage` is 2 (a missing key is 1)."""
-    return any(
-        source.get("stage", 1) == 2 for source in _source_toolchains_of(tools).values()
-    )
+def _staged_trees(tools: object, recorded: object) -> dict[str, dict[str, Any]]:
+    """R8: the source trees this run recorded (its `source_toolchains`), from `tools.json`.
+
+    A run with no recorded source toolchains has none, so it gets today's text.
+    """
+    if not isinstance(recorded, dict):
+        return {}
+    return {
+        k: source for k, source in _source_toolchains_of(tools).items() if k in recorded
+    }
 
 
-def _stage_text(tools: object) -> str:
-    """R8: one sentence per source tree naming its build stage, only when a tree is stage 2.
+def _has_stage_2(trees: dict[str, dict[str, Any]]) -> bool:
+    """R8: whether any recorded source tree's `stage` is 2 (a missing key is 1)."""
+    return any(source.get("stage", 1) == 2 for source in trees.values())
+
+
+def _stage_text(trees: dict[str, dict[str, Any]]) -> str:
+    """R8: one sentence per recorded source tree naming its build stage, only when a tree is stage 2.
 
     The stage is the run's recorded `source.stage` (a missing key is 1); the allowed
     paths are its recorded `source.parity_allow`. Everything is escaped, none of it is
     passed through `_prose`, so a backtick in a path stays literal.
     """
-    trees = _source_toolchains_of(tools)
-    if not _has_stage_2(tools):
+    if not _has_stage_2(trees):
         return ""
     sentences = []
     for key, source in trees.items():
@@ -1440,14 +1450,17 @@ def _stage_text(tools: object) -> str:
             )
         else:
             sentences.append(
-                f"{esc(key)}: an independent, unstamped stage-1 build of the pinned "
+                f"{esc(key)}: an independent stage-1 build of the pinned "
                 "commit, not a reproduction of the shipped binaries"
             )
     return "</p><p>" + "</p><p>".join(sentences)
 
 
 def _source_trust(
-    tools: object, unrecorded: list[str] | None = None, exports_in_core: bool = False
+    tools: object,
+    unrecorded: list[str] | None = None,
+    exports_in_core: bool = False,
+    recorded: object = None,
 ) -> str:
     """R10, R14: the source-toolchain trust paragraph as HTML, with the patch disclosed on patched runs.
 
@@ -1455,21 +1468,23 @@ def _source_trust(
     passes `unrecorded`, the lean patch paths its `results.json` inputs name. When only some
     source toolchains carry the patch the text names them. From v4.35.0 the exporter is part
     of Lean, so `exports_in_core` drops the pinned `lean4export` source from the trusted list.
+    R8: `recorded` is the run's `source_toolchains`; only those trees get a stage sentence.
     """
+    trees = _staged_trees(tools, recorded)
     patched = _patched_toolchains(tools)
     paths = _patch_paths(tools)
     if not patched and unrecorded:
         paths = unrecorded
     elif not patched:
-        plain = SOURCE_TRUST_STAGED if _has_stage_2(tools) else SOURCE_TRUST
-        return _prose(plain) + _stage_text(tools)
+        plain = SOURCE_TRUST_STAGED if _has_stage_2(trees) else SOURCE_TRUST
+        return _prose(plain) + _stage_text(trees)
     scope = ""
     if patched and patched != list(_source_toolchains_of(tools)):
         names = _joined([f"<code>{esc(k)}</code>" for k in patched])
         scope = f", for {names},"
     shown = _joined([f"<code>{esc(path)}</code>" for path in paths])
     one = len(paths) == 1
-    if _has_stage_2(tools):
+    if _has_stage_2(trees):
         template = (
             SOURCE_TRUST_PATCHED_STAGED if one else SOURCE_TRUST_PATCHED_MANY_STAGED
         )
@@ -1477,7 +1492,7 @@ def _source_trust(
         template = SOURCE_TRUST_PATCHED if one else SOURCE_TRUST_PATCHED_MANY
     if exports_in_core:
         template = template.replace(*CORE_EXPORT_SOURCES)
-    return _prose(template).format(scope=scope, patches=shown) + _stage_text(tools)
+    return _prose(template).format(scope=scope, patches=shown) + _stage_text(trees)
 
 
 def _pin_note(tools: object) -> str | None:

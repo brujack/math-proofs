@@ -4498,13 +4498,18 @@ MASTER_RECORDED_TRUST = (
     "checksums, and the host&#x27;s glibc."
 )
 STAGE1_SENTENCE = (
-    "leanprover/lean4:v4.34.1: an independent, unstamped stage-1 build of the pinned "
+    "leanprover/lean4:v4.34.1: an independent stage-1 build of the pinned "
     "commit, not a reproduction of the shipped binaries"
 )
 STAGE2_SENTENCE = (
     "leanprover/lean4:v4.36.0: a stage-2 build of the pinned commit whose Lean library "
     "matches the shipped release in every artifact file except Leanc.ilean, Leanc.olean"
 )
+
+
+def trust_all(tools: dict[str, Any]) -> str:
+    """`_source_trust` for a run that recorded every toolchain of `tools`."""
+    return site._source_trust(tools, recorded=dict.fromkeys(tools, "x"))
 
 
 def staged_tools(**stages: Any) -> dict[str, Any]:
@@ -4531,30 +4536,30 @@ class SourceStageTrustTests(unittest.TestCase):
             key: {"source": {"manifest_sha256": "a" * 64, "lean_patch": patch}}
             for key in (V434, V436)
         }
-        self.assertEqual(site._source_trust(tools), MASTER_RECORDED_TRUST)
+        self.assertEqual(trust_all(tools), MASTER_RECORDED_TRUST)
 
     def test_all_stage_1_text_has_no_stage_sentence(self) -> None:
         for stage in (1, None):
-            text = site._source_trust(staged_tools(v434=stage, v436=stage))
+            text = trust_all(staged_tools(v434=stage, v436=stage))
             self.assertEqual(text, site._prose(site.SOURCE_TRUST))
 
     def test_mixed_run_shows_both_sentences(self) -> None:
-        text = site._source_trust(staged_tools(v434=1, v436=2))
+        text = trust_all(staged_tools(v434=1, v436=2))
         self.assertIn(site._prose(site.SOURCE_TRUST_STAGED), text)
         self.assertIn(STAGE1_SENTENCE, text)
         self.assertIn(STAGE2_SENTENCE, text)
         self.assertLess(text.index(STAGE1_SENTENCE), text.index(STAGE2_SENTENCE))
 
     def test_stage_2_only_run_shows_exactly_the_stage_2_sentence(self) -> None:
-        text = site._source_trust(staged_tools(v436=2))
+        text = trust_all(staged_tools(v436=2))
         self.assertEqual(text.count(STAGE2_SENTENCE), 1)
         self.assertNotIn(
-            "an independent, unstamped stage-1 build of the pinned commit, not a reproduction of the shipped binaries",
+            "an independent stage-1 build of the pinned commit, not a reproduction of the shipped binaries",
             text,
         )
 
     def test_missing_stage_key_is_stage_1(self) -> None:
-        text = site._source_trust(staged_tools(v434=None, v436=2))
+        text = trust_all(staged_tools(v434=None, v436=2))
         self.assertIn(STAGE1_SENTENCE, text)
 
     def test_toolchain_and_paths_are_escaped(self) -> None:
@@ -4562,7 +4567,7 @@ class SourceStageTrustTests(unittest.TestCase):
         tools = {
             key: {"source": {"stage": 2, "parity_allow": ["a<i>.olean", "b&.olean"]}}
         }
-        text = site._source_trust(tools)
+        text = trust_all(tools)
         self.assertNotIn("<b>", text)
         self.assertNotIn("<i>", text)
         self.assertIn("leanprover/lean4:v9&lt;b&gt;: a stage-2 build", text)
@@ -4570,7 +4575,7 @@ class SourceStageTrustTests(unittest.TestCase):
 
     def test_empty_parity_allow_renders_exact_parity_without_except(self) -> None:
         tools = {V436: {"source": {"stage": 2, "parity_allow": []}}}
-        text = site._source_trust(tools)
+        text = trust_all(tools)
         self.assertTrue(
             text.endswith(
                 f"{V436}: a stage-2 build of the pinned commit whose Lean library "
@@ -4584,11 +4589,39 @@ class SourceStageTrustTests(unittest.TestCase):
     ) -> None:
         tools = {V436: {"source": {"stage": 2}}}
         with self.assertRaisesRegex(ValueError, re.escape(V436)):
-            site._source_trust(tools)
+            trust_all(tools)
+
+    def test_only_the_recorded_trees_get_a_sentence(self) -> None:
+        tools = {
+            **staged_tools(v434=1, v436=2),
+            "leanprover/lean4:v4.33.0": {"source": {"stage": 1}},
+        }
+        euclid = site._source_trust(tools, recorded={V436: "x"})
+        self.assertIn(STAGE2_SENTENCE, euclid)
+        self.assertNotIn("v4.34.1:", euclid)
+        beal = site._source_trust(tools, recorded={V434: "x", V436: "x"})
+        self.assertIn(STAGE1_SENTENCE, beal)
+        self.assertIn(STAGE2_SENTENCE, beal)
+        self.assertNotIn("v4.33.0:", beal)
+
+    def test_an_unrecorded_stage_2_tree_does_not_change_the_text(self) -> None:
+        tools = staged_tools(v434=1, v436=2)
+        self.assertEqual(
+            site._source_trust(tools, recorded={V434: "x"}),
+            site._prose(site.SOURCE_TRUST),
+        )
+
+    def test_a_run_without_source_toolchains_keeps_todays_text(self) -> None:
+        tools = staged_tools(v434=1, v436=2)
+        for recorded in (None, {}):
+            self.assertEqual(
+                site._source_trust(tools, recorded=recorded),
+                site._prose(site.SOURCE_TRUST),
+            )
 
     def test_backticks_in_a_path_are_not_turned_into_code(self) -> None:
         tools = {V436: {"source": {"stage": 2, "parity_allow": ["a`b`c"]}}}
-        self.assertNotIn("<code>b</code>", site._source_trust(tools))
+        self.assertNotIn("<code>b</code>", trust_all(tools))
 
 
 class StageNeutralLeadTests(unittest.TestCase):
@@ -4618,7 +4651,7 @@ class StageNeutralLeadTests(unittest.TestCase):
         for stages in ({V434: 1, V436: 2}, {V436: 2}):
             for patched in (False, True):
                 with self.subTest(stages=list(stages), patched=patched):
-                    text = site._source_trust(self.tools(stages, patched))
+                    text = trust_all(self.tools(stages, patched))
                     lead = text.split("</p><p>")[0]
                     for banned in self.BANNED:
                         self.assertNotIn(banned, lead)
@@ -4626,7 +4659,7 @@ class StageNeutralLeadTests(unittest.TestCase):
                     self.assertIn("Trusted:", lead)
 
     def test_unpatched_lead_text(self) -> None:
-        text = site._source_trust(self.tools({V436: 2}, False))
+        text = trust_all(self.tools({V436: 2}, False))
         self.assertTrue(
             text.startswith(
                 "C15 to C17 check independent, unstamped builds of the pinned "
@@ -4635,7 +4668,7 @@ class StageNeutralLeadTests(unittest.TestCase):
         )
 
     def test_patched_lead_text(self) -> None:
-        text = site._source_trust(self.tools({V436: 2}, True))
+        text = trust_all(self.tools({V436: 2}, True))
         self.assertTrue(
             text.startswith(
                 "C15 to C17 check independent builds of the pinned commits plus one "
@@ -4644,7 +4677,7 @@ class StageNeutralLeadTests(unittest.TestCase):
         )
 
     def test_mixed_run_keeps_the_per_tree_stage_1_sentence(self) -> None:
-        text = site._source_trust(self.tools({V434: 1, V436: 2}, True))
+        text = trust_all(self.tools({V434: 1, V436: 2}, True))
         self.assertIn(STAGE1_SENTENCE, text)
 
 

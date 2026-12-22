@@ -7,8 +7,15 @@ what the build reports against the pins (R6), and installs the tree and its MANI
 this module's `docker_info` platform probe, never in `audit_external.py` (R9), and no
 `make audit` path reaches this module.
 
-Exit codes: 0 built and installed, 1 a build step or a post-build check failed (the message
-names it), 2 usage, 3 setup (a pin, a clone or the preflight refused before the build).
+Subcommands: `build` (the default flow above; a stage-2 toolchain is also checked against
+the installed release), `release-digest` (prints `<count> <digest>` of the release's
+`lib/lean` listing, the form a `release_lib_sha256` pin is copied from) and `parity`
+(compares an existing stage-2 tree with the release and builds nothing), over
+`audit_toolchain`'s release listing and parity functions.
+
+Exit codes: 0 built and installed, 1 a build step or a post-build check failed, or `parity`
+or a stage-2 build found a release-parity difference (the message names it), 2 usage, 3
+setup (a pin, a clone or the preflight refused before the build).
 """
 
 from __future__ import annotations
@@ -24,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
@@ -34,7 +41,11 @@ import audit_toolchain
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PREFIX = "prefix"
 DOCKER_INFO_TIMEOUT = 30
-DEFAULT_ELAN_DIR = Path.home() / ".elan"
+
+
+def default_elan_dir() -> Path:
+    """`~/.elan`, resolved when asked so a HOME set after import is honoured."""
+    return Path.home() / ".elan"
 
 
 class BuildFailure(Exception):
@@ -47,7 +58,7 @@ class Request:
     cache_root: Path
     tools_path: Path
     jobs: int
-    elan_dir: Path = field(default_factory=lambda: DEFAULT_ELAN_DIR)
+    elan_dir: Path | None = None
 
 
 def docker_info() -> tuple[int, str]:
@@ -223,7 +234,7 @@ def _run(plan: audit_toolchain.Plan, work: Path, final: Path, request: Request) 
     with log:
         log.write(f"jobs: {request.jobs}\n")
         _docker_steps(plan, work, log, prov.epoch)
-    return _finish(plan, work, final, prov, request.elan_dir)
+    return _finish(plan, work, final, prov, request.elan_dir or default_elan_dir())
 
 
 def build(request: Request, info: Callable[[], tuple[int, str]] | None = None) -> str:
@@ -240,7 +251,7 @@ def build(request: Request, info: Callable[[], tuple[int, str]] | None = None) -
         request.tools_path,
         request.cache_root,
         audit_external.toolchain_git,
-        request.elan_dir,
+        request.elan_dir or default_elan_dir(),
     )
     final = audit_toolchain.tree_dir(request.cache_root, request.toolchain)
     work_root = final.parent / "work"
@@ -289,18 +300,18 @@ def _parser() -> argparse.ArgumentParser:
         default=os.cpu_count() or 1,
         help="parallel build jobs (default: the CPU count)",
     )
-    build_cmd.add_argument("--elan-dir", type=Path, default=DEFAULT_ELAN_DIR)
+    build_cmd.add_argument("--elan-dir", type=Path, default=None)
     digest_cmd = sub.add_parser(
         "release-digest", help="print the release lib/lean file count and digest"
     )
     digest_cmd.add_argument("--toolchain", required=True)
-    digest_cmd.add_argument("--elan-dir", type=Path, default=DEFAULT_ELAN_DIR)
+    digest_cmd.add_argument("--elan-dir", type=Path, default=None)
     parity_cmd = sub.add_parser(
         "parity", help="compare a built tree's lib/lean with the release"
     )
     parity_cmd.add_argument("--toolchain", required=True)
     parity_cmd.add_argument("--tree", type=Path, required=True)
-    parity_cmd.add_argument("--elan-dir", type=Path, default=DEFAULT_ELAN_DIR)
+    parity_cmd.add_argument("--elan-dir", type=Path, default=None)
     parity_cmd.add_argument(
         "--tools", type=Path, default=REPO_ROOT / "audits" / "tools.json"
     )
@@ -315,7 +326,7 @@ def _refusal(exc: audit_toolchain.ToolchainError | audit_external.SetupError) ->
 
 
 def release_digest(toolchain: str, elan_dir: Path) -> str:
-    """`<count> <digest>` of the release `lib/lean` listing, the form a pin is copied from."""
+    """`<count> <digest>` of the release `lib/lean` listing; the digest is the value pinned as `release_lib_sha256`."""
     listing = audit_toolchain.load_release_listing(elan_dir, toolchain)
     return f"{len(listing)} {audit_toolchain.listing_digest(listing)}"
 
@@ -347,10 +358,17 @@ def main(argv: Sequence[str]) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "release-digest":
-            print(release_digest(args.toolchain, args.elan_dir))
+            print(release_digest(args.toolchain, args.elan_dir or default_elan_dir()))
             return 0
         if args.command == "parity":
-            print(check_parity(args.toolchain, args.tree, args.elan_dir, args.tools))
+            print(
+                check_parity(
+                    args.toolchain,
+                    args.tree,
+                    args.elan_dir or default_elan_dir(),
+                    args.tools,
+                )
+            )
             return 0
         request = Request(
             args.toolchain, args.cache_root, args.tools, args.jobs, args.elan_dir

@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -40,7 +39,7 @@ class Package:
     """One package of Mathlib's own manifest: name, git url and the pinned commit (R2).
 
     `scope`, `input_rev` and `config_file` are carried so the generated manifest matches
-    the shape Lake itself writes; `input_rev` falls back to `rev` when empty.
+    the shape Lake itself writes; `input_rev` is written as given (read_packages defaults it to `rev`).
     """
 
     name: str
@@ -49,6 +48,15 @@ class Package:
     scope: str = ""
     input_rev: str = ""
     config_file: str = "lakefile.toml"
+
+
+@dataclass(frozen=True)
+class MathlibManifest:
+    """Mathlib's own manifest: its version, fixed toolchain (if any) and packages (R2, R3)."""
+
+    version: str
+    fixed_toolchain: str | None
+    packages: list[Package]
 
 
 @dataclass(frozen=True)
@@ -252,7 +260,9 @@ def manifest_bytes(
 MATHLIB_URL = "https://github.com/leanprover-community/mathlib4"
 MANIFEST_VERSION = "1.3.0"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
-_GIT_SELECTORS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
+_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
+_URL = re.compile(r"https://[!-~]+")
+_CONFIG_FILES = ("lakefile.lean", "lakefile.toml")
 _STEPS = ("build", "retry", "fetch")
 
 
@@ -270,37 +280,66 @@ def _optional_str(entry: dict[str, object], key: str, default: str, label: str) 
     return value
 
 
-def read_packages(manifest_json: bytes) -> list[Package]:
-    """Packages of Mathlib's own `lake-manifest.json`, in file order; any bad `rev` is refused (R2)."""
+def _read_package(index: int, entry: object, seen: set[str]) -> Package:
+    """One manifest entry; every accepted field is checked, errors name the index or name (R2)."""
+    if not isinstance(entry, dict):
+        raise UsageError(f"Mathlib manifest package #{index} is not an object")
+    name = entry.get("name")
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        raise UsageError(f"package #{index}: name {name!r} is not a plain identifier")
+    if name == "mathlib" or name in seen:
+        raise UsageError(f"package #{index}: name {name!r} is reserved or repeated")
+    seen.add(name)
+    if entry.get("type") != "git":
+        raise UsageError(f"{name}: type {entry.get('type')!r} is not 'git'")
+    url = _str_field(entry, "url", name)
+    if not _URL.fullmatch(url):
+        raise UsageError(f"{name}: url {url!r} is not an https URL of printable ASCII")
+    rev = entry.get("rev")
+    if not isinstance(rev, str) or not _COMMIT.fullmatch(rev):
+        raise UsageError(
+            f"{name}: rev {rev!r} is not a 40-character lowercase hex commit"
+        )
+    config_file = _optional_str(entry, "configFile", "lakefile.toml", name)
+    if config_file not in _CONFIG_FILES:
+        raise UsageError(
+            f"{name}: configFile {config_file!r} is not one of {_CONFIG_FILES}"
+        )
+    return Package(
+        name=name,
+        url=url,
+        rev=rev,
+        scope=_optional_str(entry, "scope", "", name),
+        input_rev=_optional_str(entry, "inputRev", rev, name),
+        config_file=config_file,
+    )
+
+
+def read_manifest(manifest_json: bytes) -> MathlibManifest:
+    """Mathlib's own `lake-manifest.json`: version, fixed toolchain and checked packages (R2, R3)."""
     try:
         doc = json.loads(manifest_json)
     except (ValueError, UnicodeDecodeError) as exc:
         raise UsageError(f"Mathlib manifest is not valid JSON: {exc}") from exc
-    entries = doc.get("packages") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict):
+        raise UsageError("Mathlib manifest is not an object")
+    entries = doc.get("packages")
     if not isinstance(entries, list):
         raise UsageError("Mathlib manifest has no 'packages' list")
-    packages: list[Package] = []
-    for index, entry in enumerate(entries):
-        if not isinstance(entry, dict):
-            raise UsageError(f"Mathlib manifest package #{index} is not an object")
-        name = _str_field(entry, "name", f"package #{index}")
-        url = _str_field(entry, "url", name)
-        rev = entry.get("rev")
-        if not isinstance(rev, str) or not _COMMIT.fullmatch(rev):
-            raise UsageError(
-                f"{name}: rev {rev!r} is not a 40-character lowercase hex commit"
-            )
-        packages.append(
-            Package(
-                name=name,
-                url=url,
-                rev=rev,
-                scope=_optional_str(entry, "scope", "", name),
-                input_rev=_optional_str(entry, "inputRev", rev, name),
-                config_file=_optional_str(entry, "configFile", "lakefile.toml", name),
-            )
-        )
-    return packages
+    version = doc.get("version")
+    if not isinstance(version, str):
+        raise UsageError("Mathlib manifest has no string 'version'")
+    fixed = doc.get("fixedToolchain")
+    if fixed is not None and not isinstance(fixed, str):
+        raise UsageError("Mathlib manifest 'fixedToolchain' is not a string")
+    seen: set[str] = set()
+    packages = [_read_package(i, entry, seen) for i, entry in enumerate(entries)]
+    return MathlibManifest(version=version, fixed_toolchain=fixed, packages=packages)
+
+
+def read_packages(manifest_json: bytes) -> list[Package]:
+    """Packages of Mathlib's own `lake-manifest.json`, in file order (R2)."""
+    return read_manifest(manifest_json).packages
 
 
 def _manifest_entry(pkg: Package, *, inherited: bool) -> dict[str, object]:
@@ -312,14 +351,29 @@ def _manifest_entry(pkg: Package, *, inherited: bool) -> dict[str, object]:
         "rev": pkg.rev,
         "name": pkg.name,
         "manifestFile": "lake-manifest.json",
-        "inputRev": pkg.input_rev or pkg.rev,
+        "inputRev": pkg.input_rev,
         "inherited": inherited,
         "configFile": pkg.config_file,
     }
 
 
-def write_root(dest: Path, rev: str, packages: list[Package]) -> None:
-    """Write the generated root project: Mathlib at `rev` plus every package at its commit (R3)."""
+def write_root(
+    dest: Path,
+    rev: str,
+    packages: list[Package],
+    *,
+    version: str = MANIFEST_VERSION,
+    fixed_toolchain: str | None = None,
+) -> None:
+    """Write the generated root project: Mathlib at `rev` plus every package at its commit (R3).
+
+    `version` and `fixed_toolchain` are Mathlib's own manifest values; a bad `rev` is
+    refused before anything is written.
+    """
+    if not _COMMIT.fullmatch(rev):
+        raise UsageError(
+            f"mathlib rev {rev!r} is not a 40-character lowercase hex commit"
+        )
     lakefile = (
         'name = "audit"\n'
         "\n"
@@ -336,13 +390,15 @@ def write_root(dest: Path, rev: str, packages: list[Package]) -> None:
         config_file="lakefile.lean",
     )
     doc: dict[str, object] = {
-        "version": MANIFEST_VERSION,
+        "version": version,
         "packagesDir": ".lake/packages",
         "packages": [_manifest_entry(mathlib_pkg, inherited=False)]
         + [_manifest_entry(pkg, inherited=True) for pkg in packages],
         "name": "audit",
         "lakeDir": ".lake",
     }
+    if fixed_toolchain is not None:
+        doc["fixedToolchain"] = fixed_toolchain
     (dest / "lakefile.toml").write_text(lakefile, encoding="utf-8")
     (dest / "lake-manifest.json").write_text(
         json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8"
@@ -350,11 +406,26 @@ def write_root(dest: Path, rev: str, packages: list[Package]) -> None:
 
 
 def git_env(base: Mapping[str, str]) -> dict[str, str]:
-    """Environment for the builder's git calls: no repo selectors, no user or system config (R5)."""
-    env = {k: v for k, v in base.items() if k not in _GIT_SELECTORS}
+    """Environment for the builder's git calls (R5): no `GIT_*` variable survives, since
+    `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` and `GIT_CONFIG_PARAMETERS` can rewrite URLs;
+    user and system config are then pointed at /dev/null."""
+    env = {k: v for k, v in base.items() if not k.startswith("GIT_")}
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_SYSTEM"] = "/dev/null"
     return env
+
+
+def _refuse_host_path(label: str, path: Path) -> None:
+    """Refuse the user's home and the host Mathlib and Lake caches as a bind source (R5).
+
+    A path equal to, containing or below a cache directory is refused; so is home itself.
+    """
+    home = Path.home()
+    if path == home:
+        raise ValueError(f"{label}: {path} is the user's home directory")
+    for cache in (home / ".cache" / "mathlib", home / ".cache" / "lake"):
+        if path == cache or path.is_relative_to(cache) or cache.is_relative_to(path):
+            raise ValueError(f"{label}: {path} overlaps the host cache {cache}")
 
 
 def bwrap_argv(
@@ -368,14 +439,17 @@ def bwrap_argv(
 ) -> list[str]:
     """The sandboxed command line of one builder step (R5).
 
-    `step` is "build", "retry" or "fetch"; only fetch has the network and, besides `tree`,
+    `--new-session` stops TIOCSTI injection into the controlling terminal. `step` is
+    "build", "retry" or "fetch"; only fetch has the network and, besides `tree`,
     the read-only `/etc/ssl` and `/etc/resolv.conf`. Nothing from the host's Mathlib or
     Lake caches is bound; `~/.elan` appears only through a release toolchain's prefix.
     """
     if step not in _STEPS:
         raise ValueError(f"unknown builder step {step!r}")
+    _refuse_host_path("home", home)
+    _refuse_host_path("tree", tree)
     prefix = str(tc.bin_dir.parent)
-    argv = ["bwrap", "--unshare-all", "--die-with-parent"]
+    argv = ["bwrap", "--unshare-all", "--new-session", "--die-with-parent"]
     if step == "fetch":
         argv.append("--share-net")
     argv += [
@@ -406,14 +480,18 @@ def bwrap_argv(
     return [*argv, "--", *cmd]
 
 
-_IR_MARK = "/build/ir/"
+_IR_MARK = "/.lake/build/ir/"
 _SETUP_SUFFIX = ".setup.json"
+_TRACE_PREFIX = "trace: .> "
 
 
 def _module_of(setup_path: str) -> str | None:
-    """Dotted module name of a `--setup <dir>/ir/<Mod/Path>.setup.json` path, or None."""
-    _, mark, rest = setup_path.partition(_IR_MARK)
-    if not mark or not rest.endswith(_SETUP_SUFFIX):
+    """Dotted module name of a `--setup <dir>/.lake/build/ir/<Mod/Path>.setup.json` path, or None.
+
+    Anchored on the last `/.lake/build/ir/`, so a tree path that itself holds one is safe.
+    """
+    _, mark, rest = setup_path.rpartition(_IR_MARK)
+    if not mark or not rest.endswith(_SETUP_SUFFIX) or rest == _SETUP_SUFFIX:
         return None
     return rest[: -len(_SETUP_SUFFIX)].replace("/", ".")
 
@@ -422,21 +500,21 @@ def parse_lean_commands(log: str) -> list[LeanCommand]:
     """The lean module commands of a `lake build -v` log, in log order (R3).
 
     A command is a `trace: .> LEAN_PATH=<path> <lean> ... --setup <ir>/<Mod>.setup.json ...`
-    line; every other line, including the lakefile elaboration command, is ignored.
+    line. Lake joins the words with single spaces and no quoting, so the line is split on
+    single spaces. A line without `--setup`, such as the lakefile elaboration, is ignored; a
+    command line with `--setup` that cannot be read is a BuildError naming the line.
     """
     commands: list[LeanCommand] = []
     for line in log.splitlines():
-        if not line.startswith("trace: .> LEAN_PATH="):
+        if not line.startswith(_TRACE_PREFIX + "LEAN_PATH="):
             continue
-        try:
-            words = shlex.split(line[len("trace: .> ") :])
-        except ValueError:
+        words = line[len(_TRACE_PREFIX) :].split(" ")
+        if "--setup" not in words:
             continue
-        if "--setup" not in words[:-1]:
-            continue
-        module = _module_of(words[words.index("--setup") + 1])
+        index = words.index("--setup")
+        module = _module_of(words[index + 1]) if index + 1 < len(words) else None
         if module is None:
-            continue
+            raise BuildError(f"cannot read the module of this lean command: {line}")
         commands.append(
             LeanCommand(
                 module=module,

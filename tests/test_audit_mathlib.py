@@ -882,6 +882,9 @@ class BwrapArgvTests(unittest.TestCase):
             "/etc/ld.so.cache",
             "/etc/ld.so.cache",
             "--ro-bind",
+            "/etc/alternatives",
+            "/etc/alternatives",
+            "--ro-bind",
             "/x/lean-src/v/prefix",
             "/x/lean-src/v/prefix",
             "--bind",
@@ -1269,6 +1272,9 @@ def write_files(tree: Path, files: Mapping[str, bytes | Path]) -> None:
             put(build, rest, data)
 
 
+FAIL_TEXT = "".join(f"line {n}\n" for n in range(40))
+
+
 class FakeRunner:
     """Stands in for git, lake, lean and bwrap: nothing real runs."""
 
@@ -1279,6 +1285,7 @@ class FakeRunner:
         self.cache: dict[str, bytes] = {}
         self.attempts: dict[str, list[tuple[int, Mapping[str, bytes | Path]]]] = {}
         self.fail: set[str] = set()
+        self.fail_text = ""  # written to the log of a failing step, when not empty
         self.manifest = mathlib_manifest(manifest_entry("batteries"))
         self.retry_log: list[tuple[str, int, list[str], dict[str, bool]]] = []
         self.trees: list[Path] = []
@@ -1310,6 +1317,12 @@ class FakeRunner:
                 else ("build" if "--setup" not in argv else "retry")
             )
             self.homes.append((step, home, sorted(p.name for p in home.iterdir())))
+        rc = self.dispatch(argv, log)
+        if rc != 0 and log is not None and self.fail_text:
+            log.write_text(self.fail_text, encoding="utf-8")
+        return rc
+
+    def dispatch(self, argv: list[str], log: Path | None) -> int:
         if argv[0] == "git":
             return self.git(argv)
         if "--share-net" in argv:
@@ -1722,6 +1735,47 @@ class BuildFailureTests(BuilderCase):
         fake.fail.add("fetch")
         self.assertEqual(self.build(fake)[0], 3)
         self.check_nothing_published()
+
+    def check_log_kept(self, name: str, err: str) -> None:
+        (failed,) = self.src_root.glob(f"failed-{REV}-*")
+        kept = failed / name
+        self.assertEqual(kept.read_text(), FAIL_TEXT)
+        self.assertIn(str(kept), err)
+        self.assertEqual(self.scratch_dirs(), [])
+
+    def failing(self, kind: str) -> FakeRunner:
+        fake = self.fake()
+        fake.fail.add(kind)
+        fake.fail_text = FAIL_TEXT
+        return fake
+
+    def test_build_failure_keeps_the_whole_log(self) -> None:
+        code, _, err = self.build(self.failing("build"))
+        self.assertEqual(code, 1)
+        self.check_log_kept("build.log", err)
+
+    def test_fetch_failure_keeps_the_whole_log(self) -> None:
+        code, _, err = self.build(self.failing("fetch"))
+        self.assertEqual(code, 3)
+        self.check_log_kept("cache.log", err)
+
+    def test_clone_failure_keeps_the_whole_log(self) -> None:
+        code, _, err = self.build(self.failing("clone-mathlib"))
+        self.assertEqual(code, 3)
+        self.check_log_kept("mathlib-clone.log", err)
+
+    def test_control_run_failure_keeps_the_log_too(self) -> None:
+        code, _, err = self.build(self.failing("build"), ci=False)
+        self.assertEqual(code, 1)
+        self.check_log_kept("build.log", err)
+
+    def test_unkeepable_log_still_reports_the_step_code(self) -> None:
+        with mock.patch.object(mathlib.shutil, "copyfile", side_effect=OSError("full")):
+            code, _, err = self.build(self.failing("build"))
+        self.assertEqual(code, 1)
+        self.assertIn("lake build failed", err)
+        self.assertIn("full log not kept: full", err)
+        self.assertEqual(self.scratch_dirs(), [])
 
     def test_bad_mathlib_rev_is_2(self) -> None:
         self.write_audit({"toolchain": TS, "mathlib_rev": "ABC"})

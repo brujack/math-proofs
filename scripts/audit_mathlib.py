@@ -493,6 +493,7 @@ def bwrap_argv(
         "--symlink", "usr/bin", "/bin",
         "--ro-bind", "/usr", "/usr",
         "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
+        "--ro-bind", "/etc/alternatives", "/etc/alternatives",
         "--ro-bind", prefix, prefix,
         "--bind", str(home), "/home/builder",
         "--bind", str(tree), str(tree),
@@ -619,9 +620,11 @@ class SubprocessRunner:
 class _StepFailed(Exception):
     """A builder step failed with the exit code its failure class maps to (spec §8)."""
 
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, log: Path | None = None) -> None:
         super().__init__(message)
         self.code = code
+        # the failed step's full log, copied under failed-* before scratch goes
+        self.log = log
 
 
 @dataclass
@@ -636,6 +639,15 @@ class _Ctx:
     scratch: Path
     env: dict[str, str]
     timings: dict[str, float] = field(default_factory=dict)
+    stamp: str = field(
+        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).strftime(
+            "%Y%m%dT%H%M%SZ"
+        )
+    )
+
+    @property
+    def failed_dir(self) -> Path:
+        return self.root / f"failed-{self.rev}-{self.stamp}"
 
     @property
     def src(self) -> Path:
@@ -699,7 +711,7 @@ def _git(ctx: _Ctx, args: Sequence[str], name: str) -> None:
     rc, log = _run_logged(ctx, ["git", *args], name)
     if rc != 0:
         raise _StepFailed(
-            3, f"git {' '.join(args[:2])} failed (exit {rc}): {_tail(log)}"
+            3, f"git {' '.join(args[:2])} failed (exit {rc}): {_tail(log)}", log
         )
 
 
@@ -754,7 +766,7 @@ def _build_step(ctx: _Ctx) -> Path:
         ctx, "build", ctx.src, ["lake", "build", "-v", "Mathlib", "cache"], log, "build"
     )
     if rc != 0:
-        raise _StepFailed(1, f"lake build failed (exit {rc}): {_tail(log)}")
+        raise _StepFailed(1, f"lake build failed (exit {rc}): {_tail(log)}", log)
     return log
 
 
@@ -774,7 +786,9 @@ def _fetch_cache(ctx: _Ctx) -> None:
         ctx, "fetch", ctx.cache, ["lake", "exe", "cache", "get"], log, "fetch"
     )
     if rc != 0:
-        raise _StepFailed(3, f"lake exe cache get failed (exit {rc}): {_tail(log)}")
+        raise _StepFailed(
+            3, f"lake exe cache get failed (exit {rc}): {_tail(log)}", log
+        )
 
 
 class _FatalPath(Exception):
@@ -1024,8 +1038,7 @@ def _retry_all(
 
 
 def _save_failed(ctx: _Ctx, retried: _Retried, cache: dict[str, str]) -> Path:
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    dest = ctx.root / f"failed-{ctx.rev}-{stamp}"
+    dest = ctx.failed_dir
     for module in retried.failed:
         attempts = ctx.scratch / "attempts" / module
         if attempts.is_dir():
@@ -1034,6 +1047,19 @@ def _save_failed(ctx: _Ctx, retried: _Retried, cache: dict[str, str]) -> Path:
             if module_of_key(key) == module and _probe(ctx.cache, key) == (True, None):
                 _copy_key(ctx.cache, key, dest / module / "cache" / key)
     return dest
+
+
+def _keep_log(ctx: _Ctx, exc: _StepFailed) -> _StepFailed:
+    """Copy the failed step's full log beside the other failed-* output, before scratch goes."""
+    if exc.log is None:
+        return exc
+    target = ctx.failed_dir / exc.log.name
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(exc.log, target)
+    except OSError as err:
+        return _StepFailed(exc.code, f"{exc}\nfull log not kept: {err}")
+    return _StepFailed(exc.code, f"{exc}\nfull log kept in {target}")
 
 
 def _failure_lines(retried: _Retried, cache: dict[str, str]) -> list[str]:
@@ -1241,6 +1267,8 @@ def _build(
             )
             try:
                 _execute(ctx)
+            except _StepFailed as exc:
+                raise _keep_log(ctx, exc) from exc
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
     except UsageError as exc:

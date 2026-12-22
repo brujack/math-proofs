@@ -1813,6 +1813,7 @@ class ArgvTests(HostCase):
                 "targets": [],
                 "jobs": 7,
                 "lean_patch": None,
+                "stage": 1,
                 "externals": {"cadical": CADICAL_SHA, "mimalloc": MIMALLOC_SHA},
             },
         )
@@ -2124,6 +2125,60 @@ class CheckFactsTests(HostCase):
         facts = good_facts(plan)
         facts["checkouts"] = []
         self.refused_with(plan, facts, "checkouts")
+
+
+class JobStageTests(HostCase):
+    """The job file carries the plan's stage; a stage-1 manifest never does."""
+
+    def job_for(self, stage: int) -> dict[str, Any]:
+        plan = self.plan(V434)
+        plan = dataclasses.replace(
+            plan, source=dataclasses.replace(plan.source, stage=stage)
+        )
+        work = self.tmp / f"work{stage}"
+        toolchain.write_job(plan, work, 3, False)
+        return json.loads((work / "job" / "job.json").read_text(encoding="utf-8"))
+
+    def test_write_job_carries_the_plans_stage(self) -> None:
+        self.assertEqual(self.job_for(1)["stage"], 1)
+        self.assertEqual(self.job_for(2)["stage"], 2)
+
+    def test_stage1_manifest_has_exactly_the_pre_stage_key_set(self) -> None:
+        plan = self.plan(V434)
+        self.assertEqual(plan.source.stage, 1)
+        tree = self.tmp / "tree"
+        for rel, data in {
+            "prefix/bin/lean": b"lean",
+            "prefix/lib/lean/Init.olean": b"init",
+        }.items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_bytes(data)
+        toolchain.write_job(plan, self.tmp / "work", 3, False)
+        toolchain.write_manifest(
+            tree,
+            "prefix",
+            good_facts(plan),
+            plan,
+            toolchain.Provenance(EPOCH, None),
+        )
+        doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            set(doc),
+            {
+                "cargo_locks",
+                "commits",
+                "dockerfile_sha256",
+                "files",
+                "githash",
+                "image",
+                "lean_patch_sha256",
+                "links",
+                "packages_sha256",
+                "root",
+                "source_date_epoch",
+                "version",
+            },
+        )
 
 
 class WriteManifestTests(HostCase):

@@ -1183,6 +1183,7 @@ def write_job(plan: Plan, work: Path, jobs: int, lean_patch: bool) -> None:
         "targets": list(plan.source.targets),
         "jobs": jobs,
         "lean_patch": "/job/lean.patch" if lean_patch else None,
+        "stage": plan.source.stage,
         "externals": {n: e.commit for n, e in plan.source.externals.items()},
     }
     (job_dir / "job.json").write_text(

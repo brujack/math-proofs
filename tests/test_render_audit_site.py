@@ -44,6 +44,7 @@ INPUTS = {
     "scripts/audit_external.py": "a" * 40,
     "scripts/audit_sources.py": "9" * 40,
     "scripts/audit_toolchain.py": "8" * 40,
+    "scripts/audit_mathlib.py": "7" * 40,
     CONFIG_REL: "b" * 40,
     "audits/tools.json": "c" * 40,
     "audits/beal-385/Sanity.lean": "d" * 40,
@@ -595,7 +596,11 @@ class RecordedInputsTests(unittest.TestCase):
         self.assertEqual(set(reader.asked), {results_rel()})
 
     def test_a_tool_script_absent_at_the_recording_commit_is_not_required(self) -> None:
-        for gone in ("scripts/audit_sources.py", "scripts/audit_toolchain.py"):
+        for gone in (
+            "scripts/audit_sources.py",
+            "scripts/audit_toolchain.py",
+            "scripts/audit_mathlib.py",
+        ):
             with self.subTest(gone=gone):
                 inputs = {k: v for k, v in INPUTS.items() if k != gone}
                 at_record = FakeReader(inputs)
@@ -621,6 +626,7 @@ class RecordedInputsTests(unittest.TestCase):
                 "scripts/audit_external.py",
                 "scripts/audit_sources.py",
                 "scripts/audit_toolchain.py",
+                "scripts/audit_mathlib.py",
                 CONFIG_REL,
                 "audits/tools.json",
                 "audits/beal-385/Sanity.lean",

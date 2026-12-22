@@ -56,6 +56,7 @@ BEAL_INPUTS = {
     "scripts/audit_external.py",
     "scripts/audit_sources.py",
     "scripts/audit_toolchain.py",
+    "scripts/audit_mathlib.py",
     "audits/beal-385/audit.json",
     "audits/beal-385/Sanity.lean",
     "audits/beal-385/Beal.targets.txt",
@@ -4295,7 +4296,14 @@ class C18Tests(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    def publish(self, lean: str = "source", **over: Any) -> None:
+    def publish(
+        self,
+        lean: str = "source",
+        rev: str | None = None,
+        toolchain: str | None = None,
+        toolchain_pin: str | None = None,
+        **over: Any,
+    ) -> None:
         """Write MANIFEST.json for the tree as it is now, and the tools.json pin for it."""
         files = audit_external.audit_mathlib.compared_set(self.pkgs)
         tc = audit_external.audit_mathlib.Toolchain(
@@ -4304,7 +4312,11 @@ class C18Tests(unittest.TestCase):
             tree_manifest_sha256="d" * 64 if lean == "source" else None,
         )
         data = audit_external.audit_mathlib.manifest_bytes(
-            self.REV, self.TOOLCHAIN, tc, list(self.revs.items()), files
+            rev or self.REV,
+            toolchain or self.TOOLCHAIN,
+            tc,
+            list(self.revs.items()),
+            files,
         )
         self.manifest = (
             self.cache / "audit-tools" / "mathlib-src" / self.REV / "MANIFEST.json"
@@ -4312,7 +4324,7 @@ class C18Tests(unittest.TestCase):
         self.manifest.parent.mkdir(parents=True, exist_ok=True)
         self.manifest.write_bytes(data)
         entry = {
-            "toolchain": self.TOOLCHAIN,
+            "toolchain": toolchain_pin or self.TOOLCHAIN,
             "manifest_sha256": hashlib.sha256(data).hexdigest(),
         } | over
         (self.repo / "audits" / "tools.json").write_text(
@@ -4324,6 +4336,7 @@ class C18Tests(unittest.TestCase):
             audit_external.load_config(AUDIT_JSON),
             family=self.FAMILY,
             mathlib_rev=self.REV,
+            toolchain=self.TOOLCHAIN,
         )
         ctx = audit_external.Ctx(
             cfg=cfg,
@@ -4538,6 +4551,110 @@ class C18Tests(unittest.TestCase):
             handle.write("*.tmp\n")
         (self.pkgs / "Cli" / "junk.tmp").write_bytes(b"j")
         self.fails("Cli", "junk.tmp")
+
+    # -- reference identity (rev and toolchain) -----------------------------------
+
+    def test_a_pin_for_another_toolchain_is_an_error(self) -> None:
+        other = "leanprover/lean4:v4.34.1"
+        self.publish(toolchain=other, toolchain_pin=other)
+        self.expect(
+            "error",
+            f"pin toolchain {other} is not the audit's {self.TOOLCHAIN}; "
+            "the pin needs a reviewed PR",
+        )
+
+    def test_a_manifest_for_another_rev_is_an_error(self) -> None:
+        self.publish(rev="1" * 40)
+        result = self.c18()
+        self.assertEqual(result.status, "error")
+        self.assertIn(f"is for rev {'1' * 40}", result.reason)
+
+    def test_a_manifest_built_with_another_toolchain_is_an_error(self) -> None:
+        self.publish(toolchain="leanprover/lean4:v4.34.1")
+        result = self.c18()
+        self.assertEqual(result.status, "error")
+        self.assertIn("was built with leanprover/lean4:v4.34.1", result.reason)
+
+    def test_a_manifest_package_absent_from_pristines_manifest_is_an_error(
+        self,
+    ) -> None:
+        path = self.pristine / "lake-manifest.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["packages"] = [p for p in doc["packages"] if p["name"] != "Cli"]
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        result = self.c18()
+        self.assertEqual(result.status, "error")
+        self.assertIn("not auditable under C18", result.reason)
+
+    # -- more coverage and ignored-entry cases --------------------------------------
+
+    def test_a_compiled_lakefile_one_level_too_deep_fails(self) -> None:
+        path = self.pristine / ".lake" / "config" / "1" / "x" / "lakefile.olean"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x")
+        self.fails("config/1/x/lakefile.olean")
+
+    def test_a_compiled_lakefile_outside_config_fails(self) -> None:
+        path = self.pristine / ".lake" / "other" / "1" / "lakefile.olean"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x")
+        self.fails("other/1/lakefile.olean")
+
+    def test_an_ignored_entry_that_only_starts_like_dot_lake_fails(self) -> None:
+        pkg = self.pkgs / "Cli"
+        (pkg / ".gitignore").write_text(".lake/\n.lake-x/\n", encoding="utf-8")
+        (pkg / ".lake-x").mkdir()
+        (pkg / ".lake-x" / "f").write_bytes(b"f")
+        self.fails("Cli", ".lake-x")
+
+    def git_config(self, name: str, key: str, value: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(self.pkgs / name), "config", "--local", key, value],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
+
+    def test_a_local_hide_untracked_setting_cannot_hide_an_ignored_file(self) -> None:
+        with (self.pkgs / "Cli" / ".gitignore").open("a", encoding="utf-8") as handle:
+            handle.write("*.tmp\n")
+        (self.pkgs / "Cli" / "junk.tmp").write_bytes(b"j")
+        self.git_config("Cli", "status.showUntrackedFiles", "no")
+        self.fails("Cli", "junk.tmp")
+
+    def test_a_local_show_all_setting_does_not_fail_a_clean_package(self) -> None:
+        self.git_config("mathlib", "status.showUntrackedFiles", "all")
+        self.assertEqual(self.c18().status, "pass")
+
+
+class InputPathsTests(unittest.TestCase):
+    def test_every_first_party_module_audit_external_imports_is_a_recorded_input(
+        self,
+    ) -> None:
+        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+        imported = {
+            alias.name.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        }
+        first_party = {m for m in imported if (SCRIPTS / f"{m}.py").is_file()}
+        self.assertIn("audit_mathlib", first_party)
+        ctx = audit_external.Ctx(
+            cfg=audit_external.load_config(AUDIT_JSON),
+            run_dir=Path("/unused"),
+            cache_root=Path("/unused"),
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            repo_root=REPO_ROOT,
+        )
+        paths = audit_external._input_paths(ctx, "audits/beal-385/audit.json")
+        for module in sorted(first_party):
+            with self.subTest(module=module):
+                self.assertIn(f"scripts/{module}.py", paths)
 
 
 class BuildListingTests(unittest.TestCase):
@@ -8724,6 +8841,7 @@ RECORD_INPUTS = (
     "scripts/audit_external.py",
     "scripts/audit_sources.py",
     "scripts/audit_toolchain.py",
+    "scripts/audit_mathlib.py",
     f"audits/{FAMILY_ID}/audit.json",
     f"audits/{FAMILY_ID}/Sanity.lean",
     f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -9736,6 +9854,7 @@ class RecordRequiredInputTests(RecordCase):
         "scripts/audit_external.py",
         "scripts/audit_sources.py",
         "scripts/audit_toolchain.py",
+        "scripts/audit_mathlib.py",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",
         f"audits/{FAMILY_ID}/Beal.targets.txt",

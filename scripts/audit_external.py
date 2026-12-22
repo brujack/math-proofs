@@ -2211,6 +2211,8 @@ def load_mathlib_pin(tools: Path, rev: str) -> MathlibPin | None:
 
 @dataclass(frozen=True)
 class _C18Manifest:
+    rev: str
+    toolchain: str
     lean: str
     commits: dict[str, str]
     files: dict[str, str]
@@ -2246,12 +2248,32 @@ def _c18_manifest(path: Path, pin: MathlibPin, family: str) -> _C18Manifest:
     try:
         doc = json.loads(data)
         return _C18Manifest(
+            rev=str(doc["rev"]),
+            toolchain=str(doc["toolchain"]),
             lean=str(doc["lean"]),
             commits={p["name"]: p["commit"] for p in doc["packages"]},
             files=dict(doc["files"]),
         )
     except (ValueError, KeyError, TypeError) as exc:
         raise _C18Unauditable(f"{path}: malformed: {exc}") from exc
+
+
+def _c18_identity(ctx: Ctx, pin: MathlibPin, manifest: _C18Manifest) -> None:
+    """The pin, the manifest and the audit name one rev and one toolchain."""
+    if pin.toolchain != ctx.cfg.toolchain:
+        raise _C18Unauditable(
+            f"pin toolchain {pin.toolchain} is not the audit's {ctx.cfg.toolchain}; "
+            "the pin needs a reviewed PR"
+        )
+    if manifest.rev != ctx.cfg.mathlib_rev:
+        raise _C18Unauditable(
+            f"MANIFEST.json is for rev {manifest.rev}, not the audit's {ctx.cfg.mathlib_rev}"
+        )
+    if manifest.toolchain != pin.toolchain:
+        raise _C18Unauditable(
+            f"MANIFEST.json was built with {manifest.toolchain}, "
+            f"not the pinned {pin.toolchain}"
+        )
 
 
 def _c18_same_packages(ctx: Ctx, manifest: _C18Manifest) -> None:
@@ -2387,7 +2409,13 @@ def _c18_compared(packages: Path, manifest: _C18Manifest) -> dict[str, str]:
 def _c18_ignored(packages: Path, manifest: _C18Manifest) -> None:
     """Each package checkout's ignored entries are a subset of {`.lake/`}."""
     for name in sorted(manifest.commits):
-        out = _c2_git(packages / name, "status", "--porcelain", "--ignored")
+        out = _c2_git(
+            packages / name,
+            "status",
+            "--porcelain",
+            "--ignored=traditional",
+            "--untracked-files=normal",
+        )
         for line in out.splitlines():
             if line.startswith("!! ") and line[3:] != ".lake/":
                 raise SetupError(f"{name}: ignored entry {line[3:]}")
@@ -2408,6 +2436,7 @@ def _c18_rules(ctx: Ctx) -> tuple[int, str]:
         )
     path = ctx.cache_root / "audit-tools" / "mathlib-src" / rev / "MANIFEST.json"
     manifest = _c18_manifest(path, pin, family)
+    _c18_identity(ctx, pin, manifest)
     _c18_same_packages(ctx, manifest)
     packages = pristine / ".lake" / "packages"
     _c18_package_entries(packages, manifest)
@@ -4428,6 +4457,7 @@ MIN_TIMEOUT = 60.0
 SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
 TOOLCHAIN_REL = "scripts/audit_toolchain.py"
+MATHLIB_REL = "scripts/audit_mathlib.py"
 
 
 def plan_checks(requested: set[str] | None) -> list[str]:
@@ -4586,7 +4616,14 @@ def _run_lean_patches(ctx: Ctx) -> list[str]:
 
 def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     cfg = ctx.cfg
-    rels = [SCRIPT_REL, SOURCES_REL, TOOLCHAIN_REL, config_rel, "audits/tools.json"]
+    rels = [
+        SCRIPT_REL,
+        SOURCES_REL,
+        TOOLCHAIN_REL,
+        MATHLIB_REL,
+        config_rel,
+        "audits/tools.json",
+    ]
     if cfg.sanity is not None:
         rels.append(cfg.sanity)
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
@@ -5275,7 +5312,14 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
     family = doc.get("family")
     config_rel = f"audits/{family}/audit.json"
     config = _origin_json(repo, config_rel)
-    required = [SCRIPT_REL, SOURCES_REL, TOOLCHAIN_REL, config_rel, "audits/tools.json"]
+    required = [
+        SCRIPT_REL,
+        SOURCES_REL,
+        TOOLCHAIN_REL,
+        MATHLIB_REL,
+        config_rel,
+        "audits/tools.json",
+    ]
     if isinstance(config.get("sanity"), str):
         required.append(config["sanity"])
     comparators = config.get("comparators")

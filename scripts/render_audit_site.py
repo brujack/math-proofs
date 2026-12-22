@@ -58,6 +58,7 @@ INFO_ONLY = "info only"
 SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
 TOOLCHAIN_REL = "scripts/audit_toolchain.py"
+MATHLIB_REL = "scripts/audit_mathlib.py"
 TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
@@ -295,7 +296,7 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     """What a run must attest, as `audit_external._required_inputs` derives it at `reader`.
 
     The helper scripts became inputs as they were added (`audit_sources.py` with C14,
-    `audit_toolchain.py` with the source toolchains), so each is required only where the
+    `audit_toolchain.py` with the source toolchains, `audit_mathlib.py` with C18), so each is required only where the
     recording commit holds it; `audit_external.py` is always required.
     """
     config_rel = f"audits/{family}/audit.json"
@@ -305,7 +306,11 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     patches = _patch_inputs(tools, doc.get("toolchain"))
     if patches is None:
         return None
-    helpers = [p for p in (SOURCES_REL, TOOLCHAIN_REL) if reader.blob(p) is not None]
+    helpers = [
+        p
+        for p in (SOURCES_REL, TOOLCHAIN_REL, MATHLIB_REL)
+        if reader.blob(p) is not None
+    ]
     required = [
         SCRIPT_REL,
         *helpers,

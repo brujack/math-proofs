@@ -7,14 +7,22 @@ what the build reports against the pins (R6), and installs the tree and its MANI
 this module's `docker_info` platform probe, never in `audit_external.py` (R9), and no
 `make audit` path reaches this module.
 
-Exit codes: 0 built and installed, 1 a build step or a post-build check failed (the message
-names it), 2 usage, 3 setup (a pin, a clone or the preflight refused before the build).
+Subcommands: `build` (the default flow above; a stage-2 toolchain is also checked against
+the installed release), `release-digest` (prints `<count> <digest>` of the release's
+`lib/lean` listing, the form a `release_lib_sha256` pin is copied from) and `parity`
+(compares an existing stage-2 tree with the release and builds nothing), over
+`audit_toolchain`'s release listing and parity functions.
+
+Exit codes: 0 built and installed, 1 a build step or a post-build check failed, or `parity`
+or a stage-2 build found a release-parity difference (the message names it), 2 usage, 3
+setup (a pin, a clone or the preflight refused before the build).
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import json
 import os
 import shutil
@@ -35,6 +43,11 @@ PREFIX = "prefix"
 DOCKER_INFO_TIMEOUT = 30
 
 
+def default_elan_dir() -> Path:
+    """`~/.elan`, resolved when asked so a HOME set after import is honoured."""
+    return Path.home() / ".elan"
+
+
 class BuildFailure(Exception):
     """A build step or a post-build check failed (exit 1)."""
 
@@ -45,6 +58,7 @@ class Request:
     cache_root: Path
     tools_path: Path
     jobs: int
+    elan_dir: Path | None = None
 
 
 def docker_info() -> tuple[int, str]:
@@ -134,8 +148,13 @@ def _finish(
     work: Path,
     final: Path,
     prov: audit_toolchain.Provenance,
+    elan_dir: Path,
 ) -> str:
-    """Check the build against the pins, write the manifest beside the output, install."""
+    """Check the build against the pins, write the manifest beside the output, install.
+
+    A stage-2 tree is compared with the release first (R5); a refusal raises
+    `ParityMismatch` before anything is installed.
+    """
     rw = work / "rw"
     facts = _read_facts(rw)
     root = facts.get("root")
@@ -148,8 +167,20 @@ def _finish(
         tree_tmp = Path(tempfile.mkdtemp(prefix=f"{final.name}.new-", dir=final.parent))
         audit_toolchain.check_facts(plan, facts, prov.patch_sha256)
         shutil.move(rw / PREFIX, tree_tmp / PREFIX)
+        if plan.source.stage == 2:
+            prov = dataclasses.replace(
+                prov,
+                release_parity=audit_toolchain.compare_with_release(
+                    plan.toolchain,
+                    plan.source,
+                    audit_toolchain.built_lib(tree_tmp, root),
+                    elan_dir,
+                ),
+            )
         digest = audit_toolchain.write_manifest(tree_tmp, root, facts, plan, prov)
         leftover = audit_toolchain.install(tree_tmp, final)
+    except audit_toolchain.ParityMismatch:
+        raise
     except audit_toolchain.ToolchainError as exc:
         raise BuildFailure(f"check: {exc}") from exc
     except OSError as exc:
@@ -203,7 +234,7 @@ def _run(plan: audit_toolchain.Plan, work: Path, final: Path, request: Request) 
     with log:
         log.write(f"jobs: {request.jobs}\n")
         _docker_steps(plan, work, log, prov.epoch)
-    return _finish(plan, work, final, prov)
+    return _finish(plan, work, final, prov, request.elan_dir or default_elan_dir())
 
 
 def build(request: Request, info: Callable[[], tuple[int, str]] | None = None) -> str:
@@ -220,6 +251,7 @@ def build(request: Request, info: Callable[[], tuple[int, str]] | None = None) -
         request.tools_path,
         request.cache_root,
         audit_external.toolchain_git,
+        request.elan_dir or default_elan_dir(),
     )
     final = audit_toolchain.tree_dir(request.cache_root, request.toolchain)
     work_root = final.parent / "work"
@@ -268,19 +300,88 @@ def _parser() -> argparse.ArgumentParser:
         default=os.cpu_count() or 1,
         help="parallel build jobs (default: the CPU count)",
     )
+    build_cmd.add_argument("--elan-dir", type=Path, default=None)
+    digest_cmd = sub.add_parser(
+        "release-digest", help="print the release lib/lean file count and digest"
+    )
+    digest_cmd.add_argument("--toolchain", required=True)
+    digest_cmd.add_argument("--elan-dir", type=Path, default=None)
+    parity_cmd = sub.add_parser(
+        "parity", help="compare a built tree's lib/lean with the release"
+    )
+    parity_cmd.add_argument("--toolchain", required=True)
+    parity_cmd.add_argument("--tree", type=Path, required=True)
+    parity_cmd.add_argument("--elan-dir", type=Path, default=None)
+    parity_cmd.add_argument(
+        "--tools", type=Path, default=REPO_ROOT / "audits" / "tools.json"
+    )
     return parser
+
+
+def _refusal(exc: audit_toolchain.ToolchainError | audit_external.SetupError) -> str:
+    """A release-parity refusal is already a whole line; the others take the module's prefix."""
+    if isinstance(exc, audit_toolchain.ReleaseParityError):
+        return str(exc)
+    return f"audit_toolchain: {exc}"
+
+
+def release_digest(toolchain: str, elan_dir: Path) -> str:
+    """`<count> <digest>` of the release `lib/lean` listing; the digest is the value pinned as `release_lib_sha256`."""
+    listing = audit_toolchain.load_release_listing(elan_dir, toolchain)
+    return f"{len(listing)} {audit_toolchain.listing_digest(listing)}"
+
+
+def check_parity(toolchain: str, tree: Path, elan_dir: Path, tools: Path) -> str:
+    """Compare an existing tree with the release; build and publish nothing (R5).
+
+    Setup problems (not stage 2, no release, a pin mismatch, no manifest) raise
+    `ToolchainError`; a difference raises `ParityMismatch`.
+    """
+    pins = audit_toolchain.load_source_pins(tools, toolchain)
+    if pins.stage != 2:
+        raise audit_toolchain.ReleaseParityError(
+            f"audit-toolchain: {toolchain}: release parity: not a stage 2 toolchain"
+        )
+    audit_toolchain.check_release(toolchain, pins, elan_dir)
+    root = audit_toolchain.read_manifest(tree).root
+    result = audit_toolchain.compare_with_release(
+        toolchain, pins, audit_toolchain.built_lib(tree, root), elan_dir
+    )
+    allowed = ", ".join(result.allowed) or "none"
+    return (
+        f"audit-toolchain: {toolchain}: release parity: compared {result.compared}, "
+        f"identical {result.identical}, allowed {allowed}"
+    )
 
 
 def main(argv: Sequence[str]) -> int:
     args = _parser().parse_args(argv)
-    request = Request(args.toolchain, args.cache_root, args.tools, args.jobs)
     try:
+        if args.command == "release-digest":
+            print(release_digest(args.toolchain, args.elan_dir or default_elan_dir()))
+            return 0
+        if args.command == "parity":
+            print(
+                check_parity(
+                    args.toolchain,
+                    args.tree,
+                    args.elan_dir or default_elan_dir(),
+                    args.tools,
+                )
+            )
+            return 0
+        request = Request(
+            args.toolchain, args.cache_root, args.tools, args.jobs, args.elan_dir
+        )
         digest = build(request)
+    except audit_toolchain.ParityMismatch as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except BuildFailure as exc:
         print(f"audit_toolchain: {exc}", file=sys.stderr)
         return 1
     except (audit_toolchain.ToolchainError, audit_external.SetupError) as exc:
-        print(f"audit_toolchain: {exc}", file=sys.stderr)
+        print(_refusal(exc), file=sys.stderr)
         return 3
     print(f"manifest sha256 {digest}")
     return 0

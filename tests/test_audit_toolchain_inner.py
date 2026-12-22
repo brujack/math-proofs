@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -77,6 +78,7 @@ def make_job(
     version: str = "4.36.0",
     targets: tuple[str, ...] = ("nanoda", "con-ron"),
     lean_patch: str | None = None,
+    stage: int = 1,
 ):
     return inner.Job(
         toolchain=f"leanprover/lean4:v{version}",
@@ -85,6 +87,7 @@ def make_job(
         targets=targets,
         jobs=7,
         lean_patch=lean_patch,
+        stage=stage,
     )
 
 
@@ -929,6 +932,7 @@ class JobLoadTests(unittest.TestCase):
             "targets": [],
             "jobs": 1,
             "lean_patch": None,
+            "stage": 1,
         }
         job.update(overrides)
         with tempfile.TemporaryDirectory() as raw:
@@ -973,12 +977,128 @@ class JobLoadTests(unittest.TestCase):
                         "commit": "c",
                         "targets": [],
                         "jobs": 1,
+                        "stage": 1,
                     }
                 ),
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(inner.StepError, "lean_patch"):
                 inner.load_job(path)
+
+
+class JobStageLoadTests(unittest.TestCase):
+    """The stage key: required, integer 1 or 2, a bool or any other value refused."""
+
+    def load(self, **overrides):
+        job = {
+            "toolchain": "t",
+            "version": "4.36.0",
+            "commit": COMMIT,
+            "targets": [],
+            "jobs": 1,
+            "lean_patch": None,
+            "stage": 1,
+        }
+        job.update(overrides)
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "job.json"
+            path.write_text(json.dumps(job), encoding="utf-8")
+            return inner.load_job(path)
+
+    def test_stage_one_and_two_load(self) -> None:
+        self.assertEqual(self.load(stage=1).stage, 1)
+        self.assertEqual(self.load(stage=2).stage, 2)
+
+    def test_other_stages_are_refused(self) -> None:
+        for bad in (3, 0, -1, True, False, "2", 1.0, None, [2]):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaisesRegex(inner.StepError, "stage"),
+            ):
+                self.load(stage=bad)
+
+    def test_missing_stage_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            path = Path(raw) / "job.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "toolchain": "t",
+                        "version": "v",
+                        "commit": "c",
+                        "targets": [],
+                        "jobs": 1,
+                        "lean_patch": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(inner.StepError, "stage"):
+                inner.load_job(path)
+
+
+class BuildStageTests(unittest.TestCase):
+    """build_lean's make commands per stage; the cmake step is the same for both."""
+
+    def argvs(self, stage: int, targets: tuple[str, ...]) -> list[list[str]]:
+        layout = inner.Layout(work=Path("/w"))
+        job = make_job(targets=targets, stage=stage)
+        with mock.patch.object(inner, "run") as run:
+            inner.build_lean(layout, job, {})
+        return [call.args[1] for call in run.call_args_list]
+
+    CMAKE: ClassVar[list[str]] = [
+        "cmake",
+        "--preset",
+        "release",
+        "-B",
+        "build/release",
+        "-DCMAKE_INSTALL_PREFIX=/w/prefix",
+        "-DCMAKE_C_COMPILER=gcc",
+        "-DCMAKE_CXX_COMPILER=g++",
+    ]
+
+    def test_stage1_with_targets(self) -> None:
+        self.assertEqual(
+            self.argvs(1, ("nanoda", "con-ron")),
+            [
+                self.CMAKE,
+                ["make", "-C", "build/release", "-j7"],
+                ["make", "-C", "build/release/stage1", "-j7", "nanoda", "con-ron"],
+                ["make", "-C", "build/release", "install"],
+            ],
+        )
+
+    def test_stage1_without_targets(self) -> None:
+        self.assertEqual(
+            self.argvs(1, ()),
+            [
+                self.CMAKE,
+                ["make", "-C", "build/release", "-j7"],
+                ["make", "-C", "build/release", "install"],
+            ],
+        )
+
+    def test_stage2_with_targets(self) -> None:
+        self.assertEqual(
+            self.argvs(2, ("nanoda", "con-ron")),
+            [
+                self.CMAKE,
+                ["make", "-C", "build/release", "-j7", "stage2"],
+                ["make", "-C", "build/release/stage2", "-j7", "nanoda", "con-ron"],
+                ["make", "-C", "build/release/stage2", "install"],
+            ],
+        )
+
+    def test_stage2_without_targets(self) -> None:
+        self.assertEqual(
+            self.argvs(2, ()),
+            [
+                self.CMAKE,
+                ["make", "-C", "build/release", "-j7", "stage2"],
+                ["make", "-C", "build/release/stage2", "install"],
+            ],
+        )
 
 
 class FetchAndMainTests(FakeToolCase):
@@ -1053,6 +1173,7 @@ class FetchAndMainTests(FakeToolCase):
             "externals": {},
             "jobs": 2,
             "lean_patch": None,
+            "stage": 1,
         }
         job.update(overrides)
         path = self.tmp / "job.json"

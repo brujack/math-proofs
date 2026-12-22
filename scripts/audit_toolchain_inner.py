@@ -90,6 +90,7 @@ class Job:
     targets: tuple[str, ...]
     jobs: int
     lean_patch: str | None
+    stage: int
 
 
 def load_job(path: Path) -> Job:
@@ -107,6 +108,9 @@ def load_job(path: Path) -> Job:
         lean_patch = raw["lean_patch"]
         if lean_patch is not None and lean_patch != LEAN_PATCH_PATH:
             raise StepError(f"job: lean_patch must be null or {LEAN_PATCH_PATH}")
+        stage = raw["stage"]
+        if isinstance(stage, bool) or not isinstance(stage, int) or stage not in (1, 2):
+            raise StepError("job: stage must be the integer 1 or 2")
         return Job(
             toolchain=str(raw["toolchain"]),
             version=str(raw["version"]),
@@ -114,6 +118,7 @@ def load_job(path: Path) -> Job:
             targets=tuple(targets),
             jobs=jobs,
             lean_patch=lean_patch,
+            stage=stage,
         )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise StepError(f"job: cannot read {path}: {exc!r}") from exc
@@ -427,11 +432,16 @@ def build_lean(layout: Layout, job: Job, env: dict[str, str]) -> None:
             "-DCMAKE_C_COMPILER=gcc",
             "-DCMAKE_CXX_COMPILER=g++",
         ],
-        ["make", "-C", "build/release", jobs],
     ]
+    # Stage 2 builds the second-stage compiler and installs from it; stage 1 is the
+    # original three-command build.
+    stage2 = job.stage == 2
+    build_dir = "build/release/stage2" if stage2 else "build/release/stage1"
+    install_dir = "build/release/stage2" if stage2 else "build/release"
+    steps.append(["make", "-C", "build/release", jobs, *(["stage2"] if stage2 else [])])
     if job.targets:
-        steps.append(["make", "-C", "build/release/stage1", jobs, *job.targets])
-    steps.append(["make", "-C", "build/release", "install"])
+        steps.append(["make", "-C", build_dir, jobs, *job.targets])
+    steps.append(["make", "-C", install_dir, "install"])
     for argv in steps:
         run("build_lean", argv, cwd=lean, env=env)
 

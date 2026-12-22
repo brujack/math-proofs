@@ -7,6 +7,7 @@ commits, and a clone only makes the directory. Every test redirects HOME and the
 """
 
 import contextlib
+import dataclasses
 import hashlib
 import importlib
 import io
@@ -29,6 +30,7 @@ audit_external = importlib.import_module("audit_external")
 
 REAL_DOCKER_INFO = cli.docker_info
 V434 = "leanprover/lean4:v4.34.1"
+V436 = "leanprover/lean4:v4.36.0"
 EPOCH = 1700000000
 LEAN_COMMIT = "5045d0056413266e57c625dcd7c365b10e377c52"
 FAKE_DOCKER = """#!/usr/bin/env python3
@@ -135,8 +137,9 @@ class CliCase(unittest.TestCase):
             mocked = mock.patch.object(audit_external, name, fake)
             mocked.start()
             self.addCleanup(mocked.stop)
+        self.elan = self.tmp / "elan"
         self.plan = toolchain.preflight(
-            V434, self.tools, self.cache, audit_external.toolchain_git
+            V434, self.tools, self.cache, audit_external.toolchain_git, self.elan
         )
         self.set_facts(self.good_facts())
         self.git_calls.clear()
@@ -662,6 +665,333 @@ class SetupErrorTests(CliCase):
         ):
             cli.main([])
         self.assertEqual(ctx.exception.code, 2)
+
+
+RELEASE_FILES = {
+    "Init.ir": b"ir",
+    "Init/X.olean": b"x",
+    "Lean.ilean": b"i",
+    "libleanshared.so": b"native",
+}
+
+
+def write_release(elan: Path, tc: str, files: dict[str, bytes]) -> None:
+    lib = elan / "toolchains" / toolchain.elan_name(tc) / "lib" / "lean"
+    for rel, data in files.items():
+        (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+        (lib / rel).write_bytes(data)
+
+
+def expected_digest(lines: list[tuple[str, bytes]]) -> str:
+    """Design 2's serialization, built here: sorted by path bytes, each line ends in a newline."""
+    text = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {rel}\n"
+        for rel, data in sorted(lines, key=lambda item: item[0].encode("utf-8"))
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class ReleaseDigestTests(CliCase):
+    def digest(self, *extra: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["release-digest", "--toolchain", V436, "--elan-dir", *extra])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_prints_count_and_the_independently_computed_digest(self) -> None:
+        write_release(self.elan, V436, RELEASE_FILES)
+        want = expected_digest(
+            [(r, d) for r, d in RELEASE_FILES.items() if not r.endswith(".so")]
+        )
+        rc, out, err = self.digest(str(self.elan))
+        self.assertEqual((rc, out, err), (0, f"3 {want}\n", ""))
+
+    def test_init_ir_and_init_slash_x_are_in_byte_order(self) -> None:
+        write_release(self.elan, V436, {"Init/X.olean": b"x", "Init.ir": b"ir"})
+        want = expected_digest([("Init.ir", b"ir"), ("Init/X.olean", b"x")])
+        reversed_lines = (
+            f"{hashlib.sha256(b'x').hexdigest()}  Init/X.olean\n"
+            f"{hashlib.sha256(b'ir').hexdigest()}  Init.ir\n"
+        )
+        wrong = hashlib.sha256(reversed_lines.encode("utf-8")).hexdigest()
+        self.assertNotEqual(want, wrong)
+        self.assertEqual(self.digest(str(self.elan))[1], f"2 {want}\n")
+
+    def test_default_elan_dir_follows_home_set_after_import(self) -> None:
+        home_elan = self.tmp / "home" / ".elan"
+        write_release(home_elan, V436, RELEASE_FILES)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["release-digest", "--toolchain", V436])
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.getvalue().startswith("3 "))
+
+    def test_a_missing_release_exits_3_with_the_remedy(self) -> None:
+        rc, out, err = self.digest(str(self.elan))
+        lib = toolchain.release_lib(self.elan, V436)
+        self.assertEqual(rc, 3)
+        self.assertEqual(out, "")
+        self.assertEqual(
+            err,
+            f"audit-toolchain: {V436}: release parity: no release toolchain at {lib}; "
+            f"install it with: elan toolchain install {V436}\n",
+        )
+
+    def test_stage_two_build_refuses_a_missing_release_before_any_clone(self) -> None:
+        rc, _out, err = self.build(V436, "--elan-dir", str(self.elan))
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.clones, [])
+        self.assertEqual(self.git_calls, [])
+        self.assertFalse(self.docker_log.exists())
+        self.assertIn("release parity: no release toolchain at", err)
+
+
+PARITY = f"audit-toolchain: {V436}: release parity: "
+BUILT_FILES = {
+    "Init.ir": b"ir",
+    "Init/X.olean": b"x",
+    "Leanc.olean": b"built compiler driver",
+    "libleanshared.so": b"native",
+}
+RELEASE_LIB_FILES = {
+    "Init.ir": b"ir",
+    "Init/X.olean": b"x",
+    "Leanc.olean": b"release compiler driver",
+}
+
+
+def lib_digest(files: dict[str, bytes]) -> str:
+    return expected_digest([(r, d) for r, d in files.items() if not r.endswith(".so")])
+
+
+class ParityCase(CliCase):
+    """A stage-2 pin for v4.36.0 over a fixture release, and a built tree beside it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        doc = json.loads(self.tools.read_text(encoding="utf-8"))
+        source = doc[V436]["source"]
+        source["release_lib_sha256"] = lib_digest(RELEASE_LIB_FILES)
+        source["parity_allow"] = ["Leanc.olean"]
+        self.tools.write_text(json.dumps(doc), encoding="utf-8")
+        write_release(self.elan, V436, RELEASE_LIB_FILES)
+        self.tree = self.tmp / "tree"
+        self.write_built(BUILT_FILES)
+
+    def write_built(self, files: dict[str, bytes]) -> None:
+        shutil.rmtree(self.tree, ignore_errors=True)
+        lib = self.tree / "prefix" / "lib" / "lean"
+        for rel, data in files.items():
+            (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+            (lib / rel).write_bytes(data)
+        (self.tree / "MANIFEST.json").write_text(
+            json.dumps({"root": "prefix", "files": {}}), encoding="utf-8"
+        )
+
+    def parity(self, *extra: str, toolchain_name: str = V436) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(
+                [
+                    "parity",
+                    "--toolchain",
+                    toolchain_name,
+                    "--tree",
+                    str(self.tree),
+                    "--elan-dir",
+                    str(self.elan),
+                    "--tools",
+                    str(self.tools),
+                    *extra,
+                ]
+            )
+        return rc, out.getvalue(), err.getvalue()
+
+
+class ParitySubcommandTests(ParityCase):
+    def test_a_matching_tree_exits_0_and_reports_the_counts(self) -> None:
+        rc, out, err = self.parity()
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(out, f"{PARITY}compared 3, identical 2, allowed Leanc.olean\n")
+
+    def test_a_difference_exits_1_with_the_lines_verbatim_and_the_summary(self) -> None:
+        self.write_built({**BUILT_FILES, "Init.ir": b"IR", "Extra.sig": b"s"})
+        rc, out, err = self.parity()
+        self.assertEqual((rc, out), (1, ""))
+        lines = err.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], f"{PARITY}Extra.sig only in tree")
+        self.assertTrue(lines[1].startswith(f"{PARITY}Init.ir differs (2 bytes "))
+        self.assertEqual(lines[2], f"{PARITY}2 paths refused")
+        self.assertNotIn("audit_toolchain:", err)
+
+    def test_an_unexpected_file_and_a_symlink_exit_1(self) -> None:
+        lib = self.tree / "prefix" / "lib" / "lean"
+        (lib / "notes.txt").write_bytes(b"x")
+        (lib / "link.olean").symlink_to(lib / "Init.ir")
+        rc, _out, err = self.parity()
+        self.assertEqual(rc, 1)
+        self.assertEqual(
+            err.splitlines(),
+            [
+                f"{PARITY}link.olean: not a regular file",
+                f"{PARITY}notes.txt: unexpected file type",
+                f"{PARITY}2 paths refused",
+            ],
+        )
+
+    def test_an_allowed_identical_path_exits_1(self) -> None:
+        self.write_built({**BUILT_FILES, "Leanc.olean": b"release compiler driver"})
+        rc, _out, err = self.parity()
+        self.assertEqual(rc, 1)
+        self.assertIn(f"{PARITY}Leanc.olean is in parity_allow but identical", err)
+
+    def test_a_missing_release_is_a_preflight_refusal_exit_3(self) -> None:
+        shutil.rmtree(self.elan)
+        rc, out, err = self.parity()
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("release parity: no release toolchain at", err)
+
+    def test_a_changed_release_digest_is_a_preflight_refusal_exit_3(self) -> None:
+        write_release(self.elan, V436, {"New.olean": b"n"})
+        rc, _out, err = self.parity()
+        self.assertEqual(rc, 3)
+        self.assertIn("release lib/lean digest", err)
+
+    def test_a_stage_one_toolchain_exits_3(self) -> None:
+        rc, out, err = self.parity(toolchain_name=V434)
+        self.assertEqual((rc, out), (3, ""))
+        self.assertEqual(
+            err,
+            f"audit-toolchain: {V434}: release parity: not a stage 2 toolchain\n",
+        )
+
+    def test_a_tree_without_a_manifest_exits_3(self) -> None:
+        (self.tree / "MANIFEST.json").unlink()
+        rc, _out, err = self.parity()
+        self.assertEqual(rc, 3)
+        self.assertIn("MANIFEST.json", err)
+
+    def test_a_symlinked_lib_lean_exits_3_and_never_reads_the_release(self) -> None:
+        lib = self.tree / "prefix" / "lib" / "lean"
+        shutil.rmtree(lib)
+        lib.symlink_to(toolchain.release_lib(self.elan, V436))
+        rc, out, err = self.parity()
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("lean is a symbolic link", err)
+
+    def test_an_unreadable_built_file_exits_3_without_a_traceback(self) -> None:
+        built = self.tree / "prefix" / "lib" / "lean" / "Init.ir"
+        built.chmod(0)
+        self.addCleanup(built.chmod, 0o644)
+        if os.access(built, os.R_OK):
+            self.skipTest("running as a user that reads mode 0 files")
+        rc, _out, err = self.parity()
+        self.assertEqual(rc, 3)
+        self.assertIn(f"cannot read {built}", err)
+
+    def test_it_builds_and_publishes_nothing(self) -> None:
+        self.write_built({**BUILT_FILES, "Init.ir": b"IR"})
+        before = sorted(p.relative_to(self.tmp) for p in self.tmp.rglob("*"))
+        for _ in range(2):
+            self.parity()
+        self.parity(toolchain_name=V434)
+        self.assertEqual(
+            sorted(p.relative_to(self.tmp) for p in self.tmp.rglob("*")), before
+        )
+        self.assertFalse(self.docker_log.exists())
+        self.assertEqual((self.clones, self.git_calls), ([], []))
+        self.assertFalse(self.lean_src.exists())
+
+
+class ParityFinishTests(ParityCase):
+    """`_finish` on a stage-2 plan: compare before installing, record release_parity."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        source = dataclasses.replace(
+            self.plan.source,
+            stage=2,
+            release_lib_sha256=lib_digest(RELEASE_LIB_FILES),
+            parity_allow=("Leanc.olean",),
+        )
+        self.stage2 = dataclasses.replace(self.plan, toolchain=V436, source=source)
+        self.work = self.tmp / "work"
+        self.final = toolchain.tree_dir(self.cache, V436)
+
+    def finish(self, files: dict[str, bytes]) -> str:
+        shutil.rmtree(self.work, ignore_errors=True)
+        lib = self.work / "rw" / "prefix" / "lib" / "lean"
+        for rel, data in {**files, "../../bin/lean": b"lean"}.items():
+            (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+            (lib / rel).write_bytes(data)
+        (self.work / "rw" / "facts.json").write_text(
+            json.dumps(self.good_facts()), encoding="utf-8"
+        )
+        return cli._finish(
+            self.stage2,
+            self.work,
+            self.final,
+            toolchain.Provenance(EPOCH, None),
+            self.elan,
+        )
+
+    def test_a_matching_build_installs_with_release_parity(self) -> None:
+        digest = self.finish(BUILT_FILES)
+        manifest = json.loads(
+            (self.final / "MANIFEST.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            manifest["release_parity"],
+            {"compared": 3, "identical": 2, "allowed": ["Leanc.olean"]},
+        )
+        self.assertEqual(digest, toolchain.file_sha256(self.final / "MANIFEST.json"))
+        self.assertIsNone(toolchain.verify_tree(self.final))
+        self.assertIsNone(
+            toolchain.provenance_problem(
+                toolchain.read_manifest(self.final), self.stage2.source
+            )
+        )
+
+    def test_a_refusal_publishes_nothing_under_the_cache_root(self) -> None:
+        with self.assertRaises(toolchain.ParityMismatch) as ctx:
+            self.finish({**BUILT_FILES, "Init.ir": b"IR"})
+        self.assertTrue(str(ctx.exception).endswith(f"{PARITY}1 paths refused"))
+        self.assertFalse(self.final.exists())
+        self.assertEqual(
+            [p.name for p in self.final.parent.iterdir()]
+            if self.final.parent.is_dir()
+            else [],
+            [],
+        )
+
+    def test_a_refusal_leaves_an_existing_tree_in_place(self) -> None:
+        self.final.mkdir(parents=True)
+        (self.final / "old").write_text("old", encoding="utf-8")
+        with self.assertRaises(toolchain.ParityMismatch):
+            self.finish({**BUILT_FILES, "Init.ir": b"IR"})
+        self.assertEqual((self.final / "old").read_text(encoding="utf-8"), "old")
+
+    def test_release_drift_between_preflight_and_comparison_is_refused(self) -> None:
+        write_release(self.elan, V436, {"Late.olean": b"l"})
+        with self.assertRaises(toolchain.ParityMismatch) as ctx:
+            self.finish(BUILT_FILES)
+        self.assertIn("release lib/lean digest", str(ctx.exception))
+        self.assertFalse(self.final.exists())
+
+    def test_main_prints_a_comparison_refusal_verbatim_with_exit_1(self) -> None:
+        refusal = toolchain.ParityMismatch(f"{PARITY}1 paths refused")
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli, "build", side_effect=refusal),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = cli.main(
+                ["build", "--toolchain", V436, "--cache-root", str(self.cache)]
+            )
+        self.assertEqual((rc, out.getvalue()), (1, ""))
+        self.assertEqual(err.getvalue(), f"{PARITY}1 paths refused\n")
 
 
 if __name__ == "__main__":

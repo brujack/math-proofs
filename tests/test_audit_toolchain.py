@@ -65,6 +65,7 @@ def sample() -> dict[str, Any]:
                     "nanoda": {"url": "https://example.com/n", "commit": "f" * 40},
                 },
                 "manifest_sha256": "1" * 64,
+                "stage": 1,
             }
         },
     }
@@ -463,6 +464,7 @@ def tools_doc(toolchain: str) -> dict[str, Any]:
         "source": {
             "url": "https://example.com/lean4",
             "commit": "a" * 40,
+            "stage": 1,
             "targets": [],
             "externals": ext,
         }
@@ -504,6 +506,7 @@ class HostCase(unittest.TestCase):
         self.tools = self.audits / "tools.json"
         self.cache = self.tmp / "cache"
         self.cache.mkdir()
+        self.elan = self.tmp / "elan"
         self.fake = self.tmp / "fake"
         (self.fake / "remote").mkdir(parents=True)
         git = self.fake / "git"
@@ -541,13 +544,13 @@ class HostCase(unittest.TestCase):
         self.write_tools(tools_doc(tc))
         self.tags_ok()
         return toolchain.preflight(
-            tc, self.tools, self.cache, audit_external.toolchain_git
+            tc, self.tools, self.cache, audit_external.toolchain_git, self.elan
         )
 
     def refused(self, tc: str, message: str) -> None:
         with self.assertRaises(toolchain.ToolchainError) as ctx:
             toolchain.preflight(
-                tc, self.tools, self.cache, audit_external.toolchain_git
+                tc, self.tools, self.cache, audit_external.toolchain_git, self.elan
             )
         self.assertIn(message, str(ctx.exception))
 
@@ -604,6 +607,156 @@ class TagCommitTests(unittest.TestCase):
             self.run_tag(other)
         with self.assertRaisesRegex(toolchain.ToolchainError, "not a commit"):
             self.run_tag("zz\trefs/tags/v1\n")
+
+
+class SourceStageTests(unittest.TestCase):
+    """R1 and R3: `stage` on every source entry, the stage-2 parity keys."""
+
+    DIGEST = "dd99754c56e33dc1502ab428ac06ccd7e2e9b4e29b4a8ff1cd769b4d8eee5562"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "tools.json"
+
+    def source(self, data: dict[str, Any]) -> Any:
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        return toolchain.load_source_pins(self.path, "tc")
+
+    def source_refused(self, data: dict[str, Any], needle: str) -> None:
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            self.source(data)
+        self.assertIn(needle, str(ctx.exception))
+
+    def stage2(self) -> dict[str, Any]:
+        data = sample()
+        src = data["tc"]["source"]
+        src["stage"] = 2
+        src["release_lib_sha256"] = self.DIGEST
+        src["parity_allow"] = ["Leanc.ilean", "Leanc.olean"]
+        return data
+
+    def test_real_tools_json_stages_and_parity_keys(self) -> None:
+        pins = {n: toolchain.load_source_pins(TOOLS, n) for n in (V433, V434, V436)}
+        self.assertEqual([pins[n].stage for n in (V433, V434, V436)], [1, 1, 2])
+        for name in (V433, V434):
+            self.assertIsNone(pins[name].release_lib_sha256)
+            self.assertIsNone(pins[name].parity_allow)
+        self.assertEqual(pins[V436].release_lib_sha256, self.DIGEST)
+        self.assertEqual(pins[V436].parity_allow, ("Leanc.ilean", "Leanc.olean"))
+
+    def test_valid_stage_one_and_two_round_trip(self) -> None:
+        one = self.source(sample())
+        self.assertEqual(one.stage, 1)
+        self.assertIsNone(one.release_lib_sha256)
+        self.assertIsNone(one.parity_allow)
+        two = self.source(self.stage2())
+        self.assertEqual(two.stage, 2)
+        self.assertEqual(two.release_lib_sha256, self.DIGEST)
+        self.assertEqual(two.parity_allow, ("Leanc.ilean", "Leanc.olean"))
+
+    def test_stage_has_no_default(self) -> None:
+        fields: dict[str, Any] = {
+            "url": "https://example.com/l",
+            "commit": "a" * 40,
+            "targets": (),
+            "externals": {},
+            "manifest_sha256": None,
+        }
+        with self.assertRaises(TypeError):
+            toolchain.SourcePins(**fields)
+
+    def test_duplicate_parity_allow_refused(self) -> None:
+        data = self.stage2()
+        data["tc"]["source"]["parity_allow"] = ["Leanc.olean", "Leanc.olean"]
+        self.source_refused(data, "parity_allow has a duplicate entry")
+
+    def test_empty_parity_allow_is_valid(self) -> None:
+        data = self.stage2()
+        data["tc"]["source"]["parity_allow"] = []
+        self.assertEqual(self.source(data).parity_allow, ())
+
+    def test_missing_stage_refused(self) -> None:
+        data = sample()
+        del data["tc"]["source"]["stage"]
+        self.source_refused(data, "stage is missing")
+
+    def test_bad_stage_values_refused(self) -> None:
+        for bad in (3, 0, True, False, "2", 2.0, None):
+            data = sample()
+            data["tc"]["source"]["stage"] = bad
+            with self.subTest(stage=bad):
+                self.source_refused(data, "stage must be the integer 1 or 2")
+
+    def test_stage_two_missing_either_key_refused(self) -> None:
+        for key in ("release_lib_sha256", "parity_allow"):
+            data = self.stage2()
+            del data["tc"]["source"][key]
+            with self.subTest(key=key):
+                self.source_refused(data, f"{key} is missing")
+
+    def test_stage_one_carrying_either_key_refused(self) -> None:
+        for key, value in (
+            ("release_lib_sha256", self.DIGEST),
+            ("parity_allow", []),
+        ):
+            data = sample()
+            data["tc"]["source"][key] = value
+            with self.subTest(key=key):
+                self.source_refused(data, f"{key} is only for a stage 2 entry")
+
+    def test_bad_digest_refused(self) -> None:
+        for bad in ("A" * 64, "a" * 63, "a" * 65, "g" * 64, 5, None):
+            data = self.stage2()
+            data["tc"]["source"]["release_lib_sha256"] = bad
+            with self.subTest(digest=bad):
+                self.source_refused(data, "release_lib_sha256 must be 64 lowercase hex")
+
+    def test_parity_allow_not_a_list_refused(self) -> None:
+        for bad in ("Leanc.olean", {"a": 1}, None, 3):
+            data = self.stage2()
+            data["tc"]["source"]["parity_allow"] = bad
+            with self.subTest(value=bad):
+                self.source_refused(data, "parity_allow must be a list")
+
+    def test_bad_parity_allow_paths_refused(self) -> None:
+        bad_paths = (
+            "/abs/Leanc.olean",
+            "../Leanc.olean",
+            "a/../b.olean",
+            "a/*.olean",
+            "a?.olean",
+            "a[1].olean",
+            "Leanc.txt",
+            "Leanc.olean.bak",
+            "Leanc",
+            "",
+            5,
+        )
+        for bad in bad_paths:
+            data = self.stage2()
+            data["tc"]["source"]["parity_allow"] = ["Leanc.ilean", bad]
+            with self.subTest(path=bad):
+                self.source_refused(
+                    data,
+                    f"parity_allow: {bad!r} is not a relative path of a lib/lean artifact",
+                )
+
+    def test_all_six_suffixes_accepted(self) -> None:
+        names = [
+            f"X{s}"
+            for s in (
+                ".olean",
+                ".olean.private",
+                ".olean.server",
+                ".ilean",
+                ".ir",
+                ".sig",
+            )
+        ]
+        data = self.stage2()
+        data["tc"]["source"]["parity_allow"] = names
+        self.assertEqual(self.source(data).parity_allow, tuple(names))
 
 
 class LeanPatchLoaderTests(unittest.TestCase):
@@ -705,6 +858,7 @@ def _pins(patch_sha: str | None) -> Any:
         externals={},
         manifest_sha256=None,
         lean_patch=patch,
+        stage=1,
     )
 
 
@@ -843,7 +997,9 @@ class PreflightTests(HostCase):
             "cadical", f"{'7' * 40}\trefs/tags/v1\n{CADICAL_SHA}\trefs/tags/v1^{{}}\n"
         )
         self.remote("mimalloc", f"{MIMALLOC_SHA}\trefs/tags/v2\n")
-        toolchain.preflight(V434, self.tools, self.cache, audit_external.toolchain_git)
+        toolchain.preflight(
+            V434, self.tools, self.cache, audit_external.toolchain_git, self.elan
+        )
 
     def test_missing_tag_refused(self) -> None:
         self.write_tools(tools_doc(V434))
@@ -1197,7 +1353,7 @@ class LinkResolutionTests(unittest.TestCase):
             toolchain=V434,
             version="4.34.1",
             source=toolchain.SourcePins(
-                "https://example.com/lean4", "a" * 40, (), {}, None
+                "https://example.com/lean4", "a" * 40, (), {}, None, stage=1
             ),
             builder=toolchain.load_builder(TOOLS),
             clones=(),
@@ -1657,6 +1813,7 @@ class ArgvTests(HostCase):
                 "targets": [],
                 "jobs": 7,
                 "lean_patch": None,
+                "stage": 1,
                 "externals": {"cadical": CADICAL_SHA, "mimalloc": MIMALLOC_SHA},
             },
         )
@@ -1970,6 +2127,60 @@ class CheckFactsTests(HostCase):
         self.refused_with(plan, facts, "checkouts")
 
 
+class JobStageTests(HostCase):
+    """The job file carries the plan's stage; a stage-1 manifest never does."""
+
+    def job_for(self, stage: int) -> dict[str, Any]:
+        plan = self.plan(V434)
+        plan = dataclasses.replace(
+            plan, source=dataclasses.replace(plan.source, stage=stage)
+        )
+        work = self.tmp / f"work{stage}"
+        toolchain.write_job(plan, work, 3, False)
+        return json.loads((work / "job" / "job.json").read_text(encoding="utf-8"))
+
+    def test_write_job_carries_the_plans_stage(self) -> None:
+        self.assertEqual(self.job_for(1)["stage"], 1)
+        self.assertEqual(self.job_for(2)["stage"], 2)
+
+    def test_stage1_manifest_has_exactly_the_pre_stage_key_set(self) -> None:
+        plan = self.plan(V434)
+        self.assertEqual(plan.source.stage, 1)
+        tree = self.tmp / "tree"
+        for rel, data in {
+            "prefix/bin/lean": b"lean",
+            "prefix/lib/lean/Init.olean": b"init",
+        }.items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_bytes(data)
+        toolchain.write_job(plan, self.tmp / "work", 3, False)
+        toolchain.write_manifest(
+            tree,
+            "prefix",
+            good_facts(plan),
+            plan,
+            toolchain.Provenance(EPOCH, None),
+        )
+        doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            set(doc),
+            {
+                "cargo_locks",
+                "commits",
+                "dockerfile_sha256",
+                "files",
+                "githash",
+                "image",
+                "lean_patch_sha256",
+                "links",
+                "packages_sha256",
+                "root",
+                "source_date_epoch",
+                "version",
+            },
+        )
+
+
 class WriteManifestTests(HostCase):
     def build_tree(self, root: str = "prefix") -> Path:
         tree = self.tmp / "tree"
@@ -2270,6 +2481,651 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(
             sorted(p.name for p in self.final.parent.iterdir()), ["tc", "tc.new"]
         )
+
+
+def expected_digest(files: dict[str, bytes]) -> str:
+    """The release digest by Design 2's serialization, computed here and not by the code under test."""
+    suffixes = (".olean", ".olean.private", ".olean.server", ".ilean", ".ir", ".sig")
+    lines = [
+        f"{hashlib.sha256(data).hexdigest()}  {rel}\n"
+        for rel, data in sorted(files.items(), key=lambda item: item[0].encode("utf-8"))
+        if rel.endswith(suffixes)
+    ]
+    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+
+
+def write_release(elan: Path, tc: str, files: dict[str, bytes]) -> Path:
+    lib = elan / "toolchains" / toolchain.elan_name(tc) / "lib" / "lean"
+    for rel, data in files.items():
+        (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+        (lib / rel).write_bytes(data)
+    return lib
+
+
+RELEASE_FILES = {
+    "Init.ir": b"ir",
+    "Init/X.olean": b"x",
+    "Init/Y.olean.private": b"y",
+    "Lean.ilean": b"i",
+    "Std.sig": b"s",
+    "libleanshared.so": b"native",
+    "libInit.a": b"archive",
+}
+
+
+class ReleaseListingTests(HostCase):
+    def stage2_doc(self, digest: str, allow: list[str]) -> dict[str, Any]:
+        doc = tools_doc(V436)
+        src = doc[V436]["source"]
+        src["stage"] = 2
+        src["release_lib_sha256"] = digest
+        src["parity_allow"] = allow
+        return doc
+
+    def stage2_refusal(self, doc: dict[str, Any]) -> str:
+        self.write_tools(doc)
+        self.tags_ok()
+        with (
+            mock.patch.object(audit_external, "toolchain_clone") as clone,
+            self.assertRaises(toolchain.ToolchainError) as ctx,
+        ):
+            toolchain.preflight(
+                V436, self.tools, self.cache, audit_external.toolchain_git, self.elan
+            )
+        clone.assert_not_called()
+        # the network tag check comes after the release checks, so a refusal costs seconds
+        self.assertEqual(self.git_calls(), [])
+        return str(ctx.exception)
+
+    def test_release_lib_path(self) -> None:
+        self.assertEqual(
+            toolchain.release_lib(Path("/e"), V436),
+            Path("/e/toolchains/leanprover--lean4---v4.36.0/lib/lean"),
+        )
+
+    def test_listing_is_the_artifact_files_in_utf8_byte_order(self) -> None:
+        lib = write_release(self.elan, V436, RELEASE_FILES)
+        (lib / "link.olean").symlink_to(lib / "Init.ir")
+        listing = toolchain.release_listing(lib)
+        self.assertEqual(
+            [rel for rel, _ in listing],
+            [
+                "Init.ir",
+                "Init/X.olean",
+                "Init/Y.olean.private",
+                "Lean.ilean",
+                "Std.sig",
+            ],
+        )
+        self.assertEqual(listing[0], ("Init.ir", hashlib.sha256(b"ir").hexdigest()))
+
+    def test_init_ir_sorts_before_init_slash_x(self) -> None:
+        # '.' is 0x2e and '/' is 0x2f, so the byte order puts Init.ir first
+        lib = write_release(self.elan, V436, {"Init/X.olean": b"x", "Init.ir": b"ir"})
+        self.assertEqual(
+            [rel for rel, _ in toolchain.release_listing(lib)],
+            ["Init.ir", "Init/X.olean"],
+        )
+
+    def test_path_order_wins_where_hash_order_disagrees(self) -> None:
+        by_hash = sorted(
+            (hashlib.sha256(bytes([n])).hexdigest(), bytes([n])) for n in range(8)
+        )
+        high, low = by_hash[-1][1], by_hash[0][1]
+        files = {"a.olean": high, "b.olean": low}
+        self.assertGreater(
+            hashlib.sha256(files["a.olean"]).hexdigest(),
+            hashlib.sha256(files["b.olean"]).hexdigest(),
+        )
+        lib = write_release(self.elan, V436, files)
+        listing = toolchain.release_listing(lib)
+        self.assertEqual([rel for rel, _ in listing], ["a.olean", "b.olean"])
+        self.assertEqual(toolchain.listing_digest(listing), expected_digest(files))
+
+    def test_digest_matches_the_independent_serialization(self) -> None:
+        lib = write_release(self.elan, V436, RELEASE_FILES)
+        self.assertEqual(
+            toolchain.listing_digest(toolchain.release_listing(lib)),
+            expected_digest(RELEASE_FILES),
+        )
+
+    def test_digest_of_an_empty_listing_is_the_hash_of_nothing(self) -> None:
+        self.assertEqual(toolchain.listing_digest([]), hashlib.sha256(b"").hexdigest())
+
+    def test_missing_release_is_refused_with_the_remedy(self) -> None:
+        message = self.stage2_refusal(self.stage2_doc("0" * 64, ["Leanc.olean"]))
+        lib = toolchain.release_lib(self.elan, V436)
+        self.assertEqual(
+            message,
+            f"audit-toolchain: {V436}: release parity: no release toolchain at {lib}; "
+            f"install it with: elan toolchain install {V436}",
+        )
+
+    def test_digest_mismatch_is_refused(self) -> None:
+        write_release(self.elan, V436, {**RELEASE_FILES, "Leanc.olean": b"c"})
+        want = "0" * 64
+        got = expected_digest({**RELEASE_FILES, "Leanc.olean": b"c"})
+        message = self.stage2_refusal(self.stage2_doc(want, ["Leanc.olean"]))
+        self.assertEqual(
+            message,
+            f"audit-toolchain: {V436}: release parity: release lib/lean digest {got} "
+            f"does not match the pinned {want}",
+        )
+
+    def test_parity_allow_path_absent_from_the_release_is_refused(self) -> None:
+        files = {**RELEASE_FILES, "Leanc.olean": b"c"}
+        write_release(self.elan, V436, files)
+        message = self.stage2_refusal(
+            self.stage2_doc(expected_digest(files), ["Leanc.olean", "Nope.olean"])
+        )
+        self.assertEqual(
+            message,
+            f"audit-toolchain: {V436}: release parity: parity_allow path Nope.olean "
+            "is not in the release lib/lean",
+        )
+
+    def test_a_matching_release_passes_preflight(self) -> None:
+        files = {**RELEASE_FILES, "Leanc.olean": b"c"}
+        write_release(self.elan, V436, files)
+        write_v433_tree(
+            toolchain.tree_dir(self.cache, V433), {"prefix/bin/lean": b"lean"}
+        )
+        self.write_tools(self.stage2_doc(expected_digest(files), ["Leanc.olean"]))
+        self.tags_ok()
+        plan = toolchain.preflight(
+            V436, self.tools, self.cache, audit_external.toolchain_git, self.elan
+        )
+        self.assertEqual(plan.source.stage, 2)
+
+    def test_stage_one_skips_the_release_checks(self) -> None:
+        # no release exists under self.elan
+        self.assertEqual(self.plan(V434).source.stage, 1)
+
+    def test_byte_order_beats_a_per_directory_sort(self) -> None:
+        # os.walk yields a directory's files before descending, so sorting each directory
+        # gives A.olean, Init.ir, B/x.olean; the byte order is A.olean, B/x.olean, Init.ir
+        lib = write_release(
+            self.elan, V436, {"A.olean": b"a", "B/x.olean": b"b", "Init.ir": b"i"}
+        )
+        self.assertEqual(
+            [rel for rel, _ in toolchain.release_listing(lib)],
+            ["A.olean", "B/x.olean", "Init.ir"],
+        )
+
+    def test_a_non_utf8_file_name_is_refused_by_repr(self) -> None:
+        lib = write_release(self.elan, V436, {"A.olean": b"a"})
+        bad = os.fsdecode(b"\xff.olean")
+        (lib / bad).write_bytes(b"x")
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.release_listing(lib)
+        self.assertIn(repr(bad), str(ctx.exception))
+
+    def test_a_non_regular_artifact_names_its_path_once(self) -> None:
+        lib = write_release(self.elan, V436, {"A.olean": b"a"})
+        os.mkfifo(lib / "pipe.olean")
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.release_listing(lib)
+        message = str(ctx.exception)
+        self.assertEqual(message.count(str(lib / "pipe.olean")), 1)
+        self.assertIn("not a regular file", message)
+
+    def test_a_stage_two_pin_without_its_keys_is_refused(self) -> None:
+        pins = toolchain.load_source_pins(TOOLS, V434)
+        for keys in (
+            {"release_lib_sha256": None, "parity_allow": ("Leanc.olean",)},
+            {"release_lib_sha256": "0" * 64, "parity_allow": None},
+        ):
+            with self.subTest(keys=keys):
+                bad = dataclasses.replace(pins, stage=2, **keys)
+                with self.assertRaises(toolchain.ReleaseParityError):
+                    toolchain.check_release(V434, bad, self.elan)
+
+    def test_an_unreadable_release_file_is_refused_not_skipped(self) -> None:
+        lib = write_release(self.elan, V436, RELEASE_FILES)
+        (lib / "Init.ir").chmod(0)
+        self.addCleanup((lib / "Init.ir").chmod, 0o644)
+        if os.access(lib / "Init.ir", os.R_OK):
+            self.skipTest("running as a user that reads mode 0 files")
+        with self.assertRaises(toolchain.ToolchainError):
+            toolchain.release_listing(lib)
+
+
+def sha12(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+class ParityTests(HostCase):
+    """R5's comparison and R6's manifest key, on small fixture trees."""
+
+    def libs(
+        self, built: dict[str, bytes], release: dict[str, bytes]
+    ) -> tuple[Path, Path]:
+        tree_lib = self.tmp / "built" / "lib" / "lean"
+        tree_lib.mkdir(parents=True)
+        for rel, data in built.items():
+            (tree_lib / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree_lib / rel).write_bytes(data)
+        return tree_lib, write_release(self.elan, V436, release)
+
+    def compare(
+        self,
+        built: dict[str, bytes],
+        release: dict[str, bytes],
+        allow: tuple[str, ...] = (),
+    ) -> Any:
+        tree_lib, rel_lib = self.libs(built, release)
+        return toolchain.parity(V436, tree_lib, rel_lib, allow)
+
+    def lines(self, result: Any) -> list[str]:
+        return [line.removeprefix(PARITY) for line in result.problems]
+
+    def test_identical_trees_count_and_refuse_nothing(self) -> None:
+        files = {"Init.ir": b"ir", "Init/X.olean": b"x", "libInit.a": b"a"}
+        result = self.compare(files, files)
+        self.assertEqual(result.problems, [])
+        self.assertEqual(
+            (result.compared, result.identical, result.allowed), (2, 2, [])
+        )
+
+    def test_an_allowed_difference_is_counted_not_refused(self) -> None:
+        result = self.compare(
+            {"A.olean": b"1", "B.olean": b"same"},
+            {"A.olean": b"2", "B.olean": b"same"},
+            ("A.olean",),
+        )
+        self.assertEqual(result.problems, [])
+        self.assertEqual((result.compared, result.identical), (2, 1))
+        self.assertEqual(result.allowed, ["A.olean"])
+
+    def test_a_difference_names_both_sizes_and_hash_prefixes(self) -> None:
+        result = self.compare({"A.olean": b"built!"}, {"A.olean": b"rel"})
+        self.assertEqual(
+            result.problems,
+            [
+                (
+                    f"audit-toolchain: {V436}: release parity: A.olean differs "
+                    f"(6 bytes {sha12(b'built!')} vs release 3 bytes {sha12(b'rel')}); "
+                    "if expected, add it to parity_allow in audits/tools.json by PR"
+                )
+            ],
+        )
+        self.assertEqual(result.allowed, [])
+
+    def test_a_file_only_in_the_tree(self) -> None:
+        result = self.compare({"A.ir": b"1", "B.ir": b"2"}, {"A.ir": b"1"})
+        self.assertEqual(self.lines(result), ["B.ir only in tree"])
+
+    def test_a_file_only_in_the_release(self) -> None:
+        result = self.compare({"A.ir": b"1"}, {"A.ir": b"1", "B.ir": b"2"})
+        self.assertEqual(self.lines(result), ["B.ir only in release"])
+
+    def test_an_allowed_path_that_is_identical_is_refused(self) -> None:
+        result = self.compare({"A.olean": b"1"}, {"A.olean": b"1"}, ("A.olean",))
+        self.assertEqual(
+            self.lines(result),
+            ["A.olean is in parity_allow but identical to the release"],
+        )
+
+    def test_an_allowed_path_on_one_side_only_is_still_refused(self) -> None:
+        result = self.compare({}, {"A.olean": b"1"}, ("A.olean",))
+        self.assertEqual(self.lines(result), ["A.olean only in release"])
+
+    def test_an_unknown_file_type_is_refused(self) -> None:
+        result = self.compare({"notes.txt": b"x", "A.ir": b"1"}, {"A.ir": b"1"})
+        self.assertEqual(self.lines(result), ["notes.txt: unexpected file type"])
+
+    def test_native_libraries_are_excluded_by_name(self) -> None:
+        result = self.compare(
+            {"libInit.a": b"1", "libleanshared.so": b"2", "A.ir": b"i"},
+            {"libInit.a": b"other", "A.ir": b"i"},
+        )
+        self.assertEqual(result.problems, [])
+        self.assertEqual(result.compared, 1)
+
+    def test_a_symlink_is_not_followed_and_is_refused(self) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"A.olean": b"1"})
+        (tree_lib / "L.olean").symlink_to(tree_lib / "A.olean")
+        (tree_lib / "M.so").symlink_to(tree_lib / "A.olean")
+        (tree_lib / "D").symlink_to(self.tmp)
+        result = toolchain.parity(V436, tree_lib, rel_lib, ())
+        self.assertEqual(
+            self.lines(result),
+            [
+                "D: not a regular file",
+                "L.olean: not a regular file",
+                "M.so: not a regular file",
+            ],
+        )
+
+    def test_a_fifo_is_refused_as_not_a_regular_file(self) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"A.olean": b"1"})
+        os.mkfifo(tree_lib / "pipe.olean")
+        result = toolchain.parity(V436, tree_lib, rel_lib, ())
+        self.assertEqual(self.lines(result), ["pipe.olean: not a regular file"])
+
+    def test_lines_are_in_utf8_byte_order_across_kinds(self) -> None:
+        # '.' is 0x2e and '/' is 0x2f, so Init.ir comes before Init/X.olean; a walk that
+        # sorts each directory would put the files of Init/ elsewhere
+        result = self.compare(
+            {
+                "Init/X.olean": b"1",
+                "Init.ir": b"1",
+                "Z.txt": b"z",
+                "A.olean": b"1",
+            },
+            {"Init/X.olean": b"2", "Init.ir": b"2", "A.olean": b"2", "B.sig": b"b"},
+        )
+        paths = [line.split(" ")[0].rstrip(":") for line in self.lines(result)]
+        self.assertEqual(
+            paths, ["A.olean", "B.sig", "Init.ir", "Init/X.olean", "Z.txt"]
+        )
+
+    def test_a_path_with_two_refusal_lines_counts_once(self) -> None:
+        tree_lib, rel_lib = self.libs({"B.ir": b"1"}, {"A.olean": b"1", "B.ir": b"1"})
+        (tree_lib / "A.olean").symlink_to(tree_lib / "B.ir")
+        result = toolchain.parity(V436, tree_lib, rel_lib, ())
+        self.assertEqual(
+            self.lines(result),
+            ["A.olean: not a regular file", "A.olean only in release"],
+        )
+        self.assertEqual(
+            toolchain.parity_message(V436, result).splitlines()[-1],
+            f"{PARITY}1 paths refused",
+        )
+
+    def test_an_unreadable_built_file_is_a_toolchain_error_not_a_traceback(
+        self,
+    ) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"A.olean": b"2"})
+        (tree_lib / "A.olean").chmod(0)
+        self.addCleanup((tree_lib / "A.olean").chmod, 0o644)
+        if os.access(tree_lib / "A.olean", os.R_OK):
+            self.skipTest("running as a user that reads mode 0 files")
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.parity(V436, tree_lib, rel_lib, ())
+        self.assertIn(f"cannot read {tree_lib / 'A.olean'}", str(ctx.exception))
+
+    def test_a_built_entry_that_cannot_be_examined_is_a_toolchain_error(self) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"A.olean": b"1"})
+        real = Path.lstat
+
+        def failing(path: Path, **kwargs: Any) -> os.stat_result:
+            if path.name == "A.olean":
+                raise PermissionError(13, "Permission denied")
+            return real(path, **kwargs)
+
+        with (
+            mock.patch.object(Path, "lstat", failing),
+            self.assertRaises(toolchain.ToolchainError) as ctx,
+        ):
+            toolchain.parity(V436, tree_lib, rel_lib, ())
+        self.assertIn(f"cannot read {tree_lib / 'A.olean'}", str(ctx.exception))
+
+    def test_a_release_file_that_vanished_is_a_toolchain_error(self) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"B.ir": b"1"})
+        listing = [("A.olean", "0" * 64)]
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.parity(V436, tree_lib, rel_lib, (), listing)
+        self.assertIn(f"cannot read {rel_lib / 'A.olean'}", str(ctx.exception))
+
+    def test_the_release_size_is_read_without_following_a_symlink(self) -> None:
+        tree_lib, rel_lib = self.libs({"A.olean": b"1"}, {"A.olean": b"2"})
+        target = self.tmp / "target"
+        target.write_bytes(b"x" * 1000)
+        (rel_lib / "A.olean").unlink()
+        (rel_lib / "A.olean").symlink_to(target)
+        result = toolchain.parity(V436, tree_lib, rel_lib, (), [("A.olean", "0" * 64)])
+        self.assertIn(f"vs release {len(os.fspath(target))} bytes", result.problems[0])
+
+    def test_the_summary_counts_every_refused_path(self) -> None:
+        result = self.compare({"A.ir": b"1", "B.ir": b"1"}, {"A.ir": b"2"})
+        self.assertEqual(
+            toolchain.parity_message(V436, result).splitlines()[-1],
+            f"audit-toolchain: {V436}: release parity: 2 paths refused",
+        )
+        self.assertEqual(len(toolchain.parity_message(V436, result).splitlines()), 3)
+
+
+PARITY = "audit-toolchain: leanprover/lean4:v4.36.0: release parity: "
+
+
+class CompareWithReleaseTests(HostCase):
+    def pins(self, files: dict[str, bytes], allow: tuple[str, ...]) -> Any:
+        pins = toolchain.load_source_pins(TOOLS, V436)
+        return dataclasses.replace(
+            pins,
+            release_lib_sha256=expected_digest(files),
+            parity_allow=allow,
+        )
+
+    def built(self, files: dict[str, bytes]) -> Path:
+        lib = self.tmp / "built" / "lib" / "lean"
+        for rel, data in files.items():
+            (lib / rel).parent.mkdir(parents=True, exist_ok=True)
+            (lib / rel).write_bytes(data)
+        return lib
+
+    def test_a_matching_release_is_compared(self) -> None:
+        files = {"A.ir": b"1", "L.olean": b"1"}
+        write_release(self.elan, V436, files)
+        result = toolchain.compare_with_release(
+            V436, self.pins(files, ()), self.built(files), self.elan
+        )
+        self.assertEqual((result.compared, result.identical), (2, 2))
+
+    def test_release_drift_since_preflight_is_a_mismatch(self) -> None:
+        files = {"A.ir": b"1"}
+        pins = self.pins(files, ())
+        write_release(self.elan, V436, {"A.ir": b"changed"})
+        with self.assertRaises(toolchain.ParityMismatch) as ctx:
+            toolchain.compare_with_release(V436, pins, self.built(files), self.elan)
+        self.assertEqual(
+            str(ctx.exception),
+            f"audit-toolchain: {V436}: release parity: release lib/lean digest "
+            f"{expected_digest({'A.ir': b'changed'})} does not match the pinned "
+            f"{pins.release_lib_sha256}",
+        )
+
+    def test_a_release_removed_since_preflight_is_a_mismatch(self) -> None:
+        files = {"A.ir": b"1"}
+        with self.assertRaises(toolchain.ParityMismatch) as ctx:
+            toolchain.compare_with_release(
+                V436, self.pins(files, ()), self.built(files), self.elan
+            )
+        self.assertIn("no release toolchain at", str(ctx.exception))
+
+    def test_a_refusal_carries_every_line_and_the_summary(self) -> None:
+        files = {"A.ir": b"1", "B.ir": b"2"}
+        write_release(self.elan, V436, files)
+        with self.assertRaises(toolchain.ParityMismatch) as ctx:
+            toolchain.compare_with_release(
+                V436, self.pins(files, ()), self.built({"A.ir": b"x"}), self.elan
+            )
+        self.assertEqual(
+            str(ctx.exception).splitlines()[1:],
+            [
+                f"{PARITY}B.ir only in release",
+                f"{PARITY}2 paths refused",
+            ],
+        )
+        self.assertTrue(str(ctx.exception).startswith(f"{PARITY}A.ir differs ("))
+
+
+class ReleaseParityManifestTests(HostCase):
+    def stage2_plan(self, stage: int) -> Any:
+        plan = self.plan(V434)
+        source = dataclasses.replace(
+            plan.source,
+            stage=stage,
+            release_lib_sha256="0" * 64 if stage == 2 else None,
+            parity_allow=("Leanc.ilean", "Leanc.olean") if stage == 2 else None,
+        )
+        return dataclasses.replace(plan, source=source)
+
+    def tree(self) -> Path:
+        tree = self.tmp / "tree"
+        for rel, data in {
+            "prefix/bin/lean": b"lean",
+            "prefix/lib/lean/Init.olean": b"init",
+        }.items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_bytes(data)
+        return tree
+
+    def write(self, stage: int, parity: Any = None) -> Path:
+        plan = self.stage2_plan(stage)
+        tree = self.tree()
+        toolchain.write_manifest(
+            tree,
+            "prefix",
+            good_facts(plan),
+            plan,
+            toolchain.Provenance(EPOCH, None, parity),
+        )
+        return tree
+
+    def result(self) -> Any:
+        return toolchain.ParityResult([], 15534, 15532, ["Leanc.ilean", "Leanc.olean"])
+
+    def test_stage_two_records_the_counts_and_allowed_paths(self) -> None:
+        tree = self.write(2, self.result())
+        doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            doc["release_parity"],
+            {
+                "compared": 15534,
+                "identical": 15532,
+                "allowed": ["Leanc.ilean", "Leanc.olean"],
+            },
+        )
+
+    def test_stage_one_has_no_release_parity_key(self) -> None:
+        tree = self.write(1)
+        doc = json.loads((tree / "MANIFEST.json").read_text(encoding="utf-8"))
+        self.assertNotIn("release_parity", doc)
+
+    def test_stage_two_without_a_comparison_is_refused(self) -> None:
+        with self.assertRaises(toolchain.ToolchainError):
+            self.write(2, None)
+
+    def test_the_tree_check_accepts_each_stage_with_its_own_shape(self) -> None:
+        for stage, parity in ((1, None), (2, self.result())):
+            with self.subTest(stage=stage):
+                tree = self.write(stage, parity)
+                manifest = toolchain.read_manifest(tree)
+                self.assertIsNone(
+                    toolchain.provenance_problem(
+                        manifest, self.stage2_plan(stage).source
+                    )
+                )
+                shutil.rmtree(tree)
+
+    def test_the_tree_check_refuses_a_stage_two_manifest_without_the_key(self) -> None:
+        manifest = toolchain.read_manifest(self.write(1))
+        problem = toolchain.provenance_problem(manifest, self.stage2_plan(2).source)
+        self.assertEqual(problem, "manifest has no release_parity")
+
+    def test_the_tree_check_refuses_a_stage_one_manifest_with_the_key(self) -> None:
+        manifest = toolchain.read_manifest(self.write(2, self.result()))
+        problem = toolchain.provenance_problem(manifest, self.stage2_plan(1).source)
+        self.assertEqual(problem, "manifest has release_parity but the pin is stage 1")
+
+    def test_a_malformed_key_is_refused_at_stage_two(self) -> None:
+        for bad in (
+            None,
+            [],
+            {"compared": 1, "identical": 1},
+            {"compared": "1", "identical": 1, "allowed": []},
+            {"compared": True, "identical": 1, "allowed": []},
+            {"compared": 1, "identical": 1, "allowed": [1]},
+            {"compared": 1, "identical": 1, "allowed": [], "extra": 1},
+        ):
+            with self.subTest(bad=bad):
+                manifest = _manifest(
+                    lean_patch_sha256=None, source_date_epoch=1, release_parity=bad
+                )
+                self.assertEqual(
+                    toolchain.provenance_problem(manifest, self.stage2_plan(2).source),
+                    "manifest release_parity is malformed",
+                )
+
+
+class BuiltLibTests(HostCase):
+    def test_a_plain_chain_gives_the_lib_path(self) -> None:
+        (self.tmp / "t" / "prefix" / "lib" / "lean").mkdir(parents=True)
+        self.assertEqual(
+            toolchain.built_lib(self.tmp / "t", "prefix"),
+            self.tmp / "t" / "prefix" / "lib" / "lean",
+        )
+
+    def test_lib_as_a_symlink_is_refused(self) -> None:
+        other = self.tmp / "other" / "lean"
+        other.mkdir(parents=True)
+        (self.tmp / "t" / "prefix").mkdir(parents=True)
+        (self.tmp / "t" / "prefix" / "lib").symlink_to(other.parent)
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.built_lib(self.tmp / "t", "prefix")
+        self.assertIn("lib is a symbolic link", str(ctx.exception))
+
+    def test_lib_lean_as_a_symlink_is_refused(self) -> None:
+        release = self.tmp / "release"
+        release.mkdir()
+        (self.tmp / "t" / "prefix" / "lib").mkdir(parents=True)
+        (self.tmp / "t" / "prefix" / "lib" / "lean").symlink_to(release)
+        with self.assertRaises(toolchain.ToolchainError) as ctx:
+            toolchain.built_lib(self.tmp / "t", "prefix")
+        self.assertIn("lean is a symbolic link", str(ctx.exception))
+
+    def test_a_missing_lib_lean_is_refused(self) -> None:
+        (self.tmp / "t" / "prefix").mkdir(parents=True)
+        with self.assertRaises(toolchain.ToolchainError):
+            toolchain.built_lib(self.tmp / "t", "prefix")
+
+
+class ReleaseParityShapeTests(unittest.TestCase):
+    def problem(self, value: Any) -> str | None:
+        pins = dataclasses.replace(
+            _pins(None),
+            stage=2,
+            release_lib_sha256="0" * 64,
+            parity_allow=("A.olean", "B.olean"),
+        )
+        manifest = _manifest(
+            lean_patch_sha256=None, source_date_epoch=1, release_parity=value
+        )
+        return toolchain.provenance_problem(manifest, pins)
+
+    def good(self, **change: Any) -> dict[str, Any]:
+        return {
+            "compared": 5,
+            "identical": 3,
+            "allowed": ["A.olean", "B.olean"],
+            **change,
+        }
+
+    def test_a_consistent_record_is_clean(self) -> None:
+        self.assertIsNone(self.problem(self.good()))
+        self.assertIsNone(self.problem({"compared": 0, "identical": 0, "allowed": []}))
+
+    def test_each_inconsistency_is_malformed(self) -> None:
+        for name, bad in {
+            "identical above compared": self.good(compared=2, identical=3, allowed=[]),
+            "unsorted allowed": self.good(allowed=["B.olean", "A.olean"]),
+            "duplicate allowed": self.good(
+                compared=5, identical=3, allowed=["A.olean", "A.olean"]
+            ),
+            "compared is not identical plus allowed": self.good(compared=9),
+            "allowed not in the pin": self.good(allowed=["A.olean", "C.olean"]),
+            "negative": self.good(compared=-1),
+            "negative counts that still sum": self.good(
+                compared=-1, identical=-1, allowed=[]
+            ),
+            "bool identical": self.good(identical=True),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    self.problem(bad), "manifest release_parity is malformed"
+                )
 
 
 if __name__ == "__main__":

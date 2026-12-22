@@ -194,6 +194,15 @@ class AttestCase(unittest.TestCase):
             ),
             "source_date_epoch": 0,
         }
+        source = self.tools[tc]["source"]
+        if source.get("stage") == 2:
+            # a stage-2 tree records its release comparison, as a real build does
+            allowed = sorted(source["parity_allow"])
+            doc["release_parity"] = {
+                "compared": 10 + len(allowed),
+                "identical": 10,
+                "allowed": allowed,
+            }
         (tree / "MANIFEST.json").write_text(json.dumps(doc, indent=1), "utf-8")
         self.digests[tc] = hashlib.sha256(
             (tree / "MANIFEST.json").read_bytes()
@@ -660,7 +669,7 @@ class PinsAndRecordTests(unittest.TestCase):
             pins,
             {
                 V434: "31e0ef22c703024e101247a1d4a2d7a533c246eb29bf34a84ed558a6e0baac62",
-                V436: "7342e29ad5c58556d69b22966978757538470aa2d7cd67d9ec621d6223858f8d",
+                V436: "ecec6cbc274ac6bcfcef8f537cccfc6135c65905a157e3c92877dad9a2f8c339",
             },
         )
 

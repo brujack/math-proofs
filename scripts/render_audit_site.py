@@ -101,21 +101,34 @@ EXPORTER_NOTE = (
 LEAN4LEAN_COMMIT = "lean4lean commit: "
 LEAN_PATCH_INPUT_PREFIX = "audits/patches/lean4-"
 LEAN4LEAN_PATCH_INPUT_PREFIX = "audits/patches/lean4lean-"
-SOURCE_TRUST = (
-    "C15 to C17 check an independent, unstamped stage-1 build of the pinned commit, "
-    "not a reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, "
+_SOURCE_TRUSTED = (
+    "Trusted: Lean's `stage0/`, "
     "the base image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), "
     "the crates under each `Cargo.lock`'s checksums, and the host's glibc."
+)
+SOURCE_TRUST = (
+    "C15 to C17 check an independent, unstamped stage-1 build of the pinned commit, "
+    "not a reproduction of the shipped stage-2 binaries. " + _SOURCE_TRUSTED
+)
+SOURCE_TRUST_STAGED = (
+    "C15 to C17 check independent, unstamped builds of the pinned commits, each "
+    "described below. " + _SOURCE_TRUSTED
 )
 _PATCHED_HEAD = (
     "C15 to C17 check an independent stage-1 build of the pinned commit plus{scope} "
 )
-_PATCHED_TAIL = (
+_PATCHED_HEAD_STAGED = (
+    "C15 to C17 check independent builds of the pinned commits plus{scope} "
+)
+_PATCHED_REPRO = " This is not a reproduction of the shipped stage-2 binaries."
+_PATCHED_TAIL_TIME = (
     " directory listings so Lake's archives do not depend on the filesystem; upstream fixed the "
     "same issue in Lake (leanprover/lean4#17094), which the pinned versions predate, and "
     "Lean's own `libLake.a` is built by the stage0 Lake, so the sort is applied in the "
-    "runtime. Build stamps are fixed to the pinned commit's time. This is not a "
-    "reproduction of the shipped stage-2 binaries. Trusted: Lean's `stage0/`, the pinned "
+    "runtime. Build stamps are fixed to the pinned commit's time."
+)
+_PATCHED_TAIL_TRUSTED = (
+    " Trusted: Lean's `stage0/`, the pinned "
     "`leantar` (leangz), `con-leche` and `lean4export` sources, which run with write access "
     "to the source tree and the install prefix, the base "
     "image and Ubuntu packages (including the bundled GMP, libuv and OpenSSL), the "
@@ -125,11 +138,23 @@ CORE_EXPORT_SOURCES = (
     "`leantar` (leangz), `con-leche` and `lean4export`",
     "`leantar` (leangz) and `con-leche`",
 )
+_PATCHED_TAIL = _PATCHED_TAIL_TIME + _PATCHED_REPRO + _PATCHED_TAIL_TRUSTED
+_PATCHED_TAIL_STAGED = _PATCHED_TAIL_TIME + _PATCHED_TAIL_TRUSTED
 SOURCE_TRUST_PATCHED = (
     _PATCHED_HEAD + "one local runtime patch, {patches}, which sorts" + _PATCHED_TAIL
 )
 SOURCE_TRUST_PATCHED_MANY = (
     _PATCHED_HEAD + "local runtime patches {patches}, which sort" + _PATCHED_TAIL
+)
+SOURCE_TRUST_PATCHED_STAGED = (
+    _PATCHED_HEAD_STAGED
+    + "one local runtime patch, {patches}, which sorts"
+    + _PATCHED_TAIL_STAGED
+)
+SOURCE_TRUST_PATCHED_MANY_STAGED = (
+    _PATCHED_HEAD_STAGED
+    + "local runtime patches {patches}, which sort"
+    + _PATCHED_TAIL_STAGED
 )
 CSS = (
     "body{font-family:sans-serif;margin:2em;max-width:70em}"
@@ -620,6 +645,7 @@ def _source_tree_section(
             tools,
             None if recorded else _input_patch_paths(doc),
             _exports_in_core(doc.get("toolchain")),
+            doc.get("source_toolchains"),
         )
         + "</p>\n"
     )
@@ -1244,7 +1270,7 @@ def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> s
         )
     ]
     paragraphs.append(
-        _source_trust(tools, None, in_core)
+        _source_trust(tools, None, in_core, doc.get("source_toolchains"))
         if _has_source_toolchains(doc)
         else _prose(RELEASE_NOTE)
     )
@@ -1383,8 +1409,59 @@ def _input_patch_paths(doc: Doc) -> list[str]:
     )
 
 
+def _staged_trees(tools: object, recorded: object) -> dict[str, dict[str, Any]]:
+    """R8: the source trees this run recorded (its `source_toolchains`), from `tools.json`.
+
+    A run with no recorded source toolchains has none, so it gets today's text.
+    """
+    if not isinstance(recorded, dict):
+        return {}
+    return {
+        k: source for k, source in _source_toolchains_of(tools).items() if k in recorded
+    }
+
+
+def _has_stage_2(trees: dict[str, dict[str, Any]]) -> bool:
+    """R8: whether any recorded source tree's `stage` is 2 (a missing key is 1)."""
+    return any(source.get("stage", 1) == 2 for source in trees.values())
+
+
+def _stage_text(trees: dict[str, dict[str, Any]]) -> str:
+    """R8: one sentence per recorded source tree naming its build stage, only when a tree is stage 2.
+
+    The run's `source_toolchains` decides which trees are named; each tree's stage (a
+    missing key is 1) and allowed paths come from the `tools.json` recorded with the run,
+    so a later pin change does not alter an older run's page. Everything is escaped, none of it is
+    passed through `_prose`, so a backtick in a path stays literal.
+    """
+    if not _has_stage_2(trees):
+        return ""
+    sentences = []
+    for key, source in trees.items():
+        if source.get("stage", 1) == 2:
+            allow = source.get("parity_allow")
+            if not isinstance(allow, list):
+                raise ValueError(
+                    f"{key}: a stage-2 source tree records no parity_allow list"
+                )
+            exceptions = " except " + ", ".join(esc(p) for p in allow) if allow else ""
+            sentences.append(
+                f"{esc(key)}: a stage-2 build of the pinned commit whose Lean library "
+                f"matches the shipped release in every artifact file{exceptions}"
+            )
+        else:
+            sentences.append(
+                f"{esc(key)}: an independent stage-1 build of the pinned "
+                "commit, not a reproduction of the shipped binaries"
+            )
+    return "</p><p>" + "</p><p>".join(sentences)
+
+
 def _source_trust(
-    tools: object, unrecorded: list[str] | None = None, exports_in_core: bool = False
+    tools: object,
+    unrecorded: list[str] | None = None,
+    exports_in_core: bool = False,
+    recorded: object = None,
 ) -> str:
     """R10, R14: the source-toolchain trust paragraph as HTML, with the patch disclosed on patched runs.
 
@@ -1392,22 +1469,31 @@ def _source_trust(
     passes `unrecorded`, the lean patch paths its `results.json` inputs name. When only some
     source toolchains carry the patch the text names them. From v4.35.0 the exporter is part
     of Lean, so `exports_in_core` drops the pinned `lean4export` source from the trusted list.
+    R8: `recorded` is the run's `source_toolchains`; only those trees get a stage sentence.
     """
+    trees = _staged_trees(tools, recorded)
     patched = _patched_toolchains(tools)
     paths = _patch_paths(tools)
     if not patched and unrecorded:
         paths = unrecorded
     elif not patched:
-        return _prose(SOURCE_TRUST)
+        plain = SOURCE_TRUST_STAGED if _has_stage_2(trees) else SOURCE_TRUST
+        return _prose(plain) + _stage_text(trees)
     scope = ""
     if patched and patched != list(_source_toolchains_of(tools)):
         names = _joined([f"<code>{esc(k)}</code>" for k in patched])
         scope = f", for {names},"
     shown = _joined([f"<code>{esc(path)}</code>" for path in paths])
-    template = SOURCE_TRUST_PATCHED if len(paths) == 1 else SOURCE_TRUST_PATCHED_MANY
+    one = len(paths) == 1
+    if _has_stage_2(trees):
+        template = (
+            SOURCE_TRUST_PATCHED_STAGED if one else SOURCE_TRUST_PATCHED_MANY_STAGED
+        )
+    else:
+        template = SOURCE_TRUST_PATCHED if one else SOURCE_TRUST_PATCHED_MANY
     if exports_in_core:
         template = template.replace(*CORE_EXPORT_SOURCES)
-    return _prose(template).format(scope=scope, patches=shown)
+    return _prose(template).format(scope=scope, patches=shown) + _stage_text(trees)
 
 
 def _pin_note(tools: object) -> str | None:

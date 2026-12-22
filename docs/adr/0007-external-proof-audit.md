@@ -56,3 +56,7 @@ A family's page on the audit site is a verification note for a mathematician: th
 Each statement in `site.json` is pinned to its challenge file's `challenge_sha256`. The renderer shows a statement only when C1 passed and the pin matches the run's recorded challenge, and shows the note only for the newest finished run whose inputs are reviewed at its recording commit. Facts on the page (counts, links, run time, module count) come from the recorded run, and each claim is shown only when the checks behind it passed. A family page links only to its own proof, files, references and the audit repository at the run's recording commit, never to another family (operator, 2026-12-19).
 
 Specs: `docs/superpowers/specs/2026-12-19-audit-site-verification-note-design.md` (amendments R1 to R20); PRs #28, #29, #30.
+
+## Amendment 2026-12-21: stage-2 source tree checked against the release
+
+The `v4.36.0` source tree is a stage-2 build checked against the shipped release (release parity): its Lean library matches the release in every artifact file except the allowed differences listed in `audits/tools.json` `parity_allow`; the audit site names each source tree's stage.

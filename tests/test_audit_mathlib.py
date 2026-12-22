@@ -1,6 +1,7 @@
 """Tests of scripts/audit_mathlib.py, the pure core of the Mathlib-from-source comparison:
-the compared set, the comparison, the toolchain choice and the manifest (spec
-2026-12-22-mathlib-from-source-design, R1, R4, R6, R10). The module is imported by path."""
+the compared set, the comparison, the toolchain choice, the manifest, the generated root
+project, the sandbox argv and the build-log parsing (spec 2026-12-22-mathlib-from-source-design,
+R1 to R6, R10). The module is imported by path."""
 
 import ast
 import hashlib
@@ -27,6 +28,10 @@ audit_toolchain = importlib.import_module("audit_toolchain")
 
 V434 = "leanprover/lean4:v4.34.1"
 V436 = "leanprover/lean4:v4.36.0"
+
+# The two module commands of a real `lake build -v` log (/var/tmp/v5-walk/run1.log), verbatim.
+LOG_BEAL = "trace: .> LEAN_PATH=/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/Cli/.lake/build/lib/lean:/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/batteries/.lake/build/lib/lean:/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/Qq/.lake/build/lib/lean:/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/aesop/.lake/build/lib/lean:/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/proofwidgets/.lake/build/lib/lean:/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/importGraph/.lake/build/lib/lean:/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/LeanSearchClient/.lake/build/lib/lean:/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/plausible/.lake/build/lib/lean:/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/mathlib/.lake/build/lib/lean:/home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/build/lib/lean /home/bruce/.elan/toolchains/leanprover--lean4---v4.34.1/bin/lean /home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/batteries/Batteries/Tactic/OpenPrivate.lean -o /home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/batteries/.lake/build/lib/lean/Batteries/Tactic/OpenPrivate.olean -i /home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/batteries/.lake/build/lib/lean/Batteries/Tactic/OpenPrivate.ilean -c /home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/batteries/.lake/build/ir/Batteries/Tactic/OpenPrivate.c --setup /home/bruce/.cache/math-proofs/audit/runs/beal-385/20261221T171426Z/pristine/.lake/packages/batteries/.lake/build/ir/Batteries/Tactic/OpenPrivate.setup.json --json\n"
+LOG_WALK = "trace: .> LEAN_PATH=/w/.lake/packages/Cli/.lake/build/lib/lean:/w/.lake/packages/batteries/.lake/build/lib/lean:/w/.lake/packages/Qq/.lake/build/lib/lean:/w/.lake/packages/aesop/.lake/build/lib/lean:/w/.lake/packages/proofwidgets/.lake/build/lib/lean:/w/.lake/packages/importGraph/.lake/build/lib/lean:/w/.lake/packages/LeanSearchClient/.lake/build/lib/lean:/w/.lake/packages/plausible/.lake/build/lib/lean:/w/.lake/packages/mathlib/.lake/build/lib/lean:/w/.lake/build/lib/lean /home/bruce/.elan/toolchains/leanprover--lean4---v4.34.1/bin/lean /w/.lake/packages/mathlib/Mathlib/Combinatorics/SimpleGraph/Walk/Operations.lean -o /w/.lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Combinatorics/SimpleGraph/Walk/Operations.olean -i /w/.lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Combinatorics/SimpleGraph/Walk/Operations.ilean -c /w/.lake/packages/mathlib/.lake/build/ir/Mathlib/Combinatorics/SimpleGraph/Walk/Operations.c --setup /w/.lake/packages/mathlib/.lake/build/ir/Mathlib/Combinatorics/SimpleGraph/Walk/Operations.setup.json --json\n"
 
 
 def sha(data: bytes) -> str:
@@ -459,6 +464,373 @@ class ManifestTests(unittest.TestCase):
             one,
             (json.dumps(json.loads(one), sort_keys=True, indent=2) + "\n").encode(),
         )
+
+
+REV = "a" * 40
+PKG_REV = "b" * 40
+
+
+def mathlib_manifest(*packages: dict[str, object]) -> bytes:
+    return json.dumps({"version": "1.3.0", "packages": list(packages)}).encode()
+
+
+def manifest_entry(name: str = "batteries", rev: object = PKG_REV) -> dict[str, object]:
+    return {
+        "url": f"https://github.com/leanprover-community/{name}",
+        "type": "git",
+        "subDir": None,
+        "scope": "leanprover-community",
+        "rev": rev,
+        "name": name,
+        "manifestFile": "lake-manifest.json",
+        "inputRev": "main",
+        "inherited": False,
+        "configFile": "lakefile.toml",
+    }
+
+
+class ReadPackagesTests(unittest.TestCase):
+    """R2: packages come from Mathlib's own manifest; a bad rev is a usage error."""
+
+    def test_reads_name_url_rev_in_order(self) -> None:
+        got = mathlib.read_packages(
+            mathlib_manifest(manifest_entry("b1"), manifest_entry("a1", "c" * 40))
+        )
+        self.assertEqual(
+            got,
+            [
+                mathlib.Package(
+                    "b1",
+                    "https://github.com/leanprover-community/b1",
+                    PKG_REV,
+                    scope="leanprover-community",
+                    input_rev="main",
+                    config_file="lakefile.toml",
+                ),
+                mathlib.Package(
+                    "a1",
+                    "https://github.com/leanprover-community/a1",
+                    "c" * 40,
+                    scope="leanprover-community",
+                    input_rev="main",
+                    config_file="lakefile.toml",
+                ),
+            ],
+        )
+
+    def test_bad_rev_names_the_package(self) -> None:
+        for rev in ("A" * 40, "a" * 39, "a" * 41, "main", "", "g" * 40, 7, None):
+            with self.subTest(rev=rev):
+                with self.assertRaises(mathlib.UsageError) as ctx:
+                    mathlib.read_packages(
+                        mathlib_manifest(
+                            manifest_entry("good"), manifest_entry("bad", rev)
+                        )
+                    )
+                self.assertIn("bad", str(ctx.exception))
+
+    def test_malformed_input_is_usage_error(self) -> None:
+        for raw in (b"{", b"[]", b'{"packages": 3}', b'{"packages": [3]}', b"\xff"):
+            with self.subTest(raw=raw), self.assertRaises(mathlib.UsageError):
+                mathlib.read_packages(raw)
+
+    def test_missing_field_is_usage_error(self) -> None:
+        for field in ("name", "url", "rev"):
+            entry = manifest_entry("p")
+            del entry[field]
+            with self.subTest(field=field), self.assertRaises(mathlib.UsageError):
+                mathlib.read_packages(mathlib_manifest(entry))
+
+    def test_non_string_name_or_url_is_usage_error(self) -> None:
+        for field in ("name", "url"):
+            entry = manifest_entry("p")
+            entry[field] = 3
+            with self.subTest(field=field), self.assertRaises(mathlib.UsageError):
+                mathlib.read_packages(mathlib_manifest(entry))
+
+    def test_defaults_when_optional_fields_absent(self) -> None:
+        entry = manifest_entry("p")
+        for key in ("scope", "inputRev", "configFile"):
+            del entry[key]
+        (got,) = mathlib.read_packages(mathlib_manifest(entry))
+        self.assertEqual(
+            (got.scope, got.input_rev, got.config_file), ("", PKG_REV, "lakefile.toml")
+        )
+
+
+class WriteRootTests(TempCase):
+    """R3: the generated root project requires Mathlib at the rev and pins every package."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.packages = mathlib.read_packages(
+            mathlib_manifest(
+                manifest_entry("batteries"), manifest_entry("Cli", "d" * 40)
+            )
+        )
+        self.dest = self.root / "root"
+        self.dest.mkdir()
+        mathlib.write_root(self.dest, REV, self.packages)
+
+    def test_lakefile_requires_mathlib_at_rev(self) -> None:
+        import tomllib
+
+        doc = tomllib.loads((self.dest / "lakefile.toml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            doc["require"],
+            [
+                {
+                    "name": "mathlib",
+                    "git": "https://github.com/leanprover-community/mathlib4",
+                    "rev": REV,
+                }
+            ],
+        )
+        self.assertIn("name", doc)
+
+    def test_manifest_lists_mathlib_then_packages(self) -> None:
+        doc = json.loads((self.dest / "lake-manifest.json").read_bytes())
+        self.assertEqual(doc["version"], "1.3.0")
+        self.assertEqual(doc["packagesDir"], ".lake/packages")
+        names = [p["name"] for p in doc["packages"]]
+        self.assertEqual(names, ["mathlib", "batteries", "Cli"])
+        first = doc["packages"][0]
+        self.assertEqual(first["rev"], REV)
+        self.assertEqual(
+            first["url"], "https://github.com/leanprover-community/mathlib4"
+        )
+        self.assertFalse(first["inherited"])
+        self.assertEqual(doc["packages"][2]["rev"], "d" * 40)
+        for entry in doc["packages"][1:]:
+            self.assertTrue(entry["inherited"])
+            self.assertEqual(entry["type"], "git")
+        for entry in doc["packages"]:
+            self.assertEqual(entry["manifestFile"], "lake-manifest.json")
+
+    def test_write_is_deterministic(self) -> None:
+        other = self.root / "other"
+        other.mkdir()
+        mathlib.write_root(other, REV, self.packages)
+        for name in ("lakefile.toml", "lake-manifest.json"):
+            self.assertEqual(
+                (self.dest / name).read_bytes(), (other / name).read_bytes()
+            )
+
+
+class GitEnvTests(unittest.TestCase):
+    """R5: git runs without ambient repo selectors and without user or system config."""
+
+    def test_strips_selectors_and_nulls_config(self) -> None:
+        base = {
+            "GIT_DIR": "x",
+            "GIT_WORK_TREE": "x",
+            "GIT_COMMON_DIR": "x",
+            "GIT_INDEX_FILE": "x",
+            "GIT_CONFIG_GLOBAL": "/home/u/.gitconfig",
+            "KEEP": "1",
+        }
+        got = mathlib.git_env(base)
+        self.assertEqual(
+            got,
+            {
+                "KEEP": "1",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_SYSTEM": "/dev/null",
+            },
+        )
+        self.assertIn("GIT_DIR", base)
+
+
+class BwrapArgvTests(unittest.TestCase):
+    """R5: the sandbox argv per step."""
+
+    TREE = Path("/w/tree")
+    HOME = Path("/w/home")
+    CMD = ("lake", "build")
+
+    def tc(self, kind: str = "source"):
+        bin_dir = (
+            Path("/x/lean-src/v/prefix/bin")
+            if kind == "source"
+            else Path.home() / ".elan" / "toolchains" / "t" / "bin"
+        )
+        return mathlib.Toolchain(kind=kind, bin_dir=bin_dir, tree_manifest_sha256=None)
+
+    def common_head(self) -> list[str]:
+        return [
+            "bwrap",
+            "--unshare-all",
+            "--die-with-parent",
+            "--clearenv",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--symlink",
+            "usr/lib64",
+            "/lib64",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/etc/ld.so.cache",
+            "/etc/ld.so.cache",
+            "--ro-bind",
+            "/x/lean-src/v/prefix",
+            "/x/lean-src/v/prefix",
+            "--bind",
+            "/w/home",
+            "/home/builder",
+            "--bind",
+            "/w/tree",
+            "/w/tree",
+            "--chdir",
+            "/w/tree",
+            "--setenv",
+            "PATH",
+            "/x/lean-src/v/prefix/bin:/usr/bin:/bin",
+            "--setenv",
+            "LANG",
+            "C.UTF-8",
+            "--setenv",
+            "HOME",
+            "/home/builder",
+        ]
+
+    def argv(self, step: str, kind: str = "source", ci: bool = True) -> list[str]:
+        return mathlib.bwrap_argv(
+            step, self.tc(kind), self.TREE, self.HOME, self.CMD, ci=ci
+        )
+
+    def test_build_whole_list(self) -> None:
+        want = [*self.common_head(), "--setenv", "CI", "true", "--", "lake", "build"]
+        self.assertEqual(self.argv("build"), want)
+        self.assertEqual(self.argv("retry"), want)
+
+    def test_fetch_whole_list(self) -> None:
+        head = self.common_head()
+        want = [
+            *head[:3],
+            "--share-net",
+            *head[3:],
+            "--setenv",
+            "CI",
+            "true",
+            "--ro-bind",
+            "/etc/ssl",
+            "/etc/ssl",
+            "--ro-bind",
+            "/etc/resolv.conf",
+            "/etc/resolv.conf",
+            "--",
+            "lake",
+            "build",
+        ]
+        self.assertEqual(self.argv("fetch"), want)
+
+    def test_ci_false_omits_ci(self) -> None:
+        got = self.argv("build", ci=False)
+        self.assertNotIn("CI", got)
+        self.assertEqual(got, [*self.common_head(), "--", "lake", "build"])
+
+    def test_only_fetch_has_network_items(self) -> None:
+        for step in ("build", "retry"):
+            got = self.argv(step)
+            for item in ("--share-net", "/etc/ssl", "/etc/resolv.conf"):
+                self.assertNotIn(item, got)
+
+    def test_unknown_step(self) -> None:
+        with self.assertRaises(ValueError):
+            self.argv("deploy")
+
+    def test_no_host_cache_bind(self) -> None:
+        banned = [Path.home() / ".cache" / "mathlib", Path.home() / ".cache" / "lake"]
+        for step in ("build", "retry", "fetch"):
+            for kind in ("source", "release"):
+                got = self.argv(step, kind)
+                for i, arg in enumerate(got):
+                    if arg in ("--bind", "--ro-bind"):
+                        src = Path(got[i + 1])
+                        for ban in banned:
+                            self.assertFalse(
+                                src == ban or ban in src.parents, (step, src)
+                            )
+
+    def test_elan_bound_only_for_release(self) -> None:
+        def sources(argv: list[str]) -> list[str]:
+            return [
+                argv[i + 1] for i, a in enumerate(argv) if a in ("--bind", "--ro-bind")
+            ]
+
+        elan = str(Path.home() / ".elan")
+        self.assertTrue(
+            any(s.startswith(elan) for s in sources(self.argv("build", "release")))
+        )
+        self.assertFalse(
+            any(".elan" in s for s in sources(self.argv("build", "source")))
+        )
+
+    def test_release_binds_the_prefix_above_bin(self) -> None:
+        prefix = str(Path.home() / ".elan" / "toolchains" / "t")
+        got = self.argv("build", "release")
+        self.assertEqual(got[got.index(prefix) + 1], prefix)
+
+
+class ParseLeanCommandsTests(unittest.TestCase):
+    """R3: module commands come out of the `lake build -v` log, in order; the rest is ignored."""
+
+    LAKEFILE = "trace: .> LEAN_PATH=/w/.lake/packages/Cli/.lake/build/lib/lean /x/bin/lean /w/lakefile.lean -R /w -o /w/.lake/lakefile.olean\n"
+
+    def log(self, *lines: str) -> str:
+        return "".join(lines)
+
+    def test_two_real_commands_in_log_order(self) -> None:
+        log = self.log(
+            "info: starting\n",
+            LOG_BEAL,
+            "[1/2] Built Foo\n",
+            self.LAKEFILE,
+            LOG_WALK,
+            "done\n",
+        )
+        got = mathlib.parse_lean_commands(log)
+        self.assertEqual(
+            [c.module for c in got],
+            [
+                "Batteries.Tactic.OpenPrivate",
+                "Mathlib.Combinatorics.SimpleGraph.Walk.Operations",
+            ],
+        )
+        walk = got[1]
+        self.assertTrue(
+            walk.lean_path.startswith("/w/.lake/packages/Cli/.lake/build/lib/lean:")
+        )
+        self.assertNotIn(" ", walk.lean_path)
+        self.assertTrue(walk.argv[0].endswith("/bin/lean"))
+        self.assertEqual(walk.argv[-1], "--json")
+        self.assertIn("--setup", walk.argv)
+        self.assertNotIn("LEAN_PATH", " ".join(walk.argv))
+
+    def test_lakefile_elaboration_line_is_ignored(self) -> None:
+        self.assertEqual(mathlib.parse_lean_commands(self.LAKEFILE), [])
+
+    def test_unrelated_text_is_ignored(self) -> None:
+        self.assertEqual(
+            mathlib.parse_lean_commands("trace: .> git fetch\nwarning: x\n\n"), []
+        )
+        self.assertEqual(mathlib.parse_lean_commands(""), [])
+
+    def test_setup_without_ir_dir_is_ignored(self) -> None:
+        line = "trace: .> LEAN_PATH=/a /x/bin/lean f.lean --setup /w/other/Foo.setup.json --json\n"
+        self.assertEqual(mathlib.parse_lean_commands(line), [])
 
 
 class ImportTests(unittest.TestCase):

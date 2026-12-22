@@ -32,7 +32,7 @@ ARTIFACT_SUFFIXES = (
     ".sig",
 )
 PATCH_PATH = re.compile(r"audits/patches/lean4-[A-Za-z0-9._-]+\.patch", re.ASCII)
-PROVENANCE_KEYS = ("lean_patch_sha256", "source_date_epoch")
+PROVENANCE_KEYS = ("lean_patch_sha256", "source_date_epoch", "release_parity")
 HTTPS_URL = re.compile(r"https://[\x21-\x7e]+", re.ASCII)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 IMAGE = re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}", re.ASCII)
@@ -69,6 +69,13 @@ class ToolchainError(Exception):
 
 class ReleaseParityError(ToolchainError):
     """A release-parity refusal; its text is the whole `audit-toolchain: ...` line."""
+
+
+class ParityMismatch(ReleaseParityError):
+    """A built tree does not match the release (the CLI exits 1, not 3).
+
+    Its text is every offending line and then the count, joined by newlines.
+    """
 
 
 @dataclass(frozen=True)
@@ -691,6 +698,33 @@ def provenance_problem(manifest: Manifest, pins: SourcePins) -> str | None:
     epoch = manifest.provenance.get("source_date_epoch")
     if not isinstance(epoch, int) or isinstance(epoch, bool):
         return "manifest source_date_epoch is missing or not an integer"
+    return _release_parity_problem(manifest, pins)
+
+
+def _release_parity_shape(value: Any) -> bool:
+    """Whether a `release_parity` value is `{compared, identical, allowed}` and nothing else."""
+    return (
+        isinstance(value, dict)
+        and set(value) == {"compared", "identical", "allowed"}
+        and all(
+            type(value[k]) is int and value[k] >= 0 for k in ("compared", "identical")
+        )
+        and isinstance(value["allowed"], list)
+        and all(isinstance(p, str) for p in value["allowed"])
+    )
+
+
+def _release_parity_problem(manifest: Manifest, pins: SourcePins) -> str | None:
+    """R6: a stage-2 manifest records `release_parity`, a stage-1 manifest has none."""
+    recorded = "release_parity" in manifest.provenance
+    if pins.stage == 1:
+        if recorded:
+            return "manifest has release_parity but the pin is stage 1"
+        return None
+    if not recorded:
+        return "manifest has no release_parity"
+    if not _release_parity_shape(manifest.provenance["release_parity"]):
+        return "manifest release_parity is malformed"
     return None
 
 
@@ -795,6 +829,175 @@ def check_release(toolchain: str, pins: SourcePins, elan_dir: Path) -> None:
                 f"audit-toolchain: {toolchain}: release parity: parity_allow path "
                 f"{rel} is not in the release lib/lean"
             )
+
+
+@dataclass(frozen=True)
+class ParityResult:
+    """The comparison of a built `lib/lean` with the release (R5).
+
+    `problems` holds one whole refusal line per offending path in path byte order;
+    `compared` counts artifact paths on both sides, `identical` those equal, `allowed`
+    the sorted `parity_allow` paths that differed.
+    """
+
+    problems: list[str]
+    compared: int
+    identical: int
+    allowed: list[str]
+
+
+def _parity_line(toolchain: str, text: str) -> str:
+    return f"audit-toolchain: {toolchain}: release parity: {text}"
+
+
+def _built_entries(
+    toolchain: str, lib: Path
+) -> tuple[dict[str, Path], list[tuple[bytes, str]]]:
+    """Artifact files of the built `lib/lean` by relative path, and refusals for the rest.
+
+    Nothing is followed: a symlink or any entry that is not a regular file is refused,
+    and a regular file that is neither an artifact nor a `.a` or `.so` is an unexpected type.
+    """
+    artifacts: dict[str, Path] = {}
+    refused: list[tuple[bytes, str]] = []
+
+    def refuse(rel: str, reason: str) -> None:
+        refused.append(
+            (
+                rel.encode("utf-8", "surrogateescape"),
+                _parity_line(toolchain, f"{rel}: {reason}"),
+            )
+        )
+
+    def listing_failed(exc: OSError) -> None:
+        raise ToolchainError(f"cannot list {lib}: {exc}") from exc
+
+    for here, dirnames, filenames in os.walk(lib, onerror=listing_failed):
+        for name in [*dirnames, *filenames]:
+            path = Path(here, name)
+            rel = path.relative_to(lib).as_posix()
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                continue
+            if not stat.S_ISREG(mode):
+                refuse(rel, "not a regular file")
+            elif name.endswith(ARTIFACT_SUFFIXES):
+                artifacts[rel] = path
+            elif not name.endswith((".a", ".so")):
+                refuse(rel, "unexpected file type")
+    return artifacts, refused
+
+
+def _size_hash(path: Path) -> tuple[int, str]:
+    with _open_regular(path) as handle:
+        size = os.fstat(handle.fileno()).st_size
+        return size, _digest(handle)
+
+
+def parity(
+    toolchain: str,
+    tree_lib: Path,
+    release_dir: Path,
+    allow: tuple[str, ...],
+    listing: list[tuple[str, str]] | None = None,
+) -> ParityResult:
+    """Compare every artifact under `tree_lib` with the same path under the release (R5).
+
+    `listing` is the release's `(path, sha256)` list when the caller has already
+    hashed it, so the digest it checked is the content compared. Output is in path order
+    as UTF-8 bytes.
+    """
+    built, found = _built_entries(toolchain, tree_lib)
+    released = dict(listing if listing is not None else release_listing(release_dir))
+    allowed = set(allow)
+    compared = identical = 0
+    differed: list[str] = []
+    for rel in set(built) | set(released):
+        key = rel.encode("utf-8", "surrogateescape")
+        if rel not in released:
+            found.append((key, _parity_line(toolchain, f"{rel} only in tree")))
+            continue
+        if rel not in built:
+            found.append((key, _parity_line(toolchain, f"{rel} only in release")))
+            continue
+        compared += 1
+        size, digest = _size_hash(built[rel])
+        if digest == released[rel]:
+            identical += 1
+            if rel in allowed:
+                found.append(
+                    (
+                        key,
+                        _parity_line(
+                            toolchain,
+                            f"{rel} is in parity_allow but identical to the release",
+                        ),
+                    )
+                )
+        elif rel in allowed:
+            differed.append(rel)
+        else:
+            release_size = (release_dir / rel).stat().st_size
+            found.append(
+                (
+                    key,
+                    _parity_line(
+                        toolchain,
+                        f"{rel} differs ({size} bytes {digest[:12]} vs release "
+                        f"{release_size} bytes {released[rel][:12]}); if expected, "
+                        "add it to parity_allow in audits/tools.json by PR",
+                    ),
+                )
+            )
+    found.sort(key=lambda item: item[0])
+    return ParityResult(
+        [line for _, line in found], compared, identical, sorted(differed)
+    )
+
+
+def parity_message(toolchain: str, result: ParityResult) -> str:
+    """The refusal text: every problem line, then the count (R5)."""
+    count = _parity_line(toolchain, f"{len(result.problems)} paths refused")
+    return "\n".join([*result.problems, count])
+
+
+def compare_with_release(
+    toolchain: str, pins: SourcePins, tree_lib: Path, elan_dir: Path
+) -> ParityResult:
+    """Recompute the release digest, then compare `tree_lib` with that listing (R5).
+
+    A release that changed or went away since preflight, or any difference, raises
+    `ParityMismatch`; the digest check and the comparison read the same listing.
+    """
+    if pins.release_lib_sha256 is None or pins.parity_allow is None:
+        raise ReleaseParityError(
+            _parity_line(
+                toolchain, "a stage 2 pin lacks release_lib_sha256 or parity_allow"
+            )
+        )
+    try:
+        listing = load_release_listing(elan_dir, toolchain)
+    except ReleaseParityError as exc:
+        raise ParityMismatch(str(exc)) from exc
+    got = listing_digest(listing)
+    if got != pins.release_lib_sha256:
+        raise ParityMismatch(
+            _parity_line(
+                toolchain,
+                f"release lib/lean digest {got} does not match the pinned "
+                f"{pins.release_lib_sha256}",
+            )
+        )
+    result = parity(
+        toolchain,
+        tree_lib,
+        release_lib(elan_dir, toolchain),
+        pins.parity_allow,
+        listing,
+    )
+    if result.problems:
+        raise ParityMismatch(parity_message(toolchain, result))
+    return result
 
 
 def preflight(
@@ -1153,6 +1356,12 @@ def _check_root(tree: Path, root_rel: str) -> None:
             )
 
 
+def built_lib(tree: Path, root_rel: str) -> Path:
+    """`<tree>/<root>/lib/lean`, after refusing a root that is not a plain directory chain."""
+    _check_root(tree, root_rel)
+    return tree / root_rel / "lib" / "lean"
+
+
 def expected_commits(tools_path: Path, toolchain: str) -> dict[str, str]:
     """The commits a tree's manifest must record, derived from the reviewed pins (R10)."""
     match = TOOLCHAIN_VERSION.fullmatch(toolchain)
@@ -1186,8 +1395,13 @@ def write_manifest(
     facts: dict[str, Any],
     plan: Plan,
     prov: Provenance,
+    release_parity: ParityResult | None = None,
 ) -> str:
-    """Write `<tree_tmp>/MANIFEST.json` (R8), self-check the tree, and return its sha256."""
+    """Write `<tree_tmp>/MANIFEST.json` (R8), self-check the tree, and return its sha256.
+
+    A stage-2 plan records `release_parity` from its comparison (R6) and refuses to
+    write without one; a stage-1 plan never records it.
+    """
     _check_root(tree_tmp, root_rel)
     files, links = _manifest_entries(tree_tmp, root_rel)
     document: dict[str, Any] = {
@@ -1208,6 +1422,16 @@ def write_manifest(
         if plan.v4330_manifest_sha256 is None:
             raise ToolchainError(f"{plan.toolchain}: preflight verified no {V433} tree")
         document["v4330_manifest_sha256"] = plan.v4330_manifest_sha256
+    if plan.source.stage == 2:
+        if release_parity is None:
+            raise ToolchainError(
+                f"{plan.toolchain}: a stage 2 tree needs its release parity"
+            )
+        document["release_parity"] = {
+            "compared": release_parity.compared,
+            "identical": release_parity.identical,
+            "allowed": release_parity.allowed,
+        }
     path = tree_tmp / MANIFEST_NAME
     path.write_text(
         json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"

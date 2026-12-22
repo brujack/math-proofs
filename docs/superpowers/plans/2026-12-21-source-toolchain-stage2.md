@@ -1,5 +1,7 @@
 # v4.36.0 Source Toolchain Stage2 Implementation Plan
 
+> **Status: DONE** (#38, f5dd943). Post-merge: default-root v4.36.0 stage-2 tree rebuilt on both machines, MANIFEST.json `ecec6cbc…` on each (claude 2,540 s, workstation 1,905 s); Euclid V3 record follows in its own PR.
+
 spec: docs/superpowers/specs/2026-12-21-source-toolchain-stage2-design.md
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

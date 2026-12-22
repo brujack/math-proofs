@@ -1,5 +1,7 @@
 # Euclid Audit, v4.36.0 Audit Support and the Per-Project Site Implementation Plan
 
+> **Status: DONE** — V3 recorded on two machines in #39 (stage-2 v4.36.0 toolchain, 17/17, exports `31a5be0e…`/`e299a25f…`); V5: `make audit-site` published 2026-12-22, `/`, `/beal-385/` and `/euclid/` live.
+
 spec: docs/superpowers/specs/2026-12-20-euclid-audit-and-project-site-design.md
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

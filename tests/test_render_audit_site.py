@@ -4689,3 +4689,80 @@ class StageNeutralLeadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+C18_REV = "d13f23b723b8a846827a245b89c10fc7d3f11612"
+C18_MARKER = "from-source build of the pinned commit"
+C18_BASE = (
+    "Mathlib {rev}: every Mathlib build file present in pristine/ before C3, other "
+    "than Lake's own bookkeeping and native executables, matches a from-source build "
+    "of the pinned commit made with "
+)
+C18_SOURCE = (
+    C18_BASE
+    + "Lean {tc} built from source (from upstream's `stage0` bootstrap, with this "
+    "repository's directory-ordering patch) ({n} files)"
+)
+C18_RELEASE = (
+    C18_BASE
+    + "the release Lean {tc}, the same toolchain Mathlib's CI used to build the "
+    "cache ({n} files)"
+)
+
+
+def c18_page(detail: str = "lean=source", files: object = 7, **audit: Any) -> str:
+    """A note page whose run records a passing C18 and whose recorded audit.json carries the pins."""
+    doc = note_doc()
+    counts = {} if files is None else {"files": files}
+    doc["checks"].append(
+        check("C18", name="Mathlib from source", detail=detail, counts=counts)
+    )
+    pins = {"toolchain": TOOLCHAIN, "mathlib_rev": C18_REV, **audit}
+    return note_page(doc, audit={**NOTE_AUDIT, **pins})
+
+
+class C18SentenceTests(unittest.TestCase):
+    """R15: the C18 sentence in the trust base, built only from recorded fields."""
+
+    def test_source_sentence_matches_r15(self) -> None:
+        want = C18_SOURCE.format(rev=C18_REV, tc=TOOLCHAIN, n=7)
+        self.assertIn(f"<p>{want}</p>", c18_page("lean=source"))
+
+    def test_release_sentence_matches_r15(self) -> None:
+        want = C18_RELEASE.format(rev=C18_REV, tc=TOOLCHAIN, n=7)
+        self.assertIn(f"<p>{want}</p>", c18_page("lean=release"))
+
+    def test_toolchain_is_escaped(self) -> None:
+        page = c18_page(toolchain="lean<b>4")
+        self.assertIn("Lean lean&lt;b&gt;4 built from source", page)
+        self.assertNotIn("lean<b>4", page)
+
+    def assert_no_sentence(self, page: str) -> None:
+        self.assertNotIn(C18_MARKER, page)
+
+    def test_unknown_detail_renders_nothing(self) -> None:
+        for detail in ("", "lean=other", "lean=source "):
+            self.assert_no_sentence(c18_page(detail))
+
+    def test_missing_or_bad_count_renders_nothing(self) -> None:
+        for files in (None, "7", True, -1):
+            self.assert_no_sentence(c18_page(files=files))
+
+    def test_failed_c18_renders_nothing(self) -> None:
+        doc = note_doc()
+        counts = {"files": 7}
+        doc["checks"].append(check("C18", "fail", detail="lean=source", counts=counts))
+        self.assert_no_sentence(note_page(doc))
+
+    def test_unrecorded_pins_render_nothing(self) -> None:
+        self.assert_no_sentence(c18_page(mathlib_rev=None))
+        self.assert_no_sentence(c18_page(toolchain=None))
+
+    def test_page_without_c18_is_unchanged(self) -> None:
+        page = note_page()
+        self.assertNotIn(C18_MARKER, page)
+        digest = hashlib.sha256(page.encode("utf-8")).hexdigest()
+        self.assertEqual(digest, NO_C18_PAGE_SHA256)
+
+
+NO_C18_PAGE_SHA256 = "a38b0b369fba87c462e4decf7b81e11f25e2fd79f26b227c9d973f32ab9d2ad9"

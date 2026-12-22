@@ -986,6 +986,61 @@ class BwrapArgvTests(unittest.TestCase):
                             "build", self.tc(), path, self.HOME, self.CMD
                         )
 
+    def test_home_refused_when_cache_is_an_external_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw).resolve()
+            outside = base / "outside"
+            (outside / "mathlib").mkdir(parents=True)
+            fake_home = base / "h"
+            fake_home.mkdir()
+            (fake_home / ".cache").symlink_to(outside)
+            link_home = base / "homelink"
+            link_home.symlink_to(fake_home)
+            with mock.patch.object(Path, "home", return_value=fake_home):
+                for path in (fake_home, link_home, base):
+                    for slot in ("home", "tree"):
+                        args = (
+                            (path, self.TREE) if slot == "home" else (self.HOME, path)
+                        )
+                        with (
+                            self.subTest(path=path, slot=slot),
+                            self.assertRaises(ValueError) as ctx,
+                        ):
+                            mathlib.bwrap_argv(
+                                "build", self.tc(), args[1], args[0], self.CMD
+                            )
+                        self.assertIn(
+                            "is or contains the user's home directory",
+                            str(ctx.exception),
+                        )
+                for path in (
+                    fake_home / ".cache" / "mathlib" / "x",
+                    outside / "mathlib",
+                    fake_home / ".cache" / "mathlib",
+                ):
+                    with self.subTest(path=path), self.assertRaises(ValueError):
+                        mathlib.bwrap_argv(
+                            "build", self.tc(), path, self.HOME, self.CMD
+                        )
+
+    def test_binds_the_resolved_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw).resolve()
+            real_tree = base / "real-tree"
+            real_home = base / "real-home"
+            real_tree.mkdir()
+            real_home.mkdir()
+            (base / "t").symlink_to(real_tree)
+            (base / "h").symlink_to(real_home)
+            got = mathlib.bwrap_argv(
+                "build", self.tc(), base / "t", base / "h", self.CMD
+            )
+        self.assertIn(str(real_tree), got)
+        self.assertIn(str(real_home), got)
+        self.assertNotIn(str(base / "t"), got)
+        self.assertNotIn(str(base / "h"), got)
+        self.assertEqual(got[got.index("--chdir") + 1], str(real_tree))
+
     def test_accepts_sibling_of_cache_paths(self) -> None:
         tree = Path.home() / ".cache" / "mathlib-src"
         got = mathlib.bwrap_argv("build", self.tc(), tree, self.HOME, self.CMD)

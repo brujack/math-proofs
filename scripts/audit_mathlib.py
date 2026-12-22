@@ -414,22 +414,30 @@ def git_env(base: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
-def _refuse_host_path(label: str, path: Path) -> None:
+def _refuse_host_path(label: str, path: Path) -> Path:
     """Refuse the user's home and the host Mathlib and Lake caches as a bind source (R5).
 
-    Paths are compared after `realpath`, so `..` and symlinks cannot hide an overlap. A path
-    equal to, containing or below a cache directory is refused; home itself contains both.
+    Returns the resolved path, which the caller must bind. Paths are compared after
+    `realpath`, so `..` and symlinks cannot hide an overlap. A path that is or contains
+    home is refused outright, since a cache symlinked out of home is not under it. A path
+    equal to, containing or below a cache directory, in its spelled or resolved form, is
+    refused.
     """
     resolved = Path(os.path.realpath(path))
     home = Path.home()
+    real_home = Path(os.path.realpath(home))
+    if resolved == real_home or real_home.is_relative_to(resolved):
+        raise ValueError(f"{label}: {path} is or contains the user's home directory")
     for cache in (home / ".cache" / "mathlib", home / ".cache" / "lake"):
-        real_cache = Path(os.path.realpath(cache))
-        if (
-            resolved == real_cache
-            or resolved.is_relative_to(real_cache)
-            or real_cache.is_relative_to(resolved)
-        ):
-            raise ValueError(f"{label}: {path} overlaps the host cache {cache}")
+        for banned in {cache, Path(os.path.realpath(cache))}:
+            for candidate in {path, resolved}:
+                if (
+                    candidate == banned
+                    or candidate.is_relative_to(banned)
+                    or banned.is_relative_to(candidate)
+                ):
+                    raise ValueError(f"{label}: {path} overlaps the host cache {cache}")
+    return resolved
 
 
 def bwrap_argv(
@@ -450,8 +458,8 @@ def bwrap_argv(
     """
     if step not in _STEPS:
         raise ValueError(f"unknown builder step {step!r}")
-    _refuse_host_path("home", home)
-    _refuse_host_path("tree", tree)
+    home = _refuse_host_path("home", home)
+    tree = _refuse_host_path("tree", tree)
     prefix = str(tc.bin_dir.parent)
     argv = ["bwrap", "--unshare-all", "--new-session", "--die-with-parent"]
     if step == "fetch":

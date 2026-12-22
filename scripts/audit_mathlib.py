@@ -89,6 +89,8 @@ def _walk_build(build: Path, pkg: str, out: dict[str, str]) -> None:
     ):
         here = Path(dirpath)
         if here == build and "bin" in dirnames:
+            if not stat.S_ISDIR(os.lstat(here / "bin").st_mode):
+                raise BuildError(f"{pkg}/bin: not a regular file or directory")
             dirnames.remove("bin")
         for name in sorted(dirnames) + sorted(filenames):
             full = here / name
@@ -153,7 +155,10 @@ def select_toolchain(
     try:
         pins = audit_toolchain.load_source_pins(tools, toolchain)
     except audit_toolchain.ToolchainError as err:
-        raise BuildError(str(err)) from err
+        message = str(err)
+        raise BuildError(
+            message if toolchain in message else f"{toolchain}: {message}"
+        ) from err
     if pins.stage != 2:
         bin_dir = (
             elan_root / "toolchains" / audit_toolchain.elan_name(toolchain) / "bin"

@@ -125,7 +125,45 @@ class ComparedSetTests(TempCase):
             with self.subTest(call=call.__name__):
                 with self.assertRaises(mathlib.BuildError) as ctx:
                     call(self.root)
-                self.assertIn("p", str(ctx.exception))
+                self.assertIn("p: not a plain directory", str(ctx.exception))
+
+    def test_symlinked_packages_root_is_refused(self) -> None:
+        put(self.root, "real/p/.lake/build/A.olean")
+        link = self.root / "packages"
+        link.symlink_to("real")
+        for call in (mathlib.compared_set, mathlib.packages_with_build):
+            with self.subTest(call=call.__name__):
+                with self.assertRaises(mathlib.BuildError) as ctx:
+                    call(link)
+                self.assertIn(f"{link}: not a plain directory", str(ctx.exception))
+
+    def test_top_level_bin_symlink_to_a_directory_is_refused(self) -> None:
+        build = self.root / "p/.lake/build"
+        (build / "elsewhere").mkdir(parents=True)
+        (build / "bin").symlink_to("elsewhere")
+        with self.assertRaises(mathlib.BuildError) as ctx:
+            mathlib.compared_set(self.root)
+        self.assertIn("p/bin: not a regular file or directory", str(ctx.exception))
+
+    def test_lstat_failure_on_the_root_is_refused_naming_it(self) -> None:
+        with (
+            mock.patch.object(
+                mathlib.os, "lstat", side_effect=PermissionError(13, "denied")
+            ),
+            self.assertRaises(mathlib.BuildError) as ctx,
+        ):
+            mathlib.packages_with_build(self.root)
+        self.assertIn(f"{self.root}: cannot inspect: denied", str(ctx.exception))
+
+    def test_scandir_failure_on_the_root_is_refused_naming_it(self) -> None:
+        with (
+            mock.patch.object(
+                mathlib.os, "scandir", side_effect=PermissionError(13, "denied")
+            ),
+            self.assertRaises(mathlib.BuildError) as ctx,
+        ):
+            mathlib.packages_with_build(self.root)
+        self.assertIn(f"{self.root}: cannot list: denied", str(ctx.exception))
 
     def test_symlinked_dot_lake_is_refused(self) -> None:
         put(self.root, "real/build/A.olean")
@@ -158,8 +196,9 @@ class ComparedSetTests(TempCase):
 
     def test_build_that_is_a_file_is_refused(self) -> None:
         put(self.root, "p/.lake/build")
-        with self.assertRaises(mathlib.BuildError):
+        with self.assertRaises(mathlib.BuildError) as ctx:
             mathlib.packages_with_build(self.root)
+        self.assertIn("p/.lake/build: not a plain directory", str(ctx.exception))
 
     def test_non_utf8_package_name_is_refused(self) -> None:
         os.makedirs(os.fsencode(self.root) + b"/bad\xff/.lake/build")
@@ -238,7 +277,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(result.one_sided, ["q/a"])
         self.assertEqual(len(result.problems), 1)
 
-    def test_package_without_build_dir_is_not_a_problem(self) -> None:
+    def test_differing_hash_is_listed_not_a_problem(self) -> None:
         result = mathlib.compare({"p/a": "1"}, {"p/a": "2"}, {"p"})
         self.assertEqual(result.problems, [])
         self.assertEqual(result.differing, ["p/a"])
@@ -344,6 +383,21 @@ class SelectToolchainTests(TempCase):
         self.assertIn(V434, message)
         self.assertIn("stage", message)
         self.assertEqual(message.count(V434), 1)
+
+    def test_unreadable_tools_json_names_the_toolchain_once(self) -> None:
+        missing = self.root / "audits" / "tools.json"
+        with self.assertRaises(mathlib.BuildError) as ctx:
+            mathlib.select_toolchain(
+                missing, V434, self.root / "cache", self.root / "elan"
+            )
+        self.assertEqual(str(ctx.exception).count(V434), 1)
+
+    def test_invalid_json_tools_json_names_the_toolchain_once(self) -> None:
+        bad = self.root / "tools.json"
+        bad.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(mathlib.BuildError) as ctx:
+            mathlib.select_toolchain(bad, V434, self.root / "cache", self.root / "elan")
+        self.assertEqual(str(ctx.exception).count(V434), 1)
 
     def test_toolchain_without_source_pin_is_a_build_error_naming_it(self) -> None:
         with self.assertRaises(mathlib.BuildError) as ctx:

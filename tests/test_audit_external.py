@@ -1201,7 +1201,7 @@ class StdlibOnlyTests(unittest.TestCase):
         with self.subTest(script=SCRIPT.name):
             self.assertLessEqual(
                 self.imported_roots(SCRIPT),
-                stdlib | {"audit_sources", "audit_toolchain"},
+                stdlib | {"audit_mathlib", "audit_sources", "audit_toolchain"},
             )
         with self.subTest(script=cli.name):
             self.assertLessEqual(
@@ -3221,7 +3221,8 @@ class C14RegistrationTests(unittest.TestCase):
         checks = audit_external.CHECKS
         self.assertEqual(checks[checks.index("C1") + 1], "C14")
         self.assertEqual(
-            audit_external.ALWAYS_FIRST, ("S0", "C1", "C14", "C2", "C3", "C4")
+            audit_external.ALWAYS_FIRST,
+            ("S0", "C1", "C14", "C2", "C18", "C3", "C4"),
         )
 
     def test_plan_checks_orders_c14_after_c1(self) -> None:
@@ -4110,6 +4111,433 @@ class C2Tests(WorkspaceCase):
     def test_an_unreadable_manifest_fails(self) -> None:
         (self.pristine / "lake-manifest.json").write_text("{")
         self.reject(r"lake-manifest\.json")
+
+
+class MathlibPinTests(unittest.TestCase):
+    REV = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
+    SHA = "ab" * 32
+
+    def write(self, doc: object) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        audits = Path(tmp.name) / "audits"
+        audits.mkdir()
+        # a pinned lean patch is read from audits/patches beside tools.json
+        shutil.copytree(REPO_ROOT / "audits" / "patches", audits / "patches")
+        path = audits / "tools.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        return path
+
+    def entry(self, **over: Any) -> dict[str, Any]:
+        return {
+            "toolchain": "leanprover/lean4:v4.36.0",
+            "manifest_sha256": self.SHA,
+        } | over
+
+    def test_a_pinned_rev_loads(self) -> None:
+        tools = self.write({"mathlib": {self.REV: self.entry()}})
+        pin = audit_external.load_mathlib_pin(tools, self.REV)
+        self.assertEqual(
+            pin,
+            audit_external.MathlibPin(
+                toolchain="leanprover/lean4:v4.36.0", manifest_sha256=self.SHA
+            ),
+        )
+
+    def test_no_mathlib_object_or_no_entry_for_the_rev_is_none(self) -> None:
+        self.assertIsNone(audit_external.load_mathlib_pin(self.write({}), self.REV))
+        other = self.write({"mathlib": {"1" * 40: self.entry()}})
+        self.assertIsNone(audit_external.load_mathlib_pin(other, self.REV))
+
+    def test_a_malformed_entry_is_a_config_error(self) -> None:
+        bad: list[object] = [
+            [],
+            self.entry(manifest_sha256="AB" * 32),
+            self.entry(manifest_sha256="ab"),
+            self.entry(toolchain=""),
+            self.entry(extra="x"),
+            {"toolchain": "t"},
+        ]
+        for entry in bad:
+            with self.subTest(entry=entry):
+                tools = self.write({"mathlib": {self.REV: entry}})
+                with self.assertRaises(audit_external.ConfigError):
+                    audit_external.load_mathlib_pin(tools, self.REV)
+        with self.assertRaises(audit_external.ConfigError):
+            audit_external.load_mathlib_pin(self.write({"mathlib": []}), self.REV)
+
+    @staticmethod
+    def outcome(load: Callable[[Path, str], object], path: Path, toolchain: str) -> str:
+        """The reader's result, or the error it raises: both must be unchanged by the pin."""
+        try:
+            return repr(load(path, toolchain))
+        except (
+            audit_external.ConfigError,
+            audit_external.audit_toolchain.ToolchainError,
+        ) as exc:
+            return f"{type(exc).__name__}: {exc}"
+
+    def test_the_other_tools_readers_ignore_the_mathlib_key(self) -> None:
+        doc = json.loads(TOOLS_JSON.read_text(encoding="utf-8"))
+        plain = self.write(doc)
+        withpin = self.write({**doc, "mathlib": {self.REV: self.entry()}})
+        loaders = (
+            audit_external.load_tools,
+            audit_external.audit_toolchain.load_source_pins,
+        )
+        for toolchain in (c for c in doc if c.startswith("leanprover/lean4:")):
+            for load in loaders:
+                with self.subTest(toolchain=toolchain, loader=load.__name__):
+                    self.assertEqual(
+                        self.outcome(load, withpin, toolchain),
+                        self.outcome(load, plain, toolchain),
+                    )
+        with_doc = json.loads(withpin.read_text(encoding="utf-8"))
+        self.assertEqual(
+            audit_external._lean_patches(with_doc), audit_external._lean_patches(doc)
+        )
+        self.assertEqual(
+            render_audit_site._lean_patches(with_doc),
+            render_audit_site._lean_patches(doc),
+        )
+
+
+class C18RegistrationTests(unittest.TestCase):
+    def test_c18_runs_right_after_c2_and_before_c3(self) -> None:
+        checks = audit_external.CHECKS
+        self.assertEqual(checks[checks.index("C2") + 1], "C18")
+        self.assertEqual(checks[checks.index("C18") + 1], "C3")
+
+    def test_c18_is_always_first_and_stops_the_run(self) -> None:
+        self.assertEqual(
+            audit_external.ALWAYS_FIRST, ("S0", "C1", "C14", "C2", "C18", "C3", "C4")
+        )
+        self.assertEqual(audit_external.STOP_ON_NOT_PASS, ("S0", "C1", "C2", "C18"))
+
+    def test_a_subset_plan_still_includes_c18_before_c3(self) -> None:
+        plan = audit_external.plan_checks(set())
+        self.assertEqual(plan[plan.index("C2") :][:3], ["C2", "C18", "C3"])
+
+
+class C18Tests(unittest.TestCase):
+    REV = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
+    FAMILY = "euclid"
+    TOOLCHAIN = "leanprover/lean4:v4.36.0"
+    FIXTURE = (
+        REPO_ROOT / "tests" / "fixtures" / "mathlib-manifests" / "fc4f59e.root.json"
+    )
+    BUILT: ClassVar[dict[str, dict[str, bytes]]] = {
+        "mathlib": {
+            "Mathlib/A.olean": b"a-olean",
+            "Mathlib/A.ir": b"a-ir",
+            "Mathlib/A.olean.trace": b"trace",
+            "Mathlib/A.olean.hash": b"hash",
+            "bin/cache": b"exe",
+        },
+        "batteries": {"Batteries/B.olean": b"b-olean", "Batteries/B.c": b"b-c"},
+    }
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in GIT_VARS:
+            os.environ.pop(name, None)
+        self.repo = self.tmp / "repo"
+        (self.repo / "audits").mkdir(parents=True)
+        self.cache = self.tmp / "cache"
+        self.run_dir = self.tmp / "run"
+        self.pristine = self.run_dir / "pristine"
+        self.pkgs = self.pristine / ".lake" / "packages"
+        self.pkgs.mkdir(parents=True)
+        shutil.copy(self.FIXTURE, self.pristine / "lake-manifest.json")
+        doc = json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        self.revs = {p["name"]: p["rev"] for p in doc["packages"]}
+        for name in self.revs:
+            self.make_package(name)
+        for name, files in self.BUILT.items():
+            for rel, data in files.items():
+                self.put(name, rel, data)
+        self.publish()
+
+    # -- fixture builders -------------------------------------------------------
+
+    def make_package(self, name: str) -> None:
+        pkg = self.pkgs / name
+        pkg.mkdir()
+        (pkg / ".gitignore").write_text(".lake/\n", encoding="utf-8")
+        (pkg / "README.md").write_text(name, encoding="utf-8")
+        env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        for args in (
+            ["init", "-q"],
+            ["add", ".gitignore", "README.md"],
+            [*identity, "commit", "-q", "-m", "x"],
+        ):
+            subprocess.run(
+                ["git", "-C", str(pkg), *args],
+                check=True,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+            )
+
+    def put(self, name: str, rel: str, data: bytes) -> Path:
+        path = self.pkgs / name / ".lake" / "build" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def publish(self, lean: str = "source", **over: Any) -> None:
+        """Write MANIFEST.json for the tree as it is now, and the tools.json pin for it."""
+        files = audit_external.audit_mathlib.compared_set(self.pkgs)
+        tc = audit_external.audit_mathlib.Toolchain(
+            kind=lean,
+            bin_dir=Path("/unused"),
+            tree_manifest_sha256="d" * 64 if lean == "source" else None,
+        )
+        data = audit_external.audit_mathlib.manifest_bytes(
+            self.REV, self.TOOLCHAIN, tc, list(self.revs.items()), files
+        )
+        self.manifest = (
+            self.cache / "audit-tools" / "mathlib-src" / self.REV / "MANIFEST.json"
+        )
+        self.manifest.parent.mkdir(parents=True, exist_ok=True)
+        self.manifest.write_bytes(data)
+        entry = {
+            "toolchain": self.TOOLCHAIN,
+            "manifest_sha256": hashlib.sha256(data).hexdigest(),
+        } | over
+        (self.repo / "audits" / "tools.json").write_text(
+            json.dumps({"mathlib": {self.REV: entry}}), encoding="utf-8"
+        )
+
+    def c18(self) -> Any:
+        cfg = dataclasses.replace(
+            audit_external.load_config(AUDIT_JSON),
+            family=self.FAMILY,
+            mathlib_rev=self.REV,
+        )
+        ctx = audit_external.Ctx(
+            cfg=cfg,
+            run_dir=self.run_dir,
+            cache_root=self.cache,
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            repo_root=self.repo,
+        )
+        return audit_external.check_c18(ctx)
+
+    def expect(self, status: str, ending: str, *inside: str) -> Any:
+        result = self.c18()
+        self.assertEqual((result.id, result.status), ("C18", status), result.reason)
+        self.assertTrue(result.reason.endswith(ending), result.reason)
+        for text in inside:
+            self.assertIn(text, result.reason)
+        return result
+
+    def fails(self, *inside: str) -> Any:
+        result = self.c18()
+        self.assertEqual((result.id, result.status), ("C18", "fail"), result.reason)
+        self.assertNotEqual(result.reason, "")
+        for text in inside:
+            self.assertIn(text, result.reason)
+        return result
+
+    # -- pass -------------------------------------------------------------------
+
+    def test_a_matching_tree_passes_with_count_and_lean_kind(self) -> None:
+        result = self.c18()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts, {"files": 4})
+        self.assertEqual(result.detail, "lean=source")
+
+    def test_a_release_manifest_reports_release(self) -> None:
+        self.publish(lean="release")
+        self.assertEqual(self.c18().detail, "lean=release")
+
+    def test_bookkeeping_and_native_executables_and_compiled_lakefiles_pass(
+        self,
+    ) -> None:
+        for rel in ("config/123/lakefile.olean", "config/123/lakefile.olean.trace"):
+            path = self.pristine / ".lake" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+        self.put("mathlib", "bin/other", b"more")
+        self.put("mathlib", "Mathlib/A.setup.json", b"{}")
+        self.assertEqual(self.c18().status, "pass")
+
+    def test_cli_with_no_build_and_no_ignored_entries_passes(self) -> None:
+        self.assertFalse((self.pkgs / "Cli" / ".lake").exists())
+        self.assertEqual(self.c18().status, "pass")
+
+    def test_c18_never_opens_build_json(self) -> None:
+        build = self.manifest.parent / "BUILD.json"
+        self.assertEqual(self.c18().status, "pass")  # absent
+        build.write_text("{", encoding="utf-8")
+        build.chmod(0)
+        self.addCleanup(build.chmod, 0o600)
+        self.assertEqual(self.c18().status, "pass")  # unreadable
+        build.chmod(0o600)
+        build.unlink()
+        build.mkdir()  # unreadable as a file
+        self.assertEqual(self.c18().status, "pass")
+
+    # -- error rows -------------------------------------------------------------
+
+    def test_no_pin_is_an_error_naming_the_remedy(self) -> None:
+        (self.repo / "audits" / "tools.json").write_text("{}", encoding="utf-8")
+        self.expect(
+            "error",
+            f'add audits/tools.json mathlib["{self.REV}"] by PR from the output of: '
+            f"make audit-mathlib FAMILY={self.FAMILY}",
+        )
+
+    def test_a_malformed_pin_is_an_error(self) -> None:
+        (self.repo / "audits" / "tools.json").write_text(
+            json.dumps({"mathlib": {self.REV: []}}), encoding="utf-8"
+        )
+        self.assertEqual(self.c18().status, "error")
+
+    def test_a_missing_manifest_is_an_error(self) -> None:
+        self.manifest.unlink()
+        self.expect("error", f"run: make audit-mathlib FAMILY={self.FAMILY}")
+
+    def test_a_manifest_that_does_not_hash_to_the_pin_is_an_error(self) -> None:
+        self.manifest.write_bytes(self.manifest.read_bytes() + b" ")
+        self.expect(
+            "error",
+            f"rebuild with: make audit-mathlib FAMILY={self.FAMILY}; "
+            "if the new manifest still differs, the pin needs a reviewed PR",
+        )
+
+    def test_a_package_commit_that_differs_from_pristine_is_an_error(self) -> None:
+        for name in ("mathlib", "Cli"):
+            with self.subTest(name=name):
+                path = self.pristine / "lake-manifest.json"
+                original = path.read_text(encoding="utf-8")
+                doc = json.loads(original)
+                for pkg in doc["packages"]:
+                    if pkg["name"] == name:
+                        pkg["rev"] = "0" * 40
+                path.write_text(json.dumps(doc), encoding="utf-8")
+                self.addCleanup(path.write_text, original, encoding="utf-8")
+                self.expect(
+                    "error",
+                    f"family {self.FAMILY} pins packages that differ from Mathlib "
+                    f"{self.REV}'s manifest; it is not auditable under C18",
+                )
+                path.write_text(original, encoding="utf-8")
+
+    # -- fail rows --------------------------------------------------------------
+
+    SERVED = "if this machine's ~/.cache/mathlib served the file, clear it and re-run the audit"
+
+    def test_a_changed_byte_fails_naming_package_file_and_both_hashes(self) -> None:
+        good = hashlib.sha256(b"a-olean").hexdigest()
+        bad = hashlib.sha256(b"a-oleaN").hexdigest()
+        self.put("mathlib", "Mathlib/A.olean", b"a-oleaN")
+        self.expect("fail", self.SERVED, "mathlib", "Mathlib/A.olean", good, bad)
+
+    def test_a_file_only_in_pristine_fails(self) -> None:
+        self.put("batteries", "Batteries/New.olean", b"n")
+        self.expect("fail", self.SERVED, "batteries", "Batteries/New.olean")
+
+    def test_a_file_only_in_the_manifest_fails(self) -> None:
+        (self.pkgs / "batteries" / ".lake" / "build" / "Batteries" / "B.c").unlink()
+        self.expect("fail", self.SERVED, "batteries", "Batteries/B.c")
+
+    def test_a_symlink_in_a_build_fails_not_crashes(self) -> None:
+        link = self.pkgs / "mathlib" / ".lake" / "build" / "Mathlib" / "L.olean"
+        link.symlink_to("A.olean")
+        self.fails("mathlib", "L.olean")
+
+    def test_a_symlink_named_bin_fails(self) -> None:
+        shutil.rmtree(self.pkgs / "mathlib" / ".lake" / "build" / "bin")
+        (self.pkgs / "mathlib" / ".lake" / "build" / "bin").symlink_to("Mathlib")
+        self.fails("mathlib", "bin")
+
+    def test_a_symlink_inside_bin_fails(self) -> None:
+        (self.pkgs / "mathlib" / ".lake" / "build" / "bin" / "ln").symlink_to("cache")
+        self.fails("mathlib", "bin/ln")
+
+    def test_a_fifo_fails(self) -> None:
+        os.mkfifo(self.pkgs / "mathlib" / ".lake" / "build" / "Mathlib" / "fifo")
+        self.fails("mathlib", "fifo")
+
+    def test_a_non_utf8_name_fails(self) -> None:
+        raw = (
+            os.fsencode(self.pkgs / "mathlib" / ".lake" / "build" / "Mathlib")
+            + b"/bad\xff"
+        )
+        with open(raw, "wb") as handle:
+            handle.write(b"x")
+        self.fails("mathlib")
+
+    def test_a_symlinked_package_dot_lake_fails(self) -> None:
+        (self.pkgs / "Cli" / ".lake").symlink_to(self.pkgs / "mathlib" / ".lake")
+        self.fails("Cli")
+
+    def test_an_empty_set_fails(self) -> None:
+        for name in self.BUILT:
+            shutil.rmtree(self.pkgs / name / ".lake")
+        self.fails("no compared file")
+
+    def test_a_package_with_a_build_and_no_file_fails(self) -> None:
+        trace = self.pkgs / "Qq" / ".lake" / "build" / "x.trace"
+        trace.parent.mkdir(parents=True)
+        trace.write_bytes(b"t")
+        self.fails("Qq")
+
+    def test_a_regular_file_under_the_root_build_fails(self) -> None:
+        stray = self.pristine / ".lake" / "build" / "stray"
+        stray.parent.mkdir(parents=True)
+        stray.write_bytes(b"s")
+        self.fails(".lake/build/stray")
+
+    def test_an_extra_packages_entry_fails(self) -> None:
+        (self.pkgs / "extra").mkdir()
+        self.fails("extra")
+
+    def test_a_missing_package_fails(self) -> None:
+        shutil.rmtree(self.pkgs / "Cli")
+        self.fails("Cli")
+
+    def test_a_file_outside_packages_under_dot_lake_fails(self) -> None:
+        (self.pristine / ".lake" / "other").write_bytes(b"o")
+        self.fails(".lake/other")
+
+    def test_a_package_dot_lake_file_outside_build_fails(self) -> None:
+        (self.pkgs / "mathlib" / ".lake" / "extra.txt").write_bytes(b"e")
+        self.fails("mathlib", "extra.txt")
+
+    def test_a_compiled_lakefile_with_a_non_digit_directory_fails(self) -> None:
+        path = self.pristine / ".lake" / "config" / "abc" / "lakefile.olean"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x")
+        self.fails("config/abc/lakefile.olean")
+
+    def test_another_file_in_a_config_directory_fails(self) -> None:
+        path = self.pristine / ".lake" / "config" / "123" / "lakefile.olean.hash"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x")
+        self.fails("lakefile.olean.hash")
+
+    def test_an_ignored_entry_other_than_dot_lake_fails(self) -> None:
+        with (self.pkgs / "Cli" / ".gitignore").open("a", encoding="utf-8") as handle:
+            handle.write("*.tmp\n")
+        (self.pkgs / "Cli" / "junk.tmp").write_bytes(b"j")
+        self.fails("Cli", "junk.tmp")
 
 
 class BuildListingTests(unittest.TestCase):
@@ -6843,7 +7271,7 @@ class C12Tests(CmpCase):
 # Task 10: C13, the check sequence, verdicts and results.json (R1, R9, R17, R18, R25)
 # ---------------------------------------------------------------------------
 
-ALWAYS_FIRST = ["S0", "C1", "C14", "C2", "C3", "C4"]
+ALWAYS_FIRST = ["S0", "C1", "C14", "C2", "C18", "C3", "C4"]
 FULL_PLAN = [
     *ALWAYS_FIRST,
     "C5",
@@ -7198,7 +7626,7 @@ class RunnerCase(unittest.TestCase):
             "s0",
             *(
                 f"c{n}"
-                for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17)
+                for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
             ),
         ):
             patches.append(
@@ -7282,6 +7710,7 @@ class RunSequenceTests(RunnerCase):
                 "C1",
                 "C14",
                 "C2",
+                "C18",
                 "C3",
                 "C4",
                 "prep_sol",
@@ -7458,7 +7887,7 @@ class ResultsFileTests(RunnerCase):
         self.main()
         self.assertEqual(observed["verdict"], "running")
         self.assertEqual(
-            [c["id"] for c in observed["checks"]], ["S0", "C1", "C14", "C2"]
+            [c["id"] for c in observed["checks"]], ["S0", "C1", "C14", "C2", "C18"]
         )
         self.assertEqual(self.results()["verdict"], "pass")
 

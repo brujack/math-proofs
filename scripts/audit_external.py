@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
+import audit_mathlib
 import audit_sources
 import audit_toolchain
 from audit_toolchain import HEX40, HEX64, HTTPS_URL, file_sha256
@@ -2174,6 +2175,264 @@ def check_c2(ctx: Ctx) -> CheckResult:
     return _finish(check, started, reason, {"packages": count}, status)
 
 
+# --- C18 Mathlib from source (R12 to R14) -------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MathlibPin:
+    toolchain: str
+    manifest_sha256: str
+
+
+def load_mathlib_pin(tools: Path, rev: str) -> MathlibPin | None:
+    """The `mathlib` pin of `rev` in `tools.json`, or None when the rev has no entry (R11)."""
+    where = f"{tools.parent.name}/{tools.name}"
+    section = _read_object(tools, where).get("mathlib")
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise ConfigError(f"{where}: mathlib is not an object")
+    entry = section.get(rev)
+    if entry is None:
+        return None
+    where = f"{where}: mathlib[{rev}]"
+    if not isinstance(entry, dict):
+        raise ConfigError(f"{where}: not an object")
+    _require(entry, ("toolchain", "manifest_sha256"), (), where)
+    digest = _matching(
+        entry, "manifest_sha256", HEX64, "64 lowercase hex characters", where
+    )
+    if digest is None:
+        raise ConfigError(f"{where}: missing key manifest_sha256")
+    return MathlibPin(
+        toolchain=_text(entry, "toolchain", where), manifest_sha256=digest
+    )
+
+
+@dataclass(frozen=True)
+class _C18Manifest:
+    lean: str
+    commits: dict[str, str]
+    files: dict[str, str]
+
+
+class _C18Unauditable(Exception):
+    """The reference is missing or does not apply to this run: C18 reports `error`."""
+
+
+C18_SERVED = (
+    "if this machine's ~/.cache/mathlib served the file, clear it and re-run the audit"
+)
+C18_CONFIG_DIR = re.compile(r"[0-9]+", re.ASCII)
+C18_LAKEFILES = ("lakefile.olean", "lakefile.olean.trace")
+
+
+def _c18_manifest(path: Path, pin: MathlibPin, family: str) -> _C18Manifest:
+    """The pinned MANIFEST.json, read once; C18 opens no other builder file."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        raise _C18Unauditable(
+            f"{path}: missing; run: make audit-mathlib FAMILY={family}"
+        ) from None
+    except OSError as exc:
+        raise _C18Unauditable(f"{path}: cannot be read: {exc.strerror}") from exc
+    if hashlib.sha256(data).hexdigest() != pin.manifest_sha256:
+        raise _C18Unauditable(
+            f"{path}: does not hash to the pinned manifest_sha256; rebuild with: "
+            f"make audit-mathlib FAMILY={family}; if the new manifest still differs, "
+            "the pin needs a reviewed PR"
+        )
+    try:
+        doc = json.loads(data)
+        return _C18Manifest(
+            lean=str(doc["lean"]),
+            commits={p["name"]: p["commit"] for p in doc["packages"]},
+            files=dict(doc["files"]),
+        )
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _C18Unauditable(f"{path}: malformed: {exc}") from exc
+
+
+def _c18_same_packages(ctx: Ctx, manifest: _C18Manifest) -> None:
+    """Every manifest package commit equals the pristine root manifest's rev (R13)."""
+    revs = _manifest_revs(ctx.run_dir / "pristine", "pristine", [MANIFEST_NAME])
+    if any(revs.get(name) != commit for name, commit in manifest.commits.items()):
+        raise _C18Unauditable(
+            f"family {ctx.cfg.family} pins packages that differ from Mathlib "
+            f"{ctx.cfg.mathlib_rev}'s manifest; it is not auditable under C18"
+        )
+
+
+def _c18_lstat_mode(path: Path) -> int | None:
+    try:
+        return os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise SetupError(f"{path}: cannot be inspected: {exc.strerror}") from exc
+
+
+def _c18_package_entries(packages: Path, manifest: _C18Manifest) -> None:
+    """The entries of `pristine/.lake/packages/` are exactly the manifest's package names."""
+    mode = _c18_lstat_mode(packages)
+    if mode is not None and not stat.S_ISDIR(mode):
+        raise SetupError(f"{packages}: not a plain directory")
+    try:
+        names = {entry.name for entry in os.scandir(packages)} if mode else set()
+    except OSError as exc:
+        raise SetupError(f"{packages}: cannot be listed: {exc.strerror}") from exc
+    extra, missing = (
+        sorted(names - manifest.commits.keys()),
+        sorted(manifest.commits.keys() - names),
+    )
+    if extra or missing:
+        raise SetupError(
+            f"packages/ entries differ from the manifest's packages: extra {extra}, missing {missing}"
+        )
+
+
+def _c18_walk(top: Path) -> Iterator[tuple[Path, bool]]:
+    """Every entry below `top` as (path, is_file); a link or special entry is a SetupError."""
+    mode = _c18_lstat_mode(top)
+    if mode is None:
+        return
+    if not stat.S_ISDIR(mode):
+        raise SetupError(f"{top}: not a plain directory")
+    for here, dirs, files in os.walk(top, onerror=_raise_walk_error):
+        for name in (*dirs, *files):
+            entry = Path(here) / name
+            kind = os.lstat(entry).st_mode
+            if not (stat.S_ISDIR(kind) or stat.S_ISREG(kind)):
+                raise SetupError(f"{entry}: symlink or other non-regular entry")
+            if stat.S_ISREG(kind):
+                yield entry, True
+
+
+def _c18_outside_packages(dot_lake: Path) -> Iterator[Path]:
+    """The files under `pristine/.lake/` outside `packages/`."""
+    mode = _c18_lstat_mode(dot_lake)
+    if mode is None:
+        return
+    if not stat.S_ISDIR(mode):
+        raise SetupError(f"{dot_lake}: not a plain directory")
+    for entry in sorted(os.scandir(dot_lake), key=lambda e: e.name):
+        path = Path(entry.path)
+        if entry.name == "packages":
+            continue
+        if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+            raise SetupError(f"{path}: symlink or other non-regular entry")
+        if entry.is_file():
+            yield path
+        else:
+            yield from (p for p, _ in _c18_walk(path))
+
+
+def _c18_config_ok(rel: PurePosixPath) -> bool:
+    return (
+        len(rel.parts) == 3
+        and rel.parts[0] == "config"
+        and C18_CONFIG_DIR.fullmatch(rel.parts[1]) is not None
+        and rel.parts[2] in C18_LAKEFILES
+    )
+
+
+def _c18_coverage(pristine: Path, manifest: _C18Manifest) -> None:
+    """Every file under `.lake/` outside `packages/`, and under each package's `.lake/`, is expected."""
+    dot_lake = pristine / ".lake"
+    for path in _c18_outside_packages(dot_lake):
+        rel = PurePosixPath(path.relative_to(dot_lake).as_posix())
+        if not _c18_config_ok(rel):
+            raise SetupError(
+                f"{path.relative_to(pristine).as_posix()}: not an expected file"
+            )
+    packages = dot_lake / "packages"
+    for name in sorted(manifest.commits):
+        lake = packages / name / ".lake"
+        for path, _ in _c18_walk(lake):
+            rel = path.relative_to(lake)
+            if rel.parts[0] != "build":
+                raise SetupError(
+                    f"{name}: {path.relative_to(pristine).as_posix()}: not an expected file"
+                )
+
+
+def _c18_compared(packages: Path, manifest: _C18Manifest) -> dict[str, str]:
+    """The compared set under `pristine/`, against the manifest (R14)."""
+    try:
+        found = audit_mathlib.compared_set(packages)
+        with_build = audit_mathlib.packages_with_build(packages)
+    except audit_mathlib.BuildError as exc:
+        raise SetupError(str(exc)) from exc
+    if not found:
+        raise SetupError("no compared file under pristine/.lake/packages")
+    for pkg in sorted(with_build):
+        if not any(key.startswith(f"{pkg}/") for key in found):
+            raise SetupError(f"{pkg}: has a build directory and no compared file")
+    problems = [
+        f"{key}: only in {'pristine' if key in found else 'the manifest'}"
+        for key in sorted(found.keys() ^ manifest.files.keys())
+    ]
+    problems += [
+        f"{key}: manifest {manifest.files[key]}, pristine {found[key]}"
+        for key in sorted(found.keys() & manifest.files.keys())
+        if found[key] != manifest.files[key]
+    ]
+    if problems:
+        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+        raise SetupError(f"{problems[0]}{more}; {C18_SERVED}")
+    return found
+
+
+def _c18_ignored(packages: Path, manifest: _C18Manifest) -> None:
+    """Each package checkout's ignored entries are a subset of {`.lake/`}."""
+    for name in sorted(manifest.commits):
+        out = _c2_git(packages / name, "status", "--porcelain", "--ignored")
+        for line in out.splitlines():
+            if line.startswith("!! ") and line[3:] != ".lake/":
+                raise SetupError(f"{name}: ignored entry {line[3:]}")
+
+
+def _c18_rules(ctx: Ctx) -> tuple[int, str]:
+    pristine = ctx.run_dir / "pristine"
+    family, rev = ctx.cfg.family, str(ctx.cfg.mathlib_rev)
+    tools = ctx.repo_root / "audits" / "tools.json"
+    try:
+        pin = load_mathlib_pin(tools, rev)
+    except ConfigError as exc:
+        raise _C18Unauditable(str(exc)) from exc
+    if pin is None:
+        raise _C18Unauditable(
+            f'no pin; add audits/tools.json mathlib["{rev}"] by PR from the output of: '
+            f"make audit-mathlib FAMILY={family}"
+        )
+    path = ctx.cache_root / "audit-tools" / "mathlib-src" / rev / "MANIFEST.json"
+    manifest = _c18_manifest(path, pin, family)
+    _c18_same_packages(ctx, manifest)
+    packages = pristine / ".lake" / "packages"
+    _c18_package_entries(packages, manifest)
+    _c18_coverage(pristine, manifest)
+    found = _c18_compared(packages, manifest)
+    _c18_ignored(packages, manifest)
+    return len(found), manifest.lean
+
+
+def check_c18(ctx: Ctx) -> CheckResult:
+    """C18 (R12 to R14): pristine Mathlib's build equals a from-source build of the pinned commit."""
+    started = time.monotonic()
+    reason, count, lean, status = "", 0, "", "fail"
+    try:
+        count, lean = _c18_rules(ctx)
+    except (_C18Unauditable, ToolError, OSError) as exc:
+        reason, status = str(exc), "error"
+    except SetupError as exc:
+        reason = str(exc)
+    result = _finish(
+        ("C18", "Mathlib from source"), started, reason, {"files": count}, status
+    )
+    return dataclasses.replace(result, detail=reason or f"lean={lean}")
+
+
 # --- C3 challenge build and export, C4 sanity theorems (R10, R11) -----------------------
 
 EXPORT_KINDS = ("thm", "def", "inductive", "opaque", "quot", "axiom")
@@ -4133,6 +4392,7 @@ CHECKS = (
     "C1",
     "C14",
     "C2",
+    "C18",
     "C3",
     "C4",
     "C5",
@@ -4147,7 +4407,7 @@ CHECKS = (
     "C17",
     "C13",
 )
-ALWAYS_FIRST = ("S0", "C1", "C14", "C2", "C3", "C4")
+ALWAYS_FIRST = ("S0", "C1", "C14", "C2", "C18", "C3", "C4")
 PREREQUISITES = {
     "C14": ("C1",),
     "C7": ("C5",),
@@ -4161,7 +4421,7 @@ PREREQUISITES = {
     "C13": ("C3", "C5", "C11"),
 }
 SOURCE_CHECKS = ("C15", "C16", "C17")
-STOP_ON_NOT_PASS = ("S0", "C1", "C2")
+STOP_ON_NOT_PASS = ("S0", "C1", "C2", "C18")
 EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3}
 SIX_HOURS = 6 * 3600.0
 MIN_TIMEOUT = 60.0

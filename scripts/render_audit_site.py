@@ -1429,8 +1429,9 @@ def _has_stage_2(trees: dict[str, dict[str, Any]]) -> bool:
 def _stage_text(trees: dict[str, dict[str, Any]]) -> str:
     """R8: one sentence per recorded source tree naming its build stage, only when a tree is stage 2.
 
-    The stage is the run's recorded `source.stage` (a missing key is 1); the allowed
-    paths are its recorded `source.parity_allow`. Everything is escaped, none of it is
+    The run decides which trees are named; each tree's stage (a missing key is 1) and
+    allowed paths are read from the `tools.json` being rendered, not from the run, so a
+    later pin change shows on an older run's page. Everything is escaped, none of it is
     passed through `_prose`, so a backtick in a path stays literal.
     """
     if not _has_stage_2(trees):

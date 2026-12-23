@@ -17,4 +17,8 @@ runs:
         echo "${ELAN_SHA256}  /tmp/elan.tar.gz" | sha256sum -c -
         tar -xzf /tmp/elan.tar.gz -C /tmp
         /tmp/elan-init -y --default-toolchain none
+        # elan creates settings.toml on first use, without a lock: parallel first uses
+        # can read it empty and fail with "missing key: 'version'". Create it here.
+        "${HOME}/.elan/bin/elan" override list
+        test -s "${HOME}/.elan/settings.toml"
         echo "${HOME}/.elan/bin" >> "${GITHUB_PATH}"

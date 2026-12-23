@@ -11665,6 +11665,10 @@ class C19Tests(CmpCase):
         bad = {
             "exit 1": c19_proc(1),
             "stderr": c19_proc(err="warning: x\n"),
+            # `lean` prints its warnings on stdout and exits 0
+            "warning on stdout": c19_proc(
+                out="ExportCheck.lean:12:4: warning: declaration uses `sorry`\n"
+            ),
             "truncated": c19_proc(truncated_bytes=3),
             "timed out": c19_proc(timed_out=True),
         }
@@ -11719,6 +11723,15 @@ class C19Tests(CmpCase):
             ),
             "exit 2": (c19_proc(2, refusal), "exit 2"),
             "exit 0, silent": (c19_proc(0), "without its one success line"),
+            # past the digit limit of int(), which raises ValueError
+            "exit 0, endless n": (
+                c19_proc(0, ok.replace("7 constants", "7" * 5000 + " constants")),
+                "success line",
+            ),
+            "exit 0, endless u": (
+                c19_proc(0, ok.replace("0 unreached", "0" * 5000 + " unreached")),
+                "success line",
+            ),
             "exit 0, refusal": (c19_proc(0, refusal), "success line"),
             "exit 0, two lines": (c19_proc(0, ok * 2), "success line"),
             "exit 0, extra line": (c19_proc(0, ok + "x\n"), "success line"),
@@ -11765,6 +11778,30 @@ class C19Tests(CmpCase):
                 self.assertEqual(result.status, "fail", result.reason)
                 self.assertIn("Beal.A.thm: type differs", result.reason)
                 self.assertEqual(len(result.counts), 10, index)
+
+    def test_an_endless_count_does_not_lose_another_runs_refusal(self) -> None:
+        keys = self.keys()
+        endless = c19_ok("faithful", "ComparatorChallenges.A")
+        self.answers = {
+            keys[0]: c19_proc(
+                0, endless.replace("7 constants", "7" * 5000 + " constants")
+            ),
+            keys[1]: c19_proc(1, c19_refusal("faithful", "Beal.A")),
+        }
+        result = self.c19()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn("type differs", result.reason)
+        self.assertEqual(len(self.runs()), 6)
+
+    def test_a_long_refusal_is_cut_in_the_reason_and_whole_in_the_log(self) -> None:
+        line = c19_refusal("faithful", "Beal.A").replace("thm", "x" * 5000)
+        result = self.judged(self.keys()[1], c19_proc(1, line))
+        self.assertEqual(result.status, "fail", result.reason)
+        kept = line[:300]
+        self.assertEqual(result.reason, f"A solution (faithful): {kept}")
+        self.assertEqual(result.detail, result.reason)
+        log = (self.run_dir / result.log).read_text(encoding="utf-8")
+        self.assertIn(line, log)
 
     def test_a_refusal_outranks_errors_and_is_named_first(self) -> None:
         keys = self.keys()

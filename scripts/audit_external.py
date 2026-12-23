@@ -2664,6 +2664,22 @@ def _record_kind(line: bytes, number: int) -> str:
     return match[1].decode("ascii")
 
 
+def _export_lines(path: Path) -> Iterator[tuple[int, str, bytes]]:
+    """(number, kind, line) of every record of an export, streamed. An overlong line, a
+    line that is not a record and an empty file are refused."""
+    number = 0
+    with path.open("rb") as handle:
+        while line := handle.readline(MAX_LINE + 1):
+            number += 1
+            if len(line) > MAX_LINE:
+                raise SetupError(
+                    f"export: line {number} is longer than {MAX_LINE} bytes"
+                )
+            yield number, _record_kind(line, number), line
+    if number == 0:
+        raise SetupError("export: the file is empty, it must start with a meta record")
+
+
 def export_stats(path: Path, names: frozenset[str] = frozenset()) -> ExportStats:
     """Stream an NDJSON export, counting each record kind by its first key (R11).
 
@@ -2675,20 +2691,10 @@ def export_stats(path: Path, names: frozenset[str] = frozenset()) -> ExportStats
         tuple(("s", part) for part in n.split(".")): n for n in names
     }
     scan = _Scan(_Names(), pinned, set(), set())
-    number = 0
-    with path.open("rb") as handle:
-        while line := handle.readline(MAX_LINE + 1):
-            number += 1
-            if len(line) > MAX_LINE:
-                raise SetupError(
-                    f"export: line {number} is longer than {MAX_LINE} bytes"
-                )
-            kind = _record_kind(line, number)
-            if kind in counts:
-                counts[kind] += 1
-            _count_record(kind, line, number, scan)
-    if number == 0:
-        raise SetupError("export: the file is empty, it must start with a meta record")
+    for number, kind, line in _export_lines(path):
+        if kind in counts:
+            counts[kind] += 1
+        _count_record(kind, line, number, scan)
     return ExportStats(counts, frozenset(scan.found), frozenset(scan.axioms))
 
 
@@ -4049,21 +4055,12 @@ def _inductive_size(record: dict[str, Any], number: int) -> int:
 
 def export_constant_count(path: Path) -> int:
     """The constants an export records (R10), counted here and not by the checker."""
-    total = number = 0
-    with path.open("rb") as handle:
-        while line := handle.readline(MAX_LINE + 1):
-            number += 1
-            if len(line) > MAX_LINE:
-                raise SetupError(
-                    f"export: line {number} is longer than {MAX_LINE} bytes"
-                )
-            kind = _record_kind(line, number)
-            if kind == "inductive":
-                total += _inductive_size(_load_record(line, number), number)
-            elif kind in EXPORT_KINDS:
-                total += 1
-    if number == 0:
-        raise SetupError("export: the file is empty, it must start with a meta record")
+    total = 0
+    for number, kind, line in _export_lines(path):
+        if kind == "inductive":
+            total += _inductive_size(_load_record(line, number), number)
+        elif kind in EXPORT_KINDS:
+            total += 1
     return total
 
 
@@ -4131,13 +4128,8 @@ def _c19_hashes(ctx: Ctx, runs: list[C19Run]) -> None:
     the bytes C12 and C17 consume."""
     recorded = _recorded_hashes(ctx)
     for rel in dict.fromkeys(run.export for run in runs):
-        path = ctx.run_dir / rel
-        if rel not in recorded:
-            raise SetupError(f"{rel} has no line in exports.sha256")
-        if path.is_symlink() or not path.is_file():
-            raise SetupError(f"{rel} is not a regular file")
-        if file_sha256(path) != recorded[rel]:
-            raise SetupError(f"{rel}: does not match exports.sha256")
+        changed = f"{rel}: does not match exports.sha256"
+        _require_export(ctx, rel, recorded, changed=changed)
 
 
 def _c19_compile(ctx: Ctx, evidence: Evidence) -> None:
@@ -4159,7 +4151,8 @@ def _c19_compile(ctx: Ctx, evidence: Evidence) -> None:
         step = Step(label, (C19_DIR,), _limit(ctx, C19_COMPILE_TIMEOUT))
         cmd = [str(tools / program), *args]
         proc = _run_step(cmd, f"/w/{C19_DIR}", sandbox, step, evidence)
-        if proc.rc != 0 or proc.err or proc.truncated_bytes:
+        # `lean` prints warnings, a `sorry` warning included, on stdout with exit 0
+        if proc.rc != 0 or proc.out or proc.err or proc.truncated_bytes:
             raise ToolError(
                 f"{label}: the checker did not compile cleanly (exit {proc.rc}): "
                 f"{(proc.err or proc.out).strip()[-300:]}"
@@ -4184,11 +4177,14 @@ def c19_judge(proc: Proc, mode: str, module: str, expected: int | None) -> C19Ju
         return C19Judgment(error=f"printed on stderr: {proc.err.strip()[-300:]}")
     if proc.rc == 1:
         if re.fullmatch(prefix + r"refused: [^\n]+\n", proc.out):
-            return C19Judgment(refusal=proc.out.strip())
+            # it can hold a name the audited repo chose; the log keeps the whole line
+            return C19Judgment(refusal=proc.out.strip()[:300])
         return C19Judgment(error="exit 1 without the refusal line")
     if proc.rc != 0:
         return C19Judgment(error=f"exit {proc.rc}")
-    line = re.fullmatch(prefix + r"([0-9]+) constants, ([0-9]+) unreached\n", proc.out)
+    # bounded: int() raises ValueError past 4,300 digits
+    count = r"([0-9]{1,18})"
+    line = re.fullmatch(prefix + f"{count} constants, {count} unreached\n", proc.out)
     if line is None:
         return C19Judgment(error="exit 0 without its one success line")
     counts = (int(line[1]), int(line[2]))
@@ -4401,18 +4397,36 @@ def _recorded_hashes(ctx: Ctx) -> dict[str, str]:
     return recorded
 
 
+def _require_export(
+    ctx: Ctx,
+    rel: str,
+    recorded: dict[str, str],
+    *,
+    changed: str,
+    who: str = "",
+) -> None:
+    """The export `rel` has a recorded line, is a regular file and hashes to it."""
+    path = ctx.run_dir / rel
+    if rel not in recorded:
+        raise SetupError(f"{who}{rel} has no line in exports.sha256")
+    if path.is_symlink() or not path.is_file():
+        raise SetupError(f"{who}{rel} is not a regular file")
+    if file_sha256(path) != recorded[rel]:
+        raise SetupError(changed)
+
+
 def _challenge_unchanged(ctx: Ctx) -> None:
     """Every challenge export still hashes to the value C3 recorded (R15)."""
     recorded = _recorded_hashes(ctx)
     for cmp in ctx.cfg.comparators:
         rel = f"exports/challenge/{cmp.name}.ndjson"
-        path = ctx.run_dir / rel
-        if rel not in recorded:
-            raise SetupError(f"{cmp.name}: {rel} has no line in exports.sha256")
-        if path.is_symlink() or not path.is_file():
-            raise SetupError(f"{cmp.name}: {rel} is not a regular file")
-        if file_sha256(path) != recorded[rel]:
-            raise SetupError(f"{cmp.name}: the challenge export changed after C3")
+        _require_export(
+            ctx,
+            rel,
+            recorded,
+            who=f"{cmp.name}: ",
+            changed=f"{cmp.name}: the challenge export changed after C3",
+        )
 
 
 def _expected_count(ctx: Ctx, cmp: Comparator) -> int:
@@ -4635,11 +4649,8 @@ def _c13_exports(ctx: Ctx) -> None:
             "one challenge and one solution per comparator"
         )
     for rel in expected:
-        path = ctx.run_dir / rel
-        if path.is_symlink() or not path.is_file():
-            raise SetupError(f"{rel} is not a regular file")
-        if file_sha256(path) != recorded[rel]:
-            raise SetupError(f"{rel} changed after its hash was recorded")
+        changed = f"{rel} changed after its hash was recorded"
+        _require_export(ctx, rel, recorded, changed=changed)
 
 
 def _c13_manifest(ctx: Ctx) -> None:

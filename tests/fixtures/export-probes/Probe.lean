@@ -65,6 +65,9 @@ partial def ping (n : Nat) : Nat := if n = 0 then 0 else pong (n - 1)
 partial def pong (n : Nat) : Nat := ping n
 end
 
+-- No theorem mentions it: a target that is not pinned.
+def lonely : Nat := 1
+
 theorem ev_zero : Ev 0 := .zero
 
 theorem leaf_eq : Tree.node [] = Tree.node [] := rfl

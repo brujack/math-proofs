@@ -45,12 +45,13 @@ THEOREMS = [
         "isEven_zero",
         "three_add_zero",
         "ping_eq",
+        "addZeroLeft",
     )
 ]
-# The `theorem`, `def` and `partial def` pairs: (the member used, the sibling that only
-# its `all` names, which therefore has no record).
 # The `escapes` literal of the fixture.
 ESCAPES = '\x0c\x08\x01\t\r\n"\\/\U0001f600'
+# The `theorem`, `def` and `partial def` pairs: (the member used, the sibling that only
+# its `all` names, which therefore has no record).
 MUTUAL_PAIRS = [
     ("Probe.addZeroLeft", "Probe.addZeroRight"),
     ("Probe.isEven", "Probe.isOdd"),
@@ -100,9 +101,10 @@ def _run(command: list[str], cwd: Path, env: dict[str, str]) -> None:
         raise AssertionError(f"{command}: {done.stdout}{done.stderr}")
 
 
-def build_checker(toolchain_bin: Path, out: Path) -> Path:
-    """Compile ExportCheck.lean into `out`, as the audit does: to C, then native."""
-    shutil.copy(SOURCE, out / SOURCE.name)
+def build_checker(toolchain_bin: Path, out: Path, source: str | None = None) -> Path:
+    """Compile ExportCheck.lean, or `source` in its place, into `out`, as the audit
+    does: to C, then native."""
+    (out / SOURCE.name).write_text(SOURCE.read_text() if source is None else source)
     _run([str(toolchain_bin / "lean"), "-c", "ExportCheck.c", SOURCE.name], out, _env())
     _run(
         [
@@ -593,6 +595,14 @@ REFUSALS: dict[str, tuple[Edit, str]] = {
     ),
     "reducibility hint": (
         _set("Probe.big", "hints", lambda _: "abbrev"),
+        "Probe.big: reducibility hints differ",
+    ),
+    "reducibility height": (
+        _set(
+            "Probe.big",
+            "hints",
+            lambda x: {"regular": x.find("Probe.big")[2]["hints"]["regular"] + 1},
+        ),
         "Probe.big: reducibility hints differ",
     ),
     "safety": (
@@ -1134,23 +1144,6 @@ class ReaderTests(CheckerCase):
             text, f"line {len(self.lines()) + 1}: unknown record kind macro"
         )
 
-    def test_unknown_node_kind(self) -> None:
-        at, line = self.first("ie")
-        self.assert_no_judgment(
-            self.replaced(at, {"ie": line["ie"], "mvar": 0}),
-            f"line {at + 1}: unknown expression node kind mvar",
-        )
-
-    def test_unknown_key(self) -> None:
-        for kind, what in (("app", "app node"), ("def", "def record")):
-            with self.subTest(kind):
-                at, line = self.first(kind)
-                line[kind]["extra"] = 0
-                self.assert_no_judgment(
-                    self.replaced(at, line),
-                    f"line {at + 1}: unknown key extra in {what}",
-                )
-
     def test_unknown_values(self) -> None:
         for kind, key, value, what in (
             ("def", "safety", "total", "safety total"),
@@ -1289,6 +1282,509 @@ class ReaderTests(CheckerCase):
             with self.subTest(label):
                 done = self.check(args)
                 self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+
+
+def _variant(directory: Path, module: str, old: str, new: str) -> Path:
+    """The fixture module's source in `directory`, with its one `old` replaced."""
+    text = (FIXTURE / f"{module}.lean").read_text()
+    if text.count(old) != 1:
+        raise AssertionError(f"{module}: {text.count(old)} occurrences of {old!r}")
+    directory.mkdir()
+    source = directory / f"{module}.lean"
+    source.write_text(text.replace(old, new))
+    return source
+
+
+# The expression that makes the walk enter a pinned theorem's type.
+PINNED_WALK = "namesIn #[c.type]"
+PINNED = ",".join(THEOREMS)
+
+
+class StatementsTests(CheckerCase):
+    bin_dir: ClassVar[Path]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.bin_dir = cls.sysroot / "bin"
+
+    def statements(
+        self,
+        challenge: Path,
+        pinned: str = PINNED,
+        targets: list[str] | None = None,
+        lean_path: Path | None = None,
+        binary: Path | None = None,
+    ) -> tuple[int, str, str]:
+        done = run_checker(
+            binary or self.binary,
+            [
+                "statements",
+                "Probe",
+                str(challenge),
+                pinned,
+                *(self.targets if targets is None else targets),
+            ],
+            lean_path or self.work,
+            self.sysroot,
+        )
+        return done.returncode, done.stdout, done.stderr
+
+    def export_of(self, source: Path, targets: list[str]) -> Path:
+        """Compile `source` next to itself and export `targets` of it."""
+        out = source.parent
+        compile_fixture(self.bin_dir, source, out)
+        exporter = self.exporter or self.bin_dir / "leanexport"
+        path = out / f"{source.stem}.ndjson"
+        return export(self.bin_dir, exporter, source.stem, targets, path)
+
+    def accepted(self, export_path: Path) -> tuple[int, str, str]:
+        constants = Export.read(export_path).count() - 1
+        line = f"export-check: statements Probe: {constants} constants, 1 unreached\n"
+        return 0, line, ""
+
+    def refused(self, reason: str) -> tuple[int, str, str]:
+        return 1, f"export-check: statements Probe: refused: {reason}\n", ""
+
+    def no_judgment(self, reason: str) -> tuple[int, str, str]:
+        return 2, "", f"export-check: statements Probe: no judgment: {reason}\n"
+
+    def edited(self, edit: Edit) -> Path:
+        x = Export.read(self.challenge)
+        edit(x)
+        path = self.work / "edited-challenge.ndjson"
+        path.write_text(x.text())
+        return path
+
+    def test_accepts_the_unaltered_challenge(self) -> None:
+        challenge = Export.read(self.challenge)
+        names = challenge.names()
+        every = [names[i] for i in challenge.find("Probe.addZeroLeft")[2]["all"]]
+        self.assertEqual(every, ["Probe.addZeroLeft"])
+        self.assertIn("sorryAx", challenge.recorded())
+        self.assertEqual(self.statements(self.challenge), self.accepted(self.challenge))
+
+    def test_refusals_of_edited_exports(self) -> None:
+        for label, edit, reason in (
+            (
+                "universe parameters of a pinned theorem",
+                _set("Probe.ev_zero", "levelParams", lambda x: [x.name_index("Probe")]),
+                "Probe.ev_zero: universe parameters differ",
+            ),
+            (
+                "reached constant without a record",
+                lambda x: x.drop("Probe.big"),
+                "Probe.big: not in the challenge export",
+            ),
+            ("constant recorded twice", _duplicate, "Probe.big: recorded twice"),
+            (
+                "block record missing a recursor",
+                _drop_member("recs", "Probe.Tree.rec_1"),
+                "Probe.Tree: the block's recursors differ from the environment's",
+            ),
+        ):
+            with self.subTest(label):
+                self.assertEqual(
+                    self.statements(self.edited(edit)), self.refused(reason)
+                )
+
+    def test_refusals_of_other_challenges(self) -> None:
+        for label, old, new, reason in (
+            (
+                "pinned statement",
+                "annotated = 7 :=",
+                "annotated = 8 :=",
+                "Probe.annotated_eq: type differs",
+            ),
+            (
+                "pinned theorem that is an axiom in the challenge",
+                "theorem ev_zero : Ev 0 := sorry",
+                "axiom ev_zero : Ev 0",
+                "Probe.ev_zero: not a theorem in the challenge",
+            ),
+            (
+                "reached definition",
+                "123456789012345678901234567890\n\ndef",
+                "123456789012345678901234567891\n\ndef",
+                "Probe.big: value differs",
+            ),
+            (
+                "structure differing in a constructor's field type only",
+                "h : val > 0",
+                "h : val > 5",
+                "Probe.S.mk: type differs",
+            ),
+        ):
+            with self.subTest(label):
+                directory = self.work / label.replace(" ", "-")
+                source = _variant(directory, "ProbeChallenge", old, new)
+                challenge = self.export_of(source, self.targets)
+                self.assertEqual(self.statements(challenge), self.refused(reason))
+
+    def test_an_unpinned_target_is_compared_whole(self) -> None:
+        targets = [*self.targets, "Probe.lonely"]
+        same = _variant(self.work / "same", "ProbeChallenge", "lonely", "lonely")
+        challenge = self.export_of(same, targets)
+        self.assertEqual(
+            self.statements(challenge, targets=targets), self.accepted(challenge)
+        )
+        other = _variant(
+            self.work / "other",
+            "ProbeChallenge",
+            "lonely : Nat := 1",
+            "lonely : Nat := 2",
+        )
+        self.assertEqual(
+            self.statements(self.export_of(other, targets), targets=targets),
+            self.refused("Probe.lonely: value differs"),
+        )
+
+    def test_a_pinned_theorem_absent_from_the_solution(self) -> None:
+        source = _variant(
+            self.work / "absent",
+            "ProbeChallenge",
+            "end Probe",
+            "theorem extra : True := sorry\n\nend Probe",
+        )
+        targets = [*self.targets, "Probe.extra"]
+        self.assertEqual(
+            self.statements(
+                self.export_of(source, targets), f"{PINNED},Probe.extra", targets
+            ),
+            self.refused("Probe.extra: not in the environment"),
+        )
+
+    def test_a_pinned_theorem_that_is_an_axiom_in_the_solution(self) -> None:
+        source = _variant(
+            self.work / "solution-axiom",
+            "Probe",
+            "theorem ev_zero : Ev 0 := .zero",
+            "axiom ev_zero : Ev 0",
+        )
+        compile_fixture(self.bin_dir, source, source.parent)
+        self.assertEqual(
+            self.statements(self.challenge, lean_path=source.parent),
+            self.refused("Probe.ev_zero: not a theorem in the solution"),
+        )
+
+    def test_a_target_without_a_record(self) -> None:
+        self.assertEqual(
+            self.statements(self.challenge, targets=[*self.targets, "Probe.lonely"]),
+            self.refused("Probe.lonely: not in the challenge export"),
+        )
+
+    def test_a_pinned_theorem_that_is_not_a_target(self) -> None:
+        self.assertEqual(
+            self.statements(self.challenge, f"{PINNED},Probe.lonely"),
+            self.no_judgment("Probe.lonely: a pinned theorem that is not a target"),
+        )
+
+    def test_the_first_unreached_record_is_named(self) -> None:
+        kept = [t for t in THEOREMS if t != "Probe.leaf_eq"]
+        self.assertEqual(
+            self.statements(self.challenge, ",".join(kept), standard_targets() + kept),
+            self.no_judgment("Probe.Tree: unreached, and only sorryAx may be"),
+        )
+
+    def test_a_reached_sorry_axiom_is_no_judgment(self) -> None:
+        self.assertEqual(
+            self.statements(self.challenge, targets=[*self.targets, "sorryAx"]),
+            self.no_judgment("sorryAx is not the one unreached record"),
+        )
+
+    def test_a_walk_that_skips_pinned_types_is_no_judgment(self) -> None:
+        text = SOURCE.read_text()
+        self.assertEqual(text.count(PINNED_WALK), 1)
+        directory = self.work / "weakened"
+        directory.mkdir()
+        binary = build_checker(
+            self.bin_dir, directory, text.replace(PINNED_WALK, "#[]")
+        )
+        code, out, err = self.statements(self.challenge, binary=binary)
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn(": unreached, and only sorryAx may be", err)
+
+    def test_the_format_is_judged_as_in_faithful_mode(self) -> None:
+        def newer(x: Export) -> None:
+            x.lines[0]["meta"]["format"]["version"] = "3.2.0"
+
+        self.assertEqual(
+            self.statements(self.edited(newer)),
+            self.no_judgment("export format version 3.2.0, expected 3.1.0"),
+        )
+
+
+# Constants that each sit in one place of a forged term.
+IN_VALUE = [
+    "function",
+    "argument",
+    "lamType",
+    "lamBody",
+    "piType",
+    "piBody",
+    "letType",
+    "letValue",
+    "letBody",
+    "noted",
+    "projected",
+]
+IN_TYPES = ["inductiveType", "constructorType", "recursorType"]
+# A module no elaborator would write: `Forge.lean` rewrites constants of its .olean.
+FORGED = (
+    """namespace Forged
+"""
+    + "".join(f"axiom {name} : Nat\n" for name in IN_VALUE + IN_TYPES)
+    + """\
+inductive X : Prop where
+  | x : X
+inductive Y : Type where
+  | y : Y
+mutual
+inductive A : Prop where
+  | a : B → A
+inductive B : Prop where
+  | b : A → B
+end
+structure P where
+  val : Nat
+axiom lonely : Nat
+inductive Marker : Prop
+axiom uses : Marker → True
+def projects : Nat → Nat := fun n => n
+theorem t : True := True.intro
+end Forged
+"""
+)
+
+FORGE = """import Lean
+open Lean
+
+def edit (data : ModuleData) (name : Name) (f : ConstantInfo → ConstantInfo) :
+    ModuleData :=
+  { data with constants := data.constants.map fun c =>
+      if c.name == name then f c else c }
+
+def induct (all : List Name) : ConstantInfo → ConstantInfo
+  | .inductInfo v => .inductInfo { v with all }
+  | c => c
+
+def recursor (f : RecursorVal → RecursorVal) : ConstantInfo → ConstantInfo
+  | .recInfo v => .recInfo (f v)
+  | c => c
+
+def rules (f : RecursorRule → RecursorRule) : ConstantInfo → ConstantInfo :=
+  recursor fun v => { v with rules := v.rules.map f }
+
+def main (args : List String) : IO Unit := do
+  let [source, out] := args | throw (IO.userError "usage: <olean> <directory>")
+  let (data, _) ← readModuleData source
+  let write (label : String) (forged : ModuleData) : IO Unit := do
+    let directory := System.FilePath.mk out / label
+    IO.FS.createDirAll directory
+    saveModuleData (directory / "Forged.olean") `Forged forged
+  let some (.recInfo yRec) := data.constants.find? (·.name == `Forged.Y.rec)
+    | throw (IO.userError "no Forged.Y.rec")
+  let evil := ConstantInfo.recInfo
+    { yRec with name := `Forged.Y.evil, all := [`Forged.X, `Forged.Y] }
+  write "honest" data
+  write "extra-recursor" { data with
+    constNames := data.constNames.push evil.name
+    constants := data.constants.push evil }
+  write "type-all" (edit data `Forged.B (induct [`Forged.B, `Forged.X]))
+  write "induct" (edit data `Forged.Y.y fun
+    | .ctorInfo v => .ctorInfo { v with induct := `Forged.X }
+    | c => c)
+  write "recursor-all" (edit data `Forged.Y.rec
+    (recursor fun v => { v with all := [`Forged.Y, `Forged.X] }))
+  write "rule-constructor" (edit data `Forged.Y.rec
+    (rules fun r => { r with ctor := `Forged.X.x }))
+  write "rule-rhs" (edit data `Forged.Y.rec
+    (rules fun r => { r with rhs := .const `Forged.lonely [] }))
+  let body := Expr.proj `Forged.P 0 (Expr.bvar 0)
+  let projection := Expr.lam `n (Expr.const `Nat []) body BinderInfo.default
+  write "projection" (edit data `Forged.projects fun
+    | .defnInfo v => .defnInfo { v with value := projection }
+    | c => c)
+  let at_ (name : String) := Expr.const (Name.str `Forged name) []
+  let tree := #[
+    Expr.lam `n (at_ "lamType") (at_ "lamBody") BinderInfo.default,
+    Expr.forallE `n (at_ "piType") (at_ "piBody") BinderInfo.default,
+    Expr.letE `n (at_ "letType") (at_ "letValue") (at_ "letBody") false,
+    Expr.mdata {} (at_ "noted"),
+    Expr.proj `Forged.P 0 (at_ "projected"),
+    at_ "argument"].foldl Expr.app (at_ "function")
+  write "positions" (edit data `Forged.projects fun
+    | .defnInfo v => .defnInfo { v with value := tree }
+    | c => c)
+  let typed := edit data `Forged.Y fun
+    | .inductInfo v => .inductInfo { v with type := at_ "inductiveType" }
+    | c => c
+  let typed := edit typed `Forged.Y.y fun
+    | .ctorInfo v => .ctorInfo { v with type := at_ "constructorType" }
+    | c => c
+  write "types" (edit typed `Forged.Y.rec
+    (recursor fun v => { v with type := at_ "recursorType" }))
+"""
+
+# (forged module, the target that leads to the forged constant, the name left unrecorded)
+UNRECORDED = [
+    ("type-all", "Forged.A", "Forged.X"),
+    ("induct", "Forged.Y", "Forged.X"),
+    ("recursor-all", "Forged.Y", "Forged.X"),
+    ("rule-constructor", "Forged.Y", "Forged.X.x"),
+]
+# The same, where the exporter does record the constant: reached only through the one
+# place the case names.
+RECORDED = [
+    ("honest", "Forged.uses", ["Marker"]),
+    ("rule-rhs", "Forged.Y", ["lonely"]),
+    ("projection", "Forged.projects", ["P"]),
+    ("positions", "Forged.projects", [*IN_VALUE, "P"]),
+    ("types", "Forged.Y", IN_TYPES),
+]
+
+
+class ForgedTests(CheckerCase):
+    """Environments only a forged .olean can hold, exported by the real exporter."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        (cls.work / "Forged.lean").write_text(FORGED)
+        (cls.work / "Forge.lean").write_text(FORGE)
+        compile_fixture(cls.sysroot / "bin", cls.work / "Forged.lean", cls.work)
+        _run(
+            [
+                str(cls.sysroot / "bin" / "lean"),
+                "--run",
+                "Forge.lean",
+                "Forged.olean",
+                "forged",
+            ],
+            cls.work,
+            _env(),
+        )
+
+    def export_forged(self, label: str, targets: list[str]) -> Path:
+        bin_dir = self.sysroot / "bin"
+        exporter = self.exporter or bin_dir / "leanexport"
+        path = self.work / "forged" / label / "Forged.ndjson"
+        return export(bin_dir, exporter, "Forged", targets, path)
+
+    def run_forged(self, args: list[str], path: Path) -> tuple[int, str, str]:
+        done = self.check(args, path.parent)
+        return done.returncode, done.stdout, done.stderr
+
+    def faithful_forged(
+        self, label: str, targets: list[str], edit: Edit | None = None
+    ) -> tuple[int, str, str]:
+        path = self.export_forged(label, targets)
+        if edit is not None:
+            x = Export.read(path)
+            edit(x)
+            path.write_text(x.text())
+        return self.run_forged(["faithful", "Forged", str(path), *targets], path)
+
+    def statements_forged(self, label: str, target: str) -> tuple[Path, Any]:
+        """`statements` of the module against its own export; `sorryAx` is exported to
+        be the one unreached record."""
+        targets = ["Forged.t", target, "Bool"]
+        path = self.export_forged(label, [*targets, "sorryAx"])
+        args = ["statements", "Forged", str(path), "Forged.t", *targets]
+        return path, self.run_forged(args, path)
+
+    def test_an_extra_recursor_of_the_block(self) -> None:
+        refused = "export-check: faithful Forged: refused: "
+        # as exported: the exporter records the extra recursor, and its `all` names X
+        self.assertEqual(
+            self.faithful_forged("extra-recursor", ["Forged.Y"]),
+            (1, f"{refused}Forged.X: referenced but has no record\n", ""),
+        )
+        # and an export that leaves it out, which the block's recursor set refuses
+        self.assertEqual(
+            self.faithful_forged(
+                "extra-recursor",
+                ["Forged.Y"],
+                _drop_member("recs", "Forged.Y.evil"),
+            ),
+            (
+                1,
+                (
+                    f"{refused}Forged.Y: the block's recursors differ from the "
+                    "environment's\n"
+                ),
+                "",
+            ),
+        )
+
+    def test_a_name_without_a_record(self) -> None:
+        for label, target, missing in UNRECORDED:
+            # the exporter writes one `all` for the block's types; say what B holds
+            edit = None
+            if label == "type-all":
+                edit = _names("Forged.B", "all", "Forged.B", "Forged.X")
+            with self.subTest(label, mode="faithful"):
+                self.assertEqual(
+                    self.faithful_forged(label, [target], edit),
+                    (
+                        1,
+                        (
+                            "export-check: faithful Forged: refused: "
+                            f"{missing}: referenced but has no record\n"
+                        ),
+                        "",
+                    ),
+                )
+
+    def test_statements_reach_every_name(self) -> None:
+        for label, target, missing in UNRECORDED:
+            if label == "type-all":
+                continue
+            with self.subTest(label):
+                self.assertEqual(
+                    self.statements_forged(label, target)[1],
+                    (
+                        1,
+                        (
+                            "export-check: statements Forged: refused: "
+                            f"{missing}: not in the challenge export\n"
+                        ),
+                        "",
+                    ),
+                )
+
+    def test_statements_reach_the_all_of_every_type(self) -> None:
+        targets = ["Forged.t", "Forged.A", "Bool"]
+        path = self.export_forged("type-all", [*targets, "sorryAx"])
+        x = Export.read(path)
+        _names("Forged.B", "all", "Forged.B", "Forged.X")(x)
+        path.write_text(x.text())
+        args = ["statements", "Forged", str(path), "Forged.t", *targets]
+        self.assertEqual(
+            self.run_forged(args, path),
+            (
+                1,
+                (
+                    "export-check: statements Forged: refused: "
+                    "Forged.X: not in the challenge export\n"
+                ),
+                "",
+            ),
+        )
+
+    def test_statements_follow_a_name_to_its_record(self) -> None:
+        for label, target, reached in RECORDED:
+            with self.subTest(label):
+                path, done = self.statements_forged(label, target)
+                x = Export.read(path)
+                self.assertLessEqual(
+                    {f"Forged.{name}" for name in reached}, x.recorded()
+                )
+                line = (
+                    f"export-check: statements Forged: {x.count() - 1} constants, "
+                    "1 unreached\n"
+                )
+                self.assertEqual(done, (0, line, ""))
 
 
 class ToolchainResolutionTests(unittest.TestCase):

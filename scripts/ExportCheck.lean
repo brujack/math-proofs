@@ -6,6 +6,12 @@ Ties an export (the NDJSON the kernels judge) to the `.olean` files it was taken
 (audit check C19, docs/superpowers/specs/2026-12-23-export-faithfulness-design.md).
 
     ExportCheck faithful <module> <export> <target>...
+    ExportCheck statements <module> <challenge export> <theorem,...> <target>...
+
+`faithful` compares every record of an export with the module it was exported from.
+`statements` walks from the targets over a challenge export and compares what it reaches
+with the solution module: a pinned theorem by universe parameters and type, every other
+constant whole.
 
 It reads the export with its own JSON tokenizer and format reader. It deliberately uses
 neither `LeanExport`, `Export` nor `Lean.Json`: the exporter writes with those, and a
@@ -792,9 +798,11 @@ def recursorsByType (env : Environment) : NameMap (Array Name) :=
       r.all.foldl (fun m t => m.insert t (((m.find? t).getD #[]).push n)) m
     | _ => m
 
-/-- `faithful` mode; returns the number of constants compared. -/
-unsafe def faithful (module : Name) (file : String) (targets : List Name) :
-    ExceptT Fail IO Nat := do
+/-! ## `faithful` -/
+
+/-- Read the `meta` line, load the module, and run `act` on the records that follow. -/
+unsafe def withExport {α : Type} (module : Name) (file : String) (act : Lines → M α) :
+    ExceptT Fail IO α := do
   let handle ← IO.FS.Handle.mk file .read
   let (header, lines) ← Lines.next { handle }
   (checkMeta header).run' {}
@@ -802,11 +810,123 @@ unsafe def faithful (module : Name) (file : String) (targets : List Name) :
   -- `loadExts := false` runs no initializer of the audited modules; the private level
   -- holds theorem values
   let env ← importModules #[{ module }] {} (loadExts := false) (level := .private)
-  let run : M Nat := do
+  ((act lines).run' { env, recursors := recursorsByType env }).run' {}
+
+/-- `faithful` mode; returns the constants compared and the records unreached. -/
+unsafe def faithful (module : Name) (file : String) (targets : List Name) :
+    ExceptT Fail IO (Nat × Nat) :=
+  withExport module file fun lines => do
     forRecords lines compareRecord
     checkComplete targets
-    return (← get).compared
-  (run.run' { env, recursors := recursorsByType env }).run' {}
+    return ((← get).compared, 0)
+
+/-! ## `statements` -/
+
+def Record.entries : Record → Array Entry
+  | .single r => #[r]
+  | .block types ctors recs => types ++ ctors ++ recs
+
+/-- The challenge export's records, and the record that holds each name. -/
+structure Challenge where
+  records : Array Record := #[]
+  byName : NameMap Record := {}
+
+def Challenge.add (challenge : Challenge) (record : Record) : M Challenge := do
+  let mut byName := challenge.byName
+  for r in record.entries do
+    if byName.contains r.name then reject s!"{r.name}: recorded twice"
+    byName := byName.insert r.name record
+  return { records := challenge.records.push record, byName }
+
+/-- The constants named by `const` nodes and projections below an environment term.
+`seen` holds subterms already walked; environment terms live as long as the run. -/
+unsafe def walk (e : Expr) : StateM (Std.HashSet USize × Array Name) Unit := do
+  let address := ptrAddrUnsafe e
+  if (← get).1.contains address then return
+  modify fun (seen, names) => (seen.insert address, names)
+  match e with
+  | .const n _ => modify fun (seen, names) => (seen, names.push n)
+  | .app f a => walk f; walk a
+  | .lam _ t b _ => walk t; walk b
+  | .forallE _ t b _ => walk t; walk b
+  | .letE _ t v b _ => walk t; walk v; walk b
+  | .mdata _ inner => walk inner
+  | .proj typeName _ x =>
+    modify fun (seen, names) => (seen, names.push typeName)
+    walk x
+  | _ => return
+
+unsafe def namesIn (exprs : Array Expr) : Array Name :=
+  ((exprs.forM walk).run ({}, #[])).2.2
+
+/-- Every constant that a constant compared whole leads to. It is read from the
+environment, never from a comparison: a memo hit skips subterms. -/
+unsafe def reachedFrom (c : ConstantInfo) : Array Name :=
+  let value := (c.value? (allowOpaque := true)).toArray
+  match c with
+  | .inductInfo a => namesIn #[a.type] ++ a.all.toArray ++ a.ctors.toArray
+  | .ctorInfo a => (namesIn #[a.type]).push a.induct
+  | .recInfo a =>
+    namesIn (#[c.type] ++ a.rules.toArray.map (·.rhs)) ++ a.all.toArray
+      ++ a.rules.toArray.map (·.ctor)
+  | _ => namesIn (#[c.type] ++ value)
+
+/-- A pinned theorem: the challenge's proof is `sorry`, so only its statement counts. -/
+unsafe def compareStatement (r : Entry) : M ConstantInfo := do
+  let n := r.name
+  let .thmDecl .. := r.body | reject s!"{n}: not a theorem in the challenge"
+  let c ← lookup n
+  let .thmInfo _ := c | reject s!"{n}: not a theorem in the solution"
+  unless c.levelParams == r.levelParams do reject s!"{n}: universe parameters differ"
+  checkExpr n "type" c.type r.type
+  modify fun s => { s with declared := s.declared.insert n, compared := s.compared + 1 }
+  return c
+
+/-- Compare the record that declares `name`, a whole inductive block at once, and return
+what to visit next. -/
+unsafe def visit (challenge : Challenge) (pinned : NameSet) (name : Name) :
+    M (Array Name) := do
+  let some record := challenge.byName.find? name
+    | reject s!"{name}: not in the challenge export"
+  if pinned.contains name then
+    let .single r := record | reject s!"{name}: not a theorem in the challenge"
+    let c ← compareStatement r
+    return namesIn #[c.type]
+  compareRecord record
+  record.entries.foldlM (init := #[]) fun next r => do
+    return next ++ reachedFrom (← lookup r.name)
+
+/-- The records no walk reached must be `sorryAx` alone: it stands for the proofs the
+challenge omits. Anything else means the walk stopped early or the challenge has a shape
+this checker does not know. -/
+def unreachedCount (challenge : Challenge) : M Nat := do
+  let declared := (← get).declared
+  let unreached := (challenge.records.flatMap (·.entries)).filterMap fun r =>
+    if declared.contains r.name then none else some r.name
+  if let some other := unreached.find? (· != `sorryAx) then
+    throwThe Fail (.noJudgment s!"{other}: unreached, and only sorryAx may be")
+  unless unreached.size == 1 do
+    throwThe Fail (.noJudgment "sorryAx is not the one unreached record")
+  return unreached.size
+
+/-- `statements` mode; returns the constants compared and the records unreached. -/
+unsafe def statements (module : Name) (file : String) (pinned targets : List Name) :
+    ExceptT Fail IO (Nat × Nat) := do
+  if let some p := pinned.find? (!targets.contains ·) then
+    throw (.noJudgment s!"{p}: a pinned theorem that is not a target")
+  let pinnedSet : NameSet := pinned.foldl .insert {}
+  withExport module file fun lines => do
+    let collected ← IO.mkRef ({} : Challenge)
+    forRecords lines fun record => do collected.set (← (← collected.get).add record)
+    let challenge ← collected.get
+    let mut todo := targets.toArray
+    while !todo.isEmpty do
+      let name := todo.back!
+      todo := todo.pop
+      unless (← get).declared.contains name do
+        todo := todo ++ (← visit challenge pinnedSet name)
+    let unreached ← unreachedCount challenge
+    return ((← get).compared, unreached)
 
 /-- Print the judgment's line. Flushed here, inside `main`'s `try`, so that a line that
 cannot be written ends in exit 2 and not in a success nobody can read. -/
@@ -825,28 +945,42 @@ def printable (s : String) : String :=
       out ++ "\\u" ++ String.ofList (List.replicate (4 - hex.length) '0') ++ hex
     else out.push c
 
-def usage : String := "usage: ExportCheck faithful <module> <export> <target>..."
+def usage : String :=
+  "usage: ExportCheck faithful <module> <export> <target>...\n" ++
+  "       ExportCheck statements <module> <challenge export> <theorem,...> <target>..."
 
-end ExportCheck
-
-open ExportCheck in
-unsafe def main (args : List String) : IO UInt32 := do
-  let "faithful" :: moduleArg :: file :: target :: more := args
-    | IO.eprintln usage
-      return 2
-  let label := printable s!"export-check: faithful {moduleArg}"
+/-- Judge one command line. `pinned` is empty in `faithful` mode. -/
+unsafe def judge (mode moduleArg : String) (pinned targets : List String)
+    (act : Name → List Name → List Name → ExceptT Fail IO (Nat × Nat)) : IO UInt32 := do
+  let label := printable s!"export-check: {mode} {moduleArg}"
   try
-    let names := (target :: more).map String.toName
     let module := moduleArg.toName
-    if module.isAnonymous || names.any Name.isAnonymous then
+    let pinned := pinned.map String.toName
+    let targets := targets.map String.toName
+    if module.isAnonymous || (pinned ++ targets).any Name.isAnonymous then
       IO.eprintln s!"{label}: no judgment: not a name among the arguments"
       return 2
-    match ← (faithful module file names).run with
-    | .ok n => emit s!"{label}: {n} constants, 0 unreached" 0
+    match ← (act module pinned targets).run with
+    | .ok (n, u) => emit s!"{label}: {n} constants, {u} unreached" 0
     | .error (.refused reason) => emit s!"{label}: refused: {printable reason}" 1
     | .error (.noJudgment reason) =>
       IO.eprintln s!"{label}: no judgment: {printable reason}"
       return 2
   catch e =>
     IO.eprintln s!"{label}: no judgment: {printable e.toString}"
+    return 2
+
+end ExportCheck
+
+open ExportCheck in
+unsafe def main (args : List String) : IO UInt32 := do
+  match args with
+  | "faithful" :: moduleArg :: file :: target :: more =>
+    judge "faithful" moduleArg [] (target :: more) fun module _ targets =>
+      faithful module file targets
+  | "statements" :: moduleArg :: file :: pinned :: target :: more =>
+    judge "statements" moduleArg (pinned.splitOn ",") (target :: more)
+      fun module pinned targets => statements module file pinned targets
+  | _ =>
+    IO.eprintln usage
     return 2

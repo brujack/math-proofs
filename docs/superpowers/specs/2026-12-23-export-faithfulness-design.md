@@ -190,3 +190,8 @@ Report: [round1.md](2026-12-23-export-faithfulness-design.external-review/round1
 | F1.6 | Rebutted | The review procedure asks the operator for dispositions after this round, and the author may not write them | unjudged | rebuttal accepted (2026-12-23) |
 
 Stopped: reviewer recommended stopping in round 1
+
+## Amendments
+
+- finding R16 (2026-12-23, reviewer A): DIFFERS — OtherToolchainTests (tests/test_export_check.py:1874) reruns only the CheckerCase subclasses of that file, so R8's planted glibc-named library case (C19LaunchTests in tests/test_audit_external.py) runs under the root toolchain only; the compile, exporter choice, `covered` line and skip messages match.
+- R16 reviewed: fixed by "test(audit): plant the library under every audited toolchain"; the planted-library cases now run on v4.34.1, the only audited toolchain other than the root one, and a test fails if an audited toolchain has no launch class

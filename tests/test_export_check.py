@@ -12,13 +12,18 @@ one that is not installed or has no exporter, `CI` or not.
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import dataclasses
+import importlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -27,12 +32,15 @@ from typing import Any, ClassVar
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+audit_external = importlib.import_module("audit_external")
+
 SOURCE = REPO_ROOT / "scripts" / "ExportCheck.lean"
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "export-probes"
+TOOLS_JSON = REPO_ROOT / "audits" / "tools.json"
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 ROOT_TOOLCHAIN = (REPO_ROOT / "lean-toolchain").read_text().strip()
-# The first release that ships `leanexport`; below it the audit tool builds its own.
-CORE_EXPORTER_FROM = (4, 35)
 
 # The theorems of Probe.lean the exports are asked for. `addZeroRight` is left out on
 # purpose: it is the unused sibling of a mutual theorem pair.
@@ -110,23 +118,23 @@ def _audited_tools(toolchain: str, family: str, cache_root: Path) -> tuple[Path,
     bin_dir = _toolchain_bin(toolchain)
     if bin_dir is None:
         raise unittest.SkipTest(f"{toolchain}: toolchain not installed; {install}")
-    release = tuple(int(part) for part in toolchain.rsplit(":v", 1)[1].split(".")[:2])
-    if release >= CORE_EXPORTER_FROM:
+    # decided first: `load_tools` raises for a toolchain without a pin
+    if audit_external._core_exporter(toolchain):
         if not (bin_dir / "leanexport").exists():
             raise unittest.SkipTest(
                 f"{toolchain}: exporter missing, no bin/leanexport; {install}"
             )
         return bin_dir, bin_dir / "leanexport"
-    # `bin_dir` sits in the directory elan names after the toolchain
-    tools = cache_root / "audit-tools" / bin_dir.parent.name
-    found = sorted(tools.glob("lean4export-*/.lake/build/bin/lean4export"))
-    if len(found) == 1:
-        return bin_dir, found[0]
-    build = f"run `make audit FAMILY={family}`"
-    what = f"no lean4export-* build under {tools}"
-    if found:
-        what = f"{len(found)} lean4export-* builds under {tools} and no way to choose"
-    raise unittest.SkipTest(f"{toolchain}: exporter missing, {what}; {build}")
+    pin = audit_external.load_tools(TOOLS_JSON, toolchain).lean4export
+    directory = audit_external.tool_dir(cache_root, toolchain, "lean4export", pin)
+    binary = directory / ".lake" / "build" / "bin" / "lean4export"
+    # the audit's own test before it reuses a build
+    if not audit_external._stamp_matches(directory, binary):
+        raise unittest.SkipTest(
+            f"{toolchain}: exporter missing, no stamped build of the pinned "
+            f"lean4export in {directory}; run `make audit FAMILY={family}`"
+        )
+    return bin_dir, binary
 
 
 def _env(**extra: str) -> dict[str, str]:
@@ -441,6 +449,8 @@ class CheckerCase(unittest.TestCase):
     targets: ClassVar[list[str]]
     solution: ClassVar[Path]
     challenge: ClassVar[Path]
+    # Set by `doClassCleanups`; the type stubs leave it out.
+    tearDown_exceptions: ClassVar[list[Any]]
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1869,14 +1879,19 @@ class OtherToolchainTests(unittest.TestCase):
         for toolchain, family in toolchains.items():
             with self.subTest(toolchain):
                 _, exporter = _audited_tools(toolchain, family, cache_root)
+                problems: list[str] = []
                 for base in CHECKER_CLASSES:
-                    self.run_cases(base, toolchain, exporter)
+                    problems += self.run_cases(base, toolchain, exporter)
+                if problems:
+                    self.fail("\n\n".join(problems))
                 print(f"covered {toolchain}", file=sys.stderr)
 
     def run_cases(
         self, base: type[CheckerCase], toolchain: str, exporter: Path
-    ) -> None:
-        """Run `base`'s cases on `toolchain`. The class is made here, so that discovery
+    ) -> list[str]:
+        """Run `base`'s cases on `toolchain` and return what went wrong.
+
+        The class is made here, so that discovery
         does not find it and run it a second time; and it is run by hand, because a
         nested suite would run this module's cleanups under the outer one."""
         overrides = {
@@ -1888,17 +1903,28 @@ class OtherToolchainTests(unittest.TestCase):
         case = type(f"{base.__name__}[{toolchain}]", (base,), overrides)
         names = unittest.TestLoader().getTestCaseNames(case)
         result = unittest.TestResult()
-        case.setUpClass()
+        # `tearDownClass` is not called, because no class here defines one
         try:
+            case.setUpClass()
             for name in names:
                 case(name).run(result)
         finally:
             case.doClassCleanups()
-        failed = result.errors + result.failures
-        self.assertEqual([f"{test}: {trace}" for test, trace in failed], [])
-        self.assertEqual(result.skipped, [])
-        self.assertEqual(result.testsRun, len(names))
-        self.assertGreater(result.testsRun, 0)
+        problems = [
+            f"{case.__name__}: class cleanup: "
+            + "".join(traceback.format_exception(*error))
+            for error in case.tearDown_exceptions
+        ]
+        if not names:
+            problems.append(f"{case.__name__}: no test cases")
+        problems += [f"{test}: skipped: {reason}" for test, reason in result.skipped]
+        if not result.wasSuccessful():
+            failed = result.errors + result.failures
+            problems += [f"{test}: {trace}" for test, trace in failed]
+            problems += [
+                f"{test}: unexpected success" for test in result.unexpectedSuccesses
+            ]
+        return problems
 
 
 class ToolchainResolutionTests(unittest.TestCase):
@@ -1953,12 +1979,29 @@ class AuditedToolchainTests(unittest.TestCase):
         (bin_dir / "lean").touch()
         return bin_dir
 
-    def exporter(self, commit: str) -> Path:
-        tools = self.cache / "audit-tools" / "leanprover--lean4---v4.34.1"
-        path = tools / f"lean4export-{commit}-none/.lake/build/bin/lean4export"
+    def pinned_dir(self, commit: str | None = None) -> Path:
+        """Where the audit tool builds the pinned lean4export, or `commit`'s."""
+        pin = audit_external.load_tools(TOOLS_JSON, OLD).lean4export
+        assert pin is not None
+        if commit is not None:
+            pin = dataclasses.replace(pin, commit=commit)
+        return audit_external.tool_dir(self.cache, OLD, "lean4export", pin)
+
+    def build(self, commit: str | None = None, stamped: bool = True) -> Path:
+        directory = self.pinned_dir(commit)
+        path = directory / ".lake" / "build" / "bin" / "lean4export"
         path.parent.mkdir(parents=True)
-        path.touch()
+        path.write_text("built")
+        if stamped:
+            stamp = audit_external.file_sha256(path) + "\n"
+            (directory / audit_external.STAMP).write_text(stamp)
         return path
+
+    def missing_build(self) -> str:
+        return (
+            f"{OLD}: exporter missing, no stamped build of the pinned lean4export in "
+            f"{self.pinned_dir()}; run `make audit FAMILY=beal`"
+        )
 
     def skipped(self, toolchain: str) -> str:
         with self.assertRaises(unittest.SkipTest) as caught:
@@ -1980,28 +2023,23 @@ class AuditedToolchainTests(unittest.TestCase):
 
     def test_a_missing_exporter(self) -> None:
         self.installed(OLD)
-        self.assertEqual(
-            self.skipped(OLD),
-            f"{OLD}: exporter missing, no lean4export-* build under "
-            f"{self.cache}/audit-tools/leanprover--lean4---v4.34.1; "
-            "run `make audit FAMILY=beal`",
-        )
+        self.assertEqual(self.skipped(OLD), self.missing_build())
 
-    def test_two_exporters_are_a_missing_exporter(self) -> None:
-        self.installed(OLD)
-        self.exporter("a" * 40)
-        self.exporter("b" * 40)
-        self.assertEqual(
-            self.skipped(OLD),
-            f"{OLD}: exporter missing, 2 lean4export-* builds under "
-            f"{self.cache}/audit-tools/leanprover--lean4---v4.34.1 and no way to "
-            "choose; run `make audit FAMILY=beal`",
-        )
-
-    def test_the_audit_tools_exporter_below_v4_35_0(self) -> None:
+    def test_another_commits_build_is_ignored(self) -> None:
         bin_dir = self.installed(OLD)
-        exporter = self.exporter("a" * 40)
-        self.assertEqual(_audited_tools(OLD, "beal", self.cache), (bin_dir, exporter))
+        self.build("a" * 40)
+        self.assertEqual(self.skipped(OLD), self.missing_build())
+        pinned = self.build()
+        self.assertEqual(_audited_tools(OLD, "beal", self.cache), (bin_dir, pinned))
+
+    def test_an_unstamped_or_altered_exporter_is_missing(self) -> None:
+        self.installed(OLD)
+        path = self.build(stamped=False)
+        self.assertEqual(self.skipped(OLD), self.missing_build())
+        stamp = self.pinned_dir() / audit_external.STAMP
+        stamp.write_text(audit_external.file_sha256(path) + "\n")
+        path.write_text("altered")
+        self.assertEqual(self.skipped(OLD), self.missing_build())
 
     def test_the_toolchains_exporter_from_v4_35_0(self) -> None:
         bin_dir = self.installed(NEW)
@@ -2015,18 +2053,17 @@ class AuditedToolchainTests(unittest.TestCase):
             _audited_tools(NEW, "beal", self.cache), (bin_dir, bin_dir / "leanexport")
         )
 
-    def test_a_failing_case_fails_the_driver(self) -> None:
-        class Broken(CheckerCase):
-            @classmethod
-            def setUpClass(cls) -> None:
-                pass
-
-            def test_broken(self) -> None:
-                self.fail("broken on purpose")
-
-        driver = OtherToolchainTests("test_every_checker_case")
-        with self.assertRaisesRegex(AssertionError, "broken on purpose"):
-            driver.run_cases(Broken, OLD, self.cache)
+    def test_no_checker_class_is_left_out(self) -> None:
+        loader = unittest.TestLoader()
+        in_module = {
+            value
+            for value in globals().values()
+            if isinstance(value, type)
+            and issubclass(value, CheckerCase)
+            and loader.getTestCaseNames(value)
+        }
+        self.assertTrue(CHECKER_CLASSES)
+        self.assertEqual(set(CHECKER_CLASSES), in_module)
 
     def test_the_cases_skip_in_ci_too(self) -> None:
         result = unittest.TestResult()
@@ -2039,6 +2076,109 @@ class AuditedToolchainTests(unittest.TestCase):
                 for t in _audited_toolchains()
             ],
         )
+
+
+class Stub(CheckerCase):
+    """A checker class that builds nothing. No tests of its own."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        pass
+
+
+class DriverGuardTests(unittest.TestCase):
+    """What stops the driver from printing `covered`. Needs no toolchain."""
+
+    def drive(self, stub: type[Stub]) -> tuple[str, str]:
+        """Run the driver over `stub` alone; what it reports, and what it prints."""
+        stand_ins = {
+            "CHECKER_CLASSES": (stub,),
+            "_audited_toolchains": lambda: {OLD: "beal"},
+            "_audited_tools": lambda *_: (Path("bin"), Path("exporter")),
+        }
+        result = unittest.TestResult()
+        printed = io.StringIO()
+        with (
+            mock.patch.dict(globals(), stand_ins),
+            contextlib.redirect_stderr(printed),
+        ):
+            OtherToolchainTests("test_every_checker_case").run(result)
+        self.assertEqual(result.skipped, [])
+        reported = "".join(trace for _, trace in result.errors + result.failures)
+        return reported, printed.getvalue()
+
+    def assert_fails(self, stub: type[Stub], *reasons: str) -> None:
+        reported, printed = self.drive(stub)
+        for reason in reasons:
+            self.assertIn(reason, reported)
+        self.assertNotIn("covered", printed)
+
+    def test_passing_cases_are_covered(self) -> None:
+        class Passing(Stub):
+            def test_passes(self) -> None:
+                pass
+
+        self.assertEqual(self.drive(Passing), ("", f"covered {OLD}\n"))
+
+    def test_every_failing_case_is_reported(self) -> None:
+        class Failing(Stub):
+            def test_one(self) -> None:
+                self.fail("first " + "x" * 2000 + " end of first")
+
+            def test_two(self) -> None:
+                raise RuntimeError("second")
+
+        self.assert_fails(Failing, "end of first", "second")
+
+    def test_an_erroring_set_up_still_cleans_up(self) -> None:
+        cleaned: list[bool] = []
+
+        class BrokenSetUp(Stub):
+            @classmethod
+            def setUpClass(cls) -> None:
+                cls.addClassCleanup(cleaned.append, True)
+                raise RuntimeError("no build")
+
+            def test_passes(self) -> None:
+                pass
+
+        self.assert_fails(BrokenSetUp, "no build")
+        self.assertEqual(cleaned, [True])
+
+    def test_an_erroring_cleanup(self) -> None:
+        def broken() -> None:
+            raise RuntimeError("cleanup broke")
+
+        class BrokenCleanup(Stub):
+            @classmethod
+            def setUpClass(cls) -> None:
+                cls.addClassCleanup(broken)
+
+            def test_passes(self) -> None:
+                pass
+
+        self.assert_fails(BrokenCleanup, "cleanup broke")
+
+    def test_no_cases(self) -> None:
+        class Empty(Stub):
+            pass
+
+        self.assert_fails(Empty, "no test cases")
+
+    def test_a_skipped_case(self) -> None:
+        class Skipping(Stub):
+            def test_skips(self) -> None:
+                self.skipTest("not here")
+
+        self.assert_fails(Skipping, "skipped: not here")
+
+    def test_an_unexpected_success(self) -> None:
+        class Surprising(Stub):
+            @unittest.expectedFailure
+            def test_passes(self) -> None:
+                pass
+
+        self.assert_fails(Surprising, "unexpected success")
 
 
 if __name__ == "__main__":

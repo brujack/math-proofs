@@ -1711,11 +1711,16 @@ def _tool_pin(ctx: Ctx, name: str) -> Tool:
     return tool
 
 
-def _tool_dir(ctx: Ctx, name: str, tool: Tool) -> Path:
-    toolchain = _toolchain(ctx.cfg).replace("/", "--").replace(":", "---")
+def tool_dir(cache_root: Path, toolchain: str, name: str, tool: Tool) -> Path:
+    """Where the pinned `tool` of `toolchain` is built under `cache_root`."""
+    elan_name = toolchain.replace("/", "--").replace(":", "---")
     patch = tool.patch_sha256[:12] if tool.patch_sha256 else "none"
     key = f"{name}-{tool.commit}-{patch}"
-    return ctx.cache_root / "audit-tools" / toolchain / key
+    return cache_root / "audit-tools" / elan_name / key
+
+
+def _tool_dir(ctx: Ctx, name: str, tool: Tool) -> Path:
+    return tool_dir(ctx.cache_root, _toolchain(ctx.cfg), name, tool)
 
 
 def _verified_patch(ctx: Ctx, tool: Tool) -> bytes | None:

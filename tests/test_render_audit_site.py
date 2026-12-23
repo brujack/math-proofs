@@ -45,6 +45,7 @@ INPUTS = {
     "scripts/audit_sources.py": "9" * 40,
     "scripts/audit_toolchain.py": "8" * 40,
     "scripts/audit_mathlib.py": "7" * 40,
+    "scripts/ExportCheck.lean": "6" * 40,
     CONFIG_REL: "b" * 40,
     "audits/tools.json": "c" * 40,
     "audits/beal-385/Sanity.lean": "d" * 40,
@@ -600,6 +601,7 @@ class RecordedInputsTests(unittest.TestCase):
             "scripts/audit_sources.py",
             "scripts/audit_toolchain.py",
             "scripts/audit_mathlib.py",
+            "scripts/ExportCheck.lean",
         ):
             with self.subTest(gone=gone):
                 inputs = {k: v for k, v in INPUTS.items() if k != gone}
@@ -627,6 +629,7 @@ class RecordedInputsTests(unittest.TestCase):
                 "scripts/audit_sources.py",
                 "scripts/audit_toolchain.py",
                 "scripts/audit_mathlib.py",
+                "scripts/ExportCheck.lean",
                 CONFIG_REL,
                 "audits/tools.json",
                 "audits/beal-385/Sanity.lean",
@@ -4815,3 +4818,142 @@ class C18SentenceTests(unittest.TestCase):
 
 
 NO_C18_PAGE_SHA256 = "a38b0b369fba87c462e4decf7b81e11f25e2fd79f26b227c9d973f32ab9d2ad9"
+
+
+C19_CLAIMS = (
+    "Every constant in the exports was compared with the <code>.olean</code> files by "
+    "a reader independent of the exporter (C19). The challenge's statements were also "
+    "compared with the solution's <code>.olean</code> files without "
+    "<code>lake comparator</code>."
+)
+C19_LIMITS = (
+    "Lean's <code>.olean</code> loader, compiler and runtime are shared by the checks. "
+    "C19 does not compare binder names or binder kinds. It compares what Lean's kernel "
+    "sees. The body of a recursive <code>partial</code> definition and attributes are "
+    "not part of that, and a structure field's default value counts only where the "
+    "statement uses it."
+)
+
+
+def c19_counts(*names: str) -> dict[str, Any]:
+    return {
+        f"{name}_{kind}_{key}": value
+        for name in names or ("Beal", "Flt")
+        for kind, n, u in (
+            ("challenge", 688, 0),
+            ("solution", 4379, 0),
+            ("statements", 687, 1),
+        )
+        for key, value in (("n", n), ("u", u))
+    }
+
+
+def c19_check(counts: object, status: str = "pass") -> dict[str, Any]:
+    return check("C19", status, name="export faithfulness", counts=counts)
+
+
+def c19_page(*checks: dict[str, Any], audit: Any = NOTE_AUDIT) -> str:
+    doc = note_doc()
+    doc["checks"] += checks
+    return html.unescape(note_page(doc, audit=audit))
+
+
+class C19PageTests(unittest.TestCase):
+    """R13: what a passing C19 puts on the page; R12: when the page requires its input."""
+
+    def assert_nothing(self, page: str) -> None:
+        for text in (
+            "compared with the <code>.olean</code>",
+            "without <code>lake comparator</code>",
+            "binder names",
+        ):
+            self.assertNotIn(text, page)
+
+    def test_a_passing_c19_states_the_claims_and_their_limits(self) -> None:
+        page = c19_page(c19_check(c19_counts()))
+        self.assertIn(f"<p>{C19_CLAIMS}</p>\n<p>{C19_LIMITS}</p>\n", page)
+        trust = page.split("<h2>Trust base and limits</h2>")[1]
+        self.assertIn(C19_CLAIMS, trust)
+
+    def test_nothing_recorded_is_printed(self) -> None:
+        counts = {**c19_counts(), "Secret.name_n": 5}
+        found = c19_check(counts)
+        found.update(detail="Audited.detail", reason="Audited.reason")
+        plain = c19_page(c19_check(c19_counts()))
+        block = f"<p>{C19_CLAIMS}</p>\n<p>{C19_LIMITS}</p>\n"
+        self.assertIn(block, plain)
+        page = c19_page(found)
+        self.assertEqual(page, plain)
+
+    def test_a_missing_failed_or_errored_c19_states_nothing(self) -> None:
+        self.assert_nothing(c19_page())
+        for status in ("fail", "error", "skipped"):
+            with self.subTest(status=status):
+                self.assert_nothing(c19_page(c19_check(c19_counts(), status)))
+
+    def test_every_missing_count_states_nothing(self) -> None:
+        for key in c19_counts():
+            with self.subTest(key=key):
+                counts = c19_counts()
+                del counts[key]
+                self.assert_nothing(c19_page(c19_check(counts)))
+
+    def test_a_bad_count_states_nothing(self) -> None:
+        bad: list[tuple[str, object]] = [
+            ("Flt_challenge_n", 0),
+            ("Flt_challenge_n", -1),
+            ("Flt_solution_n", True),
+            ("Flt_statements_n", "7"),
+            ("Flt_solution_n", 7.0),
+            ("Flt_challenge_u", 1),
+            ("Flt_challenge_u", False),
+            ("Flt_solution_u", 1),
+            ("Flt_statements_u", 0),
+            ("Flt_statements_u", True),
+        ]
+        for key, value in bad:
+            with self.subTest(key=key, value=value):
+                counts = {**c19_counts(), key: value}
+                self.assert_nothing(c19_page(c19_check(counts)))
+
+    def test_counts_that_are_not_an_object_state_nothing(self) -> None:
+        for counts in (None, [], "7"):
+            with self.subTest(counts=counts):
+                self.assert_nothing(c19_page(c19_check(counts)))
+
+    def test_an_audit_without_named_comparators_states_nothing(self) -> None:
+        doc = note_doc()
+        doc["checks"].append(c19_check(c19_counts()))
+        for comparators in (None, [], [{}], [{"name": 7}], ["Beal"]):
+            with self.subTest(comparators=comparators):
+                audit = {**NOTE_AUDIT, "comparators": comparators}
+                self.assertEqual(site._c19_sentences(doc, audit), ())
+
+    def test_a_run_that_did_not_record_the_checker_states_nothing(self) -> None:
+        checker = "scripts/ExportCheck.lean"
+        doc = note_doc()
+        doc["checks"].append(c19_check(c19_counts()))
+        del doc["inputs"][checker]
+        reader = note_reader()
+        assert reader.records is not None
+        del reader.records[results_rel()].blobs[checker]
+        page = html.unescape(render_one(doc, reader=reader)[1])
+        self.assertIn("Trust base and limits", page)
+        self.assert_nothing(page)
+
+    def test_a_redacted_result_still_states_it(self) -> None:
+        redacted = load_audit_external()._redact_check(c19_check(c19_counts()))
+        self.assertIn(C19_CLAIMS, c19_page(redacted))
+
+    def test_the_checker_is_required_only_where_the_commit_holds_it(self) -> None:
+        checker = "scripts/ExportCheck.lean"
+        for blobs, wanted in (
+            (dict(INPUTS), True),
+            ({k: v for k, v in INPUTS.items() if k != checker}, False),
+        ):
+            with self.subTest(wanted=wanted):
+                found = site._required_inputs(
+                    {"toolchain": TOOLCHAIN}, FAMILY, FakeReader(blobs)
+                )
+                assert found is not None
+                self.assertEqual(checker in found, wanted)

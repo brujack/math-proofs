@@ -29,6 +29,7 @@
     "test_check_proofs.py",
     "test_ci_shards.py",
     "test_claude_md_budget.py",
+    "test_export_check.py",
     "test_fidelity.py",
     "test_forbidden_tokens.py",
     "test_lean_pool.py",

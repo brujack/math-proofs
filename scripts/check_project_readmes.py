@@ -269,9 +269,13 @@ RESERVED_LIBS = frozenset({"Init", "Std", "Lean", "Lake", "Mathlib"})
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 MATHLIB_REV_RE = re.compile(r"[0-9a-f]{40}")
 # Not part of a library, so never compiled by `lake build` of one; exempt from the
-# orphan rule: the fixtures hold deliberate probes and CheckProofs.lean is the gate's own.
+# orphan rule: the fixtures hold deliberate probes, CheckProofs.lean is the gate's own and
+# ExportCheck.lean is the external audit's export checker, compiled by `make audit`.
+# Exact paths, so any other new .lean file under scripts/ is still refused.
 ORPHAN_EXEMPT_PREFIX = "tests/fixtures/"
-ORPHAN_EXEMPT_FILES = frozenset({"scripts/CheckProofs.lean"})
+ORPHAN_EXEMPT_FILES = frozenset(
+    {"scripts/CheckProofs.lean", "scripts/ExportCheck.lean"}
+)
 # An external audit's sanity file is checked by `make audit` (C4), never by a library
 # build. Exactly one directory level between `audits/` and the file.
 ORPHAN_EXEMPT_GLOB = "audits/*/Sanity.lean"

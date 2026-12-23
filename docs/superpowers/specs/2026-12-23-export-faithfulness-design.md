@@ -190,3 +190,39 @@ Report: [round1.md](2026-12-23-export-faithfulness-design.external-review/round1
 | F1.6 | Rebutted | The review procedure asks the operator for dispositions after this round, and the author may not write them | unjudged | rebuttal accepted (2026-12-23) |
 
 Stopped: reviewer recommended stopping in round 1
+
+## Amendments
+
+- finding R16 (2026-12-23, reviewer A): DIFFERS — OtherToolchainTests (tests/test_export_check.py:1874) reruns only the CheckerCase subclasses of that file, so R8's planted glibc-named library case (C19LaunchTests in tests/test_audit_external.py) runs under the root toolchain only; the compile, exporter choice, `covered` line and skip messages match.
+- R16 reviewed: fixed by "test(audit): plant the library under every audited toolchain"; the planted-library cases now run on v4.34.1, the only audited toolchain other than the root one, and a test fails if an audited toolchain has no launch class
+- finding R2 (2026-12-23, reviewer A): DIFFERS — Every listed field and the kind are compared and refused by name in compareEntry (scripts/ExportCheck.lean:686), but a safety, reducibility hint or quotient kind whose text is outside the reader's known values (e.g. safety `total`) ends in exit 2 `line N: unknown safety total` (lines 456-467, 492; pinned by test_unknown_values, tests/test_export_check.py:1255) instead of a refusal naming the constant, and R4's exit-2 list covers only unknown record kinds, node kinds and keys, not values.
+- R2 reviewed: an unknown value is no judgment under R4 as amended below; R2 governs values the reader knows
+- R4 -> The reader refuses a missing or duplicate key, a name, level or expression index that is out of order or undefined, invalid JSON, and trailing bytes on a line. A first line that is not a `meta` record of format version `3.1.0`, a second `meta` record, and an unknown record kind, node kind, key, or safety, reducibility hint, quotient kind or binder kind value are no judgment: exit 2 naming what was found. — operator, 2026-12-23: "yes"; an unknown value most likely means a newer export format, which must not read as a failed proof, and neither outcome can be a pass
+
+## Spec alignment (2026-12-23)
+
+- spec: docs/superpowers/specs/2026-12-23-export-faithfulness-design.md
+- anchor: dc1bfbc3f97458c71ac6922667b55e5d3cfc9e00
+- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16
+- out of scope: none
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+| R2 | A | DIFFERS | Every listed field and the kind are compared and refused by name in compareEntry (scripts/ExportCheck.lean:686), but a safety, reducibility hint or quotient kind whose text is outside the reader's known values (e.g. safety `total`) ends in exit 2 `line N: unknown safety total` (lines 456-467, 492; pinned by test_unknown_values, tests/test_export_check.py:1255) instead of a refusal naming the constant, and R4's exit-2 list covers only unknown record kinds, node kinds and keys, not values. | - R2 reviewed: an unknown value is no judgment under R4 as amended below; R2 governs values the reader knows |
+
+### Reviewed
+
+- R16 reviewed: fixed by "test(audit): plant the library under every audited toolchain"; the planted-library cases now run on v4.34.1, the only audited toolchain other than the root one, and a test fails if an audited toolchain has no launch class
+- R2 reviewed: an unknown value is no judgment under R4 as amended below; R2 governs values the reader knows
+
+### Verifications
+
+- V1: no evidence recorded
+- V2: no evidence recorded
+- V3: 2026-12-23, copy of beal-385/20261222T223834Z: with the type of BealConjecture.beal_conjecture replaced in both exports, faithful (challenge and solution) and statements each refused naming it
+- V4: 2026-12-23: verdict tests pass; on a copy of euclid/20261222T230644Z with both exports altered alike, C12 passed and C19 failed naming Euclid.infinite_primes_mathlib_form
+- V5: no evidence recorded
+- V6: 2026-12-23, claude: OtherToolchainTests printed covered leanprover/lean4:v4.34.1
+- V7: 2026-12-23, Beal comparator on claude: 6,776 solution and 10,745 challenge modules resolve to the same paths under C19's launch and C9's; Euclid and FermatLastTheorem not compared

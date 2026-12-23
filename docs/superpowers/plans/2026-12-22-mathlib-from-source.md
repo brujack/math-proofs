@@ -2,6 +2,8 @@
 
 spec: docs/superpowers/specs/2026-12-22-mathlib-from-source-design.md
 
+> **Status: DONE** (#40): V1 to V7 pass; V3 C18 passes on both machines for Euclid (63,945 files, source Lean) and Beal (62,410 files, release Lean).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `make audit-mathlib` builds a Mathlib rev from source and pins a manifest of the bytes the downloaded cache must have; audit check C18 holds every run's `pristine/` Mathlib build files to that manifest.

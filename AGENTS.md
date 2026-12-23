@@ -32,7 +32,7 @@ scripts/templates/     project.yml, the per-project workflow template
 .github/required-status-checks  the required contexts, one per line; mirrors branch protection, read by ci-gate.sh
 tests/                 tests of the tooling; tests/fixtures/lean-probe/ and tests/fixtures/integrity-probes/ (the check-proofs probe project) and tests/fixtures/fidelity-probes/ (the core-only fidelity probe project), tests/fixtures/worker-probes/ and tests/fixtures/worker-fixture/ (the worker's core-only projects) are the only Lean source outside a project and scripts/CheckProofs.lean;
                        tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable and usable CPUs (a test refuses any other sizing); tests/ci_shards.json assigns each test file to a CI shard; tests/worker_support.py holds the fixtures shared by test_worker_{pipeline,faults,service}.py
-tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats), run by make test-hooks
+tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats, pre_push_gates.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
 tests/helpers/         shared bats helpers, and gitleaks-fake (byte copy of ai-config's test double; the hook tests' scanner)
 docs/adr/              repo decisions
@@ -50,7 +50,7 @@ make install-hooks   # install pre-commit, pre-push and commit-msg hooks (once p
 make lint            # lint-shell (shellcheck), lint-python (ruff) and lint-workflows (actionlint)
 make lint-python     # ruff check and format --check; refuses a ruff that is not the pin
 make lint-workflows  # actionlint over the tracked workflow files
-make test-hooks      # bats over tests/scripts (the ci-gate and actionlint-install tests), GIT_* stripped
+make test-hooks      # bats over tests/scripts (the ci-gate, actionlint-install and pre-push gates tests), GIT_* stripped
 make test-python     # unittest discover over tests/, GIT_* stripped [PY_SHARD=<name>: one shard of PY_SHARDS=tests/ci_shards.json]
 make build           # lake exe cache get (when the manifest has mathlib), then lake build --wfail [LIB=<Lib>]
 make fidelity        # the statement-fidelity gate: each project proves exactly its reviewed challenge, via lake comparator in bwrap [LIB=<Lib>]
@@ -104,7 +104,7 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 
 1. A push to `master` or `main` is judged by ai-config's push-content gate, fetched from GitHub.
 2. gitleaks 8.30.1 (with git 2.36 or later) scans the commits and messages being pushed, on every push that adds any, docs included, with no network call. It uses `.gitleaks.toml` from `origin/HEAD`, or the default rules (with a note) when there is none. A missing or other-version gitleaks blocks the push.
-3. The push gates (ai-config ADR-0099) then run from ai-config's GitHub `master` as it is at push time. They are skipped only for a deletion, or for an update of a branch already on `origin` whose every commit since its merge-base with `origin/HEAD` changes docs alone; a new branch never skips them.
+3. The push gates (ai-config ADR-0099) then run from ai-config's GitHub `master` as it is at push time. They are skipped, with no fetch, only when the push goes to `origin`, whose one fetch URL and one push URL both equal the URL being pushed to, and every ref is a deletion or a docs-only branch. A docs-only branch has `refs/remotes/origin/<branch>` equal to the sha being replaced (so a new branch never qualifies), `origin/HEAD` exists, and between its merge-base with `origin/HEAD` and the pushed tip there is no merge commit and every commit changes only inert paths. Inert goes by file name: `*.md`, `*.txt`, `*.rst` and `*.mdc` anywhere, and `renovate.json`, `.gitleaks.toml`, `.editorconfig`, `.gitignore` and `LICENSE` at the root only; `docs/x.py` does not count, nor does a listed path that is a symlink or starts with `#!`.
 
 Both fetches use the `gh` token. Offline, unauthenticated or otherwise unable to fetch, a push that needs 1 or 3 is refused; only a push that skips 3 and is not to `master` or `main` goes through offline. Rerun `make install-hooks` from the main checkout after a hook change: it copies the hook.
 

@@ -9,8 +9,13 @@
 #   2. secret scan (ai-config ADR-0104): gitleaks 8.30.1 (git 2.36 or later) over the
 #      commits and messages being pushed, on every push that adds any, with no network call.
 #   3. push gates (ai-config ADR-0099): code fetched from ai-config's GitHub master at push
-#      time. Skipped, with no fetch, only for deletions and for updates of a branch already
-#      on origin whose every commit since its merge-base with origin/HEAD is docs-only.
+#      time. Skipped, with no fetch, only when the push goes to origin (its one fetch URL
+#      and one push URL both equal the URL argument) and every ref is a deletion or a
+#      docs-only branch: refs/remotes/origin/<branch> equals the sha replaced (never a new
+#      branch), origin/HEAD exists, and from the merge-base with origin/HEAD there is no
+#      merge commit and every commit changes only inert paths, by name: *.md, *.txt, *.rst,
+#      *.mdc anywhere; renovate.json, .gitleaks.toml, .editorconfig, .gitignore, LICENSE at
+#      the root (docs/x.py does not count, nor does a symlink or a `#!` file).
 # Code that cannot be fetched (offline, gh not authenticated) refuses the push; a docs-only
 # push to master or main needs it too, for the first block.
 # The marked blocks are byte-identical copies pinned by tests/scripts/pre_push_gates.bats:

@@ -36,6 +36,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-20 | [Euclid audit, v4.36.0 audit support and the per-project site](plans/2026-12-20-euclid-audit-and-project-site.md) | [spec](specs/2026-12-20-euclid-audit-and-project-site-design.md) | Done (V3 recorded #39, V5 published 2026-12-22) |
 | 2026-12-21 | [v4.36.0 source toolchain builds stage2, checked against the release](plans/2026-12-21-source-toolchain-stage2.md) | [spec](specs/2026-12-21-source-toolchain-stage2-design.md) | Done (#38) |
 | 2026-12-22 | Mathlib built from source, checked against the downloaded cache | [spec](specs/2026-12-22-mathlib-from-source-design.md), [plan](plans/2026-12-22-mathlib-from-source.md) | Done (#40) |
+| 2026-12-23 | Export faithfulness check (C19): exports compared with the `.olean` files, statements compared without `lake comparator` | [spec](specs/2026-12-23-export-faithfulness-design.md) | Pending |
 
 ## Backlog
 

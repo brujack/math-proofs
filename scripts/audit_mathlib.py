@@ -426,8 +426,9 @@ def git_env(base: Mapping[str, str]) -> dict[str, str]:
     """Environment for the builder's git calls (R5): no `GIT_*` variable survives, since
     `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` and `GIT_CONFIG_PARAMETERS` can rewrite URLs;
     user and system config are then pointed at /dev/null. Credential prompts are off
-    (`GIT_TERMINAL_PROMPT=0`, no `SSH_ASKPASS`), so a git call fails instead of hanging."""
-    env = {k: v for k, v in base.items() if not k.startswith("GIT_")}
+    (`GIT_TERMINAL_PROMPT=0`, no `SSH_ASKPASS`), so a git call fails instead of hanging.
+    `CI` is dropped too: git never reads it, and a control run has no `CI` in any step (R16)."""
+    env = {k: v for k, v in base.items() if not k.startswith("GIT_") and k != "CI"}
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_SYSTEM"] = "/dev/null"
     env["GIT_TERMINAL_PROMPT"] = "0"

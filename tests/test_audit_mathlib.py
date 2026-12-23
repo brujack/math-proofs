@@ -887,6 +887,12 @@ class GitEnvTests(unittest.TestCase):
         self.assertEqual(got["GIT_TERMINAL_PROMPT"], "0")
         self.assertNotIn("SSH_ASKPASS", got)
         self.assertNotIn("GIT_ASKPASS", got)
+
+    def test_ci_from_the_host_never_reaches_git(self) -> None:
+        """R16: a control run has no `CI` in any step, git steps included."""
+        got = mathlib.git_env({"CI": "true", "A": "1"})
+        self.assertNotIn("CI", got)
+        self.assertEqual(got["A"], "1")
         self.assertEqual(got["A"], "1")
 
 

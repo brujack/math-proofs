@@ -1647,6 +1647,18 @@ class OrphanTests(StructureCase):
         self.track("scripts/CheckProofs.lean")
         self.assertEqual(self.findings(), [])
 
+    def test_export_checker_is_exempt(self) -> None:
+        self.project("euclid")
+        self.write("scripts/ExportCheck.lean")
+        self.track("scripts/ExportCheck.lean")
+        self.assertEqual(self.findings(), [])
+
+    def test_other_script_lean_file_fails(self) -> None:
+        self.project("euclid")
+        self.write("scripts/Other.lean")
+        self.track("scripts/Other.lean")
+        self.assertIn(self.orphan("scripts/Other.lean"), self.findings())
+
     def audit_sanity(self, text: str = "", audit: str | None = None) -> list[str]:
         """Track audits/x/Sanity.lean; `audit` is audit.json's text (default: references it)."""
         self.project("euclid")

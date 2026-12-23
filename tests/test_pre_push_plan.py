@@ -857,6 +857,46 @@ class HookIntegration(unittest.TestCase):
         sha = self._commit({"lakefile.toml": "= = bad\n"})
         result = self._run(sha, self.base)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the planner failed for", result.stderr)
+
+    def test_docs_only_update_that_skips_the_gates_still_runs_stage1(self) -> None:
+        _git(self.repo, "push", "origin", "HEAD:refs/heads/topic0")
+        _git(self.repo, "remote", "set-head", "origin", "master")
+        sha = self._commit({"docs/a.md": "x\n"})
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gates not run", result.stderr)
+        self.assertTrue(any("--stage 1" in c for c in self._calls()), self._calls())
+
+    def test_failed_commit_listing_fails_push(self) -> None:
+        sha = self._commit({"docs/a.md": "x\n"})
+        result = self._run(sha, "1" * 40)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("cannot list the commits of", result.stderr)
+        self.assertEqual(self._calls(), [])
+
+    def test_failed_peel_to_a_commit_fails_push(self) -> None:
+        # The secret scan refuses a sha that is absent or not a commit before the
+        # hook's loop sees it, so only a failing git reaches the loop's own refusal.
+        sha = self._commit({"docs/a.md": "x\n"})
+        wrapper_dir = Path(self._tmp.name) / "gitwrap"
+        wrapper_dir.mkdir()
+        real_git = shutil.which("git")
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            "#!/bin/bash\n"
+            # Exact positions: the blocks' own calls are `rev-parse --verify -q`.
+            'if [[ "$1 $2" == "rev-parse --verify" && "$3" == *"^{commit}" ]]; then\n'
+            "    exit 128\n"
+            "fi\n"
+            f'exec "{real_git}" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        result = self._run(sha, self.base, stubs=Stubs(path_prefix=wrapper_dir))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("to a commit", result.stderr)
+        self.assertEqual(self._calls(), [])
 
     def test_missing_lakefile_means_no_stage2(self) -> None:
         _git(self.repo, "rm", "-q", "lakefile.toml")

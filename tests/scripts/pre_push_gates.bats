@@ -126,6 +126,8 @@ path_without_gitleaks() {
 @test "layout: bash -p, then set -e, both blocks, and only then the repo's own logic" {
     local set_e c_start c_end g_start g_end own
     [ "$(head -n1 "${HOOK}")" = '#!/usr/bin/env -S bash -p' ]
+    # Both suites chmod their copies, so only this sees a lost mode.
+    [ -x "${HOOK}" ]
     set_e="$(line_of 'set -e')"
     c_start="$(line_of '# >>> push-content-gate wiring')"
     c_end="$(line_of '# <<< push-content-gate wiring')"
@@ -227,5 +229,5 @@ path_without_gitleaks() {
     commit_file scripts/x.sh '#!/bin/bash'
     run_hook "refs/heads/x ${TIP} refs/heads/master ${BASE}"
     [ "${status}" -eq 0 ]
-    [ "$(head -n2 "${ORDER_LOG}")" = $'content-gate\ngates' ]
+    [ "$(cat "${ORDER_LOG}")" = $'content-gate\ngates\nmake lint\nmake test-hooks\nmake test-python' ]
 }

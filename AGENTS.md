@@ -34,7 +34,7 @@ tests/                 tests of the tooling; tests/fixtures/lean-probe/ and test
                        tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable and usable CPUs (a test refuses any other sizing); tests/ci_shards.json assigns each test file to a CI shard; tests/worker_support.py holds the fixtures shared by test_worker_{pipeline,faults,service}.py
 tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
-tests/helpers/         shared bats helpers
+tests/helpers/         shared bats helpers, and gitleaks-fake (byte copy of ai-config's test double; the hook tests' scanner)
 docs/adr/              repo decisions
 docs/superpowers/      specs, plans and the Backlog
 ```
@@ -100,7 +100,15 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 
 ## Pre-push
 
-`scripts/pre-push` asks `scripts/pre_push_plan.py` which checks the pushed paths need, and runs them with the four `GIT_*` variables stripped. Every pushed sha is peeled to its commit first (an annotated tag pushes its commit's checks). Changed paths come from `git diff -z` (existing ref, `remote..local`) or `git log -z` (new branch: commits no ref of the pushed remote holds), renames split, deleted paths counted. The lakefile is read at the pushed sha; a missing one means no projects, an unreadable one fails the push. Actions run in this order:
+`scripts/pre-push` runs two byte-identical ai-config blocks first (pinned by `tests/scripts/pre_push_gates.bats`; never edit them here):
+
+1. A push to `master` or `main` is judged by ai-config's push-content gate, fetched from GitHub.
+2. gitleaks 8.30.1 (with git 2.36 or later) scans the commits and messages being pushed, on every push that adds any, docs included, with no network call. It uses `.gitleaks.toml` from `origin/HEAD`, or the default rules (with a note) when there is none. A missing or other-version gitleaks blocks the push.
+3. The push gates (ai-config ADR-0099) then run from ai-config's GitHub `master` as it is at push time. They are skipped only for a deletion, or for an update of a branch already on `origin` whose every commit since its merge-base with `origin/HEAD` changes docs alone; a new branch never skips them.
+
+Both fetches use the `gh` token. Offline, unauthenticated or otherwise unable to fetch, a push that needs 1 or 3 is refused; only a push that skips 3 and is not to `master` or `main` goes through offline. Rerun `make install-hooks` from the main checkout after a hook change: it copies the hook.
+
+The hook then asks `scripts/pre_push_plan.py` which checks the pushed paths need, and runs them with the four `GIT_*` variables stripped. Every pushed sha is peeled to its commit first (an annotated tag pushes its commit's checks). Changed paths come from `git diff -z` (existing ref, `remote..local`) or `git log -z` (new branch: commits no ref of the pushed remote holds), renames split, deleted paths counted. The lakefile is read at the pushed sha; a missing one means no projects, an unreadable one fails the push. Actions run in this order:
 
 - `stage1` (the checker's structure stage) on a change to any `README.md`, `CLAUDE.md`, `.lean` file, `lakefile.toml`, `LICENSE`, any `comparator.json` or `forbidden.json`, or anything under `docs/` or `.github/workflows/`.
 - `fidelity <project>` (`make fidelity LIB=<Lib>`, stdin from `/dev/null`) for each project with a changed `.lean` file, `comparator.json` or `forbidden.json` under it, or for every project when `lakefile.toml`, `lake-manifest.json`, `lean-toolchain`, `Makefile`, `scripts/fidelity.sh`, `scripts/CheckProofs.lean`, `scripts/check_project_readmes.py` or `scripts/forbidden_tokens.py` changed; after `stage1`, before every `stage2` and `check-proofs`. It skips with a message when `lake` or `bwrap` is absent; CI fails instead.

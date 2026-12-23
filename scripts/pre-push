@@ -1,9 +1,546 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S bash -p
 # pre-push hook: maps the pushed range to the checks it needs (scripts/pre_push_plan.py),
 # so a docs push does not pay for a proof build. Permanent: fast local feedback, and CI
 # minutes are spent only on checked proofs.
 # git passes the remote's name and URL as $1 and $2, and one line per pushed ref on stdin.
+#
+# Two ai-config blocks run first, then this repo's own checks:
+#   1. push-content gate: a push to master or main is judged by code fetched from GitHub.
+#   2. secret scan (ai-config ADR-0104): gitleaks 8.30.1 (git 2.36 or later) over the
+#      commits and messages being pushed, on every push that adds any, with no network call.
+#   3. push gates (ai-config ADR-0099): code fetched from ai-config's GitHub master at push
+#      time. Skipped, with no fetch, only for deletions and for updates of a branch already
+#      on origin whose every commit since its merge-base with origin/HEAD is docs-only.
+# Code that cannot be fetched (offline, gh not authenticated) refuses the push; a docs-only
+# push to master or main needs it too, for the first block.
+# The marked blocks are byte-identical copies pinned by tests/scripts/pre_push_gates.bats:
+# never edit them here. The first block reads stdin into _pcg_refs, and its wiring needs
+# the `bash -p` first line.
 set -e
+
+# >>> push-content-gate wiring
+# >>> _pcg_fetch
+_pcg_fetch() { # <api path>; prints the raw file. curl reads no user-writable configuration; the token comes from gh's own store.
+  local tok ca
+  tok="$(gh auth token 2>/dev/null)" || return 1
+  case "${tok}" in '' | *[!A-Za-z0-9_]*) return 1 ;; *) ;; esac
+  for ca in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem ''; do [[ -r "${ca}" ]] && break; done
+  [[ -n "${ca}" ]] || return 1
+  printf 'header = "Authorization: Bearer %s"\n' "${tok}" \
+    | env -i /usr/bin/curl -q --silent --show-error --fail --proto '=https' --noproxy '*' \
+        --cacert "${ca}" --max-time 20 -K - -H 'Accept: application/vnd.github.raw' \
+        "https://api.github.com/${1}"
+}
+# <<< _pcg_fetch
+_pcg_refs="$(</dev/stdin)" || { printf 'pre-push: cannot read the pushed refs\n' >&2; exit 1; }
+_pcg_hit=1
+while read -r _ _ _pcg_rref _; do
+  case "${_pcg_rref}" in refs/heads/master | refs/heads/main) _pcg_hit=0 ;; *) ;; esac
+done <<< "${_pcg_refs}"
+if [[ "${_pcg_hit}" -eq 0 ]]; then
+  # shellcheck disable=SC1090,SC2310,SC2311 # the library is fetched at runtime, so there is no file to follow; a failed fetch is handled by the else arm, not by set -e
+  if _pcg_src="$(_pcg_fetch 'repos/brujack/ai-config/contents/.claude/hooks/push-content-gate.sh?ref=master')" \
+    && source <(printf '%s\n' "${_pcg_src}") \
+    && declare -F push_content_gate_refs >/dev/null; then
+    push_content_gate_refs "${_pcg_refs}" "${2}" || exit 1
+  else
+    printf 'pre-push: cannot load the push-content gate from GitHub (brujack/ai-config master); refusing a push to master/main.\n' >&2
+    printf 'Check the network and gh auth status, then retry.\n' >&2
+    exit 1
+  fi
+fi
+# <<< push-content-gate wiring
+# >>> push-gates wiring
+# ADR-0099 sub-project 2A: load the push gates from ai-config master at one SHA and
+# run them on every push not exempt under R17. Byte-identical in every repo; each repo pins its sha256.
+# R17: a push whose every ref is a deletion or a docs-only branch skips the gates and
+# reads no GitHub endpoint; the decision uses only the pushed refs and local git, and
+# any doubt (new branch, no origin/HEAD, a merge commit, an unreadable object) loads the
+# gates as before. A docs-only branch is one whose every commit since its merge-base with
+# origin/HEAD, the range the gates judge, changes only inert docs paths. The exemption
+# applies only to a push to the remote named origin whose one fetch URL and one push
+# URL both equal the hook's URL argument: origin/HEAD describes origin's fetch URL and
+# says nothing about any other remote's or push target's default branch. Each non-deleted
+# ref must also be a branch whose tracking ref refs/remotes/origin/<branch>, which must
+# exist as exactly that ref (a tag of a lookalike name does not count), equals the
+# remote sha being replaced: that proves origin/HEAD and the pushed history belong to the
+# remote being pushed to (a set-url without a fetch leaves both describing the old one).
+_pg_git() { # git against the pushing repository, ignoring replace refs and inherited GIT_* repository and object-store variables
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git --no-replace-objects "$@" 2> /dev/null
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_remote_is() { # <remote name> <url>; 0 when the name is plain and its sole fetch URL and sole push URL both equal <url>; user config is kept because git applies url.*.insteadOf to the hook's URL argument
+  local furl purl
+  [[ "${1}" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  furl="$(_pg_git remote get-url --all "${1}")" || return 1
+  purl="$(_pg_git remote get-url --push --all "${1}")" || return 1
+  [[ "${furl}" != *$'\n'* && "${purl}" != *$'\n'* ]] || return 1
+  [[ "${furl}" == "${2}" && "${purl}" == "${2}" ]]
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_path_inert() { # <commit> <path>; 0 when the path is on the safe list and is, at <commit>, absent or a plain non-script blob
+  local ent rest blob size head2
+  case "${2}" in
+    *.md | *.txt | *.rst | *.mdc | renovate.json | .gitleaks.toml | .editorconfig | .gitignore | LICENSE) ;;
+    *) return 1 ;;
+  esac
+  ent="$(_pg_git --literal-pathspecs ls-tree --full-tree "${1}" -- "${2}")" || return 1
+  [[ -n "${ent}" ]] || return 0
+  [[ "${ent}" != *$'\n'* ]] || return 1
+  case "${ent%% *}" in 100644 | 100755) ;; *) return 1 ;; esac
+  rest="${ent#* }"
+  rest="${rest#* }"
+  blob="${rest%%$'\t'*}"
+  [[ "${blob}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  _pg_git cat-file -e "${blob}" || return 1
+  size="$(_pg_git cat-file -s "${blob}")" || return 1
+  [[ "${size}" =~ ^[0-9]+$ ]] || return 1
+  [[ "${size}" -ge 2 ]] || return 0
+  IFS= read -r -n 2 -d '' head2 < <(_pg_git cat-file blob "${blob}")
+  [[ -n "${head2}" && "${head2}" != '#!' ]]
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_commit_inert() { # <commit>; 0 when every path the commit changes is inert at that commit; a failed diff-tree yields one path no safe-list entry matches
+  local path
+  while IFS= read -r -d '' path; do
+    _pg_path_inert "${1}" "${path}" || return 1
+  done < <(_pg_git diff-tree -r -z --name-only --no-renames --no-commit-id --ignore-submodules=none --root "${1}" || printf 'diff-failed\0')
+  return 0
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_docs_only() { # <local sha>; 0 when no merge commit and only inert commits lie between its merge-base with origin/HEAD and it
+  local base merges commits commit
+  _pg_git rev-parse --verify -q refs/remotes/origin/HEAD > /dev/null || return 1
+  base="$(_pg_git merge-base "${1}" refs/remotes/origin/HEAD)" || return 1
+  merges="$(_pg_git rev-list --min-parents=2 "${base}..${1}")" || return 1
+  [[ -z "${merges}" ]] || return 1
+  commits="$(_pg_git rev-list "${base}..${1}")" || return 1
+  while IFS= read -r commit; do
+    [[ -n "${commit}" ]] || continue
+    _pg_commit_inert "${commit}" || return 1
+  done <<< "${commits}"
+  return 0
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_exempt() { # <remote name> <url> <refs text>; 0 when the push goes to origin, whose sole fetch and push URL is <url>, and there is at least one ref and each is a deletion or a docs-only branch
+  local lref lsha rref rsha track tref n=0
+  [[ "${1}" == origin ]] || return 1
+  _pg_remote_is origin "${2}" || return 1
+  while IFS=' ' read -r lref lsha rref rsha _; do
+    [[ -n "${lref}${lsha}${rref}${rsha}" ]] || continue
+    n=$((n + 1))
+    [[ "${lsha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+    [[ "${lsha}" =~ ^0{40}$ ]] && continue
+    # A zero remote sha is a new branch; the tracking-ref compare below would also refuse it
+    # (no tracking ref equals zeros), so this check is defence in depth, not the only guard.
+    [[ "${rsha}" =~ ^[0-9a-f]{40}$ && ! "${rsha}" =~ ^0{40}$ ]] || return 1
+    [[ "${rref}" == refs/heads/?* ]] || return 1
+    tref="refs/remotes/origin/${rref#refs/heads/}"
+    _pg_git show-ref --verify -q "${tref}" || return 1
+    track="$(_pg_git rev-parse --verify -q "${tref}^{commit}")" || return 1
+    [[ "${track}" == "${rsha}" ]] || return 1
+    _pg_docs_only "${lsha}" || return 1
+  done <<< "${3}"
+  [[ "${n}" -gt 0 ]]
+}
+# ADR-0104: scan the commits a push adds, and their messages, with gitleaks before the push
+# gates load from GitHub. On a push to master or main the push-content gate above has already
+# fetched, and a failed fetch there ends the hook before this scan; that push is still blocked.
+# It runs on every push, docs-only included, with no network call and no skip switch.
+readonly _PG_GITLEAKS_VERSION=8.30.1
+readonly -a _PG_SCAN_STREAM=(--no-color --text --no-textconv --no-ext-diff --root --src-prefix=a/ --dst-prefix=b/ --diff-merges=remerge)
+_pg_scan_env() { # run a command under the scan's one git environment (R7): repository-location and config-injection variables cleared, user and system config off, replace refs off, colour off
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 NO_COLOR=1 "$@"
+}
+_pg_scan_bin() { # prints the gitleaks to run: the version dotfiles pinned side by side when executable, else the one on PATH; prints nothing when neither exists
+  local pinned="${HOME}/.local/share/dotfiles/pinned/gitleaks-${_PG_GITLEAKS_VERSION}/gitleaks"
+  if [[ -f "${pinned}" && -x "${pinned}" ]]; then
+    printf '%s\n' "${pinned}"
+  else
+    command -v gitleaks 2> /dev/null
+  fi
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_version() { # <gitleaks path or empty>; prints its version, one leading v and surrounding whitespace removed, or none
+  local found=none
+  if [[ -n "${1}" ]]; then
+    found="$(_pg_scan_env "${1}" version 2> /dev/null)" || found=""
+    found="${found#"${found%%[![:space:]]*}"}"
+    found="${found%"${found##*[![:space:]]}"}"
+    found="${found#v}"
+    [[ -n "${found}" ]] || found=none
+  fi
+  printf '%s\n' "${found}"
+}
+_pg_scan_label() { # <remote name>; prints a plain name as it is, else "the remote": git passes the URL as the name of an unnamed remote, and a URL can hold a password
+  if [[ "${1}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    printf '%s' "${1}"
+  else
+    printf 'the remote'
+  fi
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_args() { # <remote name> <url> <local sha> <remote sha>; fills the caller's _pg_scan_range with the rev-list arguments and sets _pg_scan_trusted (the remote's refs are excluded) and _pg_scan_based (the remote sha is), or prints why no range can be trusted and returns 1
+  _pg_scan_range=("${3}" --not)
+  _pg_scan_trusted=0
+  _pg_scan_based=0
+  if [[ "${4}" =~ ^[0-9a-f]{40}$ && ! "${4}" =~ ^0{40}$ ]] && _pg_scan_env git cat-file -e "${4}^{commit}" 2> /dev/null; then
+    _pg_scan_range+=("${4}")
+    _pg_scan_based=1
+  fi
+  if _pg_remote_is "${1}" "${2}"; then
+    _pg_scan_range+=("--remotes=${1}")
+    _pg_scan_trusted=1
+  fi
+  [[ "${_pg_scan_based}" -eq 1 || "${_pg_scan_trusted}" -eq 1 ]] && return 0
+  if [[ "${1}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    printf 'pre-push: secret scan: cannot tell which commits %s already holds; run git fetch %s and push again; push blocked\n' "${1}" "${1}" >&2
+  else
+    printf 'pre-push: secret scan: cannot tell which commits the remote already holds; push through a named, fetched remote; push blocked\n' >&2
+  fi
+  return 1
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_config() { # <temp dir> <remote name> <trusted 0|1>; sets the caller's _pg_scan_cfg to the config file and _pg_scan_cfg_default to 1 when it is the default rule set; a default config is announced once, when it is first written
+  local ref="refs/remotes/${2}/HEAD" why=""
+  if [[ "${3}" -ne 1 ]]; then
+    why="$(_pg_scan_label "${2}")'s URL does not match the push URL"
+  elif ! _pg_scan_env git rev-parse --verify -q "${ref}^{commit}" > /dev/null 2>&1; then
+    why="no ${2}/HEAD; git remote set-head ${2} --auto restores it"
+  elif ! _pg_scan_env git cat-file -e "${ref}:.gitleaks.toml" 2> /dev/null; then
+    why="${2}/HEAD has no .gitleaks.toml"
+  fi
+  if [[ -z "${why}" ]]; then
+    _pg_scan_cfg="${1}/config.trusted"
+    _pg_scan_cfg_default=0
+    if [[ ! -e "${_pg_scan_cfg}" ]] && ! _pg_scan_env git show "${ref}:.gitleaks.toml" > "${_pg_scan_cfg}" 2> /dev/null; then
+      rm -f "${_pg_scan_cfg}"
+      return 1
+    fi
+    return 0
+  fi
+  _pg_scan_cfg="${1}/config.default"
+  _pg_scan_cfg_default=1
+  [[ ! -e "${_pg_scan_cfg}" ]] || return 0
+  printf 'pre-push: secret scan: scanning with default rules (%s)\n' "${why}" >&2
+  printf '%s\n' 'title = "default"' '[extend]' 'useDefault = true' > "${_pg_scan_cfg}"
+}
+_pg_scan_found_one() { # <gitleaks output file>; 0 when it holds the log line gitleaks prints for exactly one finding
+  local line
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ ! "${line}" =~ ^([0-9]{1,2}:[0-9]{2}[AP]M[[:space:]]+)?WRN[[:space:]]+leaks\ found:\ 1$ ]] || return 0
+  done < "${1}"
+  return 1
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_canary() { # <gitleaks> <temp dir> <config>; 0 when the config detects a synthetic token; each distinct config is proven once and a failure is announced once
+  local verdict="${3}.canary" st=0 line
+  if [[ -e "${verdict}" ]]; then
+    IFS= read -r line < "${verdict}"
+    [[ "${line}" == pass ]]
+    return
+  fi
+  # The token is assembled from three parts so that no file holds it as a literal.
+  (cd "${2}" && printf 'ghp_%s%s%s\n' aB3dE5gH7jK9 mN1pQ3sT5vW7 yZ9bC1dE3fG5 | _pg_scan_env "${1}" stdin --config "${3}" --no-banner --no-color --redact --exit-code 1 > "${2}/canary.out" 2>&1) || st=$?
+  # A config that fails to load also exits 1, so the exit status alone proves nothing.
+  if [[ "${st}" -eq 1 ]] && _pg_scan_found_one "${2}/canary.out"; then
+    printf 'pass\n' > "${verdict}"
+    return 0
+  fi
+  printf 'fail\n' > "${verdict}"
+  printf 'pre-push: secret scan: the .gitleaks.toml in use detects nothing (a synthetic token passed it); push blocked. Fix it on the default branch.\n' >&2
+  return 1
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_expected() { # <temp dir> <range args...>; prints E, the number of commits gitleaks must report; returns git's or awk's failing status
+  local dir="${1}" st=0
+  shift
+  _pg_scan_env git log -p -U0 --format=%H "${_PG_SCAN_STREAM[@]}" "$@" > "${dir}/log.patch" 2> /dev/null || st=$?
+  [[ "${st}" -eq 0 ]] || return "${st}"
+  # shellcheck disable=SC2016 # the single-quoted text is the awk program
+  command -p awk '
+    (length($0) == 40 || length($0) == 64) && /^[0-9a-f]+$/ { counted = 0; in_file = 0; in_hunk = 0; next }
+    /^diff --git / { in_file = 1; in_hunk = 0; deletion = 0; next }
+    in_file && !in_hunk && /^deleted file mode / { deletion = 1; next }
+    in_file && !in_hunk && /^\+\+\+ \/dev\/null$/ { deletion = 1; next }
+    in_file && /^@@ / {
+      if (!in_hunk && !deletion && !counted) { n++; counted = 1 }
+      in_hunk = 1
+      next
+    }
+    END { print n + 0 }
+  ' "${dir}/log.patch"
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_classify() { # <gitleaks output file> <expected count> <gitleaks exit status>; prints clean, leaks or failed (R11)
+  local line counted=0 errored=0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if [[ "${line}" =~ ^[0-9]{1,2}:[0-9]{2}[AP]M[[:space:]]+(.*)$ ]]; then
+      line="${BASH_REMATCH[1]}"
+    fi
+    [[ "${line}" =~ ^(INF|WRN|ERR|FTL|DBG)([[:space:]]+(.*))?$ ]] || continue
+    case "${BASH_REMATCH[1]}" in
+      ERR | FTL) errored=1 ;;
+      INF)
+        line="${BASH_REMATCH[3]}"
+        if [[ "${line}" =~ ^([0-9]+)\ commits\ scanned\.?$ && "$((10#${BASH_REMATCH[1]}))" -eq "${2}" ]]; then
+          counted=1
+        fi
+        ;;
+      *) ;;
+    esac
+  done < "${1}"
+  if [[ "${counted}" -eq 1 && "${errored}" -eq 0 && "${3}" -eq 0 ]]; then
+    printf 'clean\n'
+  elif [[ "${counted}" -eq 1 && "${errored}" -eq 0 && "${3}" -eq 1 ]]; then
+    printf 'leaks\n'
+  else
+    printf 'failed\n'
+  fi
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_base() { # <remote name> <local sha> <remote sha> <remote sha excluded 0|1>; prints the 12-character commit a rewrite should start from, or nothing
+  local base
+  if [[ "${4}" -eq 1 ]] && _pg_scan_env git merge-base --is-ancestor "${3}" "${2}" 2> /dev/null; then
+    printf '%s\n' "${3:0:12}"
+    return 0
+  fi
+  base="$(_pg_scan_env git merge-base "${2}" "refs/remotes/${1}/HEAD" 2> /dev/null)" || return 0
+  printf '%s\n' "${base:0:12}"
+}
+# shellcheck disable=SC2311 # _pg_scan_label only prints, so there is no failure for set -e to catch
+_pg_scan_leaks_msg() { # <remote name> <ref> <sha12> <base12 or empty> <default rules 0|1>
+  local fix fp remote
+  remote="$(_pg_scan_label "${1}")"
+  if [[ -n "${4}" ]]; then
+    fix="rewrite ${2} since ${4} (for example git reset --soft ${4} and recommit)"
+  else
+    fix="rewrite ${2} so that no commit adds it"
+  fi
+  if [[ "${5}" -eq 1 ]]; then
+    fp="A false positive: the scan used default rules (see the note above); fix that first, then land a .gitleaks.toml allowlist entry on ${remote}'s default branch through a PR, git fetch ${remote}, rebase onto it and push again."
+  else
+    fp="A false positive: land a .gitleaks.toml allowlist entry on ${remote}'s default branch through a PR, then git fetch ${remote}, rebase onto it and push again."
+  fi
+  printf 'pre-push: secret scan: leaks found in %s on %s; push blocked. A real secret: rotate it, delete it from the file, then %s; a commit on top does not clear it. %s\n' "${3}" "${2}" "${fix}" "${fp}" >&2
+}
+_pg_scan_failed_msg() { # <sha12> <ref> <exit status>
+  printf 'pre-push: secret scan: gitleaks did not complete a scan of %s on %s (exit %s); push blocked. Fix the cause shown above; a .gitleaks.toml that does not load is fixed on the default branch; otherwise ask the operator.\n' "${1}" "${2}" "${3}" >&2
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_text() { # <gitleaks> <temp dir> <config> <text file>; prints clean, leaks or failed; gitleaks' output is left in <text file>.out
+  local st=0 line verdict="" errored=0 size scanned=""
+  # gitleaks skips a stream whose first bytes look like a binary file ("SQLi", "MZ", "%PDF") and still
+  # reports no leaks, so a fixed line goes first and every byte must be accounted for.
+  { printf 'commit and tag messages\n' && command -p cat "${4}"; } > "${4}.in" || { printf 'failed\n' && return 0; }
+  size="$(command -p wc -c < "${4}.in")" || size=""
+  size="${size//[[:space:]]/}"
+  (cd "${2}" && _pg_scan_env "${1}" stdin --ignore-gitleaks-allow --config "${3}" --no-banner --no-color --redact --verbose --exit-code 1 < "${4}.in" > "${4}.out" 2>&1) || st=$?
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ "${line}" =~ ^([0-9]{1,2}:[0-9]{2}[AP]M[[:space:]]+)?(INF|WRN|ERR|FTL)[[:space:]]+(.*)$ ]] || continue
+    case "${BASH_REMATCH[2]} ${BASH_REMATCH[3]}" in
+      ERR* | FTL*) errored=1 ;;
+      "INF no leaks found") verdict=clean ;;
+      "WRN leaks found: "*) verdict=leaks ;;
+      "INF scanned ~"*)
+        scanned="${BASH_REMATCH[3]#scanned \~}"
+        scanned="${scanned%% *}"
+        ;;
+      *) ;;
+    esac
+  done < "${4}.out"
+  [[ -n "${size}" && "${scanned}" == "${size}" ]] || errored=1
+  case "${errored}:${st}:${verdict}" in
+    0:0:clean | 0:1:leaks) printf '%s\n' "${verdict}" ;;
+    *) printf 'failed\n' ;;
+  esac
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_tag_text() { # <sha> <file>; writes the message of the tag object <sha>, and of every tag it points at, to <file>; an empty file when <sha> is not a tag
+  local obj="${1}" kind
+  : > "${2}" || return 1
+  while :; do
+    kind="$(_pg_scan_env git cat-file -t "${obj}" 2> /dev/null)" || return 1
+    [[ "${kind}" == tag ]] || return 0
+    _pg_scan_env git cat-file tag "${obj}" > "${2}.raw" 2> /dev/null || return 1
+    # shellcheck disable=SC2016 # the single-quoted text is the awk program
+    command -p awk 'body { print } /^$/ { body = 1 }' < "${2}.raw" >> "${2}" || return 1
+    IFS=' ' read -r _ obj < "${2}.raw" || return 1
+  done
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_messages() { # <temp dir> <gitleaks> <config> <ref> <local sha> <range args...>; 0 when the messages of the tag and the commits being pushed scan clean; gitleaks git reads patches only
+  local dir="${1}" gl="${2}" cfg="${3}" ref="${4}" sha="${5}" text="${1}/messages" what="" commit lo=0 hi mid
+  local -a commits=()
+  local -a show=(git log -s --no-show-signature --no-color --encoding=UTF-8 --format=%B)
+  shift 5
+  if ! _pg_scan_tag_text "${sha}" "${dir}/tag" || ! _pg_scan_env "${show[@]}" "$@" > "${text}" 2> /dev/null; then
+    _pg_scan_failed_msg "${sha:0:12}" "${ref}" 1
+    return 1
+  fi
+  command -p cat "${dir}/tag" >> "${text}" || return 1
+  [[ -s "${text}" ]] || return 0
+  case "$(_pg_scan_text "${gl}" "${dir}" "${cfg}" "${text}")" in
+    clean) return 0 ;;
+    leaks) ;;
+    *)
+      command -p cat "${text}.out" >&2
+      _pg_scan_failed_msg "${sha:0:12}" "${ref}" 1
+      return 1
+      ;;
+  esac
+  command -p cat "${text}.out" >&2
+  if [[ -s "${dir}/tag" && "$(_pg_scan_text "${gl}" "${dir}" "${cfg}" "${dir}/tag")" != clean ]]; then
+    printf 'pre-push: secret scan: leak found in the message of the tag pushed as %s; push blocked. A real secret: rotate it, then delete the tag and create it again without the secret.\n' "${ref}" >&2
+    return 1
+  fi
+  # Halve the list until one commit is left: a scan per commit would take minutes on a long first push.
+  while IFS= read -r commit; do
+    [[ -z "${commit}" ]] || commits+=("${commit}")
+  done <<< "$(_pg_scan_env git rev-list "$@" 2> /dev/null)"
+  hi="${#commits[@]}"
+  while [[ "$((hi - lo))" -gt 1 ]]; do
+    mid="$(((lo + hi) / 2))"
+    if printf '%s\n' "${commits[@]:lo:mid-lo}" | _pg_scan_env "${show[@]}" --no-walk=unsorted --stdin > "${dir}/message" 2> /dev/null \
+      && [[ "$(_pg_scan_text "${gl}" "${dir}" "${cfg}" "${dir}/message")" == clean ]]; then
+      lo="${mid}"
+    else
+      hi="${mid}"
+    fi
+  done
+  if [[ "${hi}" -gt "${lo}" ]] && _pg_scan_env "${show[@]}" -1 "${commits[lo]}" > "${dir}/message" 2> /dev/null \
+    && [[ "$(_pg_scan_text "${gl}" "${dir}" "${cfg}" "${dir}/message")" != clean ]]; then
+    what=" of commit ${commits[lo]:0:12}"
+  fi
+  printf 'pre-push: secret scan: leak found in the message%s on %s; push blocked. A real secret: rotate it, then reword the message (git commit --amend, or git rebase -i for an older commit); a commit on top does not clear it.\n' "${what:-s of the pushed commits}" "${ref}" >&2
+  return 1
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_scan_ref() { # <remote name> <url> <temp dir> <gitleaks> <ref> <local sha> <remote sha> <index>; 0 when the ref's new commits scan clean and provably were scanned
+  local sha12="${6:0:12}" count expected gitdir out st=0 base kind merge
+  local -a _pg_scan_range=()
+  local _pg_scan_trusted=0 _pg_scan_based=0 _pg_scan_cfg="" _pg_scan_cfg_default=0
+  # rev-list counts no commits for a tag on a blob or tree, which would read as nothing to scan.
+  # An object that is absent is left to the range check below.
+  if _pg_scan_env git cat-file -e "${6}" 2> /dev/null && ! _pg_scan_env git cat-file -e "${6}^{commit}" 2> /dev/null; then
+    printf 'pre-push: secret scan: %s does not point at a commit, so it cannot be scanned; push blocked\n' "${5}" >&2
+    return 1
+  fi
+  _pg_scan_args "${1}" "${2}" "${6}" "${7}" || return 1
+  count="$(_pg_scan_env git rev-list --count "${_pg_scan_range[@]}" 2> /dev/null)" || count=""
+  if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
+    printf 'pre-push: secret scan: cannot resolve the commits to scan for %s; push blocked\n' "${sha12}" >&2
+    return 1
+  fi
+  kind="$(_pg_scan_env git cat-file -t "${6}" 2> /dev/null)" || kind=""
+  [[ "${count}" -gt 0 || "${kind}" == tag ]] || return 0
+  # git prints no remerge diff for a merge with three or more parents, so neither gitleaks nor the expected count would see what it adds.
+  merge="$(_pg_scan_env git rev-list --min-parents=3 --max-count=1 "${_pg_scan_range[@]}" 2> /dev/null)" || {
+    _pg_scan_failed_msg "${sha12}" "${5}" 1
+    return 1
+  }
+  if [[ -n "${merge}" ]]; then
+    printf 'pre-push: secret scan: %s merges three or more branches, which the scan cannot read; push of %s blocked. Merge the branches one at a time.\n' "${merge:0:12}" "${5}" >&2
+    return 1
+  fi
+  if ! _pg_scan_config "${3}" "${1}" "${_pg_scan_trusted}"; then
+    _pg_scan_failed_msg "${sha12}" "${5}" 1
+    return 1
+  fi
+  _pg_scan_canary "${4}" "${3}" "${_pg_scan_cfg}" || return 1
+  _pg_scan_messages "${3}" "${4}" "${_pg_scan_cfg}" "${5}" "${6}" "${_pg_scan_range[@]}" || return 1
+  [[ "${count}" -gt 0 ]] || return 0
+  expected="$(_pg_scan_expected "${3}" "${_pg_scan_range[@]}")" || {
+    _pg_scan_failed_msg "${sha12}" "${5}" "$?"
+    return 1
+  }
+  gitdir="$(_pg_scan_env git rev-parse --absolute-git-dir 2> /dev/null)" || {
+    _pg_scan_failed_msg "${sha12}" "${5}" 1
+    return 1
+  }
+  out="${3}/gitleaks.${8}.out"
+  # --platform none: gitleaks otherwise reads the remote URL for finding links and logs it, password included, when it cannot parse it.
+  (IFS=' ' && cd "${3}/src" && _pg_scan_env GIT_DIR="${gitdir}" "${4}" git --config "${_pg_scan_cfg}" --gitleaks-ignore-path "${3}/gitleaksignore" --ignore-gitleaks-allow --platform none --redact --verbose --no-banner --no-color --exit-code 1 "--log-opts=--pretty=medium ${_PG_SCAN_STREAM[*]} ${_pg_scan_range[*]}" "${3}/src") > "${out}" 2>&1 || st=$?
+  case "$(_pg_scan_classify "${out}" "${expected}" "${st}")" in
+    clean)
+      printf 'pre-push: secret scan: %s: %s commits clean\n' "${5}" "${count}" >&2
+      return 0
+      ;;
+    leaks)
+      cat "${out}" >&2
+      base="$(_pg_scan_base "${1}" "${6}" "${7}" "${_pg_scan_based}")"
+      _pg_scan_leaks_msg "${1}" "${5}" "${sha12}" "${base}" "${_pg_scan_cfg_default}"
+      ;;
+    *)
+      cat "${out}" >&2
+      _pg_scan_failed_msg "${sha12}" "${5}" "${st}"
+      ;;
+  esac
+  return 1
+}
+# shellcheck disable=SC2310,SC2311,SC2312 # every status here is the answer and is tested explicitly; set -e being off inside the function is intended
+_pg_secret_scan() { # <remote name> <url> <refs text>; 0 when every pushed ref's new commits scan clean; the body is a subshell so its temp directory is removed on every exit
+  (
+    local tmp lref lsha rsha found bin i blocked=0
+    local -a lrefs=() lshas=() rshas=()
+    tmp="$(mktemp -d)" || {
+      printf 'pre-push: secret scan: cannot create a temp directory; push blocked\n' >&2
+      exit 1
+    }
+    trap 'rm -rf "${tmp}"' EXIT
+    while IFS=' ' read -r lref lsha _ rsha _; do
+      [[ -n "${lref}${lsha}${rsha}" ]] || continue
+      if [[ ! "${lsha}" =~ ^[0-9a-f]{40}$ ]]; then
+        printf 'pre-push: secret scan: unreadable ref line; push blocked\n' >&2
+        exit 1
+      fi
+      [[ ! "${lsha}" =~ ^0{40}$ ]] || continue
+      lrefs+=("${lref}")
+      lshas+=("${lsha}")
+      rshas+=("${rsha}")
+    done <<< "${3}"
+    [[ "${#lshas[@]}" -gt 0 ]] || exit 0
+    bin="$(_pg_scan_bin)" || bin=""
+    # A relative PATH entry resolves against the hook's cwd and breaks after a cd.
+    [[ "${bin}" == /* ]] || bin=""
+    found="$(_pg_scan_version "${bin}")"
+    if [[ "${found}" != "${_PG_GITLEAKS_VERSION}" ]]; then
+      printf 'pre-push: secret scan: gitleaks %s required (found: %s); install it via dotfiles setup_env.sh; push blocked\n' "${_PG_GITLEAKS_VERSION}" "${found}" >&2
+      exit 1
+    fi
+    if ! mkdir "${tmp}/src" || ! : > "${tmp}/gitleaksignore"; then
+      printf 'pre-push: secret scan: cannot prepare the temp directory; push blocked\n' >&2
+      exit 1
+    fi
+    for i in "${!lshas[@]}"; do
+      _pg_scan_ref "${1}" "${2}" "${tmp}" "${bin}" "${lrefs[i]}" "${lshas[i]}" "${rshas[i]}" "${i}" || blocked=1
+    done
+    exit "${blocked}"
+  )
+}
+# shellcheck disable=SC2310 # a failed scan must end the hook, so set -e being off inside _pg_secret_scan is intended
+_pg_secret_scan "${1-}" "${2-}" "${_pcg_refs}" || exit 1
+# shellcheck disable=SC2310 # a refused exemption must fall through to the gates, so set -e being off inside _pg_exempt is intended
+if _pg_exempt "${1-}" "${2-}" "${_pcg_refs}"; then
+  printf 'pre-push: gates: every pushed ref is a deletion or a docs-only branch; gates not run\n' >&2
+else
+  # shellcheck disable=SC2310,SC2311 # a failed fetch leaves the variable empty, which the checks below block on; set -e must not end the hook first
+  _pg_json="$(_pcg_fetch 'repos/brujack/ai-config/commits/master')" || _pg_json=""
+  _pg_sha="$(printf '%s' "${_pg_json}" | env -i "PATH=${PATH}" "HOME=${HOME}" ${PYENV_ROOT+"PYENV_ROOT=${PYENV_ROOT}"} ${PYENV_VERSION+"PYENV_VERSION=${PYENV_VERSION}"} python3 -I -c 'import json, sys
+print(json.load(sys.stdin)["sha"])' 2> /dev/null)" || _pg_sha=""
+  _pg_src=""
+  if [[ "${_pg_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    # shellcheck disable=SC2310,SC2311 # a failed fetch leaves the variable empty, which the checks below block on; set -e must not end the hook first
+    _pg_src="$(_pcg_fetch "repos/brujack/ai-config/contents/.claude/hooks/push-gates.sh?ref=${_pg_sha}")" || _pg_src=""
+  fi
+  # shellcheck source=/dev/null
+  if [[ -z "${_pg_src}" ]] || ! source <(printf '%s\n' "${_pg_src}") || ! declare -F push_gates_run > /dev/null; then
+    printf 'pre-push: gates: cannot load push gates from GitHub; push blocked\n' >&2
+    exit 1
+  fi
+  push_gates_run "${2}" "${_pcg_refs}" "${_pg_sha}" || exit 1
+fi
+# <<< push-gates wiring
 
 readonly ZERO_SHA="0000000000000000000000000000000000000000"
 remote="$1"
@@ -210,7 +747,6 @@ run_action() {
 root="$(git rev-parse --show-toplevel)" || exit 1
 cd "${root}" || exit 1
 
-refs="$(cat)"
 while read -r _local_ref pushed_sha _remote_ref remote_sha; do
     [[ -z "${pushed_sha}" || "${pushed_sha}" == "${ZERO_SHA}" ]] && continue
 
@@ -222,7 +758,7 @@ while read -r _local_ref pushed_sha _remote_ref remote_sha; do
         exit 1
     }
 
-    commits="$(pushed_commits "${local_sha}" "${remote_sha}")" || {
+    ref_commits="$(pushed_commits "${local_sha}" "${remote_sha}")" || {
         printf 'pre-push: cannot list the commits of %s\n' "${local_sha}" >&2
         exit 1
     }
@@ -230,7 +766,7 @@ while read -r _local_ref pushed_sha _remote_ref remote_sha; do
     while read -r commit; do
         [[ -z "${commit}" ]] && continue
         check_claude_md_budget "${commit}" || refused+=("${commit}")
-    done <<< "${commits}"
+    done <<< "${ref_commits}"
     if [[ "${#refused[@]}" -gt 0 ]]; then
         printf 'pre-push: push refused: CLAUDE.md byte ceiling (ADR-0002) failed for %s\n' "${refused[*]}" >&2
         exit 1
@@ -249,4 +785,4 @@ while read -r _local_ref pushed_sha _remote_ref remote_sha; do
             exit 1
         }
     done <<< "${actions}"
-done <<< "${refs}"
+done <<< "${_pcg_refs}"

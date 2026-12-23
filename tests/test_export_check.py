@@ -6,6 +6,8 @@ stays well formed, and pins the reason and the constant: an altered export can b
 for the wrong reason.
 
 Without a Lean toolchain the module skips, naming the remedy, unless `CI` is set.
+`OtherToolchainTests` runs the same cases under the other audited toolchains, and skips
+one that is not installed or has no exporter, `CI` or not.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -28,6 +31,8 @@ SOURCE = REPO_ROOT / "scripts" / "ExportCheck.lean"
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "export-probes"
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 ROOT_TOOLCHAIN = (REPO_ROOT / "lean-toolchain").read_text().strip()
+# The first release that ships `leanexport`; below it the audit tool builds its own.
+CORE_EXPORTER_FROM = (4, 35)
 
 # The theorems of Probe.lean the exports are asked for. `addZeroRight` is left out on
 # purpose: it is the unused sibling of a mutual theorem pair.
@@ -86,6 +91,42 @@ def _required_toolchain_bin(toolchain: str) -> Path | None:
             ["lean", "--version"], cwd=REPO_ROOT, check=False, capture_output=True
         )
     return _toolchain_bin(toolchain)
+
+
+def _audited_toolchains(repo: Path = REPO_ROOT) -> dict[str, str]:
+    """Each audited toolchain but the root one, with a family audited on it."""
+    found: dict[str, str] = {}
+    for config in sorted((repo / "audits").glob("*/audit.json")):
+        toolchain = json.loads(config.read_text())["toolchain"]
+        if toolchain != ROOT_TOOLCHAIN:
+            found.setdefault(toolchain, config.parent.name)
+    return found
+
+
+def _audited_tools(toolchain: str, family: str, cache_root: Path) -> tuple[Path, Path]:
+    """The toolchain's `bin` directory and its exporter. Only looks; a missing one is a
+    skip that names it and the remedy."""
+    install = f"run `elan toolchain install {toolchain}`"
+    bin_dir = _toolchain_bin(toolchain)
+    if bin_dir is None:
+        raise unittest.SkipTest(f"{toolchain}: toolchain not installed; {install}")
+    release = tuple(int(part) for part in toolchain.rsplit(":v", 1)[1].split(".")[:2])
+    if release >= CORE_EXPORTER_FROM:
+        if not (bin_dir / "leanexport").exists():
+            raise unittest.SkipTest(
+                f"{toolchain}: exporter missing, no bin/leanexport; {install}"
+            )
+        return bin_dir, bin_dir / "leanexport"
+    # `bin_dir` sits in the directory elan names after the toolchain
+    tools = cache_root / "audit-tools" / bin_dir.parent.name
+    found = sorted(tools.glob("lean4export-*/.lake/build/bin/lean4export"))
+    if len(found) == 1:
+        return bin_dir, found[0]
+    build = f"run `make audit FAMILY={family}`"
+    what = f"no lean4export-* build under {tools}"
+    if found:
+        what = f"{len(found)} lean4export-* builds under {tools} and no way to choose"
+    raise unittest.SkipTest(f"{toolchain}: exporter missing, {what}; {build}")
 
 
 def _env(**extra: str) -> dict[str, str]:
@@ -1813,6 +1854,53 @@ class ForgedTests(CheckerCase):
                 self.assertEqual(done, (0, line, ""))
 
 
+# Every class of cases above; the driver below runs each again per audited toolchain.
+CHECKER_CLASSES = tuple(CheckerCase.__subclasses__())
+
+
+class OtherToolchainTests(unittest.TestCase):
+    """Every case of every checker class, under each other audited toolchain."""
+
+    def test_every_checker_case(self) -> None:
+        toolchains = _audited_toolchains()
+        if not toolchains:
+            self.skipTest("no audits/*/audit.json pins a toolchain but the root one")
+        cache_root = Path.home() / ".cache" / "math-proofs"
+        for toolchain, family in toolchains.items():
+            with self.subTest(toolchain):
+                _, exporter = _audited_tools(toolchain, family, cache_root)
+                for base in CHECKER_CLASSES:
+                    self.run_cases(base, toolchain, exporter)
+                print(f"covered {toolchain}", file=sys.stderr)
+
+    def run_cases(
+        self, base: type[CheckerCase], toolchain: str, exporter: Path
+    ) -> None:
+        """Run `base`'s cases on `toolchain`. The class is made here, so that discovery
+        does not find it and run it a second time; and it is run by hand, because a
+        nested suite would run this module's cleanups under the outer one."""
+        overrides = {
+            "toolchain": toolchain,
+            "exporter": exporter,
+            # the root toolchain's absence says nothing about this one
+            "__unittest_skip__": False,
+        }
+        case = type(f"{base.__name__}[{toolchain}]", (base,), overrides)
+        names = unittest.TestLoader().getTestCaseNames(case)
+        result = unittest.TestResult()
+        case.setUpClass()
+        try:
+            for name in names:
+                case(name).run(result)
+        finally:
+            case.doClassCleanups()
+        failed = result.errors + result.failures
+        self.assertEqual([f"{test}: {trace}" for test, trace in failed], [])
+        self.assertEqual(result.skipped, [])
+        self.assertEqual(result.testsRun, len(names))
+        self.assertGreater(result.testsRun, 0)
+
+
 class ToolchainResolutionTests(unittest.TestCase):
     """Needs no toolchain."""
 
@@ -1833,6 +1921,124 @@ class ToolchainResolutionTests(unittest.TestCase):
         ):
             self.assertIsNone(_required_toolchain_bin(ROOT_TOOLCHAIN))
             run.assert_not_called()
+
+
+# A toolchain below v4.35.0, whose exporter the audit tool builds, and the first release
+# that ships `leanexport`.
+OLD = "leanprover/lean4:v4.34.1"
+NEW = "leanprover/lean4:v4.35.0"
+
+
+class AuditedToolchainTests(unittest.TestCase):
+    """Finding the other audited toolchains and their exporters. Needs no toolchain."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.elan = Path(tmp.name) / "elan"
+        self.cache = Path(tmp.name) / "cache"
+        self.repo = Path(tmp.name) / "repo"
+        env = mock.patch.dict(os.environ, {"ELAN_HOME": str(self.elan), "CI": "true"})
+        env.start()
+        self.addCleanup(env.stop)
+        # nothing may be run, so nothing can install a toolchain
+        run = mock.patch.object(subprocess, "run", side_effect=AssertionError("ran"))
+        run.start()
+        self.addCleanup(run.stop)
+
+    def installed(self, toolchain: str) -> Path:
+        name = toolchain.replace("/", "--").replace(":", "---")
+        bin_dir = self.elan / "toolchains" / name / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "lean").touch()
+        return bin_dir
+
+    def exporter(self, commit: str) -> Path:
+        tools = self.cache / "audit-tools" / "leanprover--lean4---v4.34.1"
+        path = tools / f"lean4export-{commit}-none/.lake/build/bin/lean4export"
+        path.parent.mkdir(parents=True)
+        path.touch()
+        return path
+
+    def skipped(self, toolchain: str) -> str:
+        with self.assertRaises(unittest.SkipTest) as caught:
+            _audited_tools(toolchain, "beal", self.cache)
+        return str(caught.exception)
+
+    def test_the_root_toolchain_is_left_out(self) -> None:
+        for family, toolchain in (("a", ROOT_TOOLCHAIN), ("b", OLD), ("c", OLD)):
+            directory = self.repo / "audits" / family
+            directory.mkdir(parents=True)
+            (directory / "audit.json").write_text(dump({"toolchain": toolchain}))
+        self.assertEqual(_audited_toolchains(self.repo), {OLD: "b"})
+
+    def test_a_missing_toolchain(self) -> None:
+        self.assertEqual(
+            self.skipped(OLD),
+            f"{OLD}: toolchain not installed; run `elan toolchain install {OLD}`",
+        )
+
+    def test_a_missing_exporter(self) -> None:
+        self.installed(OLD)
+        self.assertEqual(
+            self.skipped(OLD),
+            f"{OLD}: exporter missing, no lean4export-* build under "
+            f"{self.cache}/audit-tools/leanprover--lean4---v4.34.1; "
+            "run `make audit FAMILY=beal`",
+        )
+
+    def test_two_exporters_are_a_missing_exporter(self) -> None:
+        self.installed(OLD)
+        self.exporter("a" * 40)
+        self.exporter("b" * 40)
+        self.assertEqual(
+            self.skipped(OLD),
+            f"{OLD}: exporter missing, 2 lean4export-* builds under "
+            f"{self.cache}/audit-tools/leanprover--lean4---v4.34.1 and no way to "
+            "choose; run `make audit FAMILY=beal`",
+        )
+
+    def test_the_audit_tools_exporter_below_v4_35_0(self) -> None:
+        bin_dir = self.installed(OLD)
+        exporter = self.exporter("a" * 40)
+        self.assertEqual(_audited_tools(OLD, "beal", self.cache), (bin_dir, exporter))
+
+    def test_the_toolchains_exporter_from_v4_35_0(self) -> None:
+        bin_dir = self.installed(NEW)
+        self.assertEqual(
+            self.skipped(NEW),
+            f"{NEW}: exporter missing, no bin/leanexport; "
+            f"run `elan toolchain install {NEW}`",
+        )
+        (bin_dir / "leanexport").touch()
+        self.assertEqual(
+            _audited_tools(NEW, "beal", self.cache), (bin_dir, bin_dir / "leanexport")
+        )
+
+    def test_a_failing_case_fails_the_driver(self) -> None:
+        class Broken(CheckerCase):
+            @classmethod
+            def setUpClass(cls) -> None:
+                pass
+
+            def test_broken(self) -> None:
+                self.fail("broken on purpose")
+
+        driver = OtherToolchainTests("test_every_checker_case")
+        with self.assertRaisesRegex(AssertionError, "broken on purpose"):
+            driver.run_cases(Broken, OLD, self.cache)
+
+    def test_the_cases_skip_in_ci_too(self) -> None:
+        result = unittest.TestResult()
+        OtherToolchainTests("test_every_checker_case").run(result)
+        self.assertEqual(result.errors + result.failures, [])
+        self.assertEqual(
+            [reason for _, reason in result.skipped],
+            [
+                f"{t}: toolchain not installed; run `elan toolchain install {t}`"
+                for t in _audited_toolchains()
+            ],
+        )
 
 
 if __name__ == "__main__":

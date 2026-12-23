@@ -1,6 +1,6 @@
 /-!
 The challenge side of the export-checker fixture: the definitions of `Probe.lean` with
-every theorem body replaced by `sorry`. Solution side: Each declaration puts one
+every theorem body replaced by `sorry`. As there, each declaration puts one
 shape into the export: a mutual and a nested inductive, a structure, `Quot`, natural and
 string literals, `let`, a projection, universe parameters, and mutual `def`, `theorem` and
 `partial def` pairs of which the theorems use one member only, so the sibling is named in

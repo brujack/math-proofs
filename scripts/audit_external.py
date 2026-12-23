@@ -3,7 +3,7 @@
 Scope so far: load and validate the reviewed inputs (`audits/<family>/audit.json`,
 `audits/tools.json`), parse Lean module headers, compute the solution closure, build
 the bwrap wrapper (R6), run commands under it with a timeout and peak-RSS capture
-(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C18 (C15 to C17 after the
+(R19, host cgroup), the S0 sandbox self-test (R7), checks C1 to C19 (C15 to C17 after the
 source-toolchain attestation) and the runner that sequences them and writes `results.json`, `--pins` (S0, the fetches and the closure
 only) and `--record` (publish a finished run into `docs/audits/`). Standard library only
 (R24).

@@ -931,7 +931,7 @@ unsafe def statements (module : Name) (file : String) (pinned targets : List Nam
     let unreached ← unreachedCount challenge
     return ((← get).compared, unreached)
 
-/-- Print the judgment's line. Flushed here, inside `main`'s `try`, so that a line that
+/-- Print the judgment's line. Flushed here, inside `judge`'s `try`, so that a line that
 cannot be written ends in exit 2 and not in a success nobody can read. -/
 def emit (line : String) (code : UInt32) : IO UInt32 := do
   let out ← IO.getStdout

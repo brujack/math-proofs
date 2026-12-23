@@ -58,6 +58,7 @@ INFO_ONLY = "info only"
 SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
 TOOLCHAIN_REL = "scripts/audit_toolchain.py"
+MATHLIB_REL = "scripts/audit_mathlib.py"
 TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
@@ -295,7 +296,7 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     """What a run must attest, as `audit_external._required_inputs` derives it at `reader`.
 
     The helper scripts became inputs as they were added (`audit_sources.py` with C14,
-    `audit_toolchain.py` with the source toolchains), so each is required only where the
+    `audit_toolchain.py` with the source toolchains, `audit_mathlib.py` with C18), so each is required only where the
     recording commit holds it; `audit_external.py` is always required.
     """
     config_rel = f"audits/{family}/audit.json"
@@ -305,7 +306,11 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     patches = _patch_inputs(tools, doc.get("toolchain"))
     if patches is None:
         return None
-    helpers = [p for p in (SOURCES_REL, TOOLCHAIN_REL) if reader.blob(p) is not None]
+    helpers = [
+        p
+        for p in (SOURCES_REL, TOOLCHAIN_REL, MATHLIB_REL)
+        if reader.blob(p) is not None
+    ]
     required = [
         SCRIPT_REL,
         *helpers,
@@ -1241,6 +1246,57 @@ def _verification_html(doc: Doc, audit: Doc) -> str:
     return f"<h2>The verification</h2>\n{steps}{_c6_html(doc)}"
 
 
+C18_LEAN_FORMS = {
+    "lean=source": (
+        "Lean {toolchain} built from source (from upstream's `stage0` bootstrap, "
+        "with this repository's directory-ordering patch)"
+    ),
+    "lean=release": (
+        "the release Lean {toolchain}, the same toolchain Mathlib's CI used to "
+        "build the cache"
+    ),
+}
+C18_SENTENCE = (
+    "Mathlib {rev}: every Mathlib build file present in pristine/ before C3, other "
+    "than Lake's own bookkeeping and native executables, matches a from-source build "
+    "of the pinned commit made with {lean} ({count} files)"
+)
+
+
+def _c18_sentence(doc: Doc, audit: Doc) -> str | None:
+    """R15: the C18 sentence for a passing C18, or None when it cannot be stated exactly.
+
+    The text is built only from the run's recorded `results.json` and its recorded
+    `audit.json`. A `detail` other than `lean=source` or `lean=release`, a `files` count
+    that is not a non-negative integer, or an unrecorded revision or toolchain gives None:
+    the page then says nothing about C18 rather than a guess. Every recorded value is
+    escaped and none of it passes through `_prose`.
+    """
+    for check in _checks(doc):
+        if check.get("id") != "C18" or check.get("status") != "pass":
+            continue
+        lean = C18_LEAN_FORMS.get(str(check.get("detail")))
+        count = _as_dict(check.get("counts")).get("files")
+        rev, toolchain = audit.get("mathlib_rev"), audit.get("toolchain")
+        if (
+            lean is None
+            or not isinstance(count, int)
+            or isinstance(count, bool)
+            or count < 0
+            or not isinstance(rev, str)
+            or not rev
+            or not isinstance(toolchain, str)
+            or not toolchain
+        ):
+            return None
+        return C18_SENTENCE.format(
+            rev=esc(rev),
+            lean=lean.format(toolchain=esc(toolchain)),
+            count=count,
+        )
+    return None
+
+
 def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> str:
     """R8: the trust base and its limits.
 
@@ -1274,6 +1330,9 @@ def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> s
         if _has_source_toolchains(doc)
         else _prose(RELEASE_NOTE)
     )
+    c18 = _c18_sentence(doc, audit)
+    if c18 is not None:
+        paragraphs.append(c18)
     paragraphs += [
         _prose(text)
         for text in (

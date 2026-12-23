@@ -44,6 +44,7 @@ INPUTS = {
     "scripts/audit_external.py": "a" * 40,
     "scripts/audit_sources.py": "9" * 40,
     "scripts/audit_toolchain.py": "8" * 40,
+    "scripts/audit_mathlib.py": "7" * 40,
     CONFIG_REL: "b" * 40,
     "audits/tools.json": "c" * 40,
     "audits/beal-385/Sanity.lean": "d" * 40,
@@ -595,7 +596,11 @@ class RecordedInputsTests(unittest.TestCase):
         self.assertEqual(set(reader.asked), {results_rel()})
 
     def test_a_tool_script_absent_at_the_recording_commit_is_not_required(self) -> None:
-        for gone in ("scripts/audit_sources.py", "scripts/audit_toolchain.py"):
+        for gone in (
+            "scripts/audit_sources.py",
+            "scripts/audit_toolchain.py",
+            "scripts/audit_mathlib.py",
+        ):
             with self.subTest(gone=gone):
                 inputs = {k: v for k, v in INPUTS.items() if k != gone}
                 at_record = FakeReader(inputs)
@@ -621,6 +626,7 @@ class RecordedInputsTests(unittest.TestCase):
                 "scripts/audit_external.py",
                 "scripts/audit_sources.py",
                 "scripts/audit_toolchain.py",
+                "scripts/audit_mathlib.py",
                 CONFIG_REL,
                 "audits/tools.json",
                 "audits/beal-385/Sanity.lean",
@@ -4683,3 +4689,129 @@ class StageNeutralLeadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+C18_REV = "d13f23b723b8a846827a245b89c10fc7d3f11612"
+C18_MARKER = "from-source build of the pinned commit"
+C18_BASE = (
+    "Mathlib {rev}: every Mathlib build file present in pristine/ before C3, other "
+    "than Lake's own bookkeeping and native executables, matches a from-source build "
+    "of the pinned commit made with "
+)
+C18_SOURCE = (
+    C18_BASE
+    + "Lean {tc} built from source (from upstream's `stage0` bootstrap, with this "
+    "repository's directory-ordering patch) ({n} files)"
+)
+C18_RELEASE = (
+    C18_BASE
+    + "the release Lean {tc}, the same toolchain Mathlib's CI used to build the "
+    "cache ({n} files)"
+)
+
+
+def c18_page(detail: str = "lean=source", files: object = 7, **audit: Any) -> str:
+    """A note page whose run records a passing C18 and whose recorded audit.json carries the pins."""
+    doc = note_doc()
+    counts = {} if files is None else {"files": files}
+    doc["checks"].append(
+        check("C18", name="Mathlib from source", detail=detail, counts=counts)
+    )
+    pins = {"toolchain": TOOLCHAIN, "mathlib_rev": C18_REV, **audit}
+    return note_page(doc, audit={**NOTE_AUDIT, **pins})
+
+
+def load_audit_external() -> Any:
+    """The audit tool, imported by path (it imports its sibling modules from scripts/)."""
+    scripts = str(REPO_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    found = importlib.util.spec_from_file_location(
+        "audit_external_for_site_tests", REPO_ROOT / "scripts" / "audit_external.py"
+    )
+    assert found is not None and found.loader is not None
+    module = importlib.util.module_from_spec(found)
+    sys.modules[found.name] = module
+    found.loader.exec_module(module)
+    return module
+
+
+class C18RecordedSentenceTests(unittest.TestCase):
+    """The sentence must survive recording: render from a C18 result that went through redaction."""
+
+    def test_sentence_renders_from_a_redacted_result(self) -> None:
+        audit_external = load_audit_external()
+
+        raw = check(
+            "C18",
+            name="Mathlib from source",
+            detail="lean=source",
+            counts={"files": 7},
+            sources=None,
+            log=None,
+        )
+        redacted = audit_external._redact_check(raw)
+        doc = note_doc()
+        doc["checks"].append(redacted)
+        pins = {"toolchain": TOOLCHAIN, "mathlib_rev": C18_REV}
+        page = note_page(doc, audit={**NOTE_AUDIT, **pins})
+        want = C18_SOURCE.format(rev=C18_REV, tc=TOOLCHAIN, n=7)
+        self.assertIn(f"<p>{want}</p>", page)
+
+
+class C18SentenceTests(unittest.TestCase):
+    """R15: the C18 sentence in the trust base, built only from recorded fields."""
+
+    def test_source_sentence_matches_r15(self) -> None:
+        want = C18_SOURCE.format(rev=C18_REV, tc=TOOLCHAIN, n=7)
+        self.assertIn(f"<p>{want}</p>", c18_page("lean=source"))
+
+    def test_release_sentence_matches_r15(self) -> None:
+        want = C18_RELEASE.format(rev=C18_REV, tc=TOOLCHAIN, n=7)
+        self.assertIn(f"<p>{want}</p>", c18_page("lean=release"))
+
+    def test_toolchain_is_escaped(self) -> None:
+        page = c18_page(toolchain="lean<b>4")
+        self.assertIn("Lean lean&lt;b&gt;4 built from source", page)
+        self.assertNotIn("lean<b>4", page)
+
+    def assert_no_sentence(self, page: str) -> None:
+        self.assertNotIn(C18_MARKER, page)
+
+    def test_unknown_detail_renders_nothing(self) -> None:
+        for detail in ("", "lean=other", "lean=source "):
+            self.assert_no_sentence(c18_page(detail))
+
+    def test_missing_or_bad_count_renders_nothing(self) -> None:
+        for files in (None, "7", True, -1):
+            self.assert_no_sentence(c18_page(files=files))
+
+    def test_failed_c18_renders_nothing(self) -> None:
+        doc = note_doc()
+        counts = {"files": 7}
+        doc["checks"].append(check("C18", "fail", detail="lean=source", counts=counts))
+        self.assert_no_sentence(note_page(doc))
+
+    def test_unrecorded_pins_render_nothing(self) -> None:
+        self.assert_no_sentence(c18_page(mathlib_rev=None))
+        self.assert_no_sentence(c18_page(toolchain=None))
+
+    def test_a_count_of_zero_is_stated(self) -> None:
+        want = C18_SOURCE.format(rev=C18_REV, tc=TOOLCHAIN, n=0)
+        self.assertIn(f"<p>{want}</p>", c18_page(files=0))
+        self.assertIn("(0 files)", c18_page(files=0))
+
+    def test_an_empty_revision_renders_nothing(self) -> None:
+        self.assert_no_sentence(c18_page(mathlib_rev=""))
+
+    def test_an_empty_toolchain_renders_nothing(self) -> None:
+        self.assert_no_sentence(c18_page(toolchain=""))
+
+    def test_page_without_c18_is_unchanged(self) -> None:
+        page = note_page()
+        self.assertNotIn(C18_MARKER, page)
+        digest = hashlib.sha256(page.encode("utf-8")).hexdigest()
+        self.assertEqual(digest, NO_C18_PAGE_SHA256)
+
+
+NO_C18_PAGE_SHA256 = "a38b0b369fba87c462e4decf7b81e11f25e2fd79f26b227c9d973f32ab9d2ad9"

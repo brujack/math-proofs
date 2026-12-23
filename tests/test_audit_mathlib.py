@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -535,9 +536,23 @@ class ReadPackagesTests(unittest.TestCase):
                 self.assertIn("bad", str(ctx.exception))
 
     def test_malformed_input_is_usage_error(self) -> None:
-        for raw in (b"{", b"[]", b'{"packages": 3}', b'{"packages": [3]}', b"\xff"):
+        for raw in (b"{", b"[]", b"\xff"):
             with self.subTest(raw=raw), self.assertRaises(mathlib.UsageError):
                 mathlib.read_packages(raw)
+
+    def test_packages_that_is_not_a_list_is_refused_by_name(self) -> None:
+        raw = json.dumps({"version": "1.3.0", "packages": 3}).encode()
+        with self.assertRaises(mathlib.UsageError) as ctx:
+            mathlib.read_packages(raw)
+        self.assertEqual(str(ctx.exception), "Mathlib manifest has no 'packages' list")
+
+    def test_entry_that_is_not_an_object_is_refused_by_index(self) -> None:
+        raw = json.dumps({"version": "1.3.0", "packages": [3]}).encode()
+        with self.assertRaises(mathlib.UsageError) as ctx:
+            mathlib.read_packages(raw)
+        self.assertEqual(
+            str(ctx.exception), "Mathlib manifest package #0 is not an object"
+        )
 
     def test_missing_field_is_usage_error(self) -> None:
         for field in ("name", "url", "rev"):
@@ -561,37 +576,38 @@ class ReadPackagesTests(unittest.TestCase):
         self.assertEqual((got.scope, got.input_rev), ("", PKG_REV))
 
     def test_absent_config_file_is_refused(self) -> None:
-        entry = manifest_entry("p")
+        entry = manifest_entry("pkgX")
         del entry["configFile"]
         with self.assertRaises(mathlib.UsageError) as ctx:
             mathlib.read_packages(mathlib_manifest(entry))
-        self.assertIn("p", str(ctx.exception))
+        self.assertTrue(str(ctx.exception).startswith("pkgX: "), str(ctx.exception))
 
 
 class ReadPackagesRulesTests(unittest.TestCase):
     """R2: every accepted field fails closed, naming the package."""
 
-    def refuse(self, entry: dict[str, object], needle: str) -> None:
+    def refuse(self, entry: dict[str, object], prefix: str) -> None:
+        """The message must open with `prefix`: the package name or `package #1:`."""
         with self.assertRaises(mathlib.UsageError) as ctx:
             mathlib.read_packages(mathlib_manifest(manifest_entry("ok"), entry))
-        self.assertIn(needle, str(ctx.exception))
+        self.assertTrue(str(ctx.exception).startswith(prefix), str(ctx.exception))
 
     def test_type_must_be_git(self) -> None:
         for value in ("path", None, 3):
-            entry = manifest_entry("p")
+            entry = manifest_entry("pkgX")
             entry["type"] = value
             with self.subTest(value=value):
-                self.refuse(entry, "p")
-        entry = manifest_entry("p")
+                self.refuse(entry, "pkgX: ")
+        entry = manifest_entry("pkgX")
         del entry["type"]
-        self.refuse(entry, "p")
+        self.refuse(entry, "pkgX: ")
 
     def test_name_pattern(self) -> None:
         for name in ("", "-a", "a b", "a/b", "a.b", "a\n", "é", "../x"):
-            entry = manifest_entry("p")
+            entry = manifest_entry("pkgX")
             entry["name"] = name
             with self.subTest(name=name):
-                self.refuse(entry, "#1")
+                self.refuse(entry, "package #1:")
 
     def test_name_valid_forms(self) -> None:
         got = mathlib.read_packages(
@@ -621,31 +637,31 @@ class ReadPackagesRulesTests(unittest.TestCase):
             "git@github.com:a/b",
             "/local/path",
         ):
-            entry = manifest_entry("p")
+            entry = manifest_entry("pkgX")
             entry["url"] = url
             with self.subTest(url=url):
-                self.refuse(entry, "p")
+                self.refuse(entry, "pkgX: ")
 
     def test_config_file_allow_list(self) -> None:
         for value in ("lakefile", "../lakefile.lean", "lakefile.json", "", 3):
-            entry = manifest_entry("p")
+            entry = manifest_entry("pkgX")
             entry["configFile"] = value
             with self.subTest(value=value):
-                self.refuse(entry, "p")
-        entry = manifest_entry("p")
+                self.refuse(entry, "pkgX: ")
+        entry = manifest_entry("pkgX")
         entry["configFile"] = "lakefile.lean"
         (_, got) = mathlib.read_packages(mathlib_manifest(manifest_entry("ok"), entry))
         self.assertEqual(got.config_file, "lakefile.lean")
 
     def test_scope_must_be_string_when_present(self) -> None:
-        entry = manifest_entry("p")
+        entry = manifest_entry("pkgX")
         entry["scope"] = 3
-        self.refuse(entry, "p")
+        self.refuse(entry, "pkgX: ")
 
     def test_input_rev_must_be_string_when_present(self) -> None:
-        entry = manifest_entry("p")
+        entry = manifest_entry("pkgX")
         entry["inputRev"] = 3
-        self.refuse(entry, "p")
+        self.refuse(entry, "pkgX: ")
 
 
 class ReadManifestTests(unittest.TestCase):
@@ -1277,8 +1293,40 @@ class ModuleOfKeyTests(unittest.TestCase):
         self.assertEqual(mathlib.module_of_key("p/lib/lean/Mathlib.olean"), "Mathlib")
 
     def test_other_keys_map_to_none(self) -> None:
-        for key in ("p/lib/libfoo.a", "p/other/A.olean", "p", "p/ir/", "p/lib/lean/.x"):
+        for key in (
+            "p/lib/libfoo.a",
+            "p/other/A.olean",
+            "p",
+            "p/ir/",
+            "p/ir",
+            "p/lib/lean",
+            "p/lib/lean//A.olean",
+            "p/lib/lean/.x",
+        ):
             self.assertIsNone(mathlib.module_of_key(key), key)
+
+
+class MachineTests(TempCase):
+    """`_machine` reads the cpu model from a cpuinfo path and always reports the platform."""
+
+    def test_model_name_line_gives_the_cpu(self) -> None:
+        cpuinfo = self.root / "cpuinfo"
+        cpuinfo.write_text("processor\t: 0\nmodel name\t: Fancy CPU 9000\nflags\t: x\n")
+        got = mathlib._machine(cpuinfo)
+        self.assertEqual(got["cpu"], "Fancy CPU 9000")
+        self.assertEqual(got["platform"], platform.platform())
+
+    def test_no_model_name_line_gives_an_empty_cpu(self) -> None:
+        cpuinfo = self.root / "cpuinfo"
+        cpuinfo.write_text("processor\t: 0\nflags\t: x\n")
+        got = mathlib._machine(cpuinfo)
+        self.assertEqual(got["cpu"], "")
+        self.assertEqual(got["platform"], platform.platform())
+
+    def test_a_missing_cpuinfo_gives_an_empty_cpu(self) -> None:
+        got = mathlib._machine(self.root / "absent")
+        self.assertEqual(got["cpu"], "")
+        self.assertEqual(got["platform"], platform.platform())
 
 
 REV = "a" * 40
@@ -1845,6 +1893,17 @@ class BuildFailureTests(BuilderCase):
         self.assertEqual(self.build(self.fake())[0], 2)
         self.assertEqual(self.build(self.fake(), family="nope")[0], 2)
 
+    def test_audit_json_that_is_not_an_object_or_not_json_is_2(self) -> None:
+        for text in ("[]", "{"):
+            self.write_audit({})
+            (self.repo / "audits" / "fam" / "audit.json").write_text(text)
+            fake = self.fake()
+            code, _, err = self.build(fake)
+            with self.subTest(text=text):
+                self.assertEqual(code, 2)
+                self.assertIn("audit.json", err)
+                self.assertEqual(fake.calls, [])
+
     def test_unpinned_package_is_2_before_build(self) -> None:
         fake = self.fake()
         fake.manifest = mathlib_manifest(manifest_entry("batteries", rev="main"))
@@ -2075,6 +2134,7 @@ class BuildRetryTests(BuilderCase):
         self.assertEqual(sentinel.read_bytes(), b"sentinel")
         self.assertIn("symlink", err)
         self.assertIn(".lake/packages/batteries/.lake/build/ir", err)
+        self.assertNotIn("module B.Two", err)
         self.assertTrue(list(self.src_root.glob(f"failed-{REV}-*")))
         self.assertFalse((self.src_root / REV).exists())
 
@@ -2100,6 +2160,7 @@ class BuildRetryTests(BuilderCase):
         self.assertTrue(sentinel.is_file())
         self.assertIn("symlink", err)
         self.assertIn(".lake/packages", err)
+        self.assertNotIn("module B.Two", err)
 
     def test_the_src_lake_directory_swapped_for_a_link_is_refused(self) -> None:
         fake = self.two_in_one_package()
@@ -2117,6 +2178,31 @@ class BuildRetryTests(BuilderCase):
         self.assertEqual(code, 1)
         self.assertEqual([e[0] for e in fake.retry_log], ["B.One"])
         self.assertIn("symlink", err)
+        self.assertNotIn("module B.Two", err)
+
+    def test_a_fatal_refusal_skips_a_module_of_another_package(self) -> None:
+        fake = FakeRunner()
+        fake.manifest = mathlib_manifest(
+            manifest_entry("batteries"), manifest_entry("Cli")
+        )
+        fake.add("B.One", "first", "cache")
+        fake.add("C.Two", "first", "cache", pkg="Cli")
+        fake.attempts["B.One"] = [self.good(fake, "B.One")]
+        fake.attempts["C.Two"] = [self.good(fake, "C.Two")]
+        outside = self.root / "outside-ir"
+        put(outside, "B/One.c", b"sentinel")
+
+        def link_ir(module: str, tree: Path) -> None:
+            ir = tree / ".lake/packages/batteries/.lake/build/ir"
+            shutil.rmtree(ir)
+            ir.symlink_to(outside)
+
+        fake.retry_hook = link_ir
+        code, _, err = self.build(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual([e[0] for e in fake.retry_log], ["B.One"])
+        self.assertIn("symlink", err)
+        self.assertNotIn("module C.Two", err)
 
     def test_hash_and_copy_refuse_a_symlink(self) -> None:
         target = put(self.root, "t", b"x")

@@ -4796,6 +4796,17 @@ class C18SentenceTests(unittest.TestCase):
         self.assert_no_sentence(c18_page(mathlib_rev=None))
         self.assert_no_sentence(c18_page(toolchain=None))
 
+    def test_a_count_of_zero_is_stated(self) -> None:
+        want = C18_SOURCE.format(rev=C18_REV, tc=TOOLCHAIN, n=0)
+        self.assertIn(f"<p>{want}</p>", c18_page(files=0))
+        self.assertIn("(0 files)", c18_page(files=0))
+
+    def test_an_empty_revision_renders_nothing(self) -> None:
+        self.assert_no_sentence(c18_page(mathlib_rev=""))
+
+    def test_an_empty_toolchain_renders_nothing(self) -> None:
+        self.assert_no_sentence(c18_page(toolchain=""))
+
     def test_page_without_c18_is_unchanged(self) -> None:
         page = note_page()
         self.assertNotIn(C18_MARKER, page)

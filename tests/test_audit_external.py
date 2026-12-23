@@ -4707,6 +4707,63 @@ class C18Tests(unittest.TestCase):
         self.git_config("mathlib", "status.showUntrackedFiles", "all")
         self.assertEqual(self.c18().status, "pass")
 
+    # -- manifest content, filesystem errors and the problem count -------------------
+
+    def pin_bytes(self, data: bytes) -> None:
+        """Replace MANIFEST.json with `data` and pin exactly those bytes in tools.json."""
+        self.manifest.write_bytes(data)
+        entry = {
+            "toolchain": self.TOOLCHAIN,
+            "manifest_sha256": hashlib.sha256(data).hexdigest(),
+        }
+        (self.repo / "audits" / "tools.json").write_text(
+            json.dumps({"mathlib": {self.REV: entry}}), encoding="utf-8"
+        )
+
+    def test_a_pinned_manifest_that_is_not_a_manifest_is_malformed(self) -> None:
+        for data in (b"{}", b"[1]"):
+            with self.subTest(data=data):
+                self.pin_bytes(data)
+                self.expect("error", "", "malformed")
+
+    def test_a_manifest_that_cannot_be_read_is_an_error(self) -> None:
+        self.manifest.unlink()
+        self.manifest.mkdir()
+        result = self.expect("error", "Is a directory", "cannot be read")
+        self.assertNotIn("missing", result.reason)
+
+    def refuse_path(self, target: Path, name: str, error: OSError) -> Any:
+        """Patch `os.<name>` to raise `error` for `target` only, and run C18."""
+        real = getattr(os, name)
+
+        def guarded(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if os.fspath(path) == os.fspath(target):
+                raise error
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(audit_external.os, name, guarded):
+            return self.c18()
+
+    def test_an_uninspectable_path_fails_naming_the_cause(self) -> None:
+        result = self.refuse_path(self.pkgs, "lstat", PermissionError(13, "denied"))
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn("cannot be inspected: denied", result.reason)
+
+    def test_an_unlistable_packages_directory_fails_naming_the_cause(self) -> None:
+        result = self.refuse_path(self.pkgs, "scandir", PermissionError(13, "denied"))
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn("cannot be listed: denied", result.reason)
+
+    def test_two_changed_files_report_the_first_and_one_more(self) -> None:
+        self.put("mathlib", "Mathlib/A.olean", b"a-oleaN")
+        self.put("batteries", "Batteries/B.olean", b"b-oleaN")
+        self.expect("fail", f"(and 1 more); {self.SERVED}", "Batteries/B.olean")
+
+    def test_one_changed_file_reports_no_count(self) -> None:
+        self.put("mathlib", "Mathlib/A.olean", b"a-oleaN")
+        result = self.expect("fail", f"{self.SERVED}")
+        self.assertNotIn("more)", result.reason)
+
 
 class InputPathsTests(unittest.TestCase):
     def test_every_first_party_module_audit_external_imports_is_a_recorded_input(

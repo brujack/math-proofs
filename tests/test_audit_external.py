@@ -12091,8 +12091,11 @@ class C19LaunchToolchainTests(unittest.TestCase):
         )
 
     def test_a_missing_root_toolchain_fails_in_ci(self) -> None:
-        with self.assertRaisesRegex(AssertionError, "is not installed"):
+        # a `SkipTest` that escaped would skip this test, not fail it
+        with self.assertRaises((AssertionError, unittest.SkipTest)) as caught:
             self.set_up_without_a_toolchain(C19LaunchTests.toolchain)
+        self.assertIs(type(caught.exception), AssertionError)
+        self.assertIn("is not installed", str(caught.exception))
 
 
 def _load_export_check_tests() -> Any:

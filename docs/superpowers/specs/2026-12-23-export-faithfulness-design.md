@@ -3,6 +3,7 @@
 - **Date:** 2026-12-23
 - **Scope:** item 2 of the operator's 2026-12-22 independence bar (no single wrong component yields a false pass). Item 1 is the Mathlib-from-source check (C18, #40).
 - **Design approved in conversation:** 2026-12-23, operator: "A" (Lean's `.olean` loader stays a disclosed shared component), then "yes" to the six-part design.
+- **Approved:** 2026-12-23, operator: "spec approved"
 
 ## Problem
 
@@ -134,40 +135,40 @@ Reviewed at commit: `d58df8b`. The body above was revised afterwards; "Revision"
 Finding: the statements-only alternative closes both weak claims with a much smaller program (a 52-line probe ran on Euclid and Beal); tying the C12 and C17 kernel verdicts to the `.olean` files was an unstated third goal. Also: no end-to-end case showed the audit verdict changing, no case held a faithfully recorded forbidden axiom, and axioms printed by two of the three runs had no consumer.
 Revision: the third goal is stated in Problem; V4 added; R9 has the fourth-axiom case; axioms are judged inside the checker, only for the solution (R8).
 Assumption: the strict rules of R3 and R4 accept the real Beal exports; the first prototype did not enforce them. Settled 2026-12-23: a prototype with exact key sets, exact block sets and the literal rules accepted both Beal-family solution exports with unchanged counts.
-Disposition:
+Disposition: Addressed (operator, 2026-12-23)
 
 ### Ergonomics
 
 Finding: the checker was not an attested input; format drift would read as `fail`; CI holds one of the two toolchains; prerequisites and record policy were unstated; a run's count had no expected value.
 Revision: R13, R4 with R7 (format version exits 2), the local multi-toolchain test in Testing, R10, R12, and expected counts in V1 and V2.
 Assumption: the export format's record kinds and keys stay the same on the next audited toolchain; a diff of `LeanExport` between v4.36.0 and the next release settles it. Not settled; the version gate makes a declared change an `error`, but a key added under the same version would still read as `fail`.
-Disposition:
+Disposition: Addressed (operator, 2026-12-23)
 
 ### Risk
 
 Finding: a Lean panic exits 0, so C19 could pass on default values; `Lean.Json` drops duplicate keys on v4.34.1; checker faults read as `fail`; any n above 0 passed; mutual blocks, `partial` definitions and multi-name `all` lists were unmeasured; the compile location was unstated.
 Revision: `LEAN_ABORT_ON_PANIC=1` and the empty-stderr rule (R10, R11); own tokenizer (R1); a refusal line required for `fail` (R11); n plus u must equal an independent count (R11); fixture shapes (R9); compile outside both trees (R10).
 Assumption: the prototype enforced R2 to R4. It did not fully; see Goal-Fit's settlement. The `meta` rule remains unmeasured on real exports by a checker; both toolchains' exports open with format version `3.1.0`.
-Disposition:
+Disposition: Addressed (operator, 2026-12-23)
 
 ### Adversarial Spec Review (comparison/judge designs only)
 
 Findings: (1) demonstrated: `statements` could pass a challenge and solution whose structures differ only in a constructor's field type, because "reached" was undefined; `lake comparator` rejects that pair. (2) demonstrated: the panic exit. (3) demonstrated: the solution tree can shadow `import Lean`. (4) axioms were judged by printed names, which can be forged. (5) the source of the targets and pinned theorems was unstated. (6) a crash exited as a refusal. (7) R9 left most record fields untested. (8) R9 did not pin refusal reasons.
 Revision: R5 defines "reached", takes whole blocks and refuses unexplained unreached records; R10; R8; R10 and R5's subset rule; R7 and R11; R9 extended and its reasons pinned.
-Disposition:
+Disposition: Addressed (operator, 2026-12-23)
 
 ### Round 2 (reviewed at `96a12b7`)
 
 All four reviews were rerun by fresh agents because the first revision changed the design.
 
 - **Goal-Fit.** Findings: V4 could hold without C19 doing anything, since a partial run is never `pass`; the run-time module path was unstated; R8's axiom rule duplicated C11, whose judgment `faithful` already carries to the `.olean` files; the shared compiler and runtime were undisclosed; u was not kept. Revision: V4, R10, R8 removed, R14 and section 3, R12. Assumption: C19 resolves modules to the files C9 to C11 use; V7 settles it.
-  Disposition:
+  Disposition: Addressed (operator, 2026-12-23)
 - **Ergonomics.** Findings: format `3.2.0` arrives with v4.38 and one source cannot name a constructor older toolchains lack; the multi-toolchain test was prose, silent when it covered nothing, and named no exporter; fixture totals differ by toolchain; unknown keys read as `fail`. Revision: section 2 and R16 state the v4.38 procedure; R17 and V6; R9 compares with an independent count; R4 exits 2 on unknown kinds and keys. Assumption: one source serves every audited toolchain; true for v4.34.1 and v4.36.0, expected false at v4.38, handled then.
-  Disposition:
+  Disposition: Addressed (operator, 2026-12-23)
 - **Risk.** Findings: reproduced, R3 and R5 refused faithful exports in which a mutual definition's sibling is unused, a defect the first revision introduced; V4 as above; the compile and run environments were underspecified. Revision: R3, R5, R9's mutual pairs, R10. Assumption: a faithful export records every name its records mention, `all` included; settled as false, hence the revision.
-  Disposition:
+  Disposition: Addressed (operator, 2026-12-23)
 - **Adversarial.** Findings: demonstrated, the same mutual-sibling refusal on four honest pairs `lake comparator` accepts; demonstrated, the unreached-record rule caught nothing, because a pinned theorem's `sorry` body contains its statement, so a walker that skipped pinned types still passed with u = 94; the fixture needs the audits' built-in targets; `fail` and `error` had no precedence; R9 missed several failure classes. No unfaithful export or mismatched pair was found that a correct implementation passes. Revision: R3, R5 and R11 (unreached is exactly `sorryAx`), R9, R11. The literal rule was dropped as redundant.
-  Disposition:
+  Disposition: Addressed (operator, 2026-12-23)
 
 The round-2 revision was not put through a third lens round: the external review reads it next.
 
@@ -186,6 +187,6 @@ Report: [round1.md](2026-12-23-export-faithfulness-design.external-review/round1
 | F1.3 | Fixed | R10 lists the manifest gate's refusal as `fail` | unjudged | |
 | F1.4 | Fixed | R8: the weakened walk is a patched copy of the source, and a patch that does not apply fails the test | unjudged | |
 | F1.5 | Fixed | R15 requires the ADR-0007 amendment | unjudged | |
-| F1.6 | Rebutted | The review procedure asks the operator for dispositions after this round, and the author may not write them | unjudged | |
+| F1.6 | Rebutted | The review procedure asks the operator for dispositions after this round, and the author may not write them | unjudged | rebuttal accepted (2026-12-23) |
 
 Stopped: reviewer recommended stopping in round 1

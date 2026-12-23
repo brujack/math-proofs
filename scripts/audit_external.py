@@ -1384,6 +1384,7 @@ class Ctx:
     # frozen at attestation (`freeze_inputs`): checks never re-read these from the tree
     targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
     sanity_bytes: bytes | None = None
+    export_check_bytes: bytes | None = None
     frozen_blobs: dict[str, str] = field(default_factory=dict)
     # R10: the source-toolchain attestation, run once before the first of C15 to C17
     source_attested: bool = False
@@ -4135,7 +4136,12 @@ def _c19_hashes(ctx: Ctx, runs: list[C19Run]) -> None:
 def _c19_compile(ctx: Ctx, evidence: Evidence) -> None:
     """Build the checker with the audited release toolchain, seeing neither audited tree
     and no LEAN_PATH, so no audited build can shadow `import Lean`."""
-    source = (ctx.repo_root / EXPORT_CHECK_REL).read_text(encoding="utf-8")
+    if ctx.export_check_bytes is None:
+        raise ToolError(f"{EXPORT_CHECK_REL}: not frozen at attestation")
+    try:
+        source = ctx.export_check_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ToolError(f"{EXPORT_CHECK_REL} is not UTF-8") from exc
     build = ctx.run_dir / C19_DIR
     build.mkdir(exist_ok=True)
     _write_fresh(build / "ExportCheck.lean", source)
@@ -4838,7 +4844,8 @@ def _freeze_file(ctx: Ctx, rel: str) -> bytes:
 
 
 def freeze_inputs(ctx: Ctx) -> None:
-    """Read each targets file and `Sanity.lean` once, so checks use the attested bytes."""
+    """Read each targets file, `Sanity.lean` and C19's checker once, so checks use the
+    attested bytes."""
     for cmp in ctx.cfg.comparators:
         if cmp.targets is None:
             continue
@@ -4849,6 +4856,9 @@ def freeze_inputs(ctx: Ctx) -> None:
             raise SetupError(f"{cmp.targets} is not UTF-8") from exc
     if ctx.cfg.sanity is not None:
         ctx.sanity_bytes = _freeze_file(ctx, ctx.cfg.sanity)
+    # absent stays unfrozen: C19 reports that, and the other checks still run
+    if (ctx.repo_root / EXPORT_CHECK_REL).exists():
+        ctx.export_check_bytes = _freeze_file(ctx, EXPORT_CHECK_REL)
 
 
 def _lean_patches(tools: dict[str, Any]) -> list[str]:
@@ -4887,6 +4897,7 @@ def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
         SOURCES_REL,
         TOOLCHAIN_REL,
         MATHLIB_REL,
+        EXPORT_CHECK_REL,
         config_rel,
         "audits/tools.json",
     ]
@@ -5584,6 +5595,7 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
         SOURCES_REL,
         TOOLCHAIN_REL,
         MATHLIB_REL,
+        EXPORT_CHECK_REL,
         config_rel,
         "audits/tools.json",
     ]

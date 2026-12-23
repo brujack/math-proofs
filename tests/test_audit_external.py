@@ -57,6 +57,7 @@ BEAL_INPUTS = {
     "scripts/audit_sources.py",
     "scripts/audit_toolchain.py",
     "scripts/audit_mathlib.py",
+    "scripts/ExportCheck.lean",
     "audits/beal-385/audit.json",
     "audits/beal-385/Sanity.lean",
     "audits/beal-385/Beal.targets.txt",
@@ -9001,6 +9002,7 @@ RECORD_INPUTS = (
     "scripts/audit_sources.py",
     "scripts/audit_toolchain.py",
     "scripts/audit_mathlib.py",
+    "scripts/ExportCheck.lean",
     f"audits/{FAMILY_ID}/audit.json",
     f"audits/{FAMILY_ID}/Sanity.lean",
     f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -10014,6 +10016,7 @@ class RecordRequiredInputTests(RecordCase):
         "scripts/audit_sources.py",
         "scripts/audit_toolchain.py",
         "scripts/audit_mathlib.py",
+        "scripts/ExportCheck.lean",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",
         f"audits/{FAMILY_ID}/Beal.targets.txt",
@@ -10069,6 +10072,50 @@ class RecordRequiredInputTests(RecordCase):
         run_git(self.repo, "push", "-q", "origin", "master")
         self.doc = self.base_doc()
         self.assert_refused("audit.json")
+
+
+class C19InputTests(RecordCase):
+    """`--record` and the checker: attested, reviewed, its text redacted (R11, R12)."""
+
+    CHECKER = "scripts/ExportCheck.lean"
+
+    def test_a_run_without_the_checker_is_refused(self) -> None:
+        del self.doc["inputs"][self.CHECKER]
+        self.assert_refused(f"required input {self.CHECKER} is not attested")
+
+    def test_a_checker_other_than_the_reviewed_one_is_refused(self) -> None:
+        self.doc["inputs"][self.CHECKER] = "0" * 40
+        self.assert_refused(f"input {self.CHECKER} differs")
+
+    def test_a_checker_that_could_not_be_hashed_is_refused(self) -> None:
+        self.doc["inputs"][self.CHECKER] = None
+        self.assert_refused(f"input {self.CHECKER} differs")
+
+    def test_the_record_publishes_c19_counts_and_not_its_text(self) -> None:
+        self.doc["checks"].append(
+            {
+                "id": "C19",
+                "name": "export faithfulness",
+                "status": "pass",
+                "seconds": 1.0,
+                "peak_rss_kb": None,
+                "counts": {"Beal_challenge_n": 7, "Beal_challenge_u": 0},
+                "log": "logs/C19.log",
+                "detail": "Audited.name in the detail",
+                "reason": "Audited.name in the reason",
+            }
+        )
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        found = json.loads(self.recorded("results.json"))["checks"][-1]
+        self.assertEqual(
+            found["counts"], {"Beal_challenge_n": 7, "Beal_challenge_u": 0}
+        )
+        self.assertEqual(
+            (found["detail"], found["reason"], found["log"]),
+            ("C19: pass", "C19: pass", None),
+        )
+        self.assertFalse((self.target / "logs" / "C19.log").exists())
 
 
 class RecordFetchTests(RecordCase):
@@ -11493,6 +11540,37 @@ class C19Tests(CmpCase):
         self.assertNotIn("C19", audit_external.STOP_ON_NOT_PASS)
         self.assertNotIn("C19", audit_external.RECORD_PUBLIC)
         self.assertNotIn("C19", audit_external.RECORD_LOGGED)
+
+    # --- the attested source ---
+
+    def test_compiles_the_frozen_bytes_and_records_their_blob(self) -> None:
+        assert self.repo is not None
+        reviewed = b"-- the reviewed checker\r\n"
+        self.source.write_bytes(reviewed)
+        ctx = self.ctx()
+        self.source.write_bytes(b"-- edited after attestation\n")
+        result = self.c19(ctx)
+        self.assertEqual(result.status, "pass", result.reason)
+        compiled = self.run_dir / "c19" / "ExportCheck.lean"
+        self.assertEqual(compiled.read_bytes(), reviewed)
+        inputs = audit_external._inputs(ctx, self.repo / "audits" / "t" / "audit.json")
+        self.assertEqual(
+            inputs["scripts/ExportCheck.lean"], audit_external._git_blob_sha(reviewed)
+        )
+
+    def test_a_checker_that_was_not_frozen_is_an_error_not_a_read(self) -> None:
+        self.source.unlink()
+        ctx = self.ctx()
+        self.source.write_text("-- appeared later\n", encoding="utf-8")
+        result = self.c19(ctx)
+        self.assertEqual(result.status, "error")
+        self.assertRegex(result.reason, "ExportCheck.lean: not frozen at attestation")
+        self.assertEqual(self.calls, [])
+
+    def test_a_checker_that_is_not_utf8_is_an_error(self) -> None:
+        self.source.write_bytes(b"\xff\n")
+        self.assert_status("error", "ExportCheck.lean is not UTF-8")
+        self.assertEqual(self.calls, [])
 
     # --- a passing run ---
 

@@ -59,6 +59,7 @@ SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
 TOOLCHAIN_REL = "scripts/audit_toolchain.py"
 MATHLIB_REL = "scripts/audit_mathlib.py"
+EXPORT_CHECK_REL = "scripts/ExportCheck.lean"
 TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
@@ -295,9 +296,10 @@ def _lean_patches(tools: Doc) -> list[str]:
 def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
     """What a run must attest, as `audit_external._required_inputs` derives it at `reader`.
 
-    The helper scripts became inputs as they were added (`audit_sources.py` with C14,
-    `audit_toolchain.py` with the source toolchains, `audit_mathlib.py` with C18), so each is required only where the
-    recording commit holds it; `audit_external.py` is always required.
+    The helpers became inputs as they were added (`audit_sources.py` with C14,
+    `audit_toolchain.py` with the source toolchains, `audit_mathlib.py` with C18,
+    `ExportCheck.lean` with C19), so each is required only where the recording commit
+    holds it; `audit_external.py` is always required.
     """
     config_rel = f"audits/{family}/audit.json"
     config, tools = reader.json(config_rel), reader.json(TOOLS_REL)
@@ -308,7 +310,7 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
         return None
     helpers = [
         p
-        for p in (SOURCES_REL, TOOLCHAIN_REL, MATHLIB_REL)
+        for p in (SOURCES_REL, TOOLCHAIN_REL, MATHLIB_REL, EXPORT_CHECK_REL)
         if reader.blob(p) is not None
     ]
     required = [
@@ -1297,6 +1299,54 @@ def _c18_sentence(doc: Doc, audit: Doc) -> str | None:
     return None
 
 
+C19_CLAIMS = (
+    "Every constant in the exports was compared with the `.olean` files by a reader "
+    "independent of the exporter (C19). The challenge's statements were also compared "
+    "with the solution's `.olean` files without `lake comparator`."
+)
+C19_LIMITS = (
+    "Lean's `.olean` loader, compiler and runtime are shared by the checks. C19 does "
+    "not compare binder names or binder kinds. It compares what Lean's kernel sees, so "
+    "a difference in the body of a `partial` definition, in a structure field's default "
+    "value or in an attribute is not a difference to it."
+)
+# per run kind, the unreached constants a passing run records (`sorryAx` for statements)
+C19_UNREACHED = (("challenge", 0), ("solution", 0), ("statements", 1))
+
+
+def _is_count(value: object) -> bool:
+    """A non-negative int that is not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _c19_compared(counts: Doc, name: object) -> bool:
+    """Whether one comparator's six counts show all three runs compared everything."""
+    if not isinstance(name, str):
+        return False
+    for kind, unreached in C19_UNREACHED:
+        n, u = counts.get(f"{name}_{kind}_n"), counts.get(f"{name}_{kind}_u")
+        if not (_is_count(n) and n != 0 and _is_count(u) and u == unreached):
+            return False
+    return True
+
+
+def _c19_sentences(doc: Doc, audit: Doc) -> tuple[str, ...]:
+    """R13: fixed prose for a passing C19, with nothing recorded in it, else nothing.
+
+    Every comparator of the recorded `audit.json` must have well-formed counts: the
+    sentences say every constant, so a run that does not show that states neither.
+    """
+    check = next((c for c in _checks(doc) if c.get("id") == "C19"), {})
+    counts = _as_dict(check.get("counts"))
+    names = [_as_dict(c).get("name") for c in _as_list(audit.get("comparators"))]
+    stated = check.get("status") == "pass" and bool(names)
+    return (
+        (C19_CLAIMS, C19_LIMITS)
+        if stated and all(_c19_compared(counts, name) for name in names)
+        else ()
+    )
+
+
 def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> str:
     """R8: the trust base and its limits.
 
@@ -1333,6 +1383,7 @@ def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> s
     c18 = _c18_sentence(doc, audit)
     if c18 is not None:
         paragraphs.append(c18)
+    paragraphs += [_prose(text) for text in _c19_sentences(doc, audit)]
     paragraphs += [
         _prose(text)
         for text in (

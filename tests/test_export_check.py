@@ -19,6 +19,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -969,9 +970,12 @@ class FaithfulTests(CheckerCase):
         return "\n".join(lines) + "\n"
 
     def test_accepts_a_string_written_with_escapes(self) -> None:
-        text = self.reencoded(r"\ud83d\ude00")
-        self.assertNotEqual(text, self.solution.read_text())
-        self.assert_accepted(self.faithful(text), Export.read(self.solution).count())
+        constants = Export.read(self.solution).count()
+        for emoji in (r"\ud83d\ude00", r"\uD83D\uDE00"):
+            with self.subTest(emoji):
+                text = self.reencoded(emoji)
+                self.assertNotEqual(text, self.solution.read_text())
+                self.assert_accepted(self.faithful(text), constants)
 
     def test_refuses_a_surrogate_pair_off_by_one(self) -> None:
         done = self.faithful(self.reencoded(r"\ud83d\ude01"))
@@ -1173,6 +1177,9 @@ class ReaderTests(CheckerCase):
             ("lone high surrogate", '{"ie":0,"strVal":"\\ud800x"}'),
             ("high surrogate pair", '{"ie":0,"strVal":"\\ud800\\ud800"}'),
             ("unknown escape", '{"ie":0,"strVal":"\\x41"}'),
+            ("digit that is not hex", '{"ie":0,"strVal":"\\u00g0"}'),
+            ("high surrogate before U+E000", '{"ie":0,"strVal":"\\ud800\\ue000"}'),
+            ("last low surrogate alone", '{"ie":0,"strVal":"\\udfff"}'),
             ("raw control character", '{"ie":0,"strVal":"\t"}'),
             ("number with a leading zero", '{"ie":00,"bvar":0}'),
             ("misspelled word", '{"ie":0,"bvar":trux}'),
@@ -1332,6 +1339,64 @@ class ReaderTests(CheckerCase):
         self.assert_refused(
             edited.text(),
             f"line {len(edited.lines)}: max node: expected two levels",
+        )
+
+    def test_malformed_lines(self) -> None:
+        lines = self.lines()
+        whole = "".join(f"{line}\n" for line in lines)
+        node = f'{{"ie":{len(Export.read(self.solution).exprs())},'
+        const = node + '"const":{"name":0,"us":'
+        appended = len(lines) + 1
+        for label, text, at, reason in (
+            ("number", node + '"bvar":null}', appended, "expected a number"),
+            ("string", node + '"strVal":0}', appended, "expected a string"),
+            ("array", const + "0}}", appended, "expected an array"),
+            ("object", '{"def":7}', appended, "def record: not an object"),
+            ("line that is no object", "7", appended, "not an object"),
+            ("empty line", "", appended, "invalid JSON at byte 0"),
+            ("array closed by a brace", const + "[0}}}", appended, None),
+            ("byte in place of the last newline", None, len(lines), "trailing bytes"),
+        ):
+            with self.subTest(label):
+                edited = whole[:-1] + "}" if text is None else f"{whole}{text}\n"
+                done = self.faithful(edited)
+                self.assertEqual((done.returncode, done.stderr), (1, ""))
+                expected = r"invalid JSON at byte \d+"
+                if reason is not None:
+                    expected = re.escape(reason)
+                self.assertRegex(
+                    done.stdout,
+                    rf"^export-check: faithful Probe: refused: line {at}: "
+                    rf"{expected}\n$",
+                )
+
+    def test_a_numeric_name_component_is_read(self) -> None:
+        edited = Export.read(self.solution)
+        index = edited.name_index("_private.Init.Prelude.0")
+        line = next(x for x in edited.lines if x.get("in") == index)
+        self.assertEqual(line["num"]["i"], 0)
+        line["num"]["i"] = 1
+        done = self.faithful(edited.text())
+        self.assertEqual((done.returncode, done.stderr), (1, ""))
+        self.assertRegex(
+            done.stdout,
+            r"^export-check: faithful Probe: refused: "
+            r"_private\.Init\.Prelude\.1\.[^\n]+: not in the environment\n$",
+        )
+
+    def test_an_argument_that_is_no_name(self) -> None:
+        args = ["faithful", "Probe", str(self.solution), *self.targets, ""]
+        done = self.check(args)
+        self.assertEqual(
+            (done.returncode, done.stdout, done.stderr),
+            (
+                2,
+                "",
+                (
+                    "export-check: faithful Probe: no judgment: "
+                    "not a name among the arguments\n"
+                ),
+            ),
         )
 
     def test_natural_literals_are_canonical(self) -> None:
@@ -1554,6 +1619,14 @@ class StatementsTests(CheckerCase):
         self.assertEqual(
             self.statements(self.challenge, targets=[*self.targets, "Probe.lonely"]),
             self.refused("Probe.lonely: not in the challenge export"),
+        )
+
+    def test_a_pinned_name_that_is_no_theorem(self) -> None:
+        self.assertEqual(
+            self.statements(
+                self.challenge, f"{PINNED},Nat", targets=[*self.targets, "Nat"]
+            ),
+            self.refused("Nat: not a theorem in the challenge"),
         )
 
     def test_a_pinned_theorem_that_is_not_a_target(self) -> None:

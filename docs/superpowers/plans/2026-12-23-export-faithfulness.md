@@ -44,7 +44,7 @@ acceptance:
   - cmd: "CI=true python3 -m unittest tests.test_export_check.FaithfulTests tests.test_export_check.ReaderTests"
     exit_code: 0
     stderr_match: "(?m)^OK$"
-  - cmd: "python3 -m unittest tests.test_ci_shards tests.test_root_pyright_scope"
+  - cmd: "PYTHONPATH=tests python3 -m unittest tests.test_ci_shards tests.test_root_pyright_scope"
     exit_code: 0
   - cmd: "python3 scripts/check_project_readmes.py"
     exit_code: 0

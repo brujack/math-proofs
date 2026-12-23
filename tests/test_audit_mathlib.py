@@ -893,7 +893,6 @@ class GitEnvTests(unittest.TestCase):
         got = mathlib.git_env({"CI": "true", "A": "1"})
         self.assertNotIn("CI", got)
         self.assertEqual(got["A"], "1")
-        self.assertEqual(got["A"], "1")
 
 
 class BwrapArgvTests(unittest.TestCase):

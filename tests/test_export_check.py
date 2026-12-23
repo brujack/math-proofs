@@ -1903,11 +1903,20 @@ class OtherToolchainTests(unittest.TestCase):
         case = type(f"{base.__name__}[{toolchain}]", (base,), overrides)
         names = unittest.TestLoader().getTestCaseNames(case)
         result = unittest.TestResult()
+
+        def set_up() -> None:
+            case.setUpClass()
+
+        set_up.__name__ = f"{case.__name__}.setUpClass"
         # `tearDownClass` is not called, because no class here defines one
         try:
-            case.setUpClass()
-            for name in names:
-                case(name).run(result)
+            # run as a case of its own, so that whatever it raises is reported with
+            # the rest: raised here, it would lose what earlier classes found, and a
+            # `SkipTest` would end the toolchain green
+            unittest.FunctionTestCase(set_up).run(result)
+            if result.wasSuccessful() and not result.skipped:
+                for name in names:
+                    case(name).run(result)
         finally:
             case.doClassCleanups()
         problems = [
@@ -2089,10 +2098,10 @@ class Stub(CheckerCase):
 class DriverGuardTests(unittest.TestCase):
     """What stops the driver from printing `covered`. Needs no toolchain."""
 
-    def drive(self, stub: type[Stub]) -> tuple[str, str]:
-        """Run the driver over `stub` alone; what it reports, and what it prints."""
+    def drive(self, *stubs: type[Stub]) -> tuple[str, str]:
+        """Run the driver over `stubs`; what it reports, and what it prints."""
         stand_ins = {
-            "CHECKER_CLASSES": (stub,),
+            "CHECKER_CLASSES": stubs,
             "_audited_toolchains": lambda: {OLD: "beal"},
             "_audited_tools": lambda *_: (Path("bin"), Path("exporter")),
         }
@@ -2107,8 +2116,10 @@ class DriverGuardTests(unittest.TestCase):
         reported = "".join(trace for _, trace in result.errors + result.failures)
         return reported, printed.getvalue()
 
-    def assert_fails(self, stub: type[Stub], *reasons: str) -> None:
-        reported, printed = self.drive(stub)
+    def assert_fails(
+        self, stub: type[Stub], *reasons: str, before: tuple[type[Stub], ...] = ()
+    ) -> None:
+        reported, printed = self.drive(*before, stub)
         for reason in reasons:
             self.assertIn(reason, reported)
         self.assertNotIn("covered", printed)
@@ -2116,9 +2127,12 @@ class DriverGuardTests(unittest.TestCase):
     def test_passing_cases_are_covered(self) -> None:
         class Passing(Stub):
             def test_passes(self) -> None:
-                pass
+                # what the driver was given, not the root toolchain's defaults
+                self.assertEqual(
+                    (self.toolchain, self.exporter), (OLD, Path("exporter"))
+                )
 
-        self.assertEqual(self.drive(Passing), ("", f"covered {OLD}\n"))
+        self.assertEqual(self.drive(Passing, Passing), ("", f"covered {OLD}\n"))
 
     def test_every_failing_case_is_reported(self) -> None:
         class Failing(Stub):
@@ -2129,6 +2143,42 @@ class DriverGuardTests(unittest.TestCase):
                 raise RuntimeError("second")
 
         self.assert_fails(Failing, "end of first", "second")
+
+    def test_a_later_passing_class_keeps_an_earlier_failure(self) -> None:
+        class Failing(Stub):
+            def test_fails(self) -> None:
+                self.fail("early failure")
+
+        class Passing(Stub):
+            def test_passes(self) -> None:
+                pass
+
+        self.assert_fails(Passing, "early failure", before=(Failing,))
+
+    def assert_later_set_up_loses_nothing(self, error: Exception) -> None:
+        cleaned: list[bool] = []
+
+        class Failing(Stub):
+            def test_fails(self) -> None:
+                self.fail("early failure")
+
+        class Raising(Stub):
+            @classmethod
+            def setUpClass(cls) -> None:
+                cls.addClassCleanup(cleaned.append, True)
+                raise error
+
+            def test_passes(self) -> None:
+                pass
+
+        self.assert_fails(Raising, "early failure", "no build", before=(Failing,))
+        self.assertEqual(cleaned, [True])
+
+    def test_a_later_set_up_error_loses_nothing(self) -> None:
+        self.assert_later_set_up_loses_nothing(RuntimeError("no build"))
+
+    def test_a_later_set_up_skip_loses_nothing(self) -> None:
+        self.assert_later_set_up_loses_nothing(unittest.SkipTest("no build"))
 
     def test_an_erroring_set_up_still_cleans_up(self) -> None:
         cleaned: list[bool] = []

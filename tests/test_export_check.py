@@ -20,6 +20,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SOURCE = REPO_ROOT / "scripts" / "ExportCheck.lean"
@@ -38,14 +39,23 @@ THEOREMS = [
         "classValue_eq",
         "big_eq",
         "greeting_eq",
+        "escapes_eq",
         "ident_eq",
+        "annotated_eq",
         "isEven_zero",
         "three_add_zero",
         "ping_eq",
     )
 ]
-# Named by a `mutual` block's `all` and used by nothing: no record.
-UNUSED_SIBLINGS = ["Probe.addZeroRight", "Probe.isOdd", "Probe.pong"]
+# The `theorem`, `def` and `partial def` pairs: (the member used, the sibling that only
+# its `all` names, which therefore has no record).
+# The `escapes` literal of the fixture.
+ESCAPES = '\x0c\x08\x01\t\r\n"\\/\U0001f600'
+MUTUAL_PAIRS = [
+    ("Probe.addZeroLeft", "Probe.addZeroRight"),
+    ("Probe.isEven", "Probe.isOdd"),
+    ("Probe.ping", "Probe.pong"),
+]
 
 
 def standard_targets() -> list[str]:
@@ -55,20 +65,25 @@ def standard_targets() -> list[str]:
 
 
 def _toolchain_bin(toolchain: str) -> Path | None:
-    """The `bin` directory of an elan toolchain, or None when it is not installed."""
+    """The `bin` directory of an elan toolchain, or None when it is not installed.
+
+    Only looks: it runs at import, which must never install a toolchain."""
     home = Path(os.environ.get("ELAN_HOME") or Path.home() / ".elan")
     bin_dir = home / "toolchains" / toolchain.replace("/", "--").replace(":", "---")
     bin_dir /= "bin"
-    # CI installs elan with no toolchain; the `lean` proxy installs it on first use.
-    if (
-        toolchain == ROOT_TOOLCHAIN
-        and not (bin_dir / "lean").exists()
-        and shutil.which("lean")
-    ):
+    return bin_dir if (bin_dir / "lean").exists() else None
+
+
+def _required_toolchain_bin(toolchain: str) -> Path | None:
+    """As `_toolchain_bin`, but in CI, which installs elan with no toolchain, let the
+    `lean` proxy install the root toolchain first."""
+    missing = _toolchain_bin(toolchain) is None
+    wanted = os.environ.get("CI") and toolchain == ROOT_TOOLCHAIN
+    if missing and wanted and shutil.which("lean"):
         subprocess.run(
             ["lean", "--version"], cwd=REPO_ROOT, check=False, capture_output=True
         )
-    return bin_dir if (bin_dir / "lean").exists() else None
+    return _toolchain_bin(toolchain)
 
 
 def _env(**extra: str) -> dict[str, str]:
@@ -342,7 +357,7 @@ class CheckerCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        bin_dir = _toolchain_bin(cls.toolchain)
+        bin_dir = _required_toolchain_bin(cls.toolchain)
         if bin_dir is None:
             raise AssertionError(f"CI is set but {cls.toolchain} is not installed")
         tmp = tempfile.TemporaryDirectory()
@@ -419,6 +434,18 @@ def _theorem_as_axiom(x: Export) -> None:
     x.lines[at] = {"axiom": {**kept, "isUnsafe": False}}
 
 
+def _theorem_as_axiom_of_another_type(x: Export) -> None:
+    at, _, fields = x.find("Probe.leaf_eq")
+    x.lines[at] = {
+        "axiom": {
+            "name": fields["name"],
+            "levelParams": fields["levelParams"],
+            "type": x.find("Probe.ev_zero")[2]["type"],
+            "isUnsafe": False,
+        }
+    }
+
+
 def _axiom_as_theorem(x: Export) -> None:
     at, _, fields = x.find("propext")
     x.lines[at] = {
@@ -449,6 +476,65 @@ def _drop_member(part: str, name: str) -> Edit:
     def edit(x: Export) -> None:
         at, _, fields = x.find(name)
         x.lines[at]["inductive"][part].remove(fields)
+
+    return edit
+
+
+def _child(name: str, field: str, kind: str, key: str) -> Edit:
+    """Point one child of a `kind` node below `name`'s `field` at another expression."""
+    return lambda x: x.rewrite(
+        name,
+        field,
+        lambda k, _: k == kind,
+        lambda body: {**body, key: 0 if body[key] else 1},
+    )
+
+
+def _other(name: str, field: str) -> Edit:
+    """The next number, or the other boolean."""
+
+    def change(x: Export) -> None:
+        fields = x.find(name)[2]
+        old = fields[field]
+        fields[field] = not old if isinstance(old, bool) else old + 1
+
+    return change
+
+
+def _names(name: str, field: str, *names: str) -> Edit:
+    return _set(name, field, lambda x: [x.name_index(n) for n in names])
+
+
+def _constant_name(x: Export) -> None:
+    x.rewrite(
+        "Probe.ev_zero",
+        "value",
+        lambda kind, _: kind == "const",
+        lambda body: {**body, "name": x.name_index("Nat.add")},
+    )
+
+
+def _projected_type(x: Export) -> None:
+    x.rewrite(
+        "Probe.S.val",
+        "value",
+        lambda kind, _: kind == "proj",
+        lambda body: {**body, "typeName": x.name_index("Probe.Tree")},
+    )
+
+
+def _unused_node(kind: str, body: Callable[[Export], Any]) -> Edit:
+    """Append a node no record uses, naming a constant that has no record."""
+
+    def edit(x: Export) -> None:
+        x.lines.append({"ie": len(x.exprs()), kind: body(x)})
+
+    return edit
+
+
+def _block_types(change: Callable[[Export, list[Json]], None]) -> Edit:
+    def edit(x: Export) -> None:
+        change(x, x.lines[x.find("Probe.S")[0]]["inductive"]["types"])
 
     return edit
 
@@ -553,6 +639,179 @@ REFUSALS: dict[str, tuple[Edit, str]] = {
         _drop_member("types", "Probe.Od"),
         "Probe.Ev: the block's types differ from the environment's",
     ),
+    "lam type": (
+        _child("Probe.doubled", "value", "lam", "type"),
+        "Probe.doubled: value differs",
+    ),
+    "lam body": (
+        _child("Probe.doubled", "value", "lam", "body"),
+        "Probe.doubled: value differs",
+    ),
+    "forallE type": (
+        _child("Probe.ident", "type", "forallE", "type"),
+        "Probe.ident: type differs",
+    ),
+    "forallE body": (
+        _child("Probe.ident", "type", "forallE", "body"),
+        "Probe.ident: type differs",
+    ),
+    "letE type": (
+        _child("Probe.doubled", "value", "letE", "type"),
+        "Probe.doubled: value differs",
+    ),
+    "letE body": (
+        _child("Probe.doubled", "value", "letE", "body"),
+        "Probe.doubled: value differs",
+    ),
+    "application function": (
+        _child("Probe.classValue", "value", "app", "fn"),
+        "Probe.classValue: value differs",
+    ),
+    "application argument": (
+        _child("Probe.classValue", "value", "app", "arg"),
+        "Probe.classValue: value differs",
+    ),
+    "bound variable": (
+        _node("Probe.ident", "bvar", lambda i: i + 1),
+        "Probe.ident: value differs",
+    ),
+    "sort": (
+        lambda x: x.rewrite(
+            "Probe.ident", "type", lambda k, _: k == "sort", lambda _: 0
+        ),
+        "Probe.ident: type differs",
+    ),
+    "constant name": (
+        _constant_name,
+        "Probe.ev_zero: value differs",
+    ),
+    "projected type": (
+        _projected_type,
+        "Probe.S.val: value differs",
+    ),
+    "axiom isUnsafe": (
+        _other("propext", "isUnsafe"),
+        "propext: isUnsafe differs",
+    ),
+    "opaque isUnsafe": (
+        _other("Probe.ping", "isUnsafe"),
+        "Probe.ping: isUnsafe differs",
+    ),
+    "all of a theorem": (
+        _names("Probe.addZeroLeft", "all", "Probe.addZeroLeft"),
+        "Probe.addZeroLeft: all differs",
+    ),
+    "all of an opaque": (
+        _names("Probe.ping", "all", "Probe.ping"),
+        "Probe.ping: all differs",
+    ),
+    "recursor rule field count": (
+        _rule(lambda _, rule: rule.update(nfields=rule["nfields"] + 1)),
+        "Probe.S.rec: rules differ",
+    ),
+    "recursor rule missing": (
+        lambda x: x.find("Probe.S.rec")[2]["rules"].clear(),
+        "Probe.S.rec: rules differ",
+    ),
+    "inductive numParams": (
+        _other("Probe.Ev", "numParams"),
+        "Probe.Ev: numParams differs",
+    ),
+    "inductive numIndices": (
+        _other("Probe.Ev", "numIndices"),
+        "Probe.Ev: numIndices differs",
+    ),
+    "inductive isRec": (
+        _other("Probe.Ev", "isRec"),
+        "Probe.Ev: isRec differs",
+    ),
+    "inductive isReflexive": (
+        _other("Probe.Ev", "isReflexive"),
+        "Probe.Ev: isReflexive differs",
+    ),
+    "inductive isUnsafe": (
+        _other("Probe.Ev", "isUnsafe"),
+        "Probe.Ev: isUnsafe differs",
+    ),
+    "inductive all": (
+        _names("Probe.Ev", "all", "Probe.Od", "Probe.Ev"),
+        "Probe.Ev: all differs",
+    ),
+    "inductive ctors": (
+        _names("Probe.Ev", "ctors", "Probe.Ev.succ", "Probe.Ev.zero"),
+        "Probe.Ev: ctors differs",
+    ),
+    "constructor induct": (
+        _set("Probe.S.mk", "induct", lambda x: x.name_index("Nat")),
+        "Probe.S.mk: induct differs",
+    ),
+    "constructor cidx": (
+        _other("Probe.S.mk", "cidx"),
+        "Probe.S.mk: cidx differs",
+    ),
+    "constructor numParams": (
+        _other("Probe.S.mk", "numParams"),
+        "Probe.S.mk: numParams differs",
+    ),
+    "constructor isUnsafe": (
+        _other("Probe.S.mk", "isUnsafe"),
+        "Probe.S.mk: isUnsafe differs",
+    ),
+    "recursor all": (
+        _names("Probe.S.rec", "all", "Nat"),
+        "Probe.S.rec: all differs",
+    ),
+    "recursor numParams": (
+        _other("Probe.S.rec", "numParams"),
+        "Probe.S.rec: numParams differs",
+    ),
+    "recursor numIndices": (
+        _other("Probe.S.rec", "numIndices"),
+        "Probe.S.rec: numIndices differs",
+    ),
+    "recursor numMotives": (
+        _other("Probe.S.rec", "numMotives"),
+        "Probe.S.rec: numMotives differs",
+    ),
+    "recursor k": (
+        _other("Probe.S.rec", "k"),
+        "Probe.S.rec: k differs",
+    ),
+    "recursor isUnsafe": (
+        _other("Probe.S.rec", "isUnsafe"),
+        "Probe.S.rec: isUnsafe differs",
+    ),
+    "block without types": (
+        _block_types(lambda _, types: types.clear()),
+        "an inductive record with no types",
+    ),
+    "block of a definition": (
+        _block_types(lambda x, types: types[0].update(name=x.name_index("Nat.add"))),
+        "Nat.add: not an inductive type in the environment",
+    ),
+    "unused const node": (
+        _unused_node("const", lambda x: {"name": x.name_index("Probe"), "us": []}),
+        "Probe: referenced but has no record",
+    ),
+    "unused proj node": (
+        _unused_node(
+            "proj",
+            lambda x: {"typeName": x.name_index("Probe"), "idx": 0, "struct": 0},
+        ),
+        "Probe: referenced but has no record",
+    ),
+    "literal under mdata": (
+        _node("Probe.annotated", "natVal", lambda n: str(int(n) + 1)),
+        "Probe.annotated: value differs",
+    ),
+    "projected term": (
+        _child("Probe.S.val", "value", "proj", "struct"),
+        "Probe.S.val: value differs",
+    ),
+    "kind is judged before type": (
+        _theorem_as_axiom_of_another_type,
+        "Probe.leaf_eq: recorded as an axiom, the environment holds a theorem",
+    ),
     "constant the module lacks": (
         _set("Probe.big", "name", lambda x: x.name_index("Probe")),
         "Probe: not in the environment",
@@ -578,8 +837,11 @@ class FaithfulTests(CheckerCase):
             *THEOREMS,
         ):
             self.assertIn(name, recorded)
-        for name in UNUSED_SIBLINGS:
-            self.assertNotIn(name, recorded)
+        names = solution.names()
+        for used, unused in MUTUAL_PAIRS:
+            every = [names[i] for i in solution.find(used)[2]["all"]]
+            self.assertEqual(every, [used, unused])
+            self.assertNotIn(unused, recorded)
         done = self.check(["faithful", "Probe", str(self.solution), *self.targets])
         self.assert_accepted(done, solution.count())
 
@@ -590,6 +852,52 @@ class FaithfulTests(CheckerCase):
         line["forallE"]["binderInfo"] = "implicit" if kind == "default" else "default"
         self.assertNotEqual(edited.text(), self.solution.read_text())
         self.assert_accepted(self.faithful(edited.text()), edited.count())
+
+    def reencoded(self, emoji: str) -> str:
+        """The solution export with the `escapes` literal written with every escape
+        the reader knows, `emoji` as the JSON spelling of its last character."""
+        written = r"\f\b\u0001\t\r\n\"\\\/" + emoji
+        lines = self.solution.read_text().splitlines()
+        at = next(
+            at
+            for at, line in enumerate(map(json.loads, lines))
+            if line.get("strVal") == ESCAPES
+        )
+        index = json.loads(lines[at])["ie"]
+        lines[at] = f'{{"ie":{index},"strVal":"{written}"}}'
+        return "\n".join(lines) + "\n"
+
+    def test_accepts_a_string_written_with_escapes(self) -> None:
+        text = self.reencoded(r"\ud83d\ude00")
+        self.assertNotEqual(text, self.solution.read_text())
+        self.assert_accepted(self.faithful(text), Export.read(self.solution).count())
+
+    def test_refuses_a_surrogate_pair_off_by_one(self) -> None:
+        done = self.faithful(self.reencoded(r"\ud83d\ude01"))
+        self.assertEqual(
+            (done.returncode, done.stdout),
+            (
+                1,
+                "export-check: faithful Probe: refused: Probe.escapes: value differs\n",
+            ),
+        )
+
+    def test_a_success_line_that_cannot_be_written_exits_2(self) -> None:
+        with Path("/dev/full").open("w") as full:
+            done = subprocess.run(
+                [
+                    str(self.binary),
+                    "faithful",
+                    "Probe",
+                    str(self.solution),
+                    *self.targets,
+                ],
+                env=_env(LEAN_PATH=str(self.work), LEAN_SYSROOT=str(self.sysroot)),
+                stdout=full,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+        self.assertEqual(done.returncode, 2, done.stderr)
 
     def test_refusals(self) -> None:
         original = Export.read(self.solution)
@@ -602,6 +910,75 @@ class FaithfulTests(CheckerCase):
                     (done.returncode, done.stdout, done.stderr),
                     (1, f"export-check: faithful Probe: refused: {reason}\n", ""),
                 )
+
+
+def _where(x: Export, holds: Callable[[Json], bool]) -> int:
+    return next(at for at, line in enumerate(x.lines) if holds(line))
+
+
+def _record_of(x: Export, kind: str) -> tuple[int, Json]:
+    at = _where(x, lambda line: kind in line and len(line) == 1)
+    return at, x.lines[at][kind]
+
+
+def _hints(x: Export) -> tuple[int, Json]:
+    at = _where(x, lambda line: isinstance(line.get("def", {}).get("hints"), dict))
+    return at, x.lines[at]["def"]["hints"]
+
+
+def _node_body(kind: str) -> Callable[[Export], tuple[int, Json]]:
+    def find(x: Export) -> tuple[int, Json]:
+        at = _where(x, lambda line: kind in line)
+        return at, x.lines[at][kind]
+
+    return find
+
+
+def _member(part: str, name: str) -> Callable[[Export], tuple[int, Json]]:
+    def find(x: Export) -> tuple[int, Json]:
+        at, _, fields = x.find(name)
+        if part == "rules":
+            return at, fields["rules"][0]
+        return at, fields
+
+    return find
+
+
+def _appended(line: Callable[[Export], Json], key: str) -> Callable[[Export], Any]:
+    def find(x: Export) -> tuple[int, Json]:
+        x.lines.append(line(x))
+        return len(x.lines) - 1, x.lines[-1][key]
+
+    return find
+
+
+def _record(kind: str) -> Callable[[Export], tuple[int, Json]]:
+    return lambda x: _record_of(x, kind)
+
+
+# Every object the reader checks the key set of, with the name it reports.
+OBJECTS: dict[str, Callable[[Export], tuple[int, Json]]] = {
+    "str node": _node_body("str"),
+    "num node": _appended(
+        lambda x: {"in": len(x.names()), "num": {"pre": 0, "i": 0}}, "num"
+    ),
+    "const node": _node_body("const"),
+    "app node": _node_body("app"),
+    "lam node": _node_body("lam"),
+    "forallE node": _node_body("forallE"),
+    "letE node": _node_body("letE"),
+    "proj node": _node_body("proj"),
+    "hints": _hints,
+    **{
+        f"{kind} record": _record(kind)
+        for kind in ("axiom", "def", "opaque", "thm", "quot")
+    },
+    "inductive record": lambda x: _record_of(x, "inductive"),
+    "inductive type": _member("types", "Probe.S"),
+    "constructor": _member("ctors", "Probe.S.mk"),
+    "recursor": _member("recs", "Probe.S.rec"),
+    "recursor rule": _member("rules", "Probe.S.rec"),
+}
 
 
 class ReaderTests(CheckerCase):
@@ -692,6 +1069,12 @@ class ReaderTests(CheckerCase):
             ("space", '{"ie": 0,"bvar":0}'),
             ("literal", '{"ie":0,"bvar":tru}'),
             ("surrogate", '{"ie":0,"strVal":"\\udc00"}'),
+            ("lone high surrogate", '{"ie":0,"strVal":"\\ud800x"}'),
+            ("high surrogate pair", '{"ie":0,"strVal":"\\ud800\\ud800"}'),
+            ("unknown escape", '{"ie":0,"strVal":"\\x41"}'),
+            ("raw control character", '{"ie":0,"strVal":"\t"}'),
+            ("number with a leading zero", '{"ie":00,"bvar":0}'),
+            ("misspelled word", '{"ie":0,"bvar":trux}'),
         ):
             with self.subTest(label):
                 at, _ = self.first("ie")
@@ -715,7 +1098,7 @@ class ReaderTests(CheckerCase):
 
     def test_a_last_line_without_newline_is_read(self) -> None:
         text = self.solution.read_text().removesuffix("\n")
-        self.assertEqual(self.faithful(text).returncode, 0)
+        self.assert_accepted(self.faithful(text), Export.read(self.solution).count())
 
     def test_trailing_bytes(self) -> None:
         at, _ = self.first("ie")
@@ -782,16 +1165,117 @@ class ReaderTests(CheckerCase):
                     self.replaced(at, line), f"line {at + 1}: unknown {what}"
                 )
 
+    def test_unknown_key_in_every_object(self) -> None:
+        original = Export.read(self.solution)
+        for what, find in OBJECTS.items():
+            with self.subTest(what):
+                edited = Export(copy.deepcopy(original.lines))
+                at, holder = find(edited)
+                holder["extra"] = 0
+                self.assert_no_judgment(
+                    edited.text(), f"line {at + 1}: unknown key extra in {what}"
+                )
+
+    def test_unknown_key_in_the_meta_record(self) -> None:
+        for what, path in (
+            ("meta record", []),
+            ("exporter", ["exporter"]),
+            ("lean", ["lean"]),
+            ("format", ["format"]),
+        ):
+            with self.subTest(what):
+                _, line = self.first("meta")
+                holder = line["meta"]
+                for key in path:
+                    holder = holder[key]
+                holder["extra"] = 0
+                self.assert_no_judgment(
+                    self.replaced(0, line), f"unknown key extra in {what}"
+                )
+
+    def test_unknown_table_line(self) -> None:
+        for key, what in (("in", "name"), ("il", "level"), ("ie", "expression")):
+            at, line = self.first(key)
+            index = {key: line[key]}
+            for label, edited, reason in (
+                (
+                    "extra key",
+                    {**line, "extra": 0},
+                    f"unknown key extra in {what} node",
+                ),
+                (
+                    "other kind",
+                    {**index, "mvar": 0},
+                    f"unknown {what} node kind mvar",
+                ),
+            ):
+                with self.subTest(f"{what}: {label}"):
+                    self.assert_no_judgment(
+                        self.replaced(at, edited), f"line {at + 1}: {reason}"
+                    )
+            with self.subTest(f"{what}: no kind"):
+                self.assert_refused(
+                    self.replaced(at, index),
+                    f"line {at + 1}: {what} node: missing key",
+                )
+
+    def test_empty_record(self) -> None:
+        at, _ = self.first("def")
+        self.assert_refused(self.replaced(at, {}), f"line {at + 1}: empty record")
+
+    def test_extra_key_beside_a_record(self) -> None:
+        at, line = self.first("def")
+        self.assert_no_judgment(
+            self.replaced(at, {**line, "extra": 0}),
+            f"line {at + 1}: unknown key extra in record",
+        )
+
+    def test_wrong_value_in_a_node(self) -> None:
+        for label, kind, key, value, reason in (
+            ("lam name", "lam", "name", 10**9, "undefined name index 1000000000"),
+            ("letE name", "letE", "name", 10**9, "undefined name index 1000000000"),
+            ("letE nondep", "letE", "nondep", 0, "expected a boolean"),
+        ):
+            with self.subTest(label):
+                at, line = self.first(kind)
+                line[kind][key] = value
+                self.assert_refused(self.replaced(at, line), f"line {at + 1}: {reason}")
+
+    def test_a_maximum_of_three_levels(self) -> None:
+        edited = Export.read(self.solution)
+        levels = sum(1 for line in edited.lines if "il" in line)
+        edited.lines.append({"il": levels + 1, "max": [0, 0, 0]})
+        self.assert_refused(
+            edited.text(),
+            f"line {len(edited.lines)}: max node: expected two levels",
+        )
+
+    def test_natural_literals_are_canonical(self) -> None:
+        for label, written in (
+            ("underscore", "1_000"),
+            ("leading zero", "007"),
+            ("empty", ""),
+            ("other digits", "\u0661"),
+        ):
+            with self.subTest(label):
+                at, line = self.first("natVal")
+                line["natVal"] = written
+                self.assert_refused(
+                    self.replaced(at, line),
+                    f"line {at + 1}: natVal: not a natural number",
+                )
+
     def test_control_characters_are_escaped(self) -> None:
         edited = Export.read(self.solution)
         line = next(x for x in edited.lines if x.get("str", {}).get("str") == "big")
-        line["str"]["str"] = "b\ni\u2028g"
+        line["str"]["str"] = "b\ni\u2028g\u2029\x7f\x85"
         done = self.faithful(edited.text())
         self.assertEqual((done.returncode, done.stderr), (1, ""))
         self.assertEqual(done.stdout.count("\n"), 1)
         self.assertEqual(done.stdout.splitlines(), [done.stdout[:-1]])
         self.assertIn("\\u000a", done.stdout)
-        self.assertIn("\\u2028", done.stdout)
+        for escaped in ("\\u2028", "\\u2029", "\\u007f", "\\u0085"):
+            self.assertIn(escaped, done.stdout)
 
     def test_other_failures_are_no_judgment(self) -> None:
         export_path = str(self.solution)
@@ -805,6 +1289,28 @@ class ReaderTests(CheckerCase):
             with self.subTest(label):
                 done = self.check(args)
                 self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+
+
+class ToolchainResolutionTests(unittest.TestCase):
+    """Needs no toolchain."""
+
+    def test_looking_for_a_toolchain_runs_nothing(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as empty,
+            mock.patch.dict(os.environ, {"ELAN_HOME": empty, "CI": "true"}),
+            mock.patch.object(subprocess, "run") as run,
+        ):
+            self.assertIsNone(_toolchain_bin(ROOT_TOOLCHAIN))
+            run.assert_not_called()
+
+    def test_outside_ci_a_missing_toolchain_is_not_installed(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as empty,
+            mock.patch.dict(os.environ, {"ELAN_HOME": empty, "CI": ""}),
+            mock.patch.object(subprocess, "run") as run,
+        ):
+            self.assertIsNone(_required_toolchain_bin(ROOT_TOOLCHAIN))
+            run.assert_not_called()
 
 
 if __name__ == "__main__":

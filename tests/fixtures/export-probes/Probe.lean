@@ -1,9 +1,9 @@
 /-!
 The solution side of the export-checker fixture (core only). Each declaration puts one
 shape into the export: a mutual and a nested inductive, a structure, `Quot`, natural and
-string literals, `let`, a projection, universe parameters, and mutual `def`, `theorem` and
-`partial def` pairs of which the theorems use one member only, so the sibling is named in
-`all` and has no record.
+string literals (one needing every kind of JSON escape), `let`, a projection, `mdata`, universe
+parameters, and mutual `def`, `theorem` and `partial def` pairs of which the theorems use
+one member only, so the sibling is named in `all` and has no record.
 -/
 
 namespace Probe
@@ -31,6 +31,11 @@ def big : Nat := 123456789012345678901234567890
 
 def greeting : String := "hello, \"probe\"\n"
 
+def escapes : String := "\x0c\x08\x01\t\r\n\"\\/😀"
+
+-- `no_index` leaves an `mdata` node in the .olean term, which the export drops.
+def annotated : Nat := no_index (7 : Nat)
+
 def doubled (s : S) : Nat :=
   let x := s.val
   x + x
@@ -47,8 +52,12 @@ def isOdd : Nat → Bool
 end
 
 mutual
-theorem addZeroLeft : ∀ n : Nat, n + 0 = n := fun _ => rfl
-theorem addZeroRight : ∀ n : Nat, 0 + n = n := Nat.zero_add
+theorem addZeroLeft : ∀ n : Nat, n + 0 = n
+  | 0 => rfl
+  | n + 1 => congrArg Nat.succ (addZeroRight n)
+theorem addZeroRight : ∀ n : Nat, n + 0 = n
+  | 0 => rfl
+  | n + 1 => congrArg Nat.succ (addZeroLeft n)
 end
 
 mutual
@@ -67,6 +76,10 @@ theorem classValue_eq : classValue = 0 := rfl
 theorem big_eq : big = 123456789012345678901234567890 := rfl
 
 theorem greeting_eq : greeting = "hello, \"probe\"\n" := rfl
+
+theorem escapes_eq : escapes = "\x0c\x08\x01\t\r\n\"\\/😀" := rfl
+
+theorem annotated_eq : annotated = 7 := rfl
 
 theorem ident_eq : ident (3 : Nat) = 3 := rfl
 

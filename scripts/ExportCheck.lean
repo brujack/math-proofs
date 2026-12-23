@@ -44,13 +44,13 @@ abbrev P := EStateM String Nat
 def invalid {α : Type} : P α := do
   throw s!"invalid JSON at byte {← get}"
 
-def peek (b : ByteArray) : P UInt8 := do
+@[inline] def peek (b : ByteArray) : P UInt8 := do
   let i ← get
   if h : i < b.size then return b[i] else invalid
 
-def advance : P Unit := modify (· + 1)
+@[inline] def advance : P Unit := modify (· + 1)
 
-def expect (b : ByteArray) (c : Char) : P Unit := do
+@[inline] def expect (b : ByteArray) (c : Char) : P Unit := do
   if (← peek b) != c.toNat.toUInt8 then invalid
   advance
 
@@ -111,7 +111,7 @@ partial def stringBody (b : ByteArray) (acc : ByteArray) : P String := do
   else
     stringBody b (acc.push c)
 
-def isDigit (c : UInt8) : Bool := 48 ≤ c && c ≤ 57
+@[inline] def isDigit (c : UInt8) : Bool := 48 ≤ c && c ≤ 57
 
 partial def digits (b : ByteArray) (v : Nat) : P Nat := do
   let i ← get
@@ -122,14 +122,12 @@ partial def digits (b : ByteArray) (v : Nat) : P Nat := do
     else return v
   else return v
 
-/-- A natural number; the format has no sign, fraction, exponent or leading zero. -/
+/-- A natural number; the format has no sign, fraction or exponent. A leading zero ends
+the number, so a digit after it is invalid JSON like any other stray byte. -/
 def number (b : ByteArray) : P Nat := do
   let first ← peek b
   if first != 48 then return ← digits b 0
   advance
-  let i ← get
-  if h : i < b.size then
-    if isDigit b[i] then invalid
   return 0
 
 def word (b : ByteArray) (w : String) (v : J) : P J := do
@@ -399,6 +397,13 @@ def binder (v : J) (kind : String) : ReadM (Nat × Nat) := do
   unless binderKinds.contains info do unknown s!"unknown binder kind {info}"
   return (← exprAt v "type", ← exprAt v "body")
 
+/-- A literal as the exporter writes it: ASCII digits, no leading zero except "0".
+`String.toNat?` alone also takes `_` and leading zeros. -/
+def canonicalNat (s : String) : Option Nat :=
+  match s.toList with
+  | '0' :: _ :: _ => none
+  | digits => if digits.all Char.isDigit then s.toNat? else none
+
 def readExpr (j : J) : ReadM Unit := do
   checkIndex j "ie" "expression" (← getThe Tables).exprs.size
   let (kind, v) ← nodeKind j "ie" "expression" exprKinds
@@ -430,7 +435,7 @@ def readExpr (j : J) : ReadM Unit := do
       reference [typeName]
       pure (Node.proj typeName (← natAt v "idx") (← exprAt v "struct"))
     | "natVal" =>
-      let some n := (← asString v).toNat? | refuse "natVal: not a natural number"
+      let some n := canonicalNat (← asString v) | refuse "natVal: not a natural number"
       pure (Node.nat n)
     | _ => pure (Node.str (← asString v))
   modifyThe Tables fun t => { t with exprs := t.exprs.push node }
@@ -803,6 +808,14 @@ unsafe def faithful (module : Name) (file : String) (targets : List Name) :
     return (← get).compared
   (run.run' { env, recursors := recursorsByType env }).run' {}
 
+/-- Print the judgment's line. Flushed here, inside `main`'s `try`, so that a line that
+cannot be written ends in exit 2 and not in a success nobody can read. -/
+def emit (line : String) (code : UInt32) : IO UInt32 := do
+  let out ← IO.getStdout
+  out.putStrLn line
+  out.flush
+  return code
+
 /-- One output line stays one line whatever a name holds. -/
 def printable (s : String) : String :=
   s.foldl (init := "") fun out c =>
@@ -829,12 +842,8 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"{label}: no judgment: not a name among the arguments"
       return 2
     match ← (faithful module file names).run with
-    | .ok n =>
-      IO.println s!"{label}: {n} constants, 0 unreached"
-      return 0
-    | .error (.refused reason) =>
-      IO.println s!"{label}: refused: {printable reason}"
-      return 1
+    | .ok n => emit s!"{label}: {n} constants, 0 unreached" 0
+    | .error (.refused reason) => emit s!"{label}: refused: {printable reason}" 1
     | .error (.noJudgment reason) =>
       IO.eprintln s!"{label}: no judgment: {printable reason}"
       return 2

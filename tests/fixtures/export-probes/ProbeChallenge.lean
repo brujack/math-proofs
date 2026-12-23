@@ -32,6 +32,11 @@ def big : Nat := 123456789012345678901234567890
 
 def greeting : String := "hello, \"probe\"\n"
 
+def escapes : String := "\x0c\x08\x01\t\r\n\"\\/😀"
+
+-- `no_index` leaves an `mdata` node in the .olean term, which the export drops.
+def annotated : Nat := no_index (7 : Nat)
+
 def doubled (s : S) : Nat :=
   let x := s.val
   x + x
@@ -49,7 +54,7 @@ end
 
 mutual
 theorem addZeroLeft : ∀ n : Nat, n + 0 = n := sorry
-theorem addZeroRight : ∀ n : Nat, 0 + n = n := sorry
+theorem addZeroRight : ∀ n : Nat, n + 0 = n := sorry
 end
 
 mutual
@@ -68,6 +73,10 @@ theorem classValue_eq : classValue = 0 := sorry
 theorem big_eq : big = 123456789012345678901234567890 := sorry
 
 theorem greeting_eq : greeting = "hello, \"probe\"\n" := sorry
+
+theorem escapes_eq : escapes = "\x0c\x08\x01\t\r\n\"\\/😀" := sorry
+
+theorem annotated_eq : annotated = 7 := sorry
 
 theorem ident_eq : ident (3 : Nat) = 3 := sorry
 

@@ -269,6 +269,14 @@ class ActionTests(unittest.TestCase):
         self.assertIn("--default-toolchain none", text)
         self.assertIn('>> "${GITHUB_PATH}"', text)
 
+    def test_elan_settings_exist_before_anything_runs_in_parallel(self) -> None:
+        # elan writes settings.toml on first use without a lock; a parallel start that
+        # reads it empty dies with `missing key: 'version'` (measured 2026-12-23)
+        text = ACTION.read_text(encoding="utf-8")
+        create = text.index('"${HOME}/.elan/bin/elan" override list')
+        self.assertLess(text.index("elan-init -y"), create)
+        self.assertLess(create, text.index('test -s "${HOME}/.elan/settings.toml"'))
+
     def test_composite_with_bash_shell(self) -> None:
         doc = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
         self.assertEqual(doc["runs"]["using"], "composite")

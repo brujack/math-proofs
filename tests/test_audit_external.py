@@ -11561,6 +11561,10 @@ class C19Tests(CmpCase):
     def test_a_checker_that_was_not_frozen_is_an_error_not_a_read(self) -> None:
         self.source.unlink()
         ctx = self.ctx()
+        # called directly: `ctx()` suppresses the SetupError an absent file must not raise
+        audit_external.freeze_inputs(ctx)
+        self.assertIsNone(ctx.export_check_bytes)
+        self.assertNotIn("scripts/ExportCheck.lean", ctx.frozen_blobs)
         self.source.write_text("-- appeared later\n", encoding="utf-8")
         result = self.c19(ctx)
         self.assertEqual(result.status, "error")

@@ -1306,9 +1306,9 @@ C19_CLAIMS = (
 )
 C19_LIMITS = (
     "Lean's `.olean` loader, compiler and runtime are shared by the checks. C19 does "
-    "not compare binder names or binder kinds. It compares what Lean's kernel sees, so "
-    "a difference in the body of a `partial` definition, in a structure field's default "
-    "value or in an attribute is not a difference to it."
+    "not compare binder names or binder kinds. It compares what Lean's kernel sees. The "
+    "body of a recursive `partial` definition and attributes are not part of that, and a "
+    "structure field's default value counts only where the statement uses it."
 )
 # per run kind, the unreached constants a passing run records (`sorryAx` for statements)
 C19_UNREACHED = (("challenge", 0), ("solution", 0), ("statements", 1))
@@ -1334,12 +1334,14 @@ def _c19_sentences(doc: Doc, audit: Doc) -> tuple[str, ...]:
     """R13: fixed prose for a passing C19, with nothing recorded in it, else nothing.
 
     Every comparator of the recorded `audit.json` must have well-formed counts: the
-    sentences say every constant, so a run that does not show that states neither.
+    sentences say every constant, so a run that does not show that states neither. Nor
+    does a run whose `inputs` lack the checker: nothing ties its counts to a reviewed one.
     """
     check = next((c for c in _checks(doc) if c.get("id") == "C19"), {})
     counts = _as_dict(check.get("counts"))
     names = [_as_dict(c).get("name") for c in _as_list(audit.get("comparators"))]
-    stated = check.get("status") == "pass" and bool(names)
+    attested = EXPORT_CHECK_REL in _as_dict(doc.get("inputs"))
+    stated = attested and check.get("status") == "pass" and bool(names)
     return (
         (C19_CLAIMS, C19_LIMITS)
         if stated and all(_c19_compared(counts, name) for name in names)

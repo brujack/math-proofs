@@ -45,7 +45,7 @@ INPUTS = {
     "scripts/audit_sources.py": "9" * 40,
     "scripts/audit_toolchain.py": "8" * 40,
     "scripts/audit_mathlib.py": "7" * 40,
-    "scripts/ExportCheck.lean": "8" * 40,
+    "scripts/ExportCheck.lean": "6" * 40,
     CONFIG_REL: "b" * 40,
     "audits/tools.json": "c" * 40,
     "audits/beal-385/Sanity.lean": "d" * 40,
@@ -4829,8 +4829,9 @@ C19_CLAIMS = (
 C19_LIMITS = (
     "Lean's <code>.olean</code> loader, compiler and runtime are shared by the checks. "
     "C19 does not compare binder names or binder kinds. It compares what Lean's kernel "
-    "sees, so a difference in the body of a <code>partial</code> definition, in a "
-    "structure field's default value or in an attribute is not a difference to it."
+    "sees. The body of a recursive <code>partial</code> definition and attributes are "
+    "not part of that, and a structure field's default value counts only where the "
+    "statement uses it."
 )
 
 
@@ -4882,8 +4883,7 @@ class C19PageTests(unittest.TestCase):
         block = f"<p>{C19_CLAIMS}</p>\n<p>{C19_LIMITS}</p>\n"
         self.assertIn(block, plain)
         page = c19_page(found)
-        self.assertIn(block, page)
-        self.assertNotIn("Secret.name", page.split("Trust base and limits")[1])
+        self.assertEqual(page, plain)
 
     def test_a_missing_failed_or_errored_c19_states_nothing(self) -> None:
         self.assert_nothing(c19_page())
@@ -4928,6 +4928,18 @@ class C19PageTests(unittest.TestCase):
             with self.subTest(comparators=comparators):
                 audit = {**NOTE_AUDIT, "comparators": comparators}
                 self.assertEqual(site._c19_sentences(doc, audit), ())
+
+    def test_a_run_that_did_not_record_the_checker_states_nothing(self) -> None:
+        checker = "scripts/ExportCheck.lean"
+        doc = note_doc()
+        doc["checks"].append(c19_check(c19_counts()))
+        del doc["inputs"][checker]
+        reader = note_reader()
+        assert reader.records is not None
+        del reader.records[results_rel()].blobs[checker]
+        page = html.unescape(render_one(doc, reader=reader)[1])
+        self.assertIn("Trust base and limits", page)
+        self.assert_nothing(page)
 
     def test_a_redacted_result_still_states_it(self) -> None:
         redacted = load_audit_external()._redact_check(c19_check(c19_counts()))

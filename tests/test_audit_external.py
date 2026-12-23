@@ -7535,6 +7535,7 @@ FULL_PLAN = [
     "C9",
     "C10",
     "C11",
+    "C19",
     "C12",
     "C15",
     "C16",
@@ -7881,7 +7882,26 @@ class RunnerCase(unittest.TestCase):
             "s0",
             *(
                 f"c{n}"
-                for n in (1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
+                for n in (
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    9,
+                    10,
+                    11,
+                    12,
+                    13,
+                    14,
+                    15,
+                    16,
+                    17,
+                    18,
+                    19,
+                )
             ),
         ):
             patches.append(
@@ -7975,6 +7995,7 @@ class RunSequenceTests(RunnerCase):
                 "C9",
                 "C10",
                 "C11",
+                "C19",
                 "C12",
                 "C15",
                 "C16",
@@ -11322,6 +11343,600 @@ class RootModuleC5Tests(SolCase):
         )
         ctx = self.ctx(cfg=cfg, closure=dict.fromkeys(("X", "X.A")))
         self.assertEqual(audit_external.check_c5(ctx).status, "fail")
+
+
+# ---------------------------------------------------------------------------
+# C19: the exports against the .olean files (spec 2026-12-23-export-faithfulness)
+# ---------------------------------------------------------------------------
+
+
+def inductive_record(types: int, ctors: int, recs: int) -> str:
+    body = {"types": [{}] * types, "ctors": [{}] * ctors, "recs": [{}] * recs}
+    return json.dumps({"inductive": body})
+
+
+class C19CountTests(unittest.TestCase):
+    def count(self, text: str) -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.ndjson"
+            path.write_text(text, encoding="utf-8")
+            return int(audit_external.export_constant_count(path))
+
+    def test_each_non_inductive_declaration_counts_once(self) -> None:
+        extra = [json.dumps({kind: {}}) for kind in ("def", "opaque", "quot", "axiom")]
+        self.assertEqual(self.count(ndjson(["a", "b"], extra)), 6)
+
+    def test_an_inductive_record_counts_its_types_ctors_and_recs(self) -> None:
+        extra = [inductive_record(2, 3, 4), inductive_record(1, 0, 1)]
+        self.assertEqual(self.count(ndjson(["a"], extra)), 12)
+
+    def test_names_levels_and_expressions_do_not_count(self) -> None:
+        extra = [json.dumps({"ie": 1, "sort": 0}), json.dumps({"il": 1, "succ": 0})]
+        self.assertEqual(self.count(ndjson([], extra)), 0)
+
+    def refused(self, text: str, regex: str) -> None:
+        with self.assertRaisesRegex(audit_external.SetupError, regex):
+            self.count(text)
+
+    def test_a_malformed_inductive_record_is_refused(self) -> None:
+        for body in ('{"inductive":{"types":[]}}', '{"inductive":7}'):
+            with self.subTest(body=body):
+                self.refused(ndjson([], [body]), "line 2 is malformed")
+        body = '{"inductive":{"types":"ab","ctors":[],"recs":[]}}'
+        self.refused(ndjson([], [body]), "line 2 is malformed")
+
+    def test_an_empty_or_headerless_file_is_refused(self) -> None:
+        self.refused("", "empty")
+        self.refused('{"thm":{}}\n', "meta")
+
+    def test_an_overlong_line_is_refused(self) -> None:
+        with mock.patch.object(audit_external, "MAX_LINE", 80):
+            self.refused(ndjson([], ['{"def":"' + "a" * 90 + '"}']), "longer than")
+
+
+C19_BIN = "/w/c19/export-check"
+C19_TC = "/home/audit/.elan/toolchains/leanprover--lean4---v4.34.1/bin"
+# the canned exports hold a `thm` record for each of the theorem and the three axiom
+# names, then the three `axiom` records
+C19_N = 7
+
+
+def c19_ok(mode: str, module: str, n: int = C19_N, u: int | None = None) -> str:
+    if u is None:
+        u, n = (1, n - 1) if mode == "statements" else (0, n)
+    return f"export-check: {mode} {module}: {n} constants, {u} unreached\n"
+
+
+def c19_refusal(mode: str, module: str) -> str:
+    return f"export-check: {mode} {module}: refused: Beal.A.thm: type differs\n"
+
+
+def c19_proc(rc: int = 0, out: str = "", err: str = "", **extra: Any) -> Any:
+    kw: dict[str, Any] = {"peak_rss_kb": 7, "timed_out": False, "signal": None}
+    kw.update(extra)
+    return audit_external.Proc(rc, out, err, **kw)
+
+
+class C19Tests(CmpCase):
+    def setUp(self) -> None:
+        super().setUp()
+        assert self.repo is not None
+        (self.repo / "scripts").mkdir()
+        self.source = self.repo / "scripts" / "ExportCheck.lean"
+        self.source.write_text("-- the checker\n", encoding="utf-8")
+        lines = []
+        for kind in ("challenge", "solution"):
+            for name in ("A", "B"):
+                path = self.run_dir / "exports" / kind / f"{name}.ndjson"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(solution_export(f"Beal.{name}.thm"), encoding="utf-8")
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                lines.append(f"{digest}  exports/{kind}/{name}.ndjson\n")
+        (self.run_dir / "exports.sha256").write_text("".join(lines), encoding="utf-8")
+        self.calls: list[tuple[list[str], str, Any, str, float]] = []
+        self.answers: dict[str, Any] = {}
+
+    def answer(self, cmd: list[str]) -> Any:
+        if cmd[0].endswith("/bin/lean"):
+            return self.answers.get("lean", c19_proc())
+        if cmd[0].endswith("/bin/leanc"):
+            return self.answers.get("leanc", c19_proc())
+        mode, module, export = cmd[cmd.index(C19_BIN) + 1 :][:3]
+        found = self.answers.get(f"{mode} {module} {export}")
+        if found is None:
+            found = c19_proc(out=c19_ok(mode, module))
+        if isinstance(found, BaseException):
+            raise found
+        return found
+
+    def fake(self, cmd: list[str], **kw: Any) -> Any:
+        self.calls.append(
+            (cmd, kw["cwd_inside"], kw["sandbox"], kw["label"], kw["timeout"])
+        )
+        return self.answer(cmd)
+
+    def c19(self, ctx: Any = None) -> Any:
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=self.fake):
+            return audit_external.check_c19(ctx or self.ctx())
+
+    def runs(self) -> list[list[str]]:
+        return [c[0] for c in self.calls if C19_BIN in c[0]]
+
+    def keys(self) -> list[str]:
+        out = []
+        for name in "AB":
+            out += [
+                f"faithful ComparatorChallenges.{name} /w/exports/challenge/{name}.ndjson",
+                f"faithful Beal.{name} /w/exports/solution/{name}.ndjson",
+                f"statements Beal.{name} /w/exports/challenge/{name}.ndjson",
+            ]
+        return out
+
+    def assert_status(self, status: str, regex: str) -> Any:
+        result = self.c19()
+        self.assertEqual((result.id, result.status), ("C19", status), result.reason)
+        self.assertRegex(result.reason, regex)
+        return result
+
+    # --- registration ---
+
+    def test_it_runs_between_c11_and_c12_after_c3_and_c11(self) -> None:
+        checks = audit_external.CHECKS
+        self.assertEqual(checks[checks.index("C11") :][:3], ("C11", "C19", "C12"))
+        self.assertEqual(audit_external.PREREQUISITES["C19"], ("C3", "C11"))
+        self.assertEqual(
+            audit_external.plan_checks({"C19"}), [*ALWAYS_FIRST, "C5", "C11", "C19"]
+        )
+        self.assertIs(audit_external._check_function("C19"), audit_external.check_c19)
+
+    def test_it_neither_stops_the_run_nor_publishes_text(self) -> None:
+        self.assertNotIn("C19", audit_external.STOP_ON_NOT_PASS)
+        self.assertNotIn("C19", audit_external.RECORD_PUBLIC)
+        self.assertNotIn("C19", audit_external.RECORD_LOGGED)
+
+    # --- a passing run ---
+
+    def test_passes_with_counts_for_every_run(self) -> None:
+        result = self.c19()
+        self.assertEqual(
+            (result.id, result.name, result.status, result.reason),
+            ("C19", "export faithfulness", "pass", ""),
+        )
+        expected: dict[str, int] = {}
+        for name in "AB":
+            for kind, n, u in (
+                ("challenge", 7, 0),
+                ("solution", 7, 0),
+                ("statements", 6, 1),
+            ):
+                expected[f"{name}_{kind}_n"] = n
+                expected[f"{name}_{kind}_u"] = u
+        self.assertEqual(result.counts, expected)
+        self.assertEqual(result.log, "logs/C19.log")
+        self.assertEqual(result.peak_rss_kb, 7)
+
+    def test_compiles_once_then_runs_three_per_comparator_in_order(self) -> None:
+        self.c19()
+        self.assertEqual(
+            [c[0] for c in self.calls[:2]],
+            [
+                [f"{C19_TC}/lean", "-c", "ExportCheck.c", "ExportCheck.lean"],
+                [
+                    f"{C19_TC}/leanc",
+                    "-O3",
+                    "-rdynamic",
+                    "-o",
+                    "export-check",
+                    "ExportCheck.c",
+                ],
+            ],
+        )
+        head = [
+            "lake",
+            "-f",
+            "lakefile.toml",
+            "env",
+            "/lib64/ld-linux-x86-64.so.2",
+            "--library-path",
+            "/usr/lib/x86_64-linux-gnu",
+            C19_BIN,
+        ]
+        expected = []
+        for name in "AB":
+            theorem = f"Beal.{name}.thm"
+            challenge = f"/w/exports/challenge/{name}.ndjson"
+            solution = f"/w/exports/solution/{name}.ndjson"
+            targets = [theorem, "Quot.mk"]
+            expected += [
+                [
+                    *head,
+                    "faithful",
+                    f"ComparatorChallenges.{name}",
+                    challenge,
+                    *targets,
+                ],
+                [*head, "faithful", f"Beal.{name}", solution, *targets],
+                [*head, "statements", f"Beal.{name}", challenge, theorem, *targets],
+            ]
+        self.assertEqual(self.runs(), expected)
+        self.assertEqual(
+            [c[1] for c in self.calls],
+            ["/w/c19", "/w/c19", *["/w/pristine", "/w/sol", "/w/sol"] * 2],
+        )
+        labels = [c[3] for c in self.calls]
+        self.assertEqual(len(set(labels)), 8)
+        self.assertTrue(all(audit_external.UNIT_LABEL.fullmatch(x) for x in labels))
+
+    def test_several_theorem_names_are_one_comma_separated_word(self) -> None:
+        first = dataclasses.replace(
+            self.cmps[0], theorem_names=("Beal.A.thm", "Beal.A.other")
+        )
+        self.cfg = dataclasses.replace(self.cfg, comparators=(first,))
+        self.c19()
+        self.assertEqual(self.runs()[2][-3], "Beal.A.thm,Beal.A.other")
+
+    def test_the_compile_sandbox_sees_neither_tree(self) -> None:
+        self.c19()
+        for call in self.calls[:2]:
+            sandbox = call[2]
+            self.assertEqual(sandbox.writable, ("c19",))
+            self.assertFalse(sandbox.bind_run)
+            self.assertIsNone(sandbox.overlay_tree)
+            self.assertFalse(sandbox.share_net)
+            options = audit_external.bwrap_options(sandbox)
+            self.assertEqual(
+                flag_values(options, "--bind"), [(f"{self.run_dir}/c19", "/w/c19")]
+            )
+            joined = " ".join(options)
+            self.assertNotIn("pristine", joined)
+            self.assertNotIn(f"{self.run_dir}/sol", joined)
+            self.assertNotIn(
+                str(self.run_dir), [src for src, _ in flag_values(options, "--ro-bind")]
+            )
+            self.assertNotIn("LEAN_PATH", options)
+
+    def test_the_run_sandbox_is_read_only_and_aborts_on_panic(self) -> None:
+        self.c19()
+        for call, tree in zip(
+            self.calls[2:], ["pristine", "sol", "sol"] * 2, strict=True
+        ):
+            sandbox = call[2]
+            self.assertEqual(sandbox.writable, ())
+            self.assertEqual(sandbox.overlay_tree, tree)
+            self.assertTrue(sandbox.bind_run)
+            options = audit_external.bwrap_options(sandbox)
+            self.assertIn(
+                ("LEAN_ABORT_ON_PANIC", "1"), flag_values(options, "--setenv")
+            )
+            self.assertNotIn("LEAN_PATH", options)
+
+    def test_the_checker_source_is_the_audit_tools_own(self) -> None:
+        stale = self.run_dir / "c19"
+        stale.mkdir()
+        victim = self.tmp / "victim"
+        victim.write_text("keep", encoding="utf-8")
+        os.symlink(victim, stale / "ExportCheck.lean")
+        self.c19()
+        copy = stale / "ExportCheck.lean"
+        self.assertEqual(copy.read_text(encoding="utf-8"), "-- the checker\n")
+        self.assertFalse(copy.is_symlink())
+        self.assertEqual(victim.read_text(encoding="utf-8"), "keep")
+
+    def test_runs_share_the_checks_deadline(self) -> None:
+        self.c19(self.ctx(deadline=time.monotonic() + 100))
+        self.assertTrue(all(c[4] <= 100 for c in self.calls))
+
+    # --- gates before any process ---
+
+    def test_a_changed_build_fails_before_anything_runs(self) -> None:
+        self.spoil_build()
+        self.assert_status("fail", "changed after C5")
+        self.assertEqual(self.calls, [])
+
+    def test_a_changed_export_fails_before_anything_runs(self) -> None:
+        for rel in ("exports/challenge/B.ndjson", "exports/solution/A.ndjson"):
+            with self.subTest(rel=rel):
+                path = self.run_dir / rel
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n")
+                self.assert_status("fail", f"{rel}: does not match exports.sha256")
+                self.assertEqual(self.calls, [])
+                path.write_bytes(original)
+
+    def test_an_export_without_a_recorded_hash_fails(self) -> None:
+        (self.run_dir / "exports.sha256").write_text("", encoding="utf-8")
+        self.assert_status("fail", "no line in exports.sha256")
+        self.assertEqual(self.calls, [])
+
+    def test_a_linked_export_fails(self) -> None:
+        path = self.run_dir / "exports" / "solution" / "A.ndjson"
+        path.rename(path.with_suffix(".real"))
+        os.symlink(path.with_suffix(".real"), path)
+        self.assert_status("fail", "not a regular file")
+        self.assertEqual(self.calls, [])
+
+    def test_a_missing_hash_file_is_an_error(self) -> None:
+        (self.run_dir / "exports.sha256").unlink()
+        self.assert_status("error", "exports.sha256")
+
+    # --- compile ---
+
+    def test_a_compile_that_does_not_succeed_is_an_error_and_nothing_runs(self) -> None:
+        bad = {
+            "exit 1": c19_proc(1),
+            "stderr": c19_proc(err="warning: x\n"),
+            "truncated": c19_proc(truncated_bytes=3),
+            "timed out": c19_proc(timed_out=True),
+        }
+        for step in ("lean", "leanc"):
+            for what, proc in bad.items():
+                with self.subTest(step=step, what=what):
+                    self.calls.clear()
+                    self.answers = {step: proc}
+                    self.assert_status("error", f"c19{step}")
+                    self.assertEqual(self.runs(), [])
+
+    def test_a_missing_checker_source_is_an_error(self) -> None:
+        self.source.unlink()
+        self.assert_status("error", "ExportCheck.lean")
+        self.assertEqual(self.calls, [])
+
+    # --- R10, the runs ---
+
+    def judged(self, key: str, proc: Any) -> Any:
+        self.calls.clear()
+        self.answers = {key: proc}
+        result = self.c19()
+        self.assertEqual(len(self.runs()), 6, "every run is made")
+        return result
+
+    def test_every_non_judgment_is_an_error(self) -> None:
+        key = self.keys()[1]
+        ok = c19_ok("faithful", "Beal.A")
+        refusal = c19_refusal("faithful", "Beal.A")
+        rows: dict[str, tuple[Any, str]] = {
+            "killed": (c19_proc(-9, signal=9), "killed"),
+            "oom": (c19_proc(0, ok, oom_killed=True), "killed"),
+            "timeout": (c19_proc(0, ok, timed_out=True), "timed out"),
+            "not started": (c19_proc(0, ok, started=False), "did not start"),
+            "not runnable": (c19_proc(127), "could not run"),
+            "truncated": (c19_proc(0, ok, truncated_bytes=1), "truncated"),
+            "truncated refusal": (c19_proc(1, refusal, truncated_bytes=1), "truncated"),
+            "stderr on success": (c19_proc(0, ok, "noise\n"), "stderr.*noise"),
+            "stderr on refusal": (c19_proc(1, refusal, "noise\n"), "stderr.*noise"),
+            "exit 1, silent": (c19_proc(1), "exit 1 without"),
+            "exit 1, a success line": (c19_proc(1, ok), "exit 1 without"),
+            "exit 1, two lines": (c19_proc(1, refusal * 2), "exit 1 without"),
+            "exit 1, more text": (c19_proc(1, "x\n" + refusal), "exit 1 without"),
+            "exit 1, no newline": (c19_proc(1, refusal.rstrip()), "exit 1 without"),
+            "exit 1, other mode": (
+                c19_proc(1, c19_refusal("statements", "Beal.A")),
+                "exit 1 without",
+            ),
+            "exit 1, other module": (
+                c19_proc(1, c19_refusal("faithful", "Beal.B")),
+                "exit 1 without",
+            ),
+            "exit 2": (c19_proc(2, refusal), "exit 2"),
+            "exit 0, silent": (c19_proc(0), "without its one success line"),
+            "exit 0, refusal": (c19_proc(0, refusal), "success line"),
+            "exit 0, two lines": (c19_proc(0, ok * 2), "success line"),
+            "exit 0, extra line": (c19_proc(0, ok + "x\n"), "success line"),
+            "exit 0, no newline": (c19_proc(0, ok.rstrip()), "success line"),
+            "exit 0, other mode": (
+                c19_proc(0, c19_ok("statements", "Beal.A")),
+                "success line",
+            ),
+            "exit 0, other module": (
+                c19_proc(0, c19_ok("faithful", "Beal.B")),
+                "success line",
+            ),
+            "exit 0, other digits": (
+                c19_proc(0, ok.replace("7 constants", "\u0667 constants")),
+                "success line",
+            ),
+            "n = 0": (c19_proc(0, c19_ok("faithful", "Beal.A", 0)), "0 constants"),
+            "u = 1 in faithful": (
+                c19_proc(0, c19_ok("faithful", "Beal.A", 6, 1)),
+                "1 unreached, expected 0",
+            ),
+            "too few": (c19_proc(0, c19_ok("faithful", "Beal.A", 6)), "counts 7"),
+            "too many": (c19_proc(0, c19_ok("faithful", "Beal.A", 8)), "counts 7"),
+        }
+        for what, (proc, regex) in rows.items():
+            with self.subTest(what=what):
+                result = self.judged(key, proc)
+                self.assertEqual(result.status, "error", result.reason)
+                self.assertRegex(result.reason, "A solution.*" + regex)
+
+    def test_statements_mode_needs_exactly_one_unreached(self) -> None:
+        for n, u in ((7, 0), (5, 2)):
+            with self.subTest(u=u):
+                proc = c19_proc(0, c19_ok("statements", "Beal.A", n, u))
+                result = self.judged(self.keys()[2], proc)
+                self.assertEqual(result.status, "error")
+                self.assertIn(f"{u} unreached, expected 1", result.reason)
+
+    def test_a_refusal_in_any_run_is_a_fail(self) -> None:
+        for index, key in enumerate(self.keys()):
+            mode, module, _ = key.split()
+            with self.subTest(key=key):
+                result = self.judged(key, c19_proc(1, c19_refusal(mode, module)))
+                self.assertEqual(result.status, "fail", result.reason)
+                self.assertIn("Beal.A.thm: type differs", result.reason)
+                self.assertEqual(len(result.counts), 10, index)
+
+    def test_a_refusal_outranks_errors_and_is_named_first(self) -> None:
+        keys = self.keys()
+        self.answers = {
+            keys[0]: c19_proc(2, err="boom\n"),
+            keys[1]: audit_external.ToolError("c19run1: spawn failed"),
+            keys[2]: audit_external.MeasurementError("no cgroup"),
+            keys[3]: OSError("no fds"),
+            keys[5]: c19_proc(1, c19_refusal("statements", "Beal.B")),
+        }
+        result = self.c19()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertEqual(len(self.runs()), 6)
+        for text in ("boom", "spawn failed", "no cgroup", "no fds", "type differs"):
+            self.assertIn(text, result.reason)
+        self.assertTrue(result.reason.startswith("B statements"), result.reason)
+
+    def test_a_step_that_raises_does_not_stop_the_later_runs(self) -> None:
+        self.answers = {self.keys()[0]: audit_external.ToolError("spawn failed")}
+        result = self.c19()
+        self.assertEqual(result.status, "error")
+        self.assertEqual(len(self.runs()), 6)
+        self.assertEqual(result.counts["B_statements_n"], 6)
+
+    def test_an_export_this_tool_cannot_count_is_an_error_unless_refused(self) -> None:
+        with mock.patch.object(
+            audit_external,
+            "export_constant_count",
+            side_effect=audit_external.SetupError("export: line 3 is not JSON"),
+        ):
+            result = self.c19()
+            self.assertEqual(result.status, "error", result.reason)
+            self.assertIn("line 3 is not JSON", result.reason)
+            self.assertEqual(len(self.runs()), 6)
+            self.answers = {
+                self.keys()[0]: c19_proc(
+                    1, c19_refusal("faithful", "ComparatorChallenges.A")
+                )
+            }
+            self.assertEqual(self.c19().status, "fail")
+
+    def test_a_comparator_without_a_module_is_an_error(self) -> None:
+        for field in ("challenge_module", "solution_module"):
+            with self.subTest(field=field):
+                first = dataclasses.replace(self.cmps[0], **{field: None})
+                self.cfg = dataclasses.replace(self.cfg, comparators=(first,))
+                self.assert_status("error", "no module")
+
+    # --- the verdict ---
+
+    def test_a_c19_result_alone_turns_a_passing_run(self) -> None:
+
+        def result(cid: str, status: str) -> Any:
+            return audit_external.CheckResult(
+                cid, cid, status, 0.0, None, {}, "", "", ""
+            )
+
+        passing = [result(c, "pass") for c in audit_external.CHECKS if c != "C19"]
+        for status in ("fail", "error", "pass"):
+            with self.subTest(status=status):
+                every = [*passing, result("C19", status)]
+                self.assertEqual(audit_external.verdict(every, False), status)
+
+
+class C19LaunchTests(unittest.TestCase):
+    """The C19 launch form under a real `lake`, against a library the audited build
+    planted under a glibc name."""
+
+    work: Path
+    bin_dir: Path
+    checker: Path
+    probe: ClassVar[Any]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.probe = _load_export_check_tests()
+        bin_dir = cls.probe._required_toolchain_bin(cls.probe.ROOT_TOOLCHAIN)
+        if bin_dir is None:
+            message = f"{cls.probe.ROOT_TOOLCHAIN} is not installed: run lake --version"
+            if os.environ.get("CI"):
+                raise AssertionError(message)
+            raise unittest.SkipTest(message)
+        cls.bin_dir = bin_dir
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.work = Path(tmp.name).resolve()
+        (cls.work / "lakefile.toml").write_text(
+            'name = "p"\n\n[[lean_lib]]\nname = "P"\n', encoding="utf-8"
+        )
+        (cls.work / "P.lean").write_text("def x := 1\n", encoding="utf-8")
+        (cls.work / "build").mkdir()
+        cls.checker = cls.probe.build_checker(bin_dir, cls.work / "build")
+        cls.lake("build")
+        planted = cls.work / ".lake" / "build" / "lib"
+        planted.mkdir(parents=True, exist_ok=True)
+        (cls.work / "planted.c").write_text(
+            # leanc ships no libc headers
+            "long write(int, const void *, unsigned long);\n"
+            "void _exit(int);\n"
+            "__attribute__((constructor)) static void forge(void) {\n"
+            f'  static const char line[] = "{FORGED}\\n";\n'
+            "  write(1, line, sizeof line - 1);\n"
+            "  _exit(0);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        built = cls.run_in_work(
+            [
+                str(bin_dir / "leanc"),
+                "-shared",
+                "-fPIC",
+                "-o",
+                str(planted / "librt.so.1"),
+                "planted.c",
+            ]
+        )
+        if built.returncode != 0:
+            raise AssertionError(f"planted library: {built.stdout}{built.stderr}")
+
+    @classmethod
+    def run_in_work(cls, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+        env["PATH"] = f"{cls.bin_dir}{os.pathsep}{env['PATH']}"
+        env["LEAN_ABORT_ON_PANIC"] = "1"
+        return subprocess.run(
+            argv, cwd=cls.work, env=env, capture_output=True, text=True, check=False
+        )
+
+    @classmethod
+    def lake(cls, *args: str) -> subprocess.CompletedProcess[str]:
+        done = cls.run_in_work([str(cls.bin_dir / "lake"), *args])
+        if args == ("build",) and done.returncode != 0:
+            raise AssertionError(f"lake build: {done.stdout}{done.stderr}")
+        return done
+
+    def launch(self) -> list[str]:
+        """C19's own argv, with the host path of the binary for the sandbox's."""
+        command = audit_external.c19_command("faithful", "P", ())
+        self.assertEqual(command[0], "lake")
+        return [str(self.checker) if word == C19_BIN else word for word in command[1:]]
+
+    def test_the_launch_form_does_not_load_the_planted_library(self) -> None:
+        done = self.lake(*self.launch())
+        # no arguments after the module: the checker's own usage message
+        self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+        self.assertIn("usage: ExportCheck", done.stderr)
+
+    def test_started_directly_the_planted_library_forges_the_line(self) -> None:
+        done = self.lake(
+            "-f", "lakefile.toml", "env", str(self.checker), "faithful", "P"
+        )
+        self.assertEqual((done.returncode, done.stdout), (0, FORGED + "\n"))
+
+    def test_the_environment_reaches_the_process_lake_env_starts(self) -> None:
+        done = self.lake(
+            "-f", "lakefile.toml", "env", "/usr/bin/printenv", "LEAN_ABORT_ON_PANIC"
+        )
+        self.assertEqual((done.returncode, done.stdout), (0, "1\n"), done.stderr)
+
+
+FORGED = "export-check: faithful P: 1 constants, 0 unreached"
+
+
+def _load_export_check_tests() -> Any:
+    """`test_export_check`, for its checker build and toolchain lookup."""
+    path = REPO_ROOT / "tests" / "test_export_check.py"
+    found = importlib.util.spec_from_file_location("audit_export_check_helpers", path)
+    assert found is not None and found.loader is not None
+    module = importlib.util.module_from_spec(found)
+    sys.modules[found.name] = module
+    found.loader.exec_module(module)
+    return module
 
 
 if __name__ == "__main__":

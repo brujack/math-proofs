@@ -857,6 +857,10 @@ class Sandbox:
     bind_elan: bool = True
     # tree-relative paths under /w mounted as a fresh bounded tmpfs, after every bind
     tmpfs_trees: tuple[str, ...] = ()
+    # False: the run directory is not bound at /w, only the `writable` paths are (C19)
+    bind_run: bool = True
+    # further environment variables, after the fixed ones
+    env: tuple[tuple[str, str], ...] = ()
 
 
 def _tree_binds(sb: Sandbox) -> list[str]:
@@ -865,14 +869,9 @@ def _tree_binds(sb: Sandbox) -> list[str]:
     if sb.bind_elan:
         opts += ["--dir", "/home/audit"]
         opts += ["--ro-bind", str(sb.elan_dir), "/home/audit/.elan"]
-    opts += [
-        "--ro-bind",
-        str(sb.tools_dir),
-        "/tools",
-        "--ro-bind",
-        str(sb.run_dir),
-        "/w",
-    ]
+    opts += ["--ro-bind", str(sb.tools_dir), "/tools"]
+    if sb.bind_run:
+        opts += ["--ro-bind", str(sb.run_dir), "/w"]
     for host_root, name in sb.src_trees:
         opts += ["--ro-bind", str(host_root), f"/src-tc/{name}"]
     return opts
@@ -903,6 +902,7 @@ def bwrap_options(sb: Sandbox) -> list[str]:
     env = [("HOME", "/home/audit"), ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8")]
     if sb.tunables:
         env.append(("GLIBC_TUNABLES", GLIBC_TUNABLES))
+    env += sb.env
     for name, value in env:
         opts += ["--setenv", name, value]
     return opts
@@ -4020,6 +4020,245 @@ def check_c11(ctx: Ctx) -> CheckResult:
     return _run_check(ctx, ("C11", "solution export"), _c11_rules)
 
 
+# ---- C19: the exports against the .olean files (spec 2026-12-23) ----
+
+EXPORT_CHECK_REL = "scripts/ExportCheck.lean"
+C19_DIR = "c19"  # under the run directory: the source copy and the built checker
+C19_BINARY = "export-check"
+C19_LIBRARY_PATH = "/usr/lib/x86_64-linux-gnu"
+C19_ENV = (("LEAN_ABORT_ON_PANIC", "1"),)
+C19_COMPILE_TIMEOUT = 600.0
+C19_RUN_TIMEOUT = 3600.0
+
+
+def _inductive_size(record: dict[str, Any], number: int) -> int:
+    """The constants of one `inductive` record: its types, constructors and recursors."""
+    try:
+        parts = [record["inductive"][key] for key in ("types", "ctors", "recs")]
+    except (KeyError, TypeError) as exc:
+        raise SetupError(f"export: line {number} is malformed: {exc!r}") from exc
+    if not all(isinstance(part, list) for part in parts):
+        raise SetupError(f"export: line {number} is malformed: not a list")
+    return sum(len(part) for part in parts)
+
+
+def export_constant_count(path: Path) -> int:
+    """The constants an export records (R10), counted here and not by the checker."""
+    total = number = 0
+    with path.open("rb") as handle:
+        while line := handle.readline(MAX_LINE + 1):
+            number += 1
+            if len(line) > MAX_LINE:
+                raise SetupError(
+                    f"export: line {number} is longer than {MAX_LINE} bytes"
+                )
+            kind = _record_kind(line, number)
+            if kind == "inductive":
+                total += _inductive_size(_load_record(line, number), number)
+            elif kind in EXPORT_KINDS:
+                total += 1
+    if number == 0:
+        raise SetupError("export: the file is empty, it must start with a meta record")
+    return total
+
+
+def c19_command(mode: str, module: str, args: Sequence[str]) -> list[str]:
+    """One checker run. `lake env` puts the tree's library directory on LD_LIBRARY_PATH,
+    where a planted glibc-named library would load before `main` and could print the
+    success line; the system loader's `--library-path` replaces that variable."""
+    return [
+        "lake",
+        "-f",
+        LAKEFILE,
+        "env",
+        LOADER,
+        "--library-path",
+        C19_LIBRARY_PATH,
+        f"/w/{C19_DIR}/{C19_BINARY}",
+        mode,
+        module,
+        *args,
+    ]
+
+
+class C19Run(NamedTuple):
+    """One checker run: `kind` names it in the counts, `export` is run-relative."""
+
+    cmp: str
+    kind: str
+    mode: str
+    module: str
+    tree: str
+    export: str
+    args: tuple[str, ...]
+
+
+def _c19_runs(ctx: Ctx) -> list[C19Run]:
+    """Three runs per comparator: each export against its own tree, then the challenge's
+    statements against the solution's."""
+    runs = []
+    for cmp in ctx.cfg.comparators:
+        if cmp.challenge_module is None or cmp.solution_module is None:
+            raise ToolError(f"{cmp.name}: no module to check")
+        challenge = f"exports/challenge/{cmp.name}.ndjson"
+        solution = f"exports/solution/{cmp.name}.ndjson"
+        targets = _target_names(ctx, cmp)
+        pinned = ",".join(cmp.theorem_names)
+        for kind, mode, module, tree, export, args in (
+            ("challenge", "faithful", cmp.challenge_module, "pristine", challenge, ()),
+            ("solution", "faithful", cmp.solution_module, "sol", solution, ()),
+            (
+                "statements",
+                "statements",
+                cmp.solution_module,
+                "sol",
+                challenge,
+                (pinned,),
+            ),
+        ):
+            words = (f"/w/{export}", *args, *targets)
+            runs.append(C19Run(cmp.name, kind, mode, module, tree, export, words))
+    return runs
+
+
+def _c19_hashes(ctx: Ctx, runs: list[C19Run]) -> None:
+    """Every export a run reads still hashes to its `exports.sha256` line, so C19 judges
+    the bytes C12 and C17 consume."""
+    recorded = _recorded_hashes(ctx)
+    for rel in dict.fromkeys(run.export for run in runs):
+        path = ctx.run_dir / rel
+        if rel not in recorded:
+            raise SetupError(f"{rel} has no line in exports.sha256")
+        if path.is_symlink() or not path.is_file():
+            raise SetupError(f"{rel} is not a regular file")
+        if file_sha256(path) != recorded[rel]:
+            raise SetupError(f"{rel}: does not match exports.sha256")
+
+
+def _c19_compile(ctx: Ctx, evidence: Evidence) -> None:
+    """Build the checker with the audited release toolchain, seeing neither audited tree
+    and no LEAN_PATH, so no audited build can shadow `import Lean`."""
+    source = (ctx.repo_root / EXPORT_CHECK_REL).read_text(encoding="utf-8")
+    build = ctx.run_dir / C19_DIR
+    build.mkdir(exist_ok=True)
+    _write_fresh(build / "ExportCheck.lean", source)
+    tools = ELAN_TOOLCHAINS / audit_toolchain.elan_name(_toolchain(ctx.cfg)) / "bin"
+    commands = (
+        ("c19lean", ["lean", "-c", "ExportCheck.c", "ExportCheck.lean"]),
+        ("c19leanc", ["leanc", "-O3", "-rdynamic", "-o", C19_BINARY, "ExportCheck.c"]),
+    )
+    sandbox = dataclasses.replace(
+        _tree_sandbox(ctx, "pristine", (C19_DIR,)), overlay_tree=None, bind_run=False
+    )
+    for label, (program, *args) in commands:
+        step = Step(label, (C19_DIR,), _limit(ctx, C19_COMPILE_TIMEOUT))
+        cmd = [str(tools / program), *args]
+        proc = _run_step(cmd, f"/w/{C19_DIR}", sandbox, step, evidence)
+        if proc.rc != 0 or proc.err or proc.truncated_bytes:
+            raise ToolError(
+                f"{label}: the checker did not compile cleanly (exit {proc.rc}): "
+                f"{(proc.err or proc.out).strip()[-300:]}"
+            )
+
+
+class C19Judgment(NamedTuple):
+    """What one run showed: a refusal, a reason there is no judgment, or neither."""
+
+    refusal: str = ""
+    error: str = ""
+    counts: tuple[int, int] | None = None
+
+
+def c19_judge(proc: Proc, mode: str, module: str, expected: int | None) -> C19Judgment:
+    """R10 for a run that ran to an exit. `expected` is this tool's own count of the
+    export's constants, None when it could not count them."""
+    prefix = re.escape(f"export-check: {mode} {module}: ")
+    if proc.truncated_bytes:
+        return C19Judgment(error="the output was truncated")
+    if proc.err:
+        return C19Judgment(error=f"printed on stderr: {proc.err.strip()[-300:]}")
+    if proc.rc == 1:
+        if re.fullmatch(prefix + r"refused: [^\n]+\n", proc.out):
+            return C19Judgment(refusal=proc.out.strip())
+        return C19Judgment(error="exit 1 without the refusal line")
+    if proc.rc != 0:
+        return C19Judgment(error=f"exit {proc.rc}")
+    line = re.fullmatch(prefix + r"([0-9]+) constants, ([0-9]+) unreached\n", proc.out)
+    if line is None:
+        return C19Judgment(error="exit 0 without its one success line")
+    counts = (int(line[1]), int(line[2]))
+    return C19Judgment(error=_c19_count_problem(counts, mode, expected), counts=counts)
+
+
+def _c19_count_problem(counts: tuple[int, int], mode: str, expected: int | None) -> str:
+    n, u = counts
+    unreached = 1 if mode == "statements" else 0  # `sorryAx`, under a pinned `sorry`
+    if n == 0:
+        return "compared 0 constants"
+    if u != unreached:
+        return f"{u} unreached, expected {unreached}"
+    if expected is None:
+        return "this tool could not count the export"
+    if n + u != expected:
+        return f"{n} compared and {u} unreached, but this tool counts {expected}"
+    return ""
+
+
+def _c19_count(ctx: Ctx, rel: str) -> tuple[int | None, str]:
+    """(count, "") or (None, why): a count this tool cannot make is no judgment."""
+    try:
+        return export_constant_count(ctx.run_dir / rel), ""
+    except (OSError, SetupError) as exc:
+        return None, f"{rel}: {exc}"
+
+
+def _c19_one(
+    ctx: Ctx, run: C19Run, label: str, expected: int | None, evidence: Evidence
+) -> C19Judgment:
+    """Run and judge one; a step that did not run to an exit does not stop the rest."""
+    step = Step(label, (), _limit(ctx, C19_RUN_TIMEOUT))
+    sandbox = dataclasses.replace(_tree_sandbox(ctx, run.tree, ()), env=C19_ENV)
+    cmd = c19_command(run.mode, run.module, run.args)
+    try:
+        proc = _run_step(cmd, f"/w/{run.tree}", sandbox, step, evidence)
+    except (ToolError, MeasurementError, OSError) as exc:
+        return C19Judgment(error=str(exc))
+    return c19_judge(proc, run.mode, run.module, expected)
+
+
+def _c19_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    runs = _c19_runs(ctx)
+    _manifest_gate(ctx)
+    _c19_hashes(ctx, runs)
+    _c19_compile(ctx, evidence)
+    expected = {
+        rel: _c19_count(ctx, rel) for rel in dict.fromkeys(r.export for r in runs)
+    }
+    refusals: list[str] = []
+    errors = [why for _, why in expected.values() if why]
+    for index, run in enumerate(runs):
+        found = _c19_one(ctx, run, f"c19run{index}", expected[run.export][0], evidence)
+        name = f"{run.cmp} {run.kind} ({run.mode})"
+        if found.refusal:
+            refusals.append(f"{name}: {found.refusal}")
+        if found.error:
+            errors.append(f"{name}: {found.error}")
+        if found.counts is not None:
+            n, u = found.counts
+            counts[f"{run.cmp}_{run.kind}_n"] = n
+            counts[f"{run.cmp}_{run.kind}_u"] = u
+    if refusals:
+        raise SetupError("; ".join(refusals + errors))
+    if errors:
+        raise ToolError("; ".join(errors))
+    return "every export equals the .olean files it was taken from"
+
+
+def check_c19(ctx: Ctx) -> CheckResult:
+    """C19 (R8 to R11): an independent reader ties each export to the .olean files."""
+    return _run_check(ctx, ("C19", "export faithfulness"), _c19_rules)
+
+
 # ---- C15 and C16: the source-built leanchecker and exporter (R11, R12, R13) ----
 
 
@@ -4439,6 +4678,7 @@ CHECKS = (
     "C9",
     "C10",
     "C11",
+    "C19",
     "C12",
     "C15",
     "C16",
@@ -4452,6 +4692,7 @@ PREREQUISITES = {
     "C9": ("C5",),
     "C10": ("C5",),
     "C11": ("C5",),
+    "C19": ("C3", "C11"),
     "C12": ("C3", "C11"),
     "C15": ("C5",),
     "C16": ("C3", "C11"),

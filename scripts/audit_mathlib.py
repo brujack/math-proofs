@@ -499,7 +499,7 @@ def bwrap_argv(
         "--clearenv",
         "--proc", "/proc",
         "--dev", "/dev",
-        "--tmpfs", "/tmp",
+        "--tmpfs", "/tmp",  # nosec B108: a new tmpfs inside bwrap's private mount namespace, not a host /tmp path
         "--symlink", "usr/lib64", "/lib64",
         "--symlink", "usr/lib", "/lib",
         "--symlink", "usr/bin", "/bin",

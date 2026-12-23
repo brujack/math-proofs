@@ -898,7 +898,7 @@ class BwrapArgvTests(unittest.TestCase):
             "--dev",
             "/dev",
             "--tmpfs",
-            "/tmp",
+            "/tmp",  # nosec B108: a new tmpfs inside bwrap's private mount namespace, not a host /tmp path
             "--symlink",
             "usr/lib64",
             "/lib64",

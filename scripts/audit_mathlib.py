@@ -54,7 +54,7 @@ class Package:
     """One package of Mathlib's own manifest: name, git url and the pinned commit (R2).
 
     `scope`, `input_rev` and `config_file` are carried so the generated manifest matches
-    the shape Lake itself writes; `input_rev` is written as given (read_packages defaults it to `rev`).
+    the shape Lake itself writes; `input_rev` is written as given (read_manifest defaults it to `rev`).
     """
 
     name: str
@@ -351,11 +351,6 @@ def read_manifest(manifest_json: bytes) -> MathlibManifest:
     seen: set[str] = set()
     packages = [_read_package(i, entry, seen) for i, entry in enumerate(entries)]
     return MathlibManifest(version=version, fixed_toolchain=fixed, packages=packages)
-
-
-def read_packages(manifest_json: bytes) -> list[Package]:
-    """Packages of Mathlib's own `lake-manifest.json`, in file order (R2)."""
-    return read_manifest(manifest_json).packages
 
 
 def _manifest_entry(pkg: Package, *, inherited: bool) -> dict[str, object]:

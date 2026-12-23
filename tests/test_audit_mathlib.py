@@ -499,9 +499,9 @@ class ReadPackagesTests(unittest.TestCase):
     """R2: packages come from Mathlib's own manifest; a bad rev is a usage error."""
 
     def test_reads_name_url_rev_in_order(self) -> None:
-        got = mathlib.read_packages(
+        got = mathlib.read_manifest(
             mathlib_manifest(manifest_entry("b1"), manifest_entry("a1", "c" * 40))
-        )
+        ).packages
         self.assertEqual(
             got,
             [
@@ -528,7 +528,7 @@ class ReadPackagesTests(unittest.TestCase):
         for rev in ("A" * 40, "a" * 39, "a" * 41, "main", "", "g" * 40, 7, None):
             with self.subTest(rev=rev):
                 with self.assertRaises(mathlib.UsageError) as ctx:
-                    mathlib.read_packages(
+                    mathlib.read_manifest(
                         mathlib_manifest(
                             manifest_entry("good"), manifest_entry("bad", rev)
                         )
@@ -538,18 +538,18 @@ class ReadPackagesTests(unittest.TestCase):
     def test_malformed_input_is_usage_error(self) -> None:
         for raw in (b"{", b"[]", b"\xff"):
             with self.subTest(raw=raw), self.assertRaises(mathlib.UsageError):
-                mathlib.read_packages(raw)
+                mathlib.read_manifest(raw)
 
     def test_packages_that_is_not_a_list_is_refused_by_name(self) -> None:
         raw = json.dumps({"version": "1.3.0", "packages": 3}).encode()
         with self.assertRaises(mathlib.UsageError) as ctx:
-            mathlib.read_packages(raw)
+            mathlib.read_manifest(raw)
         self.assertEqual(str(ctx.exception), "Mathlib manifest has no 'packages' list")
 
     def test_entry_that_is_not_an_object_is_refused_by_index(self) -> None:
         raw = json.dumps({"version": "1.3.0", "packages": [3]}).encode()
         with self.assertRaises(mathlib.UsageError) as ctx:
-            mathlib.read_packages(raw)
+            mathlib.read_manifest(raw)
         self.assertEqual(
             str(ctx.exception), "Mathlib manifest package #0 is not an object"
         )
@@ -559,27 +559,27 @@ class ReadPackagesTests(unittest.TestCase):
             entry = manifest_entry("p")
             del entry[field]
             with self.subTest(field=field), self.assertRaises(mathlib.UsageError):
-                mathlib.read_packages(mathlib_manifest(entry))
+                mathlib.read_manifest(mathlib_manifest(entry))
 
     def test_non_string_name_or_url_is_usage_error(self) -> None:
         for field in ("name", "url"):
             entry = manifest_entry("p")
             entry[field] = 3
             with self.subTest(field=field), self.assertRaises(mathlib.UsageError):
-                mathlib.read_packages(mathlib_manifest(entry))
+                mathlib.read_manifest(mathlib_manifest(entry))
 
     def test_defaults_when_optional_fields_absent(self) -> None:
         entry = manifest_entry("p")
         for key in ("scope", "inputRev"):
             del entry[key]
-        (got,) = mathlib.read_packages(mathlib_manifest(entry))
+        (got,) = mathlib.read_manifest(mathlib_manifest(entry)).packages
         self.assertEqual((got.scope, got.input_rev), ("", PKG_REV))
 
     def test_absent_config_file_is_refused(self) -> None:
         entry = manifest_entry("pkgX")
         del entry["configFile"]
         with self.assertRaises(mathlib.UsageError) as ctx:
-            mathlib.read_packages(mathlib_manifest(entry))
+            mathlib.read_manifest(mathlib_manifest(entry))
         self.assertTrue(str(ctx.exception).startswith("pkgX: "), str(ctx.exception))
 
 
@@ -589,7 +589,7 @@ class ReadPackagesRulesTests(unittest.TestCase):
     def refuse(self, entry: dict[str, object], prefix: str) -> None:
         """The message must open with `prefix`: the package name or `package #1:`."""
         with self.assertRaises(mathlib.UsageError) as ctx:
-            mathlib.read_packages(mathlib_manifest(manifest_entry("ok"), entry))
+            mathlib.read_manifest(mathlib_manifest(manifest_entry("ok"), entry))
         self.assertTrue(str(ctx.exception).startswith(prefix), str(ctx.exception))
 
     def test_type_must_be_git(self) -> None:
@@ -610,21 +610,21 @@ class ReadPackagesRulesTests(unittest.TestCase):
                 self.refuse(entry, "package #1:")
 
     def test_name_valid_forms(self) -> None:
-        got = mathlib.read_packages(
+        got = mathlib.read_manifest(
             mathlib_manifest(manifest_entry("_a-B9"), manifest_entry("9x"))
-        )
+        ).packages
         self.assertEqual([p.name for p in got], ["_a-B9", "9x"])
 
     def test_name_unique(self) -> None:
         with self.assertRaises(mathlib.UsageError) as ctx:
-            mathlib.read_packages(
+            mathlib.read_manifest(
                 mathlib_manifest(manifest_entry("dup"), manifest_entry("dup"))
             )
         self.assertIn("dup", str(ctx.exception))
 
     def test_name_not_mathlib(self) -> None:
         with self.assertRaises(mathlib.UsageError) as ctx:
-            mathlib.read_packages(mathlib_manifest(manifest_entry("mathlib")))
+            mathlib.read_manifest(mathlib_manifest(manifest_entry("mathlib")))
         self.assertIn("mathlib", str(ctx.exception))
 
     def test_url_pattern(self) -> None:
@@ -650,7 +650,9 @@ class ReadPackagesRulesTests(unittest.TestCase):
                 self.refuse(entry, "pkgX: ")
         entry = manifest_entry("pkgX")
         entry["configFile"] = "lakefile.lean"
-        (_, got) = mathlib.read_packages(mathlib_manifest(manifest_entry("ok"), entry))
+        (_, got) = mathlib.read_manifest(
+            mathlib_manifest(manifest_entry("ok"), entry)
+        ).packages
         self.assertEqual(got.config_file, "lakefile.lean")
 
     def test_scope_must_be_string_when_present(self) -> None:
@@ -765,11 +767,11 @@ class WriteRootTests(TempCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.packages = mathlib.read_packages(
+        self.packages = mathlib.read_manifest(
             mathlib_manifest(
                 manifest_entry("batteries"), manifest_entry("Cli", "d" * 40)
             )
-        )
+        ).packages
         self.dest = self.root / "root"
         self.dest.mkdir()
         mathlib.write_root(self.dest, REV, self.packages, toolchain=TS)

@@ -67,6 +67,7 @@ Spec `docs/superpowers/specs/2026-12-22-mathlib-from-source-design.md` (sections
 
 - **C18 runs after C2 and before C3, and a non-pass stops the run,** like S0, C1 and C2.
 - **What it compares.** Every Mathlib build file in `pristine/` against the manifest of a from-source build of the pinned commit, which `make audit-mathlib` made offline in bwrap with `CI=true` and checked against `lake exe cache get`. C18 reads only `MANIFEST.json`, the pin and `pristine/`; it builds nothing.
+- **C18 publishes its text.** `make audit-record` now publishes C18's details and reasons beside S0 to C4 and C14 (decision 7); a failing C18 names files under `pristine/` and the cache, so its text goes through the same host-path scrub as `results.json` (`<run>`, `<cache>`, `<repo>`, `~`). The site renders C18 only from a passing result.
 - **The pin** lives in `audits/tools.json` `mathlib`, one entry per rev, reviewed like the toolchain pins.
 - **The toolchain.** The builder uses the verified source tree when the audit's toolchain pin is stage 2, and the release when it is stage 1. In the release case the build and Mathlib's CI share one Lean binary, and the audit site says so.
 - **Limit: the shared `stage0` bootstrap.** The source toolchain and the release both descend from upstream's committed `stage0/`, so a defect carried through it would be shared by both arms.

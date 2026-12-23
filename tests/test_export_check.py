@@ -112,13 +112,23 @@ def _audited_toolchains(repo: Path = REPO_ROOT) -> dict[str, str]:
     return found
 
 
+def _audited_bin(toolchain: str) -> Path:
+    """An audited toolchain's `bin` directory. Only looks; a missing toolchain is a skip
+    that names it and the remedy."""
+    bin_dir = _toolchain_bin(toolchain)
+    if bin_dir is None:
+        raise unittest.SkipTest(
+            f"{toolchain}: toolchain not installed; "
+            f"run `elan toolchain install {toolchain}`"
+        )
+    return bin_dir
+
+
 def _audited_tools(toolchain: str, family: str, cache_root: Path) -> tuple[Path, Path]:
     """The toolchain's `bin` directory and its exporter. Only looks; a missing one is a
     skip that names it and the remedy."""
     install = f"run `elan toolchain install {toolchain}`"
-    bin_dir = _toolchain_bin(toolchain)
-    if bin_dir is None:
-        raise unittest.SkipTest(f"{toolchain}: toolchain not installed; {install}")
+    bin_dir = _audited_bin(toolchain)
     # decided first: `load_tools` raises for a toolchain without a pin
     if audit_external._core_exporter(toolchain):
         if not (bin_dir / "leanexport").exists():

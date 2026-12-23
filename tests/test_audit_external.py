@@ -11956,17 +11956,13 @@ class C19LaunchTests(unittest.TestCase):
     bin_dir: Path
     checker: Path
     probe: ClassVar[Any]
+    # the other audited toolchains run these cases through the subclasses made below
+    toolchain: ClassVar[str] = (REPO_ROOT / "lean-toolchain").read_text().strip()
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.probe = _load_export_check_tests()
-        bin_dir = cls.probe._required_toolchain_bin(cls.probe.ROOT_TOOLCHAIN)
-        if bin_dir is None:
-            message = f"{cls.probe.ROOT_TOOLCHAIN} is not installed: run lake --version"
-            if os.environ.get("CI"):
-                raise AssertionError(message)
-            raise unittest.SkipTest(message)
-        cls.bin_dir = bin_dir
+        cls.bin_dir = bin_dir = cls.find_bin()
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.work = Path(tmp.name).resolve()
@@ -12002,6 +11998,20 @@ class C19LaunchTests(unittest.TestCase):
         )
         if built.returncode != 0:
             raise AssertionError(f"planted library: {built.stdout}{built.stderr}")
+
+    @classmethod
+    def find_bin(cls) -> Path:
+        """The toolchain's `bin`. A missing root toolchain fails in CI, which installs
+        it; CI holds no other one, so a missing one skips there too."""
+        if cls.toolchain != cls.probe.ROOT_TOOLCHAIN:
+            return cls.probe._audited_bin(cls.toolchain)
+        bin_dir = cls.probe._required_toolchain_bin(cls.toolchain)
+        if bin_dir is None:
+            message = f"{cls.toolchain} is not installed: run lake --version"
+            if os.environ.get("CI"):
+                raise AssertionError(message)
+            raise unittest.SkipTest(message)
+        return bin_dir
 
     @classmethod
     def run_in_work(cls, argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -12047,6 +12057,44 @@ class C19LaunchTests(unittest.TestCase):
 FORGED = "export-check: faithful P: 1 constants, 0 unreached"
 
 
+class C19LaunchToolchainTests(unittest.TestCase):
+    """Which toolchains run the launch cases, and what a missing one does."""
+
+    def set_up_without_a_toolchain(self, toolchain: str) -> None:
+        case = type("Missing", (C19LaunchTests,), {"toolchain": toolchain})
+        with (
+            tempfile.TemporaryDirectory() as empty,
+            mock.patch.dict(os.environ, {"ELAN_HOME": empty, "CI": "true"}),
+            # no `lean` proxy, so nothing can install a toolchain
+            mock.patch.object(shutil, "which", return_value=None),
+        ):
+            case.setUpClass()
+
+    def test_every_audited_toolchain_runs_the_cases(self) -> None:
+        others = _load_export_check_tests()._audited_toolchains()
+        self.assertTrue(others)
+        # the module's own classes: the stand-ins below are subclasses too
+        found = [
+            value.toolchain
+            for value in globals().values()
+            if isinstance(value, type) and issubclass(value, C19LaunchTests)
+        ]
+        self.assertCountEqual(found, [C19LaunchTests.toolchain, *others])
+
+    def test_a_missing_other_toolchain_skips_even_in_ci(self) -> None:
+        other = "leanprover/lean4:v4.34.1"
+        with self.assertRaises(unittest.SkipTest) as caught:
+            self.set_up_without_a_toolchain(other)
+        self.assertEqual(
+            str(caught.exception),
+            f"{other}: toolchain not installed; run `elan toolchain install {other}`",
+        )
+
+    def test_a_missing_root_toolchain_fails_in_ci(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "is not installed"):
+            self.set_up_without_a_toolchain(C19LaunchTests.toolchain)
+
+
 def _load_export_check_tests() -> Any:
     """`test_export_check`, for its checker build and toolchain lookup."""
     path = REPO_ROOT / "tests" / "test_export_check.py"
@@ -12056,6 +12104,12 @@ def _load_export_check_tests() -> Any:
     sys.modules[found.name] = module
     found.loader.exec_module(module)
     return module
+
+
+# The launch cases again, one class per audited toolchain other than the root one.
+for _other in _load_export_check_tests()._audited_toolchains():
+    _name = "C19LaunchTestsOn_" + re.sub(r"\W", "_", _other.rsplit(":", 1)[1])
+    globals()[_name] = type(_name, (C19LaunchTests,), {"toolchain": _other})
 
 
 if __name__ == "__main__":

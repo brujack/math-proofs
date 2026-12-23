@@ -73,3 +73,19 @@ Spec `docs/superpowers/specs/2026-12-22-mathlib-from-source-design.md` (sections
 - **Limit: the shared `stage0` bootstrap.** The source toolchain and the release both descend from upstream's committed `stage0/`, so a defect carried through it would be shared by both arms.
 - **Limit: overlay rebuilds are unchecked.** Checks that run with the pristine packages as a `--tmp-overlay` can rebuild a Mathlib module in the overlay with bytes C18 never compared. This is a Backlog row.
 - **Verification V1 to V7** are in the spec.
+
+## Amendment 2026-12-23: C19, export faithfulness
+
+Two claims of a passing audit rested on the exporter alone. That the solution proves the challenge's statement was shown only by C12 and C17, which compare two exports. That it uses only the three permitted axioms was shown outside the solution's own process only by C11 and C12, which read exports. C16 does not help, because it runs a second build of the same exporter source. C12 and C17 also share one comparison program.
+
+C19 runs `scripts/ExportCheck.lean` after C11. The checker has its own export reader and does three things for each comparator:
+
+- it compares every constant in the challenge export with the challenge's `.olean` files;
+- it does the same for the solution export and the solution's `.olean` files, so the kernel verdicts of C12 and C17, and C11's judgment of the axioms, now speak about the proof C9, C10 and C15 replay;
+- it compares the challenge's statements, and every definition they reach, with the solution's `.olean` files, without `lake comparator`.
+
+Measured on a copy of the Euclid run (2026-12-23): both exports were altered alike, so that `Euclid.infinite_primes_mathlib_form` carried another theorem's statement and proof. C12 passed. C19 failed and named the theorem.
+
+The checker is an attested input, and C19 compiles exactly the attested bytes, outside both audited trees. It starts through the system loader, because `lake env` puts the audited tree's library directory on `LD_LIBRARY_PATH`, where a planted library could otherwise print the result line. A refusal is `fail`; anything that is not a judgment is `error`.
+
+Still shared with other checks: Lean's `.olean` loader, compiler and runtime. A reader written outside Lean would remove the loader (Backlog). C19 does not compare binder names or binder kinds, which the exporter cannot carry reliably. Spec: `docs/superpowers/specs/2026-12-23-export-faithfulness-design.md`.

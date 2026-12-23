@@ -917,7 +917,10 @@ unsafe def statements (module : Name) (file : String) (pinned targets : List Nam
   let pinnedSet : NameSet := pinned.foldl .insert {}
   withExport module file fun lines => do
     let collected ← IO.mkRef ({} : Challenge)
-    forRecords lines fun record => do collected.set (← (← collected.get).add record)
+    forRecords lines fun record => do
+      -- taken out of the ref, so that the push does not copy the array
+      let sofar ← collected.modifyGet fun c => (c, {})
+      collected.set (← sofar.add record)
     let challenge ← collected.get
     let mut todo := targets.toArray
     while !todo.isEmpty do

@@ -1,6 +1,6 @@
 """Tests of scripts/ExportCheck.lean, the audit's independent reader of exports.
 
-The checker is compiled once per test class and run against exports of the core-only
+The checker is compiled once per toolchain and run against exports of the core-only
 fixture in tests/fixtures/export-probes/. Every rejection edits a real export so that it
 stays well formed, and pins the reason and the constant: an altered export can be refused
 for the wrong reason.
@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest import mock
@@ -101,15 +102,20 @@ def _run(command: list[str], cwd: Path, env: dict[str, str]) -> None:
         raise AssertionError(f"{command}: {done.stdout}{done.stderr}")
 
 
-def build_checker(toolchain_bin: Path, out: Path, source: str | None = None) -> Path:
+def build_checker(
+    toolchain_bin: Path,
+    out: Path,
+    source: str | None = None,
+    optimisation: str = "-O3",
+) -> Path:
     """Compile ExportCheck.lean, or `source` in its place, into `out`, as the audit
-    does: to C, then native."""
+    does: to C, then native at the audit's `-O3`."""
     (out / SOURCE.name).write_text(SOURCE.read_text() if source is None else source)
     _run([str(toolchain_bin / "lean"), "-c", "ExportCheck.c", SOURCE.name], out, _env())
     _run(
         [
             str(toolchain_bin / "leanc"),
-            "-O3",
+            optimisation,
             "-rdynamic",
             "-o",
             "export-check",
@@ -339,6 +345,40 @@ class Export:
         self.find(name)[2][field] = new
 
 
+@dataclass(frozen=True)
+class Built:
+    """What one (toolchain, exporter) pair builds. No case writes into `directory`."""
+
+    directory: Path
+    binary: Path
+    targets: list[str]
+    solution: Path
+    challenge: Path
+
+
+_BUILT: dict[tuple[Path, Path], Built] = {}
+
+
+def _built(bin_dir: Path, exporter: Path) -> Built:
+    """The checker, the compiled fixture and its exports, built on first use."""
+    key = (bin_dir, exporter)
+    if key in _BUILT:
+        return _BUILT[key]
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    directory = Path(tmp.name)
+    binary = build_checker(bin_dir, directory)
+    targets = standard_targets() + THEOREMS
+    exports: list[Path] = []
+    for module in ("Probe", "ProbeChallenge"):
+        compile_fixture(bin_dir, FIXTURE / f"{module}.lean", directory)
+        out = directory / f"{module}.ndjson"
+        exports.append(export(bin_dir, exporter, module, targets, out))
+    _BUILT[key] = Built(directory, binary, targets, *exports)
+    unittest.addModuleCleanup(_BUILT.pop, key)
+    return _BUILT[key]
+
+
 @unittest.skipIf(
     _toolchain_bin(ROOT_TOOLCHAIN) is None and not os.environ.get("CI"),
     f"{ROOT_TOOLCHAIN} not installed; run `elan toolchain install {ROOT_TOOLCHAIN}`",
@@ -350,6 +390,10 @@ class CheckerCase(unittest.TestCase):
     toolchain: ClassVar[str] = ROOT_TOOLCHAIN
     exporter: ClassVar[Path | None] = None
 
+    bin_dir: ClassVar[Path]
+    export_with: ClassVar[Path]
+    # The shared build, the default LEAN_PATH, and this class's own scratch space.
+    built: ClassVar[Path]
     work: ClassVar[Path]
     sysroot: ClassVar[Path]
     binary: ClassVar[Path]
@@ -362,27 +406,23 @@ class CheckerCase(unittest.TestCase):
         bin_dir = _required_toolchain_bin(cls.toolchain)
         if bin_dir is None:
             raise AssertionError(f"CI is set but {cls.toolchain} is not installed")
+        cls.bin_dir = bin_dir
+        cls.sysroot = bin_dir.parent
+        cls.export_with = cls.exporter or bin_dir / "leanexport"
+        built = _built(bin_dir, cls.export_with)
+        cls.built = built.directory
+        cls.binary = built.binary
+        cls.targets = built.targets
+        cls.solution = built.solution
+        cls.challenge = built.challenge
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.work = Path(tmp.name)
-        cls.sysroot = bin_dir.parent
-        cls.binary = build_checker(bin_dir, cls.work)
-        cls.targets = standard_targets() + THEOREMS
-        exporter = cls.exporter or bin_dir / "leanexport"
-        for module, attribute in (
-            ("Probe", "solution"),
-            ("ProbeChallenge", "challenge"),
-        ):
-            compile_fixture(bin_dir, FIXTURE / f"{module}.lean", cls.work)
-            path = export(
-                bin_dir, exporter, module, cls.targets, cls.work / f"{module}.ndjson"
-            )
-            setattr(cls, attribute, path)
 
     def check(
         self, args: list[str], lean_path: Path | None = None
     ) -> subprocess.CompletedProcess[str]:
-        return run_checker(self.binary, args, lean_path or self.work, self.sysroot)
+        return run_checker(self.binary, args, lean_path or self.built, self.sysroot)
 
     def faithful(self, text: str) -> subprocess.CompletedProcess[str]:
         path = self.work / "edited.ndjson"
@@ -902,7 +942,7 @@ class FaithfulTests(CheckerCase):
                     str(self.solution),
                     *self.targets,
                 ],
-                env=_env(LEAN_PATH=str(self.work), LEAN_SYSROOT=str(self.sysroot)),
+                env=_env(LEAN_PATH=str(self.built), LEAN_SYSROOT=str(self.sysroot)),
                 stdout=full,
                 stderr=subprocess.PIPE,
                 check=False,
@@ -1301,13 +1341,6 @@ PINNED = ",".join(THEOREMS)
 
 
 class StatementsTests(CheckerCase):
-    bin_dir: ClassVar[Path]
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        super().setUpClass()
-        cls.bin_dir = cls.sysroot / "bin"
-
     def statements(
         self,
         challenge: Path,
@@ -1325,7 +1358,7 @@ class StatementsTests(CheckerCase):
                 pinned,
                 *(self.targets if targets is None else targets),
             ],
-            lean_path or self.work,
+            lean_path or self.built,
             self.sysroot,
         )
         return done.returncode, done.stdout, done.stderr
@@ -1334,9 +1367,8 @@ class StatementsTests(CheckerCase):
         """Compile `source` next to itself and export `targets` of it."""
         out = source.parent
         compile_fixture(self.bin_dir, source, out)
-        exporter = self.exporter or self.bin_dir / "leanexport"
         path = out / f"{source.stem}.ndjson"
-        return export(self.bin_dir, exporter, source.stem, targets, path)
+        return export(self.bin_dir, self.export_with, source.stem, targets, path)
 
     def accepted(self, export_path: Path) -> tuple[int, str, str]:
         constants = Export.read(export_path).count() - 1
@@ -1497,9 +1529,8 @@ class StatementsTests(CheckerCase):
         self.assertEqual(text.count(PINNED_WALK), 1)
         directory = self.work / "weakened"
         directory.mkdir()
-        binary = build_checker(
-            self.bin_dir, directory, text.replace(PINNED_WALK, "#[]")
-        )
+        weakened = text.replace(PINNED_WALK, "#[]")
+        binary = build_checker(self.bin_dir, directory, weakened, "-O0")
         code, out, err = self.statements(self.challenge, binary=binary)
         self.assertEqual((code, out), (2, ""), err)
         self.assertIn(": unreached, and only sorryAx may be", err)
@@ -1627,8 +1658,10 @@ def main (args : List String) : IO Unit := do
 """
 
 # (forged module, the target that leads to the forged constant, the name left unrecorded)
+TYPE_ALL = ("type-all", "Forged.A", "Forged.X")
+# The exporter writes one `all` for the block's types; this says what B holds.
+B_NAMES_X = _names("Forged.B", "all", "Forged.B", "Forged.X")
 UNRECORDED = [
-    ("type-all", "Forged.A", "Forged.X"),
     ("induct", "Forged.Y", "Forged.X"),
     ("recursor-all", "Forged.Y", "Forged.X"),
     ("rule-constructor", "Forged.Y", "Forged.X.x"),
@@ -1652,10 +1685,10 @@ class ForgedTests(CheckerCase):
         super().setUpClass()
         (cls.work / "Forged.lean").write_text(FORGED)
         (cls.work / "Forge.lean").write_text(FORGE)
-        compile_fixture(cls.sysroot / "bin", cls.work / "Forged.lean", cls.work)
+        compile_fixture(cls.bin_dir, cls.work / "Forged.lean", cls.work)
         _run(
             [
-                str(cls.sysroot / "bin" / "lean"),
+                str(cls.bin_dir / "lean"),
                 "--run",
                 "Forge.lean",
                 "Forged.olean",
@@ -1665,11 +1698,16 @@ class ForgedTests(CheckerCase):
             _env(),
         )
 
-    def export_forged(self, label: str, targets: list[str]) -> Path:
-        bin_dir = self.sysroot / "bin"
-        exporter = self.exporter or bin_dir / "leanexport"
+    def export_forged(
+        self, label: str, targets: list[str], edit: Edit | None = None
+    ) -> Path:
         path = self.work / "forged" / label / "Forged.ndjson"
-        return export(bin_dir, exporter, "Forged", targets, path)
+        export(self.bin_dir, self.export_with, "Forged", targets, path)
+        if edit is not None:
+            x = Export.read(path)
+            edit(x)
+            path.write_text(x.text())
+        return path
 
     def run_forged(self, args: list[str], path: Path) -> tuple[int, str, str]:
         done = self.check(args, path.parent)
@@ -1678,18 +1716,16 @@ class ForgedTests(CheckerCase):
     def faithful_forged(
         self, label: str, targets: list[str], edit: Edit | None = None
     ) -> tuple[int, str, str]:
-        path = self.export_forged(label, targets)
-        if edit is not None:
-            x = Export.read(path)
-            edit(x)
-            path.write_text(x.text())
+        path = self.export_forged(label, targets, edit)
         return self.run_forged(["faithful", "Forged", str(path), *targets], path)
 
-    def statements_forged(self, label: str, target: str) -> tuple[Path, Any]:
+    def statements_forged(
+        self, label: str, target: str, edit: Edit | None = None
+    ) -> tuple[Path, tuple[int, str, str]]:
         """`statements` of the module against its own export; `sorryAx` is exported to
         be the one unreached record."""
         targets = ["Forged.t", target, "Bool"]
-        path = self.export_forged(label, [*targets, "sorryAx"])
+        path = self.export_forged(label, [*targets, "sorryAx"], edit)
         args = ["statements", "Forged", str(path), "Forged.t", *targets]
         return path, self.run_forged(args, path)
 
@@ -1718,11 +1754,8 @@ class ForgedTests(CheckerCase):
         )
 
     def test_a_name_without_a_record(self) -> None:
-        for label, target, missing in UNRECORDED:
-            # the exporter writes one `all` for the block's types; say what B holds
-            edit = None
-            if label == "type-all":
-                edit = _names("Forged.B", "all", "Forged.B", "Forged.X")
+        for label, target, missing in [TYPE_ALL, *UNRECORDED]:
+            edit = B_NAMES_X if label == TYPE_ALL[0] else None
             with self.subTest(label, mode="faithful"):
                 self.assertEqual(
                     self.faithful_forged(label, [target], edit),
@@ -1738,8 +1771,6 @@ class ForgedTests(CheckerCase):
 
     def test_statements_reach_every_name(self) -> None:
         for label, target, missing in UNRECORDED:
-            if label == "type-all":
-                continue
             with self.subTest(label):
                 self.assertEqual(
                     self.statements_forged(label, target)[1],
@@ -1754,19 +1785,14 @@ class ForgedTests(CheckerCase):
                 )
 
     def test_statements_reach_the_all_of_every_type(self) -> None:
-        targets = ["Forged.t", "Forged.A", "Bool"]
-        path = self.export_forged("type-all", [*targets, "sorryAx"])
-        x = Export.read(path)
-        _names("Forged.B", "all", "Forged.B", "Forged.X")(x)
-        path.write_text(x.text())
-        args = ["statements", "Forged", str(path), "Forged.t", *targets]
+        label, target, missing = TYPE_ALL
         self.assertEqual(
-            self.run_forged(args, path),
+            self.statements_forged(label, target, B_NAMES_X)[1],
             (
                 1,
                 (
                     "export-check: statements Forged: refused: "
-                    "Forged.X: not in the challenge export\n"
+                    f"{missing}: not in the challenge export\n"
                 ),
                 "",
             ),

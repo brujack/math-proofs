@@ -262,3 +262,29 @@ Report: [round1.md](2026-12-22-mathlib-from-source-design.external-review/round1
 | F1.7 | Fixed | §6 Coverage and R14: excluded kinds are accepted only inside a package's `.lake/build`. | unjudged | accepted, operator: "yes" (2026-12-22) |
 
 Stopped: reviewer recommended stopping in round 1
+
+## Spec alignment (2026-12-23)
+
+- spec: docs/superpowers/specs/2026-12-22-mathlib-from-source-design.md
+- anchor: d7a24b66d2254b8bc57c550fc082b3f5ded0bce4
+- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16
+- out of scope: none
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+
+### Reviewed
+
+- none
+
+### Verifications
+
+- V1: no evidence recorded
+- V2: no evidence recorded
+- V3: Euclid: claude run 20261222T222956Z and workstation run 20261222T225610Z, 18/18 pass, C18 pass with 63,945 files (lean=source), equal to the fc4f59e MANIFEST.json entry count. Beal: claude run 20261222T223834Z and workstation run 20261222T230007Z, 18/18 pass, C18 pass with 62,410 files (lean=release), equal to the d13f23b MANIFEST.json entry count; the four Beal export sha256 values are identical across the two machines.
+- V4: no evidence recorded
+- V5: no evidence recorded
+- V6: no evidence recorded
+- V7: no evidence recorded

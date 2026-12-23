@@ -461,34 +461,37 @@ def _refuse_host_path(label: str, path: Path) -> Path:
     return resolved
 
 
+@dataclass(frozen=True)
+class SandboxStep:
+    """One builder step: what it runs (`cmd`) and in which `tree` (R5)."""
+
+    name: str
+    tree: Path
+    cmd: Sequence[str]
+    extra_env: Mapping[str, str] | None = None
+
+
 def bwrap_argv(
-    step: str,
-    tc: Toolchain,
-    tree: Path,
-    home: Path,
-    cmd: Sequence[str],
-    *,
-    ci: bool = True,
-    extra_env: Mapping[str, str] | None = None,
+    step: SandboxStep, tc: Toolchain, home: Path, *, ci: bool = True
 ) -> list[str]:
     """The sandboxed command line of one builder step (R5).
 
-    `--new-session` stops TIOCSTI injection into the controlling terminal. `step` is
+    `--new-session` stops TIOCSTI injection into the controlling terminal. `step.name` is
     "build", "retry" or "fetch"; only fetch has the network and, besides `tree`,
     the read-only `/etc/ssl` and `/etc/resolv.conf`. Nothing from the host's Mathlib or
     Lake caches is bound; `~/.elan` appears only through a release toolchain's prefix.
-    `extra_env` may carry `LEAN_PATH` only: a retry runs the `lean` command the build log printed.
+    `step.extra_env` may carry `LEAN_PATH` only: a retry runs the `lean` command the build log printed.
     """
-    if step not in _STEPS:
-        raise ValueError(f"unknown builder step {step!r}")
-    extra = dict(extra_env or {})
+    if step.name not in _STEPS:
+        raise ValueError(f"unknown builder step {step.name!r}")
+    extra = dict(step.extra_env or {})
     if not extra.keys() <= {"LEAN_PATH"}:
         raise ValueError(f"extra_env may set LEAN_PATH only, got {sorted(extra)}")
     home = _refuse_host_path("home", home)
-    tree = _refuse_host_path("tree", tree)
+    tree = _refuse_host_path("tree", step.tree)
     prefix = str(tc.bin_dir.parent)
     argv = ["bwrap", "--unshare-all", "--new-session", "--die-with-parent"]
-    if step == "fetch":
+    if step.name == "fetch":
         argv.append("--share-net")
     argv += [
         "--clearenv",
@@ -513,12 +516,12 @@ def bwrap_argv(
         argv += ["--setenv", "LEAN_PATH", extra["LEAN_PATH"]]
     if ci:
         argv += ["--setenv", "CI", "true"]
-    if step == "fetch":
+    if step.name == "fetch":
         argv += [
             "--ro-bind", "/etc/ssl", "/etc/ssl",
             "--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf",
         ]  # fmt: skip
-    return [*argv, "--", *cmd]
+    return [*argv, "--", *step.cmd]
 
 
 _IR_MARK = "/.lake/build/ir/"
@@ -754,20 +757,12 @@ def _fetch_sources(ctx: _Ctx) -> list[Package]:
     return manifest.packages
 
 
-def _sandbox(
-    ctx: _Ctx,
-    step: str,
-    tree: Path,
-    cmd: Sequence[str],
-    log: Path,
-    label: str,
-    extra_env: Mapping[str, str] | None = None,
-) -> int:
+def _sandbox(ctx: _Ctx, step: SandboxStep, log: Path, label: str) -> int:
     """Run one sandboxed step with its own fresh, empty home `scratch/home-<label>`."""
     home = ctx.scratch / f"home-{label}"
     home.mkdir()
     try:
-        argv = bwrap_argv(step, ctx.tc, tree, home, cmd, ci=ctx.ci, extra_env=extra_env)
+        argv = bwrap_argv(step, ctx.tc, home, ci=ctx.ci)
     except ValueError as exc:
         raise UsageError(str(exc)) from exc
     return ctx.runner.run(argv, env=ctx.env, log=log)
@@ -775,9 +770,8 @@ def _sandbox(
 
 def _build_step(ctx: _Ctx) -> Path:
     log = ctx.scratch / "build.log"
-    rc = _sandbox(
-        ctx, "build", ctx.src, ["lake", "build", "-v", "Mathlib", "cache"], log, "build"
-    )
+    step = SandboxStep("build", ctx.src, ["lake", "build", "-v", "Mathlib", "cache"])
+    rc = _sandbox(ctx, step, log, "build")
     if rc != 0:
         raise _StepFailed(1, f"lake build failed (exit {rc}): {_tail(log)}", log)
     return log
@@ -795,9 +789,8 @@ def _fetch_cache(ctx: _Ctx) -> None:
     except OSError as exc:
         raise _StepFailed(3, f"cannot copy the sources for the cache: {exc}") from exc
     log = ctx.scratch / "cache.log"
-    rc = _sandbox(
-        ctx, "fetch", ctx.cache, ["lake", "exe", "cache", "get"], log, "fetch"
-    )
+    step = SandboxStep("fetch", ctx.cache, ["lake", "exe", "cache", "get"])
+    rc = _sandbox(ctx, step, log, "fetch")
     if rc != 0:
         raise _StepFailed(
             3, f"lake exe cache get failed (exit {rc}): {_tail(log)}", log
@@ -936,9 +929,8 @@ def _attempt(ctx: _Ctx, cmd: LeanCommand, keys: list[str], n: int) -> int:
         _remove_key(ctx.src, key)
     log = ctx.scratch / f"retry-{cmd.module}-{n}.log"
     label = f"retry-{cmd.module}-{n}"
-    return _sandbox(
-        ctx, "retry", ctx.src, cmd.argv, log, label, {"LEAN_PATH": cmd.lean_path}
-    )
+    step = SandboxStep("retry", ctx.src, cmd.argv, {"LEAN_PATH": cmd.lean_path})
+    return _sandbox(ctx, step, log, label)
 
 
 def _crash_reason(module: str, rc: int, missing: list[str]) -> str | None:
@@ -1228,16 +1220,19 @@ def _locked(root: Path) -> Iterator[None]:
         yield
 
 
+@dataclass(frozen=True)
+class BuildRequest:
+    """What to build: the audit family, the repo holding it, the cache and elan roots, and CI."""
+
+    family: str
+    repo: Path
+    cache_root: Path
+    elan_root: Path
+    ci: bool = True
+
+
 def build(
-    family: str,
-    *,
-    repo: Path,
-    cache_root: Path,
-    elan_root: Path,
-    runner: Runner,
-    ci: bool = True,
-    out: TextIO,
-    err: TextIO | None = None,
+    request: BuildRequest, *, runner: Runner, out: TextIO, err: TextIO | None = None
 ) -> int:
     """Build Mathlib from source for the family's rev and compare it with the cache (spec §3).
 
@@ -1246,27 +1241,19 @@ def build(
     """
     sink: TextIO = err if err is not None else sys.stderr
     try:
-        return _build(family, repo, cache_root, elan_root, runner, ci, out, sink)
+        return _build(request, runner, out, sink)
     finally:
-        if not ci:
+        if not request.ci:
             print("control run: CI unset, nothing published", file=out)
 
 
-def _build(
-    family: str,
-    repo: Path,
-    cache_root: Path,
-    elan_root: Path,
-    runner: Runner,
-    ci: bool,
-    out: TextIO,
-    err: TextIO,
-) -> int:
+def _build(request: BuildRequest, runner: Runner, out: TextIO, err: TextIO) -> int:
+    repo, cache_root, ci = request.repo, request.cache_root, request.ci
     try:
-        rev, toolchain = _read_audit(repo, family)
+        rev, toolchain = _read_audit(repo, request.family)
         try:
             tc = select_toolchain(
-                repo / "audits" / "tools.json", toolchain, cache_root, elan_root
+                repo / "audits" / "tools.json", toolchain, cache_root, request.elan_root
             )
         except BuildError as exc:
             raise UsageError(str(exc)) from exc
@@ -1305,15 +1292,14 @@ def main(argv: Sequence[str]) -> int:
     )
     parser.add_argument("--elan-root", type=Path, default=Path.home() / ".elan")
     args = parser.parse_args(argv)
-    return build(
+    request = BuildRequest(
         args.family,
-        repo=REPO_ROOT,
-        cache_root=args.cache_root,
-        elan_root=args.elan_root,
-        runner=SubprocessRunner(),
+        REPO_ROOT,
+        args.cache_root,
+        args.elan_root,
         ci=not args.control_ci_unset,
-        out=sys.stdout,
     )
+    return build(request, runner=SubprocessRunner(), out=sys.stdout)
 
 
 if __name__ == "__main__":

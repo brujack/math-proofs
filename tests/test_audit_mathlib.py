@@ -5,6 +5,7 @@ R1 to R6, R10). The module is imported by path."""
 
 import ast
 import contextlib
+import dataclasses
 import fcntl
 import hashlib
 import importlib.util
@@ -959,7 +960,10 @@ class BwrapArgvTests(unittest.TestCase):
 
     def argv(self, step: str, kind: str = "source", ci: bool = True) -> list[str]:
         return mathlib.bwrap_argv(
-            step, self.tc(kind), self.TREE, self.HOME, self.CMD, ci=ci
+            mathlib.SandboxStep(step, self.TREE, self.CMD),
+            self.tc(kind),
+            self.HOME,
+            ci=ci,
         )
 
     def test_build_whole_list(self) -> None:
@@ -994,7 +998,9 @@ class BwrapArgvTests(unittest.TestCase):
         self.assertEqual(got, [*self.common_head(), "--", "lake", "build"])
 
     def test_default_sets_ci_true(self) -> None:
-        got = mathlib.bwrap_argv("build", self.tc(), self.TREE, self.HOME, self.CMD)
+        got = mathlib.bwrap_argv(
+            mathlib.SandboxStep("build", self.TREE, self.CMD), self.tc(), self.HOME
+        )
         i = got.index("CI")
         self.assertEqual(got[i - 1 : i + 2], ["--setenv", "CI", "true"])
 
@@ -1018,9 +1024,17 @@ class BwrapArgvTests(unittest.TestCase):
         for path in bad:
             with self.subTest(path=path):
                 with self.assertRaises(ValueError):
-                    mathlib.bwrap_argv("build", self.tc(), path, self.HOME, self.CMD)
+                    mathlib.bwrap_argv(
+                        mathlib.SandboxStep("build", path, self.CMD),
+                        self.tc(),
+                        self.HOME,
+                    )
                 with self.assertRaises(ValueError):
-                    mathlib.bwrap_argv("build", self.tc(), self.TREE, path, self.CMD)
+                    mathlib.bwrap_argv(
+                        mathlib.SandboxStep("build", self.TREE, self.CMD),
+                        self.tc(),
+                        path,
+                    )
 
     def test_dotdot_and_symlink_into_cache_are_refused(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -1040,11 +1054,15 @@ class BwrapArgvTests(unittest.TestCase):
                 with self.subTest(path=path):
                     with self.assertRaises(ValueError):
                         mathlib.bwrap_argv(
-                            "build", self.tc(), path, self.HOME, self.CMD
+                            mathlib.SandboxStep("build", path, self.CMD),
+                            self.tc(),
+                            self.HOME,
                         )
                     with self.assertRaises(ValueError):
                         mathlib.bwrap_argv(
-                            "build", self.tc(), self.TREE, path, self.CMD
+                            mathlib.SandboxStep("build", self.TREE, self.CMD),
+                            self.tc(),
+                            path,
                         )
 
     def test_symlinked_home_resolves_before_comparison(self) -> None:
@@ -1057,7 +1075,9 @@ class BwrapArgvTests(unittest.TestCase):
                 for path in (real, real / ".cache" / "mathlib" / "x"):
                     with self.subTest(path=path), self.assertRaises(ValueError):
                         mathlib.bwrap_argv(
-                            "build", self.tc(), path, self.HOME, self.CMD
+                            mathlib.SandboxStep("build", path, self.CMD),
+                            self.tc(),
+                            self.HOME,
                         )
 
     def test_home_refused_when_cache_is_an_external_symlink(self) -> None:
@@ -1081,7 +1101,9 @@ class BwrapArgvTests(unittest.TestCase):
                             self.assertRaises(ValueError) as ctx,
                         ):
                             mathlib.bwrap_argv(
-                                "build", self.tc(), args[1], args[0], self.CMD
+                                mathlib.SandboxStep("build", args[1], self.CMD),
+                                self.tc(),
+                                args[0],
                             )
                         self.assertIn(
                             "is or contains the user's home directory",
@@ -1094,7 +1116,9 @@ class BwrapArgvTests(unittest.TestCase):
                 ):
                     with self.subTest(path=path), self.assertRaises(ValueError):
                         mathlib.bwrap_argv(
-                            "build", self.tc(), path, self.HOME, self.CMD
+                            mathlib.SandboxStep("build", path, self.CMD),
+                            self.tc(),
+                            self.HOME,
                         )
 
     def test_binds_the_resolved_paths(self) -> None:
@@ -1107,7 +1131,9 @@ class BwrapArgvTests(unittest.TestCase):
             (base / "t").symlink_to(real_tree)
             (base / "h").symlink_to(real_home)
             got = mathlib.bwrap_argv(
-                "build", self.tc(), base / "t", base / "h", self.CMD
+                mathlib.SandboxStep("build", base / "t", self.CMD),
+                self.tc(),
+                base / "h",
             )
         self.assertIn(str(real_tree), got)
         self.assertIn(str(real_home), got)
@@ -1117,7 +1143,9 @@ class BwrapArgvTests(unittest.TestCase):
 
     def test_accepts_sibling_of_cache_paths(self) -> None:
         tree = Path.home() / ".cache" / "mathlib-src"
-        got = mathlib.bwrap_argv("build", self.tc(), tree, self.HOME, self.CMD)
+        got = mathlib.bwrap_argv(
+            mathlib.SandboxStep("build", tree, self.CMD), self.tc(), self.HOME
+        )
         self.assertIn(str(tree), got)
 
     def test_only_fetch_has_network_items(self) -> None:
@@ -1264,9 +1292,10 @@ class BwrapExtraEnvTests(unittest.TestCase):
     )
 
     def argv(self, **kw):
-        return mathlib.bwrap_argv(
-            "retry", self.TC, Path("/w/tree"), Path("/w/home"), ("lean", "a.lean"), **kw
+        step = mathlib.SandboxStep(
+            "retry", Path("/w/tree"), ("lean", "a.lean"), kw.get("extra_env")
         )
+        return mathlib.bwrap_argv(step, self.TC, Path("/w/home"))
 
     def test_lean_path_is_set_inside_the_sandbox(self) -> None:
         got = self.argv(extra_env={"LEAN_PATH": "/a:/b"})
@@ -1279,6 +1308,18 @@ class BwrapExtraEnvTests(unittest.TestCase):
     def test_any_other_variable_is_refused(self) -> None:
         with self.assertRaises(ValueError):
             self.argv(extra_env={"PATH": "/evil"})
+
+
+class ParameterObjectTests(unittest.TestCase):
+    def test_sandbox_step_is_frozen(self) -> None:
+        step = mathlib.SandboxStep("build", Path("/w/tree"), ("lake", "build"))
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            step.name = "fetch"  # type: ignore[misc]
+
+    def test_build_request_is_frozen(self) -> None:
+        request = mathlib.BuildRequest("fam", Path("/r"), Path("/c"), Path("/e"))
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            request.family = "other"  # type: ignore[misc]
 
 
 class ModuleOfKeyTests(unittest.TestCase):
@@ -1511,16 +1552,10 @@ class BuilderCase(TempCase):
 
     def build(self, fake: FakeRunner, *, ci: bool = True, family: str = "fam"):
         out, err = io.StringIO(), io.StringIO()
-        code = mathlib.build(
-            family,
-            repo=self.repo,
-            cache_root=self.cache_root,
-            elan_root=self.elan,
-            runner=fake,
-            ci=ci,
-            out=out,
-            err=err,
+        request = mathlib.BuildRequest(
+            family, self.repo, self.cache_root, self.elan, ci=ci
         )
+        code = mathlib.build(request, runner=fake, out=out, err=err)
         return code, out.getvalue(), err.getvalue()
 
     def published(self, name: str) -> dict:
@@ -2337,11 +2372,10 @@ class MainTests(BuilderCase):
         ):
             code, _, _ = self.run_main(["--family", "fam", "--control-ci-unset"])
         self.assertEqual(code, 0)
-        self.assertIs(build.call_args.kwargs["ci"], False)
-        self.assertEqual(
-            build.call_args.kwargs["cache_root"], Path.home() / ".cache" / "math-proofs"
-        )
-        self.assertEqual(build.call_args.kwargs["elan_root"], Path.home() / ".elan")
+        request = build.call_args.args[0]
+        self.assertIs(request.ci, False)
+        self.assertEqual(request.cache_root, Path.home() / ".cache" / "math-proofs")
+        self.assertEqual(request.elan_root, Path.home() / ".elan")
 
 
 class MakeTargetTests(unittest.TestCase):

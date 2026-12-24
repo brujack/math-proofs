@@ -262,7 +262,7 @@ requirements: [R15]
 - [ ] V6: Task 3's gate output on `claude` shows v4.34.1 covered.
 - [ ] V1 and V2 counts, V3, V4 (second half) and V7 on copies of `euclid/20261222T230644Z` and `beal-385/20261222T223834Z`, the independent runs in parallel. V7: print `env.header.moduleNames` resolved by the checker's search path and compare with the same under C9's `lake env`; do it with a scratch program, not a checker option.
 - [ ] Phase 3 (`finishing-a-development-branch`), draft PR, ready only after every gate passes. The operator merges.
-- [ ] After the merge, from `origin/master`: `make audit` for both families on `claude` and workstation, each in its own clone, then a record PR with all four runs, then `make audit-site`. A Beal run takes about 9 hours a machine, so both machines run at once. Confirm V1, V2 and V5, then mark the spec and plan Done.
+- [x] After the merge, from `origin/master`: `make audit` for both families on `claude` and workstation, each in its own clone, then a record PR with all four runs, then `make audit-site`. A Beal run takes about 9 hours a machine, so both machines run at once. Confirm V1, V2 and V5, then mark the spec and plan Done.
 
 ## Non-goal check
 

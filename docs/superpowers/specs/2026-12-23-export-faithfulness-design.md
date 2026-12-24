@@ -223,6 +223,6 @@ Stopped: reviewer recommended stopping in round 1
 - V2: 2026-12-24: beal-385/20261224T011534Z (claude) and beal-385/20261223T231335Z (workstation) pass 19 of 19 with C18 and C19; C19 counts 1,497, 129,739 and 1,496 for Beal and 837, 129,741 and 836 for FermatLastTheorem on both; exports.sha256 identical
 - V3: 2026-12-23, copy of beal-385/20261222T223834Z: with the type of BealConjecture.beal_conjecture replaced in both exports, faithful (challenge and solution) and statements each refused naming it
 - V4: 2026-12-23: verdict tests pass; on a copy of euclid/20261222T230644Z with both exports altered alike, C12 passed and C19 failed naming Euclid.infinite_primes_mathlib_form
-- V5: no evidence recorded
+- V5: 2026-12-24: `make audit-site` published master 99129e7 as gh-pages b21886d; the live Euclid and Beal pages are byte-identical to it and carry all four of R13's statements
 - V6: 2026-12-23, claude: OtherToolchainTests printed covered leanprover/lean4:v4.34.1
 - V7: 2026-12-23, Beal comparator on claude: 6,776 solution and 10,745 challenge modules resolve to the same paths under C19's launch and C9's; Euclid and FermatLastTheorem not compared

@@ -1,0 +1,10 @@
+== c3build: exit 0 ==
+⚠ [8924/8925] Built ComparatorChallenges.FermatLastTheorem (4.4s)
+warning: ComparatorChallenges/FermatLastTheorem.lean:22:8: declaration uses `sorry`
+⚠ [8925/8925] Built ComparatorChallenges.Beal (4.4s)
+warning: ComparatorChallenges/Beal.lean:26:8: declaration uses `sorry`
+Build completed successfully (8925 jobs).
+
+== c3export0: exit 0 ==
+
+== c3export1: exit 0 ==

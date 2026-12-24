@@ -1,0 +1,447 @@
+{
+ "family": "euclid",
+ "repo": "https://github.com/brujack/math-proofs.git",
+ "sha": "e3abfc67d55a395f983bdc15ba924226975418e0",
+ "toolchain": "leanprover/lean4:v4.36.0",
+ "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+ "inputs": {
+  "scripts/audit_external.py": "3924c0d8ac134022d444385e9838bfcdceadb19f",
+  "scripts/audit_sources.py": "9f0a33b491d2673b0a86b94349d956d0377b3dc3",
+  "scripts/audit_toolchain.py": "fdad79f7ee51e1194423c54091d9d048c1c10f60",
+  "scripts/audit_mathlib.py": "ffcd9ac550f9bece63e1030fe491fa0c0950c4bb",
+  "scripts/ExportCheck.lean": "89c0c8ea01a2984f0942bcc15bc37c875f4a5526",
+  "audits/euclid/audit.json": "ef2c8793bebce7c451bb5f5ab1398b74ed51ff01",
+  "audits/tools.json": "5c71657ec7034b0b4644fd603491e011b7f099d3",
+  "audits/euclid/Sanity.lean": "b92a0dcdc3b50345ef6da2cc04b785f272e18f5b",
+  "audits/euclid/Euclid.targets.txt": "33f67702507f7069560fe01f4598b70bc60dc6f5",
+  "audits/patches/lean4lean-v4.36.0.patch": "197db76e66f0ecf7c0a8275f847b004f775c44f0",
+  "audits/patches/lean4-readdir-sorted.patch": "806d610807e72104aef2d749edc7d9836992dab7"
+ },
+ "tree_clean": true,
+ "machine": {
+  "cpu_model": "AMD Ryzen Threadripper 3960X 24-Core Processor",
+  "threads": 48,
+  "usable_cpus": 48,
+  "mem_total_kb": 259339924
+ },
+ "tools": [
+  {
+   "name": "lean4lean",
+   "commit": "23fd0341e823a332ce5df21a1897c8afcbf34471",
+   "patch_sha256": "9f9826da439f4dd7a06771ac3d37f8aa5950973c2f0747d6f630383c93bfba15",
+   "binary_sha256": "0e530857379e57fb4ec0d18eb4f58d64c041b7aae1fa2c0bab9373a46209515a"
+  }
+ ],
+ "source_toolchains": {
+  "leanprover/lean4:v4.36.0": "ecec6cbc274ac6bcfcef8f537cccfc6135c65905a157e3c92877dad9a2f8c339"
+ },
+ "started": "2026-12-23T23:08:51Z",
+ "finished": "2026-12-23T23:17:04Z",
+ "checks": [
+  {
+   "id": "S0",
+   "name": "sandbox self-test",
+   "status": "pass",
+   "seconds": 0.6012473340088036,
+   "peak_rss_kb": 17668,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C1",
+   "name": "challenge pins and rules",
+   "status": "pass",
+   "seconds": 0.0001504159881733358,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C14",
+   "name": "independent statement source",
+   "status": "pass",
+   "seconds": 7.070018909871578e-06,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "no independent statement source",
+   "reason": "",
+   "kernels": null,
+   "sources": []
+  },
+  {
+   "id": "C2",
+   "name": "pristine Mathlib",
+   "status": "pass",
+   "seconds": 10.107588462007698,
+   "peak_rss_kb": null,
+   "counts": {
+    "packages": 9
+   },
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C18",
+   "name": "Mathlib from source",
+   "status": "pass",
+   "seconds": 23.486466657021083,
+   "peak_rss_kb": null,
+   "counts": {
+    "files": 63945
+   },
+   "log": null,
+   "detail": "lean=source",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C3",
+   "name": "challenge build and export",
+   "status": "pass",
+   "seconds": 4.057989672990516,
+   "peak_rss_kb": 772540,
+   "counts": {
+    "Euclid.module_system_warnings": 3,
+    "Euclid.thm": 154,
+    "Euclid.def": 313,
+    "Euclid.inductive": 66,
+    "Euclid.opaque": 0,
+    "Euclid.quot": 4,
+    "Euclid.axiom": 4
+   },
+   "log": "logs/C3.log",
+   "detail": "Euclid: unattested",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C4",
+   "name": "sanity theorems",
+   "status": "pass",
+   "seconds": 1.819692967023002,
+   "peak_rss_kb": 278764,
+   "counts": {
+    "theorems": 9
+   },
+   "log": "logs/C4.log",
+   "detail": "sanity_sha256 8042c0fac384effa5ed9672cd49976cb26ed6356c4ee22bc08e9293326338cd6",
+   "reason": "",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C5",
+   "name": "solution build",
+   "status": "pass",
+   "seconds": 2.672525385976769,
+   "peak_rss_kb": 355184,
+   "counts": {
+    "modules": 2,
+    "files": 32
+   },
+   "log": null,
+   "detail": "C5: pass",
+   "reason": "C5: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C6",
+   "name": "source scan",
+   "status": "pass",
+   "seconds": 0.004492729000048712,
+   "peak_rss_kb": null,
+   "counts": {
+    "axiom": 0,
+    "sorry": 0,
+    "admit": 0,
+    "native_decide": 0,
+    "implemented_by": 0,
+    "extern": 0,
+    "ofReduceBool": 0,
+    "skipKernelTC": 0,
+    "run_cmd": 0,
+    "initialize": 0,
+    "IO.": 0,
+    "unsafe": 0,
+    "decide +kernel": 0
+   },
+   "log": null,
+   "detail": "C6: pass",
+   "reason": "C6: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C7",
+   "name": "axioms (corroboration)",
+   "status": "pass",
+   "seconds": 2.1207568219979294,
+   "peak_rss_kb": 271620,
+   "counts": {
+    "theorems": 4
+   },
+   "log": null,
+   "detail": "C7: pass",
+   "reason": "C7: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C9",
+   "name": "leanchecker --fresh",
+   "status": "pass",
+   "seconds": 144.7535733070108,
+   "peak_rss_kb": 491276,
+   "counts": {
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C9: pass",
+   "reason": "C9: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C10",
+   "name": "lean4lean replay",
+   "status": "pass",
+   "seconds": 14.249691956007155,
+   "peak_rss_kb": 1276912,
+   "counts": {
+    "workers": 19,
+    "modules": 2,
+    "replays": 3,
+    "dupskips": 0
+   },
+   "log": null,
+   "detail": "C10: pass",
+   "reason": "C10: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C11",
+   "name": "solution export",
+   "status": "pass",
+   "seconds": 3.2495352879923303,
+   "peak_rss_kb": 617164,
+   "counts": {
+    "Euclid.thm": 2246,
+    "Euclid.def": 1473,
+    "Euclid.inductive": 203,
+    "Euclid.opaque": 2,
+    "Euclid.quot": 4,
+    "Euclid.axiom": 3
+   },
+   "log": null,
+   "detail": "C11: pass",
+   "reason": "C11: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C19",
+   "name": "export faithfulness",
+   "status": "pass",
+   "seconds": 14.355889786995249,
+   "peak_rss_kb": 666996,
+   "counts": {
+    "Euclid_challenge_n": 688,
+    "Euclid_challenge_u": 0,
+    "Euclid_solution_n": 4379,
+    "Euclid_solution_u": 0,
+    "Euclid_statements_n": 687,
+    "Euclid_statements_u": 1
+   },
+   "log": null,
+   "detail": "C19: pass",
+   "reason": "C19: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C12",
+   "name": "lake comparator",
+   "status": "pass",
+   "seconds": 16.649901624012273,
+   "peak_rss_kb": 365128,
+   "counts": {
+    "Euclid.accepted": 3927
+   },
+   "log": "logs/C12.log",
+   "detail": "C12: pass",
+   "reason": "C12: pass",
+   "kernels": [
+    {
+     "comparator": "Euclid",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Euclid",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Euclid",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Euclid",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Euclid",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null
+  },
+  {
+   "id": "C15",
+   "name": "source leanchecker --fresh",
+   "status": "pass",
+   "seconds": 136.86941535200458,
+   "peak_rss_kb": 511672,
+   "counts": {
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C15: pass",
+   "reason": "C15: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C16",
+   "name": "source export comparison",
+   "status": "pass",
+   "seconds": 7.657614182011457,
+   "peak_rss_kb": 644716,
+   "counts": {
+    "exports": 2
+   },
+   "log": null,
+   "detail": "C16: pass",
+   "reason": "C16: pass",
+   "kernels": null,
+   "sources": null
+  },
+  {
+   "id": "C17",
+   "name": "source lake comparator",
+   "status": "pass",
+   "seconds": 16.396930157003226,
+   "peak_rss_kb": 324432,
+   "counts": {
+    "Euclid.accepted": 3927
+   },
+   "log": "logs/C17.log",
+   "detail": "C17: pass",
+   "reason": "C17: pass",
+   "kernels": [
+    {
+     "comparator": "Euclid",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Euclid",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Euclid",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Euclid",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Euclid",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null
+  },
+  {
+   "id": "C13",
+   "name": "end-of-run integrity",
+   "status": "pass",
+   "seconds": 10.120764301012969,
+   "peak_rss_kb": null,
+   "counts": {
+    "exports": 2,
+    "modules": 2
+   },
+   "log": null,
+   "detail": "C13: pass",
+   "reason": "C13: pass",
+   "kernels": null,
+   "sources": null
+  }
+ ],
+ "comparators": [
+  {
+   "name": "Euclid",
+   "theorem_names": [
+    "Euclid.exists_prime_gt",
+    "Euclid.infinite_primes",
+    "Euclid.mathlib_form",
+    "Euclid.infinite_primes_mathlib_form"
+   ],
+   "challenge_export": {
+    "sha256": "31a5be0eda2eada6500900e171117bfccafabd614c78af6261ff2b6e4d5025dd",
+    "reference": null,
+    "attestation": "unattested"
+   },
+   "solution_export": {
+    "sha256": "e299a25fc996bf520883a7cb1dab479022a0cb9cc1a12a829487e1fafafffce8",
+    "reference": null,
+    "attestation": "unattested"
+   }
+  }
+ ],
+ "sanity_theorems": [
+  "exists_prime_gt_unfold",
+  "exists_prime_gt_zero_instance",
+  "exists_prime_gt_seven_instance",
+  "strict_implies_mathlib_form",
+  "mathlib_form_implies_strict",
+  "infinite_primes_unfold",
+  "primes_nonempty",
+  "mathlib_form_type",
+  "infinite_primes_mathlib_form_type"
+ ],
+ "verdict": "pass",
+ "dupskips": {
+  "count": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "manifest": {
+  "sha256": "96e40e2e48480d8e4f975c42c8bfbaead5027b2100ed98499debc1d726980f9a",
+  "lines": 32
+ }
+}

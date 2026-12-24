@@ -1,0 +1,15 @@
+Running Lean paranoid kernel on solution
+Lean paranoid kernel accepts the solution
+Running con-leche kernel on solution
+con-leche: accepted 3927 declarations (--verified)
+con-leche kernel accepts the solution
+Running con-ron kernel on solution
+con-ron: accepted 3927 declarations (--verified)
+con-ron kernel accepts the solution
+Running nanoda kernel on solution
+nanoda kernel accepts the solution
+Running Lean default kernel on solution
+Lean default kernel accepts the solution
+Your solution is okay!
+WARNING: Sandbox disabled, this run is not trustworthy.
+[3 lines withheld]

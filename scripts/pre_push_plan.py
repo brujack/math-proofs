@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-_STAGE1_NAMES = ("README.md", "CLAUDE.md")
+_STAGE1_NAMES = ("README.md", "CLAUDE.md", "AGENTS.md")
 _STAGE1_EXACT = ("lakefile.toml", "LICENSE")
 _STAGE1_PREFIXES = ("docs/", ".github/workflows/")
 # Reviewed audit inputs: stage 1 checks audit.json, Sanity.lean and the targets files.

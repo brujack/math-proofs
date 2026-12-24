@@ -40,6 +40,13 @@ The root README's sections become six: Proofs, Audits, Quick Reference, Developm
 
 The checker (`scripts/check_project_readmes.py`, stage 1) enforces both. The section text that explains what each part does is free prose.
 
+## Amendment (2026-12-24): lists and mirrors kept by hand
+
+ADR-0008 was missing from the root README for five days after it was accepted, and `AGENTS.md`, which says it mirrors `CLAUDE.md`, held nothing about the audit tool. Nobody noticed because nothing compared them. The checker (stage 1) now enforces two more rules:
+
+- Every `docs/adr/NNNN-*.md` is linked from the root README's `## Architectural Decisions` section and from `docs/adr/README.md`, by a link a reader can see: one inside a code fence or an HTML comment does not count. Every link in `docs/adr/README.md` leads to a file.
+- `AGENTS.md` is its own three-line header followed by everything in `CLAUDE.md` below the title, line for line. A partial mirror was considered and rejected: comparing only names misses changed wording, and part of this drift was changed wording.
+
 ## Related
 
 - [Design spec](../superpowers/specs/2026-12-03-project-layout-and-readme-standard-design.md)

@@ -3328,6 +3328,178 @@ class ReferenceBoundaryTests(ProjectCase):
         self.assertEqual(self.findings(), [self.no_id("- doi 10.1234")])
 
 
+class DocsDriftTests(RepoCase):
+    """The root README and the ADR index list every ADR; AGENTS.md mirrors CLAUDE.md."""
+
+    CLAUDE = "# math-proofs — Claude Code Instructions\n\n## Layout\n\nscripts/a.py\n"
+    AGENTS = (
+        "# math-proofs — Agent Instructions\n\n"
+        "<!-- Mirrors CLAUDE.md. Keep in sync. -->\n\n## Layout\n\nscripts/a.py\n"
+    )
+
+    def adr(self, name: str, *listed_in: str) -> None:
+        self.write(f"docs/adr/{name}", "# ADR\n")
+        for rel, link in (
+            ("README.md", f"docs/adr/{name}"),
+            ("docs/adr/README.md", name),
+        ):
+            path = self.root / rel
+            text = path.read_text(encoding="utf-8") if path.is_file() else ""
+            heading = "## Architectural Decisions\n\n"
+            if rel == "README.md" and heading not in text:
+                text += heading
+            if rel in listed_in:
+                text += f"- [ADR]({link}): text.\n"
+            self.write(rel, text)
+
+    def test_listed_adrs_are_clean(self) -> None:
+        self.adr("0001-a.md", "README.md", "docs/adr/README.md")
+        self.adr("0002-b.md", "README.md", "docs/adr/README.md")
+        self.assertEqual(cpr.check_docs_drift(self.root), [])
+
+    def test_adr_missing_from_either_list(self) -> None:
+        self.adr("0001-a.md", "README.md", "docs/adr/README.md")
+        self.adr("0002-b.md", "docs/adr/README.md")
+        self.adr("0003-c.md", "README.md")
+        self.assertEqual(
+            cpr.check_docs_drift(self.root),
+            [
+                (
+                    "README.md: ## Architectural Decisions does not link "
+                    "docs/adr/0002-b.md"
+                ),
+                "docs/adr/README.md: does not link 0003-c.md",
+            ],
+        )
+
+    def test_adr_linked_in_another_section_does_not_count(self) -> None:
+        self.write("docs/adr/0001-a.md", "# ADR\n")
+        self.write("docs/adr/README.md", "[x](0001-a.md)\n")
+        self.write(
+            "README.md",
+            "## Audits\n\n[x](docs/adr/0001-a.md)\n\n## Architectural Decisions\n",
+        )
+        self.assertEqual(
+            cpr.check_docs_drift(self.root),
+            [
+                (
+                    "README.md: ## Architectural Decisions does not link "
+                    "docs/adr/0001-a.md"
+                )
+            ],
+        )
+
+    def adr_links(self, readme: str, index: str) -> list[str]:
+        self.write("docs/adr/0001-a.md", "# ADR\n")
+        self.write("README.md", f"## Architectural Decisions\n\n{readme}\n")
+        self.write("docs/adr/README.md", f"{index}\n")
+        return cpr.check_docs_drift(self.root)
+
+    def test_every_live_link_form_counts(self) -> None:
+        cases = (
+            ("anchor", "[a](docs/adr/0001-a.md#context)", "[a](0001-a.md#context)"),
+            ("dot slash", "[a](./docs/adr/0001-a.md)", "[a](./0001-a.md)"),
+            ("definition", "[a][1]\n\n[1]: docs/adr/0001-a.md", "[1]: 0001-a.md"),
+        )
+        for label, readme, index in cases:
+            with self.subTest(label):
+                self.assertEqual(self.adr_links(readme, index), [])
+
+    def test_a_link_no_reader_sees_does_not_count(self) -> None:
+        cases = (
+            ("fence", "```\n{}\n```"),
+            ("comment", "<!-- {} -->"),
+            ("comment over lines", "<!--\n{}\n-->"),
+            ("comment never closed", "<!-- {}"),
+        )
+        for label, form in cases:
+            with self.subTest(label):
+                findings = self.adr_links(
+                    form.format("[a](docs/adr/0001-a.md)"),
+                    form.format("[a](0001-a.md)"),
+                )
+                self.assertEqual(len(findings), 2, findings)
+
+    def test_a_commented_out_section_does_not_count(self) -> None:
+        self.adr_links("[a](docs/adr/0001-a.md)", "[a](0001-a.md)")
+        section = (self.root / "README.md").read_text(encoding="utf-8")
+        self.write("README.md", f"<!--\n{section}-->\n")
+        self.assertEqual(
+            cpr.check_docs_drift(self.root),
+            ["README.md: ## Architectural Decisions does not link docs/adr/0001-a.md"],
+        )
+
+    def test_index_link_to_no_file(self) -> None:
+        self.assertEqual(
+            self.adr_links(
+                "[a](docs/adr/0001-a.md)", "[a](0001-a.md) [b](0009-nope.md)"
+            ),
+            ["docs/adr/README.md: link 0009-nope.md does not exist"],
+        )
+
+    def test_adrs_with_no_readme_at_all(self) -> None:
+        self.write("docs/adr/0001-a.md", "# ADR\n")
+        self.assertEqual(len(cpr.check_docs_drift(self.root)), 2)
+
+    def test_exact_mirror_is_clean(self) -> None:
+        self.write("CLAUDE.md", self.CLAUDE)
+        self.write("AGENTS.md", self.AGENTS)
+        self.assertEqual(cpr.check_docs_drift(self.root), [])
+
+    def test_mirror_differences_name_the_first_line(self) -> None:
+        self.write("CLAUDE.md", self.CLAUDE + "last\n")
+        cases = (
+            ("missing last line", self.AGENTS, 8),
+            ("changed line", self.AGENTS.replace("a.py", "b.py") + "last\n", 7),
+            ("extra line", self.AGENTS + "last\nmore\n", 9),
+            ("header", self.AGENTS.replace("Keep in sync", "Old") + "last\n", 3),
+            ("empty", "", 1),
+        )
+        for label, text, line in cases:
+            with self.subTest(label):
+                self.write("AGENTS.md", text)
+                findings = cpr.check_docs_drift(self.root)
+                self.assertEqual(len(findings), 1)
+                self.assertTrue(
+                    findings[0].startswith(
+                        f"AGENTS.md:{line}: does not mirror CLAUDE.md"
+                    ),
+                    findings[0],
+                )
+
+    def test_one_of_the_two_files_missing(self) -> None:
+        self.write("CLAUDE.md", self.CLAUDE)
+        self.assertEqual(
+            cpr.check_docs_drift(self.root), ["AGENTS.md is missing beside CLAUDE.md"]
+        )
+        (self.root / "CLAUDE.md").unlink()
+        self.write("AGENTS.md", self.AGENTS)
+        self.assertEqual(
+            cpr.check_docs_drift(self.root), ["CLAUDE.md is missing beside AGENTS.md"]
+        )
+
+    def test_stage_1_reports_the_drift(self) -> None:
+        self.write("CLAUDE.md", self.CLAUDE)
+        proc = subprocess.run(
+            [sys.executable, cpr.__file__, "--root", str(self.root), "--stage", "1"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn(
+            "AGENTS.md is missing beside CLAUDE.md", proc.stdout + proc.stderr
+        )
+
+    def test_this_repo_is_clean(self) -> None:
+        for name in ("CLAUDE.md", "AGENTS.md", "docs/adr/README.md"):
+            self.assertTrue((REPO_ROOT / name).is_file(), name)
+        self.assertGreaterEqual(
+            len(list((REPO_ROOT / "docs" / "adr").glob("0*.md"))), 8
+        )
+        self.assertEqual(cpr.check_docs_drift(REPO_ROOT), [])
+
+
 class RootTests(RepoCase):
     def findings(self) -> list[str]:
         return cpr.check_root(self.root)

@@ -18,7 +18,7 @@
     },
     {
       "name": "coreutils",
-      "why": "nice and uname, used around and inside the sandbox"
+      "why": "cat, cut, env, nice and uname, used around and inside the sandbox"
     },
     {
       "name": "curl",
@@ -37,12 +37,20 @@
       "why": "fetches pinned commits; also runs inside the sandbox"
     },
     {
+      "name": "libuv1t64",
+      "why": "the source-built Lean and kernels load libuv.so.1; a minimal install does not have it"
+    },
+    {
       "name": "make",
       "why": "the documented entry points are make targets"
     },
     {
       "name": "python3",
       "why": "the audit scripts; standard library only. The sandbox uses /usr/bin/python3"
+    },
+    {
+      "name": "sed",
+      "why": "reads a step's out-of-memory count from its scope"
     },
     {
       "name": "systemd",
@@ -58,6 +66,12 @@
       "why": "starts the sandbox"
     },
     {
+      "name": "cat",
+      "provider": "coreutils",
+      "stage": "audit",
+      "why": "reads a step's peak memory from its scope"
+    },
+    {
       "name": "curl",
       "provider": "curl",
       "stage": "audit",
@@ -65,11 +79,23 @@
       "why": "probes from inside the sandbox that there is no network"
     },
     {
+      "name": "cut",
+      "provider": "coreutils",
+      "stage": "audit",
+      "why": "finds a step's scope"
+    },
+    {
       "name": "docker",
       "provider": "docker",
       "stage": "build",
       "tested": "29.10.2",
       "why": "builds the source toolchains in a pinned image; an audit itself never needs it"
+    },
+    {
+      "name": "env",
+      "provider": "coreutils",
+      "stage": "audit",
+      "why": "the self-test reads the sandbox's environment with it"
     },
     {
       "name": "git",
@@ -102,6 +128,12 @@
       "stage": "audit",
       "tested": "3.14",
       "why": "runs the audit scripts"
+    },
+    {
+      "name": "sed",
+      "provider": "sed",
+      "stage": "audit",
+      "why": "reads a step's out-of-memory count"
     },
     {
       "name": "sh",
@@ -162,12 +194,14 @@
   "limits": {
     "open_files": 524288,
     "stack_kib": 8192,
-    "why": "the values on the two machines the audits pass on; lower ones are untested"
+    "why": "the values on the two machines the audits pass on; Beal's C5 and C10 also passed with 1024 open files, and a smaller stack is untested"
   },
   "memory": {
     "gib_per_c10_worker": 8,
     "step_cap_gib": 128,
-    "why": "C10 starts one worker per this much free memory, up to the CPU count or JOBS; the cap applies to each step however much memory the host has"
+    "largest_recorded_step_gib": 86,
+    "largest_recorded_other_step_gib": 43,
+    "why": "the recorded peaks are Beal's: C10 with 21 workers, and the largest step that JOBS cannot make smaller. C10 starts one worker per this much free memory, up to the CPU count or JOBS; the cap applies to each step however much memory the host has"
   },
   "disk": {
     "audit_tools_gb": 39,

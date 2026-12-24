@@ -7,6 +7,7 @@ compared with the code here, and the file holds no Lean, Mathlib or kernel versi
 import ast
 import importlib.util
 import json
+import math
 import re
 import sys
 import unittest
@@ -24,6 +25,7 @@ assert _spec is not None and _spec.loader is not None
 audit_external = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = audit_external
 _spec.loader.exec_module(audit_external)
+audit_toolchain = audit_external.audit_toolchain
 
 HOST = REPO_ROOT / "audits" / "host.json"
 AUDIT_SCRIPTS = (
@@ -48,6 +50,15 @@ KEYS = {
     "disk",
 }
 STAGES = {"audit", "build"}
+# Lower-case words that start a list in the audit scripts and are not host programs.
+NOT_HOST_PROGRAMS = {
+    "clone": "a git subcommand's arguments",
+    "ir": "a build file's suffix",
+    "lean": "a pinned toolchain's binary, inside the sandbox",
+    "leanc": "a pinned toolchain's binary, inside the sandbox",
+    "lib": "a directory of a built tree",
+}
+SHELL_WORDS = {"exit", "printf", "shift"}
 
 
 def load() -> dict[str, Any]:
@@ -114,7 +125,6 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
         self.assertLessEqual(tools, self.commands)
 
     def test_every_program_the_scripts_start_is_listed(self) -> None:
-        # argv literals; the kernels and Lean's own binaries come from pinned trees
         started = set()
         for name in AUDIT_SCRIPTS:
             tree = ast.parse((SCRIPTS / name).read_text(encoding="utf-8"))
@@ -122,15 +132,20 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
                 if isinstance(node, ast.List) and node.elts:
                     first = node.elts[0]
                     if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                        started.add(first.value.rsplit("/", 1)[-1])
-        programs = started & {
-            *("bash", "bwrap", "curl", "docker", "git", "lake", "make", "nice"),
-            *("python3", "sh", "systemd-run", "tar", "uname", "which", "zstd"),
-        }
-        self.assertGreaterEqual(
-            programs, {"bwrap", "docker", "git", "lake", "systemd-run"}
+                        started.add(first.value.removeprefix("/bin/"))
+        programs = {word for word in started if re.fullmatch(r"[a-z][a-z0-9-]*", word)}
+        self.assertLessEqual(set(NOT_HOST_PROGRAMS), programs)
+        self.assertEqual(programs - set(NOT_HOST_PROGRAMS) - self.commands, set())
+
+    def test_every_program_of_the_step_wrapper_is_listed(self) -> None:
+        # a command word follows the start, `;`, `{` or `$(` in the shell wrapper
+        words = set(
+            re.findall(
+                r"(?:^|;|\{|\$\()\s*([a-z]+)\b(?!=)", audit_external.SCOPE_WRAPPER
+            )
         )
-        self.assertLessEqual(programs, self.commands)
+        self.assertIn("cut", words)
+        self.assertEqual(words - SHELL_WORDS - self.commands, set())
 
     def test_memory_matches_the_tool(self) -> None:
         source = (SCRIPTS / "audit_external.py").read_text(encoding="utf-8")
@@ -141,6 +156,22 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
             audit_external.WORKER_MEMORY / 2**30,
         )
 
+    def test_recorded_peaks_match_the_published_runs(self) -> None:
+        peaks: dict[bool, float] = {True: 0.0, False: 0.0}
+        for path in (REPO_ROOT / "docs" / "audits").glob("*/runs/*/results.json"):
+            for check in json.loads(path.read_text(encoding="utf-8"))["checks"]:
+                gib = (check["peak_rss_kb"] or 0) / 2**20
+                is_c10 = check["id"] == "C10"
+                peaks[is_c10] = max(peaks[is_c10], gib)
+        memory = self.doc["memory"]
+        self.assertGreater(peaks[False], 0)
+        self.assertEqual(
+            memory["largest_recorded_step_gib"], math.ceil(max(peaks.values()))
+        )
+        self.assertEqual(
+            memory["largest_recorded_other_step_gib"], math.ceil(peaks[False])
+        )
+
     def test_os_matches_the_pinned_build_image(self) -> None:
         dockerfile = REPO_ROOT / "audits" / "toolchain" / "Dockerfile"
         first = dockerfile.read_text(encoding="utf-8").splitlines()[0]
@@ -148,7 +179,9 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
         self.assertTrue(
             first.startswith(f"FROM {host['id']}:{host['version']}@sha256:"), first
         )
-        self.assertEqual(host["arch"], "x86_64")
+        audit_toolchain.check_platform(lambda: (0, host["arch"]))
+        with self.assertRaises(audit_toolchain.ToolchainError):
+            audit_toolchain.check_platform(lambda: (0, "aarch64"))
 
 
 if __name__ == "__main__":

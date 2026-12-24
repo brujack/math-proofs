@@ -44,6 +44,7 @@ The audited code chooses no text in the published record ([ADR-0007](docs/adr/00
 |---|---|---|
 | [beal-385](https://brujack.github.io/math-proofs/beal-385/) | [openai/math](https://github.com/openai/math) at `d8a83e95`: Beal's conjecture and Fermat's Last Theorem | pass, 19 of 19 checks on two machines (2026-12-24) |
 | [euclid](https://brujack.github.io/math-proofs/euclid/) | [euclid](euclid/) at `e3abfc67`: Euclid's theorem, there are infinitely many primes | pass, 19 of 19 checks on two machines (2026-12-24) |
+| [fib](https://brujack.github.io/math-proofs/fib/) | [fib](fib/) at `3ff15a84`: the Fibonacci partial sums, coprime neighbours and the gcd identity | not yet recorded |
 
 Each audit's page on the site is its verification note: what was proved and by whom, the statement in plain words, what each check established and what it did not, the trust base, references, and how to reproduce the run.
 

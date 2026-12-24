@@ -1,0 +1,54 @@
+{
+  "family": "fib",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "3ff15a84004a621c0fe77ed402957177fbae9dd4",
+  "subdir": "fib",
+  "module_prefix": "Fib",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "Fib"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "Fib",
+      "config": "comparator.json",
+      "config_sha256": "9b3b90e665dcdeff8bffdc32db25a550f512fd50f0f5a04e880ec917b56f60fe",
+      "challenge": "challenge/FibChallenge.lean",
+      "challenge_sha256": "1b049067d43bfd420f5340eea93f88fe6f52c5c816acc5770b0f71f35685f50e",
+      "challenge_module": "FibChallenge",
+      "solution_module": "Fib",
+      "theorem_names": [
+        "Fib.sum_add_one",
+        "Fib.coprime_succ",
+        "Fib.fib_gcd",
+        "Fib.sum_mathlib_form",
+        "Fib.coprime_mathlib_form",
+        "Fib.gcd_mathlib_form"
+      ],
+      "targets": "audits/fib/Fib.targets.txt"
+    }
+  ],
+  "sanity": "audits/fib/Sanity.lean",
+  "sanity_theorems": [
+    "fib_defining_equations",
+    "fib_unique",
+    "sum_add_one_unfold",
+    "sum_zero_instance",
+    "sum_seven_instance",
+    "coprime_succ_unfold",
+    "not_coprime_four_eight",
+    "fib_gcd_unfold",
+    "fib_gcd_instance",
+    "fib_lcm_fails",
+    "sum_mathlib_form_type",
+    "coprime_mathlib_form_type",
+    "gcd_mathlib_form_type"
+  ],
+  "manifest": "lake-manifest.json"
+}

@@ -1015,7 +1015,10 @@ def _link(url: str, text: str) -> str:
 
 
 def _subject(site_doc: Doc, doc: Doc) -> str:
-    """R4: the sentence naming author, repository and commit; links only for a validated pair."""
+    """R4: the sentence naming author, repository and commit; links only for a validated pair.
+
+    An audit of this repository's own proofs is not called independent.
+    """
     repo, sha = doc.get("repo"), doc.get("sha")
     repo = repo if isinstance(repo, str) and repo else ""
     sha = sha if isinstance(sha, str) and sha else ""
@@ -1029,8 +1032,9 @@ def _subject(site_doc: Doc, doc: Doc) -> str:
         plain = "" if "@" in repo else repo.removesuffix(".git")
         repo_html = esc(plain or NOT_RECORDED)
         short_html = esc(sha[:7] or NOT_RECORDED)
+    kind = "An audit" if _is_this_repo(doc) else "An independent audit"
     return (
-        f"<p>An independent audit of {esc(site_doc['author'])}'s Lean proof in "
+        f"<p>{kind} of {esc(site_doc['author'])}'s Lean proof in "
         f"{repo_html}, at commit {short_html}</p>\n"
     )
 

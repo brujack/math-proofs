@@ -3,8 +3,7 @@
 # The two ai-config wiring blocks of scripts/pre-push (push-content gate, push
 # gates with the ADR-0104 gitleaks scan): their pinned bytes, and that this
 # repo's hook reaches them and still runs its own checks. The scanner is
-# tests/helpers/gitleaks-fake, and tests/helpers/git-fake answers `git ls-remote`
-# for a GitHub URL. The blocks' `_pcg_fetch` is the seam: the hook is
+# tests/helpers/gitleaks-fake. The blocks' `_pcg_fetch` is the seam: the hook is
 # copied into a throwaway clone with that function replaced, so no test reaches
 # the network.
 
@@ -24,7 +23,6 @@ setup() {
     REPO="${BATS_TEST_TMPDIR}/clone"
     mkdir -p "${HOME}" "${BIN}"
     ln -s "${ROOT}/tests/helpers/gitleaks-fake" "${BIN}/gitleaks"
-    ln -s "${ROOT}/tests/helpers/git-fake" "${BIN}/git"
     printf '#!/bin/bash\nprintf "make %%s\\n" "$*" >> "${ORDER_LOG}"\n' > "${BIN}/make"
     printf '#!/bin/bash\nexit 1\n' > "${BIN}/gh"
     chmod +x "${BIN}/make" "${BIN}/gh"
@@ -123,12 +121,6 @@ path_without_gitleaks() {
     local fake="${ROOT}/tests/helpers/gitleaks-fake"
     [ -x "${fake}" ]
     [ "$(sha256sum "${fake}" | cut -d' ' -f1)" = "fe09388857b4be97ccd4cd6f3cbe472cfa31ecabd2423df8a9668854d8b6c682" ]
-}
-
-@test "pin: the git fake is executable and matches ai-config's bytes" {
-    local fake="${ROOT}/tests/helpers/git-fake"
-    [ -x "${fake}" ]
-    [ "$(sha256sum "${fake}" | cut -d' ' -f1)" = "e514889d65bbdd02f7e6ba133f07ee27bb3dd47694e92d8b440f8c5c8687ba6b" ]
 }
 
 @test "layout: bash -p, then set -e, both blocks, and only then the repo's own logic" {

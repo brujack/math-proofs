@@ -16,7 +16,6 @@ ROOT = Path(__file__).resolve().parent.parent
 PLANNER = ROOT / "scripts" / "pre_push_plan.py"
 HOOK = ROOT / "scripts" / "pre-push"
 FAKE_GITLEAKS = ROOT / "tests" / "helpers" / "gitleaks-fake"
-FAKE_GIT = ROOT / "tests" / "helpers" / "git-fake"
 _GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 ZERO = "0" * 40
 
@@ -568,7 +567,6 @@ class HookIntegration(unittest.TestCase):
         self.lakebin = tmp / "lakebin"
         self.lakebin.mkdir()
         (self.bin / "gitleaks").symlink_to(FAKE_GITLEAKS)
-        (self.bin / "git").symlink_to(FAKE_GIT)
         self.real_python = shutil.which("python3") or sys.executable
         for directory, name, body in (
             (self.bin, "make", _STUB),

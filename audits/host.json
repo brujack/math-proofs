@@ -200,9 +200,9 @@
   },
   "disk": {
     "audit_tools_gb": 13,
-    "build_work_gb": 29,
+    "build_work_gb": 40,
     "toolchains_gb": 7,
     "largest_recorded_run_gb": 19,
-    "why": "measured on 2026-12-24, rounded up: three source toolchains and the kernels; the work directory of one toolchain build, which make audit-toolchain needs on top and removes at the end; two elan toolchains; one beal-385 run. make audit-prune keeps three runs of each family. Docker's own image is not counted"
+    "why": "measured on 2026-12-24 and rounded up, except build_work_gb: three source toolchains and the kernels; two elan toolchains; one beal-385 run. build_work_gb is free space that make audit-toolchain needs on top while it runs: 29 GB was measured for a toolchain built in one stage, the newest one is built in two and was not measured, so 40 is an estimate. make audit-prune keeps three runs of each family. Docker's own image is not counted"
   }
 }

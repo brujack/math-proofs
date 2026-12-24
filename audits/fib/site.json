@@ -1,0 +1,24 @@
+{
+  "title": "Three Fibonacci identities",
+  "author": "Bruce Jackson",
+  "auditor": "Audited by Bruce Jackson, December 2026",
+  "background": "The Fibonacci numbers are F(0) = 0, F(1) = 1 and F(n + 2) = F(n) + F(n + 1). These are the Lean 4 proofs in this repository, checked by the same audit tool as an external proof. Language models wrote every proof: a local model, qwen4:35b-a3b, proved twelve of the fourteen theorems, and Claude Opus 5.5 proved the gcd identity and its Mathlib form. Claude also wrote five helper statements that the proofs use, one for coprimality and four for the gcd identity. Two of those four restate Mathlib lemmas, so the steps of the gcd proof are Mathlib's; Opus followed the same route as Mathlib's proof and may have seen it in training. The proofs do not cite Mathlib's own proofs of these three facts, nor anything that reaches them.",
+  "statements": {
+    "Fib": {
+      "heading": "Partial sums, coprime neighbours and the gcd identity",
+      "text": "For every natural number n, the sum F(0) + F(1) + ... + F(n - 1), plus one, is F(n + 1). For every natural number n, F(n) and F(n + 1) are coprime. For all natural numbers m and n, F(gcd(m, n)) = gcd(F(m), F(n)).",
+      "note": "The challenge also states Mathlib's `Nat.fib_succ_eq_succ_sum`, `Nat.fib_coprime_fib_succ` and `Nat.fib_gcd` by their own Lean types (`type_of%`), so the proofs match Mathlib's statements without citing its proofs. The sanity theorems show that the defining equations hold for `Nat.fib` and determine it.",
+      "challenge_sha256": "1b049067d43bfd420f5340eea93f88fe6f52c5c816acc5770b0f71f35685f50e"
+    }
+  },
+  "references": [
+    {
+      "title": "Fibonacci sequence, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Fibonacci_sequence"
+    },
+    {
+      "title": "The mathlib Community, The Lean mathematical library, arXiv:1910.09336",
+      "url": "https://arxiv.org/abs/1910.09336"
+    }
+  ]
+}

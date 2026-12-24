@@ -2439,14 +2439,16 @@ class MathlibPinTests(unittest.TestCase):
 
     def test_pins_match_the_audit_families(self) -> None:
         tools = json.loads(TOOLS.read_text(encoding="utf-8"))
-        for family in ("euclid", "beal-385"):
-            audit = json.loads(
-                (REPO_ROOT / "audits" / family / "audit.json").read_text(
-                    encoding="utf-8"
-                )
+        used = set()
+        for path in sorted((REPO_ROOT / "audits").glob("*/audit.json")):
+            audit = json.loads(path.read_text(encoding="utf-8"))
+            rev, family = audit["mathlib_rev"], path.parent.name
+            self.assertIn(rev, tools["mathlib"], family)
+            self.assertEqual(
+                tools["mathlib"][rev]["toolchain"], audit["toolchain"], family
             )
-            pin = tools["mathlib"][audit["mathlib_rev"]]
-            self.assertEqual(pin["toolchain"], audit["toolchain"], family)
+            used.add(rev)
+        self.assertEqual(used, set(tools["mathlib"]))
 
 
 class ImportTests(unittest.TestCase):

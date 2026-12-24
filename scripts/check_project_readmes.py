@@ -1609,29 +1609,41 @@ AGENTS_HEADER = [
 ]
 
 
-def _link_targets(lines: list[str]) -> set[str]:
-    return {link.group(1) for line in lines for link in LINK_RE.finditer(line)}
+HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+
+
+def _linked_files(source: Path, lines: list[str]) -> set[Path]:
+    """The files that the links a reader sees in `lines` of `source` point at."""
+    shown = HTML_COMMENT_RE.sub("", "\n".join(lines)).split("\n")
+    targets = [
+        unquote(raw).split("#")[0].split("?")[0]
+        for raw in _raw_links(shown)
+        if not SCHEME_RE.match(raw)
+    ]
+    return {(source.parent / target).resolve() for target in targets if target}
 
 
 def _adr_findings(root: Path) -> list[str]:
     """Every `docs/adr/NNNN-*.md` is linked from the root README's ADR section and
-    from the ADR index. The reverse, a link to no file, is the link check's."""
-    adrs = sorted(p.name for p in (root / "docs" / "adr").glob("[0-9]" * 4 + "-*.md"))
+    from the ADR index, and every link in the index leads somewhere."""
+    adrs = sorted((root / "docs" / "adr").glob("[0-9]" * 4 + "-*.md"))
     readme, index = root / "README.md", root / "docs" / "adr" / "README.md"
     section = _section(
         _lines(readme) if readme.is_file() else [], "Architectural Decisions"
     )
-    listed = _link_targets(section)
-    indexed = _link_targets(_lines(index) if index.is_file() else [])
-    return [
-        f"README.md: ## Architectural Decisions does not link docs/adr/{name}"
-        for name in adrs
-        if f"docs/adr/{name}" not in listed
-    ] + [
-        f"docs/adr/README.md: does not link {name}"
-        for name in adrs
-        if name not in indexed
+    listed = _linked_files(readme, section)
+    indexed = _linked_files(index, _lines(index) if index.is_file() else [])
+    findings = [
+        f"README.md: ## Architectural Decisions does not link docs/adr/{adr.name}"
+        for adr in adrs
+        if adr.resolve() not in listed
     ]
+    findings += [
+        f"docs/adr/README.md: does not link {adr.name}"
+        for adr in adrs
+        if adr.resolve() not in indexed
+    ]
+    return findings + (_check_links(root, index) if index.is_file() else [])
 
 
 def _mirror_findings(root: Path) -> list[str]:

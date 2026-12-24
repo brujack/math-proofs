@@ -3389,6 +3389,45 @@ class DocsDriftTests(RepoCase):
             ],
         )
 
+    def adr_links(self, readme: str, index: str) -> list[str]:
+        self.write("docs/adr/0001-a.md", "# ADR\n")
+        self.write("README.md", f"## Architectural Decisions\n\n{readme}\n")
+        self.write("docs/adr/README.md", f"{index}\n")
+        return cpr.check_docs_drift(self.root)
+
+    def test_every_live_link_form_counts(self) -> None:
+        cases = (
+            ("anchor", "[a](docs/adr/0001-a.md#context)", "[a](0001-a.md#context)"),
+            ("dot slash", "[a](./docs/adr/0001-a.md)", "[a](./0001-a.md)"),
+            ("definition", "[a][1]\n\n[1]: docs/adr/0001-a.md", "[1]: 0001-a.md"),
+        )
+        for label, readme, index in cases:
+            with self.subTest(label):
+                self.assertEqual(self.adr_links(readme, index), [])
+
+    def test_a_link_no_reader_sees_does_not_count(self) -> None:
+        cases = (
+            ("fence", "```\n{}\n```"),
+            ("comment", "<!-- {} -->"),
+            ("comment over lines", "<!--\n{}\n-->"),
+            ("comment never closed", "<!-- {}"),
+        )
+        for label, form in cases:
+            with self.subTest(label):
+                findings = self.adr_links(
+                    form.format("[a](docs/adr/0001-a.md)"),
+                    form.format("[a](0001-a.md)"),
+                )
+                self.assertEqual(len(findings), 2, findings)
+
+    def test_index_link_to_no_file(self) -> None:
+        self.assertEqual(
+            self.adr_links(
+                "[a](docs/adr/0001-a.md)", "[a](0001-a.md) [b](0009-nope.md)"
+            ),
+            ["docs/adr/README.md: link 0009-nope.md does not exist"],
+        )
+
     def test_adrs_with_no_readme_at_all(self) -> None:
         self.write("docs/adr/0001-a.md", "# ADR\n")
         self.assertEqual(len(cpr.check_docs_drift(self.root)), 2)

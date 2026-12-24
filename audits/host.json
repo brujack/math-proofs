@@ -1,0 +1,178 @@
+{
+  "schema": 1,
+  "about": "What a Linux host needs to run this repo's audits. Read by host provisioning outside this repo. 'stage' is audit for make audit and make audit-record, build for make audit-toolchain. 'tested' is the version in use on the two machines the audits pass on, not a minimum. Lean, Mathlib and kernel versions are not here: they are pinned in audits/tools.json and in each audits/<family>/audit.json.",
+  "os": {
+    "id": "ubuntu",
+    "version": "26.04",
+    "arch": "x86_64",
+    "why": "the source-built trees come from an image of this release and use the host's C library; the builder refuses any other architecture"
+  },
+  "apt": [
+    {
+      "name": "bubblewrap",
+      "why": "bwrap: every audited command runs inside it"
+    },
+    {
+      "name": "ca-certificates",
+      "why": "https fetches of the audited repo, Mathlib and the toolchains"
+    },
+    {
+      "name": "coreutils",
+      "why": "nice and uname, used around and inside the sandbox"
+    },
+    {
+      "name": "curl",
+      "why": "the sandbox self-test; Lean's installer and Mathlib's cache also use it"
+    },
+    {
+      "name": "dash",
+      "why": "/bin/sh inside the sandbox"
+    },
+    {
+      "name": "debianutils",
+      "why": "which: lake's comparator finds git and the kernels with it"
+    },
+    {
+      "name": "git",
+      "why": "fetches pinned commits; also runs inside the sandbox"
+    },
+    {
+      "name": "make",
+      "why": "the documented entry points are make targets"
+    },
+    {
+      "name": "python3",
+      "why": "the audit scripts; standard library only. The sandbox uses /usr/bin/python3"
+    },
+    {
+      "name": "systemd",
+      "why": "systemd-run: each step runs in its own user scope, which measures and caps its memory"
+    }
+  ],
+  "commands": [
+    {
+      "name": "bwrap",
+      "provider": "bubblewrap",
+      "stage": "audit",
+      "tested": "0.11.1",
+      "why": "starts the sandbox"
+    },
+    {
+      "name": "curl",
+      "provider": "curl",
+      "stage": "audit",
+      "tested": "8.18.0",
+      "why": "probes from inside the sandbox that there is no network"
+    },
+    {
+      "name": "docker",
+      "provider": "docker",
+      "stage": "build",
+      "tested": "29.10.2",
+      "why": "builds the source toolchains in a pinned image; an audit itself never needs it"
+    },
+    {
+      "name": "git",
+      "provider": "git",
+      "stage": "audit",
+      "tested": "2.53.0",
+      "why": "fetches and checks the audited commit"
+    },
+    {
+      "name": "lake",
+      "provider": "elan",
+      "stage": "audit",
+      "why": "builds the proof and runs the comparator"
+    },
+    {
+      "name": "make",
+      "provider": "make",
+      "stage": "audit",
+      "why": "runs make audit, make audit-record and the two builders"
+    },
+    {
+      "name": "nice",
+      "provider": "coreutils",
+      "stage": "audit",
+      "why": "runs the sandbox at low priority"
+    },
+    {
+      "name": "python3",
+      "provider": "python3",
+      "stage": "audit",
+      "tested": "3.14",
+      "why": "runs the audit scripts"
+    },
+    {
+      "name": "sh",
+      "provider": "dash",
+      "stage": "audit",
+      "why": "wraps each measured step"
+    },
+    {
+      "name": "systemd-run",
+      "provider": "systemd",
+      "stage": "audit",
+      "why": "starts the scope that measures and caps a step"
+    },
+    {
+      "name": "uname",
+      "provider": "coreutils",
+      "stage": "audit",
+      "why": "the self-test checks the sandbox's host name with it"
+    },
+    {
+      "name": "which",
+      "provider": "debianutils",
+      "stage": "audit",
+      "why": "the self-test checks that git is found the way the comparator finds it"
+    }
+  ],
+  "path": [
+    {
+      "dir": "~/.elan/bin",
+      "why": "lake comes from elan; a non-interactive ssh session does not have this directory on PATH"
+    }
+  ],
+  "apparmor_profiles": [
+    {
+      "file": "/etc/apparmor.d/bwrap-userns-restrict",
+      "package": "apparmor",
+      "why": "lets bwrap create user namespaces while the restriction below stays on"
+    }
+  ],
+  "sysctl": [
+    {
+      "name": "kernel.apparmor_restrict_unprivileged_userns",
+      "value": 1,
+      "why": "the Ubuntu default, and what the audits pass under; do not turn it off to make bwrap work"
+    }
+  ],
+  "groups": [
+    {
+      "name": "docker",
+      "stage": "build",
+      "why": "the toolchain builder calls docker without sudo"
+    }
+  ],
+  "linger": {
+    "value": true,
+    "why": "systemd-run needs the user's systemd manager, also when nobody is logged in"
+  },
+  "limits": {
+    "open_files": 524288,
+    "stack_kib": 8192,
+    "why": "the values on the two machines the audits pass on; lower ones are untested"
+  },
+  "memory": {
+    "gib_per_c10_worker": 8,
+    "step_cap_gib": 128,
+    "why": "C10 starts one worker per this much free memory, up to the CPU count or JOBS; the cap applies to each step however much memory the host has"
+  },
+  "disk": {
+    "audit_tools_gb": 39,
+    "toolchains_gb": 7,
+    "largest_recorded_run_gb": 18,
+    "why": "measured on 2026-12-24 for three source toolchains, two elan toolchains and one beal-385 run; make audit-prune keeps three runs of each family"
+  }
+}

@@ -35,8 +35,13 @@ An audit takes a published Lean proof, pinned to one commit, and re-checks it fr
 - runs every step in a bubblewrap sandbox with no network;
 - builds the proof with the toolchain it names;
 - replays it through several independent kernels;
+- repeats the replay and the kernel checks with Lean and the kernels built from pinned source (`make audit-toolchain`);
+- checks the Mathlib build files it used against a build of Mathlib from pinned source (`make audit-mathlib`);
+- compares every exported constant with the compiled proof, through a reader independent of the exporter;
 - checks its axioms;
 - confirms the statement it proves is the one it claims to prove.
+
+Every audit must pass on two machines before it is reported as passing ([ADR-0008](docs/adr/0008-proof-claims-are-measured-not-asserted.md)).
 
 The audited code chooses no text in the published record ([ADR-0007](docs/adr/0007-external-proof-audit.md)). Each run is recorded under [`docs/audits/`](docs/audits/) and published to [the audit site](https://brujack.github.io/math-proofs/).
 
@@ -55,7 +60,7 @@ make install-hooks   # install the pre-commit, pre-push and commit-msg hooks (on
 make lint            # shellcheck, ruff on the Python tooling, then actionlint on the workflows
 make lint-python     # ruff check and format --check only
 make lint-workflows  # actionlint 1.7.12 over the tracked workflow files
-make test-hooks      # bats over tests/scripts (the merge gate and the actionlint installer)
+make test-hooks      # bats over tests/scripts (the merge gate, the actionlint installer and the pre-push gates)
 make test-python     # the Python test suite (the layout checker, the planner, the Makefile)
 make fidelity        # the statement-fidelity gate: each project proves exactly its reviewed challenge; LIB=<Lib> checks one
 make build           # lake build --wfail over every declared library; build LIB=<Lib> builds one
@@ -63,6 +68,10 @@ make check-proofs    # the proof-integrity gate: replay, axiom and syntax checks
 make audit FAMILY=<family>  # re-check an external Lean proof in bwrap (audits/<family>/); results under ~/.cache/math-proofs/audit/runs/
 make audit-record RUN=<dir> # record a finished run into docs/audits/; make audit-site publishes it to gh-pages
 make audit-toolchain TOOLCHAIN=<toolchain> [BUILD_JOBS=n]  # build Lean and the C12 kernels from pinned source in Docker, linux/amd64 only (v4.33.0 before v4.36.0); the trees are byte-identical on AMD and Intel hosts (spec 2026-12-20 V1, V8)
+make audit-mathlib FAMILY=<family>  # build Mathlib from pinned source and compare it with the cache; an audit needs its manifest, after make audit-toolchain
+make audit-pins FAMILY=<family>     # fetch an audit's sources and print its pins and module count, without running it
+make audit-prune     # keep the newest three run directories of each audit
+make audit-release-digest TOOLCHAIN=<toolchain>  # count and digest of an installed Lean release's library files
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs
 ```
 
@@ -92,6 +101,7 @@ The Lean version is pinned in `lean-toolchain` and Mathlib to a commit in `lakef
 - [ADR-0005](docs/adr/0005-statement-fidelity-gate.md): the statement-fidelity gate (`make fidelity`): each headline statement lives in an operator-reviewed challenge, and `lake comparator` checks the proof matches it.
 - [ADR-0006](docs/adr/0006-lean-worker.md): the Lean worker, a deployed checking service whose `pass` certifies only the target, contained by bwrap; `worker/README.md` describes how to use it.
 - [ADR-0007](docs/adr/0007-external-proof-audit.md): external proofs are re-checked by a sandboxed audit tool (`make audit`) whose published record holds no text the audited code chose.
+- [ADR-0008](docs/adr/0008-proof-claims-are-measured-not-asserted.md): proof claims are measured, not asserted: every claim names the mechanism behind it, and every audit passes on both machines.
 
 ## License
 

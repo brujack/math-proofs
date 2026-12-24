@@ -208,6 +208,7 @@ class PlannerTable(unittest.TestCase):
             ("ruff config", ["ruff.toml"], ["lint"]),
             ("pyright config", ["pyrightconfig.json"], ["lint"]),
             ("root claude", ["CLAUDE.md"], ["stage1"]),
+            ("root agents", ["AGENTS.md"], ["stage1"]),
             (
                 "lean in declared project",
                 ["euclid/Euclid.lean"],

@@ -22,6 +22,7 @@ Standard library only.
 import argparse
 import bisect
 import fnmatch
+import itertools
 import json
 import logging
 import os
@@ -1601,6 +1602,66 @@ def check_root(root: Path) -> list[str]:
     return findings + _check_links(root, readme, skip_github=True)
 
 
+AGENTS_HEADER = [
+    "# math-proofs — Agent Instructions",
+    "",
+    "<!-- Mirrors CLAUDE.md. Keep in sync. -->",
+]
+
+
+def _link_targets(lines: list[str]) -> set[str]:
+    return {link.group(1) for line in lines for link in LINK_RE.finditer(line)}
+
+
+def _adr_findings(root: Path) -> list[str]:
+    """Every `docs/adr/NNNN-*.md` is linked from the root README's ADR section and
+    from the ADR index. The reverse, a link to no file, is the link check's."""
+    adrs = sorted(p.name for p in (root / "docs" / "adr").glob("[0-9]" * 4 + "-*.md"))
+    readme, index = root / "README.md", root / "docs" / "adr" / "README.md"
+    section = _section(
+        _lines(readme) if readme.is_file() else [], "Architectural Decisions"
+    )
+    listed = _link_targets(section)
+    indexed = _link_targets(_lines(index) if index.is_file() else [])
+    return [
+        f"README.md: ## Architectural Decisions does not link docs/adr/{name}"
+        for name in adrs
+        if f"docs/adr/{name}" not in listed
+    ] + [
+        f"docs/adr/README.md: does not link {name}"
+        for name in adrs
+        if name not in indexed
+    ]
+
+
+def _mirror_findings(root: Path) -> list[str]:
+    """`AGENTS.md` is its own header, then `CLAUDE.md` below the title, line for line."""
+    claude, agents = root / "CLAUDE.md", root / "AGENTS.md"
+    if not claude.is_file() and not agents.is_file():
+        return []
+    for path, other in ((claude, agents), (agents, claude)):
+        if not path.is_file():
+            return [f"{path.name} is missing beside {other.name}"]
+    # split, not splitlines: a missing final newline is a difference too
+    want = AGENTS_HEADER + claude.read_text(encoding="utf-8").split("\n")[1:]
+    have = agents.read_text(encoding="utf-8").split("\n")
+    if have == want:
+        return []
+    pairs = enumerate(itertools.zip_longest(want, have), start=1)
+    line = next(number for number, (a, b) in pairs if a != b)
+    return [
+        (
+            f"AGENTS.md:{line}: does not mirror CLAUDE.md; below its {len(AGENTS_HEADER)}"
+            "-line header it must equal CLAUDE.md below the title"
+        )
+    ]
+
+
+def check_docs_drift(root: Path) -> list[str]:
+    """Stage-1 findings where a list or a mirror kept by hand has fallen behind."""
+    return _adr_findings(root) + _mirror_findings(root)
+
+
 # --- stage 2: cell resolution -----------------------------------------------
 
 # Generous: a Mathlib build in a project's CI can be long.
@@ -1948,7 +2009,11 @@ def _run(args: argparse.Namespace) -> int:
     projects = valid_projects(libs)
     if args.project is not None and args.project not in projects:
         raise InputError(f"--project {args.project} is not a declared project")
-    findings = check_project_list(args.root) + check_root(args.root)
+    findings = (
+        check_project_list(args.root)
+        + check_root(args.root)
+        + check_docs_drift(args.root)
+    )
     for project in projects:
         findings += check_project(args.root, project)
     if _report(findings):

@@ -2,7 +2,7 @@
   "title": "Three Fibonacci identities",
   "author": "Bruce Jackson",
   "auditor": "Audited by Bruce Jackson, December 2026",
-  "background": "The Fibonacci numbers are F(0) = 0, F(1) = 1 and F(n + 2) = F(n) + F(n + 1). These are the Lean 4 proofs in this repository, checked by the same audit tool as an external proof. Language models wrote every proof: a local model, qwen4:35b-a3b, proved twelve of the fourteen theorems, and Claude Opus 5.5 proved the gcd identity and its Mathlib form. The proofs do not cite Mathlib's own proofs of these three facts, nor anything that reaches them.",
+  "background": "The Fibonacci numbers are F(0) = 0, F(1) = 1 and F(n + 2) = F(n) + F(n + 1). These are the Lean 4 proofs in this repository, checked by the same audit tool as an external proof. Language models wrote every proof: a local model, qwen4:35b-a3b, proved twelve of the fourteen theorems, and Claude Opus 5.5 proved the gcd identity and its Mathlib form. Claude also wrote five helper statements that the proofs use, one for coprimality and four for the gcd identity. Two of those four restate Mathlib lemmas, so the steps of the gcd proof are Mathlib's; Opus followed the same route as Mathlib's proof and may have seen it in training. The proofs do not cite Mathlib's own proofs of these three facts, nor anything that reaches them.",
   "statements": {
     "Fib": {
       "heading": "Partial sums, coprime neighbours and the gcd identity",

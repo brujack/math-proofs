@@ -15,6 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 PLANNER = ROOT / "scripts" / "pre_push_plan.py"
 HOOK = ROOT / "scripts" / "pre-push"
+FAKE_GITLEAKS = ROOT / "tests" / "helpers" / "gitleaks-fake"
 _GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 ZERO = "0" * 40
 
@@ -432,6 +433,31 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+_FAKE_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+# Replaces the body of the hook's `_pcg_fetch`, the seam of the ai-config blocks: the
+# gate source is a stub that passes, every other path fails, and nothing reaches GitHub.
+_FAKE_FETCH = f"""_pcg_fetch() {{
+    case "$1" in
+        repos/brujack/ai-config/commits/master) printf '{{"sha":"{_FAKE_SHA}"}}\\n' ;;
+        *push-gates.sh\\?ref={_FAKE_SHA}) printf 'push_gates_run() {{ :; }}\\n' ;;
+        *) return 1 ;;
+    esac
+}}
+"""
+
+
+def _copy_hook(target: Path) -> None:
+    head, opening, rest = HOOK.read_text(encoding="utf-8").partition(
+        "# >>> _pcg_fetch\n"
+    )
+    _, closing, tail = rest.partition("# <<< _pcg_fetch\n")
+    if not (opening and closing):
+        raise AssertionError("scripts/pre-push has no _pcg_fetch markers")
+    target.write_text(head + opening + _FAKE_FETCH + closing + tail, encoding="utf-8")
+    target.chmod(0o755)
+
+
 _STUB = """#!/bin/bash
 printf '%s %s\\n' "$(basename "$0")" "$*" >> "${STUB_LOG}"
 # Portable (no /proc): fd 0 is /dev/null when device, inode and rdev match. The real
@@ -468,7 +494,8 @@ case "$*" in
         exit 0
         ;;
 esac
-exec "${REAL_PYTHON3}" "$@"
+# The push gates call python3 under `env -i`, which drops REAL_PYTHON3.
+exec "${REAL_PYTHON3:-@REAL_PYTHON3@}" "$@"
 """
 
 
@@ -516,7 +543,7 @@ class HookIntegration(unittest.TestCase):
             env=_clean_env(),
         )
         (self.repo / "scripts").mkdir()
-        shutil.copy(HOOK, self.repo / "scripts" / "pre-push")
+        _copy_hook(self.repo / "scripts" / "pre-push")
         for name in (
             "pre_push_plan.py",
             "check_project_readmes.py",
@@ -539,19 +566,21 @@ class HookIntegration(unittest.TestCase):
         self.bin.mkdir()
         self.lakebin = tmp / "lakebin"
         self.lakebin.mkdir()
+        (self.bin / "gitleaks").symlink_to(FAKE_GITLEAKS)
+        self.real_python = shutil.which("python3") or sys.executable
         for directory, name, body in (
             (self.bin, "make", _STUB),
             (self.lakebin, "lake", _STUB),
             (self.bin, "python3", _PY_STUB),
         ):
             stub = directory / name
+            body = body.replace("@REAL_PYTHON3@", self.real_python)
             stub.write_text(body, encoding="utf-8")
             stub.chmod(0o755)
         self.log = tmp / "log"
         self.log.write_text("", encoding="utf-8")
         self.stdin_log = tmp / "stdin-log"
         self.stdin_log.write_text("", encoding="utf-8")
-        self.real_python = shutil.which("python3") or sys.executable
 
     def _path_without_lake(self) -> str:
         """A PATH with the stubs first and no `lake`, even where a real one is
@@ -578,6 +607,8 @@ class HookIntegration(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         stubs = stubs or Stubs()
         env = _clean_env()
+        # The gitleaks fake refuses to run without it.
+        env["BATS_TEST_TMPDIR"] = self._tmp.name
         env["STUB_LOG"] = str(self.log)
         env["STUB_STDIN_LOG"] = str(self.stdin_log)
         env["REAL_PYTHON3"] = self.real_python
@@ -826,6 +857,46 @@ class HookIntegration(unittest.TestCase):
         sha = self._commit({"lakefile.toml": "= = bad\n"})
         result = self._run(sha, self.base)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the planner failed for", result.stderr)
+
+    def test_docs_only_update_that_skips_the_gates_still_runs_stage1(self) -> None:
+        _git(self.repo, "push", "origin", "HEAD:refs/heads/topic0")
+        _git(self.repo, "remote", "set-head", "origin", "master")
+        sha = self._commit({"docs/a.md": "x\n"})
+        result = self._run(sha, self.base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gates not run", result.stderr)
+        self.assertTrue(any("--stage 1" in c for c in self._calls()), self._calls())
+
+    def test_failed_commit_listing_fails_push(self) -> None:
+        sha = self._commit({"docs/a.md": "x\n"})
+        result = self._run(sha, "1" * 40)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("cannot list the commits of", result.stderr)
+        self.assertEqual(self._calls(), [])
+
+    def test_failed_peel_to_a_commit_fails_push(self) -> None:
+        # The secret scan refuses a sha that is absent or not a commit before the
+        # hook's loop sees it, so only a failing git reaches the loop's own refusal.
+        sha = self._commit({"docs/a.md": "x\n"})
+        wrapper_dir = Path(self._tmp.name) / "gitwrap"
+        wrapper_dir.mkdir()
+        real_git = shutil.which("git")
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            "#!/bin/bash\n"
+            # Exact positions: the blocks' own calls are `rev-parse --verify -q`.
+            'if [[ "$1 $2" == "rev-parse --verify" && "$3" == *"^{commit}" ]]; then\n'
+            "    exit 128\n"
+            "fi\n"
+            f'exec "{real_git}" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        result = self._run(sha, self.base, stubs=Stubs(path_prefix=wrapper_dir))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("to a commit", result.stderr)
+        self.assertEqual(self._calls(), [])
 
     def test_missing_lakefile_means_no_stage2(self) -> None:
         _git(self.repo, "rm", "-q", "lakefile.toml")
@@ -869,6 +940,7 @@ class HookIntegration(unittest.TestCase):
         sha = self._commit(
             {"lakefile.toml": LAKEFILE + "# unique\n", "docs/a.md": "x\n"}
         )
+        _git(self.repo, "push", "origin", "HEAD:refs/heads/held")
         blob = _git(self.repo, "rev-parse", f"{sha}:lakefile.toml")
         (self.repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
         result = self._run(sha, self.base)
@@ -879,6 +951,7 @@ class HookIntegration(unittest.TestCase):
     def test_unreadable_tree_fails_push(self) -> None:
         result = self._run("1" * 40, self.base)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot resolve the commits to scan", result.stderr)
         self.assertEqual(self._calls(), [])
 
     def test_push_of_non_head_sha_refused_when_action_needed(self) -> None:
@@ -1052,6 +1125,7 @@ class HookIntegration(unittest.TestCase):
         tree = _git(self.repo, "rev-parse", "HEAD^{tree}")
         result = self._run(tree, self.base)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not point at a commit", result.stderr)
         self.assertEqual(self._calls(), [])
 
     def test_git_dir_decoy_never_reaches_make_or_checker(self) -> None:

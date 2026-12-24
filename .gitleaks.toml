@@ -17,7 +17,7 @@ paths = [
 # exemption is scoped to that one rule and needs both the recorded-manifest
 # path and a secret that is exactly 64 lowercase hex; every other rule, and
 # generic-api-key on any other value, still scans these files. A rule entry
-# with no regex merges into the default rule (checked on 8.21.2 and 8.30.1).
+# with no regex merges into the default rule (checked on 8.30.1).
 [[rules]]
 id = "generic-api-key"
 [rules.allowlist]

@@ -28,6 +28,20 @@ LIMIT_DETAIL = "frontier usage limit reached"
 TOKEN_DETAIL = "frontier token rejected: run claude setup-token, redeploy the token and restart the worker"
 
 
+def escaped_sleep(pidfile: Path, seconds: int, redirect: str = "") -> str:
+    """Shell text that leaves a `sleep` behind in a session of its own.
+
+    It waits for the sleep's pid, which is written after `setsid` has run: the engine
+    kills the script's group as soon as the script exits, and would take a child that
+    had not yet left the group with it."""
+    path = shlex.quote(str(pidfile))
+    child = shlex.quote(f'echo $$ > "$1"; exec sleep {seconds}')
+    return (
+        f"setsid sh -c {child} sh {path} {redirect} &\n"
+        f"while [ ! -s {path} ]; do sleep 0.01; done"
+    )
+
+
 class FakeJob:
     def __init__(self) -> None:
         self.stop = threading.Event()
@@ -475,7 +489,7 @@ class KillTest(EngineCase):
         pidfile = self.rec / "escaped"
         self.fake(
             reply(result="done"),
-            extra=f"setsid sleep 30 &\necho $! > {shlex.quote(str(pidfile))}",
+            extra=escaped_sleep(pidfile, 30),
         )
         self.addCleanup(self.reap, pidfile)
         started = time.monotonic()
@@ -499,10 +513,7 @@ class KillTest(EngineCase):
         pidfile = self.rec / "holder"
         self.fake(
             reply(result="done"),
-            extra=(
-                "exec 3<&0\nsetsid sleep 20 0<&3 &\n"
-                f"echo $! > {shlex.quote(str(pidfile))}"
-            ),
+            extra="exec 3<&0\n" + escaped_sleep(pidfile, 20, "0<&3"),
             read_stdin=False,
         )
         self.addCleanup(self.reap, pidfile)
@@ -515,7 +526,7 @@ class KillTest(EngineCase):
         pidfile = self.rec / "drainer"
         self.fake(
             reply(result="done"),
-            extra=f"setsid sleep 30 &\necho $! > {shlex.quote(str(pidfile))}",
+            extra=escaped_sleep(pidfile, 30),
         )
         self.addCleanup(self.reap, pidfile)
         job = FakeJob()

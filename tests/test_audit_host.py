@@ -58,21 +58,20 @@ NOT_HOST_PROGRAMS = {
     "leanc": "a pinned toolchain's binary, inside the sandbox",
     "lib": "a directory of a built tree",
 }
-SHELL_WORDS = {"exit", "printf", "shift"}
-# A command word follows the start of a shell text, an operator, `(`, `{` or a keyword.
-COMMAND_WORD = re.compile(
-    r"(?:^|[;|&({\n]|\b(?:if|then|else|elif|do|while|until|exec)\b)"
-    r"\s*(?!(?:if|then|else|elif|do|while|until|exec)\b)([a-z/][a-z0-9_/-]*)\b(?!=)"
+# The shell text around every measured step runs cat, cut and sed on the host. When it
+# changes, check its programs against host.json by eye, then update this copy.
+REVIEWED_WRAPPER = (
+    "out=$1; "
+    "shift; "
+    '"$@"; '
+    "rc=$?; "
+    "cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); "
+    '{ printf "peak=%s\\n" "$(cat "$cg/memory.peak")"; '
+    'printf "oom=%s\\n" "$(sed -n "s/^oom_kill //p" "$cg/memory.events")"; '
+    '} > "$out"; '
+    "exit $rc"
 )
-
-
-def _program(word: str) -> str:
-    """`/usr/bin/cut` and `cut` are the same program."""
-    return word.rsplit("/", 1)[-1] if word.startswith("/") else word
-
-
-def _shell_programs(text: str) -> set[str]:
-    return {_program(word) for word in COMMAND_WORD.findall(text)} - SHELL_WORDS
+WRAPPER_PROGRAMS = {"cat", "cut", "sed"}
 
 
 def load() -> dict[str, Any]:
@@ -146,30 +145,18 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
                 if isinstance(node, ast.List) and node.elts:
                     first = node.elts[0]
                     if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                        started.add(_program(first.value))
+                        started.add(
+                            first.value.rsplit("/", 1)[-1]
+                            if first.value.startswith("/")
+                            else first.value
+                        )
         programs = {word for word in started if re.fullmatch(r"[a-z][a-z0-9-]*", word)}
         self.assertLessEqual(set(NOT_HOST_PROGRAMS), programs)
         self.assertEqual(programs - set(NOT_HOST_PROGRAMS) - self.commands, set())
 
-    def test_every_program_of_the_step_wrapper_is_listed(self) -> None:
-        programs = _shell_programs(audit_external.SCOPE_WRAPPER)
-        self.assertEqual(programs, {"cat", "cut", "sed"})
-        self.assertLessEqual(programs, self.commands)
-
-    def test_the_wrapper_scan_sees_every_command_position(self) -> None:
-        cases = {
-            "x && awk y": {"x", "awk"},
-            "x || awk y": {"x", "awk"},
-            "x | tee y": {"x", "tee"},
-            "a; sha256sum x": {"a", "sha256sum"},
-            "$(dpkg-query -W)": {"dpkg-query"},
-            "if test 1; then nproc; else id; fi": {"test", "nproc", "id", "fi"},
-            "exec /usr/bin/newtool": {"newtool"},
-            "a=1; b=$(cut -d: x)": {"cut"},
-        }
-        for text, programs in cases.items():
-            with self.subTest(text):
-                self.assertEqual(_shell_programs(text), programs)
+    def test_the_step_wrapper_is_the_reviewed_one(self) -> None:
+        self.assertEqual(audit_external.SCOPE_WRAPPER, REVIEWED_WRAPPER)
+        self.assertLessEqual(WRAPPER_PROGRAMS, self.commands)
 
     def test_memory_matches_the_tool(self) -> None:
         source = (SCRIPTS / "audit_external.py").read_text(encoding="utf-8")

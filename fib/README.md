@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/brujack/math-proofs/actions/workflows/fib.yml/badge.svg?event=pull_request)](https://github.com/brujack/math-proofs/actions/workflows/fib.yml)
 
-Three facts about the Fibonacci numbers in Lean 4: the partial sums, coprimality of consecutive terms, and the gcd identity. Back to the [root](../README.md).
+Three facts about the Fibonacci numbers in Lean 4: the partial sums, coprimality of consecutive terms, and the gcd identity. Back to the [root](../README.md). Its audit is on [the audit site](https://brujack.github.io/math-proofs/fib/).
 
 ## What it proves
 

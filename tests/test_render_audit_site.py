@@ -2281,6 +2281,29 @@ class NoteSubjectTests(unittest.TestCase):
         self.assertIn('href="https://github.com/other/thing/commit/', page)
         self.assertNotIn("org/proj", page)
 
+    def test_audit_of_this_repo_is_not_called_independent(self) -> None:
+        own = "https://github.com/brujack/math-proofs"
+        for repo, sha in ((own, NOTE_SHA), (f"{own}.git", NOTE_SHA), (own, "short")):
+            with self.subTest(repo=repo, sha=sha):
+                doc = note_doc()
+                doc["repo"], doc["sha"] = repo, sha
+                subject = site._subject(good_site(), doc)
+                self.assertIn("<p>An audit of An author's Lean proof in ", subject)
+                self.assertNotIn("independent", subject)
+
+    def test_audit_of_any_other_repo_is_called_independent(self) -> None:
+        for repo in (
+            "https://github.com/other/math-proofs",
+            "https://github.com/brujack/math-proofs-2",
+            "https://example.org/brujack/math-proofs",
+            None,
+        ):
+            with self.subTest(repo=repo):
+                doc = note_doc()
+                doc["repo"] = repo
+                subject = site._subject(good_site(), doc)
+                self.assertIn("<p>An independent audit of An author's ", subject)
+
     def test_markup_in_title_and_author_is_escaped(self) -> None:
         site_doc = good_site()
         site_doc["title"] = site_doc["author"] = XSS

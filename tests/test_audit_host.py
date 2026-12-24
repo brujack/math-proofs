@@ -53,12 +53,26 @@ STAGES = {"audit", "build"}
 # Lower-case words that start a list in the audit scripts and are not host programs.
 NOT_HOST_PROGRAMS = {
     "clone": "a git subcommand's arguments",
-    "ir": "a build file's suffix",
+    "ir": "a directory of a built tree",
     "lean": "a pinned toolchain's binary, inside the sandbox",
     "leanc": "a pinned toolchain's binary, inside the sandbox",
     "lib": "a directory of a built tree",
 }
 SHELL_WORDS = {"exit", "printf", "shift"}
+# A command word follows the start of a shell text, an operator, `(`, `{` or a keyword.
+COMMAND_WORD = re.compile(
+    r"(?:^|[;|&({\n]|\b(?:if|then|else|elif|do|while|until|exec)\b)"
+    r"\s*(?!(?:if|then|else|elif|do|while|until|exec)\b)([a-z/][a-z0-9_/-]*)\b(?!=)"
+)
+
+
+def _program(word: str) -> str:
+    """`/usr/bin/cut` and `cut` are the same program."""
+    return word.rsplit("/", 1)[-1] if word.startswith("/") else word
+
+
+def _shell_programs(text: str) -> set[str]:
+    return {_program(word) for word in COMMAND_WORD.findall(text)} - SHELL_WORDS
 
 
 def load() -> dict[str, Any]:
@@ -132,20 +146,30 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
                 if isinstance(node, ast.List) and node.elts:
                     first = node.elts[0]
                     if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                        started.add(first.value.removeprefix("/bin/"))
+                        started.add(_program(first.value))
         programs = {word for word in started if re.fullmatch(r"[a-z][a-z0-9-]*", word)}
         self.assertLessEqual(set(NOT_HOST_PROGRAMS), programs)
         self.assertEqual(programs - set(NOT_HOST_PROGRAMS) - self.commands, set())
 
     def test_every_program_of_the_step_wrapper_is_listed(self) -> None:
-        # a command word follows the start, `;`, `{` or `$(` in the shell wrapper
-        words = set(
-            re.findall(
-                r"(?:^|;|\{|\$\()\s*([a-z]+)\b(?!=)", audit_external.SCOPE_WRAPPER
-            )
-        )
-        self.assertIn("cut", words)
-        self.assertEqual(words - SHELL_WORDS - self.commands, set())
+        programs = _shell_programs(audit_external.SCOPE_WRAPPER)
+        self.assertEqual(programs, {"cat", "cut", "sed"})
+        self.assertLessEqual(programs, self.commands)
+
+    def test_the_wrapper_scan_sees_every_command_position(self) -> None:
+        cases = {
+            "x && awk y": {"x", "awk"},
+            "x || awk y": {"x", "awk"},
+            "x | tee y": {"x", "tee"},
+            "a; sha256sum x": {"a", "sha256sum"},
+            "$(dpkg-query -W)": {"dpkg-query"},
+            "if test 1; then nproc; else id; fi": {"test", "nproc", "id", "fi"},
+            "exec /usr/bin/newtool": {"newtool"},
+            "a=1; b=$(cut -d: x)": {"cut"},
+        }
+        for text, programs in cases.items():
+            with self.subTest(text):
+                self.assertEqual(_shell_programs(text), programs)
 
     def test_memory_matches_the_tool(self) -> None:
         source = (SCRIPTS / "audit_external.py").read_text(encoding="utf-8")
@@ -156,20 +180,16 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
             audit_external.WORKER_MEMORY / 2**30,
         )
 
-    def test_recorded_peaks_match_the_published_runs(self) -> None:
-        peaks: dict[bool, float] = {True: 0.0, False: 0.0}
-        for path in (REPO_ROOT / "docs" / "audits").glob("*/runs/*/results.json"):
-            for check in json.loads(path.read_text(encoding="utf-8"))["checks"]:
-                gib = (check["peak_rss_kb"] or 0) / 2**20
-                is_c10 = check["id"] == "C10"
-                peaks[is_c10] = max(peaks[is_c10], gib)
-        memory = self.doc["memory"]
-        self.assertGreater(peaks[False], 0)
+    def test_the_recorded_peak_matches_the_published_runs(self) -> None:
+        peaks = [
+            check["peak_rss_kb"] or 0
+            for path in (REPO_ROOT / "docs" / "audits").glob("*/runs/*/results.json")
+            for check in json.loads(path.read_text(encoding="utf-8"))["checks"]
+        ]
+        self.assertGreater(len(peaks), 100)
         self.assertEqual(
-            memory["largest_recorded_step_gib"], math.ceil(max(peaks.values()))
-        )
-        self.assertEqual(
-            memory["largest_recorded_other_step_gib"], math.ceil(peaks[False])
+            self.doc["memory"]["largest_recorded_step_gib"],
+            math.ceil(max(peaks) / 2**20),
         )
 
     def test_os_matches_the_pinned_build_image(self) -> None:

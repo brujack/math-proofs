@@ -37,10 +37,6 @@
       "why": "fetches pinned commits; also runs inside the sandbox"
     },
     {
-      "name": "libuv1t64",
-      "why": "the source-built Lean and kernels load libuv.so.1; a minimal install does not have it"
-    },
-    {
       "name": "make",
       "why": "the documented entry points are make targets"
     },
@@ -200,13 +196,12 @@
     "gib_per_c10_worker": 8,
     "step_cap_gib": 128,
     "largest_recorded_step_gib": 86,
-    "largest_recorded_other_step_gib": 43,
-    "why": "the recorded peaks are Beal's: C10 with 21 workers, and the largest step that JOBS cannot make smaller. C10 starts one worker per this much free memory, up to the CPU count or JOBS; the cap applies to each step however much memory the host has"
+    "why": "C10 starts one lean4lean process per module and one worker per this much free memory, up to the CPU count or JOBS. The largest recorded step is one such process, replaying one Beal module, so fewer workers do not lower it. The cap applies to each step, and in C10 to each process, however much memory the host has"
   },
   "disk": {
-    "audit_tools_gb": 39,
+    "audit_tools_gb": 12,
     "toolchains_gb": 7,
     "largest_recorded_run_gb": 18,
-    "why": "measured on 2026-12-24 for three source toolchains, two elan toolchains and one beal-385 run; make audit-prune keeps three runs of each family"
+    "why": "measured on 2026-12-24 for three source toolchains and the kernels, two elan toolchains and one beal-385 run; make audit-prune keeps three runs of each family"
   }
 }

@@ -38,7 +38,7 @@ tests/                 tests of the tooling; tests/fixtures/lean-probe/ and test
                        tests/lean_pool.py sizes every probe-suite thread pool by MemAvailable and usable CPUs (a test refuses any other sizing); tests/ci_shards.json assigns each test file to a CI shard; tests/worker_support.py holds the fixtures shared by test_worker_{pipeline,faults,service}.py
 tests/scripts/         bats tests of the shell scripts (ci_gate.bats, install_actionlint.bats, pre_push_gates.bats), run by make test-hooks
 tests/mocks/           the gh mock the bats tests put on PATH
-tests/helpers/         shared bats helpers, and gitleaks-fake (byte copy of ai-config's test double; the hook tests' scanner)
+tests/helpers/         shared bats helpers, and gitleaks-fake and git-fake (byte copies of ai-config's test doubles; the hook tests' scanner, and `git ls-remote` for a GitHub URL)
 docs/adr/              repo decisions
 docs/superpowers/      specs, plans and the Backlog
 ```
@@ -117,10 +117,10 @@ Workflows run on PRs to `master` only, and every `uses:` pins a 40-hex SHA. Ever
 `scripts/pre-push` runs two byte-identical ai-config blocks first (pinned by `tests/scripts/pre_push_gates.bats`; never edit them here):
 
 1. A push to `master` or `main` is judged by ai-config's push-content gate, fetched from GitHub.
-2. gitleaks 8.30.1 (with git 2.36 or later) scans the commits and messages being pushed, on every push that adds any, docs included, with no network call. It uses `.gitleaks.toml` from `origin/HEAD`, or the default rules (with a note) when there is none. A missing or other-version gitleaks blocks the push.
+2. gitleaks 8.30.1 (with git 2.36 or later) scans the commits and messages being pushed, on every push that adds any, docs included. It asks the remote what it holds (`git ls-remote`, plus a fetch of the default branch's commit when it is missing here) and never trusts tracking refs. It uses `.gitleaks.toml` from the remote's default branch, or the default rules (with a note) when there is none or the remote does not answer. When the remote does not answer, a new branch is refused, and an existing one is scanned from the sha being replaced. A missing or other-version gitleaks blocks the push.
 3. The push gates (ai-config ADR-0099) then run from ai-config's GitHub `master` as it is at push time. They are skipped, with no fetch, only when the push goes to `origin`, whose one fetch URL and one push URL both equal the URL being pushed to, and every ref is a deletion or a docs-only branch. A docs-only branch has `refs/remotes/origin/<branch>` equal to the sha being replaced (so a new branch never qualifies), `origin/HEAD` exists, and between its merge-base with `origin/HEAD` and the pushed tip there is no merge commit and every commit changes only inert paths. Inert goes by file name: `*.md`, `*.txt`, `*.rst` and `*.mdc` anywhere, and `renovate.json`, `.gitleaks.toml`, `.editorconfig`, `.gitignore` and `LICENSE` at the root only; `docs/x.py` does not count, nor does a listed path that is a symlink or starts with `#!`.
 
-Both fetches use the `gh` token. Offline, unauthenticated or otherwise unable to fetch, a push that needs 1 or 3 is refused; only a push that skips 3 and is not to `master` or `main` goes through offline. Rerun `make install-hooks` from the main checkout after a hook change: it copies the hook.
+The fetches of 1 and 3 use the `gh` token. Offline, unauthenticated or otherwise unable to fetch, a push that needs 1 or 3 is refused; only a push that skips 3 and is not to `master` or `main` goes through offline. Rerun `make install-hooks` from the main checkout after a hook change: it copies the hook.
 
 The hook then asks `scripts/pre_push_plan.py` which checks the pushed paths need, and runs them with the four `GIT_*` variables stripped. Every pushed sha is peeled to its commit first (an annotated tag pushes its commit's checks). Changed paths come from `git diff -z` (existing ref, `remote..local`) or `git log -z` (new branch: commits no ref of the pushed remote holds), renames split, deleted paths counted. The lakefile is read at the pushed sha; a missing one means no projects, an unreadable one fails the push. Actions run in this order:
 

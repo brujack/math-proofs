@@ -1612,12 +1612,18 @@ AGENTS_HEADER = [
 HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 
 
+def _shown_lines(path: Path) -> list[str]:
+    """The lines of `path` without HTML comments; none when the file is absent."""
+    if not path.is_file():
+        return []
+    return HTML_COMMENT_RE.sub("", path.read_text(encoding="utf-8")).splitlines()
+
+
 def _linked_files(source: Path, lines: list[str]) -> set[Path]:
-    """The files that the links a reader sees in `lines` of `source` point at."""
-    shown = HTML_COMMENT_RE.sub("", "\n".join(lines)).split("\n")
+    """The files that the links in `lines` of `source`, fenced code aside, point at."""
     targets = [
         unquote(raw).split("#")[0].split("?")[0]
-        for raw in _raw_links(shown)
+        for raw in _raw_links(lines)
         if not SCHEME_RE.match(raw)
     ]
     return {(source.parent / target).resolve() for target in targets if target}
@@ -1628,11 +1634,9 @@ def _adr_findings(root: Path) -> list[str]:
     from the ADR index, and every link in the index leads somewhere."""
     adrs = sorted((root / "docs" / "adr").glob("[0-9]" * 4 + "-*.md"))
     readme, index = root / "README.md", root / "docs" / "adr" / "README.md"
-    section = _section(
-        _lines(readme) if readme.is_file() else [], "Architectural Decisions"
-    )
+    section = _section(_shown_lines(readme), "Architectural Decisions")
     listed = _linked_files(readme, section)
-    indexed = _linked_files(index, _lines(index) if index.is_file() else [])
+    indexed = _linked_files(index, _shown_lines(index))
     findings = [
         f"README.md: ## Architectural Decisions does not link docs/adr/{adr.name}"
         for adr in adrs

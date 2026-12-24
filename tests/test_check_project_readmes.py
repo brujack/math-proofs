@@ -3420,6 +3420,15 @@ class DocsDriftTests(RepoCase):
                 )
                 self.assertEqual(len(findings), 2, findings)
 
+    def test_a_commented_out_section_does_not_count(self) -> None:
+        self.adr_links("[a](docs/adr/0001-a.md)", "[a](0001-a.md)")
+        section = (self.root / "README.md").read_text(encoding="utf-8")
+        self.write("README.md", f"<!--\n{section}-->\n")
+        self.assertEqual(
+            cpr.check_docs_drift(self.root),
+            ["README.md: ## Architectural Decisions does not link docs/adr/0001-a.md"],
+        )
+
     def test_index_link_to_no_file(self) -> None:
         self.assertEqual(
             self.adr_links(

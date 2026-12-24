@@ -89,6 +89,7 @@ make test            # lint, test-hooks, test-python, fidelity, build, then chec
 3. Run the gates and commit with `.venv/bin` first on `PATH`, for example `PATH="$PWD/.venv/bin:$PATH" make test`. `make lint-python` refuses any ruff other than the pinned 0.17.4.
 4. Install the git hooks once per checkout with `make install-hooks`.
 5. For `make test-hooks`, install bats 1.13.0 or later (CI pins 1.14.0). For `make lint-workflows`, run `scripts/install-actionlint.sh`, which installs the pinned actionlint after a checksum check. For `make fidelity`, install bubblewrap (`bwrap`): the comparison builds the project inside it. Each target skips with the remedy named when its tool is missing.
+6. For `make audit`, the machine needs what [`audits/host.json`](audits/host.json) lists: Ubuntu 26.04 on x86_64, a set of packages, the system settings the sandbox relies on, and memory and disk in the amounts it gives.
 
 The Lean version is pinned in `lean-toolchain` and Mathlib to a commit in `lakefile.toml`.
 

@@ -114,7 +114,7 @@ path_without_gitleaks() {
 }
 
 @test "pin: the push-gates block matches ai-config's bytes" {
-    [ "$(block_sha push-gates)" = "af792af1bcfd10e3df2345eab908afed915d57448ac15677651da0f76ddf9987" ]
+    [ "$(block_sha push-gates)" = "58707a4e1495381277662a3bb06cb5a0eca6a79911c7b2d580b54d03530626bb" ]
 }
 
 @test "pin: the gitleaks fake is executable and matches ai-config's bytes" {
@@ -167,6 +167,23 @@ path_without_gitleaks() {
     run_hook "$(topic "${TIP}" "${BASE}")"
     [ "${status}" -eq 1 ]
     [[ "${output}" == *"leak found in the message of commit ${TIP:0:12}"* ]]
+    [ ! -e "${ORDER_LOG}" ]
+}
+
+# Tracking refs still describe the old repository, which holds the leaked commit.
+@test "scan: a secret only the old remote held is caught after set-url with no fetch" {
+    fixture
+    commit_file scripts/x.sh '#!/bin/bash' "key $(token)"
+    local leaked="${TIP}"
+    git -C "${REPO}" push -q origin HEAD:topic
+    ORIGIN="${BATS_TEST_TMPDIR}/new.git"
+    git init -q --bare -b master "${ORIGIN}"
+    git -C "${REPO}" push -q "${ORIGIN}" "${BASE}:refs/heads/master" "${BASE}:refs/heads/topic"
+    git -C "${REPO}" remote set-url origin "${ORIGIN}"
+    commit_file scripts/y.sh '#!/bin/bash'
+    run_hook "$(topic "${TIP}" "${BASE}")"
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"leak found in the message of commit ${leaked:0:12}"* ]]
     [ ! -e "${ORDER_LOG}" ]
 }
 

@@ -1,0 +1,20 @@
+== c3build: exit 0 ==
+⚠ [1858/1859] Built FibChallenge (1.0s)
+warning: FibChallenge.lean: imports `Mathlib.Algebra.BigOperators.Group.Finset.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FibChallenge.lean: imports `Mathlib.Data.Finset.Range` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FibChallenge.lean: imports `Mathlib.Data.Nat.Fib.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FibChallenge.lean: imports `Mathlib.Data.Nat.GCD.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FibChallenge.lean:7:8: declaration uses `sorry`
+warning: FibChallenge.lean:10:8: declaration uses `sorry`
+warning: FibChallenge.lean:13:8: declaration uses `sorry`
+warning: FibChallenge.lean:16:8: declaration uses `sorry`
+warning: FibChallenge.lean:19:8: declaration uses `sorry`
+warning: FibChallenge.lean:22:8: declaration uses `sorry`
+⚠ [1859/1859] Ran FibChallenge:irArts
+warning: FibChallenge.lean: imports `Mathlib.Algebra.BigOperators.Group.Finset.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FibChallenge.lean: imports `Mathlib.Data.Finset.Range` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FibChallenge.lean: imports `Mathlib.Data.Nat.Fib.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FibChallenge.lean: imports `Mathlib.Data.Nat.GCD.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+Build completed successfully (1859 jobs).
+
+== c3export0: exit 0 ==

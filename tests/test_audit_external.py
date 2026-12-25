@@ -1619,6 +1619,7 @@ FAKE_PYTHON = """#!/bin/sh
 exit "${FAKE_PY_RC:-3}"
 """
 FAKE_LAKE = """#!/bin/sh
+printf '%s' "$FAKE_LAKE_ERR" >&2
 exit "${FAKE_LAKE_RC:-0}"
 """
 FAKE_WHICH = """#!/bin/sh
@@ -1642,6 +1643,7 @@ FAKE_VARS = (
     "FAKE_ENV_EXTRA",
     "FAKE_PY_RC",
     "FAKE_LAKE_RC",
+    "FAKE_LAKE_ERR",
     "FAKE_WHICH_RC",
 )
 FLAG_WIDTH = {"--ro-bind": 2, "--bind": 2, "--symlink": 2, "--setenv": 2, "--size": 1}
@@ -2246,7 +2248,18 @@ class S0Tests(FakeToolCase):
         self.assertIn("-I", text)
 
     def test_lake_failure_inside_fails(self) -> None:
-        self.assertEqual(self.failing(FAKE_LAKE_RC="1").status, "fail")
+        result = self.failing(FAKE_LAKE_RC="1")
+        self.assertEqual(result.status, "fail")
+        self.assertIn(
+            "lake --version failed inside the sandbox (rc 1): no stderr", result.detail
+        )
+
+    def test_lake_failure_inside_names_the_end_of_its_stderr(self) -> None:
+        err = "BEGIN" + "x" * 400 + "\nerror: could not write settings.toml\n"
+        result = self.failing(FAKE_LAKE_RC="1", FAKE_LAKE_ERR=err)
+        self.assertEqual(result.status, "fail")
+        self.assertIn("error: could not write settings.toml", result.detail)
+        self.assertNotIn("BEGIN", result.detail)
 
     def test_which_git_failing_inside_fails(self) -> None:
         result = self.failing(FAKE_WHICH_RC="1")

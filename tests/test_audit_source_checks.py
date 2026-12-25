@@ -356,6 +356,47 @@ class AttestSourcesTests(AttestCase):
         with self.assertRaises(audit_external.SetupError):
             audit_external.source_sandbox(self.ctx, ())
 
+    def test_a_nameless_first_line_is_the_program_itself(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
+        self.ldd[binary] = "\t (0x00007e04ceafa000)\n" + self.good_ldd(binary)
+        self.assertIsNone(audit_external.attest_sources(self.ctx))
+
+    def test_a_nameless_line_elsewhere_or_misshapen_is_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
+        good = self.good_ldd(binary)
+        program = "\t (0x00007e04ceafa000)\n"
+        cases = {
+            "last": good + program,
+            "second": "".join(
+                [good.splitlines(True)[0], program, *good.splitlines(True)[1:]]
+            ),
+            "twice": program + program + good,
+            "no address": "\t ()\n" + good,
+            "not hex": "\t (0xzz)\n" + good,
+            "no prefix": "\t (7e04ceafa000)\n" + good,
+            "trailing text": "\t (0x7e04) x\n" + good,
+            "arrow": "\t => (0x7e04)\n" + good,
+        }
+        for case, out in cases.items():
+            with self.subTest(case=case):
+                self.ldd[binary] = out
+                reason = audit_external.attest_sources(self.make_ctx())
+                self.assertIn(f"{binary}: unparsed ldd line", reason or "")
+
+    def test_the_line_after_the_program_is_still_checked(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
+        self.ldd[binary] = (
+            "\t (0x7e04)\n\tlibevil.so => /w/sol/libevil.so (0x1)\n" + GLIBC_LINES
+        )
+        reason = audit_external.attest_sources(self.ctx)
+        self.assertIn("loads /w/sol/libevil.so from outside the tree", reason or "")
+
+    def test_a_trace_of_the_program_alone_is_refused(self) -> None:
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
+        self.ldd[binary] = "\t (0x7e04)\n"
+        reason = audit_external.attest_sources(self.ctx)
+        self.assertIn("names no ld-linux-x86-64.so.2 interpreter", reason or "")
+
     def test_every_ldd_label_is_a_systemd_unit_label(self) -> None:
         self.assertIsNone(audit_external.attest_sources(self.ctx))
         self.assertEqual(len(self.ldd_labels), len(self.ldd_calls))

@@ -1256,7 +1256,9 @@ class _S0Run:
     def lake(self) -> None:
         proc = self.inside(["lake", "--version"])
         if proc.rc != 0:
-            detail = proc.err.strip()[-300:] or "no stderr"
+            # this text is published; a cut home path would escape the later scrub
+            err = _scrub(proc.err.strip(), _pairs_for([(Path.home(), "~")]))
+            detail = err[-300:] or "no stderr"
             self.failures.append(
                 f"lake --version failed inside the sandbox (rc {proc.rc}): {detail}"
             )

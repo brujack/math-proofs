@@ -2261,6 +2261,15 @@ class S0Tests(FakeToolCase):
         self.assertIn("error: could not write settings.toml", result.detail)
         self.assertNotIn("BEGIN", result.detail)
 
+    def test_lake_stderr_is_scrubbed_before_it_is_cut(self) -> None:
+        # the cut lands inside the home path, where a scrub after it finds nothing
+        home = str(Path.home())
+        after = "/.elan/settings.toml"
+        err = "x" + home + after + "y" * (300 - len(after) - len(home) // 2)
+        result = self.failing(FAKE_LAKE_RC="1", FAKE_LAKE_ERR=err)
+        self.assertIn(f"~{after}y", result.detail)
+        self.assertNotIn(home[-4:] + after, result.detail)
+
     def test_which_git_failing_inside_fails(self) -> None:
         result = self.failing(FAKE_WHICH_RC="1")
         self.assertEqual(result.status, "fail")

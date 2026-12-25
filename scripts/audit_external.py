@@ -1254,8 +1254,15 @@ class _S0Run:
             )
 
     def lake(self) -> None:
-        if self.inside(["lake", "--version"]).rc != 0:
-            self.failures.append("lake --version failed inside the sandbox")
+        proc = self.inside(["lake", "--version"])
+        if proc.rc != 0:
+            self.failures.append(
+                f"lake --version failed inside the sandbox (rc {proc.rc})"
+            )
+            # terminal only: S0's text is published, and elan quotes the audited
+            # lean-toolchain in its errors (N5); repr keeps control characters inert
+            tail = proc.err.strip()[-300:]
+            print(f"audit: S0: lake --version stderr: {tail!r}", file=sys.stderr)
 
     def which_git(self) -> None:
         """Lake's comparator finds `git` and each kernel with `which`, a link into
@@ -2784,6 +2791,10 @@ INTERPRETER = "ld-linux-x86-64.so.2"
 # script: bash would itself load libc from the `LD_LIBRARY_PATH` the source `lake env` sets.
 LOADER = "/lib64/ld-linux-x86-64.so.2"
 VDSO = "linux-vdso.so.1"
+# The program's own entry in a `--list` trace, which has no name. glibc prints it or not at
+# random: `mode_trace_program` in its elf/rtld.c is never initialised for `--list`. The trace
+# starts with the program, and a library always has a name, so only a first line may match.
+PROGRAM_LINE = re.compile(r"\(0x[0-9a-f]+\)")
 # Tree-relative paths of the binaries R10 checks with the loader trace, per role: the audited
 # role is C15 and C16's tree, the comparator role is C17's.
 COMPARATOR_ROLE_BINARIES = (
@@ -2907,6 +2918,8 @@ def _ldd_reason(toolchain: str, binary: str, out: str, prefix: str) -> str | Non
     if not any(posixpath.basename(line.split()[0]) == INTERPRETER for line in lines):
         what = f"{binary}: loader trace names no {INTERPRETER} interpreter"
         return _source_reason(toolchain, what)
+    if PROGRAM_LINE.fullmatch(lines[0].strip()):
+        lines = lines[1:]
     for line in lines:
         found = _ldd_line_reason(toolchain, binary, line, prefix)
         if found is not None:

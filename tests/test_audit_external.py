@@ -1619,6 +1619,7 @@ FAKE_PYTHON = """#!/bin/sh
 exit "${FAKE_PY_RC:-3}"
 """
 FAKE_LAKE = """#!/bin/sh
+printf '%s' "$FAKE_LAKE_ERR" >&2
 exit "${FAKE_LAKE_RC:-0}"
 """
 FAKE_WHICH = """#!/bin/sh
@@ -1642,6 +1643,7 @@ FAKE_VARS = (
     "FAKE_ENV_EXTRA",
     "FAKE_PY_RC",
     "FAKE_LAKE_RC",
+    "FAKE_LAKE_ERR",
     "FAKE_WHICH_RC",
 )
 FLAG_WIDTH = {"--ro-bind": 2, "--bind": 2, "--symlink": 2, "--setenv": 2, "--size": 1}
@@ -2246,7 +2248,33 @@ class S0Tests(FakeToolCase):
         self.assertIn("-I", text)
 
     def test_lake_failure_inside_fails(self) -> None:
-        self.assertEqual(self.failing(FAKE_LAKE_RC="1").status, "fail")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            result = self.failing(FAKE_LAKE_RC="1")
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            result.detail, "lake --version failed inside the sandbox (rc 1)"
+        )
+        self.assertIn("lake --version stderr: ''", err.getvalue())
+
+    def test_lake_stderr_goes_to_the_terminal_and_never_to_the_result(self) -> None:
+        # S0's text is published, and elan quotes the audited lean-toolchain in its errors
+        text = "BEGIN" + "x" * 400 + "\x1b[31m\nerror: could not write settings.toml\n"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            result = self.failing(FAKE_LAKE_RC="1", FAKE_LAKE_ERR=text)
+        shown = err.getvalue()
+        self.assertIn("error: could not write settings.toml", shown)
+        self.assertNotIn("BEGIN", shown)
+        self.assertNotIn("\x1b", shown)
+        for field in (result.detail, result.reason, result.log):
+            self.assertNotIn("settings.toml", field or "")
+
+    def test_a_passing_lake_prints_nothing(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.failing(FAKE_LAKE_ERR="warning").status, "pass")
+        self.assertEqual(err.getvalue(), "")
 
     def test_which_git_failing_inside_fails(self) -> None:
         result = self.failing(FAKE_WHICH_RC="1")

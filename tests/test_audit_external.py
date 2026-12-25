@@ -2248,27 +2248,33 @@ class S0Tests(FakeToolCase):
         self.assertIn("-I", text)
 
     def test_lake_failure_inside_fails(self) -> None:
-        result = self.failing(FAKE_LAKE_RC="1")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            result = self.failing(FAKE_LAKE_RC="1")
         self.assertEqual(result.status, "fail")
-        self.assertIn(
-            "lake --version failed inside the sandbox (rc 1): no stderr", result.detail
+        self.assertEqual(
+            result.detail, "lake --version failed inside the sandbox (rc 1)"
         )
+        self.assertIn("lake --version stderr: ''", err.getvalue())
 
-    def test_lake_failure_inside_names_the_end_of_its_stderr(self) -> None:
-        err = "BEGIN" + "x" * 400 + "\nerror: could not write settings.toml\n"
-        result = self.failing(FAKE_LAKE_RC="1", FAKE_LAKE_ERR=err)
-        self.assertEqual(result.status, "fail")
-        self.assertIn("error: could not write settings.toml", result.detail)
-        self.assertNotIn("BEGIN", result.detail)
+    def test_lake_stderr_goes_to_the_terminal_and_never_to_the_result(self) -> None:
+        # S0's text is published, and elan quotes the audited lean-toolchain in its errors
+        text = "BEGIN" + "x" * 400 + "\x1b[31m\nerror: could not write settings.toml\n"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            result = self.failing(FAKE_LAKE_RC="1", FAKE_LAKE_ERR=text)
+        shown = err.getvalue()
+        self.assertIn("error: could not write settings.toml", shown)
+        self.assertNotIn("BEGIN", shown)
+        self.assertNotIn("\x1b", shown)
+        for field in (result.detail, result.reason, result.log):
+            self.assertNotIn("settings.toml", field or "")
 
-    def test_lake_stderr_is_scrubbed_before_it_is_cut(self) -> None:
-        # the cut lands inside the home path, where a scrub after it finds nothing
-        home = str(Path.home())
-        after = "/.elan/settings.toml"
-        err = "x" + home + after + "y" * (300 - len(after) - len(home) // 2)
-        result = self.failing(FAKE_LAKE_RC="1", FAKE_LAKE_ERR=err)
-        self.assertIn(f"~{after}y", result.detail)
-        self.assertNotIn(home[-4:] + after, result.detail)
+    def test_a_passing_lake_prints_nothing(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.failing(FAKE_LAKE_ERR="warning").status, "pass")
+        self.assertEqual(err.getvalue(), "")
 
     def test_which_git_failing_inside_fails(self) -> None:
         result = self.failing(FAKE_WHICH_RC="1")

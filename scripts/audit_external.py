@@ -1256,12 +1256,13 @@ class _S0Run:
     def lake(self) -> None:
         proc = self.inside(["lake", "--version"])
         if proc.rc != 0:
-            # this text is published; a cut home path would escape the later scrub
-            err = _scrub(proc.err.strip(), _pairs_for([(Path.home(), "~")]))
-            detail = err[-300:] or "no stderr"
             self.failures.append(
-                f"lake --version failed inside the sandbox (rc {proc.rc}): {detail}"
+                f"lake --version failed inside the sandbox (rc {proc.rc})"
             )
+            # terminal only: S0's text is published, and elan quotes the audited
+            # lean-toolchain in its errors (N5); repr keeps control characters inert
+            tail = proc.err.strip()[-300:]
+            print(f"audit: S0: lake --version stderr: {tail!r}", file=sys.stderr)
 
     def which_git(self) -> None:
         """Lake's comparator finds `git` and each kernel with `which`, a link into

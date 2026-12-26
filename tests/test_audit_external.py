@@ -2112,6 +2112,13 @@ class RunMeasuredTests(FakeToolCase):
         self.assertTrue(proc.timed_out)
         self.assertIsNone(proc.peak_rss_kb)
 
+    def test_a_timeout_records_the_late_figures(self) -> None:
+        with mock.patch.object(
+            audit_external, "_scope_stats", return_value="peak=2048\noom=1\n"
+        ):
+            proc = self.timed_out_beside(os.getpid())
+        self.assertEqual((proc.peak_rss_kb, proc.oom_killed), (2, True))
+
     def test_label_must_be_a_plain_word(self) -> None:
         with self.assertRaises(ValueError):
             audit_external.run_measured(["true"], label="a b", timeout=5)
@@ -2176,6 +2183,19 @@ class RealScopeTests(unittest.TestCase):
             ["printf", "%s\\n", *words], label="T3", timeout=60, memory_max=256 << 20
         )
         self.assertEqual(proc.out.splitlines(), words)
+
+    def test_a_passed_descriptor_reaches_the_step(self) -> None:
+        with tempfile.TemporaryFile() as passed:
+            passed.write(b"through the scope\n")
+            passed.seek(0)
+            proc = audit_external.run_measured(
+                ["cat", f"/dev/fd/{passed.fileno()}"],
+                label="T3",
+                timeout=60,
+                pass_fds=(passed.fileno(),),
+                memory_max=256 << 20,
+            )
+        self.assertEqual((proc.rc, proc.out), (0, "through the scope\n"), proc.err)
 
     def assert_killed_for_memory(self, argv: list[str]) -> Any:
         proc = audit_external.run_measured(
@@ -2561,6 +2581,40 @@ class S0Tests(FakeToolCase):
                 self.subTest(peak=peak),
                 mock.patch.object(audit_external, "run_measured", return_value=bad),
                 self.assertRaises(audit_external.ProbeError),
+            ):
+                probes.scope_mechanism()
+
+    def test_a_probe_that_ran_out_is_no_outcome(self) -> None:
+        # exit 137 from the docker.sock probe would read as "not present"
+        rows = {
+            r"ran out of resources: timed out": {"timed_out": True, "signal": 9},
+            r"ran out of resources: out of memory": {"oom_killed": True},
+            r"killed \(signal 9\)": {"signal": 9},
+        }
+        for reason, fields in rows.items():
+            probes = audit_external._S0Run(self.ctx)
+            proc = audit_external.Proc(137, "", "", 8192, False, None)
+            proc = dataclasses.replace(proc, **fields)
+            with (
+                self.subTest(reason),
+                mock.patch.object(audit_external, "run_sandboxed", return_value=proc),
+            ):
+                with self.assertRaisesRegex(audit_external.ProbeError, reason):
+                    probes.docker_socket()
+                self.assertEqual((probes.failures, probes.rss), ([], [8192]))
+
+    def test_a_scope_allocation_that_ran_out_is_no_positive_control(self) -> None:
+        probes = audit_external._S0Run(self.context(sandbox=self.sandbox(scope=True)))
+        for reason, fields in (
+            ("timed out", {"timed_out": True}),
+            ("out of memory", {"oom_killed": True}),
+        ):
+            proc = audit_external.Proc(0, "", "", 8192, False, None)
+            proc = dataclasses.replace(proc, **fields)
+            with (
+                self.subTest(reason),
+                mock.patch.object(audit_external, "run_measured", return_value=proc),
+                self.assertRaisesRegex(audit_external.ProbeError, reason),
             ):
                 probes.scope_mechanism()
 
@@ -3912,6 +3966,46 @@ class BuildToolTests(WorkspaceCase):
         with self.assertRaisesRegex(audit_external.SetupError, "build"):
             audit_external.build_tool(self.ctx(), self.EXPORT)
         self.assertFalse((tdir / ".built").exists())
+
+    def attempt_build(self, **spoil: Any) -> tuple[bool, Any, Path]:
+        """One `_attempt` of a build whose sandboxed step ends as `spoil` says."""
+        shutil.rmtree(self.cache, ignore_errors=True)
+        tdir = self.prepare(self.EXPORT)
+        real = audit_external.run_sandboxed
+
+        def spoiled(cmd: list[str], **kw: Any) -> Any:
+            return dataclasses.replace(real(cmd, **kw), **spoil)
+
+        def step(ctx: Any) -> None:
+            audit_external.build_tool(ctx, self.EXPORT)
+
+        ctx = self.ctx()
+        with mock.patch.object(audit_external, "run_sandboxed", spoiled):
+            ok = audit_external._attempt(ctx, "setup", step)
+        return ok, ctx.results[-1] if ctx.results else None, tdir
+
+    def test_a_build_out_of_resources_is_an_error_and_leaves_no_stamp(self) -> None:
+        rows: list[tuple[str, str, dict[str, Any]]] = [
+            ("timeout", "timed out", {"rc": -9, "timed_out": True, "signal": 9}),
+            ("exit 137", "out of memory", {"rc": 137, "signal": 9, "oom_killed": True}),
+            ("exit 0", "out of memory", {"rc": 0, "oom_killed": True}),
+        ]
+        for label, why, spoil in rows:
+            with self.subTest(label):
+                ok, result, tdir = self.attempt_build(**spoil, peak_rss_kb=3 << 20)
+                self.assertFalse(ok)
+                self.assertEqual(result.status, "error")
+                self.assertIn(
+                    f"{self.EXPORT}: build ran out of resources: {why}, peak 3.0 GiB",
+                    result.reason,
+                )
+                self.assertFalse((tdir / ".built").exists())
+
+    def test_an_unknown_peak_is_left_out_of_the_reason(self) -> None:
+        _, result, _ = self.attempt_build(rc=137, signal=9)
+        self.assertEqual(result.status, "error")
+        self.assertIn(f"{self.EXPORT}: build killed (signal 9): ", result.reason)
+        self.assertNotIn("GiB", result.reason)
 
     def test_a_build_that_makes_no_binary_is_a_setup_error(self) -> None:
         tdir = self.prepare(self.EXPORT)

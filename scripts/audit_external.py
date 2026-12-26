@@ -1305,13 +1305,14 @@ class _S0Run:
             raise ProbeError(f"sandbox did not start for {cmd[0]}: {detail}")
         if proc.rc in NOT_RUNNABLE:
             raise ProbeError(f"probe binary missing inside the sandbox: {cmd[0]}")
-        if proc.peak_rss_kb is not None:
-            self.rss.append(proc.peak_rss_kb)
         return proc
 
     def _finish(self, cmd: list[str], proc: Proc) -> Proc:
-        if proc.timed_out:
-            raise ProbeError(f"{cmd[0]} timed out")
+        if proc.peak_rss_kb is not None:
+            self.rss.append(proc.peak_rss_kb)
+        # a killed probe's exit code is no outcome: 137 reads as "not there"
+        if proc.timed_out or proc.oom_killed or proc.signal is not None:
+            raise ProbeError(f"{cmd[0]}: {_not_run_reason(proc)}")
         self.log.append(f"{shlex.join(cmd)} -> rc {proc.rc}")
         return proc
 
@@ -1321,6 +1322,9 @@ class _S0Run:
             return
         cmd = ["python3", "-c", SCOPE_ALLOCATION]
         proc = run_measured(cmd, label="S0", timeout=self.ctx.probe_timeout)
+        why = _not_run_reason(proc)
+        if why is not None:
+            raise ProbeError(f"the scope's allocation: {why}")
         if not proc.peak_rss_kb:
             raise MeasurementError(
                 "the scope's memory.peak did not register an allocation"
@@ -1906,9 +1910,15 @@ def _build_in_sandbox(ctx: Ctx, tool_dir: Path, name: str) -> None:
         timeout=BUILD_TIMEOUT,
         label=f"build{name}",
     )
-    if not proc.started or proc.timed_out or proc.rc != 0:
-        why = "timed out" if proc.timed_out else f"exited {proc.rc}"
-        raise SetupError(f"{name}: build {why}: {proc.err.strip()[-300:]}")
+    tail = proc.err.strip()[-300:]
+    why = _not_run_reason(proc)
+    if why is not None:
+        # a setup step records no peak of its own, so the reason carries it
+        if proc.peak_rss_kb is not None:
+            why = f"{why}, peak {proc.peak_rss_kb / 2**20:.1f} GiB"
+        raise ToolError(f"{name}: build {why}: {tail}")
+    if proc.rc != 0:
+        raise SetupError(f"{name}: build exited {proc.rc}: {tail}")
 
 
 def build_tool(ctx: Ctx, name: str) -> Path:

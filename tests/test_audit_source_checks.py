@@ -654,8 +654,8 @@ class AttestSourcesTests(AttestCase):
 
     def test_an_ldd_that_did_not_run_is_an_error_reason(self) -> None:
         cases = {
-            "timed out": {"timed_out": True},
-            "killed (signal None, out of memory True)": {"oom_killed": True},
+            "ran out of resources: timed out": {"timed_out": True},
+            "ran out of resources: out of memory": {"oom_killed": True},
             "the sandbox did not start": {"started": False},
             "the command could not run (exit 127)": {"rc": 127},
         }

@@ -942,13 +942,18 @@ def modulePartPaths (module : Name) : IO (Array System.FilePath) := do
   return #[olean] ++ parts.map olean.addExtension
 
 /-- The most constants any part holds. A module-system file must have all three parts and
-any other file only the first; another mix is no judgment. -/
+any other file only the first; another mix is no judgment. The parts are counted before
+they are loaded together: a later part points into the earlier ones, so it must never be
+loaded without them. Only the first part can be read alone, and it says which kind the
+file is. -/
 unsafe def constantsHeld (module : Name) : ExceptT Fail IO Nat := do
   initSearchPath (← findSysroot)
-  let parts ← readModuleDataParts (← modulePartPaths module)
-  let whole := if parts.any (·.1.isModule) then 3 else 1
-  unless parts.size == whole do
-    throw (.noJudgment s!"{parts.size} compiled parts, expected {whole}")
+  let paths ← modulePartPaths module
+  let (base, _) ← readModuleData (← findOLean module)
+  let whole := if base.isModule then 3 else 1
+  unless paths.size == whole do
+    throw (.noJudgment s!"{paths.size} compiled parts, expected {whole}")
+  let parts ← readModuleDataParts paths
   return parts.foldl (init := 0) fun most (data, _) =>
     max most (max data.constNames.size data.constants.size)
 

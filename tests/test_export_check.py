@@ -2010,6 +2010,13 @@ class EmptyTests(CheckerCase):
                         self.without_part(module, part),
                     )
 
+    def test_the_parts_are_counted_before_they_are_loaded(self) -> None:
+        out = self.without_part("Hidden", "Hidden.olean.server")
+        (out / "Hidden.olean.private").write_bytes(b"junk")
+        self.assert_unjudged(
+            ["empty", "Hidden"], "no judgment: 2 compiled parts, expected 3", out
+        )
+
     def test_a_missing_module(self) -> None:
         self.assert_unjudged(["empty", "Absent"], "no judgment: ", self.work)
 

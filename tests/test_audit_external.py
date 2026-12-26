@@ -8107,6 +8107,24 @@ class C10EmptyModuleTests(C10EmptyCase):
                 self.assertEqual(missing, ["Beal.C"])
                 self.assertEqual(self.empty_runs(), [])
 
+    def test_a_listed_module_that_checks_a_second_proof_is_not_asked(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, expected_dupproofs=("Beal.C: x",))
+        out = f"replaying Beal.C\n{PROOF}x\nchecked 0 declarations\n"
+        self.modules["Beal.C"] = self.fake_proc(0, out)
+        result = self.c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertEqual(result.c10["dupproofs"]["observed"], ["Beal.C: x"])
+        self.assertEqual(result.c10["empty_modules"]["missing"], ["Beal.C"])
+        self.assertEqual(self.empty_runs(), [])
+
+    def test_only_the_listed_one_of_two_empty_modules_is_asked(self) -> None:
+        out = "replaying Beal.A\nchecked 0 declarations\n"
+        self.modules["Beal.A"] = self.fake_proc(0, out)
+        result = self.c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn("Beal.A: checked 0 declarations", result.reason)
+        self.assertEqual(self.empty_runs(), ["Beal.C"])
+
     def test_a_listed_module_whose_run_was_killed_or_failed_is_not_asked(
         self,
     ) -> None:
@@ -10993,6 +11011,16 @@ class C10PublicRecordTests(RecordCase):
                 self.c10["counts"] = counts
                 self.refuse("dupskips count", dupskips=one)
 
+    def test_the_recorded_lists_are_sorted_after_the_scrub(self) -> None:
+        names = ["a.x", HOSTNAME]  # sorted as written; `<host>` sorts first
+        lists = {"observed": [], "missing": [], "extra": list(names)}
+        self.failing(not_passed=list(names), dupproofs=lists)
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        kept = self.recorded_check("C10")["c10"]
+        self.assertEqual(kept["not_passed"], ["<host>", "a.x"])
+        self.assertEqual(kept["dupproofs"]["extra"], ["<host>", "a.x"])
+
     def test_listed_entries_are_stored_word_for_word(self) -> None:
         name = f"A.{HOSTNAME}"
         self.attest_lists(
@@ -11066,23 +11094,25 @@ class C10PublicRecordTests(RecordCase):
                 self.refuse("not_passed", not_passed=bad)
 
     def test_a_malformed_list_entry_is_refused(self) -> None:
-        for bad in (
-            None,
-            {"observed": [], "missing": []},
-            {"observed": [], "missing": [], "extra": [2]},
-            {"observed": ["b", "a"], "missing": [], "extra": []},
-        ):
-            with self.subTest(bad=bad):
-                self.refuse("empty_modules", empty_modules=bad)
+        for key in audit_external.C10_LISTS:
+            for bad in (
+                None,
+                {"observed": [], "missing": []},
+                {"observed": [], "missing": [], "extra": [2]},
+                {"observed": ["b", "a"], "missing": [], "extra": []},
+            ):
+                with self.subTest(key=key, bad=bad):
+                    self.refuse(key, **{key: bad})
 
     def test_a_passing_c10_with_an_unpassed_module_is_refused(self) -> None:
         self.refuse("passed but", not_passed=["A.B"])
 
     def test_a_passing_c10_with_a_missing_or_extra_entry_is_refused(self) -> None:
-        for kind in ("missing", "extra"):
-            with self.subTest(kind=kind):
-                lists = {"observed": [], "missing": [], "extra": [], kind: ["x"]}
-                self.refuse("passed but", dupskips=lists)
+        for key in audit_external.C10_LISTS:
+            for kind in ("missing", "extra"):
+                with self.subTest(key=key, kind=kind):
+                    lists = {"observed": [], "missing": [], "extra": [], kind: ["x"]}
+                    self.refuse(f"passed but {key}", **{key: lists})
 
     def never_started(self) -> None:
         """C10's entry as `_not_run` writes it when a prerequisite did not pass."""
@@ -11125,7 +11155,8 @@ class C10PublicRecordTests(RecordCase):
             del item["c10"]
         rc, err = self.record()
         self.assertEqual(rc, 0, err)
-        self.assertNotIn("c10", self.recorded_check("C10"))
+        for check in self.recorded_doc()["checks"]:
+            self.assertNotIn("c10", check, check["id"])
 
 
 class RecordRefusalTests(RecordCase):

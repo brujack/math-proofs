@@ -38,7 +38,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -75,7 +75,13 @@ TOP_REQUIRED = (
     "sanity",
     "sanity_theorems",
 )
-TOP_OPTIONAL = ("expected_dupskips", "statement_sources", "manifest")
+TOP_OPTIONAL = (
+    "expected_dupskips",
+    "statement_sources",
+    "manifest",
+    "library_options",
+    "time_limits",
+)
 MANIFEST_NAME = "lake-manifest.json"
 TOP_PARTIAL = (
     "family",
@@ -156,6 +162,10 @@ class AuditConfig:
     expected_dupskips: tuple[str, ...] | None = None
     statement_sources: tuple[audit_sources.StatementSource, ...] = ()
     manifest: str | None = None
+    library_options: tuple[
+        tuple[str, tuple[tuple[str, bool | int | str], ...]], ...
+    ] = ()
+    time_limits: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -398,7 +408,7 @@ def _check_pristine_paths(comparators: tuple[Comparator, ...], file: str) -> Non
             )
 
 
-def _option_value(key: str, value: Any, where: str) -> bool | int | str:
+def _option_value(field: str, key: str, value: Any, where: str) -> bool | int | str:
     if isinstance(value, bool):
         return value
     if isinstance(value, int) and 0 <= value < INT_LIMIT:
@@ -406,7 +416,29 @@ def _option_value(key: str, value: Any, where: str) -> bool | int | str:
     if isinstance(value, str) and OPTION_STRING.fullmatch(value):
         return value
     raise ConfigError(
-        f"{where}: lean_options value for {key} is not a bool, a 63-bit int or a plain string"
+        f"{where}: {field} value for {key} is not a bool, a 63-bit int or a plain string"
+    )
+
+
+def _refuse_nested(keys: Iterable[str], field: str, where: str) -> None:
+    """No dotted key is under another."""
+    for key in keys:
+        under = sorted(other for other in keys if other.startswith(f"{key}."))
+        if under:
+            raise ConfigError(f"{where}: {field} key {under[0]} is under the key {key}")
+
+
+def _options(
+    options: Any, field: str, where: str
+) -> tuple[tuple[str, bool | int | str], ...]:
+    if not isinstance(options, dict):
+        raise ConfigError(f"{where}: {field} must be an object")
+    for key in options:
+        if not DOTTED.fullmatch(key):
+            raise ConfigError(f"{where}: {field} key {key!r} is not an option name")
+    _refuse_nested(options, field, where)  # TOML cannot hold both
+    return tuple(
+        sorted((k, _option_value(field, k, v, where)) for k, v in options.items())
     )
 
 
@@ -415,15 +447,62 @@ def _load_options(
 ) -> tuple[tuple[str, bool | int | str], ...] | None:
     if "lean_options" not in raw:
         return None
-    options = raw["lean_options"]
-    if not isinstance(options, dict):
-        raise ConfigError(f"{where}: lean_options must be an object")
-    for key in options:
+    return _options(raw["lean_options"], "lean_options", where)
+
+
+def _check_library_keys(keys: Iterable[str], where: str) -> None:
+    """Module names, none under another: Lake gives a module one library's options."""
+    for key in keys:
         if not DOTTED.fullmatch(key):
             raise ConfigError(
-                f"{where}: lean_options key {key!r} is not an option name"
+                f"{where}: library_options key {key!r} is not a module name"
             )
-    return tuple(sorted((k, _option_value(k, v, where)) for k, v in options.items()))
+    _refuse_nested(keys, "library_options", where)
+
+
+def _load_library_options(
+    raw: dict[str, Any], where: str
+) -> tuple[tuple[str, tuple[tuple[str, bool | int | str], ...]], ...]:
+    libraries = raw.get("library_options", {})
+    if not isinstance(libraries, dict):
+        raise ConfigError(f"{where}: library_options must be an object")
+    _check_library_keys(libraries, where)
+    loaded = []
+    for module in sorted(libraries):
+        field = f"library_options[{module}]"
+        options = _options(libraries[module], field, where)
+        if not options:
+            raise ConfigError(f"{where}: {field} must not be empty")
+        loaded.append((module, options))
+    return tuple(loaded)
+
+
+def _check_limit_key(key: str, prefix: str, where: str) -> None:
+    """A check that reads its deadline, or a module name."""
+    if key in UNTIMED_CHECKS:
+        raise ConfigError(
+            f"{where}: time_limits key {key}: the check has no time limit"
+        )
+    under = key == prefix or key.startswith(f"{prefix}.")
+    if key not in CHECKS and not (under and DOTTED.fullmatch(key)):
+        raise ConfigError(
+            f"{where}: time_limits key {key!r} is not a check id or a module"
+        )
+
+
+def _load_time_limits(
+    raw: dict[str, Any], prefix: str, where: str
+) -> tuple[tuple[str, int], ...]:
+    limits = raw.get("time_limits", {})
+    if not isinstance(limits, dict):
+        raise ConfigError(f"{where}: time_limits must be an object")
+    for key, seconds in limits.items():
+        _check_limit_key(key, prefix, where)
+        if type(seconds) is not int or not 0 < seconds < INT_LIMIT:
+            raise ConfigError(
+                f"{where}: time_limits value for {key} is not a positive integer"
+            )
+    return tuple(sorted(limits.items()))
 
 
 def _load_dupskips(raw: dict[str, Any], where: str) -> tuple[str, ...] | None:
@@ -481,6 +560,8 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
         expected_dupskips=_load_dupskips(raw, where),
         manifest=_manifest_path(raw, where),
+        library_options=_load_library_options(raw, where),
+        time_limits=_load_time_limits(raw, prefix, where),
         statement_sources=audit_sources.load_sources(
             raw.get("statement_sources"),
             [c["name"] for c in raw["comparators"]],
@@ -583,6 +664,7 @@ def load_tools(path: Path, toolchain: str) -> ToolPins:
 TOKEN = re.compile(r"(?:(?!--|/-)\S)+")
 MODIFIER_ORDERS = ((), ("public",), ("meta",), ("public", "meta"))
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
+MAX_MANIFEST_BYTES = 64 << 20  # manifest.txt only: the BSD build's is 30 MB
 DOC_COMMENT_STARTS = ("/--", "/-!")
 
 
@@ -719,7 +801,7 @@ def _lstat_dir(path: Path, rel: str) -> None:
         raise SetupError(f"{rel} is a symlink")
 
 
-def _read_fd(path: Path, rel: str) -> bytes:
+def _read_fd(path: Path, rel: str, limit: int = MAX_SOURCE_BYTES) -> bytes:
     """Open without following a symlink or blocking, fstat the fd, then read it."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -731,22 +813,22 @@ def _read_fd(path: Path, rel: str) -> bytes:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise SetupError(f"{rel} is not a regular file")
-        if info.st_size > MAX_SOURCE_BYTES:
-            raise SetupError(f"{rel} is larger than 16 MiB")
+        if info.st_size > limit:
+            raise SetupError(f"{rel} is larger than {limit >> 20} MiB")
         with os.fdopen(fd, "rb", closefd=False) as handle:
             return handle.read()
     finally:
         os.close(fd)
 
 
-def _read_bytes(root: Path, names: list[str]) -> bytes:
+def _read_bytes(root: Path, names: list[str], limit: int = MAX_SOURCE_BYTES) -> bytes:
     """Read a file below root, refusing symlinks, non-regular files and oversize files."""
     rel = "/".join(names)
     current = root
     for part in names[:-1]:
         current = current / part
         _lstat_dir(current, rel)
-    return _read_fd(current / names[-1], rel)
+    return _read_fd(current / names[-1], rel, limit)
 
 
 def _read_source(src_root: Path, parts: list[str]) -> str:
@@ -836,7 +918,9 @@ class ProbeError(Exception):
 
 
 class MeasurementError(ProbeError):
-    """The host cgroup measurement (R19) could not be taken."""
+    """A step's memory could not be bounded or measured: the host cgroup measurement
+    (R19) could not be taken, too little memory is available to start a step, or
+    /proc/meminfo cannot be read."""
 
 
 @dataclass(frozen=True)
@@ -861,6 +945,8 @@ class Sandbox:
     bind_run: bool = True
     # further environment variables, after the fixed ones
     env: tuple[tuple[str, str], ...] = ()
+    # the scope's MemoryMax; None: what is available when the step starts, less the reserve
+    memory_max: int | None = None
 
 
 def _tree_binds(sb: Sandbox) -> list[str]:
@@ -971,11 +1057,25 @@ def _kill_group(child: subprocess.Popen[bytes]) -> None:
             os.killpg(child.pid, signal.SIGKILL)
 
 
-def _wait(child: subprocess.Popen[bytes], timeout: float) -> bool:
+@dataclass(frozen=True)
+class Attach:
+    """What a caller of `run` ties to the child besides its command."""
+
+    pass_fds: tuple[int, ...] = ()
+    # called with the child's pid when it timed out, before its group is killed
+    before_kill: Callable[[int], None] | None = None
+
+
+NO_ATTACH = Attach()
+
+
+def _wait(child: subprocess.Popen[bytes], timeout: float, attach: Attach) -> bool:
     """True when the child had to be killed for running past the timeout."""
     try:
         child.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        if attach.before_kill is not None:
+            attach.before_kill(child.pid)
         _kill_group(child)
         return True
     return False
@@ -994,8 +1094,8 @@ def run(
     *,
     timeout: float,
     cwd: Path | None = None,
-    pass_fds: tuple[int, ...] = (),
     env: dict[str, str] | None = None,
+    attach: Attach = NO_ATTACH,
 ) -> Proc:
     """Run argv in its own session; output goes to files and is bounded on read.
 
@@ -1013,12 +1113,12 @@ def run(
                 stdout=out_file,
                 stderr=err_file,
                 start_new_session=True,
-                pass_fds=pass_fds,
+                pass_fds=attach.pass_fds,
             )
             LIVE_GROUPS.add(child.pid)
         try:
             _limit_file_size(child.pid)
-            timed_out = _wait(child, timeout)
+            timed_out = _wait(child, timeout, attach)
         except BaseException:
             _kill_group(child)
             raise
@@ -1049,19 +1149,88 @@ def _parse_stats(text: str) -> tuple[int, bool]:
     return peak // 1024, oom > 0
 
 
+def _scope_stats(pid: int, unit: str) -> str:
+    """The scope wrapper's two lines, read from outside while the scope still exists;
+    empty when `pid` is not in the scope of `unit`."""
+    # `systemd-run --scope` replaces itself with the command, so its pid names the scope
+    line = Path(f"/proc/{pid}/cgroup").read_text(encoding="ascii").strip()
+    rel = line.rpartition(":")[2]
+    if rel.rpartition("/")[2] != f"{unit}.scope":
+        return ""
+    root = Path("/sys/fs/cgroup") / rel.lstrip("/")
+    events = (root / "memory.events").read_text(encoding="ascii")
+    counts = dict(x.split() for x in events.splitlines())
+    peak = (root / "memory.peak").read_text(encoding="ascii").strip()
+    return f"peak={peak}\noom={counts['oom_kill']}\n"
+
+
+MEMINFO = Path("/proc/meminfo")
+STEP_RESERVE = 8 << 30  # left to the rest of the machine
+STEP_MINIMUM = 1 << 30
+
+
+def mem_available_bytes(path: Path = MEMINFO) -> int:
+    """MemAvailable in bytes; unreadable memory is no judgment (ToolError)."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ToolError(f"{path} cannot be read: {exc}") from exc
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        fields = rest.split()
+        if key == "MemAvailable" and len(fields) == 2 and fields[0].isdecimal():
+            return int(fields[0]) * 1024
+    raise ToolError(f"{path} has no MemAvailable")
+
+
+def _mem_available() -> int:
+    return mem_available_bytes()
+
+
+def step_memory_max(available: int) -> int:
+    """A step's MemoryMax (R1): what is available now, less the reserve."""
+    limit = available - STEP_RESERVE
+    if limit < STEP_MINIMUM:
+        raise MeasurementError(
+            f"ran out of resources: {available >> 20} MiB available, "
+            f"a step needs {(STEP_RESERVE + STEP_MINIMUM) >> 20} MiB"
+        )
+    return limit
+
+
+def _step_limit() -> int:
+    """step_memory_max of the memory available now."""
+    try:
+        available = _mem_available()
+    except ToolError as exc:
+        raise MeasurementError(str(exc)) from exc
+    return step_memory_max(available)
+
+
+def _signal_from_status(proc: Proc) -> None:
+    """A status of 128 + n is how a shell between us and a step reports signal n."""
+    if proc.signal is None and proc.rc in SIGNAL_EXIT_RANGE:
+        proc.signal = proc.rc - 128
+
+
 def run_measured(
     argv: list[str],
     *,
-    scope: bool,
-    label: str,
+    label: str | None,
     timeout: float,
     pass_fds: tuple[int, ...] = (),
+    memory_max: int | None = None,
 ) -> Proc:
-    """Run argv; with `scope`, inside its own user scope, and read its cgroup peak (R19)."""
-    if not scope:
-        return run(argv, timeout=timeout, pass_fds=pass_fds)
+    """Run argv; with a `label`, inside its own user scope with no swap (R1), and read
+    its cgroup peak (R19). `memory_max` defaults to what the machine can spare.
+
+    A step that timed out keeps a peak of None when its scope could not be read."""
+    if label is None:
+        return run(argv, timeout=timeout, attach=Attach(pass_fds))
     if not UNIT_LABEL.fullmatch(label):
         raise ValueError(f"unit label must be alphanumeric: {label!r}")
+    if memory_max is None:
+        memory_max = _step_limit()
     unit = f"math-proofs-audit-{label}-{os.getpid()}-{next(UNIT_COUNTER)}"
     fd, stats = tempfile.mkstemp(prefix="audit-cgroup-")
     os.close(fd)
@@ -1070,21 +1239,40 @@ def run_measured(
         "--user",
         "--scope",
         "--quiet",
+        # a step's arguments reach it as written, `$HOME` included
+        "--expand-environment=no",
         "-p",
         "MemoryAccounting=yes",
         "-p",
-        "MemoryMax=128G",
+        "OOMPolicy=continue",
+        "-p",
+        # asks oomd to leave the step out; `pressure_killer` says why that is not enough
+        "ManagedOOMPreference=omit",
+        "-p",
+        "MemorySwapMax=0",
+        "-p",
+        f"MemoryMax={memory_max}",
     ]
     scoped += [f"--unit={unit}", "/bin/sh", "-c", SCOPE_WRAPPER, "sh", stats, *argv]
+    late: list[str] = []  # the figures of a timed-out step, read before the kill
+
+    def read_before_kill(pid: int) -> None:
+        # an unreadable figure leaves the peak unknown and never hides the timeout
+        with contextlib.suppress(OSError, KeyError, ValueError):
+            late.append(_scope_stats(pid, unit))
+
     try:
         try:
-            proc = run(scoped, timeout=timeout, pass_fds=pass_fds)
+            attach = Attach(pass_fds, read_before_kill)
+            proc = run(scoped, timeout=timeout, attach=attach)
         except FileNotFoundError as exc:
             raise MeasurementError("systemd-run is missing") from exc
         text = Path(stats).read_text(encoding="utf-8", errors="replace")
     finally:
         Path(stats).unlink(missing_ok=True)
     if proc.timed_out:
+        with contextlib.suppress(MeasurementError):  # nothing was read
+            proc.peak_rss_kb, proc.oom_killed = _parse_stats("".join(late))
         return proc
     try:
         proc.peak_rss_kb, proc.oom_killed = _parse_stats(text)
@@ -1092,6 +1280,7 @@ def run_measured(
         raise MeasurementError(
             f"systemd-run scope failed: {proc.err.strip()[:300]}"
         ) from exc
+    _signal_from_status(proc)  # the scope's own shell reports it as a status
     return proc
 
 
@@ -1121,14 +1310,18 @@ def run_sandboxed(
         fd = args_file.fileno()
         argv = ["nice", "-n", "10", "bwrap", "--args", str(fd), "--", *launch.cmd]
         proc = run_measured(
-            argv, scope=launch.scope, label=label, timeout=timeout, pass_fds=(fd,)
+            argv,
+            label=label if launch.scope else None,
+            timeout=timeout,
+            pass_fds=(fd,),
+            memory_max=sandbox.memory_max,
         )
     ready = READY_LINE + "\n"
     proc.started = proc.out.startswith(ready)
     if proc.started:
         proc.out = proc.out[len(ready) :]
-        if proc.signal is None and proc.rc in SIGNAL_EXIT_RANGE:
-            proc.signal = proc.rc - 128
+        if not launch.scope:  # a scoped step is mapped by `run_measured`
+            _signal_from_status(proc)
     return proc
 
 
@@ -1209,13 +1402,14 @@ class _S0Run:
             raise ProbeError(f"sandbox did not start for {cmd[0]}: {detail}")
         if proc.rc in NOT_RUNNABLE:
             raise ProbeError(f"probe binary missing inside the sandbox: {cmd[0]}")
-        if proc.peak_rss_kb is not None:
-            self.rss.append(proc.peak_rss_kb)
         return proc
 
     def _finish(self, cmd: list[str], proc: Proc) -> Proc:
-        if proc.timed_out:
-            raise ProbeError(f"{cmd[0]} timed out")
+        if proc.peak_rss_kb is not None:
+            self.rss.append(proc.peak_rss_kb)
+        # a killed probe's exit code is no outcome: 137 reads as "not there"
+        if proc.timed_out or proc.oom_killed or proc.signal is not None:
+            raise ProbeError(f"{cmd[0]}: {_not_run_reason(proc)}")
         self.log.append(f"{shlex.join(cmd)} -> rc {proc.rc}")
         return proc
 
@@ -1224,7 +1418,12 @@ class _S0Run:
         if not self.ctx.sandbox.scope:
             return
         cmd = ["python3", "-c", SCOPE_ALLOCATION]
-        proc = run_measured(cmd, scope=True, label="S0", timeout=self.ctx.probe_timeout)
+        proc = run_measured(cmd, label="S0", timeout=self.ctx.probe_timeout)
+        if proc.peak_rss_kb is not None:
+            self.rss.append(proc.peak_rss_kb)
+        why = _not_run_reason(proc)
+        if why is not None:
+            raise ProbeError(f"the scope's allocation: {why}")
         if not proc.peak_rss_kb:
             raise MeasurementError(
                 "the scope's memory.peak did not register an allocation"
@@ -1456,17 +1655,24 @@ def _toolchain(cfg: AuditConfig) -> str:
     return cfg.toolchain
 
 
+def _option_line(name: str, value: bool | int | str) -> str:
+    """One `leanOptions` entry. Lake reads a quoted dotted key as one name part, so a
+    dotted name is written bare: `DOTTED` allows only characters a bare key may hold."""
+    key = name if "." in name else _toml_value(name)
+    return f"{key} = {_toml_value(value)}"
+
+
 def _lakefile_text(
     cfg: AuditConfig,
     name: str,
     lib: str,
     *,
-    glob: str | None = None,
+    globs: Sequence[str] | None = None,
     roots: Sequence[str] | None = None,
 ) -> str:
     """Our own lakefile.toml: one mathlib require, the config's leanOptions, one library.
 
-    The library is selected by `glob` (a submodule glob) or by explicit `roots`.
+    The library is selected by `globs` or by explicit `roots`.
     """
     if cfg.mathlib_rev is None:
         raise SetupError("audit.json has no mathlib_rev")
@@ -1474,15 +1680,15 @@ def _lakefile_text(
     lines = [f"name = {q(name)}", f"defaultTargets = {q([lib])}", ""]
     if cfg.lean_options:
         lines.append("[leanOptions]")
-        lines += [f"{q(key)} = {q(value)}" for key, value in cfg.lean_options]
+        lines += [_option_line(key, value) for key, value in cfg.lean_options]
         lines.append("")
     lines += ["[[require]]", f"name = {q('mathlib')}", f"git = {q(MATHLIB_URL)}"]
     lines += [f"rev = {q(cfg.mathlib_rev)}", ""]
     lines += ["[[lean_lib]]", f"name = {q(lib)}"]
     if roots is not None:
         lines.append(f"roots = {q(list(roots))}")
-    if glob is not None:
-        lines.append(f"globs = {q([glob])}")
+    if globs is not None:
+        lines.append(f"globs = {q(list(globs))}")
     return "\n".join(lines) + "\n"
 
 
@@ -1508,6 +1714,10 @@ def _git_free_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+# 128 + n of git's killed child; 129 is git's own usage error.
+KILLED_CHILD_RANGE = range(130, 193)
+
+
 def _outside(
     argv: list[str],
     *,
@@ -1518,7 +1728,8 @@ def _outside(
     """A network-capable step outside the sandbox: git, or Mathlib's own lake.
 
     A non-zero exit is no judgment about the artifact (ToolError), unless `judged`:
-    then the exit is the answer to a question about it and a SetupError.
+    then the exit is the answer to a question about it and a SetupError. A signal is
+    never an answer (R2).
     """
     try:
         proc = run(argv, timeout=NET_TIMEOUT, cwd=cwd, env=_git_free_env(extra_env))
@@ -1526,7 +1737,14 @@ def _outside(
         raise ToolError(f"{argv[0]}: cannot start: {exc.strerror}") from exc
     tail = proc.err.strip()[-300:]
     if proc.timed_out:
-        raise ToolError(f"{shlex.join(argv[:4])}: timed out: {tail}")
+        raise ToolError(
+            f"{shlex.join(argv[:4])}: ran out of resources: timed out: {tail}"
+        )
+    killed = proc.signal
+    if killed is None and proc.rc in KILLED_CHILD_RANGE:
+        killed = proc.rc - 128
+    if killed is not None:
+        raise ToolError(f"{shlex.join(argv[:4])}: killed (signal {killed}): {tail}")
     if proc.rc != 0:
         failure = SetupError if judged else ToolError
         raise failure(f"{shlex.join(argv[:4])}: exited {proc.rc}: {tail}")
@@ -1676,6 +1894,58 @@ def update_pristine(ctx: Ctx) -> None:
     _outside(["lake", "-f", LAKEFILE, "exe", "cache", "get"], cwd=root)
 
 
+def _library_text(
+    libraries: tuple[tuple[str, tuple[tuple[str, bool | int | str], ...]], ...],
+) -> str:
+    """One `[[lean_lib]]` per `library_options` key. Lake adds its options to the
+    package's for the key's module and every module below it (R6)."""
+    q = _toml_value
+    lines: list[str] = []
+    for index, (module, options) in enumerate(libraries):
+        lines += ["", "[[lean_lib]]", f"name = {q(f'AuditOptions{index}')}"]
+        lines += [f"globs = {q([f'{module}.*'])}", "[lean_lib.leanOptions]"]
+        lines += [_option_line(key, value) for key, value in options]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _name_prefixes(module: str) -> list[str]:
+    """`A.B.C` gives `A`, `A.B` and `A.B.C`."""
+    return list(itertools.accumulate(module.split("."), lambda a, b: f"{a}.{b}"))
+
+
+def _unkeyed_globs(closure: Iterable[str], keys: set[str]) -> list[str]:
+    """Globs that cover every module of `closure` under no key, and none under one.
+
+    Lake gives a module the options of the library that collects it first, so
+    `AuditSolution` must not collect a keyed module: then only its key's library does."""
+    modules = set(closure)
+    parents = {name for module in modules for name in _name_prefixes(module)[:-1]}
+    split = {name for key in keys for name in _name_prefixes(key)}
+    globs: set[str] = set()
+    for module in modules:
+        names = _name_prefixes(module)
+        if keys.intersection(names):
+            continue
+        top = next((name for name in names if name not in split), None)
+        if top is None or top not in parents:
+            globs.add(top or module)
+        else:
+            globs.add(f"{top}.*" if top in modules else f"{top}.+")
+    return sorted(globs)
+
+
+def _sol_lakefile_text(cfg: AuditConfig, closure: Iterable[str]) -> str:
+    covers_root = cfg.module_prefix in cfg.closure_roots or any(
+        c.solution_module == cfg.module_prefix for c in cfg.comparators
+    )
+    globs = [f"{cfg.module_prefix}.{'*' if covers_root else '+'}"]
+    keys = {module for module, _ in cfg.library_options}
+    if keys:
+        globs = _unkeyed_globs(closure, keys)
+    text = _lakefile_text(cfg, ROOT_PACKAGE, SOLUTION_LIB, globs=globs)
+    return text + _library_text(cfg.library_options)
+
+
 def make_sol(ctx: Ctx) -> None:
     """`sol/`: the closure byte for byte, pristine's manifest, our toolchain and lakefile."""
     cfg, root = ctx.cfg, ctx.run_dir / "sol"
@@ -1687,14 +1957,7 @@ def make_sol(ctx: Ctx) -> None:
     manifest = _read_bytes(ctx.run_dir / "pristine", ["lake-manifest.json"])
     _write(root / "lake-manifest.json", manifest)
     _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
-    covers_root = cfg.module_prefix in cfg.closure_roots or any(
-        c.solution_module == cfg.module_prefix for c in cfg.comparators
-    )
-    suffix = "*" if covers_root else "+"
-    text = _lakefile_text(
-        cfg, ROOT_PACKAGE, SOLUTION_LIB, glob=f"{cfg.module_prefix}.{suffix}"
-    )
-    _write(root / LAKEFILE, text.encode())
+    _write(root / LAKEFILE, _sol_lakefile_text(cfg, ctx.closure).encode())
     _mount_points(ctx.run_dir, SOL_MOUNTS)
 
 
@@ -1810,9 +2073,15 @@ def _build_in_sandbox(ctx: Ctx, tool_dir: Path, name: str) -> None:
         timeout=BUILD_TIMEOUT,
         label=f"build{name}",
     )
-    if not proc.started or proc.timed_out or proc.rc != 0:
-        why = "timed out" if proc.timed_out else f"exited {proc.rc}"
-        raise SetupError(f"{name}: build {why}: {proc.err.strip()[-300:]}")
+    tail = proc.err.strip()[-300:]
+    why = _not_run_reason(proc) or lake_crash(proc)
+    if why is not None:
+        # a setup step records no peak of its own, so the reason carries it
+        if proc.peak_rss_kb is not None:
+            why = f"{why}, peak {proc.peak_rss_kb / 2**20:.1f} GiB"
+        raise ToolError(f"{name}: build {why}: {tail}")
+    if proc.rc != 0:
+        raise SetupError(f"{name}: build exited {proc.rc}: {tail}")
 
 
 def build_tool(ctx: Ctx, name: str) -> Path:
@@ -1958,7 +2227,7 @@ def _source_git(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
     except OSError as exc:
         raise ToolError(f"git: cannot start: {exc.strerror}") from exc
     if proc.timed_out:
-        raise ToolError(f"{shlex.join(argv[:4])}: timed out")
+        raise ToolError(f"{shlex.join(argv[:4])}: ran out of resources: timed out")
     return proc.rc, proc.out, proc.err
 
 
@@ -2772,11 +3041,31 @@ def _not_run_reason(proc: Proc) -> str | None:
     if not proc.started:
         return "the sandbox did not start"
     if proc.timed_out:
-        return "timed out"
-    if proc.oom_killed or proc.signal is not None:
-        return f"killed (signal {proc.signal}, out of memory {proc.oom_killed})"
+        return "ran out of resources: timed out"
+    if proc.oom_killed:
+        return "ran out of resources: out of memory"
+    if proc.signal is not None:
+        return f"killed (signal {proc.signal})"
     if proc.rc in NOT_RUNNABLE:
         return f"the command could not run (exit {proc.rc})"
+    return None
+
+
+# Lake exits 1 when a Lean it ran crashed, and prints the status on stdout.
+LAKE_CRASH = re.compile(r"error: Lean exited with code ([0-9]{1,10})")
+
+
+def lake_crash(proc: Proc) -> str | None:
+    """Why a failed `lake build` reached no judgment (R2): a Lean it ran crashed.
+
+    Audited code can kill its own process and so turn its `fail` into `error`; neither
+    is a pass."""
+    if proc.rc == 0:
+        return None
+    for line in proc.out.splitlines():
+        found = LAKE_CRASH.fullmatch(line)
+        if found is not None and int(found[1]) > 128:
+            return f"Lean crashed (exit code {found[1]})"
     return None
 
 
@@ -3089,6 +3378,14 @@ def _require_exit_zero(proc: Proc, what: str) -> None:
         raise SetupError(f"{what}: exited {proc.rc}: {proc.err.strip()[-300:]}")
 
 
+def _require_build_zero(proc: Proc, what: str) -> None:
+    """`_require_exit_zero` for a step that runs `lake build`: a crash is no verdict."""
+    why = lake_crash(proc)
+    if why is not None:
+        raise ToolError(f"{what}: {why}: {proc.err.strip()[-300:]}")
+    _require_exit_zero(proc, what)
+
+
 def _reason_of(check: tuple[str, str], exc: Exception) -> str:
     """The exception's message; an empty one is named (R18), since `_finish` maps "" to pass."""
     return str(exc) or f"{check[0]}: {type(exc).__name__} without a message"
@@ -3177,7 +3474,7 @@ def _c3_build(ctx: Ctx, evidence: Evidence, counts: dict[str, int]) -> None:
     )
     if proc.truncated_bytes:
         raise ToolError("c3build: build output truncated, warnings cannot be judged")
-    _require_exit_zero(proc, "challenge build")
+    _require_build_zero(proc, "challenge build")
     advisory: dict[str, int] | None = (
         {} if _module_system_toolchain(_toolchain(ctx.cfg)) else None
     )
@@ -3597,7 +3894,7 @@ def _c5_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     step = Step("c5build", C5_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
     cmd = ["lake", "-f", LAKEFILE, "build", "--wfail", SOLUTION_LIB]
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
-    _require_exit_zero(proc, "solution build")
+    _require_build_zero(proc, "solution build")
     hashes = _hash_build(ctx.run_dir / SOL_BUILD)
     built = _built_modules(list(hashes))
     counts["modules"], counts["files"] = len(built), len(hashes)
@@ -3619,7 +3916,7 @@ def check_c5(ctx: Ctx) -> CheckResult:
 
 
 def _manifest_hashes(ctx: Ctx) -> dict[str, str]:
-    text = _read_bytes(ctx.run_dir, [MANIFEST]).decode("ascii")
+    text = _read_bytes(ctx.run_dir, [MANIFEST], MAX_MANIFEST_BYTES).decode("ascii")
     hashes: dict[str, str] = {}
     for line in text.splitlines():
         digest, sep, rel = (
@@ -3689,7 +3986,6 @@ AXIOMS_FILE = "AuditAxioms.lean"
 AXIOMS_TIMEOUT = 3600.0
 LEANCHECKER_TIMEOUT = 4 * 3600.0
 LEAN4LEAN_TIMEOUT = 3600.0
-MEMINFO = Path("/proc/meminfo")
 WORKER_MEMORY = 8 << 30
 UNBOUNDED_JOBS = 1 << 30
 ELAN_TOOLCHAINS = PurePosixPath("/home/audit/.elan/toolchains")
@@ -3763,9 +4059,60 @@ def check_c7(ctx: Ctx) -> CheckResult:
     return _run_check(ctx, ("C7", "axioms (corroboration)"), _c7_rules)
 
 
+# `Kernel.Exception`'s texts for a limit of the checker, which judge nothing (R2).
+KERNEL_LIMIT = re.compile(
+    r"(?:.*: )?(\(kernel\) (?:deterministic timeout"
+    r"|excessive memory consumption detected"
+    r"|deep recursion detected"
+    r"(?:, use `set_option maxRecDepth <num>` to increase the limit)?))"
+)
+
+
+def _last_error_line(proc: Proc) -> str:
+    """The last non-empty stderr line of a failed run, else "". Audited names reach stderr
+    and may hold newlines, so no other line is read for a reason to have no verdict."""
+    lines = [line for line in proc.err.split("\n") if line.strip()]
+    return lines[-1].rstrip() if proc.rc != 0 and lines else ""
+
+
+def checker_limit(proc: Proc) -> str | None:
+    """The limit a failed leanchecker or lean4lean run ended on, else None.
+
+    Audited names reach stderr, may hold newlines and can end a message with a limit's
+    text. So the whole message must have the checker's own shape, and name the kernel
+    once: in the limit it ends with."""
+    lines = [line.rstrip() for line in proc.err.split("\n") if line.strip()]
+    if proc.rc == 0 or len(lines) < 2:
+        return None
+    if proc.err.count("(kernel) ") != 1:
+        return None
+    found = KERNEL_LIMIT.fullmatch(lines[-1])
+    if found is None or not _has_checker_shape(lines, found[1]):
+        return None
+    return found[1]
+
+
+def _has_checker_shape(lines: list[str], limit: str) -> bool:
+    """Whether stderr `lines` are one checker's report of `limit`: leanchecker puts it
+    alone on the last line, lean4lean after `at <name>: `."""
+    if lines[0].startswith("uncaught exception: while replaying declaration '"):
+        return lines[-1] == limit
+    head = lines[0].startswith("lean4lean found a problem in ")
+    return (
+        head
+        and lines[0].endswith(":")
+        and lines[1].startswith("at ")
+        and lines[-1].endswith(f": {limit}")
+    )
+
+
 def _judge_leanchecker(proc: Proc, step: Step, module: str) -> None:
     """C9's and C15's pass rule: exit 0 and the line `replaying <module> with --fresh`."""
-    _require_exit_zero(proc, f"leanchecker --fresh {module}")
+    what = f"leanchecker --fresh {module}"
+    limit = checker_limit(proc)
+    if limit is not None:
+        raise ToolError(f"{what}: {limit}")
+    _require_exit_zero(proc, what)
     if proc.truncated_bytes:
         raise ToolError(f"{step.label}: output truncated, the line cannot be judged")
     wanted = f"replaying {module} with --fresh"
@@ -3785,10 +4132,12 @@ class Replay(NamedTuple):
 def _replay_each(
     ctx: Ctx, counts: dict[str, int], evidence: Evidence, how: Replay
 ) -> None:
-    """`leanchecker -v --fresh` on each comparator's solution module, in `/w/sol`."""
+    """`leanchecker -v --fresh` once on each distinct solution module, in `/w/sol`;
+    one run replays the module's whole closure."""
     modules = _solution_modules(ctx.cfg)
     if not modules or len(modules) != len(ctx.cfg.comparators):
         raise SetupError("a comparator has no solution_module")
+    modules = list(dict.fromkeys(modules))  # first-named order
     for index, module in enumerate(modules):
         cmd = [how.lake, "-f", LAKEFILE, "env", how.checker, "-v", "--fresh", module]
         step = _read_only_step(f"{how.label}{index}", _limit(ctx, LEANCHECKER_TIMEOUT))
@@ -3807,22 +4156,8 @@ def _c9_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
 
 
 def check_c9(ctx: Ctx) -> CheckResult:
-    """C9 (R13): `leanchecker -v --fresh` per comparator's solution module."""
+    """C9 (R13): `leanchecker -v --fresh` per distinct solution module."""
     return _run_check(ctx, ("C9", "leanchecker --fresh"), _c9_rules)
-
-
-def mem_available_bytes(path: Path = MEMINFO) -> int:
-    """MemAvailable in bytes; unreadable memory is no judgment (ToolError)."""
-    try:
-        text = path.read_text(encoding="ascii")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ToolError(f"{path} cannot be read: {exc}") from exc
-    for line in text.splitlines():
-        key, _, rest = line.partition(":")
-        fields = rest.split()
-        if key == "MemAvailable" and len(fields) == 2 and fields[0].isdecimal():
-            return int(fields[0]) * 1024
-    raise ToolError(f"{path} has no MemAvailable")
 
 
 def _usable_cpus() -> int:
@@ -3831,10 +4166,6 @@ def _usable_cpus() -> int:
         return len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         return os.cpu_count() or 1
-
-
-def _mem_available() -> int:
-    return mem_available_bytes()
 
 
 def _workers(ctx: Ctx) -> int:
@@ -3860,19 +4191,27 @@ class Invocation(NamedTuple):
     unrun: str
 
 
-def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invocation:
+def _module_limit(ctx: Ctx, module: str) -> float:
+    """R8: the module's `time_limits` entry, else an hour, within C10's own time."""
+    own = float(dict(ctx.cfg.time_limits).get(module, LEAN4LEAN_TIMEOUT))
+    return min(own, _limit(ctx, own))
+
+
+def _c10_run(
+    ctx: Ctx, inside: PurePosixPath, sandbox: Sandbox, index: int, module: str
+) -> Invocation:
     cmd = ["lake", "-f", LAKEFILE, "env", str(inside), "-v", module]
     try:
         proc = run_sandboxed(
             cmd,
             cwd_inside="/w/sol",
-            sandbox=_tree_sandbox(ctx, "sol", ()),
-            timeout=_limit(ctx, LEAN4LEAN_TIMEOUT),
+            sandbox=sandbox,
+            timeout=_module_limit(ctx, module),
             label=f"c10m{index}",
         )
     except (ProbeError, OSError) as exc:
         return Invocation(module, None, f"{module}: {exc}")
-    why = _not_run_reason(proc)
+    why = _not_run_reason(proc) or checker_limit(proc)
     if why is None and proc.rc == 0 and proc.truncated_bytes:
         why = "output truncated, the last line cannot be judged"
     return Invocation(module, proc, f"{module}: {why}" if why else "")
@@ -3955,14 +4294,26 @@ def _c10_judge(
     return f"dupskip_sha256 {digest}"
 
 
+def _c10_sandbox(ctx: Ctx) -> Sandbox:
+    """One sandbox, and one memory limit, for every module of a run: a module that
+    started beside a big one would keep a limit too small for it after that one ended."""
+    sandbox = _tree_sandbox(ctx, "sol", ())
+    if not sandbox.scope:
+        return sandbox
+    return dataclasses.replace(sandbox, memory_max=_step_limit())
+
+
 def _c10_runs(
     ctx: Ctx, inside: PurePosixPath, modules: list[str], workers: int
 ) -> list[Invocation]:
     """Run every module on a pool; on any escaping exception kill the live process groups."""
+    sandbox = _c10_sandbox(ctx)
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
         runs = list(
-            pool.map(lambda item: _c10_run(ctx, inside, *item), enumerate(modules))
+            pool.map(
+                lambda item: _c10_run(ctx, inside, sandbox, *item), enumerate(modules)
+            )
         )
     except BaseException:
         pool.shutdown(wait=False, cancel_futures=True)
@@ -4517,9 +4868,43 @@ def _kernel_verdict(kernel: str, lines: list[str]) -> str:
     return "missing"
 
 
-def _record_kernels(cmp: Comparator, lines: list[str], evidence: Evidence) -> list[str]:
+# Exit statuses by which a kernel says it judged nothing: declined, or usage, malformed
+# input or internal error. Above 128 is a signal, whatever the kernel.
+NO_VERDICT_EXITS = {"con-leche": (2, 3), "con-ron": (2, 3)}
+_ANY_KERNEL = "|".join(map(re.escape, KERNEL_ORDER))
+# Lake's last error line, when it names an exit status. An interaction error's exception
+# text may span lines, so that one is read from the kernel's own stdout line.
+COMPARATOR_END = re.compile(
+    rf"error: (?P<who>Child|{_ANY_KERNEL}) exited with (?P<status>[0-9]+)"
+)
+
+
+def _unjudged_end(proc: Proc) -> tuple[str | None, str] | None:
+    """(kernel or None, cause) when comparator's last error line means no verdict.
+
+    It prints "rejected" for any non-zero exit of a kernel, a segfault included."""
+    end = COMPARATOR_END.fullmatch(_last_error_line(proc))
+    if end is None:
+        return None
+    who, status = end["who"], int(end["status"])
+    kernel = None if who == "Child" else who
+    if status > 128:
+        name = kernel or "a child of lake comparator"
+        return kernel, f"{name} crashed (exit {status})"
+    if status in NO_VERDICT_EXITS.get(who, ()):
+        return kernel, f"{who} gave no verdict (exit {status})"
+    return None
+
+
+def _record_kernels(
+    cmp: Comparator, proc: Proc, lines: list[str], evidence: Evidence
+) -> list[str]:
     """Append one entry per kernel; return the verdicts in kernel order."""
-    verdicts = [_kernel_verdict(kernel, lines) for kernel in KERNEL_ORDER]
+    end = _unjudged_end(proc)
+    verdicts = [
+        "error" if end and end[0] == kernel else _kernel_verdict(kernel, lines)
+        for kernel in KERNEL_ORDER
+    ]
     for kernel, verdict in zip(KERNEL_ORDER, verdicts, strict=True):
         evidence.kernels.append(
             {"comparator": cmp.name, "name": kernel, "verdict": verdict}
@@ -4543,14 +4928,57 @@ def _judge_comparator(
         raise SetupError(f"{cmp.name}: " + "; ".join(problems))
 
 
+# Lake passes these two --silent, so a rejection and a limit of their own look alike.
+SILENT_ENDS = tuple(
+    f"error: {k} exited with 1" for k in ("Lean default", "Lean paranoid")
+)
+
+
+def _require_comparator_zero(cmp: Comparator, proc: Proc) -> None:
+    """Exit 0, else a SetupError that says when a silent kernel ended the run."""
+    line = _last_error_line(proc)
+    if line in SILENT_ENDS:
+        raise SetupError(
+            f"{cmp.name}: lake comparator: exited {proc.rc}: {line}; lake comparator "
+            "runs this kernel silently, so a limit of its own would look the same"
+        )
+    _require_build_zero(proc, f"{cmp.name}: lake comparator")
+
+
 def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:
-    """Exit 2, or a kernel that errored with none rejecting, reached no judgment (R18)."""
+    """Exit 2, an unjudged end or an interaction error reached no judgment (R2, R18).
+
+    Each beside a "rejected" line is not a fail: comparator shows one exit code only.
+    A kernel's exit status on the last error line decides before an interaction error."""
     tail = proc.err.strip()[-300:]
     if proc.rc == LAKE_CANNOT_RUN:
         raise ToolError(f"{cmp.name}: lake comparator cannot run (exit 2): {tail}")
-    if "error" in verdicts and "rejected" not in verdicts:
-        names = [k for k, v in zip(KERNEL_ORDER, verdicts, strict=True) if v == "error"]
-        raise ToolError(f"{cmp.name}: error interacting with {', '.join(names)}")
+    said = dict(zip(KERNEL_ORDER, verdicts, strict=True))
+    end = _unjudged_end(proc)
+    if end is None:
+        broken = [kernel for kernel, verdict in said.items() if verdict == "error"]
+        if not broken or ("rejected" in verdicts and _names_kernel_exit(proc)):
+            return
+        end = None, f"error interacting with {', '.join(broken)}"
+    else:
+        broken = []
+    kernel, reason = end
+    others = [
+        k for k, v in said.items() if v != "accepts" and k not in (kernel, *broken)
+    ]
+    reason = f"{cmp.name}: {reason}"
+    if others:
+        reason += (
+            f"; also not accepted by {', '.join(others)}, "
+            "whose exit codes lake comparator does not show"
+        )
+    raise ToolError(reason)
+
+
+def _names_kernel_exit(proc: Proc) -> bool:
+    """Whether comparator's last error line names a kernel's exit status."""
+    end = COMPARATOR_END.fullmatch(_last_error_line(proc))
+    return end is not None and end["who"] != "Child"
 
 
 @dataclass(frozen=True)
@@ -4575,10 +5003,12 @@ def _comparator_one(
     step = Step(f"{run.label}{index}", (), _limit(ctx, COMPARATOR_TIMEOUT))
     cmd = _comparator_cmd(cmp.name, run.bin_dir, run.subdir)
     proc = _run_step(cmd, f"/w/{run.subdir}", run.sandbox, step, evidence)
-    lines = [line.rstrip() for line in (proc.out + "\n" + proc.err).splitlines()]
-    verdicts = _record_kernels(cmp, lines, evidence)
+    # Lake and the kernels print their verdicts and counts on stdout; stderr holds
+    # exception texts, which can quote audited names
+    lines = [line.rstrip() for line in proc.out.splitlines()]
+    verdicts = _record_kernels(cmp, proc, lines, evidence)
     _refuse_unjudged(cmp, proc, verdicts)
-    _require_exit_zero(proc, f"{cmp.name}: lake comparator")
+    _require_comparator_zero(cmp, proc)
     if proc.truncated_bytes:
         raise ToolError(f"{step.label}: output truncated, the lines cannot be judged")
     _judge_comparator(cmp, lines, verdicts, expected)
@@ -4720,6 +5150,9 @@ CHECKS = (
     "C17",
     "C13",
 )
+# No step of these reads the check's deadline, so a `time_limits` entry would do
+# nothing. A test derives this set from the check functions.
+UNTIMED_CHECKS = ("S0", "C1", "C14", "C2", "C18", "C6", "C13")
 ALWAYS_FIRST = ("S0", "C1", "C14", "C2", "C18", "C3", "C4")
 PREREQUISITES = {
     "C14": ("C1",),
@@ -4819,8 +5252,11 @@ def _workers_now(ctx: Ctx, check_id: str) -> int:
 
 
 def timeout_for(ctx: Ctx, check_id: str) -> float:
-    """R18: scale x the last passed run's seconds x its workers / this run's (at least
-    a minute), else six hours."""
+    """R8: the check's `time_limits` entry. R18: else scale x the last passed run's
+    seconds x its workers / this run's (at least a minute), else six hours."""
+    limit = dict(ctx.cfg.time_limits).get(check_id)
+    if limit is not None:
+        return float(limit)
     doc = _last_pass(ctx)
     recorded = _recorded_time(doc, check_id) if doc is not None else None
     if recorded is None:
@@ -5124,12 +5560,12 @@ def _report(ctx: Ctx, result: CheckResult) -> None:
 def _attempt(
     ctx: Ctx, label: str, step: Callable[[Ctx], object], *, always_error: bool = False
 ) -> bool:
-    """Run a setup step; a SetupError becomes a pseudo-check and ends the run."""
+    """Run a setup step; its failure becomes a pseudo-check and ends the run."""
     started = time.monotonic()
     try:
         step(ctx)
-    except (SetupError, OSError) as exc:
-        no_judgment = always_error or isinstance(exc, (ToolError, OSError))
+    except (SetupError, ProbeError, OSError) as exc:
+        no_judgment = always_error or isinstance(exc, (ToolError, ProbeError, OSError))
         result = CheckResult(
             id=label,
             name=label,
@@ -5151,6 +5587,30 @@ def _compute_closure(ctx: Ctx) -> None:
     ctx.closure = compute_closure(src_root(ctx), roots, prefix)
 
 
+def check_module_keys(cfg: AuditConfig, closure: Iterable[str]) -> None:
+    """Every module key of `library_options` and `time_limits` is in the closure, and no
+    closure root is under a `library_options` key: nothing would import it, so
+    `AuditSolution` would not build it."""
+    keys = {module for module, _ in cfg.library_options}
+    for root in cfg.closure_roots:
+        if keys.intersection(_name_prefixes(root)):
+            raise SetupError(
+                f"audit.json: closure root {root} is under the library_options key "
+                f"{min(keys.intersection(_name_prefixes(root)))}; "
+                "AuditSolution would not build it"
+            )
+    keys |= {key for key, _ in cfg.time_limits if key not in CHECKS}
+    unknown = sorted(keys - set(closure))
+    if unknown:
+        raise SetupError(
+            f"audit.json: no module of the closure is named {', '.join(unknown)}"
+        )
+
+
+def _check_keys(ctx: Ctx) -> None:
+    check_module_keys(ctx.cfg, ctx.closure)
+
+
 def _build_tools(ctx: Ctx) -> None:
     for name in TOOL_NAMES:
         if getattr(ctx.pins, name) is not None:
@@ -5163,6 +5623,7 @@ def _setup_steps() -> list[Callable[[Ctx], object]]:
         fetch_src,
         fetch_sources,
         _compute_closure,
+        _check_keys,
         update_pristine,  # before copy_challenges: it must never see audited bytes
         copy_challenges,
         _build_tools,
@@ -6079,11 +6540,109 @@ def _default_cache_root() -> Path:
     return (Path.home() / ".cache" / "math-proofs").resolve()
 
 
+OOMD = "systemd-oomd"
+# The unit settings that let oomd kill what runs below the unit.
+PRESSURE_SETTINGS = ("ManagedOOMMemoryPressure", "ManagedOOMSwap")
+# What `is-active` prints for a unit that is not running; it exits 3 for more states.
+STOPPED = ("inactive", "failed")
+
+
+def _systemctl(*args: str) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) of systemctl; `OSError` when it gives none."""
+    try:
+        done = subprocess.run(
+            ["systemctl", *args],
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("systemctl timed out") from exc
+    return done.returncode, done.stdout, done.stderr
+
+
+def _unit_settings(
+    units: Sequence[str], flags: Sequence[str] = ()
+) -> dict[str, dict[str, str]]:
+    """Each unit's settings by `Id=`; `OSError` unless every one is readable."""
+    asked = [part for name in ("Id", *PRESSURE_SETTINGS) for part in ("-p", name)]
+    command = " ".join([*flags, "show"])
+    code, out, err = _systemctl(*flags, "show", *asked, "--", *units)
+    if code != 0:
+        raise OSError(f"systemctl {command} exited {code}: {' '.join(err.split())}")
+    found: dict[str, dict[str, str]] = {}
+    for block in out.split("\n\n"):
+        values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        found[values.get("Id", "")] = values
+    for unit, name in itertools.product(units, PRESSURE_SETTINGS):
+        if found.get(unit, {}).get(name) not in ("auto", "kill"):
+            raise OSError(f"systemctl {command} gave no {name} of {unit}")
+    return found
+
+
+def _oomd_running() -> bool:
+    """Whether oomd is, or may be, running; `OSError` when that cannot be told."""
+    code, out, err = _systemctl("is-active", OOMD)
+    if code == 4 or (code == 3 and out.strip() in STOPPED):  # 4: no such unit
+        return False
+    if code not in (0, 3):
+        why = " ".join(err.split())
+        raise OSError(f"systemctl is-active {OOMD} exited {code}: {why}")
+    return True
+
+
+def _kill_settings(units: Sequence[str], *, user: bool) -> list[str]:
+    """Each setting of `units` that lets oomd kill, with the command that edits it."""
+    found = _unit_settings(units, ("--user",) if user else ())
+    manager = " of the user manager" if user else ""
+    edit = "systemctl --user edit" if user else "sudo systemctl edit"
+    return [
+        f"{unit}{manager} has {name}=kill (set {name}=auto with "
+        f"`{edit} {'-- ' if unit.startswith('-') else ''}{unit}`)"
+        for unit, name in itertools.product(units, PRESSURE_SETTINGS)
+        if found[unit][name] == "kill"
+    ]
+
+
+def pressure_killer(uid: int) -> str | None:
+    """Why systemd-oomd may kill a step of user `uid`, or None when it may not.
+
+    It kills below any unit set to `kill`. A step's scope asks
+    `ManagedOOMPreference=omit`, but that does not cover swap kills or slices owned by
+    root, and no real oomd kill was provoked to prove it. A setting that cannot be
+    read is a refusal too.
+    """
+    units = (f"user@{uid}.service", f"user-{uid}.slice", "user.slice", "-.slice")
+    asked = "is-active"
+    try:
+        if not _oomd_running():
+            return None
+        asked = "show"
+        bad = _kill_settings(units, user=False)
+        bad += _kill_settings(("app.slice", "-.slice"), user=True)
+    except OSError as exc:
+        return (
+            f"whether {OOMD} may kill an audit step could not be read: "
+            f"`systemctl {asked}` failed ({exc}); make it work here"
+        )
+    if bad:
+        return f"{OOMD} may kill an audit step: {'; '.join(bad)}"
+    return None
+
+
 def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
     cache_root = args.cache_root or _default_cache_root()
     tool_pins = None
     if not args.pins:
         tool_pins = load_tools(REPO_ROOT / "audits" / "tools.json", _toolchain(cfg))
+    # only a run with scopes that gives a verdict is refused: --pins runs S0's short
+    # probes and gives none
+    if Ctx.scope and not args.pins:
+        refusal = pressure_killer(os.getuid())
+        if refusal is not None:
+            raise SetupError(refusal)
     (cache_root / "audit-tools").mkdir(parents=True, exist_ok=True)
     return Ctx(
         cfg=cfg,
@@ -6096,6 +6655,7 @@ def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
         timeout_scale=args.timeout_scale,
         pins=tool_pins,
         repo_root=REPO_ROOT,
+        scope=Ctx.scope,
     )
 
 

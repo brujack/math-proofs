@@ -11,6 +11,7 @@ import datetime
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -25,7 +26,7 @@ import time
 import types
 import unittest
 from collections.abc import Callable, Iterator, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, cast
 from unittest import mock
 
@@ -1662,6 +1663,10 @@ def scope_works() -> bool:
     return done.returncode == 0
 
 
+# A child that needs more than the 64 MiB its step is given.
+OVER_THE_LIMIT = [sys.executable, "-c", "b = bytearray(200 << 20)"]
+
+
 def write_exec(path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
@@ -1891,7 +1896,7 @@ class RunTests(unittest.TestCase):
             pidfile = Path(tmp) / "child.pid"
             script = f"sleep 60 & echo $! > {pidfile}; wait"
 
-            def interrupt(child: Any, timeout: float) -> bool:
+            def interrupt(child: Any, timeout: float, attach: Any) -> bool:
                 for _ in range(100):
                     if pidfile.exists() and pidfile.read_text().strip():
                         break
@@ -1981,7 +1986,45 @@ class ParseStatsTests(unittest.TestCase):
                 audit_external._parse_stats(text)
 
 
+class StepMemoryTests(unittest.TestCase):
+    def test_the_limit_is_what_is_available_less_the_reserve(self) -> None:
+        self.assertEqual(audit_external.step_memory_max(100 << 30), 92 << 30)
+        self.assertEqual(audit_external.step_memory_max(9 << 30), 1 << 30)
+
+    def test_too_little_memory_is_no_judgment(self) -> None:
+        with self.assertRaises(audit_external.MeasurementError) as cm:
+            audit_external.step_memory_max((9 << 30) - 1)
+        self.assertIn("ran out of resources", str(cm.exception))
+        self.assertIn("9215 MiB available", str(cm.exception))
+
+    def refused(self, **available: Any) -> str:
+        with (
+            mock.patch.object(audit_external, "_mem_available", **available),
+            mock.patch.object(audit_external, "run") as run,
+            self.assertRaises(audit_external.MeasurementError) as cm,
+        ):
+            audit_external.run_measured(["true"], label="S0", timeout=5)
+        run.assert_not_called()
+        return str(cm.exception)
+
+    def test_a_step_without_enough_memory_is_not_started(self) -> None:
+        reason = self.refused(return_value=(9 << 30) - 1)
+        self.assertIn("ran out of resources", reason)
+
+    def test_unreadable_memory_is_a_measurement_error(self) -> None:
+        failure = audit_external.ToolError("/proc/meminfo has no MemAvailable")
+        self.assertIn("MemAvailable", self.refused(side_effect=failure))
+
+
 class RunMeasuredTests(FakeToolCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = mock.patch.object(
+            audit_external, "_mem_available", return_value=100 << 30
+        )
+        self.available = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def captured(self, stats: str | None, **kw: Any) -> tuple[Any, list[str]]:
         seen: list[str] = []
 
@@ -1994,27 +2037,53 @@ class RunMeasuredTests(FakeToolCase):
 
         with mock.patch.object(audit_external, "run", fake_run):
             proc = audit_external.run_measured(
-                ["echo", "hi"], scope=True, label="S0", timeout=5, **kw
+                ["echo", "hi"], label="S0", timeout=5, **kw
             )
         return proc, seen
+
+    def exited(self, rc: int) -> Any:
+        """A scoped step whose command ended with status `rc`."""
+
+        def fake_run(argv: list[str], **_kw: Any) -> Any:
+            out = argv[argv.index(audit_external.SCOPE_WRAPPER) + 2]
+            Path(out).write_text("peak=4096\noom=0\n", encoding="utf-8")
+            return audit_external.Proc(rc, "", "", None, False, None)
+
+        with mock.patch.object(audit_external, "run", fake_run):
+            return audit_external.run_measured(["x"], label="S0", timeout=5)
+
+    def test_a_scoped_status_above_128_is_a_signal(self) -> None:
+        for rc, number in ((129, 1), (137, 9), (139, 11), (192, 64)):
+            with self.subTest(rc):
+                self.assertEqual(self.exited(rc).signal, number)
+        for rc in (0, 1, 128, 193):
+            with self.subTest(rc):
+                self.assertIsNone(self.exited(rc).signal)
 
     def test_scope_command_line(self) -> None:
         proc, argv = self.captured("peak=4096000\noom=0\n")
         self.assertEqual(
-            argv[:8],
+            argv[:15],
             [
                 "systemd-run",
                 "--user",
                 "--scope",
                 "--quiet",
+                "--expand-environment=no",
                 "-p",
                 "MemoryAccounting=yes",
                 "-p",
-                "MemoryMax=128G",
+                "OOMPolicy=continue",
+                "-p",
+                "ManagedOOMPreference=omit",
+                "-p",
+                "MemorySwapMax=0",
+                "-p",
+                f"MemoryMax={92 << 30}",
             ],
         )
-        self.assertRegex(argv[8], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
-        self.assertEqual(argv[9:12], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
+        self.assertRegex(argv[15], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
+        self.assertEqual(argv[16:19], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
         self.assertEqual(argv[-2:], ["echo", "hi"])
         self.assertEqual(proc.peak_rss_kb, 4000)
         self.assertFalse(proc.oom_killed)
@@ -2022,7 +2091,12 @@ class RunMeasuredTests(FakeToolCase):
     def test_unit_names_are_unique_per_call(self) -> None:
         _, first = self.captured("peak=1024\noom=0\n")
         _, second = self.captured("peak=1024\noom=0\n")
-        self.assertNotEqual(first[8], second[8])
+        self.assertNotEqual(first[15], second[15])
+
+    def test_a_given_limit_is_used_without_reading_the_memory(self) -> None:
+        _, argv = self.captured("peak=1024\noom=0\n", memory_max=5)
+        self.assertIn("MemoryMax=5", argv)
+        self.available.assert_not_called()
 
     def test_oom_kill_is_reported(self) -> None:
         proc, _ = self.captured("peak=1024\noom=1\n")
@@ -2038,14 +2112,55 @@ class RunMeasuredTests(FakeToolCase):
         with self.assertRaises(audit_external.MeasurementError):
             self.captured(None)
 
+    def timed_out_beside(self, pid: int) -> Any:
+        """A step that timed out, where `pid` stands for its child."""
+
+        def fake_run(_argv: list[str], **kw: Any) -> Any:
+            kw["attach"].before_kill(pid)
+            return audit_external.Proc(-9, "", "", None, True, 9)
+
+        with mock.patch.object(audit_external, "run", fake_run):
+            return audit_external.run_measured(["true"], label="S0", timeout=5)
+
+    def test_a_timeout_outside_the_step_scope_records_no_peak(self) -> None:
+        # this test's own cgroup is not the step's scope
+        proc = self.timed_out_beside(os.getpid())
+        self.assertTrue(proc.timed_out)
+        self.assertIsNone(proc.peak_rss_kb)
+        self.assertFalse(proc.oom_killed)
+
+    def test_a_timeout_whose_figures_cannot_be_read_stays_a_timeout(self) -> None:
+        proc = self.timed_out_beside(2**31 - 1)  # above any pid_max
+        self.assertTrue(proc.timed_out)
+        self.assertIsNone(proc.peak_rss_kb)
+
+    def test_a_timeout_records_the_late_figures(self) -> None:
+        with mock.patch.object(
+            audit_external, "_scope_stats", return_value="peak=2048\noom=1\n"
+        ):
+            proc = self.timed_out_beside(os.getpid())
+        self.assertEqual((proc.peak_rss_kb, proc.oom_killed), (2, True))
+
+    def test_the_late_figures_count_kills_not_times_at_the_limit(self) -> None:
+        files = {
+            "cgroup": "0::/user.slice/u.scope\n",
+            "memory.events": "low 0\nhigh 0\nmax 9\noom 3\noom_kill 1\n",
+            "memory.peak": "4096\n",
+        }
+        with mock.patch.object(
+            Path, "read_text", autospec=True, side_effect=lambda p, **_: files[p.name]
+        ):
+            stats = audit_external._scope_stats(1, "u")
+        self.assertEqual(stats, "peak=4096\noom=1\n")
+
     def test_label_must_be_a_plain_word(self) -> None:
         with self.assertRaises(ValueError):
-            audit_external.run_measured(["true"], scope=True, label="a b", timeout=5)
+            audit_external.run_measured(["true"], label="a b", timeout=5)
 
     def test_failing_systemd_run_is_a_measurement_error(self) -> None:
         write_exec(self.bin / "systemd-run", "#!/bin/sh\necho no bus >&2\nexit 1\n")
         with self.assertRaises(audit_external.MeasurementError) as cm:
-            audit_external.run_measured(["true"], scope=True, label="S0", timeout=10)
+            audit_external.run_measured(["true"], label="S0", timeout=10)
         self.assertIn("no bus", str(cm.exception))
 
     def test_missing_systemd_run_is_a_measurement_error(self) -> None:
@@ -2053,12 +2168,12 @@ class RunMeasuredTests(FakeToolCase):
             mock.patch.dict(os.environ, {"PATH": str(self.bin)}),
             self.assertRaises(audit_external.MeasurementError) as cm,
         ):
-            audit_external.run_measured(["true"], scope=True, label="S0", timeout=10)
+            audit_external.run_measured(["true"], label="S0", timeout=10)
         self.assertIn("systemd-run", str(cm.exception))
 
     def test_without_scope_nothing_is_measured(self) -> None:
         proc = audit_external.run_measured(
-            ["sh", "-c", "exit 2"], scope=False, label="S0", timeout=10
+            ["sh", "-c", "exit 2"], label=None, timeout=10
         )
         self.assertEqual(proc.rc, 2)
         self.assertIsNone(proc.peak_rss_kb)
@@ -2067,18 +2182,190 @@ class RunMeasuredTests(FakeToolCase):
 
 @unittest.skipUnless(
     scope_works(),
-    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+    "systemd-run --user --scope: no working user scope on this machine",
 )
 class RealScopeTests(unittest.TestCase):
     def test_peak_memory_and_exit_code_come_from_the_host_cgroup(self) -> None:
         code = "b = bytearray(b'x' * (64 << 20)); raise SystemExit(5)"
         proc = audit_external.run_measured(
-            [sys.executable, "-c", code], scope=True, label="T3", timeout=60
+            [sys.executable, "-c", code],
+            label="T3",
+            timeout=60,
+            memory_max=512 << 20,
         )
         self.assertEqual(proc.rc, 5)
         assert proc.peak_rss_kb is not None
         self.assertGreaterEqual(proc.peak_rss_kb, 60 * 1024)
         self.assertFalse(proc.oom_killed)
+
+    def test_the_scope_has_the_limit_no_swap_and_no_group_kill(self) -> None:
+        # systemd may only warn about a property it does not know, so read them back;
+        # memory.oom.group is 0 under OOMPolicy=stop too, so ask systemd for the policy
+        script = (
+            "cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); "
+            'cat "$cg/memory.max" "$cg/memory.swap.max" "$cg/memory.oom.group"; '
+            'systemctl --user show -p OOMPolicy --value "$(basename "$cg")"; '
+            'systemctl --user show -p ManagedOOMPreference --value "$(basename "$cg")"'
+        )
+        proc = audit_external.run_measured(
+            ["sh", "-c", script], label="T3", timeout=60, memory_max=256 << 20
+        )
+        limits = [str(256 << 20), "0", "0"]
+        self.assertEqual(proc.out.split(), [*limits, "continue", "omit"])
+
+    def test_a_step_runs_below_a_unit_the_pressure_check_asks_about(self) -> None:
+        proc = audit_external.run_measured(
+            ["cat", "/proc/self/cgroup"],
+            label="T3",
+            timeout=60,
+            memory_max=256 << 20,
+        )
+        self.assertIn(f"/user@{os.getuid()}.service/app.slice/", proc.out, proc.err)
+
+    def test_arguments_reach_the_step_unexpanded(self) -> None:
+        words = ["a ${HOME} b", "$HOME"]
+        proc = audit_external.run_measured(
+            ["printf", "%s\\n", *words], label="T3", timeout=60, memory_max=256 << 20
+        )
+        self.assertEqual(proc.out.splitlines(), words)
+
+    def test_a_passed_descriptor_reaches_the_step(self) -> None:
+        with tempfile.TemporaryFile() as passed:
+            passed.write(b"through the scope\n")
+            passed.seek(0)
+            proc = audit_external.run_measured(
+                ["cat", f"/dev/fd/{passed.fileno()}"],
+                label="T3",
+                timeout=60,
+                pass_fds=(passed.fileno(),),
+                memory_max=256 << 20,
+            )
+        self.assertEqual((proc.rc, proc.out), (0, "through the scope\n"), proc.err)
+
+    def assert_killed_for_memory(self, argv: list[str]) -> Any:
+        proc = audit_external.run_measured(
+            argv, label="T3", timeout=60, memory_max=64 << 20
+        )
+        self.assertTrue(proc.oom_killed)
+        assert proc.peak_rss_kb is not None
+        self.assertTrue(1 <= proc.peak_rss_kb <= 64 * 1024, proc.peak_rss_kb)
+        reason = audit_external._not_run_reason(proc)
+        self.assertEqual(reason, "ran out of resources: out of memory")
+        return proc
+
+    def test_a_killed_child_is_seen_when_the_step_exits_0(self) -> None:
+        script = f"{shlex.join(OVER_THE_LIMIT)}; exit 0"
+        proc = self.assert_killed_for_memory(["/bin/sh", "-c", script])
+        self.assertEqual(proc.rc, 0)
+
+    def test_the_step_itself_killed_for_memory(self) -> None:
+        proc = self.assert_killed_for_memory(OVER_THE_LIMIT)
+        self.assertEqual(proc.rc, 128 + 9)
+
+    def test_a_timeout_records_the_peak(self) -> None:
+        proc = audit_external.run_measured(
+            ["sleep", "30"], label="T3", timeout=1, memory_max=256 << 20
+        )
+        self.assertTrue(proc.timed_out)
+        assert proc.peak_rss_kb is not None
+        self.assertGreater(proc.peak_rss_kb, 0)
+
+
+@unittest.skipUnless(
+    scope_works(),
+    "systemd-run --user --scope: no working user scope on this machine",
+)
+class RealScopeVerdictTests(unittest.TestCase):
+    """R4: a real kill and a real timeout, carried to the check's verdict."""
+
+    def setUp(self) -> None:
+        if not real_bwrap_available():
+            if "CI" in os.environ:
+                self.fail("bwrap is required under CI=true")
+            self.skipTest("bwrap is not installed")
+        guard_hang(self, 60)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.run_dir = root / "run"
+        for path in (self.run_dir, root / "tools", root / "elan"):
+            path.mkdir()
+        self.sandbox = audit_external.Sandbox(
+            run_dir=self.run_dir,
+            tools_dir=root / "tools",
+            elan_dir=root / "elan",
+        )
+
+    def verdict(self, cmd: list[str], memory_max: int, timeout: float) -> Any:
+        """The result of a check whose one step runs `cmd`."""
+        sandbox = dataclasses.replace(self.sandbox, memory_max=memory_max)
+        step = audit_external.Step("t4", (), timeout)
+
+        def rules(_ctx: Any, _counts: dict[str, int], evidence: Any) -> str:
+            audit_external._run_step(cmd, "/w", sandbox, step, evidence)
+            return ""
+
+        ctx: Any = types.SimpleNamespace(run_dir=self.run_dir)
+        return audit_external._run_check(ctx, ("T4", "one real step"), rules)
+
+    def assert_out_of_resources(self, result: Any, how: str) -> None:
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn(f"t4: ran out of resources: {how}", result.reason)
+        assert result.peak_rss_kb is not None
+        self.assertGreater(result.peak_rss_kb, 0)
+
+    def test_a_step_killed_for_memory_makes_its_check_an_error(self) -> None:
+        cmd = ["python3", "-c", "b = bytearray(200 << 20)"]
+        result = self.verdict(cmd, 64 << 20, 60)
+        self.assert_out_of_resources(result, "out of memory")
+
+    def test_a_timed_out_step_makes_its_check_an_error(self) -> None:
+        result = self.verdict(["sleep", "30"], 256 << 20, 3)
+        self.assert_out_of_resources(result, "timed out")
+
+
+class OutOfResourcesTests(unittest.TestCase):
+    def reason(self, rc: int = 0, **kw: Any) -> str | None:
+        fields: dict[str, Any] = {"timed_out": False, "signal": None, **kw}
+        proc = audit_external.Proc(rc, "", "", None, **fields)
+        return audit_external._not_run_reason(proc)
+
+    def test_a_timeout(self) -> None:
+        self.assertEqual(
+            self.reason(-9, timed_out=True, signal=9, oom_killed=True),
+            "ran out of resources: timed out",
+        )
+
+    def test_an_out_of_memory_kill_under_a_clean_exit(self) -> None:
+        self.assertEqual(
+            self.reason(0, oom_killed=True), "ran out of resources: out of memory"
+        )
+
+    def test_a_signal_without_an_out_of_memory_kill(self) -> None:
+        self.assertEqual(self.reason(-11, signal=11), "killed (signal 11)")
+
+    def test_a_clean_exit(self) -> None:
+        self.assertIsNone(self.reason(0))
+
+    def hooked(self, argv: list[str], timeout: float) -> list[str]:
+        """The child's state at each `before_kill` call of one `run`."""
+        states: list[str] = []
+
+        def look(pid: int) -> None:
+            status = Path(f"/proc/{pid}/status").read_text(encoding="ascii")
+            states.append(status.split("State:")[1].split()[0])
+
+        attach = audit_external.Attach(before_kill=look)
+        audit_external.run(argv, timeout=timeout, attach=attach)
+        return states
+
+    def test_before_kill_sees_the_timed_out_child_alive(self) -> None:
+        states = self.hooked(["sleep", "30"], 1)
+        self.assertEqual(len(states), 1)
+        self.assertNotIn(states[0], ("Z", "X"))
+
+    def test_before_kill_is_not_called_for_a_child_that_exits(self) -> None:
+        self.assertEqual(self.hooked(["true"], 10), [])
 
 
 class RunSandboxedTests(FakeToolCase):
@@ -2166,10 +2453,12 @@ class RunSandboxedTests(FakeToolCase):
 
     def test_scope_failure_is_raised_not_swallowed(self) -> None:
         with (
+            mock.patch.object(audit_external, "_mem_available", return_value=9 << 30),
             mock.patch.dict(os.environ, {"PATH": str(self.bin)}),
-            self.assertRaises(audit_external.MeasurementError),
+            self.assertRaises(audit_external.MeasurementError) as cm,
         ):
             self.run_in(["true"], scope=True)
+        self.assertIn("systemd-run", str(cm.exception))
 
 
 class S0Tests(FakeToolCase):
@@ -2393,6 +2682,56 @@ class S0Tests(FakeToolCase):
             ):
                 probes.scope_mechanism()
 
+    def test_a_probe_that_ran_out_is_no_outcome(self) -> None:
+        # exit 137 from the docker.sock probe would read as "not present"
+        rows = {
+            r"ran out of resources: timed out": {"timed_out": True, "signal": 9},
+            r"ran out of resources: out of memory": {"oom_killed": True},
+            r"killed \(signal 9\)": {"signal": 9},
+        }
+        for reason, fields in rows.items():
+            probes = audit_external._S0Run(self.ctx)
+            proc = audit_external.Proc(137, "", "", 8192, False, None)
+            proc = dataclasses.replace(proc, **fields)
+            with (
+                self.subTest(reason),
+                mock.patch.object(audit_external, "run_sandboxed", return_value=proc),
+            ):
+                with self.assertRaisesRegex(audit_external.ProbeError, reason):
+                    probes.docker_socket()
+                self.assertEqual((probes.failures, probes.rss), ([], [8192]))
+
+    def test_a_scope_allocation_that_ran_out_is_no_positive_control(self) -> None:
+        probes = audit_external._S0Run(self.context(sandbox=self.sandbox(scope=True)))
+        for reason, fields in (
+            ("timed out", {"timed_out": True}),
+            ("out of memory", {"oom_killed": True}),
+        ):
+            proc = audit_external.Proc(0, "", "", 8192, False, None)
+            proc = dataclasses.replace(proc, **fields)
+            with (
+                self.subTest(reason),
+                mock.patch.object(audit_external, "run_measured", return_value=proc),
+                self.assertRaisesRegex(audit_external.ProbeError, reason),
+            ):
+                probes.scope_mechanism()
+
+    def test_a_scope_allocation_that_segfaults_is_no_positive_control(self) -> None:
+        probes = audit_external._S0Run(self.context(sandbox=self.sandbox(scope=True)))
+
+        def fake_run(argv: list[str], **_kw: Any) -> Any:
+            out = argv[argv.index(audit_external.SCOPE_WRAPPER) + 2]
+            Path(out).write_text("peak=8388608\noom=0\n", encoding="utf-8")
+            return audit_external.Proc(139, "", "", None, False, None)
+
+        with (
+            mock.patch.object(audit_external, "run", fake_run),
+            mock.patch.object(audit_external, "_mem_available", return_value=100 << 30),
+            self.assertRaisesRegex(audit_external.ProbeError, r"killed \(signal 11\)"),
+        ):
+            probes.scope_mechanism()
+        self.assertEqual(probes.rss, [8192])
+
     def test_scope_mechanism_is_skipped_without_scope(self) -> None:
         probes = audit_external._S0Run(self.ctx)
         with mock.patch.object(audit_external, "run_measured") as measured:
@@ -2402,18 +2741,19 @@ class S0Tests(FakeToolCase):
 
 @unittest.skipUnless(
     scope_works(),
-    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+    "systemd-run --user --scope: no working user scope on this machine",
 )
 class ScopedRunSandboxedTests(FakeToolCase):
     def test_production_path_measures_the_host_cgroup(self) -> None:
         code = "b = bytearray(b'x' * (64 << 20))"
-        proc = audit_external.run_sandboxed(
-            [sys.executable, "-c", code],
-            cwd_inside="/w",
-            sandbox=self.sandbox(scope=True),
-            timeout=60,
-            label="T3",
-        )
+        with mock.patch.object(audit_external, "_mem_available", return_value=9 << 30):
+            proc = audit_external.run_sandboxed(
+                [sys.executable, "-c", code],
+                cwd_inside="/w",
+                sandbox=self.sandbox(scope=True),
+                timeout=60,
+                label="T3",
+            )
         self.assertTrue(proc.started)
         self.assertEqual(proc.rc, 0, proc.err)
         assert proc.peak_rss_kb is not None
@@ -3097,7 +3437,9 @@ class CheckC14Tests(RealGitCase):
         ):
             result = audit_external.check_c14(self.c14_ctx(src))
         self.assertEqual(result.status, "error")
-        self.assertRegex(result.reason, r"^.*git -C .*: timed out$")
+        self.assertRegex(
+            result.reason, r"^.*git -C .*: ran out of resources: timed out$"
+        )
 
     def test_a_commit_off_the_default_branch_is_fail(self) -> None:
         src = self.add_source()
@@ -3210,6 +3552,20 @@ class CheckC14Tests(RealGitCase):
             (result.status, result.reason),
             ("error", "C14: ToolError without a message"),
         )
+
+    def test_a_step_refused_for_memory_is_error_not_fail(self) -> None:
+        def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
+            audit_external.run_measured(["true"], label="C14", timeout=5)
+            return "ran"
+
+        with mock.patch.object(
+            audit_external, "_mem_available", return_value=(9 << 30) - 1
+        ):
+            result = audit_external._run_check(
+                self.c14_ctx(), ("C14", "independent statement source"), rules
+            )
+        self.assertEqual(result.status, "error")
+        self.assertIn("ran out of resources: 9215 MiB available", result.reason)
 
     def test_a_messageless_failure_is_fail_with_the_r18_reason(self) -> None:
         def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
@@ -3727,6 +4083,59 @@ class BuildToolTests(WorkspaceCase):
             audit_external.build_tool(self.ctx(), self.EXPORT)
         self.assertFalse((tdir / ".built").exists())
 
+    def attempt_build(self, **spoil: Any) -> tuple[bool, Any, Path]:
+        """One `_attempt` of a build whose sandboxed step ends as `spoil` says."""
+        shutil.rmtree(self.cache, ignore_errors=True)
+        tdir = self.prepare(self.EXPORT)
+        real = audit_external.run_sandboxed
+
+        def spoiled(cmd: list[str], **kw: Any) -> Any:
+            return dataclasses.replace(real(cmd, **kw), **spoil)
+
+        def step(ctx: Any) -> None:
+            audit_external.build_tool(ctx, self.EXPORT)
+
+        ctx = self.ctx()
+        with mock.patch.object(audit_external, "run_sandboxed", spoiled):
+            ok = audit_external._attempt(ctx, "setup", step)
+        return ok, ctx.results[-1] if ctx.results else None, tdir
+
+    def test_a_build_out_of_resources_is_an_error_and_leaves_no_stamp(self) -> None:
+        rows: list[tuple[str, str, dict[str, Any]]] = [
+            ("timeout", "timed out", {"rc": -9, "timed_out": True, "signal": 9}),
+            ("exit 137", "out of memory", {"rc": 137, "signal": 9, "oom_killed": True}),
+            ("exit 0", "out of memory", {"rc": 0, "oom_killed": True}),
+        ]
+        for label, why, spoil in rows:
+            with self.subTest(label):
+                ok, result, tdir = self.attempt_build(**spoil, peak_rss_kb=3 << 20)
+                self.assertFalse(ok)
+                self.assertEqual(result.status, "error")
+                self.assertIn(
+                    f"{self.EXPORT}: build ran out of resources: {why}, peak 3.0 GiB",
+                    result.reason,
+                )
+                self.assertFalse((tdir / ".built").exists())
+
+    def test_an_unknown_peak_is_left_out_of_the_reason(self) -> None:
+        _, result, _ = self.attempt_build(rc=137, signal=9)
+        self.assertEqual(result.status, "error")
+        self.assertIn(f"{self.EXPORT}: build killed (signal 9): ", result.reason)
+        self.assertNotIn("GiB", result.reason)
+
+    def test_a_lean_crash_during_the_tool_build_is_an_error(self) -> None:
+        for code in (134, 137, 139):
+            with self.subTest(code):
+                out = f"trace: .> lean\nerror: Lean exited with code {code}\n"
+                ok, result, tdir = self.attempt_build(rc=1, out=out)
+                self.assertFalse(ok)
+                self.assertEqual(result.status, "error")
+                self.assertIn(
+                    f"{self.EXPORT}: build Lean crashed (exit code {code})",
+                    result.reason,
+                )
+                self.assertFalse((tdir / ".built").exists())
+
     def test_a_build_that_makes_no_binary_is_a_setup_error(self) -> None:
         tdir = self.prepare(self.EXPORT)
         del os.environ["FAKE_BUILD_BIN"]
@@ -4015,6 +4424,34 @@ class C2Tests(WorkspaceCase):
         self.assertEqual(result.id, "C2")
         self.assertRegex(result.reason, regex)
         return result
+
+    def test_a_killed_git_is_an_error(self) -> None:
+        write_exec(self.bin / "git", "#!/bin/sh\nkill -KILL $$\n")
+        result = self.c2()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("killed (signal 9)", result.reason)
+
+    def test_a_git_that_exits_like_a_signal_is_an_error(self) -> None:
+        write_exec(self.bin / "git", "#!/bin/sh\nexit 137\n")
+        result = self.c2()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("killed (signal 9)", result.reason)
+
+    def test_a_git_that_exits_128_is_a_fail(self) -> None:
+        write_exec(self.bin / "git", "#!/bin/sh\nexit 128\n")
+        self.reject("exited 128")
+
+    def test_a_git_that_exits_non_zero_is_a_fail(self) -> None:
+        write_exec(self.bin / "git", "#!/bin/sh\nexit 1\n")
+        self.reject("exited 1")
+
+    def test_a_timed_out_git_ran_out_of_resources(self) -> None:
+        os.environ["FAKE_STATUS_SLEEP"] = "5"
+        self.addCleanup(os.environ.pop, "FAKE_STATUS_SLEEP", None)
+        with mock.patch.object(audit_external, "NET_TIMEOUT", 0.2):
+            result = self.c2()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn(": ran out of resources: timed out", result.reason)
 
     def test_a_pristine_tree_with_matching_revs_passes(self) -> None:
         ctx = self.ctx()
@@ -5450,6 +5887,16 @@ class C3Tests(ExportCase):
         os.environ["FAKE_BUILD_ERR"] += self.sorry_warnings("A")
         self.fails(r"A: 2 .*sorry")
 
+    def test_a_lean_crash_during_the_challenge_build_is_an_error(self) -> None:
+        crashed = audit_external.Proc(
+            1, "error: Lean exited with code 139\n", "", None, False, None
+        )
+        with (
+            mock.patch.object(audit_external, "_run_in_tree", return_value=crashed),
+            self.assertRaisesRegex(audit_external.ToolError, "exit code 139"),
+        ):
+            audit_external._c3_build(self.ctx(), audit_external.Evidence(), {})
+
     def test_build_failure_fails(self) -> None:
         os.environ["FAKE_BUILD_RC"] = "1"
         os.environ["FAKE_BUILD_ERR"] = "error: boom\n"
@@ -6163,6 +6610,43 @@ class C5Tests(SolCase):
         os.environ["FAKE_BUILD_SCRIPT"] = build_script(extra=extra)
         self.fails("not a regular file")
 
+    def crash(self, *lines: str) -> Any:
+        """C5 over a build that prints `lines` and exits 1."""
+        shown = " ".join(shlex.quote(line) for line in lines)
+        os.environ["FAKE_BUILD_SCRIPT"] = f"printf '%s\\n' {shown}"
+        os.environ["FAKE_BUILD_RC"] = "1"
+        return self.c5()
+
+    def test_a_lean_crash_during_the_build_is_an_error(self) -> None:
+        for code in (129, 134, 137, 139):
+            with self.subTest(code):
+                result = self.crash(f"error: Lean exited with code {code}")
+                self.assertEqual(result.status, "error", result.reason)
+                self.assertIn(f"Lean crashed (exit code {code})", result.reason)
+
+    def test_the_crash_line_on_stderr_alone_stays_a_fail(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = "echo 'error: Lean exited with code 137' >&2"
+        os.environ["FAKE_BUILD_RC"] = "1"
+        result = self.c5()
+        self.assertEqual(result.status, "fail", result.reason)
+
+    def test_a_compile_error_beside_a_crash_is_an_error(self) -> None:
+        result = self.crash(
+            "error: A.lean:1:0: type mismatch", "error: Lean exited with code 137"
+        )
+        self.assertEqual(result.status, "error", result.reason)
+
+    def test_an_ordinary_exit_code_in_that_line_stays_a_fail(self) -> None:
+        for line in (
+            "error: Lean exited with code 1",
+            "error: Lean exited with code 128",
+            "info: error: Lean exited with code 137",
+            "error: Lean exited with code 137 said the file",
+        ):
+            with self.subTest(line):
+                result = self.crash(line)
+                self.assertEqual(result.status, "fail", result.reason)
+
     def test_build_failure_fails(self) -> None:
         os.environ["FAKE_BUILD_RC"] = "1"
         self.fails("exited 1")
@@ -6352,7 +6836,8 @@ case "$3" in
 esac
 case "$(basename "$4")" in
   lean) printf '%s' "$FAKE_AX_OUT"; exit "${FAKE_AX_RC:-0}" ;;
-  leanchecker) printf '%s' "$FAKE_LC_OUT"; exit "${FAKE_LC_RC:-0}" ;;
+  leanchecker) printf '%s' "$FAKE_LC_OUT"; printf '%s' "$FAKE_LC_ERR" >&2
+    exit "${FAKE_LC_RC:-0}" ;;
   lean4lean)
     mod=$6
     if [ -f "$FAKE_L4L_DIR/$mod.sleep" ]; then
@@ -6360,12 +6845,19 @@ case "$(basename "$4")" in
       exec sleep 60
     fi
     cat "$FAKE_L4L_DIR/$mod.out"
+    if [ -f "$FAKE_L4L_DIR/$mod.err" ]; then cat "$FAKE_L4L_DIR/$mod.err" >&2; fi
     if [ -f "$FAKE_L4L_DIR/$mod.rc" ]; then exit "$(cat "$FAKE_L4L_DIR/$mod.rc")"; fi
     exit 0 ;;
 esac
 exit 1
 """
-AUDIT_VARS = ("FAKE_AX_OUT", "FAKE_AX_RC", "FAKE_LC_OUT", "FAKE_LC_RC")
+AUDIT_VARS = (
+    "FAKE_AX_OUT",
+    "FAKE_AX_RC",
+    "FAKE_LC_OUT",
+    "FAKE_LC_RC",
+    "FAKE_LC_ERR",
+)
 SOL_TOOLCHAIN_DIR = "/home/audit/.elan/toolchains/leanprover--lean4---v4.34.1/bin"
 AXIOM_LINE = "'{}' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
 
@@ -6431,6 +6923,86 @@ class AuditCase(SolCase):
         path.write_bytes(bytes(data))
 
 
+# What the two modules of the overlap test do; argv: the role, the shared directory.
+OVERLAP = """
+import os, sys, time
+from pathlib import Path
+
+role, shared = sys.argv[1], Path(sys.argv[2])
+
+def wait(until):
+    while not until():
+        time.sleep(0.02)
+
+def gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+if role == "Beal.A":
+    held = bytearray(b"x") * (200 << 20)
+    (shared / "a.pid").write_text(str(os.getpid()))
+    (shared / "holding").touch()
+    wait((shared / "b-started").exists)
+    (shared / "holding").unlink()
+else:
+    (shared / "b-started").touch()
+    wait(lambda: gone(int((shared / "a.pid").read_text())))
+    held = bytearray(b"x") * (150 << 20)
+"""
+
+
+@unittest.skipUnless(
+    scope_works(),
+    "systemd-run --user --scope: no working user scope on this machine",
+)
+class RealC10OverlapTests(AuditCase):
+    """R1: a module that starts beside a big one keeps room for itself after it."""
+
+    def test_a_module_started_beside_a_big_one_is_not_held_to_what_was_left(
+        self,
+    ) -> None:
+        guard_hang(self, 60)
+        program = self.tmp / "overlap.py"
+        program.write_text(OVERLAP, encoding="utf-8")
+        write_exec(
+            self.bin / "lake",
+            "#!/bin/sh\n"
+            f'case "$6" in Beal.A|Beal.B) {sys.executable} {program} "$6" {self.tmp} '
+            "|| exit ;; esac\n"
+            'printf "replaying %s\\nchecked 1 declarations\\n" "$6"\n',
+        )
+        reserve = 64 << 20
+        holding = self.tmp / "holding"
+        real = audit_external._c10_run
+
+        def available() -> int:
+            return reserve + (300 << 20) - (200 << 20 if holding.exists() else 0)
+
+        def b_after_a_holds(*args: Any) -> Any:
+            deadline = time.monotonic() + 20
+            while args[-1] == "Beal.B" and not holding.exists():
+                self.assertLess(time.monotonic(), deadline, "A never held")
+                time.sleep(0.02)
+            return real(*args)
+
+        with (
+            mock.patch.object(audit_external, "STEP_RESERVE", reserve),
+            mock.patch.object(audit_external, "STEP_MINIMUM", 1 << 20),
+            mock.patch.object(audit_external, "_mem_available", available),
+            mock.patch.object(audit_external, "_c10_run", b_after_a_holds),
+        ):
+            ctx = self.ctx(scope=True, workers=2)
+            result = audit_external.check_c10(
+                dataclasses.replace(
+                    ctx, cfg=dataclasses.replace(ctx.cfg, expected_dupskips=None)
+                )
+            )
+        self.assertEqual(result.status, "pass", result.reason)
+
+
 class ManifestFirstMixin:
     """Each check refuses a build that no longer re-hashes to manifest.txt."""
 
@@ -6443,6 +7015,57 @@ class ManifestFirstMixin:
         case.assertEqual(result.status, "fail")
         case.assertIn("changed after C5", result.reason)
         case.assertEqual(case.env_calls(), [])
+
+
+class ManifestSizeTests(unittest.TestCase):
+    """R7: `manifest.txt` may be 64 MiB; every other file below a root stays at 16 MiB."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def sparse(self, name: str, size: int) -> None:
+        with (self.root / name).open("wb") as handle:
+            handle.truncate(size)
+
+    def hashes(self) -> dict[str, str]:
+        ctx: Any = types.SimpleNamespace(run_dir=self.root)
+        return audit_external._manifest_hashes(ctx)
+
+    def test_a_source_file_over_16_mib_is_refused(self) -> None:
+        self.sparse("A.lean", (16 << 20) + 1)
+        with self.assertRaisesRegex(
+            audit_external.SetupError, r"A\.lean is larger than 16 MiB"
+        ):
+            audit_external._read_bytes(self.root, ["A.lean"])
+
+    def test_a_manifest_over_16_mib_is_read(self) -> None:
+        self.sparse("manifest.txt", (16 << 20) + 1)
+        # Read, then judged: zeros are not a manifest line.
+        with self.assertRaisesRegex(
+            audit_external.SetupError, "malformed manifest line"
+        ):
+            self.hashes()
+
+    def test_a_manifest_of_64_mib_is_read(self) -> None:
+        self.sparse("manifest.txt", 64 << 20)
+        data = audit_external._read_bytes(
+            self.root, ["manifest.txt"], audit_external.MAX_MANIFEST_BYTES
+        )
+        self.assertEqual(len(data), 64 << 20)
+
+    def test_a_manifest_over_64_mib_is_refused(self) -> None:
+        self.sparse("manifest.txt", (64 << 20) + 1)
+        with self.assertRaisesRegex(
+            audit_external.SetupError, r"manifest\.txt is larger than 64 MiB"
+        ):
+            self.hashes()
+
+    def test_a_small_manifest_is_parsed(self) -> None:
+        digest = "a" * 64
+        (self.root / "manifest.txt").write_text(f"{digest}  lib/A.olean\n", "ascii")
+        self.assertEqual(self.hashes(), {"lib/A.olean": digest})
 
 
 class WorkerCountTests(unittest.TestCase):
@@ -6623,6 +7246,58 @@ class C7Tests(ManifestFirstMixin, AuditCase):
         self.assertIn("import Beal.A", link.read_text(encoding="utf-8"))
 
 
+class ReplayOnceTests(AuditCase):
+    """R9: one replay per distinct solution module; a replay covers the whole closure."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["FAKE_LC_OUT"] = (
+            "replaying Beal.A with --fresh\nreplaying Beal.B with --fresh\n"
+        )
+
+    def with_modules(self, *modules: str | None) -> None:
+        cmps = tuple(
+            dataclasses.replace(self.cmps[0], name=f"c{i}", solution_module=m)
+            for i, m in enumerate(modules)
+        )
+        self.cfg = dataclasses.replace(self.cfg, comparators=cmps)
+
+    def run_c9(self) -> tuple[Any, list[str]]:
+        """C9's result and the labels of the steps it ran."""
+        with mock.patch.object(
+            audit_external, "_run_step", wraps=audit_external._run_step
+        ) as spy:
+            result = audit_external.check_c9(self.ctx())
+        return result, [c.args[3].label for c in spy.call_args_list]
+
+    def replayed(self) -> list[str]:
+        return [c.rsplit(" ", 1)[1] for c in self.env_calls()]
+
+    def test_three_comparators_on_one_module_start_one_checker(self) -> None:
+        self.with_modules("Beal.A", "Beal.A", "Beal.A")
+        result, labels = self.run_c9()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts, {"modules": 1})
+        self.assertEqual(self.replayed(), ["Beal.A"])
+        self.assertEqual(labels, ["c9leanchecker0"])
+
+    def test_two_modules_run_in_the_order_first_named(self) -> None:
+        self.with_modules("Beal.B", "Beal.A", "Beal.B")
+        result, labels = self.run_c9()
+        self.assertEqual(result.counts, {"modules": 2})
+        self.assertEqual(self.replayed(), ["Beal.B", "Beal.A"])
+        self.assertEqual(labels, ["c9leanchecker0", "c9leanchecker1"])
+
+    def test_a_comparator_without_a_module_among_shared_ones_runs_nothing(
+        self,
+    ) -> None:
+        self.with_modules("Beal.A", None, "Beal.A")
+        result, _ = self.run_c9()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("a comparator has no solution_module", result.reason)
+        self.assertEqual(self.env_calls(), [])
+
+
 class C9Tests(ManifestFirstMixin, AuditCase):
     check = staticmethod(lambda ctx: audit_external.check_c9(ctx))
 
@@ -6741,6 +7416,39 @@ class C10Tests(ManifestFirstMixin, AuditCase):
         self.assertEqual(self.run_c10(jobs=2).counts["workers"], 2)
         with mock.patch.object(audit_external, "_mem_available", return_value=9 << 30):
             self.assertEqual(self.run_c10().counts["workers"], 1)
+
+    def scoped_limits(self) -> tuple[Any, list[int]]:
+        """C10 with scopes on, and the MemoryMax of each module's scope."""
+        limits: list[int] = []
+
+        def fake_run(argv: list[str], **_kw: Any) -> Any:
+            stats = argv[argv.index(audit_external.SCOPE_WRAPPER) + 2]
+            Path(stats).write_text("peak=4096\noom=0\n", encoding="utf-8")
+            limits.extend(
+                int(a.partition("=")[2]) for a in argv if a.startswith("MemoryMax=")
+            )
+            said = f"replaying {argv[-1]}\nchecked 1 declarations\n"
+            out = f"{audit_external.READY_LINE}\n{said}"
+            return audit_external.Proc(0, out, "", None, False, None)
+
+        with mock.patch.object(audit_external, "run", fake_run):
+            return self.run_c10(scope=True, workers=3), limits
+
+    def test_every_module_gets_the_limit_of_the_checks_start(self) -> None:
+        figures = [64 << 30, 20 << 30, 12 << 30, 10 << 30]
+        with mock.patch.object(
+            audit_external, "_mem_available", side_effect=figures
+        ) as available:
+            result, limits = self.scoped_limits()
+        self.assertEqual(result.status, "pass", result.reason)
+        self.assertEqual(limits, [(64 << 30) - audit_external.STEP_RESERVE] * 3)
+        self.assertEqual(available.call_count, 1)
+
+    def test_too_little_memory_at_the_start_runs_no_module(self) -> None:
+        with mock.patch.object(audit_external, "_mem_available", return_value=8 << 30):
+            result, limits = self.scoped_limits()
+        self.assertEqual((result.status, limits), ("error", []), result.reason)
+        self.assertRegex(result.reason, "^ran out of resources: 8192 MiB available")
 
     def test_import_only_module_passes_with_zero_declarations(self) -> None:
         self.closure["Beal.C"] = audit_external.Header((), False)
@@ -6998,6 +7706,7 @@ case "$1" in
     name=${2#--config=/w/cmp/}
     name=${name%.json}
     cat "$FAKE_CMP_DIR/$name.out"
+    if [ -f "$FAKE_CMP_DIR/$name.err" ]; then cat "$FAKE_CMP_DIR/$name.err" >&2; fi
     if [ -f "$FAKE_CMP_DIR/$name.rc" ]; then exit "$(cat "$FAKE_CMP_DIR/$name.rc")"; fi
     exit 0 ;;
 esac
@@ -7313,6 +8022,52 @@ class C12Tests(CmpCase):
     def cmp_calls(self) -> list[str]:
         return [c for c in self.lake_calls() if " :: comparator " in c]
 
+    def reject_kernels(self, err: str, *kernels: str) -> None:
+        text = C14_LOG
+        for kernel in kernels:
+            text = text.replace(
+                f"{kernel} kernel accepts the solution",
+                f"{kernel} kernel rejected the solution",
+            )
+        (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        (self.cmp_out / "A.rc").write_text("1", encoding="utf-8")
+        (self.cmp_out / "A.err").write_text(err, encoding="utf-8")
+
+    def test_a_crashed_kernel_is_an_error_and_recorded_as_one(self) -> None:
+        self.reject_kernels("error: nanoda exited with 139\n", "nanoda")
+        result = self.fails(r"A: nanoda crashed \(exit 139\)$", "error")
+        verdicts = {k["name"]: k["verdict"] for k in result.kernels}
+        self.assertEqual(verdicts["nanoda"], "error")
+
+    def test_a_crash_with_another_kernel_rejecting_is_an_error(self) -> None:
+        self.reject_kernels("error: con-ron exited with 134\n", "con-ron", "nanoda")
+        self.fails(
+            r"A: con-ron crashed \(exit 134\); also not accepted by nanoda, "
+            r"whose exit codes lake comparator does not show$",
+            "error",
+        )
+
+    def test_a_con_kernel_that_declines_is_an_error_and_recorded_as_one(self) -> None:
+        self.reject_kernels("error: con-ron exited with 3\n", "con-ron")
+        result = self.fails(r"A: con-ron gave no verdict \(exit 3\)$", "error")
+        verdicts = {k["name"]: k["verdict"] for k in result.kernels}
+        self.assertEqual(verdicts["con-ron"], "error")
+
+    def test_a_silent_kernels_rejection_is_a_fail_that_says_so(self) -> None:
+        note = "lake comparator runs this kernel silently, so a limit of its own"
+        for kernel in ("Lean default", "Lean paranoid"):
+            with self.subTest(kernel=kernel):
+                self.reject_kernels(f"error: {kernel} exited with 1\n", kernel)
+                self.fails(f"exited 1: .*{note} would look the same$")
+
+    def test_another_kernels_rejection_has_no_silence_note(self) -> None:
+        self.reject_kernels("error: nanoda exited with 1\n", "nanoda")
+        self.assertNotIn("silently", self.fails("exited 1").reason)
+
+    def test_a_rejection_without_a_crash_is_a_fail(self) -> None:
+        self.reject_kernels("error: nanoda exited with 1\n", "nanoda")
+        self.fails("A: lake comparator: exited 1")
+
     def test_the_real_beal_output_passes_against_matching_counts(self) -> None:
         result = self.c12()
         self.assertEqual((result.status, result.reason), ("pass", ""))
@@ -7383,9 +8138,18 @@ class C12Tests(CmpCase):
             "nanoda kernel accepts the solution", "nanoda kernel rejected the solution"
         )
         (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        err = "error: nanoda exited with 1\n"
+        (self.cmp_out / "A.err").write_text(err, encoding="utf-8")
         result = self.fails(r"A: .*exited 1")
         self.assertEqual(self.verdicts(result)["nanoda"], "rejected")
         self.assertEqual(self.verdicts(result)["con-ron"], "error")
+
+    def test_a_kernel_line_on_stderr_is_not_read(self) -> None:
+        self.kernel_log("nanoda", "")
+        line = "nanoda kernel accepts the solution\n"
+        (self.cmp_out / "A.err").write_text(line, encoding="utf-8")
+        result = self.fails(r"A: .*exited 1")
+        self.assertEqual(self.verdicts(result)["nanoda"], "missing")
 
     def test_a_failure_with_no_kernel_line_marks_every_kernel_missing(self) -> None:
         (self.cmp_out / "A.out").write_text("", encoding="utf-8")
@@ -7872,6 +8636,221 @@ class C13Tests(SolCase):
 REAL_ATTEST = audit_external.attest_sources
 
 
+class PressureKillerTests(FakeToolCase):
+    """R5: no audit starts when systemd-oomd may kill the user's steps."""
+
+    UNITS = ("user@1234.service", "user-1234.slice", "user.slice", "-.slice")
+    SETTINGS = ("ManagedOOMMemoryPressure", "ManagedOOMSwap")
+
+    def blocks(
+        self, units: Sequence[str], kill: tuple[str, str] | None = None
+    ) -> list[str]:
+        return [
+            "".join(
+                [f"Id={unit}\n"]
+                + [
+                    f"{name}={'kill' if (unit, name) == kill else 'auto'}\n"
+                    for name in self.SETTINGS
+                ]
+            )
+            for unit in units
+        ]
+
+    USER_UNITS = ("app.slice", "-.slice")
+
+    def systemctl(
+        self,
+        shown: str,
+        *,
+        active: int = 0,
+        state: str | None = None,
+        user: str | None = None,
+        shows: tuple[int, int] = (0, 0),
+    ) -> None:
+        """A fake systemctl: `shown` for the system's units, `user` for the manager's,
+        and the exit status of `show` for each."""
+        if state is None:
+            state = "active" if active == 0 else "inactive"
+        if user is None:
+            user = "\n".join(self.blocks(self.USER_UNITS))
+        (self.tmp / "shown").write_text(shown, encoding="utf-8")
+        (self.tmp / "user").write_text(user, encoding="utf-8")
+        write_exec(
+            self.bin / "systemctl",
+            "#!/bin/sh\n"
+            f'echo "$@" >> {self.tmp}/argv\n'
+            f'if [ "$1" = is-active ]; then echo {state}; exit {active}; fi\n'
+            "echo 'Failed to connect to bus' >&2\n"
+            "echo 'No medium found' >&2\n"
+            f'if [ "$1" = --user ]; then cat {self.tmp}/user; exit {shows[1]}; fi\n'
+            f"cat {self.tmp}/shown\n"
+            f"exit {shows[0]}\n",
+        )
+
+    def refusal(self) -> str:
+        text = audit_external.pressure_killer(1234)
+        assert text is not None
+        self.assertNotIn("\n", text)
+        return text
+
+    def test_without_an_active_oomd_no_setting_matters(self) -> None:
+        kill = (self.UNITS[0], self.SETTINGS[0])
+        for code, state in ((3, "inactive"), (3, "failed"), (4, "inactive")):
+            with self.subTest(is_active=code, state=state):
+                shown = "\n".join(self.blocks(self.UNITS, kill))
+                self.systemctl(shown, active=code, state=state)
+                self.assertIsNone(audit_external.pressure_killer(1234))
+
+    def test_an_oomd_that_is_not_stopped_has_its_settings_read(self) -> None:
+        kill = (self.UNITS[0], self.SETTINGS[0])
+        for state in ("activating", "deactivating", "reloading"):
+            with self.subTest(state):
+                shown = "\n".join(self.blocks(self.UNITS, kill))
+                self.systemctl(shown, active=3, state=state)
+                self.assertIn("=kill", self.refusal())
+
+    def test_all_auto_passes_and_asks_for_every_unit(self) -> None:
+        self.systemctl("\n".join(self.blocks(self.UNITS)))
+        self.assertIsNone(audit_external.pressure_killer(1234))
+        self.assertEqual(
+            (self.tmp / "argv").read_text(encoding="utf-8").splitlines(),
+            [
+                "is-active systemd-oomd",
+                "show -p Id -p ManagedOOMMemoryPressure -p ManagedOOMSwap -- "
+                + " ".join(self.UNITS),
+                "--user show -p Id -p ManagedOOMMemoryPressure -p ManagedOOMSwap -- "
+                + " ".join(self.USER_UNITS),
+            ],
+        )
+
+    def test_kill_on_any_unit_names_unit_property_value_and_remedy(self) -> None:
+        for unit, name in itertools.product(self.UNITS, self.SETTINGS):
+            with self.subTest(unit=unit, setting=name):
+                # blocks in reverse order: a unit is matched by its Id=
+                shown = self.blocks(self.UNITS, (unit, name))[::-1]
+                self.systemctl("\n".join(shown))
+                text = self.refusal()
+                self.assertIn(f"{unit} has {name}=kill", text)
+                target = f"-- {unit}" if unit.startswith("-") else unit
+                self.assertIn(
+                    f"set {name}=auto with `sudo systemctl edit {target}`", text
+                )
+
+    def test_kill_on_a_slice_of_the_user_manager_is_a_refusal(self) -> None:
+        good = "\n".join(self.blocks(self.UNITS))
+        for unit, name in itertools.product(self.USER_UNITS, self.SETTINGS):
+            with self.subTest(unit=unit, setting=name):
+                user = "\n".join(self.blocks(self.USER_UNITS, (unit, name)))
+                self.systemctl(good, user=user)
+                text = self.refusal()
+                self.assertIn(f"{unit} of the user manager has {name}=kill", text)
+                target = f"-- {unit}" if unit.startswith("-") else unit
+                self.assertIn(f"`systemctl --user edit {target}`", text)
+                self.assertNotIn("sudo", text)
+
+    def test_every_bad_setting_is_named(self) -> None:
+        first = (self.UNITS[0], self.SETTINGS[0])
+        shown = self.blocks(self.UNITS, first)
+        shown[2] = self.blocks(self.UNITS, (self.UNITS[2], self.SETTINGS[1]))[2]
+        user = self.blocks(self.USER_UNITS, ("app.slice", self.SETTINGS[1]))
+        self.systemctl("\n".join(shown), user="\n".join(user))
+        text = self.refusal()
+        for want in (
+            f"{self.UNITS[0]} has {self.SETTINGS[0]}=kill",
+            f"{self.UNITS[2]} has {self.SETTINGS[1]}=kill",
+            f"app.slice of the user manager has {self.SETTINGS[1]}=kill",
+        ):
+            self.assertIn(want, text)
+
+    def test_a_refusal_names_the_systemctl_command_that_failed(self) -> None:
+        good = "\n".join(self.blocks(self.UNITS))
+        self.systemctl(good, active=1)
+        self.assertIn("`systemctl is-active` failed", self.refusal())
+        self.systemctl(good, shows=(1, 0))
+        self.assertIn("`systemctl show` failed", self.refusal())
+
+    def test_an_unreadable_setting_is_a_refusal(self) -> None:
+        good = "\n".join(self.blocks(self.UNITS))
+        short = "\n".join(self.blocks(self.UNITS[:-1]))
+        self.systemctl(good, shows=(0, 1))
+        self.assertIn("could not be read", self.refusal())
+        self.systemctl(good, user=self.blocks(self.USER_UNITS)[0])
+        self.assertIn("could not be read", self.refusal())
+        cases: dict[str, tuple[str, int, int]] = {
+            "is-active fails": (good, 1, 0),
+            "show fails": (good, 0, 1),
+            "a unit is missing": (short, 0, 0),
+            "a property is missing": (
+                good.replace("ManagedOOMSwap=auto\n", "", 1),
+                0,
+                0,
+            ),
+            "an unknown value": (good.replace("=auto", "=maybe", 1), 0, 0),
+        }
+        for label, (shown, active, show) in cases.items():
+            with self.subTest(label):
+                self.systemctl(shown, active=active, shows=(show, 0))
+                self.assertIn("could not be read", self.refusal())
+
+    def test_no_systemctl_is_a_refusal(self) -> None:
+        with mock.patch.dict(os.environ, {"PATH": str(self.home)}):
+            self.assertIn("could not be read", self.refusal())
+
+    def test_a_hanging_systemctl_is_a_refusal(self) -> None:
+        hung = subprocess.TimeoutExpired("systemctl", 30)
+        with mock.patch.object(subprocess, "run", side_effect=hung) as run:
+            self.assertIn("could not be read", self.refusal())
+        self.assertGreater(run.call_args.kwargs["timeout"], 0)
+
+    def args(self, *argv: str) -> list[str]:
+        return ["--config", str(AUDIT_JSON), *argv]
+
+    def kill_everywhere(self) -> None:
+        unit = f"user@{os.getuid()}.service"
+        units = (unit, f"user-{os.getuid()}.slice", "user.slice", "-.slice")
+        self.systemctl("\n".join(self.blocks(units, (unit, self.SETTINGS[0]))))
+
+    def test_the_audit_entry_refuses_before_it_makes_a_run_directory(self) -> None:
+        self.kill_everywhere()
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stderr(err),
+            # stubbed so a missing refusal cannot start a real run
+            mock.patch.object(audit_external, "_collect_meta"),
+            mock.patch.object(audit_external, "run_audit", return_value=0) as run,
+        ):
+            rc = audit_external.main(self.args("--cache-root", str(self.tmp / "cache")))
+        self.assertEqual(rc, 3)
+        self.assertEqual(err.getvalue().count("\n"), 1, err.getvalue())
+        self.assertIn("ManagedOOMMemoryPressure=kill", err.getvalue())
+        run.assert_not_called()
+        self.assertFalse((self.tmp / "cache").exists())
+
+    def test_pins_and_scopes_off_ask_nothing(self) -> None:
+        self.kill_everywhere()
+        cfg = audit_external.load_config(AUDIT_JSON, partial=True)
+        for label, argv, scope in (("pins", ["--pins"], True), ("off", [], False)):
+            with (
+                self.subTest(label),
+                mock.patch.object(audit_external.Ctx, "scope", scope),
+            ):
+                # a cache each: two run directories of one second collide
+                cache = str(self.tmp / label)
+                args = audit_external._parse_args(
+                    self.args("--cache-root", cache, *argv)
+                )
+                audit_external._make_ctx(args, cfg)
+                self.assertFalse((self.tmp / "argv").exists())
+
+    def test_record_and_partial_ask_nothing(self) -> None:
+        self.kill_everywhere()
+        with mock.patch.object(audit_external, "record", return_value=0) as record:
+            self.assertEqual(audit_external.main(["--record", str(self.tmp)]), 0)
+        record.assert_called_once()
+        self.assertEqual(audit_external.main(self.args("--partial")), 0)
+        self.assertFalse((self.tmp / "argv").exists())
+
+
 class RunnerCase(unittest.TestCase):
     """`main` end to end with every setup step and check replaced by a stub."""
 
@@ -7895,6 +8874,9 @@ class RunnerCase(unittest.TestCase):
             "prep_sol",
         ):
             patches.append(mock.patch.object(audit_external, name, self.step(name)))
+        patches.append(
+            mock.patch.object(audit_external, "pressure_killer", return_value=None)
+        )
         patches.append(mock.patch.object(audit_external, "build_tool", self.build_tool))
         patches.append(
             mock.patch.object(audit_external, "compute_closure", self.closure)
@@ -7949,6 +8931,8 @@ class RunnerCase(unittest.TestCase):
                 raise audit_external.SetupError(f"{name} refused")
             if error == "tool-error":
                 raise audit_external.ToolError(f"{name} could not start")
+            if error == "no-memory":
+                raise audit_external.MeasurementError(f"{name} ran out of resources")
 
         return fake
 
@@ -8121,6 +9105,16 @@ class RunSequenceTests(RunnerCase):
         entry = self.results()["checks"][-1]
         self.assertEqual((entry["id"], entry["status"]), ("setup", "error"))
         self.assertNotIn("update_pristine", self.calls)
+
+    def test_a_step_without_memory_in_setup_is_an_error_pseudo_check(self) -> None:
+        self.statuses["fetch_src"] = "no-memory"
+        rc, err = self.main()
+        self.assertEqual(rc, 3)
+        entry = self.results()["checks"][-1]
+        self.assertEqual((entry["id"], entry["status"]), ("setup", "error"))
+        self.assertIn("fetch_src ran out of resources", entry["reason"])
+        self.assertNotIn("update_pristine", self.calls)
+        self.assertNotIn("Traceback", err)
 
     def test_a_prep_failure_is_an_error_and_stops(self) -> None:
         self.statuses["prep_sol"] = "setup-error"
@@ -8615,6 +9609,16 @@ class OutsideExitTests(unittest.TestCase):
         with self.assertRaises(audit_external.SetupError) as caught:
             audit_external._outside(["false"], judged=True)
         self.assertNotIsInstance(caught.exception, audit_external.ToolError)
+
+    def test_which_judged_statuses_are_a_signal(self) -> None:
+        for status in (129, 130, 139, 192, 193):
+            signalled = status in (130, 139, 192)
+            with self.subTest(status=status):
+                with self.assertRaises(audit_external.SetupError) as caught:
+                    audit_external._outside(["sh", "-c", f"exit {status}"], judged=True)
+                self.assertEqual(
+                    isinstance(caught.exception, audit_external.ToolError), signalled
+                )
 
 
 class StopFlagTests(unittest.TestCase):
@@ -11341,11 +12345,14 @@ class RootModuleProjectTests(WorkspaceCase):
         challenge = judge.call_args.args[2]
         self.assertEqual(challenge.path, self.run_dir / "pristine" / "XChallenge.lean")
 
-    def make_sol_lakefile(self, **changes: Any) -> dict[str, Any]:
+    def make_sol_lakefile(
+        self, closure: dict[str, Any] | None = None, **changes: Any
+    ) -> dict[str, Any]:
         (self.run_dir / "pristine").mkdir()
         (self.run_dir / "pristine" / "lake-manifest.json").write_bytes(b"{}\n")
         cfg = dataclasses.replace(self.cfg, **changes)
-        audit_external.make_sol(self.ctx(cfg=cfg))
+        extra = {} if closure is None else {"closure": closure}
+        audit_external.make_sol(self.ctx(cfg=cfg, **extra))
         return tomllib.loads((self.run_dir / "sol" / "lakefile.toml").read_text())
 
     def test_closure_root_alone_equal_to_the_prefix_covers_the_root(self) -> None:
@@ -11354,6 +12361,19 @@ class RootModuleProjectTests(WorkspaceCase):
         doc = self.make_sol_lakefile(comparators=(other,))
         self.assertEqual(doc["lean_lib"][0]["globs"], ["X.*"])
 
+    def test_library_options_reach_the_sol_lakefile(self) -> None:
+        options = (("X.A", (("autoImplicit", True),)),)
+        closure = dict.fromkeys(["X.A", "X.B"])
+        (self.src / "X").mkdir()
+        for name in ("A", "B"):
+            (self.src / "X" / f"{name}.lean").write_text("", encoding="utf-8")
+        roots = ("X.B",)
+        doc = self.make_sol_lakefile(
+            closure, library_options=options, closure_roots=roots
+        )
+        globs = [lib["globs"] for lib in doc["lean_lib"]]
+        self.assertEqual(globs, [["X.B"], ["X.A.*"]])
+
     def test_solution_module_alone_equal_to_the_prefix_covers_the_root(self) -> None:
         (self.src / "X.lean").write_text("import Init\n", encoding="utf-8")
         doc = self.make_sol_lakefile(closure_roots=("X.A",))
@@ -11361,6 +12381,21 @@ class RootModuleProjectTests(WorkspaceCase):
 
 
 ROOT_SRC = "challenge/XChallenge.lean"
+
+
+class LeanCrashCallerTests(unittest.TestCase):
+    OUT = "error: Lean exited with code 137\n"
+
+    def test_the_comparator_builds_so_a_crash_there_is_no_verdict(self) -> None:
+        cmp = mock.Mock()
+        cmp.name = "beal"
+        proc = audit_external.Proc(1, self.OUT, "Child exited", None, False, None)
+        with self.assertRaisesRegex(audit_external.ToolError, "exit code 137"):
+            audit_external._require_comparator_zero(cmp, proc)
+
+    def test_a_run_that_exited_zero_is_not_judged_by_its_text(self) -> None:
+        proc = audit_external.Proc(0, self.OUT, "", None, False, None)
+        self.assertIsNone(audit_external.lake_crash(proc))
 
 
 class RootModuleC3Tests(ExportCase):
@@ -11810,7 +12845,7 @@ class C19Tests(CmpCase):
         refusal = c19_refusal("faithful", "Beal.A")
         rows: dict[str, tuple[Any, str]] = {
             "killed": (c19_proc(-9, signal=9), "killed"),
-            "oom": (c19_proc(0, ok, oom_killed=True), "killed"),
+            "oom": (c19_proc(0, ok, oom_killed=True), "out of memory"),
             "timeout": (c19_proc(0, ok, timed_out=True), "timed out"),
             "not started": (c19_proc(0, ok, started=False), "did not start"),
             "not runnable": (c19_proc(127), "could not run"),
@@ -12141,6 +13176,746 @@ def _load_export_check_tests() -> Any:
 for _other in _load_export_check_tests()._audited_toolchains():
     _name = "C19LaunchTestsOn_" + re.sub(r"\W", "_", _other.rsplit(":", 1)[1])
     globals()[_name] = type(_name, (C19LaunchTests,), {"toolchain": _other})
+
+
+# --- R2: a checker's own limit, or a crash inside it, is no verdict -------------------
+
+LIMIT_TEXTS = (
+    "(kernel) deterministic timeout",
+    "(kernel) excessive memory consumption detected",
+    "(kernel) deep recursion detected",
+    (
+        "(kernel) deep recursion detected, use `set_option maxRecDepth <num>` to "
+        "increase the limit"
+    ),
+)
+MISMATCH = "(kernel) declaration type mismatch"
+
+
+def failed_proc(err: str, rc: int = 1, out: str = "") -> Any:
+    return audit_external.Proc(rc, out, err, 10, False, None)
+
+
+# The first stderr line of leanchecker's and of lean4lean's own failure.
+REPLAYING = "uncaught exception: while replaying declaration 'x':"
+FOUND = "lean4lean found a problem in Beal.A:"
+
+
+class CheckerLimitTests(AuditCase):
+    def setUp(self) -> None:
+        super().setUp()
+        guard_hang(self, 30)
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=None)
+        for name, value in (("_usable_cpus", 4), ("_mem_available", 64 << 30)):
+            patcher = mock.patch.object(audit_external, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def limited(self, module: str, error: str) -> None:
+        self.l4l_module(module, "", rc=1)
+        (self.l4l / f"{module}.err").write_text(
+            f"lean4lean found a problem in {module}:\n{error}\n", encoding="utf-8"
+        )
+
+    def test_each_limit_in_each_checkers_shape(self) -> None:
+        for text in LIMIT_TEXTS:
+            for err in (
+                f"{REPLAYING}\n{text}\n",
+                f"{REPLAYING}  \n\n{text}  \n\n",
+                f"{FOUND}\nat Nat.gcd: {text}\n",
+                f"{FOUND}\nat \u00aba\nb\u00bb: {text}\n\n",
+            ):
+                with self.subTest(err=err):
+                    self.assertEqual(
+                        audit_external.checker_limit(failed_proc(err)), text
+                    )
+
+    def test_a_limit_outside_either_shape_is_not_one(self) -> None:
+        text = "(kernel) deterministic timeout"
+        forged = f"uncaught exception: Invalid constructor a\u00bb\nx: {text}"
+        for err in (
+            text,
+            f"uncaught exception: {text}",
+            f"at Nat.gcd: {text}",
+            f"{REPLAYING}\nat foo: {text}",
+            f"{FOUND}\n{text}",
+            f"{FOUND}\nat foo:\n{text}",
+            forged,
+            f"{forged}\n{REPLAYING}\nx: {text}",
+            f"{FOUND}\nInvalid constructor a\u00bb\nx: {text}",
+        ):
+            with self.subTest(err=err):
+                self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
+
+    def test_anything_else_is_not_a_limit(self) -> None:
+        text = "(kernel) deterministic timeout"
+        for body in (
+            f"at foo: {MISMATCH}",
+            f"at \u00ab{text}\u00bb: {MISMATCH}",
+            f"at \u00abx\n{text}\ny\u00bb: {MISMATCH}",
+            f"at x\n{text}\nat foo: {MISMATCH}",
+            f"at foo: {text} and more",
+            f"at foo:{text}",
+            "",
+        ):
+            with self.subTest(body=body):
+                proc = failed_proc(f"{FOUND}\n{body}\n")
+                self.assertIsNone(audit_external.checker_limit(proc))
+
+    def test_a_rejection_ending_on_a_name_with_a_limits_text_is_not_a_limit(
+        self,
+    ) -> None:
+        # measured with leanchecker v4.36.0: a theorem of the type of an axiom named
+        # `Name.str .anonymous "a»\nx: (kernel) deterministic timeout"`, wrong proof
+        err = (
+            "uncaught exception: while replaying declaration 'bad':\n"
+            "(kernel) declaration type mismatch, 'bad' has type\n"
+            "  True\n"
+            "but it is expected to have type\n"
+            "  a»\n"
+            "    x: (kernel) deterministic timeout\n"
+        )
+        self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
+
+    def test_a_second_kernel_message_on_the_line_is_not_a_limit(self) -> None:
+        text = "(kernel) deterministic timeout"
+        for err in (
+            f"{FOUND}\nat foo: (kernel) declaration has metavariables 'x: {text}\n",
+            f"uncaught exception: while replaying declaration '(kernel) x':\n{text}\n",
+        ):
+            with self.subTest(err=err):
+                self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
+
+    def test_a_first_line_without_its_colon_is_not_a_limit(self) -> None:
+        err = f"{FOUND.removesuffix(':')}\nat foo: (kernel) deterministic timeout\n"
+        self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
+
+    def test_stdout_is_not_read(self) -> None:
+        proc = failed_proc("", out=LIMIT_TEXTS[0])
+        self.assertIsNone(audit_external.checker_limit(proc))
+
+    def test_exit_zero_is_never_a_limit(self) -> None:
+        proc = failed_proc(f"{REPLAYING}\n{LIMIT_TEXTS[0]}", rc=0)
+        self.assertIsNone(audit_external.checker_limit(proc))
+
+    def test_c10_with_a_module_at_a_limit_is_error(self) -> None:
+        self.limited("Beal.B", f"at Nat.gcd: {LIMIT_TEXTS[0]}")
+        result = audit_external.check_c10(self.ctx())
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertEqual(result.reason, f"Beal.B: {LIMIT_TEXTS[0]}")
+
+    def test_c10_with_a_limit_and_a_rejection_is_fail(self) -> None:
+        self.limited("Beal.A", f"at Nat.gcd: {LIMIT_TEXTS[0]}")
+        self.limited("Beal.B", f"at foo: {MISMATCH}")
+        result = audit_external.check_c10(self.ctx())
+        self.assertEqual((result.status, result.reason), ("fail", "Beal.B: exit 1"))
+
+    def test_c9_with_a_limit_is_error_and_a_rejection_is_fail(self) -> None:
+        os.environ["FAKE_LC_RC"] = "1"
+        for text, status in ((LIMIT_TEXTS[1], "error"), (MISMATCH, "fail")):
+            with self.subTest(text=text):
+                os.environ["FAKE_LC_ERR"] = f"{REPLAYING}\n{text}\n"
+                result = audit_external.check_c9(self.ctx())
+                self.assertEqual(result.status, status, result.reason)
+                self.assertIn(text, result.reason)
+
+
+class CrashedKernelTests(unittest.TestCase):
+    CMP: Any = types.SimpleNamespace(name="probe")
+
+    def refuse(self, err: str, rc: int = 1, **said: str) -> None:
+        kernels = audit_external.KERNEL_ORDER
+        said = {"nanoda": "rejected"} | {
+            k.replace("_", "-"): v for k, v in said.items()
+        }
+        verdicts = [said.get(kernel, "accepts") for kernel in kernels]
+        audit_external._refuse_unjudged(self.CMP, failed_proc(err, rc), verdicts)
+
+    def test_a_kernels_own_exit_status_stays_a_rejection(self) -> None:
+        for status in (1, 101, 128):
+            with self.subTest(status=status):
+                self.refuse(f"error: nanoda exited with {status}\n")
+
+    def test_a_status_above_128_is_no_verdict(self) -> None:
+        for status in (134, 139):
+            want = rf"probe: nanoda crashed \(exit {status}\)$"
+            with (
+                self.subTest(status=status),
+                self.assertRaisesRegex(audit_external.ToolError, want),
+            ):
+                self.refuse(f"error: nanoda exited with {status}\n")
+
+    def test_only_the_whole_last_error_line_of_a_known_kernel_counts(self) -> None:
+        line = "error: nanoda exited with 139"
+        for err in (
+            f"{line}\nerror: nanoda exited with 1\n",
+            f"at «{line}»\n",
+            f"{line} \u00bb\n",
+            "error: other exited with 139\n",
+        ):
+            with self.subTest(err=err):
+                self.refuse(err)
+
+    def test_which_exit_statuses_of_each_kernel_are_no_verdict(self) -> None:
+        declines = {("con-leche", 2), ("con-leche", 3), ("con-ron", 2), ("con-ron", 3)}
+        for kernel in audit_external.KERNEL_ORDER:
+            for status in (1, 2, 3, 101, 129, 139):
+                err = f"error: {kernel} exited with {status}\n"
+                with self.subTest(kernel=kernel, status=status):
+                    if status > 128:
+                        want = f"{kernel} crashed \\(exit {status}\\)"
+                    elif (kernel, status) in declines:
+                        want = f"{kernel} gave no verdict \\(exit {status}\\)"
+                    else:
+                        self.refuse(err)
+                        continue
+                    with self.assertRaisesRegex(audit_external.ToolError, want):
+                        self.refuse(err)
+
+    def test_a_dead_child_is_no_verdict(self) -> None:
+        want = r"a child of lake comparator crashed \(exit 139\)"
+        with self.assertRaisesRegex(audit_external.ToolError, want):
+            self.refuse("error: Child exited with 139\n")
+        self.refuse("error: Child exited with 1\n")
+
+    def test_an_interaction_error_beside_a_rejection_is_no_verdict(self) -> None:
+        err = "error: Error while interacting with con-leche kernel: broken\n  pipe\n"
+        want = (
+            "error interacting with con-leche; also not accepted by nanoda, "
+            "whose exit codes lake comparator does not show$"
+        )
+        with self.assertRaisesRegex(audit_external.ToolError, want):
+            self.refuse(err, con_leche="error")
+
+    def test_a_dead_child_does_not_decide_an_interaction_error(self) -> None:
+        with self.assertRaisesRegex(audit_external.ToolError, "with con-leche"):
+            self.refuse("error: Child exited with 1\n", con_leche="error")
+
+    def test_an_interaction_error_in_stderr_alone_is_not_read(self) -> None:
+        self.refuse("at x\nerror: Error while interacting with nanoda kernel'\n")
+
+    def test_a_kernels_exit_status_decides_beside_an_interaction_error(self) -> None:
+        self.refuse(
+            "error: con-leche exited with 1\n", con_leche="rejected", nanoda="error"
+        )
+
+    def test_exit_zero_is_never_a_crash(self) -> None:
+        self.refuse("error: nanoda exited with 139\n", rc=0)
+
+
+class RealCrashedKernelTests(unittest.TestCase):
+    """C12's step over real exports of the core-only probe, its nanoda replaced by a
+    command that dies (R4). Real bwrap, and a real scope where user scopes work."""
+
+    def setUp(self) -> None:
+        lake = shutil.which("lake")
+        if lake is None or not real_bwrap_available():
+            if os.environ.get("CI") == "true":
+                self.fail("lake and bwrap are required under CI=true")
+            self.skipTest("lake or bwrap is not installed")
+        self.lake = lake
+        guard_hang(self, 180)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.tree = self.tmp / "probe"
+        shutil.copytree(REPO_ROOT / "tests/fixtures/fidelity-probes", self.tree)
+        self.run_dir = self.tmp / "run"
+        (self.tmp / "cache" / "audit-tools").mkdir(parents=True)
+
+    def lake_out(self, *args: str) -> str:
+        done = subprocess.run(
+            [self.lake, *args],
+            cwd=self.tree,
+            env={k: v for k, v in os.environ.items() if k not in GIT_VARS},
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout
+
+    def write_exports(self) -> None:
+        """Both exports, of the declarations comparator itself says it exports."""
+        config = "--config=probe/comparator.json"
+        said = self.lake_out("comparator", config, "--inadvisably-no-sandbox")
+        asked = re.findall(r"^Exporting #\[(.*)\] from (\w+)$", said, re.MULTILINE)
+        kinds = {"ProbeChallenge": "challenge", "Probe": "solution"}
+        self.assertEqual([module for _, module in asked], list(kinds), said)
+        for names, module in asked:
+            out = self.run_dir / "exports" / kinds[module] / "probe.ndjson"
+            out.parent.mkdir(parents=True)
+            export = self.lake_out(
+                "env", "leanexport", module, "--", *names.split(", ")
+            )
+            out.write_text(export, encoding="utf-8")
+
+    def write_config(self, nanoda: str) -> None:
+        """The audit's own C12 config, with `nanoda` run as a shell command."""
+        rel = "probe/comparator.json"
+        cmp = audit_external.Comparator(
+            name="probe",
+            config=rel,
+            challenge="probe/challenge/ProbeChallenge.lean",
+            config_sha256=audit_external.file_sha256(self.tree / rel),
+        )
+        doc = audit_external.comparator_config(
+            self.tree, cmp, audit_external.COMPARATOR_BIN
+        )
+        # the con kernels add ten seconds to each run and nothing to this claim
+        del doc["external_kernels"]["con-leche"], doc["external_kernels"]["con-ron"]
+        doc["external_kernels"]["nanoda"] = ["/bin/sh", "-c", nanoda]
+        out = self.run_dir / "cmp" / "probe.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(doc), encoding="utf-8")
+
+    def step(self, nanoda: str, evidence: Any) -> None:
+        """`_comparator_one` with its real sandbox, under a cap of 1 GiB."""
+        self.write_config(nanoda)
+        counted = dict.fromkeys(audit_external.COUNTED_KINDS, 0)
+        stats = audit_external.ExportStats(counted, frozenset())
+        ctx: Any = types.SimpleNamespace(
+            run_dir=self.run_dir,
+            cache_root=self.tmp / "cache",
+            elan_dir=None,
+            scope=scope_works(),
+            deadline=None,
+            solution_stats={"probe": stats},
+        )
+        run = audit_external.ComparatorRun(
+            "c12p",
+            "cmp",
+            audit_external.COMPARATOR_BIN,
+            audit_external._comparator_sandbox(ctx),
+        )
+        cmp: Any = types.SimpleNamespace(name="probe")
+        available = audit_external.STEP_RESERVE + (1 << 30)
+        with mock.patch.object(
+            audit_external, "_mem_available", return_value=available
+        ):
+            audit_external._comparator_one(ctx, run, cmp, 0, ({}, evidence))
+
+    def nanoda_verdict(self, evidence: Any) -> list[str]:
+        return [k["verdict"] for k in evidence.kernels if k["name"] == "nanoda"]
+
+    def test_a_kernel_killed_inside_the_step_is_no_verdict(self) -> None:
+        self.write_exports()
+        with self.subTest("dies"):
+            evidence = audit_external.Evidence()
+            want = r"^probe: nanoda crashed \(exit 139\)"
+            with self.assertRaisesRegex(audit_external.ToolError, want):
+                self.step("kill -SEGV $$", evidence)
+            self.assertEqual(self.nanoda_verdict(evidence), ["error"])
+        with self.subTest("control: exits 1"):
+            evidence = audit_external.Evidence()
+            want = r"^probe: lake comparator: exited 1: "
+            with self.assertRaisesRegex(audit_external.SetupError, want) as caught:
+                self.step("exit 1", evidence)
+            self.assertNotIsInstance(caught.exception, audit_external.ToolError)
+            self.assertEqual(self.nanoda_verdict(evidence), ["rejected"])
+
+
+def library_config(libraries: Any) -> dict[str, Any]:
+    return {**full_config(), "library_options": libraries}
+
+
+def theorem(name: str, *imports: str) -> str:
+    """A module that builds only where `autoImplicit` is on."""
+    lines = [f"import {module}\n" for module in imports]
+    return (
+        "".join(lines) + f"theorem {name} : \u2200 x : \u03b1, x = x := fun _ => rfl\n"
+    )
+
+
+class LibraryOptionsTests(ConfigCase):
+    def test_absent_is_empty(self) -> None:
+        self.assertEqual(self.load(full_config()).library_options, ())
+
+    def test_options_load_sorted_and_hashable(self) -> None:
+        cfg = self.load(
+            library_config({"OAI.B": {"z": 1, "a.b": False}, "OAI.A": {"c": "s"}})
+        )
+        self.assertEqual(
+            cfg.library_options,
+            (("OAI.A", (("c", "s"),)), ("OAI.B", (("a.b", False), ("z", 1)))),
+        )
+        self.assertIsInstance(hash(cfg), int)
+
+    def test_a_bad_value_is_refused(self) -> None:
+        for bad in (
+            [],
+            {"OAI.A": []},
+            {"OAI.A": {}},
+            {"OAI.A": {"a b": True}},
+            {"OAI.A": {"a": 1.5}},
+            {"OAI.A": {"a": "x\ny"}},
+            {"OAI.A": {"a": -1}},
+            {"": {"a": True}},
+            {"OAI..A": {"a": True}},
+            {"OAI.*": {"a": True}},
+        ):
+            with self.subTest(bad=bad):
+                message = reject(self, library_config(bad))
+                self.assertIn("library_options", message)
+                self.assertNotIn("unknown key", message)
+
+    def test_a_key_under_another_key_is_refused(self) -> None:
+        options = {"a": True}
+        bad = {"OAI.A.B.C": options, "OAI.A.B": options}
+        self.assertIn("OAI.A.B.C", reject(self, library_config(bad)))
+        bad = {"OAI.A": options, "OAI.A.B.C": options}
+        self.assertIn("OAI.A.B.C", reject(self, library_config(bad)))
+        self.load(library_config({"OAI.A": options, "OAI.AB": options}))
+
+    def test_sol_lakefile_without_the_field_is_unchanged(self) -> None:
+        cfg = self.load(full_config())
+        self.assertEqual(
+            audit_external._sol_lakefile_text(cfg, ["OAI.A.B"]),
+            'name = "audit"\n'
+            'defaultTargets = ["AuditSolution"]\n\n'
+            "[leanOptions]\n"
+            '"autoImplicit" = false\n\n'
+            "[[require]]\n"
+            'name = "mathlib"\n'
+            f'git = "{audit_external.MATHLIB_URL}"\n'
+            f'rev = "{"e" * 40}"\n\n'
+            "[[lean_lib]]\n"
+            'name = "AuditSolution"\n'
+            'globs = ["OAI.+"]\n',
+        )
+
+    def test_sol_lakefile_gains_one_library_per_key(self) -> None:
+        key = "backward.isDefEq.respectTransparency"
+        cfg = self.load(library_config({"OAI.B": {"a": 2}, "OAI.A": {key: False}}))
+        closure = ["OAI.A", "OAI.A.B", "OAI.B", "OAI.C"]
+        libraries = tomllib.loads(audit_external._sol_lakefile_text(cfg, closure))[
+            "lean_lib"
+        ]
+        self.assertEqual(
+            libraries,
+            [
+                {"name": "AuditSolution", "globs": ["OAI.C"]},
+                {
+                    "name": "AuditOptions0",
+                    "globs": ["OAI.A.*"],
+                    "leanOptions": {
+                        "backward": {"isDefEq": {"respectTransparency": False}}
+                    },
+                },
+                {
+                    "name": "AuditOptions1",
+                    "globs": ["OAI.B.*"],
+                    "leanOptions": {"a": 2},
+                },
+            ],
+        )
+
+    def test_a_dotted_option_name_is_a_bare_key_in_both_tables(self) -> None:
+        options = {"backward.isDefEq.x": False, "backward.other.y": 2, "plain": "s"}
+        data = library_config({"OAI.A": options})
+        data["lean_options"] = options
+        text = audit_external._sol_lakefile_text(self.load(data), ["OAI.A"])
+        nested = {
+            "backward": {"isDefEq": {"x": False}, "other": {"y": 2}},
+            "plain": "s",
+        }
+        doc = tomllib.loads(text)
+        self.assertEqual(doc["leanOptions"], nested)
+        self.assertEqual(doc["lean_lib"][1]["leanOptions"], nested)
+        for line in (
+            "backward.isDefEq.x = false",
+            "backward.other.y = 2",
+            '"plain" = "s"',
+        ):
+            self.assertEqual(text.splitlines().count(line), 2, line)
+
+    def test_an_option_name_under_another_option_name_is_refused(self) -> None:
+        for names in (("a.b", "a.b.c"), ("a", "a.b")):
+            options = dict.fromkeys(names, True)
+            top = {**full_config(), "lean_options": options}
+            for data in (top, library_config({"OAI.A": options})):
+                with self.subTest(names=names, data=data.get("library_options")):
+                    self.assertIn(names[1], reject(self, data))
+        self.load(library_config({"OAI.A": {"a.b": True, "a.bc": True}}))
+
+    def test_the_solution_library_covers_every_module_under_no_key(self) -> None:
+        closure = [
+            "P",
+            "P.N",
+            "P.N.K",
+            "P.N.K.X",
+            "P.N.M",
+            "P.N.M.Y",
+            "P.Q.R",
+            "P.Q.S",
+            "P.Z",
+        ]
+        for keys, want in (
+            ({"P.N.K"}, ["P", "P.N", "P.N.M.*", "P.Q.+", "P.Z"]),
+            ({"P.Q.R"}, ["P", "P.N.*", "P.Q.S", "P.Z"]),
+        ):
+            with self.subTest(keys=keys):
+                self.assertEqual(audit_external._unkeyed_globs(closure, keys), want)
+
+    def test_a_closure_root_under_a_key_is_refused(self) -> None:
+        cfg = self.load(library_config({"OAI.A": {"a": True}}))
+        want = (
+            "closure root OAI.A.B is under the library_options key OAI.A; "
+            "AuditSolution would not build it$"
+        )
+        with self.assertRaisesRegex(audit_external.SetupError, want):
+            audit_external.check_module_keys(cfg, ["OAI.A", "OAI.A.B"])
+
+    def test_pristine_lakefile_does_not_change(self) -> None:
+        texts = [
+            audit_external._lakefile_text(cfg, "audit", "Lib", roots=["C"])
+            for cfg in (
+                self.load(full_config()),
+                self.load(library_config({"OAI.A": {"a": True}})),
+            )
+        ]
+        self.assertEqual(texts[0], texts[1])
+
+    def test_a_key_that_is_no_module_of_the_closure_is_refused(self) -> None:
+        data = library_config({"OAI.C": {"a": True}, "OAI.Gone": {"a": True}})
+        data["time_limits"] = {"C10": 5, "OAI.C": 5, "OAI.Lost": 5}
+        cfg = self.load(data)
+        with self.assertRaises(audit_external.SetupError) as caught:
+            audit_external.check_module_keys(cfg, ["OAI.C"])
+        self.assertRegex(str(caught.exception), "OAI.Gone, OAI.Lost$")
+        audit_external.check_module_keys(cfg, ["OAI.C", "OAI.Gone", "OAI.Lost"])
+        audit_external.check_module_keys(self.load(full_config()), [])
+
+    def test_the_keys_are_checked_between_the_closure_and_the_first_fetch(
+        self,
+    ) -> None:
+        steps = audit_external._setup_steps()
+        at = steps.index(audit_external._check_keys)
+        self.assertEqual(steps[at - 1], audit_external._compute_closure)
+        self.assertEqual(steps[at + 1], audit_external.update_pristine)
+        cfg = self.load(library_config({"OAI.Gone": {"a": True}}))
+        with self.assertRaisesRegex(audit_external.SetupError, "OAI.Gone"):
+            audit_external._check_keys(mock.Mock(cfg=cfg, closure={}))
+
+    def test_real_lake_only_prints_the_status_of_a_killed_lean(self) -> None:
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("CI") == "true":
+                self.fail("lake is not installed")
+            self.skipTest("lake is not installed")
+        tree = self.dir / "crash"
+        tree.mkdir()
+        (tree / "lakefile.toml").write_text(
+            'name = "p"\ndefaultTargets = ["P"]\n[[lean_lib]]\nname = "P"\n',
+            encoding="utf-8",
+        )
+        toolchain = (REPO_ROOT / "lean-toolchain").read_text(encoding="utf-8")
+        (tree / "lean-toolchain").write_text(toolchain, encoding="utf-8")
+        # the Lean that elaborates this file kills itself
+        (tree / "P.lean").write_text(
+            "#eval show IO Unit from do\n"
+            "  let pid ← IO.Process.getPID\n"
+            "  discard <| IO.Process.output\n"
+            '    {cmd := "kill", args := #["-KILL", toString pid]}\n'
+            "  IO.sleep 5000\n",
+            encoding="utf-8",
+        )
+        done = subprocess.run(
+            [lake, "build"],
+            cwd=tree,
+            env={k: v for k, v in os.environ.items() if k not in GIT_VARS},
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=600,
+            check=False,
+        )
+        proc = audit_external.Proc(
+            done.returncode, done.stdout, done.stderr, None, False, None
+        )
+        self.assertEqual(proc.rc, 1, proc.out + proc.err)
+        self.assertEqual(
+            audit_external.lake_crash(proc), "Lean crashed (exit code 137)"
+        )
+
+    def test_real_lake_gives_a_library_its_options_and_no_other(self) -> None:
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("CI") == "true":
+                self.fail("lake is not installed")
+            self.skipTest("lake is not installed")
+        cfg = dataclasses.replace(
+            self.load(full_config()),
+            module_prefix="P",
+            closure_roots=("P.R",),
+            lean_options=(("autoImplicit", False), ("pp.all", True)),
+            library_options=(
+                (
+                    "P.A",
+                    (
+                        ("autoImplicit", True),
+                        ("backward.isDefEq.respectTransparency", False),
+                    ),
+                ),
+            ),
+        )
+        modules = {
+            "P.A": theorem("a", "P.D"),
+            "P.A.B": theorem("b"),
+            "P.C": theorem("c", "P.A"),
+            "P.D": "theorem d : True := trivial\n",
+            "P.R": "import P.A.B\nimport P.C\n",
+        }
+        text = audit_external._sol_lakefile_text(cfg, modules)
+        require = text[text.index("[[require]]") : text.index("[[lean_lib]]")]
+        tree = self.dir / "probe"
+        (tree / "P" / "A").mkdir(parents=True)
+        (tree / "lakefile.toml").write_text(text.replace(require, ""), encoding="utf-8")
+        toolchain = (REPO_ROOT / "lean-toolchain").read_text(encoding="utf-8")
+        (tree / "lean-toolchain").write_text(toolchain, encoding="utf-8")
+        # the keyed module last: which library collects it first must not matter
+        for module, source in sorted(modules.items(), key=lambda m: m[0] == "P.A"):
+            path = tree / f"{module.replace('.', '/')}.lean"
+            path.write_text(source, encoding="utf-8")
+        done = subprocess.run(
+            [lake, "build", "--wfail", audit_external.SOLUTION_LIB],
+            cwd=tree,
+            env={k: v for k, v in os.environ.items() if k not in GIT_VARS},
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=600,
+            check=False,
+        )
+        out = done.stdout + done.stderr
+        built = sorted(
+            p.relative_to(tree / ".lake/build/lib/lean").as_posix()
+            for p in (tree / ".lake/build/lib/lean").rglob("*.olean")
+        )
+        self.assertNotEqual(done.returncode, 0, out)
+        self.assertEqual(built, ["P/A.olean", "P/A/B.olean", "P/D.olean"], out)
+        self.assertIn("P/C.lean", out)
+
+
+class TimeLimitTests(ConfigCase):
+    def limited(self, limits: Any) -> dict[str, Any]:
+        return {**full_config(), "time_limits": limits}
+
+    def ctx(self, limits: dict[str, int]) -> Any:
+        return audit_external.Ctx(
+            cfg=self.load(self.limited(limits)),
+            run_dir=self.dir / "run",
+            cache_root=self.dir / "cache",
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=3.0,
+            repo_root=self.dir,
+        )
+
+    def test_absent_is_empty(self) -> None:
+        self.assertEqual(self.load(full_config()).time_limits, ())
+
+    def test_check_ids_and_module_names_load(self) -> None:
+        cfg = self.load(self.limited({"OAI.A": 7, "C10": 9, "OAI": 1}))
+        self.assertEqual(cfg.time_limits, (("C10", 9), ("OAI", 1), ("OAI.A", 7)))
+        self.assertIsInstance(hash(cfg), int)
+
+    def test_a_bad_entry_is_refused(self) -> None:
+        for bad in (
+            [],
+            {"C99": 1},
+            {"S0": 1},
+            {"c10": 1},
+            {"Other.A": 1},
+            {"OAIX": 1},
+            {"OAI..A": 1},
+            {"C10": 0},
+            {"C10": -1},
+            {"C10": True},
+            {"C10": "5"},
+            {"C10": 1.5},
+            {"C10": 2**63},
+        ):
+            with self.subTest(bad=bad):
+                message = reject(self, self.limited(bad))
+                self.assertIn("time_limits", message)
+                self.assertNotIn("unknown key", message)
+
+    def test_a_check_with_no_time_limit_is_refused_by_name(self) -> None:
+        message = reject(self, self.limited({"C13": 5}))
+        self.assertIn("time_limits key C13: the check has no time limit", message)
+        self.assertEqual(self.load(self.limited({"C19": 5})).time_limits, (("C19", 5),))
+
+    def test_a_check_takes_a_limit_exactly_when_it_reads_its_deadline(self) -> None:
+        source = SCRIPT.read_text(encoding="utf-8")
+        defined = {
+            node.name: node
+            for node in ast.parse(source).body
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+        }
+
+        def reads_deadline(check_id: str) -> bool:
+            seen: set[str] = set()
+            todo = [f"check_{check_id.lower()}"]
+            while todo:
+                name = todo.pop()
+                if name not in seen:
+                    seen.add(name)
+                    todo += [
+                        node.id
+                        for node in ast.walk(defined[name])
+                        if isinstance(node, ast.Name) and node.id in defined
+                    ]
+            return "_limit" in seen
+
+        def accepted(check_id: str) -> bool:
+            try:
+                self.load(self.limited({check_id: 5}))
+            except audit_external.ConfigError:
+                return False
+            return True
+
+        checks = audit_external.CHECKS
+        self.assertEqual(
+            [c for c in checks if accepted(c)],
+            [c for c in checks if reads_deadline(c)],
+        )
+
+    def test_a_check_gets_its_entry_before_the_last_pass_is_read(self) -> None:
+        ctx = self.ctx({"C10": 7, "C5": 90000})
+        with mock.patch.object(audit_external, "_last_pass") as last:
+            self.assertEqual(audit_external.timeout_for(ctx, "C10"), 7.0)
+            self.assertEqual(audit_external.timeout_for(ctx, "C5"), 90000.0)
+        last.assert_not_called()
+        self.assertEqual(
+            audit_external.timeout_for(ctx, "C7"), audit_external.SIX_HOURS
+        )
+
+    def module_timeout(self, module: str, remaining: float) -> float:
+        ctx = self.ctx({"OAI.Slow": 21600})
+        ctx.deadline = 1000.0 + remaining
+        with (
+            mock.patch.object(audit_external.time, "monotonic", return_value=1000.0),
+            mock.patch.object(
+                audit_external, "run_sandboxed", side_effect=OSError("no")
+            ) as run,
+        ):
+            audit_external._c10_run(ctx, PurePosixPath("/t"), mock.Mock(), 0, module)
+        return run.call_args.kwargs["timeout"]
+
+    def test_a_c10_module_gets_the_smaller_of_its_limit_and_the_rest(self) -> None:
+        for module, remaining, want in (
+            ("OAI.A", 86400.0, 3600.0),
+            ("OAI.A", 40.0, 40.0),
+            ("OAI.Slow", 86400.0, 21600.0),
+            ("OAI.Slow", 50.0, 50.0),
+        ):
+            with self.subTest(module=module, remaining=remaining):
+                self.assertEqual(self.module_timeout(module, remaining), want)
 
 
 if __name__ == "__main__":

@@ -654,8 +654,8 @@ class AttestSourcesTests(AttestCase):
 
     def test_an_ldd_that_did_not_run_is_an_error_reason(self) -> None:
         cases = {
-            "timed out": {"timed_out": True},
-            "killed (signal None, out of memory True)": {"oom_killed": True},
+            "ran out of resources: timed out": {"timed_out": True},
+            "ran out of resources: out of memory": {"oom_killed": True},
             "the sandbox did not start": {"started": False},
             "the command could not run (exit 127)": {"rc": 127},
         }
@@ -1055,6 +1055,38 @@ class C15Tests(SourceCheckCase):
         self,
     ) -> None:
         self.with_comparator(solution_module=None)
+        result = self.run_c15()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("a comparator has no solution_module", result.reason)
+        self.assertEqual(self.calls, [])
+
+    def with_modules(self, *modules: str | None) -> None:
+        first = self.ctx.cfg.comparators[0]
+        cmps = tuple(
+            dataclasses.replace(first, name=f"c{i}", solution_module=m)
+            for i, m in enumerate(modules)
+        )
+        self.ctx.cfg = dataclasses.replace(self.ctx.cfg, comparators=cmps)
+
+    def test_three_comparators_on_one_module_start_one_checker(self) -> None:
+        self.with_modules("P.A", "P.A", "P.A")
+        result = self.run_c15()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts, {"modules": 1})
+        self.assertEqual([c[-1] for c, _, _ in self.calls], ["P.A"])
+        self.assertEqual(self.labels, ["c15leanchecker0"])
+
+    def test_two_modules_run_in_the_order_first_named(self) -> None:
+        self.with_modules("P.B", "P.A", "P.B")
+        result = self.run_c15()
+        self.assertEqual(result.counts, {"modules": 2})
+        self.assertEqual([c[-1] for c, _, _ in self.calls], ["P.B", "P.A"])
+        self.assertEqual(self.labels, ["c15leanchecker0", "c15leanchecker1"])
+
+    def test_a_comparator_without_a_module_among_shared_ones_runs_nothing(
+        self,
+    ) -> None:
+        self.with_modules("P.A", None, "P.A")
         result = self.run_c15()
         self.assertEqual(result.status, "fail")
         self.assertIn("a comparator has no solution_module", result.reason)

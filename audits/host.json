@@ -144,6 +144,12 @@
       "why": "starts the scope that measures and caps a step"
     },
     {
+      "name": "systemctl",
+      "provider": "systemd",
+      "stage": "audit",
+      "why": "make audit asks whether systemd-oomd may kill a step"
+    },
+    {
       "name": "uname",
       "provider": "coreutils",
       "stage": "audit",
@@ -187,6 +193,17 @@
     "value": true,
     "why": "systemd-run needs the user's systemd manager, also when nobody is logged in"
   },
+  "systemd": [
+    {
+      "unit": "user@.service",
+      "settings": {
+        "ManagedOOMMemoryPressure": "auto",
+        "ManagedOOMSwap": "auto"
+      },
+      "stage": "audit",
+      "why": "systemd-oomd killed an audit step on claude on 2026-12-25; a step's scope asks ManagedOOMPreference=omit, but that does not cover swap kills or slices owned by root, and no real oomd kill was provoked to prove it; make audit refuses while oomd may kill"
+    }
+  ],
   "limits": {
     "open_files": 524288,
     "stack_kib": 8192,
@@ -194,9 +211,10 @@
   },
   "memory": {
     "gib_per_c10_worker": 8,
-    "step_cap_gib": 128,
+    "step_reserve_gib": 8,
+    "swap": "off for every step that runs in a scope",
     "largest_recorded_step_gib": 86,
-    "why": "C10 starts one lean4lean process per module and one worker per this much free memory, up to the CPU count or JOBS. The largest recorded step is one such process, replaying one Beal module, so fewer workers do not lower it. The cap applies to each step, and in C10 to each process, however much memory the host has"
+    "why": "C10 starts one lean4lean process per module and one worker per this much free memory, up to the CPU count or JOBS. The largest recorded step is one such process, replaying one Beal module, so fewer workers do not lower it. Steps run in scopes, except the fetches of git and lake. Such a step may use what is available when it starts less step_reserve_gib, without swap; C10 takes that figure once, before its first process, and gives it to each. At the limit the kernel kills one process of the step, usually the largest, which need not be the one that asked for the memory; the step may run on, and its result is an error that says out of resources"
   },
   "disk": {
     "audit_tools_gb": 13,

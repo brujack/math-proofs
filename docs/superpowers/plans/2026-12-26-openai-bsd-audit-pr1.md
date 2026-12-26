@@ -23,7 +23,7 @@ scope: PR1
 ## Verification
 
 - `make test` once after the last task (orchestrator, in the background): `Ran N tests ... OK`.
-- On `claude` and on workstation, `make audit FAMILY=fib` from the finished branch: verdict `pass`, export hashes equal to the recorded ones. Workstation first needs `ManagedOOMMemoryPressure=auto` on `user@1000.service`, set by the ansible repo; until then the run must refuse there, naming that setting. That refusal is itself evidence for R5.
+- On `claude` and on workstation, `make audit FAMILY=fib` from the finished branch: verdict `pass`, export hashes equal to the recorded ones. Workstation first needs `ManagedOOMMemoryPressure=auto` on `user@1000.service`, which dotfiles' `config/systemd/user-no-pressure-kill.conf` sets once the operator installs it there; until then the run must refuse there, naming that setting. That refusal is itself evidence for R5.
 - Edge cases, each a test: a real out-of-memory kill, a real timeout, a real kernel crash, a machine with under 9 GiB available, nested library keys, an unknown module key.
 
 Measured while planning (2026-12-26, `claude`): `python3 -m unittest tests.test_audit_external` 1,057 tests in 53 s; `tests.test_audit_host` 1 s; pyright on both files 4 s.
@@ -318,7 +318,7 @@ depends_on: [5]
 
 1. Before Task 1: create branch `feat/audit-bsd-pr1` in its own worktree from `origin/master`.
 2. After Task 6: `make test < /dev/null` in the background, then the two Fibonacci audits of "Verification".
-3. Tell the ansible session, before the PR is marked ready, that `audits/host.json` changes: `memory.step_cap_gib` becomes `memory.step_reserve_gib`, and `systemd` is new. Ask it to set the two properties on workstation, which is its repo's change.
+3. Merge order, agreed with the ansible session on 2026-12-26: its `math_proofs_host` role refuses unknown and missing keys of `audits/host.json`, so its PR that accepts both shapes merges before this one. The shapes: `memory.step_reserve_gib` integer, `memory.swap` string, `systemd` a list of `unit`, `settings`, `stage`, `why`. Tell that session if any of them changes. The PR body states the dependency.
 4. `finishing-a-development-branch`; open the PR as a draft; the operator merges.
 5. `docs/superpowers/README.md`: the row for this spec links this plan; add a row for PR2's plan when it exists.
 

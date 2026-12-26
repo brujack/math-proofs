@@ -66,6 +66,13 @@ GH_PAGES = "refs/heads/gh-pages"
 LS_REMOTE_NO_MATCH = 2
 AUDITS_SUBDIR = "docs/audits"
 NOT_MEASURED = "not measured"
+# The processor design behind each model name that /proc/cpuinfo gives on an audit machine.
+# ADR-0008 asks for two different processor models; the family tells a reader how different.
+PROCESSOR_FAMILIES = {
+    "AMD Ryzen Threadripper 3960X 24-Core Processor": "AMD Zen 2",
+    "AMD Ryzen 9 7950X 16-Core Processor": "AMD Zen 4",
+}
+FAMILY_NOT_LISTED = "processor family not listed"
 KIB_PER_GIB = 1048576
 SANDBOX_NOTE = (
     "Lake's `WARNING: Sandbox disabled` line appears in the comparator log because "
@@ -359,8 +366,10 @@ def _read_results(run: Path) -> Doc | None:
 
 def _machine_text(doc: Doc) -> str:
     machine = _as_dict(doc.get("machine"))
+    model = str(machine.get("cpu_model"))
+    family = PROCESSOR_FAMILIES.get(model, FAMILY_NOT_LISTED)
     return (
-        f"{machine.get('cpu_model')}, {machine.get('threads')} threads, "
+        f"{model} ({family}), {machine.get('threads')} threads, "
         f"{machine.get('usable_cpus')} usable"
     )
 

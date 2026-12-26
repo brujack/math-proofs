@@ -3901,13 +3901,32 @@ def _last_error_line(proc: Proc) -> str:
 def checker_limit(proc: Proc) -> str | None:
     """The limit a failed leanchecker or lean4lean run ended on, else None.
 
-    A rejection's dump can end on an audited name that reads as a limit, so every line
-    naming the kernel must be one."""
-    said = [line.rstrip() for line in proc.err.split("\n") if "(kernel) " in line]
-    if not all(map(KERNEL_LIMIT.fullmatch, said)):
+    Audited names reach stderr, may hold newlines and can end a message with a limit's
+    text. So the whole message must have the checker's own shape, and every line naming
+    the kernel must be a limit."""
+    lines = [line.rstrip() for line in proc.err.split("\n") if line.strip()]
+    if proc.rc == 0 or len(lines) < 2:
         return None
-    found = KERNEL_LIMIT.fullmatch(_last_error_line(proc))
-    return found[1] if found else None
+    if not all(KERNEL_LIMIT.fullmatch(line) for line in lines if "(kernel) " in line):
+        return None
+    found = KERNEL_LIMIT.fullmatch(lines[-1])
+    if found is None or not _has_checker_shape(lines, found[1]):
+        return None
+    return found[1]
+
+
+def _has_checker_shape(lines: list[str], limit: str) -> bool:
+    """Whether stderr `lines` are one checker's report of `limit`: leanchecker puts it
+    alone on the last line, lean4lean after `at <name>: `."""
+    if lines[0].startswith("uncaught exception: while replaying declaration '"):
+        return lines[-1] == limit
+    head = lines[0].startswith("lean4lean found a problem in ")
+    return (
+        head
+        and lines[0].endswith(":")
+        and lines[1].startswith("at ")
+        and lines[-1].endswith(f": {limit}")
+    )
 
 
 def _judge_leanchecker(proc: Proc, step: Step, module: str) -> None:
@@ -4654,10 +4673,10 @@ def _kernel_verdict(kernel: str, lines: list[str]) -> str:
 # input or internal error. Above 128 is a signal, whatever the kernel.
 NO_VERDICT_EXITS = {"con-leche": (2, 3), "con-ron": (2, 3)}
 _ANY_KERNEL = "|".join(map(re.escape, KERNEL_ORDER))
-# Lake's last error line, naming what ended the run.
+# Lake's last error line, when it names an exit status. An interaction error's exception
+# text may span lines, so that one is read from the kernel's own stdout line.
 COMPARATOR_END = re.compile(
-    rf"error: (?:(?P<who>Child|{_ANY_KERNEL}) exited with (?P<status>[0-9]+)"
-    rf"|Error while interacting with (?P<broken>{_ANY_KERNEL}) kernel.*)"
+    rf"error: (?P<who>Child|{_ANY_KERNEL}) exited with (?P<status>[0-9]+)"
 )
 
 
@@ -4668,8 +4687,6 @@ def _unjudged_end(proc: Proc) -> tuple[str | None, str] | None:
     end = COMPARATOR_END.fullmatch(_last_error_line(proc))
     if end is None:
         return None
-    if end["broken"]:
-        return end["broken"], f"error interacting with {end['broken']}"
     who, status = end["who"], int(end["status"])
     kernel = None if who == "Child" else who
     if status > 128:
@@ -4730,31 +4747,39 @@ def _require_comparator_zero(cmp: Comparator, proc: Proc) -> None:
 
 
 def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:
-    """Exit 2, an unjudged end, or a kernel that errored with none rejecting, reached no
-    judgment (R2, R18).
+    """Exit 2, an unjudged end or an interaction error reached no judgment (R2, R18).
 
-    Either beside a "rejected" line is not a fail: comparator shows one exit code only."""
+    Each beside a "rejected" line is not a fail: comparator shows one exit code only.
+    A kernel's exit status on the last error line decides before an interaction error."""
     tail = proc.err.strip()[-300:]
     if proc.rc == LAKE_CANNOT_RUN:
         raise ToolError(f"{cmp.name}: lake comparator cannot run (exit 2): {tail}")
+    said = dict(zip(KERNEL_ORDER, verdicts, strict=True))
     end = _unjudged_end(proc)
-    if end is not None:
-        kernel, reason = end
-        others = [
-            k
-            for k, v in zip(KERNEL_ORDER, verdicts, strict=True)
-            if v != "accepts" and k != kernel
-        ]
-        reason = f"{cmp.name}: {reason}"
-        if others:
-            reason += (
-                f"; also not accepted by {', '.join(others)}, "
-                "whose exit codes lake comparator does not show"
-            )
-        raise ToolError(reason)
-    if "error" in verdicts and "rejected" not in verdicts:
-        names = [k for k, v in zip(KERNEL_ORDER, verdicts, strict=True) if v == "error"]
-        raise ToolError(f"{cmp.name}: error interacting with {', '.join(names)}")
+    if end is None:
+        broken = [kernel for kernel, verdict in said.items() if verdict == "error"]
+        if not broken or ("rejected" in verdicts and _names_kernel_exit(proc)):
+            return
+        end = None, f"error interacting with {', '.join(broken)}"
+    else:
+        broken = []
+    kernel, reason = end
+    others = [
+        k for k, v in said.items() if v != "accepts" and k not in (kernel, *broken)
+    ]
+    reason = f"{cmp.name}: {reason}"
+    if others:
+        reason += (
+            f"; also not accepted by {', '.join(others)}, "
+            "whose exit codes lake comparator does not show"
+        )
+    raise ToolError(reason)
+
+
+def _names_kernel_exit(proc: Proc) -> bool:
+    """Whether comparator's last error line names a kernel's exit status."""
+    end = COMPARATOR_END.fullmatch(_last_error_line(proc))
+    return end is not None and end["who"] != "Child"
 
 
 @dataclass(frozen=True)
@@ -4779,7 +4804,9 @@ def _comparator_one(
     step = Step(f"{run.label}{index}", (), _limit(ctx, COMPARATOR_TIMEOUT))
     cmd = _comparator_cmd(cmp.name, run.bin_dir, run.subdir)
     proc = _run_step(cmd, f"/w/{run.subdir}", run.sandbox, step, evidence)
-    lines = [line.rstrip() for line in (proc.out + "\n" + proc.err).splitlines()]
+    # Lake and the kernels print their verdicts and counts on stdout; stderr holds
+    # exception texts, which can quote audited names
+    lines = [line.rstrip() for line in proc.out.splitlines()]
     verdicts = _record_kernels(cmp, proc, lines, evidence)
     _refuse_unjudged(cmp, proc, verdicts)
     _require_comparator_zero(cmp, proc)

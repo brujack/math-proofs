@@ -7747,9 +7747,18 @@ class C12Tests(CmpCase):
             "nanoda kernel accepts the solution", "nanoda kernel rejected the solution"
         )
         (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        err = "error: nanoda exited with 1\n"
+        (self.cmp_out / "A.err").write_text(err, encoding="utf-8")
         result = self.fails(r"A: .*exited 1")
         self.assertEqual(self.verdicts(result)["nanoda"], "rejected")
         self.assertEqual(self.verdicts(result)["con-ron"], "error")
+
+    def test_a_kernel_line_on_stderr_is_not_read(self) -> None:
+        self.kernel_log("nanoda", "")
+        line = "nanoda kernel accepts the solution\n"
+        (self.cmp_out / "A.err").write_text(line, encoding="utf-8")
+        result = self.fails(r"A: .*exited 1")
+        self.assertEqual(self.verdicts(result)["nanoda"], "missing")
 
     def test_a_failure_with_no_kernel_line_marks_every_kernel_missing(self) -> None:
         (self.cmp_out / "A.out").write_text("", encoding="utf-8")
@@ -12677,6 +12686,11 @@ def failed_proc(err: str, rc: int = 1, out: str = "") -> Any:
     return audit_external.Proc(rc, out, err, 10, False, None)
 
 
+# The first stderr line of leanchecker's and of lean4lean's own failure.
+REPLAYING = "uncaught exception: while replaying declaration 'x':"
+FOUND = "lean4lean found a problem in Beal.A:"
+
+
 class CheckerLimitTests(AuditCase):
     def setUp(self) -> None:
         super().setUp()
@@ -12693,26 +12707,50 @@ class CheckerLimitTests(AuditCase):
             f"lean4lean found a problem in {module}:\n{error}\n", encoding="utf-8"
         )
 
-    def test_each_limit_alone_and_after_a_prefix(self) -> None:
+    def test_each_limit_in_each_checkers_shape(self) -> None:
         for text in LIMIT_TEXTS:
-            for line in (text, f"at Nat.gcd: {text}", f"uncaught exception: {text}"):
-                with self.subTest(line=line):
-                    proc = failed_proc(f"found a problem\n{line}\n\n")
-                    self.assertEqual(audit_external.checker_limit(proc), text)
+            for err in (
+                f"{REPLAYING}\n{text}\n",
+                f"{REPLAYING}  \n\n{text}  \n\n",
+                f"{FOUND}\nat Nat.gcd: {text}\n",
+                f"{FOUND}\nat \u00aba\nb\u00bb: {text}\n\n",
+            ):
+                with self.subTest(err=err):
+                    self.assertEqual(
+                        audit_external.checker_limit(failed_proc(err)), text
+                    )
+
+    def test_a_limit_outside_either_shape_is_not_one(self) -> None:
+        text = "(kernel) deterministic timeout"
+        forged = f"uncaught exception: Invalid constructor a\u00bb\nx: {text}"
+        for err in (
+            text,
+            f"uncaught exception: {text}",
+            f"at Nat.gcd: {text}",
+            f"{REPLAYING}\nat foo: {text}",
+            f"{FOUND}\n{text}",
+            f"{FOUND}\nat foo:\n{text}",
+            forged,
+            f"{forged}\n{REPLAYING}\nx: {text}",
+            f"{FOUND}\nInvalid constructor a\u00bb\nx: {text}",
+        ):
+            with self.subTest(err=err):
+                self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
 
     def test_anything_else_is_not_a_limit(self) -> None:
         text = "(kernel) deterministic timeout"
-        for err in (
+        for body in (
             f"at foo: {MISMATCH}",
-            f"at «{text}»: {MISMATCH}",
-            f"at «x\n{text}\ny»: {MISMATCH}",
-            f"{text}\nat foo: {MISMATCH}",
+            f"at \u00ab{text}\u00bb: {MISMATCH}",
+            f"at \u00abx\n{text}\ny\u00bb: {MISMATCH}",
+            f"at x\n{text}\nat foo: {MISMATCH}",
             f"at foo: {text} and more",
             f"at foo:{text}",
             "",
         ):
-            with self.subTest(err=err):
-                self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
+            with self.subTest(body=body):
+                proc = failed_proc(f"{FOUND}\n{body}\n")
+                self.assertIsNone(audit_external.checker_limit(proc))
 
     def test_a_rejection_ending_on_a_name_with_a_limits_text_is_not_a_limit(
         self,
@@ -12734,7 +12772,7 @@ class CheckerLimitTests(AuditCase):
         self.assertIsNone(audit_external.checker_limit(proc))
 
     def test_exit_zero_is_never_a_limit(self) -> None:
-        proc = failed_proc(LIMIT_TEXTS[0], rc=0)
+        proc = failed_proc(f"{REPLAYING}\n{LIMIT_TEXTS[0]}", rc=0)
         self.assertIsNone(audit_external.checker_limit(proc))
 
     def test_c10_with_a_module_at_a_limit_is_error(self) -> None:
@@ -12753,7 +12791,7 @@ class CheckerLimitTests(AuditCase):
         os.environ["FAKE_LC_RC"] = "1"
         for text, status in ((LIMIT_TEXTS[1], "error"), (MISMATCH, "fail")):
             with self.subTest(text=text):
-                os.environ["FAKE_LC_ERR"] = f"uncaught exception: {text}\n"
+                os.environ["FAKE_LC_ERR"] = f"{REPLAYING}\n{text}\n"
                 result = audit_external.check_c9(self.ctx())
                 self.assertEqual(result.status, status, result.reason)
                 self.assertIn(text, result.reason)
@@ -12762,9 +12800,12 @@ class CheckerLimitTests(AuditCase):
 class CrashedKernelTests(unittest.TestCase):
     CMP: Any = types.SimpleNamespace(name="probe")
 
-    def refuse(self, err: str, rc: int = 1) -> None:
-        verdicts = ["accepts"] * len(audit_external.KERNEL_ORDER)
-        verdicts[audit_external.KERNEL_ORDER.index("nanoda")] = "rejected"
+    def refuse(self, err: str, rc: int = 1, **said: str) -> None:
+        kernels = audit_external.KERNEL_ORDER
+        said = {"nanoda": "rejected"} | {
+            k.replace("_", "-"): v for k, v in said.items()
+        }
+        verdicts = [said.get(kernel, "accepts") for kernel in kernels]
         audit_external._refuse_unjudged(self.CMP, failed_proc(err, rc), verdicts)
 
     def test_a_kernels_own_exit_status_stays_a_rejection(self) -> None:
@@ -12815,10 +12856,25 @@ class CrashedKernelTests(unittest.TestCase):
         self.refuse("error: Child exited with 1\n")
 
     def test_an_interaction_error_beside_a_rejection_is_no_verdict(self) -> None:
-        err = "error: Error while interacting with con-leche kernel: broken pipe\n"
-        want = "error interacting with con-leche; also not accepted by nanoda, "
+        err = "error: Error while interacting with con-leche kernel: broken\n  pipe\n"
+        want = (
+            "error interacting with con-leche; also not accepted by nanoda, "
+            "whose exit codes lake comparator does not show$"
+        )
         with self.assertRaisesRegex(audit_external.ToolError, want):
-            self.refuse(err)
+            self.refuse(err, con_leche="error")
+
+    def test_a_dead_child_does_not_decide_an_interaction_error(self) -> None:
+        with self.assertRaisesRegex(audit_external.ToolError, "with con-leche"):
+            self.refuse("error: Child exited with 1\n", con_leche="error")
+
+    def test_an_interaction_error_in_stderr_alone_is_not_read(self) -> None:
+        self.refuse("at x\nerror: Error while interacting with nanoda kernel'\n")
+
+    def test_a_kernels_exit_status_decides_beside_an_interaction_error(self) -> None:
+        self.refuse(
+            "error: con-leche exited with 1\n", con_leche="rejected", nanoda="error"
+        )
 
     def test_exit_zero_is_never_a_crash(self) -> None:
         self.refuse("error: nanoda exited with 139\n", rc=0)

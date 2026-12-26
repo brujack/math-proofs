@@ -6283,11 +6283,82 @@ def _default_cache_root() -> Path:
     return (Path.home() / ".cache" / "math-proofs").resolve()
 
 
+OOMD = "systemd-oomd"
+# The unit settings that let oomd kill what runs below the unit.
+PRESSURE_SETTINGS = ("ManagedOOMMemoryPressure", "ManagedOOMSwap")
+
+
+def _systemctl(*args: str) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) of systemctl; `OSError` when it gives none."""
+    try:
+        done = subprocess.run(
+            ["systemctl", *args],
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("systemctl timed out") from exc
+    return done.returncode, done.stdout, done.stderr
+
+
+def _unit_settings(units: Sequence[str]) -> dict[str, dict[str, str]]:
+    """Each unit's settings by `Id=`; `OSError` unless every one is readable."""
+    asked = [part for name in ("Id", *PRESSURE_SETTINGS) for part in ("-p", name)]
+    code, out, err = _systemctl("show", *asked, "--", *units)
+    if code != 0:
+        raise OSError(f"systemctl show exited {code}: {' '.join(err.split())}")
+    found: dict[str, dict[str, str]] = {}
+    for block in out.split("\n\n"):
+        values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        found[values.get("Id", "")] = values
+    for unit, name in itertools.product(units, PRESSURE_SETTINGS):
+        if found.get(unit, {}).get(name) not in ("auto", "kill"):
+            raise OSError(f"systemctl show gave no {name} of {unit}")
+    return found
+
+
+def pressure_killer(uid: int) -> str | None:
+    """Why systemd-oomd may kill a step of user `uid`, or None when it may not.
+
+    It kills below any unit set to `kill`, and no property of a step's own scope
+    prevents that. A setting that cannot be read is a refusal too.
+    """
+    units = (f"user@{uid}.service", f"user-{uid}.slice", "user.slice", "-.slice")
+    try:
+        code, _out, err = _systemctl("is-active", OOMD)
+        if code in (3, 4):  # inactive, or no such unit
+            return None
+        if code != 0:
+            why = " ".join(err.split())
+            raise OSError(f"systemctl is-active {OOMD} exited {code}: {why}")
+        found = _unit_settings(units)
+    except OSError as exc:
+        return (
+            f"whether {OOMD} may kill an audit step could not be read ({exc}); "
+            "make `systemctl show` work here"
+        )
+    for unit, name in itertools.product(units, PRESSURE_SETTINGS):
+        if found[unit][name] == "kill":
+            return (
+                f"{OOMD} may kill an audit step: {unit} has {name}=kill; "
+                f"set {name}=auto on {unit}"
+            )
+    return None
+
+
 def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
     cache_root = args.cache_root or _default_cache_root()
     tool_pins = None
     if not args.pins:
         tool_pins = load_tools(REPO_ROOT / "audits" / "tools.json", _toolchain(cfg))
+    # only a run with scopes starts steps that oomd could kill; --pins runs none
+    if Ctx.scope and not args.pins:
+        refusal = pressure_killer(os.getuid())
+        if refusal is not None:
+            raise SetupError(refusal)
     (cache_root / "audit-tools").mkdir(parents=True, exist_ok=True)
     return Ctx(
         cfg=cfg,
@@ -6300,6 +6371,7 @@ def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
         timeout_scale=args.timeout_scale,
         pins=tool_pins,
         repo_root=REPO_ROOT,
+        scope=Ctx.scope,
     )
 
 

@@ -11,6 +11,7 @@ import datetime
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -8235,6 +8236,143 @@ class C13Tests(SolCase):
 REAL_ATTEST = audit_external.attest_sources
 
 
+class PressureKillerTests(FakeToolCase):
+    """R5: no audit starts when systemd-oomd may kill the user's steps."""
+
+    UNITS = ("user@1234.service", "user-1234.slice", "user.slice", "-.slice")
+    SETTINGS = ("ManagedOOMMemoryPressure", "ManagedOOMSwap")
+
+    def blocks(
+        self, units: Sequence[str], kill: tuple[str, str] | None = None
+    ) -> list[str]:
+        return [
+            "".join(
+                [f"Id={unit}\n"]
+                + [
+                    f"{name}={'kill' if (unit, name) == kill else 'auto'}\n"
+                    for name in self.SETTINGS
+                ]
+            )
+            for unit in units
+        ]
+
+    def systemctl(self, shown: str, *, active: int = 0, show: int = 0) -> None:
+        (self.tmp / "shown").write_text(shown, encoding="utf-8")
+        write_exec(
+            self.bin / "systemctl",
+            "#!/bin/sh\n"
+            f'echo "$@" >> {self.tmp}/argv\n'
+            f'if [ "$1" = is-active ]; then exit {active}; fi\n'
+            f"cat {self.tmp}/shown\n"
+            "echo 'Failed to connect to bus' >&2\n"
+            "echo 'No medium found' >&2\n"
+            f"exit {show}\n",
+        )
+
+    def refusal(self) -> str:
+        text = audit_external.pressure_killer(1234)
+        assert text is not None
+        self.assertNotIn("\n", text)
+        return text
+
+    def test_without_an_active_oomd_no_setting_matters(self) -> None:
+        kill = (self.UNITS[0], self.SETTINGS[0])
+        for code in (3, 4):
+            with self.subTest(is_active=code):
+                self.systemctl("\n".join(self.blocks(self.UNITS, kill)), active=code)
+                self.assertIsNone(audit_external.pressure_killer(1234))
+
+    def test_all_auto_passes_and_asks_for_the_four_units(self) -> None:
+        self.systemctl("\n".join(self.blocks(self.UNITS)))
+        self.assertIsNone(audit_external.pressure_killer(1234))
+        self.assertEqual(
+            (self.tmp / "argv").read_text(encoding="utf-8").splitlines(),
+            [
+                "is-active systemd-oomd",
+                "show -p Id -p ManagedOOMMemoryPressure -p ManagedOOMSwap -- "
+                + " ".join(self.UNITS),
+            ],
+        )
+
+    def test_kill_on_any_unit_names_unit_property_value_and_remedy(self) -> None:
+        for unit, name in itertools.product(self.UNITS, self.SETTINGS):
+            with self.subTest(unit=unit, setting=name):
+                # blocks in reverse order: a unit is matched by its Id=
+                shown = self.blocks(self.UNITS, (unit, name))[::-1]
+                self.systemctl("\n".join(shown))
+                text = self.refusal()
+                self.assertIn(f"{unit} has {name}=kill", text)
+                self.assertIn(f"set {name}=auto on {unit}", text)
+
+    def test_an_unreadable_setting_is_a_refusal(self) -> None:
+        good = "\n".join(self.blocks(self.UNITS))
+        short = "\n".join(self.blocks(self.UNITS[:-1]))
+        cases: dict[str, tuple[str, int, int]] = {
+            "is-active fails": (good, 1, 0),
+            "show fails": (good, 0, 1),
+            "a unit is missing": (short, 0, 0),
+            "a property is missing": (
+                good.replace("ManagedOOMSwap=auto\n", "", 1),
+                0,
+                0,
+            ),
+            "an unknown value": (good.replace("=auto", "=maybe", 1), 0, 0),
+        }
+        for label, (shown, active, show) in cases.items():
+            with self.subTest(label):
+                self.systemctl(shown, active=active, show=show)
+                self.assertIn("could not be read", self.refusal())
+
+    def test_no_systemctl_is_a_refusal(self) -> None:
+        with mock.patch.dict(os.environ, {"PATH": str(self.home)}):
+            self.assertIn("could not be read", self.refusal())
+
+    def test_a_hanging_systemctl_is_a_refusal(self) -> None:
+        hung = subprocess.TimeoutExpired("systemctl", 30)
+        with mock.patch.object(subprocess, "run", side_effect=hung):
+            self.assertIn("could not be read", self.refusal())
+
+    def args(self, *argv: str) -> list[str]:
+        return ["--config", str(AUDIT_JSON), *argv]
+
+    def kill_everywhere(self) -> None:
+        unit = f"user@{os.getuid()}.service"
+        units = (unit, f"user-{os.getuid()}.slice", "user.slice", "-.slice")
+        self.systemctl("\n".join(self.blocks(units, (unit, self.SETTINGS[0]))))
+
+    def test_the_audit_entry_refuses_before_it_makes_a_run_directory(self) -> None:
+        self.kill_everywhere()
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stderr(err),
+            # stubbed so a missing refusal cannot start a real run
+            mock.patch.object(audit_external, "_collect_meta"),
+            mock.patch.object(audit_external, "run_audit", return_value=0) as run,
+        ):
+            rc = audit_external.main(self.args("--cache-root", str(self.tmp / "cache")))
+        self.assertEqual(rc, 3)
+        self.assertEqual(err.getvalue().count("\n"), 1, err.getvalue())
+        self.assertIn("ManagedOOMMemoryPressure=kill", err.getvalue())
+        run.assert_not_called()
+        self.assertFalse((self.tmp / "cache").exists())
+
+    def test_pins_and_scopes_off_ask_nothing(self) -> None:
+        self.kill_everywhere()
+        cfg = audit_external.load_config(AUDIT_JSON, partial=True)
+        for label, argv, scope in (("pins", ["--pins"], True), ("off", [], False)):
+            with (
+                self.subTest(label),
+                mock.patch.object(audit_external.Ctx, "scope", scope),
+            ):
+                # a cache each: two run directories of one second collide
+                cache = str(self.tmp / label)
+                args = audit_external._parse_args(
+                    self.args("--cache-root", cache, *argv)
+                )
+                audit_external._make_ctx(args, cfg)
+                self.assertFalse((self.tmp / "argv").exists())
+
+
 class RunnerCase(unittest.TestCase):
     """`main` end to end with every setup step and check replaced by a stub."""
 
@@ -8258,6 +8396,9 @@ class RunnerCase(unittest.TestCase):
             "prep_sol",
         ):
             patches.append(mock.patch.object(audit_external, name, self.step(name)))
+        patches.append(
+            mock.patch.object(audit_external, "pressure_killer", return_value=None)
+        )
         patches.append(mock.patch.object(audit_external, "build_tool", self.build_tool))
         patches.append(
             mock.patch.object(audit_external, "compute_closure", self.closure)

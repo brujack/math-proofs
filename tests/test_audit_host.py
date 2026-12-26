@@ -45,6 +45,7 @@ KEYS = {
     "sysctl",
     "groups",
     "linger",
+    "systemd",
     "limits",
     "memory",
     "disk",
@@ -113,6 +114,16 @@ class HostFileTests(unittest.TestCase):
             names = self.names(key)
             self.assertTrue(names, key)
             self.assertEqual(len(names), len(set(names)), key)
+
+    def test_systemd_entries_have_the_shape_the_ansible_role_reads(self) -> None:
+        units = [entry["unit"] for entry in self.doc["systemd"]]
+        self.assertEqual(len(units), len(set(units)))
+        for entry in self.doc["systemd"]:
+            with self.subTest(entry["unit"]):
+                self.assertEqual(set(entry), {"unit", "settings", "stage", "why"})
+                self.assertTrue(entry["unit"].endswith(".service"))
+                self.assertIn(entry["stage"], STAGES)
+                self.assertLessEqual(set(entry["settings"].values()), {"auto", "kill"})
 
     def test_each_command_has_a_known_provider_and_stage(self) -> None:
         providers = {*self.names("apt"), "elan", "docker"}
@@ -183,6 +194,12 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
             self.doc["memory"]["largest_recorded_step_gib"],
             math.ceil(max(peaks) / 2**20),
         )
+
+    def test_the_oomd_settings_are_the_ones_the_tool_requires(self) -> None:
+        entries = {entry["unit"]: entry for entry in self.doc["systemd"]}
+        wanted = dict.fromkeys(audit_external.PRESSURE_SETTINGS, "auto")
+        self.assertEqual(entries["user@.service"]["settings"], wanted)
+        self.assertEqual(entries["user@.service"]["stage"], "audit")
 
     def test_os_matches_the_pinned_build_image(self) -> None:
         dockerfile = REPO_ROOT / "audits" / "toolchain" / "Dockerfile"

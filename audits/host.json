@@ -144,6 +144,12 @@
       "why": "starts the scope that measures and caps a step"
     },
     {
+      "name": "systemctl",
+      "provider": "systemd",
+      "stage": "audit",
+      "why": "make audit asks whether systemd-oomd may kill a step"
+    },
+    {
       "name": "uname",
       "provider": "coreutils",
       "stage": "audit",
@@ -187,6 +193,17 @@
     "value": true,
     "why": "systemd-run needs the user's systemd manager, also when nobody is logged in"
   },
+  "systemd": [
+    {
+      "unit": "user@.service",
+      "settings": {
+        "ManagedOOMMemoryPressure": "auto",
+        "ManagedOOMSwap": "auto"
+      },
+      "stage": "audit",
+      "why": "systemd-oomd killed an audit step on claude on 2026-12-25, and no property of the step's scope prevents that; make audit refuses while it may"
+    }
+  ],
   "limits": {
     "open_files": 524288,
     "stack_kib": 8192,

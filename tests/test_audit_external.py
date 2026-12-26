@@ -7520,6 +7520,14 @@ class C10Tests(ManifestFirstMixin, C10Case):
         self.assertIn("Beal.A", result.reason)
         self.assertEqual(result.counts["replays"], 4)
 
+    def test_the_only_replaying_line_naming_another_module_fails(self) -> None:
+        self.l4l_module("Beal.C", "replaying Beal.B\nchecked 5 declarations\n")
+        self.assertEqual(self.run_c10().status, "fail")
+
+    def test_the_own_replaying_line_printed_twice_fails(self) -> None:
+        self.says("Beal.C", "replaying Beal.C")
+        self.assertEqual(self.run_c10().status, "fail")
+
     def test_replaying_lines_with_extra_text_are_ignored(self) -> None:
         self.l4l_module(
             "Beal.C", "replaying Beal.C now\nadding Beal.C.x\nchecked 5 declarations\n"
@@ -7900,6 +7908,41 @@ class C10ListTests(C10Case):
         result = self.run_c10()
         self.assertEqual(result.status, "fail", result.reason)
         self.assertIn("Beal.Z", result.reason)
+
+    def test_cut_output_gives_no_list_entry_and_stays_an_error(self) -> None:
+        out = f"{PROOF}x\n{SKIP}y\n"
+        killed = self.fake_proc(137, out, oom_killed=True, truncated_bytes=3)
+        with self.per_module(**{"Beal.B": killed}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "error", result.reason)
+        for key in ("dupskips", "dupproofs"):
+            self.assertEqual(self.lists(result, key), ([], [], []))
+
+    def test_a_failing_exit_with_cut_output_fails_without_list_entries(self) -> None:
+        refused = self.fake_proc(1, f"{PROOF}x\n{SKIP}y\n", truncated_bytes=3)
+        with self.per_module(**{"Beal.B": refused}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn("Beal.B: exit 1", result.reason)
+        for key in ("dupskips", "dupproofs"):
+            self.assertEqual(self.lists(result, key), ([], [], []))
+
+    def test_only_a_newline_ends_a_line_of_the_checker(self) -> None:
+        for mark in ("\u2028", "\x85", "\x1c", "\x0c"):
+            with self.subTest(mark=repr(mark)):
+                name = f"a{mark}{PROOF}forged"
+                self.expect(expected_dupskips=(name,))
+                self.says("Beal.B", SKIP + name)
+                result = self.run_c10()
+                self.assertEqual(result.status, "pass", result.reason)
+                self.assertEqual(self.lists(result, "dupskips"), ([name], [], []))
+                self.assertEqual(self.lists(result, "dupproofs"), ([], [], []))
+
+    def test_a_dupproof_entry_outside_the_closure_fails(self) -> None:
+        self.expect(expected_dupproofs=("Beal.Z: x",))
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertEqual(self.lists(result, "dupproofs"), ([], ["Beal.Z: x"], []))
 
     def test_the_log_has_one_line_per_entry(self) -> None:
         self.expect(expected_dupproofs=("Beal.A: gone",))

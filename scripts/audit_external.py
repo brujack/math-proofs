@@ -4275,9 +4275,15 @@ class Judged(NamedTuple):
     empty: bool = False  # a module for `expected_empty_modules`
 
 
+def _lines(out: str) -> list[str]:
+    """The checker's lines: only "\\n" ends one. An audited name may hold U+2028 or
+    another character `splitlines` also cuts at."""
+    return out.split("\n")
+
+
 def _printed(module: str, out: str) -> Judged:
     """The `replaying` and duplicate lines of one run's stdout."""
-    lines = out.splitlines()
+    lines = _lines(out)
     return Judged(
         replays=tuple(m[1] for m in map(REPLAYING.fullmatch, lines) if m),
         skips=frozenset(m[1] for m in map(DUPSKIP.fullmatch, lines) if m),
@@ -4287,9 +4293,17 @@ def _printed(module: str, out: str) -> Judged:
     )
 
 
+def _without_cut_lists(judged: Judged, proc: Proc) -> Judged:
+    """A cut output's head and tail are joined without a marker, so a spliced line can
+    look like a list entry: it gives none."""
+    if not proc.truncated_bytes:
+        return judged
+    return judged._replace(skips=frozenset(), proofs=frozenset())
+
+
 def _declared(out: str) -> int | None:
     """`n` of a last line `checked <n> declarations`; only that line counts."""
-    last = [line for line in out.splitlines() if line.strip()][-1:]
+    last = [line for line in _lines(out) if line.strip()][-1:]
     found = CHECKED.fullmatch(last[0]) if last else None
     return int(found[1]) if found else None
 
@@ -4309,7 +4323,7 @@ def _run_problem(module: str, proc: Proc, replays: tuple[str, ...]) -> str:
         return f"{module}: exit {proc.rc}"
     if _declared(proc.out) is None:
         return f"{module}: last line is not `checked <n> declarations`"
-    stray = [x for x in proc.out.splitlines() if _malformed(x)]
+    stray = [x for x in _lines(proc.out) if _malformed(x)]
     if stray:
         kind = stray[0].partition(":")[0]
         return f"{module}: malformed {kind} line {stray[0][:80]!r}"
@@ -4321,7 +4335,7 @@ def _run_problem(module: str, proc: Proc, replays: tuple[str, ...]) -> str:
 def _judge_invocation(ctx: Ctx, module: str, proc: Proc) -> Judged:
     """Judge a run that reached the checker's own exit. `checked 0 declarations` needs a
     duplicate line, a module without commands, or `expected_empty_modules`."""
-    judged = _printed(module, proc.out)
+    judged = _without_cut_lists(_printed(module, proc.out), proc)
     problem = _run_problem(module, proc, judged.replays)
     if problem or _declared(proc.out) != 0 or judged.skips or judged.proofs:
         return judged._replace(problem=problem)
@@ -4347,9 +4361,11 @@ def _judge_run(ctx: Ctx, run_: Invocation) -> Judged:
     count as observed, so the line a kill cut short is dropped."""
     if not run_.unrun and run_.proc is not None:
         return _judge_invocation(ctx, run_.module, run_.proc)
-    out = run_.proc.out if run_.proc is not None else ""
-    complete = out[: out.rfind("\n") + 1]
-    return _printed(run_.module, complete)._replace(unjudged=run_.unrun)
+    if run_.proc is None:
+        return Judged(unjudged=run_.unrun)
+    complete = run_.proc.out[: run_.proc.out.rfind("\n") + 1]
+    printed = _without_cut_lists(_printed(run_.module, complete), run_.proc)
+    return printed._replace(unjudged=run_.unrun)
 
 
 C10_LISTS = ("dupskips", "dupproofs", "empty_modules")
@@ -4410,14 +4426,12 @@ def _c10_report(
 def _missing_fails(
     closure: set[str], key: str, entry: str, completed: set[str]
 ) -> bool:
-    """R12, R14: a missing entry fails when the module it names completed. A dupskip
-    names none, so every module must have; a listed empty module must be in the closure."""
+    """R12, R14: a missing entry fails when the module it names completed or is not in
+    the closure. A dupskip names none, so every module must have completed."""
     if key == "dupskips":
         return completed >= closure
     module = entry.partition(": ")[0]
-    if key == "empty_modules" and module not in closure:
-        return True
-    return module in completed
+    return module not in closure or module in completed
 
 
 def _list_problems(

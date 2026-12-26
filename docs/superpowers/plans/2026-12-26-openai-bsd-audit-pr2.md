@@ -279,7 +279,7 @@ depends_on: [1, 3]
 - A module passes when it exited 0, its only `replaying` line names it, and its last line is `checked <n> declarations`. A second or foreign `replaying` line is a `fail` of that module. `replays` counts those lines, so a pass has `replays == modules`.
 - `DUPPROOF = re.compile(r"dupproof: checked second proof of (.+)")`. A line that begins `dupproof:` and does not match is a `fail`, like `dupskip:`. Only lines before the last count.
 - `checked 0 declarations` from a module with commands is accepted when the module printed a duplicate line of either kind. Otherwise the module goes to the empty list, which Task 5 judges; in this task an unlisted one fails and a listed one that declares or prints a duplicate fails.
-- An extra entry always fails. A missing one fails only when its module completed; a missing dupskip only when every module completed. "Completed" is an exit the checker itself reached (`Invocation.unrun` empty).
+- An extra entry always fails. A missing one fails only when its module completed or is not in the closure; a missing dupskip only when every module completed. "Completed" is an exit the checker itself reached (`Invocation.unrun` empty).
 - The record is built before the verdict is raised, and `_run_check` stores it on `fail` and `error` too. The three lists are also written to the log, one line per entry.
 - The existing `detail` (`dupskip_sha256 <digest>`) stays, because `audit-record` reads it.
 
@@ -367,7 +367,7 @@ depends_on: [5]
 - `audit-record` keeps `c10` for C10 and sets it to `null` for any other check. It refuses a version 2 run whose C10 has no well-formed `c10` record. Names come from the audited repo, so each is stored through the existing scrub and `json.dumps`, and any page that shows one escapes it.
 - Runs without `results_version` still record and render as before (N5).
 - `audits/host.json`: `memory.why` says that each C10 process has a fixed 8 GiB, and that all local `git` commands, the fetches of git and lake, and S0's host probes run outside scopes. `largest_recorded_step_gib` stays 86: the host test takes the largest over all recorded runs, the old ones included. `memory.why` says that this figure is from a run before the 8 GiB limit.
-- `render_audit_site.py`: for a run with `results_version` 2 the patch note adds: "A second proof of a theorem already loaded is checked in full and then dropped." The note of older runs is unchanged.
+- `render_audit_site.py`: for a run with `results_version` 2 the patch note adds: "A second proof of a theorem already loaded is checked in full. Lean keeps the later proof, and the export kernels check that one again." The note of older runs is unchanged.
 - `CLAUDE.md`: ExportCheck's modes read `faithful, statements, empty`; copy the body to `AGENTS.md`. `CLAUDE.md` is 26,266 bytes of 30,000.
 - Remove the Backlog row "BSD audit PR2: two leftovers of PR1".
 

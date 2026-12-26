@@ -3,6 +3,7 @@
 - **Date:** 2026-12-26
 - **Scope:** audit family `openai-bsd`: weak BSD over ℚ and the elliptic Riemann hypothesis from `openai/math` at `25d68c071b4859f800ddbe07a3d51f37830104d2`, with the audit-tool changes that a proof of 14,694 modules needs.
 - **Design approved in conversation:** 2026-12-25 (sections 1 to 4) and 2026-12-26 (section 5, with the ADR-0008 wording), operator: "yes" to each.
+- **Approved:** 2026-12-26, operator: "Yes", to the spec with its three changes from the conversation (one C10 pass, one package for the family, two conditional sanity theorems) and to recording the review findings as addressed.
 
 ## Problem
 
@@ -191,41 +192,36 @@ Reviewed at commit: `0bd4656`. The body above was revised afterwards, and the re
 Finding: two whole AWS runs would satisfy ADR-0008 without PR4, and the spec rejected them in one line; `Frob` would be rented twice, because the expected lists change `audit.json`; V2 and V4 could pass on empty or failed results; only PR2 had negative tests.
 Revision: Rejected gives the measured trade; Delivery and V2 take the lists from home runs and the trial's `Frob` output; V2 to V4 name values and require `pass`; R4, R22 and R32 add negative tests.
 Assumption: C9 and C15 can run from packaged files without network. Settled 2026-12-26: false through `lake env`, true when the checker starts directly (a Fibonacci C9, with a failing control). R27 follows.
-Disposition:
-
+Disposition: Addressed (operator, 2026-12-26)
 ### Ergonomics
 
 Finding: `audit-record` would drop imported results; one job could not be run, resumed or imported alone; C12 would exceed its six-hour limit with three comparators; the status of C10 with a module away was undefined; the tool commit was not in `results.json`; package equality, region and processor family were underspecified; PR1 would break a host test.
 Revision: R31; R27 to R29; R20; R25; R9; R33, R28 and R34; R1.
 Assumption: the same as Goal-Fit's, settled there.
-Disposition:
-
+Disposition: Addressed (operator, 2026-12-26)
 ### Risk
 
 Finding: demonstrated, an out-of-memory kill also stops the wrapper that reports it on both home machines; C10 modules share one deadline; a needed-memory entry was compared with the wrong figure, and jobs run together could each claim the whole machine; a retried module would be counted twice; V4 ran where hidden dependencies exist.
 Revision: R1 and R4; R7 and R11; R25 and R27; R10; V4.
 Assumption: the same as Goal-Fit's, settled there. The complete package on a machine without the toolchains is V4.
-Disposition:
-
+Disposition: Addressed (operator, 2026-12-26)
 ### Adversarial Spec Review (comparison/judge designs only)
 
 Findings: (1) demonstrated: the verdict function passes a run with missing checks. (2) An import could mask a home failure or be retried until it passes. (3) demonstrated: the same `open` line can apply in one file and not in the other, giving a provable challenge for a false source. (4) A hypothesis only in the source's context had no rule. (5) demonstrated in Lean's kernel: a second proof that is the lemma itself passes. (6) demonstrated with lowered limits: the checker's own limits read as a rejected proof. (7) demonstrated: a retried module fails the exactly-once rule. (8) The combined C10 rule omitted `expected_dupskips`. (9) Running C9 once could drop the missing-module guard. (10) Modules with only duplicate declarations were ambiguous.
 Revision: R30; R29; R21 and R22; R21; R12 and R17; R2; R10; R30; R8; R15 and R14.
-Disposition:
-
+Disposition: Addressed (operator, 2026-12-26)
 ### Round 2 (reviewed at `bf87065`)
 
 All four reviews were rerun by fresh agents because the first revision changed the design. Numbers under "Revision" are the current ones.
 
 - **Goal-Fit.** Findings: the sanity theorems could not run where C4 runs; R33 could combine passes of different inputs; C10's second pass had no known user; two packages where one would do; a program that tracks Lean's scoping for one hash-pinned pair of files. Revision: R21; R29; R10, second pass removed; Design section 4 and R23 to R26, per-run import removed; R20. Assumption: `claude` has 168 GiB available when C9 and C15 start. Revision: R22 decides by total memory and waits when busy.
-  Disposition:
+  Disposition: Addressed (operator, 2026-12-26)
 - **Ergonomics.** Findings: V2 needed a mode that did not exist; the path from away results to a published page was first used on paid results; existing recorded runs would have lost their pass; the rented host's name could leak; a host test would break; repeated results had no rule; pruning could delete a waiting run. Revision: R12, R22 and Delivery; V4; R29; R25; R1; R29; R27. Assumption: `Generate`'s second proof checks and does not use its own lemma. Settled 2026-12-26: a throwaway checker with R11's rule passes the module.
-  Disposition:
+  Disposition: Addressed (operator, 2026-12-26)
 - **Risk.** Findings: `systemd-oomd` is a killer the design did not handle, and had already killed a step; a fault found on the first rented server would void the home runs; a brief memory dip could change the plan; C9 and C15 print their line before the work. Revision: R5 and R2; V5; R22; R28's corrupted dependency. Assumption: only a step's own limits ever kill it. R5 makes the run refuse where that is false; the rented image is settled by V5.
-  Disposition:
+  Disposition: Addressed (operator, 2026-12-26)
 - **Adversarial.** Findings: demonstrated, three ways to pass C14 with statements that differ in meaning, and a refusal of the real files; a crashed kernel inside C12 read as a rejection; an away failure could be dropped; a recorded failure did not block publication; "one deciding result" was undefined; dependency files were not tied to the home run. Revision: R20, where no program judges the context; R2 and R4; R26; R29 and R30; R23.
-  Disposition:
-
+  Disposition: Addressed (operator, 2026-12-26)
 The round-2 revision was not put through a third lens round: it removes mechanism, and the external review reads it next.
 
 ## External Review
@@ -242,7 +238,7 @@ Report: [round1.md](2026-12-26-openai-bsd-audit-design.external-review/round1.md
 | F1.2 | Fixed | R12 and R15 put the observed entries and the modules without a pass in `results.json` whatever C10's status; R29 judges C10 by module and by the three lists | accepted (R2) | |
 | F1.3 | Fixed | R24 refuses any job set over the machine's memory and accepts lower `LIMITS`; R22 has `AWAY` to mark small jobs; V4 and V5 run C9 and C15 with `TOGETHER=1` | accepted (R2) | |
 | F1.4 | Fixed | R23 records the checker binaries and the source tree's digest in the home run and refuses a package that differs; R26 compares them; R28 has a changed checker | accepted (R2) | |
-| F1.5 | Fixed | R1, R10, R12 and R15 no longer read `needs_memory_gib` or `away`; those clauses are in R22 | not accepted (R2): R22 lacked C10's `away` status; added as F2.1 | |
+| F1.5 | Fixed | R1, R10, R12 and R15 no longer read `needs_memory_gib` or `away`; those clauses are in R22 | not accepted (R2): R22 lacked C10's `away` status; added as F2.1 | Addressed (2026-12-26) |
 | F1.6 | Fixed | R22 sets `MemoryMax` to the entry | accepted (R2) | |
 | F1.7 | Fixed | Design section 2 says what is refused and why use through an imported lemma is allowed | accepted (R2) | |
 | F1.8 | Fixed | R29 applies to results with `results_version` 2, introduced in PR2 | accepted (R2) | |
@@ -256,12 +252,12 @@ Report: [round2.md](2026-12-26-openai-bsd-audit-design.external-review/round2.md
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F2.1 | Fixed | R12 counts a missing entry only when its module completed; R22 defines C10's `away`; R29 applies the lists to home runs whose C10 is `pass` or `away` and ignores `error` runs; R16 and R30 have the cases | unjudged | |
-| F2.2 | Fixed | R24 states the limit of a job without an entry and lets `LIMITS` set it | unjudged | |
-| F2.3 | Fixed | R1 names R10, R22 and R24 | unjudged | |
-| F2.4 | Fixed | V4 says that V4 and V5 run after PR5 and before the recorded home runs | unjudged | |
-| F2.5 | Fixed | R30 has a family of this audit's shape that passes | unjudged | |
-| F2.6 | Fixed | R24 makes every script that packs, runs, records or judges an away job an attested input | unjudged | |
-| F2.7 | Fixed | R33's runbook has the rule | unjudged | |
+| F2.1 | Fixed | R12 counts a missing entry only when its module completed; R22 defines C10's `away`; R29 applies the lists to home runs whose C10 is `pass` or `away` and ignores `error` runs; R16 and R30 have the cases | unjudged | Addressed (2026-12-26) |
+| F2.2 | Fixed | R24 states the limit of a job without an entry and lets `LIMITS` set it | unjudged | Addressed (2026-12-26) |
+| F2.3 | Fixed | R1 names R10, R22 and R24 | unjudged | Addressed (2026-12-26) |
+| F2.4 | Fixed | V4 says that V4 and V5 run after PR5 and before the recorded home runs | unjudged | Addressed (2026-12-26) |
+| F2.5 | Fixed | R30 has a family of this audit's shape that passes | unjudged | Addressed (2026-12-26) |
+| F2.6 | Fixed | R24 makes every script that packs, runs, records or judges an away job an attested input | unjudged | Addressed (2026-12-26) |
+| F2.7 | Fixed | R33's runbook has the rule | unjudged | Addressed (2026-12-26) |
 
 Stopped: reviewer recommended stopping in round 2

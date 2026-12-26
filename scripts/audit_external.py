@@ -3902,12 +3902,12 @@ def checker_limit(proc: Proc) -> str | None:
     """The limit a failed leanchecker or lean4lean run ended on, else None.
 
     Audited names reach stderr, may hold newlines and can end a message with a limit's
-    text. So the whole message must have the checker's own shape, and every line naming
-    the kernel must be a limit."""
+    text. So the whole message must have the checker's own shape, and name the kernel
+    once: in the limit it ends with."""
     lines = [line.rstrip() for line in proc.err.split("\n") if line.strip()]
     if proc.rc == 0 or len(lines) < 2:
         return None
-    if not all(KERNEL_LIMIT.fullmatch(line) for line in lines if "(kernel) " in line):
+    if proc.err.count("(kernel) ") != 1:
         return None
     found = KERNEL_LIMIT.fullmatch(lines[-1])
     if found is None or not _has_checker_shape(lines, found[1]):

@@ -12767,6 +12767,15 @@ class CheckerLimitTests(AuditCase):
         )
         self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
 
+    def test_a_second_kernel_message_on_the_line_is_not_a_limit(self) -> None:
+        text = "(kernel) deterministic timeout"
+        for err in (
+            f"{FOUND}\nat foo: (kernel) declaration has metavariables 'x: {text}\n",
+            f"uncaught exception: while replaying declaration '(kernel) x':\n{text}\n",
+        ):
+            with self.subTest(err=err):
+                self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
+
     def test_stdout_is_not_read(self) -> None:
         proc = failed_proc("", out=LIMIT_TEXTS[0])
         self.assertIsNone(audit_external.checker_limit(proc))

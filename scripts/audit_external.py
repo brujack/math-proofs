@@ -1228,6 +1228,9 @@ def run_measured(
         "-p",
         "OOMPolicy=continue",
         "-p",
+        # asks oomd to leave the step out; `pressure_killer` says why that is not enough
+        "ManagedOOMPreference=omit",
+        "-p",
         "MemorySwapMax=0",
         "-p",
         f"MemoryMax={memory_max}",
@@ -6464,6 +6467,8 @@ def _default_cache_root() -> Path:
 OOMD = "systemd-oomd"
 # The unit settings that let oomd kill what runs below the unit.
 PRESSURE_SETTINGS = ("ManagedOOMMemoryPressure", "ManagedOOMSwap")
+# What `is-active` prints for a unit that is not running; it exits 3 for more states.
+STOPPED = ("inactive", "failed")
 
 
 def _systemctl(*args: str) -> tuple[int, str, str]:
@@ -6482,48 +6487,72 @@ def _systemctl(*args: str) -> tuple[int, str, str]:
     return done.returncode, done.stdout, done.stderr
 
 
-def _unit_settings(units: Sequence[str]) -> dict[str, dict[str, str]]:
+def _unit_settings(
+    units: Sequence[str], flags: Sequence[str] = ()
+) -> dict[str, dict[str, str]]:
     """Each unit's settings by `Id=`; `OSError` unless every one is readable."""
     asked = [part for name in ("Id", *PRESSURE_SETTINGS) for part in ("-p", name)]
-    code, out, err = _systemctl("show", *asked, "--", *units)
+    command = " ".join([*flags, "show"])
+    code, out, err = _systemctl(*flags, "show", *asked, "--", *units)
     if code != 0:
-        raise OSError(f"systemctl show exited {code}: {' '.join(err.split())}")
+        raise OSError(f"systemctl {command} exited {code}: {' '.join(err.split())}")
     found: dict[str, dict[str, str]] = {}
     for block in out.split("\n\n"):
         values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
         found[values.get("Id", "")] = values
     for unit, name in itertools.product(units, PRESSURE_SETTINGS):
         if found.get(unit, {}).get(name) not in ("auto", "kill"):
-            raise OSError(f"systemctl show gave no {name} of {unit}")
+            raise OSError(f"systemctl {command} gave no {name} of {unit}")
     return found
+
+
+def _oomd_running() -> bool:
+    """Whether oomd is, or may be, running; `OSError` when that cannot be told."""
+    code, out, err = _systemctl("is-active", OOMD)
+    if code == 4 or (code == 3 and out.strip() in STOPPED):  # 4: no such unit
+        return False
+    if code not in (0, 3):
+        why = " ".join(err.split())
+        raise OSError(f"systemctl is-active {OOMD} exited {code}: {why}")
+    return True
+
+
+def _kill_settings(units: Sequence[str], *, user: bool) -> list[str]:
+    """Each setting of `units` that lets oomd kill, with the command that edits it."""
+    found = _unit_settings(units, ("--user",) if user else ())
+    manager = " of the user manager" if user else ""
+    edit = "systemctl --user edit" if user else "sudo systemctl edit"
+    return [
+        f"{unit}{manager} has {name}=kill (set {name}=auto with "
+        f"`{edit} {'-- ' if unit.startswith('-') else ''}{unit}`)"
+        for unit, name in itertools.product(units, PRESSURE_SETTINGS)
+        if found[unit][name] == "kill"
+    ]
 
 
 def pressure_killer(uid: int) -> str | None:
     """Why systemd-oomd may kill a step of user `uid`, or None when it may not.
 
-    It kills below any unit set to `kill`, and no property of a step's own scope
-    prevents that. A setting that cannot be read is a refusal too.
+    It kills below any unit set to `kill`. A step's scope asks
+    `ManagedOOMPreference=omit`, but that does not cover swap kills or slices owned by
+    root, and no real oomd kill was provoked to prove it. A setting that cannot be
+    read is a refusal too.
     """
     units = (f"user@{uid}.service", f"user-{uid}.slice", "user.slice", "-.slice")
+    asked = "is-active"
     try:
-        code, _out, err = _systemctl("is-active", OOMD)
-        if code in (3, 4):  # inactive, or no such unit
+        if not _oomd_running():
             return None
-        if code != 0:
-            why = " ".join(err.split())
-            raise OSError(f"systemctl is-active {OOMD} exited {code}: {why}")
-        found = _unit_settings(units)
+        asked = "show"
+        bad = _kill_settings(units, user=False)
+        bad += _kill_settings(("app.slice", "-.slice"), user=True)
     except OSError as exc:
         return (
-            f"whether {OOMD} may kill an audit step could not be read ({exc}); "
-            "make `systemctl show` work here"
+            f"whether {OOMD} may kill an audit step could not be read: "
+            f"`systemctl {asked}` failed ({exc}); make it work here"
         )
-    for unit, name in itertools.product(units, PRESSURE_SETTINGS):
-        if found[unit][name] == "kill":
-            return (
-                f"{OOMD} may kill an audit step: {unit} has {name}=kill; "
-                f"set {name}=auto on {unit}"
-            )
+    if bad:
+        return f"{OOMD} may kill an audit step: {'; '.join(bad)}"
     return None
 
 
@@ -6532,7 +6561,8 @@ def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
     tool_pins = None
     if not args.pins:
         tool_pins = load_tools(REPO_ROOT / "audits" / "tools.json", _toolchain(cfg))
-    # only a run with scopes starts steps that oomd could kill; --pins runs none
+    # only a run with scopes that gives a verdict is refused: --pins runs S0's short
+    # probes and gives none
     if Ctx.scope and not args.pins:
         refusal = pressure_killer(os.getuid())
         if refusal is not None:

@@ -201,7 +201,7 @@
         "ManagedOOMSwap": "auto"
       },
       "stage": "audit",
-      "why": "systemd-oomd killed an audit step on claude on 2026-12-25, and no property of the step's scope prevents that; make audit refuses while it may"
+      "why": "systemd-oomd killed an audit step on claude on 2026-12-25; a step's scope asks ManagedOOMPreference=omit, but that does not cover swap kills or slices owned by root, and no real oomd kill was provoked to prove it; make audit refuses while oomd may kill"
     }
   ],
   "limits": {

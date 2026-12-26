@@ -2044,7 +2044,7 @@ class RunMeasuredTests(FakeToolCase):
     def test_scope_command_line(self) -> None:
         proc, argv = self.captured("peak=4096000\noom=0\n")
         self.assertEqual(
-            argv[:13],
+            argv[:15],
             [
                 "systemd-run",
                 "--user",
@@ -2056,13 +2056,15 @@ class RunMeasuredTests(FakeToolCase):
                 "-p",
                 "OOMPolicy=continue",
                 "-p",
+                "ManagedOOMPreference=omit",
+                "-p",
                 "MemorySwapMax=0",
                 "-p",
                 f"MemoryMax={92 << 30}",
             ],
         )
-        self.assertRegex(argv[13], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
-        self.assertEqual(argv[14:17], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
+        self.assertRegex(argv[15], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
+        self.assertEqual(argv[16:19], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
         self.assertEqual(argv[-2:], ["echo", "hi"])
         self.assertEqual(proc.peak_rss_kb, 4000)
         self.assertFalse(proc.oom_killed)
@@ -2070,7 +2072,7 @@ class RunMeasuredTests(FakeToolCase):
     def test_unit_names_are_unique_per_call(self) -> None:
         _, first = self.captured("peak=1024\noom=0\n")
         _, second = self.captured("peak=1024\noom=0\n")
-        self.assertNotEqual(first[13], second[13])
+        self.assertNotEqual(first[15], second[15])
 
     def test_a_given_limit_is_used_without_reading_the_memory(self) -> None:
         _, argv = self.captured("peak=1024\noom=0\n", memory_max=5)
@@ -2171,12 +2173,14 @@ class RealScopeTests(unittest.TestCase):
         script = (
             "cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); "
             'cat "$cg/memory.max" "$cg/memory.swap.max" "$cg/memory.oom.group"; '
-            'systemctl --user show -p OOMPolicy --value "$(basename "$cg")"'
+            'systemctl --user show -p OOMPolicy --value "$(basename "$cg")"; '
+            'systemctl --user show -p ManagedOOMPreference --value "$(basename "$cg")"'
         )
         proc = audit_external.run_measured(
             ["sh", "-c", script], label="T3", timeout=60, memory_max=256 << 20
         )
-        self.assertEqual(proc.out.split(), [str(256 << 20), "0", "0", "continue"])
+        limits = [str(256 << 20), "0", "0"]
+        self.assertEqual(proc.out.split(), [*limits, "continue", "omit"])
 
     def test_arguments_reach_the_step_unexpanded(self) -> None:
         words = ["a ${HOME} b", "$HOME"]
@@ -8265,16 +8269,34 @@ class PressureKillerTests(FakeToolCase):
             for unit in units
         ]
 
-    def systemctl(self, shown: str, *, active: int = 0, show: int = 0) -> None:
+    USER_UNITS = ("app.slice", "-.slice")
+
+    def systemctl(
+        self,
+        shown: str,
+        *,
+        active: int = 0,
+        show: int = 0,
+        state: str | None = None,
+        user: str | None = None,
+        user_show: int = 0,
+    ) -> None:
+        """A fake systemctl: `shown` for the system's units, `user` for the manager's."""
+        if state is None:
+            state = "active" if active == 0 else "inactive"
+        if user is None:
+            user = "\n".join(self.blocks(self.USER_UNITS))
         (self.tmp / "shown").write_text(shown, encoding="utf-8")
+        (self.tmp / "user").write_text(user, encoding="utf-8")
         write_exec(
             self.bin / "systemctl",
             "#!/bin/sh\n"
             f'echo "$@" >> {self.tmp}/argv\n'
-            f'if [ "$1" = is-active ]; then exit {active}; fi\n'
-            f"cat {self.tmp}/shown\n"
+            f'if [ "$1" = is-active ]; then echo {state}; exit {active}; fi\n'
             "echo 'Failed to connect to bus' >&2\n"
             "echo 'No medium found' >&2\n"
+            f'if [ "$1" = --user ]; then cat {self.tmp}/user; exit {user_show}; fi\n'
+            f"cat {self.tmp}/shown\n"
             f"exit {show}\n",
         )
 
@@ -8286,12 +8308,21 @@ class PressureKillerTests(FakeToolCase):
 
     def test_without_an_active_oomd_no_setting_matters(self) -> None:
         kill = (self.UNITS[0], self.SETTINGS[0])
-        for code in (3, 4):
-            with self.subTest(is_active=code):
-                self.systemctl("\n".join(self.blocks(self.UNITS, kill)), active=code)
+        for code, state in ((3, "inactive"), (3, "failed"), (4, "inactive")):
+            with self.subTest(is_active=code, state=state):
+                shown = "\n".join(self.blocks(self.UNITS, kill))
+                self.systemctl(shown, active=code, state=state)
                 self.assertIsNone(audit_external.pressure_killer(1234))
 
-    def test_all_auto_passes_and_asks_for_the_four_units(self) -> None:
+    def test_an_oomd_that_is_not_stopped_has_its_settings_read(self) -> None:
+        kill = (self.UNITS[0], self.SETTINGS[0])
+        for state in ("activating", "deactivating", "reloading"):
+            with self.subTest(state):
+                shown = "\n".join(self.blocks(self.UNITS, kill))
+                self.systemctl(shown, active=3, state=state)
+                self.assertIn("=kill", self.refusal())
+
+    def test_all_auto_passes_and_asks_for_every_unit(self) -> None:
         self.systemctl("\n".join(self.blocks(self.UNITS)))
         self.assertIsNone(audit_external.pressure_killer(1234))
         self.assertEqual(
@@ -8300,6 +8331,8 @@ class PressureKillerTests(FakeToolCase):
                 "is-active systemd-oomd",
                 "show -p Id -p ManagedOOMMemoryPressure -p ManagedOOMSwap -- "
                 + " ".join(self.UNITS),
+                "--user show -p Id -p ManagedOOMMemoryPressure -p ManagedOOMSwap -- "
+                + " ".join(self.USER_UNITS),
             ],
         )
 
@@ -8311,11 +8344,51 @@ class PressureKillerTests(FakeToolCase):
                 self.systemctl("\n".join(shown))
                 text = self.refusal()
                 self.assertIn(f"{unit} has {name}=kill", text)
-                self.assertIn(f"set {name}=auto on {unit}", text)
+                target = f"-- {unit}" if unit.startswith("-") else unit
+                self.assertIn(
+                    f"set {name}=auto with `sudo systemctl edit {target}`", text
+                )
+
+    def test_kill_on_a_slice_of_the_user_manager_is_a_refusal(self) -> None:
+        good = "\n".join(self.blocks(self.UNITS))
+        for unit, name in itertools.product(self.USER_UNITS, self.SETTINGS):
+            with self.subTest(unit=unit, setting=name):
+                user = "\n".join(self.blocks(self.USER_UNITS, (unit, name)))
+                self.systemctl(good, user=user)
+                text = self.refusal()
+                self.assertIn(f"{unit} of the user manager has {name}=kill", text)
+                target = f"-- {unit}" if unit.startswith("-") else unit
+                self.assertIn(f"`systemctl --user edit {target}`", text)
+                self.assertNotIn("sudo", text)
+
+    def test_every_bad_setting_is_named(self) -> None:
+        first = (self.UNITS[0], self.SETTINGS[0])
+        shown = self.blocks(self.UNITS, first)
+        shown[2] = self.blocks(self.UNITS, (self.UNITS[2], self.SETTINGS[1]))[2]
+        user = self.blocks(self.USER_UNITS, ("app.slice", self.SETTINGS[1]))
+        self.systemctl("\n".join(shown), user="\n".join(user))
+        text = self.refusal()
+        for want in (
+            f"{self.UNITS[0]} has {self.SETTINGS[0]}=kill",
+            f"{self.UNITS[2]} has {self.SETTINGS[1]}=kill",
+            f"app.slice of the user manager has {self.SETTINGS[1]}=kill",
+        ):
+            self.assertIn(want, text)
+
+    def test_a_refusal_names_the_systemctl_command_that_failed(self) -> None:
+        good = "\n".join(self.blocks(self.UNITS))
+        self.systemctl(good, active=1)
+        self.assertIn("`systemctl is-active` failed", self.refusal())
+        self.systemctl(good, show=1)
+        self.assertIn("`systemctl show` failed", self.refusal())
 
     def test_an_unreadable_setting_is_a_refusal(self) -> None:
         good = "\n".join(self.blocks(self.UNITS))
         short = "\n".join(self.blocks(self.UNITS[:-1]))
+        self.systemctl(good, user_show=1)
+        self.assertIn("could not be read", self.refusal())
+        self.systemctl(good, user=self.blocks(self.USER_UNITS)[0])
+        self.assertIn("could not be read", self.refusal())
         cases: dict[str, tuple[str, int, int]] = {
             "is-active fails": (good, 1, 0),
             "show fails": (good, 0, 1),
@@ -8338,8 +8411,9 @@ class PressureKillerTests(FakeToolCase):
 
     def test_a_hanging_systemctl_is_a_refusal(self) -> None:
         hung = subprocess.TimeoutExpired("systemctl", 30)
-        with mock.patch.object(subprocess, "run", side_effect=hung):
+        with mock.patch.object(subprocess, "run", side_effect=hung) as run:
             self.assertIn("could not be read", self.refusal())
+        self.assertGreater(run.call_args.kwargs["timeout"], 0)
 
     def args(self, *argv: str) -> list[str]:
         return ["--config", str(AUDIT_JSON), *argv]
@@ -8380,6 +8454,14 @@ class PressureKillerTests(FakeToolCase):
                 )
                 audit_external._make_ctx(args, cfg)
                 self.assertFalse((self.tmp / "argv").exists())
+
+    def test_record_and_partial_ask_nothing(self) -> None:
+        self.kill_everywhere()
+        with mock.patch.object(audit_external, "record", return_value=0) as record:
+            self.assertEqual(audit_external.main(["--record", str(self.tmp)]), 0)
+        record.assert_called_once()
+        self.assertEqual(audit_external.main(self.args("--partial")), 0)
+        self.assertFalse((self.tmp / "argv").exists())
 
 
 class RunnerCase(unittest.TestCase):

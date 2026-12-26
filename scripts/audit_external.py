@@ -945,6 +945,8 @@ class Sandbox:
     bind_run: bool = True
     # further environment variables, after the fixed ones
     env: tuple[tuple[str, str], ...] = ()
+    # the scope's MemoryMax; None: what is available when the step starts, less the reserve
+    memory_max: int | None = None
 
 
 def _tree_binds(sb: Sandbox) -> list[str]:
@@ -1312,6 +1314,7 @@ def run_sandboxed(
             label=label if launch.scope else None,
             timeout=timeout,
             pass_fds=(fd,),
+            memory_max=sandbox.memory_max,
         )
     ready = READY_LINE + "\n"
     proc.started = proc.out.startswith(ready)
@@ -4194,13 +4197,15 @@ def _module_limit(ctx: Ctx, module: str) -> float:
     return min(own, _limit(ctx, own))
 
 
-def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invocation:
+def _c10_run(
+    ctx: Ctx, inside: PurePosixPath, sandbox: Sandbox, index: int, module: str
+) -> Invocation:
     cmd = ["lake", "-f", LAKEFILE, "env", str(inside), "-v", module]
     try:
         proc = run_sandboxed(
             cmd,
             cwd_inside="/w/sol",
-            sandbox=_tree_sandbox(ctx, "sol", ()),
+            sandbox=sandbox,
             timeout=_module_limit(ctx, module),
             label=f"c10m{index}",
         )
@@ -4289,14 +4294,26 @@ def _c10_judge(
     return f"dupskip_sha256 {digest}"
 
 
+def _c10_sandbox(ctx: Ctx) -> Sandbox:
+    """One sandbox, and one memory limit, for every module of a run: a module that
+    started beside a big one would keep a limit too small for it after that one ended."""
+    sandbox = _tree_sandbox(ctx, "sol", ())
+    if not sandbox.scope:
+        return sandbox
+    return dataclasses.replace(sandbox, memory_max=_step_limit())
+
+
 def _c10_runs(
     ctx: Ctx, inside: PurePosixPath, modules: list[str], workers: int
 ) -> list[Invocation]:
     """Run every module on a pool; on any escaping exception kill the live process groups."""
+    sandbox = _c10_sandbox(ctx)
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
         runs = list(
-            pool.map(lambda item: _c10_run(ctx, inside, *item), enumerate(modules))
+            pool.map(
+                lambda item: _c10_run(ctx, inside, sandbox, *item), enumerate(modules)
+            )
         )
     except BaseException:
         pool.shutdown(wait=False, cancel_futures=True)

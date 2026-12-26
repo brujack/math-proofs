@@ -6841,6 +6841,86 @@ class AuditCase(SolCase):
         path.write_bytes(bytes(data))
 
 
+# What the two modules of the overlap test do; argv: the role, the shared directory.
+OVERLAP = """
+import os, sys, time
+from pathlib import Path
+
+role, shared = sys.argv[1], Path(sys.argv[2])
+
+def wait(until):
+    while not until():
+        time.sleep(0.02)
+
+def gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+if role == "Beal.A":
+    held = bytearray(b"x") * (200 << 20)
+    (shared / "a.pid").write_text(str(os.getpid()))
+    (shared / "holding").touch()
+    wait((shared / "b-started").exists)
+    (shared / "holding").unlink()
+else:
+    (shared / "b-started").touch()
+    wait(lambda: gone(int((shared / "a.pid").read_text())))
+    held = bytearray(b"x") * (150 << 20)
+"""
+
+
+@unittest.skipUnless(
+    scope_works(),
+    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+)
+class RealC10OverlapTests(AuditCase):
+    """R1: a module that starts beside a big one keeps room for itself after it."""
+
+    def test_a_module_started_beside_a_big_one_is_not_held_to_what_was_left(
+        self,
+    ) -> None:
+        guard_hang(self, 60)
+        program = self.tmp / "overlap.py"
+        program.write_text(OVERLAP, encoding="utf-8")
+        write_exec(
+            self.bin / "lake",
+            "#!/bin/sh\n"
+            f'case "$6" in Beal.A|Beal.B) {sys.executable} {program} "$6" {self.tmp} '
+            "|| exit ;; esac\n"
+            'printf "replaying %s\\nchecked 1 declarations\\n" "$6"\n',
+        )
+        reserve = 64 << 20
+        holding = self.tmp / "holding"
+        real = audit_external._c10_run
+
+        def available() -> int:
+            return reserve + (300 << 20) - (200 << 20 if holding.exists() else 0)
+
+        def b_after_a_holds(*args: Any) -> Any:
+            deadline = time.monotonic() + 20
+            while args[-1] == "Beal.B" and not holding.exists():
+                self.assertLess(time.monotonic(), deadline, "A never held")
+                time.sleep(0.02)
+            return real(*args)
+
+        with (
+            mock.patch.object(audit_external, "STEP_RESERVE", reserve),
+            mock.patch.object(audit_external, "STEP_MINIMUM", 1 << 20),
+            mock.patch.object(audit_external, "_mem_available", available),
+            mock.patch.object(audit_external, "_c10_run", b_after_a_holds),
+        ):
+            ctx = self.ctx(scope=True, workers=2)
+            result = audit_external.check_c10(
+                dataclasses.replace(
+                    ctx, cfg=dataclasses.replace(ctx.cfg, expected_dupskips=None)
+                )
+            )
+        self.assertEqual(result.status, "pass", result.reason)
+
+
 class ManifestFirstMixin:
     """Each check refuses a build that no longer re-hashes to manifest.txt."""
 
@@ -7254,6 +7334,39 @@ class C10Tests(ManifestFirstMixin, AuditCase):
         self.assertEqual(self.run_c10(jobs=2).counts["workers"], 2)
         with mock.patch.object(audit_external, "_mem_available", return_value=9 << 30):
             self.assertEqual(self.run_c10().counts["workers"], 1)
+
+    def scoped_limits(self) -> tuple[Any, list[int]]:
+        """C10 with scopes on, and the MemoryMax of each module's scope."""
+        limits: list[int] = []
+
+        def fake_run(argv: list[str], **_kw: Any) -> Any:
+            stats = argv[argv.index(audit_external.SCOPE_WRAPPER) + 2]
+            Path(stats).write_text("peak=4096\noom=0\n", encoding="utf-8")
+            limits.extend(
+                int(a.partition("=")[2]) for a in argv if a.startswith("MemoryMax=")
+            )
+            said = f"replaying {argv[-1]}\nchecked 1 declarations\n"
+            out = f"{audit_external.READY_LINE}\n{said}"
+            return audit_external.Proc(0, out, "", None, False, None)
+
+        with mock.patch.object(audit_external, "run", fake_run):
+            return self.run_c10(scope=True, workers=3), limits
+
+    def test_every_module_gets_the_limit_of_the_checks_start(self) -> None:
+        figures = [64 << 30, 20 << 30, 12 << 30, 10 << 30]
+        with mock.patch.object(
+            audit_external, "_mem_available", side_effect=figures
+        ) as available:
+            result, limits = self.scoped_limits()
+        self.assertEqual(result.status, "pass", result.reason)
+        self.assertEqual(limits, [(64 << 30) - audit_external.STEP_RESERVE] * 3)
+        self.assertEqual(available.call_count, 1)
+
+    def test_too_little_memory_at_the_start_runs_no_module(self) -> None:
+        with mock.patch.object(audit_external, "_mem_available", return_value=8 << 30):
+            result, limits = self.scoped_limits()
+        self.assertEqual((result.status, limits), ("error", []), result.reason)
+        self.assertRegex(result.reason, "^ran out of resources: 8192 MiB available")
 
     def test_import_only_module_passes_with_zero_declarations(self) -> None:
         self.closure["Beal.C"] = audit_external.Header((), False)
@@ -13691,12 +13804,11 @@ class TimeLimitTests(ConfigCase):
         ctx.deadline = 1000.0 + remaining
         with (
             mock.patch.object(audit_external.time, "monotonic", return_value=1000.0),
-            mock.patch.object(audit_external, "_tree_sandbox"),
             mock.patch.object(
                 audit_external, "run_sandboxed", side_effect=OSError("no")
             ) as run,
         ):
-            audit_external._c10_run(ctx, PurePosixPath("/t"), 0, module)
+            audit_external._c10_run(ctx, PurePosixPath("/t"), mock.Mock(), 0, module)
         return run.call_args.kwargs["timeout"]
 
     def test_a_c10_module_gets_the_smaller_of_its_limit_and_the_rest(self) -> None:

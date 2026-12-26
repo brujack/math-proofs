@@ -3408,7 +3408,10 @@ class NoteReproductionTests(unittest.TestCase):
         section = page[page.index("<h2>Reproduction</h2>") :]
         self.assertIn(f"Toolchain: {TOOLCHAIN}", section)
         self.assertIn(f'<span title="{rev}">01234567</span>', section)
-        self.assertIn("Test CPU 9000, 48 threads, 40 usable", section)
+        self.assertIn(
+            "Test CPU 9000 (processor family not listed), 48 threads, 40 usable",
+            section,
+        )
         self.assertIn("Run time: 7 h 35 min", section)
         self.assertIn("Peak memory: 84.2 GiB", section)
         self.assertIn(f"<code>make audit FAMILY={FAMILY}</code>", section)
@@ -3464,6 +3467,32 @@ class NoteReproductionTests(unittest.TestCase):
                 self.assertNotIn("None", section)
         self.assertIn("Machine: Test CPU 9000", self.unit())
 
+    def test_machine_names_the_processor_family(self) -> None:
+        for model, family in (
+            ("AMD Ryzen Threadripper 3960X 24-Core Processor", "AMD Zen 2"),
+            ("AMD Ryzen 9 7950X 16-Core Processor", "AMD Zen 4"),
+        ):
+            with self.subTest(model=model):
+                machine = {"cpu_model": model, "threads": 4, "usable_cpus": 3}
+                self.assertIn(
+                    f"Machine: {model} ({family}), 4 threads, 3 usable",
+                    self.unit(machine=machine),
+                )
+
+    def test_an_unhashable_cpu_model_has_no_listed_family(self) -> None:
+        machine = {"cpu_model": ["x"], "threads": 4, "usable_cpus": 4}
+        self.assertIn("(processor family not listed)", self.unit(machine=machine))
+
+    def test_every_recorded_processor_has_a_listed_family(self) -> None:
+        """A new audit machine must get its family here before its run is published."""
+        root = Path(__file__).resolve().parent.parent / "docs" / "audits"
+        runs = sorted(root.glob("*/runs/*/results.json"))
+        self.assertGreaterEqual(len(runs), 13)
+        for run in runs:
+            with self.subTest(run=str(run.relative_to(root))):
+                doc = json.loads(run.read_text(encoding="utf-8"))
+                self.assertIn(doc["machine"]["cpu_model"], site.PROCESSOR_FAMILIES)
+
     def test_missing_peak_and_rev_are_stated(self) -> None:
         doc = full_doc()
         for item in doc["checks"]:
@@ -3479,7 +3508,10 @@ class NoteReproductionTests(unittest.TestCase):
         self.assertNotIn(XSS, section)
         self.assertIn(esc_text(XSS * 2), section)
         self.assertIn(f"Toolchain: {esc_text(XSS)}", section)
-        self.assertIn(f"Machine: {esc_text(XSS)}, 4 threads", section)
+        self.assertIn(
+            f"Machine: {esc_text(XSS)} (processor family not listed), 4 threads",
+            section,
+        )
 
 
 def family_files(
@@ -4840,7 +4872,7 @@ class C18SentenceTests(unittest.TestCase):
         self.assertEqual(digest, NO_C18_PAGE_SHA256)
 
 
-NO_C18_PAGE_SHA256 = "a38b0b369fba87c462e4decf7b81e11f25e2fd79f26b227c9d973f32ab9d2ad9"
+NO_C18_PAGE_SHA256 = "53b818387108fcf09a1658f7ff55b2863e486af49f2d1ed7ac6e23863634a357"
 
 
 C19_CLAIMS = (

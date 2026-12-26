@@ -13193,36 +13193,119 @@ class CrashedKernelTests(unittest.TestCase):
     def test_exit_zero_is_never_a_crash(self) -> None:
         self.refuse("error: nanoda exited with 139\n", rc=0)
 
-    def test_real_comparator(self) -> None:
+
+class RealCrashedKernelTests(unittest.TestCase):
+    """C12's step over real exports of the core-only probe, its nanoda replaced by a
+    command that dies (R4). Real bwrap, and a real scope where user scopes work."""
+
+    def setUp(self) -> None:
         lake = shutil.which("lake")
-        if lake is None:
+        if lake is None or not real_bwrap_available():
             if os.environ.get("CI") == "true":
-                self.fail("lake is not installed")
-            self.skipTest("lake is not installed")
-        with tempfile.TemporaryDirectory() as tmp:
-            tree = Path(tmp) / "probe"
-            shutil.copytree(REPO_ROOT / "tests/fixtures/fidelity-probes", tree)
-            config = json.loads((tree / "probe/comparator.json").read_text("utf-8"))
-            kill = ["/bin/sh", "-c", "kill -SEGV $$"]
-            config["external_kernels"] = {"nanoda": kill}
-            (tree / "crash.json").write_text(json.dumps(config), encoding="utf-8")
-            env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
-            done = subprocess.run(
-                [lake, "comparator", "--config=crash.json", "--inadvisably-no-sandbox"],
-                cwd=tree,
-                env=env,
-                capture_output=True,
-                text=True,
-                stdin=subprocess.DEVNULL,
-                timeout=600,
-                check=False,
+                self.fail("lake and bwrap are required under CI=true")
+            self.skipTest("lake or bwrap is not installed")
+        self.lake = lake
+        guard_hang(self, 180)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.tree = self.tmp / "probe"
+        shutil.copytree(REPO_ROOT / "tests/fixtures/fidelity-probes", self.tree)
+        self.run_dir = self.tmp / "run"
+        (self.tmp / "cache" / "audit-tools").mkdir(parents=True)
+
+    def lake_out(self, *args: str) -> str:
+        done = subprocess.run(
+            [self.lake, *args],
+            cwd=self.tree,
+            env={k: v for k, v in os.environ.items() if k not in GIT_VARS},
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done.stdout
+
+    def write_exports(self) -> None:
+        """Both exports, of the declarations comparator itself says it exports."""
+        config = "--config=probe/comparator.json"
+        said = self.lake_out("comparator", config, "--inadvisably-no-sandbox")
+        asked = re.findall(r"^Exporting #\[(.*)\] from (\w+)$", said, re.MULTILINE)
+        kinds = {"ProbeChallenge": "challenge", "Probe": "solution"}
+        self.assertEqual([module for _, module in asked], list(kinds), said)
+        for names, module in asked:
+            out = self.run_dir / "exports" / kinds[module] / "probe.ndjson"
+            out.parent.mkdir(parents=True)
+            export = self.lake_out(
+                "env", "leanexport", module, "--", *names.split(", ")
             )
-        self.assertIn("nanoda kernel rejected the solution", done.stdout.splitlines())
-        err = [line for line in done.stderr.splitlines() if line.strip()]
-        self.assertEqual(err[-1], "error: nanoda exited with 139", done.stderr)
-        want = r"nanoda crashed \(exit 139\)"
-        with self.assertRaisesRegex(audit_external.ToolError, want):
-            self.refuse(done.stderr, done.returncode)
+            out.write_text(export, encoding="utf-8")
+
+    def write_config(self, nanoda: str) -> None:
+        """The audit's own C12 config, with `nanoda` run as a shell command."""
+        rel = "probe/comparator.json"
+        cmp = audit_external.Comparator(
+            name="probe",
+            config=rel,
+            challenge="probe/challenge/ProbeChallenge.lean",
+            config_sha256=audit_external.file_sha256(self.tree / rel),
+        )
+        doc = audit_external.comparator_config(
+            self.tree, cmp, audit_external.COMPARATOR_BIN
+        )
+        # the con kernels add ten seconds to each run and nothing to this claim
+        del doc["external_kernels"]["con-leche"], doc["external_kernels"]["con-ron"]
+        doc["external_kernels"]["nanoda"] = ["/bin/sh", "-c", nanoda]
+        out = self.run_dir / "cmp" / "probe.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(doc), encoding="utf-8")
+
+    def step(self, nanoda: str, evidence: Any) -> None:
+        """`_comparator_one` with its real sandbox, under a cap of 1 GiB."""
+        self.write_config(nanoda)
+        counted = dict.fromkeys(audit_external.COUNTED_KINDS, 0)
+        stats = audit_external.ExportStats(counted, frozenset())
+        ctx: Any = types.SimpleNamespace(
+            run_dir=self.run_dir,
+            cache_root=self.tmp / "cache",
+            elan_dir=None,
+            scope=scope_works(),
+            deadline=None,
+            solution_stats={"probe": stats},
+        )
+        run = audit_external.ComparatorRun(
+            "c12p",
+            "cmp",
+            audit_external.COMPARATOR_BIN,
+            audit_external._comparator_sandbox(ctx),
+        )
+        cmp: Any = types.SimpleNamespace(name="probe")
+        available = audit_external.STEP_RESERVE + (1 << 30)
+        with mock.patch.object(
+            audit_external, "_mem_available", return_value=available
+        ):
+            audit_external._comparator_one(ctx, run, cmp, 0, ({}, evidence))
+
+    def nanoda_verdict(self, evidence: Any) -> list[str]:
+        return [k["verdict"] for k in evidence.kernels if k["name"] == "nanoda"]
+
+    def test_a_kernel_killed_inside_the_step_is_no_verdict(self) -> None:
+        self.write_exports()
+        with self.subTest("dies"):
+            evidence = audit_external.Evidence()
+            want = r"^probe: nanoda crashed \(exit 139\)"
+            with self.assertRaisesRegex(audit_external.ToolError, want):
+                self.step("kill -SEGV $$", evidence)
+            self.assertEqual(self.nanoda_verdict(evidence), ["error"])
+        with self.subTest("control: exits 1"):
+            evidence = audit_external.Evidence()
+            want = r"^probe: lake comparator: exited 1: "
+            with self.assertRaisesRegex(audit_external.SetupError, want) as caught:
+                self.step("exit 1", evidence)
+            self.assertNotIsInstance(caught.exception, audit_external.ToolError)
+            self.assertEqual(self.nanoda_verdict(evidence), ["rejected"])
 
 
 def library_config(libraries: Any) -> dict[str, Any]:

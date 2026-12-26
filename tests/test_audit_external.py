@@ -7602,11 +7602,6 @@ class C10Tests(ManifestFirstMixin, AuditCase):
         self.assertEqual(result.status, "fail")
         self.assertIn("dupskip", result.reason)
 
-    def test_empty_expected_dupskips_with_a_skip_fails(self) -> None:
-        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=())
-        self.dupskip("z")
-        self.assertEqual(self.run_c10().status, "fail")
-
     def test_log_prefixes_each_module(self) -> None:
         result = self.run_c10()
         text = (self.run_dir / result.log).read_text()

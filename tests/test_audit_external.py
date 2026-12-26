@@ -816,7 +816,7 @@ class ReviewedInputTests(unittest.TestCase):
         self.assertEqual(l4l.patch, "audits/patches/lean4lean-dupskip.patch")
         self.assertEqual(
             l4l.patch_sha256,
-            "200699c5d1634b4b3c3f2cedf061f64e8185ed8a5ef7588351e1f8d1fb99ad3c",
+            "3cef7e43d7cea1ea883121944b1d4a753c7b5c4c6d7a18285c4ec996aee6b2e1",
         )
         patch = REPO_ROOT / l4l.patch
         self.assertEqual(
@@ -842,7 +842,7 @@ class ReviewedInputTests(unittest.TestCase):
         # visible test edit (the sha check below alone follows a re-hash).
         self.assertEqual(
             l4l.patch_sha256,
-            "8cc23356c22e42b8b46bb4841ac66b01b7dade86170963acc7aa8e2465adc647",
+            "34ea6c99e6de7a90593163e6206f9d328adce5e074673c8b01ba0e5751acac50",
         )
         patch = REPO_ROOT / l4l.patch
         self.assertEqual(

@@ -7877,38 +7877,6 @@ class C10ListTests(C10Case):
         )
         self.assertEqual(result.c10["not_passed"], ["Beal.C"])
 
-    def test_a_listed_empty_module_is_not_yet_checked_so_an_error(self) -> None:
-        self.expect(expected_empty_modules=("Beal.C",))
-        for has_commands in (True, False):
-            with self.subTest(has_commands=has_commands):
-                self.closure["Beal.C"] = audit_external.Header((), has_commands)
-                self.says("Beal.C", checked=0)
-                result = self.run_c10()
-                self.assertEqual(result.status, "error", result.reason)
-                self.assertIn("was not checked", result.reason)
-                self.assertEqual(
-                    self.lists(result, "empty_modules"), (["Beal.C"], [], [])
-                )
-                self.assertEqual(result.c10["not_passed"], ["Beal.C"])
-
-    def test_a_listed_module_that_is_not_empty_fails(self) -> None:
-        self.expect(expected_empty_modules=("Beal.C",))
-        for name, lines, checked in (
-            ("declares", (), 5),
-            ("duplicate", (SKIP + "x",), 0),
-        ):
-            with self.subTest(name=name):
-                self.says("Beal.C", *lines, checked=checked)
-                result = self.run_c10()
-                self.assertEqual(result.status, "fail", result.reason)
-                self.assertEqual(result.c10["empty_modules"]["missing"], ["Beal.C"])
-
-    def test_a_listed_module_outside_the_closure_fails(self) -> None:
-        self.expect(expected_empty_modules=("Beal.Z",))
-        result = self.run_c10()
-        self.assertEqual(result.status, "fail", result.reason)
-        self.assertIn("Beal.Z", result.reason)
-
     def test_cut_output_gives_no_list_entry_and_stays_an_error(self) -> None:
         out = f"{PROOF}x\n{SKIP}y\n"
         killed = self.fake_proc(137, out, oom_killed=True, truncated_bytes=3)
@@ -8018,6 +7986,278 @@ class C10RecordTests(C10Case):
 
     def test_another_check_has_no_record(self) -> None:
         self.assertIsNone(audit_external.check_c9(self.ctx()).c10)
+
+
+def empty_line(module: str, verdict: str = "0 constants") -> str:
+    return f"export-check: empty {module}: {verdict}\n"
+
+
+class C10EmptyCase(C10Case):
+    """Beal.C is listed and checks nothing; `run_sandboxed` is faked for every step."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.cfg = dataclasses.replace(self.cfg, expected_empty_modules=("Beal.C",))
+        self.steps: list[tuple[str, list[str], str, Any]] = []
+        self.modules: dict[str, Any] = {}
+        self.answers: dict[str, Any] = {}
+
+    def fake(self, cmd: list[str], **kw: Any) -> Any:
+        self.steps.append((kw["label"], cmd, kw["cwd_inside"], kw["sandbox"]))
+        program = cmd[0].rsplit("/", 1)[1] if "/bin/" in cmd[0] else ""
+        if program in ("lean", "leanc"):
+            return self.answers.get(program, self.fake_proc())
+        if "/w/c10/export-check" in cmd:
+            found = self.answers.get("empty", self.fake_proc(0, empty_line(cmd[-1])))
+            if isinstance(found, BaseException):
+                raise found
+            return found
+        mod = cmd[-1]
+        checked = 0 if mod == "Beal.C" else 1
+        out = f"replaying {mod}\nchecked {checked} declarations\n"
+        return self.modules.get(mod, self.fake_proc(0, out))
+
+    def c10(self, **extra: Any) -> Any:
+        self.steps.clear()
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=self.fake):
+            return self.run_c10(**extra)
+
+    def labels(self) -> list[str]:
+        return [step[0] for step in self.steps]
+
+    def empty_runs(self) -> list[str]:
+        return [c[-1] for _, c, _, _ in self.steps if "/w/c10/export-check" in c]
+
+
+class C10EmptyModuleTests(C10EmptyCase):
+    """R14: a listed module passes only when `empty` finds no constant."""
+
+    def test_a_listed_empty_module_passes(self) -> None:
+        result = self.c10(jobs=1)
+        self.assertEqual(result.status, "pass", result.reason)
+        self.assertEqual(result.c10["not_passed"], [])
+        self.assertEqual(result.c10["empty_modules"]["observed"], ["Beal.C"])
+        self.assertEqual(
+            self.labels(),
+            ["c10lean", "c10leanc", "c10m0", "c10m1", "c10m2", "c10empty2"],
+        )
+        self.assertIn(empty_line("Beal.C"), (self.run_dir / result.log).read_text())
+
+    def test_the_empty_run_is_c19s_launch_form_with_nothing_writable(self) -> None:
+        self.c10(scope=True, jobs=1)
+        _, cmd, cwd, sandbox = self.steps[-1]
+        self.assertEqual(cmd, audit_external.c19_command("empty", "Beal.C", (), "c10"))
+        self.assertIn("/w/c10/export-check", cmd)
+        self.assertEqual(cwd, "/w/sol")
+        self.assertEqual(
+            (sandbox.writable, sandbox.env, sandbox.memory_max, sandbox.overlay_tree),
+            ((), audit_external.C19_ENV, 8 << 30, "sol"),
+        )
+        for _, _, cwd, build in self.steps[:2]:
+            self.assertEqual(
+                (cwd, build.writable, build.bind_run, build.overlay_tree),
+                ("/w/c10", ("c10",), False, None),
+            )
+
+    def test_a_refusal_fails(self) -> None:
+        refused = empty_line("Beal.C", "refused: 1 constants")
+        self.answers["empty"] = self.fake_proc(1, refused)
+        result = self.c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn("Beal.C: `empty` refused: 1 constants", result.reason)
+        self.assertEqual(result.c10["not_passed"], ["Beal.C"])
+
+    def test_anything_else_is_no_judgment(self) -> None:
+        ok = empty_line("Beal.C")
+        refused = empty_line("Beal.C", "refused: 1 constants")
+        noisy = audit_external.Proc(0, ok, "warning\n", 10, False, None)
+        for name, found in (
+            ("exit 2", self.fake_proc(2)),
+            ("another module", self.fake_proc(0, empty_line("Beal.A"))),
+            ("a second line", self.fake_proc(0, ok + ok)),
+            ("no newline", self.fake_proc(0, ok.rstrip())),
+            ("stderr", noisy),
+            ("cut", self.fake_proc(0, ok, truncated_bytes=1)),
+            ("cut refusal", self.fake_proc(1, refused, truncated_bytes=1)),
+            ("exit 1 other text", self.fake_proc(1, ok)),
+            ("exit 0 refusal", self.fake_proc(0, refused)),
+            ("signal", self.fake_proc(-6, ok, signal=6)),
+            ("did not start", OSError("no bwrap")),
+        ):
+            with self.subTest(name=name):
+                self.answers["empty"] = found
+                result = self.c10()
+                self.assertEqual(result.status, "error", result.reason)
+                self.assertEqual(result.c10["not_passed"], ["Beal.C"])
+
+    def test_a_listed_module_that_declares_or_repeats_is_not_asked(self) -> None:
+        skip = f"replaying Beal.C\n{SKIP}x\nchecked 0 declarations\n"
+        for name, out in (
+            ("declares", "replaying Beal.C\nchecked 5 declarations\n"),
+            ("duplicate", skip),
+        ):
+            with self.subTest(name=name):
+                self.modules["Beal.C"] = self.fake_proc(0, out)
+                result = self.c10()
+                self.assertEqual(result.status, "fail", result.reason)
+                missing = result.c10["empty_modules"]["missing"]
+                self.assertEqual(missing, ["Beal.C"])
+                self.assertEqual(self.empty_runs(), [])
+
+    def test_a_listed_module_whose_run_was_killed_or_failed_is_not_asked(
+        self,
+    ) -> None:
+        for status, proc in (
+            ("error", self.fake_proc(137, "", oom_killed=True)),
+            ("fail", self.fake_proc(1, "replaying Beal.C\n")),
+        ):
+            with self.subTest(status=status):
+                self.modules["Beal.C"] = proc
+                result = self.c10()
+                self.assertEqual(result.status, status, result.reason)
+                self.assertEqual(self.empty_runs(), [])
+                self.assertEqual(result.c10["not_passed"], ["Beal.C"])
+
+    def test_a_listed_module_outside_the_closure_starts_nothing(self) -> None:
+        self.cfg = dataclasses.replace(
+            self.cfg, expected_empty_modules=("Beal.C", "Beal.Z")
+        )
+        result = self.c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn("Beal.Z", result.reason)
+        self.assertEqual(self.empty_runs(), ["Beal.C"])
+
+    def test_a_build_that_is_not_clean_is_an_error_and_runs_no_module(self) -> None:
+        for name, proc in (
+            ("lean", self.fake_proc(1)),
+            ("leanc", self.fake_proc(0, "warning\n")),
+        ):
+            with self.subTest(name=name):
+                self.answers = {name: proc}
+                result = self.c10()
+                self.assertEqual(result.status, "error", result.reason)
+                self.assertIn(f"c10{name}", result.reason)
+                self.assertNotIn("c10m0", self.labels())
+                self.assertEqual(result.c10["not_passed"], list(C5_MODULES))
+
+    def test_without_a_list_no_checker_is_built(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, expected_empty_modules=())
+        result = self.c10(jobs=1)
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertEqual(self.labels(), ["c10m0", "c10m1", "c10m2"])
+        self.assertFalse((self.run_dir / "c10").exists())
+
+
+class ExportCheckBuildTests(C10EmptyCase):
+    """C10's checker is built afresh: audited code has run over the run directory."""
+
+    probe: ClassVar[Any]
+    root_bin: ClassVar[Path | None]
+    host_path: ClassVar[str]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        # here, not in the test: `setUp` points HOME and PATH at fixtures
+        cls.host_path = os.environ["PATH"]
+        cls.probe = _load_export_check_tests()
+        cls.root_bin = cls.probe._required_toolchain_bin(cls.probe.ROOT_TOOLCHAIN)
+
+    def plant(self) -> tuple[Path, Path]:
+        victim = self.tmp / "victim"
+        victim.mkdir()
+        (victim / "kept").write_text("kept", encoding="utf-8")
+        return self.run_dir / "c10", victim
+
+    def test_a_planted_directory_is_removed(self) -> None:
+        build, victim = self.plant()
+        build.mkdir()
+        (build / "export-check").write_text("forged", encoding="utf-8")
+        (build / "ExportCheck.lean").symlink_to(victim / "kept")
+        (build / "ExportCheck.c").symlink_to(victim / "kept")
+        (build / "more").symlink_to(victim)
+        result = self.c10()
+        self.assertEqual(result.status, "pass", result.reason)
+        self.assertEqual([p.name for p in build.iterdir()], ["ExportCheck.lean"])
+        self.assertFalse((build / "ExportCheck.lean").is_symlink())
+        self.assertEqual(
+            (build / "ExportCheck.lean").read_bytes(),
+            (REPO_ROOT / "scripts" / "ExportCheck.lean").read_bytes(),
+        )
+        self.assertEqual((victim / "kept").read_text(), "kept")
+
+    def test_a_link_in_the_way_is_refused(self) -> None:
+        build, victim = self.plant()
+        for name, target in (("to a directory", victim), ("dangling", "nowhere")):
+            with self.subTest(name=name):
+                build.symlink_to(target)
+                result = self.c10()
+                self.assertEqual(result.status, "error", result.reason)
+                self.assertIn("symbolic link", result.reason)
+                self.assertEqual(self.labels(), [])
+                self.assertEqual([p.name for p in victim.iterdir()], ["kept"])
+                build.unlink()
+
+    def test_a_file_in_the_way_is_an_error(self) -> None:
+        build, _ = self.plant()
+        build.write_text("forged", encoding="utf-8")
+        result = self.c10()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertEqual(self.labels(), [])
+
+    def test_the_real_checker_judges_real_modules(self) -> None:
+        """The checker built and started as C10 does it, under a real `lake env`; only
+        lean4lean is faked, and reports 0 declarations for both modules."""
+        probe, bin_dir = self.probe, self.root_bin
+        if bin_dir is None or shutil.which("bwrap") is None:
+            if os.environ.get("CI"):
+                self.fail("the root toolchain and bwrap are needed")
+            self.skipTest("the root toolchain or bwrap is not installed")
+        guard_hang(self, 300)
+        sol = self.run_dir / "sol"
+        shutil.rmtree(sol)
+        sol.mkdir()
+        for name, text in (
+            (
+                "lakefile.toml",
+                (
+                    'name = "p"\ndefaultTargets = ["Vacant", "Hidden"]\n'
+                    '[[lean_lib]]\nname = "Vacant"\n[[lean_lib]]\nname = "Hidden"\n'
+                ),
+            ),
+            ("lean-toolchain", f"{probe.ROOT_TOOLCHAIN}\n"),
+            ("Vacant.lean", "module\n"),
+            ("Hidden.lean", "module\n\nprivate theorem t : True := trivial\n"),
+        ):
+            (sol / name).write_text(text, encoding="utf-8")
+        probe._run([str(bin_dir / "lake"), "build"], sol, probe._env())
+        # the two trees' package directories, which the sol sandbox binds
+        for tree in ("pristine", "sol"):
+            (self.run_dir / tree / ".lake" / "packages").mkdir(
+                parents=True, exist_ok=True
+            )
+        self.binary.parent.mkdir(parents=True, exist_ok=True)
+        write_exec(
+            self.binary,
+            '#!/bin/sh\nprintf "replaying %s\\nchecked 0 declarations\\n" "$2"\n',
+        )
+        names = ("Hidden", "Vacant")
+        self.closure = {m: audit_external.Header((), True) for m in names}
+        self.cfg = dataclasses.replace(
+            self.cfg, toolchain=probe.ROOT_TOOLCHAIN, expected_empty_modules=names
+        )
+        with (
+            mock.patch.object(audit_external, "_manifest_gate"),
+            # the real bwrap and nice, not the fixture's
+            mock.patch.dict(os.environ, {"PATH": self.host_path}),
+        ):
+            result = self.run_c10(elan_dir=bin_dir.parents[2], jobs=1)
+        log = (self.run_dir / result.log).read_text()
+        self.assertEqual(result.status, "fail", log)
+        self.assertEqual(result.reason.count("Hidden: `empty` refused: 1"), 1, log)
+        self.assertEqual(result.c10["not_passed"], ["Hidden"])
+        self.assertEqual(result.c10["empty_modules"]["observed"], list(names))
+        self.assertIn(empty_line("Vacant"), log)
 
 
 @unittest.skipUnless(
@@ -9268,6 +9508,17 @@ class RunnerCase(unittest.TestCase):
 
     def checks_called(self) -> list[str]:
         return [c for c in self.calls if c in FULL_PLAN]
+
+
+class C10AloneTests(RunnerCase):
+    def test_c10_alone_has_the_checkers_source_and_runs_no_c19(self) -> None:
+        _, err = self.main("--checks", "C10")
+        self.assertIn("C10", self.checks_called(), err)
+        self.assertNotIn("C19", self.checks_called())
+        self.assertEqual(
+            self.seen["C10"].export_check_bytes,
+            (REPO_ROOT / "scripts" / "ExportCheck.lean").read_bytes(),
+        )
 
 
 class RunSequenceTests(RunnerCase):

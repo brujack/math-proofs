@@ -4340,20 +4340,13 @@ def _judge_invocation(ctx: Ctx, module: str, proc: Proc) -> Judged:
     if problem or _declared(proc.out) != 0 or judged.skips or judged.proofs:
         return judged._replace(problem=problem)
     if module in ctx.cfg.expected_empty_modules:
-        violation, unjudged = _c10_listed_empty(module)
-        return judged._replace(problem=violation, unjudged=unjudged, empty=True)
+        why = "checked 0 declarations; whether it holds no constant was not checked"
+        return judged._replace(unjudged=f"{module}: {why}", empty=True)
     header = ctx.closure.get(module)
     if header is None or header.has_commands:
         problem = f"{module}: checked 0 declarations but has commands"
         return judged._replace(problem=problem, empty=True)
     return judged
-
-
-def _c10_listed_empty(module: str) -> tuple[str, str]:
-    """A listed module that checked nothing: its rule violation, and why it has no
-    judgment. Whether its compiled files hold a constant is not checked yet."""
-    why = "checked 0 declarations; whether it holds no constant was not checked"
-    return "", f"{module}: {why}"
 
 
 def _judge_run(ctx: Ctx, run_: Invocation) -> Judged:
@@ -4450,6 +4443,49 @@ def _list_problems(
     return problems
 
 
+def _judge_empty(module: str, proc: Proc) -> tuple[str, str]:
+    """(rule violation, why no judgment) of one `empty` run; both "" when it accepts
+    the module. Only the checker's two exact lines are judgments."""
+    head = f"export-check: empty {module}: "
+    refused = re.escape(head) + r"refused: [0-9]+ constants\n"
+    if not proc.truncated_bytes:
+        if proc.rc == 0 and proc.out == f"{head}0 constants\n" and not proc.err:
+            return "", ""
+        if proc.rc == 1 and re.fullmatch(refused, proc.out):
+            return f"{module}: `empty` {proc.out[len(head) : -1]}", ""
+    said = (proc.err or proc.out).strip()[-200:]
+    return "", f"{module}: `empty` gave no judgment (exit {proc.rc}): {said}"
+
+
+def _c10_listed_empty(
+    ctx: Ctx, module: str, label: str, evidence: Evidence
+) -> tuple[str, str]:
+    """Ask the checker whether a listed module's compiled files hold a constant, in the
+    solution tree with nothing writable."""
+    step = Step(label, (), _limit(ctx, C19_RUN_TIMEOUT))
+    sandbox = dataclasses.replace(_c10_sandbox(ctx), env=C19_ENV)
+    cmd = c19_command("empty", module, (), C10_DIR)
+    try:
+        proc = _run_step(cmd, "/w/sol", sandbox, step, evidence)
+    except (ProbeError, ToolError, MeasurementError, OSError) as exc:
+        return "", f"{module}: {exc}"
+    return _judge_empty(module, proc)
+
+
+def _c10_empty_runs(
+    ctx: Ctx, runs: list[Invocation], judged: list[Judged], evidence: Evidence
+) -> list[Judged]:
+    """Settle each listed module that checked nothing (R14); no other module is asked."""
+    settled = []
+    for index, (run_, found) in enumerate(zip(runs, judged, strict=True)):
+        if found.empty and found.unjudged:
+            label = f"c10empty{index}"
+            violation, why = _c10_listed_empty(ctx, run_.module, label, evidence)
+            found = found._replace(problem=violation, unjudged=why)
+        settled.append(found)
+    return settled
+
+
 def _c10_judge(
     ctx: Ctx, runs: list[Invocation], counts: dict[str, int], evidence: Evidence
 ) -> str:
@@ -4458,6 +4494,7 @@ def _c10_judge(
         if run_.proc is not None:
             evidence.add(run_.module, run_.proc)
     judged = [_judge_run(ctx, run_) for run_ in runs]
+    judged = _c10_empty_runs(ctx, runs, judged, evidence)
     record = _c10_report(ctx, runs, judged, evidence)
     skips = record["dupskips"]["observed"]
     counts.update(
@@ -4509,6 +4546,17 @@ def _c10_runs(
     return runs
 
 
+def _c10_build_checker(ctx: Ctx, evidence: Evidence) -> None:
+    """Build the checker into `c10/`, not C19's directory. Audited code has run over the
+    run directory by now, so a link there is refused and anything else is removed."""
+    build = ctx.run_dir / C10_DIR
+    if build.is_symlink():
+        raise ToolError(f"{C10_DIR}: a symbolic link is in the way of the checker")
+    if build.exists():
+        shutil.rmtree(build)  # does not follow a link inside it
+    _build_export_check(ctx, evidence, C10_DIR)
+
+
 def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     try:
         return _c10_replay(ctx, counts, evidence)
@@ -4523,6 +4571,8 @@ def _c10_replay(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     if not modules:
         raise SetupError("the closure is empty")
     inside = _tool_inside(ctx, "lean4lean")
+    if ctx.cfg.expected_empty_modules:  # before any module runs
+        _c10_build_checker(ctx, evidence)
     counts["workers"] = _workers(ctx)
     runs = _c10_runs(ctx, inside, modules, counts["workers"])
     return _c10_judge(ctx, runs, counts, evidence)
@@ -4593,6 +4643,7 @@ def check_c11(ctx: Ctx) -> CheckResult:
 
 EXPORT_CHECK_REL = "scripts/ExportCheck.lean"
 C19_DIR = "c19"  # under the run directory: the source copy and the built checker
+C10_DIR = "c10"  # C10's own: neither check trusts what the other left in the run
 C19_BINARY = "export-check"
 C19_LIBRARY_PATH = "/usr/lib/x86_64-linux-gnu"
 C19_ENV = (("LEAN_ABORT_ON_PANIC", "1"),)
@@ -4622,7 +4673,9 @@ def export_constant_count(path: Path) -> int:
     return total
 
 
-def c19_command(mode: str, module: str, args: Sequence[str]) -> list[str]:
+def c19_command(
+    mode: str, module: str, args: Sequence[str], directory: str = C19_DIR
+) -> list[str]:
     """One checker run. `lake env` puts the tree's library directory on LD_LIBRARY_PATH,
     where a planted glibc-named library would load before `main` and could print the
     success line; the system loader's `--library-path` replaces that variable."""
@@ -4634,7 +4687,7 @@ def c19_command(mode: str, module: str, args: Sequence[str]) -> list[str]:
         LOADER,
         "--library-path",
         C19_LIBRARY_PATH,
-        f"/w/{C19_DIR}/{C19_BINARY}",
+        f"/w/{directory}/{C19_BINARY}",
         mode,
         module,
         *args,
@@ -4690,8 +4743,8 @@ def _c19_hashes(ctx: Ctx, runs: list[C19Run]) -> None:
         _require_export(ctx, rel, recorded, changed=changed)
 
 
-def _c19_compile(ctx: Ctx, evidence: Evidence) -> None:
-    """Build the checker with the audited release toolchain, seeing neither audited tree
+def _build_export_check(ctx: Ctx, evidence: Evidence, prefix: str) -> None:
+    """Build the checker into the run directory's `prefix` with the audited release toolchain, seeing neither audited tree
     and no LEAN_PATH, so no audited build can shadow `import Lean`."""
     if ctx.export_check_bytes is None:
         raise ToolError(f"{EXPORT_CHECK_REL}: not frozen at attestation")
@@ -4699,21 +4752,24 @@ def _c19_compile(ctx: Ctx, evidence: Evidence) -> None:
         source = ctx.export_check_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ToolError(f"{EXPORT_CHECK_REL} is not UTF-8") from exc
-    build = ctx.run_dir / C19_DIR
+    build = ctx.run_dir / prefix
     build.mkdir(exist_ok=True)
     _write_fresh(build / "ExportCheck.lean", source)
     tools = ELAN_TOOLCHAINS / audit_toolchain.elan_name(_toolchain(ctx.cfg)) / "bin"
     commands = (
-        ("c19lean", ["lean", "-c", "ExportCheck.c", "ExportCheck.lean"]),
-        ("c19leanc", ["leanc", "-O3", "-rdynamic", "-o", C19_BINARY, "ExportCheck.c"]),
+        (f"{prefix}lean", ["lean", "-c", "ExportCheck.c", "ExportCheck.lean"]),
+        (
+            f"{prefix}leanc",
+            ["leanc", "-O3", "-rdynamic", "-o", C19_BINARY, "ExportCheck.c"],
+        ),
     )
     sandbox = dataclasses.replace(
-        _tree_sandbox(ctx, "pristine", (C19_DIR,)), overlay_tree=None, bind_run=False
+        _tree_sandbox(ctx, "pristine", (prefix,)), overlay_tree=None, bind_run=False
     )
     for label, (program, *args) in commands:
-        step = Step(label, (C19_DIR,), _limit(ctx, C19_COMPILE_TIMEOUT))
+        step = Step(label, (prefix,), _limit(ctx, C19_COMPILE_TIMEOUT))
         cmd = [str(tools / program), *args]
-        proc = _run_step(cmd, f"/w/{C19_DIR}", sandbox, step, evidence)
+        proc = _run_step(cmd, f"/w/{prefix}", sandbox, step, evidence)
         # `lean` prints warnings, a `sorry` warning included, on stdout with exit 0
         if proc.rc != 0 or proc.out or proc.err or proc.truncated_bytes:
             raise ToolError(
@@ -4794,7 +4850,7 @@ def _c19_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     runs = _c19_runs(ctx)
     _manifest_gate(ctx)
     _c19_hashes(ctx, runs)
-    _c19_compile(ctx, evidence)
+    _build_export_check(ctx, evidence, C19_DIR)
     expected = {
         rel: _c19_count(ctx, rel) for rel in dict.fromkeys(r.export for r in runs)
     }

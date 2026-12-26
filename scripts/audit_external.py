@@ -1049,19 +1049,65 @@ def _parse_stats(text: str) -> tuple[int, bool]:
     return peak // 1024, oom > 0
 
 
+MEMINFO = Path("/proc/meminfo")
+STEP_RESERVE = 8 << 30  # left to the rest of the machine
+STEP_MINIMUM = 1 << 30
+
+
+def mem_available_bytes(path: Path = MEMINFO) -> int:
+    """MemAvailable in bytes; unreadable memory is no judgment (ToolError)."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ToolError(f"{path} cannot be read: {exc}") from exc
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        fields = rest.split()
+        if key == "MemAvailable" and len(fields) == 2 and fields[0].isdecimal():
+            return int(fields[0]) * 1024
+    raise ToolError(f"{path} has no MemAvailable")
+
+
+def _mem_available() -> int:
+    return mem_available_bytes()
+
+
+def step_memory_max(available: int) -> int:
+    """A step's MemoryMax (R1): what is available now, less the reserve."""
+    limit = available - STEP_RESERVE
+    if limit < STEP_MINIMUM:
+        raise MeasurementError(
+            f"ran out of resources: {available >> 20} MiB available, "
+            f"a step needs {(STEP_RESERVE + STEP_MINIMUM) >> 20} MiB"
+        )
+    return limit
+
+
+def _step_limit() -> int:
+    """step_memory_max of the memory available now."""
+    try:
+        available = _mem_available()
+    except ToolError as exc:
+        raise MeasurementError(str(exc)) from exc
+    return step_memory_max(available)
+
+
 def run_measured(
     argv: list[str],
     *,
-    scope: bool,
-    label: str,
+    label: str | None,
     timeout: float,
     pass_fds: tuple[int, ...] = (),
+    memory_max: int | None = None,
 ) -> Proc:
-    """Run argv; with `scope`, inside its own user scope, and read its cgroup peak (R19)."""
-    if not scope:
+    """Run argv; with a `label`, inside its own user scope with no swap (R1), and read
+    its cgroup peak (R19). `memory_max` defaults to what the machine can spare."""
+    if label is None:
         return run(argv, timeout=timeout, pass_fds=pass_fds)
     if not UNIT_LABEL.fullmatch(label):
         raise ValueError(f"unit label must be alphanumeric: {label!r}")
+    if memory_max is None:
+        memory_max = _step_limit()
     unit = f"math-proofs-audit-{label}-{os.getpid()}-{next(UNIT_COUNTER)}"
     fd, stats = tempfile.mkstemp(prefix="audit-cgroup-")
     os.close(fd)
@@ -1073,7 +1119,11 @@ def run_measured(
         "-p",
         "MemoryAccounting=yes",
         "-p",
-        "MemoryMax=128G",
+        "OOMPolicy=continue",
+        "-p",
+        "MemorySwapMax=0",
+        "-p",
+        f"MemoryMax={memory_max}",
     ]
     scoped += [f"--unit={unit}", "/bin/sh", "-c", SCOPE_WRAPPER, "sh", stats, *argv]
     try:
@@ -1121,7 +1171,10 @@ def run_sandboxed(
         fd = args_file.fileno()
         argv = ["nice", "-n", "10", "bwrap", "--args", str(fd), "--", *launch.cmd]
         proc = run_measured(
-            argv, scope=launch.scope, label=label, timeout=timeout, pass_fds=(fd,)
+            argv,
+            label=label if launch.scope else None,
+            timeout=timeout,
+            pass_fds=(fd,),
         )
     ready = READY_LINE + "\n"
     proc.started = proc.out.startswith(ready)
@@ -1224,7 +1277,7 @@ class _S0Run:
         if not self.ctx.sandbox.scope:
             return
         cmd = ["python3", "-c", SCOPE_ALLOCATION]
-        proc = run_measured(cmd, scope=True, label="S0", timeout=self.ctx.probe_timeout)
+        proc = run_measured(cmd, label="S0", timeout=self.ctx.probe_timeout)
         if not proc.peak_rss_kb:
             raise MeasurementError(
                 "the scope's memory.peak did not register an allocation"
@@ -3689,7 +3742,6 @@ AXIOMS_FILE = "AuditAxioms.lean"
 AXIOMS_TIMEOUT = 3600.0
 LEANCHECKER_TIMEOUT = 4 * 3600.0
 LEAN4LEAN_TIMEOUT = 3600.0
-MEMINFO = Path("/proc/meminfo")
 WORKER_MEMORY = 8 << 30
 UNBOUNDED_JOBS = 1 << 30
 ELAN_TOOLCHAINS = PurePosixPath("/home/audit/.elan/toolchains")
@@ -3811,30 +3863,12 @@ def check_c9(ctx: Ctx) -> CheckResult:
     return _run_check(ctx, ("C9", "leanchecker --fresh"), _c9_rules)
 
 
-def mem_available_bytes(path: Path = MEMINFO) -> int:
-    """MemAvailable in bytes; unreadable memory is no judgment (ToolError)."""
-    try:
-        text = path.read_text(encoding="ascii")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ToolError(f"{path} cannot be read: {exc}") from exc
-    for line in text.splitlines():
-        key, _, rest = line.partition(":")
-        fields = rest.split()
-        if key == "MemAvailable" and len(fields) == 2 and fields[0].isdecimal():
-            return int(fields[0]) * 1024
-    raise ToolError(f"{path} has no MemAvailable")
-
-
 def _usable_cpus() -> int:
     """CPUs this process may run on (affinity), else the machine's count."""
     try:
         return len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         return os.cpu_count() or 1
-
-
-def _mem_available() -> int:
-    return mem_available_bytes()
 
 
 def _workers(ctx: Ctx) -> int:

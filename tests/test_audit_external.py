@@ -1981,7 +1981,45 @@ class ParseStatsTests(unittest.TestCase):
                 audit_external._parse_stats(text)
 
 
+class StepMemoryTests(unittest.TestCase):
+    def test_the_limit_is_what_is_available_less_the_reserve(self) -> None:
+        self.assertEqual(audit_external.step_memory_max(100 << 30), 92 << 30)
+        self.assertEqual(audit_external.step_memory_max(9 << 30), 1 << 30)
+
+    def test_too_little_memory_is_no_judgment(self) -> None:
+        with self.assertRaises(audit_external.MeasurementError) as cm:
+            audit_external.step_memory_max((9 << 30) - 1)
+        self.assertIn("ran out of resources", str(cm.exception))
+        self.assertIn("9215 MiB available", str(cm.exception))
+
+    def refused(self, **available: Any) -> str:
+        with (
+            mock.patch.object(audit_external, "_mem_available", **available),
+            mock.patch.object(audit_external, "run") as run,
+            self.assertRaises(audit_external.MeasurementError) as cm,
+        ):
+            audit_external.run_measured(["true"], label="S0", timeout=5)
+        run.assert_not_called()
+        return str(cm.exception)
+
+    def test_a_step_without_enough_memory_is_not_started(self) -> None:
+        reason = self.refused(return_value=(9 << 30) - 1)
+        self.assertIn("ran out of resources", reason)
+
+    def test_unreadable_memory_is_a_measurement_error(self) -> None:
+        failure = audit_external.ToolError("/proc/meminfo has no MemAvailable")
+        self.assertIn("MemAvailable", self.refused(side_effect=failure))
+
+
 class RunMeasuredTests(FakeToolCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = mock.patch.object(
+            audit_external, "_mem_available", return_value=100 << 30
+        )
+        self.available = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def captured(self, stats: str | None, **kw: Any) -> tuple[Any, list[str]]:
         seen: list[str] = []
 
@@ -1994,14 +2032,14 @@ class RunMeasuredTests(FakeToolCase):
 
         with mock.patch.object(audit_external, "run", fake_run):
             proc = audit_external.run_measured(
-                ["echo", "hi"], scope=True, label="S0", timeout=5, **kw
+                ["echo", "hi"], label="S0", timeout=5, **kw
             )
         return proc, seen
 
     def test_scope_command_line(self) -> None:
         proc, argv = self.captured("peak=4096000\noom=0\n")
         self.assertEqual(
-            argv[:8],
+            argv[:12],
             [
                 "systemd-run",
                 "--user",
@@ -2010,11 +2048,15 @@ class RunMeasuredTests(FakeToolCase):
                 "-p",
                 "MemoryAccounting=yes",
                 "-p",
-                "MemoryMax=128G",
+                "OOMPolicy=continue",
+                "-p",
+                "MemorySwapMax=0",
+                "-p",
+                f"MemoryMax={92 << 30}",
             ],
         )
-        self.assertRegex(argv[8], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
-        self.assertEqual(argv[9:12], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
+        self.assertRegex(argv[12], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
+        self.assertEqual(argv[13:16], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
         self.assertEqual(argv[-2:], ["echo", "hi"])
         self.assertEqual(proc.peak_rss_kb, 4000)
         self.assertFalse(proc.oom_killed)
@@ -2022,7 +2064,12 @@ class RunMeasuredTests(FakeToolCase):
     def test_unit_names_are_unique_per_call(self) -> None:
         _, first = self.captured("peak=1024\noom=0\n")
         _, second = self.captured("peak=1024\noom=0\n")
-        self.assertNotEqual(first[8], second[8])
+        self.assertNotEqual(first[12], second[12])
+
+    def test_a_given_limit_is_used_without_reading_the_memory(self) -> None:
+        _, argv = self.captured("peak=1024\noom=0\n", memory_max=5)
+        self.assertIn("MemoryMax=5", argv)
+        self.available.assert_not_called()
 
     def test_oom_kill_is_reported(self) -> None:
         proc, _ = self.captured("peak=1024\noom=1\n")
@@ -2040,12 +2087,12 @@ class RunMeasuredTests(FakeToolCase):
 
     def test_label_must_be_a_plain_word(self) -> None:
         with self.assertRaises(ValueError):
-            audit_external.run_measured(["true"], scope=True, label="a b", timeout=5)
+            audit_external.run_measured(["true"], label="a b", timeout=5)
 
     def test_failing_systemd_run_is_a_measurement_error(self) -> None:
         write_exec(self.bin / "systemd-run", "#!/bin/sh\necho no bus >&2\nexit 1\n")
         with self.assertRaises(audit_external.MeasurementError) as cm:
-            audit_external.run_measured(["true"], scope=True, label="S0", timeout=10)
+            audit_external.run_measured(["true"], label="S0", timeout=10)
         self.assertIn("no bus", str(cm.exception))
 
     def test_missing_systemd_run_is_a_measurement_error(self) -> None:
@@ -2053,12 +2100,12 @@ class RunMeasuredTests(FakeToolCase):
             mock.patch.dict(os.environ, {"PATH": str(self.bin)}),
             self.assertRaises(audit_external.MeasurementError) as cm,
         ):
-            audit_external.run_measured(["true"], scope=True, label="S0", timeout=10)
+            audit_external.run_measured(["true"], label="S0", timeout=10)
         self.assertIn("systemd-run", str(cm.exception))
 
     def test_without_scope_nothing_is_measured(self) -> None:
         proc = audit_external.run_measured(
-            ["sh", "-c", "exit 2"], scope=False, label="S0", timeout=10
+            ["sh", "-c", "exit 2"], label=None, timeout=10
         )
         self.assertEqual(proc.rc, 2)
         self.assertIsNone(proc.peak_rss_kb)
@@ -2073,12 +2120,26 @@ class RealScopeTests(unittest.TestCase):
     def test_peak_memory_and_exit_code_come_from_the_host_cgroup(self) -> None:
         code = "b = bytearray(b'x' * (64 << 20)); raise SystemExit(5)"
         proc = audit_external.run_measured(
-            [sys.executable, "-c", code], scope=True, label="T3", timeout=60
+            [sys.executable, "-c", code],
+            label="T3",
+            timeout=60,
+            memory_max=512 << 20,
         )
         self.assertEqual(proc.rc, 5)
         assert proc.peak_rss_kb is not None
         self.assertGreaterEqual(proc.peak_rss_kb, 60 * 1024)
         self.assertFalse(proc.oom_killed)
+
+    def test_the_scope_has_the_limit_no_swap_and_no_group_kill(self) -> None:
+        # systemd may only warn about a property it does not know, so read them back
+        script = (
+            "cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); "
+            'cat "$cg/memory.max" "$cg/memory.swap.max" "$cg/memory.oom.group"'
+        )
+        proc = audit_external.run_measured(
+            ["sh", "-c", script], label="T3", timeout=60, memory_max=256 << 20
+        )
+        self.assertEqual(proc.out.split(), [str(256 << 20), "0", "0"])
 
 
 class RunSandboxedTests(FakeToolCase):

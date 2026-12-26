@@ -160,8 +160,12 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
 
     def test_memory_matches_the_tool(self) -> None:
         source = (SCRIPTS / "audit_external.py").read_text(encoding="utf-8")
-        caps = re.findall(r'"MemoryMax=(\d+)G"', source)
-        self.assertEqual(caps, [str(self.doc["memory"]["step_cap_gib"])])
+        self.assertEqual(
+            self.doc["memory"]["step_reserve_gib"],
+            audit_external.STEP_RESERVE / 2**30,
+        )
+        self.assertIn('"MemorySwapMax=0"', source)
+        self.assertNotRegex(source, r"MemoryMax=\d+G")
         self.assertEqual(
             self.doc["memory"]["gib_per_c10_worker"],
             audit_external.WORKER_MEMORY / 2**30,

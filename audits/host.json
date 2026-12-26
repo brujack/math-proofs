@@ -194,9 +194,10 @@
   },
   "memory": {
     "gib_per_c10_worker": 8,
-    "step_cap_gib": 128,
+    "step_reserve_gib": 8,
+    "swap": "off for every audit step",
     "largest_recorded_step_gib": 86,
-    "why": "C10 starts one lean4lean process per module and one worker per this much free memory, up to the CPU count or JOBS. The largest recorded step is one such process, replaying one Beal module, so fewer workers do not lower it. The cap applies to each step, and in C10 to each process, however much memory the host has"
+    "why": "C10 starts one lean4lean process per module and one worker per this much free memory, up to the CPU count or JOBS. The largest recorded step is one such process, replaying one Beal module, so fewer workers do not lower it. Each step, and in C10 each process, may use what is available when it starts less step_reserve_gib, without swap; a step that reaches the limit is stopped and reported as out of resources"
   },
   "disk": {
     "audit_tools_gb": 13,

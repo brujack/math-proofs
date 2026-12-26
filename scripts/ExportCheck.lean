@@ -7,11 +7,13 @@ Ties an export (the NDJSON the kernels judge) to the `.olean` files it was taken
 
     ExportCheck faithful <module> <export> <target>...
     ExportCheck statements <module> <challenge export> <theorem,...> <target>...
+    ExportCheck empty <module>
 
 `faithful` compares every record of an export with the module it was exported from.
 `statements` walks from the targets over a challenge export and compares what it reaches
 with the solution module: a pinned theorem by universe parameters and type, every other
 constant whole.
+`empty` says whether the module's own compiled data holds any constant; it reads no export.
 
 It reads the export with its own JSON tokenizer and format reader. It deliberately uses
 neither `LeanExport`, `Export` nor `Lean.Json`: the exporter writes with those, and a
@@ -931,6 +933,25 @@ unsafe def statements (module : Name) (file : String) (pinned targets : List Nam
     let unreached ← unreachedCount challenge
     return ((← get).compared, unreached)
 
+/-! ## `empty` -/
+
+/-- The module's own `.olean` with the `.server` and `.private` parts that lie beside it. -/
+def modulePartPaths (module : Name) : IO (Array System.FilePath) := do
+  let olean ← findOLean module
+  let parts ← #["server", "private"].filterM fun ext => (olean.addExtension ext).pathExists
+  return #[olean] ++ parts.map olean.addExtension
+
+/-- The most constants any part holds. A module-system file must have all three parts and
+any other file only the first; another mix is no judgment. -/
+unsafe def constantsHeld (module : Name) : ExceptT Fail IO Nat := do
+  initSearchPath (← findSysroot)
+  let parts ← readModuleDataParts (← modulePartPaths module)
+  let whole := if parts.any (·.1.isModule) then 3 else 1
+  unless parts.size == whole do
+    throw (.noJudgment s!"{parts.size} compiled parts, expected {whole}")
+  return parts.foldl (init := 0) fun most (data, _) =>
+    max most (max data.constNames.size data.constants.size)
+
 /-- Print the judgment's line. Flushed here, inside `judge`'s `try`, so that a line that
 cannot be written ends in exit 2 and not in a success nobody can read. -/
 def emit (line : String) (code : UInt32) : IO UInt32 := do
@@ -950,7 +971,8 @@ def printable (s : String) : String :=
 
 def usage : String :=
   "usage: ExportCheck faithful <module> <export> <target>...\n" ++
-  "       ExportCheck statements <module> <challenge export> <theorem,...> <target>..."
+  "       ExportCheck statements <module> <challenge export> <theorem,...> <target>...\n" ++
+  "       ExportCheck empty <module>"
 
 /-- Judge one command line. `pinned` is empty in `faithful` mode. -/
 unsafe def judge (mode moduleArg : String) (pinned targets : List String)
@@ -973,6 +995,25 @@ unsafe def judge (mode moduleArg : String) (pinned targets : List String)
     IO.eprintln s!"{label}: no judgment: {printable e.toString}"
     return 2
 
+/-- Judge `empty` for one module. -/
+unsafe def judgeEmpty (moduleArg : String) : IO UInt32 := do
+  let label := printable s!"export-check: empty {moduleArg}"
+  try
+    let module := moduleArg.toName
+    if module.isAnonymous then
+      IO.eprintln s!"{label}: no judgment: not a name among the arguments"
+      return 2
+    match ← (constantsHeld module).run with
+    | .ok 0 => emit s!"{label}: 0 constants" 0
+    | .ok n => emit s!"{label}: refused: {n} constants" 1
+    | .error (.refused reason) => emit s!"{label}: refused: {printable reason}" 1
+    | .error (.noJudgment reason) =>
+      IO.eprintln s!"{label}: no judgment: {printable reason}"
+      return 2
+  catch e =>
+    IO.eprintln s!"{label}: no judgment: {printable e.toString}"
+    return 2
+
 end ExportCheck
 
 open ExportCheck in
@@ -984,6 +1025,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   | "statements" :: moduleArg :: file :: pinned :: target :: more =>
     judge "statements" moduleArg (pinned.splitOn ",") (target :: more)
       fun module pinned targets => statements module file pinned targets
+  | ["empty", moduleArg] => judgeEmpty moduleArg
   | _ =>
     IO.eprintln usage
     return 2

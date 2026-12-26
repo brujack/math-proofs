@@ -1947,6 +1947,81 @@ class ForgedTests(CheckerCase):
                 self.assertEqual(done, (0, line, ""))
 
 
+class EmptyTests(CheckerCase):
+    """`empty` mode: whether a module's own compiled data holds any constant."""
+
+    SOURCES: ClassVar[dict[str, str]] = {
+        "Nothing": "",
+        "Plain": "theorem t : True := trivial\n",
+        "Hidden": "module\n\nprivate theorem t : True := trivial\n",
+        "Vacant": "module\n",
+    }
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        for name, text in cls.SOURCES.items():
+            source = cls.work / f"{name}.lean"
+            source.write_text(text)
+            compile_fixture(cls.bin_dir, source, cls.work)
+
+    def assert_judged(self, module: str, code: int, verdict: str) -> None:
+        done = self.check(["empty", module], self.work)
+        self.assertEqual(
+            (done.returncode, done.stdout, done.stderr),
+            (code, f"export-check: empty {module}: {verdict}\n", ""),
+        )
+
+    def assert_unjudged(self, args: list[str], reason: str, path: Path) -> None:
+        done = self.check(args, path)
+        self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+        self.assertIn(reason, done.stderr)
+
+    def without_part(self, module: str, part: str) -> Path:
+        """A copy of one module's compiled parts, one of them left out."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        for path in self.work.glob(f"{module}.olean*"):
+            if path.name != part:
+                shutil.copy(path, out / path.name)
+        return out
+
+    def test_a_module_without_declarations(self) -> None:
+        self.assert_judged("Nothing", 0, "0 constants")
+
+    def test_a_theorem(self) -> None:
+        self.assert_judged("Plain", 1, "refused: 1 constants")
+
+    def test_a_private_theorem_of_a_module_file(self) -> None:
+        self.assert_judged("Hidden", 1, "refused: 1 constants")
+
+    def test_a_module_file_without_declarations(self) -> None:
+        self.assert_judged("Vacant", 0, "0 constants")
+
+    def test_a_missing_part(self) -> None:
+        for module in ("Hidden", "Vacant"):
+            for part in (f"{module}.olean.server", f"{module}.olean.private"):
+                with self.subTest(part):
+                    self.assertTrue((self.work / part).exists())
+                    self.assert_unjudged(
+                        ["empty", module],
+                        "no judgment: 2 compiled parts, expected 3",
+                        self.without_part(module, part),
+                    )
+
+    def test_a_missing_module(self) -> None:
+        self.assert_unjudged(["empty", "Absent"], "no judgment: ", self.work)
+
+    def test_no_module_name(self) -> None:
+        self.assert_unjudged(["empty", ""], "not a name", self.work)
+
+    def test_a_wrong_argument_count(self) -> None:
+        for args in (["empty"], ["empty", "Nothing", "Plain"]):
+            with self.subTest(args):
+                self.assert_unjudged(args, "usage: ", self.work)
+
+
 # Every class of cases above; the driver below runs each again per audited toolchain.
 CHECKER_CLASSES = tuple(CheckerCase.__subclasses__())
 

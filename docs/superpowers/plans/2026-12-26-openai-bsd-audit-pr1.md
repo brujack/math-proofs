@@ -107,6 +107,8 @@ acceptance:
     exit_code: 0
   - cmd: python3 -m unittest tests.test_audit_external
     exit_code: 0
+  - cmd: python3 -m unittest discover -s tests -p test_audit_source_checks.py
+    exit_code: 0
   - cmd: make lint
     exit_code: 0
   - cmd: pyright scripts/audit_external.py tests/test_audit_external.py
@@ -115,6 +117,7 @@ max_retries: 3
 files_touched:
   - scripts/audit_external.py
   - tests/test_audit_external.py
+  - tests/test_audit_source_checks.py
 depends_on: [1]
 ```
 
@@ -161,6 +164,8 @@ acceptance:
     exit_code: 0
   - cmd: python3 -m unittest tests.test_audit_external
     exit_code: 0
+  - cmd: python3 -m unittest discover -s tests -p test_audit_source_checks.py
+    exit_code: 0
   - cmd: make lint
     exit_code: 0
   - cmd: pyright scripts/audit_external.py tests/test_audit_external.py
@@ -169,6 +174,7 @@ max_retries: 3
 files_touched:
   - scripts/audit_external.py
   - tests/test_audit_external.py
+  - tests/test_audit_source_checks.py
 depends_on: [2]
 ```
 
@@ -207,6 +213,8 @@ acceptance:
     exit_code: 0
   - cmd: python3 -m unittest tests.test_audit_external
     exit_code: 0
+  - cmd: python3 -m unittest discover -s tests -p test_audit_source_checks.py
+    exit_code: 0
   - cmd: make lint
     exit_code: 0
   - cmd: pyright scripts/audit_external.py tests/test_audit_external.py tests/test_audit_host.py
@@ -215,6 +223,7 @@ max_retries: 3
 files_touched:
   - scripts/audit_external.py
   - tests/test_audit_external.py
+  - tests/test_audit_source_checks.py
   - tests/test_audit_host.py
   - audits/host.json
 depends_on: [3]
@@ -251,6 +260,8 @@ acceptance:
     exit_code: 0
   - cmd: python3 -m unittest tests.test_audit_external
     exit_code: 0
+  - cmd: python3 -m unittest discover -s tests -p test_audit_source_checks.py
+    exit_code: 0
   - cmd: make lint
     exit_code: 0
   - cmd: pyright scripts/audit_external.py tests/test_audit_external.py
@@ -259,6 +270,7 @@ max_retries: 3
 files_touched:
   - scripts/audit_external.py
   - tests/test_audit_external.py
+  - tests/test_audit_source_checks.py
 depends_on: [4]
 ```
 
@@ -304,6 +316,7 @@ max_retries: 3
 files_touched:
   - scripts/audit_external.py
   - tests/test_audit_external.py
+  - tests/test_audit_source_checks.py
 depends_on: [5]
 ```
 

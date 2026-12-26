@@ -175,7 +175,9 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
             self.doc["memory"]["step_reserve_gib"],
             audit_external.STEP_RESERVE / 2**30,
         )
-        self.assertEqual(self.doc["memory"]["swap"], "off for every audit step")
+        self.assertEqual(
+            self.doc["memory"]["swap"], "off for every step that runs in a scope"
+        )
         self.assertIn('"MemorySwapMax=0"', source)
         self.assertNotRegex(source, r"MemoryMax=\d+G")
         self.assertEqual(

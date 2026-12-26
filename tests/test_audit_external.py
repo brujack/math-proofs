@@ -3437,7 +3437,9 @@ class CheckC14Tests(RealGitCase):
         ):
             result = audit_external.check_c14(self.c14_ctx(src))
         self.assertEqual(result.status, "error")
-        self.assertRegex(result.reason, r"^.*git -C .*: timed out$")
+        self.assertRegex(
+            result.reason, r"^.*git -C .*: ran out of resources: timed out$"
+        )
 
     def test_a_commit_off_the_default_branch_is_fail(self) -> None:
         src = self.add_source()

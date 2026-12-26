@@ -212,9 +212,9 @@
   "memory": {
     "gib_per_c10_worker": 8,
     "step_reserve_gib": 8,
-    "swap": "off for every audit step",
+    "swap": "off for every step that runs in a scope",
     "largest_recorded_step_gib": 86,
-    "why": "C10 starts one lean4lean process per module and one worker per this much free memory, up to the CPU count or JOBS. The largest recorded step is one such process, replaying one Beal module, so fewer workers do not lower it. Each step, and in C10 each process, may use what is available when it starts less step_reserve_gib, without swap; at the limit the kernel kills one process of the step, usually the largest, which need not be the one that asked for the memory; the step may run on, and its result is an error that says out of resources"
+    "why": "C10 starts one lean4lean process per module and one worker per this much free memory, up to the CPU count or JOBS. The largest recorded step is one such process, replaying one Beal module, so fewer workers do not lower it. Steps run in scopes, except the fetches of git and lake. Such a step may use what is available when it starts less step_reserve_gib, without swap; C10 takes that figure once, before its first process, and gives it to each. At the limit the kernel kills one process of the step, usually the largest, which need not be the one that asked for the memory; the step may run on, and its result is an error that says out of resources"
   },
   "disk": {
     "audit_tools_gb": 13,

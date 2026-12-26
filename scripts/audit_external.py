@@ -2227,7 +2227,7 @@ def _source_git(dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
     except OSError as exc:
         raise ToolError(f"git: cannot start: {exc.strerror}") from exc
     if proc.timed_out:
-        raise ToolError(f"{shlex.join(argv[:4])}: timed out")
+        raise ToolError(f"{shlex.join(argv[:4])}: ran out of resources: timed out")
     return proc.rc, proc.out, proc.err
 
 

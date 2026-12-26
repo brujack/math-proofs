@@ -5925,10 +5925,15 @@ def _unmet(ctx: Ctx, check_id: str) -> list[str]:
     return [need for need in PREREQUISITES.get(check_id, ()) if need not in passed]
 
 
+def _not_run_name(check_id: str) -> str:
+    """The `name` of a check that never started; `record` reads it back."""
+    return f"{check_id} not run"
+
+
 def _not_run(check_id: str, reason: str) -> CheckResult:
     return CheckResult(
         id=check_id,
-        name=f"{check_id} not run",
+        name=_not_run_name(check_id),
         status="error",
         seconds=0.0,
         peak_rss_kb=None,
@@ -6279,16 +6284,22 @@ def _c10_problem(record: object, passed: bool) -> str:
     return _c10_list_problem(record, passed)
 
 
+def _c10_never_started(check: dict[str, Any]) -> bool:
+    """The entry `_not_run` writes for C10: there was no run, so there is no record."""
+    written = (check.get("name"), check.get("status"), check.get("c10", ""))
+    return written == (_not_run_name("C10"), "error", None)
+
+
 def _require_c10(doc: dict[str, Any]) -> None:
-    """R15: a version 2 run's C10 holds a well-formed record. An older run has no
-    `results_version` and is not judged here."""
+    """R15: a version 2 run's C10 holds a well-formed record, unless it never started.
+    An older run has no `results_version` and is not judged here."""
     if "results_version" not in doc:
         return
     version = doc["results_version"]
     if type(version) is not int or version != RESULTS_VERSION:
         raise RecordRefused(f"results_version {version!r} is not {RESULTS_VERSION}")
     for check in doc["checks"]:
-        if check.get("id") != "C10":
+        if check.get("id") != "C10" or _c10_never_started(check):
             continue
         problem = _c10_problem(check.get("c10"), check.get("status") == "pass")
         if problem:

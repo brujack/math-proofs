@@ -10958,6 +10958,35 @@ class C10PublicRecordTests(RecordCase):
                 lists = {"observed": [], "missing": [], "extra": [], kind: ["x"]}
                 self.refuse("passed but", dupskips=lists)
 
+    def never_started(self) -> None:
+        """C10's entry as `_not_run` writes it when a prerequisite did not pass."""
+        entry = audit_external._not_run("C10", "prerequisite C5 did not pass")
+        self.c10.update(dataclasses.asdict(entry))
+        self.doc["verdict"] = "error"
+
+    def test_a_c10_that_never_started_records_without_a_record(self) -> None:
+        self.never_started()
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertIsNone(self.recorded_check("C10")["c10"])
+
+    def test_a_pass_or_a_fail_with_a_null_record_is_refused(self) -> None:
+        for status in ("pass", "fail"):
+            with self.subTest(status=status):
+                self.never_started()
+                self.c10["status"] = self.doc["verdict"] = status
+                self.assert_refused("c10 record is not an object")
+
+    def test_an_error_from_a_c10_that_started_needs_its_record(self) -> None:
+        self.c10.update(status="error", name="lean4lean replay", c10=None)
+        self.doc["verdict"] = "error"
+        self.assert_refused("c10 record is not an object")
+
+    def test_a_c10_that_never_started_may_not_hold_a_bad_record(self) -> None:
+        self.never_started()
+        self.c10["c10"] = {}
+        self.assert_refused("keys")
+
     def test_an_unknown_version_is_refused(self) -> None:
         for bad in (1, 3, "2", 2.0, True, None):
             with self.subTest(version=bad):

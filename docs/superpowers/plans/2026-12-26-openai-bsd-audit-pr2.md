@@ -377,8 +377,9 @@ depends_on: [5]
 
 1. `make test`, shards in parallel; Phase 3 gates; push; draft PR. Task 1 adds a network clone to CI: read its log and confirm that the v4.36.0 class ran.
 2. Beal from the finished branch on workstation (about 4.5 h); compare export hashes and C10 counts with the recorded runs; then mark the PR ready. The operator merges.
-3. V1: the six recorded runs from the merged commit, Beal on both machines at the same time. A data-only PR with the runs.
-4. Mark PR2 Done in the index and write the PR3 plan.
+3. A separate small PR closes the `LD_LIBRARY_PATH` weakness of C9, C10 and C11 (Backlog P1; operator, 2026-12-26), so that the runs are recorded once.
+4. V1: the six recorded runs from the commit that has both PRs, Beal on both machines at the same time. A data-only PR with the runs.
+5. Mark PR2 Done in the index and write the PR3 plan.
 
 ## Non-goal check
 

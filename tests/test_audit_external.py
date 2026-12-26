@@ -6632,7 +6632,8 @@ case "$3" in
 esac
 case "$(basename "$4")" in
   lean) printf '%s' "$FAKE_AX_OUT"; exit "${FAKE_AX_RC:-0}" ;;
-  leanchecker) printf '%s' "$FAKE_LC_OUT"; exit "${FAKE_LC_RC:-0}" ;;
+  leanchecker) printf '%s' "$FAKE_LC_OUT"; printf '%s' "$FAKE_LC_ERR" >&2
+    exit "${FAKE_LC_RC:-0}" ;;
   lean4lean)
     mod=$6
     if [ -f "$FAKE_L4L_DIR/$mod.sleep" ]; then
@@ -6640,12 +6641,19 @@ case "$(basename "$4")" in
       exec sleep 60
     fi
     cat "$FAKE_L4L_DIR/$mod.out"
+    if [ -f "$FAKE_L4L_DIR/$mod.err" ]; then cat "$FAKE_L4L_DIR/$mod.err" >&2; fi
     if [ -f "$FAKE_L4L_DIR/$mod.rc" ]; then exit "$(cat "$FAKE_L4L_DIR/$mod.rc")"; fi
     exit 0 ;;
 esac
 exit 1
 """
-AUDIT_VARS = ("FAKE_AX_OUT", "FAKE_AX_RC", "FAKE_LC_OUT", "FAKE_LC_RC")
+AUDIT_VARS = (
+    "FAKE_AX_OUT",
+    "FAKE_AX_RC",
+    "FAKE_LC_OUT",
+    "FAKE_LC_RC",
+    "FAKE_LC_ERR",
+)
 SOL_TOOLCHAIN_DIR = "/home/audit/.elan/toolchains/leanprover--lean4---v4.34.1/bin"
 AXIOM_LINE = "'{}' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
 
@@ -7278,6 +7286,7 @@ case "$1" in
     name=${2#--config=/w/cmp/}
     name=${name%.json}
     cat "$FAKE_CMP_DIR/$name.out"
+    if [ -f "$FAKE_CMP_DIR/$name.err" ]; then cat "$FAKE_CMP_DIR/$name.err" >&2; fi
     if [ -f "$FAKE_CMP_DIR/$name.rc" ]; then exit "$(cat "$FAKE_CMP_DIR/$name.rc")"; fi
     exit 0 ;;
 esac
@@ -7592,6 +7601,18 @@ class C12Tests(CmpCase):
 
     def cmp_calls(self) -> list[str]:
         return [c for c in self.lake_calls() if " :: comparator " in c]
+
+    def test_a_crashed_kernel_is_an_error_and_recorded_as_one(self) -> None:
+        text = C14_LOG.replace(
+            "nanoda kernel accepts the solution", "nanoda kernel rejected the solution"
+        )
+        (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
+        (self.cmp_out / "A.rc").write_text("1", encoding="utf-8")
+        err = self.cmp_out / "A.err"
+        err.write_text("error: nanoda exited with 139\n", encoding="utf-8")
+        result = self.fails("nanoda exited with 139", "error")
+        verdicts = {k["name"]: k["verdict"] for k in result.kernels}
+        self.assertEqual(verdicts["nanoda"], "error")
 
     def test_the_real_beal_output_passes_against_matching_counts(self) -> None:
         result = self.c12()
@@ -12433,6 +12454,158 @@ def _load_export_check_tests() -> Any:
 for _other in _load_export_check_tests()._audited_toolchains():
     _name = "C19LaunchTestsOn_" + re.sub(r"\W", "_", _other.rsplit(":", 1)[1])
     globals()[_name] = type(_name, (C19LaunchTests,), {"toolchain": _other})
+
+
+# --- R2: a checker's own limit, or a crash inside it, is no verdict -------------------
+
+LIMIT_TEXTS = (
+    "(kernel) deterministic timeout",
+    "(kernel) excessive memory consumption detected",
+    "(kernel) deep recursion detected",
+    (
+        "(kernel) deep recursion detected, use `set_option maxRecDepth <num>` to "
+        "increase the limit"
+    ),
+)
+MISMATCH = "(kernel) declaration type mismatch"
+
+
+def failed_proc(err: str, rc: int = 1, out: str = "") -> Any:
+    return audit_external.Proc(rc, out, err, 10, False, None)
+
+
+class CheckerLimitTests(AuditCase):
+    def setUp(self) -> None:
+        super().setUp()
+        guard_hang(self, 30)
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=None)
+        for name, value in (("_usable_cpus", 4), ("_mem_available", 64 << 30)):
+            patcher = mock.patch.object(audit_external, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def limited(self, module: str, error: str) -> None:
+        self.l4l_module(module, "", rc=1)
+        (self.l4l / f"{module}.err").write_text(
+            f"lean4lean found a problem in {module}:\n{error}\n", encoding="utf-8"
+        )
+
+    def test_each_limit_alone_and_after_a_prefix(self) -> None:
+        for text in LIMIT_TEXTS:
+            for line in (text, f"at Nat.gcd: {text}", f"uncaught exception: {text}"):
+                with self.subTest(line=line):
+                    proc = failed_proc(f"found a problem\n{line}\n\n")
+                    self.assertEqual(audit_external.checker_limit(proc), text)
+
+    def test_anything_else_is_not_a_limit(self) -> None:
+        text = "(kernel) deterministic timeout"
+        for err in (
+            f"at foo: {MISMATCH}",
+            f"at «{text}»: {MISMATCH}",
+            f"at «x\n{text}\ny»: {MISMATCH}",
+            f"{text}\nat foo: {MISMATCH}",
+            f"at foo: {text} and more",
+            f"at foo:{text}",
+            "",
+        ):
+            with self.subTest(err=err):
+                self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
+
+    def test_stdout_is_not_read(self) -> None:
+        proc = failed_proc("", out=LIMIT_TEXTS[0])
+        self.assertIsNone(audit_external.checker_limit(proc))
+
+    def test_exit_zero_is_never_a_limit(self) -> None:
+        proc = failed_proc(LIMIT_TEXTS[0], rc=0)
+        self.assertIsNone(audit_external.checker_limit(proc))
+
+    def test_c10_with_a_module_at_a_limit_is_error(self) -> None:
+        self.limited("Beal.B", f"at Nat.gcd: {LIMIT_TEXTS[0]}")
+        result = audit_external.check_c10(self.ctx())
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertEqual(result.reason, f"Beal.B: {LIMIT_TEXTS[0]}")
+
+    def test_c10_with_a_limit_and_a_rejection_is_fail(self) -> None:
+        self.limited("Beal.A", f"at Nat.gcd: {LIMIT_TEXTS[0]}")
+        self.limited("Beal.B", f"at foo: {MISMATCH}")
+        result = audit_external.check_c10(self.ctx())
+        self.assertEqual((result.status, result.reason), ("fail", "Beal.B: exit 1"))
+
+    def test_c9_with_a_limit_is_error_and_a_rejection_is_fail(self) -> None:
+        os.environ["FAKE_LC_RC"] = "1"
+        for text, status in ((LIMIT_TEXTS[1], "error"), (MISMATCH, "fail")):
+            with self.subTest(text=text):
+                os.environ["FAKE_LC_ERR"] = f"uncaught exception: {text}\n"
+                result = audit_external.check_c9(self.ctx())
+                self.assertEqual(result.status, status, result.reason)
+                self.assertIn(text, result.reason)
+
+
+class CrashedKernelTests(unittest.TestCase):
+    CMP: Any = types.SimpleNamespace(name="probe")
+
+    def refuse(self, err: str, rc: int = 1) -> None:
+        verdicts = ["accepts"] * len(audit_external.KERNEL_ORDER)
+        verdicts[audit_external.KERNEL_ORDER.index("nanoda")] = "rejected"
+        audit_external._refuse_unjudged(self.CMP, failed_proc(err, rc), verdicts)
+
+    def test_a_kernels_own_exit_status_stays_a_rejection(self) -> None:
+        for status in (1, 101, 128):
+            with self.subTest(status=status):
+                self.refuse(f"error: nanoda exited with {status}\n")
+
+    def test_a_status_above_128_is_no_verdict(self) -> None:
+        for status in (134, 139):
+            want = f"nanoda exited with {status}.*nanoda"
+            with (
+                self.subTest(status=status),
+                self.assertRaisesRegex(audit_external.ToolError, want),
+            ):
+                self.refuse(f"error: nanoda exited with {status}\n")
+
+    def test_only_the_whole_last_error_line_of_a_known_kernel_counts(self) -> None:
+        line = "error: nanoda exited with 139"
+        for err in (
+            f"{line}\nerror: nanoda exited with 1\n",
+            f"at «{line}»\n",
+            f"{line} \u00bb\n",
+            "error: other exited with 139\n",
+        ):
+            with self.subTest(err=err):
+                self.refuse(err)
+
+    def test_exit_zero_is_never_a_crash(self) -> None:
+        self.refuse("error: nanoda exited with 139\n", rc=0)
+
+    def test_real_comparator(self) -> None:
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("CI") == "true":
+                self.fail("lake is not installed")
+            self.skipTest("lake is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "probe"
+            shutil.copytree(REPO_ROOT / "tests/fixtures/fidelity-probes", tree)
+            config = json.loads((tree / "probe/comparator.json").read_text("utf-8"))
+            kill = ["/bin/sh", "-c", "kill -SEGV $$"]
+            config["external_kernels"] = {"nanoda": kill}
+            (tree / "crash.json").write_text(json.dumps(config), encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if k not in GIT_VARS}
+            done = subprocess.run(
+                [lake, "comparator", "--config=crash.json", "--inadvisably-no-sandbox"],
+                cwd=tree,
+                env=env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=600,
+                check=False,
+            )
+        self.assertIn("nanoda kernel rejected the solution", done.stdout.splitlines())
+        err = [line for line in done.stderr.splitlines() if line.strip()]
+        self.assertEqual(err[-1], "error: nanoda exited with 139", done.stderr)
+        with self.assertRaisesRegex(audit_external.ToolError, "nanoda exited with 139"):
+            self.refuse(done.stderr, done.returncode)
 
 
 if __name__ == "__main__":

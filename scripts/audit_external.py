@@ -3870,9 +3870,35 @@ def check_c7(ctx: Ctx) -> CheckResult:
     return _run_check(ctx, ("C7", "axioms (corroboration)"), _c7_rules)
 
 
+# `Kernel.Exception`'s texts for a limit of the checker, which judge nothing (R2).
+KERNEL_LIMIT = re.compile(
+    r"(?:.*: )?(\(kernel\) (?:deterministic timeout"
+    r"|excessive memory consumption detected"
+    r"|deep recursion detected"
+    r"(?:, use `set_option maxRecDepth <num>` to increase the limit)?))"
+)
+
+
+def _last_error_line(proc: Proc) -> str:
+    """The last non-empty stderr line of a failed run, else "". Audited names reach stderr
+    and may hold newlines, so no other line is read for a reason to have no verdict."""
+    lines = [line for line in proc.err.split("\n") if line.strip()]
+    return lines[-1].rstrip() if proc.rc != 0 and lines else ""
+
+
+def checker_limit(proc: Proc) -> str | None:
+    """The limit a failed leanchecker or lean4lean run ended on, else None."""
+    found = KERNEL_LIMIT.fullmatch(_last_error_line(proc))
+    return found[1] if found else None
+
+
 def _judge_leanchecker(proc: Proc, step: Step, module: str) -> None:
     """C9's and C15's pass rule: exit 0 and the line `replaying <module> with --fresh`."""
-    _require_exit_zero(proc, f"leanchecker --fresh {module}")
+    what = f"leanchecker --fresh {module}"
+    limit = checker_limit(proc)
+    if limit is not None:
+        raise ToolError(f"{what}: {limit}")
+    _require_exit_zero(proc, what)
     if proc.truncated_bytes:
         raise ToolError(f"{step.label}: output truncated, the line cannot be judged")
     wanted = f"replaying {module} with --fresh"
@@ -3961,7 +3987,7 @@ def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invoca
         )
     except (ProbeError, OSError) as exc:
         return Invocation(module, None, f"{module}: {exc}")
-    why = _not_run_reason(proc)
+    why = _not_run_reason(proc) or checker_limit(proc)
     if why is None and proc.rc == 0 and proc.truncated_bytes:
         why = "output truncated, the last line cannot be judged"
     return Invocation(module, proc, f"{module}: {why}" if why else "")
@@ -4606,9 +4632,27 @@ def _kernel_verdict(kernel: str, lines: list[str]) -> str:
     return "missing"
 
 
-def _record_kernels(cmp: Comparator, lines: list[str], evidence: Evidence) -> list[str]:
+def _crashed_kernel(proc: Proc) -> tuple[str, int] | None:
+    """The kernel and exit status (above 128: a signal) of comparator's last error line.
+
+    It prints "rejected" for any non-zero exit of a kernel, a segfault included."""
+    line = _last_error_line(proc)
+    for kernel in KERNEL_ORDER:
+        status = line.removeprefix(f"error: {kernel} exited with ")
+        if status != line and status.isdecimal() and int(status) > 128:
+            return kernel, int(status)
+    return None
+
+
+def _record_kernels(
+    cmp: Comparator, proc: Proc, lines: list[str], evidence: Evidence
+) -> list[str]:
     """Append one entry per kernel; return the verdicts in kernel order."""
-    verdicts = [_kernel_verdict(kernel, lines) for kernel in KERNEL_ORDER]
+    crash = _crashed_kernel(proc)
+    verdicts = [
+        "error" if crash and crash[0] == kernel else _kernel_verdict(kernel, lines)
+        for kernel in KERNEL_ORDER
+    ]
     for kernel, verdict in zip(KERNEL_ORDER, verdicts, strict=True):
         evidence.kernels.append(
             {"comparator": cmp.name, "name": kernel, "verdict": verdict}
@@ -4633,10 +4677,21 @@ def _judge_comparator(
 
 
 def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:
-    """Exit 2, or a kernel that errored with none rejecting, reached no judgment (R18)."""
+    """Exit 2, a crashed kernel, or a kernel that errored with none rejecting, reached no
+    judgment (R2, R18)."""
     tail = proc.err.strip()[-300:]
     if proc.rc == LAKE_CANNOT_RUN:
         raise ToolError(f"{cmp.name}: lake comparator cannot run (exit 2): {tail}")
+    crash = _crashed_kernel(proc)
+    if crash is not None:
+        kernel, status = crash
+        names = [
+            k for k, v in zip(KERNEL_ORDER, verdicts, strict=True) if v != "accepts"
+        ]
+        raise ToolError(
+            f"{cmp.name}: {kernel} exited with {status}, "
+            f"no judgment from {', '.join(names)}"
+        )
     if "error" in verdicts and "rejected" not in verdicts:
         names = [k for k, v in zip(KERNEL_ORDER, verdicts, strict=True) if v == "error"]
         raise ToolError(f"{cmp.name}: error interacting with {', '.join(names)}")
@@ -4665,7 +4720,7 @@ def _comparator_one(
     cmd = _comparator_cmd(cmp.name, run.bin_dir, run.subdir)
     proc = _run_step(cmd, f"/w/{run.subdir}", run.sandbox, step, evidence)
     lines = [line.rstrip() for line in (proc.out + "\n" + proc.err).splitlines()]
-    verdicts = _record_kernels(cmp, lines, evidence)
+    verdicts = _record_kernels(cmp, proc, lines, evidence)
     _refuse_unjudged(cmp, proc, verdicts)
     _require_exit_zero(proc, f"{cmp.name}: lake comparator")
     if proc.truncated_bytes:

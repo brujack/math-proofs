@@ -2141,6 +2141,18 @@ class RunMeasuredTests(FakeToolCase):
             proc = self.timed_out_beside(os.getpid())
         self.assertEqual((proc.peak_rss_kb, proc.oom_killed), (2, True))
 
+    def test_the_late_figures_count_kills_not_times_at_the_limit(self) -> None:
+        files = {
+            "cgroup": "0::/user.slice/u.scope\n",
+            "memory.events": "low 0\nhigh 0\nmax 9\noom 3\noom_kill 1\n",
+            "memory.peak": "4096\n",
+        }
+        with mock.patch.object(
+            Path, "read_text", autospec=True, side_effect=lambda p, **_: files[p.name]
+        ):
+            stats = audit_external._scope_stats(1, "u")
+        self.assertEqual(stats, "peak=4096\noom=1\n")
+
     def test_label_must_be_a_plain_word(self) -> None:
         with self.assertRaises(ValueError):
             audit_external.run_measured(["true"], label="a b", timeout=5)
@@ -2170,7 +2182,7 @@ class RunMeasuredTests(FakeToolCase):
 
 @unittest.skipUnless(
     scope_works(),
-    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+    "systemd-run --user --scope: no working user scope on this machine",
 )
 class RealScopeTests(unittest.TestCase):
     def test_peak_memory_and_exit_code_come_from_the_host_cgroup(self) -> None:
@@ -2200,6 +2212,15 @@ class RealScopeTests(unittest.TestCase):
         )
         limits = [str(256 << 20), "0", "0"]
         self.assertEqual(proc.out.split(), [*limits, "continue", "omit"])
+
+    def test_a_step_runs_below_a_unit_the_pressure_check_asks_about(self) -> None:
+        proc = audit_external.run_measured(
+            ["cat", "/proc/self/cgroup"],
+            label="T3",
+            timeout=60,
+            memory_max=256 << 20,
+        )
+        self.assertIn(f"/user@{os.getuid()}.service/app.slice/", proc.out, proc.err)
 
     def test_arguments_reach_the_step_unexpanded(self) -> None:
         words = ["a ${HOME} b", "$HOME"]
@@ -2252,7 +2273,7 @@ class RealScopeTests(unittest.TestCase):
 
 @unittest.skipUnless(
     scope_works(),
-    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+    "systemd-run --user --scope: no working user scope on this machine",
 )
 class RealScopeVerdictTests(unittest.TestCase):
     """R4: a real kill and a real timeout, carried to the check's verdict."""
@@ -2720,7 +2741,7 @@ class S0Tests(FakeToolCase):
 
 @unittest.skipUnless(
     scope_works(),
-    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+    "systemd-run --user --scope: no working user scope on this machine",
 )
 class ScopedRunSandboxedTests(FakeToolCase):
     def test_production_path_measures_the_host_cgroup(self) -> None:
@@ -6601,6 +6622,12 @@ class C5Tests(SolCase):
                 self.assertEqual(result.status, "error", result.reason)
                 self.assertIn(f"Lean crashed (exit code {code})", result.reason)
 
+    def test_the_crash_line_on_stderr_alone_stays_a_fail(self) -> None:
+        os.environ["FAKE_BUILD_SCRIPT"] = "echo 'error: Lean exited with code 137' >&2"
+        os.environ["FAKE_BUILD_RC"] = "1"
+        result = self.c5()
+        self.assertEqual(result.status, "fail", result.reason)
+
     def test_a_compile_error_beside_a_crash_is_an_error(self) -> None:
         result = self.crash(
             "error: A.lean:1:0: type mismatch", "error: Lean exited with code 137"
@@ -6927,7 +6954,7 @@ else:
 
 @unittest.skipUnless(
     scope_works(),
-    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+    "systemd-run --user --scope: no working user scope on this machine",
 )
 class RealC10OverlapTests(AuditCase):
     """R1: a module that starts beside a big one keeps room for itself after it."""
@@ -9580,6 +9607,16 @@ class OutsideExitTests(unittest.TestCase):
         with self.assertRaises(audit_external.SetupError) as caught:
             audit_external._outside(["false"], judged=True)
         self.assertNotIsInstance(caught.exception, audit_external.ToolError)
+
+    def test_which_judged_statuses_are_a_signal(self) -> None:
+        for status in (129, 130, 139, 192, 193):
+            signalled = status in (130, 139, 192)
+            with self.subTest(status=status):
+                with self.assertRaises(audit_external.SetupError) as caught:
+                    audit_external._outside(["sh", "-c", f"exit {status}"], judged=True)
+                self.assertEqual(
+                    isinstance(caught.exception, audit_external.ToolError), signalled
+                )
 
 
 class StopFlagTests(unittest.TestCase):
@@ -13246,6 +13283,10 @@ class CheckerLimitTests(AuditCase):
         ):
             with self.subTest(err=err):
                 self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
+
+    def test_a_first_line_without_its_colon_is_not_a_limit(self) -> None:
+        err = f"{FOUND.removesuffix(':')}\nat foo: (kernel) deterministic timeout\n"
+        self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
 
     def test_stdout_is_not_read(self) -> None:
         proc = failed_proc("", out=LIMIT_TEXTS[0])

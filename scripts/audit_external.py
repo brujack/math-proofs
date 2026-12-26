@@ -4362,6 +4362,16 @@ def _judge_run(ctx: Ctx, run_: Invocation) -> Judged:
 
 
 C10_LISTS = ("dupskips", "dupproofs", "empty_modules")
+RESULTS_VERSION = 2  # `results.json` with C10's record (R15)
+# every key of `_c10_record`, and the type of each that is not a list of names
+C10_MEASURES: dict[str, tuple[type, ...]] = {
+    "limit_gib": (int,),
+    "peak_rss_kb": (int, type(None)),
+    "peak_module": (str, type(None)),
+    "longest_seconds": (float, type(None)),
+    "longest_module": (str, type(None)),
+}
+C10_KEYS = frozenset((*C10_MEASURES, "not_passed", *C10_LISTS))
 
 
 def _list_record(observed: set[str], expected: tuple[str, ...]) -> dict[str, list[str]]:
@@ -4546,15 +4556,16 @@ def _c10_runs(
     return runs
 
 
-def _c10_build_checker(ctx: Ctx, evidence: Evidence) -> None:
-    """Build the checker into `c10/`, not C19's directory. Audited code has run over the
-    run directory by now, so a link there is refused and anything else is removed."""
-    build = ctx.run_dir / C10_DIR
+def _fresh_export_check(ctx: Ctx, evidence: Evidence, prefix: str) -> None:
+    """Build the checker into a fresh `<prefix>/` (C10 and C19 each have their own). Audited
+    code has run over the run directory by now, so a link there is refused and anything
+    else is removed."""
+    build = ctx.run_dir / prefix
     if build.is_symlink():
-        raise ToolError(f"{C10_DIR}: a symbolic link is in the way of the checker")
+        raise ToolError(f"{prefix}: a symbolic link is in the way of the checker")
     if build.exists():
         shutil.rmtree(build)  # does not follow a link inside it
-    _build_export_check(ctx, evidence, C10_DIR)
+    _build_export_check(ctx, evidence, prefix)
 
 
 def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
@@ -4572,7 +4583,7 @@ def _c10_replay(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
         raise SetupError("the closure is empty")
     inside = _tool_inside(ctx, "lean4lean")
     if ctx.cfg.expected_empty_modules:  # before any module runs
-        _c10_build_checker(ctx, evidence)
+        _fresh_export_check(ctx, evidence, C10_DIR)
     counts["workers"] = _workers(ctx)
     runs = _c10_runs(ctx, inside, modules, counts["workers"])
     return _c10_judge(ctx, runs, counts, evidence)
@@ -4850,7 +4861,7 @@ def _c19_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     runs = _c19_runs(ctx)
     _manifest_gate(ctx)
     _c19_hashes(ctx, runs)
-    _build_export_check(ctx, evidence, C19_DIR)
+    _fresh_export_check(ctx, evidence, C19_DIR)
     expected = {
         rel: _c19_count(ctx, rel) for rel in dict.fromkeys(r.export for r in runs)
     }
@@ -5704,6 +5715,21 @@ def _scrub(node: Any, pairs: list[tuple[re.Pattern[str], str]]) -> Any:
     return node
 
 
+def _scrubbed_results(
+    doc: dict[str, Any], pairs: list[tuple[re.Pattern[str], str]]
+) -> dict[str, Any]:
+    """`_scrub`, then each `c10` name list sorted and unique again: a replaced path
+    changes where a name sorts."""
+    out: dict[str, Any] = _scrub(doc, pairs)
+    for check in out["checks"]:
+        record = check.get("c10")
+        if record:
+            record["not_passed"] = sorted(set(record["not_passed"]))
+            for key in C10_LISTS:
+                record[key] = {k: sorted(set(v)) for k, v in record[key].items()}
+    return out
+
+
 def _pairs_for(
     named: Sequence[tuple[Path, str]],
 ) -> list[tuple[re.Pattern[str], str]]:
@@ -5778,6 +5804,7 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
     """Rewrite `results.json` atomically; `running` until the end (R18)."""
     cfg = ctx.cfg
     doc = {
+        "results_version": RESULTS_VERSION,
         "family": cfg.family,
         "repo": cfg.repo,
         "sha": cfg.sha,
@@ -5795,7 +5822,7 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
         "sanity_theorems": list(cfg.sanity_theorems),
         "verdict": run_verdict,
     }
-    text = json.dumps(_scrub(doc, _path_pairs(ctx)), indent=1) + "\n"
+    text = json.dumps(_scrubbed_results(doc, _path_pairs(ctx)), indent=1) + "\n"
     _atomic_write(ctx.run_dir / "results.json", text)
 
 
@@ -6209,7 +6236,63 @@ def _load_results(run_dir: Path) -> dict[str, Any]:
     if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
         raise RecordRefused("results.json is not a run record with a checks list")
     _require_comparators(raw)
+    _require_c10(raw)
     return raw
+
+
+def _name_list(value: object) -> bool:
+    """A sorted list of unique strings, as `_c10_record` writes names."""
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        return False
+    return value == sorted(set(value))
+
+
+def _c10_list_problem(record: dict[str, Any], passed: bool) -> str:
+    if not _name_list(record["not_passed"]):
+        return "not_passed is not a sorted list of unique names"
+    if passed and record["not_passed"]:
+        return "C10 passed but not_passed names a module"
+    for key in C10_LISTS:
+        lists = record[key]
+        if not isinstance(lists, dict) or set(lists) != {
+            "observed",
+            "missing",
+            "extra",
+        }:
+            return f"{key} is not an object of observed, missing and extra"
+        if not all(_name_list(v) for v in lists.values()):
+            return f"{key} holds a list that is not sorted unique names"
+        if passed and (lists["missing"] or lists["extra"]):
+            return f"C10 passed but {key} has a missing or extra entry"
+    return ""
+
+
+def _c10_problem(record: object, passed: bool) -> str:
+    """What is wrong with a `c10` record, or "" when it is well-formed."""
+    if not isinstance(record, dict):
+        return "the c10 record is not an object"
+    if set(record) != C10_KEYS:
+        return f"the keys are {sorted(record)}, not {sorted(C10_KEYS)}"
+    for key, types in C10_MEASURES.items():
+        if type(record[key]) not in types:  # exact: a bool is not an int here
+            return f"{key} has the wrong type"
+    return _c10_list_problem(record, passed)
+
+
+def _require_c10(doc: dict[str, Any]) -> None:
+    """R15: a version 2 run's C10 holds a well-formed record. An older run has no
+    `results_version` and is not judged here."""
+    if "results_version" not in doc:
+        return
+    version = doc["results_version"]
+    if type(version) is not int or version != RESULTS_VERSION:
+        raise RecordRefused(f"results_version {version!r} is not {RESULTS_VERSION}")
+    for check in doc["checks"]:
+        if check.get("id") != "C10":
+            continue
+        problem = _c10_problem(check.get("c10"), check.get("status") == "pass")
+        if problem:
+            raise RecordRefused(f"C10: {problem}")
 
 
 def _well_formed_export(entry: object) -> bool:
@@ -6514,12 +6597,15 @@ def _manifest_summary(run_dir: Path) -> dict[str, Any] | None:
 def _redact_check(check: dict[str, Any]) -> dict[str, Any]:
     """Only S0, C1 to C4, C14 and C18 publish text; every other check gets `<id>: <status>`.
 
-    `sources` (the link fields of C14's entries) is kept for C14 alone.
+    `sources` (the link fields of C14's entries) is kept for C14 alone, and `c10` for
+    C10 alone.
     """
     out = dict(check)
     cid = check.get("id")
     if cid != "C14":
         out["sources"] = None
+    if cid != "C10" and "c10" in out:  # a run without a version has no such key
+        out["c10"] = None
     if cid not in RECORD_PUBLIC:
         code = f"{cid}: {check.get('status')}"
         out["detail"] = code
@@ -6629,7 +6715,7 @@ def _record_into(
     if hashes is not None:
         text = _scrub(hashes.decode("utf-8", errors="replace"), pairs)
         (tmp / "exports.sha256").write_text(text, encoding="utf-8")
-    redacted = _scrub(_record_results(run_dir, doc), pairs)
+    redacted = _scrubbed_results(_record_results(run_dir, doc), pairs)
     (tmp / "results.json").write_text(json.dumps(redacted, indent=1) + "\n", "utf-8")
 
 

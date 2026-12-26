@@ -97,6 +97,10 @@ DUPSKIP_NOTE = (
     "already loaded; any declaration that differs still goes to the kernel. Patch: "
 )
 DUPSKIP_PATCH = "audits/patches/lean4lean-dupskip.patch"
+DUPPROOF_NOTE = (  # runs of results_version 2
+    "A second proof of a theorem already loaded is checked in full. Lean keeps the "
+    "later proof, and the export kernels check that one again."
+)
 C8_ROW = "C8: retired (a strict subset of C9's --fresh replay)"
 COMPARATOR_SOURCE = (
     "leanprover/lean4:v4.36.0"  # audit_external.COMPARATOR_SOURCE, mirrored
@@ -720,14 +724,22 @@ def _patch_html(doc: Doc, path: str | None) -> str:
     return f"<code>{esc(path)}</code>{esc(_patch_text(doc, path).removeprefix(path))}"
 
 
+def _dupskip_note(doc: Doc, patch: str | None) -> str:
+    """The patch's note and its path; a version 2 run adds what becomes of a second proof."""
+    note = f"{_prose(DUPSKIP_NOTE)}{_patch_html(doc, patch)}"
+    version = doc.get("results_version")
+    if type(version) is not int or version != 2:
+        return note
+    return f"{note}. {_prose(DUPPROOF_NOTE)}"
+
+
 def _summary_text(doc: Doc, patch: str | None = DUPSKIP_PATCH) -> str:
     dup = _as_dict(doc.get("dupskips"))
     man = _as_dict(doc.get("manifest"))
     sanity = ", ".join(str(n) for n in _as_list(doc.get("sanity_theorems")))
-    patch_html = _patch_html(doc, patch)
     return (
         f"<p>dupskips: {esc(dup.get('count'))} (sha256 {esc(dup.get('sha256'))}). "
-        f"{_prose(DUPSKIP_NOTE)}{patch_html}</p>"
+        f"{_dupskip_note(doc, patch)}</p>"
         f"<p>manifest: {esc(man.get('lines'))} lines (sha256 {esc(man.get('sha256'))})</p>"
         f"<p>sanity theorems: {esc(sanity)}</p>\n"
     )
@@ -1380,7 +1392,7 @@ def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> s
             f"The kernel check uses {KERNEL_HEADING}. {KERNEL_CONFIGS}".strip(),
         )
     ]
-    paragraphs.append(f"{_prose(DUPSKIP_NOTE)}{_patch_html(doc, patch)}")
+    paragraphs.append(_dupskip_note(doc, patch))
     paragraphs.append(f"{esc(LEAN4LEAN_COMMIT)}{commit_html}")
     paragraphs += [
         _prose(text)

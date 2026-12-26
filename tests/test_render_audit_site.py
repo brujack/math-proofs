@@ -734,6 +734,24 @@ class KernelWordingTests(unittest.TestCase):
             self.assertIn("audits/patches/lean4lean-dupskip.patch", text)
             self.assertNotIn("github.com", page)
 
+    def test_version_2_says_the_later_proof_is_checked_again(self) -> None:
+        said = "A second proof of a theorem already loaded is checked in full."
+        for base in (results(), source_doc()):
+            before = page_text(render_with_manifests(base))
+            self.assertNotIn(said, before)
+            text = page_text(render_with_manifests({**base, "results_version": 2}))
+            notes = before.count("any declaration that differs")
+            self.assertEqual(text.count(said), notes)
+            self.assertIn("the export kernels check that one again.", text)
+            for other in (1, "2", 2.0):
+                page = render_with_manifests({**base, "results_version": other})
+                self.assertNotIn(said, page_text(page))
+
+    def test_the_names_of_a_c10_record_are_never_shown_as_html(self) -> None:
+        doc = results(results_version=2)
+        doc["checks"].append(check("C10", "fail", c10={"not_passed": [XSS]}))
+        self.assertNotIn(XSS, render_with_manifests(doc))
+
     def patch_text(self, blob: object, present: bool = True) -> str:
         doc = results()
         if present:

@@ -7940,6 +7940,7 @@ class C10RecordTests(C10Case):
 
         with mock.patch.object(audit_external, "run_sandboxed", side_effect=fake):
             result = self.run_c10()
+        self.assertEqual(audit_external._c10_problem(result.c10, True), "")
         record = dict(result.c10)
         self.assertGreaterEqual(record.pop("longest_seconds"), 0.3)
         self.assertEqual(
@@ -7964,6 +7965,7 @@ class C10RecordTests(C10Case):
         self.assertEqual(result.status, "fail")
         self.assertEqual(result.c10["not_passed"], ["Beal.A", "Beal.B"])
         self.assertEqual(result.c10["peak_module"], "Beal.B")
+        self.assertEqual(audit_external._c10_problem(result.c10, False), "")
 
     def test_a_run_that_never_started_is_not_passed(self) -> None:
         with mock.patch.object(
@@ -9719,6 +9721,25 @@ class UsageTests(RunnerCase):
 
 
 class ResultsFileTests(RunnerCase):
+    def test_results_json_carries_version_2_first(self) -> None:
+        self.main()
+        self.assertEqual(next(iter(self.results().items())), ("results_version", 2))
+
+    def test_c10_names_are_scrubbed_and_stay_sorted(self) -> None:
+        home = str(Path.home())
+        record = c10_record(not_passed=[f"{home}/<b>.M", "A.z"])
+        record["dupproofs"]["extra"] = [f"{home}/<b>.M: t", "M: a"]
+
+        def add(ctx: Any) -> None:
+            result = audit_external._not_run("C10", "r")
+            ctx.results.append(dataclasses.replace(result, c10=record))
+
+        self.hooks["C3"] = add
+        self.main()
+        (found,) = [c["c10"] for c in self.results()["checks"] if c["c10"]]
+        self.assertEqual(found["not_passed"], ["A.z", "~/<b>.M"])
+        self.assertEqual(found["dupproofs"]["extra"], ["M: a", "~/<b>.M: t"])
+
     def test_results_json_says_running_mid_run_then_the_verdict(self) -> None:
         observed: dict[str, Any] = {}
 
@@ -10784,7 +10805,7 @@ class RecordCase(unittest.TestCase):
             f"{'a' * 64}  exports/challenge/Beal.ndjson\n"
         )
         export = self.run_dir / "exports" / "solution"
-        export.mkdir(parents=True)
+        export.mkdir(parents=True, exist_ok=True)
         (export / "Beal.ndjson").write_text("{}\n")
         return self.run_dir
 
@@ -10820,6 +10841,136 @@ class RecordCase(unittest.TestCase):
         self.assertEqual(tree_files(self.repo), before)
         leftovers = list((self.repo / "docs").rglob(".record-*"))
         self.assertEqual(leftovers, [])
+
+
+def c10_record(**extra: Any) -> dict[str, Any]:
+    """A passing C10's record, as `_c10_record` writes it."""
+    empty: dict[str, list[str]] = {"observed": [], "missing": [], "extra": []}
+    return {
+        "limit_gib": 8,
+        "peak_rss_kb": 100,
+        "peak_module": "A.B",
+        "longest_seconds": 1.5,
+        "longest_module": "A.B",
+        "not_passed": [],
+        "dupskips": copy.deepcopy(empty),
+        "dupproofs": copy.deepcopy(empty),
+        "empty_modules": copy.deepcopy(empty),
+        **extra,
+    }
+
+
+class C10PublicRecordTests(RecordCase):
+    """R15: what `record` requires and keeps of a version 2 run's `c10`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.doc["results_version"] = 2
+        for item in self.doc["checks"]:
+            item["c10"] = None
+        self.c10 = next(c for c in self.doc["checks"] if c["id"] == "C10")
+        self.c10["c10"] = c10_record()
+
+    def refuse(self, why: str, **extra: Any) -> None:
+        self.c10["c10"] = c10_record(**extra)
+        self.assert_refused(why)
+
+    def test_the_record_is_kept_for_c10_and_nulled_elsewhere(self) -> None:
+        next(c for c in self.doc["checks"] if c["id"] == "C9")["c10"] = c10_record()
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.recorded_check("C10")["c10"], c10_record())
+        self.assertIsNone(self.recorded_check("C9")["c10"])
+
+    def test_a_failing_c10_keeps_its_lists_and_names(self) -> None:
+        name = f"{self.home}/<script>.M"
+        lists = {"observed": [], "missing": ["<i>: x"], "extra": []}
+        self.c10["status"] = self.doc["verdict"] = "fail"
+        self.c10["c10"] = c10_record(not_passed=[name], dupproofs=lists)
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        kept = self.recorded_check("C10")["c10"]
+        self.assertEqual(kept["not_passed"], ["~/<script>.M"])
+        self.assertEqual(kept["dupproofs"], lists)
+        self.assertNotIn(str(self.home), self.recorded("results.json"))
+
+    def test_a_c10_that_measured_nothing_records_nulls(self) -> None:
+        self.c10["c10"] = c10_record(
+            peak_rss_kb=None,
+            peak_module=None,
+            longest_seconds=None,
+            longest_module=None,
+        )
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_a_version_2_run_without_a_c10_entry_records(self) -> None:
+        self.doc["checks"].remove(self.c10)
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_an_absent_record_is_refused(self) -> None:
+        del self.c10["c10"]
+        self.assert_refused("c10 record is not an object")
+
+    def test_a_null_record_is_refused(self) -> None:
+        self.c10["c10"] = None
+        self.assert_refused("c10 record is not an object")
+
+    def test_a_missing_or_added_key_is_refused(self) -> None:
+        del self.c10["c10"]["limit_gib"]
+        self.assert_refused("keys")
+        self.refuse("keys", note="x")
+
+    def test_a_wrong_type_is_refused(self) -> None:
+        for key, bad in (
+            ("limit_gib", True),
+            ("peak_rss_kb", 1.5),
+            ("peak_module", 3),
+            ("longest_seconds", "1"),
+            ("longest_module", []),
+        ):
+            with self.subTest(key=key):
+                self.refuse(key, **{key: bad})
+
+    def test_an_unsorted_or_repeated_name_list_is_refused(self) -> None:
+        self.c10["status"] = self.doc["verdict"] = "fail"
+        for bad in (["b", "a"], ["a", "a"], [1], "a"):
+            with self.subTest(bad=bad):
+                self.refuse("not_passed", not_passed=bad)
+
+    def test_a_malformed_list_entry_is_refused(self) -> None:
+        for bad in (
+            None,
+            {"observed": [], "missing": []},
+            {"observed": [], "missing": [], "extra": [2]},
+            {"observed": ["b", "a"], "missing": [], "extra": []},
+        ):
+            with self.subTest(bad=bad):
+                self.refuse("empty_modules", empty_modules=bad)
+
+    def test_a_passing_c10_with_an_unpassed_module_is_refused(self) -> None:
+        self.refuse("passed but", not_passed=["A.B"])
+
+    def test_a_passing_c10_with_a_missing_or_extra_entry_is_refused(self) -> None:
+        for kind in ("missing", "extra"):
+            with self.subTest(kind=kind):
+                lists = {"observed": [], "missing": [], "extra": [], kind: ["x"]}
+                self.refuse("passed but", dupskips=lists)
+
+    def test_an_unknown_version_is_refused(self) -> None:
+        for bad in (1, 3, "2", 2.0, True, None):
+            with self.subTest(version=bad):
+                self.doc["results_version"] = bad
+                self.assert_refused("results_version")
+
+    def test_a_run_without_a_version_is_not_judged_or_changed(self) -> None:
+        del self.doc["results_version"]
+        for item in self.doc["checks"]:
+            del item["c10"]
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("c10", self.recorded_check("C10"))
 
 
 class RecordRefusalTests(RecordCase):
@@ -13131,6 +13282,18 @@ class C19Tests(CmpCase):
         self.assertEqual((result.id, result.status), ("C19", status), result.reason)
         self.assertRegex(result.reason, regex)
         return result
+
+    def test_a_link_planted_at_the_build_directory_is_refused(self) -> None:
+        victim = self.tmp / "victim"
+        victim.mkdir()
+        build = self.run_dir / "c19"
+        for name, target in (("to a directory", victim), ("dangling", "nowhere")):
+            with self.subTest(name=name):
+                build.symlink_to(target)
+                self.assert_status("error", "c19: a symbolic link")
+                self.assertEqual(self.calls, [])
+                self.assertEqual(list(victim.iterdir()), [])
+                build.unlink()
 
     # --- registration ---
 

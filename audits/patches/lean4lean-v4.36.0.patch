@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..785699c 100644
+index b54da43..78fd78a 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -18,7 +18,7 @@ index b54da43..785699c 100644
  
  mutual
  /--
-@@ -182,6 +191,42 @@ partial def replayConstant (name : Name) : M Unit := do
+@@ -182,6 +191,44 @@ partial def replayConstant (name : Name) : M Unit := do
      replayConstants usedConstants
      -- Check that this name is still pending: a mutual block may have taken care of it.
      if (← get).pending.contains name then
@@ -31,9 +31,11 @@ index b54da43..785699c 100644
 +          println! "dupskip: skipped identical duplicate {name}"
 +          return
 +        -- dupproof: a theorem the imports already hold with the same statement and another
-+        -- proof. The second proof is checked in full under a fresh name, then dropped; the
-+        -- imported one stays. Walk this module's own declarations first: a proof that
-+        -- reaches `name` through them is circular.
++        -- proof. The second proof is checked in full under a fresh name, and this run goes
++        -- on with the imported one. Importers of this module get this later proof, which the
++        -- kernels that read the exports check again. Walk this module's own declarations
++        -- first: this run has the first proof in place of `name`, so a proof that reaches
++        -- `name` through them would pass here and be circular once it replaces the first.
 +        if let (.thmInfo e, .thmInfo n) := (existing, ci) then
 +          if e.levelParams == n.levelParams && e.type == n.type then
 +            let news := (← read).newConstants
@@ -61,6 +63,30 @@ index b54da43..785699c 100644
        let addDeclAt (d : Declaration) :=
          try addDecl d catch e => throw <| IO.userError s!"at {name}: {e.toString}"
        match ci with
+@@ -280,6 +327,12 @@ def replay (ctx : Context) (env : Environment) (decl : Option Name := none) :
+       if (← read).checkQuot then checkQuotInit
+   return (s.numAdded, s.env)
+ 
++/-- Whether the printed form of `name` holds a control character or a line separator. -/
++def breaksALine (name : Name) : Bool :=
++  name.toString.toList.any fun c =>
++    c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F) || c.toNat == 0x2028 ||
++      c.toNat == 0x2029
++
+ open private ImportedModule.mk from Lean.Environment in
+ unsafe def replayFromImports (module : Name) (verbose := false) (compare := false)
+     (fuel : Lean4Lean.FuelConfig := {}) : IO Nat := do
+@@ -301,6 +354,10 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+     | .error e => throw <| .userError <| ← (e.toMessageData {}).toString
+   let mut newConstants := {}
+   for name in mod.constNames, ci in mod.constants do
++    -- `-v` and the duplicate lines print names, so a line break in one forges further
++    -- lines. A `»` in a component stops the printer escaping it. Print no name here.
++    if breaksALine name || breaksALine ci.name then
++      throw <| IO.userError "a declaration name holds a control character"
+     newConstants := newConstants.insert name ci
+   let (n, env') ← replay { newConstants, verbose, compare, fuel } env
+   (Environment.ofKernelEnv env').freeRegions
 diff --git a/Main.lean b/Main.lean
 index 417e97b..cc0a9e1 100644
 --- a/Main.lean

@@ -1,8 +1,9 @@
 """Tests of the two patches in audits/patches/ against the real lean4lean.
 
 Each class clones the pinned lean4lean, applies the pinned patch, builds the checker and
-runs it on small compiled modules: the checker must check exactly the named module, and
-check a second proof of an imported theorem in full.
+runs it on small compiled modules: the checker must check exactly the named module,
+check a second proof of an imported theorem in full, and refuse a declaration name whose
+printed form could forge one of its lines.
 
 The class of the root toolchain must run in CI, so there a missing toolchain fails.
 Elsewhere, and for the other audited toolchain anywhere, it skips and names the remedy.
@@ -32,6 +33,8 @@ ROOT_TOOLCHAIN = (REPO_ROOT / "lean-toolchain").read_text().strip()
 OTHER_TOOLCHAIN = "leanprover/lean4:v4.34.1"
 BUILD_TIMEOUT = 900
 CIRCULAR = "at P.x: the second proof uses the lemma it proves"
+REDECLARED = "constant has already been declared 'P.x'"
+FORGED = "a declaration name holds a control character"
 
 # A theorem proved by a term the elaborator would refuse or rewrite, added unchecked.
 RAW_PROOFS = """\
@@ -55,10 +58,47 @@ def _raw(*proofs: tuple[str, str]) -> str:
     )
 
 
+def _unchecked(declaration: str) -> str:
+    """Lines adding one declaration without any check."""
+    return (
+        f"set_option debug.skipKernelTC true in\nrun_elab\n  addDecl ({declaration})\n"
+    )
+
+
+def _theorem(component: str, proof: str) -> str:
+    """`theorem P.<component> : True := <proof>`, for a Lean string literal `component`."""
+    return _unchecked(
+        f".thmDecl {{ name := .mkStr `P {component}, levelParams := [], "
+        f"type := .const ``True [], value := .const ``{proof} [] }}"
+    )
+
+
+def _definition(component: str) -> str:
+    """`def P.<component> : Nat := 1`, for a Lean string literal `component`."""
+    return _unchecked(
+        f".defnDecl {{ name := .mkStr `P {component}, levelParams := [], "
+        "type := .const ``Nat [], value := mkNatLit 1, hints := .abbrev, "
+        "safety := .safe }"
+    )
+
+
+# Name components as Lean string literals. A `»` stops the printer escaping one.
+NEWLINE = '"x\\n»"'
+FORGERY = '"\\ndupproof: checked second proof of P.x"'
+SEPARATOR = '"y\\u2028z"'
+SPACED = '"a b"'
+LEAN = "import Lean\nopen Lean\n"
+
+
 # Probes compile against STUB and are checked against REAL, which already holds the
 # theorem and the definition they declare again.
 STUB = "theorem P.keep : True := trivial\n"
-REAL = STUB + "theorem P.x : 1 + 1 = 2 := rfl\ndef P.d : Nat := 1\n"
+REAL = (
+    LEAN
+    + STUB
+    + "theorem P.x : 1 + 1 = 2 := rfl\ndef P.d : Nat := 1\n"
+    + _theorem(NEWLINE, "trivial")
+)
 PROBES = {
     "Good": "import A\ntheorem P.x : 1 + 1 = 2 := by decide\n",
     "Same": "import A\ntheorem P.x : 1 + 1 = 2 := rfl\n",
@@ -66,6 +106,25 @@ PROBES = {
     "Wrong": _raw(("P.x", "trivial")),
     "Self": _raw(("P.x", "P.x")),
     "Helper": _raw(("P.h", "P.x"), ("P.x", "P.h")),
+    "Type": "import A\ntheorem P.x : True := trivial\n",
+    # `P.x` again, with the same statement and a universe parameter it does not use
+    "Level": "import A\n"
+    + LEAN
+    + """\
+theorem P.h : 1 + 1 = 2 := rfl
+set_option debug.skipKernelTC true in
+run_elab
+  let ty ← Elab.Term.elabTerm (← `(1 + 1 = 2)) none
+  Elab.Term.synthesizeSyntheticMVarsNoPostponing
+  let ty ← instantiateMVars ty
+  addDecl (.thmDecl { name := `P.x, levelParams := [`u], type := ty,
+                      value := .const `P.h [] })
+""",
+    "NewlineProof": "import A\n" + LEAN + _theorem(NEWLINE, "True.intro"),
+    "Forgery": "import A\n" + LEAN + _theorem(FORGERY, "trivial"),
+    "Separator": "import A\n" + LEAN + _theorem(SEPARATOR, "trivial"),
+    "Definition": "import A\n" + LEAN + _definition(NEWLINE.replace("x", "d")),
+    "Spaced": "import A\n" + LEAN + _theorem(SPACED, "trivial"),
     "Dir": "theorem Dir.ok : True := trivial\n",
     "Dir.Sub": """\
 import Lean
@@ -205,7 +264,7 @@ class _Bases:
             out = self.check(module, 0).stdout
             return [line for line in out.splitlines() if line.startswith(prefix)]
 
-        def test_second_proof_is_checked_and_dropped(self) -> None:
+        def test_second_proof_is_checked_under_a_fresh_name(self) -> None:
             out = self.check("Good", 0).stdout.splitlines()
             self.assertEqual(out.count("dupproof: checked second proof of P.x"), 1)
             self.assertEqual(out[-1], "checked 0 declarations")
@@ -225,6 +284,34 @@ class _Bases:
 
         def test_second_proof_through_a_helper_is_refused(self) -> None:
             self.assert_refused("Helper", CIRCULAR)
+
+        def test_another_statement_is_refused(self) -> None:
+            self.assert_refused("Type", REDECLARED)
+
+        def test_other_universe_parameters_are_refused(self) -> None:
+            self.assert_refused("Level", REDECLARED)
+
+        def assert_name_refused(self, module: str) -> None:
+            """Refused before any line about a declaration, and without the name."""
+            done = self.check(module, 1)
+            self.assertIn(FORGED, done.stderr)
+            self.assertEqual(done.stdout.splitlines(), [f"replaying {module}"])
+            self.assertNotIn("dupproof", done.stderr)
+
+        def test_second_proof_with_a_newline_name_is_refused(self) -> None:
+            self.assert_name_refused("NewlineProof")
+
+        def test_a_theorem_name_forging_a_line_is_refused(self) -> None:
+            self.assert_name_refused("Forgery")
+
+        def test_a_name_with_a_line_separator_is_refused(self) -> None:
+            self.assert_name_refused("Separator")
+
+        def test_a_definition_name_is_refused_too(self) -> None:
+            self.assert_name_refused("Definition")
+
+        def test_a_name_with_a_space_passes(self) -> None:
+            self.check("Spaced", 0)
 
         def test_only_the_named_module_is_checked(self) -> None:
             self.assertEqual(self.lines("Dir", "replaying "), ["replaying Dir"])

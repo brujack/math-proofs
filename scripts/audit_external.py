@@ -1608,6 +1608,10 @@ def _git_free_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+# 128 + n of git's killed child; 129 is git's own usage error.
+KILLED_CHILD_RANGE = range(130, 193)
+
+
 def _outside(
     argv: list[str],
     *,
@@ -1630,10 +1634,11 @@ def _outside(
         raise ToolError(
             f"{shlex.join(argv[:4])}: ran out of resources: timed out: {tail}"
         )
-    if proc.signal is not None:
-        raise ToolError(
-            f"{shlex.join(argv[:4])}: killed (signal {proc.signal}): {tail}"
-        )
+    killed = proc.signal
+    if killed is None and proc.rc in KILLED_CHILD_RANGE:
+        killed = proc.rc - 128
+    if killed is not None:
+        raise ToolError(f"{shlex.join(argv[:4])}: killed (signal {killed}): {tail}")
     if proc.rc != 0:
         failure = SetupError if judged else ToolError
         raise failure(f"{shlex.join(argv[:4])}: exited {proc.rc}: {tail}")
@@ -3894,7 +3899,13 @@ def _last_error_line(proc: Proc) -> str:
 
 
 def checker_limit(proc: Proc) -> str | None:
-    """The limit a failed leanchecker or lean4lean run ended on, else None."""
+    """The limit a failed leanchecker or lean4lean run ended on, else None.
+
+    A rejection's dump can end on an audited name that reads as a limit, so every line
+    naming the kernel must be one."""
+    said = [line.rstrip() for line in proc.err.split("\n") if "(kernel) " in line]
+    if not all(map(KERNEL_LIMIT.fullmatch, said)):
+        return None
     found = KERNEL_LIMIT.fullmatch(_last_error_line(proc))
     return found[1] if found else None
 
@@ -4639,15 +4650,33 @@ def _kernel_verdict(kernel: str, lines: list[str]) -> str:
     return "missing"
 
 
-def _crashed_kernel(proc: Proc) -> tuple[str, int] | None:
-    """The kernel and exit status (above 128: a signal) of comparator's last error line.
+# Exit statuses by which a kernel says it judged nothing: declined, or usage, malformed
+# input or internal error. Above 128 is a signal, whatever the kernel.
+NO_VERDICT_EXITS = {"con-leche": (2, 3), "con-ron": (2, 3)}
+_ANY_KERNEL = "|".join(map(re.escape, KERNEL_ORDER))
+# Lake's last error line, naming what ended the run.
+COMPARATOR_END = re.compile(
+    rf"error: (?:(?P<who>Child|{_ANY_KERNEL}) exited with (?P<status>[0-9]+)"
+    rf"|Error while interacting with (?P<broken>{_ANY_KERNEL}) kernel.*)"
+)
+
+
+def _unjudged_end(proc: Proc) -> tuple[str | None, str] | None:
+    """(kernel or None, cause) when comparator's last error line means no verdict.
 
     It prints "rejected" for any non-zero exit of a kernel, a segfault included."""
-    line = _last_error_line(proc)
-    for kernel in KERNEL_ORDER:
-        status = line.removeprefix(f"error: {kernel} exited with ")
-        if status != line and status.isdecimal() and int(status) > 128:
-            return kernel, int(status)
+    end = COMPARATOR_END.fullmatch(_last_error_line(proc))
+    if end is None:
+        return None
+    if end["broken"]:
+        return end["broken"], f"error interacting with {end['broken']}"
+    who, status = end["who"], int(end["status"])
+    kernel = None if who == "Child" else who
+    if status > 128:
+        name = kernel or "a child of lake comparator"
+        return kernel, f"{name} crashed (exit {status})"
+    if status in NO_VERDICT_EXITS.get(who, ()):
+        return kernel, f"{who} gave no verdict (exit {status})"
     return None
 
 
@@ -4655,9 +4684,9 @@ def _record_kernels(
     cmp: Comparator, proc: Proc, lines: list[str], evidence: Evidence
 ) -> list[str]:
     """Append one entry per kernel; return the verdicts in kernel order."""
-    crash = _crashed_kernel(proc)
+    end = _unjudged_end(proc)
     verdicts = [
-        "error" if crash and crash[0] == kernel else _kernel_verdict(kernel, lines)
+        "error" if end and end[0] == kernel else _kernel_verdict(kernel, lines)
         for kernel in KERNEL_ORDER
     ]
     for kernel, verdict in zip(KERNEL_ORDER, verdicts, strict=True):
@@ -4683,23 +4712,40 @@ def _judge_comparator(
         raise SetupError(f"{cmp.name}: " + "; ".join(problems))
 
 
+# Lake passes these two --silent, so a rejection and a limit of their own look alike.
+SILENT_ENDS = tuple(
+    f"error: {k} exited with 1" for k in ("Lean default", "Lean paranoid")
+)
+
+
+def _require_comparator_zero(cmp: Comparator, proc: Proc) -> None:
+    """Exit 0, else a SetupError that says when a silent kernel ended the run."""
+    line = _last_error_line(proc)
+    if line in SILENT_ENDS:
+        raise SetupError(
+            f"{cmp.name}: lake comparator: exited {proc.rc}: {line}; lake comparator "
+            "runs this kernel silently, so a limit of its own would look the same"
+        )
+    _require_exit_zero(proc, f"{cmp.name}: lake comparator")
+
+
 def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:
-    """Exit 2, a crashed kernel, or a kernel that errored with none rejecting, reached no
+    """Exit 2, an unjudged end, or a kernel that errored with none rejecting, reached no
     judgment (R2, R18).
 
-    A crash beside a "rejected" line is not a fail: comparator shows one exit code only."""
+    Either beside a "rejected" line is not a fail: comparator shows one exit code only."""
     tail = proc.err.strip()[-300:]
     if proc.rc == LAKE_CANNOT_RUN:
         raise ToolError(f"{cmp.name}: lake comparator cannot run (exit 2): {tail}")
-    crash = _crashed_kernel(proc)
-    if crash is not None:
-        kernel, status = crash
+    end = _unjudged_end(proc)
+    if end is not None:
+        kernel, reason = end
         others = [
             k
             for k, v in zip(KERNEL_ORDER, verdicts, strict=True)
             if v != "accepts" and k != kernel
         ]
-        reason = f"{cmp.name}: {kernel} crashed (exit {status})"
+        reason = f"{cmp.name}: {reason}"
         if others:
             reason += (
                 f"; also not accepted by {', '.join(others)}, "
@@ -4736,7 +4782,7 @@ def _comparator_one(
     lines = [line.rstrip() for line in (proc.out + "\n" + proc.err).splitlines()]
     verdicts = _record_kernels(cmp, proc, lines, evidence)
     _refuse_unjudged(cmp, proc, verdicts)
-    _require_exit_zero(proc, f"{cmp.name}: lake comparator")
+    _require_comparator_zero(cmp, proc)
     if proc.truncated_bytes:
         raise ToolError(f"{step.label}: output truncated, the lines cannot be judged")
     _judge_comparator(cmp, lines, verdicts, expected)

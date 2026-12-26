@@ -4302,6 +4302,16 @@ class C2Tests(WorkspaceCase):
         self.assertEqual(result.status, "error", result.reason)
         self.assertIn("killed (signal 9)", result.reason)
 
+    def test_a_git_that_exits_like_a_signal_is_an_error(self) -> None:
+        write_exec(self.bin / "git", "#!/bin/sh\nexit 137\n")
+        result = self.c2()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("killed (signal 9)", result.reason)
+
+    def test_a_git_that_exits_128_is_a_fail(self) -> None:
+        write_exec(self.bin / "git", "#!/bin/sh\nexit 128\n")
+        self.reject("exited 128")
+
     def test_a_git_that_exits_non_zero_is_a_fail(self) -> None:
         write_exec(self.bin / "git", "#!/bin/sh\nexit 1\n")
         self.reject("exited 1")
@@ -7644,6 +7654,23 @@ class C12Tests(CmpCase):
             r"whose exit codes lake comparator does not show$",
             "error",
         )
+
+    def test_a_con_kernel_that_declines_is_an_error_and_recorded_as_one(self) -> None:
+        self.reject_kernels("error: con-ron exited with 3\n", "con-ron")
+        result = self.fails(r"A: con-ron gave no verdict \(exit 3\)$", "error")
+        verdicts = {k["name"]: k["verdict"] for k in result.kernels}
+        self.assertEqual(verdicts["con-ron"], "error")
+
+    def test_a_silent_kernels_rejection_is_a_fail_that_says_so(self) -> None:
+        note = "lake comparator runs this kernel silently, so a limit of its own"
+        for kernel in ("Lean default", "Lean paranoid"):
+            with self.subTest(kernel=kernel):
+                self.reject_kernels(f"error: {kernel} exited with 1\n", kernel)
+                self.fails(f"exited 1: .*{note} would look the same$")
+
+    def test_another_kernels_rejection_has_no_silence_note(self) -> None:
+        self.reject_kernels("error: nanoda exited with 1\n", "nanoda")
+        self.assertNotIn("silently", self.fails("exited 1").reason)
 
     def test_a_rejection_without_a_crash_is_a_fail(self) -> None:
         self.reject_kernels("error: nanoda exited with 1\n", "nanoda")
@@ -12546,6 +12573,21 @@ class CheckerLimitTests(AuditCase):
             with self.subTest(err=err):
                 self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
 
+    def test_a_rejection_ending_on_a_name_with_a_limits_text_is_not_a_limit(
+        self,
+    ) -> None:
+        # measured with leanchecker v4.36.0: a theorem of the type of an axiom named
+        # `Name.str .anonymous "a»\nx: (kernel) deterministic timeout"`, wrong proof
+        err = (
+            "uncaught exception: while replaying declaration 'bad':\n"
+            "(kernel) declaration type mismatch, 'bad' has type\n"
+            "  True\n"
+            "but it is expected to have type\n"
+            "  a»\n"
+            "    x: (kernel) deterministic timeout\n"
+        )
+        self.assertIsNone(audit_external.checker_limit(failed_proc(err)))
+
     def test_stdout_is_not_read(self) -> None:
         proc = failed_proc("", out=LIMIT_TEXTS[0])
         self.assertIsNone(audit_external.checker_limit(proc))
@@ -12608,6 +12650,34 @@ class CrashedKernelTests(unittest.TestCase):
         ):
             with self.subTest(err=err):
                 self.refuse(err)
+
+    def test_which_exit_statuses_of_each_kernel_are_no_verdict(self) -> None:
+        declines = {("con-leche", 2), ("con-leche", 3), ("con-ron", 2), ("con-ron", 3)}
+        for kernel in audit_external.KERNEL_ORDER:
+            for status in (1, 2, 3, 101, 129, 139):
+                err = f"error: {kernel} exited with {status}\n"
+                with self.subTest(kernel=kernel, status=status):
+                    if status > 128:
+                        want = f"{kernel} crashed \\(exit {status}\\)"
+                    elif (kernel, status) in declines:
+                        want = f"{kernel} gave no verdict \\(exit {status}\\)"
+                    else:
+                        self.refuse(err)
+                        continue
+                    with self.assertRaisesRegex(audit_external.ToolError, want):
+                        self.refuse(err)
+
+    def test_a_dead_child_is_no_verdict(self) -> None:
+        want = r"a child of lake comparator crashed \(exit 139\)"
+        with self.assertRaisesRegex(audit_external.ToolError, want):
+            self.refuse("error: Child exited with 139\n")
+        self.refuse("error: Child exited with 1\n")
+
+    def test_an_interaction_error_beside_a_rejection_is_no_verdict(self) -> None:
+        err = "error: Error while interacting with con-leche kernel: broken pipe\n"
+        want = "error interacting with con-leche; also not accepted by nanoda, "
+        with self.assertRaisesRegex(audit_external.ToolError, want):
+            self.refuse(err)
 
     def test_exit_zero_is_never_a_crash(self) -> None:
         self.refuse("error: nanoda exited with 139\n", rc=0)

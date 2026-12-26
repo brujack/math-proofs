@@ -6999,86 +6999,6 @@ class AuditCase(SolCase):
         path.write_bytes(bytes(data))
 
 
-# What the two modules of the overlap test do; argv: the role, the shared directory.
-OVERLAP = """
-import os, sys, time
-from pathlib import Path
-
-role, shared = sys.argv[1], Path(sys.argv[2])
-
-def wait(until):
-    while not until():
-        time.sleep(0.02)
-
-def gone(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    return False
-
-if role == "Beal.A":
-    held = bytearray(b"x") * (200 << 20)
-    (shared / "a.pid").write_text(str(os.getpid()))
-    (shared / "holding").touch()
-    wait((shared / "b-started").exists)
-    (shared / "holding").unlink()
-else:
-    (shared / "b-started").touch()
-    wait(lambda: gone(int((shared / "a.pid").read_text())))
-    held = bytearray(b"x") * (150 << 20)
-"""
-
-
-@unittest.skipUnless(
-    scope_works(),
-    "systemd-run --user --scope: no working user scope on this machine",
-)
-class RealC10OverlapTests(AuditCase):
-    """R1: a module that starts beside a big one keeps room for itself after it."""
-
-    def test_a_module_started_beside_a_big_one_is_not_held_to_what_was_left(
-        self,
-    ) -> None:
-        guard_hang(self, 60)
-        program = self.tmp / "overlap.py"
-        program.write_text(OVERLAP, encoding="utf-8")
-        write_exec(
-            self.bin / "lake",
-            "#!/bin/sh\n"
-            f'case "$6" in Beal.A|Beal.B) {sys.executable} {program} "$6" {self.tmp} '
-            "|| exit ;; esac\n"
-            'printf "replaying %s\\nchecked 1 declarations\\n" "$6"\n',
-        )
-        reserve = 64 << 20
-        holding = self.tmp / "holding"
-        real = audit_external._c10_run
-
-        def available() -> int:
-            return reserve + (300 << 20) - (200 << 20 if holding.exists() else 0)
-
-        def b_after_a_holds(*args: Any) -> Any:
-            deadline = time.monotonic() + 20
-            while args[-1] == "Beal.B" and not holding.exists():
-                self.assertLess(time.monotonic(), deadline, "A never held")
-                time.sleep(0.02)
-            return real(*args)
-
-        with (
-            mock.patch.object(audit_external, "STEP_RESERVE", reserve),
-            mock.patch.object(audit_external, "STEP_MINIMUM", 1 << 20),
-            mock.patch.object(audit_external, "_mem_available", available),
-            mock.patch.object(audit_external, "_c10_run", b_after_a_holds),
-        ):
-            ctx = self.ctx(scope=True, workers=2)
-            result = audit_external.check_c10(
-                dataclasses.replace(
-                    ctx, cfg=dataclasses.replace(ctx.cfg, expected_dupskips=())
-                )
-            )
-        self.assertEqual(result.status, "pass", result.reason)
-
-
 class ManifestFirstMixin:
     """Each check refuses a build that no longer re-hashes to manifest.txt."""
 
@@ -7446,8 +7366,8 @@ class C9Tests(ManifestFirstMixin, AuditCase):
         self.assertEqual(audit_external.check_c9(self.ctx()).status, "error")
 
 
-class C10Tests(ManifestFirstMixin, AuditCase):
-    check = staticmethod(lambda ctx: audit_external.check_c10(ctx))
+class C10Case(AuditCase):
+    """AuditCase with no expected lists, four CPUs and memory for every worker."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -7464,6 +7384,25 @@ class C10Tests(ManifestFirstMixin, AuditCase):
 
     def run_c10(self, **extra: Any) -> Any:
         return audit_external.check_c10(self.ctx(**extra))
+
+    def per_module(self, **by_module: Any) -> Any:
+        """A run_sandboxed fake: each module's Proc, or a clean one."""
+
+        def fake(cmd: list[str], **_k: Any) -> Any:
+            mod = cmd[-1]
+            if mod in by_module:
+                return by_module[mod]
+            return self.fake_proc(0, f"replaying {mod}\nchecked 1 declarations\n")
+
+        return mock.patch.object(audit_external, "run_sandboxed", side_effect=fake)
+
+    def says(self, mod: str, *lines: str, checked: int = 5) -> None:
+        body = "".join(f"{line}\n" for line in lines)
+        self.l4l_module(mod, f"replaying {mod}\n{body}checked {checked} declarations\n")
+
+
+class C10Tests(ManifestFirstMixin, C10Case):
+    check = staticmethod(lambda ctx: audit_external.check_c10(ctx))
 
     def test_passes_and_records_counts(self) -> None:
         result = self.run_c10()
@@ -7510,21 +7449,27 @@ class C10Tests(ManifestFirstMixin, AuditCase):
         with mock.patch.object(audit_external, "run", fake_run):
             return self.run_c10(scope=True, workers=3), limits
 
-    def test_every_module_gets_the_limit_of_the_checks_start(self) -> None:
-        figures = [64 << 30, 20 << 30, 12 << 30, 10 << 30]
-        with mock.patch.object(
-            audit_external, "_mem_available", side_effect=figures
-        ) as available:
+    def test_every_module_gets_eight_gib_whatever_is_available(self) -> None:
+        with mock.patch.object(audit_external, "_mem_available") as available:
             result, limits = self.scoped_limits()
         self.assertEqual(result.status, "pass", result.reason)
-        self.assertEqual(limits, [(64 << 30) - audit_external.STEP_RESERVE] * 3)
-        self.assertEqual(available.call_count, 1)
+        self.assertEqual(limits, [8 << 30] * 3)
+        self.assertEqual(available.call_count, 0)
 
-    def test_too_little_memory_at_the_start_runs_no_module(self) -> None:
-        with mock.patch.object(audit_external, "_mem_available", return_value=8 << 30):
-            result, limits = self.scoped_limits()
-        self.assertEqual((result.status, limits), ("error", []), result.reason)
-        self.assertRegex(result.reason, "^ran out of resources: 8192 MiB available")
+    def test_without_scopes_eight_gib_available_passes_and_sets_no_limit(
+        self,
+    ) -> None:
+        with (
+            mock.patch.object(audit_external, "_mem_available", return_value=8 << 30),
+            mock.patch.object(
+                audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
+            ) as spy,
+        ):
+            result = self.run_c10()
+        self.assertEqual(result.status, "pass", result.reason)
+        self.assertEqual(
+            [c.kwargs["sandbox"].memory_max for c in spy.call_args_list], [None] * 3
+        )
 
     def test_import_only_module_passes_with_zero_declarations(self) -> None:
         self.closure["Beal.C"] = audit_external.Header((), False)
@@ -7566,12 +7511,13 @@ class C10Tests(ManifestFirstMixin, AuditCase):
         self.assertEqual(result.status, "fail")
         self.assertIn("Evil.X", result.reason)
 
-    def test_prefix_selection_replays_more_than_once(self) -> None:
+    def test_a_second_replaying_line_fails_the_module(self) -> None:
         self.l4l_module(
             "Beal.A", "replaying Beal.A\nreplaying Beal.B\nchecked 5 declarations\n"
         )
         result = self.run_c10()
-        self.assertEqual(result.status, "pass")
+        self.assertEqual(result.status, "fail")
+        self.assertIn("Beal.A", result.reason)
         self.assertEqual(result.counts["replays"], 4)
 
     def test_replaying_lines_with_extra_text_are_ignored(self) -> None:
@@ -7625,17 +7571,6 @@ class C10Tests(ManifestFirstMixin, AuditCase):
         self.l4l_module("Beal.B", "", rc=126)
         self.l4l_module("Beal.C", "replaying Beal.C\nchecked 0 declarations\n")
         self.assertEqual(self.run_c10().status, "fail")
-
-    def per_module(self, **by_module: Any) -> Any:
-        """A run_sandboxed fake: each module's Proc, or a clean one."""
-
-        def fake(cmd: list[str], **_k: Any) -> Any:
-            mod = cmd[-1]
-            if mod in by_module:
-                return by_module[mod]
-            return self.fake_proc(0, f"replaying {mod}\nchecked 1 declarations\n")
-
-        return mock.patch.object(audit_external, "run_sandboxed", side_effect=fake)
 
     def test_a_killed_invocation_keeps_its_evidence_and_peak(self) -> None:
         killed = self.fake_proc(137, "", peak_rss_kb=900, signal=9)
@@ -7821,6 +7756,248 @@ def solution_export(
         last.append(total)
     extra = [json.dumps({"axiom": {"name": index}}) for index in last[1:]]
     return ndjson(names, extra, value=value)
+
+
+SKIP = "dupskip: skipped identical duplicate "
+PROOF = "dupproof: checked second proof of "
+
+
+class C10ListTests(C10Case):
+    """R12, R14: the duplicate lines and the empty modules against audit.json."""
+
+    def expect(self, **lists: tuple[str, ...]) -> None:
+        self.cfg = dataclasses.replace(self.cfg, **lists)
+
+    def lists(self, result: Any, key: str) -> tuple[Any, Any, Any]:
+        entry = result.c10[key]
+        return entry["observed"], entry["missing"], entry["extra"]
+
+    def test_a_listed_dupproof_passes_under_its_module(self) -> None:
+        self.expect(expected_dupproofs=("Beal.B: x.«a b»",))
+        self.says("Beal.B", PROOF + "x.«a b»")
+        result = self.run_c10()
+        self.assertEqual(result.status, "pass", result.reason)
+        self.assertEqual(self.lists(result, "dupproofs"), (["Beal.B: x.«a b»"], [], []))
+
+    def test_an_unlisted_dupproof_fails(self) -> None:
+        self.says("Beal.B", PROOF + "x")
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("dupproofs", result.reason)
+        self.assertEqual(
+            self.lists(result, "dupproofs"), (["Beal.B: x"], [], ["Beal.B: x"])
+        )
+
+    def test_a_listed_dupproof_from_another_module_fails(self) -> None:
+        self.expect(expected_dupproofs=("Beal.A: x",))
+        self.says("Beal.B", PROOF + "x")
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            self.lists(result, "dupproofs"),
+            (["Beal.B: x"], ["Beal.A: x"], ["Beal.B: x"]),
+        )
+
+    def test_a_missing_dupproof_of_a_completed_module_fails(self) -> None:
+        self.expect(expected_dupproofs=("Beal.B: x",))
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(self.lists(result, "dupproofs"), ([], ["Beal.B: x"], []))
+
+    def test_a_missing_dupproof_of_a_killed_module_is_no_fail(self) -> None:
+        self.expect(expected_dupproofs=("Beal.B: x",))
+        killed = self.fake_proc(137, "", oom_killed=True)
+        with self.per_module(**{"Beal.B": killed}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("ran out of resources", result.reason)
+        self.assertEqual(self.lists(result, "dupproofs"), ([], ["Beal.B: x"], []))
+        self.assertEqual(result.c10["not_passed"], ["Beal.B"])
+
+    def test_an_extra_line_of_a_killed_module_fails(self) -> None:
+        killed = self.fake_proc(137, f"{PROOF}x\n", oom_killed=True)
+        with self.per_module(**{"Beal.B": killed}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertEqual(result.c10["dupproofs"]["extra"], ["Beal.B: x"])
+
+    def test_a_line_a_kill_cut_short_is_not_read(self) -> None:
+        killed = self.fake_proc(137, f"{PROOF}x\n{SKIP}ha", oom_killed=True)
+        self.expect(expected_dupproofs=("Beal.B: x",))
+        with self.per_module(**{"Beal.B": killed}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertEqual(result.c10["dupskips"]["observed"], [])
+
+    def test_a_missing_dupskip_fails_only_when_every_module_completed(self) -> None:
+        self.expect(expected_dupskips=("y",))
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(self.lists(result, "dupskips"), ([], ["y"], []))
+        with self.per_module(**{"Beal.B": self.fake_proc(137, "", oom_killed=True)}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertEqual(self.lists(result, "dupskips"), ([], ["y"], []))
+
+    def test_a_malformed_dupproof_line_fails(self) -> None:
+        for bad in ("dupproof: checked second proof of ", "dupproof: something else"):
+            with self.subTest(line=bad):
+                self.says("Beal.B", bad)
+                result = self.run_c10()
+                self.assertEqual(result.status, "fail")
+                self.assertIn("malformed dupproof line", result.reason)
+
+    def test_zero_declarations_with_either_duplicate_line_passes(self) -> None:
+        for field, line, entry in (
+            ("expected_dupskips", SKIP + "x", "x"),
+            ("expected_dupproofs", PROOF + "x", "Beal.C: x"),
+        ):
+            with self.subTest(field=field):
+                self.expect(expected_dupskips=(), expected_dupproofs=())
+                self.expect(**{field: (entry,)})
+                self.says("Beal.C", line, checked=0)
+                result = self.run_c10()
+                self.assertEqual(result.status, "pass", result.reason)
+                self.assertEqual(self.lists(result, "empty_modules"), ([], [], []))
+
+    def test_an_unlisted_empty_module_fails(self) -> None:
+        self.says("Beal.C", checked=0)
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(
+            self.lists(result, "empty_modules"), (["Beal.C"], [], ["Beal.C"])
+        )
+        self.assertEqual(result.c10["not_passed"], ["Beal.C"])
+
+    def test_a_listed_empty_module_is_not_yet_checked_so_an_error(self) -> None:
+        self.expect(expected_empty_modules=("Beal.C",))
+        for has_commands in (True, False):
+            with self.subTest(has_commands=has_commands):
+                self.closure["Beal.C"] = audit_external.Header((), has_commands)
+                self.says("Beal.C", checked=0)
+                result = self.run_c10()
+                self.assertEqual(result.status, "error", result.reason)
+                self.assertIn("was not checked", result.reason)
+                self.assertEqual(
+                    self.lists(result, "empty_modules"), (["Beal.C"], [], [])
+                )
+                self.assertEqual(result.c10["not_passed"], ["Beal.C"])
+
+    def test_a_listed_module_that_is_not_empty_fails(self) -> None:
+        self.expect(expected_empty_modules=("Beal.C",))
+        for name, lines, checked in (
+            ("declares", (), 5),
+            ("duplicate", (SKIP + "x",), 0),
+        ):
+            with self.subTest(name=name):
+                self.says("Beal.C", *lines, checked=checked)
+                result = self.run_c10()
+                self.assertEqual(result.status, "fail", result.reason)
+                self.assertEqual(result.c10["empty_modules"]["missing"], ["Beal.C"])
+
+    def test_a_listed_module_outside_the_closure_fails(self) -> None:
+        self.expect(expected_empty_modules=("Beal.Z",))
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn("Beal.Z", result.reason)
+
+    def test_the_log_has_one_line_per_entry(self) -> None:
+        self.expect(expected_dupproofs=("Beal.A: gone",))
+        self.says("Beal.B", SKIP + "x")
+        result = self.run_c10()
+        lines = (self.run_dir / result.log).read_text().splitlines()
+        for line in (
+            "dupskips observed: x",
+            "dupskips extra: x",
+            "dupproofs missing: Beal.A: gone",
+        ):
+            self.assertIn(line, lines)
+
+
+class C10RecordTests(C10Case):
+    """R15: the c10 record, whatever C10's status."""
+
+    EMPTY: ClassVar = {"observed": [], "missing": [], "extra": []}
+
+    def test_a_pass_records_the_largest_and_the_longest_run(self) -> None:
+        def fake(cmd: list[str], **_k: Any) -> Any:
+            mod = cmd[-1]
+            if mod == "Beal.C":
+                time.sleep(0.3)
+            out = f"replaying {mod}\nchecked 1 declarations\n"
+            return self.fake_proc(0, out, peak_rss_kb=900 if mod == "Beal.B" else 10)
+
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=fake):
+            result = self.run_c10()
+        record = dict(result.c10)
+        self.assertGreaterEqual(record.pop("longest_seconds"), 0.3)
+        self.assertEqual(
+            record,
+            {
+                "limit_gib": 8,
+                "peak_rss_kb": 900,
+                "peak_module": "Beal.B",
+                "longest_module": "Beal.C",
+                "not_passed": [],
+                "dupskips": self.EMPTY,
+                "dupproofs": self.EMPTY,
+                "empty_modules": self.EMPTY,
+            },
+        )
+
+    def test_a_fail_beside_a_kill_is_a_fail_and_names_both(self) -> None:
+        refused = self.fake_proc(1, "replaying Beal.A\n")
+        killed = self.fake_proc(137, "", peak_rss_kb=900, oom_killed=True)
+        with self.per_module(**{"Beal.A": refused, "Beal.B": killed}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(result.c10["not_passed"], ["Beal.A", "Beal.B"])
+        self.assertEqual(result.c10["peak_module"], "Beal.B")
+
+    def test_a_run_that_never_started_is_not_passed(self) -> None:
+        with mock.patch.object(
+            audit_external, "run_sandboxed", side_effect=OSError("no bwrap")
+        ):
+            result = self.run_c10()
+        self.assertEqual(result.status, "error")
+        self.assertEqual(result.c10["not_passed"], list(C5_MODULES))
+        self.assertEqual(
+            (result.c10["peak_rss_kb"], result.c10["longest_seconds"]), (None, None)
+        )
+
+    def test_a_refused_build_passes_no_module(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=("x",))
+        self.spoil_build()
+        result = self.run_c10()
+        self.assertEqual(result.status, "fail")
+        self.assertEqual(result.c10["not_passed"], list(C5_MODULES))
+        self.assertEqual(result.c10["dupskips"]["missing"], ["x"])
+
+    def test_another_check_has_no_record(self) -> None:
+        self.assertIsNone(audit_external.check_c9(self.ctx()).c10)
+
+
+@unittest.skipUnless(
+    scope_works(),
+    "systemd-run --user --scope: no working user scope on this machine",
+)
+class RealC10LimitTests(C10Case):
+    """R10: a module that needs more than its scope's MemoryMax reaches no judgment."""
+
+    def test_a_module_over_the_limit_is_an_error(self) -> None:
+        guard_hang(self, 60)
+        hog = "b = bytearray(b'x') * (200 << 20)"
+        write_exec(
+            self.bin / "lake",
+            "#!/bin/sh\n"
+            f'if [ "$6" = Beal.B ]; then exec {sys.executable} -c "{hog}"; fi\n'
+            'printf "replaying %s\\nchecked 1 declarations\\n" "$6"\n',
+        )
+        with mock.patch.object(audit_external, "WORKER_MEMORY", 64 << 20):
+            result = self.run_c10(scope=True, workers=1)
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("ran out of resources", result.reason)
+        self.assertEqual(result.c10["not_passed"], ["Beal.B"])
 
 
 class CmpCase(AuditCase):
@@ -9297,6 +9474,7 @@ class ResultsFileTests(RunnerCase):
                 "reason",
                 "kernels",
                 "sources",
+                "c10",
             },
         )
 

@@ -1376,6 +1376,7 @@ class CheckResult:
     reason: str
     kernels: list[Any] | None = None
     sources: list[dict[str, str]] | None = None
+    c10: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -3048,6 +3049,7 @@ class Evidence:
     peak_rss_kb: int | None = None
     parts: list[str] = field(default_factory=list)
     kernels: list[Any] = field(default_factory=list)
+    c10: dict[str, Any] | None = None
 
     def add(self, label: str, proc: Proc) -> None:
         if proc.peak_rss_kb is not None:
@@ -3453,6 +3455,7 @@ def _run_check(
     result.log = log
     result.peak_rss_kb = evidence.peak_rss_kb
     result.kernels = evidence.kernels or None
+    result.c10 = evidence.c10
     return result
 
 
@@ -4031,6 +4034,8 @@ REPLAYING = re.compile(r"replaying (\S+)")
 CHECKED = re.compile(r"checked ([0-9]+) declarations")
 DUPSKIP = re.compile(r"dupskip: skipped identical duplicate (.+)")
 DUPSKIP_PREFIX = "dupskip:"
+DUPPROOF = re.compile(r"dupproof: checked second proof of (.+)")
+DUPPROOF_PREFIX = "dupproof:"
 
 
 def _read_only_step(label: str, timeout: float) -> Step:
@@ -4227,6 +4232,7 @@ class Invocation(NamedTuple):
     module: str
     proc: Proc | None
     unrun: str
+    seconds: float = 0.0
 
 
 def _module_limit(ctx: Ctx, module: str) -> float:
@@ -4239,6 +4245,7 @@ def _c10_run(
     ctx: Ctx, inside: PurePosixPath, sandbox: Sandbox, index: int, module: str
 ) -> Invocation:
     cmd = ["lake", "-f", LAKEFILE, "env", str(inside), "-v", module]
+    started = time.monotonic()
     try:
         proc = run_sandboxed(
             cmd,
@@ -4252,92 +4259,219 @@ def _c10_run(
     why = _not_run_reason(proc) or checker_limit(proc)
     if why is None and proc.rc == 0 and proc.truncated_bytes:
         why = "output truncated, the last line cannot be judged"
-    return Invocation(module, proc, f"{module}: {why}" if why else "")
+    unrun = f"{module}: {why}" if why else ""
+    return Invocation(module, proc, unrun, time.monotonic() - started)
 
 
 class Judged(NamedTuple):
-    """The rule violations of one finished invocation and what it printed."""
+    """What one module's run says: a rule it violated, why it reached no judgment, and the
+    lines it printed. A module passed when both `problem` and `unjudged` are empty."""
 
-    problems: list[str]
-    replays: list[str]
-    skips: set[str]
+    problem: str = ""
+    unjudged: str = ""
+    replays: tuple[str, ...] = ()
+    skips: frozenset[str] = frozenset()
+    proofs: frozenset[str] = frozenset()  # `<module>: <name>`
+    empty: bool = False  # a module for `expected_empty_modules`
+
+
+def _printed(module: str, out: str) -> Judged:
+    """The `replaying` and duplicate lines of one run's stdout."""
+    lines = out.splitlines()
+    return Judged(
+        replays=tuple(m[1] for m in map(REPLAYING.fullmatch, lines) if m),
+        skips=frozenset(m[1] for m in map(DUPSKIP.fullmatch, lines) if m),
+        proofs=frozenset(
+            f"{module}: {m[1]}" for m in map(DUPPROOF.fullmatch, lines) if m
+        ),
+    )
+
+
+def _declared(out: str) -> int | None:
+    """`n` of a last line `checked <n> declarations`; only that line counts."""
+    last = [line for line in out.splitlines() if line.strip()][-1:]
+    found = CHECKED.fullmatch(last[0]) if last else None
+    return int(found[1]) if found else None
+
+
+def _malformed(line: str) -> bool:
+    """Whether `line` begins like a duplicate line and does not have its form."""
+    return any(
+        line.startswith(prefix) and not form.fullmatch(line)
+        for prefix, form in ((DUPSKIP_PREFIX, DUPSKIP), (DUPPROOF_PREFIX, DUPPROOF))
+    )
+
+
+def _run_problem(module: str, proc: Proc, replays: tuple[str, ...]) -> str:
+    """The rule a finished run violated, else "": exit 0, a last `checked` line, no
+    malformed duplicate line, and one `replaying` line, which names the module."""
+    if proc.rc != 0:
+        return f"{module}: exit {proc.rc}"
+    if _declared(proc.out) is None:
+        return f"{module}: last line is not `checked <n> declarations`"
+    stray = [x for x in proc.out.splitlines() if _malformed(x)]
+    if stray:
+        kind = stray[0].partition(":")[0]
+        return f"{module}: malformed {kind} line {stray[0][:80]!r}"
+    if replays != (module,):
+        return f"{module}: replaying lines name {list(replays[:3])}, not only itself"
+    return ""
 
 
 def _judge_invocation(ctx: Ctx, module: str, proc: Proc) -> Judged:
-    """Exit 0 and a last line `checked <n> declarations`; only that line counts."""
-    if proc.rc != 0:
-        return Judged([f"{module}: exit {proc.rc}"], [], set())
-    lines = proc.out.splitlines()
-    last = [line for line in lines if line.strip()][-1:]
-    checked = CHECKED.fullmatch(last[0]) if last else None
-    if checked is None:
-        return Judged(
-            [f"{module}: last line is not `checked <n> declarations`"], [], set()
-        )
+    """Judge a run that reached the checker's own exit. `checked 0 declarations` needs a
+    duplicate line, a module without commands, or `expected_empty_modules`."""
+    judged = _printed(module, proc.out)
+    problem = _run_problem(module, proc, judged.replays)
+    if problem or _declared(proc.out) != 0 or judged.skips or judged.proofs:
+        return judged._replace(problem=problem)
+    if module in ctx.cfg.expected_empty_modules:
+        violation, unjudged = _c10_listed_empty(module)
+        return judged._replace(problem=violation, unjudged=unjudged, empty=True)
     header = ctx.closure.get(module)
-    if int(checked[1]) == 0 and (header is None or header.has_commands):
-        return Judged([f"{module}: checked 0 declarations but has commands"], [], set())
-    replays = [m[1] for m in map(REPLAYING.fullmatch, lines) if m]
-    skips = {m[1] for m in map(DUPSKIP.fullmatch, lines) if m}
-    stray = [
-        x for x in lines if x.startswith(DUPSKIP_PREFIX) and not DUPSKIP.fullmatch(x)
+    if header is None or header.has_commands:
+        problem = f"{module}: checked 0 declarations but has commands"
+        return judged._replace(problem=problem, empty=True)
+    return judged
+
+
+def _c10_listed_empty(module: str) -> tuple[str, str]:
+    """A listed module that checked nothing: its rule violation, and why it has no
+    judgment. Whether its compiled files hold a constant is not checked yet."""
+    why = "checked 0 declarations; whether it holds no constant was not checked"
+    return "", f"{module}: {why}"
+
+
+def _judge_run(ctx: Ctx, run_: Invocation) -> Judged:
+    """Judge one run. A stopped run is not held to the rules; its complete lines still
+    count as observed, so the line a kill cut short is dropped."""
+    if not run_.unrun and run_.proc is not None:
+        return _judge_invocation(ctx, run_.module, run_.proc)
+    out = run_.proc.out if run_.proc is not None else ""
+    complete = out[: out.rfind("\n") + 1]
+    return _printed(run_.module, complete)._replace(unjudged=run_.unrun)
+
+
+C10_LISTS = ("dupskips", "dupproofs", "empty_modules")
+
+
+def _list_record(observed: set[str], expected: tuple[str, ...]) -> dict[str, list[str]]:
+    return {
+        "observed": sorted(observed),
+        "missing": sorted(set(expected) - observed),
+        "extra": sorted(observed - set(expected)),
+    }
+
+
+def _c10_record(
+    ctx: Ctx, runs: list[Invocation], judged: list[Judged]
+) -> dict[str, Any]:
+    """R15's record. With no runs, no module passed and every listed entry is missing."""
+    pairs = list(zip(runs, judged, strict=True))
+    passed = {r.module for r, j in pairs if not (j.problem or j.unjudged)}
+    ran = [(r, r.proc) for r in runs if r.proc is not None]
+    peaks = [(p.peak_rss_kb, r.module) for r, p in ran if p.peak_rss_kb is not None]
+    peak = max(peaks, default=(None, None))
+    longest = max(((r.seconds, r.module) for r, _ in ran), default=(None, None))
+    empties = {r.module for r, j in pairs if j.empty}
+    return {
+        "limit_gib": WORKER_MEMORY >> 30,
+        "peak_rss_kb": peak[0],
+        "peak_module": peak[1],
+        "longest_seconds": longest[0],
+        "longest_module": longest[1],
+        "not_passed": sorted(set(ctx.closure) - passed),
+        "dupskips": _list_record(
+            {x for j in judged for x in j.skips}, ctx.cfg.expected_dupskips
+        ),
+        "dupproofs": _list_record(
+            {x for j in judged for x in j.proofs}, ctx.cfg.expected_dupproofs
+        ),
+        "empty_modules": _list_record(empties, ctx.cfg.expected_empty_modules),
+    }
+
+
+def _c10_report(
+    ctx: Ctx, runs: list[Invocation], judged: list[Judged], evidence: Evidence
+) -> dict[str, Any]:
+    """Keep the record for the result and write its lists to the log."""
+    record = evidence.c10 = _c10_record(ctx, runs, judged)
+    lines = [
+        f"{key} {kind}: {entry}"
+        for key in C10_LISTS
+        for kind, entries in record[key].items()
+        for entry in entries
     ]
-    if stray:
-        return Judged(
-            [f"{module}: malformed dupskip line {stray[0][:80]!r}"], [], set()
-        )
-    return Judged([], replays, skips)
+    if lines:
+        evidence.parts.append("\n".join(lines) + "\n")
+    return record
 
 
-def _set_gaps(ctx: Ctx, replayed: set[str], skips: set[str]) -> list[str]:
-    """The replay set must equal the closure; the dupskip set `expected_dupskips`."""
-    gaps = []
-    closure = set(ctx.closure)
-    if replayed != closure:
-        short, extra = sorted(closure - replayed), sorted(replayed - closure)
-        gaps.append(
-            f"replay set differs from the closure: missing {short[:3]}, extra {extra[:3]}"
-        )
-    if skips != set(ctx.cfg.expected_dupskips):
-        gaps.append("the dupskip set differs from expected_dupskips")
-    return gaps
+def _missing_fails(
+    closure: set[str], key: str, entry: str, completed: set[str]
+) -> bool:
+    """R12, R14: a missing entry fails when the module it names completed. A dupskip
+    names none, so every module must have; a listed empty module must be in the closure."""
+    if key == "dupskips":
+        return completed >= closure
+    module = entry.partition(": ")[0]
+    if key == "empty_modules" and module not in closure:
+        return True
+    return module in completed
+
+
+def _list_problems(
+    closure: set[str], record: dict[str, Any], completed: set[str]
+) -> list[str]:
+    problems = []
+    for key in C10_LISTS:
+        extra = record[key]["extra"]
+        missing = [
+            entry
+            for entry in record[key]["missing"]
+            if _missing_fails(closure, key, entry, completed)
+        ]
+        if extra or missing:
+            problems.append(f"expected_{key}: extra {extra[:3]}, missing {missing[:3]}")
+    return problems
 
 
 def _c10_judge(
     ctx: Ctx, runs: list[Invocation], counts: dict[str, int], evidence: Evidence
 ) -> str:
-    """Rule violations fail; an invocation that never ran is an error, unless one failed."""
-    problems: list[str] = []
-    replays: list[str] = []
-    skips: set[str] = set()
+    """Rule violations fail; a module without a judgment is an error, unless one failed."""
     for run_ in runs:
         if run_.proc is not None:
             evidence.add(run_.module, run_.proc)
-        if run_.proc is None or run_.unrun:
-            continue
-        judged = _judge_invocation(ctx, run_.module, run_.proc)
-        problems += judged.problems
-        replays += judged.replays
-        skips |= judged.skips
-    unrun = [r.unrun for r in runs if r.unrun]
-    counts.update(modules=len(runs), replays=len(replays), dupskips=len(skips))
-    if not unrun:
-        problems += _set_gaps(ctx, set(replays), skips)
+    judged = [_judge_run(ctx, run_) for run_ in runs]
+    record = _c10_report(ctx, runs, judged, evidence)
+    skips = record["dupskips"]["observed"]
+    counts.update(
+        modules=len(runs),
+        replays=sum(
+            len(j.replays) for r, j in zip(runs, judged, strict=True) if not r.unrun
+        ),
+        dupskips=len(skips),
+    )
+    completed = {r.module for r in runs if not r.unrun}
+    problems = [j.problem for j in judged if j.problem]
+    problems += _list_problems(set(ctx.closure), record, completed)
     if problems:
         raise SetupError("; ".join(problems[:5]))
-    if unrun:
-        raise ToolError("; ".join(unrun[:5]))
-    digest = hashlib.sha256("\n".join(sorted(skips)).encode("utf-8")).hexdigest()
+    unjudged = [j.unjudged for j in judged if j.unjudged]
+    if unjudged:
+        raise ToolError("; ".join(unjudged[:5]))
+    digest = hashlib.sha256("\n".join(skips).encode("utf-8")).hexdigest()
     return f"dupskip_sha256 {digest}"
 
 
 def _c10_sandbox(ctx: Ctx) -> Sandbox:
-    """One sandbox, and one memory limit, for every module of a run: a module that
-    started beside a big one would keep a limit too small for it after that one ended."""
+    """One sandbox for every module of a run; with scopes, each module's is held to
+    `WORKER_MEMORY`, whatever the machine has available."""
     sandbox = _tree_sandbox(ctx, "sol", ())
     if not sandbox.scope:
         return sandbox
-    return dataclasses.replace(sandbox, memory_max=_step_limit())
+    return dataclasses.replace(sandbox, memory_max=WORKER_MEMORY)
 
 
 def _c10_runs(
@@ -4362,6 +4496,14 @@ def _c10_runs(
 
 
 def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    try:
+        return _c10_replay(ctx, counts, evidence)
+    finally:
+        if evidence.c10 is None:  # it stopped before any run was judged
+            _c10_report(ctx, [], [], evidence)
+
+
+def _c10_replay(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     _manifest_gate(ctx)
     modules = sorted(ctx.closure)
     if not modules:

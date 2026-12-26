@@ -811,11 +811,12 @@ class ReviewedInputTests(unittest.TestCase):
         tools = audit_external.load_tools(TOOLS_JSON, "leanprover/lean4:v4.34.1")
         l4l = tools.lean4lean
         self.assertEqual(l4l.commit, "0048ed71e784ecb5344de3c056cc415e8564f016")
-        # Beal's recorded input blob: the v4.34.1 patch must never change.
+        # A recorded run is judged by the patch of the commit that recorded it, so the
+        # patch may change; the literal pin makes each change a visible test edit.
         self.assertEqual(l4l.patch, "audits/patches/lean4lean-dupskip.patch")
         self.assertEqual(
             l4l.patch_sha256,
-            "c044280d95b9e108ed9c96113a4c99268954b5ed80b9036c1bd765740ab4a474",
+            "200699c5d1634b4b3c3f2cedf061f64e8185ed8a5ef7588351e1f8d1fb99ad3c",
         )
         patch = REPO_ROOT / l4l.patch
         self.assertEqual(
@@ -825,7 +826,11 @@ class ReviewedInputTests(unittest.TestCase):
         self.assertNotIn("lean-toolchain", text)
         touched = [ln for ln in text.splitlines() if ln.startswith("diff --git")]
         self.assertEqual(
-            touched, ["diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean"]
+            touched,
+            [
+                "diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean",
+                "diff --git a/Main.lean b/Main.lean",
+            ],
         )
 
     def test_v4_36_0_pin_patch_primes_root_cache(self) -> None:
@@ -837,7 +842,7 @@ class ReviewedInputTests(unittest.TestCase):
         # visible test edit (the sha check below alone follows a re-hash).
         self.assertEqual(
             l4l.patch_sha256,
-            "9f9826da439f4dd7a06771ac3d37f8aa5950973c2f0747d6f630383c93bfba15",
+            "8cc23356c22e42b8b46bb4841ac66b01b7dade86170963acc7aa8e2465adc647",
         )
         patch = REPO_ROOT / l4l.patch
         self.assertEqual(

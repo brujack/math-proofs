@@ -918,7 +918,9 @@ class ProbeError(Exception):
 
 
 class MeasurementError(ProbeError):
-    """The host cgroup measurement (R19) could not be taken."""
+    """A step's memory could not be bounded or measured: the host cgroup measurement
+    (R19) could not be taken, too little memory is available to start a step, or
+    /proc/meminfo cannot be read."""
 
 
 @dataclass(frozen=True)
@@ -1203,6 +1205,12 @@ def _step_limit() -> int:
     return step_memory_max(available)
 
 
+def _signal_from_status(proc: Proc) -> None:
+    """A status of 128 + n is how a shell between us and a step reports signal n."""
+    if proc.signal is None and proc.rc in SIGNAL_EXIT_RANGE:
+        proc.signal = proc.rc - 128
+
+
 def run_measured(
     argv: list[str],
     *,
@@ -1270,6 +1278,7 @@ def run_measured(
         raise MeasurementError(
             f"systemd-run scope failed: {proc.err.strip()[:300]}"
         ) from exc
+    _signal_from_status(proc)  # the scope's own shell reports it as a status
     return proc
 
 
@@ -1308,8 +1317,8 @@ def run_sandboxed(
     proc.started = proc.out.startswith(ready)
     if proc.started:
         proc.out = proc.out[len(ready) :]
-        if proc.signal is None and proc.rc in SIGNAL_EXIT_RANGE:
-            proc.signal = proc.rc - 128
+        if not launch.scope:  # a scoped step is mapped by `run_measured`
+            _signal_from_status(proc)
     return proc
 
 
@@ -1407,6 +1416,8 @@ class _S0Run:
             return
         cmd = ["python3", "-c", SCOPE_ALLOCATION]
         proc = run_measured(cmd, label="S0", timeout=self.ctx.probe_timeout)
+        if proc.peak_rss_kb is not None:
+            self.rss.append(proc.peak_rss_kb)
         why = _not_run_reason(proc)
         if why is not None:
             raise ProbeError(f"the scope's allocation: {why}")
@@ -2060,7 +2071,7 @@ def _build_in_sandbox(ctx: Ctx, tool_dir: Path, name: str) -> None:
         label=f"build{name}",
     )
     tail = proc.err.strip()[-300:]
-    why = _not_run_reason(proc)
+    why = _not_run_reason(proc) or lake_crash(proc)
     if why is not None:
         # a setup step records no peak of its own, so the reason carries it
         if proc.peak_rss_kb is not None:
@@ -3037,6 +3048,24 @@ def _not_run_reason(proc: Proc) -> str | None:
     return None
 
 
+# Lake exits 1 when a Lean it ran crashed, and prints the status on stdout.
+LAKE_CRASH = re.compile(r"error: Lean exited with code ([0-9]{1,10})")
+
+
+def lake_crash(proc: Proc) -> str | None:
+    """Why a failed `lake build` reached no judgment (R2): a Lean it ran crashed.
+
+    Audited code can kill its own process and so turn its `fail` into `error`; neither
+    is a pass."""
+    if proc.rc == 0:
+        return None
+    for line in proc.out.splitlines():
+        found = LAKE_CRASH.fullmatch(line)
+        if found is not None and int(found[1]) > 128:
+            return f"Lean crashed (exit code {found[1]})"
+    return None
+
+
 # ---- source-toolchain attestation (R10, R11, R16) ----
 
 # The comparator's source toolchain is fixed; the audited one is the config's.
@@ -3346,6 +3375,14 @@ def _require_exit_zero(proc: Proc, what: str) -> None:
         raise SetupError(f"{what}: exited {proc.rc}: {proc.err.strip()[-300:]}")
 
 
+def _require_build_zero(proc: Proc, what: str) -> None:
+    """`_require_exit_zero` for a step that runs `lake build`: a crash is no verdict."""
+    why = lake_crash(proc)
+    if why is not None:
+        raise ToolError(f"{what}: {why}: {proc.err.strip()[-300:]}")
+    _require_exit_zero(proc, what)
+
+
 def _reason_of(check: tuple[str, str], exc: Exception) -> str:
     """The exception's message; an empty one is named (R18), since `_finish` maps "" to pass."""
     return str(exc) or f"{check[0]}: {type(exc).__name__} without a message"
@@ -3434,7 +3471,7 @@ def _c3_build(ctx: Ctx, evidence: Evidence, counts: dict[str, int]) -> None:
     )
     if proc.truncated_bytes:
         raise ToolError("c3build: build output truncated, warnings cannot be judged")
-    _require_exit_zero(proc, "challenge build")
+    _require_build_zero(proc, "challenge build")
     advisory: dict[str, int] | None = (
         {} if _module_system_toolchain(_toolchain(ctx.cfg)) else None
     )
@@ -3854,7 +3891,7 @@ def _c5_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     step = Step("c5build", C5_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
     cmd = ["lake", "-f", LAKEFILE, "build", "--wfail", SOLUTION_LIB]
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
-    _require_exit_zero(proc, "solution build")
+    _require_build_zero(proc, "solution build")
     hashes = _hash_build(ctx.run_dir / SOL_BUILD)
     built = _built_modules(list(hashes))
     counts["modules"], counts["files"] = len(built), len(hashes)
@@ -4888,7 +4925,7 @@ def _require_comparator_zero(cmp: Comparator, proc: Proc) -> None:
             f"{cmp.name}: lake comparator: exited {proc.rc}: {line}; lake comparator "
             "runs this kernel silently, so a limit of its own would look the same"
         )
-    _require_exit_zero(proc, f"{cmp.name}: lake comparator")
+    _require_build_zero(proc, f"{cmp.name}: lake comparator")
 
 
 def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:

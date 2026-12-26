@@ -2041,6 +2041,25 @@ class RunMeasuredTests(FakeToolCase):
             )
         return proc, seen
 
+    def exited(self, rc: int) -> Any:
+        """A scoped step whose command ended with status `rc`."""
+
+        def fake_run(argv: list[str], **_kw: Any) -> Any:
+            out = argv[argv.index(audit_external.SCOPE_WRAPPER) + 2]
+            Path(out).write_text("peak=4096\noom=0\n", encoding="utf-8")
+            return audit_external.Proc(rc, "", "", None, False, None)
+
+        with mock.patch.object(audit_external, "run", fake_run):
+            return audit_external.run_measured(["x"], label="S0", timeout=5)
+
+    def test_a_scoped_status_above_128_is_a_signal(self) -> None:
+        for rc, number in ((129, 1), (137, 9), (139, 11), (192, 64)):
+            with self.subTest(rc):
+                self.assertEqual(self.exited(rc).signal, number)
+        for rc in (0, 1, 128, 193):
+            with self.subTest(rc):
+                self.assertIsNone(self.exited(rc).signal)
+
     def test_scope_command_line(self) -> None:
         proc, argv = self.captured("peak=4096000\noom=0\n")
         self.assertEqual(
@@ -2622,6 +2641,22 @@ class S0Tests(FakeToolCase):
                 self.assertRaisesRegex(audit_external.ProbeError, reason),
             ):
                 probes.scope_mechanism()
+
+    def test_a_scope_allocation_that_segfaults_is_no_positive_control(self) -> None:
+        probes = audit_external._S0Run(self.context(sandbox=self.sandbox(scope=True)))
+
+        def fake_run(argv: list[str], **_kw: Any) -> Any:
+            out = argv[argv.index(audit_external.SCOPE_WRAPPER) + 2]
+            Path(out).write_text("peak=8388608\noom=0\n", encoding="utf-8")
+            return audit_external.Proc(139, "", "", None, False, None)
+
+        with (
+            mock.patch.object(audit_external, "run", fake_run),
+            mock.patch.object(audit_external, "_mem_available", return_value=100 << 30),
+            self.assertRaisesRegex(audit_external.ProbeError, r"killed \(signal 11\)"),
+        ):
+            probes.scope_mechanism()
+        self.assertEqual(probes.rss, [8192])
 
     def test_scope_mechanism_is_skipped_without_scope(self) -> None:
         probes = audit_external._S0Run(self.ctx)
@@ -4011,6 +4046,19 @@ class BuildToolTests(WorkspaceCase):
         self.assertEqual(result.status, "error")
         self.assertIn(f"{self.EXPORT}: build killed (signal 9): ", result.reason)
         self.assertNotIn("GiB", result.reason)
+
+    def test_a_lean_crash_during_the_tool_build_is_an_error(self) -> None:
+        for code in (134, 137, 139):
+            with self.subTest(code):
+                out = f"trace: .> lean\nerror: Lean exited with code {code}\n"
+                ok, result, tdir = self.attempt_build(rc=1, out=out)
+                self.assertFalse(ok)
+                self.assertEqual(result.status, "error")
+                self.assertIn(
+                    f"{self.EXPORT}: build Lean crashed (exit code {code})",
+                    result.reason,
+                )
+                self.assertFalse((tdir / ".built").exists())
 
     def test_a_build_that_makes_no_binary_is_a_setup_error(self) -> None:
         tdir = self.prepare(self.EXPORT)
@@ -5763,6 +5811,16 @@ class C3Tests(ExportCase):
         os.environ["FAKE_BUILD_ERR"] += self.sorry_warnings("A")
         self.fails(r"A: 2 .*sorry")
 
+    def test_a_lean_crash_during_the_challenge_build_is_an_error(self) -> None:
+        crashed = audit_external.Proc(
+            1, "error: Lean exited with code 139\n", "", None, False, None
+        )
+        with (
+            mock.patch.object(audit_external, "_run_in_tree", return_value=crashed),
+            self.assertRaisesRegex(audit_external.ToolError, "exit code 139"),
+        ):
+            audit_external._c3_build(self.ctx(), audit_external.Evidence(), {})
+
     def test_build_failure_fails(self) -> None:
         os.environ["FAKE_BUILD_RC"] = "1"
         os.environ["FAKE_BUILD_ERR"] = "error: boom\n"
@@ -6475,6 +6533,37 @@ class C5Tests(SolCase):
         extra = f"mkfifo {BUILD}/lib/lean/Beal/pipe.trace\n"
         os.environ["FAKE_BUILD_SCRIPT"] = build_script(extra=extra)
         self.fails("not a regular file")
+
+    def crash(self, *lines: str) -> Any:
+        """C5 over a build that prints `lines` and exits 1."""
+        shown = " ".join(shlex.quote(line) for line in lines)
+        os.environ["FAKE_BUILD_SCRIPT"] = f"printf '%s\\n' {shown}"
+        os.environ["FAKE_BUILD_RC"] = "1"
+        return self.c5()
+
+    def test_a_lean_crash_during_the_build_is_an_error(self) -> None:
+        for code in (129, 134, 137, 139):
+            with self.subTest(code):
+                result = self.crash(f"error: Lean exited with code {code}")
+                self.assertEqual(result.status, "error", result.reason)
+                self.assertIn(f"Lean crashed (exit code {code})", result.reason)
+
+    def test_a_compile_error_beside_a_crash_is_an_error(self) -> None:
+        result = self.crash(
+            "error: A.lean:1:0: type mismatch", "error: Lean exited with code 137"
+        )
+        self.assertEqual(result.status, "error", result.reason)
+
+    def test_an_ordinary_exit_code_in_that_line_stays_a_fail(self) -> None:
+        for line in (
+            "error: Lean exited with code 1",
+            "error: Lean exited with code 128",
+            "info: error: Lean exited with code 137",
+            "error: Lean exited with code 137 said the file",
+        ):
+            with self.subTest(line):
+                result = self.crash(line)
+                self.assertEqual(result.status, "fail", result.reason)
 
     def test_build_failure_fails(self) -> None:
         os.environ["FAKE_BUILD_RC"] = "1"
@@ -12089,6 +12178,21 @@ class RootModuleProjectTests(WorkspaceCase):
 ROOT_SRC = "challenge/XChallenge.lean"
 
 
+class LeanCrashCallerTests(unittest.TestCase):
+    OUT = "error: Lean exited with code 137\n"
+
+    def test_the_comparator_builds_so_a_crash_there_is_no_verdict(self) -> None:
+        cmp = mock.Mock()
+        cmp.name = "beal"
+        proc = audit_external.Proc(1, self.OUT, "Child exited", None, False, None)
+        with self.assertRaisesRegex(audit_external.ToolError, "exit code 137"):
+            audit_external._require_comparator_zero(cmp, proc)
+
+    def test_a_run_that_exited_zero_is_not_judged_by_its_text(self) -> None:
+        proc = audit_external.Proc(0, self.OUT, "", None, False, None)
+        self.assertIsNone(audit_external.lake_crash(proc))
+
+
 class RootModuleC3Tests(ExportCase):
     """C3 on a root-module project: the build names `XChallenge`, whatever the source path."""
 
@@ -13302,6 +13406,47 @@ class LibraryOptionsTests(ConfigCase):
         cfg = self.load(library_config({"OAI.Gone": {"a": True}}))
         with self.assertRaisesRegex(audit_external.SetupError, "OAI.Gone"):
             audit_external._check_keys(mock.Mock(cfg=cfg, closure={}))
+
+    def test_real_lake_only_prints_the_status_of_a_killed_lean(self) -> None:
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("CI") == "true":
+                self.fail("lake is not installed")
+            self.skipTest("lake is not installed")
+        tree = self.dir / "crash"
+        tree.mkdir()
+        (tree / "lakefile.toml").write_text(
+            'name = "p"\ndefaultTargets = ["P"]\n[[lean_lib]]\nname = "P"\n',
+            encoding="utf-8",
+        )
+        toolchain = (REPO_ROOT / "lean-toolchain").read_text(encoding="utf-8")
+        (tree / "lean-toolchain").write_text(toolchain, encoding="utf-8")
+        # the Lean that elaborates this file kills itself
+        (tree / "P.lean").write_text(
+            "#eval show IO Unit from do\n"
+            "  let pid ← IO.Process.getPID\n"
+            "  discard <| IO.Process.output\n"
+            '    {cmd := "kill", args := #["-KILL", toString pid]}\n'
+            "  IO.sleep 5000\n",
+            encoding="utf-8",
+        )
+        done = subprocess.run(
+            [lake, "build"],
+            cwd=tree,
+            env={k: v for k, v in os.environ.items() if k not in GIT_VARS},
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=600,
+            check=False,
+        )
+        proc = audit_external.Proc(
+            done.returncode, done.stdout, done.stderr, None, False, None
+        )
+        self.assertEqual(proc.rc, 1, proc.out + proc.err)
+        self.assertEqual(
+            audit_external.lake_crash(proc), "Lean crashed (exit code 137)"
+        )
 
     def test_real_lake_gives_a_library_its_options_and_no_other(self) -> None:
         lake = shutil.which("lake")

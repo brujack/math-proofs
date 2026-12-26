@@ -5158,12 +5158,12 @@ def _report(ctx: Ctx, result: CheckResult) -> None:
 def _attempt(
     ctx: Ctx, label: str, step: Callable[[Ctx], object], *, always_error: bool = False
 ) -> bool:
-    """Run a setup step; a SetupError becomes a pseudo-check and ends the run."""
+    """Run a setup step; its failure becomes a pseudo-check and ends the run."""
     started = time.monotonic()
     try:
         step(ctx)
-    except (SetupError, OSError) as exc:
-        no_judgment = always_error or isinstance(exc, (ToolError, OSError))
+    except (SetupError, ProbeError, OSError) as exc:
+        no_judgment = always_error or isinstance(exc, (ToolError, ProbeError, OSError))
         result = CheckResult(
             id=label,
             name=label,

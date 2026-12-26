@@ -2131,15 +2131,18 @@ class RealScopeTests(unittest.TestCase):
         self.assertFalse(proc.oom_killed)
 
     def test_the_scope_has_the_limit_no_swap_and_no_group_kill(self) -> None:
-        # systemd may only warn about a property it does not know, so read them back
+        # systemd may only warn about a property it does not know, so read them back;
+        # memory.oom.group is 0 under OOMPolicy=stop too, so ask systemd for the policy
         script = (
             "cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); "
-            'cat "$cg/memory.max" "$cg/memory.swap.max" "$cg/memory.oom.group"'
+            'cat "$cg/memory.max" "$cg/memory.swap.max" "$cg/memory.oom.group"; '
+            # no ${...} here: systemd-run expands that itself
+            'systemctl --user show -p OOMPolicy --value "$(basename "$cg")"'
         )
         proc = audit_external.run_measured(
             ["sh", "-c", script], label="T3", timeout=60, memory_max=256 << 20
         )
-        self.assertEqual(proc.out.split(), [str(256 << 20), "0", "0"])
+        self.assertEqual(proc.out.split(), [str(256 << 20), "0", "0", "continue"])
 
 
 class RunSandboxedTests(FakeToolCase):
@@ -2227,10 +2230,12 @@ class RunSandboxedTests(FakeToolCase):
 
     def test_scope_failure_is_raised_not_swallowed(self) -> None:
         with (
+            mock.patch.object(audit_external, "_mem_available", return_value=9 << 30),
             mock.patch.dict(os.environ, {"PATH": str(self.bin)}),
-            self.assertRaises(audit_external.MeasurementError),
+            self.assertRaises(audit_external.MeasurementError) as cm,
         ):
             self.run_in(["true"], scope=True)
+        self.assertIn("systemd-run", str(cm.exception))
 
 
 class S0Tests(FakeToolCase):
@@ -2468,13 +2473,14 @@ class S0Tests(FakeToolCase):
 class ScopedRunSandboxedTests(FakeToolCase):
     def test_production_path_measures_the_host_cgroup(self) -> None:
         code = "b = bytearray(b'x' * (64 << 20))"
-        proc = audit_external.run_sandboxed(
-            [sys.executable, "-c", code],
-            cwd_inside="/w",
-            sandbox=self.sandbox(scope=True),
-            timeout=60,
-            label="T3",
-        )
+        with mock.patch.object(audit_external, "_mem_available", return_value=9 << 30):
+            proc = audit_external.run_sandboxed(
+                [sys.executable, "-c", code],
+                cwd_inside="/w",
+                sandbox=self.sandbox(scope=True),
+                timeout=60,
+                label="T3",
+            )
         self.assertTrue(proc.started)
         self.assertEqual(proc.rc, 0, proc.err)
         assert proc.peak_rss_kb is not None
@@ -3271,6 +3277,20 @@ class CheckC14Tests(RealGitCase):
             (result.status, result.reason),
             ("error", "C14: ToolError without a message"),
         )
+
+    def test_a_step_refused_for_memory_is_error_not_fail(self) -> None:
+        def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
+            audit_external.run_measured(["true"], label="C14", timeout=5)
+            return "ran"
+
+        with mock.patch.object(
+            audit_external, "_mem_available", return_value=(9 << 30) - 1
+        ):
+            result = audit_external._run_check(
+                self.c14_ctx(), ("C14", "independent statement source"), rules
+            )
+        self.assertEqual(result.status, "error")
+        self.assertIn("ran out of resources: 9215 MiB available", result.reason)
 
     def test_a_messageless_failure_is_fail_with_the_r18_reason(self) -> None:
         def rules(ctx: Any, counts: dict[str, int], evidence: Any) -> str:
@@ -8010,6 +8030,8 @@ class RunnerCase(unittest.TestCase):
                 raise audit_external.SetupError(f"{name} refused")
             if error == "tool-error":
                 raise audit_external.ToolError(f"{name} could not start")
+            if error == "no-memory":
+                raise audit_external.MeasurementError(f"{name} ran out of resources")
 
         return fake
 
@@ -8182,6 +8204,16 @@ class RunSequenceTests(RunnerCase):
         entry = self.results()["checks"][-1]
         self.assertEqual((entry["id"], entry["status"]), ("setup", "error"))
         self.assertNotIn("update_pristine", self.calls)
+
+    def test_a_step_without_memory_in_setup_is_an_error_pseudo_check(self) -> None:
+        self.statuses["fetch_src"] = "no-memory"
+        rc, err = self.main()
+        self.assertEqual(rc, 3)
+        entry = self.results()["checks"][-1]
+        self.assertEqual((entry["id"], entry["status"]), ("setup", "error"))
+        self.assertIn("fetch_src ran out of resources", entry["reason"])
+        self.assertNotIn("update_pristine", self.calls)
+        self.assertNotIn("Traceback", err)
 
     def test_a_prep_failure_is_an_error_and_stops(self) -> None:
         self.statuses["prep_sol"] = "setup-error"

@@ -662,6 +662,7 @@ def load_tools(path: Path, toolchain: str) -> ToolPins:
 TOKEN = re.compile(r"(?:(?!--|/-)\S)+")
 MODIFIER_ORDERS = ((), ("public",), ("meta",), ("public", "meta"))
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
+MAX_MANIFEST_BYTES = 64 << 20  # manifest.txt only: the BSD build's is 30 MB
 DOC_COMMENT_STARTS = ("/--", "/-!")
 
 
@@ -798,7 +799,7 @@ def _lstat_dir(path: Path, rel: str) -> None:
         raise SetupError(f"{rel} is a symlink")
 
 
-def _read_fd(path: Path, rel: str) -> bytes:
+def _read_fd(path: Path, rel: str, limit: int = MAX_SOURCE_BYTES) -> bytes:
     """Open without following a symlink or blocking, fstat the fd, then read it."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -810,22 +811,22 @@ def _read_fd(path: Path, rel: str) -> bytes:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise SetupError(f"{rel} is not a regular file")
-        if info.st_size > MAX_SOURCE_BYTES:
-            raise SetupError(f"{rel} is larger than 16 MiB")
+        if info.st_size > limit:
+            raise SetupError(f"{rel} is larger than {limit >> 20} MiB")
         with os.fdopen(fd, "rb", closefd=False) as handle:
             return handle.read()
     finally:
         os.close(fd)
 
 
-def _read_bytes(root: Path, names: list[str]) -> bytes:
+def _read_bytes(root: Path, names: list[str], limit: int = MAX_SOURCE_BYTES) -> bytes:
     """Read a file below root, refusing symlinks, non-regular files and oversize files."""
     rel = "/".join(names)
     current = root
     for part in names[:-1]:
         current = current / part
         _lstat_dir(current, rel)
-    return _read_fd(current / names[-1], rel)
+    return _read_fd(current / names[-1], rel, limit)
 
 
 def _read_source(src_root: Path, parts: list[str]) -> str:
@@ -3873,7 +3874,7 @@ def check_c5(ctx: Ctx) -> CheckResult:
 
 
 def _manifest_hashes(ctx: Ctx) -> dict[str, str]:
-    text = _read_bytes(ctx.run_dir, [MANIFEST]).decode("ascii")
+    text = _read_bytes(ctx.run_dir, [MANIFEST], MAX_MANIFEST_BYTES).decode("ascii")
     hashes: dict[str, str] = {}
     for line in text.splitlines():
         digest, sep, rel = (
@@ -4089,10 +4090,12 @@ class Replay(NamedTuple):
 def _replay_each(
     ctx: Ctx, counts: dict[str, int], evidence: Evidence, how: Replay
 ) -> None:
-    """`leanchecker -v --fresh` on each comparator's solution module, in `/w/sol`."""
+    """`leanchecker -v --fresh` once on each distinct solution module, in `/w/sol`;
+    one run replays the module's whole closure."""
     modules = _solution_modules(ctx.cfg)
     if not modules or len(modules) != len(ctx.cfg.comparators):
         raise SetupError("a comparator has no solution_module")
+    modules = list(dict.fromkeys(modules))  # first-named order
     for index, module in enumerate(modules):
         cmd = [how.lake, "-f", LAKEFILE, "env", how.checker, "-v", "--fresh", module]
         step = _read_only_step(f"{how.label}{index}", _limit(ctx, LEANCHECKER_TIMEOUT))

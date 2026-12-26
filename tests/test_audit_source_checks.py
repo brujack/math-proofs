@@ -1060,6 +1060,38 @@ class C15Tests(SourceCheckCase):
         self.assertIn("a comparator has no solution_module", result.reason)
         self.assertEqual(self.calls, [])
 
+    def with_modules(self, *modules: str | None) -> None:
+        first = self.ctx.cfg.comparators[0]
+        cmps = tuple(
+            dataclasses.replace(first, name=f"c{i}", solution_module=m)
+            for i, m in enumerate(modules)
+        )
+        self.ctx.cfg = dataclasses.replace(self.ctx.cfg, comparators=cmps)
+
+    def test_three_comparators_on_one_module_start_one_checker(self) -> None:
+        self.with_modules("P.A", "P.A", "P.A")
+        result = self.run_c15()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts, {"modules": 1})
+        self.assertEqual([c[-1] for c, _, _ in self.calls], ["P.A"])
+        self.assertEqual(self.labels, ["c15leanchecker0"])
+
+    def test_two_modules_run_in_the_order_first_named(self) -> None:
+        self.with_modules("P.B", "P.A", "P.B")
+        result = self.run_c15()
+        self.assertEqual(result.counts, {"modules": 2})
+        self.assertEqual([c[-1] for c, _, _ in self.calls], ["P.B", "P.A"])
+        self.assertEqual(self.labels, ["c15leanchecker0", "c15leanchecker1"])
+
+    def test_a_comparator_without_a_module_among_shared_ones_runs_nothing(
+        self,
+    ) -> None:
+        self.with_modules("P.A", None, "P.A")
+        result = self.run_c15()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("a comparator has no solution_module", result.reason)
+        self.assertEqual(self.calls, [])
+
     def test_an_audited_toolchain_with_no_source_tree_is_an_error(self) -> None:
         self.with_toolchain("leanprover/lean4:v4.33.0")
         result = self.run_c15()

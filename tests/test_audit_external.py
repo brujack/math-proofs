@@ -6766,6 +6766,57 @@ class ManifestFirstMixin:
         case.assertEqual(case.env_calls(), [])
 
 
+class ManifestSizeTests(unittest.TestCase):
+    """R7: `manifest.txt` may be 64 MiB; every other file below a root stays at 16 MiB."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def sparse(self, name: str, size: int) -> None:
+        with (self.root / name).open("wb") as handle:
+            handle.truncate(size)
+
+    def hashes(self) -> dict[str, str]:
+        ctx: Any = types.SimpleNamespace(run_dir=self.root)
+        return audit_external._manifest_hashes(ctx)
+
+    def test_a_source_file_over_16_mib_is_refused(self) -> None:
+        self.sparse("A.lean", (16 << 20) + 1)
+        with self.assertRaisesRegex(
+            audit_external.SetupError, r"A\.lean is larger than 16 MiB"
+        ):
+            audit_external._read_bytes(self.root, ["A.lean"])
+
+    def test_a_manifest_over_16_mib_is_read(self) -> None:
+        self.sparse("manifest.txt", (16 << 20) + 1)
+        # Read, then judged: zeros are not a manifest line.
+        with self.assertRaisesRegex(
+            audit_external.SetupError, "malformed manifest line"
+        ):
+            self.hashes()
+
+    def test_a_manifest_of_64_mib_is_read(self) -> None:
+        self.sparse("manifest.txt", 64 << 20)
+        data = audit_external._read_bytes(
+            self.root, ["manifest.txt"], audit_external.MAX_MANIFEST_BYTES
+        )
+        self.assertEqual(len(data), 64 << 20)
+
+    def test_a_manifest_over_64_mib_is_refused(self) -> None:
+        self.sparse("manifest.txt", (64 << 20) + 1)
+        with self.assertRaisesRegex(
+            audit_external.SetupError, r"manifest\.txt is larger than 64 MiB"
+        ):
+            self.hashes()
+
+    def test_a_small_manifest_is_parsed(self) -> None:
+        digest = "a" * 64
+        (self.root / "manifest.txt").write_text(f"{digest}  lib/A.olean\n", "ascii")
+        self.assertEqual(self.hashes(), {"lib/A.olean": digest})
+
+
 class WorkerCountTests(unittest.TestCase):
     def workers(self, jobs: Any, cpus: Any, gib: float) -> int:
         return int(audit_external.worker_count(jobs, cpus, int(gib * (1 << 30))))
@@ -6942,6 +6993,58 @@ class C7Tests(ManifestFirstMixin, AuditCase):
         self.assertEqual(target.read_text(encoding="utf-8"), "keep")
         self.assertFalse(link.is_symlink())
         self.assertIn("import Beal.A", link.read_text(encoding="utf-8"))
+
+
+class ReplayOnceTests(AuditCase):
+    """R9: one replay per distinct solution module; a replay covers the whole closure."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["FAKE_LC_OUT"] = (
+            "replaying Beal.A with --fresh\nreplaying Beal.B with --fresh\n"
+        )
+
+    def with_modules(self, *modules: str | None) -> None:
+        cmps = tuple(
+            dataclasses.replace(self.cmps[0], name=f"c{i}", solution_module=m)
+            for i, m in enumerate(modules)
+        )
+        self.cfg = dataclasses.replace(self.cfg, comparators=cmps)
+
+    def run_c9(self) -> tuple[Any, list[str]]:
+        """C9's result and the labels of the steps it ran."""
+        with mock.patch.object(
+            audit_external, "_run_step", wraps=audit_external._run_step
+        ) as spy:
+            result = audit_external.check_c9(self.ctx())
+        return result, [c.args[3].label for c in spy.call_args_list]
+
+    def replayed(self) -> list[str]:
+        return [c.rsplit(" ", 1)[1] for c in self.env_calls()]
+
+    def test_three_comparators_on_one_module_start_one_checker(self) -> None:
+        self.with_modules("Beal.A", "Beal.A", "Beal.A")
+        result, labels = self.run_c9()
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+        self.assertEqual(result.counts, {"modules": 1})
+        self.assertEqual(self.replayed(), ["Beal.A"])
+        self.assertEqual(labels, ["c9leanchecker0"])
+
+    def test_two_modules_run_in_the_order_first_named(self) -> None:
+        self.with_modules("Beal.B", "Beal.A", "Beal.B")
+        result, labels = self.run_c9()
+        self.assertEqual(result.counts, {"modules": 2})
+        self.assertEqual(self.replayed(), ["Beal.B", "Beal.A"])
+        self.assertEqual(labels, ["c9leanchecker0", "c9leanchecker1"])
+
+    def test_a_comparator_without_a_module_among_shared_ones_runs_nothing(
+        self,
+    ) -> None:
+        self.with_modules("Beal.A", None, "Beal.A")
+        result, _ = self.run_c9()
+        self.assertEqual(result.status, "fail")
+        self.assertIn("a comparator has no solution_module", result.reason)
+        self.assertEqual(self.env_calls(), [])
 
 
 class C9Tests(ManifestFirstMixin, AuditCase):

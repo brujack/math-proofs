@@ -8468,12 +8468,12 @@ class PressureKillerTests(FakeToolCase):
         shown: str,
         *,
         active: int = 0,
-        show: int = 0,
         state: str | None = None,
         user: str | None = None,
-        user_show: int = 0,
+        shows: tuple[int, int] = (0, 0),
     ) -> None:
-        """A fake systemctl: `shown` for the system's units, `user` for the manager's."""
+        """A fake systemctl: `shown` for the system's units, `user` for the manager's,
+        and the exit status of `show` for each."""
         if state is None:
             state = "active" if active == 0 else "inactive"
         if user is None:
@@ -8487,9 +8487,9 @@ class PressureKillerTests(FakeToolCase):
             f'if [ "$1" = is-active ]; then echo {state}; exit {active}; fi\n'
             "echo 'Failed to connect to bus' >&2\n"
             "echo 'No medium found' >&2\n"
-            f'if [ "$1" = --user ]; then cat {self.tmp}/user; exit {user_show}; fi\n'
+            f'if [ "$1" = --user ]; then cat {self.tmp}/user; exit {shows[1]}; fi\n'
             f"cat {self.tmp}/shown\n"
-            f"exit {show}\n",
+            f"exit {shows[0]}\n",
         )
 
     def refusal(self) -> str:
@@ -8571,13 +8571,13 @@ class PressureKillerTests(FakeToolCase):
         good = "\n".join(self.blocks(self.UNITS))
         self.systemctl(good, active=1)
         self.assertIn("`systemctl is-active` failed", self.refusal())
-        self.systemctl(good, show=1)
+        self.systemctl(good, shows=(1, 0))
         self.assertIn("`systemctl show` failed", self.refusal())
 
     def test_an_unreadable_setting_is_a_refusal(self) -> None:
         good = "\n".join(self.blocks(self.UNITS))
         short = "\n".join(self.blocks(self.UNITS[:-1]))
-        self.systemctl(good, user_show=1)
+        self.systemctl(good, shows=(0, 1))
         self.assertIn("could not be read", self.refusal())
         self.systemctl(good, user=self.blocks(self.USER_UNITS)[0])
         self.assertIn("could not be read", self.refusal())
@@ -8594,7 +8594,7 @@ class PressureKillerTests(FakeToolCase):
         }
         for label, (shown, active, show) in cases.items():
             with self.subTest(label):
-                self.systemctl(shown, active=active, show=show)
+                self.systemctl(shown, active=active, shows=(show, 0))
                 self.assertIn("could not be read", self.refusal())
 
     def test_no_systemctl_is_a_refusal(self) -> None:

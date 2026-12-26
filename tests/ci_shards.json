@@ -33,6 +33,7 @@
     "test_export_check.py",
     "test_fidelity.py",
     "test_forbidden_tokens.py",
+    "test_lean4lean_patch.py",
     "test_lean_pool.py",
     "test_lint_python.py",
     "test_lint_workflows.py",

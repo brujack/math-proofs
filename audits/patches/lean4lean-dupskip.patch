@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..92fa9b8 100644
+index b54da43..785699c 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -18,7 +18,7 @@ index b54da43..92fa9b8 100644
  
  mutual
  /--
-@@ -182,6 +191,14 @@ partial def replayConstant (name : Name) : M Unit := do
+@@ -182,6 +191,42 @@ partial def replayConstant (name : Name) : M Unit := do
      replayConstants usedConstants
      -- Check that this name is still pending: a mutual block may have taken care of it.
      if (← get).pending.contains name then
@@ -30,6 +30,47 @@ index b54da43..92fa9b8 100644
 +          modify fun s => { s with pending := s.pending.erase name }
 +          println! "dupskip: skipped identical duplicate {name}"
 +          return
++        -- dupproof: a theorem the imports already hold with the same statement and another
++        -- proof. The second proof is checked in full under a fresh name, then dropped; the
++        -- imported one stays. Walk this module's own declarations first: a proof that
++        -- reaches `name` through them is circular.
++        if let (.thmInfo e, .thmInfo n) := (existing, ci) then
++          if e.levelParams == n.levelParams && e.type == n.type then
++            let news := (← read).newConstants
++            let mut seen : NameSet := {}
++            let mut todo := n.value.getUsedConstants.toList
++            while !todo.isEmpty do
++              let c := todo.head!
++              todo := todo.tail!
++              if c == name then
++                throw <| IO.userError s!"at {name}: the second proof uses the lemma it proves"
++              unless seen.contains c do
++                seen := seen.insert c
++                if let some d := news[c]? then
++                  todo := d.getUsedConstantsAsSet.toList ++ todo
++            let fresh := `_dupproof ++ name
++            let probe : Declaration := .thmDecl { n with name := fresh, all := [fresh] }
++            match Lean4Lean.addDecl (← get).env probe true (fuel := (← read).fuel) with
++            | .error ex =>
++              throw <| IO.userError
++                s!"at {name}: second proof refused: {← (ex.toMessageData {}).toString}"
++            | .ok _ =>
++              modify fun s => { s with pending := s.pending.erase name }
++              println! "dupproof: checked second proof of {name}"
++              return
        let addDeclAt (d : Declaration) :=
          try addDecl d catch e => throw <| IO.userError s!"at {name}: {e.toString}"
        match ci with
+diff --git a/Main.lean b/Main.lean
+index 417e97b..c67db37 100644
+--- a/Main.lean
++++ b/Main.lean
+@@ -115,7 +115,7 @@ unsafe def main (args : List String) : IO UInt32 := do
+     let mut found := false
+     for path in (← SearchPath.findAllWithExt sp "olean") do
+       if let some m := (← searchModuleNameOfFileName path sp) then
+-        if target.isPrefixOf m then
++        if target == m then
+           targetModules := targetModules.insert m
+           found := true
+     if not found then

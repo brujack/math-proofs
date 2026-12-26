@@ -1618,7 +1618,8 @@ def _outside(
     """A network-capable step outside the sandbox: git, or Mathlib's own lake.
 
     A non-zero exit is no judgment about the artifact (ToolError), unless `judged`:
-    then the exit is the answer to a question about it and a SetupError.
+    then the exit is the answer to a question about it and a SetupError. A signal is
+    never an answer (R2).
     """
     try:
         proc = run(argv, timeout=NET_TIMEOUT, cwd=cwd, env=_git_free_env(extra_env))
@@ -1626,7 +1627,13 @@ def _outside(
         raise ToolError(f"{argv[0]}: cannot start: {exc.strerror}") from exc
     tail = proc.err.strip()[-300:]
     if proc.timed_out:
-        raise ToolError(f"{shlex.join(argv[:4])}: timed out: {tail}")
+        raise ToolError(
+            f"{shlex.join(argv[:4])}: ran out of resources: timed out: {tail}"
+        )
+    if proc.signal is not None:
+        raise ToolError(
+            f"{shlex.join(argv[:4])}: killed (signal {proc.signal}): {tail}"
+        )
     if proc.rc != 0:
         failure = SetupError if judged else ToolError
         raise failure(f"{shlex.join(argv[:4])}: exited {proc.rc}: {tail}")
@@ -4678,20 +4685,27 @@ def _judge_comparator(
 
 def _refuse_unjudged(cmp: Comparator, proc: Proc, verdicts: list[str]) -> None:
     """Exit 2, a crashed kernel, or a kernel that errored with none rejecting, reached no
-    judgment (R2, R18)."""
+    judgment (R2, R18).
+
+    A crash beside a "rejected" line is not a fail: comparator shows one exit code only."""
     tail = proc.err.strip()[-300:]
     if proc.rc == LAKE_CANNOT_RUN:
         raise ToolError(f"{cmp.name}: lake comparator cannot run (exit 2): {tail}")
     crash = _crashed_kernel(proc)
     if crash is not None:
         kernel, status = crash
-        names = [
-            k for k, v in zip(KERNEL_ORDER, verdicts, strict=True) if v != "accepts"
+        others = [
+            k
+            for k, v in zip(KERNEL_ORDER, verdicts, strict=True)
+            if v != "accepts" and k != kernel
         ]
-        raise ToolError(
-            f"{cmp.name}: {kernel} exited with {status}, "
-            f"no judgment from {', '.join(names)}"
-        )
+        reason = f"{cmp.name}: {kernel} crashed (exit {status})"
+        if others:
+            reason += (
+                f"; also not accepted by {', '.join(others)}, "
+                "whose exit codes lake comparator does not show"
+            )
+        raise ToolError(reason)
     if "error" in verdicts and "rejected" not in verdicts:
         names = [k for k, v in zip(KERNEL_ORDER, verdicts, strict=True) if v == "error"]
         raise ToolError(f"{cmp.name}: error interacting with {', '.join(names)}")

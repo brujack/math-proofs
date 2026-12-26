@@ -4296,6 +4296,24 @@ class C2Tests(WorkspaceCase):
         self.assertRegex(result.reason, regex)
         return result
 
+    def test_a_killed_git_is_an_error(self) -> None:
+        write_exec(self.bin / "git", "#!/bin/sh\nkill -KILL $$\n")
+        result = self.c2()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("killed (signal 9)", result.reason)
+
+    def test_a_git_that_exits_non_zero_is_a_fail(self) -> None:
+        write_exec(self.bin / "git", "#!/bin/sh\nexit 1\n")
+        self.reject("exited 1")
+
+    def test_a_timed_out_git_ran_out_of_resources(self) -> None:
+        os.environ["FAKE_STATUS_SLEEP"] = "5"
+        self.addCleanup(os.environ.pop, "FAKE_STATUS_SLEEP", None)
+        with mock.patch.object(audit_external, "NET_TIMEOUT", 0.2):
+            result = self.c2()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn(": ran out of resources: timed out", result.reason)
+
     def test_a_pristine_tree_with_matching_revs_passes(self) -> None:
         ctx = self.ctx()
         result = audit_external.check_c2(ctx)
@@ -7602,17 +7620,34 @@ class C12Tests(CmpCase):
     def cmp_calls(self) -> list[str]:
         return [c for c in self.lake_calls() if " :: comparator " in c]
 
-    def test_a_crashed_kernel_is_an_error_and_recorded_as_one(self) -> None:
-        text = C14_LOG.replace(
-            "nanoda kernel accepts the solution", "nanoda kernel rejected the solution"
-        )
+    def reject_kernels(self, err: str, *kernels: str) -> None:
+        text = C14_LOG
+        for kernel in kernels:
+            text = text.replace(
+                f"{kernel} kernel accepts the solution",
+                f"{kernel} kernel rejected the solution",
+            )
         (self.cmp_out / "A.out").write_text(text, encoding="utf-8")
         (self.cmp_out / "A.rc").write_text("1", encoding="utf-8")
-        err = self.cmp_out / "A.err"
-        err.write_text("error: nanoda exited with 139\n", encoding="utf-8")
-        result = self.fails("nanoda exited with 139", "error")
+        (self.cmp_out / "A.err").write_text(err, encoding="utf-8")
+
+    def test_a_crashed_kernel_is_an_error_and_recorded_as_one(self) -> None:
+        self.reject_kernels("error: nanoda exited with 139\n", "nanoda")
+        result = self.fails(r"A: nanoda crashed \(exit 139\)$", "error")
         verdicts = {k["name"]: k["verdict"] for k in result.kernels}
         self.assertEqual(verdicts["nanoda"], "error")
+
+    def test_a_crash_with_another_kernel_rejecting_is_an_error(self) -> None:
+        self.reject_kernels("error: con-ron exited with 134\n", "con-ron", "nanoda")
+        self.fails(
+            r"A: con-ron crashed \(exit 134\); also not accepted by nanoda, "
+            r"whose exit codes lake comparator does not show$",
+            "error",
+        )
+
+    def test_a_rejection_without_a_crash_is_a_fail(self) -> None:
+        self.reject_kernels("error: nanoda exited with 1\n", "nanoda")
+        self.fails("A: lake comparator: exited 1")
 
     def test_the_real_beal_output_passes_against_matching_counts(self) -> None:
         result = self.c12()
@@ -12556,7 +12591,7 @@ class CrashedKernelTests(unittest.TestCase):
 
     def test_a_status_above_128_is_no_verdict(self) -> None:
         for status in (134, 139):
-            want = f"nanoda exited with {status}.*nanoda"
+            want = rf"probe: nanoda crashed \(exit {status}\)$"
             with (
                 self.subTest(status=status),
                 self.assertRaisesRegex(audit_external.ToolError, want),
@@ -12604,7 +12639,8 @@ class CrashedKernelTests(unittest.TestCase):
         self.assertIn("nanoda kernel rejected the solution", done.stdout.splitlines())
         err = [line for line in done.stderr.splitlines() if line.strip()]
         self.assertEqual(err[-1], "error: nanoda exited with 139", done.stderr)
-        with self.assertRaisesRegex(audit_external.ToolError, "nanoda exited with 139"):
+        want = r"nanoda crashed \(exit 139\)"
+        with self.assertRaisesRegex(audit_external.ToolError, want):
             self.refuse(done.stderr, done.returncode)
 
 

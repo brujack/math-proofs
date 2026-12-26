@@ -37,7 +37,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-21 | [v4.36.0 source toolchain builds stage2, checked against the release](plans/2026-12-21-source-toolchain-stage2.md) | [spec](specs/2026-12-21-source-toolchain-stage2-design.md) | Done (#38) |
 | 2026-12-22 | Mathlib built from source, checked against the downloaded cache | [spec](specs/2026-12-22-mathlib-from-source-design.md), [plan](plans/2026-12-22-mathlib-from-source.md) | Done (#40) |
 | 2026-12-23 | Export faithfulness check (C19): exports compared with the `.olean` files, statements compared without `lake comparator` | [spec](specs/2026-12-23-export-faithfulness-design.md), [plan](plans/2026-12-23-export-faithfulness.md) | Done |
-| 2026-12-26 | OpenAI weak BSD audit: exact-module C10, memory rules without swap, jobs moved to a second machine | [spec](specs/2026-12-26-openai-bsd-audit-design.md), [PR1 plan](plans/2026-12-26-openai-bsd-audit-pr1.md) | PR1 in progress; PR2 to PR5 to be planned |
+| 2026-12-26 | OpenAI weak BSD audit: exact-module C10, memory rules without swap, jobs moved to a second machine | [spec](specs/2026-12-26-openai-bsd-audit-design.md), [PR1 plan](plans/2026-12-26-openai-bsd-audit-pr1.md) | PR1 Done (#53); PR2 to PR5 to be planned |
 
 ## Backlog
 

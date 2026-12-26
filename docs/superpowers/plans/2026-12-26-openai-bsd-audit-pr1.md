@@ -3,6 +3,8 @@
 spec: docs/superpowers/specs/2026-12-26-openai-bsd-audit-design.md
 scope: PR1
 
+> **Status: DONE** (#53): Fibonacci passes on both machines and Beal on workstation, 19 of 19 checks each, export hashes equal to the recorded runs.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `audit_external.py` runs every step without swap and under a limit taken from the machine, reports running out of resources and checker crashes as `error`, and accepts the options, time limits and manifest size the BSD proof needs.

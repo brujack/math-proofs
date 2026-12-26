@@ -4372,6 +4372,7 @@ C10_MEASURES: dict[str, tuple[type, ...]] = {
     "longest_module": (str, type(None)),
 }
 C10_KEYS = frozenset((*C10_MEASURES, "not_passed", *C10_LISTS))
+C10_MEASURE_MAX = 1 << 32  # no run measures more: 4 TiB in KiB, or 136 years
 
 
 def _list_record(observed: set[str], expected: tuple[str, ...]) -> dict[str, list[str]]:
@@ -5715,18 +5716,57 @@ def _scrub(node: Any, pairs: list[tuple[re.Pattern[str], str]]) -> Any:
     return node
 
 
-def _scrubbed_results(
-    doc: dict[str, Any], pairs: list[tuple[re.Pattern[str], str]]
+def _encodable(char: str) -> str:
+    """A pattern for one character, as it is or percent-encoded."""
+    encoded = "".join(f"%{b:02X}" for b in char.encode("utf-8", "surrogateescape"))
+    return f"(?:{re.escape(char)}|(?i:{encoded}))"
+
+
+def _home_anywhere() -> list[tuple[re.Pattern[str], str]]:
+    """The home path wherever it occurs, whatever follows it."""
+    home = Path.home()
+    forms = {str(home), str(home.resolve())} - {"", "/"}
+    return [
+        (re.compile("".join(map(_encodable, form))), "~")
+        for form in sorted(forms, key=len, reverse=True)
+    ]
+
+
+def _scrubbed_c10(
+    record: dict[str, Any],
+    pairs: list[tuple[re.Pattern[str], str]],
+    listed: frozenset[str],
 ) -> dict[str, Any]:
-    """`_scrub`, then each `c10` name list sorted and unique again: a replaced path
-    changes where a name sorts."""
+    """A `listed` name stays word for word, so that it still matches `audit.json`; any
+    other loses the home path everywhere. The lists are sorted and unique again, since a
+    replaced path changes where a name sorts."""
+    full = [*pairs, *_home_anywhere()]
+
+    def name(value: str | None) -> str | None:
+        return value if value in listed else _scrub(value, full)
+
+    def names(values: list[str]) -> list[str | None]:
+        return sorted({name(v) for v in values}, key=str)
+
+    out = dict(record)
+    out["peak_module"] = name(record["peak_module"])
+    out["longest_module"] = name(record["longest_module"])
+    out["not_passed"] = names(record["not_passed"])
+    for key in C10_LISTS:
+        out[key] = {kind: names(v) for kind, v in record[key].items()}
+    return out
+
+
+def _scrubbed_results(
+    doc: dict[str, Any],
+    pairs: list[tuple[re.Pattern[str], str]],
+    listed: frozenset[str],
+) -> dict[str, Any]:
+    """`_scrub`, with each `c10` record's names scrubbed by `_scrubbed_c10`."""
     out: dict[str, Any] = _scrub(doc, pairs)
-    for check in out["checks"]:
-        record = check.get("c10")
-        if record:
-            record["not_passed"] = sorted(set(record["not_passed"]))
-            for key in C10_LISTS:
-                record[key] = {k: sorted(set(v)) for k, v in record[key].items()}
+    for raw, check in zip(doc["checks"], out["checks"], strict=True):
+        if raw.get("c10"):
+            check["c10"] = _scrubbed_c10(raw["c10"], pairs, listed)
     return out
 
 
@@ -5822,7 +5862,11 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
         "sanity_theorems": list(cfg.sanity_theorems),
         "verdict": run_verdict,
     }
-    text = json.dumps(_scrubbed_results(doc, _path_pairs(ctx)), indent=1) + "\n"
+    listed = frozenset(
+        (*cfg.expected_dupskips, *cfg.expected_dupproofs, *cfg.expected_empty_modules)
+    )
+    scrubbed = _scrubbed_results(doc, _path_pairs(ctx), listed)
+    text = json.dumps(scrubbed, indent=1) + "\n"
     _atomic_write(ctx.run_dir / "results.json", text)
 
 
@@ -6278,10 +6322,20 @@ def _c10_problem(record: object, passed: bool) -> str:
         return "the c10 record is not an object"
     if set(record) != C10_KEYS:
         return f"the keys are {sorted(record)}, not {sorted(C10_KEYS)}"
+    return _c10_measure_problem(record) or _c10_list_problem(record, passed)
+
+
+def _c10_measure_problem(record: dict[str, Any]) -> str:
     for key, types in C10_MEASURES.items():
-        if type(record[key]) not in types:  # exact: a bool is not an int here
+        value = record[key]
+        if type(value) not in types:  # exact: a bool is not an int here
             return f"{key} has the wrong type"
-    return _c10_list_problem(record, passed)
+        # NaN fails every comparison
+        if isinstance(value, int | float) and not 0 <= value <= C10_MEASURE_MAX:
+            return f"{key} is not a figure from 0 to {C10_MEASURE_MAX}"
+    if record["limit_gib"] != WORKER_MEMORY >> 30:
+        return f"limit_gib is not {WORKER_MEMORY >> 30}"
+    return ""
 
 
 def _c10_never_started(check: dict[str, Any]) -> bool:
@@ -6292,18 +6346,46 @@ def _c10_never_started(check: dict[str, Any]) -> bool:
 
 def _require_c10(doc: dict[str, Any]) -> None:
     """R15: a version 2 run's C10 holds a well-formed record, unless it never started.
-    An older run has no `results_version` and is not judged here."""
+    A run without `results_version` is older than the record, so it holds none."""
     if "results_version" not in doc:
+        if any("c10" in check for check in doc["checks"]):
+            raise RecordRefused(
+                "a check has a c10 key but results_version is absent: not an old run"
+            )
         return
     version = doc["results_version"]
     if type(version) is not int or version != RESULTS_VERSION:
         raise RecordRefused(f"results_version {version!r} is not {RESULTS_VERSION}")
-    for check in doc["checks"]:
-        if check.get("id") != "C10" or _c10_never_started(check):
-            continue
-        problem = _c10_problem(check.get("c10"), check.get("status") == "pass")
-        if problem:
-            raise RecordRefused(f"C10: {problem}")
+    entries = [check for check in doc["checks"] if check.get("id") == "C10"]
+    if len(entries) > 1:
+        raise RecordRefused("more than one C10 entry")
+    passed = tuple(check.get("status") for check in entries) == ("pass",)
+    if doc.get("verdict") == "pass" and not passed:
+        raise RecordRefused("the verdict is pass without a passing C10 entry")
+    for check in entries:
+        _require_c10_entry(check)
+
+
+def _require_c10_entry(check: dict[str, Any]) -> None:
+    status = check.get("status")
+    if status not in RECORD_FINAL:
+        raise RecordRefused(f"C10: status {status!r} is not one the tool writes")
+    if _c10_never_started(check):
+        return
+    problem = _c10_problem(check.get("c10"), status == "pass")
+    if not problem and status == "pass":
+        problem = _c10_count_problem(check)
+    if problem:
+        raise RecordRefused(f"C10: {problem}")
+
+
+def _c10_count_problem(check: dict[str, Any]) -> str:
+    counts = check.get("counts")
+    found = counts.get("dupskips") if isinstance(counts, dict) else None
+    observed = len(check["c10"]["dupskips"]["observed"])
+    if type(found) is not int or found != observed:
+        return f"the dupskips count {found!r} is not the {observed} observed"
+    return ""
 
 
 def _well_formed_export(entry: object) -> bool:
@@ -6711,22 +6793,36 @@ def _record_manifests(tmp: Path, doc: dict[str, Any], cache_root: Path) -> None:
         (tmp / "source_toolchains" / f"{name}.MANIFEST.json").write_bytes(data)
 
 
+class Attested(NamedTuple):
+    """What `record` takes from the reviewed `audit.json` and the run's pinned files."""
+
+    sources: list[tuple[int, bytes]]
+    listed: frozenset[str]  # every entry of the three `expected_*` lists
+
+
+def _listed_names(config: dict[str, Any]) -> frozenset[str]:
+    lists = [config.get(f"expected_{key}") for key in C10_LISTS]
+    return frozenset(
+        n for v in lists if isinstance(v, list) for n in v if isinstance(n, str)
+    )
+
+
 def _record_into(
     tmp: Path,
     run_dir: Path,
     doc: dict[str, Any],
-    sources: list[tuple[int, bytes]],
+    attested: Attested,
     cache_root: Path,
 ) -> None:
     pairs = _record_pairs(run_dir)
     _record_logs(tmp, run_dir, doc, pairs)
     _record_manifests(tmp, doc, cache_root)
-    _record_sources(tmp, sources)
+    _record_sources(tmp, attested.sources)
     hashes = _read_optional(run_dir / "exports.sha256")
     if hashes is not None:
         text = _scrub(hashes.decode("utf-8", errors="replace"), pairs)
         (tmp / "exports.sha256").write_text(text, encoding="utf-8")
-    redacted = _scrubbed_results(_record_results(run_dir, doc), pairs)
+    redacted = _scrubbed_results(_record_results(run_dir, doc), pairs, attested.listed)
     (tmp / "results.json").write_text(json.dumps(redacted, indent=1) + "\n", "utf-8")
 
 
@@ -6740,7 +6836,7 @@ def _record_copy(
     run_dir: Path,
     doc: dict[str, Any],
     target: Path,
-    sources: list[tuple[int, bytes]],
+    attested: Attested,
     cache_root: Path,
 ) -> None:
     """Claim the target with `mkdir` (it fails if it exists), build inside, undo on error."""
@@ -6750,7 +6846,7 @@ def _record_copy(
     except FileExistsError as exc:
         raise RecordRefused(f"{target.name} exists; never overwritten") from exc
     try:
-        _record_into(target, run_dir, doc, sources, cache_root)
+        _record_into(target, run_dir, doc, attested, cache_root)
         _set_modes(target)
     except BaseException:
         shutil.rmtree(target)
@@ -6766,9 +6862,11 @@ def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
         doc = _load_results(run_dir)
         family = _own_run_family(doc, run_dir, cache_root)
         _refuse_unreviewed(doc, repo)
+        config = _origin_json(repo, f"audits/{family}/audit.json")
         sources = _verified_sources(run_dir, doc, repo)
+        attested = Attested(sources, _listed_names(config))
         target = _record_target(family, run_dir, repo)
-        _record_copy(run_dir, doc, target, sources, cache_root)
+        _record_copy(run_dir, doc, target, attested, cache_root)
     except RecordRefused as exc:
         print(f"audit-record: refused: {exc}", file=sys.stderr)
         return 1

@@ -186,7 +186,13 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
         )
         why = self.doc["memory"]["why"]
         cap = f"fixed {audit_external.WORKER_MEMORY >> 30} GiB"
-        for said in (cap, "local git commands", "S0's host probes", "before the"):
+        for said in (
+            cap,
+            "local git commands",
+            "S0's curl request",
+            "S0's allocation probe",
+            "before the",
+        ):
             self.assertIn(said, why)
 
     def test_the_recorded_peak_matches_the_published_runs(self) -> None:

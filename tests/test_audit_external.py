@@ -25,6 +25,7 @@ import tempfile
 import time
 import types
 import unittest
+import urllib.parse
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, cast
@@ -9740,6 +9741,21 @@ class ResultsFileTests(RunnerCase):
         self.assertEqual(found["not_passed"], ["A.z", "~/<b>.M"])
         self.assertEqual(found["dupproofs"]["extra"], ["M: a", "~/<b>.M: t"])
 
+    def test_c10_names_keep_listed_entries_and_lose_every_other_home(self) -> None:
+        home = str(Path.home())
+        record = c10_record()
+        record["dupskips"]["observed"] = sorted([f"{home}.L", f"{home}.M"])
+
+        def add(ctx: Any) -> None:
+            ctx.cfg = dataclasses.replace(ctx.cfg, expected_dupskips=(f"{home}.L",))
+            result = audit_external._not_run("C10", "r")
+            ctx.results.append(dataclasses.replace(result, c10=record))
+
+        self.hooks["C3"] = add
+        self.main()
+        (found,) = [c["c10"] for c in self.results()["checks"] if c["c10"]]
+        self.assertEqual(found["dupskips"]["observed"], sorted([f"{home}.L", "~.M"]))
+
     def test_results_json_says_running_mid_run_then_the_verdict(self) -> None:
         observed: dict[str, Any] = {}
 
@@ -10870,6 +10886,22 @@ class C10PublicRecordTests(RecordCase):
             item["c10"] = None
         self.c10 = next(c for c in self.doc["checks"] if c["id"] == "C10")
         self.c10["c10"] = c10_record()
+        self.c10["counts"] = {"dupskips": 0}
+
+    def attest_lists(self, **lists: list[str]) -> None:
+        """Push an `audit.json` with these `expected_*` lists, and attest it."""
+        rel = f"audits/{FAMILY_ID}/audit.json"
+        path = self.repo / rel
+        config = {**json.loads(path.read_text(encoding="utf-8")), **lists}
+        path.write_text(json.dumps(config), encoding="utf-8")
+        run_git(self.repo, "add", "--", rel)
+        run_git(self.repo, "commit", "-q", "-m", "lists")
+        run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc["inputs"][rel] = self.blob(rel)
+
+    def failing(self, **extra: Any) -> None:
+        self.c10["status"] = self.doc["verdict"] = "fail"
+        self.c10["c10"] = c10_record(**extra)
 
     def refuse(self, why: str, **extra: Any) -> None:
         self.c10["c10"] = c10_record(**extra)
@@ -10906,8 +10938,102 @@ class C10PublicRecordTests(RecordCase):
 
     def test_a_version_2_run_without_a_c10_entry_records(self) -> None:
         self.doc["checks"].remove(self.c10)
+        self.doc["verdict"] = "error"
         rc, err = self.record()
         self.assertEqual(rc, 0, err)
+
+    def test_a_passing_run_needs_one_passing_c10(self) -> None:
+        self.doc["checks"].remove(self.c10)
+        self.assert_refused("verdict is pass")
+        self.doc["checks"].append(self.c10)
+        self.c10["status"] = "fail"
+        self.assert_refused("verdict is pass")
+        self.never_started()
+        self.doc["verdict"] = "pass"
+        self.assert_refused("verdict is pass")
+
+    def test_two_c10_entries_are_refused(self) -> None:
+        self.doc["checks"].append(copy.deepcopy(self.c10))
+        for verdict in ("pass", "fail"):
+            with self.subTest(verdict=verdict):
+                self.doc["verdict"] = verdict
+                self.assert_refused("more than one C10")
+
+    def test_a_status_the_tool_does_not_write_is_refused(self) -> None:
+        self.doc["verdict"] = "fail"
+        for bad in ("PASS", "skip", None):
+            with self.subTest(status=bad):
+                self.c10["status"] = bad
+                self.assert_refused("C10: status")
+
+    def test_a_c10_record_without_a_version_is_refused(self) -> None:
+        del self.doc["results_version"]
+        for record in (c10_record(), {}, None):
+            with self.subTest(record=record):
+                self.c10["c10"] = record
+                self.assert_refused("results_version is absent")
+        del self.c10["c10"]
+        self.assert_refused("results_version is absent")  # the other checks' keys
+
+    def test_a_measure_that_is_no_figure_is_refused(self) -> None:
+        cases: dict[str, tuple[float, ...]] = {
+            "limit_gib": (0, 7, 16, -8, 10**30),
+            "peak_rss_kb": (-1, 10**30),
+            "longest_seconds": (float("nan"), float("inf"), -1.0, 1e30),
+        }
+        for key, values in cases.items():
+            for bad in values:
+                with self.subTest(key=key, value=bad):
+                    self.refuse(key, **{key: bad})
+
+    def test_a_passing_c10_counts_its_observed_dupskips(self) -> None:
+        one = {"observed": ["x"], "missing": [], "extra": []}
+        for counts in ({"dupskips": 0}, {"dupskips": True}, {}, None):
+            with self.subTest(counts=counts):
+                self.c10["counts"] = counts
+                self.refuse("dupskips count", dupskips=one)
+
+    def test_listed_entries_are_stored_word_for_word(self) -> None:
+        name = f"A.{HOSTNAME}"
+        self.attest_lists(
+            expected_dupskips=[f"{name}.t"],
+            expected_dupproofs=[f"{name}: t"],
+            expected_empty_modules=[name],
+        )
+        listed = {
+            key: {"observed": [entry], "missing": [], "extra": []}
+            for key, entry in (
+                ("dupskips", f"{name}.t"),
+                ("dupproofs", f"{name}: t"),
+                ("empty_modules", name),
+            )
+        }
+        other = f"B.{HOSTNAME}"
+        self.failing(peak_module=name, not_passed=[name, other], **listed)
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        kept = self.recorded_check("C10")["c10"]
+        for key, lists in listed.items():
+            self.assertEqual(kept[key], lists)
+        self.assertEqual(kept["peak_module"], name)
+        self.assertEqual(kept["not_passed"], [name, "B.<host>"])
+
+    def test_the_home_path_is_replaced_wherever_a_name_holds_it(self) -> None:
+        home = str(self.home)
+        encoded = urllib.parse.quote(home, safe="")
+        forms = [f"{home}{tail}" for tail in (".M", "_M", "+M", "@M", "M")]
+        forms += [f"{encoded}.P", f"{encoded.lower()}.Q"]
+        unlisted = {"observed": [], "missing": [], "extra": sorted(forms)}
+        self.failing(longest_module=f"{home}.M", dupproofs=unlisted)
+        self.logs["S0"] = f"{home}.log-text\n"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        kept = self.recorded_check("C10")["c10"]
+        want = ["~+M", "~.M", "~.P", "~.Q", "~@M", "~M", "~_M"]
+        self.assertEqual(kept["dupproofs"]["extra"], want)
+        self.assertEqual(kept["longest_module"], "~.M")
+        # the scrub of other text is as it was
+        self.assertIn(f"{home}.log-text", self.recorded("logs/S0.log"))
 
     def test_an_absent_record_is_refused(self) -> None:
         del self.c10["c10"]

@@ -420,6 +420,14 @@ def _option_value(field: str, key: str, value: Any, where: str) -> bool | int | 
     )
 
 
+def _refuse_nested(keys: Iterable[str], field: str, where: str) -> None:
+    """No dotted key is under another."""
+    for key in keys:
+        under = sorted(other for other in keys if other.startswith(f"{key}."))
+        if under:
+            raise ConfigError(f"{where}: {field} key {under[0]} is under the key {key}")
+
+
 def _options(
     options: Any, field: str, where: str
 ) -> tuple[tuple[str, bool | int | str], ...]:
@@ -428,6 +436,7 @@ def _options(
     for key in options:
         if not DOTTED.fullmatch(key):
             raise ConfigError(f"{where}: {field} key {key!r} is not an option name")
+    _refuse_nested(options, field, where)  # TOML cannot hold both
     return tuple(
         sorted((k, _option_value(field, k, v, where)) for k, v in options.items())
     )
@@ -448,11 +457,7 @@ def _check_library_keys(keys: Iterable[str], where: str) -> None:
             raise ConfigError(
                 f"{where}: library_options key {key!r} is not a module name"
             )
-        under = sorted(other for other in keys if other.startswith(f"{key}."))
-        if under:
-            raise ConfigError(
-                f"{where}: library_options key {under[0]} is under the key {key}"
-            )
+    _refuse_nested(keys, "library_options", where)
 
 
 def _load_library_options(
@@ -1633,6 +1638,13 @@ def _toolchain(cfg: AuditConfig) -> str:
     return cfg.toolchain
 
 
+def _option_line(name: str, value: bool | int | str) -> str:
+    """One `leanOptions` entry. Lake reads a quoted dotted key as one name part, so a
+    dotted name is written bare: `DOTTED` allows only characters a bare key may hold."""
+    key = name if "." in name else _toml_value(name)
+    return f"{key} = {_toml_value(value)}"
+
+
 def _lakefile_text(
     cfg: AuditConfig,
     name: str,
@@ -1651,7 +1663,7 @@ def _lakefile_text(
     lines = [f"name = {q(name)}", f"defaultTargets = {q([lib])}", ""]
     if cfg.lean_options:
         lines.append("[leanOptions]")
-        lines += [f"{q(key)} = {q(value)}" for key, value in cfg.lean_options]
+        lines += [_option_line(key, value) for key, value in cfg.lean_options]
         lines.append("")
     lines += ["[[require]]", f"name = {q('mathlib')}", f"git = {q(MATHLIB_URL)}"]
     lines += [f"rev = {q(cfg.mathlib_rev)}", ""]
@@ -1875,7 +1887,7 @@ def _library_text(
     for index, (module, options) in enumerate(libraries):
         lines += ["", "[[lean_lib]]", f"name = {q(f'AuditOptions{index}')}"]
         lines += [f"globs = {q([f'{module}.*'])}", "[lean_lib.leanOptions]"]
-        lines += [f"{q(key)} = {q(value)}" for key, value in options]
+        lines += [_option_line(key, value) for key, value in options]
     return "".join(f"{line}\n" for line in lines)
 
 

@@ -13101,7 +13101,9 @@ class LibraryOptionsTests(ConfigCase):
                 {
                     "name": "AuditOptions0",
                     "globs": ["OAI.A.*"],
-                    "leanOptions": {key: False},
+                    "leanOptions": {
+                        "backward": {"isDefEq": {"respectTransparency": False}}
+                    },
                 },
                 {
                     "name": "AuditOptions1",
@@ -13110,6 +13112,34 @@ class LibraryOptionsTests(ConfigCase):
                 },
             ],
         )
+
+    def test_a_dotted_option_name_is_a_bare_key_in_both_tables(self) -> None:
+        options = {"backward.isDefEq.x": False, "backward.other.y": 2, "plain": "s"}
+        data = library_config({"OAI.A": options})
+        data["lean_options"] = options
+        text = audit_external._sol_lakefile_text(self.load(data), ["OAI.A"])
+        nested = {
+            "backward": {"isDefEq": {"x": False}, "other": {"y": 2}},
+            "plain": "s",
+        }
+        doc = tomllib.loads(text)
+        self.assertEqual(doc["leanOptions"], nested)
+        self.assertEqual(doc["lean_lib"][1]["leanOptions"], nested)
+        for line in (
+            "backward.isDefEq.x = false",
+            "backward.other.y = 2",
+            '"plain" = "s"',
+        ):
+            self.assertEqual(text.splitlines().count(line), 2, line)
+
+    def test_an_option_name_under_another_option_name_is_refused(self) -> None:
+        for names in (("a.b", "a.b.c"), ("a", "a.b")):
+            options = dict.fromkeys(names, True)
+            top = {**full_config(), "lean_options": options}
+            for data in (top, library_config({"OAI.A": options})):
+                with self.subTest(names=names, data=data.get("library_options")):
+                    self.assertIn(names[1], reject(self, data))
+        self.load(library_config({"OAI.A": {"a.b": True, "a.bc": True}}))
 
     def test_the_solution_library_covers_every_module_under_no_key(self) -> None:
         closure = [
@@ -13176,7 +13206,16 @@ class LibraryOptionsTests(ConfigCase):
             self.load(full_config()),
             module_prefix="P",
             closure_roots=("P.R",),
-            library_options=(("P.A", (("autoImplicit", True),)),),
+            lean_options=(("autoImplicit", False), ("pp.all", True)),
+            library_options=(
+                (
+                    "P.A",
+                    (
+                        ("autoImplicit", True),
+                        ("backward.isDefEq.respectTransparency", False),
+                    ),
+                ),
+            ),
         )
         modules = {
             "P.A": theorem("a", "P.D"),

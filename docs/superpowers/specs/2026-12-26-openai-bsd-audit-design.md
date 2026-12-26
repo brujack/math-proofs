@@ -279,3 +279,43 @@ Stopped: reviewer recommended stopping in round 2
 - R2 reviewed: the amendment above now names the range the code uses and why 129 is git's own
 - finding R9 (2026-12-26, PR1, reviewer B): NOT-BUILT — One clause only: I looked for the replay count being reported as `modules` and the diff shows no such line (_replay_each's hunk ends before any counts assignment, so it may be unchanged code outside the diff). The other clauses are visible at scripts/audit_external.py:4132-4140: distinct modules replayed once, and a comparator without a solution module refused.
 - R9 reviewed: the line `counts["modules"] = len(modules)` in `_replay_each` is unchanged code after the hunk, and it counts the distinct modules; ReplayOnceTests and C15Tests hold it
+- finding R2 (2026-12-26, PR1, reviewer both): NOT-BUILT — One clause only: I looked for the 130-192 (or signal) handling for every git run outside a scope and found it in _outside but not in _source_git, whose hunk (scripts/audit_external.py, about 2227-2240) changes only the timeout message and then returns proc.rc to its callers; those callers are not in the diff, so it is not shown that a git killed there gives `error`. Every other clause was found as written (_not_run_reason, _signal_from_status, lake_crash, checker_limit, _unjudged_end, _refuse_unjudged, _require_comparator_zero, C10 rejection beside a limit is fail).
+- R2 reviewed: both parts are unchanged code outside the hunks. `_source_git` has two callers, in scripts/audit_sources.py: `_check_ancestry` fails on exit 1 only and `_commit_time` never fails, so a killed git is `error` in both; `_c10_judge` raises SetupError when any module broke a rule, before it looks at modules that never ran, and test_c10_with_a_limit_and_a_rejection_is_fail holds it
+- finding R9 (2026-12-26, PR1, reviewer B): NOT-BUILT — One clause only: I looked for the number of distinct modules being reported as `modules` and no code line in the diff shows it (the _replay_each hunk ends before any counts assignment; only a spec note in the diff quotes that line as unchanged code). Replaying each distinct module once (4140) and refusing a comparator without a solution module are visible.
+- R9 reviewed: `counts["modules"] = len(modules)` in `_replay_each` is unchanged code after the hunk and counts the distinct modules; ReplayOnceTests and C15Tests hold it
+
+## Spec alignment (2026-12-26, PR1)
+
+- spec: docs/superpowers/specs/2026-12-26-openai-bsd-audit-design.md
+- anchor: a306c437c3912a447bc7baccdb37870d4c6b55c6
+- in scope: R1, R2, R3, R4, R5, R6, R7, R8, R9
+- out of scope: R10, R11, R12, R13, R14, R15, R16, R17, R18, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28, R29, R30, R31, R32, R33
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+| R2 | both | NOT-BUILT | One clause only: I looked for the 130-192 (or signal) handling for every git run outside a scope and found it in _outside but not in _source_git, whose hunk (scripts/audit_external.py, about 2227-2240) changes only the timeout message and then returns proc.rc to its callers; those callers are not in the diff, so it is not shown that a git killed there gives `error`. Every other clause was found as written (_not_run_reason, _signal_from_status, lake_crash, checker_limit, _unjudged_end, _refuse_unjudged, _require_comparator_zero, C10 rejection beside a limit is fail). | - R2 reviewed: both parts are unchanged code outside the hunks. `_source_git` has two callers, in scripts/audit_sources.py: `_check_ancestry` fails on exit 1 only and `_commit_time` never fails, so a killed git is `error` in both; `_c10_judge` raises SetupError when any module broke a rule, before it looks at modules that never ran, and test_c10_with_a_limit_and_a_rejection_is_fail holds it |
+| R9 | B | NOT-BUILT | One clause only: I looked for the number of distinct modules being reported as `modules` and no code line in the diff shows it (the _replay_each hunk ends before any counts assignment; only a spec note in the diff quotes that line as unchanged code). Replaying each distinct module once (4140) and refusing a comparator without a solution module are visible. | - R9 reviewed: `counts["modules"] = len(modules)` in `_replay_each` is unchanged code after the hunk and counts the distinct modules; ReplayOnceTests and C15Tests hold it |
+
+### Reviewed
+
+- R2 reviewed: intended, and the amendment of R2 above now says it: a rejection found in the same check decides it, so C10 is `fail`
+- R4 reviewed: fixed by "test(audit): carry the real kill and timeout to the check's verdict"; both real steps now run through `_run_check` and give `error`, the reason and a peak
+- R1 reviewed: fixed by "docs(audit): state the memory rule as the code has it"; the code was right, the sentence in audits/host.json was not
+- R2 reviewed: the amendment above now names the range the code uses and why 129 is git's own
+- R9 reviewed: the line `counts["modules"] = len(modules)` in `_replay_each` is unchanged code after the hunk, and it counts the distinct modules; ReplayOnceTests and C15Tests hold it
+- R2 reviewed: both parts are unchanged code outside the hunks. `_source_git` has two callers, in scripts/audit_sources.py: `_check_ancestry` fails on exit 1 only and `_commit_time` never fails, so a killed git is `error` in both; `_c10_judge` raises SetupError when any module broke a rule, before it looks at modules that never ran, and test_c10_with_a_limit_and_a_rejection_is_fail holds it
+- R9 reviewed: `counts["modules"] = len(modules)` in `_replay_each` is unchanged code after the hunk and counts the distinct modules; ReplayOnceTests and C15Tests hold it
+
+### Verifications
+
+- V1: no evidence recorded
+- V2: no evidence recorded
+- V3: no evidence recorded
+- V4: no evidence recorded
+- V5: no evidence recorded
+- V6: no evidence recorded
+- V7: no evidence recorded
+- V8: no evidence recorded
+- V9: no evidence recorded

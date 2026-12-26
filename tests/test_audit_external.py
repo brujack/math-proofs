@@ -143,7 +143,7 @@ class FullConfigTests(ConfigCase):
         self.assertEqual(cfg.family, "x-1")
         self.assertEqual(cfg.closure_roots, ("OAI.A.B",))
         self.assertEqual(cfg.expected_modules, 5)
-        self.assertIsNone(cfg.expected_dupskips)
+        self.assertEqual(cfg.expected_dupskips, ())
         self.assertEqual(cfg.comparators[0].theorem_names, ("A.thm",))
         self.assertEqual(cfg.comparators[0].config_sha256, H1)
 
@@ -795,7 +795,6 @@ class ReviewedInputTests(unittest.TestCase):
             "0e961f67571a87990206274bfbbabd7b7c8a559b089b33cd29b3992a3abc8223",
         )
         dupskips = cfg.expected_dupskips
-        assert dupskips is not None
         self.assertEqual(len(dupskips), 24)
         self.assertEqual(list(dupskips), sorted(set(dupskips)))
         self.assertTrue(
@@ -875,6 +874,78 @@ class ReviewedInputTests(unittest.TestCase):
         ):
             with self.subTest(path=path.name):
                 self.assertNotIn("/home/", path.read_text(encoding="utf-8"))
+
+
+class ExpectedListTests(ConfigCase):
+    KEYS = ("expected_dupskips", "expected_dupproofs", "expected_empty_modules")
+
+    def with_list(self, key: str, value: Any) -> dict[str, Any]:
+        data = full_config()
+        data[key] = value
+        return data
+
+    def refuse(self, key: str, value: Any) -> None:
+        with (
+            self.subTest(key=key, value=value),
+            self.assertRaisesRegex(audit_external.ConfigError, key),
+        ):
+            self.load(self.with_list(key, value))
+
+    def test_an_absent_list_is_empty(self) -> None:
+        cfg = self.load(full_config())
+        for key in self.KEYS:
+            with self.subTest(key=key):
+                self.assertEqual(getattr(cfg, key), ())
+
+    def test_an_empty_list_is_empty(self) -> None:
+        for key in self.KEYS:
+            with self.subTest(key=key):
+                cfg = self.load(self.with_list(key, []))
+                self.assertEqual(getattr(cfg, key), ())
+
+    def test_valid_lists_load_as_tuples(self) -> None:
+        for key, value in (
+            ("expected_dupskips", ["A.b", "A.c"]),
+            ("expected_dupproofs", ["OAI.A: x.y", "OAI: «a b»: c"]),
+            ("expected_empty_modules", ["OAI", "OAI.A.B"]),
+        ):
+            with self.subTest(key=key):
+                cfg = self.load(self.with_list(key, value))
+                self.assertEqual(getattr(cfg, key), tuple(value))
+
+    def test_unsorted_or_repeated_entries_are_refused(self) -> None:
+        for key, low, high in (
+            ("expected_dupskips", "a", "b"),
+            ("expected_dupproofs", "OAI.A: x", "OAI.B: x"),
+            ("expected_empty_modules", "OAI.A", "OAI.B"),
+        ):
+            self.refuse(key, [high, low])
+            self.refuse(key, [low, low])
+
+    def test_a_list_must_hold_non_empty_strings(self) -> None:
+        for key in self.KEYS:
+            for bad in ("OAI.A", [1], [""], None):
+                self.refuse(key, bad)
+
+    def test_bad_dupproof_entries_are_refused(self) -> None:
+        for bad in (
+            "OAI.A",
+            "OAI.A:x",
+            "Other.A: x",
+            "OAIx.A: x",
+            "OAI..A: x",
+            ": x",
+            "OAI.A: ",
+            "OAI.A: x\ny",
+            "OAI.A: x\n",
+            "OAI.A: x\r",
+            "OAI.A: x\u2028y",
+        ):
+            self.refuse("expected_dupproofs", [bad])
+
+    def test_bad_empty_module_entries_are_refused(self) -> None:
+        for bad in ("Other.A", "OAIx", "OAI.", "OAI.A B", "OAI.A: x", "OAI.A\n"):
+            self.refuse("expected_empty_modules", [bad])
 
 
 class LoadToolsTests(unittest.TestCase):
@@ -6997,7 +7068,7 @@ class RealC10OverlapTests(AuditCase):
             ctx = self.ctx(scope=True, workers=2)
             result = audit_external.check_c10(
                 dataclasses.replace(
-                    ctx, cfg=dataclasses.replace(ctx.cfg, expected_dupskips=None)
+                    ctx, cfg=dataclasses.replace(ctx.cfg, expected_dupskips=())
                 )
             )
         self.assertEqual(result.status, "pass", result.reason)
@@ -7377,7 +7448,7 @@ class C10Tests(ManifestFirstMixin, AuditCase):
         super().setUp()
         guard_hang(self, 30)
         # The fixture closure is synthetic: the committed beal-385 dupskip pin does not apply.
-        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=None)
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=())
         for name, value in (
             ("_usable_cpus", 4),
             ("_mem_available", 64 << 30),
@@ -7512,10 +7583,11 @@ class C10Tests(ManifestFirstMixin, AuditCase):
         body = "".join(f"dupskip: skipped identical duplicate {n}\n" for n in names)
         self.l4l_module("Beal.B", f"replaying Beal.B\n{body}checked 5 declarations\n")
 
-    def test_dupskips_are_recorded_when_none_expected(self) -> None:
+    def test_an_unlisted_dupskip_fails(self) -> None:
         self.dupskip("x.y", "z")
         result = self.run_c10()
-        self.assertEqual(result.status, "pass")
+        self.assertEqual(result.status, "fail")
+        self.assertIn("dupskip", result.reason)
         self.assertEqual(result.counts["dupskips"], 2)
 
     def test_dupskips_equal_to_expected_pass(self) -> None:
@@ -13205,7 +13277,7 @@ class CheckerLimitTests(AuditCase):
     def setUp(self) -> None:
         super().setUp()
         guard_hang(self, 30)
-        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=None)
+        self.cfg = dataclasses.replace(self.cfg, expected_dupskips=())
         for name, value in (("_usable_cpus", 4), ("_mem_available", 64 << 30)):
             patcher = mock.patch.object(audit_external, name, return_value=value)
             patcher.start()

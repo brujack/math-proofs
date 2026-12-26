@@ -77,6 +77,8 @@ TOP_REQUIRED = (
 )
 TOP_OPTIONAL = (
     "expected_dupskips",
+    "expected_dupproofs",
+    "expected_empty_modules",
     "statement_sources",
     "manifest",
     "library_options",
@@ -159,7 +161,9 @@ class AuditConfig:
     expected_modules: int | None = None
     sanity: str | None = None
     sanity_theorems: tuple[str, ...] = ()
-    expected_dupskips: tuple[str, ...] | None = None
+    expected_dupskips: tuple[str, ...] = ()
+    expected_dupproofs: tuple[str, ...] = ()
+    expected_empty_modules: tuple[str, ...] = ()
     statement_sources: tuple[audit_sources.StatementSource, ...] = ()
     manifest: str | None = None
     library_options: tuple[
@@ -477,14 +481,19 @@ def _load_library_options(
     return tuple(loaded)
 
 
+def _under_prefix(name: str, prefix: str) -> bool:
+    """A dotted module name at or below `prefix`."""
+    under = name == prefix or name.startswith(f"{prefix}.")
+    return under and DOTTED.fullmatch(name) is not None
+
+
 def _check_limit_key(key: str, prefix: str, where: str) -> None:
     """A check that reads its deadline, or a module name."""
     if key in UNTIMED_CHECKS:
         raise ConfigError(
             f"{where}: time_limits key {key}: the check has no time limit"
         )
-    under = key == prefix or key.startswith(f"{prefix}.")
-    if key not in CHECKS and not (under and DOTTED.fullmatch(key)):
+    if key not in CHECKS and not _under_prefix(key, prefix):
         raise ConfigError(
             f"{where}: time_limits key {key!r} is not a check id or a module"
         )
@@ -505,11 +514,38 @@ def _load_time_limits(
     return tuple(sorted(limits.items()))
 
 
-def _load_dupskips(raw: dict[str, Any], where: str) -> tuple[str, ...] | None:
-    names = _strings(raw, "expected_dupskips", where)
-    if names is not None and list(names) != sorted(set(names)):
-        raise ConfigError(f"{where}: expected_dupskips must be sorted and unique")
+def _load_sorted(raw: dict[str, Any], key: str, where: str) -> tuple[str, ...]:
+    """A sorted list without repeats; an absent key is the empty list."""
+    names = _strings(raw, key, where) or ()
+    if list(names) != sorted(set(names)):
+        raise ConfigError(f"{where}: {key} must be sorted and unique")
     return names
+
+
+def _load_dupproofs(raw: dict[str, Any], prefix: str, where: str) -> tuple[str, ...]:
+    """Entries `<module>: <name>`, split at the first `": "`."""
+    entries = _load_sorted(raw, "expected_dupproofs", where)
+    for entry in entries:
+        module, _, name = entry.partition(": ")
+        if not _under_prefix(module, prefix) or name.splitlines() != [name]:
+            raise ConfigError(
+                f"{where}: expected_dupproofs entry {entry!r} is not `<module>: <name>`"
+            )
+    return entries
+
+
+def _load_empty_modules(
+    raw: dict[str, Any], prefix: str, where: str
+) -> tuple[str, ...]:
+    """Module names; whether each is in the closure is C10's question."""
+    modules = _load_sorted(raw, "expected_empty_modules", where)
+    for module in modules:
+        if not _under_prefix(module, prefix):
+            raise ConfigError(
+                f"{where}: expected_empty_modules entry {module!r} "
+                f"is not a module under {prefix}"
+            )
+    return modules
 
 
 def _load_family(raw: dict[str, Any], path: Path, where: str) -> str:
@@ -558,7 +594,9 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         expected_modules=_int(raw, "expected_modules", where, 1),
         sanity=_rel_path(raw, "sanity", where),
         sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
-        expected_dupskips=_load_dupskips(raw, where),
+        expected_dupskips=_load_sorted(raw, "expected_dupskips", where),
+        expected_dupproofs=_load_dupproofs(raw, prefix, where),
+        expected_empty_modules=_load_empty_modules(raw, prefix, where),
         manifest=_manifest_path(raw, where),
         library_options=_load_library_options(raw, where),
         time_limits=_load_time_limits(raw, prefix, where),
@@ -4260,8 +4298,7 @@ def _set_gaps(ctx: Ctx, replayed: set[str], skips: set[str]) -> list[str]:
         gaps.append(
             f"replay set differs from the closure: missing {short[:3]}, extra {extra[:3]}"
         )
-    expected = ctx.cfg.expected_dupskips
-    if expected is not None and skips != set(expected):
+    if skips != set(ctx.cfg.expected_dupskips):
         gaps.append("the dupskip set differs from expected_dupskips")
     return gaps
 

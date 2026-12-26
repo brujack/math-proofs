@@ -26,7 +26,7 @@ import time
 import types
 import unittest
 from collections.abc import Callable, Iterator, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, cast
 from unittest import mock
 
@@ -11866,11 +11866,14 @@ class RootModuleProjectTests(WorkspaceCase):
         challenge = judge.call_args.args[2]
         self.assertEqual(challenge.path, self.run_dir / "pristine" / "XChallenge.lean")
 
-    def make_sol_lakefile(self, **changes: Any) -> dict[str, Any]:
+    def make_sol_lakefile(
+        self, closure: dict[str, Any] | None = None, **changes: Any
+    ) -> dict[str, Any]:
         (self.run_dir / "pristine").mkdir()
         (self.run_dir / "pristine" / "lake-manifest.json").write_bytes(b"{}\n")
         cfg = dataclasses.replace(self.cfg, **changes)
-        audit_external.make_sol(self.ctx(cfg=cfg))
+        extra = {} if closure is None else {"closure": closure}
+        audit_external.make_sol(self.ctx(cfg=cfg, **extra))
         return tomllib.loads((self.run_dir / "sol" / "lakefile.toml").read_text())
 
     def test_closure_root_alone_equal_to_the_prefix_covers_the_root(self) -> None:
@@ -11878,6 +11881,19 @@ class RootModuleProjectTests(WorkspaceCase):
         other = dataclasses.replace(self.root_cmp, solution_module="X.A")
         doc = self.make_sol_lakefile(comparators=(other,))
         self.assertEqual(doc["lean_lib"][0]["globs"], ["X.*"])
+
+    def test_library_options_reach_the_sol_lakefile(self) -> None:
+        options = (("X.A", (("autoImplicit", True),)),)
+        closure = dict.fromkeys(["X.A", "X.B"])
+        (self.src / "X").mkdir()
+        for name in ("A", "B"):
+            (self.src / "X" / f"{name}.lean").write_text("", encoding="utf-8")
+        roots = ("X.B",)
+        doc = self.make_sol_lakefile(
+            closure, library_options=options, closure_roots=roots
+        )
+        globs = [lib["globs"] for lib in doc["lean_lib"]]
+        self.assertEqual(globs, [["X.B"], ["X.A.*"]])
 
     def test_solution_module_alone_equal_to_the_prefix_covers_the_root(self) -> None:
         (self.src / "X.lean").write_text("import Init\n", encoding="utf-8")
@@ -12918,6 +12934,283 @@ class CrashedKernelTests(unittest.TestCase):
         want = r"nanoda crashed \(exit 139\)"
         with self.assertRaisesRegex(audit_external.ToolError, want):
             self.refuse(done.stderr, done.returncode)
+
+
+def library_config(libraries: Any) -> dict[str, Any]:
+    return {**full_config(), "library_options": libraries}
+
+
+def theorem(name: str, *imports: str) -> str:
+    """A module that builds only where `autoImplicit` is on."""
+    lines = [f"import {module}\n" for module in imports]
+    return (
+        "".join(lines) + f"theorem {name} : \u2200 x : \u03b1, x = x := fun _ => rfl\n"
+    )
+
+
+class LibraryOptionsTests(ConfigCase):
+    def test_absent_is_empty(self) -> None:
+        self.assertEqual(self.load(full_config()).library_options, ())
+
+    def test_options_load_sorted_and_hashable(self) -> None:
+        cfg = self.load(
+            library_config({"OAI.B": {"z": 1, "a.b": False}, "OAI.A": {"c": "s"}})
+        )
+        self.assertEqual(
+            cfg.library_options,
+            (("OAI.A", (("c", "s"),)), ("OAI.B", (("a.b", False), ("z", 1)))),
+        )
+        self.assertIsInstance(hash(cfg), int)
+
+    def test_a_bad_value_is_refused(self) -> None:
+        for bad in (
+            [],
+            {"OAI.A": []},
+            {"OAI.A": {}},
+            {"OAI.A": {"a b": True}},
+            {"OAI.A": {"a": 1.5}},
+            {"OAI.A": {"a": "x\ny"}},
+            {"OAI.A": {"a": -1}},
+            {"": {"a": True}},
+            {"OAI..A": {"a": True}},
+            {"OAI.*": {"a": True}},
+        ):
+            with self.subTest(bad=bad):
+                message = reject(self, library_config(bad))
+                self.assertIn("library_options", message)
+                self.assertNotIn("unknown key", message)
+
+    def test_a_key_under_another_key_is_refused(self) -> None:
+        options = {"a": True}
+        bad = {"OAI.A.B.C": options, "OAI.A.B": options}
+        self.assertIn("OAI.A.B.C", reject(self, library_config(bad)))
+        bad = {"OAI.A": options, "OAI.A.B.C": options}
+        self.assertIn("OAI.A.B.C", reject(self, library_config(bad)))
+        self.load(library_config({"OAI.A": options, "OAI.AB": options}))
+
+    def test_sol_lakefile_without_the_field_is_unchanged(self) -> None:
+        cfg = self.load(full_config())
+        self.assertEqual(
+            audit_external._sol_lakefile_text(cfg, ["OAI.A.B"]),
+            'name = "audit"\n'
+            'defaultTargets = ["AuditSolution"]\n\n'
+            "[leanOptions]\n"
+            '"autoImplicit" = false\n\n'
+            "[[require]]\n"
+            'name = "mathlib"\n'
+            f'git = "{audit_external.MATHLIB_URL}"\n'
+            f'rev = "{"e" * 40}"\n\n'
+            "[[lean_lib]]\n"
+            'name = "AuditSolution"\n'
+            'globs = ["OAI.+"]\n',
+        )
+
+    def test_sol_lakefile_gains_one_library_per_key(self) -> None:
+        key = "backward.isDefEq.respectTransparency"
+        cfg = self.load(library_config({"OAI.B": {"a": 2}, "OAI.A": {key: False}}))
+        closure = ["OAI.A", "OAI.A.B", "OAI.B", "OAI.C"]
+        libraries = tomllib.loads(audit_external._sol_lakefile_text(cfg, closure))[
+            "lean_lib"
+        ]
+        self.assertEqual(
+            libraries,
+            [
+                {"name": "AuditSolution", "globs": ["OAI.C"]},
+                {
+                    "name": "AuditOptions0",
+                    "globs": ["OAI.A.*"],
+                    "leanOptions": {key: False},
+                },
+                {
+                    "name": "AuditOptions1",
+                    "globs": ["OAI.B.*"],
+                    "leanOptions": {"a": 2},
+                },
+            ],
+        )
+
+    def test_the_solution_library_covers_every_module_under_no_key(self) -> None:
+        closure = [
+            "P",
+            "P.N",
+            "P.N.K",
+            "P.N.K.X",
+            "P.N.M",
+            "P.N.M.Y",
+            "P.Q.R",
+            "P.Q.S",
+            "P.Z",
+        ]
+        for keys, want in (
+            ({"P.N.K"}, ["P", "P.N", "P.N.M.*", "P.Q.+", "P.Z"]),
+            ({"P.Q.R"}, ["P", "P.N.*", "P.Q.S", "P.Z"]),
+        ):
+            with self.subTest(keys=keys):
+                self.assertEqual(audit_external._unkeyed_globs(closure, keys), want)
+
+    def test_a_closure_root_under_a_key_is_refused(self) -> None:
+        cfg = self.load(library_config({"OAI.A": {"a": True}}))
+        with self.assertRaisesRegex(audit_external.SetupError, "root OAI.A.B "):
+            audit_external.check_module_keys(cfg, ["OAI.A", "OAI.A.B"])
+
+    def test_pristine_lakefile_does_not_change(self) -> None:
+        texts = [
+            audit_external._lakefile_text(cfg, "audit", "Lib", roots=["C"])
+            for cfg in (
+                self.load(full_config()),
+                self.load(library_config({"OAI.A": {"a": True}})),
+            )
+        ]
+        self.assertEqual(texts[0], texts[1])
+
+    def test_a_key_that_is_no_module_of_the_closure_is_refused(self) -> None:
+        data = library_config({"OAI.C": {"a": True}, "OAI.Gone": {"a": True}})
+        data["time_limits"] = {"C10": 5, "OAI.C": 5, "OAI.Lost": 5}
+        cfg = self.load(data)
+        with self.assertRaises(audit_external.SetupError) as caught:
+            audit_external.check_module_keys(cfg, ["OAI.C"])
+        self.assertRegex(str(caught.exception), "OAI.Gone, OAI.Lost$")
+        audit_external.check_module_keys(cfg, ["OAI.C", "OAI.Gone", "OAI.Lost"])
+        audit_external.check_module_keys(self.load(full_config()), [])
+
+    def test_the_keys_are_checked_between_the_closure_and_the_first_fetch(
+        self,
+    ) -> None:
+        steps = audit_external._setup_steps()
+        at = steps.index(audit_external._check_keys)
+        self.assertEqual(steps[at - 1], audit_external._compute_closure)
+        self.assertEqual(steps[at + 1], audit_external.update_pristine)
+        cfg = self.load(library_config({"OAI.Gone": {"a": True}}))
+        with self.assertRaisesRegex(audit_external.SetupError, "OAI.Gone"):
+            audit_external._check_keys(mock.Mock(cfg=cfg, closure={}))
+
+    def test_real_lake_gives_a_library_its_options_and_no_other(self) -> None:
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("CI") == "true":
+                self.fail("lake is not installed")
+            self.skipTest("lake is not installed")
+        cfg = dataclasses.replace(
+            self.load(full_config()),
+            module_prefix="P",
+            closure_roots=("P.R",),
+            library_options=(("P.A", (("autoImplicit", True),)),),
+        )
+        modules = {
+            "P.A": theorem("a", "P.D"),
+            "P.A.B": theorem("b"),
+            "P.C": theorem("c", "P.A"),
+            "P.D": "theorem d : True := trivial\n",
+            "P.R": "import P.A.B\nimport P.C\n",
+        }
+        text = audit_external._sol_lakefile_text(cfg, modules)
+        require = text[text.index("[[require]]") : text.index("[[lean_lib]]")]
+        tree = self.dir / "probe"
+        (tree / "P" / "A").mkdir(parents=True)
+        (tree / "lakefile.toml").write_text(text.replace(require, ""), encoding="utf-8")
+        toolchain = (REPO_ROOT / "lean-toolchain").read_text(encoding="utf-8")
+        (tree / "lean-toolchain").write_text(toolchain, encoding="utf-8")
+        for module, source in modules.items():
+            path = tree / f"{module.replace('.', '/')}.lean"
+            path.write_text(source, encoding="utf-8")
+        done = subprocess.run(
+            [lake, "build", "--wfail", audit_external.SOLUTION_LIB],
+            cwd=tree,
+            env={k: v for k, v in os.environ.items() if k not in GIT_VARS},
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=600,
+            check=False,
+        )
+        out = done.stdout + done.stderr
+        built = sorted(
+            p.relative_to(tree / ".lake/build/lib/lean").as_posix()
+            for p in (tree / ".lake/build/lib/lean").rglob("*.olean")
+        )
+        self.assertNotEqual(done.returncode, 0, out)
+        self.assertEqual(built, ["P/A.olean", "P/A/B.olean", "P/D.olean"], out)
+        self.assertIn("P/C.lean", out)
+
+
+class TimeLimitTests(ConfigCase):
+    def limited(self, limits: Any) -> dict[str, Any]:
+        return {**full_config(), "time_limits": limits}
+
+    def ctx(self, limits: dict[str, int]) -> Any:
+        return audit_external.Ctx(
+            cfg=self.load(self.limited(limits)),
+            run_dir=self.dir / "run",
+            cache_root=self.dir / "cache",
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=3.0,
+            repo_root=self.dir,
+        )
+
+    def test_absent_is_empty(self) -> None:
+        self.assertEqual(self.load(full_config()).time_limits, ())
+
+    def test_check_ids_and_module_names_load(self) -> None:
+        cfg = self.load(self.limited({"OAI.A": 7, "C10": 9, "OAI": 1}))
+        self.assertEqual(cfg.time_limits, (("C10", 9), ("OAI", 1), ("OAI.A", 7)))
+        self.assertIsInstance(hash(cfg), int)
+
+    def test_a_bad_entry_is_refused(self) -> None:
+        for bad in (
+            [],
+            {"C99": 1},
+            {"S0": 1},
+            {"c10": 1},
+            {"Other.A": 1},
+            {"OAIX": 1},
+            {"OAI..A": 1},
+            {"C10": 0},
+            {"C10": -1},
+            {"C10": True},
+            {"C10": "5"},
+            {"C10": 1.5},
+            {"C10": 2**63},
+        ):
+            with self.subTest(bad=bad):
+                message = reject(self, self.limited(bad))
+                self.assertIn("time_limits", message)
+                self.assertNotIn("unknown key", message)
+
+    def test_a_check_gets_its_entry_before_the_last_pass_is_read(self) -> None:
+        ctx = self.ctx({"C10": 7, "C5": 90000})
+        with mock.patch.object(audit_external, "_last_pass") as last:
+            self.assertEqual(audit_external.timeout_for(ctx, "C10"), 7.0)
+            self.assertEqual(audit_external.timeout_for(ctx, "C5"), 90000.0)
+        last.assert_not_called()
+        self.assertEqual(
+            audit_external.timeout_for(ctx, "C7"), audit_external.SIX_HOURS
+        )
+
+    def module_timeout(self, module: str, remaining: float) -> float:
+        ctx = self.ctx({"OAI.Slow": 21600})
+        ctx.deadline = 1000.0 + remaining
+        with (
+            mock.patch.object(audit_external.time, "monotonic", return_value=1000.0),
+            mock.patch.object(audit_external, "_tree_sandbox"),
+            mock.patch.object(
+                audit_external, "run_sandboxed", side_effect=OSError("no")
+            ) as run,
+        ):
+            audit_external._c10_run(ctx, PurePosixPath("/t"), 0, module)
+        return run.call_args.kwargs["timeout"]
+
+    def test_a_c10_module_gets_the_smaller_of_its_limit_and_the_rest(self) -> None:
+        for module, remaining, want in (
+            ("OAI.A", 86400.0, 3600.0),
+            ("OAI.A", 40.0, 40.0),
+            ("OAI.Slow", 86400.0, 21600.0),
+            ("OAI.Slow", 50.0, 50.0),
+        ):
+            with self.subTest(module=module, remaining=remaining):
+                self.assertEqual(self.module_timeout(module, remaining), want)
 
 
 if __name__ == "__main__":

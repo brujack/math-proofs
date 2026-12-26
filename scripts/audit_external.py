@@ -38,7 +38,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -75,7 +75,13 @@ TOP_REQUIRED = (
     "sanity",
     "sanity_theorems",
 )
-TOP_OPTIONAL = ("expected_dupskips", "statement_sources", "manifest")
+TOP_OPTIONAL = (
+    "expected_dupskips",
+    "statement_sources",
+    "manifest",
+    "library_options",
+    "time_limits",
+)
 MANIFEST_NAME = "lake-manifest.json"
 TOP_PARTIAL = (
     "family",
@@ -156,6 +162,10 @@ class AuditConfig:
     expected_dupskips: tuple[str, ...] | None = None
     statement_sources: tuple[audit_sources.StatementSource, ...] = ()
     manifest: str | None = None
+    library_options: tuple[
+        tuple[str, tuple[tuple[str, bool | int | str], ...]], ...
+    ] = ()
+    time_limits: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -398,7 +408,7 @@ def _check_pristine_paths(comparators: tuple[Comparator, ...], file: str) -> Non
             )
 
 
-def _option_value(key: str, value: Any, where: str) -> bool | int | str:
+def _option_value(field: str, key: str, value: Any, where: str) -> bool | int | str:
     if isinstance(value, bool):
         return value
     if isinstance(value, int) and 0 <= value < INT_LIMIT:
@@ -406,7 +416,20 @@ def _option_value(key: str, value: Any, where: str) -> bool | int | str:
     if isinstance(value, str) and OPTION_STRING.fullmatch(value):
         return value
     raise ConfigError(
-        f"{where}: lean_options value for {key} is not a bool, a 63-bit int or a plain string"
+        f"{where}: {field} value for {key} is not a bool, a 63-bit int or a plain string"
+    )
+
+
+def _options(
+    options: Any, field: str, where: str
+) -> tuple[tuple[str, bool | int | str], ...]:
+    if not isinstance(options, dict):
+        raise ConfigError(f"{where}: {field} must be an object")
+    for key in options:
+        if not DOTTED.fullmatch(key):
+            raise ConfigError(f"{where}: {field} key {key!r} is not an option name")
+    return tuple(
+        sorted((k, _option_value(field, k, v, where)) for k, v in options.items())
     )
 
 
@@ -415,15 +438,64 @@ def _load_options(
 ) -> tuple[tuple[str, bool | int | str], ...] | None:
     if "lean_options" not in raw:
         return None
-    options = raw["lean_options"]
-    if not isinstance(options, dict):
-        raise ConfigError(f"{where}: lean_options must be an object")
-    for key in options:
+    return _options(raw["lean_options"], "lean_options", where)
+
+
+def _check_library_keys(keys: Iterable[str], where: str) -> None:
+    """Module names, none under another: Lake gives a module one library's options."""
+    for key in keys:
         if not DOTTED.fullmatch(key):
             raise ConfigError(
-                f"{where}: lean_options key {key!r} is not an option name"
+                f"{where}: library_options key {key!r} is not a module name"
             )
-    return tuple(sorted((k, _option_value(k, v, where)) for k, v in options.items()))
+        under = sorted(other for other in keys if other.startswith(f"{key}."))
+        if under:
+            raise ConfigError(
+                f"{where}: library_options key {under[0]} is under the key {key}"
+            )
+
+
+def _load_library_options(
+    raw: dict[str, Any], where: str
+) -> tuple[tuple[str, tuple[tuple[str, bool | int | str], ...]], ...]:
+    libraries = raw.get("library_options", {})
+    if not isinstance(libraries, dict):
+        raise ConfigError(f"{where}: library_options must be an object")
+    _check_library_keys(libraries, where)
+    loaded = []
+    for module in sorted(libraries):
+        field = f"library_options[{module}]"
+        options = _options(libraries[module], field, where)
+        if not options:
+            raise ConfigError(f"{where}: {field} must not be empty")
+        loaded.append((module, options))
+    return tuple(loaded)
+
+
+def _is_limit_key(key: str, prefix: str) -> bool:
+    """A check that runs under a timeout, or a module name. S0 runs under none."""
+    if key in CHECKS:
+        return key != "S0"
+    under = key == prefix or key.startswith(f"{prefix}.")
+    return under and DOTTED.fullmatch(key) is not None
+
+
+def _load_time_limits(
+    raw: dict[str, Any], prefix: str, where: str
+) -> tuple[tuple[str, int], ...]:
+    limits = raw.get("time_limits", {})
+    if not isinstance(limits, dict):
+        raise ConfigError(f"{where}: time_limits must be an object")
+    for key, seconds in limits.items():
+        if not _is_limit_key(key, prefix):
+            raise ConfigError(
+                f"{where}: time_limits key {key!r} is not a check id or a module"
+            )
+        if type(seconds) is not int or not 0 < seconds < INT_LIMIT:
+            raise ConfigError(
+                f"{where}: time_limits value for {key} is not a positive integer"
+            )
+    return tuple(sorted(limits.items()))
 
 
 def _load_dupskips(raw: dict[str, Any], where: str) -> tuple[str, ...] | None:
@@ -481,6 +553,8 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
         expected_dupskips=_load_dupskips(raw, where),
         manifest=_manifest_path(raw, where),
+        library_options=_load_library_options(raw, where),
+        time_limits=_load_time_limits(raw, prefix, where),
         statement_sources=audit_sources.load_sources(
             raw.get("statement_sources"),
             [c["name"] for c in raw["comparators"]],
@@ -1561,12 +1635,12 @@ def _lakefile_text(
     name: str,
     lib: str,
     *,
-    glob: str | None = None,
+    globs: Sequence[str] | None = None,
     roots: Sequence[str] | None = None,
 ) -> str:
     """Our own lakefile.toml: one mathlib require, the config's leanOptions, one library.
 
-    The library is selected by `glob` (a submodule glob) or by explicit `roots`.
+    The library is selected by `globs` or by explicit `roots`.
     """
     if cfg.mathlib_rev is None:
         raise SetupError("audit.json has no mathlib_rev")
@@ -1581,8 +1655,8 @@ def _lakefile_text(
     lines += ["[[lean_lib]]", f"name = {q(lib)}"]
     if roots is not None:
         lines.append(f"roots = {q(list(roots))}")
-    if glob is not None:
-        lines.append(f"globs = {q([glob])}")
+    if globs is not None:
+        lines.append(f"globs = {q(list(globs))}")
     return "\n".join(lines) + "\n"
 
 
@@ -1788,6 +1862,58 @@ def update_pristine(ctx: Ctx) -> None:
     _outside(["lake", "-f", LAKEFILE, "exe", "cache", "get"], cwd=root)
 
 
+def _library_text(
+    libraries: tuple[tuple[str, tuple[tuple[str, bool | int | str], ...]], ...],
+) -> str:
+    """One `[[lean_lib]]` per `library_options` key. Lake adds its options to the
+    package's for the key's module and every module below it (R6)."""
+    q = _toml_value
+    lines: list[str] = []
+    for index, (module, options) in enumerate(libraries):
+        lines += ["", "[[lean_lib]]", f"name = {q(f'AuditOptions{index}')}"]
+        lines += [f"globs = {q([f'{module}.*'])}", "[lean_lib.leanOptions]"]
+        lines += [f"{q(key)} = {q(value)}" for key, value in options]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _name_prefixes(module: str) -> list[str]:
+    """`A.B.C` gives `A`, `A.B` and `A.B.C`."""
+    return list(itertools.accumulate(module.split("."), lambda a, b: f"{a}.{b}"))
+
+
+def _unkeyed_globs(closure: Iterable[str], keys: set[str]) -> list[str]:
+    """Globs that cover every module of `closure` under no key, and none under one.
+
+    Lake gives a module the options of the library that collects it first, so
+    `AuditSolution` must not collect a keyed module: then only its key's library does."""
+    modules = set(closure)
+    parents = {name for module in modules for name in _name_prefixes(module)[:-1]}
+    split = {name for key in keys for name in _name_prefixes(key)}
+    globs: set[str] = set()
+    for module in modules:
+        names = _name_prefixes(module)
+        if keys.intersection(names):
+            continue
+        top = next((name for name in names if name not in split), None)
+        if top is None or top not in parents:
+            globs.add(top or module)
+        else:
+            globs.add(f"{top}.*" if top in modules else f"{top}.+")
+    return sorted(globs)
+
+
+def _sol_lakefile_text(cfg: AuditConfig, closure: Iterable[str]) -> str:
+    covers_root = cfg.module_prefix in cfg.closure_roots or any(
+        c.solution_module == cfg.module_prefix for c in cfg.comparators
+    )
+    globs = [f"{cfg.module_prefix}.{'*' if covers_root else '+'}"]
+    keys = {module for module, _ in cfg.library_options}
+    if keys:
+        globs = _unkeyed_globs(closure, keys)
+    text = _lakefile_text(cfg, ROOT_PACKAGE, SOLUTION_LIB, globs=globs)
+    return text + _library_text(cfg.library_options)
+
+
 def make_sol(ctx: Ctx) -> None:
     """`sol/`: the closure byte for byte, pristine's manifest, our toolchain and lakefile."""
     cfg, root = ctx.cfg, ctx.run_dir / "sol"
@@ -1799,14 +1925,7 @@ def make_sol(ctx: Ctx) -> None:
     manifest = _read_bytes(ctx.run_dir / "pristine", ["lake-manifest.json"])
     _write(root / "lake-manifest.json", manifest)
     _write(root / "lean-toolchain", f"{_toolchain(cfg)}\n".encode())
-    covers_root = cfg.module_prefix in cfg.closure_roots or any(
-        c.solution_module == cfg.module_prefix for c in cfg.comparators
-    )
-    suffix = "*" if covers_root else "+"
-    text = _lakefile_text(
-        cfg, ROOT_PACKAGE, SOLUTION_LIB, glob=f"{cfg.module_prefix}.{suffix}"
-    )
-    _write(root / LAKEFILE, text.encode())
+    _write(root / LAKEFILE, _sol_lakefile_text(cfg, ctx.closure).encode())
     _mount_points(ctx.run_dir, SOL_MOUNTS)
 
 
@@ -4012,6 +4131,12 @@ class Invocation(NamedTuple):
     unrun: str
 
 
+def _module_limit(ctx: Ctx, module: str) -> float:
+    """R8: the module's `time_limits` entry, else an hour, within C10's own time."""
+    own = float(dict(ctx.cfg.time_limits).get(module, LEAN4LEAN_TIMEOUT))
+    return min(own, _limit(ctx, own))
+
+
 def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invocation:
     cmd = ["lake", "-f", LAKEFILE, "env", str(inside), "-v", module]
     try:
@@ -4019,7 +4144,7 @@ def _c10_run(ctx: Ctx, inside: PurePosixPath, index: int, module: str) -> Invoca
             cmd,
             cwd_inside="/w/sol",
             sandbox=_tree_sandbox(ctx, "sol", ()),
-            timeout=_limit(ctx, LEAN4LEAN_TIMEOUT),
+            timeout=_module_limit(ctx, module),
             label=f"c10m{index}",
         )
     except (ProbeError, OSError) as exc:
@@ -5050,8 +5175,11 @@ def _workers_now(ctx: Ctx, check_id: str) -> int:
 
 
 def timeout_for(ctx: Ctx, check_id: str) -> float:
-    """R18: scale x the last passed run's seconds x its workers / this run's (at least
-    a minute), else six hours."""
+    """R8: the check's `time_limits` entry. R18: else scale x the last passed run's
+    seconds x its workers / this run's (at least a minute), else six hours."""
+    limit = dict(ctx.cfg.time_limits).get(check_id)
+    if limit is not None:
+        return float(limit)
     doc = _last_pass(ctx)
     recorded = _recorded_time(doc, check_id) if doc is not None else None
     if recorded is None:
@@ -5382,6 +5510,28 @@ def _compute_closure(ctx: Ctx) -> None:
     ctx.closure = compute_closure(src_root(ctx), roots, prefix)
 
 
+def check_module_keys(cfg: AuditConfig, closure: Iterable[str]) -> None:
+    """Every module key of `library_options` and `time_limits` is in the closure, and no
+    closure root is under a `library_options` key: nothing would import it, so
+    `AuditSolution` would not build it."""
+    keys = {module for module, _ in cfg.library_options}
+    for root in cfg.closure_roots:
+        if keys.intersection(_name_prefixes(root)):
+            raise SetupError(
+                f"audit.json: closure root {root} is under library_options"
+            )
+    keys |= {key for key, _ in cfg.time_limits if key not in CHECKS}
+    unknown = sorted(keys - set(closure))
+    if unknown:
+        raise SetupError(
+            f"audit.json: no module of the closure is named {', '.join(unknown)}"
+        )
+
+
+def _check_keys(ctx: Ctx) -> None:
+    check_module_keys(ctx.cfg, ctx.closure)
+
+
 def _build_tools(ctx: Ctx) -> None:
     for name in TOOL_NAMES:
         if getattr(ctx.pins, name) is not None:
@@ -5394,6 +5544,7 @@ def _setup_steps() -> list[Callable[[Ctx], object]]:
         fetch_src,
         fetch_sources,
         _compute_closure,
+        _check_keys,
         update_pristine,  # before copy_challenges: it must never see audited bytes
         copy_challenges,
         _build_tools,

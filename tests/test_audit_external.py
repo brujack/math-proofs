@@ -1662,6 +1662,10 @@ def scope_works() -> bool:
     return done.returncode == 0
 
 
+# A child that needs more than the 64 MiB its step is given.
+OVER_THE_LIMIT = [sys.executable, "-c", "b = bytearray(200 << 20)"]
+
+
 def write_exec(path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
@@ -1891,7 +1895,7 @@ class RunTests(unittest.TestCase):
             pidfile = Path(tmp) / "child.pid"
             script = f"sleep 60 & echo $! > {pidfile}; wait"
 
-            def interrupt(child: Any, timeout: float) -> bool:
+            def interrupt(child: Any, timeout: float, attach: Any) -> bool:
                 for _ in range(100):
                     if pidfile.exists() and pidfile.read_text().strip():
                         break
@@ -2039,12 +2043,13 @@ class RunMeasuredTests(FakeToolCase):
     def test_scope_command_line(self) -> None:
         proc, argv = self.captured("peak=4096000\noom=0\n")
         self.assertEqual(
-            argv[:12],
+            argv[:13],
             [
                 "systemd-run",
                 "--user",
                 "--scope",
                 "--quiet",
+                "--expand-environment=no",
                 "-p",
                 "MemoryAccounting=yes",
                 "-p",
@@ -2055,8 +2060,8 @@ class RunMeasuredTests(FakeToolCase):
                 f"MemoryMax={92 << 30}",
             ],
         )
-        self.assertRegex(argv[12], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
-        self.assertEqual(argv[13:16], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
+        self.assertRegex(argv[13], rf"^--unit=math-proofs-audit-S0-{os.getpid()}-\d+$")
+        self.assertEqual(argv[14:17], ["/bin/sh", "-c", audit_external.SCOPE_WRAPPER])
         self.assertEqual(argv[-2:], ["echo", "hi"])
         self.assertEqual(proc.peak_rss_kb, 4000)
         self.assertFalse(proc.oom_killed)
@@ -2064,7 +2069,7 @@ class RunMeasuredTests(FakeToolCase):
     def test_unit_names_are_unique_per_call(self) -> None:
         _, first = self.captured("peak=1024\noom=0\n")
         _, second = self.captured("peak=1024\noom=0\n")
-        self.assertNotEqual(first[12], second[12])
+        self.assertNotEqual(first[13], second[13])
 
     def test_a_given_limit_is_used_without_reading_the_memory(self) -> None:
         _, argv = self.captured("peak=1024\noom=0\n", memory_max=5)
@@ -2084,6 +2089,28 @@ class RunMeasuredTests(FakeToolCase):
     def test_no_stats_is_a_measurement_error(self) -> None:
         with self.assertRaises(audit_external.MeasurementError):
             self.captured(None)
+
+    def timed_out_beside(self, pid: int) -> Any:
+        """A step that timed out, where `pid` stands for its child."""
+
+        def fake_run(_argv: list[str], **kw: Any) -> Any:
+            kw["attach"].before_kill(pid)
+            return audit_external.Proc(-9, "", "", None, True, 9)
+
+        with mock.patch.object(audit_external, "run", fake_run):
+            return audit_external.run_measured(["true"], label="S0", timeout=5)
+
+    def test_a_timeout_outside_the_step_scope_records_no_peak(self) -> None:
+        # this test's own cgroup is not the step's scope
+        proc = self.timed_out_beside(os.getpid())
+        self.assertTrue(proc.timed_out)
+        self.assertIsNone(proc.peak_rss_kb)
+        self.assertFalse(proc.oom_killed)
+
+    def test_a_timeout_whose_figures_cannot_be_read_stays_a_timeout(self) -> None:
+        proc = self.timed_out_beside(2**31 - 1)  # above any pid_max
+        self.assertTrue(proc.timed_out)
+        self.assertIsNone(proc.peak_rss_kb)
 
     def test_label_must_be_a_plain_word(self) -> None:
         with self.assertRaises(ValueError):
@@ -2136,13 +2163,91 @@ class RealScopeTests(unittest.TestCase):
         script = (
             "cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); "
             'cat "$cg/memory.max" "$cg/memory.swap.max" "$cg/memory.oom.group"; '
-            # no ${...} here: systemd-run expands that itself
             'systemctl --user show -p OOMPolicy --value "$(basename "$cg")"'
         )
         proc = audit_external.run_measured(
             ["sh", "-c", script], label="T3", timeout=60, memory_max=256 << 20
         )
         self.assertEqual(proc.out.split(), [str(256 << 20), "0", "0", "continue"])
+
+    def test_arguments_reach_the_step_unexpanded(self) -> None:
+        words = ["a ${HOME} b", "$HOME"]
+        proc = audit_external.run_measured(
+            ["printf", "%s\\n", *words], label="T3", timeout=60, memory_max=256 << 20
+        )
+        self.assertEqual(proc.out.splitlines(), words)
+
+    def assert_killed_for_memory(self, argv: list[str]) -> Any:
+        proc = audit_external.run_measured(
+            argv, label="T3", timeout=60, memory_max=64 << 20
+        )
+        self.assertTrue(proc.oom_killed)
+        assert proc.peak_rss_kb is not None
+        self.assertTrue(1 <= proc.peak_rss_kb <= 64 * 1024, proc.peak_rss_kb)
+        reason = audit_external._not_run_reason(proc)
+        self.assertEqual(reason, "ran out of resources: out of memory")
+        return proc
+
+    def test_a_killed_child_is_seen_when_the_step_exits_0(self) -> None:
+        script = f"{shlex.join(OVER_THE_LIMIT)}; exit 0"
+        proc = self.assert_killed_for_memory(["/bin/sh", "-c", script])
+        self.assertEqual(proc.rc, 0)
+
+    def test_the_step_itself_killed_for_memory(self) -> None:
+        proc = self.assert_killed_for_memory(OVER_THE_LIMIT)
+        self.assertEqual(proc.rc, 128 + 9)
+
+    def test_a_timeout_records_the_peak(self) -> None:
+        proc = audit_external.run_measured(
+            ["sleep", "30"], label="T3", timeout=1, memory_max=256 << 20
+        )
+        self.assertTrue(proc.timed_out)
+        assert proc.peak_rss_kb is not None
+        self.assertGreater(proc.peak_rss_kb, 0)
+
+
+class OutOfResourcesTests(unittest.TestCase):
+    def reason(self, rc: int = 0, **kw: Any) -> str | None:
+        fields: dict[str, Any] = {"timed_out": False, "signal": None, **kw}
+        proc = audit_external.Proc(rc, "", "", None, **fields)
+        return audit_external._not_run_reason(proc)
+
+    def test_a_timeout(self) -> None:
+        self.assertEqual(
+            self.reason(-9, timed_out=True, signal=9, oom_killed=True),
+            "ran out of resources: timed out",
+        )
+
+    def test_an_out_of_memory_kill_under_a_clean_exit(self) -> None:
+        self.assertEqual(
+            self.reason(0, oom_killed=True), "ran out of resources: out of memory"
+        )
+
+    def test_a_signal_without_an_out_of_memory_kill(self) -> None:
+        self.assertEqual(self.reason(-11, signal=11), "killed (signal 11)")
+
+    def test_a_clean_exit(self) -> None:
+        self.assertIsNone(self.reason(0))
+
+    def hooked(self, argv: list[str], timeout: float) -> list[str]:
+        """The child's state at each `before_kill` call of one `run`."""
+        states: list[str] = []
+
+        def look(pid: int) -> None:
+            status = Path(f"/proc/{pid}/status").read_text(encoding="ascii")
+            states.append(status.split("State:")[1].split()[0])
+
+        attach = audit_external.Attach(before_kill=look)
+        audit_external.run(argv, timeout=timeout, attach=attach)
+        return states
+
+    def test_before_kill_sees_the_timed_out_child_alive(self) -> None:
+        states = self.hooked(["sleep", "30"], 1)
+        self.assertEqual(len(states), 1)
+        self.assertNotIn(states[0], ("Z", "X"))
+
+    def test_before_kill_is_not_called_for_a_child_that_exits(self) -> None:
+        self.assertEqual(self.hooked(["true"], 10), [])
 
 
 class RunSandboxedTests(FakeToolCase):
@@ -11903,7 +12008,7 @@ class C19Tests(CmpCase):
         refusal = c19_refusal("faithful", "Beal.A")
         rows: dict[str, tuple[Any, str]] = {
             "killed": (c19_proc(-9, signal=9), "killed"),
-            "oom": (c19_proc(0, ok, oom_killed=True), "killed"),
+            "oom": (c19_proc(0, ok, oom_killed=True), "out of memory"),
             "timeout": (c19_proc(0, ok, timed_out=True), "timed out"),
             "not started": (c19_proc(0, ok, started=False), "did not start"),
             "not runnable": (c19_proc(127), "could not run"),

@@ -971,11 +971,25 @@ def _kill_group(child: subprocess.Popen[bytes]) -> None:
             os.killpg(child.pid, signal.SIGKILL)
 
 
-def _wait(child: subprocess.Popen[bytes], timeout: float) -> bool:
+@dataclass(frozen=True)
+class Attach:
+    """What a caller of `run` ties to the child besides its command."""
+
+    pass_fds: tuple[int, ...] = ()
+    # called with the child's pid when it timed out, before its group is killed
+    before_kill: Callable[[int], None] | None = None
+
+
+NO_ATTACH = Attach()
+
+
+def _wait(child: subprocess.Popen[bytes], timeout: float, attach: Attach) -> bool:
     """True when the child had to be killed for running past the timeout."""
     try:
         child.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        if attach.before_kill is not None:
+            attach.before_kill(child.pid)
         _kill_group(child)
         return True
     return False
@@ -994,8 +1008,8 @@ def run(
     *,
     timeout: float,
     cwd: Path | None = None,
-    pass_fds: tuple[int, ...] = (),
     env: dict[str, str] | None = None,
+    attach: Attach = NO_ATTACH,
 ) -> Proc:
     """Run argv in its own session; output goes to files and is bounded on read.
 
@@ -1013,12 +1027,12 @@ def run(
                 stdout=out_file,
                 stderr=err_file,
                 start_new_session=True,
-                pass_fds=pass_fds,
+                pass_fds=attach.pass_fds,
             )
             LIVE_GROUPS.add(child.pid)
         try:
             _limit_file_size(child.pid)
-            timed_out = _wait(child, timeout)
+            timed_out = _wait(child, timeout, attach)
         except BaseException:
             _kill_group(child)
             raise
@@ -1047,6 +1061,21 @@ def _parse_stats(text: str) -> tuple[int, bool]:
     except (KeyError, ValueError) as exc:
         raise MeasurementError(f"unreadable cgroup measurement {text!r}") from exc
     return peak // 1024, oom > 0
+
+
+def _scope_stats(pid: int, unit: str) -> str:
+    """The scope wrapper's two lines, read from outside while the scope still exists;
+    empty when `pid` is not in the scope of `unit`."""
+    # `systemd-run --scope` replaces itself with the command, so its pid names the scope
+    line = Path(f"/proc/{pid}/cgroup").read_text(encoding="ascii").strip()
+    rel = line.rpartition(":")[2]
+    if rel.rpartition("/")[2] != f"{unit}.scope":
+        return ""
+    root = Path("/sys/fs/cgroup") / rel.lstrip("/")
+    events = (root / "memory.events").read_text(encoding="ascii")
+    counts = dict(x.split() for x in events.splitlines())
+    peak = (root / "memory.peak").read_text(encoding="ascii").strip()
+    return f"peak={peak}\noom={counts['oom_kill']}\n"
 
 
 MEMINFO = Path("/proc/meminfo")
@@ -1101,9 +1130,11 @@ def run_measured(
     memory_max: int | None = None,
 ) -> Proc:
     """Run argv; with a `label`, inside its own user scope with no swap (R1), and read
-    its cgroup peak (R19). `memory_max` defaults to what the machine can spare."""
+    its cgroup peak (R19). `memory_max` defaults to what the machine can spare.
+
+    A step that timed out keeps a peak of None when its scope could not be read."""
     if label is None:
-        return run(argv, timeout=timeout, pass_fds=pass_fds)
+        return run(argv, timeout=timeout, attach=Attach(pass_fds))
     if not UNIT_LABEL.fullmatch(label):
         raise ValueError(f"unit label must be alphanumeric: {label!r}")
     if memory_max is None:
@@ -1116,6 +1147,8 @@ def run_measured(
         "--user",
         "--scope",
         "--quiet",
+        # a step's arguments reach it as written, `$HOME` included
+        "--expand-environment=no",
         "-p",
         "MemoryAccounting=yes",
         "-p",
@@ -1126,15 +1159,25 @@ def run_measured(
         f"MemoryMax={memory_max}",
     ]
     scoped += [f"--unit={unit}", "/bin/sh", "-c", SCOPE_WRAPPER, "sh", stats, *argv]
+    late: list[str] = []  # the figures of a timed-out step, read before the kill
+
+    def read_before_kill(pid: int) -> None:
+        # an unreadable figure leaves the peak unknown and never hides the timeout
+        with contextlib.suppress(OSError, KeyError, ValueError):
+            late.append(_scope_stats(pid, unit))
+
     try:
         try:
-            proc = run(scoped, timeout=timeout, pass_fds=pass_fds)
+            attach = Attach(pass_fds, read_before_kill)
+            proc = run(scoped, timeout=timeout, attach=attach)
         except FileNotFoundError as exc:
             raise MeasurementError("systemd-run is missing") from exc
         text = Path(stats).read_text(encoding="utf-8", errors="replace")
     finally:
         Path(stats).unlink(missing_ok=True)
     if proc.timed_out:
+        with contextlib.suppress(MeasurementError):  # nothing was read
+            proc.peak_rss_kb, proc.oom_killed = _parse_stats("".join(late))
         return proc
     try:
         proc.peak_rss_kb, proc.oom_killed = _parse_stats(text)
@@ -2825,9 +2868,11 @@ def _not_run_reason(proc: Proc) -> str | None:
     if not proc.started:
         return "the sandbox did not start"
     if proc.timed_out:
-        return "timed out"
-    if proc.oom_killed or proc.signal is not None:
-        return f"killed (signal {proc.signal}, out of memory {proc.oom_killed})"
+        return "ran out of resources: timed out"
+    if proc.oom_killed:
+        return "ran out of resources: out of memory"
+    if proc.signal is not None:
+        return f"killed (signal {proc.signal})"
     if proc.rc in NOT_RUNNABLE:
         return f"the command could not run (exit {proc.rc})"
     return None

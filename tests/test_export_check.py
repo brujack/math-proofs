@@ -1947,6 +1947,30 @@ class ForgedTests(CheckerCase):
                 self.assertEqual(done, (0, line, ""))
 
 
+# Writes compiled files no build of Lean source produces: the audit's `.olean` files
+# come from an untrusted build.
+PARTS_WRITER = """import Lean
+open Lean
+
+def held : ConstantInfo :=
+  .axiomInfo { name := `held, levelParams := [], type := .sort .zero, isUnsafe := false }
+
+def data (isModule : Bool) (names : Array Name) (constants : Array ConstantInfo) :
+    ModuleData :=
+  { isModule, imports := #[], constNames := names, constants, extraConstNames := #[],
+    entries := #[] }
+
+#eval saveModuleData "NameOnly.olean" `NameOnly (data false #[`held] #[])
+#eval saveModuleData "ConstantOnly.olean" `ConstantOnly (data false #[] #[held])
+#eval saveModuleDataParts `BaseOnly #[
+  ("BaseOnly.olean", data true #[`held] #[held]),
+  ("BaseOnly.olean.server", data true #[] #[]),
+  ("BaseOnly.olean.private", data true #[] #[])]
+#eval saveModuleData "Stray.olean" `Stray (data false #[] #[])
+#eval saveModuleData "Stray.olean.private" `Stray (data false #[] #[])
+"""
+
+
 class EmptyTests(CheckerCase):
     """`empty` mode: whether a module's own compiled data holds any constant."""
 
@@ -1955,6 +1979,7 @@ class EmptyTests(CheckerCase):
         "Plain": "theorem t : True := trivial\n",
         "Hidden": "module\n\nprivate theorem t : True := trivial\n",
         "Vacant": "module\n",
+        "Parts": PARTS_WRITER,
     }
 
     @classmethod
@@ -2015,6 +2040,22 @@ class EmptyTests(CheckerCase):
         (out / "Hidden.olean.private").write_bytes(b"junk")
         self.assert_unjudged(
             ["empty", "Hidden"], "no judgment: 2 compiled parts, expected 3", out
+        )
+
+    def test_a_name_without_its_constant(self) -> None:
+        self.assert_judged("NameOnly", 1, "refused: 1 constants")
+
+    def test_a_constant_without_its_name(self) -> None:
+        self.assert_judged("ConstantOnly", 1, "refused: 1 constants")
+
+    def test_a_constant_in_the_base_part_only(self) -> None:
+        self.assert_judged("BaseOnly", 1, "refused: 1 constants")
+
+    def test_a_part_too_many(self) -> None:
+        self.assert_unjudged(
+            ["empty", "Stray"],
+            "no judgment: 2 compiled parts, expected 1",
+            self.work,
         )
 
     def test_a_missing_module(self) -> None:

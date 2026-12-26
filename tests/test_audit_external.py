@@ -13265,7 +13265,11 @@ class LibraryOptionsTests(ConfigCase):
 
     def test_a_closure_root_under_a_key_is_refused(self) -> None:
         cfg = self.load(library_config({"OAI.A": {"a": True}}))
-        with self.assertRaisesRegex(audit_external.SetupError, "root OAI.A.B "):
+        want = (
+            "closure root OAI.A.B is under the library_options key OAI.A; "
+            "AuditSolution would not build it$"
+        )
+        with self.assertRaisesRegex(audit_external.SetupError, want):
             audit_external.check_module_keys(cfg, ["OAI.A", "OAI.A.B"])
 
     def test_pristine_lakefile_does_not_change(self) -> None:
@@ -13334,7 +13338,8 @@ class LibraryOptionsTests(ConfigCase):
         (tree / "lakefile.toml").write_text(text.replace(require, ""), encoding="utf-8")
         toolchain = (REPO_ROOT / "lean-toolchain").read_text(encoding="utf-8")
         (tree / "lean-toolchain").write_text(toolchain, encoding="utf-8")
-        for module, source in modules.items():
+        # the keyed module last: which library collects it first must not matter
+        for module, source in sorted(modules.items(), key=lambda m: m[0] == "P.A"):
             path = tree / f"{module.replace('.', '/')}.lean"
             path.write_text(source, encoding="utf-8")
         done = subprocess.run(
@@ -13402,6 +13407,46 @@ class TimeLimitTests(ConfigCase):
                 message = reject(self, self.limited(bad))
                 self.assertIn("time_limits", message)
                 self.assertNotIn("unknown key", message)
+
+    def test_a_check_with_no_time_limit_is_refused_by_name(self) -> None:
+        message = reject(self, self.limited({"C13": 5}))
+        self.assertIn("time_limits key C13: the check has no time limit", message)
+        self.assertEqual(self.load(self.limited({"C19": 5})).time_limits, (("C19", 5),))
+
+    def test_a_check_takes_a_limit_exactly_when_it_reads_its_deadline(self) -> None:
+        source = SCRIPT.read_text(encoding="utf-8")
+        defined = {
+            node.name: node
+            for node in ast.parse(source).body
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+        }
+
+        def reads_deadline(check_id: str) -> bool:
+            seen: set[str] = set()
+            todo = [f"check_{check_id.lower()}"]
+            while todo:
+                name = todo.pop()
+                if name not in seen:
+                    seen.add(name)
+                    todo += [
+                        node.id
+                        for node in ast.walk(defined[name])
+                        if isinstance(node, ast.Name) and node.id in defined
+                    ]
+            return "_limit" in seen
+
+        def accepted(check_id: str) -> bool:
+            try:
+                self.load(self.limited({check_id: 5}))
+            except audit_external.ConfigError:
+                return False
+            return True
+
+        checks = audit_external.CHECKS
+        self.assertEqual(
+            [c for c in checks if accepted(c)],
+            [c for c in checks if reads_deadline(c)],
+        )
 
     def test_a_check_gets_its_entry_before_the_last_pass_is_read(self) -> None:
         ctx = self.ctx({"C10": 7, "C5": 90000})

@@ -477,12 +477,17 @@ def _load_library_options(
     return tuple(loaded)
 
 
-def _is_limit_key(key: str, prefix: str) -> bool:
-    """A check that runs under a timeout, or a module name. S0 runs under none."""
-    if key in CHECKS:
-        return key != "S0"
+def _check_limit_key(key: str, prefix: str, where: str) -> None:
+    """A check that reads its deadline, or a module name."""
+    if key in UNTIMED_CHECKS:
+        raise ConfigError(
+            f"{where}: time_limits key {key}: the check has no time limit"
+        )
     under = key == prefix or key.startswith(f"{prefix}.")
-    return under and DOTTED.fullmatch(key) is not None
+    if key not in CHECKS and not (under and DOTTED.fullmatch(key)):
+        raise ConfigError(
+            f"{where}: time_limits key {key!r} is not a check id or a module"
+        )
 
 
 def _load_time_limits(
@@ -492,10 +497,7 @@ def _load_time_limits(
     if not isinstance(limits, dict):
         raise ConfigError(f"{where}: time_limits must be an object")
     for key, seconds in limits.items():
-        if not _is_limit_key(key, prefix):
-            raise ConfigError(
-                f"{where}: time_limits key {key!r} is not a check id or a module"
-            )
+        _check_limit_key(key, prefix, where)
         if type(seconds) is not int or not 0 < seconds < INT_LIMIT:
             raise ConfigError(
                 f"{where}: time_limits value for {key} is not a positive integer"
@@ -4114,7 +4116,7 @@ def _c9_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
 
 
 def check_c9(ctx: Ctx) -> CheckResult:
-    """C9 (R13): `leanchecker -v --fresh` per comparator's solution module."""
+    """C9 (R13): `leanchecker -v --fresh` per distinct solution module."""
     return _run_check(ctx, ("C9", "leanchecker --fresh"), _c9_rules)
 
 
@@ -5094,6 +5096,9 @@ CHECKS = (
     "C17",
     "C13",
 )
+# No step of these reads the check's deadline, so a `time_limits` entry would do
+# nothing. A test derives this set from the check functions.
+UNTIMED_CHECKS = ("S0", "C1", "C14", "C2", "C18", "C6", "C13")
 ALWAYS_FIRST = ("S0", "C1", "C14", "C2", "C18", "C3", "C4")
 PREREQUISITES = {
     "C14": ("C1",),
@@ -5536,7 +5541,9 @@ def check_module_keys(cfg: AuditConfig, closure: Iterable[str]) -> None:
     for root in cfg.closure_roots:
         if keys.intersection(_name_prefixes(root)):
             raise SetupError(
-                f"audit.json: closure root {root} is under library_options"
+                f"audit.json: closure root {root} is under the library_options key "
+                f"{min(keys.intersection(_name_prefixes(root)))}; "
+                "AuditSolution would not build it"
             )
     keys |= {key for key, _ in cfg.time_limits if key not in CHECKS}
     unknown = sorted(keys - set(closure))

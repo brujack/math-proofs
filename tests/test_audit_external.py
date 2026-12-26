@@ -2250,6 +2250,59 @@ class RealScopeTests(unittest.TestCase):
         self.assertGreater(proc.peak_rss_kb, 0)
 
 
+@unittest.skipUnless(
+    scope_works(),
+    "systemd-run --user --scope is unavailable (CI has no user systemd)",
+)
+class RealScopeVerdictTests(unittest.TestCase):
+    """R4: a real kill and a real timeout, carried to the check's verdict."""
+
+    def setUp(self) -> None:
+        if not real_bwrap_available():
+            if "CI" in os.environ:
+                self.fail("bwrap is required under CI=true")
+            self.skipTest("bwrap is not installed")
+        guard_hang(self, 60)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.run_dir = root / "run"
+        for path in (self.run_dir, root / "tools", root / "elan"):
+            path.mkdir()
+        self.sandbox = audit_external.Sandbox(
+            run_dir=self.run_dir,
+            tools_dir=root / "tools",
+            elan_dir=root / "elan",
+        )
+
+    def verdict(self, cmd: list[str], memory_max: int, timeout: float) -> Any:
+        """The result of a check whose one step runs `cmd`."""
+        sandbox = dataclasses.replace(self.sandbox, memory_max=memory_max)
+        step = audit_external.Step("t4", (), timeout)
+
+        def rules(_ctx: Any, _counts: dict[str, int], evidence: Any) -> str:
+            audit_external._run_step(cmd, "/w", sandbox, step, evidence)
+            return ""
+
+        ctx: Any = types.SimpleNamespace(run_dir=self.run_dir)
+        return audit_external._run_check(ctx, ("T4", "one real step"), rules)
+
+    def assert_out_of_resources(self, result: Any, how: str) -> None:
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn(f"t4: ran out of resources: {how}", result.reason)
+        assert result.peak_rss_kb is not None
+        self.assertGreater(result.peak_rss_kb, 0)
+
+    def test_a_step_killed_for_memory_makes_its_check_an_error(self) -> None:
+        cmd = ["python3", "-c", "b = bytearray(200 << 20)"]
+        result = self.verdict(cmd, 64 << 20, 60)
+        self.assert_out_of_resources(result, "out of memory")
+
+    def test_a_timed_out_step_makes_its_check_an_error(self) -> None:
+        result = self.verdict(["sleep", "30"], 256 << 20, 3)
+        self.assert_out_of_resources(result, "timed out")
+
+
 class OutOfResourcesTests(unittest.TestCase):
     def reason(self, rc: int = 0, **kw: Any) -> str | None:
         fields: dict[str, Any] = {"timed_out": False, "signal": None, **kw}

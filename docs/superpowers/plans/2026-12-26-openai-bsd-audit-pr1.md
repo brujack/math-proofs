@@ -121,7 +121,7 @@ depends_on: [1]
 **Files:** `scripts/audit_external.py` (`_wait` 974, `run` 992, `run_measured` 1052, `_not_run_reason` 2770).
 
 **Interfaces:**
-- Consumes: `run_measured(..., memory_max=...)`.
+- Consumes: `run_measured(argv, *, label: str | None, timeout, pass_fds=(), memory_max=None)`; `label=None` runs without a scope (Task 1 dropped the separate `scope` argument).
 - Produces: `run(..., before_kill: Callable[[int], None] | None = None)`; `_not_run_reason` returns `ran out of resources: timed out` or `ran out of resources: out of memory` for those two cases, and keeps `killed (signal N)` for any other signal.
 
 - [ ] Tests in `RealScopeTests` (real `systemd-run`, already skipped where user scopes do not work), each under 10 s:
@@ -292,7 +292,9 @@ requirements: [R7, R9]
 acceptance:
   - cmd: python3 -m unittest tests.test_audit_external.ManifestSizeTests tests.test_audit_external.ReplayOnceTests
     exit_code: 0
-  - cmd: python3 -m unittest tests.test_audit_external tests.test_audit_source_checks
+  - cmd: python3 -m unittest tests.test_audit_external
+    exit_code: 0
+  - cmd: python3 -m unittest discover -s tests -p test_audit_source_checks.py
     exit_code: 0
   - cmd: make lint
     exit_code: 0

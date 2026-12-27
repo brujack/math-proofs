@@ -105,7 +105,11 @@ CMP_REQUIRED = (
     "theorem_names",
     "targets",
 )
-CMP_OPTIONAL = ("reference_challenge_export_sha256", "reference_solution_export_sha256")
+CMP_OPTIONAL = (
+    "reference_challenge_export_sha256",
+    "reference_solution_export_sha256",
+    "challenge_source",
+)
 CMP_PARTIAL = ("name", "config", "challenge")
 CMP_HASHES = (
     "config_sha256",
@@ -143,6 +147,8 @@ class Comparator:
     targets: str | None = None
     reference_challenge_export_sha256: str | None = None
     reference_solution_export_sha256: str | None = None
+    # "audits": config and challenge are this repo's, under audits/<family>/
+    challenge_source: str = "repo"
 
 
 @dataclass(frozen=True)
@@ -336,6 +342,28 @@ DEPENDENCY_NAMESPACES = (
 )
 
 
+def _challenge_source(raw: dict[str, Any], where: str) -> str:
+    """ "repo" when the key is absent; the only value it may hold is "audits"."""
+    if "challenge_source" not in raw:
+        return "repo"
+    if raw["challenge_source"] != "audits":
+        raise ConfigError(f'{where}: challenge_source must be "audits" when given')
+    return "audits"
+
+
+def _check_audits_paths(cfg: AuditConfig, where: str) -> None:
+    """An `audits` comparator's files are plain files directly in `audits/<family>/`."""
+    for index, cmp in enumerate(cfg.comparators):
+        if cmp.challenge_source != "audits":
+            continue
+        for key, rel in (("config", cmp.config), ("challenge", cmp.challenge)):
+            if PurePosixPath(rel).parent != PurePosixPath("audits", cfg.family):
+                raise ConfigError(
+                    f"{where}: comparators[{index}]: {key} must be one file "
+                    f"in audits/{cfg.family}/"
+                )
+
+
 def _load_comparator(
     raw: Any, index: int, prefix: str, file: str, *, partial: bool
 ) -> Comparator:
@@ -356,6 +384,7 @@ def _load_comparator(
         solution_module=_matching(raw, "solution_module", DOTTED, "a Lean name", where),
         theorem_names=_dotted_list(raw, "theorem_names", where) or (),
         targets=_rel_path(raw, "targets", where),
+        challenge_source=_challenge_source(raw, where),
         **hashes,
     )
     _check_solution_module(prefix, cmp.solution_module, where)
@@ -575,7 +604,7 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         raise ConfigError(f"{where}: closure_roots must not be empty")
     prefix = _matching(raw, "module_prefix", IDENT, "a plain identifier", where) or ""
     _check_roots(prefix, roots, where)
-    return AuditConfig(
+    cfg = AuditConfig(
         family=_load_family(raw, path, where),
         repo=_https(raw, "repo", where),
         sha=_hex40(raw, "sha", where) or "",
@@ -608,6 +637,8 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
             error=ConfigError,
         ),
     )
+    _check_audits_paths(cfg, where)
+    return cfg
 
 
 def _load_tool(raw: Any, name: str, where: str) -> Tool:
@@ -1625,6 +1656,8 @@ class Ctx:
     targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
     sanity_bytes: bytes | None = None
     export_check_bytes: bytes | None = None
+    # an `audits` comparator's config and challenge, by repo path
+    challenge_bytes: dict[str, bytes] = field(default_factory=dict)
     # the Lake manifest's packages, read before any audited code runs
     lean_packages: tuple[str, ...] | None = None
     frozen_blobs: dict[str, str] = field(default_factory=dict)
@@ -1913,13 +1946,23 @@ def _pristine_challenge_rel(cmp: Comparator) -> str:
     return _challenge_module(cmp).replace(".", "/") + ".lean"
 
 
+def _challenge_file(ctx: Ctx, root: Path, cmp: Comparator, rel: str) -> bytes:
+    """A comparator's config or challenge: the frozen bytes of this repo's, or `root`'s."""
+    if cmp.challenge_source != "audits":
+        return _read_bytes(root, rel.split("/"))
+    if rel not in ctx.challenge_bytes:
+        raise SetupError(f"{rel} was not frozen at attestation")
+    return ctx.challenge_bytes[rel]
+
+
 def copy_challenges(ctx: Ctx) -> None:
-    """Copy each comparator's pinned config and challenge from `src/` into `pristine/`."""
+    """Copy each comparator's pinned config and challenge into `pristine/`, from `src/`
+    or, for an `audits` comparator, from the bytes frozen at attestation."""
     root = src_root(ctx)
     pristine = ctx.run_dir / "pristine"
     for cmp in ctx.cfg.comparators:
-        _write(pristine / cmp.config, _read_bytes(root, cmp.config.split("/")))
-        data = _read_bytes(root, cmp.challenge.split("/"))
+        _write(pristine / cmp.config, _challenge_file(ctx, root, cmp, cmp.config))
+        data = _challenge_file(ctx, root, cmp, cmp.challenge)
         _write(pristine / _pristine_challenge_rel(cmp), data)
 
 
@@ -3151,8 +3194,8 @@ COMPARATOR_SOURCE = "leanprover/lean4:v4.36.0"
 # Where a glibc library may resolve on the host (R10); a workspace copy is refused.
 GLIBC_DIRS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64")
 INTERPRETER = "ld-linux-x86-64.so.2"
-# The trace is the dynamic loader's own `--list` (what ldd runs), not the /usr/bin/ldd bash
-# script: bash would itself load a library the traced environment names.
+# The trace is the dynamic loader's own `--list`, which is what the /usr/bin/ldd script runs.
+# Calling it directly puts no shell or script between the audit and the loader.
 LOADER = "/lib64/ld-linux-x86-64.so.2"
 VDSO = "linux-vdso.so.1"
 # The program's own entry in a `--list` trace, which has no name. glibc prints it or not at
@@ -5632,9 +5675,18 @@ def _freeze_file(ctx: Ctx, rel: str) -> bytes:
     return data
 
 
+def _freeze_challenges(ctx: Ctx) -> None:
+    for cmp in ctx.cfg.comparators:
+        if cmp.challenge_source != "audits":
+            continue
+        for rel in (cmp.config, cmp.challenge):
+            ctx.challenge_bytes[rel] = _freeze_file(ctx, rel)
+
+
 def freeze_inputs(ctx: Ctx) -> None:
-    """Read each targets file, `Sanity.lean` and C19's checker once, so checks use the
-    attested bytes."""
+    """Read each targets file, `Sanity.lean`, C19's checker and each `audits` comparator's
+    config and challenge once, so checks use the attested bytes."""
+    _freeze_challenges(ctx)
     for cmp in ctx.cfg.comparators:
         if cmp.targets is None:
             continue
@@ -5693,6 +5745,9 @@ def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
     if cfg.sanity is not None:
         rels.append(cfg.sanity)
     rels += [cmp.targets for cmp in cfg.comparators if cmp.targets is not None]
+    for cmp in cfg.comparators:
+        if cmp.challenge_source == "audits":
+            rels += [cmp.config, cmp.challenge]
     if ctx.pins is not None:
         rels += [
             t.patch
@@ -6268,8 +6323,9 @@ def _pin_lines(ctx: Ctx) -> list[str]:
     root = src_root(ctx)
     lines = [f"closure: {len(ctx.closure)}"]
     for cmp in ctx.cfg.comparators:
+        base = ctx.repo_root if cmp.challenge_source == "audits" else root
         for label, rel in (("config", cmp.config), ("challenge", cmp.challenge)):
-            digest = hashlib.sha256(_read_bytes(root, rel.split("/"))).hexdigest()
+            digest = hashlib.sha256(_read_bytes(base, rel.split("/"))).hexdigest()
             lines.append(f"{cmp.name} {label}_sha256 {digest}")
     for i in range(len(ctx.cfg.statement_sources)):
         digest = file_sha256(ctx.run_dir / "sources" / f"{i}.lean")
@@ -6563,6 +6619,19 @@ def _tool_patches(tools: dict[str, Any], toolchain: object) -> list[str]:
     return [patch for patch in patches if isinstance(patch, str)]
 
 
+def _comparator_inputs(comparators: Any) -> list[str]:
+    """The files each reviewed comparator takes from this repo."""
+    found = []
+    for cmp in comparators if isinstance(comparators, list) else []:
+        if not isinstance(cmp, dict):
+            continue
+        keys: tuple[str, ...] = ("targets",)
+        if cmp.get("challenge_source") == "audits":
+            keys = ("targets", "config", "challenge")
+        found += [cmp[key] for key in keys if isinstance(cmp.get(key), str)]
+    return found
+
+
 def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
     """What a run must attest, derived from the reviewed files at `origin/master`."""
     family = doc.get("family")
@@ -6579,10 +6648,7 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
     ]
     if isinstance(config.get("sanity"), str):
         required.append(config["sanity"])
-    comparators = config.get("comparators")
-    for cmp in comparators if isinstance(comparators, list) else []:
-        if isinstance(cmp, dict) and isinstance(cmp.get("targets"), str):
-            required.append(cmp["targets"])
+    required += _comparator_inputs(config.get("comparators"))
     tools = _origin_json(repo, "audits/tools.json")
     required += _tool_patches(tools, doc.get("toolchain"))
     _refuse_malformed_lean_patches(tools)

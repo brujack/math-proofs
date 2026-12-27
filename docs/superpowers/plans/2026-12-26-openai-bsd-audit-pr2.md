@@ -3,6 +3,8 @@
 spec: docs/superpowers/specs/2026-12-26-openai-bsd-audit-design.md
 scope: PR2
 
+> **Status: DONE** (#54): Fibonacci passes on `claude`, and Beal passes C10 on workstation with 925 replays for 925 modules and a peak of 3.1 GiB. The recorded runs of V1 follow the library-path fix.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** C10 checks each closure module exactly once under 8 GiB, checks second proofs instead of failing on them, accepts a module without declarations only when it is listed and proven empty, and records what it saw.

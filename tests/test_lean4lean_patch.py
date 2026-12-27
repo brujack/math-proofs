@@ -129,6 +129,14 @@ run_elab
     "Definition": "import A\n" + LEAN + _definition(NEWLINE.replace("x", "d")),
     "Spaced": "import A\n" + LEAN + _theorem(SPACED, "trivial"),
     "Dir": "theorem Dir.ok : True := trivial\n",
+    # A false theorem in a plain file; `_plant_parts` puts the parts of `Whole` beside it.
+    "Parts": LEAN
+    + _unchecked(
+        ".thmDecl { name := `P.no, levelParams := [], type := .const ``False [], "
+        "value := .const ``trivial [] }"
+    ),
+    "Whole": "module\npublic theorem Whole.ok : True := trivial\n",
+    "Short": "module\npublic theorem Short.ok : True := trivial\n",
     "Dir.Sub": """\
 import Lean
 open Lean
@@ -221,7 +229,16 @@ def _build_probes(bin_dir: Path, work: Path) -> Path:
     for module, text in PROBES.items():
         _compile(bin_dir, module, text, source, out)
     _compile(bin_dir, "A", REAL, source, out)
+    _plant_parts(out)
     return out
+
+
+def _plant_parts(out: Path) -> None:
+    """Give the plain `Parts` the two extra parts of a module file, and take one of its
+    three from `Short`."""
+    for part in ("server", "private"):
+        shutil.copy(out / f"Whole.olean.{part}", out / f"Parts.olean.{part}")
+    (out / "Short.olean.private").unlink()
 
 
 class _Bases:
@@ -322,6 +339,15 @@ class _Bases:
 
         def test_a_name_with_a_space_passes(self) -> None:
             self.check("Spaced", 0)
+
+        def test_parts_beside_a_plain_file_are_refused(self) -> None:
+            self.assert_refused("Parts", "3 compiled parts, expected 1")
+
+        def test_a_module_file_without_a_part_is_refused(self) -> None:
+            self.assert_refused("Short", "2 compiled parts, expected 3")
+
+        def test_a_module_file_with_its_three_parts_passes(self) -> None:
+            self.assertEqual(self.lines("Whole", "replaying "), ["replaying Whole"])
 
         def test_only_the_named_module_is_checked(self) -> None:
             self.assertEqual(self.lines("Dir", "replaying "), ["replaying Dir"])

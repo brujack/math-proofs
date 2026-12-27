@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..0b4f3cd 100644
+index b54da43..b755dd6 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -63,7 +63,7 @@ index b54da43..0b4f3cd 100644
        let addDeclAt (d : Declaration) :=
          try addDecl d catch e => throw <| IO.userError s!"at {name}: {e.toString}"
        match ci with
-@@ -280,6 +327,12 @@ def replay (ctx : Context) (env : Environment) (decl : Option Name := none) :
+@@ -280,12 +327,25 @@ def replay (ctx : Context) (env : Environment) (decl : Option Name := none) :
        if (← read).checkQuot then checkQuotInit
    return (s.numAdded, s.env)
  
@@ -76,7 +76,20 @@ index b54da43..0b4f3cd 100644
  open private ImportedModule.mk from Lean.Environment in
  unsafe def replayFromImports (module : Name) (verbose := false) (compare := false)
      (fuel : Lean4Lean.FuelConfig := {}) : IO Nat := do
-@@ -301,6 +354,10 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+   let mFile ← findOLean module
+   unless (← mFile.pathExists) do
+     throw <| IO.userError s!"object file '{mFile}' of module {module} does not exist"
++  -- An import reads a file outside the module system alone, and one of the module system
++  -- in its three parts, while the constants checked below come from the last part found.
++  -- So any other number of parts is refused, before a part is loaded.
++  let whole := if (← readModuleData mFile).1.isModule then 3 else 1
++  let beside ← #[OLeanLevel.server, .private].filterM (·.adjustFileName mFile |>.pathExists)
++  unless beside.size + 1 == whole do
++    throw <| IO.userError s!"{beside.size + 1} compiled parts, expected {whole}"
+   let mut fnames := #[mFile]
+   let sFile := OLeanLevel.server.adjustFileName mFile
+   if (← sFile.pathExists) then
+@@ -301,6 +361,10 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
      | .error e => throw <| .userError <| ← (e.toMessageData {}).toString
    let mut newConstants := {}
    for name in mod.constNames, ci in mod.constants do

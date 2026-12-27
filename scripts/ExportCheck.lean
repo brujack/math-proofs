@@ -19,10 +19,12 @@ It reads the export with its own JSON tokenizer and format reader. It deliberate
 neither `LeanExport`, `Export` nor `Lean.Json`: the exporter writes with those, and a
 misreading shared with the writer would cancel out.
 
-Exit 0: one success line on stdout. Exit 1: one refusal line on stdout, a judgment that
-the export is not faithful. Exit 2: everything else, no judgment. A crash or a format the
-reader does not know must never read as a failed proof, so every exception is caught
-(Lean itself exits 1 on an uncaught one). Callers set `LEAN_ABORT_ON_PANIC=1`.
+Exit 0: one success line on stdout: for `faithful` and `statements`, what was compared
+agrees; for `empty`, the module holds no constant. Exit 1: one refusal line on stdout, the
+opposite judgment: the export is not faithful, or the module holds constants. Exit 2:
+everything else, no judgment. A crash or a format the reader does not know must never
+read as a failed proof, so every exception is caught (Lean itself exits 1 on an uncaught
+one). Callers set `LEAN_ABORT_ON_PANIC=1`.
 
 One source compiles on every audited toolchain.
 -/

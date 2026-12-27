@@ -4559,8 +4559,8 @@ def _c10_runs(
 
 def _fresh_export_check(ctx: Ctx, evidence: Evidence, prefix: str) -> None:
     """Build the checker into a fresh `<prefix>/` (C10 and C19 each have their own). Audited
-    code has run over the run directory by now, so a link there is refused and anything
-    else is removed."""
+    code has run over the run directory by now, so a link or a regular file in the way is
+    an error, and a directory there is removed."""
     build = ctx.run_dir / prefix
     if build.is_symlink():
         raise ToolError(f"{prefix}: a symbolic link is in the way of the checker")
@@ -4756,8 +4756,9 @@ def _c19_hashes(ctx: Ctx, runs: list[C19Run]) -> None:
 
 
 def _build_export_check(ctx: Ctx, evidence: Evidence, prefix: str) -> None:
-    """Build the checker into the run directory's `prefix` with the audited release toolchain, seeing neither audited tree
-    and no LEAN_PATH, so no audited build can shadow `import Lean`."""
+    """Build the checker into the run directory's `prefix` with the audited release
+    toolchain, seeing neither audited tree and no LEAN_PATH, so no audited build can
+    shadow `import Lean`."""
     if ctx.export_check_bytes is None:
         raise ToolError(f"{EXPORT_CHECK_REL}: not frozen at attestation")
     try:

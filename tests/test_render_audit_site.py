@@ -742,7 +742,11 @@ class KernelWordingTests(unittest.TestCase):
             text = page_text(render_with_manifests({**base, "results_version": 2}))
             notes = before.count("any declaration that differs")
             self.assertEqual(text.count(said), notes)
-            self.assertIn("the export kernels check that one again.", text)
+            self.assertIn(
+                "Lean keeps the later proof; where a pinned theorem depends on it, "
+                "the export kernels check it again.",
+                text,
+            )
             for other in (1, "2", 2.0):
                 page = render_with_manifests({**base, "results_version": other})
                 self.assertNotIn(said, page_text(page))

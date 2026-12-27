@@ -99,7 +99,8 @@ DUPSKIP_NOTE = (
 DUPSKIP_PATCH = "audits/patches/lean4lean-dupskip.patch"
 DUPPROOF_NOTE = (  # runs of results_version 2
     "A second proof of a theorem already loaded is checked in full. Lean keeps the "
-    "later proof, and the export kernels check that one again."
+    "later proof; where a pinned theorem depends on it, the export kernels check it "
+    "again."
 )
 C8_ROW = "C8: retired (a strict subset of C9's --fresh replay)"
 COMPARATOR_SOURCE = (

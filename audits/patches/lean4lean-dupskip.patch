@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..78fd78a 100644
+index b54da43..0b4f3cd 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -32,10 +32,10 @@ index b54da43..78fd78a 100644
 +          return
 +        -- dupproof: a theorem the imports already hold with the same statement and another
 +        -- proof. The second proof is checked in full under a fresh name, and this run goes
-+        -- on with the imported one. Importers of this module get this later proof, which the
-+        -- kernels that read the exports check again. Walk this module's own declarations
-+        -- first: this run has the first proof in place of `name`, so a proof that reaches
-+        -- `name` through them would pass here and be circular once it replaces the first.
++        -- on with the imported one. Importers of this module get this later proof; where a
++        -- pinned theorem depends on it, the kernels that read the exports check it again.
++        -- Walk this module's own declarations first: this run has the first proof in place of
++        -- `name`, so a proof that reaches `name` through them would pass and be circular later.
 +        if let (.thmInfo e, .thmInfo n) := (existing, ci) then
 +          if e.levelParams == n.levelParams && e.type == n.type then
 +            let news := (← read).newConstants

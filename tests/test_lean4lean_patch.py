@@ -106,6 +106,9 @@ PROBES = {
     "Wrong": _raw(("P.x", "trivial")),
     "Self": _raw(("P.x", "P.x")),
     "Helper": _raw(("P.h", "P.x"), ("P.x", "P.h")),
+    "Chain": _raw(("P.h", "P.x"), ("P.k", "P.h"), ("P.x", "P.k")),
+    "Sound": "import A\ntheorem P.h : 1 + 1 = 2 := by decide\n"
+    "theorem P.x : 1 + 1 = 2 := P.h\n",
     "Type": "import A\ntheorem P.x : True := trivial\n",
     # `P.x` again, with the same statement and a universe parameter it does not use
     "Level": "import A\n"
@@ -284,6 +287,13 @@ class _Bases:
 
         def test_second_proof_through_a_helper_is_refused(self) -> None:
             self.assert_refused("Helper", CIRCULAR)
+
+        def test_second_proof_through_a_chain_of_helpers_is_refused(self) -> None:
+            self.assert_refused("Chain", CIRCULAR)
+
+        def test_second_proof_with_a_sound_helper_is_checked(self) -> None:
+            found = self.lines("Sound", "dup")
+            self.assertEqual(found, ["dupproof: checked second proof of P.x"])
 
         def test_another_statement_is_refused(self) -> None:
             self.assert_refused("Type", REDECLARED)

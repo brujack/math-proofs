@@ -1,5 +1,7 @@
 # OpenAI Weak BSD Audit PR3 (the Statements): Implementation Plan
 
+> **Status: DONE** (math-proofs#56, merged 2026-12-27)
+
 spec: docs/superpowers/specs/2026-12-26-openai-bsd-audit-design.md
 scope: PR3
 

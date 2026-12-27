@@ -153,7 +153,7 @@ class HardeningTest(unittest.TestCase):
                     s for s in steps if s.get("name") == "Install shellcheck (pinned)"
                 ]
                 self.assertEqual(len(shell), 1)
-                self.assertEqual(shell[0]["env"]["SC_VER"], "0.11.0")
+                self.assertEqual(shell[0]["env"]["SC_VER"], "0.12.0")
                 self.assertRegex(shell[0]["env"]["SC_SHA256"], r"^[0-9a-f]{64}$")
                 self.assertIn("sha256sum -c", shell[0]["run"])
 

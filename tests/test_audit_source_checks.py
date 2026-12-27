@@ -1580,7 +1580,7 @@ class C17Tests(SourceCheckCase):
 FAKE_ENV_GUARD = """
 case "$LEAN_SYSROOT" in /src-tc/*) ;; *) echo "bad LEAN_SYSROOT=$LEAN_SYSROOT" >&2; exit 7 ;; esac
 if [ -e /home/audit/.elan ]; then echo "elan directory present" >&2; exit 8; fi
-case "$LEAN_PATH" in /w/*/.lake/build/lib/lean) ;; *) echo "bad LEAN_PATH=$LEAN_PATH" >&2; exit 9 ;; esac
+case "$LEAN_PATH" in "$LEAN_SYSROOT"/lib/lean:/w/*/.lake/build/lib/lean) ;; *) echo "bad LEAN_PATH=$LEAN_PATH" >&2; exit 9 ;; esac
 """
 FAKE_LEANCHECKER = "#!/bin/sh" + FAKE_ENV_GUARD + 'echo "replaying $3 with --fresh"\n'
 FAKE_EXPORTER = "#!/bin/sh" + FAKE_ENV_GUARD + 'echo "export $*"\n'

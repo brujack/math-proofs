@@ -8,12 +8,15 @@ Ties an export (the NDJSON the kernels judge) to the `.olean` files it was taken
     ExportCheck faithful <module> <export> <target>...
     ExportCheck statements <module> <challenge export> <theorem,...> <target>...
     ExportCheck empty <module>
+    ExportCheck closure <module>
 
 `faithful` compares every record of an export with the module it was exported from.
 `statements` walks from the targets over a challenge export and compares what it reaches
 with the solution module: a pinned theorem by universe parameters and type, every other
 constant whole.
 `empty` says whether the module's own compiled data holds any constant; it reads no export.
+`closure` lists the `.olean` of every module reachable from the module by imports; it
+judges nothing and reads no export.
 
 It reads the export with its own JSON tokenizer and format reader. It deliberately uses
 neither `LeanExport`, `Export` nor `Lean.Json`: the exporter writes with those, and a
@@ -21,7 +24,8 @@ misreading shared with the writer would cancel out.
 
 Exit 0: one success line on stdout: for `faithful` and `statements`, what was compared
 agrees; for `empty`, the module holds no constant. Exit 1: one refusal line on stdout, the
-opposite judgment: the export is not faithful, or the module holds constants. Exit 2:
+opposite judgment: the export is not faithful, or the module holds constants. `closure`
+exits 0 with its count line and one path per line, or 2. Exit 2:
 everything else, no judgment. A crash or a format the reader does not know must never
 read as a failed proof, so every exception is caught (Lean itself exits 1 on an uncaught
 one). Callers set `LEAN_ABORT_ON_PANIC=1`.
@@ -959,6 +963,27 @@ unsafe def constantsHeld (module : Name) : ExceptT Fail IO Nat := do
   return parts.foldl (init := 0) fun most (data, _) =>
     max most (max data.constNames.size data.constants.size)
 
+/-! ## `closure` -/
+
+/-- The `.olean` of every module reachable from `root` by imports of any kind, `root`
+included, sorted. Only a module's first part is read: Lean writes the same import list
+into every part. A work list, not recursion: a closure holds tens of thousands. -/
+def closurePaths (root : Name) : IO (Array String) := do
+  initSearchPath (← findSysroot)
+  let mut seen : Std.HashSet Name := ({} : Std.HashSet Name).insert root
+  let mut todo := #[root]
+  let mut paths := #[]
+  while !todo.isEmpty do
+    let olean ← findOLean todo.back!
+    todo := todo.pop
+    paths := paths.push olean.toString
+    let (data, _) ← readModuleData olean
+    for i in data.imports do
+      unless seen.contains i.module do
+        seen := seen.insert i.module
+        todo := todo.push i.module
+  return paths.qsort (· < ·)
+
 /-- Print the judgment's line. Flushed here, inside `judge`'s `try`, so that a line that
 cannot be written ends in exit 2 and not in a success nobody can read. -/
 def emit (line : String) (code : UInt32) : IO UInt32 := do
@@ -979,7 +1004,8 @@ def printable (s : String) : String :=
 def usage : String :=
   "usage: ExportCheck faithful <module> <export> <target>...\n" ++
   "       ExportCheck statements <module> <challenge export> <theorem,...> <target>...\n" ++
-  "       ExportCheck empty <module>"
+  "       ExportCheck empty <module>\n" ++
+  "       ExportCheck closure <module>"
 
 /-- Judge one command line. `pinned` is empty in `faithful` mode. -/
 unsafe def judge (mode moduleArg : String) (pinned targets : List String)
@@ -1021,6 +1047,24 @@ unsafe def judgeEmpty (moduleArg : String) : IO UInt32 := do
     IO.eprintln s!"{label}: no judgment: {printable e.toString}"
     return 2
 
+/-- List the closure of one module: the count line, then one path per line. -/
+def listClosure (moduleArg : String) : IO UInt32 := do
+  let label := printable s!"export-check: closure {moduleArg}"
+  try
+    let module := moduleArg.toName
+    if module.isAnonymous then
+      IO.eprintln s!"{label}: no judgment: not a name among the arguments"
+      return 2
+    let paths ← closurePaths module
+    if let some path := paths.find? fun p => printable p != p then
+      IO.eprintln s!"{label}: no judgment: a path is not one line: {printable path}"
+      return 2
+    let header := s!"{label}: {paths.size} modules"
+    emit ("\n".intercalate (header :: paths.toList)) 0
+  catch e =>
+    IO.eprintln s!"{label}: no judgment: {printable e.toString}"
+    return 2
+
 end ExportCheck
 
 open ExportCheck in
@@ -1033,6 +1077,7 @@ unsafe def main (args : List String) : IO UInt32 := do
     judge "statements" moduleArg (pinned.splitOn ",") (target :: more)
       fun module pinned targets => statements module file pinned targets
   | ["empty", moduleArg] => judgeEmpty moduleArg
+  | ["closure", moduleArg] => listClosure moduleArg
   | _ =>
     IO.eprintln usage
     return 2

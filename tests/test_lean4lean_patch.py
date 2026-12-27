@@ -101,9 +101,9 @@ def good := thm `S.ok ``True ``True.intro
 def false (n : Name) : ConstantVal :=
   { name := n, levelParams := [], type := mkConst ``False }
 def write (module : Name) (constants : Array ConstantInfo)
-    (constNames := constants.map (·.name)) : IO Unit :=
+    (constNames := constants.map (·.name)) (imports := #[`Init]) : IO Unit :=
   saveModuleDataParts module #[(s!"{module}.olean",
-    { isModule := false, imports := #[{ module := `Init }], constNames, constants,
+    { isModule := false, imports := imports.map ({ module := · }), constNames, constants,
       extraConstNames := #[], entries := #[] })]
 def main : IO Unit := do
   let env ← importModules #[{ module := `Init }] {}
@@ -116,6 +116,9 @@ def main : IO Unit := do
   let some (.recInfo r) := env.find? `S.I.rec | throw (IO.userError "no S.I.rec")
   let whole := #[good, .inductInfo i, .ctorInfo k, .recInfo r]
   write `Plain whole
+  -- Lean builds a wrong path from either: a number ends what came before it.
+  write `Numbered #[good] (imports := #[`Init, .str (.num `Hidden 1) "Fine"])
+  write `Blank #[good] (imports := #[`Init, .str (.str .anonymous "") "Fine"])
   write `Quotient #[good, .quotInfo { false `S.no with kind := .type }]
   write `Renamed (whole.push (.ctorInfo { k with type := mkConst ``False }))
     #[`S.ok, `S.I, `S.K, `S.I.rec, `S.no]
@@ -184,6 +187,8 @@ run_elab
     "Slash": "import «Hidden/Fine»\ntheorem Slash.ok : True := trivial\n",
     "Dotted": "import «Hidden.Fine»\ntheorem Dotted.ok : True := trivial\n",
     "Nested": "import Hidden.Fine\ntheorem Nested.ok : True := trivial\n",
+    # Without `Init` a module could bring its own `Nat`, which a literal reaches unnamed.
+    "Bare": "prelude\nimport Init.Prelude\ntheorem Bare.ok : True := True.intro\n",
     # An import drops an axiom for a theorem of the same name and statement, so two
     # modules could prove each other's axioms and show none.
     "Axiom": "axiom Axiom.no : False\n",
@@ -439,6 +444,14 @@ class _Bases:
 
         def test_an_import_name_with_a_dot_inside_a_part_is_refused(self) -> None:
             self.assert_refused("Dotted", "an import name is not plain")
+
+        def test_an_import_name_with_a_number_or_an_empty_part_is_refused(self) -> None:
+            for module in ("Numbered", "Blank"):
+                with self.subTest(module):
+                    self.assert_refused(module, "an import name is not plain")
+
+        def test_a_module_without_init_is_refused(self) -> None:
+            self.assert_refused("Bare", "does not import Init")
 
         def test_a_plain_nested_import_passes(self) -> None:
             self.assertEqual(self.lines("Nested", "replaying "), ["replaying Nested"])

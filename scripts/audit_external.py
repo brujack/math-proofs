@@ -3999,7 +3999,7 @@ def _olean_count(paths: Sequence[str]) -> int:
     return sum(p.startswith(OLEAN_DIR) and p.endswith(".olean") for p in paths)
 
 
-# 3: the challenge's build, which C4 and the challenge exports load from
+# C3: the challenge's build, which C4 and the challenge exports load from
 def _pristine_gate(ctx: Ctx, *, built: bool) -> None:
     """Refuse a `pristine` library that holds more than the challenge modules the audit
     had built; with `built`, after that build, one that lacks any of them too."""

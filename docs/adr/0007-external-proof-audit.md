@@ -105,12 +105,13 @@ This replaces two statements of the amendments above:
 
 ### What a C10 pass says about a module
 
-An importing module reads the compiled file, not the replay of it, so C10's patched lean4lean now requires the two to agree. It refuses a module when:
+An importing module reads the compiled file, not the replay of it, so C10's patched lean4lean now requires the two to agree. For a module-system file it reads the last of the three parts, the private one, which is also the part every check imports; it does not compare the public part with it (Backlog). It refuses a module when:
 
 - its compiled parts are not one plain file, or the three parts of a module-system file;
 - a part of an import's name holds a slash, a backslash or a dot, or is empty or a number, because Lean puts each part into a file path as it is;
+- it does not import `Init`. A literal reaches `Nat` or `String` without naming it, so a module that brought its own could prove `False` from a number;
 - a name is stored twice, or a constant is stored under another name;
 - a stored constant differs from the one the replay holds, whatever safety the file marks it with, or the replay made a constant that the file leaves out;
-- it states an axiom that is not marked unsafe. An import drops an axiom for a theorem of the same name and statement, so two modules could prove each other's axioms and leave none to report.
+- it states an axiom that is not marked unsafe. An import drops an axiom for a theorem of the same name and statement, so two modules could prove each other's axioms and leave none to report. The rule is strict on purpose: C10 also fails a library that states an axiom its headline theorem never uses, and such a `fail` says nothing against that theorem.
 
-One difference is allowed: the second proof of a theorem that the imports already hold, which is checked apart and must be on the reviewed list. Each rule closes a crafted file that C10 passed on 2026-12-26 while it held, or let an importer prove, `False`. C9 and the paranoid kernel refused every one of them. No module of the Fibonacci, Euclid, Beal and BSD builds breaks the rules on names, parts, imports and axioms (15,623 modules, 502,100 constants).
+One difference is allowed: the second proof of a theorem that the imports already hold, which is checked apart and must be on the reviewed list. Each rule closes a crafted file that C10 passed on 2026-12-26 while it held, or let an importer prove, `False`, or a variant of one. C9 and the paranoid kernel refused every one of them. No module of the Fibonacci, Euclid, Beal and BSD builds breaks the rules on names, parts, imports, `Init` and axioms (15,623 modules, 502,100 constants), and a replay of all 925 Beal modules and 1,500 random BSD modules refused none.

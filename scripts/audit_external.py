@@ -1401,7 +1401,7 @@ class CheckResult:
     detail: str
     reason: str
     kernels: list[Any] | None = None
-    sources: list[dict[str, str]] | None = None
+    sources: list[dict[str, Any]] | None = None
     c10: dict[str, Any] | None = None
 
 
@@ -2351,10 +2351,10 @@ def _coverage_failures(ctx: Ctx) -> dict[int, str]:
 
     The challenge is read once more, through the pinned reader, so the text judged is the
     pinned bytes. One comparator's entries share one verdict: the lines are covered by the
-    union of their headers.
+    union of their headers. A comparator whose sources are reviewed is not judged (R20).
     """
     failures: dict[int, str] = {}
-    named = {src.comparator for src in ctx.cfg.statement_sources}
+    named = {s.comparator for s in ctx.cfg.statement_sources if s.context is None}
     for name in sorted(named):
         cmp = _comparator_named(ctx, name)
         indexes = [
@@ -2383,7 +2383,7 @@ def _worst(statuses: Sequence[str]) -> str:
     return "error" if "error" in statuses else "fail" if "fail" in statuses else "pass"
 
 
-def _c14_outcome(ctx: Ctx) -> tuple[str, str, list[dict[str, str]]]:
+def _c14_outcome(ctx: Ctx) -> tuple[str, str, list[dict[str, Any]]]:
     """`(status, reason or passing detail, sources fields)` over every entry (R9, R13)."""
     verdicts = _judge_entries(ctx)
     fields = [v.fields for v in verdicts]
@@ -2400,11 +2400,13 @@ def _c14_outcome(ctx: Ctx) -> tuple[str, str, list[dict[str, str]]]:
 def check_c14(ctx: Ctx) -> CheckResult:
     """C14: each statement source is byte-identical to the challenge and predates the audit.
 
+    What is identical is each listed block; a reviewed source's surroundings are not judged (R20).
+
     Runs no Lean and reads only the pinned comparator challenge under `pristine/` (R3). The
     worst status over the entries wins, `error` over `fail` (R6); R13 runs only once every
     entry passed. No entries pass with `no independent statement source` (R9).
     """
-    outcome: list[tuple[str, str, list[dict[str, str]]]] = []
+    outcome: list[tuple[str, str, list[dict[str, Any]]]] = []
 
     def rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
         if not ctx.cfg.statement_sources:

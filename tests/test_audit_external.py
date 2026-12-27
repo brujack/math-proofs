@@ -3616,6 +3616,26 @@ class CheckC14Tests(RealGitCase):
             {0: result.reason, 1: result.reason},
         )
 
+    def reviewed_source(self, text: str, header: str) -> Any:
+        return dataclasses.replace(
+            self.add_source(text, definitions=(header,)),
+            context="reviewed",
+            context_note="B read it",
+        )
+
+    def test_r20_reviewed_sources_skip_the_line_coverage_rule(self) -> None:
+        first = self.reviewed_source(C14_ONLY_H1, C14_H1)
+        second = self.reviewed_source(C14_ONLY_H2, C14_H2)
+        ctx = self.c14_ctx(first, second, challenge=C14_STRAY)
+        self.assertEqual(audit_external._coverage_failures(ctx), {})
+        result = audit_external.check_c14(ctx)
+        self.assertEqual(result.status, "pass")
+        self.assertEqual(result.detail.count("context: reviewed"), 2)
+        self.assertEqual(
+            [(f["definitions"], f["context"]) for f in result.sources or []],
+            [([C14_H1], "reviewed"), ([C14_H2], "reviewed")],
+        )
+
     def test_a_log_failure_with_empty_stderr_is_error_not_pass(self) -> None:
         src = self.add_source()
         real = audit_external._source_git

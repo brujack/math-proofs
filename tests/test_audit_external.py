@@ -7830,6 +7830,21 @@ class C10ListTests(C10Case):
         self.assertEqual(result.status, "fail", result.reason)
         self.assertEqual(result.c10["dupproofs"]["extra"], ["Beal.B: x"])
 
+    def test_an_unlisted_dupskip_of_a_killed_module_fails(self) -> None:
+        killed = self.fake_proc(137, f"{SKIP}x\n", oom_killed=True)
+        with self.per_module(**{"Beal.B": killed}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertEqual(result.c10["dupskips"]["extra"], ["x"])
+
+    def test_the_lines_of_a_module_that_exits_1_are_observed(self) -> None:
+        refused = self.fake_proc(1, f"replaying Beal.B\n{PROOF}x\n{SKIP}y\n")
+        with self.per_module(**{"Beal.B": refused}):
+            result = self.run_c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertEqual(result.c10["dupproofs"]["observed"], ["Beal.B: x"])
+        self.assertEqual(result.c10["dupskips"]["observed"], ["y"])
+
     def test_a_line_a_kill_cut_short_is_not_read(self) -> None:
         killed = self.fake_proc(137, f"{PROOF}x\n{SKIP}ha", oom_killed=True)
         self.expect(expected_dupproofs=("Beal.B: x",))
@@ -7957,6 +7972,25 @@ class C10RecordTests(C10Case):
                 "empty_modules": self.EMPTY,
             },
         )
+
+    def test_runs_that_did_not_pass_give_the_largest_and_longest(self) -> None:
+        def fake(cmd: list[str], **_k: Any) -> Any:
+            mod = cmd[-1]
+            out = f"replaying {mod}\nchecked 1 declarations\n"
+            if mod == "Beal.B":
+                time.sleep(0.3)
+                return self.fake_proc(-9, "", timed_out=True, peak_rss_kb=10)
+            if mod == "Beal.A":
+                return self.fake_proc(1, out, peak_rss_kb=900)
+            return self.fake_proc(0, out, peak_rss_kb=10)
+
+        with mock.patch.object(audit_external, "run_sandboxed", side_effect=fake):
+            result = self.run_c10()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertGreaterEqual(result.c10["longest_seconds"], 0.3)
+        self.assertEqual(result.c10["longest_module"], "Beal.B")
+        self.assertEqual(result.c10["peak_rss_kb"], 900)
+        self.assertEqual(result.c10["peak_module"], "Beal.A")
 
     def test_a_fail_beside_a_kill_is_a_fail_and_names_both(self) -> None:
         refused = self.fake_proc(1, "replaying Beal.A\n")
@@ -8092,6 +8126,30 @@ class C10EmptyModuleTests(C10EmptyCase):
                 result = self.c10()
                 self.assertEqual(result.status, "error", result.reason)
                 self.assertEqual(result.c10["not_passed"], ["Beal.C"])
+
+    def test_every_listed_module_is_asked_after_one_gives_no_judgment(
+        self,
+    ) -> None:
+        self.cfg = dataclasses.replace(
+            self.cfg, expected_empty_modules=("Beal.A", "Beal.C")
+        )
+        empty = "replaying Beal.A\nchecked 0 declarations\n"
+        self.modules["Beal.A"] = self.fake_proc(0, empty)
+        plain = self.fake
+
+        def fake(cmd: list[str], **kw: Any) -> Any:
+            found = plain(cmd, **kw)
+            if "/w/c10/export-check" not in cmd:
+                return found
+            if cmd[-1] == "Beal.A":
+                return self.fake_proc(2)
+            return self.fake_proc(1, empty_line("Beal.C", "refused: 1 constants"))
+
+        with mock.patch.object(self, "fake", fake):
+            result = self.c10(jobs=1)
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn("Beal.C: `empty` refused", result.reason)
+        self.assertEqual(self.empty_runs(), ["Beal.A", "Beal.C"])
 
     def test_a_listed_module_that_declares_or_repeats_is_not_asked(self) -> None:
         skip = f"replaying Beal.C\n{SKIP}x\nchecked 0 declarations\n"
@@ -11020,6 +11078,20 @@ class C10PublicRecordTests(RecordCase):
         kept = self.recorded_check("C10")["c10"]
         self.assertEqual(kept["not_passed"], ["<host>", "a.x"])
         self.assertEqual(kept["dupproofs"]["extra"], ["<host>", "a.x"])
+
+    def test_the_largest_and_longest_module_are_scrubbed_alike(self) -> None:
+        listed, other = f"A.{HOSTNAME}", f"B.{HOSTNAME}"
+        self.attest_lists(expected_empty_modules=[listed])
+        for peak, longest in ((listed, other), (other, listed)):
+            with self.subTest(peak=peak):
+                self.failing(peak_module=peak, longest_module=longest)
+                rc, err = self.record()
+                self.assertEqual(rc, 0, err)
+                kept = self.recorded_check("C10")["c10"]
+                want = {listed: listed, other: "B.<host>"}
+                self.assertEqual(kept["peak_module"], want[peak])
+                self.assertEqual(kept["longest_module"], want[longest])
+                shutil.rmtree(self.target)
 
     def test_listed_entries_are_stored_word_for_word(self) -> None:
         name = f"A.{HOSTNAME}"

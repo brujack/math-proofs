@@ -34,10 +34,10 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           title="$(gh pr view "${PR_NUMBER}" --json title --jq .title)" || exit 1
-          if printf '%s\n' "${title}" | grep -qE '^(feat|fix|docs|ci|refactor|test|chore|perf|build|style|revert)(\([^)]+\))?(!)?: .+'; then
+          if grep -qE '^(feat|fix|docs|ci|refactor|test|chore|perf|build|style|revert)(\([^)]+\))?(!)?: .+' <<< "${title}"; then
             exit 0
           fi
-          if printf '%s\n' "${title}" | grep -qE '^Revert ".+"$'; then
+          if grep -qE '^Revert ".+"$' <<< "${title}"; then
             exit 0
           fi
           printf 'PR title is not a Conventional Commit: %s\n' "${title}" >&2

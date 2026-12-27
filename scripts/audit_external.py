@@ -688,7 +688,8 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         ),
     )
     _check_audits_paths(cfg, where)
-    _check_needs(cfg, where)
+    if not partial:  # a partial one may not name its solution module yet
+        _check_needs(cfg, where)
     return cfg
 
 
@@ -1776,7 +1777,7 @@ def _limit(ctx: Ctx, fallback: float) -> float:
     """
     if ctx.deadline is None:
         return fallback
-    return max(1.0, ctx.deadline - time.monotonic())
+    return max(1.0, ctx.deadline - _now())
 
 
 def new_run_dir(
@@ -4764,11 +4765,16 @@ def _c10_listed_empty(
 
 
 def _c10_empty_runs(
-    ctx: Ctx, runs: list[Invocation], judged: list[Judged], evidence: Evidence
+    ctx: Ctx,
+    runs: list[Invocation],
+    judged: list[Judged],
+    first: int,
+    evidence: Evidence,
 ) -> list[Judged]:
-    """Settle each listed module that checked nothing (R14); no other module is asked."""
+    """Settle each listed module that checked nothing (R14); no other module is asked.
+    `first` numbers the scope of the first of `runs`."""
     settled = []
-    for index, (run_, found) in enumerate(zip(runs, judged, strict=True)):
+    for index, (run_, found) in enumerate(zip(runs, judged, strict=True), start=first):
         if found.empty and found.unjudged:
             label = f"c10empty{index}"
             violation, why = _c10_listed_empty(ctx, run_.module, label, evidence)
@@ -4777,15 +4783,33 @@ def _c10_empty_runs(
     return settled
 
 
-def _c10_judge(
-    ctx: Ctx, runs: list[Invocation], counts: dict[str, int], evidence: Evidence
-) -> str:
-    """Rule violations fail; a module without a judgment is an error, unless one failed."""
+def _c10_judged(
+    ctx: Ctx, runs: list[Invocation], first: int, evidence: Evidence
+) -> list[Judged]:
+    """Keep the evidence of `runs` and judge them; called once for each run."""
     for run_ in runs:
         if run_.proc is not None:
             evidence.add(run_.module, run_.proc)
     judged = [_judge_run(ctx, run_) for run_ in runs]
-    judged = _c10_empty_runs(ctx, runs, judged, evidence)
+    return _c10_empty_runs(ctx, runs, judged, first, evidence)
+
+
+def _c10_problems(ctx: Ctx, runs: list[Invocation], judged: list[Judged]) -> list[str]:
+    """Every rule the runs so far violate. A module that has not run is missing nothing."""
+    record = _c10_record(ctx, runs, judged)
+    completed = {r.module for r in runs if not r.unrun}
+    problems = [j.problem for j in judged if j.problem]
+    return problems + _list_problems(set(ctx.closure), record, completed)
+
+
+def _c10_judge(
+    ctx: Ctx,
+    runs: list[Invocation],
+    judged: list[Judged],
+    counts: dict[str, int],
+    evidence: Evidence,
+) -> str:
+    """Rule violations fail; a module without a judgment is an error, unless one failed."""
     record = _c10_report(ctx, runs, judged, evidence)
     skips = record["dupskips"]["observed"]
     counts.update(
@@ -4795,9 +4819,7 @@ def _c10_judge(
         ),
         dupskips=len(skips),
     )
-    completed = {r.module for r in runs if not r.unrun}
-    problems = [j.problem for j in judged if j.problem]
-    problems += _list_problems(set(ctx.closure), record, completed)
+    problems = _c10_problems(ctx, runs, judged)
     if problems:
         raise SetupError("; ".join(problems[:5]))
     unjudged = [j.unjudged for j in judged if j.unjudged]
@@ -4850,26 +4872,41 @@ def _wait_off_the_clock(ctx: Ctx, gib: int) -> None:
             ctx.deadline += _now() - started
 
 
-def _c10_alone(
-    ctx: Ctx, inside: PurePosixPath, held: list[tuple[str, int]], first: int
-) -> list[Invocation]:
-    """Run each `(module, GiB)` by itself with that limit; `first` numbers its scope."""
-    if not held:
-        return []
+def _c10_held(
+    ctx: Ctx, inside: PurePosixPath, index: int, held: tuple[str, int]
+) -> Invocation:
+    """Wait for one `(module, GiB)`, then run it with that limit."""
+    module, gib = held
+    try:
+        _wait_off_the_clock(ctx, gib)
+    except ToolError as exc:
+        return Invocation(module, None, f"{module}: {exc}")
     env = _direct_env(ctx, "sol", _sysroot(ctx))
     sandbox = dataclasses.replace(_c10_sandbox(ctx), env=env)
-    runs = []
-    for index, (module, gib) in enumerate(held, start=first):
-        try:
-            _wait_off_the_clock(ctx, gib)
-        except ToolError as exc:
-            runs.append(Invocation(module, None, f"{module}: {exc}"))
-            continue
-        own = sandbox
-        if sandbox.scope:
-            own = dataclasses.replace(sandbox, memory_max=gib << 30)
-        runs.append(_c10_run(ctx, inside, own, index, module))
-    return runs
+    if sandbox.scope:
+        sandbox = dataclasses.replace(sandbox, memory_max=gib << 30)
+    return _c10_run(ctx, inside, sandbox, index, module)
+
+
+def _c10_alone(
+    ctx: Ctx,
+    inside: PurePosixPath,
+    held: list[tuple[str, int]],
+    done: tuple[list[Invocation], list[Judged]],
+    evidence: Evidence,
+) -> None:
+    """Run each held module by itself, adding its run and judgment to `done`. After a
+    violation none is started: a stop while one waits or runs would lose the `fail`."""
+    runs, judged = done
+    for module, gib in held:
+        index = len(runs)
+        if _c10_problems(ctx, runs, judged):
+            why = f"{module}: not started, another module failed"
+            run_ = Invocation(module, None, why)
+        else:
+            run_ = _c10_held(ctx, inside, index, (module, gib))
+        runs.append(run_)
+        judged += _c10_judged(ctx, [run_], index, evidence)
 
 
 def _fresh_export_check(ctx: Ctx, evidence: Evidence, prefix: str) -> None:
@@ -4906,8 +4943,9 @@ def _c10_replay(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     pooled = [m for m in here if m not in needs]
     runs = _c10_runs(ctx, inside, pooled, counts["workers"])
     held = [(m, needs[m]) for m in here if m in needs]
-    runs += _c10_alone(ctx, inside, held, len(runs))
-    return _c10_judge(ctx, runs, counts, evidence)
+    judged = _c10_judged(ctx, runs, 0, evidence)
+    _c10_alone(ctx, inside, held, (runs, judged), evidence)
+    return _c10_judge(ctx, runs, judged, counts, evidence)
 
 
 def check_c10(ctx: Ctx) -> CheckResult:
@@ -6387,7 +6425,7 @@ def _run_one(ctx: Ctx, cid: str) -> CheckResult:
     refusal = _memory_refusal(ctx, cid)
     if refusal:
         return _not_run(cid, refusal)
-    ctx.deadline = time.monotonic() + timeout_for(ctx, cid)
+    ctx.deadline = _now() + timeout_for(ctx, cid)
     return _check_function(cid)(ctx)
 
 

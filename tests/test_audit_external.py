@@ -15902,6 +15902,14 @@ class NeedsMemoryConfigTests(ConfigCase):
                 self.assertIn("one solution module", message)
         self.load(self.needs({"OAI.A": 1}, comparators=two))
 
+    def test_a_partial_config_needs_no_solution_module_for_a_check(self) -> None:
+        bare = comparator()
+        del bare["solution_module"]
+        for check in ("C9", "C15"):
+            with self.subTest(check=check):
+                data = self.needs({check: 1}, comparators=[bare])
+                self.load(data, partial=True)
+
     def test_a_listed_empty_module_cannot_have_an_entry(self) -> None:
         data = self.needs({"OAI.A": 1}, expected_empty_modules=["OAI.A"])
         self.assertIn("expected_empty_modules", reject(self, data))
@@ -16190,34 +16198,58 @@ class AwayRunTests(RunnerCase):
         self.assertEqual(self.checks_called(), ["S0"])
 
     def test_a_check_waits_and_its_time_limit_starts_after(self) -> None:
-        self.doc["time_limits"] = {"C9": 100}
-        self.available = [GIB, GIB, 64 * GIB]
-        deadlines: list[float] = []
-        self.hooks["C9"] = lambda ctx: deadlines.append(ctx.deadline - time.monotonic())
-        waited: list[float] = []
-        real = audit_external.wait_for_memory
-
-        def watched(gib: int) -> None:
-            real(gib)
-            waited.append(time.monotonic())
-
-        with mock.patch.object(audit_external, "wait_for_memory", watched):
-            rc, err = self.run_main(C9=10)
-        self.assertEqual(rc, 0, err)
-        self.assertEqual(len(waited), 1)
-        self.assertGreater(self.clock[0], 0)
-        self.assertGreater(deadlines[0], 90)
+        self.doc["time_limits"] = {"C9": 100, "C15": 100}
+        for check in ("C9", "C15"):
+            with self.subTest(check=check):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                self.clock = [0.0]
+                self.available = [GIB, GIB, 64 * GIB]
+                seen: list[float] = []
+                self.hooks.clear()
+                self.hooks[check] = lambda ctx, out=seen: out.append(ctx.deadline)
+                rc, err = self.run_main(**{check: 10})
+                self.assertEqual(rc, 0, err)
+                # two polls of 30 s, then the check's own 100 s
+                self.assertEqual((self.clock[0], seen), (60.0, [160.0]))
 
     def test_memory_that_never_comes_is_error_and_the_check_does_not_start(
         self,
     ) -> None:
-        self.available = [GIB]
-        rc, err = self.run_main(C9=10)
-        self.assertEqual(rc, 3, err)
-        self.assertNotIn("C9", self.checks_called())
-        self.assertIn("C10", self.checks_called())
-        self.assertEqual(self.statuses_of()["C9"], "error")
-        self.assertIn("10 GiB", err)
+        for check in ("C9", "C15"):
+            with self.subTest(check=check):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                self.calls.clear()
+                self.available = [GIB]
+                rc, err = self.run_main(**{check: 10})
+                self.assertEqual(rc, 3, err)
+                self.assertNotIn(check, self.checks_called())
+                self.assertIn("C10", self.checks_called())
+                self.assertEqual(self.statuses_of()[check], "error")
+                self.assertIn("10 GiB", err)
+                del self.doc["needs_memory_gib"]
+
+    def test_an_entry_on_a_module_without_commands_is_refused(self) -> None:
+        header = audit_external.Header((), False)
+        self.doc["needs_memory_gib"] = {"OAI.A": 1}
+        with mock.patch.object(
+            audit_external, "compute_closure", return_value={"OAI.A": header}
+        ):
+            self.assert_setup_refuses("no commands")
+
+    def test_an_entry_on_a_listed_empty_module_is_refused(self) -> None:
+        self.doc["expected_empty_modules"] = ["OAI.A"]
+        rc, err = self.run_main(**{"OAI.A": 1})
+        self.assertEqual(rc, 2, err)
+        self.assertIn("expected_empty_modules", err)
+        self.assertEqual(self.calls, [])
+
+    def test_setup_refuses_an_entry_the_loader_did_not_see(self) -> None:
+        ctx = away_ctx({"OAI.A": 1})
+        ctx.cfg.comparators = ()
+        ctx.cfg.expected_empty_modules = ("OAI.A",)
+        ctx.closure = {"OAI.A": audit_external.Header((), True)}
+        with self.assertRaisesRegex(audit_external.ToolError, "expected_empty"):
+            audit_external._check_away(ctx)
 
 
 class CheckOwnLimitTests(AuditCase):
@@ -16273,6 +16305,8 @@ class C10AwayCase(C10Case):
         super().setUp()
         self.ran: list[str] = []
         self.limit_of: dict[str, int | None] = {}
+        self.env_of: dict[str, Any] = {}
+        self.slow: dict[str, float] = {}
         self.fakes: dict[str, Any] = {}
         patcher = mock.patch.object(
             audit_external, "run_sandboxed", side_effect=self.fake_run
@@ -16284,6 +16318,8 @@ class C10AwayCase(C10Case):
         module = cmd[-1]
         self.ran.append(module)
         self.limit_of[module] = kw["sandbox"].memory_max
+        self.env_of[module] = kw["sandbox"].env
+        time.sleep(self.slow.get(module, 0))
         said = f"replaying {module}\nchecked 1 declarations\n"
         return self.fakes.get(module) or self.fake_proc(0, said)
 
@@ -16302,9 +16338,22 @@ class C10AwayCase(C10Case):
         self.cfg = dataclasses.replace(self.cfg, **expected)
 
 
+class C10EmptyHeldTests(C10EmptyCase):
+    def test_the_empty_run_and_each_log_are_written_once(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, needs_memory_gib=(("Beal.A", 10),))
+        with mock.patch.object(audit_external, "wait_for_memory"):
+            result = self.c10(away_plan=frozenset())
+        self.assertEqual(result.status, "pass", result.reason)
+        self.assertEqual(self.empty_runs(), ["Beal.C"])
+        log = (Path(self.ctx().run_dir) / result.log).read_text(encoding="utf-8")
+        for module in C5_MODULES:
+            self.assertEqual(log.count(f"replaying {module}\n"), 1, module)
+
+
 class C10AloneModuleTests(C10AwayCase):
     def test_a_module_with_an_entry_runs_last_with_its_own_limit(self) -> None:
         self.needs(Beal_A=10)
+        self.slow["Beal.A"] = 0.2
         result = self.away(scope=True)
         self.assertEqual(result.status, "pass", result.reason)
         self.assertEqual(self.ran[-1], "Beal.A")
@@ -16321,7 +16370,67 @@ class C10AloneModuleTests(C10AwayCase):
             {k: own[k] for k in ("module", "limit_gib", "peak_rss_kb")},
             {"module": "Beal.A", "limit_gib": 10, "peak_rss_kb": 10},
         )
-        self.assertIsInstance(own["seconds"], float)
+        self.assertGreaterEqual(own["seconds"], 0.2)
+        self.assertEqual(own["seconds"], record["longest_seconds"])
+
+    def test_the_lone_module_has_the_pooled_environment(self) -> None:
+        self.needs(Beal_A=10)
+        self.assertEqual(self.away().status, "pass")
+        self.assertTrue(self.env_of["Beal.B"])
+        self.assertEqual(self.env_of["Beal.A"], self.env_of["Beal.B"])
+
+    def stopped_wait(self, *after: str) -> Any:
+        """A wait the run is stopped in, once every module of `after` has run."""
+
+        def wait(gib: int) -> None:
+            if set(after) <= set(self.ran):
+                raise SystemExit("stopped in the wait")
+
+        return mock.patch.object(audit_external, "wait_for_memory", wait)
+
+    def assert_not_started(self, result: Any, *held: str) -> None:
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertFalse(set(held) & set(self.ran), self.ran)
+        self.assertLessEqual(set(held), set(result.c10["not_passed"]))
+        self.assertEqual(result.c10["own_limits"], [])
+
+    def test_a_pooled_violation_starts_no_held_module(self) -> None:
+        self.needs(Beal_A=10)
+        self.fakes["Beal.B"] = self.fake_proc(1, "")
+        with self.stopped_wait():
+            self.assert_not_started(self.away(), "Beal.A")
+
+    def test_a_pooled_extra_entry_starts_no_held_module(self) -> None:
+        self.needs(Beal_A=10)
+        said = (
+            "replaying Beal.B\ndupskip: skipped identical duplicate y\n"
+            "checked 1 declarations\n"
+        )
+        self.fakes["Beal.B"] = self.fake_proc(0, said)
+        with self.stopped_wait():
+            self.assert_not_started(self.away(), "Beal.A")
+
+    def test_a_pooled_missing_entry_starts_no_held_module(self) -> None:
+        self.needs(Beal_A=10)
+        self.lists(expected_dupproofs=("Beal.B: x",))
+        with self.stopped_wait():
+            self.assert_not_started(self.away(), "Beal.A")
+
+    def test_a_held_violation_starts_no_later_held_module(self) -> None:
+        self.needs(Beal_A=10, Beal_C=10)
+        self.fakes["Beal.A"] = self.fake_proc(1, "")
+        with self.stopped_wait("Beal.A"):
+            result = self.away()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertNotIn("Beal.C", self.ran)
+        self.assertEqual(result.c10["not_passed"], ["Beal.A", "Beal.C"])
+        self.assertEqual([o["module"] for o in result.c10["own_limits"]], ["Beal.A"])
+
+    def test_a_held_module_without_judgment_does_not_stop_the_next(self) -> None:
+        self.needs(Beal_A=10, Beal_C=10)
+        self.fakes["Beal.A"] = self.fake_proc(0, "", timed_out=True)
+        self.assertEqual(self.away().status, "error")
+        self.assertIn("Beal.C", self.ran)
 
     def test_an_away_module_is_not_run_and_c10_is_away(self) -> None:
         self.needs(Beal_B=10)

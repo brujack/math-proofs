@@ -1,0 +1,13 @@
+{
+  "challenge_module": "ComparatorChallenges.EllipticCompletion",
+  "solution_module": "OAI.NumberTheory.BSD.WeakBSD",
+  "theorem_names": [
+    "OAI.NumberTheory.RankCircuits.XL.EC.completionExistence"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

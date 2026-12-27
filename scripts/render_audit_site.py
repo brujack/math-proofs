@@ -923,6 +923,7 @@ def _finished(doc: Doc | None) -> bool:
 NOTE_GATE = (
     "The verification note is shown only for a recorded run whose inputs are reviewed."
 )
+NO_RUN = "Not audited yet: no run is recorded."
 STATEMENT_NOT_SHOWN = {
     "c1": "C1 did not pass, so the plain-language statement is not shown.",
     "missing": "No plain-language statement is recorded for this challenge.",
@@ -1758,6 +1759,8 @@ def _family_page(
     out_dir.mkdir(parents=True, exist_ok=True)
     stamps, refused = _stamps(family_dir)
     sections = [_note(f"skipped run directory: {n}") for n in refused]
+    if not stamps:
+        sections.append(_note(NO_RUN))
     site_doc, site_problem = site
     if site_problem is not None:
         sections.append(_note(f"site.json not used: {site_problem}"))
@@ -1818,12 +1821,19 @@ def _family_dirs(audits_dir: Path) -> tuple[list[Path], list[str]]:
     return good, [p.name for p in seen if p not in good]
 
 
-def render(audits_dir: Path, out: Path, reader: Reader) -> None:
-    """Write `index.html`, one page per project (family directory) and `.nojekyll` under `out`."""
+def render(
+    audits_dir: Path, out: Path, reader: Reader, unrun: Sequence[str] = ()
+) -> None:
+    """Write `index.html`, one page per project and `.nojekyll` under `out`.
+
+    A project is a family directory, or a name in `unrun`: a family with no recorded run
+    has no directory under `audits_dir`.
+    """
     out.mkdir(parents=True, exist_ok=True)
     good, refused = _family_dirs(audits_dir)
+    named = {audits_dir / n for n in unrun if FAMILY_NAME.fullmatch(n)}
     rows = []
-    for family_dir in good:
+    for family_dir in sorted({*good, *(named - {audits_dir / n for n in refused})}):
         site_doc, problem = _site(family_dir.name, reader)
         out_dir = out / family_dir.name
         _, latest = _family_page(family_dir, out_dir, reader, (site_doc, problem))
@@ -1890,6 +1900,12 @@ class GitReader:
     def __init__(self, repo: Path, remote: str, rev: str | None = None) -> None:
         self.repo, self.remote = repo, remote
         self.rev = rev or f"{remote}/master"
+
+    def families(self) -> list[str]:
+        """Each `audits/<name>/` of this revision that holds an `audit.json`."""
+        listed = _git_text(self.repo, ["ls-tree", "--name-only", self.rev, "audits/"])
+        names = [line.removeprefix("audits/") for line in listed.splitlines()]
+        return [n for n in names if self.blob(f"audits/{n}/audit.json") is not None]
 
     def blob(self, path: str) -> str | None:
         try:
@@ -2026,7 +2042,7 @@ def _publish(repo: Path, remote: str) -> None:
         work = Path(tmp)
         _extract_archive(archive, work / "src")
         reader = GitReader(repo, remote)
-        render(work / "src" / AUDITS_SUBDIR, work / "out", reader)
+        render(work / "src" / AUDITS_SUBDIR, work / "out", reader, reader.families())
         (work / "index").mkdir()
         tree = _tree_of(repo, work / "out", work / "index")
     new = _commit(repo, tree, remote)

@@ -1496,6 +1496,28 @@ class PublishTests(unittest.TestCase):
         self.assertIn(STAMP, page)
         self.assertNotIn("inputs not reviewed", page)
 
+    def test_publish_gives_a_page_to_a_family_without_a_run(self) -> None:
+        for rel in ("audits/new-fam/audit.json", "audits/toolchain/Dockerfile"):
+            path = self.repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}\n", encoding="utf-8")
+        self.git("add", "audits")
+        self.git(
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "new family",
+        )
+        self.git("push", "-q", "origin", "master")
+        self.assertEqual(self.publish(), 0)
+        files = self.tree_files("gh-pages")
+        self.assertIn("new-fam/index.html", files)
+        self.assertNotIn("toolchain/index.html", files)
+
     def test_publish_creates_gh_pages_with_rendered_tree(self) -> None:
         self.assertEqual(self.publish(), 0)
         files = self.tree_files("refs/heads/gh-pages")
@@ -1937,6 +1959,35 @@ class WorkingTreeReader:
     def text(self, path: str, commit: str | None = None) -> str | None:
         target = REPO_ROOT / path
         return target.read_text(encoding="utf-8") if target.is_file() else None
+
+
+class UnrunFamilyTests(unittest.TestCase):
+    def render(self, unrun: list[str]) -> tuple[str, str]:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            write_run(audits, results())
+            site.render(audits, out, READER, unrun=unrun)
+            index = (out / "index.html").read_text(encoding="utf-8")
+            pages = "".join(
+                (out / n / "index.html").read_text(encoding="utf-8")
+                for n in unrun
+                if (out / n / "index.html").is_file()
+            )
+            return index, pages
+
+    def test_a_family_without_a_run_gets_a_page(self) -> None:
+        index, page = self.render(["new-fam"])
+        self.assertIn('href="new-fam/index.html"', index)
+        self.assertIn(site.NO_RUN, page)
+
+    def test_a_family_with_a_run_is_listed_once_and_keeps_its_page(self) -> None:
+        index, page = self.render([FAMILY])
+        self.assertEqual(index.count(f'href="{FAMILY}/index.html"'), 1)
+        self.assertNotIn(site.NO_RUN, page)
+
+    def test_a_name_that_is_no_family_name_is_left_out(self) -> None:
+        index, _ = self.render(["../escape"])
+        self.assertNotIn("escape", index)
 
 
 class SiteJsonTests(unittest.TestCase):

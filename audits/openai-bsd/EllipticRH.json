@@ -1,0 +1,13 @@
+{
+  "challenge_module": "ComparatorChallenges.EllipticRH",
+  "solution_module": "OAI.NumberTheory.BSD.WeakBSD",
+  "theorem_names": [
+    "OAI.NumberTheory.EllipticRank.arithmetic"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

@@ -10747,6 +10747,9 @@ RECORD_FILES = {
             "comparators": [
                 {
                     "name": "Beal",
+                    # the audited repo's files: no record lists them
+                    "config": "ComparatorChallenges/Beal.json",
+                    "challenge": "ComparatorChallenges/Beal.lean",
                     "theorem_names": ["A.thm"],
                     "targets": f"audits/{FAMILY_ID}/Beal.targets.txt",
                     "reference_challenge_export_sha256": "a" * 64,
@@ -12057,6 +12060,13 @@ class RecordRequiredInputTests(RecordCase):
                 self.assert_refused(rel)
                 shutil.rmtree(self.run_dir)
 
+    def test_an_ordinary_comparators_files_are_not_required(self) -> None:
+        config = json.loads(RECORD_FILES[f"audits/{FAMILY_ID}/audit.json"])
+        for key in ("config", "challenge"):
+            self.assertNotIn(config["comparators"][0][key], self.doc["inputs"])
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
     def test_extra_inputs_beyond_the_required_still_have_to_match(self) -> None:
         self.doc["inputs"]["README.md"] = "0" * 40
         self.assert_refused("README.md")
@@ -12256,6 +12266,8 @@ class AuditsChallengeTests(WorkspaceCase):
             name="U", config="C/U.json", challenge="C/U.lean", challenge_module="C.V"
         )
         ctx = self.frozen(self.comparator(), other)
+        # `ctx()` suppresses a SetupError: freeze again, where one would show
+        audit_external.freeze_inputs(ctx)
         audit_external.copy_challenges(ctx)
         self.assertEqual(self.pristine("C/U.json"), b"audited config")
         self.assertEqual(self.pristine("C/V.lean"), b"audited challenge")

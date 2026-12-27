@@ -3194,8 +3194,8 @@ COMPARATOR_SOURCE = "leanprover/lean4:v4.36.0"
 # Where a glibc library may resolve on the host (R10); a workspace copy is refused.
 GLIBC_DIRS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64")
 INTERPRETER = "ld-linux-x86-64.so.2"
-# The trace is the dynamic loader's own `--list`, which is what the /usr/bin/ldd script runs.
-# Calling it directly puts no shell or script between the audit and the loader.
+# R10 traces with the loader's `--list`, not ldd's LD_TRACE_LOADED_OBJECTS=1: set on the
+# sandbox, that would also reach READY_WRAPPER's /bin/sh, which would be traced, not run.
 LOADER = "/lib64/ld-linux-x86-64.so.2"
 VDSO = "linux-vdso.so.1"
 # The program's own entry in a `--list` trace, which has no name. glibc prints it or not at

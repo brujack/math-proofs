@@ -113,8 +113,8 @@ def main : IO Unit := do
     | throw (IO.userError "no inductive type")
   let some (.inductInfo i) := env.find? `S.I | throw (IO.userError "no S.I")
   let some (.ctorInfo k) := env.find? `S.K | throw (IO.userError "no S.K")
-  let some r := env.find? `S.I.rec | throw (IO.userError "no S.I.rec")
-  let whole := #[good, .inductInfo i, .ctorInfo k, r]
+  let some (.recInfo r) := env.find? `S.I.rec | throw (IO.userError "no S.I.rec")
+  let whole := #[good, .inductInfo i, .ctorInfo k, .recInfo r]
   write `Plain whole
   write `Quotient #[good, .quotInfo { false `S.no with kind := .type }]
   write `Renamed (whole.push (.ctorInfo { k with type := mkConst ``False }))
@@ -122,8 +122,13 @@ def main : IO Unit := do
   write `Twice #[good, thm `S.no ``False ``True.intro,
     .axiomInfo { false `S.no with isUnsafe := false }]
   write `Unnamed #[good, thm `S.no ``False ``True.intro] #[`S.ok]
-  write `Indices #[good, .inductInfo { i with numIndices := 7 }, .ctorInfo k, r]
-  write `Recursive #[good, .inductInfo { i with isRec := true }, .ctorInfo k, r]
+  write `Indices #[good, .inductInfo { i with numIndices := 7 }, .ctorInfo k, .recInfo r]
+  write `Recursive #[good, .inductInfo { i with isRec := true }, .ctorInfo k, .recInfo r]
+  -- The flag alone would exempt these two, and an importer reduces with the stored rules.
+  write `FlaggedRec #[good, .inductInfo i, .ctorInfo k,
+    .recInfo { r with isUnsafe := true, rules := [] }]
+  write `FlaggedCtor #[good, .inductInfo i,
+    .ctorInfo { k with isUnsafe := true, numFields := 3 }, .recInfo r]
 """
 
 # Probes compile against STUB and are checked against REAL, which already holds the
@@ -452,6 +457,11 @@ class _Bases:
             for module in ("Indices", "Recursive"):
                 with self.subTest(module):
                     self.assert_refused(module, "S.I: the stored constant is not the")
+
+        def test_an_unsafe_flag_does_not_exempt_a_part_of_a_safe_type(self) -> None:
+            for module, name in (("FlaggedRec", "S.I.rec"), ("FlaggedCtor", "S.K")):
+                with self.subTest(module):
+                    self.assert_refused(module, f"{name}: the stored constant is not")
 
         def test_only_the_named_module_is_checked(self) -> None:
             self.assertEqual(self.lines("Dir", "replaying "), ["replaying Dir"])

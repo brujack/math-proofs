@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..b40897a 100644
+index b54da43..4aeb2db 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -114,7 +114,7 @@ index b54da43..b40897a 100644
    let mut fnames := #[mFile]
    let sFile := OLeanLevel.server.adjustFileName mFile
    if (← sFile.pathExists) then
-@@ -294,15 +379,35 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+@@ -294,15 +379,40 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
      if (← pFile.pathExists) then
        fnames := fnames.push pFile
    let parts ← readModuleDataParts fnames
@@ -144,9 +144,14 @@ index b54da43..b40897a 100644
      newConstants := newConstants.insert name ci
    let (n, env') ← replay { newConstants, verbose, compare, fuel } env
 +  -- The replay builds inductive types and the quotient from parts of what is stored, and
-+  -- importers read the stored form, so each stored constant must be the checked one.
++  -- importers read the stored form, so each stored constant must be the checked one. The
++  -- replay leaves out what is marked unsafe or partial, and no safe declaration can name
++  -- that. The mark is itself stored, so it exempts no name that the environment holds.
 +  for ci in mod.constants do
-+    unless ci.isUnsafe || ci.isPartial || (env'.find? ci.name).any (isStored ci) do
++    let same := match env'.find? ci.name with
++      | some checked => isStored ci checked
++      | none => ci.isUnsafe || ci.isPartial
++    unless same do
 +      throw <| IO.userError s!"{ci.name}: the stored constant is not the checked one"
    (Environment.ofKernelEnv env').freeRegions
    -- Project out the regions *before* freeing them: `CompactedRegion` is a `USize`, so the

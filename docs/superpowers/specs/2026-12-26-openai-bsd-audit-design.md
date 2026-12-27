@@ -326,3 +326,38 @@ Stopped: reviewer recommended stopping in round 2
 - V7: no evidence recorded
 - V8: no evidence recorded
 - V9: no evidence recorded
+
+## Spec alignment (2026-12-26, PR2)
+
+- spec: docs/superpowers/specs/2026-12-26-openai-bsd-audit-design.md
+- anchor: a306c437c3912a447bc7baccdb37870d4c6b55c6
+- in scope: R10, R11, R12, R13, R14, R15, R16
+- out of scope: R1, R2, R3, R4, R5, R6, R7, R8, R9, R17, R18, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28, R29, R30, R31, R32, R33
+
+### Findings
+
+| ID | Reviewer | Verdict | Reason | Amendment |
+| --- | --- | --- | --- | --- |
+| R15 | A | DIFFERS | The peak and longest time in `_c10_record` (scripts/audit_external.py:4386) come only from the lean4lean runs, while the `empty` runs C10 starts for listed modules also run under the same 8 GiB limit (`_c10_listed_empty` uses `_c10_sandbox`; a test pins memory_max 8<<30) and are left out of both figures; not_passed, the record on every status and results_version 2 are as required. | - R15 -> C10's results record the largest peak memory and longest time of its lean4lean runs, and name every module that has no `pass`, whatever C10's status, once C10 has started. Every other module of the closure passed. `results.json` carries `results_version` 2 from this PR on. — R13's `empty` runs read one compiled file each and check no proof, so their figures say nothing about what a module needs |
+
+### Reviewed
+
+- R2 reviewed: intended, and the amendment of R2 above now says it: a rejection found in the same check decides it, so C10 is `fail`
+- R4 reviewed: fixed by "test(audit): carry the real kill and timeout to the check's verdict"; both real steps now run through `_run_check` and give `error`, the reason and a peak
+- R1 reviewed: fixed by "docs(audit): state the memory rule as the code has it"; the code was right, the sentence in audits/host.json was not
+- R2 reviewed: the amendment above now names the range the code uses and why 129 is git's own
+- R9 reviewed: the line `counts["modules"] = len(modules)` in `_replay_each` is unchanged code after the hunk, and it counts the distinct modules; ReplayOnceTests and C15Tests hold it
+- R2 reviewed: both parts are unchanged code outside the hunks. `_source_git` has two callers, in scripts/audit_sources.py: `_check_ancestry` fails on exit 1 only and `_commit_time` never fails, so a killed git is `error` in both; `_c10_judge` raises SetupError when any module broke a rule, before it looks at modules that never ran, and test_c10_with_a_limit_and_a_rejection_is_fail holds it
+- R9 reviewed: `counts["modules"] = len(modules)` in `_replay_each` is unchanged code after the hunk and counts the distinct modules; ReplayOnceTests and C15Tests hold it
+
+### Verifications
+
+- V1: Not yet: the recorded runs follow the merge. Before it, Fibonacci passed on claude (19 of 19, export hashes equal to both recorded runs, C10 replays 2 of 2 modules) and Beal passed C10 on workstation (replays 925 of 925 modules, the same 24 dupskips, peak 3.1 GiB).
+- V2: no evidence recorded
+- V3: no evidence recorded
+- V4: no evidence recorded
+- V5: no evidence recorded
+- V6: no evidence recorded
+- V7: no evidence recorded
+- V8: no evidence recorded
+- V9: no evidence recorded

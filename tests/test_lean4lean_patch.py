@@ -184,6 +184,10 @@ run_elab
     "Slash": "import «Hidden/Fine»\ntheorem Slash.ok : True := trivial\n",
     "Dotted": "import «Hidden.Fine»\ntheorem Dotted.ok : True := trivial\n",
     "Nested": "import Hidden.Fine\ntheorem Nested.ok : True := trivial\n",
+    # An import drops an axiom for a theorem of the same name and statement, so two
+    # modules could prove each other's axioms and show none.
+    "Axiom": "axiom Axiom.no : False\n",
+    "UnsafeAxiom": "unsafe axiom UnsafeAxiom.no : False\n",
     # Every shape of inductive type, whose stored fields the kernel computes itself.
     "Shapes": """\
 inductive S.Tree (α : Type u) : Type u where
@@ -467,6 +471,13 @@ class _Bases:
 
         def test_a_recursor_left_out_is_refused(self) -> None:
             self.assert_refused("Missing", "S.I.rec: made by the replay and not stored")
+
+        def test_an_axiom_is_refused(self) -> None:
+            self.assert_refused("Axiom", "Axiom.no: an axiom")
+
+        def test_an_unsafe_axiom_passes(self) -> None:
+            found = self.lines("UnsafeAxiom", "replaying ")
+            self.assertEqual(found, ["replaying UnsafeAxiom"])
 
         def test_only_the_named_module_is_checked(self) -> None:
             self.assertEqual(self.lines("Dir", "replaying "), ["replaying Dir"])

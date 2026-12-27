@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..a04c9e4 100644
+index b54da43..7657949 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -114,7 +114,7 @@ index b54da43..a04c9e4 100644
    let mut fnames := #[mFile]
    let sFile := OLeanLevel.server.adjustFileName mFile
    if (← sFile.pathExists) then
-@@ -294,15 +379,46 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+@@ -294,15 +379,50 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
      if (← pFile.pathExists) then
        fnames := fnames.push pFile
    let parts ← readModuleDataParts fnames
@@ -141,6 +141,10 @@ index b54da43..a04c9e4 100644
 +      throw <| IO.userError "a constant is stored under another name"
 +    if newConstants.contains name then
 +      throw <| IO.userError s!"{name}: stored twice"
++    -- An import drops an axiom for a theorem of the same name and statement, so two modules
++    -- could prove each other's axioms in a circle, and no axiom would be left to report.
++    if let .axiomInfo { isUnsafe := false, .. } := ci then
++      throw <| IO.userError s!"{name}: an axiom"
      newConstants := newConstants.insert name ci
    let (n, env') ← replay { newConstants, verbose, compare, fuel } env
 +  -- The replay builds inductive types and the quotient from parts of what is stored, and

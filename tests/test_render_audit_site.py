@@ -92,6 +92,9 @@ class FakeReader:
         self.asked.append(path)
         return self if self.records is None else self.records.get(path)
 
+    def families(self) -> list[str]:
+        return []
+
     def blob(self, path: str) -> str | None:
         return self.blobs.get(path)
 
@@ -1793,13 +1796,11 @@ class ExtractTests(unittest.TestCase):
                 self.assertEqual(sorted(p.name for p in root.iterdir()), ["dest"])
         self.assertFalse(Path("/abs-target").exists())
 
-    def test_links_and_devices_are_skipped_and_files_extracted(self) -> None:
+    def test_devices_are_skipped_and_files_extracted(self) -> None:
         with tmpdir() as root:
             dest = self.extract(
                 root,
                 self.entry("docs/audits/ok.txt"),
-                self.entry("docs/audits/sym", tarfile.SYMTYPE, "/etc/passwd"),
-                self.entry("docs/audits/hard", tarfile.LNKTYPE, "docs/audits/ok.txt"),
                 self.entry("docs/audits/chr", tarfile.CHRTYPE),
                 self.entry("docs/audits/fifo", tarfile.FIFOTYPE),
             )
@@ -1809,6 +1810,18 @@ class ExtractTests(unittest.TestCase):
                 (dest / "docs" / "audits" / "ok.txt").read_bytes(), b"data"
             )
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["dest"])
+
+    def test_a_link_member_is_refused_by_name(self) -> None:
+        for kind, target in (
+            (tarfile.SYMTYPE, "/etc/passwd"),
+            (tarfile.LNKTYPE, "docs/audits/ok.txt"),
+        ):
+            with self.subTest(kind=kind), tmpdir() as root:
+                member = self.entry("docs/audits/linked", kind, target)
+                with self.assertRaises(site.PublishError) as ctx:
+                    self.extract(root, member)
+                self.assertIn("docs/audits/linked", str(ctx.exception))
+                self.assertEqual(list((root / "dest").rglob("*")), [])
 
 
 class PatternTests(unittest.TestCase):
@@ -1988,6 +2001,45 @@ class UnrunFamilyTests(unittest.TestCase):
     def test_a_name_that_is_no_family_name_is_left_out(self) -> None:
         index, _ = self.render(["../escape"])
         self.assertNotIn("escape", index)
+
+
+class RefusedRunTests(unittest.TestCase):
+    def page(self, build: Any) -> str:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            family = audits / "new-fam"
+            family.mkdir(parents=True)
+            build(root, family)
+            site.render(audits, out, READER, unrun=["new-fam"])
+            return (out / "new-fam" / "index.html").read_text(encoding="utf-8")
+
+    def check_refused(self, page: str, name: str) -> None:
+        self.assertIn(f"skipped run directory: {name}", page)
+        self.assertIn(site.UNUSABLE_RUN, page)
+        self.assertNotIn(site.NO_RUN, page)
+
+    def test_a_misnamed_run_is_not_called_unaudited(self) -> None:
+        page = self.page(lambda _, fam: (fam / "runs" / "oops").mkdir(parents=True))
+        self.check_refused(page, "oops")
+
+    def test_linked_runs_are_not_called_unaudited(self) -> None:
+        def build(root: Path, family: Path) -> None:
+            (root / "elsewhere").mkdir()
+            (family / "runs").symlink_to(root / "elsewhere")
+
+        self.check_refused(self.page(build), "runs")
+
+    def test_a_linked_family_is_not_rendered_from_unrun(self) -> None:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            audits.mkdir()
+            (root / "elsewhere").mkdir()
+            (audits / "linked-fam").symlink_to(root / "elsewhere")
+            site.render(audits, out, READER, unrun=["linked-fam"])
+            index = (out / "index.html").read_text(encoding="utf-8")
+            self.assertFalse((out / "linked-fam").exists())
+        self.assertNotIn('href="linked-fam/index.html"', index)
+        self.assertIn("skipped project directory: linked-fam", index)
 
 
 class SiteJsonTests(unittest.TestCase):
@@ -3929,6 +3981,21 @@ class MainTests(unittest.TestCase):
             self.assertEqual(self.run_render(root, fetch=fetch), 0)
             self.assertTrue((root / "o" / "index.html").is_file())
         fetch.assert_called_once_with(Path.cwd(), "origin")
+
+    def test_render_subcommand_lists_a_family_without_a_run(self) -> None:
+        with tmpdir() as root:
+            write_run(root / "audits", results())
+            with mock.patch.object(FakeReader, "families", return_value=["new-fam"]):
+                self.assertEqual(self.run_render(root), 0)
+            self.assertTrue((root / "o" / "new-fam" / "index.html").is_file())
+
+    def test_unlisted_families_fail_the_render(self) -> None:
+        with tmpdir() as root:
+            write_run(root / "audits", results())
+            failed = site.PublishError("git ls-tree exited 128")
+            with mock.patch.object(FakeReader, "families", side_effect=failed):
+                self.assertEqual(self.run_render(root), 1)
+            self.assertFalse((root / "o").exists())
 
     def test_no_fetch_skips_the_fetch(self) -> None:
         with tmpdir() as root:

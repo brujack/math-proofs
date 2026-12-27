@@ -83,6 +83,7 @@ class ConfigTests(unittest.TestCase):
     def test_the_audited_commit_and_closure(self) -> None:
         cfg = _config()
         self.assertEqual(cfg.family, FAMILY)
+        self.assertEqual(cfg.repo, "https://github.com/openai/math.git")
         self.assertEqual(cfg.sha, "25d68c071b4859f800ddbe07a3d51f37830104d2")
         self.assertEqual((cfg.subdir, cfg.module_prefix), ("lean", "OAI"))
         self.assertEqual(cfg.toolchain, "leanprover/lean4:v4.34.1")

@@ -924,6 +924,7 @@ NOTE_GATE = (
     "The verification note is shown only for a recorded run whose inputs are reviewed."
 )
 NO_RUN = "Not audited yet: no run is recorded."
+UNUSABLE_RUN = "A run record exists for this project, but it could not be used."
 STATEMENT_NOT_SHOWN = {
     "c1": "C1 did not pass, so the plain-language statement is not shown.",
     "missing": "No plain-language statement is recorded for this challenge.",
@@ -1760,7 +1761,7 @@ def _family_page(
     stamps, refused = _stamps(family_dir)
     sections = [_note(f"skipped run directory: {n}") for n in refused]
     if not stamps:
-        sections.append(_note(NO_RUN))
+        sections.append(_note(UNUSABLE_RUN if refused else NO_RUN))
     site_doc, site_problem = site
     if site_problem is not None:
         sections.append(_note(f"site.json not used: {site_problem}"))
@@ -1947,7 +1948,7 @@ def _fetch_master(repo: Path, remote: str) -> None:
 
 
 def _extract_archive(data: bytes, dest: Path) -> None:
-    """Unpack regular files and directories only, under plain relative names."""
+    """Unpack regular files and directories under plain relative names; refuse a link."""
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         for member in tar:
             parts = Path(member.name).parts
@@ -1955,6 +1956,8 @@ def _extract_archive(data: bytes, dest: Path) -> None:
                 raise PublishError(
                     f"archive member {member.name!r} escapes the directory"
                 )
+            if member.issym() or member.islnk():
+                raise PublishError(f"archive member {member.name!r} is a link")
             target = dest.joinpath(*parts)
             source = tar.extractfile(member) if member.isfile() else None
             if member.isdir():
@@ -2063,13 +2066,15 @@ def publish(repo: Path, remote: str = "origin") -> int:
 
 def _render_main(audits: Path, out: Path, fetch: bool) -> int:
     repo = Path.cwd()
-    if fetch:
-        try:
+    try:
+        if fetch:
             _fetch_master(repo, "origin")
-        except PublishError as exc:
-            print(f"render_audit_site: render: {exc}", file=sys.stderr)
-            return 1
-    render(audits, out, GitReader(repo, "origin"))
+        reader = GitReader(repo, "origin")
+        unrun = reader.families()
+    except PublishError as exc:
+        print(f"render_audit_site: render: {exc}", file=sys.stderr)
+        return 1
+    render(audits, out, reader, unrun)
     return 0
 
 

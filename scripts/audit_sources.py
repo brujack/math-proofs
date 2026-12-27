@@ -97,6 +97,8 @@ def _context(
     note = fields["context_note"]
     if not isinstance(note, str) or not note.strip():
         raise error(f"{where}: context_note must be a non-blank string")
+    if note.splitlines() != [note]:
+        raise error(f"{where}: context_note must be one line")
     return REVIEWED, note
 
 

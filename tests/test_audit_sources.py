@@ -228,6 +228,15 @@ class LoadContextTests(unittest.TestCase):
                 "cfg[0]: context_note must be a non-blank string",
             )
 
+    def test_the_note_is_one_line(self) -> None:
+        for bad in ("a\nb", "a\rb", "a\u2028b", "a\x0cb", "a\n"):
+            self.assertEqual(
+                message([entry(context="reviewed", context_note=bad)]),
+                "cfg[0]: context_note must be one line",
+            )
+        (src,) = load([entry(context="reviewed", context_note="a b; c")])
+        self.assertEqual(src.context_note, "a b; c")
+
     def test_one_comparator_cannot_mix_contexts(self) -> None:
         reviewed = entry(context="reviewed", context_note="n")
         for raw in ([reviewed, entry()], [entry(), reviewed]):

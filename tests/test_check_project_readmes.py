@@ -1805,7 +1805,7 @@ class AuditChallengeTests(StructureCase):
                 )
 
     def test_words_that_only_contain_a_token_pass(self) -> None:
-        text = self.STATEMENT + "-- #print axioms, examples, admits\n"
+        text = self.STATEMENT + "-- #print axioms, examples, admits, reexample\n"
         self.assertEqual(self.challenge(self.entry(), text), [])
 
     def assert_refused(self, found: list[str], rel: str = REL) -> None:
@@ -1855,9 +1855,34 @@ class AuditChallengeTests(StructureCase):
         self.write("audits/x/audit.json", self.entry())
         self.assert_refused(self.findings())
 
+    def test_challenge_tracked_as_a_link_is_refused(self) -> None:
+        # A `core.symlinks=false` checkout holds a tracked link as a regular file.
+        self.project("euclid")
+        self.write(self.REL, self.STATEMENT)
+        blob = self.git("hash-object", "-w", "--stdin", input=b"x").decode().strip()
+        self.git("update-index", "--add", "--cacheinfo", f"120000,{blob},{self.REL}")
+        self.write("audits/x/audit.json", self.entry())
+        self.assert_refused(self.findings())
+
+    def test_symlinked_audit_json_does_not_name_it(self) -> None:
+        self.write("audits/y/audit.json", self.entry())
+        link = self.root / "audits/x/audit.json"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("../y/audit.json")
+        self.track("audits/y/audit.json", "audits/x/audit.json")
+        self.assert_refused(self.challenge(None))
+
+    def test_named_challenge_deleted_from_disk_is_a_finding(self) -> None:
+        self.assertEqual(self.challenge(self.entry()), [])
+        (self.root / self.REL).unlink()
+        found = self.findings()
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(self.REL, found[0])
+
     def test_named_sanity_file_keeps_its_rules(self) -> None:
         rel = "audits/x/Sanity.lean"
-        found = self.challenge(self.entry(challenge=rel), rel=rel)
+        text = "axiom a : False\n"
+        found = self.challenge(self.entry(challenge=rel), text, rel)
         self.assertEqual(len(found), 1, found)
         self.assertIn("`sanity` field", found[0])
 

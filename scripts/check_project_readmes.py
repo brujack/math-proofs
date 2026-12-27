@@ -755,14 +755,14 @@ def _names_challenge(data: object, path: str) -> bool:
 
 
 def _is_audit_challenge(root: Path, path: str) -> bool:
-    """A plain file, no symlink on the way, that its family's `audit.json` names."""
+    """A file its family's `audit.json` names, with no link to either of them."""
     if not _matches_segments(path, AUDIT_CHALLENGE_GLOB) or _is_audit_sanity(path):
         return False
-    file = root / path
-    if file.resolve() != root.resolve() / path or not file.is_file():
+    audit = f"{path.rsplit('/', 1)[0]}/audit.json"
+    if _symlink_in_path(root, path) or _symlink_in_path(root, audit):
         return False
     try:
-        data = _read_audit(root, f"{path.rsplit('/', 1)[0]}/audit.json")
+        data = _read_audit(root, audit)
     except (OSError, ValueError):
         return False  # not exempt, so the orphan rule reports the file
     return _names_challenge(data, path)

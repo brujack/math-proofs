@@ -33,7 +33,6 @@ _STAGE1_PREFIXES = ("docs/", ".github/workflows/")
 # Reviewed audit inputs: stage 1 checks audit.json, Sanity.lean, challenge files and the
 # targets files. A .lean file plans stage 1 wherever it is.
 _AUDITS_PREFIX = "audits/"
-_AUDIT_JSON = "audit.json"
 _AUDIT_TARGETS_SUFFIX = ".targets.txt"
 _FAMILY_FILE_DEPTH = 2  # audits/<family>/<file>
 _ALL_PROJECTS_TRIGGERS = ("lakefile.toml", "lake-manifest.json", "lean-toolchain")
@@ -87,11 +86,10 @@ def _load_checker() -> Checker:
 
 
 def _is_audit_input(path: str, name: str) -> bool:
-    """A reviewed audit file under `audits/`: `audit.json`, a targets list or any
-    JSON file directly in a family's directory."""
+    """A reviewed audit file under `audits/`: a targets list, or a JSON file directly
+    in a family's directory (`audit.json` among them)."""
     return path.startswith(_AUDITS_PREFIX) and (
-        name == _AUDIT_JSON
-        or name.endswith(_AUDIT_TARGETS_SUFFIX)
+        name.endswith(_AUDIT_TARGETS_SUFFIX)
         or (path.count("/") == _FAMILY_FILE_DEPTH and name.endswith(".json"))
     )
 

@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..b755dd6 100644
+index b54da43..942680d 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -63,7 +63,7 @@ index b54da43..b755dd6 100644
        let addDeclAt (d : Declaration) :=
          try addDecl d catch e => throw <| IO.userError s!"at {name}: {e.toString}"
        match ci with
-@@ -280,12 +327,25 @@ def replay (ctx : Context) (env : Environment) (decl : Option Name := none) :
+@@ -280,12 +327,33 @@ def replay (ctx : Context) (env : Environment) (decl : Option Name := none) :
        if (← read).checkQuot then checkQuotInit
    return (s.numAdded, s.env)
  
@@ -72,6 +72,14 @@ index b54da43..b755dd6 100644
 +  name.toString.toList.any fun c =>
 +    c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F) || c.toNat == 0x2028 ||
 +      c.toNat == 0x2029
++
++/-- Whether every part of an import's name is a plain string. Lean puts each part into the
++file path as it is, so one with a slash reads a file outside the library, and one with a
++dot a file that looks like another module's. -/
++def plainImport : Name → Bool
++  | .anonymous => true
++  | .str p s => plainImport p && !s.isEmpty && s.all fun c => c != '/' && c != '\\' && c != '.'
++  | .num .. => false
 +
  open private ImportedModule.mk from Lean.Environment in
  unsafe def replayFromImports (module : Name) (verbose := false) (compare := false)
@@ -89,7 +97,16 @@ index b54da43..b755dd6 100644
    let mut fnames := #[mFile]
    let sFile := OLeanLevel.server.adjustFileName mFile
    if (← sFile.pathExists) then
-@@ -301,6 +361,10 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+@@ -294,6 +362,8 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+     if (← pFile.pathExists) then
+       fnames := fnames.push pFile
+   let parts ← readModuleDataParts fnames
++  unless parts.all (·.1.imports.all (plainImport ·.module)) do
++    throw <| IO.userError "an import name is not plain"
+   let some (mod, _) := parts[parts.size - 1]? | unreachable! -- load private module data
+   let (_, s) ← (importModulesCore mod.imports).run
+   let env ← match Kernel.Environment.finalizeImport s mod.imports module 0 with
+@@ -301,6 +371,10 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
      | .error e => throw <| .userError <| ← (e.toMessageData {}).toString
    let mut newConstants := {}
    for name in mod.constNames, ci in mod.constants do

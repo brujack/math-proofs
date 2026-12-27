@@ -137,6 +137,10 @@ run_elab
     ),
     "Whole": "module\npublic theorem Whole.ok : True := trivial\n",
     "Short": "module\npublic theorem Short.ok : True := trivial\n",
+    # `Hidden.Fine` under two other names, which `_build_probes` makes resolvable.
+    "Slash": "import «Hidden/Fine»\ntheorem Slash.ok : True := trivial\n",
+    "Dotted": "import «Hidden.Fine»\ntheorem Dotted.ok : True := trivial\n",
+    "Nested": "import Hidden.Fine\ntheorem Nested.ok : True := trivial\n",
     "Dir.Sub": """\
 import Lean
 open Lean
@@ -226,6 +230,10 @@ def _build_probes(bin_dir: Path, work: Path) -> Path:
     """The directory of compiled probes, with the real `A` in place of the stub."""
     source, out = work / "src", work / "olean"
     _compile(bin_dir, "A", STUB, source, out)
+    _compile(
+        bin_dir, "Hidden.Fine", "theorem Hidden.ok : True := trivial\n", source, out
+    )
+    shutil.copy(out / "Hidden" / "Fine.olean", out / "Hidden.Fine.olean")
     for module, text in PROBES.items():
         _compile(bin_dir, module, text, source, out)
     _compile(bin_dir, "A", REAL, source, out)
@@ -348,6 +356,15 @@ class _Bases:
 
         def test_a_module_file_with_its_three_parts_passes(self) -> None:
             self.assertEqual(self.lines("Whole", "replaying "), ["replaying Whole"])
+
+        def test_an_import_name_with_a_slash_is_refused(self) -> None:
+            self.assert_refused("Slash", "an import name is not plain")
+
+        def test_an_import_name_with_a_dot_inside_a_part_is_refused(self) -> None:
+            self.assert_refused("Dotted", "an import name is not plain")
+
+        def test_a_plain_nested_import_passes(self) -> None:
+            self.assertEqual(self.lines("Nested", "replaying "), ["replaying Nested"])
 
         def test_only_the_named_module_is_checked(self) -> None:
             self.assertEqual(self.lines("Dir", "replaying "), ["replaying Dir"])

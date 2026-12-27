@@ -115,3 +115,18 @@ An importing module reads the compiled file, not the replay of it, so C10's patc
 - it states an axiom that is not marked unsafe. An import drops an axiom for a theorem of the same name and statement, so two modules could prove each other's axioms and leave none to report. The rule is strict on purpose: C10 also fails a library that states an axiom its headline theorem never uses, and such a `fail` says nothing against that theorem.
 
 Two differences are allowed. The second proof of a theorem that the imports already hold is checked apart and must be on the reviewed list. A constant that the file marks unsafe or partial, and that the replay therefore leaves out, stays unchecked: the kernel lets no safe declaration use it. Each rule closes a crafted file that C10 passed on 2026-12-26 while it held, or let an importer prove, `False`, or a variant of one. C9 and the paranoid kernel refused every one of them. No module of the Fibonacci, Euclid, Beal and BSD builds breaks the rules on names, parts, imports, `Init` and axioms (15,623 modules, 502,100 constants), and a replay of all 925 Beal modules and 1,500 random BSD modules refused none.
+
+## Amendment 2026-12-27: audit-owned challenges and reviewed contexts
+
+Spec `docs/superpowers/specs/2026-12-26-openai-bsd-audit-design.md` (amendments to R18 and R21, and R34); plan `docs/superpowers/plans/2026-12-27-openai-bsd-audit-pr3.md`.
+
+- **A challenge may live in `audits/<family>/`.** Two of the three weak BSD statements have no challenge file in OpenAI's repository, so the audit holds its own. Such a comparator sets `challenge_source: "audits"`, and its config and challenge are files directly in that directory.
+- **It is bound like any other reviewed input.** Both files are frozen at attestation, pinned by `config_sha256` and `challenge_sha256`, and listed among the inputs a record must carry. Stage 1 accepts the `.lean` file only when that directory's `audit.json` names it, with no symlink in either path, and scans it for forbidden tokens; `sorry` is allowed.
+- **A statement source may set `context: reviewed`, with a one-line `context_note`.** The weak BSD sources declare the compared definitions and theorem among other namespaces, `open` and `variable` lines and imports, which C14's full rule does not accept. All sources of one comparator must have the same `context`.
+
+Consequences:
+
+- `reviewed` is a weaker claim than C14's full rule. A program still checks that each listed block is byte-identical, the order of the blocks, the source and challenge hashes, and the commit dates and ancestry. It does not compare the lines around the blocks or their namespaces: a person reads them. A compared block that sits inside a comment would pass.
+- The result shows the weaker claim: a passing reviewed source records `context: reviewed`, its definitions and the note, and its detail text says that the surrounding lines were reviewed by a person and not compared.
+- The operator's review of a PR that changes these files or a note is the only check of what the program does not compare.
+- The audit site does not yet handle either change (Backlog, PR5). No BSD run may be published before it does.

@@ -3072,13 +3072,17 @@ class Evidence:
 # in the tree. So a program is started by absolute path with what it needs.
 
 
-def _lean_path(tree: str, packages: Sequence[str]) -> str:
-    """`tree`'s LEAN_PATH as `lake env` orders it: the manifest's packages, last
-    first, then the root. A package without a built library is listed too."""
+def _lean_path(tree: str, packages: Sequence[str], sysroot: str) -> str:
+    """`tree`'s LEAN_PATH: the toolchain's library, the manifest's packages, last
+    first, then the root. A package without a built library is listed too.
+
+    `lake env` has the same entries with the toolchain's last, where a tree's own
+    `Init.olean` would be loaded in place of the toolchain's."""
     library = PurePosixPath(".lake/build/lib/lean")
     root = PurePosixPath("/w") / tree
     homes = [root / ".lake" / "packages" / name for name in reversed(packages)]
-    return ":".join(str(home / library) for home in (*homes, root))
+    built = [str(home / library) for home in (*homes, root)]
+    return ":".join([f"{sysroot}/lib/lean", *built])
 
 
 def _sysroot(ctx: Ctx, *, source: bool = False) -> str:
@@ -3092,7 +3096,7 @@ def _direct_env(ctx: Ctx, tree: str, sysroot: str) -> tuple[tuple[str, str], ...
     no checker looks a bare `lean` up to find its libraries."""
     if ctx.lean_packages is None:
         raise ToolError("the Lake packages of this run were not read at setup")
-    path = _lean_path(tree, ctx.lean_packages)
+    path = _lean_path(tree, ctx.lean_packages, sysroot)
     return (("LEAN_PATH", path), ("LEAN_SYSROOT", sysroot))
 
 
@@ -3707,6 +3711,7 @@ def _attestation_notes(cmps: tuple[Comparator, ...], verdicts: list[str]) -> str
 def _c3_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     """Build, then export each comparator; return the per-comparator attestations."""
     _c3_build(ctx, evidence, counts)
+    _pristine_gate(ctx, built=True)
     verdicts = [
         _c3_export(ctx, cmp, index, (counts, evidence))
         for index, cmp in enumerate(ctx.cfg.comparators)
@@ -3842,6 +3847,8 @@ def _judge_axioms(
 
 
 def _c4_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    # C3 may have stopped before its own check; a missing module is C3's to report
+    _pristine_gate(ctx, built=False)
     text, digest = _sanity_text(ctx)
     expected = ctx.cfg.sanity_theorems
     _sanity_rules(text, expected)
@@ -3943,12 +3950,70 @@ def _hash_build(build: Path) -> dict[str, str]:
         raise SetupError(f"{build.name} cannot be read: {exc.strerror}") from exc
 
 
-def _built_modules(paths: Sequence[str]) -> set[str]:
-    return {
-        p[len(OLEAN_DIR) : -len(".olean")].replace("/", ".")
-        for p in paths
-        if p.startswith(OLEAN_DIR) and p.endswith(".olean")
-    }
+# What Lake writes for a module, as suffixes of the module's path under lib/lean and ir.
+MODULE_SUFFIXES = (
+    *(
+        f"{suffix}{hashed}"
+        for suffix in (
+            *(".olean", ".olean.server", ".olean.private", ".ilean"),
+            *(".ir", ".ir.sig", ".c"),
+        )
+        for hashed in ("", ".hash")
+    ),
+    ".trace",
+    ".setup.json",
+)
+
+
+def _olean_of(module: str) -> str:
+    """The one file under a build that Lean reads as `module`."""
+    return f"{OLEAN_DIR}{module.replace('.', '/')}.olean"
+
+
+def _dotted_file(path: str) -> bool:
+    """Whether `path` holds a dot before its suffix: Lean reads `A.B.olean` as the
+    module `«A.B»`, which is not `A.B` and which nothing replays."""
+    found = [suffix for suffix in MODULE_SUFFIXES if path.endswith(suffix)]
+    return bool(found) and "." in path.removesuffix(max(found, key=len))
+
+
+def _build_problem(
+    paths: Sequence[str], modules: Iterable[str], differ: str
+) -> str | None:
+    """Why the files of a build are not those of `modules`, else None. Paths are
+    compared, never names."""
+    for path in paths:
+        if _dotted_file(path):
+            return f"build file {path} has a dot in its module path"
+    want = {_olean_of(m): m for m in modules}
+    got = {p for p in paths if p.startswith(OLEAN_DIR) and p.endswith(".olean")}
+    gap = sorted(
+        want.get(p, p[len(OLEAN_DIR) : -len(".olean")].replace("/", "."))
+        for p in want.keys() ^ got
+    )
+    return f"{differ}: {', '.join(gap[:5])}" if gap else None
+
+
+def _olean_count(paths: Sequence[str]) -> int:
+    return sum(p.startswith(OLEAN_DIR) and p.endswith(".olean") for p in paths)
+
+
+# 3: the challenge's build, which C4 and the challenge exports load from
+def _pristine_gate(ctx: Ctx, *, built: bool) -> None:
+    """Refuse a `pristine` library that holds more than the challenge modules the audit
+    had built; with `built`, after that build, one that lacks any of them too."""
+    try:
+        paths = _build_files(ctx.run_dir / "pristine" / ".lake" / "build")
+    except FileNotFoundError:
+        paths = []
+    modules = {c.challenge_module for c in ctx.cfg.comparators if c.challenge_module}
+    if not built:
+        modules = {m for m in modules if _olean_of(m) in paths}
+    reason = _build_problem(
+        paths, modules, "pristine modules differ from the challenge modules"
+    )
+    if reason is not None:
+        raise SetupError(reason)
 
 
 def _manifest_text(hashes: dict[str, str]) -> str:
@@ -3961,14 +4026,15 @@ def _c5_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_build_zero(proc, "solution build")
     hashes = _hash_build(ctx.run_dir / SOL_BUILD)
-    built = _built_modules(list(hashes))
-    counts["modules"], counts["files"] = len(built), len(hashes)
-    if built != set(ctx.closure):
-        gap = sorted(built ^ set(ctx.closure))[:5]
-        raise SetupError(f"built modules differ from the closure: {', '.join(gap)}")
-    if len(built) != ctx.cfg.expected_modules:
+    built = _olean_count(list(hashes))
+    counts["modules"], counts["files"] = built, len(hashes)
+    differ = "built modules differ from the closure"
+    reason = _build_problem(list(hashes), ctx.closure, differ)
+    if reason is not None:
+        raise SetupError(reason)
+    if built != ctx.cfg.expected_modules:
         raise SetupError(
-            f"{len(built)} modules built, expected_modules is {ctx.cfg.expected_modules}"
+            f"{built} modules built, expected_modules is {ctx.cfg.expected_modules}"
         )
     data = _manifest_text(hashes).encode("ascii")
     _write(ctx.run_dir / MANIFEST, data)
@@ -5382,12 +5448,10 @@ def _c13_manifest(ctx: Ctx) -> None:
     reason = verify_manifest(ctx)
     if reason is not None:
         raise SetupError(f"sol/.lake/build differs from manifest.txt: {reason}")
-    listed = _built_modules(list(_manifest_hashes(ctx)))
-    gap = sorted(listed ^ set(ctx.closure))
-    if gap:
-        raise SetupError(
-            f"manifest.txt .olean entries differ from the closure: {', '.join(gap[:5])}"
-        )
+    differ = "manifest.txt .olean entries differ from the closure"
+    reason = _build_problem(list(_manifest_hashes(ctx)), ctx.closure, differ)
+    if reason is not None:
+        raise SetupError(reason)
 
 
 def _c13_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:

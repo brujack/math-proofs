@@ -77,6 +77,8 @@ TOP_REQUIRED = (
 )
 TOP_OPTIONAL = (
     "expected_dupskips",
+    "expected_dupproofs",
+    "expected_empty_modules",
     "statement_sources",
     "manifest",
     "library_options",
@@ -159,7 +161,9 @@ class AuditConfig:
     expected_modules: int | None = None
     sanity: str | None = None
     sanity_theorems: tuple[str, ...] = ()
-    expected_dupskips: tuple[str, ...] | None = None
+    expected_dupskips: tuple[str, ...] = ()
+    expected_dupproofs: tuple[str, ...] = ()
+    expected_empty_modules: tuple[str, ...] = ()
     statement_sources: tuple[audit_sources.StatementSource, ...] = ()
     manifest: str | None = None
     library_options: tuple[
@@ -477,14 +481,19 @@ def _load_library_options(
     return tuple(loaded)
 
 
+def _under_prefix(name: str, prefix: str) -> bool:
+    """A dotted module name at or below `prefix`."""
+    under = name == prefix or name.startswith(f"{prefix}.")
+    return under and DOTTED.fullmatch(name) is not None
+
+
 def _check_limit_key(key: str, prefix: str, where: str) -> None:
     """A check that reads its deadline, or a module name."""
     if key in UNTIMED_CHECKS:
         raise ConfigError(
             f"{where}: time_limits key {key}: the check has no time limit"
         )
-    under = key == prefix or key.startswith(f"{prefix}.")
-    if key not in CHECKS and not (under and DOTTED.fullmatch(key)):
+    if key not in CHECKS and not _under_prefix(key, prefix):
         raise ConfigError(
             f"{where}: time_limits key {key!r} is not a check id or a module"
         )
@@ -505,11 +514,38 @@ def _load_time_limits(
     return tuple(sorted(limits.items()))
 
 
-def _load_dupskips(raw: dict[str, Any], where: str) -> tuple[str, ...] | None:
-    names = _strings(raw, "expected_dupskips", where)
-    if names is not None and list(names) != sorted(set(names)):
-        raise ConfigError(f"{where}: expected_dupskips must be sorted and unique")
+def _load_sorted(raw: dict[str, Any], key: str, where: str) -> tuple[str, ...]:
+    """A sorted list without repeats; an absent key is the empty list."""
+    names = _strings(raw, key, where) or ()
+    if list(names) != sorted(set(names)):
+        raise ConfigError(f"{where}: {key} must be sorted and unique")
     return names
+
+
+def _load_dupproofs(raw: dict[str, Any], prefix: str, where: str) -> tuple[str, ...]:
+    """Entries `<module>: <name>`, split at the first `": "`."""
+    entries = _load_sorted(raw, "expected_dupproofs", where)
+    for entry in entries:
+        module, _, name = entry.partition(": ")
+        if not _under_prefix(module, prefix) or name.splitlines() != [name]:
+            raise ConfigError(
+                f"{where}: expected_dupproofs entry {entry!r} is not `<module>: <name>`"
+            )
+    return entries
+
+
+def _load_empty_modules(
+    raw: dict[str, Any], prefix: str, where: str
+) -> tuple[str, ...]:
+    """Module names; whether each is in the closure is C10's question."""
+    modules = _load_sorted(raw, "expected_empty_modules", where)
+    for module in modules:
+        if not _under_prefix(module, prefix):
+            raise ConfigError(
+                f"{where}: expected_empty_modules entry {module!r} "
+                f"is not a module under {prefix}"
+            )
+    return modules
 
 
 def _load_family(raw: dict[str, Any], path: Path, where: str) -> str:
@@ -558,7 +594,9 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         expected_modules=_int(raw, "expected_modules", where, 1),
         sanity=_rel_path(raw, "sanity", where),
         sanity_theorems=_dotted_list(raw, "sanity_theorems", where) or (),
-        expected_dupskips=_load_dupskips(raw, where),
+        expected_dupskips=_load_sorted(raw, "expected_dupskips", where),
+        expected_dupproofs=_load_dupproofs(raw, prefix, where),
+        expected_empty_modules=_load_empty_modules(raw, prefix, where),
         manifest=_manifest_path(raw, where),
         library_options=_load_library_options(raw, where),
         time_limits=_load_time_limits(raw, prefix, where),
@@ -1338,6 +1376,7 @@ class CheckResult:
     reason: str
     kernels: list[Any] | None = None
     sources: list[dict[str, str]] | None = None
+    c10: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -3010,6 +3049,7 @@ class Evidence:
     peak_rss_kb: int | None = None
     parts: list[str] = field(default_factory=list)
     kernels: list[Any] = field(default_factory=list)
+    c10: dict[str, Any] | None = None
 
     def add(self, label: str, proc: Proc) -> None:
         if proc.peak_rss_kb is not None:
@@ -3415,6 +3455,7 @@ def _run_check(
     result.log = log
     result.peak_rss_kb = evidence.peak_rss_kb
     result.kernels = evidence.kernels or None
+    result.c10 = evidence.c10
     return result
 
 
@@ -3993,6 +4034,8 @@ REPLAYING = re.compile(r"replaying (\S+)")
 CHECKED = re.compile(r"checked ([0-9]+) declarations")
 DUPSKIP = re.compile(r"dupskip: skipped identical duplicate (.+)")
 DUPSKIP_PREFIX = "dupskip:"
+DUPPROOF = re.compile(r"dupproof: checked second proof of (.+)")
+DUPPROOF_PREFIX = "dupproof:"
 
 
 def _read_only_step(label: str, timeout: float) -> Step:
@@ -4189,6 +4232,7 @@ class Invocation(NamedTuple):
     module: str
     proc: Proc | None
     unrun: str
+    seconds: float = 0.0
 
 
 def _module_limit(ctx: Ctx, module: str) -> float:
@@ -4201,6 +4245,7 @@ def _c10_run(
     ctx: Ctx, inside: PurePosixPath, sandbox: Sandbox, index: int, module: str
 ) -> Invocation:
     cmd = ["lake", "-f", LAKEFILE, "env", str(inside), "-v", module]
+    started = time.monotonic()
     try:
         proc = run_sandboxed(
             cmd,
@@ -4214,93 +4259,281 @@ def _c10_run(
     why = _not_run_reason(proc) or checker_limit(proc)
     if why is None and proc.rc == 0 and proc.truncated_bytes:
         why = "output truncated, the last line cannot be judged"
-    return Invocation(module, proc, f"{module}: {why}" if why else "")
+    unrun = f"{module}: {why}" if why else ""
+    return Invocation(module, proc, unrun, time.monotonic() - started)
 
 
 class Judged(NamedTuple):
-    """The rule violations of one finished invocation and what it printed."""
+    """What one module's run says: a rule it violated, why it reached no judgment, and the
+    lines it printed. A module passed when both `problem` and `unjudged` are empty."""
 
-    problems: list[str]
-    replays: list[str]
-    skips: set[str]
+    problem: str = ""
+    unjudged: str = ""
+    replays: tuple[str, ...] = ()
+    skips: frozenset[str] = frozenset()
+    proofs: frozenset[str] = frozenset()  # `<module>: <name>`
+    empty: bool = False  # a module for `expected_empty_modules`
+
+
+def _lines(out: str) -> list[str]:
+    """The checker's lines: only "\\n" ends one. An audited name may hold U+2028 or
+    another character `splitlines` also cuts at."""
+    return out.split("\n")
+
+
+def _printed(module: str, out: str) -> Judged:
+    """The `replaying` and duplicate lines of one run's stdout."""
+    lines = _lines(out)
+    return Judged(
+        replays=tuple(m[1] for m in map(REPLAYING.fullmatch, lines) if m),
+        skips=frozenset(m[1] for m in map(DUPSKIP.fullmatch, lines) if m),
+        proofs=frozenset(
+            f"{module}: {m[1]}" for m in map(DUPPROOF.fullmatch, lines) if m
+        ),
+    )
+
+
+def _without_cut_lists(judged: Judged, proc: Proc) -> Judged:
+    """A cut output's head and tail are joined without a marker, so a spliced line can
+    look like a list entry: it gives none."""
+    if not proc.truncated_bytes:
+        return judged
+    return judged._replace(skips=frozenset(), proofs=frozenset())
+
+
+def _declared(out: str) -> int | None:
+    """`n` of a last line `checked <n> declarations`; only that line counts."""
+    last = [line for line in _lines(out) if line.strip()][-1:]
+    found = CHECKED.fullmatch(last[0]) if last else None
+    return int(found[1]) if found else None
+
+
+def _malformed(line: str) -> bool:
+    """Whether `line` begins like a duplicate line and does not have its form."""
+    return any(
+        line.startswith(prefix) and not form.fullmatch(line)
+        for prefix, form in ((DUPSKIP_PREFIX, DUPSKIP), (DUPPROOF_PREFIX, DUPPROOF))
+    )
+
+
+def _run_problem(module: str, proc: Proc, replays: tuple[str, ...]) -> str:
+    """The rule a finished run violated, else "": exit 0, a last `checked` line, no
+    malformed duplicate line, and one `replaying` line, which names the module."""
+    if proc.rc != 0:
+        return f"{module}: exit {proc.rc}"
+    if _declared(proc.out) is None:
+        return f"{module}: last line is not `checked <n> declarations`"
+    stray = [x for x in _lines(proc.out) if _malformed(x)]
+    if stray:
+        kind = stray[0].partition(":")[0]
+        return f"{module}: malformed {kind} line {stray[0][:80]!r}"
+    if replays != (module,):
+        return f"{module}: replaying lines name {list(replays[:3])}, not only itself"
+    return ""
 
 
 def _judge_invocation(ctx: Ctx, module: str, proc: Proc) -> Judged:
-    """Exit 0 and a last line `checked <n> declarations`; only that line counts."""
-    if proc.rc != 0:
-        return Judged([f"{module}: exit {proc.rc}"], [], set())
-    lines = proc.out.splitlines()
-    last = [line for line in lines if line.strip()][-1:]
-    checked = CHECKED.fullmatch(last[0]) if last else None
-    if checked is None:
-        return Judged(
-            [f"{module}: last line is not `checked <n> declarations`"], [], set()
-        )
+    """Judge a run that reached the checker's own exit. `checked 0 declarations` needs a
+    duplicate line, a module without commands, or `expected_empty_modules`."""
+    judged = _without_cut_lists(_printed(module, proc.out), proc)
+    problem = _run_problem(module, proc, judged.replays)
+    if problem or _declared(proc.out) != 0 or judged.skips or judged.proofs:
+        return judged._replace(problem=problem)
+    if module in ctx.cfg.expected_empty_modules:
+        why = "checked 0 declarations; whether it holds no constant was not checked"
+        return judged._replace(unjudged=f"{module}: {why}", empty=True)
     header = ctx.closure.get(module)
-    if int(checked[1]) == 0 and (header is None or header.has_commands):
-        return Judged([f"{module}: checked 0 declarations but has commands"], [], set())
-    replays = [m[1] for m in map(REPLAYING.fullmatch, lines) if m]
-    skips = {m[1] for m in map(DUPSKIP.fullmatch, lines) if m}
-    stray = [
-        x for x in lines if x.startswith(DUPSKIP_PREFIX) and not DUPSKIP.fullmatch(x)
+    if header is None or header.has_commands:
+        problem = f"{module}: checked 0 declarations but has commands"
+        return judged._replace(problem=problem, empty=True)
+    return judged
+
+
+def _judge_run(ctx: Ctx, run_: Invocation) -> Judged:
+    """Judge one run. A stopped run is not held to the rules; its complete lines still
+    count as observed, so the line a kill cut short is dropped."""
+    if not run_.unrun and run_.proc is not None:
+        return _judge_invocation(ctx, run_.module, run_.proc)
+    if run_.proc is None:
+        return Judged(unjudged=run_.unrun)
+    complete = run_.proc.out[: run_.proc.out.rfind("\n") + 1]
+    printed = _without_cut_lists(_printed(run_.module, complete), run_.proc)
+    return printed._replace(unjudged=run_.unrun)
+
+
+C10_LISTS = ("dupskips", "dupproofs", "empty_modules")
+RESULTS_VERSION = 2  # `results.json` with C10's record (R15)
+# every key of `_c10_record`, and the type of each that is not a list of names
+C10_MEASURES: dict[str, tuple[type, ...]] = {
+    "limit_gib": (int,),
+    "peak_rss_kb": (int, type(None)),
+    "peak_module": (str, type(None)),
+    "longest_seconds": (float, type(None)),
+    "longest_module": (str, type(None)),
+}
+C10_KEYS = frozenset((*C10_MEASURES, "not_passed", *C10_LISTS))
+C10_MEASURE_MAX = 1 << 32  # no run measures more: 4 TiB in KiB, or 136 years
+
+
+def _list_record(observed: set[str], expected: tuple[str, ...]) -> dict[str, list[str]]:
+    return {
+        "observed": sorted(observed),
+        "missing": sorted(set(expected) - observed),
+        "extra": sorted(observed - set(expected)),
+    }
+
+
+def _c10_record(
+    ctx: Ctx, runs: list[Invocation], judged: list[Judged]
+) -> dict[str, Any]:
+    """R15's record. With no runs, no module passed and every listed entry is missing."""
+    pairs = list(zip(runs, judged, strict=True))
+    passed = {r.module for r, j in pairs if not (j.problem or j.unjudged)}
+    ran = [(r, r.proc) for r in runs if r.proc is not None]
+    peaks = [(p.peak_rss_kb, r.module) for r, p in ran if p.peak_rss_kb is not None]
+    peak = max(peaks, default=(None, None))
+    longest = max(((r.seconds, r.module) for r, _ in ran), default=(None, None))
+    empties = {r.module for r, j in pairs if j.empty}
+    return {
+        "limit_gib": WORKER_MEMORY >> 30,
+        "peak_rss_kb": peak[0],
+        "peak_module": peak[1],
+        "longest_seconds": longest[0],
+        "longest_module": longest[1],
+        "not_passed": sorted(set(ctx.closure) - passed),
+        "dupskips": _list_record(
+            {x for j in judged for x in j.skips}, ctx.cfg.expected_dupskips
+        ),
+        "dupproofs": _list_record(
+            {x for j in judged for x in j.proofs}, ctx.cfg.expected_dupproofs
+        ),
+        "empty_modules": _list_record(empties, ctx.cfg.expected_empty_modules),
+    }
+
+
+def _c10_report(
+    ctx: Ctx, runs: list[Invocation], judged: list[Judged], evidence: Evidence
+) -> dict[str, Any]:
+    """Keep the record for the result and write its lists to the log."""
+    record = evidence.c10 = _c10_record(ctx, runs, judged)
+    lines = [
+        f"{key} {kind}: {entry}"
+        for key in C10_LISTS
+        for kind, entries in record[key].items()
+        for entry in entries
     ]
-    if stray:
-        return Judged(
-            [f"{module}: malformed dupskip line {stray[0][:80]!r}"], [], set()
-        )
-    return Judged([], replays, skips)
+    if lines:
+        evidence.parts.append("\n".join(lines) + "\n")
+    return record
 
 
-def _set_gaps(ctx: Ctx, replayed: set[str], skips: set[str]) -> list[str]:
-    """The replay set must equal the closure; the dupskip set `expected_dupskips`."""
-    gaps = []
-    closure = set(ctx.closure)
-    if replayed != closure:
-        short, extra = sorted(closure - replayed), sorted(replayed - closure)
-        gaps.append(
-            f"replay set differs from the closure: missing {short[:3]}, extra {extra[:3]}"
-        )
-    expected = ctx.cfg.expected_dupskips
-    if expected is not None and skips != set(expected):
-        gaps.append("the dupskip set differs from expected_dupskips")
-    return gaps
+def _missing_fails(
+    closure: set[str], key: str, entry: str, completed: set[str]
+) -> bool:
+    """R12, R14: a missing entry fails when the module it names completed or is not in
+    the closure. A dupskip names none, so every module must have completed."""
+    if key == "dupskips":
+        return completed >= closure
+    module = entry.partition(": ")[0]
+    return module not in closure or module in completed
+
+
+def _list_problems(
+    closure: set[str], record: dict[str, Any], completed: set[str]
+) -> list[str]:
+    problems = []
+    for key in C10_LISTS:
+        extra = record[key]["extra"]
+        missing = [
+            entry
+            for entry in record[key]["missing"]
+            if _missing_fails(closure, key, entry, completed)
+        ]
+        if extra or missing:
+            problems.append(f"expected_{key}: extra {extra[:3]}, missing {missing[:3]}")
+    return problems
+
+
+def _judge_empty(module: str, proc: Proc) -> tuple[str, str]:
+    """(rule violation, why no judgment) of one `empty` run; both "" when it accepts
+    the module. Only the checker's two exact lines are judgments."""
+    head = f"export-check: empty {module}: "
+    refused = re.escape(head) + r"refused: [0-9]+ constants\n"
+    if not proc.truncated_bytes:
+        if proc.rc == 0 and proc.out == f"{head}0 constants\n" and not proc.err:
+            return "", ""
+        if proc.rc == 1 and re.fullmatch(refused, proc.out):
+            return f"{module}: `empty` {proc.out[len(head) : -1]}", ""
+    said = (proc.err or proc.out).strip()[-200:]
+    return "", f"{module}: `empty` gave no judgment (exit {proc.rc}): {said}"
+
+
+def _c10_listed_empty(
+    ctx: Ctx, module: str, label: str, evidence: Evidence
+) -> tuple[str, str]:
+    """Ask the checker whether a listed module's compiled files hold a constant, in the
+    solution tree with nothing writable."""
+    step = Step(label, (), _limit(ctx, C19_RUN_TIMEOUT))
+    sandbox = dataclasses.replace(_c10_sandbox(ctx), env=C19_ENV)
+    cmd = c19_command("empty", module, (), C10_DIR)
+    try:
+        proc = _run_step(cmd, "/w/sol", sandbox, step, evidence)
+    except (ProbeError, ToolError, MeasurementError, OSError) as exc:
+        return "", f"{module}: {exc}"
+    return _judge_empty(module, proc)
+
+
+def _c10_empty_runs(
+    ctx: Ctx, runs: list[Invocation], judged: list[Judged], evidence: Evidence
+) -> list[Judged]:
+    """Settle each listed module that checked nothing (R14); no other module is asked."""
+    settled = []
+    for index, (run_, found) in enumerate(zip(runs, judged, strict=True)):
+        if found.empty and found.unjudged:
+            label = f"c10empty{index}"
+            violation, why = _c10_listed_empty(ctx, run_.module, label, evidence)
+            found = found._replace(problem=violation, unjudged=why)
+        settled.append(found)
+    return settled
 
 
 def _c10_judge(
     ctx: Ctx, runs: list[Invocation], counts: dict[str, int], evidence: Evidence
 ) -> str:
-    """Rule violations fail; an invocation that never ran is an error, unless one failed."""
-    problems: list[str] = []
-    replays: list[str] = []
-    skips: set[str] = set()
+    """Rule violations fail; a module without a judgment is an error, unless one failed."""
     for run_ in runs:
         if run_.proc is not None:
             evidence.add(run_.module, run_.proc)
-        if run_.proc is None or run_.unrun:
-            continue
-        judged = _judge_invocation(ctx, run_.module, run_.proc)
-        problems += judged.problems
-        replays += judged.replays
-        skips |= judged.skips
-    unrun = [r.unrun for r in runs if r.unrun]
-    counts.update(modules=len(runs), replays=len(replays), dupskips=len(skips))
-    if not unrun:
-        problems += _set_gaps(ctx, set(replays), skips)
+    judged = [_judge_run(ctx, run_) for run_ in runs]
+    judged = _c10_empty_runs(ctx, runs, judged, evidence)
+    record = _c10_report(ctx, runs, judged, evidence)
+    skips = record["dupskips"]["observed"]
+    counts.update(
+        modules=len(runs),
+        replays=sum(
+            len(j.replays) for r, j in zip(runs, judged, strict=True) if not r.unrun
+        ),
+        dupskips=len(skips),
+    )
+    completed = {r.module for r in runs if not r.unrun}
+    problems = [j.problem for j in judged if j.problem]
+    problems += _list_problems(set(ctx.closure), record, completed)
     if problems:
         raise SetupError("; ".join(problems[:5]))
-    if unrun:
-        raise ToolError("; ".join(unrun[:5]))
-    digest = hashlib.sha256("\n".join(sorted(skips)).encode("utf-8")).hexdigest()
+    unjudged = [j.unjudged for j in judged if j.unjudged]
+    if unjudged:
+        raise ToolError("; ".join(unjudged[:5]))
+    digest = hashlib.sha256("\n".join(skips).encode("utf-8")).hexdigest()
     return f"dupskip_sha256 {digest}"
 
 
 def _c10_sandbox(ctx: Ctx) -> Sandbox:
-    """One sandbox, and one memory limit, for every module of a run: a module that
-    started beside a big one would keep a limit too small for it after that one ended."""
+    """One sandbox for every module of a run; with scopes, each module's is held to
+    `WORKER_MEMORY`, whatever the machine has available."""
     sandbox = _tree_sandbox(ctx, "sol", ())
     if not sandbox.scope:
         return sandbox
-    return dataclasses.replace(sandbox, memory_max=_step_limit())
+    return dataclasses.replace(sandbox, memory_max=WORKER_MEMORY)
 
 
 def _c10_runs(
@@ -4324,12 +4557,34 @@ def _c10_runs(
     return runs
 
 
+def _fresh_export_check(ctx: Ctx, evidence: Evidence, prefix: str) -> None:
+    """Build the checker into a fresh `<prefix>/` (C10 and C19 each have their own). Audited
+    code has run over the run directory by now, so a link or a regular file in the way is
+    an error, and a directory there is removed."""
+    build = ctx.run_dir / prefix
+    if build.is_symlink():
+        raise ToolError(f"{prefix}: a symbolic link is in the way of the checker")
+    if build.exists():
+        shutil.rmtree(build)  # does not follow a link inside it
+    _build_export_check(ctx, evidence, prefix)
+
+
 def _c10_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    try:
+        return _c10_replay(ctx, counts, evidence)
+    finally:
+        if evidence.c10 is None:  # it stopped before any run was judged
+            _c10_report(ctx, [], [], evidence)
+
+
+def _c10_replay(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     _manifest_gate(ctx)
     modules = sorted(ctx.closure)
     if not modules:
         raise SetupError("the closure is empty")
     inside = _tool_inside(ctx, "lean4lean")
+    if ctx.cfg.expected_empty_modules:  # before any module runs
+        _fresh_export_check(ctx, evidence, C10_DIR)
     counts["workers"] = _workers(ctx)
     runs = _c10_runs(ctx, inside, modules, counts["workers"])
     return _c10_judge(ctx, runs, counts, evidence)
@@ -4400,6 +4655,7 @@ def check_c11(ctx: Ctx) -> CheckResult:
 
 EXPORT_CHECK_REL = "scripts/ExportCheck.lean"
 C19_DIR = "c19"  # under the run directory: the source copy and the built checker
+C10_DIR = "c10"  # C10's own: neither check trusts what the other left in the run
 C19_BINARY = "export-check"
 C19_LIBRARY_PATH = "/usr/lib/x86_64-linux-gnu"
 C19_ENV = (("LEAN_ABORT_ON_PANIC", "1"),)
@@ -4429,7 +4685,9 @@ def export_constant_count(path: Path) -> int:
     return total
 
 
-def c19_command(mode: str, module: str, args: Sequence[str]) -> list[str]:
+def c19_command(
+    mode: str, module: str, args: Sequence[str], directory: str = C19_DIR
+) -> list[str]:
     """One checker run. `lake env` puts the tree's library directory on LD_LIBRARY_PATH,
     where a planted glibc-named library would load before `main` and could print the
     success line; the system loader's `--library-path` replaces that variable."""
@@ -4441,7 +4699,7 @@ def c19_command(mode: str, module: str, args: Sequence[str]) -> list[str]:
         LOADER,
         "--library-path",
         C19_LIBRARY_PATH,
-        f"/w/{C19_DIR}/{C19_BINARY}",
+        f"/w/{directory}/{C19_BINARY}",
         mode,
         module,
         *args,
@@ -4497,30 +4755,34 @@ def _c19_hashes(ctx: Ctx, runs: list[C19Run]) -> None:
         _require_export(ctx, rel, recorded, changed=changed)
 
 
-def _c19_compile(ctx: Ctx, evidence: Evidence) -> None:
-    """Build the checker with the audited release toolchain, seeing neither audited tree
-    and no LEAN_PATH, so no audited build can shadow `import Lean`."""
+def _build_export_check(ctx: Ctx, evidence: Evidence, prefix: str) -> None:
+    """Build the checker into the run directory's `prefix` with the audited release
+    toolchain, seeing neither audited tree and no LEAN_PATH, so no audited build can
+    shadow `import Lean`."""
     if ctx.export_check_bytes is None:
         raise ToolError(f"{EXPORT_CHECK_REL}: not frozen at attestation")
     try:
         source = ctx.export_check_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ToolError(f"{EXPORT_CHECK_REL} is not UTF-8") from exc
-    build = ctx.run_dir / C19_DIR
+    build = ctx.run_dir / prefix
     build.mkdir(exist_ok=True)
     _write_fresh(build / "ExportCheck.lean", source)
     tools = ELAN_TOOLCHAINS / audit_toolchain.elan_name(_toolchain(ctx.cfg)) / "bin"
     commands = (
-        ("c19lean", ["lean", "-c", "ExportCheck.c", "ExportCheck.lean"]),
-        ("c19leanc", ["leanc", "-O3", "-rdynamic", "-o", C19_BINARY, "ExportCheck.c"]),
+        (f"{prefix}lean", ["lean", "-c", "ExportCheck.c", "ExportCheck.lean"]),
+        (
+            f"{prefix}leanc",
+            ["leanc", "-O3", "-rdynamic", "-o", C19_BINARY, "ExportCheck.c"],
+        ),
     )
     sandbox = dataclasses.replace(
-        _tree_sandbox(ctx, "pristine", (C19_DIR,)), overlay_tree=None, bind_run=False
+        _tree_sandbox(ctx, "pristine", (prefix,)), overlay_tree=None, bind_run=False
     )
     for label, (program, *args) in commands:
-        step = Step(label, (C19_DIR,), _limit(ctx, C19_COMPILE_TIMEOUT))
+        step = Step(label, (prefix,), _limit(ctx, C19_COMPILE_TIMEOUT))
         cmd = [str(tools / program), *args]
-        proc = _run_step(cmd, f"/w/{C19_DIR}", sandbox, step, evidence)
+        proc = _run_step(cmd, f"/w/{prefix}", sandbox, step, evidence)
         # `lean` prints warnings, a `sorry` warning included, on stdout with exit 0
         if proc.rc != 0 or proc.out or proc.err or proc.truncated_bytes:
             raise ToolError(
@@ -4601,7 +4863,7 @@ def _c19_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     runs = _c19_runs(ctx)
     _manifest_gate(ctx)
     _c19_hashes(ctx, runs)
-    _c19_compile(ctx, evidence)
+    _fresh_export_check(ctx, evidence, C19_DIR)
     expected = {
         rel: _c19_count(ctx, rel) for rel in dict.fromkeys(r.export for r in runs)
     }
@@ -5455,6 +5717,60 @@ def _scrub(node: Any, pairs: list[tuple[re.Pattern[str], str]]) -> Any:
     return node
 
 
+def _encodable(char: str) -> str:
+    """A pattern for one character, as it is or percent-encoded."""
+    encoded = "".join(f"%{b:02X}" for b in char.encode("utf-8", "surrogateescape"))
+    return f"(?:{re.escape(char)}|(?i:{encoded}))"
+
+
+def _home_anywhere() -> list[tuple[re.Pattern[str], str]]:
+    """The home path wherever it occurs, whatever follows it."""
+    home = Path.home()
+    forms = {str(home), str(home.resolve())} - {"", "/"}
+    return [
+        (re.compile("".join(map(_encodable, form))), "~")
+        for form in sorted(forms, key=len, reverse=True)
+    ]
+
+
+def _scrubbed_c10(
+    record: dict[str, Any],
+    pairs: list[tuple[re.Pattern[str], str]],
+    listed: frozenset[str],
+) -> dict[str, Any]:
+    """A `listed` name stays word for word, so that it still matches `audit.json`; any
+    other loses the home path everywhere. The lists are sorted and unique again, since a
+    replaced path changes where a name sorts."""
+    full = [*pairs, *_home_anywhere()]
+
+    def name(value: str | None) -> str | None:
+        return value if value in listed else _scrub(value, full)
+
+    def names(values: list[str]) -> list[str | None]:
+        return sorted({name(v) for v in values}, key=str)
+
+    out = dict(record)
+    out["peak_module"] = name(record["peak_module"])
+    out["longest_module"] = name(record["longest_module"])
+    out["not_passed"] = names(record["not_passed"])
+    for key in C10_LISTS:
+        out[key] = {kind: names(v) for kind, v in record[key].items()}
+    return out
+
+
+def _scrubbed_results(
+    doc: dict[str, Any],
+    pairs: list[tuple[re.Pattern[str], str]],
+    listed: frozenset[str],
+) -> dict[str, Any]:
+    """`_scrub`, with each `c10` record's names scrubbed by `_scrubbed_c10`."""
+    out: dict[str, Any] = _scrub(doc, pairs)
+    for raw, check in zip(doc["checks"], out["checks"], strict=True):
+        if raw.get("c10"):
+            check["c10"] = _scrubbed_c10(raw["c10"], pairs, listed)
+    return out
+
+
 def _pairs_for(
     named: Sequence[tuple[Path, str]],
 ) -> list[tuple[re.Pattern[str], str]]:
@@ -5529,6 +5845,7 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
     """Rewrite `results.json` atomically; `running` until the end (R18)."""
     cfg = ctx.cfg
     doc = {
+        "results_version": RESULTS_VERSION,
         "family": cfg.family,
         "repo": cfg.repo,
         "sha": cfg.sha,
@@ -5546,7 +5863,11 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
         "sanity_theorems": list(cfg.sanity_theorems),
         "verdict": run_verdict,
     }
-    text = json.dumps(_scrub(doc, _path_pairs(ctx)), indent=1) + "\n"
+    listed = frozenset(
+        (*cfg.expected_dupskips, *cfg.expected_dupproofs, *cfg.expected_empty_modules)
+    )
+    scrubbed = _scrubbed_results(doc, _path_pairs(ctx), listed)
+    text = json.dumps(scrubbed, indent=1) + "\n"
     _atomic_write(ctx.run_dir / "results.json", text)
 
 
@@ -5649,10 +5970,15 @@ def _unmet(ctx: Ctx, check_id: str) -> list[str]:
     return [need for need in PREREQUISITES.get(check_id, ()) if need not in passed]
 
 
+def _not_run_name(check_id: str) -> str:
+    """The `name` of a check that never started; `record` reads it back."""
+    return f"{check_id} not run"
+
+
 def _not_run(check_id: str, reason: str) -> CheckResult:
     return CheckResult(
         id=check_id,
-        name=f"{check_id} not run",
+        name=_not_run_name(check_id),
         status="error",
         seconds=0.0,
         peak_rss_kb=None,
@@ -5960,7 +6286,107 @@ def _load_results(run_dir: Path) -> dict[str, Any]:
     if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
         raise RecordRefused("results.json is not a run record with a checks list")
     _require_comparators(raw)
+    _require_c10(raw)
     return raw
+
+
+def _name_list(value: object) -> bool:
+    """A sorted list of unique strings, as `_c10_record` writes names."""
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        return False
+    return value == sorted(set(value))
+
+
+def _c10_list_problem(record: dict[str, Any], passed: bool) -> str:
+    if not _name_list(record["not_passed"]):
+        return "not_passed is not a sorted list of unique names"
+    if passed and record["not_passed"]:
+        return "C10 passed but not_passed names a module"
+    for key in C10_LISTS:
+        lists = record[key]
+        if not isinstance(lists, dict) or set(lists) != {
+            "observed",
+            "missing",
+            "extra",
+        }:
+            return f"{key} is not an object of observed, missing and extra"
+        if not all(_name_list(v) for v in lists.values()):
+            return f"{key} holds a list that is not sorted unique names"
+        if passed and (lists["missing"] or lists["extra"]):
+            return f"C10 passed but {key} has a missing or extra entry"
+    return ""
+
+
+def _c10_problem(record: object, passed: bool) -> str:
+    """What is wrong with a `c10` record, or "" when it is well-formed."""
+    if not isinstance(record, dict):
+        return "the c10 record is not an object"
+    if set(record) != C10_KEYS:
+        return f"the keys are {sorted(record)}, not {sorted(C10_KEYS)}"
+    return _c10_measure_problem(record) or _c10_list_problem(record, passed)
+
+
+def _c10_measure_problem(record: dict[str, Any]) -> str:
+    for key, types in C10_MEASURES.items():
+        value = record[key]
+        if type(value) not in types:  # exact: a bool is not an int here
+            return f"{key} has the wrong type"
+        # NaN fails every comparison
+        if isinstance(value, int | float) and not 0 <= value <= C10_MEASURE_MAX:
+            return f"{key} is not a figure from 0 to {C10_MEASURE_MAX}"
+    if record["limit_gib"] != WORKER_MEMORY >> 30:
+        return f"limit_gib is not {WORKER_MEMORY >> 30}"
+    return ""
+
+
+def _c10_never_started(check: dict[str, Any]) -> bool:
+    """The entry `_not_run` writes for C10: there was no run, so there is no record."""
+    written = (check.get("name"), check.get("status"), check.get("c10", ""))
+    return written == (_not_run_name("C10"), "error", None)
+
+
+def _require_c10(doc: dict[str, Any]) -> None:
+    """R15: a version 2 run's C10 holds a well-formed record, unless it never started.
+    A run without `results_version` is older than the record, so it holds none."""
+    if "results_version" not in doc:
+        if any("c10" in check for check in doc["checks"]):
+            raise RecordRefused(
+                "a check has a c10 key but results_version is absent: not an old run"
+            )
+        return
+    version = doc["results_version"]
+    if type(version) is not int or version != RESULTS_VERSION:
+        raise RecordRefused(f"results_version {version!r} is not {RESULTS_VERSION}")
+    entries = [check for check in doc["checks"] if check.get("id") == "C10"]
+    if len(entries) > 1:
+        raise RecordRefused("more than one C10 entry")
+    passed = tuple(check.get("status") for check in entries) == ("pass",)
+    if doc.get("verdict") == "pass" and not passed:
+        raise RecordRefused("the verdict is pass without a passing C10 entry")
+    for check in entries:
+        _require_c10_entry(check)
+
+
+def _require_c10_entry(check: dict[str, Any]) -> None:
+    status = check.get("status")
+    if status not in RECORD_FINAL:
+        raise RecordRefused(f"C10: status {status!r} is not one the tool writes")
+    if _c10_never_started(check):
+        return
+    problem = _c10_problem(check.get("c10"), status == "pass")
+    if not problem and status == "pass":
+        problem = _c10_count_problem(check)
+    if problem:
+        raise RecordRefused(f"C10: {problem}")
+
+
+def _c10_count_problem(check: dict[str, Any]) -> str:
+    counts = check.get("counts")
+    found = counts.get("dupskips") if isinstance(counts, dict) else None
+    observed = len(check["c10"]["dupskips"]["observed"])
+    if type(found) is not int or found != observed:
+        return f"the dupskips count {found!r} is not the {observed} observed"
+    return ""
 
 
 def _well_formed_export(entry: object) -> bool:
@@ -6265,12 +6691,15 @@ def _manifest_summary(run_dir: Path) -> dict[str, Any] | None:
 def _redact_check(check: dict[str, Any]) -> dict[str, Any]:
     """Only S0, C1 to C4, C14 and C18 publish text; every other check gets `<id>: <status>`.
 
-    `sources` (the link fields of C14's entries) is kept for C14 alone.
+    `sources` (the link fields of C14's entries) is kept for C14 alone, and `c10` for
+    C10 alone.
     """
     out = dict(check)
     cid = check.get("id")
     if cid != "C14":
         out["sources"] = None
+    if cid != "C10" and "c10" in out:  # a run without a version has no such key
+        out["c10"] = None
     if cid not in RECORD_PUBLIC:
         code = f"{cid}: {check.get('status')}"
         out["detail"] = code
@@ -6365,22 +6794,36 @@ def _record_manifests(tmp: Path, doc: dict[str, Any], cache_root: Path) -> None:
         (tmp / "source_toolchains" / f"{name}.MANIFEST.json").write_bytes(data)
 
 
+class Attested(NamedTuple):
+    """What `record` takes from the reviewed `audit.json` and the run's pinned files."""
+
+    sources: list[tuple[int, bytes]]
+    listed: frozenset[str]  # every entry of the three `expected_*` lists
+
+
+def _listed_names(config: dict[str, Any]) -> frozenset[str]:
+    lists = [config.get(f"expected_{key}") for key in C10_LISTS]
+    return frozenset(
+        n for v in lists if isinstance(v, list) for n in v if isinstance(n, str)
+    )
+
+
 def _record_into(
     tmp: Path,
     run_dir: Path,
     doc: dict[str, Any],
-    sources: list[tuple[int, bytes]],
+    attested: Attested,
     cache_root: Path,
 ) -> None:
     pairs = _record_pairs(run_dir)
     _record_logs(tmp, run_dir, doc, pairs)
     _record_manifests(tmp, doc, cache_root)
-    _record_sources(tmp, sources)
+    _record_sources(tmp, attested.sources)
     hashes = _read_optional(run_dir / "exports.sha256")
     if hashes is not None:
         text = _scrub(hashes.decode("utf-8", errors="replace"), pairs)
         (tmp / "exports.sha256").write_text(text, encoding="utf-8")
-    redacted = _scrub(_record_results(run_dir, doc), pairs)
+    redacted = _scrubbed_results(_record_results(run_dir, doc), pairs, attested.listed)
     (tmp / "results.json").write_text(json.dumps(redacted, indent=1) + "\n", "utf-8")
 
 
@@ -6394,7 +6837,7 @@ def _record_copy(
     run_dir: Path,
     doc: dict[str, Any],
     target: Path,
-    sources: list[tuple[int, bytes]],
+    attested: Attested,
     cache_root: Path,
 ) -> None:
     """Claim the target with `mkdir` (it fails if it exists), build inside, undo on error."""
@@ -6404,7 +6847,7 @@ def _record_copy(
     except FileExistsError as exc:
         raise RecordRefused(f"{target.name} exists; never overwritten") from exc
     try:
-        _record_into(target, run_dir, doc, sources, cache_root)
+        _record_into(target, run_dir, doc, attested, cache_root)
         _set_modes(target)
     except BaseException:
         shutil.rmtree(target)
@@ -6420,9 +6863,11 @@ def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
         doc = _load_results(run_dir)
         family = _own_run_family(doc, run_dir, cache_root)
         _refuse_unreviewed(doc, repo)
+        config = _origin_json(repo, f"audits/{family}/audit.json")
         sources = _verified_sources(run_dir, doc, repo)
+        attested = Attested(sources, _listed_names(config))
         target = _record_target(family, run_dir, repo)
-        _record_copy(run_dir, doc, target, sources, cache_root)
+        _record_copy(run_dir, doc, target, attested, cache_root)
     except RecordRefused as exc:
         print(f"audit-record: refused: {exc}", file=sys.stderr)
         return 1

@@ -20,7 +20,7 @@ scripts/               check_project_readmes.py (checker), forbidden_tokens.py (
 scripts/ci-gate.sh     the merge gate: waits for every check run on a PR head (ci-gate.yml runs it)
 scripts/check-proofs.sh   the proof-integrity gate (make check-proofs): stage 1, build, then replay, axioms and syntax per module, forbidden-names per library and forbidden per module
 scripts/CheckProofs.lean  the Lean program check-proofs.sh, fidelity.sh and the worker run (modes replay, axioms, syntax, challenge, challenge-pre, forbidden, forbidden-names, candidate-pre, candidate, locate, signatures)
-scripts/ExportCheck.lean  check C19's checker (modes faithful, statements): compares an audit's exports, and the challenge's statements, with the `.olean` files through its own export reader; standalone, core only, compiled by audit_external.py with the audited toolchain
+scripts/ExportCheck.lean  check C19's checker (modes faithful, statements): compares an audit's exports, and the challenge's statements, with the `.olean` files through its own export reader; C10 runs its mode empty, which says whether a module's `.olean` files hold no constant; standalone, core only, compiled by audit_external.py with the audited toolchain
 scripts/fidelity.sh    the statement-fidelity gate (make fidelity): preflight, challenge checks, then lake comparator in bwrap
 <project>/challenge/   <Lib>Challenge.lean, the operator-reviewed headline statements; <project>/comparator.json beside it
 <project>/forbidden.json  the reviewed citation ban: constants a proof of that project may not reach (stage 1 requires one per project)

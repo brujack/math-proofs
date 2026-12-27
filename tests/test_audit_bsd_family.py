@@ -332,7 +332,7 @@ class SiteTextTests(unittest.TestCase):
         self.has(self.note("BSD"), "read 0", "infinite", "assumes theorems 2 and 3")
 
     def test_openais_file_is_said_to_be_a_modified_copy(self) -> None:
-        self.has(self.note("BSD"), "modified copy", "not that two parties")
+        self.has(self.note("BSD"), "modified copy", "does not show that two parties")
 
     def test_theorem_two_says_which_properties_need_theorem_three(self) -> None:
         self.has(self.note("EllipticRH"), "Its first property", "supplies both")
@@ -350,7 +350,7 @@ class SiteTextTests(unittest.TestCase):
         self.has(str(entry["text"]), "up to a sign", "the same for every s")
         self.assertEqual(
             entry["heading"],
-            "Every elliptic curve over the rational numbers has a completed L-function",
+            "Theorem 3: every elliptic curve over the rational numbers has a completed L-function",
         )
 
     def test_what_rests_on_what_and_the_extra_options(self) -> None:

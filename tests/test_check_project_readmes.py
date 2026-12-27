@@ -1749,6 +1749,119 @@ class OrphanTests(StructureCase):
             self.assertIn(self.orphan("Stray.lean"), self.findings())
 
 
+class AuditChallengeTests(StructureCase):
+    """R34: a challenge file of an audit's own, named by its family's audit.json."""
+
+    REL = "audits/x/Foo.lean"
+    STATEMENT = "theorem t : 1 = 1 := by sorry\n"
+    orphan = OrphanTests.orphan
+
+    def entry(self, **fields: object) -> str:
+        cmp = {"name": "Foo", "challenge": self.REL, "challenge_source": "audits"}
+        return json.dumps({"comparators": [{**cmp, **fields}]})
+
+    def challenge(
+        self, audit: str | None, text: str = STATEMENT, rel: str = REL
+    ) -> list[str]:
+        """Track `rel`; `audit` is audits/x/audit.json's text, None for no file."""
+        self.project("euclid")
+        self.write(rel, text)
+        self.track(rel)
+        if audit is not None:
+            self.write("audits/x/audit.json", audit)
+            self.track("audits/x/audit.json")
+        return self.findings()
+
+    def test_named_challenge_with_sorry_passes(self) -> None:
+        self.assertEqual(self.challenge(self.entry()), [])
+
+    def test_named_challenge_among_other_comparators_passes(self) -> None:
+        audit = json.dumps(
+            {
+                "comparators": [
+                    7,
+                    {"name": "Other", "challenge": "challenge/Other.lean"},
+                    {"challenge": self.REL, "challenge_source": "audits"},
+                ]
+            }
+        )
+        self.assertEqual(self.challenge(audit), [])
+
+    def test_every_other_forbidden_token_is_refused(self) -> None:
+        cases = {
+            "admit": "theorem u : 1 = 1 := by admit",
+            "axiom": "axiom a : False",
+            "example": "example : 1 = 1 := rfl",
+            "native_decide": "theorem u : 1 = 1 := by native_decide",
+            "unsafe": "unsafe def f := 1",
+            "prelude": "prelude",
+            "implemented_by": "@[implemented_by foo] def bar := 1",
+        }
+        for token, line in cases.items():
+            with self.subTest(token=token):
+                self.assertEqual(
+                    self.challenge(self.entry(), self.STATEMENT + line + "\n"),
+                    [f"{self.REL}:2: forbidden token {token}"],
+                )
+
+    def test_words_that_only_contain_a_token_pass(self) -> None:
+        text = self.STATEMENT + "-- #print axioms, examples, admits\n"
+        self.assertEqual(self.challenge(self.entry(), text), [])
+
+    def assert_refused(self, found: list[str], rel: str = REL) -> None:
+        self.assertEqual(found, [self.orphan(rel)])
+
+    def test_unnamed_challenge_is_refused(self) -> None:
+        cases = {
+            "no audit.json": None,
+            "not JSON": "{not json",
+            "not an object": "[]",
+            "no comparators": "{}",
+            "comparators not a list": '{"comparators": 3}',
+            "entry not an object": '{"comparators": ["audits/x/Foo.lean"]}',
+            "another file": self.entry(challenge="audits/x/Bar.lean"),
+            "no challenge_source": json.dumps(
+                {"comparators": [{"challenge": self.REL}]}
+            ),
+            "source repo": self.entry(challenge_source="repo"),
+        }
+        for label, audit in cases.items():
+            with self.subTest(label):
+                (self.root / "audits/x/audit.json").unlink(missing_ok=True)
+                self.assert_refused(self.challenge(audit))
+
+    def test_unreadable_audit_json_is_refused(self) -> None:
+        (self.root / "audits/x/audit.json").mkdir(parents=True)
+        self.assert_refused(self.challenge(None))
+
+    def test_another_familys_audit_json_does_not_name_it(self) -> None:
+        self.write("audits/y/audit.json", self.entry())
+        self.track("audits/y/audit.json")
+        self.assert_refused(self.challenge("{}"))
+
+    def test_nested_challenge_is_refused(self) -> None:
+        rel = "audits/x/y/Foo.lean"
+        self.write("audits/x/y/audit.json", self.entry(challenge=rel))
+        found = self.challenge(self.entry(challenge=rel), rel=rel)
+        self.assert_refused(found, rel)
+
+    def test_symlinked_challenge_is_refused(self) -> None:
+        self.write("docs/real.txt", self.STATEMENT)
+        link = self.root / self.REL
+        link.parent.mkdir(parents=True)
+        link.symlink_to("../../docs/real.txt")
+        self.track(self.REL)
+        self.project("euclid")
+        self.write("audits/x/audit.json", self.entry())
+        self.assert_refused(self.findings())
+
+    def test_named_sanity_file_keeps_its_rules(self) -> None:
+        rel = "audits/x/Sanity.lean"
+        found = self.challenge(self.entry(challenge=rel), rel=rel)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("`sanity` field", found[0])
+
+
 class ForbiddenTokenTests(StructureCase):
     POSITIVE: ClassVar[dict[str, str]] = {
         "native_decide": "theorem t : 1 = 1 := by native_decide",

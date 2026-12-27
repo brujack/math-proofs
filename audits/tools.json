@@ -44,7 +44,7 @@
       "url": "https://github.com/digama0/lean4lean",
       "commit": "0048ed71e784ecb5344de3c056cc415e8564f016",
       "patch": "audits/patches/lean4lean-dupskip.patch",
-      "patch_sha256": "875404c2e0cee552990bfc8ba5543dceb7b4fa54392182ba3005ba89d98376b1"
+      "patch_sha256": "e64745281b3ef19422510caf272495234716149818c06036f6c702f97e7087e8"
     },
     "source": {
       "url": "https://github.com/leanprover/lean4",
@@ -75,7 +75,7 @@
       "url": "https://github.com/digama0/lean4lean",
       "commit": "23fd0341e823a332ce5df21a1897c8afcbf34471",
       "patch": "audits/patches/lean4lean-v4.36.0.patch",
-      "patch_sha256": "e47ab535c9fa7df93e461e1510c49965385bf16fa97d8b3e0a3fe7070ed039fa"
+      "patch_sha256": "9bcbd43fc503bee1e0446cbd3dac739f4c299324b6073698ee7a7620fc41c784"
     },
     "source": {
       "url": "https://github.com/leanprover/lean4",

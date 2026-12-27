@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..4aeb2db 100644
+index b54da43..a04c9e4 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -114,7 +114,7 @@ index b54da43..4aeb2db 100644
    let mut fnames := #[mFile]
    let sFile := OLeanLevel.server.adjustFileName mFile
    if (← sFile.pathExists) then
-@@ -294,15 +379,40 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+@@ -294,15 +379,46 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
      if (← pFile.pathExists) then
        fnames := fnames.push pFile
    let parts ← readModuleDataParts fnames
@@ -153,6 +153,12 @@ index b54da43..4aeb2db 100644
 +      | none => ci.isUnsafe || ci.isPartial
 +    unless same do
 +      throw <| IO.userError s!"{ci.name}: the stored constant is not the checked one"
++  -- The other way round: a recursor that the replay made and the file leaves out is a free
++  -- name for importers, and a second module could declare it with other rules.
++  let left : Array Name := env'.constants.foldStage2 (s := #[]) fun left name _ =>
++    if newConstants.contains name then left else left.push name
++  if let some name := left[0]? then
++    throw <| IO.userError s!"{name}: made by the replay and not stored"
    (Environment.ofKernelEnv env').freeRegions
    -- Project out the regions *before* freeing them: `CompactedRegion` is a `USize`, so the
    -- projected array holds no pointers into the regions, and `parts` -- whose `ModuleData`s

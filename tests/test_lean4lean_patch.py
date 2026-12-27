@@ -124,6 +124,8 @@ def main : IO Unit := do
   write `Unnamed #[good, thm `S.no ``False ``True.intro] #[`S.ok]
   write `Indices #[good, .inductInfo { i with numIndices := 7 }, .ctorInfo k, .recInfo r]
   write `Recursive #[good, .inductInfo { i with isRec := true }, .ctorInfo k, .recInfo r]
+  -- Another module could then declare its own `S.I.rec`.
+  write `Missing #[good, .inductInfo i, .ctorInfo k]
   -- The flag alone would exempt these two, and an importer reduces with the stored rules.
   write `FlaggedRec #[good, .inductInfo i, .ctorInfo k,
     .recInfo { r with isUnsafe := true, rules := [] }]
@@ -462,6 +464,9 @@ class _Bases:
             for module, name in (("FlaggedRec", "S.I.rec"), ("FlaggedCtor", "S.K")):
                 with self.subTest(module):
                     self.assert_refused(module, f"{name}: the stored constant is not")
+
+        def test_a_recursor_left_out_is_refused(self) -> None:
+            self.assert_refused("Missing", "S.I.rec: made by the replay and not stored")
 
         def test_only_the_named_module_is_checked(self) -> None:
             self.assertEqual(self.lines("Dir", "replaying "), ["replaying Dir"])

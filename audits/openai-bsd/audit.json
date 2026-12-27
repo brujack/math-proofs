@@ -24,6 +24,21 @@
     "C17": 86400,
     "OAI.NumberTheory.BSD.RADCOM.ST.Frob": 21600
   },
+  "needs_memory_gib": {
+    "C9": 160,
+    "C15": 160,
+    "OAI.NumberTheory.BSD.RADCOM.ST.Frob": 290
+  },
+  "expected_dupproofs": [
+    "OAI.NumberTheory.BSD.RADCOM.C06.Transfer.Generate: OAI.NumberTheory.BSD.RADCOM.C06.PP.Rep.obj.eq_def"
+  ],
+  "expected_empty_modules": [
+    "OAI.NumberTheory.RankCircuits.Freeze.Lubricant",
+    "OAI.NumberTheory.RankCircuits.Freeze.Overseer",
+    "OAI.NumberTheory.RankCircuits.HX.Finite",
+    "OAI.NumberTheory.RankCircuits.HX.Hyper",
+    "OAI.NumberTheory.RankCircuits.NSA.Chain"
+  ],
   "closure_roots": [
     "OAI.NumberTheory.BSD.WeakBSD"
   ],

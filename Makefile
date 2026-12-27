@@ -163,20 +163,23 @@ fidelity:
 # environment, never in the recipe text, so the shell never parses them (as for the workflow
 # names above). Each recipe validates its values before use and refuses a bad one: FAMILY is
 # lowercase letters, digits and hyphens, JOBS (when set) a positive integer, CHECKS (when set)
-# upper-case letters, digits and commas, RUN no single quote or newline. CHECKS and JOBS reach the
-# tool only when set.
+# upper-case letters, digits and commas, AWAY (when set) letters, digits, `_`, dots and commas,
+# RUN no single quote or newline. CHECKS, JOBS and AWAY reach the tool only when set.
 audit audit-pins: export FAMILY := $(FAMILY)
 audit: export CHECKS := $(CHECKS)
 audit: export JOBS := $(JOBS)
+audit: export AWAY := $(AWAY)
 audit-record: export RUN := $(RUN)
 audit:
 	@[[ -n "$$FAMILY" ]] || { printf 'make audit: FAMILY=<family> is required (e.g. FAMILY=beal-385)\n' >&2; exit 1; }; \
 	[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit: FAMILY must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 1; }; \
 	[[ -z "$$JOBS" || "$$JOBS" =~ ^[1-9][0-9]*$$ ]] || { printf 'make audit: JOBS must be a positive integer\n' >&2; exit 1; }; \
 	[[ -z "$$CHECKS" || "$$CHECKS" =~ ^[A-Z0-9,]+$$ ]] || { printf 'make audit: CHECKS must match ^[A-Z0-9,]+$$ (e.g. CHECKS=C1,C4)\n' >&2; exit 1; }; \
+	[[ -z "$$AWAY" || "$$AWAY" =~ ^[A-Za-z0-9_.,]+$$ ]] || { printf 'make audit: AWAY must match ^[A-Za-z0-9_.,]+$$ (e.g. AWAY=C9,C15)\n' >&2; exit 1; }; \
 	args=(--family "$$FAMILY"); \
 	if [[ -n "$$CHECKS" ]]; then args+=(--checks "$$CHECKS"); fi; \
 	if [[ -n "$$JOBS" ]]; then args+=(--jobs "$$JOBS"); fi; \
+	if [[ -n "$$AWAY" ]]; then args+=(--away "$$AWAY"); fi; \
 	$(NOGIT) python3 scripts/audit_external.py "$${args[@]}"
 
 audit-pins:

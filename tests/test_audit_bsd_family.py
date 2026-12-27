@@ -109,6 +109,25 @@ class ConfigTests(unittest.TestCase):
         expected[f"{RADCOM}.ST.Frob"] = 21600
         self.assertEqual(dict(_config().time_limits), expected)
 
+    def test_what_needs_a_large_machine(self) -> None:
+        self.assertEqual(
+            dict(_config().needs_memory_gib),
+            {"C9": 160, "C15": 160, f"{RADCOM}.ST.Frob": 290},
+        )
+
+    def test_the_expected_second_proofs_and_empty_modules(self) -> None:
+        cfg = _config()
+        self.assertEqual(
+            cfg.expected_dupproofs,
+            (f"{RADCOM}.C06.Transfer.Generate: {RADCOM}.C06.PP.Rep.obj.eq_def",),
+        )
+        circuits = "OAI.NumberTheory.RankCircuits"
+        names = ("Freeze.Lubricant", "Freeze.Overseer", "HX.Finite", "HX.Hyper")
+        self.assertEqual(
+            cfg.expected_empty_modules,
+            tuple(f"{circuits}.{name}" for name in (*names, "NSA.Chain")),
+        )
+
     def test_expected_dupskips_waits_for_pr4(self) -> None:
         # PR4 commits the expected lists, and must change this test to do it
         self.assertNotIn("expected_dupskips", _raw("audit.json"))

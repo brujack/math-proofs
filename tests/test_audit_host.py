@@ -137,6 +137,24 @@ class HostFileTests(unittest.TestCase):
         self.assertIsNone(re.search(r"leanprover|\bv4\.\d+|[0-9a-f]{40}", text))
 
 
+def entries_of(family: str) -> set[str]:
+    """The checks and modules of a family with a `needs_memory_gib` entry of their own."""
+    path = REPO_ROOT / "audits" / family / "audit.json"
+    return set(json.loads(path.read_text(encoding="utf-8")).get("needs_memory_gib", {}))
+
+
+def steps_without_an_entry(
+    doc: dict[str, Any], entries: set[str]
+) -> list[dict[str, Any]]:
+    """A run's checks but those with an entry, C10 by the module its peak is from."""
+    return [
+        check
+        for check in doc["checks"]
+        if check["id"] not in entries
+        and (check.get("c10") or {}).get("peak_module") not in entries
+    ]
+
+
 class HostFileMatchesTheCodeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.doc = load()
@@ -199,13 +217,22 @@ class HostFileMatchesTheCodeTests(unittest.TestCase):
         peaks = [
             check["peak_rss_kb"] or 0
             for path in (REPO_ROOT / "docs" / "audits").glob("*/runs/*/results.json")
-            for check in json.loads(path.read_text(encoding="utf-8"))["checks"]
+            for check in steps_without_an_entry(
+                json.loads(path.read_text(encoding="utf-8")),
+                entries_of(path.parts[-4]),
+            )
         ]
         self.assertGreater(len(peaks), 100)
         self.assertEqual(
             self.doc["memory"]["largest_recorded_step_gib"],
             math.ceil(max(peaks) / 2**20),
         )
+
+    def test_a_step_with_an_entry_is_not_compared(self) -> None:
+        c10 = {"id": "C10", "c10": {"peak_module": "A.B"}}
+        doc = {"checks": [{"id": "C9"}, {"id": "C12"}, c10]}
+        self.assertEqual(steps_without_an_entry(doc, {"C9", "A.B"}), [{"id": "C12"}])
+        self.assertEqual(steps_without_an_entry(doc, {"A.C"}), doc["checks"])
 
     def test_the_oomd_settings_are_the_ones_the_tool_requires(self) -> None:
         entries = {entry["unit"]: entry for entry in self.doc["systemd"]}

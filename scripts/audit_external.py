@@ -9,7 +9,8 @@ only) and `--record` (publish a finished run into `docs/audits/`). Standard libr
 (R24).
 
 Exit codes of `main` (R1): 0 pass, 1 fail or a `--checks` subset, 2 invalid input or
-usage, 3 error. `--partial` only validates a partial `audit.json`.
+usage, 3 error, 4 away (everything run here passed, something was not run here).
+`--partial` only validates a partial `audit.json`.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from typing import Any, NamedTuple
 import audit_mathlib
 import audit_sources
 import audit_toolchain
+from audit_jobs import MOVABLE_CHECKS
 from audit_toolchain import HEX40, HEX64, HTTPS_URL, file_sha256
 
 PLACEHOLDER = "<64 hex>"
@@ -83,6 +85,7 @@ TOP_OPTIONAL = (
     "manifest",
     "library_options",
     "time_limits",
+    "needs_memory_gib",
 )
 MANIFEST_NAME = "lake-manifest.json"
 TOP_PARTIAL = (
@@ -134,6 +137,10 @@ class ToolError(SetupError):
     """A tool could not start or timed out: no judgment was reached (R18)."""
 
 
+class Away(Exception):
+    """Everything that ran here passed; something was not run here."""
+
+
 @dataclass(frozen=True)
 class Comparator:
     name: str
@@ -176,6 +183,8 @@ class AuditConfig:
         tuple[str, tuple[tuple[str, bool | int | str], ...]], ...
     ] = ()
     time_limits: tuple[tuple[str, int], ...] = ()
+    # by C9, C15 or module: the GiB it is run with, or recorded `away` without
+    needs_memory_gib: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -543,6 +552,46 @@ def _load_time_limits(
     return tuple(sorted(limits.items()))
 
 
+def _load_needs(
+    raw: dict[str, Any], prefix: str, where: str
+) -> tuple[tuple[str, int], ...]:
+    needs = raw.get("needs_memory_gib", {})
+    if not isinstance(needs, dict):
+        raise ConfigError(f"{where}: needs_memory_gib must be an object")
+    for key, gib in needs.items():
+        if key not in MOVABLE_CHECKS and not _under_prefix(key, prefix):
+            raise ConfigError(
+                f"{where}: needs_memory_gib key {key!r} is not C9, C15 or a module"
+            )
+        if type(gib) is not int or not 0 < gib < INT_LIMIT:
+            raise ConfigError(
+                f"{where}: needs_memory_gib value for {key} is not a positive integer"
+            )
+    return tuple(sorted(needs.items()))
+
+
+def _immovable(cfg: AuditConfig, names: Iterable[str]) -> str:
+    """Why one of `names` cannot be away from home, else ""."""
+    wanted = set(names)
+    checks = sorted(wanted & set(MOVABLE_CHECKS))
+    solutions = len(set(_solution_modules(cfg)))
+    if checks and solutions != 1:
+        return (
+            f"{checks[0]} can be away only in a family with one solution module, "
+            f"not {solutions}"
+        )
+    listed = sorted(wanted & set(cfg.expected_empty_modules))
+    if listed:
+        return f"{listed[0]} is in expected_empty_modules and cannot be away"
+    return ""
+
+
+def _check_needs(cfg: AuditConfig, where: str) -> None:
+    reason = _immovable(cfg, dict(cfg.needs_memory_gib))
+    if reason:
+        raise ConfigError(f"{where}: needs_memory_gib: {reason}")
+
+
 def _load_sorted(raw: dict[str, Any], key: str, where: str) -> tuple[str, ...]:
     """A sorted list without repeats; an absent key is the empty list."""
     names = _strings(raw, key, where) or ()
@@ -629,6 +678,7 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         manifest=_manifest_path(raw, where),
         library_options=_load_library_options(raw, where),
         time_limits=_load_time_limits(raw, prefix, where),
+        needs_memory_gib=_load_needs(raw, prefix, where),
         statement_sources=audit_sources.load_sources(
             raw.get("statement_sources"),
             [c["name"] for c in raw["comparators"]],
@@ -638,6 +688,7 @@ def load_config(path: Path, *, partial: bool = False) -> AuditConfig:
         ),
     )
     _check_audits_paths(cfg, where)
+    _check_needs(cfg, where)
     return cfg
 
 
@@ -1029,10 +1080,10 @@ def _tree_binds(sb: Sandbox) -> list[str]:
     return opts
 
 
-def bwrap_options(sb: Sandbox) -> list[str]:
-    """Every bwrap option of the R6 wrapper; no host path is a destination."""
+def system_options(share_net: bool = False) -> list[str]:
+    """The R6 wrapper's options that no audit tree is part of."""
     opts = ["--unshare-all"]
-    if sb.share_net:
+    if share_net:
         opts.append("--share-net")
     opts += ["--new-session", "--die-with-parent", "--clearenv", "--hostname", "audit"]
     opts += ["--ro-bind", "/usr", "/usr"]
@@ -1043,6 +1094,12 @@ def bwrap_options(sb: Sandbox) -> list[str]:
     opts += ["--proc", "/proc", "--dev", "/dev"]
     for path, size in TMPFS_SIZES:
         opts += ["--size", str(size), "--tmpfs", path]
+    return opts
+
+
+def bwrap_options(sb: Sandbox) -> list[str]:
+    """Every bwrap option of the R6 wrapper; no host path is a destination."""
+    opts = system_options(sb.share_net)
     opts += _tree_binds(sb)
     for rel in sb.writable:
         opts += ["--bind", f"{sb.run_dir}/{rel}", f"/w/{rel}"]
@@ -1233,8 +1290,8 @@ STEP_RESERVE = 8 << 30  # left to the rest of the machine
 STEP_MINIMUM = 1 << 30
 
 
-def mem_available_bytes(path: Path = MEMINFO) -> int:
-    """MemAvailable in bytes; unreadable memory is no judgment (ToolError)."""
+def _meminfo_bytes(field_name: str, path: Path) -> int:
+    """One `/proc/meminfo` figure in bytes; unreadable memory is no judgment (ToolError)."""
     try:
         text = path.read_text(encoding="ascii")
     except (OSError, UnicodeDecodeError) as exc:
@@ -1242,13 +1299,54 @@ def mem_available_bytes(path: Path = MEMINFO) -> int:
     for line in text.splitlines():
         key, _, rest = line.partition(":")
         fields = rest.split()
-        if key == "MemAvailable" and len(fields) == 2 and fields[0].isdecimal():
+        if key == field_name and len(fields) == 2 and fields[0].isdecimal():
             return int(fields[0]) * 1024
-    raise ToolError(f"{path} has no MemAvailable")
+    raise ToolError(f"{path} has no {field_name}")
+
+
+def mem_available_bytes(path: Path = MEMINFO) -> int:
+    """MemAvailable in bytes."""
+    return _meminfo_bytes("MemAvailable", path)
+
+
+def mem_total_bytes(path: Path = MEMINFO) -> int:
+    """MemTotal in bytes."""
+    return _meminfo_bytes("MemTotal", path)
 
 
 def _mem_available() -> int:
     return mem_available_bytes()
+
+
+def _mem_total() -> int:
+    return mem_total_bytes()
+
+
+MEMORY_WAIT = 3600.0
+MEMORY_POLL = 30.0
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _pause(seconds: float) -> bool:
+    """Sleep; True when the audit is stopping."""
+    return STOPPING.wait(seconds)
+
+
+def wait_for_memory(gib: int) -> None:
+    """Wait up to an hour until a step's `MemoryMax` (R1) can reach `gib` GiB."""
+    until = _now() + MEMORY_WAIT
+    while _mem_available() - STEP_RESERVE < gib << 30:
+        left = until - _now()
+        if left <= 0:
+            raise ToolError(
+                f"waited {MEMORY_WAIT:.0f} s: the memory available less "
+                f"{STEP_RESERVE >> 30} GiB never reached {gib} GiB"
+            )
+        if _pause(min(MEMORY_POLL, left)):
+            raise ToolError("the audit is stopping")
 
 
 def step_memory_max(available: int) -> int:
@@ -1666,6 +1764,8 @@ class Ctx:
     source_attestation: str | None = None
     source_manifests: dict[str, str] = field(default_factory=dict)
     source_roots: dict[str, Path] = field(default_factory=dict)
+    away_requested: tuple[str, ...] = ()  # `--away`
+    away_plan: frozenset[str] | None = None  # `planned_away`'s one answer
 
 
 def _limit(ctx: Ctx, fallback: float) -> float:
@@ -3525,6 +3625,8 @@ def _run_check(
         reason, status = _reason_of(check, exc), "error"
     except SetupError as exc:
         reason = _reason_of(check, exc)
+    except Away as exc:
+        reason, status = _reason_of(check, exc), "away"
     result = _finish(check, started, reason, counts, status)
     result.detail = detail or reason
     result.log = log
@@ -4331,10 +4433,22 @@ def _replay_each(
     counts["modules"] = len(modules)
 
 
+def _own_limit(ctx: Ctx, key: str, counts: dict[str, int], sandbox: Sandbox) -> Sandbox:
+    """The sandbox held to `key`'s `needs_memory_gib` entry, when it has one."""
+    gib = dict(ctx.cfg.needs_memory_gib).get(key)
+    if gib is None:
+        return sandbox
+    counts["limit_gib"] = gib
+    if not sandbox.scope:
+        return sandbox
+    return dataclasses.replace(sandbox, memory_max=gib << 30)
+
+
 def _c9_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     _manifest_gate(ctx)
     checker, root = _leanchecker_path(ctx), _sysroot(ctx)
-    how = Replay("c9leanchecker", checker, root, _tree_sandbox(ctx, "sol", ()))
+    sandbox = _own_limit(ctx, "C9", counts, _tree_sandbox(ctx, "sol", ()))
+    how = Replay("c9leanchecker", checker, root, sandbox)
     _replay_each(ctx, counts, evidence, how)
     return "leanchecker --fresh replayed each solution module"
 
@@ -4503,7 +4617,7 @@ def _judge_run(ctx: Ctx, run_: Invocation) -> Judged:
 
 
 C10_LISTS = ("dupskips", "dupproofs", "empty_modules")
-RESULTS_VERSION = 2  # `results.json` with C10's record (R15)
+RESULTS_VERSION = 3  # `results.json` with C10's record (R15) and `away`
 # every key of `_c10_record`, and the type of each that is not a list of names
 C10_MEASURES: dict[str, tuple[type, ...]] = {
     "limit_gib": (int,),
@@ -4512,7 +4626,14 @@ C10_MEASURES: dict[str, tuple[type, ...]] = {
     "longest_seconds": (float, type(None)),
     "longest_module": (str, type(None)),
 }
-C10_KEYS = frozenset((*C10_MEASURES, "not_passed", *C10_LISTS))
+C10_KEYS = frozenset((*C10_MEASURES, "not_passed", "away", "own_limits", *C10_LISTS))
+# each entry of `own_limits`, and the type of each of its values
+OWN_LIMIT_TYPES: dict[str, tuple[type, ...]] = {
+    "module": (str,),
+    "limit_gib": (int,),
+    "peak_rss_kb": (int, type(None)),
+    "seconds": (float,),
+}
 C10_MEASURE_MAX = 1 << 32  # no run measures more: 4 TiB in KiB, or 136 years
 
 
@@ -4522,6 +4643,21 @@ def _list_record(observed: set[str], expected: tuple[str, ...]) -> dict[str, lis
         "missing": sorted(set(expected) - observed),
         "extra": sorted(observed - set(expected)),
     }
+
+
+def _own_limits(ctx: Ctx, ran: list[tuple[Invocation, Proc]]) -> list[dict[str, Any]]:
+    """R15: the limit, peak memory and time of each module that ran alone."""
+    needs = dict(ctx.cfg.needs_memory_gib)
+    return [
+        {
+            "module": r.module,
+            "limit_gib": needs[r.module],
+            "peak_rss_kb": p.peak_rss_kb,
+            "seconds": r.seconds,
+        }
+        for r, p in ran
+        if r.module in needs
+    ]
 
 
 def _c10_record(
@@ -4542,6 +4678,8 @@ def _c10_record(
         "longest_seconds": longest[0],
         "longest_module": longest[1],
         "not_passed": sorted(set(ctx.closure) - passed),
+        "away": sorted(planned_away(ctx) & set(ctx.closure)),
+        "own_limits": _own_limits(ctx, ran),
         "dupskips": _list_record(
             {x for j in judged for x in j.skips}, ctx.cfg.expected_dupskips
         ),
@@ -4665,6 +4803,8 @@ def _c10_judge(
     unjudged = [j.unjudged for j in judged if j.unjudged]
     if unjudged:
         raise ToolError("; ".join(unjudged[:5]))
+    if record["away"]:  # after every failure and every missing judgment
+        raise Away(f"not run here: {', '.join(record['away'][:5])}")
     digest = hashlib.sha256("\n".join(skips).encode("utf-8")).hexdigest()
     return f"dupskip_sha256 {digest}"
 
@@ -4700,6 +4840,38 @@ def _c10_runs(
     return runs
 
 
+def _wait_off_the_clock(ctx: Ctx, gib: int) -> None:
+    """`wait_for_memory`, whose time the running check's deadline does not count."""
+    started = _now()
+    try:
+        wait_for_memory(gib)
+    finally:
+        if ctx.deadline is not None:
+            ctx.deadline += _now() - started
+
+
+def _c10_alone(
+    ctx: Ctx, inside: PurePosixPath, held: list[tuple[str, int]], first: int
+) -> list[Invocation]:
+    """Run each `(module, GiB)` by itself with that limit; `first` numbers its scope."""
+    if not held:
+        return []
+    env = _direct_env(ctx, "sol", _sysroot(ctx))
+    sandbox = dataclasses.replace(_c10_sandbox(ctx), env=env)
+    runs = []
+    for index, (module, gib) in enumerate(held, start=first):
+        try:
+            _wait_off_the_clock(ctx, gib)
+        except ToolError as exc:
+            runs.append(Invocation(module, None, f"{module}: {exc}"))
+            continue
+        own = sandbox
+        if sandbox.scope:
+            own = dataclasses.replace(sandbox, memory_max=gib << 30)
+        runs.append(_c10_run(ctx, inside, own, index, module))
+    return runs
+
+
 def _fresh_export_check(ctx: Ctx, evidence: Evidence, prefix: str) -> None:
     """Build the checker into a fresh `<prefix>/` (C10 and C19 each have their own). Audited
     code has run over the run directory by now, so a link or a regular file in the way is
@@ -4729,7 +4901,12 @@ def _c10_replay(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     if ctx.cfg.expected_empty_modules:  # before any module runs
         _fresh_export_check(ctx, evidence, C10_DIR)
     counts["workers"] = _workers(ctx)
-    runs = _c10_runs(ctx, inside, modules, counts["workers"])
+    away, needs = planned_away(ctx), dict(ctx.cfg.needs_memory_gib)
+    here = [m for m in modules if m not in away]
+    pooled = [m for m in here if m not in needs]
+    runs = _c10_runs(ctx, inside, pooled, counts["workers"])
+    held = [(m, needs[m]) for m in here if m in needs]
+    runs += _c10_alone(ctx, inside, held, len(runs))
     return _c10_judge(ctx, runs, counts, evidence)
 
 
@@ -5066,7 +5243,8 @@ def _c15_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     checker = _role_binary(ctx, audited, "bin/leanchecker")
     _manifest_gate(ctx)
     root = _sysroot(ctx, source=True)
-    how = Replay("c15leanchecker", checker, root, source_sandbox(ctx, (), "sol"))
+    sandbox = _own_limit(ctx, "C15", counts, source_sandbox(ctx, (), "sol"))
+    how = Replay("c15leanchecker", checker, root, sandbox)
     _replay_each(ctx, counts, evidence, how)
     return "source-built leanchecker --fresh replayed each solution module"
 
@@ -5554,7 +5732,7 @@ PREREQUISITES = {
 }
 SOURCE_CHECKS = ("C15", "C16", "C17")
 STOP_ON_NOT_PASS = ("S0", "C1", "C2", "C18")
-EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3}
+EXIT_CODES = {"pass": 0, "fail": 1, "partial": 1, "error": 3, "away": 4}
 SIX_HOURS = 6 * 3600.0
 MIN_TIMEOUT = 60.0
 SCRIPT_REL = "scripts/audit_external.py"
@@ -5581,7 +5759,8 @@ def plan_checks(requested: set[str] | None) -> list[str]:
 
 
 def verdict(results: Sequence[CheckResult], partial: bool) -> str:
-    """R1, R18: a `--checks` run is `partial`; else any fail is `fail`, any error `error`.
+    """R1, R18: a `--checks` run is `partial`; else any fail is `fail`, any error `error`,
+    any away `away`. A status this does not know is `error`.
 
     C6 never counts. A subset run keeps each check's own status in `results.json`.
     """
@@ -5590,9 +5769,9 @@ def verdict(results: Sequence[CheckResult], partial: bool) -> str:
     counted = {r.status for r in results if r.id != "C6"}
     if "fail" in counted:
         return "fail"
-    if "error" in counted:
+    if counted - {"pass", "away"}:
         return "error"
-    return "pass"
+    return "away" if "away" in counted else "pass"
 
 
 def _last_pass(ctx: Ctx) -> dict[str, Any] | None:
@@ -5888,6 +6067,10 @@ def _scrubbed_c10(
     out["peak_module"] = name(record["peak_module"])
     out["longest_module"] = name(record["longest_module"])
     out["not_passed"] = names(record["not_passed"])
+    out["away"] = names(record["away"])
+    out["own_limits"] = [
+        {**own, "module": name(own["module"])} for own in record["own_limits"]
+    ]
     for key in C10_LISTS:
         out[key] = {kind: names(v) for kind, v in record[key].items()}
     return out
@@ -5996,6 +6179,10 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
         "checks": [dataclasses.asdict(r) for r in ctx.results],
         "comparators": _comparator_records(ctx),
         "sanity_theorems": list(cfg.sanity_theorems),
+        "away": {
+            "requested": sorted(ctx.away_requested),
+            "planned": sorted(ctx.away_plan or ()),
+        },
         "verdict": run_verdict,
     }
     listed = frozenset(
@@ -6044,9 +6231,9 @@ def _compute_closure(ctx: Ctx) -> None:
 
 
 def check_module_keys(cfg: AuditConfig, closure: Iterable[str]) -> None:
-    """Every module key of `library_options` and `time_limits` is in the closure, and no
-    closure root is under a `library_options` key: nothing would import it, so
-    `AuditSolution` would not build it."""
+    """Every module key of `library_options`, `time_limits` and `needs_memory_gib` is in
+    the closure, and no closure root is under a `library_options` key: nothing would
+    import it, so `AuditSolution` would not build it."""
     keys = {module for module, _ in cfg.library_options}
     for root in cfg.closure_roots:
         if keys.intersection(_name_prefixes(root)):
@@ -6056,6 +6243,7 @@ def check_module_keys(cfg: AuditConfig, closure: Iterable[str]) -> None:
                 "AuditSolution would not build it"
             )
     keys |= {key for key, _ in cfg.time_limits if key not in CHECKS}
+    keys |= {key for key, _ in cfg.needs_memory_gib if key not in MOVABLE_CHECKS}
     unknown = sorted(keys - set(closure))
     if unknown:
         raise SetupError(
@@ -6065,6 +6253,42 @@ def check_module_keys(cfg: AuditConfig, closure: Iterable[str]) -> None:
 
 def _check_keys(ctx: Ctx) -> None:
     check_module_keys(ctx.cfg, ctx.closure)
+
+
+def _without_commands(ctx: Ctx, names: Iterable[str]) -> str:
+    """Why judging one of `names` needs its source, else ""."""
+    for name in sorted(set(names) & set(ctx.closure)):
+        header = ctx.closure[name]
+        if header is not None and not header.has_commands:
+            return f"{name} has no commands and cannot be away"
+    return ""
+
+
+def _check_away(ctx: Ctx) -> None:
+    """Everything `--away` or `needs_memory_gib` names can be away."""
+    requested = set(ctx.away_requested)
+    outside = sorted(requested - set(MOVABLE_CHECKS) - set(ctx.closure))
+    if outside:
+        raise ToolError(f"--away: no module of the closure is named {outside[0]}")
+    names = requested | set(dict(ctx.cfg.needs_memory_gib))
+    reason = _immovable(ctx.cfg, names) or _without_commands(ctx, names)
+    if reason:
+        raise ToolError(reason)
+
+
+def _too_large(cfg: AuditConfig) -> frozenset[str]:
+    """The entries this machine can never hold, whatever else it is running."""
+    if not cfg.needs_memory_gib:
+        return frozenset()
+    room = _mem_total() - STEP_RESERVE
+    return frozenset(key for key, gib in cfg.needs_memory_gib if gib << 30 > room)
+
+
+def planned_away(ctx: Ctx) -> frozenset[str]:
+    """The checks and modules this run does not start, computed once."""
+    if ctx.away_plan is None:
+        ctx.away_plan = frozenset(ctx.away_requested) | _too_large(ctx.cfg)
+    return ctx.away_plan
 
 
 def _build_tools(ctx: Ctx) -> None:
@@ -6080,6 +6304,8 @@ def _setup_steps() -> list[Callable[[Ctx], object]]:
         fetch_sources,
         _compute_closure,
         _check_keys,
+        _check_away,
+        planned_away,  # before any check: C9, C10 and C15 read this one plan
         update_pristine,  # before copy_challenges: it must never see audited bytes
         copy_challenges,
         _build_tools,
@@ -6110,11 +6336,11 @@ def _not_run_name(check_id: str) -> str:
     return f"{check_id} not run"
 
 
-def _not_run(check_id: str, reason: str) -> CheckResult:
+def _not_run(check_id: str, reason: str, status: str = "error") -> CheckResult:
     return CheckResult(
         id=check_id,
         name=_not_run_name(check_id),
-        status="error",
+        status=status,
         seconds=0.0,
         peak_rss_kb=None,
         counts={},
@@ -6124,8 +6350,28 @@ def _not_run(check_id: str, reason: str) -> CheckResult:
     )
 
 
+def _memory_refusal(ctx: Ctx, cid: str) -> str:
+    """Why a check with a `needs_memory_gib` entry cannot start, else ""."""
+    gib = dict(ctx.cfg.needs_memory_gib).get(cid)
+    if gib is None:
+        return ""
+    try:
+        wait_for_memory(gib)
+    except ToolError as exc:
+        return str(exc)
+    return ""
+
+
+def _unmet_result(check_id: str, unmet: list[str]) -> CheckResult:
+    return _not_run(check_id, f"prerequisite {', '.join(unmet)} did not pass")
+
+
 def _run_one(ctx: Ctx, cid: str) -> CheckResult:
     unmet = _unmet(ctx, cid)
+    if cid in planned_away(ctx):  # not attested and not waited for
+        if unmet:
+            return _unmet_result(cid, unmet)
+        return _not_run(cid, "away: not run on this machine", "away")
     if cid in SOURCE_CHECKS:
         # A prerequisite that did not pass is reported first: it is the cause the operator
         # must fix. Once the non-source prerequisites passed, an attestation failure (R10)
@@ -6137,7 +6383,10 @@ def _run_one(ctx: Ctx, cid: str) -> CheckResult:
                 return _not_run(cid, attestation)
         unmet = earlier or unmet
     if unmet:
-        return _not_run(cid, f"prerequisite {', '.join(unmet)} did not pass")
+        return _unmet_result(cid, unmet)
+    refusal = _memory_refusal(ctx, cid)
+    if refusal:
+        return _not_run(cid, refusal)
     ctx.deadline = time.monotonic() + timeout_for(ctx, cid)
     return _check_function(cid)(ctx)
 
@@ -6438,6 +6687,10 @@ def _c10_list_problem(record: dict[str, Any], passed: bool) -> str:
         return "not_passed is not a sorted list of unique names"
     if passed and record["not_passed"]:
         return "C10 passed but not_passed names a module"
+    if not _name_list(record["away"]):
+        return "away is not a sorted list of unique names"
+    if passed and record["away"]:
+        return "C10 passed but away names a module"
     for key in C10_LISTS:
         lists = record[key]
         if not isinstance(lists, dict) or set(lists) != {
@@ -6459,7 +6712,26 @@ def _c10_problem(record: object, passed: bool) -> str:
         return "the c10 record is not an object"
     if set(record) != C10_KEYS:
         return f"the keys are {sorted(record)}, not {sorted(C10_KEYS)}"
-    return _c10_measure_problem(record) or _c10_list_problem(record, passed)
+    return (
+        _c10_measure_problem(record)
+        or _own_limits_problem(record["own_limits"])
+        or _c10_list_problem(record, passed)
+    )
+
+
+def _own_limit_ok(entry: object) -> bool:
+    if not isinstance(entry, dict) or set(entry) != set(OWN_LIMIT_TYPES):
+        return False
+    if any(type(entry[key]) not in types for key, types in OWN_LIMIT_TYPES.items()):
+        return False
+    figures = [v for v in entry.values() if isinstance(v, int | float)]
+    return all(0 <= v <= C10_MEASURE_MAX for v in figures)
+
+
+def _own_limits_problem(value: object) -> str:
+    if not isinstance(value, list) or not all(map(_own_limit_ok, value)):
+        return "own_limits is not a list of module, limit_gib, peak_rss_kb and seconds"
+    return ""
 
 
 def _c10_measure_problem(record: dict[str, Any]) -> str:
@@ -7025,6 +7297,15 @@ def _check_ids(text: str) -> set[str]:
     return {part.strip() for part in text.split(",") if part.strip()}
 
 
+def _away_names(text: str) -> tuple[str, ...]:
+    names = text.split(",")
+    for name in names:
+        module = name not in CHECKS and DOTTED.fullmatch(name) is not None
+        if name not in MOVABLE_CHECKS and not module:
+            raise argparse.ArgumentTypeError(f"{name!r} is not C9, C15 or a module")
+    return tuple(sorted(set(names)))
+
+
 def _positive_int(text: str) -> int:
     try:
         value = int(text)
@@ -7065,7 +7346,7 @@ def _resolved_path(text: str) -> Path:
 def _refuse_record_misuse(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
-    others = (args.config, args.family, args.checks, args.jobs)
+    others = (args.config, args.family, args.checks, args.jobs, args.away)
     if args.pins or args.partial or any(value is not None for value in others):
         parser.error("--record takes no other option")
 
@@ -7091,6 +7372,23 @@ def _refuse_misuse(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         plan_checks(args.checks)
     except ValueError as exc:
         parser.error(str(exc))
+    _refuse_away_misuse(parser, args)
+
+
+def _refuse_away_misuse(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """`--away` needs a run whose plan holds what would have run the named work."""
+    if args.away is None:
+        return
+    if args.pins or args.partial:
+        parser.error("--away takes no --pins or --partial")
+    needed = {name if name in MOVABLE_CHECKS else "C10" for name in args.away}
+    left = sorted(needed - set(plan_checks(args.checks)))
+    if left:
+        parser.error(
+            f"--away names work of {', '.join(left)}, which --checks leaves out"
+        )
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -7118,6 +7416,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--checks", type=_check_ids, help="comma-separated check ids")
     parser.add_argument("--jobs", type=_positive_int, help="C10 worker limit")
+    parser.add_argument(
+        "--away",
+        type=_away_names,
+        help="comma-separated C9, C15 and modules not to run",
+    )
     parser.add_argument("--timeout-scale", type=_positive_float, default=3.0)
     parser.add_argument(
         "--cache-root", type=_absolute_path, help="default ~/.cache/math-proofs"
@@ -7247,6 +7550,7 @@ def _make_ctx(args: argparse.Namespace, cfg: AuditConfig) -> Ctx:
         pins=tool_pins,
         repo_root=REPO_ROOT,
         scope=Ctx.scope,
+        away_requested=args.away or (),
     )
 
 

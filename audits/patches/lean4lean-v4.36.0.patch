@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..942680d 100644
+index b54da43..b40897a 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -63,7 +63,7 @@ index b54da43..942680d 100644
        let addDeclAt (d : Declaration) :=
          try addDecl d catch e => throw <| IO.userError s!"at {name}: {e.toString}"
        match ci with
-@@ -280,12 +327,33 @@ def replay (ctx : Context) (env : Environment) (decl : Option Name := none) :
+@@ -280,12 +327,50 @@ def replay (ctx : Context) (env : Environment) (decl : Option Name := none) :
        if (← read).checkQuot then checkQuotInit
    return (s.numAdded, s.env)
  
@@ -72,6 +72,23 @@ index b54da43..942680d 100644
 +  name.toString.toList.any fun c =>
 +    c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F) || c.toNat == 0x2028 ||
 +      c.toNat == 0x2029
++
++deriving instance BEq for InductiveVal
++deriving instance BEq for QuotKind
++
++/-- Whether `checked`, from the environment after the replay, is what the file stores as
++`stored`. A second proof is checked apart and the first one kept, so proofs may differ. -/
++def isStored (stored checked : ConstantInfo) : Bool :=
++  match stored, checked with
++  | .axiomInfo a, .axiomInfo b => a.toConstantVal == b.toConstantVal && a.isUnsafe == b.isUnsafe
++  | .thmInfo a, .thmInfo b => a.toConstantVal == b.toConstantVal
++  | .opaqueInfo a, .opaqueInfo b =>
++    a.toConstantVal == b.toConstantVal && a.value == b.value && a.isUnsafe == b.isUnsafe
++  | .quotInfo a, .quotInfo b => a.toConstantVal == b.toConstantVal && a.kind == b.kind
++  | .inductInfo a, .inductInfo b => a == b
++  | .ctorInfo a, .ctorInfo b => a == b
++  | .recInfo a, .recInfo b => a == b
++  | a, b => sameDefnOrThm a b
 +
 +/-- Whether every part of an import's name is a plain string. Lean puts each part into the
 +file path as it is, so one with a slash reads a file outside the library, and one with a
@@ -97,7 +114,7 @@ index b54da43..942680d 100644
    let mut fnames := #[mFile]
    let sFile := OLeanLevel.server.adjustFileName mFile
    if (← sFile.pathExists) then
-@@ -294,6 +362,8 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+@@ -294,15 +379,35 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
      if (← pFile.pathExists) then
        fnames := fnames.push pFile
    let parts ← readModuleDataParts fnames
@@ -106,17 +123,34 @@ index b54da43..942680d 100644
    let some (mod, _) := parts[parts.size - 1]? | unreachable! -- load private module data
    let (_, s) ← (importModulesCore mod.imports).run
    let env ← match Kernel.Environment.finalizeImport s mod.imports module 0 with
-@@ -301,6 +371,10 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+     | .ok env => pure env
      | .error e => throw <| .userError <| ← (e.toMessageData {}).toString
-   let mut newConstants := {}
+-  let mut newConstants := {}
++  -- An import files each constant under the name beside it, and keeps one of two with the
++  -- same name; the replay below might take the other, or look one up by its own name.
++  unless mod.constNames.size == mod.constants.size do
++    throw <| IO.userError
++      s!"{mod.constNames.size} names for {mod.constants.size} constants"
++  let mut newConstants : Std.HashMap Name ConstantInfo := {}
    for name in mod.constNames, ci in mod.constants do
 +    -- `-v` and the duplicate lines print names, so a line break in one forges further
 +    -- lines. A `»` in a component stops the printer escaping it. Print no name here.
 +    if breaksALine name || breaksALine ci.name then
 +      throw <| IO.userError "a declaration name holds a control character"
++    unless name == ci.name do
++      throw <| IO.userError "a constant is stored under another name"
++    if newConstants.contains name then
++      throw <| IO.userError s!"{name}: stored twice"
      newConstants := newConstants.insert name ci
    let (n, env') ← replay { newConstants, verbose, compare, fuel } env
++  -- The replay builds inductive types and the quotient from parts of what is stored, and
++  -- importers read the stored form, so each stored constant must be the checked one.
++  for ci in mod.constants do
++    unless ci.isUnsafe || ci.isPartial || (env'.find? ci.name).any (isStored ci) do
++      throw <| IO.userError s!"{ci.name}: the stored constant is not the checked one"
    (Environment.ofKernelEnv env').freeRegions
+   -- Project out the regions *before* freeing them: `CompactedRegion` is a `USize`, so the
+   -- projected array holds no pointers into the regions, and `parts` -- whose `ModuleData`s
 diff --git a/Main.lean b/Main.lean
 index 417e97b..cc0a9e1 100644
 --- a/Main.lean

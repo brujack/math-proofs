@@ -90,6 +90,42 @@ SPACED = '"a b"'
 LEAN = "import Lean\nopen Lean\n"
 
 
+# Writes modules that no source compiles to: what an import reads from each is not what a
+# replay of the same file checks. `Plain` is the honest one of them.
+STORED = """\
+import Lean
+open Lean
+def thm (n t v : Name) : ConstantInfo :=
+  .thmInfo { name := n, levelParams := [], type := mkConst t, value := mkConst v }
+def good := thm `S.ok ``True ``True.intro
+def false (n : Name) : ConstantVal :=
+  { name := n, levelParams := [], type := mkConst ``False }
+def write (module : Name) (constants : Array ConstantInfo)
+    (constNames := constants.map (·.name)) : IO Unit :=
+  saveModuleDataParts module #[(s!"{module}.olean",
+    { isModule := false, imports := #[{ module := `Init }], constNames, constants,
+      extraConstNames := #[], entries := #[] })]
+def main : IO Unit := do
+  let env ← importModules #[{ module := `Init }] {}
+  let types := [{ name := `S.I, type := mkSort 1,
+                  ctors := [{ name := `S.K, type := mkConst `S.I }] }]
+  let .ok env := env.addDeclCore 0 0 (.inductDecl [] 0 types false) none
+    | throw (IO.userError "no inductive type")
+  let some (.inductInfo i) := env.find? `S.I | throw (IO.userError "no S.I")
+  let some (.ctorInfo k) := env.find? `S.K | throw (IO.userError "no S.K")
+  let some r := env.find? `S.I.rec | throw (IO.userError "no S.I.rec")
+  let whole := #[good, .inductInfo i, .ctorInfo k, r]
+  write `Plain whole
+  write `Quotient #[good, .quotInfo { false `S.no with kind := .type }]
+  write `Renamed (whole.push (.ctorInfo { k with type := mkConst ``False }))
+    #[`S.ok, `S.I, `S.K, `S.I.rec, `S.no]
+  write `Twice #[good, thm `S.no ``False ``True.intro,
+    .axiomInfo { false `S.no with isUnsafe := false }]
+  write `Unnamed #[good, thm `S.no ``False ``True.intro] #[`S.ok]
+  write `Indices #[good, .inductInfo { i with numIndices := 7 }, .ctorInfo k, r]
+  write `Recursive #[good, .inductInfo { i with isRec := true }, .ctorInfo k, r]
+"""
+
 # Probes compile against STUB and are checked against REAL, which already holds the
 # theorem and the definition they declare again.
 STUB = "theorem P.keep : True := trivial\n"
@@ -141,6 +177,33 @@ run_elab
     "Slash": "import «Hidden/Fine»\ntheorem Slash.ok : True := trivial\n",
     "Dotted": "import «Hidden.Fine»\ntheorem Dotted.ok : True := trivial\n",
     "Nested": "import Hidden.Fine\ntheorem Nested.ok : True := trivial\n",
+    # Every shape of inductive type, whose stored fields the kernel computes itself.
+    "Shapes": """\
+inductive S.Tree (α : Type u) : Type u where
+  | node : α → List (S.Tree α) → S.Tree α
+inductive S.Vec (α : Type u) : Nat → Type u where
+  | nil : S.Vec α 0
+  | cons : α → S.Vec α n → S.Vec α (n + 1)
+inductive S.Wide : Type where
+  | leaf : S.Wide
+  | sup : (Nat → S.Wide) → S.Wide
+mutual
+inductive S.Even : Nat → Prop where
+  | zero : S.Even 0
+  | next : S.Odd n → S.Even (n + 1)
+inductive S.Odd : Nat → Prop where
+  | next : S.Even n → S.Odd (n + 1)
+end
+structure S.Pair where
+  a : Nat
+  b : Fin a
+deriving Repr, DecidableEq
+opaque S.hidden : Nat
+unsafe def S.raw : Nat := 1
+partial def S.loop (n : Nat) : Nat := S.loop (n + 1)
+theorem S.quot (r : Nat → Nat → Prop) (h : r a b) : Quot.mk r a = Quot.mk r b :=
+  Quot.sound h
+""",
     "Dir.Sub": """\
 import Lean
 open Lean
@@ -238,6 +301,9 @@ def _build_probes(bin_dir: Path, work: Path) -> Path:
         _compile(bin_dir, module, text, source, out)
     _compile(bin_dir, "A", REAL, source, out)
     _plant_parts(out)
+    (source / "Stored.lean").write_text(STORED)
+    stored = [str(bin_dir / "lean"), "--run", str(source / "Stored.lean")]
+    _run(stored, out, _env(bin_dir))
     return out
 
 
@@ -365,6 +431,27 @@ class _Bases:
 
         def test_a_plain_nested_import_passes(self) -> None:
             self.assertEqual(self.lines("Nested", "replaying "), ["replaying Nested"])
+
+        def test_honest_inductive_types_pass(self) -> None:
+            self.assertEqual(self.lines("Plain", "replaying "), ["replaying Plain"])
+            self.assertEqual(self.lines("Shapes", "replaying "), ["replaying Shapes"])
+
+        def test_a_constant_stored_as_a_quotient_is_refused(self) -> None:
+            self.assert_refused("Quotient", "S.no: the stored constant is not the")
+
+        def test_a_constant_stored_under_another_name_is_refused(self) -> None:
+            self.assert_refused("Renamed", "a constant is stored under another name")
+
+        def test_a_name_stored_twice_is_refused(self) -> None:
+            self.assert_refused("Twice", "S.no: stored twice")
+
+        def test_a_constant_without_a_name_is_refused(self) -> None:
+            self.assert_refused("Unnamed", "1 names for 2 constants")
+
+        def test_an_inductive_type_with_other_fields_is_refused(self) -> None:
+            for module in ("Indices", "Recursive"):
+                with self.subTest(module):
+                    self.assert_refused(module, "S.I: the stored constant is not the")
 
         def test_only_the_named_module_is_checked(self) -> None:
             self.assertEqual(self.lines("Dir", "replaying "), ["replaying Dir"])

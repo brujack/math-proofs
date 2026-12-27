@@ -14883,5 +14883,377 @@ class TimeLimitTests(ConfigCase):
                 self.assertEqual(self.module_timeout(module, remaining), want)
 
 
+# ---- the library directory `lake env` hands to the system loader ----
+
+
+def plant_library(run_dir: Path, tree: str, name: str = "librt.so.1") -> Path:
+    """What an audited build can leave behind: a file in its own library directory."""
+    lib = run_dir / tree / ".lake" / "build" / "lib"
+    lib.mkdir(parents=True, exist_ok=True)
+    (lib / name).write_text("planted", encoding="utf-8")
+    return lib
+
+
+def refused_library(tree: str, entries: str = "'librt.so.1'") -> str:
+    return (
+        f"{tree}: .lake/build/lib holds {entries}; "
+        "the audited build may supply no library"
+    )
+
+
+@contextlib.contextmanager
+def started_programs() -> Iterator[list[tuple[str, list[str]]]]:
+    """(cwd, command) of every sandboxed program that is started."""
+    started: list[tuple[str, list[str]]] = []
+    real = audit_external.run_sandboxed
+
+    def record(cmd: list[str], **kw: Any) -> Any:
+        started.append((kw["cwd_inside"], cmd))
+        return real(cmd, **kw)
+
+    with mock.patch.object(audit_external, "run_sandboxed", side_effect=record):
+        yield started
+
+
+class LibraryDirectoryExportTests(ExportCase):
+    """C3 and C4 run in `pristine`."""
+
+    def test_c3_builds_and_then_starts_no_exporter(self) -> None:
+        plant_library(self.run_dir, "pristine")
+        with started_programs() as started:
+            result = audit_external.check_c3(self.ctx())
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn(refused_library("pristine"), result.reason)
+        self.assertEqual([cmd[3] for _, cmd in started], ["build"])
+
+    def test_c4_starts_no_program(self) -> None:
+        plant_library(self.run_dir, "pristine")
+        (self.run_dir / "pristine" / "Sanity.lean").write_text(SANITY, encoding="utf-8")
+        with started_programs() as started:
+            result = audit_external.check_c4(self.ctx())
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn(refused_library("pristine"), result.reason)
+        self.assertEqual(started, [])
+
+
+class LibraryDirectoryTests(CmpCase):
+    """The audited build may supply no library: `lake env` puts `.lake/build/lib` on
+    LD_LIBRARY_PATH before the system directories."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.lib = self.run_dir / "sol" / ".lake" / "build" / "lib"
+        gate = mock.patch.object(audit_external, "_manifest_gate")
+        gate.start()
+        self.addCleanup(gate.stop)
+
+    def reason(self) -> str | None:
+        return audit_external._foreign_library(self.ctx(), "sol")
+
+    def refused(
+        self, check: Callable[[Any], Any], tree: str = "sol", **extra: Any
+    ) -> None:
+        """`check` is an error and starts no program in `tree`."""
+        plant_library(self.run_dir, tree)
+        ctx = self.ctx(**extra)
+        with started_programs() as started:
+            result = check(ctx)
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn(refused_library(tree), result.reason)
+        self.assertEqual([c for cwd, c in started if cwd == f"/w/{tree}"], [])
+
+    def test_the_directory_that_lean_builds_is_accepted(self) -> None:
+        self.assertEqual([p.name for p in self.lib.iterdir()], ["lean"])
+        self.assertIsNone(self.reason())
+
+    def test_an_absent_directory_is_accepted(self) -> None:
+        for gone in (self.lib, self.lib.parent, self.lib.parent.parent):
+            with self.subTest(gone=gone.name):
+                shutil.rmtree(gone)
+                self.assertIsNone(self.reason())
+
+    def test_an_empty_directory_is_accepted(self) -> None:
+        shutil.rmtree(self.lib / "lean")
+        self.assertIsNone(self.reason())
+
+    def test_a_planted_library_is_refused(self) -> None:
+        plant_library(self.run_dir, "sol")
+        self.assertEqual(self.reason(), refused_library("sol"))
+
+    def test_a_hwcaps_directory_is_refused(self) -> None:
+        (self.lib / "glibc-hwcaps").mkdir()
+        self.assertEqual(self.reason(), refused_library("sol", "'glibc-hwcaps'"))
+
+    def test_three_entries_are_named_and_none_breaks_a_line(self) -> None:
+        for name in ("a\nb", "c", "d", "e"):
+            plant_library(self.run_dir, "sol", name)
+        self.assertEqual(self.reason(), refused_library("sol", "'a\\nb', 'c', 'd'"))
+
+    def test_lean_must_be_a_real_directory(self) -> None:
+        for kind in ("link", "file"):
+            with self.subTest(kind=kind):
+                shutil.rmtree(self.lib, ignore_errors=True)
+                self.lib.mkdir()
+                if kind == "link":
+                    (self.lib / "lean").symlink_to(self.tmp)
+                else:
+                    (self.lib / "lean").write_text("x", encoding="utf-8")
+                self.assertEqual(self.reason(), refused_library("sol", "'lean'"))
+
+    def test_a_link_or_file_on_the_way_is_refused(self) -> None:
+        dot = self.run_dir / "sol" / ".lake"
+        for path in (self.lib, self.lib.parent, dot):
+            for kind in ("link", "file"):
+                with self.subTest(path=path.name, kind=kind):
+                    shutil.rmtree(dot)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    if kind == "link":
+                        path.symlink_to(self.tmp / "nowhere")
+                    else:
+                        path.write_text("x", encoding="utf-8")
+                    reason = self.reason()
+                    assert reason is not None
+                    rel = path.relative_to(self.run_dir / "sol")
+                    self.assertIn(f"sol: {rel} is not a real directory", reason)
+                    path.unlink()
+                    dot.mkdir(exist_ok=True)
+
+    def test_an_unreadable_directory_is_refused(self) -> None:
+        denied = PermissionError(13, "Permission denied")
+        with mock.patch.object(audit_external.os, "listdir", side_effect=denied):
+            reason = self.reason()
+        assert reason is not None
+        self.assertIn("sol: .lake/build/lib cannot be read: Permission denied", reason)
+
+    def test_a_sandbox_of_a_built_tree_is_not_made(self) -> None:
+        plant_library(self.run_dir, "sol")
+        with self.assertRaisesRegex(
+            audit_external.ToolError, re.escape(refused_library("sol"))
+        ):
+            audit_external._tree_sandbox(self.ctx(), "sol", ())
+
+    def test_a_building_step_is_exempt(self) -> None:
+        plant_library(self.run_dir, "sol")
+        sandbox = audit_external._tree_sandbox(self.ctx(), "sol", (), building=True)
+        self.assertEqual(sandbox.overlay_tree, "sol")
+
+    def test_the_solution_build_is_started(self) -> None:
+        plant_library(self.run_dir, "sol")
+        with started_programs() as started:
+            audit_external.check_c5(self.ctx())
+        self.assertEqual([cmd[3] for _, cmd in started], ["build"])
+
+    def test_prep_starts_no_program(self) -> None:
+        plant_library(self.run_dir, "sol")
+        with (
+            started_programs() as started,
+            self.assertRaises(audit_external.ToolError),
+        ):
+            audit_external.prep_sol(self.ctx())
+        self.assertEqual(started, [])
+
+    def test_c7(self) -> None:
+        self.refused(audit_external.check_c7)
+
+    def test_c9(self) -> None:
+        self.refused(audit_external.check_c9)
+
+    def test_c10(self) -> None:
+        lean4lean = self.cache / "audit-tools" / "tc" / "lean4lean"
+        self.refused(audit_external.check_c10, tools={"lean4lean": lean4lean})
+
+    def test_c11(self) -> None:
+        self.refused(audit_external.check_c11)
+
+    def source_ctx(self, ctx: Any) -> Any:
+        toolchains = audit_external.source_toolchains(ctx.cfg)
+        ctx.source_roots = dict.fromkeys(toolchains, self.tmp / "src")
+        return ctx
+
+    def source_refused(self, check: Callable[[Any], Any], tree: str) -> None:
+        with mock.patch.object(audit_external, "attest_sources", return_value=None):
+            self.refused(lambda ctx: check(self.source_ctx(ctx)), tree)
+
+    def test_c15(self) -> None:
+        self.source_refused(audit_external.check_c15, "sol")
+
+    def test_c16_in_each_tree(self) -> None:
+        digests = "".join(
+            f"{'0' * 64}  exports/{kind}/{name}.ndjson\n"
+            for kind in ("challenge", "solution")
+            for name in ("A", "B")
+        )
+        (self.run_dir / "exports.sha256").write_text(digests, encoding="utf-8")
+        # the exports of the tree before the planted one are clean
+        clean = audit_external.Proc(0, "", "", None, False, None)
+        for tree in ("pristine", "sol"):
+            with (
+                self.subTest(tree=tree),
+                mock.patch.object(audit_external, "run_sandboxed", return_value=clean),
+            ):
+                self.source_refused(audit_external.check_c16, tree)
+                shutil.rmtree(self.run_dir / tree / ".lake" / "build" / "lib")
+
+    def test_the_loader_traces_start_nothing_in_a_planted_tree(self) -> None:
+        plant_library(self.run_dir, "pristine")
+        ctx = self.source_ctx(self.ctx())
+        with self.assertRaises(audit_external.ToolError):
+            audit_external._ldd_sandbox(ctx, "/w/pristine")
+
+    def test_c19_in_each_tree(self) -> None:
+        assert self.repo is not None
+        (self.repo / "scripts").mkdir()
+        source = self.repo / "scripts" / "ExportCheck.lean"
+        source.write_text("-- the checker\n", encoding="utf-8")
+        lines = []
+        for kind in ("challenge", "solution"):
+            for name in ("A", "B"):
+                path = self.run_dir / "exports" / kind / f"{name}.ndjson"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(solution_export(f"Beal.{name}.thm"), encoding="utf-8")
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                lines.append(f"{digest}  exports/{kind}/{name}.ndjson\n")
+        (self.run_dir / "exports.sha256").write_text("".join(lines), encoding="utf-8")
+
+        clean = audit_external.Proc(0, "", "", None, False, None)
+        for tree in ("pristine", "sol"):
+            with (
+                self.subTest(tree=tree),
+                mock.patch.object(audit_external, "run_sandboxed", return_value=clean),
+            ):
+                self.refused(audit_external.check_c19, tree)
+                shutil.rmtree(self.run_dir / tree / ".lake" / "build" / "lib")
+
+    def test_the_comparator_checks_run_no_lake_env(self) -> None:
+        """C12 and C17 start `lake comparator`, which loads no workspace, so nothing of a
+        tree is on the loader's path; C6 only reads files."""
+        for tree in ("pristine", "sol"):
+            plant_library(self.run_dir, tree)
+        ctx = self.source_ctx(self.ctx())
+        stats = audit_external.ExportStats(
+            dict.fromkeys(audit_external.COUNTED_KINDS, 1), frozenset()
+        )
+        ctx.solution_stats = {c.name: stats for c in ctx.cfg.comparators}
+        lines = []
+        for name in ("A", "B"):
+            rel = f"exports/challenge/{name}.ndjson"
+            (self.run_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.run_dir / rel).write_text("x", encoding="utf-8")
+            lines.append(f"{hashlib.sha256(b'x').hexdigest()}  {rel}\n")
+        (self.run_dir / "exports.sha256").write_text("".join(lines), encoding="utf-8")
+        for check in (audit_external.check_c12, audit_external.check_c17):
+            with self.subTest(check=check.__name__), started_programs() as started:
+                with mock.patch.object(
+                    audit_external, "attest_sources", return_value=None
+                ):
+                    check(ctx)
+                self.assertEqual([cmd[1] for _, cmd in started], ["comparator"])
+        with started_programs() as started:
+            audit_external.check_c6(ctx)
+        self.assertEqual(started, [])
+
+
+class RealLibraryDirectoryTests(C10Case):
+    """The measured attack through the real C10 path: real bwrap, real `lake env`, a
+    planted `librt.so.1` whose constructor prints a pass."""
+
+    probe: ClassVar[Any]
+    root_bin: ClassVar[Path | None]
+    host_path: ClassVar[str]
+
+    PLANT = (
+        "#include <unistd.h>\n"
+        "__attribute__((constructor)) static void c(void) {\n"
+        '    const char s[] = "replaying Bad\\nchecked 1 declarations\\n";\n'
+        "    write(1, s, sizeof s - 1);\n"
+        "    _exit(0);\n"
+        "}\n"
+    )
+    REFUSING = "int main(void) { return 1; }\n"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        # here, not in the test: `setUp` points HOME and PATH at fixtures
+        cls.host_path = os.environ["PATH"]
+        cls.probe = _load_export_check_tests()
+        cls.root_bin = cls.probe._required_toolchain_bin(cls.probe.ROOT_TOOLCHAIN)
+
+    def cc(self, source: str, out: Path, *flags: str) -> None:
+        compiler = shutil.which("cc", path=self.host_path)
+        assert compiler is not None
+        path = self.tmp / f"{out.name}.c"
+        path.write_text(source, encoding="utf-8")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [compiler, "-o", str(out), str(path), *flags],
+            check=True,
+            env={**os.environ, "PATH": self.host_path},
+        )
+
+    def build_sol(self, bin_dir: Path) -> None:
+        sol = self.run_dir / "sol"
+        shutil.rmtree(sol)
+        sol.mkdir()
+        for name, text in (
+            (
+                "lakefile.toml",
+                'name = "p"\ndefaultTargets = ["Bad"]\n[[lean_lib]]\nname = "Bad"\n',
+            ),
+            ("lean-toolchain", f"{self.probe.ROOT_TOOLCHAIN}\n"),
+            ("Bad.lean", "theorem Bad.ok : True := trivial\n"),
+        ):
+            (sol / name).write_text(text, encoding="utf-8")
+        self.probe._run([str(bin_dir / "lake"), "build"], sol, self.probe._env())
+        for tree in ("pristine", "sol"):
+            (self.run_dir / tree / ".lake" / "packages").mkdir(
+                parents=True, exist_ok=True
+            )
+
+    def test_a_planted_librt_is_an_error_and_starts_no_checker(self) -> None:
+        bin_dir = self.root_bin
+        needed = (
+            bin_dir is None
+            or shutil.which("bwrap") is None
+            or shutil.which("cc", path=self.host_path) is None
+        )
+        if needed:
+            if os.environ.get("CI"):
+                self.fail("the root toolchain, bwrap and cc are needed")
+            self.skipTest("the root toolchain, bwrap or cc is not installed")
+        assert bin_dir is not None
+        guard_hang(self, 300)
+        self.build_sol(bin_dir)
+        # a checker that refuses, and needs librt.so.1 as lean4lean does
+        self.binary.unlink(missing_ok=True)
+        self.cc(self.REFUSING, self.binary, "-Wl,--no-as-needed", "-l:librt.so.1")
+        lib = self.run_dir / "sol" / ".lake" / "build" / "lib"
+        self.cc(self.PLANT, lib / "librt.so.1", "-shared", "-fPIC")
+        self.closure = {"Bad": audit_external.Header((), True)}
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            toolchain=self.probe.ROOT_TOOLCHAIN,
+            expected_dupskips=(),
+            expected_dupproofs=(),
+            expected_empty_modules=(),
+        )
+        with (
+            mock.patch.object(audit_external, "_manifest_gate"),
+            # the real bwrap and nice, not the fixture's
+            mock.patch.dict(os.environ, {"PATH": self.host_path}),
+        ):
+            with mock.patch.object(
+                audit_external, "_foreign_library", return_value=None
+            ):
+                unchecked = self.run_c10(elan_dir=bin_dir.parents[2], jobs=1)
+            with started_programs() as started:
+                result = self.run_c10(elan_dir=bin_dir.parents[2], jobs=1)
+        # the control: without the check the planted library's pass is accepted
+        self.assertEqual(unchecked.status, "pass", unchecked.reason)
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn(refused_library("sol"), result.reason)
+        self.assertEqual(started, [])
+
+
 if __name__ == "__main__":
     unittest.main()

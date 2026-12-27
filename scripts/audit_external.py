@@ -3036,6 +3036,7 @@ class Step(NamedTuple):
     label: str
     writable: tuple[str, ...]
     timeout: float
+    builds: bool = False  # it builds its tree, so what the tree holds is not judged
 
 
 C3_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge")
@@ -3065,7 +3066,50 @@ class Evidence:
         return rel
 
 
-def _tree_sandbox(ctx: Ctx, tree: str, writable: tuple[str, ...]) -> Sandbox:
+# `lake env` puts a tree's library directory on LD_LIBRARY_PATH before the system's.
+LIBRARY_DIR = (".lake", "build", "lib")
+
+
+def _foreign_library(ctx: Ctx, tree: str) -> str | None:
+    """Why the audited build may have supplied a library in `tree`, else None: its library
+    directory holds nothing but Lean's `lean` directory, with no link on the way there."""
+    root = ctx.run_dir / tree
+    path, where = root, "/".join(LIBRARY_DIR)
+    refused = "the audited build may supply no library"
+    try:
+        for part in LIBRARY_DIR:
+            path /= part
+            if not stat.S_ISDIR(path.lstat().st_mode):
+                rel = path.relative_to(root)
+                return f"{tree}: {rel} is not a real directory; {refused}"
+        found = [
+            name
+            for name in sorted(os.listdir(path))
+            if name != "lean" or not stat.S_ISDIR((path / name).lstat().st_mode)
+        ]
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"{tree}: {where} cannot be read: {exc.strerror}; {refused}"
+    if not found:
+        return None
+    # the audited build chose the names: `ascii` keeps each on the line
+    return f"{tree}: {where} holds {', '.join(map(ascii, found[:3]))}; {refused}"
+
+
+def _require_no_library(ctx: Ctx, tree: str) -> None:
+    reason = _foreign_library(ctx, tree)
+    if reason is not None:
+        raise ToolError(reason)
+
+
+def _tree_sandbox(
+    ctx: Ctx, tree: str, writable: tuple[str, ...], *, building: bool = False
+) -> Sandbox:
+    """The sandbox of a step in `tree`. Only a step that builds the tree may run with a
+    library the build supplied."""
+    if not building:
+        _require_no_library(ctx, tree)
     return Sandbox(
         run_dir=ctx.run_dir,
         tools_dir=ctx.cache_root / "audit-tools",
@@ -3273,6 +3317,8 @@ def source_sandbox(
     toolchains = source_toolchains(ctx.cfg)
     if len(ctx.source_roots) != len(toolchains):
         raise SetupError("source_sandbox: the source trees are not attested")
+    if overlay_tree is not None:
+        _require_no_library(ctx, overlay_tree)
     return Sandbox(
         run_dir=ctx.run_dir,
         tools_dir=ctx.cache_root / "audit-tools",
@@ -3409,7 +3455,7 @@ def _run_in_tree(
     ctx: Ctx, cmd: list[str], step: Step, evidence: Evidence, tree: str = "pristine"
 ) -> Proc:
     """Run cmd in `/w/<tree>` with the step's writable binds."""
-    sandbox = _tree_sandbox(ctx, tree, step.writable)
+    sandbox = _tree_sandbox(ctx, tree, step.writable, building=step.builds)
     return _run_step(cmd, f"/w/{tree}", sandbox, step, evidence)
 
 
@@ -3509,7 +3555,7 @@ def _c3_build(ctx: Ctx, evidence: Evidence, counts: dict[str, int]) -> None:
     modules = [c.challenge_module for c in cmps if c.challenge_module]
     if len(modules) != len(cmps):
         raise SetupError("a comparator has no challenge_module")
-    step = Step("c3build", C3_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
+    step = Step("c3build", C3_WRITABLE, _limit(ctx, BUILD_TIMEOUT), builds=True)
     proc = _run_in_tree(
         ctx, ["lake", "-f", LAKEFILE, "build", *modules], step, evidence
     )
@@ -3932,7 +3978,7 @@ def _manifest_text(hashes: dict[str, str]) -> str:
 
 
 def _c5_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
-    step = Step("c5build", C5_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
+    step = Step("c5build", C5_WRITABLE, _limit(ctx, BUILD_TIMEOUT), builds=True)
     cmd = ["lake", "-f", LAKEFILE, "build", "--wfail", SOLUTION_LIB]
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_build_zero(proc, "solution build")

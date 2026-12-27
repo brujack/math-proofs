@@ -5927,12 +5927,14 @@ class C3Tests(ExportCase):
             audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
         ) as spy:
             self.c3()
+        build = ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge")
+        # only the build writes into the tree; an export writes its file alone
+        self.assertEqual(
+            [c.kwargs["sandbox"].writable for c in spy.call_args_list],
+            [build, ("exports/challenge",), ("exports/challenge",)],
+        )
         for call in spy.call_args_list:
             sb = call.kwargs["sandbox"]
-            self.assertEqual(
-                sb.writable,
-                ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge"),
-            )
             self.assertEqual(sb.overlay_tree, "pristine")
             self.assertEqual(call.kwargs["cwd_inside"], "/w/pristine")
 
@@ -6220,7 +6222,14 @@ class C4Tests(ExportCase):
         os.environ["FAKE_LEAN_OUT"] = GOOD_LEAN_OUT
 
     def set_sanity(self, text: str) -> None:
-        (self.run_dir / "pristine" / "Sanity.lean").write_text(text, encoding="utf-8")
+        self.written = text.encode()
+        (self.run_dir / "pristine" / "Sanity.lean").write_bytes(self.written)
+
+    def ctx(self, **extra: Any) -> Any:
+        ctx = super().ctx(**extra)
+        # what the audit froze and wrote
+        ctx.sanity_bytes = self.written
+        return ctx
 
     def c4(self, ctx: Any = None) -> Any:
         return audit_external.check_c4(ctx or self.ctx())
@@ -6248,7 +6257,7 @@ class C4Tests(ExportCase):
         call = spy.call_args
         self.assertEqual(call.args[0], [f"{SOL_TOOLCHAIN_DIR}/lean", "Sanity.lean"])
         sb = call.kwargs["sandbox"]
-        self.assertEqual(sb.writable, ("pristine/.lake/build", "pristine/.lake/config"))
+        self.assertEqual(sb.writable, ())
         self.assertEqual(sb.overlay_tree, "pristine")
         self.assertEqual(call.kwargs["cwd_inside"], "/w/pristine")
 
@@ -10277,7 +10286,7 @@ class SandboxSourcesExistTests(WorkspaceCase):
         audit_external._mount_points(self.run_dir, audit_external.SOL_MOUNTS)
         steps = [
             ("pristine", audit_external.C3_WRITABLE),
-            ("pristine", audit_external.C4_WRITABLE),
+            ("pristine", audit_external.C3_EXPORT_WRITABLE),
             ("pristine", audit_external.C11_WRITABLE),
             ("sol", audit_external.PREP_WRITABLE),
             ("sol", audit_external.C5_WRITABLE),
@@ -15007,6 +15016,32 @@ class DirectStartExportTests(ExportCase):
         self.assertEqual(result.status, "error", result.reason)
         self.assertIn("is not the file the audit wrote", result.reason)
         self.assertEqual(started, [])
+
+    def test_c4_refuses_when_no_bytes_were_frozen(self) -> None:
+        ctx = self.ctx()
+        ctx.sanity_bytes = None
+        with started_programs() as started:
+            result = audit_external.check_c4(ctx)
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("is not the file the audit wrote", result.reason)
+        self.assertEqual(started, [])
+
+    def test_c3_and_c4_start_in_pristines_environment(self) -> None:
+        for check, programs in (
+            (audit_external.check_c3, 2),  # the two exporters
+            (audit_external.check_c4, 1),  # `lean` on Sanity.lean
+        ):
+            with self.subTest(check=check.__name__):
+                ctx = self.ctx()
+                ctx.sanity_bytes = SANITY.encode()
+                with started_programs() as started:
+                    result = check(ctx)
+                self.assertEqual(result.status, "pass", result.reason)
+                direct = [(c, e) for c, e in started if c[3:4] != ["build"]]
+                self.assertEqual(len(direct), programs)
+                for cmd, env in direct:
+                    given = {k: env[k] for k in ("LEAN_PATH", "LEAN_SYSROOT")}
+                    self.assertEqual(given, dict(direct_env("pristine")), cmd)
 
     def test_c4_compiles_the_file_the_audit_wrote(self) -> None:
         ctx = self.ctx()

@@ -45,6 +45,11 @@ GLIBC_LINES = (
     "\tlibm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007f02)\n"
     "\t/lib64/ld-linux-x86-64.so.2 (0x00007f03)\n"
 )
+# what C15 and C16 start from the audited toolchain's tree
+AUDITED = {
+    V434: ("bin/leanchecker", "lean4export/lean4export"),
+    V436: ("bin/leanchecker", "bin/leanexport"),
+}
 MANIFEST_SHA = "a" * 64
 LOADER = "/lib64/ld-linux-x86-64.so.2"
 
@@ -247,7 +252,7 @@ class AttestSourcesTests(AttestCase):
         n434, n436 = self.name(V434), self.name(V436)
         expected: list[tuple[list[str], str]] = []
         for cwd in ("/w/pristine", "/w/sol"):
-            for rel in BINARIES[V434]:
+            for rel in AUDITED[V434]:
                 cmd = [LOADER, "--list", f"/src-tc/{n434}/{rel}"]
                 expected.append((cmd, cwd))
         for rel in BINARIES[V436]:
@@ -427,7 +432,7 @@ class AttestSourcesTests(AttestCase):
         (self.tree(V436) / "prefix/bin/extra").write_bytes(b"x")
         self.assertIsNotNone(audit_external.attest_sources(self.ctx))
         self.assertEqual(self.ctx.source_manifests, {})
-        self.ldd[f"/src-tc/{self.name(V434)}/bin/lake"] = ""
+        self.ldd[f"/src-tc/{self.name(V434)}/bin/leanchecker"] = ""
         self.ctx = self.make_ctx()
         (self.tree(V436) / "prefix/bin/extra").unlink()
         self.assertIsNotNone(audit_external.attest_sources(self.ctx))
@@ -436,13 +441,13 @@ class AttestSourcesTests(AttestCase):
     def test_result_is_cached_and_ldd_runs_once(self) -> None:
         audit_external.attest_sources(self.ctx)
         count = len(self.ldd_calls)
-        self.assertEqual(count, 14)
+        self.assertEqual(count, 10)
         self.assertIsNone(audit_external.attest_sources(self.ctx))
         self.assertEqual(len(self.ldd_calls), count)
         self.assertIsNone(self.ctx.source_attestation)
 
     def test_a_failure_is_cached_too(self) -> None:
-        (self.tree(V434) / "prefix/bin/lake").write_bytes(b"x")
+        (self.tree(V434) / "prefix/bin/leanchecker").write_bytes(b"x")
         first = audit_external.attest_sources(self.ctx)
         self.assertEqual(audit_external.attest_sources(self.ctx), first)
         self.assertEqual(self.ctx.source_attestation, first)
@@ -523,7 +528,7 @@ class AttestSourcesTests(AttestCase):
         )
 
     def test_a_path_that_climbs_out_of_the_tree_is_outside(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         sneaky = f"/src-tc/{self.name(V434)}/../elsewhere/libx.so"
         self.ldd[binary] = f"\tlibx.so => {sneaky} (0x1)\n" + GLIBC_LINES
         reason = audit_external.attest_sources(self.ctx)
@@ -531,7 +536,7 @@ class AttestSourcesTests(AttestCase):
         self.assertEqual(reason, self.outside(V434, binary, sneaky))
 
     def test_a_not_found_library_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lean"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.ldd[binary] = "\tlibgone.so.1 => not found\n" + GLIBC_LINES
         reason = audit_external.attest_sources(self.ctx)
         assert reason is not None
@@ -542,7 +547,7 @@ class AttestSourcesTests(AttestCase):
         self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
 
     def test_glibc_libraries_resolving_in_the_workspace_are_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lean"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         planted = "/w/sol/.lake/build/lib/libc.so.6"
         self.ldd[binary] = f"\tlibc.so.6 => {planted} (0x1)\n" + GLIBC_LINES
         self.assertEqual(
@@ -551,7 +556,7 @@ class AttestSourcesTests(AttestCase):
         )
 
     def test_glibc_libraries_from_the_host_directories_pass(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.ldd[binary] = (
             f"\tlibleanshared.so => /src-tc/{self.name(V434)}/lib/libleanshared.so (0x1)\n"
             "\tlibdl.so.2 => /usr/lib/x86_64-linux-gnu/libdl.so.2 (0x2)\n"
@@ -561,7 +566,7 @@ class AttestSourcesTests(AttestCase):
         self.assertIsNone(audit_external.attest_sources(self.ctx))
 
     def test_a_sibling_prefix_is_outside_the_tree(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         evil = f"/src-tc/{self.name(V434)}-evil/lib/libx.so"
         self.ldd[binary] = f"\tlibx.so => {evil} (0x1)\n" + GLIBC_LINES
         self.assertEqual(
@@ -577,27 +582,27 @@ class AttestSourcesTests(AttestCase):
         self.assertTrue(reason.startswith("source toolchain "), rc_text)
 
     def test_empty_output_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.refused(binary, "", "empty")
 
     def test_output_without_the_interpreter_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         out = f"\tlibleanshared.so => /src-tc/{self.name(V434)}/lib/libleanshared.so (0x1)\n"
         self.refused(binary, out, "no interpreter")
 
     def test_a_line_with_no_path_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.refused(binary, "\tlibx.so =>\n" + GLIBC_LINES, "no path")
 
     def test_a_line_starting_with_the_arrow_is_refused_not_raised(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.refused(binary, "\t=> /lib64/libx.so (0x1)\n" + GLIBC_LINES, "arrow")
         reason = audit_external.attest_sources(self.ctx)
         assert reason is not None
         self.assertIn("unparsed ldd line", reason)
 
     def test_a_glibc_soname_must_resolve_to_a_glibc_file(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         other = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6"
         self.ldd[binary] = f"\tlibc.so.6 => {other} (0x1)\n" + GLIBC_LINES
         self.assertEqual(
@@ -606,7 +611,7 @@ class AttestSourcesTests(AttestCase):
         )
 
     def test_a_foreign_library_resolving_to_a_glibc_file_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         path = "/lib/x86_64-linux-gnu/libc.so.6"
         self.ldd[binary] = f"\tlibgmp.so.10 => {path} (0x0)\n" + GLIBC_LINES
         self.assertEqual(
@@ -632,7 +637,7 @@ class AttestSourcesTests(AttestCase):
         self.assertTrue(reason.startswith(f"source toolchain {V434}: "))
 
     def test_an_unparsed_line_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.refused(binary, "\tstatically linked\n" + GLIBC_LINES, "unparsed")
         reason = audit_external.attest_sources(self.ctx)
         assert reason is not None
@@ -774,7 +779,7 @@ class SourceRoleTests(AttestCase):
         n434, n436 = self.name(V434), self.name(V436)
         expected: list[tuple[str, str, list[str], str]] = []
         for cwd in ("/w/pristine", "/w/sol"):
-            for rel in BINARIES[V434]:
+            for rel in AUDITED[V434]:
                 binary = f"/src-tc/{n434}/{rel}"
                 cmd = [LOADER, "--list", binary]
                 expected.append((V434, binary, cmd, cwd))
@@ -787,7 +792,7 @@ class SourceRoleTests(AttestCase):
     def test_ldd_runs_of_a_v4_36_0_config_trace_one_tree_in_both_shapes(self) -> None:
         self.ctx.cfg = self.cfg_for(V436)
         n436 = self.name(V436)
-        audited = ("bin/lake", "bin/lean", "bin/leanchecker", "bin/leanexport")
+        audited = AUDITED[V436]
         expected: list[tuple[str, str, list[str], str]] = []
         for cwd in ("/w/pristine", "/w/sol"):
             for rel in audited:
@@ -801,11 +806,10 @@ class SourceRoleTests(AttestCase):
         self.assertEqual(audit_external._ldd_runs(self.ctx), expected)
 
     def test_audited_role_binaries_follow_the_core_exporter(self) -> None:
-        self.assertEqual(audit_external.audited_role_binaries(V434), BINARIES[V434][:4])
-        self.assertEqual(
-            audit_external.audited_role_binaries(V436),
-            ("bin/lake", "bin/lean", "bin/leanchecker", "bin/leanexport"),
-        )
+        for toolchain in (V434, V436):
+            self.assertEqual(
+                audit_external.audited_role_binaries(toolchain), AUDITED[toolchain]
+            )
         self.assertEqual(audit_external.COMPARATOR_ROLE_BINARIES, BINARIES[V436])
 
     def test_source_set_is_the_one_dedup_rule(self) -> None:
@@ -834,6 +838,9 @@ class SourceRoleTests(AttestCase):
     def test_role_binary_refuses_a_binary_outside_the_trees_roles(self) -> None:
         self.attested(V434)
         for toolchain, rel in (
+            # nothing starts the audited tree's `lake` or `lean`
+            (V434, "bin/lake"),
+            (V434, "bin/lean"),
             (V434, "bin/leanchecker-paranoid"),
             (V434, "bin/leanexport"),
             (V436, "bin/leanchecker"),

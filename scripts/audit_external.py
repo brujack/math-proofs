@@ -976,7 +976,6 @@ class Sandbox:
     src_trees: tuple[tuple[Path, str], ...] = ()
     # R11 amendment: C15 to C17 bind no elan directory, so no release binary is reachable
     bind_elan: bool = True
-    # tree-relative paths under /w mounted as a fresh bounded tmpfs, after every bind
     # False: the run directory is not bound at /w, only the `writable` paths are (C19)
     bind_run: bool = True
     # further environment variables, after the fixed ones
@@ -3039,7 +3038,8 @@ class Step(NamedTuple):
 
 
 C3_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge")
-C4_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config")
+# an export writes its own file and nothing of the tree it reads
+C3_EXPORT_WRITABLE = ("exports/challenge",)
 
 
 @dataclass
@@ -3186,11 +3186,12 @@ def source_toolchains(cfg: AuditConfig) -> tuple[str, ...]:
 
 
 def audited_role_binaries(toolchain: str) -> tuple[str, ...]:
-    """The binaries C15 and C16 run from the audited toolchain's tree."""
+    """The binaries C15 and C16 start from the audited toolchain's tree: its
+    `leanchecker` and its exporter."""
     exporter = (
         "bin/leanexport" if _core_exporter(toolchain) else "lean4export/lean4export"
     )
-    return ("bin/lake", "bin/lean", "bin/leanchecker", exporter)
+    return ("bin/leanchecker", exporter)
 
 
 def _source_reason(toolchain: str, what: str) -> str:
@@ -3693,7 +3694,7 @@ def _c3_export(
 ) -> str:
     """Export one challenge, validate it and return its attestation (R11)."""
     counts, evidence = scratch
-    step = Step(f"c3export{index}", C3_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
+    step = Step(f"c3export{index}", C3_EXPORT_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
     job = ExportJob("challenge", cmp.challenge_module, "pristine", step)
     path = _run_export(ctx, cmp, job, evidence)
     digest, _ = _read_export(ctx, cmp, path, counts)
@@ -3780,7 +3781,7 @@ def _string_end(text: str, pos: int) -> int:
 
 def _sanity_text(ctx: Ctx) -> tuple[str, str]:
     data = _read_bytes(ctx.run_dir / "pristine", [SANITY_FILE])
-    if ctx.sanity_bytes is not None and data != ctx.sanity_bytes:
+    if data != ctx.sanity_bytes:
         raise ToolError(f"{SANITY_FILE} is not the file the audit wrote")
     try:
         text = data.decode("utf-8")
@@ -3855,7 +3856,7 @@ def _c4_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     root = _sysroot(ctx)
     cmd = [f"{root}/bin/lean", SANITY_FILE]
     env = _direct_env(ctx, "pristine", root)
-    step = Step("c4sanity", C4_WRITABLE, _limit(ctx, SANITY_TIMEOUT), env)
+    step = _read_only_step("c4sanity", _limit(ctx, SANITY_TIMEOUT), env)
     proc = _run_in_tree(ctx, cmd, step, evidence)
     if proc.truncated_bytes:
         raise ToolError("c4sanity: output truncated, results cannot be judged")

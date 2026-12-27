@@ -89,3 +89,16 @@ Measured on a copy of the Euclid run (2026-12-23): both exports were altered ali
 The checker is an attested input, and C19 compiles exactly the attested bytes, outside both audited trees. It starts through the system loader, because `lake env` puts the audited tree's library directory on `LD_LIBRARY_PATH`, where a planted library could otherwise print the result line. A refusal is `fail`; anything that is not a judgment is `error`.
 
 Still shared with other checks: Lean's `.olean` loader, compiler and runtime. A reader written outside Lean would remove the loader (Backlog). C19 does not compare binder names or binder kinds, which the exporter cannot carry reliably. Spec: `docs/superpowers/specs/2026-12-23-export-faithfulness-design.md`.
+
+## Amendment 2026-12-26: checkers start directly, without `lake env`
+
+Plan `docs/superpowers/plans/2026-12-26-audit-library-path.md`.
+
+`lake env` gives more than `LEAN_PATH`. It puts the audited tree's `.lake/build/bin` first on `PATH` and its `.lake/build/lib` first on `LD_LIBRARY_PATH`, and it reads the Lake configuration cached in the tree. All three are places the audited build may have written. Measured on 2026-12-26: a planted `librt.so.1` made `lake env lean4lean` print a pass for a false theorem, and a planted `bin/lean` was what `lake env lean` ran.
+
+Since this change every checker, exporter and Lean run that follows audited code is started by absolute path, with `LEAN_PATH` and `LEAN_SYSROOT` that the audit computes. `LEAN_PATH` is the toolchain's `lib/lean`, then the packages of the Lake manifest in Lake's order (read at setup, before any audited code runs), then the tree. The toolchain comes first so that a tree's `Init.olean` cannot replace the toolchain's. The files of a build are compared with the expected modules by path, in `sol` and, after C3, in `pristine`, because Lean reads a file `A.B.olean` as a module other than `A.B`. `lake env` remains only in the prep step, before audited code runs; the builds and `lake comparator` (C12, C17), which loads no audited workspace, stay on `lake`.
+
+This replaces two statements of the amendments above:
+
+- source-built kernels (2026-12-19): the library traces no longer run under the environment the source `lake env` sets. Each starts the loader in the environment of the program it stands for. C15 to C17 put no tmpfs over `.lake/config`, since nothing there reads it, and they still bind no elan directory. The audited toolchain's role covers `leanchecker` and the exporter only.
+- C19 (2026-12-23): the checker no longer starts through the system loader. It starts directly, as the other checks do, with no `LD_LIBRARY_PATH`.

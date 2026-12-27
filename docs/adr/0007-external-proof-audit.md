@@ -102,3 +102,15 @@ This replaces two statements of the amendments above:
 
 - source-built kernels (2026-12-19): the library traces no longer run under the environment the source `lake env` sets. Each starts the loader in the environment of the program it stands for. C15 to C17 put no tmpfs over `.lake/config`, since nothing there reads it, and they still bind no elan directory. The audited toolchain's role covers `leanchecker` and the exporter only.
 - C19 (2026-12-23): the checker no longer starts through the system loader. It starts directly, as the other checks do, with no `LD_LIBRARY_PATH`.
+
+### What a C10 pass says about a module
+
+An importing module reads the compiled file, not the replay of it, so C10's patched lean4lean now requires the two to agree. It refuses a module when:
+
+- its compiled parts are not one plain file, or the three parts of a module-system file;
+- a part of an import's name holds a slash, a backslash or a dot, or is empty or a number, because Lean puts each part into a file path as it is;
+- a name is stored twice, or a constant is stored under another name;
+- a stored constant differs from the one the replay holds, whatever safety the file marks it with, or the replay made a constant that the file leaves out;
+- it states an axiom that is not marked unsafe. An import drops an axiom for a theorem of the same name and statement, so two modules could prove each other's axioms and leave none to report.
+
+One difference is allowed: the second proof of a theorem that the imports already hold, which is checked apart and must be on the reviewed list. Each rule closes a crafted file that C10 passed on 2026-12-26 while it held, or let an importer prove, `False`. C9 and the paranoid kernel refused every one of them. No module of the Fibonacci, Euclid, Beal and BSD builds breaks the rules on names, parts, imports and axioms (15,623 modules, 502,100 constants).

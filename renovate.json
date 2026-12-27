@@ -19,6 +19,13 @@
     "renovate"
   ],
   "minimumReleaseAge": "14 days",
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "automerge": false,
+    "labels": [
+      "renovate"
+    ]
+  },
   "packageRules": [
     {
       "matchManagers": [
@@ -42,7 +49,8 @@
       "groupName": "all non-major dependencies",
       "automerge": true,
       "automergeType": "pr",
-      "addLabels": [
+      "labels": [
+        "renovate",
         "automerge-ok"
       ]
     },
@@ -74,7 +82,8 @@
       ],
       "automerge": true,
       "automergeType": "pr",
-      "addLabels": [
+      "labels": [
+        "renovate",
         "automerge-ok"
       ]
     },

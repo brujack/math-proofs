@@ -14,7 +14,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TypeGuard
+from typing import Any, TypeGuard
 
 GITHUB_REPO = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?"
@@ -23,6 +23,8 @@ HEX40 = re.compile(r"[0-9a-f]{40}", re.ASCII)
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 PLACEHOLDER = "<64 hex>"
 FIELDS = ("repo", "commit", "path", "sha256", "definitions", "comparator")
+CONTEXT_FIELDS = ("context", "context_note")
+REVIEWED = "reviewed"
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,8 @@ class StatementSource:
     sha256: str | None
     definitions: tuple[str, ...]
     comparator: str
+    context: str | None = None
+    context_note: str | None = None
 
 
 class BlockError(Exception):
@@ -73,9 +77,42 @@ def _fields(obj: object, where: str, error: type[Exception]) -> dict[str, object
         if key not in obj:
             raise error(f"{where}: missing key {key}")
     for key in obj:
-        if key not in FIELDS:
+        if key not in FIELDS + CONTEXT_FIELDS:
             raise error(f"{where}: unknown key {key}")
     return obj
+
+
+def _context(
+    fields: dict[str, object], where: str, error: type[Exception]
+) -> tuple[str | None, str | None]:
+    """R20: `(context, context_note)`: both given, or neither."""
+    if "context" not in fields:
+        if "context_note" in fields:
+            raise error(f"{where}: context_note needs a context")
+        return None, None
+    if fields["context"] != REVIEWED:
+        raise error(f'{where}: context must be "{REVIEWED}"')
+    if "context_note" not in fields:
+        raise error(f"{where}: context needs a context_note")
+    note = fields["context_note"]
+    if not isinstance(note, str) or not note.strip():
+        raise error(f"{where}: context_note must be a non-blank string")
+    if note.splitlines() != [note]:
+        raise error(f"{where}: context_note must be one line")
+    return REVIEWED, note
+
+
+def _check_one_context(
+    loaded: Sequence[StatementSource], where: str, error: type[Exception]
+) -> None:
+    """R20: R13 judges a whole challenge file, so one comparator has one `context`."""
+    seen: dict[str, str | None] = {}
+    for src in loaded:
+        if seen.setdefault(src.comparator, src.context) != src.context:
+            raise error(
+                f"{where}: comparator {src.comparator} mixes reviewed and unreviewed "
+                "statement sources"
+            )
 
 
 def _load_one(
@@ -111,6 +148,7 @@ def _load_one(
         )
     if not isinstance(comparator, str) or comparator not in comparator_names:
         raise error(f"{where}: comparator {comparator} names no comparator")
+    context, note = _context(fields, where, error)
     return StatementSource(
         repo=repo,
         commit=commit,
@@ -118,6 +156,8 @@ def _load_one(
         sha256=checked_digest,
         definitions=tuple(defs),
         comparator=comparator,
+        context=context,
+        context_note=note,
     )
 
 
@@ -134,10 +174,12 @@ def load_sources(
         return ()
     if not isinstance(raw, list):
         raise error(f"{where}: statement_sources must be a list")
-    return tuple(
+    loaded = tuple(
         _load_one(obj, comparator_names, f"{where}[{i}]", partial, error)
         for i, obj in enumerate(raw)
     )
+    _check_one_context(loaded, where, error)
+    return loaded
 
 
 # `--`, `/-`, `#`, `open` and `set_option` are absent: a comment is whitespace, and `#[`,
@@ -460,7 +502,7 @@ class SourceVerdict:
     status: str
     reason: str
     detail: str
-    fields: dict[str, str]
+    fields: dict[str, Any]
 
 
 class _Refusal(Exception):
@@ -635,8 +677,29 @@ def _entry_fields(
     }
 
 
+def _reviewed_fields(src: StatementSource) -> dict[str, Any]:
+    """R20: what a passing reviewed entry adds to its fields; other entries add nothing."""
+    if src.context is None:
+        return {}
+    return {
+        "definitions": list(src.definitions),
+        "context": src.context,
+        "context_note": src.context_note,
+    }
+
+
 def _pass_detail(src: StatementSource, fields: dict[str, str]) -> str:
-    """R9: the passing entry's detail text."""
+    """R9: the passing entry's detail text; R20's for a reviewed source."""
+    if src.context is not None:
+        return (
+            f"{len(src.definitions)} declaration blocks identical to "
+            f"{owner_name(src.repo)} @ {src.commit[:8]} "
+            f"({' | '.join(src.definitions)}), committed {fields['committed']} by "
+            f"{fields['committer']}, before the audited commit "
+            f"({fields['audited_committed']}); context: {src.context}, the lines around "
+            "these blocks were reviewed by a person and not compared; "
+            f"note: {src.context_note}"
+        )
     return (
         f"statement text identical to {owner_name(src.repo)} @ {src.commit[:8]} "
         f"({len(src.definitions)} declarations), committed {fields['committed']} by "
@@ -672,6 +735,9 @@ def judge_source(
 ) -> SourceVerdict:
     """Judge one statement source (R3 to R9, R14, R15); the first failing step ends the entry.
 
+    A source with a reviewed `context` (R20) skips R14 alone: nothing here compares the lines
+    around its blocks.
+
     Steps: 1 the source file hash (R4); 2 ancestry in the source clone (R5); 3 commit order by
     committer time (R6); 4 the challenge's re-hash (R3); 5 to 6 each header's two blocks, byte
     compared (R7, R8); then the block order (R15) and each block's namespace (R14). R13, which
@@ -698,7 +764,9 @@ def judge_source(
         challenge_text = _decode(challenge_rel, challenge_bytes)
         _check_blocks(src, source_text, challenge_text, challenge_rel)
         _check_order_of_blocks(src, source_text, challenge_text, challenge_rel)
-        _check_namespaces(src, source_text, challenge_text, challenge_rel)
+        if src.context is None:
+            _check_namespaces(src, source_text, challenge_text, challenge_rel)
     except _Refusal as refusal:
         return SourceVerdict(refusal.status, refusal.reason, refusal.reason, fields)
-    return SourceVerdict("pass", "", _pass_detail(src, fields), fields)
+    detail = _pass_detail(src, fields)
+    return SourceVerdict("pass", "", detail, {**fields, **_reviewed_fields(src)})

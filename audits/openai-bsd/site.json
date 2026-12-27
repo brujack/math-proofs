@@ -1,0 +1,48 @@
+{
+  "title": "Weak Birch and Swinnerton-Dyer over the rational numbers, and the elliptic Riemann hypothesis",
+  "author": "OpenAI",
+  "auditor": "Audited by Bruce Jackson, independently of OpenAI, December 2026",
+  "background": "An elliptic curve is a certain kind of equation in two unknowns, such as y² = x³ - x. Its rank is the number of independent solutions in fractions needed, together with finitely many others, to produce all of them; it is 0 exactly when there are only finitely many. Each curve also has an L-function, built by counting its solutions modulo prime numbers. The Birch and Swinnerton-Dyer conjecture, one of the Clay Millennium Prize Problems, links the two. This audit checks OpenAI's Lean development, not a written manuscript. Two of the audit's own sanity checks, that every elliptic curve over the rational numbers has a finite rank and that each has a completed L-function with all its zeros on one line, assume theorems 2 and 3, so they are only as good as those two statements. The audit builds the module OAI.NumberTheory.BSD.RADCOM and every module below it with two extra Lean options, as OpenAI does (backward.isDefEq.respectTransparency and backward.inferInstanceAs.wrap.reuseSubInstances, both off). They change how Lean looks for a proof, not what its proof checker accepts.",
+  "statements": {
+    "BSD": {
+      "heading": "Theorem 1: weak Birch and Swinnerton-Dyer",
+      "text": "For every elliptic curve over the rational numbers, its L-function extends to the whole complex plane, possibly with isolated poles, and the order to which the extended function vanishes at the point 1 equals the rank of the curve.",
+      "note": "This is the rank part of the Birch and Swinnerton-Dyer conjecture only. It makes no claim about the leading coefficient or about the Tate-Shafarevich group (Sha). In Lean, the rank used here would read 0 if the true rank were infinite. That the rank is finite is a separate check, which assumes theorems 2 and 3. The statement is OpenAI's own file. Its definitions are compared by program with those in Google DeepMind's formal-conjectures. OpenAI's file says it is a modified copy from the Formal Conjectures project, so matching wording does not show that two parties arrived at it separately. The lines around those definitions are not compared by program: they are read by the person running this audit, who is not a mathematician. Those lines matter: one of them limits the theorem to elliptic curves over the rational numbers. The L-function here is the series defined in Mathlib, Lean's mathematics library. No proof was made that the theorem fails without the condition that the curve is elliptic.",
+      "challenge_sha256": "425a08acce69b71b7892d93baa139fe2692015faf332540e750c0bddeb7059fa"
+    },
+    "EllipticRH": {
+      "heading": "Theorem 2: the elliptic Riemann hypothesis, with two more properties",
+      "text": "For every elliptic curve over the rational numbers, three things hold. Every zero of a completed L-function of the curve has real part exactly 1. The order to which the L-function vanishes at 1 is finite and at least the rank. And the L-function has no zeros where the real part is greater than 1, and as s approaches 1 from the right along the real line, (s - 1) times the real part of L′(s)/L(s) eventually exceeds every number below the rank.",
+      "note": "A. V. Sutherland extracted this statement from OpenAI's proof; no outside version of it is known to us. Its first property speaks about whatever completed L-functions exist, and its second about whatever extensions without poles exist, so on their own those two would say nothing if none existed; theorem 3 supplies both. The L-function here is defined as a product over the prime numbers, differently from theorem 1. This audit does not claim that the two are equal: OpenAI's proof of theorem 1 contains a step saying so where the real part is greater than 3/2, but that step is not one of the statements compared here. No proof was made that the theorem fails without the condition that the curve is elliptic.",
+      "challenge_sha256": "ec01abdf23ccae75304f28d71467ee269bfef99b396d99825f6ab64b129b1031"
+    },
+    "EllipticCompletion": {
+      "heading": "Theorem 3: every elliptic curve over the rational numbers has a completed L-function",
+      "text": "For every elliptic curve over the rational numbers, the product over the prime numbers extends to a function on the whole complex plane without poles, and after multiplying by a standard factor, containing some positive whole number N, it takes the same values at s and 2 - s, up to a sign that is the same for every s.",
+      "note": "This statement was written for this audit from Sutherland's definitions, and no outside mathematician has reviewed it; no outside version of it is known to us. The statement does not say that N is the curve's conductor. The condition that the curve is elliptic is needed here: the sanity checks prove the statement false for the curve y² = x³, which is not elliptic.",
+      "challenge_sha256": "c3e80206fcfa29ed5f6805ddc5a1de776528ef155888cbefafdaa6a7b6b58778"
+    }
+  },
+  "references": [
+    {
+      "title": "openai/math at the audited commit",
+      "url": "https://github.com/openai/math/tree/25d68c071b4859f800ddbe07a3d51f37830104d2/lean"
+    },
+    {
+      "title": "A. V. Sutherland's extraction of the elliptic Riemann hypothesis statement",
+      "url": "https://math.mit.edu/~drew/openai-bsd/challenge/EllipticRH.lean"
+    },
+    {
+      "title": "Google DeepMind formal-conjectures, Birch and Swinnerton-Dyer",
+      "url": "https://github.com/google-deepmind/formal-conjectures/blob/6d4b1f312c615f635929deee443bc13ca01d6110/FormalConjectures/Millennium/BSD.lean"
+    },
+    {
+      "title": "Google DeepMind formal-conjectures, Hasse-Weil",
+      "url": "https://github.com/google-deepmind/formal-conjectures/blob/6d4b1f312c615f635929deee443bc13ca01d6110/FormalConjectures/Wikipedia/HasseWeil.lean"
+    },
+    {
+      "title": "Birch and Swinnerton-Dyer conjecture, Clay Mathematics Institute",
+      "url": "https://www.claymath.org/millennium/birch-and-swinnerton-dyer-conjecture/"
+    }
+  ]
+}

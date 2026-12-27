@@ -3616,6 +3616,45 @@ class CheckC14Tests(RealGitCase):
             {0: result.reason, 1: result.reason},
         )
 
+    def reviewed_source(self, text: str, header: str) -> Any:
+        return dataclasses.replace(
+            self.add_source(text, definitions=(header,)),
+            context="reviewed",
+            context_note="B read it",
+        )
+
+    def test_r20_reviewed_sources_skip_the_line_coverage_rule(self) -> None:
+        first = self.reviewed_source(C14_ONLY_H1, C14_H1)
+        second = self.reviewed_source(C14_ONLY_H2, C14_H2)
+        ctx = self.c14_ctx(first, second, challenge=C14_STRAY)
+        self.assertEqual(audit_external._coverage_failures(ctx), {})
+        result = audit_external.check_c14(ctx)
+        self.assertEqual(result.status, "pass")
+        self.assertEqual(result.detail.count("context: reviewed"), 2)
+        self.assertEqual(
+            [(f["definitions"], f["context"]) for f in result.sources or []],
+            [([C14_H1], "reviewed"), ([C14_H2], "reviewed")],
+        )
+
+    def test_r20_a_reviewed_comparator_leaves_the_others_line_rule_on(self) -> None:
+        reviewed = self.reviewed_source(C14_ONLY_H1, C14_H1)
+        plain = dataclasses.replace(self.add_source(), comparator="Other")
+        ctx = self.c14_ctx(reviewed, plain, challenge=C14_STRAY)
+        beal = next(c for c in ctx.cfg.comparators if c.name == "Beal")
+        other = dataclasses.replace(
+            beal,
+            name="Other",
+            challenge="ComparatorChallenges/Other.lean",
+            challenge_module="ComparatorChallenges.Other",
+        )
+        target = self.run_dir / "pristine" / "ComparatorChallenges" / "Other.lean"
+        target.write_bytes(C14_STRAY.encode())
+        ctx.cfg = dataclasses.replace(ctx.cfg, comparators=(beal, other))
+        self.assertEqual(
+            audit_external._coverage_failures(ctx),
+            {1: f"{other.challenge}: line 9: not part of a compared block"},
+        )
+
     def test_a_log_failure_with_empty_stderr_is_error_not_pass(self) -> None:
         src = self.add_source()
         real = audit_external._source_git
@@ -10747,6 +10786,9 @@ RECORD_FILES = {
             "comparators": [
                 {
                     "name": "Beal",
+                    # the audited repo's files: no record lists them
+                    "config": "ComparatorChallenges/Beal.json",
+                    "challenge": "ComparatorChallenges/Beal.lean",
                     "theorem_names": ["A.thm"],
                     "targets": f"audits/{FAMILY_ID}/Beal.targets.txt",
                     "reference_challenge_export_sha256": "a" * 64,
@@ -12057,6 +12099,13 @@ class RecordRequiredInputTests(RecordCase):
                 self.assert_refused(rel)
                 shutil.rmtree(self.run_dir)
 
+    def test_an_ordinary_comparators_files_are_not_required(self) -> None:
+        config = json.loads(RECORD_FILES[f"audits/{FAMILY_ID}/audit.json"])
+        for key in ("config", "challenge"):
+            self.assertNotIn(config["comparators"][0][key], self.doc["inputs"])
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
     def test_extra_inputs_beyond_the_required_still_have_to_match(self) -> None:
         self.doc["inputs"]["README.md"] = "0" * 40
         self.assert_refused("README.md")
@@ -12097,6 +12146,259 @@ class RecordRequiredInputTests(RecordCase):
         run_git(self.repo, "push", "-q", "origin", "master")
         self.doc = self.base_doc()
         self.assert_refused("audit.json")
+
+
+BEAL_DIR = AUDIT_JSON.parent.name
+AUDITS_CONFIG = f"audits/{BEAL_DIR}/T.json"
+AUDITS_CHALLENGE = f"audits/{BEAL_DIR}/T.lean"
+
+
+def audits_comparator(**extra: Any) -> dict[str, Any]:
+    """An `audit.json` comparator whose config and challenge this repo holds."""
+    doc = json.loads(AUDIT_JSON.read_text(encoding="utf-8"))["comparators"][0]
+    doc.update(
+        name="T",
+        config=AUDITS_CONFIG,
+        challenge=AUDITS_CHALLENGE,
+        challenge_module="ComparatorChallenges.T",
+        challenge_source="audits",
+    )
+    doc.update(extra)
+    return dict(doc)
+
+
+class ChallengeSourceLoadTests(unittest.TestCase):
+    def load(self, *comparators: dict[str, Any], partial: bool = False) -> Any:
+        doc = json.loads(AUDIT_JSON.read_text(encoding="utf-8"))
+        doc["comparators"] = list(comparators)
+        doc.pop("statement_sources", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / BEAL_DIR / "audit.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            return audit_external.load_config(path, partial=partial)
+
+    def test_audits_loads_and_absent_means_repo(self) -> None:
+        other = audits_comparator(
+            name="U", config="C/U.json", challenge="C/U.lean", challenge_module="C.U"
+        )
+        del other["challenge_source"]
+        cfg = self.load(audits_comparator(), other)
+        self.assertEqual(
+            [c.challenge_source for c in cfg.comparators], ["audits", "repo"]
+        )
+
+    def test_any_other_value_is_refused(self) -> None:
+        for value in ("repo", "Audits", "", None, 1, True, ["audits"]):
+            for partial in (False, True):
+                with (
+                    self.subTest(value=value, partial=partial),
+                    self.assertRaisesRegex(
+                        audit_external.ConfigError, "challenge_source"
+                    ),
+                ):
+                    self.load(
+                        audits_comparator(challenge_source=value), partial=partial
+                    )
+
+    def test_each_path_must_be_one_file_of_this_family(self) -> None:
+        bad = (
+            "C/T.json",
+            "audits/T.json",
+            "audits/other-1/T.json",
+            f"audits/{BEAL_DIR}/sub/T.json",
+            f"other/{BEAL_DIR}/T.json",
+        )
+        for key in ("config", "challenge"):
+            for rel in bad:
+                for partial in (False, True):
+                    with (
+                        self.subTest(key=key, rel=rel, partial=partial),
+                        self.assertRaisesRegex(
+                            audit_external.ConfigError, f"{key} .*audits/"
+                        ),
+                    ):
+                        self.load(audits_comparator(**{key: rel}), partial=partial)
+
+    def test_a_bad_path_after_a_repo_comparator_is_refused(self) -> None:
+        first = audits_comparator(
+            name="U", config="C/U.json", challenge="C/U.lean", challenge_module="C.U"
+        )
+        del first["challenge_source"]
+        with self.assertRaisesRegex(
+            audit_external.ConfigError,
+            r"comparators\[1\]: config must be one file",
+        ):
+            self.load(first, audits_comparator(config="C/T.json"))
+
+    def test_without_the_key_a_path_under_audits_loads_as_before(self) -> None:
+        doc = audits_comparator(config="audits/other-1/T.json")
+        del doc["challenge_source"]
+        self.assertEqual(self.load(doc).comparators[0].challenge_source, "repo")
+
+
+class AuditsChallengeTests(WorkspaceCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        self.set_repo(AUDITS_CONFIG, json.dumps(good_config()))
+        self.set_repo(AUDITS_CHALLENGE, GOOD_CHALLENGE)
+        self.src = self.run_dir / "src" / self.cfg.subdir
+        self.src.mkdir(parents=True)
+
+    def set_repo(self, rel: str, text: str) -> None:
+        path = self.repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def comparator(self, **extra: Any) -> Any:
+        kw: dict[str, Any] = {
+            "name": "T",
+            "config": AUDITS_CONFIG,
+            "challenge": AUDITS_CHALLENGE,
+            "challenge_module": "ComparatorChallenges.T",
+            "solution_module": "OAI.A",
+            "theorem_names": ("A.thm",),
+            "challenge_source": "audits",
+        }
+        for key, rel in (("config", AUDITS_CONFIG), ("challenge", AUDITS_CHALLENGE)):
+            digest = hashlib.sha256((self.repo / rel).read_bytes()).hexdigest()
+            kw[f"{key}_sha256"] = digest
+        kw.update(extra)
+        return audit_external.Comparator(**kw)
+
+    def frozen(self, *cmps: Any) -> Any:
+        cfg = dataclasses.replace(self.cfg, comparators=cmps)
+        return self.ctx(cfg=cfg, repo_root=self.repo)
+
+    def pristine(self, rel: str) -> bytes:
+        return (self.run_dir / "pristine" / rel).read_bytes()
+
+    def c1(self, cmp: Any) -> Any:
+        ctx = self.frozen(cmp)
+        audit_external.copy_challenges(ctx)
+        return audit_external.check_c1(ctx)
+
+    def test_copy_writes_the_frozen_bytes_not_the_trees_current_ones(self) -> None:
+        ctx = self.frozen(self.comparator())
+        self.set_repo(AUDITS_CONFIG, "changed")
+        self.set_repo(AUDITS_CHALLENGE, "changed")
+        audit_external.copy_challenges(ctx)
+        self.assertEqual(
+            self.pristine(AUDITS_CONFIG), json.dumps(good_config()).encode()
+        )
+        self.assertEqual(
+            self.pristine("ComparatorChallenges/T.lean"), GOOD_CHALLENGE.encode()
+        )
+        self.assertEqual(
+            ctx.frozen_blobs[AUDITS_CHALLENGE],
+            audit_external._git_blob_sha(GOOD_CHALLENGE.encode()),
+        )
+        self.assertIn(AUDITS_CONFIG, ctx.frozen_blobs)
+
+    def test_a_missing_file_is_a_setup_error_at_freezing(self) -> None:
+        ctx = self.frozen(self.comparator())
+        (self.repo / AUDITS_CHALLENGE).unlink()
+        with self.assertRaises(audit_external.SetupError):
+            audit_external.freeze_inputs(ctx)
+
+    def test_copy_without_frozen_bytes_is_refused(self) -> None:
+        ctx = self.frozen(self.comparator())
+        ctx.challenge_bytes.clear()
+        with self.assertRaisesRegex(audit_external.SetupError, "not frozen"):
+            audit_external.copy_challenges(ctx)
+
+    def test_one_comparator_of_each_source(self) -> None:
+        (self.src / "C").mkdir()
+        (self.src / "C" / "U.json").write_bytes(b"audited config")
+        (self.src / "C" / "U.lean").write_bytes(b"audited challenge")
+        other = audit_external.Comparator(
+            name="U", config="C/U.json", challenge="C/U.lean", challenge_module="C.V"
+        )
+        ctx = self.frozen(self.comparator(), other)
+        # `ctx()` suppresses a SetupError: freeze again, where one would show
+        audit_external.freeze_inputs(ctx)
+        audit_external.copy_challenges(ctx)
+        self.assertEqual(self.pristine("C/U.json"), b"audited config")
+        self.assertEqual(self.pristine("C/V.lean"), b"audited challenge")
+        self.assertEqual(
+            self.pristine("ComparatorChallenges/T.lean"), GOOD_CHALLENGE.encode()
+        )
+        self.assertNotIn("C/U.lean", ctx.frozen_blobs)
+        paths = audit_external._input_paths(ctx, "audits/beal-385/audit.json")
+        self.assertIn(AUDITS_CONFIG, paths)
+        self.assertIn(AUDITS_CHALLENGE, paths)
+        self.assertNotIn("C/U.json", paths)
+        self.assertNotIn("C/U.lean", paths)
+
+    def test_c1_passes_the_pinned_files(self) -> None:
+        result = self.c1(self.comparator())
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+
+    def test_c1_refuses_a_wrong_hash(self) -> None:
+        for key in ("config", "challenge"):
+            with self.subTest(key=key):
+                result = self.c1(self.comparator(**{f"{key}_sha256": "0" * 64}))
+                self.assertEqual(result.status, "fail")
+                self.assertRegex(result.reason, f"T: {key} .*SHA-256")
+
+    def test_c1_refuses_another_solution_module(self) -> None:
+        self.set_repo(
+            AUDITS_CONFIG, json.dumps({**good_config(), "solution_module": "OAI.B"})
+        )
+        result = self.c1(self.comparator())
+        self.assertEqual(result.status, "fail")
+        self.assertIn("solution_module", result.reason)
+
+    def test_c1_refuses_an_import_outside_mathlib(self) -> None:
+        self.set_repo(AUDITS_CHALLENGE, "import OAI.A\n" + GOOD_CHALLENGE)
+        result = self.c1(self.comparator())
+        self.assertEqual(result.status, "fail")
+        self.assertIn("imports OAI.A", result.reason)
+
+
+class RecordAuditsChallengeTests(RecordCase):
+    PATHS = (f"audits/{FAMILY_ID}/T.json", f"audits/{FAMILY_ID}/T.lean")
+
+    def setUp(self) -> None:
+        super().setUp()
+        path = self.repo / f"audits/{FAMILY_ID}/audit.json"
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["comparators"][0].update(
+            config=self.PATHS[0], challenge=self.PATHS[1], challenge_source="audits"
+        )
+        path.write_text(json.dumps(config), encoding="utf-8")
+        for rel in self.PATHS:
+            (self.repo / rel).write_text(f"content of {rel}\n", encoding="utf-8")
+        run_git(self.repo, "add", "--", *self.PATHS)
+        run_git(self.repo, "commit", "-qam", "audits challenge")
+        run_git(self.repo, "push", "-q", "origin", "master")
+        self.doc = self.attested()
+
+    def attested(self) -> dict[str, Any]:
+        doc = self.base_doc()
+        doc["inputs"].update({rel: self.blob(rel) for rel in self.PATHS})
+        return doc
+
+    def test_a_record_with_both_paths_is_accepted(self) -> None:
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_a_record_without_a_path_is_refused(self) -> None:
+        for rel in self.PATHS:
+            with self.subTest(rel=rel):
+                self.doc = self.attested()
+                del self.doc["inputs"][rel]
+                self.assert_refused(f"required input {rel} is not attested")
+                shutil.rmtree(self.run_dir)
+
+    def test_other_bytes_than_origin_master_are_refused(self) -> None:
+        for rel in self.PATHS:
+            with self.subTest(rel=rel):
+                self.doc = self.attested()
+                self.doc["inputs"][rel] = "0" * 40
+                self.assert_refused(f"input {rel} differs from origin/master")
+                shutil.rmtree(self.run_dir)
 
 
 class C19InputTests(RecordCase):
@@ -12537,6 +12839,23 @@ class PinsTests(PinsCase):
     def test_the_run_writes_no_results_json(self) -> None:
         self.pins()
         self.assertFalse((self.tmp / "run" / "results.json").exists())
+
+
+class PinsAuditsChallengeTests(PinsCase):
+    def test_hashes_come_from_this_repo(self) -> None:
+        self.config["comparators"][0].update(
+            config="audits/fam-1/T.json",
+            challenge="audits/fam-1/T.lean",
+            challenge_source="audits",
+        )
+        (self.repo / "audits" / "fam-1" / "T.json").write_bytes(b"ours config")
+        (self.repo / "audits" / "fam-1" / "T.lean").write_bytes(b"ours challenge")
+        rc, out, err = self.pins()
+        self.assertEqual(rc, 0, err)
+        config = hashlib.sha256(b"ours config").hexdigest()
+        challenge = hashlib.sha256(b"ours challenge").hexdigest()
+        self.assertIn(f"Beal config_sha256 {config}", out)
+        self.assertIn(f"Beal challenge_sha256 {challenge}", out)
 
 
 class PinsSourcesTests(PinsCase):

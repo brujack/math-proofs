@@ -42,7 +42,7 @@ import tomllib
 # E402: no non-import statement may precede the import, so REPO_ROOT comes after.
 # A duplicate entry when an importer already added the root is harmless.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scripts.forbidden_tokens import FORBIDDEN_RE
+from scripts.forbidden_tokens import FORBIDDEN_RE, LEFT_EDGE
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -280,6 +280,13 @@ ORPHAN_EXEMPT_FILES = frozenset(
 # An external audit's sanity file is checked by `make audit` (C4), never by a library
 # build. Exactly one directory level between `audits/` and the file.
 ORPHAN_EXEMPT_GLOB = "audits/*/Sanity.lean"
+# A challenge of an audit's own (R34): exempt only when its family's audit.json names it.
+AUDIT_CHALLENGE_GLOB = "audits/*/*.lean"
+# What R17 refuses through Lean's parser, which never reads an audit challenge, so a raw
+# text match refuses them there. `sorry` is the one word such a file may hold.
+CHALLENGE_EXTRA_RE = re.compile(
+    LEFT_EDGE + r"(?:admit|axiom|example|unsafe|prelude)(?!\w)"
+)
 
 
 def _lib_findings(
@@ -723,11 +730,42 @@ def _plain_identifier_findings(root: Path, libs: list[tuple[str, str]]) -> list[
     return findings
 
 
-def _is_audit_sanity(path: str) -> bool:
+def _matches_segments(path: str, glob: str) -> bool:
     """`fnmatch`'s `*` crosses `/`, so the segment count is checked as well."""
-    return path.count("/") == ORPHAN_EXEMPT_GLOB.count("/") and fnmatch.fnmatchcase(
-        path, ORPHAN_EXEMPT_GLOB
+    return path.count("/") == glob.count("/") and fnmatch.fnmatchcase(path, glob)
+
+
+def _is_audit_sanity(path: str) -> bool:
+    return _matches_segments(path, ORPHAN_EXEMPT_GLOB)
+
+
+def _read_audit(root: Path, audit: str) -> object:
+    """The parsed `audit.json`; raises `OSError` or `ValueError`."""
+    return json.loads((root / audit).read_text(encoding="utf-8"))
+
+
+def _names_challenge(data: object, path: str) -> bool:
+    comparators = data.get("comparators") if isinstance(data, dict) else None
+    return isinstance(comparators, list) and any(
+        isinstance(entry, dict)
+        and entry.get("challenge") == path
+        and entry.get("challenge_source") == "audits"
+        for entry in comparators
     )
+
+
+def _is_audit_challenge(root: Path, path: str) -> bool:
+    """A file its family's `audit.json` names, with no link to either of them."""
+    if not _matches_segments(path, AUDIT_CHALLENGE_GLOB) or _is_audit_sanity(path):
+        return False
+    audit = f"{path.rsplit('/', 1)[0]}/audit.json"
+    if _symlink_in_path(root, path) or _symlink_in_path(root, audit):
+        return False
+    try:
+        data = _read_audit(root, audit)
+    except (OSError, ValueError):
+        return False  # not exempt, so the orphan rule reports the file
+    return _names_challenge(data, path)
 
 
 def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
@@ -739,6 +777,7 @@ def _orphan_findings(root: Path, libs: list[tuple[str, str]]) -> list[str]:
         if not path.startswith(ORPHAN_EXEMPT_PREFIX)
         and path not in ORPHAN_EXEMPT_FILES
         and not _is_audit_sanity(path)
+        and not _is_audit_challenge(root, path)
         and not any(_in_library(path, lib, src, challenges) for lib, src in libs)
     ]
 
@@ -762,7 +801,9 @@ def _library_files(root: Path, libs: list[tuple[str, str]]) -> list[str]:
     ]
 
 
-def _token_findings(root: Path, path: str) -> list[str]:
+def _token_findings(
+    root: Path, path: str, patterns: tuple[re.Pattern[str], ...] = (FORBIDDEN_RE,)
+) -> list[str]:
     shown = _printable(path)
     try:
         text = (root / path).read_bytes().decode("utf-8")
@@ -774,7 +815,8 @@ def _token_findings(root: Path, path: str) -> list[str]:
     return [
         f"{shown}:{bisect.bisect_left(breaks, hit.start()) + 1}: forbidden token "
         f"{_token_name(hit)}"
-        for hit in FORBIDDEN_RE.finditer(text)
+        for pattern in patterns
+        for hit in pattern.finditer(text)
     ]
 
 
@@ -782,13 +824,22 @@ def _audit_sanity_files(root: Path) -> list[str]:
     return [path for path in _tracked_lean_files(root) if _is_audit_sanity(path)]
 
 
+def _audit_challenge_files(root: Path) -> list[str]:
+    return [p for p in _tracked_lean_files(root) if _is_audit_challenge(root, p)]
+
+
 def _token_scan(root: Path, libs: list[tuple[str, str]]) -> list[str]:
-    """Forbidden tokens in every library file and every audit `Sanity.lean`: the
-    orphan exemption must not take a file out of the scan."""
-    return [
+    """Forbidden tokens in every library file, audit `Sanity.lean` and audit
+    challenge: an orphan exemption must not take a file out of the scan."""
+    scanned = [
         finding
         for path in _library_files(root, libs) + _audit_sanity_files(root)
         for finding in _token_findings(root, path)
+    ]
+    return scanned + [
+        finding
+        for path in _audit_challenge_files(root)
+        for finding in _token_findings(root, path, (FORBIDDEN_RE, CHALLENGE_EXTRA_RE))
     ]
 
 
@@ -800,8 +851,8 @@ def _sanity_reference_findings(root: Path) -> list[str]:
         shown = _printable(path)
         audit = path.removesuffix("Sanity.lean") + "audit.json"
         try:
-            data = json.loads((root / audit).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError) as err:
+            data = _read_audit(root, audit)
+        except (OSError, ValueError) as err:
             findings.append(
                 f"{shown}: cannot read {_printable(audit)} to confirm it: {err}"
             )

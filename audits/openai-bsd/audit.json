@@ -1,0 +1,111 @@
+{
+  "family": "openai-bsd",
+  "repo": "https://github.com/openai/math.git",
+  "sha": "25d68c071b4859f800ddbe07a3d51f37830104d2",
+  "subdir": "lean",
+  "module_prefix": "OAI",
+  "toolchain": "leanprover/lean4:v4.34.1",
+  "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "library_options": {
+    "OAI.NumberTheory.BSD.RADCOM": {
+      "backward.isDefEq.respectTransparency": false,
+      "backward.inferInstanceAs.wrap.reuseSubInstances": false
+    }
+  },
+  "time_limits": {
+    "C9": 86400,
+    "C10": 86400,
+    "C12": 86400,
+    "C15": 86400,
+    "C17": 86400,
+    "OAI.NumberTheory.BSD.RADCOM.ST.Frob": 21600
+  },
+  "closure_roots": [
+    "OAI.NumberTheory.BSD.WeakBSD"
+  ],
+  "expected_modules": 14694,
+  "comparators": [
+    {
+      "name": "BSD",
+      "config": "ComparatorChallenges/BSD.json",
+      "config_sha256": "33ee4265f5cc16df1f120261e716c74be20fb401dcd6b4a581efe71f9085c674",
+      "challenge": "ComparatorChallenges/BSD.lean",
+      "challenge_sha256": "425a08acce69b71b7892d93baa139fe2692015faf332540e750c0bddeb7059fa",
+      "challenge_module": "ComparatorChallenges.BSD",
+      "solution_module": "OAI.NumberTheory.BSD.WeakBSD",
+      "theorem_names": [
+        "WeierstrassCurve.Affine.Rat.weakBSD"
+      ],
+      "targets": "audits/openai-bsd/BSD.targets.txt"
+    },
+    {
+      "name": "EllipticRH",
+      "config": "audits/openai-bsd/EllipticRH.json",
+      "config_sha256": "1c5a894b39df6a2f3a512827d9ba9a4ea35efeba4c5df3b110ded230d7fbe727",
+      "challenge": "audits/openai-bsd/EllipticRH.lean",
+      "challenge_sha256": "ec01abdf23ccae75304f28d71467ee269bfef99b396d99825f6ab64b129b1031",
+      "challenge_source": "audits",
+      "challenge_module": "ComparatorChallenges.EllipticRH",
+      "solution_module": "OAI.NumberTheory.BSD.WeakBSD",
+      "theorem_names": [
+        "OAI.NumberTheory.EllipticRank.arithmetic"
+      ],
+      "targets": "audits/openai-bsd/EllipticRH.targets.txt"
+    },
+    {
+      "name": "EllipticCompletion",
+      "config": "audits/openai-bsd/EllipticCompletion.json",
+      "config_sha256": "408fc6383724974068ef773ecdf6c03167846d38b22ef0186a4b2c1436ebbb3a",
+      "challenge": "audits/openai-bsd/EllipticCompletion.lean",
+      "challenge_sha256": "c3e80206fcfa29ed5f6805ddc5a1de776528ef155888cbefafdaa6a7b6b58778",
+      "challenge_source": "audits",
+      "challenge_module": "ComparatorChallenges.EllipticCompletion",
+      "solution_module": "OAI.NumberTheory.BSD.WeakBSD",
+      "theorem_names": [
+        "OAI.NumberTheory.RankCircuits.XL.EC.completionExistence"
+      ],
+      "targets": "audits/openai-bsd/EllipticCompletion.targets.txt"
+    }
+  ],
+  "statement_sources": [
+    {
+      "repo": "https://github.com/google-deepmind/formal-conjectures",
+      "commit": "6d4b1f312c615f635929deee443bc13ca01d6110",
+      "path": "FormalConjectures/Millennium/BSD.lean",
+      "sha256": "4159fc57bff3e8cde22d95ff1de5294ba6dd0d798926c57ebc875e421526c846",
+      "definitions": [
+        "def WeakBSD : Prop :=",
+        "theorem weakBSD : NumberField.WeakBSD E := by"
+      ],
+      "comparator": "BSD",
+      "context": "reviewed",
+      "context_note": "Read every line outside the compared blocks, here and in OpenAI's ComparatorChallenges/BSD.lean. In this DeepMind file the compared definition WeakBSD sits in namespace WeierstrassCurve.Affine.NumberField, under `open Projective HasseWeil _root_.NumberField` and `variable {K : Type*} [Field K] [NumberField K] [DecidableEq K] (E : Affine K)`; OpenAI's file has the same variable line but opens only HasseWeil. The compared theorem sits in namespace WeierstrassCurve.Affine.Rat, where `variable (E : Affine ℚ) [E.IsElliptic]` limits theorem 1 to elliptic curves over ℚ; check that both files have that line. This file imports DeepMind's own files, OpenAI's imports only Mathlib. No commented-out version of a compared statement is present, but this file has a second theorem with the same short name, `theorem weakBSD [E.IsElliptic] : WeakBSD E`, for any number field: it is not the compared one."
+    },
+    {
+      "repo": "https://github.com/google-deepmind/formal-conjectures",
+      "commit": "6d4b1f312c615f635929deee443bc13ca01d6110",
+      "path": "FormalConjectures/Wikipedia/HasseWeil.lean",
+      "sha256": "90d8e027e145ec94fbc48ef29683d077ced22564d838591201344bb69df46f02",
+      "definitions": [
+        "def HasMeromorphicContinuation (E : WeierstrassCurve K) (L : ℂ → ℂ) : Prop :="
+      ],
+      "comparator": "BSD",
+      "context": "reviewed",
+      "context_note": "Read every line outside the compared block. The compared definition HasMeromorphicContinuation sits in namespace HasseWeil, section NumberField, after `variable {K : Type*} [Field K] [NumberField K] {E : WeierstrassCurve K}`; the definition names its own E. OpenAI's file declares it in namespace HasseWeil after `variable {K : Type*} [Field K] [NumberField K]`. No second or commented-out version of it is present; the file also defines HasAnalyticContinuation, a different property, which is not compared."
+    }
+  ],
+  "sanity": "audits/openai-bsd/Sanity.lean",
+  "sanity_theorems": [
+    "weak_bsd_unfold",
+    "rank_finite",
+    "zeros_on_line",
+    "cusp_localPolynomial",
+    "cusp_not_elliptic",
+    "cusp_localFactor",
+    "completion_needs_elliptic"
+  ]
+}

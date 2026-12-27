@@ -151,6 +151,21 @@ class PlannerTable(unittest.TestCase):
                 ["audits/beal-385/Sanity.lean"],
                 ["stage1", "check-proofs", "lint", "test-python"],
             ),
+            (
+                "audit challenge",
+                ["audits/beal-385/EllipticRH.lean"],
+                ["stage1", "check-proofs", "lint", "test-python"],
+            ),
+            (
+                "audit family json",
+                ["audits/beal-385/site.json"],
+                ["stage1", "lint", "test-python"],
+            ),
+            (
+                "audit json too deep for a family",
+                ["audits/beal-385/x/other.json"],
+                ["lint", "test-python"],
+            ),
             ("audit json outside audits", ["other/audit.json"], []),
             (
                 "lakefile",

@@ -191,6 +191,71 @@ class LoadSourcesTests(unittest.TestCase):
         )
 
 
+class LoadContextTests(unittest.TestCase):
+    """R20: `context` and `context_note`."""
+
+    def test_absent_context_loads_as_none(self) -> None:
+        (src,) = load([entry()])
+        self.assertEqual((src.context, src.context_note), (None, None))
+
+    def test_reviewed_context_with_a_note(self) -> None:
+        (src,) = load([entry(context="reviewed", context_note="read by B")])
+        self.assertEqual((src.context, src.context_note), ("reviewed", "read by B"))
+
+    def test_context_accepts_only_reviewed(self) -> None:
+        for bad in ("Reviewed", "none", "", None, 1, ["reviewed"]):
+            self.assertEqual(
+                message([entry(context=bad, context_note="n")]),
+                'cfg[0]: context must be "reviewed"',
+            )
+
+    def test_context_needs_a_note(self) -> None:
+        self.assertEqual(
+            message([entry(context="reviewed")]),
+            "cfg[0]: context needs a context_note",
+        )
+
+    def test_a_note_needs_context(self) -> None:
+        self.assertEqual(
+            message([entry(context_note="n")]),
+            "cfg[0]: context_note needs a context",
+        )
+
+    def test_the_note_is_a_non_blank_string(self) -> None:
+        for bad in ("", "  \n ", None, 3):
+            self.assertEqual(
+                message([entry(context="reviewed", context_note=bad)]),
+                "cfg[0]: context_note must be a non-blank string",
+            )
+
+    def test_the_note_is_one_line(self) -> None:
+        for bad in ("a\nb", "a\rb", "a\u2028b", "a\x0cb", "a\n"):
+            self.assertEqual(
+                message([entry(context="reviewed", context_note=bad)]),
+                "cfg[0]: context_note must be one line",
+            )
+        (src,) = load([entry(context="reviewed", context_note="a b; c")])
+        self.assertEqual(src.context_note, "a b; c")
+
+    def test_one_comparator_cannot_mix_contexts(self) -> None:
+        reviewed = entry(context="reviewed", context_note="n")
+        for raw in ([reviewed, entry()], [entry(), reviewed]):
+            self.assertEqual(
+                message(raw),
+                "cfg: comparator Beal mixes reviewed and unreviewed statement sources",
+            )
+
+    def test_two_comparators_may_differ(self) -> None:
+        raw = [
+            entry(context="reviewed", context_note="n"),
+            entry(comparator="Other"),
+        ]
+        loaded = sources.load_sources(
+            raw, ["Beal", "Other"], "cfg", partial=False, error=Boom
+        )
+        self.assertEqual([s.context for s in loaded], ["reviewed", None])
+
+
 class OwnerNameTests(unittest.TestCase):
     def test_parse(self) -> None:
         self.assertEqual(
@@ -853,6 +918,8 @@ class Case:
     pinned_challenge: str | None = None
     headers: tuple[str, ...] = (H1, H2)
     commit: str | None = None
+    context: str | None = None
+    note: str | None = None
 
 
 class JudgeCase(unittest.TestCase):
@@ -938,6 +1005,8 @@ class JudgeCase(unittest.TestCase):
             sha256=case.pinned_source or sha256(case.source_text),
             definitions=case.headers,
             comparator="Beal",
+            context=case.context,
+            context_note=case.note,
         )
         return sources.judge_source(
             src,
@@ -989,6 +1058,128 @@ class JudgeSourcePassTests(JudgeCase):
             f"{self.src_commit[:8]} (1 declarations), committed 2025-08-29 by "
             "GitHub, before the audited commit (2025-08-29)",
         )
+
+
+# Short copies of the shape of the two DeepMind files and of the challenge (R20).
+WEAK_H = "def WeakBSD : Prop :="
+RAT_H = "theorem weakBSD : NumberField.WeakBSD E := by"
+MERO_H = "def HasMeromorphicContinuation (E : WeierstrassCurve K) (L : ℂ → ℂ) : Prop :="
+MERO_BLOCK = f"{MERO_H}\n  Meromorphic L ∧ ∀ s : ℂ, 3 / 2 < s.re → L s = E.LSeries s\n"
+WEAK_BLOCK = f"{WEAK_H}\n  ∃ L : ℂ → ℂ, HasMeromorphicContinuation E L\n"
+RAT_BLOCK = f"{RAT_H}\n  sorry\n"
+HEAD = "module\n\npublic import Mathlib\n\n@[expose] public section\n\n"
+HASSE_SOURCE = (
+    f"{HEAD}namespace HasseWeil\n\nsection NumberField\n\n"
+    "variable {K : Type*} [Field K] {E : WeierstrassCurve K}\n\n"
+    f"/-- Continuation. -/\n{MERO_BLOCK}\n/-- Unique. -/\nopen scoped Topology in\n"
+    "theorem other : True := trivial\n\nend NumberField\n\nend HasseWeil\n"
+)
+BSD_SOURCE = (
+    f"{HEAD}namespace WeierstrassCurve.Affine\n\nopen HasseWeil\n\n"
+    "namespace NumberField\n\nvariable {K : Type*} [Field K] (E : Affine K)\n\n"
+    f"/-- Weak. -/\n{WEAK_BLOCK}\nend NumberField\n\nnamespace Rat\n\n"
+    "variable (E : Affine ℚ) [E.IsElliptic]\n\n"
+    f"@[category research open]\n{RAT_BLOCK}\nend Rat\n\n"
+    "end WeierstrassCurve.Affine\n"
+)
+BSD_CHALLENGE = (
+    f"{HEAD}namespace HasseWeil\n\nvariable {{K : Type*}} [Field K]\n\n{MERO_BLOCK}\n"
+    "end HasseWeil\n\nnamespace WeierstrassCurve.Affine\n\nopen HasseWeil\n\n"
+    "namespace NumberField\n\nvariable {K : Type*} [Field K] (E : Affine K)\n\n"
+    f"{WEAK_BLOCK}\nend NumberField\n\nnamespace Rat\n\n"
+    "variable (E : Affine ℚ) [E.IsElliptic]\n\n"
+    f"{RAT_BLOCK}\nend Rat\n\nend WeierstrassCurve.Affine\n"
+)
+ENTRIES = ((HASSE_SOURCE, (MERO_H,)), (BSD_SOURCE, (WEAK_H, RAT_H)))
+
+
+def reviewed(source: str, headers: tuple[str, ...], **over: Any) -> Case:
+    fields: dict[str, Any] = {
+        "source_text": source,
+        "challenge_text": BSD_CHALLENGE,
+        "headers": headers,
+        "context": "reviewed",
+        "note": "B read both files",
+        **over,
+    }
+    return Case(**fields)
+
+
+class JudgeReviewedContextTests(JudgeCase):
+    """R20: a reviewed source has its blocks and hashes compared, not its context."""
+
+    def test_the_real_shapes_pass_and_say_what_was_not_compared(self) -> None:
+        verdict = self.judge(reviewed(BSD_SOURCE, (WEAK_H, RAT_H)))
+        self.assertEqual((verdict.status, verdict.reason), ("pass", ""))
+        self.assertEqual(
+            verdict.detail,
+            "2 declaration blocks identical to google-deepmind/formal-conjectures @ "
+            f"{self.src_commit[:8]} ({WEAK_H} | {RAT_H}), committed 2025-08-29 by "
+            "GitHub, before the audited commit (2025-08-29); context: reviewed, the "
+            "lines around these blocks were reviewed by a person and not compared; "
+            "note: B read both files",
+        )
+        self.assertEqual(
+            (
+                verdict.fields["definitions"],
+                verdict.fields["context"],
+                verdict.fields["context_note"],
+                verdict.fields["committed"],
+            ),
+            ([WEAK_H, RAT_H], "reviewed", "B read both files", "2025-08-29"),
+        )
+        self.assertEqual(self.judge(reviewed(HASSE_SOURCE, (MERO_H,))).status, "pass")
+
+    def test_without_context_the_same_files_are_refused(self) -> None:
+        for source, headers in ENTRIES:
+            verdict = self.judge(reviewed(source, headers, context=None, note=None))
+            self.assertEqual(verdict.status, "fail")
+            self.assertIn("context line", verdict.reason)
+
+    def test_each_block_changed_by_one_character_is_refused(self) -> None:
+        changes = (
+            (MERO_H, "3 / 2 <", "1 / 2 <"),
+            (WEAK_H, "∃ L :", "∀ L :"),
+            (RAT_H, "  sorry", "  sorrx"),
+        )
+        for header, old, new in changes:
+            source, headers = ENTRIES[0] if header == MERO_H else ENTRIES[1]
+            challenge = BSD_CHALLENGE.replace(old, new)
+            verdict = self.judge(reviewed(source, headers, challenge_text=challenge))
+            self.assertVerdict(
+                verdict,
+                "fail",
+                f"{PATH}: {header}: differs from {CHALLENGE_REL} at line 2",
+            )
+
+    def test_a_wrong_hash_of_either_file_is_refused(self) -> None:
+        for pin in ("pinned_source", "pinned_challenge"):
+            for source, headers in ENTRIES:
+                verdict = self.judge(reviewed(source, headers, **{pin: "0" * 64}))
+                self.assertEqual(verdict.status, "fail")
+                self.assertIn("sha256 mismatch", verdict.reason)
+                self.assertNotIn("context", verdict.fields)
+
+    def test_a_header_occurring_twice_is_refused(self) -> None:
+        cases = (
+            reviewed(BSD_SOURCE + RAT_BLOCK, (WEAK_H, RAT_H)),
+            reviewed(
+                BSD_SOURCE,
+                (WEAK_H, RAT_H),
+                challenge_text=BSD_CHALLENGE + RAT_BLOCK,
+            ),
+        )
+        for case, rel in zip(cases, (PATH, CHALLENGE_REL), strict=True):
+            self.assertVerdict(self.judge(case), "fail", f"{rel}: {RAT_H}: not unique")
+
+    def test_blocks_out_of_source_order_are_refused(self) -> None:
+        swapped = BSD_CHALLENGE.replace(WEAK_BLOCK, "@@").replace(RAT_BLOCK, WEAK_BLOCK)
+        swapped = swapped.replace("@@", RAT_BLOCK)
+        verdict = self.judge(
+            reviewed(BSD_SOURCE, (WEAK_H, RAT_H), challenge_text=swapped)
+        )
+        self.assertEqual(verdict.status, "fail")
+        self.assertIn("out of source order", verdict.reason)
 
 
 class JudgeSourceHashTests(JudgeCase):

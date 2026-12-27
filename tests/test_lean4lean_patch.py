@@ -90,6 +90,52 @@ SPACED = '"a b"'
 LEAN = "import Lean\nopen Lean\n"
 
 
+# Writes modules that no source compiles to: what an import reads from each is not what a
+# replay of the same file checks. `Plain` is the honest one of them.
+STORED = """\
+import Lean
+open Lean
+def thm (n t v : Name) : ConstantInfo :=
+  .thmInfo { name := n, levelParams := [], type := mkConst t, value := mkConst v }
+def good := thm `S.ok ``True ``True.intro
+def false (n : Name) : ConstantVal :=
+  { name := n, levelParams := [], type := mkConst ``False }
+def write (module : Name) (constants : Array ConstantInfo)
+    (constNames := constants.map (·.name)) (imports := #[`Init]) : IO Unit :=
+  saveModuleDataParts module #[(s!"{module}.olean",
+    { isModule := false, imports := imports.map ({ module := · }), constNames, constants,
+      extraConstNames := #[], entries := #[] })]
+def main : IO Unit := do
+  let env ← importModules #[{ module := `Init }] {}
+  let types := [{ name := `S.I, type := mkSort 1,
+                  ctors := [{ name := `S.K, type := mkConst `S.I }] }]
+  let .ok env := env.addDeclCore 0 0 (.inductDecl [] 0 types false) none
+    | throw (IO.userError "no inductive type")
+  let some (.inductInfo i) := env.find? `S.I | throw (IO.userError "no S.I")
+  let some (.ctorInfo k) := env.find? `S.K | throw (IO.userError "no S.K")
+  let some (.recInfo r) := env.find? `S.I.rec | throw (IO.userError "no S.I.rec")
+  let whole := #[good, .inductInfo i, .ctorInfo k, .recInfo r]
+  write `Plain whole
+  -- Lean builds a wrong path from either: a number ends what came before it.
+  write `Numbered #[good] (imports := #[`Init, .str (.num `Hidden 1) "Fine"])
+  write `Blank #[good] (imports := #[`Init, .str (.str .anonymous "") "Fine"])
+  write `Quotient #[good, .quotInfo { false `S.no with kind := .type }]
+  write `Renamed (whole.push (.ctorInfo { k with type := mkConst ``False }))
+    #[`S.ok, `S.I, `S.K, `S.I.rec, `S.no]
+  write `Twice #[good, thm `S.no ``False ``True.intro,
+    .axiomInfo { false `S.no with isUnsafe := false }]
+  write `Unnamed #[good, thm `S.no ``False ``True.intro] #[`S.ok]
+  write `Indices #[good, .inductInfo { i with numIndices := 7 }, .ctorInfo k, .recInfo r]
+  write `Recursive #[good, .inductInfo { i with isRec := true }, .ctorInfo k, .recInfo r]
+  -- Another module could then declare its own `S.I.rec`.
+  write `Missing #[good, .inductInfo i, .ctorInfo k]
+  -- The flag alone would exempt these two, and an importer reduces with the stored rules.
+  write `FlaggedRec #[good, .inductInfo i, .ctorInfo k,
+    .recInfo { r with isUnsafe := true, rules := [] }]
+  write `FlaggedCtor #[good, .inductInfo i,
+    .ctorInfo { k with isUnsafe := true, numFields := 3 }, .recInfo r]
+"""
+
 # Probes compile against STUB and are checked against REAL, which already holds the
 # theorem and the definition they declare again.
 STUB = "theorem P.keep : True := trivial\n"
@@ -129,6 +175,51 @@ run_elab
     "Definition": "import A\n" + LEAN + _definition(NEWLINE.replace("x", "d")),
     "Spaced": "import A\n" + LEAN + _theorem(SPACED, "trivial"),
     "Dir": "theorem Dir.ok : True := trivial\n",
+    # A false theorem in a plain file; `_plant_parts` puts the parts of `Whole` beside it.
+    "Parts": LEAN
+    + _unchecked(
+        ".thmDecl { name := `P.no, levelParams := [], type := .const ``False [], "
+        "value := .const ``trivial [] }"
+    ),
+    "Whole": "module\npublic theorem Whole.ok : True := trivial\n",
+    "Short": "module\npublic theorem Short.ok : True := trivial\n",
+    # `Hidden.Fine` under two other names, which `_build_probes` makes resolvable.
+    "Slash": "import «Hidden/Fine»\ntheorem Slash.ok : True := trivial\n",
+    "Dotted": "import «Hidden.Fine»\ntheorem Dotted.ok : True := trivial\n",
+    "Nested": "import Hidden.Fine\ntheorem Nested.ok : True := trivial\n",
+    # Without `Init` a module could bring its own `Nat`, which a literal reaches unnamed.
+    "Bare": "prelude\nimport Init.Prelude\ntheorem Bare.ok : True := True.intro\n",
+    # An import drops an axiom for a theorem of the same name and statement, so two
+    # modules could prove each other's axioms and show none.
+    "Axiom": "axiom Axiom.no : False\n",
+    "UnsafeAxiom": "unsafe axiom UnsafeAxiom.no : False\n",
+    # Every shape of inductive type, whose stored fields the kernel computes itself.
+    "Shapes": """\
+inductive S.Tree (α : Type u) : Type u where
+  | node : α → List (S.Tree α) → S.Tree α
+inductive S.Vec (α : Type u) : Nat → Type u where
+  | nil : S.Vec α 0
+  | cons : α → S.Vec α n → S.Vec α (n + 1)
+inductive S.Wide : Type where
+  | leaf : S.Wide
+  | sup : (Nat → S.Wide) → S.Wide
+mutual
+inductive S.Even : Nat → Prop where
+  | zero : S.Even 0
+  | next : S.Odd n → S.Even (n + 1)
+inductive S.Odd : Nat → Prop where
+  | next : S.Even n → S.Odd (n + 1)
+end
+structure S.Pair where
+  a : Nat
+  b : Fin a
+deriving Repr, DecidableEq
+opaque S.hidden : Nat
+unsafe def S.raw : Nat := 1
+partial def S.loop (n : Nat) : Nat := S.loop (n + 1)
+theorem S.quot (r : Nat → Nat → Prop) (h : r a b) : Quot.mk r a = Quot.mk r b :=
+  Quot.sound h
+""",
     "Dir.Sub": """\
 import Lean
 open Lean
@@ -218,10 +309,26 @@ def _build_probes(bin_dir: Path, work: Path) -> Path:
     """The directory of compiled probes, with the real `A` in place of the stub."""
     source, out = work / "src", work / "olean"
     _compile(bin_dir, "A", STUB, source, out)
+    _compile(
+        bin_dir, "Hidden.Fine", "theorem Hidden.ok : True := trivial\n", source, out
+    )
+    shutil.copy(out / "Hidden" / "Fine.olean", out / "Hidden.Fine.olean")
     for module, text in PROBES.items():
         _compile(bin_dir, module, text, source, out)
     _compile(bin_dir, "A", REAL, source, out)
+    _plant_parts(out)
+    (source / "Stored.lean").write_text(STORED)
+    stored = [str(bin_dir / "lean"), "--run", str(source / "Stored.lean")]
+    _run(stored, out, _env(bin_dir))
     return out
+
+
+def _plant_parts(out: Path) -> None:
+    """Give the plain `Parts` the two extra parts of a module file, and take one of its
+    three from `Short`."""
+    for part in ("server", "private"):
+        shutil.copy(out / f"Whole.olean.{part}", out / f"Parts.olean.{part}")
+    (out / "Short.olean.private").unlink()
 
 
 class _Bases:
@@ -322,6 +429,68 @@ class _Bases:
 
         def test_a_name_with_a_space_passes(self) -> None:
             self.check("Spaced", 0)
+
+        def test_parts_beside_a_plain_file_are_refused(self) -> None:
+            self.assert_refused("Parts", "3 compiled parts, expected 1")
+
+        def test_a_module_file_without_a_part_is_refused(self) -> None:
+            self.assert_refused("Short", "2 compiled parts, expected 3")
+
+        def test_a_module_file_with_its_three_parts_passes(self) -> None:
+            self.assertEqual(self.lines("Whole", "replaying "), ["replaying Whole"])
+
+        def test_an_import_name_with_a_slash_is_refused(self) -> None:
+            self.assert_refused("Slash", "an import name is not plain")
+
+        def test_an_import_name_with_a_dot_inside_a_part_is_refused(self) -> None:
+            self.assert_refused("Dotted", "an import name is not plain")
+
+        def test_an_import_name_with_a_number_or_an_empty_part_is_refused(self) -> None:
+            for module in ("Numbered", "Blank"):
+                with self.subTest(module):
+                    self.assert_refused(module, "an import name is not plain")
+
+        def test_a_module_without_init_is_refused(self) -> None:
+            self.assert_refused("Bare", "does not import Init")
+
+        def test_a_plain_nested_import_passes(self) -> None:
+            self.assertEqual(self.lines("Nested", "replaying "), ["replaying Nested"])
+
+        def test_honest_inductive_types_pass(self) -> None:
+            self.assertEqual(self.lines("Plain", "replaying "), ["replaying Plain"])
+            self.assertEqual(self.lines("Shapes", "replaying "), ["replaying Shapes"])
+
+        def test_a_constant_stored_as_a_quotient_is_refused(self) -> None:
+            self.assert_refused("Quotient", "S.no: the stored constant is not the")
+
+        def test_a_constant_stored_under_another_name_is_refused(self) -> None:
+            self.assert_refused("Renamed", "a constant is stored under another name")
+
+        def test_a_name_stored_twice_is_refused(self) -> None:
+            self.assert_refused("Twice", "S.no: stored twice")
+
+        def test_a_constant_without_a_name_is_refused(self) -> None:
+            self.assert_refused("Unnamed", "1 names for 2 constants")
+
+        def test_an_inductive_type_with_other_fields_is_refused(self) -> None:
+            for module in ("Indices", "Recursive"):
+                with self.subTest(module):
+                    self.assert_refused(module, "S.I: the stored constant is not the")
+
+        def test_an_unsafe_flag_does_not_exempt_a_part_of_a_safe_type(self) -> None:
+            for module, name in (("FlaggedRec", "S.I.rec"), ("FlaggedCtor", "S.K")):
+                with self.subTest(module):
+                    self.assert_refused(module, f"{name}: the stored constant is not")
+
+        def test_a_recursor_left_out_is_refused(self) -> None:
+            self.assert_refused("Missing", "S.I.rec: made by the replay and not stored")
+
+        def test_an_axiom_is_refused(self) -> None:
+            self.assert_refused("Axiom", "Axiom.no: an axiom")
+
+        def test_an_unsafe_axiom_passes(self) -> None:
+            found = self.lines("UnsafeAxiom", "replaying ")
+            self.assertEqual(found, ["replaying UnsafeAxiom"])
 
         def test_only_the_named_module_is_checked(self) -> None:
             self.assertEqual(self.lines("Dir", "replaying "), ["replaying Dir"])

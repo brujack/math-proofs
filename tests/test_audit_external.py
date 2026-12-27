@@ -817,7 +817,7 @@ class ReviewedInputTests(unittest.TestCase):
         self.assertEqual(l4l.patch, "audits/patches/lean4lean-dupskip.patch")
         self.assertEqual(
             l4l.patch_sha256,
-            "21be64fdd2f9158c7d50f2c7079805896bb82722202ba83edbc4cf85815793fe",
+            "e8fcd3d2290edc6793e94f799ba1ded5c8caacf9d5a191fa7922415063b09cd7",
         )
         patch = REPO_ROOT / l4l.patch
         self.assertEqual(
@@ -843,7 +843,7 @@ class ReviewedInputTests(unittest.TestCase):
         # visible test edit (the sha check below alone follows a re-hash).
         self.assertEqual(
             l4l.patch_sha256,
-            "cb2c36be6a8b314d7a42d3d84413ccfd4637eb28fad6e5c5ae9a1859dfc16394",
+            "01c0225c4299c433db71144c25900b61c9dd338d137760e077193262eb74a759",
         )
         patch = REPO_ROOT / l4l.patch
         self.assertEqual(
@@ -1724,6 +1724,8 @@ FAKE_VARS = (
     "FAKE_LAKE_ERR",
     "FAKE_WHICH_RC",
 )
+# the Lake packages a test run's manifest lists, in its order
+PACKAGES = ("mathlib", "plausible")
 FLAG_WIDTH = {"--ro-bind": 2, "--bind": 2, "--symlink": 2, "--setenv": 2, "--size": 1}
 
 
@@ -1793,6 +1795,17 @@ class FakeToolCase(unittest.TestCase):
         }
         kw.update(extra)
         return audit_external.Sandbox(**kw)
+
+
+def direct_env(tree: str, root: str = "") -> tuple[tuple[str, str], ...]:
+    """What a direct start in `tree` is given, for a manifest listing `PACKAGES`: the
+    toolchain's library, the manifest's packages last first, then the tree."""
+    lib = ".lake/build/lib/lean"
+    homes = [f"/w/{tree}/.lake/packages/{n}" for n in reversed(PACKAGES)]
+    sysroot = root or f"/home/audit/.elan/toolchains/{TOOLCHAIN_DIR}"
+    built = [f"{home}/{lib}" for home in (*homes, f"/w/{tree}")]
+    path = ":".join([f"{sysroot}/lib/lean", *built])
+    return (("LEAN_PATH", path), ("LEAN_SYSROOT", sysroot))
 
 
 def flag_values(argv: list[str], flag: str) -> list[tuple[str, ...]]:
@@ -3014,6 +3027,7 @@ class WorkspaceCase(FakeToolCase):
             "repo_root": REPO_ROOT,
             "elan_dir": self.elan,
             "scope": False,
+            "lean_packages": PACKAGES,
         }
         kw.update(extra)
         ctx = audit_external.Ctx(**kw)
@@ -5693,10 +5707,15 @@ FAKE_EXPORT_BWRAP = """#!/bin/sh
 opts=$(eval "cat <&$2" | tr '\\0' '\\n')
 cwd=$(printf '%s\\n' "$opts" | grep -x -A1 -e --chdir | tail -n 1)
 while [ "$#" -gt 0 ]; do a="$1"; shift; [ "$a" = "--" ] && break; done
-n=$#
+n=$# direct=
 while [ "$n" -gt 0 ]; do
   a="$1"; shift
-  case "$a" in /w/*) a="$FAKE_W${a#/w}";; esac
+  case "$a" in
+    /w/*) a="$FAKE_W${a#/w}";;
+    # a program started by its sandbox path is played by the fake lake
+    /home/audit/.elan/*|/tools/*)
+      [ -z "$direct" ] && set -- "$@" lake - - direct; direct=1 ;;
+  esac
   set -- "$@" "$a"; n=$((n - 1))
 done
 cd "$FAKE_W${cwd#/w}" || exit 97
@@ -5708,9 +5727,16 @@ case "$3" in
   build)
     printf '%s' "$FAKE_BUILD_OUT"
     printf '%s' "$FAKE_BUILD_ERR" >&2
-    exit "${FAKE_BUILD_RC:-0}" ;;
-  env)
-    case "$4" in
+    rc="${FAKE_BUILD_RC:-0}"
+    shift 3
+    for module in "$@"; do
+      path=".lake/build/lib/lean/$(printf '%s' "$module" | tr . /)"
+      mkdir -p "${path%/*}" && : > "$path.olean"
+    done
+    eval "$FAKE_PRISTINE_SCRIPT"
+    exit "$rc" ;;
+  direct)
+    case "$(basename "$4")" in
       lean)
         printf '%s' "$FAKE_LEAN_OUT"
         printf '%s' "$FAKE_LEAN_ERR" >&2
@@ -5845,7 +5871,7 @@ class C3Tests(ExportCase):
         calls = [c for c in self.lake_calls() if "/tools/" in c]
         self.assertEqual(len(calls), 2)
         self.assertIn(
-            "-f lakefile.toml env /tools/tc/lean4export ComparatorChallenges.A -- "
+            "- - direct /tools/tc/lean4export ComparatorChallenges.A -- "
             "A.thm Quot.mk Nat.add",
             calls[0],
         )
@@ -5901,12 +5927,14 @@ class C3Tests(ExportCase):
             audit_external, "run_sandboxed", wraps=audit_external.run_sandboxed
         ) as spy:
             self.c3()
+        build = ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge")
+        # only the build writes into the tree; an export writes its file alone
+        self.assertEqual(
+            [c.kwargs["sandbox"].writable for c in spy.call_args_list],
+            [build, ("exports/challenge",), ("exports/challenge",)],
+        )
         for call in spy.call_args_list:
             sb = call.kwargs["sandbox"]
-            self.assertEqual(
-                sb.writable,
-                ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge"),
-            )
             self.assertEqual(sb.overlay_tree, "pristine")
             self.assertEqual(call.kwargs["cwd_inside"], "/w/pristine")
 
@@ -6194,7 +6222,14 @@ class C4Tests(ExportCase):
         os.environ["FAKE_LEAN_OUT"] = GOOD_LEAN_OUT
 
     def set_sanity(self, text: str) -> None:
-        (self.run_dir / "pristine" / "Sanity.lean").write_text(text, encoding="utf-8")
+        self.written = text.encode()
+        (self.run_dir / "pristine" / "Sanity.lean").write_bytes(self.written)
+
+    def ctx(self, **extra: Any) -> Any:
+        ctx = super().ctx(**extra)
+        # what the audit froze and wrote
+        ctx.sanity_bytes = self.written
+        return ctx
 
     def c4(self, ctx: Any = None) -> Any:
         return audit_external.check_c4(ctx or self.ctx())
@@ -6220,11 +6255,9 @@ class C4Tests(ExportCase):
         ) as spy:
             self.c4()
         call = spy.call_args
-        self.assertEqual(
-            call.args[0], ["lake", "-f", "lakefile.toml", "env", "lean", "Sanity.lean"]
-        )
+        self.assertEqual(call.args[0], [f"{SOL_TOOLCHAIN_DIR}/lean", "Sanity.lean"])
         sb = call.kwargs["sandbox"]
-        self.assertEqual(sb.writable, ("pristine/.lake/build", "pristine/.lake/config"))
+        self.assertEqual(sb.writable, ())
         self.assertEqual(sb.overlay_tree, "pristine")
         self.assertEqual(call.kwargs["cwd_inside"], "/w/pristine")
 
@@ -6908,7 +6941,7 @@ FAKE_AUDIT_LAKE = """#!/bin/sh
 printf 'LAKE %s :: %s\\n' "$PWD" "$*" >> "$FAKE_LAKE_LOG"
 case "$3" in
   build) eval "$FAKE_BUILD_SCRIPT"; exit "${FAKE_BUILD_RC:-0}" ;;
-  env) ;;
+  direct) ;;
   *) exit 1 ;;
 esac
 case "$(basename "$4")" in
@@ -6986,7 +7019,7 @@ class AuditCase(SolCase):
         (self.l4l / f"{mod}.rc").write_text(str(rc), encoding="utf-8")
 
     def env_calls(self) -> list[str]:
-        return [c for c in self.lake_calls() if " :: -f lakefile.toml env" in c]
+        return [c for c in self.lake_calls() if " :: - - direct " in c]
 
     def fake_proc(self, rc: int = 0, out: str = "", **extra: Any) -> Any:
         kw: dict[str, Any] = {"peak_rss_kb": 10, "timed_out": False, "signal": None}
@@ -7158,7 +7191,12 @@ class C7Tests(ManifestFirstMixin, AuditCase):
         )
         self.assertEqual(
             self.env_calls(),
-            [f"LAKE {self.run_dir}/sol :: -f lakefile.toml env lean AuditAxioms.lean"],
+            [
+                (
+                    f"LAKE {self.run_dir}/sol :: - - direct "
+                    f"{SOL_TOOLCHAIN_DIR}/lean AuditAxioms.lean"
+                )
+            ],
         )
 
     def test_no_writable_bind(self) -> None:
@@ -7315,8 +7353,8 @@ class C9Tests(ManifestFirstMixin, AuditCase):
         self.assertEqual(
             [c.split(" :: ")[1] for c in self.env_calls()],
             [
-                f"-f lakefile.toml env {bin_dir}/leanchecker -v --fresh Beal.A",
-                f"-f lakefile.toml env {bin_dir}/leanchecker -v --fresh Beal.B",
+                f"- - direct {bin_dir}/leanchecker -v --fresh Beal.A",
+                f"- - direct {bin_dir}/leanchecker -v --fresh Beal.B",
             ],
         )
 
@@ -7416,7 +7454,7 @@ class C10Tests(ManifestFirstMixin, C10Case):
         tails = sorted(c.split(" :: ")[1] for c in self.env_calls())
         self.assertEqual(
             tails,
-            [f"-f lakefile.toml env /tools/tc/lean4lean -v {m}" for m in C5_MODULES],
+            [f"- - direct /tools/tc/lean4lean -v {m}" for m in C5_MODULES],
         )
 
     def test_no_writable_bind(self) -> None:
@@ -7703,12 +7741,14 @@ FAKE_CMP_BWRAP = """#!/bin/sh
 opts=$(eval "cat <&$2" | tr '\\0' '\\n')
 cwd=$(printf '%s\\n' "$opts" | grep -x -A1 -e --chdir | tail -n 1)
 while [ "$#" -gt 0 ]; do a="$1"; shift; [ "$a" = "--" ] && break; done
-n=$#
+n=$# direct=
 while [ "$n" -gt 0 ]; do
   a="$1"; shift
   case "$a" in
     /w/*) a="$FAKE_W${a#/w}";;
     /home/audit/.elan/toolchains/*/bin/lake) a=lake;;
+    /home/audit/.elan/*|/tools/*)
+      [ -z "$direct" ] && set -- "$@" lake - - direct; direct=1 ;;
   esac
   set -- "$@" "$a"; n=$((n - 1))
 done
@@ -7727,7 +7767,7 @@ case "$1" in
     exit 0 ;;
 esac
 case "$3" in
-  env) cat "$FAKE_EXPORT_DIR/$5.ndjson"; exit 0 ;;
+  direct) cat "$FAKE_EXPORT_DIR/$5.ndjson"; exit 0 ;;
 esac
 exit 1
 """
@@ -8080,7 +8120,7 @@ class C10EmptyModuleTests(C10EmptyCase):
         )
         self.assertIn(empty_line("Beal.C"), (self.run_dir / result.log).read_text())
 
-    def test_the_empty_run_is_c19s_launch_form_with_nothing_writable(self) -> None:
+    def test_the_empty_run_is_c19s_command_with_nothing_writable(self) -> None:
         self.c10(scope=True, jobs=1)
         _, cmd, cwd, sandbox = self.steps[-1]
         self.assertEqual(cmd, audit_external.c19_command("empty", "Beal.C", (), "c10"))
@@ -8088,7 +8128,7 @@ class C10EmptyModuleTests(C10EmptyCase):
         self.assertEqual(cwd, "/w/sol")
         self.assertEqual(
             (sandbox.writable, sandbox.env, sandbox.memory_max, sandbox.overlay_tree),
-            ((), audit_external.C19_ENV, 8 << 30, "sol"),
+            ((), (*audit_external.C19_ENV, *direct_env("sol")), 8 << 30, "sol"),
         )
         for _, _, cwd, build in self.steps[:2]:
             self.assertEqual(
@@ -8285,7 +8325,7 @@ class ExportCheckBuildTests(C10EmptyCase):
         self.assertEqual(self.labels(), [])
 
     def test_the_real_checker_judges_real_modules(self) -> None:
-        """The checker built and started as C10 does it, under a real `lake env`; only
+        """The checker built and started as C10 does it, on a real built project; only
         lean4lean is faked, and reports 0 declarations for both modules."""
         probe, bin_dir = self.probe, self.root_bin
         if bin_dir is None or shutil.which("bwrap") is None:
@@ -8435,7 +8475,7 @@ class CmpCase(AuditCase):
         self.cfg = dataclasses.replace(self.cfg, comparators=self.cmps)
 
     def lake_env_calls(self) -> list[str]:
-        return [c for c in self.lake_calls() if " :: -f lakefile.toml env" in c]
+        return [c for c in self.lake_calls() if " :: - - direct " in c]
 
 
 class C11Tests(ManifestFirstMixin, CmpCase):
@@ -8499,8 +8539,8 @@ class C11Tests(ManifestFirstMixin, CmpCase):
         self.assertEqual(
             [c.split(" :: ")[1] for c in calls],
             [
-                "-f lakefile.toml env /tools/tc/lean4export Beal.A -- Beal.A.thm Quot.mk",
-                "-f lakefile.toml env /tools/tc/lean4export Beal.B -- Beal.B.thm Quot.mk",
+                "- - direct /tools/tc/lean4export Beal.A -- Beal.A.thm Quot.mk",
+                "- - direct /tools/tc/lean4export Beal.B -- Beal.B.thm Quot.mk",
             ],
         )
         lines = (self.run_dir / "exports.sha256").read_text().splitlines()
@@ -10246,7 +10286,7 @@ class SandboxSourcesExistTests(WorkspaceCase):
         audit_external._mount_points(self.run_dir, audit_external.SOL_MOUNTS)
         steps = [
             ("pristine", audit_external.C3_WRITABLE),
-            ("pristine", audit_external.C4_WRITABLE),
+            ("pristine", audit_external.C3_EXPORT_WRITABLE),
             ("pristine", audit_external.C11_WRITABLE),
             ("sol", audit_external.PREP_WRITABLE),
             ("sol", audit_external.C5_WRITABLE),
@@ -13641,16 +13681,7 @@ class C19Tests(CmpCase):
                 ],
             ],
         )
-        head = [
-            "lake",
-            "-f",
-            "lakefile.toml",
-            "env",
-            "/lib64/ld-linux-x86-64.so.2",
-            "--library-path",
-            "/usr/lib/x86_64-linux-gnu",
-            C19_BIN,
-        ]
+        head = [C19_BIN]
         expected = []
         for name in "AB":
             theorem = f"Beal.{name}.thm"
@@ -13718,7 +13749,12 @@ class C19Tests(CmpCase):
             self.assertIn(
                 ("LEAN_ABORT_ON_PANIC", "1"), flag_values(options, "--setenv")
             )
-            self.assertNotIn("LEAN_PATH", options)
+            # the run's own tree, never the other's
+            settings = flag_values(options, "--setenv")
+            self.assertEqual(
+                [v for k, v in settings if k == "LEAN_PATH"],
+                [direct_env(tree)[0][1]],
+            )
 
     def test_the_checker_source_is_the_audit_tools_own(self) -> None:
         stale = self.run_dir / "c19"
@@ -13977,8 +14013,8 @@ class C19Tests(CmpCase):
 
 
 class C19LaunchTests(unittest.TestCase):
-    """The C19 launch form under a real `lake`, against a library the audited build
-    planted under a glibc name."""
+    """C19's command started directly, against a library the audited build planted
+    under a glibc name; `lake env`, which the checks no longer use, loads it."""
 
     work: Path
     bin_dir: Path
@@ -14060,26 +14096,18 @@ class C19LaunchTests(unittest.TestCase):
     def launch(self) -> list[str]:
         """C19's own argv, with the host path of the binary for the sandbox's."""
         command = audit_external.c19_command("faithful", "P", ())
-        self.assertEqual(command[0], "lake")
-        return [str(self.checker) if word == C19_BIN else word for word in command[1:]]
+        self.assertEqual(command[0], C19_BIN)
+        return [str(self.checker), *command[1:]]
 
-    def test_the_launch_form_does_not_load_the_planted_library(self) -> None:
-        done = self.lake(*self.launch())
+    def test_started_directly_the_planted_library_is_not_loaded(self) -> None:
+        done = self.run_in_work(self.launch())
         # no arguments after the module: the checker's own usage message
         self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
         self.assertIn("usage: ExportCheck", done.stderr)
 
-    def test_started_directly_the_planted_library_forges_the_line(self) -> None:
-        done = self.lake(
-            "-f", "lakefile.toml", "env", str(self.checker), "faithful", "P"
-        )
+    def test_under_lake_env_the_planted_library_forges_the_line(self) -> None:
+        done = self.lake("env", str(self.checker), "faithful", "P")
         self.assertEqual((done.returncode, done.stdout), (0, FORGED + "\n"))
-
-    def test_the_environment_reaches_the_process_lake_env_starts(self) -> None:
-        done = self.lake(
-            "-f", "lakefile.toml", "env", "/usr/bin/printenv", "LEAN_ABORT_ON_PANIC"
-        )
-        self.assertEqual((done.returncode, done.stdout), (0, "1\n"), done.stderr)
 
 
 FORGED = "export-check: faithful P: 1 constants, 0 unreached"
@@ -14881,6 +14909,600 @@ class TimeLimitTests(ConfigCase):
         ):
             with self.subTest(module=module, remaining=remaining):
                 self.assertEqual(self.module_timeout(module, remaining), want)
+
+
+# ---- direct starts: no `lake env` after audited code has run ----
+
+
+@contextlib.contextmanager
+def started_programs() -> Iterator[list[tuple[list[str], dict[str, str]]]]:
+    """(command, environment) of every sandboxed program that is started."""
+    started: list[tuple[list[str], dict[str, str]]] = []
+    real = audit_external.run_sandboxed
+
+    def record(cmd: list[str], **kw: Any) -> Any:
+        started.append((cmd, dict(kw["sandbox"].env)))
+        return real(cmd, **kw)
+
+    with mock.patch.object(audit_external, "run_sandboxed", side_effect=record):
+        yield started
+
+
+class LakeEnvCallerTests(unittest.TestCase):
+    """What the script still starts through `lake`, by the function that names it."""
+
+    def callers(self, word: str) -> set[str]:
+        """Functions holding an argv literal, of two words or more, that has `word`."""
+        source = (REPO_ROOT / "scripts" / "audit_external.py").read_text("utf-8")
+        found: set[str] = set()
+
+        def walk(node: ast.AST, function: str) -> None:
+            if isinstance(node, ast.FunctionDef):
+                function = node.name
+            if (
+                isinstance(node, ast.List | ast.Tuple)
+                and len(node.elts) > 1
+                and any(
+                    isinstance(e, ast.Constant) and e.value == word for e in node.elts
+                )
+            ):
+                found.add(function)
+            for child in ast.iter_child_nodes(node):
+                walk(child, function)
+
+        walk(ast.parse(source), "")
+        return found
+
+    def test_only_the_prep_step_uses_lake_env(self) -> None:
+        # before any audited code has run in `sol`
+        self.assertEqual(self.callers("env"), {"prep_sol"})
+
+    def test_the_builds_and_the_comparator_stay_on_lake(self) -> None:
+        self.assertEqual(
+            self.callers("build"), {"_c3_build", "_c5_rules", "_build_in_sandbox"}
+        )
+        # `lake comparator` loads no audited workspace
+        self.assertEqual(self.callers("comparator"), {"_comparator_cmd"})
+
+
+class LeanPathTests(WorkspaceCase):
+    def test_the_toolchain_is_first_then_the_last_package_and_the_root_last(
+        self,
+    ) -> None:
+        lib = ".lake/build/lib/lean"
+        self.assertEqual(
+            audit_external._lean_path("sol", ("a", "b"), "/tc"),
+            f"/tc/lib/lean:/w/sol/.lake/packages/b/{lib}:"
+            f"/w/sol/.lake/packages/a/{lib}:/w/sol/{lib}",
+        )
+
+    def test_without_the_manifests_packages_no_program_is_started(self) -> None:
+        ctx = self.ctx(lean_packages=None)
+        with self.assertRaisesRegex(audit_external.ToolError, "were not read"):
+            audit_external._direct_env(ctx, "sol", "/sysroot")
+
+    def test_setup_reads_the_packages_before_any_audited_byte_is_there(self) -> None:
+        self.assertLess(
+            audit_external._setup_steps().index(audit_external.update_pristine),
+            audit_external._setup_steps().index(audit_external.copy_challenges),
+        )
+        pristine = self.run_dir / "pristine"
+        pristine.mkdir()
+        packages = [
+            {"type": "git", "name": n, "url": f"https://x.test/{n}", "rev": "0" * 40}
+            for n in ("zeta", "alpha")
+        ]
+        (pristine / "lake-manifest.json").write_text(
+            json.dumps({"packages": packages}), encoding="utf-8"
+        )
+        ctx = self.ctx(lean_packages=None)
+        with mock.patch.object(audit_external, "_outside"):
+            audit_external.update_pristine(ctx)
+        self.assertEqual(ctx.lean_packages, ("zeta", "alpha"))
+
+
+class DirectStartExportTests(ExportCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.sanity = self.run_dir / "pristine" / "Sanity.lean"
+        self.sanity.write_text(SANITY, encoding="utf-8")
+        os.environ["FAKE_LEAN_OUT"] = GOOD_LEAN_OUT
+
+    def test_c4_refuses_a_file_the_audit_did_not_write(self) -> None:
+        ctx = self.ctx()
+        ctx.sanity_bytes = b"-- what the audit wrote\n"
+        with started_programs() as started:
+            result = audit_external.check_c4(ctx)
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("is not the file the audit wrote", result.reason)
+        self.assertEqual(started, [])
+
+    def test_c4_refuses_when_no_bytes_were_frozen(self) -> None:
+        ctx = self.ctx()
+        ctx.sanity_bytes = None
+        with started_programs() as started:
+            result = audit_external.check_c4(ctx)
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("is not the file the audit wrote", result.reason)
+        self.assertEqual(started, [])
+
+    def test_c3_and_c4_start_in_pristines_environment(self) -> None:
+        for check, programs in (
+            (audit_external.check_c3, 2),  # the two exporters
+            (audit_external.check_c4, 1),  # `lean` on Sanity.lean
+        ):
+            with self.subTest(check=check.__name__):
+                ctx = self.ctx()
+                ctx.sanity_bytes = SANITY.encode()
+                with started_programs() as started:
+                    result = check(ctx)
+                self.assertEqual(result.status, "pass", result.reason)
+                direct = [(c, e) for c, e in started if c[3:4] != ["build"]]
+                self.assertEqual(len(direct), programs)
+                for cmd, env in direct:
+                    given = {k: env[k] for k in ("LEAN_PATH", "LEAN_SYSROOT")}
+                    self.assertEqual(given, dict(direct_env("pristine")), cmd)
+
+    def test_c4_compiles_the_file_the_audit_wrote(self) -> None:
+        ctx = self.ctx()
+        ctx.sanity_bytes = SANITY.encode()
+        result = audit_external.check_c4(ctx)
+        self.assertEqual(result.status, "pass", result.reason)
+
+
+class DirectStartTests(CmpCase):
+    """Each program a check starts is named by an absolute path and told its sysroot,
+    so nothing in a tree decides what runs and no checker looks a `lean` up."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        gate = mock.patch.object(audit_external, "_manifest_gate")
+        gate.start()
+        self.addCleanup(gate.stop)
+
+    def assert_direct(
+        self, started: list[tuple[list[str], dict[str, str]]], tree: str
+    ) -> None:
+        self.assertTrue(started)
+        for cmd, env in started:
+            program = cmd[5] if cmd[0] == "/bin/sh" else cmd[0]
+            self.assertTrue(program.startswith(("/home/audit/", "/tools/")), cmd)
+            self.assertNotIn("env", cmd)
+            self.assertEqual(
+                {k: env[k] for k in ("LEAN_PATH", "LEAN_SYSROOT")},
+                dict(direct_env(tree)),
+            )
+            self.assertFalse({"PATH", "LD_LIBRARY_PATH"} & set(env))
+
+    def test_the_checks_of_the_solution_tree(self) -> None:
+        lean4lean = self.cache / "audit-tools" / "tc" / "lean4lean"
+        for check, extra in (
+            (audit_external.check_c7, {}),
+            (audit_external.check_c9, {}),
+            (audit_external.check_c10, {"tools": {"lean4lean": lean4lean}}),
+            (audit_external.check_c11, {}),
+        ):
+            with self.subTest(check=check.__name__), started_programs() as started:
+                check(self.ctx(**extra))
+                self.assert_direct(started, "sol")
+
+
+class RealToolchainCase(unittest.TestCase):
+    """The installed root toolchain, run directly on a scratch directory."""
+
+    probe: ClassVar[Any]
+    root_bin: ClassVar[Path | None]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.probe = _load_export_check_tests()
+        cls.root_bin = cls.probe._required_toolchain_bin(cls.probe.ROOT_TOOLCHAIN)
+
+    def setUp(self) -> None:
+        if self.root_bin is None:
+            if os.environ.get("CI"):
+                self.fail("the root toolchain is needed")
+            self.skipTest("the root toolchain is not installed")
+        self.bin_dir = self.root_bin
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+
+    def run_tool(
+        self, argv: list[str], cwd: Path, env: dict[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+
+
+class BareLeanTests(RealToolchainCase):
+    def test_with_a_sysroot_the_checker_looks_no_bare_lean_up(self) -> None:
+        (self.tmp / "M.lean").write_text("theorem t : True := trivial\n", "utf-8")
+        self.probe._run(
+            [str(self.bin_dir / "lean"), "-o", "M.olean", "M.lean"],
+            self.tmp,
+            self.probe._env(),
+        )
+        trip, mark = self.tmp / "trip", self.tmp / "looked-up"
+        trip.mkdir()
+        write_exec(trip / "lean", f"#!/bin/sh\n: > {mark}\nexit 1\n")
+        env = {"PATH": str(trip), "LEAN_PATH": str(self.tmp)}
+        checker = [str(self.bin_dir / "leanchecker"), "M"]
+        sysroot = {"LEAN_SYSROOT": str(self.bin_dir.parent)}
+        done = self.run_tool(checker, self.tmp, {**env, **sysroot})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(mark.exists())
+        # the control: without it the checker asks a `lean` on PATH
+        self.run_tool(checker, self.tmp, env)
+        self.assertTrue(mark.exists())
+
+
+class LeanPathAgainstLakeTests(RealToolchainCase):
+    """`_lean_path` is what `lake env` computes, for a project with two packages
+    that have no built library."""
+
+    def package(self, name: str, env: dict[str, str]) -> Path:
+        root = self.tmp / name
+        root.mkdir()
+        (root / "lakefile.toml").write_text(
+            f'name = "{name}"\n[[lean_lib]]\nname = "{name.upper()}"\n', "utf-8"
+        )
+        for args in (
+            ["init", "-q", "-b", "master"],
+            ["add", "lakefile.toml"],
+            ["-c", "user.name=t", "-c", "user.email=t@x.test", "commit", "-qm", "c"],
+        ):
+            self.probe._run(["git", *args], root, env)
+        return root
+
+    def test_the_order_is_lakes(self) -> None:
+        env = {**self.probe._env(), "GIT_CONFIG_GLOBAL": os.devnull}
+        requires = "".join(
+            f'[[require]]\nname = "{n}"\ngit = "{self.package(n, env)}"\n'
+            for n in ("alpha", "beta")
+        )
+        project = self.tmp / "p"
+        project.mkdir()
+        (project / "lakefile.toml").write_text(f'name = "p"\n{requires}', "utf-8")
+        lake = str(self.bin_dir / "lake")
+        env["PATH"] = f"{self.bin_dir}{os.pathsep}{env['PATH']}"
+        env.pop("LEAN_PATH", None)
+        self.probe._run([lake, "update"], project, env)
+        manifest = json.loads((project / "lake-manifest.json").read_text("utf-8"))
+        names = [p["name"] for p in manifest["packages"]]
+        self.assertCountEqual(names, ["alpha", "beta"])
+        done = self.run_tool([lake, "env", "printenv", "LEAN_PATH"], project, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        sysroot = str(self.bin_dir.parent)
+        ours = audit_external._lean_path("sol", names, sysroot)
+        first, *built = ours.replace("/w/sol", str(project)).split(":")
+        # the one difference: Lake has the toolchain's library last, the audit first
+        self.assertEqual(first, f"{sysroot}/lib/lean")
+        self.assertEqual(done.stdout.strip().split(":"), [*built, first])
+
+
+class RealDirectStartTests(C10Case):
+    """Both measured attacks through C10's and C7's own code: real bwrap, a planted
+    `librt.so.1` that prints a pass and a planted `bin/lean` that hides the axioms.
+    The C10 checker is a stand-in that needs librt, as lean4lean does, and runs the
+    toolchain's `leanchecker` on a false theorem: `lean` itself needs no librt."""
+
+    probe: ClassVar[Any]
+    root_bin: ClassVar[Path | None]
+    host_path: ClassVar[str]
+
+    PLANTED_LIBRARY = (
+        "#include <unistd.h>\n"
+        "__attribute__((constructor)) static void c(void) {\n"
+        '    const char s[] = "replaying Bad\\nchecked 1 declarations\\n";\n'
+        "    write(1, s, sizeof s - 1);\n"
+        "    _exit(0);\n"
+        "}\n"
+    )
+    STAND_IN = (
+        "#include <unistd.h>\n"
+        "int main(int argc, char **argv) {\n"
+        "    execv(CHECKER, argv);\n"
+        "    return 3;\n"
+        "}\n"
+    )
+    PLANTED_LEAN = "#!/bin/sh\necho \"'Bad.yes' does not depend on any axioms\"\n"
+    BAD = (
+        "import Lean\n"
+        "open Lean\n"
+        "axiom Bad.cheat : False\n"
+        "theorem Bad.yes : False := Bad.cheat\n"
+        "set_option debug.skipKernelTC true in\n"
+        "run_elab addDecl (.thmDecl { name := `Bad.no, levelParams := [], "
+        "type := .const ``False [], value := .const ``trivial [] })\n"
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        # here, not in the test: `setUp` points HOME and PATH at fixtures
+        cls.host_path = os.environ["PATH"]
+        cls.probe = _load_export_check_tests()
+        cls.root_bin = cls.probe._required_toolchain_bin(cls.probe.ROOT_TOOLCHAIN)
+
+    def cc(self, source: str, out: Path, *flags: str) -> None:
+        compiler = shutil.which("cc", path=self.host_path)
+        assert compiler is not None
+        path = self.tmp / f"{out.name}.c"
+        path.write_text(source, encoding="utf-8")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [compiler, "-o", str(out), str(path), *flags],
+            check=True,
+            env={**os.environ, "PATH": self.host_path},
+        )
+
+    def attacked_sol(self, bin_dir: Path) -> None:
+        """A built `sol/` with a false theorem, the stand-in and both planted files."""
+        sol = self.run_dir / "sol"
+        shutil.rmtree(sol)
+        sol.mkdir()
+        for name, text in (
+            (
+                "lakefile.toml",
+                'name = "p"\ndefaultTargets = ["Bad"]\n[[lean_lib]]\nname = "Bad"\n',
+            ),
+            ("lean-toolchain", f"{self.probe.ROOT_TOOLCHAIN}\n"),
+            ("Bad.lean", self.BAD),
+        ):
+            (sol / name).write_text(text, encoding="utf-8")
+        self.probe._run([str(bin_dir / "lake"), "build"], sol, self.probe._env())
+        for tree in ("pristine", "sol"):
+            (self.run_dir / tree / ".lake" / "packages").mkdir(
+                parents=True, exist_ok=True
+            )
+        toolchain = audit_external.audit_toolchain.elan_name(self.probe.ROOT_TOOLCHAIN)
+        checker = audit_external.ELAN_TOOLCHAINS / toolchain / "bin" / "leanchecker"
+        self.binary.unlink(missing_ok=True)
+        self.cc(
+            self.STAND_IN,
+            self.binary,
+            f'-DCHECKER="{checker}"',
+            "-Wl,--no-as-needed",
+            "-l:librt.so.1",
+        )
+        build = sol / ".lake" / "build"
+        self.cc(self.PLANTED_LIBRARY, build / "lib" / "librt.so.1", "-shared", "-fPIC")
+        (build / "bin").mkdir(exist_ok=True)
+        write_exec(build / "bin" / "lean", self.PLANTED_LEAN)
+
+    def under_lake_env(self, ctx: Any, *program: str) -> Any:
+        """The control: the same sandbox, through `lake env` as the checks did."""
+        return audit_external.run_sandboxed(
+            ["lake", "-f", "lakefile.toml", "env", *program],
+            cwd_inside="/w/sol",
+            sandbox=audit_external._tree_sandbox(ctx, "sol", ()),
+            timeout=120,
+            label="control",
+        )
+
+    def test_planted_files_decide_nothing(self) -> None:
+        bin_dir = self.root_bin
+        if (
+            bin_dir is None
+            or shutil.which("bwrap") is None
+            or shutil.which("cc", path=self.host_path) is None
+        ):
+            if os.environ.get("CI"):
+                self.fail("the root toolchain, bwrap and cc are needed")
+            self.skipTest("the root toolchain, bwrap or cc is not installed")
+        assert bin_dir is not None
+        guard_hang(self, 300)
+        self.attacked_sol(bin_dir)
+        self.closure = {"Bad": audit_external.Header((), True)}
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            toolchain=self.probe.ROOT_TOOLCHAIN,
+            comparators=(
+                audit_external.Comparator(
+                    name="A",
+                    config="a.json",
+                    challenge="a.lean",
+                    solution_module="Bad",
+                    theorem_names=("Bad.yes",),
+                ),
+            ),
+            expected_dupskips=(),
+            expected_dupproofs=(),
+            expected_empty_modules=(),
+        )
+        extra = {"elan_dir": bin_dir.parents[2], "jobs": 1, "lean_packages": ()}
+        with (
+            mock.patch.object(audit_external, "_manifest_gate"),
+            # the real bwrap and nice, not the fixture's
+            mock.patch.dict(os.environ, {"PATH": self.host_path}),
+        ):
+            replay = self.run_c10(**extra)
+            axioms = audit_external.check_c7(self.ctx(**extra))
+            ctx = self.ctx(**extra)
+            forged = self.under_lake_env(
+                ctx, str(audit_external._tool_inside(ctx, "lean4lean")), "-v", "Bad"
+            )
+            hidden = self.under_lake_env(ctx, "lean", "AuditAxioms.lean")
+        # the controls: through `lake env` both planted files still decide
+        self.assertEqual(
+            (forged.rc, forged.out),
+            (0, "replaying Bad\nchecked 1 declarations\n"),
+            forged.err,
+        )
+        self.assertIn("does not depend on any axioms", hidden.out, hidden.err)
+        log = (self.run_dir / replay.log).read_text()
+        self.assertEqual(replay.status, "fail", log)
+        self.assertIn("Bad", replay.reason)
+        self.assertEqual(axioms.status, "fail", axioms.reason)
+        self.assertIn("Bad.yes depends on Bad.cheat", axioms.reason)
+
+
+# ---- what a build may leave on LEAN_PATH ----
+
+
+class PlantedInitTests(RealToolchainCase):
+    """A tree's `Init.olean` with a `False` that has a constructor, under the
+    environment of a direct start: the toolchain's `Init` is found first."""
+
+    def test_a_planted_init_is_not_the_init_lean_loads(self) -> None:
+        library = self.tmp / ".lake" / "build" / "lib" / "lean"
+        library.mkdir(parents=True)
+        (self.tmp / "Init.lean").write_text(
+            "prelude\ninductive False : Prop where\n  | intro\n", encoding="utf-8"
+        )
+        lean = str(self.bin_dir / "lean")
+        self.probe._run(
+            [lean, "-o", str(library / "Init.olean"), "Init.lean"],
+            self.tmp,
+            self.probe._env(),
+        )
+        (self.tmp / "Sanity.lean").write_text(
+            "theorem Demo.no : False := False.intro\n#print axioms Demo.no\n",
+            encoding="utf-8",
+        )
+        ctx = types.SimpleNamespace(lean_packages=())
+        env = audit_external._direct_env(ctx, "pristine", str(self.bin_dir.parent))
+        given = {k: v.replace("/w/pristine", str(self.tmp)) for k, v in env}
+        done = self.run_tool([lean, "Sanity.lean"], self.tmp, given)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertNotIn("does not depend on any axioms", done.stdout)
+        # the control: with the tree's library first the planted `False` is proved
+        given["LEAN_PATH"] = str(library)
+        done = self.run_tool([lean, "Sanity.lean"], self.tmp, given)
+        self.assertIn("does not depend on any axioms", done.stdout, done.stderr)
+
+
+# a module `Beal.C` written as one file, `«Beal.C»` to Lean, and its companions
+DOTTED_FILES = (
+    "lib/lean/Beal.C.olean",
+    "lib/lean/Beal.C.olean.server",
+    "lib/lean/Beal.C.olean.private",
+    "lib/lean/Beal.C.olean.hash",
+    "lib/lean/Beal.C.ilean",
+    "lib/lean/Beal.C.ir",
+    "lib/lean/Beal.C.ir.sig.hash",
+    "lib/lean/Beal.C.trace",
+    "lib/lean/Beal.x/C.ilean",
+    "ir/Beal.C.c",
+    "ir/Beal.C.setup.json",
+)
+
+
+def planting(rel: str, build: str = BUILD) -> str:
+    folder = rel.rpartition("/")[0]
+    return f"mkdir -p {build}/{folder}; printf x > {build}/{rel}\n"
+
+
+class BuildPathTests(SolCase):
+    """C5 and C13 compare the files of a build by path: Lean reads `A.B.olean` as
+    `«A.B»`, a module nothing replays, not as `A.B`."""
+
+    def c5(self, extra: str) -> Any:
+        os.environ["FAKE_BUILD_SCRIPT"] = build_script(extra=extra)
+        return audit_external.check_c5(self.ctx())
+
+    def test_c5_refuses_a_file_whose_name_holds_a_dot(self) -> None:
+        for rel in DOTTED_FILES:
+            with self.subTest(rel=rel):
+                shutil.rmtree(self.run_dir / "sol" / ".lake" / "build")
+                (self.run_dir / "sol" / ".lake" / "build").mkdir()
+                result = self.c5(planting(rel))
+                self.assertEqual(result.status, "fail", result.detail)
+                self.assertIn(f"build file {rel} has a dot", result.reason)
+
+    def test_c5_accepts_every_suffix_lake_writes(self) -> None:
+        suffixes = ("olean", "olean.server", "olean.private", "ir", "ir.sig")
+        names = [f"lib/lean/Beal/C.{s}{h}" for s in suffixes for h in ("", ".hash")]
+        names += ["lib/lean/Beal/C.ilean.hash", "lib/lean/Beal/C.trace"]
+        names += ["ir/Beal/C.c.hash", "ir/Beal/C.setup.json"]
+        extra = "".join(f"test -e {BUILD}/{n} || {planting(n)}" for n in names)
+        result = self.c5(extra)
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+
+    def test_c13_refuses_a_manifest_that_lists_one(self) -> None:
+        for rel in ("lib/lean/Beal.C.olean", "lib/lean/Beal.C.olean.server"):
+            with self.subTest(rel=rel):
+                self.assertEqual(self.c5("").status, "pass")
+                build = self.run_dir / "sol" / ".lake" / "build"
+                (build / rel).write_bytes(b"x")
+                manifest = audit_external._manifest_text(
+                    audit_external._hash_build(build)
+                )
+                (self.run_dir / "manifest.txt").write_text(manifest, encoding="ascii")
+                with self.assertRaisesRegex(
+                    audit_external.SetupError, f"build file {rel} has a dot"
+                ):
+                    audit_external._c13_manifest(self.ctx())
+                (build / rel).unlink()
+
+
+class PristineBuildTests(ExportCase):
+    """After C3, `pristine`'s library holds the challenge modules the audit had built
+    and no other: C4 and the exporter load from it."""
+
+    MODULES = "lib/lean/ComparatorChallenges"
+
+    def plant(self, script: str) -> None:
+        os.environ["FAKE_PRISTINE_SCRIPT"] = script
+        self.addCleanup(os.environ.pop, "FAKE_PRISTINE_SCRIPT", None)
+
+    def c3_fails(self, pattern: str) -> None:
+        with started_programs() as started:
+            result = audit_external.check_c3(self.ctx())
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertIn(pattern, result.reason)
+        # the build only: no exporter was started
+        self.assertEqual([cmd[3] for cmd, _ in started], ["build"])
+
+    def test_the_challenge_modules_alone_pass(self) -> None:
+        result = audit_external.check_c3(self.ctx())
+        self.assertEqual((result.status, result.reason), ("pass", ""))
+
+    def test_c3_refuses_a_planted_module(self) -> None:
+        self.plant(planting("lib/lean/Init.olean"))
+        self.c3_fails("differ from the challenge modules: Init")
+
+    def test_c3_refuses_a_missing_module(self) -> None:
+        self.plant(f"rm {BUILD}/{self.MODULES}/B.olean\n")
+        self.c3_fails("differ from the challenge modules: ComparatorChallenges.B")
+
+    def test_c3_refuses_a_dotted_file(self) -> None:
+        rel = "lib/lean/ComparatorChallenges.A.olean.server"
+        self.plant(planting(rel))
+        self.c3_fails(f"build file {rel} has a dot")
+
+    def test_c3_refuses_a_link(self) -> None:
+        self.plant(f"ln -s /etc/hostname {BUILD}/lib/lean/Init.olean\n")
+        self.c3_fails("is a symlink")
+
+    def test_c4_starts_no_lean_beside_a_planted_module(self) -> None:
+        sanity = self.run_dir / "pristine" / "Sanity.lean"
+        sanity.write_text(SANITY, encoding="utf-8")
+        os.environ["FAKE_LEAN_OUT"] = GOOD_LEAN_OUT
+        for rel, said in (
+            ("lib/lean/Init.olean", "differ from the challenge modules: Init"),
+            ("lib/lean/Init.olean.x.ilean", "has a dot"),
+        ):
+            with self.subTest(rel=rel):
+                path = self.run_dir / "pristine" / ".lake" / "build" / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"planted")
+                ctx = self.ctx()
+                ctx.sanity_bytes = SANITY.encode()
+                with started_programs() as started:
+                    result = audit_external.check_c4(ctx)
+                self.assertEqual(result.status, "fail", result.reason)
+                self.assertIn(said, result.reason)
+                self.assertEqual(started, [])
+                path.unlink()
 
 
 if __name__ == "__main__":

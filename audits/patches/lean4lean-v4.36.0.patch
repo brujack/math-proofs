@@ -1,5 +1,5 @@
 diff --git a/Lean4Lean/Replay.lean b/Lean4Lean/Replay.lean
-index b54da43..0b4f3cd 100644
+index b54da43..ace7b3b 100644
 --- a/Lean4Lean/Replay.lean
 +++ b/Lean4Lean/Replay.lean
 @@ -156,6 +156,15 @@ deriving instance BEq for RecursorRule
@@ -63,7 +63,7 @@ index b54da43..0b4f3cd 100644
        let addDeclAt (d : Declaration) :=
          try addDecl d catch e => throw <| IO.userError s!"at {name}: {e.toString}"
        match ci with
-@@ -280,6 +327,12 @@ def replay (ctx : Context) (env : Environment) (decl : Option Name := none) :
+@@ -280,12 +327,48 @@ def replay (ctx : Context) (env : Environment) (decl : Option Name := none) :
        if (← read).checkQuot then checkQuotInit
    return (s.numAdded, s.env)
  
@@ -73,20 +73,101 @@ index b54da43..0b4f3cd 100644
 +    c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F) || c.toNat == 0x2028 ||
 +      c.toNat == 0x2029
 +
++deriving instance BEq for InductiveVal
++
++/-- Whether `checked`, from the environment after the replay, is what the file stores as
++`stored`. A second proof is checked apart and the first one kept, so proofs may differ.
++No module adds an axiom or the quotient, so neither has an arm. -/
++def isStored (stored checked : ConstantInfo) : Bool :=
++  match stored, checked with
++  | .thmInfo a, .thmInfo b => a.toConstantVal == b.toConstantVal
++  | .opaqueInfo a, .opaqueInfo b =>
++    a.toConstantVal == b.toConstantVal && a.value == b.value && a.isUnsafe == b.isUnsafe
++  | .inductInfo a, .inductInfo b => a == b
++  | .ctorInfo a, .ctorInfo b => a == b
++  | .recInfo a, .recInfo b => a == b
++  | a, b => sameDefnOrThm a b
++
++/-- Whether every part of an import's name is a plain string. Lean puts each part into the
++file path as it is, so one with a slash reads a file outside the library, and one with a
++dot a file that looks like another module's. -/
++def plainImport : Name → Bool
++  | .anonymous => true
++  | .str p s => plainImport p && !s.isEmpty && s.all fun c => c != '/' && c != '\\' && c != '.'
++  | .num .. => false
++
  open private ImportedModule.mk from Lean.Environment in
  unsafe def replayFromImports (module : Name) (verbose := false) (compare := false)
      (fuel : Lean4Lean.FuelConfig := {}) : IO Nat := do
-@@ -301,6 +354,10 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+   let mFile ← findOLean module
+   unless (← mFile.pathExists) do
+     throw <| IO.userError s!"object file '{mFile}' of module {module} does not exist"
++  -- An import reads a file outside the module system alone, and one of the module system
++  -- in its three parts, while the constants checked below come from the last part found.
++  -- So any other number of parts is refused, before the parts are loaded together.
++  let whole := if (← readModuleData mFile).1.isModule then 3 else 1
++  let beside ← #[OLeanLevel.server, .private].filterM (·.adjustFileName mFile |>.pathExists)
++  unless beside.size + 1 == whole do
++    throw <| IO.userError s!"{beside.size + 1} compiled parts, expected {whole}"
+   let mut fnames := #[mFile]
+   let sFile := OLeanLevel.server.adjustFileName mFile
+   if (← sFile.pathExists) then
+@@ -294,15 +377,54 @@ unsafe def replayFromImports (module : Name) (verbose := false) (compare := fals
+     if (← pFile.pathExists) then
+       fnames := fnames.push pFile
+   let parts ← readModuleDataParts fnames
++  unless parts.all (·.1.imports.all (plainImport ·.module)) do
++    throw <| IO.userError "an import name is not plain"
+   let some (mod, _) := parts[parts.size - 1]? | unreachable! -- load private module data
++  -- A literal reaches `Nat` and `String` without naming them, and the quotient is built in.
++  -- With `Init` they are the toolchain's, and a module that declares one again fails.
++  unless mod.imports.any (·.module == `Init) do
++    throw <| IO.userError "the module does not import Init"
+   let (_, s) ← (importModulesCore mod.imports).run
+   let env ← match Kernel.Environment.finalizeImport s mod.imports module 0 with
+     | .ok env => pure env
      | .error e => throw <| .userError <| ← (e.toMessageData {}).toString
-   let mut newConstants := {}
+-  let mut newConstants := {}
++  -- An import files each constant under the name beside it, and keeps one of two with the
++  -- same name; the replay below might take the other, or look one up by its own name.
++  unless mod.constNames.size == mod.constants.size do
++    throw <| IO.userError
++      s!"{mod.constNames.size} names for {mod.constants.size} constants"
++  let mut newConstants : Std.HashMap Name ConstantInfo := {}
    for name in mod.constNames, ci in mod.constants do
 +    -- `-v` and the duplicate lines print names, so a line break in one forges further
 +    -- lines. A `»` in a component stops the printer escaping it. Print no name here.
 +    if breaksALine name || breaksALine ci.name then
 +      throw <| IO.userError "a declaration name holds a control character"
++    unless name == ci.name do
++      throw <| IO.userError "a constant is stored under another name"
++    if newConstants.contains name then
++      throw <| IO.userError s!"{name}: stored twice"
++    -- An import drops an axiom for a theorem of the same name and statement, so two modules
++    -- could prove each other's axioms in a circle, and no axiom would be left to report.
++    if let .axiomInfo { isUnsafe := false, .. } := ci then
++      throw <| IO.userError s!"{name}: an axiom"
      newConstants := newConstants.insert name ci
    let (n, env') ← replay { newConstants, verbose, compare, fuel } env
++  -- The replay builds inductive types and the quotient from parts of what is stored, and
++  -- importers read the stored form, so each stored constant must be the checked one. The
++  -- replay leaves out what is marked unsafe or partial, and no safe declaration can use
++  -- that. The mark is itself stored, so it exempts no name that the environment holds.
++  for ci in mod.constants do
++    let same := match env'.find? ci.name with
++      | some checked => isStored ci checked
++      | none => ci.isUnsafe || ci.isPartial
++    unless same do
++      throw <| IO.userError s!"{ci.name}: the stored constant is not the checked one"
++  -- The other way round: a recursor that the replay made and the file leaves out is a free
++  -- name for importers, and a second module could declare it with other rules.
++  let left : Array Name := env'.constants.foldStage2 (s := #[]) fun left name _ =>
++    if newConstants.contains name then left else left.push name
++  if let some name := left[0]? then
++    throw <| IO.userError s!"{name}: made by the replay and not stored"
    (Environment.ofKernelEnv env').freeRegions
+   -- Project out the regions *before* freeing them: `CompactedRegion` is a `USize`, so the
+   -- projected array holds no pointers into the regions, and `parts` -- whose `ModuleData`s
 diff --git a/Main.lean b/Main.lean
 index 417e97b..cc0a9e1 100644
 --- a/Main.lean

@@ -89,3 +89,29 @@ Measured on a copy of the Euclid run (2026-12-23): both exports were altered ali
 The checker is an attested input, and C19 compiles exactly the attested bytes, outside both audited trees. It starts through the system loader, because `lake env` puts the audited tree's library directory on `LD_LIBRARY_PATH`, where a planted library could otherwise print the result line. A refusal is `fail`; anything that is not a judgment is `error`.
 
 Still shared with other checks: Lean's `.olean` loader, compiler and runtime. A reader written outside Lean would remove the loader (Backlog). C19 does not compare binder names or binder kinds, which the exporter cannot carry reliably. Spec: `docs/superpowers/specs/2026-12-23-export-faithfulness-design.md`.
+
+## Amendment 2026-12-26: checkers start directly, without `lake env`
+
+Plan `docs/superpowers/plans/2026-12-26-audit-library-path.md`.
+
+`lake env` gives more than `LEAN_PATH`. It puts the audited tree's `.lake/build/bin` first on `PATH` and its `.lake/build/lib` first on `LD_LIBRARY_PATH`, and it reads the Lake configuration cached in the tree. All three are places the audited build may have written. Measured on 2026-12-26: a planted `librt.so.1` made `lake env lean4lean` print a pass for a false theorem, and a planted `bin/lean` was what `lake env lean` ran.
+
+Since this change every checker, exporter and Lean run that follows audited code is started by absolute path, with `LEAN_PATH` and `LEAN_SYSROOT` that the audit computes; only the compilation of C19's checker, which imports nothing but the toolchain, gets neither. `LEAN_PATH` is the toolchain's `lib/lean`, then the packages of the Lake manifest in Lake's order (read at setup, before any audited code runs), then the tree. The toolchain comes first so that a tree's `Init.olean` cannot replace the toolchain's. The files of a build are compared with the expected modules by path, in `sol` and, after C3, in `pristine`, because Lean reads a file `A.B.olean` as a module other than `A.B`. `lake env` remains only in the prep step, before audited code runs; the builds and `lake comparator` (C12, C17), which loads no audited workspace, stay on `lake`.
+
+This replaces two statements of the amendments above:
+
+- source-built kernels (2026-12-19): the library traces no longer run under the environment the source `lake env` sets. Each starts the loader in the environment of the program it stands for. C15 to C17 put no tmpfs over `.lake/config`, since nothing there reads it, and they still bind no elan directory. The audited toolchain's role covers `leanchecker` and the exporter only.
+- C19 (2026-12-23): the checker no longer starts through the system loader. It starts directly, as the other checks do, with no `LD_LIBRARY_PATH`.
+
+### What a C10 pass says about a module
+
+An importing module reads the compiled file, not the replay of it, so C10's patched lean4lean now requires the two to agree. For a module-system file it reads the last of the three parts, the private one, which is also the part every check imports; it does not compare the public part with it (Backlog). It refuses a module when:
+
+- its compiled parts are not one plain file, or the three parts of a module-system file;
+- a part of an import's name holds a slash, a backslash or a dot, or is empty or a number, because Lean puts each part into a file path as it is;
+- it does not import `Init`. A literal reaches `Nat` or `String` without naming it, so a module that brought its own could prove `False` from a number;
+- a name is stored twice, or a constant is stored under another name;
+- a stored constant differs from the one the replay holds, whatever safety the file marks it with, or the replay made a constant that the file leaves out;
+- it states an axiom that is not marked unsafe. An import drops an axiom for a theorem of the same name and statement, so two modules could prove each other's axioms and leave none to report. The rule is strict on purpose: C10 also fails a library that states an axiom its headline theorem never uses, and such a `fail` says nothing against that theorem.
+
+Two differences are allowed. The second proof of a theorem that the imports already hold is checked apart and must be on the reviewed list. A constant that the file marks unsafe or partial, and that the replay therefore leaves out, stays unchecked: the kernel lets no safe declaration use it. Each rule closes a crafted file that C10 passed on 2026-12-26 while it held, or let an importer prove, `False`, or a variant of one. C9 and the paranoid kernel refused every one of them. No module of the Fibonacci, Euclid, Beal and BSD builds breaks the rules on names, parts, imports, `Init` and axioms (15,623 modules, 502,100 constants), and a replay of all 925 Beal modules and 1,500 random BSD modules refused none.

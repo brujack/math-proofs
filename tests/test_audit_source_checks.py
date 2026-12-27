@@ -45,9 +45,13 @@ GLIBC_LINES = (
     "\tlibm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007f02)\n"
     "\t/lib64/ld-linux-x86-64.so.2 (0x00007f03)\n"
 )
+# what C15 and C16 start from the audited toolchain's tree
+AUDITED = {
+    V434: ("bin/leanchecker", "lean4export/lean4export"),
+    V436: ("bin/leanchecker", "bin/leanexport"),
+}
 MANIFEST_SHA = "a" * 64
 LOADER = "/lib64/ld-linux-x86-64.so.2"
-TMPFS = ("/w/pristine/.lake/config", "/w/sol/.lake/config")
 
 
 def flag_values(argv: list[str], flag: str, width: int = 2) -> list[tuple[str, ...]]:
@@ -83,17 +87,6 @@ class SandboxBindTests(unittest.TestCase):
             ("/elan-host", "/home/audit/.elan"), flag_values(argv, "--ro-bind")
         )
         self.assertIn(("/home/audit",), flag_values(argv, "--dir", 1))
-
-    def test_tmpfs_trees_follow_the_binds_with_a_bounded_size(self) -> None:
-        sb = self.sandbox(
-            writable=("a/b",), overlay_tree="a", tmpfs_trees=("sol/.lake/config",)
-        )
-        argv = audit_external.bwrap_argv(sb)
-        at = argv.index("/w/sol/.lake/config")
-        self.assertEqual(argv[at - 1], "--tmpfs")
-        self.assertEqual(argv[at - 3 : at - 1], ["--size", str(64 * 2**20)])
-        self.assertGreater(at, argv.index("--tmp-overlay"))
-        self.assertGreater(at, max(i for i, a in enumerate(argv) if a == "--bind"))
 
     def test_default_has_no_tmpfs_under_w(self) -> None:
         argv = audit_external.bwrap_argv(self.sandbox())
@@ -155,6 +148,7 @@ class AttestCase(unittest.TestCase):
             repo_root=self.repo,
             elan_dir=self.tmp / "no-elan",
             scope=False,
+            lean_packages=test_audit_external.PACKAGES,
         )
 
     def tree(self, tc: str) -> Path:
@@ -253,18 +247,16 @@ class AttestCase(unittest.TestCase):
 
 
 class AttestSourcesTests(AttestCase):
-    def test_pass_runs_ldd_under_lake_env_in_each_working_directory(self) -> None:
+    def test_pass_runs_ldd_directly_in_each_working_directory(self) -> None:
         self.assertIsNone(audit_external.attest_sources(self.ctx))
         n434, n436 = self.name(V434), self.name(V436)
         expected: list[tuple[list[str], str]] = []
         for cwd in ("/w/pristine", "/w/sol"):
-            for rel in BINARIES[V434]:
-                lake = f"/src-tc/{n434}/bin/lake"
-                cmd = [lake, "-f", "lakefile.toml", "env", LOADER, "--list"]
-                expected.append(([*cmd, f"/src-tc/{n434}/{rel}"], cwd))
+            for rel in AUDITED[V434]:
+                cmd = [LOADER, "--list", f"/src-tc/{n434}/{rel}"]
+                expected.append((cmd, cwd))
         for rel in BINARIES[V436]:
-            lake = f"/src-tc/{n436}/bin/lake"
-            cmd = [lake, "env", LOADER, "--list", f"/src-tc/{n436}/{rel}"]
+            cmd = [LOADER, "--list", f"/src-tc/{n436}/{rel}"]
             expected.append((cmd, "/w/cmp-source"))
         got = [(c[0], c[2]) for c in self.ldd_calls]
         self.assertEqual(sorted(got), sorted(expected))
@@ -293,12 +285,16 @@ class AttestSourcesTests(AttestCase):
             self.assertFalse([d for d in dests if ".elan" in d])
             self.assertEqual(flag_values(argv, "--dir", 1), [])
             self.assertFalse([d for d in dests if d.endswith(".lake/config")])
-            # the tmpfs mounts come after every bind and overlay, so they win
-            if sandbox.writable or sandbox.overlay_tree:
-                binds = ("--bind", "--tmp-overlay")
-                last_bind = max(i for i, a in enumerate(argv) if a in binds)
-                tmpfs_at = argv.index("/w/sol/.lake/config")
-                self.assertGreater(tmpfs_at, last_bind)
+            # the environment of the program the trace stands for: the comparator
+            # loads no audited workspace
+            tree = cwd.removeprefix("/w/")
+            root = f"/src-tc/{self.name(V434)}"
+            expected = (
+                ()
+                if tree == "cmp-source"
+                else test_audit_external.direct_env(tree, root)
+            )
+            self.assertEqual(sandbox.env, expected)
             shapes.setdefault(cwd, set()).add(
                 (
                     sandbox.writable,
@@ -306,11 +302,7 @@ class AttestSourcesTests(AttestCase):
                     sandbox.tunables,
                     tuple(flag_values(argv, "--bind")),
                     tuple(flag_values(argv, "--tmp-overlay", 1)),
-                    tuple(
-                        t[0]
-                        for t in flag_values(argv, "--tmpfs", 1)
-                        if t[0] != "/tmp" and t[0] not in ("/run", "/var")
-                    ),
+                    tuple(t for t in flag_values(argv, "--tmpfs", 1) if "/w/" in t[0]),
                 )
             )
         run = str(self.tmp / "run")
@@ -328,7 +320,7 @@ class AttestSourcesTests(AttestCase):
                         ),
                     ),
                     (("/w/pristine/.lake/packages",),),
-                    TMPFS,
+                    (),
                 )
             },
         )
@@ -346,11 +338,11 @@ class AttestSourcesTests(AttestCase):
                         ),
                     ),
                     (("/w/sol/.lake/packages",),),
-                    TMPFS,
+                    (),
                 )
             },
         )
-        self.assertEqual(shapes["/w/cmp-source"], {((), None, False, (), (), TMPFS)})
+        self.assertEqual(shapes["/w/cmp-source"], {((), None, False, (), (), ())})
 
     def test_source_sandbox_before_attestation_is_refused(self) -> None:
         with self.assertRaises(audit_external.SetupError):
@@ -440,7 +432,7 @@ class AttestSourcesTests(AttestCase):
         (self.tree(V436) / "prefix/bin/extra").write_bytes(b"x")
         self.assertIsNotNone(audit_external.attest_sources(self.ctx))
         self.assertEqual(self.ctx.source_manifests, {})
-        self.ldd[f"/src-tc/{self.name(V434)}/bin/lake"] = ""
+        self.ldd[f"/src-tc/{self.name(V434)}/bin/leanchecker"] = ""
         self.ctx = self.make_ctx()
         (self.tree(V436) / "prefix/bin/extra").unlink()
         self.assertIsNotNone(audit_external.attest_sources(self.ctx))
@@ -449,13 +441,13 @@ class AttestSourcesTests(AttestCase):
     def test_result_is_cached_and_ldd_runs_once(self) -> None:
         audit_external.attest_sources(self.ctx)
         count = len(self.ldd_calls)
-        self.assertEqual(count, 14)
+        self.assertEqual(count, 10)
         self.assertIsNone(audit_external.attest_sources(self.ctx))
         self.assertEqual(len(self.ldd_calls), count)
         self.assertIsNone(self.ctx.source_attestation)
 
     def test_a_failure_is_cached_too(self) -> None:
-        (self.tree(V434) / "prefix/bin/lake").write_bytes(b"x")
+        (self.tree(V434) / "prefix/bin/leanchecker").write_bytes(b"x")
         first = audit_external.attest_sources(self.ctx)
         self.assertEqual(audit_external.attest_sources(self.ctx), first)
         self.assertEqual(self.ctx.source_attestation, first)
@@ -536,7 +528,7 @@ class AttestSourcesTests(AttestCase):
         )
 
     def test_a_path_that_climbs_out_of_the_tree_is_outside(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         sneaky = f"/src-tc/{self.name(V434)}/../elsewhere/libx.so"
         self.ldd[binary] = f"\tlibx.so => {sneaky} (0x1)\n" + GLIBC_LINES
         reason = audit_external.attest_sources(self.ctx)
@@ -544,7 +536,7 @@ class AttestSourcesTests(AttestCase):
         self.assertEqual(reason, self.outside(V434, binary, sneaky))
 
     def test_a_not_found_library_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lean"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.ldd[binary] = "\tlibgone.so.1 => not found\n" + GLIBC_LINES
         reason = audit_external.attest_sources(self.ctx)
         assert reason is not None
@@ -555,7 +547,7 @@ class AttestSourcesTests(AttestCase):
         self.assertTrue(reason.endswith(f"; {self.remedy(V434)}"))
 
     def test_glibc_libraries_resolving_in_the_workspace_are_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lean"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         planted = "/w/sol/.lake/build/lib/libc.so.6"
         self.ldd[binary] = f"\tlibc.so.6 => {planted} (0x1)\n" + GLIBC_LINES
         self.assertEqual(
@@ -564,7 +556,7 @@ class AttestSourcesTests(AttestCase):
         )
 
     def test_glibc_libraries_from_the_host_directories_pass(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.ldd[binary] = (
             f"\tlibleanshared.so => /src-tc/{self.name(V434)}/lib/libleanshared.so (0x1)\n"
             "\tlibdl.so.2 => /usr/lib/x86_64-linux-gnu/libdl.so.2 (0x2)\n"
@@ -574,7 +566,7 @@ class AttestSourcesTests(AttestCase):
         self.assertIsNone(audit_external.attest_sources(self.ctx))
 
     def test_a_sibling_prefix_is_outside_the_tree(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         evil = f"/src-tc/{self.name(V434)}-evil/lib/libx.so"
         self.ldd[binary] = f"\tlibx.so => {evil} (0x1)\n" + GLIBC_LINES
         self.assertEqual(
@@ -590,27 +582,27 @@ class AttestSourcesTests(AttestCase):
         self.assertTrue(reason.startswith("source toolchain "), rc_text)
 
     def test_empty_output_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.refused(binary, "", "empty")
 
     def test_output_without_the_interpreter_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         out = f"\tlibleanshared.so => /src-tc/{self.name(V434)}/lib/libleanshared.so (0x1)\n"
         self.refused(binary, out, "no interpreter")
 
     def test_a_line_with_no_path_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.refused(binary, "\tlibx.so =>\n" + GLIBC_LINES, "no path")
 
     def test_a_line_starting_with_the_arrow_is_refused_not_raised(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.refused(binary, "\t=> /lib64/libx.so (0x1)\n" + GLIBC_LINES, "arrow")
         reason = audit_external.attest_sources(self.ctx)
         assert reason is not None
         self.assertIn("unparsed ldd line", reason)
 
     def test_a_glibc_soname_must_resolve_to_a_glibc_file(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         other = "/usr/lib/x86_64-linux-gnu/libstdc++.so.6"
         self.ldd[binary] = f"\tlibc.so.6 => {other} (0x1)\n" + GLIBC_LINES
         self.assertEqual(
@@ -619,7 +611,7 @@ class AttestSourcesTests(AttestCase):
         )
 
     def test_a_foreign_library_resolving_to_a_glibc_file_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         path = "/lib/x86_64-linux-gnu/libc.so.6"
         self.ldd[binary] = f"\tlibgmp.so.10 => {path} (0x0)\n" + GLIBC_LINES
         self.assertEqual(
@@ -645,7 +637,7 @@ class AttestSourcesTests(AttestCase):
         self.assertTrue(reason.startswith(f"source toolchain {V434}: "))
 
     def test_an_unparsed_line_is_refused(self) -> None:
-        binary = f"/src-tc/{self.name(V434)}/bin/lake"
+        binary = f"/src-tc/{self.name(V434)}/bin/leanchecker"
         self.refused(binary, "\tstatically linked\n" + GLIBC_LINES, "unparsed")
         reason = audit_external.attest_sources(self.ctx)
         assert reason is not None
@@ -787,40 +779,37 @@ class SourceRoleTests(AttestCase):
         n434, n436 = self.name(V434), self.name(V436)
         expected: list[tuple[str, str, list[str], str]] = []
         for cwd in ("/w/pristine", "/w/sol"):
-            for rel in BINARIES[V434]:
+            for rel in AUDITED[V434]:
                 binary = f"/src-tc/{n434}/{rel}"
-                lake = f"/src-tc/{n434}/bin/lake"
-                cmd = [lake, "-f", "lakefile.toml", "env", LOADER, "--list", binary]
+                cmd = [LOADER, "--list", binary]
                 expected.append((V434, binary, cmd, cwd))
         for rel in BINARIES[V436]:
             binary = f"/src-tc/{n436}/{rel}"
-            cmd = [f"/src-tc/{n436}/bin/lake", "env", LOADER, "--list", binary]
+            cmd = [LOADER, "--list", binary]
             expected.append((V436, binary, cmd, "/w/cmp-source"))
         self.assertEqual(audit_external._ldd_runs(self.ctx), expected)
 
     def test_ldd_runs_of_a_v4_36_0_config_trace_one_tree_in_both_shapes(self) -> None:
         self.ctx.cfg = self.cfg_for(V436)
         n436 = self.name(V436)
-        lake = f"/src-tc/{n436}/bin/lake"
-        audited = ("bin/lake", "bin/lean", "bin/leanchecker", "bin/leanexport")
+        audited = AUDITED[V436]
         expected: list[tuple[str, str, list[str], str]] = []
         for cwd in ("/w/pristine", "/w/sol"):
             for rel in audited:
                 binary = f"/src-tc/{n436}/{rel}"
-                cmd = [lake, "-f", "lakefile.toml", "env", LOADER, "--list", binary]
+                cmd = [LOADER, "--list", binary]
                 expected.append((V436, binary, cmd, cwd))
         for rel in BINARIES[V436]:
             binary = f"/src-tc/{n436}/{rel}"
-            cmd = [lake, "env", LOADER, "--list", binary]
+            cmd = [LOADER, "--list", binary]
             expected.append((V436, binary, cmd, "/w/cmp-source"))
         self.assertEqual(audit_external._ldd_runs(self.ctx), expected)
 
     def test_audited_role_binaries_follow_the_core_exporter(self) -> None:
-        self.assertEqual(audit_external.audited_role_binaries(V434), BINARIES[V434][:4])
-        self.assertEqual(
-            audit_external.audited_role_binaries(V436),
-            ("bin/lake", "bin/lean", "bin/leanchecker", "bin/leanexport"),
-        )
+        for toolchain in (V434, V436):
+            self.assertEqual(
+                audit_external.audited_role_binaries(toolchain), AUDITED[toolchain]
+            )
         self.assertEqual(audit_external.COMPARATOR_ROLE_BINARIES, BINARIES[V436])
 
     def test_source_set_is_the_one_dedup_rule(self) -> None:
@@ -849,6 +838,9 @@ class SourceRoleTests(AttestCase):
     def test_role_binary_refuses_a_binary_outside_the_trees_roles(self) -> None:
         self.attested(V434)
         for toolchain, rel in (
+            # nothing starts the audited tree's `lake` or `lean`
+            (V434, "bin/lake"),
+            (V434, "bin/lean"),
             (V434, "bin/leanchecker-paranoid"),
             (V434, "bin/leanexport"),
             (V436, "bin/leanchecker"),
@@ -993,20 +985,10 @@ class C15Tests(SourceCheckCase):
         modules = [c.solution_module for c in self.ctx.cfg.comparators]
         self.assertEqual(
             [c for c, _, _ in self.calls],
-            [
-                [
-                    f"{root}/bin/lake",
-                    "-f",
-                    "lakefile.toml",
-                    "env",
-                    f"{root}/bin/leanchecker",
-                    "-v",
-                    "--fresh",
-                    m,
-                ]
-                for m in modules
-            ],
+            [[f"{root}/bin/leanchecker", "-v", "--fresh", m] for m in modules],
         )
+        for _, sandbox, _ in self.calls:
+            self.assertEqual(sandbox.env, test_audit_external.direct_env("sol", root))
 
     def test_sandbox_is_the_sol_shape_with_nothing_writable(self) -> None:
         self.run_c15()
@@ -1016,7 +998,6 @@ class C15Tests(SourceCheckCase):
             self.assertEqual(sandbox.overlay_tree, "sol")
             self.assertTrue(sandbox.tunables)
             self.assertFalse(sandbox.bind_elan)
-            self.assertEqual(sandbox.tmpfs_trees, audit_external.SOURCE_CONFIG_TMPFS)
             self.assertEqual(len(sandbox.src_trees), 2)
 
     def test_a_missing_line_fails(self) -> None:
@@ -1129,8 +1110,7 @@ class C16Tests(SourceCheckCase):
             self.assertEqual(
                 cmd[:4], ["/bin/sh", "-c", audit_external.EXPORT_SCRIPT, "sh"]
             )
-            self.assertEqual(cmd[5:8], [f"{root}/bin/lake", "-f", "lakefile.toml"])
-            self.assertEqual(cmd[8:10], ["env", f"{root}/lean4export/lean4export"])
+            self.assertEqual(cmd[5], f"{root}/lean4export/lean4export")
 
     def test_each_export_names_its_module_and_the_pinned_targets(self) -> None:
         self.run_c16()
@@ -1142,7 +1122,7 @@ class C16Tests(SourceCheckCase):
             ):
                 out = f"/w/exports/source/{kind}/{cmp.name}.ndjson"
                 expected.append((out, module, "--", *self.targets[cmp.name]))
-        got = [(c[4], *c[10:]) for c, _, _ in self.calls]
+        got = [(c[4], *c[6:]) for c, _, _ in self.calls]
         self.assertEqual(got, expected)
 
     def test_writable_sets_and_trees_are_exact(self) -> None:
@@ -1162,7 +1142,10 @@ class C16Tests(SourceCheckCase):
         )
         for _, sandbox, _ in self.calls:
             self.assertFalse(sandbox.bind_elan)
-            self.assertEqual(sandbox.tmpfs_trees, audit_external.SOURCE_CONFIG_TMPFS)
+        for _, sandbox, cwd in self.calls:
+            tree = cwd.removeprefix("/w/")
+            root = f"/src-tc/{self.name(V434)}"
+            self.assertEqual(sandbox.env, test_audit_external.direct_env(tree, root))
 
     def test_output_directories_exist_on_the_host_before_the_run(self) -> None:
         seen: list[bool] = []
@@ -1269,8 +1252,7 @@ class C16Tests(SourceCheckCase):
         root = f"/src-tc/{self.name(V436)}"
         self.assertEqual(len(self.calls), 4)
         for cmd, _, _ in self.calls:
-            self.assertEqual(cmd[5:8], [f"{root}/bin/lake", "-f", "lakefile.toml"])
-            self.assertEqual(cmd[8:10], ["env", f"{root}/bin/leanexport"])
+            self.assertEqual(cmd[5], f"{root}/bin/leanexport")
             self.assertNotIn("lean4export", " ".join(cmd))
 
     def test_an_audited_toolchain_with_no_source_tree_is_an_error(self) -> None:
@@ -1299,10 +1281,6 @@ class C16Tests(SourceCheckCase):
                 audit_external.EXPORT_SCRIPT,
                 "sh",
                 "/w/o",
-                "lake",
-                "-f",
-                "lakefile.toml",
-                "env",
                 "/tools/t/lean4export",
                 "M",
                 "--",
@@ -1325,10 +1303,6 @@ class C16Tests(SourceCheckCase):
                 audit_external.EXPORT_SCRIPT,
                 "sh",
                 "/w/o",
-                "lake",
-                "-f",
-                "lakefile.toml",
-                "env",
                 "/home/audit/.elan/toolchains/leanprover--lean4---v4.36.0/bin/leanexport",
                 "M",
                 "--",
@@ -1366,16 +1340,7 @@ class C16Tests(SourceCheckCase):
         cmp = self.ctx.cfg.comparators[0]
         cmd = audit_external._export_cmd(self.ctx, cmp, "M", "/w/o", source=True)
         root = f"/src-tc/{self.name(V434)}"
-        self.assertEqual(
-            cmd[5:10],
-            [
-                f"{root}/bin/lake",
-                "-f",
-                "lakefile.toml",
-                "env",
-                f"{root}/lean4export/lean4export",
-            ],
-        )
+        self.assertEqual(cmd[5], f"{root}/lean4export/lean4export")
 
 
 COMPARATOR_OK = (
@@ -1611,21 +1576,11 @@ class C17Tests(SourceCheckCase):
                     self.assertTrue(program.startswith("/src-tc/"), (cid, cmd))
 
 
-FAKE_LAKE = """#!/bin/sh
-# fake source lake: `-f FILE env BINARY ARGS...`; LEAN_SYSROOT is two levels above itself
-shift 3
-LEAN_SYSROOT="$(dirname "$(dirname "$0")")"
-export LEAN_SYSROOT
-PATH="$LEAN_SYSROOT/bin:$PATH"
-export PATH
-exec "$@"
-"""
-FAKE_LAKE_WITHOUT_SYSROOT = '#!/bin/sh\nshift 3\nexec "$@"\n'
 # Refuses to run unless it sees what the attested sandbox promises.
 FAKE_ENV_GUARD = """
 case "$LEAN_SYSROOT" in /src-tc/*) ;; *) echo "bad LEAN_SYSROOT=$LEAN_SYSROOT" >&2; exit 7 ;; esac
 if [ -e /home/audit/.elan ]; then echo "elan directory present" >&2; exit 8; fi
-case "$(command -v lean)" in /src-tc/*) ;; *) echo "lean is $(command -v lean)" >&2; exit 9 ;; esac
+case "$LEAN_PATH" in "$LEAN_SYSROOT"/lib/lean:/w/*/.lake/build/lib/lean) ;; *) echo "bad LEAN_PATH=$LEAN_PATH" >&2; exit 9 ;; esac
 """
 FAKE_LEANCHECKER = "#!/bin/sh" + FAKE_ENV_GUARD + 'echo "replaying $3 with --fresh"\n'
 FAKE_EXPORTER = "#!/bin/sh" + FAKE_ENV_GUARD + 'echo "export $*"\n'
@@ -1704,6 +1659,7 @@ class RealBwrapSourceChecksTests(unittest.TestCase):
             repo_root=REPO_ROOT,
             elan_dir=self.elan,
             scope=False,
+            lean_packages=(),
         )
         self.ctx.source_roots = roots
         self.ctx.targets = {
@@ -1752,8 +1708,8 @@ class RealBwrapSourceChecksTests(unittest.TestCase):
         path.chmod(0o755)
 
     def write_tree(self, root: Path, toolchain: str) -> None:
-        lake = FAKE_LAKE if toolchain == V434 else self.comparator_lake()
-        self.write_script(root / "bin" / "lake", lake)
+        if toolchain == V436:
+            self.write_script(root / "bin" / "lake", self.comparator_lake())
         self.write_script(root / "bin" / "lean", FAKE_LEAN)
         if toolchain == V436:
             for kernel in SOURCE_KERNELS:
@@ -1834,13 +1790,6 @@ class RealBwrapSourceChecksTests(unittest.TestCase):
         result = audit_external.check_c17(self.ctx)
         self.assertEqual(result.status, "fail")
         self.assertIn("exited 1", result.reason)
-
-    def test_a_lake_that_sets_no_sysroot_makes_c15_fail(self) -> None:
-        for root in self.ctx.source_roots.values():
-            self.write_script(root / "bin" / "lake", FAKE_LAKE_WITHOUT_SYSROOT)
-        result = audit_external.check_c15(self.ctx)
-        self.assertEqual(result.status, "fail")
-        self.assertIn("exited 7", result.reason)
 
     def test_the_sandbox_has_no_elan_directory_and_lean_resolves_under_src_tc(
         self,

@@ -920,7 +920,6 @@ SYMLINKS = (
     ("usr/lib", "/lib"),
     ("usr/lib64", "/lib64"),
 )
-TREE_TMPFS_SIZE = 64 * 2**20
 TMPFS_SIZES = (("/tmp", 4 * 2**30), ("/run", 64 * 2**20), ("/var", 64 * 2**20))
 # First thing the in-sandbox shell prints: bwrap's own setup failures cannot produce it.
 READY_LINE = "audit-sandbox-ready"
@@ -977,8 +976,6 @@ class Sandbox:
     src_trees: tuple[tuple[Path, str], ...] = ()
     # R11 amendment: C15 to C17 bind no elan directory, so no release binary is reachable
     bind_elan: bool = True
-    # tree-relative paths under /w mounted as a fresh bounded tmpfs, after every bind
-    tmpfs_trees: tuple[str, ...] = ()
     # False: the run directory is not bound at /w, only the `writable` paths are (C19)
     bind_run: bool = True
     # further environment variables, after the fixed ones
@@ -1021,8 +1018,6 @@ def bwrap_options(sb: Sandbox) -> list[str]:
     if sb.overlay_tree is not None:
         opts += ["--overlay-src", f"{sb.run_dir}/pristine/.lake/packages"]
         opts += ["--tmp-overlay", f"/w/{sb.overlay_tree}/.lake/packages"]
-    for rel in sb.tmpfs_trees:
-        opts += ["--size", str(TREE_TMPFS_SIZE), "--tmpfs", f"/w/{rel}"]
     env = [("HOME", "/home/audit"), ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8")]
     if sb.tunables:
         env.append(("GLIBC_TUNABLES", GLIBC_TUNABLES))
@@ -1630,6 +1625,8 @@ class Ctx:
     targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
     sanity_bytes: bytes | None = None
     export_check_bytes: bytes | None = None
+    # the Lake manifest's packages, read before any audited code runs
+    lean_packages: tuple[str, ...] | None = None
     frozen_blobs: dict[str, str] = field(default_factory=dict)
     # R10: the source-toolchain attestation, run once before the first of C15 to C17
     source_attested: bool = False
@@ -1931,6 +1928,7 @@ def update_pristine(ctx: Ctx) -> None:
     root = ctx.run_dir / "pristine"
     _outside(["lake", "-f", LAKEFILE, "update"], cwd=root)
     _outside(["lake", "-f", LAKEFILE, "exe", "cache", "get"], cwd=root)
+    ctx.lean_packages = tuple(name for name, _, _ in _manifest_packages(root))
 
 
 def _library_text(
@@ -3036,10 +3034,12 @@ class Step(NamedTuple):
     label: str
     writable: tuple[str, ...]
     timeout: float
+    env: tuple[tuple[str, str], ...] = ()  # beside the sandbox's own
 
 
 C3_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config", "exports/challenge")
-C4_WRITABLE = ("pristine/.lake/build", "pristine/.lake/config")
+# an export writes its own file and nothing of the tree it reads
+C3_EXPORT_WRITABLE = ("exports/challenge",)
 
 
 @dataclass
@@ -3063,6 +3063,41 @@ class Evidence:
         rel = f"logs/{check_id}.log"
         _write(ctx.run_dir / rel, "\n".join(self.parts).encode("utf-8"))
         return rel
+
+
+# ---- direct starts: no `lake env` after audited code has run ----
+#
+# `lake env` also puts the tree's `.lake/build/bin` first on PATH and its
+# `.lake/build/lib` first on LD_LIBRARY_PATH, and reads the configuration cached
+# in the tree. So a program is started by absolute path with what it needs.
+
+
+def _lean_path(tree: str, packages: Sequence[str], sysroot: str) -> str:
+    """`tree`'s LEAN_PATH: the toolchain's library, the manifest's packages, last
+    first, then the root. A package without a built library is listed too.
+
+    `lake env` has the same entries with the toolchain's last, where a tree's own
+    `Init.olean` would be loaded in place of the toolchain's."""
+    library = PurePosixPath(".lake/build/lib/lean")
+    root = PurePosixPath("/w") / tree
+    homes = [root / ".lake" / "packages" / name for name in reversed(packages)]
+    built = [str(home / library) for home in (*homes, root)]
+    return ":".join([f"{sysroot}/lib/lean", *built])
+
+
+def _sysroot(ctx: Ctx, *, source: bool = False) -> str:
+    """The audited toolchain inside the sandbox: the release, or the source-built tree."""
+    name = audit_toolchain.elan_name(_toolchain(ctx.cfg))
+    return f"/src-tc/{name}" if source else str(ELAN_TOOLCHAINS / name)
+
+
+def _direct_env(ctx: Ctx, tree: str, sysroot: str) -> tuple[tuple[str, str], ...]:
+    """The environment of a program started directly in `tree`. With LEAN_SYSROOT set,
+    no checker looks a bare `lean` up to find its libraries."""
+    if ctx.lean_packages is None:
+        raise ToolError("the Lake packages of this run were not read at setup")
+    path = _lean_path(tree, ctx.lean_packages, sysroot)
+    return (("LEAN_PATH", path), ("LEAN_SYSROOT", sysroot))
 
 
 def _tree_sandbox(ctx: Ctx, tree: str, writable: tuple[str, ...]) -> Sandbox:
@@ -3117,7 +3152,7 @@ COMPARATOR_SOURCE = "leanprover/lean4:v4.36.0"
 GLIBC_DIRS = ("/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64")
 INTERPRETER = "ld-linux-x86-64.so.2"
 # The trace is the dynamic loader's own `--list` (what ldd runs), not the /usr/bin/ldd bash
-# script: bash would itself load libc from the `LD_LIBRARY_PATH` the source `lake env` sets.
+# script: bash would itself load a library the traced environment names.
 LOADER = "/lib64/ld-linux-x86-64.so.2"
 VDSO = "linux-vdso.so.1"
 # The program's own entry in a `--list` trace, which has no name. glibc prints it or not at
@@ -3151,11 +3186,12 @@ def source_toolchains(cfg: AuditConfig) -> tuple[str, ...]:
 
 
 def audited_role_binaries(toolchain: str) -> tuple[str, ...]:
-    """The binaries C15 and C16 run from the audited toolchain's tree."""
+    """The binaries C15 and C16 start from the audited toolchain's tree: its
+    `leanchecker` and its exporter."""
     exporter = (
         "bin/leanexport" if _core_exporter(toolchain) else "lean4export/lean4export"
     )
-    return ("bin/lake", "bin/lean", "bin/leanchecker", exporter)
+    return ("bin/leanchecker", exporter)
 
 
 def _source_reason(toolchain: str, what: str) -> str:
@@ -3281,7 +3317,6 @@ def source_sandbox(
         overlay_tree=overlay_tree,
         tunables=tunables,
         scope=ctx.scope,
-        tmpfs_trees=SOURCE_CONFIG_TMPFS,
         src_trees=tuple(
             (ctx.source_roots[t], audit_toolchain.elan_name(t)) for t in toolchains
         ),
@@ -3290,16 +3325,18 @@ def source_sandbox(
 
 
 def _ldd_sandbox(ctx: Ctx, cwd: str) -> Sandbox:
-    """C16's export shapes in pristine and sol, C17's (comparator) in cmp-source."""
-    if cwd == "/w/pristine":
-        return source_sandbox(ctx, ("exports/source/challenge",), "pristine")
-    if cwd == "/w/sol":
-        return source_sandbox(ctx, ("exports/source/solution",), "sol")
+    """C16's export shapes in pristine and sol, C17's (comparator) in cmp-source, each
+    with the environment of the program the trace stands for."""
+    for tree, kind in (("pristine", "challenge"), ("sol", "solution")):
+        if cwd == f"/w/{tree}":
+            sandbox = source_sandbox(ctx, (f"exports/source/{kind}",), tree)
+            env = _direct_env(ctx, tree, _sysroot(ctx, source=True))
+            return dataclasses.replace(sandbox, env=env)
     return source_sandbox(ctx, (), None, tunables=False)
 
 
 def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
-    """(toolchain, binary, command, cwd) for every R10 loader trace, each under its `lake env`."""
+    """(toolchain, binary, command, cwd) for every R10 loader trace."""
     (ctx.run_dir / CMP_SOURCE).mkdir(exist_ok=True)
     for kind in ("challenge", "solution"):
         (ctx.run_dir / "exports" / "source" / kind).mkdir(parents=True, exist_ok=True)
@@ -3307,26 +3344,19 @@ def _ldd_runs(ctx: Ctx) -> list[tuple[str, str, list[str], str]]:
     runs = []
     for toolchain in source_toolchains(ctx.cfg):
         name = audit_toolchain.elan_name(toolchain)
-        lake = f"/src-tc/{name}/bin/lake"
         # a tree playing both roles is traced in both shapes
-        roles: list[tuple[list[str], tuple[str, ...], tuple[str, ...]]] = []
+        roles: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
         if toolchain == audited:
-            # C15 and C16 run in pristine and sol under `-f lakefile.toml`
-            env = [lake, "-f", "lakefile.toml", "env"]
-            roles.append(
-                (env, ("/w/pristine", "/w/sol"), audited_role_binaries(toolchain))
-            )
+            # C15 and C16 run in pristine and sol
+            roles.append((("/w/pristine", "/w/sol"), audited_role_binaries(toolchain)))
         if toolchain == COMPARATOR_SOURCE:
             # C17 runs in cmp-source
-            roles.append(
-                ([lake, "env"], (f"/w/{CMP_SOURCE}",), COMPARATOR_ROLE_BINARIES)
-            )
-        for env, cwds, binaries in roles:
+            roles.append(((f"/w/{CMP_SOURCE}",), COMPARATOR_ROLE_BINARIES))
+        for cwds, binaries in roles:
             for cwd in cwds:
                 for rel in binaries:
                     binary = f"/src-tc/{name}/{rel}"
-                    cmd = [*env, LOADER, "--list", binary]
-                    runs.append((toolchain, binary, cmd, cwd))
+                    runs.append((toolchain, binary, [LOADER, "--list", binary], cwd))
     return runs
 
 
@@ -3394,7 +3424,7 @@ def _run_step(
     proc = run_sandboxed(
         cmd,
         cwd_inside=cwd,
-        sandbox=sandbox,
+        sandbox=dataclasses.replace(sandbox, env=(*sandbox.env, *step.env)),
         timeout=step.timeout,
         label=step.label,
     )
@@ -3556,11 +3586,7 @@ def _tool_inside(ctx: Ctx, name: str) -> PurePosixPath:
 
 
 def _release_leanexport(toolchain: str) -> str:
-    """The audited release toolchain's `leanexport` by absolute path.
-
-    `lake env` puts the tree's `.lake/build/bin` first on PATH, so a bare name could resolve
-    to a binary the audited build wrote.
-    """
+    """The audited release toolchain's `leanexport` by absolute path."""
     return str(
         ELAN_TOOLCHAINS / audit_toolchain.elan_name(toolchain) / "bin" / "leanexport"
     )
@@ -3574,32 +3600,29 @@ def _export_cmd(
     *,
     source: bool = False,
 ) -> list[str]:
-    """The exporter through `lake env`, stdout redirected inside the sandbox to `out`.
+    """The exporter, started directly, stdout redirected inside the sandbox to `out`.
 
     Below v4.35.0 the exporter is the pinned `lean4export`; from v4.35.0 it is Lean core's
-    `leanexport`. By default `lake` is looked up and the exporter is the built tool under
-    `/tools` or, for core, `leanexport` on the release toolchain's PATH; C16 sets `source`,
-    and the audited source tree's `lake` and exporter are named by absolute path through the
-    role resolver.
+    `leanexport`. By default the exporter is the built tool under `/tools` or, for core,
+    the release toolchain's `leanexport`; C16 sets `source`, and the audited source tree's
+    exporter is named by absolute path through the role resolver.
     """
     if module is None:
         raise SetupError(f"{cmp.name}: no module to export")
     audited = _toolchain(ctx.cfg)
     core = _core_exporter(audited)
     if not source:
-        lake = "lake"
         inside = (
             _release_leanexport(audited)
             if core
             else str(_tool_inside(ctx, "lean4export"))
         )
     else:
-        lake = _role_binary(ctx, audited, "bin/lake")
         inside = _role_binary(
             ctx, audited, "bin/leanexport" if core else "lean4export/lean4export"
         )
     names = _target_names(ctx, cmp)
-    base = [lake, "-f", LAKEFILE, "env", inside, module, "--"]
+    base = [inside, module, "--"]
     return ["/bin/sh", "-c", EXPORT_SCRIPT, "sh", out, *base, *names]
 
 
@@ -3631,7 +3654,9 @@ def _export_file(
 ) -> Path | None:
     """Run the export; the host path of the regular file it wrote, else None."""
     rel, cmd, sandbox = _export_plan(ctx, cmp, job)
-    proc = _run_step(cmd, f"/w/{job.tree}", sandbox, job.step, evidence)
+    env = _direct_env(ctx, job.tree, _sysroot(ctx, source=job.source))
+    step = job.step._replace(env=env)
+    proc = _run_step(cmd, f"/w/{job.tree}", sandbox, step, evidence)
     exporter = "leanexport" if _core_exporter(_toolchain(ctx.cfg)) else "lean4export"
     _require_exit_zero(proc, f"{cmp.name}: {'source ' if job.source else ''}{exporter}")
     path = ctx.run_dir / rel
@@ -3669,7 +3694,7 @@ def _c3_export(
 ) -> str:
     """Export one challenge, validate it and return its attestation (R11)."""
     counts, evidence = scratch
-    step = Step(f"c3export{index}", C3_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
+    step = Step(f"c3export{index}", C3_EXPORT_WRITABLE, _limit(ctx, BUILD_TIMEOUT))
     job = ExportJob("challenge", cmp.challenge_module, "pristine", step)
     path = _run_export(ctx, cmp, job, evidence)
     digest, _ = _read_export(ctx, cmp, path, counts)
@@ -3687,6 +3712,7 @@ def _attestation_notes(cmps: tuple[Comparator, ...], verdicts: list[str]) -> str
 def _c3_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     """Build, then export each comparator; return the per-comparator attestations."""
     _c3_build(ctx, evidence, counts)
+    _pristine_gate(ctx, built=True)
     verdicts = [
         _c3_export(ctx, cmp, index, (counts, evidence))
         for index, cmp in enumerate(ctx.cfg.comparators)
@@ -3755,6 +3781,8 @@ def _string_end(text: str, pos: int) -> int:
 
 def _sanity_text(ctx: Ctx) -> tuple[str, str]:
     data = _read_bytes(ctx.run_dir / "pristine", [SANITY_FILE])
+    if data != ctx.sanity_bytes:
+        raise ToolError(f"{SANITY_FILE} is not the file the audit wrote")
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -3820,11 +3848,15 @@ def _judge_axioms(
 
 
 def _c4_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
+    # C3 may have stopped before its own check; a missing module is C3's to report
+    _pristine_gate(ctx, built=False)
     text, digest = _sanity_text(ctx)
     expected = ctx.cfg.sanity_theorems
     _sanity_rules(text, expected)
-    cmd = ["lake", "-f", LAKEFILE, "env", "lean", SANITY_FILE]
-    step = Step("c4sanity", C4_WRITABLE, _limit(ctx, SANITY_TIMEOUT))
+    root = _sysroot(ctx)
+    cmd = [f"{root}/bin/lean", SANITY_FILE]
+    env = _direct_env(ctx, "pristine", root)
+    step = _read_only_step("c4sanity", _limit(ctx, SANITY_TIMEOUT), env)
     proc = _run_in_tree(ctx, cmd, step, evidence)
     if proc.truncated_bytes:
         raise ToolError("c4sanity: output truncated, results cannot be judged")
@@ -3919,12 +3951,70 @@ def _hash_build(build: Path) -> dict[str, str]:
         raise SetupError(f"{build.name} cannot be read: {exc.strerror}") from exc
 
 
-def _built_modules(paths: Sequence[str]) -> set[str]:
-    return {
-        p[len(OLEAN_DIR) : -len(".olean")].replace("/", ".")
-        for p in paths
-        if p.startswith(OLEAN_DIR) and p.endswith(".olean")
-    }
+# What Lake writes for a module, as suffixes of the module's path under lib/lean and ir.
+MODULE_SUFFIXES = (
+    *(
+        f"{suffix}{hashed}"
+        for suffix in (
+            *(".olean", ".olean.server", ".olean.private", ".ilean"),
+            *(".ir", ".ir.sig", ".c"),
+        )
+        for hashed in ("", ".hash")
+    ),
+    ".trace",
+    ".setup.json",
+)
+
+
+def _olean_of(module: str) -> str:
+    """The one file under a build that Lean reads as `module`."""
+    return f"{OLEAN_DIR}{module.replace('.', '/')}.olean"
+
+
+def _dotted_file(path: str) -> bool:
+    """Whether `path` holds a dot before its suffix: Lean reads `A.B.olean` as the
+    module `«A.B»`, which is not `A.B` and which nothing replays."""
+    found = [suffix for suffix in MODULE_SUFFIXES if path.endswith(suffix)]
+    return bool(found) and "." in path.removesuffix(max(found, key=len))
+
+
+def _build_problem(
+    paths: Sequence[str], modules: Iterable[str], differ: str
+) -> str | None:
+    """Why the files of a build are not those of `modules`, else None. Paths are
+    compared, never names."""
+    for path in paths:
+        if _dotted_file(path):
+            return f"build file {path} has a dot in its module path"
+    want = {_olean_of(m): m for m in modules}
+    got = {p for p in paths if p.startswith(OLEAN_DIR) and p.endswith(".olean")}
+    gap = sorted(
+        want.get(p, p[len(OLEAN_DIR) : -len(".olean")].replace("/", "."))
+        for p in want.keys() ^ got
+    )
+    return f"{differ}: {', '.join(gap[:5])}" if gap else None
+
+
+def _olean_count(paths: Sequence[str]) -> int:
+    return sum(p.startswith(OLEAN_DIR) and p.endswith(".olean") for p in paths)
+
+
+# C3: the challenge's build, which C4 and the challenge exports load from
+def _pristine_gate(ctx: Ctx, *, built: bool) -> None:
+    """Refuse a `pristine` library that holds more than the challenge modules the audit
+    had built; with `built`, after that build, one that lacks any of them too."""
+    try:
+        paths = _build_files(ctx.run_dir / "pristine" / ".lake" / "build")
+    except FileNotFoundError:
+        paths = []
+    modules = {c.challenge_module for c in ctx.cfg.comparators if c.challenge_module}
+    if not built:
+        modules = {m for m in modules if _olean_of(m) in paths}
+    reason = _build_problem(
+        paths, modules, "pristine modules differ from the challenge modules"
+    )
+    if reason is not None:
+        raise SetupError(reason)
 
 
 def _manifest_text(hashes: dict[str, str]) -> str:
@@ -3937,14 +4027,15 @@ def _c5_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_build_zero(proc, "solution build")
     hashes = _hash_build(ctx.run_dir / SOL_BUILD)
-    built = _built_modules(list(hashes))
-    counts["modules"], counts["files"] = len(built), len(hashes)
-    if built != set(ctx.closure):
-        gap = sorted(built ^ set(ctx.closure))[:5]
-        raise SetupError(f"built modules differ from the closure: {', '.join(gap)}")
-    if len(built) != ctx.cfg.expected_modules:
+    built = _olean_count(list(hashes))
+    counts["modules"], counts["files"] = built, len(hashes)
+    differ = "built modules differ from the closure"
+    reason = _build_problem(list(hashes), ctx.closure, differ)
+    if reason is not None:
+        raise SetupError(reason)
+    if built != ctx.cfg.expected_modules:
         raise SetupError(
-            f"{len(built)} modules built, expected_modules is {ctx.cfg.expected_modules}"
+            f"{built} modules built, expected_modules is {ctx.cfg.expected_modules}"
         )
     data = _manifest_text(hashes).encode("ascii")
     _write(ctx.run_dir / MANIFEST, data)
@@ -4038,8 +4129,10 @@ DUPPROOF = re.compile(r"dupproof: checked second proof of (.+)")
 DUPPROOF_PREFIX = "dupproof:"
 
 
-def _read_only_step(label: str, timeout: float) -> Step:
-    return Step(label, (), timeout)
+def _read_only_step(
+    label: str, timeout: float, env: tuple[tuple[str, str], ...]
+) -> Step:
+    return Step(label, (), timeout, env)
 
 
 def _manifest_gate(ctx: Ctx) -> None:
@@ -4084,8 +4177,10 @@ def _c7_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     _manifest_gate(ctx)
     source, names = _axioms_source(ctx)
     _write_fresh(ctx.run_dir / "sol" / AXIOMS_FILE, source)
-    cmd = ["lake", "-f", LAKEFILE, "env", "lean", AXIOMS_FILE]
-    step = _read_only_step("c7axioms", _limit(ctx, AXIOMS_TIMEOUT))
+    root = _sysroot(ctx)
+    cmd = [f"{root}/bin/lean", AXIOMS_FILE]
+    env = _direct_env(ctx, "sol", root)
+    step = _read_only_step("c7axioms", _limit(ctx, AXIOMS_TIMEOUT), env)
     proc = _run_in_tree(ctx, cmd, step, evidence, "sol")
     _require_exit_zero(proc, f"lean {AXIOMS_FILE}")
     if proc.truncated_bytes:
@@ -4164,11 +4259,11 @@ def _judge_leanchecker(proc: Proc, step: Step, module: str) -> None:
 
 
 class Replay(NamedTuple):
-    """How a check runs `leanchecker --fresh`: step label prefix, `lake`, the checker, sandbox."""
+    """How a check runs `leanchecker --fresh`: step label prefix, checker, its sysroot, sandbox."""
 
     label: str
-    lake: str
     checker: str
+    sysroot: str
     sandbox: Sandbox
 
 
@@ -4182,8 +4277,10 @@ def _replay_each(
         raise SetupError("a comparator has no solution_module")
     modules = list(dict.fromkeys(modules))  # first-named order
     for index, module in enumerate(modules):
-        cmd = [how.lake, "-f", LAKEFILE, "env", how.checker, "-v", "--fresh", module]
-        step = _read_only_step(f"{how.label}{index}", _limit(ctx, LEANCHECKER_TIMEOUT))
+        cmd = [how.checker, "-v", "--fresh", module]
+        env = _direct_env(ctx, "sol", how.sysroot)
+        timeout = _limit(ctx, LEANCHECKER_TIMEOUT)
+        step = _read_only_step(f"{how.label}{index}", timeout, env)
         proc = _run_step(cmd, "/w/sol", how.sandbox, step, evidence)
         _judge_leanchecker(proc, step, module)
     counts["modules"] = len(modules)
@@ -4191,9 +4288,8 @@ def _replay_each(
 
 def _c9_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     _manifest_gate(ctx)
-    how = Replay(
-        "c9leanchecker", "lake", _leanchecker_path(ctx), _tree_sandbox(ctx, "sol", ())
-    )
+    checker, root = _leanchecker_path(ctx), _sysroot(ctx)
+    how = Replay("c9leanchecker", checker, root, _tree_sandbox(ctx, "sol", ()))
     _replay_each(ctx, counts, evidence, how)
     return "leanchecker --fresh replayed each solution module"
 
@@ -4244,7 +4340,7 @@ def _module_limit(ctx: Ctx, module: str) -> float:
 def _c10_run(
     ctx: Ctx, inside: PurePosixPath, sandbox: Sandbox, index: int, module: str
 ) -> Invocation:
-    cmd = ["lake", "-f", LAKEFILE, "env", str(inside), "-v", module]
+    cmd = [str(inside), "-v", module]
     started = time.monotonic()
     try:
         proc = run_sandboxed(
@@ -4473,7 +4569,8 @@ def _c10_listed_empty(
 ) -> tuple[str, str]:
     """Ask the checker whether a listed module's compiled files hold a constant, in the
     solution tree with nothing writable."""
-    step = Step(label, (), _limit(ctx, C19_RUN_TIMEOUT))
+    env = _direct_env(ctx, "sol", _sysroot(ctx))
+    step = Step(label, (), _limit(ctx, C19_RUN_TIMEOUT), env)
     sandbox = dataclasses.replace(_c10_sandbox(ctx), env=C19_ENV)
     cmd = c19_command("empty", module, (), C10_DIR)
     try:
@@ -4540,7 +4637,8 @@ def _c10_runs(
     ctx: Ctx, inside: PurePosixPath, modules: list[str], workers: int
 ) -> list[Invocation]:
     """Run every module on a pool; on any escaping exception kill the live process groups."""
-    sandbox = _c10_sandbox(ctx)
+    env = _direct_env(ctx, "sol", _sysroot(ctx))
+    sandbox = dataclasses.replace(_c10_sandbox(ctx), env=env)
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
         runs = list(
@@ -4596,10 +4694,6 @@ def check_c10(ctx: Ctx) -> CheckResult:
 
 
 C11_WRITABLE = ("exports/solution",)
-# The source `lake env` writes its lakefile.olean cache under .lake/config; a tmpfs lets it
-# do so (measured, e2e 2026-12-19) without anything persisting into a later step or being
-# planted before one.
-SOURCE_CONFIG_TMPFS = ("pristine/.lake/config", "sol/.lake/config")
 COMPARATOR_TOOLCHAIN = "leanprover--lean4---v4.36.0"
 COMPARATOR_BIN = ELAN_TOOLCHAINS / COMPARATOR_TOOLCHAIN / "bin"
 COMPARATOR_TIMEOUT = 6 * 3600.0
@@ -4657,7 +4751,6 @@ EXPORT_CHECK_REL = "scripts/ExportCheck.lean"
 C19_DIR = "c19"  # under the run directory: the source copy and the built checker
 C10_DIR = "c10"  # C10's own: neither check trusts what the other left in the run
 C19_BINARY = "export-check"
-C19_LIBRARY_PATH = "/usr/lib/x86_64-linux-gnu"
 C19_ENV = (("LEAN_ABORT_ON_PANIC", "1"),)
 C19_COMPILE_TIMEOUT = 600.0
 C19_RUN_TIMEOUT = 3600.0
@@ -4688,22 +4781,8 @@ def export_constant_count(path: Path) -> int:
 def c19_command(
     mode: str, module: str, args: Sequence[str], directory: str = C19_DIR
 ) -> list[str]:
-    """One checker run. `lake env` puts the tree's library directory on LD_LIBRARY_PATH,
-    where a planted glibc-named library would load before `main` and could print the
-    success line; the system loader's `--library-path` replaces that variable."""
-    return [
-        "lake",
-        "-f",
-        LAKEFILE,
-        "env",
-        LOADER,
-        "--library-path",
-        C19_LIBRARY_PATH,
-        f"/w/{directory}/{C19_BINARY}",
-        mode,
-        module,
-        *args,
-    ]
+    """One checker run."""
+    return [f"/w/{directory}/{C19_BINARY}", mode, module, *args]
 
 
 class C19Run(NamedTuple):
@@ -4849,7 +4928,8 @@ def _c19_one(
     ctx: Ctx, run: C19Run, label: str, expected: int | None, evidence: Evidence
 ) -> C19Judgment:
     """Run and judge one; a step that did not run to an exit does not stop the rest."""
-    step = Step(label, (), _limit(ctx, C19_RUN_TIMEOUT))
+    env = _direct_env(ctx, run.tree, _sysroot(ctx))
+    step = Step(label, (), _limit(ctx, C19_RUN_TIMEOUT), env)
     sandbox = dataclasses.replace(_tree_sandbox(ctx, run.tree, ()), env=C19_ENV)
     cmd = c19_command(run.mode, run.module, run.args)
     try:
@@ -4938,10 +5018,10 @@ def _attested_root(ctx: Ctx) -> str:
 
 def _c15_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:
     audited = _toolchain(ctx.cfg)
-    lake = _role_binary(ctx, audited, "bin/lake")
     checker = _role_binary(ctx, audited, "bin/leanchecker")
     _manifest_gate(ctx)
-    how = Replay("c15leanchecker", lake, checker, source_sandbox(ctx, (), "sol"))
+    root = _sysroot(ctx, source=True)
+    how = Replay("c15leanchecker", checker, root, source_sandbox(ctx, (), "sol"))
     _replay_each(ctx, counts, evidence, how)
     return "source-built leanchecker --fresh replayed each solution module"
 
@@ -5369,12 +5449,10 @@ def _c13_manifest(ctx: Ctx) -> None:
     reason = verify_manifest(ctx)
     if reason is not None:
         raise SetupError(f"sol/.lake/build differs from manifest.txt: {reason}")
-    listed = _built_modules(list(_manifest_hashes(ctx)))
-    gap = sorted(listed ^ set(ctx.closure))
-    if gap:
-        raise SetupError(
-            f"manifest.txt .olean entries differ from the closure: {', '.join(gap[:5])}"
-        )
+    differ = "manifest.txt .olean entries differ from the closure"
+    reason = _build_problem(list(_manifest_hashes(ctx)), ctx.closure, differ)
+    if reason is not None:
+        raise SetupError(reason)
 
 
 def _c13_rules(ctx: Ctx, counts: dict[str, int], evidence: Evidence) -> str:

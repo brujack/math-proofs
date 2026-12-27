@@ -3636,6 +3636,25 @@ class CheckC14Tests(RealGitCase):
             [([C14_H1], "reviewed"), ([C14_H2], "reviewed")],
         )
 
+    def test_r20_a_reviewed_comparator_leaves_the_others_line_rule_on(self) -> None:
+        reviewed = self.reviewed_source(C14_ONLY_H1, C14_H1)
+        plain = dataclasses.replace(self.add_source(), comparator="Other")
+        ctx = self.c14_ctx(reviewed, plain, challenge=C14_STRAY)
+        beal = next(c for c in ctx.cfg.comparators if c.name == "Beal")
+        other = dataclasses.replace(
+            beal,
+            name="Other",
+            challenge="ComparatorChallenges/Other.lean",
+            challenge_module="ComparatorChallenges.Other",
+        )
+        target = self.run_dir / "pristine" / "ComparatorChallenges" / "Other.lean"
+        target.write_bytes(C14_STRAY.encode())
+        ctx.cfg = dataclasses.replace(ctx.cfg, comparators=(beal, other))
+        self.assertEqual(
+            audit_external._coverage_failures(ctx),
+            {1: f"{other.challenge}: line 9: not part of a compared block"},
+        )
+
     def test_a_log_failure_with_empty_stderr_is_error_not_pass(self) -> None:
         src = self.add_source()
         real = audit_external._source_git
@@ -12200,6 +12219,17 @@ class ChallengeSourceLoadTests(unittest.TestCase):
                         ),
                     ):
                         self.load(audits_comparator(**{key: rel}), partial=partial)
+
+    def test_a_bad_path_after_a_repo_comparator_is_refused(self) -> None:
+        first = audits_comparator(
+            name="U", config="C/U.json", challenge="C/U.lean", challenge_module="C.U"
+        )
+        del first["challenge_source"]
+        with self.assertRaisesRegex(
+            audit_external.ConfigError,
+            r"comparators\[1\]: config must be one file",
+        ):
+            self.load(first, audits_comparator(config="C/T.json"))
 
     def test_without_the_key_a_path_under_audits_loads_as_before(self) -> None:
         doc = audits_comparator(config="audits/other-1/T.json")

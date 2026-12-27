@@ -3,14 +3,17 @@
 No test here starts Lean or downloads anything.
 """
 
+import dataclasses
 import hashlib
 import importlib.util
 import json
 import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
@@ -100,7 +103,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(_config().library_options, ((RADCOM, off),))
 
     def test_time_limits(self) -> None:
-        expected = dict.fromkeys(("C9", "C10", "C12", "C15", "C17"), 86400)
+        expected: dict[str, int] = dict.fromkeys(
+            ("C9", "C10", "C12", "C15", "C17"), 86400
+        )
         expected[f"{RADCOM}.ST.Frob"] = 21600
         self.assertEqual(dict(_config().time_limits), expected)
 
@@ -212,6 +217,166 @@ class ConfigTests(unittest.TestCase):
         ):
             self.assertIn(term, bsd)
         self.assertIn("namespace HasseWeil", hasse)
+
+
+FIXTURES = REPO_ROOT / "tests" / "fixtures" / "statement-sources"
+SOURCE_FIXTURES = {
+    "FormalConjectures/Millennium/BSD.lean": "fc-BSD.lean.txt",
+    "FormalConjectures/Wikipedia/HasseWeil.lean": "fc-HasseWeil.lean.txt",
+}
+CHALLENGE_FIXTURE = "challenge-BSD.lean.txt"
+# per compared header: one character of its block's second line
+BLOCK_CHANGES = {
+    "def WeakBSD : Prop :=": ("∃ L", "∀ L"),
+    "theorem weakBSD : NumberField.WeakBSD E := by": ("sorry", "sorrx"),
+    HASSE_HEADER: ("3 / 2", "1 / 2"),
+}
+
+
+def _older_source_git(_dest: Path, args: Sequence[str]) -> tuple[int, str, str]:
+    """A git that finds the source commit on its branch and older than the audited one."""
+    if args[0] != "log":
+        return 0, "", ""
+    stamp = 2 if args[-1] == _config().sha else 1
+    return 0, f"{stamp}\nGitHub\n", ""
+
+
+def _changed_in_block(data: bytes, header: str) -> bytes:
+    """`data` with one character changed on the line after `header`."""
+    text = data.decode("utf-8")
+    start = text.index(header)
+    old, new = BLOCK_CHANGES[header]
+    return (text[:start] + text[start:].replace(old, new, 1)).encode()
+
+
+class RealStatementFilesTests(unittest.TestCase):
+    """R20 on byte copies of the two source files and of OpenAI's challenge."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        cfg = _config()
+        self.sources = cfg.statement_sources
+        self.cmp = cfg.comparators[0]
+        self.challenge = (FIXTURES / CHALLENGE_FIXTURE).read_bytes()
+
+    def data(self, src: Any) -> bytes:
+        return (FIXTURES / SOURCE_FIXTURES[src.path]).read_bytes()
+
+    def judge(self, src: Any, source: bytes, challenge: bytes) -> Any:
+        """Judge `src` on these bytes, each pinned to its own hash."""
+        source_file, challenge_file = self.tmp / "0.lean", self.tmp / "BSD.lean"
+        source_file.write_bytes(source)
+        challenge_file.write_bytes(challenge)
+        return tool.audit_sources.judge_source(
+            dataclasses.replace(src, sha256=hashlib.sha256(source).hexdigest()),
+            tool.audit_sources.SourceFiles(
+                source_file, self.tmp, self.tmp, _config().sha
+            ),
+            tool.audit_sources.ChallengeFile(
+                challenge_file,
+                self.cmp.challenge,
+                hashlib.sha256(challenge).hexdigest(),
+            ),
+            git=_older_source_git,
+        )
+
+    def test_each_fixture_is_the_pinned_file(self) -> None:
+        self.assertEqual(
+            hashlib.sha256(self.challenge).hexdigest(), self.cmp.challenge_sha256
+        )
+        for src in self.sources:
+            self.assertEqual(hashlib.sha256(self.data(src)).hexdigest(), src.sha256)
+
+    def test_both_sources_pass(self) -> None:
+        self.assertEqual(len(self.sources), 2)
+        for src in self.sources:
+            verdict = self.judge(src, self.data(src), self.challenge)
+            self.assertEqual((verdict.status, verdict.reason), ("pass", ""))
+
+    def assert_block_refused(self, verdict: Any, src: Any, header: str) -> None:
+        self.assertEqual(
+            (verdict.status, verdict.reason),
+            (
+                "fail",
+                f"{src.path}: {header}: differs from {self.cmp.challenge} at line 2",
+            ),
+        )
+
+    def test_a_changed_block_in_either_source_is_refused(self) -> None:
+        for src in self.sources:
+            for header in src.definitions:
+                with self.subTest(path=src.path, header=header):
+                    changed = _changed_in_block(self.data(src), header)
+                    verdict = self.judge(src, changed, self.challenge)
+                    self.assert_block_refused(verdict, src, header)
+
+    def test_a_changed_block_in_the_challenge_is_refused(self) -> None:
+        for src in self.sources:
+            for header in src.definitions:
+                with self.subTest(header=header):
+                    changed = _changed_in_block(self.challenge, header)
+                    verdict = self.judge(src, self.data(src), changed)
+                    self.assert_block_refused(verdict, src, header)
+
+
+AUDITS_PATHS = tuple(
+    f"audits/{FAMILY}/{name}.{kind}"
+    for name in ("EllipticRH", "EllipticCompletion")
+    for kind in ("json", "lean")
+)
+
+
+def _tree_json(repo: Path, rel: str) -> Any:
+    """Stands for `origin/master`, which does not hold the family before its merge."""
+    return json.loads((repo / rel).read_text(encoding="utf-8"))
+
+
+class RealFamilyChainTests(unittest.TestCase):
+    """The real audit.json through load, freeze, copy, C1 and both input lists."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        run_dir = Path(tmp.name)
+        audited = run_dir / "src" / "lean" / "ComparatorChallenges"
+        audited.mkdir(parents=True)
+        (audited / "BSD.json").write_bytes((FIXTURES / "openai-BSD.json").read_bytes())
+        (audited / "BSD.lean").write_bytes((FIXTURES / CHALLENGE_FIXTURE).read_bytes())
+        self.ctx = tool.Ctx(
+            cfg=_config(),
+            run_dir=run_dir,
+            cache_root=run_dir / "cache",
+            tools={},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            repo_root=REPO_ROOT,
+            scope=False,
+        )
+        tool.freeze_inputs(self.ctx)
+        tool.copy_challenges(self.ctx)
+
+    def test_all_three_comparators_pass_c1(self) -> None:
+        self.assertEqual(len(self.ctx.cfg.comparators), 3)
+        for cmp in self.ctx.cfg.comparators:
+            with self.subTest(cmp.name):
+                tool._c1_comparator(self.ctx.run_dir / "pristine", cmp)
+
+    def test_the_audit_owned_files_are_frozen(self) -> None:
+        self.assertEqual(sorted(self.ctx.challenge_bytes), sorted(AUDITS_PATHS))
+
+    def test_the_run_attests_the_audit_owned_files(self) -> None:
+        paths = tool._input_paths(self.ctx, f"audits/{FAMILY}/audit.json")
+        self.assertLessEqual(set(AUDITS_PATHS), set(paths))
+
+    def test_a_record_requires_the_audit_owned_files(self) -> None:
+        doc = {"family": FAMILY, "toolchain": self.ctx.cfg.toolchain}
+        with mock.patch.object(tool, "_origin_json", _tree_json):
+            required = tool._required_inputs(doc, REPO_ROOT)
+        self.assertLessEqual(set(AUDITS_PATHS), set(required))
 
 
 class ExtractionTests(unittest.TestCase):

@@ -324,6 +324,35 @@ class SiteTextTests(unittest.TestCase):
             "y² = x³",
         )
 
+    def test_rank_is_defined_with_the_finitely_many_others(self) -> None:
+        background = str(self.doc["background"])
+        self.has(background, "together with finitely many others", "0 exactly when")
+
+    def test_an_infinite_rank_would_read_as_zero(self) -> None:
+        self.has(self.note("BSD"), "read 0", "infinite", "assumes theorems 2 and 3")
+
+    def test_openais_file_is_said_to_be_a_modified_copy(self) -> None:
+        self.has(self.note("BSD"), "modified copy", "not that two parties")
+
+    def test_theorem_two_says_which_properties_need_theorem_three(self) -> None:
+        self.has(self.note("EllipticRH"), "Its first property", "supplies both")
+
+    def test_the_step_above_three_halves_is_disclosed(self) -> None:
+        self.has(self.note("EllipticRH"), "greater than 3/2", "not one of the")
+        self.assertNotIn("no proof here shows", self.all)
+
+    def test_theorem_two_states_the_limit_it_proves(self) -> None:
+        text = str(self.statements["EllipticRH"]["text"])
+        self.has(text, "(s - 1)", "L′(s)/L(s)", "every number below the rank")
+
+    def test_theorem_three_gives_the_sign(self) -> None:
+        entry = self.statements["EllipticCompletion"]
+        self.has(str(entry["text"]), "up to a sign", "the same for every s")
+        self.assertEqual(
+            entry["heading"],
+            "Every elliptic curve over the rational numbers has a completed L-function",
+        )
+
     def test_what_rests_on_what_and_the_extra_options(self) -> None:
         self.has(
             str(self.doc["background"]),

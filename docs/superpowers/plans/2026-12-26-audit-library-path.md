@@ -1,5 +1,7 @@
 # Checkers Start Without `lake env`: Implementation Plan
 
+> **Status: DONE** (math-proofs#55, merged 2026-12-27)
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Nothing that an audited build left behind can decide which program, library or configuration a check runs.

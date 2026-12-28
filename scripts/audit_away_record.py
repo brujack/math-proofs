@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -265,6 +265,23 @@ def _document(data: bytes, family: str) -> dict[str, Any]:
     return doc
 
 
+def check_listed(
+    listed: Mapping[str, str],
+    files: Mapping[str, bytes],
+    absent: Collection[str] = (),
+) -> None:
+    """`files` are those `listed` names, `result.json` apart, each with its hash; one
+    of `absent` may be missing."""
+    for rel in sorted(files.keys() - listed.keys() - {RESULT}):
+        raise Refused(f"{rel} is not listed in {RESULT}")
+    for rel, digest in sorted(listed.items()):
+        if rel in absent and rel not in files:
+            continue
+        _require(rel in files and rel != RESULT, f"{rel} is missing")
+        found = hashlib.sha256(files[rel]).hexdigest()
+        _require(found == digest, f"{rel} does not match its hash")
+
+
 def _listed(doc: dict[str, Any], files: dict[str, bytes]) -> dict[str, bytes]:
     """`result.json` and the files it lists, each with its hash. A result that was
     never finished lists the job's text only, and only that is taken."""
@@ -273,16 +290,11 @@ def _listed(doc: dict[str, Any], files: dict[str, bytes]) -> dict[str, bytes]:
     loose = UNLISTED if unfinished else frozenset()
     if unfinished:
         _require(set(listed) <= {JOB}, "an unfinished result lists more than job.txt")
-    for rel in sorted(files.keys() - listed.keys() - {RESULT} - loose):
-        raise Refused(f"{rel} is not listed in {RESULT}")
-    for rel, digest in sorted(listed.items()):
-        _require(rel in files and rel != RESULT, f"{rel} is missing")
-        found = hashlib.sha256(files[rel]).hexdigest()
-        _require(found == digest, f"{rel} does not match its hash")
+    check_listed(listed, {r: d for r, d in files.items() if r not in loose})
     return {rel: files[rel] for rel in (RESULT, *listed)}
 
 
-def _job_of(doc: dict[str, Any], files: dict[str, bytes]) -> audit_jobs.Job:
+def job_of(doc: dict[str, Any], files: dict[str, bytes]) -> audit_jobs.Job:
     """The job of `job.txt`, which is the one `result.json` describes."""
     _require(JOB in files, f"no {JOB} in the result")
     try:
@@ -314,7 +326,7 @@ def _checked(name: str, family: str, files: dict[str, bytes]) -> Checked:
     _require(RESULT in files, f"no {RESULT}")
     doc = _document(files[RESULT], family)
     taken = _listed(doc, files)
-    job = _job_of(doc, taken)
+    job = job_of(doc, taken)
     quotable = any(taken.get(stream) is not None for stream in STREAMS)
     _require(
         not quotable
@@ -937,6 +949,7 @@ class Standing(NamedTuple):
     counts: bool  # it adds a pass
     failed: bool  # it withholds the family's pass
     why: str
+    voided: bool  # `why` then gives the voids' reasons only
 
 
 def _voids_of(
@@ -980,7 +993,8 @@ def _standing(result: Recorded, voids: Sequence[Mapping[str, Any]]) -> Standing:
     counts = passed and cpu and not found
     failed = latest["status"] == "fail" and not cleared
     why = _why(latest, found, cpu)
-    return Standing(result.name, result.result, latest, counts, failed, why)
+    voided = bool(found)
+    return Standing(result.name, result.result, latest, counts, failed, why, voided)
 
 
 def standing(

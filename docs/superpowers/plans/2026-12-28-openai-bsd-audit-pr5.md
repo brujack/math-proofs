@@ -131,11 +131,16 @@ acceptance:
 max_retries: 3
 files_touched:
   - scripts/audit_family.py
+  - scripts/audit_family_load.py
+  - scripts/audit_away_record.py
   - tests/test_audit_family.py
+  - tests/test_audit_family_load.py
+  - tests/test_audit_away_record.py
+  - tests/ci_shards.json
 depends_on: [1]
 ```
 
-**Interfaces:** produces
+**Interfaces:** `scripts/audit_family_load.py` (a file of its own, so that the rule stays pure) produces
 
 ```python
 class Loaded(NamedTuple):
@@ -149,6 +154,7 @@ def voids_of(doc: object) -> list[Mapping[str, Any]] | None: ...  # None when th
 
 - [ ] `load_away` reads `<family_dir>/away/<stamp>-<job>/result.json` and `judgments/<n>.json`. It refuses a link, a name that `audit_away_record.NAME` does not match, a missing or gapped judgment sequence, a judgment whose `judgment` is not its file's number, and JSON that is not an object. When `result.json` is withheld (it is in the latest judgment's `withheld`), the result is loaded with the fields the judgment repeats (`family`, `nonce`), so its `fail` still withholds. No `away` directory is an empty result with no problem.
 - [ ] A problem from `load_away`, an unusable void file and a malformed `exports.sha256` each become an entry of `Family.problems`; the caller passes them, so give `judge` a keyword `unread: Sequence[str] = ()`. The loader also makes sure of what `judge` relies on: each `doc` and `expected` is an object, and `exports` maps text to text.
+- [ ] A later judgment that leaves `fail`, or turns `error` into `pass`, without an `approval` is refused, as the recorder refuses to write it (R26). The contents of a recorded pass are not judged again here: that is what `REJUDGE` is for.
 - [ ] Test with records that the real `audit_away_record.record_results` wrote (reuse the fixtures of `tests/test_audit_away_record.py`), so that the two formats cannot drift. Cover each refusal and a withheld `result.json`.
 - [ ] Commit.
 
@@ -182,7 +188,7 @@ depends_on: [2]
 - [ ] With moved work, a table names the job, its status and reason, the machine (provider and instance type from `host_note`, or "the auditor's own machine"), the processor model and family, the memory, and the region. Under it: "The file hashes detect damage and mix-ups. They do not protect against a dishonest server."
 - [ ] Every away result of the audited commit with more than one judgment, in the group or not, shows every status, in order, and the approval's reason. `Standing` holds the latest judgment only, so this is read from `Recorded`. A voided one shows its reason. `earlier` is a list headed "Failures recorded for the same commit".
 - [ ] An entry of `audits/void-results.json` for this family that matches no result is named on its page; one that names only a runner blob and matches none in any family is named on the index page.
-- [ ] Tests: a page for each of pass, withheld, moved, rejudged and voided; markup in a reason, a model and a region is escaped; a family without `results_version` renders byte for byte as before (compare with a fixture written before the change); a malformed away record gives a page with the problem named and no exception.
+- [ ] Tests: a page for each of pass, withheld, moved, rejudged and voided; markup in a reason, a model and a region is escaped; text that UTF-8 cannot encode (a lone surrogate from a record or a file name) is shown with a replacement character and does not stop the page; a family without `results_version` renders byte for byte as before (compare with a fixture written before the change); a malformed away record gives a page with the problem named and no exception.
 - [ ] Commit.
 
 ### Task 4: Audit-owned challenges, reviewed context, one count, processors

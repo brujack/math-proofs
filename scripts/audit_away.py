@@ -3,9 +3,11 @@
 The machine needs bubblewrap, a systemd user session, python3, make and git, and no
 elan, cache or `lake`. The package is checked in full before anything starts. Each job
 then gets a directory of hard links beside the package that holds exactly its list, a
-sandbox that binds it at `/audit`, a systemd scope with its memory limit and no swap,
-and a result directory with the checker's whole output, the marks a fixed shell line
-wrote around the checker, the raw cgroup files and `result.json`.
+sandbox that binds it at `/audit`, a systemd scope with its memory and time limits and
+no swap, and a result directory with the checker's whole output, the marks a fixed shell
+line wrote around the checker, the raw cgroup files, the job as handed over and
+`result.json`, which is there from before the checker starts. A trial run of the same
+shape comes first.
 
 The status in `result.json` is provisional. `audit-record` judges again from the files.
 Not an input of a home run, so no file a home run attests may import this one.
@@ -22,6 +24,7 @@ import itertools
 import json
 import os
 import re
+import resource
 import secrets
 import shutil
 import signal
@@ -47,9 +50,18 @@ RESULT_VERSION = 1
 STREAMS = ("stdout", "stderr")
 STREAM_MAX = 16 << 20
 MARKS_MAX = 4096
+# the child may write a file this much past the stream limit, so that `_over` sees it
+FSIZE_SLACK = 1 << 20
+# with less free in OUT at the end of a job, its output may be cut short
+DISK_LOW = 32 << 20
+# systemd ends the scope this long after the job's limit, should this runner be gone
+RUNTIME_MARGIN = 60
 POLL = 0.1
 DISK_SPARE = 256 << 20
-LOADER_TIMEOUT = 120.0
+LOADER_TIMEOUT = 120
+TRACE_MAX = 1 << 20
+LIBRARY_ROOT = Path("/usr")
+LIBRARY_MAX = 512 << 20
 SWAPS = Path("/proc/swaps")
 SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 TIMED_OUT = "ran out of resources: timed out"
@@ -77,15 +89,17 @@ UNSCRUBBED = (
     "files",
     "scripts",
 )
-# Inside the sandbox. $1 is the marks file, then the job, its hash and the nonce, then
-# the checker, which gets none of those four. `unset` drops bwrap's PWD. The shell stays
-# the checker's parent; its own messages (a killed child) go nowhere, so the checker's
-# stderr is only the checker's.
+# Inside the sandbox. $1 is the job, $2 its hash, $3 the nonce, then the checker, which
+# gets none of those three. The marks go to the pipe that arrives as stdin: the line
+# moves it to fd 9 and closes that for the checker. `unset` drops bwrap's PWD. The shell
+# stays the checker's parent; its own messages (a killed child) go nowhere, so the
+# checker's stderr is only the checker's.
 SHELL_LINE = (
-    'printf "begin %s %s %s\\n" "$2" "$3" "$4" > "$1" || exit 125; '
-    "_audit_marks=$1; _audit_nonce=$4; shift 4; unset PWD; "
-    'exec 3>&2 2>/dev/null; (exec "$@" 2>&3 3>&-); _audit_rc=$?; '
-    'printf "end %s %s\\n" "$_audit_nonce" "$_audit_rc" >> "$_audit_marks"; '
+    "exec 9>&0 </dev/null; "
+    'printf "begin %s %s %s\\n" "$1" "$2" "$3" >&9 || exit 125; '
+    "_audit_nonce=$3; shift 3; unset PWD; "
+    'exec 3>&2 2>/dev/null; (exec "$@" 2>&3 3>&- 9>&-); _audit_rc=$?; '
+    'printf "end %s %s\\n" "$_audit_nonce" "$_audit_rc" >&9; '
     'exit "$_audit_rc"'
 )
 # On the host, in the job's scope: copy the raw cgroup files once the sandbox is gone.
@@ -199,19 +213,21 @@ def _limits(package: audit_pack.Package, text: str) -> dict[str, int]:
     return found
 
 
-def _memory_bytes(name: str, entry: int | None, asked: int | None) -> int:
+def _memory_bytes(
+    name: str, entry: int | None, asked: int | None, available: int
+) -> int:
     """A job's MemoryMax (R24): `LIMITS`, else its entry, else the home run's figure."""
     gib = entry if asked is None else asked
     if gib is not None:
         return gib << 30
     if name not in audit_jobs.MOVABLE_CHECKS:
         return home.WORKER_MEMORY
-    return home.step_memory_max(home.mem_available_bytes())
+    return home.step_memory_max(available)
 
 
-def _require_fit(memory: dict[str, int], together: bool) -> None:
+def _require_fit(memory: dict[str, int], together: bool, available: int) -> None:
     need = sum(memory.values()) if together else max(memory.values())
-    spare = home.mem_available_bytes() - home.STEP_RESERVE
+    spare = available - home.STEP_RESERVE
     what = "the jobs together need" if together else "a job needs"
     _require(
         need <= spare,
@@ -250,11 +266,14 @@ def _planned(args: argparse.Namespace, package: audit_pack.Package) -> list[Plan
     """The jobs with their limits, refused unless they fit. `work` is set later."""
     names = _selected(package, args.only)
     limits = _limits(package, args.limits)
+    available = home.mem_available_bytes()
     memory = {
-        name: _memory_bytes(name, package.jobs[name].limit_gib, limits.get(name))
+        name: _memory_bytes(
+            name, package.jobs[name].limit_gib, limits.get(name), available
+        )
         for name in names
     }
-    _require_fit(memory, args.together)
+    _require_fit(memory, args.together, available)
     planned = []
     for name in names:
         rel = audit_pack._job_path(name).split("/")
@@ -277,7 +296,6 @@ def _inside(work: Path, path: str) -> Path:
 
 
 def _link_tree(package: Path, job: audit_jobs.Job, work: Path) -> None:
-    (work / "marks").mkdir()
     for entry in job.search_path:
         _inside(work, entry).mkdir(parents=True, exist_ok=True)
     for path, _ in job.files:
@@ -346,14 +364,14 @@ def _hashed(work: Path, job: audit_jobs.Job, stop: Stop) -> dict[str, str]:
         return dict(zip(paths, found, strict=True))
 
 
-def _handed_hash(
+def _handed(
     job: audit_jobs.Job,
     argv: list[str],
     env: dict[str, str],
     files: dict[str, str],
-) -> str:
-    """The job hash of what the sandbox is about to be given."""
-    handed = audit_jobs.Job(
+) -> audit_jobs.Job:
+    """The job the sandbox is about to be given."""
+    return audit_jobs.Job(
         name=job.name,
         checker=argv[0],
         args=tuple(argv[1:]),
@@ -361,7 +379,6 @@ def _handed_hash(
         env=tuple(env.items()),
         files=tuple(files.items()),
     )
-    return audit_jobs.job_hash(handed)
 
 
 # ---- The sandbox and the scope ----
@@ -370,21 +387,27 @@ def _handed_hash(
 def _sandbox(work: Path, env: dict[str, str]) -> list[str]:
     argv = ["bwrap", *home.system_options()]
     argv += ["--ro-bind", str(work / "audit"), str(audit_jobs.ROOT)]
-    argv += ["--bind", str(work / "marks"), "/marks"]
     argv += ["--chdir", str(audit_jobs.ROOT)]
     for name, value in env.items():
         argv += ["--setenv", name, value]
     return argv
 
 
-def _scope(unit: str, memory: int, cgroup: Path) -> list[str]:
-    """The scope `run_measured` starts, with the job's own MemoryMax."""
+def _unit() -> str:
+    return f"math-proofs-audit-away-{os.getpid()}-{next(UNITS)}"
+
+
+def _scope(unit: str, memory: int, cgroup: Path, seconds: int) -> list[str]:
+    """The scope `run_measured` starts, with the job's own MemoryMax, and a time limit
+    of systemd's own."""
     properties = (
         "MemoryAccounting=yes",
         "OOMPolicy=continue",
         "ManagedOOMPreference=omit",
         "MemorySwapMax=0",
         f"MemoryMax={memory}",
+        f"RuntimeMaxSec={seconds + RUNTIME_MARGIN}",
+        "KillSignal=SIGKILL",
     )
     argv = ["systemd-run", "--user", "--scope", "--quiet", "--expand-environment=no"]
     for setting in properties:
@@ -421,6 +444,31 @@ def _over(folder: Path) -> str:
     return OVER_STREAM if any(size > STREAM_MAX for size in sizes) else ""
 
 
+def _full(folder: Path) -> str:
+    free = shutil.disk_usage(folder).free
+    return "too little free disk to have kept the output" if free < DISK_LOW else ""
+
+
+def _limit_file_size(pid: int) -> None:
+    """No file of the child grows far past the stream limit, however fast it writes."""
+    limit = STREAM_MAX + FSIZE_SLACK
+    with contextlib.suppress(ProcessLookupError):  # child already gone
+        resource.prlimit(pid, resource.RLIMIT_FSIZE, (limit, limit))
+
+
+def _drain(reader: int) -> bytes:
+    """What is in the marks pipe, without waiting for more."""
+    os.set_blocking(reader, False)
+    data = b""
+    with contextlib.suppress(BlockingIOError):  # someone still holds the write end
+        while len(data) < MARKS_MAX:
+            chunk = os.read(reader, MARKS_MAX - len(data))
+            if not chunk:
+                break
+            data += chunk
+    return data
+
+
 def _watch(
     child: subprocess.Popen[bytes], folder: Path, seconds: int, stop: Stop
 ) -> str:
@@ -439,22 +487,37 @@ def _watch(
 def _run_checker(
     argv: list[str], folder: Path, unit: str, seconds: int, stop: Stop
 ) -> Outcome:
-    with (folder / "stdout").open("wb") as out, (folder / "stderr").open("wb") as err:
-        child = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=err,
-            start_new_session=True,
-        )
-        try:
-            why = _watch(child, folder, seconds, stop)
-        finally:
-            if child.poll() is None:
-                _kill(child, unit, folder / "cgroup")
+    """Run `argv`, its output to `folder`. Its stdin is the write end of a pipe, and
+    what arrives there becomes `folder/marks`: nothing written there can be taken back.
+    """
+    reader, writer = os.pipe()
+    try:
+        with (
+            (folder / "stdout").open("wb") as out,
+            (folder / "stderr").open("wb") as err,
+        ):
+            try:
+                child = subprocess.Popen(
+                    argv,
+                    stdin=writer,
+                    stdout=out,
+                    stderr=err,
+                    start_new_session=True,
+                )
+            finally:
+                os.close(writer)
+            try:
+                _limit_file_size(child.pid)
+                why = _watch(child, folder, seconds, stop)
+            finally:
+                if child.poll() is None:
+                    _kill(child, unit, folder / "cgroup")
+        (folder / "marks").write_bytes(_drain(reader))
+    finally:
+        os.close(reader)
     if why:
         return Outcome(None, why, why == TIMED_OUT)
-    return Outcome(child.returncode, _over(folder), False)
+    return Outcome(child.returncode, _over(folder) or _full(folder), False)
 
 
 # ---- The provisional status ----
@@ -467,17 +530,6 @@ def _number(path: Path, key: str = "") -> int | None:
         return int(words[words.index(key) + 1] if key else words[0])
     except (OSError, ValueError, IndexError):
         return None
-
-
-def _keep_marks(work: Path, folder: Path) -> bytes | None:
-    """Copy the marks, which the checker could have replaced by a link or a pipe."""
-    try:
-        with audit_pack._regular(work / "marks" / "marks", "marks") as (handle, _):
-            data = handle.read(MARKS_MAX)
-    except audit_pack.PackError:
-        return None
-    (folder / "marks").write_bytes(data)
-    return data
 
 
 def _not_run(proc: home.Proc | None, marked: bool) -> str:
@@ -605,9 +657,8 @@ def _names_found(folder: Path) -> dict[str, bool | None]:
 
 
 def _scrub_pairs(package: Path, out: Path) -> list[tuple[re.Pattern[str], str]]:
-    pairs = home._pairs_for(
-        [(package, "<package>"), (out, "<out>"), (Path.home(), "~")]
-    )
+    named = [(package, "<package>"), (out, "<out>"), (Path.home(), "~")]
+    pairs = home._pairs_for([*named, (package.parent, "<parent>")])
     pairs += home._home_anywhere()
     return pairs + [(re.compile(_alone(h)), "<host>") for h in _host_names()]
 
@@ -647,26 +698,65 @@ def _machine_facts() -> dict[str, Any]:
     return facts | {"unavailable": unavailable}
 
 
-def _system_libraries(planned: Planned) -> tuple[dict[str, str] | None, str]:
+def _traced(planned: Planned, out: Path, stop: Stop) -> tuple[str | None, str]:
+    """What the loader lists for the checker, in a scope and sandbox like the job's."""
+    with tempfile.TemporaryDirectory(dir=out, prefix=".trace-") as name:
+        folder = Path(name)
+        (folder / "cgroup").mkdir()
+        unit = _unit()
+        argv = _scope(unit, planned.memory, folder / "cgroup", LOADER_TIMEOUT)
+        argv += _sandbox(planned.work, dict(planned.job.env))
+        argv += ["--", home.LOADER, "--list", planned.job.checker]
+        outcome = _run_checker(argv, folder, unit, LOADER_TIMEOUT, stop)
+        if stop.reason():
+            raise Stopped
+        if outcome.stopped or outcome.rc != 0:
+            why = outcome.stopped or f"exited {outcome.rc}"
+            return None, f"{home.LOADER} --list: {why}"
+        if (folder / "stdout").stat().st_size > TRACE_MAX:
+            return None, f"{home.LOADER} --list: its output is too long"
+        return _text(folder / "stdout"), ""
+
+
+def _library_hash(path: str) -> str:
+    """The sha256 of a regular file under `/usr`, or of the loader itself."""
+    real = Path(os.path.realpath(path, strict=True))
+    if not (
+        real.is_relative_to(LIBRARY_ROOT) or real == Path(os.path.realpath(home.LOADER))
+    ):
+        raise ValueError(f"not under {LIBRARY_ROOT}")
+    with audit_pack._regular(real, path) as (handle, info):
+        if info.st_size > LIBRARY_MAX:
+            raise ValueError("too large")
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: handle.read(audit_pack.CHUNK), b""):
+            digest.update(chunk)
+        return digest.hexdigest()
+
+
+def _system_libraries(
+    planned: Planned, out: Path, stop: Stop
+) -> tuple[dict[str, str | None] | None, str]:
     """The sha256 of the loader and of each library the checker loads from outside
-    `/audit`, as the loader names them inside the job's sandbox; else why not."""
-    argv = _sandbox(planned.work, dict(planned.job.env))
-    argv += ["--", home.LOADER, "--list", planned.job.checker]
-    try:
-        done = subprocess.run(
-            argv, capture_output=True, timeout=LOADER_TIMEOUT, check=False
-        )
-        if done.returncode != 0:
-            return None, f"{home.LOADER} --list exited {done.returncode}"
-        listed = home._loaded_paths(done.stdout.decode("utf-8", errors="replace"))
-        paths = {p for p in listed if not p.startswith(f"{audit_jobs.ROOT}/")}
-        hashes = {
-            path: audit_toolchain.file_sha256(Path(path))
-            for path in sorted(paths | {home.LOADER})
-        }
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, str(exc)
-    return hashes, ""
+    `/audit`, as the loader names them inside the job's sandbox; null, with the reason,
+    for what cannot be taken."""
+    listed, why = _traced(planned, out, stop)
+    if listed is None:
+        return None, why
+    paths = {
+        path
+        for path in home._loaded_paths(listed)
+        if not path.startswith(f"{audit_jobs.ROOT}/")
+    }
+    hashes: dict[str, str | None] = {}
+    refused = []
+    for path in sorted(paths | {home.LOADER}):
+        try:
+            hashes[path] = _library_hash(path)
+        except (OSError, ValueError, audit_pack.PackError) as exc:
+            hashes[path] = None
+            refused.append(f"{path}: {exc}")
+    return hashes, "; ".join(refused)
 
 
 def _script_blobs() -> dict[str, str]:
@@ -678,6 +768,51 @@ def _script_blobs() -> dict[str, str]:
             data = Path(file).read_bytes()
             found[f"scripts/{Path(file).name}"] = home._git_blob_sha(data)
     return dict(sorted(found.items()))
+
+
+# ---- The trial run ----
+
+
+def _marked(name: str, found: str, nonce: str) -> list[str]:
+    """The words that run a checker, appended to them, between its two marks."""
+    return ["/bin/sh", "-c", SHELL_LINE, "sh", name, found, nonce]
+
+
+def _trial_problems(folder: Path, outcome: Outcome, want: bytes) -> list[str]:
+    cgroup = folder / "cgroup"
+    figures = {
+        "memory.peak": _number(cgroup / "memory.peak"),
+        "memory.swap.peak": _number(cgroup / "memory.swap.peak"),
+        "memory.events": _number(cgroup / "memory.events", "oom_kill"),
+        "memory.swap.events": _number(cgroup / "memory.swap.events", "max"),
+    }
+    problems = [
+        f"{name} cannot be read" for name, value in figures.items() if value is None
+    ]
+    if outcome.rc != 0 or outcome.stopped:
+        said = _text(folder / "stderr").strip()[-300:]
+        problems.append(f"{outcome.stopped or f'exit {outcome.rc}'}: {said}")
+    if (folder / "marks").read_bytes() != want:
+        problems.append("the marks are missing or different")
+    return problems
+
+
+def _probe(out: Path, planned: Planned, stop: Stop) -> None:
+    """Run `true` as a job would run its checker, and refuse unless its marks and all
+    four cgroup files can be read: a paid job must not find that out after hours."""
+    with tempfile.TemporaryDirectory(dir=out, prefix=".probe-") as name:
+        folder = Path(name)
+        (folder / "cgroup").mkdir()
+        unit, nonce, found = _unit(), secrets.token_hex(32), "0" * 64
+        argv = _scope(unit, planned.memory, folder / "cgroup", LOADER_TIMEOUT)
+        argv += _sandbox(planned.work, dict(planned.job.env))
+        argv += ["--", *_marked("probe", found, nonce), "/bin/true"]
+        outcome = _run_checker(argv, folder, unit, LOADER_TIMEOUT, stop)
+        if stop.reason():
+            return  # each job records that it did not start
+        want = f"begin probe {found} {nonce}\nend {nonce} 0\n".encode()
+        problems = _trial_problems(folder, outcome, want)
+        _require(not problems, f"a trial run failed: {'; '.join(problems)}")
 
 
 # ---- One job ----
@@ -718,14 +853,17 @@ class Record:
     def judged(self, status: str, reason: str) -> None:
         self.fields.update(status=status, reason=reason[:2000])
 
-    def write(self) -> None:
-        """Write `result.json` by rename, with the hash of every other file."""
+    def write(self, final: bool = True) -> None:
+        """Write `result.json` by rename, with the hash of every other file. Before the
+        checker starts, only the job's text is whole."""
+        paths = self.folder.rglob("*") if final else [self.folder / "job.txt"]
         files = {
             path.relative_to(self.folder).as_posix(): audit_toolchain.file_sha256(path)
-            for path in sorted(self.folder.rglob("*"))
-            if path.is_file() and not path.is_symlink()
+            for path in sorted(paths)
+            if path.is_file() and not path.is_symlink() and path.name != "result.json"
         }
-        doc = self.fields | {"ended": home._utc_now(), "files": files}
+        ended = home._utc_now() if final else None
+        doc = self.fields | {"ended": ended, "files": files}
         pairs = _scrub_pairs(self.session.package.path, self.session.out)
         scrubbed = {
             key: value if key in UNSCRUBBED else home._scrub(value, pairs)
@@ -747,44 +885,54 @@ def _result_dir(out: Path, name: str) -> Path:
         return folder
 
 
-def _start(session: Session, planned: Planned, record: Record) -> None:
-    job, stop = planned.job, session.stop
-    argv, env = [job.checker, *job.args], dict(job.env)
-    found = _handed_hash(job, argv, env, _hashed(planned.work, job, stop))
+def _as_handed(session: Session, planned: Planned, record: Record) -> str | None:
+    """Keep the text of the job as handed over; its hash, or None when it is refused."""
+    job = planned.job
+    files = _hashed(planned.work, job, session.stop)
+    handed = _handed(job, [job.checker, *job.args], dict(job.env), files)
+    (record.folder / "job.txt").write_bytes(audit_jobs.render(handed).encode())
+    found = audit_jobs.job_hash(handed)
     record.fields["job_hash"] = found
-    if found != planned.packed.hash:
-        record.judged(
-            "error",
-            "the job differs from the package's: the files, arguments or environment "
-            "handed over give another hash",
-        )
+    if found == planned.packed.hash:
+        return found
+    differing = ", ".join(audit_jobs.differences(job, handed)[:20])
+    record.judged(
+        "error", f"the job differs from the package's: another hash ({differing})"
+    )
+    return None
+
+
+def _start(session: Session, planned: Planned, record: Record) -> None:
+    job = planned.job
+    found = _as_handed(session, planned, record)
+    if found is None:
         return
-    record.fields["libraries"], why = _system_libraries(planned)
+    libraries, why = _system_libraries(planned, session.out, session.stop)
+    record.fields["libraries"] = libraries
     if why:
         record.fields["unavailable"] = record.fields["unavailable"] | {"libraries": why}
-    unit = f"math-proofs-audit-away-{os.getpid()}-{next(UNITS)}"
-    scope = _scope(unit, planned.memory, record.folder / "cgroup")
-    sandbox = _sandbox(planned.work, env)
+    unit = _unit()
+    seconds = planned.packed.seconds
+    scope = _scope(unit, planned.memory, record.folder / "cgroup", seconds)
+    sandbox = _sandbox(planned.work, dict(job.env))
     record.fields.update(scope=scope, sandbox=sandbox)
-    nonce = record.fields["nonce"]
-    shell = ["/bin/sh", "-c", SHELL_LINE, "sh", "/marks/marks", job.name, found, nonce]
-    command = [*scope, *sandbox, "--", *shell, *argv]
-    outcome = _run_checker(command, record.folder, unit, planned.packed.seconds, stop)
+    words = _marked(job.name, found, record.fields["nonce"])
+    command = [*scope, *sandbox, "--", *words, job.checker, *job.args]
+    # kept even when this runner is killed while the checker runs
+    record.judged("error", "started, not finished")
+    record.write(final=False)
+    outcome = _run_checker(command, record.folder, unit, seconds, session.stop)
+    record.fields.update(exit_status=outcome.rc, timed_out=outcome.timed_out)
     _judge(session, planned, record, outcome)
 
 
 def _judge(
     session: Session, planned: Planned, record: Record, outcome: Outcome
 ) -> None:
-    marks = _keep_marks(planned.work, record.folder)
     nonce, found = record.fields["nonce"], record.fields["job_hash"]
     want = f"begin {planned.job.name} {found} {nonce}\nend {nonce} {outcome.rc}\n"
-    record.fields.update(
-        exit_status=outcome.rc,
-        timed_out=outcome.timed_out,
-        names_found=_names_found(record.folder),
-    )
-    marked = marks == want.encode()
+    record.fields["names_found"] = _names_found(record.folder)
+    marked = (record.folder / "marks").read_bytes() == want.encode()
     record.judged(*_verdict(session, planned, outcome, record.folder, marked))
 
 
@@ -913,6 +1061,7 @@ def run(args: argparse.Namespace) -> int:
     with _locked(out):
         _require_disk(out, len(planned))
         with _stop_signals() as stop, _job_trees(path, planned) as ready:
+            _probe(out, ready[0], stop)
             session = Session(package, out, stop, common, args.together)
             return _run_jobs(session, ready)
 

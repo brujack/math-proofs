@@ -99,6 +99,7 @@ class Fake:
         config["needs_memory_gib"] = {"C9": 16}
         config["time_limits"] = {"C9": 100}
         config["expected_dupskips"] = ["Fib.a", "Fib.z"]
+        config["expected_dupproofs"] = ["Fib.Basic: a"]
         write(self.repo / "audits/fib/audit.json", json.dumps(config).encode())
         tools = (REPO_ROOT / "audits/tools.json").read_bytes()
         write(self.repo / "audits/tools.json", tools)
@@ -318,7 +319,8 @@ class TestPack(PackCase):
             },
         )
         self.assertEqual(
-            doc["expected"], {"dupskips": ["Fib.a", "Fib.z"], "dupproofs": []}
+            doc["expected"],
+            {"dupskips": ["Fib.a", "Fib.z"], "dupproofs": ["Fib.Basic: a"]},
         )
         self.assertEqual(
             (doc["package_version"], doc["family"], doc["toolchain"]),
@@ -629,6 +631,27 @@ class TestCheckPackage(PackCase):
         sol.rename(self.base / "moved")
         sol.symlink_to(self.base / "moved")
         self.found("different: files/audit/sol: a link", "missing: files/audit/sol/Fib")
+
+    def test_the_list_of_another_job(self) -> None:
+        other = (self.out / "jobs/C9.job.txt").read_bytes()
+        (self.out / "jobs/C15.job.txt").write_bytes(other)
+
+        def swapped(doc: dict[str, Any]) -> None:
+            doc["jobs"]["C15"]["hash"] = sha(other)
+            entry = {"size": len(other), "sha256": sha(other)}
+            doc["files"]["jobs/C15.job.txt"] = entry
+
+        self.rewrite(swapped)
+        self.found("different: jobs/C15.job.txt: the list of C9")
+
+    def test_a_link_is_not_opened(self) -> None:
+        write(self.base / "target", b"x")
+        (self.base / "link").symlink_to(self.base / "target")
+        with (
+            self.assertRaises(audit_pack.PackError),
+            audit_pack._regular(self.base / "link", "link"),
+        ):
+            pass
 
     def test_a_changed_job_file(self) -> None:
         with (self.out / "jobs/C9.job.txt").open("a") as handle:

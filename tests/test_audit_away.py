@@ -84,7 +84,7 @@ if command[0].endswith("ld-linux-x86-64.so.2"):
     print(LOADED.format(lib={lib!r}), end="")
     sys.exit(0)
 def host(word):
-    for inside in ("/audit", "/marks"):
+    for inside in binds:
         if word == inside or word.startswith(inside + "/"):
             return binds[inside] + word[len(inside):]
     return word
@@ -104,9 +104,10 @@ if argv == ["--version"]:
     sys.exit(0)
 at = argv.index("-c")
 out, rest = argv[at + 3], argv[at + 4:]
-name = rest[rest.index("/marks/marks") + 1]
+after = rest[rest.index("--") + 1:]
+name = after[4] if len(after) > 4 else "trace"
 with open({log!r}, "a") as log:
-    log.write(json.dumps(sys.argv[1:]) + "\\n")
+    log.write(json.dumps([name, sys.argv[1:]]) + "\\n")
 done = subprocess.run(rest, check=False)
 figures = {{"memory.peak": "4096\\n", "memory.swap.peak": "0\\n",
            "memory.events": "oom 0\\noom_kill 0\\n", "memory.swap.events": "max 0\\n"}}
@@ -246,6 +247,11 @@ class AwayCase(unittest.TestCase):
         self.assertEqual(len(found), 1, self.warned.getvalue())
         return found[0]
 
+    def expected_marks(self, result: dict[str, Any]) -> str:
+        name, nonce = result["name"], result["nonce"]
+        begin = f"begin {name} {result['job_hash']} {nonce}"
+        return f"{begin}\nend {nonce} 0\n"
+
     def left_beside(self) -> list[str]:
         return sorted(p.name for p in self.base.glob("package.job-*"))
 
@@ -274,6 +280,17 @@ class FakeCase(AwayCase):
         patcher = mock.patch.dict(os.environ, {"PATH": path})
         self.addCleanup(patcher.stop)
         patcher.start()
+        self.patch(audit_away, "LIBRARY_ROOT", new=self.base, create=True)
+
+    def scopes(self) -> list[tuple[str, list[str]]]:
+        """(job, `probe` or `trace`, systemd-run's arguments) of each scope started."""
+        if not self.systemd_log.exists():
+            return []
+        lines = self.systemd_log.read_text().splitlines()
+        return [(name, argv) for name, argv in map(json.loads, lines)]
+
+    def started(self) -> list[str]:
+        return [n for n, _ in self.scopes() if n not in ("probe", "trace")]
 
     def cgroup(self, name: str, **files: str | None) -> None:
         named = {key.replace("_", "."): value for key, value in files.items()}
@@ -316,6 +333,10 @@ class TestResult(FakeCase):
         self.assertIn("OOMPolicy=continue", result["scope"])
         self.assertIn("--expand-environment=no", result["scope"])
         self.assertIn("--unshare-all", result["sandbox"])
+        self.assertNotIn("--share-net", result["sandbox"])
+        self.assertNotIn("--bind", result["sandbox"])
+        self.assertIn("RuntimeMaxSec=120", result["scope"])
+        self.assertIn("KillSignal=SIGKILL", result["scope"])
         self.assertEqual(result["command"][1:], ["-v", "--fresh", "Fib"])
         self.assertRegex(result["started"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertRegex(result["ended"], r"Z$")
@@ -325,7 +346,7 @@ class TestResult(FakeCase):
         self.assertEqual(result["bwrap_version"], "bubblewrap 9.9.9")
         for key in ("cpu_model", "mem_total_kb", "kernel", "swaps", "process_limits"):
             self.assertIn(key, result)
-        self.assertEqual(result["libraries"][str(self.lib)], sha(b"a library"))
+        self.assertEqual(result["libraries"]["<parent>/libc.so.6"], sha(b"a library"))
         self.assertIn("/lib64/ld-linux-x86-64.so.2", result["libraries"])
         written = {
             p.relative_to(folder).as_posix(): sha(p.read_bytes())
@@ -340,15 +361,16 @@ class TestResult(FakeCase):
                 "cgroup/memory.peak",
                 "cgroup/memory.swap.events",
                 "cgroup/memory.swap.peak",
+                "job.txt",
                 "marks",
                 "stderr",
                 "stdout",
             ],
         )
-        nonce = result["nonce"]
+        self.assertEqual((folder / "marks").read_text(), self.expected_marks(result))
         self.assertEqual(
-            (folder / "marks").read_text(),
-            f"begin C9 {result['job_hash']} {nonce}\nend {nonce} 0\n",
+            (folder / "job.txt").read_text(),
+            (self.built.root / "jobs/C9.job.txt").read_text(),
         )
 
     def test_the_checker_gets_exactly_the_job(self) -> None:
@@ -364,6 +386,28 @@ class TestResult(FakeCase):
         self.assertEqual(names, {"HOME", "LEAN_PATH"})
         self.assertNotIn(result["nonce"], err)
         self.assertNotIn(result["job_hash"], err)
+
+    def test_the_result_is_on_disk_before_the_checker_starts(self) -> None:
+        seen = self.base / "seen.json"
+        self.built.add("C9", PASSING + f"cp {self.out}/*-C9/result.json {seen}\n")
+        self.assertEqual(self.main(), 0, self.warned.getvalue())
+        early, final = json.loads(seen.read_text()), self.result("C9")
+        self.assertEqual(
+            (early["status"], early["reason"]), ("error", "started, not finished")
+        )
+        self.assertEqual(early["nonce"], final["nonce"])
+        self.assertEqual((early["exit_status"], early["ended"]), (None, None))
+        self.assertEqual(early["files"], {"job.txt": final["files"]["job.txt"]})
+
+    def test_the_exit_status_survives_our_later_crash(self) -> None:
+        self.built.add("C9", PASSING)
+        self.built.add("C15", PASSING + "sleep 30\n", seconds=1)
+        self.patch(audit_away, "_names_found", side_effect=RuntimeError("late"))
+        self.assertEqual(self.main(), 1)
+        ended, late = self.result("C9"), self.result("C15")
+        self.assertEqual(ended["reason"], "our runner failed: RuntimeError: late")
+        self.assertEqual((ended["exit_status"], ended["timed_out"]), (0, False))
+        self.assertEqual((late["exit_status"], late["timed_out"]), (None, True))
 
     def test_the_nonce_is_new_for_each_start(self) -> None:
         self.built.add("C9", PASSING)
@@ -387,6 +431,8 @@ class TestResult(FakeCase):
         text = (result["dir"] / "result.json").read_text()
         self.assertNotIn("rented-box-7", text)
         self.assertNotIn(str(home), text)
+        self.assertNotIn(str(self.base), text)
+        self.assertIn("<parent>/package.job-", text)
         self.assertIn("rented-box-7", (result["dir"] / "stdout").read_text())
 
     def test_names_not_in_the_streams(self) -> None:
@@ -496,7 +542,8 @@ class TestStatus(FakeCase):
     def test_cgroup_files_are_read_before_a_kill(self) -> None:
         group = self.base / "group"
         group.mkdir()
-        (group / "memory.peak").write_text("77\n")
+        for at, name in enumerate(audit_away.CGROUP_FILES):
+            (group / name).write_text(f"{77 + at}\n")
         self.patch(audit_away, "_cgroup_dir", return_value=group)
         self.cgroup(
             "C9",
@@ -507,7 +554,16 @@ class TestStatus(FakeCase):
         )
         self.judged(PASSING + "sleep 30\n", seconds=1)
         folder = self.result("C9")["dir"]
-        self.assertEqual((folder / "cgroup/memory.peak").read_text(), "77\n")
+        kept = {p.name: p.read_text() for p in (folder / "cgroup").iterdir()}
+        self.assertEqual(
+            kept,
+            {
+                "memory.peak": "77\n",
+                "memory.swap.peak": "78\n",
+                "memory.events": "79\n",
+                "memory.swap.events": "80\n",
+            },
+        )
         self.assertIn("1", (group / "cgroup.kill").read_text())
 
     def test_a_stream_over_the_limit(self) -> None:
@@ -524,20 +580,48 @@ class TestStatus(FakeCase):
         self.assertEqual(status, "error")
         self.assertIn("stream", reason)
 
-    def test_a_forged_end_mark(self) -> None:
-        script = PASSING + "printf 'end 0 0\\n' >> ../marks/marks\n"
-        status, reason = self.judged(script)
-        self.assertEqual(status, "error")
-        self.assertIn("mark", reason)
+    def test_a_checker_cannot_reach_the_marks(self) -> None:
+        script = (
+            PASSING
+            + "echo x 2>/dev/null > /marks/marks\n"
+            + "echo x 2>/dev/null > ../marks/marks\n"
+            + "(echo forged >&9) 2>/dev/null\ntrue\n"
+        )
+        self.built.add("C9", script)
+        self.assertEqual(self.main(), 0, self.warned.getvalue())
+        result = self.result("C9")
+        self.assertEqual(
+            (result["dir"] / "marks").read_text(), self.expected_marks(result)
+        )
 
-    def test_a_link_in_place_of_the_marks_is_not_followed(self) -> None:
-        secret = self.base / "secret"
-        secret.write_text("secret")
-        script = PASSING + f"ln -sf {secret} ../marks/marks\n"
+    def test_the_marks_can_only_be_added_to_through_the_shell(self) -> None:
+        script = PASSING + "echo x 2>/dev/null > /proc/$PPID/fd/9\ntrue\n"
         status, reason = self.judged(script)
         self.assertEqual(status, "error")
         self.assertIn("mark", reason)
-        self.assertFalse((self.result("C9")["dir"] / "marks").exists())
+        marks = (self.result("C9")["dir"] / "marks").read_text()
+        self.assertTrue(marks.startswith("begin C9 "), marks)
+
+    def test_the_file_size_limit_of_the_child(self) -> None:
+        self.built.add("C9", PASSING + "cat /proc/self/limits >&2\n")
+        self.main()
+        err = (self.result("C9")["dir"] / "stderr").read_text()
+        limit = str((16 << 20) + (1 << 20))
+        line = next(x for x in err.splitlines() if x.startswith("Max file size"))
+        self.assertEqual(line.split()[3:5], [limit, limit])
+
+    def test_a_full_disk_is_no_failure(self) -> None:
+        flag = self.base / "full"
+        real = shutil.disk_usage
+
+        def usage(path: Any) -> Any:
+            found = real(path)
+            return found._replace(free=1 << 20) if flag.exists() else found
+
+        self.patch(shutil, "disk_usage", side_effect=usage)
+        status, reason = self.judged(f"#!/bin/sh\ntouch {flag}\nexit 1\n")
+        self.assertEqual(status, "error")
+        self.assertIn("disk", reason)
 
     def test_a_file_outside_the_list_is_not_there(self) -> None:
         self.built.add("C15", PASSING)  # brings sol/Own/C15.olean into the package
@@ -620,6 +704,14 @@ class TestModuleRule(FakeCase):
             "checked 2 declarations",
         )
         self.assertEqual(status, "pass")
+
+    def test_a_second_proof_nobody_expects(self) -> None:
+        status = self.judged(
+            f"replaying {MODULE}",
+            "dupproof: checked second proof of a",
+            "checked 2 declarations",
+        )
+        self.assertEqual(status, "fail")
 
     def test_another_module_replayed(self) -> None:
         self.assertEqual(
@@ -740,6 +832,12 @@ class TestRefusals(FakeCase):
                 self.refused("HOST_NOTE", "--host-note", str(self.base / "note.json"))
         self.refused("HOST_NOTE", "--host-note", str(self.base / "absent.json"))
 
+    def test_memory_available_is_read_once(self) -> None:
+        self.built.add("C15", PASSING)
+        read = self.patch(audit_external, "mem_available_bytes", side_effect=[64 << 30])
+        self.assertEqual(self.main(), 0, self.warned.getvalue())
+        self.assertEqual(read.call_count, 1)
+
     def test_only_runs_the_named_job(self) -> None:
         self.assertEqual(self.main("--only", MODULE), 0, self.warned.getvalue())
         self.assertEqual(self.results("C9"), [])
@@ -770,6 +868,12 @@ class TestOneJobBroken(FakeCase):
         self.assertIn("differs from the package", refused["reason"])
         self.assertNotEqual(refused["job_hash"], refused["package_job_hash"])
         self.assertIsNone(refused["exit_status"])
+        self.assertIn("/audit/sol/Own/C9.olean", refused["reason"])
+        self.assertEqual(
+            refused["files"]["job.txt"],
+            sha((refused["dir"] / "job.txt").read_bytes()),
+        )
+        self.assertIn(sha(b"other"), (refused["dir"] / "job.txt").read_text())
         self.assertEqual(self.result("C15")["status"], "pass")
 
     def test_arguments_and_environment_are_in_the_hash(self) -> None:
@@ -778,21 +882,25 @@ class TestOneJobBroken(FakeCase):
         env = dict(job.env)
         checker = [job.checker, *job.args]
         want = self.built.jobs["C9"]["hash"]
-        self.assertEqual(audit_away._handed_hash(job, checker, env, files), want)
+
+        def hashed(argv: list[str], variables: dict[str, str]) -> str:
+            handed = audit_away._handed(job, argv, variables, files)
+            return audit_jobs.job_hash(handed)
+
+        self.assertEqual(hashed(checker, env), want)
         for argv, variables in (
             ([*checker, "More"], env),
             (checker, env | {"EXTRA": "1"}),
         ):
-            got = audit_away._handed_hash(job, argv, variables, files)
-            self.assertNotEqual(got, want)
+            self.assertNotEqual(hashed(argv, variables), want)
 
     def test_our_own_crash_loses_no_other_result(self) -> None:
         real = audit_away._system_libraries
 
-        def libraries(planned: Any) -> Any:
+        def libraries(planned: Any, out: Path, stop: Any) -> Any:
             if planned.job.name == "C9":
                 raise RuntimeError("broken on rented-box-7")
-            return real(planned)
+            return real(planned, out, stop)
 
         self.patch(audit_away, "_system_libraries", side_effect=libraries)
         self.assertEqual(self.main(), 1)
@@ -819,7 +927,7 @@ class TestOneJobBroken(FakeCase):
             self.assertEqual(
                 self.result(name)["reason"], "not started: stopped by SIGTERM"
             )
-        self.assertFalse(self.systemd_log.exists(), "a job was started")
+        self.assertEqual(self.started(), [])
         self.assertEqual(self.left_beside(), [])
 
     def test_a_loader_that_cannot_list_gives_null_with_a_reason(self) -> None:
@@ -877,6 +985,86 @@ class TestNotAttested(unittest.TestCase):
             with self.subTest(name):
                 text = (SCRIPTS / name).read_text()
                 self.assertNotRegex(text, r"(?m)^\s*(import|from) audit_(away|pack)")
+
+
+class TestProbe(FakeCase):
+    """A trial run before any job: the same scope, sandbox and marks."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.built.add("C9", PASSING, limit_gib=4)
+
+    def refused(self, part: str) -> None:
+        self.assertEqual(self.main(), 2, self.warned.getvalue())
+        self.assertIn("audit-away: refused: a trial run failed", self.warned.getvalue())
+        self.assertIn(part, self.warned.getvalue())
+        self.assertEqual(self.started(), [])
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(self.left_beside(), [])
+
+    def test_the_trial_has_the_shape_of_a_job(self) -> None:
+        self.assertEqual(self.main(), 0, self.warned.getvalue())
+        names = [name for name, _ in self.scopes()]
+        self.assertEqual(names, ["probe", "trace", "C9"])
+        for _, argv in self.scopes():
+            self.assertIn("MemoryMax=4294967296", argv)
+            self.assertIn("MemorySwapMax=0", argv)
+            self.assertIn("--unshare-all", argv)
+
+    def test_a_cgroup_file_that_cannot_be_read(self) -> None:
+        for name in audit_away.CGROUP_FILES:
+            with self.subTest(name):
+                key = name.replace("swap.", "swap_").replace(".", "_")
+                self.cgroup("probe", **{key: None})
+                self.refused(name)
+
+    def test_marks_that_do_not_work(self) -> None:
+        self.patch(audit_away, "SHELL_LINE", new="exit 0")
+        self.refused("mark")
+
+    def test_a_signal_during_the_trial(self) -> None:
+        real = audit_away._probe
+
+        def probe(out: Path, planned: Any, stop: Any) -> None:
+            os.kill(os.getpid(), signal.SIGTERM)
+            self.assertTrue(stop.event.wait(10))
+            real(out, planned, stop)
+
+        self.patch(audit_away, "_probe", side_effect=probe)
+        self.assertEqual(self.main(), 1, self.warned.getvalue())
+        self.assertEqual(self.result("C9")["reason"], "not started: stopped by SIGTERM")
+
+
+class TestLibraries(FakeCase):
+    def libraries(self) -> tuple[Any, str]:
+        self.built.add("C9", PASSING)
+        self.assertEqual(self.main(), 0, self.warned.getvalue())
+        result = self.result("C9")
+        return result["libraries"], result["unavailable"].get("libraries", "")
+
+    def refused(self, part: str) -> None:
+        libraries, why = self.libraries()
+        self.assertIsNone(libraries["<parent>/libc.so.6"])
+        self.assertIn(part, why)
+
+    def test_a_path_outside_usr_is_not_hashed(self) -> None:
+        self.patch(audit_away, "LIBRARY_ROOT", new=Path("/usr"))
+        self.refused("not under")
+
+    def test_a_link_out_of_the_root_is_not_hashed(self) -> None:
+        self.lib.unlink()
+        self.lib.symlink_to(self.base.parent)
+        self.refused("libc.so.6")
+
+    def test_a_file_that_is_too_large(self) -> None:
+        self.patch(audit_away, "LIBRARY_MAX", new=3)
+        self.refused("too large")
+
+    def test_a_trace_that_is_too_long(self) -> None:
+        self.patch(audit_away, "TRACE_MAX", new=10)
+        libraries, why = self.libraries()
+        self.assertIsNone(libraries)
+        self.assertIn("too long", why)
 
 
 class TestMake(unittest.TestCase):
@@ -1004,6 +1192,45 @@ class RealAwayTests(AwayCase):
         self.assertEqual(self.main(), 1)
         self.assertEqual(self.status("C9"), ("error", "killed (signal 9)"))
         self.assertIn("stream", self.status("C15")[1])
+
+    def test_the_marks_and_the_network(self) -> None:
+        script = (
+            PASSING
+            + "echo x 2>/dev/null > /marks/marks\n"
+            + "(echo forged >&9) 2>/dev/null\n"
+            + "cat /proc/net/dev >&2\ncat /proc/self/limits >&2\ntrue\n"
+        )
+        self.built.add("C9", script)
+        self.assertEqual(self.main(), 0, self.warned.getvalue())
+        result = self.result("C9")
+        self.assertEqual(
+            (result["dir"] / "marks").read_text(), self.expected_marks(result)
+        )
+        err = (result["dir"] / "stderr").read_text().splitlines()
+        devices = [x.partition(":")[0].strip() for x in err if ":" in x]
+        self.assertEqual(devices, ["lo"])
+        size = next(x for x in err if x.startswith("Max file size"))
+        self.assertEqual(size.split()[3], str((16 << 20) + (1 << 20)))
+
+    def test_the_marks_through_the_shell_give_no_pass(self) -> None:
+        script = PASSING + "echo x 2>/dev/null > /proc/$PPID/fd/9\ntrue\n"
+        self.built.add("C9", script)
+        self.main()
+        result = self.result("C9")
+        marks = (result["dir"] / "marks").read_text()
+        self.assertTrue(marks.startswith("begin C9 "), marks)
+        if marks != self.expected_marks(result):
+            self.assertEqual(result["status"], "error")
+
+    def test_the_scope_ends_without_its_runner(self) -> None:
+        self.patch(audit_away, "RUNTIME_MARGIN", new=0)
+        group = self.base / "group"
+        group.mkdir()
+        argv = audit_away._scope(audit_away._unit(), 64 << 20, group, 1)
+        done = subprocess.run(
+            [*argv, "sleep", "30"], capture_output=True, timeout=20, check=False
+        )
+        self.assertNotEqual(done.returncode, 0)
 
 
 if __name__ == "__main__":

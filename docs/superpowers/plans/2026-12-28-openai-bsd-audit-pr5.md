@@ -1,5 +1,7 @@
 # OpenAI Weak BSD Audit PR5 (the Family Verdict and its Page): Implementation Plan
 
+> **Status: DONE** (math-proofs#60, merged 2026-12-28)
+
 spec: docs/superpowers/specs/2026-12-26-openai-bsd-audit-design.md
 scope: PR5
 

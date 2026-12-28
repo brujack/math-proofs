@@ -7,6 +7,7 @@ remote; nothing touches the network or a real remote.
 import contextlib
 import hashlib
 import html
+import importlib
 import importlib.util
 import io
 import json
@@ -25,6 +26,11 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "render_audit_site.py"
+for _folder in ("scripts", "tests"):
+    sys.path.insert(0, str(REPO_ROOT / _folder))
+# As in test_audit_family: it replaces `sys.modules["audit_external"]` on import, so it
+# must come before the renderer binds that name.
+importlib.import_module("test_audit_external")
 
 spec = importlib.util.spec_from_file_location("render_audit_site", SCRIPT)
 assert spec is not None and spec.loader is not None
@@ -4919,6 +4925,482 @@ class AwayRunPageTests(unittest.TestCase):
         passed = re.findall(r"(\d+) of (\d+) checks passed", page)
         self.assertEqual(len(passed), 1)
         self.assertLess(int(passed[0][0]), int(passed[0][1]))
+
+
+FAMILY_PASS = "Passed on two processor models"
+FAMILY_HELD = "Not passed yet"
+HASH_SENTENCE = (
+    "The file hashes detect damage and mix-ups. They do not protect against a "
+    "dishonest server."
+)
+VOIDS_REL = "audits/void-results.json"
+NEWER, OLDER = "20261220T000000Z", "20261219T000000Z"
+ZEN2 = "AMD Ryzen Threadripper 3960X 24-Core Processor"
+ZEN4 = "AMD Ryzen 9 7950X 16-Core Processor"
+JOB_HASH = "7" * 64
+CLOUD = {
+    "provider": "aws",
+    "instance_type": "r8a.8xlarge",
+    "region": "us-east-2",
+    "zone": "us-east-2a",
+    "image_id": "ami-1",
+}
+
+
+def family_doc(
+    model: str, statuses: dict[str, str] | None = None, **extra: Any
+) -> dict[str, Any]:
+    """A version 3 run with every planned check `pass`; `statuses` overrides."""
+    wanted = {**dict.fromkeys(site.rule.PLANNED, "pass"), **(statuses or {})}
+    checks = [check(cid, status) for cid, status in wanted.items()]
+    lists = {key: {"observed": []} for key in site.rule.LISTS}
+    for item in checks:
+        if item["id"] == "C10":
+            item["c10"] = {"not_passed": [], **lists}
+    doc = results(results_version=3, sha=NOTE_SHA, checks=checks)
+    doc["machine"] = {"cpu_model": model, "threads": 48, "usable_cpus": 40}
+    doc["jobs"] = {"C9": JOB_HASH, "C15": JOB_HASH}
+    return {**doc, **extra}
+
+
+def two_runs(**statuses: str) -> dict[str, Any]:
+    return {
+        NEWER: family_doc(ZEN4, statuses),
+        OLDER: family_doc(ZEN2, statuses),
+    }
+
+
+def away_result(
+    job: str = "C9",
+    status: str = "pass",
+    reason: str = "it ran",
+    model: str = ZEN2,
+    matched: bool = True,
+    note: Any = None,
+    later: list[dict[str, Any]] | None = None,
+    stamp: str = "20261221T000000Z",
+    **result: Any,
+) -> Any:
+    body = {
+        "name": job,
+        "family": FAMILY,
+        "sha": NOTE_SHA,
+        "job_hash": JOB_HASH,
+        "cpu_model": model,
+        "mem_total_kb": 268435456,
+        "host_note": CLOUD if note is None else note,
+        **result,
+    }
+    first = {
+        "judgment": 1,
+        "status": status,
+        "reason": reason,
+        "matched": matched,
+        "dupskips": [],
+        "dupproofs": [],
+    }
+    return site.record.Recorded(f"{stamp}-{job}", body, [first, *(later or [])])
+
+
+def family_reader(
+    stamps: Any,
+    voids: Any = (),
+    audit: Any = NOTE_AUDIT,
+    site_doc: Any = None,
+) -> FakeReader:
+    """`note_reader`, with every run recorded and a voids file at the tip."""
+    tip = note_reader(audit=audit, site_doc=site_doc)
+    tip.files[VOIDS_REL] = {"version": 1, "voids": list(voids)}
+    assert tip.records is not None
+    recorded = tip.records[results_rel()]
+    tip.records = {results_rel(stamp): recorded for stamp in stamps}
+    return tip
+
+
+@contextlib.contextmanager
+def away_loaded(results: Any, problems: tuple[str, ...] = ()) -> Iterator[None]:
+    found = site.load.Loaded(tuple(results), problems)
+    with mock.patch.object(site.load, "load_away", lambda folder: found):
+        yield
+
+
+def render_family(
+    runs: dict[str, Any],
+    away: Any = (),
+    reader: Any = None,
+    problems: tuple[str, ...] = (),
+    prepare: Any = None,
+) -> tuple[str, str]:
+    """The family page and the index of the runs, by stamp, with `away` recorded."""
+    with tmpdir() as root:
+        audits, out = root / "audits", root / "out"
+        for stamp, doc in runs.items():
+            write_run(audits, doc, stamp=stamp)
+        if prepare is not None:
+            prepare(audits / FAMILY)
+        with away_loaded(away, problems):
+            site.render(audits, out, reader or family_reader(runs))
+        page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        return page, (out / "index.html").read_text(encoding="utf-8")
+
+
+def verdict_part(page: str) -> str:
+    """The family section, up to what follows it."""
+    start = page.index("<h2>Result across processor models</h2>")
+    end = re.search(r"<h2>(?!Result)|<p class=\"note\">|<h3>\d", page[start + 4 :])
+    return page[start : start + 4 + end.start()] if end else page[start:]
+
+
+class FamilyVerdictTests(unittest.TestCase):
+    def assert_withheld(self, page: str, *problems: str) -> None:
+        part = verdict_part(page)
+        self.assertIn(f"<strong>{FAMILY_HELD}.</strong>", part)
+        self.assertNotIn(FAMILY_PASS, page)
+        self.assertNotIn(": all passed", page)
+        self.assertNotIn(html.escape(site.AXIOM_SENTENCE), page)
+        for problem in problems:
+            self.assertIn(problem, html.unescape(part))
+
+    def test_a_pass_names_the_two_models_and_every_check(self) -> None:
+        page, index = render_family(two_runs())
+        part = verdict_part(page)
+        self.assertIn(f"<strong>{FAMILY_PASS}:</strong> {ZEN4}, {ZEN2}</p>", part)
+        rows = cells(part)
+        self.assertEqual(
+            [r[0] for r in rows], [c for c in site.rule.PLANNED if c != "C6"]
+        )
+        self.assertEqual({r[1] for r in rows}, {"pass"})
+        self.assertEqual({r[2] for r in rows}, {f"{ZEN4}, {ZEN2}"})
+        for absent in (FAMILY_HELD, "or more", "other machines", HASH_SENTENCE):
+            self.assertNotIn(absent, page)
+        for absent in ("judged again", "Failures recorded", site.ONE_RUN_COUNT):
+            self.assertNotIn(absent, page)
+        self.assertIn("C1, C14, C3, C4: all passed", page)
+        self.assertNotIn(FAMILY_PASS, index)
+        self.assertNotIn("processor", index)
+
+    def test_the_section_comes_before_the_note(self) -> None:
+        page, _ = render_family(two_runs())
+        self.assertLess(
+            page.index("Result across processor models"),
+            page.index("<h2>The verification</h2>"),
+        )
+
+    def test_three_models_say_at_least_two(self) -> None:
+        runs = {**two_runs(), "20261218T000000Z": family_doc("cpu C")}
+        page, _ = render_family(runs)
+        self.assertIn(f"{FAMILY_PASS} or more:</strong>", page)
+        self.assertIn("Each check passed on at least two of them.", page)
+
+    def test_one_model_is_not_a_pass(self) -> None:
+        runs = {NEWER: family_doc(ZEN4), OLDER: family_doc(ZEN4)}
+        page, _ = render_family(runs)
+        self.assert_withheld(page, "C1: not passed on two processor models")
+
+    def test_a_failure_in_another_run_marks_the_count_as_one_run(self) -> None:
+        runs = {**two_runs(), "20261218T000000Z": family_doc("cpu C", {"C5": "fail"})}
+        page, _ = render_family(runs)
+        self.assert_withheld(page, "run 20261218T000000Z: C5 failed")
+        self.assertIn(site.ONE_RUN_COUNT, page)
+
+    def test_a_problem_beside_passing_checks_shows_no_pass(self) -> None:
+        page, _ = render_family(two_runs(), problems=("away/junk: not a result",))
+        self.assert_withheld(page, "away/junk: not a result")
+        self.assertIn("C1 withheld, C14 withheld", page)
+        self.assertIn(site.ONE_RUN_COUNT, page)
+
+    def test_moved_work_is_named_with_its_machine(self) -> None:
+        runs = two_runs(C9="away")
+        runs = {stamp: {**doc, "verdict": "away"} for stamp, doc in runs.items()}
+        away = [
+            away_result(model=ZEN2),
+            away_result(model=ZEN4, note="own", stamp="20261222T000000Z"),
+        ]
+        page, _ = render_family(runs, away)
+        part = verdict_part(page)
+        self.assertIn(FAMILY_PASS, part)
+        self.assertIn("<h3>Work done on other machines</h3>", part)
+        self.assertIn(HASH_SENTENCE, part)
+        table = part[part.index("Work done") :]
+        self.assertEqual(
+            cells(table),
+            [
+                [
+                    "C9", "pass", "it ran", "yes", "aws r8a.8xlarge",
+                    f"{ZEN2} (AMD Zen 2)", "256.0 GiB", "us-east-2",
+                ],
+                [
+                    "C9", "pass", "it ran", "yes", "the auditor's own machine",
+                    f"{ZEN4} (AMD Zen 4)", "256.0 GiB", "not applicable",
+                ],
+            ],
+        )  # fmt: skip
+        # the steps read the family's statuses, not the main run's `away`
+        self.assertIn("<p>C9, C10: all passed</p>", page)
+        self.assertIn(site.ONE_RUN_COUNT, page)
+
+    def test_a_result_that_does_not_count_says_why(self) -> None:
+        away = [
+            away_result(matched=False),
+            away_result(status="error", stamp="20261222T000000Z"),
+            away_result(model="", note={"region": "r"}, stamp="20261223T000000Z"),
+        ]
+        away[2].result.pop("mem_total_kb")
+        page, _ = render_family(two_runs(), away)
+        rows = cells(
+            page[
+                page.index("Work done") : page.index(
+                    "</table>", page.index("Work done")
+                )
+            ]
+        )
+        self.assertEqual(rows[0][3], "no: pass: it ran (matches no home run)")
+        self.assertEqual(rows[1][3], "no")
+        self.assertEqual(rows[2][3], "no: pass with no processor model")
+        self.assertEqual(
+            rows[2][4:], ["not recorded", "not recorded", "not measured", "r"]
+        )
+
+    def test_a_rejudged_result_shows_both_statuses_and_the_reason(self) -> None:
+        later = {
+            "judgment": 2,
+            "status": "pass",
+            "reason": "lists agree",
+            "matched": True,
+            "approval": "the list was wrong",
+            "dupskips": [],
+            "dupproofs": [],
+        }
+        away = [away_result(status="fail", reason="lists differ", later=[later])]
+        page, _ = render_family(two_runs(), away)
+        self.assertIn("Results that were judged again or set aside", page)
+        self.assertIn(
+            "20261221T000000Z-C9: judged fail (lists differ); then judged pass "
+            "(lists agree), reason recorded for this change: the list was wrong",
+            page,
+        )
+        self.assertNotIn("Set aside (", page)
+
+    def test_a_voided_result_shows_its_reason(self) -> None:
+        void = {
+            "family": FAMILY,
+            "result": "20261221T000000Z-C9",
+            "reason": "wrong machine",
+        }
+        reader = family_reader(two_runs(), voids=[void])
+        other = away_result(stamp="20261222T000000Z", sha="0" * 40)
+        page, _ = render_family(two_runs(), [away_result(), other], reader)
+        self.assertIn("Set aside (voided: wrong machine)", page)
+        self.assertNotIn("20261222T000000Z-C9: judged", page)
+        self.assertNotIn("matches it", page)
+
+    def test_a_result_of_another_commit_is_not_in_the_history(self) -> None:
+        later = {"judgment": 2, "status": "pass", "reason": "r", "matched": True}
+        away = [away_result(later=[later], sha="0" * 40, job_hash="0" * 64)]
+        page, _ = render_family(two_runs(), away)
+        self.assertNotIn("judged again", page)
+
+    def test_earlier_failures_are_listed(self) -> None:
+        away = [away_result(status="fail", reason="old failure", job_hash="0" * 64)]
+        page, _ = render_family(two_runs(), away)
+        part = verdict_part(page)
+        self.assertIn(FAMILY_PASS, part)
+        self.assertIn("<h3>Failures recorded for the same commit</h3>", part)
+        self.assertIn("away 20261221T000000Z-C9: fail: old failure", part)
+
+    def test_the_page_describes_the_family_s_main_run(self) -> None:
+        newest = "20261223T000000Z"
+        runs = {
+            newest: family_doc("cpu C", {"C9": "error"}, verdict="error"),
+            **two_runs(),
+        }
+        page, _ = render_family(runs)
+        self.assertIn(FAMILY_PASS, page)
+        self.assertIn("C9, C10: all passed", page)
+        self.assertLess(page.index(f"<h3>{NEWER}"), page.index("Other runs (2)"))
+        self.assertGreater(page.index(f"<h3>{newest}"), page.index("Other runs (2)"))
+
+    def test_without_a_usable_site_json_the_section_is_shown(self) -> None:
+        reader = family_reader(two_runs())
+        del reader.blobs[SITE_REL]
+        page, _ = render_family(two_runs(), reader=reader)
+        self.assertIn(FAMILY_PASS, page)
+        self.assertNotIn("The verification", page)
+
+    def test_an_unreviewed_run_adds_no_pass(self) -> None:
+        reader = family_reader(two_runs())
+        assert reader.records is not None
+        del reader.records[results_rel(OLDER)]
+        page, _ = render_family(two_runs(), reader=reader)
+        self.assert_withheld(page, "not passed on two processor models")
+
+    def test_what_cannot_be_read_withholds(self) -> None:
+        def spoil(family_dir: Path) -> None:
+            (family_dir / "runs" / OLDER / "exports.sha256").write_text("junk\n")
+            (family_dir / "runs" / "junk").mkdir()
+            broken = family_dir / "runs" / "20261201T000000Z"
+            broken.mkdir()
+            (broken / "results.json").write_text("[" * 200000)
+
+        reader = family_reader(two_runs())
+        del reader.files[VOIDS_REL]
+        page, _ = render_family(two_runs(), reader=reader, prepare=spoil)
+        self.assert_withheld(
+            page,
+            f"run {OLDER}: unreadable exports.sha256",
+            "skipped run directory: junk",
+            "run 20261201T000000Z: results.json unreadable",
+            "audits/void-results.json is missing or not usable",
+        )
+
+    def test_an_unreadable_audit_json_withholds(self) -> None:
+        reader = family_reader(two_runs())
+        assert reader.records is not None
+        recorded = reader.records[results_rel(NEWER)]
+        real = recorded.json
+        reads = {"count": 0}
+
+        def flaky(path: str) -> Any:
+            # `_inputs_reviewed` reads it once a run; the third read is the lists'
+            if path == CONFIG_REL:
+                reads["count"] += 1
+                if reads["count"] == 3:
+                    return None
+            return real(path)
+
+        with mock.patch.object(recorded, "json", flaky):
+            page, _ = render_family(two_runs(), reader=reader)
+        self.assert_withheld(page, f"{CONFIG_REL} of run {NEWER} could not be read")
+
+    def test_the_lists_of_the_recorded_audit_json_are_compared(self) -> None:
+        audit = {**NOTE_AUDIT, "expected_dupskips": ["A.b"]}
+        page, _ = render_family(
+            two_runs(), reader=family_reader(two_runs(), audit=audit)
+        )
+        self.assert_withheld(page, "dupskips differ from audit.json")
+
+    def test_malformed_runs_give_a_page(self) -> None:
+        for field, value in (
+            ("checks", "x"),
+            ("checks", [1]),
+            ("jobs", []),
+            ("machine", "x"),
+            ("inputs", "x"),
+            ("sha", 5),
+        ):
+            with self.subTest(field=field, value=value):
+                runs = two_runs()
+                runs[OLDER][field] = value
+                page, _ = render_family(runs)
+                self.assert_withheld(page)
+
+    def test_markup_is_escaped(self) -> None:
+        note = {**CLOUD, "region": "<region>", "provider": "<maker>"}
+        later = {
+            "judgment": 2,
+            "status": "fail",
+            "reason": "<reason>",
+            "matched": True,
+            "approval": "<approval>",
+        }
+        away = [
+            away_result(job="<job>", model="<model>", note=note, later=[later]),
+            away_result(reason="<earlier>", status="fail", job_hash="0" * 64,
+                        stamp="20261222T000000Z"),
+        ]  # fmt: skip
+        away[0] = away[0]._replace(result={**away[0].result, "name": "<job>"})
+        stored = two_runs()
+        stored[NEWER]["jobs"]["<job>"] = JOB_HASH
+        page, _ = render_family(stored, away, problems=("<problem>",))
+        for word in ("job", "model", "region", "maker", "reason", "approval",
+                     "earlier", "problem"):  # fmt: skip
+            self.assertNotIn(f"<{word}>", page, word)
+            self.assertIn(f"&lt;{word}&gt;", page, word)
+
+    def test_text_utf8_cannot_encode_is_replaced(self) -> None:
+        def name_it(family_dir: Path) -> None:
+            os.mkdir(os.fsencode(family_dir / "runs") + b"/bad\xff")
+
+        away = [away_result(status="fail", reason="lone \ud800 one")]
+        page, _ = render_family(two_runs(), away, prepare=name_it)
+        self.assert_withheld(page, "lone \ufffd one", "bad\ufffd")
+
+    def test_a_void_that_matches_nothing_is_named(self) -> None:
+        voids = [
+            {"family": FAMILY, "result": "20261201T000000Z-C9", "reason": "typo <a>"},
+            {"runner_blob": "4" * 40, "reason": "bad runner"},
+            {"family": "nowhere", "result": "20261201T000000Z-C9", "reason": "lost"},
+        ]
+        page, index = render_family(two_runs(), reader=family_reader(two_runs(), voids))
+        self.assertIn(
+            f"result 20261201T000000Z-C9 of project {FAMILY}, and no recorded result "
+            "matches it: typo &lt;a&gt;",
+            page,
+        )
+        self.assertNotIn("bad runner", page)
+        self.assertNotIn("lost", page)
+        self.assertIn(f"runner script {'4' * 40}, and no recorded result", index)
+        self.assertIn("of project nowhere", index)
+        self.assertNotIn("typo", index)
+
+    def test_a_runner_blob_some_result_ran_is_not_unused(self) -> None:
+        void = {"runner_blob": "4" * 40, "reason": "bad runner"}
+        away = [away_result(scripts={"x": "4" * 40})]
+        reader = family_reader(two_runs(), [void])
+        page, index = render_family(two_runs(), away, reader)
+        self.assertNotIn("bad runner", index)
+        self.assertIn("Set aside (voided: bad runner)", page)
+
+
+class FamilyRecordTests(unittest.TestCase):
+    """Away results as the real recorder writes them, loaded from a copy of the tree."""
+
+    def test_recorded_results_and_a_junk_entry(self) -> None:
+        load_tests = importlib.import_module("test_audit_family_load")
+        case = load_tests.LoadCase("run")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.recorded()
+        family_dir = case.copy()
+        name = family_dir.name
+        (family_dir / "away" / "junk").mkdir()
+        doc = family_doc(ZEN4, family=name)
+        write_run(family_dir.parent, doc, stamp=NEWER)
+        audit = {"family": name}
+        reader = FakeReader(
+            files={
+                f"audits/{name}/audit.json": audit,
+                VOIDS_REL: {"version": 1, "voids": []},
+            }
+        )
+        out = case.tmp / "site"
+        site.render(family_dir.parent, out, reader)
+        page = (out / name / "index.html").read_text(encoding="utf-8")
+        self.assertIn(FAMILY_HELD, page)
+        self.assertIn("away/junk: the name is not &lt;stamp&gt;-&lt;job&gt;", page)
+
+
+class UnaskablePathTests(unittest.TestCase):
+    def test_a_path_git_cannot_be_given_has_no_blob(self) -> None:
+        reader = site.GitReader(REPO_ROOT, "origin", "HEAD")
+        for path in ("a\0b", "a\ud800b"):
+            with self.subTest(path=path):
+                self.assertIsNone(reader.blob(path))
+
+
+class UnversionedFamilyTests(unittest.TestCase):
+    """A family whose newest finished run has no `results_version` keeps its page."""
+
+    def test_the_page_is_byte_for_byte_as_before(self) -> None:
+        fixture = (
+            REPO_ROOT / "tests" / "fixtures" / "audit-site-no-results-version.html"
+        )
+        self.assertEqual(render_one(results())[1], fixture.read_text(encoding="utf-8"))
+
+    def test_an_older_versioned_run_does_not_change_that(self) -> None:
+        runs = {NEWER: results(), OLDER: family_doc(ZEN2)}
+        page, _ = render_family(runs, reader=READER)
+        self.assertNotIn("Result across processor models", page)
 
 
 if __name__ == "__main__":

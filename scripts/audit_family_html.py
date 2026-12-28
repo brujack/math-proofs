@@ -17,12 +17,16 @@ import audit_family as rule
 
 SCOPE = (
     "This result puts together the recorded runs that have the same code and the same "
-    "inputs, from every machine. A check counts only when it passed on two different "
+    "inputs, from every machine. A check passes only if it passed on two different "
     "processor models."
 )
 PROGRAMS_ONLY = "These results come from programs. They cover the checks listed here and nothing else."
 C6_NOTE = "C6 is not listed: it gives information only and cannot pass or fail."
 MORE_MODELS = "Each check passed on at least two of them."
+C10_NOTE = (
+    "For C10 the column names every model that passed some module. Each module passed "
+    "on at least two of them."
+)
 MOVED_INTRO = (
     "These jobs ran apart from the runs below. Their results were recorded afterwards."
 )
@@ -31,8 +35,8 @@ HASH_LIMIT = (
     "dishonest server."
 )
 EARLIER_INTRO = (
-    "These come from other inputs or other job lists for the same code. They do not "
-    "change the result above."
+    "These failures are from runs of the same code with other inputs or job lists. "
+    "They do not change the result above."
 )
 OWN_MACHINE = "the auditor's own machine"
 NOT_RECORDED = "not recorded"
@@ -53,35 +57,39 @@ class View(NamedTuple):
     sha: object  # the audited commit
 
 
-def _esc(value: object) -> str:
+def esc(value: object) -> str:
+    """`html.escape` with quotes, for any JSON or log value."""
     return html.escape(str(value), quote=True)
 
 
 def _para(text: str) -> str:
-    return f"<p>{_esc(text)}</p>\n"
+    return f"<p>{esc(text)}</p>\n"
 
 
 def _list(items: Sequence[str]) -> str:
-    return "<ul>\n" + "".join(f"<li>{_esc(i)}</li>\n" for i in items) + "</ul>\n"
+    return "<ul>\n" + "".join(f"<li>{esc(i)}</li>\n" for i in items) + "</ul>\n"
 
 
 def _headline(found: rule.Family) -> str:
     if found.problems:
-        return "<p><strong>Not passed yet.</strong></p>\n" + _list(found.problems)
+        return "<p><strong>Not passed.</strong></p>\n" + _list(found.problems)
     models = sorted({m for verdict in found.checks.values() for m in verdict.models})
     more = len(models) > rule.NEEDED
     lead = f"Passed on two processor models{' or more' if more else ''}:"
-    line = f"<p><strong>{lead}</strong> {_esc(', '.join(models))}</p>\n"
+    line = f"<p><strong>{lead}</strong> {esc(', '.join(models))}</p>\n"
     return line + (_para(MORE_MODELS) if more else "")
 
 
 def _checks(found: rule.Family, style: Style) -> str:
     rows = [
-        [_esc(cid), _esc(verdict.status), _esc(", ".join(verdict.models) or "none")]
+        [esc(cid), esc(verdict.status), esc(", ".join(verdict.models) or "none")]
         for cid, verdict in found.checks.items()
     ]
     head = ["check", "result", "processor models with a pass"]
-    return style.table(head, rows) + _para(C6_NOTE) + _para(PROGRAMS_ONLY)
+    c10 = found.checks.get("C10")
+    by_module = _para(C10_NOTE) if c10 and c10.status == "pass" else ""
+    table = style.table(head, rows) + by_module
+    return table + _para(C6_NOTE) + _para(PROGRAMS_ONLY)
 
 
 def _machine(note: object) -> tuple[str, str]:
@@ -100,10 +108,19 @@ def _processor(model: object, style: Style) -> str:
     return f"{model} ({style.family_of(model.strip())})"
 
 
-def _counted(standing: record.Standing) -> str:
+def _voided(standing: record.Standing) -> str:
+    """The voids' reasons, and that a fail they do not clear still counts."""
+    reasons = standing.why.removeprefix("voided: ")
+    still = "; its fail still counts" if standing.failed else ""
+    return f"Voided: {reasons}{still}"
+
+
+def _adds_a_pass(standing: record.Standing) -> str:
+    if standing.voided:
+        return f"no: {_voided(standing)}"
     if standing.counts:
         return "yes"
-    explained = standing.voided or standing.judgment.get("status") == "pass"
+    explained = standing.judgment.get("status") == "pass"
     return f"no: {standing.why}" if explained else "no"
 
 
@@ -114,22 +131,22 @@ def _moved_row(moved: rule.Moved, style: Style) -> list[str]:
         moved.job,
         standing.judgment.get("status"),
         standing.judgment.get("reason"),
-        _counted(standing),
+        _adds_a_pass(standing),
         machine,
         _processor(standing.result.get("cpu_model"), style),
         style.gib(standing.result.get("mem_total_kb")),
         region,
     ]
-    return [_esc(cell) for cell in cells]
+    return [esc(cell) for cell in cells]
 
 
 def _moved(found: rule.Family, style: Style) -> str:
     if not found.moved:
         return ""
-    head = ["job", "result", "reason", "counted", "machine", "processor"]
+    head = ["job", "result", "reason", "adds a pass", "machine", "processor"]
     rows = [_moved_row(moved, style) for moved in found.moved]
     return (
-        "<h3>Work done on other machines</h3>\n"
+        "<h3>Work done separately</h3>\n"
         + _para(MOVED_INTRO)
         + style.table([*head, "memory", "region"], rows)
         + _para(HASH_LIMIT)
@@ -146,7 +163,7 @@ def _judged(judgment: Mapping[str, Any]) -> str:
 
 def _history_line(result: record.Recorded, standing: record.Standing) -> str:
     said = "; then ".join(_judged(j) for j in result.judgments)
-    aside = f". Set aside ({standing.why})" if standing.voided else ""
+    aside = f". {_voided(standing)}" if standing.voided else ""
     return f"{result.name}: {said}{aside}"
 
 
@@ -162,7 +179,7 @@ def _history(view: View) -> str:
     ]
     if not lines:
         return ""
-    return "<h3>Results that were judged again or set aside</h3>\n" + _list(lines)
+    return "<h3>Results that were judged again or voided</h3>\n" + _list(lines)
 
 
 def _earlier(found: rule.Family) -> str:
@@ -197,6 +214,6 @@ def unused_text(void: Mapping[str, Any]) -> str:
         else f"result {void.get('result')} of project {void.get('family')}"
     )
     return (
-        f"audits/void-results.json names {named}, and no recorded result matches it: "
+        f"audits/void-results.json names {named}, and no readable recorded result matches it: "
         f"{void.get('reason')}"
     )

@@ -631,6 +631,20 @@ class MoreRuleTests(unittest.TestCase):
         self.assertEqual(judge(halves(), [outside]).earlier, (said_of,))
 
 
+class MainRunTests(unittest.TestCase):
+    def test_the_newest_of_the_group_that_adds_a_pass(self) -> None:
+        runs = [run("3", "cpu C", "error"), *two()]
+        self.assertEqual(family.main_run(runs).stamp, "2")
+        self.assertEqual(judge(runs).main, "2")
+
+    def test_else_the_newest_finished_one(self) -> None:
+        runs = [run("2", "cpu A", "error"), run("1", "cpu B", "error")]
+        self.assertEqual(family.main_run(runs).stamp, "2")
+
+    def test_no_finished_run_has_none(self) -> None:
+        self.assertIsNone(family.main_run([run("1", "cpu A", "partial")]))
+
+
 class UnreadTests(unittest.TestCase):
     def test_unread_entries_come_first(self) -> None:
         found = family.judge([run("1", "a")], [], EXPECTED, unread=["not read"])

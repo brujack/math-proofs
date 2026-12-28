@@ -82,7 +82,7 @@ class SectionTests(unittest.TestCase):
 
     def test_an_unused_entry_is_described_by_what_it_names(self) -> None:
         by_blob = html_of.unused_text({"runner_blob": "4" * 40, "reason": "bad"})
-        self.assertIn(f"names runner script {'4' * 40}, and no", by_blob)
+        self.assertIn(f"names runner script {'4' * 40}, and no readable", by_blob)
         by_name = html_of.unused_text({"family": "f", "result": "r", "reason": "bad"})
         self.assertIn("names result r of project f, and no", by_name)
 

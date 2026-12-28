@@ -17,7 +17,6 @@ Standard library only (R24); it shares no code with `audit_external.py`.
 
 import argparse
 import hashlib
-import html
 import io
 import json
 import os
@@ -36,6 +35,7 @@ import audit_family as rule
 import audit_family_html as family_html
 import audit_family_load as load
 import check_project_readmes as readmes
+from audit_family_html import esc
 
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 FAMILY_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -71,7 +71,9 @@ TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
 LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+NO_AWAY = load.Loaded((), ())
 WITHHELD = "withheld"
+WITHHELD_NOTE = "Withheld: this check passed, but the result as a whole did not."
 ONE_RUN_COUNT = (
     "This count is for one run only. The result across processor models is at the "
     "top of the page."
@@ -205,19 +207,16 @@ class Reader(Protocol):
     def recorded(self, path: str) -> "Reader | None": ...
 
 
-def esc(value: object) -> str:
-    """`html.escape` with quotes, for any JSON or log value."""
-    return html.escape(str(value), quote=True)
-
-
 def _prose(text: str) -> str:
     """Escape renderer prose or a reviewed statement note, then turn each backtick pair into a `<code>` span."""
     return re.sub(r"`([^`]*)`", r"<code>\1</code>", esc(text))
 
 
 def _is_number(value: object) -> bool:
-    """An int or float that is not a bool (`True` is an int in Python)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """A float, or an int a float can hold, and not a bool (`True` is an int)."""
+    if isinstance(value, int):
+        return not isinstance(value, bool) and abs(value) <= sys.float_info.max
+    return isinstance(value, float)
 
 
 def _seconds(value: Any) -> str:
@@ -438,6 +437,11 @@ def _kernel_rows(doc: Doc, cid: str) -> list[list[str]]:
 
 def _comparators(doc: Doc) -> list[Doc]:
     return [_as_dict(item) for item in _as_list(doc.get("comparators"))]
+
+
+def _named(doc: Doc) -> list[Doc]:
+    """The comparators whose name is a string; only those can be matched by name."""
+    return [c for c in _comparators(doc) if isinstance(c.get("name"), str)]
 
 
 def _nonempty_str(value: object) -> bool:
@@ -879,22 +883,28 @@ def _unreviewed(doc: Doc, family: str, recorded: Reader | None) -> str:
     return "" if reviewed else f" ({esc('inputs not reviewed')})"
 
 
-def _run_header(stamp: str, doc: Doc, label: str) -> str:
+def _run_header(stamp: str, doc: Doc, label: str, withheld: bool) -> str:
+    """`withheld` marks a run that passed on a page whose family did not."""
+    verdict = _verdict_label(doc.get("verdict"))
+    if withheld and doc.get("verdict") == "pass":
+        verdict += " (this run only)"
     return (
-        f"<h3>{esc(stamp)}: {esc(_verdict_label(doc.get('verdict')))}{label}</h3>"
+        f"<h3>{esc(stamp)}: {esc(verdict)}{label}</h3>"
         f"<p>{esc(doc.get('started'))} to {esc(doc.get('finished'))}; "
         f"{esc(_machine_text(doc))}; total {_total_seconds(doc):.1f} s</p>\n"
     )
 
 
-def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
+def _run_section(
+    run: Path, stamp: str, out_dir: Path, reader: Reader, withheld: bool = False
+) -> str:
     doc = _read_results(run)
     if doc is None:
         return _note(f"{stamp}: results.json unreadable")
     family = run.parent.parent.name
     recorded = reader.recorded(_results_rel(family, stamp))
     tools = None if recorded is None else recorded.json(TOOLS_REL)
-    head = _run_header(stamp, doc, _unreviewed(doc, family, recorded))
+    head = _run_header(stamp, doc, _unreviewed(doc, family, recorded), withheld)
     checks = ["id", "name", "status", "seconds", "peak memory"]
     return (
         head
@@ -1176,18 +1186,18 @@ def _challenge_note(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str:
     return _prose_note(TYPE_OF_EXPLANATION) if "type_of%" in text else ""
 
 
-def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:
+def _theorem_html(
+    site_doc: Doc, doc: Doc, judged: Doc, audit: Doc, recorded: Reader
+) -> str:
     """R5: one block per comparator of the run, in the run's order."""
-    configured = {
-        c.get("name"): c for c in map(_as_dict, _as_list(audit.get("comparators")))
-    }
-    pairs = _c14_pairs(doc, audit)
+    configured = {c["name"]: c for c in _named(audit)}
+    pairs = _c14_pairs(judged, audit)
     configured_sources = [
         c for c in _as_list(audit.get("statement_sources")) if isinstance(c, dict)
     ]
     out = []
-    for cmp in _comparators(doc):
-        name = str(cmp.get("name"))
+    for cmp in _named(doc):
+        name = cmp["name"]
         cfg = configured.get(name, {})
         names = ", ".join(str(t) for t in _as_list(cmp.get("theorem_names")))
         heading = _as_dict(_as_dict(site_doc.get("statements")).get(name)).get(
@@ -1246,9 +1256,9 @@ def _family_statuses(doc: Doc, found: rule.Family | None) -> Doc:
     return {**doc, "checks": checks}
 
 
-def _verdict_html(shown: Shown, audit: Doc) -> str:
+def _verdict_html(shown: Shown, judged: Doc, audit: Doc) -> str:
     """R6: the count line, the axiom sentence and one sentence per mapped statement source."""
-    doc, judged = shown.doc, _family_statuses(shown.doc, shown.found)
+    doc = shown.doc
     counted = [c for c in _checks(doc) if c.get("id") != "C6"]
     passed = sum(1 for c in counted if c.get("status") == "pass")
     finished = doc.get("finished")
@@ -1260,10 +1270,10 @@ def _verdict_html(shown: Shown, audit: Doc) -> str:
         out.append(f"<p>{esc(ONE_RUN_COUNT)}</p>\n")
     if all(_status(judged, cid) == "pass" for cid in ("C1", "C11", "C7")):
         out.append(f"<p>{esc(AXIOM_SENTENCE)}</p>\n")
-    names = {c.get("name") for c in _comparators(doc)}
+    names = [c["name"] for c in _named(doc)]
     out.extend(
         _source_sentence(c, e)
-        for c, e in _c14_pairs(doc, audit)
+        for c, e in _c14_pairs(judged, audit)
         if c.get("comparator") in names
     )
     return "".join(out)
@@ -1316,7 +1326,9 @@ def _sourced(audit: Doc) -> bool:
 def _verification_html(doc: Doc, audit: Doc) -> str:
     sourced = _sourced(audit)
     steps = "".join(_step_html(doc, step, sourced) for step in VERIFICATION_STEPS)
-    return f"<h2>The verification</h2>\n{steps}{_c6_html(doc)}"
+    held = any(c.get("status") == WITHHELD for c in _checks(doc))
+    legend = f"<p>{esc(WITHHELD_NOTE)}</p>\n" if held else ""
+    return f"<h2>The verification</h2>\n{legend}{steps}{_c6_html(doc)}"
 
 
 C18_LEAN_FORMS = {
@@ -1781,14 +1793,15 @@ def _verification_note(
     audit = _as_dict(recorded.json(f"audits/{family}/audit.json"))
     tools = recorded.json(TOOLS_REL)
     auditor, background = site_doc.get("auditor"), site_doc.get("background")
+    judged = _family_statuses(doc, shown.found)  # what every claim of a pass reads
     return (
         _subject(site_doc, doc)
         + (f"<p>{esc(auditor)}</p>\n" if auditor else "")
-        + _verdict_html(shown, audit)
+        + _verdict_html(shown, judged, audit)
         + (f"<p>{esc(background)}</p>\n" if background else "")
-        + _theorem_html(site_doc, doc, audit, recorded)
-        + _verification_html(_family_statuses(doc, shown.found), audit)
-        + _trust_html(doc, audit, tools)
+        + _theorem_html(site_doc, doc, judged, audit, recorded)
+        + _verification_html(judged, audit)
+        + _trust_html(judged, audit, tools)
         + _references_html(site_doc)
         + _reproduction_html(doc, family, stamp, recorded.rev, tools)
     )
@@ -1828,42 +1841,47 @@ def _voids(reader: Reader) -> list[Mapping[str, Any]] | None:
     return load.voids_of(reader.json(readmes.VOIDS_FILE))
 
 
+def _recorded_audit(reader: Reader, family: str, stamp: str) -> Doc | None:
+    """`audit.json` at the commit that recorded the run, or None."""
+    recorded = reader.recorded(_results_rel(family, stamp))
+    return None if recorded is None else recorded.json(f"audits/{family}/audit.json")
+
+
 def _family_view(
-    family_dir: Path,
+    family: str,
+    loaded: load.Loaded,
     runs: list[rule.HomeRun],
     unread: list[str],
     reader: Reader,
 ) -> family_html.View:
     """R29 over the family's runs and away results, with the reviewed voids."""
-    loaded, voids = load.load_away(family_dir), _voids(reader)
+    voids = _voids(reader)
     unread = [*unread, *loaded.problems]
     if voids is None:
         unread.append(f"{readmes.VOIDS_FILE} is missing or not usable")
     standings = record.standing(loaded.results, voids or [])
-    # the main run does not depend on `audit.json`, which is read where it was recorded
-    main = rule.judge(runs, standings, {}).main
-    recorded = reader.recorded(_results_rel(family_dir.name, main))
-    path = f"audits/{family_dir.name}/audit.json"
-    expected = None if recorded is None else recorded.json(path)
+    main = rule.main_run(runs)
+    stamp, sha = ("", None) if main is None else (main.stamp, main.doc.get("sha"))
+    expected = _recorded_audit(reader, family, stamp)
     if expected is None:
-        unread.append(f"{path} of run {main} could not be read")
+        unread.append(f"audits/{family}/audit.json of run {stamp} could not be read")
     found = rule.judge(runs, standings, expected or {}, unread=unread)
-    sha = next((run.doc.get("sha") for run in runs if run.stamp == found.main), None)
     return family_html.View(found, loaded.results, voids or [], sha)
 
 
 def _family_verdict(
-    family_dir: Path,
-    docs: dict[str, Doc | None],
+    family: str,
+    loaded: load.Loaded,
+    runs: tuple[list[rule.HomeRun], list[str]],
     refused: list[str],
     reader: Reader,
 ) -> family_html.View | None:
     """The family's verdict, or None when its newest finished run is not one R29 judges."""
-    runs, unread = _home_runs(family_dir, docs, reader)
-    if not rule.applies(runs):
+    read, unread = runs
+    if not rule.applies(read):
         return None
     unread += [f"skipped run directory: {name}" for name in refused]
-    return _family_view(family_dir, runs, unread, reader)
+    return _family_view(family, loaded, read, unread, reader)
 
 
 def _processor_family(model: str) -> str:
@@ -1875,29 +1893,21 @@ def _family_section(view: family_html.View) -> str:
     return family_html.section(view, style)
 
 
-def _unused_voids(
-    family_dirs: Sequence[Path], voids: list[Mapping[str, Any]]
-) -> list[Mapping[str, Any]]:
-    """The entries that match no result recorded under any of `family_dirs`."""
-    results = [r for d in family_dirs for r in load.load_away(d).results]
-    return record.unused_voids(results, voids)
-
-
-def _family_void_notes(family_dir: Path, reader: Reader) -> list[str]:
+def _family_void_notes(family: str, loaded: load.Loaded, reader: Reader) -> list[str]:
     """R29's unused entries that name a result of this family."""
     voids = _voids(reader) or []
-    named = [v for v in voids if v.get("family") == family_dir.name]
-    unused = _unused_voids([family_dir], named) if named else []
+    named = [v for v in voids if v.get("family") == family]
+    unused = record.unused_voids(loaded.results, named)
     return [_note(family_html.unused_text(void)) for void in unused]
 
 
-def _root_void_notes(
-    family_dirs: Sequence[Path], names: set[str], reader: Reader
-) -> list[str]:
-    """The unused entries no project page shows: a runner script, or an unknown project."""
+def _root_void_notes(loaded: Mapping[str, load.Loaded], reader: Reader) -> list[str]:
+    """The unused entries no project page shows: a runner script, or an unknown project.
+    `loaded` holds every project that has a page."""
     voids = _voids(reader) or []
-    elsewhere = [v for v in voids if v.get("family") not in names]
-    unused = _unused_voids(family_dirs, elsewhere) if elsewhere else []
+    elsewhere = [v for v in voids if v.get("family") not in loaded]
+    results = [r for found in loaded.values() for r in found.results]
+    unused = record.unused_voids(results, elsewhere)
     return [_note(family_html.unused_text(void)) for void in unused]
 
 
@@ -1906,6 +1916,7 @@ def _family_page(
     out_dir: Path,
     reader: Reader,
     site: tuple[Doc | None, str | None] = (None, None),
+    loaded: load.Loaded = NO_AWAY,
 ) -> tuple[str, Doc | None]:
     """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1919,11 +1930,12 @@ def _family_page(
     runs = family_dir / "runs"
     docs = {s: _read_results(runs / s) for s in stamps}
     main = next((s for s in stamps if _finished(docs[s])), None)
-    view = _family_verdict(family_dir, docs, refused, reader)
+    read = _home_runs(family_dir, docs, reader)
+    view = _family_verdict(family_dir.name, loaded, read, refused, reader)
     if view is not None:
         main = view.found.main
         sections.append(_family_section(view))
-    sections.extend(_family_void_notes(family_dir, reader))
+    sections.extend(_family_void_notes(family_dir.name, loaded, reader))
     title = family_dir.name
     if site_doc is not None:
         note = None
@@ -1937,7 +1949,8 @@ def _family_page(
             sections.append(note)
             title = str(site_doc["title"])
     if main is not None:
-        sections.append(_run_section(runs / main, main, out_dir, reader))
+        withheld = view is not None and bool(view.found.problems)
+        sections.append(_run_section(runs / main, main, out_dir, reader, withheld))
     others = [_run_section(runs / s, s, out_dir, reader) for s in stamps if s != main]
     if others:
         sections.append(
@@ -1990,15 +2003,17 @@ def render(
     good, refused = _family_dirs(audits_dir)
     named = {audits_dir / n for n in unrun if FAMILY_NAME.fullmatch(n)}
     rows = []
+    loaded: dict[str, load.Loaded] = {}
     for family_dir in sorted({*good, *(named - {audits_dir / n for n in refused})}):
         site_doc, problem = _site(family_dir.name, reader)
         out_dir = out / family_dir.name
-        _, latest = _family_page(family_dir, out_dir, reader, (site_doc, problem))
+        away = loaded[family_dir.name] = load.load_away(family_dir)
+        page_site = (site_doc, problem)
+        _, latest = _family_page(family_dir, out_dir, reader, page_site, away)
         title = str(site_doc["title"]) if site_doc else ""
         rows.append(_root_line(family_dir.name, latest, title))
     notes = [_note(f"skipped project directory: {n}") for n in refused]
-    pages = {*good, *named}
-    notes += _root_void_notes(good, {p.name for p in pages}, reader)
+    notes += _root_void_notes(loaded, reader)
     body = "<h2>Projects</h2>\n<ul>\n" + "".join(rows) + "</ul>\n" + "".join(notes)
     (out / "index.html").write_text(_page("External proof audits", body), "utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")
@@ -2087,7 +2102,7 @@ class GitReader:
         try:
             raw = _git(self.repo, ["cat-file", "blob", f"{self.rev}:{path}"])
             loaded = json.loads(raw)
-        except (PublishError, ValueError):
+        except (PublishError, ValueError, RecursionError):
             return None
         return loaded if isinstance(loaded, dict) else None
 

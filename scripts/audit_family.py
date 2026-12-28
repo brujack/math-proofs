@@ -485,6 +485,14 @@ def _earlier(
             yield f"run {run.stamp}, other inputs: {said}"
 
 
+def main_run(runs: Sequence[HomeRun]) -> HomeRun | None:
+    """The run the family's page describes, of `runs` newest first: the newest of the
+    group that adds passes, else the newest finished one."""
+    group, _ = _group(runs)
+    adds = (run for run in group if _home(run).adds)
+    return next(adds, group[0] if group else None)
+
+
 def judge(
     runs: Sequence[HomeRun],
     away: Sequence[record.Standing],
@@ -514,7 +522,7 @@ def judge(
     if (lists or bad_lists or unread_c10) and checks["C10"].status == "pass":
         checks["C10"] = checks["C10"]._replace(status=LISTS_DIFFER)
     problems += short + lists
-    main = next((h.run for h in homes if h.adds), group[0] if group else None)
+    main = main_run(runs)
     return Family(
         group=tuple(run.stamp for run in group),
         main=main.stamp if main else "",

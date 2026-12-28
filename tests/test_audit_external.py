@@ -54,11 +54,16 @@ render_audit_site = importlib.util.module_from_spec(spec)
 sys.modules["render_audit_site"] = render_audit_site
 spec.loader.exec_module(render_audit_site)
 
+audit_jobs = sys.modules["audit_jobs"]
+REAL_AWAY_INPUTS = audit_external._away_inputs
+audit_toolchain = sys.modules["audit_toolchain"]
+
 BEAL_INPUTS = {
     "scripts/audit_external.py",
     "scripts/audit_sources.py",
     "scripts/audit_toolchain.py",
     "scripts/audit_mathlib.py",
+    "scripts/audit_jobs.py",
     "scripts/ExportCheck.lean",
     "audits/beal-385/audit.json",
     "audits/beal-385/Sanity.lean",
@@ -1265,6 +1270,7 @@ class StdlibOnlyTests(unittest.TestCase):
     def test_scripts_import_only_stdlib(self) -> None:
         renderer = SCRIPTS / "render_audit_site.py"
         siblings = (  # audit_external's first-party imports, and the in-container driver
+            SCRIPTS / "audit_jobs.py",
             SCRIPTS / "audit_sources.py",
             SCRIPTS / "audit_toolchain.py",
             SCRIPTS / "audit_toolchain_inner.py",
@@ -1281,7 +1287,8 @@ class StdlibOnlyTests(unittest.TestCase):
         with self.subTest(script=SCRIPT.name):
             self.assertLessEqual(
                 self.imported_roots(SCRIPT),
-                stdlib | {"audit_mathlib", "audit_sources", "audit_toolchain"},
+                stdlib
+                | {"audit_jobs", "audit_mathlib", "audit_sources", "audit_toolchain"},
             )
         with self.subTest(script=cli.name):
             self.assertLessEqual(
@@ -2852,6 +2859,16 @@ class ScopedRunSandboxedTests(FakeToolCase):
 
 def real_bwrap_available() -> bool:
     return shutil.which("bwrap") is not None
+
+
+def require_sandbox() -> None:
+    """Skip a test of the real tools without bwrap or a user scope; under CI their
+    absence is a failure, so that the tests cannot skip unseen."""
+    if real_bwrap_available() and scope_works():
+        return
+    if "CI" in os.environ:
+        raise AssertionError("bwrap and a user scope are required under CI=true")
+    raise unittest.SkipTest("bwrap or a systemd user scope is not available")
 
 
 class RealBwrapS0Tests(unittest.TestCase):
@@ -7963,6 +7980,35 @@ class C10ListTests(C10Case):
                 self.assertEqual(result.status, "pass", result.reason)
                 self.assertEqual(self.lists(result, "empty_modules"), ([], [], []))
 
+    def test_the_reason_says_how_many_problems_it_leaves_out(self) -> None:
+        # The BSD trial's reason named five of sixteen modules and read as all of them.
+        five = "p0; p1; p2; p3; p4"
+        for count, expected in ((5, five), (6, f"{five} (and 1 more)")):
+            found = [f"p{i}" for i in range(count)]
+            with (
+                self.subTest(count=count),
+                mock.patch.object(audit_external, "_c10_problems", return_value=found),
+            ):
+                result = self.run_c10()
+                self.assertEqual((result.status, result.reason), ("fail", expected))
+
+    def test_a_list_problem_says_how_many_entries_it_leaves_out(self) -> None:
+        for count, more in ((3, ""), (5, " (and 2 more)")):
+            with self.subTest(count=count):
+                self.says("Beal.A", *(f"{SKIP}d{i}" for i in range(count)))
+                self.assertEqual(
+                    self.run_c10().reason,
+                    f"expected_dupskips: extra d0, d1, d2{more}, missing none",
+                )
+
+    def test_the_first_items_of_a_list(self) -> None:
+        shown = audit_external.first_items
+        self.assertEqual(shown([], 2), "none")
+        self.assertEqual(shown(["a"], 2), "a")
+        self.assertEqual(shown(["a", "b"], 2), "a, b")
+        self.assertEqual(shown(["a", "b", "c", "d"], 2), "a, b (and 2 more)")
+        self.assertEqual(shown(["a", "b"], 1, "; "), "a (and 1 more)")
+
     def test_an_unlisted_empty_module_fails(self) -> None:
         self.says("Beal.C", checked=0)
         result = self.run_c10()
@@ -8046,6 +8092,8 @@ class C10RecordTests(C10Case):
                 "peak_module": "Beal.B",
                 "longest_module": "Beal.C",
                 "not_passed": [],
+                "away": [],
+                "own_limits": [],
                 "dupskips": self.EMPTY,
                 "dupproofs": self.EMPTY,
                 "empty_modules": self.EMPTY,
@@ -9579,6 +9627,8 @@ class RunnerCase(unittest.TestCase):
         )
         self.attest = mock.Mock(return_value=None)
         patches.append(mock.patch.object(audit_external, "attest_sources", self.attest))
+        # hashes real trees; `AwayInputsTests` covers it
+        patches.append(mock.patch.object(audit_external, "_away_inputs"))
         for name in (
             "s0",
             *(
@@ -9879,7 +9929,7 @@ class UsageTests(RunnerCase):
 class ResultsFileTests(RunnerCase):
     def test_results_json_carries_version_2_first(self) -> None:
         self.main()
-        self.assertEqual(next(iter(self.results().items())), ("results_version", 2))
+        self.assertEqual(next(iter(self.results().items())), ("results_version", 3))
 
     def test_c10_names_are_scrubbed_and_stay_sorted(self) -> None:
         home = str(Path.home())
@@ -10770,6 +10820,7 @@ RECORD_INPUTS = (
     "scripts/audit_sources.py",
     "scripts/audit_toolchain.py",
     "scripts/audit_mathlib.py",
+    "scripts/audit_jobs.py",
     "scripts/ExportCheck.lean",
     f"audits/{FAMILY_ID}/audit.json",
     f"audits/{FAMILY_ID}/Sanity.lean",
@@ -10870,6 +10921,10 @@ def tree_files(root: Path) -> dict[str, bytes]:
     }
 
 
+RECORD_MANIFEST = "aa  lib/lean/Secret.Audited.olean\nbb  lib/lean/Other.olean\n"
+RECORD_MANIFEST_SHA = hashlib.sha256(RECORD_MANIFEST.encode()).hexdigest()
+
+
 class RecordCase(unittest.TestCase):
     """A repo with a bare origin, a fake run directory and `record` over them."""
 
@@ -10925,6 +10980,8 @@ class RecordCase(unittest.TestCase):
                     "reason": "",
                 }
             )
+            if cid == "C5":
+                checks[-1]["detail"] = f"manifest_sha256 {RECORD_MANIFEST_SHA}"
         for check in checks:
             if check["id"] == "C10":
                 check["detail"] = f"dupskip_sha256 {DUPSKIP_SHA}"
@@ -10972,9 +11029,7 @@ class RecordCase(unittest.TestCase):
         (self.run_dir / "results.json").write_text(
             json.dumps(self.doc, indent=1), encoding="utf-8"
         )
-        (self.run_dir / "manifest.txt").write_text(
-            "aa  lib/lean/Secret.Audited.olean\nbb  lib/lean/Other.olean\n"
-        )
+        (self.run_dir / "manifest.txt").write_text(RECORD_MANIFEST)
         (self.run_dir / "exports.sha256").write_text(
             f"{'a' * 64}  exports/challenge/Beal.ndjson\n"
         )
@@ -11027,6 +11082,8 @@ def c10_record(**extra: Any) -> dict[str, Any]:
         "longest_seconds": 1.5,
         "longest_module": "A.B",
         "not_passed": [],
+        "away": [],
+        "own_limits": [],
         "dupskips": copy.deepcopy(empty),
         "dupproofs": copy.deepcopy(empty),
         "empty_modules": copy.deepcopy(empty),
@@ -11039,7 +11096,7 @@ class C10PublicRecordTests(RecordCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.doc["results_version"] = 2
+        self.doc["results_version"] = 3
         for item in self.doc["checks"]:
             item["c10"] = None
         self.c10 = next(c for c in self.doc["checks"] if c["id"] == "C10")
@@ -11298,7 +11355,7 @@ class C10PublicRecordTests(RecordCase):
         self.assert_refused("keys")
 
     def test_an_unknown_version_is_refused(self) -> None:
-        for bad in (1, 3, "2", 2.0, True, None):
+        for bad in (1, 2, "3", 3.0, True, None):
             with self.subTest(version=bad):
                 self.doc["results_version"] = bad
                 self.assert_refused("results_version")
@@ -11743,6 +11800,9 @@ class RecordContentTests(RecordCase):
             self.assertNotIn(b"Secret.Audited", text)
 
     def test_a_run_without_a_manifest_records_none(self) -> None:
+        # C5 did not pass, so it wrote none
+        next(c for c in self.doc["checks"] if c["id"] == "C5")["status"] = "fail"
+        self.doc["verdict"] = "fail"
         self.stage()
         (self.run_dir / "manifest.txt").unlink()
         shutil.rmtree(self.run_dir / "exports")
@@ -12083,6 +12143,7 @@ class RecordRequiredInputTests(RecordCase):
         "scripts/audit_sources.py",
         "scripts/audit_toolchain.py",
         "scripts/audit_mathlib.py",
+        "scripts/audit_jobs.py",
         "scripts/ExportCheck.lean",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",
@@ -13260,6 +13321,25 @@ class MakeTargetTests(unittest.TestCase):
                 "2",
             ],
         )
+
+    def test_audit_passes_away_when_set(self) -> None:
+        away = "C9,C15,OAI.NumberTheory.BSD.RADCOM.ST.Frob,A_1.b2"
+        rc, _, err, argv = self.stubbed("audit", "FAMILY=beal-385", f"AWAY={away}")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(
+            argv,
+            ["scripts/audit_external.py", "--family", "beal-385", "--away", away],
+        )
+
+    def test_a_hostile_away_is_refused(self) -> None:
+        for value in ("C9;id", "C9 C15", "A'", "$$(id)", "a-b"):
+            with self.subTest(value=value):
+                rc, _, err, argv = self.stubbed(
+                    "audit", "FAMILY=beal-385", f"AWAY={value}"
+                )
+                self.assertNotEqual(rc, 0)
+                self.assertIn("AWAY", err)
+                self.assertEqual(argv, [])
 
     def test_audit_recipe_text_never_holds_a_value(self) -> None:
         rc, out, _ = self.make("-n", "audit", "FAMILY=zq-fam-9", "CHECKS=CQ7", "JOBS=2")
@@ -15006,7 +15086,14 @@ class LibraryOptionsTests(ConfigCase):
         steps = audit_external._setup_steps()
         at = steps.index(audit_external._check_keys)
         self.assertEqual(steps[at - 1], audit_external._compute_closure)
-        self.assertEqual(steps[at + 1], audit_external.update_pristine)
+        self.assertEqual(
+            steps[at + 1 : at + 4],
+            [
+                audit_external._check_away,
+                audit_external.planned_away,
+                audit_external.update_pristine,
+            ],
+        )
         cfg = self.load(library_config({"OAI.Gone": {"a": True}}))
         with self.assertRaisesRegex(audit_external.SetupError, "OAI.Gone"):
             audit_external._check_keys(mock.Mock(cfg=cfg, closure={}))
@@ -15822,6 +15909,1439 @@ class PristineBuildTests(ExportCase):
                 self.assertIn(said, result.reason)
                 self.assertEqual(started, [])
                 path.unlink()
+
+
+GIB = 1 << 30
+BEAL_B = "Beal.B"
+
+
+class NeedsMemoryConfigTests(ConfigCase):
+    def needs(self, entries: Any, **extra: Any) -> dict[str, Any]:
+        return {**full_config(), "needs_memory_gib": entries, **extra}
+
+    def test_absent_is_empty(self) -> None:
+        self.assertEqual(self.load(full_config()).needs_memory_gib, ())
+
+    def test_checks_and_modules_load(self) -> None:
+        cfg = self.load(self.needs({"OAI.A": 290, "C9": 160, "C15": 1}))
+        self.assertEqual(
+            cfg.needs_memory_gib, (("C15", 1), ("C9", 160), ("OAI.A", 290))
+        )
+
+    def test_a_bad_entry_is_refused(self) -> None:
+        for bad in (
+            [],
+            {"C10": 1},
+            {"S0": 1},
+            {"C99": 1},
+            {"Other.A": 1},
+            {"OAI..A": 1},
+            {"C9": 0},
+            {"C9": -1},
+            {"C9": True},
+            {"C9": "5"},
+            {"C9": 1.5},
+            {"C9": 2**63},
+        ):
+            with self.subTest(bad=bad):
+                message = reject(self, self.needs(bad))
+                self.assertIn("needs_memory_gib", message)
+                self.assertNotIn("unknown key", message)
+
+    def test_a_check_in_a_family_of_two_solution_modules_is_refused(self) -> None:
+        other = {**comparator("Other"), "solution_module": "OAI.Other"}
+        two = [comparator(), other]
+        for check in ("C9", "C15"):
+            with self.subTest(check=check):
+                message = reject(self, self.needs({check: 1}, comparators=two))
+                self.assertIn("one solution module", message)
+        self.load(self.needs({"OAI.A": 1}, comparators=two))
+
+    def test_a_partial_config_needs_no_solution_module_for_a_check(self) -> None:
+        bare = comparator()
+        del bare["solution_module"]
+        for check in ("C9", "C15"):
+            with self.subTest(check=check):
+                data = self.needs({check: 1}, comparators=[bare])
+                self.load(data, partial=True)
+
+    def test_a_listed_empty_module_cannot_have_an_entry(self) -> None:
+        data = self.needs({"OAI.A": 1}, expected_empty_modules=["OAI.A"])
+        self.assertIn("expected_empty_modules", reject(self, data))
+
+    def test_a_module_outside_the_closure_is_refused(self) -> None:
+        cfg = self.load(self.needs({"C9": 1, "OAI.A.B": 1, "OAI.Z": 1}))
+        with self.assertRaisesRegex(audit_external.SetupError, "OAI.Z"):
+            audit_external.check_module_keys(cfg, ["OAI.A.B"])
+        audit_external.check_module_keys(cfg, ["OAI.A.B", "OAI.Z"])
+
+
+class MemTotalTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.meminfo = Path(tmp.name) / "meminfo"
+
+    def test_reads_the_total(self) -> None:
+        self.meminfo.write_text("MemTotal:  2048 kB\nMemAvailable: 1 kB\n")
+        self.assertEqual(audit_external.mem_total_bytes(self.meminfo), 2048 * 1024)
+
+    def test_an_unreadable_total_is_a_tool_error(self) -> None:
+        for text in ("", "MemAvailable: 1 kB\n", "MemTotal: x kB\n"):
+            with self.subTest(text=text):
+                self.meminfo.write_text(text)
+                with self.assertRaisesRegex(audit_external.ToolError, "MemTotal"):
+                    audit_external.mem_total_bytes(self.meminfo)
+
+
+def away_ctx(
+    needs: dict[str, int], requested: tuple[str, ...] = ()
+) -> types.SimpleNamespace:
+    cfg = types.SimpleNamespace(needs_memory_gib=tuple(sorted(needs.items())))
+    return types.SimpleNamespace(cfg=cfg, away_requested=requested, away_plan=None)
+
+
+class PlannedAwayTests(unittest.TestCase):
+    def planned(self, ctx: Any, total: int, available: int = 1) -> Any:
+        with (
+            mock.patch.object(audit_external, "_mem_total", return_value=total),
+            mock.patch.object(audit_external, "_mem_available", return_value=available),
+        ):
+            return audit_external.planned_away(ctx)
+
+    def test_an_entry_over_the_total_less_the_reserve_is_away(self) -> None:
+        for total, away in ((18 * GIB, set()), (18 * GIB - 1, {"C9"})):
+            with self.subTest(total=total):
+                self.assertEqual(self.planned(away_ctx({"C9": 10}), total), away)
+
+    def test_a_busy_machine_gives_the_same_plan(self) -> None:
+        plans = [
+            self.planned(away_ctx({"C9": 10, "C15": 30}), 32 * GIB, available)
+            for available in (1, 31 * GIB)
+        ]
+        self.assertEqual(plans, [{"C15"}, {"C15"}])
+
+    def test_the_request_is_added_and_the_plan_is_computed_once(self) -> None:
+        ctx = away_ctx({"C9": 10}, ("OAI.A",))
+        self.assertEqual(self.planned(ctx, 1), {"C9", "OAI.A"})
+        self.assertEqual(self.planned(ctx, 999 * GIB), {"C9", "OAI.A"})
+
+    def test_without_entries_the_total_is_not_read(self) -> None:
+        with mock.patch.object(
+            audit_external, "_mem_total", side_effect=AssertionError
+        ):
+            self.assertEqual(audit_external.planned_away(away_ctx({}, ("C9",))), {"C9"})
+
+
+class MemoryWaitTests(unittest.TestCase):
+    def wait(self, available: list[int], pause: bool = False) -> list[float]:
+        clock, pauses = [0.0], []
+
+        def sleep(seconds: float) -> bool:
+            pauses.append(seconds)
+            clock[0] += seconds
+            return pause
+
+        def read() -> int:
+            return available.pop(0) if len(available) > 1 else available[0]
+
+        with (
+            mock.patch.object(audit_external, "_mem_available", read),
+            mock.patch.object(audit_external, "_now", lambda: clock[0]),
+            mock.patch.object(audit_external, "_pause", sleep),
+        ):
+            audit_external.wait_for_memory(10)
+        return pauses
+
+    def test_enough_memory_does_not_pause(self) -> None:
+        self.assertEqual(self.wait([18 * GIB]), [])
+
+    def test_it_polls_until_the_limit_reaches_the_entry(self) -> None:
+        self.assertEqual(len(self.wait([GIB, 18 * GIB - 1, 18 * GIB])), 2)
+
+    def test_it_gives_up_after_an_hour(self) -> None:
+        with self.assertRaisesRegex(audit_external.ToolError, "10 GiB"):
+            self.wait([GIB])
+
+    def test_the_hour_is_not_overrun(self) -> None:
+        self.assertEqual(sum(self.wait([GIB] * 120 + [18 * GIB])), 3600.0)
+
+    def test_a_stop_ends_the_wait(self) -> None:
+        with self.assertRaisesRegex(audit_external.ToolError, "stopping"):
+            self.wait([GIB, 18 * GIB], pause=True)
+
+    def test_the_pause_is_the_stop_event(self) -> None:
+        with mock.patch.object(
+            audit_external.STOPPING, "wait", return_value=True
+        ) as waited:
+            self.assertTrue(audit_external._pause(3.0))
+        waited.assert_called_once_with(3.0)
+
+
+class AwayVerdictTests(unittest.TestCase):
+    ORDER = ("fail", "error", "away", "pass")
+
+    def verdict(self, first: str, second: str, partial: bool = False) -> str:
+        results = [check_result("C9", first), check_result("C10", second)]
+        return str(audit_external.verdict(results, partial))
+
+    def test_every_pair(self) -> None:
+        for first, second in itertools.product(self.ORDER, repeat=2):
+            with self.subTest(first=first, second=second):
+                worst = min(first, second, key=self.ORDER.index)
+                self.assertEqual(self.verdict(first, second), worst)
+                self.assertEqual(self.verdict(first, second, True), "partial")
+
+    def test_an_unknown_status_is_not_pass(self) -> None:
+        for other, expected in (("pass", "error"), ("away", "error")):
+            with self.subTest(other=other):
+                self.assertEqual(self.verdict("skipped", other), expected)
+        self.assertEqual(self.verdict("skipped", "fail"), "fail")
+
+    def test_away_has_its_own_exit_code(self) -> None:
+        self.assertEqual(audit_external.EXIT_CODES["away"], 4)
+
+
+class AwayRunTests(RunnerCase):
+    """`--away` and `needs_memory_gib` through `main`, with one solution module."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.doc = json.loads(AUDIT_JSON.read_text(encoding="utf-8"))
+        first, second = self.doc["comparators"]
+        second["solution_module"] = first["solution_module"]
+        self.total = 64 * GIB
+        self.clock = [0.0]
+        self.available = [64 * GIB]
+        for name, fake in (
+            ("_mem_total", lambda: self.total),
+            ("_mem_available", self.read_available),
+            ("_now", lambda: self.clock[0]),
+            ("_pause", self.pause),
+        ):
+            patcher = mock.patch.object(audit_external, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def read_available(self) -> int:
+        if len(self.available) > 1:
+            return self.available.pop(0)
+        return self.available[0]
+
+    def pause(self, seconds: float) -> bool:
+        self.clock[0] += seconds
+        return False
+
+    def run_main(self, *argv: str, **needs: int) -> tuple[int, str]:
+        if needs:
+            self.doc["needs_memory_gib"] = needs
+        config = self.tmp / "beal-385" / "audit.json"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(json.dumps(self.doc), encoding="utf-8")
+        err = io.StringIO()
+        args = ["--config", str(config), "--cache-root", str(self.cache), *argv]
+        with contextlib.redirect_stderr(err):
+            try:
+                rc = audit_external.main(args)
+            except SystemExit as exc:
+                rc = cast(int, exc.code)
+        return rc, err.getvalue()
+
+    def statuses_of(self) -> dict[str, str]:
+        return {c["id"]: c["status"] for c in self.results()["checks"]}
+
+    def test_a_requested_check_is_not_started_and_the_run_is_away(self) -> None:
+        rc, err = self.run_main("--away", "C9")
+        self.assertEqual(rc, 4, err)
+        self.assertNotIn("C9", self.checks_called())
+        self.assertIn("C10", self.checks_called())
+        self.assertEqual(self.statuses_of()["C9"], "away")
+        doc = self.results()
+        self.assertEqual(doc["verdict"], "away")
+        self.assertEqual(doc["away"], {"requested": ["C9"], "planned": ["C9"]})
+        self.assertIn("C9", err)
+
+    def test_an_entry_over_the_machine_is_away_without_a_request(self) -> None:
+        rc, err = self.run_main(C9=57)
+        self.assertEqual(rc, 4, err)
+        self.assertEqual(self.results()["away"], {"requested": [], "planned": ["C9"]})
+
+    def test_a_fail_outranks_away_and_so_does_an_error(self) -> None:
+        for status, rc_wanted in (("fail", 1), ("error", 3)):
+            with self.subTest(status=status):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                self.statuses["C7"] = status
+                rc, _ = self.run_main("--away", "C9")
+                self.assertEqual(rc, rc_wanted)
+                self.assertEqual(self.results()["verdict"], status)
+
+    def test_an_unmet_prerequisite_is_error_not_away(self) -> None:
+        self.statuses["C5"] = "fail"
+        rc, _ = self.run_main("--away", "C9,C15")
+        self.assertEqual(rc, 1)
+        statuses = self.statuses_of()
+        self.assertEqual((statuses["C9"], statuses["C15"]), ("error", "error"))
+
+    def test_an_away_c15_is_not_attested(self) -> None:
+        self.run_main("--away", "C15")
+        self.assertEqual(self.statuses_of()["C15"], "away")
+        self.assertEqual(self.attest.call_count, 2)  # C16 and C17
+
+    def test_a_subset_with_away_stays_partial(self) -> None:
+        rc, err = self.run_main("--checks", "C9", "--away", "C9")
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(self.results()["verdict"], "partial")
+
+    def test_usage_refusals(self) -> None:
+        for argv in (
+            ("--away", "C7"),
+            ("--away", "S0"),
+            ("--away", ""),
+            ("--away", "C9,,C15"),
+            ("--away", "OAI..A"),
+            ("--away", "C9", "--checks", "C10"),
+            ("--away", "OAI.A", "--checks", "C9"),
+            ("--away", "C9", "--pins"),
+            ("--away", "C9", "--partial"),
+        ):
+            with self.subTest(argv=argv):
+                rc, err = self.run_main(*argv)
+                self.assertEqual(rc, 2, err)
+                self.assertIn("--away", err)
+                self.assertEqual(self.calls, [])
+
+    def test_record_takes_no_away(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+            audit_external.main(["--record", str(self.tmp), "--away", "C9"])
+        self.assertEqual(raised.exception.code, 2)
+
+    def assert_setup_refuses(self, reason: str, *argv: str) -> None:
+        rc, err = self.run_main(*argv)
+        self.assertEqual(rc, 3, err)
+        self.assertIn(reason, err)
+        self.assertNotIn("C9", self.checks_called())
+        self.assertNotIn("C10", self.checks_called())
+
+    def test_a_module_outside_the_closure_is_refused(self) -> None:
+        self.assert_setup_refuses("OAI.Z", "--away", "OAI.Z")
+
+    def test_a_listed_empty_module_is_refused(self) -> None:
+        self.doc["expected_empty_modules"] = ["OAI.A"]
+        self.assert_setup_refuses("expected_empty_modules", "--away", "OAI.A")
+
+    def test_a_module_without_commands_is_refused(self) -> None:
+        header = audit_external.Header((), False)
+        with mock.patch.object(
+            audit_external, "compute_closure", return_value={"OAI.A": header}
+        ):
+            self.assert_setup_refuses("no commands", "--away", "OAI.A")
+
+    def test_a_check_in_a_family_of_two_solution_modules_is_refused(self) -> None:
+        self.doc["comparators"][1]["solution_module"] = "OAI.Other"
+        self.assert_setup_refuses("one solution module", "--away", "C9")
+
+    def test_an_unreadable_total_is_a_setup_error(self) -> None:
+        def unreadable() -> int:
+            raise audit_external.ToolError("MemTotal cannot be read")
+
+        with mock.patch.object(audit_external, "_mem_total", unreadable):
+            rc, err = self.run_main(C9=1)
+        self.assertEqual(rc, 3, err)
+        self.assertIn("MemTotal", err)
+        self.assertEqual(self.results()["verdict"], "error")
+        self.assertEqual(self.checks_called(), ["S0"])
+
+    def test_a_check_waits_and_its_time_limit_starts_after(self) -> None:
+        self.doc["time_limits"] = {"C9": 100, "C15": 100}
+        for check in ("C9", "C15"):
+            with self.subTest(check=check):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                self.clock = [0.0]
+                self.available = [GIB, GIB, 64 * GIB]
+                seen: list[float] = []
+                self.hooks.clear()
+                self.hooks[check] = lambda ctx, out=seen: out.append(ctx.deadline)
+                rc, err = self.run_main(**{check: 10})
+                self.assertEqual(rc, 0, err)
+                # two polls of 30 s, then the check's own 100 s
+                self.assertEqual((self.clock[0], seen), (60.0, [160.0]))
+
+    def test_memory_that_never_comes_is_error_and_the_check_does_not_start(
+        self,
+    ) -> None:
+        for check in ("C9", "C15"):
+            with self.subTest(check=check):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                self.calls.clear()
+                self.available = [GIB]
+                rc, err = self.run_main(**{check: 10})
+                self.assertEqual(rc, 3, err)
+                self.assertNotIn(check, self.checks_called())
+                self.assertIn("C10", self.checks_called())
+                self.assertEqual(self.statuses_of()[check], "error")
+                self.assertIn("10 GiB", err)
+                del self.doc["needs_memory_gib"]
+
+    def test_an_entry_on_a_module_without_commands_is_refused(self) -> None:
+        header = audit_external.Header((), False)
+        self.doc["needs_memory_gib"] = {"OAI.A": 1}
+        with mock.patch.object(
+            audit_external, "compute_closure", return_value={"OAI.A": header}
+        ):
+            self.assert_setup_refuses("no commands")
+
+    def test_an_entry_on_a_listed_empty_module_is_refused(self) -> None:
+        self.doc["expected_empty_modules"] = ["OAI.A"]
+        rc, err = self.run_main(**{"OAI.A": 1})
+        self.assertEqual(rc, 2, err)
+        self.assertIn("expected_empty_modules", err)
+        self.assertEqual(self.calls, [])
+
+    def test_setup_refuses_an_entry_the_loader_did_not_see(self) -> None:
+        ctx = away_ctx({"OAI.A": 1})
+        ctx.cfg.comparators = ()
+        ctx.cfg.expected_empty_modules = ("OAI.A",)
+        ctx.closure = {"OAI.A": audit_external.Header((), True)}
+        with self.assertRaisesRegex(audit_external.ToolError, "expected_empty"):
+            audit_external._check_away(ctx)
+
+
+class CheckOwnLimitTests(AuditCase):
+    """A C9 or C15 with an entry runs its replay with that `MemoryMax`."""
+
+    def limits(self, check: str, needs: dict[str, int], **extra: Any) -> Any:
+        self.cfg = dataclasses.replace(self.cfg, needs_memory_gib=tuple(needs.items()))
+        seen: list[int | None] = []
+
+        def replay(ctx: Any, counts: Any, evidence: Any, how: Any) -> None:
+            seen.append(how.sandbox.memory_max)
+
+        with (
+            mock.patch.object(audit_external, "_replay_each", replay),
+            mock.patch.object(audit_external, "_manifest_gate"),
+            mock.patch.object(audit_external, "_leanchecker_path", return_value="x"),
+            mock.patch.object(audit_external, "_sysroot", return_value="/x"),
+            mock.patch.object(audit_external, "_role_binary", return_value="x"),
+            mock.patch.object(
+                audit_external,
+                "source_sandbox",
+                lambda ctx, writable, tree: audit_external._tree_sandbox(
+                    ctx, tree, writable
+                ),
+            ),
+        ):
+            result = getattr(audit_external, f"check_{check.lower()}")(
+                self.ctx(**extra)
+            )
+        self.assertEqual(result.status, "pass", result.reason)
+        return seen, result.counts
+
+    def test_the_entry_is_the_replays_limit(self) -> None:
+        for check in ("C9", "C15"):
+            with self.subTest(check=check):
+                seen, counts = self.limits(check, {check: 10}, scope=True)
+                self.assertEqual(seen, [10 * GIB])
+                self.assertEqual(counts["limit_gib"], 10)
+
+    def test_without_an_entry_nothing_changes(self) -> None:
+        for check in ("C9", "C15"):
+            with self.subTest(check=check):
+                seen, counts = self.limits(check, {}, scope=True)
+                self.assertEqual((seen, counts), ([None], {}))
+
+    def test_without_scopes_no_limit_is_set(self) -> None:
+        seen, _ = self.limits("C9", {"C9": 10}, scope=False)
+        self.assertEqual(seen, [None])
+
+
+class C10AwayCase(C10Case):
+    def setUp(self) -> None:
+        super().setUp()
+        self.ran: list[str] = []
+        self.limit_of: dict[str, int | None] = {}
+        self.env_of: dict[str, Any] = {}
+        self.slow: dict[str, float] = {}
+        self.fakes: dict[str, Any] = {}
+        patcher = mock.patch.object(
+            audit_external, "run_sandboxed", side_effect=self.fake_run
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fake_run(self, cmd: list[str], **kw: Any) -> Any:
+        module = cmd[-1]
+        self.ran.append(module)
+        self.limit_of[module] = kw["sandbox"].memory_max
+        self.env_of[module] = kw["sandbox"].env
+        time.sleep(self.slow.get(module, 0))
+        said = f"replaying {module}\nchecked 1 declarations\n"
+        return self.fakes.get(module) or self.fake_proc(0, said)
+
+    def needs(self, **entries: int) -> None:
+        self.cfg = dataclasses.replace(
+            self.cfg,
+            needs_memory_gib=tuple(
+                (name.replace("_", "."), gib) for name, gib in entries.items()
+            ),
+        )
+
+    def away(self, *modules: str, **extra: Any) -> Any:
+        return self.run_c10(away_plan=frozenset(modules), **extra)
+
+    def lists(self, **expected: tuple[str, ...]) -> None:
+        self.cfg = dataclasses.replace(self.cfg, **expected)
+
+
+class C10EmptyHeldTests(C10EmptyCase):
+    def test_the_empty_run_and_each_log_are_written_once(self) -> None:
+        self.cfg = dataclasses.replace(self.cfg, needs_memory_gib=(("Beal.A", 10),))
+        with mock.patch.object(audit_external, "wait_for_memory"):
+            result = self.c10(away_plan=frozenset())
+        self.assertEqual(result.status, "pass", result.reason)
+        self.assertEqual(self.empty_runs(), ["Beal.C"])
+        log = (Path(self.ctx().run_dir) / result.log).read_text(encoding="utf-8")
+        for module in C5_MODULES:
+            self.assertEqual(log.count(f"replaying {module}\n"), 1, module)
+
+
+class C10AloneModuleTests(C10AwayCase):
+    def test_a_module_with_an_entry_runs_last_with_its_own_limit(self) -> None:
+        self.needs(Beal_A=10)
+        self.slow["Beal.A"] = 0.2
+        result = self.away(scope=True)
+        self.assertEqual(result.status, "pass", result.reason)
+        self.assertEqual(self.ran[-1], "Beal.A")
+        self.assertEqual(sorted(self.ran), list(C5_MODULES))
+        self.assertEqual(
+            self.limit_of, {"Beal.A": 10 * GIB, "Beal.B": 8 * GIB, "Beal.C": 8 * GIB}
+        )
+        record = result.c10
+        self.assertEqual(record["limit_gib"], 8)
+        self.assertEqual(record["away"], [])
+        self.assertEqual(record["not_passed"], [])
+        (own,) = record["own_limits"]
+        self.assertEqual(
+            {k: own[k] for k in ("module", "limit_gib", "peak_rss_kb")},
+            {"module": "Beal.A", "limit_gib": 10, "peak_rss_kb": 10},
+        )
+        self.assertGreaterEqual(own["seconds"], 0.2)
+        self.assertEqual(own["seconds"], record["longest_seconds"])
+
+    def test_the_lone_module_has_the_pooled_environment(self) -> None:
+        self.needs(Beal_A=10)
+        self.assertEqual(self.away().status, "pass")
+        self.assertTrue(self.env_of["Beal.B"])
+        self.assertEqual(self.env_of["Beal.A"], self.env_of["Beal.B"])
+
+    def stopped_wait(self, *after: str) -> Any:
+        """A wait the run is stopped in, once every module of `after` has run."""
+
+        def wait(gib: int) -> None:
+            if set(after) <= set(self.ran):
+                raise SystemExit("stopped in the wait")
+
+        return mock.patch.object(audit_external, "wait_for_memory", wait)
+
+    def assert_not_started(self, result: Any, *held: str) -> None:
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertFalse(set(held) & set(self.ran), self.ran)
+        self.assertLessEqual(set(held), set(result.c10["not_passed"]))
+        self.assertEqual(result.c10["own_limits"], [])
+
+    def test_a_pooled_violation_starts_no_held_module(self) -> None:
+        self.needs(Beal_A=10)
+        self.fakes["Beal.B"] = self.fake_proc(1, "")
+        with self.stopped_wait():
+            self.assert_not_started(self.away(), "Beal.A")
+
+    def test_a_pooled_extra_entry_starts_no_held_module(self) -> None:
+        self.needs(Beal_A=10)
+        said = (
+            "replaying Beal.B\ndupskip: skipped identical duplicate y\n"
+            "checked 1 declarations\n"
+        )
+        self.fakes["Beal.B"] = self.fake_proc(0, said)
+        with self.stopped_wait():
+            self.assert_not_started(self.away(), "Beal.A")
+
+    def test_a_pooled_missing_entry_starts_no_held_module(self) -> None:
+        self.needs(Beal_A=10)
+        self.lists(expected_dupproofs=("Beal.B: x",))
+        with self.stopped_wait():
+            self.assert_not_started(self.away(), "Beal.A")
+
+    def test_a_held_violation_starts_no_later_held_module(self) -> None:
+        self.needs(Beal_A=10, Beal_C=10)
+        self.fakes["Beal.A"] = self.fake_proc(1, "")
+        with self.stopped_wait("Beal.A"):
+            result = self.away()
+        self.assertEqual(result.status, "fail", result.reason)
+        self.assertNotIn("Beal.C", self.ran)
+        self.assertEqual(result.c10["not_passed"], ["Beal.A", "Beal.C"])
+        self.assertEqual([o["module"] for o in result.c10["own_limits"]], ["Beal.A"])
+
+    def test_a_held_module_without_judgment_does_not_stop_the_next(self) -> None:
+        self.needs(Beal_A=10, Beal_C=10)
+        self.fakes["Beal.A"] = self.fake_proc(0, "", timed_out=True)
+        self.assertEqual(self.away().status, "error")
+        self.assertIn("Beal.C", self.ran)
+
+    def test_an_away_module_is_not_run_and_c10_is_away(self) -> None:
+        self.needs(Beal_B=10)
+        result = self.away("Beal.B")
+        self.assertEqual(result.status, "away", result.reason)
+        self.assertIn("Beal.B", result.reason)
+        self.assertEqual(sorted(self.ran), ["Beal.A", "Beal.C"])
+        self.assertEqual(result.c10["away"], ["Beal.B"])
+        self.assertEqual(result.c10["not_passed"], ["Beal.B"])
+        self.assertEqual(result.c10["own_limits"], [])
+        self.assertEqual(result.counts["modules"], 2)
+
+    def test_every_module_away_is_away(self) -> None:
+        result = self.away(*C5_MODULES)
+        self.assertEqual((result.status, self.ran), ("away", []), result.reason)
+
+    def test_a_violation_outranks_away(self) -> None:
+        self.fakes["Beal.A"] = self.fake_proc(1, "")
+        self.assertEqual(self.away("Beal.B").status, "fail")
+
+    def test_a_module_without_judgment_outranks_away(self) -> None:
+        self.fakes["Beal.A"] = self.fake_proc(0, "", timed_out=True)
+        self.assertEqual(self.away("Beal.B").status, "error")
+
+    def test_a_missing_dupskip_with_a_module_away_is_not_a_failure(self) -> None:
+        self.lists(expected_dupskips=("x",))
+        self.assertEqual(self.away("Beal.B").status, "away")
+        self.assertEqual(self.away().status, "fail")
+
+    def test_an_extra_entry_fails_with_a_module_away(self) -> None:
+        said = (
+            "replaying Beal.A\ndupskip: skipped identical duplicate y\n"
+            "checked 1 declarations\n"
+        )
+        self.fakes["Beal.A"] = self.fake_proc(0, said)
+        result = self.away("Beal.B")
+        self.assertEqual(result.status, "fail", result.reason)
+
+    def test_a_missing_dupproof_fails_only_for_a_module_that_ran(self) -> None:
+        self.lists(expected_dupproofs=("Beal.B: x",))
+        self.assertEqual(self.away("Beal.B").status, "away")
+        self.lists(expected_dupproofs=("Beal.A: x",))
+        self.assertEqual(self.away("Beal.B").status, "fail")
+
+    def wait_fake(self, result: Any) -> Any:
+        def wait(gib: int) -> None:
+            self.assertEqual(sorted(self.ran), ["Beal.B", "Beal.C"])
+            if result:
+                raise result
+
+        return mock.patch.object(audit_external, "wait_for_memory", wait)
+
+    def test_memory_that_never_comes_leaves_the_module_unjudged(self) -> None:
+        self.needs(Beal_A=10)
+        with self.wait_fake(audit_external.ToolError("never reached 10 GiB")):
+            result = self.away()
+        self.assertEqual(result.status, "error", result.reason)
+        self.assertIn("never reached", result.reason)
+        self.assertEqual(result.c10["not_passed"], ["Beal.A"])
+        self.assertEqual(result.c10["own_limits"], [])
+        self.assertNotIn("Beal.A", self.ran)
+
+    def test_the_wait_does_not_count_against_c10s_deadline(self) -> None:
+        self.needs(Beal_A=10)
+        clock = [0.0]
+        ctx = self.ctx()
+        ctx.deadline = 1000.0
+
+        def wait(gib: int) -> None:
+            clock[0] += 500.0
+
+        with (
+            mock.patch.object(audit_external, "_mem_total", lambda: 64 * GIB),
+            mock.patch.object(audit_external, "wait_for_memory", wait),
+            mock.patch.object(audit_external, "_now", lambda: clock[0]),
+        ):
+            audit_external.check_c10(ctx)
+        self.assertEqual(ctx.deadline, 1500.0)
+
+
+class C10AwayRecordTests(RecordCase):
+    """`record` reads the record's `away` and `own_limits`."""
+
+    def test_a_malformed_record_is_refused(self) -> None:
+        own = {"module": "A.B", "limit_gib": 9, "peak_rss_kb": None, "seconds": 1.0}
+        good = c10_record(own_limits=[own])
+        self.assertEqual(audit_external._c10_problem(good, True), "")
+        for bad in (
+            {"away": None},
+            {"away": ["b", "a"]},
+            {"own_limits": None},
+            {"own_limits": [None]},
+            {"own_limits": [{**own, "extra": 1}]},
+            {"own_limits": [{**own, "limit_gib": True}]},
+            {"own_limits": [{**own, "seconds": -1.0}]},
+            {"own_limits": [{**own, "module": 1}]},
+        ):
+            with self.subTest(bad=bad):
+                problem = audit_external._c10_problem({**good, **bad}, False)
+                self.assertIn(next(iter(bad)), problem)
+
+    def test_a_pass_with_a_module_away_is_refused(self) -> None:
+        record = c10_record(away=["A.B"])
+        self.assertIn("away", audit_external._c10_problem(record, True))
+        self.assertEqual(audit_external._c10_problem(record, False), "")
+
+
+AWAY_TC_LIB = "lib/lean/libleanshared.so"
+AWAY_SRC_LIB = "lib/bundled/libgmp.so"
+GLIBC_TRACE = (
+    "\t/lib64/ld-linux-x86-64.so.2 (0x1)\n"
+    "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x2)\n"
+)
+MODULE_PARTS = (".olean", ".olean.server", ".olean.private")
+
+
+class FakeAwayRun:
+    """One home run's trees under its own directory, and fake sandboxed steps over them."""
+
+    def __init__(self, base: Path, needs: dict[str, int], away: tuple[str, ...]):
+        cfg = audit_external.load_config(AUDIT_JSON)
+        first = dataclasses.replace(cfg.comparators[0], solution_module="Beal.A")
+        cfg = dataclasses.replace(
+            cfg, comparators=(first,), needs_memory_gib=tuple(sorted(needs.items()))
+        )
+        run_dir = base / "cache" / "audit" / "runs" / "beal-385" / base.name
+        run_dir.mkdir(parents=True)
+        lean4lean = base / "cache" / "audit-tools" / base.name / "lean4lean"
+        self.ctx = audit_external.Ctx(
+            cfg=cfg,
+            run_dir=run_dir,
+            cache_root=base / "cache",
+            tools={"lean4lean": lean4lean},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            elan_dir=base / "elan",
+            away_requested=away,
+        )
+        self.ctx.lean_packages = ("dep", "nobuild")
+        name = audit_toolchain.elan_name(cfg.toolchain)
+        self.release = base / "elan" / "toolchains" / name
+        self.source = base / "src-tree" / "prefix"
+        packages = run_dir / "pristine" / ".lake" / "packages"
+        self.package = packages / "dep" / ".lake" / "build" / "lib" / "lean"
+        self.sol = run_dir / "sol" / ".lake" / "build"
+        self.closure = [
+            "{sysroot}/lib/lean/Init.olean",
+            "/w/sol/.lake/packages/dep/.lake/build/lib/lean/Dep.olean",
+            "/w/sol/.lake/build/lib/lean/Beal/A.olean",
+        ]
+        self.outside = ""  # a library the loader traces to, outside the tree
+        self.arrowless = ""  # a traced library of the tree on a line without `=>`
+        # what a test changes of a fake step's answer, by `loader` or `closure`
+        self.answers: dict[str, dict[str, Any]] = {}
+        # the closure of a module that has another than `closure`
+        self.closures: dict[str, list[str]] = {}
+        self.build_limits: list[float] = []  # what building ExportCheck would get
+        self.source_reason: str | None = None
+        self.attests = 0
+        self.steps: list[list[str]] = []
+        self._write(lean4lean)
+
+    def _file(self, path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def _write(self, lean4lean: Path) -> None:
+        self._file(lean4lean, "lean4lean binary")
+        for tree, kind in ((self.release, "release"), (self.source, "source")):
+            self._file(tree / "bin" / "leanchecker", f"{kind} checker")
+            self._file(tree / AWAY_TC_LIB, f"{kind} libleanshared")
+            for part in MODULE_PARTS:
+                self._file(tree / "lib" / "lean" / f"Init{part}", f"{kind} {part}")
+        self._file(self.source / AWAY_SRC_LIB, "gmp")
+        for part in MODULE_PARTS:
+            self._file(self.package / f"Dep{part}", f"dep {part}")
+        self._file(self.sol / "lib" / "lean" / "Beal" / "A.olean", "solution")
+        self._file(self.sol / "ir" / "Beal" / "A.c", "not an olean")
+        hashes = audit_external._hash_build(self.sol)
+        text = audit_external._manifest_text(hashes)
+        self._file(self.ctx.run_dir / "manifest.txt", text)
+
+    def _attest(self, ctx: Any) -> str | None:
+        self.attests += 1
+        if self.source_reason is None:
+            trees = audit_external.source_toolchains(ctx.cfg)
+            ctx.source_roots = dict.fromkeys(trees, self.source)
+        return self.source_reason
+
+    def _trace(self, binary: str) -> str:
+        if not binary.endswith("/bin/leanchecker"):
+            return GLIBC_TRACE
+        prefix = binary.removesuffix("/bin/leanchecker")
+        libs = [AWAY_TC_LIB]
+        if prefix.startswith("/src-tc/"):
+            libs.append(AWAY_SRC_LIB)
+        lines = [f"\t{p.rsplit('/')[-1]} => {prefix}/{p} (0x3)\n" for p in libs]
+        if self.arrowless:
+            lines.append(f"\t{prefix}/{self.arrowless} (0x5)\n")
+        if self.outside:
+            lines.append(f"\tlibx.so => {self.outside} (0x4)\n")
+        return "".join(lines) + GLIBC_TRACE
+
+    def _step(
+        self, cmd: list[str], cwd: str, sandbox: Any, step: Any, evidence: Any
+    ) -> Any:
+        self.steps.append(cmd)
+        kind = "loader" if cmd[0] == audit_external.LOADER else "closure"
+        if kind == "loader":
+            out = self._trace(cmd[2])
+        else:
+            sysroot = dict(step.env)["LEAN_SYSROOT"]
+            listed = self.closures.get(cmd[2], self.closure)
+            paths = [p.format(sysroot=sysroot) for p in listed]
+            header = f"export-check: closure {cmd[2]}: {len(paths)} modules"
+            out = "".join(f"{line}\n" for line in [header, *paths])
+        proc = audit_external.Proc(0, out, "", None, False, None)
+        proc = dataclasses.replace(proc, **self.answers.get(kind, {}))
+        evidence.add(step.label, proc)
+        return proc
+
+    def _build(self, ctx: Any, evidence: Any, prefix: str) -> None:
+        self.build_limits.append(audit_external._limit(ctx, 600.0))
+
+    def run(self, *plan: str) -> None:
+        with (
+            mock.patch.object(audit_external, "_run_step", self._step),
+            mock.patch.object(audit_external, "_fresh_export_check", self._build),
+            mock.patch.object(audit_external, "attest_sources", self._attest),
+        ):
+            audit_external._away_inputs(self.ctx, plan)
+
+    def text(self, rel: str) -> str:
+        return (self.ctx.run_dir / rel).read_text(encoding="utf-8")
+
+    def job(self, name: str) -> Any:
+        return audit_jobs.parse(self.text(f"jobs/{name}.job.txt"))
+
+
+class ExportCheckPrefixTests(unittest.TestCase):
+    def test_each_build_directory_can_begin_a_unit_label(self) -> None:
+        # `_build_export_check` puts the directory's name into its steps' labels
+        for name in ("C10_DIR", "C19_DIR", "JOBS_TOOL_DIR"):
+            with self.subTest(name):
+                prefix = getattr(audit_external, name)
+                self.assertRegex(prefix, rf"\A{audit_external.UNIT_LABEL.pattern}\Z")
+
+
+class AwayInputsTests(unittest.TestCase):
+    """R23: the hashes and job lists a home run records for the away side."""
+
+    PLAN = ("C9", "C10", "C15")
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+
+    def fake(self, name: str = "one", **needs: int) -> FakeAwayRun:
+        needs = needs or {"C9": 9, "C15": 9}
+        return FakeAwayRun(self.tmp / name, needs, ("Beal.A",))
+
+    def test_two_machines_get_equal_jobs_and_dependency_lists(self) -> None:
+        one, two = self.fake("one"), self.fake("two")
+        one.run(*self.PLAN)
+        two.run(*self.PLAN)
+        self.assertEqual(set(one.ctx.job_hashes), {"C9", "C15", "Beal.A"})
+        self.assertEqual(one.ctx.job_hashes, two.ctx.job_hashes)
+        self.assertEqual(one.text("dependencies.txt"), two.text("dependencies.txt"))
+        for name, digest in one.ctx.job_hashes.items():
+            self.assertEqual(audit_jobs.job_hash(one.job(name)), digest)
+            self.assertNotIn(str(self.tmp), one.text(f"jobs/{name}.job.txt"))
+
+    def test_the_dependency_list_holds_every_part_under_fixed_names(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        paths = [line[66:] for line in run.text("dependencies.txt").splitlines()]
+        want = [f"packages/dep/Dep{p}" for p in MODULE_PARTS]
+        want += [
+            f"{t}/lib/lean/Init{p}"
+            for t in ("source", "toolchain")
+            for p in MODULE_PARTS
+        ]
+        self.assertEqual(paths, sorted(want))
+        data = run.text("dependencies.txt").encode()
+        self.assertEqual(
+            run.ctx.dependencies,
+            {"sha256": hashlib.sha256(data).hexdigest(), "lines": len(want)},
+        )
+
+    def test_a_moved_module_has_its_own_closure(self) -> None:
+        run = FakeAwayRun(self.tmp / "one", {"C9": 9}, ("Beal.B",))
+        self.assertNotIn("Beal.B", audit_external._solution_modules(run.ctx.cfg))
+        run._file(run.sol / "lib" / "lean" / "Beal" / "B.olean", "another")
+        hashes = audit_external._hash_build(run.sol)
+        text = audit_external._manifest_text(hashes)
+        run._file(run.ctx.run_dir / "manifest.txt", text)
+        run.closures["Beal.B"] = [
+            run.closure[0],
+            "/w/sol/.lake/build/lib/lean/Beal/B.olean",
+        ]
+        run.run("C9")
+        own = [f"/audit/toolchain/lib/lean/Init{p}" for p in MODULE_PARTS]
+        oleans = {
+            name: sorted(p for p, _ in run.job(name).files if ".olean" in p)
+            for name in ("Beal.B", "C9")
+        }
+        self.assertEqual(run.job("Beal.B").args, ("-v", "Beal.B"))
+        self.assertEqual(oleans["Beal.B"], sorted([*own, "/audit/sol/Beal/B.olean"]))
+        self.assertEqual(run.job("C9").args, ("-v", "--fresh", "Beal.A"))
+        dep = [f"/audit/packages/dep/Dep{p}" for p in MODULE_PARTS]
+        self.assertEqual(oleans["C9"], sorted([*own, *dep, "/audit/sol/Beal/A.olean"]))
+
+    def test_a_checker_job_says_how_it_runs_away(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        for name, top, extra in (
+            ("C9", "toolchain", []),
+            ("C15", "source", [f"/audit/source/{AWAY_SRC_LIB}"]),
+        ):
+            with self.subTest(name=name):
+                job = run.job(name)
+                self.assertEqual(job.checker, f"/audit/{top}/bin/leanchecker")
+                self.assertEqual(job.args, ("-v", "--fresh", "Beal.A"))
+                self.assertEqual(
+                    job.search_path,
+                    (
+                        f"/audit/{top}/lib/lean",
+                        "/audit/packages/nobuild",
+                        "/audit/packages/dep",
+                        "/audit/sol",
+                    ),
+                )
+                files = [
+                    job.checker,
+                    f"/audit/{top}/{AWAY_TC_LIB}",
+                    *extra,
+                    *(f"/audit/{top}/lib/lean/Init{p}" for p in MODULE_PARTS),
+                    *(f"/audit/packages/dep/Dep{p}" for p in MODULE_PARTS),
+                    "/audit/sol/Beal/A.olean",
+                ]
+                self.assertEqual([p for p, _ in job.files], sorted(files))
+                env = dict(job.env)
+                self.assertEqual(env["LEAN_SYSROOT"], f"/audit/{top}")
+                self.assertEqual(env["PATH"], "/usr/bin:/bin")
+                self.assertEqual(env["GLIBC_TUNABLES"], audit_external.GLIBC_TUNABLES)
+
+    def test_a_job_sets_the_variables_the_home_sandbox_sets(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        sandbox = audit_external._c10_sandbox(run.ctx)
+        env = audit_external._direct_env(run.ctx, "sol", "/x")
+        opts = audit_external.bwrap_options(dataclasses.replace(sandbox, env=env))
+        names = {opts[i + 1] for i, o in enumerate(opts) if o == "--setenv"}
+        for name in run.ctx.job_hashes:
+            self.assertEqual(set(dict(run.job(name).env)), names)
+
+    def test_a_module_job_runs_lean4lean(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        job = run.job("Beal.A")
+        self.assertEqual(job.checker, "/audit/bin/lean4lean")
+        self.assertEqual(job.args, ("-v", "Beal.A"))
+        self.assertEqual(dict(job.env)["LEAN_SYSROOT"], "/audit/toolchain")
+        self.assertNotIn(f"/audit/toolchain/{AWAY_TC_LIB}", dict(job.files))
+
+    def test_job_sources_names_a_host_file_with_each_hash(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        for name in run.ctx.job_hashes:
+            job = run.job(name)
+            sources = audit_external.job_sources(run.ctx, job)
+            self.assertEqual(set(sources), set(dict(job.files)))
+            for inside, digest in job.files:
+                data = sources[inside].read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest, inside)
+
+    def test_a_new_lean4lean_changes_only_module_jobs(self) -> None:
+        one, two = self.fake("one"), self.fake("two")
+        two.ctx.tools["lean4lean"].write_text("another lean4lean", encoding="utf-8")
+        one.run(*self.PLAN)
+        two.run(*self.PLAN)
+        changed = {
+            n for n, h in one.ctx.job_hashes.items() if two.ctx.job_hashes[n] != h
+        }
+        self.assertEqual(changed, {"Beal.A"})
+
+    def test_checker_hashes_name_the_binaries_used(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        want = {
+            "lean4lean": "lean4lean binary",
+            "leanchecker": "release checker",
+            "source_leanchecker": "source checker",
+        }
+        self.assertEqual(
+            run.ctx.checkers,
+            {k: hashlib.sha256(v.encode()).hexdigest() for k, v in want.items()},
+        )
+
+    def test_without_entries_there_are_hashes_and_no_jobs(self) -> None:
+        run = FakeAwayRun(self.tmp / "one", {}, ())
+        run.run("C9")
+        self.assertEqual(run.ctx.job_hashes, {})
+        self.assertFalse((run.ctx.run_dir / "jobs").exists())
+        self.assertEqual(run.attests, 0)  # the source tree is not read
+        self.assertNotIn("source/", run.text("dependencies.txt"))
+        self.assertIsNone(run.ctx.checkers["source_leanchecker"])
+        self.assertIsNone(run.ctx.checkers["lean4lean"])
+        self.assertIsNotNone(run.ctx.checkers["leanchecker"])
+        self.assertEqual(run.steps, [])
+
+    def test_a_c15_job_reads_the_source_tree_without_c15_planned(self) -> None:
+        run = self.fake(C15=9)
+        run.run("C9")
+        self.assertIn("source/", run.text("dependencies.txt"))
+        self.assertIn("C15", run.ctx.job_hashes)
+
+    def refused(self, run: FakeAwayRun, reason: str) -> None:
+        with self.assertRaisesRegex(audit_external.ToolError, reason):
+            run.run(*self.PLAN)
+        self.assertNotIn("C15", run.ctx.job_hashes)
+
+    def test_no_source_tree_is_an_error(self) -> None:
+        run = self.fake()
+        run.source_reason = "no source tree"
+        self.refused(run, "no source tree")
+
+    def test_a_part_the_source_tree_lacks_is_refused(self) -> None:
+        for part in MODULE_PARTS:
+            with self.subTest(part=part):
+                run = self.fake(f"lacks{part}")
+                (run.source / "lib" / "lean" / f"Init{part}").unlink()
+                self.refused(run, "source")
+
+    def test_a_part_dropped_from_the_hashes_is_refused(self) -> None:
+        real = audit_external._hash_dependencies
+        for key in (
+            "toolchain/lib/lean/Init.olean.private",
+            "packages/dep/Dep.olean.server",
+        ):
+            with self.subTest(key=key):
+                run = self.fake(key.replace("/", "-"))
+
+                def drop(*args: Any, key: str = key) -> dict[str, str]:
+                    found = real(*args)
+                    del found[key]
+                    return found
+
+                with mock.patch.object(audit_external, "_hash_dependencies", drop):
+                    self.refused(run, re.escape(key))
+
+    def test_a_solution_part_the_manifest_lacks_is_refused(self) -> None:
+        run = self.fake()
+        (run.sol / "lib" / "lean" / "Beal" / "A.olean.server").write_text("late")
+        self.refused(run, "A.olean.server")
+
+    def test_a_closure_path_under_no_root_is_refused(self) -> None:
+        run = self.fake()
+        run.closure.append("/usr/lib/lean/Evil.olean")
+        self.refused(run, "no known root")
+
+    def test_a_closure_cut_in_its_last_line_is_refused(self) -> None:
+        run = self.fake()
+        paths = [p.format(sysroot=run.release) for p in run.closure]
+        # the header counts the whole lines, so only the missing line end tells
+        header = f"export-check: closure Beal.A: {len(paths)} modules"
+        out = "\n".join([header, *paths, "/w/sol/.lake/build/lib/le"])
+        run.answers["closure"] = {"out": out}
+        self.refused(run, "closure Beal.A: no list")
+
+    def test_a_closure_module_in_no_hash_list_is_refused(self) -> None:
+        run = self.fake()
+        run.closure.append("/w/sol/.lake/build/lib/lean/Beal/Gone.olean")
+        self.refused(run, "sol/Beal/Gone.olean is missing")
+
+    def test_a_library_outside_the_tree_is_refused(self) -> None:
+        run = self.fake()
+        run.outside = "/usr/local/lib/libx.so"
+        self.refused(run, "outside the tree")
+
+    def test_a_link_that_leaves_its_tree_is_refused(self) -> None:
+        for where in ("release", "package", "source"):
+            with self.subTest(where=where):
+                run = self.fake(where)
+                lib = (
+                    run.package
+                    if where == "package"
+                    else getattr(run, where) / "lib" / "lean"
+                )
+                stray = self.tmp / f"stray-{where}.olean"
+                stray.write_text("stray")
+                (lib / "Stray.olean").symlink_to(stray)
+                self.refused(run, "link")
+
+    def test_a_linked_directory_or_library_root_is_refused(self) -> None:
+        run = self.fake("dir")
+        (run.package / "Linked").symlink_to(run.package)
+        self.refused(run, "link")
+        run = self.fake("root")
+        lib = run.package
+        lib.rename(lib.with_name("moved"))
+        lib.symlink_to(lib.with_name("moved"))
+        self.refused(run, "link")
+
+    def test_a_link_inside_its_tree_is_hashed(self) -> None:
+        run = self.fake()
+        (run.package / "Same.olean").symlink_to(run.package / "Dep.olean")
+        run.run(*self.PLAN)
+        self.assertIn("packages/dep/Same.olean", run.text("dependencies.txt"))
+
+
+class AwayStepRefusalTests(unittest.TestCase):
+    """What the step refuses of its own sandboxed answers and trees, and its log."""
+
+    PLAN = AwayInputsTests.PLAN
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.run_ = FakeAwayRun(self.tmp / "one", {"C9": 9, "C15": 9}, ("Beal.A",))
+
+    def refused(self, reason: str) -> None:
+        with self.assertRaisesRegex(audit_external.ToolError, reason):
+            self.run_.run(*self.PLAN)
+        self.assertNotIn("C15", self.run_.ctx.job_hashes)
+
+    def test_the_step_has_its_own_time_not_what_c5_left(self) -> None:
+        self.run_.ctx.deadline = 0.0
+        self.run_.run(*self.PLAN)
+        self.assertEqual(self.run_.build_limits, [600.0])
+
+    def test_a_closure_with_another_header_or_count_is_refused(self) -> None:
+        line = "/w/sol/.lake/build/lib/lean/Beal/A.olean\n"
+        for header in ("Other: 1 modules", "Beal.A: 2 modules"):
+            with self.subTest(header=header):
+                out = f"export-check: closure {header}\n{line}"
+                self.run_.answers = {"closure": {"out": out}}
+                self.refused("no list")
+
+    def test_a_closure_that_failed_or_was_cut_is_refused(self) -> None:
+        for answer in ({"rc": 2}, {"truncated_bytes": 1}):
+            with self.subTest(answer=answer):
+                self.run_.answers = {"closure": answer}
+                self.refused("no list")
+
+    def test_a_loader_trace_that_failed_or_was_cut_is_refused(self) -> None:
+        for answer in ({"rc": 1}, {"truncated_bytes": 1}):
+            with self.subTest(answer=answer):
+                self.run_.answers = {"loader": answer}
+                self.refused("ldd .* failed")
+
+    def test_a_closure_path_that_is_not_an_olean_is_under_no_known_root(self) -> None:
+        self.run_.closure.append("/w/sol/.lake/build/lib/lean/Beal/A.ir")
+        self.refused("no known root")
+
+    def test_a_library_that_links_out_of_its_tree_is_refused(self) -> None:
+        # outside lib/lean, so no walk of the compiled modules meets it
+        library = self.run_.source / AWAY_SRC_LIB
+        stray = self.tmp / "stray.so"
+        stray.write_text("stray", encoding="utf-8")
+        library.unlink()
+        library.symlink_to(stray)
+        self.refused("leaves its tree")
+
+    def test_a_trace_line_without_an_arrow_is_a_file_of_the_job(self) -> None:
+        rel = "lib/bundled/libplain.so"
+        (self.run_.release / rel).parent.mkdir(parents=True)
+        (self.run_.release / rel).write_text("plain", encoding="utf-8")
+        (self.run_.source / rel).write_text("plain", encoding="utf-8")
+        self.run_.arrowless = rel
+        self.run_.run(*self.PLAN)
+        self.assertIn(f"/audit/toolchain/{rel}", dict(self.run_.job("C9").files))
+
+    def test_a_directory_that_cannot_be_read_is_not_skipped(self) -> None:
+        hidden = self.run_.package / "Hidden"
+        hidden.mkdir()
+        real = os.scandir
+
+        def scandir(path: Any = ".") -> Any:
+            if Path(path) == hidden:
+                raise PermissionError(13, "denied", str(path))
+            return real(path)
+
+        with (
+            mock.patch.object(os, "scandir", scandir),
+            self.assertRaises(PermissionError),
+        ):
+            self.run_.run(*self.PLAN)
+
+    def test_the_steps_are_logged(self) -> None:
+        self.run_.run(*self.PLAN)
+        log = self.run_.text("logs/jobs.log")
+        self.assertIn("== closure0: exit 0 ==", log)
+        self.assertIn("libleanshared.so", log)
+
+    def test_a_failed_step_is_logged(self) -> None:
+        self.run_.answers = {"closure": {"rc": 2, "err": "no such module"}}
+        self.refused("no list")
+        self.assertIn("no such module", self.run_.text("logs/jobs.log"))
+
+
+class FirstPartyInputTests(unittest.TestCase):
+    """Every script of ours that the audit imports is an attested input."""
+
+    def imported(self, path: Path, seen: set[str]) -> set[str]:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            for name in names:
+                found = SCRIPTS / f"{name}.py"
+                if found.is_file() and f"scripts/{name}.py" not in seen:
+                    seen.add(f"scripts/{name}.py")
+                    self.imported(found, seen)
+        return seen
+
+    def test_run_record_and_site_list_every_import(self) -> None:
+        imported = self.imported(SCRIPT, set())
+        self.assertIn("scripts/audit_jobs.py", imported)
+        self.assertEqual(imported - BEAL_INPUTS, set())
+
+
+class AwayStepRunTests(RunnerCase):
+    """Where `main` runs the step, and what its failure does to the verdict."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plans: list[tuple[str, ...]] = []
+        self.error: str | None = None
+        self.use(self.away_inputs)
+
+    def use(self, step: Callable[..., None]) -> None:
+        patcher = mock.patch.object(audit_external, "_away_inputs", step)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def away_inputs(self, ctx: Any, plan: Sequence[str]) -> None:
+        self.plans.append(tuple(plan))
+        self.seen["after"] = self.checks_called()
+        if self.error:
+            raise audit_external.ToolError(self.error)
+        ctx.dependencies = {"sha256": "a" * 64, "lines": 1}
+        ctx.job_hashes = {"C9": "b" * 64}
+
+    def entry(self, check_id: str) -> list[dict[str, Any]]:
+        return [c for c in self.results()["checks"] if c["id"] == check_id]
+
+    def test_it_runs_after_c5_and_the_results_hold_what_it_found(self) -> None:
+        self.main()
+        self.assertEqual(self.seen["after"][-1], "C5")
+        self.assertIn("C9", self.plans[0])
+        doc = self.results()
+        self.assertEqual(doc["dependencies"], {"sha256": "a" * 64, "lines": 1})
+        self.assertEqual(doc["jobs"], {"C9": "b" * 64})
+        self.assertEqual(
+            doc["checkers"],
+            dict.fromkeys(("lean4lean", "leanchecker", "source_leanchecker")),
+        )
+
+    def test_it_does_not_run_after_a_c5_that_did_not_pass(self) -> None:
+        self.statuses["C5"] = "fail"
+        self.main()
+        self.assertEqual(self.plans, [])
+        self.assertIsNone(self.results()["dependencies"])
+
+    def test_its_failure_is_an_error_entry_and_the_checks_still_run(self) -> None:
+        self.error = "no source tree"
+        rc, _ = self.main()
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.entry("jobs")[0]["status"], "error")
+        self.assertIn("C9", self.checks_called())
+
+    def test_a_setup_error_of_the_step_is_an_error_not_a_fail(self) -> None:
+        def broken(ctx: Any, plan: Sequence[str]) -> None:
+            raise audit_external.SetupError("malformed manifest line")
+
+        self.use(broken)
+        rc, _ = self.main()
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.entry("jobs")[0]["status"], "error")
+
+    def test_no_source_tree_and_a_failing_c9_is_fail(self) -> None:
+        self.use(REAL_AWAY_INPUTS)
+        self.attest.return_value = "no source tree"
+        self.statuses["C9"] = "fail"
+        rc, _ = self.main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.results()["verdict"], "fail")
+        self.assertIn("no source tree", self.entry("jobs")[0]["reason"])
+
+
+class RecordHashListTests(RecordCase):
+    """The record publishes only hash lists that are the run's own."""
+
+    def c5(self) -> dict[str, Any]:
+        return next(c for c in self.doc["checks"] if c["id"] == "C5")
+
+    def test_a_manifest_that_is_not_c5s_is_refused(self) -> None:
+        for detail in (f"manifest_sha256 {'0' * 64}", "", "built"):
+            with self.subTest(detail=detail):
+                self.c5()["detail"] = detail
+                self.assert_refused("manifest.txt")
+
+    def test_a_missing_manifest_of_a_passed_c5_is_refused(self) -> None:
+        self.stage()
+        with mock.patch.object(self, "stage", return_value=self.run_dir):
+            (self.run_dir / "manifest.txt").unlink()
+            self.assert_refused("manifest.txt")
+
+    def test_a_failed_c5_has_no_manifest_to_compare(self) -> None:
+        self.c5().update(status="fail", detail="build failed")
+        self.doc["verdict"] = "fail"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def dependencies(self, text: str | None, value: Any) -> None:
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            (self.run_dir / "dependencies.txt").write_text(text, encoding="utf-8")
+        self.doc["dependencies"] = value
+
+    def test_dependencies_that_hash_to_the_value_record(self) -> None:
+        digest = hashlib.sha256(b"x  y\n").hexdigest()
+        self.dependencies("x  y\n", {"sha256": digest, "lines": 1})
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_changed_or_missing_dependencies_are_refused(self) -> None:
+        digest = hashlib.sha256(b"x  y\n").hexdigest()
+        for text, value in (
+            (None, {"sha256": digest, "lines": 1}),
+            ("x  z\n", {"sha256": digest, "lines": 1}),
+            ("x  y\n", {"lines": 1}),
+            ("x  y\n", digest),
+        ):
+            with self.subTest(text=text, value=value):
+                (self.run_dir / "dependencies.txt").unlink(missing_ok=True)
+                self.dependencies(text, value)
+                self.assert_refused("dependencies.txt")
+
+
+class AwayRecordTests(RecordCase):
+    """`record` on an `away` run: its jobs are checked and copied."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.doc["verdict"] = "away"
+        self.doc["results_version"] = 3
+        for check in self.doc["checks"]:
+            if check["id"] == "C10":
+                check["c10"] = c10_record(away=["A.B"])
+                check["status"] = "away"
+                check["counts"] = {}
+                check["detail"] = ""
+        self.folder = self.run_dir / "jobs"
+        self.folder.mkdir(parents=True)
+        self.add_job("C9")
+        self.add_job("A.B")
+        self.doc["away"] = {"requested": ["C9"], "planned": ["A.B", "C9"]}
+
+    def add_job(self, name: str, arg: str = "-v") -> Any:
+        job = audit_jobs.Job(
+            name=name,
+            checker="/audit/toolchain/bin/leanchecker",
+            args=(arg,),
+            search_path=("/audit/sol",),
+            env=(("LEAN_PATH", "/audit/sol"),),
+            files=(("/audit/toolchain/bin/leanchecker", "a" * 64),),
+        )
+        text = audit_jobs.render(job)
+        (self.folder / f"{name}.job.txt").write_text(text, encoding="utf-8")
+        self.doc.setdefault("jobs", {})[name] = audit_jobs.job_hash(job)
+        return job
+
+    def test_an_away_run_records_its_jobs_byte_for_byte(self) -> None:
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        for name in ("C9", "A.B"):
+            self.assertEqual(
+                (self.target / "jobs" / f"{name}.job.txt").read_bytes(),
+                (self.folder / f"{name}.job.txt").read_bytes(),
+            )
+        self.assertEqual(self.recorded_doc()["jobs"], self.doc["jobs"])
+        self.assertEqual(self.recorded_doc()["verdict"], "away")
+
+    def test_planned_work_without_a_job_is_refused(self) -> None:
+        self.doc["away"]["planned"].append("C15")
+        self.assert_refused("C15")
+
+    def test_a_missing_or_malformed_away_object_is_refused(self) -> None:
+        for bad in (
+            None,
+            [],
+            {},
+            {"requested": []},
+            {"requested": [], "planned": "C9"},
+            {"requested": [], "planned": [1]},
+        ):
+            with self.subTest(bad=bad):
+                self.doc["away"] = bad
+                self.assert_refused("away")
+        del self.doc["away"]
+        self.assert_refused("away")
+
+    def test_a_job_that_does_not_hash_to_its_value_is_refused(self) -> None:
+        self.doc["jobs"]["C9"] = "0" * 64
+        self.assert_refused("C9.job.txt")
+
+    def test_a_job_that_is_not_a_job_is_refused(self) -> None:
+        (self.folder / "C9.job.txt").write_text("nothing\n", encoding="utf-8")
+        self.assert_refused("C9.job.txt")
+
+    def test_a_job_under_another_name_is_refused(self) -> None:
+        data = (self.folder / "A.B.job.txt").read_bytes()
+        (self.folder / "C9.job.txt").write_bytes(data)
+        self.doc["jobs"]["C9"] = self.doc["jobs"]["A.B"]
+        self.assert_refused("C9.job.txt")
+
+    def test_a_missing_and_an_extra_job_file_are_refused(self) -> None:
+        (self.folder / "extra.txt").write_text("x", encoding="utf-8")
+        self.assert_refused("jobs")
+        (self.folder / "extra.txt").unlink()
+        (self.folder / "C9.job.txt").unlink()
+        self.assert_refused("jobs")
+
+    def test_job_files_without_recorded_hashes_are_refused(self) -> None:
+        del self.doc["jobs"]
+        self.assert_refused("jobs")
+
+    def test_a_linked_job_or_directory_is_refused(self) -> None:
+        path = self.folder / "C9.job.txt"
+        moved = self.tmp / "moved.txt"
+        path.rename(moved)
+        path.symlink_to(moved)
+        self.assert_refused("C9.job.txt")
+        real = self.tmp / "jobs-elsewhere"
+        self.folder.rename(real)
+        self.folder.symlink_to(real)
+        self.assert_refused("jobs")
+
+    def test_a_hostile_name_or_a_bad_map_is_refused(self) -> None:
+        good = dict(self.doc["jobs"])
+        for bad in ({**good, "../x": "a" * 64}, {**good, "C9": 1}, ["C9"]):
+            with self.subTest(bad=bad):
+                self.doc["jobs"] = bad
+                self.assert_refused("jobs")
+
+    def test_a_job_naming_a_host_path_is_refused(self) -> None:
+        self.add_job("C9", str(self.home / "x"))
+        self.assert_refused("host path")
 
 
 if __name__ == "__main__":

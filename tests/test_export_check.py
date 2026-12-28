@@ -2070,6 +2070,114 @@ class EmptyTests(CheckerCase):
                 self.assert_unjudged(args, "usage: ", self.work)
 
 
+class ClosureTests(CheckerCase):
+    """`closure` mode: every module reachable by imports, as `.olean` paths."""
+
+    # `Under` is a private import of `Mid`, which an importer of `Top` does not load;
+    # `Deep` is reached twice.
+    SOURCES: ClassVar[dict[str, str]] = {
+        "Deep": "module\n",
+        "Under": "module\n",
+        "Hidden": "module\n",
+        "Staged": "module\n",
+        "Bare": "module\n",
+        "Mid": "module\n\npublic import Deep\nimport Under\n",
+        "Top": (
+            "module\n\npublic import Mid\npublic import Deep\n"
+            "import Hidden\nmeta import Staged\n"
+        ),
+        "Legacy": "import Top\n",
+    }
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        for name, text in cls.SOURCES.items():
+            source = cls.work / f"{name}.lean"
+            source.write_text(text)
+            _run(
+                [
+                    str(cls.bin_dir / "lean"),
+                    "-R",
+                    str(cls.work),
+                    "-o",
+                    str(cls.work / f"{name}.olean"),
+                    str(source),
+                ],
+                cls.work,
+                _env(LEAN_PATH=str(cls.work)),
+            )
+
+    def closure(self, module: str) -> list[str]:
+        done = self.check(["closure", module], self.work)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        header, *paths = done.stdout.splitlines()
+        self.assertEqual(
+            header, f"export-check: closure {module}: {len(paths)} modules"
+        )
+        self.assertEqual(paths, sorted(set(paths)))
+        return paths
+
+    def split(self, module: str) -> tuple[set[str], set[str]]:
+        """The closure's fixture modules by name, and the rest, which is core's."""
+        paths = [Path(path) for path in self.closure(module)]
+        ours = {path.stem for path in paths if path.parent == self.work}
+        return ours, {str(path) for path in paths if path.parent != self.work}
+
+    def test_every_kind_of_import_once_and_core(self) -> None:
+        ours, core = self.split("Top")
+        self.assertEqual(ours, {"Top", "Mid", "Deep", "Under", "Hidden", "Staged"})
+        bare, bare_core = self.split("Bare")
+        self.assertEqual((bare, core), ({"Bare"}, bare_core))
+        lib = self.sysroot / "lib" / "lean"
+        for name in ("Init.olean", "Init/Prelude.olean"):
+            self.assertIn(str(lib / name), core)
+
+    def test_a_file_outside_the_module_system(self) -> None:
+        ours, core = self.split("Legacy")
+        self.assertEqual(ours, self.split("Top")[0] | {"Legacy"})
+        self.assertLessEqual(self.split("Bare")[1], core)
+
+    def broken(self, name: str, content: bytes | None) -> Path:
+        """A copy of the compiled modules with one file removed or rewritten."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        shutil.copytree(self.work, out, dirs_exist_ok=True)
+        (out / name).unlink()
+        if content is not None:
+            (out / name).write_bytes(content)
+        return out
+
+    def assert_unjudged(self, args: list[str], reason: str, path: Path) -> None:
+        done = self.check(args, path)
+        self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+        self.assertIn(reason, done.stderr)
+
+    def test_a_module_that_cannot_be_read(self) -> None:
+        for label, module, path in (
+            ("no file", "Absent", self.work),
+            ("an import without a file", "Top", self.broken("Under.olean", None)),
+            ("not compiled data", "Top", self.broken("Under.olean", b"no")),
+        ):
+            with self.subTest(label):
+                args = ["closure", module]
+                self.assert_unjudged(args, "no judgment: ", path)
+
+    def test_a_path_that_is_not_one_line(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name) / "a\nb"
+        shutil.copytree(self.work, out)
+        self.assert_unjudged(["closure", "Top"], "not one line", out)
+
+    def test_no_module_name_and_a_wrong_argument_count(self) -> None:
+        self.assert_unjudged(["closure", ""], "not a name", self.work)
+        for args in (["closure"], ["closure", "Top", "Mid"]):
+            with self.subTest(args):
+                self.assert_unjudged(args, "usage: ", self.work)
+
+
 # Every class of cases above; the driver below runs each again per audited toolchain.
 CHECKER_CLASSES = tuple(CheckerCase.__subclasses__())
 

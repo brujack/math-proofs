@@ -168,6 +168,17 @@ class PlannerTable(unittest.TestCase):
             ),
             ("audit json outside audits", ["other/audit.json"], []),
             (
+                "voided results",
+                ["audits/void-results.json"],
+                ["stage1", "lint", "test-python"],
+            ),
+            (
+                "rejudge reasons",
+                ["audits/rejudge-reasons.json"],
+                ["stage1", "lint", "test-python"],
+            ),
+            ("reviewed list name in a family", ["x/void-results.json"], []),
+            (
                 "lakefile",
                 ["lakefile.toml"],
                 [

@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune audit-toolchain audit-release-digest audit-mathlib
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-pack audit-away audit-site audit-prune audit-toolchain audit-release-digest audit-mathlib
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -163,20 +163,35 @@ fidelity:
 # environment, never in the recipe text, so the shell never parses them (as for the workflow
 # names above). Each recipe validates its values before use and refuses a bad one: FAMILY is
 # lowercase letters, digits and hyphens, JOBS (when set) a positive integer, CHECKS (when set)
-# upper-case letters, digits and commas, RUN no single quote or newline. CHECKS and JOBS reach the
-# tool only when set.
+# upper-case letters, digits and commas, AWAY (when set) letters, digits, `_`, dots and commas,
+# RUN, RESULTS and REJUDGE no single quote or newline. CHECKS, JOBS and AWAY reach the tool only
+# when set.
 audit audit-pins: export FAMILY := $(FAMILY)
 audit: export CHECKS := $(CHECKS)
 audit: export JOBS := $(JOBS)
+audit: export AWAY := $(AWAY)
 audit-record: export RUN := $(RUN)
+audit-record: export RESULTS := $(RESULTS)
+audit-record: export REJUDGE := $(REJUDGE)
+audit-record: export FAMILY := $(FAMILY)
+audit-pack: export RUN := $(RUN)
+audit-pack: export OUT := $(OUT)
+audit-away: export PACKAGE := $(PACKAGE)
+audit-away: export HOST_NOTE := $(HOST_NOTE)
+audit-away: export ONLY := $(ONLY)
+audit-away: export LIMITS := $(LIMITS)
+audit-away: export TOGETHER := $(TOGETHER)
+audit-away: export OUT := $(OUT)
 audit:
 	@[[ -n "$$FAMILY" ]] || { printf 'make audit: FAMILY=<family> is required (e.g. FAMILY=beal-385)\n' >&2; exit 1; }; \
 	[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit: FAMILY must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 1; }; \
 	[[ -z "$$JOBS" || "$$JOBS" =~ ^[1-9][0-9]*$$ ]] || { printf 'make audit: JOBS must be a positive integer\n' >&2; exit 1; }; \
 	[[ -z "$$CHECKS" || "$$CHECKS" =~ ^[A-Z0-9,]+$$ ]] || { printf 'make audit: CHECKS must match ^[A-Z0-9,]+$$ (e.g. CHECKS=C1,C4)\n' >&2; exit 1; }; \
+	[[ -z "$$AWAY" || "$$AWAY" =~ ^[A-Za-z0-9_.,]+$$ ]] || { printf 'make audit: AWAY must match ^[A-Za-z0-9_.,]+$$ (e.g. AWAY=C9,C15)\n' >&2; exit 1; }; \
 	args=(--family "$$FAMILY"); \
 	if [[ -n "$$CHECKS" ]]; then args+=(--checks "$$CHECKS"); fi; \
 	if [[ -n "$$JOBS" ]]; then args+=(--jobs "$$JOBS"); fi; \
+	if [[ -n "$$AWAY" ]]; then args+=(--away "$$AWAY"); fi; \
 	$(NOGIT) python3 scripts/audit_external.py "$${args[@]}"
 
 audit-pins:
@@ -215,28 +230,54 @@ audit-mathlib:
 	$(NOGIT) python3 scripts/audit_mathlib.py --family "$$FAMILY"
 
 audit-record:
-	@[[ -n "$$RUN" ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }; \
+	@set=0; \
+	for value in "$$RUN" "$$RESULTS" "$$REJUDGE"; do if [[ -n "$$value" ]]; then set=$$((set + 1)); fi; done; \
+	[[ $$set -ne 0 ]] || { printf 'make audit-record: RUN=<run directory>, RESULTS=<directory> or REJUDGE=<recorded result> is required\n' >&2; exit 1; }; \
+	[[ $$set -eq 1 ]] || { printf 'make audit-record: exactly one of RUN, RESULTS and REJUDGE\n' >&2; exit 1; }; \
 	[[ "$$RUN" != *"'"* && "$$RUN" != *$$'\n'* ]] || { printf 'make audit-record: RUN must not contain a single quote or a newline\n' >&2; exit 1; }; \
-	$(NOGIT) python3 scripts/audit_external.py --record "$$RUN"
+	[[ "$$RESULTS" != *"'"* && "$$RESULTS" != *$$'\n'* ]] || { printf 'make audit-record: RESULTS must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ "$$REJUDGE" != *"'"* && "$$REJUDGE" != *$$'\n'* ]] || { printf 'make audit-record: REJUDGE must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	if [[ -n "$$RUN" ]]; then \
+		$(NOGIT) python3 scripts/audit_external.py --record "$$RUN"; \
+	else \
+		[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit-record: FAMILY=<family> is required and must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 1; }; \
+		if [[ -n "$$RESULTS" ]]; then what=(--results "$$RESULTS"); else what=(--rejudge "$$REJUDGE"); fi; \
+		$(NOGIT) python3 scripts/audit_away_record.py "$${what[@]}" --family "$$FAMILY"; \
+	fi
+
+audit-pack:
+	@[[ -n "$$RUN" ]] || { printf 'make audit-pack: RUN=<run directory> is required\n' >&2; exit 1; }; \
+	[[ -n "$$OUT" ]] || { printf 'make audit-pack: OUT=<new directory> is required\n' >&2; exit 1; }; \
+	[[ "$$RUN" != *"'"* && "$$RUN" != *$$'\n'* ]] || { printf 'make audit-pack: RUN must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ "$$OUT" != *"'"* && "$$OUT" != *$$'\n'* ]] || { printf 'make audit-pack: OUT must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	$(NOGIT) python3 scripts/audit_pack.py --run "$$RUN" --out "$$OUT"
+
+audit-away:
+	@[[ -n "$$PACKAGE" ]] || { printf 'make audit-away: PACKAGE=<directory> is required\n' >&2; exit 1; }; \
+	[[ -n "$$HOST_NOTE" ]] || { printf 'make audit-away: HOST_NOTE=<own or a JSON file> is required\n' >&2; exit 1; }; \
+	[[ "$$PACKAGE" != *"'"* && "$$PACKAGE" != *$$'\n'* ]] || { printf 'make audit-away: PACKAGE must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ "$$HOST_NOTE" != *"'"* && "$$HOST_NOTE" != *$$'\n'* ]] || { printf 'make audit-away: HOST_NOTE must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ "$$OUT" != *"'"* && "$$OUT" != *$$'\n'* ]] || { printf 'make audit-away: OUT must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ -z "$$ONLY" || "$$ONLY" =~ ^[A-Za-z0-9_.,]+$$ ]] || { printf 'make audit-away: ONLY must match ^[A-Za-z0-9_.,]+$$ (e.g. ONLY=C9,C15)\n' >&2; exit 1; }; \
+	[[ -z "$$LIMITS" || "$$LIMITS" =~ ^[A-Za-z0-9_.,=]+$$ ]] || { printf 'make audit-away: LIMITS must match ^[A-Za-z0-9_.,=]+$$ (e.g. LIMITS=C9=16)\n' >&2; exit 1; }; \
+	[[ -z "$$TOGETHER" || "$$TOGETHER" == 1 ]] || { printf 'make audit-away: TOGETHER must be 1\n' >&2; exit 1; }; \
+	args=(--package "$$PACKAGE" --host-note "$$HOST_NOTE"); \
+	if [[ -n "$$ONLY" ]]; then args+=(--only "$$ONLY"); fi; \
+	if [[ -n "$$LIMITS" ]]; then args+=(--limits "$$LIMITS"); fi; \
+	if [[ -n "$$TOGETHER" ]]; then args+=(--together); fi; \
+	if [[ -n "$$OUT" ]]; then args+=(--out "$$OUT"); fi; \
+	$(NOGIT) python3 scripts/audit_away.py "$${args[@]}"
 
 audit-site:
 	$(NOGIT) python3 scripts/render_audit_site.py publish
 
 # Run directories are <AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>. The stamps sort
-# lexically, so the newest three per family are the last three. Every family is pruned.
+# lexically, so the newest three per family are the last three. Every family is pruned;
+# scripts/audit_prune.py also keeps older runs that still wait for their record.
 AUDIT_CACHE ?= $(HOME)/.cache/math-proofs
+audit-prune: export AUDIT_CACHE := $(AUDIT_CACHE)
 audit-prune:
-	@runs_root='$(AUDIT_CACHE)/audit/runs'; \
-	if [[ ! -d "$$runs_root" ]]; then printf 'audit-prune: %s does not exist, nothing to prune\n' "$$runs_root"; exit 0; fi; \
-	for family_dir in "$$runs_root"/*/; do \
-		[[ -d "$$family_dir" ]] || continue; \
-		mapfile -t old < <(find "$$family_dir" -mindepth 1 -maxdepth 1 -type d | sort -r | tail -n +4); \
-		for run in "$${old[@]}"; do \
-			[[ -n "$$run" ]] || continue; \
-			printf 'audit-prune: deleting %s\n' "$$run"; \
-			rm -rf -- "$$run" || exit 1; \
-		done; \
-	done
+	@$(NOGIT) python3 scripts/audit_prune.py
 
 test: lint test-hooks test-python fidelity build check-proofs
 

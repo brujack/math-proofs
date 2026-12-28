@@ -25,6 +25,7 @@ import fnmatch
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -871,6 +872,117 @@ REPO_SEGMENT_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 MANIFEST_KEYS = frozenset(
     {"fixedToolchain", "lakeDir", "name", "packages", "packagesDir", "version"}
 )
+VOIDS_FILE = "audits/void-results.json"
+REASONS_FILE = "audits/rejudge-reasons.json"
+# The reviewed lists of the away audit results, each with the key of its entries.
+AUDIT_LISTS = {VOIDS_FILE: "voids", REASONS_FILE: "reasons"}
+RECORDED_RESULT_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_.]+", re.ASCII)
+RUNNER_BLOB_RE = re.compile(r"[0-9a-f]{40}", re.ASCII)
+
+
+def _is_result(value: object) -> bool:
+    return isinstance(value, str) and RECORDED_RESULT_RE.fullmatch(value) is not None
+
+
+def _is_family(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _void_entry_ok(entry: dict[str, object]) -> bool:
+    """A result, named with its family, or a runner's script blob."""
+    by_result = "result" in entry
+    named = {"result", "family"} if by_result else {"runner_blob"}
+    if entry.keys() - {"clears_fail"} != named | {"reason"}:
+        return False
+    if not isinstance(entry.get("clears_fail", False), bool):
+        return False
+    if by_result:
+        return _is_result(entry["result"]) and _is_family(entry["family"])
+    blob = entry["runner_blob"]
+    return isinstance(blob, str) and RUNNER_BLOB_RE.fullmatch(blob) is not None
+
+
+def _reason_entry_ok(entry: dict[str, object]) -> bool:
+    """An approval of one result's one rejudgment to one status."""
+    number = entry.get("judgment")
+    return (
+        entry.keys() == {"family", "result", "judgment", "to", "reason"}
+        and _is_family(entry["family"])
+        and _is_result(entry["result"])
+        and type(number) is int
+        and number >= 1
+        and entry["to"] in ("pass", "error")
+    )
+
+
+def _audit_entry_ok(rel: str, entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    reason = entry.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        return False
+    return _void_entry_ok(entry) if rel == VOIDS_FILE else _reason_entry_ok(entry)
+
+
+def audit_list_findings(rel: str, data: object) -> list[str]:
+    """Why `data` is not the reviewed list `rel`, which `AUDIT_LISTS` names."""
+    key = AUDIT_LISTS[rel]
+    if not (
+        isinstance(data, dict)
+        and data.keys() == {"version", key}
+        and type(data["version"]) is int
+        and data["version"] == 1
+        and isinstance(data[key], list)
+    ):
+        return [f"{rel}: not an object of `version` 1 and the list `{key}`"]
+    return [
+        f"{rel}: entry {at} of `{key}` is not well formed"
+        for at, entry in enumerate(data[key])
+        if not _audit_entry_ok(rel, entry)
+    ]
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a duplicate key")
+    return found
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} is not a finite number")
+    return value
+
+
+def strict_json(data: bytes | str) -> object:
+    """JSON with no duplicate key, `NaN` or infinite number; `ValueError` otherwise."""
+    return json.loads(
+        data,
+        object_pairs_hook=_unique_keys,
+        parse_constant=_finite,
+        parse_float=_finite,
+    )
+
+
+def _audit_list_file_findings(root: Path) -> list[str]:
+    findings = []
+    for rel in AUDIT_LISTS:
+        if not (root / rel).exists() and not (root / rel).is_symlink():
+            continue
+        if _symlink_in_path(root, rel):
+            findings.append(f"{rel} is a symlink")
+            continue
+        try:
+            data = strict_json((root / rel).read_bytes())
+        except (OSError, ValueError, RecursionError) as err:
+            findings.append(f"{rel}: cannot be read: {err}")
+            continue
+        findings += audit_list_findings(rel, data)
+    return findings
+
+
 ENTRY_KEYS = frozenset(
     {
         "name",
@@ -1031,6 +1143,7 @@ def check_structure(
         + _orphan_findings(root, libs)
         + _token_scan(root, libs)
         + _sanity_reference_findings(root)
+        + _audit_list_file_findings(root)
         + _require_findings(root)
     )
 

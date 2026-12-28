@@ -34,7 +34,7 @@ from typing import Any, Protocol
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 FAMILY_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 STAMP_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z", re.ASCII)
-FINISHED = ("pass", "fail", "error")
+FINISHED = ("pass", "fail", "error", "away")
 GIT_KEEP = (
     "GIT_TERMINAL_PROMPT",
     "GIT_AUTHOR_NAME",
@@ -59,6 +59,7 @@ SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
 TOOLCHAIN_REL = "scripts/audit_toolchain.py"
 MATHLIB_REL = "scripts/audit_mathlib.py"
+JOBS_REL = "scripts/audit_jobs.py"
 EXPORT_CHECK_REL = "scripts/ExportCheck.lean"
 TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
@@ -97,7 +98,7 @@ DUPSKIP_NOTE = (
     "already loaded; any declaration that differs still goes to the kernel. Patch: "
 )
 DUPSKIP_PATCH = "audits/patches/lean4lean-dupskip.patch"
-DUPPROOF_NOTE = (  # runs of results_version 2
+DUPPROOF_NOTE = (  # runs of results_version 2 and 3
     "A second proof of a theorem already loaded is checked in full. Lean keeps the "
     "later proof; where a pinned theorem depends on it, the export kernels check it "
     "again."
@@ -262,6 +263,8 @@ def _checks(doc: Doc) -> list[Doc]:
 
 
 def _verdict_label(verdict: object) -> str:
+    if verdict == "away":  # some of it has not run; it is never shown as passed
+        return "not finished"
     return "could not complete" if verdict == "error" else str(verdict)
 
 
@@ -310,7 +313,7 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
 
     The helpers became inputs as they were added (`audit_sources.py` with C14,
     `audit_toolchain.py` with the source toolchains, `audit_mathlib.py` with C18,
-    `ExportCheck.lean` with C19), so each is required only where the recording commit
+    `ExportCheck.lean` with C19, `audit_jobs.py` with the job lists), so each is required only where the recording commit
     holds it; `audit_external.py` is always required.
     """
     config_rel = f"audits/{family}/audit.json"
@@ -322,7 +325,7 @@ def _required_inputs(doc: Doc, family: str, reader: Reader) -> list[str] | None:
         return None
     helpers = [
         p
-        for p in (SOURCES_REL, TOOLCHAIN_REL, MATHLIB_REL, EXPORT_CHECK_REL)
+        for p in (SOURCES_REL, TOOLCHAIN_REL, MATHLIB_REL, JOBS_REL, EXPORT_CHECK_REL)
         if reader.blob(p) is not None
     ]
     required = [
@@ -726,10 +729,10 @@ def _patch_html(doc: Doc, path: str | None) -> str:
 
 
 def _dupskip_note(doc: Doc, patch: str | None) -> str:
-    """The patch's note and its path; a version 2 run adds what becomes of a second proof."""
+    """The patch's note and its path; for versions 2 and 3, what becomes of a second proof."""
     note = f"{_prose(DUPSKIP_NOTE)}{_patch_html(doc, patch)}"
     version = doc.get("results_version")
-    if type(version) is not int or version != 2:
+    if type(version) is not int or version not in (2, 3):
         return note
     return f"{note}. {_prose(DUPPROOF_NOTE)}"
 

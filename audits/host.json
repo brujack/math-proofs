@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "What a Linux host needs to run this repo's audits. Read by host provisioning outside this repo. 'stage' is audit for make audit and make audit-record, build for make audit-toolchain. 'tested' is the version in use on the two machines the audits pass on, not a minimum. Lean, Mathlib and kernel versions are not here: they are pinned in audits/tools.json and in each audits/<family>/audit.json.",
+  "about": "What a Linux host needs to run this repo's audits. Read by host provisioning outside this repo. 'stage' is audit for make audit, make audit-record, make audit-pack and make audit-away, build for make audit-toolchain. make audit-away needs no elan. 'tested' is the version in use on the two machines the audits pass on, not a minimum. Lean, Mathlib and kernel versions are not here: they are pinned in audits/tools.json and in each audits/<family>/audit.json.",
   "os": {
     "id": "ubuntu",
     "version": "26.04",
@@ -8,6 +8,10 @@
     "why": "the source-built trees come from an image of this release and use the host's C library; the builder refuses any other architecture"
   },
   "apt": [
+    {
+      "name": "bash",
+      "why": "the shell of the Makefile's recipes"
+    },
     {
       "name": "bubblewrap",
       "why": "bwrap: every audited command runs inside it"
@@ -54,6 +58,12 @@
     }
   ],
   "commands": [
+    {
+      "name": "bash",
+      "provider": "bash",
+      "stage": "audit",
+      "why": "runs the recipe of each make target"
+    },
     {
       "name": "bwrap",
       "provider": "bubblewrap",
@@ -138,6 +148,12 @@
       "why": "wraps each measured step"
     },
     {
+      "name": "rm",
+      "provider": "coreutils",
+      "stage": "audit",
+      "why": "make audit-away: drops a cgroup file it could not copy"
+    },
+    {
       "name": "systemd-run",
       "provider": "systemd",
       "stage": "audit",
@@ -148,6 +164,12 @@
       "provider": "systemd",
       "stage": "audit",
       "why": "make audit asks whether systemd-oomd may kill a step"
+    },
+    {
+      "name": "true",
+      "provider": "coreutils",
+      "stage": "audit",
+      "why": "make audit-away: the trial run before any job"
     },
     {
       "name": "uname",
@@ -214,7 +236,7 @@
     "step_reserve_gib": 8,
     "swap": "off for every step that runs in a scope",
     "largest_recorded_step_gib": 86,
-    "why": "C10 starts one lean4lean process per module and one worker per 8 GiB of memory available when it starts, up to the CPU count or JOBS. Each C10 process that replays or reads a module in a scope has a fixed 8 GiB, without swap, whatever the machine has available. The largest recorded step is one such process, replaying one Beal module, in a run before the 8 GiB limit. All local git commands and the fetches of git and lake run outside scopes. So does S0's curl request outside the sandbox, the positive control of its network probe; S0's allocation probe runs in a scope. Every other step runs in a scope and may use what is available when it starts less step_reserve_gib, without swap. At the limit the kernel kills one process of the step, usually the largest, which need not be the one that asked for the memory; the step may run on, and its result is an error that says out of resources"
+    "why": "C10 starts one lean4lean process per module and one worker per 8 GiB of memory available when it starts, up to the CPU count or JOBS. Each C10 process that replays or reads a module in a scope has a fixed 8 GiB, without swap, whatever the machine has available. A check or module with a needs_memory_gib entry in its audit.json instead has that figure as its limit and waits for it, or is away. The largest recorded step is one such process, replaying one Beal module, in a run before the 8 GiB limit. All local git commands and the fetches of git and lake run outside scopes. So does S0's curl request outside the sandbox, the positive control of its network probe; S0's allocation probe runs in a scope. Every other step runs in a scope and may use what is available when it starts less step_reserve_gib, without swap. At the limit the kernel kills one process of the step, usually the largest, which need not be the one that asked for the memory; the step may run on, and its result is an error that says out of resources"
   },
   "disk": {
     "audit_tools_gb": 13,

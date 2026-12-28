@@ -1336,6 +1336,88 @@ class ForbiddenJsonTests(StructureCase):
                 self.assertEqual(self.findings(), [])
 
 
+class AuditListTests(StructureCase):
+    """The reviewed lists of the away audit results (R26), accepted by name."""
+
+    VOIDS = "audits/void-results.json"
+    REASONS = "audits/rejudge-reasons.json"
+
+    def list_findings(self, rel: str, text: str) -> list[str]:
+        self.lakefile()
+        self.write(rel, text)
+        return [f for f in self.findings() if rel in f]
+
+    def doc(self, rel: str, *entries: object, **extra: object) -> str:
+        key = "voids" if rel == self.VOIDS else "reasons"
+        return json.dumps({"version": 1, key: list(entries), **extra})
+
+    def test_well_formed_lists_are_accepted(self) -> None:
+        result = "20261227T000000Z-Fib.Basic"
+        blob = {"runner_blob": "a" * 40, "reason": "r", "clears_fail": True}
+        named = {"result": result, "family": "fib", "reason": "r"}
+        approval = {**named, "judgment": 1, "to": "pass"}
+        for rel, entry in (
+            (self.VOIDS, named),
+            (self.VOIDS, blob),
+            (self.REASONS, approval),
+            (self.REASONS, {**approval, "judgment": 12, "to": "error"}),
+        ):
+            with self.subTest(entry=entry):
+                self.assertEqual(self.list_findings(rel, self.doc(rel, entry)), [])
+        self.assertEqual(self.list_findings(self.VOIDS, self.doc(self.VOIDS)), [])
+
+    def test_an_unknown_key_or_a_wrong_shape_is_refused(self) -> None:
+        result = "20261227T000000Z-Fib.Basic"
+        void = {"result": result, "family": "fib", "reason": "r"}
+        reason = {**void, "judgment": 1, "to": "pass"}
+        unnamed = {k: v for k, v in void.items() if k != "family"}
+        blob = {"runner_blob": "a" * 40, "reason": "r"}
+        cases = [
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "runner_blob": "a" * 39})),
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "runner_blob": "a" * 41})),
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "runner_blob": "g" * 40})),
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "runner_blob": "HEAD"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "result": "Fib.Basic"})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "result": "Fib.Basic"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "result": f"{result}/x"})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "result": f"{result} "})),
+            (self.VOIDS, self.doc(self.VOIDS, unnamed)),
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "family": "fib"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "family": ""})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "judgment": 0})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "judgment": True})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "judgment": "1"})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "to": "fail"})),
+            (self.VOIDS, '{"version": 1, "version": 1, "voids": []}'),
+            (self.VOIDS, '{"version": NaN, "voids": []}'),
+            (self.VOIDS, self.doc(self.VOIDS, note=1)),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "note": 1})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "runner_blob": "a" * 40})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "clears_fail": "yes"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "reason": " "})),
+            (self.VOIDS, self.doc(self.VOIDS, {"reason": "r"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "result": "x"})),
+            (self.VOIDS, '{"version": true, "voids": []}'),
+            (self.VOIDS, "["),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "clears_fail": True})),
+            (self.REASONS, self.doc(self.REASONS, void)),
+            (self.REASONS, self.doc(self.REASONS, "text")),
+        ]
+        for rel, text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(len(self.list_findings(rel, text)), 1)
+
+    def test_a_list_that_is_a_symlink_is_refused(self) -> None:
+        for rel in (self.VOIDS, self.REASONS):
+            with self.subTest(rel=rel):
+                self.lakefile()
+                self.write("elsewhere.json", self.doc(rel))
+                link = self.root / rel
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(self.root / "elsewhere.json")
+                self.assertIn(f"{rel} is a symlink", self.findings())
+
+
 class LakefileKeyTests(StructureCase):
     """R5: the lakefile's keys are an allow-list."""
 

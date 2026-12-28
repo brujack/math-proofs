@@ -35,6 +35,8 @@ _STAGE1_PREFIXES = ("docs/", ".github/workflows/")
 _AUDITS_PREFIX = "audits/"
 _AUDIT_TARGETS_SUFFIX = ".targets.txt"
 _FAMILY_FILE_DEPTH = 2  # audits/<family>/<file>
+# the two reviewed lists that stage 1 checks across families
+_AUDIT_LISTS = ("audits/void-results.json", "audits/rejudge-reasons.json")
 _ALL_PROJECTS_TRIGGERS = ("lakefile.toml", "lake-manifest.json", "lean-toolchain")
 # Anything that changes what a proof says or how the integrity gate reads it.
 _PROOFS_EXACT = (
@@ -86,8 +88,10 @@ def _load_checker() -> Checker:
 
 
 def _is_audit_input(path: str, name: str) -> bool:
-    """A reviewed audit file under `audits/`: a targets list, or a JSON file directly
-    in a family's directory (`audit.json` among them)."""
+    """A reviewed audit file under `audits/`: a targets list, a JSON file directly
+    in a family's directory (`audit.json` among them), or a reviewed list."""
+    if path in _AUDIT_LISTS:
+        return True
     return path.startswith(_AUDITS_PREFIX) and (
         name.endswith(_AUDIT_TARGETS_SUFFIX)
         or (path.count("/") == _FAMILY_FILE_DEPTH and name.endswith(".json"))

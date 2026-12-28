@@ -74,10 +74,8 @@ LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 NO_AWAY = load.Loaded((), ())
 WITHHELD = "withheld"
 WITHHELD_NOTE = "Withheld: this check passed, but the result as a whole did not."
-ONE_RUN_COUNT = (
-    "This count is for one run only. The result across processor models is at the "
-    "top of the page."
-)
+C6_NOT_COUNTED = "C6, a source scan for information only, is not counted"
+NO_COUNT = "Not passed: the reasons are at the top of this page"
 LS_REMOTE_NO_MATCH = 2
 AUDITS_SUBDIR = "docs/audits"
 NOT_MEASURED = "not measured"
@@ -86,6 +84,7 @@ NOT_MEASURED = "not measured"
 PROCESSOR_FAMILIES = {
     "AMD Ryzen Threadripper 3960X 24-Core Processor": "AMD Zen 2",
     "AMD Ryzen 9 7950X 16-Core Processor": "AMD Zen 4",
+    "AMD EPYC 9R45": "AMD Zen 5",
 }
 FAMILY_NOT_LISTED = "processor family not listed"
 KIB_PER_GIB = 1048576
@@ -290,12 +289,17 @@ def _total_seconds(doc: Doc) -> float:
     return total
 
 
+def _owned(comparator: Doc) -> bool:
+    """Whether the comparator's challenge is a file of this repository, not the audited one."""
+    return comparator.get("challenge_source") == "audits"
+
+
 def _config_inputs(config: Doc) -> list[str]:
     found = [config["sanity"]] if isinstance(config.get("sanity"), str) else []
     for cmp in _as_list(config.get("comparators")):
-        targets = _as_dict(cmp).get("targets")
-        if isinstance(targets, str):
-            found.append(targets)
+        entry = _as_dict(cmp)
+        keys = ("targets", "config", "challenge") if _owned(entry) else ("targets",)
+        found += [entry[key] for key in keys if isinstance(entry.get(key), str)]
     return found
 
 
@@ -1038,6 +1042,15 @@ SOURCE_CLAUSE = (
     "each statement with an independent source configured matches that source's "
     "declarations, and the source was committed before the audited commit"
 )
+CONTEXT_SOURCE_CLAUSE = (
+    "for each statement with an independent source configured the compared "
+    "declarations match that source's, and the source was committed before the "
+    "audited commit"
+)
+CONTEXT_READ = (
+    "The lines around the compared declarations were not compared by a program. They "
+    "were read by the person running this audit, who is not a mathematician."
+)
 C6_LINE = "C6 counts constructs the proof uses, for information only; it never fails: "
 LIMIT_SOURCED = (
     "No check establishes that the Lean statement means what the English sentence "
@@ -1051,6 +1064,19 @@ LIMIT_LINKS = (
     "The Lean statement links point into the audited repository; the run record keeps "
     "hashes of the challenge files, not copies, so a link breaks if that repository "
     "is removed or rewritten."
+)
+LINKS_KEPT = (
+    "The run record keeps hashes of the challenge files, not copies, so a link breaks "
+    "if its repository is removed or rewritten."
+)
+OWNED_LINKS = (
+    "The Lean statement links point into this audit's own repository, at the commit "
+    f"that recorded the run. {LINKS_KEPT}"
+)
+MIXED_LINKS = (
+    "The Lean statement links for {others} point into the audited repository; those "
+    "for {owned} point into this audit's own repository, at the commit that recorded "
+    f"the run. {LINKS_KEPT}"
 )
 RUN_STAMP = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])Z",
@@ -1104,13 +1130,25 @@ def _statement_html(name: str, site_doc: Doc, doc: Doc, audit_pin: object) -> st
     return f"<p>{esc(statement.get('text'))}</p>\n{note_html}"
 
 
-def _lean_link(doc: Doc, audit: Doc, cmp_cfg: Doc) -> str:
-    """The "Lean statement" link to the challenge file at the audited commit, or nothing."""
-    subdir, challenge = audit.get("subdir", ""), cmp_cfg.get("challenge")
+def _challenge_path(audit: Doc, cfg: Doc) -> str | None:
+    """The challenge file in its repository: an owned one is named from this
+    repository's root, any other from the audited project's directory."""
+    subdir = "" if _owned(cfg) else audit.get("subdir", "")
+    challenge = cfg.get("challenge")
     if not (isinstance(subdir, str) and isinstance(challenge, str) and challenge):
-        return ""
-    path = "/".join(p for p in (subdir, challenge) if p)
-    url = _source_url({"repo": doc.get("repo"), "commit": doc.get("sha"), "path": path})
+        return None
+    return "/".join(p for p in (subdir, challenge) if p)
+
+
+def _lean_link(doc: Doc, audit: Doc, cmp_cfg: Doc, rev: str) -> str:
+    """The "Lean statement" link to the challenge file, or nothing: at the audited
+    commit, or for an owned one at `rev`, the commit of this repository that recorded
+    the run."""
+    repo, commit = doc.get("repo"), doc.get("sha")
+    if _owned(cmp_cfg):
+        repo, commit = AUDIT_REPO, rev
+    path = _challenge_path(audit, cmp_cfg)
+    url = _source_url({"repo": repo, "commit": commit, "path": path})
     if url is None:
         return ""
     return f"<p>{_link(url, 'Lean statement')} {_prose(SORRY_CLAUSE)}</p>\n"
@@ -1151,21 +1189,21 @@ CHALLENGE_UNVERIFIED = (
 
 
 def _challenge_text(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str | None:
-    """The challenge file at the audited commit, only when it hashes to its pin.
+    """The challenge file, only when it hashes to its pin: an owned one at the
+    recording commit, any other at the audited commit.
 
-    The caller checks the audit is of this repository: only then is `sha` a commit here.
+    For the latter the caller checks the audit is of this repository: only then is
+    `sha` a commit here.
     """
-    sha = doc.get("sha")
-    subdir, challenge = audit.get("subdir", ""), cfg.get("challenge")
-    if not (
-        isinstance(sha, str)
-        and BLOB.fullmatch(sha)
-        and isinstance(subdir, str)
-        and isinstance(challenge, str)
-        and challenge
-    ):
+    path, sha = _challenge_path(audit, cfg), doc.get("sha")
+    if path is None:
         return None
-    text = recorded.text("/".join(p for p in (subdir, challenge) if p), sha)
+    if _owned(cfg):
+        text = recorded.text(path)
+    elif isinstance(sha, str) and BLOB.fullmatch(sha):
+        text = recorded.text(path, sha)
+    else:
+        return None
     if text is None or hashlib.sha256(text.encode("utf-8")).hexdigest() != cfg.get(
         "challenge_sha256"
     ):
@@ -1179,7 +1217,8 @@ def _is_this_repo(doc: Doc) -> bool:
 
 
 def _challenge_note(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str:
-    """For an audit of this repository: the `type_of%` explanation, or that the pin is unverified."""
+    """For a challenge this repository holds: the `type_of%` explanation, or that the
+    pin is unverified."""
     text = _challenge_text(audit, cfg, doc, recorded)
     if text is None:
         return _prose_note(CHALLENGE_UNVERIFIED)
@@ -1206,11 +1245,11 @@ def _theorem_html(
         out.append(f"<h2>{esc(heading or name)}</h2>\n")
         out.append(_statement_html(name, site_doc, doc, cfg.get("challenge_sha256")))
         out.append(f"<p>{esc(names)}</p>\n")
-        out.append(_lean_link(doc, audit, cfg))
+        out.append(_lean_link(doc, audit, cfg, recorded.rev))
         out.extend(_source_link(e) for c, e in pairs if c.get("comparator") == name)
         if not any(c.get("comparator") == name for c in configured_sources):
             out.append(_note(NO_STATEMENT_SOURCE))
-            if _is_this_repo(doc):
+            if _is_this_repo(doc) or _owned(cfg):
                 out.append(_challenge_note(audit, cfg, doc, recorded))
         if not any(
             _nonempty_str(cfg.get(k))
@@ -1223,6 +1262,16 @@ def _theorem_html(
     return "".join(out)
 
 
+def _context_read(source: Doc) -> str:
+    """What no program compared, for a source whose context was reviewed by reading."""
+    if source.get("context") != "reviewed":
+        return ""
+    return (
+        f"<p>{esc(CONTEXT_READ)}</p>\n"
+        f"<p>{_prose(str(source.get('context_note')))}</p>\n"
+    )
+
+
 def _source_sentence(cfg: Doc, entry: Doc) -> str:
     return (
         f"<p>The {esc(cfg.get('comparator'))} statement text of "
@@ -1230,7 +1279,7 @@ def _source_sentence(cfg: Doc, entry: Doc) -> str:
         f"{esc(entry.get('path'))} in {esc(entry.get('repo'))}, committed "
         f"{esc(entry.get('committed'))}, before the audited commit "
         f"({esc(entry.get('audited_committed'))}) (C14).</p>\n"
-    )
+    ) + _context_read(cfg)
 
 
 class Shown(NamedTuple):
@@ -1256,18 +1305,30 @@ def _family_statuses(doc: Doc, found: rule.Family | None) -> Doc:
     return {**doc, "checks": checks}
 
 
-def _verdict_html(shown: Shown, judged: Doc, audit: Doc) -> str:
-    """R6: the count line, the axiom sentence and one sentence per mapped statement source."""
-    doc = shown.doc
-    counted = [c for c in _checks(doc) if c.get("id") != "C6"]
-    passed = sum(1 for c in counted if c.get("status") == "pass")
-    finished = doc.get("finished")
+def _count_line(shown: Shown) -> str:
+    """The checks passed: the family's when R29 judges it, else the run's own."""
+    finished = shown.doc.get("finished")
     when = ""
     if isinstance(finished, str) and FINISHED_DATE.match(finished):
         when = f" ({esc(finished[:10])})"
-    out = [f"<p>{passed} of {len(counted)} checks passed{when}</p>\n"]
-    if shown.found and (shown.found.problems or passed < len(counted)):
-        out.append(f"<p>{esc(ONE_RUN_COUNT)}</p>\n")
+    if shown.found is None:
+        counted = [c for c in _checks(shown.doc) if c.get("id") != "C6"]
+        passed = sum(1 for c in counted if c.get("status") == "pass")
+        return f"<p>{passed} of {len(counted)} checks passed{when}</p>\n"
+    if shown.found.problems:
+        return f"<p>{esc(NO_COUNT)}</p>\n"
+    verdicts = shown.found.checks.values()
+    passed = sum(1 for v in verdicts if v.status == "pass")
+    return (
+        f"<p>{passed} of {len(verdicts)} checks passed on two processor models{when}; "
+        f"{esc(C6_NOT_COUNTED)}</p>\n"
+    )
+
+
+def _verdict_html(shown: Shown, judged: Doc, audit: Doc) -> str:
+    """R6: the count line, the axiom sentence and one sentence per mapped statement source."""
+    doc = shown.doc
+    out = [_count_line(shown)]
     if all(_status(judged, cid) == "pass" for cid in ("C1", "C11", "C7")):
         out.append(f"<p>{esc(AXIOM_SENTENCE)}</p>\n")
     names = [c["name"] for c in _named(doc)]
@@ -1290,10 +1351,9 @@ def _module_count(doc: Doc) -> str:
     return ""
 
 
-def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], sourced: bool) -> str:
+def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], clause: str) -> str:
     """R7: one verification paragraph and its status line; R20: the C13 module count."""
     heading, prose, ids = step
-    clause = SOURCE_CLAUSE if sourced else NO_SOURCE_CLAUSE
     statuses = {cid: _status(doc, cid) for cid in ids}
     bad = [f"{cid} {status}" for cid, status in statuses.items() if status != "pass"]
     lead = "Not established: " if bad else ""
@@ -1323,9 +1383,17 @@ def _sourced(audit: Doc) -> bool:
     return bool(_as_list(audit.get("statement_sources")))
 
 
+def _source_clause(audit: Doc) -> str:
+    if not _sourced(audit):
+        return NO_SOURCE_CLAUSE
+    sources = map(_as_dict, _as_list(audit.get("statement_sources")))
+    read = any(s.get("context") == "reviewed" for s in sources)
+    return CONTEXT_SOURCE_CLAUSE if read else SOURCE_CLAUSE
+
+
 def _verification_html(doc: Doc, audit: Doc) -> str:
-    sourced = _sourced(audit)
-    steps = "".join(_step_html(doc, step, sourced) for step in VERIFICATION_STEPS)
+    clause = _source_clause(audit)
+    steps = "".join(_step_html(doc, step, clause) for step in VERIFICATION_STEPS)
     held = any(c.get("status") == WITHHELD for c in _checks(doc))
     legend = f"<p>{esc(WITHHELD_NOTE)}</p>\n" if held else ""
     return f"<h2>The verification</h2>\n{legend}{steps}{_c6_html(doc)}"
@@ -1432,6 +1500,18 @@ def _c19_sentences(doc: Doc, audit: Doc) -> tuple[str, ...]:
     )
 
 
+def _limit_links(audit: Doc) -> str:
+    """Where the Lean statement links point, by comparator when there are both kinds."""
+    comparators = _named(audit)
+    owned = [c["name"] for c in comparators if _owned(c)]
+    others = [c["name"] for c in comparators if not _owned(c)]
+    if not owned:
+        return LIMIT_LINKS
+    if not others:
+        return OWNED_LINKS
+    return MIXED_LINKS.format(others=", ".join(others), owned=", ".join(owned))
+
+
 def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> str:
     """R8: the trust base and its limits.
 
@@ -1474,7 +1554,7 @@ def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> s
         for text in (
             LIMIT_SOURCED if sourced else LIMIT_UNSOURCED,
             LIMIT_MANUSCRIPT,
-            LIMIT_LINKS,
+            _limit_links(audit),
         )
     ]
     return "<h2>Trust base and limits</h2>\n" + "".join(

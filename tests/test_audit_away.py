@@ -1241,7 +1241,7 @@ class TestRealToolsRequired(unittest.TestCase):
 
 
 class RealAwayTests(AwayCase):
-    """Real bwrap and user scopes; the memory limits here are far below 1 GiB."""
+    """Real bwrap and user scopes, with checkers that are small scripts."""
 
     def setUp(self) -> None:
         require_sandbox()

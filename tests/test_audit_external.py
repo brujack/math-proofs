@@ -16558,6 +16558,7 @@ class C10AloneModuleTests(C10AwayCase):
             clock[0] += 500.0
 
         with (
+            mock.patch.object(audit_external, "_mem_total", lambda: 64 * GIB),
             mock.patch.object(audit_external, "wait_for_memory", wait),
             mock.patch.object(audit_external, "_now", lambda: clock[0]),
         ):

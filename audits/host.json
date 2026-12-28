@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "What a Linux host needs to run this repo's audits. Read by host provisioning outside this repo. 'stage' is audit for make audit and make audit-record, build for make audit-toolchain. 'tested' is the version in use on the two machines the audits pass on, not a minimum. Lean, Mathlib and kernel versions are not here: they are pinned in audits/tools.json and in each audits/<family>/audit.json.",
+  "about": "What a Linux host needs to run this repo's audits. Read by host provisioning outside this repo. 'stage' is audit for make audit, make audit-record, make audit-pack and make audit-away, build for make audit-toolchain. make audit-away needs no elan. 'tested' is the version in use on the two machines the audits pass on, not a minimum. Lean, Mathlib and kernel versions are not here: they are pinned in audits/tools.json and in each audits/<family>/audit.json.",
   "os": {
     "id": "ubuntu",
     "version": "26.04",
@@ -8,6 +8,10 @@
     "why": "the source-built trees come from an image of this release and use the host's C library; the builder refuses any other architecture"
   },
   "apt": [
+    {
+      "name": "bash",
+      "why": "the shell of the Makefile's recipes"
+    },
     {
       "name": "bubblewrap",
       "why": "bwrap: every audited command runs inside it"
@@ -54,6 +58,12 @@
     }
   ],
   "commands": [
+    {
+      "name": "bash",
+      "provider": "bash",
+      "stage": "audit",
+      "why": "runs the recipe of each make target"
+    },
     {
       "name": "bwrap",
       "provider": "bubblewrap",
@@ -138,6 +148,12 @@
       "why": "wraps each measured step"
     },
     {
+      "name": "rm",
+      "provider": "coreutils",
+      "stage": "audit",
+      "why": "make audit-away: drops a cgroup file it could not copy"
+    },
+    {
       "name": "systemd-run",
       "provider": "systemd",
       "stage": "audit",
@@ -148,6 +164,12 @@
       "provider": "systemd",
       "stage": "audit",
       "why": "make audit asks whether systemd-oomd may kill a step"
+    },
+    {
+      "name": "true",
+      "provider": "coreutils",
+      "stage": "audit",
+      "why": "make audit-away: the trial run before any job"
     },
     {
       "name": "uname",

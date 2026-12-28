@@ -21,6 +21,7 @@
     "test_audit_bsd_family.py",
     "test_audit_external.py",
     "test_audit_away.py",
+    "test_audit_away_record.py",
     "test_audit_host.py",
     "test_audit_jobs.py",
     "test_audit_mathlib.py",

@@ -1336,6 +1336,56 @@ class ForbiddenJsonTests(StructureCase):
                 self.assertEqual(self.findings(), [])
 
 
+class AuditListTests(StructureCase):
+    """The reviewed lists of the away audit results (R26), accepted by name."""
+
+    VOIDS = "audits/void-results.json"
+    REASONS = "audits/rejudge-reasons.json"
+
+    def list_findings(self, rel: str, text: str) -> list[str]:
+        self.lakefile()
+        self.write(rel, text)
+        return [f for f in self.findings() if rel in f]
+
+    def doc(self, rel: str, *entries: object, **extra: object) -> str:
+        key = "voids" if rel == self.VOIDS else "reasons"
+        return json.dumps({"version": 1, key: list(entries), **extra})
+
+    def test_well_formed_lists_are_accepted(self) -> None:
+        result = "20261227T000000Z-Fib.Basic"
+        blob = {"runner_blob": "a" * 40, "reason": "r", "clears_fail": True}
+        for rel, entry in (
+            (self.VOIDS, {"result": result, "reason": "r"}),
+            (self.VOIDS, blob),
+            (self.REASONS, {"family": "fib", "result": result, "reason": "r"}),
+        ):
+            with self.subTest(entry=entry):
+                self.assertEqual(self.list_findings(rel, self.doc(rel, entry)), [])
+        self.assertEqual(self.list_findings(self.VOIDS, self.doc(self.VOIDS)), [])
+
+    def test_an_unknown_key_or_a_wrong_shape_is_refused(self) -> None:
+        result = "20261227T000000Z-Fib.Basic"
+        void = {"result": result, "reason": "r"}
+        reason = {"family": "fib", "result": result, "reason": "r"}
+        cases = [
+            (self.VOIDS, self.doc(self.VOIDS, note=1)),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "note": 1})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "runner_blob": "a" * 40})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "clears_fail": "yes"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "reason": " "})),
+            (self.VOIDS, self.doc(self.VOIDS, {"reason": "r"})),
+            (self.VOIDS, self.doc(self.VOIDS, {"result": "x", "reason": "r"})),
+            (self.VOIDS, '{"version": true, "voids": []}'),
+            (self.VOIDS, "["),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "clears_fail": True})),
+            (self.REASONS, self.doc(self.REASONS, void)),
+            (self.REASONS, self.doc(self.REASONS, "text")),
+        ]
+        for rel, text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(len(self.list_findings(rel, text)), 1)
+
+
 class LakefileKeyTests(StructureCase):
     """R5: the lakefile's keys are an allow-list."""
 

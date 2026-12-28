@@ -164,12 +164,16 @@ fidelity:
 # names above). Each recipe validates its values before use and refuses a bad one: FAMILY is
 # lowercase letters, digits and hyphens, JOBS (when set) a positive integer, CHECKS (when set)
 # upper-case letters, digits and commas, AWAY (when set) letters, digits, `_`, dots and commas,
-# RUN no single quote or newline. CHECKS, JOBS and AWAY reach the tool only when set.
+# RUN, RESULTS and REJUDGE no single quote or newline. CHECKS, JOBS and AWAY reach the tool only
+# when set.
 audit audit-pins: export FAMILY := $(FAMILY)
 audit: export CHECKS := $(CHECKS)
 audit: export JOBS := $(JOBS)
 audit: export AWAY := $(AWAY)
 audit-record: export RUN := $(RUN)
+audit-record: export RESULTS := $(RESULTS)
+audit-record: export REJUDGE := $(REJUDGE)
+audit-record: export FAMILY := $(FAMILY)
 audit-pack: export RUN := $(RUN)
 audit-pack: export OUT := $(OUT)
 audit-away: export PACKAGE := $(PACKAGE)
@@ -226,9 +230,20 @@ audit-mathlib:
 	$(NOGIT) python3 scripts/audit_mathlib.py --family "$$FAMILY"
 
 audit-record:
-	@[[ -n "$$RUN" ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }; \
+	@set=0; \
+	for value in "$$RUN" "$$RESULTS" "$$REJUDGE"; do if [[ -n "$$value" ]]; then set=$$((set + 1)); fi; done; \
+	[[ $$set -ne 0 ]] || { printf 'make audit-record: RUN=<run directory>, RESULTS=<directory> or REJUDGE=<recorded result> is required\n' >&2; exit 1; }; \
+	[[ $$set -eq 1 ]] || { printf 'make audit-record: exactly one of RUN, RESULTS and REJUDGE\n' >&2; exit 1; }; \
 	[[ "$$RUN" != *"'"* && "$$RUN" != *$$'\n'* ]] || { printf 'make audit-record: RUN must not contain a single quote or a newline\n' >&2; exit 1; }; \
-	$(NOGIT) python3 scripts/audit_external.py --record "$$RUN"
+	[[ "$$RESULTS" != *"'"* && "$$RESULTS" != *$$'\n'* ]] || { printf 'make audit-record: RESULTS must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ "$$REJUDGE" != *"'"* && "$$REJUDGE" != *$$'\n'* ]] || { printf 'make audit-record: REJUDGE must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	if [[ -n "$$RUN" ]]; then \
+		$(NOGIT) python3 scripts/audit_external.py --record "$$RUN"; \
+	else \
+		[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit-record: FAMILY=<family> is required and must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 1; }; \
+		if [[ -n "$$RESULTS" ]]; then what=(--results "$$RESULTS"); else what=(--rejudge "$$REJUDGE"); fi; \
+		$(NOGIT) python3 scripts/audit_away_record.py "$${what[@]}" --family "$$FAMILY"; \
+	fi
 
 audit-pack:
 	@[[ -n "$$RUN" ]] || { printf 'make audit-pack: RUN=<run directory> is required\n' >&2; exit 1; }; \

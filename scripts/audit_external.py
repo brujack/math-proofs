@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
+import audit_jobs
 import audit_mathlib
 import audit_sources
 import audit_toolchain
@@ -1098,6 +1099,14 @@ def system_options(share_net: bool = False) -> list[str]:
     return opts
 
 
+def _fixed_env(tunables: bool) -> list[tuple[str, str]]:
+    """The variables every step gets, before the sandbox's own."""
+    env = [("HOME", "/home/audit"), ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8")]
+    if tunables:
+        env.append(("GLIBC_TUNABLES", GLIBC_TUNABLES))
+    return env
+
+
 def bwrap_options(sb: Sandbox) -> list[str]:
     """Every bwrap option of the R6 wrapper; no host path is a destination."""
     opts = system_options(sb.share_net)
@@ -1107,11 +1116,7 @@ def bwrap_options(sb: Sandbox) -> list[str]:
     if sb.overlay_tree is not None:
         opts += ["--overlay-src", f"{sb.run_dir}/pristine/.lake/packages"]
         opts += ["--tmp-overlay", f"/w/{sb.overlay_tree}/.lake/packages"]
-    env = [("HOME", "/home/audit"), ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8")]
-    if sb.tunables:
-        env.append(("GLIBC_TUNABLES", GLIBC_TUNABLES))
-    env += sb.env
-    for name, value in env:
+    for name, value in (*_fixed_env(sb.tunables), *sb.env):
         opts += ["--setenv", name, value]
     return opts
 
@@ -1732,6 +1737,14 @@ PRISTINE_MOUNTS = (
 SOL_MOUNTS = ("sol/.lake/build", "sol/.lake/config", "sol/.lake/packages")
 
 
+# the checkers of `results.json`, by the path under `/audit` a job names them with
+CHECKER_FILES = {
+    "lean4lean": str(audit_jobs.LEAN4LEAN.relative_to(audit_jobs.ROOT)),
+    "leanchecker": "toolchain/bin/leanchecker",
+    "source_leanchecker": "source/bin/leanchecker",
+}
+
+
 @dataclass
 class Ctx:
     cfg: AuditConfig
@@ -1767,6 +1780,12 @@ class Ctx:
     source_roots: dict[str, Path] = field(default_factory=dict)
     away_requested: tuple[str, ...] = ()  # `--away`
     away_plan: frozenset[str] | None = None  # `planned_away`'s one answer
+    # R23: what `_away_inputs` found for the away side
+    dependencies: dict[str, Any] | None = None
+    checkers: dict[str, str | None] = field(
+        default_factory=lambda: dict.fromkeys(CHECKER_FILES)
+    )
+    job_hashes: dict[str, str] = field(default_factory=dict)
 
 
 def _limit(ctx: Ctx, fallback: float) -> float:
@@ -4406,6 +4425,14 @@ def _judge_leanchecker(proc: Proc, step: Step, module: str) -> None:
         raise SetupError(f"leanchecker printed no line `{wanted}`")
 
 
+def _leanchecker_args(module: str) -> tuple[str, ...]:
+    return ("-v", "--fresh", module)
+
+
+def _lean4lean_args(module: str) -> tuple[str, ...]:
+    return ("-v", module)
+
+
 class Replay(NamedTuple):
     """How a check runs `leanchecker --fresh`: step label prefix, checker, its sysroot, sandbox."""
 
@@ -4425,7 +4452,7 @@ def _replay_each(
         raise SetupError("a comparator has no solution_module")
     modules = list(dict.fromkeys(modules))  # first-named order
     for index, module in enumerate(modules):
-        cmd = [how.checker, "-v", "--fresh", module]
+        cmd = [how.checker, *_leanchecker_args(module)]
         env = _direct_env(ctx, "sol", how.sysroot)
         timeout = _limit(ctx, LEANCHECKER_TIMEOUT)
         step = _read_only_step(f"{how.label}{index}", timeout, env)
@@ -4500,7 +4527,7 @@ def _module_limit(ctx: Ctx, module: str) -> float:
 def _c10_run(
     ctx: Ctx, inside: PurePosixPath, sandbox: Sandbox, index: int, module: str
 ) -> Invocation:
-    cmd = [str(inside), "-v", module]
+    cmd = [str(inside), *_lean4lean_args(module)]
     started = time.monotonic()
     try:
         proc = run_sandboxed(
@@ -5777,6 +5804,7 @@ SCRIPT_REL = "scripts/audit_external.py"
 SOURCES_REL = "scripts/audit_sources.py"
 TOOLCHAIN_REL = "scripts/audit_toolchain.py"
 MATHLIB_REL = "scripts/audit_mathlib.py"
+JOBS_REL = "scripts/audit_jobs.py"
 
 
 def plan_checks(requested: set[str] | None) -> list[str]:
@@ -5957,6 +5985,7 @@ def _input_paths(ctx: Ctx, config_rel: str) -> list[str]:
         SOURCES_REL,
         TOOLCHAIN_REL,
         MATHLIB_REL,
+        JOBS_REL,
         EXPORT_CHECK_REL,
         config_rel,
         "audits/tools.json",
@@ -6221,6 +6250,9 @@ def write_results(ctx: Ctx, run_verdict: str) -> None:
             "requested": sorted(ctx.away_requested),
             "planned": sorted(ctx.away_plan or ()),
         },
+        "dependencies": ctx.dependencies,
+        "checkers": ctx.checkers,
+        "jobs": ctx.job_hashes,
         "verdict": run_verdict,
     }
     listed = frozenset(
@@ -6429,12 +6461,381 @@ def _run_one(ctx: Ctx, cid: str) -> CheckResult:
     return _check_function(cid)(ctx)
 
 
+# ---- What the away side of a run needs (R23) ----
+
+DEPENDENCIES = "dependencies.txt"
+JOBS_DIR = "jobs"
+JOBS_TOOL_DIR = "jobs-tool"  # the step's own ExportCheck, as C10 and C19 have theirs
+LEAN_LIB = "lib/lean"
+PACKAGE_LIB = ".lake/build/lib/lean"
+OLEAN_PARTS = (".olean", ".olean.server", ".olean.private")
+# no job names an elan directory: away there is none
+AWAY_PATH = ":".join(p for p in SANDBOX_PATH.split(":") if "/.elan/" not in p)
+
+
+def _release_home(ctx: Ctx) -> Path:
+    elan = ctx.elan_dir or Path.home() / ".elan"
+    return elan / "toolchains" / audit_toolchain.elan_name(_toolchain(ctx.cfg))
+
+
+def _source_home(ctx: Ctx) -> Path:
+    toolchain = _toolchain(ctx.cfg)
+    if toolchain not in ctx.source_roots:
+        raise ToolError(f"source toolchain {toolchain} is not attested")
+    return ctx.source_roots[toolchain]
+
+
+def _packages_home(ctx: Ctx) -> Path:
+    """The packages `sol/` builds against: pristine's, under its overlay."""
+    return ctx.run_dir / "pristine" / ".lake" / "packages"
+
+
+def _host_file(ctx: Ctx, rel: str) -> Path:
+    """The home file of `rel`, a path under `/audit`."""
+    if rel == CHECKER_FILES["lean4lean"]:
+        if "lean4lean" not in ctx.tools:
+            raise ToolError("lean4lean is not built")
+        return ctx.tools["lean4lean"]
+    top, _, rest = rel.partition("/")
+    if top == "toolchain":
+        return _release_home(ctx) / rest
+    if top == "source":
+        return _source_home(ctx) / rest
+    if top == "sol":
+        return ctx.run_dir / SOL_BUILD / LEAN_LIB / rest
+    name, _, rest = rest.partition("/")
+    return _packages_home(ctx) / name / PACKAGE_LIB / rest
+
+
+def job_sources(ctx: Ctx, job: audit_jobs.Job) -> dict[str, Path]:
+    """The host file of each inside path of `job`."""
+    return {
+        inside: _host_file(ctx, str(PurePosixPath(inside).relative_to(audit_jobs.ROOT)))
+        for inside, _ in job.files
+    }
+
+
+def _within(path: Path, tree: Path) -> Path:
+    """`path`, refused unless it is a regular file that resolves inside `tree`."""
+    real = Path(os.path.realpath(path))
+    if not real.is_relative_to(os.path.realpath(tree)) or not real.is_file():
+        raise ToolError(f"{path.name}: not a file, or a link that leaves its tree")
+    return path
+
+
+def _walk_error(exc: OSError) -> None:
+    raise exc
+
+
+def _oleans(tree: Path, library: str) -> dict[str, Path]:
+    """`{path under library: file}` of the compiled modules of `tree / library`.
+
+    No directory is reached through a link, and a file link stays in `tree`."""
+    root = tree / library
+    if os.path.realpath(root) != os.path.join(os.path.realpath(tree), library):
+        raise ToolError(f"{library}: a link leads to the library")
+    found = {}
+    for folder, dirs, files in os.walk(root, onerror=_walk_error):
+        if any(os.path.islink(os.path.join(folder, name)) for name in dirs):
+            raise ToolError(f"{library}: a directory is a link")
+        for name in files:
+            path = Path(folder, name)
+            if path.is_symlink() or name.endswith(OLEAN_PARTS):
+                _within(path, tree)
+            if name.endswith(OLEAN_PARTS):
+                rel = path.relative_to(root).as_posix()
+                if not rel.isprintable():
+                    raise ToolError(f"{library}: a file name is not one line")
+                found[rel] = path
+    return found
+
+
+def _dependency_files(ctx: Ctx, source: bool) -> dict[str, Path]:
+    """Every compiled module a checker could load from outside the solution's build.
+
+    A package's untracked extra `.olean` is listed too, although two machines then
+    differ: it is on the search path, so a checker could load it.
+    """
+    trees = [("toolchain", _release_home(ctx))]
+    if source:
+        trees.append(("source", _source_home(ctx)))
+    found = {}
+    for top, tree in trees:
+        for rel, path in _oleans(tree, LEAN_LIB).items():
+            found[f"{top}/{LEAN_LIB}/{rel}"] = path
+    if ctx.lean_packages is None:
+        raise ToolError("the Lake packages of this run were not read at setup")
+    for name in ctx.lean_packages:
+        library = f"{name}/{PACKAGE_LIB}"
+        if os.path.lexists(_packages_home(ctx) / library):  # else not built
+            for rel, path in _oleans(_packages_home(ctx), library).items():
+                found[f"packages/{name}/{rel}"] = path
+    return found
+
+
+def _hash_dependencies(ctx: Ctx, source: bool) -> dict[str, str]:
+    files = _dependency_files(ctx, source)
+    with ThreadPoolExecutor(max_workers=_usable_cpus()) as pool:
+        return dict(zip(files, pool.map(file_sha256, files.values()), strict=True))
+
+
+class Runner(NamedTuple):
+    """How a job's checker runs at home, and which `/audit` toolchain stands for it."""
+
+    binary: str  # inside the home sandbox
+    sysroot: str  # inside the home sandbox
+    top: str  # `toolchain` or `source`
+    checker: str  # the `CHECKER_FILES` key
+    sandbox: Sandbox
+
+
+def _runner(ctx: Ctx, name: str) -> Runner:
+    """The runner of the job `name`: C9, C15 or a module."""
+    if name == "C15":
+        binary = _role_binary(ctx, _toolchain(ctx.cfg), "bin/leanchecker")
+        sandbox = source_sandbox(ctx, (), "sol")
+        root = _sysroot(ctx, source=True)
+        return Runner(binary, root, "source", "source_leanchecker", sandbox)
+    if name == "C9":
+        sandbox = _tree_sandbox(ctx, "sol", ())
+        binary = _leanchecker_path(ctx)
+        return Runner(binary, _sysroot(ctx), "toolchain", "leanchecker", sandbox)
+    binary = str(_tool_inside(ctx, "lean4lean"))
+    sandbox = _c10_sandbox(ctx)
+    return Runner(binary, _sysroot(ctx), "toolchain", "lean4lean", sandbox)
+
+
+def _loaded_paths(out: str) -> list[str]:
+    """The path of each line of an accepted loader trace that has one."""
+    found = []
+    for line in out.splitlines():
+        left, arrow, right = line.strip().partition("=>")
+        words = (right if arrow else left).split()
+        if words and words[0].startswith("/"):
+            found.append(posixpath.normpath(words[0]))
+    return found
+
+
+def _libraries(ctx: Ctx, runner: Runner, label: str, evidence: Evidence) -> list[str]:
+    """The libraries `runner`'s checker loads from its toolchain, relative to it."""
+    env = _direct_env(ctx, "sol", runner.sysroot)
+    step = Step(label, (), LDD_TIMEOUT, env)
+    cmd = [LOADER, "--list", runner.binary]
+    proc = _run_step(cmd, "/w/sol", runner.sandbox, step, evidence)
+    if proc.rc != 0 or proc.truncated_bytes:
+        raise ToolError(f"ldd {runner.binary} failed (exit {proc.rc})")
+    toolchain = _toolchain(ctx.cfg)
+    reason = _ldd_reason(toolchain, runner.binary, proc.out, runner.sysroot)
+    if reason is not None:
+        raise ToolError(reason)
+    return [
+        posixpath.relpath(path, runner.sysroot)
+        for path in _loaded_paths(proc.out)
+        if _under(path, runner.sysroot)
+    ]
+
+
+def _search_path(ctx: Ctx, sysroot: str, top: str) -> list[tuple[str, str]]:
+    """(home directory, path under `/audit`) of each LEAN_PATH entry, in home order."""
+    if ctx.lean_packages is None:
+        raise ToolError("the Lake packages of this run were not read at setup")
+    homes = _lean_path("sol", ctx.lean_packages, sysroot).split(":")
+    packages = [f"packages/{name}" for name in reversed(ctx.lean_packages)]
+    return list(zip(homes, [f"{top}/{LEAN_LIB}", *packages, "sol"], strict=True))
+
+
+def _closure_keys(ctx: Ctx, module: str, label: str, evidence: Evidence) -> list[str]:
+    """The `.olean` of each module of `module`'s import closure, as paths under
+    `/audit` with the release's core."""
+    sysroot = _sysroot(ctx)
+    env = _direct_env(ctx, "sol", sysroot)
+    step = Step(label, (), C19_RUN_TIMEOUT, env)
+    sandbox = dataclasses.replace(_c10_sandbox(ctx), env=C19_ENV)
+    cmd = c19_command("closure", module, (), JOBS_TOOL_DIR)
+    proc = _run_step(cmd, "/w/sol", sandbox, step, evidence)
+    lines = _lines(proc.out)
+    header = f"export-check: closure {module}: {len(lines) - 2} modules"
+    complete = len(lines) > 2 and lines[0] == header and lines[-1] == ""
+    if proc.rc != 0 or proc.truncated_bytes or not complete:
+        raise ToolError(
+            f"closure {module}: no list (exit {proc.rc}): {proc.err.strip()[-300:]}"
+        )
+    roots = _search_path(ctx, sysroot, "toolchain")
+    return [_fixed_name(roots, path) for path in lines[1:-1]]
+
+
+def _fixed_name(roots: list[tuple[str, str]], path: str) -> str:
+    for home, away in roots:
+        if path.startswith(f"{home}/") and path.endswith(".olean"):
+            return f"{away}/{path.removeprefix(f'{home}/')}"
+    raise ToolError(f"closure: {path!r} is under no known root")
+
+
+def _module_parts(ctx: Ctx, hashes: dict[str, str], key: str) -> set[str]:
+    """Every part of the module at `key`, its `.olean`: the tree's and the hashes'
+    must be the same, for a checker passes a false theorem with a part missing."""
+    stem = key.removesuffix(".olean")
+    parts = set()
+    for part in (f"{stem}{suffix}" for suffix in OLEAN_PARTS):
+        if _host_file(ctx, part).is_file() != (part in hashes):
+            raise ToolError(f"{part}: the tree and its recorded hashes differ")
+        if part in hashes:
+            parts.add(part)
+    if key not in parts:
+        raise ToolError(f"{key} is missing")
+    return parts
+
+
+def _source_parts(ctx: Ctx, hashes: dict[str, str], key: str) -> set[str]:
+    """The parts of the core module `key` in the source tree, which holds every part
+    the release holds."""
+    theirs = key.replace("toolchain/", "source/", 1)
+    release = _module_parts(ctx, hashes, key)
+    found = _module_parts(ctx, hashes, theirs)
+    lacks = {part.replace("toolchain/", "source/", 1) for part in release} - found
+    if lacks:
+        raise ToolError(f"the source tree lacks {min(lacks)}")
+    return found
+
+
+class JobParts(NamedTuple):
+    """What the jobs of one run share."""
+
+    hashes: dict[str, str]  # by path under `/audit`
+    closures: dict[str, list[str]]  # by module
+    evidence: Evidence
+
+
+def _job_files(ctx: Ctx, keys: list[str], top: str, hashes: dict[str, str]) -> set[str]:
+    """Every part of every module of the closure `keys`, the core from `top`."""
+    found: set[str] = set()
+    for key in keys:
+        if top == "source" and key.startswith("toolchain/"):
+            found |= _source_parts(ctx, hashes, key)
+        else:
+            found |= _module_parts(ctx, hashes, key)
+    return found
+
+
+def _checker_files(
+    ctx: Ctx, runner: Runner, label: str, evidence: Evidence
+) -> dict[str, str]:
+    """The checker and the libraries it loads from its toolchain, with their hashes."""
+    digest = ctx.checkers[runner.checker]
+    if digest is None:
+        raise ToolError(f"{runner.checker} was not hashed")
+    files = {CHECKER_FILES[runner.checker]: digest}
+    tree = _source_home(ctx) if runner.top == "source" else _release_home(ctx)
+    for rel in _libraries(ctx, runner, label, evidence):
+        files[f"{runner.top}/{rel}"] = file_sha256(_within(tree / rel, tree))
+    return files
+
+
+def _job(ctx: Ctx, name: str, parts: JobParts) -> audit_jobs.Job:
+    """The job of C9, C15 or a module: how it runs away from home (R23)."""
+    index = len(ctx.job_hashes)
+    runner = _runner(ctx, name)
+    check = name in MOVABLE_CHECKS
+    module = _solution_modules(ctx.cfg)[0] if check else name
+    if module not in parts.closures:
+        label = f"closure{index}"
+        parts.closures[module] = _closure_keys(ctx, module, label, parts.evidence)
+    files = _checker_files(ctx, runner, f"jobldd{index}", parts.evidence)
+    keys = parts.closures[module]
+    for part in _job_files(ctx, keys, runner.top, parts.hashes):
+        files[part] = parts.hashes[part]
+    root = audit_jobs.ROOT
+    roots = _search_path(ctx, runner.sysroot, runner.top)
+    search = tuple(str(root / away) for _, away in roots)
+    env = dict(_fixed_env(runner.sandbox.tunables))
+    env |= {
+        "PATH": AWAY_PATH,
+        "LEAN_PATH": ":".join(search),
+        "LEAN_SYSROOT": str(root / runner.top),
+    }
+    return audit_jobs.Job(
+        name=name,
+        checker=str(root / CHECKER_FILES[runner.checker]),
+        args=_leanchecker_args(module) if check else _lean4lean_args(module),
+        search_path=search,
+        env=tuple(env.items()),
+        files=tuple((str(root / rel), digest) for rel, digest in files.items()),
+    )
+
+
+def _solution_hashes(ctx: Ctx) -> dict[str, str]:
+    """`manifest.txt`'s compiled modules, as paths under `/audit`."""
+    return {
+        f"sol/{rel.removeprefix(f'{LEAN_LIB}/')}": digest
+        for rel, digest in _manifest_hashes(ctx).items()
+        if rel.startswith(f"{LEAN_LIB}/")
+    }
+
+
+def _write_jobs(ctx: Ctx, names: list[str], dependencies: dict[str, str]) -> None:
+    evidence = Evidence()
+    _fresh_export_check(ctx, evidence, JOBS_TOOL_DIR)
+    parts = JobParts({**dependencies, **_solution_hashes(ctx)}, {}, evidence)
+    (ctx.run_dir / JOBS_DIR).mkdir(exist_ok=True)
+    try:
+        for name in names:
+            job = _job(ctx, name, parts)
+            path = ctx.run_dir / JOBS_DIR / audit_jobs.file_name(name)
+            _write_fresh(path, audit_jobs.render(job))
+            ctx.job_hashes[name] = audit_jobs.job_hash(job)
+    except audit_jobs.JobError as exc:
+        raise ToolError(f"job: {exc}") from exc
+
+
+def _checker_hashes(ctx: Ctx, used: set[str]) -> dict[str, str | None]:
+    """The sha256 of each checker this run used, None for one it did not."""
+    return {
+        key: file_sha256(_host_file(ctx, rel)) if key in used else None
+        for key, rel in CHECKER_FILES.items()
+    }
+
+
+def _used_checkers(plan: Sequence[str], names: Iterable[str]) -> set[str]:
+    """The checkers the planned checks and the jobs `names` run."""
+    by_check = {"C9": "leanchecker", "C10": "lean4lean", "C15": "source_leanchecker"}
+    used = {by_check[cid] for cid in (*plan, *names) if cid in by_check}
+    if set(names) - set(MOVABLE_CHECKS):
+        used.add("lean4lean")
+    return used
+
+
+def _away_inputs(ctx: Ctx, plan: Sequence[str]) -> None:
+    """R23, after C5: hash what the checkers read, and write a job for every check and
+    module with a `needs_memory_gib` entry or in `--away`, whether or not it runs here.
+
+    The source tree is read only when C15 is planned or has a job.
+    """
+    ctx.deadline = None  # not part of C5's time
+    names = sorted(set(dict(ctx.cfg.needs_memory_gib)) | set(ctx.away_requested))
+    source = "C15" in plan or "C15" in names
+    if source:
+        _attested_root(ctx)
+    hashes = _hash_dependencies(ctx, source)
+    data = _manifest_text(hashes).encode()
+    _write_fresh(ctx.run_dir / DEPENDENCIES, data.decode())
+    ctx.dependencies = {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "lines": len(hashes),
+    }
+    ctx.checkers = _checker_hashes(ctx, _used_checkers(plan, names))
+    if names:
+        _write_jobs(ctx, names, hashes)
+
+
 def _run_checks(ctx: Ctx, plan: Sequence[str]) -> None:
     for cid in plan:
         if cid == "C5" and not _attempt(ctx, "prep", prep_sol, always_error=True):
             return
         result = _run_one(ctx, cid)
         _report(ctx, result)
+        if cid == "C5" and result.status == "pass":
+            # an error entry of its own; the other checks still run, to show a `fail`
+            _attempt(ctx, "jobs", lambda c: _away_inputs(c, plan), always_error=True)
         if cid in STOP_ON_NOT_PASS and result.status != "pass":
             return
 
@@ -6663,7 +7064,7 @@ RECORD_LOGGED = (
     "C17",
 )  # the only logs
 RECORD_VOCABULARY = ("C12", "C17")  # logs cut to Lake's fixed lines
-RECORD_FINAL = ("pass", "fail", "error")
+RECORD_FINAL = ("pass", "fail", "error", "away")
 EXPORT_KEYS = ("challenge_export", "solution_export")
 RECORD_CAP = 1 << 20
 RECORD_HALF = RECORD_CAP // 2
@@ -6954,6 +7355,7 @@ def _required_inputs(doc: dict[str, Any], repo: Path) -> list[str]:
         SOURCES_REL,
         TOOLCHAIN_REL,
         MATHLIB_REL,
+        JOBS_REL,
         EXPORT_CHECK_REL,
         config_rel,
         "audits/tools.json",
@@ -7203,6 +7605,61 @@ def _verified_sources(
     return found
 
 
+def _job_files_of(recorded: Any) -> dict[str, tuple[str, str]]:
+    """`{file name: (job name, hash)}` of `results.json`'s `jobs`; each name is checked
+    before a path is built from it."""
+    if not isinstance(recorded, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in recorded.items()
+    ):
+        raise RecordRefused("jobs: not an object of name to sha256")
+    try:
+        return {audit_jobs.file_name(n): (n, h) for n, h in recorded.items()}
+    except audit_jobs.JobError as exc:
+        raise RecordRefused(f"jobs: {exc}") from exc
+
+
+def _verified_job(
+    path: Path, name: str, digest: str, pairs: list[tuple[re.Pattern[str], str]]
+) -> bytes:
+    """The bytes of a stored job that is `name`'s, hashes to `digest` and names no
+    host path."""
+    rel = f"{JOBS_DIR}/{path.name}"
+    if path.is_symlink() or not path.is_file():
+        raise RecordRefused(f"{rel} is not a regular file")
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8")
+        job = audit_jobs.parse(text)
+    except (UnicodeDecodeError, audit_jobs.JobError) as exc:
+        raise RecordRefused(f"{rel} is not a job") from exc
+    if job.name != name or audit_jobs.job_hash(job) != digest:
+        raise RecordRefused(f"{rel} is not the job results.json names")
+    if _scrub(text, pairs) != text:
+        raise RecordRefused(f"{rel} names a host path")
+    return data
+
+
+def _verified_jobs(run_dir: Path, doc: dict[str, Any]) -> list[tuple[str, bytes]]:
+    """Every job of `results.json`, from `jobs/`, which holds no other file (R23)."""
+    wanted = _job_files_of(doc.get("jobs", {}))
+    folder = run_dir / JOBS_DIR
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise RecordRefused(f"{JOBS_DIR} is not a directory")
+    found = sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+    if found != sorted(wanted):
+        raise RecordRefused(f"{JOBS_DIR}/ does not hold the jobs of results.json")
+    pairs = _record_pairs(run_dir)
+    return [(f, _verified_job(folder / f, *wanted[f], pairs)) for f in found]
+
+
+def _record_jobs(tmp: Path, jobs: list[tuple[str, bytes]]) -> None:
+    if not jobs:
+        return
+    (tmp / JOBS_DIR).mkdir()
+    for name, data in jobs:
+        (tmp / JOBS_DIR / name).write_bytes(data)
+
+
 def _record_sources(tmp: Path, sources: list[tuple[int, bytes]]) -> None:
     """Archive each source as `sources/<i>.lean.txt`, so stage 1 sees no stray `.lean`."""
     if not sources:
@@ -7255,6 +7712,7 @@ class Attested(NamedTuple):
 
     sources: list[tuple[int, bytes]]
     listed: frozenset[str]  # every entry of the three `expected_*` lists
+    jobs: list[tuple[str, bytes]]  # (file name, the job's bytes)
 
 
 def _listed_names(config: dict[str, Any]) -> frozenset[str]:
@@ -7275,6 +7733,7 @@ def _record_into(
     _record_logs(tmp, run_dir, doc, pairs)
     _record_manifests(tmp, doc, cache_root)
     _record_sources(tmp, attested.sources)
+    _record_jobs(tmp, attested.jobs)
     hashes = _read_optional(run_dir / "exports.sha256")
     if hashes is not None:
         text = _scrub(hashes.decode("utf-8", errors="replace"), pairs)
@@ -7321,7 +7780,8 @@ def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
         _refuse_unreviewed(doc, repo)
         config = _origin_json(repo, f"audits/{family}/audit.json")
         sources = _verified_sources(run_dir, doc, repo)
-        attested = Attested(sources, _listed_names(config))
+        jobs = _verified_jobs(run_dir, doc)
+        attested = Attested(sources, _listed_names(config), jobs)
         target = _record_target(family, run_dir, repo)
         _record_copy(run_dir, doc, target, attested, cache_root)
     except RecordRefused as exc:

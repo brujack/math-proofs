@@ -54,11 +54,16 @@ render_audit_site = importlib.util.module_from_spec(spec)
 sys.modules["render_audit_site"] = render_audit_site
 spec.loader.exec_module(render_audit_site)
 
+audit_jobs = sys.modules["audit_jobs"]
+REAL_AWAY_INPUTS = audit_external._away_inputs
+audit_toolchain = sys.modules["audit_toolchain"]
+
 BEAL_INPUTS = {
     "scripts/audit_external.py",
     "scripts/audit_sources.py",
     "scripts/audit_toolchain.py",
     "scripts/audit_mathlib.py",
+    "scripts/audit_jobs.py",
     "scripts/ExportCheck.lean",
     "audits/beal-385/audit.json",
     "audits/beal-385/Sanity.lean",
@@ -9583,6 +9588,8 @@ class RunnerCase(unittest.TestCase):
         )
         self.attest = mock.Mock(return_value=None)
         patches.append(mock.patch.object(audit_external, "attest_sources", self.attest))
+        # hashes real trees; `AwayInputsTests` covers it
+        patches.append(mock.patch.object(audit_external, "_away_inputs"))
         for name in (
             "s0",
             *(
@@ -10774,6 +10781,7 @@ RECORD_INPUTS = (
     "scripts/audit_sources.py",
     "scripts/audit_toolchain.py",
     "scripts/audit_mathlib.py",
+    "scripts/audit_jobs.py",
     "scripts/ExportCheck.lean",
     f"audits/{FAMILY_ID}/audit.json",
     f"audits/{FAMILY_ID}/Sanity.lean",
@@ -12089,6 +12097,7 @@ class RecordRequiredInputTests(RecordCase):
         "scripts/audit_sources.py",
         "scripts/audit_toolchain.py",
         "scripts/audit_mathlib.py",
+        "scripts/audit_jobs.py",
         "scripts/ExportCheck.lean",
         f"audits/{FAMILY_ID}/audit.json",
         f"audits/{FAMILY_ID}/Sanity.lean",
@@ -16535,6 +16544,525 @@ class C10AwayRecordTests(RecordCase):
         record = c10_record(away=["A.B"])
         self.assertIn("away", audit_external._c10_problem(record, True))
         self.assertEqual(audit_external._c10_problem(record, False), "")
+
+
+AWAY_TC_LIB = "lib/lean/libleanshared.so"
+AWAY_SRC_LIB = "lib/bundled/libgmp.so"
+GLIBC_TRACE = (
+    "\t/lib64/ld-linux-x86-64.so.2 (0x1)\n"
+    "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x2)\n"
+)
+MODULE_PARTS = (".olean", ".olean.server", ".olean.private")
+
+
+class FakeAwayRun:
+    """One home run's trees under its own directory, and fake sandboxed steps over them."""
+
+    def __init__(self, base: Path, needs: dict[str, int], away: tuple[str, ...]):
+        cfg = audit_external.load_config(AUDIT_JSON)
+        first = dataclasses.replace(cfg.comparators[0], solution_module="Beal.A")
+        cfg = dataclasses.replace(
+            cfg, comparators=(first,), needs_memory_gib=tuple(sorted(needs.items()))
+        )
+        run_dir = base / "cache" / "audit" / "runs" / "beal-385" / base.name
+        run_dir.mkdir(parents=True)
+        lean4lean = base / "cache" / "audit-tools" / base.name / "lean4lean"
+        self.ctx = audit_external.Ctx(
+            cfg=cfg,
+            run_dir=run_dir,
+            cache_root=base / "cache",
+            tools={"lean4lean": lean4lean},
+            closure={},
+            results=[],
+            jobs=None,
+            timeout_scale=1.0,
+            elan_dir=base / "elan",
+            away_requested=away,
+        )
+        self.ctx.lean_packages = ("dep", "nobuild")
+        name = audit_toolchain.elan_name(cfg.toolchain)
+        self.release = base / "elan" / "toolchains" / name
+        self.source = base / "src-tree" / "prefix"
+        packages = run_dir / "pristine" / ".lake" / "packages"
+        self.package = packages / "dep" / ".lake" / "build" / "lib" / "lean"
+        self.sol = run_dir / "sol" / ".lake" / "build"
+        self.closure = [
+            "{sysroot}/lib/lean/Init.olean",
+            "/w/sol/.lake/packages/dep/.lake/build/lib/lean/Dep.olean",
+            "/w/sol/.lake/build/lib/lean/Beal/A.olean",
+        ]
+        self.outside = ""  # a library the loader traces to, outside the tree
+        self.source_reason: str | None = None
+        self.attests = 0
+        self.steps: list[list[str]] = []
+        self._write(lean4lean)
+
+    def _file(self, path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def _write(self, lean4lean: Path) -> None:
+        self._file(lean4lean, "lean4lean binary")
+        for tree, kind in ((self.release, "release"), (self.source, "source")):
+            self._file(tree / "bin" / "leanchecker", f"{kind} checker")
+            self._file(tree / AWAY_TC_LIB, f"{kind} libleanshared")
+            for part in MODULE_PARTS:
+                self._file(tree / "lib" / "lean" / f"Init{part}", f"{kind} {part}")
+        self._file(self.source / AWAY_SRC_LIB, "gmp")
+        for part in MODULE_PARTS:
+            self._file(self.package / f"Dep{part}", f"dep {part}")
+        self._file(self.sol / "lib" / "lean" / "Beal" / "A.olean", "solution")
+        self._file(self.sol / "ir" / "Beal" / "A.c", "not an olean")
+        hashes = audit_external._hash_build(self.sol)
+        text = audit_external._manifest_text(hashes)
+        self._file(self.ctx.run_dir / "manifest.txt", text)
+
+    def _attest(self, ctx: Any) -> str | None:
+        self.attests += 1
+        if self.source_reason is None:
+            trees = audit_external.source_toolchains(ctx.cfg)
+            ctx.source_roots = dict.fromkeys(trees, self.source)
+        return self.source_reason
+
+    def _trace(self, binary: str) -> str:
+        if not binary.endswith("/bin/leanchecker"):
+            return GLIBC_TRACE
+        prefix = binary.removesuffix("/bin/leanchecker")
+        libs = [AWAY_TC_LIB]
+        if prefix.startswith("/src-tc/"):
+            libs.append(AWAY_SRC_LIB)
+        lines = [f"\t{p.rsplit('/')[-1]} => {prefix}/{p} (0x3)\n" for p in libs]
+        if self.outside:
+            lines.append(f"\tlibx.so => {self.outside} (0x4)\n")
+        return "".join(lines) + GLIBC_TRACE
+
+    def _step(
+        self, cmd: list[str], cwd: str, sandbox: Any, step: Any, evidence: Any
+    ) -> Any:
+        self.steps.append(cmd)
+        if cmd[0] == audit_external.LOADER:
+            out = self._trace(cmd[2])
+        else:
+            sysroot = dict(step.env)["LEAN_SYSROOT"]
+            paths = [p.format(sysroot=sysroot) for p in self.closure]
+            header = f"export-check: closure {cmd[2]}: {len(paths)} modules"
+            out = "".join(f"{line}\n" for line in [header, *paths])
+        return audit_external.Proc(0, out, "", None, False, None)
+
+    def run(self, *plan: str) -> None:
+        with (
+            mock.patch.object(audit_external, "_run_step", self._step),
+            mock.patch.object(audit_external, "_fresh_export_check"),
+            mock.patch.object(audit_external, "attest_sources", self._attest),
+        ):
+            audit_external._away_inputs(self.ctx, plan)
+
+    def text(self, rel: str) -> str:
+        return (self.ctx.run_dir / rel).read_text(encoding="utf-8")
+
+    def job(self, name: str) -> Any:
+        return audit_jobs.parse(self.text(f"jobs/{name}.job.txt"))
+
+
+class AwayInputsTests(unittest.TestCase):
+    """R23: the hashes and job lists a home run records for the away side."""
+
+    PLAN = ("C9", "C10", "C15")
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+
+    def fake(self, name: str = "one", **needs: int) -> FakeAwayRun:
+        needs = needs or {"C9": 9, "C15": 9}
+        return FakeAwayRun(self.tmp / name, needs, ("Beal.A",))
+
+    def test_two_machines_get_equal_jobs_and_dependency_lists(self) -> None:
+        one, two = self.fake("one"), self.fake("two")
+        one.run(*self.PLAN)
+        two.run(*self.PLAN)
+        self.assertEqual(set(one.ctx.job_hashes), {"C9", "C15", "Beal.A"})
+        self.assertEqual(one.ctx.job_hashes, two.ctx.job_hashes)
+        self.assertEqual(one.text("dependencies.txt"), two.text("dependencies.txt"))
+        for name, digest in one.ctx.job_hashes.items():
+            self.assertEqual(audit_jobs.job_hash(one.job(name)), digest)
+            self.assertNotIn(str(self.tmp), one.text(f"jobs/{name}.job.txt"))
+
+    def test_the_dependency_list_holds_every_part_under_fixed_names(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        paths = [line[66:] for line in run.text("dependencies.txt").splitlines()]
+        want = [f"packages/dep/Dep{p}" for p in MODULE_PARTS]
+        want += [
+            f"{t}/lib/lean/Init{p}"
+            for t in ("source", "toolchain")
+            for p in MODULE_PARTS
+        ]
+        self.assertEqual(paths, sorted(want))
+        data = run.text("dependencies.txt").encode()
+        self.assertEqual(
+            run.ctx.dependencies,
+            {"sha256": hashlib.sha256(data).hexdigest(), "lines": len(want)},
+        )
+
+    def test_a_checker_job_says_how_it_runs_away(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        for name, top, extra in (
+            ("C9", "toolchain", []),
+            ("C15", "source", [f"/audit/source/{AWAY_SRC_LIB}"]),
+        ):
+            with self.subTest(name=name):
+                job = run.job(name)
+                self.assertEqual(job.checker, f"/audit/{top}/bin/leanchecker")
+                self.assertEqual(job.args, ("-v", "--fresh", "Beal.A"))
+                self.assertEqual(
+                    job.search_path,
+                    (
+                        f"/audit/{top}/lib/lean",
+                        "/audit/packages/nobuild",
+                        "/audit/packages/dep",
+                        "/audit/sol",
+                    ),
+                )
+                files = [
+                    job.checker,
+                    f"/audit/{top}/{AWAY_TC_LIB}",
+                    *extra,
+                    *(f"/audit/{top}/lib/lean/Init{p}" for p in MODULE_PARTS),
+                    *(f"/audit/packages/dep/Dep{p}" for p in MODULE_PARTS),
+                    "/audit/sol/Beal/A.olean",
+                ]
+                self.assertEqual([p for p, _ in job.files], sorted(files))
+                env = dict(job.env)
+                self.assertEqual(env["LEAN_SYSROOT"], f"/audit/{top}")
+                self.assertEqual(env["PATH"], "/usr/bin:/bin")
+                self.assertEqual(env["GLIBC_TUNABLES"], audit_external.GLIBC_TUNABLES)
+
+    def test_a_job_sets_the_variables_the_home_sandbox_sets(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        sandbox = audit_external._c10_sandbox(run.ctx)
+        env = audit_external._direct_env(run.ctx, "sol", "/x")
+        opts = audit_external.bwrap_options(dataclasses.replace(sandbox, env=env))
+        names = {opts[i + 1] for i, o in enumerate(opts) if o == "--setenv"}
+        for name in run.ctx.job_hashes:
+            self.assertEqual(set(dict(run.job(name).env)), names)
+
+    def test_a_module_job_runs_lean4lean(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        job = run.job("Beal.A")
+        self.assertEqual(job.checker, "/audit/bin/lean4lean")
+        self.assertEqual(job.args, ("-v", "Beal.A"))
+        self.assertEqual(dict(job.env)["LEAN_SYSROOT"], "/audit/toolchain")
+        self.assertNotIn(f"/audit/toolchain/{AWAY_TC_LIB}", dict(job.files))
+
+    def test_job_sources_names_a_host_file_with_each_hash(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        for name in run.ctx.job_hashes:
+            job = run.job(name)
+            sources = audit_external.job_sources(run.ctx, job)
+            self.assertEqual(set(sources), set(dict(job.files)))
+            for inside, digest in job.files:
+                data = sources[inside].read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest, inside)
+
+    def test_a_new_lean4lean_changes_only_module_jobs(self) -> None:
+        one, two = self.fake("one"), self.fake("two")
+        two.ctx.tools["lean4lean"].write_text("another lean4lean", encoding="utf-8")
+        one.run(*self.PLAN)
+        two.run(*self.PLAN)
+        changed = {
+            n for n, h in one.ctx.job_hashes.items() if two.ctx.job_hashes[n] != h
+        }
+        self.assertEqual(changed, {"Beal.A"})
+
+    def test_checker_hashes_name_the_binaries_used(self) -> None:
+        run = self.fake()
+        run.run(*self.PLAN)
+        want = {
+            "lean4lean": "lean4lean binary",
+            "leanchecker": "release checker",
+            "source_leanchecker": "source checker",
+        }
+        self.assertEqual(
+            run.ctx.checkers,
+            {k: hashlib.sha256(v.encode()).hexdigest() for k, v in want.items()},
+        )
+
+    def test_without_entries_there_are_hashes_and_no_jobs(self) -> None:
+        run = FakeAwayRun(self.tmp / "one", {}, ())
+        run.run("C9")
+        self.assertEqual(run.ctx.job_hashes, {})
+        self.assertFalse((run.ctx.run_dir / "jobs").exists())
+        self.assertEqual(run.attests, 0)  # the source tree is not read
+        self.assertNotIn("source/", run.text("dependencies.txt"))
+        self.assertIsNone(run.ctx.checkers["source_leanchecker"])
+        self.assertIsNone(run.ctx.checkers["lean4lean"])
+        self.assertIsNotNone(run.ctx.checkers["leanchecker"])
+        self.assertEqual(run.steps, [])
+
+    def test_a_c15_job_reads_the_source_tree_without_c15_planned(self) -> None:
+        run = self.fake(C15=9)
+        run.run("C9")
+        self.assertIn("source/", run.text("dependencies.txt"))
+        self.assertIn("C15", run.ctx.job_hashes)
+
+    def refused(self, run: FakeAwayRun, reason: str) -> None:
+        with self.assertRaisesRegex(audit_external.ToolError, reason):
+            run.run(*self.PLAN)
+        self.assertNotIn("C15", run.ctx.job_hashes)
+
+    def test_no_source_tree_is_an_error(self) -> None:
+        run = self.fake()
+        run.source_reason = "no source tree"
+        self.refused(run, "no source tree")
+
+    def test_a_part_the_source_tree_lacks_is_refused(self) -> None:
+        for part in MODULE_PARTS:
+            with self.subTest(part=part):
+                run = self.fake(f"lacks{part}")
+                (run.source / "lib" / "lean" / f"Init{part}").unlink()
+                self.refused(run, "source")
+
+    def test_a_part_dropped_from_the_hashes_is_refused(self) -> None:
+        real = audit_external._hash_dependencies
+        for key in (
+            "toolchain/lib/lean/Init.olean.private",
+            "packages/dep/Dep.olean.server",
+        ):
+            with self.subTest(key=key):
+                run = self.fake(key.replace("/", "-"))
+
+                def drop(*args: Any, key: str = key) -> dict[str, str]:
+                    found = real(*args)
+                    del found[key]
+                    return found
+
+                with mock.patch.object(audit_external, "_hash_dependencies", drop):
+                    self.refused(run, re.escape(key))
+
+    def test_a_solution_part_the_manifest_lacks_is_refused(self) -> None:
+        run = self.fake()
+        (run.sol / "lib" / "lean" / "Beal" / "A.olean.server").write_text("late")
+        self.refused(run, "A.olean.server")
+
+    def test_a_closure_path_under_no_root_is_refused(self) -> None:
+        run = self.fake()
+        run.closure.append("/usr/lib/lean/Evil.olean")
+        self.refused(run, "no known root")
+
+    def test_a_library_outside_the_tree_is_refused(self) -> None:
+        run = self.fake()
+        run.outside = "/usr/local/lib/libx.so"
+        self.refused(run, "outside the tree")
+
+    def test_a_link_that_leaves_its_tree_is_refused(self) -> None:
+        for where in ("release", "package", "source"):
+            with self.subTest(where=where):
+                run = self.fake(where)
+                lib = (
+                    run.package
+                    if where == "package"
+                    else getattr(run, where) / "lib" / "lean"
+                )
+                stray = self.tmp / f"stray-{where}.olean"
+                stray.write_text("stray")
+                (lib / "Stray.olean").symlink_to(stray)
+                self.refused(run, "link")
+
+    def test_a_linked_directory_or_library_root_is_refused(self) -> None:
+        run = self.fake("dir")
+        (run.package / "Linked").symlink_to(run.package)
+        self.refused(run, "link")
+        run = self.fake("root")
+        lib = run.package
+        lib.rename(lib.with_name("moved"))
+        lib.symlink_to(lib.with_name("moved"))
+        self.refused(run, "link")
+
+    def test_a_link_inside_its_tree_is_hashed(self) -> None:
+        run = self.fake()
+        (run.package / "Same.olean").symlink_to(run.package / "Dep.olean")
+        run.run(*self.PLAN)
+        self.assertIn("packages/dep/Same.olean", run.text("dependencies.txt"))
+
+
+class FirstPartyInputTests(unittest.TestCase):
+    """Every script of ours that the audit imports is an attested input."""
+
+    def imported(self, path: Path, seen: set[str]) -> set[str]:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            for name in names:
+                found = SCRIPTS / f"{name}.py"
+                if found.is_file() and f"scripts/{name}.py" not in seen:
+                    seen.add(f"scripts/{name}.py")
+                    self.imported(found, seen)
+        return seen
+
+    def test_run_record_and_site_list_every_import(self) -> None:
+        imported = self.imported(SCRIPT, set())
+        self.assertIn("scripts/audit_jobs.py", imported)
+        self.assertEqual(imported - BEAL_INPUTS, set())
+
+
+class AwayStepRunTests(RunnerCase):
+    """Where `main` runs the step, and what its failure does to the verdict."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plans: list[tuple[str, ...]] = []
+        self.error: str | None = None
+        self.use(self.away_inputs)
+
+    def use(self, step: Callable[..., None]) -> None:
+        patcher = mock.patch.object(audit_external, "_away_inputs", step)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def away_inputs(self, ctx: Any, plan: Sequence[str]) -> None:
+        self.plans.append(tuple(plan))
+        self.seen["after"] = self.checks_called()
+        if self.error:
+            raise audit_external.ToolError(self.error)
+        ctx.dependencies = {"sha256": "a" * 64, "lines": 1}
+        ctx.job_hashes = {"C9": "b" * 64}
+
+    def entry(self, check_id: str) -> list[dict[str, Any]]:
+        return [c for c in self.results()["checks"] if c["id"] == check_id]
+
+    def test_it_runs_after_c5_and_the_results_hold_what_it_found(self) -> None:
+        self.main()
+        self.assertEqual(self.seen["after"][-1], "C5")
+        self.assertIn("C9", self.plans[0])
+        doc = self.results()
+        self.assertEqual(doc["dependencies"], {"sha256": "a" * 64, "lines": 1})
+        self.assertEqual(doc["jobs"], {"C9": "b" * 64})
+        self.assertEqual(
+            doc["checkers"],
+            dict.fromkeys(("lean4lean", "leanchecker", "source_leanchecker")),
+        )
+
+    def test_it_does_not_run_after_a_c5_that_did_not_pass(self) -> None:
+        self.statuses["C5"] = "fail"
+        self.main()
+        self.assertEqual(self.plans, [])
+        self.assertIsNone(self.results()["dependencies"])
+
+    def test_its_failure_is_an_error_entry_and_the_checks_still_run(self) -> None:
+        self.error = "no source tree"
+        rc, _ = self.main()
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.entry("jobs")[0]["status"], "error")
+        self.assertIn("C9", self.checks_called())
+
+    def test_no_source_tree_and_a_failing_c9_is_fail(self) -> None:
+        self.use(REAL_AWAY_INPUTS)
+        self.attest.return_value = "no source tree"
+        self.statuses["C9"] = "fail"
+        rc, _ = self.main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.results()["verdict"], "fail")
+        self.assertIn("no source tree", self.entry("jobs")[0]["reason"])
+
+
+class AwayRecordTests(RecordCase):
+    """`record` on an `away` run: its jobs are checked and copied."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.doc["verdict"] = "away"
+        self.doc["results_version"] = 3
+        for check in self.doc["checks"]:
+            if check["id"] == "C10":
+                check["c10"] = c10_record(away=["A.B"])
+                check["status"] = "away"
+                check["counts"] = {}
+                check["detail"] = ""
+        self.folder = self.run_dir / "jobs"
+        self.folder.mkdir(parents=True)
+        self.add_job("C9")
+        self.add_job("A.B")
+
+    def add_job(self, name: str, arg: str = "-v") -> Any:
+        job = audit_jobs.Job(
+            name=name,
+            checker="/audit/toolchain/bin/leanchecker",
+            args=(arg,),
+            search_path=("/audit/sol",),
+            env=(("LEAN_PATH", "/audit/sol"),),
+            files=(("/audit/toolchain/bin/leanchecker", "a" * 64),),
+        )
+        text = audit_jobs.render(job)
+        (self.folder / f"{name}.job.txt").write_text(text, encoding="utf-8")
+        self.doc.setdefault("jobs", {})[name] = audit_jobs.job_hash(job)
+        return job
+
+    def test_an_away_run_records_its_jobs_byte_for_byte(self) -> None:
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+        for name in ("C9", "A.B"):
+            self.assertEqual(
+                (self.target / "jobs" / f"{name}.job.txt").read_bytes(),
+                (self.folder / f"{name}.job.txt").read_bytes(),
+            )
+        self.assertEqual(self.recorded_doc()["jobs"], self.doc["jobs"])
+        self.assertEqual(self.recorded_doc()["verdict"], "away")
+
+    def test_a_job_that_does_not_hash_to_its_value_is_refused(self) -> None:
+        self.doc["jobs"]["C9"] = "0" * 64
+        self.assert_refused("C9.job.txt")
+
+    def test_a_job_that_is_not_a_job_is_refused(self) -> None:
+        (self.folder / "C9.job.txt").write_text("nothing\n", encoding="utf-8")
+        self.assert_refused("C9.job.txt")
+
+    def test_a_job_under_another_name_is_refused(self) -> None:
+        data = (self.folder / "A.B.job.txt").read_bytes()
+        (self.folder / "C9.job.txt").write_bytes(data)
+        self.doc["jobs"]["C9"] = self.doc["jobs"]["A.B"]
+        self.assert_refused("C9.job.txt")
+
+    def test_a_missing_and_an_extra_job_file_are_refused(self) -> None:
+        (self.folder / "extra.txt").write_text("x", encoding="utf-8")
+        self.assert_refused("jobs")
+        (self.folder / "extra.txt").unlink()
+        (self.folder / "C9.job.txt").unlink()
+        self.assert_refused("jobs")
+
+    def test_job_files_without_recorded_hashes_are_refused(self) -> None:
+        del self.doc["jobs"]
+        self.assert_refused("jobs")
+
+    def test_a_linked_job_or_directory_is_refused(self) -> None:
+        path = self.folder / "C9.job.txt"
+        moved = self.tmp / "moved.txt"
+        path.rename(moved)
+        path.symlink_to(moved)
+        self.assert_refused("C9.job.txt")
+        real = self.tmp / "jobs-elsewhere"
+        self.folder.rename(real)
+        self.folder.symlink_to(real)
+        self.assert_refused("jobs")
+
+    def test_a_hostile_name_or_a_bad_map_is_refused(self) -> None:
+        good = dict(self.doc["jobs"])
+        for bad in ({**good, "../x": "a" * 64}, {**good, "C9": 1}, ["C9"]):
+            with self.subTest(bad=bad):
+                self.doc["jobs"] = bad
+                self.assert_refused("jobs")
+
+    def test_a_job_naming_a_host_path_is_refused(self) -> None:
+        self.add_job("C9", str(self.home / "x"))
+        self.assert_refused("host path")
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ INPUTS = {
     "scripts/audit_sources.py": "9" * 40,
     "scripts/audit_toolchain.py": "8" * 40,
     "scripts/audit_mathlib.py": "7" * 40,
+    "scripts/audit_jobs.py": "5" * 40,
     "scripts/ExportCheck.lean": "6" * 40,
     CONFIG_REL: "b" * 40,
     "audits/tools.json": "c" * 40,
@@ -632,6 +633,7 @@ class RecordedInputsTests(unittest.TestCase):
                 "scripts/audit_sources.py",
                 "scripts/audit_toolchain.py",
                 "scripts/audit_mathlib.py",
+                "scripts/audit_jobs.py",
                 "scripts/ExportCheck.lean",
                 CONFIG_REL,
                 "audits/tools.json",
@@ -753,6 +755,12 @@ class KernelWordingTests(unittest.TestCase):
             for other in (1, "2", 2.0):
                 page = render_with_manifests({**base, "results_version": other})
                 self.assertNotIn(said, page_text(page))
+
+    def test_version_3_keeps_what_version_2_says(self) -> None:
+        said = "A second proof of a theorem already loaded is checked in full."
+        for base in (results(), source_doc()):
+            text = page_text(render_with_manifests({**base, "results_version": 3}))
+            self.assertIn(said, text)
 
     def test_the_names_of_a_c10_record_are_never_shown_as_html(self) -> None:
         doc = results(results_version=2)
@@ -4883,6 +4891,34 @@ class StageNeutralLeadTests(unittest.TestCase):
     def test_mixed_run_keeps_the_per_tree_stage_1_sentence(self) -> None:
         text = trust_all(self.tools({V434: 1, V436: 2}, True))
         self.assertIn(STAGE1_SENTENCE, text)
+
+
+class AwayRunPageTests(unittest.TestCase):
+    """A family whose newest run is `away` is not finished, never passed."""
+
+    def page(self) -> str:
+        newer = "20261219T000000Z"
+        away = note_doc()
+        away["verdict"] = "away"
+        away["checks"].append(check("C9", "away"))
+        with tmpdir() as tmp:
+            audits, out = tmp / "audits", tmp / "out"
+            write_run(audits, note_doc())
+            write_run(audits, away, stamp=newer)
+            reader = note_reader()
+            assert reader.records is not None
+            reader.records[results_rel(newer)] = reader.records[results_rel()]
+            site.render(audits, out, reader)
+            return (out / "beal-385" / "index.html").read_text(encoding="utf-8")
+
+    def test_the_newest_away_run_leads_and_is_not_finished(self) -> None:
+        page = self.page()
+        headers = re.findall(r"<h3>([^<]*)</h3>", page)
+        runs = [h for h in headers if h.startswith("2026")]
+        self.assertEqual(runs[0], "20261219T000000Z: not finished")
+        passed = re.findall(r"(\d+) of (\d+) checks passed", page)
+        self.assertEqual(len(passed), 1)
+        self.assertLess(int(passed[0][0]), int(passed[0][1]))
 
 
 if __name__ == "__main__":

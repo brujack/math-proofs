@@ -672,7 +672,7 @@ def drop_key(folder: Path) -> None:
 def unlist(folder: Path) -> None:
     path = folder / "result.json"
     doc = json.loads(path.read_text("utf-8"))
-    del doc["files"]["marks"]
+    del doc["files"]["cgroup/memory.swap.events"]
     path.write_text(json.dumps(doc), "utf-8")
 
 
@@ -699,6 +699,35 @@ def append(rel: str, data: bytes) -> Callable[[Path], None]:
 
 def rename_to(name: str) -> Callable[[Path], object]:
     return lambda folder: folder.rename(folder.parent / name)
+
+
+def strip(*rels: str) -> Callable[[Path], None]:
+    """Neither stored nor listed; no `rels` strips every file."""
+
+    def change(folder: Path) -> None:
+        path = folder / "result.json"
+        doc = json.loads(path.read_text("utf-8"))
+        for rel in rels or list(doc["files"]):
+            del doc["files"][rel]
+            (folder / rel).unlink()
+        path.write_text(json.dumps(doc), "utf-8")
+
+    return change
+
+
+def withhold(*rels: str, **other: Any) -> Callable[[Path], None]:
+    def change(folder: Path) -> None:
+        hashes = {rel: file_hash(folder / rel) for rel in rels}
+        for rel in rels:
+            (folder / rel).unlink()
+        path = folder / "judgments" / "1.json"
+        rewrite(path, withheld=list(rels), hashes=hashes, **other)
+
+    return change
+
+
+def file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 OTHER_JOB = audit_jobs.render(away_tests.make_job(away_tests.TWO))
@@ -753,10 +782,17 @@ REFUSALS: list[tuple[str, Callable[[Path], object]]] = [
     ("result.json: nonce is not", said_by(nonce="0" * 64)),
     ("stderr is missing", lambda f: (f / "stderr").unlink()),
     ("stdout does not match its hash", append("stdout", b"x")),
-    ("marks is not listed", unlist),
+    ("cgroup/memory.swap.events is not listed", unlist),
     ("job.txt is not a job", replace_job("nothing\n")),
     ("job.txt does not hash to job_hash", said_by(job_hash="0" * 64)),
     ("job.txt is a job of another name", replace_job(OTHER_JOB, job_hash=OTHER_HASH)),
+    ("a pass without job.txt", strip()),
+    ("a pass without job.txt", strip("job.txt")),
+    ("a pass without marks", strip("marks")),
+    ("a pass without stderr", strip("stderr")),
+    ("a pass without cgroup/memory.peak", strip("cgroup/memory.peak")),
+    ("a pass withholds nothing", withhold("stdout")),
+    ("a pass withholds nothing", withhold("result.json")),
 ]
 
 
@@ -821,6 +857,42 @@ class LoadTests(LoadCase):
         copy = self.copy()
         rewrite(copy / "away" / folder.name / "judgments" / "1.json", nonce=None)
         self.assertIn("nonce is not", family.load_away(copy).problems[0])
+
+    def refused(self, folder: Path, change: Callable[[Path], object], why: str) -> None:
+        copy = self.copy()
+        change(copy / "away" / folder.name)
+        found = family.load_away(copy)
+        self.assertEqual(found.results, ())
+        self.assertIn(why, "\n".join(found.problems))
+
+    def test_a_result_that_did_not_pass_still_names_its_job(self) -> None:
+        folder = self.recorded(rc=1)
+        for why, change in (
+            ("job.txt is not listed", strip()),
+            ("job.txt is not listed", strip("job.txt")),
+            ("job.txt is missing", lambda f: (f / "job.txt").unlink()),
+        ):
+            with self.subTest(why=why):
+                self.refused(folder, change, why)
+
+    def test_an_unfinished_result_loads_with_its_job_only(self) -> None:
+        folder = self.unfinished()
+        self.assertEqual(self.add(folder)[0], 0)
+        found = family.load_away(self.copy())
+        self.assertEqual(found.problems, ())
+        self.assertEqual(found.results[0].judgments[-1]["status"], "error")
+
+    def test_a_withheld_file_has_its_hash(self) -> None:
+        named = f"replaying {away_tests.ONE}\n{away_tests.HERE_HOST}\n"
+        folder = self.recorded(rc=1, stdout=named)
+        self.assertEqual(family.load_away(self.copy()).problems, ())
+        path = self.away / folder.name / "judgments" / "1.json"
+        stored = json.loads(path.read_text("utf-8"))["hashes"]
+        self.assertIn("stdout", stored)
+        for hashes in ({}, None, {**stored, "stdout": "0" * 64}):
+            with self.subTest(hashes=hashes):
+                why = "no matching hash of withheld"
+                self.refused(folder, judged(hashes=hashes), why)
 
     def test_no_away_directory(self) -> None:
         found = family.load_away(self.copy())
@@ -907,10 +979,13 @@ class ExportsTests(unittest.TestCase):
                 self.assertIsNone(family.load_exports(self.run_dir))
 
     def test_a_link_or_an_oversize_file_is_none(self) -> None:
-        self.file.symlink_to(self.run_dir / "absent")
+        target = self.run_dir / "target"
+        target.write_text(f"{'1' * 64}  y\n")
+        self.file.symlink_to(target)
         self.assertIsNone(family.load_exports(self.run_dir))
         self.file.unlink()
-        self.file.write_bytes(b"x" * ((4 << 20) + 1))
+        lines = (f"{'1' * 64}  {n}\n" for n in range(70000))
+        self.file.write_text("".join(lines))
         self.assertIsNone(family.load_exports(self.run_dir))
         self.file.write_text("")
         link = self.run_dir.parent / "link"

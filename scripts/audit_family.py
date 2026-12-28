@@ -55,6 +55,16 @@ NOT_PASSED = "not passed on two processor models"
 LISTS_DIFFER = "its lists differ from audit.json"
 NEEDED = 2
 STATUSES = ("pass", "fail", "error")  # of a judgment
+# what the recorder needs before it records a pass: the job and its marks, both
+# streams, and the three cgroup figures it reads
+PASS_FILES = (
+    record.JOB,
+    "marks",
+    *record.STREAMS,
+    f"{record.CGROUP}/memory.peak",
+    f"{record.CGROUP}/memory.swap.peak",
+    f"{record.CGROUP}/memory.events",
+)
 EXPORT_LINE = re.compile(r"([0-9a-f]{64})  (.+)", re.ASCII)
 SHOWN = 3
 
@@ -257,11 +267,32 @@ def _check_job(doc: Mapping[str, Any], data: bytes) -> None:
     _require(job.name == doc["name"], f"{record.JOB} is a job of another name")
 
 
+def _check_pass(latest: Mapping[str, Any], listed: Mapping[str, str]) -> None:
+    """The recorder withholds nothing from a pass and records none without these."""
+    if latest["status"] != "pass":
+        return
+    _require(not latest["withheld"], "a pass withholds nothing")
+    for rel in PASS_FILES:
+        _require(rel in listed, f"a pass without {rel}")
+
+
+def _check_withheld(latest: Mapping[str, Any], listed: Mapping[str, str]) -> None:
+    """The judgment keeps the hash of each file it did not store."""
+    hashes = latest.get("hashes")
+    for rel in latest["withheld"]:
+        digest = hashes.get(rel) if isinstance(hashes, dict) else None
+        _require(
+            isinstance(digest, str) and listed.get(rel, digest) == digest,
+            f"the judgment has no matching hash of withheld {rel}",
+        )
+
+
 def _check_bound(
     doc: Mapping[str, Any], files: Mapping[str, bytes], withheld: Sequence[str]
 ) -> None:
     """The stored files are those `result.json` lists, with those hashes."""
     listed = doc["files"]
+    _require(record.JOB in listed, f"{record.JOB} is not listed")  # none is recorded
     for rel in sorted(files.keys() - listed.keys() - {record.RESULT}):
         raise Unreadable(f"{rel} is not listed in {record.RESULT}")
     for rel, digest in sorted(listed.items()):
@@ -282,8 +313,11 @@ def _recorded(folder: Path, family: str) -> record.Recorded:
     judgments = _judgments(folder, family)
     latest = judgments[-1]
     files = _result_files(folder)
+    listed: Mapping[str, str] = {}  # a withheld `result.json` lists nothing to check
     if record.RESULT in files:
         doc = _result(files[record.RESULT], family, found[1], latest)
+        listed = doc["files"]
+        _check_pass(latest, listed)
         _check_bound(doc, files, latest["withheld"])
     else:
         _require(
@@ -292,7 +326,9 @@ def _recorded(folder: Path, family: str) -> record.Recorded:
         )
         nonce = latest.get("nonce")
         _require(isinstance(nonce, str), "the judgment's nonce is not a string")
+        _check_pass(latest, listed)
         doc = {"family": family, "nonce": nonce}
+    _check_withheld(latest, listed)
     return record.Recorded(folder.name, doc, judgments)
 
 

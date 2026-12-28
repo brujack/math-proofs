@@ -10,7 +10,7 @@ always recordable. What is stored is byte for byte what arrived, withheld files 
 and no recorded file is opened for writing again.
 
 Not an input of a home run, so no file a home run attests may import this one.
-`standing` is what the audit site reads. Standard library only.
+`standing` is for the audit site, which does not read it yet. Standard library only.
 """
 
 from __future__ import annotations
@@ -427,8 +427,9 @@ def _judge(checked: Checked, expected: Expected | None, lifted: bool) -> Verdict
         verdict = _ran(checked, expected, folder, rc)
         if verdict.status != "pass":
             return verdict
-        doubt = _doubt(checked, folder)
-        doubt = doubt or ("" if lifted else _runner_doubt(checked, rc))
+        # first: `_doubt` refuses a pass, and this is none
+        doubt = "" if lifted else _runner_doubt(checked, rc)
+        doubt = doubt or _doubt(checked, folder)
         return verdict._replace(status="error", reason=doubt) if doubt else verdict
 
 
@@ -909,6 +910,8 @@ def rejudge(repo: Path, family: str, wanted: str) -> int:
     _require(not same, "the judgment is unchanged and the scripts are the same")
     before, after = latest["status"], fields["status"]
     fields["approval"] = _approval(checked, before, after, approvals)
+    if before == after == "pass":
+        fields["approval"] = latest.get("approval")
     data = _judgment_text(number + 1, fields)
     _add_judgment(repo / folder / JUDGMENTS, number + 1, data)
     print(f"recorded judgment {number + 1} of {name}: {after}")

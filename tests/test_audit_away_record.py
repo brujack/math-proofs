@@ -844,6 +844,11 @@ class RunnerDoubtTests(RecordCase):
                 folder = self.edit(self.result(name), exit_status=exit_status)
                 self.assert_recorded(folder, "error", "exit_status")
 
+    def test_an_error_without_a_swap_figure_is_still_recorded(self) -> None:
+        folder = self.result(cgroup={"memory.swap.peak": None})
+        self.edit(folder, status="error", reason="the cgroup figures")
+        self.assert_recorded(folder, "error", "the runner")
+
     def test_the_runner_s_doubt_does_not_soften_a_fail(self) -> None:
         folder = self.edit(self.result(rc=1), status="error", exit_status=None)
         self.assert_recorded(folder, "fail", "exit 1")
@@ -993,6 +998,25 @@ class ApprovalTests(RejudgeTests):
         rc, said = self.rejudge(folder.name)
         self.assertEqual(rc, 0, said)
         self.assertEqual(self.judgment(folder, 2)["status"], "pass")
+
+    def test_an_approved_pass_outlives_later_script_changes(self) -> None:
+        folder = self.result(TWO)
+        self.edit(folder, status="error", reason="disk")
+        self.assertEqual(self.add(folder)[0], 0)
+        self.publish("record")
+        self.approve(folder, 1, "pass")
+        for number in (2, 3, 4):
+            scripts = {"scripts/audit_away_record.py": f"{number}" * 40}
+            with mock.patch.object(
+                record.audit_away, "_script_blobs", return_value=scripts
+            ):
+                rc, said = self.rejudge(folder.name)
+            self.assertEqual(rc, 0, said)
+            found = self.judgment(folder, number)
+            self.assertEqual(
+                (found["status"], found["approval"]), ("pass", ENTRY_REASON)
+            )
+            self.publish(f"judgment {number}")
 
     def test_a_rejudgment_to_pass_searches_for_names_again(self) -> None:
         with mock.patch.object(record, "_unjudged", return_value="old rules"):

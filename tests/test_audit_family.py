@@ -68,8 +68,6 @@ def run(
     verdict: str = "pass",
     statuses: Mapping[str, str | None] | None = None,
     record10: Any = None,
-    exports: Mapping[str, str] | None = None,
-    reviewed: bool = True,
     **doc: Any,
 ) -> Any:
     """A home run with every planned check `pass`; `None` in `statuses` drops one."""
@@ -93,7 +91,7 @@ def run(
         "jobs": dict(HASHES),
         **doc,
     }
-    return family.HomeRun(stamp, body, exports or {}, reviewed)
+    return family.HomeRun(stamp, body, {}, True)
 
 
 def split(
@@ -114,11 +112,9 @@ def away(
     status: str = "pass",
     matched: bool = True,
     voids: Sequence[Mapping[str, Any]] = (),
-    lists: tuple[Sequence[str], Sequence[str]] | None = None,
     **result: Any,
 ) -> Any:
-    found = (["Away.b"], [f"{MODULE}: Away.p"]) if job == MODULE else ([], [])
-    skips, proofs = lists or found
+    skips, proofs = (["Away.b"], [f"{MODULE}: Away.p"]) if job == MODULE else ([], [])
     body = {
         "name": job,
         "family": "x",
@@ -137,6 +133,10 @@ def away(
     }
     recorded = record.Recorded(f"20260101T000000Z-{job}", body, [judgment])
     return record.standing([recorded], voids)[0]
+
+
+def printed_no_skips(standing: Any) -> Any:
+    return standing._replace(judgment={**standing.judgment, "dupskips": []})
 
 
 def both(job: str) -> list[Any]:
@@ -240,7 +240,7 @@ class R30Tests(unittest.TestCase):
         self.assertEqual(found.group, ("2",))
 
     def test_a_fail_beside_two_passes(self) -> None:
-        bad = run("0", "cpu A", "fail", {"C12": "fail"}, reviewed=False)
+        bad = run("0", "cpu A", "fail", {"C12": "fail"})._replace(reviewed=False)
         found = judge([*two(), bad])
         self.assertEqual(found.checks["C12"].status, "fail")
         self.assertIn("run 0: C12 failed", said(found))
@@ -252,8 +252,8 @@ class R30Tests(unittest.TestCase):
     def test_a_fail_in_a_run_with_no_export_hash(self) -> None:
         early = run("3", "cpu A", "fail", {"C1": "fail", "C10": None})
         runs = [
-            run("2", "cpu A", exports={"e": "1"}),
-            run("1", "cpu B", exports={"e": "1"}),
+            run("2", "cpu A")._replace(exports={"e": "1"}),
+            run("1", "cpu B")._replace(exports={"e": "1"}),
         ]
         found = judge([early, *runs])
         self.assertEqual(found.main, "2")
@@ -287,15 +287,15 @@ class R30Tests(unittest.TestCase):
         self.assertIn("C1: not passed", said(found))
 
     def test_an_unreviewed_run_adds_no_pass(self) -> None:
-        found = judge([run("2", "cpu A"), run("1", "cpu B", reviewed=False)])
+        found = judge([run("2", "cpu A"), run("1", "cpu B")._replace(reviewed=False)])
         self.assertIn("C1: not passed", said(found))
 
 
 class HashTests(unittest.TestCase):
     def test_an_export_path_with_two_values(self) -> None:
         runs = [
-            run("2", "cpu A", exports={"exports/x": "1", "y": "3"}),
-            run("1", "cpu B", exports={"exports/x": "2"}),
+            run("2", "cpu A")._replace(exports={"exports/x": "1", "y": "3"}),
+            run("1", "cpu B")._replace(exports={"exports/x": "2"}),
         ]
         self.assertEqual(judge(runs).problems, ("two values of export exports/x",))
 
@@ -308,7 +308,9 @@ class HashTests(unittest.TestCase):
 
     def test_a_run_without_a_value_differs_from_none(self) -> None:
         runs = [
-            run("2", "cpu A", exports={"e": "1"}, dependencies={"sha256": "1"}),
+            run("2", "cpu A", dependencies={"sha256": "1"})._replace(
+                exports={"e": "1"}
+            ),
             run("1", "cpu B", manifest={"sha256": "2"}),
         ]
         self.assertEqual(judge(runs).problems, ())
@@ -393,7 +395,7 @@ class ListTests(unittest.TestCase):
         self.assertIn("audit.json: unreadable expected_dupskips", said(found))
 
     def test_two_results_of_a_module_with_different_lists(self) -> None:
-        odd = away(MODULE, "cpu E", lists=([], [f"{MODULE}: Away.p"]))
+        odd = printed_no_skips(away(MODULE, "cpu E"))
         found = judge(halves(), [*every_job(), odd])
         self.assertIn(f"{MODULE}: two different lists", said(found))
 
@@ -544,7 +546,7 @@ class ListStatusTests(unittest.TestCase):
         return found.checks["C10"].status
 
     def test_differing_or_unreadable_lists_are_not_a_pass(self) -> None:
-        odd = away(MODULE, "cpu E", lists=([], [f"{MODULE}: Away.p"]))
+        odd = printed_no_skips(away(MODULE, "cpu E"))
         unread = away(MODULE, "cpu E")
         unread = unread._replace(judgment={**unread.judgment, "dupproofs": 3})
         broken = [run("0", "cpu A", record10=[]), *halves()]
@@ -570,7 +572,9 @@ class ListStatusTests(unittest.TestCase):
         short = c10(skips=["Home.a"])
         for verdict, reviewed in (("pass", True), ("error", True), ("pass", False)):
             with self.subTest(verdict=verdict, reviewed=reviewed):
-                odd = run("0", "cpu A", verdict, record10=short, reviewed=reviewed)
+                odd = run("0", "cpu A", verdict, record10=short)._replace(
+                    reviewed=reviewed
+                )
                 found = judge([*two(), odd])
                 self.assertIn("run 0: dupskips differ", said(found))
 
@@ -584,7 +588,7 @@ class ListStatusTests(unittest.TestCase):
 
 class MoreRuleTests(unittest.TestCase):
     def test_a_run_that_adds_no_pass_passes_no_module(self) -> None:
-        found = judge([run("2", "cpu A"), run("1", "cpu B", reviewed=False)])
+        found = judge([run("2", "cpu A"), run("1", "cpu B")._replace(reviewed=False)])
         self.assertEqual(found.checks["C10"].status, family.NOT_PASSED)
         self.assertEqual(found.checks["C10"].models, ("cpu A",))
 

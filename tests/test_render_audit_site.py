@@ -4979,11 +4979,9 @@ def away_result(
     reason: str = "it ran",
     model: str = ZEN2,
     matched: bool = True,
-    note: Any = None,
-    later: list[dict[str, Any]] | None = None,
-    stamp: str = "20261221T000000Z",
     **result: Any,
 ) -> Any:
+    """One recorded away result with one judgment; `result` replaces its fields."""
     body = {
         "name": job,
         "family": FAMILY,
@@ -4991,7 +4989,7 @@ def away_result(
         "job_hash": JOB_HASH,
         "cpu_model": model,
         "mem_total_kb": 268435456,
-        "host_note": CLOUD if note is None else note,
+        "host_note": CLOUD,
         **result,
     }
     first = {
@@ -5002,7 +5000,16 @@ def away_result(
         "dupskips": [],
         "dupproofs": [],
     }
-    return site.record.Recorded(f"{stamp}-{job}", body, [first, *(later or [])])
+    return site.record.Recorded(f"20261221T000000Z-{job}", body, [first])
+
+
+def judged_again(recorded: Any, later: dict[str, Any]) -> Any:
+    return recorded._replace(judgments=[*recorded.judgments, later])
+
+
+def started(stamp: str, recorded: Any) -> Any:
+    """The same result from a job that started at `stamp`."""
+    return recorded._replace(name=f"{stamp}-{recorded.result['name']}")
 
 
 def family_reader(
@@ -5122,7 +5129,7 @@ class FamilyVerdictTests(unittest.TestCase):
         runs = {stamp: {**doc, "verdict": "away"} for stamp, doc in runs.items()}
         away = [
             away_result(model=ZEN2),
-            away_result(model=ZEN4, note="own", stamp="20261222T000000Z"),
+            started("20261222T000000Z", away_result(model=ZEN4, host_note="own")),
         ]
         page, _ = render_family(runs, away)
         part = verdict_part(page)
@@ -5155,8 +5162,10 @@ class FamilyVerdictTests(unittest.TestCase):
     def test_a_result_that_does_not_count_says_why(self) -> None:
         away = [
             away_result(matched=False),
-            away_result(status="error", stamp="20261222T000000Z"),
-            away_result(model="", note={"region": "r"}, stamp="20261223T000000Z"),
+            started("20261222T000000Z", away_result(status="error")),
+            started(
+                "20261223T000000Z", away_result(model="", host_note={"region": "r"})
+            ),
         ]
         away[2].result.pop("mem_total_kb")
         page, _ = render_family(two_runs(), away)
@@ -5184,7 +5193,7 @@ class FamilyVerdictTests(unittest.TestCase):
             "dupskips": [],
             "dupproofs": [],
         }
-        away = [away_result(status="fail", reason="lists differ", later=[later])]
+        away = [judged_again(away_result(status="fail", reason="lists differ"), later)]
         page, _ = render_family(two_runs(), away)
         self.assertIn("Results that were judged again or voided", page)
         self.assertIn(
@@ -5201,7 +5210,7 @@ class FamilyVerdictTests(unittest.TestCase):
             "reason": "wrong machine",
         }
         reader = family_reader(two_runs(), voids=[void])
-        other = away_result(stamp="20261222T000000Z", sha="0" * 40)
+        other = started("20261222T000000Z", away_result(sha="0" * 40))
         page, _ = render_family(two_runs(), [away_result(), other], reader)
         self.assertIn("(it ran). Voided: wrong machine</li>", page)
         self.assertNotIn("its fail still counts", page)
@@ -5210,7 +5219,7 @@ class FamilyVerdictTests(unittest.TestCase):
 
     def test_a_result_of_another_commit_is_not_in_the_history(self) -> None:
         later = {"judgment": 2, "status": "pass", "reason": "r", "matched": True}
-        away = [away_result(later=[later], sha="0" * 40, job_hash="0" * 64)]
+        away = [judged_again(away_result(sha="0" * 40, job_hash="0" * 64), later)]
         page, _ = render_family(two_runs(), away)
         self.assertNotIn("judged again", page)
 
@@ -5310,9 +5319,8 @@ class FamilyVerdictTests(unittest.TestCase):
             "approval": "<approval>",
         }
         away = [
-            away_result(job="<job>", model="<model>", note=note, later=[later]),
-            away_result(reason="<earlier>", status="fail", job_hash="0" * 64,
-                        stamp="20261222T000000Z"),
+            judged_again(away_result(job="<job>", model="<model>", host_note=note), later),
+            started("20261222T000000Z", away_result(reason="<earlier>", status="fail", job_hash="0" * 64)),
         ]  # fmt: skip
         away[0] = away[0]._replace(result={**away[0].result, "name": "<job>"})
         stored = two_runs()
@@ -5495,7 +5503,7 @@ class FamilyInputTests(unittest.TestCase):
         runs = two_runs(C9="away")
         away = [
             away_result(model=ZEN2),
-            away_result(model=ZEN4, stamp="20261222T000000Z"),
+            started("20261222T000000Z", away_result(model=ZEN4)),
         ]
         void = {"family": FAMILY, "result": "20261222T000000Z-C9", "reason": "r"}
         page, _ = render_family(runs, away, family_reader(runs, [void]))
@@ -5514,7 +5522,7 @@ class FamilyInputTests(unittest.TestCase):
         runs = {"20261223T000000Z": family_doc("cpu C", verdict="partial")}
         runs["20261223T000000Z"]["sha"] = "9" * 40
         later = {"judgment": 2, "status": "pass", "reason": "r", "matched": True}
-        away = [away_result(later=[later])]
+        away = [judged_again(away_result(), later)]
         page, _ = render_family({**runs, **two_runs()}, away)
         self.assertIn("Results that were judged again or voided", page)
 
@@ -5910,7 +5918,7 @@ class ReproductionTests(unittest.TestCase):
         runs = two_runs(C9="away")
         away = [
             away_result(model=ZEN2),
-            away_result(model=ZEN4, stamp="20261222T000000Z"),
+            started("20261222T000000Z", away_result(model=ZEN4)),
         ]
         page = words(render_family(runs, away)[0])
         self.assertIn(f"Run time {HOME_ONLY}: ", page)

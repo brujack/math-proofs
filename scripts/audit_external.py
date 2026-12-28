@@ -6465,7 +6465,7 @@ def _run_one(ctx: Ctx, cid: str) -> CheckResult:
 
 DEPENDENCIES = "dependencies.txt"
 JOBS_DIR = "jobs"
-JOBS_TOOL_DIR = "jobs-tool"  # the step's own ExportCheck, as C10 and C19 have theirs
+JOBS_TOOL_DIR = "jobstool"  # the step's own ExportCheck, as C10 and C19 have theirs
 LEAN_LIB = "lib/lean"
 PACKAGE_LIB = ".lake/build/lib/lean"
 OLEAN_PARTS = (".olean", ".olean.server", ".olean.private")

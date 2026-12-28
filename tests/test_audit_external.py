@@ -16664,6 +16664,15 @@ class FakeAwayRun:
         return audit_jobs.parse(self.text(f"jobs/{name}.job.txt"))
 
 
+class ExportCheckPrefixTests(unittest.TestCase):
+    def test_each_build_directory_can_begin_a_unit_label(self) -> None:
+        # `_build_export_check` puts the directory's name into its steps' labels
+        for name in ("C10_DIR", "C19_DIR", "JOBS_TOOL_DIR"):
+            with self.subTest(name):
+                prefix = getattr(audit_external, name)
+                self.assertRegex(prefix, rf"\A{audit_external.UNIT_LABEL.pattern}\Z")
+
+
 class AwayInputsTests(unittest.TestCase):
     """R23: the hashes and job lists a home run records for the away side."""
 

@@ -94,6 +94,11 @@ make audit-record RUN=<run directory>
 Commit the new files under `docs/audits/openai-bsd/` and merge them. **Do this before renting.**
 Away results are matched against the home records at `origin/master`.
 
+From the start of the first home run until its record is merged, merge no pull request that changes a
+file the run attests: `scripts/audit_external.py`, the scripts and `audits/` files its
+`results.json` lists under `inputs`. `make audit-record` refuses a run whose inputs differ from
+`origin/master`, and the run would have to be made again.
+
 **Record a `fail` of a full audit (one without `CHECKS=`) before any later run of the same inputs.**
 
 The family is judged from all recorded runs (`scripts/audit_family.py`), not from the newest one
@@ -166,6 +171,10 @@ lost server costs only the job that was running.
 **Copy each finished job's result home and verify it before the next job starts.** Recording it is
 the verification: it is refused unless the directory holds exactly the files its `result.json`
 lists, with those hashes.
+
+When the last job's result is home and verified, **shut the server down at once** and check in the
+provider's console that it and its disks are gone. Do the same when the approved hours or price run
+out, or when a job ends in a way that needs thought: think with the server off.
 
 If a spot server is lost, restart it **once**, and only when the approved hours and cost still cover
 the whole lost phase and the upload. Otherwise ask the operator again.

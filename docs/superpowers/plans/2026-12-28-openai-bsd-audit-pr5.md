@@ -16,7 +16,7 @@ scope: PR5
 - Change none of `scripts/audit_external.py`, `audit_sources.py`, `audit_toolchain.py`, `audit_mathlib.py`, `audit_jobs.py`, `ExportCheck.lean`, `audits/tools.json`, `audits/patches/`, any `audit.json`, any challenge or any file under `docs/audits/` (spec N5).
 - Fail closed: a record that cannot be read, or has an unexpected shape, withholds the pass and is named. It never raises out of `render`.
 - Everything taken from a record is escaped with `esc` before it reaches a page.
-- A family whose newest finished run has no `results_version` keeps today's page, byte for byte.
+- A family whose newest finished run has no `results_version` keeps today's page, byte for byte, except one corrected sentence: C10's lean4lean checks each of the project's own modules and takes its imports as given; only `leanchecker --fresh` replays from scratch (found in the reviews of Task 4).
 - Run every gate with the main checkout's `.venv/bin` first on `PATH`; a worktree has none.
 - Functions stay within ruff's C901 10, PLR0912 12, PLR0913 5 and PLR0915 50.
 - The page never calls the operator's review an approval of the mathematics.

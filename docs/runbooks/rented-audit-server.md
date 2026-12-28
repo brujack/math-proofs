@@ -69,6 +69,12 @@ make audit-mathlib FAMILY=<family>
 
 The spec's items V4 and V5 give the full lists.
 
+The rehearsal at home was done on 2026-12-28, from `a448224`. All three jobs passed on both home
+machines with an empty home directory and no Lean tool on `PATH`, and still recorded after a script
+that runs and one that judges had changed. In a scratch clone the family page read "Passed on two
+processor models". A killed checker, a killed runner, a package or result file cut short and a full
+result disk never gave a `pass`; the finished jobs stayed usable.
+
 ### Home runs
 
 On each home machine, from the same commit of this repo:
@@ -175,6 +181,19 @@ lists, with those hashes.
 When the last job's result is home and verified, **shut the server down at once** and check in the
 provider's console that it and its disks are gone. Do the same when the approved hours or price run
 out, or when a job ends in a way that needs thought: think with the server off.
+
+**On a second start, name the jobs that are missing with `ONLY=`.** Without it `make audit-away` runs
+every job of the package again, finished ones too, and a finished job costs money. A job that was
+running when the server or the runner died has a result that says `started, not finished`: it is an
+`error`, and it can be recorded like any other.
+
+When only the runner dies and the server stays up, the checker goes on alone and keeps its memory,
+until its time limit. Stop it before the second start:
+
+```bash
+systemctl --user list-units 'math-proofs-audit-away-*'
+systemctl --user stop 'math-proofs-audit-away-*'
+```
 
 If a spot server is lost, restart it **once**, and only when the approved hours and cost still cover
 the whole lost phase and the upload. Otherwise ask the operator again.

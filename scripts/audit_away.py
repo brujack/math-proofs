@@ -63,6 +63,9 @@ TRACE_MAX = 1 << 20
 LIBRARY_ROOT = Path("/usr")
 LIBRARY_MAX = 512 << 20
 SWAPS = Path("/proc/swaps")
+MAX_MAP_COUNT = Path("/proc/sys/vm/max_map_count")
+# a checker maps every `.olean*` file of its job, and needs mappings of its own
+MAPS_PER_FILE = 2
 SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 TIMED_OUT = "ran out of resources: timed out"
 OVER_STREAM = "a stream is over its limit"
@@ -286,6 +289,18 @@ def _planned(args: argparse.Namespace, package: audit_pack.Package) -> list[Plan
         job = audit_jobs.parse(text.decode("utf-8"))
         planned.append(Planned(job, package.jobs[name], memory[name], Path()))
     return planned
+
+
+def _require_maps(found: int | None, planned: list[Planned]) -> None:
+    """A checker the kernel refuses a mapping exits 1, as it does for a false proof."""
+    files = max(len(one.job.files) for one in planned)
+    need = MAPS_PER_FILE * files
+    value = "cannot be read as a number" if found is None else f"is {found}"
+    _require(
+        found is not None and found >= need,
+        f"vm.max_map_count {value} and the largest job has {files} files, which need "
+        f"at least {need}: raise the sysctl vm.max_map_count",
+    )
 
 
 # ---- The job directories ----
@@ -697,6 +712,7 @@ def _machine_facts() -> dict[str, Any]:
         "systemd_version": lambda: _version("systemd-run"),
         "bwrap_version": lambda: _version("bwrap"),
         "swaps": _swaps,
+        "max_map_count": lambda: int(MAX_MAP_COUNT.read_text(encoding="ascii")),
         "process_limits": lambda: Path("/proc/self/limits").read_text("utf-8"),
     }
     facts: dict[str, Any] = {}
@@ -704,7 +720,12 @@ def _machine_facts() -> dict[str, Any]:
     for key, read in readers.items():
         try:
             facts[key] = read()
-        except (OSError, subprocess.SubprocessError, home.SetupError) as exc:
+        except (
+            OSError,
+            ValueError,
+            subprocess.SubprocessError,
+            home.SetupError,
+        ) as exc:
             facts[key] = None
             unavailable[key] = str(exc)
         if facts[key] is None:
@@ -1076,6 +1097,7 @@ def run(args: argparse.Namespace) -> int:
     package = _checked_package(path)
     planned = _planned(args, package)
     common = _common(package, args)
+    _require_maps(common["max_map_count"], planned)
     why = home.pressure_killer(os.getuid())
     _require(why is None, str(why))
     out = _out_dir(args.out, path)

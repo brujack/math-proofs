@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from test_audit_external import real_bwrap_available, scope_works
+from test_audit_external import require_sandbox
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
@@ -141,8 +141,10 @@ class Built:
         script: str,
         limit_gib: int | None = None,
         seconds: int = 60,
+        extra: int = 0,
     ) -> None:
-        """A job whose checker is `script`; each job has its own checker path."""
+        """A job whose checker is `script`; each job has its own checker path. It lists
+        three files and `extra` more."""
         check = name in audit_jobs.MOVABLE_CHECKS
         checker = f"{CHECKER}-{name}" if check else f"{L4L}-{name}"
         args = ("-v", "--fresh", "Fib") if check else ("--verbose", name)
@@ -151,6 +153,8 @@ class Built:
             "/audit/sol/Fib/Basic.olean": (b"solution", 0o644),
             f"/audit/sol/Own/{name}.olean": (name.encode(), 0o644),
         }
+        for at in range(extra):
+            data[f"/audit/sol/Own/{name}{at}.olean"] = (b"more", 0o644)
         for inside, (content, mode) in data.items():
             self.write(f"files{inside}", content, mode)
         job = audit_jobs.Job(
@@ -209,6 +213,9 @@ class AwayCase(unittest.TestCase):
         self.built = Built(self.base / "package")
         self.out = self.base / "results"
         self.printed, self.warned = io.StringIO(), io.StringIO()
+        self.maps = self.base / "max_map_count"
+        self.maps.write_text("1048576\n")
+        self.patch(audit_away, "MAX_MAP_COUNT", new=self.maps, create=True)
         self.patch(audit_external, "_tree_clean", return_value=True)
         self.patch(audit_external, "pressure_killer", return_value=None)
         self.patch(audit_external, "mem_available_bytes", return_value=64 << 30)
@@ -281,6 +288,14 @@ class FakeCase(AwayCase):
         self.addCleanup(patcher.stop)
         patcher.start()
         self.patch(audit_away, "LIBRARY_ROOT", new=self.base, create=True)
+
+    def refused(self, part: str, *extra: str) -> None:
+        self.assertEqual(self.main(*extra), 2, self.warned.getvalue())
+        self.assertIn(part, self.warned.getvalue())
+        self.assertIn("audit-away: refused: ", self.warned.getvalue())
+        self.assertFalse(self.systemd_log.exists(), "a job was started")
+        self.assertEqual(list(self.out.glob("*/")), [])
+        self.assertEqual(self.left_beside(), [])
 
     def scopes(self) -> list[tuple[str, list[str]]]:
         """(job, `probe` or `trace`, systemd-run's arguments) of each scope started."""
@@ -751,14 +766,6 @@ class TestRefusals(FakeCase):
         self.built.add("C9", PASSING, limit_gib=40)
         self.built.add(MODULE, PASSING_MODULE)
 
-    def refused(self, part: str, *extra: str) -> None:
-        self.assertEqual(self.main(*extra), 2, self.warned.getvalue())
-        self.assertIn(part, self.warned.getvalue())
-        self.assertIn("audit-away: refused: ", self.warned.getvalue())
-        self.assertFalse(self.systemd_log.exists(), "a job was started")
-        self.assertEqual(list(self.out.glob("*/")), [])
-        self.assertEqual(self.left_beside(), [])
-
     def test_an_altered_file(self) -> None:
         (self.built.root / "files/audit/sol/Fib/Basic.olean").write_bytes(b"solutioN")
         self.refused("different: files/audit/sol/Fib/Basic.olean")
@@ -867,6 +874,44 @@ class TestRefusals(FakeCase):
     def test_only_runs_the_named_job(self) -> None:
         self.assertEqual(self.main("--only", MODULE), 0, self.warned.getvalue())
         self.assertEqual(self.results("C9"), [])
+
+
+class TestMapLimit(FakeCase):
+    """The checker maps every `.olean*` file of its job, so a kernel that allows too
+    few mappings would make it exit 1, which reads as a failed proof."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.built.add("C9", PASSING)
+        self.built.add(MODULE, PASSING_MODULE, extra=4)  # seven files
+
+    def test_twice_the_largest_job_s_files_is_enough_and_is_recorded(self) -> None:
+        self.maps.write_text("14\n")
+        self.assertEqual(self.main(), 0, self.warned.getvalue())
+        for name in ("C9", MODULE):
+            self.assertEqual(self.result(name)["max_map_count"], 14)
+
+    def test_one_less_is_refused(self) -> None:
+        self.maps.write_text("13\n")
+        self.refused(
+            "vm.max_map_count is 13 and the largest job has 7 files, which need at "
+            "least 14: raise the sysctl vm.max_map_count"
+        )
+
+    def test_only_the_selected_jobs_count(self) -> None:
+        self.maps.write_text("6\n")
+        self.assertEqual(self.main("--only", "C9"), 0, self.warned.getvalue())
+
+    def test_a_value_that_cannot_be_read_is_refused(self) -> None:
+        for text in (None, "", "many\n"):
+            with self.subTest(text=text):
+                self.maps.unlink(missing_ok=True)
+                if text is not None:
+                    self.maps.write_text(text)
+                self.refused(
+                    "vm.max_map_count cannot be read as a number and the largest job "
+                    "has 7 files, which need at least 14"
+                )
 
 
 class TestOneJobBroken(FakeCase):
@@ -1146,18 +1191,34 @@ class TestWithoutTheCache(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
 
-@unittest.skipUnless(
-    scope_works(),
-    "systemd-run --user --scope: no working user scope on this machine",
-)
+class TestRealToolsRequired(unittest.TestCase):
+    """`RealAwayTests` may skip on a developer's machine and never in CI."""
+
+    def run_real(self, environ: dict[str, str]) -> unittest.TestResult:
+        shared = sys.modules["test_audit_external"]
+        result = unittest.TestResult()
+        with (
+            mock.patch.object(shared, "scope_works", return_value=False),
+            mock.patch.dict(os.environ, environ, clear=True),
+        ):
+            RealAwayTests("test_out_of_memory").run(result)
+        return result
+
+    def test_no_user_scope_fails_under_ci(self) -> None:
+        result = self.run_real({"CI": "true"})
+        self.assertEqual((len(result.failures), result.skipped), (1, []))
+        self.assertIn("required under CI=true", result.failures[0][1])
+
+    def test_no_user_scope_skips_without_ci(self) -> None:
+        result = self.run_real({})
+        self.assertEqual((result.failures, len(result.skipped)), ([], 1))
+
+
 class RealAwayTests(AwayCase):
     """Real bwrap and user scopes; the memory limits here are far below 1 GiB."""
 
     def setUp(self) -> None:
-        if not real_bwrap_available():
-            if "CI" in os.environ:
-                self.fail("bwrap is required under CI=true")
-            self.skipTest("bwrap is not installed")
+        require_sandbox()
         super().setUp()
 
     def status(self, name: str) -> tuple[str, str]:

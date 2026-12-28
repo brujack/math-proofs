@@ -1373,6 +1373,14 @@ class AuditListTests(StructureCase):
         unnamed = {k: v for k, v in void.items() if k != "family"}
         blob = {"runner_blob": "a" * 40, "reason": "r"}
         cases = [
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "runner_blob": "a" * 39})),
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "runner_blob": "a" * 41})),
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "runner_blob": "g" * 40})),
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "runner_blob": "HEAD"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "result": "Fib.Basic"})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "result": "Fib.Basic"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "result": f"{result}/x"})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "result": f"{result} "})),
             (self.VOIDS, self.doc(self.VOIDS, unnamed)),
             (self.VOIDS, self.doc(self.VOIDS, {**blob, "family": "fib"})),
             (self.VOIDS, self.doc(self.VOIDS, {**void, "family": ""})),
@@ -1398,6 +1406,16 @@ class AuditListTests(StructureCase):
         for rel, text in cases:
             with self.subTest(text=text):
                 self.assertEqual(len(self.list_findings(rel, text)), 1)
+
+    def test_a_list_that_is_a_symlink_is_refused(self) -> None:
+        for rel in (self.VOIDS, self.REASONS):
+            with self.subTest(rel=rel):
+                self.lakefile()
+                self.write("elsewhere.json", self.doc(rel))
+                link = self.root / rel
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(self.root / "elsewhere.json")
+                self.assertIn(f"{rel} is a symlink", self.findings())
 
 
 class LakefileKeyTests(StructureCase):

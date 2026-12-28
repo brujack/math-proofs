@@ -111,6 +111,7 @@ RESULT_KEYS: dict[str, Any] = {
             "kernel",
             "libraries",
             "limits",
+            "max_map_count",
             "mem_total_kb",
             "names_found",
             "package_job_hash",

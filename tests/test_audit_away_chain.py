@@ -25,7 +25,7 @@ from unittest import mock
 import test_audit_away_record as recording
 import test_audit_pack as packing
 from test_audit_away import sha
-from test_audit_external import real_bwrap_available, scope_works
+from test_audit_external import require_sandbox
 from test_export_check import _required_toolchain_bin
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -63,14 +63,6 @@ def main (args : List String) : IO UInt32 := do
     writeModule (env.setMainModule `Chain) out
     return 0
 """
-
-
-def _require_sandbox() -> None:
-    if real_bwrap_available() and scope_works():
-        return
-    if "CI" in os.environ:
-        raise AssertionError("bwrap and a user scope are required under CI=true")
-    raise unittest.SkipTest("bwrap or a systemd user scope is not available")
 
 
 def _release() -> Path:
@@ -264,7 +256,7 @@ class ChainTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        _require_sandbox()
+        require_sandbox()
         release = _release()
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)

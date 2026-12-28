@@ -2861,6 +2861,16 @@ def real_bwrap_available() -> bool:
     return shutil.which("bwrap") is not None
 
 
+def require_sandbox() -> None:
+    """Skip a test of the real tools without bwrap or a user scope; under CI their
+    absence is a failure, so that the tests cannot skip unseen."""
+    if real_bwrap_available() and scope_works():
+        return
+    if "CI" in os.environ:
+        raise AssertionError("bwrap and a user scope are required under CI=true")
+    raise unittest.SkipTest("bwrap or a systemd user scope is not available")
+
+
 class RealBwrapS0Tests(unittest.TestCase):
     """Real check_s0 under real bwrap (no scope). Skips locally without bwrap; CI must have it."""
 
@@ -16602,6 +16612,8 @@ class FakeAwayRun:
         self.arrowless = ""  # a traced library of the tree on a line without `=>`
         # what a test changes of a fake step's answer, by `loader` or `closure`
         self.answers: dict[str, dict[str, Any]] = {}
+        # the closure of a module that has another than `closure`
+        self.closures: dict[str, list[str]] = {}
         self.build_limits: list[float] = []  # what building ExportCheck would get
         self.source_reason: str | None = None
         self.attests = 0
@@ -16658,7 +16670,8 @@ class FakeAwayRun:
             out = self._trace(cmd[2])
         else:
             sysroot = dict(step.env)["LEAN_SYSROOT"]
-            paths = [p.format(sysroot=sysroot) for p in self.closure]
+            listed = self.closures.get(cmd[2], self.closure)
+            paths = [p.format(sysroot=sysroot) for p in listed]
             header = f"export-check: closure {cmd[2]}: {len(paths)} modules"
             out = "".join(f"{line}\n" for line in [header, *paths])
         proc = audit_external.Proc(0, out, "", None, False, None)
@@ -16734,6 +16747,29 @@ class AwayInputsTests(unittest.TestCase):
             run.ctx.dependencies,
             {"sha256": hashlib.sha256(data).hexdigest(), "lines": len(want)},
         )
+
+    def test_a_moved_module_has_its_own_closure(self) -> None:
+        run = FakeAwayRun(self.tmp / "one", {"C9": 9}, ("Beal.B",))
+        self.assertNotIn("Beal.B", audit_external._solution_modules(run.ctx.cfg))
+        run._file(run.sol / "lib" / "lean" / "Beal" / "B.olean", "another")
+        hashes = audit_external._hash_build(run.sol)
+        text = audit_external._manifest_text(hashes)
+        run._file(run.ctx.run_dir / "manifest.txt", text)
+        run.closures["Beal.B"] = [
+            run.closure[0],
+            "/w/sol/.lake/build/lib/lean/Beal/B.olean",
+        ]
+        run.run("C9")
+        own = [f"/audit/toolchain/lib/lean/Init{p}" for p in MODULE_PARTS]
+        oleans = {
+            name: sorted(p for p, _ in run.job(name).files if ".olean" in p)
+            for name in ("Beal.B", "C9")
+        }
+        self.assertEqual(run.job("Beal.B").args, ("-v", "Beal.B"))
+        self.assertEqual(oleans["Beal.B"], sorted([*own, "/audit/sol/Beal/B.olean"]))
+        self.assertEqual(run.job("C9").args, ("-v", "--fresh", "Beal.A"))
+        dep = [f"/audit/packages/dep/Dep{p}" for p in MODULE_PARTS]
+        self.assertEqual(oleans["C9"], sorted([*own, *dep, "/audit/sol/Beal/A.olean"]))
 
     def test_a_checker_job_says_how_it_runs_away(self) -> None:
         run = self.fake()
@@ -16883,6 +16919,20 @@ class AwayInputsTests(unittest.TestCase):
         run = self.fake()
         run.closure.append("/usr/lib/lean/Evil.olean")
         self.refused(run, "no known root")
+
+    def test_a_closure_cut_in_its_last_line_is_refused(self) -> None:
+        run = self.fake()
+        paths = [p.format(sysroot=run.release) for p in run.closure]
+        # the header counts the whole lines, so only the missing line end tells
+        header = f"export-check: closure Beal.A: {len(paths)} modules"
+        out = "\n".join([header, *paths, "/w/sol/.lake/build/lib/le"])
+        run.answers["closure"] = {"out": out}
+        self.refused(run, "closure Beal.A: no list")
+
+    def test_a_closure_module_in_no_hash_list_is_refused(self) -> None:
+        run = self.fake()
+        run.closure.append("/w/sol/.lake/build/lib/lean/Beal/Gone.olean")
+        self.refused(run, "sol/Beal/Gone.olean is missing")
 
     def test_a_library_outside_the_tree_is_refused(self) -> None:
         run = self.fake()

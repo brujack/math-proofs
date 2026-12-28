@@ -104,6 +104,15 @@ class PruneTests(unittest.TestCase):
                 self.assertEqual(self.left(), [OLD[0], *STAMPS[2:]])
                 self.assertIn(f"keeping {self.runs / OLD[0]}: results.json", out)
 
+    def test_a_results_file_that_is_not_utf_8_is_kept_and_named(self) -> None:
+        self.make_runs()
+        # a verdict that would be deletable, were the bad byte passed over
+        data = b'{"verdict": "pass", "note": "\xff"}'
+        (self.runs / OLD[0] / "results.json").write_bytes(data)
+        out = self.prune()
+        self.assertEqual(self.left(), [OLD[0], *STAMPS[2:]])
+        self.assertIn(f"keeping {self.runs / OLD[0]}: results.json", out)
+
     def test_a_results_file_that_is_a_directory_or_a_link_is_kept(self) -> None:
         self.make_runs()
         for stamp in OLD:
@@ -122,8 +131,11 @@ class PruneTests(unittest.TestCase):
         self.make_runs()
         (self.runs / "zz-notes").mkdir()
         (self.runs / "a.txt").write_text("x", encoding="utf-8")
+        # a copy a person kept: it begins like a stamp and is older than the newest
+        kept = f"{STAMPS[0]}-keep"
+        (self.runs / kept).mkdir()
         self.prune()
-        self.assertEqual(self.left(), sorted([*STAMPS[2:], "a.txt", "zz-notes"]))
+        self.assertEqual(self.left(), sorted([*STAMPS[2:], "a.txt", kept, "zz-notes"]))
 
     def test_nothing_is_reached_through_a_link(self) -> None:
         outside = self.tmp / "outside"

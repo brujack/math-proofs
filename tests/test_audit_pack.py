@@ -420,6 +420,18 @@ class TestRefusals(PackCase):
         self.result("family", "../fib")
         self.refused("is not in audit/runs/")
 
+    def test_a_run_directory_of_another_family(self) -> None:
+        other = self.fake.run.parent.with_name("other") / self.fake.run.name
+        other.parent.mkdir()
+        self.fake.run = self.fake.run.rename(other)
+        self.refused("is not in audit/runs/fib/")
+
+    def test_a_run_directory_outside_a_cache_s_runs(self) -> None:
+        other = self.base / "copies" / "fib" / self.fake.run.name
+        other.parent.mkdir(parents=True)
+        self.fake.run = self.fake.run.rename(other)
+        self.refused("is not in audit/runs/fib/")
+
     def test_nothing_away(self) -> None:
         self.fake.only()
         self.refused("nothing is away")
@@ -495,6 +507,10 @@ class TestRefusals(PackCase):
     def test_a_changed_lean4lean(self) -> None:
         self.change("/audit/bin/lean4lean")
         self.refused("bin/lean4lean: differs from the job list")
+
+    def test_a_changed_source_built_leanchecker(self) -> None:
+        self.change("/audit/source/bin/leanchecker")
+        self.refused("source tree")
 
     def test_a_changed_shared_library(self) -> None:
         self.change("/audit/toolchain/lib/lean/libx.so")

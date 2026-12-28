@@ -395,8 +395,8 @@ def _ran(checked: Checked, expected: Expected | None, folder: Path, rc: int) -> 
 
 def _runner_doubt(checked: Checked, rc: int) -> str:
     """What the runner saw that the files may not show."""
-    if checked.doc["status"] == "error":
-        return "the runner recorded an error"
+    if checked.doc["status"] != "pass":
+        return "the runner recorded no pass"
     found = checked.doc["exit_status"]
     if type(found) is not int or found != rc:
         return "the runner's exit_status is not the marked one"

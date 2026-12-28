@@ -832,6 +832,12 @@ class RunnerDoubtTests(RecordCase):
         folder = self.edit(self.result(), status="error", reason=reason)
         self.assert_recorded(folder, "error", "the runner")
 
+    def test_a_run_the_runner_failed_is_never_a_pass(self) -> None:
+        for name, status in ((ONE, "fail"), ("C9", "odd")):
+            with self.subTest(status=status):
+                folder = self.edit(self.result(name), status=status)
+                self.assert_recorded(folder, "error", "the runner")
+
     def test_another_exit_status_than_the_marked_one_is_never_a_pass(self) -> None:
         for name, exit_status in ((ONE, 1), ("C9", None), ("C15", False)):
             with self.subTest(exit_status=exit_status):

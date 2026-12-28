@@ -32,7 +32,7 @@ scope: PR5
 ## Decisions
 
 - **The group.** The newest finished run (`pass`, `fail`, `error` or `away`) names the inputs and the commit. The group is every recorded run with equal `inputs` and `sha`. Only a `pass` or `away` run whose inputs are reviewed adds passes; a `fail` in any run of the group withholds, reviewed or not.
-- **Planned checks.** A fixed tuple of the checks a version 2 or 3 run records, joined with any other id seen in the group, so a check that is missing from every record is still asked for.
+- **Planned checks.** A fixed tuple of the checks a version 2 or 3 run records, joined with any other id seen in the group, so a check that is missing from every record is still asked for. The four ids the tool writes only when a step outside the checks went wrong (`setup`, `prep`, `jobs`, `run`) are never asked for, but a `fail` in one withholds.
 - **Which run the page describes.** For these families it is the newest run of the group that adds passes, else the newest finished one. An `error` run made later does not hide a finished audit.
 - **Old failures.** The page also names home runs of the same commit with other inputs whose verdict is `fail`. R29 asks this only of away results.
 - **One count.** The page keeps leaving C6 out of its count and says so in the same sentence.
@@ -82,7 +82,7 @@ class Moved(NamedTuple):
     standing: Standing
 
 class CheckVerdict(NamedTuple):
-    status: str                  # "pass", "fail" or "not passed on two processor models"
+    status: str                  # "pass", "fail", "not passed on two processor models", or for C10 "its lists differ from audit.json"
     models: tuple[str, ...]      # sorted processor models with a pass (for C10: of every module)
 
 class Family(NamedTuple):
@@ -148,7 +148,7 @@ def voids_of(doc: object) -> list[Mapping[str, Any]] | None: ...  # None when th
 ```
 
 - [ ] `load_away` reads `<family_dir>/away/<stamp>-<job>/result.json` and `judgments/<n>.json`. It refuses a link, a name that `audit_away_record.NAME` does not match, a missing or gapped judgment sequence, a judgment whose `judgment` is not its file's number, and JSON that is not an object. When `result.json` is withheld (it is in the latest judgment's `withheld`), the result is loaded with the fields the judgment repeats (`family`, `nonce`), so its `fail` still withholds. No `away` directory is an empty result with no problem.
-- [ ] A problem from `load_away`, an unusable void file and a malformed `exports.sha256` each become an entry of `Family.problems`; the caller passes them, so give `judge` a keyword `unread: Sequence[str] = ()`.
+- [ ] A problem from `load_away`, an unusable void file and a malformed `exports.sha256` each become an entry of `Family.problems`; the caller passes them, so give `judge` a keyword `unread: Sequence[str] = ()`. The loader also makes sure of what `judge` relies on: each `doc` and `expected` is an object, and `exports` maps text to text.
 - [ ] Test with records that the real `audit_away_record.record_results` wrote (reuse the fixtures of `tests/test_audit_away_record.py`), so that the two formats cannot drift. Cover each refusal and a withheld `result.json`.
 - [ ] Commit.
 
@@ -180,7 +180,7 @@ depends_on: [2]
 - [ ] The section starts "Passed on two processor models: <models>" or "Not passed yet", followed by each problem. A table lists each check, its status and its models. A family verdict is never shown as passed when `problems` is not empty.
 - [ ] `_verification_html` and the axiom sentence take the family's statuses in place of the main run's. The gate that shows the plain-language statements still reads the main run's own C1.
 - [ ] With moved work, a table names the job, its status and reason, the machine (provider and instance type from `host_note`, or "the auditor's own machine"), the processor model and family, the memory, and the region. Under it: "The file hashes detect damage and mix-ups. They do not protect against a dishonest server."
-- [ ] A result with more than one judgment shows every status, in order, and the approval's reason. A voided one shows its reason. `earlier` is a list headed "Failures recorded for the same commit".
+- [ ] Every away result of the audited commit with more than one judgment, in the group or not, shows every status, in order, and the approval's reason. `Standing` holds the latest judgment only, so this is read from `Recorded`. A voided one shows its reason. `earlier` is a list headed "Failures recorded for the same commit".
 - [ ] An entry of `audits/void-results.json` for this family that matches no result is named on its page; one that names only a runner blob and matches none in any family is named on the index page.
 - [ ] Tests: a page for each of pass, withheld, moved, rejudged and voided; markup in a reason, a model and a region is escaped; a family without `results_version` renders byte for byte as before (compare with a fixture written before the change); a malformed away record gives a page with the problem named and no exception.
 - [ ] Commit.

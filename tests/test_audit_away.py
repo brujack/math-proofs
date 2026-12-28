@@ -9,6 +9,7 @@ asks for. `RealAwayTests` uses the real tools.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import importlib.util
 import io
@@ -964,6 +965,31 @@ class TestOneJobBroken(FakeCase):
             (checker, env | {"EXTRA": "1"}),
         ):
             self.assertNotEqual(hashed(argv, variables), want)
+
+    def refused_with_a_list_of(self, change: Callable[[Any], Any]) -> None:
+        """The list of C9 changes after the package check: C9 alone does not run."""
+        listed = self.built.root / "jobs/C9.job.txt"
+        other = change(audit_jobs.parse(listed.read_text()))
+        text = audit_jobs.render(other)
+        self.change_after_the_check(lambda: listed.write_text(text))
+        self.assertEqual(self.main(), 1)
+        refused = self.result("C9")
+        self.assertEqual(refused["status"], "error")
+        self.assertIn("differs from the package", refused["reason"])
+        self.assertEqual(refused["job_hash"], audit_jobs.job_hash(other))
+        self.assertNotEqual(refused["job_hash"], refused["package_job_hash"])
+        self.assertIsNone(refused["exit_status"])
+        self.assertEqual(self.result("C15")["status"], "pass")
+
+    def test_an_added_argument_refuses_its_job(self) -> None:
+        self.refused_with_a_list_of(
+            lambda job: dataclasses.replace(job, args=(*job.args, "More"))
+        )
+
+    def test_an_added_variable_refuses_its_job(self) -> None:
+        self.refused_with_a_list_of(
+            lambda job: dataclasses.replace(job, env=(*job.env, ("EXTRA", "1")))
+        )
 
     def test_our_own_crash_loses_no_other_result(self) -> None:
         real = audit_away._system_libraries

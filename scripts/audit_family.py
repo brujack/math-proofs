@@ -3,6 +3,9 @@
 The records are claims read from files: a value of the wrong shape withholds the pass and
 is named, and never raises. Not an input of a home run, so no file a home run attests may
 import this one.
+
+The loader must guarantee that each run's `doc` and `expected` are objects and that
+`exports` maps text to text; everything inside them is checked here.
 """
 
 from __future__ import annotations
@@ -36,11 +39,15 @@ PLANNED = (
     "C13",
 )
 INFORMATIONAL = "C6"
+# written only when a step outside the checks failed or the run was stopped, so no
+# run is asked for them; a `fail` in one still withholds
+UNPLANNED = ("setup", "prep", "jobs", "run")
 FINISHED = ("pass", "fail", "error", "away")
 ADDS_PASSES = ("pass", "away")
 LISTS = ("dupskips", "dupproofs", "empty_modules")
 JUDGED_LISTS = ("dupskips", "dupproofs")  # no away module may be an empty one
 NOT_PASSED = "not passed on two processor models"
+LISTS_DIFFER = "its lists differ from audit.json"
 NEEDED = 2
 SHOWN = 3
 
@@ -58,7 +65,7 @@ class Moved(NamedTuple):
 
 
 class CheckVerdict(NamedTuple):
-    status: str  # "pass", "fail" or NOT_PASSED
+    status: str  # "pass", "fail", NOT_PASSED, or for C10 LISTS_DIFFER
     models: tuple[str, ...]  # processor models with a pass (for C10: of any module)
 
 
@@ -94,6 +101,14 @@ class Away(NamedTuple):
     unplaced: bool  # no job hash, and maybe this commit: a fail cannot be set aside
 
 
+class Counting(NamedTuple):
+    """A group result that adds a pass, with its parsed lists."""
+
+    job: str
+    standing: record.Standing
+    lists: tuple[frozenset[str], frozenset[str]]  # dupskips, dupproofs
+
+
 def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
@@ -113,29 +128,47 @@ def _finished(run: HomeRun) -> bool:
     return run.doc.get("verdict") in FINISHED
 
 
+def _newest(runs: Sequence[HomeRun]) -> HomeRun | None:
+    """The newest finished run of `runs`, which are newest first."""
+    return next((run for run in runs if _finished(run)), None)
+
+
 def applies(runs: Sequence[HomeRun]) -> bool:
-    """Whether the newest finished run is one R29 judges; `runs` are newest first."""
-    newest = next((run for run in runs if _finished(run)), None)
+    """Whether the newest finished run is one R29 judges."""
+    newest = _newest(runs)
     return newest is not None and "results_version" in newest.doc
 
 
 # ---- The home runs ----
 
 
+def _readable(run: HomeRun) -> bool:
+    """Whether the run says how it ended and what it audited."""
+    doc = run.doc
+    named = isinstance(doc.get("verdict"), str) and isinstance(doc.get("sha"), str)
+    return named and isinstance(doc.get("inputs"), dict)
+
+
 def _group(runs: Sequence[HomeRun]) -> tuple[list[HomeRun], list[str]]:
-    """The runs with the newest finished run's inputs and commit."""
-    newest = next((run for run in runs if _finished(run)), None)
+    """The runs with the newest finished run's inputs and commit, and every run that
+    cannot be placed."""
+    problems = [
+        f"run {run.stamp}: unreadable verdict, inputs or commit"
+        for run in runs
+        if not _readable(run)
+    ]
+    newest = _newest(runs)
     if newest is None:
-        return [], ["no finished run is recorded"]
-    inputs, sha = newest.doc.get("inputs"), newest.doc.get("sha")
-    if not isinstance(inputs, dict) or not isinstance(sha, str):
-        return [newest], [f"run {newest.stamp}: unreadable inputs or commit"]
+        return [], [*problems, "no finished run is recorded"]
+    if not _readable(newest):
+        return [newest], problems
+    inputs, sha = newest.doc["inputs"], newest.doc["sha"]
     same = [
         run
         for run in runs
         if run.doc.get("inputs") == inputs and run.doc.get("sha") == sha
     ]
-    return same, []
+    return same, problems
 
 
 def _statuses(doc: Mapping[str, Any]) -> dict[str, str] | None:
@@ -208,7 +241,7 @@ def _stored(homes: Sequence[Home]) -> tuple[dict[str, set[str]], list[str]]:
     problems = []
     for home in homes:
         jobs = home.run.doc.get("jobs", {})
-        if not record._string_map(jobs):
+        if not isinstance(jobs, dict) or _strings(list(jobs.values())) is None:
             problems.append(f"run {home.run.stamp}: unreadable jobs")
             continue
         for job, digest in jobs.items():
@@ -218,10 +251,11 @@ def _stored(homes: Sequence[Home]) -> tuple[dict[str, set[str]], list[str]]:
 
 
 def _digest(doc: Mapping[str, Any], name: str) -> tuple[str | None, bool]:
-    """A recorded file hash, and whether its record is readable; none is readable."""
-    if name not in doc:
+    """A recorded file hash, and whether its record is readable. A run that stopped
+    early writes null, which records none, as an absent key does."""
+    entry = doc.get(name)
+    if entry is None:
         return None, True
-    entry = doc[name]
     digest = entry.get("sha256") if isinstance(entry, dict) else None
     return (digest, True) if isinstance(digest, str) else (None, False)
 
@@ -272,9 +306,10 @@ def _lists(away: Away) -> tuple[frozenset[str], frozenset[str]] | None:
     return None if skips is None or proofs is None else (skips, proofs)
 
 
-def _counting(work: Sequence[Away]) -> tuple[list[Away], list[str]]:
+def _counting(work: Sequence[Away]) -> tuple[list[Counting], list[str]]:
     """The group's results that add a pass, and what is wrong with their lists."""
-    counting, problems = [], []
+    counting: list[Counting] = []
+    problems = []
     seen: dict[str, set[tuple[frozenset[str], frozenset[str]]]] = {}
     for away in work:
         if not (away.in_group and away.standing.counts):
@@ -283,7 +318,7 @@ def _counting(work: Sequence[Away]) -> tuple[list[Away], list[str]]:
         if lists is None:
             problems.append(f"away {away.standing.name}: unreadable lists")
             continue
-        counting.append(away)
+        counting.append(Counting(away.job, away.standing, lists))
         seen.setdefault(away.job, set()).add(lists)
     two = [f"{job}: two different lists" for job, got in seen.items() if len(got) > 1]
     return counting, problems + two
@@ -291,6 +326,15 @@ def _counting(work: Sequence[Away]) -> tuple[list[Away], list[str]]:
 
 def _withholding(work: Sequence[Away]) -> list[Away]:
     return [a for a in work if a.standing.failed and (a.in_group or a.unplaced)]
+
+
+def _said(standing: record.Standing) -> str:
+    """The judgment's status and reason, then why it is voided; a voided standing's
+    `why` holds only the latter."""
+    if not standing.why.startswith("voided: "):
+        return f"away {standing.name}: {standing.why}"
+    status, reason = (standing.judgment.get(key) for key in ("status", "reason"))
+    return f"away {standing.name}: {status}: {reason}; {standing.why}"
 
 
 def _check_of(job: str) -> str:
@@ -305,30 +349,33 @@ def _enough(models: set[str]) -> CheckVerdict:
     return CheckVerdict(status, tuple(sorted(models)))
 
 
-def _check(cid: str, homes: Sequence[Home], counting: Sequence[Away]) -> CheckVerdict:
+def _away_models(job: str, counting: Sequence[Counting]) -> set[str]:
+    return {_text(c.standing.result.get("cpu_model")) for c in counting if c.job == job}
+
+
+def _check(
+    cid: str, homes: Sequence[Home], counting: Sequence[Counting]
+) -> CheckVerdict:
     at_home = {
         home.model
         for home in homes
         if home.adds and (home.statuses or {}).get(cid) == "pass"
     }
-    movable = [a for a in counting if a.job in audit_jobs.MOVABLE_CHECKS]
-    moved = {_text(a.standing.result.get("cpu_model")) for a in movable if a.job == cid}
+    movable = cid in audit_jobs.MOVABLE_CHECKS
+    moved = _away_models(cid, counting) if movable else set[str]()
     return _enough((at_home | moved) - {""})
 
 
 def _module_models(
-    module: str, ran: Sequence[tuple[str, C10]], counting: Sequence[Away]
+    module: str, ran: Sequence[tuple[str, C10]], counting: Sequence[Counting]
 ) -> set[str]:
     """The models that passed a module some run did not."""
     at_home = {model for model, c10 in ran if module not in c10.not_passed}
-    moved = {
-        _text(a.standing.result.get("cpu_model")) for a in counting if a.job == module
-    }
-    return (at_home | moved) - {""}
+    return (at_home | _away_models(module, counting)) - {""}
 
 
 def _modules(
-    homes: Sequence[Home], counting: Sequence[Away]
+    homes: Sequence[Home], counting: Sequence[Counting]
 ) -> tuple[CheckVerdict, list[str]]:
     """C10 by module. A module no run names in `not_passed` was passed by every run
     that adds passes, so those runs' models stand for all such modules."""
@@ -347,13 +394,14 @@ def _modules(
 
 
 def _verdicts(
-    homes: Sequence[Home], counting: Sequence[Away], failed: set[str]
+    homes: Sequence[Home], counting: Sequence[Counting], failed: set[str]
 ) -> tuple[dict[str, CheckVerdict], list[str]]:
     """Every planned check and any other the group records, C6 apart."""
     seen = (cid for home in homes for cid in home.statuses or {})
+    extra = (cid for cid in seen if cid not in UNPLANNED)
     checks: dict[str, CheckVerdict] = {}
     problems: list[str] = []
-    for cid in dict.fromkeys((*PLANNED, *seen)):
+    for cid in dict.fromkeys((*PLANNED, *extra)):
         if cid == INFORMATIONAL:
             continue
         if cid == "C10":
@@ -382,16 +430,18 @@ def _expected(doc: Mapping[str, Any]) -> tuple[dict[str, frozenset[str]], list[s
     return lists, problems
 
 
-def _joined(home: C10, key: str, counting: Sequence[Away]) -> frozenset[str]:
+def _joined(home: C10, key: str, counting: Sequence[Counting]) -> frozenset[str]:
     """What the run printed, with what the away runs of its missing modules printed."""
     if key not in JUDGED_LISTS:
         return home.observed[key]
     index = JUDGED_LISTS.index(key)
-    lists = [_lists(a) for a in counting if a.job in home.not_passed]
-    return home.observed[key].union(*(got[index] for got in lists if got))
+    moved = (c.lists[index] for c in counting if c.job in home.not_passed)
+    return home.observed[key].union(*moved)
 
 
-def _difference(stamp: str, key: str, got: set[str], wanted: set[str]) -> str:
+def _difference(
+    stamp: str, key: str, got: frozenset[str], wanted: frozenset[str]
+) -> str:
     missing, extra = sorted(wanted - got), sorted(got - wanted)
     return (
         f"run {stamp}: {key} differ from audit.json: "
@@ -401,17 +451,16 @@ def _difference(stamp: str, key: str, got: set[str], wanted: set[str]) -> str:
 
 
 def _list_problems(
-    homes: Sequence[Home], counting: Sequence[Away], doc: Mapping[str, Any]
+    homes: Sequence[Home], counting: Sequence[Counting], doc: Mapping[str, Any]
 ) -> list[str]:
     expected, problems = _expected(doc)
-    for home in homes:
+    for home in homes:  # R29 says each home run, one that adds no pass included
         if home.c10 is None:
             continue
         for key, wanted in expected.items():
             got = _joined(home.c10, key, counting)
             if got != wanted:
-                stamp = home.run.stamp
-                problems.append(_difference(stamp, key, set(got), set(wanted)))
+                problems.append(_difference(home.run.stamp, key, got, wanted))
     return problems
 
 
@@ -427,7 +476,7 @@ def _earlier(
         placed = away.in_group or away.unplaced
         same = standing.result.get("sha") == sha
         if same and not placed and standing.judgment.get("status") == "fail":
-            yield f"away {standing.name}: {standing.why}"
+            yield _said(standing)
     inside = {run.stamp for run in group}
     for run in runs:
         if run.stamp in inside or run.doc.get("sha") != sha:
@@ -453,11 +502,15 @@ def judge(
     fails = [(home.run.stamp, *fail) for home in homes for fail in _fails(home)]
     withholding = _withholding(work)
     problems += [f"run {stamp}: {said}" for stamp, _, said in fails]
-    problems += [f"away {a.standing.name}: {a.standing.why}" for a in withholding]
+    problems += [_said(a.standing) for a in withholding]
     failed = {cid for _, cid, _ in fails} | {_check_of(a.job) for a in withholding}
     checks, short = _verdicts(homes, counting, failed)
-    problems += short + _list_problems(homes, counting, expected)
-    main = next((run for run in group if _home(run).adds), group[0] if group else None)
+    lists = _list_problems(homes, counting, expected)
+    unread_c10 = any(home.c10 is None and home.problems for home in homes)
+    if (lists or bad_lists or unread_c10) and checks["C10"].status == "pass":
+        checks["C10"] = checks["C10"]._replace(status=LISTS_DIFFER)
+    problems += short + lists
+    main = next((h.run for h in homes if h.adds), group[0] if group else None)
     return Family(
         group=tuple(run.stamp for run in group),
         main=main.stamp if main else "",

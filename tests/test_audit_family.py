@@ -45,6 +45,7 @@ EXPECTED = {
     "expected_empty_modules": ["OAI.Empty"],
 }
 SPLIT = ("C9", "C15", "C10")
+BEFORE_C5 = ("S0", "C1", "C14", "C2", "C18", "C3", "C4")
 
 
 def c10(
@@ -80,7 +81,7 @@ def run(
         if status is not None
     ]
     for check in checks:
-        if check["id"] == "C10":
+        if check["id"] == "C10" and check["status"] in ("pass", "away"):
             check["c10"] = c10() if record10 is None else record10
     body = {
         "results_version": 3,
@@ -152,6 +153,14 @@ def two() -> list[Any]:
 
 def halves() -> list[Any]:
     return [split("2", "cpu A"), split("1", "cpu B")]
+
+
+def stopped(stamp: str) -> Any:
+    """A real early stop: a `setup` error entry, later checks `error`, both nulls."""
+    later = [cid for cid in audit_external.CHECKS if cid not in BEFORE_C5]
+    statuses = {**dict.fromkeys(later, "error"), "setup": "error"}
+    nulls: dict[str, Any] = {"manifest": None, "dependencies": None, "jobs": {}}
+    return run(stamp, "cpu A", "error", statuses, **nulls)
 
 
 def judge(
@@ -258,8 +267,12 @@ class R30Tests(unittest.TestCase):
         self.assertIn("two values of manifest.txt", said(judge(runs)))
 
     def test_the_shape_of_this_audit_passes(self) -> None:
-        error = run("3", "cpu A", "error", {"C10": "error", "C9": "error"})
-        found = judge([error, *halves()], every_job())
+        hashed: dict[str, Any] = {
+            "manifest": {"sha256": "1"},
+            "dependencies": {"sha256": "2"},
+        }
+        runs = [split("2", "cpu A", **hashed), split("1", "cpu B", **hashed)]
+        found = judge([stopped("3"), *runs], every_job())
         self.assertEqual(found.problems, ())
         self.assertEqual(found.group, ("3", "2", "1"))
         self.assertEqual(found.main, "2")
@@ -356,7 +369,7 @@ class ModuleTests(unittest.TestCase):
         runs = [run("2", "cpu A", inputs=3, sha=[], jobs=7, machine=[])]
         odd = away("C9", "c", job_hash=[], name=4, sha=[])
         found = judge(runs, [odd])
-        self.assertIn("run 2: unreadable inputs or commit", said(found))
+        self.assertIn("run 2: unreadable verdict, inputs or commit", said(found))
         self.assertIn("run 2: unreadable jobs", said(found))
 
 
@@ -474,6 +487,179 @@ class AwayTests(unittest.TestCase):
                 self.assertEqual(found.checks["C10"].models, ("cpu A",))
 
 
+class EarlyStopTests(unittest.TestCase):
+    def test_a_null_hash_record_is_none_recorded(self) -> None:
+        hashed: dict[str, Any] = {
+            "manifest": {"sha256": "1"},
+            "dependencies": {"sha256": "2"},
+        }
+        runs = [run("2", "cpu A", **hashed), run("1", "cpu B", **hashed)]
+        self.assertEqual(judge([stopped("3"), *runs]).problems, ())
+
+    def test_the_ids_of_a_step_outside_the_checks_are_not_asked_for(self) -> None:
+        for cid in ("setup", "prep", "jobs", "run"):
+            with self.subTest(cid=cid):
+                early = run("3", "cpu A", "error", {cid: "error"})
+                found = judge([early, *two()])
+                self.assertEqual(found.problems, ())
+                self.assertNotIn(cid, found.checks)
+
+    def test_a_fail_of_such_a_step_withholds(self) -> None:
+        for cid in ("setup", "prep", "jobs", "run"):
+            with self.subTest(cid=cid):
+                early = run("3", "cpu A", "error", {cid: "fail"})
+                found = judge([early, *two()])
+                self.assertEqual(found.problems, (f"run 3: {cid} failed",))
+
+
+class UnreadableRunTests(unittest.TestCase):
+    def test_a_run_is_named_wherever_it_stands(self) -> None:
+        for bad in ({"verdict": 3}, {"sha": None}, {"inputs": []}):
+            for place in (0, 2):
+                with self.subTest(bad=bad, place=place):
+                    odd = run("0", "cpu A")
+                    odd.doc.update(bad)
+                    runs = two()
+                    runs.insert(place, odd)
+                    found = judge(runs)
+                    self.assertIn(
+                        "run 0: unreadable verdict, inputs or commit", said(found)
+                    )
+
+    def test_a_newest_fail_or_error_names_the_inputs(self) -> None:
+        for verdict in ("fail", "error"):
+            with self.subTest(verdict=verdict):
+                newest = run("3", "cpu A", verdict, inputs={})
+                self.assertEqual(judge([newest, *two()]).group, ("3",))
+
+
+class ListStatusTests(unittest.TestCase):
+    def status(
+        self,
+        moved: Sequence[Any] = (),
+        expected: Mapping[str, Any] = EXPECTED,
+        runs: Sequence[Any] = (),
+    ) -> str:
+        found = judge(runs or halves(), [*every_job(), *moved], expected)
+        return found.checks["C10"].status
+
+    def test_differing_or_unreadable_lists_are_not_a_pass(self) -> None:
+        odd = away(MODULE, "cpu E", lists=([], [f"{MODULE}: Away.p"]))
+        unread = away(MODULE, "cpu E")
+        unread = unread._replace(judgment={**unread.judgment, "dupproofs": 3})
+        broken = [run("0", "cpu A", record10=[]), *halves()]
+        for name, got in (
+            ("differ", self.status(expected={})),
+            ("expected", self.status(expected={"expected_dupskips": 1})),
+            ("two", self.status([odd])),
+            ("judgment", self.status([unread])),
+            ("record", self.status(runs=broken)),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(got, family.LISTS_DIFFER)
+
+    def test_a_fail_wins(self) -> None:
+        bad = away(MODULE, "cpu E", "fail")
+        self.assertEqual(self.status([bad], expected={}), "fail")
+
+    def test_too_few_models_wins(self) -> None:
+        found = judge(halves(), [], {})
+        self.assertEqual(found.checks["C10"].status, family.NOT_PASSED)
+
+    def test_every_run_s_lists_are_compared(self) -> None:
+        short = c10(skips=["Home.a"])
+        for verdict, reviewed in (("pass", True), ("error", True), ("pass", False)):
+            with self.subTest(verdict=verdict, reviewed=reviewed):
+                odd = run("0", "cpu A", verdict, record10=short, reviewed=reviewed)
+                found = judge([*two(), odd])
+                self.assertIn("run 0: dupskips differ", said(found))
+
+    def test_a_module_passed_at_home_joins_no_away_list(self) -> None:
+        full = run("2", "cpu A", record10=c10(skips=["Home.a"]))
+        left = split("1", "cpu B")
+        found = judge([full, left], every_job())
+        self.assertIn("run 2: dupskips differ", said(found))
+        self.assertNotIn("run 1:", said(found))
+
+
+class MoreRuleTests(unittest.TestCase):
+    def test_a_run_that_adds_no_pass_passes_no_module(self) -> None:
+        found = judge([run("2", "cpu A"), run("1", "cpu B", reviewed=False)])
+        self.assertEqual(found.checks["C10"].status, family.NOT_PASSED)
+        self.assertEqual(found.checks["C10"].models, ("cpu A",))
+
+    def test_a_home_run_with_no_model_passes_no_module(self) -> None:
+        left = c10([MODULE], ["Home.a"], [])
+        runs = [
+            run("3", "cpu A", record10=left),
+            run("2", "cpu B", record10=left),
+            run("1", None),
+        ]
+        found = judge(runs, [away(MODULE, "cpu C")])
+        self.assertEqual(found.checks["C10"].status, family.NOT_PASSED)
+        self.assertNotIn("", found.checks["C10"].models)
+
+    def test_short_modules_past_the_third_are_counted(self) -> None:
+        left = c10([f"M.{n}" for n in range(5)])
+        runs = [run("2", "A", record10=left), run("1", "B", record10=left)]
+        self.assertIn("C10: and 2 more modules", said(judge(runs)))
+
+    def test_a_fail_with_no_job_hash_of_this_commit_withholds(self) -> None:
+        bad = away("C9", "cpu E", "fail", matched=False, job_hash=None)
+        found = judge(halves(), [*every_job(), bad])
+        self.assertIn(f"away {bad.name}", said(found))
+        self.assertEqual(found.checks["C9"].status, "fail")
+
+    def test_a_fail_of_another_commit_is_not_listed(self) -> None:
+        other = away("C9", "c", "fail", job_hash="0" * 64, sha="f" * 40)
+        found = judge(halves(), [*every_job(), other])
+        self.assertEqual((found.problems, found.earlier), ((), ()))
+
+    def test_a_c6_fail_neither_withholds_nor_is_listed(self) -> None:
+        inside = run("3", "cpu A", statuses={"C6": "fail"})
+        outside = run("0", "cpu A", statuses={"C6": "fail"}, inputs={})
+        found = judge([inside, *two(), outside])
+        self.assertEqual((found.problems, found.earlier), ((), ()))
+
+    def test_a_voided_fail_shows_its_status_and_reason(self) -> None:
+        name = "20260101T000000Z-C9"
+        void = {"family": "x", "result": name, "reason": "bad box"}
+        said_of = f"away {name}: fail: why fail; voided: bad box"
+        inside = away("C9", "c", "fail", voids=[void])
+        self.assertIn(said_of, judge(halves(), [inside]).problems)
+        outside = away("C9", "c", "fail", voids=[void], job_hash="0" * 64)
+        self.assertEqual(judge(halves(), [outside]).earlier, (said_of,))
+
+
+# Beal's expected_dupskips as its recorded runs attest them, each under OAI.NumberTheory
+BEAL_SKIPS = """
+Beal.Calibration.Act.idle.eq_1
+Beal.Calibration.SweepData.band.eq_1
+Beal.Calibration.SweepData.labels.congr_simp
+Beal.Cone.Body.cost.congr_simp
+Beal.Cone.Env.pi.congr_simp
+Beal.Cyclic.Shape.e.eq_1
+Beal.Cyclic.Shape.e.eq_2
+Beal.Eisenstein.sqrtm3.eq_1
+Beal.Leaf.width.congr_simp
+Beal.ModO.rep.congr_simp
+Beal.Mordell.Cubic.A.eq_1
+Beal.Mordell.Cubic.F.eq_1
+Beal.Mordell.det.eq_1
+Beal.Packet.env.congr_simp
+Beal.Packet.row.eq_1
+Beal.Segre.taps.eq_1
+ExtendedRiemannHypothesis.FlexPrice.mk.congr_simp
+ExtendedRiemannHypothesis.FlexPrice.real.congr_simp
+Transcendence.Arith.Place.weight.congr_simp
+Transcendence.Tensor.Layout.view.congr_simp
+Transcendence.Tensor.WireGeometry.Between.eq_1
+Transcendence.Tensor.Wires.cost.eq_1
+Transcendence.Tensor.Wires.layout.eq_1
+Transcendence.Tensor.tmul.eq_1
+"""
+
+
 class RealRecordTests(unittest.TestCase):
     """The recorded version 2 runs: two processors each, no jobs, no dependencies."""
 
@@ -490,12 +676,15 @@ class RealRecordTests(unittest.TestCase):
         exports = {path: digest for digest, path in (x.split("  ") for x in lines)}
         return family.HomeRun(stamp, doc, exports, True)
 
+    def expected(self, name: str) -> dict[str, Any]:
+        skips = BEAL_SKIPS.split() if name == "beal-385" else []
+        return {"expected_dupskips": [f"OAI.NumberTheory.{s}" for s in skips]}
+
     def test_each_family_passes_on_two_processors(self) -> None:
         for name, stamps in self.PAIRS.items():
             with self.subTest(family=name):
-                text = (REPO / "audits" / name / "audit.json").read_text("utf-8")
                 runs = [self.load(name, stamp) for stamp in stamps]
-                found = family.judge(runs, [], json.loads(text))
+                found = family.judge(runs, [], self.expected(name))
                 self.assertTrue(family.applies(runs))
                 self.assertEqual(found.problems, ())
                 self.assertEqual(len(found.checks["C10"].models), 2)

@@ -37,9 +37,12 @@ class PruneTests(unittest.TestCase):
     def results(self, stamp: str, text: str) -> None:
         (self.runs / stamp / "results.json").write_text(text, encoding="utf-8")
 
-    def prune(self) -> str:
-        env = {**os.environ, "HOME": str(self.tmp), "AUDIT_CACHE": str(self.cache)}
-        proc = subprocess.run(
+    def start(self, cache: str | None) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "HOME": str(self.tmp)}
+        env.pop("AUDIT_CACHE", None)
+        if cache is not None:
+            env["AUDIT_CACHE"] = cache
+        return subprocess.run(
             [sys.executable, str(self.repo / "scripts" / SCRIPT.name)],
             env=env,
             capture_output=True,
@@ -47,6 +50,9 @@ class PruneTests(unittest.TestCase):
             timeout=60,
             check=False,
         )
+
+    def prune(self) -> str:
+        proc = self.start(str(self.cache))
         self.assertEqual((proc.returncode, proc.stderr), (0, ""))
         return proc.stdout
 
@@ -63,7 +69,7 @@ class PruneTests(unittest.TestCase):
         )
 
     def test_an_unrecorded_away_or_failed_run_stays_and_is_named(self) -> None:
-        for verdict in ("away", "fail"):
+        for verdict in ("away", "fail", "running"):
             with self.subTest(verdict=verdict):
                 shutil.rmtree(self.cache, ignore_errors=True)
                 self.make_runs()
@@ -135,6 +141,29 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(len(list((outside / "linked-family").iterdir())), 5)
         self.assertTrue((self.runs / OLD[0]).is_symlink())
         self.assertFalse((self.runs / OLD[1]).exists())
+
+    def test_a_recorded_running_run_is_deleted(self) -> None:
+        self.make_runs("running")
+        (self.repo / "docs" / "audits" / "fam" / "runs" / OLD[0]).mkdir(parents=True)
+        self.prune()
+        self.assertEqual(self.left(), [OLD[1], *STAMPS[2:]])
+
+    def test_an_empty_audit_cache_is_refused_and_nothing_is_deleted(self) -> None:
+        default = self.tmp / ".cache" / "math-proofs" / "audit" / "runs" / "fam"
+        for stamp in STAMPS:
+            (default / stamp).mkdir(parents=True)
+        proc = self.start("")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("AUDIT_CACHE", proc.stderr)
+        self.assertEqual(len(list(default.iterdir())), 5)
+
+    def test_an_unset_audit_cache_is_the_default(self) -> None:
+        default = self.tmp / ".cache" / "math-proofs" / "audit" / "runs" / "fam"
+        for stamp in STAMPS:
+            (default / stamp).mkdir(parents=True)
+        proc = self.start(None)
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+        self.assertEqual(sorted(p.name for p in default.iterdir()), STAMPS[2:])
 
     def test_no_runs_directory_is_said_and_nothing_is_done(self) -> None:
         out = self.prune()

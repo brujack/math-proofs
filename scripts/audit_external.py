@@ -6468,6 +6468,8 @@ JOBS_DIR = "jobs"
 JOBS_TOOL_DIR = "jobstool"  # the step's own ExportCheck, as C10 and C19 have theirs
 LEAN_LIB = "lib/lean"
 PACKAGE_LIB = ".lake/build/lib/lean"
+# A checker also opens a module's `.ir` and `.ir.sig` when they exist and falls back to
+# the `.olean` data without them, with the same output; R23 lists `.olean*` alone.
 OLEAN_PARTS = (".olean", ".olean.server", ".olean.private")
 # no job names an elan directory: away there is none
 AWAY_PATH = ":".join(p for p in SANDBOX_PATH.split(":") if "/.elan/" not in p)
@@ -6774,10 +6776,10 @@ def _solution_hashes(ctx: Ctx) -> dict[str, str]:
 
 def _write_jobs(ctx: Ctx, names: list[str], dependencies: dict[str, str]) -> None:
     evidence = Evidence()
-    _fresh_export_check(ctx, evidence, JOBS_TOOL_DIR)
-    parts = JobParts({**dependencies, **_solution_hashes(ctx)}, {}, evidence)
-    (ctx.run_dir / JOBS_DIR).mkdir(exist_ok=True)
     try:
+        _fresh_export_check(ctx, evidence, JOBS_TOOL_DIR)
+        parts = JobParts({**dependencies, **_solution_hashes(ctx)}, {}, evidence)
+        (ctx.run_dir / JOBS_DIR).mkdir(exist_ok=True)
         for name in names:
             job = _job(ctx, name, parts)
             path = ctx.run_dir / JOBS_DIR / audit_jobs.file_name(name)
@@ -6785,6 +6787,8 @@ def _write_jobs(ctx: Ctx, names: list[str], dependencies: dict[str, str]) -> Non
             ctx.job_hashes[name] = audit_jobs.job_hash(job)
     except audit_jobs.JobError as exc:
         raise ToolError(f"job: {exc}") from exc
+    finally:
+        evidence.write(ctx, "jobs")
 
 
 def _checker_hashes(ctx: Ctx, used: set[str]) -> dict[str, str | None]:
@@ -7652,6 +7656,52 @@ def _verified_jobs(run_dir: Path, doc: dict[str, Any]) -> list[tuple[str, bytes]
     return [(f, _verified_job(folder / f, *wanted[f], pairs)) for f in found]
 
 
+def _planned_names(away: Any) -> list[str]:
+    """`planned` of a well-formed `away` object of `results.json`."""
+    if isinstance(away, dict):
+        requested, planned = away.get("requested"), away.get("planned")
+        if (
+            isinstance(requested, list)
+            and isinstance(planned, list)
+            and all(isinstance(n, str) for n in (*requested, *planned))
+        ):
+            return planned
+    raise RecordRefused("away: not an object of `requested` and `planned` names")
+
+
+def _require_away_jobs(doc: dict[str, Any]) -> None:
+    """An `away` run holds a job for everything it planned away, else that work could
+    never be done and recorded."""
+    if doc.get("verdict") != "away":
+        return
+    lacking = sorted(set(_planned_names(doc.get("away"))) - set(doc.get("jobs", {})))
+    if lacking:
+        raise RecordRefused(f"away: {lacking[0]} is planned away and has no job")
+
+
+def _require_manifest(run_dir: Path, doc: dict[str, Any]) -> None:
+    """The record publishes `manifest.txt`'s hash: it must be the one a passed C5 found."""
+    passed = [
+        c for c in doc["checks"] if c.get("id") == "C5" and c.get("status") == "pass"
+    ]
+    if not passed:
+        return
+    summary = _manifest_summary(run_dir)
+    found = f"manifest_sha256 {summary['sha256']}" if summary else None
+    if any(c.get("detail") != found for c in passed):
+        raise RecordRefused(f"{MANIFEST} is missing or is not the one C5 wrote")
+
+
+def _require_dependencies(run_dir: Path, doc: dict[str, Any]) -> None:
+    value = doc.get("dependencies")
+    if value is None:
+        return
+    data = _read_optional(run_dir / DEPENDENCIES)
+    digest = value.get("sha256") if isinstance(value, dict) else None
+    if data is None or digest != hashlib.sha256(data).hexdigest():
+        raise RecordRefused(f"{DEPENDENCIES} is missing or does not hash to its value")
+
+
 def _record_jobs(tmp: Path, jobs: list[tuple[str, bytes]]) -> None:
     if not jobs:
         return
@@ -7781,6 +7831,9 @@ def record(run_dir: Path, repo: Path, cache_root: Path) -> int:
         config = _origin_json(repo, f"audits/{family}/audit.json")
         sources = _verified_sources(run_dir, doc, repo)
         jobs = _verified_jobs(run_dir, doc)
+        _require_away_jobs(doc)
+        _require_manifest(run_dir, doc)
+        _require_dependencies(run_dir, doc)
         attested = Attested(sources, _listed_names(config), jobs)
         target = _record_target(family, run_dir, repo)
         _record_copy(run_dir, doc, target, attested, cache_root)

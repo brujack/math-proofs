@@ -10882,6 +10882,10 @@ def tree_files(root: Path) -> dict[str, bytes]:
     }
 
 
+RECORD_MANIFEST = "aa  lib/lean/Secret.Audited.olean\nbb  lib/lean/Other.olean\n"
+RECORD_MANIFEST_SHA = hashlib.sha256(RECORD_MANIFEST.encode()).hexdigest()
+
+
 class RecordCase(unittest.TestCase):
     """A repo with a bare origin, a fake run directory and `record` over them."""
 
@@ -10937,6 +10941,8 @@ class RecordCase(unittest.TestCase):
                     "reason": "",
                 }
             )
+            if cid == "C5":
+                checks[-1]["detail"] = f"manifest_sha256 {RECORD_MANIFEST_SHA}"
         for check in checks:
             if check["id"] == "C10":
                 check["detail"] = f"dupskip_sha256 {DUPSKIP_SHA}"
@@ -10984,9 +10990,7 @@ class RecordCase(unittest.TestCase):
         (self.run_dir / "results.json").write_text(
             json.dumps(self.doc, indent=1), encoding="utf-8"
         )
-        (self.run_dir / "manifest.txt").write_text(
-            "aa  lib/lean/Secret.Audited.olean\nbb  lib/lean/Other.olean\n"
-        )
+        (self.run_dir / "manifest.txt").write_text(RECORD_MANIFEST)
         (self.run_dir / "exports.sha256").write_text(
             f"{'a' * 64}  exports/challenge/Beal.ndjson\n"
         )
@@ -11757,6 +11761,9 @@ class RecordContentTests(RecordCase):
             self.assertNotIn(b"Secret.Audited", text)
 
     def test_a_run_without_a_manifest_records_none(self) -> None:
+        # C5 did not pass, so it wrote none
+        next(c for c in self.doc["checks"] if c["id"] == "C5")["status"] = "fail"
+        self.doc["verdict"] = "fail"
         self.stage()
         (self.run_dir / "manifest.txt").unlink()
         shutil.rmtree(self.run_dir / "exports")
@@ -16592,6 +16599,10 @@ class FakeAwayRun:
             "/w/sol/.lake/build/lib/lean/Beal/A.olean",
         ]
         self.outside = ""  # a library the loader traces to, outside the tree
+        self.arrowless = ""  # a traced library of the tree on a line without `=>`
+        # what a test changes of a fake step's answer, by `loader` or `closure`
+        self.answers: dict[str, dict[str, Any]] = {}
+        self.build_limits: list[float] = []  # what building ExportCheck would get
         self.source_reason: str | None = None
         self.attests = 0
         self.steps: list[list[str]] = []
@@ -16632,6 +16643,8 @@ class FakeAwayRun:
         if prefix.startswith("/src-tc/"):
             libs.append(AWAY_SRC_LIB)
         lines = [f"\t{p.rsplit('/')[-1]} => {prefix}/{p} (0x3)\n" for p in libs]
+        if self.arrowless:
+            lines.append(f"\t{prefix}/{self.arrowless} (0x5)\n")
         if self.outside:
             lines.append(f"\tlibx.so => {self.outside} (0x4)\n")
         return "".join(lines) + GLIBC_TRACE
@@ -16640,19 +16653,26 @@ class FakeAwayRun:
         self, cmd: list[str], cwd: str, sandbox: Any, step: Any, evidence: Any
     ) -> Any:
         self.steps.append(cmd)
-        if cmd[0] == audit_external.LOADER:
+        kind = "loader" if cmd[0] == audit_external.LOADER else "closure"
+        if kind == "loader":
             out = self._trace(cmd[2])
         else:
             sysroot = dict(step.env)["LEAN_SYSROOT"]
             paths = [p.format(sysroot=sysroot) for p in self.closure]
             header = f"export-check: closure {cmd[2]}: {len(paths)} modules"
             out = "".join(f"{line}\n" for line in [header, *paths])
-        return audit_external.Proc(0, out, "", None, False, None)
+        proc = audit_external.Proc(0, out, "", None, False, None)
+        proc = dataclasses.replace(proc, **self.answers.get(kind, {}))
+        evidence.add(step.label, proc)
+        return proc
+
+    def _build(self, ctx: Any, evidence: Any, prefix: str) -> None:
+        self.build_limits.append(audit_external._limit(ctx, 600.0))
 
     def run(self, *plan: str) -> None:
         with (
             mock.patch.object(audit_external, "_run_step", self._step),
-            mock.patch.object(audit_external, "_fresh_export_check"),
+            mock.patch.object(audit_external, "_fresh_export_check", self._build),
             mock.patch.object(audit_external, "attest_sources", self._attest),
         ):
             audit_external._away_inputs(self.ctx, plan)
@@ -16900,6 +16920,97 @@ class AwayInputsTests(unittest.TestCase):
         self.assertIn("packages/dep/Same.olean", run.text("dependencies.txt"))
 
 
+class AwayStepRefusalTests(unittest.TestCase):
+    """What the step refuses of its own sandboxed answers and trees, and its log."""
+
+    PLAN = AwayInputsTests.PLAN
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.run_ = FakeAwayRun(self.tmp / "one", {"C9": 9, "C15": 9}, ("Beal.A",))
+
+    def refused(self, reason: str) -> None:
+        with self.assertRaisesRegex(audit_external.ToolError, reason):
+            self.run_.run(*self.PLAN)
+        self.assertNotIn("C15", self.run_.ctx.job_hashes)
+
+    def test_the_step_has_its_own_time_not_what_c5_left(self) -> None:
+        self.run_.ctx.deadline = 0.0
+        self.run_.run(*self.PLAN)
+        self.assertEqual(self.run_.build_limits, [600.0])
+
+    def test_a_closure_with_another_header_or_count_is_refused(self) -> None:
+        line = "/w/sol/.lake/build/lib/lean/Beal/A.olean\n"
+        for header in ("Other: 1 modules", "Beal.A: 2 modules"):
+            with self.subTest(header=header):
+                out = f"export-check: closure {header}\n{line}"
+                self.run_.answers = {"closure": {"out": out}}
+                self.refused("no list")
+
+    def test_a_closure_that_failed_or_was_cut_is_refused(self) -> None:
+        for answer in ({"rc": 2}, {"truncated_bytes": 1}):
+            with self.subTest(answer=answer):
+                self.run_.answers = {"closure": answer}
+                self.refused("no list")
+
+    def test_a_loader_trace_that_failed_or_was_cut_is_refused(self) -> None:
+        for answer in ({"rc": 1}, {"truncated_bytes": 1}):
+            with self.subTest(answer=answer):
+                self.run_.answers = {"loader": answer}
+                self.refused("ldd .* failed")
+
+    def test_a_closure_path_that_is_not_an_olean_is_under_no_known_root(self) -> None:
+        self.run_.closure.append("/w/sol/.lake/build/lib/lean/Beal/A.ir")
+        self.refused("no known root")
+
+    def test_a_library_that_links_out_of_its_tree_is_refused(self) -> None:
+        # outside lib/lean, so no walk of the compiled modules meets it
+        library = self.run_.source / AWAY_SRC_LIB
+        stray = self.tmp / "stray.so"
+        stray.write_text("stray", encoding="utf-8")
+        library.unlink()
+        library.symlink_to(stray)
+        self.refused("leaves its tree")
+
+    def test_a_trace_line_without_an_arrow_is_a_file_of_the_job(self) -> None:
+        rel = "lib/bundled/libplain.so"
+        (self.run_.release / rel).parent.mkdir(parents=True)
+        (self.run_.release / rel).write_text("plain", encoding="utf-8")
+        (self.run_.source / rel).write_text("plain", encoding="utf-8")
+        self.run_.arrowless = rel
+        self.run_.run(*self.PLAN)
+        self.assertIn(f"/audit/toolchain/{rel}", dict(self.run_.job("C9").files))
+
+    def test_a_directory_that_cannot_be_read_is_not_skipped(self) -> None:
+        hidden = self.run_.package / "Hidden"
+        hidden.mkdir()
+        real = os.scandir
+
+        def scandir(path: Any = ".") -> Any:
+            if Path(path) == hidden:
+                raise PermissionError(13, "denied", str(path))
+            return real(path)
+
+        with (
+            mock.patch.object(os, "scandir", scandir),
+            self.assertRaises(PermissionError),
+        ):
+            self.run_.run(*self.PLAN)
+
+    def test_the_steps_are_logged(self) -> None:
+        self.run_.run(*self.PLAN)
+        log = self.run_.text("logs/jobs.log")
+        self.assertIn("== closure0: exit 0 ==", log)
+        self.assertIn("libleanshared.so", log)
+
+    def test_a_failed_step_is_logged(self) -> None:
+        self.run_.answers = {"closure": {"rc": 2, "err": "no such module"}}
+        self.refused("no list")
+        self.assertIn("no such module", self.run_.text("logs/jobs.log"))
+
+
 class FirstPartyInputTests(unittest.TestCase):
     """Every script of ours that the audit imports is an attested input."""
 
@@ -16973,6 +17084,15 @@ class AwayStepRunTests(RunnerCase):
         self.assertEqual(self.entry("jobs")[0]["status"], "error")
         self.assertIn("C9", self.checks_called())
 
+    def test_a_setup_error_of_the_step_is_an_error_not_a_fail(self) -> None:
+        def broken(ctx: Any, plan: Sequence[str]) -> None:
+            raise audit_external.SetupError("malformed manifest line")
+
+        self.use(broken)
+        rc, _ = self.main()
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.entry("jobs")[0]["status"], "error")
+
     def test_no_source_tree_and_a_failing_c9_is_fail(self) -> None:
         self.use(REAL_AWAY_INPUTS)
         self.attest.return_value = "no source tree"
@@ -16981,6 +17101,56 @@ class AwayStepRunTests(RunnerCase):
         self.assertEqual(rc, 1)
         self.assertEqual(self.results()["verdict"], "fail")
         self.assertIn("no source tree", self.entry("jobs")[0]["reason"])
+
+
+class RecordHashListTests(RecordCase):
+    """The record publishes only hash lists that are the run's own."""
+
+    def c5(self) -> dict[str, Any]:
+        return next(c for c in self.doc["checks"] if c["id"] == "C5")
+
+    def test_a_manifest_that_is_not_c5s_is_refused(self) -> None:
+        for detail in (f"manifest_sha256 {'0' * 64}", "", "built"):
+            with self.subTest(detail=detail):
+                self.c5()["detail"] = detail
+                self.assert_refused("manifest.txt")
+
+    def test_a_missing_manifest_of_a_passed_c5_is_refused(self) -> None:
+        self.stage()
+        with mock.patch.object(self, "stage", return_value=self.run_dir):
+            (self.run_dir / "manifest.txt").unlink()
+            self.assert_refused("manifest.txt")
+
+    def test_a_failed_c5_has_no_manifest_to_compare(self) -> None:
+        self.c5().update(status="fail", detail="build failed")
+        self.doc["verdict"] = "fail"
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def dependencies(self, text: str | None, value: Any) -> None:
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            (self.run_dir / "dependencies.txt").write_text(text, encoding="utf-8")
+        self.doc["dependencies"] = value
+
+    def test_dependencies_that_hash_to_the_value_record(self) -> None:
+        digest = hashlib.sha256(b"x  y\n").hexdigest()
+        self.dependencies("x  y\n", {"sha256": digest, "lines": 1})
+        rc, err = self.record()
+        self.assertEqual(rc, 0, err)
+
+    def test_changed_or_missing_dependencies_are_refused(self) -> None:
+        digest = hashlib.sha256(b"x  y\n").hexdigest()
+        for text, value in (
+            (None, {"sha256": digest, "lines": 1}),
+            ("x  z\n", {"sha256": digest, "lines": 1}),
+            ("x  y\n", {"lines": 1}),
+            ("x  y\n", digest),
+        ):
+            with self.subTest(text=text, value=value):
+                (self.run_dir / "dependencies.txt").unlink(missing_ok=True)
+                self.dependencies(text, value)
+                self.assert_refused("dependencies.txt")
 
 
 class AwayRecordTests(RecordCase):
@@ -17000,6 +17170,7 @@ class AwayRecordTests(RecordCase):
         self.folder.mkdir(parents=True)
         self.add_job("C9")
         self.add_job("A.B")
+        self.doc["away"] = {"requested": ["C9"], "planned": ["A.B", "C9"]}
 
     def add_job(self, name: str, arg: str = "-v") -> Any:
         job = audit_jobs.Job(
@@ -17025,6 +17196,25 @@ class AwayRecordTests(RecordCase):
             )
         self.assertEqual(self.recorded_doc()["jobs"], self.doc["jobs"])
         self.assertEqual(self.recorded_doc()["verdict"], "away")
+
+    def test_planned_work_without_a_job_is_refused(self) -> None:
+        self.doc["away"]["planned"].append("C15")
+        self.assert_refused("C15")
+
+    def test_a_missing_or_malformed_away_object_is_refused(self) -> None:
+        for bad in (
+            None,
+            [],
+            {},
+            {"requested": []},
+            {"requested": [], "planned": "C9"},
+            {"requested": [], "planned": [1]},
+        ):
+            with self.subTest(bad=bad):
+                self.doc["away"] = bad
+                self.assert_refused("away")
+        del self.doc["away"]
+        self.assert_refused("away")
 
     def test_a_job_that_does_not_hash_to_its_value_is_refused(self) -> None:
         self.doc["jobs"]["C9"] = "0" * 64

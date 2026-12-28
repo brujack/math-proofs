@@ -78,6 +78,8 @@ make audit-release-digest TOOLCHAIN=<toolchain>  # count and digest of an instal
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs
 ```
 
+Before renting a server for an audit job, read the [rented audit server runbook](docs/runbooks/rented-audit-server.md).
+
 `make build` with no declared library prints `make build: 0 libraries; nothing to build`. Once a library exists it needs `lake` and fails closed without it.
 
 ## Development Setup

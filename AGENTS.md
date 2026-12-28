@@ -32,6 +32,8 @@ audits/                reviewed inputs of external proof audits: <family>/audit.
 scripts/audit_external.py  the external-proof audit tool (make audit; C15 to C17 re-check with the source-built kernels from `make audit-toolchain`, and report `error` without the audit's source trees: the audited toolchain's and v4.36.0's, one tree when they coincide; C18 checks pristine's Mathlib build files against the `make audit-mathlib` manifest; C19 ties the exports to the `.olean` files with scripts/ExportCheck.lean); scripts/render_audit_site.py renders and publishes the audit site (make audit-site)
 scripts/audit_jobs.py     job lists and their hash; attested, so a change voids unrecorded runs
 scripts/audit_pack.py, audit_away.py, audit_away_record.py  pack, run, and record or judge a run's `away` work; with audit_prune.py, not attested
+scripts/audit_family.py, audit_family_load.py, audit_family_html.py  judge a family from its recorded runs and show it on the site
+docs/runbooks/rented-audit-server.md  order and rules for a paid rented server: read before any start
 scripts/audit_mathlib.py  the Mathlib-from-source builder (make audit-mathlib; standard library plus audit_toolchain only); publishes MANIFEST.json and BUILD.json under ~/.cache/math-proofs/audit-tools/mathlib-src/<rev>/
 scripts/audit_sources.py  C14's pure statement-source rules (block cut, comparison, source validation), stdlib only
 scripts/audit_toolchain.py  the source-toolchain builder's pins, manifest and tree check (stdlib, no first-party import); scripts/audit_toolchain_cli.py runs the build (make audit-toolchain), the only caller of docker; scripts/audit_toolchain_inner.py runs inside the container; audits/toolchain/Dockerfile is the pinned image

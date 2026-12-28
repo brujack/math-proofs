@@ -9927,7 +9927,7 @@ class UsageTests(RunnerCase):
 
 
 class ResultsFileTests(RunnerCase):
-    def test_results_json_carries_version_2_first(self) -> None:
+    def test_results_json_carries_its_version_first(self) -> None:
         self.main()
         self.assertEqual(next(iter(self.results().items())), ("results_version", 3))
 
@@ -11092,7 +11092,7 @@ def c10_record(**extra: Any) -> dict[str, Any]:
 
 
 class C10PublicRecordTests(RecordCase):
-    """R15: what `record` requires and keeps of a version 2 run's `c10`."""
+    """R15: what `record` requires and keeps of a version 3 run's `c10`."""
 
     def setUp(self) -> None:
         super().setUp()

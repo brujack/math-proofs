@@ -1,0 +1,227 @@
+# Runbook: auditing with a rented server
+
+Some audit jobs need more memory than the two home machines (`claude` and the workstation) have.
+Those jobs run on a rented server, which costs money while it is on.
+This page is the order of work and the rules.
+
+It was written for the OpenAI weak BSD audit (`openai-bsd`).
+The rules come from the [design spec](../superpowers/specs/2026-12-26-openai-bsd-audit-design.md)
+(sections 4 and 5) and from [ADR-0008](../adr/0008-proof-claims-are-measured-not-asserted.md).
+
+Words used here:
+
+- **Home run:** a `make audit` run on `claude` or the workstation.
+- **Away job:** a job that a home run did not run and left for another machine: C9, C15 or one C10 module.
+- **Package:** the directory of files that the away jobs read. It is all the other machine gets.
+- **Record:** the copy of a result under `docs/audits/<family>/`. A record counts once it is merged.
+- **Job hash:** the hash of one job's list: its files, their hashes and how the checker is started.
+- **Paid job:** a job that ran on a rented server.
+
+The rented server is started by a command in the operator's lab repo. This repo holds no code for it
+and no credentials. The lab allows one server at a time.
+
+## Order of the paid work
+
+1. Finish the tool.
+2. Rehearse it on Fibonacci, at home and then on a small rented server.
+3. Do the home runs, record them and merge the records.
+4. Rent each planned server once.
+
+The rehearsal, and the one restart of a lost spot server, come on top of "once".
+
+## Before you rent
+
+### Prepare a machine
+
+Install what [`audits/host.json`](../../audits/host.json) lists: the operating system, the packages,
+the settings, and enough memory and disk. `make audit-away` needs bubblewrap, a systemd user session,
+python3, make and git. It needs no elan and no `lake`. It also needs a checkout of this repo with no
+uncommitted changes.
+
+`make audit-away` also refuses a machine whose `vm.max_map_count` is below twice the number of files
+in its largest job. The refusal names the number needed. `audits/host.json` does not state this
+setting, so check it with `sysctl vm.max_map_count`.
+
+A home run needs the audit toolchain and Mathlib builds first:
+
+```bash
+make audit-toolchain TOOLCHAIN=<toolchain>   # v4.33.0 before v4.36.0
+make audit-mathlib FAMILY=<family>
+```
+
+### Rehearse on Fibonacci (free, then small)
+
+1. Make a Fibonacci run that leaves C9, C15 and one module away:
+   `make audit FAMILY=fib AWAY=C9,C15,<module>`
+2. Pack it: `make audit-pack RUN=<run directory> OUT=<new directory>`
+3. On the workstation, with the elan toolchains and the audit cache hidden, run the three jobs with
+   small limits. All three must be `pass`:
+
+   ```bash
+   make audit-away PACKAGE=<directory> HOST_NOTE=own ONLY=C9,C15 LIMITS=C9=16,C15=16 TOGETHER=1
+   make audit-away PACKAGE=<directory> HOST_NOTE=own ONLY=<module> LIMITS=<module>=16
+   ```
+
+4. Record and render those results in a scratch clone, never in this repo's records.
+5. Run the same package again with one fault at a time, as a lost server would cause it.
+6. Run the same package the same way on a small rented server with the image of the real audit.
+   All three jobs must be `pass`. Read that server's `systemd-oomd` state and settings.
+
+The spec's items V4 and V5 give the full lists.
+
+### Home runs
+
+On each home machine, from the same commit of this repo:
+
+```bash
+# claude
+make audit FAMILY=openai-bsd AWAY=OAI.NumberTheory.BSD.RADCOM.ST.Frob
+# workstation
+make audit FAMILY=openai-bsd AWAY=C9,C15,OAI.NumberTheory.BSD.RADCOM.ST.Frob
+```
+
+- Do not start one family on both home machines in the same second. A run is named by its start
+  time to the second, and a record is never overwritten, so the second one could not be recorded.
+- Results are under `~/.cache/math-proofs/audit/runs/<family>/<stamp>/`.
+- A run that passes everything it ran, with work left away, ends with the verdict `away`.
+
+Then record each run on the machine that made it:
+
+```bash
+make audit-record RUN=<run directory>
+```
+
+Commit the new files under `docs/audits/openai-bsd/` and merge them. **Do this before renting.**
+Away results are matched against the home records at `origin/master`.
+
+**Record a `fail` of a full audit (one without `CHECKS=`) before any later run of the same inputs.**
+
+The family is judged from all recorded runs (`scripts/audit_family.py`), not from the newest one
+alone. The runs compared are those with the inputs and audited commit of the newest finished run.
+A recorded failure is not removed by a later pass.
+
+### Pack
+
+On the workstation, whose run left all three jobs away:
+
+```bash
+make audit-pack RUN=<workstation run directory> OUT=<new directory>
+```
+
+One package serves both servers.
+
+### Get the operator's yes
+
+Before **each** start, write down:
+
+- the reason for the start;
+- the server type;
+- the maximum hours;
+- the maximum price;
+- what each outcome will mean (see below).
+
+The operator approves each start. The lab limits price and hours for one server, not for the sum of
+several.
+
+Choose the server from a measured peak of memory plus headroom. A home test of about 10 minutes,
+without swap, shows a job's process count and how its memory grows.
+
+For expected hours and prices, see
+[the spec's estimate](../superpowers/specs/2026-12-26-openai-bsd-audit-design.md#4-work-that-moves-to-another-machine).
+
+## The start
+
+The plan for `openai-bsd`, one server after the other:
+
+| Server | Jobs |
+| ------ | ---- |
+| `r8a.12xlarge` | C9 and C15 side by side, then `Frob` |
+| `r8i.12xlarge` | `Frob` |
+
+`Frob` means the module `OAI.NumberTheory.BSD.RADCOM.ST.Frob`.
+
+Check before the first job:
+
+- The package and the checkout are on the server.
+- The result disk has room. `make audit-away` refuses to start when `OUT` has less free space than
+  the job output could need.
+- The host note exists. On a rented server `HOST_NOTE` is a JSON file with exactly these text
+  fields: `provider`, `instance_type`, `region`, `zone`, `image_id`. It goes into the public record.
+
+## During
+
+On `r8a.12xlarge`:
+
+```bash
+make audit-away PACKAGE=<directory> HOST_NOTE=<file> ONLY=C9,C15 TOGETHER=1 OUT=<directory>
+make audit-away PACKAGE=<directory> HOST_NOTE=<file> ONLY=OAI.NumberTheory.BSD.RADCOM.ST.Frob OUT=<directory>
+```
+
+On `r8i.12xlarge`, the second command only.
+
+`make audit-away` checks every file of the package before it starts anything. Without `OUT`, the
+results go to `<package>-results` beside the package. Each job has its own result directory, so a
+lost server costs only the job that was running.
+
+**Copy each finished job's result home and verify it before the next job starts.** Recording it is
+the verification: it is refused unless the directory holds exactly the files its `result.json`
+lists, with those hashes.
+
+If a spot server is lost, restart it **once**, and only when the approved hours and cost still cover
+the whole lost phase and the upload. Otherwise ask the operator again.
+
+## After
+
+At home, for each result:
+
+```bash
+make audit-record FAMILY=openai-bsd RESULTS=<result directory, or the whole OUT>
+```
+
+One refused result does not stop the others from being recorded, but the command then fails.
+Commit and merge the records. Then publish the site from `origin/master`:
+
+```bash
+make audit-site
+```
+
+- A pull request that **changes** an existing file under `docs/audits/<family>/away/` is a warning
+  sign. Records are only added.
+- `make audit-record FAMILY=<family> REJUDGE=<recorded result>` judges a stored result again and
+  adds a new numbered judgment. It runs no job.
+- `audits/rejudge-reasons.json` and `audits/void-results.json` can lift a recorded `fail`. They
+  change by pull request only, and the operator's review is the approval.
+- `make audit-prune` keeps the newest three runs of each family. It also keeps older `away`, `fail`
+  and unfinished runs that are not recorded.
+
+## What each outcome means
+
+A job of `make audit-away`:
+
+| Status | Meaning | What to do |
+| ------ | ------- | ---------- |
+| `pass` | The checker accepted. | Copy it home and record it. |
+| `fail` | The checker rejected. | Record it. It stays in the public record. A later pass does not replace it. |
+| `error` | No judgment: for example out of memory, timed out, or the runner failed. | Read the reason in `result.json`. Record it, then decide. |
+
+- The status in `result.json` is provisional. `make audit-record` judges again from the files. It
+  can turn a `pass` into an `error`, and never raises a verdict.
+- A job that ends with exit status 125 is one whose checker never started: the shell around it could
+  not write its start mark. It is an `error`.
+
+The commands themselves (`make` prints the script's exit code as `Error <n>`):
+
+| Command | Exit codes of the script |
+| ------- | ------------------------ |
+| `make audit` | 0 pass; 1 fail, or a run limited by `CHECKS=`; 2 invalid input or usage; 3 error; 4 away |
+| `make audit-away` | 0 every job passed; 1 a job did not; 2 refused, nothing started |
+| `make audit-pack` | 0 packed; 1 refused; 3 a file system error |
+| `make audit-record RESULTS=` | 0 all recorded; 1 something was refused |
+
+## Fixing the tool after a paid job
+
+- Test the fix on Beal, Euclid and Fibonacci, which are free. **A tool fix never re-runs a paid job.**
+- Any other paid run of a job needs a changed job hash, or a flaw that the kept result cannot
+  settle. It also needs the operator's yes to its reason and price.
+- A stored result counts for a home run that has the same job hash. So a fix that leaves the job
+  lists unchanged keeps the paid results. A changed job hash means that job has to run again.

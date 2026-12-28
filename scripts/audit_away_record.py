@@ -10,7 +10,8 @@ always recordable. What is stored is byte for byte what arrived, withheld files 
 and no recorded file is opened for writing again.
 
 Not an input of a home run, so no file a home run attests may import this one.
-`standing` is for the audit site, which does not read it yet. Standard library only.
+`standing` is for the audit site, which reads it through `audit_family`. Standard library
+only.
 """
 
 from __future__ import annotations

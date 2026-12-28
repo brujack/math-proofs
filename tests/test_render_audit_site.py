@@ -3591,7 +3591,8 @@ class NoteReproductionTests(unittest.TestCase):
 
     def unit(self, **extra: Any) -> str:
         """The reproduction section of a run the gate would refuse; unit level."""
-        return site._reproduction_html({**full_doc(), **extra}, FAMILY, STAMP, REC_SHA)
+        shown = site.Shown(STAMP, {**full_doc(), **extra}, None)
+        return site._reproduction_html(shown, FAMILY, REC_SHA)
 
     def test_bad_toolchain_machine_and_rev_are_not_recorded(self) -> None:
         for bad in (None, 7, ""):
@@ -5146,7 +5147,7 @@ class FamilyVerdictTests(unittest.TestCase):
         # the steps read the family's statuses, not the main run's `away`
         self.assertIn("<p>C9, C10: all passed</p>", page)
         self.assertIn(
-            "<p>18 of 18 checks passed on two processor models (2026-12-17); C6, a "
+            "<p>18 of 18 checks passed on two processor models; C6, a "
             "source scan for information only, is not counted</p>",
             page,
         )
@@ -5487,7 +5488,9 @@ class TableNoteTests(unittest.TestCase):
         self.assertIn("<td>no: Voided: r; its fail still counts</td>", page)
 
 
-class MutantTests(unittest.TestCase):
+class FamilyInputTests(unittest.TestCase):
+    """What the renderer hands the rule, and where it reads it."""
+
     def test_a_voided_result_adds_no_pass(self) -> None:
         runs = two_runs(C9="away")
         away = [
@@ -5556,6 +5559,7 @@ BSD_SITE = json.loads((BSD_DIR / "site.json").read_text(encoding="utf-8"))
 BSD_TOOLS = json.loads((REPO_ROOT / "audits/tools.json").read_text(encoding="utf-8"))
 BSD_REPO = BSD_AUDIT["repo"].removesuffix(".git")
 OWNED = ("EllipticRH", "EllipticCompletion")
+INSTRUCTIONS = "The instructions for that reading were:"
 READ_BY = (
     "The lines around the compared declarations were not compared by a program. They "
     "were read by the person running this audit, who is not a mathematician."
@@ -5655,7 +5659,7 @@ class BsdPageTests(unittest.TestCase):
     def test_the_page_is_a_passing_family_s(self) -> None:
         self.assertIn(FAMILY_PASS, self.text)
         self.assertIn(
-            "18 of 18 checks passed on two processor models (2026-12-17); C6, a "
+            "18 of 18 checks passed on two processor models; C6, a "
             "source scan for information only, is not counted",
             self.text,
         )
@@ -5693,10 +5697,14 @@ class BsdPageTests(unittest.TestCase):
         for source in BSD_AUDIT["statement_sources"]:
             note = html.escape(source["context_note"], quote=True)
             marked = re.sub("`([^`]*)`", r"<code>\1</code>", note)
-            self.assertIn(f"<p>{marked}</p>", self.page)
+            self.assertIn(f"<p>{INSTRUCTIONS} {marked}</p>", self.page)
 
     def test_the_source_clause_names_the_compared_declarations(self) -> None:
-        self.assertIn("the compared declarations match that source's", self.text)
+        self.assertIn(
+            "for each statement with an earlier source configured the compared "
+            "declarations match that source's",
+            self.text,
+        )
 
     def test_theorems_2_and_3_have_no_outside_version(self) -> None:
         for name in OWNED:
@@ -5820,6 +5828,128 @@ class ProcessorTableTests(unittest.TestCase):
 
     def test_the_rented_epyc_is_listed(self) -> None:
         self.assertEqual(site.PROCESSOR_FAMILIES["AMD EPYC 9R45"], "AMD Zen 5")
+
+
+REPLAY_STEP = (
+    "leanchecker --fresh replays the whole proof from scratch, with everything it "
+    "imports. The patched lean4lean, a separate kernel implementation, checks each of "
+    "the project's own modules and takes what they import as given; it skips a "
+    "declaration structurally identical to one already loaded (the dupskip patch, "
+    "named in the trust base)."
+)
+HOME_ONLY = "(home run only)"
+PACKED = (
+    'The jobs under "Work done separately" were packed and run on another machine: '
+    "make audit-pack, then make audit-away."
+)
+
+
+def flat(page: str) -> str:
+    return " ".join(html.unescape(page_text(page)).split())
+
+
+def words(page: str) -> str:
+    """`flat` without the space a removed `<code>` tag leaves before punctuation."""
+    return re.sub(r"<[^>]+>", "", " ".join(html.unescape(page).split()))
+
+
+class ReplayWordingTests(unittest.TestCase):
+    def test_a_judged_family_says_what_lean4lean_takes_as_given(self) -> None:
+        self.assertIn(REPLAY_STEP, words(render_claims(claim_runs())))
+
+    def test_a_family_without_results_version_is_corrected_too(self) -> None:
+        # the sentence is in the verification note, which the versionless fixture
+        # (no `site.json`) does not hold
+        page = words(note_page(full_doc()))
+        self.assertIn(REPLAY_STEP, page)
+        self.assertNotIn("Every module of the proof is replayed", page)
+
+
+class SourceKindTests(unittest.TestCase):
+    EARLIER_LIMIT = "beyond C14's comparison with an earlier statement."
+
+    def test_reviewed_sources_are_never_called_independent(self) -> None:
+        page = bsd_page()
+        self.assertEqual(page.count("earlier statement source</a>"), 2)
+        self.assertNotIn("independent statement source</a>", page)
+        self.assertIn(self.EARLIER_LIMIT, flat(page))
+        self.assertNotIn("earlier, independent", flat(page))
+        self.assertNotIn("with an independent source", flat(page))
+
+    def test_a_mix_names_each_link_and_takes_the_weaker_clause(self) -> None:
+        first, second = BSD_AUDIT["statement_sources"]
+        context = ("context", "context_note")
+        plain_first = {k: v for k, v in first.items() if k not in context}
+        plain_second = {k: v for k, v in second.items() if k not in context}
+        for sources in ([first, plain_second], [plain_first, second]):
+            page = bsd_page({**BSD_AUDIT, "statement_sources": sources})
+            self.assertEqual(page.count("earlier statement source</a>"), 1)
+            self.assertEqual(page.count("independent statement source</a>"), 1)
+            self.assertIn(self.EARLIER_LIMIT, flat(page))
+            self.assertIn("with an earlier source configured", flat(page))
+
+    def test_a_note_without_a_reviewed_context_is_not_shown(self) -> None:
+        sources = [
+            {**s, "context": "other", "context_note": "SECRET-NOTE"}
+            for s in BSD_AUDIT["statement_sources"]
+        ]
+        page = bsd_page({**BSD_AUDIT, "statement_sources": sources})
+        self.assertNotIn("SECRET-NOTE", page)
+        self.assertNotIn(INSTRUCTIONS, page)
+        self.assertIn("independent statement source</a>", page)
+        self.assertIn("earlier, independent statement.", flat(page))
+
+    def test_one_declaration_is_singular(self) -> None:
+        text = flat(bsd_page())
+        self.assertIn("text of 1 declaration is identical", text)
+        self.assertIn("text of 2 declarations is identical", text)
+
+
+class ReproductionTests(unittest.TestCase):
+    def test_moved_work_labels_the_home_run_s_figures(self) -> None:
+        runs = two_runs(C9="away")
+        away = [
+            away_result(model=ZEN2),
+            away_result(model=ZEN4, stamp="20261222T000000Z"),
+        ]
+        page = words(render_family(runs, away)[0])
+        self.assertIn(f"Run time {HOME_ONLY}: ", page)
+        self.assertIn(f"Peak memory {HOME_ONLY}: ", page)
+        self.assertIn(PACKED, page)
+
+    def test_without_moved_work_nothing_is_added(self) -> None:
+        for page in (words(render_family(two_runs())[0]), words(note_page())):
+            self.assertIn("Run time: ", page)
+            self.assertIn("Peak memory: ", page)
+            self.assertNotIn(HOME_ONLY, page)
+            self.assertNotIn("audit-pack", page)
+
+
+class VerdictSourceTests(unittest.TestCase):
+    def test_audit_json_is_read_where_the_run_was_recorded(self) -> None:
+        reader = family_reader(two_runs())
+        reader.files[CONFIG_REL] = {**NOTE_AUDIT, "expected_dupskips": ["Z.z"]}
+        page, _ = render_family(two_runs(), reader=reader)
+        self.assertIn(FAMILY_PASS, page)
+
+    def test_a_cleared_fail_is_not_said_to_count(self) -> None:
+        void = {
+            "family": FAMILY,
+            "result": "20261221T000000Z-C9",
+            "reason": "r",
+            "clears_fail": True,
+        }
+        reader = family_reader(two_runs(), [void])
+        page, _ = render_family(two_runs(), [away_result(status="fail")], reader)
+        self.assertIn("Voided: r</li>", page)
+        self.assertIn("<td>no: Voided: r</td>", page)
+        self.assertNotIn("its fail still counts", page)
+
+    def test_only_a_passed_run_is_marked_this_run_only(self) -> None:
+        runs = {stamp: {**doc, "verdict": "away"} for stamp, doc in two_runs().items()}
+        page, _ = render_family(runs, problems=("away/junk: no",))
+        self.assertIn(FAMILY_HELD, page)
+        self.assertNotIn("this run only", page)
 
 
 class FamilyRecordTests(unittest.TestCase):
@@ -6000,7 +6130,9 @@ class C18SentenceTests(unittest.TestCase):
         self.assertEqual(digest, NO_C18_PAGE_SHA256)
 
 
-NO_C18_PAGE_SHA256 = "53b818387108fcf09a1658f7ff55b2863e486af49f2d1ed7ac6e23863634a357"
+# Changed once for one sentence, the "Independent replays" step, which said lean4lean
+# replayed every module from scratch. It does not: it takes imports as given.
+NO_C18_PAGE_SHA256 = "809c4ff602dcab2a6d60a309a32543ef76d7c7c314b03dd21a51536fc080610c"
 
 
 C19_CLAIMS = (

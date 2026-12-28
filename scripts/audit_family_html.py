@@ -42,6 +42,9 @@ OWN_MACHINE = "the auditor's own machine"
 NOT_RECORDED = "not recorded"
 
 
+Voids = Sequence[Mapping[str, Any]]  # entries of `audits/void-results.json`
+
+
 class Style(NamedTuple):
     """The renderer's helpers."""
 
@@ -108,30 +111,37 @@ def _processor(model: object, style: Style) -> str:
     return f"{model} ({style.family_of(model.strip())})"
 
 
-def _voided(standing: record.Standing) -> str:
+def _reasons(standing: record.Standing, voids: Voids) -> str:
+    """The reason of each void that names this result."""
+    held = record.Recorded(standing.name, standing.result, [standing.judgment])
+    named = (v for v in voids if not record.unused_voids([held], [v]))
+    return "; ".join(str(v.get("reason")) for v in named)
+
+
+def _voided(standing: record.Standing, voids: Voids) -> str:
     """The voids' reasons, and that a fail they do not clear still counts."""
-    reasons = standing.why.removeprefix("voided: ")
+    reasons = _reasons(standing, voids)
     still = "; its fail still counts" if standing.failed else ""
     return f"Voided: {reasons}{still}"
 
 
-def _adds_a_pass(standing: record.Standing) -> str:
+def _adds_a_pass(standing: record.Standing, voids: Voids) -> str:
     if standing.voided:
-        return f"no: {_voided(standing)}"
+        return f"no: {_voided(standing, voids)}"
     if standing.counts:
         return "yes"
     explained = standing.judgment.get("status") == "pass"
     return f"no: {standing.why}" if explained else "no"
 
 
-def _moved_row(moved: rule.Moved, style: Style) -> list[str]:
+def _moved_row(moved: rule.Moved, voids: Voids, style: Style) -> list[str]:
     standing = moved.standing
     machine, region = _machine(standing.result.get("host_note"))
     cells = [
         moved.job,
         standing.judgment.get("status"),
         standing.judgment.get("reason"),
-        _adds_a_pass(standing),
+        _adds_a_pass(standing, voids),
         machine,
         _processor(standing.result.get("cpu_model"), style),
         style.gib(standing.result.get("mem_total_kb")),
@@ -140,11 +150,12 @@ def _moved_row(moved: rule.Moved, style: Style) -> list[str]:
     return [esc(cell) for cell in cells]
 
 
-def _moved(found: rule.Family, style: Style) -> str:
+def _moved(view: View, style: Style) -> str:
+    found = view.found
     if not found.moved:
         return ""
     head = ["job", "result", "reason", "adds a pass", "machine", "processor"]
-    rows = [_moved_row(moved, style) for moved in found.moved]
+    rows = [_moved_row(moved, view.voids, style) for moved in found.moved]
     return (
         "<h3>Work done separately</h3>\n"
         + _para(MOVED_INTRO)
@@ -161,9 +172,11 @@ def _judged(judgment: Mapping[str, Any]) -> str:
     return f"{said}, reason recorded for this change: {approval}"
 
 
-def _history_line(result: record.Recorded, standing: record.Standing) -> str:
+def _history_line(
+    result: record.Recorded, standing: record.Standing, voids: Voids
+) -> str:
     said = "; then ".join(_judged(j) for j in result.judgments)
-    aside = f". {_voided(standing)}" if standing.voided else ""
+    aside = f". {_voided(standing, voids)}" if standing.voided else ""
     return f"{result.name}: {said}{aside}"
 
 
@@ -172,7 +185,7 @@ def _history(view: View) -> str:
     `result.json` names no commit, so it may be this one and is shown."""
     standings = record.standing(view.results, view.voids)
     lines = [
-        _history_line(result, standing)
+        _history_line(result, standing, view.voids)
         for result, standing in zip(view.results, standings, strict=True)
         if result.result.get("sha", view.sha) == view.sha
         and (len(result.judgments) > 1 or standing.voided)
@@ -199,7 +212,7 @@ def section(view: View, style: Style) -> str:
         + _para(SCOPE)
         + _headline(view.found)
         + _checks(view.found, style)
-        + _moved(view.found, style)
+        + _moved(view, style)
         + _history(view)
         + _earlier(view.found)
     )

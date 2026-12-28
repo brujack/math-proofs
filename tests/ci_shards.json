@@ -20,6 +20,9 @@
   "tooling-scripts": [
     "test_audit_bsd_family.py",
     "test_audit_external.py",
+    "test_audit_family.py",
+    "test_audit_family_html.py",
+    "test_audit_family_load.py",
     "test_audit_away.py",
     "test_audit_away_chain.py",
     "test_audit_away_record.py",

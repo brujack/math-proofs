@@ -2,9 +2,10 @@
 
 `render` turns `docs/audits/<family>/runs/<stamp>/results.json` (and its allow-listed logs)
 into escaped static HTML. With a well-formed renderer-only `audits/<family>/site.json`, the
-family page opens with a verification note for its newest finished run when that run's
-inputs are reviewed, and otherwise says the note is withheld (spec
-2026-12-19-audit-site-verification-note).
+family page opens with a verification note when the described run's inputs are reviewed,
+and otherwise says the note is withheld (spec 2026-12-19-audit-site-verification-note).
+The described run is the newest finished one, except for a family R29 judges
+(`audit_family`): there it is the family's main run, and the family's verdict comes first.
 
 `publish` extracts `docs/audits` from `<remote>/master` with `git archive`, renders it,
 builds the commit with plumbing (`hash-object`, a temporary index, `write-tree`,
@@ -12,12 +13,12 @@ builds the commit with plumbing (`hash-object`, a temporary index, `write-tree`,
 checkout exists and neither the working tree nor the index is touched.
 
 Every string that comes from a recorded file or `site.json` passes through `html.escape`.
-Standard library only (R24); it shares no code with `audit_external.py`.
+Standard library only (R24). Through `audit_away_record`, which the family verdict reads
+away results with, it imports the audit tool `audit_external.py`.
 """
 
 import argparse
 import hashlib
-import html
 import io
 import json
 import os
@@ -27,9 +28,16 @@ import sys
 import tarfile
 import tempfile
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
+
+import audit_away_record as record
+import audit_family as rule
+import audit_family_html as family_html
+import audit_family_load as load
+import check_project_readmes as readmes
+from audit_family_html import esc
 
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 FAMILY_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -64,6 +72,11 @@ EXPORT_CHECK_REL = "scripts/ExportCheck.lean"
 TOOLS_REL = "audits/tools.json"
 URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
 GH_PAGES = "refs/heads/gh-pages"
+LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+WITHHELD = "withheld"
+WITHHELD_NOTE = "Withheld: this check passed, but the result as a whole did not."
+C6_NOT_COUNTED = "C6, a source scan for information only, is not counted"
+NO_COUNT = "Not passed: the reasons are at the top of this page"
 LS_REMOTE_NO_MATCH = 2
 AUDITS_SUBDIR = "docs/audits"
 NOT_MEASURED = "not measured"
@@ -72,6 +85,7 @@ NOT_MEASURED = "not measured"
 PROCESSOR_FAMILIES = {
     "AMD Ryzen Threadripper 3960X 24-Core Processor": "AMD Zen 2",
     "AMD Ryzen 9 7950X 16-Core Processor": "AMD Zen 4",
+    "AMD EPYC 9R45": "AMD Zen 5",
 }
 FAMILY_NOT_LISTED = "processor family not listed"
 KIB_PER_GIB = 1048576
@@ -193,19 +207,16 @@ class Reader(Protocol):
     def recorded(self, path: str) -> "Reader | None": ...
 
 
-def esc(value: object) -> str:
-    """`html.escape` with quotes, for any JSON or log value."""
-    return html.escape(str(value), quote=True)
-
-
 def _prose(text: str) -> str:
     """Escape renderer prose or a reviewed statement note, then turn each backtick pair into a `<code>` span."""
     return re.sub(r"`([^`]*)`", r"<code>\1</code>", esc(text))
 
 
 def _is_number(value: object) -> bool:
-    """An int or float that is not a bool (`True` is an int in Python)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """A float, or an int a float can hold, and not a bool (`True` is an int)."""
+    if isinstance(value, int):
+        return not isinstance(value, bool) and abs(value) <= sys.float_info.max
+    return isinstance(value, float)
 
 
 def _seconds(value: Any) -> str:
@@ -235,12 +246,14 @@ def _note(text: str) -> str:
 
 
 def _page(title: str, body: str) -> str:
-    return (
+    page = (
         '<!DOCTYPE html>\n<html><head><meta charset="utf-8">'
         f"{VIEWPORT}"
         f"<title>{esc(title)}</title><style>{CSS}</style></head>"
         f"<body><h1>{esc(title)}</h1>\n{body}</body></html>\n"
     )
+    # a record can hold a lone surrogate, which UTF-8 cannot write
+    return LONE_SURROGATE.sub("\ufffd", page)
 
 
 def _table(head: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
@@ -277,12 +290,17 @@ def _total_seconds(doc: Doc) -> float:
     return total
 
 
+def _owned(comparator: Doc) -> bool:
+    """Whether the comparator's challenge is a file of this repository, not the audited one."""
+    return comparator.get("challenge_source") == "audits"
+
+
 def _config_inputs(config: Doc) -> list[str]:
     found = [config["sanity"]] if isinstance(config.get("sanity"), str) else []
     for cmp in _as_list(config.get("comparators")):
-        targets = _as_dict(cmp).get("targets")
-        if isinstance(targets, str):
-            found.append(targets)
+        entry = _as_dict(cmp)
+        keys = ("targets", "config", "challenge") if _owned(entry) else ("targets",)
+        found += [entry[key] for key in keys if isinstance(entry.get(key), str)]
     return found
 
 
@@ -367,7 +385,7 @@ def _read_results(run: Path) -> Doc | None:
         return None
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return loaded if isinstance(loaded, dict) else None
 
@@ -424,6 +442,11 @@ def _kernel_rows(doc: Doc, cid: str) -> list[list[str]]:
 
 def _comparators(doc: Doc) -> list[Doc]:
     return [_as_dict(item) for item in _as_list(doc.get("comparators"))]
+
+
+def _named(doc: Doc) -> list[Doc]:
+    """The comparators whose name is a string; only those can be matched by name."""
+    return [c for c in _comparators(doc) if isinstance(c.get("name"), str)]
 
 
 def _nonempty_str(value: object) -> bool:
@@ -865,22 +888,28 @@ def _unreviewed(doc: Doc, family: str, recorded: Reader | None) -> str:
     return "" if reviewed else f" ({esc('inputs not reviewed')})"
 
 
-def _run_header(stamp: str, doc: Doc, label: str) -> str:
+def _run_header(stamp: str, doc: Doc, label: str, withheld: bool) -> str:
+    """`withheld` marks a run that passed on a page whose family did not."""
+    verdict = _verdict_label(doc.get("verdict"))
+    if withheld and doc.get("verdict") == "pass":
+        verdict += " (this run only)"
     return (
-        f"<h3>{esc(stamp)}: {esc(_verdict_label(doc.get('verdict')))}{label}</h3>"
+        f"<h3>{esc(stamp)}: {esc(verdict)}{label}</h3>"
         f"<p>{esc(doc.get('started'))} to {esc(doc.get('finished'))}; "
         f"{esc(_machine_text(doc))}; total {_total_seconds(doc):.1f} s</p>\n"
     )
 
 
-def _run_section(run: Path, stamp: str, out_dir: Path, reader: Reader) -> str:
+def _run_section(
+    run: Path, stamp: str, out_dir: Path, reader: Reader, withheld: bool = False
+) -> str:
     doc = _read_results(run)
     if doc is None:
         return _note(f"{stamp}: results.json unreadable")
     family = run.parent.parent.name
     recorded = reader.recorded(_results_rel(family, stamp))
     tools = None if recorded is None else recorded.json(TOOLS_REL)
-    head = _run_header(stamp, doc, _unreviewed(doc, family, recorded))
+    head = _run_header(stamp, doc, _unreviewed(doc, family, recorded), withheld)
     checks = ["id", "name", "status", "seconds", "peak memory"]
     return (
         head
@@ -964,10 +993,11 @@ VERIFICATION_STEPS = (
     (
         "Independent replays",
         (
-            "Every module of the proof is replayed from scratch by `leanchecker --fresh`, "
-            "and by the patched lean4lean, a separate kernel implementation that skips a "
-            "declaration structurally identical to one already loaded (the dupskip patch, "
-            "named in the trust base)."
+            "`leanchecker --fresh` replays the whole proof from scratch, with everything "
+            "it imports. The patched lean4lean, a separate kernel implementation, checks "
+            "each of the project's own modules and takes what they import as given; it "
+            "skips a declaration structurally identical to one already loaded (the "
+            "dupskip patch, named in the trust base)."
         ),
         ("C9", "C10"),
     ),
@@ -1014,10 +1044,24 @@ SOURCE_CLAUSE = (
     "each statement with an independent source configured matches that source's "
     "declarations, and the source was committed before the audited commit"
 )
+CONTEXT_SOURCE_CLAUSE = (
+    "for each statement with an earlier source configured the compared "
+    "declarations match that source's, and the source was committed before the "
+    "audited commit"
+)
+CONTEXT_READ = (
+    "The lines around the compared declarations were not compared by a program. They "
+    "were read by the person running this audit, who is not a mathematician."
+)
+CONTEXT_LEAD = "The instructions for that reading were:"
 C6_LINE = "C6 counts constructs the proof uses, for information only; it never fails: "
 LIMIT_SOURCED = (
     "No check establishes that the Lean statement means what the English sentence "
     "says, beyond C14's comparison with an earlier, independent statement."
+)
+LIMIT_EARLIER = (
+    "No check establishes that the Lean statement means what the English sentence "
+    "says, beyond C14's comparison with an earlier statement."
 )
 LIMIT_UNSOURCED = (
     "No check establishes that the Lean statement means what the English sentence says."
@@ -1027,6 +1071,19 @@ LIMIT_LINKS = (
     "The Lean statement links point into the audited repository; the run record keeps "
     "hashes of the challenge files, not copies, so a link breaks if that repository "
     "is removed or rewritten."
+)
+LINKS_KEPT = (
+    "The run record keeps hashes of the challenge files, not copies, so a link breaks "
+    "if its repository is removed or rewritten."
+)
+OWNED_LINKS = (
+    "The Lean statement links point into this audit's own repository, at the commit "
+    f"that recorded the run. {LINKS_KEPT}"
+)
+MIXED_LINKS = (
+    "The Lean statement links for {others} point into the audited repository; those "
+    "for {owned} point into this audit's own repository, at the commit that recorded "
+    f"the run. {LINKS_KEPT}"
 )
 RUN_STAMP = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])Z",
@@ -1080,13 +1137,25 @@ def _statement_html(name: str, site_doc: Doc, doc: Doc, audit_pin: object) -> st
     return f"<p>{esc(statement.get('text'))}</p>\n{note_html}"
 
 
-def _lean_link(doc: Doc, audit: Doc, cmp_cfg: Doc) -> str:
-    """The "Lean statement" link to the challenge file at the audited commit, or nothing."""
-    subdir, challenge = audit.get("subdir", ""), cmp_cfg.get("challenge")
+def _challenge_path(audit: Doc, cfg: Doc) -> str | None:
+    """The challenge file in its repository: an owned one is named from this
+    repository's root, any other from the audited project's directory."""
+    subdir = "" if _owned(cfg) else audit.get("subdir", "")
+    challenge = cfg.get("challenge")
     if not (isinstance(subdir, str) and isinstance(challenge, str) and challenge):
-        return ""
-    path = "/".join(p for p in (subdir, challenge) if p)
-    url = _source_url({"repo": doc.get("repo"), "commit": doc.get("sha"), "path": path})
+        return None
+    return "/".join(p for p in (subdir, challenge) if p)
+
+
+def _lean_link(doc: Doc, audit: Doc, cmp_cfg: Doc, rev: str) -> str:
+    """The "Lean statement" link to the challenge file, or nothing: at the audited
+    commit, or for an owned one at `rev`, the commit of this repository that recorded
+    the run."""
+    repo, commit = doc.get("repo"), doc.get("sha")
+    if _owned(cmp_cfg):
+        repo, commit = AUDIT_REPO, rev
+    path = _challenge_path(audit, cmp_cfg)
+    url = _source_url({"repo": repo, "commit": commit, "path": path})
     if url is None:
         return ""
     return f"<p>{_link(url, 'Lean statement')} {_prose(SORRY_CLAUSE)}</p>\n"
@@ -1113,11 +1182,18 @@ def _c14_pairs(doc: Doc, audit: Doc) -> list[tuple[Doc, Doc]]:
     return pairs
 
 
-def _source_link(entry: Doc) -> str:
+def _read_context(source: Doc) -> bool:
+    """A source a person compared the context of; it is not called independent."""
+    return source.get("context") == "reviewed"
+
+
+def _source_link(source: Doc, entry: Doc) -> str:
     url = _source_url(entry)
     if url is None:
         return ""
-    return f"<p>{_link(url, 'independent statement source')} (committed {esc(entry.get('committed'))})</p>\n"
+    kind = "earlier" if _read_context(source) else "independent"
+    committed = esc(entry.get("committed"))
+    return f"<p>{_link(url, f'{kind} statement source')} (committed {committed})</p>\n"
 
 
 CHALLENGE_UNVERIFIED = (
@@ -1127,21 +1203,21 @@ CHALLENGE_UNVERIFIED = (
 
 
 def _challenge_text(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str | None:
-    """The challenge file at the audited commit, only when it hashes to its pin.
+    """The challenge file, only when it hashes to its pin: an owned one at the
+    recording commit, any other at the audited commit.
 
-    The caller checks the audit is of this repository: only then is `sha` a commit here.
+    For the latter the caller checks the audit is of this repository: only then is
+    `sha` a commit here.
     """
-    sha = doc.get("sha")
-    subdir, challenge = audit.get("subdir", ""), cfg.get("challenge")
-    if not (
-        isinstance(sha, str)
-        and BLOB.fullmatch(sha)
-        and isinstance(subdir, str)
-        and isinstance(challenge, str)
-        and challenge
-    ):
+    path, sha = _challenge_path(audit, cfg), doc.get("sha")
+    if path is None:
         return None
-    text = recorded.text("/".join(p for p in (subdir, challenge) if p), sha)
+    if _owned(cfg):
+        text = recorded.text(path)
+    elif isinstance(sha, str) and BLOB.fullmatch(sha):
+        text = recorded.text(path, sha)
+    else:
+        return None
     if text is None or hashlib.sha256(text.encode("utf-8")).hexdigest() != cfg.get(
         "challenge_sha256"
     ):
@@ -1155,25 +1231,26 @@ def _is_this_repo(doc: Doc) -> bool:
 
 
 def _challenge_note(audit: Doc, cfg: Doc, doc: Doc, recorded: Reader) -> str:
-    """For an audit of this repository: the `type_of%` explanation, or that the pin is unverified."""
+    """For a challenge this repository holds: the `type_of%` explanation, or that the
+    pin is unverified."""
     text = _challenge_text(audit, cfg, doc, recorded)
     if text is None:
         return _prose_note(CHALLENGE_UNVERIFIED)
     return _prose_note(TYPE_OF_EXPLANATION) if "type_of%" in text else ""
 
 
-def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:
+def _theorem_html(
+    site_doc: Doc, doc: Doc, judged: Doc, audit: Doc, recorded: Reader
+) -> str:
     """R5: one block per comparator of the run, in the run's order."""
-    configured = {
-        c.get("name"): c for c in map(_as_dict, _as_list(audit.get("comparators")))
-    }
-    pairs = _c14_pairs(doc, audit)
+    configured = {c["name"]: c for c in _named(audit)}
+    pairs = _c14_pairs(judged, audit)
     configured_sources = [
         c for c in _as_list(audit.get("statement_sources")) if isinstance(c, dict)
     ]
     out = []
-    for cmp in _comparators(doc):
-        name = str(cmp.get("name"))
+    for cmp in _named(doc):
+        name = cmp["name"]
         cfg = configured.get(name, {})
         names = ", ".join(str(t) for t in _as_list(cmp.get("theorem_names")))
         heading = _as_dict(_as_dict(site_doc.get("statements")).get(name)).get(
@@ -1182,11 +1259,11 @@ def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:
         out.append(f"<h2>{esc(heading or name)}</h2>\n")
         out.append(_statement_html(name, site_doc, doc, cfg.get("challenge_sha256")))
         out.append(f"<p>{esc(names)}</p>\n")
-        out.append(_lean_link(doc, audit, cfg))
-        out.extend(_source_link(e) for c, e in pairs if c.get("comparator") == name)
+        out.append(_lean_link(doc, audit, cfg, recorded.rev))
+        out.extend(_source_link(c, e) for c, e in pairs if c.get("comparator") == name)
         if not any(c.get("comparator") == name for c in configured_sources):
             out.append(_note(NO_STATEMENT_SOURCE))
-            if _is_this_repo(doc):
+            if _is_this_repo(doc) or _owned(cfg):
                 out.append(_challenge_note(audit, cfg, doc, recorded))
         if not any(
             _nonempty_str(cfg.get(k))
@@ -1199,31 +1276,82 @@ def _theorem_html(site_doc: Doc, doc: Doc, audit: Doc, recorded: Reader) -> str:
     return "".join(out)
 
 
+def _context_read(source: Doc) -> str:
+    """What no program compared, for a source whose context was reviewed by reading."""
+    if not _read_context(source):
+        return ""
+    note = _prose(str(source.get("context_note")))
+    return f"<p>{esc(CONTEXT_READ)}</p>\n<p>{esc(CONTEXT_LEAD)} {note}</p>\n"
+
+
 def _source_sentence(cfg: Doc, entry: Doc) -> str:
+    count = len(_as_list(cfg.get("definitions")))
+    noun = (
+        "declaration is identical to that"
+        if count == 1
+        else ("declarations is identical to those")
+    )
     return (
-        f"<p>The {esc(cfg.get('comparator'))} statement text of "
-        f"{len(_as_list(cfg.get('definitions')))} declarations is identical to those in "
+        f"<p>The {esc(cfg.get('comparator'))} statement text of {count} {noun} in "
         f"{esc(entry.get('path'))} in {esc(entry.get('repo'))}, committed "
         f"{esc(entry.get('committed'))}, before the audited commit "
         f"({esc(entry.get('audited_committed'))}) (C14).</p>\n"
+    ) + _context_read(cfg)
+
+
+class Shown(NamedTuple):
+    """The run a note describes, and its family's verdict when R29 judges the family."""
+
+    stamp: str
+    doc: Doc
+    found: rule.Family | None
+
+
+def _family_statuses(doc: Doc, found: rule.Family | None) -> Doc:
+    """`doc` with each check's status replaced by the family's. While anything
+    withholds the family's pass, no check reads as passed."""
+    if found is None:
+        return doc
+    held = {str(c.get("id")): c for c in _checks(doc)}
+    checks = [c for cid, c in held.items() if cid not in found.checks]
+    for cid, verdict in found.checks.items():
+        status = verdict.status
+        if found.problems and status == "pass":
+            status = WITHHELD
+        checks.append({**held.get(cid, {}), "id": cid, "status": status})
+    return {**doc, "checks": checks}
+
+
+def _count_line(shown: Shown) -> str:
+    """The checks passed: the family's when R29 judges it, else the run's own."""
+    if shown.found is None:
+        finished = shown.doc.get("finished")
+        when = ""
+        if isinstance(finished, str) and FINISHED_DATE.match(finished):
+            when = f" ({esc(finished[:10])})"
+        counted = [c for c in _checks(shown.doc) if c.get("id") != "C6"]
+        passed = sum(1 for c in counted if c.get("status") == "pass")
+        return f"<p>{passed} of {len(counted)} checks passed{when}</p>\n"
+    if shown.found.problems:
+        return f"<p>{esc(NO_COUNT)}</p>\n"
+    verdicts = shown.found.checks.values()
+    passed = sum(1 for v in verdicts if v.status == "pass")
+    return (
+        f"<p>{passed} of {len(verdicts)} checks passed on two processor models; "
+        f"{esc(C6_NOT_COUNTED)}</p>\n"
     )
 
 
-def _verdict_html(doc: Doc, audit: Doc) -> str:
+def _verdict_html(shown: Shown, judged: Doc, audit: Doc) -> str:
     """R6: the count line, the axiom sentence and one sentence per mapped statement source."""
-    counted = [c for c in _checks(doc) if c.get("id") != "C6"]
-    passed = sum(1 for c in counted if c.get("status") == "pass")
-    finished = doc.get("finished")
-    when = ""
-    if isinstance(finished, str) and FINISHED_DATE.match(finished):
-        when = f" ({esc(finished[:10])})"
-    out = [f"<p>{passed} of {len(counted)} checks passed{when}</p>\n"]
-    if all(_status(doc, cid) == "pass" for cid in ("C1", "C11", "C7")):
+    doc = shown.doc
+    out = [_count_line(shown)]
+    if all(_status(judged, cid) == "pass" for cid in ("C1", "C11", "C7")):
         out.append(f"<p>{esc(AXIOM_SENTENCE)}</p>\n")
-    names = {c.get("name") for c in _comparators(doc)}
+    names = [c["name"] for c in _named(doc)]
     out.extend(
         _source_sentence(c, e)
-        for c, e in _c14_pairs(doc, audit)
+        for c, e in _c14_pairs(judged, audit)
         if c.get("comparator") in names
     )
     return "".join(out)
@@ -1240,10 +1368,9 @@ def _module_count(doc: Doc) -> str:
     return ""
 
 
-def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], sourced: bool) -> str:
+def _step_html(doc: Doc, step: tuple[str, str, tuple[str, ...]], clause: str) -> str:
     """R7: one verification paragraph and its status line; R20: the C13 module count."""
     heading, prose, ids = step
-    clause = SOURCE_CLAUSE if sourced else NO_SOURCE_CLAUSE
     statuses = {cid: _status(doc, cid) for cid in ids}
     bad = [f"{cid} {status}" for cid, status in statuses.items() if status != "pass"]
     lead = "Not established: " if bad else ""
@@ -1273,10 +1400,30 @@ def _sourced(audit: Doc) -> bool:
     return bool(_as_list(audit.get("statement_sources")))
 
 
+def _any_read_context(audit: Doc) -> bool:
+    """One such source makes the weaker words apply to the whole family."""
+    sources = map(_as_dict, _as_list(audit.get("statement_sources")))
+    return any(map(_read_context, sources))
+
+
+def _limit_statement(audit: Doc) -> str:
+    if not _sourced(audit):
+        return LIMIT_UNSOURCED
+    return LIMIT_EARLIER if _any_read_context(audit) else LIMIT_SOURCED
+
+
+def _source_clause(audit: Doc) -> str:
+    if not _sourced(audit):
+        return NO_SOURCE_CLAUSE
+    return CONTEXT_SOURCE_CLAUSE if _any_read_context(audit) else SOURCE_CLAUSE
+
+
 def _verification_html(doc: Doc, audit: Doc) -> str:
-    sourced = _sourced(audit)
-    steps = "".join(_step_html(doc, step, sourced) for step in VERIFICATION_STEPS)
-    return f"<h2>The verification</h2>\n{steps}{_c6_html(doc)}"
+    clause = _source_clause(audit)
+    steps = "".join(_step_html(doc, step, clause) for step in VERIFICATION_STEPS)
+    held = any(c.get("status") == WITHHELD for c in _checks(doc))
+    legend = f"<p>{esc(WITHHELD_NOTE)}</p>\n" if held else ""
+    return f"<h2>The verification</h2>\n{legend}{steps}{_c6_html(doc)}"
 
 
 C18_LEAN_FORMS = {
@@ -1380,13 +1527,24 @@ def _c19_sentences(doc: Doc, audit: Doc) -> tuple[str, ...]:
     )
 
 
+def _limit_links(audit: Doc) -> str:
+    """Where the Lean statement links point, by comparator when there are both kinds."""
+    comparators = _named(audit)
+    owned = [c["name"] for c in comparators if _owned(c)]
+    others = [c["name"] for c in comparators if not _owned(c)]
+    if not owned:
+        return LIMIT_LINKS
+    if not others:
+        return OWNED_LINKS
+    return MIXED_LINKS.format(others=", ".join(others), owned=", ".join(owned))
+
+
 def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> str:
     """R8: the trust base and its limits.
 
     Fixed prose, the recorded lean4lean patch with its blob, the lean4lean commit, the
     exporter note (v4.35.0 and later), the source-toolchain or release note, and the limits.
     """
-    sourced = _sourced(audit)
     in_core = _exports_in_core(doc.get("toolchain"))
     patch = _patch_path(tools, doc, recorded)
     commit = _lean4lean_pin(tools, doc).get("commit")
@@ -1420,9 +1578,9 @@ def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> s
     paragraphs += [
         _prose(text)
         for text in (
-            LIMIT_SOURCED if sourced else LIMIT_UNSOURCED,
+            _limit_statement(audit),
             LIMIT_MANUSCRIPT,
-            LIMIT_LINKS,
+            _limit_links(audit),
         )
     ]
     return "<h2>Trust base and limits</h2>\n" + "".join(
@@ -1500,6 +1658,10 @@ PIN_NOTE_PATCHED = (
     "repositories still serve the pinned inputs; a mismatch is a reproducibility "
     "failure. What should then match this run is every check's verdict and the export "
     "hashes."
+)
+PACKED_ELSEWHERE = (
+    'The jobs under "Work done separately" were packed and run on another machine: '
+    "`make audit-pack`, then `make audit-away`."
 )
 SOURCE_TOOLCHAIN_PREFIX = "leanprover/"
 LEAN_TOOLCHAIN_PREFIX = "leanprover/lean4:"
@@ -1707,8 +1869,11 @@ def _reproduce_items(
 
 
 def _reproduction_html(
-    doc: Doc, family: str, stamp: str, sha: str, tools: object = None
+    shown: "Shown", family: str, sha: str, tools: object = None
 ) -> str:
+    doc, stamp = shown.doc, shown.stamp
+    moved = shown.found is not None and bool(shown.found.moved)
+    home = " (home run only)" if moved else ""
     rev = doc.get("mathlib_rev")
     rev_html = (
         f'<span title="{esc(rev)}">{esc(rev[:8])}</span>'
@@ -1719,9 +1884,10 @@ def _reproduction_html(
         f"Toolchain: {_recorded(doc.get('toolchain'))}",
         f"Mathlib revision: {rev_html}",
         f"Machine: {_machine_recorded(doc)}",
-        f"Run time: {esc(_run_time(doc))}",
-        f"Peak memory: {esc(_peak_memory(doc))}",
+        f"Run time{home}: {esc(_run_time(doc))}",
+        f"Peak memory{home}: {esc(_peak_memory(doc))}",
         *_reproduce_items(family, stamp, sha, tools),
+        *([_prose(PACKED_ELSEWHERE)] if moved else []),
     ]
     return (
         "<h2>Reproduction</h2>\n<ul>\n"
@@ -1731,33 +1897,150 @@ def _reproduction_html(
 
 
 def _verification_note(
-    site_doc: Doc, family: str, stamp: str, doc: Doc, reader: Reader
+    site_doc: Doc, family: str, shown: Shown, reader: Reader
 ) -> str | None:
-    """R3 to R8: the note for the newest finished run, or None when its inputs are not reviewed."""
-    recorded = reader.recorded(f"{AUDITS_SUBDIR}/{family}/runs/{stamp}/results.json")
+    """R3 to R8: the note for the run the page describes, or None when its inputs are not reviewed."""
+    stamp, doc = shown.stamp, shown.doc
+    recorded = reader.recorded(_results_rel(family, stamp))
     if recorded is None or not _inputs_reviewed(doc, family, recorded):
         return None
     audit = _as_dict(recorded.json(f"audits/{family}/audit.json"))
     tools = recorded.json(TOOLS_REL)
     auditor, background = site_doc.get("auditor"), site_doc.get("background")
+    judged = _family_statuses(doc, shown.found)  # what every claim of a pass reads
     return (
         _subject(site_doc, doc)
         + (f"<p>{esc(auditor)}</p>\n" if auditor else "")
-        + _verdict_html(doc, audit)
+        + _verdict_html(shown, judged, audit)
         + (f"<p>{esc(background)}</p>\n" if background else "")
-        + _theorem_html(site_doc, doc, audit, recorded)
-        + _verification_html(doc, audit)
-        + _trust_html(doc, audit, tools)
+        + _theorem_html(site_doc, doc, judged, audit, recorded)
+        + _verification_html(judged, audit)
+        + _trust_html(judged, audit, tools)
         + _references_html(site_doc)
-        + _reproduction_html(doc, family, stamp, recorded.rev, tools)
+        + _reproduction_html(shown, family, recorded.rev, tools)
     )
+
+
+def _home_run(
+    run: Path, doc: Doc, family: str, reader: Reader
+) -> tuple[rule.HomeRun, str]:
+    """A run as R29 reads it, and why part of it could not be read, else ""."""
+    recorded = reader.recorded(_results_rel(family, run.name))
+    reviewed = recorded is not None and _inputs_reviewed(doc, family, recorded)
+    exports = load.load_exports(run)
+    problem = (
+        "" if exports is not None else f"run {run.name}: unreadable exports.sha256"
+    )
+    return rule.HomeRun(run.name, doc, exports or {}, reviewed), problem
+
+
+def _home_runs(
+    family_dir: Path, docs: dict[str, Doc | None], reader: Reader
+) -> tuple[list[rule.HomeRun], list[str]]:
+    """The readable runs of `docs`, newest first, and what could not be read."""
+    runs, unread = [], []
+    for stamp, doc in docs.items():
+        if doc is None:
+            unread.append(f"run {stamp}: results.json unreadable")
+            continue
+        run, problem = _home_run(
+            family_dir / "runs" / stamp, doc, family_dir.name, reader
+        )
+        runs.append(run)
+        unread += [problem] if problem else []
+    return runs, unread
+
+
+def _voids(reader: Reader) -> list[Mapping[str, Any]] | None:
+    return load.voids_of(reader.json(readmes.VOIDS_FILE))
+
+
+def _recorded_audit(reader: Reader, family: str, stamp: str) -> Doc | None:
+    """`audit.json` at the commit that recorded the run, or None."""
+    recorded = reader.recorded(_results_rel(family, stamp))
+    return None if recorded is None else recorded.json(f"audits/{family}/audit.json")
+
+
+def _family_view(
+    family: str,
+    loaded: load.Loaded,
+    runs: list[rule.HomeRun],
+    unread: list[str],
+    reader: Reader,
+) -> family_html.View:
+    """R29 over the family's runs and away results, with the reviewed voids."""
+    voids = _voids(reader)
+    unread = [*unread, *loaded.problems]
+    if voids is None:
+        unread.append(f"{readmes.VOIDS_FILE} is missing or not usable")
+    standings = record.standing(loaded.results, voids or [])
+    main = rule.main_run(runs)
+    stamp, sha = ("", None) if main is None else (main.stamp, main.doc.get("sha"))
+    expected = _recorded_audit(reader, family, stamp)
+    if expected is None:
+        unread.append(f"audits/{family}/audit.json of run {stamp} could not be read")
+    found = rule.judge(runs, standings, expected or {}, unread=unread)
+    return family_html.View(found, loaded.results, voids or [], sha)
+
+
+def _family_verdict(
+    family: str,
+    loaded: load.Loaded,
+    runs: list[rule.HomeRun],
+    unread: list[str],
+    reader: Reader,
+) -> family_html.View | None:
+    """The family's verdict, or None when its newest finished run is not one R29 judges."""
+    if not rule.applies(runs):
+        return None
+    return _family_view(family, loaded, runs, unread, reader)
+
+
+def _processor_family(model: str) -> str:
+    return PROCESSOR_FAMILIES.get(model, FAMILY_NOT_LISTED)
+
+
+def _family_section(view: family_html.View) -> str:
+    style = family_html.Style(_table, _gib, _processor_family)
+    return family_html.section(view, style)
+
+
+def _family_void_notes(family: str, loaded: load.Loaded, reader: Reader) -> list[str]:
+    """R29's unused entries that name a result of this family."""
+    voids = _voids(reader) or []
+    named = [v for v in voids if v.get("family") == family]
+    unused = record.unused_voids(loaded.results, named)
+    return [_note(family_html.unused_text(void)) for void in unused]
+
+
+def _root_void_notes(loaded: Mapping[str, load.Loaded], reader: Reader) -> list[str]:
+    """The unused entries no project page shows: a runner script, or an unknown project.
+    `loaded` holds every project that has a page."""
+    voids = _voids(reader) or []
+    elsewhere = [v for v in voids if v.get("family") not in loaded]
+    results = [r for found in loaded.values() for r in found.results]
+    unused = record.unused_voids(results, elsewhere)
+    return [_note(family_html.unused_text(void)) for void in unused]
+
+
+def _note_part(
+    family: str, site_doc: Doc, shown: "Shown | None", reader: Reader
+) -> tuple[str, str]:
+    """The verification note, or why it is withheld, and the page's title."""
+    note = None
+    if shown is not None:
+        note = _verification_note(site_doc, family, shown, reader)
+    if note is None:
+        return _note(NOTE_GATE), family
+    return note, str(site_doc["title"])
 
 
 def _family_page(
     family_dir: Path,
     out_dir: Path,
     reader: Reader,
-    site: tuple[Doc | None, str | None] = (None, None),
+    site: tuple[Doc | None, str | None],
+    loaded: load.Loaded,
 ) -> tuple[str, Doc | None]:
     """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1771,20 +2054,22 @@ def _family_page(
     runs = family_dir / "runs"
     docs = {s: _read_results(runs / s) for s in stamps}
     main = next((s for s in stamps if _finished(docs[s])), None)
+    read, unread = _home_runs(family_dir, docs, reader)
+    unread += [f"skipped run directory: {name}" for name in refused]
+    view = _family_verdict(family_dir.name, loaded, read, unread, reader)
+    if view is not None:
+        main = view.found.main
+        sections.append(_family_section(view))
+    sections.extend(_family_void_notes(family_dir.name, loaded, reader))
     title = family_dir.name
     if site_doc is not None:
-        shown = None
-        if main is not None:
-            shown = _verification_note(
-                site_doc, family_dir.name, main, _as_dict(docs[main]), reader
-            )
-        if shown is None:
-            sections.append(_note(NOTE_GATE))
-        else:
-            sections.append(shown)
-            title = str(site_doc["title"])
+        found = None if view is None else view.found
+        shown = None if main is None else Shown(main, _as_dict(docs[main]), found)
+        part, title = _note_part(family_dir.name, site_doc, shown, reader)
+        sections.append(part)
     if main is not None:
-        sections.append(_run_section(runs / main, main, out_dir, reader))
+        withheld = view is not None and bool(view.found.problems)
+        sections.append(_run_section(runs / main, main, out_dir, reader, withheld))
     others = [_run_section(runs / s, s, out_dir, reader) for s in stamps if s != main]
     if others:
         sections.append(
@@ -1837,13 +2122,17 @@ def render(
     good, refused = _family_dirs(audits_dir)
     named = {audits_dir / n for n in unrun if FAMILY_NAME.fullmatch(n)}
     rows = []
+    loaded: dict[str, load.Loaded] = {}
     for family_dir in sorted({*good, *(named - {audits_dir / n for n in refused})}):
         site_doc, problem = _site(family_dir.name, reader)
         out_dir = out / family_dir.name
-        _, latest = _family_page(family_dir, out_dir, reader, (site_doc, problem))
+        away = loaded[family_dir.name] = load.load_away(family_dir)
+        page_site = (site_doc, problem)
+        _, latest = _family_page(family_dir, out_dir, reader, page_site, away)
         title = str(site_doc["title"]) if site_doc else ""
         rows.append(_root_line(family_dir.name, latest, title))
     notes = [_note(f"skipped project directory: {n}") for n in refused]
+    notes += _root_void_notes(loaded, reader)
     body = "<h2>Projects</h2>\n<ul>\n" + "".join(rows) + "</ul>\n" + "".join(notes)
     (out / "index.html").write_text(_page("External proof audits", body), "utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")
@@ -1914,7 +2203,7 @@ class GitReader:
     def blob(self, path: str) -> str | None:
         try:
             return _git_text(self.repo, ["rev-parse", f"{self.rev}:{path}"])
-        except PublishError:
+        except (PublishError, ValueError):  # a NUL or a lone surrogate in `path`
             return None
 
     def recorded(self, path: str) -> "GitReader | None":
@@ -1932,7 +2221,7 @@ class GitReader:
         try:
             raw = _git(self.repo, ["cat-file", "blob", f"{self.rev}:{path}"])
             loaded = json.loads(raw)
-        except (PublishError, ValueError):
+        except (PublishError, ValueError, RecursionError):
             return None
         return loaded if isinstance(loaded, dict) else None
 

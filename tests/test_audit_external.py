@@ -1256,7 +1256,7 @@ class MainTests(unittest.TestCase):
 
 
 class StdlibOnlyTests(unittest.TestCase):
-    """R24: both scripts import only the Python standard library."""
+    """R24: the scripts import the standard library and named scripts of this repo."""
 
     def imported_roots(self, path: Path) -> set[str]:
         roots: set[str] = set()
@@ -1268,7 +1268,6 @@ class StdlibOnlyTests(unittest.TestCase):
         return roots
 
     def test_scripts_import_only_stdlib(self) -> None:
-        renderer = SCRIPTS / "render_audit_site.py"
         siblings = (  # audit_external's first-party imports, and the in-container driver
             SCRIPTS / "audit_jobs.py",
             SCRIPTS / "audit_sources.py",
@@ -1278,10 +1277,9 @@ class StdlibOnlyTests(unittest.TestCase):
         cli = SCRIPTS / "audit_toolchain_cli.py"
         self.assertTrue(cli.is_file())
         self.assertTrue(SCRIPT.is_file())
-        self.assertTrue(renderer.is_file())
         self.assertTrue(all(sibling.is_file() for sibling in siblings))
         stdlib = set(sys.stdlib_module_names)
-        for path in (renderer, *siblings):
+        for path in siblings:
             with self.subTest(script=path.name):
                 self.assertLessEqual(self.imported_roots(path), stdlib)
         with self.subTest(script=SCRIPT.name):
@@ -1298,6 +1296,41 @@ class StdlibOnlyTests(unittest.TestCase):
             self.assertLessEqual(
                 self.imported_roots(SCRIPTS / "audit_toolchain.py"), stdlib
             )
+
+    def outside(self, folder: Path, name: str) -> dict[str, set[str]]:
+        """What `name` and every script it reaches import from outside the standard
+        library and `folder`, by script; each script reached has an entry."""
+        found: dict[str, set[str]] = {}
+        waiting = [name]
+        while waiting:
+            script = waiting.pop()
+            if script in found:
+                continue
+            path = folder / f"{script}.py"
+            roots = self.imported_roots(path) - set(sys.stdlib_module_names)
+            if "scripts" in roots:  # check_project_readmes: scripts.forbidden_tokens
+                roots = roots - {"scripts"} | {"forbidden_tokens"}
+            own = {root for root in roots if (folder / f"{root}.py").is_file()}
+            found[script] = roots - own
+            waiting += own
+        return found
+
+    def test_the_site_and_all_it_imports_need_no_package(self) -> None:
+        found = self.outside(SCRIPTS, "render_audit_site")
+        self.assertEqual({k: v for k, v in found.items() if v}, {})
+        reached = {"audit_family", "audit_family_load", "audit_away", "audit_pack"}
+        self.assertLessEqual(reached | {"forbidden_tokens"}, set(found))
+
+    def test_a_package_two_imports_away_is_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (
+                ("a", "import b"),
+                ("b", "import c"),
+                ("c", "import yaml"),
+            ):
+                (Path(tmp) / f"{name}.py").write_text(text + "\n")
+            found = self.outside(Path(tmp), "a")
+        self.assertEqual(found, {"a": set(), "b": set(), "c": {"yaml"}})
 
     def test_non_stdlib_import_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -9927,7 +9960,7 @@ class UsageTests(RunnerCase):
 
 
 class ResultsFileTests(RunnerCase):
-    def test_results_json_carries_version_2_first(self) -> None:
+    def test_results_json_carries_its_version_first(self) -> None:
         self.main()
         self.assertEqual(next(iter(self.results().items())), ("results_version", 3))
 
@@ -11092,7 +11125,7 @@ def c10_record(**extra: Any) -> dict[str, Any]:
 
 
 class C10PublicRecordTests(RecordCase):
-    """R15: what `record` requires and keeps of a version 2 run's `c10`."""
+    """R15: what `record` requires and keeps of a version 3 run's `c10`."""
 
     def setUp(self) -> None:
         super().setUp()

@@ -16,7 +16,7 @@ scope: PR5
 - Change none of `scripts/audit_external.py`, `audit_sources.py`, `audit_toolchain.py`, `audit_mathlib.py`, `audit_jobs.py`, `ExportCheck.lean`, `audits/tools.json`, `audits/patches/`, any `audit.json`, any challenge or any file under `docs/audits/` (spec N5).
 - Fail closed: a record that cannot be read, or has an unexpected shape, withholds the pass and is named. It never raises out of `render`.
 - Everything taken from a record is escaped with `esc` before it reaches a page.
-- A family whose newest finished run has no `results_version` keeps today's page, byte for byte.
+- A family whose newest finished run has no `results_version` keeps today's page, byte for byte, except one corrected sentence: C10's lean4lean checks each of the project's own modules and takes its imports as given; only `leanchecker --fresh` replays from scratch (found in the reviews of Task 4).
 - Run every gate with the main checkout's `.venv/bin` first on `PATH`; a worktree has none.
 - Functions stay within ruff's C901 10, PLR0912 12, PLR0913 5 and PLR0915 50.
 - The page never calls the operator's review an approval of the mathematics.
@@ -32,7 +32,7 @@ scope: PR5
 ## Decisions
 
 - **The group.** The newest finished run (`pass`, `fail`, `error` or `away`) names the inputs and the commit. The group is every recorded run with equal `inputs` and `sha`. Only a `pass` or `away` run whose inputs are reviewed adds passes; a `fail` in any run of the group withholds, reviewed or not.
-- **Planned checks.** A fixed tuple of the checks a version 2 or 3 run records, joined with any other id seen in the group, so a check that is missing from every record is still asked for.
+- **Planned checks.** A fixed tuple of the checks a version 2 or 3 run records, joined with any other id seen in the group, so a check that is missing from every record is still asked for. The four ids the tool writes only when a step outside the checks went wrong (`setup`, `prep`, `jobs`, `run`) are never asked for, but a `fail` in one withholds.
 - **Which run the page describes.** For these families it is the newest run of the group that adds passes, else the newest finished one. An `error` run made later does not hide a finished audit.
 - **Old failures.** The page also names home runs of the same commit with other inputs whose verdict is `fail`. R29 asks this only of away results.
 - **One count.** The page keeps leaving C6 out of its count and says so in the same sentence.
@@ -82,7 +82,7 @@ class Moved(NamedTuple):
     standing: Standing
 
 class CheckVerdict(NamedTuple):
-    status: str                  # "pass", "fail" or "not passed on two processor models"
+    status: str                  # "pass", "fail", "not passed on two processor models", or for C10 "its lists differ from audit.json"
     models: tuple[str, ...]      # sorted processor models with a pass (for C10: of every module)
 
 class Family(NamedTuple):
@@ -131,11 +131,16 @@ acceptance:
 max_retries: 3
 files_touched:
   - scripts/audit_family.py
+  - scripts/audit_family_load.py
+  - scripts/audit_away_record.py
   - tests/test_audit_family.py
+  - tests/test_audit_family_load.py
+  - tests/test_audit_away_record.py
+  - tests/ci_shards.json
 depends_on: [1]
 ```
 
-**Interfaces:** produces
+**Interfaces:** `scripts/audit_family_load.py` (a file of its own, so that the rule stays pure) produces
 
 ```python
 class Loaded(NamedTuple):
@@ -148,7 +153,8 @@ def voids_of(doc: object) -> list[Mapping[str, Any]] | None: ...  # None when th
 ```
 
 - [ ] `load_away` reads `<family_dir>/away/<stamp>-<job>/result.json` and `judgments/<n>.json`. It refuses a link, a name that `audit_away_record.NAME` does not match, a missing or gapped judgment sequence, a judgment whose `judgment` is not its file's number, and JSON that is not an object. When `result.json` is withheld (it is in the latest judgment's `withheld`), the result is loaded with the fields the judgment repeats (`family`, `nonce`), so its `fail` still withholds. No `away` directory is an empty result with no problem.
-- [ ] A problem from `load_away`, an unusable void file and a malformed `exports.sha256` each become an entry of `Family.problems`; the caller passes them, so give `judge` a keyword `unread: Sequence[str] = ()`.
+- [ ] A problem from `load_away`, an unusable void file and a malformed `exports.sha256` each become an entry of `Family.problems`; the caller passes them, so give `judge` a keyword `unread: Sequence[str] = ()`. The loader also makes sure of what `judge` relies on: each `doc` and `expected` is an object, and `exports` maps text to text.
+- [ ] A later judgment that leaves `fail`, or turns `error` into `pass`, without an `approval` is refused, as the recorder refuses to write it (R26). The contents of a recorded pass are not judged again here: that is what `REJUDGE` is for.
 - [ ] Test with records that the real `audit_away_record.record_results` wrote (reuse the fixtures of `tests/test_audit_away_record.py`), so that the two formats cannot drift. Cover each refusal and a withheld `result.json`.
 - [ ] Commit.
 
@@ -172,17 +178,23 @@ acceptance:
 max_retries: 3
 files_touched:
   - scripts/render_audit_site.py
+  - scripts/audit_family_html.py
+  - scripts/audit_family.py
   - tests/test_render_audit_site.py
+  - tests/test_audit_family_html.py
+  - tests/test_audit_family.py
+  - tests/fixtures/audit-site-no-results-version.html
+  - tests/ci_shards.json
 depends_on: [2]
 ```
 
 - [ ] In `_family_page`, build the `HomeRun`s (`reviewed` from `_inputs_reviewed`), and when `applies`, take `main` from the family and add `_family_verdict_html` before the verification note. Without a usable `site.json` the section is shown too.
-- [ ] The section starts "Passed on two processor models: <models>" or "Not passed yet", followed by each problem. A table lists each check, its status and its models. A family verdict is never shown as passed when `problems` is not empty.
-- [ ] `_verification_html` and the axiom sentence take the family's statuses in place of the main run's. The gate that shows the plain-language statements still reads the main run's own C1.
+- [ ] The section starts "Passed on two processor models: <models>" or "Not passed", followed by each problem. For C10 a note says that each module passed on at least two of the models named. A table lists each check, its status and its models. A family verdict is never shown as passed when `problems` is not empty.
+- [ ] Every sentence that rests on a check having passed (the steps, the axioms, C14's, C18's and C19's) takes the family's statuses in place of the main run's. The gate that shows the plain-language statements still reads the main run's own C1.
 - [ ] With moved work, a table names the job, its status and reason, the machine (provider and instance type from `host_note`, or "the auditor's own machine"), the processor model and family, the memory, and the region. Under it: "The file hashes detect damage and mix-ups. They do not protect against a dishonest server."
-- [ ] A result with more than one judgment shows every status, in order, and the approval's reason. A voided one shows its reason. `earlier` is a list headed "Failures recorded for the same commit".
+- [ ] Every away result of the audited commit with more than one judgment, in the group or not, shows every status, in order, and the approval's reason. `Standing` holds the latest judgment only, so this is read from `Recorded`. A voided one shows its reason. `earlier` is a list headed "Failures recorded for the same commit".
 - [ ] An entry of `audits/void-results.json` for this family that matches no result is named on its page; one that names only a runner blob and matches none in any family is named on the index page.
-- [ ] Tests: a page for each of pass, withheld, moved, rejudged and voided; markup in a reason, a model and a region is escaped; a family without `results_version` renders byte for byte as before (compare with a fixture written before the change); a malformed away record gives a page with the problem named and no exception.
+- [ ] Tests: a page for each of pass, withheld, moved, rejudged and voided; markup in a reason, a model and a region is escaped; text that UTF-8 cannot encode (a lone surrogate from a record or a file name) is shown with a replacement character and does not stop the page; a family without `results_version` renders byte for byte as before (compare with a fixture written before the change); a malformed away record gives a page with the problem named and no exception.
 - [ ] Commit.
 
 ### Task 4: Audit-owned challenges, reviewed context, one count, processors
@@ -205,7 +217,9 @@ acceptance:
 max_retries: 3
 files_touched:
   - scripts/render_audit_site.py
+  - scripts/audit_family_html.py
   - tests/test_render_audit_site.py
+  - tests/test_audit_family_html.py
 depends_on: [3]
 ```
 
@@ -213,7 +227,7 @@ depends_on: [3]
 - [ ] `_lean_link` for such a challenge links to this repository at the recording commit, `audits/<family>/<name>.lean`, and never to the audited repository. `_challenge_text` reads it there. `LIMIT_LINKS` says which links point where when a family has both kinds.
 - [ ] For a statement source with `context` `reviewed`, `_source_sentence` adds that the lines around the compared declarations were not compared by a program and were read by the person running the audit, who is not a mathematician, and shows the `context_note`. `SOURCE_CLAUSE` says "the compared declarations match" for such a family. A source without `context` keeps today's words.
 - [ ] Check R32 clause by clause against the rendered `openai-bsd` page made from a fake finished run and the real `site.json` and `audit.json`: one assertion for each clause. `site.json` itself holds most of them already; change it only if a clause is missing, and say so in the report, because the operator reviews that file.
-- [ ] The count line becomes "<n> of <m> checks passed (<date>); C6, a source scan for information only, is not counted".
+- [ ] The count line becomes "<n> of <m> checks passed (<date>); C6, a source scan for information only, is not counted". For a family that `applies` judges it counts the family's statuses and says "passed on two processor models"; when the pass is withheld there is no count, and the line is "Not passed: the reasons are at the top of this page".
 - [ ] `PROCESSOR_FAMILIES` gets `AMD EPYC 9R45`: `AMD Zen 5`. A test reads every recorded `results.json` and away `result.json` under `docs/audits/` and fails for a model that is not in the table.
 - [ ] Commit.
 
@@ -250,8 +264,8 @@ depends_on: [4]
 ```
 
 - [ ] ADR-0008 gets an amendment dated 2026-12-28 with the exact sentence of Design section 6, saying that it replaces the rule of 2026-12-25, and the corrected reason for `RADCOM`. The older amendments are not edited.
-- [ ] The runbook has the rules of Design section 5 and the order of the paid work from R33, as steps with the real `make` commands. It also says: record a home run and merge that record before renting; record a `fail` of a full audit before any later run of the same inputs; each start needs the operator's yes to its reason, maximum hours and maximum price; a tool fix is tested on Beal, Euclid and Fibonacci and never re-runs a paid job; do not start one family on both home machines in the same second; the result disk must have room before the start; `vm.max_map_count` as `audits/host.json` states it; and what each outcome (`pass`, `fail`, `error`, exit 125) means. It holds no credentials and no AWS code (N4).
-- [ ] `CLAUDE.md` names `scripts/audit_family.py` and the runbook; `AGENTS.md` gets the same text; both stay under the 30,000 byte limit (27,712 today). The docstring of `audit_away_record.py` no longer says that the site does not read `standing`.
+- [ ] The runbook has the rules of Design section 5 and the order of the paid work from R33, as steps with the real `make` commands. It also says: record a home run and merge that record before renting; record a `fail` of a full audit before any later run of the same inputs; each start needs the operator's yes to its reason, maximum hours and maximum price; a tool fix is tested on Beal, Euclid and Fibonacci and never re-runs a paid job; do not start one family on both home machines in the same second; the result disk must have room before the start; `vm.max_map_count` as `audits/host.json` states it; that a PR which changes an existing file under `docs/audits/<family>/away/` is a warning sign, because records are only added; and what each outcome (`pass`, `fail`, `error`, exit 125) means. It holds no credentials and no AWS code (N4).
+- [ ] `CLAUDE.md` names `scripts/audit_family.py`, `audit_family_load.py`, `audit_family_html.py` and the runbook; `AGENTS.md` gets the same text; both stay under the 30,000 byte limit (27,712 today). The docstring of `audit_away_record.py` no longer says that the site does not read `standing`.
 - [ ] Rename `test_results_json_carries_version_2_first` to `test_results_json_carries_its_version_first`, and correct the docstring of `C10PublicRecordTests` to version 3.
 - [ ] Remove the four "BSD PR5" Backlog rows that this PR closes.
 - [ ] Commit.

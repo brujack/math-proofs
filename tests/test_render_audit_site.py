@@ -7,6 +7,7 @@ remote; nothing touches the network or a real remote.
 import contextlib
 import hashlib
 import html
+import importlib
 import importlib.util
 import io
 import json
@@ -25,6 +26,11 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "render_audit_site.py"
+for _folder in ("scripts", "tests"):
+    sys.path.insert(0, str(REPO_ROOT / _folder))
+# As in test_audit_family: it replaces `sys.modules["audit_external"]` on import, so it
+# must come before the renderer binds that name.
+importlib.import_module("test_audit_external")
 
 spec = importlib.util.spec_from_file_location("render_audit_site", SCRIPT)
 assert spec is not None and spec.loader is not None
@@ -3585,7 +3591,8 @@ class NoteReproductionTests(unittest.TestCase):
 
     def unit(self, **extra: Any) -> str:
         """The reproduction section of a run the gate would refuse; unit level."""
-        return site._reproduction_html({**full_doc(), **extra}, FAMILY, STAMP, REC_SHA)
+        shown = site.Shown(STAMP, {**full_doc(), **extra}, None)
+        return site._reproduction_html(shown, FAMILY, REC_SHA)
 
     def test_bad_toolchain_machine_and_rev_are_not_recorded(self) -> None:
         for bad in (None, 7, ""):
@@ -4921,6 +4928,1089 @@ class AwayRunPageTests(unittest.TestCase):
         self.assertLess(int(passed[0][0]), int(passed[0][1]))
 
 
+FAMILY_PASS = "Passed on two processor models"
+FAMILY_HELD = "Not passed"
+SITE_NOT_SHOWN = "plain-language statement"
+HASH_SENTENCE = (
+    "The file hashes detect damage and mix-ups. They do not protect against a "
+    "dishonest server."
+)
+VOIDS_REL = "audits/void-results.json"
+WITHHELD_COUNT = "Not passed: the reasons are at the top of this page"
+NEWER, OLDER = "20261220T000000Z", "20261219T000000Z"
+ZEN2 = "AMD Ryzen Threadripper 3960X 24-Core Processor"
+ZEN4 = "AMD Ryzen 9 7950X 16-Core Processor"
+JOB_HASH = "7" * 64
+CLOUD = {
+    "provider": "aws",
+    "instance_type": "r8a.8xlarge",
+    "region": "us-east-2",
+    "zone": "us-east-2a",
+    "image_id": "ami-1",
+}
+
+
+def family_doc(
+    model: str, statuses: dict[str, str] | None = None, **extra: Any
+) -> dict[str, Any]:
+    """A version 3 run with every planned check `pass`; `statuses` overrides."""
+    wanted = {**dict.fromkeys(site.rule.PLANNED, "pass"), **(statuses or {})}
+    checks = [check(cid, status) for cid, status in wanted.items()]
+    lists = {key: {"observed": []} for key in site.rule.LISTS}
+    for item in checks:
+        if item["id"] == "C10":
+            item["c10"] = {"not_passed": [], **lists}
+    doc = results(results_version=3, sha=NOTE_SHA, checks=checks)
+    doc["machine"] = {"cpu_model": model, "threads": 48, "usable_cpus": 40}
+    doc["jobs"] = {"C9": JOB_HASH, "C15": JOB_HASH}
+    return {**doc, **extra}
+
+
+def two_runs(**statuses: str) -> dict[str, Any]:
+    return {
+        NEWER: family_doc(ZEN4, statuses),
+        OLDER: family_doc(ZEN2, statuses),
+    }
+
+
+def away_result(
+    job: str = "C9",
+    status: str = "pass",
+    reason: str = "it ran",
+    model: str = ZEN2,
+    matched: bool = True,
+    **result: Any,
+) -> Any:
+    """One recorded away result with one judgment; `result` replaces its fields."""
+    body = {
+        "name": job,
+        "family": FAMILY,
+        "sha": NOTE_SHA,
+        "job_hash": JOB_HASH,
+        "cpu_model": model,
+        "mem_total_kb": 268435456,
+        "host_note": CLOUD,
+        **result,
+    }
+    first = {
+        "judgment": 1,
+        "status": status,
+        "reason": reason,
+        "matched": matched,
+        "dupskips": [],
+        "dupproofs": [],
+    }
+    return site.record.Recorded(f"20261221T000000Z-{job}", body, [first])
+
+
+def judged_again(recorded: Any, later: dict[str, Any]) -> Any:
+    return recorded._replace(judgments=[*recorded.judgments, later])
+
+
+def started(stamp: str, recorded: Any) -> Any:
+    """The same result from a job that started at `stamp`."""
+    return recorded._replace(name=f"{stamp}-{recorded.result['name']}")
+
+
+def family_reader(
+    stamps: Any,
+    voids: Any = (),
+    audit: Any = NOTE_AUDIT,
+    site_doc: Any = None,
+) -> FakeReader:
+    """`note_reader`, with every run recorded and a voids file at the tip."""
+    tip = note_reader(audit=audit, site_doc=site_doc)
+    tip.files[VOIDS_REL] = {"version": 1, "voids": list(voids)}
+    assert tip.records is not None
+    recorded = tip.records[results_rel()]
+    tip.records = {results_rel(stamp): recorded for stamp in stamps}
+    return tip
+
+
+@contextlib.contextmanager
+def away_loaded(results: Any, problems: tuple[str, ...] = ()) -> Iterator[None]:
+    found = site.load.Loaded(tuple(results), problems)
+    with mock.patch.object(site.load, "load_away", lambda folder: found):
+        yield
+
+
+def render_family(
+    runs: dict[str, Any],
+    away: Any = (),
+    reader: Any = None,
+    problems: tuple[str, ...] = (),
+    prepare: Any = None,
+) -> tuple[str, str]:
+    """The family page and the index of the runs, by stamp, with `away` recorded."""
+    with tmpdir() as root:
+        audits, out = root / "audits", root / "out"
+        for stamp, doc in runs.items():
+            write_run(audits, doc, stamp=stamp)
+        if prepare is not None:
+            prepare(audits / FAMILY)
+        with away_loaded(away, problems):
+            site.render(audits, out, reader or family_reader(runs))
+        page = (out / FAMILY / "index.html").read_text(encoding="utf-8")
+        return page, (out / "index.html").read_text(encoding="utf-8")
+
+
+def verdict_part(page: str) -> str:
+    """The family section, up to what follows it."""
+    start = page.index("<h2>Result across processor models</h2>")
+    end = re.search(r"<h2>(?!Result)|<p class=\"note\">|<h3>\d", page[start + 4 :])
+    return page[start : start + 4 + end.start()] if end else page[start:]
+
+
+class FamilyVerdictTests(unittest.TestCase):
+    def assert_withheld(self, page: str, *problems: str) -> None:
+        part = verdict_part(page)
+        self.assertIn(f"<strong>{FAMILY_HELD}.</strong>", part)
+        self.assertNotIn(FAMILY_PASS, page)
+        self.assertNotIn(": all passed", page)
+        self.assertNotIn(html.escape(site.AXIOM_SENTENCE), page)
+        for problem in problems:
+            self.assertIn(problem, html.unescape(part))
+
+    def test_a_pass_names_the_two_models_and_every_check(self) -> None:
+        page, index = render_family(two_runs())
+        part = verdict_part(page)
+        self.assertIn(f"<strong>{FAMILY_PASS}:</strong> {ZEN4}, {ZEN2}</p>", part)
+        rows = cells(part)
+        self.assertEqual(
+            [r[0] for r in rows], [c for c in site.rule.PLANNED if c != "C6"]
+        )
+        self.assertEqual({r[1] for r in rows}, {"pass"})
+        self.assertEqual({r[2] for r in rows}, {f"{ZEN4}, {ZEN2}"})
+        for absent in (FAMILY_HELD, "or more", "separately", HASH_SENTENCE):
+            self.assertNotIn(absent, page)
+        for absent in (
+            "judged again",
+            "Failures recorded",
+            "this run only",
+        ):
+            self.assertNotIn(absent, page)
+        self.assertIn("C1, C14, C3, C4: all passed", page)
+        self.assertNotIn(FAMILY_PASS, index)
+        self.assertNotIn("processor", index)
+
+    def test_the_section_comes_before_the_note(self) -> None:
+        page, _ = render_family(two_runs())
+        self.assertLess(
+            page.index("Result across processor models"),
+            page.index("<h2>The verification</h2>"),
+        )
+
+    def test_three_models_say_at_least_two(self) -> None:
+        runs = {**two_runs(), "20261218T000000Z": family_doc("cpu C")}
+        page, _ = render_family(runs)
+        self.assertIn(f"{FAMILY_PASS} or more:</strong>", page)
+        self.assertIn("Each check passed on at least two of them.", page)
+
+    def test_one_model_is_not_a_pass(self) -> None:
+        runs = {NEWER: family_doc(ZEN4), OLDER: family_doc(ZEN4)}
+        page, _ = render_family(runs)
+        self.assert_withheld(page, "C1: not passed on two processor models")
+
+    def test_a_failure_in_another_run_leaves_no_count(self) -> None:
+        runs = {**two_runs(), "20261218T000000Z": family_doc("cpu C", {"C5": "fail"})}
+        page, _ = render_family(runs)
+        self.assert_withheld(page, "run 20261218T000000Z: C5 failed")
+        self.assertIn(f"<p>{WITHHELD_COUNT}</p>", page)
+        self.assertNotIn("checks passed", page)
+
+    def test_a_problem_beside_passing_checks_shows_no_pass(self) -> None:
+        page, _ = render_family(two_runs(), problems=("away/junk: not a result",))
+        self.assert_withheld(page, "away/junk: not a result")
+        self.assertIn("C1 withheld, C14 withheld", page)
+        self.assertIn(f"<p>{WITHHELD_COUNT}</p>", page)
+
+    def test_moved_work_is_named_with_its_machine(self) -> None:
+        runs = two_runs(C9="away")
+        runs = {stamp: {**doc, "verdict": "away"} for stamp, doc in runs.items()}
+        away = [
+            away_result(model=ZEN2),
+            started("20261222T000000Z", away_result(model=ZEN4, host_note="own")),
+        ]
+        page, _ = render_family(runs, away)
+        part = verdict_part(page)
+        self.assertIn(FAMILY_PASS, part)
+        self.assertIn("<h3>Work done separately</h3>", part)
+        self.assertIn("<th>adds a pass</th>", part)
+        self.assertIn(HASH_SENTENCE, part)
+        table = part[part.index("Work done") :]
+        self.assertEqual(
+            cells(table),
+            [
+                [
+                    "C9", "pass", "it ran", "yes", "aws r8a.8xlarge",
+                    f"{ZEN2} (AMD Zen 2)", "256.0 GiB", "us-east-2",
+                ],
+                [
+                    "C9", "pass", "it ran", "yes", "the auditor's own machine",
+                    f"{ZEN4} (AMD Zen 4)", "256.0 GiB", "not applicable",
+                ],
+            ],
+        )  # fmt: skip
+        # the steps read the family's statuses, not the main run's `away`
+        self.assertIn("<p>C9, C10: all passed</p>", page)
+        self.assertIn(
+            "<p>18 of 18 checks passed on two processor models; C6, a "
+            "source scan for information only, is not counted</p>",
+            page,
+        )
+
+    def test_a_result_that_does_not_count_says_why(self) -> None:
+        away = [
+            away_result(matched=False),
+            started("20261222T000000Z", away_result(status="error")),
+            started(
+                "20261223T000000Z", away_result(model="", host_note={"region": "r"})
+            ),
+        ]
+        away[2].result.pop("mem_total_kb")
+        page, _ = render_family(two_runs(), away)
+        rows = cells(
+            page[
+                page.index("Work done") : page.index(
+                    "</table>", page.index("Work done")
+                )
+            ]
+        )
+        self.assertEqual(rows[0][3], "no: pass: it ran (matches no home run)")
+        self.assertEqual(rows[1][3], "no")
+        self.assertEqual(rows[2][3], "no: pass with no processor model")
+        self.assertEqual(
+            rows[2][4:], ["not recorded", "not recorded", "not measured", "r"]
+        )
+
+    def test_a_rejudged_result_shows_both_statuses_and_the_reason(self) -> None:
+        later = {
+            "judgment": 2,
+            "status": "pass",
+            "reason": "lists agree",
+            "matched": True,
+            "approval": "the list was wrong",
+            "dupskips": [],
+            "dupproofs": [],
+        }
+        away = [judged_again(away_result(status="fail", reason="lists differ"), later)]
+        page, _ = render_family(two_runs(), away)
+        self.assertIn("Results that were judged again or voided", page)
+        self.assertIn(
+            "20261221T000000Z-C9: judged fail (lists differ); then judged pass "
+            "(lists agree), reason recorded for this change: the list was wrong",
+            page,
+        )
+        self.assertNotIn("Voided", page)
+
+    def test_a_voided_result_shows_its_reason(self) -> None:
+        void = {
+            "family": FAMILY,
+            "result": "20261221T000000Z-C9",
+            "reason": "wrong machine",
+        }
+        reader = family_reader(two_runs(), voids=[void])
+        other = started("20261222T000000Z", away_result(sha="0" * 40))
+        page, _ = render_family(two_runs(), [away_result(), other], reader)
+        self.assertIn("(it ran). Voided: wrong machine</li>", page)
+        self.assertNotIn("its fail still counts", page)
+        self.assertNotIn("20261222T000000Z-C9: judged", page)
+        self.assertNotIn("matches it", page)
+
+    def test_a_result_of_another_commit_is_not_in_the_history(self) -> None:
+        later = {"judgment": 2, "status": "pass", "reason": "r", "matched": True}
+        away = [judged_again(away_result(sha="0" * 40, job_hash="0" * 64), later)]
+        page, _ = render_family(two_runs(), away)
+        self.assertNotIn("judged again", page)
+
+    def test_earlier_failures_are_listed(self) -> None:
+        away = [away_result(status="fail", reason="old failure", job_hash="0" * 64)]
+        page, _ = render_family(two_runs(), away)
+        part = verdict_part(page)
+        self.assertIn(FAMILY_PASS, part)
+        self.assertIn("<h3>Failures recorded for the same commit</h3>", part)
+        self.assertIn(
+            "These failures are from runs of the same code with other inputs or job "
+            "lists. They do not change the result above.",
+            part,
+        )
+        self.assertIn("away 20261221T000000Z-C9: fail: old failure", part)
+
+    def test_the_page_describes_the_family_s_main_run(self) -> None:
+        newest = "20261223T000000Z"
+        runs = {
+            newest: family_doc("cpu C", {"C9": "error"}, verdict="error"),
+            **two_runs(),
+        }
+        page, _ = render_family(runs)
+        self.assertIn(FAMILY_PASS, page)
+        self.assertIn("C9, C10: all passed", page)
+        self.assertLess(page.index(f"<h3>{NEWER}"), page.index("Other runs (2)"))
+        self.assertGreater(page.index(f"<h3>{newest}"), page.index("Other runs (2)"))
+
+    def test_without_a_usable_site_json_the_section_is_shown(self) -> None:
+        reader = family_reader(two_runs())
+        del reader.blobs[SITE_REL]
+        page, _ = render_family(two_runs(), reader=reader)
+        self.assertIn(FAMILY_PASS, page)
+        self.assertNotIn("The verification", page)
+
+    def test_an_unreviewed_run_adds_no_pass(self) -> None:
+        reader = family_reader(two_runs())
+        assert reader.records is not None
+        del reader.records[results_rel(OLDER)]
+        page, _ = render_family(two_runs(), reader=reader)
+        self.assert_withheld(page, "not passed on two processor models")
+
+    def test_what_cannot_be_read_withholds(self) -> None:
+        def spoil(family_dir: Path) -> None:
+            (family_dir / "runs" / OLDER / "exports.sha256").write_text("junk\n")
+            (family_dir / "runs" / "junk").mkdir()
+            broken = family_dir / "runs" / "20261201T000000Z"
+            broken.mkdir()
+            (broken / "results.json").write_text("[" * 200000)
+
+        reader = family_reader(two_runs())
+        del reader.files[VOIDS_REL]
+        page, _ = render_family(two_runs(), reader=reader, prepare=spoil)
+        self.assert_withheld(
+            page,
+            f"run {OLDER}: unreadable exports.sha256",
+            "skipped run directory: junk",
+            "run 20261201T000000Z: results.json unreadable",
+            "audits/void-results.json is missing or not usable",
+        )
+
+    def test_an_unreadable_audit_json_withholds(self) -> None:
+        with mock.patch.object(site, "_recorded_audit", lambda *args: None):
+            page, _ = render_family(two_runs())
+        self.assert_withheld(page, f"{CONFIG_REL} of run {NEWER} could not be read")
+
+    def test_the_lists_of_the_recorded_audit_json_are_compared(self) -> None:
+        audit = {**NOTE_AUDIT, "expected_dupskips": ["A.b"]}
+        page, _ = render_family(
+            two_runs(), reader=family_reader(two_runs(), audit=audit)
+        )
+        self.assert_withheld(page, "dupskips differ from audit.json")
+
+    def test_malformed_runs_give_a_page(self) -> None:
+        unplaced = f"run {OLDER}: unreadable verdict, inputs or commit"
+        for field, value, problem in (
+            ("checks", "x", f"run {OLDER}: unreadable checks"),
+            ("checks", [1], f"run {OLDER}: unreadable checks"),
+            ("jobs", [], f"run {OLDER}: unreadable jobs"),
+            ("machine", "x", "C1: not passed on two processor models"),
+            ("inputs", "x", unplaced),
+            ("sha", 5, unplaced),
+        ):
+            with self.subTest(field=field, value=value):
+                runs = two_runs()
+                runs[OLDER][field] = value
+                page, _ = render_family(runs)
+                self.assert_withheld(page, problem)
+
+    def test_markup_is_escaped(self) -> None:
+        note = {**CLOUD, "region": "<region>", "provider": "<maker>"}
+        later = {
+            "judgment": 2,
+            "status": "fail",
+            "reason": "<reason>",
+            "matched": True,
+            "approval": "<approval>",
+        }
+        away = [
+            judged_again(away_result(job="<job>", model="<model>", host_note=note), later),
+            started("20261222T000000Z", away_result(reason="<earlier>", status="fail", job_hash="0" * 64)),
+        ]  # fmt: skip
+        away[0] = away[0]._replace(result={**away[0].result, "name": "<job>"})
+        stored = two_runs()
+        stored[NEWER]["jobs"]["<job>"] = JOB_HASH
+        page, _ = render_family(stored, away, problems=("<problem>",))
+        for word in ("job", "model", "region", "maker", "reason", "approval",
+                     "earlier", "problem"):  # fmt: skip
+            self.assertNotIn(f"<{word}>", page, word)
+            self.assertIn(f"&lt;{word}&gt;", page, word)
+
+    def test_text_utf8_cannot_encode_is_replaced(self) -> None:
+        def name_it(family_dir: Path) -> None:
+            os.mkdir(os.fsencode(family_dir / "runs") + b"/bad\xff")
+
+        away = [away_result(status="fail", reason="lone \ud800 one")]
+        page, _ = render_family(two_runs(), away, prepare=name_it)
+        self.assert_withheld(page, "lone \ufffd one", "bad\ufffd")
+
+    def test_a_void_that_matches_nothing_is_named(self) -> None:
+        voids = [
+            {"family": FAMILY, "result": "20261201T000000Z-C9", "reason": "typo <a>"},
+            {"runner_blob": "4" * 40, "reason": "bad runner"},
+            {"family": "nowhere", "result": "20261201T000000Z-C9", "reason": "lost"},
+        ]
+        page, index = render_family(two_runs(), reader=family_reader(two_runs(), voids))
+        self.assertIn(
+            f"result 20261201T000000Z-C9 of project {FAMILY}, and no readable recorded result "
+            "matches it: typo &lt;a&gt;",
+            page,
+        )
+        self.assertNotIn("bad runner", page)
+        self.assertNotIn("lost", page)
+        self.assertIn(
+            f"runner script {'4' * 40}, and no readable recorded result", index
+        )
+        self.assertIn("of project nowhere", index)
+        self.assertNotIn("typo", index)
+
+    def test_a_runner_blob_some_result_ran_is_not_unused(self) -> None:
+        void = {"runner_blob": "4" * 40, "reason": "bad runner"}
+        away = [away_result(scripts={"x": "4" * 40})]
+        reader = family_reader(two_runs(), [void])
+        page, index = render_family(two_runs(), away, reader)
+        self.assertNotIn("bad runner", index)
+        self.assertIn("Voided: bad runner", page)
+
+
+CLAIM_AUDIT = {
+    **NOTE_AUDIT,
+    "mathlib_rev": "1" * 40,
+    "toolchain": TOOLCHAIN,
+}
+C14_SAYS = "statement text of 3 declarations is identical"
+C18_SAYS = "every Mathlib build file present"
+C19_SAYS = "Every constant in the exports was compared"
+C6_SAYS = "decide +kernel 22"
+C14_LINK = "independent statement source</a>"
+
+
+def claim_doc(model: str, **statuses: str) -> dict[str, Any]:
+    """A run whose passing checks give every sentence a page can rest on one."""
+    doc = family_doc(model, statuses)
+    doc["repo"] = "https://github.com/org/proj.git"
+    by_id = {c["id"]: c for c in doc["checks"]}
+    by_id["C14"]["sources"] = [{**C14_ENTRY, "repo": SRC_REPO}]
+    by_id["C18"].update(detail="lean=source", counts={"files": 7})
+    by_id["C13"]["counts"] = {"modules": 41}
+    by_id["C6"]["counts"] = dict(C6_COUNTS)
+    counts = {}
+    for name in ("Beal", "Flt"):
+        for kind, unreached in site.C19_UNREACHED:
+            counts[f"{name}_{kind}_n"] = 5
+            counts[f"{name}_{kind}_u"] = unreached
+    by_id["C19"]["counts"] = counts
+    return doc
+
+
+def claim_runs(**extra: Any) -> dict[str, Any]:
+    return {NEWER: claim_doc(ZEN4), OLDER: claim_doc(ZEN2), **extra}
+
+
+def render_claims(runs: dict[str, Any], **kwargs: Any) -> str:
+    reader = family_reader(runs, audit=CLAIM_AUDIT)
+    return render_family(runs, reader=reader, **kwargs)[0]
+
+
+class ClaimTests(unittest.TestCase):
+    """A sentence that rests on a passed check goes when the family does not pass it."""
+
+    def test_a_passing_family_says_all_of_them(self) -> None:
+        page = render_claims(claim_runs())
+        for sentence in (C14_SAYS, C18_SAYS, C19_SAYS, C6_SAYS, "(41 modules)"):
+            self.assertIn(sentence, page_text(page))
+        self.assertIn(C14_LINK, page)
+        self.assertNotIn("Withheld:", page)
+
+    def test_a_check_failed_elsewhere_in_the_group_takes_its_sentence(self) -> None:
+        failed = claim_doc("cpu C", C14="fail", C18="fail", C19="fail")
+        page = render_claims(claim_runs(**{"20261218T000000Z": failed}))
+        for sentence in (C14_SAYS, C18_SAYS, C19_SAYS):
+            self.assertNotIn(sentence, page_text(page))
+        self.assertNotIn(C14_LINK, page)
+
+    def test_a_family_withheld_for_another_reason_says_none_of_them(self) -> None:
+        page = render_claims(claim_runs(), problems=("away/junk: no",))
+        for sentence in (C14_SAYS, C18_SAYS, C19_SAYS):
+            self.assertNotIn(sentence, page_text(page))
+        self.assertNotIn(C14_LINK, page)
+        text = page_text(page)
+        self.assertIn(
+            "Withheld: this check passed, but the result as a whole did not.", text
+        )
+        # the run's own counts are not claims of a pass
+        self.assertIn(C6_SAYS, text)
+
+    def test_the_withheld_main_run_says_it_passed_alone(self) -> None:
+        page = render_claims(claim_runs(), problems=("away/junk: no",))
+        self.assertIn(f"<h3>{NEWER}: pass (this run only)</h3>", page)
+        self.assertIn(f"<h3>{OLDER}: pass</h3>", page)
+
+
+class HostileNumberTests(unittest.TestCase):
+    def test_a_huge_integer_is_not_measured(self) -> None:
+        runs = claim_runs()
+        for doc in runs.values():
+            for item in doc["checks"]:
+                item.update(seconds=10**400, peak_rss_kb=10**400)
+        away = [away_result(mem_total_kb=10**400)]
+        page, _ = render_family(runs, away)
+        self.assertIn("not measured", page)
+        self.assertIn("total 0.0 s", page)
+
+    def test_a_comparator_name_that_is_not_a_string_is_skipped(self) -> None:
+        runs = claim_runs()
+        for doc in runs.values():
+            doc["comparators"].append({"name": ["x"], "theorem_names": []})
+        reader = family_reader(runs, audit=CLAIM_AUDIT)
+        assert reader.records is not None
+        # `site.json` is checked against the tip's `audit.json`; the note reads the
+        # recorded one
+        recorded = reader.records[results_rel(NEWER)]
+        junk = [*CLAIM_AUDIT["comparators"], {"name": {"y": 1}}]
+        recorded.files[CONFIG_REL] = {**CLAIM_AUDIT, "comparators": junk}
+        page, _ = render_family(runs, reader=reader)
+        self.assertIn(C14_SAYS, page_text(page))
+        self.assertNotIn("<h2>[", page)
+
+
+class GitReaderDepthTests(unittest.TestCase):
+    def test_json_nested_too_deep_is_like_bad_json(self) -> None:
+        reader = site.GitReader(REPO_ROOT, "origin", "HEAD")
+        with mock.patch.object(site, "_git", return_value=b"[" * 200000):
+            self.assertIsNone(reader.json("x.json"))
+
+
+class TableNoteTests(unittest.TestCase):
+    C10 = (
+        "For C10 the column names every model that passed some module. Each module "
+        "passed on at least two of them."
+    )
+
+    def test_the_c10_note_is_said_only_of_a_pass(self) -> None:
+        self.assertIn(self.C10, render_family(two_runs())[0])
+        runs = two_runs(C10="fail")
+        self.assertNotIn(self.C10, render_family(runs)[0])
+
+    def test_the_voided_fail_that_still_counts(self) -> None:
+        void = {"family": FAMILY, "result": "20261221T000000Z-C9", "reason": "r"}
+        away = [away_result(status="fail")]
+        reader = family_reader(two_runs(), [void])
+        page, _ = render_family(two_runs(), away, reader)
+        self.assertIn("Voided: r; its fail still counts</li>", page)
+        self.assertIn("<td>no: Voided: r; its fail still counts</td>", page)
+
+
+class FamilyInputTests(unittest.TestCase):
+    """What the renderer hands the rule, and where it reads it."""
+
+    def test_a_voided_result_adds_no_pass(self) -> None:
+        runs = two_runs(C9="away")
+        away = [
+            away_result(model=ZEN2),
+            started("20261222T000000Z", away_result(model=ZEN4)),
+        ]
+        void = {"family": FAMILY, "result": "20261222T000000Z-C9", "reason": "r"}
+        page, _ = render_family(runs, away, family_reader(runs, [void]))
+        self.assertIn(FAMILY_HELD, page)
+        self.assertIn("C9: not passed on two processor models", page)
+
+    def test_the_exports_of_every_run_are_compared(self) -> None:
+        def differ(family_dir: Path) -> None:
+            path = family_dir / "runs" / OLDER / "exports.sha256"
+            path.write_text(f"{'0' * 64}  exports/c.ndjson\n", "utf-8")
+
+        page, _ = render_family(two_runs(), prepare=differ)
+        self.assertIn("two values of export exports/c.ndjson", page)
+
+    def test_the_history_is_of_the_group_s_commit(self) -> None:
+        runs = {"20261223T000000Z": family_doc("cpu C", verdict="partial")}
+        runs["20261223T000000Z"]["sha"] = "9" * 40
+        later = {"judgment": 2, "status": "pass", "reason": "r", "matched": True}
+        away = [judged_again(away_result(), later)]
+        page, _ = render_family({**runs, **two_runs()}, away)
+        self.assertIn("Results that were judged again or voided", page)
+
+    def test_a_runner_blob_is_looked_for_in_every_family(self) -> None:
+        void = {"runner_blob": "4" * 40, "reason": "bad runner"}
+        held = {"zz-other": [away_result(scripts={"x": "4" * 40})]}
+
+        def load_away(family_dir: Path) -> Any:
+            return site.load.Loaded(tuple(held.get(family_dir.name, [])), ())
+
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            write_run(audits, family_doc(ZEN4))
+            write_run(audits, family_doc(ZEN4, family="zz-other"))
+            reader = family_reader([STAMP], [void])
+            with mock.patch.object(site.load, "load_away", load_away):
+                site.render(audits, out, reader)
+            index = (out / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("bad runner", index)
+
+    def test_away_results_are_loaded_once_for_each_family(self) -> None:
+        seen: list[str] = []
+
+        def load_away(family_dir: Path) -> Any:
+            seen.append(family_dir.name)
+            return site.load.Loaded((), ())
+
+        with tmpdir() as root:
+            audits = root / "audits"
+            write_run(audits, family_doc(ZEN4))
+            void = {"runner_blob": "4" * 40, "reason": "r"}
+            reader = family_reader([STAMP], [void])
+            with mock.patch.object(site.load, "load_away", load_away):
+                site.render(audits, root / "out", reader)
+        self.assertEqual(seen, [FAMILY])
+
+
+BSD = "openai-bsd"
+BSD_DIR = REPO_ROOT / "audits" / BSD
+BSD_AUDIT = json.loads((BSD_DIR / "audit.json").read_text(encoding="utf-8"))
+BSD_SITE = json.loads((BSD_DIR / "site.json").read_text(encoding="utf-8"))
+BSD_TOOLS = json.loads((REPO_ROOT / "audits/tools.json").read_text(encoding="utf-8"))
+BSD_REPO = BSD_AUDIT["repo"].removesuffix(".git")
+OWNED = ("EllipticRH", "EllipticCompletion")
+INSTRUCTIONS = "The instructions for that reading were:"
+READ_BY = (
+    "The lines around the compared declarations were not compared by a program. They "
+    "were read by the person running this audit, who is not a mathematician."
+)
+
+
+def bsd_reader(stamps: Any, audit: Any = BSD_AUDIT) -> FakeReader:
+    """The real reviewed files of `openai-bsd`, as the recording commit holds them."""
+    texts = {
+        c["challenge"]: (REPO_ROOT / c["challenge"]).read_text(encoding="utf-8")
+        if (REPO_ROOT / c["challenge"]).is_file()
+        else ""
+        for c in audit["comparators"]
+        if c.get("challenge_source") == "audits"
+    }
+    files = {
+        f"audits/{BSD}/audit.json": audit,
+        f"audits/{BSD}/site.json": BSD_SITE,
+        "audits/tools.json": BSD_TOOLS,
+        VOIDS_REL: {"version": 1, "voids": []},
+    }
+    blobs = dict.fromkeys(INPUTS, "1" * 40)
+    blobs |= dict.fromkeys([*files, *texts], "1" * 40)
+    required = site._required_inputs(
+        {"toolchain": audit["toolchain"]}, BSD, FakeReader(blobs, files)
+    )
+    assert required is not None
+    blobs |= dict.fromkeys(required, "1" * 40)
+    reader = FakeReader(blobs, files, rev=REC_SHA, texts=texts)
+    reader.records = {
+        f"docs/audits/{BSD}/runs/{stamp}/results.json": reader for stamp in stamps
+    }
+    return reader
+
+
+def bsd_runs(reader: FakeReader, **statuses: str) -> dict[str, Any]:
+    """Fake finished runs of `openai-bsd` on two processor models."""
+    required = site._required_inputs({"toolchain": BSD_AUDIT["toolchain"]}, BSD, reader)
+    assert required is not None
+    runs = {}
+    for stamp, model in ((NEWER, ZEN4), (OLDER, ZEN2)):
+        doc = family_doc(model, statuses, family=BSD, repo=BSD_AUDIT["repo"])
+        doc.update(sha=BSD_AUDIT["sha"], toolchain=BSD_AUDIT["toolchain"])
+        doc["inputs"] = dict.fromkeys(required, "1" * 40)
+        doc["comparators"] = [
+            comparator(c["name"], c["theorem_names"], "unattested", "unattested")
+            for c in BSD_AUDIT["comparators"]
+        ]
+        sources = [
+            {
+                **{k: src[k] for k in ("repo", "commit", "path")},
+                "committed": "2026-01-01",
+                "audited_committed": "2026-12-01",
+            }
+            for src in BSD_AUDIT["statement_sources"]
+        ]
+        next(c for c in doc["checks"] if c["id"] == "C14")["sources"] = sources
+        lists = {
+            key: {"observed": BSD_AUDIT[f"expected_{key}"]} for key in site.rule.LISTS
+        }
+        next(c for c in doc["checks"] if c["id"] == "C10")["c10"].update(lists)
+        runs[stamp] = doc
+    return runs
+
+
+def bsd_page(audit: Any = BSD_AUDIT, **statuses: str) -> str:
+    reader = bsd_reader((NEWER, OLDER), audit)
+    with tmpdir() as root:
+        audits, out = root / "audits", root / "out"
+        for stamp, doc in bsd_runs(reader, **statuses).items():
+            write_run(audits, doc, stamp=stamp)
+        site.render(audits, out, reader)
+        return (out / BSD / "index.html").read_text(encoding="utf-8")
+
+
+def theorem_block(page: str, name: str) -> str:
+    heading = f"<h2>{html.escape(BSD_SITE['statements'][name]['heading'])}</h2>"
+    return page[page.index(heading) :].split("<h2>")[1]
+
+
+class BsdPageTests(unittest.TestCase):
+    """R32, clause by clause, on the page of the real reviewed files."""
+
+    page: ClassVar[str]
+    text: ClassVar[str]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.page = bsd_page()
+        cls.text = " ".join(html.unescape(page_text(cls.page)).split())
+
+    def block(self, name: str) -> str:
+        return " ".join(
+            html.unescape(page_text(theorem_block(self.page, name))).split()
+        )
+
+    def test_the_page_is_a_passing_family_s(self) -> None:
+        self.assertIn(FAMILY_PASS, self.text)
+        self.assertIn(
+            "18 of 18 checks passed on two processor models; C6, a "
+            "source scan for information only, is not counted",
+            self.text,
+        )
+        self.assertNotIn(SITE_NOT_SHOWN, self.text)
+
+    def test_theorem_1_is_the_rank_part_only(self) -> None:
+        self.assertIn(
+            "This is the rank part of the Birch and Swinnerton-Dyer conjecture only.",
+            self.block("BSD"),
+        )
+
+    def test_no_claim_about_the_coefficient_or_sha(self) -> None:
+        self.assertIn(
+            "It makes no claim about the leading coefficient or about the "
+            "Tate-Shafarevich group (Sha).",
+            self.block("BSD"),
+        )
+
+    def test_definitions_compared_with_deepmind_s_by_program(self) -> None:
+        self.assertIn(
+            "Its definitions are compared by program with those in Google DeepMind's "
+            "formal-conjectures.",
+            self.block("BSD"),
+        )
+
+    def test_the_lines_around_were_read_by_a_non_mathematician(self) -> None:
+        self.assertIn(
+            "they are read by the person running this audit, who is not a "
+            "mathematician.",
+            self.block("BSD"),
+        )
+        self.assertEqual(self.text.count(READ_BY), len(BSD_AUDIT["statement_sources"]))
+
+    def test_the_context_notes_are_shown_whole(self) -> None:
+        for source in BSD_AUDIT["statement_sources"]:
+            note = html.escape(source["context_note"], quote=True)
+            marked = re.sub("`([^`]*)`", r"<code>\1</code>", note)
+            self.assertIn(f"<p>{INSTRUCTIONS} {marked}</p>", self.page)
+
+    def test_the_source_clause_names_the_compared_declarations(self) -> None:
+        self.assertIn(
+            "for each statement with an earlier source configured the compared "
+            "declarations match that source's",
+            self.text,
+        )
+
+    def test_theorems_2_and_3_have_no_outside_version(self) -> None:
+        for name in OWNED:
+            self.assertIn("no outside version of it is known to us", self.block(name))
+
+    def test_theorem_3_was_written_here_and_is_unreviewed(self) -> None:
+        block = self.block("EllipticCompletion")
+        self.assertIn("This statement was written for this audit", block)
+        self.assertIn("no outside mathematician has reviewed it", block)
+
+    def test_sutherland_extracted_theorem_2(self) -> None:
+        self.assertIn(
+            "A. V. Sutherland extracted this statement", self.block("EllipticRH")
+        )
+
+    def test_the_two_l_functions_are_not_claimed_equal(self) -> None:
+        block = self.block("EllipticRH")
+        self.assertIn("differently from theorem 1", block)
+        self.assertIn("This audit does not claim that the two are equal", block)
+
+    def test_the_sanity_theorems_rest_on_theorems_2_and_3(self) -> None:
+        self.assertIn("assume theorems 2 and 3", self.text)
+
+    def test_the_modules_built_with_extra_options_are_named(self) -> None:
+        for module in BSD_AUDIT["library_options"]:
+            self.assertIn(f"{module} and every module below it", self.text)
+
+    def test_owned_challenges_link_to_this_repository(self) -> None:
+        for name in OWNED:
+            url = f"{AUDIT_REPO}/blob/{REC_SHA}/audits/{BSD}/{name}.lean"
+            block = theorem_block(self.page, name)
+            self.assertIn(f'<a href="{url}">Lean statement</a>', block)
+            self.assertNotIn(f"{BSD_REPO}/blob", block)
+            self.assertNotIn("could not be verified", block)
+
+    def test_the_audited_repository_s_challenge_links_there(self) -> None:
+        url = f"{BSD_REPO}/blob/{BSD_AUDIT['sha']}/lean/ComparatorChallenges/BSD.lean"
+        self.assertIn(
+            f'<a href="{url}">Lean statement</a>', theorem_block(self.page, "BSD")
+        )
+
+    def test_the_limit_on_links_says_which_point_where(self) -> None:
+        self.assertIn(
+            "The Lean statement links for BSD point into the audited repository; "
+            "those for EllipticRH, EllipticCompletion point into this audit's own "
+            "repository, at the commit that recorded the run.",
+            self.text,
+        )
+
+
+class BsdVariantTests(unittest.TestCase):
+    def test_only_owned_challenges_are_described_as_such(self) -> None:
+        audit = {
+            **BSD_AUDIT,
+            "comparators": [
+                {**c, "challenge_source": "audits"} for c in BSD_AUDIT["comparators"]
+            ],
+        }
+        text = page_text(bsd_page(audit))
+        self.assertIn(
+            "The Lean statement links point into this audit", html.unescape(text)
+        )
+        self.assertNotIn("into the audited repository", text)
+
+    def test_a_source_without_context_keeps_today_s_words(self) -> None:
+        sources = [
+            {k: v for k, v in s.items() if k not in ("context", "context_note")}
+            for s in BSD_AUDIT["statement_sources"]
+        ]
+        text = html.unescape(
+            page_text(bsd_page({**BSD_AUDIT, "statement_sources": sources}))
+        )
+        self.assertNotIn(READ_BY, " ".join(text.split()))
+        self.assertIn("matches that source's declarations", " ".join(text.split()))
+
+    def test_an_owned_challenge_that_is_not_the_pinned_one_is_said(self) -> None:
+        reader = bsd_reader((NEWER, OLDER))
+        reader.texts = dict.fromkeys(reader.texts, "changed")
+        with tmpdir() as root:
+            for stamp, doc in bsd_runs(reader).items():
+                write_run(root / "audits", doc, stamp=stamp)
+            site.render(root / "audits", root / "out", reader)
+            page = (root / "out" / BSD / "index.html").read_text(encoding="utf-8")
+        self.assertIn("could not be verified", theorem_block(page, "EllipticRH"))
+
+
+class OldFamilyCountTests(unittest.TestCase):
+    def test_a_family_without_results_version_keeps_its_count_line(self) -> None:
+        page = note_page(full_doc())
+        self.assertIn("checks passed (2026-12-17)</p>", page)
+        self.assertNotIn("is not counted", page)
+
+
+class ConfigInputsTests(unittest.TestCase):
+    def test_they_are_the_tool_s_for_every_audit_here(self) -> None:
+        tool = sys.modules["audit_external"]
+        paths = sorted((REPO_ROOT / "audits").glob("*/audit.json"))
+        self.assertIn(BSD_DIR / "audit.json", paths)
+        for path in paths:
+            with self.subTest(family=path.parent.name):
+                config = json.loads(path.read_text(encoding="utf-8"))
+                sanity = config.get("sanity")
+                wanted = [sanity] if isinstance(sanity, str) else []
+                wanted += tool._comparator_inputs(config["comparators"])
+                self.assertEqual(site._config_inputs(config), wanted)
+
+
+class ProcessorTableTests(unittest.TestCase):
+    def test_every_recorded_processor_has_a_family(self) -> None:
+        root = REPO_ROOT / "docs" / "audits"
+        models = [
+            json.loads(path.read_text(encoding="utf-8"))["machine"]["cpu_model"]
+            for path in root.glob("*/runs/*/results.json")
+        ]
+        self.assertTrue(models)
+        models += [
+            json.loads(path.read_text(encoding="utf-8")).get("cpu_model")
+            for path in root.glob("*/away/*/result.json")
+        ]
+        self.assertEqual(set(models) - set(site.PROCESSOR_FAMILIES), set())
+
+    def test_the_rented_epyc_is_listed(self) -> None:
+        self.assertEqual(site.PROCESSOR_FAMILIES["AMD EPYC 9R45"], "AMD Zen 5")
+
+
+REPLAY_STEP = (
+    "leanchecker --fresh replays the whole proof from scratch, with everything it "
+    "imports. The patched lean4lean, a separate kernel implementation, checks each of "
+    "the project's own modules and takes what they import as given; it skips a "
+    "declaration structurally identical to one already loaded (the dupskip patch, "
+    "named in the trust base)."
+)
+HOME_ONLY = "(home run only)"
+PACKED = (
+    'The jobs under "Work done separately" were packed and run on another machine: '
+    "make audit-pack, then make audit-away."
+)
+
+
+def flat(page: str) -> str:
+    return " ".join(html.unescape(page_text(page)).split())
+
+
+def words(page: str) -> str:
+    """`flat` without the space a removed `<code>` tag leaves before punctuation."""
+    return re.sub(r"<[^>]+>", "", " ".join(html.unescape(page).split()))
+
+
+class ReplayWordingTests(unittest.TestCase):
+    def test_a_judged_family_says_what_lean4lean_takes_as_given(self) -> None:
+        self.assertIn(REPLAY_STEP, words(render_claims(claim_runs())))
+
+    def test_a_family_without_results_version_is_corrected_too(self) -> None:
+        # the sentence is in the verification note, which the versionless fixture
+        # (no `site.json`) does not hold
+        page = words(note_page(full_doc()))
+        self.assertIn(REPLAY_STEP, page)
+        self.assertNotIn("Every module of the proof is replayed", page)
+
+
+class SourceKindTests(unittest.TestCase):
+    EARLIER_LIMIT = "beyond C14's comparison with an earlier statement."
+
+    def test_reviewed_sources_are_never_called_independent(self) -> None:
+        page = bsd_page()
+        self.assertEqual(page.count("earlier statement source</a>"), 2)
+        self.assertNotIn("independent statement source</a>", page)
+        self.assertIn(self.EARLIER_LIMIT, flat(page))
+        self.assertNotIn("earlier, independent", flat(page))
+        self.assertNotIn("with an independent source", flat(page))
+
+    def test_a_mix_names_each_link_and_takes_the_weaker_clause(self) -> None:
+        first, second = BSD_AUDIT["statement_sources"]
+        context = ("context", "context_note")
+        plain_first = {k: v for k, v in first.items() if k not in context}
+        plain_second = {k: v for k, v in second.items() if k not in context}
+        for sources in ([first, plain_second], [plain_first, second]):
+            page = bsd_page({**BSD_AUDIT, "statement_sources": sources})
+            self.assertEqual(page.count("earlier statement source</a>"), 1)
+            self.assertEqual(page.count("independent statement source</a>"), 1)
+            self.assertIn(self.EARLIER_LIMIT, flat(page))
+            self.assertIn("with an earlier source configured", flat(page))
+
+    def test_a_note_without_a_reviewed_context_is_not_shown(self) -> None:
+        sources = [
+            {**s, "context": "other", "context_note": "SECRET-NOTE"}
+            for s in BSD_AUDIT["statement_sources"]
+        ]
+        page = bsd_page({**BSD_AUDIT, "statement_sources": sources})
+        self.assertNotIn("SECRET-NOTE", page)
+        self.assertNotIn(INSTRUCTIONS, page)
+        self.assertIn("independent statement source</a>", page)
+        self.assertIn("earlier, independent statement.", flat(page))
+
+    def test_one_declaration_is_singular(self) -> None:
+        text = flat(bsd_page())
+        self.assertIn("text of 1 declaration is identical", text)
+        self.assertIn("text of 2 declarations is identical", text)
+
+
+class ReproductionTests(unittest.TestCase):
+    def test_moved_work_labels_the_home_run_s_figures(self) -> None:
+        runs = two_runs(C9="away")
+        away = [
+            away_result(model=ZEN2),
+            started("20261222T000000Z", away_result(model=ZEN4)),
+        ]
+        page = words(render_family(runs, away)[0])
+        self.assertIn(f"Run time {HOME_ONLY}: ", page)
+        self.assertIn(f"Peak memory {HOME_ONLY}: ", page)
+        self.assertIn(PACKED, page)
+
+    def test_without_moved_work_nothing_is_added(self) -> None:
+        for page in (words(render_family(two_runs())[0]), words(note_page())):
+            self.assertIn("Run time: ", page)
+            self.assertIn("Peak memory: ", page)
+            self.assertNotIn(HOME_ONLY, page)
+            self.assertNotIn("audit-pack", page)
+
+
+class VerdictSourceTests(unittest.TestCase):
+    def test_audit_json_is_read_where_the_run_was_recorded(self) -> None:
+        reader = family_reader(two_runs())
+        reader.files[CONFIG_REL] = {**NOTE_AUDIT, "expected_dupskips": ["Z.z"]}
+        page, _ = render_family(two_runs(), reader=reader)
+        self.assertIn(FAMILY_PASS, page)
+
+    def test_a_cleared_fail_is_not_said_to_count(self) -> None:
+        void = {
+            "family": FAMILY,
+            "result": "20261221T000000Z-C9",
+            "reason": "r",
+            "clears_fail": True,
+        }
+        reader = family_reader(two_runs(), [void])
+        page, _ = render_family(two_runs(), [away_result(status="fail")], reader)
+        self.assertIn("Voided: r</li>", page)
+        self.assertIn("<td>no: Voided: r</td>", page)
+        self.assertNotIn("its fail still counts", page)
+
+    def test_only_a_passed_run_is_marked_this_run_only(self) -> None:
+        runs = {stamp: {**doc, "verdict": "away"} for stamp, doc in two_runs().items()}
+        page, _ = render_family(runs, problems=("away/junk: no",))
+        self.assertIn(FAMILY_HELD, page)
+        self.assertNotIn("this run only", page)
+
+
+class FamilyRecordTests(unittest.TestCase):
+    """Away results as the real recorder writes them, loaded from a copy of the tree."""
+
+    def test_recorded_results_and_a_junk_entry(self) -> None:
+        load_tests = importlib.import_module("test_audit_family_load")
+        case = load_tests.LoadCase("run")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.recorded()
+        family_dir = case.copy()
+        name = family_dir.name
+        (family_dir / "away" / "junk").mkdir()
+        doc = family_doc(ZEN4, family=name)
+        write_run(family_dir.parent, doc, stamp=NEWER)
+        audit = {"family": name}
+        reader = FakeReader(
+            files={
+                f"audits/{name}/audit.json": audit,
+                VOIDS_REL: {"version": 1, "voids": []},
+            }
+        )
+        out = case.tmp / "site"
+        site.render(family_dir.parent, out, reader)
+        page = (out / name / "index.html").read_text(encoding="utf-8")
+        self.assertIn(FAMILY_HELD, page)
+        self.assertIn("away/junk: the name is not &lt;stamp&gt;-&lt;job&gt;", page)
+
+
+class UnaskablePathTests(unittest.TestCase):
+    def test_a_path_git_cannot_be_given_has_no_blob(self) -> None:
+        reader = site.GitReader(REPO_ROOT, "origin", "HEAD")
+        for path in ("a\0b", "a\ud800b"):
+            with self.subTest(path=path):
+                self.assertIsNone(reader.blob(path))
+
+
+class UnversionedFamilyTests(unittest.TestCase):
+    """A family whose newest finished run has no `results_version` keeps its page."""
+
+    def test_the_page_is_byte_for_byte_as_before(self) -> None:
+        fixture = (
+            REPO_ROOT / "tests" / "fixtures" / "audit-site-no-results-version.html"
+        )
+        self.assertEqual(render_one(results())[1], fixture.read_text(encoding="utf-8"))
+
+    def test_an_older_versioned_run_does_not_change_that(self) -> None:
+        runs = {NEWER: results(), OLDER: family_doc(ZEN2)}
+        page, _ = render_family(runs, reader=READER)
+        self.assertNotIn("Result across processor models", page)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -5048,7 +6138,9 @@ class C18SentenceTests(unittest.TestCase):
         self.assertEqual(digest, NO_C18_PAGE_SHA256)
 
 
-NO_C18_PAGE_SHA256 = "53b818387108fcf09a1658f7ff55b2863e486af49f2d1ed7ac6e23863634a357"
+# Changed once for one sentence, the "Independent replays" step, which said lean4lean
+# replayed every module from scratch. It does not: it takes imports as given.
+NO_C18_PAGE_SHA256 = "809c4ff602dcab2a6d60a309a32543ef76d7c7c314b03dd21a51536fc080610c"
 
 
 C19_CLAIMS = (

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib
 import importlib.util
 import io
 import json
@@ -26,6 +27,10 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))  # the scripts import their siblings
+# It replaces `sys.modules["audit_external"]` on import, so it must come before any
+# module here binds that name: `audit_away` would keep a copy no test patches.
+sys.path.insert(0, str(REPO_ROOT / "tests"))
+importlib.import_module("test_audit_external")
 
 
 def _load(name: str) -> Any:
@@ -55,6 +60,7 @@ SOLUTION = "Sol.Top"
 PROOF = f"{ONE}: A.lemma"
 SECOND = "dupproof: checked second proof of A.lemma"  # A.One's, which it must print
 SKIPPED = "dupskip: skipped identical duplicate "
+ENTRY_REASON = "the operator agrees"
 CHECKER = "/audit/toolchain/bin/leanchecker"
 L4L = "/audit/bin/lean4lean"
 GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
@@ -135,6 +141,7 @@ class RecordCase(unittest.TestCase):
         self.jobs = {n: make_job(n) for n in ("C9", "C15", ONE, TWO)}
         self.audit: dict[str, Any] = {
             "family": FAMILY,
+            "sha": SHA,
             "expected_dupskips": ["A.dup"],
             "expected_dupproofs": [PROOF],
         }
@@ -143,6 +150,7 @@ class RecordCase(unittest.TestCase):
         self.put("audits/rejudge-reasons.json", '{"version": 1, "reasons": []}')
         self.home_run(RUN, self.jobs)
         self.publish()
+        self.runs = 0
         self.out = self.tmp / "out"
         self.out.mkdir()
         self.package = self.tmp / "package"
@@ -167,7 +175,9 @@ class RecordCase(unittest.TestCase):
     def home_run(self, stamp: str, jobs: dict[str, Any], sha: str = SHA) -> None:
         folder = f"docs/audits/{FAMILY}/runs/{stamp}"
         hashes = {name: audit_jobs.job_hash(job) for name, job in jobs.items()}
-        doc = {"family": FAMILY, "sha": sha, "jobs": hashes}
+        audit = (self.repo / "audits/fam/audit.json").read_bytes()
+        inputs = {"audits/fam/audit.json": audit_external._git_blob_sha(audit)}
+        doc = {"family": FAMILY, "sha": sha, "jobs": hashes, "inputs": inputs}
         self.put(f"{folder}/results.json", json.dumps(doc))
         for name, job in jobs.items():
             path = f"{folder}/jobs/{audit_jobs.file_name(name)}"
@@ -601,10 +611,42 @@ class NameTests(RecordCase):
                     (folder / "result.json").read_bytes(),
                 )
 
-    def test_a_name_outside_the_output_is_refused(self) -> None:
-        folder = self.result(rc=1)
-        self.edit(folder, host_note=f"on {HERE_HOST}")
+    def test_a_pass_with_a_name_outside_the_output_is_refused(self) -> None:
+        folder = self.edit(self.result(), host_note=f"on {HERE_HOST}")
         self.assert_refused(folder, "result.json")
+
+    def test_a_fail_with_a_name_outside_the_output_withholds_that_file(self) -> None:
+        folder = self.edit(self.result(rc=1), host_note=f"on {HERE_HOST}")
+        found = self.assert_recorded(folder, "fail")
+        target = self.away / folder.name
+        self.assertFalse((target / "result.json").exists())
+        self.assertTrue((target / "stdout").exists())
+        digest = hashlib.sha256((folder / "result.json").read_bytes()).hexdigest()
+        self.assertEqual(found["withheld"], ["result.json"])
+        self.assertEqual(found["hashes"], {"result.json": digest})
+        self.assertNotIn(HERE_HOST, json.dumps(found))
+        rc, said = self.add(folder)
+        self.assertEqual(rc, 1)
+        self.assertIn("already recorded", said)
+        self.publish("record")
+        rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 1)
+        self.assertIn("withheld", said)
+
+    def test_a_host_name_inside_a_word_outside_the_streams_is_no_name(self) -> None:
+        note = f"{HERE_HOST}_x /{HERE_HOST} a-{HERE_HOST}"
+        folder = self.edit(self.result(rc=1), host_note=note)
+        self.assertEqual(self.assert_recorded(folder, "fail")["withheld"], [])
+
+    def test_the_home_path_counts_anywhere(self) -> None:
+        folder = self.edit(self.result(rc=1), host_note=f"x{Path.home()}y")
+        found = self.assert_recorded(folder, "fail")
+        self.assertEqual(found["withheld"], ["result.json"])
+
+    def test_a_reason_that_could_quote_withheld_output_is_refused(self) -> None:
+        folder = self.result(rc=1, stderr=f"{AWAY_HOST}\n")
+        self.edit(folder, reason=f"said {AWAY_HOST}")
+        self.assert_refused(folder, "reason")
 
 
 class MatchTests(RecordCase):
@@ -655,9 +697,24 @@ class RejudgeTests(RecordCase):
         return folder
 
     def expect(self, *dupskips: str) -> None:
+        """A newer home run of the same jobs that attests other lists."""
         self.audit["expected_dupskips"] = list(dupskips)
         self.put("audits/fam/audit.json", json.dumps(self.audit))
+        self.runs += 1
+        self.home_run(f"20261222T{self.runs:06}Z", self.jobs)
         self.publish("lists")
+
+    def approve(self, folder: Path, number: int, status: str, **other: Any) -> None:
+        entry = {
+            "family": FAMILY,
+            "result": folder.name,
+            "judgment": number,
+            "to": status,
+            "reason": "the operator agrees",
+        } | other
+        doc = {"version": 1, "reasons": [entry]}
+        self.put("audits/rejudge-reasons.json", json.dumps(doc))
+        self.publish("approve")
 
     def skipping(self) -> str:
         return passing_output(self.jobs[TWO], f"{SKIPPED}A.dup")
@@ -677,7 +734,13 @@ class RejudgeTests(RecordCase):
         rc, said = self.rejudge(folder.name)
         self.assertEqual(rc, 1)
         self.assertIn("rejudge-reasons", said)
-        entry = {"family": FAMILY, "result": folder.name, "reason": "the list grew"}
+        entry = {
+            "family": FAMILY,
+            "result": folder.name,
+            "judgment": 1,
+            "to": "pass",
+            "reason": "the list grew",
+        }
         self.put(
             "audits/rejudge-reasons.json",
             json.dumps({"version": 1, "reasons": [entry]}),
@@ -750,8 +813,6 @@ class RejudgeTests(RecordCase):
         folder = self.recorded(stdout=passing_output(self.jobs[TWO], f"{SKIPPED}judge"))
         self.host = "judge"
         self.expect("unused")
-        self.put("audits/fam/audit.json", json.dumps(self.audit) + "\n")
-        self.publish("another blob")
         rc, said = self.rejudge(folder.name)
         self.assertEqual(rc, 0, said)
         found = self.judgment(folder, 2)
@@ -765,19 +826,362 @@ class RejudgeTests(RecordCase):
                 self.assertEqual(rc, 1, said)
 
 
+class RunnerDoubtTests(RecordCase):
+    def test_an_error_the_runner_saw_is_never_a_pass(self) -> None:
+        reason = "too little free disk to have kept the output"
+        folder = self.edit(self.result(), status="error", reason=reason)
+        self.assert_recorded(folder, "error", "the runner")
+
+    def test_another_exit_status_than_the_marked_one_is_never_a_pass(self) -> None:
+        for name, exit_status in ((ONE, 1), ("C9", None), ("C15", False)):
+            with self.subTest(exit_status=exit_status):
+                folder = self.edit(self.result(name), exit_status=exit_status)
+                self.assert_recorded(folder, "error", "exit_status")
+
+    def test_the_runner_s_doubt_does_not_soften_a_fail(self) -> None:
+        folder = self.edit(self.result(rc=1), status="error", exit_status=None)
+        self.assert_recorded(folder, "fail", "exit 1")
+
+
+class BrokenRunTests(RecordCase):
+    BROKEN = "20261230T000000Z"
+
+    def break_run(self, results: str) -> None:
+        self.put(f"docs/audits/{FAMILY}/runs/{self.BROKEN}/results.json", results)
+        self.publish("broken")
+
+    def broken(self) -> list[str]:
+        no_list = {
+            "sha": SHA,
+            "jobs": {ONE: "0" * 64},
+            "inputs": {},
+        }
+        return ["[", "{}", '{"sha": 4}', json.dumps(no_list)]
+
+    def test_a_broken_run_stops_a_pass_and_an_error_and_is_named(self) -> None:
+        for results in self.broken():
+            with self.subTest(results=results):
+                self.break_run(results)
+                self.assert_refused(self.result(), self.BROKEN)
+                self.assert_refused(self.result(rc=137), self.BROKEN)
+
+    def test_a_broken_run_never_stops_a_fail(self) -> None:
+        # the last case is broken for A.One's list only
+        names = (TWO, "C9", "C15", ONE)
+        for name, results in zip(names, self.broken(), strict=True):
+            with self.subTest(results=results):
+                self.break_run(results)
+                found = self.assert_recorded(self.result(name, rc=1), "fail")
+                self.assertFalse(found["matched"])
+                self.assertIn(self.BROKEN, found["reason"])
+
+    def test_a_broken_run_never_stops_a_fail_that_only_the_lists_show(self) -> None:
+        self.break_run("[")
+        stdout = passing_output(self.jobs[TWO], f"{SKIPPED}A.other")
+        found = self.assert_recorded(self.result(TWO, stdout=stdout), "fail", "A.other")
+        self.assertEqual((found["matched"], found["run"]), (False, RUN))
+
+    def test_a_newest_run_without_lists_leaves_an_older_one_s(self) -> None:
+        self.put("audits/fam/audit.json", "[")
+        self.home_run(self.BROKEN, self.jobs)
+        self.publish("attests an unreadable audit")
+        stdout = passing_output(self.jobs[TWO], f"{SKIPPED}A.other")
+        found = self.assert_recorded(self.result(TWO, stdout=stdout), "fail", "A.other")
+        self.assertEqual((found["matched"], found["run"]), (False, RUN))
+        self.assertIn(self.BROKEN, found["reason"])
+
+    def test_an_unrelated_run_of_another_commit_is_skipped(self) -> None:
+        self.break_run(json.dumps({"sha": "b" * 40, "jobs": "nonsense"}))
+        self.assertTrue(self.assert_recorded(self.result(), "pass")["matched"])
+
+
+class AttestedListTests(RecordCase):
+    def moved_on(self) -> None:
+        """The family now audits another commit, with other lists."""
+        moved = {"sha": "b" * 40, "expected_dupproofs": []}
+        self.put("audits/fam/audit.json", json.dumps(self.audit | moved))
+        self.publish("moved on")
+
+    def test_the_lists_are_those_the_matched_run_attests(self) -> None:
+        blob = git(self.repo, "rev-parse", "origin/master:audits/fam/audit.json")
+        self.moved_on()
+        self.put("audits/fam/audit.json", "not even committed")
+        found = self.assert_recorded(self.result(), "pass")
+        self.assertEqual((found["expected_blob"], found["run"]), (blob, RUN))
+
+    def test_the_newest_matching_run_by_stamp_gives_the_lists(self) -> None:
+        for stamp, lists in (("20261225T000000Z", []), ("20261201T000000Z", [PROOF])):
+            doc = self.audit | {"expected_dupproofs": lists}
+            self.put("audits/fam/audit.json", json.dumps(doc))
+            self.home_run(stamp, self.jobs)
+            self.publish(stamp)
+        found = self.assert_recorded(self.result(), "fail", "second proofs")
+        self.assertEqual(found["run"], "20261225T000000Z")
+
+    def test_an_attested_audit_of_another_commit_is_refused(self) -> None:
+        self.moved_on()
+        self.home_run("20261225T000000Z", self.jobs)
+        self.publish("a run that says the old commit and attests the new lists")
+        self.assert_refused(self.result(), "20261225T000000Z")
+
+    def test_an_unmatched_fail_needs_no_lists(self) -> None:
+        job = make_job(ONE, B="3" * 64)
+        stdout = f"replaying {ONE}\nchecked 0 declarations\n"
+        folder = self.result(job, stdout=stdout)
+        found = self.assert_recorded(folder, "fail", "checked 0")
+        self.assertEqual((found["expected_blob"], found["run"]), (None, None))
+        # without lists, a list alone cannot make it a fail
+        other = make_job(TWO, B="3" * 64)
+        output = passing_output(other, f"{SKIPPED}A.other")
+        self.assert_refused(self.result(other, stdout=output), "B.olean")
+
+
+class ApprovalTests(RejudgeTests):
+    """Moving away from a fail, and from an error to a pass, needs its own entry."""
+
+    def refused(self, folder: Path, why: str = "rejudge-reasons") -> None:
+        rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 1, said)
+        self.assertIn(why, said)
+
+    def old_rules(self) -> Path:
+        """A recorded error that today's rules would judge a pass."""
+        with mock.patch.object(record, "_unjudged", return_value="old rules"):
+            return self.recorded()
+
+    def test_an_error_becomes_a_pass_only_with_approval(self) -> None:
+        self.refused(self.old_rules())
+
+    def test_an_approval_of_anything_else_approves_nothing(self) -> None:
+        folder = self.old_rules()
+        for other in (
+            {"result": f"20270101T000000Z-{TWO}"},
+            {"family": "other"},
+            {"judgment": 2},
+            {"to": "error"},
+        ):
+            with self.subTest(other=other):
+                self.approve(folder, 1, "pass", **other)
+                self.refused(folder)
+        self.approve(folder, 1, "pass")
+        rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 0, said)
+
+    def test_a_fail_becomes_an_error_only_with_approval(self) -> None:
+        folder = self.recorded(rc=1)
+        with mock.patch.object(record, "_unjudged", return_value="new rules"):
+            self.refused(folder)
+            self.approve(folder, 1, "error")
+            rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 0, said)
+        found = self.judgment(folder, 2)
+        self.assertEqual((found["status"], found["approval"]), ("error", ENTRY_REASON))
+
+    def test_only_an_approval_lifts_the_runner_s_doubt(self) -> None:
+        folder = self.result(TWO)
+        self.edit(folder, status="error", reason="disk")
+        self.assertEqual(self.add(folder)[0], 0)
+        self.publish("record")
+        self.refused(folder, "unchanged")
+        self.approve(folder, 1, "pass")
+        rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(self.judgment(folder, 2)["status"], "pass")
+
+    def test_a_rejudgment_to_pass_searches_for_names_again(self) -> None:
+        with mock.patch.object(record, "_unjudged", return_value="old rules"):
+            folder = self.recorded(
+                stdout=passing_output(self.jobs[TWO], f"{SKIPPED}A.dup")
+            )
+        self.approve(folder, 1, "pass")
+        self.host = "A.dup"
+        self.refused(folder, "host name")
+
+    def test_a_rejudgment_fetches_first(self) -> None:
+        folder = self.old_rules()
+        before = git(self.repo, "rev-parse", "origin/master")
+        self.approve(folder, 1, "pass")
+        approved = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "reset", "-q", "--hard", before)
+        git(self.repo, "update-ref", "refs/remotes/origin/master", before)
+        self.assertNotEqual(before, approved)
+        rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 0, said)
+
+
+class RecordedTreeTests(RejudgeTests):
+    def assert_tree_refused(self, folder: Path, why: str) -> None:
+        self.publish("tamper")
+        rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 1, said)
+        self.assertIn(why, said)
+
+    def test_an_unlisted_file_is_refused(self) -> None:
+        folder = self.recorded()
+        (self.away / folder.name / "cgroup" / "memory.more").write_text("x", "utf-8")
+        self.assert_tree_refused(folder, "cgroup/memory.more")
+
+    def test_a_loose_file_of_an_unfinished_result_is_refused(self) -> None:
+        folder = self.unfinished()
+        self.assertEqual(self.add(folder)[0], 0)
+        self.publish("record")
+        (self.away / folder.name / "stdout").write_text("later", "utf-8")
+        self.assert_tree_refused(folder, "stdout is not listed")
+
+    def test_a_listed_link_is_refused(self) -> None:
+        folder = self.recorded()
+        marks = self.away / folder.name / "marks"
+        (self.tmp / "marks").write_bytes(marks.read_bytes())
+        marks.unlink()
+        marks.symlink_to(self.tmp / "marks")
+        self.assert_tree_refused(folder, "marks is not a regular file")
+
+    def test_a_file_over_its_limit_is_refused(self) -> None:
+        folder = self.recorded()
+        with mock.patch.dict(record.LIMITS, {"marks": 10}):
+            rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 1)
+        self.assertIn("marks is too large", said)
+
+
+class StrictJsonTests(RecordCase):
+    BAD = ('"status": "pass"', '"extra": NaN', '"extra": -Infinity', '"extra": 1e999')
+
+    def test_a_result_with_loose_json_is_refused(self) -> None:
+        for bad in self.BAD:
+            with self.subTest(bad=bad):
+                folder = self.result()
+                path = folder / "result.json"
+                text = path.read_text("utf-8").rstrip().removesuffix("}")
+                path.write_text(f"{text}, {bad}}}", "utf-8")
+                self.assert_refused(folder, "not JSON")
+
+    def test_a_loose_judgment_or_reviewed_file_is_refused(self) -> None:
+        folder = self.result(TWO, rc=1)
+        self.assertEqual(self.add(folder)[0], 0)
+        self.publish("record")
+        path = self.away / folder.name / "judgments" / "1.json"
+        first = path.read_text("utf-8")
+        path.chmod(0o644)  # `run_record` made it read-only
+        path.write_text(first.replace("{", '{"status": "pass",', 1), "utf-8")
+        self.publish("loose")
+        rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 1)
+        self.assertIn("not JSON", said)
+        path.chmod(0o644)
+        path.write_text(first, "utf-8")
+        self.put(
+            "audits/rejudge-reasons.json", '{"version": 1, "version": 1, "reasons": []}'
+        )
+        self.publish("loose list")
+        rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 1)
+        self.assertIn("rejudge-reasons", said)
+
+
+class HalfWrittenTests(RejudgeTests):
+    def leftovers(self) -> list[str]:
+        return sorted(p.name for p in self.away.rglob(".*"))
+
+    def test_a_record_killed_half_way_blocks_no_retry(self) -> None:
+        folder = self.result(TWO)
+        staging = self.away / f".{folder.name}-killed"
+        staging.mkdir(parents=True)
+        (staging / "result.json").write_text("{", "utf-8")
+        rc, said = self.add(folder)
+        self.assertEqual(rc, 0, said)
+        self.assertIn(staging.name, said)
+        self.assertEqual(self.leftovers(), [staging.name])
+
+    def test_a_record_appears_only_when_it_is_whole(self) -> None:
+        folder = self.result(TWO)
+        with mock.patch.object(audit_external, "_set_modes", side_effect=OSError("x")):
+            self.assertEqual(self.add(folder)[0], 1)
+        self.assertEqual(sorted(p.name for p in self.away.iterdir()), [])
+
+    def test_a_judgment_killed_half_way_blocks_no_retry(self) -> None:
+        folder = self.recorded(stdout=passing_output(self.jobs[TWO], f"{SKIPPED}A.dup"))
+        self.expect()
+        judgments = self.away / folder.name / "judgments"
+        (judgments / ".2.json-killed").write_text("{", "utf-8")
+        with mock.patch.object(os, "link", side_effect=OSError("x")):
+            self.assertEqual(self.rejudge(folder.name)[0], 1)
+        self.assertFalse((judgments / "2.json").exists())
+        self.publish("a committed leftover")
+        rc, said = self.rejudge(folder.name)
+        self.assertEqual(rc, 0, said)
+        self.assertIn(".2.json-killed", said)
+        self.assertEqual(
+            sorted(p.name for p in judgments.iterdir()),
+            [".2.json-killed", "1.json", "2.json"],
+        )
+        self.assertEqual((judgments / "2.json").stat().st_mode & 0o777, 0o644)
+
+
+class SameSecondTests(RecordCase):
+    def twin(self, first: Path, name: str = ONE) -> Path:
+        """Another attempt at the job whose directory has `first`'s name."""
+        other = self.result(name)
+        aside = self.tmp / "other"
+        aside.mkdir(exist_ok=True)
+        return other.rename(aside / first.name)
+
+    def test_a_taken_name_says_how_to_go_on(self) -> None:
+        first = self.result()
+        self.assertEqual(self.add(first)[0], 0)
+        second = self.twin(first)
+        rc, said = self.add(second)
+        self.assertEqual(rc, 1)
+        self.assertIn("another result has this name", said)
+        self.assertIn("another second", said)
+        renamed = second.rename(second.with_name(f"20270101T000000Z-{ONE}"))
+        self.assert_recorded(renamed, "pass")
+
+    def test_the_results_at_origin_master_are_known(self) -> None:
+        first = self.result()
+        self.assertEqual(self.add(first)[0], 0)
+        self.publish("record")
+        git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+        git(self.repo, "update-ref", "refs/remotes/origin/master", "HEAD")
+        renamed = first.rename(first.with_name(f"20270101T000000Z-{ONE}"))
+        self.assert_refused(renamed, "already recorded")
+        rc, said = self.add(self.twin(first))
+        self.assertEqual(rc, 1)
+        self.assertIn("another result has this name", said)
+
+
 class StandingTests(unittest.TestCase):
-    def one(self, *statuses: str, name: str = "n", matched: bool = True) -> Any:
+    def one(self, *statuses: str, matched: bool = True, cpu: object = "A CPU") -> Any:
         judgments = [
             {"judgment": at, "status": status, "reason": "r", "matched": matched}
             for at, status in enumerate(statuses, 1)
         ]
         blobs = {"scripts/audit_away.py": "f" * 40}
-        return record.Recorded(name, {"scripts": blobs}, judgments[::-1])
+        result = {"scripts": blobs, "family": FAMILY, "cpu_model": cpu}
+        return record.Recorded("n", result, judgments[::-1])
 
     def standing(self, result: Any, *voids: dict[str, Any]) -> tuple[bool, bool]:
         (found,) = record.standing([result], list(voids))
         self.assertTrue(found.why)
         return found.counts, found.failed
+
+    def test_an_unmatched_pass_does_not_count(self) -> None:
+        found = self.standing(self.one("pass", matched=False))
+        self.assertEqual(found, (False, False))
+
+    def test_a_pass_needs_a_processor_model(self) -> None:
+        for cpu in (None, "", "  ", 4):
+            with self.subTest(cpu=cpu):
+                passed = self.one("pass", cpu=cpu)
+                (found,) = record.standing([passed], [])
+                self.assertFalse(found.counts)
+                self.assertIn("processor model", found.why)
+                failed = self.standing(self.one("fail", cpu=cpu))
+                self.assertEqual(failed, (False, True))
+
+    def test_a_void_of_another_family_s_result_is_not_this_one_s(self) -> None:
+        void = {"result": "n", "family": "other", "reason": "r"}
+        self.assertEqual(self.standing(self.one("pass"), void), (True, False))
 
     def test_the_highest_judgment_decides(self) -> None:
         self.assertEqual(self.standing(self.one("pass")), (True, False))
@@ -791,7 +1195,7 @@ class StandingTests(unittest.TestCase):
         self.assertEqual(found, (False, True))
 
     def test_a_void_stops_a_pass_and_keeps_a_fail(self) -> None:
-        for void in ({"result": "n"}, {"runner_blob": "f" * 40}):
+        for void in ({"result": "n", "family": FAMILY}, {"runner_blob": "f" * 40}):
             entry = {**void, "reason": "bad runner"}
             clearing = {**entry, "clears_fail": True}
             with self.subTest(void=void):
@@ -801,8 +1205,8 @@ class StandingTests(unittest.TestCase):
                 self.assertEqual(self.standing(failed, clearing), (False, False))
 
     def test_a_void_that_matches_nothing_is_reported(self) -> None:
-        stray = {"result": "other", "reason": "r"}
-        used = {"result": "n", "reason": "r"}
+        stray = {"result": "other", "family": FAMILY, "reason": "r"}
+        used = {"result": "n", "family": FAMILY, "reason": "r"}
         results = [self.one("pass")]
         self.assertEqual(record.unused_voids(results, [stray, used]), [stray])
 
@@ -854,6 +1258,20 @@ class MakeTargetTests(unittest.TestCase):
                 self.assertNotEqual(rc, 0)
                 self.assertIn(why, err)
                 self.assertEqual(called, [])
+
+
+class SurvivorTests(RecordCase):
+    def test_a_result_named_for_another_job_is_refused(self) -> None:
+        folder = self.edit(self.result(), name=TWO)
+        self.assert_refused(folder, "another name")
+
+    def test_the_marks_are_the_whole_file(self) -> None:
+        for name, before, after in ((ONE, "x", ""), (TWO, "", "x"), ("C9", "\n", "")):
+            with self.subTest(before=before, after=after):
+                folder = self.result(name)
+                marks = (folder / "marks").read_text("utf-8")
+                (folder / "marks").write_text(before + marks + after, "utf-8")
+                self.assert_recorded(self.rehash(folder), "error", "mark")
 
 
 class NotAttestedTests(unittest.TestCase):

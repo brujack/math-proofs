@@ -1354,10 +1354,13 @@ class AuditListTests(StructureCase):
     def test_well_formed_lists_are_accepted(self) -> None:
         result = "20261227T000000Z-Fib.Basic"
         blob = {"runner_blob": "a" * 40, "reason": "r", "clears_fail": True}
+        named = {"result": result, "family": "fib", "reason": "r"}
+        approval = {**named, "judgment": 1, "to": "pass"}
         for rel, entry in (
-            (self.VOIDS, {"result": result, "reason": "r"}),
+            (self.VOIDS, named),
             (self.VOIDS, blob),
-            (self.REASONS, {"family": "fib", "result": result, "reason": "r"}),
+            (self.REASONS, approval),
+            (self.REASONS, {**approval, "judgment": 12, "to": "error"}),
         ):
             with self.subTest(entry=entry):
                 self.assertEqual(self.list_findings(rel, self.doc(rel, entry)), [])
@@ -1365,16 +1368,27 @@ class AuditListTests(StructureCase):
 
     def test_an_unknown_key_or_a_wrong_shape_is_refused(self) -> None:
         result = "20261227T000000Z-Fib.Basic"
-        void = {"result": result, "reason": "r"}
-        reason = {"family": "fib", "result": result, "reason": "r"}
+        void = {"result": result, "family": "fib", "reason": "r"}
+        reason = {**void, "judgment": 1, "to": "pass"}
+        unnamed = {k: v for k, v in void.items() if k != "family"}
+        blob = {"runner_blob": "a" * 40, "reason": "r"}
         cases = [
+            (self.VOIDS, self.doc(self.VOIDS, unnamed)),
+            (self.VOIDS, self.doc(self.VOIDS, {**blob, "family": "fib"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "family": ""})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "judgment": 0})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "judgment": True})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "judgment": "1"})),
+            (self.REASONS, self.doc(self.REASONS, {**reason, "to": "fail"})),
+            (self.VOIDS, '{"version": 1, "version": 1, "voids": []}'),
+            (self.VOIDS, '{"version": NaN, "voids": []}'),
             (self.VOIDS, self.doc(self.VOIDS, note=1)),
             (self.VOIDS, self.doc(self.VOIDS, {**void, "note": 1})),
             (self.VOIDS, self.doc(self.VOIDS, {**void, "runner_blob": "a" * 40})),
             (self.VOIDS, self.doc(self.VOIDS, {**void, "clears_fail": "yes"})),
             (self.VOIDS, self.doc(self.VOIDS, {**void, "reason": " "})),
             (self.VOIDS, self.doc(self.VOIDS, {"reason": "r"})),
-            (self.VOIDS, self.doc(self.VOIDS, {"result": "x", "reason": "r"})),
+            (self.VOIDS, self.doc(self.VOIDS, {**void, "result": "x"})),
             (self.VOIDS, '{"version": true, "voids": []}'),
             (self.VOIDS, "["),
             (self.REASONS, self.doc(self.REASONS, {**reason, "clears_fail": True})),

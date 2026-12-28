@@ -66,6 +66,8 @@ SWAPS = Path("/proc/swaps")
 SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 TIMED_OUT = "ran out of resources: timed out"
 OVER_STREAM = "a stream is over its limit"
+# the reason of a result whose kept streams were not cleared of names: it quotes nothing
+HIDDEN_REASON = "reason withheld: the output may name this machine"
 NOTE_KEYS = ("provider", "instance_type", "region", "zone", "image_id")
 NOTE_MAX = 200
 CGROUP_FILES = (
@@ -85,6 +87,9 @@ UNSCRUBBED = (
     "package_job_hash",
     "package_sha256",
     "nonce",
+    "command",
+    "env",
+    "names_found",
     "status",
     "files",
     "scripts",
@@ -633,13 +638,22 @@ def _alone(name: str) -> str:
     return r"(?<![\w/-])" + re.escape(name) + r"(?![\w-])"
 
 
-def _name_patterns() -> list[re.Pattern[bytes]]:
-    """A host name of 3 characters or more, and the home path, anywhere; a shorter host
-    name only where it stands alone."""
+def _host_patterns(alone: bool = False) -> list[str]:
+    """A host name of 3 characters or more anywhere, a shorter one only where it stands
+    alone; with `alone`, each only where it stands alone."""
+    return [_alone(h) if alone or len(h) < 3 else re.escape(h) for h in _host_names()]
+
+
+def _name_patterns(alone: bool = False) -> list[re.Pattern[bytes]]:
+    """The home path anywhere, and the host name as `_host_patterns` finds it."""
     homes = {str(Path.home()), str(Path.home().resolve())} - {"", "/"}
-    found = [re.escape(path) for path in homes]
-    found += [re.escape(h) if len(h) >= 3 else _alone(h) for h in _host_names()]
+    found = [re.escape(path) for path in homes] + _host_patterns(alone)
     return [re.compile(pattern.encode()) for pattern in found]
+
+
+def names_clear(found: object) -> bool:
+    """Whether a search cleared both streams."""
+    return isinstance(found, dict) and all(found.get(s) is False for s in STREAMS)
 
 
 def _names_found(folder: Path) -> dict[str, bool | None]:
@@ -660,7 +674,7 @@ def _scrub_pairs(package: Path, out: Path) -> list[tuple[re.Pattern[str], str]]:
     named = [(package, "<package>"), (out, "<out>"), (Path.home(), "~")]
     pairs = home._pairs_for([*named, (package.parent, "<parent>")])
     pairs += home._home_anywhere()
-    return pairs + [(re.compile(_alone(h)), "<host>") for h in _host_names()]
+    return pairs + [(re.compile(p), "<host>") for p in _host_patterns()]
 
 
 def _swaps() -> str:
@@ -853,6 +867,11 @@ class Record:
     def judged(self, status: str, reason: str) -> None:
         self.fields.update(status=status, reason=reason[:2000])
 
+    def _may_quote_a_name(self) -> bool:
+        """Whether there is output that the reason could quote and no search cleared."""
+        kept = any((self.folder / name).is_file() for name in STREAMS)
+        return kept and not names_clear(self.fields["names_found"])
+
     def write(self, final: bool = True) -> None:
         """Write `result.json` by rename, with the hash of every other file. Before the
         checker starts, only the job's text is whole."""
@@ -869,6 +888,8 @@ class Record:
             key: value if key in UNSCRUBBED else home._scrub(value, pairs)
             for key, value in doc.items()
         }
+        if final and self._may_quote_a_name():
+            scrubbed["reason"] = HIDDEN_REASON
         text = json.dumps(scrubbed, indent=1, sort_keys=True) + "\n"
         home._atomic_write(self.folder / "result.json", text)
 

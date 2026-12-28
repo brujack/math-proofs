@@ -25,6 +25,7 @@ import fnmatch
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -879,28 +880,38 @@ RECORDED_RESULT_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_.]+", re.ASCII)
 RUNNER_BLOB_RE = re.compile(r"[0-9a-f]{40}", re.ASCII)
 
 
+def _is_result(value: object) -> bool:
+    return isinstance(value, str) and RECORDED_RESULT_RE.fullmatch(value) is not None
+
+
+def _is_family(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
 def _void_entry_ok(entry: dict[str, object]) -> bool:
-    named = entry.keys() & {"result", "runner_blob"}
-    if len(named) != 1 or entry.keys() - named - {"reason", "clears_fail"}:
+    """A result, named with its family, or a runner's script blob."""
+    by_result = "result" in entry
+    named = {"result", "family"} if by_result else {"runner_blob"}
+    if entry.keys() - {"clears_fail"} != named | {"reason"}:
         return False
-    key = next(iter(named))
-    pattern = RECORDED_RESULT_RE if key == "result" else RUNNER_BLOB_RE
-    value = entry[key]
-    return (
-        isinstance(value, str)
-        and pattern.fullmatch(value) is not None
-        and isinstance(entry.get("clears_fail", False), bool)
-    )
+    if not isinstance(entry.get("clears_fail", False), bool):
+        return False
+    if by_result:
+        return _is_result(entry["result"]) and _is_family(entry["family"])
+    blob = entry["runner_blob"]
+    return isinstance(blob, str) and RUNNER_BLOB_RE.fullmatch(blob) is not None
 
 
 def _reason_entry_ok(entry: dict[str, object]) -> bool:
-    family, result = entry.get("family"), entry.get("result")
+    """An approval of one result's one rejudgment to one status."""
+    number = entry.get("judgment")
     return (
-        entry.keys() == {"family", "result", "reason"}
-        and isinstance(family, str)
-        and bool(family)
-        and isinstance(result, str)
-        and RECORDED_RESULT_RE.fullmatch(result) is not None
+        entry.keys() == {"family", "result", "judgment", "to", "reason"}
+        and _is_family(entry["family"])
+        and _is_result(entry["result"])
+        and type(number) is int
+        and number >= 1
+        and entry["to"] in ("pass", "error")
     )
 
 
@@ -931,6 +942,30 @@ def audit_list_findings(rel: str, data: object) -> list[str]:
     ]
 
 
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a duplicate key")
+    return found
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} is not a finite number")
+    return value
+
+
+def strict_json(data: bytes | str) -> object:
+    """JSON with no duplicate key, `NaN` or infinite number; `ValueError` otherwise."""
+    return json.loads(
+        data,
+        object_pairs_hook=_unique_keys,
+        parse_constant=_finite,
+        parse_float=_finite,
+    )
+
+
 def _audit_list_file_findings(root: Path) -> list[str]:
     findings = []
     for rel in AUDIT_LISTS:
@@ -940,8 +975,8 @@ def _audit_list_file_findings(root: Path) -> list[str]:
             findings.append(f"{rel} is a symlink")
             continue
         try:
-            data = _read_audit(root, rel)
-        except (OSError, ValueError) as err:
+            data = strict_json((root / rel).read_bytes())
+        except (OSError, ValueError, RecursionError) as err:
             findings.append(f"{rel}: cannot be read: {err}")
             continue
         findings += audit_list_findings(rel, data)

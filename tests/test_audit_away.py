@@ -405,7 +405,8 @@ class TestResult(FakeCase):
         self.patch(audit_away, "_names_found", side_effect=RuntimeError("late"))
         self.assertEqual(self.main(), 1)
         ended, late = self.result("C9"), self.result("C15")
-        self.assertEqual(ended["reason"], "our runner failed: RuntimeError: late")
+        # nothing searched the streams, so the reason may not quote anything
+        self.assertEqual(ended["reason"], audit_away.HIDDEN_REASON)
         self.assertEqual((ended["exit_status"], ended["timed_out"]), (0, False))
         self.assertEqual((late["exit_status"], late["timed_out"]), (None, True))
 
@@ -434,6 +435,31 @@ class TestResult(FakeCase):
         self.assertNotIn(str(self.base), text)
         self.assertIn("<parent>/package.job-", text)
         self.assertIn("rented-box-7", (result["dir"] / "stdout").read_text())
+
+    def test_a_reason_quotes_nothing_unless_both_streams_are_clear(self) -> None:
+        self.patch(audit_external, "_hostname", return_value="rented-box-7")
+        self.built.add("C9", PASSING + "echo on rented-box-7 >&2\nexit 1\n")
+        self.built.add("C15", PASSING + "exit 1\n")
+        self.main()
+        self.assertEqual(self.result("C9")["reason"], audit_away.HIDDEN_REASON)
+        self.assertEqual(self.result("C9")["status"], "fail")
+        self.assertNotEqual(self.result("C15")["reason"], audit_away.HIDDEN_REASON)
+
+    def test_the_scrub_matches_a_host_name_where_the_search_does(self) -> None:
+        self.patch(audit_external, "_hostname", return_value="rented-box-7")
+        self.patch(audit_away, "_swaps", return_value="/dev/xrented-box-7_swap\n")
+        self.built.add("C9", PASSING)
+        self.main()
+        self.assertEqual(self.result("C9")["swaps"], "/dev/x<host>_swap\n")
+
+    def test_the_job_s_command_is_never_scrubbed(self) -> None:
+        self.patch(audit_external, "_hostname", return_value="audit")
+        self.built.add("C9", PASSING)
+        self.main()
+        result = self.result("C9")
+        job = (result["dir"] / "job.txt").read_text()
+        self.assertIn(f"checker {result['command'][0]}\n", job)
+        self.assertNotIn("<host>", json.dumps([result["command"], result["env"]]))
 
     def test_names_not_in_the_streams(self) -> None:
         self.built.add("C9", PASSING)

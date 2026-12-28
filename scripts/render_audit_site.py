@@ -1899,7 +1899,7 @@ def _reproduction_html(
 def _verification_note(
     site_doc: Doc, family: str, shown: Shown, reader: Reader
 ) -> str | None:
-    """R3 to R8: the note for the newest finished run, or None when its inputs are not reviewed."""
+    """R3 to R8: the note for the run the page describes, or None when its inputs are not reviewed."""
     stamp, doc = shown.stamp, shown.doc
     recorded = reader.recorded(_results_rel(family, stamp))
     if recorded is None or not _inputs_reviewed(doc, family, recorded):

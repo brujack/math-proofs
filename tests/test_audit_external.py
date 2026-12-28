@@ -1256,7 +1256,7 @@ class MainTests(unittest.TestCase):
 
 
 class StdlibOnlyTests(unittest.TestCase):
-    """R24: both scripts import only the Python standard library."""
+    """R24: the scripts import the standard library and named scripts of this repo."""
 
     def imported_roots(self, path: Path) -> set[str]:
         roots: set[str] = set()
@@ -1268,7 +1268,14 @@ class StdlibOnlyTests(unittest.TestCase):
         return roots
 
     def test_scripts_import_only_stdlib(self) -> None:
-        renderer = SCRIPTS / "render_audit_site.py"
+        judged = {"audit_away_record", "audit_family", "check_project_readmes"}
+        site = {  # what the site reads of the rule, the loader and their HTML (R29)
+            "render_audit_site": judged | {"audit_family_html", "audit_family_load"},
+            "audit_family_html": {"audit_away_record", "audit_family"},
+            "audit_family_load": {"audit_away_record", "check_project_readmes"},
+            "audit_family": {"audit_away_record", "audit_jobs"},
+            "check_project_readmes": {"scripts"},  # scripts.forbidden_tokens
+        }
         siblings = (  # audit_external's first-party imports, and the in-container driver
             SCRIPTS / "audit_jobs.py",
             SCRIPTS / "audit_sources.py",
@@ -1278,10 +1285,13 @@ class StdlibOnlyTests(unittest.TestCase):
         cli = SCRIPTS / "audit_toolchain_cli.py"
         self.assertTrue(cli.is_file())
         self.assertTrue(SCRIPT.is_file())
-        self.assertTrue(renderer.is_file())
         self.assertTrue(all(sibling.is_file() for sibling in siblings))
         stdlib = set(sys.stdlib_module_names)
-        for path in (renderer, *siblings):
+        for name, allowed in site.items():
+            with self.subTest(script=name):
+                roots = self.imported_roots(SCRIPTS / f"{name}.py")
+                self.assertEqual(roots - stdlib, allowed)
+        for path in siblings:
             with self.subTest(script=path.name):
                 self.assertLessEqual(self.imported_roots(path), stdlib)
         with self.subTest(script=SCRIPT.name):

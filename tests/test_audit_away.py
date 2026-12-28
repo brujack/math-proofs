@@ -1065,7 +1065,7 @@ class TestProbe(FakeCase):
         super().setUp()
         self.built.add("C9", PASSING, limit_gib=4)
 
-    def refused(self, part: str) -> None:
+    def trial_refused(self, part: str) -> None:
         self.assertEqual(self.main(), 2, self.warned.getvalue())
         self.assertIn("audit-away: refused: a trial run failed", self.warned.getvalue())
         self.assertIn(part, self.warned.getvalue())
@@ -1087,11 +1087,11 @@ class TestProbe(FakeCase):
             with self.subTest(name):
                 key = name.replace("swap.", "swap_").replace(".", "_")
                 self.cgroup("probe", **{key: None})
-                self.refused(name)
+                self.trial_refused(name)
 
     def test_marks_that_do_not_work(self) -> None:
         self.patch(audit_away, "SHELL_LINE", new="exit 0")
-        self.refused("mark")
+        self.trial_refused("mark")
 
     def test_a_signal_during_the_trial(self) -> None:
         real = audit_away._probe
@@ -1113,23 +1113,23 @@ class TestLibraries(FakeCase):
         result = self.result("C9")
         return result["libraries"], result["unavailable"].get("libraries", "")
 
-    def refused(self, part: str) -> None:
+    def not_hashed(self, part: str) -> None:
         libraries, why = self.libraries()
         self.assertIsNone(libraries["<parent>/libc.so.6"])
         self.assertIn(part, why)
 
     def test_a_path_outside_usr_is_not_hashed(self) -> None:
         self.patch(audit_away, "LIBRARY_ROOT", new=Path("/usr"))
-        self.refused("not under")
+        self.not_hashed("not under")
 
     def test_a_link_out_of_the_root_is_not_hashed(self) -> None:
         self.lib.unlink()
         self.lib.symlink_to(self.base.parent)
-        self.refused("libc.so.6")
+        self.not_hashed("libc.so.6")
 
     def test_a_file_that_is_too_large(self) -> None:
         self.patch(audit_away, "LIBRARY_MAX", new=3)
-        self.refused("too large")
+        self.not_hashed("too large")
 
     def test_a_trace_that_is_too_long(self) -> None:
         self.patch(audit_away, "TRACE_MAX", new=10)

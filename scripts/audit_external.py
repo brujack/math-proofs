@@ -138,6 +138,13 @@ class ToolError(SetupError):
     """A tool could not start or timed out: no judgment was reached (R18)."""
 
 
+def first_items(items: Sequence[str], limit: int, sep: str = ", ") -> str:
+    """The first `limit` items, and how many a message leaves out, so that a cut list
+    never reads as a whole one."""
+    more = f" (and {len(items) - limit} more)" if len(items) > limit else ""
+    return (sep.join(items[:limit]) or "none") + more
+
+
 class Away(Exception):
     """Everything that ran here passed; something was not run here."""
 
@@ -4159,7 +4166,7 @@ def _build_problem(
         want.get(p, p[len(OLEAN_DIR) : -len(".olean")].replace("/", "."))
         for p in want.keys() ^ got
     )
-    return f"{differ}: {', '.join(gap[:5])}" if gap else None
+    return f"{differ}: {first_items(gap, 5)}" if gap else None
 
 
 def _olean_count(paths: Sequence[str]) -> int:
@@ -4757,7 +4764,10 @@ def _list_problems(
             if _missing_fails(closure, key, entry, completed)
         ]
         if extra or missing:
-            problems.append(f"expected_{key}: extra {extra[:3]}, missing {missing[:3]}")
+            problems.append(
+                f"expected_{key}: extra {first_items(extra, 3)}, "
+                f"missing {first_items(missing, 3)}"
+            )
     return problems
 
 
@@ -4848,12 +4858,12 @@ def _c10_judge(
     )
     problems = _c10_problems(ctx, runs, judged)
     if problems:
-        raise SetupError("; ".join(problems[:5]))
+        raise SetupError(first_items(problems, 5, "; "))
     unjudged = [j.unjudged for j in judged if j.unjudged]
     if unjudged:
-        raise ToolError("; ".join(unjudged[:5]))
+        raise ToolError(first_items(unjudged, 5, "; "))
     if record["away"]:  # after every failure and every missing judgment
-        raise Away(f"not run here: {', '.join(record['away'][:5])}")
+        raise Away(f"not run here: {first_items(record['away'], 5)}")
     digest = hashlib.sha256("\n".join(skips).encode("utf-8")).hexdigest()
     return f"dupskip_sha256 {digest}"
 

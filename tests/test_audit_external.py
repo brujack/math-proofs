@@ -7980,6 +7980,35 @@ class C10ListTests(C10Case):
                 self.assertEqual(result.status, "pass", result.reason)
                 self.assertEqual(self.lists(result, "empty_modules"), ([], [], []))
 
+    def test_the_reason_says_how_many_problems_it_leaves_out(self) -> None:
+        # The BSD trial's reason named five of sixteen modules and read as all of them.
+        five = "p0; p1; p2; p3; p4"
+        for count, expected in ((5, five), (6, f"{five} (and 1 more)")):
+            found = [f"p{i}" for i in range(count)]
+            with (
+                self.subTest(count=count),
+                mock.patch.object(audit_external, "_c10_problems", return_value=found),
+            ):
+                result = self.run_c10()
+                self.assertEqual((result.status, result.reason), ("fail", expected))
+
+    def test_a_list_problem_says_how_many_entries_it_leaves_out(self) -> None:
+        for count, more in ((3, ""), (5, " (and 2 more)")):
+            with self.subTest(count=count):
+                self.says("Beal.A", *(f"{SKIP}d{i}" for i in range(count)))
+                self.assertEqual(
+                    self.run_c10().reason,
+                    f"expected_dupskips: extra d0, d1, d2{more}, missing none",
+                )
+
+    def test_the_first_items_of_a_list(self) -> None:
+        shown = audit_external.first_items
+        self.assertEqual(shown([], 2), "none")
+        self.assertEqual(shown(["a"], 2), "a")
+        self.assertEqual(shown(["a", "b"], 2), "a, b")
+        self.assertEqual(shown(["a", "b", "c", "d"], 2), "a, b (and 2 more)")
+        self.assertEqual(shown(["a", "b"], 1, "; "), "a (and 1 more)")
+
     def test_an_unlisted_empty_module_fails(self) -> None:
         self.says("Beal.C", checked=0)
         result = self.run_c10()

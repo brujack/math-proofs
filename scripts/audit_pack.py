@@ -692,6 +692,26 @@ def _content_problem(root: Path, rel: str, want: PackedFile) -> str | None:
     return None
 
 
+def _mode_problem(root: Path, rel: str, allowed: tuple[int, ...]) -> str | None:
+    """`pack` sets 0644, or 0755 on what was executable, whatever the umask."""
+    try:
+        mode = stat.S_IMODE(os.lstat(root / rel).st_mode)
+    except OSError as exc:
+        return f"different: {_shown(rel)}: {exc.strerror}"
+    return None if mode in allowed else f"different: {_shown(rel)}: mode {mode:04o}"
+
+
+def _mode_problems(path: Path, sound: Iterable[str]) -> list[str]:
+    """The mode of `PACKAGE.json`, of each job list and of each file of `sound`."""
+    plain = (0o644,)
+    allowed = {DOCUMENT: plain} | {
+        rel: plain if rel.startswith(f"{home.JOBS_DIR}/") else (0o644, 0o755)
+        for rel in sound
+    }
+    found = (_mode_problem(path, rel, modes) for rel, modes in sorted(allowed.items()))
+    return [problem for problem in found if problem]
+
+
 def _job_list_problems(package: Package, sound: set[str]) -> list[str]:
     """What the job lists name and `files` does not hold as they name it, and what
     `files` holds that no job names. `sound` are the files that are what `files` says."""
@@ -706,6 +726,10 @@ def _job_list_problems(package: Package, sound: set[str]) -> list[str]:
             return [*problems, f"different: {rel}: {exc}"]
         if job.name != name:
             problems.append(f"different: {rel}: the list of {job.name}")
+        checker = f"{PREFIX}{job.checker}"
+        if checker in sound:
+            unrunnable = _mode_problem(package.path, checker, (0o755,))
+            problems += [unrunnable] if unrunnable else []
         for inside, digest in job.files:
             listed = f"{PREFIX}{inside}"
             named.add(listed)
@@ -742,6 +766,7 @@ def check_package(path: Path) -> list[str]:
         )
     problems += [problem for problem in judged if problem]
     sound = {rel for rel, problem in zip(both, judged, strict=True) if not problem}
+    problems += _mode_problems(path, sound)
     return problems + _job_list_problems(package, sound)
 
 

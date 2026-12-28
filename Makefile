@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-pack audit-site audit-prune audit-toolchain audit-release-digest audit-mathlib
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-pack audit-away audit-site audit-prune audit-toolchain audit-release-digest audit-mathlib
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -172,6 +172,12 @@ audit: export AWAY := $(AWAY)
 audit-record: export RUN := $(RUN)
 audit-pack: export RUN := $(RUN)
 audit-pack: export OUT := $(OUT)
+audit-away: export PACKAGE := $(PACKAGE)
+audit-away: export HOST_NOTE := $(HOST_NOTE)
+audit-away: export ONLY := $(ONLY)
+audit-away: export LIMITS := $(LIMITS)
+audit-away: export TOGETHER := $(TOGETHER)
+audit-away: export OUT := $(OUT)
 audit:
 	@[[ -n "$$FAMILY" ]] || { printf 'make audit: FAMILY=<family> is required (e.g. FAMILY=beal-385)\n' >&2; exit 1; }; \
 	[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit: FAMILY must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 1; }; \
@@ -230,6 +236,22 @@ audit-pack:
 	[[ "$$RUN" != *"'"* && "$$RUN" != *$$'\n'* ]] || { printf 'make audit-pack: RUN must not contain a single quote or a newline\n' >&2; exit 1; }; \
 	[[ "$$OUT" != *"'"* && "$$OUT" != *$$'\n'* ]] || { printf 'make audit-pack: OUT must not contain a single quote or a newline\n' >&2; exit 1; }; \
 	$(NOGIT) python3 scripts/audit_pack.py --run "$$RUN" --out "$$OUT"
+
+audit-away:
+	@[[ -n "$$PACKAGE" ]] || { printf 'make audit-away: PACKAGE=<directory> is required\n' >&2; exit 1; }; \
+	[[ -n "$$HOST_NOTE" ]] || { printf 'make audit-away: HOST_NOTE=<own or a JSON file> is required\n' >&2; exit 1; }; \
+	[[ "$$PACKAGE" != *"'"* && "$$PACKAGE" != *$$'\n'* ]] || { printf 'make audit-away: PACKAGE must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ "$$HOST_NOTE" != *"'"* && "$$HOST_NOTE" != *$$'\n'* ]] || { printf 'make audit-away: HOST_NOTE must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ "$$OUT" != *"'"* && "$$OUT" != *$$'\n'* ]] || { printf 'make audit-away: OUT must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ -z "$$ONLY" || "$$ONLY" =~ ^[A-Za-z0-9_.,]+$$ ]] || { printf 'make audit-away: ONLY must match ^[A-Za-z0-9_.,]+$$ (e.g. ONLY=C9,C15)\n' >&2; exit 1; }; \
+	[[ -z "$$LIMITS" || "$$LIMITS" =~ ^[A-Za-z0-9_.,=]+$$ ]] || { printf 'make audit-away: LIMITS must match ^[A-Za-z0-9_.,=]+$$ (e.g. LIMITS=C9=16)\n' >&2; exit 1; }; \
+	[[ -z "$$TOGETHER" || "$$TOGETHER" == 1 ]] || { printf 'make audit-away: TOGETHER must be 1\n' >&2; exit 1; }; \
+	args=(--package "$$PACKAGE" --host-note "$$HOST_NOTE"); \
+	if [[ -n "$$ONLY" ]]; then args+=(--only "$$ONLY"); fi; \
+	if [[ -n "$$LIMITS" ]]; then args+=(--limits "$$LIMITS"); fi; \
+	if [[ -n "$$TOGETHER" ]]; then args+=(--together); fi; \
+	if [[ -n "$$OUT" ]]; then args+=(--out "$$OUT"); fi; \
+	$(NOGIT) python3 scripts/audit_away.py "$${args[@]}"
 
 audit-site:
 	$(NOGIT) python3 scripts/render_audit_site.py publish

@@ -635,6 +635,16 @@ class TestCheckPackage(PackCase):
             handle.write("\n")
         self.found("different: jobs/C9.job.txt")
 
+    def test_a_changed_mode(self) -> None:
+        self.packed("/audit/sol/Fib/Basic.olean").chmod(0o755 | stat.S_ISUID)
+        (self.out / "PACKAGE.json").chmod(0o600)
+        self.packed("/audit/toolchain/bin/leanchecker").chmod(0o644)
+        self.found(
+            "different: files/audit/sol/Fib/Basic.olean: mode 4755",
+            "different: PACKAGE.json: mode 0600",
+            "different: files/audit/toolchain/bin/leanchecker: mode 0644",
+        )
+
     def test_no_document(self) -> None:
         (self.out / "PACKAGE.json").unlink()
         self.found("PACKAGE.json")

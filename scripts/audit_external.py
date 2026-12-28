@@ -7207,7 +7207,7 @@ def _c10_never_started(check: dict[str, Any]) -> bool:
 
 
 def _require_c10(doc: dict[str, Any]) -> None:
-    """R15: a version 2 run's C10 holds a well-formed record, unless it never started.
+    """R15: a run's C10 holds a well-formed record, unless it never started.
     A run without `results_version` is older than the record, so it holds none."""
     if "results_version" not in doc:
         if any("c10" in check for check in doc["checks"]):

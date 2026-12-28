@@ -319,8 +319,8 @@ def _find_trees(ctx: home.Ctx, away: Away, files: dict[str, str]) -> None:
 
 
 def _tree_of(ctx: home.Ctx, rel: str) -> Path:
-    """The tree a file of `rel` must stay in, refused when the run or the cache reaches
-    it through a link."""
+    """The tree a file of `rel` must stay in. A run's own tree is refused when the run
+    reaches it through a link; a tree of the cache or of elan may be one."""
     top = rel.partition("/")[0]
     if top == "toolchain":
         return home._release_home(ctx)

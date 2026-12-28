@@ -98,7 +98,7 @@ DUPSKIP_NOTE = (
     "already loaded; any declaration that differs still goes to the kernel. Patch: "
 )
 DUPSKIP_PATCH = "audits/patches/lean4lean-dupskip.patch"
-DUPPROOF_NOTE = (  # runs of results_version 2
+DUPPROOF_NOTE = (  # runs of results_version 2 and later
     "A second proof of a theorem already loaded is checked in full. Lean keeps the "
     "later proof; where a pinned theorem depends on it, the export kernels check it "
     "again."
@@ -729,7 +729,7 @@ def _patch_html(doc: Doc, path: str | None) -> str:
 
 
 def _dupskip_note(doc: Doc, patch: str | None) -> str:
-    """The patch's note and its path; a version 2 run adds what becomes of a second proof."""
+    """The patch's note and its path; from version 2 on, what becomes of a second proof."""
     note = f"{_prose(DUPSKIP_NOTE)}{_patch_html(doc, patch)}"
     version = doc.get("results_version")
     if type(version) is not int or version not in (2, 3):

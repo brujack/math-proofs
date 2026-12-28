@@ -1,0 +1,14 @@
+== c4sanity: exit 0 ==
+'fib_defining_equations' depends on axioms: [propext, Quot.sound]
+'fib_unique' depends on axioms: [propext, Quot.sound]
+'sum_add_one_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'sum_zero_instance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'sum_seven_instance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'coprime_succ_unfold' does not depend on any axioms
+'not_coprime_four_eight' does not depend on any axioms
+'fib_gcd_unfold' does not depend on any axioms
+'fib_gcd_instance' does not depend on any axioms
+'fib_lcm_fails' does not depend on any axioms
+'sum_mathlib_form_type' depends on axioms: [propext, Classical.choice, Quot.sound]
+'coprime_mathlib_form_type' does not depend on any axioms
+'gcd_mathlib_form_type' does not depend on any axioms

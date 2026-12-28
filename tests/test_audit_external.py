@@ -1268,14 +1268,6 @@ class StdlibOnlyTests(unittest.TestCase):
         return roots
 
     def test_scripts_import_only_stdlib(self) -> None:
-        judged = {"audit_away_record", "audit_family", "check_project_readmes"}
-        site = {  # what the site reads of the rule, the loader and their HTML (R29)
-            "render_audit_site": judged | {"audit_family_html", "audit_family_load"},
-            "audit_family_html": {"audit_away_record", "audit_family"},
-            "audit_family_load": {"audit_away_record", "check_project_readmes"},
-            "audit_family": {"audit_away_record", "audit_jobs"},
-            "check_project_readmes": {"scripts"},  # scripts.forbidden_tokens
-        }
         siblings = (  # audit_external's first-party imports, and the in-container driver
             SCRIPTS / "audit_jobs.py",
             SCRIPTS / "audit_sources.py",
@@ -1287,10 +1279,6 @@ class StdlibOnlyTests(unittest.TestCase):
         self.assertTrue(SCRIPT.is_file())
         self.assertTrue(all(sibling.is_file() for sibling in siblings))
         stdlib = set(sys.stdlib_module_names)
-        for name, allowed in site.items():
-            with self.subTest(script=name):
-                roots = self.imported_roots(SCRIPTS / f"{name}.py")
-                self.assertEqual(roots - stdlib, allowed)
         for path in siblings:
             with self.subTest(script=path.name):
                 self.assertLessEqual(self.imported_roots(path), stdlib)
@@ -1308,6 +1296,41 @@ class StdlibOnlyTests(unittest.TestCase):
             self.assertLessEqual(
                 self.imported_roots(SCRIPTS / "audit_toolchain.py"), stdlib
             )
+
+    def outside(self, folder: Path, name: str) -> dict[str, set[str]]:
+        """What `name` and every script it reaches import from outside the standard
+        library and `folder`, by script; each script reached has an entry."""
+        found: dict[str, set[str]] = {}
+        waiting = [name]
+        while waiting:
+            script = waiting.pop()
+            if script in found:
+                continue
+            path = folder / f"{script}.py"
+            roots = self.imported_roots(path) - set(sys.stdlib_module_names)
+            if "scripts" in roots:  # check_project_readmes: scripts.forbidden_tokens
+                roots = roots - {"scripts"} | {"forbidden_tokens"}
+            own = {root for root in roots if (folder / f"{root}.py").is_file()}
+            found[script] = roots - own
+            waiting += own
+        return found
+
+    def test_the_site_and_all_it_imports_need_no_package(self) -> None:
+        found = self.outside(SCRIPTS, "render_audit_site")
+        self.assertEqual({k: v for k, v in found.items() if v}, {})
+        reached = {"audit_family", "audit_family_load", "audit_away", "audit_pack"}
+        self.assertLessEqual(reached | {"forbidden_tokens"}, set(found))
+
+    def test_a_package_two_imports_away_is_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (
+                ("a", "import b"),
+                ("b", "import c"),
+                ("c", "import yaml"),
+            ):
+                (Path(tmp) / f"{name}.py").write_text(text + "\n")
+            found = self.outside(Path(tmp), "a")
+        self.assertEqual(found, {"a": set(), "b": set(), "c": {"yaml"}})
 
     def test_non_stdlib_import_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

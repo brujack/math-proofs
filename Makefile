@@ -226,20 +226,12 @@ audit-site:
 	$(NOGIT) python3 scripts/render_audit_site.py publish
 
 # Run directories are <AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>. The stamps sort
-# lexically, so the newest three per family are the last three. Every family is pruned.
+# lexically, so the newest three per family are the last three. Every family is pruned;
+# scripts/audit_prune.py also keeps older runs that still wait for their record.
 AUDIT_CACHE ?= $(HOME)/.cache/math-proofs
+audit-prune: export AUDIT_CACHE := $(AUDIT_CACHE)
 audit-prune:
-	@runs_root='$(AUDIT_CACHE)/audit/runs'; \
-	if [[ ! -d "$$runs_root" ]]; then printf 'audit-prune: %s does not exist, nothing to prune\n' "$$runs_root"; exit 0; fi; \
-	for family_dir in "$$runs_root"/*/; do \
-		[[ -d "$$family_dir" ]] || continue; \
-		mapfile -t old < <(find "$$family_dir" -mindepth 1 -maxdepth 1 -type d | sort -r | tail -n +4); \
-		for run in "$${old[@]}"; do \
-			[[ -n "$$run" ]] || continue; \
-			printf 'audit-prune: deleting %s\n' "$$run"; \
-			rm -rf -- "$$run" || exit 1; \
-		done; \
-	done
+	@$(NOGIT) python3 scripts/audit_prune.py
 
 test: lint test-hooks test-python fidelity build check-proofs
 

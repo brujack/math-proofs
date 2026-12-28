@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-site audit-prune audit-toolchain audit-release-digest audit-mathlib
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-pack audit-site audit-prune audit-toolchain audit-release-digest audit-mathlib
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -170,6 +170,8 @@ audit: export CHECKS := $(CHECKS)
 audit: export JOBS := $(JOBS)
 audit: export AWAY := $(AWAY)
 audit-record: export RUN := $(RUN)
+audit-pack: export RUN := $(RUN)
+audit-pack: export OUT := $(OUT)
 audit:
 	@[[ -n "$$FAMILY" ]] || { printf 'make audit: FAMILY=<family> is required (e.g. FAMILY=beal-385)\n' >&2; exit 1; }; \
 	[[ "$$FAMILY" =~ ^[a-z0-9][a-z0-9-]*$$ ]] || { printf 'make audit: FAMILY must match ^[a-z0-9][a-z0-9-]*$$\n' >&2; exit 1; }; \
@@ -221,6 +223,13 @@ audit-record:
 	@[[ -n "$$RUN" ]] || { printf 'make audit-record: RUN=<run directory> is required\n' >&2; exit 1; }; \
 	[[ "$$RUN" != *"'"* && "$$RUN" != *$$'\n'* ]] || { printf 'make audit-record: RUN must not contain a single quote or a newline\n' >&2; exit 1; }; \
 	$(NOGIT) python3 scripts/audit_external.py --record "$$RUN"
+
+audit-pack:
+	@[[ -n "$$RUN" ]] || { printf 'make audit-pack: RUN=<run directory> is required\n' >&2; exit 1; }; \
+	[[ -n "$$OUT" ]] || { printf 'make audit-pack: OUT=<new directory> is required\n' >&2; exit 1; }; \
+	[[ "$$RUN" != *"'"* && "$$RUN" != *$$'\n'* ]] || { printf 'make audit-pack: RUN must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	[[ "$$OUT" != *"'"* && "$$OUT" != *$$'\n'* ]] || { printf 'make audit-pack: OUT must not contain a single quote or a newline\n' >&2; exit 1; }; \
+	$(NOGIT) python3 scripts/audit_pack.py --run "$$RUN" --out "$$OUT"
 
 audit-site:
 	$(NOGIT) python3 scripts/render_audit_site.py publish

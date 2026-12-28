@@ -121,17 +121,41 @@ class ConfigTests(unittest.TestCase):
             cfg.expected_dupproofs,
             (f"{RADCOM}.C06.Transfer.Generate: {RADCOM}.C06.PP.Rep.obj.eq_def",),
         )
-        circuits = "OAI.NumberTheory.RankCircuits"
-        names = ("Freeze.Lubricant", "Freeze.Overseer", "HX.Finite", "HX.Hyper")
+        prefix = "OAI.NumberTheory"
+        circuits = (
+            "Freeze.Lubricant",
+            "Freeze.Overseer",
+            "HX.Finite",
+            "HX.Hyper",
+            "Momentum",
+            "NSA.Chain",
+            "NSA.Whisk",
+            "Rectangle.API",
+            "Rich.Tactic",
+            "ScoreSector",
+        )
         self.assertEqual(
             cfg.expected_empty_modules,
-            tuple(f"{circuits}.{name}" for name in (*names, "NSA.Chain")),
+            (
+                f"{RADCOM}.C03.Envelope.Tasks",
+                f"{RADCOM}.Cat.UP.Service",
+                f"{prefix}.EllipticRank.ANG.Core",
+                f"{prefix}.HeckeWeil.Money",
+                f"{prefix}.HeckeWeil.T.Basic",
+                f"{prefix}.HeckeWeil.T.Core",
+                *(f"{prefix}.RankCircuits.{name}" for name in circuits),
+            ),
         )
 
-    def test_expected_dupskips_waits_for_pr4(self) -> None:
-        # PR4 commits the expected lists, and must change this test to do it
-        self.assertNotIn("expected_dupskips", _raw("audit.json"))
-        self.assertEqual(_config().expected_dupskips, ())
+    def test_the_expected_skipped_duplicates(self) -> None:
+        # measured on two machines, 2026-12-28; the lists were equal
+        names = _config().expected_dupskips
+        self.assertEqual(len(names), 102)
+        self.assertEqual(names, tuple(sorted(set(names))))
+        self.assertEqual(
+            hashlib.sha256("\n".join(names).encode()).hexdigest(),
+            "cc006a8bafcf984f0838cd6136583224307574664d0d90b2d360581142fd1b53",
+        )
 
     def test_three_comparators_one_solution_module(self) -> None:
         cmps = _config().comparators

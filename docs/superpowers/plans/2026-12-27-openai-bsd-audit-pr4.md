@@ -1,5 +1,7 @@
 # OpenAI Weak BSD Audit PR4 (Work on Another Machine): Implementation Plan
 
+> **Status: DONE** (math-proofs#59, merged 2026-12-28)
+
 spec: docs/superpowers/specs/2026-12-26-openai-bsd-audit-design.md
 scope: PR4
 

@@ -68,10 +68,12 @@ make build           # lake build --wfail over every declared library; build LIB
 make check-proofs    # the proof-integrity gate: replay, axiom and syntax checks of every module; LIB=<Lib> checks one
 make audit FAMILY=<family>  # re-check an external Lean proof in bwrap (audits/<family>/); results under ~/.cache/math-proofs/audit/runs/
 make audit-record RUN=<dir> # record a finished run into docs/audits/; make audit-site publishes it to gh-pages
+make audit-pack RUN=<dir> OUT=<new dir>  # package the checks and modules a run left to another machine (make audit AWAY=C9,C15,<module>)
+make audit-away PACKAGE=<dir> HOST_NOTE=<own|file>  # run that package on the other machine, without elan; make audit-record FAMILY=<family> RESULTS=<its output> records it
 make audit-toolchain TOOLCHAIN=<toolchain> [BUILD_JOBS=n]  # build Lean and the C12 kernels from pinned source in Docker, linux/amd64 only (v4.33.0 before v4.36.0); the trees are byte-identical on AMD and Intel hosts (spec 2026-12-20 V1, V8)
 make audit-mathlib FAMILY=<family>  # build Mathlib from pinned source and compare it with the cache; an audit needs its manifest, after make audit-toolchain
 make audit-pins FAMILY=<family>     # fetch an audit's sources and print its pins and module count, without running it
-make audit-prune     # keep the newest three run directories of each audit
+make audit-prune     # keep the newest three run directories of each audit, and older ones whose away, failed or running work is not recorded
 make audit-release-digest TOOLCHAIN=<toolchain>  # count and digest of an installed Lean release's library files
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs
 ```

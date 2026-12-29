@@ -1,10 +1,22 @@
 module
 /-
-Statement of OAI.NumberTheory.RankCircuits.XL.EC.completionExistence of openai/math at commit
-25d68c071b4859f800ddbe07a3d51f37830104d2, with its proof replaced by sorry: every elliptic curve
-over ℚ has a completed L-function. Written for this audit. Everything from the first import to the
-last namespace is the text of EllipticRH.lean, A. V. Sutherland's extraction.
+Two theorems of openai/math at commit 25d68c071b4859f800ddbe07a3d51f37830104d2, with their proofs
+replaced by sorry: every elliptic curve over ℚ is modular, in the sense defined below, and a
+completed L-function for every such curve follows from that. Written for this audit. The text from
+the import of EllipticCurve.LFunction to the end of the first namespace is that of EllipticRH.lean,
+A. V. Sutherland's extraction. The declarations after it are copied from these files of openai/math,
+under lean/OAI/NumberTheory:
+  Transcendence/MixedTate/Modular/Newform.lean
+  RankCircuits/XL/Classic/Atlas.lean, RankCircuits/XL/Classic/Stages.lean
+  RankCircuits/XL/North/Prime.lean, RankCircuits/XL/Modularity.lean, RankCircuits/LT/Coda.lean
+RankCircuits/XL/EC/Endgame.lean has a theorem completionExistence, which is not used here: it takes
+nine further assumptions, instances that `variable` lines above it add.
 -/
+public import Mathlib.Algebra.BigOperators.Finprod
+public import Mathlib.Algebra.Polynomial.Basic
+public import Mathlib.Data.Nat.Factorization.Basic
+public import Mathlib.NumberTheory.ModularForms.CongruenceSubgroups
+public import Mathlib.NumberTheory.ModularForms.QExpansion
 public import Mathlib.AlgebraicGeometry.EllipticCurve.LFunction
 public import Mathlib.NumberTheory.Padics.PadicIntegers
 public import Mathlib.Analysis.Analytic.Order
@@ -83,9 +95,114 @@ def CompletionExistence : Prop :=
 
 end OAI.NumberTheory.RankCircuits
 
-namespace OAI.NumberTheory.RankCircuits.XL.EC
+namespace OAI.NumberTheory.Transcendence.MixedTate.Modular
 
-theorem completionExistence : CompletionExistence := by
+open CongruenceSubgroup ModularForm UpperHalfPlane
+open scoped MatrixGroups ComplexConjugate
+
+noncomputable section
+
+abbrev G := GL (Fin 2) ℚ
+abbrev toReal : G →* GL (Fin 2) ℝ :=
+  Matrix.GeneralLinearGroup.map (algebraMap ℚ ℝ)
+
+/-- Rational matrix if invertible; one otherwise. -/
+def gl (m : Matrix (Fin 2) (Fin 2) ℚ) : G :=
+  if h : m.det ≠ 0 then Matrix.GeneralLinearGroup.mkOfDetNeZero m h else 1
+
+def W (N : ℕ) : G := gl !![0, -1; N, 0]
+
+/-- Fricke transform at level `N`: the slash includes determinant. -/
+def fricke (N : ℕ) (f : ℍ → ℂ) : ℍ → ℂ := f ∣[(2:ℤ)] toReal (W N)
+
+end
+
+end OAI.NumberTheory.Transcendence.MixedTate.Modular
+
+namespace OAI.NumberTheory.RankCircuits.XL.Classic
+
+noncomputable section
+
+open Filter
+
+/-- The expected Euler data, defined abstractly. -/
+structure Atlas where
+  good : Nat.Primes → Prop
+  trace : Nat.Primes → ℤ
+  often : ∀ᶠ q in cofinite, good q
+  hasse (q) : trace q ^ 2 ≤ 4 * (q : ℤ)
+  bad (q) : ¬good q → |trace q| ≤ 1
+
+namespace Atlas
+variable (A : Atlas)
+
+open Classical in
+def det (q : Nat.Primes) : ℤ := if A.good q then q else 0
+
+open Polynomial in
+def poly (q : Nat.Primes) : ℤ[X] := 1 - C (A.trace q) * X + C (A.det q) * X ^ 2
+
+def pp (q : Nat.Primes) : ℕ → ℤ
+  | 0 => 1
+  | 1 => A.trace q
+  | k+2 => A.trace q * pp q (k+1) - A.det q * pp q k
+
+def coeff (n : ℕ) : ℤ :=
+  if n = 0 then 0 else ∏ᶠ q : Nat.Primes, A.pp q (n.factorization q)
+
+end Atlas
+
+open CongruenceSubgroup UpperHalfPlane
+
+/-- q-series, width one. -/
+def Score (f : ℍ → ℂ) (a : ℕ → ℂ) : Prop :=
+  ∀ z : ℍ, HasSum (fun n ↦ a n * (Function.Periodic.qParam 1 z) ^ n) (f z)
+
+namespace Atlas
+
+open OAI.NumberTheory.Transcendence.MixedTate.Modular (fricke)
+
+/-- Modularity proper, some level information. -/
+structure StrongAt (A : Atlas) (N : ℕ) : Prop where
+  pos : 0 < N
+  good (q) : A.good q ↔ N.factorization q.val = 0
+  bad (q) : ¬A.good q → (A.trace q ≠ 0 ↔ N.factorization q.val = 1)
+  cusp : ∃ f : CuspForm (Gamma0 N) 2, Score f (fun n => A.coeff n) ∧
+    (fricke N f = f ∨ fricke N f = -(f : ℍ → ℂ))
+
+def Strong (A : Atlas) : Prop := ∃ N, A.StrongAt N
+
+end Atlas
+
+end
+
+end OAI.NumberTheory.RankCircuits.XL.Classic
+
+namespace OAI.NumberTheory.RankCircuits.XL
+
+scoped instance primeFact (p : Nat.Primes) : Fact (Nat.Prime (p : ℕ)) := ⟨p.2⟩
+
+open Classic
+
+/-- Every rational elliptic curve admits a weight-two cusp form on some
+Γ₀(N), with q-expansion matching its full Euler product at *all* primes
+and with a Fricke sign, plus some control of level (see
+`Classic.Atlas.StrongAt`). No claim here of conductor formula, modular
+parametrization, etc.
+-/
+def Modularity : Prop :=
+  ∀ (E : WeierstrassCurve ℚ), E.IsElliptic →
+    ∃ A : Atlas, A.Strong ∧ ∀ q : Nat.Primes,
+      (E.baseChange (Padic q.val)).localPolynomial (PadicInt q.val) = A.poly q
+
+theorem Modularity.completion (h : Modularity) : CompletionExistence := by
   sorry
 
-end OAI.NumberTheory.RankCircuits.XL.EC
+end OAI.NumberTheory.RankCircuits.XL
+
+namespace OAI.NumberTheory.RankCircuits.LT
+
+theorem modularity : XL.Modularity := by
+  sorry
+
+end OAI.NumberTheory.RankCircuits.LT

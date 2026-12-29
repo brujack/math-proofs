@@ -98,6 +98,11 @@ theorem completion_needs_elliptic :
   have := tendsto_nhds_unique ((hB.comp hx).congr' he) (hA.comp hx)
   norm_num at this
 
+-- Theorem 3 follows from the statements of the two theorems that its challenge names.
+theorem completion_from_modularity (modular : XL.Modularity)
+    (completion : XL.Modularity → CompletionExistence) : CompletionExistence :=
+  completion modular
+
 #print axioms weak_bsd_unfold
 #print axioms rank_finite
 #print axioms zeros_on_line
@@ -105,3 +110,4 @@ theorem completion_needs_elliptic :
 #print axioms cusp_not_elliptic
 #print axioms cusp_localFactor
 #print axioms completion_needs_elliptic
+#print axioms completion_from_modularity

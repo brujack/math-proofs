@@ -19,8 +19,8 @@
     "EllipticCompletion": {
       "heading": "Theorem 3: every elliptic curve over the rational numbers has a completed L-function",
       "text": "For every elliptic curve over the rational numbers, the product over the prime numbers extends to a function on the whole complex plane without poles, and after multiplying by a standard factor, containing some positive whole number N, it takes the same values at s and 2 - s, up to a sign that is the same for every s.",
-      "note": "This statement was written for this audit from Sutherland's definitions, and no outside mathematician has reviewed it; no outside version of it is known to us. The statement does not say that N is the curve's conductor. The condition that the curve is elliptic is needed here: the sanity checks prove the statement false for the curve y² = x³, which is not elliptic.",
-      "challenge_sha256": "c3e80206fcfa29ed5f6805ddc5a1de776528ef155888cbefafdaa6a7b6b58778"
+      "note": "This is checked as two theorems of OpenAI's: that every such curve is modular, in a sense OpenAI's files define, and that a completed L-function follows from that. A one-line step in this audit's sanity checks joins the two, and it holds whatever that sense of modular is. The file with the two statements was written for this audit from Sutherland's and OpenAI's definitions, and no outside mathematician has reviewed it; no outside version of it is known to us. OpenAI's files also have a theorem that names this result directly, completionExistence, but it takes nine extra assumptions, so it is not the one checked. The statement does not say that N is the curve's conductor. The condition that the curve is elliptic is needed here: the sanity checks prove the statement false for the curve y² = x³, which is not elliptic.",
+      "challenge_sha256": "c9c6da7fe7f96e676d9f8511d847bbed477fd2c78a4f14d930df43704dd2fae3"
     }
   },
   "references": [

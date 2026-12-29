@@ -189,14 +189,15 @@
     {
       "name": "EllipticCompletion",
       "config": "audits/openai-bsd/EllipticCompletion.json",
-      "config_sha256": "408fc6383724974068ef773ecdf6c03167846d38b22ef0186a4b2c1436ebbb3a",
+      "config_sha256": "32286a7b20d36b14a7e9b8343adb82eb30e1f479f37c33b4ecdb0319f4d7fa60",
       "challenge": "audits/openai-bsd/EllipticCompletion.lean",
-      "challenge_sha256": "c3e80206fcfa29ed5f6805ddc5a1de776528ef155888cbefafdaa6a7b6b58778",
+      "challenge_sha256": "c9c6da7fe7f96e676d9f8511d847bbed477fd2c78a4f14d930df43704dd2fae3",
       "challenge_source": "audits",
       "challenge_module": "ComparatorChallenges.EllipticCompletion",
       "solution_module": "OAI.NumberTheory.BSD.WeakBSD",
       "theorem_names": [
-        "OAI.NumberTheory.RankCircuits.XL.EC.completionExistence"
+        "OAI.NumberTheory.RankCircuits.LT.modularity",
+        "OAI.NumberTheory.RankCircuits.XL.Modularity.completion"
       ],
       "targets": "audits/openai-bsd/EllipticCompletion.targets.txt"
     }
@@ -236,6 +237,7 @@
     "cusp_localPolynomial",
     "cusp_not_elliptic",
     "cusp_localFactor",
-    "completion_needs_elliptic"
+    "completion_needs_elliptic",
+    "completion_from_modularity"
   ]
 }

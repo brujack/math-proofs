@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -41,10 +42,17 @@ SOLUTION = "OAI.NumberTheory.BSD.WeakBSD"
 RADCOM = "OAI.NumberTheory.BSD.RADCOM"
 EXTRACTION_URL = "https://math.mit.edu/~drew/openai-bsd/challenge/EllipticRH.lean"
 EXTRACTION_SHA256 = "ec01abdf23ccae75304f28d71467ee269bfef99b396d99825f6ab64b129b1031"
+EXTRACTION_FIRST_IMPORT = (
+    "public import Mathlib.AlgebraicGeometry.EllipticCurve.LFunction"
+)
+OPENAI_FIRST_NAMESPACE = "OAI.NumberTheory.Transcendence.MixedTate.Modular"
 THEOREMS = {
-    "BSD": "WeierstrassCurve.Affine.Rat.weakBSD",
-    "EllipticRH": "OAI.NumberTheory.EllipticRank.arithmetic",
-    "EllipticCompletion": ("OAI.NumberTheory.RankCircuits.XL.EC.completionExistence"),
+    "BSD": ("WeierstrassCurve.Affine.Rat.weakBSD",),
+    "EllipticRH": ("OAI.NumberTheory.EllipticRank.arithmetic",),
+    "EllipticCompletion": (
+        "OAI.NumberTheory.RankCircuits.LT.modularity",
+        "OAI.NumberTheory.RankCircuits.XL.Modularity.completion",
+    ),
 }
 SANITY_THEOREMS = (
     "weak_bsd_unfold",
@@ -54,6 +62,49 @@ SANITY_THEOREMS = (
     "cusp_not_elliptic",
     "cusp_localFactor",
     "completion_needs_elliptic",
+    "completion_from_modularity",
+)
+# the openai/math files theorem 3's added definitions are copied from, at the audited commit
+OPENAI_SOURCES = {
+    "Newform": "0a4fa5d9f2bb92eb26fd3ea68f07320c975d8013cbf7aff5c37c74736ae4ee12",
+    "Atlas": "adce449dd46536ae5e9cb4a19af8fceeb06e946b14363c57e9dac04d76100317",
+    "Stages": "9c28525daadb6f4143eec2835e70e4d775a3b70ed7b87ed0f8bb2c3374f3724f",
+    "Prime": "697506574cadbd3e04d9c82138bf6ae7467e33f41b85c846f79fe79b7105aabd",
+    "Modularity": "8c9ff81488a562e569aae88b07a70dd96b18670a2071f8f4111072ca5b9b1709",
+    "Coda": "e041566dbde926ad02c769336fc18c85df0c7008019732de65463e75947024bf",
+}
+ADDED_BLOCKS = 16
+# A line that only places declarations. One that ends in `in`, or goes on after it, belongs
+# to its declaration.
+PLACING = re.compile(
+    r"(namespace|end|open|noncomputable section|variable)\b(?!.* in\b).*"
+)
+# every such line after Sutherland's text, in order: a `variable` line can add an assumption
+# that the theorem below it does not show
+ADDED_PLACING = (
+    "namespace OAI.NumberTheory.Transcendence.MixedTate.Modular",
+    "open CongruenceSubgroup ModularForm UpperHalfPlane",
+    "open scoped MatrixGroups ComplexConjugate",
+    "noncomputable section",
+    "end",
+    "end OAI.NumberTheory.Transcendence.MixedTate.Modular",
+    "namespace OAI.NumberTheory.RankCircuits.XL.Classic",
+    "noncomputable section",
+    "open Filter",
+    "namespace Atlas",
+    "variable (A : Atlas)",
+    "end Atlas",
+    "open CongruenceSubgroup UpperHalfPlane",
+    "namespace Atlas",
+    "open OAI.NumberTheory.Transcendence.MixedTate.Modular (fricke)",
+    "end Atlas",
+    "end",
+    "end OAI.NumberTheory.RankCircuits.XL.Classic",
+    "namespace OAI.NumberTheory.RankCircuits.XL",
+    "open Classic",
+    "end OAI.NumberTheory.RankCircuits.XL",
+    "namespace OAI.NumberTheory.RankCircuits.LT",
+    "end OAI.NumberTheory.RankCircuits.LT",
 )
 
 
@@ -68,9 +119,9 @@ def _raw(name: str) -> dict[str, Any]:
 
 
 def shared_text(text: str, last_namespace: str) -> str:
-    """R18: from the first `public import` line to the line opening `last_namespace`."""
+    """R18: from Sutherland's first import line to the line opening `last_namespace`."""
     lines = text.split("\n")
-    start = next(i for i, x in enumerate(lines) if x.startswith("public import "))
+    start = lines.index(EXTRACTION_FIRST_IMPORT)
     return "\n".join(lines[start : lines.index(f"namespace {last_namespace}")])
 
 
@@ -79,7 +130,33 @@ def _extraction_part(text: str) -> str:
 
 
 def _completion_part(text: str) -> str:
-    return shared_text(text, "OAI.NumberTheory.RankCircuits.XL.EC")
+    return shared_text(text, OPENAI_FIRST_NAMESPACE)
+
+
+def added_lines(text: str) -> list[str]:
+    """The lines after Sutherland's text."""
+    lines = text.split("\n")
+    return lines[lines.index(f"namespace {OPENAI_FIRST_NAMESPACE}") :]
+
+
+def placing_lines(text: str) -> tuple[str, ...]:
+    return tuple(line for line in added_lines(text) if PLACING.fullmatch(line))
+
+
+def blocks(lines: Sequence[str]) -> list[str]:
+    """What blank lines separate, without the placing lines."""
+    kept = "\n".join("" if PLACING.fullmatch(line) else line for line in lines)
+    return [b.strip("\n") for b in re.split(r"\n{2,}", kept) if b.strip()]
+
+
+def is_copied(block: str, sources: Sequence[str]) -> bool:
+    """`block` is a whole block of a source or, with `sorry` for its proof, a theorem whose
+    statement up to `:=` starts a line of a source and ends one there."""
+    statement = block.removesuffix(" by\n  sorry")
+    if statement == block:
+        return any(block in blocks(source.split("\n")) for source in sources)
+    whole = re.compile(rf"^{re.escape(statement)}( by)?$", re.MULTILINE)
+    return statement.endswith(" :=") and any(whole.search(s) for s in sources)
 
 
 class ConfigTests(unittest.TestCase):
@@ -163,7 +240,7 @@ class ConfigTests(unittest.TestCase):
         for cmp in cmps:
             with self.subTest(cmp.name):
                 self.assertEqual(cmp.solution_module, SOLUTION)
-                self.assertEqual(cmp.theorem_names, (THEOREMS[cmp.name],))
+                self.assertEqual(cmp.theorem_names, THEOREMS[cmp.name])
                 module = f"ComparatorChallenges.{cmp.name}"
                 self.assertEqual(cmp.challenge_module, module)
                 self.assertEqual(cmp.targets, f"audits/{FAMILY}/{cmp.name}.targets.txt")
@@ -207,9 +284,11 @@ class ConfigTests(unittest.TestCase):
 
     def test_targets_are_beals_with_the_theorem_replaced(self) -> None:
         beal = (REPO_ROOT / "audits/beal-385/Beal.targets.txt").read_text("utf-8")
-        for name, theorem in THEOREMS.items():
+        for name, theorems in THEOREMS.items():
             with self.subTest(name):
-                want = beal.replace("BealConjecture.beal_conjecture", theorem)
+                want = beal.replace(
+                    "BealConjecture.beal_conjecture", " ".join(theorems)
+                )
                 got = (ROOT / f"{name}.targets.txt").read_text("utf-8")
                 self.assertEqual(got, want)
 
@@ -450,6 +529,86 @@ class ExtractionTests(unittest.TestCase):
         )
 
 
+class OpenAISourceTests(unittest.TestCase):
+    """R18: theorem 3's added definitions are OpenAI's text at the audited commit."""
+
+    def setUp(self) -> None:
+        self.completion = (ROOT / "EllipticCompletion.lean").read_text("utf-8")
+        self.sources = {
+            name: (FIXTURES / f"openai-{name}.lean.txt").read_text("utf-8")
+            for name in OPENAI_SOURCES
+        }
+
+    def uncopied(self, text: str) -> list[str]:
+        """The added blocks of `text` that no source holds word for word."""
+        return [
+            block
+            for block in blocks(added_lines(text))
+            if not is_copied(block, list(self.sources.values()))
+        ]
+
+    def test_each_source_is_the_pinned_file(self) -> None:
+        for name, digest in OPENAI_SOURCES.items():
+            with self.subTest(name):
+                data = (FIXTURES / f"openai-{name}.lean.txt").read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+
+    def test_every_added_declaration_is_copied(self) -> None:
+        self.assertEqual(len(blocks(added_lines(self.completion))), ADDED_BLOCKS)
+        self.assertEqual(self.uncopied(self.completion), [])
+
+    def test_one_changed_character_is_seen(self) -> None:
+        for old, new in (
+            ("4 * (q : ℤ)", "5 * (q : ℤ)"),
+            ("fricke N f = f ∨", "fricke N f = f ∧"),
+            ("∃ A : Atlas, A.Strong ∧", "∃ A : Atlas, A.Strong ∨"),
+            (
+                "theorem modularity : XL.Modularity",
+                "theorem modularity : ¬XL.Modularity",
+            ),
+        ):
+            with self.subTest(old):
+                self.assertEqual(self.completion.count(old), 1)
+                changed = self.completion.replace(old, new)
+                self.assertEqual(len(self.uncopied(changed)), 1)
+
+    def test_the_lines_that_place_declarations_are_the_reviewed_ones(self) -> None:
+        self.assertEqual(placing_lines(self.completion), ADDED_PLACING)
+
+    def test_an_added_variable_line_is_seen(self) -> None:
+        for before in ("/-- Every rational", "theorem Modularity.completion"):
+            with self.subTest(before):
+                self.assertEqual(self.completion.count(before), 1)
+                changed = self.completion.replace(
+                    before, f"variable [Fact (Nat.Prime 4)]\n\n{before}"
+                )
+                self.assertNotEqual(placing_lines(changed), ADDED_PLACING)
+
+    def test_a_declaration_cut_short_is_seen(self) -> None:
+        for cut in (
+            "\n  bad (q) : ¬good q → |trace q| ≤ 1",
+            " ∧\n    (fricke N f = f ∨ fricke N f = -(f : ℍ → ℂ))",
+            " else ∏ᶠ q : Nat.Primes, A.pp q (n.factorization q)",
+            " : CompletionExistence",
+        ):
+            with self.subTest(cut):
+                self.assertEqual(self.completion.count(cut), 1)
+                changed = self.completion.replace(cut, "")
+                self.assertEqual(len(self.uncopied(changed)), 1)
+
+    def test_a_declaration_after_open_in_is_seen(self) -> None:
+        extra = self.completion + "\nopen Classical in axiom bad : False\n"
+        self.assertEqual(self.uncopied(extra), ["open Classical in axiom bad : False"])
+
+    def test_an_added_declaration_of_our_own_is_seen(self) -> None:
+        extra = self.completion + "\ntheorem ours : True := trivial\n"
+        self.assertEqual(self.uncopied(extra), ["theorem ours : True := trivial"])
+
+    def test_only_the_two_theorems_are_left_unproved(self) -> None:
+        self.assertEqual(self.completion.count("sorry\n"), 2)
+        self.assertNotIn("theorem completionExistence :", self.completion)
+
+
 class SanityTests(unittest.TestCase):
     def test_sanity_obeys_the_tools_rules_and_lists_in_order(self) -> None:
         text = (ROOT / "Sanity.lean").read_text(encoding="utf-8")
@@ -531,6 +690,9 @@ class SiteTextTests(unittest.TestCase):
             "no outside mathematician has reviewed it",
             "no outside version",
             "y² = x³",
+            "two theorems of OpenAI's",
+            "nine extra assumptions",
+            "one-line step",
         )
 
     def test_rank_is_defined_with_the_finitely_many_others(self) -> None:

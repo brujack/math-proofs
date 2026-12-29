@@ -75,6 +75,11 @@ that runs and one that judges had changed. In a scratch clone the family page re
 processor models". A killed checker, a killed runner, a package or result file cut short and a full
 result disk never gave a `pass`; the finished jobs stayed usable.
 
+The rehearsal on a rented server was done the same day on an `r8a.4xlarge` (AMD EPYC 9R45) with the
+image `ami-0cd15015ac3ef36a9`. All three jobs passed in 79 s, the whole visit took under 10 minutes
+and cost about 0.23 USD. `systemd-oomd` is not installed on that image. The results were recorded and
+rendered in the scratch clone.
+
 ### Home runs
 
 On each home machine, from the same commit of this repo:
@@ -88,7 +93,11 @@ make audit FAMILY=openai-bsd AWAY=C9,C15,OAI.NumberTheory.BSD.RADCOM.ST.Frob
 
 - Do not start one family on both home machines in the same second. A run is named by its start
   time to the second, and a record is never overwritten, so the second one could not be recorded.
-- Results are under `~/.cache/math-proofs/audit/runs/<family>/<stamp>/`.
+- Results are under `~/.cache/math-proofs/audit/runs/<family>/<stamp>/`. A finished BSD run takes
+  70 GB there: check the free space first.
+- When a challenge file is new or changed, compare every challenge with a built solution before the
+  run, as the spec's V10 says. It takes minutes. On 2026-12-28 both runs failed after hours on a
+  statement whose text matched and whose compiled type did not.
 - A run that passes everything it ran, with work left away, ends with the verdict `away`.
 
 Then record each run on the machine that made it:
@@ -98,6 +107,8 @@ make audit-record RUN=<run directory>
 ```
 
 Commit the new files under `docs/audits/openai-bsd/` and merge them. **Do this before renting.**
+Make one pull request per run: a BSD record is 28 MB, and GitGuardian did not scan a pull request
+with two of them (55.6 MB), which fails the merge gate.
 Away results are matched against the home records at `origin/master`.
 
 From the start of the first home run until its record is merged, merge no pull request that changes a
@@ -153,7 +164,10 @@ The plan for `openai-bsd`, one server after the other:
 
 Check before the first job:
 
-- The package and the checkout are on the server.
+- The package and the checkout are on the server, on the work volume at `/scratch`. `/var/tmp` is on
+  the 50 GB system disk. Copy over 16 to 24 separate connections (`-o ControlMaster=no
+  -o ControlPath=none`): one connection is slow, and 8 gave about 5.5 MB/s.
+- The lab image was built after the last change to `audits/host.json` and `audits/tools.json`.
 - The result disk has room. `make audit-away` refuses to start when `OUT` has less free space than
   the job output could need.
 - The host note exists. On a rented server `HOST_NOTE` is a JSON file with exactly these text

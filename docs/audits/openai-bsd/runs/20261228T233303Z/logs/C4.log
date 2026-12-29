@@ -1,0 +1,8 @@
+== c4sanity: exit 0 ==
+'weak_bsd_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'rank_finite' depends on axioms: [propext, Classical.choice, Quot.sound]
+'zeros_on_line' depends on axioms: [propext, Classical.choice, Quot.sound]
+'cusp_localPolynomial' depends on axioms: [propext, Classical.choice, Quot.sound]
+'cusp_not_elliptic' depends on axioms: [propext, Classical.choice, Quot.sound]
+'cusp_localFactor' depends on axioms: [propext, Classical.choice, Quot.sound]
+'completion_needs_elliptic' depends on axioms: [propext, Classical.choice, Quot.sound]

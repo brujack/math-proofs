@@ -73,10 +73,38 @@ OPENAI_SOURCES = {
     "Modularity": "8c9ff81488a562e569aae88b07a70dd96b18670a2071f8f4111072ca5b9b1709",
     "Coda": "e041566dbde926ad02c769336fc18c85df0c7008019732de65463e75947024bf",
 }
-ADDED_DECLARATIONS = 16
-# lines that only place a declaration; each one is compared by C19 and C12, not here
+ADDED_BLOCKS = 16
+# A line that only places declarations. One that ends in `in`, or goes on after it, belongs
+# to its declaration.
 PLACING = re.compile(
-    r"(namespace|end|open|open scoped|noncomputable section|variable)\b.*(?<! in)"
+    r"(namespace|end|open|noncomputable section|variable)\b(?!.* in\b).*"
+)
+# every such line after Sutherland's text, in order: a `variable` line can add an assumption
+# that the theorem below it does not show
+ADDED_PLACING = (
+    "namespace OAI.NumberTheory.Transcendence.MixedTate.Modular",
+    "open CongruenceSubgroup ModularForm UpperHalfPlane",
+    "open scoped MatrixGroups ComplexConjugate",
+    "noncomputable section",
+    "end",
+    "end OAI.NumberTheory.Transcendence.MixedTate.Modular",
+    "namespace OAI.NumberTheory.RankCircuits.XL.Classic",
+    "noncomputable section",
+    "open Filter",
+    "namespace Atlas",
+    "variable (A : Atlas)",
+    "end Atlas",
+    "open CongruenceSubgroup UpperHalfPlane",
+    "namespace Atlas",
+    "open OAI.NumberTheory.Transcendence.MixedTate.Modular (fricke)",
+    "end Atlas",
+    "end",
+    "end OAI.NumberTheory.RankCircuits.XL.Classic",
+    "namespace OAI.NumberTheory.RankCircuits.XL",
+    "open Classic",
+    "end OAI.NumberTheory.RankCircuits.XL",
+    "namespace OAI.NumberTheory.RankCircuits.LT",
+    "end OAI.NumberTheory.RankCircuits.LT",
 )
 
 
@@ -105,20 +133,30 @@ def _completion_part(text: str) -> str:
     return shared_text(text, OPENAI_FIRST_NAMESPACE)
 
 
-def added_blocks(text: str) -> list[str]:
-    """The declarations after Sutherland's text, without the lines that place them."""
+def added_lines(text: str) -> list[str]:
+    """The lines after Sutherland's text."""
     lines = text.split("\n")
-    rest = lines[lines.index(f"namespace {OPENAI_FIRST_NAMESPACE}") :]
-    blocks = [
-        "\n".join(x for x in block.split("\n") if not PLACING.fullmatch(x))
-        for block in "\n".join(rest).split("\n\n")
-    ]
-    return [block.strip("\n") for block in blocks if block.strip()]
+    return lines[lines.index(f"namespace {OPENAI_FIRST_NAMESPACE}") :]
 
 
-def copied_text(block: str) -> str:
-    """What `block` must share with its source: all of it, or a theorem's statement."""
-    return block.removesuffix(" by\n  sorry")
+def placing_lines(text: str) -> tuple[str, ...]:
+    return tuple(line for line in added_lines(text) if PLACING.fullmatch(line))
+
+
+def blocks(lines: Sequence[str]) -> list[str]:
+    """What blank lines separate, without the placing lines."""
+    kept = "\n".join("" if PLACING.fullmatch(line) else line for line in lines)
+    return [b.strip("\n") for b in re.split(r"\n{2,}", kept) if b.strip()]
+
+
+def is_copied(block: str, sources: Sequence[str]) -> bool:
+    """`block` is a whole block of a source or, with `sorry` for its proof, a theorem whose
+    statement up to `:=` starts a line of a source and ends one there."""
+    statement = block.removesuffix(" by\n  sorry")
+    if statement == block:
+        return any(block in blocks(source.split("\n")) for source in sources)
+    whole = re.compile(rf"^{re.escape(statement)}( by)?$", re.MULTILINE)
+    return statement.endswith(" :=") and any(whole.search(s) for s in sources)
 
 
 class ConfigTests(unittest.TestCase):
@@ -505,8 +543,8 @@ class OpenAISourceTests(unittest.TestCase):
         """The added blocks of `text` that no source holds word for word."""
         return [
             block
-            for block in added_blocks(text)
-            if not any(copied_text(block) in s for s in self.sources.values())
+            for block in blocks(added_lines(text))
+            if not is_copied(block, list(self.sources.values()))
         ]
 
     def test_each_source_is_the_pinned_file(self) -> None:
@@ -516,7 +554,7 @@ class OpenAISourceTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
 
     def test_every_added_declaration_is_copied(self) -> None:
-        self.assertEqual(len(added_blocks(self.completion)), ADDED_DECLARATIONS)
+        self.assertEqual(len(blocks(added_lines(self.completion))), ADDED_BLOCKS)
         self.assertEqual(self.uncopied(self.completion), [])
 
     def test_one_changed_character_is_seen(self) -> None:
@@ -533,6 +571,34 @@ class OpenAISourceTests(unittest.TestCase):
                 self.assertEqual(self.completion.count(old), 1)
                 changed = self.completion.replace(old, new)
                 self.assertEqual(len(self.uncopied(changed)), 1)
+
+    def test_the_lines_that_place_declarations_are_the_reviewed_ones(self) -> None:
+        self.assertEqual(placing_lines(self.completion), ADDED_PLACING)
+
+    def test_an_added_variable_line_is_seen(self) -> None:
+        for before in ("/-- Every rational", "theorem Modularity.completion"):
+            with self.subTest(before):
+                self.assertEqual(self.completion.count(before), 1)
+                changed = self.completion.replace(
+                    before, f"variable [Fact (Nat.Prime 4)]\n\n{before}"
+                )
+                self.assertNotEqual(placing_lines(changed), ADDED_PLACING)
+
+    def test_a_declaration_cut_short_is_seen(self) -> None:
+        for cut in (
+            "\n  bad (q) : ¬good q → |trace q| ≤ 1",
+            " ∧\n    (fricke N f = f ∨ fricke N f = -(f : ℍ → ℂ))",
+            " else ∏ᶠ q : Nat.Primes, A.pp q (n.factorization q)",
+            " : CompletionExistence",
+        ):
+            with self.subTest(cut):
+                self.assertEqual(self.completion.count(cut), 1)
+                changed = self.completion.replace(cut, "")
+                self.assertEqual(len(self.uncopied(changed)), 1)
+
+    def test_a_declaration_after_open_in_is_seen(self) -> None:
+        extra = self.completion + "\nopen Classical in axiom bad : False\n"
+        self.assertEqual(self.uncopied(extra), ["open Classical in axiom bad : False"])
 
     def test_an_added_declaration_of_our_own_is_seen(self) -> None:
         extra = self.completion + "\ntheorem ours : True := trivial\n"

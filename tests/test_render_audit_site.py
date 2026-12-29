@@ -5720,7 +5720,9 @@ class BsdPageTests(unittest.TestCase):
 
     def test_theorem_3_was_written_here_and_is_unreviewed(self) -> None:
         block = self.block("EllipticCompletion")
-        self.assertIn("This statement was written for this audit", block)
+        self.assertIn(
+            "The file with the two statements was written for this audit", block
+        )
         self.assertIn("no outside mathematician has reviewed it", block)
 
     def test_sutherland_extracted_theorem_2(self) -> None:

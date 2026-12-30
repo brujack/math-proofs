@@ -94,6 +94,53 @@ class PruneTests(unittest.TestCase):
                     ],
                 )
 
+    def test_an_older_run_that_ended_after_the_recorded_one_stays(self) -> None:
+        """A long run can start first, and a shorter one be recorded before it."""
+        for verdict in ("pass", "error"):
+            with self.subTest(verdict):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                shutil.rmtree(self.repo / "docs", ignore_errors=True)
+                self.make_runs()
+                self.results(OLD[1], self.doc(verdict, finished="2026-12-15T01:00:01Z"))
+                self.recorded(STAMPS[-1])
+                out = self.prune()
+                self.assertEqual(self.left(), [OLD[1], STAMPS[-1]])
+                self.assertIn(
+                    f"keeping {self.runs / OLD[1]}: newer than the last recorded run",
+                    out,
+                )
+
+    def test_a_partial_run_is_deleted_though_it_is_newer(self) -> None:
+        """A run of some checks (`CHECKS=`) can never be recorded."""
+        self.make_runs()
+        self.recorded(OLD[0])
+        self.results(STAMPS[-1], self.doc("partial"))
+        self.prune()
+        self.assertEqual(self.left(), STAMPS[:-1])
+
+    def test_a_newer_run_without_results_stays(self) -> None:
+        self.make_runs()
+        self.recorded(OLD[0])
+        (self.runs / STAMPS[-1] / "results.json").unlink()
+        self.prune()
+        self.assertEqual(self.left(), STAMPS)
+
+    def test_an_older_run_without_results_is_deleted_beside_a_record(self) -> None:
+        self.make_runs()
+        self.recorded(STAMPS[-1])
+        (self.runs / OLD[0] / "results.json").unlink()
+        self.prune()
+        self.assertEqual(self.left(), STAMPS[-1:])
+
+    def test_deeply_nested_results_do_not_stop_the_pruning(self) -> None:
+        self.make_runs()
+        self.recorded(STAMPS[3])
+        self.results(OLD[0], "[" * 200_000)
+        self.results(STAMPS[-1], "[" * 200_000)
+        out = self.prune()
+        self.assertEqual(self.left(), [OLD[0], *STAMPS[3:]])
+        self.assertIn("results.json cannot be read", out)
+
     def test_a_record_of_another_run_with_the_same_stamp_does_not_count(self) -> None:
         """Runs started together on two machines have the same stamp."""
         others = {

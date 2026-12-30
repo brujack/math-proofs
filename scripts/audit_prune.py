@@ -1,10 +1,11 @@
 """`make audit-prune`: keep the newest recorded run of each family, and every newer one.
 
-A run is recorded when `docs/audits/<family>/runs/` of this repo holds it. A run that is
-newer may still wait for its record, whatever its verdict. Without a recorded run the
-newest three stay. An older run is also kept, and named, while its verdict is `away`,
-`fail` or `running` (still going, or stopped before its end) and it is not recorded, and
-while its `results.json` cannot be read. Run directories are
+A run is recorded when `docs/audits/<family>/runs/` of this repo holds it. A run that
+started or ended later may still wait for its record, unless it ran some checks only
+(`CHECKS=`): such a run is never recorded. Without a recorded run the newest three stay.
+An older run is also kept while its verdict is `away`, `fail` or `running` (still going,
+or stopped before its end) and it is not recorded, and while its `results.json` cannot be
+read. Every kept run but the mark and those three is named. Run directories are
 `<AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>`; the stamps sort by time. Nothing
 is reached through a link below `audit/runs`, and only a stamp directory is deleted.
 """
@@ -28,6 +29,7 @@ KEEP = 3  # runs of a family that has no recorded run
 SAME = ("finished", "machine", "verdict")
 # verdicts whose run is still needed: for its record, or because it has not ended
 WAITING = ("away", "fail", "running")
+NEVER_RECORDED = "partial"  # a run of some checks only (`CHECKS=`)
 
 
 def _directories(parent: Path) -> list[Path]:
@@ -43,7 +45,7 @@ def _results(run: Path) -> dict[str, Any]:
         return {}
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return doc if isinstance(doc, dict) else {}
 
@@ -55,38 +57,37 @@ def _recorded(run: Path) -> bool:
     return all(here.get(key) and here[key] == record.get(key) for key in SAME)
 
 
-def _keep_reason(run: Path) -> str:
-    """Why an older run stays, else ""."""
-    if not os.path.lexists(run / "results.json"):
-        return ""  # it stopped before writing one: there is nothing to record
+def _end(run: Path) -> str:
+    """When the run ended, "" while it has no end. The times sort as text."""
+    end = _results(run).get("finished")
+    return end if isinstance(end, str) else ""
+
+
+def _keep_reason(run: Path, mark: Path | None) -> str:
+    """Why `run` stays, else "". `mark` is the newest recorded run, if there is one."""
     verdict = _results(run).get("verdict")
-    if not isinstance(verdict, str):
+    if os.path.lexists(run / "results.json") and not isinstance(verdict, str):
         return "results.json cannot be read"
     if verdict in WAITING and not _recorded(run):
         return f"verdict {verdict}, not recorded"
+    if mark is None or verdict == NEVER_RECORDED:
+        return ""
+    # a long run can start first and end after a shorter one was recorded
+    if run.name > mark.name or _end(run) > _end(mark):
+        return "newer than the last recorded run"
     return ""
-
-
-def _split(runs: list[Path]) -> tuple[list[Path], list[Path]]:
-    """The older runs, and those newer than the newest recorded one."""
-    for index in reversed(range(len(runs))):
-        if _recorded(runs[index]):
-            return runs[:index], runs[index + 1 :]
-    return runs[:-KEEP], []
 
 
 def _prune_family(family: Path) -> None:
     runs = [p for p in _directories(family) if STAMP.fullmatch(p.name)]
-    older, newer = _split(runs)
-    for run in older:
-        reason = _keep_reason(run)
+    mark = next((run for run in reversed(runs) if _recorded(run)), None)
+    for run in runs[:-KEEP] if mark is None else [r for r in runs if r != mark]:
+        reason = _keep_reason(run, mark)
         if reason:
             print(f"audit-prune: keeping {run}: {reason}")
         else:
             print(f"audit-prune: deleting {run}", flush=True)
             shutil.rmtree(run)
-    for run in newer:
-        print(f"audit-prune: keeping {run}: newer than the last recorded run")
 
 
 def main() -> int:

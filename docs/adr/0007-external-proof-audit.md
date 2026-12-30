@@ -24,7 +24,7 @@ The spec is `docs/superpowers/specs/2026-12-16-external-proof-audit-design.md` (
 - A false theorem cannot reach `pass`: C12 compares against the protected challenge export and five kernels replay the solution export. The per-kernel and per-module entries are evidence of independent checks, not the verdict's only support.
 - Host paths remain visible inside the sandbox through `/proc/self/mountinfo` (bwrap cannot hide bind sources without privilege). The guarantee is therefore about publication (N5 as amended), not about what audited code can read.
 - A tampered Mathlib cache would change both exports identically. For Beal and FLT the byte-identical match with Sutherland's reference export hashes is the evidence the cache is clean; a comparator without a reference hash is shown as "Mathlib unattested".
-- An audit costs minutes to hours of CPU; `audits/host.json` records the memory and disk the recorded ones needed. Runs live under `~/.cache/math-proofs/audit/runs/` and `make audit-prune` keeps the newest recorded one per family, every newer one, and older ones that still wait for their record.
+- An audit costs minutes to hours of CPU; `audits/host.json` records the memory and disk the recorded ones needed. Runs live under `~/.cache/math-proofs/audit/runs/` and `make audit-prune` keeps the newest recorded one per family and every newer one (three when none is recorded), and older ones that still wait for their record.
 - The audit never runs in CI; its unit tests do, with fake tools, plus one real-bwrap S0 test.
 
 ## Amendments

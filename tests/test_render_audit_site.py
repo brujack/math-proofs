@@ -5839,6 +5839,11 @@ class ProcessorTableTests(unittest.TestCase):
     def test_the_rented_epyc_is_listed(self) -> None:
         self.assertEqual(site.PROCESSOR_FAMILIES["AMD EPYC 9R45"], "AMD Zen 5")
 
+    def test_the_rented_xeon_is_listed(self) -> None:
+        self.assertEqual(
+            site.PROCESSOR_FAMILIES["Intel(R) Xeon(R) 6975P-C"], "Intel Granite Rapids"
+        )
+
 
 REPLAY_STEP = (
     "leanchecker --fresh replays the whole proof from scratch, with everything it "

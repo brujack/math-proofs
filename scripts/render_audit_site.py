@@ -86,6 +86,7 @@ PROCESSOR_FAMILIES = {
     "AMD Ryzen Threadripper 3960X 24-Core Processor": "AMD Zen 2",
     "AMD Ryzen 9 7950X 16-Core Processor": "AMD Zen 4",
     "AMD EPYC 9R45": "AMD Zen 5",
+    "Intel(R) Xeon(R) 6975P-C": "Intel Granite Rapids",
 }
 FAMILY_NOT_LISTED = "processor family not listed"
 KIB_PER_GIB = 1048576

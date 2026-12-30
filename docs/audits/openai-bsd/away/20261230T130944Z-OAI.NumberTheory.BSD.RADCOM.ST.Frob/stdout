@@ -1,0 +1,22 @@
+replaying OAI.NumberTheory.BSD.RADCOM.ST.Frob
+adding defnDecl OAI.NumberTheory.BSD.RADCOM.AV.IsFrob
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.frob._proof_1
+adding defnDecl OAI.NumberTheory.BSD.RADCOM.AV.frob
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.IsFrob.restrict
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.isFrob_av
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.frob_av
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.IsFrob.unique
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.IsFrob.commutes
+adding thmDecl _private.OAI.NumberTheory.BSD.RADCOM.ST.Frob.0.OAI.NumberTheory.BSD.RADCOM.AV.exists_isFrob._simp_1_1
+adding thmDecl _private.OAI.NumberTheory.BSD.RADCOM.ST.Frob.0.OAI.NumberTheory.BSD.RADCOM.AV.exists_isFrob_finite
+adding thmDecl _private.OAI.NumberTheory.BSD.RADCOM.ST.Frob.0.OAI.NumberTheory.BSD.RADCOM.AV.exists_isFrob._simp_1_2
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.exists_isFrob
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.isFrob_frob
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.frob_down
+adding thmDecl _private.OAI.NumberTheory.BSD.RADCOM.ST.Frob.0.OAI.NumberTheory.BSD.RADCOM.AV.IsFrob.abs_finite
+OAI.NumberTheory.BSD.RADCOM.ST.Frob:thmDecl _private.OAI.NumberTheory.BSD.RADCOM.ST.Frob.0.OAI.NumberTheory.BSD.RADCOM.AV.IsFrob.abs_finite: lean4lean took 8208042
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.IsFrob.abs
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.abs_frob
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.IsFrob.eq_1
+adding thmDecl OAI.NumberTheory.BSD.RADCOM.AV.frob_restr
+checked 19 declarations

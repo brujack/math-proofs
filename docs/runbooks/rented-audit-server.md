@@ -148,12 +148,15 @@ several.
 Choose the server from a measured peak of memory plus headroom. A home test of about 10 minutes,
 without swap, shows a job's process count and how its memory grows.
 
-For expected hours and prices, see
-[the spec's estimate](../superpowers/specs/2026-12-26-openai-bsd-audit-design.md#4-work-that-moves-to-another-machine).
+The hours and prices of the `openai-bsd` round are [below](#what-the-openai-bsd-round-took).
+
+**Spot or regular price.** AWS can take a spot server back with two minutes' warning, and the disks go
+with it. For one job of two hours or more, compare the regular price with the cost of losing the job.
+Ask in the same question what happens if a spot server cannot start or is taken back.
 
 ## The start
 
-The plan for `openai-bsd`, one server after the other:
+The plan for `openai-bsd`, one server after the other, in either order:
 
 | Server | Jobs |
 | ------ | ---- |
@@ -166,7 +169,9 @@ Check before the first job:
 
 - The package and the checkout are on the server, on the work volume at `/scratch`. `/var/tmp` is on
   the 50 GB system disk. Copy over 16 to 24 separate connections (`-o ControlMaster=no
-  -o ControlPath=none`): one connection is slow, and 8 gave about 5.5 MB/s.
+  -o ControlPath=none`): one connection is slow, and 8 gave about 5.5 MB/s. Compress the package first
+  (`zstd`, in about 20 parts): 18 GB became 5.1 GB, and the upload took 12 minutes over 20 connections.
+  Check the parts' hashes on the server before unpacking.
 - The lab image was built after the last change to `audits/host.json` and `audits/tools.json`.
 - The result disk has room. `make audit-away` refuses to start when `OUT` has less free space than
   the job output could need.
@@ -209,6 +214,10 @@ systemctl --user list-units 'math-proofs-audit-away-*'
 systemctl --user stop 'math-proofs-audit-away-*'
 ```
 
+**Run the jobs from a service on a home machine, not from a terminal or an agent's session.** It
+uploads, starts each job as a user service on the server, copies the result home, records it, and only
+then starts the next job. It stops at anything that is not a clean pass.
+
 If a spot server is lost, restart it **once**, and only when the approved hours and cost still cover
 the whole lost phase and the upload. Otherwise ask the operator again.
 
@@ -235,6 +244,27 @@ make audit-site
   change by pull request only, and the operator's review is the approval.
 - `make audit-prune` keeps the newest three runs of each family. It also keeps older `away`, `fail`
   and unfinished runs that are not recorded.
+
+## What the `openai-bsd` round took
+
+Run on 2026-12-30 in `ca-central-1a`. All jobs passed.
+
+| Server | Price | Jobs | Job time | Peak memory | Server time | Cost |
+| ------ | ----- | ---- | -------- | ----------- | ----------- | ---- |
+| `r8i.12xlarge` | spot, 1.30 USD/h | `Frob` | 2 h 17 min | 267.6 GiB | 2.55 h | 3.31 USD |
+| `r8a.16xlarge` | spot, 2.04 USD/h | C9 and C15 side by side | 1 h 18 min | 144.6 GiB each | 2.23 h | 4.56 USD |
+| `r8a.12xlarge` | regular, 4.27 USD/h | `Frob` | 1 h 47 min | 267.5 GiB | 2.08 h | 8.87 USD |
+
+The costs, 16.74 USD together, are server time times the hourly price, not the bill. Loading the disk
+from the image (under 1 USD a start) and data transfer are extra.
+
+- Spot `r8a.12xlarge` had no capacity in `ca-central-1a` or `1b`, so C9 and C15 ran on spot
+  `r8a.16xlarge`. AWS took that server back 38 minutes into `Frob` ("no Spot capacity available").
+  C9 and C15 were already home and recorded, so only `Frob` ran again, at the regular price.
+- A new server gets a new result folder at home. The host note of the lost server names another
+  instance type.
+- Two `Frob` results never have the same `stdout`: lean4lean prints the time of the one long
+  theorem. Compare the rest of the lines.
 
 ## What each outcome means
 

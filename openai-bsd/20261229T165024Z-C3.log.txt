@@ -1,0 +1,15 @@
+== c3build: exit 0 ==
+⚠ [8924/8926] Built ComparatorChallenges.EllipticRH (1.4s)
+warning: ComparatorChallenges/EllipticRH.lean:90:8: declaration uses `sorry`
+⚠ [8925/8926] Built ComparatorChallenges.EllipticCompletion (1.5s)
+warning: ComparatorChallenges/EllipticCompletion.lean:198:8: declaration uses `sorry`
+warning: ComparatorChallenges/EllipticCompletion.lean:205:8: declaration uses `sorry`
+⚠ [8926/8926] Built ComparatorChallenges.BSD (2.2s)
+warning: ComparatorChallenges/BSD.lean:56:8: declaration uses `sorry`
+Build completed successfully (8926 jobs).
+
+== c3export0: exit 0 ==
+
+== c3export1: exit 0 ==
+
+== c3export2: exit 0 ==

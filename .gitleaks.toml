@@ -11,16 +11,17 @@ paths = [
   '''^\.gitleaks\.toml$''',
 ]
 
-# Recorded source-toolchain manifests (make audit-record) are JSON maps of
-# source path to sha256, so a path holding "Token" or "Key" trips
-# generic-api-key on a file hash (142 hits on the first record). The
-# exemption is scoped to that one rule and needs both the recorded-manifest
-# path and a secret that is exactly 64 lowercase hex; every other rule, and
-# generic-api-key on any other value, still scans these files. A rule entry
-# with no regex merges into the default rule (checked on 8.30.1).
+# Recorded audit files are JSON maps of source path to hash, so a path holding
+# "Token" or "Key" trips generic-api-key on a file hash: 142 hits on the first
+# recorded source-toolchain manifest, and 4 on the judgments of the first rented
+# jobs, which name scripts/forbidden_tokens.py with its git blob hash. Each
+# exemption is scoped to that one rule and needs both the recorded file's path
+# and a secret of exactly that file's hash length in lowercase hex; every other
+# rule, and generic-api-key on any other value, still scans these files. A rule
+# entry with no regex merges into the default rule (checked on 8.30.1).
 [[rules]]
 id = "generic-api-key"
-[rules.allowlist]
+[[rules.allowlists]]
 description = "sha256 values in recorded source-toolchain manifests"
 condition = "AND"
 regexTarget = "secret"
@@ -29,4 +30,14 @@ paths = [
 ]
 regexes = [
   '''^[0-9a-f]{64}$''',
+]
+[[rules.allowlists]]
+description = "git blob hashes of the audit scripts in recorded judgments"
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^docs/audits/[a-z0-9][a-z0-9-]*/away/[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_.]+/judgments/[0-9]+\.json$''',
+]
+regexes = [
+  '''^[0-9a-f]{40}$''',
 ]

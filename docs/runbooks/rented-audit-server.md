@@ -242,8 +242,9 @@ make audit-site
   adds a new numbered judgment. It runs no job.
 - `audits/rejudge-reasons.json` and `audits/void-results.json` can lift a recorded `fail`. They
   change by pull request only, and the operator's review is the approval.
-- `make audit-prune` keeps the newest three runs of each family. It also keeps older `away`, `fail`
-  and unfinished runs that are not recorded.
+- `make audit-prune` keeps the newest recorded run of each family and every newer one, or the newest
+  three when none is recorded. It also keeps older `away`, `fail` and unfinished runs that are not
+  recorded.
 
 ## What the `openai-bsd` round took
 

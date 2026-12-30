@@ -272,8 +272,8 @@ audit-site:
 	$(NOGIT) python3 scripts/render_audit_site.py publish
 
 # Run directories are <AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>. The stamps sort
-# lexically, so the newest three per family are the last three. Every family is pruned;
-# scripts/audit_prune.py also keeps older runs that still wait for their record.
+# lexically. Every family is pruned: scripts/audit_prune.py keeps the newest recorded run,
+# every newer one, and older runs that still wait for their record.
 AUDIT_CACHE ?= $(HOME)/.cache/math-proofs
 audit-prune: export AUDIT_CACHE := $(AUDIT_CACHE)
 audit-prune:

@@ -73,7 +73,7 @@ make audit-away PACKAGE=<dir> HOST_NOTE=<own|file>  # run that package on the ot
 make audit-toolchain TOOLCHAIN=<toolchain> [BUILD_JOBS=n]  # build Lean and the C12 kernels from pinned source in Docker, linux/amd64 only (v4.33.0 before v4.36.0); the trees are byte-identical on AMD and Intel hosts (spec 2026-12-20 V1, V8)
 make audit-mathlib FAMILY=<family>  # build Mathlib from pinned source and compare it with the cache; an audit needs its manifest, after make audit-toolchain
 make audit-pins FAMILY=<family>     # fetch an audit's sources and print its pins and module count, without running it
-make audit-prune     # keep the newest three run directories of each audit, and older ones whose away, failed or running work is not recorded
+make audit-prune     # keep the newest recorded run directory of each audit and newer ones, and older ones whose away, failed or running work is not recorded
 make audit-release-digest TOOLCHAIN=<toolchain>  # count and digest of an installed Lean release's library files
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs
 ```

@@ -1,7 +1,8 @@
 # Without [extend] useDefault = true, a gitleaks config replaces the built-in
 # ruleset instead of adding to it, and the scan runs with no rules.
-# Keep the one singular [allowlist] form. CI pins gitleaks 8.30.1, which reads it;
-# do not mix it with the plural [[allowlists]] form.
+# Keep the global allowlist in the one singular [allowlist] form. CI pins gitleaks
+# 8.30.1, which reads it and refuses a global [[allowlists]] beside it. The
+# [[rules.allowlists]] of a rule are separate and may be plural.
 [extend]
 useDefault = true
 
@@ -15,10 +16,12 @@ paths = [
 # "Token" or "Key" trips generic-api-key on a file hash: 142 hits on the first
 # recorded source-toolchain manifest, and 4 on the judgments of the first rented
 # jobs, which name scripts/forbidden_tokens.py with its git blob hash. Each
-# exemption is scoped to that one rule and needs both the recorded file's path
-# and a secret of exactly that file's hash length in lowercase hex; every other
-# rule, and generic-api-key on any other value, still scans these files. A rule
-# entry with no regex merges into the default rule (checked on 8.30.1).
+# exemption is scoped to that one rule and to the recorded file's path. In a
+# manifest the secret must be exactly 64 lowercase hex. A judgment also holds
+# free text, so there the whole line must be one script's name and its 40 hex.
+# Every other rule, and generic-api-key on anything else, still scans these
+# files. A rule entry with no regex merges into the default rule (checked on
+# 8.30.1).
 [[rules]]
 id = "generic-api-key"
 [[rules.allowlists]]
@@ -34,10 +37,10 @@ regexes = [
 [[rules.allowlists]]
 description = "git blob hashes of the audit scripts in recorded judgments"
 condition = "AND"
-regexTarget = "secret"
+regexTarget = "line"
 paths = [
   '''^docs/audits/[a-z0-9][a-z0-9-]*/away/[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_.]+/judgments/[0-9]+\.json$''',
 ]
 regexes = [
-  '''^[0-9a-f]{40}$''',
+  '''^\s*"scripts/[a-z0-9_]+\.py": "[0-9a-f]{40}",?\s*$''',
 ]

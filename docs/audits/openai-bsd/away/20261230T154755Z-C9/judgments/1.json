@@ -1,0 +1,29 @@
+{
+ "approval": null,
+ "commit": "1b50e042a9951f82740bfee82ac454c7e8171fcb",
+ "dupproofs": [],
+ "dupskips": [],
+ "expected_blob": "eeea46efbb29f007015f3ed1dcfc8d6bcf02f830",
+ "family": "openai-bsd",
+ "hashes": {},
+ "judged": "2026-12-30T17:07:07Z",
+ "judgment": 1,
+ "matched": true,
+ "nonce": "a8916216a4a1e940702bd4f5a90e09af8cd93703b8900f55dc8d097bf303596b",
+ "reason": "",
+ "run": "20261229T165024Z",
+ "scripts": {
+  "scripts/audit_away.py": "3d9c7dc10df01210f5a0a348162a9b3bdb481757",
+  "scripts/audit_away_record.py": "84dfceb69ecc3e67b411fd6c209faadf36493e9a",
+  "scripts/audit_external.py": "3549418458f1ab8ee32c80e971fb400f361fb68d",
+  "scripts/audit_jobs.py": "44ab46fe27f83ed151fc0d7a7b669523d78c0268",
+  "scripts/audit_mathlib.py": "ffcd9ac550f9bece63e1030fe491fa0c0950c4bb",
+  "scripts/audit_pack.py": "b970a9ef8b3dfacad8132cb900070b579358e718",
+  "scripts/audit_sources.py": "bc8db588021751b2716e53c6f6bb117b8902b3f9",
+  "scripts/audit_toolchain.py": "fdad79f7ee51e1194423c54091d9d048c1c10f60",
+  "scripts/check_project_readmes.py": "98f1bec7d480d17b2e2d792574b65bdc9512e7a4",
+  "scripts/forbidden_tokens.py": "8b15bb6d3f956be0299bca642c9c051041fe662d"
+ },
+ "status": "pass",
+ "withheld": []
+}

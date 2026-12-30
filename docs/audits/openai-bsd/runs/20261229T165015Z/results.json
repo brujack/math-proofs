@@ -1,0 +1,848 @@
+{
+ "results_version": 3,
+ "family": "openai-bsd",
+ "repo": "https://github.com/openai/math.git",
+ "sha": "25d68c071b4859f800ddbe07a3d51f37830104d2",
+ "toolchain": "leanprover/lean4:v4.34.1",
+ "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+ "inputs": {
+  "scripts/audit_external.py": "3549418458f1ab8ee32c80e971fb400f361fb68d",
+  "scripts/audit_sources.py": "bc8db588021751b2716e53c6f6bb117b8902b3f9",
+  "scripts/audit_toolchain.py": "fdad79f7ee51e1194423c54091d9d048c1c10f60",
+  "scripts/audit_mathlib.py": "ffcd9ac550f9bece63e1030fe491fa0c0950c4bb",
+  "scripts/audit_jobs.py": "44ab46fe27f83ed151fc0d7a7b669523d78c0268",
+  "scripts/ExportCheck.lean": "f81f7bb9c016d9aefa7dfcd271901835a7d28d65",
+  "audits/openai-bsd/audit.json": "eeea46efbb29f007015f3ed1dcfc8d6bcf02f830",
+  "audits/tools.json": "66811f5d286eff7c16ffb7372aa4ba6a70b2ec67",
+  "audits/openai-bsd/Sanity.lean": "d3b282c8cfe10ebd2c4506073131c30532023e99",
+  "audits/openai-bsd/BSD.targets.txt": "d5c6dd979c774b6641a58db13b80722cc99f1e53",
+  "audits/openai-bsd/EllipticRH.targets.txt": "78da9c9a745e6bcd14a983d22cc4f822f6592a4d",
+  "audits/openai-bsd/EllipticCompletion.targets.txt": "763d7050fedbcbc4df2ce7dacb05c5d8415f6bfc",
+  "audits/openai-bsd/EllipticRH.json": "910ac218bed2504baed3520f4b3a7bfaba08ba94",
+  "audits/openai-bsd/EllipticRH.lean": "5d43203b0bc9667faae18f4cc21e9cec04b3ef16",
+  "audits/openai-bsd/EllipticCompletion.json": "4b37adad1eb009ddb6dfb0e9fcac6cfde8f5bc51",
+  "audits/openai-bsd/EllipticCompletion.lean": "dd19aef4ffa447f0d5e07bc2c7d2e703a3983466",
+  "audits/patches/lean4lean-dupskip.patch": "ba182838bf55d01a37c73a889a5cd0e1b496eb46",
+  "audits/patches/lean4-readdir-sorted.patch": "806d610807e72104aef2d749edc7d9836992dab7"
+ },
+ "tree_clean": true,
+ "machine": {
+  "cpu_model": "AMD Ryzen Threadripper 3960X 24-Core Processor",
+  "threads": 48,
+  "usable_cpus": 48,
+  "mem_total_kb": 259339924
+ },
+ "tools": [
+  {
+   "name": "lean4export",
+   "commit": "076e8e57707e813375e8f9da8bf989799ace9680",
+   "patch_sha256": null,
+   "binary_sha256": "8c5d64ba68f4d3a68b3bcb7e1c5f188e35ae573b29470b8d4530a62324c9ddd1"
+  },
+  {
+   "name": "lean4lean",
+   "commit": "0048ed71e784ecb5344de3c056cc415e8564f016",
+   "patch_sha256": "e8fcd3d2290edc6793e94f799ba1ded5c8caacf9d5a191fa7922415063b09cd7",
+   "binary_sha256": "9f6797daa99abea34f7845850c82561e54c8b7799254c5df19579b8aff2d6759"
+  }
+ ],
+ "source_toolchains": {
+  "leanprover/lean4:v4.34.1": "31e0ef22c703024e101247a1d4a2d7a533c246eb29bf34a84ed558a6e0baac62",
+  "leanprover/lean4:v4.36.0": "ecec6cbc274ac6bcfcef8f537cccfc6135c65905a157e3c92877dad9a2f8c339"
+ },
+ "started": "2026-12-29T16:50:16Z",
+ "finished": "2026-12-30T09:54:56Z",
+ "checks": [
+  {
+   "id": "S0",
+   "name": "sandbox self-test",
+   "status": "pass",
+   "seconds": 0.6298800699878484,
+   "peak_rss_kb": 19956,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C1",
+   "name": "challenge pins and rules",
+   "status": "pass",
+   "seconds": 0.0005772729637101293,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C14",
+   "name": "independent statement source",
+   "status": "pass",
+   "seconds": 0.04613477201201022,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "2 declaration blocks identical to google-deepmind/formal-conjectures @ 6d4b1f31 (def WeakBSD : Prop := | theorem weakBSD : NumberField.WeakBSD E := by), committed 2026-12-15 by GitHub, before the audited commit (2026-12-20); context: reviewed, the lines around these blocks were reviewed by a person and not compared; note: Read every line outside the compared blocks, here and in OpenAI's ComparatorChallenges/BSD.lean. In this DeepMind file the compared definition WeakBSD sits in namespace WeierstrassCurve.Affine.NumberField, under `open Projective HasseWeil _root_.NumberField` and `variable {K : Type*} [Field K] [NumberField K] [DecidableEq K] (E : Affine K)`; OpenAI's file has the same variable line but opens only HasseWeil. The compared theorem sits in namespace WeierstrassCurve.Affine.Rat, where `variable (E : Affine \u211a) [E.IsElliptic]` limits theorem 1 to elliptic curves over \u211a; check that both files have that line. This file imports DeepMind's own files, OpenAI's imports only Mathlib. No commented-out version of a compared statement is present, but this file has a second theorem with the same short name, `theorem weakBSD [E.IsElliptic] : WeakBSD E`, for any number field: it is not the compared one.\n1 declaration blocks identical to google-deepmind/formal-conjectures @ 6d4b1f31 (def HasMeromorphicContinuation (E : WeierstrassCurve K) (L : \u2102 \u2192 \u2102) : Prop :=), committed 2026-12-15 by GitHub, before the audited commit (2026-12-20); context: reviewed, the lines around these blocks were reviewed by a person and not compared; note: Read every line outside the compared block. The compared definition HasMeromorphicContinuation sits in namespace HasseWeil, section NumberField, after `variable {K : Type*} [Field K] [NumberField K] {E : WeierstrassCurve K}`; the definition names its own E. OpenAI's file declares it in namespace HasseWeil after `variable {K : Type*} [Field K] [NumberField K]`. No second or commented-out version of it is present; the file also defines HasAnalyticContinuation, a different property, which is not compared.",
+   "reason": "",
+   "kernels": null,
+   "sources": [
+    {
+     "repo": "https://github.com/google-deepmind/formal-conjectures",
+     "commit": "6d4b1f312c615f635929deee443bc13ca01d6110",
+     "path": "FormalConjectures/Millennium/BSD.lean",
+     "committer": "GitHub",
+     "committed": "2026-12-15",
+     "audited_committed": "2026-12-20",
+     "definitions": [
+      "def WeakBSD : Prop :=",
+      "theorem weakBSD : NumberField.WeakBSD E := by"
+     ],
+     "context": "reviewed",
+     "context_note": "Read every line outside the compared blocks, here and in OpenAI's ComparatorChallenges/BSD.lean. In this DeepMind file the compared definition WeakBSD sits in namespace WeierstrassCurve.Affine.NumberField, under `open Projective HasseWeil _root_.NumberField` and `variable {K : Type*} [Field K] [NumberField K] [DecidableEq K] (E : Affine K)`; OpenAI's file has the same variable line but opens only HasseWeil. The compared theorem sits in namespace WeierstrassCurve.Affine.Rat, where `variable (E : Affine \u211a) [E.IsElliptic]` limits theorem 1 to elliptic curves over \u211a; check that both files have that line. This file imports DeepMind's own files, OpenAI's imports only Mathlib. No commented-out version of a compared statement is present, but this file has a second theorem with the same short name, `theorem weakBSD [E.IsElliptic] : WeakBSD E`, for any number field: it is not the compared one."
+    },
+    {
+     "repo": "https://github.com/google-deepmind/formal-conjectures",
+     "commit": "6d4b1f312c615f635929deee443bc13ca01d6110",
+     "path": "FormalConjectures/Wikipedia/HasseWeil.lean",
+     "committer": "GitHub",
+     "committed": "2026-12-15",
+     "audited_committed": "2026-12-20",
+     "definitions": [
+      "def HasMeromorphicContinuation (E : WeierstrassCurve K) (L : \u2102 \u2192 \u2102) : Prop :="
+     ],
+     "context": "reviewed",
+     "context_note": "Read every line outside the compared block. The compared definition HasMeromorphicContinuation sits in namespace HasseWeil, section NumberField, after `variable {K : Type*} [Field K] [NumberField K] {E : WeierstrassCurve K}`; the definition names its own E. OpenAI's file declares it in namespace HasseWeil after `variable {K : Type*} [Field K] [NumberField K]`. No second or commented-out version of it is present; the file also defines HasAnalyticContinuation, a different property, which is not compared."
+    }
+   ],
+   "c10": null
+  },
+  {
+   "id": "C2",
+   "name": "pristine Mathlib",
+   "status": "pass",
+   "seconds": 5.260023168986663,
+   "peak_rss_kb": null,
+   "counts": {
+    "packages": 9
+   },
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C18",
+   "name": "Mathlib from source",
+   "status": "pass",
+   "seconds": 14.55158691201359,
+   "peak_rss_kb": null,
+   "counts": {
+    "files": 62410
+   },
+   "log": null,
+   "detail": "lean=release",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C3",
+   "name": "challenge build and export",
+   "status": "pass",
+   "seconds": 64.96394390799105,
+   "peak_rss_kb": 1431040,
+   "counts": {
+    "BSD.thm": 31232,
+    "BSD.def": 9380,
+    "BSD.inductive": 833,
+    "BSD.opaque": 34,
+    "BSD.quot": 4,
+    "BSD.axiom": 4,
+    "EllipticRH.thm": 32030,
+    "EllipticRH.def": 9362,
+    "EllipticRH.inductive": 876,
+    "EllipticRH.opaque": 38,
+    "EllipticRH.quot": 4,
+    "EllipticRH.axiom": 4,
+    "EllipticCompletion.thm": 29209,
+    "EllipticCompletion.def": 8861,
+    "EllipticCompletion.inductive": 876,
+    "EllipticCompletion.opaque": 29,
+    "EllipticCompletion.quot": 4,
+    "EllipticCompletion.axiom": 4
+   },
+   "log": "logs/C3.log",
+   "detail": "BSD: unattested; EllipticRH: unattested; EllipticCompletion: unattested",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C4",
+   "name": "sanity theorems",
+   "status": "pass",
+   "seconds": 5.477116995025426,
+   "peak_rss_kb": 725476,
+   "counts": {
+    "theorems": 8
+   },
+   "log": "logs/C4.log",
+   "detail": "sanity_sha256 b55947b30695d203917fb2e750d2289fb200a5cf6522b2273c69d8b8b68aeed8",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C5",
+   "name": "solution build",
+   "status": "pass",
+   "seconds": 1817.4780334000243,
+   "peak_rss_kb": 40623680,
+   "counts": {
+    "modules": 14694,
+    "files": 235104
+   },
+   "log": null,
+   "detail": "C5: pass",
+   "reason": "C5: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C6",
+   "name": "source scan",
+   "status": "pass",
+   "seconds": 66.1910548520973,
+   "peak_rss_kb": null,
+   "counts": {
+    "axiom": 0,
+    "sorry": 0,
+    "admit": 0,
+    "native_decide": 0,
+    "implemented_by": 0,
+    "extern": 2,
+    "ofReduceBool": 0,
+    "skipKernelTC": 0,
+    "run_cmd": 0,
+    "initialize": 81,
+    "IO.": 18,
+    "unsafe": 0,
+    "decide +kernel": 7
+   },
+   "log": null,
+   "detail": "C6: pass",
+   "reason": "C6: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C7",
+   "name": "axioms (corroboration)",
+   "status": "pass",
+   "seconds": 29.53336657595355,
+   "peak_rss_kb": 1223044,
+   "counts": {
+    "theorems": 4
+   },
+   "log": null,
+   "detail": "C7: pass",
+   "reason": "C7: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C9",
+   "name": "leanchecker --fresh",
+   "status": "pass",
+   "seconds": 8278.222060285043,
+   "peak_rss_kb": 151913124,
+   "counts": {
+    "limit_gib": 160,
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C9: pass",
+   "reason": "C9: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C10",
+   "name": "lean4lean replay",
+   "status": "away",
+   "seconds": 8081.482238779892,
+   "peak_rss_kb": 1162648,
+   "counts": {
+    "workers": 23,
+    "modules": 14693,
+    "replays": 14693,
+    "dupskips": 102
+   },
+   "log": null,
+   "detail": "C10: away",
+   "reason": "C10: away",
+   "kernels": null,
+   "sources": null,
+   "c10": {
+    "limit_gib": 8,
+    "peak_rss_kb": 1162648,
+    "peak_module": "OAI.NumberTheory.EllipticRank.Shield.Fine",
+    "longest_seconds": 33.668860987061635,
+    "longest_module": "OAI.NumberTheory.EllipticRank.Rebase.Arbor",
+    "not_passed": [
+     "OAI.NumberTheory.BSD.RADCOM.ST.Frob"
+    ],
+    "away": [
+     "OAI.NumberTheory.BSD.RADCOM.ST.Frob"
+    ],
+    "own_limits": [],
+    "dupskips": {
+     "observed": [
+      "ContinuousMap.toLp.congr_simp",
+      "MeasureTheory.Measure.haar.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.Box.highDepth.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C05.Couple.AtomPair.mk.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.C05.PairData.fold.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C06.PP.Rep.obj.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C06.PP.Rep.obj.eq_2",
+      "OAI.NumberTheory.BSD.RADCOM.C09.Sky.center.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.C10.Fees.indWidth.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C10.GapProfile.payoff.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C10.Kit.anc.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C10.Kit.full.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C10.Kit.panel.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C10.Kit.pinWindows.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C10.Pins.floor.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.C10.Root.cyl.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C10.Stage.Ext.lift.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C10.Term.fat.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C11.Op.mat.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.C11.Op.mat.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C13.Conservation.err.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C13.Marks.refs.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C13.Marks.tail.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.C14.Lodge.U.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.CT.Spin.trivial.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Coh.r.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Deg.P.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Deg.penalize.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Deg.pinCost.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Deg.score.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Diag.Pack.line.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.Diag.Pack.shift.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.Diag.Pack.shift.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Energy.Form.quad.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Energy.Form.sq.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.HMat.restr.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.HMat.select.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.Jet.Page.pureCut.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Label.snd.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.MRP.Record.fit.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.MRP.Test.mass.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Paired.copies.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Pens.append.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Pens.loss.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Pens.mass.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Pens.single.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.QEuler.word.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.QMat.block.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.QMat.unitRow.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.SLaw.scale.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.Arr.Mono.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.Arr.im.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.Charge.d1.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.LocLen.arr.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.LocLen.gap.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.LocLen.obj.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.Map.UPLink.cols.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.Ob.codim.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.Ob.cols.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.Ob.colsRes.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.Ob.cross.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Sheet.Ob.sel.congr_simp",
+      "OAI.NumberTheory.BSD.RADCOM.Variation.PairData.centered.eq_1",
+      "OAI.NumberTheory.BSD.RADCOM.Variation.PairData.slope.congr_simp",
+      "OAI.NumberTheory.ExtendedRiemannHypothesis.Primes.primeWeight.eq_1",
+      "OAI.NumberTheory.HeckeWeil.AR.area.eq_1",
+      "OAI.NumberTheory.HeckeWeil.AR.d1.eq_1",
+      "OAI.NumberTheory.HeckeWeil.AR.gap.eq_1",
+      "OAI.NumberTheory.HeckeWeil.AR.layer.eq_1",
+      "OAI.NumberTheory.HeckeWeil.AR.strike.eq_1",
+      "OAI.NumberTheory.HeckeWeil.AR.tailLen.eq_1",
+      "OAI.NumberTheory.HeckeWeil.AR.total.eq_1",
+      "OAI.NumberTheory.HeckeWeil.G.Frame.rowsFuse.eq_1",
+      "OAI.NumberTheory.HeckeWeil.G.Frame.rowsPerm.eq_1",
+      "OAI.NumberTheory.HeckeWeil.G.Web.cell.eq_1",
+      "OAI.NumberTheory.HeckeWeil.T.Gen.left.eq_1",
+      "OAI.NumberTheory.HeckeWeil.T.Gen.prod.eq_1",
+      "OAI.NumberTheory.HeckeWeil.T.Gen.shift.eq_1",
+      "OAI.NumberTheory.HeckeWeil.T.Gen.wire.eq_1",
+      "OAI.NumberTheory.HeckeWeil.T.width.congr_simp",
+      "OAI.NumberTheory.RankCircuits.Chip.Book.map.eq_1",
+      "OAI.NumberTheory.RankCircuits.Chip.Book.mk.congr_simp",
+      "OAI.NumberTheory.RankCircuits.Chip.Book.pairs.eq_1",
+      "OAI.NumberTheory.RankCircuits.Chip.Book.single.eq_1",
+      "OAI.NumberTheory.RankCircuits.Chip.Pair.profile.eq_1",
+      "OAI.NumberTheory.RankCircuits.Scene.core.eq_1",
+      "OAI.NumberTheory.RankCircuits.Unram.eq_1",
+      "OAI.NumberTheory.RankCircuits.XL.Classic.Atlas.poly.eq_1",
+      "OAI.NumberTheory.RankCircuits.XL.Seed.V.q.congr_simp",
+      "OAI.NumberTheory.ShaFiniteness.indic.eq_1",
+      "OAI.NumberTheory.Transcendence.Arith.Place.weight.congr_simp",
+      "OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Raw.edge.congr_simp",
+      "OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Raw.label.congr_simp",
+      "OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Raw.of.congr_simp",
+      "OAI.NumberTheory.Transcendence.Tensor.Layout.pow.eq_1",
+      "OAI.NumberTheory.Transcendence.Tensor.Layout.subsingle.congr_simp",
+      "OAI.NumberTheory.Transcendence.Tensor.WireGeometry.Between.eq_1",
+      "OAI.NumberTheory.Transcendence.Tensor.Wires.cost.eq_1",
+      "OAI.NumberTheory.Transcendence.Tensor.Wires.layout.eq_1",
+      "OAI.NumberTheory.Transcendence.Tensor.tpi.eq_1",
+      "OAI.NumberTheory.Transcendence.Tensor.wire.eq_1",
+      "OAI.NumberTheory.Transcendence.TensorRate.SoftEq.eq_1"
+     ],
+     "missing": [],
+     "extra": []
+    },
+    "dupproofs": {
+     "observed": [
+      "OAI.NumberTheory.BSD.RADCOM.C06.Transfer.Generate: OAI.NumberTheory.BSD.RADCOM.C06.PP.Rep.obj.eq_def"
+     ],
+     "missing": [],
+     "extra": []
+    },
+    "empty_modules": {
+     "observed": [
+      "OAI.NumberTheory.BSD.RADCOM.C03.Envelope.Tasks",
+      "OAI.NumberTheory.BSD.RADCOM.Cat.UP.Service",
+      "OAI.NumberTheory.EllipticRank.ANG.Core",
+      "OAI.NumberTheory.HeckeWeil.Money",
+      "OAI.NumberTheory.HeckeWeil.T.Basic",
+      "OAI.NumberTheory.HeckeWeil.T.Core",
+      "OAI.NumberTheory.RankCircuits.Freeze.Lubricant",
+      "OAI.NumberTheory.RankCircuits.Freeze.Overseer",
+      "OAI.NumberTheory.RankCircuits.HX.Finite",
+      "OAI.NumberTheory.RankCircuits.HX.Hyper",
+      "OAI.NumberTheory.RankCircuits.Momentum",
+      "OAI.NumberTheory.RankCircuits.NSA.Chain",
+      "OAI.NumberTheory.RankCircuits.NSA.Whisk",
+      "OAI.NumberTheory.RankCircuits.Rectangle.API",
+      "OAI.NumberTheory.RankCircuits.Rich.Tactic",
+      "OAI.NumberTheory.RankCircuits.ScoreSector"
+     ],
+     "missing": [],
+     "extra": []
+    }
+   }
+  },
+  {
+   "id": "C11",
+   "name": "solution export",
+   "status": "pass",
+   "seconds": 1186.6971918989439,
+   "peak_rss_kb": 18201708,
+   "counts": {
+    "BSD.thm": 362591,
+    "BSD.def": 84155,
+    "BSD.inductive": 10887,
+    "BSD.opaque": 115,
+    "BSD.quot": 4,
+    "BSD.axiom": 3,
+    "EllipticRH.thm": 172279,
+    "EllipticRH.def": 45251,
+    "EllipticRH.inductive": 3987,
+    "EllipticRH.opaque": 71,
+    "EllipticRH.quot": 4,
+    "EllipticRH.axiom": 3,
+    "EllipticCompletion.thm": 109820,
+    "EllipticCompletion.def": 24188,
+    "EllipticCompletion.inductive": 2049,
+    "EllipticCompletion.opaque": 77,
+    "EllipticCompletion.quot": 4,
+    "EllipticCompletion.axiom": 3
+   },
+   "log": null,
+   "detail": "C11: pass",
+   "reason": "C11: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C19",
+   "name": "export faithfulness",
+   "status": "pass",
+   "seconds": 1332.3970041930443,
+   "peak_rss_kb": 29472788,
+   "counts": {
+    "BSD_challenge_n": 43251,
+    "BSD_challenge_u": 0,
+    "BSD_solution_n": 480278,
+    "BSD_solution_u": 0,
+    "BSD_statements_n": 43250,
+    "BSD_statements_u": 1,
+    "EllipticRH_challenge_n": 44163,
+    "EllipticRH_challenge_u": 0,
+    "EllipticRH_solution_n": 229873,
+    "EllipticRH_solution_u": 0,
+    "EllipticRH_statements_n": 44162,
+    "EllipticRH_statements_u": 1,
+    "EllipticCompletion_challenge_n": 40832,
+    "EllipticCompletion_challenge_u": 0,
+    "EllipticCompletion_solution_n": 140414,
+    "EllipticCompletion_solution_u": 0,
+    "EllipticCompletion_statements_n": 40831,
+    "EllipticCompletion_statements_u": 1
+   },
+   "log": null,
+   "detail": "C19: pass",
+   "reason": "C19: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C12",
+   "name": "lake comparator",
+   "status": "pass",
+   "seconds": 15905.03553775698,
+   "peak_rss_kb": 43838684,
+   "counts": {
+    "BSD.accepted": 457751,
+    "EllipticRH.accepted": 221591,
+    "EllipticCompletion.accepted": 136137
+   },
+   "log": "logs/C12.log",
+   "detail": "C12: pass",
+   "reason": "C12: pass",
+   "kernels": [
+    {
+     "comparator": "BSD",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "BSD",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "BSD",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "BSD",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "BSD",
+     "name": "Lean default",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "Lean default",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C15",
+   "name": "source leanchecker --fresh",
+   "status": "pass",
+   "seconds": 7806.263331659022,
+   "peak_rss_kb": 152012348,
+   "counts": {
+    "limit_gib": 160,
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C15: pass",
+   "reason": "C15: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C16",
+   "name": "source export comparison",
+   "status": "pass",
+   "seconds": 1147.657211848069,
+   "peak_rss_kb": 18255032,
+   "counts": {
+    "exports": 6
+   },
+   "log": null,
+   "detail": "C16: pass",
+   "reason": "C16: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C17",
+   "name": "source lake comparator",
+   "status": "pass",
+   "seconds": 15374.97715499904,
+   "peak_rss_kb": 52419468,
+   "counts": {
+    "BSD.accepted": 457751,
+    "EllipticRH.accepted": 221591,
+    "EllipticCompletion.accepted": 136137
+   },
+   "log": "logs/C17.log",
+   "detail": "C17: pass",
+   "reason": "C17: pass",
+   "kernels": [
+    {
+     "comparator": "BSD",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "BSD",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "BSD",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "BSD",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "BSD",
+     "name": "Lean default",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticRH",
+     "name": "Lean default",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "EllipticCompletion",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C13",
+   "name": "end-of-run integrity",
+   "status": "pass",
+   "seconds": 35.373899157042615,
+   "peak_rss_kb": null,
+   "counts": {
+    "exports": 6,
+    "modules": 14694
+   },
+   "log": null,
+   "detail": "C13: pass",
+   "reason": "C13: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  }
+ ],
+ "comparators": [
+  {
+   "name": "BSD",
+   "theorem_names": [
+    "WeierstrassCurve.Affine.Rat.weakBSD"
+   ],
+   "challenge_export": {
+    "sha256": "13da703ca49ddd72d4c15e900abb12a7814aae1aeb587e7a3aa1ab32c53cca3f",
+    "reference": null,
+    "attestation": "unattested"
+   },
+   "solution_export": {
+    "sha256": "f66afb7644f13b6a445796484080d253efd4f4417edd397941f5989379419e7e",
+    "reference": null,
+    "attestation": "unattested"
+   }
+  },
+  {
+   "name": "EllipticRH",
+   "theorem_names": [
+    "OAI.NumberTheory.EllipticRank.arithmetic"
+   ],
+   "challenge_export": {
+    "sha256": "4bf8a48c3c983f943d71eda5096c063360512d3beea0b810b9bea50613245ef2",
+    "reference": null,
+    "attestation": "unattested"
+   },
+   "solution_export": {
+    "sha256": "c93174d59640150ff0cd53d4c15bc9426c30165094c2920dfb59d94264d5a52f",
+    "reference": null,
+    "attestation": "unattested"
+   }
+  },
+  {
+   "name": "EllipticCompletion",
+   "theorem_names": [
+    "OAI.NumberTheory.RankCircuits.LT.modularity",
+    "OAI.NumberTheory.RankCircuits.XL.Modularity.completion"
+   ],
+   "challenge_export": {
+    "sha256": "6c6563958c34c6d5c81ab984ca47483b7e1c7277124a3a095387e87feb1c9fbb",
+    "reference": null,
+    "attestation": "unattested"
+   },
+   "solution_export": {
+    "sha256": "74e7e224c82ec0ceb3e5390fcb941db878a8456d259c09769ae7786f010513a6",
+    "reference": null,
+    "attestation": "unattested"
+   }
+  }
+ ],
+ "sanity_theorems": [
+  "weak_bsd_unfold",
+  "rank_finite",
+  "zeros_on_line",
+  "cusp_localPolynomial",
+  "cusp_not_elliptic",
+  "cusp_localFactor",
+  "completion_needs_elliptic",
+  "completion_from_modularity"
+ ],
+ "away": {
+  "requested": [
+   "OAI.NumberTheory.BSD.RADCOM.ST.Frob"
+  ],
+  "planned": [
+   "OAI.NumberTheory.BSD.RADCOM.ST.Frob"
+  ]
+ },
+ "dependencies": {
+  "sha256": "214fda059d18e712da66c62d70ba563bae4b5539d121104c4011dbd3a466ceaa",
+  "lines": 41854
+ },
+ "checkers": {
+  "lean4lean": "9f6797daa99abea34f7845850c82561e54c8b7799254c5df19579b8aff2d6759",
+  "leanchecker": "ccef1bfe9bfeecea65137d94a69033c1a89f360711f50fa3178e7ba3e696fcbe",
+  "source_leanchecker": "15c54ba126cf5283ddd5751f3f3191812805877e0bd95f8cc1a1eb72d4a260b0"
+ },
+ "jobs": {
+  "C15": "c0037020218e709755366c763ffabd72db64d09cb1ec7092a65c726b77f5e4f5",
+  "C9": "39774d68018e7d0ad00dfb6bd5d71c10d712afbc3bbe0e4af2d00f0a294136b6",
+  "OAI.NumberTheory.BSD.RADCOM.ST.Frob": "5023ec24dafcf517c8a020a811ba29f9f0ce68fe8b1041285c0ab9e117a788c6"
+ },
+ "verdict": "away",
+ "dupskips": null,
+ "manifest": {
+  "sha256": "5d6dcf02f085374ebe23abbce4f4edffde2158bf844b325861c4a4572a203380",
+  "lines": 235104
+ }
+}

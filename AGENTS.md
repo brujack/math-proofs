@@ -71,7 +71,7 @@ make audit-record    # record into docs/audits/, one of: RUN=<run directory>, or
 make audit-pack      # the files of a run's away jobs: RUN=<run directory> OUT=<new directory>
 make audit-away      # run them elsewhere, no elan: PACKAGE=<directory> HOST_NOTE=<own|file> [ONLY=] [LIMITS=C9=16] [TOGETHER=1] [OUT=]
 make audit-site      # publish the audit site to gh-pages from origin/master
-make audit-prune     # keep the newest three runs per family, older unrecorded away, fail or running ones, and unreadable ones
+make audit-prune     # keep the newest recorded run per family and newer ones (three when none is recorded), older unrecorded away, fail or running ones, and unreadable ones
 make audit-toolchain # build Lean and the C12 kernels from pinned source in Docker (linux/amd64 only): TOOLCHAIN=<toolchain> [BUILD_JOBS=n]; v4.33.0 before v4.36.0; v4.36.0 builds stage 2 and is checked against the release; trees under ~/.cache/math-proofs/audit-tools/lean-src/, byte-identical on AMD and Intel hosts (spec 2026-12-20 V1, V8; each source toolchain carries audits/patches/lean4-readdir-sorted.patch; SOURCE_DATE_EPOCH is the pinned Lean commit time)
 make audit-release-digest # print `<count> <digest>` of the installed release's lib/lean listing: TOOLCHAIN=<toolchain>
                      # parity: `python3 scripts/audit_toolchain_cli.py parity --toolchain <t> --tree <dir>` compares an existing stage-2 tree with the release, builds nothing

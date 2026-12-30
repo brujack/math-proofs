@@ -1,8 +1,11 @@
-"""`make audit-prune`: keep the newest three run directories of each family.
+"""`make audit-prune`: keep the newest recorded run of each family, and every newer one.
 
-An older run is also kept, and named, while its verdict is `away`, `fail` or `running`
-(still going, or stopped before its end) and `docs/audits/<family>/runs/` of this repo does not hold it, and while its
-`results.json` cannot be read. Run directories are
+A run is recorded when `docs/audits/<family>/runs/` of this repo holds it. A run that
+started or ended later may still wait for its record, unless it ran some checks only
+(`CHECKS=`): such a run is never recorded. Without a recorded run the newest three stay.
+An older run is also kept while its verdict is `away`, `fail` or `running` (still going,
+or stopped before its end) and it is not recorded, and while its `results.json` cannot be
+read. Every kept run but the mark and those three is named. Run directories are
 `<AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>`; the stamps sort by time. Nothing
 is reached through a link below `audit/runs`, and only a stamp directory is deleted.
 """
@@ -15,12 +18,18 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z", re.ASCII)
-KEEP = 3
+KEEP = 3  # runs of a family that has no recorded run
+# A record is made from the run's `results.json` with cleaned paths, so the files differ.
+# These fields stay as they were. The stamp alone does not name a run: two machines that
+# start together use the same one.
+SAME = ("finished", "machine", "verdict")
 # verdicts whose run is still needed: for its record, or because it has not ended
 WAITING = ("away", "fail", "running")
+NEVER_RECORDED = "partial"  # a run of some checks only (`CHECKS=`)
 
 
 def _directories(parent: Path) -> list[Path]:
@@ -29,36 +38,53 @@ def _directories(parent: Path) -> list[Path]:
     return sorted(found)
 
 
-def _verdict(run: Path) -> str | None:
-    """The run's verdict, "" without a `results.json`, None when it cannot be read."""
+def _results(run: Path) -> dict[str, Any]:
+    """The `results.json` in `run`, {} when it is missing or cannot be read."""
     path = run / "results.json"
-    if not os.path.lexists(path):
-        return ""  # it stopped before writing one: there is nothing to record
     if path.is_symlink() or not path.is_file():
-        return None
+        return {}
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    verdict = doc.get("verdict") if isinstance(doc, dict) else None
-    return verdict if isinstance(verdict, str) else None
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
 
 
-def _keep_reason(run: Path) -> str:
-    """Why an older run stays, else ""."""
-    verdict = _verdict(run)
-    if verdict is None:
+def _recorded(run: Path) -> bool:
+    """Whether this repo holds the record of this very run."""
+    folder = REPO_ROOT / "docs" / "audits" / run.parent.name / "runs" / run.name
+    here, record = _results(run), _results(folder)
+    return all(here.get(key) and here[key] == record.get(key) for key in SAME)
+
+
+def _end(run: Path) -> str:
+    """When the run ended, "" while it has no end. The times sort as text."""
+    end = _results(run).get("finished")
+    return end if isinstance(end, str) else ""
+
+
+def _keep_reason(run: Path, mark: Path | None) -> str:
+    """Why `run` stays, else "". `mark` is the newest recorded run, if there is one."""
+    verdict = _results(run).get("verdict")
+    if os.path.lexists(run / "results.json") and not isinstance(verdict, str):
         return "results.json cannot be read"
-    record = REPO_ROOT / "docs" / "audits" / run.parent.name / "runs" / run.name
-    if verdict in WAITING and not record.is_dir():
+    if _recorded(run):
+        return ""
+    if verdict in WAITING:
         return f"verdict {verdict}, not recorded"
+    if mark is None or verdict == NEVER_RECORDED:
+        return ""
+    # a long run can start first and end after a shorter one was recorded
+    if run.name > mark.name or _end(run) > _end(mark):
+        return "newer than the last recorded run"
     return ""
 
 
 def _prune_family(family: Path) -> None:
     runs = [p for p in _directories(family) if STAMP.fullmatch(p.name)]
-    for run in runs[:-KEEP]:
-        reason = _keep_reason(run)
+    mark = next((run for run in reversed(runs) if _recorded(run)), None)
+    for run in runs[:-KEEP] if mark is None else [r for r in runs if r != mark]:
+        reason = _keep_reason(run, mark)
         if reason:
             print(f"audit-prune: keeping {run}: {reason}")
         else:

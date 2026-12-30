@@ -32,7 +32,21 @@ class PruneTests(unittest.TestCase):
         for stamp in STAMPS:
             (self.runs / stamp).mkdir(parents=True)
             if verdict is not None:
-                self.results(stamp, json.dumps({"verdict": verdict}))
+                self.results(stamp, self.doc(verdict))
+
+    def doc(self, verdict: str, **other: object) -> str:
+        same = {"finished": "2026-12-15T01:00:00Z", "machine": {"cpu_model": "A"}}
+        return json.dumps({"verdict": verdict, **same, **other})
+
+    def record(self, stamp: str, text: str | None, family: str = "fam") -> None:
+        """The record of a run; `make audit-record` cleans paths, so it adds a field."""
+        folder = self.repo / "docs" / "audits" / family / "runs" / stamp
+        folder.mkdir(parents=True)
+        if text is not None:
+            (folder / "results.json").write_text(text, encoding="utf-8")
+
+    def recorded(self, stamp: str, verdict: str = "pass", family: str = "fam") -> None:
+        self.record(stamp, self.doc(verdict, manifest="cleaned"), family)
 
     def results(self, stamp: str, text: str) -> None:
         (self.runs / stamp / "results.json").write_text(text, encoding="utf-8")
@@ -59,7 +73,123 @@ class PruneTests(unittest.TestCase):
     def left(self) -> list[str]:
         return sorted(p.name for p in self.runs.iterdir())
 
-    def test_the_newest_three_stay_and_each_deletion_is_named(self) -> None:
+    def test_the_newest_recorded_run_and_every_newer_one_stay(self) -> None:
+        for index, stamp in enumerate(STAMPS):
+            with self.subTest(recorded=stamp):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                shutil.rmtree(self.repo / "docs", ignore_errors=True)
+                self.make_runs()
+                if index:
+                    self.recorded(STAMPS[0])
+                self.recorded(stamp)
+                out = self.prune()
+                self.assertEqual(self.left(), STAMPS[index:])
+                self.assertEqual(
+                    out.splitlines(),
+                    [f"audit-prune: deleting {self.runs / s}" for s in STAMPS[:index]]
+                    + [
+                        f"audit-prune: keeping {self.runs / s}: newer than the last "
+                        "recorded run"
+                        for s in STAMPS[index + 1 :]
+                    ],
+                )
+
+    def test_an_older_run_that_ended_after_the_recorded_one_stays(self) -> None:
+        """A long run can start first, and a shorter one be recorded before it."""
+        for verdict in ("pass", "error"):
+            with self.subTest(verdict):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                shutil.rmtree(self.repo / "docs", ignore_errors=True)
+                self.make_runs()
+                self.results(OLD[1], self.doc(verdict, finished="2026-12-15T01:00:01Z"))
+                self.recorded(STAMPS[-1])
+                out = self.prune()
+                self.assertEqual(self.left(), [OLD[1], STAMPS[-1]])
+                self.assertIn(
+                    f"keeping {self.runs / OLD[1]}: newer than the last recorded run",
+                    out,
+                )
+
+    def test_only_one_of_two_recorded_runs_stays_though_the_older_ended_last(
+        self,
+    ) -> None:
+        late = self.doc("pass", finished="2026-12-15T09:00:00Z")
+        self.make_runs()
+        self.results(OLD[0], late)
+        self.record(OLD[0], late)
+        self.recorded(STAMPS[-1])
+        self.prune()
+        self.assertEqual(self.left(), STAMPS[-1:])
+
+    def test_a_partial_run_is_deleted_though_it_is_newer(self) -> None:
+        """A run of some checks (`CHECKS=`) can never be recorded."""
+        self.make_runs()
+        self.recorded(OLD[0])
+        self.results(STAMPS[-1], self.doc("partial"))
+        self.prune()
+        self.assertEqual(self.left(), STAMPS[:-1])
+
+    def test_a_newer_run_without_results_stays(self) -> None:
+        self.make_runs()
+        self.recorded(OLD[0])
+        (self.runs / STAMPS[-1] / "results.json").unlink()
+        self.prune()
+        self.assertEqual(self.left(), STAMPS)
+
+    def test_an_older_run_without_results_is_deleted_beside_a_record(self) -> None:
+        self.make_runs()
+        self.recorded(STAMPS[-1])
+        (self.runs / OLD[0] / "results.json").unlink()
+        self.prune()
+        self.assertEqual(self.left(), STAMPS[-1:])
+
+    def test_deeply_nested_results_do_not_stop_the_pruning(self) -> None:
+        self.make_runs()
+        self.recorded(STAMPS[3])
+        self.results(OLD[0], "[" * 200_000)
+        self.results(STAMPS[-1], "[" * 200_000)
+        out = self.prune()
+        self.assertEqual(self.left(), [OLD[0], *STAMPS[3:]])
+        self.assertIn("results.json cannot be read", out)
+
+    def test_a_record_of_another_run_with_the_same_stamp_does_not_count(self) -> None:
+        """Runs started together on two machines have the same stamp."""
+        others = {
+            "another machine": self.doc("pass", machine={"cpu_model": "B"}),
+            "another end": self.doc("pass", finished="2026-12-15T02:00:00Z"),
+            "another verdict": self.doc("fail"),
+            "no machine": json.dumps({"verdict": "pass"}),
+            "not an object": "[]",
+            "not json": "x",
+            "no results.json": None,
+        }
+        for name, text in others.items():
+            with self.subTest(name):
+                shutil.rmtree(self.cache, ignore_errors=True)
+                shutil.rmtree(self.repo / "docs", ignore_errors=True)
+                self.make_runs()
+                self.record(STAMPS[-1], text)
+                self.prune()
+                self.assertEqual(self.left(), STAMPS[2:])
+
+    def test_an_unrecorded_fail_older_than_a_recorded_run_stays(self) -> None:
+        self.make_runs()
+        self.results(OLD[0], self.doc("fail"))
+        self.record(OLD[0], self.doc("fail", machine={"cpu_model": "B"}))
+        self.recorded(STAMPS[-1])
+        out = self.prune()
+        self.assertEqual(self.left(), [OLD[0], STAMPS[-1]])
+        self.assertIn(f"keeping {self.runs / OLD[0]}: verdict fail, not recorded", out)
+
+    def test_a_run_and_a_record_without_an_end_or_a_machine_do_not_match(self) -> None:
+        bare = json.dumps({"verdict": "away"})
+        self.make_runs()
+        self.results(OLD[0], bare)
+        self.record(OLD[0], bare)
+        self.prune()
+        self.assertEqual(self.left(), [OLD[0], *STAMPS[2:]])
+
+    def test_without_a_record_the_newest_three_stay(self) -> None:
         self.make_runs()
         out = self.prune()
         self.assertEqual(self.left(), STAMPS[2:])
@@ -73,7 +203,7 @@ class PruneTests(unittest.TestCase):
             with self.subTest(verdict=verdict):
                 shutil.rmtree(self.cache, ignore_errors=True)
                 self.make_runs()
-                self.results(OLD[0], json.dumps({"verdict": verdict}))
+                self.results(OLD[0], self.doc(verdict))
                 out = self.prune()
                 self.assertEqual(self.left(), [OLD[0], *STAMPS[2:]])
                 self.assertIn(
@@ -84,13 +214,14 @@ class PruneTests(unittest.TestCase):
 
     def test_a_recorded_away_run_is_deleted(self) -> None:
         self.make_runs("away")
-        (self.repo / "docs" / "audits" / "fam" / "runs" / OLD[0]).mkdir(parents=True)
+        self.recorded(OLD[0], "away")
+        self.recorded(OLD[1], "away")
         self.prune()
-        self.assertEqual(self.left(), [OLD[1], *STAMPS[2:]])
+        self.assertEqual(self.left(), STAMPS[1:])
 
     def test_a_record_of_another_family_does_not_count(self) -> None:
         self.make_runs("away")
-        (self.repo / "docs" / "audits" / "other" / "runs" / OLD[0]).mkdir(parents=True)
+        self.recorded(OLD[0], "away", family="other")
         self.prune()
         self.assertEqual(self.left(), STAMPS)
 
@@ -121,6 +252,16 @@ class PruneTests(unittest.TestCase):
         (self.runs / OLD[1] / "results.json").symlink_to(self.tmp / "nowhere")
         self.prune()
         self.assertEqual(self.left(), STAMPS)
+
+    def test_a_linked_results_file_is_not_read(self) -> None:
+        self.make_runs()
+        target = self.tmp / "elsewhere.json"
+        target.write_text(self.doc("pass"), encoding="utf-8")
+        (self.runs / OLD[0] / "results.json").unlink()
+        (self.runs / OLD[0] / "results.json").symlink_to(target)
+        out = self.prune()
+        self.assertEqual(self.left(), [OLD[0], *STAMPS[2:]])
+        self.assertIn("results.json cannot be read", out)
 
     def test_a_run_without_results_is_deleted(self) -> None:
         self.make_runs(None)
@@ -156,9 +297,10 @@ class PruneTests(unittest.TestCase):
 
     def test_a_recorded_running_run_is_deleted(self) -> None:
         self.make_runs("running")
-        (self.repo / "docs" / "audits" / "fam" / "runs" / OLD[0]).mkdir(parents=True)
+        self.recorded(OLD[0], "running")
+        self.recorded(OLD[1], "running")
         self.prune()
-        self.assertEqual(self.left(), [OLD[1], *STAMPS[2:]])
+        self.assertEqual(self.left(), STAMPS[1:])
 
     def test_an_empty_audit_cache_is_refused_and_nothing_is_deleted(self) -> None:
         default = self.tmp / ".cache" / "math-proofs" / "audit" / "runs" / "fam"

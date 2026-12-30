@@ -110,6 +110,17 @@ class PruneTests(unittest.TestCase):
                     out,
                 )
 
+    def test_only_one_of_two_recorded_runs_stays_though_the_older_ended_last(
+        self,
+    ) -> None:
+        late = self.doc("pass", finished="2026-12-15T09:00:00Z")
+        self.make_runs()
+        self.results(OLD[0], late)
+        self.record(OLD[0], late)
+        self.recorded(STAMPS[-1])
+        self.prune()
+        self.assertEqual(self.left(), STAMPS[-1:])
+
     def test_a_partial_run_is_deleted_though_it_is_newer(self) -> None:
         """A run of some checks (`CHECKS=`) can never be recorded."""
         self.make_runs()

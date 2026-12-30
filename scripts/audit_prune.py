@@ -68,7 +68,9 @@ def _keep_reason(run: Path, mark: Path | None) -> str:
     verdict = _results(run).get("verdict")
     if os.path.lexists(run / "results.json") and not isinstance(verdict, str):
         return "results.json cannot be read"
-    if verdict in WAITING and not _recorded(run):
+    if _recorded(run):
+        return ""
+    if verdict in WAITING:
         return f"verdict {verdict}, not recorded"
     if mark is None or verdict == NEVER_RECORDED:
         return ""

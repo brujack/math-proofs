@@ -1,0 +1,14 @@
+e proving campaign: evidence index (spec 2026-12-31-e-proofs-design, R10)
+
+Mathlib rev: fc4f59e577feb1a4956671bc04ac18aaaf8cd842
+Worker rev: 0b1faed8607e386bfe5a9c65a4a17ebfd0e23be9 for every run
+Engines:
+  qwen4  = qwen4:35b-a3b through llama-server (the worker's default engine)
+  opus   = claude-opus-5-5 through `claude -p` (the frontier engine)
+Runner: run.sh.txt, one run of one theorem. campaign.sh.txt ran them in order; its header says how
+the rule for repeat runs changed on 2026-12-31.
+Per run: <theorem>-<n>.json (client stdout), .stderr, .module.lean.txt (the module sent), and one
+line in runs.txt. The .json does not name the engine: the closing run of a theorem that qwen4 left
+open is the only opus run of that theorem, and every other run is qwen4. engines.txt lists them.
+draft.lean.txt: Claude's own proofs, made before the statements were approved. No engine was sent it.
+verify.txt: output of scripts/verify_prove_journal.py.

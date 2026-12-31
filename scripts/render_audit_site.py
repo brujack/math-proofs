@@ -5,7 +5,8 @@ into escaped static HTML. With a well-formed renderer-only `audits/<family>/site
 family page opens with a verification note when the described run's inputs are reviewed,
 and otherwise says the note is withheld (spec 2026-12-19-audit-site-verification-note).
 The described run is the newest finished one, except for a family R29 judges
-(`audit_family`): there it is the family's main run, and the family's verdict comes first.
+(`audit_family`): there it is the family's main run. The family's result table comes before
+the note, or, when the family passed, inside it after the verification.
 
 `publish` extracts `docs/audits` from `<remote>/master` with `git archive`, renders it,
 builds the commit with plumbing (`hash-object`, a temporary index, `write-tree`,
@@ -213,7 +214,7 @@ class Reader(Protocol):
 
 
 def _prose(text: str) -> str:
-    """Escape renderer prose or a reviewed statement note, then turn each backtick pair into a `<code>` span."""
+    """Escape renderer prose, a reviewed statement note or `history`, then turn each backtick pair into a `<code>` span."""
     return re.sub(r"`([^`]*)`", r"<code>\1</code>", esc(text))
 
 
@@ -900,6 +901,20 @@ def _group_of(found: rule.Family | None, stamp: str) -> rule.Family | None:
     return found if counted else None
 
 
+def _left_out(check: Doc) -> str:
+    cid = str(check.get("id"))
+    return "part of C10" if cid == "C10" else cid
+
+
+def _jobs_of(check: Doc) -> set[str]:
+    """The jobs an `away` check left to another machine: itself, or modules of C10. A C10
+    that names none gives its own id, which is no job, so it never reads as run."""
+    if check.get("id") != "C10":
+        return {str(check.get("id"))}
+    modules = _as_list(_as_dict(check.get("c10")).get("not_passed"))
+    return {str(m) for m in modules} or {"C10"}
+
+
 def _run_verdict(doc: Doc, found: rule.Family | None) -> str:
     """The run's verdict in words, given the family's when the run counts towards it."""
     verdict = doc.get("verdict")
@@ -910,9 +925,15 @@ def _run_verdict(doc: Doc, found: rule.Family | None) -> str:
         return _verdict_label(verdict) + alone
     if verdict != "away":
         return _verdict_label(verdict)
-    moved = [str(c.get("id")) for c in _checks(doc) if c.get("status") == "away"]
-    names = ["part of C10" if cid == "C10" else cid for cid in moved]
-    return f"passed here, with {', '.join(names)} run separately"
+    left = [c for c in _checks(doc) if c.get("status") == "away"]
+    elsewhere = {
+        m.job for m in found.moved if m.standing.counts and not m.standing.voided
+    }
+    parts = []
+    for ran, words in ((True, "run separately"), (False, "not run")):
+        names = [_left_out(c) for c in left if (_jobs_of(c) <= elsewhere) is ran]
+        parts += [f"{', '.join(names)} {words}"] if names else []
+    return f"passed here, with {' and '.join(parts)}"
 
 
 def _run_header(stamp: str, doc: Doc, label: str, found: rule.Family | None) -> str:

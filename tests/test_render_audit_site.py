@@ -3030,6 +3030,18 @@ class NoteReferenceExportTests(unittest.TestCase):
                 self.assertIn("checks passed", page)
                 self.assertNotIn("byte-identical to those of", page)
 
+    def test_every_comparator_counts(self) -> None:
+        good = {"sha256": "a", "reference": "a"}
+        doc = full_doc()
+        doc["comparators"] = [
+            {**c, "challenge_export": good, "solution_export": good}
+            for c in doc["comparators"]
+        ]
+        named = {**good_site(), "reference_exports": REFERENCE_SOURCE}
+        self.assertIn("All 4 export files are", note_page(doc, site_doc=named))
+        doc["comparators"][1]["solution_export"] = {**good, "reference": "z"}
+        self.assertNotIn("byte-identical to those", note_page(doc, site_doc=named))
+
     def test_not_said_without_comparators_or_a_source(self) -> None:
         doc = {**full_doc(), "comparators": []}
         named = {**good_site(), "reference_exports": REFERENCE_SOURCE}
@@ -3058,6 +3070,10 @@ class NoteSkipsLinkTests(unittest.TestCase):
         page = self.page(["a", "b"])
         self.assertIn("The 2 skipped declarations are listed by name", page)
         self.assertIn(f'href="{self.LINK}"', page)
+
+    def test_absent_when_the_recording_commit_is_not_a_full_sha(self) -> None:
+        audit = {"expected_dupskips": ["a"]}
+        self.assertEqual(site._skips_link(full_doc(), audit, FAMILY, "HEAD"), "")
 
     def test_absent_without_skips_or_a_passing_c10(self) -> None:
         for page in (self.page([]), self.page(["a"], C10="fail")):
@@ -5261,6 +5277,37 @@ class FamilyVerdictTests(unittest.TestCase):
         self.assertNotIn("not finished", page)
         jobs = [row[0] for row in cells(page[page.index("Work done separately") :])]
         self.assertIn("C10, module M", jobs)
+
+    def away_label(self, *away: Any, modules: Any = ("M",)) -> str:
+        """The label of a third run that left C9 and part of C10 out, beside two that
+        did everything."""
+        left = {"C9": "away", "C10": "away"}
+        third = family_doc("cpu C", left, verdict="away")
+        third["jobs"]["M"] = JOB_HASH
+        for item in third["checks"]:
+            if item["id"] == "C10":
+                item["c10"]["not_passed"] = list(modules)
+        page, _ = render_family({**two_runs(), "20261221T000000Z": third}, away)
+        self.assertIn(FAMILY_PASS, page)
+        found = re.search(r"<h3>20261221T000000Z: ([^<]*)</h3>", page)
+        assert found is not None
+        return found[1]
+
+    def test_run_separately_needs_a_recorded_result_that_counts(self) -> None:
+        nine, module = away_result(), away_result(job="M")
+        none = "passed here, with C9, part of C10 not run"
+        self.assertEqual(self.away_label(), none)
+        self.assertEqual(self.away_label(away_result(matched=False)), none)
+        self.assertEqual(self.away_label(nine, module, modules=()), (
+            "passed here, with C9 run separately and part of C10 not run"
+        ))  # fmt: skip
+        self.assertEqual(self.away_label(nine, module, modules=("M", "N")), (
+            "passed here, with C9 run separately and part of C10 not run"
+        ))  # fmt: skip
+        self.assertEqual(
+            self.away_label(nine, module),
+            "passed here, with C9, part of C10 run separately",
+        )
 
     def test_a_run_outside_the_verdict_keeps_its_own_label(self) -> None:
         other = family_doc(ZEN2, {"C9": "away"}, verdict="away", sha="b" * 40)

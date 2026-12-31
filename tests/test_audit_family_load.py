@@ -259,7 +259,7 @@ class LoadTests(LoadCase):
         peak = (folder / "cgroup" / "memory.peak").read_text(encoding="ascii")
         self.assertEqual(result.peak_bytes, int(peak))
 
-    def test_the_peak_needs_a_plain_number_that_a_result_lists(self) -> None:
+    def test_the_peak_needs_a_plain_number_beside_a_result(self) -> None:
         rel, listed = "cgroup/memory.peak", {"result.json": b"{}"}
         self.assertEqual(load._peak_bytes({rel: b"12\n", **listed}), 12)
         self.assertEqual(load._peak_bytes({rel: b"0", **listed}), 0)

@@ -24,7 +24,8 @@ class PruneTests(unittest.TestCase):
         self.repo = self.tmp / "repo"
         (self.repo / "scripts").mkdir(parents=True)
         # the copy finds `docs/audits` in its own repo, the fixture
-        shutil.copy(SCRIPT, self.repo / "scripts" / SCRIPT.name)
+        for name in (SCRIPT.name, "known_bad.py"):
+            shutil.copy(SCRIPT.parent / name, self.repo / "scripts" / name)
         self.cache = self.tmp / "cache"
         self.runs = self.cache / "audit" / "runs" / "fam"
 
@@ -120,6 +121,43 @@ class PruneTests(unittest.TestCase):
         self.recorded(STAMPS[-1])
         self.prune()
         self.assertEqual(self.left(), STAMPS[-1:])
+
+    def specimen_left(self, family: str, failed: list[str], listed: object) -> bool:
+        """Whether an older unrecorded fail of a specimen stays beside a recorded run."""
+        shutil.rmtree(self.cache, ignore_errors=True)
+        shutil.rmtree(self.repo / "docs", ignore_errors=True)
+        self.runs = self.runs.parent / family
+        self.make_runs("fail")
+        self.recorded(STAMPS[-1], "fail", family)
+        checks = [{"id": "C5", "status": "pass"}, {"id": "C12", "status": "error"}]
+        checks += [{"id": cid, "status": "fail"} for cid in failed]
+        self.results(OLD[0], self.doc("fail", checks=checks))
+        (self.repo / "audits").mkdir(exist_ok=True)
+        text = listed if isinstance(listed, str) else json.dumps(listed)
+        (self.repo / "audits" / "known-bad.json").write_text(text, encoding="utf-8")
+        self.prune()
+        return OLD[0] in self.left()
+
+    def test_only_a_fake_refused_by_exactly_the_expected_checks_goes(self) -> None:
+        entries = {
+            "honest": {"cheat": "none", "expected": {}},
+            "fake": {"cheat": "x", "expected": {"C7": "a", "C11": "b"}},
+        }
+        listed = {"version": 1, "specimens": entries}
+        fake, honest = "known-bad-fake", "known-bad-honest"
+        self.assertFalse(self.specimen_left(fake, ["C7", "C11"], listed))
+        for label, family, failed, data in (
+            ("a check missed it", fake, ["C7"], listed),
+            ("another check refused", fake, ["C7", "C11", "C5"], listed),
+            ("no check refused", fake, [], listed),
+            ("the honest one", honest, ["C7", "C11"], listed),
+            ("the honest one, no check", honest, [], listed),
+            ("not a specimen", "fake", ["C7", "C11"], listed),
+            ("not listed", "known-bad-new", ["C7", "C11"], listed),
+            ("unreadable list", fake, ["C7", "C11"], "{"),
+        ):
+            with self.subTest(label):
+                self.assertTrue(self.specimen_left(family, failed, data))
 
     def test_a_partial_run_is_deleted_though_it_is_newer(self) -> None:
         """A run of some checks (`CHECKS=`) can never be recorded."""

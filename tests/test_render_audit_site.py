@@ -6211,6 +6211,52 @@ class FamilyRecordTests(unittest.TestCase):
         self.assertIn("away/junk: the name is not &lt;stamp&gt;-&lt;job&gt;", page)
 
 
+class SpecimenTests(unittest.TestCase):
+    """No page of a known-bad specimen reads as a result."""
+
+    NAMES = ("known-bad-hidden-sorry", "known-bad-honest", "real")
+
+    def pages(self, run: bool) -> dict[str, str]:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            audits.mkdir()
+            if run:
+                for name in self.NAMES:
+                    write_run(audits, results(family=name))
+            site.render(audits, out, READER, self.NAMES)
+            found = {n: (out / n / "index.html").read_text("utf-8") for n in self.NAMES}
+            return {**found, "": (out / "index.html").read_text("utf-8")}
+
+    def test_the_banner_is_the_first_thing_on_the_page(self) -> None:
+        for run in (True, False):
+            with self.subTest(recorded=run):
+                pages = {n: html.unescape(p) for n, p in self.pages(run).items()}
+                for name in self.NAMES[:2]:
+                    body = pages[name].split("</h1>")[1].lstrip()
+                    self.assertTrue(
+                        body.startswith(f"<p><strong>{site.SPECIMEN_BANNER}"), body[:99]
+                    )
+                fake, honest, real = (pages[n] for n in self.NAMES)
+                self.assertIn("Goldbach's conjecture is not proved.", fake)
+                self.assertNotIn("Goldbach", honest)
+                self.assertIn("meant to pass it", honest)
+                for word in ("specimen", "Goldbach", "math-proofs-known-bad"):
+                    self.assertNotIn(word, real)
+
+    def test_the_index_lists_specimens_after_and_apart(self) -> None:
+        index = self.pages(True)[""]
+        marks = [
+            "<h2>Projects</h2>",
+            'href="real/index.html"',
+            "<h2>Test specimens</h2>",
+            'href="known-bad-hidden-sorry/index.html"',
+            'href="known-bad-honest/index.html"',
+        ]
+        spots = [index.index(m) for m in marks]
+        self.assertEqual(sorted(spots), spots)
+        self.assertNotIn("Test specimens", render_one(results())[0])
+
+
 class UnaskablePathTests(unittest.TestCase):
     def test_a_path_git_cannot_be_given_has_no_blob(self) -> None:
         reader = site.GitReader(REPO_ROOT, "origin", "HEAD")

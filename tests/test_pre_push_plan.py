@@ -177,6 +177,11 @@ class PlannerTable(unittest.TestCase):
                 ["audits/rejudge-reasons.json"],
                 ["stage1", "lint", "test-python"],
             ),
+            (
+                "known-bad specimens",
+                ["audits/known-bad.json"],
+                ["stage1", "lint", "test-python"],
+            ),
             ("reviewed list name in a family", ["x/void-results.json"], []),
             (
                 "lakefile",

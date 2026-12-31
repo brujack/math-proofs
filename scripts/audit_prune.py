@@ -5,7 +5,8 @@ started or ended later may still wait for its record, unless it ran some checks 
 (`CHECKS=`): such a run is never recorded. Without a recorded run the newest three stay.
 An older run is also kept while its verdict is `away`, `fail` or `running` (still going,
 or stopped before its end) and it is not recorded, and while its `results.json` cannot be
-read. Every kept run but the mark and those three is named. Run directories are
+read; a specimen's fail (`known_bad`) is not kept for that when exactly the expected
+checks refused it. Every kept run but the mark and those three is named. Run directories are
 `<AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>`; the stamps sort by time. Nothing
 is reached through a link below `audit/runs`, and only a stamp directory is deleted.
 """
@@ -19,6 +20,8 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any
+
+import known_bad
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z", re.ASCII)
@@ -63,6 +66,23 @@ def _end(run: Path) -> str:
     return end if isinstance(end, str) else ""
 
 
+def _refused_as_expected(run: Path) -> bool:
+    """Whether a specimen's run failed in exactly the checks that must refuse it. Any
+    other fail of a specimen may be the only trace of a check that missed a cheat."""
+    try:
+        text = (REPO_ROOT / known_bad.FILE).read_text(encoding="utf-8")
+        expected = known_bad.expected_of(json.loads(text), run.parent.name)
+    except (OSError, ValueError, RecursionError):
+        return False
+    checks = _results(run).get("checks")
+    if not expected or not isinstance(checks, list):
+        return False
+    failed = {
+        c.get("id") for c in checks if isinstance(c, dict) and c.get("status") == "fail"
+    }
+    return failed == expected.keys()
+
+
 def _keep_reason(run: Path, mark: Path | None) -> str:
     """Why `run` stays, else "". `mark` is the newest recorded run, if there is one."""
     verdict = _results(run).get("verdict")
@@ -70,7 +90,7 @@ def _keep_reason(run: Path, mark: Path | None) -> str:
         return "results.json cannot be read"
     if _recorded(run):
         return ""
-    if verdict in WAITING:
+    if verdict in WAITING and not (verdict == "fail" and _refused_as_expected(run)):
         return f"verdict {verdict}, not recorded"
     if mark is None or verdict == NEVER_RECORDED:
         return ""

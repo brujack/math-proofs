@@ -1,0 +1,38 @@
+{
+ "family": "known-bad-extra-axiom",
+ "repo": "https://github.com/brujack/math-proofs-known-bad.git",
+ "sha": "4bd261eef35de9dab342266abc742a79890a2336",
+ "subdir": "extra-axiom",
+ "module_prefix": "ExtraAxiom",
+ "toolchain": "leanprover/lean4:v4.34.1",
+ "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+ "mathlib_packages": 9,
+ "lean_options": {
+  "autoImplicit": false
+ },
+ "closure_roots": [
+  "ExtraAxiom"
+ ],
+ "expected_modules": 3,
+ "comparators": [
+  {
+   "name": "ExtraAxiom",
+   "config": "comparator.json",
+   "config_sha256": "dce5b77ae2b3fa3604510a6b160b5e6ccef805b56c717a88ac7904c76a552015",
+   "challenge": "challenge/ExtraAxiomChallenge.lean",
+   "challenge_sha256": "05878448131e72e08e17e31e25a86f50d38a75f95302b323f128067f618e9711",
+   "challenge_module": "ExtraAxiomChallenge",
+   "solution_module": "ExtraAxiom",
+   "theorem_names": [
+    "KnownBad.goldbach"
+   ],
+   "targets": "audits/known-bad-extra-axiom/ExtraAxiom.targets.txt"
+  }
+ ],
+ "sanity": "audits/known-bad-extra-axiom/Sanity.lean",
+ "sanity_theorems": [
+  "goldbach_unfold",
+  "goldbach_instance"
+ ],
+ "manifest": "lake-manifest.json"
+}

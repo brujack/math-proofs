@@ -17,6 +17,7 @@ import known_bad
 TITLE = "Can this audit fail?"
 FOLDER = "known-bad"  # a project of this name is refused
 Table = Callable[[Sequence[str], Sequence[Sequence[str]]], str]
+Prose = Callable[[str], str]  # escapes a text and turns backticks into code
 
 
 class Specimen(NamedTuple):
@@ -59,20 +60,20 @@ def _opening(specimens: Sequence[Specimen]) -> str:
     if wrong or not specimens:
         named = _and([_short(s) for s in wrong]) if wrong else "no specimen is recorded"
         return f"<p><strong>Not as expected: {esc(named)}.</strong></p>\n"
+    lacking = [_short(s) for s in specimens if s.result.state == judging.INCOMPLETE]
     fakes = [s for s in specimens if not _honest(s)]
-    done = [s for s in fakes if s.result.state == judging.AS_EXPECTED]
-    passed = any(
-        _honest(s) and s.result.state == judging.AS_EXPECTED for s in specimens
-    )
-    honest = (
-        "The honest proof passed."
-        if passed
-        else "The honest proof is not shown to pass yet."
-    )
-    lead = "Yes. " if passed and len(done) == len(fakes) else ""
+    done = len([s for s in fakes if s.result.state == judging.AS_EXPECTED])
+    if lacking or not fakes or len(fakes) == len(specimens):
+        missing = _and(lacking) if lacking else "the fakes or the honest proof"
+        text = (
+            f"Not settled yet: the evidence for {missing} is incomplete. {done} of "
+            f"{len(fakes)} fake proofs are shown to be refused as expected."
+        )
+        return f"<p><strong>{esc(text)}</strong></p>\n"
     return (
-        f"<p><strong>{lead}The audit refused {len(done)} of {len(fakes)} fake proofs, "
-        f"each by exactly the checks named in advance. {honest}</strong></p>\n"
+        f"<p><strong>Yes. The audit refused {done} of {len(fakes)} fake proofs, each by "
+        "exactly the checks on a list fixed before these runs. The honest proof "
+        "passed.</strong></p>\n"
     )
 
 
@@ -80,7 +81,10 @@ def _check_names(specimens: Sequence[Specimen]) -> dict[str, str]:
     """What each check is called, from a run in which it ran."""
     names = {}
     for specimen in specimens:
-        for check in specimen.doc.get("checks") or []:
+        checks = specimen.doc.get("checks")
+        for check in checks if isinstance(checks, list) else ():
+            if not isinstance(check, dict):
+                continue
             name = str(check.get("name"))
             if not name.endswith(judging.NOT_RUN):
                 names.setdefault(str(check.get("id")), name)
@@ -96,7 +100,7 @@ def _not_run(specimen: Specimen) -> str:
     return ", ".join(parts) or "none"
 
 
-def _row(specimen: Specimen) -> list[str]:
+def _row(specimen: Specimen, prose: Prose) -> list[str]:
     name, sha = _short(specimen), specimen.doc.get("sha")
     source = esc(name)
     if isinstance(sha, str) and sha:
@@ -105,8 +109,9 @@ def _row(specimen: Specimen) -> list[str]:
     why = "".join(f"<br>{esc(w)}" for w in specimen.result.why)
     return [
         source,
-        esc(specimen.cheat),
+        prose(specimen.cheat),
         esc(verdict(specimen)) + why,
+        esc(", ".join(specimen.result.refused) or "none"),
         esc(_not_run(specimen)),
         f'<a href="../{esc(specimen.family)}/index.html">runs</a>',
     ]
@@ -155,18 +160,21 @@ def _limits(specimens: Sequence[Specimen]) -> str:
     )
 
 
-def page_body(specimens: Sequence[Specimen], table: Table) -> str:
-    head = ["Proof", "What is wrong with it", "Result", "Checks not run", "Runs"]
+def page_body(specimens: Sequence[Specimen], table: Table, prose: Prose) -> str:
+    wrong = "What is wrong with it"
+    head = ["Proof", wrong, "Result", "Refused by", "Checks not run", "Runs"]
     return (
         _opening(specimens)
         + "<p>An audit that passes everything is worth nothing. So these proofs went "
         "through the same audit as the real ones. The fakes claim Goldbach's conjecture, "
         "which is not proved: each one cheats in a different way. The honest proof is "
         "there because an audit that refuses everything is worth nothing either.</p>\n"
-        "<p>Which checks must refuse each fake, and with what message, was reviewed and "
-        "fixed before the runs that count. Each result below needs runs on two processor "
-        "models that agree.</p>\n"
-        + table(head, [_row(s) for s in specimens])
+        "<p>The list says which checks must refuse each fake, and with what message. It "
+        "was reviewed and merged before the runs shown here. It is not a prediction for "
+        "every fake: five entries come from trial runs, and only the one for "
+        "changed-definition was written down before its first trial. Each result below "
+        "needs runs on two processor models that agree.</p>\n"
+        + table(head, [_row(s, prose) for s in specimens])
         + _checks_section(specimens, table)
         + _limits(specimens)
     )
@@ -175,16 +183,8 @@ def page_body(specimens: Sequence[Specimen], table: Table) -> str:
 # ---- On the page of a real audit ----
 
 
-def _shared(doc: Mapping[str, Any]) -> dict[str, object]:
-    """The attested inputs that do not belong to one family, by path."""
-    inputs = doc.get("inputs")
-    own = f"audits/{doc.get('family')}/"
-    found = inputs.items() if isinstance(inputs, dict) else ()
-    return {path: blob for path, blob in found if not path.startswith(own)}
-
-
 def _differences(doc: Mapping[str, Any], specimen: Mapping[str, Any]) -> list[str]:
-    mine, theirs = _shared(doc), _shared(specimen)
+    mine, theirs = judging.shared_inputs(doc), judging.shared_inputs(specimen)
     paths = sorted(p for p in mine.keys() | theirs if mine.get(p) != theirs.get(p))
     found = [f"<code>{esc(p)}</code>" for p in paths]
     if doc.get("toolchain") != specimen.get("toolchain"):

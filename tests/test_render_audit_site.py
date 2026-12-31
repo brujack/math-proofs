@@ -19,7 +19,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -6284,15 +6284,18 @@ class RecordedReader(FakeReader):
 class CanItFailTests(unittest.TestCase):
     """`known-bad/index.html` from the specimens this repo recorded."""
 
-    def pages(self, reader: Any, family: str = "real") -> dict[str, str]:
+    def pages(
+        self, reader: Any, change: Callable[[Path], None] = lambda _: None
+    ) -> dict[str, str]:
         with tmpdir() as root:
             audits, out = root / "audits", root / "out"
             audits.mkdir()
             for path in (REPO_ROOT / "docs" / "audits").glob("known-bad-*"):
                 shutil.copytree(path, audits / path.name)
-            write_run(audits, results(family=family))
+            write_run(audits, results(family="real"))
+            change(audits)
             site.render(audits, out, reader)
-            names = ("known-bad", family)
+            names = ("known-bad", "real")
             return {n: (out / n / "index.html").read_text("utf-8") for n in names}
 
     def test_the_recorded_runs_give_a_yes_and_the_real_page_links_to_it(self) -> None:
@@ -6305,8 +6308,21 @@ class CanItFailTests(unittest.TestCase):
     def test_the_evidence_file_of_each_run_is_asked_for(self) -> None:
         gone = "docs/known-bad/known-bad-extra-axiom-"
         body = self.pages(RecordedReader(without=gone))["known-bad"]
-        self.assertIn("The audit refused 5 of 6 fake proofs", body)
-        self.assertIn("Evidence incomplete", body)
+        self.assertIn("the evidence for extra-axiom is incomplete. 5 of 6", body)
+
+    def test_a_specimen_of_the_list_without_a_record_is_missed(self) -> None:
+        def drop(audits: Path) -> None:
+            shutil.rmtree(audits / "known-bad-hidden-sorry")
+
+        body = self.pages(RecordedReader(), drop)["known-bad"]
+        self.assertIn("the evidence for hidden-sorry is incomplete. 5 of 6", body)
+
+    def test_an_away_entry_of_a_specimen_is_not_as_expected(self) -> None:
+        def add(audits: Path) -> None:
+            (audits / "known-bad-hidden-sorry" / "away" / "junk").mkdir(parents=True)
+
+        body = self.pages(RecordedReader(), add)["known-bad"]
+        self.assertIn("Not as expected: hidden-sorry", body)
 
     def test_without_the_reviewed_list_nothing_is_as_expected(self) -> None:
         body = self.pages(RecordedReader(without="audits/known-bad.json"))["known-bad"]

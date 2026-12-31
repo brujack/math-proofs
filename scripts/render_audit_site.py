@@ -2198,7 +2198,10 @@ def _specimen(
     docs = {s: _read_results(runs_dir / s) for s in stamps}
     runs, unread = _home_runs(family_dir, docs, reader)
     unread += [f"skipped run directory: {name}" for name in refused]
-    view = _family_verdict(family, load.load_away(family_dir), runs, unread, reader)
+    away = load.load_away(family_dir)
+    view = _family_verdict(family, away, runs, unread, reader)
+    unread += away.problems
+    unread += [f"{found.name}: a specimen has no away result" for found in away.results]
     kept = [
         judging.Run(
             run,
@@ -2216,21 +2219,28 @@ def _specimen(
     return known_bad_html.Specimen(family, str(entry.get("cheat", "")), result, newest)
 
 
-def _specimens(dirs: Sequence[Path], reader: Reader) -> list[known_bad_html.Specimen]:
-    """Every test specimen, the honest one first."""
+def _specimens(
+    audits_dir: Path, dirs: Sequence[Path], reader: Reader
+) -> list[known_bad_html.Specimen]:
+    """Every test specimen of `dirs` or of the reviewed list, the honest one first."""
     listed = reader.json(known_bad.FILE)
-    found = [d for d in dirs if known_bad.is_specimen(d.name)]
-    found.sort(key=lambda d: (d.name != known_bad.HONEST, d.name))
-    return [_specimen(d, reader, listed) for d in found]
+    names = {known_bad.PREFIX + n for n in _as_dict(_as_dict(listed).get("specimens"))}
+    found = {d for d in dirs if known_bad.is_specimen(d.name)}
+    found |= {audits_dir / n for n in names if FAMILY_NAME.fullmatch(n)}
+    in_order = sorted(found, key=lambda d: (d.name != known_bad.HONEST, d.name))
+    return [_specimen(d, reader, listed) for d in in_order]
+
+
+class About(NamedTuple):
+    """What a family page needs beside the family's own directory."""
+
+    site: tuple[Doc | None, str | None]
+    away: load.Loaded
+    specimens: Sequence[known_bad_html.Specimen]
 
 
 def _family_page(
-    family_dir: Path,
-    out_dir: Path,
-    reader: Reader,
-    site: tuple[Doc | None, str | None],
-    loaded: load.Loaded,
-    specimens: Sequence[known_bad_html.Specimen] = (),
+    family_dir: Path, out_dir: Path, reader: Reader, about: About
 ) -> tuple[str, Doc | None]:
     """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2239,7 +2249,7 @@ def _family_page(
     sections += [_note(f"skipped run directory: {n}") for n in refused]
     if not stamps:
         sections.append(_note(UNUSABLE_RUN if refused else NO_RUN))
-    site_doc, site_problem = site
+    (site_doc, site_problem), loaded, specimens = about
     if site_problem is not None:
         sections.append(_note(f"site.json not used: {site_problem}"))
     runs = family_dir / "runs"
@@ -2326,15 +2336,13 @@ def render(
     rows: dict[bool, list[str]] = {False: [], True: []}  # by whether it is a specimen
     loaded: dict[str, load.Loaded] = {}
     dirs = sorted({*good, *(named - {audits_dir / n for n in refused})})
-    specimens = _specimens(dirs, reader)
+    specimens = _specimens(audits_dir, dirs, reader)
     for family_dir in dirs:
         site_doc, problem = _site(family_dir.name, reader)
         out_dir = out / family_dir.name
         away = loaded[family_dir.name] = load.load_away(family_dir)
-        page_site = (site_doc, problem)
-        _, latest = _family_page(
-            family_dir, out_dir, reader, page_site, away, specimens
-        )
+        about = About((site_doc, problem), away, specimens)
+        _, latest = _family_page(family_dir, out_dir, reader, about)
         title = str(site_doc["title"]) if site_doc else ""
         specimen = known_bad.is_specimen(family_dir.name)
         rows[specimen].append(_root_line(family_dir.name, latest, title))
@@ -2344,7 +2352,9 @@ def render(
     if rows[True]:
         folder = out / known_bad_html.FOLDER
         folder.mkdir(exist_ok=True)
-        page = _page(known_bad_html.TITLE, known_bad_html.page_body(specimens, _table))
+        page = _page(
+            known_bad_html.TITLE, known_bad_html.page_body(specimens, _table, _prose)
+        )
         (folder / "index.html").write_text(page, "utf-8")
         body += SPECIMENS_HEAD + "<ul>\n" + "".join(rows[True]) + "</ul>\n"
     body += "".join(notes)

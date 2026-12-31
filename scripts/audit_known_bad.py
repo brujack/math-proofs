@@ -203,12 +203,30 @@ def _expected_at_master(repo: Path, family: str) -> Mapping[str, str]:
     return expected
 
 
-def _honest(folder: Path, sha: object) -> dict[str, Any]:
+def shared_inputs(doc: Mapping[str, Any]) -> dict[str, object]:
+    """The attested inputs of a run that do not belong to one family, by path."""
+    inputs = doc.get("inputs")
+    own = f"audits/{doc.get('family')}/"
+    found = inputs.items() if isinstance(inputs, dict) else ()
+    return {path: blob for path, blob in found if not path.startswith(own)}
+
+
+def _honest(
+    folder: Path, raw: Mapping[str, Any], expected: Mapping[str, str]
+) -> dict[str, Any]:
+    """The honest run, which must be a real control for `raw`: the same specimens, the
+    same audit, and each check that must refuse the fake ran in it and passed."""
     doc = _load(folder / "results.json")
     if folder.parent.name != known_bad.HONEST or doc.get("verdict") != "pass":
         raise Refused(f"{folder} is not a passing run of {known_bad.HONEST}")
-    if doc.get("sha") != sha:
+    if doc.get("sha") != raw.get("sha"):
         raise Refused(f"{folder} is a run of another commit")
+    if shared_inputs(doc) != shared_inputs(raw):
+        raise Refused(f"{folder} is a run with other audit files")
+    statuses = rule._statuses(doc) or {}
+    idle = sorted(cid for cid in expected if statuses.get(cid) != "pass")
+    if idle:
+        raise Refused(f"{folder}: no passing {', '.join(idle)}")
     return doc
 
 
@@ -222,7 +240,7 @@ def evidence_of(repo: Path, run: Path, honest: Path) -> tuple[Path, dict[str, An
         if key not in raw or raw[key] != record.get(key):
             raise Refused(f"{recorded} is not the record of {run}: {key} differs")
     expected = _expected_at_master(repo, family)
-    control = _honest(honest, raw.get("sha"))
+    control = _honest(honest, raw, expected)
     found = {}
     for cid, text in sorted(expected.items()):
         if text in _check_text(honest, control, cid):

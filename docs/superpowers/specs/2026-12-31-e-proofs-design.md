@@ -125,6 +125,8 @@ The local model comes first: every theorem goes to `qwen4` through `worker_clien
 3. If it stays open, Claude adds helper statements above it, at most three levels deep. Each helper and then the theorem get up to three runs of `qwen4` again.
 4. Only what is still open after that goes to `opus` through the worker, and then to the body in the draft.
 
+Changed on 2026-12-31 (operator): from `E.digits_exact` on, `qwen4` gets one run per theorem, step 3 is dropped, and every open theorem goes to `opus`. The reason is what was measured by then: ten theorems tried, three closed, each on its first run, and nine second and third runs closed nothing. The README's table names the engine of each body, as before.
+
 The review already produced complete proofs, written by Claude (Opus 5.6), to be sure that the statements are true and that the ban leaves a way. They are in [draft.lean.txt](2026-12-31-e/draft.lean.txt) (sha256 `da855fe78430dac856e434dc349fa0111d0e52d6f271dd1088cb33de8204ee3d`). So an open run says something about the model, not about the theorem. The client sends only the project's Lean files, so `qwen4` does not see the draft. A helper statement may be taken from it; the README says that Claude wrote the helper statements.
 
 As for `fib`, `docs/superpowers/specs/2026-12-31-e/` keeps every run, open or closed, in the layout that `scripts/verify_prove_journal.py` reads, and that script's output, which ties each run to its engine through the worker's journal.

@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -6245,6 +6246,7 @@ class SpecimenTests(unittest.TestCase):
                 self.assertIn("meant to pass it", honest)
                 for word in ("specimen", "Goldbach", "math-proofs-known-bad"):
                     self.assertNotIn(word, real)
+                self.assertIn("Can this audit fail?", real)
 
     def test_the_index_lists_specimens_after_and_apart(self) -> None:
         index = self.pages(True)[""]
@@ -6257,7 +6259,68 @@ class SpecimenTests(unittest.TestCase):
         ]
         spots = [index.index(m) for m in marks]
         self.assertEqual(sorted(spots), spots)
+        self.assertIn('href="known-bad/index.html"', index)
         self.assertNotIn("Test specimens", render_one(results())[0])
+
+
+class RecordedReader(FakeReader):
+    """This repo's files as they are, and every attested input as its run recorded it."""
+
+    def __init__(self, without: str = "") -> None:
+        records = REPO_ROOT.glob("docs/audits/known-bad-*/runs/*/results.json")
+        blobs: dict[str, Any] = {}
+        for path in records:
+            blobs.update(json.loads(path.read_text("utf-8"))["inputs"])
+        super().__init__(blobs)
+        self.without = without
+
+    def json(self, path: str) -> dict[str, Any] | None:
+        file = REPO_ROOT / path
+        if not file.is_file() or (self.without and self.without in path):
+            return None
+        return json.loads(file.read_text("utf-8"))
+
+
+class CanItFailTests(unittest.TestCase):
+    """`known-bad/index.html` from the specimens this repo recorded."""
+
+    def pages(self, reader: Any, family: str = "real") -> dict[str, str]:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            audits.mkdir()
+            for path in (REPO_ROOT / "docs" / "audits").glob("known-bad-*"):
+                shutil.copytree(path, audits / path.name)
+            write_run(audits, results(family=family))
+            site.render(audits, out, reader)
+            names = ("known-bad", family)
+            return {n: (out / n / "index.html").read_text("utf-8") for n in names}
+
+    def test_the_recorded_runs_give_a_yes_and_the_real_page_links_to_it(self) -> None:
+        pages = self.pages(RecordedReader())
+        self.assertIn("Yes. The audit refused 6 of 6 fake proofs", pages["known-bad"])
+        self.assertEqual(pages["known-bad"].count("<h1>"), 1)
+        self.assertIn('<a href="../known-bad/index.html">', pages["real"])
+        self.assertIn("Those runs differ from this one in", pages["real"])
+
+    def test_the_evidence_file_of_each_run_is_asked_for(self) -> None:
+        gone = "docs/known-bad/known-bad-extra-axiom-"
+        body = self.pages(RecordedReader(without=gone))["known-bad"]
+        self.assertIn("The audit refused 5 of 6 fake proofs", body)
+        self.assertIn("Evidence incomplete", body)
+
+    def test_without_the_reviewed_list_nothing_is_as_expected(self) -> None:
+        body = self.pages(RecordedReader(without="audits/known-bad.json"))["known-bad"]
+        self.assertIn("Not as expected: honest, altered-statement", body)
+
+    def test_a_project_of_the_pages_name_is_refused(self) -> None:
+        with tmpdir() as root:
+            audits = root / "audits"
+            audits.mkdir()
+            write_run(audits, results(family="known-bad"))
+            site.render(audits, root / "out", READER)
+            index = (root / "out" / "index.html").read_text("utf-8")
+            self.assertIn("skipped project directory: known-bad", index)
+            self.assertFalse((root / "out" / "known-bad").exists())
 
 
 class UnaskablePathTests(unittest.TestCase):

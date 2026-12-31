@@ -18,6 +18,7 @@ away results with, it imports the audit tool `audit_external.py`.
 """
 
 import argparse
+import datetime
 import hashlib
 import io
 import json
@@ -52,7 +53,9 @@ GIT_KEEP = (
 )
 BLOB = re.compile(r"[0-9a-f]{40}", re.ASCII)
 SITE_REQUIRED = frozenset({"title", "author", "statements"})
-SITE_OPTIONAL = frozenset({"auditor", "background", "references"})
+SITE_OPTIONAL = frozenset(
+    {"auditor", "background", "history", "reference_exports", "references"}
+)
 STATEMENT_REQUIRED = frozenset({"text", "challenge_sha256"})
 STATEMENT_OPTIONAL = frozenset({"heading", "note"})
 FINISHED_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
@@ -91,8 +94,9 @@ PROCESSOR_FAMILIES = {
 FAMILY_NOT_LISTED = "processor family not listed"
 KIB_PER_GIB = 1048576
 SANDBOX_NOTE = (
-    "Lake's `WARNING: Sandbox disabled` line appears in the comparator log because "
-    "our own bwrap sandbox replaces Lake's."
+    "The comparator log holds Lake's line `WARNING: Sandbox disabled, this run is not "
+    "trustworthy.` because Lake's own sandbox is off: the whole comparator runs inside "
+    "this audit's bwrap sandbox instead."
 )
 KERNEL_HEADING = "five kernel configurations of four implementations"
 KERNEL_CONFIGS = (
@@ -472,8 +476,7 @@ def _statement_problem(name: str, value: object, pin: object) -> str | None:
     return None
 
 
-def _reference_problem(ref: object, index: int) -> str | None:
-    where = f"references[{index}]"
+def _reference_problem(ref: object, where: str) -> str | None:
     if not isinstance(ref, dict) or set(ref) != {"title", "url"}:
         return f"{where} must be an object with keys title, url"
     if not _nonempty_str(ref["title"]):
@@ -515,7 +518,7 @@ def _references_problem(refs: object) -> str | None:
     if not isinstance(refs, list) or not refs:
         return "references must be a non-empty list"
     for index, ref in enumerate(refs):
-        problem = _reference_problem(ref, index)
+        problem = _reference_problem(ref, f"references[{index}]")
         if problem is not None:
             return problem
     return None
@@ -529,12 +532,14 @@ def _site_problem(site: Doc, audit: Doc | None) -> str | None:
             f"keys must be {sorted(SITE_REQUIRED)} plus optional {sorted(SITE_OPTIONAL)}"
             f" (missing {sorted(SITE_REQUIRED - keys)}, extra {sorted(keys - SITE_REQUIRED - SITE_OPTIONAL)})"
         )
-    for key in ("title", "author", "auditor", "background"):
+    for key in ("title", "author", "auditor", "background", "history"):
         if key in site and not _nonempty_str(site[key]):
             return f"{key} must be a non-empty string"
     problem = _statements_problem(site["statements"], audit)
     if problem is None and "references" in site:
         problem = _references_problem(site["references"])
+    if problem is None and "reference_exports" in site:
+        problem = _reference_problem(site["reference_exports"], "reference_exports")
     return problem
 
 
@@ -889,11 +894,29 @@ def _unreviewed(doc: Doc, family: str, recorded: Reader | None) -> str:
     return "" if reviewed else f" ({esc('inputs not reviewed')})"
 
 
-def _run_header(stamp: str, doc: Doc, label: str, withheld: bool) -> str:
-    """`withheld` marks a run that passed on a page whose family did not."""
-    verdict = _verdict_label(doc.get("verdict"))
-    if withheld and doc.get("verdict") == "pass":
-        verdict += " (this run only)"
+def _group_of(found: rule.Family | None, stamp: str) -> rule.Family | None:
+    """The family's passing verdict for one of the other runs it was judged from."""
+    counted = found is not None and stamp in found.group and not found.problems
+    return found if counted else None
+
+
+def _run_verdict(doc: Doc, found: rule.Family | None) -> str:
+    """The run's verdict in words, given the family's when the run counts towards it."""
+    verdict = doc.get("verdict")
+    if found is None:
+        return _verdict_label(verdict)
+    if found.problems:
+        alone = " (this run only)" if verdict == "pass" else ""
+        return _verdict_label(verdict) + alone
+    if verdict != "away":
+        return _verdict_label(verdict)
+    moved = [str(c.get("id")) for c in _checks(doc) if c.get("status") == "away"]
+    names = ["part of C10" if cid == "C10" else cid for cid in moved]
+    return f"passed here, with {', '.join(names)} run separately"
+
+
+def _run_header(stamp: str, doc: Doc, label: str, found: rule.Family | None) -> str:
+    verdict = _run_verdict(doc, found)
     return (
         f"<h3>{esc(stamp)}: {esc(verdict)}{label}</h3>"
         f"<p>{esc(doc.get('started'))} to {esc(doc.get('finished'))}; "
@@ -902,7 +925,11 @@ def _run_header(stamp: str, doc: Doc, label: str, withheld: bool) -> str:
 
 
 def _run_section(
-    run: Path, stamp: str, out_dir: Path, reader: Reader, withheld: bool = False
+    run: Path,
+    stamp: str,
+    out_dir: Path,
+    reader: Reader,
+    found: rule.Family | None = None,
 ) -> str:
     doc = _read_results(run)
     if doc is None:
@@ -910,7 +937,7 @@ def _run_section(
     family = run.parent.parent.name
     recorded = reader.recorded(_results_rel(family, stamp))
     tools = None if recorded is None else recorded.json(TOOLS_REL)
-    head = _run_header(stamp, doc, _unreviewed(doc, family, recorded), withheld)
+    head = _run_header(stamp, doc, _unreviewed(doc, family, recorded), found)
     checks = ["id", "name", "status", "seconds", "peak memory"]
     return (
         head
@@ -985,11 +1012,13 @@ VERIFICATION_STEPS = (
     (
         "The proof of that statement",
         (
-            "Mathlib is checked unmodified; the solution builds in a sandbox; the solution "
-            "is exported; Lake's comparator confirms that the solution proves exactly the "
-            "challenge's theorems, under {kernels}."
+            "Mathlib is checked unmodified (C2), and its build files are compared with a "
+            "build of Mathlib from source (C18); the solution builds in a sandbox (C5) and "
+            "is exported (C11); a second reader compares the exports with the compiled "
+            "files (C19); Lake's comparator confirms that the solution proves exactly the "
+            "challenge's theorems, under {kernels} (C12)."
         ),
-        ("C2", "C5", "C11", "C12"),
+        ("C2", "C18", "C5", "C11", "C19", "C12"),
     ),
     (
         "Independent replays",
@@ -1068,6 +1097,16 @@ LIMIT_UNSOURCED = (
     "No check establishes that the Lean statement means what the English sentence says."
 )
 LIMIT_MANUSCRIPT = "The audit checks the Lean development only, not any accompanying paper or manuscript."
+TOOL_AUTHOR = (
+    "Claude Code, an AI coding agent, wrote the audit tool under the auditor's "
+    "direction. Automated tests and separate AI reviewers check each change to it, and "
+    "the auditor approves each change before it is merged. No review of the tool by "
+    "anyone outside this project is recorded."
+)
+SCOPE_LEAD = (
+    "This covers the Lean proof only. It does not cover any accompanying paper or "
+    "manuscript."
+)
 LIMIT_LINKS = (
     "The Lean statement links point into the audited repository; the run record keeps "
     "hashes of the challenge files, not copies, so a link breaks if that repository "
@@ -1091,7 +1130,6 @@ RUN_STAMP = re.compile(
     re.ASCII,
 )
 SECONDS_PER_MINUTE = 60
-SECONDS_PER_HOUR = 3600
 NOT_RECORDED = "not recorded"
 
 
@@ -1343,19 +1381,57 @@ def _count_line(shown: Shown) -> str:
     )
 
 
-def _verdict_html(shown: Shown, judged: Doc, audit: Doc) -> str:
-    """R6: the count line, the axiom sentence and one sentence per mapped statement source."""
-    doc = shown.doc
+def _exports_match(doc: Doc) -> int:
+    """How many exports the run compared with a reference, 0 unless every one matched."""
+    exports = [
+        _as_dict(cmp.get(f"{kind}_export"))
+        for cmp in _comparators(doc)
+        for kind in ("challenge", "solution")
+    ]
+    matched = all(_attest_text(export) == "match" for export in exports)
+    return len(exports) if matched else 0
+
+
+def _corroboration(site_doc: Doc, doc: Doc, judged: Doc) -> str:
+    """Whose separately made exports this run's equal, and what that does not show."""
+    source, count = site_doc.get("reference_exports"), _exports_match(doc)
+    made = all(_status(judged, cid) == "pass" for cid in ("C3", "C11"))
+    if not (isinstance(source, dict) and count and made):
+        return ""
+    who = _link(str(source.get("url")), str(source.get("title")))
+    return (
+        f"<p>All {count} export files are byte-identical to those of {who}, who built "
+        "and exported the same commit separately. This does not show that the export "
+        "tool both used is correct.</p>\n"
+    )
+
+
+def _lead_html(site_doc: Doc, shown: Shown, judged: Doc) -> str:
+    """The finding: the count, the axioms, matching outside exports and the scope."""
     out = [_count_line(shown)]
     if all(_status(judged, cid) == "pass" for cid in ("C1", "C11", "C7")):
         out.append(f"<p>{esc(AXIOM_SENTENCE)}</p>\n")
+    out.append(_corroboration(site_doc, shown.doc, judged))
+    if not _is_this_repo(shown.doc):
+        out.append(f"<p>{esc(SCOPE_LEAD)}</p>\n")
+    return "".join(out)
+
+
+def _history_html(site_doc: Doc) -> str:
+    history = site_doc.get("history")
+    if not history:
+        return ""
+    return f"<p><strong>Earlier failed runs.</strong> {_prose(str(history))}</p>\n"
+
+
+def _source_sentences(doc: Doc, judged: Doc, audit: Doc) -> str:
+    """R6: one sentence per mapped statement source."""
     names = [c["name"] for c in _named(doc)]
-    out.extend(
+    return "".join(
         _source_sentence(c, e)
         for c, e in _c14_pairs(judged, audit)
         if c.get("comparator") in names
     )
-    return "".join(out)
 
 
 def _module_count(doc: Doc) -> str:
@@ -1581,6 +1657,7 @@ def _trust_html(doc: Doc, audit: Doc, tools: object, recorded: bool = True) -> s
         for text in (
             _limit_statement(audit),
             LIMIT_MANUSCRIPT,
+            TOOL_AUTHOR,
             _limit_links(audit),
         )
     ]
@@ -1599,23 +1676,20 @@ def _references_html(site_doc: Doc) -> str:
     return f"<h2>References</h2>\n<ul>\n{items}</ul>\n"
 
 
-def _seconds_of_day(match: re.Match[str]) -> int:
-    hours, minutes, seconds = (int(g) for g in match.groups()[1:])
-    return hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE + seconds
-
-
 def _run_time(doc: Doc) -> str:
-    """`{h} h {m} min` from `started` to `finished`, same UTC date only."""
+    """`{h} h {m} min` from `started` to `finished`, also over midnight."""
     found = []
     for key in ("started", "finished"):
         value = doc.get(key)
-        match = RUN_STAMP.fullmatch(value) if isinstance(value, str) else None
-        if match is None:
+        if not (isinstance(value, str) and RUN_STAMP.fullmatch(value)):
             return NOT_RECORDED
-        found.append(match)
+        try:
+            found.append(datetime.datetime.fromisoformat(value))
+        except ValueError:  # a date such as 2026-02-30
+            return NOT_RECORDED
     start, end = found
-    span = _seconds_of_day(end) - _seconds_of_day(start)
-    if start.group(1) != end.group(1) or span < 0:
+    span = int((end - start).total_seconds())
+    if span < 0:
         return NOT_RECORDED
     minutes = (span + SECONDS_PER_MINUTE // 2) // SECONDS_PER_MINUTE
     return f"{minutes // SECONDS_PER_MINUTE} h {minutes % SECONDS_PER_MINUTE} min"
@@ -1897,10 +1971,24 @@ def _reproduction_html(
     )
 
 
+def _skips_link(doc: Doc, audit: Doc, family: str, rev: str) -> str:
+    """Where the skipped declarations are listed by name, for a passing C10 that skipped any."""
+    count = len(_as_list(audit.get("expected_dupskips")))
+    if not (count and _status(doc, "C10") == "pass" and BLOB.fullmatch(rev)):
+        return ""
+    path = f"audits/{family}/audit.json"
+    link = _link(f"{AUDIT_REPO}/blob/{rev}/{path}", path)
+    return (
+        f"<p>The {count} skipped declarations are listed by name under "
+        f"<code>expected_dupskips</code> in {link}.</p>\n"
+    )
+
+
 def _verification_note(
-    site_doc: Doc, family: str, shown: Shown, reader: Reader
+    site_doc: Doc, family: str, shown: Shown, reader: Reader, section: str = ""
 ) -> str | None:
-    """R3 to R8: the note for the run the page describes, or None when its inputs are not reviewed."""
+    """R3 to R8: the note for the run the page describes, or None when its inputs are not
+    reviewed. `section`, the result by processor model, goes after the verification."""
     stamp, doc = shown.stamp, shown.doc
     recorded = reader.recorded(_results_rel(family, stamp))
     if recorded is None or not _inputs_reviewed(doc, family, recorded):
@@ -1910,13 +1998,17 @@ def _verification_note(
     auditor, background = site_doc.get("auditor"), site_doc.get("background")
     judged = _family_statuses(doc, shown.found)  # what every claim of a pass reads
     return (
-        _subject(site_doc, doc)
+        _lead_html(site_doc, shown, judged)
+        + _history_html(site_doc)
+        + _subject(site_doc, doc)
         + (f"<p>{esc(auditor)}</p>\n" if auditor else "")
-        + _verdict_html(shown, judged, audit)
+        + _source_sentences(doc, judged, audit)
         + (f"<p>{esc(background)}</p>\n" if background else "")
         + _theorem_html(site_doc, doc, judged, audit, recorded)
         + _verification_html(judged, audit)
+        + section
         + _trust_html(judged, audit, tools)
+        + _skips_link(judged, audit, family, recorded.rev)
         + _references_html(site_doc)
         + _reproduction_html(shown, family, recorded.rev, tools)
     )
@@ -2025,15 +2117,22 @@ def _root_void_notes(loaded: Mapping[str, load.Loaded], reader: Reader) -> list[
 
 
 def _note_part(
-    family: str, site_doc: Doc, shown: "Shown | None", reader: Reader
+    family: str,
+    site_doc: Doc,
+    shown: "Shown | None",
+    reader: Reader,
+    section: str,
 ) -> tuple[str, str]:
-    """The verification note, or why it is withheld, and the page's title."""
+    """The verification note, or why it is withheld, and the page's title. `section`, the
+    result by processor model, comes first unless it is a pass the note can lead with."""
     note = None
+    passed = shown is not None and shown.found is not None and not shown.found.problems
     if shown is not None:
-        note = _verification_note(site_doc, family, shown, reader)
+        inside = section if passed else ""
+        note = _verification_note(site_doc, family, shown, reader, inside)
     if note is None:
-        return _note(NOTE_GATE), family
-    return note, str(site_doc["title"])
+        return section + _note(NOTE_GATE), family
+    return ("" if passed else section) + note, str(site_doc["title"])
 
 
 def _family_page(
@@ -2058,20 +2157,20 @@ def _family_page(
     read, unread = _home_runs(family_dir, docs, reader)
     unread += [f"skipped run directory: {name}" for name in refused]
     view = _family_verdict(family_dir.name, loaded, read, unread, reader)
-    if view is not None:
-        main = view.found.main
-        sections.append(_family_section(view))
-    sections.extend(_family_void_notes(family_dir.name, loaded, reader))
-    title = family_dir.name
+    found = None if view is None else view.found
+    main = main if found is None else found.main
+    part, title = "" if view is None else _family_section(view), family_dir.name
     if site_doc is not None:
-        found = None if view is None else view.found
         shown = None if main is None else Shown(main, _as_dict(docs[main]), found)
-        part, title = _note_part(family_dir.name, site_doc, shown, reader)
-        sections.append(part)
+        part, title = _note_part(family_dir.name, site_doc, shown, reader, part)
+    sections += [*_family_void_notes(family_dir.name, loaded, reader), part]
     if main is not None:
-        withheld = view is not None and bool(view.found.problems)
-        sections.append(_run_section(runs / main, main, out_dir, reader, withheld))
-    others = [_run_section(runs / s, s, out_dir, reader) for s in stamps if s != main]
+        sections.append(_run_section(runs / main, main, out_dir, reader, found))
+    others = [
+        _run_section(runs / s, s, out_dir, reader, _group_of(found, s))
+        for s in stamps
+        if s != main
+    ]
     if others:
         sections.append(
             f"<details><summary>Other runs ({len(others)})</summary>"

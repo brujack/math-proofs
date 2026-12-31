@@ -256,6 +256,18 @@ class LoadTests(LoadCase):
         self.assertEqual(result.name, folder.name)
         self.assertEqual(result.result["name"], away_tests.ONE)
         self.assertEqual([j["status"] for j in result.judgments], ["pass"])
+        peak = (folder / "cgroup" / "memory.peak").read_text(encoding="ascii")
+        self.assertEqual(result.peak_bytes, int(peak))
+
+    def test_the_peak_needs_a_plain_number_that_a_result_lists(self) -> None:
+        rel, listed = "cgroup/memory.peak", {"result.json": b"{}"}
+        self.assertEqual(load._peak_bytes({rel: b"12\n", **listed}), 12)
+        self.assertEqual(load._peak_bytes({rel: b"0", **listed}), 0)
+        self.assertIsNone(load._peak_bytes({rel: b"12"}))
+        for bad in (b"", b"-1", b"max\n", b"1 2", b"1\n\n", b"9" * 16):
+            with self.subTest(bad=bad):
+                self.assertIsNone(load._peak_bytes({rel: bad, **listed}))
+        self.assertIsNone(load._peak_bytes(listed))
 
     def test_two_judgments_in_order(self) -> None:
         output = away_tests.passing_output(

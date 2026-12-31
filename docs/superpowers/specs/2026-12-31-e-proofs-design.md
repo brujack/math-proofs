@@ -1,7 +1,8 @@
 # e: the series, binary splitting, the digits, and irrationality
 
 - **Date:** 2026-12-31
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2026-12-31, operator: "I would prefer if we proved it on our qwen and not claude first to exercise qwen implementation, otherwise approved". Section 6, R7, R8 and R10 follow that wish.
 - **Requested by:** the operator, 2026-12-31: "start with e and lets see where this goes". Five theorems were agreed in conversation the same day ("Sure"); the review added two and changed one ([Multi-Lens Review](#multi-lens-review)).
 
 ## Problem
@@ -117,9 +118,16 @@ There is no `type_of%` converse, because no Mathlib theorem states one of the se
 
 ### 6. How the proofs are made
 
-The review already produced complete proofs of all the theorems in sections 2 and 4, to be sure that the statements are true and that the ban leaves a way. They were written by Claude (Opus 5.6), not by the worker. They are in [draft.lean.txt](2026-12-31-e/draft.lean.txt) (sha256 `da855fe78430dac856e434dc349fa0111d0e52d6f271dd1088cb33de8204ee3d`). PR1 uses them, tidied into `e/E/Basic.lean`. The same gates judge them as judge the worker's proofs, and the README says who wrote them.
+The local model comes first: every theorem goes to `qwen4` through `worker_client.py prove e <theorem> --apply`, to put the worker and the model to use on something harder than `fib` (operator, 2026-12-31).
 
-For `fib` every proof had to come from the worker, because that project tested the worker. Sending finished proofs through it again would add nothing to what the kernel checks.
+1. PR1 starts with all statements in `e/E/Basic.lean` and `sorry` as every body.
+2. Each theorem, in file order, gets up to three runs of `qwen4` on its own, eight attempts a run.
+3. If it stays open, Claude adds helper statements above it, at most three levels deep. Each helper and then the theorem get up to three runs of `qwen4` again.
+4. Only what is still open after that goes to `opus` through the worker, and then to the body in the draft.
+
+The review already produced complete proofs, written by Claude (Opus 5.6), to be sure that the statements are true and that the ban leaves a way. They are in [draft.lean.txt](2026-12-31-e/draft.lean.txt) (sha256 `da855fe78430dac856e434dc349fa0111d0e52d6f271dd1088cb33de8204ee3d`). So an open run says something about the model, not about the theorem. The client sends only the project's Lean files, so `qwen4` does not see the draft. A helper statement may be taken from it; the README says that Claude wrote the helper statements.
+
+As for `fib`, `docs/superpowers/specs/2026-12-31-e/` keeps every run, open or closed, in the layout that `scripts/verify_prove_journal.py` reads, and that script's output, which ties each run to its engine through the worker's journal.
 
 ### 7. Two pull requests, then the audit
 
@@ -144,10 +152,11 @@ A pull request cannot hold the statements alone: `make fidelity` refuses a proje
 - **R4.** `[PR1]` The library `E` proves the seven theorems of R2 under the same names, with the statements copied verbatim.
 - **R5.** `[PR1]` The library `E` proves `E.tail_zero`, `E.split_needs_cut`, `E.program_needs_cut`, `E.digits_too_few`, `E.program_too_few`, `E.digits_exact_zero`, `E.digits_one_short`, `E.zeros_need_spare` and `E.zeros_need_short`, each contradicting its headline with the hypothesis named in the table of Design section 4 removed, and `E.zeros_occur` with the values 2718281828458 and 2718281828459 for `N = 16`, `D = 12`.
 - **R6.** `[PR1]` The library `E` proves the sanity theorems `E.tail_one`, `E.split_four` and `E.five_decimals : ⌊Real.exp 1 * 10 ^ 5⌋₊ = 271828`.
-- **R7.** `[PR1]` `e/README.md` follows the project README standard, links the `math` repo's `e` project, says that the choice of `N` and the program code are not covered, names `Real.exp_bound'` and `Complex.sum_div_factorial_le` as the closest Mathlib results, and says that Claude (Opus 5.6) wrote the proofs.
-- **R8.** `[PR1]` `e/CLAUDE.md` names the five banned results, the lemmas that they make unusable as Design section 5 lists them, and the two series lemmas to use instead.
+- **R7.** `[PR1]` `e/README.md` follows the project README standard, links the `math` repo's `e` project, says that the choice of `N` and the program code are not covered, names `Real.exp_bound'` and `Complex.sum_div_factorial_le` as the closest Mathlib results, and has a table that names for each headline the engine whose body it is, and its helper statements.
+- **R8.** `[PR1]` `e/CLAUDE.md` names the five banned results, the lemmas that they make unusable as Design section 5 lists them, and the two series lemmas to use instead, and says how a proof body gets into the project.
 - **R9.** `[PR1]` The root README's `## Proofs` table lists `e`, and `.github/workflows/e.yml` is the renderer's output.
-- **R10.** `[PR2]` `audits/e/` holds the audit inputs of the family `e` and its `site.json`, which says that Claude (Opus 5.6) wrote the proofs, and the root README's `## Audits` table lists it.
+- **R10.** `[PR1]` `docs/superpowers/specs/2026-12-31-e/` holds for every `prove` run on `e` the files `<theorem>-<n>.json`, `<theorem>-<n>.stderr` and `<theorem>-<n>.module.lean.txt` and a line in `runs.txt`, the runner as `run.sh.txt`, an `INDEX.txt`, and the output of `scripts/verify_prove_journal.py`. Every theorem in the library `E` has a run of `qwen4` there before any run of another engine and before a body from the draft.
+- **R11.** `[PR2]` `audits/e/` holds the audit inputs of the family `e` and its `site.json`, which says who wrote the proofs, and the root README's `## Audits` table lists it.
 - **V1.** `make test` passes on the PR1 head.
 - **V2.** The audit of `e` passes on `claude` and on workstation, and its page is on the audit site.
 - **N1.** No theorem claims anything about the programs' choice of `N` or about their code.
@@ -163,21 +172,21 @@ Reviewed at commit: `b28ccd1` (the first draft, with five theorems)
 Finding: worth building; the five statements are true and not in Mathlib. (1) The two counterexamples for the cut in `E.split` were impossible: weakening one side leaves the theorem true, shown in Lean. (2) "It can only be wrong when a run of zeros follows" was false without spare terms. (3) `Complex.sum_div_factorial_le` was not banned and gives most of `E.tail`. (4) Nothing joined the splitting to the digits, and Theorem 1 was not mentioned.
 Assumption: no uncertain assumption found.
 Changes: (1) the condition `a < m` is gone from `E.split`, which makes it stronger, and one counterexample remains; (2) `E.digits_zeros` states the remark correctly; (3) banned; (4) `E.program` added, Theorem 1 named.
-Disposition:
+Disposition: Addressed (operator, 2026-12-31: "otherwise approved")
 
 ### Ergonomics
 
 Finding: (1) the same two impossible counterexamples. (2) The kept output of the worker does not say which engine wrote a proof. (3) The ban refuses more everyday lemmas than the draft said. (4) The challenge had no plain-language docstrings, and `site.json` was not named.
 Assumption: the worker's `opus` engine can close `E.tail` and `E.digits` without a banned result. Refuted or confirmed by running it on `E.tail` first.
-Changes: (2) and the assumption fall away, because the proofs exist and the worker is not used; (3) listed in section 5 and R8; (4) in R2 and R10.
-Disposition:
+Changes: (2) R10 keeps what the evidence checker needs; the assumption no longer decides the design, because the draft proofs exist; (3) listed in section 5 and R8; (4) in R2 and R11.
+Disposition: Addressed (operator, 2026-12-31: "otherwise approved")
 
 ### Risk
 
 Finding: (1) to (3) as in Goal-Fit. (4) The Python program without `gmpy2` does not use this mathematics. (5) No gate reads the names of the counterexamples and sanity theorems.
 Assumption: that each side of the cut is needed alone; refuted by finding (1).
 Changes: (4) and (5) are in sections 3 and 4. After the review every theorem was proved in Lean before it entered this text.
-Disposition:
+Disposition: Addressed (operator, 2026-12-31: "otherwise approved")
 
 ### Adversarial Spec Review (comparison/judge designs only)
 
@@ -193,11 +202,11 @@ Report: [round1.md](2026-12-31-e-proofs-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | the proofs are in `2026-12-31-e/draft.lean.txt`, with their sha256 in section 6 | unjudged | |
-| F1.2 | Fixed | `E.program_needs_cut` and `E.program_too_few` are proved and in the table and R5; section 4 says why `hR` and `h` are not in the table | unjudged | |
-| F1.3 | Fixed | recounted with stated ranges: 4,195 pairs, 34, 40 and 6 for `N` up to 80; the same count gives 2,081 and 23 for `N` up to 59, as the reviewer found | unjudged | |
-| F1.4 | Fixed | renamed in the draft; it now has 20 theorems under the names of this spec | unjudged | |
-| F1.5 | Fixed | added to R10 | unjudged | |
-| F1.6 | Fixed | the Verification bullet says what ran on which statements | unjudged | |
+| F1.1 | Fixed | the proofs are in `2026-12-31-e/draft.lean.txt`, with their sha256 in section 6 | unjudged | accepted (2026-12-31: "otherwise approved") |
+| F1.2 | Fixed | `E.program_needs_cut` and `E.program_too_few` are proved and in the table and R5; section 4 says why `hR` and `h` are not in the table | unjudged | accepted (2026-12-31: "otherwise approved") |
+| F1.3 | Fixed | recounted with stated ranges: 4,195 pairs, 34, 40 and 6 for `N` up to 80; the same count gives 2,081 and 23 for `N` up to 59, as the reviewer found | unjudged | accepted (2026-12-31: "otherwise approved") |
+| F1.4 | Fixed | renamed in the draft; it now has 20 theorems under the names of this spec | unjudged | accepted (2026-12-31: "otherwise approved") |
+| F1.5 | Fixed | added to R11 | unjudged | accepted (2026-12-31: "otherwise approved") |
+| F1.6 | Fixed | the Verification bullet says what ran on which statements | unjudged | accepted (2026-12-31: "otherwise approved") |
 
 Stopped: reviewer recommended stopping in round 1

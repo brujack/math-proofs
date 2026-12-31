@@ -27,6 +27,7 @@ PASS_FILES = (
     f"{record.CGROUP}/memory.events",
 )
 EXPORTS_LIMIT = 4 << 20
+PEAK = re.compile(rb"[0-9]{1,15}\n?")
 EXPORT_LINE = re.compile(r"([0-9a-f]{64})  (.+)", re.ASCII)
 
 
@@ -189,6 +190,12 @@ def _check_bound(
         record.job_of(doc, files)
 
 
+def _peak_bytes(files: Mapping[str, bytes]) -> int | None:
+    """The job's peak memory; its file is one whose hash `result.json` lists."""
+    data = files.get(f"{record.CGROUP}/memory.peak", b"")
+    return int(data) if PEAK.fullmatch(data) and record.RESULT in files else None
+
+
 def _recorded(folder: Path, family: str) -> record.Recorded:
     _plain_dir(folder, "the entry")
     found = record.NAME.fullmatch(folder.name)
@@ -213,7 +220,7 @@ def _recorded(folder: Path, family: str) -> record.Recorded:
         _check_pass(latest, listed)
         doc = {"family": family, "nonce": nonce}
     _check_withheld(latest, listed)
-    return record.Recorded(folder.name, doc, judgments)
+    return record.Recorded(folder.name, doc, judgments, _peak_bytes(files))
 
 
 def load_away(family_dir: Path) -> Loaded:

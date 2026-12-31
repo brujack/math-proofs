@@ -16,6 +16,10 @@
       "challenge_sha256": "0e961f67571a87990206274bfbbabd7b7c8a559b089b33cd29b3992a3abc8223"
     }
   },
+  "reference_exports": {
+    "title": "A. V. Sutherland",
+    "url": "https://math.mit.edu/~drew/beal/"
+  },
   "references": [
     {
       "title": "A. V. Sutherland, Beal's conjecture and Fermat's Last Theorem: verification status (independent check suite and the reference export hashes this audit compares against, December 2026)",

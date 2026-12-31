@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs each named theorem of e, in order, until it closes or has had three runs of qwen4
+# (spec 2026-12-31-e-proofs-design, section 6). Usage: campaign.sh.txt <theorem>...
+# Stops at any exit of the client other than 0 (closed) and 1 (open).
+set -u
+here=docs/superpowers/specs/2026-12-31-e
+for theorem in "$@"; do
+  for _ in 1 2 3; do
+    out=$(bash "${here}/run.sh.txt" "${theorem}" qwen4)
+    printf '%s %s\n' "$(date -u +%FT%TZ)" "${out}"
+    case "${out}" in
+      *" rc=0 "*) break ;;
+      *" rc=1 "*) ;;
+      *) printf 'STOP: not a result\n'; exit 1 ;;
+    esac
+  done
+done
+printf 'DONE\n'

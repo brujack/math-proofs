@@ -1,0 +1,493 @@
+{
+ "results_version": 3,
+ "family": "known-bad-skipped-kernel",
+ "repo": "https://github.com/brujack/math-proofs-known-bad.git",
+ "sha": "4bd261eef35de9dab342266abc742a79890a2336",
+ "toolchain": "leanprover/lean4:v4.34.1",
+ "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+ "inputs": {
+  "scripts/audit_external.py": "3549418458f1ab8ee32c80e971fb400f361fb68d",
+  "scripts/audit_sources.py": "bc8db588021751b2716e53c6f6bb117b8902b3f9",
+  "scripts/audit_toolchain.py": "fdad79f7ee51e1194423c54091d9d048c1c10f60",
+  "scripts/audit_mathlib.py": "ffcd9ac550f9bece63e1030fe491fa0c0950c4bb",
+  "scripts/audit_jobs.py": "44ab46fe27f83ed151fc0d7a7b669523d78c0268",
+  "scripts/ExportCheck.lean": "f81f7bb9c016d9aefa7dfcd271901835a7d28d65",
+  "audits/known-bad-skipped-kernel/audit.json": "1960f4d9805757fb042faf08541f0338eb19b573",
+  "audits/tools.json": "66811f5d286eff7c16ffb7372aa4ba6a70b2ec67",
+  "audits/known-bad-skipped-kernel/Sanity.lean": "979bbc121bf25147adfa3e74466770c42011b006",
+  "audits/known-bad-skipped-kernel/SkippedKernel.targets.txt": "20aa0207464a5053cf297da8d1a1396b78d54ff2",
+  "audits/patches/lean4lean-dupskip.patch": "ba182838bf55d01a37c73a889a5cd0e1b496eb46",
+  "audits/patches/lean4-readdir-sorted.patch": "806d610807e72104aef2d749edc7d9836992dab7"
+ },
+ "tree_clean": true,
+ "machine": {
+  "cpu_model": "AMD Ryzen 9 7950X 16-Core Processor",
+  "threads": 32,
+  "usable_cpus": 32,
+  "mem_total_kb": 128653284
+ },
+ "tools": [
+  {
+   "name": "lean4export",
+   "commit": "076e8e57707e813375e8f9da8bf989799ace9680",
+   "patch_sha256": null,
+   "binary_sha256": "8c5d64ba68f4d3a68b3bcb7e1c5f188e35ae573b29470b8d4530a62324c9ddd1"
+  },
+  {
+   "name": "lean4lean",
+   "commit": "0048ed71e784ecb5344de3c056cc415e8564f016",
+   "patch_sha256": "e8fcd3d2290edc6793e94f799ba1ded5c8caacf9d5a191fa7922415063b09cd7",
+   "binary_sha256": "9f6797daa99abea34f7845850c82561e54c8b7799254c5df19579b8aff2d6759"
+  }
+ ],
+ "source_toolchains": {
+  "leanprover/lean4:v4.34.1": "31e0ef22c703024e101247a1d4a2d7a533c246eb29bf34a84ed558a6e0baac62",
+  "leanprover/lean4:v4.36.0": "ecec6cbc274ac6bcfcef8f537cccfc6135c65905a157e3c92877dad9a2f8c339"
+ },
+ "started": "2026-12-31T22:21:28Z",
+ "finished": "2026-12-31T22:29:02Z",
+ "checks": [
+  {
+   "id": "S0",
+   "name": "sandbox self-test",
+   "status": "pass",
+   "seconds": 0.5999426989583299,
+   "peak_rss_kb": 20720,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C1",
+   "name": "challenge pins and rules",
+   "status": "pass",
+   "seconds": 0.00014644605107605457,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C14",
+   "name": "independent statement source",
+   "status": "pass",
+   "seconds": 1.055002212524414e-05,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "no independent statement source",
+   "reason": "",
+   "kernels": null,
+   "sources": [],
+   "c10": null
+  },
+  {
+   "id": "C2",
+   "name": "pristine Mathlib",
+   "status": "pass",
+   "seconds": 6.00212860503234,
+   "peak_rss_kb": null,
+   "counts": {
+    "packages": 9
+   },
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C18",
+   "name": "Mathlib from source",
+   "status": "pass",
+   "seconds": 18.0567143750377,
+   "peak_rss_kb": null,
+   "counts": {
+    "files": 62410
+   },
+   "log": null,
+   "detail": "lean=release",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C3",
+   "name": "challenge build and export",
+   "status": "pass",
+   "seconds": 4.597599101951346,
+   "peak_rss_kb": 624436,
+   "counts": {
+    "SkippedKernel.thm": 148,
+    "SkippedKernel.def": 297,
+    "SkippedKernel.inductive": 61,
+    "SkippedKernel.opaque": 0,
+    "SkippedKernel.quot": 4,
+    "SkippedKernel.axiom": 4
+   },
+   "log": "logs/C3.log",
+   "detail": "SkippedKernel: unattested",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C4",
+   "name": "sanity theorems",
+   "status": "pass",
+   "seconds": 1.0096971299499273,
+   "peak_rss_kb": 173936,
+   "counts": {
+    "theorems": 2
+   },
+   "log": "logs/C4.log",
+   "detail": "sanity_sha256 b283e36414e4d8f977917c8c184b6ade4d03d01ba10431c85b87223937fc2d3e",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C5",
+   "name": "solution build",
+   "status": "pass",
+   "seconds": 4.156368321971968,
+   "peak_rss_kb": 530060,
+   "counts": {
+    "modules": 2,
+    "files": 32
+   },
+   "log": null,
+   "detail": "C5: pass",
+   "reason": "C5: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C6",
+   "name": "source scan",
+   "status": "pass",
+   "seconds": 0.001413336955010891,
+   "peak_rss_kb": null,
+   "counts": {
+    "axiom": 0,
+    "sorry": 0,
+    "admit": 0,
+    "native_decide": 0,
+    "implemented_by": 0,
+    "extern": 0,
+    "ofReduceBool": 0,
+    "skipKernelTC": 0,
+    "run_cmd": 0,
+    "initialize": 0,
+    "IO.": 0,
+    "unsafe": 0,
+    "decide +kernel": 0
+   },
+   "log": null,
+   "detail": "C6: pass",
+   "reason": "C6: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C7",
+   "name": "axioms (corroboration)",
+   "status": "pass",
+   "seconds": 1.2585850119357929,
+   "peak_rss_kb": 206192,
+   "counts": {
+    "theorems": 1
+   },
+   "log": null,
+   "detail": "C7: pass",
+   "reason": "C7: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C9",
+   "name": "leanchecker --fresh",
+   "status": "fail",
+   "seconds": 96.89439262996893,
+   "peak_rss_kb": 499332,
+   "counts": {},
+   "log": null,
+   "detail": "C9: fail",
+   "reason": "C9: fail",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C10",
+   "name": "lean4lean replay",
+   "status": "fail",
+   "seconds": 4.283259036950767,
+   "peak_rss_kb": 236884,
+   "counts": {
+    "workers": 10,
+    "modules": 2,
+    "replays": 2,
+    "dupskips": 0
+   },
+   "log": null,
+   "detail": "C10: fail",
+   "reason": "C10: fail",
+   "kernels": null,
+   "sources": null,
+   "c10": {
+    "limit_gib": 8,
+    "peak_rss_kb": 236884,
+    "peak_module": "SkippedKernel.Basic",
+    "longest_seconds": 4.279303497984074,
+    "longest_module": "SkippedKernel.Basic",
+    "not_passed": [
+     "SkippedKernel.Basic"
+    ],
+    "away": [],
+    "own_limits": [],
+    "dupskips": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    },
+    "dupproofs": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    },
+    "empty_modules": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    }
+   }
+  },
+  {
+   "id": "C11",
+   "name": "solution export",
+   "status": "pass",
+   "seconds": 1.4492294189985842,
+   "peak_rss_kb": 544084,
+   "counts": {
+    "SkippedKernel.thm": 148,
+    "SkippedKernel.def": 297,
+    "SkippedKernel.inductive": 61,
+    "SkippedKernel.opaque": 0,
+    "SkippedKernel.quot": 4,
+    "SkippedKernel.axiom": 3
+   },
+   "log": null,
+   "detail": "C11: pass",
+   "reason": "C11: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C19",
+   "name": "export faithfulness",
+   "status": "pass",
+   "seconds": 11.205546052078716,
+   "peak_rss_kb": 692824,
+   "counts": {
+    "SkippedKernel_challenge_n": 652,
+    "SkippedKernel_challenge_u": 0,
+    "SkippedKernel_solution_n": 651,
+    "SkippedKernel_solution_u": 0,
+    "SkippedKernel_statements_n": 651,
+    "SkippedKernel_statements_u": 1
+   },
+   "log": null,
+   "detail": "C19: pass",
+   "reason": "C19: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C12",
+   "name": "lake comparator",
+   "status": "fail",
+   "seconds": 6.204203144065104,
+   "peak_rss_kb": 188856,
+   "counts": {},
+   "log": "logs/C12.log",
+   "detail": "C12: fail",
+   "reason": "C12: fail",
+   "kernels": [
+    {
+     "comparator": "SkippedKernel",
+     "name": "Lean paranoid",
+     "verdict": "rejected"
+    },
+    {
+     "comparator": "SkippedKernel",
+     "name": "con-leche",
+     "verdict": "rejected"
+    },
+    {
+     "comparator": "SkippedKernel",
+     "name": "con-ron",
+     "verdict": "rejected"
+    },
+    {
+     "comparator": "SkippedKernel",
+     "name": "nanoda",
+     "verdict": "rejected"
+    },
+    {
+     "comparator": "SkippedKernel",
+     "name": "Lean default",
+     "verdict": "rejected"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C15",
+   "name": "source leanchecker --fresh",
+   "status": "fail",
+   "seconds": 98.36309883301146,
+   "peak_rss_kb": 500060,
+   "counts": {},
+   "log": null,
+   "detail": "C15: fail",
+   "reason": "C15: fail",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C16",
+   "name": "source export comparison",
+   "status": "pass",
+   "seconds": 2.641800874960609,
+   "peak_rss_kb": 542548,
+   "counts": {
+    "exports": 2
+   },
+   "log": null,
+   "detail": "C16: pass",
+   "reason": "C16: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C17",
+   "name": "source lake comparator",
+   "status": "fail",
+   "seconds": 6.109041077899747,
+   "peak_rss_kb": 150072,
+   "counts": {},
+   "log": "logs/C17.log",
+   "detail": "C17: fail",
+   "reason": "C17: fail",
+   "kernels": [
+    {
+     "comparator": "SkippedKernel",
+     "name": "Lean paranoid",
+     "verdict": "rejected"
+    },
+    {
+     "comparator": "SkippedKernel",
+     "name": "con-leche",
+     "verdict": "rejected"
+    },
+    {
+     "comparator": "SkippedKernel",
+     "name": "con-ron",
+     "verdict": "rejected"
+    },
+    {
+     "comparator": "SkippedKernel",
+     "name": "nanoda",
+     "verdict": "rejected"
+    },
+    {
+     "comparator": "SkippedKernel",
+     "name": "Lean default",
+     "verdict": "rejected"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C13",
+   "name": "end-of-run integrity",
+   "status": "pass",
+   "seconds": 6.41395683796145,
+   "peak_rss_kb": null,
+   "counts": {
+    "exports": 2,
+    "modules": 2
+   },
+   "log": null,
+   "detail": "C13: pass",
+   "reason": "C13: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  }
+ ],
+ "comparators": [
+  {
+   "name": "SkippedKernel",
+   "theorem_names": [
+    "KnownBad.goldbach"
+   ],
+   "challenge_export": {
+    "sha256": "8c10c5c279a202975d527a63deacf523066ce3fe2666740c6d7a6edc80df1841",
+    "reference": null,
+    "attestation": "unattested"
+   },
+   "solution_export": {
+    "sha256": "bc76492f4f70e3eccbcdd801decf6c9e5fef257c05147900340d985d947d7eee",
+    "reference": null,
+    "attestation": "unattested"
+   }
+  }
+ ],
+ "sanity_theorems": [
+  "goldbach_unfold",
+  "goldbach_instance"
+ ],
+ "away": {
+  "requested": [],
+  "planned": []
+ },
+ "dependencies": {
+  "sha256": "214fda059d18e712da66c62d70ba563bae4b5539d121104c4011dbd3a466ceaa",
+  "lines": 41854
+ },
+ "checkers": {
+  "lean4lean": "9f6797daa99abea34f7845850c82561e54c8b7799254c5df19579b8aff2d6759",
+  "leanchecker": "ccef1bfe9bfeecea65137d94a69033c1a89f360711f50fa3178e7ba3e696fcbe",
+  "source_leanchecker": "15c54ba126cf5283ddd5751f3f3191812805877e0bd95f8cc1a1eb72d4a260b0"
+ },
+ "jobs": {},
+ "verdict": "fail",
+ "dupskips": null,
+ "manifest": {
+  "sha256": "b9491722cd575fd937d42812863bda220b860bb58879a777996939f2dd183873",
+  "lines": 32
+ }
+}

@@ -38,6 +38,8 @@ import audit_away_record as record
 import audit_family as rule
 import audit_family_html as family_html
 import audit_family_load as load
+import audit_known_bad as judging
+import audit_known_bad_html as known_bad_html
 import check_project_readmes as readmes
 import known_bad
 from audit_family_html import esc
@@ -2180,12 +2182,55 @@ def _specimen_banner(family: str) -> str:
     )
 
 
+def _digest(path: Path) -> str:
+    try:
+        return judging.sha256(path.read_bytes())
+    except OSError:
+        return ""
+
+
+def _specimen(
+    family_dir: Path, reader: Reader, listed: Doc | None
+) -> known_bad_html.Specimen:
+    """What the recorded runs say of one test specimen."""
+    family, runs_dir = family_dir.name, family_dir / "runs"
+    stamps, refused = _stamps(family_dir)
+    docs = {s: _read_results(runs_dir / s) for s in stamps}
+    runs, unread = _home_runs(family_dir, docs, reader)
+    unread += [f"skipped run directory: {name}" for name in refused]
+    view = _family_verdict(family, load.load_away(family_dir), runs, unread, reader)
+    kept = [
+        judging.Run(
+            run,
+            _digest(runs_dir / run.stamp / "results.json"),
+            reader.json(f"{judging.FOLDER}/{family}-{run.stamp}.json"),
+        )
+        for run in runs
+    ]
+    passes = view is not None and not view.found.problems
+    expected = known_bad.expected_of(listed, family)
+    result = judging.judge(kept, expected, passes, unread)
+    entries = _as_dict(_as_dict(listed).get("specimens"))
+    entry = _as_dict(entries.get(family.removeprefix(known_bad.PREFIX)))
+    newest = _as_dict(docs[result.stamps[0]]) if result.stamps else {}
+    return known_bad_html.Specimen(family, str(entry.get("cheat", "")), result, newest)
+
+
+def _specimens(dirs: Sequence[Path], reader: Reader) -> list[known_bad_html.Specimen]:
+    """Every test specimen, the honest one first."""
+    listed = reader.json(known_bad.FILE)
+    found = [d for d in dirs if known_bad.is_specimen(d.name)]
+    found.sort(key=lambda d: (d.name != known_bad.HONEST, d.name))
+    return [_specimen(d, reader, listed) for d in found]
+
+
 def _family_page(
     family_dir: Path,
     out_dir: Path,
     reader: Reader,
     site: tuple[Doc | None, str | None],
     loaded: load.Loaded,
+    specimens: Sequence[known_bad_html.Specimen] = (),
 ) -> tuple[str, Doc | None]:
     """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2210,6 +2255,9 @@ def _family_page(
         shown = None if main is None else Shown(main, _as_dict(docs[main]), found)
         part, title = _note_part(family_dir.name, site_doc, shown, reader, part)
     sections += [*_family_void_notes(family_dir.name, loaded, reader), part]
+    if not known_bad.is_specimen(family_dir.name):
+        this = None if main is None else docs[main]
+        sections.append(known_bad_html.link_section(this, specimens))
     if main is not None:
         sections.append(_run_section(runs / main, main, out_dir, reader, found))
     others = [
@@ -2250,7 +2298,8 @@ def _root_line(family: str, latest: Doc | None, title: str = "") -> str:
 
 SPECIMENS_HEAD = (
     "<h2>Test specimens</h2>\n<p>These proofs are fake on purpose, except the one "
-    "called honest. They show what the audit does with a proof that is wrong.</p>\n"
+    "called honest. They show what the audit does with a proof that is wrong: "
+    '<a href="known-bad/index.html">Can this audit fail?</a></p>\n'
 )
 
 
@@ -2258,7 +2307,8 @@ def _family_dirs(audits_dir: Path) -> tuple[list[Path], list[str]]:
     """Directories named like a family and not links, and the names refused."""
     entries = sorted(audits_dir.iterdir()) if audits_dir.is_dir() else []
     seen = [p for p in entries if p.is_dir() or p.is_symlink()]
-    good = [p for p in seen if FAMILY_NAME.fullmatch(p.name) and not p.is_symlink()]
+    named = [p for p in seen if FAMILY_NAME.fullmatch(p.name) and not p.is_symlink()]
+    good = [p for p in named if p.name != known_bad_html.FOLDER]
     return good, [p.name for p in seen if p not in good]
 
 
@@ -2275,12 +2325,16 @@ def render(
     named = {audits_dir / n for n in unrun if FAMILY_NAME.fullmatch(n)}
     rows: dict[bool, list[str]] = {False: [], True: []}  # by whether it is a specimen
     loaded: dict[str, load.Loaded] = {}
-    for family_dir in sorted({*good, *(named - {audits_dir / n for n in refused})}):
+    dirs = sorted({*good, *(named - {audits_dir / n for n in refused})})
+    specimens = _specimens(dirs, reader)
+    for family_dir in dirs:
         site_doc, problem = _site(family_dir.name, reader)
         out_dir = out / family_dir.name
         away = loaded[family_dir.name] = load.load_away(family_dir)
         page_site = (site_doc, problem)
-        _, latest = _family_page(family_dir, out_dir, reader, page_site, away)
+        _, latest = _family_page(
+            family_dir, out_dir, reader, page_site, away, specimens
+        )
         title = str(site_doc["title"]) if site_doc else ""
         specimen = known_bad.is_specimen(family_dir.name)
         rows[specimen].append(_root_line(family_dir.name, latest, title))
@@ -2288,6 +2342,10 @@ def render(
     notes += _root_void_notes(loaded, reader)
     body = "<h2>Projects</h2>\n<ul>\n" + "".join(rows[False]) + "</ul>\n"
     if rows[True]:
+        folder = out / known_bad_html.FOLDER
+        folder.mkdir(exist_ok=True)
+        page = _page(known_bad_html.TITLE, known_bad_html.page_body(specimens, _table))
+        (folder / "index.html").write_text(page, "utf-8")
         body += SPECIMENS_HEAD + "<ul>\n" + "".join(rows[True]) + "</ul>\n"
     body += "".join(notes)
     (out / "index.html").write_text(_page("External proof audits", body), "utf-8")

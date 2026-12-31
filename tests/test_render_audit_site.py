@@ -1178,7 +1178,9 @@ class ReadabilityTests(unittest.TestCase):
 
     def test_constant_backticks_render_as_code(self) -> None:
         page = render_with_manifests(results())
-        self.assertIn("<code>WARNING: Sandbox disabled</code>", page)
+        self.assertIn(
+            "<code>WARNING: Sandbox disabled, this run is not trustworthy.</code>", page
+        )
         self.assertIn("<code>leanchecker --fresh</code>", page)
 
     def test_recorded_detail_backticks_stay_literal(self) -> None:
@@ -2503,7 +2505,7 @@ class NoteSubjectTests(unittest.TestCase):
 
 
 class NoteOrderTests(unittest.TestCase):
-    """R4, R6: subject, auditor, verdict block, background, then the theorem section."""
+    """The finding, subject, auditor, sources, background, then the theorem section."""
 
     def site_with_auditor(self) -> dict[str, Any]:
         doc = good_site()
@@ -2514,9 +2516,12 @@ class NoteOrderTests(unittest.TestCase):
         page = note_page(site_doc=self.site_with_auditor())
         marks = [
             "<h1>A title</h1>",
+            "checks passed",
+            "The proof uses no axiom beyond",
+            "This covers the Lean proof only.",
             "An independent audit of An author",
             "<p>Audited by Someone</p>",
-            "checks passed",
+            "statement text of 3 declarations",
             "<p>Some background.</p>",
             "Beal text.",
             "<h2>The verification</h2>",
@@ -2530,7 +2535,7 @@ class NoteOrderTests(unittest.TestCase):
         background = page.index("<p>Some background.</p>")
         self.assertLess(page.index("The proof uses no axiom beyond"), background)
         self.assertLess(page.index("statement text of 3 declarations"), background)
-        self.assertLess(page.index("Audited by Someone"), page.index("checks passed"))
+        self.assertLess(page.index("checks passed"), page.index("Audited by Someone"))
 
     def test_auditor_is_escaped_and_absent_when_not_given(self) -> None:
         doc = self.site_with_auditor()
@@ -2541,8 +2546,35 @@ class NoteOrderTests(unittest.TestCase):
         plain = note_page()
         self.assertNotIn("Audited by", plain)
         self.assertLess(
-            plain.index("An independent audit"), plain.index("checks passed")
+            plain.index("checks passed"), plain.index("An independent audit")
         )
+
+    def test_the_scope_sentence_is_not_said_of_this_repositorys_own_proofs(
+        self,
+    ) -> None:
+        doc = note_doc()
+        doc["repo"] = AUDIT_REPO
+        page = note_page(doc)
+        self.assertIn("checks passed", page)
+        self.assertNotIn("This covers the Lean proof only.", page)
+
+    def test_history_follows_the_finding_and_only_when_given(self) -> None:
+        site_doc = good_site()
+        site_doc["history"] = f"It failed on `x`. {XSS}"
+        page = note_page(site_doc=site_doc)
+        said = "<p><strong>Earlier failed runs.</strong> It failed on <code>x</code>."
+        self.assertLess(page.index("checks passed"), page.index(said))
+        self.assertLess(page.index(said), page.index("An independent audit"))
+        self.assertNotIn(XSS, page)
+        self.assertNotIn("Earlier failed runs", note_page())
+
+    def test_history_must_be_a_non_empty_string(self) -> None:
+        for bad in ("", 3, ["x"], None):
+            with self.subTest(bad=bad):
+                problem = site._site_problem(
+                    {**good_site(), "history": bad}, SITE_AUDIT
+                )
+                self.assertEqual(problem, "history must be a non-empty string")
 
     def test_no_background_keeps_the_verdict_before_the_theorems(self) -> None:
         doc = self.site_with_auditor()
@@ -2950,8 +2982,103 @@ class NoteVerdictTests(unittest.TestCase):
 
 ALL_IDS = (
     "S0", "C1", "C2", "C3", "C4", "C5", "C7", "C9", "C10", "C11", "C12", "C13",
-    "C14", "C15", "C16", "C17",
+    "C14", "C15", "C16", "C17", "C18", "C19",
 )  # fmt: skip
+
+
+REFERENCE_SOURCE = {"title": "A. Person", "url": "https://example.org/x"}
+
+
+class NoteReferenceExportTests(unittest.TestCase):
+    """The sentence that this run's exports equal someone else's."""
+
+    SAID = (
+        "<p>All 2 export files are byte-identical to those of "
+        '<a href="https://example.org/x">A. Person</a>, who built and exported the same '
+        "commit separately. This does not show that the export tool both used is "
+        "correct.</p>"
+    )
+
+    def page(
+        self, challenge: Any = ("a", "a"), solution: Any = ("b", "b"), **statuses: str
+    ) -> str:
+        doc = full_doc(**statuses)
+        cmp = doc["comparators"][0]
+        doc["comparators"] = [cmp]
+        cmp["challenge_export"] = {"sha256": challenge[0], "reference": challenge[1]}
+        cmp["solution_export"] = {"sha256": solution[0], "reference": solution[1]}
+        return note_page(
+            doc, site_doc={**good_site(), "reference_exports": REFERENCE_SOURCE}
+        )
+
+    def test_said_near_the_top_when_every_export_matches(self) -> None:
+        page = self.page()
+        self.assertLess(page.index(self.SAID), page.index("An independent audit"))
+
+    def test_not_said_unless_every_export_matches_and_was_made(self) -> None:
+        cases: dict[str, dict[str, Any]] = {
+            "challenge differs": {"challenge": ("a", "z")},
+            "solution differs": {"solution": ("b", "z")},
+            "no reference": {"solution": ("b", None)},
+            "not exported": {"solution": (None, None)},
+            "C3 failed": {"C3": "fail"},
+            "C11 failed": {"C11": "error"},
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                page = self.page(**change)
+                self.assertIn("checks passed", page)
+                self.assertNotIn("byte-identical to those of", page)
+
+    def test_every_comparator_counts(self) -> None:
+        good = {"sha256": "a", "reference": "a"}
+        doc = full_doc()
+        doc["comparators"] = [
+            {**c, "challenge_export": good, "solution_export": good}
+            for c in doc["comparators"]
+        ]
+        named = {**good_site(), "reference_exports": REFERENCE_SOURCE}
+        self.assertIn("All 4 export files are", note_page(doc, site_doc=named))
+        doc["comparators"][1]["solution_export"] = {**good, "reference": "z"}
+        self.assertNotIn("byte-identical to those", note_page(doc, site_doc=named))
+
+    def test_not_said_without_comparators_or_a_source(self) -> None:
+        doc = {**full_doc(), "comparators": []}
+        named = {**good_site(), "reference_exports": REFERENCE_SOURCE}
+        self.assertNotIn("byte-identical to those", note_page(doc, site_doc=named))
+        self.assertNotIn("byte-identical to those", note_page(full_doc()))
+
+    def test_the_source_needs_a_title_and_an_https_url(self) -> None:
+        for bad in ("x", {"title": "x"}, {"title": "", "url": "https://e.org"},
+                    {"title": "x", "url": "http://e.org"}):  # fmt: skip
+            with self.subTest(bad=bad):
+                doc = {**good_site(), "reference_exports": bad}
+                problem = site._site_problem(doc, SITE_AUDIT)
+                self.assertRegex(str(problem), r"^reference_exports")
+
+
+class NoteSkipsLinkTests(unittest.TestCase):
+    """Where the declarations lean4lean skipped are listed by name."""
+
+    LINK = f"{AUDIT_REPO}/blob/{REC_SHA}/audits/{FAMILY}/audit.json"
+
+    def page(self, skips: list[str], **statuses: str) -> str:
+        audit = {**NOTE_AUDIT, "expected_dupskips": skips}
+        return note_page(full_doc(**statuses), recorded_audit=audit)
+
+    def test_linked_at_the_recording_commit(self) -> None:
+        page = self.page(["a", "b"])
+        self.assertIn("The 2 skipped declarations are listed by name", page)
+        self.assertIn(f'href="{self.LINK}"', page)
+
+    def test_absent_when_the_recording_commit_is_not_a_full_sha(self) -> None:
+        audit = {"expected_dupskips": ["a"]}
+        self.assertEqual(site._skips_link(full_doc(), audit, FAMILY, "HEAD"), "")
+
+    def test_absent_without_skips_or_a_passing_c10(self) -> None:
+        for page in (self.page([]), self.page(["a"], C10="fail")):
+            self.assertIn("Trust base and limits", page)
+            self.assertNotIn("skipped declarations are listed", page)
 
 
 def full_doc(**statuses: str) -> dict[str, Any]:
@@ -2979,7 +3106,7 @@ class NoteVerificationTests(unittest.TestCase):
         page = note_page(full_doc())
         self.assertIn("<h2>The verification</h2>", page)
         for ids in (
-            "C1, C14, C3, C4", "C2, C5, C11, C12", "C9, C10", "C1, C11, C7",
+            "C1, C14, C3, C4", "C2, C18, C5, C11, C19, C12", "C9, C10", "C1, C11, C7",
             "C15, C16, C17", "S0, C13",
         ):  # fmt: skip
             self.assertIn(f"<p>{ids}: all passed</p>", page)
@@ -3038,12 +3165,12 @@ class NoteVerificationTests(unittest.TestCase):
                 self.assertIn(f"<p>C3 {status}</p>", page)
                 self.assertRegex(page, r"<p>Not established: <strong>The statement")
                 self.assertEqual(page.count("Not established:"), 1)
-                self.assertIn("<p>C2, C5, C11, C12: all passed</p>", page)
+                self.assertIn("<p>C2, C18, C5, C11, C19, C12: all passed</p>", page)
 
     def test_an_absent_check_reads_not_run(self) -> None:
         page = note_page(full_doc(C9="", C10="fail"))
         self.assertIn("<p>C9 not run, C10 fail</p>", page)
-        self.assertIn("<p>C2, C5, C11, C12: all passed</p>", page)
+        self.assertIn("<p>C2, C18, C5, C11, C19, C12: all passed</p>", page)
 
     def test_source_clause_follows_the_recording_commits_sources(self) -> None:
         sourced = page_text(note_page(full_doc()))
@@ -3145,11 +3272,11 @@ class GateIsolationTests(unittest.TestCase):
         page = note_page(doc)
         return page[page.index("<h2>Reproduction</h2>") :].split("</ul>")[0]
 
-    def test_run_time_refuses_different_dates_with_a_later_end_time(self) -> None:
+    def test_run_time_counts_whole_days(self) -> None:
         section = self.reproduction(
-            started="2026-12-19T06:00:00Z", finished="2026-12-20T07:00:00Z"
+            started="2026-12-30T06:00:00Z", finished="2027-01-01T07:00:00Z"
         )
-        self.assertIn("Run time: not recorded", section)
+        self.assertIn("Run time: 49 h 0 min", section)
 
     def test_c14_source_with_another_repo_or_commit_is_not_linked(self) -> None:
         for key, value in (
@@ -3555,9 +3682,10 @@ class NoteReproductionTests(unittest.TestCase):
         self.assertIn("Peak memory: 84.2 GiB", section)
         self.assertIn(f"<code>make audit FAMILY={FAMILY}</code>", section)
 
-    def test_run_time_needs_one_utc_date_and_well_formed_stamps(self) -> None:
+    def test_run_time_needs_well_formed_stamps_in_order(self) -> None:
         cases = {
-            "cross-date": ("2026-12-19T23:00:00Z", "2026-12-20T01:00:00Z"),
+            "no such day": ("2026-02-30T06:00:00Z", "2026-12-19T14:32:26Z"),
+            "earlier day": ("2026-12-19T06:00:00Z", "2026-12-18T07:00:00Z"),
             "malformed": ("2026-12-19 06:57:53", "2026-12-19T14:32:26Z"),
             "bad hour": ("2026-12-19T24:00:00Z", "2026-12-19T25:00:00Z"),
             "reversed": ("2026-12-19T14:00:00Z", "2026-12-19T13:00:00Z"),
@@ -3570,6 +3698,12 @@ class NoteReproductionTests(unittest.TestCase):
         self.assertIn("Run time: 0 h 0 min", ok)
         up = self.repro(started="2026-12-19T06:00:00Z", finished="2026-12-19T06:00:30Z")
         self.assertIn("Run time: 0 h 1 min", up)
+
+    def test_run_time_does_not_get_lost_at_midnight(self) -> None:
+        section = self.repro(
+            started="2026-12-27T21:51:50Z", finished="2026-12-28T05:55:12Z"
+        )
+        self.assertIn("Run time: 8 h 3 min", section)
 
     def peak_section(self, *peaks: Any) -> str:
         doc = full_doc()
@@ -5093,12 +5227,93 @@ class FamilyVerdictTests(unittest.TestCase):
         self.assertNotIn(FAMILY_PASS, index)
         self.assertNotIn("processor", index)
 
-    def test_the_section_comes_before_the_note(self) -> None:
+    def test_a_pass_leads_with_the_finding_and_the_table_follows(self) -> None:
         page, _ = render_family(two_runs())
-        self.assertLess(
-            page.index("Result across processor models"),
-            page.index("<h2>The verification</h2>"),
+        marks = [
+            "checks passed on two processor models",
+            "<h2>The verification</h2>",
+            "<h2>Result across processor models</h2>",
+            "<h2>Trust base and limits</h2>",
+        ]
+        spots = [page.index(m) for m in marks]
+        self.assertEqual(sorted(spots), spots)
+        self.assertEqual(page.count(marks[2]), 1)
+
+    def test_a_result_that_is_not_a_pass_comes_first(self) -> None:
+        page, _ = render_family(two_runs(C5="fail"))
+        section = "<h2>Result across processor models</h2>"
+        self.assertEqual(page.count(section), 1)
+        self.assertLess(page.index(section), page.index("An independent audit"))
+
+    def test_the_result_is_shown_when_the_note_is_withheld(self) -> None:
+        reader = family_reader(two_runs())
+        reader.records = {}
+        page, _ = render_family(two_runs(), reader=reader)
+        self.assertIn(site.NOTE_GATE, page)
+        self.assertEqual(page.count("<h2>Result across processor models</h2>"), 1)
+
+    def test_a_run_finished_elsewhere_says_what_ran_there(self) -> None:
+        runs = {
+            stamp: {**doc, "verdict": "away"}
+            for stamp, doc in two_runs(C9="away", C10="away").items()
+        }
+        lists = {"not_passed": ["M"], **{k: {"observed": []} for k in site.rule.LISTS}}
+        for doc in runs.values():
+            doc["jobs"]["M"] = JOB_HASH
+            for item in doc["checks"]:
+                if item["id"] == "C10":
+                    item["c10"] = lists
+        away = [
+            started(f"2026122{n}T000000Z", away_result(job=job, model=model))
+            for n, (job, model) in enumerate(
+                (j, m) for j in ("C9", "M") for m in (ZEN2, ZEN4)
+            )
+        ]
+        page, _ = render_family(runs, away)
+        self.assertIn(FAMILY_PASS, page)
+        label = "passed here, with C9, part of C10 run separately"
+        self.assertIn(f"<h3>{NEWER}: {label}</h3>", page)
+        self.assertIn(f"<h3>{OLDER}: {label}</h3>", page)
+        self.assertNotIn("not finished", page)
+        jobs = [row[0] for row in cells(page[page.index("Work done separately") :])]
+        self.assertIn("C10, module M", jobs)
+
+    def away_label(self, *away: Any, modules: Any = ("M",)) -> str:
+        """The label of a third run that left C9 and part of C10 out, beside two that
+        did everything."""
+        left = {"C9": "away", "C10": "away"}
+        third = family_doc("cpu C", left, verdict="away")
+        third["jobs"]["M"] = JOB_HASH
+        for item in third["checks"]:
+            if item["id"] == "C10":
+                item["c10"]["not_passed"] = list(modules)
+        page, _ = render_family({**two_runs(), "20261221T000000Z": third}, away)
+        self.assertIn(FAMILY_PASS, page)
+        found = re.search(r"<h3>20261221T000000Z: ([^<]*)</h3>", page)
+        assert found is not None
+        return found[1]
+
+    def test_run_separately_needs_a_recorded_result_that_counts(self) -> None:
+        nine, module = away_result(), away_result(job="M")
+        none = "passed here, with C9, part of C10 not run"
+        self.assertEqual(self.away_label(), none)
+        self.assertEqual(self.away_label(away_result(matched=False)), none)
+        self.assertEqual(self.away_label(nine, module, modules=()), (
+            "passed here, with C9 run separately and part of C10 not run"
+        ))  # fmt: skip
+        self.assertEqual(self.away_label(nine, module, modules=("M", "N")), (
+            "passed here, with C9 run separately and part of C10 not run"
+        ))  # fmt: skip
+        self.assertEqual(
+            self.away_label(nine, module),
+            "passed here, with C9, part of C10 run separately",
         )
+
+    def test_a_run_outside_the_verdict_keeps_its_own_label(self) -> None:
+        other = family_doc(ZEN2, {"C9": "away"}, verdict="away", sha="b" * 40)
+        page, _ = render_family({**two_runs(), "20261218T000000Z": other})
+        self.assertIn(FAMILY_PASS, page)
+        self.assertIn("<h3>20261218T000000Z: not finished", page)
 
     def test_three_models_say_at_least_two(self) -> None:
         runs = {**two_runs(), "20261218T000000Z": family_doc("cpu C")}
@@ -5128,7 +5343,7 @@ class FamilyVerdictTests(unittest.TestCase):
         runs = two_runs(C9="away")
         runs = {stamp: {**doc, "verdict": "away"} for stamp, doc in runs.items()}
         away = [
-            away_result(model=ZEN2),
+            away_result(model=ZEN2)._replace(peak_bytes=287286755328),
             started("20261222T000000Z", away_result(model=ZEN4, host_note="own")),
         ]
         page, _ = render_family(runs, away)
@@ -5143,11 +5358,11 @@ class FamilyVerdictTests(unittest.TestCase):
             [
                 [
                     "C9", "pass", "it ran", "yes", "aws r8a.8xlarge",
-                    f"{ZEN2} (AMD Zen 2)", "256.0 GiB", "us-east-2",
+                    f"{ZEN2} (AMD Zen 2)", "256.0 GiB", "267.6 GiB", "us-east-2",
                 ],
                 [
                     "C9", "pass", "it ran", "yes", "the auditor's own machine",
-                    f"{ZEN4} (AMD Zen 4)", "256.0 GiB", "not applicable",
+                    f"{ZEN4} (AMD Zen 4)", "256.0 GiB", "not recorded", "not applicable",
                 ],
             ],
         )  # fmt: skip
@@ -5180,7 +5395,8 @@ class FamilyVerdictTests(unittest.TestCase):
         self.assertEqual(rows[1][3], "no")
         self.assertEqual(rows[2][3], "no: pass with no processor model")
         self.assertEqual(
-            rows[2][4:], ["not recorded", "not recorded", "not measured", "r"]
+            rows[2][4:],
+            ["not recorded", "not recorded", "not measured", "not recorded", "r"],
         )
 
     def test_a_rejudged_result_shows_both_statuses_and_the_reason(self) -> None:
@@ -6145,9 +6361,9 @@ class C18SentenceTests(unittest.TestCase):
         self.assertEqual(digest, NO_C18_PAGE_SHA256)
 
 
-# Changed once for one sentence, the "Independent replays" step, which said lean4lean
-# replayed every module from scratch. It does not: it takes imports as given.
-NO_C18_PAGE_SHA256 = "809c4ff602dcab2a6d60a309a32543ef76d7c7c314b03dd21a51536fc080610c"
+# Changed when the page began with the finding and named C18 and C19 in its steps. Every
+# change of the fixed text changes this hash.
+NO_C18_PAGE_SHA256 = "38b1cbd7f199581b9fb273219981666bdf57782dbf2cca58d2b847915f137a74"
 
 
 C19_CLAIMS = (

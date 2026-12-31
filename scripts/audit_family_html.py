@@ -134,17 +134,29 @@ def _adds_a_pass(standing: record.Standing, voids: Voids) -> str:
     return f"no: {standing.why}" if explained else "no"
 
 
-def _moved_row(moved: rule.Moved, voids: Voids, style: Style) -> list[str]:
-    standing = moved.standing
+def _job(job: str) -> str:
+    """A job is a check, or one module of C10."""
+    return job if job in rule.PLANNED else f"C10, module {job}"
+
+
+def _peak(view: View, name: str, style: Style) -> str:
+    peaks = (r.peak_bytes for r in view.results if r.name == name)
+    peak = next(peaks, None)
+    return NOT_RECORDED if peak is None else style.gib(peak / 1024)
+
+
+def _moved_row(moved: rule.Moved, view: View, style: Style) -> list[str]:
+    standing, voids = moved.standing, view.voids
     machine, region = _machine(standing.result.get("host_note"))
     cells = [
-        moved.job,
+        _job(moved.job),
         standing.judgment.get("status"),
         standing.judgment.get("reason"),
         _adds_a_pass(standing, voids),
         machine,
         _processor(standing.result.get("cpu_model"), style),
         style.gib(standing.result.get("mem_total_kb")),
+        _peak(view, standing.name, style),
         region,
     ]
     return [esc(cell) for cell in cells]
@@ -155,11 +167,11 @@ def _moved(view: View, style: Style) -> str:
     if not found.moved:
         return ""
     head = ["job", "result", "reason", "adds a pass", "machine", "processor"]
-    rows = [_moved_row(moved, view.voids, style) for moved in found.moved]
+    rows = [_moved_row(moved, view, style) for moved in found.moved]
     return (
         "<h3>Work done separately</h3>\n"
         + _para(MOVED_INTRO)
-        + style.table([*head, "memory", "region"], rows)
+        + style.table([*head, "machine memory", "peak memory", "region"], rows)
         + _para(HASH_LIMIT)
     )
 

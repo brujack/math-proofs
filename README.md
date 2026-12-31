@@ -42,15 +42,17 @@ An audit takes a published Lean proof, pinned to one commit, and re-checks it fr
 - checks its axioms;
 - confirms the statement it proves is the one it claims to prove.
 
+Claude Code, an AI coding agent, wrote the audit tool under the operator's direction. Automated tests and separate AI reviewers check each change to it, and the operator approves each change before it is merged. No review of the tool by anyone outside this project is recorded.
+
 Every audit must pass on two machines before it is reported as passing ([ADR-0008](docs/adr/0008-proof-claims-are-measured-not-asserted.md)).
 
 The audited code chooses no text in the published record ([ADR-0007](docs/adr/0007-external-proof-audit.md)). Each run is recorded under [`docs/audits/`](docs/audits/) and published to [the audit site](https://brujack.github.io/math-proofs/).
 
 | Audit | Proof | Verdict |
 |---|---|---|
-| [beal-385](https://brujack.github.io/math-proofs/beal-385/) | [openai/math](https://github.com/openai/math) at `d8a83e95`: Beal's conjecture and Fermat's Last Theorem | pass, 19 of 19 checks on two machines (2026-12-28) |
-| [euclid](https://brujack.github.io/math-proofs/euclid/) | [euclid](euclid/) at `e3abfc67`: Euclid's theorem, there are infinitely many primes | pass, 19 of 19 checks on two machines (2026-12-28) |
-| [fib](https://brujack.github.io/math-proofs/fib/) | [fib](fib/) at `3ff15a84`: the Fibonacci partial sums, coprime neighbours and the gcd identity | pass, 19 of 19 checks on two machines (2026-12-28) |
+| [beal-385](https://brujack.github.io/math-proofs/beal-385/) | [openai/math](https://github.com/openai/math) at `d8a83e95`: Beal's conjecture and Fermat's Last Theorem | pass, 18 of 18 checks on two machines (2026-12-28) |
+| [euclid](https://brujack.github.io/math-proofs/euclid/) | [euclid](euclid/) at `e3abfc67`: Euclid's theorem, there are infinitely many primes | pass, 18 of 18 checks on two machines (2026-12-28) |
+| [fib](https://brujack.github.io/math-proofs/fib/) | [fib](fib/) at `3ff15a84`: the Fibonacci partial sums, coprime neighbours and the gcd identity | pass, 18 of 18 checks on two machines (2026-12-28) |
 | [openai-bsd](https://brujack.github.io/math-proofs/openai-bsd/) | [openai/math](https://github.com/openai/math) at `25d68c07`: weak Birch and Swinnerton-Dyer over ℚ and the elliptic Riemann hypothesis | pass, 18 of 18 checks, each on two processor models (2026-12-30) |
 
 Each audit's page on the site is its verification note: what was proved and by whom, the statement in plain words, what each check established and what it did not, the trust base, references, and how to reproduce the run.

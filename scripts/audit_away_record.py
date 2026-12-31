@@ -940,6 +940,7 @@ class Recorded(NamedTuple):
     name: str
     result: Mapping[str, Any]
     judgments: Sequence[Mapping[str, Any]]
+    peak_bytes: int | None = None  # the job's `memory.peak`, when it is stored
 
 
 class Standing(NamedTuple):

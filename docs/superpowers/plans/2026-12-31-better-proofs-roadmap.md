@@ -36,8 +36,8 @@ From `factorial` on, before the operator sees a spec:
 ### 2. Measure today's prover
 
 - **Benchmark:** the 20 theorems of `e`, all known to be true and provable with the ban in force. They stay as a fixed set; a prover never sees the draft proofs.
-- **`qwen4`:** the campaign that is running. Proposed rule: if it closes none of the seven headlines without help, `qwen4` gets no further proof work. The operator decides.
-- **`opus` as it is:** first what `qwen4` leaves open in `e`, then all of `factorial`.
+- **`qwen4`:** done, and out. It closed 4 of the 20 theorems of `e`, all small checks, and none of the seven headlines, in 29 runs with 213 attempts over about a day. Operator, 2026-12-31: `qwen4` gets no further proof work, because it does not get it done at the size that this hardware can hold.
+- **`opus` as it is:** it closed the 16 theorems that `qwen4` had left open in `e`, headlines included, each in its first run: 23 attempts, 28 minutes, 4.03 USD. Next, all of `factorial`, with `opus` from the first theorem on.
 - **Recorded for each theorem:** closed or open, runs, attempts, minutes, tokens, helper statements, and the reason when open.
 
 **Decision after `factorial`:** if today's `opus` engine closes everything with few helpers, step 3 waits until a harder project needs it. If it stalls, the reasons are the input for step 3's spec.
@@ -69,7 +69,7 @@ The Lean kernel, the three axioms, the citation ban, the comparison with the cha
 
 ## Order
 
-1. `e`: finish the `qwen4` campaign, then its stepping stones or `opus`, then PR1 and the audit.
+1. `e`: all 20 theorems are proved (2026-12-31). PR1 and the audit are next.
 2. `factorial`: step 1 from the first day, and step 2's measurement of `opus`.
 3. Decide on step 3 with those numbers.
 4. `perfect-numbers`, `descartes`, `primepi`, `pi` and the rest, with step 4 when the first shared lemma turns up.

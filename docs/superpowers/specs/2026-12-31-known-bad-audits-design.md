@@ -1,7 +1,8 @@
 # Known-bad proofs through the whole audit
 
 - **Date:** 2026-12-31
-- **Status:** Draft, in review
+- **Status:** Approved
+- **Approved:** 2026-12-31
 - **Asked by:** the operator (2026-12-31), after an outside reader of the Beal page asked "can the harness fail?"
 
 ## Problem
@@ -139,25 +140,25 @@ Reviewed at commit: `400fefc` (four reviewers, 2026-12-31). The design above is 
 
 Finding: The specimens ran on Lean v4.36.0, while the audits a reader doubts ran on v4.34.1 with another lean4lean patch. The judge compared which checks failed and not why. The page did not say that a wrong challenge goes unnoticed.
 Assumption: The specimens are refused by the same checks on v4.34.1. It held (Measurements).
-Disposition:
+Disposition: Addressed (operator, 2026-12-31).
 
 ### Ergonomics
 
 Finding: PR1 could not pass stage 1 without README rows. Fakes could be published without a banner between the PRs. The page would go stale without saying so. `audit-prune` would hoard failed runs (104 GB on `claude` that day). "Not as expected" also covered a missing second run.
 Assumption: The same checks refuse on `workstation`. Settled by V1.
-Disposition:
+Disposition: Addressed (operator, 2026-12-31).
 
 ### Risk
 
 Finding: The rule for `error` checks could not be computed from a recorded run, because the record drops the reason. PR1 could not pass stage 1, and a second table needs the existing header.
 Assumption: As for Ergonomics.
-Disposition:
+Disposition: Addressed (operator, 2026-12-31).
 
 ### Adversarial Spec Review (comparison/judge designs only)
 
 Finding: The judge ignored reasons. The expected lists were observed first and not derived. No specimen changed a definition. The page has to say which checks no specimen makes refuse, and that C11 hides the comparator. The honest control lacked the features the fakes use.
 Not taken: a specimen whose build-time code attacks the audit's own files. Nobody could say beforehand which check should refuse it. It is a Backlog row.
-Disposition:
+Disposition: Addressed (operator, 2026-12-31).
 
 ## External Review
 
@@ -169,14 +170,14 @@ Report: [round1.md](2026-12-31-known-bad-audits-design.external-review/round1.md
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | R10 compares every shared input and the Lean version; Design section 7, N1 and V4 have Beal, Euclid and Fibonacci audited again at home | unjudged | |
-| F1.2 | Fixed | R5 keeps every failed run of `honest` and of a fake with other checks; Design section 7 has every finished run recorded or named | unjudged | |
-| F1.3 | Fixed | R6 stores the sha256 of each text and reads the texts from `origin/master`; R7 needs the current text | unjudged | |
-| F1.4 | Fixed | Design section 3 lists the texts; R6 refuses one that `honest` also contains | unjudged | |
-| F1.5 | Fixed | Design section 4 names the logs of C12 and C17 | unjudged | |
-| F1.6 | Fixed | Design section 4 says how a machine fault is cleared | unjudged | |
-| F1.7 | Fixed | R2 adds the file to the pre-push plan and to `CLAUDE.md` | unjudged | |
-| F1.8 | Fixed | R6 compares end time, machine and verdict | unjudged | |
-| F1.9 | Fixed | Measurements, R9 and V3 corrected | unjudged | |
+| F1.1 | Fixed | R10 compares every shared input and the Lean version; Design section 7, N1 and V4 have Beal, Euclid and Fibonacci audited again at home | unjudged | addressed (2026-12-31) |
+| F1.2 | Fixed | R5 keeps every failed run of `honest` and of a fake with other checks; Design section 7 has every finished run recorded or named | unjudged | addressed (2026-12-31) |
+| F1.3 | Fixed | R6 stores the sha256 of each text and reads the texts from `origin/master`; R7 needs the current text | unjudged | addressed (2026-12-31) |
+| F1.4 | Fixed | Design section 3 lists the texts; R6 refuses one that `honest` also contains | unjudged | addressed (2026-12-31) |
+| F1.5 | Fixed | Design section 4 names the logs of C12 and C17 | unjudged | addressed (2026-12-31) |
+| F1.6 | Fixed | Design section 4 says how a machine fault is cleared | unjudged | addressed (2026-12-31) |
+| F1.7 | Fixed | R2 adds the file to the pre-push plan and to `CLAUDE.md` | unjudged | addressed (2026-12-31) |
+| F1.8 | Fixed | R6 compares end time, machine and verdict | unjudged | addressed (2026-12-31) |
+| F1.9 | Fixed | Measurements, R9 and V3 corrected | unjudged | addressed (2026-12-31) |
 
 Stopped: reviewer recommended stopping in round 1

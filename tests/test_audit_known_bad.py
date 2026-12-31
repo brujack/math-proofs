@@ -505,6 +505,10 @@ class PageTests(unittest.TestCase):
                     row.endswith(f"| {page.verdict(specimen(family))} |"), row
                 )
 
+    def test_a_check_is_named_from_a_run_in_which_it_ran(self) -> None:
+        body = page.page_body([specimen(SORRY), specimen(KERNEL)], table, prose)
+        self.assertIn("C12 | lake comparator", body)
+
     def test_texts_are_escaped(self) -> None:
         odd = specimen(SORRY)._replace(cheat="<b>&")
         self.assertIn("[&lt;b&gt;&amp;]", self.body(odd))

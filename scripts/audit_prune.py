@@ -5,7 +5,8 @@ started or ended later may still wait for its record, unless it ran some checks 
 (`CHECKS=`): such a run is never recorded. Without a recorded run the newest three stay.
 An older run is also kept while its verdict is `away`, `fail` or `running` (still going,
 or stopped before its end) and it is not recorded, and while its `results.json` cannot be
-read. Every kept run but the mark and those three is named. Run directories are
+read. An older unrecorded run of a specimen (`known_bad`) is kept unless it did exactly
+what the specimen must do. Every kept run but the mark and those three is named. Run directories are
 `<AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>`; the stamps sort by time. Nothing
 is reached through a link below `audit/runs`, and only a stamp directory is deleted.
 """
@@ -17,8 +18,11 @@ import os
 import re
 import shutil
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+import known_bad
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z", re.ASCII)
@@ -63,6 +67,36 @@ def _end(run: Path) -> str:
     return end if isinstance(end, str) else ""
 
 
+def _expected(family: str) -> Mapping[str, str] | None:
+    """The checks that must refuse the specimen `family`, None when nobody can say."""
+    try:
+        text = (REPO_ROOT / known_bad.FILE).read_text(encoding="utf-8")
+        return known_bad.expected_of(json.loads(text), family)
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _surprise(run: Path) -> bool:
+    """Whether a specimen's run did anything but what it must. Such a run may be the only
+    trace of a check that missed a cheat, or refused an honest proof. A run of some checks
+    only (`CHECKS=`) need not hold every check that must refuse."""
+    if not known_bad.is_specimen(run.parent.name):
+        return False
+    expected, doc = _expected(run.parent.name), _results(run)
+    checks = doc.get("checks")
+    if expected is None or not isinstance(checks, list):
+        return True
+    seen = [(str(c.get("id")), c.get("status")) for c in checks if isinstance(c, dict)]
+    failed = {cid for cid, status in seen if status == "fail"}
+    missed = any(cid in expected and status == "pass" for cid, status in seen)
+    if missed or not failed <= expected.keys():
+        return True
+    if doc.get("verdict") == NEVER_RECORDED:
+        return False
+    wanted = "fail" if expected else "pass"
+    return doc.get("verdict") != wanted or failed != expected.keys()
+
+
 def _keep_reason(run: Path, mark: Path | None) -> str:
     """Why `run` stays, else "". `mark` is the newest recorded run, if there is one."""
     verdict = _results(run).get("verdict")
@@ -70,7 +104,10 @@ def _keep_reason(run: Path, mark: Path | None) -> str:
         return "results.json cannot be read"
     if _recorded(run):
         return ""
-    if verdict in WAITING:
+    if known_bad.is_specimen(run.parent.name):
+        if _surprise(run):
+            return f"verdict {verdict}, not what this specimen must do"
+    elif verdict in WAITING:
         return f"verdict {verdict}, not recorded"
     if mark is None or verdict == NEVER_RECORDED:
         return ""

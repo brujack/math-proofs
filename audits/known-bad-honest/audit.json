@@ -1,0 +1,38 @@
+{
+ "family": "known-bad-honest",
+ "repo": "https://github.com/brujack/math-proofs-known-bad.git",
+ "sha": "4bd261eef35de9dab342266abc742a79890a2336",
+ "subdir": "honest",
+ "module_prefix": "Honest",
+ "toolchain": "leanprover/lean4:v4.34.1",
+ "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+ "mathlib_packages": 9,
+ "lean_options": {
+  "autoImplicit": false
+ },
+ "closure_roots": [
+  "Honest"
+ ],
+ "expected_modules": 3,
+ "comparators": [
+  {
+   "name": "Honest",
+   "config": "comparator.json",
+   "config_sha256": "2e4aeea63f7579f55475bcc7031f42a77b9bf47ffcc327773de84b03ed4758b3",
+   "challenge": "challenge/HonestChallenge.lean",
+   "challenge_sha256": "7afe041265cdfdefe62d0658a7c37abef6e027457caed910c4dd07dbf5bcbe96",
+   "challenge_module": "HonestChallenge",
+   "solution_module": "Honest",
+   "theorem_names": [
+    "KnownBad.goldbach_to_100"
+   ],
+   "targets": "audits/known-bad-honest/Honest.targets.txt"
+  }
+ ],
+ "sanity": "audits/known-bad-honest/Sanity.lean",
+ "sanity_theorems": [
+  "goldbach_unfold",
+  "goldbach_instance"
+ ],
+ "manifest": "lake-manifest.json"
+}

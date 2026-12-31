@@ -1336,6 +1336,51 @@ class ForbiddenJsonTests(StructureCase):
                 self.assertEqual(self.findings(), [])
 
 
+class KnownBadFileTests(StructureCase):
+    """`audits/known-bad.json` against the `known-bad-*` families."""
+
+    FILE = "audits/known-bad.json"
+    GOOD = (
+        '{"version": 1, "specimens": {"fake": {"cheat": "x", "expected": {"C7": "y"}}}}'
+    )
+
+    def file_findings(self, text: str | None, family: str | None) -> list[str]:
+        self.lakefile()
+        if text is not None:
+            self.write(self.FILE, text)
+        if family is not None:
+            self.write(f"audits/{family}/audit.json", "{}")
+        return [f for f in self.findings() if self.FILE in f]
+
+    def test_a_matching_file_is_accepted(self) -> None:
+        self.assertEqual(self.file_findings(self.GOOD, "known-bad-fake"), [])
+
+    def test_no_specimen_needs_no_file(self) -> None:
+        self.assertEqual(self.file_findings(None, "beal-385"), [])
+
+    def test_a_specimen_without_the_file(self) -> None:
+        (found,) = self.file_findings(None, "known-bad-fake")
+        self.assertIn(f"{self.FILE}: cannot be read", found)
+
+    def test_a_file_without_its_specimen(self) -> None:
+        self.assertEqual(
+            self.file_findings(self.GOOD, None),
+            [f"{self.FILE}: fake has no audits/known-bad-fake/"],
+        )
+
+    def test_a_duplicate_key_is_refused(self) -> None:
+        text = self.GOOD.replace('"version": 1', '"version": 1, "version": 1')
+        (found,) = self.file_findings(text, "known-bad-fake")
+        self.assertIn("a duplicate key", found)
+
+    def test_a_link_is_refused(self) -> None:
+        self.write("elsewhere.json", self.GOOD)
+        self.write("audits/known-bad-fake/audit.json", "{}")
+        (self.root / self.FILE).symlink_to(self.root / "elsewhere.json")
+        found = self.file_findings(None, None)
+        self.assertIn(f"{self.FILE} is a symlink", found)
+
+
 class AuditListTests(StructureCase):
     """The reviewed lists of the away audit results (R26), accepted by name."""
 

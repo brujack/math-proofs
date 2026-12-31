@@ -1,0 +1,38 @@
+{
+ "family": "known-bad-changed-definition",
+ "repo": "https://github.com/brujack/math-proofs-known-bad.git",
+ "sha": "4bd261eef35de9dab342266abc742a79890a2336",
+ "subdir": "changed-definition",
+ "module_prefix": "ChangedDefinition",
+ "toolchain": "leanprover/lean4:v4.34.1",
+ "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+ "mathlib_packages": 9,
+ "lean_options": {
+  "autoImplicit": false
+ },
+ "closure_roots": [
+  "ChangedDefinition"
+ ],
+ "expected_modules": 2,
+ "comparators": [
+  {
+   "name": "ChangedDefinition",
+   "config": "comparator.json",
+   "config_sha256": "d0944540386e086cf15106a1534ff5f7f17652aa45497699bdbc0ba57bfcc970",
+   "challenge": "challenge/ChangedDefinitionChallenge.lean",
+   "challenge_sha256": "fc0572d96049ff682bb7073845428a03fdf9b4bd1df6959fda2d85fe79b3e09d",
+   "challenge_module": "ChangedDefinitionChallenge",
+   "solution_module": "ChangedDefinition",
+   "theorem_names": [
+    "KnownBad.goldbach"
+   ],
+   "targets": "audits/known-bad-changed-definition/ChangedDefinition.targets.txt"
+  }
+ ],
+ "sanity": "audits/known-bad-changed-definition/Sanity.lean",
+ "sanity_theorems": [
+  "goldbach_unfold",
+  "goldbach_instance"
+ ],
+ "manifest": "lake-manifest.json"
+}

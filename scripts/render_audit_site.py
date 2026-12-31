@@ -39,6 +39,7 @@ import audit_family as rule
 import audit_family_html as family_html
 import audit_family_load as load
 import check_project_readmes as readmes
+import known_bad
 from audit_family_html import esc
 
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
@@ -2156,6 +2157,29 @@ def _note_part(
     return ("" if passed else section) + note, str(site_doc["title"])
 
 
+SPECIMEN_BANNER = "This is a test specimen for the audit, not a result."
+FAKE_BANNER = (
+    "It is fake on purpose, and Goldbach's conjecture is not proved. The audit is "
+    "meant to refuse it."
+)
+HONEST_BANNER = (
+    "This one has nothing wrong with it. The audit is meant to pass it: an audit that "
+    "refuses everything would be useless too."
+)
+
+
+def _specimen_banner(family: str) -> str:
+    """What a specimen's page says before anything else; nothing for a real audit."""
+    if not known_bad.is_specimen(family):
+        return ""
+    kind = HONEST_BANNER if family == known_bad.HONEST else FAKE_BANNER
+    link = _link(known_bad.REPO, "math-proofs-known-bad")
+    return (
+        f"<p><strong>{esc(SPECIMEN_BANNER)}</strong> {esc(kind)} It comes from "
+        f"{link}.</p>\n<p>{esc(TOOL_AUTHOR)}</p>\n"
+    )
+
+
 def _family_page(
     family_dir: Path,
     out_dir: Path,
@@ -2166,7 +2190,8 @@ def _family_page(
     """Write the family page; return the latest run's stamp and results."""
     out_dir.mkdir(parents=True, exist_ok=True)
     stamps, refused = _stamps(family_dir)
-    sections = [_note(f"skipped run directory: {n}") for n in refused]
+    sections = [_specimen_banner(family_dir.name)]
+    sections += [_note(f"skipped run directory: {n}") for n in refused]
     if not stamps:
         sections.append(_note(UNUSABLE_RUN if refused else NO_RUN))
     site_doc, site_problem = site
@@ -2223,6 +2248,12 @@ def _root_line(family: str, latest: Doc | None, title: str = "") -> str:
     return f"<li>{link}{_root_subject(latest)}</li>\n"
 
 
+SPECIMENS_HEAD = (
+    "<h2>Test specimens</h2>\n<p>These proofs are fake on purpose, except the one "
+    "called honest. They show what the audit does with a proof that is wrong.</p>\n"
+)
+
+
 def _family_dirs(audits_dir: Path) -> tuple[list[Path], list[str]]:
     """Directories named like a family and not links, and the names refused."""
     entries = sorted(audits_dir.iterdir()) if audits_dir.is_dir() else []
@@ -2242,7 +2273,7 @@ def render(
     out.mkdir(parents=True, exist_ok=True)
     good, refused = _family_dirs(audits_dir)
     named = {audits_dir / n for n in unrun if FAMILY_NAME.fullmatch(n)}
-    rows = []
+    rows: dict[bool, list[str]] = {False: [], True: []}  # by whether it is a specimen
     loaded: dict[str, load.Loaded] = {}
     for family_dir in sorted({*good, *(named - {audits_dir / n for n in refused})}):
         site_doc, problem = _site(family_dir.name, reader)
@@ -2251,10 +2282,14 @@ def render(
         page_site = (site_doc, problem)
         _, latest = _family_page(family_dir, out_dir, reader, page_site, away)
         title = str(site_doc["title"]) if site_doc else ""
-        rows.append(_root_line(family_dir.name, latest, title))
+        specimen = known_bad.is_specimen(family_dir.name)
+        rows[specimen].append(_root_line(family_dir.name, latest, title))
     notes = [_note(f"skipped project directory: {n}") for n in refused]
     notes += _root_void_notes(loaded, reader)
-    body = "<h2>Projects</h2>\n<ul>\n" + "".join(rows) + "</ul>\n" + "".join(notes)
+    body = "<h2>Projects</h2>\n<ul>\n" + "".join(rows[False]) + "</ul>\n"
+    if rows[True]:
+        body += SPECIMENS_HEAD + "<ul>\n" + "".join(rows[True]) + "</ul>\n"
+    body += "".join(notes)
     (out / "index.html").write_text(_page("External proof audits", body), "utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")
 

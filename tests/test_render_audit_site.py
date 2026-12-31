@@ -6223,6 +6223,7 @@ class SpecimenTests(unittest.TestCase):
             if run:
                 for name in self.NAMES:
                     write_run(audits, results(family=name))
+                    (audits / name / "runs" / "junk").mkdir()
             site.render(audits, out, READER, self.NAMES)
             found = {n: (out / n / "index.html").read_text("utf-8") for n in self.NAMES}
             return {**found, "": (out / "index.html").read_text("utf-8")}
@@ -6236,6 +6237,8 @@ class SpecimenTests(unittest.TestCase):
                     self.assertTrue(
                         body.startswith(f"<p><strong>{site.SPECIMEN_BANNER}"), body[:99]
                     )
+                    self.assertIn("Claude Code, an AI coding agent", pages[name])
+                    self.assertEqual("skipped run directory: junk" in body, run)
                 fake, honest, real = (pages[n] for n in self.NAMES)
                 self.assertIn("Goldbach's conjecture is not proved.", fake)
                 self.assertNotIn("Goldbach", honest)

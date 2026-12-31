@@ -2159,8 +2159,8 @@ def _note_part(
 
 SPECIMEN_BANNER = "This is a test specimen for the audit, not a result."
 FAKE_BANNER = (
-    "The proof below is wrong on purpose. Goldbach's conjecture is not proved. The "
-    "audit is meant to refuse it."
+    "It is fake on purpose, and Goldbach's conjecture is not proved. The audit is "
+    "meant to refuse it."
 )
 HONEST_BANNER = (
     "This one has nothing wrong with it. The audit is meant to pass it: an audit that "
@@ -2176,7 +2176,7 @@ def _specimen_banner(family: str) -> str:
     link = _link(known_bad.REPO, "math-proofs-known-bad")
     return (
         f"<p><strong>{esc(SPECIMEN_BANNER)}</strong> {esc(kind)} It comes from "
-        f"{link}.</p>\n"
+        f"{link}.</p>\n<p>{esc(TOOL_AUTHOR)}</p>\n"
     )
 
 

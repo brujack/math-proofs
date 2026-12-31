@@ -2,7 +2,8 @@
 
 A specimen is an audit family whose name starts with `known-bad-`. Its Lean project is in
 brujack/math-proofs-known-bad: every one but `honest` is a fake proof. `expected` maps each
-check that must refuse the specimen to a text its own reason or log must hold. Standard
+check that must refuse the specimen to a text its own reason or log must hold. The texts
+are not compared yet: PR2 of spec 2026-12-31-known-bad-audits-design does that. Standard
 library only, and not an input of an audit run.
 """
 

@@ -5,8 +5,8 @@ started or ended later may still wait for its record, unless it ran some checks 
 (`CHECKS=`): such a run is never recorded. Without a recorded run the newest three stay.
 An older run is also kept while its verdict is `away`, `fail` or `running` (still going,
 or stopped before its end) and it is not recorded, and while its `results.json` cannot be
-read; a specimen's fail (`known_bad`) is not kept for that when exactly the expected
-checks refused it. Every kept run but the mark and those three is named. Run directories are
+read. An older unrecorded run of a specimen (`known_bad`) is kept unless it did exactly
+what the specimen must do. Every kept run but the mark and those three is named. Run directories are
 `<AUDIT_CACHE>/audit/runs/<family>/<UTC stamp>`; the stamps sort by time. Nothing
 is reached through a link below `audit/runs`, and only a stamp directory is deleted.
 """
@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -66,21 +67,33 @@ def _end(run: Path) -> str:
     return end if isinstance(end, str) else ""
 
 
-def _refused_as_expected(run: Path) -> bool:
-    """Whether a specimen's run failed in exactly the checks that must refuse it. Any
-    other fail of a specimen may be the only trace of a check that missed a cheat."""
+def _expected(family: str) -> Mapping[str, str] | None:
+    """The checks that must refuse the specimen `family`, None when nobody can say."""
     try:
         text = (REPO_ROOT / known_bad.FILE).read_text(encoding="utf-8")
-        expected = known_bad.expected_of(json.loads(text), run.parent.name)
+        return known_bad.expected_of(json.loads(text), family)
     except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _surprise(run: Path) -> bool:
+    """Whether a specimen's run did anything but what it must. Such a run may be the only
+    trace of a check that missed a cheat, or refused an honest proof. A run of some checks
+    only (`CHECKS=`) surprises when a check that must refuse passed."""
+    if not known_bad.is_specimen(run.parent.name):
         return False
-    checks = _results(run).get("checks")
-    if not expected or not isinstance(checks, list):
+    expected, doc = _expected(run.parent.name), _results(run)
+    checks = doc.get("checks")
+    if expected is None or not isinstance(checks, list):
+        return True
+    seen = [(c.get("id"), c.get("status")) for c in checks if isinstance(c, dict)]
+    if any(cid in expected and status == "pass" for cid, status in seen):
+        return True
+    if doc.get("verdict") == NEVER_RECORDED:
         return False
-    failed = {
-        c.get("id") for c in checks if isinstance(c, dict) and c.get("status") == "fail"
-    }
-    return failed == expected.keys()
+    failed = {cid for cid, status in seen if status == "fail"}
+    wanted = "fail" if expected else "pass"
+    return doc.get("verdict") != wanted or failed != expected.keys()
 
 
 def _keep_reason(run: Path, mark: Path | None) -> str:
@@ -90,7 +103,10 @@ def _keep_reason(run: Path, mark: Path | None) -> str:
         return "results.json cannot be read"
     if _recorded(run):
         return ""
-    if verdict in WAITING and not (verdict == "fail" and _refused_as_expected(run)):
+    if known_bad.is_specimen(run.parent.name):
+        if _surprise(run):
+            return f"verdict {verdict}, not what this specimen must do"
+    elif verdict in WAITING:
         return f"verdict {verdict}, not recorded"
     if mark is None or verdict == NEVER_RECORDED:
         return ""

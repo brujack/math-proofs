@@ -66,7 +66,7 @@ Can the audit fail? The proofs in [math-proofs-known-bad](https://github.com/bru
 | [known-bad-hidden-assumption](https://brujack.github.io/math-proofs/known-bad-hidden-assumption/) | [hidden-assumption](https://github.com/brujack/math-proofs-known-bad/tree/4bd261eef35de9dab342266abc742a79890a2336/hidden-assumption): fake: an assumption the theorem's text does not show | not recorded yet |
 | [known-bad-skipped-kernel](https://brujack.github.io/math-proofs/known-bad-skipped-kernel/) | [skipped-kernel](https://github.com/brujack/math-proofs-known-bad/tree/4bd261eef35de9dab342266abc742a79890a2336/skipped-kernel): fake: put into Lean without a check by its kernel | not recorded yet |
 
-Each audit's page on the site is its verification note: what was proved and by whom, the statement in plain words, what each check established and what it did not, the trust base, references, and how to reproduce the run.
+The page of each audit in the first table is its verification note: what was proved and by whom, the statement in plain words, what each check established and what it did not, the trust base, references, and how to reproduce the run.
 
 ## Quick Reference
 
@@ -87,7 +87,7 @@ make audit-away PACKAGE=<dir> HOST_NOTE=<own|file>  # run that package on the ot
 make audit-toolchain TOOLCHAIN=<toolchain> [BUILD_JOBS=n]  # build Lean and the C12 kernels from pinned source in Docker, linux/amd64 only (v4.33.0 before v4.36.0); the trees are byte-identical on AMD and Intel hosts (spec 2026-12-20 V1, V8)
 make audit-mathlib FAMILY=<family>  # build Mathlib from pinned source and compare it with the cache; an audit needs its manifest, after make audit-toolchain
 make audit-pins FAMILY=<family>     # fetch an audit's sources and print its pins and module count, without running it
-make audit-prune     # keep the newest recorded run directory of each audit and newer ones (three when none is recorded), and older ones whose away, failed or running work is not recorded
+make audit-prune     # keep the newest recorded run directory of each audit and newer ones (three when none is recorded), older ones whose away, failed or running work is not recorded, and older ones of a test specimen that did not do what it must
 make audit-release-digest TOOLCHAIN=<toolchain>  # count and digest of an installed Lean release's library files
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs
 ```

@@ -25,6 +25,8 @@ The audited commit was 9dc7df6, on Lean v4.36.0. One full audit takes about 7 mi
 
 The first trial, on an earlier layout of the specimens, failed all six at C5, the honest one included, for a reason that had nothing to do with the cheats. Two things follow. A `fail` alone does not show that a cheat was caught. The honest specimen is what exposes a run that refuses everything.
 
+After the first review the specimens were moved to the toolchain of the Beal and weak BSD audits (commit e920189 of the specimens' repository, one processor model). All seven behaved as the table in Design section 3 says. The prediction for `changed-definition` was committed here in d01b792, before the run started at 19:57:57Z, and it held: C12, C17 and C19 refused, and no other check. C19 said "KnownBad.SumOfTwoPrimes: value differs". Moving from Lean v4.36.0 to v4.34.1 changed no specimen's result.
+
 ## Design
 
 ### 1. The specimens are ordinary audit families
@@ -119,7 +121,7 @@ Reviewed at commit: `400fefc` (four reviewers, 2026-12-31). The design above is 
 ### Goal-Fit
 
 Finding: The specimens ran on Lean v4.36.0, while the audits a reader doubts ran on v4.34.1 with another lean4lean patch. The judge compared which checks failed and not why. The page did not say that a wrong challenge goes unnoticed.
-Assumption: The specimens are refused by the same checks on v4.34.1. Settled by running them there.
+Assumption: The specimens are refused by the same checks on v4.34.1. It held (Measurements).
 Disposition:
 
 ### Ergonomics

@@ -43,6 +43,7 @@ HEALTH_OK = {
     "model_reachable": True,
     "sandbox_ok": True,
     "sandbox_detail": "",
+    "frontier_ok": True,
 }
 GOOD = "fun n => Nat.add_zero n"
 CITING = "fun n => (Nat.add_comm n 0).trans (Nat.zero_add n)"
@@ -331,7 +332,8 @@ class ExitCodeTest(ClientCase):
 
     def test_model_unreachable_exits_8_for_prove_only(self) -> None:
         self.health = {**HEALTH_OK, "model_reachable": False}
-        code, _, err = self.run_cli("prove", str(self.fixture_copy()), "headline")
+        fixture = str(self.fixture_copy())
+        code, _, err = self.run_cli("prove", fixture, "headline", "--engine", "qwen4")
         self.assertEqual(code, 8)
         self.assertEqual(
             err,
@@ -422,10 +424,10 @@ class FrontierEngineTest(ClientCase):
     def prove(self, *extra: str) -> tuple[int, str, str]:
         return self.run_cli("prove", str(self.fixture_copy()), "headline", *extra)
 
-    def test_each_engine_goes_on_the_wire_and_qwen4_is_the_default(self) -> None:
+    def test_each_engine_goes_on_the_wire_and_opus_is_the_default(self) -> None:
         self.health = {**HEALTH_OK, **FRONTIER_FIELDS}
         for argv, engine in (
-            ((), "qwen4"),
+            ((), "opus"),
             (("--engine", "qwen4"), "qwen4"),
             (("--engine", "opus"), "opus"),
             (("--engine", "fable"), "fable"),
@@ -458,7 +460,7 @@ class FrontierEngineTest(ClientCase):
         self.assertEqual(self.stub.posts(), [])
 
     def test_a_health_without_frontier_reason_says_frontier_ok_missing(self) -> None:
-        self.health = dict(HEALTH_OK)
+        self.health = {k: v for k, v in HEALTH_OK.items() if k != "frontier_ok"}
         code, _, err = self.prove("--engine", "opus")
         self.assertEqual(code, 8)
         self.assertEqual(err, "frontier engine unavailable: frontier_ok missing\n")

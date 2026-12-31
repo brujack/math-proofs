@@ -45,12 +45,12 @@ Lean locates it, not the worker: `scripts/CheckProofs.lean locate <module> <theo
 | `model_timeout_s`   | 900                                                                    |
 | `compile_timeout_s` | 300                                                                    |
 | `parallel_attempts` | 1                                                                      |
-| `frontier_models`   | `{"opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}`             |
+| `frontier_models`   | `{"opus": "claude-opus-5-6", "fable": "claude-fable-5-2"}`             |
 | `frontier_effort`   | `high`                                                                 |
 | `frontier_attempts` | 4                                                                      |
 | `frontier_timeout_s` | 1200                                                                  |
 | `frontier_max_output_tokens` | 32000                                                         |
-| `frontier_cli_version` | `2.1.346`                                                           |
+| `frontier_cli_version` | `2.1.358`                                                           |
 
 ## Endpoints
 
@@ -164,6 +164,8 @@ The probe is advisory. It never changes `sandbox_ok` and never refuses a `/check
 The worker uses no API key. A frontier job makes at most `frontier_attempts` (4) attempts, one at a time, whatever `parallel_attempts` says. A request's `attempts` field caps that number.
 
 ### Choosing an engine
+
+**Since 2026-12-31 every theorem goes to `opus` (operator), which is the client's default.** On `e`, `qwen4` closed 4 of 20 theorems, all small checks, in 29 runs; `opus` closed the other 16, seven headlines included, in one run each, for 4.03 USD. The rest of this section is the record of how that was measured.
 
 The engine is chosen by hand, per `prove` call (operator decision, 2026-12-14). There is no automatic fallback: a job runs on one engine, and a job that ends `open` stays `open`. Moving to another engine is a new `prove` call, made by whoever runs the campaign.
 

@@ -111,7 +111,7 @@ class EngineCase(unittest.TestCase):
     def client(self, timeout_s: float = 30.0) -> claude_engine.ClaudeClient:
         return claude_engine.ClaudeClient(
             claude_engine.ClaudeConfig(
-                model="claude-opus-5-5",
+                model="claude-opus-5-6",
                 effort="high",
                 timeout_s=timeout_s,
                 max_output_tokens=4096,
@@ -179,7 +179,7 @@ class ArgvAndEnvTest(EngineCase):
                 "--output-format",
                 "json",
                 "--model",
-                "claude-opus-5-5",
+                "claude-opus-5-6",
                 "--effort",
                 "high",
                 "--tools",

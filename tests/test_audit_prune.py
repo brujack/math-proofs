@@ -10,10 +10,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "audit_prune.py"
 STAMPS = [f"2026121{day}T000000Z" for day in range(1, 6)]
 OLD = STAMPS[:2]
+MISSING = "no file"
 
 
 class PruneTests(unittest.TestCase):
@@ -24,7 +26,8 @@ class PruneTests(unittest.TestCase):
         self.repo = self.tmp / "repo"
         (self.repo / "scripts").mkdir(parents=True)
         # the copy finds `docs/audits` in its own repo, the fixture
-        shutil.copy(SCRIPT, self.repo / "scripts" / SCRIPT.name)
+        for name in (SCRIPT.name, "known_bad.py"):
+            shutil.copy(SCRIPT.parent / name, self.repo / "scripts" / name)
         self.cache = self.tmp / "cache"
         self.runs = self.cache / "audit" / "runs" / "fam"
 
@@ -120,6 +123,88 @@ class PruneTests(unittest.TestCase):
         self.recorded(STAMPS[-1])
         self.prune()
         self.assertEqual(self.left(), STAMPS[-1:])
+
+    LISTED: ClassVar[dict[str, object]] = {
+        "version": 1,
+        "specimens": {
+            "honest": {"cheat": "none", "expected": {}},
+            "fake": {"cheat": "x", "expected": {"C7": "a", "C11": "b"}},
+        },
+    }
+
+    def specimen_left(
+        self,
+        family: str,
+        verdict: str,
+        checks: object,
+        listed: str | None = None,
+    ) -> bool:
+        """Whether an older unrecorded run of `family` stays beside a recorded one.
+        `checks` is `C7 fail, C11 pass` and so on, or the value itself."""
+        shutil.rmtree(self.cache, ignore_errors=True)
+        shutil.rmtree(self.repo / "docs", ignore_errors=True)
+        self.runs = self.runs.parent / family
+        self.make_runs()
+        self.recorded(STAMPS[-1], "pass", family)
+        if isinstance(checks, str):
+            pairs = [c.split() for c in checks.split(", ")]
+            checks = [{"id": cid, "status": status} for cid, status in pairs]
+        self.results(OLD[0], self.doc(verdict, checks=checks))
+        (self.repo / "audits").mkdir(exist_ok=True)
+        text = json.dumps(self.LISTED) if listed is None else listed
+        path = self.repo / "audits" / "known-bad.json"
+        path.unlink(missing_ok=True)
+        if text != MISSING:
+            path.write_text(text, encoding="utf-8")
+        self.prune()
+        return OLD[0] in self.left()
+
+    def test_a_specimen_that_did_what_it_must_goes(self) -> None:
+        for label, family, verdict, checks in (
+            ("fake", "known-bad-fake", "fail", "C5 pass, C7 fail, C11 fail, C12 error"),
+            ("honest", "known-bad-honest", "pass", "C5 pass, C7 pass"),
+            ("some checks, no miss", "known-bad-fake", "partial", "C5 pass"),
+            ("some checks, refused", "known-bad-fake", "partial", "C7 fail"),
+        ):
+            with self.subTest(label):
+                self.assertFalse(self.specimen_left(family, verdict, checks))
+
+    def test_a_specimen_that_did_anything_else_stays(self) -> None:
+        fake, honest = "known-bad-fake", "known-bad-honest"
+        for label, family, verdict, checks in (
+            ("every check missed", fake, "pass", "C5 pass, C7 pass, C11 pass"),
+            ("one missed, one stopped", fake, "error", "C7 pass, C11 error"),
+            ("one missed", fake, "fail", "C7 fail, C11 pass"),
+            ("one absent", fake, "fail", "C7 fail"),
+            ("one more refused", fake, "fail", "C5 fail, C7 fail, C11 fail"),
+            ("both statuses", fake, "fail", "C7 fail, C7 pass, C11 fail"),
+            ("a machine fault", fake, "error", "C7 error, C11 error"),
+            ("not ended", fake, "running", "C7 fail, C11 fail"),
+            ("left to another machine", fake, "away", "C7 fail, C11 fail"),
+            ("missed in a run of some checks", fake, "partial", "C7 pass"),
+            ("refused by another of some checks", fake, "partial", "C5 fail"),
+            ("honest refused by one check", honest, "partial", "C7 fail"),
+            ("entries of another shape", fake, "fail", ["C7", {"id": ["C11"]}]),
+            ("no list of checks", fake, "fail", None),
+            ("honest refused", honest, "fail", "C7 fail"),
+            ("honest stopped", honest, "error", "C7 error"),
+            ("not listed", "known-bad-new", "fail", "C7 fail, C11 fail"),
+        ):
+            with self.subTest(label):
+                self.assertTrue(self.specimen_left(family, verdict, checks))
+
+    def test_a_specimen_stays_when_the_list_cannot_be_read(self) -> None:
+        for listed in ("{", "[]", MISSING):
+            with self.subTest(listed=listed):
+                self.assertTrue(
+                    self.specimen_left(
+                        "known-bad-fake", "fail", "C7 fail, C11 fail", listed
+                    )
+                )
+
+    def test_another_family_keeps_the_rule_for_a_fail(self) -> None:
+        self.assertTrue(self.specimen_left("fake", "fail", "C7 fail, C11 fail"))
+        self.assertFalse(self.specimen_left("fake", "pass", "C7 pass, C11 pass"))
 
     def test_a_partial_run_is_deleted_though_it_is_newer(self) -> None:
         """A run of some checks (`CHECKS=`) can never be recorded."""

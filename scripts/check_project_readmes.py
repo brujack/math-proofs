@@ -22,6 +22,7 @@ Standard library only.
 import argparse
 import bisect
 import fnmatch
+import functools
 import itertools
 import json
 import logging
@@ -33,6 +34,7 @@ import signal
 import subprocess
 import sys
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
@@ -966,21 +968,44 @@ def strict_json(data: bytes | str) -> object:
     )
 
 
+def _reviewed_file_findings(
+    root: Path, rel: str, judge: Callable[[object], list[str]]
+) -> list[str]:
+    """What is wrong with the reviewed JSON file `rel`: with the file, or by `judge`."""
+    if _symlink_in_path(root, rel):
+        return [f"{rel} is a symlink"]
+    try:
+        data = strict_json((root / rel).read_bytes())
+    except (OSError, ValueError, RecursionError) as err:
+        return [f"{rel}: cannot be read: {err}"]
+    return judge(data)
+
+
 def _audit_list_file_findings(root: Path) -> list[str]:
     findings = []
     for rel in AUDIT_LISTS:
-        if not (root / rel).exists() and not (root / rel).is_symlink():
-            continue
-        if _symlink_in_path(root, rel):
-            findings.append(f"{rel} is a symlink")
-            continue
-        try:
-            data = strict_json((root / rel).read_bytes())
-        except (OSError, ValueError, RecursionError) as err:
-            findings.append(f"{rel}: cannot be read: {err}")
-            continue
-        findings += audit_list_findings(rel, data)
+        if (root / rel).exists() or (root / rel).is_symlink():
+            judge = functools.partial(audit_list_findings, rel)
+            findings += _reviewed_file_findings(root, rel, judge)
     return findings
+
+
+KNOWN_BAD_FILE, KNOWN_BAD_PREFIX = "audits/known-bad.json", "known-bad-"
+
+
+def _known_bad_findings(root: Path) -> list[str]:
+    """`audits/known-bad.json` describes exactly the `known-bad-*` families."""
+    path, families = root / KNOWN_BAD_FILE, audit_families(root)
+    specimens = [f for f in families if f.startswith(KNOWN_BAD_PREFIX)]
+    if not (path.exists() or path.is_symlink() or specimens):
+        return []
+    # not at the top: the worker and the build gates use this file alone
+    from scripts import known_bad
+
+    def judge(data: object) -> list[str]:
+        return known_bad.findings(data, families)
+
+    return _reviewed_file_findings(root, KNOWN_BAD_FILE, judge)
 
 
 ENTRY_KEYS = frozenset(
@@ -1144,6 +1169,7 @@ def check_structure(
         + _token_scan(root, libs)
         + _sanity_reference_findings(root)
         + _audit_list_file_findings(root)
+        + _known_bad_findings(root)
         + _require_findings(root)
     )
 

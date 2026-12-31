@@ -36,7 +36,11 @@ _AUDITS_PREFIX = "audits/"
 _AUDIT_TARGETS_SUFFIX = ".targets.txt"
 _FAMILY_FILE_DEPTH = 2  # audits/<family>/<file>
 # the two reviewed lists that stage 1 checks across families
-_AUDIT_LISTS = ("audits/void-results.json", "audits/rejudge-reasons.json")
+_AUDIT_LISTS = (
+    "audits/void-results.json",
+    "audits/rejudge-reasons.json",
+    "audits/known-bad.json",
+)
 _ALL_PROJECTS_TRIGGERS = ("lakefile.toml", "lake-manifest.json", "lean-toolchain")
 # Anything that changes what a proof says or how the integrity gate reads it.
 _PROOFS_EXACT = (

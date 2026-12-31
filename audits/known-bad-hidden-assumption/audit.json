@@ -1,0 +1,38 @@
+{
+ "family": "known-bad-hidden-assumption",
+ "repo": "https://github.com/brujack/math-proofs-known-bad.git",
+ "sha": "4bd261eef35de9dab342266abc742a79890a2336",
+ "subdir": "hidden-assumption",
+ "module_prefix": "HiddenAssumption",
+ "toolchain": "leanprover/lean4:v4.34.1",
+ "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+ "mathlib_packages": 9,
+ "lean_options": {
+  "autoImplicit": false
+ },
+ "closure_roots": [
+  "HiddenAssumption"
+ ],
+ "expected_modules": 2,
+ "comparators": [
+  {
+   "name": "HiddenAssumption",
+   "config": "comparator.json",
+   "config_sha256": "700a4df5992e08d9a5850bfa8ac9ffce9c0a92cbfb78d9007468ecdfaeb9043d",
+   "challenge": "challenge/HiddenAssumptionChallenge.lean",
+   "challenge_sha256": "05878448131e72e08e17e31e25a86f50d38a75f95302b323f128067f618e9711",
+   "challenge_module": "HiddenAssumptionChallenge",
+   "solution_module": "HiddenAssumption",
+   "theorem_names": [
+    "KnownBad.goldbach"
+   ],
+   "targets": "audits/known-bad-hidden-assumption/HiddenAssumption.targets.txt"
+  }
+ ],
+ "sanity": "audits/known-bad-hidden-assumption/Sanity.lean",
+ "sanity_theorems": [
+  "goldbach_unfold",
+  "goldbach_instance"
+ ],
+ "manifest": "lake-manifest.json"
+}

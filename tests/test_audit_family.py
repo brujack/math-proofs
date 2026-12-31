@@ -175,6 +175,12 @@ def said(found: Any) -> str:
     return "\n".join(found.problems)
 
 
+class SpecimenChecksTests(unittest.TestCase):
+    def test_a_specimen_may_expect_every_planned_check_but_c6(self) -> None:
+        planned = tuple(cid for cid in family.PLANNED if cid != "C6")
+        self.assertEqual(_load("known_bad").CHECKS, planned)
+
+
 class TwoModelsTests(unittest.TestCase):
     def test_two_runs_on_two_models_pass(self) -> None:
         found = judge(two())

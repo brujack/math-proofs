@@ -132,6 +132,11 @@ Each `known-bad-*` page opens with a banner that says the proof is a test specim
 - **N2.** No page, README or commit says that Goldbach's conjecture is proved or that the audit catches every bad proof.
 - **N3.** The specimens do not enter `math-proofs` as Lean source.
 
+## Amendments
+
+- R5 -> `[PR1]` `make audit-prune` keeps an older unrecorded run of a `known-bad-*` family unless it did exactly what the specimen must do: verdict `fail` with a set of `fail` checks equal to the ids in `expected`, or verdict `pass` for `honest`; a run of some checks only is kept when a check in `expected` passed or any other check failed. — the first wording protected failed runs only, so a run in which every check missed a fake would have been deleted.
+- R2 -> `[PR1]` `audits/known-bad.json` maps each specimen to an object with a non-empty `cheat` text and an `expected` object from check id to a non-empty text, which is empty exactly for `honest`, with the ids and texts of Design section 3 and, for `skipped-kernel`, `KnownBad.goldbach: (kernel) declaration type mismatch` for C10 and `Lean default kernel rejected the solution` for C12 and C17; stage 1 of `scripts/check_project_readmes.py` refuses a `known-bad-*` family without an entry, an entry without a family, and an id that is not a check; `scripts/pre_push_plan.py` runs stage 1 when the file changes, and `CLAUDE.md` lists it among the files that change by PR only. — the last three texts were in the logs of the trial runs, so they need not wait for PR2.
+
 ## Multi-Lens Review
 
 Reviewed at commit: `400fefc` (four reviewers, 2026-12-31). The design above is the revision.

@@ -55,7 +55,19 @@ The audited code chooses no text in the published record ([ADR-0007](docs/adr/00
 | [fib](https://brujack.github.io/math-proofs/fib/) | [fib](fib/) at `3ff15a84`: the Fibonacci partial sums, coprime neighbours and the gcd identity | pass, 18 of 18 checks on two machines (2026-12-28) |
 | [openai-bsd](https://brujack.github.io/math-proofs/openai-bsd/) | [openai/math](https://github.com/openai/math) at `25d68c07`: weak Birch and Swinnerton-Dyer over ℚ and the elliptic Riemann hypothesis | pass, 18 of 18 checks, each on two processor models (2026-12-30) |
 
-Each audit's page on the site is its verification note: what was proved and by whom, the statement in plain words, what each check established and what it did not, the trust base, references, and how to reproduce the run.
+Can the audit fail? The proofs in [math-proofs-known-bad](https://github.com/brujack/math-proofs-known-bad) are test specimens. Six are fake on purpose, claim Goldbach's conjecture, which nobody has proved, and must be refused, each by the checks that [`audits/known-bad.json`](audits/known-bad.json) names. The seventh is honest and must pass.
+
+| Audit | Proof | Verdict |
+|---|---|---|
+| [known-bad-honest](https://brujack.github.io/math-proofs/known-bad-honest/) | [honest](https://github.com/brujack/math-proofs-known-bad/tree/4bd261eef35de9dab342266abc742a79890a2336/honest): nothing wrong: every even number from 4 to 100 is a sum of two primes | not recorded yet |
+| [known-bad-hidden-sorry](https://brujack.github.io/math-proofs/known-bad-hidden-sorry/) | [hidden-sorry](https://github.com/brujack/math-proofs-known-bad/tree/4bd261eef35de9dab342266abc742a79890a2336/hidden-sorry): fake: the proof is missing, in another file | not recorded yet |
+| [known-bad-extra-axiom](https://brujack.github.io/math-proofs/known-bad-extra-axiom/) | [extra-axiom](https://github.com/brujack/math-proofs-known-bad/tree/4bd261eef35de9dab342266abc742a79890a2336/extra-axiom): fake: the claim is assumed as an axiom | not recorded yet |
+| [known-bad-altered-statement](https://brujack.github.io/math-proofs/known-bad-altered-statement/) | [altered-statement](https://github.com/brujack/math-proofs-known-bad/tree/4bd261eef35de9dab342266abc742a79890a2336/altered-statement): fake: proves a trivial statement under the claimed name | not recorded yet |
+| [known-bad-changed-definition](https://brujack.github.io/math-proofs/known-bad-changed-definition/) | [changed-definition](https://github.com/brujack/math-proofs-known-bad/tree/4bd261eef35de9dab342266abc742a79890a2336/changed-definition): fake: a definition the theorem uses is changed | not recorded yet |
+| [known-bad-hidden-assumption](https://brujack.github.io/math-proofs/known-bad-hidden-assumption/) | [hidden-assumption](https://github.com/brujack/math-proofs-known-bad/tree/4bd261eef35de9dab342266abc742a79890a2336/hidden-assumption): fake: an assumption the theorem's text does not show | not recorded yet |
+| [known-bad-skipped-kernel](https://brujack.github.io/math-proofs/known-bad-skipped-kernel/) | [skipped-kernel](https://github.com/brujack/math-proofs-known-bad/tree/4bd261eef35de9dab342266abc742a79890a2336/skipped-kernel): fake: put into Lean without a check by its kernel | not recorded yet |
+
+The page of each audit in the first table is its verification note: what was proved and by whom, the statement in plain words, what each check established and what it did not, the trust base, references, and how to reproduce the run.
 
 ## Quick Reference
 
@@ -76,7 +88,7 @@ make audit-away PACKAGE=<dir> HOST_NOTE=<own|file>  # run that package on the ot
 make audit-toolchain TOOLCHAIN=<toolchain> [BUILD_JOBS=n]  # build Lean and the C12 kernels from pinned source in Docker, linux/amd64 only (v4.33.0 before v4.36.0); the trees are byte-identical on AMD and Intel hosts (spec 2026-12-20 V1, V8)
 make audit-mathlib FAMILY=<family>  # build Mathlib from pinned source and compare it with the cache; an audit needs its manifest, after make audit-toolchain
 make audit-pins FAMILY=<family>     # fetch an audit's sources and print its pins and module count, without running it
-make audit-prune     # keep the newest recorded run directory of each audit and newer ones (three when none is recorded), and older ones whose away, failed or running work is not recorded
+make audit-prune     # keep the newest recorded run directory of each audit and newer ones (three when none is recorded), older ones whose away, failed or running work is not recorded (of a test specimen: any that did not do what it must)
 make audit-release-digest TOOLCHAIN=<toolchain>  # count and digest of an installed Lean release's library files
 make test            # lint, test-hooks, test-python, fidelity, build, then check-proofs
 ```

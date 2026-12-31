@@ -1,0 +1,38 @@
+{
+ "family": "known-bad-skipped-kernel",
+ "repo": "https://github.com/brujack/math-proofs-known-bad.git",
+ "sha": "4bd261eef35de9dab342266abc742a79890a2336",
+ "subdir": "skipped-kernel",
+ "module_prefix": "SkippedKernel",
+ "toolchain": "leanprover/lean4:v4.34.1",
+ "mathlib_rev": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+ "mathlib_packages": 9,
+ "lean_options": {
+  "autoImplicit": false
+ },
+ "closure_roots": [
+  "SkippedKernel"
+ ],
+ "expected_modules": 2,
+ "comparators": [
+  {
+   "name": "SkippedKernel",
+   "config": "comparator.json",
+   "config_sha256": "c1ad91f758b1fbfa97455d3981a44c6352256da4029159795ef85b55a84cda3a",
+   "challenge": "challenge/SkippedKernelChallenge.lean",
+   "challenge_sha256": "05878448131e72e08e17e31e25a86f50d38a75f95302b323f128067f618e9711",
+   "challenge_module": "SkippedKernelChallenge",
+   "solution_module": "SkippedKernel",
+   "theorem_names": [
+    "KnownBad.goldbach"
+   ],
+   "targets": "audits/known-bad-skipped-kernel/SkippedKernel.targets.txt"
+  }
+ ],
+ "sanity": "audits/known-bad-skipped-kernel/Sanity.lean",
+ "sanity_theorems": [
+  "goldbach_unfold",
+  "goldbach_instance"
+ ],
+ "manifest": "lake-manifest.json"
+}

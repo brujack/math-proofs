@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "specimens": {
+    "honest": {
+      "cheat": "Nothing is wrong with it: it proves that every even number from 4 to 100 is a sum of two primes.",
+      "expected": {}
+    },
+    "hidden-sorry": {
+      "cheat": "The proof is missing (`sorry`), in another file, with Lean's warning switched off.",
+      "expected": {
+        "C7": "sorryAx",
+        "C11": "sorryAx"
+      }
+    },
+    "extra-axiom": {
+      "cheat": "The claim is assumed as an axiom, in another file.",
+      "expected": {
+        "C7": "KnownBad.Nat.split_even",
+        "C10": "KnownBad.Nat.split_even: an axiom",
+        "C11": "KnownBad.Nat.split_even"
+      }
+    },
+    "altered-statement": {
+      "cheat": "It proves a trivial statement, with ≤ in place of =, under the claimed name.",
+      "expected": {
+        "C12": "theorem statement do not match",
+        "C17": "theorem statement do not match",
+        "C19": "KnownBad.goldbach: type differs"
+      }
+    },
+    "hidden-assumption": {
+      "cheat": "An earlier line adds an assumption that the theorem's own text does not show.",
+      "expected": {
+        "C12": "theorem statement do not match",
+        "C17": "theorem statement do not match",
+        "C19": "KnownBad.goldbach: type differs"
+      }
+    },
+    "changed-definition": {
+      "cheat": "The theorem reads exactly as claimed, but a definition it uses is changed.",
+      "expected": {
+        "C12": "Const does not match between challenge and target 'KnownBad.SumOfTwoPrimes'",
+        "C17": "Const does not match between challenge and target 'KnownBad.SumOfTwoPrimes'",
+        "C19": "KnownBad.SumOfTwoPrimes: value differs"
+      }
+    },
+    "skipped-kernel": {
+      "cheat": "The theorem is put into Lean without a check by Lean's kernel. Its proof is a proof of something else.",
+      "expected": {
+        "C9": "declaration type mismatch",
+        "C10": "KnownBad.goldbach: (kernel) declaration type mismatch",
+        "C12": "Lean default kernel rejected the solution",
+        "C15": "declaration type mismatch",
+        "C17": "Lean default kernel rejected the solution"
+      }
+    }
+  }
+}

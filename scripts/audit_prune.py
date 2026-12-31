@@ -79,19 +79,20 @@ def _expected(family: str) -> Mapping[str, str] | None:
 def _surprise(run: Path) -> bool:
     """Whether a specimen's run did anything but what it must. Such a run may be the only
     trace of a check that missed a cheat, or refused an honest proof. A run of some checks
-    only (`CHECKS=`) surprises when a check that must refuse passed."""
+    only (`CHECKS=`) need not hold every check that must refuse."""
     if not known_bad.is_specimen(run.parent.name):
         return False
     expected, doc = _expected(run.parent.name), _results(run)
     checks = doc.get("checks")
     if expected is None or not isinstance(checks, list):
         return True
-    seen = [(c.get("id"), c.get("status")) for c in checks if isinstance(c, dict)]
-    if any(cid in expected and status == "pass" for cid, status in seen):
+    seen = [(str(c.get("id")), c.get("status")) for c in checks if isinstance(c, dict)]
+    failed = {cid for cid, status in seen if status == "fail"}
+    missed = any(cid in expected and status == "pass" for cid, status in seen)
+    if missed or not failed <= expected.keys():
         return True
     if doc.get("verdict") == NEVER_RECORDED:
         return False
-    failed = {cid for cid, status in seen if status == "fail"}
     wanted = "fail" if expected else "pass"
     return doc.get("verdict") != wanted or failed != expected.keys()
 

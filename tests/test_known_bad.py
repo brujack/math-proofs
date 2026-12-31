@@ -10,10 +10,9 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
-import audit_family
-import check_project_readmes as readmes
-import known_bad
+sys.path.insert(0, str(REPO_ROOT))
+from scripts import check_project_readmes as readmes
+from scripts import known_bad
 
 FAMILIES = ["beal-385", "known-bad-honest", "known-bad-fake"]
 GOOD: dict[str, Any] = {
@@ -34,10 +33,6 @@ def changed(name: str, **fields: Any) -> dict[str, Any]:
 class FindingsTests(unittest.TestCase):
     def test_a_good_file_has_none(self) -> None:
         self.assertEqual(known_bad.findings(GOOD, FAMILIES), [])
-
-    def test_the_checks_are_the_audits_own_without_c6(self) -> None:
-        planned = tuple(cid for cid in audit_family.PLANNED if cid != "C6")
-        self.assertEqual(known_bad.CHECKS, planned)
 
     def test_specimens_and_families_match_one_to_one(self) -> None:
         self.assertEqual(

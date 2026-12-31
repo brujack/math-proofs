@@ -15,6 +15,7 @@ from typing import ClassVar
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "audit_prune.py"
 STAMPS = [f"2026121{day}T000000Z" for day in range(1, 6)]
 OLD = STAMPS[:2]
+MISSING = "no file"
 
 
 class PruneTests(unittest.TestCase):
@@ -151,7 +152,10 @@ class PruneTests(unittest.TestCase):
         self.results(OLD[0], self.doc(verdict, checks=checks))
         (self.repo / "audits").mkdir(exist_ok=True)
         text = json.dumps(self.LISTED) if listed is None else listed
-        (self.repo / "audits" / "known-bad.json").write_text(text, encoding="utf-8")
+        path = self.repo / "audits" / "known-bad.json"
+        path.unlink(missing_ok=True)
+        if text != MISSING:
+            path.write_text(text, encoding="utf-8")
         self.prune()
         return OLD[0] in self.left()
 
@@ -178,6 +182,9 @@ class PruneTests(unittest.TestCase):
             ("not ended", fake, "running", "C7 fail, C11 fail"),
             ("left to another machine", fake, "away", "C7 fail, C11 fail"),
             ("missed in a run of some checks", fake, "partial", "C7 pass"),
+            ("refused by another of some checks", fake, "partial", "C5 fail"),
+            ("honest refused by one check", honest, "partial", "C7 fail"),
+            ("entries of another shape", fake, "fail", ["C7", {"id": ["C11"]}]),
             ("no list of checks", fake, "fail", None),
             ("honest refused", honest, "fail", "C7 fail"),
             ("honest stopped", honest, "error", "C7 error"),
@@ -187,7 +194,7 @@ class PruneTests(unittest.TestCase):
                 self.assertTrue(self.specimen_left(family, verdict, checks))
 
     def test_a_specimen_stays_when_the_list_cannot_be_read(self) -> None:
-        for listed in ("{", "[]"):
+        for listed in ("{", "[]", MISSING):
             with self.subTest(listed=listed):
                 self.assertTrue(
                     self.specimen_left(

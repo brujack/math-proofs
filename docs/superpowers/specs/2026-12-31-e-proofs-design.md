@@ -89,13 +89,13 @@ The project README says both.
 
 ### 4. Hypotheses and their counterexamples
 
-Each hypothesis gets a named theorem that shows the statement without it is false.
+Each hypothesis gets a named theorem that shows the statement without it is false. `hR` as a whole and `h : R …` are not in the table: they say what a program run is, so without them there is no statement about one.
 
 | Hypothesis | Without it | Theorem |
 | ---------- | ---------- | ------- |
 | `hN` in `E.tail` | `N = 0`: the upper bound is `1 / 0`, which is 0 in Lean, and the gap is e | `E.tail_zero` |
-| `m < b` in `E.split` and `E.program` | the relation that always holds passes, with the cut at 0 | `E.split_needs_cut` |
-| `hD` in `E.digits` and `E.program` | `N = 1`, `D = 1`: the number is 10, e gives 27 | `E.digits_too_few` |
+| `m < b` in `E.split` and `E.program` | the relation that always holds passes, with the cut at 0 | `E.split_needs_cut`, `E.program_needs_cut` |
+| `hD` in `E.digits` and `E.program` | `N = 1`, `D = 1`: the number is 10, e gives 27 | `E.digits_too_few`, `E.program_too_few` |
 | `hN` in `E.digits_exact` | `N = 0`, `D = 0`: 0 and 2 | `E.digits_exact_zero` |
 | the bound in `E.digits_exact` | `N = 4`, `D = 1`: 26 and 27, though `hD` holds | `E.digits_one_short` |
 | the spare places in `E.digits_zeros` | `N = 4`, `D = 1`, `j = 1`: one short, and the next digit is 1 | `E.zeros_need_spare` |
@@ -105,7 +105,7 @@ Each hypothesis gets a named theorem that shows the statement without it is fals
 
 Sanity theorems: `E.tail_one` (`1 < e − 1 < 2`), `E.split_four` (a relation with the README's worked example, the pair (24, 64) for the range from 0 to 4, satisfies the hypothesis of `E.split`) and `E.five_decimals` (`⌊e · 10^5⌋₊ = 271828`).
 
-No gate reads these eleven names: they are not in the challenge. The review of PR1 checks them against this section.
+No gate reads these thirteen names: they are not in the challenge. The review of PR1 checks them against this section.
 
 ### 5. The citation ban
 
@@ -117,7 +117,7 @@ There is no `type_of%` converse, because no Mathlib theorem states one of the se
 
 ### 6. How the proofs are made
 
-The review already produced complete proofs of all the theorems in sections 2 and 4, to be sure that the statements are true and that the ban leaves a way. They were written by Claude (Opus 5.6), not by the worker. PR1 uses them, tidied into `e/E/Basic.lean`. The same gates judge them as judge the worker's proofs, and the README says who wrote them.
+The review already produced complete proofs of all the theorems in sections 2 and 4, to be sure that the statements are true and that the ban leaves a way. They were written by Claude (Opus 5.6), not by the worker. They are in [draft.lean.txt](2026-12-31-e/draft.lean.txt) (sha256 `da855fe78430dac856e434dc349fa0111d0e52d6f271dd1088cb33de8204ee3d`). PR1 uses them, tidied into `e/E/Basic.lean`. The same gates judge them as judge the worker's proofs, and the README says who wrote them.
 
 For `fib` every proof had to come from the worker, because that project tested the worker. Sending finished proofs through it again would add nothing to what the kernel checks.
 
@@ -131,9 +131,9 @@ A pull request cannot hold the statements alone: `make fidelity` refuses a proje
 ## Verification
 
 - `make fidelity LIB=E`, `make build LIB=E` and `make check-proofs LIB=E` pass, then `make test`.
-- Done already: one file with the seven headlines, the eight theorems of the table and its paragraph, and the three sanity theorems, all with proofs, compiles against the pinned Mathlib. Each depends on no axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and reaches none of the five banned names.
-- Done already, in a throwaway clone with `sorry` bodies and the five theorems of the first draft: the preflight accepts the challenge, the project matches it, and the gate's only refusal is `Illegal axiom detected: 'sorryAx'`.
-- Done already, in exact arithmetic with e enclosed by rationals: `E.tail` for `N` from 1 to 59; `E.digits` for 2,080 pairs `(N, D)` with `hD`, of which 22 need the second case; `E.digits_zeros` in 40 cases; the closed form in `E.split` for random cuts, for halving, and for the Python program's chunks with pairwise merging.
+- Done already: [draft.lean.txt](2026-12-31-e/draft.lean.txt), with the seven headlines, the nine theorems of the table, `E.zeros_occur` and the three sanity theorems, all with proofs, compiles against the pinned Mathlib. Each depends on no axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and reaches none of the five banned names.
+- Done already: stage 1's preflight and the modes `challenge-pre` and `challenge` accept a challenge with these seven statements (external review, round 1). The comparison with a finished project is left for PR1; for the five statements of the first draft it ran, and its only refusal was `Illegal axiom detected: 'sorryAx'`.
+- Done already, in exact arithmetic with e enclosed by rationals: for every `N` from 1 to 80 and every `D` with `hD`, 4,195 pairs, `E.digits` holds, and 34 of them need the second case; `E.digits_zeros` holds for every `j` that its hypothesis allows, 40 cases, of which 6 have a spare place. The closed form in `E.split` holds for random cuts, for halving, and for the Python program's chunks with pairwise merging.
 - The audit ends with a pass on two processor models.
 
 ## Requirements
@@ -142,12 +142,12 @@ A pull request cannot hold the statements alone: `make fidelity` refuses a proje
 - **R2.** `[PR1]` `e/challenge/EChallenge.lean` declares exactly the seven theorems `E.tail`, `E.split`, `E.digits`, `E.digits_exact`, `E.digits_zeros`, `E.program` and `E.irrational` with the statements in the Lean block of Design section 2, each with a docstring that says in plain words what it states, and `e/comparator.json` lists those seven in `theorem_names`.
 - **R3.** `[PR1]` `e/forbidden.json` lists exactly `Real.exp_bound`, `Real.exp_bound'`, `Complex.exp_bound`, `Complex.exp_bound'` and `Complex.sum_div_factorial_le`, each with module `Mathlib.Analysis.Complex.Exponential`.
 - **R4.** `[PR1]` The library `E` proves the seven theorems of R2 under the same names, with the statements copied verbatim.
-- **R5.** `[PR1]` The library `E` proves `E.tail_zero`, `E.split_needs_cut`, `E.digits_too_few`, `E.digits_exact_zero`, `E.digits_one_short`, `E.zeros_need_spare` and `E.zeros_need_short`, each contradicting its headline with the hypothesis named in the table of Design section 4 removed, and `E.zeros_occur` with the values 2718281828458 and 2718281828459 for `N = 16`, `D = 12`.
+- **R5.** `[PR1]` The library `E` proves `E.tail_zero`, `E.split_needs_cut`, `E.program_needs_cut`, `E.digits_too_few`, `E.program_too_few`, `E.digits_exact_zero`, `E.digits_one_short`, `E.zeros_need_spare` and `E.zeros_need_short`, each contradicting its headline with the hypothesis named in the table of Design section 4 removed, and `E.zeros_occur` with the values 2718281828458 and 2718281828459 for `N = 16`, `D = 12`.
 - **R6.** `[PR1]` The library `E` proves the sanity theorems `E.tail_one`, `E.split_four` and `E.five_decimals : ⌊Real.exp 1 * 10 ^ 5⌋₊ = 271828`.
 - **R7.** `[PR1]` `e/README.md` follows the project README standard, links the `math` repo's `e` project, says that the choice of `N` and the program code are not covered, names `Real.exp_bound'` and `Complex.sum_div_factorial_le` as the closest Mathlib results, and says that Claude (Opus 5.6) wrote the proofs.
 - **R8.** `[PR1]` `e/CLAUDE.md` names the five banned results, the lemmas that they make unusable as Design section 5 lists them, and the two series lemmas to use instead.
 - **R9.** `[PR1]` The root README's `## Proofs` table lists `e`, and `.github/workflows/e.yml` is the renderer's output.
-- **R10.** `[PR2]` `audits/e/` holds the audit inputs of the family `e` and its `site.json`, and the root README's `## Audits` table lists it.
+- **R10.** `[PR2]` `audits/e/` holds the audit inputs of the family `e` and its `site.json`, which says that Claude (Opus 5.6) wrote the proofs, and the root README's `## Audits` table lists it.
 - **V1.** `make test` passes on the PR1 head.
 - **V2.** The audit of `e` passes on `claude` and on workstation, and its page is on the audit site.
 - **N1.** No theorem claims anything about the programs' choice of `N` or about their code.
@@ -182,3 +182,22 @@ Disposition:
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
+
+## External Review
+
+### Round 1 (reviewed at `4231c0be3330c42847db97ea5110e51d0bfff5b5`)
+
+Report: [round1.md](2026-12-31-e-proofs-design.external-review/round1.md)
+
+#### Author response
+
+| finding | disposition | evidence | reviewer verdict | operator (Step 9) |
+| ------- | ----------- | -------- | ---------------- | ----------------- |
+| F1.1 | Fixed | the proofs are in `2026-12-31-e/draft.lean.txt`, with their sha256 in section 6 | unjudged | |
+| F1.2 | Fixed | `E.program_needs_cut` and `E.program_too_few` are proved and in the table and R5; section 4 says why `hR` and `h` are not in the table | unjudged | |
+| F1.3 | Fixed | recounted with stated ranges: 4,195 pairs, 34, 40 and 6 for `N` up to 80; the same count gives 2,081 and 23 for `N` up to 59, as the reviewer found | unjudged | |
+| F1.4 | Fixed | renamed in the draft; it now has 20 theorems under the names of this spec | unjudged | |
+| F1.5 | Fixed | added to R10 | unjudged | |
+| F1.6 | Fixed | the Verification bullet says what ran on which statements | unjudged | |
+
+Stopped: reviewer recommended stopping in round 1

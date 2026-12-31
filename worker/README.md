@@ -159,7 +159,7 @@ The probe is advisory. It never changes `sandbox_ok` and never refuses a `/check
 
 ## The frontier engine
 
-`/prove` has two kinds of engine. `qwen4` is the default: the local model, 8 attempts, today's prompt. `opus` and `fable` call the `claude` CLI on the operator's Ultra subscription. A client picks one with `worker_client.py prove <project> <theorem> --engine opus`. For `opus` or `fable` the client needs `/health`'s `frontier_ok` to be true instead of `model_reachable`. When it is false the client prints `frontier engine unavailable: <frontier_reason>` and exits 8.
+`/prove` has two kinds of engine. `qwen4` is the local model, 8 attempts, today's prompt; the service uses it when a request names no engine. The client sends `opus` unless told otherwise. `opus` and `fable` call the `claude` CLI on the operator's Ultra subscription. A client picks one with `worker_client.py prove <project> <theorem> --engine opus`. For `opus` or `fable` the client needs `/health`'s `frontier_ok` to be true instead of `model_reachable`. When it is false the client prints `frontier engine unavailable: <frontier_reason>` and exits 8.
 
 The worker uses no API key. A frontier job makes at most `frontier_attempts` (4) attempts, one at a time, whatever `parallel_attempts` says. A request's `attempts` field caps that number.
 
@@ -171,7 +171,7 @@ The engine is chosen by hand, per `prove` call (operator decision, 2026-12-14). 
 
 | Theorem | Engine |
 | --- | --- |
-| A sanity theorem, or a one-step lemma whose statement already names the step | `qwen4` |
+| A sanity theorem, or a one-step lemma whose statement already names the step | `opus` (until 2026-12-31: `qwen4`) |
 | A headline theorem, or any theorem whose proof needs a plan of more than one step | `opus` |
 | A theorem `opus` leaves `open` after a run, when splitting it into helper statements is not wanted | `fable` |
 

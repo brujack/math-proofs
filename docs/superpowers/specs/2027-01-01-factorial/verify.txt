@@ -1,0 +1,51 @@
+Factorial.sieve 1 ok
+Factorial.loop_exists 1 ok
+Factorial.swing_ten 1 ok
+Factorial.swing 1 ok
+Factorial.share 1 ok
+Factorial.share_zero 1 ok
+Factorial.loop_one 1 ok
+Factorial.sieve_exists 1 ok
+Factorial.run_exists 1 ok
+Factorial.sieve_start 1 ok
+Factorial.sieve_too_early 1 ok
+Factorial.sieve_list 1 ok
+Factorial.sieve_list_start 1 ok
+Factorial.program 1 ok
+Factorial.rust 1 ok
+Factorial.rust_met 1 ok
+Factorial.rust_start 1 ok
+Factorial.rust_too_early 1 ok
+Factorial.rust_once 1 ok
+Factorial.rust_all 1 ok
+Factorial.python 1 ok
+Factorial.python_met 1 ok
+Factorial.python_start 1 ok
+Factorial.python_once 1 ok
+Factorial.python_all 1 ok
+final Factorial.swing_ten ok engine=opus
+final Factorial.swing ok engine=opus
+final Factorial.share ok engine=opus
+final Factorial.share_zero ok engine=opus
+final Factorial.loop_exists ok engine=opus
+final Factorial.loop_one ok engine=opus
+final Factorial.sieve_exists ok engine=opus
+final Factorial.run_exists ok engine=opus
+final Factorial.sieve ok engine=opus
+final Factorial.sieve_start ok engine=opus
+final Factorial.sieve_too_early ok engine=opus
+final Factorial.sieve_list ok engine=opus
+final Factorial.sieve_list_start ok engine=opus
+final Factorial.program ok engine=opus
+final Factorial.rust ok engine=opus
+final Factorial.rust_met ok engine=opus
+final Factorial.rust_start ok engine=opus
+final Factorial.rust_too_early ok engine=opus
+final Factorial.rust_once ok engine=opus
+final Factorial.rust_all ok engine=opus
+final Factorial.python ok engine=opus
+final Factorial.python_met ok engine=opus
+final Factorial.python_start ok engine=opus
+final Factorial.python_once ok engine=opus
+final Factorial.python_all ok engine=opus
+completeness ok

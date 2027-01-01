@@ -167,6 +167,10 @@ Still to do: the same gates and `make test` on PR1, and the audit on two process
 - **N1.** No theorem claims anything about the programs' code or their running time.
 - **N2.** No new axiom, and no change to a gate, to the worker or to the pinned Mathlib.
 
+## Amendments
+
+- N2 -> No new axiom, and no change to a gate, to the worker or to the pinned Mathlib, except that `scripts/verify_prove_journal.py` also accepts exactly `by sorry` as an open proof body, in a pull request of its own. — The skeleton writes its open bodies as `by sorry`, and the checker knew only a bare `sorry`, so it refused all 25 runs although every proof matched the worker's journal. Operator, 2027-01-01: "Change checker".
+
 ## Multi-Lens Review
 
 Reviewed at commit: `45453c3` (the first draft, with five theorems)

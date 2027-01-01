@@ -6,8 +6,12 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import signal
+import subprocess
+import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,6 +26,17 @@ PASSING = """
         def test_a(self): pass
         def test_b(self): pass
 """
+
+
+def _runs(pid: int) -> bool:
+    """Whether the process still runs; a dead one that nobody collected does not."""
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 class RunCase(unittest.TestCase):
@@ -52,6 +67,15 @@ class SlotsTests(unittest.TestCase):
         cpus = list(range(48))
         self.assertEqual(len(run_parallel.slots(cpus, 3 * room)), 3)
         self.assertEqual(run_parallel.slots(cpus, 2 * room - 1), [cpus])
+
+    def test_no_slot_grows_when_memory_leaves_cpus_over(self) -> None:
+        room = run_parallel.CPUS_PER_SLOT * lean_pool.BYTES_PER_WORKER
+        for count in range(2, 9):
+            with self.subTest(count=count):
+                parts = run_parallel.slots(list(range(48)), count * room)
+                sizes = [len(part) for part in parts]
+                self.assertEqual(sizes, [run_parallel.CPUS_PER_SLOT] * count)
+                self.assertEqual(len({c for part in parts for c in part}), sum(sizes))
 
     def test_a_small_machine_runs_one_file_at_a_time_on_every_cpu(self) -> None:
         for count in (1, 2, 2 * run_parallel.CPUS_PER_SLOT - 1):
@@ -102,22 +126,109 @@ class RunTests(RunCase):
         )
         code, out = self.run_main()
         self.assertEqual(code, 1)
-        self.assertIn("test_quits.py: the number of its tests is unknown", out)
+        self.assertIn("test_quits.py: it ended without accounting for its tests", out)
 
-    def test_a_file_that_ran_fewer_tests_than_it_has_fails_the_run(self) -> None:
+    def test_a_file_that_stops_before_its_last_test_fails_the_run(self) -> None:
         self.put(
             "test_few.py",
             """
-            import sys, unittest
+            import unittest
             class T(unittest.TestCase):
+                def run(self, result=None):
+                    super().run(result)
+                    result.stop()
                 def test_a(self): pass
-                if "-c" in sys.orig_argv:
-                    def test_b(self): pass
+                def test_b(self): pass
+                def test_c(self): pass
             """,
         )
         code, out = self.run_main()
         self.assertEqual(code, 1)
-        self.assertIn("test_few.py: ran 1 tests, and unittest finds 2 in it", out)
+        self.assertIn("test_few.py: 2 of its tests neither ran nor were skipped", out)
+
+    def test_a_class_or_module_that_skips_itself_passes(self) -> None:
+        self.put(
+            "test_class.py",
+            """
+            import unittest
+            class Skips(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): raise unittest.SkipTest("no tool")
+                def test_a(self): self.fail()
+                def test_b(self): self.fail()
+            class Runs(unittest.TestCase):
+                def test_c(self): pass
+                @unittest.skip("one")
+                def test_d(self): self.fail()
+            """,
+        )
+        self.put(
+            "test_module.py",
+            """
+            import unittest
+            def setUpModule(): raise unittest.SkipTest("no tool")
+            class T(unittest.TestCase):
+                def test_a(self): self.fail()
+            class U(unittest.TestCase):
+                def test_b(self): self.fail()
+            """,
+        )
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertIn("test-python: test_class.py: 2 tests", out)
+        self.assertIn("test-python: test_module.py: 0 tests", out)
+
+    def test_a_process_left_behind_does_not_hold_the_run(self) -> None:
+        self.put(
+            "test_leaves.py",
+            """
+            import subprocess, unittest
+            class T(unittest.TestCase):
+                def test_a(self):
+                    child = subprocess.Popen(["sleep", "15"])
+                    child.returncode = 0  # no ResourceWarning: leaving it is the point
+            """,
+        )
+        start = time.monotonic()
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_a_stopped_run_takes_its_children_along(self) -> None:
+        self.put(
+            "test_long.py",
+            f"""
+            import subprocess, unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_a(self):
+                    child = subprocess.Popen(["sleep", "60"])
+                    half = Path({str(self.dir / "half")!r})
+                    half.write_text(str(child.pid))
+                    half.rename({str(self.dir / "pid")!r})
+                    child.wait()
+            """,
+        )
+        script = Path(run_parallel.__file__).resolve()
+        runner = subprocess.Popen(
+            [sys.executable, str(script), "--tests-dir", str(self.dir)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(runner.kill)
+        deadline = time.monotonic() + 30
+        while not (self.dir / "pid").exists():
+            self.assertLess(time.monotonic(), deadline, "the test never started")
+            time.sleep(0.02)
+        sleeper = int((self.dir / "pid").read_text())
+        runner.send_signal(signal.SIGTERM)
+        out, _ = runner.communicate(timeout=30)
+        self.assertEqual(runner.returncode, 128 + signal.SIGTERM, out)
+        self.assertEqual(out.splitlines()[-1], "FAILED (stopped by signal 15)")
+        while _runs(sleeper):
+            self.assertLess(time.monotonic(), deadline, "the grandchild still runs")
+            time.sleep(0.02)
 
     def test_a_file_that_cannot_be_imported_fails_the_run(self) -> None:
         self.put("test_broken.py", "import no_such_module_here\n")
@@ -131,8 +242,9 @@ class RunTests(RunCase):
             (code, out.splitlines()[-1]), (1, "FAILED (no test file found)")
         )
 
+    @unittest.skipUnless(hasattr(os, "sched_setaffinity"), "no CPU affinity here")
     def test_a_file_may_use_only_the_cpus_of_its_slot(self) -> None:
-        cpus = sorted(os.sched_getaffinity(0))[:1]
+        cpus = run_parallel.usable_cpus()[:1]
         self.put(
             "test_cpus.py",
             f"""
@@ -141,7 +253,9 @@ class RunTests(RunCase):
                 def test_a(self): self.assertEqual(os.sched_getaffinity(0), {{{cpus[0]}}})
             """,
         )
-        result = run_parallel.run_file(self.dir, "test_cpus.py", cpus)
+        result = run_parallel.run_file(
+            run_parallel.Processes(), self.dir, "test_cpus.py", cpus
+        )
         self.assertEqual(result.problem(), "", result.output)
 
     def test_files_run_at_the_same_time(self) -> None:
@@ -162,8 +276,10 @@ class RunTests(RunCase):
                             time.sleep(0.01)
                 """,
             )
-        cpu = min(os.sched_getaffinity(0))
-        with mock.patch.object(run_parallel, "slots", return_value=[[cpu], [cpu]]):
+        cpu = run_parallel.usable_cpus()[0]
+        # Two at once whatever this machine has: its own sizing is not under test here.
+        two = mock.patch.object(lean_pool, "workers", return_value=2)
+        with two, mock.patch.object(run_parallel, "slots", return_value=[[cpu], [cpu]]):
             code, out = self.run_main()
         self.assertEqual(code, 0, out)
 

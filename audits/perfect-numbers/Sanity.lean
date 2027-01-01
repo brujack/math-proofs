@@ -146,6 +146,71 @@ theorem rust_instance :
     · simp
   · simp [show ¬ p ≤ 4 from hp, show ¬ p ≤ 2 by omega]
 
+-- The Python program's conditions can hold together too: a run for L = 6, which makes the list [6].
+theorem python_instance :
+    ∃ (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ),
+      (∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p) ∧
+      (∀ p, s p 0 = 4) ∧
+      (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) ∧
+      (∀ p, R p =
+        if p ≤ Nat.size 6 / 2 + 3 then
+          if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+            if 6 < 2 ^ (p - 1) * (2 ^ p - 1) then []
+            else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+          else R (p + 1)
+        else []) ∧
+      R 0 = [6] := by
+  classical
+  have h6 : Nat.size 6 = 3 :=
+    le_antisymm (Nat.size_le.2 (by norm_num)) (Nat.lt_size.2 (by norm_num))
+  let s : ℕ → ℕ → ℤ := fun p i => Nat.rec 4 (fun _ x => (x * x - 2) % (2 ^ p - 1)) i
+  refine ⟨fun p => decide (2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p), s,
+    fun p => if p ≤ 2 then [6] else [],
+    fun p => by simp only [decide_eq_true_eq], fun _ => rfl, fun _ _ => rfl, fun p => ?_, rfl⟩
+  have hs3 : s 3 (3 - 2) = 0 := by decide
+  rw [h6]
+  by_cases hp : p ≤ 4
+  · interval_cases p
+    · simp
+    · simp
+    · norm_num
+      intro d h h'
+      omega
+    · simp only [hs3]; norm_num
+    · norm_num
+  · simp [show ¬ p ≤ 4 from hp, show ¬ p ≤ 2 by omega]
+
+-- The conditions on the Python function with the other bound can hold together too: a run for L = 6, which makes the list [6].
+theorem generator_instance :
+    ∃ (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ),
+      (∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p) ∧
+      (∀ p, s p 0 = 4) ∧
+      (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) ∧
+      (∀ p, R p =
+        if p < Nat.size 6 then
+          if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+            if 6 < 2 ^ (p - 1) * (2 ^ p - 1) then []
+            else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+          else R (p + 1)
+        else []) ∧
+      R 0 = [6] := by
+  classical
+  have h6 : Nat.size 6 = 3 :=
+    le_antisymm (Nat.size_le.2 (by norm_num)) (Nat.lt_size.2 (by norm_num))
+  let s : ℕ → ℕ → ℤ := fun p i => Nat.rec 4 (fun _ x => (x * x - 2) % (2 ^ p - 1)) i
+  refine ⟨fun p => decide (2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p), s,
+    fun p => if p ≤ 2 then [6] else [],
+    fun p => by simp only [decide_eq_true_eq], fun _ => rfl, fun _ _ => rfl, fun p => ?_, rfl⟩
+  rw [h6]
+  by_cases hp : p < 3
+  · interval_cases p
+    · simp
+    · simp
+    · norm_num
+      intro d h h'
+      omega
+  · simp [hp, show ¬ p ≤ 2 by omega]
+
 #print axioms smaller_divisors
 #print axioms perfect_instances
 #print axioms size_is_the_length
@@ -158,3 +223,5 @@ theorem rust_instance :
 #print axioms python_unfold
 #print axioms generator_unfold
 #print axioms rust_instance
+#print axioms python_instance
+#print axioms generator_instance

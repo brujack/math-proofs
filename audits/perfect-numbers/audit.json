@@ -47,7 +47,9 @@
     "rust_unfold",
     "python_unfold",
     "generator_unfold",
-    "rust_instance"
+    "rust_instance",
+    "python_instance",
+    "generator_instance"
   ],
   "manifest": "lake-manifest.json"
 }

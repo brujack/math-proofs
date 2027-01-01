@@ -231,7 +231,7 @@ class TestMakefileWiring(unittest.TestCase):
             for marker in (
                 "lint-python:",
                 "test-hooks:",
-                "unittest discover",
+                "tests/run_parallel.py",
                 "bash scripts/fidelity.sh",
                 "--list-libs",
             )

@@ -1,0 +1,182 @@
+"""The runner behind `make test-python`: every file runs, on its own CPUs, and a run that
+did less than it should is a failure."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import lean_pool
+import run_parallel
+
+GIB = 1 << 30
+PASSING = """
+    import unittest
+    class T(unittest.TestCase):
+        def test_a(self): pass
+        def test_b(self): pass
+"""
+
+
+class RunCase(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def put(self, name: str, text: str) -> None:
+        (self.dir / name).write_text(textwrap.dedent(text), encoding="utf-8")
+
+    def run_main(self) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = run_parallel.main(["--tests-dir", str(self.dir)])
+        return code, out.getvalue()
+
+
+class SlotsTests(unittest.TestCase):
+    def test_every_cpu_is_in_one_slot(self) -> None:
+        cpus = list(range(3, 51))
+        parts = run_parallel.slots(cpus, 1000 * GIB)
+        self.assertEqual(len(parts), 48 // run_parallel.CPUS_PER_SLOT)
+        self.assertEqual(sorted(c for part in parts for c in part), cpus)
+
+    def test_memory_limits_the_slots(self) -> None:
+        room = run_parallel.CPUS_PER_SLOT * lean_pool.BYTES_PER_WORKER
+        cpus = list(range(48))
+        self.assertEqual(len(run_parallel.slots(cpus, 3 * room)), 3)
+        self.assertEqual(run_parallel.slots(cpus, 2 * room - 1), [cpus])
+
+    def test_a_small_machine_runs_one_file_at_a_time_on_every_cpu(self) -> None:
+        for count in (1, 2, 2 * run_parallel.CPUS_PER_SLOT - 1):
+            with self.subTest(count=count):
+                cpus = list(range(count))
+                self.assertEqual(run_parallel.slots(cpus, 1000 * GIB), [cpus])
+
+    def test_unknown_memory_runs_one_file_at_a_time(self) -> None:
+        cpus = list(range(48))
+        self.assertEqual(run_parallel.slots(cpus, None), [cpus])
+
+
+class RunTests(RunCase):
+    def test_all_files_pass_and_the_tests_are_added_up(self) -> None:
+        self.put("test_one.py", PASSING)
+        self.put("test_two.py", PASSING)
+        self.put("helper.py", "raise SystemExit(3)\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^Ran 4 tests in .*\(2 files, ")
+        self.assertEqual(out.splitlines()[-1], "OK")
+
+    def test_a_failing_file_fails_the_run_and_shows_its_output(self) -> None:
+        self.put("test_good.py", PASSING)
+        self.put(
+            "test_bad.py",
+            """
+            import unittest
+            class T(unittest.TestCase):
+                def test_x(self): self.fail("the marker")
+            """,
+        )
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("AssertionError: the marker", out)
+        self.assertIn("test-python: test_good.py: 2 tests", out)
+        self.assertEqual(out.splitlines()[-1], "FAILED (files=1)")
+
+    def test_a_file_that_ends_early_with_exit_zero_fails_the_run(self) -> None:
+        self.put(
+            "test_quits.py",
+            """
+            import os, unittest
+            class T(unittest.TestCase):
+                def test_a(self): os._exit(0)
+                def test_b(self): pass
+            """,
+        )
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("test_quits.py: the number of its tests is unknown", out)
+
+    def test_a_file_that_ran_fewer_tests_than_it_has_fails_the_run(self) -> None:
+        self.put(
+            "test_few.py",
+            """
+            import sys, unittest
+            class T(unittest.TestCase):
+                def test_a(self): pass
+                if "-c" in sys.orig_argv:
+                    def test_b(self): pass
+            """,
+        )
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("test_few.py: ran 1 tests, and unittest finds 2 in it", out)
+
+    def test_a_file_that_cannot_be_imported_fails_the_run(self) -> None:
+        self.put("test_broken.py", "import no_such_module_here\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("no_such_module_here", out)
+
+    def test_no_test_file_is_a_failure(self) -> None:
+        code, out = self.run_main()
+        self.assertEqual(
+            (code, out.splitlines()[-1]), (1, "FAILED (no test file found)")
+        )
+
+    def test_a_file_may_use_only_the_cpus_of_its_slot(self) -> None:
+        cpus = sorted(os.sched_getaffinity(0))[:1]
+        self.put(
+            "test_cpus.py",
+            f"""
+            import os, unittest
+            class T(unittest.TestCase):
+                def test_a(self): self.assertEqual(os.sched_getaffinity(0), {{{cpus[0]}}})
+            """,
+        )
+        result = run_parallel.run_file(self.dir, "test_cpus.py", cpus)
+        self.assertEqual(result.problem(), "", result.output)
+
+    def test_files_run_at_the_same_time(self) -> None:
+        # each waits for the other's file, so one after the other would time out
+        for me, other in (("a", "b"), ("b", "a")):
+            self.put(
+                f"test_{me}.py",
+                f"""
+                import time, unittest
+                from pathlib import Path
+                here = Path(__file__).parent
+                class T(unittest.TestCase):
+                    def test_meet(self):
+                        (here / "{me}.here").touch()
+                        end = time.monotonic() + 20
+                        while not (here / "{other}.here").exists():
+                            self.assertLess(time.monotonic(), end, "alone")
+                            time.sleep(0.01)
+                """,
+            )
+        cpu = min(os.sched_getaffinity(0))
+        with mock.patch.object(run_parallel, "slots", return_value=[[cpu], [cpu]]):
+            code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+
+class SuiteTests(unittest.TestCase):
+    def test_every_test_file_of_the_repo_is_found(self) -> None:
+        here = Path(__file__).resolve().parent
+        self.assertEqual(
+            sorted(run_parallel.test_files(here)),
+            sorted(path.name for path in here.glob("test_*.py")),
+        )
+        self.assertIn(Path(__file__).name, run_parallel.test_files(here))
+
+
+if __name__ == "__main__":
+    unittest.main()

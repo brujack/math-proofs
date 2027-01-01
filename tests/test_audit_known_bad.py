@@ -165,6 +165,7 @@ class JudgeTests(unittest.TestCase):
         cases = {
             "no evidence file": one._replace(evidence=None),
             "for this record": one._replace(digest="0" * 64),
+            "no evidence": one._replace(evidence={**one.evidence, "version": 2}),
             "today's expected texts": one._replace(
                 evidence={**one.evidence, "found": {**found, "C7": "0" * 64}}
             ),
@@ -242,6 +243,45 @@ class JudgeTests(unittest.TestCase):
         self.assert_state(result, judging.UNEXPECTED, "rule of the other audits")
         flipped = [with_check(runs[0], "C9", status="fail"), *runs[1:]]
         self.assert_state(judging.judge(flipped, {}, True), judging.UNEXPECTED, "C9")
+
+
+class ControlTests(unittest.TestCase):
+    """A refusal counts only beside an honest run of the same audit."""
+
+    def setUp(self) -> None:
+        self.result = judging.judge(runs_of(SORRY), expected_of(SORRY), True)
+        self.doc = dict(runs_of(SORRY)[0].home.doc)
+        self.control = dict(runs_of(known_bad.HONEST)[0].home.doc)
+
+    def test_the_recorded_runs_met_the_same_audit(self) -> None:
+        found = judging.against_control(self.result, self.doc, self.control)
+        self.assertEqual(found, self.result)
+
+    def test_an_honest_run_of_another_audit_settles_nothing(self) -> None:
+        inputs = self.control["inputs"]
+        tool = "scripts/audit_external.py"
+        cases = {
+            "commit": {"sha": "0" * 40},
+            "Lean": {"toolchain": "leanprover/lean4:v4.0.0"},
+            "file changed": {"inputs": {**inputs, tool: "0" * 40}},
+            "file added": {"inputs": {**inputs, "scripts/new.py": "0" * 40}},
+        }
+        for name, fields in cases.items():
+            with self.subTest(differs=name):
+                control = {**self.control, **fields}
+                found = judging.against_control(self.result, self.doc, control)
+                self.assertEqual(found.state, judging.INCOMPLETE)
+                self.assertIn("another version of the audit", found.why[-1])
+
+    def test_a_wrong_result_stays_wrong(self) -> None:
+        wrong = self.result._replace(state=judging.UNEXPECTED, why=("C7",))
+        found = judging.against_control(wrong, self.doc, {**self.control, "sha": "x"})
+        self.assertEqual((found.state, found.why[0]), (judging.UNEXPECTED, "C7"))
+
+    def test_without_a_run_there_is_nothing_to_compare(self) -> None:
+        for doc, control in (({}, self.control), (self.doc, {})):
+            found = judging.against_control(self.result, doc, control)
+            self.assertEqual(found, self.result)
 
 
 class EvidenceTests(unittest.TestCase):
@@ -445,7 +485,7 @@ class PageTests(unittest.TestCase):
             body,
         )
         self.assertIn("The honest proof passed.", body)
-        self.assertIn("five entries come from trial runs", body)
+        self.assertIn("entries came from trial runs", body)
         self.assertIn("C19 | export faithfulness", body)
         self.assertIn("C12 | lake comparator", body)
         self.assertIn("Refused as expected, by C7 and C11", body)
@@ -547,10 +587,12 @@ class PageTests(unittest.TestCase):
         doc["toolchain"] = "leanprover/lean4:v9"
         doc["inputs"]["audits/tools.json"] = "1" * 40
         del doc["inputs"]["scripts/audit_jobs.py"]
+        doc["inputs"]["scripts/only_here.py"] = "2" * 40
         said = page.link_section(doc, ran)
         self.assertIn("the Lean version (leanprover/lean4:v9 here", said)
         self.assertIn("<code>audits/tools.json</code>", said)
         self.assertIn("<code>scripts/audit_jobs.py</code>", said)
+        self.assertIn("<code>scripts/only_here.py</code>", said)
         self.assertNotIn("the same Lean version", said)
 
     def test_a_real_page_without_a_run_only_links(self) -> None:

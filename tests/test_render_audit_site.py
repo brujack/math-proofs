@@ -6263,6 +6263,9 @@ class SpecimenTests(unittest.TestCase):
         self.assertNotIn("Test specimens", render_one(results())[0])
 
 
+HONEST = "known-bad-honest"
+
+
 class RecordedReader(FakeReader):
     """This repo's files as they are, and every attested input as its run recorded it."""
 
@@ -6323,6 +6326,54 @@ class CanItFailTests(unittest.TestCase):
 
         body = self.pages(RecordedReader(), add)["known-bad"]
         self.assertIn("Not as expected: hidden-sorry", body)
+
+    def edited(self, family: str, edit: Callable[[dict[str, Any]], None]) -> str:
+        """The page when every recorded run of `family` is edited, with fresh evidence."""
+        reader = RecordedReader()
+        kept: dict[str, Any] = {}
+
+        def change(audits: Path) -> None:
+            for path in (audits / family / "runs").glob("*/results.json"):
+                doc = json.loads(path.read_text("utf-8"))
+                edit(doc)
+                path.write_text(json.dumps(doc), "utf-8")
+                name = f"docs/known-bad/{family}-{path.parent.name}.json"
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                kept[name] = {**(read(name) or {}), "results_sha256": digest}
+
+        read = reader.json
+        with mock.patch.object(reader, "json", lambda p: kept.get(p) or read(p)):
+            return self.pages(reader, change)["known-bad"]
+
+    def test_an_honest_run_of_another_audit_gives_no_yes(self) -> None:
+        def same(_: dict[str, Any]) -> None:
+            pass
+
+        def newer(doc: dict[str, Any]) -> None:
+            doc["sha"] = "0" * 40
+
+        self.assertIn("Yes. The audit refused 6 of 6", self.edited(HONEST, same))
+        body = self.edited(HONEST, newer)
+        self.assertNotIn("Yes. The audit refused", body)
+        self.assertIn("0 of 6 fake proofs are shown to be refused", body)
+        self.assertIn("the honest proof ran with another version of the audit", body)
+
+    def test_honest_runs_with_other_exports_are_not_as_expected(self) -> None:
+        def differ(audits: Path) -> None:
+            path = next((audits / HONEST / "runs").glob("*/exports.sha256"))
+            path.write_text("0" * 64 + path.read_text("utf-8")[64:], "utf-8")
+
+        body = self.pages(RecordedReader(), differ)["known-bad"]
+        self.assertIn("Not as expected: honest.", body)
+
+    def test_a_run_that_cannot_be_read_is_not_as_expected(self) -> None:
+        def add(audits: Path) -> None:
+            run = audits / "known-bad-hidden-sorry" / "runs" / "20270101T000000Z"
+            run.mkdir()
+            (run / "results.json").write_text("{", "utf-8")
+
+        body = self.pages(RecordedReader(), add)["known-bad"]
+        self.assertIn("Not as expected: hidden-sorry.", body)
 
     def test_without_the_reviewed_list_nothing_is_as_expected(self) -> None:
         body = self.pages(RecordedReader(without="audits/known-bad.json"))["known-bad"]

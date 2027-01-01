@@ -2228,7 +2228,12 @@ def _specimens(
     found = {d for d in dirs if known_bad.is_specimen(d.name)}
     found |= {audits_dir / n for n in names if FAMILY_NAME.fullmatch(n)}
     in_order = sorted(found, key=lambda d: (d.name != known_bad.HONEST, d.name))
-    return [_specimen(d, reader, listed) for d in in_order]
+    specimens = [_specimen(d, reader, listed) for d in in_order]
+    control = next((s.doc for s in specimens if s.family == known_bad.HONEST), {})
+    return [
+        s._replace(result=judging.against_control(s.result, s.doc, control))
+        for s in specimens
+    ]
 
 
 class About(NamedTuple):

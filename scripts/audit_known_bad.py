@@ -33,6 +33,7 @@ FOLDER = "docs/known-bad"
 SAME = ("finished", "machine", "verdict")  # what a record keeps as it was in the run
 AS_EXPECTED, INCOMPLETE, UNEXPECTED = "as expected", "evidence incomplete", "unexpected"
 NOT_RUN = " not run"
+EVIDENCE_VERSION = 1
 
 
 class Refused(Exception):
@@ -111,7 +112,11 @@ def _run_problems(run: Run, expected: Mapping[str, str]) -> list[str]:
 def _lacking(run: Run, expected: Mapping[str, str]) -> list[str]:
     """What is missing before one run counts."""
     stamp, evidence = run.home.stamp, run.evidence
-    if not isinstance(evidence, dict) or evidence.get("results_sha256") != run.digest:
+    if (
+        not isinstance(evidence, dict)
+        or evidence.get("version") != EVIDENCE_VERSION
+        or evidence.get("results_sha256") != run.digest
+    ):
         return [f"run {stamp}: no evidence file for this record"]
     found = evidence.get("found")
     wanted = {cid: sha256(text.encode()) for cid, text in expected.items()}
@@ -157,6 +162,26 @@ def judge(
         all(s.get("C7") == "pass" for s in seen),
         (*wrong, *lacking),
     )
+
+
+def same_audit(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two runs audited the same commit with the same Lean and the same files."""
+    return all(one.get(key) == other.get(key) for key in ("sha", "toolchain")) and (
+        shared_inputs(one) == shared_inputs(other)
+    )
+
+
+def against_control(
+    result: Result, doc: Mapping[str, Any], control: Mapping[str, Any]
+) -> Result:
+    """`result` of a fake whose newest counted run is `doc`. It is settled only when the
+    honest specimen's run `control` met the same audit: a refusal says little when nothing
+    shows that this audit also accepts a proof."""
+    if not doc or not control or same_audit(doc, control):
+        return result
+    state = INCOMPLETE if result.state == AS_EXPECTED else result.state
+    why = "the honest proof ran with another version of the audit"
+    return result._replace(state=state, why=(*result.why, why))
 
 
 # ---- The evidence of one run ----
@@ -248,7 +273,7 @@ def evidence_of(repo: Path, run: Path, honest: Path) -> tuple[Path, dict[str, An
         if text in _check_text(run, raw, cid):
             found[cid] = sha256(text.encode())
     body = {
-        "version": 1,
+        "version": EVIDENCE_VERSION,
         "results_sha256": sha256(recorded.read_bytes()),
         "found": found,
     }

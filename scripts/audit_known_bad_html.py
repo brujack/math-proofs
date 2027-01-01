@@ -16,6 +16,7 @@ import known_bad
 
 TITLE = "Can this audit fail?"
 FOLDER = "known-bad"  # a project of this name is refused
+LIST = f"https://github.com/brujack/math-proofs/commits/master/{known_bad.FILE}"
 Table = Callable[[Sequence[str], Sequence[Sequence[str]]], str]
 Prose = Callable[[str], str]  # escapes a text and turns backticks into code
 
@@ -72,8 +73,7 @@ def _opening(specimens: Sequence[Specimen]) -> str:
         return f"<p><strong>{esc(text)}</strong></p>\n"
     return (
         f"<p><strong>Yes. The audit refused {done} of {len(fakes)} fake proofs, each by "
-        "exactly the checks on a list fixed before these runs. The honest proof "
-        "passed.</strong></p>\n"
+        "exactly the checks on a reviewed list. The honest proof passed.</strong></p>\n"
     )
 
 
@@ -169,11 +169,12 @@ def page_body(specimens: Sequence[Specimen], table: Table, prose: Prose) -> str:
         "through the same audit as the real ones. The fakes claim Goldbach's conjecture, "
         "which is not proved: each one cheats in a different way. The honest proof is "
         "there because an audit that refuses everything is worth nothing either.</p>\n"
-        "<p>The list says which checks must refuse each fake, and with what message. It "
-        "was reviewed and merged before the runs shown here. It is not a prediction for "
-        "every fake: five entries come from trial runs, and only the one for "
-        "changed-definition was written down before its first trial. Each result below "
-        "needs runs on two processor models that agree.</p>\n"
+        f'<p>The <a href="{LIST}">list</a> says which checks must refuse each fake, and '
+        "with what message. Its first version was merged on 31 December 2026, before the "
+        "first recorded runs started. It was not a prediction for every fake: five of its "
+        "six entries came from trial runs, and only the one for changed-definition was "
+        "written down before its first trial. Each result below needs runs on at least "
+        "two processor models, each of which did what the list says.</p>\n"
         + table(head, [_row(s, prose) for s in specimens])
         + _checks_section(specimens, table)
         + _limits(specimens)

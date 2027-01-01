@@ -1,7 +1,8 @@
 # descartes: circles that touch, and a walk that meets each one once
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes", to the question "Do you approve the descartes spec, so that I can start the proofs with Opus 5.6 on the worker?"
 - **Requested by:** the operator, 2027-01-01: "Yes", to the design with Descartes' rule, the other circle, whole numbers and the theorem that the walk meets each circle once.
 
 ## Problem
@@ -198,21 +199,21 @@ Reviewed at commit: `a3bfd1c5` (the first draft, with 26 statements)
 Finding: worth proving; no headline is false, and `Descartes.walk` matches the programs. (1) The programs accept four whole numbers and see no place, and nothing said that these are the bends of a real ring. (2) The check of `Descartes.first_ring` skipped 1,390 of its 2,000 rings. (3) "Exactly two circles" is false when the other one is a straight line. (4) Nothing said that overlap is not covered. (5) 50 of the 90 comparisons of the walk had no circle in them.
 Assumption: that the worker can close every theorem within its runs. The first long ones settle it.
 Changes: (1) `Descartes.every_ring`; (2) counted, on 15 roots; (3) docstring, section 3 and `Descartes.other_line`; (4) section 4; (5) said. Also its proposal to ask for one negative bend in `Descartes.whole` in place of a reduced ring.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Ergonomics
 
 Finding: (1) Two steps were missing between the side theorems and `Descartes.walk`; the reviewer wrote them and proved `Descartes.walk` from the steps alone. (2) Five docstrings left out a condition or said too much. (3) Section 6 gave the wrong reason for independence and only half of the argument.
 Assumption: that the worker finds these proofs within one answer of 32,000 tokens.
 Changes: (1) `Descartes.words` and `Descartes.carry`; (2) and (3) rewritten.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Risk
 
 Finding: no headline is wrong; wrong pictures of touching circles fail the condition, and eight altered walks are refused or cannot exist. (1) As (3) of Goal-Fit. (2) The condition of `Descartes.whole` had no counterexample. (3) As (2) of Goal-Fit. (4) The two counterexamples of `Descartes.rule` were not stated for `Descartes.rule_places`.
 Assumption: none in its own lens; the same as Goal-Fit outside it.
 Changes: (2) `Descartes.whole_outside`; (4) both are stated.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Adversarial Spec Review (comparison/judge designs only)
 
@@ -228,12 +229,12 @@ Report: [round1.md](2027-01-01-descartes-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | the Problem section says what is proved and what stays a matter of tests | unjudged | |
-| F1.2 | Fixed | section 7 has the measured lengths; `Descartes.product`, the table of products, is a new step above `Descartes.other_circle` | unjudged | |
-| F1.3 | Fixed | a sentence in section 5 | unjudged | |
-| F1.4 | Fixed | sections 5 and 6 both say "extra number" | unjudged | |
-| F1.5 | Fixed | section 4, "The order" | unjudged | |
-| F1.6 | Fixed | the Verification section names the commit | unjudged | |
-| F1.7 | Fixed | the reviewer's proof is kept as `walk-from-steps.lean.txt` | unjudged | |
+| F1.1 | Fixed | the Problem section says what is proved and what stays a matter of tests | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Fixed | section 7 has the measured lengths; `Descartes.product`, the table of products, is a new step above `Descartes.other_circle` | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.3 | Fixed | a sentence in section 5 | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.4 | Fixed | sections 5 and 6 both say "extra number" | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.5 | Fixed | section 4, "The order" | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.6 | Fixed | the Verification section names the commit | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.7 | Fixed | the reviewer's proof is kept as `walk-from-steps.lean.txt` | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

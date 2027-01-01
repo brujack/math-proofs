@@ -42,7 +42,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-31 | Known-bad proofs through the whole audit: seven specimens and a page "Can this audit fail?" | [spec](specs/2026-12-31-known-bad-audits-design.md) | Done: PR1 math-proofs#71, records math-proofs#76 to #79, PR2 math-proofs#81 |
 | 2027-01-01 | `factorial`: the prime swing formula, both sieves and the whole method | [spec](specs/2027-01-01-factorial-design.md) | Done: PR1 math-proofs#83, PR2 math-proofs#84, records math-proofs#85 |
 | 2027-01-01 | `perfect-numbers`: Euclid and Euler, the Lucas-Lehmer test and the whole method | [spec](specs/2027-01-01-perfect-numbers-design.md) | Approved; PR1 merged (math-proofs#86); PR2 (audit) in progress |
-| 2027-01-01 | `descartes`: four circles that touch, and a walk that meets each circle once | [spec](specs/2027-01-01-descartes-design.md) | Draft, reviewed; waits for approval |
+| 2027-01-01 | `descartes`: four circles that touch, and a walk that meets each circle once | [spec](specs/2027-01-01-descartes-design.md) | Approved; PR1 (the proofs) in progress |
 | 2026-12-31 | Roadmap: a harness that proves better (tested statements, a measured prover, a Lean session for Opus, shared lemmas) | [roadmap](plans/2026-12-31-better-proofs-roadmap.md) | In progress: step 2 has run on `e` and `factorial`; step 3 is postponed until a theorem stays open after three runs |
 | 2026-12-26 | audit checkers start without `lake env`, so an audited build cannot supply programs, libraries or configuration | [plan](plans/2026-12-26-audit-library-path.md) | Done |
 

@@ -1,0 +1,44 @@
+import PerfectNumbers
+import Mathlib.NumberTheory.LegendreSymbol.QuadraticReciprocity
+/-! What do the theorems of `PerfectNumbers` reach in Mathlib's files on the Lucas-Lehmer test, on
+squares modulo a prime and on reciprocity? It walks each theorem's full dependency closure and looks at
+the module that declares each constant. It fails when a theorem reaches one, when a control reaches
+none, and when there are not 24 theorems.
+Usage, from the repo root: lake env lean <a copy of this file that ends in .lean> -/
+open Lean
+def reach (env : Environment) (root : Name) : NameSet := Id.run do
+  let mut seen : NameSet := {}
+  let mut todo := #[root]
+  while !todo.isEmpty do
+    let n := todo.back!
+    todo := todo.pop
+    if seen.contains n then continue
+    seen := seen.insert n
+    if let some c := env.find? n then
+      for m in c.getUsedConstantsAsSet do
+        unless seen.contains m do todo := todo.push m
+  return seen
+def parts := ["LucasLehmer", "LegendreSymbol", "JacobiSymbol", "GaussSum", "Quadratic", "MulChar",
+  "Cyclotomic", "FieldTheory"]
+def hits (env : Environment) (root : Name) : Nat × Nat := Id.run do
+  let s := (reach env root).toList
+  let inside := s.filter fun n => match env.getModuleIdxFor? n with
+    | some i => let m := env.header.moduleNames[i.toNat]!.toString
+                parts.any fun p => (m.splitOn p).length > 1
+    | none => false
+  return (s.length, inside.length)
+run_cmd
+  let env ← getEnv
+  let mut lines := #[s!"modules whose name has one of {parts}"]
+  for r in [``lucas_lehmer_necessity, ``lucas_lehmer_sufficiency, ``ZMod.exists_sq_eq_two_iff] do
+    let (all, h) := hits env r
+    lines := lines.push s!"control {r}: {h} of {all} constants"
+    if h == 0 then throwError "control {r} finds nothing"
+  let names := env.constants.fold (init := #[]) fun acc n c =>
+    if n.getPrefix == `PerfectNumbers && !n.isInternal && c matches .thmInfo _ then acc.push n else acc
+  if names.size != 24 then throwError "{names.size} theorems, expected 24"
+  for r in names.qsort Name.lt do
+    let (all, h) := hits env r
+    lines := lines.push s!"{r}: {h} of {all} constants"
+    if h != 0 then throwError "{r} reaches {h}"
+  logInfo m!"{"\n".intercalate lines.toList}"

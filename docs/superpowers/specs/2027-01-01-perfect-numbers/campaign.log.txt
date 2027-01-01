@@ -1,0 +1,26 @@
+2027-01-01T19:21:10Z PerfectNumbers.zero_prime run 1 rc=0 engine=opus
+finished
+2027-01-01T19:24:26Z PerfectNumbers.euclid_euler run 1 rc=0 engine=opus
+2027-01-01T19:25:28Z PerfectNumbers.euclid_euler_zero run 1 rc=0 engine=opus
+2027-01-01T19:26:49Z PerfectNumbers.exponent run 1 rc=0 engine=opus
+2027-01-01T19:28:16Z PerfectNumbers.in_order run 1 rc=0 engine=opus
+2027-01-01T19:29:58Z PerfectNumbers.length run 1 rc=0 engine=opus
+2027-01-01T19:31:00Z PerfectNumbers.check run 1 rc=0 engine=opus
+2027-01-01T19:31:58Z PerfectNumbers.game_exists run 1 rc=0 engine=opus
+2027-01-01T19:38:28Z PerfectNumbers.game run 1 rc=0 engine=opus
+2027-01-01T19:39:33Z PerfectNumbers.game_two run 1 rc=0 engine=opus
+2027-01-01T19:40:45Z PerfectNumbers.game_start run 1 rc=0 engine=opus
+2027-01-01T19:44:16Z PerfectNumbers.ten run 1 rc=0 engine=opus
+2027-01-01T19:45:40Z PerfectNumbers.ten_limit run 1 rc=0 engine=opus
+2027-01-01T19:47:03Z PerfectNumbers.divide_odd run 1 rc=0 engine=opus
+2027-01-01T19:48:09Z PerfectNumbers.divide_all run 1 rc=0 engine=opus
+2027-01-01T19:50:45Z PerfectNumbers.loop run 1 rc=0 engine=opus
+2027-01-01T19:52:07Z PerfectNumbers.run_exists run 1 rc=0 engine=opus
+2027-01-01T19:53:31Z PerfectNumbers.rust run 1 rc=0 engine=opus
+2027-01-01T19:54:55Z PerfectNumbers.rust_met run 1 rc=0 engine=opus
+2027-01-01T19:56:18Z PerfectNumbers.bound_too_low run 1 rc=0 engine=opus
+2027-01-01T19:57:32Z PerfectNumbers.python run 1 rc=0 engine=opus
+2027-01-01T19:58:46Z PerfectNumbers.python_met run 1 rc=0 engine=opus
+2027-01-01T19:59:58Z PerfectNumbers.generator run 1 rc=0 engine=opus
+2027-01-01T20:01:08Z PerfectNumbers.generator_met run 1 rc=0 engine=opus
+finished

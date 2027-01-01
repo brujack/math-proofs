@@ -72,7 +72,7 @@ The Lean kernel, the three axioms, the citation ban, the comparison with the cha
 1. `e`: all 20 theorems are proved (2026-12-31), and the audit passed on two machines (2027-01-01).
 2. `factorial`: step 1 from the first day, and step 2's measurement of `opus`. All 25 theorems are proved (2027-01-01), each in its first run, with `claude-opus-5-6`: 29 attempts, 29 minutes from the first start to the last end, 5.79 USD at list price (the evidence `INDEX.txt` has the sources).
 3. Step 3 is postponed (operator, 2027-01-01: "Yes", to postponing the live Lean session). All 25 theorems of `factorial` closed in their first run, 21 of them on the first attempt. It comes back when a theorem stays open after its three runs.
-4. `perfect-numbers`, `descartes`, `primepi`, `pi` and the rest, with step 4 when the first shared lemma turns up.
+4. `perfect-numbers`: all 24 theorems are proved (2027-01-01), each in its first run: 31 attempts, 44 minutes from the first start to the last end, 8.72 USD at list price (the evidence `INDEX.txt` has the sources). Next: `descartes`, `primepi`, `pi` and the rest, with step 4 when the first shared lemma turns up.
 5. Later, as projects of their own: the transcendence of e, then new mathematics.
 
 ## How we know it works
@@ -84,3 +84,4 @@ After each project one row goes here. The harness is getting better if the later
 | `fib` (2026-12-14) | 14       | see its `INDEX.txt` | 5 helper statements | 0         | not recorded                          | 0     |
 | `e`                | 20       | 20                  | 0                   | 0         | 2 counterexamples, 1 sentence         | 0     |
 | `factorial`        | 25       | 25                  | 0                   | 0         | 1 too weak, 2 missing counterexamples, 1 missing join | 0 |
+| `perfect-numbers`  | 24       | 24                  | 0                   | 0         | 1 false docstring, 1 missing headline | 0     |

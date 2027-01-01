@@ -1,0 +1,28 @@
+modules whose name has one of [LucasLehmer, LegendreSymbol, JacobiSymbol, GaussSum, Quadratic, MulChar, Cyclotomic, FieldTheory]
+control lucas_lehmer_necessity: 1278 of 36668 constants
+control lucas_lehmer_sufficiency: 109 of 6576 constants
+control ZMod.exists_sq_eq_two_iff: 390 of 28117 constants
+PerfectNumbers.bound_too_low: 0 of 7500 constants
+PerfectNumbers.check: 0 of 2003 constants
+PerfectNumbers.divide_all: 0 of 3183 constants
+PerfectNumbers.divide_odd: 0 of 3219 constants
+PerfectNumbers.euclid_euler: 0 of 7339 constants
+PerfectNumbers.euclid_euler_zero: 0 of 3229 constants
+PerfectNumbers.exponent: 0 of 3487 constants
+PerfectNumbers.game: 0 of 7162 constants
+PerfectNumbers.game_exists: 0 of 681 constants
+PerfectNumbers.game_start: 0 of 3763 constants
+PerfectNumbers.game_two: 0 of 3419 constants
+PerfectNumbers.generator: 0 of 8605 constants
+PerfectNumbers.generator_met: 0 of 3249 constants
+PerfectNumbers.in_order: 0 of 1983 constants
+PerfectNumbers.length: 0 of 3356 constants
+PerfectNumbers.loop: 0 of 8598 constants
+PerfectNumbers.python: 0 of 8607 constants
+PerfectNumbers.python_met: 0 of 3251 constants
+PerfectNumbers.run_exists: 0 of 1498 constants
+PerfectNumbers.rust: 0 of 8613 constants
+PerfectNumbers.rust_met: 0 of 3284 constants
+PerfectNumbers.ten: 0 of 8463 constants
+PerfectNumbers.ten_limit: 0 of 8386 constants
+PerfectNumbers.zero_prime: 0 of 6424 constants

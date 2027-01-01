@@ -625,8 +625,8 @@ def _parser() -> argparse.ArgumentParser:
     prove.add_argument(
         "--engine",
         choices=ENGINES,
-        default="qwen4",
-        help="the engine that proves: qwen4 (default), opus or fable",
+        default="opus",
+        help="the engine that proves: opus (default), fable or qwen4",
     )
     prove.add_argument(
         "--apply", action="store_true", help="splice a closed proof into the file"

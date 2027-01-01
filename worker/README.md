@@ -45,12 +45,12 @@ Lean locates it, not the worker: `scripts/CheckProofs.lean locate <module> <theo
 | `model_timeout_s`   | 900                                                                    |
 | `compile_timeout_s` | 300                                                                    |
 | `parallel_attempts` | 1                                                                      |
-| `frontier_models`   | `{"opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}`             |
+| `frontier_models`   | `{"opus": "claude-opus-5-6", "fable": "claude-fable-5-2"}`             |
 | `frontier_effort`   | `high`                                                                 |
 | `frontier_attempts` | 4                                                                      |
 | `frontier_timeout_s` | 1200                                                                  |
 | `frontier_max_output_tokens` | 32000                                                         |
-| `frontier_cli_version` | `2.1.346`                                                           |
+| `frontier_cli_version` | `2.1.358`                                                           |
 
 ## Endpoints
 
@@ -159,17 +159,19 @@ The probe is advisory. It never changes `sandbox_ok` and never refuses a `/check
 
 ## The frontier engine
 
-`/prove` has two kinds of engine. `qwen4` is the default: the local model, 8 attempts, today's prompt. `opus` and `fable` call the `claude` CLI on the operator's Ultra subscription. A client picks one with `worker_client.py prove <project> <theorem> --engine opus`. For `opus` or `fable` the client needs `/health`'s `frontier_ok` to be true instead of `model_reachable`. When it is false the client prints `frontier engine unavailable: <frontier_reason>` and exits 8.
+`/prove` has two kinds of engine. `qwen4` is the local model, 8 attempts, today's prompt; the service uses it when a request names no engine. The client sends `opus` unless told otherwise. `opus` and `fable` call the `claude` CLI on the operator's Ultra subscription. A client picks one with `worker_client.py prove <project> <theorem> --engine opus`. For `opus` or `fable` the client needs `/health`'s `frontier_ok` to be true instead of `model_reachable`. When it is false the client prints `frontier engine unavailable: <frontier_reason>` and exits 8.
 
 The worker uses no API key. A frontier job makes at most `frontier_attempts` (4) attempts, one at a time, whatever `parallel_attempts` says. A request's `attempts` field caps that number.
 
 ### Choosing an engine
 
+**Since 2026-12-31 every theorem goes to `opus` (operator), which is the client's default.** On `e`, `qwen4` closed 4 of 20 theorems, all small checks, in 29 runs; `opus` closed the other 16, seven headlines included, in one run each, for 4.03 USD. The rest of this section is the record of how that was measured.
+
 The engine is chosen by hand, per `prove` call (operator decision, 2026-12-14). There is no automatic fallback: a job runs on one engine, and a job that ends `open` stays `open`. Moving to another engine is a new `prove` call, made by whoever runs the campaign.
 
 | Theorem | Engine |
 | --- | --- |
-| A sanity theorem, or a one-step lemma whose statement already names the step | `qwen4` |
+| A sanity theorem, or a one-step lemma whose statement already names the step | `opus` (until 2026-12-31: `qwen4`) |
 | A headline theorem, or any theorem whose proof needs a plan of more than one step | `opus` |
 | A theorem `opus` leaves `open` after a run, when splitting it into helper statements is not wanted | `fable` |
 

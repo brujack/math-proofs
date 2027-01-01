@@ -1,0 +1,53 @@
+{
+  "family": "perfect-numbers",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "b431dde00a444ba73656241065557fe98539d786",
+  "subdir": "perfect-numbers",
+  "module_prefix": "PerfectNumbers",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "PerfectNumbers"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "PerfectNumbers",
+      "config": "comparator.json",
+      "config_sha256": "f2392574cf546358bddcb314e057fed3ee56e2d79fdcd59ddd4a69b34b2e8154",
+      "challenge": "challenge/PerfectNumbersChallenge.lean",
+      "challenge_sha256": "4e47409abe15b132515e67135dd5005ded898c0e8462009537854d12dc025602",
+      "challenge_module": "PerfectNumbersChallenge",
+      "solution_module": "PerfectNumbers",
+      "theorem_names": [
+        "PerfectNumbers.euclid_euler",
+        "PerfectNumbers.game",
+        "PerfectNumbers.ten",
+        "PerfectNumbers.rust",
+        "PerfectNumbers.python",
+        "PerfectNumbers.generator"
+      ],
+      "targets": "audits/perfect-numbers/PerfectNumbers.targets.txt"
+    }
+  ],
+  "sanity": "audits/perfect-numbers/Sanity.lean",
+  "sanity_theorems": [
+    "smaller_divisors",
+    "perfect_instances",
+    "size_is_the_length",
+    "prime_means",
+    "euclid_euler_unfold",
+    "game_unfold",
+    "game_instance",
+    "ten_unfold",
+    "rust_unfold",
+    "python_unfold",
+    "generator_unfold",
+    "rust_instance"
+  ],
+  "manifest": "lake-manifest.json"
+}

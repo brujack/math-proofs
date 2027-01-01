@@ -1,0 +1,19 @@
+{
+  "challenge_module": "EChallenge",
+  "solution_module": "E",
+  "theorem_names": [
+    "E.tail",
+    "E.split",
+    "E.digits",
+    "E.digits_exact",
+    "E.digits_zeros",
+    "E.program",
+    "E.irrational"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

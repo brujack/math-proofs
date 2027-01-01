@@ -1,0 +1,66 @@
+E.split_four 1 ok
+E.split 1 ok
+E.split 2 ok
+E.split_needs_cut 1 ok
+E.tail 1 ok
+E.tail_zero 1 ok
+E.tail_one 1 ok
+E.tail_one 2 ok
+E.tail_one 3 ok
+E.five_decimals 1 ok
+E.five_decimals 2 ok
+E.five_decimals 3 ok
+E.digits 1 ok
+E.digits_too_few 1 ok
+E.digits_too_few 2 ok
+E.digits_too_few 3 ok
+E.digits_one_short 1 ok
+E.digits_one_short 2 ok
+E.digits_one_short 3 ok
+E.digits_exact 1 ok
+E.digits_exact_zero 1 ok
+E.digits_zeros 1 ok
+E.zeros_need_spare 1 ok
+E.zeros_need_short 1 ok
+E.zeros_occur 1 ok
+E.program 1 ok
+E.program_needs_cut 1 ok
+E.program_too_few 1 ok
+E.irrational 1 ok
+E.tail 2 ok
+E.tail_one 4 ok
+E.split 3 ok
+E.five_decimals 4 ok
+E.digits 2 ok
+E.digits_too_few 4 ok
+E.digits_one_short 4 ok
+E.digits_exact 2 ok
+E.digits_zeros 2 ok
+E.zeros_need_spare 2 ok
+E.zeros_need_short 2 ok
+E.zeros_occur 2 ok
+E.program 2 ok
+E.program_needs_cut 2 ok
+E.program_too_few 2 ok
+E.irrational 2 ok
+final E.split_four ok engine=qwen4
+final E.split ok engine=opus
+final E.split_needs_cut ok engine=qwen4
+final E.tail ok engine=opus
+final E.tail_zero ok engine=qwen4
+final E.tail_one ok engine=opus
+final E.five_decimals ok engine=opus
+final E.digits ok engine=opus
+final E.digits_too_few ok engine=opus
+final E.digits_one_short ok engine=opus
+final E.digits_exact ok engine=opus
+final E.digits_exact_zero ok engine=qwen4
+final E.digits_zeros ok engine=opus
+final E.zeros_need_spare ok engine=opus
+final E.zeros_need_short ok engine=opus
+final E.zeros_occur ok engine=opus
+final E.program ok engine=opus
+final E.program_needs_cut ok engine=opus
+final E.program_too_few ok engine=opus
+final E.irrational ok engine=opus
+completeness ok

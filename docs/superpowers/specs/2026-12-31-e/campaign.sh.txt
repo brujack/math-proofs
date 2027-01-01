@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Runs each named theorem of e once, in order, with one engine (spec 2026-12-31-e-proofs-design,
+# section 6, as changed by the operator on 2026-12-31). Skips a theorem that already has a
+# closed run, so the same list can be given to the next engine.
+# Usage: campaign.sh.txt <engine> <theorem>...
+# Stops at any exit of the client other than 0 (closed) and 1 (open).
+# Until 2026-12-31 14:00 UTC this script gave qwen4 up to three runs per theorem.
+set -u
+here=docs/superpowers/specs/2026-12-31-e
+engine="${1:?usage: campaign.sh.txt <engine> <theorem>...}"
+shift
+for theorem in "$@"; do
+  if grep -q "^${theorem} [0-9]* rc=0$" "${here}/runs.txt"; then
+    printf '%s: closed already, skipped\n' "${theorem}"
+    continue
+  fi
+  out=$(bash "${here}/run.sh.txt" "${theorem}" "${engine}")
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "${out}"
+  case "${out}" in
+    *" rc=0 "* | *" rc=1 "*) ;;
+    *) printf 'STOP: not a result\n'; exit 1 ;;
+  esac
+done
+printf 'finished: %s\n' "${engine}"

@@ -109,13 +109,13 @@ Each of these eleven was generated from its headline by leaving out that hypothe
 
 That all hypotheses can hold together is proved too, for every n: `Factorial.rust_met` and `Factorial.python_met`. They use `Factorial.loop_exists`, `Factorial.sieve_exists` and `Factorial.run_exists`. `hx` asks for `2 ≤ p`, because for `p = 1` no such loop exists (`Factorial.loop_one`), and the theorems would be about nothing. `Factorial.swing_ten` is the README's example: the swing of 10 is 252, and 10! = 252 · (5!)². `Factorial.program` is the common part of the two programs: the recursion gives n! for every way to know the primes.
 
-No gate reads these nineteen names: they are not in the challenge. The review of PR1 compares them with [skeleton.lean.txt](2027-01-01-factorial/skeleton.lean.txt), which has every statement with its docstring and no proofs.
+No gate reads these nineteen names: they are not in the challenge. PR1 compares them with a command, whose output goes into its text, with [skeleton.lean.txt](2027-01-01-factorial/skeleton.lean.txt), which has every statement with its docstring and no proofs.
 
 ### 5. The citation ban
 
 `factorial/forbidden.json` bans `Nat.pow_factorization_choose_le`, `Nat.factorization_choose_le_log` and `Nat.factorization_add_factorization_choose_le_log`, all in `Mathlib.Data.Nat.Choose.Factorization`, so that `Factorial.share` is not read off the binomial coefficient. Legendre's formula, `Nat.factorization_factorial`, is allowed: the README uses it as a known result, and the swing formula is what follows from it.
 
-The ban was tested by proofs that get past it. The first draft had only the first two names, and the review proved `Factorial.share` for primes from the third, so it was added. What still gets past is a proof that derives the bound for the binomial coefficient itself, from `Nat.factorization_choose'`. That is a derivation and not a citation, so it is allowed.
+The ban was tested by proofs that get past it. The first draft had only the first two names, and the review proved `Factorial.share` for primes from the third, so it was added. What still gets past is a proof that derives the bound for the binomial coefficient itself, from `Nat.factorization_choose` or `Nat.factorization_choose'`. That is a derivation and not a citation, so it is allowed.
 
 There is no `type_of%` converse, because no Mathlib theorem states one of the six.
 
@@ -141,7 +141,7 @@ Complete proofs exist already. Claude (Opus 5.6) wrote them to be sure that the 
 
 Done already:
 
-- In exact arithmetic, with [check.py.txt](2027-01-01-factorial/check.py.txt): `Factorial.swing` for n from 0 to 3,000; `Factorial.share` for 322,800 pairs (n, p), p not only prime; the loop against the count of odd quotients for 85,405 pairs; `Factorial.sieve` for 1,505 pairs (n, r); `Factorial.sieve_list` for n from 0 to 300; the whole method for 2,005 random splits into 1 to 9 groups, n up to 400. The review ran the Python program's own sieve and swing functions as well, and a Python model of Rust's split: 66,918 checks, n below 1,200.
+- In exact arithmetic, with [check.py.txt](2027-01-01-factorial/check.py.txt): `Factorial.swing` for n from 0 to 3,000; `Factorial.share` for 322,800 pairs (n, p), p not only prime; the loop against the count of odd quotients for 85,405 pairs; `Factorial.sieve` for 1,505 pairs (n, r); `Factorial.sieve_list` for n from 0 to 300; the whole method for 2,005 random splits into 1 to 9 groups, n up to 400. The review ran the Python program's own sieve and swing functions as well, and a Python model of Rust's split: 66,918 checks, n below 1,200 ([programs.py.txt](2027-01-01-factorial/programs.py.txt)).
 - In a scratch clone, the draft as the library and the six statements as the challenge pass `make fidelity`, `make build` and `make check-proofs`. No proof uses an axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and no proof reaches a banned name.
 
 Still to do: the same gates and `make test` on PR1, and the audit on two processor models.
@@ -194,3 +194,19 @@ Disposition:
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
+
+## External Review
+
+### Round 1 (reviewed at `f4a90f3460496ac4f72a502586bbc7c395cda39b`)
+
+Report: [round1.md](2027-01-01-factorial-design.external-review/round1.md)
+
+#### Author response
+
+| finding | disposition | evidence | reviewer verdict | operator (Step 9) |
+| ------- | ----------- | -------- | ---------------- | ----------------- |
+| F1.1 | Fixed | section 5 names both lemmas | unjudged | |
+| F1.2 | Fixed | section 4: PR1 compares by a command and shows its output | unjudged | |
+| F1.3 | Fixed | the script is in `2027-01-01-factorial/programs.py.txt` | unjudged | |
+
+Stopped: reviewer recommended stopping in round 1

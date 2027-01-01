@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -83,13 +84,16 @@ def test_files(tests_dir: Path) -> list[str]:
     return [path.name for path in files]
 
 
-def _call(argv: list[str], cpus: Sequence[int]) -> tuple[int, str]:
+def _call(
+    argv: list[str], cpus: Sequence[int], cwd: Path | None = None
+) -> tuple[int, str]:
     def pin() -> None:
         if hasattr(os, "sched_setaffinity"):
             os.sched_setaffinity(0, cpus)
 
     done = subprocess.run(
         argv,
+        cwd=cwd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -99,6 +103,14 @@ def _call(argv: list[str], cpus: Sequence[int]) -> tuple[int, str]:
         check=False,
     )
     return done.returncode, done.stdout
+
+
+def prepare(root: Path, cpus: Sequence[int]) -> tuple[int, str]:
+    """Lets `lake` fetch the packages of a new checkout once, before any file runs. Many
+    test files call `lake env`, and two first calls at once fail on git's index.lock."""
+    if not (root / "lakefile.toml").is_file() or shutil.which("lake") is None:
+        return 0, ""
+    return _call(["lake", "env", "true"], cpus, root)
 
 
 def run_file(tests_dir: Path, name: str, cpus: Sequence[int]) -> Result:
@@ -149,6 +161,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     start = time.monotonic()
     cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else [0]
+    code, output = prepare(args.tests_dir.resolve().parent, cpus)
+    if code != 0:
+        print(f"{output}\nFAILED (lake env true: exit {code})")
+        return 1
     parts = slots(cpus, lean_pool.available_bytes())
     results = run_all(args.tests_dir, parts)
     bad = [result for result in results if result.problem()]

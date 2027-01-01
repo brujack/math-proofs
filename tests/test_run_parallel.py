@@ -168,6 +168,68 @@ class RunTests(RunCase):
         self.assertEqual(code, 0, out)
 
 
+class PrepareTests(RunCase):
+    """`lake` fetches the packages of a new checkout, and two at once break each other."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = self.dir
+        self.dir = self.root / "tests"
+        self.dir.mkdir()
+        (self.root / "lakefile.toml").touch()
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        self.lake = bin_dir / "lake"
+        path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        patcher = mock.patch.dict(os.environ, {"PATH": path})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def put_lake(self, text: str) -> None:
+        self.lake.write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
+        self.lake.chmod(0o755)
+
+    def test_the_packages_are_fetched_once_before_any_file_runs(self) -> None:
+        self.put_lake('echo "$PWD $*" >> calls')
+        for name in ("one", "two"):
+            self.put(
+                f"test_{name}.py",
+                f"""
+                import unittest
+                from pathlib import Path
+                class T(unittest.TestCase):
+                    def test_a(self):
+                        self.assertTrue(Path({str(self.root / "calls")!r}).exists())
+                """,
+            )
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        calls = (self.root / "calls").read_text(encoding="utf-8")
+        self.assertEqual(calls, f"{self.root.resolve()} env true\n")
+
+    def test_a_failed_fetch_stops_the_run_with_its_output(self) -> None:
+        self.put_lake("echo the-reason >&2; exit 3")
+        self.put("test_one.py", PASSING)
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("the-reason", out)
+        self.assertNotIn("test_one.py", out)
+        self.assertEqual(out.splitlines()[-1], "FAILED (lake env true: exit 3)")
+
+    def test_a_folder_without_a_lakefile_needs_no_lake(self) -> None:
+        (self.root / "lakefile.toml").unlink()
+        self.put_lake("exit 3")
+        self.put("test_one.py", PASSING)
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+    def test_a_machine_without_lake_still_runs_the_files(self) -> None:
+        self.put("test_one.py", PASSING)
+        with mock.patch.object(run_parallel.shutil, "which", return_value=None):
+            code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+
 class SuiteTests(unittest.TestCase):
     def test_every_test_file_of_the_repo_is_found(self) -> None:
         here = Path(__file__).resolve().parent

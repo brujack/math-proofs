@@ -27,6 +27,7 @@ Each project has its own page with the theorem, its statement in mathematics and
 |---|---|---|
 | [e](e/README.md) | The digits of `e` that a program prints are right, and `e` is irrational | ![CI](https://github.com/brujack/math-proofs/actions/workflows/e.yml/badge.svg?event=pull_request) |
 | [euclid](euclid/README.md) | There are infinitely many primes | ![CI](https://github.com/brujack/math-proofs/actions/workflows/euclid.yml/badge.svg?event=pull_request) |
+| [factorial](factorial/README.md) | The prime swing method gives `n!`, from the sieve to the last multiplication | ![CI](https://github.com/brujack/math-proofs/actions/workflows/factorial.yml/badge.svg?event=pull_request) |
 | [fib](fib/README.md) | Fibonacci partial sums, coprime neighbours and the gcd identity | ![CI](https://github.com/brujack/math-proofs/actions/workflows/fib.yml/badge.svg?event=pull_request) |
 
 ## Audits

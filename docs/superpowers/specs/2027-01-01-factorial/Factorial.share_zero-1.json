@@ -1,0 +1,1 @@
+{"status": "closed", "proof": "by\n  intro h\n  have h1 := h 0 1\n  rw [one_pow] at h1\n  omega", "log": [{"attempt": 1, "outcome": "pass", "completion_tokens": 576, "wall_s": 25.399, "proof": "by\n  intro h\n  have h1 := h 0 1\n  rw [one_pow] at h1\n  omega", "feedback": "", "lookup": "none", "names": [], "lookup_s": 0.0}]}

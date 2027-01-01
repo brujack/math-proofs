@@ -1,0 +1,16 @@
+factorial proving campaign: evidence index (spec 2027-01-01-factorial-design, R10)
+
+Mathlib rev: fc4f59e577feb1a4956671bc04ac18aaaf8cd842
+Worker rev: 9d7f4c275eec67ef563b990013e103420ffec77e for every run
+Engine: opus = claude-opus-5-6 through `claude -p` (the frontier engine), for every run
+Runner: run.sh.txt, one run of one theorem. campaign.sh.txt ran them in order: Factorial.sieve and
+Factorial.loop_exists first, then the others in file order, at most three runs each. None needed a
+second run.
+Per run: <theorem>-<n>.json (client stdout), .stderr, .module.lean.txt (the module sent), and one
+line in runs.txt. engines.txt names the engine of each run.
+skeleton.lean.txt: the statements as approved, every body open; the first module sent.
+draft.lean.txt: Claude's own proofs, made before the statements were approved. No engine was sent it.
+statements.py.txt: compares the library outside the proof bodies with skeleton.lean.txt.
+statements.txt: its output.
+verify.txt: output of scripts/verify_prove_journal.py.
+check.py.txt, programs.py.txt: the numeric checks of the statements, made before the proofs.

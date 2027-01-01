@@ -1,0 +1,18 @@
+"""Compare a library with its skeleton outside the proof bodies, byte for byte."""
+import re, sys
+sk, lib = (open(p, encoding="utf-8").read() for p in sys.argv[1:3])
+want = int(sys.argv[3])
+parts = re.split(r"(?<=:=)(?: by)?\s+sorry\n", sk)
+tail = parts.pop()
+if len(parts) != want: sys.exit(f"skeleton has {len(parts)} open bodies, expected {want}")
+pos = 0
+for i, part in enumerate(parts, 1):
+    at = lib.find(part, pos)
+    if at < 0 or (i == 1 and at != 0): sys.exit(f"DIFFERS at statement {i}")
+    # what was skipped must be indented proof text: no new top-level line
+    bad = [l for l in lib[pos:at].split("\n")[1:] if l and not l[0].isspace()]
+    if bad: sys.exit(f"extra top-level text before statement {i}: {bad[0]}")
+    pos = at + len(part)
+bad = [l for l in lib[pos:].split("\n")[1:] if l and not l[0].isspace()]
+if bad or tail.strip(): sys.exit(f"extra text at the end: {bad or tail}")
+print(f"{want} of {want} statements, docstrings, imports and order equal the skeleton byte for byte")

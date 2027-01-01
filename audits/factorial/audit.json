@@ -1,0 +1,57 @@
+{
+  "family": "factorial",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "99014f0e35f3c0150a864cf61835717805b5fcb1",
+  "subdir": "factorial",
+  "module_prefix": "Factorial",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "Factorial"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "Factorial",
+      "config": "comparator.json",
+      "config_sha256": "57a0a1b9219aa75e7c6693a0b6f405ccd8147c05f829971b8c44d8d6f52f710b",
+      "challenge": "challenge/FactorialChallenge.lean",
+      "challenge_sha256": "4628cc943fb2a519306e39a257fe66bc04c326d7a533e3a745d19d6b61a8acf7",
+      "challenge_module": "FactorialChallenge",
+      "solution_module": "Factorial",
+      "theorem_names": [
+        "Factorial.swing",
+        "Factorial.share",
+        "Factorial.sieve",
+        "Factorial.sieve_list",
+        "Factorial.rust",
+        "Factorial.python"
+      ],
+      "targets": "audits/factorial/Factorial.targets.txt"
+    }
+  ],
+  "sanity": "audits/factorial/Sanity.lean",
+  "sanity_theorems": [
+    "factorial_defining_equations",
+    "division_cuts_off",
+    "swing_unfold",
+    "swing_instance",
+    "share_unfold",
+    "crossing_out",
+    "sieve_unfold",
+    "sieve_list_unfold",
+    "loop_instance",
+    "loop_exists",
+    "groups_hold_each_once",
+    "product_over_groups",
+    "rust_unfold",
+    "python_unfold",
+    "rust_instance",
+    "python_instance"
+  ],
+  "manifest": "lake-manifest.json"
+}

@@ -1,0 +1,15 @@
+== c4sanity: exit 0 ==
+'exp_one_is_the_series' depends on axioms: [propext, Classical.choice, Quot.sound]
+'factorial_defining_equations' does not depend on any axioms
+'floor_cuts_off' depends on axioms: [propext, Classical.choice, Quot.sound]
+'tail_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'split_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'split_instance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'digits_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'digits_instance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'digits_exact_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'fract_is_the_rest' depends on axioms: [propext, Classical.choice, Quot.sound]
+'digits_zeros_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'program_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'irrational_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'irrational_excludes_fractions' depends on axioms: [propext, Classical.choice, Quot.sound]

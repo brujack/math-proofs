@@ -1,0 +1,23 @@
+== c3build: exit 0 ==
+⚠ [3878/3879] Built EChallenge (1.2s)
+warning: EChallenge.lean: imports `Mathlib.Algebra.BigOperators.Group.Finset.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EChallenge.lean: imports `Mathlib.Algebra.Order.Floor.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EChallenge.lean: imports `Mathlib.Algebra.Order.Floor.Ring` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EChallenge.lean: imports `Mathlib.Analysis.Complex.Exponential` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EChallenge.lean: imports `Mathlib.NumberTheory.Real.Irrational` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EChallenge.lean:9:8: declaration uses `sorry`
+warning: EChallenge.lean:19:8: declaration uses `sorry`
+warning: EChallenge.lean:30:8: declaration uses `sorry`
+warning: EChallenge.lean:38:8: declaration uses `sorry`
+warning: EChallenge.lean:46:8: declaration uses `sorry`
+warning: EChallenge.lean:53:8: declaration uses `sorry`
+warning: EChallenge.lean:62:8: declaration uses `sorry`
+⚠ [3879/3879] Ran EChallenge:irArts
+warning: EChallenge.lean: imports `Mathlib.Algebra.BigOperators.Group.Finset.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EChallenge.lean: imports `Mathlib.Algebra.Order.Floor.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EChallenge.lean: imports `Mathlib.Algebra.Order.Floor.Ring` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EChallenge.lean: imports `Mathlib.Analysis.Complex.Exponential` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: EChallenge.lean: imports `Mathlib.NumberTheory.Real.Irrational` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+Build completed successfully (3879 jobs).
+
+== c3export0: exit 0 ==

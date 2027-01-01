@@ -61,10 +61,10 @@ The citation ban in `forbidden.json` keeps the proofs from citing Mathlib's own 
 | 7 | A sieve exists for every `n` | `Factorial/Basic.lean:Factorial.sieve_exists` |
 | 8 | The loop and the recursion exist for every split into groups | `Factorial/Basic.lean:Factorial.run_exists` |
 | 9 | The Rust program's sieve leaves exactly the primes | `Factorial/Basic.lean:Factorial.sieve` |
-| 10 | It must start with nothing crossed out | `Factorial/Basic.lean:Factorial.sieve_start` |
-| 11 | It must not stop before `r² > n` | `Factorial/Basic.lean:Factorial.sieve_too_early` |
+| 10 | With 2 crossed out from the start, 2 is missing | `Factorial/Basic.lean:Factorial.sieve_start` |
+| 11 | Stopped too early it can leave other numbers: for `n = 4`, stopped at 2, it leaves 4 | `Factorial/Basic.lean:Factorial.sieve_too_early` |
 | 12 | The Python program's sieve lists exactly the primes | `Factorial/Basic.lean:Factorial.sieve_list` |
-| 13 | It must start with nothing crossed out | `Factorial/Basic.lean:Factorial.sieve_list_start` |
+| 13 | With 2 crossed out from the start, 2 is missing | `Factorial/Basic.lean:Factorial.sieve_list_start` |
 | 14 | The recursion gives `n!`, however the primes are found and split | `Factorial/Basic.lean:Factorial.program` |
 | 15 | The whole Rust method gives `n!` | `Factorial/Basic.lean:Factorial.rust` |
 | 16 | Its conditions can hold together, for every `n` | `Factorial/Basic.lean:Factorial.rust_met` |
@@ -97,7 +97,7 @@ The statements were written by Claude (Opus 5.6), which also proved them all onc
 
 ## Axioms
 
-The proofs use only `propext`, `Quot.sound` and `Classical.choice`; `make check-proofs` checks every constant.
+The proofs use only `propext`, `Quot.sound` and `Classical.choice`; `make check-proofs` checks every constant. One step of the worked example, `Factorial.swing_ten`, is a calculation that the kernel does itself (`decide +kernel`); this adds no axiom.
 
 ## Statement fidelity
 

@@ -1,0 +1,26 @@
+2027-01-01T14:58:10Z Factorial.sieve run 1 rc=0 engine=opus
+2027-01-01T14:59:16Z Factorial.loop_exists run 1 rc=0 engine=opus
+2027-01-01T15:00:45Z Factorial.swing_ten run 1 rc=0 engine=opus
+2027-01-01T15:02:48Z Factorial.swing run 1 rc=0 engine=opus
+2027-01-01T15:03:55Z Factorial.share run 1 rc=0 engine=opus
+2027-01-01T15:04:42Z Factorial.share_zero run 1 rc=0 engine=opus
+2027-01-01T15:05:32Z Factorial.loop_one run 1 rc=0 engine=opus
+2027-01-01T15:06:28Z Factorial.sieve_exists run 1 rc=0 engine=opus
+2027-01-01T15:07:26Z Factorial.run_exists run 1 rc=0 engine=opus
+2027-01-01T15:08:21Z Factorial.sieve_start run 1 rc=0 engine=opus
+2027-01-01T15:09:09Z Factorial.sieve_too_early run 1 rc=0 engine=opus
+2027-01-01T15:10:34Z Factorial.sieve_list run 1 rc=0 engine=opus
+2027-01-01T15:11:25Z Factorial.sieve_list_start run 1 rc=0 engine=opus
+2027-01-01T15:13:27Z Factorial.program run 1 rc=0 engine=opus
+2027-01-01T15:14:48Z Factorial.rust run 1 rc=0 engine=opus
+2027-01-01T15:15:47Z Factorial.rust_met run 1 rc=0 engine=opus
+2027-01-01T15:16:46Z Factorial.rust_start run 1 rc=0 engine=opus
+2027-01-01T15:18:49Z Factorial.rust_too_early run 1 rc=0 engine=opus
+2027-01-01T15:19:51Z Factorial.rust_once run 1 rc=0 engine=opus
+2027-01-01T15:20:42Z Factorial.rust_all run 1 rc=0 engine=opus
+2027-01-01T15:21:34Z Factorial.python run 1 rc=0 engine=opus
+2027-01-01T15:22:38Z Factorial.python_met run 1 rc=0 engine=opus
+2027-01-01T15:23:31Z Factorial.python_start run 1 rc=0 engine=opus
+2027-01-01T15:24:33Z Factorial.python_once run 1 rc=0 engine=opus
+2027-01-01T15:25:21Z Factorial.python_all run 1 rc=0 engine=opus
+finished

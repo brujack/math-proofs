@@ -8,9 +8,16 @@ Factorial.loop_exists first, then the others in file order, at most three runs e
 second run.
 Per run: <theorem>-<n>.json (client stdout), .stderr, .module.lean.txt (the module sent), and one
 line in runs.txt. engines.txt names the engine of each run.
-skeleton.lean.txt: the statements as approved, every body open; the first module sent.
+skeleton.lean.txt: the statements as approved, every body open. The client writes the body of the
+theorem it asks for as a bare `sorry`, so the first module sent differs from it in that one body.
 draft.lean.txt: Claude's own proofs, made before the statements were approved. No engine was sent it.
-statements.py.txt: compares the library outside the proof bodies with skeleton.lean.txt.
+statements.py.txt: puts the proofs of the closed runs into skeleton.lean.txt and compares the
+result with the library.
 statements.txt: its output.
-verify.txt: output of scripts/verify_prove_journal.py.
+verify.txt: output of scripts/verify_prove_journal.py in the version that also accepts `by sorry` as
+an open body (spec, amendment to N2), sha256
+c7f27f7549854596f79108f96effcb46d843f2f7505b402532a11c13e8f324e0.
+campaign.log.txt: when each run ended. The first one began at 2027-01-01T14:56:17Z.
+Cost: the worker's own count for the week (`frontier_spent_week` of its /health) was 7.459592 USD
+before the first run and 13.250512 USD after the last. That is the list price of the tokens.
 check.py.txt, programs.py.txt: the numeric checks of the statements, made before the proofs.

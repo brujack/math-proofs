@@ -70,7 +70,7 @@ The Lean kernel, the three axioms, the citation ban, the comparison with the cha
 ## Order
 
 1. `e`: all 20 theorems are proved (2026-12-31), and the audit passed on two machines (2027-01-01).
-2. `factorial`: step 1 from the first day, and step 2's measurement of `opus`. All 25 theorems are proved (2027-01-01), each in its first run, with `claude-opus-5-6`: 29 attempts, 29 minutes, 5.79 USD at list price.
+2. `factorial`: step 1 from the first day, and step 2's measurement of `opus`. All 25 theorems are proved (2027-01-01), each in its first run, with `claude-opus-5-6`: 29 attempts, 29 minutes from the first start to the last end, 5.79 USD at list price (the evidence `INDEX.txt` has the sources).
 3. Decide on step 3 with those numbers.
 4. `perfect-numbers`, `descartes`, `primepi`, `pi` and the rest, with step 4 when the first shared lemma turns up.
 5. Later, as projects of their own: the transcendence of e, then new mathematics.

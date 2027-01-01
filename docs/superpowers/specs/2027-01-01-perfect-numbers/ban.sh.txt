@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# The checks of perfect-numbers that no gate makes (spec 2027-01-01-perfect-numbers-design, R2, R7, R12).
+# Usage: bash ban.sh.txt   (from the repo root). Exits 0 only when every check passes.
+# It builds first: the Lean check reads the compiled module and not the source.
+set -u
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+src=perfect-numbers/PerfectNumbers/Basic.lean
+challenge=perfect-numbers/challenge/PerfectNumbersChallenge.lean
+home=Mathlib.NumberTheory.LucasLehmer
+names=(lucas_lehmer_sufficiency LucasLehmer.order_ineq LucasLehmer.order_ω
+  LucasLehmer.ω_pow_eq_one LucasLehmer.ω_pow_eq_neg_one LucasLehmer.ω_pow_formula)
+check() { lake env lean --run scripts/CheckProofs.lean --root "${PWD}" --src "${PWD}/perfect-numbers" "$@"; }
+
+lake build PerfectNumbers.Basic > /dev/null || { printf 'FAIL: the library does not build\n'; exit 1; }
+
+pairs=()
+for name in "${names[@]}"; do pairs+=("${name}" "${home}"); done
+check forbidden-names "${pairs[@]}" || { printf 'FAIL: a banned name does not exist\n'; exit 1; }
+printf 'ok: all %s names exist in %s\n' "${#names[@]}" "${home}"
+
+check forbidden PerfectNumbers.Basic "${names[@]}" || { printf 'FAIL: a banned lemma is reached\n'; exit 1; }
+printf 'ok: no constant of PerfectNumbers.Basic reaches one of them\n'
+
+bad=$(sed -nE 's/^(public )?(meta )?import (all )?//p' "${src}" "${challenge}" | grep -vE '^Mathlib\.' ; \
+  sed -nE 's/^(public )?(meta )?import (all )?//p' "${src}" "${challenge}" | grep -xE 'Mathlib\.Tactic')
+if [ -n "${bad}" ]; then printf 'FAIL: import %s\n' "${bad}"; exit 1; fi
+printf 'ok: %s imports, all modules under Mathlib by name\n' "$(grep -cE '^(public )?import ' <(cat "${src}" "${challenge}"))"
+
+python3 -I - "${here}/skeleton.lean.txt" "${challenge}" <<'PY' || exit 1
+import re, sys
+entry = re.compile(r"(?s)/-- .*? -/\ntheorem (\S+).*?:=\n  sorry\n")
+skeleton, challenge = ({m[1]: m[0] for m in entry.finditer(open(p, encoding="utf-8").read())} for p in sys.argv[1:3])
+if len(skeleton) != 24 or len(challenge) != 6:
+    sys.exit(f"FAIL: {len(skeleton)} entries in the skeleton and {len(challenge)} in the challenge, expected 24 and 6")
+for name, text in challenge.items():
+    if skeleton.get(name) != text:
+        sys.exit(f"FAIL: {name} differs between the challenge and the skeleton")
+print("ok: 6 of 6 challenge entries equal the skeleton, docstrings included")
+PY

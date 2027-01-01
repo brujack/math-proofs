@@ -1,0 +1,18 @@
+{
+  "challenge_module": "PerfectNumbersChallenge",
+  "solution_module": "PerfectNumbers",
+  "theorem_names": [
+    "PerfectNumbers.euclid_euler",
+    "PerfectNumbers.game",
+    "PerfectNumbers.ten",
+    "PerfectNumbers.rust",
+    "PerfectNumbers.python",
+    "PerfectNumbers.generator"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

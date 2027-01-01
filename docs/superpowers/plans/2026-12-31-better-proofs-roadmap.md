@@ -69,8 +69,8 @@ The Lean kernel, the three axioms, the citation ban, the comparison with the cha
 
 ## Order
 
-1. `e`: all 20 theorems are proved (2026-12-31). PR1 and the audit are next.
-2. `factorial`: step 1 from the first day, and step 2's measurement of `opus`.
+1. `e`: all 20 theorems are proved (2026-12-31), and the audit passed on two machines (2027-01-01).
+2. `factorial`: step 1 from the first day, and step 2's measurement of `opus`. All 25 theorems are proved (2027-01-01), each in its first run, with `claude-opus-5-6`: 29 attempts, 29 minutes from the first start to the last end, 5.79 USD at list price (the evidence `INDEX.txt` has the sources).
 3. Decide on step 3 with those numbers.
 4. `perfect-numbers`, `descartes`, `primepi`, `pi` and the rest, with step 4 when the first shared lemma turns up.
 5. Later, as projects of their own: the transcendence of e, then new mathematics.
@@ -82,4 +82,5 @@ After each project one row goes here. The harness is getting better if the later
 | Project            | Theorems | Closed without help | With helpers        | Left open | Wrong statements found before proving | After |
 | ------------------ | -------- | ------------------- | ------------------- | --------- | ------------------------------------- | ----- |
 | `fib` (2026-12-14) | 14       | see its `INDEX.txt` | 5 helper statements | 0         | not recorded                          | 0     |
-| `e`                | 20       | running             |                     |           | 2 counterexamples, 1 sentence         |       |
+| `e`                | 20       | 20                  | 0                   | 0         | 2 counterexamples, 1 sentence         | 0     |
+| `factorial`        | 25       | 25                  | 0                   | 0         | 1 too weak, 2 missing counterexamples, 1 missing join | 0 |

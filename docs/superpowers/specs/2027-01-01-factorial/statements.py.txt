@@ -1,0 +1,26 @@
+"""Is the library the skeleton plus the worker's proofs, and nothing else?
+
+Usage: python3 -I statements.py.txt <library .lean>   (this file's folder is the evidence folder)
+Puts the proof of each theorem's closed run into the skeleton, in place of its open body, and
+compares the result with the library byte for byte.
+"""
+import json, pathlib, re, sys
+here = pathlib.Path(__file__).resolve().parent
+closed = {}
+for line in (here / "runs.txt").read_text().splitlines():
+    theorem, n, rc = line.split()
+    if rc == "rc=0":
+        closed[theorem] = json.loads((here / f"{theorem}-{n}.json").read_text("utf-8"))["proof"]
+skeleton = (here / "skeleton.lean.txt").read_text("utf-8")
+parts = re.split(r" by\n  sorry(?=\n)", skeleton)
+text, used = "", []
+for part in parts[:-1]:
+    theorem = re.findall(r"(?m)^theorem (\S+)", part)[-1]
+    used.append(theorem)
+    text += part + " " + closed[theorem].strip()
+text += parts[-1]
+if len(used) != 25 or sorted(used) != sorted(closed):
+    sys.exit(f"{len(used)} open bodies in the skeleton, {len(closed)} closed runs, expected 25 of each")
+if text != pathlib.Path(sys.argv[1]).read_text("utf-8"):
+    sys.exit("DIFFERS: the library is not the skeleton plus the proofs of the closed runs")
+print("the library equals the skeleton with the 25 logged proofs put in, byte for byte")

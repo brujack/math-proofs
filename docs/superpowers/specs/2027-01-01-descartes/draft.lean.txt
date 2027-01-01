@@ -1,0 +1,1724 @@
+module
+
+public import Mathlib.Algebra.BigOperators.Fin
+public import Mathlib.Analysis.Complex.Norm
+public import Mathlib.Data.List.FinRange
+public import Mathlib.Data.Set.Card
+import Mathlib.Algebra.Module.BigOperators
+import Mathlib.Analysis.Complex.Basic
+import Mathlib.Data.Fin.Tuple.Sort
+import Mathlib.Data.Fintype.Lattice
+import Mathlib.LinearAlgebra.Matrix.NonsingularInverse
+import Mathlib.LinearAlgebra.Matrix.Notation
+import Mathlib.Order.WellFounded
+import Mathlib.Tactic.FieldSimp
+import Mathlib.Tactic.FinCases
+import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.LinearCombination
+import Mathlib.Tactic.Module
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Push
+import Mathlib.Tactic.Ring
+
+/-!
+# Circles that touch
+
+Descartes' rule for four circles that touch each other, the other circle that touches three of them, and the walk of
+the two programs, which meets every circle of a packing once. Small checks show that the statements mean what they claim
+and that their conditions are needed.
+-/
+
+set_option linter.unnecessarySeqFocus false
+set_option linter.unreachableTactic false
+set_option linter.unusedSectionVars false
+set_option linter.unusedSimpArgs false
+set_option linter.unusedTactic false
+set_option linter.unusedVariables false
+
+namespace Desc
+
+/-- swap circle `i` for the other one: twice the sum of the others minus the old one -/
+def sw {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (i : Fin 4) : Fin 4 → V :=
+  Function.update q i ((2 : ℤ) • ∑ j, q j - (3 : ℤ) • q i)
+
+theorem sw_self {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (i : Fin 4) :
+    sw q i i = (2 : ℤ) • ∑ j, q j - (3 : ℤ) • q i := by simp [sw]
+theorem sw_ne {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (i j : Fin 4) (h : j ≠ i) :
+    sw q i j = q j := by simp [sw, h]
+theorem sw_sum {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (i : Fin 4) :
+    ∑ j, sw q i j = (3 : ℤ) • ∑ j, q j - (4 : ℤ) • q i := by
+  have h1 : ∑ j, sw q i j = sw q i i + ∑ j ∈ Finset.univ.erase i, q j := by
+    rw [← Finset.add_sum_erase _ _ (Finset.mem_univ i)]
+    congr 1
+    exact Finset.sum_congr rfl fun j hj => sw_ne q i j (Finset.ne_of_mem_erase hj)
+  have h2 : ∑ j, q j = q i + ∑ j ∈ Finset.univ.erase i, q j :=
+    (Finset.add_sum_erase _ _ (Finset.mem_univ i)).symm
+  rw [h1, sw_self, h2]; module
+theorem sw_sw {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (i : Fin 4) : sw (sw q i) i = q := by
+  funext j
+  by_cases h : j = i
+  · subst h; rw [sw_self, sw_sum, sw_self]; module
+  · rw [sw_ne _ _ _ h, sw_ne _ _ _ h]
+theorem sw_map {V W : Type*} [AddCommGroup V] [AddCommGroup W] (f : V →+ W) (q : Fin 4 → V) (i : Fin 4) :
+    (fun j => f (sw q i j)) = sw (fun j => f (q j)) i := by
+  funext j
+  by_cases h : j = i
+  · subst h; simp [sw_self]
+  · rw [sw_ne _ _ _ h, sw_ne _ _ _ h]
+
+/-- `a j` is largest, no two add up to less than `e`, and the way back does not raise `a j` -/
+def Inv (e : ℤ) (a : Fin 4 → ℤ) (j : Fin 4) : Prop :=
+  (∀ i, a i ≤ a j) ∧ (∀ i l, i ≠ l → e ≤ a i + a l) ∧ sw a j j ≤ a j
+
+theorem inv_step' (e : ℤ) (he : 0 ≤ e) (a : Fin 4 → ℤ) (i j : Fin 4) (h1 : ∀ i, a i ≤ a j)
+    (h2 : ∀ i l, i ≠ l → e ≤ a i + a l) (hij : i ≠ j) :
+    Inv e (sw a i) i ∧ a j + 2 * e ≤ sw a i i := by
+  have H : a j + 2 * e ≤ sw a i i := by
+    rw [sw_self, Fin.sum_univ_four]
+    have a0 := h1 0; have a1 := h1 1; have a2 := h1 2; have a3 := h1 3
+    have b01 := h2 0 1 (by decide); have b02 := h2 0 2 (by decide); have b03 := h2 0 3 (by decide)
+    have b12 := h2 1 2 (by decide); have b13 := h2 1 3 (by decide); have b23 := h2 2 3 (by decide)
+    simp only [smul_eq_mul]
+    fin_cases i <;> fin_cases j <;> simp at * <;> omega
+  refine ⟨⟨fun l => ?_, fun l m hlm => ?_, ?_⟩, H⟩
+  · by_cases h : l = i
+    · rw [h]
+    · rw [sw_ne _ _ _ h]; have := h1 l; omega
+  · by_cases hl : l = i
+    · subst hl
+      rw [sw_ne a l m (Ne.symm hlm)]
+      have := h2 m j; have := h1 m
+      by_cases hmj : m = j
+      · subst hmj; have := h2 l m hlm; have := h1 l; omega
+      · have := h2 m j hmj; omega
+    · rw [sw_ne _ _ _ hl]
+      by_cases hm : m = i
+      · subst hm
+        by_cases hlj : l = j
+        · subst hlj; have := h2 m l (Ne.symm hlm); have := h1 m; omega
+        · have := h2 l j hlj; omega
+      · rw [sw_ne _ _ _ hm]; exact h2 l m hlm
+  · rw [sw_sw]; have := h1 i; omega
+
+theorem inv_step (e : ℤ) (he : 0 ≤ e) (a : Fin 4 → ℤ) (i j : Fin 4) (h : Inv e a j) (hij : i ≠ j) :
+    Inv e (sw a i) i ∧ a j + 2 * e ≤ sw a i i := inv_step' e he a i j h.1 h.2.1 hij
+
+/-- the state after the moves `w`, when the last circle swapped in is `j` -/
+def last (j : Fin 4) (w : List (Fin 4)) : Fin 4 := (j :: w).getLast (by simp)
+
+theorem inv_word (e : ℤ) (he : 0 ≤ e) (w : List (Fin 4)) : ∀ (a : Fin 4 → ℤ) (j : Fin 4), Inv e a j →
+    List.IsChain (· ≠ ·) (j :: w) → Inv e (w.foldl sw a) (last j w) ∧ a j ≤ (w.foldl sw a) (last j w) := by
+  induction w with
+  | nil => intro a j h _; exact ⟨h, le_rfl⟩
+  | cons i w ih =>
+    intro a j h hc
+    rw [List.isChain_cons_cons] at hc
+    obtain ⟨h1, h2⟩ := inv_step e he a i j h (Ne.symm hc.1)
+    obtain ⟨h3, h4⟩ := ih (sw a i) i h1 hc.2
+    have : last j (i :: w) = last i w := by simp [last]
+    rw [this, List.foldl_cons]
+    exact ⟨h3, by omega⟩
+
+/-- the circle that the word `j :: w` brings in -/
+def new {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (i : Fin 4) (w : List (Fin 4)) : V :=
+  ((i :: w).foldl sw q) (last i w)
+
+theorem foldl_map {V W : Type*} [AddCommGroup V] [AddCommGroup W] (f : V →+ W) (w : List (Fin 4)) :
+    ∀ (q : Fin 4 → V) (j : Fin 4), f ((w.foldl sw q) j) = (w.foldl sw (fun j => f (q j))) j := by
+  induction w with
+  | nil => intro q j; rfl
+  | cons i w ih => intro q j; rw [List.foldl_cons, List.foldl_cons, ih, sw_map]
+
+/-- In the coordinates of the first four circles, a circle that came in by a path that starts with `i`
+has a negative `i`, and nothing else negative. -/
+theorem coord (i : Fin 4) (w : List (Fin 4)) (hc : List.IsChain (· ≠ ·) (i :: w)) :
+    (new (fun j => (Pi.single j 1 : Fin 4 → ℤ)) i w) i ≤ -1 ∧
+      ∀ l, l ≠ i → 0 ≤ (new (fun j => (Pi.single j 1 : Fin 4 → ℤ)) i w) l := by
+  constructor
+  · have h := (inv_word 0 le_rfl w (sw (fun j => -(Pi.single j 1 : Fin 4 → ℤ) i) i) i ?_ hc).2
+    · have e := foldl_map ((-AddMonoidHom.id ℤ).comp (Pi.evalAddMonoidHom (fun _ : Fin 4 => ℤ) i)) (i :: w)
+        (fun j => (Pi.single j 1 : Fin 4 → ℤ)) (last i w)
+      simp only [AddMonoidHom.comp_apply, Pi.evalAddMonoidHom_apply, AddMonoidHom.neg_apply,
+        AddMonoidHom.id_apply, List.foldl_cons] at e
+      unfold new
+      rw [List.foldl_cons]
+      rw [← e] at h
+      have : sw (fun j => -(Pi.single j 1 : Fin 4 → ℤ) i) i i = 1 := by
+        rw [sw_self, Fin.sum_univ_four]; fin_cases i <;> simp
+      omega
+    · unfold Inv
+      refine ⟨?_, ?_, ?_⟩
+      · intro l; fin_cases i <;> fin_cases l <;> simp [sw, Fin.sum_univ_four]
+      · intro l m hlm; fin_cases i <;> fin_cases l <;> fin_cases m <;> simp [sw, Fin.sum_univ_four] at *
+      · rw [sw_sw, sw_self]; fin_cases i <;> simp [Fin.sum_univ_four]
+  · intro l hl
+    have h := (inv_word 0 le_rfl w (sw (fun j => (Pi.single j 1 : Fin 4 → ℤ) l) i) i ?_ hc).2
+    · have e := foldl_map (Pi.evalAddMonoidHom (fun _ : Fin 4 => ℤ) l) (i :: w)
+        (fun j => (Pi.single j 1 : Fin 4 → ℤ)) (last i w)
+      simp only [Pi.evalAddMonoidHom_apply, List.foldl_cons] at e
+      unfold new
+      rw [List.foldl_cons, e]
+      have : sw (fun j => (Pi.single j 1 : Fin 4 → ℤ) l) i i = 2 := by
+        rw [sw_self, Fin.sum_univ_four]; fin_cases i <;> fin_cases l <;> simp at *
+      omega
+    · unfold Inv
+      refine ⟨?_, ?_, ?_⟩
+      · intro m; fin_cases i <;> fin_cases l <;> fin_cases m <;> simp [sw, Fin.sum_univ_four] at *
+      · intro m n hmn; fin_cases i <;> fin_cases l <;> fin_cases m <;> fin_cases n <;> simp [sw, Fin.sum_univ_four] at *
+      · rw [sw_sw, sw_self]; fin_cases i <;> fin_cases l <;> simp [Fin.sum_univ_four] at *
+
+/-- the same for any family `q`: coordinates with respect to `q` -/
+theorem coord_of {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (i : Fin 4) (w : List (Fin 4))
+    (hc : List.IsChain (· ≠ ·) (i :: w)) :
+    ∃ c : Fin 4 → ℤ, new q i w = ∑ l, c l • q l ∧ c i ≤ -1 ∧ ∀ l, l ≠ i → 0 ≤ c l := by
+  refine ⟨new (fun j => (Pi.single j 1 : Fin 4 → ℤ)) i w, ?_, coord i w hc⟩
+  let f : (Fin 4 → ℤ) →+ V :=
+    { toFun := fun c => ∑ l, c l • q l, map_zero' := by simp, map_add' := by
+        intro x y; simp [add_smul, Finset.sum_add_distrib] }
+  have h := foldl_map f (i :: w) (fun j => (Pi.single j 1 : Fin 4 → ℤ)) (last i w)
+  have h1 : (fun j => f (Pi.single j 1)) = q := by
+    funext j; change ∑ l, (Pi.single j 1 : Fin 4 → ℤ) l • q l = q j
+    rw [Finset.sum_eq_single j] <;> simp +contextual [Pi.single_apply, eq_comm]
+  rw [h1] at h
+  exact h.symm
+
+def Ind {V : Type*} [AddCommGroup V] (q : Fin 4 → V) : Prop :=
+  ∀ c : Fin 4 → ℤ, ∑ l, c l • q l = 0 → c = 0
+
+theorem ind_sw {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (h : Ind q) (i : Fin 4) : Ind (sw q i) := by
+  intro c hc
+  have h1 := h (fun l => if l = i then -c i else c l + 2 * c i) (by
+    rw [← hc, Fin.sum_univ_four, Fin.sum_univ_four]
+    fin_cases i <;> simp [sw, Fin.sum_univ_four] <;> module)
+  have h2 : c i = 0 := by have := congrFun h1 i; simpa using this
+  funext l
+  have := congrFun h1 l
+  by_cases hl : l = i
+  · subst hl; exact h2
+  · simpa [hl, h2] using this
+
+/-- two different paths without an immediate way back bring in two different circles -/
+theorem new_inj {V : Type*} [AddCommGroup V] (w : List (Fin 4)) : ∀ (q : Fin 4 → V) (i i' : Fin 4)
+    (w' : List (Fin 4)), Ind q → List.IsChain (· ≠ ·) (i :: w) → List.IsChain (· ≠ ·) (i' :: w') →
+    new q i w = new q i' w' → i :: w = i' :: w' := by
+  have uniq : ∀ (q : Fin 4 → V) (c d : Fin 4 → ℤ), Ind q → ∑ l, c l • q l = ∑ l, d l • q l → c = d := by
+    intro q c d h hcd
+    have := h (c - d) (by simp [sub_smul, Finset.sum_sub_distrib, hcd])
+    exact sub_eq_zero.1 this
+  have first : ∀ (q : Fin 4 → V) (i i' : Fin 4) (w w' : List (Fin 4)), Ind q → List.IsChain (· ≠ ·) (i :: w) →
+      List.IsChain (· ≠ ·) (i' :: w') → new q i w = new q i' w' → i = i' := by
+    intro q i i' w w' h h1 h2 he
+    obtain ⟨c, c1, c2, c3⟩ := coord_of q i w h1
+    obtain ⟨d, d1, d2, d3⟩ := coord_of q i' w' h2
+    have hcd := uniq q c d h (by rw [← c1, ← d1, he])
+    by_contra hne
+    have := d3 i hne
+    rw [← hcd] at this; omega
+  have old : ∀ (q : Fin 4 → V) (i j : Fin 4) (w : List (Fin 4)), Ind q → List.IsChain (· ≠ ·) (i :: w) →
+      new q i w ≠ q j := by
+    intro q i j w h h1 he
+    obtain ⟨c, c1, c2, c3⟩ := coord_of q i w h1
+    have hcd := uniq q c (Pi.single j 1) h (by
+      rw [← c1, he]; rw [Finset.sum_eq_single j] <;> simp +contextual [Pi.single_apply])
+    have := congrFun hcd i
+    by_cases hij : i = j
+    · subst hij; simp at this; omega
+    · simp [hij] at this; omega
+  have tail : ∀ (q : Fin 4 → V) (i k : Fin 4) (w : List (Fin 4)), new q i (k :: w) = new (sw q i) k w := by
+    intro q i k w; simp [new, last]
+  induction w with
+  | nil =>
+    intro q i i' w' h h1 h2 he
+    have hi := first q i i' [] w' h h1 h2 he
+    subst hi
+    cases w' with
+    | nil => rfl
+    | cons k w' =>
+      rw [tail] at he
+      exact absurd he.symm (old (sw q i) k i w' (ind_sw q h i) (List.isChain_cons_cons.1 h2).2)
+  | cons k w ih =>
+    intro q i i' w' h h1 h2 he
+    have hi := first q i i' (k :: w) w' h h1 h2 he
+    subst hi
+    cases w' with
+    | nil =>
+      rw [tail] at he
+      exact absurd he (old (sw q i) k i w (ind_sw q h i) (List.isChain_cons_cons.1 h1).2)
+    | cons k' w' =>
+      rw [tail, tail] at he
+      rw [ih (sw q i) k k' w' (ind_sw q h i) (List.isChain_cons_cons.1 h1).2 (List.isChain_cons_cons.1 h2).2 he]
+
+open Matrix
+
+/-- bend, bend times place, and the bend of the circle turned over in the unit circle -/
+noncomputable def lift (k : ℝ) (z : ℂ) : Fin 4 → ℝ := ![k, k * z.re, k * z.im, (k ^ 2 * (z.re ^ 2 + z.im ^ 2) - 1) / k]
+noncomputable def Q : Matrix (Fin 4) (Fin 4) ℝ := !![0, 0, 0, -1/2; 0, 1, 0, 0; 0, 0, 1, 0; -1/2, 0, 0, 0]
+def G : Matrix (Fin 4) (Fin 4) ℝ := !![1, -1, -1, -1; -1, 1, -1, -1; -1, -1, 1, -1; -1, -1, -1, 1]
+noncomputable def H : Matrix (Fin 4) (Fin 4) ℝ := !![1/4, -1/4, -1/4, -1/4; -1/4, 1/4, -1/4, -1/4; -1/4, -1/4, 1/4, -1/4; -1/4, -1/4, -1/4, 1/4]
+theorem GH : G * H = 1 := by
+  ext i j; fin_cases i <;> fin_cases j <;> simp [G, H, Matrix.mul_apply, Fin.sum_univ_four] <;> norm_num
+noncomputable def B (u v : Fin 4 → ℝ) : ℝ := u 1 * v 1 + u 2 * v 2 - (u 0 * v 3 + u 3 * v 0) / 2
+theorem B_self (k : ℝ) (z : ℂ) (hk : k ≠ 0) : B (lift k z) (lift k z) = 1 := by
+  simp [B, lift]; field_simp; ring
+theorem touch (k l : ℝ) (z w : ℂ) (hk : k ≠ 0) (hl : l ≠ 0) :
+    ‖z - w‖ = |1 / k + 1 / l| ↔ B (lift k z) (lift l w) = -1 := by
+  have h1 : ‖z - w‖ = |1 / k + 1 / l| ↔ ‖z - w‖ ^ 2 = (1 / k + 1 / l) ^ 2 := by
+    rw [sq_eq_sq_iff_abs_eq_abs, abs_norm]
+  have h2 : ‖z - w‖ ^ 2 = (z.re - w.re) ^ 2 + (z.im - w.im) ^ 2 := by
+    rw [Complex.sq_norm, Complex.normSq_apply]; simp; ring
+  have h3 : B (lift k z) (lift l w) + 1 = -(k * l / 2) * (((z.re - w.re) ^ 2 + (z.im - w.im) ^ 2) - (1 / k + 1 / l) ^ 2) := by
+    simp [B, lift]; field_simp; ring
+  rw [h1, h2]
+  constructor
+  · intro h; rw [h, sub_self, mul_zero] at h3; linarith
+  · intro h; rw [h] at h3
+    have : ((z.re - w.re) ^ 2 + (z.im - w.im) ^ 2) - (1 / k + 1 / l) ^ 2 = 0 := by
+      have h4 : -(k * l / 2) ≠ 0 := neg_ne_zero.2 (div_ne_zero (mul_ne_zero hk hl) two_ne_zero)
+      rcases mul_eq_zero.1 (by linarith : -(k * l / 2) * (((z.re - w.re) ^ 2 + (z.im - w.im) ^ 2) - (1 / k + 1 / l) ^ 2) = 0) with h | h
+      · exact absurd h h4
+      · exact h
+    linarith
+
+noncomputable def W (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) : Matrix (Fin 4) (Fin 4) ℝ := fun i => lift (k i) (z i)
+theorem B_mat (M N : Matrix (Fin 4) (Fin 4) ℝ) (i j : Fin 4) : (M * Q * Nᵀ) i j = B (M i) (N j) := by
+  simp [Q, B, Matrix.mul_apply, Fin.sum_univ_four]; ring
+theorem gram (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) : W k z * Q * (W k z)ᵀ = G := by
+  ext i j
+  rw [B_mat]
+  by_cases h : i = j
+  · subst h; change B (lift (k i) (z i)) (lift (k i) (z i)) = _
+    rw [B_self _ _ (hk i)]; fin_cases i <;> simp [G]
+  · change B (lift (k i) (z i)) (lift (k j) (z j)) = _
+    rw [(touch _ _ _ _ (hk i) (hk j)).1 (ht i j h)]; fin_cases i <;> fin_cases j <;> simp [G] at *
+/-- the dual relation: it holds all of Descartes' rule at once -/
+theorem dual (X : Matrix (Fin 4) (Fin 4) ℝ) (h : X * Q * Xᵀ = G) :
+    Xᵀ * H * X = !![0, 0, 0, -2; 0, 1, 0, 0; 0, 0, 1, 0; -2, 0, 0, 0] := by
+  have h1 : X * (Q * Xᵀ * H) = 1 := by rw [← GH, ← h]; simp only [Matrix.mul_assoc]
+  have h2 : Q * (Xᵀ * H * X) = 1 := by
+    have := mul_eq_one_comm.1 h1
+    simpa only [Matrix.mul_assoc] using this
+  have h3 : !![0, 0, 0, -2; 0, 1, 0, 0; 0, 0, 1, 0; -2, 0, 0, 0] * Q = (1 : Matrix (Fin 4) (Fin 4) ℝ) := by
+    ext i j; fin_cases i <;> fin_cases j <;> simp [Q, Matrix.mul_apply, Fin.sum_univ_four] <;> norm_num
+  calc Xᵀ * H * X = (!![0, 0, 0, -2; 0, 1, 0, 0; 0, 0, 1, 0; -2, 0, 0, 0] * Q) * (Xᵀ * H * X) := by rw [h3, one_mul]
+    _ = _ := by rw [Matrix.mul_assoc, h2, mul_one]
+
+theorem rule (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) :
+    (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 := by
+  have h := congrFun (congrFun (dual _ (gram k z hk ht)) 0) 0
+  simp [H, W, lift, Matrix.mul_apply, Fin.sum_univ_four] at h
+  simp only [Fin.sum_univ_four]
+  nlinarith [h]
+theorem rule_places (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) :
+    (∑ i, k i * z i) ^ 2 = 2 * ∑ i, (k i * z i) ^ 2 := by
+  have D := dual _ (gram k z hk ht)
+  have h1 := congrFun (congrFun D 1) 1
+  have h2 := congrFun (congrFun D 2) 2
+  have h3 := congrFun (congrFun D 1) 2
+  simp [H, W, lift, Matrix.mul_apply, Fin.sum_univ_four] at h1 h2 h3
+  simp only [Fin.sum_univ_four]
+  apply Complex.ext
+  · simp [pow_two]; nlinarith [h1, h2]
+  · simp [pow_two]; nlinarith [h3]
+
+theorem B_add (u v w : Fin 4 → ℝ) : B (u + v) w = B u w + B v w := by simp [B]; ring
+/-- a vector is known by its products with the four -/
+theorem by_products (X : Matrix (Fin 4) (Fin 4) ℝ) (h : X * Q * Xᵀ = G) (x y : Fin 4 → ℝ)
+    (hxy : ∀ j, B x (X j) = B y (X j)) : x = y := by
+  have h1 : (Q * Xᵀ * H) * X = 1 := by
+    apply mul_eq_one_comm.1; rw [← GH, ← h]; simp only [Matrix.mul_assoc]
+  have h2 : ∀ u : Fin 4 → ℝ, u ᵥ* (Q * Xᵀ) = fun j => B u (X j) := by
+    intro u; funext j
+    simp [Q, B, Matrix.vecMul, dotProduct, Matrix.mul_apply, Fin.sum_univ_four]; ring
+  have h3 : ∀ u : Fin 4 → ℝ, u = (fun j => B u (X j)) ᵥ* H ᵥ* X := by
+    intro u; rw [← h2, Matrix.vecMul_vecMul, Matrix.vecMul_vecMul, ← Matrix.mul_assoc, h1, Matrix.vecMul_one]
+  rw [h3 x, h3 y, funext hxy]
+
+theorem lift_inj (k l : ℝ) (z w : ℂ) (hk : k ≠ 0) (h : lift k z = lift l w) : k = l ∧ z = w := by
+  have h0 := congrFun h 0; have h1 := congrFun h 1; have h2 := congrFun h 2
+  simp [lift] at h0 h1 h2
+  subst h0
+  exact ⟨rfl, Complex.ext (by simpa [hk] using h1) (by simpa [hk] using h2)⟩
+
+theorem lift_of (v : Fin 4 → ℝ) (h0 : v 0 ≠ 0) (h : B v v = 1) :
+    v = lift (v 0) (⟨v 1 / v 0, v 2 / v 0⟩ : ℂ) := by
+  have h3 : v 0 * v 3 = v 1 ^ 2 + v 2 ^ 2 - 1 := by simp [B] at h; linarith
+  funext j; fin_cases j
+  · rfl
+  · simp [lift]; field_simp
+  · simp [lift]; field_simp
+  · simp [lift]; field_simp; linarith
+
+/-- the other circle: it is the only other one that touches the three -/
+theorem other (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) (i : Fin 4) (l : ℝ) (w : ℂ) (hl : l ≠ 0) :
+    (∀ j, j ≠ i → ‖w - z j‖ = |1 / l + 1 / k j|) ↔
+      (l = k i ∧ w = z i) ∨ (l = 2 * ∑ j, k j - 3 * k i ∧ l * w = 2 * ∑ j, k j * z j - 3 * (k i * z i)) := by
+  have hg := gram k z hk ht
+  have hgg : ∀ a b, B (lift (k a) (z a)) (lift (k b) (z b)) = G a b := by
+    intro a b; rw [← hg, B_mat]; rfl
+  set v : Fin 4 → Fin 4 → ℝ := fun j => lift (k j) (z j) with hv
+  let x' : Fin 4 → ℝ := fun c => 2 * ∑ j, v j c - 3 * v i c
+  have hx' : ∀ u, B x' u = 2 * ∑ j, B (v j) u - 3 * B (v i) u := by
+    intro u; simp [B, x', Fin.sum_univ_four]; ring
+  have hx'G : ∀ b, B x' (v b) = if b = i then -7 else -1 := by
+    intro b; rw [hx']; simp only [hv, hgg, Fin.sum_univ_four]
+    fin_cases i <;> fin_cases b <;> simp [G] <;> norm_num
+  have sym : ∀ a b, B a b = B b a := by intro a b; simp [B]; ring
+  have hx'1 : B x' x' = 1 := by
+    rw [hx']; simp only [sym _ x', hx'G, Fin.sum_univ_four]
+    fin_cases i <;> simp <;> norm_num
+  have key : (∀ j, j ≠ i → B (lift l w) (v j) = -1) ↔ lift l w = v i ∨ lift l w = x' := by
+    constructor
+    · intro h
+      -- the product with the fourth is 1 or -7
+      have ht : B (lift l w) (v i) = 1 ∨ B (lift l w) (v i) = -7 := by
+        obtain ⟨t, htt⟩ : ∃ t, t = B (lift l w) (v i) := ⟨_, rfl⟩
+        have he : lift l w = fun c => (t - 1) / 4 * (v i c) - (t + 7) / 4 * 0 + (v i c) * 1 + (-(t - 1) / 4) * (∑ j, v j c - v i c) := by
+          apply by_products _ hg
+          intro b
+          have : B (fun c => (t - 1) / 4 * (v i c) - (t + 7) / 4 * 0 + (v i c) * 1 + (-(t - 1) / 4) * (∑ j, v j c - v i c)) (v b)
+              = (t - 1) / 4 * B (v i) (v b) + B (v i) (v b) + (-(t - 1) / 4) * (∑ j, B (v j) (v b) - B (v i) (v b)) := by
+            simp [B, Fin.sum_univ_four]; ring
+          change B (lift l w) (v b) = _
+          change _ = B _ (v b)
+          rw [this]
+          by_cases hb : b = i
+          · subst hb; rw [← htt]; simp only [hv, hgg, Fin.sum_univ_four]
+            fin_cases b <;> simp [G] <;> ring
+          · rw [h b hb]; simp only [hv, hgg, Fin.sum_univ_four]
+            fin_cases i <;> fin_cases b <;> simp [G] at * <;> ring
+        have hself := B_self l w hl
+        rw [he] at hself
+        have ex : B (fun c => (t - 1) / 4 * (v i c) - (t + 7) / 4 * 0 + (v i c) * 1 + (-(t - 1) / 4) * (∑ j, v j c - v i c))
+            (fun c => (t - 1) / 4 * (v i c) - (t + 7) / 4 * 0 + (v i c) * 1 + (-(t - 1) / 4) * (∑ j, v j c - v i c))
+            = ((t - 1) / 4 + 1) ^ 2 * B (v i) (v i)
+              + 2 * ((t - 1) / 4 + 1) * (-(t - 1) / 4) * (∑ j, B (v i) (v j) - B (v i) (v i))
+              + (-(t - 1) / 4) ^ 2 * (∑ a, ∑ b, B (v a) (v b) - 2 * ∑ j, B (v i) (v j) + B (v i) (v i)) := by
+          simp [B, Fin.sum_univ_four]; ring
+        rw [ex] at hself
+        simp only [hv, hgg, Fin.sum_univ_four] at hself
+        have hq : (t - 1) * (t + 7) = 0 := by
+          fin_cases i <;> simp [G] at hself <;> nlinarith [hself]
+        rw [← htt]
+        rcases mul_eq_zero.1 hq with h1 | h1
+        · left; linarith
+        · right; linarith
+      rcases ht with ht | ht
+      · left; apply by_products _ hg; intro b
+        by_cases hb : b = i
+        · subst hb; change B _ (v b) = B (v b) (v b); rw [ht]; simp only [hv, hgg]; fin_cases b <;> simp [G]
+        · change B _ (v b) = B (v i) (v b); rw [h b hb]; simp only [hv, hgg]; fin_cases i <;> fin_cases b <;> simp [G] at *
+      · right; apply by_products _ hg; intro b
+        change B _ (v b) = B x' (v b); rw [hx'G]
+        by_cases hb : b = i
+        · subst hb; simp [ht]
+        · simp [hb, h b hb]
+    · rintro (h | h) j hj
+      · rw [h]; simp only [hv, hgg]; fin_cases i <;> fin_cases j <;> simp [G] at *
+      · rw [h, hx'G]; simp [hj]
+  have e1 : (∀ j, j ≠ i → ‖w - z j‖ = |1 / l + 1 / k j|) ↔ (∀ j, j ≠ i → B (lift l w) (v j) = -1) :=
+    forall_congr' fun j => imp_congr_right fun _ => touch l (k j) w (z j) hl (hk j)
+  rw [e1, key]
+  apply or_congr
+  · constructor
+    · intro h; exact lift_inj l (k i) w (z i) hl h
+    · rintro ⟨rfl, rfl⟩; rfl
+  · have x0 : x' 0 = 2 * ∑ j, k j - 3 * k i := by simp [x', hv, lift]
+    have x1 : x' 1 = (2 * ∑ j, (k j : ℂ) * z j - 3 * (k i * z i)).re := by simp [x', hv, lift, Fin.sum_univ_four]
+    have x2 : x' 2 = (2 * ∑ j, (k j : ℂ) * z j - 3 * (k i * z i)).im := by simp [x', hv, lift, Fin.sum_univ_four]
+    constructor
+    · intro h
+      refine ⟨by rw [← x0, ← h]; rfl, Complex.ext ?_ ?_⟩
+      · rw [← x1, ← h]; simp [lift]
+      · rw [← x2, ← h]; simp [lift]
+    · rintro ⟨h1, h2⟩
+      have hl0 : x' 0 = l := by rw [x0, h1]
+      have hl' : x' 0 ≠ 0 := by rw [hl0]; exact hl
+      rw [lift_of x' hl' hx'1, hl0]
+      congr 1
+      apply Complex.ext
+      · rw [x1, ← h2]; simp; field_simp
+      · rw [x2, ← h2]; simp; field_simp
+
+/-- the four vectors are independent -/
+theorem indep (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) (c : Fin 4 → ℝ)
+    (h : ∑ j, c j • lift (k j) (z j) = 0) : c = 0 := by
+  have hg := gram k z hk ht
+  have h1 : c ᵥ* W k z = 0 := by
+    funext a; have := congrFun h a; simpa [Matrix.vecMul, dotProduct, W, Finset.sum_apply] using this
+  have h2 : c ᵥ* G = 0 := by rw [← hg, ← Matrix.vecMul_vecMul, ← Matrix.vecMul_vecMul, h1]; simp
+  calc c = c ᵥ* (G * H) := by rw [GH, Matrix.vecMul_one]
+    _ = 0 := by rw [← Matrix.vecMul_vecMul, h2]; simp
+
+/-! ### lists -/
+theorem last_cons (j i : Fin 4) (w : List (Fin 4)) : last j (i :: w) = last i w := by simp [last]
+
+section Lists
+variable {V : Type*} [AddCommGroup V] (b : V →+ ℤ) (n : ℤ) (R : (Fin 4 → V) → Fin 4 → List V)
+  (hR : ∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+    if b (q i) < b (sw q i i) ∧ b (sw q i i) ≤ n then R (sw q i) i else [])
+include hR
+
+theorem guard (q : Fin 4 → V) (j i : Fin 4) (h : Inv 1 (fun l => b (q l)) j) :
+    (b (q i) < b (sw q i i) ∧ b (sw q i i) ≤ n) ↔ i ≠ j ∧ b (sw q i i) ≤ n := by
+  have hm : ∀ i, b (sw q i i) = sw (fun l => b (q l)) i i := fun i => congrFun (sw_map b q i) i
+  refine and_congr_left fun _ => ⟨fun h1 hij => ?_, fun hij => ?_⟩
+  · subst hij; have h2 := h.2.2; rw [hm] at h1; beta_reduce at h2; omega
+  · have := (inv_step 1 (by norm_num) _ i j h hij).2
+    have h3 := h.1 i; rw [hm]; beta_reduce at *; omega
+
+theorem R_mem (m : ℕ) : ∀ (q : Fin 4 → V) (j : Fin 4), (n - b (q j)).toNat = m →
+    Inv 1 (fun l => b (q l)) j → b (q j) ≤ n → ∀ C, C ∈ R q j ↔
+      ∃ w, List.IsChain (· ≠ ·) (j :: w) ∧ C = (w.foldl sw q) (last j w) ∧ b C ≤ n := by
+  induction m using Nat.strong_induction_on with
+  | _ m ih =>
+    intro q j hm h hn C
+    have hb : ∀ i, b (sw q i i) = sw (fun l => b (q l)) i i := fun i => congrFun (sw_map b q i) i
+    have hI : ∀ i, i ≠ j → Inv 1 (fun l => b (sw q i l)) i ∧ b (q j) + 2 ≤ b (sw q i i) := by
+      intro i hij
+      have := inv_step 1 (by norm_num) _ i j h hij
+      rw [sw_map b q i, hb]; exact ⟨this.1, by have h5 := this.2; beta_reduce at h5; omega⟩
+    rw [hR, List.mem_cons, List.mem_flatMap]
+    constructor
+    · rintro (rfl | ⟨i, -, hi⟩)
+      · exact ⟨[], by simp, by simp [last], hn⟩
+      · split_ifs at hi with hg
+        · obtain ⟨hij, hin⟩ := (guard b n R hR q j i h).1 hg
+          obtain ⟨h1, h2⟩ := hI i hij
+          obtain ⟨w, hw, hC, hCn⟩ := (ih _ (by omega) (sw q i) i rfl h1 hin C).1 hi
+          exact ⟨i :: w, List.isChain_cons_cons.2 ⟨Ne.symm hij, hw⟩, by rw [last_cons]; exact hC, hCn⟩
+        · simp at hi
+    · rintro ⟨w, hw, hC, hCn⟩
+      cases w with
+      | nil => left; simpa [last] using hC
+      | cons i w =>
+        right
+        obtain ⟨hij, hw⟩ := List.isChain_cons_cons.1 hw
+        obtain ⟨h1, h2⟩ := hI i (Ne.symm hij)
+        rw [last_cons, List.foldl_cons] at hC
+        have h3 : b (sw q i i) ≤ n := by
+          have h4 := (inv_word 1 (by norm_num) w _ i h1 hw).2
+          rw [← foldl_map b w (sw q i) (last i w), ← hC] at h4
+          beta_reduce at h4; omega
+        refine ⟨i, List.mem_finRange i, ?_⟩
+        rw [ite_eq_left ((guard b n R hR q j i h).2 ⟨Ne.symm hij, h3⟩)]
+        exact (ih _ (by omega) (sw q i) i rfl h1 h3 C).2 ⟨w, hw, hC, hCn⟩
+
+theorem R_nodup (m : ℕ) : ∀ (q : Fin 4 → V) (j : Fin 4), (n - b (q j)).toNat = m →
+    Inv 1 (fun l => b (q l)) j → b (q j) ≤ n →
+    (∀ w w', List.IsChain (· ≠ ·) (j :: w) → List.IsChain (· ≠ ·) (j :: w') →
+      (w.foldl sw q) (last j w) = (w'.foldl sw q) (last j w') → w = w') → (R q j).Nodup := by
+  induction m using Nat.strong_induction_on with
+  | _ m ih =>
+    intro q j hm h hn hinj
+    have hb : ∀ i, b (sw q i i) = sw (fun l => b (q l)) i i := fun i => congrFun (sw_map b q i) i
+    have hI : ∀ i, i ≠ j → Inv 1 (fun l => b (sw q i l)) i ∧ b (q j) + 2 ≤ b (sw q i i) := by
+      intro i hij
+      have := inv_step 1 (by norm_num) _ i j h hij
+      rw [sw_map b q i, hb]; exact ⟨this.1, by have h5 := this.2; beta_reduce at h5; omega⟩
+    have hsub : ∀ i C, C ∈ (if b (q i) < b (sw q i i) ∧ b (sw q i i) ≤ n then R (sw q i) i else []) →
+        ∃ w, List.IsChain (· ≠ ·) (j :: i :: w) ∧ C = ((i :: w).foldl sw q) (last j (i :: w)) := by
+      intro i C hi
+      split_ifs at hi with hg
+      · obtain ⟨hij, hin⟩ := (guard b n R hR q j i h).1 hg
+        obtain ⟨w, hw, hC, -⟩ := (R_mem b n R hR _ (sw q i) i rfl (hI i hij).1 hin C).1 hi
+        exact ⟨w, List.isChain_cons_cons.2 ⟨Ne.symm hij, hw⟩, by rw [last_cons]; exact hC⟩
+      · simp at hi
+    rw [hR, List.nodup_cons]
+    constructor
+    · intro hmem
+      obtain ⟨i, -, hi⟩ := List.mem_flatMap.1 hmem
+      obtain ⟨w, hw, hC⟩ := hsub i _ hi
+      have := hinj [] (i :: w) (by simp) hw (by simpa [last] using hC)
+      simp at this
+    · rw [List.nodup_flatMap]
+      constructor
+      · intro i _
+        split_ifs with hg
+        · obtain ⟨hij, hin⟩ := (guard b n R hR q j i h).1 hg
+          obtain ⟨h1, h2⟩ := hI i hij
+          refine ih _ (by omega) (sw q i) i rfl h1 hin fun w w' hw hw' he => ?_
+          have := hinj (i :: w) (i :: w') (List.isChain_cons_cons.2 ⟨Ne.symm hij, hw⟩)
+            (List.isChain_cons_cons.2 ⟨Ne.symm hij, hw'⟩) (by simpa [last_cons] using he)
+          simpa using this
+        · simp
+      · refine List.Pairwise.imp_of_mem ?_ (List.nodup_finRange 4)
+        intro i i' _ _ hne C hC hC'
+        obtain ⟨w, hw, h1⟩ := hsub i C hC
+        obtain ⟨w', hw', h2⟩ := hsub i' C hC'
+        have := hinj (i :: w) (i' :: w') hw hw' (by rw [← h1, ← h2])
+        simp at this; exact hne this.1
+end Lists
+
+/-- every path can be made into one without an immediate way back -/
+theorem reduce {V : Type*} [AddCommGroup V] (w : List (Fin 4)) : ∀ q : Fin 4 → V,
+    ∃ w', List.IsChain (· ≠ ·) w' ∧ w.foldl sw q = w'.foldl sw q := by
+  induction w with
+  | nil => intro q; exact ⟨[], by simp, rfl⟩
+  | cons i w ih =>
+    intro q
+    obtain ⟨w', h1, h2⟩ := ih (sw q i)
+    cases w' with
+    | nil => exact ⟨[i], by simp, by rw [List.foldl_cons, h2]; rfl⟩
+    | cons k w' =>
+      by_cases hk : i = k
+      · subst hk
+        refine ⟨w', ?_, by rw [List.foldl_cons, h2, List.foldl_cons, sw_sw]⟩
+        cases w' with
+        | nil => simp
+        | cons l w' => exact (List.isChain_cons_cons.1 h1).2
+      · exact ⟨i :: k :: w', List.isChain_cons_cons.2 ⟨hk, h1⟩, by rw [List.foldl_cons, h2]; rfl⟩
+
+/-- a circle that some path reaches is one of the first four, or new at the end of a path -/
+theorem member {V : Type*} [AddCommGroup V] (w : List (Fin 4)) : ∀ (q : Fin 4 → V) (l : Fin 4),
+    List.IsChain (· ≠ ·) w → (∃ j, (w.foldl sw q) l = q j) ∨
+      ∃ i w', List.IsChain (· ≠ ·) (i :: w') ∧ (w.foldl sw q) l = new q i w' := by
+  induction w using List.reverseRecOn with
+  | nil => intro q l _; exact Or.inl ⟨l, rfl⟩
+  | append_singleton w i ih =>
+    intro q l h
+    have hw : List.IsChain (· ≠ ·) w := h.left_of_append
+    have hstep : (w ++ [i]).foldl sw q = sw (w.foldl sw q) i := by simp
+    by_cases hl : l = i
+    · subst hl
+      right
+      cases w with
+      | nil => exact ⟨l, [], by simp, by simp [new, last]⟩
+      | cons k w =>
+        refine ⟨k, w ++ [l], by simpa using h, ?_⟩
+        have : last k (w ++ [l]) = l := by simp [last]
+        unfold new; rw [this]; rfl
+    · rw [hstep, sw_ne _ _ _ hl]
+      exact ih q l hw
+
+/-- the vector of the other circle is the vector of a circle -/
+theorem lift_sw (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) (i : Fin 4) (l : ℝ)
+    (hl : l = 2 * ∑ j, k j - 3 * k i) (hl0 : l ≠ 0) :
+    (fun c => 2 * ∑ j, lift (k j) (z j) c - 3 * lift (k i) (z i) c) =
+      lift l ((2 * ∑ j, k j * z j - 3 * (k i * z i)) / l) := by
+  have hg := gram k z hk ht
+  have hgg : ∀ a b, B (lift (k a) (z a)) (lift (k b) (z b)) = G a b := by
+    intro a b; rw [← hg, B_mat]; rfl
+  set x' : Fin 4 → ℝ := fun c => 2 * ∑ j, lift (k j) (z j) c - 3 * lift (k i) (z i) c with hx
+  have hx1 : B x' x' = 1 := by
+    have ex : B x' x' = 4 * ∑ a, ∑ b, B (lift (k a) (z a)) (lift (k b) (z b))
+        - 12 * ∑ j, B (lift (k i) (z i)) (lift (k j) (z j)) + 9 * B (lift (k i) (z i)) (lift (k i) (z i)) := by
+      simp [B, x', Fin.sum_univ_four]; ring
+    rw [ex]; simp only [hgg, Fin.sum_univ_four]; fin_cases i <;> simp [G] <;> norm_num
+  have x0 : x' 0 = l := by rw [hl]; simp [x', lift]
+  have h0 : x' 0 ≠ 0 := by rw [x0]; exact hl0
+  rw [lift_of x' h0 hx1, x0]
+  congr 1
+  have x1 : x' 1 = (2 * ∑ j, (k j : ℂ) * z j - 3 * (k i * z i)).re := by simp [x', lift, Fin.sum_univ_four]
+  have x2 : x' 2 = (2 * ∑ j, (k j : ℂ) * z j - 3 * (k i * z i)).im := by simp [x', lift, Fin.sum_univ_four]
+  apply Complex.ext
+  · rw [x1, Complex.div_ofReal_re]
+  · rw [x2, Complex.div_ofReal_im]
+
+/-- four circles that touch each other, with whole bends -/
+def Good (q : Fin 4 → ℤ × (Fin 4 → ℝ)) : Prop := ∃ z : Fin 4 → ℂ, (∀ j, (q j).1 ≠ 0) ∧
+  (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / ((q i).1 : ℝ) + 1 / ((q j).1 : ℝ)|) ∧
+  ∀ j, (q j).2 = lift (q j).1 (z j)
+
+theorem good_sw (q : Fin 4 → ℤ × (Fin 4 → ℝ)) (h : Good q) (i : Fin 4) (h0 : (sw q i i).1 ≠ 0) :
+    Good (sw q i) := by
+  obtain ⟨z, hk, ht, hz⟩ := h
+  set k : Fin 4 → ℝ := fun j => ((q j).1 : ℝ) with hkdef
+  have hk' : ∀ j, k j ≠ 0 := fun j => by simpa [hkdef] using hk j
+  have hl : ((sw q i i).1 : ℝ) = 2 * ∑ j, k j - 3 * k i := by
+    rw [sw_self]; simp [hkdef, Fin.sum_univ_four]; ring
+  have hl0 : ((sw q i i).1 : ℝ) ≠ 0 := by exact_mod_cast h0
+  set w : ℂ := (2 * ∑ j, (k j : ℂ) * z j - 3 * (k i * z i)) / ((sw q i i).1 : ℝ) with hw
+  have hlw : (((sw q i i).1 : ℝ) : ℂ) * w = 2 * ∑ j, (k j : ℂ) * z j - 3 * (k i * z i) := by
+    rw [hw]; exact mul_div_cancel₀ _ (by exact_mod_cast h0)
+  have hT := (other k z hk' ht i _ w hl0).2 (Or.inr ⟨hl, hlw⟩)
+  refine ⟨Function.update z i w, fun j => ?_, fun a b hab => ?_, fun j => ?_⟩
+  · by_cases hj : j = i
+    · subst hj; exact h0
+    · rw [sw_ne _ _ _ hj]; exact hk j
+  · by_cases ha : a = i
+    · subst ha
+      rw [Function.update_self, Function.update_of_ne (Ne.symm hab), sw_ne _ _ _ (Ne.symm hab)]
+      exact hT b (Ne.symm hab)
+    · by_cases hb : b = i
+      · subst hb
+        rw [Function.update_self, Function.update_of_ne ha, sw_ne _ _ _ ha, norm_sub_rev, add_comm]
+        exact hT a ha
+      · rw [Function.update_of_ne ha, Function.update_of_ne hb, sw_ne _ _ _ ha, sw_ne _ _ _ hb]
+        exact ht a b hab
+  · by_cases hj : j = i
+    · subst hj
+      rw [Function.update_self, hw, ← lift_sw k z hk' ht j _ hl hl0, sw_self]
+      funext c
+      simp [hz, hkdef, Finset.sum_apply, Prod.snd_sum]
+    · rw [Function.update_of_ne hj, sw_ne _ _ _ hj]; exact hz j
+
+/-- from the vector to the bend and the bend times the place -/
+noncomputable def pr : ℤ × (Fin 4 → ℝ) →+ ℤ × ℂ where
+  toFun v := (v.1, ⟨v.2 1, v.2 2⟩)
+  map_zero' := Prod.ext rfl (Complex.ext rfl rfl)
+  map_add' u v := Prod.ext rfl (Complex.ext rfl rfl)
+
+theorem pr_lift (m : ℤ) (z : ℂ) : pr (m, lift m z) = (m, (m : ℂ) * z) := by
+  apply Prod.ext
+  · rfl
+  · apply Complex.ext <;> simp [pr, lift]
+
+theorem packing_aux (q : Fin 4 → ℤ × (Fin 4 → ℝ)) (h : Good q)
+    (hinv : ∀ i, Inv 1 (fun l => (sw q i l).1) i) (w : List (Fin 4)) : 
+    (∀ i, 0 < (sw q i i).1) → List.IsChain (· ≠ ·) w → Good (w.foldl sw q) := by
+  intro hpos
+  induction w using List.reverseRecOn with
+  | nil => intro _; exact h
+  | append_singleton w i ih =>
+    intro hc
+    have hw := ih hc.left_of_append
+    rw [List.foldl_append]
+    refine good_sw _ hw i ?_
+    cases w with
+    | nil => exact (hpos i).ne'
+    | cons k w =>
+      have hl : last k (w ++ [i]) = i := by simp [last]
+      have h1 := (inv_word 1 (by norm_num) (w ++ [i]) _ k (hinv k) (by simpa using hc)).2
+      have h3 := foldl_map (AddMonoidHom.fst ℤ (Fin 4 → ℝ)) (w ++ [i]) (sw q k) i
+      have h2 := hpos k
+      have h4 : (List.foldl sw (sw q k) (w ++ [i]) i).1 = (sw (List.foldl sw q (k :: w)) i i).1 := by
+        rw [List.foldl_append]; rfl
+      rw [hl] at h1
+      change (List.foldl sw (sw q k) (w ++ [i]) i).1 = List.foldl sw (fun l => (sw q k l).1) (w ++ [i]) i at h3
+      beta_reduce at h1
+      rw [← h3, h4] at h1
+      omega
+
+theorem pair_pos (x y u v : ℤ) (h : (x + y + u + v) ^ 2 = 2 * (x ^ 2 + y ^ 2 + u ^ 2 + v ^ 2))
+    (hx : x ≠ 0) (hu : 0 < u) (hv : 0 < v) : 1 ≤ x + y := by
+  by_contra hc
+  have h1 : 2 * ((x + y) * (u + v)) = (x - y) ^ 2 + (u - v) ^ 2 := by linarith [h, (by ring : (x + y + u + v) ^ 2 = x^2 + y^2 + u^2 + v^2 + 2*x*y + 2*u*v + 2*((x+y)*(u+v)))]
+  have h2 : (x + y) * (u + v) ≤ 0 := mul_nonpos_of_nonpos_of_nonneg (by omega) (by omega)
+  have h3 : (x - y) ^ 2 = 0 := le_antisymm (by nlinarith [sq_nonneg (u - v)]) (sq_nonneg _)
+  have h4 : (u - v) ^ 2 = 0 := le_antisymm (by nlinarith [sq_nonneg (x - y)]) (sq_nonneg _)
+  have h5 : (x + y) * (u + v) = 0 := by linarith
+  have h6 : x - y = 0 := by simpa using h3
+  rcases mul_eq_zero.1 h5 with h7 | h7 <;> omega
+
+theorem root_inv (a : Fin 4 → ℤ) (hr : (∑ j, a j) ^ 2 = 2 * ∑ j, a j ^ 2)
+    (hn : ∃ m, a m < 0 ∧ ∀ j, j ≠ m → 0 < a j)
+    (hred : ∀ m, (∀ j, a j ≤ a m) → a m ≤ 2 * ∑ j, a j - 3 * a m) (i : Fin 4) :
+    Inv 1 (sw a i) i ∧ 0 < sw a i i := by
+  obtain ⟨m, hm, hp⟩ := hn
+  have hne : ∀ j, a j ≠ 0 := by
+    intro j; by_cases h : j = m
+    · subst h; omega
+    · have := hp j h; omega
+  have pairs : ∀ i l, i ≠ l → 1 ≤ a i + a l := by
+    intro i l hil
+    by_cases hi : i = m ∨ l = m
+    · obtain ⟨u, v, hu, hv, hs⟩ : ∃ u v : Fin 4, u ≠ m ∧ v ≠ m ∧ ∀ f : Fin 4 → ℤ, ∑ j, f j = f i + f l + f u + f v := by
+        have A : ∀ i l : Fin 4, ∃ u v : Fin 4, u ≠ i ∧ u ≠ l ∧ v ≠ i ∧ v ≠ l ∧ u ≠ v := by decide
+        obtain ⟨u, v, h1, h2, h3, h4, h5⟩ := A i l
+        refine ⟨u, v, ?_, ?_, fun f => ?_⟩
+        · rcases hi with h | h <;> rw [← h] <;> assumption
+        · rcases hi with h | h <;> rw [← h] <;> assumption
+        · have A : ∀ i l u v : Fin 4, i ≠ l → u ≠ i → u ≠ l → v ≠ i → v ≠ l → u ≠ v →
+              (Finset.univ : Finset (Fin 4)) = {i, l, u, v} := by decide
+          rw [A i l u v hil h1 h2 h3 h4 h5, Finset.sum_insert, Finset.sum_insert, Finset.sum_insert, Finset.sum_singleton]
+          · ring
+          · simpa using h5
+          · simp [Ne.symm h2, Ne.symm h4]
+          · simp [hil, Ne.symm h1, Ne.symm h3]
+      rw [hs, hs] at hr
+      exact pair_pos _ _ _ _ hr (hne i) (hp u hu) (hp v hv)
+    · rw [not_or] at hi
+      have := hp i hi.1; have := hp l hi.2; omega
+  obtain ⟨t, ht⟩ : ∃ t, ∀ j, a j ≤ a t := Finite.exists_max a
+  have htpos : 0 < a t := by
+    have A : ∀ m : Fin 4, ∃ j : Fin 4, j ≠ m := by decide
+    obtain ⟨j, hj⟩ := A m
+    have := hp j hj; have := ht j; omega
+  by_cases hit : i = t
+  · subst hit
+    have h1 : sw a i i = 2 * ∑ j, a j - 3 * a i := by rw [sw_self]; rfl
+    have h2 := hred i ht
+    rw [← h1] at h2
+    refine ⟨⟨fun l => ?_, fun l k hlk => ?_, ?_⟩, by omega⟩
+    · by_cases h : l = i
+      · rw [h]
+      · rw [sw_ne _ _ _ h]; have := ht l; omega
+    · by_cases hl : l = i
+      · subst hl; rw [sw_ne _ _ _ (Ne.symm hlk)]; have := pairs l k hlk; omega
+      · by_cases hk : k = i
+        · subst hk; rw [sw_ne _ _ _ hl]; have := pairs l k hlk; omega
+        · rw [sw_ne _ _ _ hl, sw_ne _ _ _ hk]; exact pairs l k hlk
+    · rw [sw_sw]; exact h2
+  · obtain ⟨h1, h2⟩ := inv_step' 1 (by norm_num) a i t ht pairs hit
+    exact ⟨h1, by omega⟩
+
+theorem new_old {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (i j : Fin 4) (w : List (Fin 4)) (h : Ind q)
+    (h1 : List.IsChain (· ≠ ·) (i :: w)) : new q i w ≠ q j := by
+  intro he
+  obtain ⟨c, c1, c2, c3⟩ := coord_of q i w h1
+  have h2 := h (c - Pi.single j 1) (by
+    have : ∑ l, (Pi.single j 1 : Fin 4 → ℤ) l • q l = q j := by
+      rw [Finset.sum_eq_single j] <;> simp +contextual
+    simp only [Pi.sub_apply, sub_smul, Finset.sum_sub_distrib, this, ← c1, he, sub_self])
+  have := congrFun h2 i
+  by_cases hij : i = j
+  · subst hij; simp at this; omega
+  · simp [hij] at this; omega
+theorem ind_inj {V : Type*} [AddCommGroup V] (q : Fin 4 → V) (h : Ind q) (i j : Fin 4) (he : q i = q j) : i = j := by
+  by_contra hij
+  have S : ∀ j, ∑ l, (Pi.single j 1 : Fin 4 → ℤ) l • q l = q j := by
+    intro j; rw [Finset.sum_eq_single j] <;> simp +contextual
+  have h2 := h (Pi.single i 1 - Pi.single j 1) (by
+    simp only [Pi.sub_apply, sub_smul, Finset.sum_sub_distrib, S, he, sub_self])
+  have := congrFun h2 i
+  simp [hij] at this
+
+open scoped Classical in
+theorem walk (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (n : ℤ)
+    (R : (Fin 4 → ℤ × ℂ) → Fin 4 → List (ℤ × ℂ)) (T : List (ℤ × ℂ)) (c : Fin 4 → ℤ × ℂ)
+    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j))
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hn : ∃ m, k m < 0 ∧ ∀ j, j ≠ m → 0 < k j)
+    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m)
+    (hR : ∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+      if (q i).1 < (sw q i i).1 ∧ (sw q i i).1 ≤ n then R (sw q i) i else [])
+    (hT : T = ((List.finRange 4).filter fun j => 0 < k j ∧ k j ≤ n).map c ++
+      (List.finRange 4).flatMap fun i => if (sw c i i).1 ≤ n then R (sw c i) i else []) :
+    T.Nodup ∧ ∀ C, C ∈ T ↔ (∃ w : List (Fin 4), ∃ i, C = (w.foldl sw c) i) ∧ 0 < C.1 ∧ C.1 ≤ n := by
+  have hk : ∀ j, k j ≠ 0 := by
+    obtain ⟨m, hm, hp⟩ := hn
+    intro j; by_cases h : j = m
+    · subst h; omega
+    · have := hp j h; omega
+  have hkR : ∀ j, (k j : ℝ) ≠ 0 := fun j => by exact_mod_cast hk j
+  have hrule : (∑ j, k j) ^ 2 = 2 * ∑ j, k j ^ 2 := by
+    have := rule (fun j => (k j : ℝ)) z hkR ht
+    exact_mod_cast this
+  have hroot := root_inv k hrule hn hred
+  set q : Fin 4 → ℤ × (Fin 4 → ℝ) := fun j => (k j, lift (k j) (z j)) with hq
+  have hcq : c = fun j => pr (q j) := by funext j; rw [hc, hq]; exact (pr_lift _ _).symm
+  have hgood : Good q := ⟨z, hk, ht, fun j => rfl⟩
+  have hfst : ∀ (w : List (Fin 4)) j, ((w.foldl sw c) j).1 = (w.foldl sw k) j := by
+    intro w j
+    have := foldl_map (AddMonoidHom.fst ℤ ℂ) w c j
+    have h2 : (fun j => (AddMonoidHom.fst ℤ ℂ) (c j)) = k := by funext j; rw [hc]; rfl
+    rw [h2] at this; exact this
+  have hfstq : ∀ (w : List (Fin 4)) j, ((w.foldl sw q) j).1 = (w.foldl sw k) j := fun w j =>
+    foldl_map (AddMonoidHom.fst ℤ (Fin 4 → ℝ)) w q j
+  have hpr : ∀ (w : List (Fin 4)) j, (w.foldl sw c) j = pr ((w.foldl sw q) j) := by
+    intro w j; rw [foldl_map pr w q j, hcq]
+  have hgw : ∀ w : List (Fin 4), List.IsChain (· ≠ ·) w → Good (w.foldl sw q) := by
+    intro w hw
+    refine packing_aux q hgood (fun i => ?_) w (fun i => ?_) hw
+    · have := (hroot i).1
+      have h2 : (fun l => (sw q i l).1) = sw k i := by funext l; exact hfstq [i] l
+      rw [h2]; exact this
+    · have := (hroot i).2
+      have h2 : (sw q i i).1 = sw k i i := hfstq [i] i
+      rw [h2]; exact this
+  -- equal circles have equal vectors
+  have hinjpr : ∀ (w w' : List (Fin 4)) i j, List.IsChain (· ≠ ·) w → List.IsChain (· ≠ ·) w' →
+      (w.foldl sw c) i = (w'.foldl sw c) j → (w.foldl sw q) i = (w'.foldl sw q) j := by
+    intro w w' i j hw hw' he
+    obtain ⟨z1, h1, -, h3⟩ := hgw w hw
+    obtain ⟨z2, g1, -, g3⟩ := hgw w' hw'
+    have e1 : (w.foldl sw q) i = (((w.foldl sw q) i).1, lift ((w.foldl sw q) i).1 (z1 i)) := Prod.ext rfl (h3 i)
+    have e2 : (w'.foldl sw q) j = (((w'.foldl sw q) j).1, lift ((w'.foldl sw q) j).1 (z2 j)) := Prod.ext rfl (g3 j)
+    rw [hpr, hpr, e1, e2, pr_lift, pr_lift] at he
+    have hb := congrArg Prod.fst he; have hz := congrArg Prod.snd he
+    simp only at hb hz
+    rw [e1, e2, hb]
+    have hne : ((((w'.foldl sw q) j).1 : ℤ) : ℂ) ≠ 0 := by exact_mod_cast g1 j
+    rw [hb] at hz
+    rw [mul_left_cancel₀ hne hz]
+  have hind : Ind q := by
+    intro d hd
+    have h1 : ∑ j, (d j : ℝ) • lift (k j) (z j) = 0 := by
+      funext a
+      have := congrFun (congrArg Prod.snd hd) a
+      simpa [hq, Prod.snd_sum, Finset.sum_apply] using this
+    have h2 := indep (fun j => (k j : ℝ)) z hkR ht (fun j => (d j : ℝ)) h1
+    funext j; have := congrFun h2 j; simpa using this
+  have hb : ∀ i, (fun l => (AddMonoidHom.fst ℤ ℂ) (sw c i l)) = sw k i := fun i => funext fun l => hfst [i] l
+  have hI : ∀ i, Inv 1 (fun l => (AddMonoidHom.fst ℤ ℂ) (sw c i l)) i := fun i => by rw [hb]; exact (hroot i).1
+  have hlow : ∀ i w, List.IsChain (· ≠ ·) (i :: w) → (sw c i i).1 ≤ (new c i w).1 ∧ 0 < (sw c i i).1 := by
+    intro i w hw
+    have h1 := (inv_word 1 (by norm_num) w (sw k i) i (hroot i).1 hw).2
+    have h2 : (sw c i i).1 = sw k i i := hfst [i] i
+    have h3 : (new c i w).1 = (w.foldl sw (sw k i)) (last i w) := hfst (i :: w) _
+    rw [h2, h3]; exact ⟨h1, (hroot i).2⟩
+  have hmem : ∀ i C, C ∈ (if (sw c i i).1 ≤ n then R (sw c i) i else []) ↔
+      ∃ w, List.IsChain (· ≠ ·) (i :: w) ∧ C = new c i w ∧ C.1 ≤ n := by
+    intro i C
+    split_ifs with h
+    · exact R_mem (AddMonoidHom.fst ℤ ℂ) n R hR _ (sw c i) i rfl (hI i) h C
+    · constructor
+      · intro h1; simp at h1
+      · rintro ⟨w, hw, rfl, h1⟩; exact absurd (le_trans (hlow i w hw).1 h1) h
+  have hwords : ∀ i i' w w', List.IsChain (· ≠ ·) (i :: w) → List.IsChain (· ≠ ·) (i' :: w') →
+      new c i w = new c i' w' → i :: w = i' :: w' := fun i i' w w' h h' he =>
+    new_inj w q i i' w' hind h h' (hinjpr _ _ _ _ h h' he)
+  have hold : ∀ i j w, List.IsChain (· ≠ ·) (i :: w) → new c i w ≠ c j := fun i j w h he =>
+    new_old q i j w hind h (hinjpr (i :: w) [] _ j h (by simp) he)
+  have hcinj : Function.Injective c := fun i j he => ind_inj q hind i j (hinjpr [] [] i j (by simp) (by simp) he)
+  constructor
+  · rw [hT, List.nodup_append']
+    refine ⟨((List.nodup_finRange 4).filter _).map hcinj, ?_, ?_⟩
+    · rw [List.nodup_flatMap]
+      constructor
+      · intro i _
+        split_ifs with h
+        · refine R_nodup (AddMonoidHom.fst ℤ ℂ) n R hR _ (sw c i) i rfl (hI i) h fun w w' hw hw' he => ?_
+          have := hwords i i w w' hw hw' he
+          simpa using this
+        · simp
+      · refine List.Pairwise.imp_of_mem ?_ (List.nodup_finRange 4)
+        intro i i' _ _ hne C hC hC'
+        obtain ⟨w, hw, h1, -⟩ := (hmem i C).1 hC
+        obtain ⟨w', hw', h2, -⟩ := (hmem i' C).1 hC'
+        have := hwords i i' w w' hw hw' (by rw [← h1, ← h2])
+        simp at this; exact hne this.1
+    · intro C hC hC'
+      obtain ⟨j, -, rfl⟩ := List.mem_map.1 hC
+      obtain ⟨i, -, hi⟩ := List.mem_flatMap.1 hC'
+      obtain ⟨w, hw, h1, -⟩ := (hmem i _).1 hi
+      exact hold i j w hw h1.symm
+  · intro C
+    rw [hT, List.mem_append, List.mem_flatMap]
+    constructor
+    · rintro (h | ⟨i, -, hi⟩)
+      · obtain ⟨j, hj, rfl⟩ := List.mem_map.1 h
+        have := (List.mem_filter.1 hj).2
+        simp only [decide_eq_true_eq] at this
+        refine ⟨⟨[], j, rfl⟩, ?_⟩
+        rw [hc]; exact this
+      · obtain ⟨w, hw, rfl, h1⟩ := (hmem i C).1 hi
+        obtain ⟨h2, h3⟩ := hlow i w hw
+        exact ⟨⟨i :: w, _, rfl⟩, by omega, h1⟩
+    · rintro ⟨⟨w, l, rfl⟩, h1, h2⟩
+      obtain ⟨w', hw', he⟩ := reduce w c
+      rw [he] at h1 h2 ⊢
+      rcases member w' c l hw' with ⟨j, hj⟩ | ⟨i, v, hv, hj⟩
+      · left
+        rw [hj] at h1 h2 ⊢
+        refine List.mem_map.2 ⟨j, List.mem_filter.2 ⟨List.mem_finRange j, ?_⟩, rfl⟩
+        rw [hc] at h1 h2
+        simpa using And.intro h1 h2
+      · right
+        exact ⟨i, List.mem_finRange i, (hmem i _).2 ⟨v, hv, hj, h2⟩⟩
+
+/-! ### the walk exists, and its length depends on the bends only -/
+theorem run_exists {V : Type*} [AddCommGroup V] (b : V → ℤ) (n : ℤ) :
+    ∃ R : (Fin 4 → V) → Fin 4 → List V, ∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+      if b (q i) < b (sw q i i) ∧ b (sw q i i) ≤ n then R (sw q i) i else [] := by
+  let M : (Fin 4 → V) → ℕ := fun q => ∑ i, (n - b (q i)).toNat
+  have hM : ∀ q i, b (q i) < b (sw q i i) ∧ b (sw q i i) ≤ n → M (sw q i) < M q := by
+    intro q i h
+    apply Finset.sum_lt_sum
+    · intro l _
+      by_cases hl : l = i
+      · subst hl; omega
+      · rw [sw_ne _ _ _ hl]
+    · exact ⟨i, Finset.mem_univ i, by omega⟩
+  let wf := (measure M).wf
+  let F : (q : Fin 4 → V) → ((q' : Fin 4 → V) → M q' < M q → Fin 4 → List V) → Fin 4 → List V :=
+    fun q rec j => q j :: (List.finRange 4).flatMap fun i =>
+      if h : b (q i) < b (sw q i i) ∧ b (sw q i i) ≤ n then rec (sw q i) (hM q i h) i else []
+  refine ⟨fun q => wf.fix F q, fun q j => ?_⟩
+  have h := congrFun (wf.fix_eq F q) j
+  change wf.fix F q j = _
+  rw [h]
+  simp only [F, dite_eq_ite]
+
+/-- counting with the bends only -/
+def cnt (n : ℤ) : ℕ → ℤ → ℤ → ℤ → ℤ → ℕ
+  | 0, _, _, _, _ => 0
+  | N + 1, a, b, c, d =>
+    let s := 2 * (a + b + c + d)
+    1 + (if a < s - 3 * a ∧ s - 3 * a ≤ n then cnt n N (s - 3 * a) b c d else 0)
+      + (if b < s - 3 * b ∧ s - 3 * b ≤ n then cnt n N a (s - 3 * b) c d else 0)
+      + (if c < s - 3 * c ∧ s - 3 * c ≤ n then cnt n N a b (s - 3 * c) d else 0)
+      + (if d < s - 3 * d ∧ s - 3 * d ≤ n then cnt n N a b c (s - 3 * d) else 0)
+
+theorem len (b : ℤ × ℂ →+ ℤ) (n : ℤ) (R : (Fin 4 → ℤ × ℂ) → Fin 4 → List (ℤ × ℂ))
+    (hR : ∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+      if b (q i) < b (sw q i i) ∧ b (sw q i i) ≤ n then R (sw q i) i else []) (N : ℕ) :
+    ∀ (q : Fin 4 → ℤ × ℂ) (j : Fin 4), ∑ i, (n - b (q i)).toNat < N →
+      (R q j).length = cnt n N (b (q 0)) (b (q 1)) (b (q 2)) (b (q 3)) := by
+  induction N with
+  | zero => intro q j h; omega
+  | succ N ih =>
+    intro q j h
+    have hs : ∀ i, b (sw q i i) = 2 * (b (q 0) + b (q 1) + b (q 2) + b (q 3)) - 3 * b (q i) := by
+      intro i; rw [sw_self, map_sub, map_zsmul, map_zsmul, map_sum, Fin.sum_univ_four]; simp only [smul_eq_mul]
+    have hr : ∀ i, b (q i) < b (sw q i i) ∧ b (sw q i i) ≤ n →
+        (R (sw q i) i).length = cnt n N (b (sw q i 0)) (b (sw q i 1)) (b (sw q i 2)) (b (sw q i 3)) := by
+      intro i hg
+      apply ih
+      refine lt_of_lt_of_le ?_ (Nat.lt_succ_iff.1 h)
+      apply Finset.sum_lt_sum
+      · intro l _
+        by_cases hl : l = i
+        · subst hl; omega
+        · rw [sw_ne _ _ _ hl]
+      · exact ⟨i, Finset.mem_univ i, by omega⟩
+    rw [hR, List.length_cons, List.length_flatMap]
+    have hL : List.finRange 4 = [0, 1, 2, 3] := by decide
+    rw [hL]
+    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, cnt]
+    have hi : ∀ i, (if b (q i) < b (sw q i i) ∧ b (sw q i i) ≤ n then R (sw q i) i else []).length
+        = if b (q i) < 2 * (b (q 0) + b (q 1) + b (q 2) + b (q 3)) - 3 * b (q i) ∧
+              2 * (b (q 0) + b (q 1) + b (q 2) + b (q 3)) - 3 * b (q i) ≤ n
+          then cnt n N (b (sw q i 0)) (b (sw q i 1)) (b (sw q i 2)) (b (sw q i 3)) else 0 := by
+      intro i; rw [← hs i]
+      split_ifs with hg
+      · exact hr i hg
+      · rfl
+    rw [hi 0, hi 1, hi 2, hi 3]
+    have e0 : b (sw q 0 0) = _ := hs 0
+    have e1 : b (sw q 1 1) = _ := hs 1
+    have e2 : b (sw q 2 2) = _ := hs 2
+    have e3 : b (sw q 3 3) = _ := hs 3
+    rw [e0, e1, e2, e3]
+    simp only [sw_ne q 0 1 (by decide), sw_ne q 0 2 (by decide), sw_ne q 0 3 (by decide),
+      sw_ne q 1 0 (by decide), sw_ne q 1 2 (by decide), sw_ne q 1 3 (by decide),
+      sw_ne q 2 0 (by decide), sw_ne q 2 1 (by decide), sw_ne q 2 3 (by decide),
+      sw_ne q 3 0 (by decide), sw_ne q 3 1 (by decide), sw_ne q 3 2 (by decide)]
+    ring
+
+theorem table : ∀ p ∈ ([(10, 8), (100, 168), (1000, 3328)] : List (ℤ × ℕ)),
+    3 + ((if 15 ≤ p.1 then cnt p.1 4100 15 2 2 3 else 0) + cnt p.1 4100 (-1) 6 2 3 + cnt p.1 4100 (-1) 2 6 3 + cnt p.1 4100 (-1) 2 2 3) = p.2 := by
+  decide +kernel
+end Desc
+
+public section
+
+/-- Descartes' rule. Four circles have the places `z` and the bends `k`; a bend is 1 over the radius, and a
+ring around the others has a negative one. Two circles touch when the distance of their places is the sum
+of their radii, with the signs. When each of the four touches each other one, the square of the sum of
+the bends is twice the sum of their squares. -/
+theorem Descartes.rule (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) :
+    (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 :=
+  Desc.rule k z hk ht
+
+/-- The same rule for the places: it holds for each bend times its place, as complex numbers. -/
+theorem Descartes.rule_places (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) :
+    (∑ i, k i * z i) ^ 2 = 2 * ∑ i, (k i * z i) ^ 2 :=
+  Desc.rule_places k z hk ht
+
+/-- `Descartes.rule` without `hk`: where Lean reads `1 / 0` as 0, two points between two circles would count. -/
+theorem Descartes.rule_flat :
+    ¬ ∀ (k : Fin 4 → ℝ) (z : Fin 4 → ℂ), (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) →
+      (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 :=
+  by
+  intro h
+  have N : ∀ (a : ℂ) (r : ℝ), a.re ^ 2 + a.im ^ 2 = r ^ 2 → ‖a‖ = |r| := by
+    intro a r h
+    rw [← abs_norm a, ← sq_eq_sq_iff_abs_eq_abs, Complex.sq_norm, Complex.normSq_apply]; linarith
+  have := h ![0, 0, 1, 2] ![0, 0, -1, 1 / 2] (by
+    intro i j hij
+    apply N
+    fin_cases i <;> fin_cases j <;> simp at hij ⊢ <;> norm_num)
+  simp [Fin.sum_univ_four] at this
+  norm_num at this
+
+/-- `Descartes.rule` without `ht`: four circles of bend 1 that need not touch. -/
+theorem Descartes.rule_apart :
+    ¬ ∀ k : Fin 4 → ℝ, (∀ i, k i ≠ 0) → (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 :=
+  by
+  intro h
+  have := h (fun _ => 1) (by simp)
+  norm_num at this
+
+/-- The fourth bend is the sum of the three others, plus or minus twice a square root. -/
+theorem Descartes.two_answers (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) :
+    (k 3 - (k 0 + k 1 + k 2)) ^ 2 = 4 * (k 0 * k 1 + k 1 * k 2 + k 2 * k 0) :=
+  by
+  have h := Desc.rule k z hk ht
+  simp only [Fin.sum_univ_four] at h
+  linarith [h]
+
+/-- The other circle. Take away circle `i`. A circle with bend `l` and place `w` touches the three that are
+left exactly when it is circle `i` again, or the one other circle: its bend is twice the sum of the three
+bends minus the old one, and its bend times its place follows the same rule. (`2 * ∑ j, k j - 3 * k i` is
+twice the sum of the three others minus `k i`.) -/
+theorem Descartes.other_circle (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|)
+    (i : Fin 4) (l : ℝ) (w : ℂ) :
+    (∀ j, j ≠ i → ‖w - z j‖ = |1 / l + 1 / k j|) ↔
+      (l = k i ∧ w = z i) ∨
+        (l = 2 * ∑ j, k j - 3 * k i ∧ l * w = 2 * ∑ j, k j * z j - 3 * (k i * z i)) :=
+  by
+  by_cases hl : l = 0
+  · subst hl
+    have hg := Desc.gram k z hk ht
+    constructor
+    · intro h
+      exfalso
+      -- three circles that touch each other do not share a point
+      have e : ∀ a b, a ≠ i → b ≠ i → a ≠ b →
+          (k a * (z a - w)).re * (k b * (z b - w)).re + (k a * (z a - w)).im * (k b * (z b - w)).im = -1 ∧
+          (k a * (z a - w)).re ^ 2 + (k a * (z a - w)).im ^ 2 = 1 := by
+        intro a b ha hb hab
+        have n : ∀ a, a ≠ i → (w.re - (z a).re) ^ 2 + (w.im - (z a).im) ^ 2 = (1 / k a) ^ 2 := by
+          intro a ha
+          have h1 := h a ha
+          have h2 : ‖w - z a‖ ^ 2 = (1 / k a) ^ 2 := by rw [h1]; simp
+          rw [Complex.sq_norm, Complex.normSq_apply] at h2; simp at h2 ⊢; linarith
+        have h3 : ((z a).re - (z b).re) ^ 2 + ((z a).im - (z b).im) ^ 2 = (1 / k a + 1 / k b) ^ 2 := by
+          have h2 : ‖z a - z b‖ ^ 2 = (1 / k a + 1 / k b) ^ 2 := by rw [ht a b hab, sq_abs]
+          rw [Complex.sq_norm, Complex.normSq_apply] at h2; simp at h2 ⊢; linarith
+        have na := n a ha; have nb := n b hb
+        have ka := hk a; have kb := hk b
+        have da : k a * (1 / k a) = 1 := by field_simp
+        have db : k b * (1 / k b) = 1 := by field_simp
+        simp only [Complex.mul_re, Complex.mul_im, Complex.ofReal_re, Complex.ofReal_im, Complex.sub_re, Complex.sub_im]
+        set ra := 1 / k a; set rb := 1 / k b
+        constructor
+        · have : 2 * (((z a).re - w.re) * ((z b).re - w.re) + ((z a).im - w.im) * ((z b).im - w.im)) = -2 * (ra * rb) := by nlinarith
+          have h5 : (k a * ra) * (k b * rb) = 1 := by rw [da, db]; norm_num
+          linear_combination (k a * k b / 2) * this - h5
+        · have h5 : (k a * ra) ^ 2 = 1 := by rw [da]; norm_num
+          linear_combination (k a ^ 2) * na + h5
+      have A : ∀ i : Fin 4, ∃ a b c : Fin 4, a ≠ i ∧ b ≠ i ∧ c ≠ i ∧ a ≠ b ∧ b ≠ c ∧ a ≠ c := by decide
+      obtain ⟨a, b, c, ha, hb, hc, hab, hbc, hac⟩ := A i
+      obtain ⟨e1, n1⟩ := e a b ha hb hab
+      obtain ⟨e2, n2⟩ := e b c hb hc hbc
+      obtain ⟨e3, -⟩ := e a c ha hc hac
+      obtain ⟨-, n3⟩ := e c a hc ha (Ne.symm hac)
+      nlinarith [sq_nonneg ((k a * (z a - w)).re + (k b * (z b - w)).re + (k c * (z c - w)).re),
+        sq_nonneg ((k a * (z a - w)).im + (k b * (z b - w)).im + (k c * (z c - w)).im)]
+    · rintro (⟨h, -⟩ | ⟨h1, h2⟩)
+      · exact absurd h.symm (hk i)
+      · exfalso
+        have hgg : ∀ a b, Desc.B (Desc.lift (k a) (z a)) (Desc.lift (k b) (z b)) = Desc.G a b := by
+          intro a b; rw [← hg, Desc.B_mat]; rfl
+        set x' : Fin 4 → ℝ := fun c => 2 * ∑ j, Desc.lift (k j) (z j) c - 3 * Desc.lift (k i) (z i) c with hx
+        have hx1 : Desc.B x' x' = 1 := by
+          have ex : Desc.B x' x' = 4 * ∑ a, ∑ b, Desc.B (Desc.lift (k a) (z a)) (Desc.lift (k b) (z b))
+              - 12 * ∑ j, Desc.B (Desc.lift (k i) (z i)) (Desc.lift (k j) (z j)) + 9 * Desc.B (Desc.lift (k i) (z i)) (Desc.lift (k i) (z i)) := by
+            simp [Desc.B, x', Fin.sum_univ_four]; ring
+          rw [ex]; simp only [hgg, Fin.sum_univ_four]; fin_cases i <;> simp [Desc.G] <;> norm_num
+        have x0 : x' 0 = 0 := by rw [h1]; simp [x', Desc.lift]
+        have x1 : x' 1 = (2 * ∑ j, (k j : ℂ) * z j - 3 * (k i * z i)).re := by simp [x', Desc.lift, Fin.sum_univ_four]
+        have x2 : x' 2 = (2 * ∑ j, (k j : ℂ) * z j - 3 * (k i * z i)).im := by simp [x', Desc.lift, Fin.sum_univ_four]
+        rw [← h2] at x1 x2
+        simp at x1 x2
+        simp [Desc.B, x0, x1, x2] at hx1
+  · exact Desc.other k z hk ht i l w hl
+
+/-- `Descartes.other_circle` without `hk`: again two points would count as circles. -/
+theorem Descartes.other_flat :
+    ¬ ∀ (k : Fin 4 → ℝ) (z : Fin 4 → ℂ), (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) →
+      ∀ (i : Fin 4) (l : ℝ) (w : ℂ), (∀ j, j ≠ i → ‖w - z j‖ = |1 / l + 1 / k j|) ↔
+        (l = k i ∧ w = z i) ∨
+          (l = 2 * ∑ j, k j - 3 * k i ∧ l * w = 2 * ∑ j, k j * z j - 3 * (k i * z i)) :=
+  by
+  intro h
+  have N : ∀ (a : ℂ) (r : ℝ), a.re ^ 2 + a.im ^ 2 = r ^ 2 → ‖a‖ = |r| := by
+    intro a r h
+    rw [← abs_norm a, ← sq_eq_sq_iff_abs_eq_abs, Complex.sq_norm, Complex.normSq_apply]; linarith
+  have := (h ![0, 0, 1, 2] ![0, 0, -1, 1 / 2] (by
+    intro i j hij
+    apply N
+    fin_cases i <;> fin_cases j <;> simp at hij ⊢ <;> norm_num) 0 6 0).2 (Or.inr (by simp [Fin.sum_univ_four]; norm_num)) 1 (by decide)
+  simp at this
+
+/-- `Descartes.other_circle` without `ht`: four circles of bend 1 at one place. -/
+theorem Descartes.other_apart :
+    ¬ ∀ (k : Fin 4 → ℝ) (z : Fin 4 → ℂ), (∀ i, k i ≠ 0) →
+      ∀ (i : Fin 4) (l : ℝ) (w : ℂ), (∀ j, j ≠ i → ‖w - z j‖ = |1 / l + 1 / k j|) ↔
+        (l = k i ∧ w = z i) ∨
+          (l = 2 * ∑ j, k j - 3 * k i ∧ l * w = 2 * ∑ j, k j * z j - 3 * (k i * z i)) :=
+  by
+  intro h
+  have := (h (fun _ => 1) (fun _ => 0) (by simp) 0 1 0).2 (Or.inl ⟨rfl, rfl⟩) 1 (by decide)
+  norm_num at this
+
+/-- A first ring that is reduced, which means that no swap lowers its largest bend, has exactly one negative
+bend. The programs ask for that, and it follows. -/
+theorem Descartes.neg_one (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m) :
+    ∃ m, k m < 0 ∧ ∀ j, j ≠ m → 0 < k j :=
+  by
+  have hr : (∑ j, k j) ^ 2 = 2 * ∑ j, k j ^ 2 := by
+    have := Desc.rule (fun j => (k j : ℝ)) z (fun j => by exact_mod_cast hk j) ht
+    exact_mod_cast this
+  -- the same for four numbers in order
+  have four : ∀ a b c d : ℤ, a ≠ 0 → b ≠ 0 → c ≠ 0 → d ≠ 0 → a ≤ b → b ≤ c → c ≤ d → d ≤ 2 * (a + b + c + d) - 3 * d →
+      (a + b + c + d) ^ 2 = 2 * (a ^ 2 + b ^ 2 + c ^ 2 + d ^ 2) → a < 0 ∧ 0 < b := by
+    intro a b c d ha hb hc hd hab hbc hcd hdr h
+    have id1 : 2 * ((a + b) * (c + d)) = (a - b) ^ 2 + (c - d) ^ 2 := by linarith [h, (by ring : (a + b + c + d) ^ 2 = a^2 + b^2 + c^2 + d^2 + 2*a*b + 2*c*d + 2*((a+b)*(c+d)))]
+    have ha' : a < 0 := by
+      by_contra h0
+      have h0 : 0 < a := by omega
+      have h1 : d ≤ a + b + c := by omega
+      nlinarith [mul_pos h0 (by omega : 0 < b), mul_pos h0 (by omega : 0 < c), mul_nonneg (by omega : 0 ≤ a + b + c - d) (by omega : 0 ≤ d - c), mul_nonneg (by omega : 0 ≤ c - b) (by omega : 0 ≤ a + b), mul_nonneg (by omega : 0 ≤ c - a) (by omega : 0 ≤ a + b), sq_nonneg (a - b)]
+    refine ⟨ha', ?_⟩
+    by_contra h0
+    have h0 : b < 0 := by omega
+    have h1 : d - c ≤ a + b := by omega
+    omega
+  obtain ⟨π, hπ⟩ : ∃ π : Equiv.Perm (Fin 4), Monotone (k ∘ π) := ⟨Tuple.sort k, Tuple.monotone_sort k⟩
+  have s1 : ∑ j, k j = k (π 0) + k (π 1) + k (π 2) + k (π 3) := by
+    rw [← Equiv.sum_comp π, Fin.sum_univ_four]
+  have s2 : ∑ j, k j ^ 2 = k (π 0) ^ 2 + k (π 1) ^ 2 + k (π 2) ^ 2 + k (π 3) ^ 2 := by
+    rw [← Equiv.sum_comp π (fun j => k j ^ 2), Fin.sum_univ_four]
+  have top : ∀ j, k j ≤ k (π 3) := by
+    intro j
+    have := hπ (Fin.le_last (π.symm j)); simpa using this
+  have hd := hred (π 3) top
+  rw [s1] at hd hr; rw [s2] at hr
+  obtain ⟨h1, h2⟩ := four _ _ _ _ (hk _) (hk _) (hk _) (hk _) (hπ (by decide : (0 : Fin 4) ≤ 1)) (hπ (by decide : (1 : Fin 4) ≤ 2)) (hπ (by decide : (2 : Fin 4) ≤ 3)) hd hr
+  refine ⟨π 0, h1, fun j hj => ?_⟩
+  have h3 : (1 : Fin 4) ≤ π.symm j := by
+    rcases Fin.eq_zero_or_eq_succ (π.symm j) with h | ⟨l, h⟩
+    · exact absurd (by rw [← h]; simp) hj
+    · rw [h]; exact Fin.succ_le_succ_iff.2 (Fin.zero_le l)
+  have h4 := hπ h3
+  simp at h4; omega
+
+/-- Swapping the same circle twice changes nothing. -/
+theorem Descartes.back {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) → Fin 4 → Fin 4 → V)
+    (hσ : ∀ (q : Fin 4 → V) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (q : Fin 4 → V) (i : Fin 4) : σ (σ q i) i = q :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  exact Desc.sw_sw q i
+
+/-- Take a row of swaps `i :: w` in which no swap is undone at once. Written in the first four, the circle
+that comes in last has a negative number at `i`, where the row began, and none anywhere else. -/
+theorem Descartes.first_step {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) → Fin 4 → Fin 4 → V)
+    (hσ : ∀ (q : Fin 4 → V) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (q : Fin 4 → V) (i : Fin 4) (w : List (Fin 4)) (hw : List.IsChain (· ≠ ·) (i :: w)) :
+    ∃ a : Fin 4 → ℤ, (i :: w).foldl σ q ((i :: w).getLast (by simp)) = ∑ l, a l • q l ∧
+      a i < 0 ∧ ∀ l, l ≠ i → 0 ≤ a l :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  obtain ⟨a, h1, h2, h3⟩ := Desc.coord_of q i w hw
+  exact ⟨a, h1, by omega, h3⟩
+
+/-- So two different rows of swaps never bring in the same circle, as long as no swap is undone at once and
+the first four are independent: only zeros add up to nothing. -/
+theorem Descartes.two_paths {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) → Fin 4 → Fin 4 → V)
+    (hσ : ∀ (q : Fin 4 → V) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (q : Fin 4 → V) (hq : ∀ a : Fin 4 → ℤ, ∑ l, a l • q l = 0 → a = 0)
+    (i i' : Fin 4) (w w' : List (Fin 4)) (hw : List.IsChain (· ≠ ·) (i :: w)) (hw' : List.IsChain (· ≠ ·) (i' :: w'))
+    (h : (i :: w).foldl σ q ((i :: w).getLast (by simp)) = (i' :: w').foldl σ q ((i' :: w').getLast (by simp))) :
+    i :: w = i' :: w' :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  exact Desc.new_inj w q i i' w' hq hw hw' h
+
+/-- Four circles that touch each other are independent, once each also carries the bend of the circle turned
+over in the unit circle. -/
+theorem Descartes.independent (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
+    (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|)
+    (a : Fin 4 → ℝ) (h1 : ∑ j, a j * k j = 0) (h2 : ∑ j, (a j : ℂ) * (k j * z j) = 0)
+    (h3 : ∑ j, a j * (k j * ‖z j‖ ^ 2 - 1 / k j) = 0) : a = 0 :=
+  by
+  apply Desc.indep k z hk ht
+  funext c
+  have e1 := congrArg Complex.re h2
+  have e2 := congrArg Complex.im h2
+  simp [Fin.sum_univ_four] at e1 e2
+  have n : ∀ j, ‖z j‖ ^ 2 = (z j).re ^ 2 + (z j).im ^ 2 := by
+    intro j; rw [Complex.sq_norm, Complex.normSq_apply]; ring
+  simp only [n, Fin.sum_univ_four] at h1 h3
+  have l3 : ∀ j, Desc.lift (k j) (z j) 3 = k j * ((z j).re ^ 2 + (z j).im ^ 2) - 1 / k j := by
+    intro j; have := hk j; simp [Desc.lift]; field_simp
+  fin_cases c
+  · simpa [Desc.lift, Fin.sum_univ_four] using h1
+  · simpa [Desc.lift, Fin.sum_univ_four] using e1
+  · simpa [Desc.lift, Fin.sum_univ_four] using e2
+  · simp only [Finset.sum_apply, Pi.smul_apply, smul_eq_mul, Fin.sum_univ_four, Pi.zero_apply]
+    change a 0 * Desc.lift (k 0) (z 0) 3 + a 1 * Desc.lift (k 1) (z 1) 3 + a 2 * Desc.lift (k 2) (z 2) 3 + a 3 * Desc.lift (k 3) (z 3) 3 = 0
+    rw [l3, l3, l3, l3]; exact h3
+
+/-- Bends grow along a row of swaps. Say circle `j` has the largest of four bends, any two bends add up to at
+least 1, and swapping circle `j` would not bring a larger one. After each row of swaps that undoes none
+at once, the same holds for the circle that came in last, and its bend is not smaller than that of `j`. -/
+theorem Descartes.grow (σ : (Fin 4 → ℤ) → Fin 4 → Fin 4 → ℤ)
+    (hσ : ∀ (q : Fin 4 → ℤ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (a : Fin 4 → ℤ) (j : Fin 4) (w : List (Fin 4)) (hw : List.IsChain (· ≠ ·) (j :: w))
+    (h : (∀ i, a i ≤ a j) ∧ (∀ i l, i ≠ l → 1 ≤ a i + a l) ∧
+      2 * ∑ l, a l - 3 * a j ≤ a j) :
+    ((∀ i, w.foldl σ a i ≤ w.foldl σ a ((j :: w).getLast (by simp))) ∧ (∀ i l, i ≠ l → 1 ≤ w.foldl σ a i + w.foldl σ a l) ∧
+      2 * ∑ l, w.foldl σ a l - 3 * w.foldl σ a ((j :: w).getLast (by simp)) ≤ w.foldl σ a ((j :: w).getLast (by simp))) ∧
+      a j ≤ w.foldl σ a ((j :: w).getLast (by simp)) :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have conv : ∀ (a : Fin 4 → ℤ) j, Desc.sw a j j = 2 * ∑ l, a l - 3 * a j := by
+    intro a j; rw [Desc.sw_self]; rfl
+  have := Desc.inv_word 1 (by norm_num) w a j ⟨h.1, h.2.1, by rw [conv]; exact h.2.2⟩ hw
+  obtain ⟨⟨h1, h2, h3⟩, h4⟩ := this
+  rw [conv] at h3
+  exact ⟨⟨h1, h2, h3⟩, h4⟩
+
+/-- After the first swap in a reduced ring the circle that came in has all that `Descartes.grow` asks for,
+and a positive bend. -/
+theorem Descartes.first_swaps (k : Fin 4 → ℤ) (z : Fin 4 → ℂ)
+    (σ : (Fin 4 → ℤ) → Fin 4 → Fin 4 → ℤ)
+    (hσ : ∀ (q : Fin 4 → ℤ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m) (j : Fin 4) :
+    ((∀ i, σ k j i ≤ σ k j j) ∧ (∀ i l, i ≠ l → 1 ≤ σ k j i + σ k j l) ∧
+      2 * ∑ l, σ k j l - 3 * σ k j j ≤ σ k j j) ∧ 0 < σ k j j :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have hr : (∑ j, k j) ^ 2 = 2 * ∑ j, k j ^ 2 := by
+    have := Desc.rule (fun j => (k j : ℝ)) z (fun j => by exact_mod_cast hk j) ht
+    exact_mod_cast this
+  obtain ⟨⟨h1, h2, h3⟩, h4⟩ := Desc.root_inv k hr (Descartes.neg_one k z hk ht hred) hred j
+  have conv : ∀ (a : Fin 4 → ℤ) j, Desc.sw a j j = 2 * ∑ l, a l - 3 * a j := by
+    intro a j; rw [Desc.sw_self]; rfl
+  rw [conv] at h3
+  exact ⟨⟨h1, h2, h3⟩, h4⟩
+
+/-- What the walk from `q` takes: each circle with a bend up to `n` that some row of swaps brings in, when no
+swap is undone at once, also not the one that brought in circle `j`. `b` gives the bend. -/
+theorem Descartes.list_all {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) → Fin 4 → Fin 4 → V)
+    (hσ : ∀ (q : Fin 4 → V) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (b : V →+ ℤ) (n : ℤ) (R : (Fin 4 → V) → Fin 4 → List V)
+    (hR : ∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+      if b (q i) < b (σ q i i) ∧ b (σ q i i) ≤ n then R (σ q i) i else [])
+    (q : Fin 4 → V) (j : Fin 4) (hn : b (q j) ≤ n)
+    (h : (∀ i, b (q i) ≤ b (q j)) ∧ (∀ i l, i ≠ l → 1 ≤ b (q i) + b (q l)) ∧
+      2 * ∑ l, b (q l) - 3 * b (q j) ≤ b (q j))
+    (C : V) :
+    C ∈ R q j ↔ ∃ w : List (Fin 4), List.IsChain (· ≠ ·) (j :: w) ∧
+      C = w.foldl σ q ((j :: w).getLast (by simp)) ∧ b C ≤ n :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have h' : Desc.Inv 1 (fun l => b (q l)) j := ⟨h.1, h.2.1, by
+    have : Desc.sw (fun l => b (q l)) j j = 2 * ∑ l, b (q l) - 3 * b (q j) := by rw [Desc.sw_self]; rfl
+    rw [this]; exact h.2.2⟩
+  exact Desc.R_mem b n R hR _ q j rfl h' hn C
+
+/-- The walk takes no circle twice, when different rows of swaps bring in different circles. -/
+theorem Descartes.list_once {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) → Fin 4 → Fin 4 → V)
+    (hσ : ∀ (q : Fin 4 → V) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (b : V →+ ℤ) (n : ℤ) (R : (Fin 4 → V) → Fin 4 → List V)
+    (hR : ∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+      if b (q i) < b (σ q i i) ∧ b (σ q i i) ≤ n then R (σ q i) i else [])
+    (q : Fin 4 → V) (j : Fin 4) (hn : b (q j) ≤ n)
+    (h : (∀ i, b (q i) ≤ b (q j)) ∧ (∀ i l, i ≠ l → 1 ≤ b (q i) + b (q l)) ∧
+      2 * ∑ l, b (q l) - 3 * b (q j) ≤ b (q j))
+    (hd : ∀ w w' : List (Fin 4), List.IsChain (· ≠ ·) (j :: w) → List.IsChain (· ≠ ·) (j :: w') →
+      w.foldl σ q ((j :: w).getLast (by simp)) = w'.foldl σ q ((j :: w').getLast (by simp)) → w = w') :
+    (R q j).Nodup :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have h' : Desc.Inv 1 (fun l => b (q l)) j := ⟨h.1, h.2.1, by
+    have : Desc.sw (fun l => b (q l)) j j = 2 * ∑ l, b (q l) - 3 * b (q j) := by rw [Desc.sw_self]; rfl
+    rw [this]; exact h.2.2⟩
+  exact Desc.R_nodup b n R hR _ q j rfl h' hn hd
+
+/-- Whatever swaps are made, the four circles at hand touch each other again, and their bends are whole
+numbers and not 0. -/
+theorem Descartes.whole (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+    (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+    (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m)
+    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j))
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (w : List (Fin 4)) :
+    ∃ z' : Fin 4 → ℂ, (∀ i, (w.foldl σ c i).1 ≠ 0) ∧
+      (∀ i, (w.foldl σ c i).2 = ((w.foldl σ c i).1 : ℂ) * z' i) ∧
+      ∀ i j, i ≠ j → ‖z' i - z' j‖ = |1 / ((w.foldl σ c i).1 : ℝ) + 1 / ((w.foldl σ c j).1 : ℝ)| :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have hn := Descartes.neg_one k z hk ht hred
+  have hkR : ∀ j, (k j : ℝ) ≠ 0 := fun j => by exact_mod_cast hk j
+  have hrule : (∑ j, k j) ^ 2 = 2 * ∑ j, k j ^ 2 := by
+    have := Desc.rule (fun j => (k j : ℝ)) z hkR ht
+    exact_mod_cast this
+  have hroot := Desc.root_inv k hrule hn hred
+  set q : Fin 4 → ℤ × (Fin 4 → ℝ) := fun j => (k j, Desc.lift (k j) (z j)) with hq
+  have hcq : c = fun j => Desc.pr (q j) := by funext j; rw [hc, hq]; exact (Desc.pr_lift _ _).symm
+  have hfstq : ∀ (w : List (Fin 4)) j, ((w.foldl Desc.sw q) j).1 = (w.foldl Desc.sw k) j := fun w j =>
+    Desc.foldl_map (AddMonoidHom.fst ℤ (Fin 4 → ℝ)) w q j
+  obtain ⟨w', hw', he⟩ := Desc.reduce w q
+  have hg : Desc.Good (w.foldl Desc.sw q) := by
+    rw [he]
+    refine Desc.packing_aux q ⟨z, hk, ht, fun j => rfl⟩ (fun i => ?_) w' (fun i => ?_) hw'
+    · have h2 : (fun l => (Desc.sw q i l).1) = Desc.sw k i := by funext l; exact hfstq [i] l
+      rw [h2]; exact (hroot i).1
+    · have h2 : (Desc.sw q i i).1 = Desc.sw k i i := hfstq [i] i
+      rw [h2]; exact (hroot i).2
+  obtain ⟨z', g1, g2, g3⟩ := hg
+  have hw : ∀ j, w.foldl Desc.sw c j = (((w.foldl Desc.sw q) j).1, (((w.foldl Desc.sw q) j).1 : ℂ) * z' j) := by
+    intro j
+    rw [hcq, ← Desc.foldl_map Desc.pr w q j, ← Desc.pr_lift, ← g3 j]
+  refine ⟨z', fun i => by rw [hw]; exact g1 i, fun i => by rw [hw], fun i j hij => ?_⟩
+  rw [hw, hw]; exact g2 i j hij
+
+/-- Nobody is met twice, and nobody is left out. `c` holds the first four circles, each as its bend and its
+bend times its place; the bends are whole numbers, and no swap lowers the largest one. `σ q i` swaps
+circle `i` of the four circles `q` for the other one. `R q j` is the programs' walk from `q` on, where
+circle `j` came in last: it takes circle `j`, and goes on with each swap that brings a larger bend up to
+`n`. `T` is the whole list: those of the first four with a positive bend up to `n`, and then the walks
+from the four first swaps up to `n`. No circle is in `T` twice, and `T` holds exactly the circles with a
+positive bend up to `n` that any row of swaps `w` can reach. -/
+theorem Descartes.walk (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+    (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+    (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m)
+    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j))
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (n : ℤ) (R : (Fin 4 → ℤ × ℂ) → Fin 4 → List (ℤ × ℂ)) (T : List (ℤ × ℂ))
+    (hR : ∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+      if (q i).1 < (σ q i i).1 ∧ (σ q i i).1 ≤ n then R (σ q i) i else [])
+    (hT : T = ((List.finRange 4).filter fun j => 0 < k j ∧ k j ≤ n).map c ++
+      (List.finRange 4).flatMap fun i => if (σ c i i).1 ≤ n then R (σ c i) i else []) :
+    T.Nodup ∧
+      ∀ C, C ∈ T ↔ (∃ (w : List (Fin 4)) (i : Fin 4), C = w.foldl σ c i) ∧ 0 < C.1 ∧ C.1 ≤ n :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have hn := Descartes.neg_one k z hk ht hred
+  have := Desc.walk k z n R T c hc ht hn hred hR (by rw [hT])
+  exact this
+
+/-- The walk exists, for every limit. -/
+theorem Descartes.run_exists (n : ℤ) (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j) :
+    ∃ R : (Fin 4 → ℤ × ℂ) → Fin 4 → List (ℤ × ℂ),
+      ∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+        if (q i).1 < (σ q i i).1 ∧ (σ q i i).1 ≤ n then R (σ q i) i else [] :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  exact Desc.run_exists (fun v : ℤ × ℂ => v.1) n
+
+/-- A real ring: bends -1, 2, 2 and 3, with the ring of radius 1 around the middle. It meets every condition
+of `Descartes.walk`, so that theorem and `Descartes.counts` are about something. -/
+theorem Descartes.ring_exists :
+    ∃ z : Fin 4 → ℂ,
+      (∀ i, (![-1, 2, 2, 3] : Fin 4 → ℤ) i ≠ 0) ∧
+      (∀ i j, i ≠ j →
+        ‖z i - z j‖ = |1 / ((![-1, 2, 2, 3] i : ℤ) : ℝ) + 1 / ((![-1, 2, 2, 3] j : ℤ) : ℝ)|) ∧
+      ∀ m, (∀ j, (![-1, 2, 2, 3] : Fin 4 → ℤ) j ≤ ![-1, 2, 2, 3] m) →
+        (![-1, 2, 2, 3] : Fin 4 → ℤ) m ≤ 2 * ∑ j, (![-1, 2, 2, 3] : Fin 4 → ℤ) j - 3 * ![-1, 2, 2, 3] m :=
+  by
+  have N : ∀ (a : ℂ) (r : ℝ), a.re ^ 2 + a.im ^ 2 = r ^ 2 → ‖a‖ = |r| := by
+    intro a r h
+    rw [← abs_norm a, ← sq_eq_sq_iff_abs_eq_abs, Complex.sq_norm, Complex.normSq_apply]; linarith
+  refine ⟨![0, -1 / 2, 1 / 2, ⟨0, 2 / 3⟩], by decide, fun i j hij => N _ _ ?_, by decide⟩
+  fin_cases i <;> fin_cases j <;> simp at hij ⊢ <;> norm_num
+
+/-- `Descartes.walk` without `ht`: with all four at one place, two circles of bend 2 are the same. -/
+theorem Descartes.walk_apart :
+    ¬ ∀ (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+      (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+      (n : ℤ) (R : (Fin 4 → ℤ × ℂ) → Fin 4 → List (ℤ × ℂ)) (T : List (ℤ × ℂ)),
+      (∀ i, k i ≠ 0) →
+      (∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m) →
+      (∀ j, c j = (k j, (k j : ℂ) * z j)) →
+      (∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+        if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j) →
+      (∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+        if (q i).1 < (σ q i i).1 ∧ (σ q i i).1 ≤ n then R (σ q i) i else []) →
+      (T = ((List.finRange 4).filter fun j => 0 < k j ∧ k j ≤ n).map c ++
+        (List.finRange 4).flatMap fun i => if (σ c i i).1 ≤ n then R (σ c i) i else []) →
+      T.Nodup ∧
+        ∀ C, C ∈ T ↔ (∃ (w : List (Fin 4)) (i : Fin 4), C = w.foldl σ c i) ∧ 0 < C.1 ∧ C.1 ≤ n :=
+  by
+  intro h
+  let σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ := fun q i j =>
+    if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j
+  obtain ⟨R, hR⟩ := Descartes.run_exists 2 σ (fun _ _ _ => rfl)
+  have h1 := (h ![-1, 2, 2, 3] (fun _ => 0) _ σ 2 R _ (by decide) (by decide) (fun _ => rfl) (fun _ _ _ => rfl) hR rfl).1
+  rw [List.nodup_append'] at h1
+  have h2 := h1.1
+  have hL : ((List.finRange 4).filter fun j => 0 < (![-1, 2, 2, 3] : Fin 4 → ℤ) j ∧ (![-1, 2, 2, 3] : Fin 4 → ℤ) j ≤ 2) = [1, 2] := by decide
+  rw [hL] at h2
+  simp at h2
+
+/-- `Descartes.walk` without `hk`: two points with bend 0 would bring in one circle twice. -/
+theorem Descartes.walk_flat :
+    ¬ ∀ (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+      (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+      (n : ℤ) (R : (Fin 4 → ℤ × ℂ) → Fin 4 → List (ℤ × ℂ)) (T : List (ℤ × ℂ)),
+      (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|) →
+      (∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m) →
+      (∀ j, c j = (k j, (k j : ℂ) * z j)) →
+      (∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+        if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j) →
+      (∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+        if (q i).1 < (σ q i i).1 ∧ (σ q i i).1 ≤ n then R (σ q i) i else []) →
+      (T = ((List.finRange 4).filter fun j => 0 < k j ∧ k j ≤ n).map c ++
+        (List.finRange 4).flatMap fun i => if (σ c i i).1 ≤ n then R (σ c i) i else []) →
+      T.Nodup ∧
+        ∀ C, C ∈ T ↔ (∃ (w : List (Fin 4)) (i : Fin 4), C = w.foldl σ c i) ∧ 0 < C.1 ∧ C.1 ≤ n :=
+  by
+  intro h
+  let σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ := fun q i j =>
+    if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j
+  have N : ∀ (a : ℂ) (r : ℝ), a.re ^ 2 + a.im ^ 2 = r ^ 2 → ‖a‖ = |r| := by
+    intro a r h
+    rw [← abs_norm a, ← sq_eq_sq_iff_abs_eq_abs, Complex.sq_norm, Complex.normSq_apply]; linarith
+  obtain ⟨R, hR⟩ := Descartes.run_exists 4 σ (fun _ _ _ => rfl)
+  set c : Fin 4 → ℤ × ℂ := fun j => ((![0, 0, 1, 1] : Fin 4 → ℤ) j, (((![0, 0, 1, 1] : Fin 4 → ℤ) j : ℤ) : ℂ) * (![0, 0, 1, -1] : Fin 4 → ℂ) j) with hc
+  have h1 := (h ![0, 0, 1, 1] ![0, 0, 1, -1] c σ 4 R _ (by
+    intro i j hij
+    apply N
+    fin_cases i <;> fin_cases j <;> simp at hij ⊢ <;> norm_num) (by decide) (fun _ => rfl) (fun _ _ _ => rfl) hR rfl).1
+  have s0 : σ c 0 0 = (4, 0) := by refine Prod.ext ?_ ?_ <;> simp [σ, c, Fin.sum_univ_four] <;> norm_num
+  have s1 : σ c 1 1 = (4, 0) := by refine Prod.ext ?_ ?_ <;> simp [σ, c, Fin.sum_univ_four] <;> norm_num
+  have m : ∀ q j, q j ∈ R q j := fun q j => by rw [hR]; simp
+  rw [List.nodup_append'] at h1
+  have h2 := (List.nodup_flatMap.1 h1.2.1).2
+  have hL : List.finRange 4 = [0, 1, 2, 3] := by decide
+  rw [hL] at h2
+  have h3 := (List.pairwise_cons.1 h2).1 1 (by simp)
+  simp only [Function.onFun, s0, s1] at h3
+  have m0 := m (σ c 0) 0; have m1 := m (σ c 1) 1
+  rw [s0] at m0; rw [s1] at m1
+  exact h3 (by simpa using m0) (by simpa using m1)
+
+/-- `Descartes.walk` without `hred`: from bends -1, 6, 2 and 3 the walk never comes to the second circle of
+bend 3. -/
+theorem Descartes.walk_unreduced :
+    ¬ ∀ (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+      (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+      (n : ℤ) (R : (Fin 4 → ℤ × ℂ) → Fin 4 → List (ℤ × ℂ)) (T : List (ℤ × ℂ)),
+      (∀ i, k i ≠ 0) →
+      (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|) →
+      (∀ j, c j = (k j, (k j : ℂ) * z j)) →
+      (∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+        if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j) →
+      (∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
+        if (q i).1 < (σ q i i).1 ∧ (σ q i i).1 ≤ n then R (σ q i) i else []) →
+      (T = ((List.finRange 4).filter fun j => 0 < k j ∧ k j ≤ n).map c ++
+        (List.finRange 4).flatMap fun i => if (σ c i i).1 ≤ n then R (σ c i) i else []) →
+      T.Nodup ∧
+        ∀ C, C ∈ T ↔ (∃ (w : List (Fin 4)) (i : Fin 4), C = w.foldl σ c i) ∧ 0 < C.1 ∧ C.1 ≤ n :=
+  by
+  intro h
+  let σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ := fun q i j =>
+    if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j
+  have N : ∀ (a : ℂ) (r : ℝ), a.re ^ 2 + a.im ^ 2 = r ^ 2 → ‖a‖ = |r| := by
+    intro a r h
+    rw [← abs_norm a, ← sq_eq_sq_iff_abs_eq_abs, Complex.sq_norm, Complex.normSq_apply]; linarith
+  obtain ⟨R, hR⟩ := Descartes.run_exists 3 σ (fun _ _ _ => rfl)
+  set c : Fin 4 → ℤ × ℂ := fun j => ((![-1, 6, 2, 3] : Fin 4 → ℤ) j, (((![-1, 6, 2, 3] : Fin 4 → ℤ) j : ℤ) : ℂ) *
+    (![0, ⟨1 / 2, 2 / 3⟩, 1 / 2, ⟨0, 2 / 3⟩] : Fin 4 → ℂ) j) with hc
+  have h1 := (h ![-1, 6, 2, 3] ![0, ⟨1 / 2, 2 / 3⟩, 1 / 2, ⟨0, 2 / 3⟩] c σ 3 R _ (by decide) (by
+    intro i j hij
+    apply N
+    fin_cases i <;> fin_cases j <;> simp at hij ⊢ <;> norm_num) (fun _ => rfl) (fun _ _ _ => rfl) hR rfl).2
+  have c0 : c 0 = (-1, 0) := by simp [c]
+  have c1 : c 1 = (6, ⟨3, 4⟩) := by
+    refine Prod.ext rfl (Complex.ext ?_ ?_) <;> simp [c] <;> norm_num
+  have c2 : c 2 = (2, ⟨1, 0⟩) := by
+    refine Prod.ext rfl (Complex.ext ?_ ?_) <;> simp [c]
+  have c3 : c 3 = (3, ⟨0, 2⟩) := by
+    refine Prod.ext rfl (Complex.ext ?_ ?_) <;> simp [c] <;> norm_num
+  have b : ∀ q i, (σ q i i).1 = 2 * ((q 0).1 + (q 1).1 + (q 2).1 + (q 3).1) - 3 * (q i).1 := by
+    intro q i; simp [σ, Fin.sum_univ_four]; ring
+  have d1 : σ c 1 1 = (2, ⟨-1, 0⟩) := by
+    refine Prod.ext ?_ (Complex.ext ?_ ?_) <;> simp [σ, Fin.sum_univ_four, c0, c1, c2, c3] <;> norm_num
+  have d : ∀ j, j ≠ 1 → σ c 1 j = c j := by intro j hj; simp [σ, hj]
+  have t := (h1 (3, ⟨0, -2⟩)).2 ⟨⟨[1, 3], 3, by
+    change _ = σ (σ c 1) 3 3
+    have : σ (σ c 1) 3 3 = (2 : ℤ) • ∑ l, σ c 1 l - (3 : ℤ) • σ c 1 3 := by simp [σ]
+    rw [this, Fin.sum_univ_four, d 0 (by decide), d1, d 2 (by decide), d 3 (by decide), c0, c2, c3]
+    refine Prod.ext ?_ (Complex.ext ?_ ?_) <;> simp <;> norm_num⟩, by norm_num, by norm_num⟩
+  have hL : ((List.finRange 4).filter fun j => 0 < (![-1, 6, 2, 3] : Fin 4 → ℤ) j ∧ (![-1, 6, 2, 3] : Fin 4 → ℤ) j ≤ 3) = [2, 3] := by decide
+  have hL4 : List.finRange 4 = [0, 1, 2, 3] := by decide
+  have hRq : R (σ c 1) 1 = [(2, ⟨-1, 0⟩)] := by
+    rw [hR, d1, hL4]
+    simp [b, d 0 (by decide), d1, d 2 (by decide), d 3 (by decide), c0, c2, c3]
+  rw [hL, hL4] at t
+  simp [b, c0, c1, c2, c3, hRq, Complex.ext_iff] at t
+  try norm_num at t
+
+/-- Every ring can be made into a reduced one by swaps, as the programs do with a ring that the user gives:
+four circles that touch each other, with one negative bend, lead to four that are reduced and still
+touch. -/
+theorem Descartes.first_ring (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+    (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+    (hn : ∃ m, k m < 0 ∧ ∀ j, j ≠ m → 0 < k j) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j))
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j) :
+    ∃ (w : List (Fin 4)) (k' : Fin 4 → ℤ) (z' : Fin 4 → ℂ),
+      (∀ j, w.foldl σ c j = (k' j, (k' j : ℂ) * z' j)) ∧ (∀ i, k' i ≠ 0) ∧
+      (∀ i j, i ≠ j → ‖z' i - z' j‖ = |1 / (k' i : ℝ) + 1 / (k' j : ℝ)|) ∧
+      ∀ m, (∀ j, k' j ≤ k' m) → k' m ≤ 2 * ∑ j, k' j - 3 * k' m :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have main : ∀ (N : ℕ) (q : Fin 4 → ℤ × (Fin 4 → ℝ)), (∑ j, (q j).1).toNat = N → Desc.Good q →
+      (∃ m, (q m).1 < 0 ∧ ∀ j, j ≠ m → 0 < (q j).1) →
+      ∃ w : List (Fin 4), Desc.Good (w.foldl Desc.sw q) ∧
+        ∀ m, (∀ j, (w.foldl Desc.sw q j).1 ≤ (w.foldl Desc.sw q m).1) →
+          (w.foldl Desc.sw q m).1 ≤ 2 * ∑ j, (w.foldl Desc.sw q j).1 - 3 * (w.foldl Desc.sw q m).1 := by
+    intro N
+    induction N using Nat.strong_induction_on with
+    | _ N ih =>
+      intro q hN hg hone
+      by_cases hr : ∀ m, (∀ j, (q j).1 ≤ (q m).1) → (q m).1 ≤ 2 * ∑ j, (q j).1 - 3 * (q m).1
+      · exact ⟨[], hg, hr⟩
+      · push Not at hr
+        obtain ⟨m, hmax, hlow⟩ := hr
+        obtain ⟨t, htneg, hpos⟩ := hone
+        have hmt : m ≠ t := by
+          rintro rfl
+          have A : ∀ m : Fin 4, ∃ j, j ≠ m := by decide
+          obtain ⟨j, hj⟩ := A m
+          have := hpos j hj; have := hmax j; omega
+        have hrule : (∑ j, (q j).1) ^ 2 = 2 * ∑ j, (q j).1 ^ 2 := by
+          obtain ⟨z, g1, g2, -⟩ := hg
+          have := Desc.rule (fun j => ((q j).1 : ℝ)) z (fun j => by exact_mod_cast g1 j) g2
+          exact_mod_cast this
+        have hnew : (Desc.sw q m m).1 = 2 * ∑ j, (q j).1 - 3 * (q m).1 := by
+          rw [Desc.sw_self]; simp [Prod.fst_sum]
+        have A : ∀ m t : Fin 4, m ≠ t → ∃ u v : Fin 4, u ≠ m ∧ u ≠ t ∧ v ≠ m ∧ v ≠ t ∧ u ≠ v ∧
+            (Finset.univ : Finset (Fin 4)) = {m, t, u, v} := by decide
+        obtain ⟨u, v, hum, hut, hvm, hvt, huv, hU⟩ := A m t hmt
+        have hs : ∀ f : Fin 4 → ℤ, ∑ j, f j = f m + f t + f u + f v := by
+          intro f
+          rw [hU, Finset.sum_insert, Finset.sum_insert, Finset.sum_insert, Finset.sum_singleton]
+          · ring
+          · simpa using huv
+          · simp [Ne.symm hut, Ne.symm hvt]
+          · simp [hmt, Ne.symm hum, Ne.symm hvm]
+        rw [hs] at hnew hlow
+        rw [hs, hs] at hrule
+        have hu := hpos u hut; have hv := hpos v hvt
+        have hge : 0 ≤ (Desc.sw q m m).1 + (q t).1 := by
+          by_contra hneg
+          have h1 : 2 * (((Desc.sw q m m).1 + (q t).1) * ((q u).1 + (q v).1)) =
+              ((Desc.sw q m m).1 - (q t).1) ^ 2 + ((q u).1 - (q v).1) ^ 2 := by
+            rw [hnew]; linear_combination hrule
+          have h2 := mul_neg_of_neg_of_pos (by omega : (Desc.sw q m m).1 + (q t).1 < 0) (by omega : 0 < (q u).1 + (q v).1)
+          nlinarith [sq_nonneg ((Desc.sw q m m).1 - (q t).1), sq_nonneg ((q u).1 - (q v).1)]
+        have hsum : ∑ j, (Desc.sw q m j).1 = (Desc.sw q m m).1 + (q t).1 + (q u).1 + (q v).1 := by
+          rw [hs, Desc.sw_ne _ _ _ (Ne.symm hmt), Desc.sw_ne _ _ _ hum, Desc.sw_ne _ _ _ hvm]
+        have hmpos := hpos m hmt
+        obtain ⟨w, h1, h2⟩ := ih _ (by rw [← hN, hsum, hs]; omega) (Desc.sw q m) rfl
+          (Desc.good_sw q hg m (by omega)) ⟨t, by rw [Desc.sw_ne _ _ _ (Ne.symm hmt)]; exact htneg, fun j hj => by
+            by_cases hjm : j = m
+            · subst hjm; omega
+            · rw [Desc.sw_ne _ _ _ hjm]; exact hpos j hj⟩
+        exact ⟨m :: w, h1, h2⟩
+  have hk : ∀ i, k i ≠ 0 := by
+    obtain ⟨m, hm, hp⟩ := hn
+    intro j; by_cases h : j = m
+    · subst h; omega
+    · have := hp j h; omega
+  obtain ⟨w, ⟨z', g1, g2, g3⟩, h2⟩ := main _ (fun j => (k j, Desc.lift (k j) (z j))) rfl ⟨z, hk, ht, fun _ => rfl⟩ hn
+  refine ⟨w, fun j => (w.foldl Desc.sw (fun j => ((k j, Desc.lift (k j) (z j)) : ℤ × (Fin 4 → ℝ))) j).1, z', fun j => ?_, g1, g2, h2⟩
+  have hcq : c = fun j => Desc.pr (k j, Desc.lift (k j) (z j)) := by funext j; rw [hc]; exact (Desc.pr_lift _ _).symm
+  rw [hcq, ← Desc.foldl_map Desc.pr w, ← Desc.pr_lift, ← g3 j]
+
+/-- The ring of bend -1 with two circles of bend 2 and one of bend 3 in it: it holds 8 circles with a bend up
+to 10, 168 up to 100 and 3,328 up to 1,000, for every way to lay out the first four. -/
+theorem Descartes.counts (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+    (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+    (ht : ∀ i j, i ≠ j →
+      ‖z i - z j‖ = |1 / ((![-1, 2, 2, 3] i : ℤ) : ℝ) + 1 / ((![-1, 2, 2, 3] j : ℤ) : ℝ)|)
+    (hc : ∀ j, c j = (![-1, 2, 2, 3] j, ((![-1, 2, 2, 3] j : ℤ) : ℂ) * z j))
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j) :
+    ∀ p ∈ ([(10, 8), (100, 168), (1000, 3328)] : List (ℤ × ℕ)),
+      Set.ncard {C : ℤ × ℂ |
+        (∃ (w : List (Fin 4)) (i : Fin 4), C = w.foldl σ c i) ∧ 0 < C.1 ∧ C.1 ≤ p.1} = p.2 :=
+  by
+  have fuel : ∀ p ∈ ([(10, 8), (100, 168), (1000, 3328)] : List (ℤ × ℕ)), ∀ i : Fin 4,
+      ∑ j, (p.1 - Desc.sw (![-1, 2, 2, 3] : Fin 4 → ℤ) i j).toNat < 4100 := by decide
+  intro p hp
+  obtain ⟨R, hR⟩ := Descartes.run_exists p.1 σ hσ
+  obtain ⟨hd, hm⟩ := Descartes.walk ![-1, 2, 2, 3] z c σ (by decide) ht (by decide) hc hσ p.1 R _ hR rfl
+  have hset : {C : ℤ × ℂ | (∃ (w : List (Fin 4)) (i : Fin 4), C = w.foldl σ c i) ∧ 0 < C.1 ∧ C.1 ≤ p.1} =
+      ((((List.finRange 4).filter fun j => 0 < (![-1, 2, 2, 3] : Fin 4 → ℤ) j ∧ (![-1, 2, 2, 3] : Fin 4 → ℤ) j ≤ p.1).map c ++
+      (List.finRange 4).flatMap fun i => if (σ c i i).1 ≤ p.1 then R (σ c i) i else []).toFinset : Set (ℤ × ℂ)) := by
+    ext C; rw [Set.mem_ofPred_eq, ← hm]; simp
+  rw [hset, Set.ncard_coe_finset, List.toFinset_card_of_nodup hd]
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have hb : ∀ j, (c j).1 = (![-1, 2, 2, 3] : Fin 4 → ℤ) j := fun j => by rw [hc]
+  have hs : ∀ i j, (Desc.sw c i j).1 = Desc.sw (![-1, 2, 2, 3] : Fin 4 → ℤ) i j := by
+    intro i j
+    have := congrFun (Desc.sw_map (AddMonoidHom.fst ℤ ℂ) c i) j
+    have h2 : (fun j => (AddMonoidHom.fst ℤ ℂ) (c j)) = (![-1, 2, 2, 3] : Fin 4 → ℤ) := funext hb
+    rw [h2] at this; exact this
+  have hL : ∀ i, (R (Desc.sw c i) i).length = Desc.cnt p.1 4100 (Desc.sw (![-1, 2, 2, 3] : Fin 4 → ℤ) i 0)
+      (Desc.sw (![-1, 2, 2, 3] : Fin 4 → ℤ) i 1) (Desc.sw (![-1, 2, 2, 3] : Fin 4 → ℤ) i 2) (Desc.sw (![-1, 2, 2, 3] : Fin 4 → ℤ) i 3) := by
+    intro i
+    have := Desc.len (AddMonoidHom.fst ℤ ℂ) p.1 R hR 4100 (Desc.sw c i) i (by
+      simp only [AddMonoidHom.coe_fst, hs]
+      exact fuel p hp i)
+    simpa only [AddMonoidHom.coe_fst, hs] using this
+  rw [List.length_append, List.length_map, List.length_flatMap]
+  simp only [hs, apply_ite List.length, hL, List.length_nil]
+  clear hL hs hb hR hset hm hd fuel
+  revert p; decide +kernel

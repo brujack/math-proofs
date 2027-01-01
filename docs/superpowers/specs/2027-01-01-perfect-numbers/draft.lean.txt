@@ -1,0 +1,609 @@
+module
+
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Algebra.Ring.Parity
+public import Mathlib.Data.Nat.Prime.Defs
+public import Mathlib.Data.Nat.Size
+public import Mathlib.NumberTheory.Divisors
+import Mathlib.Algebra.Order.Ring.GeomSum
+import Mathlib.NumberTheory.ArithmeticFunction.Misc
+import Mathlib.NumberTheory.LucasLehmer
+import Mathlib.Tactic.GCongr
+import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.LinearCombination
+import Mathlib.Tactic.NormNum.Prime
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Ring
+import Mathlib.Tactic.Zify
+
+/-!
+# Even perfect numbers
+
+Which even numbers are perfect, why the game of squares finds the primes that they need, and the whole
+method of the two programs that list them. Small checks show that the statements mean what they claim
+and that their hypotheses are needed.
+-/
+
+public section
+
+/-- The sum of the divisors of `2 ^ k * m` for an odd `m`. -/
+theorem PerfectNumbers.divisor_sum (k m : ℕ) (hm : ¬ 2 ∣ m) :
+    ∑ d ∈ (2 ^ k * m).divisors, d = (2 ^ (k + 1) - 1) * ∑ d ∈ m.divisors, d := by
+  have sig : ∑ d ∈ (2 ^ k).divisors, d = 2 ^ (k + 1) - 1 := by
+    rw [Nat.divisors_prime_pow Nat.prime_two, Finset.sum_map]
+    simpa using Nat.geomSum_eq le_rfl (k + 1)
+  have hc : Nat.Coprime (2 ^ k) m :=
+    Nat.Coprime.pow_left k ((Nat.Prime.coprime_iff_not_dvd Nat.prime_two).2 hm)
+  rw [← sig]
+  simpa [ArithmeticFunction.sigma_one_apply] using
+    ArithmeticFunction.isMultiplicative_sigma (k := 1) |>.map_mul_of_coprime hc
+
+/-- Euclid and Euler: an even number is perfect, that is the sum of its smaller divisors, exactly when it
+is `2 ^ (p - 1) * (2 ^ p - 1)` with `2 ^ p - 1` a prime. -/
+theorem PerfectNumbers.euclid_euler (n : ℕ) :
+    (Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n) ↔
+      ∃ p, (2 ^ p - 1).Prime ∧ n = 2 ^ (p - 1) * (2 ^ p - 1) := by
+  constructor
+  · rintro ⟨he, hn, hs⟩
+    obtain ⟨k, m, hm, rfl⟩ := Nat.exists_eq_two_pow_mul_odd hn.ne'
+    have hm2 : ¬ 2 ∣ m := fun h => (Nat.not_even_iff_odd.2 hm) (even_iff_two_dvd.2 h)
+    have hm0 : 0 < m := hm.pos
+    have hk : k ≠ 0 := by
+      rintro rfl
+      rw [pow_zero, one_mul] at he
+      exact (Nat.not_even_iff_odd.2 hm) he
+    have h1 := Nat.sum_divisors_eq_sum_properDivisors_add_self (n := 2 ^ k * m)
+    rw [hs, PerfectNumbers.divisor_sum k m hm2] at h1
+    have h2k : 2 ≤ 2 ^ k := by
+      calc 2 = 2 ^ 1 := rfl
+        _ ≤ 2 ^ k := Nat.pow_le_pow_right (by norm_num) (by omega)
+    obtain ⟨A, hA⟩ : ∃ A, 2 ^ (k + 1) = A + 1 := ⟨2 ^ (k + 1) - 1, by rw [pow_succ]; omega⟩
+    have hA3 : 3 ≤ A := by rw [pow_succ] at hA; omega
+    have h2 : A * ∑ d ∈ m.divisors, d = (A + 1) * m := by
+      rw [hA, Nat.add_sub_cancel] at h1
+      rw [h1, ← hA, pow_succ]; ring
+    have hco : Nat.Coprime A (A + 1) := by simp
+    obtain ⟨c, rfl⟩ : A ∣ m := hco.dvd_of_dvd_mul_left ⟨_, h2.symm⟩
+    have h3 : ∑ d ∈ (A * c).divisors, d = c + A * c := by
+      apply Nat.eq_of_mul_eq_mul_left (by omega : 0 < A)
+      rw [h2]; ring
+    rw [Nat.sum_divisors_eq_sum_properDivisors_add_self] at h3
+    have h4 : ∑ d ∈ (A * c).properDivisors, d = c := by omega
+    have hc0 : 0 < c := by
+      rcases Nat.eq_zero_or_pos c with h | h
+      · simp [h] at hm0
+      · exact h
+    rcases Nat.sum_properDivisors_dvd (by rw [h4]; exact Dvd.intro_left A rfl) with h5 | h5
+    · rw [h4] at h5
+      subst h5
+      rw [mul_one] at h4 ⊢
+      refine ⟨k + 1, ?_, ?_⟩
+      · rw [hA, Nat.add_sub_cancel]
+        exact Nat.sum_properDivisors_eq_one_iff_prime.1 h4
+      · rw [hA]; simp
+    · rw [h4] at h5
+      nlinarith
+  · rintro ⟨p, hp, rfl⟩
+    have hp1 : p ≠ 0 := by rintro rfl; norm_num at hp
+    have hp2 : p ≠ 1 := by rintro rfl; norm_num at hp
+    obtain ⟨k, rfl⟩ : ∃ k, p = k + 2 := ⟨p - 2, by omega⟩
+    rw [show k + 2 - 1 = k + 1 by omega]
+    have hM : ¬ 2 ∣ 2 ^ (k + 2) - 1 := by
+      have h1 : 2 ^ (k + 2) = 2 * 2 ^ (k + 1) := by ring
+      have h2 := Nat.one_le_two_pow (n := k + 1)
+      omega
+    have hpos : 0 < 2 ^ (k + 1) * (2 ^ (k + 2) - 1) := Nat.mul_pos (by positivity) hp.pos
+    refine ⟨?_, hpos, ?_⟩
+    · rw [pow_succ]; exact ((even_two.mul_left _).mul_right _)
+    · have h1 := Nat.sum_divisors_eq_sum_properDivisors_add_self
+        (n := 2 ^ (k + 1) * (2 ^ (k + 2) - 1))
+      rw [PerfectNumbers.divisor_sum _ _ hM, Nat.sum_divisors_eq_sum_properDivisors_add_self,
+        Nat.sum_properDivisors_eq_one_iff_prime.2 hp] at h1
+      have h2 : 1 + (2 ^ (k + 2) - 1) = 2 * 2 ^ (k + 1) := by
+        have := Nat.one_le_two_pow (n := k + 2)
+        rw [pow_succ 2 (k + 1)] at *; omega
+      rw [show k + 1 + 1 = k + 2 from rfl, h2] at h1
+      nlinarith
+
+/-- `PerfectNumbers.euclid_euler` without `0 < n`: 0 is even and the sum of its smaller divisors, of which
+there are none. -/
+theorem PerfectNumbers.euclid_euler_zero :
+    ¬ ∀ n : ℕ, (Even n ∧ ∑ d ∈ n.properDivisors, d = n) ↔
+      ∃ p, (2 ^ p - 1).Prime ∧ n = 2 ^ (p - 1) * (2 ^ p - 1) := by
+  intro h
+  obtain ⟨p, hp, h1⟩ := (h 0).1 ⟨⟨0, rfl⟩, by simp⟩
+  have := hp.pos
+  have h2 : 0 < 2 ^ (p - 1) * (2 ^ p - 1) := Nat.mul_pos (by positivity) this
+  omega
+
+/-- If `2 ^ p - 1` is a prime, then `p` is one. So the programs need only try the primes. -/
+theorem PerfectNumbers.exponent (p : ℕ) (h : (2 ^ p - 1).Prime) : p.Prime :=
+  Nat.Prime.of_mersenne h
+
+/-- A larger exponent gives a larger number, so the programs may stop at the first one above the limit. -/
+theorem PerfectNumbers.in_order (p q : ℕ) (h : p < q) :
+    2 ^ (p - 1) * (2 ^ p - 1) < 2 ^ (q - 1) * (2 ^ q - 1) := by
+  have h1 : 2 ^ (p - 1) ≤ 2 ^ (q - 1) := Nat.pow_le_pow_right (by norm_num) (by omega)
+  have h2 : 2 ^ p < 2 ^ q := Nat.pow_lt_pow_right (by norm_num) h
+  have h3 := Nat.one_le_two_pow (n := p)
+  have h4 : 2 ^ p - 1 < 2 ^ q - 1 := by omega
+  exact Nat.mul_lt_mul_of_le_of_lt h1 h4 (by positivity)
+
+/-- The number that belongs to `p` has `2 * p - 1` binary digits. The bounds on `p` come from this. -/
+theorem PerfectNumbers.length (p : ℕ) (hp : 2 ≤ p) :
+    Nat.size (2 ^ (p - 1) * (2 ^ p - 1)) = 2 * p - 1 := by
+  obtain ⟨k, rfl⟩ : ∃ k, p = k + 2 := ⟨p - 2, by omega⟩
+  rw [show k + 2 - 1 = k + 1 by omega, show 2 * (k + 2) - 1 = 2 * k + 3 by omega]
+  have h1 := Nat.one_le_two_pow (n := k)
+  have e1 : 2 ^ (k + 1) = 2 * 2 ^ k := by ring
+  have e2 : 2 ^ (k + 2) = 4 * 2 ^ k := by ring
+  have e3 : 2 ^ (2 * k + 2) = 4 * (2 ^ k * 2 ^ k) := by ring
+  have e4 : 2 ^ (2 * k + 3) = 8 * (2 ^ k * 2 ^ k) := by ring
+  obtain ⟨x, hx⟩ : ∃ x, 4 * 2 ^ k = x + 1 := ⟨4 * 2 ^ k - 1, by omega⟩
+  have hx' : 3 ≤ x := by omega
+  apply le_antisymm
+  · rw [Nat.size_le, e1, e2, e4, hx, Nat.add_sub_cancel]; nlinarith
+  · rw [Nat.succ_le_iff, show 2 * k + 2 = 2 * k + 2 from rfl, Nat.lt_size, e1, e2, e3, hx,
+      Nat.add_sub_cancel]
+    nlinarith
+
+/-- A small case: up to 10,000 there are exactly the four even perfect numbers that the Greeks knew. -/
+theorem PerfectNumbers.first_four (n : ℕ) (h : n ≤ 10000) :
+    (Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n) ↔ n = 6 ∨ n = 28 ∨ n = 496 ∨ n = 8128 := by
+  rw [PerfectNumbers.euclid_euler]
+  constructor
+  · rintro ⟨p, hp, rfl⟩
+    have h1 : p < 8 := by
+      by_contra hc
+      have h2 := (PerfectNumbers.in_order 7 p (by omega))
+      have h3 : p = 8 ∨ 8 < p := by omega
+      rcases h3 with rfl | h3
+      · norm_num at h
+      · have := PerfectNumbers.in_order 8 p h3
+        norm_num at this
+        omega
+    interval_cases p <;> revert hp <;> norm_num
+  · rintro (rfl | rfl | rfl | rfl)
+    · exact ⟨2, by norm_num, by norm_num⟩
+    · exact ⟨3, by norm_num, by norm_num⟩
+    · exact ⟨5, by norm_num, by norm_num⟩
+    · exact ⟨7, by norm_num, by norm_num⟩
+
+/-- The check that the programs print as "verified" comes out true for every `p`, also when
+`2 ^ p - 1` is not a prime: it tests the construction only. -/
+theorem PerfectNumbers.check (p : ℕ) :
+    (2 ^ p - 1) * (2 ^ p - 1 + 1) = 2 * (2 ^ (p - 1) * (2 ^ p - 1)) := by
+  cases p with
+  | zero => rfl
+  | succ p =>
+    have h1 : 2 ^ (p + 1) - 1 + 1 = 2 * 2 ^ p := by
+      have := Nat.one_le_two_pow (n := p + 1)
+      have h2 : 2 ^ (p + 1) = 2 * 2 ^ p := by ring
+      omega
+    rw [h1, Nat.add_sub_cancel]
+    ring
+
+/-- The game of squares for every `p`: start with 4, square, take away 2, keep the remainder. -/
+theorem PerfectNumbers.game_exists : ∃ s : ℕ → ℕ → ℤ, (∀ p, s p 0 = 4) ∧
+    ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1) :=
+  ⟨fun p i => Nat.rec 4 (fun _ x => (x * x - 2) % (2 ^ p - 1)) i, fun _ => rfl, fun _ _ => rfl⟩
+
+/-- If 0 is left at the end of the game, then `2 ^ p - 1` is a prime. -/
+theorem PerfectNumbers.zero_prime (p : ℕ) (s : ℕ → ℤ) (h₀ : s 0 = 4)
+    (hs : ∀ i, s (i + 1) = (s i * s i - 2) % (2 ^ p - 1)) (h : s (p - 2) = 0) :
+    (2 ^ p - 1).Prime := by
+  have hp : 3 ≤ p := by
+    by_contra hc
+    have : p - 2 = 0 := by omega
+    rw [this, h₀] at h
+    norm_num at h
+  by_contra hM
+  have h8 : 2 ^ 3 ≤ 2 ^ p := Nat.pow_le_pow_right (by norm_num) hp
+  set q := Nat.minFac (2 ^ p - 1) with hq
+  have hqp : q.Prime := Nat.minFac_prime (by omega)
+  have hqd : q ∣ 2 ^ p - 1 := Nat.minFac_dvd _
+  have hq2 : q ^ 2 ≤ 2 ^ p - 1 := Nat.minFac_sq_le_self (by omega) hM
+  have hodd : q ≠ 2 := by
+    intro h2
+    rw [h2] at hqd
+    have : 2 ∣ 2 ^ p := dvd_pow_self 2 (by omega)
+    omega
+  have hq3 : 2 < q := lt_of_le_of_ne hqp.two_le (Ne.symm hodd)
+  have : Fact (1 < q) := ⟨hqp.one_lt⟩
+  have : NeZero q := ⟨hqp.ne_zero⟩
+  have hz : ((2 ^ p - 1 : ℤ) : LucasLehmer.X q) = 0 := by
+    obtain ⟨k, hk⟩ := hqd
+    have : (2 ^ p - 1 : ℤ) = (q : ℤ) * k := by
+      have := Nat.one_le_two_pow (n := p)
+      zify [this] at hk
+      exact hk
+    rw [this]
+    ext <;> simp
+  have hcast : ∀ a : ℤ, ((a % (2 ^ p - 1) : ℤ) : LucasLehmer.X q) = a := by
+    intro a
+    have := congrArg (fun z : ℤ => (z : LucasLehmer.X q)) (Int.emod_add_mul_ediv a (2 ^ p - 1))
+    simp only [Int.cast_add, Int.cast_mul] at this
+    rw [hz, zero_mul, add_zero] at this
+    exact this
+  have hw : (LucasLehmer.X.ω : LucasLehmer.X q) * LucasLehmer.X.ωb = 1 := LucasLehmer.X.ω_mul_ωb
+  have hs' : ∀ i, ((s i : ℤ) : LucasLehmer.X q) = LucasLehmer.X.ω ^ 2 ^ i + LucasLehmer.X.ωb ^ 2 ^ i := by
+    intro i
+    induction i with
+    | zero =>
+      rw [h₀, pow_zero, pow_one, pow_one]
+      ext
+      · rw [LucasLehmer.X.fst_intCast, LucasLehmer.X.add_fst]
+        change ((4 : ℤ) : ZMod q) = 2 + 2
+        norm_num
+      · rw [LucasLehmer.X.snd_intCast, LucasLehmer.X.add_snd]
+        change (0 : ZMod q) = 1 + -1
+        ring
+    | succ i ih =>
+      rw [hs, hcast, Int.cast_sub, Int.cast_mul, ih, pow_succ 2 i, pow_mul, pow_mul]
+      have : (LucasLehmer.X.ω : LucasLehmer.X q) ^ 2 ^ i * LucasLehmer.X.ωb ^ 2 ^ i = 1 := by rw [← mul_pow, hw, one_pow]
+      push_cast
+      linear_combination 2 * this
+  have hneg : (LucasLehmer.X.ω : LucasLehmer.X q) ^ 2 ^ (p - 1) = -1 := by
+    have h1 := hs' (p - 2)
+    rw [h, Int.cast_zero] at h1
+    have h2 : (LucasLehmer.X.ω : LucasLehmer.X q) ^ 2 ^ (p - 2) * LucasLehmer.X.ωb ^ 2 ^ (p - 2) = 1 := by rw [← mul_pow, hw, one_pow]
+    have h3 : p - 1 = (p - 2) + 1 := by omega
+    rw [h3, pow_succ, pow_mul]
+    linear_combination (-(LucasLehmer.X.ω : LucasLehmer.X q) ^ 2 ^ (p - 2)) * h1 - h2
+  have hne : (-1 : LucasLehmer.X q) ≠ 1 := by
+    intro hc
+    have h1 := congrArg Prod.fst hc
+    simp only [LucasLehmer.X.neg_fst, LucasLehmer.X.one_fst] at h1
+    have : Fact (2 < q) := ⟨hq3⟩
+    exact ZMod.neg_one_ne_one h1
+  let u : (LucasLehmer.X q)ˣ := ⟨LucasLehmer.X.ω, LucasLehmer.X.ωb, hw, by rw [mul_comm]; exact hw⟩
+  have ho : orderOf u = 2 ^ ((p - 1) + 1) := by
+    apply orderOf_eq_prime_pow
+    · intro hc
+      apply hne
+      rw [← hneg]
+      exact congrArg Units.val hc
+    · ext1
+      change (LucasLehmer.X.ω : LucasLehmer.X q) ^ 2 ^ (p - 1 + 1) = 1
+      rw [pow_succ, pow_mul, hneg]; ring
+  have hc : Fintype.card (LucasLehmer.X q)ˣ < q ^ 2 := LucasLehmer.X.card_units_lt hqp.one_lt
+  have h1 := orderOf_le_card_univ (x := u)
+  rw [ho, show p - 1 + 1 = p by omega] at h1
+  omega
+
+/-- Lucas and Lehmer: for every `p` from 3 on, 0 is left at the end of the game exactly when `2 ^ p - 1`
+is a prime. -/
+theorem PerfectNumbers.game (p : ℕ) (s : ℕ → ℤ) (hp : 3 ≤ p) (h₀ : s 0 = 4)
+    (hs : ∀ i, s (i + 1) = (s i * s i - 2) % (2 ^ p - 1)) :
+    s (p - 2) = 0 ↔ (2 ^ p - 1).Prime := by
+  refine ⟨PerfectNumbers.zero_prime p s h₀ hs, fun hq => ?_⟩
+  have h : ∀ i, s i = LucasLehmer.sMod p i := by
+    intro i
+    induction i with
+    | zero =>
+      rw [h₀, LucasLehmer.sMod]
+      symm
+      apply Int.emod_eq_of_lt (by norm_num)
+      have : (2 : ℤ) ^ 3 ≤ 2 ^ p := pow_le_pow_right₀ (by norm_num) hp
+      linarith
+    | succ i ih => rw [hs, ih, LucasLehmer.sMod, pow_two]
+  rw [h, ← LucasLehmer.residue_eq_zero_iff_sMod_eq_zero _ (by omega)]
+  exact lucas_lehmer_necessity p hp hq
+
+/-- `PerfectNumbers.game` without `3 ≤ p`: for `p = 2` the 4 is left, and 3 is a prime. -/
+theorem PerfectNumbers.game_two :
+    ¬ ∀ (p : ℕ) (s : ℕ → ℤ), s 0 = 4 → (∀ i, s (i + 1) = (s i * s i - 2) % (2 ^ p - 1)) →
+      (s (p - 2) = 0 ↔ (2 ^ p - 1).Prime) := by
+  intro h
+  obtain ⟨s, h₀, hs⟩ := PerfectNumbers.game_exists
+  have := (h 2 (s 2) (h₀ 2) (hs 2)).2 (by norm_num)
+  rw [show 2 - 2 = 0 from rfl, h₀] at this
+  norm_num at this
+
+/-- `PerfectNumbers.game` without `h₀`: with 5 as the start, 2 is left for `p = 3`, and 7 is a prime. -/
+theorem PerfectNumbers.game_start :
+    ¬ ∀ (p : ℕ) (s : ℕ → ℤ), 3 ≤ p → (∀ i, s (i + 1) = (s i * s i - 2) % (2 ^ p - 1)) →
+      (s (p - 2) = 0 ↔ (2 ^ p - 1).Prime) := by
+  intro h
+  have := (h 3 (fun i => Nat.rec 5 (fun _ x => (x * x - 2) % (2 ^ 3 - 1)) i) le_rfl
+    (fun _ => rfl)).2 (by norm_num)
+  norm_num at this
+
+/-- The Rust program's trial division finds exactly the primes. -/
+theorem PerfectNumbers.divide_odd (p : ℕ) :
+    (p = 2 ∨ 2 < p ∧ ¬ 2 ∣ p ∧ ∀ i, 3 ≤ i → ¬ 2 ∣ i → i * i ≤ p → ¬ i ∣ p) ↔ p.Prime := by
+  constructor
+  · rintro (rfl | ⟨h1, h2, h3⟩)
+    · norm_num
+    · by_contra hp
+      have h4 := Nat.minFac_sq_le_self (by omega : 0 < p) hp
+      have h5 := Nat.minFac_prime (by omega : p ≠ 1)
+      have h6 := Nat.minFac_dvd p
+      have h7 : ¬ 2 ∣ p.minFac := fun h => h2 (h.trans h6)
+      have h8 : p.minFac ≠ 2 := fun h => h7 (by rw [h])
+      have := h5.two_le
+      exact h3 _ (by omega) h7 (by rw [← pow_two]; exact h4) h6
+  · intro hp
+    by_cases h : p = 2
+    · exact Or.inl h
+    · have := hp.two_le
+      refine Or.inr ⟨by omega, fun h2 => ?_, fun i h1 _ h3 h4 => ?_⟩
+      · rcases (Nat.dvd_prime hp).1 h2 with h | h <;> omega
+      · rcases (Nat.dvd_prime hp).1 h4 with h | h
+        · omega
+        · subst h; nlinarith
+
+/-- The Python program's trial division finds exactly the primes. -/
+theorem PerfectNumbers.divide_all (p : ℕ) :
+    (2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p) ↔ p.Prime := by
+  rw [Nat.prime_def_lt']
+
+/-- The loop that the programs share, for every test `P` that finds the primes and every bound `B` that
+lets each number up to `L` through. `R p` is what the loop adds to the list from `p` on. -/
+theorem PerfectNumbers.loop (L B : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ)
+    (hP : ∀ p, P p = true ↔ p.Prime)
+    (h₀ : ∀ p, s p 0 = 4)
+    (hs : ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1))
+    (hB : ∀ p, 2 ≤ p → 2 * p - 1 ≤ Nat.size L → p < B)
+    (hR : ∀ p, R p = if p < B then
+      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+        if L < 2 ^ (p - 1) * (2 ^ p - 1) then [] else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+      else R (p + 1)
+      else []) (a : ℕ) (ha : a ≤ 2) :
+    (R a).Pairwise (· < ·) ∧
+      ∀ n, n ∈ R a ↔ (Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n) ∧ n ≤ L := by
+  have hT : ∀ p, (P p = true ∧ (p = 2 ∨ s p (p - 2) = 0)) ↔ (2 ^ p - 1).Prime := by
+    intro p
+    rw [hP]
+    constructor
+    · rintro ⟨hp, h | h⟩
+      · subst h; norm_num
+      · by_cases h2 : p = 2
+        · subst h2; norm_num
+        · exact (PerfectNumbers.game p (s p) (by have := hp.two_le; omega) (h₀ p) (hs p)).1 h
+    · intro h
+      have hp := PerfectNumbers.exponent p h
+      refine ⟨hp, ?_⟩
+      by_cases h2 : p = 2
+      · exact Or.inl h2
+      · exact Or.inr ((PerfectNumbers.game p (s p) (by have := hp.two_le; omega) (h₀ p) (hs p)).2 h)
+  have mono : ∀ p q, p ≤ q → 2 ^ (p - 1) * (2 ^ p - 1) ≤ 2 ^ (q - 1) * (2 ^ q - 1) := by
+    intro p q h
+    rcases h.eq_or_lt with h | h
+    · rw [h]
+    · exact (PerfectNumbers.in_order p q h).le
+  have main : ∀ k a, B - a = k → (R a).Pairwise (· < ·) ∧ ∀ n, n ∈ R a ↔
+      ∃ p, a ≤ p ∧ p < B ∧ (2 ^ p - 1).Prime ∧ n = 2 ^ (p - 1) * (2 ^ p - 1) ∧ n ≤ L := by
+    intro k
+    induction k with
+    | zero =>
+      intro a h
+      have h1 : ¬ a < B := by omega
+      rw [hR a, ite_eq_right h1]
+      refine ⟨List.Pairwise.nil, fun n => ?_⟩
+      simp only [List.not_mem_nil, false_iff]
+      rintro ⟨p, h2, h3, -⟩
+      omega
+    | succ k ih =>
+      intro a h
+      obtain ⟨ih1, ih2⟩ := ih (a + 1) (by omega)
+      rw [hR a, ite_eq_left (by omega : a < B)]
+      by_cases h1 : (2 ^ a - 1).Prime
+      · rw [ite_eq_left ((hT a).2 h1)]
+        by_cases h2 : L < 2 ^ (a - 1) * (2 ^ a - 1)
+        · rw [ite_eq_left h2]
+          refine ⟨List.Pairwise.nil, fun n => ?_⟩
+          simp only [List.not_mem_nil, false_iff]
+          rintro ⟨p, h3, -, -, rfl, h4⟩
+          have := mono a p h3
+          omega
+        · rw [ite_eq_right h2]
+          constructor
+          · refine List.Pairwise.cons (fun n hn => ?_) ih1
+            obtain ⟨p, h3, -, -, rfl, -⟩ := (ih2 n).1 hn
+            exact PerfectNumbers.in_order a p h3
+          · intro n
+            rw [List.mem_cons, ih2]
+            constructor
+            · rintro (rfl | ⟨p, h3, h4⟩)
+              · exact ⟨a, le_rfl, by omega, h1, rfl, by omega⟩
+              · exact ⟨p, by omega, h4⟩
+            · rintro ⟨p, h3, h4, h5, h6, h7⟩
+              rcases h3.eq_or_lt with h8 | h8
+              · subst h8; exact Or.inl h6
+              · exact Or.inr ⟨p, h8, h4, h5, h6, h7⟩
+      · rw [ite_eq_right (fun h2 => h1 ((hT a).1 h2))]
+        refine ⟨ih1, fun n => ?_⟩
+        rw [ih2]
+        constructor
+        · rintro ⟨p, h3, h4⟩
+          exact ⟨p, by omega, h4⟩
+        · rintro ⟨p, h3, h4, h5, h6⟩
+          refine ⟨p, ?_, h4, h5, h6⟩
+          rcases h3.eq_or_lt with h8 | h8
+          · subst h8; exact absurd h5 h1
+          · exact h8
+  obtain ⟨m1, m2⟩ := main _ a rfl
+  refine ⟨m1, fun n => ?_⟩
+  rw [m2, PerfectNumbers.euclid_euler]
+  constructor
+  · rintro ⟨p, -, -, h1, h2, h3⟩
+    exact ⟨⟨p, h1, h2⟩, h3⟩
+  · rintro ⟨⟨p, h1, h2⟩, h3⟩
+    have hp := (PerfectNumbers.exponent p h1).two_le
+    refine ⟨p, by omega, hB p hp ?_, h1, h2, h3⟩
+    rw [← PerfectNumbers.length p hp, ← h2]
+    exact Nat.size_le_size h3
+
+/-- For every bound `B` the loop exists. -/
+theorem PerfectNumbers.run_exists (L B : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) :
+    ∃ R : ℕ → List ℕ, ∀ p, R p = if p < B then
+      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+        if L < 2 ^ (p - 1) * (2 ^ p - 1) then [] else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+      else R (p + 1)
+      else [] := by
+  obtain ⟨G, h0, hG⟩ : ∃ G : ℕ → ℕ → List ℕ, (∀ p, G 0 p = []) ∧ ∀ k p, G (k + 1) p =
+      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+        if L < 2 ^ (p - 1) * (2 ^ p - 1) then [] else 2 ^ (p - 1) * (2 ^ p - 1) :: G k (p + 1)
+      else G k (p + 1) :=
+    ⟨fun k => Nat.rec (fun _ => []) (fun _ g p =>
+      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+        if L < 2 ^ (p - 1) * (2 ^ p - 1) then [] else 2 ^ (p - 1) * (2 ^ p - 1) :: g (p + 1)
+      else g (p + 1)) k, fun _ => rfl, fun _ _ => rfl⟩
+  refine ⟨fun p => G (B - p) p, fun p => ?_⟩
+  by_cases h : p < B
+  · rw [ite_eq_left h]
+    change G (B - p) p = _
+    rw [show B - p = (B - (p + 1)) + 1 by omega, hG]
+  · rw [ite_eq_right h]
+    change G (B - p) p = _
+    rw [show B - p = 0 by omega, h0]
+
+/-- The whole Rust program: its own trial division, the game, the bound on `p` and the stop at the first
+number above `L`. The list that it makes, `R 2`, is in increasing order and holds exactly the even perfect
+numbers up to `L`. -/
+theorem PerfectNumbers.rust (L : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ)
+    (hP : ∀ p, P p = true ↔ p = 2 ∨ 2 < p ∧ ¬ 2 ∣ p ∧
+      ∀ i, 3 ≤ i → ¬ 2 ∣ i → i * i ≤ p → ¬ i ∣ p)
+    (h₀ : ∀ p, s p 0 = 4)
+    (hs : ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1))
+    (hR : ∀ p, R p = if p ≤ Nat.size L / 2 + 3 then
+      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+        if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+      else R (p + 1)
+      else []) :
+    (R 2).Pairwise (· < ·) ∧
+      ∀ n, n ∈ R 2 ↔ Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n ∧ n ≤ L := by
+  obtain ⟨h1, h2⟩ := PerfectNumbers.loop L (Nat.size L / 2 + 3 + 1) P s R
+    (fun p => (hP p).trans (PerfectNumbers.divide_odd p)) h₀ hs (fun p h1 h2 => by omega)
+    (fun p => by rw [hR p]; simp only [Nat.lt_succ_iff]) 2 (by omega)
+  refine ⟨h1, fun n => (h2 n).trans ?_⟩
+  simp only [and_assoc]
+
+/-- `PerfectNumbers.rust` is about something: for every `L` there is such a run. -/
+theorem PerfectNumbers.rust_met (L : ℕ) :
+    ∃ (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ),
+      (∀ p, P p = true ↔ p = 2 ∨ 2 < p ∧ ¬ 2 ∣ p ∧
+        ∀ i, 3 ≤ i → ¬ 2 ∣ i → i * i ≤ p → ¬ i ∣ p) ∧
+      (∀ p, s p 0 = 4) ∧
+      (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) ∧
+      ∀ p, R p = if p ≤ Nat.size L / 2 + 3 then
+        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+        else R (p + 1)
+        else [] := by
+  obtain ⟨s, h₀, hs⟩ := PerfectNumbers.game_exists
+  obtain ⟨R, hR⟩ := PerfectNumbers.run_exists L (Nat.size L / 2 + 3 + 1) (fun p => decide p.Prime) s
+  refine ⟨fun p => decide p.Prime, s, R, fun p => ?_, h₀, hs, fun p => ?_⟩
+  · rw [decide_eq_true_iff]; exact (PerfectNumbers.divide_odd p).symm
+  · rw [hR p]; simp only [Nat.lt_succ_iff]
+
+/-- The bound on `p` matters: with `Nat.size L / 2` in its place, the loop misses 6 for `L = 6`. -/
+theorem PerfectNumbers.bound_too_low :
+    ¬ ∀ (L : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ),
+      (∀ p, P p = true ↔ p = 2 ∨ 2 < p ∧ ¬ 2 ∣ p ∧
+        ∀ i, 3 ≤ i → ¬ 2 ∣ i → i * i ≤ p → ¬ i ∣ p) →
+      (∀ p, s p 0 = 4) →
+      (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) →
+      (∀ p, R p = if p ≤ Nat.size L / 2 then
+        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+        else R (p + 1)
+        else []) →
+      (R 2).Pairwise (· < ·) ∧
+        ∀ n, n ∈ R 2 ↔ Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n ∧ n ≤ L := by
+  intro h
+  obtain ⟨s, h₀, hs⟩ := PerfectNumbers.game_exists
+  have h6 : Nat.size 6 = 3 := by
+    have := PerfectNumbers.length 2 le_rfl
+    norm_num at this
+    exact this
+  obtain ⟨R, hR⟩ := PerfectNumbers.run_exists 6 (Nat.size 6 / 2 + 1) (fun p => decide p.Prime) s
+  have h1 := (h 6 (fun p => decide p.Prime) s R
+    (fun p => by rw [decide_eq_true_iff]; exact (PerfectNumbers.divide_odd p).symm) h₀ hs
+    (fun p => by rw [hR p]; simp only [Nat.lt_succ_iff])).2 6
+  have h2 : R 2 = [] := by rw [hR 2, h6, ite_eq_right (by norm_num)]
+  have h3 := h1.2 (by
+    have h4 := (PerfectNumbers.euclid_euler 6).2 ⟨2, by norm_num, by norm_num⟩
+    exact ⟨h4.1, h4.2.1, h4.2.2, le_rfl⟩)
+  rw [h2] at h3
+  exact List.not_mem_nil h3
+
+/-- The whole Python program, in the same words: its trial division is another one, and it starts at 0. -/
+theorem PerfectNumbers.python (L : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ)
+    (hP : ∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p)
+    (h₀ : ∀ p, s p 0 = 4)
+    (hs : ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1))
+    (hR : ∀ p, R p = if p ≤ Nat.size L / 2 + 3 then
+      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+        if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+      else R (p + 1)
+      else []) :
+    (R 0).Pairwise (· < ·) ∧
+      ∀ n, n ∈ R 0 ↔ Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n ∧ n ≤ L := by
+  obtain ⟨h1, h2⟩ := PerfectNumbers.loop L (Nat.size L / 2 + 3 + 1) P s R
+    (fun p => (hP p).trans (PerfectNumbers.divide_all p)) h₀ hs (fun p h1 h2 => by omega)
+    (fun p => by rw [hR p]; simp only [Nat.lt_succ_iff]) 0 (by omega)
+  refine ⟨h1, fun n => (h2 n).trans ?_⟩
+  simp only [and_assoc]
+
+/-- `PerfectNumbers.python` is about something: for every `L` there is such a run. -/
+theorem PerfectNumbers.python_met (L : ℕ) :
+    ∃ (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ),
+      (∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p) ∧
+      (∀ p, s p 0 = 4) ∧
+      (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) ∧
+      ∀ p, R p = if p ≤ Nat.size L / 2 + 3 then
+        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+        else R (p + 1)
+        else [] := by
+  obtain ⟨s, h₀, hs⟩ := PerfectNumbers.game_exists
+  obtain ⟨R, hR⟩ := PerfectNumbers.run_exists L (Nat.size L / 2 + 3 + 1) (fun p => decide p.Prime) s
+  refine ⟨fun p => decide p.Prime, s, R, fun p => ?_, h₀, hs, fun p => ?_⟩
+  · rw [decide_eq_true_iff]; exact (PerfectNumbers.divide_all p).symm
+  · rw [hR p]; simp only [Nat.lt_succ_iff]
+
+/-- The function `generate_perfect_numbers` of the Python program, which has another bound: every `p` below
+the number of binary digits of `L`. -/
+theorem PerfectNumbers.generator (L : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ)
+    (hP : ∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p)
+    (h₀ : ∀ p, s p 0 = 4)
+    (hs : ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1))
+    (hR : ∀ p, R p = if p < Nat.size L then
+      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+        if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+      else R (p + 1)
+      else []) :
+    (R 0).Pairwise (· < ·) ∧
+      ∀ n, n ∈ R 0 ↔ Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n ∧ n ≤ L := by
+  obtain ⟨h1, h2⟩ := PerfectNumbers.loop L (Nat.size L) P s R
+    (fun p => (hP p).trans (PerfectNumbers.divide_all p)) h₀ hs (fun p h1 h2 => by omega)
+    (fun p => by rw [hR p]) 0 (by omega)
+  refine ⟨h1, fun n => (h2 n).trans ?_⟩
+  simp only [and_assoc]
+
+/-- `PerfectNumbers.generator` is about something: for every `L` there is such a run. -/
+theorem PerfectNumbers.generator_met (L : ℕ) :
+    ∃ (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ),
+      (∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p) ∧
+      (∀ p, s p 0 = 4) ∧
+      (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) ∧
+      ∀ p, R p = if p < Nat.size L then
+        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+        else R (p + 1)
+        else [] := by
+  obtain ⟨s, h₀, hs⟩ := PerfectNumbers.game_exists
+  obtain ⟨R, hR⟩ := PerfectNumbers.run_exists L (Nat.size L) (fun p => decide p.Prime) s
+  refine ⟨fun p => decide p.Prime, s, R, fun p => ?_, h₀, hs, fun p => ?_⟩
+  · rw [decide_eq_true_iff]; exact (PerfectNumbers.divide_all p).symm
+  · rw [hR p]

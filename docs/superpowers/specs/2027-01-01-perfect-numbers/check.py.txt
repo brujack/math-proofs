@@ -1,0 +1,68 @@
+"""Exact checks of the statements of the perfect-numbers spec, independent of Lean.
+Needs perfect_numbers.py of the math repo beside it. About 20 s."""
+import sys
+sys.path.insert(0, ".")
+import perfect_numbers as prog
+
+def small_sum(n):
+    s, d = 0, 1
+    while d * d <= n:
+        if n % d == 0:
+            s += d
+            if d * d != n: s += n // d
+        d += 1
+    return s - n
+
+def prime(n): return n > 1 and all(n % d for d in range(2, int(n**0.5) + 1))
+def e_lean(p): return 2 ** max(p - 1, 0) * (2 ** p - 1)
+
+# 1. Euclid-Euler, straight from the definition
+M = 200_000
+sums = [0] * (M + 1)
+for d in range(1, M + 1):
+    for k in range(2 * d, M + 1, d): sums[k] += d
+left = {n for n in range(0, M + 1) if n % 2 == 0 and n > 0 and sums[n] == n}
+right = {e_lean(p) for p in range(0, 20) if prime(2 ** p - 1) and e_lean(p) <= M}
+assert left == right; print("euclid_euler: n up to", M, sorted(left))
+assert sums[0] == 0                                          # euclid_euler_zero
+
+# 2. the game against trial division, every p and not only primes
+def game(p, start=4):
+    m, s = 2 ** p - 1, start
+    for _ in range(max(p - 2, 0)): s = (s * s - 2) % m
+    return s
+for p in range(3, 42): assert (game(p) == 0) == prime(2 ** p - 1), p
+print("game: p from 3 to 41"); assert game(2) == 4 and game(3, 5) == 2
+known = {2, 3, 5, 7, 13, 17, 19, 31, 61, 89, 107, 127, 521, 607, 1279, 2203, 2281}
+for p in range(3, 2300): assert (game(p) == 0) == (p in known), p
+print("game: p from 3 to 2299 against the list of known Mersenne primes")
+
+# 3. trial divisions, binary length, the printed check
+for p in range(0, 5000):
+    odd = p == 2 or (p > 2 and p % 2 and all(p % i for i in range(3, p + 1, 2) if i * i <= p))
+    full = p >= 2 and all(p % d for d in range(2, p))
+    assert bool(odd) == full == prime(p) == prog.is_prime(p)
+for p in range(2, 400): assert e_lean(p).bit_length() == 2 * p - 1
+for p in range(0, 400): assert (2**p - 1) * (2**p - 1 + 1) == 2 * e_lean(p)
+print("trial divisions: p up to 4999; length and check: p up to 399")
+
+# 4. the loops as the statements say them
+def loop(L, ok, start):
+    out, p = [], start
+    while ok(p):
+        if prime(p) and (p == 2 or game(p) == 0):
+            if L < e_lean(p): break
+            out.append(e_lean(p))
+        p += 1
+    return out
+perfect = [e_lean(p) for p in sorted(known)]
+def want(L): return [n for n in perfect if n <= L]
+Ls = list(range(0, 9000)) + [n + d for n in perfect[:12] for d in (-1, 0, 1)] + [10 ** k for k in range(1, 55)]
+for L in Ls:
+    b = L.bit_length()
+    assert loop(L, lambda p: p <= b // 2 + 3, 2) == loop(L, lambda p: p <= b // 2 + 3, 0) == want(L), L
+    assert loop(L, lambda p: p < b, 0) == want(L) == [n for _, n in prog.generate_perfect_numbers(L)], L
+print("rust, python, generator:", len(Ls), "limits, 10^1 to 10^54 among them; the real generator agrees")
+assert loop(6, lambda p: p <= (6).bit_length() // 2, 2) == []  # bound_too_low
+for L in range(0, 9000):                                       # the bound + 1 is enough
+    assert loop(L, lambda p: p <= L.bit_length() // 2 + 1, 2) == want(L)

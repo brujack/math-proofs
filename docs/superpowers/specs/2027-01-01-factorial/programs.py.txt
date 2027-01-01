@@ -1,0 +1,27 @@
+# Run beside f.py, a copy of factorial/factorial.py of the math repo at dc4926d7.
+# model of both programs vs the theorem's hypotheses at every visited m
+import re,types
+src=open('f.py').read()
+ns={}
+# extract pure functions only
+import ast
+t=ast.parse(src)
+keep=[n for n in t.body if isinstance(n,ast.FunctionDef) and n.name in('_sieve','_compute_swing_chunk','_tree_combine_int')]
+import math
+ns={'math':math,'_one':lambda:1}
+exec(compile(ast.Module(keep,[]),'f','exec'),ns)
+isp=lambda k:k>1 and all(k%d for d in range(2,math.isqrt(k)+1))
+v=0
+for n in range(0,1200):
+    P=ns['_sieve'](n); assert P==[k for k in range(n+1) if isp(k)]
+    m=n
+    while m:
+        rel=[p for p in P if p<=m]
+        for w in (1,7,48):
+            k=min(w,len(rel)) or 1
+            py=[rel[i::k] for i in range(k)]; cs=max(1,-(-len(rel)//w)); rs=[rel[i:i+cs] for i in range(0,len(rel),cs)]
+            for c in (py,rs):
+                fl=[p for l in c for p in l]; assert len(set(fl))==len(fl) and sorted(fl)==rel
+                assert math.prod(ns['_compute_swing_chunk'](m,l) for l in c)*math.factorial(m//2)**2==math.factorial(m); v+=1
+        m//=2
+print(v,"checks")

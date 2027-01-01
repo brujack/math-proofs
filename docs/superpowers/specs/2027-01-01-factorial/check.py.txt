@@ -1,0 +1,91 @@
+"""Exact numeric check of the factorial headlines, with counts."""
+import math
+import random
+
+random.seed(20270101)
+
+
+def prime(k):
+    return k > 1 and all(k % d for d in range(2, math.isqrt(k) + 1))
+
+
+def e(n, p):
+    """The statement's exponent: how many j in [1, n] have n // p**j odd."""
+    c = 0
+    for j in range(1, n + 1):
+        d = p**j
+        if d > n:
+            break  # every later quotient is 0 (for p <= 1 no power gets this large)
+        c += n // d % 2 if d else 0  # division by 0 gives 0 in Lean
+    return c
+
+
+def loop(p, q):
+    return 0 if q < p else loop(p, q // p) + q // p % 2
+
+
+N = 3000
+ps = [k for k in range(N + 1) if prime(k)]
+pset = set(ps)
+f = [1]
+for k in range(1, N + 1):
+    f.append(f[-1] * k)
+
+for n in range(N + 1):
+    w = math.prod(p ** e(n, p) for p in ps if p <= n)
+    assert f[n] == f[n // 2] ** 2 * w, n
+print("swing:", N + 1, "values of n")
+
+c = 0
+for n in range(1, 801):
+    for p in range(0, n + 3):
+        assert p ** e(n, p) <= n, (n, p)
+        c += 1
+print("share:", c, "pairs (n, p), p not only prime")
+
+c = 0
+for n in range(0, 1501):
+    for p in range(2, min(n + 3, 60)):
+        assert loop(p, n) == e(n, p)
+        c += 1
+print("loop:", c, "pairs")
+
+
+def sieve(n, r, start):
+    s, seen = set(), []
+    for k in range(2, r):
+        seen.append(k not in s)
+        if k not in s:
+            s |= {m for m in range(0, n + 1) if start(k) <= m and m % k == 0}
+    return s, seen
+
+
+c = 0
+for n in range(0, 301):
+    for r in range(math.isqrt(n) + 1, math.isqrt(n) + 6):
+        s, _ = sieve(n, r, lambda k: k * k)
+        assert {p for p in range(2, n + 1) if p not in s} == {p for p in ps if p <= n}, (n, r)
+        c += 1
+    _, seen = sieve(n, n + 1, lambda k: k)
+    assert [k for k, u in zip(range(2, n + 1), seen) if u] == [p for p in ps if p <= n]
+print("sieve:", c, "pairs (n, r); sieve_list: 301 values of n")
+
+c = 0
+for n in range(0, 401):
+    for _ in range(5):
+        memo = {0: 1}
+
+        def F(m):
+            if m not in memo:
+                l = [p for p in ps if p <= m]
+                random.shuffle(l)
+                k = random.randint(1, 9)
+                chunks = [l[i::k] for i in range(k)]
+                memo[m] = F(m // 2) ** 2 * math.prod(
+                    math.prod(p ** loop(p, m) for p in ch) for ch in chunks
+                )
+            return memo[m]
+
+        assert F(n) == f[n]
+        c += 1
+print("program:", c, "random splits, n to 400")

@@ -1,5 +1,5 @@
 name = "MathProofs"
-defaultTargets = ["Euclid", "Fib"]
+defaultTargets = ["Euclid", "Fib", "E"]
 
 # Every implicit argument is declared: an auto-bound implicit can silently change
 # what a theorem statement means, and statement fidelity is this repo's main risk.
@@ -31,3 +31,12 @@ globs = ["Fib.*"]
 [[lean_lib]]
 name = "FibChallenge"
 srcDir = "fib/challenge"
+
+[[lean_lib]]
+name = "E"
+srcDir = "e"
+globs = ["E.*"]
+
+[[lean_lib]]
+name = "EChallenge"
+srcDir = "e/challenge"

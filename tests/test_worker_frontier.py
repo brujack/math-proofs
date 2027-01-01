@@ -82,7 +82,7 @@ class FrontierCase(ServiceCase):
         *replies: str,
         sleep: float = 0,
         pidfile: Path | None = None,
-        version: str = "2.1.346 (Claude Code)",
+        version: str = "2.1.358 (Claude Code)",
         version_rc: int = 0,
         version_sleep: float = 0,
         version_printf: str | None = None,
@@ -170,7 +170,7 @@ class HealthFrontierTest(FrontierCase):
                 body["frontier_spent_week"],
                 body["frontier_ceiling"],
             ),
-            ("2.1.346 (Claude Code)", True, None, 0.0, 25.0),
+            ("2.1.358 (Claude Code)", True, None, 0.0, 25.0),
         )
 
     def test_a_different_pin_is_a_cli_version_failure(self) -> None:
@@ -180,7 +180,7 @@ class HealthFrontierTest(FrontierCase):
         body = self.health(app)
         self.assertEqual(
             (body["frontier_cli"], body["frontier_ok"], body["frontier_reason"]),
-            ("2.1.346 (Claude Code)", False, "cli version"),
+            ("2.1.358 (Claude Code)", False, "cli version"),
         )
 
     def test_a_failing_version_call_is_null_and_a_cli_version_failure(self) -> None:
@@ -216,7 +216,7 @@ class HealthFrontierTest(FrontierCase):
         app = self.frontier_worker()
         self.health(app)
         (self.bin / "claude").unlink()
-        self.assertEqual(self.health(app)["frontier_cli"], "2.1.346 (Claude Code)")
+        self.assertEqual(self.health(app)["frontier_cli"], "2.1.358 (Claude Code)")
 
     def test_non_utf8_version_output_does_not_break_health(self) -> None:
         self.fake(reply(), version_printf="\\377\\376\\n")
@@ -277,7 +277,7 @@ class HealthFrontierTest(FrontierCase):
         body = self.health(self.frontier_worker())
         self.assertEqual(
             (body["frontier_cli"], body["frontier_ok"], body["frontier_reason"]),
-            ("2.1.346 (Claude Code)", False, "no token"),
+            ("2.1.358 (Claude Code)", False, "no token"),
         )
 
     def test_a_latched_token_is_token_rejected(self) -> None:
@@ -387,12 +387,12 @@ class RoutingTest(FrontierCase):
         status, body = self.prove("opus")
         self.assertEqual(status, 200)
         self.assertEqual((body["status"], body["proof"]), ("closed", GOOD))
-        self.assertIn("--model claude-opus-5-5 ", self.calls.read_text())
+        self.assertIn("--model claude-opus-5-6 ", self.calls.read_text())
         self.assertEqual(self.model.calls, [])
         events = self.ledger_events()
         self.assertEqual([e["event"] for e in events], ["start", "end"])
         self.assertEqual(
-            (events[0]["engine"], events[0]["model"]), ("opus", "claude-opus-5-5")
+            (events[0]["engine"], events[0]["model"]), ("opus", "claude-opus-5-6")
         )
         self.assertEqual((events[1]["outcome"], events[1]["cost_usd"]), ("ok", 0.5))
         self.assertEqual(events[0]["target"], self.prove_body()["theorem"])

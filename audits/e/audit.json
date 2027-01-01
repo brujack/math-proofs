@@ -1,0 +1,56 @@
+{
+  "family": "e",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "d15d9029de09063ccca6e92d5bf92b30e6414a13",
+  "subdir": "e",
+  "module_prefix": "E",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "E"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "E",
+      "config": "comparator.json",
+      "config_sha256": "8c925eeb49f5aa4fa3c363c07fc6165ae62c2f8e3b0e27928768344660cd109a",
+      "challenge": "challenge/EChallenge.lean",
+      "challenge_sha256": "9245bd2bafdfb76ca5ca232e7417d2bc71cdbe847c4b688e0ea83c712af7d119",
+      "challenge_module": "EChallenge",
+      "solution_module": "E",
+      "theorem_names": [
+        "E.tail",
+        "E.split",
+        "E.digits",
+        "E.digits_exact",
+        "E.digits_zeros",
+        "E.program",
+        "E.irrational"
+      ],
+      "targets": "audits/e/E.targets.txt"
+    }
+  ],
+  "sanity": "audits/e/Sanity.lean",
+  "sanity_theorems": [
+    "exp_one_is_the_series",
+    "factorial_defining_equations",
+    "floor_cuts_off",
+    "tail_unfold",
+    "split_unfold",
+    "split_instance",
+    "digits_unfold",
+    "digits_instance",
+    "digits_exact_unfold",
+    "fract_is_the_rest",
+    "digits_zeros_unfold",
+    "program_unfold",
+    "irrational_unfold",
+    "irrational_excludes_fractions"
+  ],
+  "manifest": "lake-manifest.json"
+}

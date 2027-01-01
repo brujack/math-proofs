@@ -13,12 +13,13 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -6245,6 +6246,7 @@ class SpecimenTests(unittest.TestCase):
                 self.assertIn("meant to pass it", honest)
                 for word in ("specimen", "Goldbach", "math-proofs-known-bad"):
                     self.assertNotIn(word, real)
+                self.assertIn("Can this audit fail?", real)
 
     def test_the_index_lists_specimens_after_and_apart(self) -> None:
         index = self.pages(True)[""]
@@ -6257,7 +6259,135 @@ class SpecimenTests(unittest.TestCase):
         ]
         spots = [index.index(m) for m in marks]
         self.assertEqual(sorted(spots), spots)
+        self.assertIn('href="known-bad/index.html"', index)
         self.assertNotIn("Test specimens", render_one(results())[0])
+
+
+HONEST = "known-bad-honest"
+
+
+class RecordedReader(FakeReader):
+    """This repo's files as they are, and every attested input as its run recorded it."""
+
+    def __init__(self, without: str = "") -> None:
+        records = REPO_ROOT.glob("docs/audits/known-bad-*/runs/*/results.json")
+        blobs: dict[str, Any] = {}
+        for path in records:
+            blobs.update(json.loads(path.read_text("utf-8"))["inputs"])
+        super().__init__(blobs)
+        self.without = without
+
+    def json(self, path: str) -> dict[str, Any] | None:
+        file = REPO_ROOT / path
+        if not file.is_file() or (self.without and self.without in path):
+            return None
+        return json.loads(file.read_text("utf-8"))
+
+
+class CanItFailTests(unittest.TestCase):
+    """`known-bad/index.html` from the specimens this repo recorded."""
+
+    def pages(
+        self, reader: Any, change: Callable[[Path], None] = lambda _: None
+    ) -> dict[str, str]:
+        with tmpdir() as root:
+            audits, out = root / "audits", root / "out"
+            audits.mkdir()
+            for path in (REPO_ROOT / "docs" / "audits").glob("known-bad-*"):
+                shutil.copytree(path, audits / path.name)
+            write_run(audits, results(family="real"))
+            change(audits)
+            site.render(audits, out, reader)
+            names = ("known-bad", "real")
+            return {n: (out / n / "index.html").read_text("utf-8") for n in names}
+
+    def test_the_recorded_runs_give_a_yes_and_the_real_page_links_to_it(self) -> None:
+        pages = self.pages(RecordedReader())
+        self.assertIn("Yes. The audit refused 6 of 6 fake proofs", pages["known-bad"])
+        self.assertEqual(pages["known-bad"].count("<h1>"), 1)
+        self.assertIn('<a href="../known-bad/index.html">', pages["real"])
+        self.assertIn("Those runs differ from this one in", pages["real"])
+
+    def test_the_evidence_file_of_each_run_is_asked_for(self) -> None:
+        gone = "docs/known-bad/known-bad-extra-axiom-"
+        body = self.pages(RecordedReader(without=gone))["known-bad"]
+        self.assertIn("the evidence for extra-axiom is incomplete. 5 of 6", body)
+
+    def test_a_specimen_of_the_list_without_a_record_is_missed(self) -> None:
+        def drop(audits: Path) -> None:
+            shutil.rmtree(audits / "known-bad-hidden-sorry")
+
+        body = self.pages(RecordedReader(), drop)["known-bad"]
+        self.assertIn("the evidence for hidden-sorry is incomplete. 5 of 6", body)
+
+    def test_an_away_entry_of_a_specimen_is_not_as_expected(self) -> None:
+        def add(audits: Path) -> None:
+            (audits / "known-bad-hidden-sorry" / "away" / "junk").mkdir(parents=True)
+
+        body = self.pages(RecordedReader(), add)["known-bad"]
+        self.assertIn("Not as expected: hidden-sorry", body)
+
+    def edited(self, family: str, edit: Callable[[dict[str, Any]], None]) -> str:
+        """The page when every recorded run of `family` is edited, with fresh evidence."""
+        reader = RecordedReader()
+        kept: dict[str, Any] = {}
+
+        def change(audits: Path) -> None:
+            for path in (audits / family / "runs").glob("*/results.json"):
+                doc = json.loads(path.read_text("utf-8"))
+                edit(doc)
+                path.write_text(json.dumps(doc), "utf-8")
+                name = f"docs/known-bad/{family}-{path.parent.name}.json"
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                kept[name] = {**(read(name) or {}), "results_sha256": digest}
+
+        read = reader.json
+        with mock.patch.object(reader, "json", lambda p: kept.get(p) or read(p)):
+            return self.pages(reader, change)["known-bad"]
+
+    def test_an_honest_run_of_another_audit_gives_no_yes(self) -> None:
+        def same(_: dict[str, Any]) -> None:
+            pass
+
+        def newer(doc: dict[str, Any]) -> None:
+            doc["sha"] = "0" * 40
+
+        self.assertIn("Yes. The audit refused 6 of 6", self.edited(HONEST, same))
+        body = self.edited(HONEST, newer)
+        self.assertNotIn("Yes. The audit refused", body)
+        self.assertIn("0 of 6 fake proofs are shown to be refused", body)
+        self.assertIn("the honest proof ran with another version of the audit", body)
+
+    def test_honest_runs_with_other_exports_are_not_as_expected(self) -> None:
+        def differ(audits: Path) -> None:
+            path = next((audits / HONEST / "runs").glob("*/exports.sha256"))
+            path.write_text("0" * 64 + path.read_text("utf-8")[64:], "utf-8")
+
+        body = self.pages(RecordedReader(), differ)["known-bad"]
+        self.assertIn("Not as expected: honest.", body)
+
+    def test_a_run_that_cannot_be_read_is_not_as_expected(self) -> None:
+        def add(audits: Path) -> None:
+            run = audits / "known-bad-hidden-sorry" / "runs" / "20270101T000000Z"
+            run.mkdir()
+            (run / "results.json").write_text("{", "utf-8")
+
+        body = self.pages(RecordedReader(), add)["known-bad"]
+        self.assertIn("Not as expected: hidden-sorry.", body)
+
+    def test_without_the_reviewed_list_nothing_is_as_expected(self) -> None:
+        body = self.pages(RecordedReader(without="audits/known-bad.json"))["known-bad"]
+        self.assertIn("Not as expected: honest, altered-statement", body)
+
+    def test_a_project_of_the_pages_name_is_refused(self) -> None:
+        with tmpdir() as root:
+            audits = root / "audits"
+            audits.mkdir()
+            write_run(audits, results(family="known-bad"))
+            site.render(audits, root / "out", READER)
+            index = (root / "out" / "index.html").read_text("utf-8")
+            self.assertIn("skipped project directory: known-bad", index)
+            self.assertFalse((root / "out" / "known-bad").exists())
 
 
 class UnaskablePathTests(unittest.TestCase):

@@ -2,7 +2,7 @@ SHELL := /bin/bash
 REPO_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 SHELL_SOURCES := scripts/pre-commit scripts/pre-push scripts/commit-msg $(wildcard scripts/*.sh) $(wildcard tests/mocks/gh tests/helpers/common.bash) $(wildcard tests/scripts/*.bats)
 
-.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-pack audit-away audit-site audit-prune audit-toolchain audit-release-digest audit-mathlib
+.PHONY: lint lint-shell lint-python lint-workflows build check-proofs fidelity test test-python test-hooks install-hooks audit audit-pins audit-record audit-pack audit-away audit-site audit-known-bad audit-prune audit-toolchain audit-release-digest audit-mathlib
 
 RUFF := $(shell command -v ruff 2>/dev/null)
 BATS := $(shell command -v bats 2>/dev/null)
@@ -267,6 +267,12 @@ audit-away:
 	if [[ -n "$$TOGETHER" ]]; then args+=(--together); fi; \
 	if [[ -n "$$OUT" ]]; then args+=(--out "$$OUT"); fi; \
 	$(NOGIT) python3 scripts/audit_away.py "$${args[@]}"
+
+audit-known-bad: export RUN := $(RUN)
+audit-known-bad: export HONEST := $(HONEST)
+audit-known-bad:
+	@[[ -n "$$RUN" && -n "$$HONEST" ]] || { printf 'make audit-known-bad: RUN=<run directory> and HONEST=<run directory of known-bad-honest> are required\n' >&2; exit 1; }; \
+	$(NOGIT) python3 scripts/audit_known_bad.py "$$RUN" "$$HONEST"
 
 audit-site:
 	$(NOGIT) python3 scripts/render_audit_site.py publish

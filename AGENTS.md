@@ -34,6 +34,7 @@ scripts/audit_jobs.py     job lists and their hash; attested, so a change voids 
 scripts/audit_pack.py, audit_away.py, audit_away_record.py  pack, run, and record or judge a run's `away` work; with audit_prune.py, not attested
 scripts/audit_family.py, audit_family_load.py, audit_family_html.py  judge a family from its recorded runs and show it on the site
 scripts/known_bad.py      the test specimens `audits/known-bad-*`: fake proofs from the public repo brujack/math-proofs-known-bad that the audit must refuse, and an honest one; audits/known-bad.json says which checks must refuse each, and with what text
+scripts/audit_known_bad.py, audit_known_bad_html.py  judge the specimens from their recorded runs and docs/known-bad/ (hashes of the texts found in the raw runs), and render the page "Can this audit fail?"; not attested
 docs/runbooks/rented-audit-server.md  order and rules for a paid rented server: read before any start
 scripts/audit_mathlib.py  the Mathlib-from-source builder (make audit-mathlib; standard library plus audit_toolchain only); publishes MANIFEST.json and BUILD.json under ~/.cache/math-proofs/audit-tools/mathlib-src/<rev>/
 scripts/audit_sources.py  C14's pure statement-source rules (block cut, comparison, source validation), stdlib only
@@ -71,6 +72,7 @@ make audit-pins      # S0, fetch and closure only: FAMILY=<family>
 make audit-record    # record into docs/audits/, one of: RUN=<run directory>, or FAMILY=<family> with RESULTS=<audit-away OUT> or REJUDGE=<recorded result>
 make audit-pack      # the files of a run's away jobs: RUN=<run directory> OUT=<new directory>
 make audit-away      # run them elsewhere, no elan: PACKAGE=<directory> HOST_NOTE=<own|file> [ONLY=] [LIMITS=C9=16] [TOGETHER=1] [OUT=]
+make audit-known-bad # after audit-record, on the machine with the raw runs: keep why a specimen was refused, RUN=<run directory> HONEST=<run directory of known-bad-honest>
 make audit-site      # publish the audit site to gh-pages from origin/master
 make audit-prune     # keep the newest recorded run per family and newer ones (three when none is recorded), older unrecorded away, fail or running ones (of a specimen: any that did not do what it must), and unreadable ones
 make audit-toolchain # build Lean and the C12 kernels from pinned source in Docker (linux/amd64 only): TOOLCHAIN=<toolchain> [BUILD_JOBS=n]; v4.33.0 before v4.36.0; v4.36.0 builds stage 2 and is checked against the release; trees under ~/.cache/math-proofs/audit-tools/lean-src/, byte-identical on AMD and Intel hosts (spec 2026-12-20 V1, V8; each source toolchain carries audits/patches/lean4-readdir-sorted.patch; SOURCE_DATE_EPOCH is the pinned Lean commit time)

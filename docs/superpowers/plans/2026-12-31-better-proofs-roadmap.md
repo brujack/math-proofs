@@ -59,7 +59,7 @@ Open questions for the spec: how the client takes in helper lemmas without letti
 
 ### 4. Proved lemmas get reused
 
-`pi` needs what `e` proves about splitting and cutting off digits. `primepi`, `prime`, `twin-primes` and `goldbach` share facts about small prime factors. `perfect-numbers`, `amicable` and `pfactor` share divisor sums.
+`pi` needs what `e` proves about splitting and cutting off digits. `primepi`, `prime`, `twin-primes` and `goldbach` share facts about small prime factors. `mertens` and `primepi` may share the sums over ⌊x/k⌋. `perfect-numbers`, `amicable` and `pfactor` share divisor sums.
 
 When a second project needs a lemma, it moves to one shared library, with the same gates. Not before: a lemma with one user stays where it is. The first case is expected at `pi`. It touches the project layout rules (ADR-0002), so it gets an ADR.
 
@@ -72,7 +72,7 @@ The Lean kernel, the three axioms, the citation ban, the comparison with the cha
 1. `e`: all 20 theorems are proved (2026-12-31), and the audit passed on two machines (2027-01-01).
 2. `factorial`: step 1 from the first day, and step 2's measurement of `opus`. All 25 theorems are proved (2027-01-01), each in its first run, with `claude-opus-5-6`: 29 attempts, 29 minutes from the first start to the last end, 5.79 USD at list price (the evidence `INDEX.txt` has the sources).
 3. Step 3 is postponed (operator, 2027-01-01: "Yes", to postponing the live Lean session). All 25 theorems of `factorial` closed in their first run, 21 of them on the first attempt. It comes back when a theorem stays open after its three runs.
-4. `perfect-numbers`: all 24 theorems are proved (2027-01-01), each in its first run: 31 attempts, 44 minutes from the first start to the last end, 8.72 USD at list price (the evidence `INDEX.txt` has the sources). Next: `descartes`, `primepi`, `pi` and the rest, with step 4 when the first shared lemma turns up.
+4. `perfect-numbers`: all 24 theorems are proved (2027-01-01), each in its first run: 31 attempts, 44 minutes from the first start to the last end, 8.72 USD at list price (the evidence `INDEX.txt` has the sources). Next: `descartes`, `mertens`, `primepi`, `pi` and the rest, with step 4 when the first shared lemma turns up. `mertens` is new in the `math` repo; the operator put it before `primepi` (2027-01-01: "yes").
 5. Later, as projects of their own: the transcendence of e, then new mathematics.
 
 ## How we know it works

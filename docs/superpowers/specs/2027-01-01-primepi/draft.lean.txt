@@ -1,0 +1,1574 @@
+module
+
+public import Mathlib.Data.Nat.Digits.Defs
+public import Mathlib.NumberTheory.ArithmeticFunction.Moebius
+public import Mathlib.NumberTheory.PrimeCounting
+import Mathlib.Data.Nat.Prime.Nth
+import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Push
+import Mathlib.Tactic.Ring
+import Mathlib.Tactic.Zify
+
+/-!
+# Counting primes without listing them
+
+The four methods of two programs, `legendre`, `table`, `meissel` and `lmo`, each give the number of primes up to `x`.
+The other theorems are the steps to them, and small checks show that the runs exist and that the conditions are needed.
+-/
+
+public section
+
+/-- The prime number `i`, counted from 0, is at most `n` exactly when `i` is below the number of
+primes up to `n`. -/
+theorem Primepi.index (i n : ℕ) : Nat.nth Nat.Prime i ≤ n ↔ i < Nat.primeCounting n := by
+  rw [Nat.primeCounting, Nat.primeCounting',
+    Nat.lt_nth_iff_count_lt Nat.infinite_setOfPred_prime]
+  exact Nat.lt_succ_iff.symm
+
+private theorem aux_nth_lt {i j : ℕ} (h : i < j) :
+    Nat.nth Nat.Prime i < Nat.nth Nat.Prime j :=
+  Nat.nth_strictMono Nat.infinite_setOfPred_prime h
+
+private theorem aux_nth_inj {i j : ℕ} (h : Nat.nth Nat.Prime i = Nat.nth Nat.Prime j) : i = j :=
+  Nat.nth_injective Nat.infinite_setOfPred_prime h
+
+/-- A prime below the prime number `b` is one of the first `b`. -/
+private theorem aux_find {q b : ℕ} (hq : q.Prime) (h : q < Nat.nth Nat.Prime b) :
+    ∃ i < b, Nat.nth Nat.Prime i = q := by
+  refine ⟨Nat.count Nat.Prime q, ?_, Nat.nth_count hq⟩
+  by_contra hb
+  have h3 : Nat.nth Nat.Prime (Nat.count Nat.Prime q) = q := Nat.nth_count hq
+  rcases (not_lt.1 hb).eq_or_lt with h4 | h4
+  · rw [← h4] at h3; omega
+  · have := aux_nth_lt h4; omega
+
+/-- What crossing out with one more prime takes away. `φ z b` is how many of the numbers 1 to `z`
+have none of the first `b` primes as a factor. The next prime crosses out as many of them as are
+left of the numbers 1 to `z` divided by that prime, rounded down. -/
+theorem Primepi.split (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (z b : ℕ) : φ z (b + 1) + φ (z / Nat.nth Nat.Prime b) b = φ z b := by
+  have hp := Nat.prime_nth_prime b
+  rw [hφ, hφ, hφ, ← Finset.card_filter_add_card_filter_not
+    (s := (Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n)
+    (fun n => ¬ Nat.nth Nat.Prime b ∣ n)]
+  congr 1
+  · congr 1
+    ext n
+    simp only [Finset.mem_filter, Nat.lt_succ_iff_lt_or_eq]
+    constructor
+    · rintro ⟨h, h'⟩
+      exact ⟨⟨h, fun i hi => h' i (Or.inl hi)⟩, h' b (Or.inr rfl)⟩
+    · rintro ⟨⟨h, h'⟩, h''⟩
+      refine ⟨h, ?_⟩
+      rintro i (hi | rfl)
+      · exact h' i hi
+      · exact h''
+  · refine Finset.card_bij (fun m _ => Nat.nth Nat.Prime b * m) ?_ ?_ ?_
+    · intro m hm
+      simp only [Finset.mem_filter, Finset.mem_Icc, not_not] at hm ⊢
+      obtain ⟨⟨h1, h2⟩, h3⟩ := hm
+      refine ⟨⟨⟨Nat.mul_pos hp.pos h1, ?_⟩, ?_⟩, dvd_mul_right _ _⟩
+      · rw [mul_comm]; exact (Nat.le_div_iff_mul_le hp.pos).1 h2
+      · intro i hi hd
+        rcases (Nat.prime_nth_prime i).dvd_mul.1 hd with h | h
+        · have := (Nat.prime_dvd_prime_iff_eq (Nat.prime_nth_prime i) hp).1 h
+          exact absurd (aux_nth_inj this) (by omega)
+        · exact h3 i hi h
+    · intro a _ c _ h
+      exact Nat.eq_of_mul_eq_mul_left hp.pos h
+    · intro n hn
+      simp only [Finset.mem_filter, Finset.mem_Icc, not_not] at hn
+      obtain ⟨⟨⟨h1, h2⟩, h3⟩, m, rfl⟩ := hn
+      refine ⟨m, ?_, rfl⟩
+      simp only [Finset.mem_filter, Finset.mem_Icc]
+      refine ⟨⟨Nat.pos_of_ne_zero (by rintro rfl; simp at h1), ?_⟩, fun i hi hd => h3 i hi
+        (Dvd.dvd.mul_left hd _)⟩
+      rw [Nat.le_div_iff_mul_le hp.pos, mul_comm]; exact h2
+
+/-- Legendre's recursion, as the README writes it: from `z`, take away what each of the first `b`
+primes is the first to cross out. -/
+theorem Primepi.unroll (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (z b : ℕ) :
+    (φ z b : ℤ) = z - ∑ i ∈ Finset.range b, (φ (z / Nat.nth Nat.Prime i) i : ℤ) := by
+  induction b with
+  | zero => simp [hφ]
+  | succ b ih =>
+    have := Primepi.split φ hφ z b
+    rw [Finset.sum_range_succ]
+    push_cast [← this] at ih ⊢
+    linarith
+
+/-- A settled question: when `z` is below the square of the next prime, only 1 and primes are left
+up to `z`. So counting primes up to `z` answers it. -/
+theorem Primepi.settled (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (z b : ℕ) (hz : 1 ≤ z) (hb : b ≤ Nat.primeCounting z)
+    (hs : z < Nat.nth Nat.Prime b * Nat.nth Nat.Prime b) :
+    φ z b + b = Nat.primeCounting z + 1 := by
+  have hinf := Nat.infinite_setOfPred_prime
+  -- the primes up to z, cut at the prime number b
+  have h1 : Nat.primeCounting z = ((Finset.Icc 1 z).filter Nat.Prime).card := by
+    rw [← Nat.primesLE_eq_filter_Icc_one, Nat.primesLE_card_eq_primeCounting]
+  have h2 : (((Finset.Icc 1 z).filter Nat.Prime).filter (· < Nat.nth Nat.Prime b)).card = b := by
+    conv_rhs => rw [← Nat.count_nth_of_infinite hinf b, Nat.count_eq_card_filter_range]
+    congr 1
+    ext n
+    simp only [Finset.mem_filter, Finset.mem_Icc, Finset.mem_range]
+    constructor
+    · rintro ⟨⟨_, h⟩, h'⟩; exact ⟨h', h⟩
+    · rintro ⟨h', h⟩
+      refine ⟨⟨⟨h.pos, ?_⟩, h⟩, h'⟩
+      obtain ⟨i, hi, rfl⟩ := aux_find h h'
+      exact (Primepi.index _ _).2 (by omega)
+  have h3 : φ z b = (insert 1 (((Finset.Icc 1 z).filter Nat.Prime).filter
+      (¬ · < Nat.nth Nat.Prime b))).card := by
+    rw [hφ]
+    congr 1
+    ext n
+    simp only [Finset.mem_filter, Finset.mem_Icc, Finset.mem_insert, not_lt]
+    constructor
+    · rintro ⟨⟨hn1, hn2⟩, h⟩
+      by_cases h1 : n = 1
+      · exact Or.inl h1
+      right
+      have hq := Nat.minFac_prime h1
+      have key : ∀ q, q.Prime → q ∣ n → Nat.nth Nat.Prime b ≤ q := by
+        intro q hq hd
+        by_contra hlt
+        obtain ⟨i, hi, rfl⟩ := aux_find hq (not_le.1 hlt)
+        exact h i hi hd
+      have hp : n.Prime := by
+        by_contra hnp
+        have := Nat.minFac_sq_le_self hn1 hnp
+        have h4 := key _ hq (Nat.minFac_dvd n)
+        have := Nat.mul_le_mul h4 h4
+        nlinarith
+      exact ⟨⟨⟨hn1, hn2⟩, hp⟩, key n hp dvd_rfl⟩
+    · rintro (rfl | ⟨⟨h, hp⟩, hle⟩)
+      · exact ⟨⟨le_rfl, hz⟩, fun i _ hd => (Nat.prime_nth_prime i).one_lt.ne'
+          (Nat.dvd_one.1 hd)⟩
+      · refine ⟨h, fun i hi hd => ?_⟩
+        have := (Nat.prime_dvd_prime_iff_eq (Nat.prime_nth_prime i) hp).1 hd
+        have := aux_nth_lt hi
+        omega
+  have h4 := Finset.card_filter_add_card_filter_not (s := (Finset.Icc 1 z).filter Nat.Prime)
+    (· < Nat.nth Nat.Prime b)
+  rw [h3, Finset.card_insert_of_notMem (by simp [Nat.not_prime_one])]
+  omega
+
+/-- The square of the next prime is the first number for which that fails: of 1 to 4, before
+any prime has crossed out, 4 numbers are left and not 3. -/
+theorem Primepi.settled_square (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card) :
+    4 = Nat.nth Nat.Prime 0 * Nat.nth Nat.Prime 0 ∧ φ 4 0 + 0 ≠ Nat.primeCounting 4 + 1 := by
+  refine ⟨by rw [Nat.nth_prime_zero_eq_two], ?_⟩
+  have : Nat.primeCounting 4 = 2 := by decide
+  rw [this, hφ]
+  simp
+
+/-- When the next prime is above `z`, everything from 2 to `z` is crossed out and only 1 is
+left. -/
+theorem Primepi.only_one (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (z b : ℕ) (hz : 1 ≤ z) (hb : z < Nat.nth Nat.Prime b) : φ z b = 1 := by
+  rw [hφ, Finset.card_eq_one]
+  refine ⟨1, ?_⟩
+  ext n
+  simp only [Finset.mem_filter, Finset.mem_Icc, Finset.mem_singleton]
+  constructor
+  · rintro ⟨⟨h1, h2⟩, h⟩
+    by_contra hne
+    have hq := Nat.minFac_prime hne
+    have h4 := Nat.minFac_le h1
+    obtain ⟨i, hi, h3⟩ := aux_find hq (lt_of_le_of_lt (h4.trans h2) hb)
+    exact h i hi (by rw [h3]; exact Nat.minFac_dvd n)
+  · rintro rfl
+    exact ⟨⟨le_rfl, hz⟩, fun i _ hd => (Nat.prime_nth_prime i).one_lt.ne' (Nat.dvd_one.1 hd)⟩
+
+/-- From what is left to the primes: after all primes up to the square root of `x` have crossed
+out, 1 and the primes above the square root are left. -/
+theorem Primepi.left (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (x : ℕ) (hx : 1 ≤ x) :
+    φ x (Nat.primeCounting x.sqrt) + Nat.primeCounting x.sqrt = Nat.primeCounting x + 1 := by
+  refine Primepi.settled φ hφ x _ hx (Nat.monotone_primeCounting (Nat.sqrt_le_self x)) ?_
+  have h : x.sqrt < Nat.nth Nat.Prime (Nat.primeCounting x.sqrt) := by
+    by_contra h
+    exact lt_irrefl _ ((Primepi.index _ _).1 (not_lt.1 h))
+  exact Nat.sqrt_lt.1 h
+
+/-- The loop of the programs in one row: each place takes away its own term, and the first
+place whose quotient is below its prime ends the loop. -/
+private theorem aux_row (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (y b : ℕ) (hy : ∀ i < b, Nat.nth Nat.Prime i ≤ y) (E : ℕ → ℤ) (hE : E b = 0)
+    (hs : ∀ i < b, y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i → E i = b - i)
+    (hc : ∀ i < b, Nat.nth Nat.Prime i ≤ y / Nat.nth Nat.Prime i →
+      E i = φ (y / Nat.nth Nat.Prime i) i + E (i + 1)) :
+    (y : ℤ) - E 0 = φ y b := by
+  have key : ∀ k i, i + k = b →
+      E i = ∑ j ∈ Finset.Ico i b, (φ (y / Nat.nth Nat.Prime j) j : ℤ) := by
+    intro k
+    induction k with
+    | zero => rintro i rfl; simpa using hE
+    | succ k ih =>
+      intro i hi
+      have hib : i < b := by omega
+      rcases lt_or_ge (y / Nat.nth Nat.Prime i) (Nat.nth Nat.Prime i) with h | h
+      · rw [hs i hib h, Finset.sum_congr rfl (g := fun _ => (1 : ℤ))]
+        · simp; omega
+        · intro j hj
+          obtain ⟨h1, h2⟩ := Finset.mem_Ico.1 hj
+          have h3 : Nat.nth Nat.Prime i ≤ Nat.nth Nat.Prime j := by
+            rcases h1.eq_or_lt with rfl | h1
+            · exact le_rfl
+            · exact (aux_nth_lt h1).le
+          have h4 : y / Nat.nth Nat.Prime j ≤ y / Nat.nth Nat.Prime i :=
+            Nat.div_le_div_left h3 (Nat.prime_nth_prime i).pos
+          rw [Primepi.only_one φ hφ _ j
+            (Nat.div_pos (hy j h2) (Nat.prime_nth_prime j).pos) (by omega)]
+          norm_num
+      · rw [hc i hib h, ih (i + 1) (by omega), Finset.sum_eq_sum_Ico_succ_bot hib]
+  rw [Primepi.unroll φ hφ, key b 0 (by omega), Finset.range_eq_Ico]
+
+private theorem aux_below {z i : ℕ} (h : Nat.nth Nat.Prime i ≤ z) :
+    ∀ j < i, Nat.nth Nat.Prime j ≤ z := fun _ hj => (aux_nth_lt hj).le.trans h
+
+/-- What the recursion of `legendre` works out. `D y b i` is what its loop takes away from `y` at
+the places `i`, `i + 1`, ..., `b - 1`, and it stops at the first place whose quotient is below its
+prime. When none of the first `b` primes is above `y`, the result is the number of the numbers 1
+to `y` that none of the first `b` primes divides. -/
+theorem Primepi.legendre_loop (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (D : ℕ → ℕ → ℕ → ℤ)
+    (hD : ∀ y b i, D y b i =
+      if b ≤ i then 0
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i then (b : ℤ) - i
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - D (y / Nat.nth Nat.Prime i) i 0 + D y b (i + 1))
+    (y b : ℕ) (hy : ∀ i < b, Nat.nth Nat.Prime i ≤ y) : (y : ℤ) - D y b 0 = φ y b := by
+  induction y using Nat.strong_induction_on generalizing b with
+  | _ y ih =>
+    refine aux_row φ hφ y b hy (D y b) (by rw [hD]; simp) ?_ ?_
+    · intro i hi h
+      rw [hD, ite_eq_right (by omega), ite_eq_left h]
+    · intro i hi h
+      have hp := Nat.prime_nth_prime i
+      have hlt : y / Nat.nth Nat.Prime i < y :=
+        Nat.div_lt_self (hp.pos.trans_le (hy i hi)) hp.one_lt
+      rw [hD, ite_eq_right (by omega), ite_eq_right (by omega), ih _ hlt i (aux_below h)]
+
+/-- The condition of `Primepi.legendre_loop` is needed: asked about the number 1 and one prime,
+the loop takes the 1 away, though 2 does not divide it. -/
+theorem Primepi.legendre_loop_small (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (D : ℕ → ℕ → ℕ → ℤ)
+    (hD : ∀ y b i, D y b i =
+      if b ≤ i then 0
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i then (b : ℤ) - i
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - D (y / Nat.nth Nat.Prime i) i 0 + D y b (i + 1)) :
+    ((1 : ℕ) : ℤ) - D 1 1 0 = 0 ∧ φ 1 1 = 1 := by
+  constructor
+  · rw [hD]; simp [Nat.nth_prime_zero_eq_two]
+  · exact Primepi.only_one φ hφ 1 1 le_rfl (by rw [Nat.nth_prime_one_eq_three]; norm_num)
+
+/-- A recursion of this shape has a solution: the calls inside are about a smaller number, or
+about a later place for the same number. -/
+private theorem aux_run (s : ℕ → ℕ → ℕ → Prop) (W : ℕ → ℕ → ℕ → ℤ)
+    (F : ℕ → ℕ → ℕ → ℤ → ℤ) [∀ y b i, Decidable (s y b i)]
+    (hs : ∀ y b i, ¬ s y b i → i < b ∧ y / Nat.nth Nat.Prime i < y) :
+    ∃ D : ℕ → ℕ → ℕ → ℤ, ∀ y b i, D y b i =
+      if s y b i then W y b i
+      else F y b i (D (y / Nat.nth Nat.Prime i) i 0) + D y b (i + 1) := by
+  have hwf : WellFounded (InvImage (Prod.Lex (· < ·) (· < ·))
+      fun t : ℕ × ℕ × ℕ => (t.1, t.2.1 - t.2.2)) :=
+    InvImage.wf _ (WellFounded.prod_lex Nat.lt_wfRel.wf Nat.lt_wfRel.wf)
+  classical
+  let G : (t : ℕ × ℕ × ℕ) → ((u : ℕ × ℕ × ℕ) → InvImage (Prod.Lex (· < ·) (· < ·))
+      (fun t : ℕ × ℕ × ℕ => (t.1, t.2.1 - t.2.2)) u t → ℤ) → ℤ := fun t rec =>
+    if h : s t.1 t.2.1 t.2.2 then W t.1 t.2.1 t.2.2
+    else F t.1 t.2.1 t.2.2 (rec (t.1 / Nat.nth Nat.Prime t.2.2, t.2.2, 0)
+        (Prod.Lex.left _ _ (hs _ _ _ h).2)) +
+      rec (t.1, t.2.1, t.2.2 + 1)
+        (Prod.Lex.right _ (by have := (hs _ _ _ h).1; dsimp only; omega))
+  refine ⟨fun y b i => hwf.fix G (y, b, i), fun y b i => ?_⟩
+  change hwf.fix G (y, b, i) = _
+  rw [hwf.fix_eq G (y, b, i)]
+  by_cases h : s y b i
+  · simp only [G, h, ↓reduceDIte, ↓reduceIte]
+  · simp only [G, h, ↓reduceDIte, ↓reduceIte]
+
+private theorem aux_smaller {y i : ℕ}
+    (h : ¬ y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i) : y / Nat.nth Nat.Prime i < y := by
+  have hp := Nat.prime_nth_prime i
+  have : 0 < y := by
+    rcases Nat.eq_zero_or_pos y with rfl | h'
+    · simp [hp.pos] at h
+    · exact h'
+  exact Nat.div_lt_self this hp.one_lt
+
+/-- The recursion of `legendre` always ends: there is such a `D`. -/
+theorem Primepi.legendre_run_exists :
+    ∃ D : ℕ → ℕ → ℕ → ℤ, ∀ y b i, D y b i =
+      if b ≤ i then 0
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i then (b : ℤ) - i
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - D (y / Nat.nth Nat.Prime i) i 0 +
+        D y b (i + 1) := by
+  obtain ⟨D, hD⟩ := aux_run
+    (fun y b i => b ≤ i ∨ y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i)
+    (fun _ b i => if b ≤ i then 0 else (b : ℤ) - i)
+    (fun y _ i d => ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - d)
+    (fun y b i h => by
+      rw [not_or] at h
+      exact ⟨not_le.1 h.1, aux_smaller h.2⟩)
+  refine ⟨D, fun y b i => ?_⟩
+  rw [hD]
+  split_ifs <;> first | rfl | tauto
+
+/-- `legendre` counts the primes. The program takes the primes up to the square root of `x`, lets
+its loop take away from `x` what they cross out, adds how many primes it took, and takes away 1
+for the number 1. The result is the number of primes up to `x`. -/
+theorem Primepi.legendre (x : ℕ) (hx : 1 ≤ x) (D : ℕ → ℕ → ℕ → ℤ)
+    (hD : ∀ y b i, D y b i =
+      if b ≤ i then 0
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i then (b : ℤ) - i
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - D (y / Nat.nth Nat.Prime i) i 0 +
+        D y b (i + 1)) :
+    (x : ℤ) - D x (Nat.primeCounting x.sqrt) 0 + Nat.primeCounting x.sqrt - 1 =
+      Nat.primeCounting x := by
+  have h1 := Primepi.legendre_loop _ (fun _ _ => rfl) D hD x (Nat.primeCounting x.sqrt)
+    (fun i hi => ((Primepi.index _ _).2 hi).trans (Nat.sqrt_le_self x))
+  have h2 := Primepi.left _ (fun _ _ => rfl) x hx
+  rw [h1]
+  zify at h2
+  linarith
+
+/-- For `x = 0` the formula gives -1. The programs answer 0 there without it. -/
+theorem Primepi.legendre_zero (D : ℕ → ℕ → ℕ → ℤ)
+    (hD : ∀ y b i, D y b i =
+      if b ≤ i then 0
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i then (b : ℤ) - i
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - D (y / Nat.nth Nat.Prime i) i 0 +
+        D y b (i + 1)) :
+    ((0 : ℕ) : ℤ) - D 0 (Nat.primeCounting (Nat.sqrt 0)) 0 + Nat.primeCounting (Nat.sqrt 0) - 1 ≠
+      Nat.primeCounting 0 := by
+  rw [hD]; simp
+
+/-- How long the sheet of `meissel` must be. Whenever the program looks an answer up, at `z`, some
+prime `p` has `z * p ≤ x` and `z < p * p`. Then `z` is on the sheet that ends at `x / c`, for every
+`c` whose cube is at most `x`. -/
+theorem Primepi.looked_up (x c p z : ℕ) (hc : 0 < c) (hx : c * c * c ≤ x) (hz : z * p ≤ x)
+    (hp : z < p * p) : z ≤ x / c := by
+  rw [Nat.le_div_iff_mul_le hc]
+  by_contra h
+  push Not at h
+  -- z * p < z * c gives p < c, and then z * c < c * c * c
+  have h1 : p < c := by
+    by_contra h1
+    have := Nat.mul_le_mul_left z (not_lt.1 h1)
+    omega
+  have h2 : p * p ≤ c * c := Nat.mul_le_mul h1.le h1.le
+  have h3 : z * c ≤ c * c * c := Nat.mul_le_mul_right c (hp.le.trans h2)
+  omega
+
+/-- What the recursion of `meissel` works out. It is the loop of `legendre` with one more rule: a
+quotient `z` below the square of its prime is answered from the sheet `T`, as `T z - i + 1`. The
+sheet holds the number of primes up to each `z ≤ x / c`, and nothing is assumed about `T` beyond
+it. -/
+theorem Primepi.meissel_loop (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (x c : ℕ) (hc : 0 < c) (hx : c * c * c ≤ x)
+    (T : ℕ → ℤ) (hT : ∀ z ≤ x / c, T z = Nat.primeCounting z)
+    (D : ℕ → ℕ → ℕ → ℤ)
+    (hD : ∀ y b i, D y b i =
+      if b ≤ i then 0
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i then (b : ℤ) - i
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i * Nat.nth Nat.Prime i then
+        T (y / Nat.nth Nat.Prime i) - i + 1 + D y b (i + 1)
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - D (y / Nat.nth Nat.Prime i) i 0 + D y b (i + 1))
+    (y b : ℕ) (hyx : y ≤ x) (hy : ∀ i < b, Nat.nth Nat.Prime i ≤ y) :
+    (y : ℤ) - D y b 0 = φ y b := by
+  induction y using Nat.strong_induction_on generalizing b with
+  | _ y ih =>
+    refine aux_row φ hφ y b hy (D y b) (by rw [hD]; simp) ?_ ?_
+    · intro i hi h
+      rw [hD, ite_eq_right (by omega), ite_eq_left h]
+    · intro i hi h
+      have hp := Nat.prime_nth_prime i
+      rw [hD, ite_eq_right (by omega), ite_eq_right (by omega)]
+      split_ifs with h2
+      · have h3 := Primepi.settled φ hφ _ i (hp.pos.trans_le h)
+          ((Primepi.index _ _).1 h).le h2
+        rw [hT _ (Primepi.looked_up x c _ _ hc hx ((Nat.div_mul_le_self _ _).trans hyx) h2)]
+        zify at h3
+        linarith
+      · have hlt : y / Nat.nth Nat.Prime i < y :=
+          Nat.div_lt_self (hp.pos.trans_le (hy i hi)) hp.one_lt
+        rw [ih _ hlt i (hlt.le.trans hyx) (aux_below h)]
+
+/-- The recursion of `meissel` always ends, whatever the sheet holds. -/
+theorem Primepi.meissel_run_exists (T : ℕ → ℤ) :
+    ∃ D : ℕ → ℕ → ℕ → ℤ, ∀ y b i, D y b i =
+      if b ≤ i then 0
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i then (b : ℤ) - i
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i * Nat.nth Nat.Prime i then
+        T (y / Nat.nth Nat.Prime i) - i + 1 + D y b (i + 1)
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - D (y / Nat.nth Nat.Prime i) i 0 +
+        D y b (i + 1) := by
+  obtain ⟨D, hD⟩ := aux_run
+    (fun y b i => b ≤ i ∨ y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i)
+    (fun _ b i => if b ≤ i then 0 else (b : ℤ) - i)
+    (fun y _ i d =>
+      if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i * Nat.nth Nat.Prime i then
+        T (y / Nat.nth Nat.Prime i) - i + 1
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - d)
+    (fun y b i h => by
+      rw [not_or] at h
+      exact ⟨not_le.1 h.1, aux_smaller h.2⟩)
+  refine ⟨D, fun y b i => ?_⟩
+  rw [hD]
+  split_ifs <;> first | rfl | tauto
+
+/-- `meissel` counts the primes. The recursion is that of `legendre`, but an answer that is
+settled is read from the sheet `T`. The sheet reaches `x / c`, where the program takes the cube
+root of `x`, rounded down, for `c`. Any `c` of at least 1 whose cube is at most `x` is enough, and
+nothing is assumed about `T` beyond the end of the sheet. -/
+theorem Primepi.meissel (x c : ℕ) (hc : 0 < c) (hx : c * c * c ≤ x)
+    (T : ℕ → ℤ) (hT : ∀ z ≤ x / c, T z = Nat.primeCounting z)
+    (D : ℕ → ℕ → ℕ → ℤ)
+    (hD : ∀ y b i, D y b i =
+      if b ≤ i then 0
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i then (b : ℤ) - i
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i * Nat.nth Nat.Prime i then
+        T (y / Nat.nth Nat.Prime i) - i + 1 + D y b (i + 1)
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - D (y / Nat.nth Nat.Prime i) i 0 +
+        D y b (i + 1)) :
+    (x : ℤ) - D x (Nat.primeCounting x.sqrt) 0 + Nat.primeCounting x.sqrt - 1 =
+      Nat.primeCounting x := by
+  have h0 : 1 ≤ x := (Nat.mul_pos (Nat.mul_pos hc hc) hc).trans_le hx
+  have h1 := Primepi.meissel_loop _ (fun _ _ => rfl) x c hc hx T hT D hD x
+    (Nat.primeCounting x.sqrt) le_rfl
+    (fun i hi => ((Primepi.index _ _).2 hi).trans (Nat.sqrt_le_self x))
+  have h2 := Primepi.left _ (fun _ _ => rfl) x h0
+  rw [h1]
+  zify at h2
+  linarith
+
+/-- Both conditions on `c` are needed. For `x = 4` the program looks up how many primes there are
+up to 2. With `c = 4`, whose cube is above 4, and with `c = 0` the sheet does not reach 2, and a
+sheet of zeros, which is right as far as it goes, leads to 3 primes instead of 2. -/
+theorem Primepi.meissel_short (c : ℕ) (hc : c = 0 ∨ c = 4) (T : ℕ → ℤ) (hT : ∀ z, T z = 0)
+    (D : ℕ → ℕ → ℕ → ℤ)
+    (hD : ∀ y b i, D y b i =
+      if b ≤ i then 0
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i then (b : ℤ) - i
+      else if y / Nat.nth Nat.Prime i < Nat.nth Nat.Prime i * Nat.nth Nat.Prime i then
+        T (y / Nat.nth Nat.Prime i) - i + 1 + D y b (i + 1)
+      else ((y / Nat.nth Nat.Prime i : ℕ) : ℤ) - D (y / Nat.nth Nat.Prime i) i 0 +
+        D y b (i + 1)) :
+    (∀ z ≤ 4 / c, T z = Nat.primeCounting z) ∧
+      ((4 : ℕ) : ℤ) - D 4 (Nat.primeCounting (Nat.sqrt 4)) 0 + Nat.primeCounting (Nat.sqrt 4) - 1 =
+        3 ∧ Nat.primeCounting 4 = 2 := by
+  have h4 : Nat.primeCounting 4 = 2 := by decide
+  have hs : Nat.primeCounting (Nat.sqrt 4) = 1 := by
+    rw [show Nat.sqrt 4 = 2 from Nat.sqrt_eq 2]; decide
+  refine ⟨?_, ?_, h4⟩
+  · intro z hz
+    have : z ≤ 1 := by rcases hc with rfl | rfl <;> simpa using hz.trans (by norm_num)
+    interval_cases z <;> simp [hT]
+  · rw [hs, hD, hD 4 1 (0 + 1)]
+    simp [Nat.nth_prime_zero_eq_two, hT]
+
+/-- The counters of `table` at the start. `N p v` is how many of the numbers 2 to `v` still stand
+after the primes up to `p` have crossed out their larger multiples: the primes, and the numbers
+whose smallest prime factor is above `p`. Before the first prime everything stands. -/
+theorem Primepi.table_start (N : ℕ → ℕ → ℕ)
+    (hN : ∀ p v, N p v = ((Finset.Icc 2 v).filter fun n => n.Prime ∨ p < n.minFac).card)
+    (v : ℕ) (hv : 1 ≤ v) : N 1 v + 1 = v := by
+  rw [hN, Finset.filter_true_of_mem]
+  · simp; omega
+  · intro n hn
+    have := (Finset.mem_Icc.1 hn).1
+    exact Or.inr (Nat.minFac_prime (by omega)).one_lt
+
+/-- The counters of `table` at the end: when the next number has a square above `v`, only primes
+stand up to `v`. -/
+theorem Primepi.table_done (N : ℕ → ℕ → ℕ)
+    (hN : ∀ p v, N p v = ((Finset.Icc 2 v).filter fun n => n.Prime ∨ p < n.minFac).card)
+    (p v : ℕ) (hv : v < (p + 1) * (p + 1)) : N p v = Nat.primeCounting v := by
+  rw [hN, ← Nat.primesLE_card_eq_primeCounting, Nat.primesLE_eq_filter_Icc_two]
+  congr 1
+  ext n
+  simp only [Finset.mem_filter, Finset.mem_Icc, and_congr_right_iff, or_iff_left_iff_imp]
+  rintro ⟨h1, h2⟩ h3
+  by_contra hp
+  have h4 := Nat.minFac_sq_le_self (by omega) hp
+  have h5 : (p + 1) * (p + 1) ≤ n.minFac * n.minFac := Nat.mul_le_mul h3 h3
+  nlinarith
+
+/-- How `table` finds its primes without a sieve: the counters for `p` and for the number before it
+differ exactly when `p` is a prime. -/
+theorem Primepi.table_prime (N : ℕ → ℕ → ℕ)
+    (hN : ∀ p v, N p v = ((Finset.Icc 2 v).filter fun n => n.Prime ∨ p < n.minFac).card)
+    (p : ℕ) (hp : 2 ≤ p) : N (p - 1) p = N (p - 1) (p - 1) ↔ ¬ p.Prime := by
+  obtain ⟨q, rfl⟩ : ∃ q, p = q + 1 := ⟨p - 1, by omega⟩
+  have h1 : Finset.Icc 2 (q + 1) = insert (q + 1) (Finset.Icc 2 q) := by
+    ext n; simp only [Finset.mem_Icc, Finset.mem_insert]; omega
+  have h2 : ((q + 1).Prime ∨ q < (q + 1).minFac) ↔ (q + 1).Prime := by
+    refine or_iff_left_of_imp fun h => ?_
+    have h3 := Nat.minFac_le (n := q + 1) (by omega)
+    have h4 : (q + 1).minFac = q + 1 := by omega
+    exact h4 ▸ Nat.minFac_prime (by omega)
+  rw [hN, hN, Nat.add_sub_cancel, h1, Finset.filter_insert]
+  by_cases h : (q + 1).Prime
+  · rw [ite_eq_left (Or.inl h), Finset.card_insert_of_notMem (by simp)]
+    simp [h]
+  · rw [ite_eq_right (by rwa [h2])]
+    simp [h]
+
+/-- The counters that a number `p` does not change: all of them when `p` is not a prime, and those
+below the square of `p`. -/
+theorem Primepi.table_keep (N : ℕ → ℕ → ℕ)
+    (hN : ∀ p v, N p v = ((Finset.Icc 2 v).filter fun n => n.Prime ∨ p < n.minFac).card)
+    (p v : ℕ) (hp : 2 ≤ p) (h : ¬ p.Prime ∨ v < p * p) : N p v = N (p - 1) v := by
+  rw [hN, hN]
+  congr 1
+  ext n
+  simp only [Finset.mem_filter, Finset.mem_Icc, and_congr_right_iff]
+  rintro ⟨h1, h2⟩
+  by_cases hn : n.Prime
+  · simp [hn]
+  simp only [hn, false_or]
+  refine ⟨fun h3 => by omega, fun h3 => ?_⟩
+  rcases (show p ≤ n.minFac by omega).eq_or_lt with h4 | h4
+  · rcases h with h | h
+    · exact absurd (h4 ▸ Nat.minFac_prime (by omega)) h
+    · have h5 := Nat.minFac_sq_le_self (by omega) hn
+      rw [← h4] at h5
+      nlinarith
+  · exact h4
+
+/-- The update of one counter of `table`. The prime `p` is the first to cross out the numbers
+`p * m` with `m` from `p` to `v / p` and no prime factor of `m` below `p`. There are as many of
+these `m` as the counter of `v / p` exceeds the counter of `p - 1`. -/
+theorem Primepi.table_cross_out (N : ℕ → ℕ → ℕ)
+    (hN : ∀ p v, N p v = ((Finset.Icc 2 v).filter fun n => n.Prime ∨ p < n.minFac).card)
+    (p v : ℕ) (hp : p.Prime) (hv : p * p ≤ v) :
+    N p v + N (p - 1) (v / p) = N (p - 1) v + N (p - 1) (p - 1) := by
+  have h2 := hp.two_le
+  have hpv : p ≤ v / p := (Nat.le_div_iff_mul_le hp.pos).2 hv
+  -- M: the numbers m that p multiplies
+  let M := (Finset.Icc p (v / p)).filter fun m => p - 1 < m.minFac
+  have hM : N (p - 1) (v / p) = N (p - 1) (p - 1) + M.card := by
+    rw [hN, hN, ← Finset.card_union_of_disjoint]
+    · congr 1
+      ext n
+      simp only [M, Finset.mem_filter, Finset.mem_Icc, Finset.mem_union]
+      constructor
+      · rintro ⟨⟨h3, h4⟩, h5⟩
+        rcases lt_or_ge n p with h6 | h6
+        · exact Or.inl ⟨⟨h3, by omega⟩, h5⟩
+        · refine Or.inr ⟨⟨h6, h4⟩, ?_⟩
+          rcases h5 with h5 | h5
+          · rw [h5.minFac_eq]; omega
+          · exact h5
+      · rintro (⟨⟨h3, h4⟩, h5⟩ | ⟨⟨h3, h4⟩, h5⟩)
+        · exact ⟨⟨h3, by omega⟩, h5⟩
+        · exact ⟨⟨by omega, h4⟩, Or.inr h5⟩
+    · rw [Finset.disjoint_left]
+      intro n h3 h4
+      simp only [M, Finset.mem_filter, Finset.mem_Icc] at h3 h4
+      omega
+  have hR : N (p - 1) v = N p v + M.card := by
+    have h3 : M.card = (M.image (p * ·)).card :=
+      (Finset.card_image_of_injective _ fun a c h => Nat.eq_of_mul_eq_mul_left hp.pos h).symm
+    rw [hN, hN, h3, ← Finset.card_union_of_disjoint]
+    · congr 1
+      ext n
+      simp only [M, Finset.mem_filter, Finset.mem_Icc, Finset.mem_union, Finset.mem_image]
+      constructor
+      · rintro ⟨⟨h4, h5⟩, h6⟩
+        by_cases h7 : n.Prime ∨ p < n.minFac
+        · exact Or.inl ⟨⟨h4, h5⟩, h7⟩
+        · right
+          rw [not_or] at h7
+          have h8 : n.minFac = p := by
+            rcases h6 with h6 | h6
+            · exact absurd h6 h7.1
+            · omega
+          obtain ⟨m, hm⟩ : p ∣ n := h8 ▸ Nat.minFac_dvd n
+          have h9 := Nat.minFac_sq_le_self (by omega) h7.1
+          rw [h8, hm, sq] at h9
+          have h10 : p ≤ m := Nat.le_of_mul_le_mul_left h9 hp.pos
+          refine ⟨m, ⟨⟨h10, ?_⟩, ?_⟩, hm.symm⟩
+          · rw [Nat.le_div_iff_mul_le hp.pos, mul_comm, ← hm]; exact h5
+          · have h11 : n.minFac ≤ m.minFac := Nat.minFac_le_of_dvd
+              (Nat.minFac_prime (by omega)).two_le
+              ((Nat.minFac_dvd m).trans ⟨p, by rw [hm, mul_comm]⟩)
+            omega
+      · rintro (⟨h4, h5⟩ | ⟨m, ⟨⟨h4, h5⟩, h6⟩, rfl⟩)
+        · exact ⟨h4, h5.imp_right fun h => by omega⟩
+        · rw [Nat.le_div_iff_mul_le hp.pos, mul_comm] at h5
+          refine ⟨⟨by nlinarith, h5⟩, Or.inr ?_⟩
+          have h7 : p * m ≠ 1 := by nlinarith
+          have h8 := Nat.minFac_prime h7
+          rcases h8.dvd_mul.1 (Nat.minFac_dvd (p * m)) with h9 | h9
+          · rw [(Nat.prime_dvd_prime_iff_eq h8 hp).1 h9]; omega
+          · have := Nat.minFac_le_of_dvd h8.two_le h9
+            omega
+    · rw [Finset.disjoint_left]
+      intro n h4 h5
+      simp only [M, Finset.mem_filter, Finset.mem_Icc, Finset.mem_image] at h4 h5
+      obtain ⟨m, ⟨⟨h6, h7⟩, h8⟩, rfl⟩ := h5
+      rcases h4.2 with h9 | h9
+      · exact Nat.not_prime_mul hp.ne_one (by omega) h9
+      · have := Nat.minFac_le_of_dvd h2 (dvd_mul_right p m)
+        omega
+  omega
+
+/-- One pass of `table` over the counters of the small values, from the largest down. They are
+changed in place, yet every counter reads `v / p` as it was before the pass. -/
+theorem Primepi.table_small_pass (p a m : ℕ) (hp : 2 ≤ p) (ha : 1 ≤ a) (below : ℤ)
+    (small : ℕ → ℤ) (v : ℕ) :
+    ((List.range' a m).reverse.foldl
+      (fun L v => Function.update L v (L v - (L (v / p) - below))) small) v =
+      if a ≤ v ∧ v < a + m then small v - (small (v / p) - below) else small v := by
+  induction m generalizing small with
+  | zero => simp
+  | succ m ih =>
+    rw [List.range'_concat, List.reverse_append, List.foldl_append]
+    simp only [List.reverse_singleton, List.foldl_cons, List.foldl_nil, one_mul]
+    rw [ih]
+    have hlt : ∀ w, 1 ≤ w → w / p < w := fun w hw => Nat.div_lt_self hw hp
+    by_cases h1 : v = a + m
+    · subst h1
+      rw [ite_eq_right (by omega), ite_eq_left (by omega), Function.update_self]
+    · rw [Function.update_of_ne h1]
+      by_cases h2 : a ≤ v ∧ v < a + m
+      · have := hlt v (by omega)
+        rw [ite_eq_left h2, ite_eq_left (by omega), Function.update_of_ne (by omega)]
+      · rw [ite_eq_right h2, ite_eq_right (by omega)]
+
+/-- One pass of `table` over the counters of the large values `x / k`, from `k = 1` up. They are
+changed in place, yet every counter reads `k * p` as it was before the pass. -/
+theorem Primepi.table_large_pass (x r p a m : ℕ) (hp : 2 ≤ p) (ha : 1 ≤ a) (below : ℤ)
+    (small large : ℕ → ℤ) (k : ℕ) :
+    ((List.range' a m).foldl (fun L k => Function.update L k
+      (L k - ((if k * p ≤ r then L (k * p) else small (x / (k * p))) - below))) large) k =
+      if a ≤ k ∧ k < a + m then
+        large k - ((if k * p ≤ r then large (k * p) else small (x / (k * p))) - below)
+      else large k := by
+  induction m generalizing a large with
+  | zero => simp
+  | succ m ih =>
+    rw [List.range'_succ, List.foldl_cons, ih (a + 1) (by omega)]
+    have hlt : ∀ w, 1 ≤ w → w < w * p := fun w hw => by nlinarith
+    by_cases h1 : k = a
+    · subst h1
+      rw [ite_eq_right (by omega), ite_eq_left (show k ≤ k ∧ k < k + (m + 1) by omega),
+        Function.update_self]
+    · rw [Function.update_of_ne h1]
+      by_cases h2 : a + 1 ≤ k ∧ k < a + 1 + m
+      · have := hlt k (by omega)
+        rw [ite_eq_left h2, ite_eq_left (show a ≤ k ∧ k < a + (m + 1) by omega),
+          Function.update_of_ne (by omega)]
+      · rw [ite_eq_right h2, ite_eq_right (by omega)]
+
+/-- Every counter of `table` after the turn of every number `p` up to the square root of `x`. `S p`
+is the pair of its two lists then: the first holds the counter of `v` at place `v`, the second the
+counter of `x / k` at place `k`, both for places from 1 to the square root. What the lists hold at
+other places is left open. -/
+theorem Primepi.table_cells (N : ℕ → ℕ → ℕ)
+    (hN : ∀ p v, N p v = ((Finset.Icc 2 v).filter fun n => n.Prime ∨ p < n.minFac).card)
+    (x : ℕ) (S : ℕ → (ℕ → ℤ) × (ℕ → ℤ))
+    (hs : ∀ v, 1 ≤ v → v ≤ x.sqrt → (S 1).1 v = v - 1)
+    (hl : ∀ k, 1 ≤ k → k ≤ x.sqrt → (S 1).2 k = ((x / k : ℕ) : ℤ) - 1)
+    (hS : ∀ p, 2 ≤ p → p ≤ x.sqrt → S p =
+      if (S (p - 1)).1 p = (S (p - 1)).1 (p - 1) then S (p - 1)
+      else
+        ((List.range' (p * p) (x.sqrt + 1 - p * p)).reverse.foldl
+            (fun L v => Function.update L v (L v - (L (v / p) - (S (p - 1)).1 (p - 1))))
+            (S (p - 1)).1,
+          (List.range' 1 (min x.sqrt (x / (p * p)))).foldl
+            (fun L k => Function.update L k
+              (L k - ((if k * p ≤ x.sqrt then L (k * p) else (S (p - 1)).1 (x / (k * p))) -
+                (S (p - 1)).1 (p - 1))))
+            (S (p - 1)).2))
+    (p : ℕ) (h1 : 1 ≤ p) (hp : p ≤ x.sqrt) :
+    (∀ v, 1 ≤ v → v ≤ x.sqrt → (S p).1 v = N p v) ∧
+      ∀ k, 1 ≤ k → k ≤ x.sqrt → (S p).2 k = N p (x / k) := by
+  induction p, h1 using Nat.le_induction with
+  | base =>
+    constructor
+    · intro v h1 h2
+      have := Primepi.table_start N hN v h1
+      rw [hs v h1 h2]; omega
+    · intro k h1 h2
+      have := Primepi.table_start N hN (x / k)
+        (Nat.div_pos (h2.trans (Nat.sqrt_le_self x)) h1)
+      rw [hl k h1 h2]; omega
+  | succ q h1 ih =>
+    obtain ⟨ih1, ih2⟩ := ih (by omega)
+    have hS := hS (q + 1) (by omega) hp
+    rw [Nat.add_sub_cancel] at hS
+    have ht := Primepi.table_prime N hN (q + 1) (by omega)
+    rw [Nat.add_sub_cancel] at ht
+    have hkeep := fun v => Primepi.table_keep N hN (q + 1) v (by omega)
+    rw [Nat.add_sub_cancel] at hkeep
+    rw [ih1 (q + 1) (by omega) hp, ih1 q h1 (by omega)] at hS
+    by_cases hq : (q + 1).Prime
+    · have hne : ((N q (q + 1) : ℕ) : ℤ) ≠ (N q q : ℕ) := fun h =>
+        ht.1 (by exact_mod_cast h) hq
+      rw [ite_eq_right hne] at hS
+      have hcross := fun v => Primepi.table_cross_out N hN (q + 1) v hq
+      rw [Nat.add_sub_cancel] at hcross
+      have hsq : x < (x.sqrt + 1) * (x.sqrt + 1) := Nat.lt_succ_sqrt x
+      have hqq : q + 1 ≤ (q + 1) * (q + 1) := Nat.le_mul_self _
+      constructor
+      · intro v h2 h3
+        rw [hS]
+        dsimp only
+        rw [Primepi.table_small_pass (q + 1) _ _ (by omega) (by omega)]
+        by_cases h4 : (q + 1) * (q + 1) ≤ v
+        · have h5 : 1 ≤ v / (q + 1) := Nat.div_pos (hqq.trans h4) (by omega)
+          rw [ite_eq_left (by omega), ih1 v h2 h3, ih1 _ h5 ((Nat.div_le_self _ _).trans h3)]
+          have := hcross v h4
+          omega
+        · rw [ite_eq_right (by omega), ih1 v h2 h3, hkeep v (Or.inr (by omega))]
+      · intro k h2 h3
+        rw [hS]
+        dsimp only
+        rw [Primepi.table_large_pass x x.sqrt (q + 1) _ _ (by omega) le_rfl]
+        have hiff : k ≤ x / ((q + 1) * (q + 1)) ↔ (q + 1) * (q + 1) ≤ x / k := by
+          rw [Nat.le_div_iff_mul_le (by omega), Nat.le_div_iff_mul_le h2, mul_comm]
+        by_cases h4 : (q + 1) * (q + 1) ≤ x / k
+        · have h6 := hiff.2 h4
+          rw [ite_eq_left (by omega), ih2 k h2 h3]
+          have h7 : (if k * (q + 1) ≤ x.sqrt then (S q).2 (k * (q + 1))
+              else (S q).1 (x / (k * (q + 1)))) = N q (x / k / (q + 1)) := by
+            rw [Nat.div_div_eq_div_mul]
+            split_ifs with h7
+            · exact ih2 _ (Nat.mul_pos h2 (by omega)) h7
+            · refine ih1 _ ?_ ?_
+              · rw [← Nat.div_div_eq_div_mul]
+                exact Nat.div_pos (hqq.trans h4) (by omega)
+              · refine Nat.lt_succ_iff.1 ((Nat.div_lt_iff_lt_mul (by omega)).2 ?_)
+                exact hsq.trans_le (Nat.mul_le_mul_left _ (by omega))
+          rw [h7]
+          have := hcross (x / k) h4
+          omega
+        · rw [ite_eq_right (by omega), ih2 k h2 h3, hkeep _ (Or.inr (by omega))]
+    · have he : ((N q (q + 1) : ℕ) : ℤ) = (N q q : ℕ) := by exact_mod_cast ht.2 hq
+      rw [ite_eq_left he] at hS
+      rw [hS]
+      exact ⟨fun v h2 h3 => by rw [ih1 v h2 h3, hkeep v (Or.inl hq)],
+        fun k h2 h3 => by rw [ih2 k h2 h3, hkeep _ (Or.inl hq)]⟩
+
+/-- The run of `table` exists for every `x`. -/
+theorem Primepi.table_run_exists (x : ℕ) :
+    ∃ S : ℕ → (ℕ → ℤ) × (ℕ → ℤ),
+      (∀ v, 1 ≤ v → v ≤ x.sqrt → (S 1).1 v = v - 1) ∧
+      (∀ k, 1 ≤ k → k ≤ x.sqrt → (S 1).2 k = ((x / k : ℕ) : ℤ) - 1) ∧
+      ∀ p, 2 ≤ p → p ≤ x.sqrt → S p =
+        if (S (p - 1)).1 p = (S (p - 1)).1 (p - 1) then S (p - 1)
+        else
+          ((List.range' (p * p) (x.sqrt + 1 - p * p)).reverse.foldl
+              (fun L v => Function.update L v (L v - (L (v / p) - (S (p - 1)).1 (p - 1))))
+              (S (p - 1)).1,
+            (List.range' 1 (min x.sqrt (x / (p * p)))).foldl
+              (fun L k => Function.update L k
+                (L k - ((if k * p ≤ x.sqrt then L (k * p) else (S (p - 1)).1 (x / (k * p))) -
+                  (S (p - 1)).1 (p - 1))))
+              (S (p - 1)).2) := by
+  let step : ℕ → (ℕ → ℤ) × (ℕ → ℤ) → (ℕ → ℤ) × (ℕ → ℤ) := fun p s =>
+    if s.1 p = s.1 (p - 1) then s
+    else
+      ((List.range' (p * p) (x.sqrt + 1 - p * p)).reverse.foldl
+          (fun L v => Function.update L v (L v - (L (v / p) - s.1 (p - 1)))) s.1,
+        (List.range' 1 (min x.sqrt (x / (p * p)))).foldl
+          (fun L k => Function.update L k
+            (L k - ((if k * p ≤ x.sqrt then L (k * p) else s.1 (x / (k * p))) - s.1 (p - 1))))
+          s.2)
+  let S' : ℕ → (ℕ → ℤ) × (ℕ → ℤ) := fun n =>
+    Nat.rec (fun v => (v : ℤ) - 1, fun k => ((x / k : ℕ) : ℤ) - 1) (fun n s => step (n + 2) s) n
+  refine ⟨fun p => S' (p - 1), fun v _ _ => rfl, fun k _ _ => rfl, fun p hp _ => ?_⟩
+  obtain ⟨n, rfl⟩ : ∃ n, p = n + 2 := ⟨p - 2, by omega⟩
+  rfl
+
+/-- `table` counts the primes. The program keeps two lists of counters and changes them in place:
+for each number `p` from 2 to the square root of `x`, when the counters for `p` and `p - 1` differ,
+the counters of the large values in rising order of `k`, and then those of the small values from
+the largest down to the square of `p`. In the end the counter of `x` itself is the number of primes
+up to `x`. Nothing is assumed about the places outside the lists. -/
+theorem Primepi.table (x : ℕ) (hx : 1 ≤ x) (S : ℕ → (ℕ → ℤ) × (ℕ → ℤ))
+    (hs : ∀ v, 1 ≤ v → v ≤ x.sqrt → (S 1).1 v = v - 1)
+    (hl : ∀ k, 1 ≤ k → k ≤ x.sqrt → (S 1).2 k = ((x / k : ℕ) : ℤ) - 1)
+    (hS : ∀ p, 2 ≤ p → p ≤ x.sqrt → S p =
+      if (S (p - 1)).1 p = (S (p - 1)).1 (p - 1) then S (p - 1)
+      else
+        ((List.range' (p * p) (x.sqrt + 1 - p * p)).reverse.foldl
+            (fun L v => Function.update L v (L v - (L (v / p) - (S (p - 1)).1 (p - 1))))
+            (S (p - 1)).1,
+          (List.range' 1 (min x.sqrt (x / (p * p)))).foldl
+            (fun L k => Function.update L k
+              (L k - ((if k * p ≤ x.sqrt then L (k * p) else (S (p - 1)).1 (x / (k * p))) -
+                (S (p - 1)).1 (p - 1))))
+            (S (p - 1)).2)) :
+    (S x.sqrt).2 1 = Nat.primeCounting x := by
+  have h1 : 1 ≤ x.sqrt := Nat.sqrt_pos.2 hx
+  have h2 := (Primepi.table_cells _ (fun _ _ => rfl) x S hs hl hS x.sqrt h1 le_rfl).2 1 le_rfl h1
+  rw [h2, Nat.div_one, Primepi.table_done _ (fun _ _ => rfl) x.sqrt x (Nat.lt_succ_sqrt x)]
+
+/-- For `x = 0` there are no counters, and the conditions of `Primepi.table` say nothing: lists
+that hold 5 everywhere meet them. The programs answer 0 there without the lists. -/
+theorem Primepi.table_zero :
+    ∃ S : ℕ → (ℕ → ℤ) × (ℕ → ℤ),
+      (∀ v, 1 ≤ v → v ≤ Nat.sqrt 0 → (S 1).1 v = v - 1) ∧
+      (∀ k, 1 ≤ k → k ≤ Nat.sqrt 0 → (S 1).2 k = ((0 / k : ℕ) : ℤ) - 1) ∧
+      (∀ p, 2 ≤ p → p ≤ Nat.sqrt 0 → S p =
+        if (S (p - 1)).1 p = (S (p - 1)).1 (p - 1) then S (p - 1)
+        else
+          ((List.range' (p * p) (Nat.sqrt 0 + 1 - p * p)).reverse.foldl
+              (fun L v => Function.update L v (L v - (L (v / p) - (S (p - 1)).1 (p - 1))))
+              (S (p - 1)).1,
+            (List.range' 1 (min (Nat.sqrt 0) (0 / (p * p)))).foldl
+              (fun L k => Function.update L k
+                (L k - ((if k * p ≤ Nat.sqrt 0 then L (k * p) else (S (p - 1)).1 (0 / (k * p))) -
+                  (S (p - 1)).1 (p - 1))))
+              (S (p - 1)).2)) ∧
+      (S (Nat.sqrt 0)).2 1 = 5 ∧ Nat.primeCounting 0 = 0 := by
+  refine ⟨fun _ => (fun _ => 5, fun _ => 5), ?_, ?_, ?_, rfl, rfl⟩
+  · intro v h1 h2; rw [Nat.sqrt_zero] at h2; omega
+  · intro k h1 h2; rw [Nat.sqrt_zero] at h2; omega
+  · intro p h1 h2; rw [Nat.sqrt_zero] at h2; omega
+
+private theorem aux_rough (y n : ℕ) : (∀ i < Nat.primeCounting y, ¬ Nat.nth Nat.Prime i ∣ n) ↔
+    ∀ q, q.Prime → q ∣ n → y < q := by
+  constructor
+  · intro h q hq hd
+    by_contra hlt
+    have h3 : Nat.nth Nat.Prime (Nat.count Nat.Prime q) = q := Nat.nth_count hq
+    refine h (Nat.count Nat.Prime q) ?_ (by rw [h3]; exact hd)
+    rw [← Primepi.index, h3]; omega
+  · intro h i hi hd
+    have := h _ (Nat.prime_nth_prime i) hd
+    have := (Primepi.index _ _).2 hi
+    omega
+
+private theorem aux_minFac {m b : ℕ} (hm : 1 < m) :
+    (∀ i < b + 1, ¬ Nat.nth Nat.Prime i ∣ m) ↔ Nat.nth Nat.Prime b < m.minFac := by
+  have hq := Nat.minFac_prime (show m ≠ 1 by omega)
+  constructor
+  · intro h
+    by_contra hlt
+    rcases (not_lt.1 hlt).eq_or_lt with h1 | h1
+    · exact h b (by omega) (h1 ▸ Nat.minFac_dvd m)
+    · obtain ⟨i, hi, h2⟩ := aux_find hq h1
+      exact h i (by omega) (h2 ▸ Nat.minFac_dvd m)
+  · intro h i hi hd
+    have h1 := Nat.minFac_le_of_dvd (Nat.prime_nth_prime i).two_le hd
+    rcases (Nat.lt_succ_iff.1 hi).eq_or_lt with rfl | h2
+    · omega
+    · have := aux_nth_lt h2
+      omega
+
+/-- One prime of the splitting in `lmo`. The questions at hand are about `x / n`, for the `n` up to
+the cut `y` that none of the first `b` primes divides, with the sign of the Möbius function. The
+next prime splits each question into two. Those with a new divisor up to `y` go on. The others, with
+`m ≤ y` but `m` times the prime above `y`, stop here: they are the special leaves of this prime. -/
+theorem Primepi.leaves_step (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (x y b : ℕ) :
+    ∑ n ∈ (Finset.Icc 1 y).filter (fun n => ∀ i < b + 1, ¬ Nat.nth Nat.Prime i ∣ n),
+        ArithmeticFunction.moebius n * (φ (x / n) (b + 1) : ℤ) =
+      ∑ n ∈ (Finset.Icc 1 y).filter (fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n),
+          ArithmeticFunction.moebius n * (φ (x / n) b : ℤ) -
+        ∑ m ∈ (Finset.Ioc (y / Nat.nth Nat.Prime b) y).filter
+            (fun m => ∀ i < b + 1, ¬ Nat.nth Nat.Prime i ∣ m),
+          ArithmeticFunction.moebius m * (φ (x / Nat.nth Nat.Prime b / m) b : ℤ) := by
+  have hp := Nat.prime_nth_prime b
+  set p := Nat.nth Nat.Prime b with hpdef
+  let R : ℕ → Prop := fun n => ∀ i < b + 1, ¬ Nat.nth Nat.Prime i ∣ n
+  let f : ℕ → ℤ := fun m => ArithmeticFunction.moebius m * (φ (x / p / m) b : ℤ)
+  have hR : ∀ n, R n ↔ (∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n) ∧ ¬ p ∣ n := by
+    intro n
+    constructor
+    · exact fun h => ⟨fun i hi => h i (by omega), h b (by omega)⟩
+    · rintro ⟨h1, h2⟩ i hi
+      rcases (Nat.lt_succ_iff.1 hi).eq_or_lt with rfl | h3
+      · exact h2
+      · exact h1 i h3
+  -- the questions of the left side, each split into two
+  have e1 : ∑ n ∈ (Finset.Icc 1 y).filter R,
+      ArithmeticFunction.moebius n * (φ (x / n) (b + 1) : ℤ) =
+      ∑ n ∈ (Finset.Icc 1 y).filter R, ArithmeticFunction.moebius n * (φ (x / n) b : ℤ) -
+        ∑ n ∈ (Finset.Icc 1 y).filter R, f n := by
+    rw [← Finset.sum_sub_distrib]
+    refine Finset.sum_congr rfl fun n _ => ?_
+    have h1 := Primepi.split φ hφ (x / n) b
+    have h2 : x / n / p = x / p / n := by
+      rw [Nat.div_div_eq_div_mul, Nat.div_div_eq_div_mul, mul_comm]
+    rw [← hpdef, h2] at h1
+    simp only [f]
+    rw [← h1]; push_cast; ring
+  -- the questions of the right side, by whether p divides n
+  have e2 : ∑ n ∈ (Finset.Icc 1 y).filter (fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n),
+      ArithmeticFunction.moebius n * (φ (x / n) b : ℤ) =
+      ∑ n ∈ (Finset.Icc 1 y).filter R, ArithmeticFunction.moebius n * (φ (x / n) b : ℤ) -
+        ∑ m ∈ (Finset.Icc 1 (y / p)).filter R, f m := by
+    rw [← Finset.sum_filter_add_sum_filter_not
+      ((Finset.Icc 1 y).filter (fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n)) (fun n => ¬ p ∣ n),
+      Finset.filter_filter, sub_eq_add_neg]
+    congr 1
+    · refine Finset.sum_congr (Finset.filter_congr fun n _ => (hR n).symm) fun _ _ => rfl
+    · rw [← Finset.sum_neg_distrib]
+      symm
+      refine Finset.sum_of_injOn (p * ·) ?_ ?_ ?_ ?_
+      · intro a _ c _ h
+        exact Nat.eq_of_mul_eq_mul_left hp.pos h
+      · intro m hm
+        simp only [Finset.coe_filter, Finset.mem_Icc, Set.mem_ofPred_eq, Finset.mem_filter,
+          not_not] at hm ⊢
+        obtain ⟨⟨h1, h2⟩, h3⟩ := hm
+        refine ⟨⟨⟨Nat.mul_pos hp.pos h1, ?_⟩, fun i hi hd => ?_⟩, dvd_mul_right _ _⟩
+        · rw [mul_comm]; exact (Nat.le_div_iff_mul_le hp.pos).1 h2
+        · rcases (Nat.prime_nth_prime i).dvd_mul.1 hd with h | h
+          · have := (Nat.prime_dvd_prime_iff_eq (Nat.prime_nth_prime i) hp).1 h
+            exact absurd (aux_nth_inj this) (by omega)
+          · exact h3 i (by omega) h
+      · intro n hn hn'
+        simp only [Finset.mem_filter, Finset.mem_Icc, not_not] at hn
+        obtain ⟨⟨⟨h1, h2⟩, h3⟩, m, rfl⟩ := hn
+        have hpm : p ∣ m := by
+          by_contra hpm
+          refine hn' ⟨m, ?_, rfl⟩
+          simp only [Finset.coe_filter, Finset.mem_Icc, Set.mem_ofPred_eq]
+          refine ⟨⟨Nat.pos_of_ne_zero (by rintro rfl; simp at h1), ?_⟩,
+            (hR m).2 ⟨fun i hi hd => h3 i hi (Dvd.dvd.mul_left hd _), hpm⟩⟩
+          rw [Nat.le_div_iff_mul_le hp.pos, mul_comm]; exact h2
+        rw [ArithmeticFunction.moebius_eq_zero_of_not_squarefree, zero_mul]
+        intro hsq
+        exact hp.one_lt.ne' (Nat.isUnit_iff.1 (hsq p (Nat.mul_dvd_mul_left p hpm)))
+      · intro m hm
+        have h1 : ¬ p ∣ m := ((hR m).1 (Finset.mem_filter.1 hm).2).2
+        have h2 : ArithmeticFunction.moebius (p * m) = - ArithmeticFunction.moebius m := by
+          rw [ArithmeticFunction.isMultiplicative_moebius.map_mul_of_coprime
+            ((Nat.Prime.coprime_iff_not_dvd hp).2 h1), ArithmeticFunction.moebius_apply_prime hp]
+          ring
+        simp only [f]
+        rw [h2, Nat.div_div_eq_div_mul]; ring
+  have e3 : ∑ n ∈ (Finset.Icc 1 y).filter R, f n =
+      ∑ m ∈ (Finset.Icc 1 (y / p)).filter R, f m +
+        ∑ m ∈ (Finset.Ioc (y / p) y).filter R, f m := by
+    rw [← Finset.sum_union]
+    · refine Finset.sum_congr ?_ fun _ _ => rfl
+      rw [← Finset.filter_union]
+      congr 1
+      have := Nat.div_le_self y p
+      generalize y / p = d at this ⊢
+      ext n; simp only [Finset.mem_Icc, Finset.mem_union, Finset.mem_Ioc]; omega
+    · refine Finset.disjoint_filter_filter ?_
+      rw [Finset.disjoint_left]
+      intro n h1 h2
+      rw [Finset.mem_Icc] at h1; rw [Finset.mem_Ioc] at h2; omega
+  change ∑ n ∈ (Finset.Icc 1 y).filter R, _ = _ - ∑ m ∈ (Finset.Ioc (y / p) y).filter R, f m
+  rw [e1, e2, e3]; ring
+
+/-- The sum of all leaves of `lmo`. The ordinary leaves are the divisions of `x` by each `n` up to
+the cut `y`. The special leaves of a prime belong to the `m` up to `y` whose product with the prime
+is above `y` and whose smallest prime factor is above the prime. -/
+theorem Primepi.leaves (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (x y : ℕ) (hy : 1 ≤ y) :
+    (φ x (Nat.primeCounting y) : ℤ) =
+      ∑ n ∈ Finset.Icc 1 y, ArithmeticFunction.moebius n * ((x / n : ℕ) : ℤ) -
+        ∑ b ∈ Finset.range (Nat.primeCounting y),
+          ∑ m ∈ (Finset.Ioc (y / Nat.nth Nat.Prime b) y).filter
+              (fun m => Nat.nth Nat.Prime b < m.minFac),
+            ArithmeticFunction.moebius m * (φ (x / Nat.nth Nat.Prime b / m) b : ℤ) := by
+  have key : ∀ c ≤ Nat.primeCounting y,
+      ∑ n ∈ (Finset.Icc 1 y).filter (fun n => ∀ i < c, ¬ Nat.nth Nat.Prime i ∣ n),
+        ArithmeticFunction.moebius n * (φ (x / n) c : ℤ) =
+      ∑ n ∈ Finset.Icc 1 y, ArithmeticFunction.moebius n * ((x / n : ℕ) : ℤ) -
+        ∑ b ∈ Finset.range c,
+          ∑ m ∈ (Finset.Ioc (y / Nat.nth Nat.Prime b) y).filter
+              (fun m => Nat.nth Nat.Prime b < m.minFac),
+            ArithmeticFunction.moebius m * (φ (x / Nat.nth Nat.Prime b / m) b : ℤ) := by
+    intro c
+    induction c with
+    | zero =>
+      intro _
+      rw [Finset.filter_true_of_mem (by simp)]
+      simp [hφ]
+    | succ c ih =>
+      intro hc
+      have hpy : Nat.nth Nat.Prime c ≤ y := (Primepi.index _ _).2 (by omega)
+      rw [Primepi.leaves_step φ hφ, ih (by omega), Finset.sum_range_succ, sub_sub]
+      congr 2
+      refine Finset.sum_congr (Finset.filter_congr fun m hm => aux_minFac ?_) fun _ _ => rfl
+      have := (Finset.mem_Ioc.1 hm).1
+      have := Nat.div_pos hpy (Nat.prime_nth_prime c).pos
+      omega
+  rw [← key _ le_rfl]
+  have h1 : (Finset.Icc 1 y).filter
+      (fun n => ∀ i < Nat.primeCounting y, ¬ Nat.nth Nat.Prime i ∣ n) = {1} := by
+    ext n
+    simp only [Finset.mem_filter, Finset.mem_Icc, Finset.mem_singleton, aux_rough]
+    constructor
+    · rintro ⟨⟨h1, h2⟩, h3⟩
+      by_contra hne
+      have := h3 _ (Nat.minFac_prime hne) (Nat.minFac_dvd n)
+      have := Nat.minFac_le h1
+      omega
+    · rintro rfl
+      exact ⟨⟨le_rfl, hy⟩, fun q hq hd => absurd (Nat.dvd_one.1 hd) hq.one_lt.ne'⟩
+  rw [h1]; simp
+
+private theorem aux_primes (a z : ℕ) (h : a ≤ z) :
+    ((Finset.Ioc a z).filter Nat.Prime).card + Nat.primeCounting a = Nat.primeCounting z := by
+  rw [← Nat.primesLE_card_eq_primeCounting, ← Nat.primesLE_card_eq_primeCounting,
+    Nat.primesLE_eq_filter_Icc_one, Nat.primesLE_eq_filter_Icc_one, ← Finset.card_union_of_disjoint,
+    ← Finset.filter_union]
+  · congr 2
+    ext n; simp only [Finset.mem_Icc, Finset.mem_union, Finset.mem_Ioc]; omega
+  · refine Finset.disjoint_filter_filter ?_
+    rw [Finset.disjoint_left]
+    intro n h1 h2
+    rw [Finset.mem_Ioc] at h1; rw [Finset.mem_Icc] at h2; omega
+
+/-- The products that the prime `q` begins. When three factors above `y` give more than `x` and `q`
+is above `y`, a number up to `x` that is not a prime and has `q` as its smallest prime factor is `q`
+times a prime. The partners are the primes from `q` to `x / q`. -/
+theorem Primepi.pairs_of (x y q : ℕ) (hy : x < (y + 1) * (y + 1) * (y + 1)) (hqp : q.Prime)
+    (hq1 : y < q) (hq2 : q ≤ x.sqrt) :
+    (((Finset.Icc 1 x).filter fun n => ¬ n.Prime ∧ n.minFac = q).card : ℤ) =
+      (Nat.primeCounting (x / q) : ℤ) - Nat.primeCounting q + 1 := by
+  have hqq : q ≤ x / q := (Nat.le_div_iff_mul_le hqp.pos).2 (Nat.le_sqrt.1 hq2)
+  have h3 : ((Finset.Icc 1 x).filter fun n => ¬ n.Prime ∧ n.minFac = q).card =
+      (insert q ((Finset.Ioc q (x / q)).filter Nat.Prime)).card := by
+    symm
+    refine Finset.card_bij (fun r _ => q * r) ?_ ?_ ?_
+    · intro r hr
+      have hr' : r.Prime ∧ q ≤ r ∧ r ≤ x / q := by
+        simp only [Finset.mem_insert, Finset.mem_filter, Finset.mem_Ioc] at hr
+        rcases hr with rfl | ⟨⟨h4, h5⟩, h6⟩
+        · exact ⟨hqp, le_rfl, hqq⟩
+        · exact ⟨h6, h4.le, h5⟩
+      obtain ⟨h4, h5, h6⟩ := hr'
+      rw [Nat.le_div_iff_mul_le hqp.pos, mul_comm] at h6
+      have h8 : q * r ≠ 1 := by
+        have := Nat.mul_le_mul hqp.two_le h4.two_le; omega
+      have h9 := Nat.minFac_prime h8
+      simp only [Finset.mem_filter, Finset.mem_Icc]
+      refine ⟨⟨Nat.mul_pos hqp.pos h4.pos, h6⟩, Nat.not_prime_mul hqp.ne_one h4.ne_one,
+        le_antisymm (Nat.minFac_le_of_dvd hqp.two_le (dvd_mul_right q r)) ?_⟩
+      rcases h9.dvd_mul.1 (Nat.minFac_dvd (q * r)) with h | h
+      · rw [(Nat.prime_dvd_prime_iff_eq h9 hqp).1 h]
+      · rw [(Nat.prime_dvd_prime_iff_eq h9 h4).1 h]; exact h5
+    · intro a _ c _ h
+      exact Nat.eq_of_mul_eq_mul_left hqp.pos h
+    · intro n hn
+      simp only [Finset.mem_filter, Finset.mem_Icc] at hn
+      obtain ⟨⟨h4, h5⟩, h8, h9⟩ := hn
+      obtain ⟨r, hr⟩ : q ∣ n := h9 ▸ Nat.minFac_dvd n
+      have h10 := Nat.minFac_sq_le_self h4 h8
+      rw [h9, hr, sq] at h10
+      have h11 : q ≤ r := Nat.le_of_mul_le_mul_left h10 hqp.pos
+      have hr1 : r ≠ 1 := by have := hqp.two_le; omega
+      have hrp : r.Prime := by
+        by_contra hnp
+        have h12 := Nat.minFac_sq_le_self (show 0 < r by have := hqp.pos; omega) hnp
+        have h13 : n.minFac ≤ r.minFac := Nat.minFac_le_of_dvd (Nat.minFac_prime hr1).two_le
+          ((Nat.minFac_dvd r).trans ⟨q, by rw [hr, mul_comm]⟩)
+        have h14 : (y + 1) * (y + 1) ≤ r :=
+          (Nat.mul_le_mul (show y + 1 ≤ r.minFac by omega) (show y + 1 ≤ r.minFac by omega)).trans
+            (by rw [← sq]; exact h12)
+        have h15 : (y + 1) * (y + 1) * (y + 1) ≤ r * q := Nat.mul_le_mul h14 hq1
+        rw [mul_comm r q, ← hr] at h15
+        omega
+      have h16 : r ≤ x / q := by
+        rw [Nat.le_div_iff_mul_le hqp.pos, mul_comm, ← hr]; exact h5
+      refine ⟨r, ?_, hr.symm⟩
+      simp only [Finset.mem_insert, Finset.mem_filter, Finset.mem_Ioc]
+      rcases h11.eq_or_lt with h17 | h17
+      · exact Or.inl h17.symm
+      · exact Or.inr ⟨⟨h17, h16⟩, hrp⟩
+  rw [h3, Finset.card_insert_of_notMem (by simp), ← aux_primes q (x / q) hqq]
+  push_cast; ring
+
+/-- What the cut of `lmo` leaves standing. Only the primes up to `y` have crossed out. When three
+factors above `y` give more than `x`, the numbers left are 1, the primes above `y`, and the products
+of two primes above `y`. In such a product the smaller prime `q` is at most the square root of `x`,
+and its partners are the primes from `q` to `x / q`. -/
+theorem Primepi.pairs (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (x y : ℕ) (hx : 1 ≤ x) (hy : x < (y + 1) * (y + 1) * (y + 1)) (hy' : y * y ≤ x) :
+    (φ x (Nat.primeCounting y) : ℤ) + Nat.primeCounting y =
+      Nat.primeCounting x + 1 +
+        ∑ q ∈ (Finset.Ioc y x.sqrt).filter Nat.Prime,
+          ((Nat.primeCounting (x / q) : ℤ) - Nat.primeCounting q + 1) := by
+  have hyx : y ≤ x := (Nat.le_mul_self y).trans hy'
+  set F := (Finset.Icc 1 x).filter
+    (fun n => ∀ i < Nat.primeCounting y, ¬ Nat.nth Nat.Prime i ∣ n) with hF
+  have hmem : ∀ n, n ∈ F ↔ (1 ≤ n ∧ n ≤ x) ∧ ∀ q, q.Prime → q ∣ n → y < q := by
+    intro n; rw [hF, Finset.mem_filter, Finset.mem_Icc, aux_rough]
+  have h1 : (F.filter fun n => n = 1 ∨ n.Prime).card + Nat.primeCounting y =
+      Nat.primeCounting x + 1 := by
+    have : F.filter (fun n => n = 1 ∨ n.Prime) = insert 1 ((Finset.Ioc y x).filter Nat.Prime) := by
+      ext n
+      simp only [Finset.mem_filter, hmem, Finset.mem_insert, Finset.mem_Ioc]
+      constructor
+      · rintro ⟨⟨⟨h1, h2⟩, h3⟩, h4 | h4⟩
+        · exact Or.inl h4
+        · exact Or.inr ⟨⟨h3 n h4 dvd_rfl, h2⟩, h4⟩
+      · rintro (rfl | ⟨⟨h1, h2⟩, h3⟩)
+        · exact ⟨⟨⟨le_rfl, hx⟩, fun q hq hd => absurd (Nat.dvd_one.1 hd) hq.one_lt.ne'⟩,
+            Or.inl rfl⟩
+        · refine ⟨⟨⟨h3.pos, h2⟩, fun q hq hd => ?_⟩, Or.inr h3⟩
+          rw [(Nat.prime_dvd_prime_iff_eq hq h3).1 hd]; exact h1
+    rw [this, Finset.card_insert_of_notMem (by simp [Nat.not_prime_one]), ← aux_primes y x hyx]
+    ring
+  have h2 : ((F.filter fun n => ¬ (n = 1 ∨ n.Prime)).card : ℤ) =
+      ∑ q ∈ (Finset.Ioc y x.sqrt).filter Nat.Prime,
+        ((Nat.primeCounting (x / q) : ℤ) - Nat.primeCounting q + 1) := by
+    rw [Finset.card_eq_sum_card_fiberwise (f := Nat.minFac)
+      (t := (Finset.Ioc y x.sqrt).filter Nat.Prime)]
+    · push_cast
+      refine Finset.sum_congr rfl fun q hq => ?_
+      rw [Finset.mem_filter, Finset.mem_Ioc] at hq
+      obtain ⟨⟨hq1, hq2⟩, hqp⟩ := hq
+      rw [← Primepi.pairs_of x y q hy hqp hq1 hq2]
+      congr 2
+      ext n
+      simp only [Finset.mem_filter, hmem, Finset.mem_Icc]
+      constructor
+      · rintro ⟨⟨⟨h4, _⟩, h5⟩, h6⟩
+        exact ⟨h4, fun h => h5 (Or.inr h), h6⟩
+      · rintro ⟨h4, h5, h6⟩
+        have hn1 : n ≠ 1 := by rintro rfl; rw [Nat.minFac_one] at h6; exact hqp.ne_one h6.symm
+        refine ⟨⟨⟨h4, fun s hs hd => ?_⟩, fun h => h.elim hn1 h5⟩, h6⟩
+        have := Nat.minFac_le_of_dvd hs.two_le hd
+        omega
+    · intro n hn
+      simp only [Finset.coe_filter, Set.mem_ofPred_eq, hmem, not_or, Finset.mem_Ioc] at hn ⊢
+      obtain ⟨⟨⟨h4, h5⟩, h6⟩, h7, h8⟩ := hn
+      have h9 := Nat.minFac_prime h7
+      refine ⟨⟨h6 _ h9 (Nat.minFac_dvd n), ?_⟩, h9⟩
+      rw [Nat.le_sqrt, ← sq]
+      exact (Nat.minFac_sq_le_self h4 h8).trans h5
+  have h3 := Finset.card_filter_add_card_filter_not (s := F) (fun n => n = 1 ∨ n.Prime)
+  rw [hφ, ← hF, ← h2, ← h3]
+  push_cast
+  have h1' : ((F.filter fun n => n = 1 ∨ n.Prime).card : ℤ) + Nat.primeCounting y =
+      Nat.primeCounting x + 1 := by exact_mod_cast h1
+  linarith
+
+/-- How `lmo` answers a special leaf that is not 1. `u` is the quotient `x / (m * p)`, rounded
+down, where `p` is the prime with `b` primes below it. Below the square of `p` the answer is read
+from the sheet `T`, which holds the number of primes up to each number of at most `x / y`. From the
+square on it is counted on a second sheet, which also ends at `x / y`, and on which only primes up
+to the fourth root of `x` ever cross out. Both are enough. -/
+theorem Primepi.answer (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (x y : ℕ) (hy : 1 ≤ y)
+    (T : ℕ → ℤ) (hT : ∀ n ≤ x / y, T n = Nat.primeCounting n)
+    (A : ℕ → ℕ → ℤ)
+    (hA : ∀ b u, A b u =
+      if u < Nat.nth Nat.Prime b * Nat.nth Nat.Prime b then T u - b + 1
+      else ((Finset.Icc 1 (min u (x / y))).filter fun n =>
+        ∀ i < min b (Nat.primeCounting x.sqrt.sqrt), ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (b m u : ℕ) (hm : Nat.nth Nat.Prime b < m) (hmy : y < m * Nat.nth Nat.Prime b)
+    (hu : u * (m * Nat.nth Nat.Prime b) ≤ x) (hpu : Nat.nth Nat.Prime b ≤ u) :
+    A b u = φ u b := by
+  have hp := Nat.prime_nth_prime b
+  have huy : u ≤ x / y :=
+    (Nat.le_div_iff_mul_le hy).2 ((Nat.mul_le_mul_left u hmy.le).trans hu)
+  rw [hA]
+  split_ifs with h
+  · have h1 := Primepi.settled φ hφ u b (hp.pos.trans_le hpu) ((Primepi.index _ _).1 hpu).le h
+    rw [hT u huy]
+    zify at h1
+    linarith
+  · have h1 : b < Nat.primeCounting x.sqrt.sqrt := by
+      rw [← Primepi.index, Nat.le_sqrt, Nat.le_sqrt]
+      exact (Nat.mul_le_mul (not_lt.1 h) (Nat.mul_le_mul_right _ hm.le)).trans hu
+    rw [min_eq_left huy, min_eq_left h1.le, hφ]
+
+/-- The special leaves of a prime whose square is at most the cut, as the program goes through
+them: every `m` with no square in it and no prime factor up to the prime. None of these leaves is 1,
+and so the number of those that are, which the program adds for every prime, is 0 here. -/
+theorem Primepi.leaves_small (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (x y : ℕ) (hy' : y * y ≤ x)
+    (T : ℕ → ℤ) (hT : ∀ n ≤ x / y, T n = Nat.primeCounting n)
+    (A : ℕ → ℕ → ℤ)
+    (hA : ∀ b u, A b u =
+      if u < Nat.nth Nat.Prime b * Nat.nth Nat.Prime b then T u - b + 1
+      else ((Finset.Icc 1 (min u (x / y))).filter fun n =>
+        ∀ i < min b (Nat.primeCounting x.sqrt.sqrt), ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (b : ℕ) (hb : b < Nat.primeCounting y.sqrt) :
+    (∑ m ∈ (Finset.Ioc (y / Nat.nth Nat.Prime b) y).filter
+          (fun m => ArithmeticFunction.moebius m ≠ 0 ∧ Nat.nth Nat.Prime b < m.minFac),
+        -ArithmeticFunction.moebius m * A b (x / Nat.nth Nat.Prime b / m)) +
+      ((Nat.primeCounting y : ℤ) - (max (b + 1) (Nat.primeCounting
+        (min y (x / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))) : ℕ)) =
+      -∑ m ∈ (Finset.Ioc (y / Nat.nth Nat.Prime b) y).filter
+          (fun m => Nat.nth Nat.Prime b < m.minFac),
+        ArithmeticFunction.moebius m * (φ (x / Nat.nth Nat.Prime b / m) b : ℤ) := by
+  have hp := Nat.prime_nth_prime b
+  have hpy : Nat.nth Nat.Prime b * Nat.nth Nat.Prime b ≤ y :=
+    Nat.le_sqrt.1 ((Primepi.index _ _).2 hb)
+  set p := Nat.nth Nat.Prime b with hpdef
+  have hy1 : p ≤ y := (Nat.le_mul_self p).trans hpy
+  have hmin : min y (x / (p * p)) = y := min_eq_left
+    ((Nat.le_div_iff_mul_le (Nat.mul_pos hp.pos hp.pos)).2 ((Nat.mul_le_mul_left y hpy).trans hy'))
+  have hmax : max (b + 1) (Nat.primeCounting y) = Nat.primeCounting y :=
+    max_eq_right ((Primepi.index _ _).1 hy1)
+  rw [hmin, hmax, sub_self, add_zero, ← Finset.sum_neg_distrib]
+  rw [show (Finset.Ioc (y / p) y).filter
+      (fun m => ArithmeticFunction.moebius m ≠ 0 ∧ p < m.minFac) =
+      ((Finset.Ioc (y / p) y).filter (fun m => p < m.minFac)).filter
+        (fun m => ArithmeticFunction.moebius m ≠ 0) by
+    rw [Finset.filter_filter]; exact Finset.filter_congr fun _ _ => and_comm]
+  rw [Finset.sum_filter]
+  refine Finset.sum_congr rfl fun m hm => ?_
+  rw [Finset.mem_filter, Finset.mem_Ioc] at hm
+  obtain ⟨⟨h1, h2⟩, h3⟩ := hm
+  split_ifs with h4
+  · have hm0 : 0 < m := (Nat.zero_le _).trans_lt h1
+    rw [Primepi.answer φ hφ x y (hp.pos.trans_le hy1) T hT A hA b m _
+      (h3.trans_le (Nat.minFac_le hm0))]
+    · ring
+    · exact (Nat.div_lt_iff_lt_mul hp.pos).1 h1
+    · rw [← hpdef, Nat.div_div_eq_div_mul, mul_comm m p]; exact Nat.div_mul_le_self _ _
+    · rw [← hpdef, Nat.div_div_eq_div_mul, Nat.le_div_iff_mul_le (Nat.mul_pos hp.pos hm0)]
+      calc p * (p * m) = p * p * m := by ring
+        _ ≤ y * y := Nat.mul_le_mul hpy h2
+        _ ≤ x := hy'
+  · rw [not_not.1 h4]; ring
+
+/-- The special leaves of a prime whose square is above the cut. Here every `m` is a prime, so the
+program goes through the list of primes. It stops where `x / (m * p)` falls below `p`: from there
+on every leaf is 1, and it adds their number. -/
+theorem Primepi.leaves_large (φ : ℕ → ℕ → ℕ)
+    (hφ : ∀ z b, φ z b =
+      ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (x y : ℕ) (hy' : y * y ≤ x)
+    (T : ℕ → ℤ) (hT : ∀ n ≤ x / y, T n = Nat.primeCounting n)
+    (A : ℕ → ℕ → ℤ)
+    (hA : ∀ b u, A b u =
+      if u < Nat.nth Nat.Prime b * Nat.nth Nat.Prime b then T u - b + 1
+      else ((Finset.Icc 1 (min u (x / y))).filter fun n =>
+        ∀ i < min b (Nat.primeCounting x.sqrt.sqrt), ¬ Nat.nth Nat.Prime i ∣ n).card)
+    (b : ℕ) (hb : Nat.primeCounting y.sqrt ≤ b) (hby : b < Nat.primeCounting y) :
+    (∑ j ∈ Finset.Ico (b + 1) (Nat.primeCounting
+          (min y (x / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))),
+        A b (x / Nat.nth Nat.Prime b / Nat.nth Nat.Prime j)) +
+      ((Nat.primeCounting y : ℤ) - (max (b + 1) (Nat.primeCounting
+        (min y (x / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))) : ℕ)) =
+      -∑ m ∈ (Finset.Ioc (y / Nat.nth Nat.Prime b) y).filter
+          (fun m => Nat.nth Nat.Prime b < m.minFac),
+        ArithmeticFunction.moebius m * (φ (x / Nat.nth Nat.Prime b / m) b : ℤ) := by
+  have hp := Nat.prime_nth_prime b
+  have hpy : y < Nat.nth Nat.Prime b * Nat.nth Nat.Prime b := by
+    by_contra h
+    exact absurd ((Primepi.index _ _).1 (Nat.le_sqrt.2 (not_lt.1 h))) (by omega)
+  have hy1 : Nat.nth Nat.Prime b ≤ y := (Primepi.index _ _).2 hby
+  set p := Nat.nth Nat.Prime b with hpdef
+  -- m runs through the primes from the one after p up to y
+  have hset : (Finset.Ioc (y / p) y).filter (fun m => p < m.minFac) =
+      (Finset.Ico (b + 1) (Nat.primeCounting y)).image (Nat.nth Nat.Prime) := by
+    ext m
+    simp only [Finset.mem_filter, Finset.mem_Ioc, Finset.mem_image, Finset.mem_Ico]
+    constructor
+    · rintro ⟨⟨h1, h2⟩, h3⟩
+      have hm0 : 0 < m := (Nat.zero_le _).trans_lt h1
+      have hm1 : m ≠ 1 := by rintro rfl; rw [Nat.minFac_one] at h3; have := hp.two_le; omega
+      have hmp : m.Prime := by
+        by_contra hnp
+        have h4 := Nat.minFac_sq_le_self hm0 hnp
+        have h5 := Nat.mul_le_mul h3.le h3.le
+        rw [sq] at h4; omega
+      have h4 : Nat.nth Nat.Prime (Nat.count Nat.Prime m) = m := Nat.nth_count hmp
+      refine ⟨Nat.count Nat.Prime m, ⟨?_, ?_⟩, h4⟩
+      · by_contra h5
+        rcases (show Nat.count Nat.Prime m ≤ b by omega).eq_or_lt with h6 | h6
+        · rw [hmp.minFac_eq, ← h4, h6] at h3; omega
+        · have := aux_nth_lt h6
+          rw [hmp.minFac_eq] at h3; omega
+      · rw [← Primepi.index, h4]; exact h2
+    · rintro ⟨j, ⟨h1, h2⟩, rfl⟩
+      have h3 : p < Nat.nth Nat.Prime j := aux_nth_lt (by omega)
+      refine ⟨⟨(Nat.div_lt_iff_lt_mul hp.pos).2 (hpy.trans_le (Nat.mul_le_mul_right p h3.le)),
+        (Primepi.index _ _).2 h2⟩, ?_⟩
+      rw [(Nat.prime_nth_prime j).minFac_eq]; exact h3
+  have hsum : -∑ m ∈ (Finset.Ioc (y / p) y).filter (fun m => p < m.minFac),
+      ArithmeticFunction.moebius m * (φ (x / p / m) b : ℤ) =
+      ∑ j ∈ Finset.Ico (b + 1) (Nat.primeCounting y), (φ (x / p / Nat.nth Nat.Prime j) b : ℤ) := by
+    rw [hset, Finset.sum_image (fun _ _ _ _ h => aux_nth_inj h), ← Finset.sum_neg_distrib]
+    refine Finset.sum_congr rfl fun j _ => ?_
+    rw [ArithmeticFunction.moebius_apply_prime (Nat.prime_nth_prime j)]; ring
+  rw [hsum]
+  set K := Nat.primeCounting (min y (x / (p * p))) with hK
+  have hKy : K ≤ Nat.primeCounting y := Nat.monotone_primeCounting (min_le_left _ _)
+  have hico : Finset.Ico (b + 1) K = Finset.Ico (b + 1) (max (b + 1) K) := by
+    ext j; simp only [Finset.mem_Ico]; omega
+  have hpp : 0 < p * p := Nat.mul_pos hp.pos hp.pos
+  rw [← Finset.sum_Ico_consecutive _ (le_max_left (b + 1) K)
+    (max_le (show b + 1 ≤ Nat.primeCounting y from hby) hKy), hico]
+  congr 1
+  · refine Finset.sum_congr rfl fun j hj => ?_
+    have hj' : b + 1 ≤ j ∧ j < K := by rw [← hico] at hj; exact Finset.mem_Ico.1 hj
+    have h1 : p < Nat.nth Nat.Prime j := aux_nth_lt (by omega)
+    have h2 := (le_min_iff.1 ((Primepi.index _ _).2 hj'.2)).2
+    refine Primepi.answer φ hφ x y (hp.pos.trans_le hy1) T hT A hA b (Nat.nth Nat.Prime j) _
+      h1 ?_ ?_ ?_
+    · exact hpy.trans_le (Nat.mul_le_mul_right p h1.le)
+    · rw [← hpdef, Nat.div_div_eq_div_mul, mul_comm _ p]; exact Nat.div_mul_le_self _ _
+    · rw [← hpdef, Nat.div_div_eq_div_mul,
+        Nat.le_div_iff_mul_le (Nat.mul_pos hp.pos (Nat.prime_nth_prime j).pos)]
+      rw [Nat.le_div_iff_mul_le hpp] at h2
+      calc p * (p * Nat.nth Nat.Prime j) = Nat.nth Nat.Prime j * (p * p) := by ring
+        _ ≤ x := h2
+  · rw [Finset.sum_congr rfl (g := fun _ => (1 : ℤ))]
+    · simp only [Finset.sum_const, Nat.card_Ico, nsmul_eq_mul, mul_one]
+      rw [Nat.cast_sub (max_le (show b + 1 ≤ Nat.primeCounting y from hby) hKy)]
+    · intro j hj
+      rw [Finset.mem_Ico] at hj
+      have hjp := Nat.prime_nth_prime j
+      have h1 : Nat.nth Nat.Prime j ≤ y := (Primepi.index _ _).2 hj.2
+      have h2 : ¬ Nat.nth Nat.Prime j ≤ min y (x / (p * p)) := by
+        rw [Primepi.index, ← hK]; omega
+      have h3 : x / (p * p) < Nat.nth Nat.Prime j := by
+        by_contra h; exact h2 (le_min h1 (not_lt.1 h))
+      rw [Nat.div_lt_iff_lt_mul hpp] at h3
+      rw [Primepi.only_one φ hφ _ b]
+      · norm_num
+      · rw [Nat.div_div_eq_div_mul]
+        exact Nat.div_pos ((Nat.mul_le_mul hy1 h1).trans hy') (Nat.mul_pos hp.pos hjp.pos)
+      · rw [← hpdef, Nat.div_div_eq_div_mul, Nat.div_lt_iff_lt_mul (Nat.mul_pos hp.pos hjp.pos)]
+        calc x < Nat.nth Nat.Prime j * (p * p) := h3
+          _ = p * (p * Nat.nth Nat.Prime j) := by ring
+
+/-- The cut of the programs meets both conditions of `Primepi.lmo`. `c` is the cube root of `x`,
+rounded down, and the factor is half the number of digits of `x`, rounded down, but at least 1. -/
+theorem Primepi.cut_fits (x c y : ℕ) (hc : c * c * c ≤ x) (hc' : x < (c + 1) * (c + 1) * (c + 1))
+    (hy : y = min (max 1 ((Nat.digits 10 x).length / 2) * c) x.sqrt) :
+    x < (y + 1) * (y + 1) * (y + 1) ∧ y * y ≤ x := by
+  have h1 : c ≤ x.sqrt := by
+    rw [Nat.le_sqrt]
+    rcases Nat.eq_zero_or_pos c with rfl | h
+    · simp
+    · exact (Nat.le_mul_of_pos_right _ h).trans hc
+  have h2 : c ≤ y := by
+    rw [hy]
+    exact le_min (Nat.le_mul_of_pos_left c (Nat.one_pos.trans_le (le_max_left _ _))) h1
+  refine ⟨hc'.trans_le ?_, Nat.le_sqrt.1 (hy ▸ min_le_right _ _)⟩
+  exact Nat.mul_le_mul (Nat.mul_le_mul (by omega) (by omega)) (by omega)
+
+/-- `lmo` counts the primes, for every cut `y` of at most the square root of `x` for which three
+factors above `y` give more than `x`. The sum is the one that the program adds up. First come the
+ordinary leaves, `x / n` for each `n` up to `y`, with the sign of the Möbius function. Then come
+the special leaves of each prime up to `y`, answered by `A`, with those that are 1 counted at once.
+Then the number of primes up to `y` is added, and 1 and the products of two primes above `y` are
+taken away. The sheet `T` holds the number of primes up to each number of at most `x / y`, and
+nothing is assumed about `T` beyond that. -/
+theorem Primepi.lmo (x y : ℕ) (hx : 1 ≤ x) (hy : x < (y + 1) * (y + 1) * (y + 1))
+    (hy' : y * y ≤ x)
+    (T : ℕ → ℤ) (hT : ∀ n ≤ x / y, T n = Nat.primeCounting n)
+    (A : ℕ → ℕ → ℤ)
+    (hA : ∀ b u, A b u =
+      if u < Nat.nth Nat.Prime b * Nat.nth Nat.Prime b then T u - b + 1
+      else ((Finset.Icc 1 (min u (x / y))).filter fun n =>
+        ∀ i < min b (Nat.primeCounting x.sqrt.sqrt), ¬ Nat.nth Nat.Prime i ∣ n).card) :
+    ∑ n ∈ Finset.Icc 1 y, ArithmeticFunction.moebius n * ((x / n : ℕ) : ℤ) +
+      ∑ b ∈ Finset.range (Nat.primeCounting y),
+        ((if b < Nat.primeCounting y.sqrt then
+            ∑ m ∈ (Finset.Ioc (y / Nat.nth Nat.Prime b) y).filter
+                (fun m => ArithmeticFunction.moebius m ≠ 0 ∧ Nat.nth Nat.Prime b < m.minFac),
+              -ArithmeticFunction.moebius m * A b (x / Nat.nth Nat.Prime b / m)
+          else
+            ∑ j ∈ Finset.Ico (b + 1) (Nat.primeCounting
+                (min y (x / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))),
+              A b (x / Nat.nth Nat.Prime b / Nat.nth Nat.Prime j)) +
+          ((Nat.primeCounting y : ℤ) - (max (b + 1) (Nat.primeCounting
+            (min y (x / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))) : ℕ))) +
+      Nat.primeCounting y - 1 -
+      ∑ q ∈ (Finset.Ioc y x.sqrt).filter Nat.Prime, (T (x / q) - T q + 1) =
+      Nat.primeCounting x := by
+  have hy1 : 1 ≤ y := by
+    by_contra h
+    obtain rfl : y = 0 := by omega
+    omega
+  have h1 := Primepi.leaves _ (fun _ _ => rfl) x y hy1
+  have h2 := Primepi.pairs _ (fun _ _ => rfl) x y hx hy hy'
+  have h3 : ∑ q ∈ (Finset.Ioc y x.sqrt).filter Nat.Prime, (T (x / q) - T q + 1) =
+      ∑ q ∈ (Finset.Ioc y x.sqrt).filter Nat.Prime,
+        ((Nat.primeCounting (x / q) : ℤ) - Nat.primeCounting q + 1) := by
+    refine Finset.sum_congr rfl fun q hq => ?_
+    have hq' := Finset.mem_Ioc.1 (Finset.mem_filter.1 hq).1
+    rw [hT _ (Nat.div_le_div_left hq'.1.le hy1), hT q]
+    rw [Nat.le_div_iff_mul_le hy1]
+    exact (Nat.mul_le_mul_left q hq'.1.le).trans (Nat.le_sqrt.1 hq'.2)
+  beta_reduce at h1 h2
+  rw [h3, Finset.sum_congr (s₁ := Finset.range (Nat.primeCounting y)) rfl (g := fun b =>
+    -∑ m ∈ (Finset.Ioc (y / Nat.nth Nat.Prime b) y).filter
+        (fun m => Nat.nth Nat.Prime b < m.minFac),
+      ArithmeticFunction.moebius m *
+        (((Finset.Icc 1 (x / Nat.nth Nat.Prime b / m)).filter fun n =>
+          ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card : ℤ)), Finset.sum_neg_distrib]
+  · linarith
+  · intro b hb
+    by_cases h : b < Nat.primeCounting y.sqrt
+    · rw [ite_eq_left h]
+      exact Primepi.leaves_small _ (fun _ _ => rfl) x y hy' T hT A hA b h
+    · rw [ite_eq_right h]
+      exact Primepi.leaves_large _ (fun _ _ => rfl) x y hy' T hT A hA b (not_lt.1 h)
+        (Finset.mem_range.1 hb)
+
+/-- The first condition on the cut is needed: `x = 8` with the cut 1 leaves 2 * 2 * 2 standing, and
+the sum gives 5 primes instead of 4. -/
+theorem Primepi.lmo_low
+    (T : ℕ → ℤ) (hT : ∀ n ≤ 8 / 1, T n = Nat.primeCounting n) (A : ℕ → ℕ → ℤ) :
+    ∑ n ∈ Finset.Icc 1 1, ArithmeticFunction.moebius n * ((8 / n : ℕ) : ℤ) +
+      ∑ b ∈ Finset.range (Nat.primeCounting 1),
+        ((if b < Nat.primeCounting (Nat.sqrt 1) then
+            ∑ m ∈ (Finset.Ioc (1 / Nat.nth Nat.Prime b) 1).filter
+                (fun m => ArithmeticFunction.moebius m ≠ 0 ∧ Nat.nth Nat.Prime b < m.minFac),
+              -ArithmeticFunction.moebius m * A b (8 / Nat.nth Nat.Prime b / m)
+          else
+            ∑ j ∈ Finset.Ico (b + 1) (Nat.primeCounting
+                (min 1 (8 / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))),
+              A b (8 / Nat.nth Nat.Prime b / Nat.nth Nat.Prime j)) +
+          ((Nat.primeCounting 1 : ℤ) - (max (b + 1) (Nat.primeCounting
+            (min 1 (8 / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))) : ℕ))) +
+      Nat.primeCounting 1 - 1 -
+      ∑ q ∈ (Finset.Ioc 1 (Nat.sqrt 8)).filter Nat.Prime, (T (8 / q) - T q + 1) = 5 ∧
+      Nat.primeCounting 8 = 4 := by
+  have h8 : Nat.primeCounting 8 = 4 := by decide
+  have h4 : Nat.primeCounting 4 = 2 := by decide
+  have h2 : Nat.primeCounting 2 = 1 := by decide
+  have hs : Nat.sqrt 8 = 2 := (Nat.eq_sqrt.2 ⟨by norm_num, by norm_num⟩).symm
+  refine ⟨?_, h8⟩
+  rw [hs, show (Finset.Ioc 1 2).filter Nat.Prime = {2} by decide, Finset.sum_singleton,
+    hT _ (by norm_num), hT _ (by norm_num), show 8 / 2 = 4 from rfl, h4, h2]
+  simp
+
+/-- The second condition on the cut is needed: for `x = 3` with the cut 3 the leaf of 2 and 3 asks
+about the numbers up to 0, and the program would count it as 1. The sum gives 3 primes instead
+of 2. -/
+theorem Primepi.lmo_high
+    (T : ℕ → ℤ) (_hT : ∀ n ≤ 3 / 3, T n = Nat.primeCounting n) (A : ℕ → ℕ → ℤ) :
+    ∑ n ∈ Finset.Icc 1 3, ArithmeticFunction.moebius n * ((3 / n : ℕ) : ℤ) +
+      ∑ b ∈ Finset.range (Nat.primeCounting 3),
+        ((if b < Nat.primeCounting (Nat.sqrt 3) then
+            ∑ m ∈ (Finset.Ioc (3 / Nat.nth Nat.Prime b) 3).filter
+                (fun m => ArithmeticFunction.moebius m ≠ 0 ∧ Nat.nth Nat.Prime b < m.minFac),
+              -ArithmeticFunction.moebius m * A b (3 / Nat.nth Nat.Prime b / m)
+          else
+            ∑ j ∈ Finset.Ico (b + 1) (Nat.primeCounting
+                (min 3 (3 / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))),
+              A b (3 / Nat.nth Nat.Prime b / Nat.nth Nat.Prime j)) +
+          ((Nat.primeCounting 3 : ℤ) - (max (b + 1) (Nat.primeCounting
+            (min 3 (3 / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))) : ℕ))) +
+      Nat.primeCounting 3 - 1 -
+      ∑ q ∈ (Finset.Ioc 3 (Nat.sqrt 3)).filter Nat.Prime, (T (3 / q) - T q + 1) = 3 ∧
+      Nat.primeCounting 3 = 2 := by
+  have h3 : Nat.primeCounting 3 = 2 := by decide
+  have hs : Nat.sqrt 3 = 1 := (Nat.eq_sqrt.2 ⟨by norm_num, by norm_num⟩).symm
+  have hm2 := ArithmeticFunction.moebius_apply_prime Nat.prime_two
+  have hm3 := ArithmeticFunction.moebius_apply_prime Nat.prime_three
+  refine ⟨?_, h3⟩
+  rw [hs, h3, show Finset.Icc 1 3 = {1, 2, 3} by decide, Finset.sum_range_succ,
+    Finset.sum_range_one, Nat.nth_prime_zero_eq_two, Nat.nth_prime_one_eq_three]
+  simp [hm2, hm3]
+
+/-- For `x = 0` the sum gives -1. The programs answer 0 there without it. -/
+theorem Primepi.lmo_zero
+    (T : ℕ → ℤ) (_hT : ∀ n ≤ 0 / 0, T n = Nat.primeCounting n) (A : ℕ → ℕ → ℤ) :
+    ∑ n ∈ Finset.Icc 1 0, ArithmeticFunction.moebius n * ((0 / n : ℕ) : ℤ) +
+      ∑ b ∈ Finset.range (Nat.primeCounting 0),
+        ((if b < Nat.primeCounting (Nat.sqrt 0) then
+            ∑ m ∈ (Finset.Ioc (0 / Nat.nth Nat.Prime b) 0).filter
+                (fun m => ArithmeticFunction.moebius m ≠ 0 ∧ Nat.nth Nat.Prime b < m.minFac),
+              -ArithmeticFunction.moebius m * A b (0 / Nat.nth Nat.Prime b / m)
+          else
+            ∑ j ∈ Finset.Ico (b + 1) (Nat.primeCounting
+                (min 0 (0 / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))),
+              A b (0 / Nat.nth Nat.Prime b / Nat.nth Nat.Prime j)) +
+          ((Nat.primeCounting 0 : ℤ) - (max (b + 1) (Nat.primeCounting
+            (min 0 (0 / (Nat.nth Nat.Prime b * Nat.nth Nat.Prime b)))) : ℕ))) +
+      Nat.primeCounting 0 - 1 -
+      ∑ q ∈ (Finset.Ioc 0 (Nat.sqrt 0)).filter Nat.Prime, (T (0 / q) - T q + 1) = -1 ∧
+      Nat.primeCounting 0 = 0 := by
+  refine ⟨?_, rfl⟩
+  simp
+
+/-- Below 101 * 101 a number is prime when no prime up to 97 but itself divides it. -/
+private theorem aux_small_prime (n : ℕ) (hn : n < 10201) :
+    n.Prime ↔ (2 ≤ n ∧ ∀ q ∈ [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61,
+      67, 71, 73, 79, 83, 89, 97], n % q = 0 → n = q) := by
+  constructor
+  · intro h
+    refine ⟨h.two_le, fun q hq hd => ?_⟩
+    have hq2 : q ≠ 1 := by rintro rfl; revert hq; decide
+    exact ((h.eq_one_or_self_of_dvd q (Nat.dvd_of_mod_eq_zero hd)).resolve_left hq2).symm
+  · rintro ⟨h2, h⟩
+    by_contra hnp
+    have h3 := Nat.minFac_sq_le_self (by omega) hnp
+    have hp := Nat.minFac_prime (show n ≠ 1 by omega)
+    have h4 : n.minFac < 101 := by nlinarith
+    have h5 : n.minFac ∈ [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61,
+      67, 71, 73, 79, 83, 89, 97] := by
+      revert hp
+      generalize n.minFac = m at h4
+      revert m
+      decide
+    exact hnp (h _ h5 (Nat.mod_eq_zero_of_dvd (Nat.minFac_dvd n)) ▸ hp)
+
+private theorem aux_count (a k c d : ℕ) (hk : a + k ≤ 10201) (hc : Nat.count Nat.Prime a = c)
+    (h : ((List.range' a k).countP fun n => decide (2 ≤ n) && [2, 3, 5, 7, 11, 13, 17, 19, 23, 29,
+      31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97].all fun q =>
+        n % q != 0 || n == q) = d) : Nat.count Nat.Prime (a + k) = c + d := by
+  subst hc h
+  induction k with
+  | zero => simp
+  | succ k ih =>
+    rw [← Nat.add_assoc, Nat.count_succ, ih (by omega), List.range'_concat, List.countP_append,
+      Nat.add_assoc]
+    congr 2
+    rw [List.countP_singleton]
+    refine if_congr ?_ rfl rfl
+    rw [one_mul, aux_small_prime _ (by omega)]
+    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, Bool.or_eq_true,
+      bne_iff_ne, beq_iff_eq, imp_iff_not_or, ne_eq]
+
+/-- The first four counts of the README: 4 primes up to 10, 25 up to 100, 168 up to 1,000 and
+1,229 up to 10,000. -/
+theorem Primepi.counts :
+    ∀ p ∈ [(10, 4), (100, 25), (1000, 168), (10000, 1229)], Nat.primeCounting p.1 = p.2 := by
+  have h1 := aux_count 0 11 0 4 (by norm_num) rfl (by decide +kernel)
+  have h2 := aux_count 11 90 4 21 (by norm_num) h1 (by decide +kernel)
+  have h3 := aux_count 101 900 25 143 (by norm_num) h2 (by decide +kernel)
+  have h4 := aux_count 1001 9000 168 1061 (by norm_num) h3 (by decide +kernel)
+  simp only [List.forall_mem_cons]
+  exact ⟨h1, h2, h3, h4, by simp⟩

@@ -1710,7 +1710,7 @@ FAKE_BWRAP = """#!/bin/sh
 if [ -n "$FAKE_LOG" ]; then
   printf '%s\\n' "$@" >> "$FAKE_LOG"
   printf '%s\\n' '=====' >> "$FAKE_LOG"
-  if [ "$1" = "--args" ]; then eval "cat <&$2" | tr '\\0' '\\n' >> "$FAKE_LOG"; fi
+  if [ "$1" = "--args" ]; then cat "/proc/self/fd/$2" | tr '\\0' '\\n' >> "$FAKE_LOG"; fi
 fi
 [ -n "$FAKE_BWRAP_FAIL" ] && exit 1
 while [ "$#" -gt 0 ]; do
@@ -1851,6 +1851,45 @@ def direct_env(tree: str, root: str = "") -> tuple[tuple[str, str], ...]:
 def flag_values(argv: list[str], flag: str) -> list[tuple[str, ...]]:
     width = FLAG_WIDTH.get(flag, 1)
     return [tuple(argv[i + 1 : i + 1 + width]) for i, a in enumerate(argv) if a == flag]
+
+
+class FakeBwrapFdTests(unittest.TestCase):
+    """The fake bwraps read `--args <fd>` for every fd. `sh` takes only one digit after
+    `<&`, and with many steps at once the fd is above 9: the fake then printed a line on
+    stderr that the checks took for the checker's own (measured 2027-01-01)."""
+
+    FAKES: ClassVar[tuple[str, ...]] = (
+        "FAKE_BWRAP",
+        "FAKE_EXPORT_BWRAP",
+        "FAKE_CMP_BWRAP",
+    )
+
+    def test_an_fd_above_nine_is_read_without_a_message(self) -> None:
+        for name in self.FAKES:
+            for fd in (9, 12, 130):
+                with self.subTest(fake=name, fd=fd), tempfile.TemporaryDirectory() as d:
+                    fake, log = Path(d) / "bwrap", Path(d) / "log"
+                    write_exec(fake, globals()[name])
+                    with tempfile.TemporaryFile() as args:
+                        args.write(b"--ro-bind\0/marker\0")
+                        args.seek(0)
+                        os.dup2(args.fileno(), fd, inheritable=True)
+                    try:
+                        done = subprocess.run(
+                            [str(fake), "--args", str(fd), "--", "true"],
+                            env={"PATH": "/usr/bin:/bin", "FAKE_LOG": str(log)},
+                            pass_fds=(fd,),
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                            check=False,
+                        )
+                    finally:
+                        os.close(fd)
+                    self.assertNotIn("Bad fd number", done.stderr)
+                    if name == "FAKE_BWRAP":
+                        self.assertEqual((done.returncode, done.stderr), (0, ""))
+                        self.assertIn("/marker", log.read_text("utf-8").splitlines())
 
 
 class SandboxDataclassTests(FakeToolCase):
@@ -5793,7 +5832,7 @@ class AttestTests(unittest.TestCase):
 FAKE_EXPORT_BWRAP = """#!/bin/sh
 # Fake bwrap for C3 and C4: read the options from the --args fd, enter the mapped
 # --chdir, map /w to the run directory in the command, and exec it.
-opts=$(eval "cat <&$2" | tr '\\0' '\\n')
+opts=$(cat "/proc/self/fd/$2" | tr '\\0' '\\n')
 cwd=$(printf '%s\\n' "$opts" | grep -x -A1 -e --chdir | tail -n 1)
 while [ "$#" -gt 0 ]; do a="$1"; shift; [ "$a" = "--" ] && break; done
 n=$# direct=
@@ -7827,7 +7866,7 @@ class C10Tests(ManifestFirstMixin, C10Case):
 FAKE_CMP_BWRAP = """#!/bin/sh
 # Fake bwrap for C11 and C12: like the export one, and the audited toolchain's lake
 # by its absolute path inside the sandbox is the fake lake on PATH.
-opts=$(eval "cat <&$2" | tr '\\0' '\\n')
+opts=$(cat "/proc/self/fd/$2" | tr '\\0' '\\n')
 cwd=$(printf '%s\\n' "$opts" | grep -x -A1 -e --chdir | tail -n 1)
 while [ "$#" -gt 0 ]; do a="$1"; shift; [ "$a" = "--" ] && break; done
 n=$# direct=

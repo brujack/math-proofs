@@ -1,0 +1,284 @@
+"""Exact checks of the statements of the primepi spec, independent of Lean. Under a minute.
+
+Usage: python3 check.py.txt <checkout of the math repo> [commit]
+It reads primepi/primepi.py and primepi/save_file.py with `git show` at the commit that the spec
+names, so the state of the checkout does not matter. Each function below is one statement, written
+out as the Lean text has it. A list of prime counts may only be read where the statement says what
+it holds: Sheet raises outside. Ends with exit code 1 when anything disagrees, or when a wrong
+variant is not caught.
+"""
+
+import functools
+import math
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+COMMIT = "3f301890"
+if len(sys.argv) < 2:
+    sys.exit(__doc__)
+with tempfile.TemporaryDirectory() as folder:
+    for name in ("primepi.py", "save_file.py"):
+        what = f"{sys.argv[2] if len(sys.argv) > 2 else COMMIT}:primepi/{name}"
+        text = subprocess.run(
+            ["git", "-C", sys.argv[1], "show", what], check=True, capture_output=True
+        ).stdout
+        pathlib.Path(folder, name).write_bytes(text)
+    sys.path.insert(0, folder)
+    sys.dont_write_bytecode = True
+    import primepi as prog  # noqa: E402
+
+LIMIT = 3000
+SMALL = [0] * (LIMIT + 2)
+PRIMES = []
+for _n in range(2, LIMIT + 2):
+    _is = all(_n % q for q in PRIMES if q * q <= _n)
+    SMALL[_n] = SMALL[_n - 1] + _is
+    if _is:
+        PRIMES.append(_n)
+
+
+def pi(n):
+    return SMALL[n]
+
+
+def nth(i):
+    return PRIMES[i]
+
+
+def least(n):
+    return 1 if n == 1 else next(d for d in range(2, n + 1) if n % d == 0)
+
+
+LEAST = [0] + [least(n) for n in range(1, 700)]
+
+
+def mobius(n):
+    sign = 1
+    while n > 1:
+        p = LEAST[n]
+        n //= p
+        if n % p == 0:
+            return 0
+        sign = -sign
+    return sign
+
+
+MU = [0] + [mobius(n) for n in range(1, 700)]
+
+
+@functools.cache
+def phi(z, b):
+    """How many of 1..z have none of the first b primes as a factor: by looking."""
+    return sum(all(n % PRIMES[i] for i in range(b)) for n in range(1, z + 1))
+
+
+class Outside(Exception):
+    """A list was read where the statement does not say what it holds."""
+
+
+class Sheet:
+    """T of the statements: pi up to the end of the sheet, and nothing known beyond."""
+
+    def __init__(self, end):
+        self.end = end
+
+    def __call__(self, n):
+        if not 0 <= n <= self.end:
+            raise Outside(n)
+        return pi(n)
+
+
+def taken(y, b, i, sheet, early=0, one=1):
+    """D of Primepi.legendre (sheet is None) and of Primepi.meissel."""
+    total = 0
+    while i < b:
+        p = nth(i)
+        z = y // p
+        if z < p + early:
+            return total + b - i
+        if sheet is not None and z < p * p:
+            total += sheet(z) - i + one
+        else:
+            total += z - taken(z, i, 0, sheet, early, one)
+        i += 1
+    return total
+
+
+def legendre(x, **wrong):
+    a = pi(math.isqrt(x))
+    return x - taken(x, a, 0, None, **wrong) + a - 1
+
+
+def meissel(x, c, **wrong):
+    a = pi(math.isqrt(x))
+    return x - taken(x, a, 0, Sheet(x // c if c else 0), **wrong) + a - 1
+
+
+def table(x, large_up=True, small_down=True, square=True):
+    """The passes of Primepi.table. Cells outside the lists do not exist: a dict raises."""
+    r = math.isqrt(x)
+    small = {v: v - 1 for v in range(1, r + 1)}
+    large = {k: x // k - 1 for k in range(1, r + 1)}
+    for p in range(2, r + 1):
+        if small[p] == small[p - 1]:
+            continue
+        below = small[p - 1]
+        first = p * p if square else p
+        ks = range(1, min(r, x // first) + 1)
+        for k in ks if large_up else reversed(ks):
+            large[k] -= (large[k * p] if k * p <= r else small[x // (k * p)]) - below
+        vs = range(first, r + 1)
+        for v in reversed(vs) if small_down else vs:
+            small[v] -= small[v // p] - below
+    return small, large
+
+
+def lmo(x, y, border=True, ones=True, least_above=True, pairs=True):
+    """Primepi.lmo for any y."""
+    sheet = Sheet(x // y if y else 0)
+    fourth = pi(math.isqrt(math.isqrt(x)))
+
+    def answer(b, u):
+        p = nth(b)
+        if u < p * p:
+            return sheet(u) - b + 1
+        return phi(min(u, sheet.end), min(b, fourth))
+
+    total = sum(MU[n] * (x // n) for n in range(1, y + 1))
+    for b in range(pi(y)):
+        p = nth(b)
+        last = pi(min(y, x // (p * p)))
+        if b < pi(math.isqrt(y)):
+            for m in range(y // p + (1 if border else 2), y + 1):
+                if MU[m] and (LEAST[m] > p or (not least_above and LEAST[m] >= p)):
+                    total += -MU[m] * answer(b, x // p // m)
+        else:
+            total += sum(answer(b, x // p // nth(j)) for j in range(b + 1, last))
+        if ones:
+            total += pi(y) - max(b + 1, last)
+    if pairs:
+        for q in range(y + 1, math.isqrt(x) + 1):
+            if pi(q) != pi(q - 1):
+                total -= sheet(x // q) - sheet(q) + 1
+    return total + pi(y) - 1
+
+
+failures = []
+
+
+def claim(what, good):
+    if not good:
+        failures.append(what)
+
+
+def caught(name, wrong, right, inputs):
+    """How many inputs show that the wrong variant is wrong. None at all is a failure."""
+    found = 0
+    first = None
+    for args in inputs:
+        try:
+            bad = wrong(*args) != right(*args)
+        except (Outside, KeyError, IndexError):
+            bad = True
+        if bad:
+            found += 1
+            first = first if first is not None else args
+    print(f"  {name}: wrong on {found} inputs, first {first}")
+    claim(f"{name} was not caught", found)
+
+
+def main():
+    xs = range(1, LIMIT + 1)
+    for x in xs:
+        r, want = math.isqrt(x), pi(x)
+        claim(f"legendre {x}", legendre(x) == want == prog.legendre(x)[0])
+        root = prog.icbrt(x)
+        claim(f"icbrt {x}", root**3 <= x < (root + 1) ** 3)
+        for c in range(1, root + 1):
+            claim(f"meissel {x} {c}", meissel(x, c) == want)
+        claim(f"program meissel {x}", prog.meissel(x)[0] == want)
+        small, large = table(x)
+        claim(f"table {x}", large[1] == want == prog.table(x)[0])
+        claim(f"small cells {x}", all(small[v] == pi(v) for v in small))
+        claim(f"large cells {x}", all(large[k] == pi(x // k) for k in large))
+        y = prog.cut(x)
+        claim(f"cut {x}", x < (y + 1) ** 3 and y * y <= x)
+        claim(f"lmo {x}", lmo(x, y) == want == prog.lmo(x)[0])
+    cuts = 0
+    for x in range(1, 1201):
+        for y in range(1, math.isqrt(x) + 1):
+            if x < (y + 1) ** 3:
+                cuts += 1
+                claim(f"lmo {x} {y}", lmo(x, y) == pi(x))
+    print(f"x from 1 to {LIMIT}; lmo also at every cut allowed for x up to 1200: {cuts} pairs")
+
+    # The pieces that the programs add up, against the statements' pieces.
+    for x in range(4, LIMIT + 1, 7):
+        y = prog.cut(x)
+        sheet = prog._sieve(x // y)
+        primes = [n for n in range(y + 1) if sheet[n]]
+        counts = [pi(n) for n in range(x // y + 1)]
+        mu = prog._mobius(y, primes)
+        factors = prog._least_factors(y, primes)
+        claim(f"mobius {y}", mu[1:] == MU[1 : y + 1])
+        claim(f"least factors {y}", factors[2:] == LEAST[2 : y + 1])
+        tables = prog._Tables(y, sheet, primes, counts, mu, factors)
+        special = sum(
+            -MU[m] * phi(x // (m * p), b)
+            for b, p in enumerate(primes)
+            for m in range(y // p + 1, y + 1)
+            if MU[m] and LEAST[m] > p
+        )
+        claim(f"special leaves {x}", prog._special_leaves(x, tables)[0] == special)
+        ordinary = prog._ordinary_leaves(x, mu)[0]
+        claim(f"leaves {x}", ordinary + special == phi(x, pi(y)))
+        for z in (x // 3, x):
+            for b in range(pi(math.isqrt(x)) + 1):
+                got = prog._phi(z, b, PRIMES, SMALL, False)[0]
+                if b == 0 or nth(b - 1) <= z:
+                    claim(f"phi {z} {b}", got == phi(z, b) == prog._phi(z, b, PRIMES, SMALL, True)[0])
+
+    print("wrong variants:")
+    one = [(x,) for x in range(1, 400)]
+    right = lambda x, *_: pi(x)
+    caught("legendre, stops at z = p already", functools.partial(legendre, early=1), right, one)
+    with_c = [(x, prog.icbrt(x)) for x in range(1, 400)]
+    caught("meissel, settled answer one too small", functools.partial(meissel, one=0), right, with_c)
+    caught("meissel, sheet too short", lambda x, c: meissel(x, 2 * c + 1), right, with_c)
+    cell = lambda **w: lambda x: table(x, **w)[1][1]
+    caught("table, large cells from the far end", cell(large_up=False), right, one)
+    caught("table, small cells from the bottom", cell(small_down=False), right, one)
+    caught("table, from p and not from p * p", cell(square=False), right, one)
+    with_y = [(x, prog.cut(x)) for x in range(1, 1500)]
+    caught("lmo, one leaf lost at the border", functools.partial(lmo, border=False), right, with_y)
+    caught("lmo, without the leaves that are 1", functools.partial(lmo, ones=False), right, with_y)
+    caught("lmo, m may have the factor p", functools.partial(lmo, least_above=False), right, with_y)
+    caught("lmo, without the pairs", functools.partial(lmo, pairs=False), right, with_y)
+    low = [(x, y) for x in range(1, 300) for y in range(1, math.isqrt(x) + 1) if (y + 1) ** 3 <= x]
+    caught("lmo, cut below the cube root", lmo, right, low)
+    high = [(x, y) for x in range(1, 300) for y in range(math.isqrt(x) + 1, x + 1)]
+    caught("lmo, cut above the square root", lmo, right, high)
+
+    print("the counterexamples of the side theorems:")
+    # T is 0 everywhere, which is right up to 1.
+    bad = 4 - (0 - 0 + 1) + 1 - 1
+    print("  meissel at 4 with a sheet up to 1:", bad, "and not", pi(4))
+    print("  lmo at 8, cut 1:", lmo(8, 1), "and not", pi(8))
+    print("  lmo at 3, cut 3:", lmo(3, 3), "and not", pi(3))
+    print("  loop at 1 with one prime:", 1 - taken(1, 1, 0, None), "and not", phi(1, 1))
+    claim("counterexamples", (bad, lmo(8, 1), lmo(3, 3), 1 - taken(1, 1, 0, None)) == (3, 5, 3, 0))
+    claim("counts", [prog.lmo(10**k)[0] for k in range(1, 7)] == [4, 25, 168, 1229, 9592, 78498])
+    for x in [*xs, *(10**k + d for k in range(4, 20) for d in (-1, 0, 1))]:
+        y = prog.cut(x)
+        claim(f"the min in cut changes nothing {x}", y == max(1, len(str(x)) // 2) * prog.icbrt(x))
+        claim(f"u is below x / y {x}", x // (y + 1) < x // y)
+    for f in failures[:20]:
+        print("FAILED:", f)
+    print("failures:", len(failures))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

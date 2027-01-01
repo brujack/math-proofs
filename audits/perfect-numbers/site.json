@@ -1,0 +1,32 @@
+{
+  "title": "The even perfect numbers, and the programs that list them",
+  "author": "Bruce Jackson",
+  "auditor": "Audited by Bruce Jackson, January 2027",
+  "background": "A number is perfect when its smaller divisors add up to the number itself: 6 = 1 + 2 + 3. Two programs in the author's `math` repository, one in Rust and one in Python, list the even perfect numbers up to a limit. They do not add up divisors. They look for primes of the form 2^p - 1 with the test of Édouard Lucas and Derrick Lehmer, and each one gives a perfect number by a rule that Euclid found; Euler proved that there are no other even ones. None of this mathematics is new here. What we add is a proof, checked by machine, that the whole method lists exactly the right numbers. These are the Lean 4 proofs in this repository, checked by the same audit tool as an external proof. A language model, Claude Opus 5.6, wrote all of it: the statements, a first draft of proofs to be sure that the statements are true, and then, without being sent that draft, the proofs audited here. Beside the six theorems below are eighteen more that it also proved. Four of them show what goes wrong without a condition: for the number 0, for p = 2, for another start than 4, and without the limit 10^54. A fifth shows that the bound on p matters. The word \"even\" has no such counterexample, because nobody knows an odd perfect number. Others proved parts of this by machine before: the archive of Mathlib, the library that these proofs build on, has Euclid's and Euler's theorem, and Mathlib has the test of Lucas and Lehmer. The proofs here use neither. They prove both directions of the test themselves, without quadratic reciprocity.",
+  "statements": {
+    "PerfectNumbers": {
+      "heading": "Euclid and Euler, the test of Lucas and Lehmer, the ten numbers and three methods",
+      "text": "An even number above 0 is the sum of its smaller divisors exactly when it is 2^(p-1) · (2^p - 1) for some p with 2^p - 1 a prime. The test: start with 4, and p - 2 times square, take away 2 and keep the remainder by 2^p - 1; for every p from 3 on, 0 is left exactly when 2^p - 1 is a prime. Up to 10^54 there are exactly ten even perfect numbers, those for p = 2, 3, 5, 7, 13, 17, 19, 31, 61 and 89. The last three statements are about whole methods: that of the Rust program, that of the Python program, and that of the Python function `generate_perfect_numbers`, which has another bound on p. Each goes through the p up to its bound, keeps those that its trial division finds to be primes, takes p = 2 without the test and tests the others, and stops at the first perfect number above the limit. Each gives a list in increasing order that holds exactly the even perfect numbers up to the limit, for every limit.",
+      "note": "Nothing here is about odd perfect numbers: nobody knows one, and nobody has proved that there is none. Nothing here says whether there are infinitely many even ones. The theorems are about the methods, and not about the programs' code, their big-number library or their running time. The functions called `generate_perfect_numbers`, one in each language, also return p with each number; the theorems are about the numbers only.",
+      "challenge_sha256": "4e47409abe15b132515e67135dd5005ded898c0e8462009537854d12dc025602"
+    }
+  },
+  "references": [
+    {
+      "title": "The programs: the perfect-numbers project of the math repository",
+      "url": "https://github.com/brujack/math/tree/master/perfect-numbers"
+    },
+    {
+      "title": "Euclid's Elements, Book IX, Proposition 36",
+      "url": "https://mathcs.clarku.edu/~djoyce/java/elements/bookIX/propIX36.html"
+    },
+    {
+      "title": "Lucas-Lehmer primality test, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Lucas%E2%80%93Lehmer_primality_test"
+    },
+    {
+      "title": "The mathlib Community, The Lean mathematical library, arXiv:1910.09336",
+      "url": "https://arxiv.org/abs/1910.09336"
+    }
+  ]
+}

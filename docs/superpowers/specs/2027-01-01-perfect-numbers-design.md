@@ -129,17 +129,16 @@ No gate reads these eighteen names: they are not in the challenge. PR1 compares 
 
 `PerfectNumbers.zero_prime` is to be our own proof, as in the README, and `lucas_lehmer_necessity`, which needs quadratic reciprocity, may be cited, as the README cites Lehmer.
 
-`perfect-numbers/forbidden.json` bans `lucas_lehmer_sufficiency` and `LucasLehmer.order_ineq`, both in `Mathlib.NumberTheory.LucasLehmer`. Four more lemmas are steps of Mathlib's proof of that direction: `LucasLehmer.ω_pow_formula`, `LucasLehmer.ω_pow_eq_neg_one`, `LucasLehmer.ω_pow_eq_one` and `LucasLehmer.order_ω`. The check of the ban file takes only ASCII names, and that does not change here. The Lean program behind the gate takes any name, so PR1 runs it for all six on the whole module, helpers included:
+`perfect-numbers/forbidden.json` bans `lucas_lehmer_sufficiency` and `LucasLehmer.order_ineq`, both in `Mathlib.NumberTheory.LucasLehmer`. Four more lemmas are steps of Mathlib's proof of that direction: `LucasLehmer.ω_pow_formula`, `LucasLehmer.ω_pow_eq_neg_one`, `LucasLehmer.ω_pow_eq_one` and `LucasLehmer.order_ω`. The check of the ban file takes only ASCII names, and that does not change here. The Lean program behind the gate takes any name. So a script, `ban.sh.txt`, checks all six with it, on the whole module, helpers included. It is written and tested, and PR1 adds it to `docs/superpowers/specs/2027-01-01-perfect-numbers/`, because code comes to master by pull request only:
 
-```bash
-lake env lean --run scripts/CheckProofs.lean --root "$PWD" --src "$PWD/perfect-numbers" forbidden \
-  PerfectNumbers.Basic lucas_lehmer_sufficiency LucasLehmer.order_ineq LucasLehmer.order_ω \
-  LucasLehmer.ω_pow_eq_one LucasLehmer.ω_pow_eq_neg_one LucasLehmer.ω_pow_formula
-```
+1. It builds the module, because the program reads the compiled module and not the source.
+2. It asks whether the six names exist, because a name that does not exist is never reached.
+3. It asks whether a constant of the module reaches one of them.
+4. It also checks the imports (R12) and compares the challenge with the skeleton, docstrings included (R2).
 
-On the draft it exits 0. With `LucasLehmer.X.ω_mul_ωb` added, which the draft does use, it names the theorems that reach it, so it can find a lemma. `lucas_lehmer_necessity` reaches none of the six, so the ban does not stop the direction that is allowed.
+On the draft it exits 0. It was also run on five bad versions, and exits 1 on each: a proof that uses `LucasLehmer.order_ω` and is not built yet, a misspelled name, an import of the Archive, `import Mathlib.Tactic`, and a changed docstring in the challenge. `lucas_lehmer_necessity` reaches none of the six, so the ban does not stop the direction that is allowed.
 
-The worker knows only the two names of the ban file, and `LucasLehmer.order_ω` is a short way to `PerfectNumbers.zero_prime`. So the docstring of that theorem names all six, and the command runs right after its proof. A body that reaches one of the six is a failed run: it is taken out again, and the evidence keeps it.
+The worker knows only the two names of the ban file, and `LucasLehmer.order_ω` is a short way to `PerfectNumbers.zero_prime`. So the docstring of that theorem names all six, and the script runs right after its proof and again at the end. A body that reaches one of the six counts as one of the three runs of its theorem and as a failed one, although the client calls it closed: it is taken out again, the evidence keeps it, `runs.txt` marks it `banned`, and the campaign script gives the theorem its next run.
 
 What the ban does not stop: Mathlib's ring for this proof, `LucasLehmer.X`, and its facts, among them `LucasLehmer.X.closed_form`, the first step of the argument. It cannot be banned, because `lucas_lehmer_necessity` uses it. What this project proves itself is the rest: that 0 makes the order of 2 + √3 exactly 2^p, and that this is too large for a prime factor below the square root.
 
@@ -180,7 +179,7 @@ Still to do: the same gates and `make test` on PR1, and the audit on two process
 - **R4.** `[PR1]` The library `PerfectNumbers` proves the six theorems of R2 under the same names, with the statements copied verbatim.
 - **R5.** `[PR1]` The library `PerfectNumbers` proves `PerfectNumbers.euclid_euler_zero`, `PerfectNumbers.game_two`, `PerfectNumbers.game_start`, `PerfectNumbers.ten_limit` and `PerfectNumbers.bound_too_low` with the statements they have in `docs/superpowers/specs/2027-01-01-perfect-numbers/skeleton.lean.txt`.
 - **R6.** `[PR1]` The library `PerfectNumbers` proves `PerfectNumbers.rust_met`, `PerfectNumbers.python_met`, `PerfectNumbers.generator_met`, `PerfectNumbers.game_exists`, `PerfectNumbers.run_exists`, `PerfectNumbers.exponent`, `PerfectNumbers.in_order`, `PerfectNumbers.length`, `PerfectNumbers.check`, `PerfectNumbers.zero_prime`, `PerfectNumbers.divide_odd`, `PerfectNumbers.divide_all` and `PerfectNumbers.loop` with the statements they have in the same file.
-- **R7.** `[PR1]` No constant of the module `PerfectNumbers.Basic` reaches `lucas_lehmer_sufficiency`, `LucasLehmer.order_ineq`, `LucasLehmer.ω_pow_formula`, `LucasLehmer.ω_pow_eq_neg_one`, `LucasLehmer.ω_pow_eq_one` or `LucasLehmer.order_ω`: the mode `forbidden` of `scripts/CheckProofs.lean` exits 0 on that module with these six names, and the command and its output are in `docs/superpowers/specs/2027-01-01-perfect-numbers/`.
+- **R7.** `[PR1]` No constant of the module `PerfectNumbers.Basic` reaches `lucas_lehmer_sufficiency`, `LucasLehmer.order_ineq`, `LucasLehmer.ω_pow_formula`, `LucasLehmer.ω_pow_eq_neg_one`, `LucasLehmer.ω_pow_eq_one` or `LucasLehmer.order_ω`: `docs/superpowers/specs/2027-01-01-perfect-numbers/ban.sh.txt`, which builds the module, asks whether the six names exist and then whether the module reaches one, exits 0 on the PR1 head, and its output is in the same directory.
 - **R8.** `[PR1]` `perfect-numbers/README.md` follows the project README standard, links the `math` repo's `perfect-numbers` project, credits Euclid, Euler, Lucas and Lehmer, says that odd perfect numbers, whether the list ends, the program code and the running time are not covered, says that the direction from prime to 0 is Mathlib's `lucas_lehmer_necessity`, names the Archive's `Theorems100.Nat.even_and_perfect_iff` as the closest known result, and has a table that names for each headline the engine whose body it is, and its helper statements.
 - **R9.** `[PR1]` `perfect-numbers/CLAUDE.md` names the two banned results and the four of R7 and says how a proof body gets into the project.
 - **R10.** `[PR1]` The root README's `## Proofs` table lists `perfect-numbers`, and `.github/workflows/perfect-numbers.yml` is the renderer's output, and `tests/test_check_project_readmes.py` expects 5 projects.
@@ -221,3 +220,21 @@ Disposition:
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
+
+## External Review
+
+### Round 1 (reviewed at `e0dc2bb67bb549cb7d0bc8be83e7f3c7be3ee825`)
+
+Report: [round1.md](2027-01-01-perfect-numbers-design.external-review/round1.md)
+
+#### Author response
+
+| finding | disposition | evidence | reviewer verdict | operator (Step 9) |
+| ------- | ----------- | -------- | ---------------- | ----------------- |
+| F1.1 | Fixed | `ban.sh.txt` builds first; a use of `LucasLehmer.order_ω` that was not built yet makes it exit 1 | unjudged | |
+| F1.2 | Fixed | `ban.sh.txt` runs the mode `forbidden-names` first; a misspelled name makes it exit 1 | unjudged | |
+| F1.3 | Fixed | section 5 says how such a run is counted, marked and followed by the next one | unjudged | |
+| F1.4 | Fixed | `ban.sh.txt` compares the six challenge entries with the skeleton; a changed docstring makes it exit 1 | unjudged | |
+| F1.5 | Fixed | `ban.sh.txt` checks the imports; an import of the Archive makes it exit 1 | unjudged | |
+
+Stopped: reviewer recommended stopping in round 1

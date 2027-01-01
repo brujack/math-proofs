@@ -5,9 +5,10 @@ import Mathlib.Tactic.IntervalCases
 import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.Ring
 
--- Sanity theorems for the audit of `factorial`. Each statement below is a hand restatement of the
--- challenge, so a change in the audited text cannot silently change what these theorems
--- check. None of them cites the sorry-bodied challenge theorems as proofs.
+-- Sanity theorems for the audit of `factorial`. Each `_unfold` theorem is a hand restatement of a
+-- challenge statement, so a change in the audited text cannot pass silently. The others check what
+-- the definitions mean and that the conditions can hold together. None of them cites the
+-- sorry-bodied challenge theorems as proofs.
 
 -- `Nat.factorial` is the product 1 * 2 * ... * n.
 theorem factorial_defining_equations :
@@ -230,3 +231,20 @@ theorem python_instance :
       · simp [h]; omega
   · intro m hm
     interval_cases m <;> simp [h₂]
+
+#print axioms factorial_defining_equations
+#print axioms division_cuts_off
+#print axioms swing_unfold
+#print axioms swing_instance
+#print axioms share_unfold
+#print axioms crossing_out
+#print axioms sieve_unfold
+#print axioms sieve_list_unfold
+#print axioms loop_instance
+#print axioms loop_exists
+#print axioms groups_hold_each_once
+#print axioms product_over_groups
+#print axioms rust_unfold
+#print axioms python_unfold
+#print axioms rust_instance
+#print axioms python_instance

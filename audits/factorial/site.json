@@ -2,7 +2,7 @@
   "title": "The prime swing method gives n!",
   "author": "Bruce Jackson",
   "auditor": "Audited by Bruce Jackson, January 2027",
-  "background": "n! is the product 1 · 2 · … · n. Two programs in the author's `math` repository, one in Rust and one in Python with gmpy2, compute it exactly in another way: they find the primes up to n, build a smaller number from them, the swing of n, and use n! = (⌊n/2⌋!)² · swing(n) again and again. These are the Lean 4 proofs in this repository that the method is right, checked by the same audit tool as an external proof. A language model, Claude Opus 5.6, wrote all of it: the statements, a first draft of proofs to be sure that the statements are true, and then, without being sent that draft, the proofs audited here. Beside the six theorems below are nineteen smaller ones that it also proved. Eleven of them show that a condition of a theorem is needed, and two show that the conditions on each whole program can hold together for every n. The proofs may use Legendre's formula, which Mathlib has. They do not cite Mathlib's bounds on a prime's share of a binomial coefficient, nor anything that reaches them.",
+  "background": "n! is the product 1 · 2 · … · n. Two programs in the author's `math` repository, one in Rust and one in Python with gmpy2, compute it exactly in another way: they find the primes up to n, build a smaller number from them, the swing of n, and use n! = (⌊n/2⌋!)² · swing(n) again and again. This is Peter Luschny's prime swing algorithm; the method is not new here. These are the Lean 4 proofs in this repository that the method is right, checked by the same audit tool as an external proof. A language model, Claude Opus 5.6, wrote all of it: the statements, a first draft of proofs to be sure that the statements are true, and then, without being sent that draft, the proofs audited here. Beside the six theorems below are nineteen smaller ones that it also proved. Eleven of them show that a condition of a theorem is needed, and two show that the conditions on each whole program can hold together for every n. The proofs may use Legendre's formula, which Mathlib has. They do not cite Mathlib's bounds on a prime's share of a binomial coefficient, nor anything that reaches them.",
   "statements": {
     "Factorial": {
       "heading": "The swing formula, two sieves and two whole methods",
@@ -15,6 +15,10 @@
     {
       "title": "The programs: the factorial project of the math repository",
       "url": "https://github.com/brujack/math/tree/master/factorial"
+    },
+    {
+      "title": "The swinging factorial, A056040 in the On-Line Encyclopedia of Integer Sequences",
+      "url": "https://oeis.org/A056040"
     },
     {
       "title": "Legendre's formula, Wikipedia",

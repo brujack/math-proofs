@@ -6,7 +6,7 @@ Why the prime swing method gives `n!` exactly, in Lean 4: the swing formula, the
 
 ## What it proves
 
-The programs, in Rust and in Python with gmpy2, do not multiply `1 · 2 · … · n`. They find the primes up to `n`, build a smaller number from them, the swing of `n`, and use `n! = (⌊n/2⌋!)² · swing(n)`, again and again until `n` is small. Six things are proved for every `n`:
+The programs, in Rust and in Python with gmpy2, do not multiply `1 · 2 · … · n`. They find the primes up to `n`, build a smaller number from them, the swing of `n`, and use `n! = (⌊n/2⌋!)² · swing(n)`, again and again until `n` is small. This is Peter Luschny's prime swing algorithm. Six things are proved for every `n`:
 
 - the swing formula itself;
 - no prime's factor in the swing is larger than `n`;
@@ -113,4 +113,5 @@ Each condition has a named counterexample: `Factorial.share_zero`, `Factorial.si
 
 ## References
 
+- The swinging factorial, OEIS A056040 (https://oeis.org/A056040).
 - The mathlib Community, The Lean mathematical library, arXiv:1910.09336 (https://arxiv.org/abs/1910.09336).

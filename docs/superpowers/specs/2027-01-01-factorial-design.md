@@ -1,7 +1,8 @@
 # factorial: the prime swing method
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes", to the question "Do you approve the factorial spec, so that I can start the proofs with Opus 5.6 on the worker?"
 - **Requested by:** the operator, 2027-01-01: "yes", to a spec with four theorems: the swing formula, the sieve, the whole method, and why it is fast. The sieve and the whole method became two theorems each, because the two programs sieve differently; the review joined each sieve to the method.
 
 ## Problem
@@ -175,21 +176,21 @@ Reviewed at commit: `45453c3` (the first draft, with five theorems)
 Finding: worth building; the statements are true and not in Mathlib. (1) No theorem joined a sieve to the method, though the Problem section promises it. (2) `Factorial.share` alone does not say why the method is fast. (3) The ban had no recorded test by a proof that gets past it.
 Assumption: that the `opus` engine closes every theorem within the budget, above all the sieve and the whole method. Running those first settles it.
 Changes: (1) `Factorial.rust` and `Factorial.python`; (2) reworded; (3) section 5.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Ergonomics
 
 Finding: (1) the worker allows `opus` four attempts a run, not eight. (2) The text outside the proofs must be frozen before the first run: imports, order and docstrings were not. (3) The operator could not read the counterexamples in the spec. (4) One test counts the projects.
 Assumption: as in Goal-Fit.
 Changes: (1) and (2) section 6 and the skeleton; (3) the skeleton has them without proofs; (4) R9.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Risk
 
 Finding: (1) the ban leaked through a third lemma. (2) The existence theorem did not show that all hypotheses hold together. (3) The sieves' `h₀` had no counterexample. (4) `Factorial.loop_one` did not say that `p = 1` is the trouble. (5) The numeric script computed the exponent by repeated division and not as the statement does.
 Assumption: as in Goal-Fit.
 Changes: all five made. The sceptic also altered eight statements, and none of the altered ones went through with the draft's proofs.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Adversarial Spec Review (comparison/judge designs only)
 
@@ -205,8 +206,8 @@ Report: [round1.md](2027-01-01-factorial-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | section 5 names both lemmas | unjudged | |
-| F1.2 | Fixed | section 4: PR1 compares by a command and shows its output | unjudged | |
-| F1.3 | Fixed | the script is in `2027-01-01-factorial/programs.py.txt` | unjudged | |
+| F1.1 | Fixed | section 5 names both lemmas | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Fixed | section 4: PR1 compares by a command and shows its output | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.3 | Fixed | the script is in `2027-01-01-factorial/programs.py.txt` | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

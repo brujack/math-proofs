@@ -1,0 +1,514 @@
+{
+ "results_version": 3,
+ "family": "e",
+ "repo": "https://github.com/brujack/math-proofs.git",
+ "sha": "d15d9029de09063ccca6e92d5bf92b30e6414a13",
+ "toolchain": "leanprover/lean4:v4.36.0",
+ "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+ "inputs": {
+  "scripts/audit_external.py": "3549418458f1ab8ee32c80e971fb400f361fb68d",
+  "scripts/audit_sources.py": "bc8db588021751b2716e53c6f6bb117b8902b3f9",
+  "scripts/audit_toolchain.py": "fdad79f7ee51e1194423c54091d9d048c1c10f60",
+  "scripts/audit_mathlib.py": "ffcd9ac550f9bece63e1030fe491fa0c0950c4bb",
+  "scripts/audit_jobs.py": "44ab46fe27f83ed151fc0d7a7b669523d78c0268",
+  "scripts/ExportCheck.lean": "f81f7bb9c016d9aefa7dfcd271901835a7d28d65",
+  "audits/e/audit.json": "60d90113b82d1667746e620fd3db142c17e4fa32",
+  "audits/tools.json": "66811f5d286eff7c16ffb7372aa4ba6a70b2ec67",
+  "audits/e/Sanity.lean": "aac8e863224fc51901b29f0132d1442ca32828c4",
+  "audits/e/E.targets.txt": "3a865057a3b94a99cd3df3e504ecaf5385d3e253",
+  "audits/patches/lean4lean-v4.36.0.patch": "e1390b593ae0975db65623e0c0185cbdf4509864",
+  "audits/patches/lean4-readdir-sorted.patch": "806d610807e72104aef2d749edc7d9836992dab7"
+ },
+ "tree_clean": true,
+ "machine": {
+  "cpu_model": "AMD Ryzen 9 7950X 16-Core Processor",
+  "threads": 32,
+  "usable_cpus": 32,
+  "mem_total_kb": 128653284
+ },
+ "tools": [
+  {
+   "name": "lean4lean",
+   "commit": "23fd0341e823a332ce5df21a1897c8afcbf34471",
+   "patch_sha256": "01c0225c4299c433db71144c25900b61c9dd338d137760e077193262eb74a759",
+   "binary_sha256": "086e780d18ea688c2b496b874f86129f01c3b01cd8632eb6c20a8740f6dd1fa5"
+  }
+ ],
+ "source_toolchains": {
+  "leanprover/lean4:v4.36.0": "ecec6cbc274ac6bcfcef8f537cccfc6135c65905a157e3c92877dad9a2f8c339"
+ },
+ "started": "2027-01-01T07:47:41Z",
+ "finished": "2027-01-01T07:59:05Z",
+ "checks": [
+  {
+   "id": "S0",
+   "name": "sandbox self-test",
+   "status": "pass",
+   "seconds": 0.30863423692062497,
+   "peak_rss_kb": 21716,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C1",
+   "name": "challenge pins and rules",
+   "status": "pass",
+   "seconds": 0.00010733504313975573,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C14",
+   "name": "independent statement source",
+   "status": "pass",
+   "seconds": 5.259993486106396e-06,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "no independent statement source",
+   "reason": "",
+   "kernels": null,
+   "sources": [],
+   "c10": null
+  },
+  {
+   "id": "C2",
+   "name": "pristine Mathlib",
+   "status": "pass",
+   "seconds": 4.067737431032583,
+   "peak_rss_kb": null,
+   "counts": {
+    "packages": 9
+   },
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C18",
+   "name": "Mathlib from source",
+   "status": "pass",
+   "seconds": 10.386425042990595,
+   "peak_rss_kb": null,
+   "counts": {
+    "files": 63945
+   },
+   "log": null,
+   "detail": "lean=source",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C3",
+   "name": "challenge build and export",
+   "status": "pass",
+   "seconds": 4.751977025996894,
+   "peak_rss_kb": 561332,
+   "counts": {
+    "E.module_system_warnings": 5,
+    "E.thm": 7616,
+    "E.def": 3371,
+    "E.inductive": 473,
+    "E.opaque": 2,
+    "E.quot": 4,
+    "E.axiom": 4
+   },
+   "log": "logs/C3.log",
+   "detail": "E: unattested",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C4",
+   "name": "sanity theorems",
+   "status": "pass",
+   "seconds": 1.1654981360770762,
+   "peak_rss_kb": 313788,
+   "counts": {
+    "theorems": 14
+   },
+   "log": "logs/C4.log",
+   "detail": "sanity_sha256 6d0301c942a328f9e63eeb62b947209017ab5286032e120ee69e5c6c02b1fa5e",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C5",
+   "name": "solution build",
+   "status": "pass",
+   "seconds": 4.348007927997969,
+   "peak_rss_kb": 633460,
+   "counts": {
+    "modules": 2,
+    "files": 32
+   },
+   "log": null,
+   "detail": "C5: pass",
+   "reason": "C5: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C6",
+   "name": "source scan",
+   "status": "pass",
+   "seconds": 0.019529485027305782,
+   "peak_rss_kb": null,
+   "counts": {
+    "axiom": 0,
+    "sorry": 0,
+    "admit": 0,
+    "native_decide": 0,
+    "implemented_by": 0,
+    "extern": 0,
+    "ofReduceBool": 0,
+    "skipKernelTC": 0,
+    "run_cmd": 0,
+    "initialize": 0,
+    "IO.": 0,
+    "unsafe": 0,
+    "decide +kernel": 0
+   },
+   "log": null,
+   "detail": "C6: pass",
+   "reason": "C6: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C7",
+   "name": "axioms (corroboration)",
+   "status": "pass",
+   "seconds": 1.1774228409631178,
+   "peak_rss_kb": 302440,
+   "counts": {
+    "theorems": 7
+   },
+   "log": null,
+   "detail": "C7: pass",
+   "reason": "C7: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C9",
+   "name": "leanchecker --fresh",
+   "status": "pass",
+   "seconds": 260.12763650901616,
+   "peak_rss_kb": 1097648,
+   "counts": {
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C9: pass",
+   "reason": "C9: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C10",
+   "name": "lean4lean replay",
+   "status": "pass",
+   "seconds": 6.736057588947006,
+   "peak_rss_kb": 323880,
+   "counts": {
+    "workers": 13,
+    "modules": 2,
+    "replays": 2,
+    "dupskips": 0
+   },
+   "log": null,
+   "detail": "C10: pass",
+   "reason": "C10: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": {
+    "limit_gib": 8,
+    "peak_rss_kb": 323880,
+    "peak_module": "E.Basic",
+    "longest_seconds": 6.731861203094013,
+    "longest_module": "E.Basic",
+    "not_passed": [],
+    "away": [],
+    "own_limits": [],
+    "dupskips": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    },
+    "dupproofs": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    },
+    "empty_modules": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    }
+   }
+  },
+  {
+   "id": "C11",
+   "name": "solution export",
+   "status": "pass",
+   "seconds": 4.494811492040753,
+   "peak_rss_kb": 910532,
+   "counts": {
+    "E.thm": 12839,
+    "E.def": 4681,
+    "E.inductive": 603,
+    "E.opaque": 2,
+    "E.quot": 4,
+    "E.axiom": 3
+   },
+   "log": null,
+   "detail": "C11: pass",
+   "reason": "C11: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C19",
+   "name": "export faithfulness",
+   "status": "pass",
+   "seconds": 13.663452781038359,
+   "peak_rss_kb": 670856,
+   "counts": {
+    "E_challenge_n": 12484,
+    "E_challenge_u": 0,
+    "E_solution_n": 19412,
+    "E_solution_u": 0,
+    "E_statements_n": 12483,
+    "E_statements_u": 1
+   },
+   "log": null,
+   "detail": "C19: pass",
+   "reason": "C19: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C12",
+   "name": "lake comparator",
+   "status": "pass",
+   "seconds": 27.29705720592756,
+   "peak_rss_kb": 694888,
+   "counts": {
+    "E.accepted": 18128
+   },
+   "log": "logs/C12.log",
+   "detail": "C12: pass",
+   "reason": "C12: pass",
+   "kernels": [
+    {
+     "comparator": "E",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "E",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "E",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "E",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "E",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C15",
+   "name": "source leanchecker --fresh",
+   "status": "pass",
+   "seconds": 257.9774057189934,
+   "peak_rss_kb": 1094064,
+   "counts": {
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C15: pass",
+   "reason": "C15: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C16",
+   "name": "source export comparison",
+   "status": "pass",
+   "seconds": 5.6582531470339745,
+   "peak_rss_kb": 646368,
+   "counts": {
+    "exports": 2
+   },
+   "log": null,
+   "detail": "C16: pass",
+   "reason": "C16: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C17",
+   "name": "source lake comparator",
+   "status": "pass",
+   "seconds": 27.328973372932523,
+   "peak_rss_kb": 734232,
+   "counts": {
+    "E.accepted": 18128
+   },
+   "log": "logs/C17.log",
+   "detail": "C17: pass",
+   "reason": "C17: pass",
+   "kernels": [
+    {
+     "comparator": "E",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "E",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "E",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "E",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "E",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C13",
+   "name": "end-of-run integrity",
+   "status": "pass",
+   "seconds": 3.8918133520055562,
+   "peak_rss_kb": null,
+   "counts": {
+    "exports": 2,
+    "modules": 2
+   },
+   "log": null,
+   "detail": "C13: pass",
+   "reason": "C13: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  }
+ ],
+ "comparators": [
+  {
+   "name": "E",
+   "theorem_names": [
+    "E.tail",
+    "E.split",
+    "E.digits",
+    "E.digits_exact",
+    "E.digits_zeros",
+    "E.program",
+    "E.irrational"
+   ],
+   "challenge_export": {
+    "sha256": "8c98a38ea674ccb05466594f9ce0c043fa37aae912fe324b7878d7cfbd863e66",
+    "reference": null,
+    "attestation": "unattested"
+   },
+   "solution_export": {
+    "sha256": "e8d90143e4562d1bda6a188976db335644848a28e2a5f5c43ad606648f81484f",
+    "reference": null,
+    "attestation": "unattested"
+   }
+  }
+ ],
+ "sanity_theorems": [
+  "exp_one_is_the_series",
+  "factorial_defining_equations",
+  "floor_cuts_off",
+  "tail_unfold",
+  "split_unfold",
+  "split_instance",
+  "digits_unfold",
+  "digits_instance",
+  "digits_exact_unfold",
+  "fract_is_the_rest",
+  "digits_zeros_unfold",
+  "program_unfold",
+  "irrational_unfold",
+  "irrational_excludes_fractions"
+ ],
+ "away": {
+  "requested": [],
+  "planned": []
+ },
+ "dependencies": {
+  "sha256": "8159c1001b06a5a6b77abf2b480d904bbb56351248f9281d838e4a061c4bbff3",
+  "lines": 42939
+ },
+ "checkers": {
+  "lean4lean": "086e780d18ea688c2b496b874f86129f01c3b01cd8632eb6c20a8740f6dd1fa5",
+  "leanchecker": "2b2ff08805ace61c935b023f8114ac3f7f1d3bc79cb4e8c47ef7801a5af58798",
+  "source_leanchecker": "d69381dd33e608d03d44f3579550a8369ab3190acd5a2849be3e148940559b02"
+ },
+ "jobs": {},
+ "verdict": "pass",
+ "dupskips": {
+  "count": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "manifest": {
+  "sha256": "74294a3cdf1a20c2d6f47acba23c158b34fdd49e6df838ea5917203697f38e86",
+  "lines": 32
+ }
+}

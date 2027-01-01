@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/brujack/math-proofs/actions/workflows/perfect-numbers.yml/badge.svg?event=pull_request)](https://github.com/brujack/math-proofs/actions/workflows/perfect-numbers.yml)
 
-Why three programs list exactly the even perfect numbers, in Lean 4: Euclid's and Euler's theorem, the test of Lucas and Lehmer, the ten numbers up to 10^54, and each whole method. Back to the [root](../README.md). The programs are in the [`perfect-numbers` project of the `math` repo](https://github.com/brujack/math/tree/master/perfect-numbers).
+Why the methods of two programs and of a library function list exactly the even perfect numbers, in Lean 4: Euclid's and Euler's theorem, the test of Lucas and Lehmer, the ten numbers up to 10^54, and each whole method. Back to the [root](../README.md). The programs are in the [`perfect-numbers` project of the `math` repo](https://github.com/brujack/math/tree/master/perfect-numbers).
 
 ## What it proves
 
-A number is perfect when its smaller divisors add up to the number itself: 6 = 1 + 2 + 3. The programs, in Rust and in Python, do not add up divisors. For each prime `p` up to a bound they play a game of squares: start with 4, and `p - 2` times square, take away 2 and keep the remainder by `2^p - 1`. Each 0 at the end gives the perfect number `2^(p-1) · (2^p - 1)`. Six things are proved:
+A number is perfect when its smaller divisors add up to the number itself: 6 = 1 + 2 + 3. The programs, in Rust and in Python, do not add up divisors. For `p = 2` they take 3 as a prime without a game. For each larger prime `p` up to a bound they play a game of squares: start with 4, and `p - 2` times square, take away 2 and keep the remainder by `2^p - 1`. Each 0 at the end, and `p = 2`, gives the perfect number `2^(p-1) · (2^p - 1)`. Six things are proved:
 
 - an even number above 0 is perfect exactly when it is `2^(p-1) · (2^p - 1)` for some `p` with `2^p - 1` a prime (Euclid and Euler);
 - for every `p` from 3 on, the game ends with 0 exactly when `2^p - 1` is a prime (Lucas and Lehmer);
@@ -31,7 +31,7 @@ Write `M` for `2^p - 1`.
 
 - **Euclid and Euler.** Write an even number as `2^k · m` with `m` odd and `k` at least 1. All its divisors together make `2^(k+1) - 1` times the divisors of `m` together. If the number is perfect, this is twice the number. Then `2^(k+1) - 1` divides `m`, and there is only room for `m = 2^(k+1) - 1` and for `m` to be a prime. The same sum read backwards gives Euclid's half.
 - **Why a 0 means a prime.** Take the powers of `2 + √3`. Each is `a + b√3` with whole numbers `a` and `b`, and always `a² - 3b² = 1`. Step `i` of the game is twice the `a` of the power `2^i`. Suppose `M` is not a prime. Then it has a prime factor `q` with `q² ≤ M`. Keep only the remainders by `q`. A 0 at the end makes the power `2^(p-1)` equal to -1, and from this no two of the first `2^p` powers are the same pair `(a, b)`. But there are only `q²` pairs, and `q² ≤ 2^p - 1`. That is one too few.
-- **Why a prime gives 0.** The usual proof needs quadratic reciprocity; this one does with Pascal's triangle. Let `M` be a prime. In row `M` of the triangle, `M` divides every number but the two ones at the ends. So up to multiples of `M`, the power `M` of a sum is the sum of the powers `M`. Used on `1 + √3` and on two sums like it, this gives the power `2^(p-1)` of `2 + √3`, up to multiples of `M`: it is -1. Then the last step of the game is 0.
+- **Why a prime gives 0.** The usual proof needs quadratic reciprocity; this one does with Pascal's triangle. Let `p` be at least 3 and `M` a prime. In row `M` of the triangle, `M` divides every number but the two ones at the ends. So up to multiples of `M`, the power `M` of a sum is the sum of the powers `M`. Used on `1 + 1`, on `1 + (-1 + √-3)`, which shows that 3 is not a square here, and on `1 + √3`, this gives the power `2^(p-1)` of `2 + √3`, up to multiples of `M`: it is -1. Then the last step of the game is 0.
 - **The ten.** For each `p` below 91 that is not in the list and is a prime, the proof names a factor of `2^p - 1`, such as 193,707,721 for `p = 67`. For 31, 61 and 89 it plays the game.
 - **The programs.** If `M` is a prime, so is `p`, so trying prime `p` only misses nothing. The number that belongs to `p` has `2p - 1` binary digits, so the bounds on `p` miss nothing either. A larger `p` gives a larger number, so the loop may stop at the first one above the limit.
 
@@ -45,7 +45,7 @@ Main lemmas:
 - `Fintype.exists_ne_map_eq_of_card_lt`: with more things than places, two things share a place.
 - `Nat.add_one_mul_choose_eq`: how the numbers of Pascal's triangle hang together, for the direction from a prime to 0.
 
-The citation ban keeps the proofs from citing Mathlib's own proof that a 0 means a prime. The other direction was free to cite, and the proof does not: no theorem here reaches anything of Mathlib's file on the Lucas-Lehmer test, or any Legendre symbol, Gauss sum or reciprocity law. The file `reach.txt` in the evidence directory shows it.
+The citation ban keeps the proofs from citing Mathlib's own proof that a 0 means a prime. The other direction was free to cite, and the proof does not: none of the 24 theorems reaches anything in Mathlib's file on the Lucas-Lehmer test or in its files on squares modulo a prime, Gauss sums and reciprocity. The file `reach.txt` in the evidence directory shows it.
 
 ## The proof in Lean
 
@@ -68,7 +68,7 @@ The citation ban keeps the proofs from citing Mathlib's own proof that a 0 means
 | 13 | The next one belongs to `p = 107` | `PerfectNumbers/Basic.lean:PerfectNumbers.ten_limit` |
 | 14 | The Rust program's trial division finds the primes | `PerfectNumbers/Basic.lean:PerfectNumbers.divide_odd` |
 | 15 | The Python program's trial division finds the primes | `PerfectNumbers/Basic.lean:PerfectNumbers.divide_all` |
-| 16 | The loop that the three share lists the right numbers, for every bound that is high enough | `PerfectNumbers/Basic.lean:PerfectNumbers.loop` |
+| 16 | The loop that all of them share lists the right numbers, for every bound that is high enough | `PerfectNumbers/Basic.lean:PerfectNumbers.loop` |
 | 17 | The loop exists for every bound | `PerfectNumbers/Basic.lean:PerfectNumbers.run_exists` |
 | 18 | The whole Rust method | `PerfectNumbers/Basic.lean:PerfectNumbers.rust` |
 | 19 | Its conditions can hold together, for every limit | `PerfectNumbers/Basic.lean:PerfectNumbers.rust_met` |

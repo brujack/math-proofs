@@ -1,6 +1,6 @@
 # perfect-numbers — Claude Code Instructions
 
-The even perfect numbers, in Lean 4: Euclid and Euler, the Lucas-Lehmer test as a game of squares, the ten up to 10^54, and the whole method of three programs that list them. Read the repo-root `CLAUDE.md` first; its rigor rules apply here.
+The even perfect numbers, in Lean 4: Euclid and Euler, the Lucas-Lehmer test as a game of squares, the ten up to 10^54, and the whole methods of two programs and a library function that list them. Read the repo-root `CLAUDE.md` first; its rigor rules apply here.
 
 - `challenge/PerfectNumbersChallenge.lean`, `comparator.json` and `forbidden.json` are operator-reviewed. Never edit them to make a gate pass.
 - Every proof body arrives through `worker_client.py prove perfect-numbers <theorem> --engine opus --apply`; never write one by hand (spec 2027-01-01-perfect-numbers-design).

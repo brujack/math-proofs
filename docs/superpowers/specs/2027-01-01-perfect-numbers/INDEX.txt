@@ -15,8 +15,8 @@ result with the library.
 statements.txt: its output.
 ban.sh.txt: the six banned lemmas, the imports and the docstrings of the challenge (R2, R7, R12).
 ban.txt: its output.
-reach.lean.txt: counts what each of five theorems reaches that has to do with the Lucas-Lehmer test,
-Legendre symbols, reciprocity or Gauss sums. Mathlib's lucas_lehmer_necessity is the control.
+reach.lean.txt: counts what each of the 24 theorems reaches in Mathlib's files on the Lucas-Lehmer
+test, on squares modulo a prime, on Gauss sums and on reciprocity. Three Mathlib theorems are controls.
 reach.txt: its output.
 verify.txt: output of scripts/verify_prove_journal.py.
 campaign.log.txt: when each run ended. The first one began at 2027-01-01T19:17:22Z.

@@ -28,6 +28,7 @@
     "test_audit_away_record.py",
     "test_audit_host.py",
     "test_audit_jobs.py",
+    "test_audit_known_bad.py",
     "test_audit_mathlib.py",
     "test_audit_pack.py",
     "test_audit_prune.py",

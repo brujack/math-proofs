@@ -54,7 +54,7 @@ The audited code chooses no text in the published record ([ADR-0007](docs/adr/00
 | [beal-385](https://brujack.github.io/math-proofs/beal-385/) | [openai/math](https://github.com/openai/math) at `d8a83e95`: Beal's conjecture and Fermat's Last Theorem | pass, 18 of 18 checks on two machines (2026-12-28) |
 | [euclid](https://brujack.github.io/math-proofs/euclid/) | [euclid](euclid/) at `e3abfc67`: Euclid's theorem, there are infinitely many primes | pass, 18 of 18 checks on two machines (2026-12-28) |
 | [fib](https://brujack.github.io/math-proofs/fib/) | [fib](fib/) at `3ff15a84`: the Fibonacci partial sums, coprime neighbours and the gcd identity | pass, 18 of 18 checks on two machines (2026-12-28) |
-| [e](https://brujack.github.io/math-proofs/e/) | [e](e/) at `d15d9029`: the error of the series for e, binary splitting, the digits, and that e is irrational | not recorded yet |
+| [e](https://brujack.github.io/math-proofs/e/) | [e](e/) at `d15d9029`: the error of the series for e, binary splitting, the digits, and that e is irrational | pass, 19 of 19 checks on two machines (2027-01-01) |
 | [openai-bsd](https://brujack.github.io/math-proofs/openai-bsd/) | [openai/math](https://github.com/openai/math) at `25d68c07`: weak Birch and Swinnerton-Dyer over ℚ and the elliptic Riemann hypothesis | pass, 18 of 18 checks, each on two processor models (2026-12-30) |
 
 Can the audit fail? The proofs in [math-proofs-known-bad](https://github.com/brujack/math-proofs-known-bad) are test specimens. Six are fake on purpose, claim Goldbach's conjecture, which nobody has proved, and must be refused, each by the checks that [`audits/known-bad.json`](audits/known-bad.json) names. The seventh is honest and must pass.

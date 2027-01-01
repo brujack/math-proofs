@@ -1,7 +1,7 @@
 {
   "title": "The digits of e, and that e is irrational",
   "author": "Bruce Jackson",
-  "auditor": "Audited by Bruce Jackson, December 2026",
+  "auditor": "Audited by Bruce Jackson, January 2027",
   "background": "The number e is the sum of 1/k! over all k ≥ 0. Two programs in the author's `math` repository, one in Rust and one in Python with gmpy2, compute its digits: they add the first N terms with whole numbers only, by binary splitting, and divide once at the end. These are the Lean 4 proofs in this repository that the method is right, checked by the same audit tool as an external proof. Language models wrote all of it: Claude Opus 5.6 wrote the statements and a first draft of proofs, which the provers were not sent, and Claude Opus 5.5 wrote the proofs of the seven theorems below. Of the thirteen smaller checks beside them, Opus 5.5 proved nine and a local model, qwen4:35b-a3b, proved four. The proofs do not cite Mathlib's own bounds on the error of this series, nor anything that reaches them.",
   "statements": {
     "E": {

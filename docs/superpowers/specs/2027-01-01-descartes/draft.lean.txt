@@ -708,35 +708,39 @@ theorem pair_pos (x y u v : ℤ) (h : (x + y + u + v) ^ 2 = 2 * (x ^ 2 + y ^ 2 +
   have h6 : x - y = 0 := by simpa using h3
   rcases mul_eq_zero.1 h5 with h7 | h7 <;> omega
 
-theorem root_inv (a : Fin 4 → ℤ) (hr : (∑ j, a j) ^ 2 = 2 * ∑ j, a j ^ 2)
-    (hn : ∃ m, a m < 0 ∧ ∀ j, j ≠ m → 0 < a j)
-    (hred : ∀ m, (∀ j, a j ≤ a m) → a m ≤ 2 * ∑ j, a j - 3 * a m) (i : Fin 4) :
-    Inv 1 (sw a i) i ∧ 0 < sw a i i := by
+theorem ring_pairs (a : Fin 4 → ℤ) (hr : (∑ j, a j) ^ 2 = 2 * ∑ j, a j ^ 2)
+    (hn : ∃ m, a m < 0 ∧ ∀ j, j ≠ m → 0 < a j) : ∀ i l, i ≠ l → 1 ≤ a i + a l := by
   obtain ⟨m, hm, hp⟩ := hn
   have hne : ∀ j, a j ≠ 0 := by
     intro j; by_cases h : j = m
     · subst h; omega
     · have := hp j h; omega
-  have pairs : ∀ i l, i ≠ l → 1 ≤ a i + a l := by
-    intro i l hil
-    by_cases hi : i = m ∨ l = m
-    · obtain ⟨u, v, hu, hv, hs⟩ : ∃ u v : Fin 4, u ≠ m ∧ v ≠ m ∧ ∀ f : Fin 4 → ℤ, ∑ j, f j = f i + f l + f u + f v := by
-        have A : ∀ i l : Fin 4, ∃ u v : Fin 4, u ≠ i ∧ u ≠ l ∧ v ≠ i ∧ v ≠ l ∧ u ≠ v := by decide
-        obtain ⟨u, v, h1, h2, h3, h4, h5⟩ := A i l
-        refine ⟨u, v, ?_, ?_, fun f => ?_⟩
-        · rcases hi with h | h <;> rw [← h] <;> assumption
-        · rcases hi with h | h <;> rw [← h] <;> assumption
-        · have A : ∀ i l u v : Fin 4, i ≠ l → u ≠ i → u ≠ l → v ≠ i → v ≠ l → u ≠ v →
-              (Finset.univ : Finset (Fin 4)) = {i, l, u, v} := by decide
-          rw [A i l u v hil h1 h2 h3 h4 h5, Finset.sum_insert, Finset.sum_insert, Finset.sum_insert, Finset.sum_singleton]
-          · ring
-          · simpa using h5
-          · simp [Ne.symm h2, Ne.symm h4]
-          · simp [hil, Ne.symm h1, Ne.symm h3]
-      rw [hs, hs] at hr
-      exact pair_pos _ _ _ _ hr (hne i) (hp u hu) (hp v hv)
-    · rw [not_or] at hi
-      have := hp i hi.1; have := hp l hi.2; omega
+  intro i l hil
+  by_cases hi : i = m ∨ l = m
+  · obtain ⟨u, v, hu, hv, hs⟩ : ∃ u v : Fin 4, u ≠ m ∧ v ≠ m ∧ ∀ f : Fin 4 → ℤ, ∑ j, f j = f i + f l + f u + f v := by
+      have A : ∀ i l : Fin 4, ∃ u v : Fin 4, u ≠ i ∧ u ≠ l ∧ v ≠ i ∧ v ≠ l ∧ u ≠ v := by decide
+      obtain ⟨u, v, h1, h2, h3, h4, h5⟩ := A i l
+      refine ⟨u, v, ?_, ?_, fun f => ?_⟩
+      · rcases hi with h | h <;> rw [← h] <;> assumption
+      · rcases hi with h | h <;> rw [← h] <;> assumption
+      · have A : ∀ i l u v : Fin 4, i ≠ l → u ≠ i → u ≠ l → v ≠ i → v ≠ l → u ≠ v →
+            (Finset.univ : Finset (Fin 4)) = {i, l, u, v} := by decide
+        rw [A i l u v hil h1 h2 h3 h4 h5, Finset.sum_insert, Finset.sum_insert, Finset.sum_insert, Finset.sum_singleton]
+        · ring
+        · simpa using h5
+        · simp [Ne.symm h2, Ne.symm h4]
+        · simp [hil, Ne.symm h1, Ne.symm h3]
+    rw [hs, hs] at hr
+    exact pair_pos _ _ _ _ hr (hne i) (hp u hu) (hp v hv)
+  · rw [not_or] at hi
+    have := hp i hi.1; have := hp l hi.2; omega
+
+theorem root_inv (a : Fin 4 → ℤ) (hr : (∑ j, a j) ^ 2 = 2 * ∑ j, a j ^ 2)
+    (hn : ∃ m, a m < 0 ∧ ∀ j, j ≠ m → 0 < a j)
+    (hred : ∀ m, (∀ j, a j ≤ a m) → a m ≤ 2 * ∑ j, a j - 3 * a m) (i : Fin 4) :
+    Inv 1 (sw a i) i ∧ 0 < sw a i i := by
+  obtain ⟨m, hm, hp⟩ := hn
+  have pairs := ring_pairs a hr ⟨m, hm, hp⟩
   obtain ⟨t, ht⟩ : ∃ t, ∀ j, a j ≤ a t := Finite.exists_max a
   have htpos : 0 < a t := by
     have A : ∀ m : Fin 4, ∃ j : Fin 4, j ≠ m := by decide
@@ -915,6 +919,40 @@ theorem walk (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (n : ℤ)
       · right
         exact ⟨i, List.mem_finRange i, (hmem i _).2 ⟨v, hv, hj, h2⟩⟩
 
+/-! ### every accepted ring is a real one -/
+theorem ring_places (a b c d : ℝ) (ha : a ≠ 0) (hb : b ≠ 0) (hc : c ≠ 0) (hd : d ≠ 0) (hab : a + b ≠ 0)
+    (h : (a + b + c + d) ^ 2 = 2 * (a ^ 2 + b ^ 2 + c ^ 2 + d ^ 2)) :
+    ∃ z : Fin 4 → ℂ, ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / ![a, b, c, d] i + 1 / ![a, b, c, d] j| := by
+  have N : ∀ (x : ℂ) (r : ℝ), x.re ^ 2 + x.im ^ 2 = r ^ 2 → ‖x‖ = |r| := by
+    intro x r h
+    rw [← abs_norm x, ← sq_eq_sq_iff_abs_eq_abs, Complex.sq_norm, Complex.normSq_apply]; linarith
+  obtain ⟨r, hr⟩ : ∃ r, r = (d - a - b - c) / 2 := ⟨_, rfl⟩
+  have hd' : d = a + b + c + 2 * r := by rw [hr]; ring
+  have hs : r ^ 2 = a * b + b * c + c * a := by rw [hr]; linarith [h]
+  have key : ∀ x₁ y₁ x₂ y₂ k l : ℝ, k ≠ 0 → l ≠ 0 →
+      (x₁ * l - x₂ * k) ^ 2 + (y₁ * l - y₂ * k) ^ 2 = (k + l) ^ 2 →
+      (x₁ / k - x₂ / l) ^ 2 + (y₁ / k - y₂ / l) ^ 2 = (1 / k + 1 / l) ^ 2 := by
+    intro x₁ y₁ x₂ y₂ k l hk hl h
+    field_simp
+    linear_combination h
+  -- bend times place, for each of the four
+  have hX : ∀ k : ℝ, (a * (a - b - k) - b * k) / (a * (a + b)) * (a * (a + b)) = a * (a - b - k) - b * k := fun k => by field_simp
+  let X : Fin 4 → ℝ := ![0, -(a + b) / a, (a * (a - b - c) - b * c) / (a * (a + b)), (a * (a - b - d) - b * d) / (a * (a + b))]
+  let Y : Fin 4 → ℝ := ![0, 0, 2 * r / (a + b), 2 * (b + a + r) / (a + b)]
+  let K : Fin 4 → ℝ := ![a, b, c, d]
+  have hK : ∀ i, K i ≠ 0 := by intro i; fin_cases i <;> simp [K] <;> assumption
+  have E : ∀ i j, i < j → (X i * K j - X j * K i) ^ 2 + (Y i * K j - Y j * K i) ^ 2 = (K i + K j) ^ 2 := by
+    intro i j hij
+    fin_cases i <;> fin_cases j <;> simp at hij <;> simp [X, Y, K] <;> rw [hd'] at * <;> field_simp <;> grind
+  have E' : ∀ i j, i ≠ j → (X i * K j - X j * K i) ^ 2 + (Y i * K j - Y j * K i) ^ 2 = (K i + K j) ^ 2 := by
+    intro i j hij
+    rcases lt_or_gt_of_ne hij with h | h
+    · exact E i j h
+    · have := E j i h; linear_combination this
+  refine ⟨fun i => ⟨X i / K i, Y i / K i⟩, fun i j hij => N _ _ ?_⟩
+  have := key (X i) (Y i) (X j) (Y j) (K i) (K j) (hK i) (hK j) (E' i j hij)
+  simpa using this
+
 /-! ### the walk exists, and its length depends on the bends only -/
 theorem run_exists {V : Type*} [AddCommGroup V] (b : V → ℤ) (n : ℤ) :
     ∃ R : (Fin 4 → V) → Fin 4 → List V, ∀ q j, R q j = q j :: (List.finRange 4).flatMap fun i =>
@@ -1001,10 +1039,11 @@ end Desc
 
 public section
 
-/-- Descartes' rule. Four circles have the places `z` and the bends `k`; a bend is 1 over the radius, and a
-ring around the others has a negative one. Two circles touch when the distance of their places is the sum
-of their radii, with the signs. When each of the four touches each other one, the square of the sum of
-the bends is twice the sum of their squares. -/
+/-- Descartes' rule. Four circles have the places `z`, which are their centres, and the bends `k`. A bend is
+1 over the radius; a ring around the others has a negative one. No bend is 0, so there is no straight
+line among them. Two circles touch when the distance of their places is `|1 / k i + 1 / k j|`: the sum of
+the radii for two circles side by side, and the difference when one is a ring around the other. When each
+of the four touches each other one, the square of the sum of the bends is twice the sum of their squares. -/
 theorem Descartes.rule (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
     (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) :
     (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 :=
@@ -1016,29 +1055,44 @@ theorem Descartes.rule_places (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ 
     (∑ i, k i * z i) ^ 2 = 2 * ∑ i, (k i * z i) ^ 2 :=
   Desc.rule_places k z hk ht
 
-/-- `Descartes.rule` without `hk`: where Lean reads `1 / 0` as 0, two points between two circles would count. -/
+/-- `Descartes.rule` and `Descartes.rule_places` without `hk`: where Lean reads `1 / 0` as 0, two points
+between two circles would count as circles. -/
 theorem Descartes.rule_flat :
+    (¬ ∀ (k : Fin 4 → ℝ) (z : Fin 4 → ℂ), (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) →
+      (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2) ∧
     ¬ ∀ (k : Fin 4 → ℝ) (z : Fin 4 → ℂ), (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) →
-      (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 :=
+      (∑ i, k i * z i) ^ 2 = 2 * ∑ i, (k i * z i) ^ 2 :=
   by
-  intro h
   have N : ∀ (a : ℂ) (r : ℝ), a.re ^ 2 + a.im ^ 2 = r ^ 2 → ‖a‖ = |r| := by
     intro a r h
     rw [← abs_norm a, ← sq_eq_sq_iff_abs_eq_abs, Complex.sq_norm, Complex.normSq_apply]; linarith
-  have := h ![0, 0, 1, 2] ![0, 0, -1, 1 / 2] (by
+  have ht : ∀ i j : Fin 4, i ≠ j → ‖(![0, 0, -1, 1 / 2] : Fin 4 → ℂ) i - (![0, 0, -1, 1 / 2] : Fin 4 → ℂ) j‖ =
+      |1 / (![0, 0, 1, 2] : Fin 4 → ℝ) i + 1 / (![0, 0, 1, 2] : Fin 4 → ℝ) j| := by
     intro i j hij
     apply N
-    fin_cases i <;> fin_cases j <;> simp at hij ⊢ <;> norm_num)
-  simp [Fin.sum_univ_four] at this
-  norm_num at this
+    fin_cases i <;> fin_cases j <;> simp at hij ⊢ <;> norm_num
+  constructor
+  · intro h
+    have := h _ _ ht
+    simp [Fin.sum_univ_four] at this
+    norm_num at this
+  · intro h
+    have := h _ _ ht
+    simp [Fin.sum_univ_four] at this
 
-/-- `Descartes.rule` without `ht`: four circles of bend 1 that need not touch. -/
+/-- The same two without `ht`: four circles of bend 1, all at the place 1. -/
 theorem Descartes.rule_apart :
-    ¬ ∀ k : Fin 4 → ℝ, (∀ i, k i ≠ 0) → (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 :=
+    (¬ ∀ (k : Fin 4 → ℝ) (_ : Fin 4 → ℂ), (∀ i, k i ≠ 0) → (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2) ∧
+    ¬ ∀ (k : Fin 4 → ℝ) (z : Fin 4 → ℂ), (∀ i, k i ≠ 0) →
+      (∑ i, k i * z i) ^ 2 = 2 * ∑ i, (k i * z i) ^ 2 :=
   by
-  intro h
-  have := h (fun _ => 1) (by simp)
-  norm_num at this
+  constructor
+  · intro h
+    have := h (fun _ => 1) (fun _ => 1) (by simp)
+    norm_num at this
+  · intro h
+    have := h (fun _ => 1) (fun _ => 1) (by simp)
+    norm_num at this
 
 /-- The fourth bend is the sum of the three others, plus or minus twice a square root. -/
 theorem Descartes.two_answers (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
@@ -1049,10 +1103,12 @@ theorem Descartes.two_answers (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ 
   simp only [Fin.sum_univ_four] at h
   linarith [h]
 
-/-- The other circle. Take away circle `i`. A circle with bend `l` and place `w` touches the three that are
-left exactly when it is circle `i` again, or the one other circle: its bend is twice the sum of the three
-bends minus the old one, and its bend times its place follows the same rule. (`2 * ∑ j, k j - 3 * k i` is
-twice the sum of the three others minus `k i`.) -/
+/-- The other circle. Four circles touch each other, and no bend is 0. Take away circle `i`. A circle with
+bend `l` and place `w` touches the three that are left exactly when it is circle `i` again, or the one
+other circle: its bend is twice the sum of the three bends minus the old one, and its bend times its
+place follows the same rule. When that gives bend 0, the other one is a straight line and no circle, and
+only circle `i` touches the three. (`2 * ∑ j, k j - 3 * k i` is twice the sum of the three others minus
+`k i`.) -/
 theorem Descartes.other_circle (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
     (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|)
     (i : Fin 4) (l : ℝ) (w : ℂ) :
@@ -1146,6 +1202,33 @@ theorem Descartes.other_apart :
   have := (h (fun _ => 1) (fun _ => 0) (by simp) 0 1 0).2 (Or.inl ⟨rfl, rfl⟩) 1 (by decide)
   norm_num at this
 
+/-- Bends 1, 1, 4 and 12 touch each other, and the swap of the 12 gives bend 0: there is no other circle
+then. -/
+theorem Descartes.other_line :
+    ∃ z : Fin 4 → ℂ,
+      (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (![1, 1, 4, 12] : Fin 4 → ℝ) i + 1 / (![1, 1, 4, 12] : Fin 4 → ℝ) j|) ∧
+      ∀ (l : ℝ) (w : ℂ), (∀ j, j ≠ 3 → ‖w - z j‖ = |1 / l + 1 / (![1, 1, 4, 12] : Fin 4 → ℝ) j|) →
+        l = 12 ∧ w = z 3 :=
+  by
+  have N : ∀ (a : ℂ) (r : ℝ), a.re ^ 2 + a.im ^ 2 = r ^ 2 → ‖a‖ = |r| := by
+    intro a r h
+    rw [← abs_norm a, ← sq_eq_sq_iff_abs_eq_abs, Complex.sq_norm, Complex.normSq_apply]; linarith
+  have ht : ∀ i j : Fin 4, i ≠ j → ‖(![-1, 1, ⟨0, 3 / 4⟩, ⟨0, 5 / 12⟩] : Fin 4 → ℂ) i - (![-1, 1, ⟨0, 3 / 4⟩, ⟨0, 5 / 12⟩] : Fin 4 → ℂ) j‖ =
+      |1 / (![1, 1, 4, 12] : Fin 4 → ℝ) i + 1 / (![1, 1, 4, 12] : Fin 4 → ℝ) j| := by
+    intro i j hij
+    apply N
+    fin_cases i <;> fin_cases j <;> simp at hij ⊢ <;> norm_num
+  refine ⟨_, ht, fun l w h => ?_⟩
+  have hk : ∀ i, (![1, 1, 4, 12] : Fin 4 → ℝ) i ≠ 0 := by intro i; fin_cases i <;> simp
+  rcases (Descartes.other_circle _ _ hk ht 3 l w).1 h with h1 | ⟨h1, h2⟩
+  · simpa using h1
+  · exfalso
+    have h0 : l = 0 := by rw [h1]; simp [Fin.sum_univ_four]; norm_num
+    rw [h0] at h2
+    have := congrArg Complex.im h2
+    simp [Fin.sum_univ_four] at this
+    norm_num at this
+
 /-- A first ring that is reduced, which means that no swap lowers its largest bend, has exactly one negative
 bend. The programs ask for that, and it follows. -/
 theorem Descartes.neg_one (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
@@ -1189,6 +1272,27 @@ theorem Descartes.neg_one (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (hk : ∀ i, k
     · rw [h]; exact Fin.succ_le_succ_iff.2 (Fin.zero_le l)
   have h4 := hπ h3
   simp at h4; omega
+
+/-- The programs take four whole numbers and never see a place. Four whole numbers that pass their test,
+Descartes' rule and exactly one negative bend, are always the bends of four circles that touch each
+other. -/
+theorem Descartes.every_ring (k : Fin 4 → ℤ)
+    (hr : (∑ j, k j) ^ 2 = 2 * ∑ j, k j ^ 2) (hn : ∃ m, k m < 0 ∧ ∀ j, j ≠ m → 0 < k j) :
+    ∃ z : Fin 4 → ℂ, ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)| :=
+  by
+  have hk : ∀ i, (k i : ℝ) ≠ 0 := by
+    obtain ⟨m, hm, hp⟩ := hn
+    intro j; by_cases h : j = m
+    · subst h; exact_mod_cast hm.ne
+    · exact_mod_cast (hp j h).ne'
+  have hp : (k 0 : ℝ) + k 1 ≠ 0 := by
+    have := Desc.ring_pairs k hr hn 0 1 (by decide)
+    exact_mod_cast (by omega : k 0 + k 1 ≠ 0)
+  rw [Fin.sum_univ_four, Fin.sum_univ_four] at hr
+  obtain ⟨z, hz⟩ := Desc.ring_places (k 0) (k 1) (k 2) (k 3) (hk 0) (hk 1) (hk 2) (hk 3) hp (by exact_mod_cast hr)
+  refine ⟨z, fun i j hij => ?_⟩
+  have e : ∀ i, (![(k 0 : ℝ), k 1, k 2, k 3] : Fin 4 → ℝ) i = k i := by intro i; fin_cases i <;> rfl
+  rw [hz i j hij, e, e]
 
 /-- Swapping the same circle twice changes nothing. -/
 theorem Descartes.back {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) → Fin 4 → Fin 4 → V)
@@ -1262,6 +1366,26 @@ theorem Descartes.independent (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ 
     change a 0 * Desc.lift (k 0) (z 0) 3 + a 1 * Desc.lift (k 1) (z 1) 3 + a 2 * Desc.lift (k 2) (z 2) 3 + a 3 * Desc.lift (k 3) (z 3) 3 = 0
     rw [l3, l3, l3, l3]; exact h3
 
+/-- Whatever swaps are made, each circle at hand is one of the first four, or the one that came in last by a
+row of swaps in which no swap is undone at once. -/
+theorem Descartes.words {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) → Fin 4 → Fin 4 → V)
+    (hσ : ∀ (q : Fin 4 → V) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (q : Fin 4 → V) (w : List (Fin 4)) (l : Fin 4) :
+    (∃ j, w.foldl σ q l = q j) ∨ ∃ (i : Fin 4) (v : List (Fin 4)), List.IsChain (· ≠ ·) (i :: v) ∧
+      w.foldl σ q l = (i :: v).foldl σ q ((i :: v).getLast (by simp)) :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  obtain ⟨w', h1, h2⟩ := Desc.reduce w q
+  rw [h2]
+  rcases Desc.member w' q l h1 with h | ⟨i, v, hv, h⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨i, v, hv, h⟩
+
 /-- Bends grow along a row of swaps. Say circle `j` has the largest of four bends, any two bends add up to at
 least 1, and swapping circle `j` would not bring a larger one. After each row of swaps that undoes none
 at once, the same holds for the circle that came in last, and its bend is not smaller than that of `j`. -/
@@ -1312,6 +1436,54 @@ theorem Descartes.first_swaps (k : Fin 4 → ℤ) (z : Fin 4 → ℂ)
   rw [conv] at h3
   exact ⟨⟨h1, h2, h3⟩, h4⟩
 
+/-- Swaps carry a third number along: the bend of the circle turned over in the unit circle. Start with a
+reduced ring and give each circle as its bend, its bend times its place, and that number. After any row
+of swaps `w` the four circles touch each other, no bend is 0, and each circle still has its own three
+numbers. -/
+theorem Descartes.carry (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ × ℝ)
+    (σ : (Fin 4 → ℤ × ℂ × ℝ) → Fin 4 → Fin 4 → ℤ × ℂ × ℝ)
+    (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m)
+    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j, k j * ‖z j‖ ^ 2 - 1 / k j))
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ × ℝ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (w : List (Fin 4)) :
+    ∃ (k' : Fin 4 → ℤ) (z' : Fin 4 → ℂ), (∀ i, k' i ≠ 0) ∧
+      (∀ i j, i ≠ j → ‖z' i - z' j‖ = |1 / (k' i : ℝ) + 1 / (k' j : ℝ)|) ∧
+      ∀ i, w.foldl σ c i = (k' i, (k' i : ℂ) * z' i, k' i * ‖z' i‖ ^ 2 - 1 / k' i) :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have L : ∀ (a : ℝ) (v : ℂ), a ≠ 0 → Desc.lift a v 3 = a * ‖v‖ ^ 2 - 1 / a := by
+    intro a v ha; rw [Complex.sq_norm, Complex.normSq_apply]; simp [Desc.lift]; field_simp
+  let p : ℤ × (Fin 4 → ℝ) →+ ℤ × ℂ × ℝ := { toFun := fun v => (v.1, ⟨v.2 1, v.2 2⟩, v.2 3), map_zero' := rfl, map_add' := fun _ _ => rfl }
+  have hp : ∀ (m : ℤ) (v : ℂ), m ≠ 0 → p (m, Desc.lift m v) = (m, (m : ℂ) * v, m * ‖v‖ ^ 2 - 1 / m) := by
+    intro m v hm
+    refine Prod.ext rfl (Prod.ext (Complex.ext ?_ ?_) (L _ _ (by exact_mod_cast hm))) <;> simp [p, Desc.lift]
+  have hn := Descartes.neg_one k z hk ht hred
+  have hrule : (∑ j, k j) ^ 2 = 2 * ∑ j, k j ^ 2 := by
+    have := Desc.rule (fun j => (k j : ℝ)) z (fun j => by exact_mod_cast hk j) ht
+    exact_mod_cast this
+  have hroot := Desc.root_inv k hrule hn hred
+  set q : Fin 4 → ℤ × (Fin 4 → ℝ) := fun j => (k j, Desc.lift (k j) (z j)) with hq
+  have hcq : c = fun j => p (q j) := by funext j; rw [hc, hq]; exact (hp _ _ (hk j)).symm
+  have hf : ∀ (w : List (Fin 4)) j, ((w.foldl Desc.sw q) j).1 = (w.foldl Desc.sw k) j := fun w j =>
+    Desc.foldl_map (AddMonoidHom.fst ℤ (Fin 4 → ℝ)) w q j
+  obtain ⟨w', hw', he⟩ := Desc.reduce w q
+  have hg : Desc.Good (w.foldl Desc.sw q) := by
+    rw [he]
+    refine Desc.packing_aux q ⟨z, hk, ht, fun j => rfl⟩ (fun i => ?_) w' (fun i => ?_) hw'
+    · have h2 : (fun l => (Desc.sw q i l).1) = Desc.sw k i := by funext l; exact hf [i] l
+      rw [h2]; exact (hroot i).1
+    · have h2 : (Desc.sw q i i).1 = Desc.sw k i i := hf [i] i
+      rw [h2]; exact (hroot i).2
+  obtain ⟨z', g1, g2, g3⟩ := hg
+  refine ⟨fun i => ((w.foldl Desc.sw q) i).1, z', g1, g2, fun i => ?_⟩
+  rw [hcq, ← Desc.foldl_map p w q i, ← hp _ _ (g1 i), ← g3 i]
+
 /-- What the walk from `q` takes: each circle with a bend up to `n` that some row of swaps brings in, when no
 swap is undone at once, also not the one that brought in circle `j`. `b` gives the bend. -/
 theorem Descartes.list_all {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) → Fin 4 → Fin 4 → V)
@@ -1361,57 +1533,13 @@ theorem Descartes.list_once {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) →
     rw [this]; exact h.2.2⟩
   exact Desc.R_nodup b n R hR _ q j rfl h' hn hd
 
-/-- Whatever swaps are made, the four circles at hand touch each other again, and their bends are whole
-numbers and not 0. -/
-theorem Descartes.whole (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
-    (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
-    (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
-    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m)
-    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j))
-    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
-      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
-    (w : List (Fin 4)) :
-    ∃ z' : Fin 4 → ℂ, (∀ i, (w.foldl σ c i).1 ≠ 0) ∧
-      (∀ i, (w.foldl σ c i).2 = ((w.foldl σ c i).1 : ℂ) * z' i) ∧
-      ∀ i j, i ≠ j → ‖z' i - z' j‖ = |1 / ((w.foldl σ c i).1 : ℝ) + 1 / ((w.foldl σ c j).1 : ℝ)| :=
-  by
-  obtain rfl : σ = Desc.sw := by
-    funext q i j; rw [hσ]
-    by_cases h : j = i
-    · subst h; simp [Desc.sw]
-    · simp [Desc.sw, h]
-  have hn := Descartes.neg_one k z hk ht hred
-  have hkR : ∀ j, (k j : ℝ) ≠ 0 := fun j => by exact_mod_cast hk j
-  have hrule : (∑ j, k j) ^ 2 = 2 * ∑ j, k j ^ 2 := by
-    have := Desc.rule (fun j => (k j : ℝ)) z hkR ht
-    exact_mod_cast this
-  have hroot := Desc.root_inv k hrule hn hred
-  set q : Fin 4 → ℤ × (Fin 4 → ℝ) := fun j => (k j, Desc.lift (k j) (z j)) with hq
-  have hcq : c = fun j => Desc.pr (q j) := by funext j; rw [hc, hq]; exact (Desc.pr_lift _ _).symm
-  have hfstq : ∀ (w : List (Fin 4)) j, ((w.foldl Desc.sw q) j).1 = (w.foldl Desc.sw k) j := fun w j =>
-    Desc.foldl_map (AddMonoidHom.fst ℤ (Fin 4 → ℝ)) w q j
-  obtain ⟨w', hw', he⟩ := Desc.reduce w q
-  have hg : Desc.Good (w.foldl Desc.sw q) := by
-    rw [he]
-    refine Desc.packing_aux q ⟨z, hk, ht, fun j => rfl⟩ (fun i => ?_) w' (fun i => ?_) hw'
-    · have h2 : (fun l => (Desc.sw q i l).1) = Desc.sw k i := by funext l; exact hfstq [i] l
-      rw [h2]; exact (hroot i).1
-    · have h2 : (Desc.sw q i i).1 = Desc.sw k i i := hfstq [i] i
-      rw [h2]; exact (hroot i).2
-  obtain ⟨z', g1, g2, g3⟩ := hg
-  have hw : ∀ j, w.foldl Desc.sw c j = (((w.foldl Desc.sw q) j).1, (((w.foldl Desc.sw q) j).1 : ℂ) * z' j) := by
-    intro j
-    rw [hcq, ← Desc.foldl_map Desc.pr w q j, ← Desc.pr_lift, ← g3 j]
-  refine ⟨z', fun i => by rw [hw]; exact g1 i, fun i => by rw [hw], fun i j hij => ?_⟩
-  rw [hw, hw]; exact g2 i j hij
-
-/-- Nobody is met twice, and nobody is left out. `c` holds the first four circles, each as its bend and its
-bend times its place; the bends are whole numbers, and no swap lowers the largest one. `σ q i` swaps
-circle `i` of the four circles `q` for the other one. `R q j` is the programs' walk from `q` on, where
-circle `j` came in last: it takes circle `j`, and goes on with each swap that brings a larger bend up to
-`n`. `T` is the whole list: those of the first four with a positive bend up to `n`, and then the walks
-from the four first swaps up to `n`. No circle is in `T` twice, and `T` holds exactly the circles with a
-positive bend up to `n` that any row of swaps `w` can reach. -/
+/-- Nobody is met twice, and nobody is left out. `c` holds the first four circles, which touch each other,
+each as its bend and its bend times its place; the bends are whole numbers, none is 0, and no swap lowers
+the largest one. `σ q i` swaps circle `i` of the four circles `q` for the other one. `R q j` is the
+programs' walk from `q` on, where circle `j` came in last: it takes circle `j`, and goes on with each
+swap that brings a larger bend up to `n`. `T` is the whole list: those of the first four with a positive
+bend up to `n`, and then the walks from the four first swaps up to `n`. No circle is in `T` twice, and
+`T` holds exactly the circles with a positive bend up to `n` that any row of swaps `w` can reach. -/
 theorem Descartes.walk (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
     (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
     (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
@@ -1677,8 +1805,103 @@ theorem Descartes.first_ring (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 
   have hcq : c = fun j => Desc.pr (k j, Desc.lift (k j) (z j)) := by funext j; rw [hc]; exact (Desc.pr_lift _ _).symm
   rw [hcq, ← Desc.foldl_map Desc.pr w, ← Desc.pr_lift, ← g3 j]
 
-/-- The ring of bend -1 with two circles of bend 2 and one of bend 3 in it: it holds 8 circles with a bend up
-to 10, 168 up to 100 and 3,328 up to 1,000, for every way to lay out the first four. -/
+/-- Whatever swaps are made, the four circles at hand touch each other again, and their bends are whole
+numbers and not 0. -/
+theorem Descartes.whole_reduced (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+    (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+    (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m)
+    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j))
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (w : List (Fin 4)) :
+    ∃ z' : Fin 4 → ℂ, (∀ i, (w.foldl σ c i).1 ≠ 0) ∧
+      (∀ i, (w.foldl σ c i).2 = ((w.foldl σ c i).1 : ℂ) * z' i) ∧
+      ∀ i j, i ≠ j → ‖z' i - z' j‖ = |1 / ((w.foldl σ c i).1 : ℝ) + 1 / ((w.foldl σ c j).1 : ℝ)| :=
+  by
+  obtain rfl : σ = Desc.sw := by
+    funext q i j; rw [hσ]
+    by_cases h : j = i
+    · subst h; simp [Desc.sw]
+    · simp [Desc.sw, h]
+  have hn := Descartes.neg_one k z hk ht hred
+  have hkR : ∀ j, (k j : ℝ) ≠ 0 := fun j => by exact_mod_cast hk j
+  have hrule : (∑ j, k j) ^ 2 = 2 * ∑ j, k j ^ 2 := by
+    have := Desc.rule (fun j => (k j : ℝ)) z hkR ht
+    exact_mod_cast this
+  have hroot := Desc.root_inv k hrule hn hred
+  set q : Fin 4 → ℤ × (Fin 4 → ℝ) := fun j => (k j, Desc.lift (k j) (z j)) with hq
+  have hcq : c = fun j => Desc.pr (q j) := by funext j; rw [hc, hq]; exact (Desc.pr_lift _ _).symm
+  have hfstq : ∀ (w : List (Fin 4)) j, ((w.foldl Desc.sw q) j).1 = (w.foldl Desc.sw k) j := fun w j =>
+    Desc.foldl_map (AddMonoidHom.fst ℤ (Fin 4 → ℝ)) w q j
+  obtain ⟨w', hw', he⟩ := Desc.reduce w q
+  have hg : Desc.Good (w.foldl Desc.sw q) := by
+    rw [he]
+    refine Desc.packing_aux q ⟨z, hk, ht, fun j => rfl⟩ (fun i => ?_) w' (fun i => ?_) hw'
+    · have h2 : (fun l => (Desc.sw q i l).1) = Desc.sw k i := by funext l; exact hfstq [i] l
+      rw [h2]; exact (hroot i).1
+    · have h2 : (Desc.sw q i i).1 = Desc.sw k i i := hfstq [i] i
+      rw [h2]; exact (hroot i).2
+  obtain ⟨z', g1, g2, g3⟩ := hg
+  have hw : ∀ j, w.foldl Desc.sw c j = (((w.foldl Desc.sw q) j).1, (((w.foldl Desc.sw q) j).1 : ℂ) * z' j) := by
+    intro j
+    rw [hcq, ← Desc.foldl_map Desc.pr w q j, ← Desc.pr_lift, ← g3 j]
+  refine ⟨z', fun i => by rw [hw]; exact g1 i, fun i => by rw [hw], fun i j hij => ?_⟩
+  rw [hw, hw]; exact g2 i j hij
+
+/-- Whole numbers. Start with four circles that touch each other, whose bends are whole numbers, one of them
+negative and the others positive. `c` holds each circle as its bend and its bend times its place. `σ q i`
+swaps circle `i` of the four circles `q` for the other one. After any row of swaps `w` the four circles
+at hand touch each other again, and their bends are whole numbers and not 0. -/
+theorem Descartes.whole (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+    (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+    (hn : ∃ m, k m < 0 ∧ ∀ j, j ≠ m → 0 < k j) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j))
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (w : List (Fin 4)) :
+    ∃ z' : Fin 4 → ℂ, (∀ i, (w.foldl σ c i).1 ≠ 0) ∧
+      (∀ i, (w.foldl σ c i).2 = ((w.foldl σ c i).1 : ℂ) * z' i) ∧
+      ∀ i j, i ≠ j → ‖z' i - z' j‖ = |1 / ((w.foldl σ c i).1 : ℝ) + 1 / ((w.foldl σ c j).1 : ℝ)| :=
+  by
+  obtain ⟨w₀, k', z₀, h1, h2, h3, h4⟩ := Descartes.first_ring k z c σ hn ht hc hσ
+  have hback : ∀ (v : List (Fin 4)) (q : Fin 4 → ℤ × ℂ), v.reverse.foldl σ (v.foldl σ q) = q := by
+    intro v
+    induction v with
+    | nil => intro q; rfl
+    | cons i v ih =>
+      intro q
+      simp only [List.reverse_cons, List.foldl_append, List.foldl_cons, List.foldl_nil]
+      rw [ih]
+      exact Descartes.back σ hσ q i
+  have hw : w.foldl σ c = (w₀.reverse ++ w).foldl σ (w₀.foldl σ c) := by rw [List.foldl_append, hback]
+  rw [hw]
+  exact Descartes.whole_reduced k' z₀ _ σ h2 h3 h4 h1 hσ _
+
+/-- `Descartes.whole` without `hn`: from bends 1, 1, 4 and 12, which touch each other, one swap leads to bend
+0, a straight line. -/
+theorem Descartes.whole_outside :
+    ¬ ∀ (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+      (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ),
+      (∀ i, k i ≠ 0) → (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|) →
+      (∀ j, c j = (k j, (k j : ℂ) * z j)) →
+      (∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+        if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j) →
+      ∀ (w : List (Fin 4)) (i : Fin 4), (w.foldl σ c i).1 ≠ 0 :=
+  by
+  intro h
+  have N : ∀ (a : ℂ) (r : ℝ), a.re ^ 2 + a.im ^ 2 = r ^ 2 → ‖a‖ = |r| := by
+    intro a r h
+    rw [← abs_norm a, ← sq_eq_sq_iff_abs_eq_abs, Complex.sq_norm, Complex.normSq_apply]; linarith
+  have := h ![1, 1, 4, 12] ![-1, 1, ⟨0, 3 / 4⟩, ⟨0, 5 / 12⟩] _ (fun q i j => if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (by decide) (by
+      intro i j hij
+      apply N
+      fin_cases i <;> fin_cases j <;> simp at hij ⊢ <;> norm_num) (fun _ => rfl) (fun _ _ _ => rfl) [3] 3
+  simp [Fin.sum_univ_four] at this
+
+/-- The ring of bend -1 with two circles of bend 2 and one of bend 3 in it: swaps reach 8 circles with a
+positive bend up to 10, 168 up to 100 and 3,328 up to 1,000, for every way to lay out the first four. -/
 theorem Descartes.counts (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
     (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
     (ht : ∀ i j, i ≠ j →

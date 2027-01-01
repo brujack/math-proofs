@@ -32,10 +32,11 @@ and that their conditions are needed.
 
 public section
 
-/-- Descartes' rule. Four circles have the places `z` and the bends `k`; a bend is 1 over the radius, and a
-ring around the others has a negative one. Two circles touch when the distance of their places is the sum
-of their radii, with the signs. When each of the four touches each other one, the square of the sum of
-the bends is twice the sum of their squares. -/
+/-- Descartes' rule. Four circles have the places `z`, which are their centres, and the bends `k`. A bend is
+1 over the radius; a ring around the others has a negative one. No bend is 0, so there is no straight
+line among them. Two circles touch when the distance of their places is `|1 / k i + 1 / k j|`: the sum of
+the radii for two circles side by side, and the difference when one is a ring around the other. When each
+of the four touches each other one, the square of the sum of the bends is twice the sum of their squares. -/
 theorem Descartes.rule (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
     (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) :
     (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 := by
@@ -47,15 +48,20 @@ theorem Descartes.rule_places (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ 
     (∑ i, k i * z i) ^ 2 = 2 * ∑ i, (k i * z i) ^ 2 := by
   sorry
 
-/-- `Descartes.rule` without `hk`: where Lean reads `1 / 0` as 0, two points between two circles would count. -/
+/-- `Descartes.rule` and `Descartes.rule_places` without `hk`: where Lean reads `1 / 0` as 0, two points
+between two circles would count as circles. -/
 theorem Descartes.rule_flat :
+    (¬ ∀ (k : Fin 4 → ℝ) (z : Fin 4 → ℂ), (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) →
+      (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2) ∧
     ¬ ∀ (k : Fin 4 → ℝ) (z : Fin 4 → ℂ), (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|) →
-      (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 := by
+      (∑ i, k i * z i) ^ 2 = 2 * ∑ i, (k i * z i) ^ 2 := by
   sorry
 
-/-- `Descartes.rule` without `ht`: four circles of bend 1 that need not touch. -/
+/-- The same two without `ht`: four circles of bend 1, all at the place 1. -/
 theorem Descartes.rule_apart :
-    ¬ ∀ k : Fin 4 → ℝ, (∀ i, k i ≠ 0) → (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2 := by
+    (¬ ∀ (k : Fin 4 → ℝ) (_ : Fin 4 → ℂ), (∀ i, k i ≠ 0) → (∑ i, k i) ^ 2 = 2 * ∑ i, k i ^ 2) ∧
+    ¬ ∀ (k : Fin 4 → ℝ) (z : Fin 4 → ℂ), (∀ i, k i ≠ 0) →
+      (∑ i, k i * z i) ^ 2 = 2 * ∑ i, (k i * z i) ^ 2 := by
   sorry
 
 /-- The fourth bend is the sum of the three others, plus or minus twice a square root. -/
@@ -64,10 +70,12 @@ theorem Descartes.two_answers (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ 
     (k 3 - (k 0 + k 1 + k 2)) ^ 2 = 4 * (k 0 * k 1 + k 1 * k 2 + k 2 * k 0) := by
   sorry
 
-/-- The other circle. Take away circle `i`. A circle with bend `l` and place `w` touches the three that are
-left exactly when it is circle `i` again, or the one other circle: its bend is twice the sum of the three
-bends minus the old one, and its bend times its place follows the same rule. (`2 * ∑ j, k j - 3 * k i` is
-twice the sum of the three others minus `k i`.) -/
+/-- The other circle. Four circles touch each other, and no bend is 0. Take away circle `i`. A circle with
+bend `l` and place `w` touches the three that are left exactly when it is circle `i` again, or the one
+other circle: its bend is twice the sum of the three bends minus the old one, and its bend times its
+place follows the same rule. When that gives bend 0, the other one is a straight line and no circle, and
+only circle `i` touches the three. (`2 * ∑ j, k j - 3 * k i` is twice the sum of the three others minus
+`k i`.) -/
 theorem Descartes.other_circle (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
     (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / k i + 1 / k j|)
     (i : Fin 4) (l : ℝ) (w : ℂ) :
@@ -92,12 +100,29 @@ theorem Descartes.other_apart :
           (l = 2 * ∑ j, k j - 3 * k i ∧ l * w = 2 * ∑ j, k j * z j - 3 * (k i * z i)) := by
   sorry
 
+/-- Bends 1, 1, 4 and 12 touch each other, and the swap of the 12 gives bend 0: there is no other circle
+then. -/
+theorem Descartes.other_line :
+    ∃ z : Fin 4 → ℂ,
+      (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (![1, 1, 4, 12] : Fin 4 → ℝ) i + 1 / (![1, 1, 4, 12] : Fin 4 → ℝ) j|) ∧
+      ∀ (l : ℝ) (w : ℂ), (∀ j, j ≠ 3 → ‖w - z j‖ = |1 / l + 1 / (![1, 1, 4, 12] : Fin 4 → ℝ) j|) →
+        l = 12 ∧ w = z 3 := by
+  sorry
+
 /-- A first ring that is reduced, which means that no swap lowers its largest bend, has exactly one negative
 bend. The programs ask for that, and it follows. -/
 theorem Descartes.neg_one (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (hk : ∀ i, k i ≠ 0)
     (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
     (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m) :
     ∃ m, k m < 0 ∧ ∀ j, j ≠ m → 0 < k j := by
+  sorry
+
+/-- The programs take four whole numbers and never see a place. Four whole numbers that pass their test,
+Descartes' rule and exactly one negative bend, are always the bends of four circles that touch each
+other. -/
+theorem Descartes.every_ring (k : Fin 4 → ℤ)
+    (hr : (∑ j, k j) ^ 2 = 2 * ∑ j, k j ^ 2) (hn : ∃ m, k m < 0 ∧ ∀ j, j ≠ m → 0 < k j) :
+    ∃ z : Fin 4 → ℂ, ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)| := by
   sorry
 
 /-- Swapping the same circle twice changes nothing. -/
@@ -136,6 +161,16 @@ theorem Descartes.independent (k : Fin 4 → ℝ) (z : Fin 4 → ℂ) (hk : ∀ 
     (h3 : ∑ j, a j * (k j * ‖z j‖ ^ 2 - 1 / k j) = 0) : a = 0 := by
   sorry
 
+/-- Whatever swaps are made, each circle at hand is one of the first four, or the one that came in last by a
+row of swaps in which no swap is undone at once. -/
+theorem Descartes.words {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) → Fin 4 → Fin 4 → V)
+    (hσ : ∀ (q : Fin 4 → V) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (q : Fin 4 → V) (w : List (Fin 4)) (l : Fin 4) :
+    (∃ j, w.foldl σ q l = q j) ∨ ∃ (i : Fin 4) (v : List (Fin 4)), List.IsChain (· ≠ ·) (i :: v) ∧
+      w.foldl σ q l = (i :: v).foldl σ q ((i :: v).getLast (by simp)) := by
+  sorry
+
 /-- Bends grow along a row of swaps. Say circle `j` has the largest of four bends, any two bends add up to at
 least 1, and swapping circle `j` would not bring a larger one. After each row of swaps that undoes none
 at once, the same holds for the circle that came in last, and its bend is not smaller than that of `j`. -/
@@ -160,6 +195,23 @@ theorem Descartes.first_swaps (k : Fin 4 → ℤ) (z : Fin 4 → ℂ)
     (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m) (j : Fin 4) :
     ((∀ i, σ k j i ≤ σ k j j) ∧ (∀ i l, i ≠ l → 1 ≤ σ k j i + σ k j l) ∧
       2 * ∑ l, σ k j l - 3 * σ k j j ≤ σ k j j) ∧ 0 < σ k j j := by
+  sorry
+
+/-- Swaps carry a third number along: the bend of the circle turned over in the unit circle. Start with a
+reduced ring and give each circle as its bend, its bend times its place, and that number. After any row
+of swaps `w` the four circles touch each other, no bend is 0, and each circle still has its own three
+numbers. -/
+theorem Descartes.carry (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ × ℝ)
+    (σ : (Fin 4 → ℤ × ℂ × ℝ) → Fin 4 → Fin 4 → ℤ × ℂ × ℝ)
+    (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m)
+    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j, k j * ‖z j‖ ^ 2 - 1 / k j))
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ × ℝ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (w : List (Fin 4)) :
+    ∃ (k' : Fin 4 → ℤ) (z' : Fin 4 → ℂ), (∀ i, k' i ≠ 0) ∧
+      (∀ i j, i ≠ j → ‖z' i - z' j‖ = |1 / (k' i : ℝ) + 1 / (k' j : ℝ)|) ∧
+      ∀ i, w.foldl σ c i = (k' i, (k' i : ℂ) * z' i, k' i * ‖z' i‖ ^ 2 - 1 / k' i) := by
   sorry
 
 /-- What the walk from `q` takes: each circle with a bend up to `n` that some row of swaps brings in, when no
@@ -193,28 +245,13 @@ theorem Descartes.list_once {V : Type*} [AddCommGroup V] (σ : (Fin 4 → V) →
     (R q j).Nodup := by
   sorry
 
-/-- Whatever swaps are made, the four circles at hand touch each other again, and their bends are whole
-numbers and not 0. -/
-theorem Descartes.whole (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
-    (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
-    (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
-    (hred : ∀ m, (∀ j, k j ≤ k m) → k m ≤ 2 * ∑ j, k j - 3 * k m)
-    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j))
-    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
-      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
-    (w : List (Fin 4)) :
-    ∃ z' : Fin 4 → ℂ, (∀ i, (w.foldl σ c i).1 ≠ 0) ∧
-      (∀ i, (w.foldl σ c i).2 = ((w.foldl σ c i).1 : ℂ) * z' i) ∧
-      ∀ i j, i ≠ j → ‖z' i - z' j‖ = |1 / ((w.foldl σ c i).1 : ℝ) + 1 / ((w.foldl σ c j).1 : ℝ)| := by
-  sorry
-
-/-- Nobody is met twice, and nobody is left out. `c` holds the first four circles, each as its bend and its
-bend times its place; the bends are whole numbers, and no swap lowers the largest one. `σ q i` swaps
-circle `i` of the four circles `q` for the other one. `R q j` is the programs' walk from `q` on, where
-circle `j` came in last: it takes circle `j`, and goes on with each swap that brings a larger bend up to
-`n`. `T` is the whole list: those of the first four with a positive bend up to `n`, and then the walks
-from the four first swaps up to `n`. No circle is in `T` twice, and `T` holds exactly the circles with a
-positive bend up to `n` that any row of swaps `w` can reach. -/
+/-- Nobody is met twice, and nobody is left out. `c` holds the first four circles, which touch each other,
+each as its bend and its bend times its place; the bends are whole numbers, none is 0, and no swap lowers
+the largest one. `σ q i` swaps circle `i` of the four circles `q` for the other one. `R q j` is the
+programs' walk from `q` on, where circle `j` came in last: it takes circle `j`, and goes on with each
+swap that brings a larger bend up to `n`. `T` is the whole list: those of the first four with a positive
+bend up to `n`, and then the walks from the four first swaps up to `n`. No circle is in `T` twice, and
+`T` holds exactly the circles with a positive bend up to `n` that any row of swaps `w` can reach. -/
 theorem Descartes.walk (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
     (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
     (hk : ∀ i, k i ≠ 0) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
@@ -321,8 +358,36 @@ theorem Descartes.first_ring (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 
       ∀ m, (∀ j, k' j ≤ k' m) → k' m ≤ 2 * ∑ j, k' j - 3 * k' m := by
   sorry
 
-/-- The ring of bend -1 with two circles of bend 2 and one of bend 3 in it: it holds 8 circles with a bend up
-to 10, 168 up to 100 and 3,328 up to 1,000, for every way to lay out the first four. -/
+/-- Whole numbers. Start with four circles that touch each other, whose bends are whole numbers, one of them
+negative and the others positive. `c` holds each circle as its bend and its bend times its place. `σ q i`
+swaps circle `i` of the four circles `q` for the other one. After any row of swaps `w` the four circles
+at hand touch each other again, and their bends are whole numbers and not 0. -/
+theorem Descartes.whole (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+    (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
+    (hn : ∃ m, k m < 0 ∧ ∀ j, j ≠ m → 0 < k j) (ht : ∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|)
+    (hc : ∀ j, c j = (k j, (k j : ℂ) * z j))
+    (hσ : ∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+      if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j)
+    (w : List (Fin 4)) :
+    ∃ z' : Fin 4 → ℂ, (∀ i, (w.foldl σ c i).1 ≠ 0) ∧
+      (∀ i, (w.foldl σ c i).2 = ((w.foldl σ c i).1 : ℂ) * z' i) ∧
+      ∀ i j, i ≠ j → ‖z' i - z' j‖ = |1 / ((w.foldl σ c i).1 : ℝ) + 1 / ((w.foldl σ c j).1 : ℝ)| := by
+  sorry
+
+/-- `Descartes.whole` without `hn`: from bends 1, 1, 4 and 12, which touch each other, one swap leads to bend
+0, a straight line. -/
+theorem Descartes.whole_outside :
+    ¬ ∀ (k : Fin 4 → ℤ) (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
+      (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ),
+      (∀ i, k i ≠ 0) → (∀ i j, i ≠ j → ‖z i - z j‖ = |1 / (k i : ℝ) + 1 / (k j : ℝ)|) →
+      (∀ j, c j = (k j, (k j : ℂ) * z j)) →
+      (∀ (q : Fin 4 → ℤ × ℂ) (i j : Fin 4), σ q i j =
+        if j = i then (2 : ℤ) • ∑ l, q l - (3 : ℤ) • q i else q j) →
+      ∀ (w : List (Fin 4)) (i : Fin 4), (w.foldl σ c i).1 ≠ 0 := by
+  sorry
+
+/-- The ring of bend -1 with two circles of bend 2 and one of bend 3 in it: swaps reach 8 circles with a
+positive bend up to 10, 168 up to 100 and 3,328 up to 1,000, for every way to lay out the first four. -/
 theorem Descartes.counts (z : Fin 4 → ℂ) (c : Fin 4 → ℤ × ℂ)
     (σ : (Fin 4 → ℤ × ℂ) → Fin 4 → Fin 4 → ℤ × ℂ)
     (ht : ∀ i j, i ≠ j →

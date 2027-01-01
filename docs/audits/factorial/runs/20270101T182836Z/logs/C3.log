@@ -1,0 +1,22 @@
+== c3build: exit 0 ==
+⚠ [1698/1699] Built FactorialChallenge (1.1s)
+warning: FactorialChallenge.lean: imports `Mathlib.Algebra.BigOperators.Group.Finset.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FactorialChallenge.lean: imports `Mathlib.Algebra.Ring.Parity` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FactorialChallenge.lean: imports `Mathlib.Data.Nat.Factorial.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FactorialChallenge.lean: imports `Mathlib.Data.Nat.Prime.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FactorialChallenge.lean: imports `Mathlib.Order.Interval.Finset.Nat` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FactorialChallenge.lean:9:8: declaration uses `sorry`
+warning: FactorialChallenge.lean:16:8: declaration uses `sorry`
+warning: FactorialChallenge.lean:24:8: declaration uses `sorry`
+warning: FactorialChallenge.lean:34:8: declaration uses `sorry`
+warning: FactorialChallenge.lean:44:8: declaration uses `sorry`
+warning: FactorialChallenge.lean:61:8: declaration uses `sorry`
+⚠ [1699/1699] Ran FactorialChallenge:irArts
+warning: FactorialChallenge.lean: imports `Mathlib.Algebra.BigOperators.Group.Finset.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FactorialChallenge.lean: imports `Mathlib.Algebra.Ring.Parity` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FactorialChallenge.lean: imports `Mathlib.Data.Nat.Factorial.Basic` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FactorialChallenge.lean: imports `Mathlib.Data.Nat.Prime.Defs` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+warning: FactorialChallenge.lean: imports `Mathlib.Order.Interval.Finset.Nat` from package `mathlib`, which is designed for use with the module system; consider adding `module` to the start of this file
+Build completed successfully (1699 jobs).
+
+== c3export0: exit 0 ==

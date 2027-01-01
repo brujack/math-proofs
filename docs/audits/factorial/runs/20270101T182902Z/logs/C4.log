@@ -1,0 +1,17 @@
+== c4sanity: exit 0 ==
+'factorial_defining_equations' does not depend on any axioms
+'division_cuts_off' depends on axioms: [propext, Classical.choice, Quot.sound]
+'swing_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'swing_instance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'share_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'crossing_out' depends on axioms: [propext, Classical.choice, Quot.sound]
+'sieve_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'sieve_list_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'loop_instance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'loop_exists' depends on axioms: [propext, Quot.sound]
+'groups_hold_each_once' depends on axioms: [propext, Classical.choice, Quot.sound]
+'product_over_groups' depends on axioms: [propext]
+'rust_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'python_unfold' depends on axioms: [propext, Classical.choice, Quot.sound]
+'rust_instance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'python_instance' depends on axioms: [propext, Classical.choice, Quot.sound]

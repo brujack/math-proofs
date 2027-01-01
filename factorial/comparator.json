@@ -1,0 +1,18 @@
+{
+  "challenge_module": "FactorialChallenge",
+  "solution_module": "Factorial",
+  "theorem_names": [
+    "Factorial.swing",
+    "Factorial.share",
+    "Factorial.sieve",
+    "Factorial.sieve_list",
+    "Factorial.rust",
+    "Factorial.python"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

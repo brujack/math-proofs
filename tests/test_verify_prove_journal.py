@@ -461,6 +461,9 @@ class SnapshotTest(VerifierCase):
         self.campaign.add_run(RunSpec("Fib.b", 1, log=(entry(1, "pass", PROOF_B),)))
         return self.campaign.run()
 
+    def _fresh_campaign(self) -> Campaign:
+        return Campaign(Path(tempfile.mkdtemp(dir=self.root)))
+
     def test_comment_added_to_a_snapshot_is_a_text_mismatch(self) -> None:
         result = self._a_run_with("-- hint: use trivial\n" + module("sorry", None))
         self.assertEqual(result, (1, a_run_bad("snapshot-text")))
@@ -468,6 +471,58 @@ class SnapshotTest(VerifierCase):
     def test_hint_inside_the_target_body_is_a_planted_body(self) -> None:
         result = self._a_run_with(module("by\n  -- try trivial\n  sorry", None))
         self.assertEqual(result, (1, a_run_bad("planted-body")))
+
+    def test_by_sorry_is_an_open_target_and_an_open_sibling(self) -> None:
+        for body in ("by sorry", "by\n  sorry"):
+            with self.subTest(body=body):
+                self.campaign = self._fresh_campaign()
+                self.campaign.add_run(
+                    RunSpec(
+                        "Fib.a",
+                        1,
+                        log=(entry(1, "pass", PROOF_A),),
+                        snapshot=module(body, body),
+                    )
+                )
+                self.campaign.add_run(
+                    RunSpec("Fib.b", 1, log=(entry(1, "pass", PROOF_B),))
+                )
+                code, out = self.campaign.run()
+                self.assertEqual((code, out[:2]), (0, ["Fib.a 1 ok", "Fib.b 1 ok"]))
+
+    def test_more_than_by_sorry_is_not_an_open_body(self) -> None:
+        for body in (
+            "by\n  -- try trivial\n  sorry",
+            "by /- try trivial -/ sorry",
+            "by\n  have h := trivial\n  sorry",
+            "by first | trivial | sorry",
+            "by exact sorry",
+            "by by sorry",
+            "by sorry sorry",
+            "bysorry",
+            "by Sorry",
+            "by\N{NO-BREAK SPACE}sorry",
+            "by",
+        ):
+            for snapshot, problem in (
+                (module(body, None), "planted-body"),
+                (module("sorry", body), "sibling-body"),
+            ):
+                with self.subTest(body=body, problem=problem):
+                    self.campaign = self._fresh_campaign()
+                    self.assertEqual(
+                        self._a_run_with(snapshot), (1, a_run_bad(problem))
+                    )
+
+    def test_an_open_body_in_the_final_module_has_no_pass(self) -> None:
+        for body in ("sorry", "by sorry"):
+            with self.subTest(body=body):
+                self.campaign = self._fresh_campaign()
+                self.campaign.honest()
+                self.campaign.set_final(module(body, PROOF_B))
+                code, out = self.campaign.run()
+                self.assertEqual(code, 1)
+                self.assertIn("final Fib.a MISMATCH no-pass", out)
 
     def test_unproven_sibling_body_is_refused(self) -> None:
         snapshot = module("sorry", "by decide")

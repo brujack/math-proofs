@@ -25,6 +25,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SORRY = "sorry"
+# A body that proves nothing: `sorry` or `by sorry`, with no comment and no other tactic.
+OPEN_BODY = re.compile(r"(?:by[ \n]+)?sorry")
 BUSY_ECHO_CAP = 200
 NO_REQUEST_RCS = frozenset({2, 5, 7, 8})
 LISTENING = re.compile(r"^lean worker (\S+) listening on")
@@ -429,13 +431,13 @@ def snapshot_problem(
     if has_unknown_decl(snapshot):
         return "unknown-decl"
     body = body_of(snapshot, target)
-    if body is None or body.strip() != SORRY:
+    if body is None or not OPEN_BODY.fullmatch(body.strip()):
         return "planted-body"
     for name in theorem_names(snapshot):
         sibling = (body_of(snapshot, name) or "").strip()
         if (
             name != target
-            and sibling != SORRY
+            and not OPEN_BODY.fullmatch(sibling)
             and sha256(sibling) not in journal.pass_engines(name)
         ):
             return "sibling-body"

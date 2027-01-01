@@ -1,0 +1,10 @@
+== c4sanity: exit 0 ==
+'exists_prime_gt_unfold' depends on axioms: [propext]
+'exists_prime_gt_zero_instance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'exists_prime_gt_seven_instance' depends on axioms: [propext, Classical.choice, Quot.sound]
+'strict_implies_mathlib_form' depends on axioms: [propext]
+'mathlib_form_implies_strict' depends on axioms: [propext]
+'infinite_primes_unfold' depends on axioms: [propext]
+'primes_nonempty' depends on axioms: [propext, Classical.choice, Quot.sound]
+'mathlib_form_type' depends on axioms: [propext]
+'infinite_primes_mathlib_form_type' depends on axioms: [propext]

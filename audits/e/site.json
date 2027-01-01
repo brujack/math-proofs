@@ -1,0 +1,32 @@
+{
+  "title": "The digits of e, and that e is irrational",
+  "author": "Bruce Jackson",
+  "auditor": "Audited by Bruce Jackson, December 2026",
+  "background": "The number e is the sum of 1/k! over all k ≥ 0. Two programs in the author's `math` repository, one in Rust and one in Python with gmpy2, compute its digits: they add the first N terms with whole numbers only, by binary splitting, and divide once at the end. These are the Lean 4 proofs in this repository that the method is right, checked by the same audit tool as an external proof. Language models wrote all of it: Claude Opus 5.6 wrote the statements and a first draft of proofs, which the provers were not sent, and Claude Opus 5.5 wrote the proofs of the seven theorems below. Of the thirteen smaller checks beside them, Opus 5.5 proved nine and a local model, qwen4:35b-a3b, proved four. The proofs do not cite Mathlib's own bounds on the error of this series, nor anything that reaches them.",
+  "statements": {
+    "E": {
+      "heading": "The error, binary splitting, the digits and irrationality",
+      "text": "For every N ≥ 1, e is larger than the sum of its first N terms by more than 1/N! and by less than (N + 1)/(N · N!). For the terms from a up to b - 1, binary splitting gives the whole numbers p = b!/a! and q = the sum of b!/k!, wherever the ranges are cut. If (N + 1) · 10^D ≤ N · N!, the number printed for D decimals is e cut off after D decimals, or one less in the last place. It is exactly e cut off when e minus its cut-off value is at least (N + 1)/(N · N!). When it is one less, and the same condition holds for D + j decimals, the next j digits of e are all 0. And e is irrational.",
+      "note": "Nothing here says that the programs choose N large enough, and nothing here is about their code: `R` in the statements stands for whatever pairs a program forms. That e is irrational has been known since Euler. That e is transcendental is not proved here.",
+      "challenge_sha256": "9245bd2bafdfb76ca5ca232e7417d2bc71cdbe847c4b688e0ea83c712af7d119"
+    }
+  },
+  "references": [
+    {
+      "title": "The programs: the e project of the math repository",
+      "url": "https://github.com/brujack/math/tree/master/e"
+    },
+    {
+      "title": "Binary splitting, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Binary_splitting"
+    },
+    {
+      "title": "Proof that e is irrational, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Proof_that_e_is_irrational"
+    },
+    {
+      "title": "The mathlib Community, The Lean mathematical library, arXiv:1910.09336",
+      "url": "https://arxiv.org/abs/1910.09336"
+    }
+  ]
+}

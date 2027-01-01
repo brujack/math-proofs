@@ -23,7 +23,7 @@ for d in range(1, M + 1):
     for k in range(2 * d, M + 1, d): sums[k] += d
 left = {n for n in range(0, M + 1) if n % 2 == 0 and n > 0 and sums[n] == n}
 right = {e_lean(p) for p in range(0, 20) if prime(2 ** p - 1) and e_lean(p) <= M}
-assert left == right; print("euclid_euler: n up to", M, sorted(left))
+assert left == right and len(left) == 4; print("euclid_euler: n up to", M, sorted(left))
 assert sums[0] == 0                                          # euclid_euler_zero
 
 # 2. the game against trial division, every p and not only primes
@@ -63,6 +63,9 @@ for L in Ls:
     assert loop(L, lambda p: p <= b // 2 + 3, 2) == loop(L, lambda p: p <= b // 2 + 3, 0) == want(L), L
     assert loop(L, lambda p: p < b, 0) == want(L) == [n for _, n in prog.generate_perfect_numbers(L)], L
 print("rust, python, generator:", len(Ls), "limits, 10^1 to 10^54 among them; the real generator agrees")
+ten = [e_lean(p) for p in (2, 3, 5, 7, 13, 17, 19, 31, 61, 89)]
+assert want(10 ** 54) == ten and perfect[10] == e_lean(107) > 10 ** 54  # ten, ten_limit
+print("ten: up to 10^54 exactly", len(ten))
 assert loop(6, lambda p: p <= (6).bit_length() // 2, 2) == []  # bound_too_low
 for L in range(0, 9000):                                       # the bound + 1 is enough
     assert loop(L, lambda p: p <= L.bit_length() // 2 + 1, 2) == want(L)

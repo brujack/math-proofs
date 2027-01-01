@@ -39,8 +39,8 @@ theorem PerfectNumbers.divisor_sum (k m : ℕ) (hm : ¬ 2 ∣ m) :
   simpa [ArithmeticFunction.sigma_one_apply] using
     ArithmeticFunction.isMultiplicative_sigma (k := 1) |>.map_mul_of_coprime hc
 
-/-- Euclid and Euler: an even number is perfect, that is the sum of its smaller divisors, exactly when it
-is `2 ^ (p - 1) * (2 ^ p - 1)` with `2 ^ p - 1` a prime. -/
+/-- Euclid and Euler: an even number above 0 is perfect, that is the sum of its smaller divisors, exactly
+when it is `2 ^ (p - 1) * (2 ^ p - 1)` for some `p` with `2 ^ p - 1` a prime. -/
 theorem PerfectNumbers.euclid_euler (n : ℕ) :
     (Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n) ↔
       ∃ p, (2 ^ p - 1).Prime ∧ n = 2 ^ (p - 1) * (2 ^ p - 1) := by
@@ -148,28 +148,6 @@ theorem PerfectNumbers.length (p : ℕ) (hp : 2 ≤ p) :
       Nat.add_sub_cancel]
     nlinarith
 
-/-- A small case: up to 10,000 there are exactly the four even perfect numbers that the Greeks knew. -/
-theorem PerfectNumbers.first_four (n : ℕ) (h : n ≤ 10000) :
-    (Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n) ↔ n = 6 ∨ n = 28 ∨ n = 496 ∨ n = 8128 := by
-  rw [PerfectNumbers.euclid_euler]
-  constructor
-  · rintro ⟨p, hp, rfl⟩
-    have h1 : p < 8 := by
-      by_contra hc
-      have h2 := (PerfectNumbers.in_order 7 p (by omega))
-      have h3 : p = 8 ∨ 8 < p := by omega
-      rcases h3 with rfl | h3
-      · norm_num at h
-      · have := PerfectNumbers.in_order 8 p h3
-        norm_num at this
-        omega
-    interval_cases p <;> revert hp <;> norm_num
-  · rintro (rfl | rfl | rfl | rfl)
-    · exact ⟨2, by norm_num, by norm_num⟩
-    · exact ⟨3, by norm_num, by norm_num⟩
-    · exact ⟨5, by norm_num, by norm_num⟩
-    · exact ⟨7, by norm_num, by norm_num⟩
-
 /-- The check that the programs print as "verified" comes out true for every `p`, also when
 `2 ^ p - 1` is not a prime: it tests the construction only. -/
 theorem PerfectNumbers.check (p : ℕ) :
@@ -184,12 +162,15 @@ theorem PerfectNumbers.check (p : ℕ) :
     rw [h1, Nat.add_sub_cancel]
     ring
 
-/-- The game of squares for every `p`: start with 4, square, take away 2, keep the remainder. -/
+/-- For every `p` there is a game of squares: it starts with 4, and each step squares, takes away 2 and
+keeps the remainder by `2 ^ p - 1`. -/
 theorem PerfectNumbers.game_exists : ∃ s : ℕ → ℕ → ℤ, (∀ p, s p 0 = 4) ∧
     ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1) :=
   ⟨fun p i => Nat.rec 4 (fun _ x => (x * x - 2) % (2 ^ p - 1)) i, fun _ => rfl, fun _ _ => rfl⟩
 
-/-- If 0 is left at the end of the game, then `2 ^ p - 1` is a prime. -/
+/-- If 0 is left at the end of the game, then `2 ^ p - 1` is a prime. The proof is to be this project's own:
+it may not use `lucas_lehmer_sufficiency`, `LucasLehmer.order_ineq`, `LucasLehmer.order_ω`,
+`LucasLehmer.ω_pow_formula`, `LucasLehmer.ω_pow_eq_neg_one` or `LucasLehmer.ω_pow_eq_one`. -/
 theorem PerfectNumbers.zero_prime (p : ℕ) (s : ℕ → ℤ) (h₀ : s 0 = 4)
     (hs : ∀ i, s (i + 1) = (s i * s i - 2) % (2 ^ p - 1)) (h : s (p - 2) = 0) :
     (2 ^ p - 1).Prime := by
@@ -272,8 +253,8 @@ theorem PerfectNumbers.zero_prime (p : ℕ) (s : ℕ → ℤ) (h₀ : s 0 = 4)
   rw [ho, show p - 1 + 1 = p by omega] at h1
   omega
 
-/-- Lucas and Lehmer: for every `p` from 3 on, 0 is left at the end of the game exactly when `2 ^ p - 1`
-is a prime. -/
+/-- Lucas and Lehmer, the game of squares: start with 4, and `p - 2` times square, take away 2 and keep the
+remainder by `2 ^ p - 1`. For every `p` from 3 on, 0 is left at the end exactly when `2 ^ p - 1` is a prime. -/
 theorem PerfectNumbers.game (p : ℕ) (s : ℕ → ℤ) (hp : 3 ≤ p) (h₀ : s 0 = 4)
     (hs : ∀ i, s (i + 1) = (s i * s i - 2) % (2 ^ p - 1)) :
     s (p - 2) = 0 ↔ (2 ^ p - 1).Prime := by
@@ -309,6 +290,56 @@ theorem PerfectNumbers.game_start :
   have := (h 3 (fun i => Nat.rec 5 (fun _ x => (x * x - 2) % (2 ^ 3 - 1)) i) le_rfl
     (fun _ => rfl)).2 (by norm_num)
   norm_num at this
+
+/-- The list that the programs make for their largest limit: up to `10 ^ 54` there are exactly ten even
+perfect numbers, those for `p` = 2, 3, 5, 7, 13, 17, 19, 31, 61 and 89. -/
+theorem PerfectNumbers.ten (n : ℕ) (h : n ≤ 10 ^ 54) :
+    (Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n) ↔
+      ∃ p ∈ ([2, 3, 5, 7, 13, 17, 19, 31, 61, 89] : List ℕ), n = 2 ^ (p - 1) * (2 ^ p - 1) := by
+  have key : ∀ p ∈ Finset.Icc 3 99,
+      (Nat.rec (motive := fun _ => ℤ) 4 (fun _ x => (x * x - 2) % (2 ^ p - 1)) (p - 2) = 0 ↔
+        p ∈ ([2, 3, 5, 7, 13, 17, 19, 31, 61, 89] : List ℕ)) := by decide +kernel
+  have prime : ∀ p ∈ Finset.Icc 3 99, (2 ^ p - 1).Prime ↔
+      p ∈ ([2, 3, 5, 7, 13, 17, 19, 31, 61, 89] : List ℕ) := by
+    intro p hp
+    rw [← key p hp]
+    exact (PerfectNumbers.game p
+      (fun i => Nat.rec (motive := fun _ => ℤ) 4 (fun _ x => (x * x - 2) % (2 ^ p - 1)) i)
+      (Finset.mem_Icc.1 hp).1 rfl (fun _ => rfl)).symm
+  rw [PerfectNumbers.euclid_euler]
+  constructor
+  · rintro ⟨p, hp, rfl⟩
+    have h2 := (PerfectNumbers.exponent p hp).two_le
+    have hlt : p < 100 := by
+      by_contra hc
+      have h3 := PerfectNumbers.in_order 99 p (by omega)
+      have h4 : 10 ^ 54 < 2 ^ (99 - 1) * (2 ^ 99 - 1) := by norm_num
+      omega
+    refine ⟨p, ?_, rfl⟩
+    rcases h2.eq_or_lt with h3 | h3
+    · subst h3; decide
+    · exact (prime p (Finset.mem_Icc.2 ⟨h3, by omega⟩)).1 hp
+  · rintro ⟨p, hp, rfl⟩
+    refine ⟨p, ?_, rfl⟩
+    by_cases h2 : p = 2
+    · subst h2; norm_num
+    · have h3 : 2 ≤ p ∧ p ≤ 89 := by revert p; decide
+      exact (prime p (Finset.mem_Icc.2 ⟨by omega, by omega⟩)).2 hp
+
+/-- `PerfectNumbers.ten` without the limit: the next one belongs to `p = 107`. -/
+theorem PerfectNumbers.ten_limit :
+    ¬ ∀ n : ℕ, (Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n) ↔
+      ∃ p ∈ ([2, 3, 5, 7, 13, 17, 19, 31, 61, 89] : List ℕ), n = 2 ^ (p - 1) * (2 ^ p - 1) := by
+  intro h
+  have h1 : (2 ^ 107 - 1).Prime :=
+    (PerfectNumbers.game 107
+      (fun i => Nat.rec (motive := fun _ => ℤ) 4 (fun _ x => (x * x - 2) % (2 ^ 107 - 1)) i)
+      (by norm_num) rfl (fun _ => rfl)).1 (by decide +kernel)
+  obtain ⟨p, hp, h2⟩ := (h (2 ^ (107 - 1) * (2 ^ 107 - 1))).1
+    ((PerfectNumbers.euclid_euler _).2 ⟨107, h1, rfl⟩)
+  have h3 : p ≤ 89 := by revert p; decide
+  have h4 := PerfectNumbers.in_order p 107 (by omega)
+  omega
 
 /-- The Rust program's trial division finds exactly the primes. -/
 theorem PerfectNumbers.divide_odd (p : ℕ) :
@@ -346,10 +377,12 @@ theorem PerfectNumbers.loop (L B : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → 
     (h₀ : ∀ p, s p 0 = 4)
     (hs : ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1))
     (hB : ∀ p, 2 ≤ p → 2 * p - 1 ≤ Nat.size L → p < B)
-    (hR : ∀ p, R p = if p < B then
-      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
-        if L < 2 ^ (p - 1) * (2 ^ p - 1) then [] else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
-      else R (p + 1)
+    (hR : ∀ p, R p =
+      if p < B then
+        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+          else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+        else R (p + 1)
       else []) (a : ℕ) (ha : a ≤ 2) :
     (R a).Pairwise (· < ·) ∧
       ∀ n, n ∈ R a ↔ (Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n) ∧ n ≤ L := by
@@ -438,10 +471,12 @@ theorem PerfectNumbers.loop (L B : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → 
 
 /-- For every bound `B` the loop exists. -/
 theorem PerfectNumbers.run_exists (L B : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) :
-    ∃ R : ℕ → List ℕ, ∀ p, R p = if p < B then
-      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
-        if L < 2 ^ (p - 1) * (2 ^ p - 1) then [] else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
-      else R (p + 1)
+    ∃ R : ℕ → List ℕ, ∀ p, R p =
+      if p < B then
+        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+          else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+        else R (p + 1)
       else [] := by
   obtain ⟨G, h0, hG⟩ : ∃ G : ℕ → ℕ → List ℕ, (∀ p, G 0 p = []) ∧ ∀ k p, G (k + 1) p =
       if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
@@ -460,19 +495,22 @@ theorem PerfectNumbers.run_exists (L B : ℕ) (P : ℕ → Bool) (s : ℕ → �
     change G (B - p) p = _
     rw [show B - p = 0 by omega, h0]
 
-/-- The whole Rust program: its own trial division, the game, the bound on `p` and the stop at the first
-number above `L`. The list that it makes, `R 2`, is in increasing order and holds exactly the even perfect
-numbers up to `L`. -/
+/-- The whole Rust program lists exactly the even perfect numbers up to `L`, in increasing order.
+`P` is its trial division: 2, or an odd number above 2 that no odd `i` from 3 on with `i * i ≤ p` divides.
+`s p` is the game of squares for `p`. `R p` is what the loop adds to the list from `p` on: nothing above the
+bound, where `Nat.size L` is the number of binary digits of `L`; nothing more once a number is above `L`;
+otherwise the number for `p`, if `p` passes both tests, and then the rest. The loop starts at 2. -/
 theorem PerfectNumbers.rust (L : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ)
     (hP : ∀ p, P p = true ↔ p = 2 ∨ 2 < p ∧ ¬ 2 ∣ p ∧
       ∀ i, 3 ≤ i → ¬ 2 ∣ i → i * i ≤ p → ¬ i ∣ p)
     (h₀ : ∀ p, s p 0 = 4)
     (hs : ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1))
-    (hR : ∀ p, R p = if p ≤ Nat.size L / 2 + 3 then
-      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
-        if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
-        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
-      else R (p + 1)
+    (hR : ∀ p, R p =
+      if p ≤ Nat.size L / 2 + 3 then
+        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+          else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+        else R (p + 1)
       else []) :
     (R 2).Pairwise (· < ·) ∧
       ∀ n, n ∈ R 2 ↔ Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n ∧ n ≤ L := by
@@ -489,11 +527,12 @@ theorem PerfectNumbers.rust_met (L : ℕ) :
         ∀ i, 3 ≤ i → ¬ 2 ∣ i → i * i ≤ p → ¬ i ∣ p) ∧
       (∀ p, s p 0 = 4) ∧
       (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) ∧
-      ∀ p, R p = if p ≤ Nat.size L / 2 + 3 then
-        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
-          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
-        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
-        else R (p + 1)
+      ∀ p, R p =
+        if p ≤ Nat.size L / 2 + 3 then
+          if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+            if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+            else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+          else R (p + 1)
         else [] := by
   obtain ⟨s, h₀, hs⟩ := PerfectNumbers.game_exists
   obtain ⟨R, hR⟩ := PerfectNumbers.run_exists L (Nat.size L / 2 + 3 + 1) (fun p => decide p.Prime) s
@@ -508,11 +547,12 @@ theorem PerfectNumbers.bound_too_low :
         ∀ i, 3 ≤ i → ¬ 2 ∣ i → i * i ≤ p → ¬ i ∣ p) →
       (∀ p, s p 0 = 4) →
       (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) →
-      (∀ p, R p = if p ≤ Nat.size L / 2 then
-        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
-          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
-        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
-        else R (p + 1)
+      (∀ p, R p =
+        if p ≤ Nat.size L / 2 then
+          if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+            if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+            else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+          else R (p + 1)
         else []) →
       (R 2).Pairwise (· < ·) ∧
         ∀ n, n ∈ R 2 ↔ Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n ∧ n ≤ L := by
@@ -533,16 +573,20 @@ theorem PerfectNumbers.bound_too_low :
   rw [h2] at h3
   exact List.not_mem_nil h3
 
-/-- The whole Python program, in the same words: its trial division is another one, and it starts at 0. -/
+/-- The whole Python program lists exactly the even perfect numbers up to `L`, in increasing order.
+`P` is its trial division: a number from 2 on that no `d` from 2 up to `p - 1` divides. `s p` is the game of
+squares for `p`. `R p` is what the loop adds to the list from `p` on, with the same bound and the same stop as
+in `PerfectNumbers.rust`. The loop starts at 0. -/
 theorem PerfectNumbers.python (L : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ)
     (hP : ∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p)
     (h₀ : ∀ p, s p 0 = 4)
     (hs : ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1))
-    (hR : ∀ p, R p = if p ≤ Nat.size L / 2 + 3 then
-      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
-        if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
-        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
-      else R (p + 1)
+    (hR : ∀ p, R p =
+      if p ≤ Nat.size L / 2 + 3 then
+        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+          else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+        else R (p + 1)
       else []) :
     (R 0).Pairwise (· < ·) ∧
       ∀ n, n ∈ R 0 ↔ Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n ∧ n ≤ L := by
@@ -558,11 +602,12 @@ theorem PerfectNumbers.python_met (L : ℕ) :
       (∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p) ∧
       (∀ p, s p 0 = 4) ∧
       (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) ∧
-      ∀ p, R p = if p ≤ Nat.size L / 2 + 3 then
-        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
-          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
-        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
-        else R (p + 1)
+      ∀ p, R p =
+        if p ≤ Nat.size L / 2 + 3 then
+          if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+            if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+            else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+          else R (p + 1)
         else [] := by
   obtain ⟨s, h₀, hs⟩ := PerfectNumbers.game_exists
   obtain ⟨R, hR⟩ := PerfectNumbers.run_exists L (Nat.size L / 2 + 3 + 1) (fun p => decide p.Prime) s
@@ -570,17 +615,19 @@ theorem PerfectNumbers.python_met (L : ℕ) :
   · rw [decide_eq_true_iff]; exact (PerfectNumbers.divide_all p).symm
   · rw [hR p]; simp only [Nat.lt_succ_iff]
 
-/-- The function `generate_perfect_numbers` of the Python program, which has another bound: every `p` below
-the number of binary digits of `L`. -/
+/-- The function `generate_perfect_numbers` of the Python program gives exactly the even perfect numbers up
+to `L`, in increasing order. It is the loop of `PerfectNumbers.python` with another bound: every `p` below
+`Nat.size L`, the number of binary digits of `L`. -/
 theorem PerfectNumbers.generator (L : ℕ) (P : ℕ → Bool) (s : ℕ → ℕ → ℤ) (R : ℕ → List ℕ)
     (hP : ∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p)
     (h₀ : ∀ p, s p 0 = 4)
     (hs : ∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1))
-    (hR : ∀ p, R p = if p < Nat.size L then
-      if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
-        if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
-        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
-      else R (p + 1)
+    (hR : ∀ p, R p =
+      if p < Nat.size L then
+        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+          else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+        else R (p + 1)
       else []) :
     (R 0).Pairwise (· < ·) ∧
       ∀ n, n ∈ R 0 ↔ Even n ∧ 0 < n ∧ ∑ d ∈ n.properDivisors, d = n ∧ n ≤ L := by
@@ -596,11 +643,12 @@ theorem PerfectNumbers.generator_met (L : ℕ) :
       (∀ p, P p = true ↔ 2 ≤ p ∧ ∀ d, 2 ≤ d → d < p → ¬ d ∣ p) ∧
       (∀ p, s p 0 = 4) ∧
       (∀ p i, s p (i + 1) = (s p i * s p i - 2) % (2 ^ p - 1)) ∧
-      ∀ p, R p = if p < Nat.size L then
-        if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
-          if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
-        else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
-        else R (p + 1)
+      ∀ p, R p =
+        if p < Nat.size L then
+          if P p = true ∧ (p = 2 ∨ s p (p - 2) = 0) then
+            if L < 2 ^ (p - 1) * (2 ^ p - 1) then []
+            else 2 ^ (p - 1) * (2 ^ p - 1) :: R (p + 1)
+          else R (p + 1)
         else [] := by
   obtain ⟨s, h₀, hs⟩ := PerfectNumbers.game_exists
   obtain ⟨R, hR⟩ := PerfectNumbers.run_exists L (Nat.size L) (fun p => decide p.Prime) s

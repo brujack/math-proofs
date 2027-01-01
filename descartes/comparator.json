@@ -1,0 +1,18 @@
+{
+  "challenge_module": "DescartesChallenge",
+  "solution_module": "Descartes",
+  "theorem_names": [
+    "Descartes.rule",
+    "Descartes.rule_places",
+    "Descartes.other_circle",
+    "Descartes.walk",
+    "Descartes.whole",
+    "Descartes.counts"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

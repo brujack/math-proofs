@@ -10,13 +10,13 @@ def prime(k):
 
 
 def e(n, p):
-    """The set-builder exponent of the statement: j in [1, n] with n / p^j odd."""
-    c, q = 0, n
-    for _ in range(1, n + 1):
-        q = q // p if p else 0
-        if q == 0:
-            break
-        c += q % 2
+    """The statement's exponent: how many j in [1, n] have n // p**j odd."""
+    c = 0
+    for j in range(1, n + 1):
+        d = p**j
+        if d > n:
+            break  # every later quotient is 0 (for p <= 1 no power gets this large)
+        c += n // d % 2 if d else 0  # division by 0 gives 0 in Lean
     return c
 
 

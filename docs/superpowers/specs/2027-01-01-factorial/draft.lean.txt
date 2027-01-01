@@ -1,15 +1,42 @@
-import Mathlib.Algebra.BigOperators.Group.Finset.Basic
-import Mathlib.Algebra.Ring.Parity
+module
+
+public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+public import Mathlib.Algebra.Ring.Parity
+public import Mathlib.Data.Nat.Factorial.Basic
+public import Mathlib.Data.Nat.Prime.Defs
+public import Mathlib.Order.Interval.Finset.Nat
+public import Mathlib.Data.Nat.Factorization.Defs
 import Mathlib.Data.Nat.Choose.Factorization
-import Mathlib.Data.Nat.Factorial.Basic
-import Mathlib.Data.Nat.Factorization.Defs
-import Mathlib.Data.Nat.Prime.Defs
-import Mathlib.Order.Interval.Finset.Nat
+import Mathlib.Data.Nat.Prime.Basic
+import Mathlib.Tactic.FinCases
+import Mathlib.Tactic.GCongr
 import Mathlib.Tactic.IntervalCases
 import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.LinearCombination
 import Mathlib.Tactic.NormNum.Prime
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Ring
 
-/-- Halving once and then dividing by `p ^ j` loses one exactly when the quotient is odd. -/
+/-!
+# The prime swing factorial
+
+`n!` from the primes up to `n`: the swing formula, the sieves of the two programs, and the whole method.
+Small checks show that the statements mean what they claim and that their hypotheses are needed.
+-/
+
+public section
+
+/-- The README's example: the swing of 10 is 252, and `10! = 252 * (5!)^2`. -/
+theorem Factorial.swing_ten :
+    (∏ p ∈ Finset.Icc 1 10 with p.Prime,
+        p ^ (Finset.card {j ∈ Finset.Icc 1 10 | Odd (10 / p ^ j)})) = 252 ∧
+      Nat.factorial 10 = Nat.factorial 5 ^ 2 * 252 := by
+  constructor
+  · rw [show ({p ∈ Finset.Icc 1 10 | p.Prime} : Finset ℕ) = {2, 3, 5, 7} by decide]
+    decide
+  · decide
+
+/-- Halving and then dividing by `p ^ j` loses one exactly when the quotient is odd. -/
 theorem Factorial.quotient (n p j : ℕ) :
     n / p ^ j = 2 * (n / 2 / p ^ j) + if Odd (n / p ^ j) then 1 else 0 := by
   have h : n / 2 / p ^ j = n / p ^ j / 2 := by
@@ -19,6 +46,7 @@ theorem Factorial.quotient (n p j : ℕ) :
   · rw [Nat.odd_iff] at ho; omega
   · rw [Nat.not_odd_iff_even, Nat.even_iff] at ho; omega
 
+/-- Legendre's formula, with one range for every number up to `n`. -/
 theorem Factorial.legendre {n m p : ℕ} (hp : p.Prime) (hm : m ≤ n) :
     (Nat.factorial m).factorization p = ∑ j ∈ Finset.Icc 1 n, m / p ^ j := by
   have hb : Nat.log p m < n + 1 := by
@@ -27,6 +55,8 @@ theorem Factorial.legendre {n m p : ℕ} (hp : p.Prime) (hm : m ≤ n) :
   rw [Nat.factorization_factorial hp hb]
   rfl
 
+/-- `n!` is the square of `(n / 2)!` times the swing of `n`: the product over the primes `p` up to `n`,
+each as often as there are odd numbers among `n / p`, `n / p ^ 2`, `n / p ^ 3` and so on. -/
 theorem Factorial.swing (n : ℕ) :
     Nat.factorial n = Nat.factorial (n / 2) ^ 2 *
       ∏ p ∈ Finset.Icc 1 n with p.Prime,
@@ -70,7 +100,9 @@ theorem Factorial.swing (n : ℕ) :
     simp only [smul_zero, zero_add]
     exact Finset.sum_eq_zero fun p _ => Nat.factorization_eq_zero_of_not_prime _ hq
 
-theorem Factorial.share (n p : ℕ) (hn : 1 ≤ n) :
+/-- No prime's share of the swing of `n` is larger than `n`. -/
+theorem Factorial.share (n p : ℕ)
+    (hn : 1 ≤ n) :
     p ^ (Finset.card {j ∈ Finset.Icc 1 n | Odd (n / p ^ j)}) ≤ n := by
   rcases Nat.lt_or_ge p 2 with hp | hp
   · interval_cases p
@@ -89,7 +121,93 @@ theorem Factorial.share (n p : ℕ) (hn : 1 ≤ n) :
     rw [Nat.card_Icc, Nat.add_sub_cancel] at hc
     exact (Nat.pow_le_pow_right (by omega) hc).trans (Nat.pow_log_le_self p (by omega))
 
-/-- What is marked when a sieve that starts crossing out at `f k` has come to `k`. -/
+/-- `Factorial.share` without `hn`: for `n = 0` the share is 1. -/
+theorem Factorial.share_zero :
+    ¬ ∀ (n p : ℕ),
+    p ^ (Finset.card {j ∈ Finset.Icc 1 n | Odd (n / p ^ j)}) ≤ n := by
+  intro h
+  exact absurd (h 0 0) (by decide)
+
+/-- The programs' loop that counts odd quotients exists. -/
+theorem Factorial.loop_exists : ∃ x : ℕ → ℕ → ℕ,
+    ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2 := by
+  refine ⟨fun p q => Finset.card {j ∈ Finset.Icc 1 q | Odd (q / p ^ j)}, fun p q hp => ?_⟩
+  have hext : ∀ q n, q ≤ n → Finset.card {j ∈ Finset.Icc 1 n | Odd (q / p ^ j)} =
+      Finset.card {j ∈ Finset.Icc 1 q | Odd (q / p ^ j)} := by
+    intro q n hqn
+    congr 1
+    ext j
+    simp only [Finset.mem_filter, Finset.mem_Icc]
+    constructor
+    · rintro ⟨⟨h1, _⟩, ho⟩
+      refine ⟨⟨h1, ?_⟩, ho⟩
+      by_contra hlt
+      have h3 : j < p ^ j := Nat.lt_pow_self (by omega)
+      rw [Nat.div_eq_of_lt (by omega)] at ho
+      exact absurd ho (by decide)
+    · rintro ⟨⟨h1, h2⟩, ho⟩; exact ⟨⟨h1, by omega⟩, ho⟩
+  beta_reduce
+  split_ifs with hlt
+  · rw [Finset.card_eq_zero, Finset.filter_eq_empty_iff]
+    intro j hj
+    have : q < p ^ j := lt_of_lt_of_le hlt
+      (Nat.le_self_pow (by have := (Finset.mem_Icc.mp hj).1; omega) p)
+    rw [Nat.div_eq_of_lt this]
+    decide
+  · have hdiv : q / p < q := Nat.div_lt_self (by omega) (by omega)
+    obtain ⟨n, rfl⟩ : ∃ k, q = k + 1 := ⟨q - 1, by omega⟩
+    rw [← hext ((n + 1) / p) n (by omega), Finset.card_filter, Finset.card_filter,
+      Finset.sum_Icc_succ_top (by omega)]
+    have h1 : ∀ m, ∑ j ∈ Finset.Icc 1 m, (if Odd ((n + 1) / p ^ j) then 1 else 0) +
+        (if Odd ((n + 1) / p ^ (m + 1)) then 1 else 0) =
+        ∑ j ∈ Finset.Icc 1 m, (if Odd ((n + 1) / p / p ^ j) then 1 else 0) + (n + 1) / p % 2 := by
+      intro m
+      induction m with
+      | zero =>
+        simp only [zero_add, pow_one, Finset.Icc_eq_empty (by omega : ¬ 1 ≤ 0), Finset.sum_empty]
+        split_ifs with ho
+        · exact (Nat.odd_iff.mp ho).symm
+        · exact (Nat.even_iff.mp (Nat.not_odd_iff_even.mp ho)).symm
+      | succ m ih =>
+        rw [Finset.sum_Icc_succ_top (by omega), ih, Finset.sum_Icc_succ_top (by omega),
+          Nat.div_div_eq_div_mul (n + 1) p (p ^ (m + 1)), ← pow_succ']
+        omega
+    exact h1 n
+
+/-- For `p = 1` there is no such loop, so the statements ask for `2 ≤ p`. -/
+theorem Factorial.loop_one :
+    ¬ ∃ x : ℕ → ℕ, ∀ q, x q = if q < 1 then 0 else x (q / 1) + q / 1 % 2 := by
+  rintro ⟨x, hx⟩
+  have := hx 1
+  norm_num at this
+
+/-- A sieve that starts to cross out at `f k` exists, for every `n`. -/
+theorem Factorial.sieve_exists (n : ℕ) (f : ℕ → ℕ) : ∃ S : ℕ → Finset ℕ, S 2 = ∅ ∧
+    ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (f k) n | k ∣ m} := by
+  refine ⟨fun k => Nat.rec ∅ (fun i s =>
+    if i < 2 then ∅ else if i ∈ s then s else s ∪ {m ∈ Finset.Icc (f i) n | i ∣ m}) k, rfl, ?_⟩
+  intro k hk
+  change (if k < 2 then ∅ else _) = _
+  rw [ite_eq_right (by omega)]
+
+/-- For every split `c` of numbers into groups, the loop and the recursion exist. -/
+theorem Factorial.run_exists (t : ℕ) (c : ℕ → List (List ℕ)) :
+    ∃ (x : ℕ → ℕ → ℕ) (F : ℕ → ℕ),
+      (∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2) ∧
+      ∀ m, F m = if m ≤ t then 1 else
+        F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod := by
+  obtain ⟨x, hx⟩ := Factorial.loop_exists
+  let G : ℕ → ℕ := fun m => Nat.strongRec (motive := fun _ => ℕ) (fun m ih =>
+    if h : m ≤ t then 1 else ih (m / 2) (Nat.div_lt_self (by omega) (by omega)) *
+      ih (m / 2) (Nat.div_lt_self (by omega) (by omega)) *
+      ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod) m
+  refine ⟨x, G, hx, fun m => ?_⟩
+  change Nat.strongRec (motive := fun _ => ℕ) _ m = _
+  rw [Nat.strongRec_eq]
+  split_ifs <;> rfl
+
+/-- What is crossed out when a sieve that starts at `f k` has come to `k`. -/
 theorem Factorial.marks (n : ℕ) (f : ℕ → ℕ) (hf : ∀ k, 2 ≤ k → k ≤ f k ∧ f k ≤ k * k)
     (S : ℕ → Finset ℕ) (h₀ : S 2 = ∅)
     (hS : ∀ k, 2 ≤ k → S (k + 1) =
@@ -147,11 +265,16 @@ theorem Factorial.marks (n : ℕ) (f : ℕ → ℕ) (hf : ∀ k, 2 ≤ k → k �
         · exact Or.inl ⟨q, hq, h', h1, h2, h3⟩
         · exact Or.inr ⟨⟨h1, h2⟩, h3⟩
 
-theorem Factorial.sieve (n r : ℕ) (S : ℕ → Finset ℕ) (h₀ : S 2 = ∅)
+/-- The Rust program's sieve. `S k` is what is crossed out when the sieve comes to `k`. If `k` is not
+crossed out, it crosses out the multiples of `k` from `k * k` up to `n`. Stopped at any `r` with
+`n < r * r`, it leaves exactly the primes up to `n`. -/
+theorem Factorial.sieve (n r : ℕ) (S : ℕ → Finset ℕ)
+    (h₀ : S 2 = ∅)
     (hS : ∀ k, 2 ≤ k → S (k + 1) =
       if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m})
-    (hr : n < r * r) (p : ℕ) :
-    (2 ≤ p ∧ p ≤ n ∧ p ∉ S r) ↔ p.Prime ∧ p ≤ n := by
+    (hr : n < r * r) :
+    ∀ p, (2 ≤ p ∧ p ≤ n ∧ p ∉ S r) ↔ p.Prime ∧ p ≤ n := by
+  intro p
   rcases Nat.lt_or_ge r 2 with hr2 | hr2
   · have : n < 1 := by interval_cases r <;> omega
     constructor
@@ -179,10 +302,44 @@ theorem Factorial.sieve (n r : ℕ) (S : ℕ → Finset ℕ) (h₀ : S 2 = ∅)
       have h4' : q * q ≤ q := h4
       nlinarith
 
-theorem Factorial.sieve_list (n : ℕ) (S : ℕ → Finset ℕ) (h₀ : S 2 = ∅)
+/-- `Factorial.sieve` without `h₀`: with 2 crossed out from the start, 2 is missing. -/
+theorem Factorial.sieve_start :
+    ¬ ∀ (n r : ℕ) (S : ℕ → Finset ℕ)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m})
+    (_hr : n < r * r),
+    ∀ p, (2 ≤ p ∧ p ≤ n ∧ p ∉ S r) ↔ p.Prime ∧ p ≤ n := by
+  intro h
+  have hS : ∀ k, 2 ≤ k → (fun _ => Finset.range 3 : ℕ → Finset ℕ) (k + 1) =
+      if k ∈ Finset.range 3 then Finset.range 3
+      else Finset.range 3 ∪ {m ∈ Finset.Icc (k * k) 2 | k ∣ m} := by
+    intro k hk
+    split_ifs with h
+    · rfl
+    · rw [Finset.mem_range] at h
+      rw [Finset.Icc_eq_empty (by nlinarith), Finset.filter_empty, Finset.union_empty]
+  exact absurd ((h 2 2 (fun _ => Finset.range 3) hS (by omega) 2).mpr ⟨Nat.prime_two, le_rfl⟩).2.2 (by decide)
+
+/-- `Factorial.sieve` without `hr`: for `n = 4`, stopped at 2, the number 4 is left. -/
+theorem Factorial.sieve_too_early :
+    ¬ ∀ (n r : ℕ) (S : ℕ → Finset ℕ)
+    (_h₀ : S 2 = ∅)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m}),
+    ∀ p, (2 ≤ p ∧ p ≤ n ∧ p ∉ S r) ↔ p.Prime ∧ p ≤ n := by
+  intro h
+  obtain ⟨S, h0, hS⟩ := Factorial.sieve_exists 4 fun k => k * k
+  have := (h 4 2 S h0 hS 4).mp ⟨by omega, le_rfl, by rw [h0]; exact Finset.notMem_empty 4⟩
+  exact absurd this.1 (by norm_num)
+
+/-- The Python program's sieve. It crosses out from `k` itself, and lists each number that is not
+crossed out when its turn comes. The list is exactly the primes up to `n`. -/
+theorem Factorial.sieve_list (n : ℕ) (S : ℕ → Finset ℕ)
+    (h₀ : S 2 = ∅)
     (hS : ∀ k, 2 ≤ k → S (k + 1) =
-      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc k n | k ∣ m}) (p : ℕ) :
-    (2 ≤ p ∧ p ≤ n ∧ p ∉ S p) ↔ p.Prime ∧ p ≤ n := by
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc k n | k ∣ m}) :
+    ∀ p, (2 ≤ p ∧ p ≤ n ∧ p ∉ S p) ↔ p.Prime ∧ p ≤ n := by
+  intro p
   constructor
   · rintro ⟨h1, h2, h3⟩
     refine ⟨?_, h2⟩
@@ -200,7 +357,24 @@ theorem Factorial.sieve_list (n : ℕ) (S : ℕ → Finset ℕ) (h₀ : S 2 = �
     · exact hq.one_lt.ne' h
     · omega
 
-/-- The loop of divisions counts the odd quotients. -/
+/-- `Factorial.sieve_list` without `h₀`: with 2 crossed out from the start, 2 is missing. -/
+theorem Factorial.sieve_list_start :
+    ¬ ∀ (n : ℕ) (S : ℕ → Finset ℕ)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc k n | k ∣ m}),
+    ∀ p, (2 ≤ p ∧ p ≤ n ∧ p ∉ S p) ↔ p.Prime ∧ p ≤ n := by
+  intro h
+  have hS : ∀ k, 2 ≤ k → (fun _ => Finset.range 3 : ℕ → Finset ℕ) (k + 1) =
+      if k ∈ Finset.range 3 then Finset.range 3
+      else Finset.range 3 ∪ {m ∈ Finset.Icc (k) 2 | k ∣ m} := by
+    intro k hk
+    split_ifs with h
+    · rfl
+    · rw [Finset.mem_range] at h
+      rw [Finset.Icc_eq_empty (by nlinarith), Finset.filter_empty, Finset.union_empty]
+  exact absurd ((h 2 (fun _ => Finset.range 3) hS 2).mpr ⟨Nat.prime_two, le_rfl⟩).2.2 (by decide)
+
+/-- The programs' loop counts the odd quotients. -/
 theorem Factorial.loop (x : ℕ → ℕ → ℕ)
     (hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
     (p : ℕ) (hp : 2 ≤ p) (q n : ℕ) (hq : q ≤ n) :
@@ -240,9 +414,9 @@ theorem Factorial.loop (x : ℕ → ℕ → ℕ)
       · refine Finset.sum_congr rfl fun j _ => ?_
         rw [Nat.div_div_eq_div_mul, pow_succ']
 
+/-- The recursion gives `n!` for every way `P` to know the primes and every split into groups. -/
 theorem Factorial.program (n : ℕ) (P : ℕ → Prop) (hP : ∀ p, P p ↔ p.Prime ∧ p ≤ n)
-    (x : ℕ → ℕ → ℕ)
-    (hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (x : ℕ → ℕ → ℕ) (hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
     (c : ℕ → List (List ℕ))
     (hc : ∀ m, m ≤ n → (c m).flatten.Nodup ∧ ∀ p, p ∈ (c m).flatten ↔ P p ∧ p ≤ m)
     (F : ℕ → ℕ) (h₀ : F 0 = 1)
@@ -274,211 +448,339 @@ theorem Factorial.program (n : ℕ) (P : ℕ → Prop) (hP : ∀ p, P p ↔ p.Pr
         rw [Factorial.loop x hx p (Finset.mem_filter.mp hp).2.two_le m m le_rfl]
   exact key n le_rfl
 
-/-! Counterexamples: each headline without one of its hypotheses is false. -/
-
-theorem Factorial.share_zero :
-    ¬ ∀ n p : ℕ, p ^ (Finset.card {j ∈ Finset.Icc 1 n | Odd (n / p ^ j)}) ≤ n := by
-  intro h
-  exact absurd (h 0 0) (by decide)
-
-theorem Factorial.sieve_too_early :
-    ¬ ∀ (n r : ℕ) (S : ℕ → Finset ℕ), S 2 = ∅ →
-      (∀ k, 2 ≤ k → S (k + 1) =
-        if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m}) →
-      ∀ p, (2 ≤ p ∧ p ≤ n ∧ p ∉ S r) ↔ p.Prime ∧ p ≤ n := by
-  intro h
-  let S : ℕ → Finset ℕ := fun k => Nat.rec ∅ (fun i s =>
-    if i < 2 then ∅ else if i ∈ s then s else s ∪ {m ∈ Finset.Icc (i * i) 4 | i ∣ m}) k
-  have h2 : S 2 = ∅ := rfl
-  have := (h 4 2 S h2 (fun k hk => by
-    change (if k < 2 then ∅ else _) = _
-    rw [ite_eq_right (by omega)]) 4).mp ⟨by omega, le_rfl, by rw [h2]; exact Finset.notMem_empty 4⟩
-  exact absurd this.1 (by norm_num)
-
-/-- The counting loop exists: the exponent as the programs work it out. -/
-theorem Factorial.loop_exists : ∃ x : ℕ → ℕ → ℕ,
-    ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2 := by
-  refine ⟨fun p q => Finset.card {j ∈ Finset.Icc 1 q | Odd (q / p ^ j)}, fun p q hp => ?_⟩
-  have hext : ∀ q n, q ≤ n → Finset.card {j ∈ Finset.Icc 1 n | Odd (q / p ^ j)} =
-      Finset.card {j ∈ Finset.Icc 1 q | Odd (q / p ^ j)} := by
-    intro q n hqn
-    congr 1
-    ext j
-    simp only [Finset.mem_filter, Finset.mem_Icc]
+/-- The whole Rust program gives `n!`: its sieve, stopped at `r`, leaves the primes, `x` counts
+odd quotients, `c m` splits the primes up to `m` into groups in any way that puts each in exactly
+one, and `F` is the recursion. -/
+theorem Factorial.rust (n r : ℕ) (S : ℕ → Finset ℕ)
+    (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ)
+    (h₀ : S 2 = ∅)
+    (hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m})
+    (hr : n < r * r)
+    (hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (hc : ∀ m, m ≤ n → (c m).flatten.Nodup ∧
+      ∀ p, p ∈ (c m).flatten ↔ 2 ≤ p ∧ p ≤ m ∧ p ∉ S r)
+    (hF : ∀ m, m ≤ n → F m = if m ≤ 1 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod) :
+    F n = Nat.factorial n := by
+  have hs := Factorial.sieve n r S h₀ hS hr
+  refine Factorial.program n _ hs x hx c (fun m hm => ⟨(hc m hm).1, fun p => ?_⟩) F ?_ ?_
+  · rw [(hc m hm).2]
     constructor
-    · rintro ⟨⟨h1, _⟩, ho⟩
-      refine ⟨⟨h1, ?_⟩, ho⟩
-      by_contra hlt
-      have h3 : j < p ^ j := Nat.lt_pow_self (by omega)
-      rw [Nat.div_eq_of_lt (by omega)] at ho
-      exact absurd ho (by decide)
-    · rintro ⟨⟨h1, h2⟩, ho⟩; exact ⟨⟨h1, by omega⟩, ho⟩
-  beta_reduce
-  split_ifs with hlt
-  · rw [Finset.card_eq_zero, Finset.filter_eq_empty_iff]
-    intro j hj
-    have : q < p ^ j := lt_of_lt_of_le hlt
-      (Nat.le_self_pow (by have := (Finset.mem_Icc.mp hj).1; omega) p)
-    rw [Nat.div_eq_of_lt this]
-    decide
-  · have hdiv : q / p < q := Nat.div_lt_self (by omega) (by omega)
-    obtain ⟨n, rfl⟩ : ∃ k, q = k + 1 := ⟨q - 1, by omega⟩
-    rw [← hext ((n + 1) / p) n (by omega), Finset.card_filter, Finset.card_filter,
-      Finset.sum_Icc_succ_top (by omega)]
-    have h1 : ∀ m, ∑ j ∈ Finset.Icc 1 m, (if Odd ((n + 1) / p ^ j) then 1 else 0) +
-        (if Odd ((n + 1) / p ^ (m + 1)) then 1 else 0) =
-        ∑ j ∈ Finset.Icc 1 m, (if Odd ((n + 1) / p / p ^ j) then 1 else 0) + (n + 1) / p % 2 := by
-      intro m
-      induction m with
-      | zero =>
-        simp only [zero_add, pow_one, Finset.Icc_eq_empty (by omega : ¬ 1 ≤ 0), Finset.sum_empty]
-        split_ifs with ho
-        · exact (Nat.odd_iff.mp ho).symm
-        · exact (Nat.even_iff.mp (Nat.not_odd_iff_even.mp ho)).symm
-      | succ m ih =>
-        rw [Finset.sum_Icc_succ_top (by omega), ih, Finset.sum_Icc_succ_top (by omega),
-          Nat.div_div_eq_div_mul (n + 1) p (p ^ (m + 1)), ← pow_succ']
+    · rintro ⟨h1, h2, h3⟩; exact ⟨⟨h1, h2.trans hm, h3⟩, h2⟩
+    · rintro ⟨⟨h1, _, h3⟩, h2⟩; exact ⟨h1, h2, h3⟩
+  · rw [hF 0 (Nat.zero_le n), ite_eq_left (by omega)]
+  · intro m h1 hm
+    rcases Nat.lt_or_ge 1 m with h | h
+    · rw [hF m hm, ite_eq_right (by omega)]
+    · obtain rfl : m = 1 := by omega
+      have he : (c 1).flatten = [] := List.eq_nil_iff_forall_not_mem.mpr fun p hp => by
+        have := ((hc 1 hm).2 p).mp hp
         omega
-    exact h1 n
+      have h2 : ((c 1).map fun l => (l.map fun p => p ^ x p 1).prod).prod =
+          ((c 1).flatten.map fun p => p ^ x p 1).prod := by
+        rw [List.map_flatten, List.prod_flatten, List.map_map]
+        rfl
+      rw [h2, he, hF 1 hm, hF (1 / 2) (by omega), ite_eq_left le_rfl, ite_eq_left (by omega)]
+      rfl
 
-/-- For `p = 1` no such loop exists, so `hx` asks for `2 ≤ p`. -/
-theorem Factorial.loop_one : ¬ ∃ x : ℕ → ℕ → ℕ,
-    ∀ p q, x p q = if q < p then 0 else x p (q / p) + q / p % 2 := by
-  rintro ⟨x, hx⟩
-  have := hx 1 1
-  norm_num at this
+/-- `Factorial.rust` is about something: for every `n` all its hypotheses hold together. -/
+theorem Factorial.rust_met (n : ℕ) :
+    ∃ (r : ℕ) (S : ℕ → Finset ℕ) (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ),
+      (S 2 = ∅) ∧
+      (∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m}) ∧
+      (n < r * r) ∧
+      (∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2) ∧
+      (∀ m, m ≤ n → (c m).flatten.Nodup ∧
+      ∀ p, p ∈ (c m).flatten ↔ 2 ≤ p ∧ p ≤ m ∧ p ∉ S r) ∧
+      (∀ m, m ≤ n → F m = if m ≤ 1 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod) := by
+  obtain ⟨S, h0, hS⟩ := Factorial.sieve_exists n fun k => k * k
+  obtain ⟨x, F, hx, hF⟩ := Factorial.run_exists 1 fun m =>
+    [(List.range (m + 1)).filter fun p => 2 ≤ p ∧ p ∉ S (n + 1)]
+  refine ⟨n + 1, S, x, _, F, h0, hS, by nlinarith, hx, fun m _ => ?_, fun m _ => by exact hF m⟩
+  rw [List.flatten_cons, List.flatten_nil, List.append_nil]
+  refine ⟨List.nodup_range.filter _, fun p => ?_⟩
+  rw [List.mem_filter, List.mem_range, decide_eq_true_eq]
+  constructor
+  · rintro ⟨h1, h2, h3⟩
+    exact ⟨h2, by omega, h3⟩
+  · rintro ⟨h1, h2, h3⟩
+    exact ⟨by omega, h1, h3⟩
 
-/-- Every hypothesis of `Factorial.program` can be met, for every `n` and every way to split the
-primes into groups, so the theorem is about something. -/
-theorem Factorial.program_exists (n : ℕ) (c : ℕ → List (List ℕ)) :
-    ∃ (x : ℕ → ℕ → ℕ) (F : ℕ → ℕ),
-      (∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2) ∧ F 0 = 1 ∧
-      ∀ m, 1 ≤ m → m ≤ n → F m = F (m / 2) * F (m / 2) *
-        ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod := by
-  obtain ⟨x, hx⟩ := Factorial.loop_exists
-  let G : ℕ → ℕ := fun m => Nat.strongRec (motive := fun _ => ℕ) (fun m ih =>
-    if h : 1 ≤ m then ih (m / 2) (Nat.div_lt_self h (by omega)) *
-      ih (m / 2) (Nat.div_lt_self h (by omega)) *
-      ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod else 1) m
-  refine ⟨x, G, hx, ?_, fun m hm _ => ?_⟩
-  · change Nat.strongRec (motive := fun _ => ℕ) _ 0 = 1
-    rw [Nat.strongRec_eq]
-    rfl
-  · change Nat.strongRec (motive := fun _ => ℕ) _ m = _
-    rw [Nat.strongRec_eq, dite_eq_left hm]
-
-/-- Without `hP`: with no primes at all, 2! comes out as 1. -/
-theorem Factorial.program_needs_primes :
-    ¬ ∀ (n : ℕ) (P : ℕ → Prop) (x : ℕ → ℕ → ℕ),
-      (∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2) →
-      ∀ c : ℕ → List (List ℕ),
-      (∀ m, m ≤ n → (c m).flatten.Nodup ∧ ∀ p, p ∈ (c m).flatten ↔ P p ∧ p ≤ m) →
-      ∀ F : ℕ → ℕ, F 0 = 1 →
-      (∀ m, 1 ≤ m → m ≤ n → F m = F (m / 2) * F (m / 2) *
-        ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod) →
-      F n = Nat.factorial n := by
+/-- `Factorial.rust` without `h₀`: with 2 crossed out from the start, `2!` comes out as 1. -/
+theorem Factorial.rust_start :
+    ¬ ∀ (n r : ℕ) (S : ℕ → Finset ℕ)
+    (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m})
+    (_hr : n < r * r)
+    (_hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (_hc : ∀ m, m ≤ n → (c m).flatten.Nodup ∧
+      ∀ p, p ∈ (c m).flatten ↔ 2 ≤ p ∧ p ≤ m ∧ p ∉ S r)
+    (_hF : ∀ m, m ≤ n → F m = if m ≤ 1 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod),
+    F n = Nat.factorial n := by
   intro h
-  obtain ⟨x, F, hx, h0, hF⟩ := Factorial.program_exists 2 fun _ => []
-  have h1 := hF 1 (by omega) (by omega)
-  have h2 := hF 2 (by omega) (by omega)
-  have := h 2 (fun _ => False) x hx (fun _ => []) (fun m _ => by simp) F h0 hF
-  norm_num [h0] at h1 h2
-  rw [h2, h1] at this
+  have hS : ∀ k, 2 ≤ k → (fun _ => Finset.range 3 : ℕ → Finset ℕ) (k + 1) =
+      if k ∈ Finset.range 3 then Finset.range 3
+      else Finset.range 3 ∪ {m ∈ Finset.Icc (k * k) 2 | k ∣ m} := by
+    intro k hk
+    split_ifs with h
+    · rfl
+    · rw [Finset.mem_range] at h
+      rw [Finset.Icc_eq_empty (by nlinarith), Finset.filter_empty, Finset.union_empty]
+  obtain ⟨x, F, hx, hF⟩ := Factorial.run_exists 1 fun _ => []
+  have h1 := hF 1
+  have h2 := hF 2
+  have := h 2 2 (fun _ => Finset.range 3) x (fun _ => []) F hS (by omega) hx (by
+    intro m hm
+    refine ⟨List.nodup_nil, fun p => ?_⟩
+    simp only [List.flatten_nil, List.not_mem_nil, false_iff, Finset.mem_range]
+    omega) (fun m _ => by exact hF m)
+  norm_num at h1 h2
+  simp only [h1, mul_one] at h2
+  rw [h2] at this
   exact absurd this (by decide)
 
-/-- Without `Nodup`: with the prime 2 in two groups, 2! comes out as 4. -/
-theorem Factorial.program_needs_once :
-    ¬ ∀ (n : ℕ) (P : ℕ → Prop), (∀ p, P p ↔ p.Prime ∧ p ≤ n) → ∀ x : ℕ → ℕ → ℕ,
-      (∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2) →
-      ∀ c : ℕ → List (List ℕ),
-      (∀ m, m ≤ n → ∀ p, p ∈ (c m).flatten ↔ P p ∧ p ≤ m) →
-      ∀ F : ℕ → ℕ, F 0 = 1 →
-      (∀ m, 1 ≤ m → m ≤ n → F m = F (m / 2) * F (m / 2) *
-        ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod) →
-      F n = Nat.factorial n := by
+/-- `Factorial.rust` without `hr`: for `n = 4`, stopped at 2, `4!` comes out as 96. -/
+theorem Factorial.rust_too_early :
+    ¬ ∀ (n r : ℕ) (S : ℕ → Finset ℕ)
+    (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ)
+    (_h₀ : S 2 = ∅)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m})
+    (_hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (_hc : ∀ m, m ≤ n → (c m).flatten.Nodup ∧
+      ∀ p, p ∈ (c m).flatten ↔ 2 ≤ p ∧ p ≤ m ∧ p ∉ S r)
+    (_hF : ∀ m, m ≤ n → F m = if m ≤ 1 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod),
+    F n = Nat.factorial n := by
   intro h
-  let c : ℕ → List (List ℕ) := fun m => if m < 2 then [] else [[2], [2]]
-  obtain ⟨x, F, hx, h0, hF⟩ := Factorial.program_exists 2 c
-  have h1 := hF 1 (by omega) (by omega)
-  have h2 := hF 2 (by omega) (by omega)
-  have hx2 : x 2 2 = 1 := by
-    rw [hx 2 2 le_rfl, ite_eq_right (by omega), hx 2 (2 / 2) le_rfl, ite_eq_left (by omega)]
-  have := h 2 (fun p => p.Prime ∧ p ≤ 2) (fun p => Iff.rfl) x hx c (fun m hm p => by
+  obtain ⟨S, h0, hS⟩ := Factorial.sieve_exists 4 fun k => k * k
+  obtain ⟨x, F, hx, hF⟩ := Factorial.run_exists 1 fun m => [(List.range (m + 1)).filter (2 ≤ ·)]
+  have e22 : x 2 2 = 1 := by rw [Factorial.loop x hx 2 le_rfl 2 2 le_rfl]; decide
+  have e24 : x 2 4 = 1 := by rw [Factorial.loop x hx 2 le_rfl 4 4 le_rfl]; decide
+  have e34 : x 3 4 = 1 := by rw [Factorial.loop x hx 3 (by omega) 4 4 le_rfl]; decide
+  have e44 : x 4 4 = 1 := by rw [Factorial.loop x hx 4 (by omega) 4 4 le_rfl]; decide
+  have h1 := hF 1
+  have h2 := hF 2
+  have h4 := hF 4
+  have := h 4 2 S x (fun m => [(List.range (m + 1)).filter (2 ≤ ·)]) F h0 hS hx (by
+    intro m _
+    rw [List.flatten_cons, List.flatten_nil, List.append_nil]
+    refine ⟨List.nodup_range.filter _, fun p => ?_⟩
+    rw [List.mem_filter, List.mem_range, decide_eq_true_eq, h0]
+    simp only [Finset.notMem_empty, not_false_eq_true, and_true]
+    omega) (fun m _ => hF m)
+  rw [show (List.range (2 + 1)).filter (2 ≤ ·) = [2] by decide] at h2
+  rw [show (List.range (4 + 1)).filter (2 ≤ ·) = [2, 3, 4] by decide] at h4
+  norm_num [e22] at h1 h2
+  norm_num [e24, e34, e44] at h4
+  simp only [h1, h2, mul_one, one_mul] at h4
+  rw [h4] at this
+  exact absurd this (by decide)
+
+/-- `Factorial.rust` without `Nodup`: with 2 in two groups, `2!` comes out as 4. -/
+theorem Factorial.rust_once :
+    ¬ ∀ (n r : ℕ) (S : ℕ → Finset ℕ)
+    (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ)
+    (_h₀ : S 2 = ∅)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m})
+    (_hr : n < r * r)
+    (_hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (_hc : ∀ m, m ≤ n → ∀ p, p ∈ (c m).flatten ↔ 2 ≤ p ∧ p ≤ m ∧ p ∉ S r)
+    (_hF : ∀ m, m ≤ n → F m = if m ≤ 1 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod),
+    F n = Nat.factorial n := by
+  intro h
+  obtain ⟨S, h0, hS⟩ := Factorial.sieve_exists 2 fun k => k * k
+  obtain ⟨x, F, hx, hF⟩ := Factorial.run_exists 1 fun m => if m < 2 then [] else [[2], [2]]
+  have hx2 : x 2 2 = 1 := by rw [Factorial.loop x hx 2 le_rfl 2 2 le_rfl]; decide
+  have h1 := hF 1
+  have h2 := hF 2
+  have := h 2 2 S x (fun m => if m < 2 then [] else [[2], [2]]) F h0 hS (by omega) hx (by
+    intro m hm p
     by_cases hlt : m < 2
-    · simp only [c, ite_eq_left hlt, List.flatten_nil, List.not_mem_nil, false_iff]
-      rintro ⟨⟨hp, _⟩, hle⟩
-      have := hp.two_le
+    · simp only [hlt, ite_true, List.flatten_nil, List.not_mem_nil, false_iff]
       omega
-    · obtain rfl : m = 2 := by omega
-      simp only [c, ite_eq_right hlt, List.flatten_cons, List.flatten_nil, List.mem_append,
+    · simp only [hlt, ite_false, List.flatten_cons, List.flatten_nil, List.mem_append,
         List.mem_singleton, List.not_mem_nil, or_false, or_self]
       constructor
-      · rintro rfl; exact ⟨⟨Nat.prime_two, le_rfl⟩, le_rfl⟩
-      · rintro ⟨⟨hp, hle⟩, _⟩
-        have := hp.two_le
-        omega) F h0 hF
-  norm_num [c, h0, hx2] at h1 h2
-  rw [h2, h1] at this
+      · rintro rfl
+        exact ⟨le_rfl, by omega, by rw [h0]; exact Finset.notMem_empty 2⟩
+      · omega) (fun m _ => by exact hF m)
+  norm_num [hx2] at h1 h2
+  simp only [h1, mul_one, one_mul] at h2
+  rw [h2] at this
   exact absurd this (by decide)
 
-/-- Without the second half of `hc`: with the prime 2 in no group, 2! comes out as 1. -/
-theorem Factorial.program_needs_all :
-    ¬ ∀ (n : ℕ) (P : ℕ → Prop), (∀ p, P p ↔ p.Prime ∧ p ≤ n) → ∀ x : ℕ → ℕ → ℕ,
-      (∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2) →
-      ∀ c : ℕ → List (List ℕ), (∀ m, m ≤ n → (c m).flatten.Nodup) →
-      ∀ F : ℕ → ℕ, F 0 = 1 →
-      (∀ m, 1 ≤ m → m ≤ n → F m = F (m / 2) * F (m / 2) *
-        ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod) →
-      F n = Nat.factorial n := by
+/-- `Factorial.rust` without the second half of `hc`: with 2 in no group, `2!` comes out as 1. -/
+theorem Factorial.rust_all :
+    ¬ ∀ (n r : ℕ) (S : ℕ → Finset ℕ)
+    (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ)
+    (_h₀ : S 2 = ∅)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (k * k) n | k ∣ m})
+    (_hr : n < r * r)
+    (_hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (_hc : ∀ m, m ≤ n → (c m).flatten.Nodup)
+    (_hF : ∀ m, m ≤ n → F m = if m ≤ 1 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod),
+    F n = Nat.factorial n := by
   intro h
-  obtain ⟨x, F, hx, h0, hF⟩ := Factorial.program_exists 2 fun _ => []
-  have h1 := hF 1 (by omega) (by omega)
-  have h2 := hF 2 (by omega) (by omega)
-  have := h 2 (fun p => p.Prime ∧ p ≤ 2) (fun p => Iff.rfl) x hx (fun _ => [])
-    (fun m _ => by simp) F h0 hF
-  norm_num [h0] at h1 h2
-  rw [h2, h1] at this
+  obtain ⟨S, h0, hS⟩ := Factorial.sieve_exists 2 fun k => k * k
+  obtain ⟨x, F, hx, hF⟩ := Factorial.run_exists 1 fun _ => []
+  have h1 := hF 1
+  have h2 := hF 2
+  have := h 2 2 S x (fun _ => []) F h0 hS (by omega) hx
+    (fun _ _ => List.nodup_nil) (fun m _ => by exact hF m)
+  norm_num at h1 h2
+  simp only [h1, mul_one] at h2
+  rw [h2] at this
   exact absurd this (by decide)
 
-/-- Without `h₀`: a method that starts from 0 gives 0. -/
-theorem Factorial.program_needs_start :
-    ¬ ∀ (n : ℕ) (P : ℕ → Prop), (∀ p, P p ↔ p.Prime ∧ p ≤ n) → ∀ x : ℕ → ℕ → ℕ,
-      (∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2) →
-      ∀ c : ℕ → List (List ℕ),
-      (∀ m, m ≤ n → (c m).flatten.Nodup ∧ ∀ p, p ∈ (c m).flatten ↔ P p ∧ p ≤ m) →
-      ∀ F : ℕ → ℕ,
-      (∀ m, 1 ≤ m → m ≤ n → F m = F (m / 2) * F (m / 2) *
-        ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod) →
-      F n = Nat.factorial n := by
-  intro h
-  obtain ⟨x, hx⟩ := Factorial.loop_exists
-  have := h 0 (fun p => p.Prime ∧ p ≤ 0) (fun p => Iff.rfl) x hx (fun _ => [])
-    (fun m _ => by
-      refine ⟨List.nodup_nil, fun p => ?_⟩
-      simp only [List.flatten_nil, List.not_mem_nil, false_iff]
-      rintro ⟨⟨hp, hle⟩, _⟩
-      have := hp.two_le
-      omega) (fun _ => 0) (fun m hm hm0 => by omega)
-  exact absurd this (by decide)
+/-- The whole Python program gives `n!`: its sieve lists the primes, `x` counts
+odd quotients, `c m` splits the primes up to `m` into groups in any way that puts each in exactly
+one, and `F` is the recursion. -/
+theorem Factorial.python (n : ℕ) (S : ℕ → Finset ℕ)
+    (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ)
+    (h₀ : S 2 = ∅)
+    (hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc k n | k ∣ m})
+    (hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (hc : ∀ m, m ≤ n → (c m).flatten.Nodup ∧
+      ∀ p, p ∈ (c m).flatten ↔ 2 ≤ p ∧ p ≤ m ∧ p ∉ S p)
+    (hF : ∀ m, m ≤ n → F m = if m = 0 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod) :
+    F n = Nat.factorial n := by
+  have hs := Factorial.sieve_list n S h₀ hS
+  refine Factorial.program n _ hs x hx c (fun m hm => ⟨(hc m hm).1, fun p => ?_⟩) F ?_ ?_
+  · rw [(hc m hm).2]
+    constructor
+    · rintro ⟨h1, h2, h3⟩; exact ⟨⟨h1, h2.trans hm, h3⟩, h2⟩
+    · rintro ⟨⟨h1, _, h3⟩, h2⟩; exact ⟨h1, h2, h3⟩
+  · rw [hF 0 (Nat.zero_le n), ite_eq_left rfl]
+  · intro m h1 hm
+    rw [hF m hm, ite_eq_right (by omega)]
 
-/-! Worked examples. -/
-
-/-- The README's example: the swing of 10 is 252, and 10! = 252 · (5!)². -/
-theorem Factorial.swing_ten :
-    (∏ p ∈ Finset.Icc 1 10 with p.Prime,
-        p ^ (Finset.card {j ∈ Finset.Icc 1 10 | Odd (10 / p ^ j)})) = 252 ∧
-      Nat.factorial 10 = Nat.factorial 5 ^ 2 * 252 := by
+/-- `Factorial.python` is about something: for every `n` all its hypotheses hold together. -/
+theorem Factorial.python_met (n : ℕ) :
+    ∃ (S : ℕ → Finset ℕ) (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ),
+      (S 2 = ∅) ∧
+      (∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc k n | k ∣ m}) ∧
+      (∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2) ∧
+      (∀ m, m ≤ n → (c m).flatten.Nodup ∧
+      ∀ p, p ∈ (c m).flatten ↔ 2 ≤ p ∧ p ≤ m ∧ p ∉ S p) ∧
+      (∀ m, m ≤ n → F m = if m = 0 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod) := by
+  obtain ⟨S, h0, hS⟩ := Factorial.sieve_exists n fun k => k
+  obtain ⟨x, F, hx, hF⟩ := Factorial.run_exists 0 fun m =>
+    [(List.range (m + 1)).filter fun p => 2 ≤ p ∧ p ∉ S p]
+  refine ⟨S, x, _, F, h0, hS, hx, fun m _ => ?_, fun m _ => by simpa only [Nat.le_zero] using hF m⟩
+  rw [List.flatten_cons, List.flatten_nil, List.append_nil]
+  refine ⟨List.nodup_range.filter _, fun p => ?_⟩
+  rw [List.mem_filter, List.mem_range, decide_eq_true_eq]
   constructor
-  · rw [show ({p ∈ Finset.Icc 1 10 | p.Prime} : Finset ℕ) = {2, 3, 5, 7} by decide]
-    decide
-  · decide
+  · rintro ⟨h1, h2, h3⟩
+    exact ⟨h2, by omega, h3⟩
+  · rintro ⟨h1, h2, h3⟩
+    exact ⟨by omega, h1, h3⟩
 
-/-- Both sieves exist, for every `n`: `f k` is where the crossing out for `k` starts. -/
-theorem Factorial.sieve_exists (n : ℕ) (f : ℕ → ℕ) : ∃ S : ℕ → Finset ℕ, S 2 = ∅ ∧
-    ∀ k, 2 ≤ k → S (k + 1) =
-      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc (f k) n | k ∣ m} := by
-  refine ⟨fun k => Nat.rec ∅ (fun i s =>
-    if i < 2 then ∅ else if i ∈ s then s else s ∪ {m ∈ Finset.Icc (f i) n | i ∣ m}) k, rfl, ?_⟩
-  intro k hk
-  change (if k < 2 then ∅ else _) = _
-  rw [ite_eq_right (by omega)]
+/-- `Factorial.python` without `h₀`: with 2 crossed out from the start, `2!` comes out as 1. -/
+theorem Factorial.python_start :
+    ¬ ∀ (n : ℕ) (S : ℕ → Finset ℕ)
+    (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc k n | k ∣ m})
+    (_hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (_hc : ∀ m, m ≤ n → (c m).flatten.Nodup ∧
+      ∀ p, p ∈ (c m).flatten ↔ 2 ≤ p ∧ p ≤ m ∧ p ∉ S p)
+    (_hF : ∀ m, m ≤ n → F m = if m = 0 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod),
+    F n = Nat.factorial n := by
+  intro h
+  have hS : ∀ k, 2 ≤ k → (fun _ => Finset.range 3 : ℕ → Finset ℕ) (k + 1) =
+      if k ∈ Finset.range 3 then Finset.range 3
+      else Finset.range 3 ∪ {m ∈ Finset.Icc (k) 2 | k ∣ m} := by
+    intro k hk
+    split_ifs with h
+    · rfl
+    · rw [Finset.mem_range] at h
+      rw [Finset.Icc_eq_empty (by nlinarith), Finset.filter_empty, Finset.union_empty]
+  obtain ⟨x, F, hx, hF⟩ := Factorial.run_exists 0 fun _ => []
+  have h1 := hF 1
+  have h2 := hF 2
+  have h3 := hF 0
+  have := h 2 (fun _ => Finset.range 3) x (fun _ => []) F hS hx (by
+    intro m hm
+    refine ⟨List.nodup_nil, fun p => ?_⟩
+    simp only [List.flatten_nil, List.not_mem_nil, false_iff, Finset.mem_range]
+    omega) (fun m _ => by simpa only [Nat.le_zero] using hF m)
+  norm_num at h1 h2 h3
+  simp only [h1, h3, mul_one] at h2
+  rw [h2] at this
+  exact absurd this (by decide)
+
+/-- `Factorial.python` without `Nodup`: with 2 in two groups, `2!` comes out as 4. -/
+theorem Factorial.python_once :
+    ¬ ∀ (n : ℕ) (S : ℕ → Finset ℕ)
+    (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ)
+    (_h₀ : S 2 = ∅)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc k n | k ∣ m})
+    (_hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (_hc : ∀ m, m ≤ n → ∀ p, p ∈ (c m).flatten ↔ 2 ≤ p ∧ p ≤ m ∧ p ∉ S p)
+    (_hF : ∀ m, m ≤ n → F m = if m = 0 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod),
+    F n = Nat.factorial n := by
+  intro h
+  obtain ⟨S, h0, hS⟩ := Factorial.sieve_exists 2 fun k => k
+  obtain ⟨x, F, hx, hF⟩ := Factorial.run_exists 0 fun m => if m < 2 then [] else [[2], [2]]
+  have hx2 : x 2 2 = 1 := by rw [Factorial.loop x hx 2 le_rfl 2 2 le_rfl]; decide
+  have h1 := hF 1
+  have h2 := hF 2
+  have h3 := hF 0
+  have := h 2 S x (fun m => if m < 2 then [] else [[2], [2]]) F h0 hS hx (by
+    intro m hm p
+    by_cases hlt : m < 2
+    · simp only [hlt, ite_true, List.flatten_nil, List.not_mem_nil, false_iff]
+      omega
+    · simp only [hlt, ite_false, List.flatten_cons, List.flatten_nil, List.mem_append,
+        List.mem_singleton, List.not_mem_nil, or_false, or_self]
+      constructor
+      · rintro rfl
+        exact ⟨le_rfl, by omega, by rw [h0]; exact Finset.notMem_empty 2⟩
+      · omega) (fun m _ => by simpa only [Nat.le_zero] using hF m)
+  norm_num [hx2] at h1 h2 h3
+  simp only [h1, h3, mul_one, one_mul] at h2
+  rw [h2] at this
+  exact absurd this (by decide)
+
+/-- `Factorial.python` without the second half of `hc`: with 2 in no group, `2!` comes out as 1. -/
+theorem Factorial.python_all :
+    ¬ ∀ (n : ℕ) (S : ℕ → Finset ℕ)
+    (x : ℕ → ℕ → ℕ) (c : ℕ → List (List ℕ)) (F : ℕ → ℕ)
+    (_h₀ : S 2 = ∅)
+    (_hS : ∀ k, 2 ≤ k → S (k + 1) =
+      if k ∈ S k then S k else S k ∪ {m ∈ Finset.Icc k n | k ∣ m})
+    (_hx : ∀ p q, 2 ≤ p → x p q = if q < p then 0 else x p (q / p) + q / p % 2)
+    (_hc : ∀ m, m ≤ n → (c m).flatten.Nodup)
+    (_hF : ∀ m, m ≤ n → F m = if m = 0 then 1 else
+      F (m / 2) * F (m / 2) * ((c m).map fun l => (l.map fun p => p ^ x p m).prod).prod),
+    F n = Nat.factorial n := by
+  intro h
+  obtain ⟨S, h0, hS⟩ := Factorial.sieve_exists 2 fun k => k
+  obtain ⟨x, F, hx, hF⟩ := Factorial.run_exists 0 fun _ => []
+  have h1 := hF 1
+  have h2 := hF 2
+  have h3 := hF 0
+  have := h 2 S x (fun _ => []) F h0 hS hx
+    (fun _ _ => List.nodup_nil) (fun m _ => by simpa only [Nat.le_zero] using hF m)
+  norm_num at h1 h2 h3
+  simp only [h1, h3, mul_one] at h2
+  rw [h2] at this
+  exact absurd this (by decide)

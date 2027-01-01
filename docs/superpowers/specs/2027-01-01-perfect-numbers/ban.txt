@@ -1,0 +1,4 @@
+ok: all 6 names exist in Mathlib.NumberTheory.LucasLehmer
+ok: no constant of PerfectNumbers.Basic reaches one of them
+ok: 21 imports, all modules under Mathlib by name
+ok: 6 of 6 challenge entries equal the skeleton, docstrings included

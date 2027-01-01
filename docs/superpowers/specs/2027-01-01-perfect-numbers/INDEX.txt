@@ -1,0 +1,25 @@
+perfect-numbers proving campaign: evidence index (spec 2027-01-01-perfect-numbers-design, R11)
+
+Mathlib rev: fc4f59e577feb1a4956671bc04ac18aaaf8cd842
+Worker rev: 9d7f4c275eec67ef563b990013e103420ffec77e for every run
+Engine: opus = claude-opus-5-6 through `claude -p` (the frontier engine), for every run
+Runner: run.sh.txt, one run of one theorem. campaign.sh.txt ran them in order:
+PerfectNumbers.zero_prime alone first, then the others in file order. None needed a second run,
+and no proof was taken out, so there is no banned.txt.
+Per run: <theorem>-<n>.json (client stdout), .stderr, .module.lean.txt (the module sent), and one
+line in runs.txt. engines.txt names the engine of each run.
+skeleton.lean.txt: the statements as approved, every body open.
+draft.lean.txt: Claude's own proofs, made before the statements were approved. No engine was sent it.
+statements.py.txt: puts the proofs of the closed runs into skeleton.lean.txt and compares the
+result with the library.
+statements.txt: its output.
+ban.sh.txt: the six banned lemmas, the imports and the docstrings of the challenge (R2, R7, R12).
+ban.txt: its output.
+reach.lean.txt: counts what each of five theorems reaches that has to do with the Lucas-Lehmer test,
+Legendre symbols, reciprocity or Gauss sums. Mathlib's lucas_lehmer_necessity is the control.
+reach.txt: its output.
+verify.txt: output of scripts/verify_prove_journal.py.
+campaign.log.txt: when each run ended. The first one began at 2027-01-01T19:17:22Z.
+Cost: the worker's own count for the week (`frontier_spent_week` of its /health) was 13.250512 USD
+before the first run and 21.968512 USD after the last. That is the list price of the tokens.
+check.py.txt: the numeric checks of the statements, made before the proofs.

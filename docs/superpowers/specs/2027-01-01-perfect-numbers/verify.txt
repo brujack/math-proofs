@@ -1,0 +1,49 @@
+PerfectNumbers.zero_prime 1 ok
+PerfectNumbers.euclid_euler 1 ok
+PerfectNumbers.euclid_euler_zero 1 ok
+PerfectNumbers.exponent 1 ok
+PerfectNumbers.in_order 1 ok
+PerfectNumbers.length 1 ok
+PerfectNumbers.check 1 ok
+PerfectNumbers.game_exists 1 ok
+PerfectNumbers.game 1 ok
+PerfectNumbers.game_two 1 ok
+PerfectNumbers.game_start 1 ok
+PerfectNumbers.ten 1 ok
+PerfectNumbers.ten_limit 1 ok
+PerfectNumbers.divide_odd 1 ok
+PerfectNumbers.divide_all 1 ok
+PerfectNumbers.loop 1 ok
+PerfectNumbers.run_exists 1 ok
+PerfectNumbers.rust 1 ok
+PerfectNumbers.rust_met 1 ok
+PerfectNumbers.bound_too_low 1 ok
+PerfectNumbers.python 1 ok
+PerfectNumbers.python_met 1 ok
+PerfectNumbers.generator 1 ok
+PerfectNumbers.generator_met 1 ok
+final PerfectNumbers.euclid_euler ok engine=opus
+final PerfectNumbers.euclid_euler_zero ok engine=opus
+final PerfectNumbers.exponent ok engine=opus
+final PerfectNumbers.in_order ok engine=opus
+final PerfectNumbers.length ok engine=opus
+final PerfectNumbers.check ok engine=opus
+final PerfectNumbers.game_exists ok engine=opus
+final PerfectNumbers.zero_prime ok engine=opus
+final PerfectNumbers.game ok engine=opus
+final PerfectNumbers.game_two ok engine=opus
+final PerfectNumbers.game_start ok engine=opus
+final PerfectNumbers.ten ok engine=opus
+final PerfectNumbers.ten_limit ok engine=opus
+final PerfectNumbers.divide_odd ok engine=opus
+final PerfectNumbers.divide_all ok engine=opus
+final PerfectNumbers.loop ok engine=opus
+final PerfectNumbers.run_exists ok engine=opus
+final PerfectNumbers.rust ok engine=opus
+final PerfectNumbers.rust_met ok engine=opus
+final PerfectNumbers.bound_too_low ok engine=opus
+final PerfectNumbers.python ok engine=opus
+final PerfectNumbers.python_met ok engine=opus
+final PerfectNumbers.generator ok engine=opus
+final PerfectNumbers.generator_met ok engine=opus
+completeness ok

@@ -1,0 +1,10 @@
+lucas_lehmer_necessity: 36668 constants; 134 about Lucas-Lehmer, Legendre symbols, reciprocity or Gauss sums [LucasLehmer.X.two_mul_ω_pow,
+ LucasLehmer.X.instAddCommGroup._proof_23,
+ gaussSum.eq_1,
+ LucasLehmer.X.instAddCommGroup._aux_3,
+ lucas_lehmer_necessity,
+ LucasLehmer.X.instAddGroupWithOne._proof_7]
+PerfectNumbers.game: 7162 constants; 0 about Lucas-Lehmer, Legendre symbols, reciprocity or Gauss sums []
+PerfectNumbers.zero_prime: 6424 constants; 0 about Lucas-Lehmer, Legendre symbols, reciprocity or Gauss sums []
+PerfectNumbers.ten: 8463 constants; 0 about Lucas-Lehmer, Legendre symbols, reciprocity or Gauss sums []
+PerfectNumbers.rust: 8613 constants; 0 about Lucas-Lehmer, Legendre symbols, reciprocity or Gauss sums []

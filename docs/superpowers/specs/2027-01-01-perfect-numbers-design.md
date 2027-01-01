@@ -193,6 +193,10 @@ Still to do: the same gates and `make test` on PR1, and the audit on two process
 - **N1.** No theorem claims anything about odd perfect numbers, about how many perfect numbers there are, about the programs' code or about their running time.
 - **N2.** No new axiom, and no change to a gate, to the worker, to `scripts/verify_prove_journal.py` or to the pinned Mathlib.
 
+## Amendments
+
+- R8 -> `perfect-numbers/README.md` follows the project README standard, links the `math` repo's `perfect-numbers` project, credits Euclid, Euler, Lucas and Lehmer, says that odd perfect numbers, whether the list ends, the program code and the running time are not covered, says that both directions of the Lucas-Lehmer test are this project's own proofs and that Mathlib has both too, names the Archive's `Theorems100.Nat.even_and_perfect_iff` as the closest known result, and has a table that names for each headline the engine whose body it is, and its helper statements. — The worker proved the direction from a prime to 0 itself, with Pascal's triangle, where the spec had expected a citation of Mathlib's theorem. `reach.txt` in the evidence directory shows that no theorem reaches it.
+
 ## Multi-Lens Review
 
 Reviewed at commit: `5a4de2bf` (the first draft, with five headline theorems)

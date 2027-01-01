@@ -1,0 +1,32 @@
+{
+  "title": "The prime swing method gives n!",
+  "author": "Bruce Jackson",
+  "auditor": "Audited by Bruce Jackson, January 2027",
+  "background": "n! is the product 1 · 2 · … · n. Two programs in the author's `math` repository, one in Rust and one in Python with gmpy2, compute it exactly in another way: they find the primes up to n, build a smaller number from them, the swing of n, and use n! = (⌊n/2⌋!)² · swing(n) again and again. These are the Lean 4 proofs in this repository that the method is right, checked by the same audit tool as an external proof. A language model, Claude Opus 5.6, wrote all of it: the statements, a first draft of proofs to be sure that the statements are true, and then, without being sent that draft, the proofs audited here. Beside the six theorems below are nineteen smaller ones that it also proved. Eleven of them show that a condition of a theorem is needed, and two show that the conditions on each whole program can hold together for every n. The proofs may use Legendre's formula, which Mathlib has. They do not cite Mathlib's bounds on a prime's share of a binomial coefficient, nor anything that reaches them.",
+  "statements": {
+    "Factorial": {
+      "heading": "The swing formula, two sieves and two whole methods",
+      "text": "Division here is whole-number division. For every n, n! is the square of ⌊n/2⌋! times the swing of n: the product over the primes p up to n, each as often as there are odd numbers among ⌊n/p⌋, ⌊n/p²⌋, ⌊n/p³⌋ and so on. For n ≥ 1, no prime's factor in that product is larger than n. The Rust program's sieve goes through k = 2, 3, 4, …, and at each k that is not crossed out it crosses out the multiples of k from k² up to n; stopped at any r with r² > n, it leaves exactly the primes up to n. The Python program's sieve crosses out from k itself and lists each number that is not crossed out when its turn comes; the list is exactly the primes up to n. And each whole method gives n!: its own sieve, the loop that divides by p and counts odd quotients, any way to split the primes into groups with each prime in exactly one, and the recursion from n to ⌊n/2⌋.",
+      "note": "The theorems are about the method. They do not cover the programs' code, the size of the numbers a program can hold, or the running time. The results of the groups are multiplied in a plain product here and in a tree in the programs, which gives the same number.",
+      "challenge_sha256": "4628cc943fb2a519306e39a257fe66bc04c326d7a533e3a745d19d6b61a8acf7"
+    }
+  },
+  "references": [
+    {
+      "title": "The programs: the factorial project of the math repository",
+      "url": "https://github.com/brujack/math/tree/master/factorial"
+    },
+    {
+      "title": "Legendre's formula, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Legendre%27s_formula"
+    },
+    {
+      "title": "Sieve of Eratosthenes, Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Sieve_of_Eratosthenes"
+    },
+    {
+      "title": "The mathlib Community, The Lean mathematical library, arXiv:1910.09336",
+      "url": "https://arxiv.org/abs/1910.09336"
+    }
+  ]
+}

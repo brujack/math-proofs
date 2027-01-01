@@ -32,6 +32,16 @@ and that their conditions are needed.
 
 public section
 
+/-- Touching as one product. Give each circle three things: its bend, its bend times its place, and the bend
+of the circle turned over in the unit circle, `k * ‖z‖ ^ 2 - 1 / k`. Two circles touch exactly when this
+product of their numbers is -1. For a circle with itself it is 1. -/
+theorem Descartes.product (k l : ℝ) (z w : ℂ) (hk : k ≠ 0) (hl : l ≠ 0) :
+    (‖z - w‖ = |1 / k + 1 / l| ↔
+      (k * z.re) * (l * w.re) + (k * z.im) * (l * w.im) -
+        (k * (l * ‖w‖ ^ 2 - 1 / l) + l * (k * ‖z‖ ^ 2 - 1 / k)) / 2 = -1) ∧
+    (k * z.re) ^ 2 + (k * z.im) ^ 2 - k * (k * ‖z‖ ^ 2 - 1 / k) = 1 := by
+  sorry
+
 /-- Descartes' rule. Four circles have the places `z`, which are their centres, and the bends `k`. A bend is
 1 over the radius; a ring around the others has a negative one. No bend is 0, so there is no straight
 line among them. Two circles touch when the distance of their places is `|1 / k i + 1 / k j|`: the sum of

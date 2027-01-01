@@ -1039,6 +1039,25 @@ end Desc
 
 public section
 
+/-- Touching as one product. Give each circle three things: its bend, its bend times its place, and the bend
+of the circle turned over in the unit circle, `k * ‖z‖ ^ 2 - 1 / k`. Two circles touch exactly when this
+product of their numbers is -1. For a circle with itself it is 1. -/
+theorem Descartes.product (k l : ℝ) (z w : ℂ) (hk : k ≠ 0) (hl : l ≠ 0) :
+    (‖z - w‖ = |1 / k + 1 / l| ↔
+      (k * z.re) * (l * w.re) + (k * z.im) * (l * w.im) -
+        (k * (l * ‖w‖ ^ 2 - 1 / l) + l * (k * ‖z‖ ^ 2 - 1 / k)) / 2 = -1) ∧
+    (k * z.re) ^ 2 + (k * z.im) ^ 2 - k * (k * ‖z‖ ^ 2 - 1 / k) = 1 :=
+  by
+  have n : ∀ z : ℂ, ‖z‖ ^ 2 = z.re ^ 2 + z.im ^ 2 := by
+    intro z; rw [Complex.sq_norm, Complex.normSq_apply]; ring
+  constructor
+  · rw [Desc.touch k l z w hk hl, n, n]
+    have : Desc.B (Desc.lift k z) (Desc.lift l w) = (k * z.re) * (l * w.re) + (k * z.im) * (l * w.im) -
+        (k * (l * (w.re ^ 2 + w.im ^ 2) - 1 / l) + l * (k * (z.re ^ 2 + z.im ^ 2) - 1 / k)) / 2 := by
+      simp [Desc.B, Desc.lift]; field_simp
+    rw [this]
+  · rw [n]; field_simp; ring
+
 /-- Descartes' rule. Four circles have the places `z`, which are their centres, and the bends `k`. A bend is
 1 over the radius; a ring around the others has a negative one. No bend is 0, so there is no straight
 line among them. Two circles touch when the distance of their places is `|1 / k i + 1 / k j|`: the sum of

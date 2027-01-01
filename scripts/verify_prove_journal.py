@@ -26,7 +26,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SORRY = "sorry"
 # A body that proves nothing: `sorry` or `by sorry`, with no comment and no other tactic.
-OPEN_BODY = re.compile(r"(?:by\s+)?sorry")
+OPEN_BODY = re.compile(r"(?:by[ \n]+)?sorry")
 BUSY_ECHO_CAP = 200
 NO_REQUEST_RCS = frozenset({2, 5, 7, 8})
 LISTENING = re.compile(r"^lean worker (\S+) listening on")

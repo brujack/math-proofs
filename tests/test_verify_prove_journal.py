@@ -499,6 +499,9 @@ class SnapshotTest(VerifierCase):
             "by exact sorry",
             "by by sorry",
             "by sorry sorry",
+            "bysorry",
+            "by Sorry",
+            "by\N{NO-BREAK SPACE}sorry",
             "by",
         ):
             for snapshot, problem in (
@@ -510,6 +513,16 @@ class SnapshotTest(VerifierCase):
                     self.assertEqual(
                         self._a_run_with(snapshot), (1, a_run_bad(problem))
                     )
+
+    def test_an_open_body_in_the_final_module_has_no_pass(self) -> None:
+        for body in ("sorry", "by sorry"):
+            with self.subTest(body=body):
+                self.campaign = self._fresh_campaign()
+                self.campaign.honest()
+                self.campaign.set_final(module(body, PROOF_B))
+                code, out = self.campaign.run()
+                self.assertEqual(code, 1)
+                self.assertIn("final Fib.a MISMATCH no-pass", out)
 
     def test_unproven_sibling_body_is_refused(self) -> None:
         snapshot = module("sorry", "by decide")

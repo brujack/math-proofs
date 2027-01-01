@@ -1,7 +1,8 @@
 # perfect-numbers: every even perfect number up to a limit
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "yes", to the question "Do you approve the perfect-numbers spec, so that I can start the proofs with Opus 5.6 on the worker?"
 - **Requested by:** the operator, 2027-01-01: "Yes", to going on with `perfect-numbers`, and "Design approved", to the main theorems below with our own proof that a 0 means prime and Mathlib's theorem for the other direction.
 
 ## Problem
@@ -138,7 +139,7 @@ No gate reads these eighteen names: they are not in the challenge. PR1 compares 
 
 On the draft it exits 0. It was also run on five bad versions, and exits 1 on each: a proof that uses `LucasLehmer.order_ω` and is not built yet, a misspelled name, an import of the Archive, `import Mathlib.Tactic`, and a changed docstring in the challenge. `lucas_lehmer_necessity` reaches none of the six, so the ban does not stop the direction that is allowed.
 
-The worker knows only the two names of the ban file, and `LucasLehmer.order_ω` is a short way to `PerfectNumbers.zero_prime`. So the docstring of that theorem names all six, and the script runs right after its proof and again at the end. A body that reaches one of the six counts as one of the three runs of its theorem and as a failed one, although the client calls it closed: it is taken out again, the evidence keeps it, `runs.txt` marks it `banned`, and the campaign script gives the theorem its next run.
+The worker knows only the two names of the ban file, and `LucasLehmer.order_ω` is a short way to `PerfectNumbers.zero_prime`. So the docstring of that theorem names all six, and the script runs right after its proof and again at the end. A body that reaches one of the six counts as one of the three runs of its theorem and as a failed one, although the client calls it closed: it is taken out again, the evidence keeps it, the file `banned.txt` names it, and the campaign script gives the theorem its next run.
 
 What the ban does not stop: Mathlib's ring for this proof, `LucasLehmer.X`, and its facts, among them `LucasLehmer.X.closed_form`, the first step of the argument. It cannot be banned, because `lucas_lehmer_necessity` uses it. What this project proves itself is the rest: that 0 makes the order of 2 + √3 exactly 2^p, and that this is too large for a prime factor below the square root.
 
@@ -201,21 +202,21 @@ Reviewed at commit: `5a4de2bf` (the first draft, with five headline theorems)
 Finding: worth proving; the headlines match the Problem section and the code. (1) The `math` repo calls its list up to 10^54 theorem-backed, and no theorem said so. (2) "May not import" the Archive was only a habit: the gates let such an import through. (3) The functions return pairs, and the spec did not say that p is left out. (4) One check would also pass on an empty result.
 Assumption: that the worker closes `PerfectNumbers.zero_prime` without the six lemmas within its runs. Proving it first settles it.
 Changes: (1) `PerfectNumbers.ten` in place of `first_four`, and `PerfectNumbers.ten_limit`; (2) R12; (3) section 3; (4) the script asks for four numbers.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "yes", approving the spec as revised)
 
 ### Ergonomics
 
 Finding: (1) `PerfectNumbers.loop` was to be proved second, before five theorems that it uses, and the worker refuses that. (2) The docstring of `PerfectNumbers.euclid_euler` was false for 0. (3) The docstrings of the challenge did not explain the game, `P`, `s`, `R` and `Nat.size`. (4) The script for R7 looked at five theorems and never failed. (5) R11 did not ask that the evidence check passes, and R2 pointed outside the Requirements. (6) The layout set an `else` under the wrong `if`.
 Assumption: as in Goal-Fit.
 Changes: all six made.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "yes", approving the spec as revised)
 
 ### Risk
 
 Finding: no headline is false, empty or too weak. Fed with the `_met` theorems, each program theorem gives its list for every `L`, and no wrong program was found that a theorem accepts. (1) The worker is not told four of the six names, and there was no rule for a proof that reaches one. (2) As (4) of Ergonomics. (3) The ban does not make the whole argument ours: `LucasLehmer.X.closed_form` stays open.
 Assumption: as in Goal-Fit.
 Changes: (1) and (3) section 5; (2) the gate's own program in place of the script.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "yes", approving the spec as revised)
 
 ### Adversarial Spec Review (comparison/judge designs only)
 
@@ -231,10 +232,10 @@ Report: [round1.md](2027-01-01-perfect-numbers-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | `ban.sh.txt` builds first; a use of `LucasLehmer.order_ω` that was not built yet makes it exit 1 | unjudged | |
-| F1.2 | Fixed | `ban.sh.txt` runs the mode `forbidden-names` first; a misspelled name makes it exit 1 | unjudged | |
-| F1.3 | Fixed | section 5 says how such a run is counted, marked and followed by the next one | unjudged | |
-| F1.4 | Fixed | `ban.sh.txt` compares the six challenge entries with the skeleton; a changed docstring makes it exit 1 | unjudged | |
-| F1.5 | Fixed | `ban.sh.txt` checks the imports; an import of the Archive makes it exit 1 | unjudged | |
+| F1.1 | Fixed | `ban.sh.txt` builds first; a use of `LucasLehmer.order_ω` that was not built yet makes it exit 1 | unjudged | accepted (2027-01-01: "yes", approving the spec as revised) |
+| F1.2 | Fixed | `ban.sh.txt` runs the mode `forbidden-names` first; a misspelled name makes it exit 1 | unjudged | accepted (2027-01-01: "yes", approving the spec as revised) |
+| F1.3 | Fixed | section 5 says how such a run is counted, marked and followed by the next one | unjudged | accepted (2027-01-01: "yes", approving the spec as revised) |
+| F1.4 | Fixed | `ban.sh.txt` compares the six challenge entries with the skeleton; a changed docstring makes it exit 1 | unjudged | accepted (2027-01-01: "yes", approving the spec as revised) |
+| F1.5 | Fixed | `ban.sh.txt` checks the imports; an import of the Archive makes it exit 1 | unjudged | accepted (2027-01-01: "yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

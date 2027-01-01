@@ -73,7 +73,7 @@ The Lean kernel, the three axioms, the citation ban, the comparison with the cha
 2. `factorial`: step 1 from the first day, and step 2's measurement of `opus`. All 25 theorems are proved (2027-01-01), each in its first run, with `claude-opus-5-6`: 29 attempts, 29 minutes from the first start to the last end, 5.79 USD at list price (the evidence `INDEX.txt` has the sources).
 3. Step 3 is postponed (operator, 2027-01-01: "Yes", to postponing the live Lean session). All 25 theorems of `factorial` closed in their first run, 21 of them on the first attempt. It comes back when a theorem stays open after its three runs.
 4. `perfect-numbers`: all 24 theorems are proved (2027-01-01), each in its first run: 31 attempts, 44 minutes from the first start to the last end, 8.72 USD at list price (the evidence `INDEX.txt` has the sources). Next: `descartes`, `mertens`, `primepi`, `pi` and the rest, with step 4 when the first shared lemma turns up. `mertens` is new in the `math` repo; the operator put it before `primepi` (2027-01-01: "yes").
-5. Later, as projects of their own: the transcendence of e, then new mathematics.
+5. The hard ones come after all the classical ones (operator, 2027-01-01: "finish the classical ones off then proceed to the hard ones"): the transcendence of e, what the `zeta` program claims, and the 1985 disproof of the Mertens conjecture, each as a project of its own. Then new mathematics.
 
 ## How we know it works
 

@@ -85,3 +85,4 @@ After each project one row goes here. The harness is getting better if the later
 | `e`                | 20       | 20                  | 0                   | 0         | 2 counterexamples, 1 sentence         | 0     |
 | `factorial`        | 25       | 25                  | 0                   | 0         | 1 too weak, 2 missing counterexamples, 1 missing join | 0 |
 | `perfect-numbers`  | 24       | 24                  | 0                   | 0         | 1 false docstring, 1 missing headline | 0     |
+| `descartes`        | 32       | 32                  | 0                   | 0         | 1 false sentence, missing steps       | 0     |

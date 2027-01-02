@@ -4,11 +4,14 @@ Usage: python3 check.py.txt <checkout of the math repo> [commit]
 It reads primepi/primepi.py and primepi/save_file.py with `git show` at the commit that the spec
 names, so the state of the checkout does not matter. Each function below is one statement, written
 out as the Lean text has it. A list of prime counts may only be read where the statement says what
-it holds: Sheet raises outside. Ends with exit code 1 when anything disagrees, or when a wrong
-variant is not caught.
+it holds: Sheet raises outside. Every kind of case is counted, and the counts are compared with
+EXPECTED, so that a loop that runs over nothing is noticed. Ends with exit code 1 when anything
+disagrees, when a count is not the expected one, or when a wrong variant is not caught.
 """
 
+import collections
 import functools
+import itertools
 import math
 import pathlib
 import subprocess
@@ -135,29 +138,53 @@ def table(x, large_up=True, small_down=True, square=True):
     return small, large
 
 
-def lmo(x, y, border=True, ones=True, least_above=True, pairs=True):
+def standing(b, s, u, x, y):
+    """C of Primepi.lmo: how many numbers from s to u stand at the turn of prime number b."""
+    last = min(u, x // y if y else 0)
+    crossed = min(b, pi(math.isqrt(math.isqrt(x))))
+    return max(0, phi(last, crossed) - phi(s - 1, crossed)) if s <= last else 0
+
+
+def finished(b, u, x, y, sheet):
+    """The answer that Primepi.running promises for each leaf."""
+    return sheet(u) - b + 1 if u < nth(b) ** 2 else standing(b, 1, u, x, y)
+
+
+def run(b, leaves, x, y, sheet, again=0):
+    """A of Primepi.lmo: the loop over the leaves of one prime, with seen and start."""
+    total, seen, start = 0, 0, 1
+    for u, sign in leaves:
+        if u < nth(b) ** 2:
+            total -= sign * (sheet(u) - b + 1)
+        else:
+            seen += standing(b, start, u, x, y)
+            start = u + 1 - again
+            total -= sign * seen
+    return total
+
+
+def leaves_of(x, y, b, border=True, least_above=True):
+    """The list that Primepi.lmo gives to A, in the order of the program."""
+    p = nth(b)
+    if b < pi(math.isqrt(y)):
+        return [
+            (x // p // m, MU[m])
+            for m in range(y, y // p + (0 if border else 1), -1)
+            if MU[m] and (LEAST[m] > p or (not least_above and LEAST[m] >= p))
+        ]
+    last = pi(min(y, x // (p * p)))
+    return [(x // p // nth(j), -1) for j in reversed(range(b + 1, last))]
+
+
+def lmo(x, y, border=True, ones=True, least_above=True, pairs=True, falling=False, again=0):
     """Primepi.lmo for any y."""
     sheet = Sheet(x // y if y else 0)
-    fourth = pi(math.isqrt(math.isqrt(x)))
-
-    def answer(b, u):
-        p = nth(b)
-        if u < p * p:
-            return sheet(u) - b + 1
-        return phi(min(u, sheet.end), min(b, fourth))
-
     total = sum(MU[n] * (x // n) for n in range(1, y + 1))
     for b in range(pi(y)):
-        p = nth(b)
-        last = pi(min(y, x // (p * p)))
-        if b < pi(math.isqrt(y)):
-            for m in range(y // p + (1 if border else 2), y + 1):
-                if MU[m] and (LEAST[m] > p or (not least_above and LEAST[m] >= p)):
-                    total += -MU[m] * answer(b, x // p // m)
-        else:
-            total += sum(answer(b, x // p // nth(j)) for j in range(b + 1, last))
+        leaves = leaves_of(x, y, b, border, least_above)
+        total += run(b, leaves[::-1] if falling else leaves, x, y, sheet, again)
         if ones:
-            total += pi(y) - max(b + 1, last)
+            total += pi(y) - max(b + 1, pi(min(y, x // nth(b) ** 2)))
     if pairs:
         for q in range(y + 1, math.isqrt(x) + 1):
             if pi(q) != pi(q - 1):
@@ -166,9 +193,41 @@ def lmo(x, y, border=True, ones=True, least_above=True, pairs=True):
 
 
 failures = []
+cases = collections.Counter()
+# How many cases of each kind there must be: measured once, and the same in every run.
+EXPECTED = {
+    "legendre": 3000,
+    "icbrt": 3000,
+    "meissel for any c": 30989,
+    "program meissel": 3000,
+    "table": 3000,
+    "small cells": 3000,
+    "large cells": 3000,
+    "cut": 3000,
+    "lmo at the program's cut": 3000,
+    "lmo at any cut": 19364,
+    "the u never fall": 128844,
+    "running count": 128844,
+    "running count over two leaves or more": 35696,
+    "mobius": 429,
+    "least factors": 429,
+    "the program's leaves in its order": 429,
+    "special leaves": 429,
+    "leaves": 429,
+    "phi": 10803,
+    "wrong variant caught": 14,
+    "counterexamples": 1,
+    "falling leaves": 1,
+    "order at x =": 1,
+    "counts": 1,
+    "the min in cut changes nothing": 3048,
+    "u is below x / y": 3048,
+}
 
 
 def claim(what, good):
+    """One case. Its kind is the text before the first digit or colon."""
+    cases["".join(itertools.takewhile(lambda c: c != ":" and not c.isdigit(), what)).strip()] += 1
     if not good:
         failures.append(what)
 
@@ -186,7 +245,7 @@ def caught(name, wrong, right, inputs):
             found += 1
             first = first if first is not None else args
     print(f"  {name}: wrong on {found} inputs, first {first}")
-    claim(f"{name} was not caught", found)
+    claim(f"wrong variant caught: {name}", found)
 
 
 def main():
@@ -197,7 +256,7 @@ def main():
         root = prog.icbrt(x)
         claim(f"icbrt {x}", root**3 <= x < (root + 1) ** 3)
         for c in range(1, root + 1):
-            claim(f"meissel {x} {c}", meissel(x, c) == want)
+            claim(f"meissel for any c {x} {c}", meissel(x, c) == want)
         claim(f"program meissel {x}", prog.meissel(x)[0] == want)
         small, large = table(x)
         claim(f"table {x}", large[1] == want == prog.table(x)[0])
@@ -205,14 +264,21 @@ def main():
         claim(f"large cells {x}", all(large[k] == pi(x // k) for k in large))
         y = prog.cut(x)
         claim(f"cut {x}", x < (y + 1) ** 3 and y * y <= x)
-        claim(f"lmo {x}", lmo(x, y) == want == prog.lmo(x)[0])
-    cuts = 0
+        claim(f"lmo at the program's cut {x}", lmo(x, y) == want == prog.lmo(x)[0])
     for x in range(1, 1201):
         for y in range(1, math.isqrt(x) + 1):
             if x < (y + 1) ** 3:
-                cuts += 1
-                claim(f"lmo {x} {y}", lmo(x, y) == pi(x))
-    print(f"x from 1 to {LIMIT}; lmo also at every cut allowed for x up to 1200: {cuts} pairs")
+                claim(f"lmo at any cut {x} {y}", lmo(x, y) == pi(x))
+                sheet = Sheet(x // y)
+                for b in range(pi(y)):
+                    leaves = leaves_of(x, y, b)
+                    us = [u for u, _ in leaves]
+                    claim(f"the u never fall {x} {y} {b}", us == sorted(us))
+                    right = -sum(sign * finished(b, u, x, y, sheet) for u, sign in leaves)
+                    claim(f"running count {x} {y} {b}", run(b, leaves, x, y, sheet) == right)
+                    counted = [u for u in us if u >= nth(b) ** 2]
+                    if len(counted) > 1:
+                        claim(f"running count over two leaves or more {x} {y} {b}", True)
 
     # The pieces that the programs add up, against the statements' pieces.
     for x in range(4, LIMIT + 1, 7):
@@ -231,6 +297,9 @@ def main():
             for m in range(y // p + 1, y + 1)
             if MU[m] and LEAST[m] > p
         )
+        mine = [list(leaves_of(x, y, b)) for b in range(pi(y))]
+        theirs = [list(prog._leaves_of(x, b, tables)) for b in range(pi(y))]
+        claim(f"the program's leaves in its order {x}", mine == theirs)
         claim(f"special leaves {x}", prog._special_leaves(x, tables)[0] == special)
         ordinary = prog._ordinary_leaves(x, mu)[0]
         claim(f"leaves {x}", ordinary + special == phi(x, pi(y)))
@@ -255,6 +324,8 @@ def main():
     caught("lmo, one leaf lost at the border", functools.partial(lmo, border=False), right, with_y)
     caught("lmo, without the leaves that are 1", functools.partial(lmo, ones=False), right, with_y)
     caught("lmo, m may have the factor p", functools.partial(lmo, least_above=False), right, with_y)
+    caught("lmo, leaves in falling order", functools.partial(lmo, falling=True), right, with_y)
+    caught("lmo, a number counted again", functools.partial(lmo, again=1), right, with_y)
     caught("lmo, without the pairs", functools.partial(lmo, pairs=False), right, with_y)
     low = [(x, y) for x in range(1, 300) for y in range(1, math.isqrt(x) + 1) if (y + 1) ** 3 <= x]
     caught("lmo, cut below the cube root", lmo, right, low)
@@ -262,18 +333,30 @@ def main():
     caught("lmo, cut above the square root", lmo, right, high)
 
     print("the counterexamples of the side theorems:")
-    # T is 0 everywhere, which is right up to 1.
-    bad = 4 - (0 - 0 + 1) + 1 - 1
-    print("  meissel at 4 with a sheet up to 1:", bad, "and not", pi(4))
-    print("  lmo at 8, cut 1:", lmo(8, 1), "and not", pi(8))
-    print("  lmo at 3, cut 3:", lmo(3, 3), "and not", pi(3))
-    print("  loop at 1 with one prime:", 1 - taken(1, 1, 0, None), "and not", phi(1, 1))
-    claim("counterexamples", (bad, lmo(8, 1), lmo(3, 3), 1 - taken(1, 1, 0, None)) == (3, 5, 3, 0))
+    zero = lambda _: 0  # A sheet of zeros, which is right up to 1.
+    at_4 = [4 - taken(4, 1, 0, zero) + 1 - 1, lmo(8, 1), lmo(3, 3), 1 - taken(1, 1, 0, None)]
+    print("  meissel at 4 with a sheet of zeros:", at_4[0], "and not", pi(4))
+    print("  lmo at 8, cut 1:", at_4[1], "and not", pi(8))
+    print("  lmo at 3, cut 3:", at_4[2], "and not", pi(3))
+    print("  loop at 1 with one prime:", at_4[3], "and not", phi(1, 1))
+    claim("counterexamples", at_4 == [3, 5, 3, 0])
+    falls = [(6, 1), (4, 1)]
+    fall = [run(0, falls, 6, 1, zero), -sum(s * finished(0, u, 6, 1, zero) for u, s in falls)]
+    print("  two leaves in falling order:", fall[0], "and not", fall[1])
+    claim("falling leaves", fall == [-12, -10])
+    at_125 = [lmo(125, prog.cut(125), **w) for w in ({}, {"falling": True}, {"again": 1})]
+    print("  lmo at 125, in order, in falling order, counting again:", *at_125)
+    claim("order at x = 125", at_125 == [30, 38, 31])
     claim("counts", [prog.lmo(10**k)[0] for k in range(1, 7)] == [4, 25, 168, 1229, 9592, 78498])
     for x in [*xs, *(10**k + d for k in range(4, 20) for d in (-1, 0, 1))]:
         y = prog.cut(x)
         claim(f"the min in cut changes nothing {x}", y == max(1, len(str(x)) // 2) * prog.icbrt(x))
         claim(f"u is below x / y {x}", x // (y + 1) < x // y)
+    print("cases:")
+    for kind, number in cases.items():
+        print(f"  {kind}: {number}")
+    if dict(cases) != EXPECTED:
+        failures.append(f"the cases are not the expected ones: {dict(cases)}")
     for f in failures[:20]:
         print("FAILED:", f)
     print("failures:", len(failures))

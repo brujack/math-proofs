@@ -63,7 +63,7 @@ The audited code chooses no text in the published record ([ADR-0007](docs/adr/00
 | [factorial](https://brujack.github.io/math-proofs/factorial/) | [factorial](factorial/) at `99014f0e`: the prime swing method gives n!, with the sieves of two programs | pass, 19 of 19 checks on two machines (2027-01-01) |
 | [perfect-numbers](https://brujack.github.io/math-proofs/perfect-numbers/) | [perfect-numbers](perfect-numbers/) at `b431dde0`: the even perfect numbers, the Lucas-Lehmer test and the methods that list them | pass, 19 of 19 checks on two machines (2027-01-01) |
 | [descartes](https://brujack.github.io/math-proofs/descartes/) | [descartes](descartes/) at `d45736d4`: Descartes' rule for circles that touch, and a walk that meets each circle once | pass, 19 of 19 checks on two machines (2027-01-01) |
-| [mertens](https://brujack.github.io/math-proofs/mertens/) | [mertens](mertens/) at `1d666b57`: the fast way to the sum of the scores of 1 to x, two sieves, and the walks that find its highest ratio to √x | not recorded yet |
+| [mertens](https://brujack.github.io/math-proofs/mertens/) | [mertens](mertens/) at `1d666b57`: the fast way to the sum of the scores of 1 to x, two sieves, and the walks that find its highest ratio to √x | pass, 19 of 19 checks on two machines (2027-01-02) |
 | [primepi](https://brujack.github.io/math-proofs/primepi/) | [primepi](primepi/) at `a4ac94e5`: four methods that count the primes up to x without listing them | not recorded yet |
 | [openai-bsd](https://brujack.github.io/math-proofs/openai-bsd/) | [openai/math](https://github.com/openai/math) at `25d68c07`: weak Birch and Swinnerton-Dyer over ℚ and the elliptic Riemann hypothesis | pass, 18 of 18 checks, each on two processor models (2026-12-30) |
 

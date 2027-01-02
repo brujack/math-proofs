@@ -1,15 +1,17 @@
-"""Compare the statements of skeleton.lean.txt with the real sq programs.
+"""Compare the statements of sq, written out here by hand, with the real sq programs.
 
-Run: python3 check.py.txt <math checkout> <rustc>
-Standard library only. Reads the programs with `git show` at the commit below, compiles the real
-lib.rs with rust-driver.rs.txt in a temporary directory, and writes nothing else.
+Nothing reads skeleton.lean.txt: that the loops and conclusions below are those of the skeleton is
+for a reader to compare. Run: python3 check.py.txt <math checkout> <rustc> <cargo>
+Standard library only. Reads the programs with `git show` at the commit below and works in temporary
+directories. It compiles lib.rs with rust-driver.rs.txt, runs sq.py as a program, and builds and runs
+the whole Rust crate with `cargo build --offline`, which needs the crate's packages on this machine.
 Each comparison is counted where it is made, and the counts are compared with EXPECTED.
 """
-import math, pathlib, subprocess, sys, tempfile, types
+import io, math, os, pathlib, subprocess, sys, tarfile, tempfile, types
 
-if len(sys.argv) != 3:
-    sys.exit("usage: python3 check.py.txt <math checkout> <rustc>")
-REPO, RUSTC = sys.argv[1:]
+if len(sys.argv) != 4:
+    sys.exit("usage: python3 check.py.txt <math checkout> <rustc> <cargo>")
+REPO, RUSTC, CARGO = sys.argv[1:]
 COMMIT = "3f301890"
 HERE = pathlib.Path(__file__).resolve().parent
 W = 2**64
@@ -54,6 +56,42 @@ def multiplications(digits):
     for _ in space["generate_squares"](digits):
         pass
     return used[0]
+
+
+def result(command, folder):
+    """Run a whole program for N = 1 in an empty folder: its printed count and its file."""
+    out = pathlib.Path(folder) / "out"
+    out.mkdir()
+    done = subprocess.run([*command, "1"], cwd=out, capture_output=True, text=True)
+    need(done.returncode == 0, "whole program ran", done.stderr)
+    files = list(out.iterdir())
+    found = [line for line in done.stdout.splitlines() if line.startswith("Found ")]
+    return found, [f.name for f in files], files[0].read_bytes()
+
+
+def python_program(old="", new=""):
+    """The real sq.py run as a program, with one change to its text when old is given."""
+    with tempfile.TemporaryDirectory() as tmp:
+        source = show("sq/sq.py")
+        if old and source.count(old) != 1:
+            sys.exit(f"FAIL: {old!r} is not in sq.py once")
+        (pathlib.Path(tmp) / "sq.py").write_text(source.replace(old, new) if old else source)
+        (pathlib.Path(tmp) / "save_file.py").write_text(show("sq/save_file.py"))
+        return result([sys.executable, str(pathlib.Path(tmp) / "sq.py")], tmp)
+
+
+def rust_program():
+    """The real crate, with its main.rs and save.rs, built and run."""
+    packed = subprocess.run(["git", "-C", REPO, "archive", COMMIT, "sq/sq-rs"],
+                            check=True, capture_output=True).stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        tarfile.open(fileobj=io.BytesIO(packed)).extractall(tmp, filter="data")
+        crate = pathlib.Path(tmp) / "sq" / "sq-rs"
+        built = subprocess.run([CARGO, "build", "--release", "--offline", "--locked", "--bin", "sq"],
+                               cwd=crate, capture_output=True, text=True,
+                               env={**os.environ, "CARGO_TARGET_DIR": str(crate / "target")})
+        need(built.returncode == 0, "Rust crate built", built.stderr)
+        return result([str(crate / "target" / "release" / "sq")], tmp)
 
 
 def run_rust(args, checks, word="u64"):
@@ -136,13 +174,16 @@ def headlines(d, states, T):
     if not all(a[0] < b[0] for a, b in zip(out, out[1:])) or c != len(out):
         bad.add("run")
     if d % 2 == 0 and d > 0:
+        need(True, "even limit looked at")
         e = 10 ** (d // 2) - 1
         if c != e or not out or out[0] != (1, 1) or out[-1] != (e * e, e):
             bad.add("last_line")
     if out != wheels(last):
         bad.add("adding")
-    if d <= 5 and out != [(m, math.isqrt(m)) for m in range(1, limit) if math.isqrt(m) ** 2 == m]:
-        bad.add("asking")
+    if d <= 5:
+        need(True, "every number asked")
+        if out != [(m, math.isqrt(m)) for m in range(1, limit) if math.isqrt(m) ** 2 == m]:
+            bad.add("asking")
     if list(text(out)) != characters(last):
         bad.add("characters")
     n = last
@@ -180,6 +221,13 @@ need(len(text(real).encode()) == 1842635 == blocks[10][1], "file size")
 need(blocks[10][0] == 99999 and "".join(blocks[10][2]) == text(real), "ten digits, Rust")
 need(wheels(99999) == real, "ten digits, wheels")
 need("".join(characters(99999)) == text(real), "ten digits, characters")
+right = (["Found 99,999 perfect squares with up to 10^1 digits"], ["sq_1e1.txt"],
+         "".join(characters(99999)).encode())
+need(python_program() == right, "whole Python program")
+need(rust_program() == right, "whole Rust program")
+for old, new in (("{sq} | {root}\\n", "{sq}|{root}\\n"), ("count += 1", "count += 2"),
+                 ("{sq} | {root}\\n", "{sq} | {root}")):
+    need(python_program(old, new) != right, "wrong main caught", new)
 need(multiplications(10) == 199_999, "multiplications in Python")
 need(real[:99998][-1] == (9999600004, 99998) and 99999**2 < 10**10, "one round short")
 for d in LIMITS:
@@ -235,8 +283,10 @@ for d in range(12):
         need((k * k < 10**d) == (k <= math.isqrt(10**d - 1)), "root below")
 for n, a in ((1, 3), (5, 316), (7, 3162), (10, 99999)):
     need(math.isqrt(10**n - 1) == a, "small roots")
-for m in range(12):
-    need(10 ** (2 * m) - 1 == (10**m + 1) * (10**m - 1), "share")
+for a in range(5000):
+    b = [b for b in range(72) if b * b <= a < (b + 1) ** 2]
+    need(b == [math.isqrt(a)], "root between", a)
+need((3 - 0) + (3 - 0) + 4 * 3 == 18 and text([]) == "", "size of an unfinished run")
 
 # 5. Wrong variants: each must break a headline at some digit limit, and the named one.
 def v_le(st, lim):
@@ -282,14 +332,21 @@ for t in range(T):
 EXPECTED = {
     "rust ran": 1,
     "words equals run": 8,
+    "every number asked": 146,
     "headlines hold": 8,
     "real Python": 8,
     "real Rust": 8,
+    "even limit looked at": 123,
     "ten digits": 1,
     "file size": 1,
     "ten digits, Rust": 1,
     "ten digits, wheels": 1,
     "ten digits, characters": 1,
+    "whole program ran": 5,
+    "whole Python program": 1,
+    "Rust crate built": 1,
+    "whole Rust program": 1,
+    "wrong main caught": 3,
     "multiplications in Python": 1,
     "one round short": 8,
     "word limit": 40,
@@ -304,36 +361,8 @@ EXPECTED = {
     "digit test": 139993,
     "root below": 4800,
     "small roots": 4,
-    "share": 12,
-    "wrong loop caught by run": 9,
-    "wheels right": 1,
-    "wrong wheels caught": 5,
-    "unfinished run caught": 99,
-    "rust ran": 1,
-    "words equals run": 8,
-    "headlines hold": 8,
-    "real Python": 8,
-    "real Rust": 8,
-    "ten digits": 1,
-    "file size": 1,
-    "ten digits, Rust": 1,
-    "ten digits, wheels": 1,
-    "ten digits, characters": 1,
-    "multiplications in Python": 1,
-    "one round short": 8,
-    "word limit": 40,
-    "products fit": 40,
-    "twenty digits": 2,
-    "Rust, wrapped limit 0": 1,
-    "Rust with overflow checks stops at 20 digits": 1,
-    "small words ran": 2,
-    "small words equal the loop": 40,
-    "small words: right exactly when the limit fits": 14,
-    "cubes": 2000,
-    "digit test": 139993,
-    "root below": 4800,
-    "small roots": 4,
-    "share": 12,
+    "root between": 5000,
+    "size of an unfinished run": 1,
     "wrong loop caught by run": 9,
     "wheels right": 1,
     "wrong wheels caught": 5,

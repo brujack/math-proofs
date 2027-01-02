@@ -1,0 +1,529 @@
+{
+ "results_version": 3,
+ "family": "mertens",
+ "repo": "https://github.com/brujack/math-proofs.git",
+ "sha": "1d666b57574ef3cac4cf52442cc5e15cf7d65a3c",
+ "toolchain": "leanprover/lean4:v4.36.0",
+ "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+ "inputs": {
+  "scripts/audit_external.py": "3549418458f1ab8ee32c80e971fb400f361fb68d",
+  "scripts/audit_sources.py": "bc8db588021751b2716e53c6f6bb117b8902b3f9",
+  "scripts/audit_toolchain.py": "fdad79f7ee51e1194423c54091d9d048c1c10f60",
+  "scripts/audit_mathlib.py": "ffcd9ac550f9bece63e1030fe491fa0c0950c4bb",
+  "scripts/audit_jobs.py": "44ab46fe27f83ed151fc0d7a7b669523d78c0268",
+  "scripts/ExportCheck.lean": "f81f7bb9c016d9aefa7dfcd271901835a7d28d65",
+  "audits/mertens/audit.json": "3c8e51bb352c15d35c0e113a238ad4a15734788b",
+  "audits/tools.json": "66811f5d286eff7c16ffb7372aa4ba6a70b2ec67",
+  "audits/mertens/Sanity.lean": "75423bcab1e231433fce54a009374ba210a24d1f",
+  "audits/mertens/Mertens.targets.txt": "b512f588c7c261e6bb50636d115cb802438ac562",
+  "audits/patches/lean4lean-v4.36.0.patch": "e1390b593ae0975db65623e0c0185cbdf4509864",
+  "audits/patches/lean4-readdir-sorted.patch": "806d610807e72104aef2d749edc7d9836992dab7"
+ },
+ "tree_clean": true,
+ "machine": {
+  "cpu_model": "AMD Ryzen 9 7950X 16-Core Processor",
+  "threads": 32,
+  "usable_cpus": 32,
+  "mem_total_kb": 128653284
+ },
+ "tools": [
+  {
+   "name": "lean4lean",
+   "commit": "23fd0341e823a332ce5df21a1897c8afcbf34471",
+   "patch_sha256": "01c0225c4299c433db71144c25900b61c9dd338d137760e077193262eb74a759",
+   "binary_sha256": "086e780d18ea688c2b496b874f86129f01c3b01cd8632eb6c20a8740f6dd1fa5"
+  }
+ ],
+ "source_toolchains": {
+  "leanprover/lean4:v4.36.0": "ecec6cbc274ac6bcfcef8f537cccfc6135c65905a157e3c92877dad9a2f8c339"
+ },
+ "started": "2027-01-02T05:30:26Z",
+ "finished": "2027-01-02T05:36:13Z",
+ "checks": [
+  {
+   "id": "S0",
+   "name": "sandbox self-test",
+   "status": "pass",
+   "seconds": 0.5785971359582618,
+   "peak_rss_kb": 22616,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C1",
+   "name": "challenge pins and rules",
+   "status": "pass",
+   "seconds": 0.00012643600348383188,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C14",
+   "name": "independent statement source",
+   "status": "pass",
+   "seconds": 8.00006091594696e-06,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "no independent statement source",
+   "reason": "",
+   "kernels": null,
+   "sources": [],
+   "c10": null
+  },
+  {
+   "id": "C2",
+   "name": "pristine Mathlib",
+   "status": "pass",
+   "seconds": 3.308625406003557,
+   "peak_rss_kb": null,
+   "counts": {
+    "packages": 9
+   },
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C18",
+   "name": "Mathlib from source",
+   "status": "pass",
+   "seconds": 9.271872740006074,
+   "peak_rss_kb": null,
+   "counts": {
+    "files": 63945
+   },
+   "log": null,
+   "detail": "lean=source",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C3",
+   "name": "challenge build and export",
+   "status": "pass",
+   "seconds": 5.247317780042067,
+   "peak_rss_kb": 869768,
+   "counts": {
+    "Mertens.module_system_warnings": 4,
+    "Mertens.thm": 7362,
+    "Mertens.def": 3341,
+    "Mertens.inductive": 452,
+    "Mertens.opaque": 2,
+    "Mertens.quot": 4,
+    "Mertens.axiom": 4
+   },
+   "log": "logs/C3.log",
+   "detail": "Mertens: unattested",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C4",
+   "name": "sanity theorems",
+   "status": "pass",
+   "seconds": 5.082484512007795,
+   "peak_rss_kb": 630540,
+   "counts": {
+    "theorems": 29
+   },
+   "log": "logs/C4.log",
+   "detail": "sanity_sha256 55ad513c041eaed7a7e6368d3e7c60b3454f3a78fda4d81b20e2669133859aaa",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C5",
+   "name": "solution build",
+   "status": "pass",
+   "seconds": 4.224960472085513,
+   "peak_rss_kb": 736588,
+   "counts": {
+    "modules": 2,
+    "files": 32
+   },
+   "log": null,
+   "detail": "C5: pass",
+   "reason": "C5: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C6",
+   "name": "source scan",
+   "status": "pass",
+   "seconds": 0.06145192892290652,
+   "peak_rss_kb": null,
+   "counts": {
+    "axiom": 0,
+    "sorry": 0,
+    "admit": 0,
+    "native_decide": 0,
+    "implemented_by": 0,
+    "extern": 0,
+    "ofReduceBool": 0,
+    "skipKernelTC": 0,
+    "run_cmd": 0,
+    "initialize": 0,
+    "IO.": 0,
+    "unsafe": 0,
+    "decide +kernel": 0
+   },
+   "log": null,
+   "detail": "C6: pass",
+   "reason": "C6: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C7",
+   "name": "axioms (corroboration)",
+   "status": "pass",
+   "seconds": 0.869415835943073,
+   "peak_rss_kb": 213780,
+   "counts": {
+    "theorems": 7
+   },
+   "log": null,
+   "detail": "C7: pass",
+   "reason": "C7: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C9",
+   "name": "leanchecker --fresh",
+   "status": "pass",
+   "seconds": 94.07547263801098,
+   "peak_rss_kb": 423316,
+   "counts": {
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C9: pass",
+   "reason": "C9: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C10",
+   "name": "lean4lean replay",
+   "status": "pass",
+   "seconds": 7.983827093965374,
+   "peak_rss_kb": 289372,
+   "counts": {
+    "workers": 12,
+    "modules": 2,
+    "replays": 2,
+    "dupskips": 0
+   },
+   "log": null,
+   "detail": "C10: pass",
+   "reason": "C10: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": {
+    "limit_gib": 8,
+    "peak_rss_kb": 289372,
+    "peak_module": "Mertens.Basic",
+    "longest_seconds": 7.9794334679609165,
+    "longest_module": "Mertens.Basic",
+    "not_passed": [],
+    "away": [],
+    "own_limits": [],
+    "dupskips": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    },
+    "dupproofs": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    },
+    "empty_modules": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    }
+   }
+  },
+  {
+   "id": "C11",
+   "name": "solution export",
+   "status": "pass",
+   "seconds": 3.2311349859228358,
+   "peak_rss_kb": 549444,
+   "counts": {
+    "Mertens.thm": 9772,
+    "Mertens.def": 3978,
+    "Mertens.inductive": 500,
+    "Mertens.opaque": 2,
+    "Mertens.quot": 4,
+    "Mertens.axiom": 3
+   },
+   "log": null,
+   "detail": "C11: pass",
+   "reason": "C11: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C19",
+   "name": "export faithfulness",
+   "status": "pass",
+   "seconds": 11.908633328974247,
+   "peak_rss_kb": 674000,
+   "counts": {
+    "Mertens_challenge_n": 12138,
+    "Mertens_challenge_u": 0,
+    "Mertens_solution_n": 15330,
+    "Mertens_solution_u": 0,
+    "Mertens_statements_n": 12137,
+    "Mertens_statements_u": 1
+   },
+   "log": null,
+   "detail": "C19: pass",
+   "reason": "C19: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C12",
+   "name": "lake comparator",
+   "status": "pass",
+   "seconds": 25.735720387892798,
+   "peak_rss_kb": 715340,
+   "counts": {
+    "Mertens.accepted": 14255
+   },
+   "log": "logs/C12.log",
+   "detail": "C12: pass",
+   "reason": "C12: pass",
+   "kernels": [
+    {
+     "comparator": "Mertens",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Mertens",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Mertens",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Mertens",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Mertens",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C15",
+   "name": "source leanchecker --fresh",
+   "status": "pass",
+   "seconds": 93.49225821089931,
+   "peak_rss_kb": 426060,
+   "counts": {
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C15: pass",
+   "reason": "C15: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C16",
+   "name": "source export comparison",
+   "status": "pass",
+   "seconds": 4.8946825549937785,
+   "peak_rss_kb": 550760,
+   "counts": {
+    "exports": 2
+   },
+   "log": null,
+   "detail": "C16: pass",
+   "reason": "C16: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C17",
+   "name": "source lake comparator",
+   "status": "pass",
+   "seconds": 25.488811308983713,
+   "peak_rss_kb": 756424,
+   "counts": {
+    "Mertens.accepted": 14255
+   },
+   "log": "logs/C17.log",
+   "detail": "C17: pass",
+   "reason": "C17: pass",
+   "kernels": [
+    {
+     "comparator": "Mertens",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Mertens",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Mertens",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Mertens",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "Mertens",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C13",
+   "name": "end-of-run integrity",
+   "status": "pass",
+   "seconds": 2.942319157999009,
+   "peak_rss_kb": null,
+   "counts": {
+    "exports": 2,
+    "modules": 2
+   },
+   "log": null,
+   "detail": "C13: pass",
+   "reason": "C13: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  }
+ ],
+ "comparators": [
+  {
+   "name": "Mertens",
+   "theorem_names": [
+    "Mertens.line",
+    "Mertens.fast",
+    "Mertens.sieve",
+    "Mertens.scores",
+    "Mertens.walk",
+    "Mertens.walk_pieces",
+    "Mertens.pieces"
+   ],
+   "challenge_export": {
+    "sha256": "52d1fc040f244db66457d27692c193493014fdb04d894edf6363dc578b8409ab",
+    "reference": null,
+    "attestation": "unattested"
+   },
+   "solution_export": {
+    "sha256": "6c353af93aac68402c4cf08b43471c3a9b1879cccb7a0c6a91a8048f70a30b4a",
+    "reference": null,
+    "attestation": "unattested"
+   }
+  }
+ ],
+ "sanity_theorems": [
+  "tables_agree",
+  "scores_published",
+  "places_published",
+  "line_unfold",
+  "fast_unfold",
+  "sieve_unfold",
+  "scores_unfold",
+  "walk_unfold",
+  "walk_pieces_unfold",
+  "pieces_unfold",
+  "line_applied",
+  "root_is",
+  "fast_numbers",
+  "fast_applied",
+  "fast_can_run",
+  "sieve_numbers",
+  "sieve_applied",
+  "scores_applied",
+  "ratios",
+  "only_95",
+  "walk_numbers",
+  "walk_applied",
+  "top_is",
+  "walk_pieces_numbers",
+  "walk_pieces_applied",
+  "pieces_numbers",
+  "joined_root",
+  "pieces_can_run",
+  "pieces_applied"
+ ],
+ "away": {
+  "requested": [],
+  "planned": []
+ },
+ "dependencies": {
+  "sha256": "8159c1001b06a5a6b77abf2b480d904bbb56351248f9281d838e4a061c4bbff3",
+  "lines": 42939
+ },
+ "checkers": {
+  "lean4lean": "086e780d18ea688c2b496b874f86129f01c3b01cd8632eb6c20a8740f6dd1fa5",
+  "leanchecker": "2b2ff08805ace61c935b023f8114ac3f7f1d3bc79cb4e8c47ef7801a5af58798",
+  "source_leanchecker": "d69381dd33e608d03d44f3579550a8369ab3190acd5a2849be3e148940559b02"
+ },
+ "jobs": {},
+ "verdict": "pass",
+ "dupskips": {
+  "count": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "manifest": {
+  "sha256": "dd6ecd98fd5f53e63c0d9e15ac71765ef2ff7641c40a21ad550c5feb85545b5b",
+  "lines": 32
+ }
+}

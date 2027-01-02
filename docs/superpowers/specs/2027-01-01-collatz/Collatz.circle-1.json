@@ -1,0 +1,1 @@
+{"status": "closed", "proof": "by\n  refine \u27e8?_, ?_, ?_\u27e9 <;> rw [hT] <;> norm_num", "log": [{"attempt": 1, "outcome": "pass", "completion_tokens": 518, "wall_s": 26.743, "proof": "by\n  refine \u27e8?_, ?_, ?_\u27e9 <;> rw [hT] <;> norm_num", "feedback": "", "lookup": "none", "names": [], "lookup_s": 0.0}]}

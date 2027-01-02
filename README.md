@@ -26,6 +26,7 @@ Each project has its own page with the theorem, its statement in mathematics and
 | Project | Theorem | CI |
 |---|---|---|
 | [amicable](amicable/README.md) | A sieve for the sums of divisors, a search that lists every amicable pair once, and Euler's rule | ![CI](https://github.com/brujack/math-proofs/actions/workflows/amicable.yml/badge.svg?event=pull_request) |
+| [collatz](collatz/README.md) | The list of Collatz lengths and its record holders, without the conjecture | ![CI](https://github.com/brujack/math-proofs/actions/workflows/collatz.yml/badge.svg?event=pull_request) |
 | [descartes](descartes/README.md) | Descartes' rule for four circles that touch, and a walk through a packing that meets each circle once | ![CI](https://github.com/brujack/math-proofs/actions/workflows/descartes.yml/badge.svg?event=pull_request) |
 | [e](e/README.md) | The digits of `e` that a program prints are right, and `e` is irrational | ![CI](https://github.com/brujack/math-proofs/actions/workflows/e.yml/badge.svg?event=pull_request) |
 | [euclid](euclid/README.md) | There are infinitely many primes | ![CI](https://github.com/brujack/math-proofs/actions/workflows/euclid.yml/badge.svg?event=pull_request) |
@@ -63,7 +64,8 @@ The audited code chooses no text in the published record ([ADR-0007](docs/adr/00
 | [factorial](https://brujack.github.io/math-proofs/factorial/) | [factorial](factorial/) at `99014f0e`: the prime swing method gives n!, with the sieves of two programs | pass, 19 of 19 checks on two machines (2027-01-01) |
 | [perfect-numbers](https://brujack.github.io/math-proofs/perfect-numbers/) | [perfect-numbers](perfect-numbers/) at `b431dde0`: the even perfect numbers, the Lucas-Lehmer test and the methods that list them | pass, 19 of 19 checks on two machines (2027-01-01) |
 | [descartes](https://brujack.github.io/math-proofs/descartes/) | [descartes](descartes/) at `d45736d4`: Descartes' rule for circles that touch, and a walk that meets each circle once | pass, 19 of 19 checks on two machines (2027-01-01) |
-| [mertens](https://brujack.github.io/math-proofs/mertens/) | [mertens](mertens/) at `1d666b57`: the fast way to the sum of the scores of 1 to x, two sieves, and the walks that find its highest ratio to √x | not recorded yet |
+| [mertens](https://brujack.github.io/math-proofs/mertens/) | [mertens](mertens/) at `1d666b57`: the fast way to the sum of the scores of 1 to x, two sieves, and the walks that find its highest ratio to √x | pass, 19 of 19 checks on two machines (2027-01-02) |
+| [primepi](https://brujack.github.io/math-proofs/primepi/) | [primepi](primepi/) at `a4ac94e5`: four methods that count the primes up to x without listing them | pass, 19 of 19 checks on two machines (2027-01-02) |
 | [amicable](https://brujack.github.io/math-proofs/amicable/) | [amicable](amicable/) at `64c92198`: two programs that list every amicable pair up to a limit, and Euler's rule that makes pairs | not recorded yet |
 | [openai-bsd](https://brujack.github.io/math-proofs/openai-bsd/) | [openai/math](https://github.com/openai/math) at `25d68c07`: weak Birch and Swinnerton-Dyer over ℚ and the elliptic Riemann hypothesis | pass, 18 of 18 checks, each on two processor models (2026-12-30) |
 

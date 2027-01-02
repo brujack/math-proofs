@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Builds and runs the real Rust core of the math repo's pi, outside that repo, and writes its output.
+# Usage: bash rust-run.sh.txt MATH_CHECKOUT EMPTY_WORK_DIRECTORY > rust-output.txt
+set -u
+commit=e51070c383fe2ecb8a7c4ac1659b5c2af61504c6
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+git -C "$1" archive "${commit}" pi/pi-rs | tar -x -C "$2" || exit 1
+mkdir -p "$2/pi/pi-rs/examples" || exit 1
+cp "${here}/rust-driver.rs.txt" "$2/pi/pi-rs/examples/cmp.rs" || exit 1
+cd "$2/pi/pi-rs" || exit 1
+CARGO_TARGET_DIR="$2/target" cargo run -q --release --offline --locked --example cmp 2>"$2/progress.log"

@@ -1,0 +1,1 @@
+{"status": "closed", "proof": "by\n  rw [Nat.cast_sub hab]\n  exact h.trans (by linarith)", "log": [{"attempt": 1, "outcome": "pass", "completion_tokens": 40, "wall_s": 38.102, "proof": "by\n  rw [Nat.cast_sub hab]\n  exact h.trans (by linarith)", "feedback": "", "lookup": "none", "names": [], "lookup_s": 0.0}]}

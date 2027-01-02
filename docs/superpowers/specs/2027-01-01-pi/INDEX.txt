@@ -1,0 +1,35 @@
+pi-digits proving campaign: evidence index (spec 2027-01-01-pi-design, R12 to R14)
+
+Mathlib rev: fc4f59e577feb1a4956671bc04ac18aaaf8cd842
+Worker rev: 9d7f4c275eec67ef563b990013e103420ffec77e for every run
+Engine: opus = claude-opus-5-6 through `claude -p` (the frontier engine), for every run
+Runner: run.sh.txt, one run of one theorem. campaign.sh.txt ran them in file order. None needed a
+second run or a helper statement: 48 theorems, 48 runs, 64 attempts.
+Per run: <theorem>-<n>.json (client stdout), .stderr, .module.lean.txt (the module sent), and one
+line in runs.txt. engines.txt names the engine of each run.
+skeleton.lean.txt: the statements as approved, every body open.
+draft.lean.txt: Claude's own proofs, made before the statements were approved. No engine was sent it.
+statements.py.txt: puts the proofs of the closed runs into skeleton.lean.txt and compares the
+result with the library.
+statements.txt: its output.
+inputs.sh.txt: the imports, and the challenge against the skeleton, docstrings included (R2, R13).
+inputs.txt: its output.
+verify.txt: output of scripts/verify_prove_journal.py.
+campaign.log.txt: when each run ended. The first one began at 2027-01-02T07:19:55Z, the last one ended
+at 2027-01-02T08:45:41Z.
+Cost: the worker's own count for the week (`frontier_spent_week` of its /health) was
+180.7151800000001 USD before the first run and 203.97152000000014 USD after the last, 23.26 USD in
+all. That is the list price of the tokens. No other project ran on the worker in between.
+check.py.txt: the numeric checks of the statements, made before the proofs. It reads the Python
+program from a checkout of the math repo at commit e51070c3 and runs its real functions.
+check-output.txt: its output. Made again after the proofs, it is the same, and with the program at
+math commit 57aa9017 in place of e51070c3 it is the same too.
+rust-driver.rs.txt: an example added to a copy of the real Rust crate. It prints what the crate gives.
+rust-run.sh.txt: the commands that build and run it.
+rust-output.txt: what it printed, at commit e51070c3; check.py.txt compares it with the statements. The
+files in pi/pi-rs/src are the same at 57aa9017.
+runs_exist.lean.txt: applies each headline to a run that meets all its conditions, so that none is
+empty. For PiDigits.program and PiDigits.exact Chudnovsky's formula stays a condition. Run with
+`lake env lean` after the library is built.
+runs_exist.txt: its output.
+search.txt: the web search for earlier formal proofs, with its date and terms.

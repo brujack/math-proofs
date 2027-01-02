@@ -1,0 +1,6 @@
+'three_sides_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'two_sides_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'two_angles_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'ambiguous_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'how_many_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'line_met' depends on axioms: [propext, Classical.choice, Quot.sound]

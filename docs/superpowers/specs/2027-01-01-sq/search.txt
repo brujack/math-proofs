@@ -1,0 +1,17 @@
+Search for earlier formal proofs about what these programs and the wheels do, made on 2027-01-02 with a web search engine.
+
+Terms:
+- formal proof Lean Coq Isabelle difference engine finite differences polynomial tabulation verified
+- Isabelle AFP OR Coq OR Lean verified conversion natural number to decimal string digits correctness printing
+- formalized proof sum of first n odd numbers equals n squared Lean Isabelle Coq Mizar Moessner's theorem
+- Moessner's theorem coinductive reasoning Coq formalization squares cubes by addition only
+- Moessner theorem Lean 4 OR Isabelle formal proof github 2024 2025 2026
+
+Cited in the README:
+- R. Krebbers, L. Parlant, A. Silva, Moessner's Theorem: An Exercise in Coinductive Reasoning in Coq, 2016,
+  https://doi.org/10.1007/978-3-319-30734-3_21. What it proves is taken from the abstract that the search
+  returned. The paper and its proofs were not checked here.
+
+The search also gave https://github.com/dragonwasrobot/formal-moessner, which was not read, and several teaching
+pages that prove that the first n odd numbers add up to n times n. No result was about the output of a program
+that lists squares, or about a difference engine as a whole.

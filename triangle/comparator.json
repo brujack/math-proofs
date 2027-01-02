@@ -1,0 +1,18 @@
+{
+  "challenge_module": "TriangleChallenge",
+  "solution_module": "Triangle",
+  "theorem_names": [
+    "Triangle.three_sides",
+    "Triangle.two_sides",
+    "Triangle.two_angles",
+    "Triangle.ambiguous",
+    "Triangle.how_many",
+    "Triangle.line"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

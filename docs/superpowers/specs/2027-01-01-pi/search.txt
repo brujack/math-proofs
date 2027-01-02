@@ -1,0 +1,26 @@
+Search for earlier formal proofs about the digits of pi, made on 2027-01-02 with a web search engine.
+
+Terms:
+- formal proof digits of pi Coq verified computation million decimals BBP arithmetic-geometric mean
+- Chudnovsky formula formal proof Lean 4 OR Isabelle OR Coq OR HOL Light chudnovskySum pi inverse
+- Archive of Formal Proofs Isabelle pi decimal digits Machin formula approximation verified
+- Lean 4 verified computation of pi digits interval arithmetic theorem Chudnovsky binary splitting github
+- HOL Light calculation of pi decimals Machin formula formal proof Harrison real arithmetic pi approximation theorem
+- 2024 2025 2026 formalization pi computation correctness Machin formula Lean 4 OR Rocq OR Isabelle OR Mizar OR
+  "HOL Light" decimals proof (only pages from 2024-01-01 to 2027-01-02)
+
+Read:
+- https://arxiv.org/abs/1709.01743 (Bertot, Rideau, Thery, "Distant decimals of pi"). Its summary says that one
+  million decimals of pi, and the billionth hexadecimal digit, were computed in a formally verified way in Coq,
+  the decimals with arithmetic-geometric means.
+- https://isabelle.in.tum.de/website-Isabelle2019/dist/library/HOL/HOL-Analysis-ex/Approximations.html (an example of
+  Isabelle's library). It approximates pi with Machin's formula and a three-term formula of the same kind, and says
+  that the big formulas used in practice are too complicated to prove there.
+- https://github.com/ldct/lean-eval-chudnovsky (Lean 4, last change 2026-07-05, main is the only branch, no licence). Its
+  page says that it proves `chudnovskySum = pi^-1`, after Milla's proof on paper.
+- https://lean-lang.org/eval/problems/chudnovsky_formula_for_pi_inv (the benchmark LeanEval). It lists that project at the
+  commit 4a7505195632d378c8b5cb888864b344621e1d4d as an accepted solution, 2026-07-05.
+
+What these projects prove is taken from their pages; their proofs were not checked here. An audit of the Lean
+proof of Chudnovsky's formula is planned and not made. The searches showed no formal proof about a program
+that adds Chudnovsky's series by binary splitting. That says what was found, not that there is none.

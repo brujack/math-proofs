@@ -1,0 +1,97 @@
+import Triangle
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum
+
+/-! A theorem whose conditions contradict each other says nothing. Here each headline is applied to
+a triangle that exists, or to a line, so its conditions can hold together. Scratch file, not part of
+the library. -/
+
+/-- The condition `hT` of the headlines, as a definition. -/
+def IsTriangle (s α : Fin 3 → ℝ) (K : ℝ) : Prop := ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
+  (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
+    s i = dist (P j) (P k) ∧ α i = EuclideanGeometry.angle (P j) (P i) (P k)) ∧
+  K = MeasureTheory.volume.real (convexHull ℝ (Set.range P))
+
+/-- The function `_kahan_angle`, as in the condition `hF`. -/
+noncomputable def kahan (p q r : ℝ) : ℝ := 2 * Real.arctan √(((max p q - min p q) + r) *
+  (min (min p q) r - (max p q - max (min p q) r)) /
+    ((max p q + (min p q + r)) * ((max p q - r) + min p q)))
+
+/-- The triangle with the sides 3, 4 and 5. -/
+theorem t345 : IsTriangle ![3, 4, 5]
+    ![2 * Real.arctan (1 / 3), 2 * Real.arctan (1 / 2), Real.pi / 2] 6 :=
+  Triangle.three_four_five IsTriangle fun _ _ _ => Iff.rfl
+
+/-- Three sides, 3, 4 and 5: the test lets them pass, and the formulas give the right angle and the
+area 6. -/
+theorem three_sides_met : ¬ (3 : ℝ) + 4 ≤ 5 ∧ Real.pi / 2 = kahan 3 4 5 ∧
+    (6 : ℝ) = 1 / 4 * √((5 + (4 + 3)) * (3 - (5 - 4)) * (3 + (5 - 4)) * (5 + (4 - 3))) := by
+  obtain ⟨h1, h2⟩ := (Triangle.three_sides IsTriangle (fun _ _ _ => Iff.rfl) kahan (fun _ _ _ => rfl)
+    _ _ _ 2 1 0 (by decide) (by decide) (by decide)).1 t345
+  exact ⟨(h1 0 1 2 (by decide) (by decide) (by decide)).1,
+    (h1 0 1 2 (by decide) (by decide) (by decide)).2, h2⟩
+
+/-- Two sides, 3 and 4, and the right angle between them: the formula gives the side 5. -/
+theorem two_sides_met :
+    (5 : ℝ) = √((3 - 4) ^ 2 + (2 * √(3 * 4) * Real.sin (Real.pi / 2 / 2)) ^ 2) := by
+  have hp := Real.pi_pos
+  exact ((Triangle.two_sides IsTriangle (fun _ _ _ => Iff.rfl) _ _ _ 0 1 2 (by decide) (by decide)
+    (by decide) (by norm_num) (by norm_num) (show 0 < Real.pi / 2 by linarith)
+    (show Real.pi / 2 < Real.pi by linarith)).1 t345).1
+
+/-- Two angles, 90 and 60 degrees, and the side 40 between them: there is a triangle that meets every
+condition, and its third angle is what the theorem says. -/
+theorem two_angles_met : ∃ s α K, IsTriangle s α K ∧ α 0 = Real.pi / 2 ∧ α 1 = Real.pi / 3 ∧ s 2 = 40 ∧
+    α 2 = Real.pi - (α 0 + α 1) := by
+  have hp := Real.pi_pos
+  obtain ⟨s, α, K, h, h0, h1, h2⟩ := (Triangle.river IsTriangle fun _ _ _ => Iff.rfl).1
+  exact ⟨s, α, K, h, h0, h1, h2, ((Triangle.two_angles IsTriangle (fun _ _ _ => Iff.rfl) s α _ K 0 1 2
+    (by decide) (by decide) (by decide) (fun _ => rfl) 2 0 1 (by decide) (by decide) (by decide)
+    (by rw [h2]; norm_num) (by rw [h0]; linarith) (by rw [h1]; linarith)
+    (by rw [h0, h1]; linarith)).1 h).1⟩
+
+/-- The sides 6 and 8 and 30 degrees opposite the 6: a triangle with these parts belongs to an entry of
+the program's list. -/
+theorem ambiguous_met : ∃ L : List (ℝ × ℝ), ∃ s α K, IsTriangle s α K ∧ s 0 = 6 ∧ s 1 = 8 ∧
+    α 0 = Real.pi / 6 ∧ ∃ p ∈ L, s 2 = p.1 := by
+  have hp := Real.pi_pos
+  obtain ⟨s, α, K, h, h0, h1, h2, -⟩ :=
+    ((Triangle.six_eight IsTriangle fun _ _ _ => Iff.rfl).1 _).2 (Or.inl rfl)
+  obtain ⟨-, H⟩ := Triangle.ambiguous IsTriangle (fun _ _ _ => Iff.rfl) 0 1 2 (by decide) (by decide)
+    (by decide) 6 8 (Real.pi / 6) _ _ _ (by norm_num) (by linarith) (by linarith) rfl rfl rfl
+  obtain ⟨p, hpL, hp2, -⟩ := (H s α K h0 h1 h2).1 h
+  exact ⟨_, s, α, K, h, h0, h1, h2, p, hpL, hp2⟩
+
+/-- For the same parts the number of triangles is 2. -/
+theorem how_many_met : {q : (Fin 3 → ℝ) × (Fin 3 → ℝ) × ℝ |
+    IsTriangle q.1 q.2.1 q.2.2 ∧ q.1 0 = 6 ∧ q.1 1 = 8 ∧ q.2.1 0 = Real.pi / 6}.encard = 2 := by
+  have hp := Real.pi_pos
+  rw [Triangle.how_many IsTriangle (fun _ _ _ => Iff.rfl) 0 1 (by decide) 6 8 (Real.pi / 6)
+    (by norm_num) (by linarith) (by linarith), Real.sin_pi_div_six]
+  split_ifs with h1 h2 h3 h4 h5
+  · linarith
+  · linarith
+  · norm_num at h3
+  · norm_num at h4
+  · norm_num at h5
+  · rfl
+
+/-- There is a run of the loop for every line, and it is at the end after as many passes as the longer
+distance. -/
+theorem line_met (x0 y0 x1 y1 : ℤ) : ∃ q : ℕ → ℤ × ℤ × ℤ, q 0 = (x0, y0, |x1 - x0| + -|y1 - y0|) ∧
+    ((q (max |x1 - x0| |y1 - y0|).toNat).1, (q (max |x1 - x0| |y1 - y0|).toNat).2.1) = (x1, y1) := by
+  let q : ℕ → ℤ × ℤ × ℤ := fun n => Nat.rec (motive := fun _ => ℤ × ℤ × ℤ)
+    (x0, y0, |x1 - x0| + -|y1 - y0|) (fun _ q =>
+      (if -|y1 - y0| ≤ 2 * q.2.2 then q.1 + (if x1 - x0 < 0 then -1 else 1) else q.1,
+        if 2 * q.2.2 ≤ |x1 - x0| then q.2.1 + (if y1 - y0 < 0 then -1 else 1) else q.2.1,
+        q.2.2 + (if -|y1 - y0| ≤ 2 * q.2.2 then -|y1 - y0| else 0) +
+          (if 2 * q.2.2 ≤ |x1 - x0| then |x1 - x0| else 0))) n
+  refine ⟨q, rfl, (Triangle.line x0 y0 x1 y1 q rfl (fun _ => rfl) _).1.2 ?_⟩
+  exact Int.toNat_of_nonneg (le_max_of_le_left (abs_nonneg _))
+
+#print axioms three_sides_met
+#print axioms two_sides_met
+#print axioms two_angles_met
+#print axioms ambiguous_met
+#print axioms how_many_met
+#print axioms line_met

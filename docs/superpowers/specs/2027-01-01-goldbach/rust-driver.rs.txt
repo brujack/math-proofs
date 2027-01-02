@@ -1,0 +1,22 @@
+// Driver for check.py.txt: the real lib.rs, compiled as the crate `goldbach`, is called for each
+// limit named on the command line. Output: the words, is_prime for n <= limit, the file, the count.
+fn main() {
+    for a in std::env::args().skip(1) {
+        if let Some(rest) = a.strip_prefix("probe:") {
+            let v: Vec<u64> = rest.split(',').map(|x| x.parse().unwrap()).collect();
+            let s = goldbach::build_sieve(v[0]);
+            println!("probe {} {} {}", v[0], v[1], goldbach::is_prime(v[1], &s));
+            continue;
+        }
+        let limit: u64 = a.parse().unwrap();
+        let s = goldbach::build_sieve(limit);
+        let words: Vec<String> = s.iter().map(|w| w.to_string()).collect();
+        let bits: String =
+            (0..=limit).map(|n| if goldbach::is_prime(n, &s) { '1' } else { '0' }).collect();
+        let mut out = Vec::new();
+        let c = goldbach::goldbach_pairs(limit, &s, &mut out).unwrap();
+        println!("limit {limit} {c}\nwords {}\nprime {bits}", words.join(" "));
+        print!("{}", String::from_utf8(out).unwrap());
+        println!("end");
+    }
+}

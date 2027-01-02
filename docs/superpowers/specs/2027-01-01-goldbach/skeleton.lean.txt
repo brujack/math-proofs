@@ -1,0 +1,576 @@
+module
+
+public import Mathlib.Algebra.Ring.Parity
+public import Mathlib.Data.Nat.Prime.Basic
+public import Mathlib.Order.Interval.Finset.Nat
+import Mathlib.Algebra.Order.BigOperators.Group.List
+import Mathlib.Data.List.Prime
+import Mathlib.Data.Nat.Bitwise
+import Mathlib.Data.Nat.Sqrt
+import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.NormNum.Prime
+import Mathlib.Tactic.Push
+import Mathlib.Tactic.Ring
+
+/-!
+# The program that lists all Goldbach pairs
+
+The Rust program of the `goldbach` project writes down every way to split every even number from 4 to a
+limit into two primes. Whether every even number from 4 on has such a split is Goldbach's conjecture. Nobody
+knows. Nothing here claims it or assumes it.
+
+The loops of the program are functions, and a condition says what each does: while the test of the loop
+holds, change the state and go on with the next number, otherwise stop.
+-/
+
+public section
+
+/-- Fact 1 of the README: if `n` is even and `n - 2` is a prime, then `n` is 4. So the prime 2 is
+used only for 4. -/
+theorem Goldbach.two_only_four (n : ℕ) (hn : Even n) (h : (n - 2).Prime) : n = 4 := by
+  sorry
+
+/-- Fact 2 of the README: `p + q = n` with `p` not larger than `q` is the same as `p` at most `n /
+2`, rounded down, with `q = n - p`. This holds for all whole numbers. -/
+theorem Goldbach.half (n p q : ℕ) : p + q = n ∧ p ≤ q ↔ p ≤ n / 2 ∧ q = n - p := by
+  sorry
+
+/-- Fact 3 of the README, in both directions: an odd number `m` from 3 on is not a prime exactly
+when it is one of `p * p`, `p * p + 2 * p`, `p * p + 4 * p` and so on for an odd prime `p` with
+`p * p` at most `m`. -/
+theorem Goldbach.crossed_out (m : ℕ) (hm : 3 ≤ m) (ho : m % 2 = 1) :
+    ¬ m.Prime ↔ ∃ p, p.Prime ∧ p ≠ 2 ∧ p * p ≤ m ∧ ∃ k, m = p * p + k * (2 * p) := by
+  sorry
+
+/-- The Rust program never reads or writes outside its list: for `n` from 3 to the limit, the
+number of the word of `n` is below the length of the list, `(limit - 3) / 2 + 1` bits rounded
+up to whole words. -/
+theorem Goldbach.in_table (limit n : ℕ) (h3 : 3 ≤ n) (hn : n ≤ limit) :
+    (n - 3) / 2 / 64 < ((limit - 3) / 2 + 1 + 63) / 64 := by
+  sorry
+
+/-- Setting bit number `i` changes no other bit: afterwards bit number `j` is 0 exactly when `j` is
+not `i` and it was 0 before. The word of `i` must be in the list. -/
+theorem Goldbach.mark (L : List ℕ) (i j : ℕ) (hi : i / 64 < L.length) :
+    ((L.modify (i / 64) (· ||| 1 <<< (i % 64))).getD (j / 64) 0 >>> (j % 64)) &&& 1 = 0 ↔
+      j ≠ i ∧ (L.getD (j / 64) 0 >>> (j % 64)) &&& 1 = 0 := by
+  sorry
+
+/-- The inner loop of the sieve. `M p m L` is the word list `L` after the loop has crossed out `m`,
+`m + 2 * p`, `m + 4 * p` and so on, as far as the limit. For a step `p` from 1 on and an odd
+start `m` from 3 on, the list keeps its length, and an odd `n` from 3 to the limit has the bit
+0 afterwards exactly when it had it before and is none of these numbers. A list entry is a word
+of 64 bits. The bit of the odd number `n` is bit number `(n - 3) / 2`, in word `(n - 3) / 2 /
+64`, and 0 means that `n` is not crossed out. -/
+theorem Goldbach.cross_out_pass (limit p : ℕ) (hp : 1 ≤ p) (M : ℕ → ℕ → List ℕ → List ℕ)
+    (hM : ∀ p m L, M p m L = if m ≤ limit then
+      M p (m + 2 * p) (L.modify ((m - 3) / 2 / 64) (· ||| 1 <<< ((m - 3) / 2 % 64))) else L)
+    (m : ℕ) (hm : 3 ≤ m) (ho : m % 2 = 1) (L : List ℕ)
+    (hL : L.length = ((limit - 3) / 2 + 1 + 63) / 64) :
+    (M p m L).length = L.length ∧
+      ∀ n, 3 ≤ n → n % 2 = 1 → n ≤ limit →
+        ((((M p m L).getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0) ↔
+          (L.getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0 ∧
+            ¬ ∃ k, n = m + k * (2 * p)) := by
+  sorry
+
+/-- Let `n` be odd, from 3 on and below `p * p`. Then no odd prime `r` below `p` with `r * r` at
+most `n` divides `n` exactly when `n` is a prime. -/
+theorem Goldbach.stands (n p : ℕ) (hn : 3 ≤ n) (ho : n % 2 = 1) (hp : n < p * p) :
+    (¬ ∃ r, r.Prime ∧ r ≠ 2 ∧ r < p ∧ r * r ≤ n ∧ r ∣ n) ↔ n.Prime := by
+  sorry
+
+/-- One turn of the outer loop of the sieve, for an odd `p` from 3 on with `p * p` at most the
+limit. Before it, the numbers crossed out are those odd `n` up to the limit that have an odd
+prime factor `r` below `p` with `r * r` at most `n`. After it, the same holds with `p + 2` in
+place of `p`, and the list has kept its length. `M` is the inner loop, as in
+`Goldbach.cross_out_pass`. -/
+theorem Goldbach.turn (limit p : ℕ) (hp : 3 ≤ p) (ho : p % 2 = 1) (hle : p * p ≤ limit)
+    (M : ℕ → ℕ → List ℕ → List ℕ)
+    (hM : ∀ p m L, M p m L = if m ≤ limit then
+      M p (m + 2 * p) (L.modify ((m - 3) / 2 / 64) (· ||| 1 <<< ((m - 3) / 2 % 64))) else L)
+    (L L' : List ℕ) (hL : L.length = ((limit - 3) / 2 + 1 + 63) / 64)
+    (hL' : L' = if (L.getD ((p - 3) / 2 / 64) 0 >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then
+      M p (p * p) L else L)
+    (h : ∀ n, 3 ≤ n → n % 2 = 1 → n ≤ limit →
+      ((L.getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0 ↔
+        ¬ ∃ r, r.Prime ∧ r ≠ 2 ∧ r < p ∧ r * r ≤ n ∧ r ∣ n)) :
+    L'.length = L.length ∧ ∀ n, 3 ≤ n → n % 2 = 1 → n ≤ limit →
+      ((L'.getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0 ↔
+        ¬ ∃ r, r.Prime ∧ r ≠ 2 ∧ r < p + 2 ∧ r * r ≤ n ∧ r ∣ n) := by
+  sorry
+
+/-- The outer loop of the sieve, from any odd `p` from 3 on. If the numbers crossed out so far are
+those odd `n` up to the limit that have an odd prime factor `r` below `p` with `r * r` at most
+`n`, then at the end the odd `n` from 3 to the limit that are not crossed out are the primes.
+`M p m L` is the word list `L` after the inner loop has crossed out `m`, `m + 2 * p`, `m + 4 *
+p` and so on, as far as the limit. `E p L` is `L` after the outer loop has gone on from `p` in
+steps of 2 as long as `p * p` is at most the limit; it starts the inner loop at `p * p`, and
+only when `p` itself is not crossed out. -/
+theorem Goldbach.sieve_loop (limit : ℕ) (M : ℕ → ℕ → List ℕ → List ℕ)
+    (hM : ∀ p m L, M p m L = if m ≤ limit then
+      M p (m + 2 * p) (L.modify ((m - 3) / 2 / 64) (· ||| 1 <<< ((m - 3) / 2 % 64))) else L)
+    (E : ℕ → List ℕ → List ℕ)
+    (hE : ∀ p L, E p L = if p * p ≤ limit then
+      E (p + 2) (if (L.getD ((p - 3) / 2 / 64) 0 >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then
+        M p (p * p) L else L) else L)
+    (p : ℕ) (hp : 3 ≤ p) (ho : p % 2 = 1) (L : List ℕ)
+    (hL : L.length = ((limit - 3) / 2 + 1 + 63) / 64)
+    (h : ∀ n, 3 ≤ n → n % 2 = 1 → n ≤ limit →
+      ((L.getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0 ↔
+        ¬ ∃ r, r.Prime ∧ r ≠ 2 ∧ r < p ∧ r * r ≤ n ∧ r ∣ n)) :
+    ∀ n, 3 ≤ n → n % 2 = 1 → n ≤ limit →
+      (((E p L).getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0 ↔ n.Prime) := by
+  sorry
+
+/-- The sieve of the Rust program is right: for every limit and every `n` up to the limit, its
+`is_prime` says yes exactly when `n` is a prime. `M p m L` is the word list `L` after the inner
+loop has crossed out `m`, `m + 2 * p`, `m + 4 * p` and so on, as far as the limit. `E p L` is
+`L` after the outer loop has gone on from `p` in steps of 2 as long as `p * p` is at most the
+limit; it starts the inner loop at `p * p`, and only when `p` itself is not crossed out. `W` is
+the finished list: empty for a limit below 3, otherwise what the loop from 3 makes of a list of
+zeros. `Q` is `is_prime`: 0 and 1 are no primes, 2 is one, other even numbers are not, and for
+an odd number the bit is looked up. A list entry is a word of 64 bits. The bit of the odd
+number `n` is bit number `(n - 3) / 2`, in word `(n - 3) / 2 / 64`, and 0 means that `n` is not
+crossed out. A read outside the list would count as 0 here, where the Rust program stops with
+an error; `Goldbach.in_table` shows that there is none. -/
+theorem Goldbach.sieve (limit : ℕ) (M : ℕ → ℕ → List ℕ → List ℕ)
+    (hM : ∀ p m L, M p m L = if m ≤ limit then
+      M p (m + 2 * p) (L.modify ((m - 3) / 2 / 64) (· ||| 1 <<< ((m - 3) / 2 % 64))) else L)
+    (E : ℕ → List ℕ → List ℕ)
+    (hE : ∀ p L, E p L = if p * p ≤ limit then
+      E (p + 2) (if (L.getD ((p - 3) / 2 / 64) 0 >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then
+        M p (p * p) L else L) else L)
+    (W : List ℕ) (hW : W = if limit < 3 then [] else
+      E 3 (List.replicate (((limit - 3) / 2 + 1 + 63) / 64) 0))
+    (Q : ℕ → Bool) (hQ : ∀ n, Q n = if n = 0 ∨ n = 1 then false else if n = 2 then true
+      else if n % 2 = 0 then false
+      else decide ((W.getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0)) :
+    ∀ n ≤ limit, (Q n = true ↔ n.Prime) := by
+  sorry
+
+/-- A loop that counts up ends: if the step `d` is at least 1 and the condition `c` holds for no
+number above `b`, there is a function `F` that does what the loop does, that is, while `c m`
+holds it changes the state with `f` and goes on with `m + d`. -/
+theorem Goldbach.loop_exists {A : Type} (c : ℕ → Prop) [DecidablePred c] (d b : ℕ)
+    (f : ℕ → A → A) (hd : 1 ≤ d) (hb : ∀ m, c m → m ≤ b) :
+    ∃ F : ℕ → A → A, ∀ m a, F m a = if c m then F (m + d) (f m a) else a := by
+  sorry
+
+/-- For every limit there are functions `M` and `E` as `Goldbach.sieve` asks for. So its conditions
+can be met. -/
+theorem Goldbach.sieve_run_exists (limit : ℕ) :
+    ∃ (M : ℕ → ℕ → List ℕ → List ℕ) (E : ℕ → List ℕ → List ℕ),
+      (∀ p m L, M p m L = if m ≤ limit then
+        M p (m + 2 * p) (L.modify ((m - 3) / 2 / 64) (· ||| 1 <<< ((m - 3) / 2 % 64))) else L) ∧
+      ∀ p L, E p L = if p * p ≤ limit then
+        E (p + 2) (if (L.getD ((p - 3) / 2 / 64) 0 >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then
+          M p (p * p) L else L) else L := by
+  sorry
+
+/-- Why `Goldbach.sieve` stops at the limit. With the limit 10 the finished list is one word with
+the value 8, where only 9 is crossed out. The bit of 15 is 0 too, so `is_prime` would call 15 a
+prime, and it is none. The loops are those of `Goldbach.sieve` with the limit 10. -/
+theorem Goldbach.beyond (M : ℕ → ℕ → List ℕ → List ℕ)
+    (hM : ∀ p m L, M p m L = if m ≤ 10 then
+      M p (m + 2 * p) (L.modify ((m - 3) / 2 / 64) (· ||| 1 <<< ((m - 3) / 2 % 64))) else L)
+    (E : ℕ → List ℕ → List ℕ)
+    (hE : ∀ p L, E p L = if p * p ≤ 10 then
+      E (p + 2) (if (L.getD ((p - 3) / 2 / 64) 0 >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then
+        M p (p * p) L else L) else L) :
+    E 3 (List.replicate (((10 - 3) / 2 + 1 + 63) / 64) 0) = [8] ∧
+      ([8].getD ((15 - 3) / 2 / 64) 0 >>> ((15 - 3) / 2 % 64)) &&& 1 = 0 ∧ ¬ Nat.Prime 15 := by
+  sorry
+
+/-- The inner loop of the search: from `p` on it adds one line `n, p, n - p` for each of `p`, `p +
+2`, `p + 4` and so on up to `n / 2` where the list `Q` says yes to `p` and to `n - p`, and it
+adds the number of these lines to the count. `I n p s` is the state after this loop, started
+with the lines `s.1` and the count `s.2`. -/
+theorem Goldbach.row (Q : ℕ → Bool)
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (n p : ℕ) (s : List (ℕ × ℕ × ℕ) × ℕ) (r : List (ℕ × ℕ × ℕ))
+    (hr : r = ((List.range' p ((n / 2 + 2 - p) / 2) 2).filter fun p => Q p && Q (n - p)).map
+      fun p => (n, p, n - p)) :
+    I n p s = (s.1 ++ r, s.2 + r.length) := by
+  sorry
+
+/-- The whole search from `n` on, written as one list: for each of `n`, `n + 2` and so on up to the
+limit, the line with 2 if there is one, and then the lines of the inner loop from 3. The count
+grows by the number of these lines. `I n p s` is the state `s`, the lines written and the
+count, after the inner loop has tried `p`, `p + 2` and so on up to `n / 2`. `O n s` is the
+state after the outer loop has gone on from `n` in steps of 2 up to the limit, each time with
+the number 2 first and then the inner loop from 3. `O 4 ([], 0)` is the whole run. -/
+theorem Goldbach.file (limit : ℕ) (Q : ℕ → Bool)
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ limit then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s)
+    (n : ℕ) (s : List (ℕ × ℕ × ℕ) × ℕ) (r : List (ℕ × ℕ × ℕ))
+    (hr : r = (List.range' n ((limit + 2 - n) / 2) 2).flatMap fun n =>
+      (if Q (n - 2) = true then [(n, 2, n - 2)] else []) ++
+        ((List.range' 3 ((n / 2 + 2 - 3) / 2) 2).filter fun p => Q p && Q (n - p)).map
+          fun p => (n, p, n - p)) :
+    O n s = (s.1 ++ r, s.2 + r.length) := by
+  sorry
+
+/-- The lines for one even `n` from 4 to the limit are right: if `Q` is right up to the limit, `(a,
+p, q)` is one of them exactly when `a` is `n`, `p` and `q` are primes, `p` is at most `q`, and
+`p + q = n`. -/
+theorem Goldbach.in_row (limit : ℕ) (Q : ℕ → Bool) (hQ : ∀ n ≤ limit, (Q n = true ↔ n.Prime))
+    (n : ℕ) (h4 : 4 ≤ n) (he : Even n) (hn : n ≤ limit) (a p q : ℕ) :
+    (a, p, q) ∈ (if Q (n - 2) = true then [(n, 2, n - 2)] else []) ++
+        ((List.range' 3 ((n / 2 + 2 - 3) / 2) 2).filter fun p => Q p && Q (n - p)).map
+          (fun p => (n, p, n - p)) ↔
+      a = n ∧ p.Prime ∧ q.Prime ∧ p ≤ q ∧ p + q = n := by
+  sorry
+
+/-- The Rust program writes what it should. Let `Q` say rightly for every number up to the limit
+whether it is a prime, as `Goldbach.sieve` shows of the program's own list. Then for every
+limit: a line `n p q` is written exactly when `n` is even and from 4 to the limit, `p` and `q`
+are primes, `p` is at most `q`, and `p + q = n`. The lines are in the order of `n` and then of
+`p`, each strictly after the one before, so no line stands twice. The count at the end is the
+number of lines. `I n p s` is the state `s`, the lines written and the count, after the inner
+loop has tried `p`, `p + 2` and so on up to `n / 2`. `O n s` is the state after the outer loop
+has gone on from `n` in steps of 2 up to the limit, each time with the number 2 first and then
+the inner loop from 3. `O 4 ([], 0)` is the whole run. -/
+theorem Goldbach.pairs (limit : ℕ) (Q : ℕ → Bool) (hQ : ∀ n ≤ limit, (Q n = true ↔ n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ limit then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s) :
+    (∀ n p q, (n, p, q) ∈ (O 4 ([], 0)).1 ↔
+      Even n ∧ 4 ≤ n ∧ n ≤ limit ∧ p.Prime ∧ q.Prime ∧ p ≤ q ∧ p + q = n) ∧
+    (O 4 ([], 0)).1.Pairwise (fun a b => a.1 < b.1 ∨ a.1 = b.1 ∧ a.2.1 < b.2.1) ∧
+    (O 4 ([], 0)).2 = (O 4 ([], 0)).1.length := by
+  sorry
+
+/-- For every limit and every `Q` there are functions `I` and `O` as `Goldbach.pairs` asks for. So
+its conditions can be met. -/
+theorem Goldbach.pairs_run_exists (limit : ℕ) (Q : ℕ → Bool) :
+    ∃ (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+      (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ),
+      (∀ n p s, I n p s = if p ≤ n / 2 then
+        I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1)
+          else s) else s) ∧
+      ∀ n s, O n s = if n ≤ limit then
+        O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s))
+        else s := by
+  sorry
+
+/-- Sieve and search together, with nothing assumed about the list: the lines that the Rust program
+writes are exactly the Goldbach pairs of the even numbers from 4 to the limit, in order, each
+once, and the count is their number. It follows from `Goldbach.sieve` and `Goldbach.pairs`, and
+the functions are those of these two. -/
+theorem Goldbach.whole_run (limit : ℕ)
+    (M : ℕ → ℕ → List ℕ → List ℕ)
+    (hM : ∀ p m L, M p m L = if m ≤ limit then
+      M p (m + 2 * p) (L.modify ((m - 3) / 2 / 64) (· ||| 1 <<< ((m - 3) / 2 % 64))) else L)
+    (E : ℕ → List ℕ → List ℕ)
+    (hE : ∀ p L, E p L = if p * p ≤ limit then
+      E (p + 2) (if (L.getD ((p - 3) / 2 / 64) 0 >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then
+        M p (p * p) L else L) else L)
+    (W : List ℕ) (hW : W = if limit < 3 then [] else
+      E 3 (List.replicate (((limit - 3) / 2 + 1 + 63) / 64) 0))
+    (Q : ℕ → Bool) (hQ : ∀ n, Q n = if n = 0 ∨ n = 1 then false else if n = 2 then true
+      else if n % 2 = 0 then false
+      else decide ((W.getD ((n - 3) / 2 / 64) 0 >>> ((n - 3) / 2 % 64)) &&& 1 = 0))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ limit then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s) :
+    (∀ n p q, (n, p, q) ∈ (O 4 ([], 0)).1 ↔
+      Even n ∧ 4 ≤ n ∧ n ≤ limit ∧ p.Prime ∧ q.Prime ∧ p ≤ q ∧ p + q = n) ∧
+    (O 4 ([], 0)).1.Pairwise (fun a b => a.1 < b.1 ∨ a.1 = b.1 ∧ a.2.1 < b.2.1) ∧
+    (O 4 ([], 0)).2 = (O 4 ([], 0)).1.length := by
+  sorry
+
+/-- What a finished run shows, number by number. For every even `n` up to the limit, the number of
+lines of `n` is g(n), the number of primes `p` up to `n / 2` for which `n - p` is a prime. And
+`n` has a line exactly when it is the sum of two primes. So an even number from 4 to the limit
+that is missing in the file would disprove Goldbach's first guess, and nothing here says that
+there is none. `Q` is right up to the limit. `I n p s` is the state `s`, the lines written and
+the count, after the inner loop has tried `p`, `p + 2` and so on up to `n / 2`. `O n s` is the
+state after the outer loop has gone on from `n` in steps of 2 up to the limit, each time with
+the number 2 first and then the inner loop from 3. `O 4 ([], 0)` is the whole run. -/
+theorem Goldbach.finished_run (limit : ℕ) (Q : ℕ → Bool) (hQ : ∀ n ≤ limit, (Q n = true ↔ n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ limit then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s)
+    (n : ℕ) (he : Even n) (hn : n ≤ limit) :
+    ((O 4 ([], 0)).1.filter fun l => l.1 = n).length =
+      ((Finset.Icc 1 (n / 2)).filter fun p => p.Prime ∧ (n - p).Prime).card ∧
+    ((∃ l ∈ (O 4 ([], 0)).1, l.1 = n) ↔ ∃ p q, p.Prime ∧ q.Prime ∧ p + q = n) := by
+  sorry
+
+/-- What a finished run shows, for the whole file: every even number from 4 to the limit is a sum
+of two primes exactly when each of them has a line in the file. This does not say that either
+is true. The functions are those of `Goldbach.pairs`. -/
+theorem Goldbach.no_gap (limit : ℕ) (Q : ℕ → Bool) (hQ : ∀ n ≤ limit, (Q n = true ↔ n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ limit then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s) :
+    (∀ n, Even n → 4 ≤ n → n ≤ limit → ∃ p q, p.Prime ∧ q.Prime ∧ p + q = n) ↔
+      ∀ n, Even n → 4 ≤ n → n ≤ limit → ∃ l ∈ (O 4 ([], 0)).1, l.1 = n := by
+  sorry
+
+/-- Why `Goldbach.pairs` and `Goldbach.finished_run` need a right list: with a `Q` that takes 9 for
+a prime as well, the run up to 12 writes the line `12 3 9`, and 9 is no prime. It has two lines
+for 12, and 12 has one pair, 5 + 7. -/
+theorem Goldbach.wrong_list (Q : ℕ → Bool) (hQ : ∀ n ≤ 12, (Q n = true ↔ n.Prime ∨ n = 9))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ 12 then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s) :
+    (12, 3, 9) ∈ (O 4 ([], 0)).1 ∧ ¬ Nat.Prime 9 ∧
+      ((O 4 ([], 0)).1.filter fun l => l.1 = 12).length = 2 ∧
+      ((Finset.Icc 1 (12 / 2)).filter fun p => p.Prime ∧ (12 - p).Prime).card = 1 := by
+  sorry
+
+/-- The run with the limit 10 writes the five lines that the README prints, `4 2 2`, `6 3 3`, `8 3
+5`, `10 3 7` and `10 5 5`, and counts 5. -/
+theorem Goldbach.ten (Q : ℕ → Bool) (hQ : ∀ n ≤ 10, (Q n = true ↔ n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ 10 then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s) :
+    O 4 ([], 0) = ([(4, 2, 2), (6, 3, 3), (8, 3, 5), (10, 3, 7), (10, 5, 5)], 5) := by
+  sorry
+
+/-- Why `Goldbach.finished_run` asks for an even `n` up to the limit: the run with the limit 10 has
+no line for 5 and none for 12, and 5 = 2 + 3 and 12 = 5 + 7 are sums of two primes. -/
+theorem Goldbach.left_out (Q : ℕ → Bool) (hQ : ∀ n ≤ 10, (Q n = true ↔ n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ 10 then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s) :
+    (∀ l ∈ (O 4 ([], 0)).1, l.1 ≠ 5 ∧ l.1 ≠ 12) ∧
+      (Nat.Prime 2 ∧ Nat.Prime 3 ∧ 2 + 3 = 5) ∧ Nat.Prime 5 ∧ Nat.Prime 7 ∧ 5 + 7 = 12 := by
+  sorry
+
+/-- No number in the loops is too large for the Rust program. Let the limit be below 2^32; the
+largest that it allows is 10^8. For `p` with `p * p` at most the limit and `m` and `n` at most
+the limit, the next square `(p + 2) * (p + 2)`, the next number to cross out `m + 2 * p` and
+the next even number `n + 2` are below 2^64, and the number of bits, with 63 added for rounding
+up, is below 2^32. -/
+theorem Goldbach.numbers_fit (limit p m n : ℕ) (hl : limit < 2 ^ 32) (hp : p * p ≤ limit)
+    (hm : m ≤ limit) (hn : n ≤ limit) :
+    (p + 2) * (p + 2) < 2 ^ 64 ∧ m + 2 * p < 2 ^ 64 ∧ n + 2 < 2 ^ 64 ∧
+      (limit - 3) / 2 + 1 + 63 < 2 ^ 32 := by
+  sorry
+
+/-- The words of the list stay words of 64 bits: if all entries are below 2^64 before the outer
+loop of the sieve goes on from `p`, `p` at least 1, they are afterwards. The loops are those of
+`Goldbach.sieve`. -/
+theorem Goldbach.words_fit (limit : ℕ)
+    (M : ℕ → ℕ → List ℕ → List ℕ)
+    (hM : ∀ p m L, M p m L = if m ≤ limit then
+      M p (m + 2 * p) (L.modify ((m - 3) / 2 / 64) (· ||| 1 <<< ((m - 3) / 2 % 64))) else L)
+    (E : ℕ → List ℕ → List ℕ)
+    (hE : ∀ p L, E p L = if p * p ≤ limit then
+      E (p + 2) (if (L.getD ((p - 3) / 2 / 64) 0 >>> ((p - 3) / 2 % 64)) &&& 1 = 0 then
+        M p (p * p) L else L) else L)
+    (p : ℕ) (hp : 1 ≤ p) (L : List ℕ) (hL : ∀ w ∈ L, w < 2 ^ 64) :
+    ∀ w ∈ E p L, w < 2 ^ 64 := by
+  sorry
+
+/-- For a limit below 2^32 the count of the Rust program is below 2^64, whatever the list `Q` says.
+The loops are those of `Goldbach.pairs`. -/
+theorem Goldbach.count_fits (limit : ℕ) (hl : limit < 2 ^ 32) (Q : ℕ → Bool)
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ limit then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s) :
+    (O 4 ([], 0)).2 < 2 ^ 64 := by
+  sorry
+
+/-- A test for primes with one greatest common divisor. Let `l` be the list of all primes below
+`m`, and `P` their product. A number `n` from 2 on and below `m * m` is a prime exactly when it
+has no common factor with `P` above 1, or is itself in the list. The comparison of `n` with `m`
+only saves time. -/
+theorem Goldbach.by_gcd (m : ℕ) (l : List ℕ) (P : ℕ) (h1 : ∀ q ∈ l, q.Prime ∧ q < m)
+    (hl : ∀ q < m, q.Prime → q ∈ l) (hP : P = l.prod)
+    (n : ℕ) (h2 : 2 ≤ n) (hn : n < m * m) :
+    n.Prime ↔ (Nat.gcd n P == 1 || (Nat.blt n m && l.contains n)) = true := by
+  sorry
+
+/-- The list of the 25 primes below 101 is right and complete, and the long number is their
+product. These are the three conditions of `Goldbach.by_gcd` for `m` = 101. -/
+theorem Goldbach.below_101 :
+    (∀ q ∈ [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97],
+      q.Prime ∧ q < 101) ∧
+    (∀ q < 101, q.Prime →
+      q ∈ [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97]) ∧
+    2305567963945518424753102147331756070 =
+      [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97].prod := by
+  sorry
+
+/-- g(n) as a calculation, for an even `n` from 6 on and below `m * m`: count the odd `p` from 3 to
+`n / 2` for which `p` and `n - p` both pass the test of `Goldbach.by_gcd`. -/
+theorem Goldbach.ways (m : ℕ) (l : List ℕ) (P : ℕ) (h1 : ∀ q ∈ l, q.Prime ∧ q < m)
+    (hl : ∀ q < m, q.Prime → q ∈ l) (hP : P = l.prod)
+    (n : ℕ) (he : n % 2 = 0) (h6 : 6 ≤ n) (hn : n < m * m) :
+    ((Finset.Icc 1 (n / 2)).filter fun p => p.Prime ∧ (n - p).Prime).card =
+      (List.range' 3 ((n / 2 - 1) / 2) 2).countP fun p =>
+        (Nat.gcd p P == 1 || (Nat.blt p m && l.contains p)) &&
+          (Nat.gcd (n - p) P == 1 || (Nat.blt (n - p) m && l.contains (n - p))) := by
+  sorry
+
+/-- The count of a whole run as a calculation, for a limit from 4 on and below `m * m`: one line
+for 4, and for each even `n` from 6 to the limit as many as `Goldbach.ways` counts. The loops
+are those of `Goldbach.pairs`, and `Q` is right up to the limit. -/
+theorem Goldbach.count (m : ℕ) (l : List ℕ) (P : ℕ) (h1 : ∀ q ∈ l, q.Prime ∧ q < m)
+    (hl : ∀ q < m, q.Prime → q ∈ l) (hP : P = l.prod)
+    (limit : ℕ) (Q : ℕ → Bool) (hQ : ∀ n ≤ limit, (Q n = true ↔ n.Prime))
+    (h4 : 4 ≤ limit) (hm : limit < m * m)
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ limit then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s) :
+    (O 4 ([], 0)).2 = 1 + ((List.range' 6 ((limit - 4) / 2) 2).map fun n =>
+      (List.range' 3 ((n / 2 - 1) / 2) 2).countP fun p =>
+        (Nat.gcd p P == 1 || (Nat.blt p m && l.contains p)) &&
+          (Nat.gcd (n - p) P == 1 || (Nat.blt (n - p) m && l.contains (n - p)))).sum := by
+  sorry
+
+/-- 45 is a prime plus twice a square in exactly the three ways that the README gives: 43 + 2 · 1²,
+37 + 2 · 2² and 13 + 2 · 4². -/
+theorem Goldbach.forty_five (p k : ℕ) :
+    p.Prime ∧ p + 2 * k ^ 2 = 45 ↔ (p, k) ∈ [(43, 1), (37, 2), (13, 4)] := by
+  sorry
+
+/-- 1703 is a prime plus twice a square in exactly one way: 821 + 2 · 21². -/
+theorem Goldbach.one_way (p k : ℕ) : p.Prime ∧ p + 2 * k ^ 2 = 1703 ↔ p = 821 ∧ k = 21 := by
+  sorry
+
+/-- The conditions of `Goldbach.first_to_10000` and `Goldbach.second_to_10000` on small and on odd
+or even numbers are needed: 11 and 2 are not sums of two primes, and 6 and 1 are not a prime
+plus twice a square. -/
+theorem Goldbach.edges :
+    (¬ ∃ p q, p.Prime ∧ q.Prime ∧ p + q = 11) ∧ (¬ ∃ p q, p.Prime ∧ q.Prime ∧ p + q = 2) ∧
+      (¬ ∃ p k, p.Prime ∧ p + 2 * k ^ 2 = 6) ∧ ¬ ∃ p k, p.Prime ∧ p + 2 * k ^ 2 = 1 := by
+  sorry
+
+/-- A calculation: for each even `n` from 6 to 10,000 there is a prime `p` in the list from 3 to
+173 for which `n - p` is at least 2 and passes the test of `Goldbach.by_gcd` with the primes
+below 101. -/
+theorem Goldbach.even_part : ((List.range' 6 4998 2).all fun n =>
+    [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101,
+      103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173].any
+      fun p => Nat.ble 2 (n - p) && (Nat.gcd (n - p) 2305567963945518424753102147331756070 == 1 || (Nat.blt (n - p) 101 &&
+      [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97].contains
+        (n - p)))) = true := by
+  sorry
+
+/-- Goldbach's first guess holds up to 10,000: every even number from 4 to 10,000 is the sum of two
+primes. Beyond that this theorem says nothing, and nobody has proved the guess for all even
+numbers. -/
+theorem Goldbach.first_to_10000 (n : ℕ) (he : Even n) (h4 : 4 ≤ n) (hn : n ≤ 10000) :
+    ∃ p q, p.Prime ∧ q.Prime ∧ p + q = n := by
+  sorry
+
+/-- A calculation: for each odd `n` from 3 to 9,999, except 5777 and 5993, there is a `k` below 71
+for which `n - 2 * k ^ 2` is at least 2 and passes the test of `Goldbach.by_gcd` with the
+primes below 101. -/
+theorem Goldbach.odd_part : ((List.range' 3 4999 2).all fun n => n == 5777 || n == 5993 ||
+    (List.range 71).any fun k =>
+      Nat.ble 2 (n - 2 * k ^ 2) && (Nat.gcd (n - 2 * k ^ 2) 2305567963945518424753102147331756070 == 1 || (Nat.blt (n - 2 * k ^ 2) 101 &&
+      [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97].contains
+        (n - 2 * k ^ 2)))) = true := by
+  sorry
+
+/-- A calculation: for 5777 and for 5993 and every `k` below 55, `n - 2 * k ^ 2` fails the test of
+`Goldbach.by_gcd` with the primes below 101. Here a difference below 0 counts as 0, which fails
+too. -/
+theorem Goldbach.odd_two : ([5777, 5993].all fun n => (List.range 55).all fun k =>
+    !(Nat.gcd (n - 2 * k ^ 2) 2305567963945518424753102147331756070 == 1 || (Nat.blt (n - 2 * k ^ 2) 101 &&
+      [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97].contains
+        (n - 2 * k ^ 2)))) = true := by
+  sorry
+
+/-- Goldbach's second guess is false. Of the odd numbers from 3 to 10,000, all are a prime plus
+twice a square, where the square may be 0, except exactly two: 5777 and 5993. -/
+theorem Goldbach.second_to_10000 (n : ℕ) (ho : Odd n) (h3 : 3 ≤ n) (hn : n ≤ 10000) :
+    (∃ p k, p.Prime ∧ p + 2 * k ^ 2 = n) ↔ n ≠ 5777 ∧ n ≠ 5993 := by
+  sorry
+
+/-- Goldbach's second guess is false: it is not so that every odd number from 3 on is a prime plus
+twice a square. -/
+theorem Goldbach.second_false :
+    ¬ ∀ n, Odd n → 3 ≤ n → ∃ p k, p.Prime ∧ p + 2 * k ^ 2 = n := by
+  sorry
+
+/-- The same with 1 counted as a prime, as Goldbach had done in 1742: 5777 and 5993 are still not a
+prime plus twice a square. -/
+theorem Goldbach.second_with_one (n : ℕ) (hn : n = 5777 ∨ n = 5993) :
+    ¬ ∃ p k, (p = 1 ∨ p.Prime) ∧ p + 2 * k ^ 2 = n := by
+  sorry
+
+/-- Values of g(n) in the README and the reference page: 1 for 4, 6 and 8, 2 for 10, 3 for 30 and
+127 for 10,000. -/
+theorem Goldbach.pairs_of (n c : ℕ) (h : (n, c) ∈ [(4, 1), (6, 1), (8, 1), (10, 2), (30, 3), (10000, 127)]) :
+    ((Finset.Icc 1 (n / 2)).filter fun p => p.Prime ∧ (n - p).Prime).card = c := by
+  sorry
+
+/-- A calculation: the pairs of the even numbers from 6 to 1000, counted as in `Goldbach.count`,
+are 8221. -/
+theorem Goldbach.count_part : ((List.range' 6 ((1000 - 4) / 2) 2).map fun n =>
+    (List.range' 3 ((n / 2 - 1) / 2) 2).countP fun p =>
+      (Nat.gcd p 2305567963945518424753102147331756070 == 1 || (Nat.blt p 101 &&
+      [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97].contains
+        p)) && (Nat.gcd (n - p) 2305567963945518424753102147331756070 == 1 || (Nat.blt (n - p) 101 &&
+      [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97].contains
+        (n - p)))).sum = 8221 := by
+  sorry
+
+/-- The counts of the reference page: the run has 5 lines for the limit 10, 188 for 100 and 8222
+for 1000. The loops are those of `Goldbach.pairs`, and `Q` is right up to the limit. -/
+theorem Goldbach.printed (limit c : ℕ) (hc : (limit, c) ∈ [(10, 5), (100, 188), (1000, 8222)])
+    (Q : ℕ → Bool) (hQ : ∀ n ≤ limit, (Q n = true ↔ n.Prime))
+    (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hI : ∀ n p s, I n p s = if p ≤ n / 2 then
+      I n (p + 2) (if Q p = true ∧ Q (n - p) = true then (s.1 ++ [(n, p, n - p)], s.2 + 1) else s)
+      else s)
+    (O : ℕ → List (ℕ × ℕ × ℕ) × ℕ → List (ℕ × ℕ × ℕ) × ℕ)
+    (hO : ∀ n s, O n s = if n ≤ limit then
+      O (n + 2) (I n 3 (if Q (n - 2) = true then (s.1 ++ [(n, 2, n - 2)], s.2 + 1) else s)) else s) :
+    (O 4 ([], 0)).2 = c := by
+  sorry
+
+end

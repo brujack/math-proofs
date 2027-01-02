@@ -4,11 +4,11 @@ usage: python3 check.py.txt <math checkout> [<rustc>]
 Standard library only; needs git and rustc, and rust-driver.rs.txt beside this file. The Rust
 source is read with `git show` at COMMIT. Writes only to a temporary directory.
 """
-import os, subprocess, sys, tempfile
+import bisect, os, subprocess, sys, tempfile
 
 if not __debug__:
     sys.exit("run without -O")
-COMMIT = "e51070c383fe2ecb8a7c4ac1659b5c2af61504c6"
+COMMIT = "cdca9c34434609990c887033cf52bb052d0e8361"
 MATH, RUSTC = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "rustc"
 HERE = os.path.dirname(os.path.abspath(__file__))
 counts, failures = {}, 0
@@ -31,10 +31,11 @@ PRIME = [prime(n) for n in range(20001)]
 
 
 # --- the conditions of the theorems, as the skeleton has them (loops in place of recursion) ---
+# A word outside the list raises IndexError: it is the `none` of the skeleton. No index is negative.
 def M(limit, p, m, L, step=2):
     while m <= limit:
         i = (m - 3) // 2
-        L[i // 64] |= 1 << (i % 64)  # an index outside the list stops the check
+        L[i // 64] |= 1 << (i % 64)
         m += step * p
     return L
 
@@ -96,6 +97,7 @@ def g(n):
 
 # --- the real Rust code ---
 LIMITS = list(range(0, 301)) + [1000, 2000]
+BIG = (10**5, 10**6)
 src = subprocess.run(["git", "-C", MATH, "show", f"{COMMIT}:goldbach/goldbach-rs/src/lib.rs"],
                      check=True, capture_output=True, text=True).stdout
 with tempfile.TemporaryDirectory() as tmp:
@@ -107,7 +109,8 @@ with tempfile.TemporaryDirectory() as tmp:
                    cwd=tmp, check=True)
     subprocess.run(rc + ["--extern", "goldbach=libgoldbach.rlib", "-o", "driver",
                          "driver.rs"], cwd=tmp, check=True)
-    real = subprocess.run([os.path.join(tmp, "driver"), "probe:10,15", *map(str, LIMITS)],
+    real = subprocess.run([os.path.join(tmp, "driver"), "probe:10,15", *map(str, LIMITS), *(f"words:{x}" for x in BIG),
+                           "count:100000", "primes:10000000", "primes:100000000"],
                           check=True, capture_output=True, text=True).stdout.split("\n")
 ok("beyond", real[0] == "probe 10 15 true" and W(10) == [8] and not PRIME[15], real[0])
 i = 1
@@ -136,6 +139,21 @@ for limit in LIMITS:
     if limit == 10:
         ok("ten", out == [(4, 2, 2), (6, 3, 3), (8, 3, 5), (10, 3, 7), (10, 5, 5)])
 ok("sieve 20000", sieve_right(20000, W(20000)))
+big = {x.split()[0]: x.split()[1:] for x in real[i:] if x}
+sieve = bytearray([1]) * (10**6 + 1)
+sieve[0] = sieve[1] = 0
+for d in range(2, 1001):
+    if sieve[d]:
+        sieve[d * d :: d] = bytes(len(range(d * d, 10**6 + 1, d)))
+for limit in BIG:
+    w = W(limit)
+    ok("rust words, large", [str(x) for x in w] == big[f"words:{limit}"], limit)
+    ok("sieve, large", all(Q(w, n) == bool(sieve[n]) for n in range(limit + 1)), limit)
+odd = [n for n in range(3, 10**5) if sieve[n]]  # one line for 4, and p <= q with p + q <= 10^5
+want = 1 + sum(bisect.bisect_right(odd, 10**5 - p) - k for k, p in enumerate(odd) if 2 * p <= 10**5)
+ok("rust count, 10^5", big["count:100000"] == [str(want)], (big["count:100000"], want))
+# the published numbers of primes up to 10^7 and 10^8 (OEIS A006880)
+ok("rust primes, 10^7 and 10^8", [big["primes:10000000"], big["primes:100000000"]] == [["664579"], ["5761455"]])
 
 # --- facts ---
 for n in range(4, 10001, 2):
@@ -199,6 +217,26 @@ caught("crossing out starts at p", sv(square=lambda p: p))
 caught("crossing out in steps of 4p", sv(step=4))
 caught("outer loop stops before p*p = limit", sv(strict=True))
 caught("list one word too short", sv(short=1))
+# A list that is one word short, where no answer is wrong: only the read outside the list tells.
+def lenient(limit, n):
+    """is_prime of the short list when a word outside it reads as 0 and a write there does nothing."""
+    size = ((limit - 3) // 2 + 1 + 63) // 64 - 1
+    L = [0] * size
+    for p in range(3, int(limit**0.5) + 1, 2):
+        for m in range(p * p, limit + 1, 2 * p):
+            if (m - 3) // 128 < size:
+                L[(m - 3) // 128] |= 1 << ((m - 3) // 2 % 64)
+    if n < 3 or n % 2 == 0:
+        return n == 2
+    w = L[(n - 3) // 128] if (n - 3) // 128 < size else 0
+    return (w >> ((n - 3) // 2 % 64)) & 1 == 0
+for limit in (3, 4, 5, 6, 7, 8, 131, 132):
+    try:
+        outside = not sieve_right(limit, W(limit, short=1))
+    except IndexError:
+        outside = True
+    ok("short list, right answers", outside and
+       all(lenient(limit, n) == PRIME[n] for n in range(limit + 1)), limit)
 caught("search starts at 6", pv(start=6))
 caught("no line with 2", pv(two=False))
 caught("p starts at 5", pv(pstart=5))
@@ -214,7 +252,8 @@ EXPECT = {"rust limit": 303, "rust words": 303, "rust is_prime": 303, "rust line
           "first_to_10000": 4999, "second_to_10000": 4999, "exceptions": 1, "g": 1, "45": 1, "1703": 1,
           "wrong_list": 1, "left_out": 1, "second_with_one": 120, "below_101": 1, "by_gcd": 10199,
           "even_part": 4998, "odd_part": 4999, "count_part": 1, "crossed_out": 1499, "poorest (README, no theorem)": 1,
-          "numbers_fit": 32767, "wrong variant": 14}
+          "numbers_fit": 32767, "wrong variant": 14, "short list, right answers": 8, "rust words, large": 2, "sieve, large": 2,
+          "rust count, 10^5": 1, "rust primes, 10^7 and 10^8": 1}
 for k in sorted(set(EXPECT) | set(counts)):
     if counts.get(k, 0) != EXPECT.get(k, 0):
         failures += 1

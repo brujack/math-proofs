@@ -12,5 +12,5 @@
   wrong variant caught: p goes down
   wrong variant caught: last even number left out
   wrong variant caught: count starts at 1
-beyond: 1, rust limit: 303, rust words: 303, rust is_prime: 303, rust lines: 303, sieve: 303, pairs: 303, words_fit: 303, count_fits bound: 303, finished_run: 24303, finished_run sum: 24303, printed: 3, ten: 1, sieve 20000: 1, first_to_10000: 4999, second_to_10000: 4999, exceptions: 1, g: 1, 45: 1, 1703: 1, wrong_list: 1, left_out: 1, second_with_one: 120, below_101: 1, by_gcd: 10199, even_part: 4998, odd_part: 4999, count_part: 1, crossed_out: 1499, poorest (README, no theorem): 1, numbers_fit: 32767, wrong variant: 14
+beyond: 1, rust limit: 303, rust words: 303, rust is_prime: 303, rust lines: 303, sieve: 303, pairs: 303, words_fit: 303, count_fits bound: 303, finished_run: 24303, finished_run sum: 24303, printed: 3, ten: 1, sieve 20000: 1, rust words, large: 2, sieve, large: 2, rust count, 10^5: 1, rust primes, 10^7 and 10^8: 1, first_to_10000: 4999, second_to_10000: 4999, exceptions: 1, g: 1, 45: 1, 1703: 1, wrong_list: 1, left_out: 1, second_with_one: 120, below_101: 1, by_gcd: 10199, even_part: 4998, odd_part: 4999, count_part: 1, crossed_out: 1499, poorest (README, no theorem): 1, numbers_fit: 32767, wrong variant: 14, short list, right answers: 8
 failures: 0

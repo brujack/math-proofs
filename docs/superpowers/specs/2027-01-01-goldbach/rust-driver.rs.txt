@@ -1,11 +1,25 @@
 // Driver for check.py.txt: the real lib.rs, compiled as the crate `goldbach`, is called for each
 // limit named on the command line. Output: the words, is_prime for n <= limit, the file, the count.
+// For large limits `words:`, `count:` (lines thrown away) and `primes:` (numbers that pass) give one line.
 fn main() {
     for a in std::env::args().skip(1) {
         if let Some(rest) = a.strip_prefix("probe:") {
             let v: Vec<u64> = rest.split(',').map(|x| x.parse().unwrap()).collect();
             let s = goldbach::build_sieve(v[0]);
             println!("probe {} {} {}", v[0], v[1], goldbach::is_prime(v[1], &s));
+            continue;
+        }
+        if let Some((kind, rest)) = a.split_once(':') {
+            let limit: u64 = rest.parse().unwrap();
+            let s = goldbach::build_sieve(limit);
+            let answer = match kind {
+                "words" => s.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(" "),
+                "count" => {
+                    goldbach::goldbach_pairs(limit, &s, &mut std::io::sink()).unwrap().to_string()
+                }
+                _ => (0..=limit).filter(|&n| goldbach::is_prime(n, &s)).count().to_string(),
+            };
+            println!("{a} {answer}");
             continue;
         }
         let limit: u64 = a.parse().unwrap();

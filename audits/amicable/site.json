@@ -1,0 +1,52 @@
+{
+  "title": "Two programs that find every pair of amicable numbers",
+  "author": "Bruce Jackson",
+  "auditor": "Audited by Bruce Jackson, January 2027",
+  "background": "The proper divisors of a number are all its divisors except the number itself. Those of 220 are 1, 2, 4, 5, 10, 11, 20, 22, 44, 55 and 110, and they add up to 284. Those of 284 are 1, 2, 4, 71 and 142, and they add up to 220. Two different numbers that lead to each other in this way are called an amicable pair. In the ninth century Thabit ibn Qurra found a rule that makes such pairs, and Leonhard Euler widened it in the eighteenth. Euler knew about sixty pairs in the end. In 1866 an Italian, B. Nicolò I. Paganini, sent the small pair 1,184 and 1,210 to the Academy of Sciences in Turin; Euler's lists do not have it, and neither rule makes it. Two programs in the author's `math` repository, one in Python and one in Rust, take no rule at all. They work out the sum of the proper divisors of every number up to a limit, and list every pair they find. We claim no new mathematics. What we add is a proof, checked by machine, that the method of each program lists every pair up to its limit and nothing else, and proofs of Euler's rule and of the list up to 10,000. These are the Lean 4 proofs in this repository, checked by the same audit tool as an external proof. Others have proved facts about amicable pairs by machine. We searched the web in January 2027 and found these. In the proof system Isabelle, the Archive of Formal Proofs has had an entry by Angeliki Koutsoukou-Argyraki since 2020, with the rules of Thabit and Euler and later ones. In Lean 4, a paper of January 2026 by Zhipeng Chen, Haolun Tang and Jingyi Zhan reports proofs of the same two rules and of more, and a paper of January 2027 by David R. Jones reports results on pairs of one odd and one even number. We have not checked any of them. We found no proof about a program that lists all pairs up to a limit, which does not show that there is none. A language model, Claude Opus 5.6, wrote all of it: the statements, a first draft of proofs to be sure that the statements are true, and then, without being sent that draft, the proofs audited here. The operator of this repository, Bruce Jackson, reviewed what the statements mean, but not the mathematics of the proofs. Beside the five theorems below are forty more that the model also proved. Among them are Thabit's rule, Paganini's pair, and six that show what goes wrong without a condition or a step. Mathlib, the library that these proofs build on, has none of the five.",
+  "statements": {
+    "Amicable": {
+      "heading": "Two programs list every amicable pair up to the limit, and a rule makes pairs",
+      "text": "A pair is up to a limit when both its numbers are. `table`: the Python program has a table with a place for every number from 0 to the limit, and a 0 in each place. Then every number d from 1 to half of the limit takes a walk: it adds itself at the places 2 times d, 3 times d, 4 times d and so on, as far as the table goes. At the end the place of every number holds the sum of its proper divisors. This is true for every limit. `python`: then the program goes through the places of the table from 0 up. In the place of a number a it finds a sum b. When b is larger than a, is not above the limit, and has a in its own place, the program lists the pair a and b. The listed pairs are all amicable pairs up to the limit, each once, in increasing order of the smaller number, and nothing else. This is true for every limit. `rust`: the Rust program does the same, but begins at 2, and its sums have only 32 bits: a sum of 2^32 or more would lose its highest part. The pairs that it lists are right in the same way for every limit up to 10^8, which is the largest limit that the program takes. `euler`: take two whole numbers m and n, with m at least 1 and smaller than n. Work out p = (2^(n-m) + 1) · 2^m - 1, q = (2^(n-m) + 1) · 2^n - 1 and r = (2^(n-m) + 1)^2 · 2^(m+n) - 1. When p, q and r are all primes, 2^n · p · q and 2^n · r are an amicable pair, and the second number is the larger one. This is Euler's rule. With m = n - 1 it is Thabit's: p = 3 · 2^(n-1) - 1, q = 3 · 2^n - 1 and r = 9 · 2^(2n-1) - 1. For n = 2 these are 5, 11 and 71, and they give 220 and 284. `five`: up to 10,000 there are exactly five amicable pairs: 220 and 284, 1,184 and 1,210, 2,620 and 2,924, 5,020 and 5,564, 6,232 and 6,368.",
+      "note": "The theorems are about the methods, and not about the programs' code. That the code follows the methods is tested, not proved. In the theorems a place outside the table cannot be read or changed, so a method that did this would not fit them. For Rust the 32 bits of the sums are covered. That its numbers for the places are large enough is not. The programs use no threads. How many pairs there are is proved only up to 10,000. For larger limits it is proved that the listed pairs are right and complete, but not how many they are: the numbers 13, 40 and 100 in the `math` repository, for the limits 10^5, 10^6 and 10^7, are what the programs found. The rules do not find every pair. That the three numbers of Thabit's rule are all primes only for n = 2, 4 and 7 is proved up to n = 20, and nothing is said about larger n. Nobody knows whether there are infinitely many amicable pairs, and nothing is said about it here. Nothing is said either about the running time or the memory of the programs.",
+      "challenge_sha256": "c2b4fabe294205d8e710a3871dc954439828480ad795be09fb220f307ac9506d"
+    }
+  },
+  "references": [
+    {
+      "title": "The programs: the amicable project of the math repository",
+      "url": "https://github.com/brujack/math/tree/master/amicable"
+    },
+    {
+      "title": "J. J. O'Connor and E. F. Robertson, Thabit ibn Qurra, MacTutor History of Mathematics: his rule and his life",
+      "url": "https://mathshistory.st-andrews.ac.uk/Biographies/Thabit/"
+    },
+    {
+      "title": "L. Euler, On amicable numbers, 1747, translated by J. Bell, arXiv:math/0409196",
+      "url": "https://arxiv.org/abs/math/0409196"
+    },
+    {
+      "title": "E. W. Weisstein, Amicable Pair, MathWorld: Paganini's pair, and how many pairs Euler knew",
+      "url": "https://mathworld.wolfram.com/AmicablePair.html"
+    },
+    {
+      "title": "A. Koutsoukou-Argyraki, Amicable Numbers, Archive of Formal Proofs, 2020: both rules in Isabelle",
+      "url": "https://isa-afp.org/entries/Amicable_Numbers.html"
+    },
+    {
+      "title": "Z. Chen, H. Tang and J. Zhan, Formalization of Amicable Numbers Theory, arXiv:2601.07444, 2026: reported as proved in Lean 4",
+      "url": "https://arxiv.org/abs/2601.07444"
+    },
+    {
+      "title": "D. R. Jones, Amicable pairs of opposite parity with a bounded number of distinct prime factors, 2027: reported as proved in Lean 4",
+      "url": "https://hexagonmath.org/2701.00060v1"
+    },
+    {
+      "title": "The On-Line Encyclopedia of Integer Sequences, A063990, with A002025, A002046 and A001065: the values used in the sanity theorems",
+      "url": "https://oeis.org/A063990"
+    },
+    {
+      "title": "The mathlib Community, The Lean mathematical library, arXiv:1910.09336",
+      "url": "https://arxiv.org/abs/1910.09336"
+    }
+  ]
+}

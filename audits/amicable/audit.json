@@ -1,0 +1,67 @@
+{
+  "family": "amicable",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "64c92198d730721a4b82a35aa71291dd3325f791",
+  "subdir": "amicable",
+  "module_prefix": "Amicable",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "Amicable"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "Amicable",
+      "config": "comparator.json",
+      "config_sha256": "f09045b072f177a234edec3a8bf1a79d3629bc2349caef29dcc2ead0482b0ddf",
+      "challenge": "challenge/AmicableChallenge.lean",
+      "challenge_sha256": "c2b4fabe294205d8e710a3871dc954439828480ad795be09fb220f307ac9506d",
+      "challenge_module": "AmicableChallenge",
+      "solution_module": "Amicable",
+      "theorem_names": [
+        "Amicable.table",
+        "Amicable.python",
+        "Amicable.rust",
+        "Amicable.euler",
+        "Amicable.five"
+      ],
+      "targets": "audits/amicable/Amicable.targets.txt"
+    }
+  ],
+  "sanity": "audits/amicable/Sanity.lean",
+  "sanity_theorems": [
+    "table_unfold",
+    "python_unfold",
+    "rust_unfold",
+    "euler_unfold",
+    "five_unfold",
+    "walk_is",
+    "tables_next",
+    "entry_next",
+    "entry_is",
+    "entry_half",
+    "listed_is",
+    "table_numbers",
+    "table_applied",
+    "table_can_run",
+    "python_numbers",
+    "python_applied",
+    "python_can_run",
+    "rust_numbers",
+    "rust_applied",
+    "rust_any",
+    "rust_can_run",
+    "euler_can_run",
+    "euler_applied",
+    "euler_numbers",
+    "five_numbers",
+    "five_applied",
+    "five_can_run"
+  ],
+  "manifest": "lake-manifest.json"
+}

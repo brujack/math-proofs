@@ -10,9 +10,9 @@ Two programs, in Python and in Rust, take `k` = 1, 2, 3 and so on and multiply e
 
 - for every `d` the loop stops, and then it has written exactly the squares above 0 with at most `d` digits, each once with its root, in increasing order, and its count is right;
 - for `2m` digits, with `m` at least 1, the count is `10^m - 1`, the first line is `1 | 1`, and the last is the square of `10^m - 1` with its root;
-- the three ways of the lesson in the `math` repo, multiplying, [Babbage's wheels](https://www.gutenberg.org/ebooks/57532) that only add, and asking every number whether it is a square, give the same list. Three wheels start at 2, 1 and 0, and a turn adds the second to the third and then the first to the second. After turn `n` the third shows `n · n`;
+- the three ways of the lesson in the `math` repo, multiplying, the [wheels](https://www.gutenberg.org/ebooks/57532) of the calculating machine that Charles Babbage designed in the 19th century, which only add, and asking every number whether it is a square, give the same list. Three wheels start at 2, 1 and 0, and a turn adds the second to the third and then the first to the second. After turn `n` the third shows `n · n`;
 - four such wheels, set to 6, 6, 1 and 0, show `n³` on the fourth wheel after `n` turns. The third wheel shows the gap `(n+1)³ - n³`, the second the gap between this gap and the next, and the first stays at 6;
-- up to 19 digits the Rust program's loop, with its 64-bit words, goes through the same states as the loop with whole numbers of any size;
+- up to 19 digits the Rust program's loop, with its 64-bit words (whole numbers from 0 to 2^64 - 1), goes through the same states as the loop with whole numbers of any size;
 - for ten digits, when the loop has stopped, the count is 99,999, and the text is right character by character: for `k` from 1 to 99,999 the decimal digits of `k · k`, a space, a bar, a space, the decimal digits of `k`, and the end of the line. It is 1,842,635 bytes long;
 - the same for the Rust program's loop with its 64-bit words.
 
@@ -21,10 +21,10 @@ By the fifth, the first three hold for the Rust loop too, up to 19 digits. The s
 Not covered:
 
 - the programs' code, the command line, and the way the file is saved and replaced;
-- the encoding of the file, beyond that each of its characters takes one byte in UTF-8;
+- the encoding of the file, beyond that each of its characters takes one byte in UTF-8, the usual way to store text;
 - the commas in the printed count;
 - the running time;
-- a build of the Rust program with overflow checks and more than 19 digits. It stops with an error, and the theorem for 20 digits is about a release build. The command line accepts neither;
+- a build of the Rust program with overflow checks (it looks after every sum and product whether the result still fits into its word) and more than 19 digits. It stops with an error. The theorem for 20 digits is about a release build, the one that users get, which does not look and goes on with the remainder. The command line accepts neither;
 - Babbage's machine itself. The wheels here hold numbers of any size, and his had a fixed number of places.
 
 The statements were written from the programs at commit `3f301890` of the `math` repo. Up to its commit `57aa9017` the method has not changed in either program. Reading them showed two wrong numbers in the project's pages, how many multiplications each program makes and the largest product that the Rust program checks. They were found by this work and are repaired in math#411.
@@ -137,7 +137,7 @@ The proofs use only `propext`, `Quot.sound` and `Classical.choice`; `make check-
 
 The seven headline statements live in `challenge/SqChallenge.lean` and are signed off by the operator's review of the PR that adds them; `make fidelity LIB=Sq` checks that the proofs match them. Mathlib has none of them.
 
-`Sq.zero_left_out` shows that `Sq.run` must leave out 0. `Sq.last_line_needs_digits` shows that `Sq.last_line` needs at least one digit, and `Sq.one_round_short` that the theorems about the finished list need a loop that has stopped. `Sq.words_need_limit` shows that `Sq.words` needs the limit of 19 digits. Two steps have one too: `Sq.order_needed` for `Sq.only_one_list` and `Sq.size_unfinished` for `Sq.size_formula`. The other conditions say what a run is; `Sq.loops_exist` shows that there are such runs, and `Sq.stops_at` that each one stops.
+`Sq.zero_left_out` shows that `Sq.run` must leave out 0. `Sq.last_line_needs_digits` shows that `Sq.last_line` needs at least one digit, and `Sq.one_round_short` that the theorems about the finished list need a loop that has stopped. `Sq.words_need_limit` shows that `Sq.words` needs the limit of 19 digits. Three steps have one too: `Sq.order_needed` for `Sq.only_one_list`, `Sq.size_unfinished` for `Sq.size_formula`, and `Sq.text_length_zero` for `Sq.text_length`, whose number must be above 0. `Sq.text_digits`, `Sq.text_bytes` and `Sq.line_bytes` have the same condition. The other conditions say what a run is; `Sq.loops_exist` shows that there are such runs, and `Sq.stops_at` that each one stops.
 
 A theorem whose conditions contradict each other would say nothing. These do not. `Sq.loops_exist` gives the loop of each program and the wheels, whatever the number of digits, and this is enough for `Sq.run`, `Sq.third_powers` and `Sq.words`. `Sq.last_line`, `Sq.three_ways` and `Sq.the_file` also need a round at which the loop has stopped, and `Sq.run` gives one. `Sq.the_file_rust` needs one for the Rust loop: by `Sq.words` it is the same round.
 

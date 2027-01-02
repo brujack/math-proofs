@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The checks of sq that no gate makes (spec 2027-01-01-sq-design, R2 and R13).
+# The checks of sq that no gate makes (spec 2027-01-01-sq-design, R2 and R11).
 # Usage: bash inputs.sh.txt   (from the repo root). Exits 0 only when both checks pass.
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1

@@ -1,0 +1,75 @@
+{
+  "family": "collatz",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "c96fa58d80d6f6b9e3cefbf36c92e0faf32f5b8f",
+  "subdir": "collatz",
+  "module_prefix": "Collatz",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "Collatz"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "Collatz",
+      "config": "comparator.json",
+      "config_sha256": "800004aa00e11462a3a120f5a109ee4cdaa4c092d1550ce72ddc8e15dee77614",
+      "challenge": "challenge/CollatzChallenge.lean",
+      "challenge_sha256": "9f1706b3d021228471ed54c84af4fe7d71f4e52140ec065c720dadb0e8ae8362",
+      "challenge_module": "CollatzChallenge",
+      "solution_module": "Collatz",
+      "theorem_names": [
+        "Collatz.table",
+        "Collatz.finishes",
+        "Collatz.records",
+        "Collatz.rust_records",
+        "Collatz.records_to_1000"
+      ],
+      "targets": "audits/collatz/Collatz.targets.txt"
+    }
+  ],
+  "sanity": "audits/collatz/Sanity.lean",
+  "sanity_theorems": [
+    "table_unfold",
+    "finishes_unfold",
+    "records_unfold",
+    "rust_records_unfold",
+    "records_to_1000_unfold",
+    "count_is",
+    "steps_published",
+    "home",
+    "table_can_run",
+    "table_numbers",
+    "table_applied",
+    "circle_published",
+    "never_home",
+    "table_part_can_run",
+    "table_part_applied",
+    "keeps_one",
+    "records_can_run",
+    "finishes_applied",
+    "finishes_back_applied",
+    "records_numbers",
+    "records_applied",
+    "records_to_1000_numbers",
+    "loop_is",
+    "records_to_1000_applied",
+    "turn_is",
+    "rust_run",
+    "rust_says",
+    "stays",
+    "rust_can_run",
+    "rust_numbers",
+    "rust_applied",
+    "pieces_is",
+    "rust_small_can_run",
+    "rust_small_numbers",
+    "rust_small_applied"
+  ],
+  "manifest": "lake-manifest.json"
+}

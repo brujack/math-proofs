@@ -1,0 +1,1065 @@
+module
+
+public import Mathlib.Data.Int.Order.Basic
+public import Mathlib.Order.Lattice.Nat
+public import Mathlib.Logic.Function.Iterate
+public import Mathlib.Order.Bounds.Basic
+import Mathlib.Data.List.Basic
+import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.Push
+
+/-!
+# The Collatz programs
+
+An even number is halved, an odd one is multiplied by 3 and 1 is added. The programs of the `collatz`
+project send every number up to a limit on its walk, count the steps down to 1 with a list of the lengths
+that are known already, and keep the record holders. Nobody knows whether every number comes down to 1.
+Nothing here assumes it: where it matters, it is a condition that can be seen.
+
+`T` is one step, and `T^[k] n` is the number after `k` steps from `n`. "The length of the walk of `n` is `k`"
+is written `IsLeast {k | T^[k] n = 1} k`: the first time that the walk is at 1 is after `k` steps.
+-/
+
+public section
+
+/-- A walk that starts above 0 stays above 0. -/
+theorem Collatz.stays_positive (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (n : ℕ) (hn : 0 < n) (k : ℕ) : 0 < T^[k] n := by
+  induction k with
+  | zero => exact hn
+  | succ k ih =>
+    rw [Function.iterate_succ_apply', hT]
+    split <;> omega
+
+/-- After `3 * n + 1` a halving follows. -/
+theorem Collatz.halving_follows (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (n : ℕ) (hn : n % 2 = 1) : T (T n) = (3 * n + 1) / 2 := by
+  rw [hT n, ite_eq_left hn, hT, ite_eq_right (by omega)]
+
+/-- From 1 the walk goes round in a circle: 1, 4, 2, 1. -/
+theorem Collatz.circle (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) :
+    T 1 = 4 ∧ T 4 = 2 ∧ T 2 = 1 := by
+  simp [hT]
+
+/-- The number 1 has length 0. -/
+theorem Collatz.length_one (T : ℕ → ℕ) : IsLeast {k | T^[k] 1 = 1} 0 := by
+  exact ⟨rfl, fun _ _ => Nat.zero_le _⟩
+
+/-- The rule of the lesson: a number other than 1 has one step more than the number that follows it. -/
+theorem Collatz.length_next (T : ℕ → ℕ) (n l : ℕ) (hn : n ≠ 1) :
+    IsLeast {k | T^[k] n = 1} (l + 1) ↔ IsLeast {k | T^[k] (T n) = 1} l := by
+  constructor
+  · rintro ⟨h1, h2⟩
+    refine ⟨h1, fun k hk => ?_⟩
+    have := h2 (show k + 1 ∈ {k | T^[k] n = 1} from hk)
+    omega
+  · rintro ⟨h1, h2⟩
+    refine ⟨h1, fun k hk => ?_⟩
+    cases k with
+    | zero => exact absurd hk hn
+    | succ k => exact Nat.succ_le_succ (h2 hk)
+
+/-- The back-fill rule of the lesson. The walk of `n` meets a number of length `l` after `p` steps, and was
+not at 1 before. Then the number after `j` steps has length `l + (p - j)`. -/
+theorem Collatz.back_fill (T : ℕ → ℕ) (n p l : ℕ) (h : ∀ j < p, T^[j] n ≠ 1)
+    (hl : IsLeast {k | T^[k] (T^[p] n) = 1} l) (j : ℕ) (hj : j ≤ p) :
+    IsLeast {k | T^[k] (T^[j] n) = 1} (l + (p - j)) := by
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hj
+  clear hj
+  induction d generalizing j with
+  | zero => simpa using hl
+  | succ d ih =>
+    have e : l + (j + (d + 1) - j) = (l + (j + 1 + d - (j + 1))) + 1 := by omega
+    rw [e, Collatz.length_next T _ _ (h j (by omega)), ← Function.iterate_succ_apply' T]
+    have e2 : j + 1 + d = j + (d + 1) := by omega
+    exact ih (j + 1) (by rw [e2]; exact h) (by rw [e2]; exact hl)
+
+/-- `Collatz.back_fill` needs that the walk was not at 1 before. From 1 the walk is at 1 again after 3 steps,
+and that number has length 0. But the rule would give the number after 0 steps, 1 itself, the length 3. -/
+theorem Collatz.back_fill_past_one (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) :
+    IsLeast {k | T^[k] (T^[3] 1) = 1} 0 ∧ ¬ IsLeast {k | T^[k] (T^[0] 1) = 1} (0 + (3 - 0)) := by
+  obtain ⟨c4, c2, c1⟩ := Collatz.circle T hT
+  refine ⟨⟨by simp [c4, c2, c1], fun _ _ => Nat.zero_le _⟩, fun h => ?_⟩
+  have := h.2 (show 0 ∈ {k | T^[k] (T^[0] 1) = 1} from rfl)
+  omega
+
+/-- What the writing loop leaves in the list; it is the same in both programs. `c` is the list before, `b` the
+entry of the number where the walk stopped, and `P` the numbers passed on the way. The loop goes through `P` from the end
+and writes `b + 1`, `b + 2` and so on, but nothing for a number above `N`. Afterwards each entry is the old
+one, or it belongs to a number in `P` and counts from there to the end. -/
+theorem Collatz.fill_entry (N : ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (c : ℕ → ℕ) (b : ℕ) (P : List ℕ) (m : ℕ) :
+    B c b P m = c m ∨ ∃ j < P.length, P[j]? = some m ∧ m ≤ N ∧ B c b P m = b + (P.length - j) := by
+  induction P with
+  | nil => left; simp [hB]
+  | cons a P ih =>
+    have e : B c b (a :: P) =
+        if a ≤ N then Function.update (B c b P) a (b + P.length + 1) else B c b P := by
+      simp [hB, List.zipIdx_append, List.foldl_append]
+    have old : B c b (a :: P) m = B c b P m → (B c b (a :: P) m = c m ∨ ∃ j < (a :: P).length,
+        (a :: P)[j]? = some m ∧ m ≤ N ∧ B c b (a :: P) m = b + ((a :: P).length - j)) := by
+      intro h
+      rw [h]
+      rcases ih with h | ⟨j, h1, h2, h3, h4⟩
+      · exact .inl h
+      · exact .inr ⟨j + 1, by simpa using h1, by simpa using h2, h3, by simpa using h4⟩
+    by_cases ha : a ≤ N
+    · by_cases hm : m = a
+      · subst hm
+        right
+        exact ⟨0, by simp, by simp, ha, by rw [e, ite_eq_left ha]; simp; omega⟩
+      · exact old (by rw [e, ite_eq_left ha, Function.update_of_ne hm])
+    · exact old (by rw [e, ite_eq_right ha])
+
+/-- The writing loop never empties an entry. An entry 0 means "not known yet". -/
+theorem Collatz.fill_keeps (N : ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (c : ℕ → ℕ) (b : ℕ) (P : List ℕ) (m : ℕ) (hm : c m ≠ 0) : B c b P m ≠ 0 := by
+  rcases Collatz.fill_entry N B hB c b P m with h | ⟨j, h1, -, -, h4⟩
+  · rwa [h]
+  · omega
+
+/-- The number where the walk set out gets its entry last: the entry of the stop and one for each number
+passed. -/
+theorem Collatz.fill_first (N : ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (c : ℕ → ℕ) (b n : ℕ) (P : List ℕ) (hn : n ≤ N) : B c b (n :: P) n = b + (P.length + 1) := by
+  simp [hB, List.zipIdx_append, List.foldl_append, hn]
+  omega
+
+/-- One turn of the scan keeps the list right. If every entry that is not 0 is one more than the length of
+its number, and the walk of `n` goes on for `p` steps until it meets an entry that is not 0, then every entry
+is still right after the writing loop. -/
+theorem Collatz.turn (N : ℕ) (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (c : ℕ → ℕ) (n p : ℕ) (hN : 1 ≤ N) (h1 : c 1 ≠ 0)
+    (hc : ∀ m ≤ N, c m ≠ 0 → IsLeast {k | T^[k] m = 1} (c m - 1))
+    (hp : IsLeast {k | T^[k] n ≤ N ∧ c (T^[k] n) ≠ 0} p) :
+    ∀ m ≤ N, B c (c (T^[p] n)) ((List.range p).map fun k => T^[k] n) m ≠ 0 →
+      IsLeast {k | T^[k] m = 1} (B c (c (T^[p] n)) ((List.range p).map fun k => T^[k] n) m - 1) := by
+  intro m hm h0
+  rcases Collatz.fill_entry N B hB c (c (T^[p] n)) ((List.range p).map fun k => T^[k] n) m with
+    h | ⟨j, hj, hP, -, h⟩
+  · rw [h] at h0 ⊢
+    exact hc m hm h0
+  · simp only [List.length_map, List.length_range] at hj h
+    simp only [List.getElem?_map, List.getElem?_range hj, Option.map_some, Option.some.injEq] at hP
+    have hb := hp.1.2
+    have := Collatz.back_fill T n p _ (fun i hi h => by
+      have := hp.2 (show i ∈ {k | T^[k] n ≤ N ∧ c (T^[k] n) ≠ 0} from ⟨by rw [h]; exact hN, by rw [h]; exact h1⟩)
+      omega) (hc _ hp.1.1 hb) j hj.le
+    rw [hP] at this
+    rw [h]
+    convert this using 1
+    omega
+
+/-- The list is right after every turn, in the Python program, whose numbers have no largest. `C n` is the list after the numbers 1 to `n` had their
+turn. At first only 1 has an entry. On its turn a number walks until it meets a number up to `N` with an
+entry, after `p n` steps, and the writing loop `B` fills in the way. Then an entry that is not 0 is one more
+than the true length, every number that had its turn has an entry, and the new entry of `n + 1` is the one
+where it stopped plus the steps it walked.
+
+`hp` says that each walk meets an entry, so that the run comes to an end. Nobody knows whether it does for
+every `N`. `T` may be any step. -/
+theorem Collatz.table (N : ℕ) (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (C : ℕ → ℕ → ℕ) (p : ℕ → ℕ)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (h₀ : ∀ m, C 0 m = if m = 1 then 1 else 0)
+    (hp : ∀ n < N, IsLeast {k | T^[k] (n + 1) ≤ N ∧ C n (T^[k] (n + 1)) ≠ 0} (p n))
+    (hC : ∀ n < N, C (n + 1) =
+      B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1))) :
+    (∀ n ≤ N, ∀ m ≤ N, C n m ≠ 0 → IsLeast {k | T^[k] m = 1} (C n m - 1)) ∧
+      (∀ n ≤ N, ∀ m, 1 ≤ m → m ≤ n → C n m ≠ 0) ∧
+      ∀ n < N, C (n + 1) (n + 1) = C n (T^[p n] (n + 1)) + p n := by
+  have last : ∀ n < N, C (n + 1) (n + 1) = C n (T^[p n] (n + 1)) + p n := by
+    intro n hn
+    rw [hC n hn]
+    cases h : p n with
+    | zero => simp [hB]
+    | succ q =>
+      rw [List.range_succ_eq_map, List.map_cons]
+      have := Collatz.fill_first N B hB (C n) (C n (T^[q + 1] (n + 1))) (n + 1)
+        (((List.range q).map Nat.succ).map fun k => T^[k] (n + 1)) hn
+      simpa using this
+  have all : ∀ n ≤ N, (C n 1 ≠ 0) ∧
+      (∀ m ≤ N, C n m ≠ 0 → IsLeast {k | T^[k] m = 1} (C n m - 1)) ∧
+      ∀ m, 1 ≤ m → m ≤ n → C n m ≠ 0 := by
+    intro n
+    induction n with
+    | zero =>
+      intro _
+      refine ⟨by simp [h₀], fun m _ h => ?_, fun m h1 h2 => by omega⟩
+      rw [h₀] at h ⊢
+      by_cases hm : m = 1
+      · subst hm
+        exact Collatz.length_one T
+      · simp [hm] at h
+    | succ n ih =>
+      intro hn
+      obtain ⟨i1, i2, i3⟩ := ih (by omega)
+      have keep : ∀ m, C n m ≠ 0 → C (n + 1) m ≠ 0 := fun m h => by
+        rw [hC n hn]
+        exact Collatz.fill_keeps N B hB _ _ _ m h
+      refine ⟨keep 1 i1, ?_, fun m h1 h2 => ?_⟩
+      · rw [hC n hn]
+        exact Collatz.turn N T B hB (C n) (n + 1) (p n) (by omega) i1 i2 (hp n hn)
+      · rcases Nat.lt_or_ge n m with h | h
+        · obtain rfl : m = n + 1 := by omega
+          rw [last n hn]
+          have := (hp n hn).1.2
+          omega
+        · exact keep m (i3 m h1 h)
+  exact ⟨fun n hn => (all n hn).2.1, fun n hn => (all n hn).2.2, last⟩
+
+/-- `Collatz.table` needs `hp`. With `N = 2` and every walk broken off at once, 2 never
+gets an entry. `Collatz.records` needs it too: the record loop then leaves out 2. -/
+theorem Collatz.table_broken_off : ∃ (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (C : ℕ → ℕ → ℕ)
+    (p : ℕ → ℕ), (∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) ∧
+      (∀ c b P, B c b P = P.reverse.zipIdx.foldl
+        (fun c x => if x.1 ≤ 2 then Function.update c x.1 (b + x.2 + 1) else c) c) ∧
+      (∀ m, C 0 m = if m = 1 then 1 else 0) ∧
+      (∀ n < 2, C (n + 1) =
+        B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1))) ∧
+      C 2 2 = 0 ∧ ((List.range 2).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+        if s.1 < ((C (n + 1) (n + 1) - 1 : ℕ) : ℤ) then
+          (((C (n + 1) (n + 1) - 1 : ℕ) : ℤ), s.2 ++ [(n + 1, C (n + 1) (n + 1) - 1)]) else s) (-1, [])).2 =
+        [(1, 0)] := by
+  refine ⟨_, _, fun _ m => if m = 1 then 1 else 0, fun _ => 0, fun _ => rfl, fun _ _ _ => rfl,
+    fun _ => rfl, fun n _ => ?_, rfl, by decide⟩
+  simp
+
+/-- A walk of the Python program is over, at the latest, when it falls below the number where it set out. -/
+theorem Collatz.stops_early (N : ℕ) (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (C : ℕ → ℕ → ℕ)
+    (p : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (h₀ : ∀ m, C 0 m = if m = 1 then 1 else 0)
+    (hp : ∀ n < N, IsLeast {k | T^[k] (n + 1) ≤ N ∧ C n (T^[k] (n + 1)) ≠ 0} (p n))
+    (hC : ∀ n < N, C (n + 1) =
+      B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1)))
+    (n : ℕ) (hn : n < N) (k : ℕ) (hk : T^[k] (n + 1) < n + 1) : p n ≤ k := by
+  have hpos := Collatz.stays_positive T hT (n + 1) (by omega) k
+  exact (hp n hn).2 ⟨by omega,
+    (Collatz.table N T B C p hB h₀ hp hC).2.1 n hn.le _ hpos (by omega)⟩
+
+/-- There is a finished run of the Python program over 1 to `N` exactly when every one of these numbers comes
+down to 1. `T` may be any step. -/
+theorem Collatz.finishes (N : ℕ) (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c) :
+    (∃ (C : ℕ → ℕ → ℕ) (p : ℕ → ℕ), (∀ m, C 0 m = if m = 1 then 1 else 0) ∧
+      (∀ n < N, IsLeast {k | T^[k] (n + 1) ≤ N ∧ C n (T^[k] (n + 1)) ≠ 0} (p n)) ∧
+      ∀ n < N, C (n + 1) =
+        B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1))) ↔
+      ∀ n, 1 ≤ n → n ≤ N → ∃ k, T^[k] n = 1 := by
+  constructor
+  · rintro ⟨C, p, h₀, hp, hC⟩ n h1 hn
+    have h := Collatz.table N T B C p hB h₀ hp hC
+    exact ⟨_, (h.1 N le_rfl n hn (h.2.1 N le_rfl n h1 hn)).1⟩
+  · intro h
+    let q : ℕ → (ℕ → ℕ) → ℕ := fun n c => sInf {k | T^[k] (n + 1) ≤ N ∧ c (T^[k] (n + 1)) ≠ 0}
+    let C : ℕ → ℕ → ℕ := fun n => Nat.rec (fun m => if m = 1 then 1 else 0)
+      (fun n c => B c (c (T^[q n c] (n + 1))) ((List.range (q n c)).map fun k => T^[k] (n + 1))) n
+    have h1 : ∀ n, C n 1 ≠ 0 := by
+      intro n
+      induction n with
+      | zero => exact one_ne_zero
+      | succ n ih => exact Collatz.fill_keeps N B hB _ _ _ 1 ih
+    refine ⟨C, fun n => q n (C n), fun _ => rfl, fun n hn => ?_, fun n _ => rfl⟩
+    obtain ⟨k, hk⟩ := h (n + 1) (by omega) hn
+    have ne : {k | T^[k] (n + 1) ≤ N ∧ C n (T^[k] (n + 1)) ≠ 0}.Nonempty :=
+      ⟨k, by rw [Set.mem_ofPred_eq, hk]; exact ⟨by omega, h1 n⟩⟩
+    exact ⟨Nat.sInf_mem ne, fun _ h => Nat.sInf_le h⟩
+
+/-- The record test for any lengths `l`, as the Rust program has it. The loop keeps the largest length so far, which is -1 at the start,
+and writes down a number when its length is larger. This gives, in increasing order, the numbers that are
+longer than every smaller one. -/
+theorem Collatz.record_loop (l : ℕ → ℕ) (N : ℕ) (R : List (ℕ × ℕ))
+    (hR : R = ((List.range N).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < (l (n + 1) : ℤ) then ((l (n + 1) : ℤ), s.2 ++ [(n + 1, l (n + 1))]) else s) (-1, [])).2) :
+    R.Pairwise (fun a b => a.1 < b.1) ∧
+      ∀ n k, (n, k) ∈ R ↔ 1 ≤ n ∧ n ≤ N ∧ k = l n ∧ ∀ m, 1 ≤ m → m < n → l m < l n := by
+  suffices h : ∀ s : ℤ × List (ℕ × ℕ), s = (List.range N).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < (l (n + 1) : ℤ) then ((l (n + 1) : ℤ), s.2 ++ [(n + 1, l (n + 1))]) else s) (-1, []) →
+      (∀ x : ℕ, s.1 < (x : ℤ) ↔ ∀ m, 1 ≤ m → m ≤ N → l m < x) ∧
+      s.2.Pairwise (fun a b => a.1 < b.1) ∧
+      ∀ n k, (n, k) ∈ s.2 ↔ 1 ≤ n ∧ n ≤ N ∧ k = l n ∧ ∀ m, 1 ≤ m → m < n → l m < l n by
+    rw [hR]
+    exact (h _ rfl).2
+  clear hR
+  induction N with
+  | zero =>
+    rintro s rfl
+    refine ⟨fun x => ⟨fun _ m h1 h2 => by omega, fun _ => by simp; omega⟩, by simp, fun n k => ?_⟩
+    simp only [List.range_zero, List.foldl_nil, List.not_mem_nil, false_iff]
+    omega
+  | succ N ih =>
+    intro s hs
+    rw [List.range_succ, List.foldl_append] at hs
+    obtain ⟨i1, i2, i3⟩ := ih _ rfl
+    generalize (List.range N).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < (l (n + 1) : ℤ) then ((l (n + 1) : ℤ), s.2 ++ [(n + 1, l (n + 1))]) else s) (-1, []) = t at *
+    simp only [List.foldl_cons, List.foldl_nil] at hs
+    have cases' : ∀ m, m ≤ N + 1 → m ≤ N ∨ m = N + 1 := fun m h => by omega
+    split at hs
+    · rename_i hlt
+      have hall := (i1 _).1 hlt
+      subst hs
+      refine ⟨fun x => ?_, ?_, fun n k => ?_⟩
+      · refine ⟨fun h m h1 h2 => ?_, fun h => Int.ofNat_lt.2 (h (N + 1) (by omega) le_rfl)⟩
+        have h' : l (N + 1) < x := Int.ofNat_lt.1 h
+        rcases cases' m h2 with h3 | rfl
+        · exact (hall m h1 h3).trans h'
+        · exact h'
+      · rw [List.pairwise_append]
+        refine ⟨i2, by simp, fun a ha b hb => ?_⟩
+        have := ((i3 a.1 a.2).1 ha).2.1
+        simp only [List.mem_singleton] at hb
+        subst hb
+        exact Nat.lt_succ_of_le this
+      · simp only [List.mem_append, i3, List.mem_singleton, Prod.mk.injEq]
+        constructor
+        · rintro (⟨h1, h2, h3⟩ | ⟨rfl, rfl⟩)
+          · exact ⟨h1, by omega, h3⟩
+          · exact ⟨by omega, le_rfl, rfl, fun m h1 h2 => hall m h1 (by omega)⟩
+        · rintro ⟨h1, h2, h3, h4⟩
+          rcases cases' n h2 with h5 | rfl
+          · exact .inl ⟨h1, h5, h3, h4⟩
+          · exact .inr ⟨rfl, h3⟩
+    · rename_i hlt
+      subst hs
+      refine ⟨fun x => ?_, i2, fun n k => ?_⟩
+      · refine ⟨fun h m h1 h2 => ?_, fun h => (i1 x).2 fun m h1 h2 => h m h1 (by omega)⟩
+        rcases cases' m h2 with h3 | rfl
+        · exact (i1 x).1 h m h1 h3
+        · exact_mod_cast (not_lt.1 hlt).trans_lt h
+      · rw [i3]
+        refine ⟨fun ⟨h1, h2, h3⟩ => ⟨h1, by omega, h3⟩, fun ⟨h1, h2, h3, h4⟩ => ⟨h1, ?_, h3, h4⟩⟩
+        rcases cases' n h2 with h5 | rfl
+        · exact h5
+        · exact absurd ((i1 _).2 fun m h5 h6 => h4 m h5 (by omega)) hlt
+
+/-- The result of the Python program, but for the first largest length, which is -1 here as in Rust and minus
+infinity in Python. When the run over 1 to `N` has come to an end, the result `R` holds, in
+increasing order, exactly the record holders: the numbers up to `N`, each with its true length, that walk
+longer than every smaller number. `T` may be any step. -/
+theorem Collatz.records (N : ℕ) (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (C : ℕ → ℕ → ℕ) (p : ℕ → ℕ)
+    (R : List (ℕ × ℕ))
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (h₀ : ∀ m, C 0 m = if m = 1 then 1 else 0)
+    (hp : ∀ n < N, IsLeast {k | T^[k] (n + 1) ≤ N ∧ C n (T^[k] (n + 1)) ≠ 0} (p n))
+    (hC : ∀ n < N, C (n + 1) =
+      B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1)))
+    (hR : R = ((List.range N).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < ((C (n + 1) (n + 1) - 1 : ℕ) : ℤ) then
+        (((C (n + 1) (n + 1) - 1 : ℕ) : ℤ), s.2 ++ [(n + 1, C (n + 1) (n + 1) - 1)]) else s) (-1, [])).2) :
+    R.Pairwise (fun a b => a.1 < b.1) ∧
+      ∀ n k, (n, k) ∈ R ↔ 1 ≤ n ∧ n ≤ N ∧ IsLeast {i | T^[i] n = 1} k ∧
+        ∀ m, 1 ≤ m → m < n → ∃ j < k, IsLeast {i | T^[i] m = 1} j := by
+  have ht := Collatz.table N T B C p hB h₀ hp hC
+  have len : ∀ m, 1 ≤ m → m ≤ N → IsLeast {i | T^[i] m = 1} (C m m - 1) := fun m h1 h2 =>
+    ht.1 m h2 m h2 (ht.2.1 m h2 m h1 le_rfl)
+  obtain ⟨h1, h2⟩ := Collatz.record_loop (fun n => C n n - 1) N R hR
+  refine ⟨h1, fun n k => ?_⟩
+  rw [h2]
+  constructor
+  · rintro ⟨a, b, rfl, d⟩
+    exact ⟨a, b, len n a b, fun m h3 h4 => ⟨_, d m h3 h4, len m h3 (by omega)⟩⟩
+  · rintro ⟨a, b, e, d⟩
+    have hk := e.unique (len n a b)
+    refine ⟨a, b, hk, fun m h3 h4 => ?_⟩
+    obtain ⟨j, hj, hl⟩ := d m h3 h4
+    have := hl.unique (len m h3 (by omega))
+    change C m m - 1 < C n n - 1
+    omega
+
+/-- Counting by hand, with a bound on the patience. `D k x a` walks on from `x` with the count `a`. It gives
+the count when it stands at 1, and it gives up after `k` steps. If the count for `n` comes out below `k`, it
+is the length of `n`. -/
+theorem Collatz.count_on (T : ℕ → ℕ) (D : ℕ → ℕ → ℕ → ℕ) (h₀ : ∀ x a, D 0 x a = a)
+    (hD : ∀ k x a, D (k + 1) x a = if x = 1 then a else D k (T x) (a + 1)) (k n : ℕ) (h : D k n 0 < k) :
+    IsLeast {i | T^[i] n = 1} (D k n 0) := by
+  have key : ∀ k x a, D k x a < a + k → ∃ l, D k x a = a + l ∧ IsLeast {i | T^[i] x = 1} l := by
+    intro k
+    induction k with
+    | zero => exact fun x a h => absurd h (by rw [h₀]; omega)
+    | succ k ih =>
+      intro x a h
+      rw [hD] at h ⊢
+      split
+      · rename_i hx
+        subst hx
+        exact ⟨0, rfl, Collatz.length_one T⟩
+      · rename_i hx
+        rw [ite_eq_right hx] at h
+        obtain ⟨l, h1, h2⟩ := ih (T x) (a + 1) (by omega)
+        exact ⟨l + 1, by omega, (Collatz.length_next T x l hx).2 h2⟩
+  obtain ⟨l, h1, h2⟩ := key k n 0 (by omega)
+  rw [h1, Nat.zero_add]
+  exact h2
+
+/-- `Collatz.count_on` needs a count below `k`. Without any patience, `k = 0`, the count for 2 is 0, and
+that is not its length. -/
+theorem Collatz.count_on_gives_up : ∃ (T : ℕ → ℕ) (D : ℕ → ℕ → ℕ → ℕ), (∀ x a, D 0 x a = a) ∧
+    (∀ k x a, D (k + 1) x a = if x = 1 then a else D k (T x) (a + 1)) ∧
+      ¬ IsLeast {i | T^[i] 2 = 1} (D 0 2 0) := by
+  refine ⟨id, fun k => Nat.rec (fun _ a => a) (fun _ r x a => if x = 1 then a else r x (a + 1)) k,
+    fun _ _ => rfl, fun _ _ _ => rfl, fun h => ?_⟩
+  exact absurd h.1 (by decide : ¬ (2 = 1))
+
+/-- The lengths that the README names, among them 111 steps for 27 and 524 steps for 837799, the tie of 18
+and 19, and the length of 12327829503 from the tests of the Rust program. -/
+theorem Collatz.lengths (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) :
+    ∀ x ∈ ([(1, 0), (2, 1), (4, 2), (8, 3), (16, 4), (5, 5), (10, 6), (3, 7), (6, 8), (12, 9), (24, 10),
+        (7, 16), (9, 19), (18, 20), (19, 20), (25, 23), (26, 10), (27, 111), (28, 18), (837799, 524),
+        (12327829503, 543)] :
+          List (ℕ × ℕ)),
+      IsLeast {k | T^[k] x.1 = 1} x.2 := by
+  obtain rfl : T = fun n => if n % 2 = 1 then 3 * n + 1 else n / 2 := funext hT
+  have h : ∀ x ∈ ([(1, 0), (2, 1), (4, 2), (8, 3), (16, 4), (5, 5), (10, 6), (3, 7), (6, 8), (12, 9), (24, 10),
+      (7, 16), (9, 19), (18, 20), (19, 20), (25, 23), (26, 10), (27, 111), (28, 18), (837799, 524),
+        (12327829503, 543)] :
+        List (ℕ × ℕ)), ((Nat.rec (fun _ a => a)
+    fun _ r x a => if x = 1 then a else r (if x % 2 = 1 then 3 * x + 1 else x / 2) (a + 1)) :
+      ℕ → ℕ → ℕ → ℕ) 544 x.1 0 = x.2 ∧ x.2 < 544 := by
+    decide +kernel
+  intro x hx
+  obtain ⟨h1, h2⟩ := h x hx
+  rw [← h1]
+  exact Collatz.count_on _ _ (fun _ _ => rfl) (fun _ _ _ => rfl) 544 x.1 (h1.trans_lt h2)
+
+/-- When no number before the walk comes to 1 is above `M`, and `M` is at least 4, none is above `M` after. -/
+theorem Collatz.highest (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (n l M : ℕ) (hM : 4 ≤ M) (hl : T^[l] n = 1) (h : ∀ k < l, T^[k] n ≤ M) (k : ℕ) : T^[k] n ≤ M := by
+  rcases Nat.lt_or_ge k l with hk | hk
+  · exact h k hk
+  · obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hk
+    rw [Nat.add_comm, Function.iterate_add_apply, hl]
+    obtain ⟨c4, c2, c1⟩ := Collatz.circle T hT
+    have : ∀ d, T^[d] 1 = 1 ∨ T^[d] 1 = 4 ∨ T^[d] 1 = 2 := by
+      intro d
+      induction d with
+      | zero => exact .inl rfl
+      | succ d ih =>
+        rw [Function.iterate_succ_apply']
+        rcases ih with h | h | h <;> simp [h, c4, c2, c1]
+    have := this d
+    omega
+
+/-- `Collatz.highest` needs `4 ≤ M`: 1 is at 1 at once, and one step later it stands above 3. -/
+theorem Collatz.highest_from_one (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) :
+    T^[0] 1 = 1 ∧ (∀ k < 0, T^[k] 1 ≤ 3) ∧ ¬ T^[1] 1 ≤ 3 := by
+  exact ⟨rfl, by simp, by simp [hT]⟩
+
+/-- The highest points that the README and the reference name. 27 is at 9232 after 77 steps, 837799 climbs
+to 2974984576, and 12327829503, a start below 10 ^ 11, climbs to 20722398914405051728. None of them ever
+stands higher. -/
+theorem Collatz.climbs (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) :
+    (T^[77] 27 = 9232 ∧ ∀ k, T^[k] 27 ≤ 9232) ∧
+      ((∃ k, T^[k] 837799 = 2974984576) ∧ ∀ k, T^[k] 837799 ≤ 2974984576) ∧
+      (∃ k, T^[k] 12327829503 = 20722398914405051728) ∧
+        ∀ k, T^[k] 12327829503 ≤ 20722398914405051728 := by
+  obtain rfl : T = fun n => if n % 2 = 1 then 3 * n + 1 else n / 2 := funext hT
+  refine ⟨⟨by decide +kernel, ?_⟩, ⟨?_, ?_⟩, ?_, ?_⟩
+  · exact Collatz.highest _ (fun _ => rfl) 27 111 _ (by omega) (by decide +kernel) (by decide +kernel)
+  · have : ∃ k < 524, (fun n => if n % 2 = 1 then 3 * n + 1 else n / 2)^[k] 837799 = 2974984576 := by
+      decide +kernel
+    exact this.imp fun _ h => h.2
+  · exact Collatz.highest _ (fun _ => rfl) _ 524 _ (by omega) (by decide +kernel) (by decide +kernel)
+  · have : ∃ k < 543, (fun n => if n % 2 = 1 then 3 * n + 1 else n / 2)^[k] 12327829503 =
+      20722398914405051728 := by decide +kernel
+    exact this.imp fun _ h => h.2
+  · exact Collatz.highest _ (fun _ => rfl) _ 543 _ (by omega) (by decide +kernel) (by decide +kernel)
+
+/-- Every number up to 1000 comes down to 1. With `Collatz.finishes`, the run of `Collatz.records_to_1000`
+exists. -/
+theorem Collatz.home_to_1000 (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (n : ℕ) (h1 : 1 ≤ n) (hn : n ≤ 1000) : ∃ k, T^[k] n = 1 := by
+  obtain rfl : T = fun n => if n % 2 = 1 then 3 * n + 1 else n / 2 := funext hT
+  have h : ∀ n < 1000, ((Nat.rec (fun _ a => a)
+      fun _ r x a => if x = 1 then a else r (if x % 2 = 1 then 3 * x + 1 else x / 2) (a + 1)) :
+        ℕ → ℕ → ℕ → ℕ) 179 (n + 1) 0 < 179 := by
+    decide +kernel
+  have := h (n - 1) (by omega)
+  rw [Nat.sub_add_cancel h1] at this
+  exact ⟨_, (Collatz.count_on _ _ (fun _ _ => rfl) (fun _ _ _ => rfl) 179 n this).1⟩
+
+/-- The result of the Python program for `N = 1000`, with the same -1 as in `Collatz.records`: the 20 pairs that
+the reference page prints, from 1 with 0 steps to 871 with 178. -/
+theorem Collatz.records_to_1000 (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (C : ℕ → ℕ → ℕ)
+    (p : ℕ → ℕ) (R : List (ℕ × ℕ)) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ 1000 then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (h₀ : ∀ m, C 0 m = if m = 1 then 1 else 0)
+    (hp : ∀ n < 1000, IsLeast {k | T^[k] (n + 1) ≤ 1000 ∧ C n (T^[k] (n + 1)) ≠ 0} (p n))
+    (hC : ∀ n < 1000, C (n + 1) =
+      B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1)))
+    (hR : R = ((List.range 1000).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < ((C (n + 1) (n + 1) - 1 : ℕ) : ℤ) then
+        (((C (n + 1) (n + 1) - 1 : ℕ) : ℤ), s.2 ++ [(n + 1, C (n + 1) (n + 1) - 1)]) else s) (-1, [])).2) :
+    R = [(1, 0), (2, 1), (3, 7), (6, 8), (7, 16), (9, 19), (18, 20), (25, 23), (27, 111), (54, 112),
+      (73, 115), (97, 118), (129, 121), (171, 124), (231, 127), (313, 130), (327, 143), (649, 144),
+      (703, 170), (871, 178)] := by
+  have ht := Collatz.table 1000 T B C p hB h₀ hp hC
+  obtain rfl : T = fun n => if n % 2 = 1 then 3 * n + 1 else n / 2 := funext hT
+  obtain ⟨D, hD⟩ : ∃ D : ℕ → ℕ → ℕ → ℕ, D = Nat.rec (fun _ a => a)
+      fun _ r x a => if x = 1 then a else r (if x % 2 = 1 then 3 * x + 1 else x / 2) (a + 1) := ⟨_, rfl⟩
+  have home : ∀ n < 1000, D 179 (n + 1) 0 < 179 := by
+    subst hD
+    decide +kernel
+  have len : ∀ n < 1000, C (n + 1) (n + 1) - 1 = D 179 (n + 1) 0 := fun n hn =>
+    (ht.1 (n + 1) hn (n + 1) hn (ht.2.1 (n + 1) hn (n + 1) (by omega) le_rfl)).unique
+      (Collatz.count_on _ D (fun _ _ => by subst hD; rfl) (fun _ _ _ => by subst hD; rfl) 179 (n + 1) (home n hn))
+  have same : ∀ l : ℕ → ℕ, (∀ n < 1000, C (n + 1) (n + 1) - 1 = l n) →
+      R = ((List.range 1000).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+        if s.1 < (l n : ℤ) then ((l n : ℤ), s.2 ++ [(n + 1, l n)]) else s) (-1, [])).2 := by
+    intro l hl
+    refine hR.trans (congrArg Prod.snd (List.foldl_ext _ _ _ fun s n hn => ?_))
+    simp only [hl n (List.mem_range.1 hn)]
+  rw [same _ len]
+  clear same len home hR
+  subst hD
+  -- blocks of 100 numbers: `S i` is the state after `i` blocks
+  let E : List (ℕ × ℕ) := [(1, 0), (2, 1), (3, 7), (6, 8), (7, 16), (9, 19), (18, 20), (25, 23), (27, 111),
+    (54, 112), (73, 115), (97, 118), (129, 121), (171, 124), (231, 127), (313, 130), (327, 143), (649, 144),
+    (703, 170), (871, 178)]
+  let S : ℕ → ℤ × List (ℕ × ℕ) := fun i =>
+    (((E.filter (·.1 ≤ i * 100)).getLast?.elim (-1) fun x => (x.2 : ℤ)), E.filter (·.1 ≤ i * 100))
+  have blocks : ∀ f : ℤ × List (ℕ × ℕ) → ℕ → ℤ × List (ℕ × ℕ),
+      (∀ i < 10, ((List.range 100).map (i * 100 + ·)).foldl f (S i) = S (i + 1)) →
+      ∀ i ≤ 10, (List.range (i * 100)).foldl f (-1, []) = S i := by
+    intro f hf i
+    induction i with
+    | zero => exact fun _ => rfl
+    | succ i ih =>
+      intro hi
+      rw [Nat.succ_mul, List.range_add, List.foldl_append, ih (by omega), hf i hi]
+  exact congrArg Prod.snd
+    (blocks _ (by decide +kernel) 10 le_rfl)
+
+/-- The writing loop leaves the same list for two paths that differ only in numbers of at least `U - 1`, if
+`N + 1 < U`: such numbers have no place in the list. -/
+theorem Collatz.fill_same (N U : ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (hU : N + 1 < U) (c : ℕ → ℕ) (b : ℕ) (P Q : List ℕ)
+    (h : P.map (min (U - 1)) = Q.map (min (U - 1))) : B c b P = B c b Q := by
+  have key : ∀ P, B c b P = B c b (P.map (min (U - 1))) := by
+    intro P
+    rw [hB, hB, ← List.map_reverse, List.zipIdx_map, List.foldl_map]
+    refine List.foldl_ext _ _ _ fun c x _ => ?_
+    simp only [Prod.map_fst, Prod.map_snd, id_eq]
+    by_cases hx : x.1 ≤ N
+    · rw [Nat.min_eq_right (by omega)]
+    · rw [ite_eq_right hx, ite_eq_right (by omega)]
+  rw [key P, key Q, h]
+
+/-- The wide piece of a Rust walk. Let `3 * x + 1` be too large for a word below `U`, and let the plain walk of
+`x` be back below `U` after `p` steps, with every number on the way below `V`. Then the wide walk ends within
+these `p` steps, at a number of the plain walk, and every number that it passed was at least `U`. The letters
+are those of `Collatz.overflow`. -/
+theorem Collatz.overflow_wide (U V : ℕ) (T W A : ℕ → ℕ)
+    (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hW : ∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % V)
+    (hA : ∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < U}) (p x : ℕ) (hx : x % 2 = 1)
+    (hsm : U ≤ 3 * x + 1) (hpos : 0 < p) (hlt : T^[p] x < U) (hV : ∀ k ≤ p, T^[k] x < V) :
+    A x + 1 ≤ p ∧ W^[A x] (3 * x + 1) = T^[A x + 1] x ∧ ∀ a < A x, U ≤ T^[a + 1] x := by
+  have hTx : T x = 3 * x + 1 := by rw [hT, ite_eq_left hx]
+  have wide : ∀ a, a + 1 ≤ p → W^[a] (3 * x + 1) = T^[a + 1] x := by
+    intro a
+    induction a with
+    | zero => intro _; rw [Function.iterate_zero, id_eq, Nat.zero_add, Function.iterate_one, hTx]
+    | succ a iha =>
+      intro ha
+      have hv := hV (a + 1 + 1) ha
+      rw [Function.iterate_succ_apply', hT] at hv
+      rw [Function.iterate_succ_apply', iha (by omega), Function.iterate_succ_apply' T (a + 1), hW,
+        hT (T^[a + 1] x)]
+      by_cases h2 : T^[a + 1] x % 2 = 0
+      · rw [ite_eq_left h2, ite_eq_right (by omega)]
+      · rw [ite_eq_right h2, ite_eq_left (by omega)]
+        rw [ite_eq_left (by omega)] at hv
+        exact Nat.mod_eq_of_lt hv
+  have hp1 : p ≠ 1 := by
+    rintro rfl
+    rw [Function.iterate_one, hTx] at hlt
+    omega
+  have hmem : p - 1 ∈ {a | 0 < a ∧ W^[a] (3 * x + 1) < U} := by
+    refine ⟨by omega, ?_⟩
+    rw [wide (p - 1) (by omega), Nat.sub_add_cancel hpos]
+    exact hlt
+  have hAle : A x ≤ p - 1 := by rw [hA]; exact Nat.sInf_le hmem
+  have hlow : ∀ a < A x, U ≤ T^[a + 1] x := by
+    intro a ha
+    rw [← wide a (by omega)]
+    rcases Nat.eq_zero_or_pos a with rfl | h0
+    · exact hsm
+    · rw [hA] at ha
+      exact not_lt.1 fun h => Nat.notMem_of_lt_sInf ha ⟨h0, h⟩
+  exact ⟨by omega, wide (A x) (by omega), hlow⟩
+
+/-- The walk of the Rust program, from any number `x` and with any path `P` so far. It comes to the same
+number as the plain walk, and its path differs from the plain one only in numbers of at least `U - 1`. The
+letters are those of `Collatz.overflow`. -/
+theorem Collatz.overflow_walk (N U V : ℕ) (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hW : ∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % V)
+    (hA : ∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < U})
+    (hS : ∀ s, S s =
+      if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+      else if 3 * s.1 + 1 < U then (3 * s.1 + 1, s.2 ++ [s.1])
+      else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (U - 1)))
+    (hU : N + 1 < U) (c : ℕ → ℕ) (p x : ℕ) (P : List ℕ)
+    (hp : IsLeast {k | T^[k] x ≤ N ∧ c (T^[k] x) ≠ 0} p) (hV : ∀ k ≤ p, T^[k] x < V) :
+    ∃ q, IsLeast {k | (S^[k] (x, P)).1 ≤ N ∧ c (S^[k] (x, P)).1 ≠ 0} q ∧
+      (S^[q] (x, P)).1 = T^[p] x ∧
+      (S^[q] (x, P)).2.map (min (U - 1)) =
+        (P ++ (List.range p).map fun k => T^[k] x).map (min (U - 1)) := by
+  induction p using Nat.strong_induction_on generalizing x P with
+  | _ p ih =>
+  rcases Nat.eq_zero_or_pos p with rfl | hpos
+  · exact ⟨0, ⟨hp.1, fun _ _ => Nat.zero_le _⟩, rfl, by simp⟩
+  have hx : ¬ (x ≤ N ∧ c x ≠ 0) := fun h => by
+    have := hp.2 (show 0 ∈ {k | T^[k] x ≤ N ∧ c (T^[k] x) ≠ 0} from h)
+    omega
+  -- one turn of the Rust loop that makes `d` steps
+  have go : ∀ d P', 0 < d → d ≤ p → S (x, P) = (T^[d] x, P') →
+      P'.map (min (U - 1)) = (P ++ (List.range d).map fun k => T^[k] x).map (min (U - 1)) →
+      ∃ q, IsLeast {k | (S^[k] (x, P)).1 ≤ N ∧ c (S^[k] (x, P)).1 ≠ 0} q ∧
+        (S^[q] (x, P)).1 = T^[p] x ∧
+        (S^[q] (x, P)).2.map (min (U - 1)) =
+          (P ++ (List.range p).map fun k => T^[k] x).map (min (U - 1)) := by
+    intro d P' hd hdp hs hP
+    have shift : ∀ k, T^[k] (T^[d] x) = T^[d + k] x := fun k => by
+      rw [Nat.add_comm, Function.iterate_add_apply]
+    obtain ⟨q, h1, h2, h3⟩ := ih (p - d) (by omega) (T^[d] x) P'
+      ⟨by
+        change T^[p - d] (T^[d] x) ≤ N ∧ c (T^[p - d] (T^[d] x)) ≠ 0
+        rw [shift, Nat.add_sub_cancel' hdp]
+        exact hp.1, fun k hk => by
+          have hk' : T^[k] (T^[d] x) ≤ N ∧ c (T^[k] (T^[d] x)) ≠ 0 := hk
+          rw [shift] at hk'
+          have := hp.2 hk'
+          omega⟩
+      (fun k hk => by rw [shift]; exact hV _ (by omega))
+    refine ⟨q + 1, ⟨?_, fun k hk => ?_⟩, ?_, ?_⟩
+    · change (S^[q] (S (x, P))).1 ≤ N ∧ c (S^[q] (S (x, P))).1 ≠ 0
+      rw [hs]
+      exact h1.1
+    · cases k with
+      | zero => exact absurd hk hx
+      | succ k =>
+        have hk' : (S^[k] (S (x, P))).1 ≤ N ∧ c (S^[k] (S (x, P))).1 ≠ 0 := hk
+        rw [hs] at hk'
+        exact Nat.succ_le_succ (h1.2 hk')
+    · rw [Function.iterate_succ_apply, hs, h2, shift, Nat.add_sub_cancel' hdp]
+    · rw [Function.iterate_succ_apply, hs, h3, List.map_append, hP]
+      obtain ⟨e, rfl⟩ := Nat.exists_eq_add_of_le hdp
+      rw [Nat.add_sub_cancel_left, List.range_add]
+      simp [shift, Function.comp_def]
+  have hTx := hT x
+  by_cases hev : x % 2 = 0
+  · refine go 1 _ one_pos hpos ?_ (by simp : (P ++ [x]).map _ = _)
+    rw [hS, ite_eq_left (by exact hev), Function.iterate_one, hTx, ite_eq_right (by omega)]
+  · rw [ite_eq_left (by omega)] at hTx
+    by_cases hsm : 3 * x + 1 < U
+    · refine go 1 _ one_pos hpos ?_ (by simp : (P ++ [x]).map _ = _)
+      rw [hS, ite_eq_right (by exact hev), ite_eq_left (by exact hsm), Function.iterate_one, hTx]
+    · obtain ⟨hAle, hWA, hlow⟩ := Collatz.overflow_wide U V T W A hT hW hA p x (by omega) (not_lt.1 hsm) hpos
+        (by have := hp.1.1; omega) hV
+      refine go (A x + 1) (P ++ [x] ++ List.replicate (A x) (U - 1)) (by omega) (by omega) ?_ ?_
+      · rw [hS, ite_eq_right (by exact hev), ite_eq_right (by exact hsm)]
+        exact Prod.ext hWA rfl
+      · rw [List.range_succ_eq_map]
+        simp only [List.map_append, List.map_cons, List.append_assoc, List.map_map,
+          List.map_replicate, List.cons_append, List.nil_append, Function.iterate_zero, id_eq]
+        congr 2
+        refine (List.eq_replicate_iff.2 ⟨by simp, fun y hy => ?_⟩).symm
+        simp only [List.mem_map, List.mem_range, Function.comp_apply] at hy
+        obtain ⟨a, ha, rfl⟩ := hy
+        have := hlow a ha
+        simp only [Nat.succ_eq_add_one]
+        omega
+
+/-- One walk of the Rust program. It counts in machine words: numbers below `U`, which is 2 ^ 64. One turn of
+its loop is `S`.
+It holds the number at hand and the path so far. When `3 * x + 1` does not fit, it goes on in words below
+`V`, which is 2 ^ 128, with the step `W`, until after `A x` such steps, one at least, the number fits
+again. (If it never did, `A x` would be 0.) It does not look into the list on that piece of the way. It puts the placeholder `U - 1` into the path for each, so that
+the count is right.
+
+If no number on the way reaches `V`, this does no harm. For any list `c`, when the plain walk stops after `p`
+steps, the Rust walk stops too, at the same number, with a path of the same length, and the writing loop
+leaves the same list. -/
+theorem Collatz.overflow (N U V : ℕ) (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hW : ∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % V)
+    (hA : ∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < U})
+    (hS : ∀ s, S s =
+      if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+      else if 3 * s.1 + 1 < U then (3 * s.1 + 1, s.2 ++ [s.1])
+      else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (U - 1)))
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (hU : N + 1 < U) (c : ℕ → ℕ) (n p : ℕ)
+    (hp : IsLeast {k | T^[k] n ≤ N ∧ c (T^[k] n) ≠ 0} p) (hV : ∀ k ≤ p, T^[k] n < V) :
+    ∃ q, IsLeast {k | (S^[k] (n, [])).1 ≤ N ∧ c (S^[k] (n, [])).1 ≠ 0} q ∧
+      (S^[q] (n, [])).1 = T^[p] n ∧ (S^[q] (n, [])).2.length = p ∧
+      ∀ b, B c b (S^[q] (n, [])).2 = B c b ((List.range p).map fun k => T^[k] n) := by
+  obtain ⟨q, h1, h2, h3⟩ := Collatz.overflow_walk N U V T W A S hT hW hA hS hU c p n [] hp hV
+  refine ⟨q, h1, h2, ?_, fun b => Collatz.fill_same N U B hB hU c b _ _ (by simpa using h3)⟩
+  simpa using congrArg List.length h3
+
+/-- The Rust walk never leaves the walk. When the walk of `x` stays below `V`, every number that the Rust
+program holds after a turn of its loop is a number of the walk of `x`. This is so for any number of wide
+steps `A`. The letters are those of `Collatz.overflow`. -/
+theorem Collatz.overflow_on_walk (U V : ℕ) (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hW : ∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % V)
+    (hS : ∀ s, S s =
+      if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+      else if 3 * s.1 + 1 < U then (3 * s.1 + 1, s.2 ++ [s.1])
+      else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (U - 1)))
+    (x : ℕ) (P : List ℕ) (hV : ∀ k, T^[k] x < V) (q : ℕ) : ∃ k, (S^[q] (x, P)).1 = T^[k] x := by
+  induction q with
+  | zero => exact ⟨0, rfl⟩
+  | succ q ih =>
+    obtain ⟨k, hk⟩ := ih
+    rw [Function.iterate_succ_apply', hS, hk]
+    have next := hT (T^[k] x)
+    rw [← Function.iterate_succ_apply' T] at next
+    by_cases h : T^[k] x % 2 = 0
+    · rw [ite_eq_left h]
+      rw [ite_eq_right (by omega)] at next
+      exact ⟨k + 1, next.symm⟩
+    · rw [ite_eq_right h]
+      rw [ite_eq_left (by omega)] at next
+      split
+      · exact ⟨k + 1, next.symm⟩
+      · have wide : ∀ a, W^[a] (3 * T^[k] x + 1) = T^[k + 1 + a] x := by
+          intro a
+          induction a with
+          | zero => exact next.symm
+          | succ a iha =>
+            have hv := hV (k + 1 + a + 1)
+            have e := hT (T^[k + 1 + a] x)
+            rw [← Function.iterate_succ_apply' T] at e
+            rw [e] at hv
+            rw [Function.iterate_succ_apply', iha, hW, ← Nat.add_assoc, e]
+            by_cases h2 : T^[k + 1 + a] x % 2 = 0
+            · rw [ite_eq_left h2, ite_eq_right (by omega)]
+            · rw [ite_eq_left (by omega)] at hv
+              rw [ite_eq_right h2, ite_eq_left (by omega), Nat.mod_eq_of_lt hv]
+        exact ⟨_, wide _⟩
+
+/-- A run of the Rust program is a run of the plain one. `D n` is its list after the numbers 1 to `n` had
+their turn, and `q n` counts the turns of its loop for `n + 1`. When all these walks stay below `V`, the same
+lists come from the plain walks, and the number that the Rust program works out, the entry where it stopped
+plus the length of its path, is the new entry of `n + 1`. -/
+theorem Collatz.rust_run (N U V : ℕ) (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (D : ℕ → ℕ → ℕ) (q : ℕ → ℕ)
+    (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hW : ∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % V)
+    (hA : ∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < U})
+    (hS : ∀ s, S s =
+      if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+      else if 3 * s.1 + 1 < U then (3 * s.1 + 1, s.2 ++ [s.1])
+      else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (U - 1)))
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (hU : N + 1 < U) (hV : ∀ n < N, ∀ k, T^[k] (n + 1) < V)
+    (h₀ : ∀ m, D 0 m = if m = 1 then 1 else 0)
+    (hq : ∀ n < N, IsLeast {k | (S^[k] (n + 1, [])).1 ≤ N ∧ D n (S^[k] (n + 1, [])).1 ≠ 0} (q n))
+    (hD : ∀ n < N, D (n + 1) =
+      B (D n) (D n (S^[q n] (n + 1, [])).1) (S^[q n] (n + 1, [])).2) :
+    ∃ p : ℕ → ℕ, (∀ n < N, IsLeast {k | T^[k] (n + 1) ≤ N ∧ D n (T^[k] (n + 1)) ≠ 0} (p n)) ∧
+      (∀ n < N, D (n + 1) =
+        B (D n) (D n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1))) ∧
+      ∀ n < N, D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length = D (n + 1) (n + 1) := by
+  let p : ℕ → ℕ := fun n => sInf {k | T^[k] (n + 1) ≤ N ∧ D n (T^[k] (n + 1)) ≠ 0}
+  have hp : ∀ n < N, IsLeast {k | T^[k] (n + 1) ≤ N ∧ D n (T^[k] (n + 1)) ≠ 0} (p n) := by
+    intro n hn
+    obtain ⟨k, hk⟩ := Collatz.overflow_on_walk U V T W A S hT hW hS (n + 1) [] (hV n hn) (q n)
+    have h1 := (hq n hn).1
+    rw [Set.mem_ofPred_eq, hk] at h1
+    exact ⟨Nat.sInf_mem ⟨k, h1⟩, fun _ h => Nat.sInf_le h⟩
+  have one : ∀ n < N, (S^[q n] (n + 1, [])).1 = T^[p n] (n + 1) ∧
+      (S^[q n] (n + 1, [])).2.length = p n ∧ D (n + 1) =
+        B (D n) (D n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1)) := by
+    intro n hn
+    obtain ⟨r, h1, h2, h3, h4⟩ := Collatz.overflow N U V T W A S B hT hW hA hS hB hU (D n) (n + 1) (p n)
+      (hp n hn) fun k _ => hV n hn k
+    obtain rfl := h1.unique (hq n hn)
+    exact ⟨h2, h3, by rw [hD n hn, h4, h2]⟩
+  refine ⟨p, hp, fun n hn => (one n hn).2.2, fun n hn => ?_⟩
+  rw [(one n hn).1, (one n hn).2.1]
+  exact ((Collatz.table N T B D p hB h₀ hp fun n hn => (one n hn).2.2).2.2 n hn).symm
+
+/-- The result of the Rust program. It counts in words below `U`, which is 2 ^ 64, and above them in wide words
+below `V`, which is 2 ^ 128. `S` is one turn of its loop, `D n` its list after the numbers 1 to `n`, and `q n`
+the turns for `n + 1`. The record test takes the length that the walk returns: the entry where it stopped plus
+the length of the path, less 1. When all the walks stay below `V` and the run has come to an end, the result
+`R` holds, in increasing order, exactly the record holders up to `N`, each with its true length. -/
+theorem Collatz.rust_records (N U V : ℕ) (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (D : ℕ → ℕ → ℕ) (q : ℕ → ℕ) (R : List (ℕ × ℕ))
+    (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hW : ∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % V)
+    (hA : ∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < U})
+    (hS : ∀ s, S s =
+      if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+      else if 3 * s.1 + 1 < U then (3 * s.1 + 1, s.2 ++ [s.1])
+      else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (U - 1)))
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (hU : N + 1 < U) (hV : ∀ n < N, ∀ k, T^[k] (n + 1) < V)
+    (h₀ : ∀ m, D 0 m = if m = 1 then 1 else 0)
+    (hq : ∀ n < N, IsLeast {k | (S^[k] (n + 1, [])).1 ≤ N ∧ D n (S^[k] (n + 1, [])).1 ≠ 0} (q n))
+    (hD : ∀ n < N, D (n + 1) =
+      B (D n) (D n (S^[q n] (n + 1, [])).1) (S^[q n] (n + 1, [])).2)
+    (hR : R = ((List.range N).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < ((D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1 : ℕ) : ℤ) then
+        (((D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1 : ℕ) : ℤ),
+          s.2 ++ [(n + 1, D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1)])
+      else s) (-1, [])).2) :
+    R.Pairwise (fun a b => a.1 < b.1) ∧
+      ∀ n k, (n, k) ∈ R ↔ 1 ≤ n ∧ n ≤ N ∧ IsLeast {i | T^[i] n = 1} k ∧
+        ∀ m, 1 ≤ m → m < n → ∃ j < k, IsLeast {i | T^[i] m = 1} j := by
+  obtain ⟨p, hp, hC, hl⟩ := Collatz.rust_run N U V T W A S B D q hT hW hA hS hB hU hV h₀ hq hD
+  refine Collatz.records N T B D p R hB h₀ hp hC (hR.trans (congrArg Prod.snd ?_))
+  refine List.foldl_ext _ _ _ fun s n hn => ?_
+  simp only [hl n (List.mem_range.1 hn)]
+
+/-- The Rust program, too, finishes the numbers 1 to `N` exactly when every one of them comes down to 1, as long
+as their walks stay below `V`. -/
+theorem Collatz.rust_finishes (N U V : ℕ) (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hW : ∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % V)
+    (hA : ∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < U})
+    (hS : ∀ s, S s =
+      if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+      else if 3 * s.1 + 1 < U then (3 * s.1 + 1, s.2 ++ [s.1])
+      else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (U - 1)))
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (hU : N + 1 < U) (hV : ∀ n < N, ∀ k, T^[k] (n + 1) < V) :
+    (∃ (D : ℕ → ℕ → ℕ) (q : ℕ → ℕ), (∀ m, D 0 m = if m = 1 then 1 else 0) ∧
+      (∀ n < N, IsLeast {k | (S^[k] (n + 1, [])).1 ≤ N ∧ D n (S^[k] (n + 1, [])).1 ≠ 0} (q n)) ∧
+      ∀ n < N, D (n + 1) = B (D n) (D n (S^[q n] (n + 1, [])).1) (S^[q n] (n + 1, [])).2) ↔
+      ∀ n, 1 ≤ n → n ≤ N → ∃ k, T^[k] n = 1 := by
+  rw [← Collatz.finishes N T B hB]
+  constructor
+  · rintro ⟨D, q, h₀, hq, hD⟩
+    obtain ⟨p, hp, hC, -⟩ := Collatz.rust_run N U V T W A S B D q hT hW hA hS hB hU hV h₀ hq hD
+    exact ⟨D, p, h₀, hp, hC⟩
+  · rintro ⟨C, p, h₀, hp, hC⟩
+    have one := fun n (hn : n < N) => Collatz.overflow N U V T W A S B hT hW hA hS hB hU (C n) (n + 1) (p n)
+      (hp n hn) fun k _ => hV n hn k
+    choose! q h1 h2 _ h4 using one
+    exact ⟨C, q, h₀, h1, fun n hn => by rw [h4 n hn, h2 n hn, hC n hn]⟩
+
+/-- The conditions of `Collatz.rust_records` can hold together, also when walks leave the small words: up to 9
+all walks end and stay below 64, and 9 + 1 is below 16, but the walk of 9 does not stay below 16. -/
+theorem Collatz.rust_met (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) :
+    (∀ n, 1 ≤ n → n ≤ 9 → ∃ k, T^[k] n = 1) ∧ 9 + 1 < 16 ∧ (∀ n < 9, ∀ k, T^[k] (n + 1) < 64) ∧
+      ∃ k, 16 ≤ T^[k] 9 := by
+  refine ⟨fun n h1 h2 => Collatz.home_to_1000 T hT n h1 (by omega), by omega, ?_, 1, by simp [hT]⟩
+  obtain rfl : T = fun n => if n % 2 = 1 then 3 * n + 1 else n / 2 := funext hT
+  have h : ∀ n < 9, ∃ l < 20, (fun n => if n % 2 = 1 then 3 * n + 1 else n / 2)^[l] (n + 1) = 1 ∧
+      ∀ k < l, (fun n => if n % 2 = 1 then 3 * n + 1 else n / 2)^[k] (n + 1) ≤ 63 := by
+    decide +kernel
+  intro n hn k
+  obtain ⟨l, -, h1, h2⟩ := h n hn
+  exact Nat.lt_succ_of_le (Collatz.highest _ (fun _ => rfl) (n + 1) l 63 (by omega) h1 h2 k)
+
+/-- `Collatz.rust_records` needs that the walks stay below `V`. With `N = 3`, words below 5 and wide words below
+12, the walk of 3 comes to 16, which is read as 4. The run ends, and its result gives 3 the length 5. That is
+not its length. -/
+theorem Collatz.rust_too_narrow : ∃ (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (D : ℕ → ℕ → ℕ) (q : ℕ → ℕ),
+    (∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) ∧
+      (∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % 12) ∧
+      (∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < 5}) ∧
+      (∀ s, S s =
+        if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+        else if 3 * s.1 + 1 < 5 then (3 * s.1 + 1, s.2 ++ [s.1])
+        else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (5 - 1))) ∧
+      (∀ c b P, B c b P = P.reverse.zipIdx.foldl
+        (fun c x => if x.1 ≤ 3 then Function.update c x.1 (b + x.2 + 1) else c) c) ∧
+      (∀ m, D 0 m = if m = 1 then 1 else 0) ∧
+      (∀ n < 3, IsLeast {k | (S^[k] (n + 1, [])).1 ≤ 3 ∧ D n (S^[k] (n + 1, [])).1 ≠ 0} (q n)) ∧
+      (∀ n < 3, D (n + 1) = B (D n) (D n (S^[q n] (n + 1, [])).1) (S^[q n] (n + 1, [])).2) ∧
+      ((List.range 3).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+        if s.1 < ((D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1 : ℕ) : ℤ) then
+          (((D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1 : ℕ) : ℤ),
+            s.2 ++ [(n + 1, D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1)])
+        else s) (-1, [])).2 = [(1, 0), (2, 1), (3, 5)] ∧
+      ¬ IsLeast {k | T^[k] 3 = 1} 5 := by
+  let W : ℕ → ℕ := fun x => if x % 2 = 0 then x / 2 else (3 * x + 1) % 12
+  let A : ℕ → ℕ := fun x => sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < 5}
+  let S : ℕ × List ℕ → ℕ × List ℕ := fun s =>
+    if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+    else if 3 * s.1 + 1 < 5 then (3 * s.1 + 1, s.2 ++ [s.1])
+    else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (5 - 1))
+  let B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ := fun c b P => P.reverse.zipIdx.foldl
+    (fun c x => if x.1 ≤ 3 then Function.update c x.1 (b + x.2 + 1) else c) c
+  -- the end and the path of each turn
+  let e : ℕ → ℕ × List ℕ := fun n => if n = 0 then (1, []) else if n = 1 then (1, [2]) else (2, [3, 4, 4, 4])
+  let q : ℕ → ℕ := fun n => n
+  let D : ℕ → ℕ → ℕ := fun n => Nat.rec (fun m => if m = 1 then 1 else 0)
+    (fun n c => B c (c (e n).1) (e n).2) n
+  have hA : A 3 = 2 := by
+    refine IsLeast.csInf_eq ⟨by decide, fun a ha => ?_⟩
+    by_contra h
+    obtain ⟨h1, h2⟩ := ha
+    interval_cases a
+    revert h2
+    decide
+  have s1 : S (3, []) = (4, [3, 4, 4]) := by
+    change (W^[A 3] 10, [] ++ [3] ++ List.replicate (A 3) 4) = _
+    rw [hA]
+    decide
+  have turn : ∀ n < 3, S^[q n] (n + 1, []) = e n := by
+    intro n hn
+    interval_cases n
+    · rfl
+    · rfl
+    · change S (S (3, [])) = _
+      rw [s1]
+      rfl
+  refine ⟨fun n => if n % 2 = 1 then 3 * n + 1 else n / 2, W, A, S, B, D, q, fun _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ _ _ => rfl, fun _ => rfl, fun n hn => ⟨?_, fun k hk => ?_⟩,
+    fun n hn => ?_, ?_, ?_⟩
+  · rw [Set.mem_ofPred_eq, turn n hn]
+    interval_cases n <;> decide
+  · by_contra h
+    interval_cases n
+    · exact h (Nat.zero_le k)
+    · obtain rfl : k = 0 := Nat.lt_one_iff.1 (not_le.1 h)
+      exact hk.2 rfl
+    · have h' : k < 2 := not_le.1 h
+      interval_cases k
+      · exact hk.2 rfl
+      · rw [Set.mem_ofPred_eq, Function.iterate_one, s1] at hk
+        exact absurd hk.1 (by decide)
+  · rw [turn n hn]
+  · have : ∀ n ∈ List.range 3, S^[q n] (n + 1, []) = e n := fun n hn => turn n (List.mem_range.1 hn)
+    refine (congrArg Prod.snd (List.foldl_ext _ (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < ((D n (e n).1 + (e n).2.length - 1 : ℕ) : ℤ) then
+        (((D n (e n).1 + (e n).2.length - 1 : ℕ) : ℤ), s.2 ++ [(n + 1, D n (e n).1 + (e n).2.length - 1)])
+      else s) _ fun s n hn => by simp only [this n hn])).trans ?_
+    decide
+  · exact fun h => absurd h.1 (by decide)
+
+/-- `Collatz.rust_records` needs `N + 1 < U`. With `N = 6` and words below 7 the placeholder is 6, a number that
+has a place in the list. The walk of 3 passes 10, 16 and 8, and the writing loop puts an entry at 6 for them.
+The run ends, and its result leaves out 6, though the length of 6 is 8 and no length in the result is
+above 7. -/
+theorem Collatz.rust_list_too_long : ∃ (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (D : ℕ → ℕ → ℕ) (q : ℕ → ℕ),
+    (∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) ∧
+      (∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % 64) ∧
+      (∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < 7}) ∧
+      (∀ s, S s =
+        if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+        else if 3 * s.1 + 1 < 7 then (3 * s.1 + 1, s.2 ++ [s.1])
+        else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (7 - 1))) ∧
+      (∀ c b P, B c b P = P.reverse.zipIdx.foldl
+        (fun c x => if x.1 ≤ 6 then Function.update c x.1 (b + x.2 + 1) else c) c) ∧
+      (∀ n < 6, ∀ k, T^[k] (n + 1) < 64) ∧
+      (∀ m, D 0 m = if m = 1 then 1 else 0) ∧
+      (∀ n < 6, IsLeast {k | (S^[k] (n + 1, [])).1 ≤ 6 ∧ D n (S^[k] (n + 1, [])).1 ≠ 0} (q n)) ∧
+      (∀ n < 6, D (n + 1) = B (D n) (D n (S^[q n] (n + 1, [])).1) (S^[q n] (n + 1, [])).2) ∧
+      ((List.range 6).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+        if s.1 < ((D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1 : ℕ) : ℤ) then
+          (((D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1 : ℕ) : ℤ),
+            s.2 ++ [(n + 1, D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1)])
+        else s) (-1, [])).2 = [(1, 0), (2, 1), (3, 7)] ∧
+      IsLeast {k | T^[k] 6 = 1} 8 := by
+  let W : ℕ → ℕ := fun x => if x % 2 = 0 then x / 2 else (3 * x + 1) % 64
+  let A : ℕ → ℕ := fun x => sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < 7}
+  let S : ℕ × List ℕ → ℕ × List ℕ := fun s =>
+    if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+    else if 3 * s.1 + 1 < 7 then (3 * s.1 + 1, s.2 ++ [s.1])
+    else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (7 - 1))
+  let B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ := fun c b P => P.reverse.zipIdx.foldl
+    (fun c x => if x.1 ≤ 6 then Function.update c x.1 (b + x.2 + 1) else c) c
+  -- the end and the path of each turn
+  let e : ℕ → ℕ × List ℕ := fun n =>
+    if n = 1 then (1, [2]) else if n = 2 then (2, [3, 6, 5, 6, 6, 4]) else (n + 1, [])
+  let q : ℕ → ℕ := fun n => if n = 1 then 1 else if n = 2 then 3 else 0
+  let D : ℕ → ℕ → ℕ := fun n => Nat.rec (fun m => if m = 1 then 1 else 0)
+    (fun n c => B c (c (e n).1) (e n).2) n
+  have hA3 : A 3 = 1 := IsLeast.csInf_eq ⟨by decide, fun a ha => ha.1⟩
+  have hA5 : A 5 = 2 := by
+    refine IsLeast.csInf_eq ⟨by decide, fun a ha => ?_⟩
+    by_contra h
+    obtain ⟨h1, h2⟩ := ha
+    interval_cases a
+    revert h2
+    decide
+  have s1 : S (3, []) = (5, [3, 6]) := by
+    change (W^[A 3] 10, [] ++ [3] ++ List.replicate (A 3) 6) = _
+    rw [hA3]
+    decide
+  have s2 : S (5, [3, 6]) = (4, [3, 6, 5, 6, 6]) := by
+    change (W^[A 5] 16, [3, 6] ++ [5] ++ List.replicate (A 5) 6) = _
+    rw [hA5]
+    decide
+  have turn : ∀ n < 6, S^[q n] (n + 1, []) = e n := by
+    intro n hn
+    by_cases h : n = 2
+    · subst h
+      change S (S (S (3, []))) = _
+      rw [s1, s2]
+      rfl
+    · interval_cases n <;> first | rfl | exact absurd rfl h
+  refine ⟨fun n => if n % 2 = 1 then 3 * n + 1 else n / 2, W, A, S, B, D, q, fun _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ _ _ => rfl,
+    fun n hn => (Collatz.rust_met _ fun _ => rfl).2.2.1 n (by omega), fun _ => rfl, fun n hn => ⟨?_, fun k hk => ?_⟩,
+    fun n hn => ?_, ?_,
+    Collatz.lengths _ (fun _ => rfl) (6, 8) (by simp)⟩
+  · rw [Set.mem_ofPred_eq, turn n hn]
+    interval_cases n <;> decide
+  · by_contra h
+    interval_cases n
+    · exact h (Nat.zero_le k)
+    · obtain rfl : k = 0 := Nat.lt_one_iff.1 (not_le.1 h)
+      exact hk.2 rfl
+    · have h' : k < 3 := not_le.1 h
+      interval_cases k
+      · exact hk.2 rfl
+      · rw [Set.mem_ofPred_eq, Function.iterate_one, s1] at hk
+        exact hk.2 rfl
+      · rw [Set.mem_ofPred_eq, Function.iterate_succ_apply, Function.iterate_one, s1, s2] at hk
+        exact hk.2 rfl
+    · exact h (Nat.zero_le k)
+    · exact h (Nat.zero_le k)
+    · exact h (Nat.zero_le k)
+  · rw [turn n hn]
+  · have : ∀ n ∈ List.range 6, S^[q n] (n + 1, []) = e n := fun n hn => turn n (List.mem_range.1 hn)
+    refine (congrArg Prod.snd (List.foldl_ext _ (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < ((D n (e n).1 + (e n).2.length - 1 : ℕ) : ℤ) then
+        (((D n (e n).1 + (e n).2.length - 1 : ℕ) : ℤ), s.2 ++ [(n + 1, D n (e n).1 + (e n).2.length - 1)])
+      else s) _ fun s n hn => by simp only [this n hn])).trans ?_
+    decide
+
+/-- The conditions of `Collatz.overflow` can hold with the real sizes, and the wide words are needed. The walk of 12327829503 passes 2 ^ 64, stays
+below 2 ^ 128 all the way, and is at 1 after 543 steps. And
+10 ^ 12 + 1, for the longest list, is below 2 ^ 64. -/
+theorem Collatz.overflow_met (T : ℕ → ℕ) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) :
+    (∃ k, 2 ^ 64 ≤ T^[k] 12327829503) ∧ (∀ k, T^[k] 12327829503 < 2 ^ 128) ∧
+      IsLeast {k | T^[k] 12327829503 = 1} 543 ∧ 10 ^ 12 + 1 < 2 ^ 64 := by
+  obtain ⟨⟨k, hk⟩, h⟩ := (Collatz.climbs T hT).2.2
+  refine ⟨⟨k, by rw [hk]; norm_num⟩, fun k => (h k).trans_lt (by norm_num), ?_, by norm_num⟩
+  exact Collatz.lengths T hT (12327829503, 543) (by simp)
+
+end

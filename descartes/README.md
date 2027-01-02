@@ -6,12 +6,12 @@ Circles that touch each other, in Lean 4: Descartes' rule, the other circle that
 
 ## What it proves
 
-Lay circles in a ring so that they touch, and fill every gap with one more circle, without end. The programs, in Rust and in Python, count these circles, more than eleven thousand million of them, and remember none. They know a circle by its bend, which is 1 over its radius; the ring around the others has a negative bend. Six things are proved:
+Lay circles in a ring so that they touch, and fill every gap with one more circle, without end. The programs, in Rust and in Python, count these circles, more than eleven thousand million of them, and remember none. They know a circle by its bend, which is 1 over its radius; the ring around the others has a negative bend. They always hold four circles that touch each other. A *swap* takes one of the four out and puts in the one other circle that touches the remaining three. A ring of four is *reduced* when no swap makes its largest bend smaller. Six things are proved:
 
 - **Descartes' rule.** When each of four circles touches each other one, `(a + b + c + k)² = 2 · (a² + b² + c² + k²)` for their bends.
 - **The same rule for their places**, each multiplied by its bend, as complex numbers.
 - **The other circle.** A circle that touches three of them is the fourth, or the one other circle: its bend is twice the sum of the three minus the old one, and its bend times its place follows the same rule. When that gives bend 0, the other one is a straight line and no circle.
-- **Nobody is met twice.** The walk of the programs takes every circle with a positive bend up to `n` that swaps can reach, each exactly once. So its count is the number of these circles.
+- **Nobody is met twice.** From a reduced ring, the walk of the programs takes every circle with a positive bend up to `n` that swaps can reach, each exactly once. So its count is the number of these circles.
 - **Whole numbers.** From a ring with whole bends, one of them negative, every circle that swaps reach has a whole bend, and the four at hand always touch.
 - **The table.** For the ring of bend -1 with 2, 2 and 3 in it there are 8 circles up to bend 10, 168 up to 100 and 3,328 up to 1,000.
 
@@ -79,7 +79,7 @@ Mathlib has neither Descartes' rule nor anything about such packings, so nothing
 | 24 | The walk exists for every limit | `Descartes/Basic.lean:Descartes.run_exists` |
 | 25 | A real ring that meets every condition: bends -1, 2, 2 and 3 | `Descartes/Basic.lean:Descartes.ring_exists` |
 | 26 | Without touching, the walk takes a circle twice | `Descartes/Basic.lean:Descartes.walk_apart` |
-| 27 | With bends 0, the walk takes a circle twice | `Descartes/Basic.lean:Descartes.walk_flat` |
+| 27 | With bends 0 allowed, this fails | `Descartes/Basic.lean:Descartes.walk_flat` |
 | 28 | From a ring that is not reduced, the walk misses a circle | `Descartes/Basic.lean:Descartes.walk_unreduced` |
 | 29 | Swaps turn every ring into a reduced one | `Descartes/Basic.lean:Descartes.first_ring` |
 | 30 | Every circle that swaps reach has a whole bend, and the four at hand touch | `Descartes/Basic.lean:Descartes.whole` |
@@ -118,6 +118,8 @@ Each condition has a named counterexample: `Descartes.rule_flat`, `Descartes.rul
 `make build LIB=Descartes`, then `make check-proofs LIB=Descartes` and `make fidelity LIB=Descartes`.
 
 ## References
+
+The rule is Descartes', from his letters to Elisabeth of Bohemia. Soddy found it again. Lagarias, Mallows and Wilks gave the same rule for the places. The tree of swaps, and the whole numbers in it, are in the paper of Graham, Lagarias, Mallows, Wilks and Yan.
 
 - L. Shapiro (ed. and tr.), The Correspondence between Princess Elisabeth of Bohemia and René Descartes, University of Chicago Press, 2007, ISBN 978-0-226-20442-0. The letters of November 1643 have the rule, as an answer to Elisabeth's solution of the problem of three circles.
 - F. Soddy, The Kiss Precise, Nature 137, 1936 (https://doi.org/10.1038/1371021a0).

@@ -5,6 +5,7 @@ public import Mathlib.Combinatorics.SimpleGraph.Clique
 public import Mathlib.Data.ZMod.Basic
 public import Mathlib.Logic.Function.Iterate
 public import Mathlib.Order.Lattice.Nat
+public import Mathlib.Topology.Instances.Real.Lemmas
 import Mathlib.Algebra.Order.Archimedean.Real.Basic
 import Mathlib.Algebra.Order.Floor.Ring
 import Mathlib.Data.Fin.Tuple.Basic
@@ -17,6 +18,7 @@ import Mathlib.Data.Set.Finite.List
 import Mathlib.Logic.Relation
 import Mathlib.Data.Nat.Digits.Defs
 import Mathlib.Tactic.FinCases
+import Mathlib.Tactic.IntervalCases
 import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.NormNum
 import Mathlib.Tactic.Push
@@ -143,9 +145,9 @@ theorem MaxClique.branch_bound (H : SimpleGraph ℕ) (D : List ℕ) (v k w : ℕ
 
 /-- The work on one frame. The stack has the frame on top and `F` under it, and the pairs `L` still
 to be tried are a first part of a colouring. After at most `3 ^ L.length` turns the frame is gone,
-the stack is `F` again, the path below it is as it was, and the best set has not become smaller. By
-then no clique of the candidates `C`, put onto the path of `F.length` vertices, is larger than the
-best set. -/
+the stack is `F` again, the first `F.length` vertices of the path are as they were, and the best set
+has not become smaller. By then no clique with at least one member among the candidates `C`, put
+onto the path of `F.length` vertices, is larger than the best set. -/
 theorem MaxClique.node (H : SimpleGraph ℕ) [DecidableRel H.Adj] (Q : List ℕ → List ℕ)
     (K : ℕ → List ℕ → List (ℕ × ℕ))
     (S : List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ →
@@ -277,11 +279,13 @@ theorem MaxClique.search_ends (n : ℕ) (G H : SimpleGraph ℕ) [DecidableRel H.
       ∀ s : Finset ℕ, G.IsClique s → (∀ v ∈ s, v < n) → s.card ≤ b.length := by
   sorry
 
-/-- What the program with one thread may print after any number `t` of turns, so also when the time is
-over. The best set is a clique. No clique is larger than the number of colours at the root, the figure
-behind `at most`. And when the stack is empty or the best size is that number, which is when the program
-says `proven optimal`, no clique is larger than the best set. That the Rust program does what these
-conditions say was read in its code and tested; it is not proved. -/
+/-- What the search with one thread has after any number `t` of turns, so also when the time is
+over. The best set is a clique. No clique is larger than the number of colours at the root, the
+figure behind `at most`. And when the stack is empty or the best size is that number, which is when
+the search says that its result is proven, no clique is larger than the best set. When it is not
+proven, the program makes one more pass over the set before it prints; `MaxClique.grown` is about
+that pass. That the Rust program does what these conditions say was read in its code and tested; it
+is not proved. -/
 theorem MaxClique.proven_optimal (n : ℕ) (G H : SimpleGraph ℕ) [DecidableRel H.Adj] (m : ℕ → ℕ)
     (Z Q : List ℕ → List ℕ) (K : ℕ → List ℕ → List (ℕ × ℕ))
     (S : List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ →
@@ -404,6 +408,21 @@ below `n`, and form a clique of size `k`. -/
 theorem MaxClique.output_check (n k : ℕ) (G : SimpleGraph ℕ) (x : List ℕ) :
     (x.length = k ∧ (∀ v ∈ x, v < n) ∧ x.Pairwise G.Adj) ↔
       x.Nodup ∧ (∀ v ∈ x, v < n) ∧ G.IsNClique k x.toFinset := by
+  sorry
+
+/-- The last pass over a result that is not proven (`finished` and `extend`): go through all vertices from
+the lowest one, and add each that is not in the set `x` and is joined to all members so far. From a clique
+`x` of vertices below `n` comes a clique `E` of vertices below `n` that is at least as large and that no
+further vertex fits. And when the size of `E` is a number `r` that no clique exceeds, no clique is larger
+than `E`. This is the second way in which the program comes to say `proven optimal`. -/
+theorem MaxClique.grown (n : ℕ) (G : SimpleGraph ℕ) [DecidableRel G.Adj] (x E : List ℕ)
+    (hx : x.Pairwise G.Adj) (hxn : ∀ v ∈ x, v < n)
+    (hE : E = (List.range n).foldl
+      (fun l v => if !x.contains v && l.all fun w => G.Adj v w then l ++ [v] else l) x) :
+    G.IsNClique E.length E.toFinset ∧ (∀ v ∈ E, v < n) ∧ x.length ≤ E.length ∧
+      (∀ v < n, v ∉ E → ∃ w ∈ E, ¬G.Adj v w) ∧
+      ∀ r, (∀ s : Finset ℕ, G.IsClique s → (∀ v ∈ s, v < n) → s.card ≤ r) → E.length = r →
+        ∀ s : Finset ℕ, G.IsClique s → (∀ v ∈ s, v < n) → s.card ≤ E.length := by
   sorry
 
 /-- The loop that makes the new numbering goes from the last number down and each time takes a
@@ -567,6 +586,62 @@ theorem MaxClique.search_possible (n : ℕ) (G : SimpleGraph ℕ) :
       (∀ x ∈ O, ∃ R C A v c B, D R C ∧ K 0 C = A ++ (v, c) :: B ∧ x = R ++ [v]) := by
   sorry
 
+/-- A lost branch. Without the condition `hDb` of `threads`, that every branch is refused, offered or comes
+up, the last best set can be too small: with three vertices, the last two of them joined, and no branch
+looked at, it stays at the one vertex of the first clique. -/
+theorem MaxClique.lost_branch :
+    ∃ (n : ℕ) (G H : SimpleGraph ℕ) (_ : DecidableRel H.Adj) (m : ℕ → ℕ) (Z Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ)) (D : List ℕ → List ℕ → Prop) (O : List (List ℕ)) (M : ℕ → List ℕ),
+      (∀ u < n, m u < n) ∧
+      (∀ u < n, ∀ v < n, m u = m v → u = v) ∧
+      (∀ u < n, ∀ v < n, (H.Adj u v ↔ G.Adj (m u) (m v))) ∧
+      (Z [] = []) ∧
+      (∀ v q, Z (v :: q) = v :: Z (q.filter fun u => H.Adj v u)) ∧
+      (Q [] = []) ∧
+      (∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u)) ∧
+      (∀ c, K c [] = []) ∧
+      (∀ c C, C ≠ [] →
+        K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u)) ∧
+      (∀ j, M j =
+        (O.take j).foldl (fun b x => if b.length < x.length then x else b) (Z (List.range n))) ∧
+      (D [] (List.range n)) ∧
+      (∀ R C, D R C → (R = [] ∧ C = List.range n) ∨
+        ∃ R' C' A v c B, D R' C' ∧ K 0 C' = A ++ (v, c) :: B ∧ R = R' ++ [v] ∧
+          C = C'.filter fun u => (A.map Prod.fst).contains u && H.Adj v u) ∧
+      (∀ x ∈ O, ∃ R C A v c B, D R C ∧ K 0 C = A ++ (v, c) :: B ∧ x = R ++ [v]) ∧
+      ∃ s : Finset ℕ, G.IsClique s ∧ (∀ v ∈ s, v < n) ∧ (M O.length).length < s.card := by
+  sorry
+
+/-- A stray offer. Without the condition `hO` of `threads`, that every offer is the path of a branch that
+came up, the last best set need not be a clique: with two vertices that are not joined, an offer of both is
+taken. -/
+theorem MaxClique.stray_offer :
+    ∃ (n : ℕ) (G H : SimpleGraph ℕ) (_ : DecidableRel H.Adj) (m : ℕ → ℕ) (Z Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ)) (D : List ℕ → List ℕ → Prop) (O : List (List ℕ)) (M : ℕ → List ℕ),
+      (∀ u < n, m u < n) ∧
+      (∀ u < n, ∀ v < n, m u = m v → u = v) ∧
+      (∀ u < n, ∀ v < n, (H.Adj u v ↔ G.Adj (m u) (m v))) ∧
+      (Z [] = []) ∧
+      (∀ v q, Z (v :: q) = v :: Z (q.filter fun u => H.Adj v u)) ∧
+      (Q [] = []) ∧
+      (∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u)) ∧
+      (∀ c, K c [] = []) ∧
+      (∀ c C, C ≠ [] →
+        K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u)) ∧
+      (∀ j, M j =
+        (O.take j).foldl (fun b x => if b.length < x.length then x else b) (Z (List.range n))) ∧
+      (D [] (List.range n)) ∧
+      (∀ R C, D R C → (R = [] ∧ C = List.range n) ∨
+        ∃ R' C' A v c B, D R' C' ∧ K 0 C' = A ++ (v, c) :: B ∧ R = R' ++ [v] ∧
+          C = C'.filter fun u => (A.map Prod.fst).contains u && H.Adj v u) ∧
+      (∀ R C A v c B, D R C → K 0 C = A ++ (v, c) :: B →
+        (∃ j, R.length + c ≤ (M j).length) ∨
+        ((C.filter fun u => (A.map Prod.fst).contains u && H.Adj v u) = [] ∧ R ++ [v] ∈ O) ∨
+        ((C.filter fun u => (A.map Prod.fst).contains u && H.Adj v u) ≠ [] ∧
+          D (R ++ [v]) (C.filter fun u => (A.map Prod.fst).contains u && H.Adj v u))) ∧
+      ¬G.IsNClique (M O.length).length ((M O.length).map m).toFinset := by
+  sorry
+
 /-- There is a graph with five vertices in a ring. -/
 theorem MaxClique.ring_exists : ∃ H : SimpleGraph ℕ,
     ∀ u v, H.Adj u v ↔ u < 5 ∧ v < 5 ∧ ((u + 1) % 5 = v ∨ (v + 1) % 5 = u) := by
@@ -626,9 +701,10 @@ theorem MaxClique.box_or_next (n : ℕ) (u : Fin n → ZMod 4) (x : Fin n → �
       x i + (if e i then 1 else 0) < ((u i).val : ℝ) / 2 + 2 * z i + 1 := by
   sorry
 
-/-- From dice to cubes, the direction of Corrádi and Szabó that refutes: from `2 ^ n` dice with `n`
-spots that all go together one gets a set `T` of cubes with side 1, given by their lowest corners.
-Every point of the space is in exactly one cube, and no two cubes share a whole face. -/
+/-- From dice to cubes, in every dimension: this is the direction of Corrádi and Szabó that refutes.
+From `2 ^ n` dice with `n` spots that all go together one gets a set `T` of cubes with side 1, given
+by their lowest corners: half of a die plus even whole numbers. Every point of the space is in
+exactly one of the half-open cubes, and no two cubes share a whole face. -/
 theorem MaxClique.tiling_of_dice (n : ℕ) (K : SimpleGraph (Fin n → ZMod 4))
     (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
     (s : Finset (Fin n → ZMod 4)) (hs : K.IsNClique (2 ^ n) s) :
@@ -636,6 +712,25 @@ theorem MaxClique.tiling_of_dice (n : ℕ) (K : SimpleGraph (Fin n → ZMod 4))
       (∀ t, t ∈ T ↔ ∃ u ∈ s, ∃ z : Fin n → ℤ, ∀ i, t i = ((u i).val : ℝ) / 2 + 2 * z i) ∧
       (∀ x : Fin n → ℝ, ∃! t, t ∈ T ∧ ∀ i, t i ≤ x i ∧ x i < t i + 1) ∧
       ∀ t ∈ T, ∀ t' ∈ T, ¬∃ i, |t i - t' i| = 1 ∧ ∀ j, j ≠ i → t j = t' j := by
+  sorry
+
+/-- The familiar form of a filling, with closed cubes. When the half-open cubes with the lowest corners `T`
+hold every point exactly once, then the closed cubes cover the space and no two of them have an inner point
+in common. -/
+theorem MaxClique.closed_of_half (n : ℕ) (T : Set (Fin n → ℝ))
+    (h1 : ∀ x : Fin n → ℝ, ∃! t, t ∈ T ∧ ∀ i, t i ≤ x i ∧ x i < t i + 1) :
+    (⋃ t ∈ T, Set.Icc t (t + 1)) = Set.univ ∧
+      ∀ t ∈ T, ∀ t' ∈ T, t ≠ t' →
+        Disjoint (interior (Set.Icc t (t + 1))) (interior (Set.Icc t' (t' + 1))) := by
+  sorry
+
+/-- Two closed cubes share a whole face exactly when their lowest corners differ by 1 in one place `i` and
+agree in all others. Sharing a whole face means here: what the two cubes have in common is a whole face of
+the first one, where the place `i` has its lowest or its highest value. -/
+theorem MaxClique.facet_iff (n : ℕ) (t t' : Fin n → ℝ) :
+    (∃ i, |t i - t' i| = 1 ∧ ∀ j, j ≠ i → t j = t' j) ↔
+    ∃ i, Set.Icc t (t+1) ∩ Set.Icc t' (t'+1) = {x ∈ Set.Icc t (t+1) | x i = t i} ∨
+         Set.Icc t (t+1) ∩ Set.Icc t' (t'+1) = {x ∈ Set.Icc t (t+1) | x i = t i + 1} := by
   sorry
 
 /-- The cubes at the whole numbers fill the space too, and there two cubes do share a whole face. So
@@ -784,6 +879,20 @@ theorem MaxClique.no_full_set (n : ℕ) (K : SimpleGraph (Fin n → ZMod 4))
     (s : Finset (Fin n → ZMod 4)) (hs : K.IsClique s) : s.card < 2 ^ n := by
   sorry
 
+/-- Two lists of numbers, each passing the quick test within itself and with the other, together
+give as many dice that all go together. -/
+theorem MaxClique.dice_halves (n k : ℕ) (K : SimpleGraph (Fin n → ZMod 4))
+    (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+    (A B : List ℕ) (hk : A.length + B.length = k) (hA : ∀ a ∈ A, a < 4 ^ n) (hB : ∀ b ∈ B, b < 4 ^ n)
+    (hAA : A.Pairwise fun a b =>
+      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true)
+    (hBB : B.Pairwise fun a b =>
+      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true)
+    (hAB : ∀ a ∈ A, ∀ b ∈ B,
+      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true) :
+    ∃ s : Finset (Fin n → ZMod 4), K.IsNClique k s := by
+  sorry
+
 /-- The calculation for two and three spots: after 2 rounds and 5 rounds nothing is left. -/
 theorem MaxClique.two_and_three_spots (T : ℕ → List (List ℕ) → List (List ℕ))
     (hT : ∀ n C, T n C = C.flatMap fun l => l.map fun a => l.filter fun b =>
@@ -816,20 +925,6 @@ theorem MaxClique.keller_small (K₂ : SimpleGraph (Fin 2 → ZMod 4)) (K₃ : S
     (hK₄ : ∀ u v, K₄.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j) :
     IsGreatest {k | ∃ s, K₂.IsNClique k s} 2 ∧ IsGreatest {k | ∃ s, K₃.IsNClique k s} 5 ∧
       (∃ s, K₄.IsNClique 12 s) ∧ ∀ s : Finset (Fin 4 → ZMod 4), K₄.IsClique s → s.card < 16 := by
-  sorry
-
-/-- Two lists of numbers, each passing the quick test within itself and with the other, together
-give as many dice that all go together. -/
-theorem MaxClique.dice_halves (n k : ℕ) (K : SimpleGraph (Fin n → ZMod 4))
-    (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
-    (A B : List ℕ) (hk : A.length + B.length = k) (hA : ∀ a ∈ A, a < 4 ^ n) (hB : ∀ b ∈ B, b < 4 ^ n)
-    (hAA : A.Pairwise fun a b =>
-      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true)
-    (hBB : B.Pairwise fun a b =>
-      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true)
-    (hAB : ∀ a ∈ A, ∀ b ∈ B,
-      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true) :
-    ∃ s : Finset (Fin n → ZMod 4), K.IsNClique k s := by
   sorry
 
 /-- The first 128 of 256 dice with eight spots: every two go together. -/
@@ -901,10 +996,14 @@ theorem MaxClique.keller_from_eight (n : ℕ) (hn : 8 ≤ n) (K : SimpleGraph (F
     IsGreatest {k | ∃ s, K.IsNClique k s} (2 ^ n) := by
   sorry
 
-/-- Keller's guess is false in every dimension from 8 on. The set `T` holds the lowest corners `t` of
-cubes with side 1; the cube of `t` has the points `x` with `t i ≤ x i < t i + 1` for every `i`. Every
-point of the space is in exactly one of these cubes, and no two of them share a whole face: there are no
-two corners that differ by 1 in one place and agree in all others. -/
+/-- Keller's guess is false in every dimension from 8 on. The set `T` holds the lowest corners `t`
+of cubes with side 1; the cube of `t` has the points `x` with `t i ≤ x i < t i + 1` for every `i`.
+Every point of the space is in exactly one of these cubes, and no two of them share a whole face:
+there are no two corners that differ by 1 in one place and agree in all others.
+`MaxClique.closed_of_half` gives the familiar form with closed cubes, and `MaxClique.facet_iff` says
+that two closed cubes share a whole face exactly in this case. This is known mathematics, and
+Gallicchio, Codel, Avigad and Heule proved it in Lean before, as a part of their verification for
+all dimensions (ITP 2026). -/
 theorem MaxClique.keller_false (n : ℕ) (hn : 8 ≤ n) :
     ∃ T : Set (Fin n → ℝ), (∀ x : Fin n → ℝ, ∃! t, t ∈ T ∧ ∀ i, t i ≤ x i ∧ x i < t i + 1) ∧
       ∀ t ∈ T, ∀ t' ∈ T, ¬∃ i, |t i - t' i| = 1 ∧ ∀ j, j ≠ i → t j = t' j := by

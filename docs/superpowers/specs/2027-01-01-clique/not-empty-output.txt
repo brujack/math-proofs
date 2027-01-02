@@ -1,6 +1,0 @@
-trap_one: FALSE follows from its conditions, by [omega, grind]
-trap_two: FALSE follows from its conditions, by [simp_all, aesop, grind]
-67 theorems: 52 with conditions, 15 without
-'search_part' depends on axioms: [propext, Classical.choice, Quot.sound]
-'dice_part' depends on axioms: [propext, Classical.choice, Quot.sound]
-rc=0

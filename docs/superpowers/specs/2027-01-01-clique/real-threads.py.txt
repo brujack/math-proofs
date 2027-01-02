@@ -1,0 +1,299 @@
+"""Real runs of the Rust program with eight threads, logged and compared with the conditions of MaxClique.threads.
+
+Usage: python3 real-threads.py.txt <path of a math checkout> <new directory>
+Takes the crate clique-rs at a named commit into the new directory, adds lines that write down what the threads do (the
+places are listed in CHANGES; nothing else is changed), builds it, and runs problem::solve, the function that the binary
+calls, on random graphs: runs to the end, and runs that are stopped at some look at the clock. Then it checks in Python:
+  hD   every pair (path, candidates) that came up is the root or comes from another pair by one branch;
+  hDb  for a finished run: every branch of every pair was refused by the colour test against the best size of some
+       moment, or had no candidate left and was offered, or came up;
+  hO   every offer is the path of a branch of a pair that came up;
+  hM   the best set at the end is the one that the offers give, in the order of the lock;
+  last the pass after a stopped run is MaxClique.grown, and the verdict is right.
+Every run has its own interleaving, so the numbers in the output differ from run to run. Needs cargo."""
+import random
+import subprocess
+import sys
+from itertools import combinations
+from pathlib import Path
+
+COMMIT = "cdca9c34434609990c887033cf52bb052d0e8361"
+SRC = "clique/clique-rs/src/"
+NOTE = "crate::note("
+CHANGES = {
+    "lib.rs": [("pub mod bound;", '''/// What the threads do, one line for each event.
+pub static LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub fn note(line: String) { LOG.lock().unwrap().push(line); }
+pub mod bound;''')],
+    "search.rs": [
+        # Inside the lock of the best set, so the lines stand in the order of the lock.
+        ("        if set.len() > held.len() {", '        crate::note(format!("offer {set:?}"));\n        if set.len() > held.len() {'),
+        ("    let mut nodes = 1;\n", '''    let mut nodes = 1;
+    crate::note(format!("came {path:?} {:?}", crate::graph::ones(&candidates).collect::<Vec<_>>()));
+'''),
+        ("        if !admits(size, c as usize, incumbent.best()) {\n", '''        let read = incumbent.best();
+        if !admits(size, c as usize, read) {
+            crate::note(format!("refused {:?} {} {read}", &path[..size], frame.list.len() - 1));
+'''),
+        ("            let list = colour(g, &child);\n", '''            let list = colour(g, &child);
+            crate::note(format!("came {path:?} {:?}", crate::graph::ones(&child).collect::<Vec<_>>()));
+'''),
+    ],
+    "parallel.rs": [
+        ("            1 + pool.install(|| first_level(&shared, &prepared.root))", '''            crate::note(format!("came [] {:?}", (0..shared.g.n()).collect::<Vec<_>>()));
+            1 + pool.install(|| first_level(&shared, &prepared.root))'''),
+        ("            if !admits(0, usize::from(c), shared.incumbent.best()) || shared.stop.expired() {\n", '''            let read = shared.incumbent.best();
+            if !admits(0, usize::from(c), read) {
+                crate::note(format!("refused [] {i} {read}"));
+                return 0;
+            }
+            if shared.stop.expired() {
+'''),
+        ("            let below = colour(shared.g, &child);\n", '''            let below = colour(shared.g, &child);
+            crate::note(format!("came [{v}] {:?}", crate::graph::ones(&child).collect::<Vec<_>>()));
+'''),
+        ("            if !admits(path.len(), usize::from(c), shared.incumbent.best()) || shared.stop.expired()\n            {\n",
+         '''            let read = shared.incumbent.best();
+            if !admits(path.len(), usize::from(c), read) {
+                crate::note(format!("refused {path:?} {i} {read}"));
+                return 0;
+            }
+            if shared.stop.expired() {
+'''),
+    ],
+    "problem.rs": [("    let (set, added) = extend(g, &out.set, joined);\n",
+                    '    let (set, added) = extend(g, &out.set, joined);\n    crate::note(format!("pass {:?} {:?}", out.set, set));\n')],
+}
+DRIVER = '''use clique::{graph::Graph, parallel::build_pool, problem::{self, Problem}, search::{Clock, prepare}};
+use std::{io::Read, sync::atomic::{AtomicUsize, Ordering}};
+#[derive(Debug)]
+struct Expires(usize, AtomicUsize);
+impl Clock for Expires {
+    fn start(&self) {}
+    fn expired(&self) -> bool { self.1.fetch_add(1, Ordering::Relaxed) + 1 >= self.0 }
+}
+fn main() {
+    let mut s = String::new();
+    std::io::stdin().read_to_string(&mut s).unwrap();
+    for line in s.lines() {
+        let x: Vec<usize> = line.split_ascii_whitespace().map(|x| x.parse().unwrap()).collect();
+        let mut g = Graph::new(x[0]);
+        for e in x[2..].chunks(2) { g.add_edge(e[0], e[1]); }
+        let p = prepare(&g, &|_| {});
+        // A first clique as large as the number of colours: the program does no search.
+        if p.seed.len() >= p.bound { println!("end"); continue; }
+        clique::LOG.lock().unwrap().clear();
+        let clock = Expires(x[1], AtomicUsize::new(0));
+        let r = problem::solve(&g, Problem::Clique, 8, &clock, build_pool, &|_| {});
+        println!("run {:?} {:?}", p.relabelled.map(), p.seed);
+        for l in clique::LOG.lock().unwrap().iter() { println!("{l}"); }
+        println!("end {:?} {} {}", r.set, r.proven, r.bound);
+    }
+}
+'''
+
+
+def lists(text):
+    """The lists and words of a line of the log."""
+    out, rest = [], text.strip()
+    while rest:
+        if rest[0] == "[":
+            inside, rest = rest[1:].split("]", 1)
+            out.append(tuple(int(v) for v in inside.split(",") if v.strip()))
+        else:
+            word, _, rest = rest.partition(" ")
+            out.append(word)
+        rest = rest.strip()
+    return out
+
+
+def colouring(adj, candidates):
+    out, colour, left = [], 0, list(candidates)
+    while left:
+        colour, one, q = colour + 1, [], left
+        while q:
+            one.append(q[0])
+            q = [u for u in q[1:] if u not in adj[q[0]]]
+        out += [(v, colour) for v in one]
+        left = [u for u in left if u not in one]
+    return out
+
+
+def largest(adj):
+    best = 0
+    stack = [(0, colouring(adj, range(len(adj))))]
+    while stack:
+        size, pairs = stack.pop()
+        best = max(best, size)
+        for i, (v, c) in enumerate(pairs):
+            if size + c > best:
+                stack.append((size + 1, colouring(adj, sorted(u for u, _ in pairs[:i] if u in adj[v]))))
+    return best
+
+
+counts = {}
+
+
+def count(name, k=1):
+    counts[name] = counts.get(name, 0) + k
+
+
+def check(old, lines, finished):
+    m, seed = lists(lines[0][4:])
+    n = len(old)
+    new = {v: i for i, v in enumerate(m)}
+    adj = [{new[u] for u in old[m[i]]} for i in range(n)]
+    came, refused, sizes, best = [], {}, [len(seed)], seed
+    offers = []
+    for line in lines[1:-1]:
+        kind, rest = line.split(" ", 1)
+        x = lists(rest)
+        if kind == "came":
+            came.append((x[0], x[1]))
+        elif kind == "refused":
+            refused.setdefault(x[0], []).append((int(x[1]), int(x[2])))
+        elif kind == "offer":
+            offers.append(x[0])
+            if len(x[0]) > len(best):
+                best = x[0]
+            elif len(x[0]) < len(best):
+                count("offers that came too late")
+            sizes.append(len(best))
+    came = list(dict.fromkeys(came))  # the serial part writes its root a second time
+    D = {R: C for R, C in came}
+    assert len(D) == len(came), "one path came up with two sets of candidates"
+    *_, printed, proven, bound = lists(lines[-1][4:])
+    proven, bound = proven == "true", int(bound)
+    w = largest(adj)
+    if not came:
+        count("stopped before the root")
+    came_by, ends = {()}, set()
+    for R, C in came:
+        pairs = colouring(adj, C)
+        for i, (v, c) in enumerate(pairs):
+            before = {u for u, _ in pairs[:i]}
+            child = tuple(u for u in C if u in before and u in adj[v])
+            ends.add(R + (v,))
+            if child:
+                came_by.add(R + (v,))
+                if R + (v,) in D:
+                    assert D[R + (v,)] == child, "hD: other candidates"
+                    count("branches that came up")
+                    continue
+            elif R + (v,) in set(offers):
+                count("branches offered")
+                continue
+            # On the first two levels each branch is judged by itself; below, a refusal at the place k of the list drops k
+            # and all before it.
+            said = [read for k, read in refused.get(R, []) if (k >= i if len(R) >= 2 else k == i)]
+            good = any(len(R) + c <= read and read in sizes for read in said)
+            assert good or not finished, "hDb: a branch is missing"
+            if good:
+                count("branches refused")
+                if max(said) < sizes[-1]:
+                    count("branches refused against an older best set")
+    assert set(D) <= came_by and (not came or D[()] == tuple(range(n))), "hD"
+    assert all(x in ends for x in offers), "hO"
+    assert all(v in adj[u] for u, v in combinations(best, 2))
+    if finished and came:
+        assert len(best) == w
+    after = tuple(sorted(m[v] for v in best))
+    passes = [lists(line[5:]) for line in lines if line.startswith("pass ")]
+    if passes:
+        x, grown = passes[0]
+        assert x == after, "hM"
+        E = list(x)
+        for v in range(n):
+            if v not in x and all(u in old[v] for u in E):
+                E.append(v)
+        assert grown == printed == tuple(sorted(E)), "grown"
+        assert proven == (len(E) == bound and len(E) > len(x))
+        count("stopped, not proven before the last pass")
+        if len(E) > len(x):
+            count("grown by the last pass")
+            if proven:
+                count("proven by the last pass")
+    else:
+        assert printed == after and proven, "hM"
+    assert len(printed) <= bound and (len(printed) == w or not proven)
+    count("runs to the end" if finished else "runs stopped or stoppable")
+
+
+def main():
+    math, place = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+    place.mkdir()
+    tar = subprocess.run(["git", "-C", math, "archive", COMMIT, "clique/clique-rs"], capture_output=True, check=True)
+    subprocess.run(["tar", "x", "-C", place], input=tar.stdout, check=True)
+    for name, changes in CHANGES.items():
+        path = place / SRC / name
+        text = path.read_text()
+        for before, after in changes:
+            assert text.count(before) == 1, (name, before)
+            text = text.replace(before, after)
+        path.write_text(text)
+    crate = place / "clique/clique-rs"
+    (crate / "examples").mkdir(exist_ok=True)
+    (crate / "examples/log.rs").write_text(DRIVER)
+    subprocess.run(["cargo", "build", "--release", "--locked", "--example", "log"], cwd=crate, check=True)
+    rng = random.Random(8)
+    runs = []
+    for n in (10, 15, 20, 30, 40):
+        for density in (.3, .5, .7, .9):
+            for _ in range(6):
+                adj = [set() for _ in range(n)]
+                for u, v in combinations(range(n), 2):
+                    if rng.random() < density:
+                        adj[u].add(v)
+                        adj[v].add(u)
+                for limit in (*[10**12] * 8, 2, 5, 10, 20, 40, 80):
+                    runs.append((adj, limit))
+    # Small dense graphs, where the last pass often reaches the number of colours.
+    for n in (8, 10, 12, 14, 16, 20):
+        for density in (.4, .6, .75, .9):
+            for _ in range(200):
+                adj = [set() for _ in range(n)]
+                for u, v in combinations(range(n), 2):
+                    if rng.random() < density:
+                        adj[u].add(v)
+                        adj[v].add(u)
+                runs += [(adj, limit) for limit in (2, 3, 4, 5, 6, 7, 8, 9) for _ in range(5)]
+    feed = "".join(f"{len(a)} {k} " + " ".join(f"{u} {v}" for u in range(len(a)) for v in sorted(a[u]) if u < v) + "\n"
+                   for a, k in runs)
+    out = subprocess.run([crate / "target/release/examples/log"], input=feed, capture_output=True, text=True, check=True)
+    parts, one = [], []
+    for line in out.stdout.splitlines():
+        one.append(line)
+        if line.startswith("end"):
+            parts.append(one)
+            one = []
+    assert len(parts) == len(runs)
+    for (adj, k), lines in zip(runs, parts):
+        if len(lines) == 1:
+            count("no search was needed")
+            continue
+        check(adj, lines, k == 10**12)
+        for kind in ("offer ", "came "):  # the check itself: a log without one of its lines must be refused
+            places = [i for i, line in enumerate(lines) if line.startswith(kind) and not line.startswith("came [] ")]
+            if k == 10**12 and places:
+                kept = dict(counts)
+                i = rng.choice(places)
+                try:
+                    check(adj, [line for line in lines if line != lines[i]], True)
+                except AssertionError:
+                    counts.clear()
+                    counts.update(kept)
+                    count(f"refused: a log without one line '{kind.strip()}'")
+                else:
+                    sys.exit(f"not noticed: {lines[i]}")
+    for name in ["branches refused against an older best set", "branches that came up", "branches offered", "runs to the end",
+                 "refused: a log without one line 'offer'", "refused: a log without one line 'came'"]:
+        assert counts.get(name), f"never happened: {name}"
+    # These need a rare interleaving; a run without them is no fault, and the output shows it.
+    for name in ["offers that came too late", "grown by the last pass", "proven by the last pass"]:
+        count(name, 0)
+    for name in sorted(counts):
+        print(f"{counts[name]:>7} {name}")
+    print("all runs meet the conditions")
+
+
+main()

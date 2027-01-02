@@ -1,0 +1,983 @@
+/- Evidence for the spec, not a part of the library. For each of the 52 theorems of `skeleton.lean.txt` that has
+conditions, `met_<name>` is the theorem with the conclusion `False`, denied: so its conditions can hold together. The
+witnesses have real sizes: 4,096 vertices, the most that the Rust program takes, and the dice with 8 and 9 spots.
+At the end Lean compares each `met_<name>` with its theorem and stops with an error when one is missing or has other
+conditions. Compiled against the library with the draft's proofs. -/
+
+import MaxClique.Basic
+import Mathlib.Tactic.NormNum
+
+set_option linter.unusedVariables false
+
+/-- Two vertices are joined when their sum is a multiple of 3. -/
+def joined : SimpleGraph ℕ := SimpleGraph.fromRel fun u v => (u + v) % 3 = 0
+
+theorem pair_joined : joined.IsClique ({1, 2} : Finset ℕ) := by
+  have h : joined.Adj 1 2 := by simp [joined]
+  simp [SimpleGraph.isClique_iff, Set.pairwise_insert, h, h.symm]
+
+theorem met_seed_clique :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (Z : List ℕ → List ℕ)
+      (hZ₀ : Z [] = [])
+      (hZ : ∀ v q, Z (v :: q) = v :: Z (q.filter fun u => H.Adj v u))
+      (C : List ℕ), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (H := H) (Z := Z) (hZ₀ := hZ₀) (hZ := hZ) (C := (List.range 4096))
+
+theorem met_class_independent :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (Q : List ℕ → List ℕ)
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (C : List ℕ), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (H := H) (Q := Q) (hQ₀ := hQ₀) (hQ := hQ) (C := (List.range 4096))
+
+theorem met_colouring_complete :
+    ¬ ∀ (Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (hQs : ∀ C, (Q C).Sublist C)
+      (hQn : ∀ C, C ≠ [] → Q C ≠ [])
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (c : ℕ)
+      (C : List ℕ)
+      (hC : C.Nodup), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (Q := Q) (K := K) (hQs := hQs) (hQn := hQn) (hK₀ := hK₀) (hK := hK) (c := 0) (C := (List.range 4096)) (hC := hn)
+
+theorem met_colours_rise :
+    ¬ ∀ (Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (hQs : ∀ C, (Q C).Sublist C)
+      (hQn : ∀ C, C ≠ [] → Q C ≠ [])
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (c : ℕ)
+      (C : List ℕ), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (Q := Q) (K := K) (hQs := hQs) (hQn := hQn) (hK₀ := hK₀) (hK := hK) (c := 0) (C := (List.range 4096))
+
+theorem met_colour_classes :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      (Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (hQs : ∀ C, (Q C).Sublist C)
+      (hQn : ∀ C, C ≠ [] → Q C ≠ [])
+      (hQi : ∀ C, (Q C).Pairwise (fun u v => ¬H.Adj u v))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (c : ℕ)
+      (C : List ℕ)
+      (x : ℕ × ℕ)
+      (hx : x ∈ K c C)
+      (y : ℕ × ℕ)
+      (hy : y ∈ K c C)
+      (hxy : x.2 = y.2), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  obtain ⟨A, v, c, B, h1, h2, h3⟩ := MaxClique.last_member (K 0 (List.range 4096)) {7} (by simp) fun u hu =>
+    (hKp _ hn).mem_iff.2 (by rw [Finset.mem_singleton.1 hu]; simp)
+  exact no (H := H) (Q := Q) (K := K) (hQs := hQs) (hQn := hQn) (hQi := hQi) (hK₀ := hK₀) (hK := hK) (c := 0) (C := (List.range 4096)) (x := (v, c)) (hx := (by rw [h1]; simp)) (y := (v, c)) (hy := (by rw [h1]; simp)) (hxy := rfl)
+
+theorem met_prefix_bound :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (C : List ℕ)
+      (A B : List (ℕ × ℕ))
+      (v c : ℕ)
+      (hL : K 0 C = A ++ (v, c) :: B)
+      (s : Finset ℕ)
+      (hs : H.IsClique s)
+      (hsA : ∀ u ∈ s, u = v ∨ u ∈ A.map Prod.fst), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  obtain ⟨A, v, c, B, h1, h2, h3⟩ := MaxClique.last_member (K 0 (List.range 4096)) {7} (by simp) fun u hu =>
+    (hKp _ hn).mem_iff.2 (by rw [Finset.mem_singleton.1 hu]; simp)
+  exact no (H := H) (Q := Q) (K := K) (hQ₀ := hQ₀) (hQ := hQ) (hK₀ := hK₀) (hK := hK) (C := (List.range 4096)) (A := A) (B := B) (v := v) (c := c) (hL := h1) (s := {7}) (hs := (by simp)) (hsA := h3)
+
+theorem met_root_bound :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (C : List ℕ)
+      (hC : C.Nodup)
+      (s : Finset ℕ)
+      (hs : H.IsClique s)
+      (hsC : ∀ u ∈ s, u ∈ C), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (H := H) (Q := Q) (K := K) (hQ₀ := hQ₀) (hQ := hQ) (hK₀ := hK₀) (hK := hK) (C := (List.range 4096)) (hC := hn) (s := {7}) (hs := (by simp)) (hsC := (by simp))
+
+theorem met_branch :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (C : List ℕ)
+      (v : ℕ)
+      (s : Finset ℕ)
+      (hs : H.IsClique s)
+      (hsC : ∀ u ∈ s, u ∈ C), False := by
+  intro no
+  let i : DecidableRel joined.Adj := Classical.decRel _
+  exact no (H := joined) (C := (List.range 4096)) (v := 2) (s := {1, 2}) (hs := pair_joined) (hsC := (by simp))
+
+theorem met_branch_bound :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      (D : List ℕ)
+      (v k w : ℕ)
+      (h : D = [] ∧ k + 1 ≤ w ∨ D ≠ [] ∧ ∀ s : Finset ℕ, s.Nonempty → H.IsClique s →
+      (∀ u ∈ s, u ∈ D) → k + 1 + s.card ≤ w)
+      (s : Finset ℕ)
+      (hs : H.IsClique s)
+      (hv : v ∈ s)
+      (hsD : ∀ u ∈ s.erase v, u ∈ D), False := by
+  intro no
+  refine no (H := joined) (D := [1]) (v := 2) (k := 5) (w := 7) (h := (Or.inr ⟨by simp, fun s _ _ h => ?_⟩)) (s := {1, 2}) (hs := pair_joined) (hv := (by simp)) (hsD := (by decide))
+  have : s.card ≤ ({1} : Finset ℕ).card := Finset.card_le_card fun u hu => by simpa using h u hu
+  simp at this; omega
+
+theorem met_node :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (S : List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ →
+      List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ)
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (hS₁ : ∀ C F p b, S (([], C) :: F, p, b) = (F, p, b))
+      (hS₂ : ∀ L v c C F p b, F.length + c ≤ b.length →
+      S ((L ++ [(v, c)], C) :: F, p, b) = (F, p, b))
+      (hS₃ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) = [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v],
+          if b.length < (p.take F.length ++ [v]).length then p.take F.length ++ [v] else b))
+      (hS₄ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) ≠ [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((K 0 (C.filter fun u => H.Adj v u), C.filter fun u => H.Adj v u) ::
+          (L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v], b))
+      (E : List ℕ)
+      (L B : List (ℕ × ℕ))
+      (C : List ℕ)
+      (F : List (List (ℕ × ℕ) × List ℕ))
+      (p b : List ℕ)
+      (hE : E.Nodup)
+      (hL : K 0 E = L ++ B)
+      (hC : C.Nodup)
+      (hLC : ∀ u, u ∈ C ↔ u ∈ L.map Prod.fst)
+      (hp : F.length ≤ p.length), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (H := H) (Q := Q) (K := K) (S := S) (hQ₀ := hQ₀) (hQ := hQ) (hK₀ := hK₀) (hK := hK) (hS₁ := hS₁) (hS₂ := hS₂) (hS₃ := hS₃) (hS₄ := hS₄) (E := (List.range 4096)) (L := (K 0 (List.range 4096))) (B := []) (C := (List.range 4096)) (F := []) (p := []) (b := (Z (List.range 4096))) (hE := hn) (hL := (by simp)) (hC := hn) (hLC := (fun u => (hKp _ hn).mem_iff.symm)) (hp := (by simp))
+
+theorem met_turn :
+    ¬ ∀ (n : ℕ)
+      (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (S : List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ →
+      List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ)
+      (hKp : ∀ C : List ℕ, C.Nodup → ((K 0 C).map Prod.fst).Perm C)
+      (hS₀ : ∀ p b, S ([], p, b) = ([], p, b))
+      (hS₁ : ∀ C F p b, S (([], C) :: F, p, b) = (F, p, b))
+      (hS₂ : ∀ L v c C F p b, F.length + c ≤ b.length →
+      S ((L ++ [(v, c)], C) :: F, p, b) = (F, p, b))
+      (hS₃ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) = [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v],
+          if b.length < (p.take F.length ++ [v]).length then p.take F.length ++ [v] else b))
+      (hS₄ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) ≠ [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((K 0 (C.filter fun u => H.Adj v u), C.filter fun u => H.Adj v u) ::
+          (L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v], b))
+      (F : List (List (ℕ × ℕ) × List ℕ))
+      (p b : List ℕ)
+      (hb : b.Pairwise H.Adj ∧ ∀ u ∈ b, u < n)
+      (hF : ∀ A L C F', F = A ++ (L, C) :: F' → F'.length ≤ p.length ∧
+      (p.take F'.length).Pairwise H.Adj ∧ (∀ u ∈ p.take F'.length, u < n) ∧
+      (∀ v ∈ C, v < n ∧ ∀ u ∈ p.take F'.length, H.Adj u v) ∧
+      C.Nodup ∧ (L.map Prod.fst).Nodup ∧ ∀ u ∈ L.map Prod.fst, u ∈ C), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  refine no (n := 4096) (H := H) (K := K) (S := S) (hKp := hKp) (hS₀ := hS₀) (hS₁ := hS₁) (hS₂ := hS₂) (hS₃ := hS₃) (hS₄ := hS₄) (F := [(K 0 (List.range 4096), List.range 4096)]) (p := []) (b := []) (hb := (by simp)) (hF := ?_)
+  intro A L C F' h
+  rcases A with _ | ⟨a, A⟩
+  · simp only [List.nil_append, List.cons.injEq, Prod.mk.injEq] at h
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+    exact ⟨by simp, by simp, by simp, by simp, hn, (hKp _ hn).nodup_iff.2 hn, fun u => (hKp _ hn).mem_iff.1⟩
+  · simp at h
+
+theorem met_always_clique :
+    ¬ ∀ (n : ℕ)
+      (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (Z : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (S : List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ →
+      List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ)
+      (hZ₀ : Z [] = [])
+      (hZ : ∀ v q, Z (v :: q) = v :: Z (q.filter fun u => H.Adj v u))
+      (hKp : ∀ C : List ℕ, C.Nodup → ((K 0 C).map Prod.fst).Perm C)
+      (hS₀ : ∀ p b, S ([], p, b) = ([], p, b))
+      (hS₁ : ∀ C F p b, S (([], C) :: F, p, b) = (F, p, b))
+      (hS₂ : ∀ L v c C F p b, F.length + c ≤ b.length →
+      S ((L ++ [(v, c)], C) :: F, p, b) = (F, p, b))
+      (hS₃ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) = [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v],
+          if b.length < (p.take F.length ++ [v]).length then p.take F.length ++ [v] else b))
+      (hS₄ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) ≠ [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((K 0 (C.filter fun u => H.Adj v u), C.filter fun u => H.Adj v u) ::
+          (L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v], b))
+      (t : ℕ), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (n := 4096) (H := H) (Z := Z) (K := K) (S := S) (hZ₀ := hZ₀) (hZ := hZ) (hKp := hKp) (hS₀ := hS₀) (hS₁ := hS₁) (hS₂ := hS₂) (hS₃ := hS₃) (hS₄ := hS₄) (t := 1000)
+
+theorem met_relabel :
+    ¬ ∀ (n : ℕ)
+      (G H : SimpleGraph ℕ)
+      (m : ℕ → ℕ)
+      (hm : ∀ u < n, m u < n)
+      (hm' : ∀ u < n, ∀ v < n, m u = m v → u = v)
+      (hH : ∀ u < n, ∀ v < n, (H.Adj u v ↔ G.Adj (m u) (m v))), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (n := 4096) (G := joined) (H := H) (m := m) (hm := hm) (hm' := hm') (hH := hH)
+
+theorem met_search_ends :
+    ¬ ∀ (n : ℕ)
+      (G H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (m : ℕ → ℕ)
+      (Z Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (S : List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ →
+      List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ)
+      (hm : ∀ u < n, m u < n)
+      (hm' : ∀ u < n, ∀ v < n, m u = m v → u = v)
+      (hH : ∀ u < n, ∀ v < n, (H.Adj u v ↔ G.Adj (m u) (m v)))
+      (hZ₀ : Z [] = [])
+      (hZ : ∀ v q, Z (v :: q) = v :: Z (q.filter fun u => H.Adj v u))
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (hS₀ : ∀ p b, S ([], p, b) = ([], p, b))
+      (hS₁ : ∀ C F p b, S (([], C) :: F, p, b) = (F, p, b))
+      (hS₂ : ∀ L v c C F p b, F.length + c ≤ b.length →
+      S ((L ++ [(v, c)], C) :: F, p, b) = (F, p, b))
+      (hS₃ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) = [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v],
+          if b.length < (p.take F.length ++ [v]).length then p.take F.length ++ [v] else b))
+      (hS₄ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) ≠ [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((K 0 (C.filter fun u => H.Adj v u), C.filter fun u => H.Adj v u) ::
+          (L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v], b)), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (n := 4096) (G := joined) (H := H) (m := m) (Z := Z) (Q := Q) (K := K) (S := S) (hm := hm) (hm' := hm') (hH := hH) (hZ₀ := hZ₀) (hZ := hZ) (hQ₀ := hQ₀) (hQ := hQ) (hK₀ := hK₀) (hK := hK) (hS₀ := hS₀) (hS₁ := hS₁) (hS₂ := hS₂) (hS₃ := hS₃) (hS₄ := hS₄)
+
+theorem met_proven_optimal :
+    ¬ ∀ (n : ℕ)
+      (G H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (m : ℕ → ℕ)
+      (Z Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (S : List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ →
+      List (List (ℕ × ℕ) × List ℕ) × List ℕ × List ℕ)
+      (hm : ∀ u < n, m u < n)
+      (hm' : ∀ u < n, ∀ v < n, m u = m v → u = v)
+      (hH : ∀ u < n, ∀ v < n, (H.Adj u v ↔ G.Adj (m u) (m v)))
+      (hZ₀ : Z [] = [])
+      (hZ : ∀ v q, Z (v :: q) = v :: Z (q.filter fun u => H.Adj v u))
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (hS₀ : ∀ p b, S ([], p, b) = ([], p, b))
+      (hS₁ : ∀ C F p b, S (([], C) :: F, p, b) = (F, p, b))
+      (hS₂ : ∀ L v c C F p b, F.length + c ≤ b.length →
+      S ((L ++ [(v, c)], C) :: F, p, b) = (F, p, b))
+      (hS₃ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) = [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v],
+          if b.length < (p.take F.length ++ [v]).length then p.take F.length ++ [v] else b))
+      (hS₄ : ∀ L v c C F p b, b.length < F.length + c → (C.filter fun u => H.Adj v u) ≠ [] →
+      S ((L ++ [(v, c)], C) :: F, p, b) =
+        ((K 0 (C.filter fun u => H.Adj v u), C.filter fun u => H.Adj v u) ::
+          (L, C.filter fun u => u ≠ v) :: F, p.take F.length ++ [v], b))
+      (t : ℕ)
+      (F : List (List (ℕ × ℕ) × List ℕ))
+      (p b : List ℕ)
+      (ht : S^[t] ([(K 0 (List.range n), List.range n)], [], Z (List.range n)) = (F, p, b)), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  obtain ⟨⟨F, p, b⟩, ht⟩ : ∃ x, S^[1000] ([(K 0 (List.range 4096), List.range 4096)], [], Z (List.range 4096)) = x :=
+    ⟨_, rfl⟩
+  exact no (n := 4096) (G := joined) (H := H) (m := m) (Z := Z) (Q := Q) (K := K) (S := S) (hm := hm) (hm' := hm') (hH := hH) (hZ₀ := hZ₀) (hZ := hZ) (hQ₀ := hQ₀) (hQ := hQ) (hK₀ := hK₀) (hK := hK) (hS₀ := hS₀) (hS₁ := hS₁) (hS₂ := hS₂) (hS₃ := hS₃) (hS₄ := hS₄) (t := 1000) (F := F) (p := p) (b := b) (ht := ht)
+
+theorem met_tree_sound :
+    ¬ ∀ (n : ℕ)
+      (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (D : List ℕ → List ℕ → Prop)
+      (hKp : ∀ C : List ℕ, C.Nodup → ((K 0 C).map Prod.fst).Perm C)
+      (hD : ∀ R C, D R C → (R = [] ∧ C = List.range n) ∨
+      ∃ R' C' A v c B, D R' C' ∧ K 0 C' = A ++ (v, c) :: B ∧ R = R' ++ [v] ∧
+        C = C'.filter fun u => (A.map Prod.fst).contains u && H.Adj v u)
+      (R C : List ℕ)
+      (h : D R C), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (n := 4096) (H := H) (K := K) (D := D) (hKp := hKp) (hD := hD) (R := []) (C := (List.range 4096)) (h := hD₀)
+
+theorem met_last_member :
+    ¬ ∀ (L : List (ℕ × ℕ))
+      (s : Finset ℕ)
+      (hs : s.Nonempty)
+      (hsL : ∀ u ∈ s, u ∈ L.map Prod.fst), False := by
+  intro no
+  exact no (L := [(3, 1), (8, 1), (5, 2)]) (s := {3, 5}) (hs := (by simp)) (hsL := (by simp))
+
+theorem met_tree_bound :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (D : List ℕ → List ℕ → Prop)
+      (w : ℕ)
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (hDn : ∀ R C, D R C → C.Nodup)
+      (hDb : ∀ R C A v c B, D R C → K 0 C = A ++ (v, c) :: B →
+      R.length + c ≤ w ∨
+      ((C.filter fun u => (A.map Prod.fst).contains u && H.Adj v u) = [] ∧ R.length + 1 ≤ w) ∨
+      ((C.filter fun u => (A.map Prod.fst).contains u && H.Adj v u) ≠ [] ∧
+        D (R ++ [v]) (C.filter fun u => (A.map Prod.fst).contains u && H.Adj v u)))
+      (R C : List ℕ)
+      (h : D R C)
+      (s : Finset ℕ)
+      (hs0 : s.Nonempty)
+      (hs : H.IsClique s)
+      (hsC : ∀ u ∈ s, u ∈ C), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  refine no (H := H) (Q := Q) (K := K) (D := D) (w := (M O.length).length) (hQ₀ := hQ₀) (hQ := hQ) (hK₀ := hK₀) (hK := hK) (hDn := (fun R C h => (MaxClique.tree_sound 4096 H K D hKp hD R C h).1)) (hDb := ?_) (R := []) (C := (List.range 4096)) (h := hD₀) (s := {7}) (hs0 := (by simp)) (hs := (by simp)) (hsC := (by simp))
+  intro R C A v c B h h'
+  have hg := MaxClique.offers_grow O (Z (List.range 4096))
+  have hMO : M O.length =
+      O.foldl (fun b x => if b.length < x.length then x else b) (Z (List.range 4096)) := by rw [hM, List.take_length]
+  rcases hDb R C A v c B h h' with ⟨j, hj⟩ | ⟨e1, e2⟩ | e
+  · left; rw [hMO]; rw [hM] at hj; exact hj.trans (hg.2.2 j)
+  · right; left; refine ⟨e1, ?_⟩; rw [hMO]; simpa using hg.2.1 _ e2
+  · exact Or.inr (Or.inr e)
+
+theorem met_threads :
+    ¬ ∀ (n : ℕ)
+      (G H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (m : ℕ → ℕ)
+      (Z Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (D : List ℕ → List ℕ → Prop)
+      (O : List (List ℕ))
+      (M : ℕ → List ℕ)
+      (hm : ∀ u < n, m u < n)
+      (hm' : ∀ u < n, ∀ v < n, m u = m v → u = v)
+      (hH : ∀ u < n, ∀ v < n, (H.Adj u v ↔ G.Adj (m u) (m v)))
+      (hZ₀ : Z [] = [])
+      (hZ : ∀ v q, Z (v :: q) = v :: Z (q.filter fun u => H.Adj v u))
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u))
+      (hM : ∀ j, M j =
+      (O.take j).foldl (fun b x => if b.length < x.length then x else b) (Z (List.range n)))
+      (hD₀ : D [] (List.range n))
+      (hD : ∀ R C, D R C → (R = [] ∧ C = List.range n) ∨
+      ∃ R' C' A v c B, D R' C' ∧ K 0 C' = A ++ (v, c) :: B ∧ R = R' ++ [v] ∧
+        C = C'.filter fun u => (A.map Prod.fst).contains u && H.Adj v u)
+      (hDb : ∀ R C A v c B, D R C → K 0 C = A ++ (v, c) :: B →
+      (∃ j, R.length + c ≤ (M j).length) ∨
+      ((C.filter fun u => (A.map Prod.fst).contains u && H.Adj v u) = [] ∧ R ++ [v] ∈ O) ∨
+      ((C.filter fun u => (A.map Prod.fst).contains u && H.Adj v u) ≠ [] ∧
+        D (R ++ [v]) (C.filter fun u => (A.map Prod.fst).contains u && H.Adj v u)))
+      (hO : ∀ x ∈ O, ∃ R C A v c B, D R C ∧ K 0 C = A ++ (v, c) :: B ∧ x = R ++ [v]), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (n := 4096) (G := joined) (H := H) (m := m) (Z := Z) (Q := Q) (K := K) (D := D) (O := O) (M := M) (hm := hm) (hm' := hm') (hH := hH) (hZ₀ := hZ₀) (hZ := hZ) (hQ₀ := hQ₀) (hQ := hQ) (hK₀ := hK₀) (hK := hK) (hM := hM) (hD₀ := hD₀) (hD := hD) (hDb := hDb) (hO := hO)
+
+theorem met_grown :
+    ¬ ∀ (n : ℕ)
+      (G : SimpleGraph ℕ)
+      [DecidableRel G.Adj]
+      (x E : List ℕ)
+      (hx : x.Pairwise G.Adj)
+      (hxn : ∀ v ∈ x, v < n)
+      (hE : E = (List.range n).foldl
+      (fun l v => if !x.contains v && l.all fun w => G.Adj v w then l ++ [v] else l) x), False := by
+  intro no
+  let i : DecidableRel joined.Adj := Classical.decRel _
+  exact no (n := 4096) (G := joined) (x := [1, 2]) (E := _) (hx := (by simpa using pair_joined (by simp) (by simp) (by decide))) (hxn := (by simp)) (hE := rfl)
+
+theorem met_renumbering :
+    ¬ ∀ (n : ℕ)
+      (m : ℕ → ℕ)
+      (h : ∀ l < n, m l < n ∧ ∀ j, l < j → j < n → m j ≠ m l), False := by
+  intro no
+  obtain ⟨m, -, h, -⟩ := MaxClique.renumbering_exists 4096 joined
+  exact no (n := 4096) (m := m) (h := h)
+
+theorem met_colouring_exists :
+    ¬ ∀ (Q : List ℕ → List ℕ)
+      (hQs : ∀ C, (Q C).Sublist C)
+      (hQn : ∀ C, C ≠ [] → Q C ≠ []), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (Q := Q) (hQs := hQs) (hQn := hQn)
+
+theorem met_offers_finite :
+    ¬ ∀ (n : ℕ)
+      (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (D : List ℕ → List ℕ → Prop)
+      (hKp : ∀ C : List ℕ, C.Nodup → ((K 0 C).map Prod.fst).Perm C)
+      (hD : ∀ R C, D R C → (R = [] ∧ C = List.range n) ∨
+      ∃ R' C' A v c B, D R' C' ∧ K 0 C' = A ++ (v, c) :: B ∧ R = R' ++ [v] ∧
+        C = C'.filter fun u => (A.map Prod.fst).contains u && H.Adj v u), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (n := 4096) (H := H) (K := K) (D := D) (hKp := hKp) (hD := hD)
+
+theorem met_threads_possible :
+    ¬ ∀ (n : ℕ)
+      (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (Z : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (hKp : ∀ C : List ℕ, C.Nodup → ((K 0 C).map Prod.fst).Perm C), False := by
+  intro no
+  obtain ⟨m, H, i, Z, Q, K, S, D, O, M, hm, hm', hH, hZ₀, hZ, hQ₀, hQ, hK₀, hK, hS₀, hS₁, hS₂, hS₃, hS₄, hM, hD₀, hD,
+    hDb, hO⟩ := MaxClique.search_possible 4096 joined
+  have hci := MaxClique.class_independent H Q hQ₀ hQ
+  have hQs := fun C => (hci C).1
+  have hQi := fun C => (hci C).2.1
+  have hQn := fun C => (hci C).2.2
+  have hKp := MaxClique.colouring_complete Q K hQs hQn hK₀ hK 0
+  have hn : (List.range 4096).Nodup := List.nodup_range
+  exact no (n := 4096) (H := H) (Z := Z) (K := K) (hKp := hKp)
+
+theorem met_five_in_a_ring :
+    ¬ ∀ (H : SimpleGraph ℕ)
+      [DecidableRel H.Adj]
+      (Q : List ℕ → List ℕ)
+      (K : ℕ → List ℕ → List (ℕ × ℕ))
+      (hH : ∀ u v, H.Adj u v ↔ u < 5 ∧ v < 5 ∧ ((u + 1) % 5 = v ∨ (v + 1) % 5 = u))
+      (hQ₀ : Q [] = [])
+      (hQ : ∀ v q, Q (v :: q) = v :: Q (q.filter fun u => ¬H.Adj v u))
+      (hK₀ : ∀ c, K c [] = [])
+      (hK : ∀ c C, C ≠ [] →
+      K c C = (Q C).map (fun v => (v, c + 1)) ++ K (c + 1) (C.filter fun u => !(Q C).contains u)), False := by
+  intro no
+  obtain ⟨H, hH⟩ := MaxClique.ring_exists
+  let i : DecidableRel H.Adj := Classical.decRel _
+  obtain ⟨-, Q, K, -, -, hQ, hK, -⟩ := MaxClique.methods_exist H
+  exact no (H := H) (Q := Q) (K := K) (hH := hH) (hQ₀ := hQ.1) (hQ := hQ.2) (hK₀ := hK.1) (hK := hK.2)
+
+theorem met_keller_at_most :
+    ¬ ∀ (n : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (s : Finset (Fin n → ZMod 4))
+      (hs : K.IsClique s), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  obtain ⟨s, hs⟩ := MaxClique.eight_spots K hK
+  exact no (n := 8) (K := K) (hK := hK) (s := s) (hs := hs.1)
+
+theorem met_next_dimension :
+    ¬ ∀ (n : ℕ)
+      (hn : 1 ≤ n)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (K' : SimpleGraph (Fin (n + 1) → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (hK' : ∀ u v, K'.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (k : ℕ)
+      (s : Finset (Fin n → ZMod 4))
+      (hs : K.IsNClique k s), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  obtain ⟨s, hs⟩ := MaxClique.eight_spots K hK
+  obtain ⟨K', hK'⟩ := MaxClique.keller_graph_exists 9
+  exact no (n := 8) (hn := (by norm_num)) (K := K) (K' := K') (hK := hK) (hK' := hK') (k := 256) (s := s) (hs := hs)
+
+theorem met_boxes_apart :
+    ¬ ∀ (n : ℕ)
+      (u v : Fin n → ZMod 4)
+      (y z : Fin n → ℤ)
+      (x : Fin n → ℝ)
+      (huv : u = v ∨ ∃ i, u i = v i + 2)
+      (hu : ∀ i, ((u i).val : ℝ) / 2 + 2 * y i ≤ x i ∧ x i < ((u i).val : ℝ) / 2 + 2 * y i + 1)
+      (hv : ∀ i, ((v i).val : ℝ) / 2 + 2 * z i ≤ x i ∧ x i < ((v i).val : ℝ) / 2 + 2 * z i + 1), False := by
+  intro no
+  exact no (n := 8) (u := (fun _ => 3)) (v := (fun _ => 3)) (y := (fun _ => 0)) (z := (fun _ => 0)) (x := (fun _ => ((3 : ZMod 4).val : ℝ) / 2)) (huv := (Or.inl rfl)) (hu := (fun _ => by simp)) (hv := (fun _ => by simp))
+
+theorem met_tiling_of_dice :
+    ¬ ∀ (n : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (s : Finset (Fin n → ZMod 4))
+      (hs : K.IsNClique (2 ^ n) s), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  obtain ⟨s, hs⟩ := MaxClique.eight_spots K hK
+  exact no (n := 8) (K := K) (hK := hK) (s := s) (hs := hs)
+
+theorem met_closed_of_half :
+    ¬ ∀ (n : ℕ)
+      (T : Set (Fin n → ℝ))
+      (h1 : ∀ x : Fin n → ℝ, ∃! t, t ∈ T ∧ ∀ i, t i ≤ x i ∧ x i < t i + 1), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  obtain ⟨s, hs⟩ := MaxClique.eight_spots K hK
+  obtain ⟨T, -, h, -⟩ := MaxClique.tiling_of_dice 8 K hK s hs
+  exact no (n := 8) (T := T) (h1 := h)
+
+theorem met_boxes_in_rows :
+    ¬ ∀ (n : ℕ)
+      (hn : 1 ≤ n), False := by
+  intro no
+  exact no (n := 8) (hn := (by norm_num))
+
+theorem met_keller_line :
+    ¬ ∀ (T : Set (Fin 1 → ℝ))
+      (hT : ∀ x : Fin 1 → ℝ, ∃! t, t ∈ T ∧ ∀ i, t i ≤ x i ∧ x i < t i + 1), False := by
+  intro no
+  exact no (T := _) (hT := (MaxClique.boxes_in_rows 1 le_rfl).1)
+
+theorem met_one_spot :
+    ¬ ∀ (K : SimpleGraph (Fin 1 → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 1
+  exact no (K := K) (hK := hK)
+
+theorem met_dice_numbers :
+    ¬ ∀ (n : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  exact no (n := 8) (K := K) (hK := hK)
+
+theorem met_same_digits :
+    ¬ ∀ (n x y : ℕ)
+      (hx : x < 4 ^ n)
+      (hy : y < 4 ^ n)
+      (h : ∀ i < n, x / 4 ^ i % 4 = y / 4 ^ i % 4), False := by
+  intro no
+  exact no (n := 8) (x := 65535) (y := 65535) (hx := (by norm_num)) (hy := (by norm_num)) (h := (fun _ _ => rfl))
+
+theorem met_quick_test :
+    ¬ ∀ (n : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (a b : ℕ)
+      (ha : a < 4 ^ n)
+      (hb : b < 4 ^ n), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  exact no (n := 8) (K := K) (hK := hK) (a := 65535) (b := 4424) (ha := (by norm_num)) (hb := (by norm_num))
+
+theorem met_dice_list :
+    ¬ ∀ (n : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (L : List ℕ)
+      (hLn : ∀ a ∈ L, a < 4 ^ n)
+      (hL : L.Pairwise fun a b =>
+      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  exact no (n := 8) (K := K) (hK := hK) (L := _) (hLn := (by decide +kernel)) (hL := MaxClique.first_half)
+
+theorem met_start_at_zero :
+    ¬ ∀ (n k : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (hk : 1 ≤ k)
+      (s : Finset (Fin n → ZMod 4))
+      (hs : K.IsNClique k s), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  obtain ⟨s, hs⟩ := MaxClique.eight_spots K hK
+  exact no (n := 8) (k := 256) (K := K) (hK := hK) (hk := (by norm_num)) (s := s) (hs := hs)
+
+theorem met_levels :
+    ¬ ∀ (r : ℕ → ℕ → Bool)
+      (T : List (List ℕ) → List (List ℕ))
+      (hT : ∀ C, T C = C.flatMap fun l => l.map fun a => l.filter fun u => r a u)
+      (x : List ℕ)
+      (hx : x.Pairwise fun a b => r a b = true)
+      (C : List (List ℕ))
+      (l : List ℕ)
+      (hl : l ∈ C)
+      (hxl : ∀ a ∈ x, a ∈ l), False := by
+  intro no
+  exact no (r := (fun a b => decide (a ≠ b))) (T := _) (hT := (fun _ => rfl)) (x := [2, 5, 9]) (hx := (by decide)) (C := [List.range 10]) (l := (List.range 10)) (hl := (by simp)) (hxl := (by simp))
+
+theorem met_numbers_of_dice :
+    ¬ ∀ (n : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (r : ℕ → ℕ → Bool)
+      (hr : ∀ a b, r a b =
+      (List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  exact no (n := 8) (K := K) (hK := hK) (r := _) (hr := (fun _ _ => rfl))
+
+theorem met_no_larger :
+    ¬ ∀ (n k : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (r : ℕ → ℕ → Bool)
+      (T : List (List ℕ) → List (List ℕ))
+      (hr : ∀ a b, r a b =
+      (List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i)
+      (hT : ∀ C, T C = C.flatMap fun l => l.map fun a => l.filter fun u => r a u)
+      (h : T^[k] [(List.range (4 ^ n)).filter fun u => r 0 u] = [])
+      (s : Finset (Fin n → ZMod 4))
+      (hs : K.IsClique s), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 3
+  exact no (n := 3) (k := 5) (K := K) (hK := hK) (r := _) (T := _) (hr := (fun _ _ => rfl)) (hT := (fun _ => rfl)) (h := (MaxClique.two_and_three_spots _ fun _ _ => rfl).2) (s := {fun _ => 0}) (hs := (by simp))
+
+theorem met_one_from_each :
+    ¬ ∀ (r : ℕ → ℕ → Bool)
+      (T : List (List (List ℕ)) → List (List (List ℕ)))
+      (hT : ∀ C, T C = C.flatMap fun X => ((X.headD []).map fun a =>
+      X.tail.map fun l => l.filter fun b => r a b).filter fun Y => !Y.contains [])
+      (x : List ℕ)
+      (hx : x.Pairwise fun a b => r a b = true)
+      (C : List (List (List ℕ)))
+      (X : List (List ℕ))
+      (hX : X ∈ C)
+      (hxX : List.Forall₂ (fun a B => a ∈ B) x X), False := by
+  intro no
+  exact no (r := (fun a b => decide (a ≠ b))) (T := _) (hT := (fun _ => rfl)) (x := [2, 5]) (hx := (by decide)) (C := [[[2, 3], [5, 6]]]) (X := [[2, 3], [5, 6]]) (hX := (by simp)) (hxX := (by simp))
+
+theorem met_one_in_each_block :
+    ¬ ∀ (n : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (s : Finset (Fin n → ZMod 4))
+      (hs : K.IsNClique (2 ^ n) s)
+      (f : Fin n → Bool), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  obtain ⟨s, hs⟩ := MaxClique.eight_spots K hK
+  exact no (n := 8) (K := K) (hK := hK) (s := s) (hs := hs) (f := (fun _ => true))
+
+theorem met_no_full_set :
+    ¬ ∀ (n : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (r : ℕ → ℕ → Bool)
+      (T : List (List (List ℕ)) → List (List (List ℕ)))
+      (o : List ℕ)
+      (hr : ∀ a b, r a b =
+      (List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i)
+      (hT : ∀ C, T C = C.flatMap fun X => ((X.headD []).map fun a =>
+      X.tail.map fun l => l.filter fun b => r a b).filter fun Y => !Y.contains [])
+      (ho : o.Nodup)
+      (ho' : ∀ q ∈ o, 0 < q ∧ q < 2 ^ n)
+      (h : T^[o.length] [o.map fun q => (List.range (4 ^ n)).filter fun b =>
+      r 0 b && (List.range n).all fun i => b / 4 ^ i % 4 / 2 == q / 2 ^ i % 2] = [])
+      (s : Finset (Fin n → ZMod 4))
+      (hs : K.IsClique s), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 4
+  exact no (n := 4) (K := K) (hK := hK) (r := _) (T := _) (o := [1, 2, 4, 8, 3, 5, 6, 9, 10, 12, 7, 11, 13, 14, 15]) (hr := (fun _ _ => rfl)) (hT := (fun _ => rfl)) (ho := (by decide)) (ho' := (by decide)) (h := (MaxClique.four_spots _ fun _ => rfl)) (s := {fun _ => 0}) (hs := (by simp))
+
+theorem met_dice_halves :
+    ¬ ∀ (n k : ℕ)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (A B : List ℕ)
+      (hk : A.length + B.length = k)
+      (hA : ∀ a ∈ A, a < 4 ^ n)
+      (hB : ∀ b ∈ B, b < 4 ^ n)
+      (hAA : A.Pairwise fun a b =>
+      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true)
+      (hBB : B.Pairwise fun a b =>
+      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true)
+      (hAB : ∀ a ∈ A, ∀ b ∈ B,
+      ((List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i) = true), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  exact no (n := 8) (k := 256) (K := K) (hK := hK) (A := _) (B := _) (hk := (by decide +kernel)) (hA := (by decide +kernel)) (hB := (by decide +kernel)) (hAA := MaxClique.first_half) (hBB := MaxClique.second_half) (hAB := MaxClique.both_halves)
+
+theorem met_two_and_three_spots :
+    ¬ ∀ (T : ℕ → List (List ℕ) → List (List ℕ))
+      (hT : ∀ n C, T n C = C.flatMap fun l => l.map fun a => l.filter fun b =>
+      (List.range n).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i), False := by
+  intro no
+  exact no (T := _) (hT := (fun _ _ => rfl))
+
+theorem met_four_spots :
+    ¬ ∀ (T : List (List (List ℕ)) → List (List (List ℕ)))
+      (hT : ∀ C, T C = C.flatMap fun X => ((X.headD []).map fun a => X.tail.map fun l => l.filter fun b =>
+      (List.range 4).any fun i => (a ^^^ b) / 4 ^ i % 4 == 2 && a ^^^ b != 2 * 4 ^ i).filter
+        fun Y => !Y.contains []), False := by
+  intro no
+  exact no (T := _) (hT := (fun _ => rfl))
+
+theorem met_keller_small :
+    ¬ ∀ (K₂ : SimpleGraph (Fin 2 → ZMod 4))
+      (K₃ : SimpleGraph (Fin 3 → ZMod 4))
+      (K₄ : SimpleGraph (Fin 4 → ZMod 4))
+      (hK₂ : ∀ u v, K₂.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (hK₃ : ∀ u v, K₃.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j)
+      (hK₄ : ∀ u v, K₄.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j), False := by
+  intro no
+  obtain ⟨K₂, h₂⟩ := MaxClique.keller_graph_exists 2
+  obtain ⟨K₃, h₃⟩ := MaxClique.keller_graph_exists 3
+  obtain ⟨K₄, h₄⟩ := MaxClique.keller_graph_exists 4
+  exact no (K₂ := K₂) (K₃ := K₃) (K₄ := K₄) (hK₂ := h₂) (hK₃ := h₃) (hK₄ := h₄)
+
+theorem met_both_halves :
+    ¬ ∀ (a : ℕ)
+      (ha : a ∈ ([0, 6, 37, 44, 62, 177, 295, 424, 515, 522, 529, 553, 559, 670, 776, 903, 2057, 2063,
+      2065, 2083, 2090, 2206, 2311, 2440, 2565, 2572, 2592, 2598, 2622, 2737, 2856, 2983,
+      4190, 4424, 4721, 4967, 6385, 6632, 6878, 7111, 7568, 7574, 7603, 7610, 8085, 8092,
+      8121, 8127, 8433, 8680, 8926, 9159, 10334, 10568, 10865, 11111, 11536, 11542, 11571,
+      11578, 12053, 12060, 12089, 12095, 16606, 16840, 17137, 17383, 17808, 17814, 17843,
+      17850, 18325, 18332, 18361, 18367, 18545, 18792, 19038, 19271, 25664, 25670, 25701,
+      25708, 25726, 25801, 25807, 25809, 25827, 25834, 25959, 26055, 26179, 26186, 26193,
+      26217, 26223, 26309, 26316, 26336, 26342, 26366, 26440, 26600, 27761, 27870, 28008,
+      28104, 28254, 28401, 28487, 28647, 28766, 29000, 29297, 29543, 30961, 31208, 31454,
+      31687, 32144, 32150, 32179, 32186, 32661, 32668, 32697, 32703] : List ℕ))
+      (b : ℕ)
+      (hb : b ∈ ([32881, 33128, 33374, 33607, 34064, 34070, 34099, 34106, 34581, 34588, 34617, 34623,
+      35038, 35272, 35569, 35815, 37982, 38129, 38216, 38376, 38513, 38622, 38759, 38855,
+      40009, 40015, 40017, 40035, 40042, 40128, 40134, 40165, 40172, 40190, 40263, 40423,
+      40517, 40524, 40544, 40550, 40574, 40643, 40650, 40657, 40681, 40687, 40808, 40904,
+      45297, 45544, 45790, 46023, 47198, 47432, 47729, 47975, 48400, 48406, 48435, 48442,
+      48917, 48924, 48953, 48959, 53470, 53704, 54001, 54247, 54672, 54678, 54707, 54714,
+      55189, 55196, 55225, 55231, 55409, 55656, 55902, 56135, 57457, 57704, 57950, 58183,
+      58640, 58646, 58675, 58682, 59157, 59164, 59193, 59199, 59614, 59848, 60145, 60391,
+      61470, 61577, 61583, 61585, 61603, 61610, 61704, 61831, 62001, 62085, 62092, 62112,
+      62118, 62142, 62247, 62376, 63537, 63616, 63622, 63653, 63660, 63678, 63784, 63911,
+      64030, 64131, 64138, 64145, 64169, 64175, 64263, 64392] : List ℕ)), False := by
+  intro no
+  exact no (a := 0) (ha := (by simp)) (b := 32881) (hb := (by simp))
+
+theorem met_eight_spots :
+    ¬ ∀ (K : SimpleGraph (Fin 8 → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 8
+  exact no (K := K) (hK := hK)
+
+theorem met_keller_from_eight :
+    ¬ ∀ (n : ℕ)
+      (hn : 8 ≤ n)
+      (K : SimpleGraph (Fin n → ZMod 4))
+      (hK : ∀ u v, K.Adj u v ↔ (∃ i, u i = v i + 2) ∧ ∃ i j, i ≠ j ∧ u i ≠ v i ∧ u j ≠ v j), False := by
+  intro no
+  obtain ⟨K, hK⟩ := MaxClique.keller_graph_exists 9
+  exact no (n := 9) (hn := (by norm_num)) (K := K) (hK := hK)
+
+theorem met_keller_false :
+    ¬ ∀ (n : ℕ)
+      (hn : 8 ≤ n), False := by
+  intro no
+  exact no (n := 9) (hn := (by norm_num))
+
+open Lean Meta Elab Command in
+run_cmd liftTermElabM do
+  let env ← getEnv
+  let mut matched := 0
+  let mut free := 0
+  for (n, info) in env.constants.map₁.toList do
+    unless n.getPrefix == `MaxClique && info matches .thmInfo _ && !n.isInternal do continue
+    let conditions ← forallTelescope info.type fun xs _ =>
+      xs.anyM fun x => do isProp (← inferType x)
+    let met := Name.mkSimple s!"met_{n.getString!}"
+    unless conditions do
+      if env.contains met then throwError "{met} has no condition to meet"
+      free := free + 1
+      continue
+    let some found := env.find? met | throwError "{met} is missing"
+    let wanted ← forallTelescope info.type fun xs _ => mkForallFVars xs (mkConst ``False)
+    unless ← withTransparency .reducible (isDefEq found.type (mkNot wanted)) do
+      throwError "{met} has other conditions than {n}"
+    unless (← collectAxioms met).all [``propext, ``Classical.choice, ``Quot.sound].contains do
+      throwError "{met} uses another axiom"
+    matched := matched + 1
+  logInfo m!"{matched} theorems with conditions, each matched; {free} without"

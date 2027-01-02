@@ -1,7 +1,8 @@
 # prime: a sieve that works page by page writes down every prime, once and in order
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes", to the question "Do you approve the `prime` spec as revised, accept how its review findings were handled, and want me to queue its proofs on the worker after `twin-primes`?"
 - **Requested by:** the operator, 2027-01-01: "yes", to the design with the four headlines `PrimeList.asking`, `PrimeList.small_sieve`, `PrimeList.page` and `PrimeList.program`.
 
 ## Problem
@@ -290,21 +291,21 @@ Reviewed at commit: `9bc7add3` (the first draft, with 51 statements)
 Finding: the four headlines match the programs. (1) `PrimeList.program_words` and `PrimeList.pages_words` were empty. They asked for the rule of `S`, with its sum cut off at `U`, for all values. For `e = U` the next number is always at most `e`, so no list meets the rule, and the reviewer proved `False` from the conditions. What the spec said about 64 bits rested on them. (2) `PrimeList.inside` is only arithmetic. No row in the theorems has a length, so a program with a row one byte too short would stop with an error and still meet `PrimeList.page`. (3) Seven theorems only illustrate the README of the `math` project, and nothing uses them.
 Assumption: every set of rules in the theorems can be met by some function. This was false for the two theorems in (1), and it is now proved for every theorem that has such rules.
 Changes: (1) both ask for the rule only for `a ≤ e` and `e + seg < U`, and `PrimeList.no_page_words` shows that it cannot be asked for everywhere. `PrimeList.words_run_exists`, `PrimeList.blocks_exist` and `PrimeList.needed_exists` are new, `PrimeList.run_exists` no longer asks for a block size above 0, and `nonempty.lean.txt` checks the conditions of all 35 theorems that have any. The Problem section, sections 3 and 5, R6, R7, R9 and R14 are corrected. (2) Section 4, R9, R16, N1 and the docstring of `PrimeList.inside` say that the lengths of the rows are not covered. (3) `PrimeList.sheet`, `PrimeList.slide`, `PrimeList.sheet_five`, `PrimeList.sheet_examples`, `PrimeList.two_two_one`, `PrimeList.begins_examples` and `PrimeList.last_below_million` are deleted.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Ergonomics
 
 Finding: the reviewer proved five hard theorems from the skeleton alone. (1) `PrimeList.counts` had no stepping stone. With Lean's own test for a prime the calculation takes 78 seconds up to 1,000, and the goal is 10,000. (2) Section 2 did not say that the second number of `List.range'` is a length, that `List.range (N + 1)` ends at `N`, that minus stops at 0 and where a statement relies on it, what "cut off at a word size" means, and that `N` is an exponent in `prime N` and a limit in `PrimeList.asking`. It called floating-point numbers "decimal numbers". The reviewer also proved `PrimeList.program_words`, from conditions that contradict each other, and did not notice. A proof, the kernels and the gates cannot show that a theorem is empty.
 Assumption: the worker finds a fast test for a prime by itself. The change in (1) removes the need.
 Changes: (1) `PrimeList.below_10201`, with the reviewer's proof in the draft, stands above `PrimeList.counts`. (2) Section 2, section 3, the docstrings of `PrimeList.root` and `PrimeList.root_rounded`, and the project README. For the empty theorem see Goal-Fit; section 7 no longer counts that proof as evidence.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Risk
 
 Finding: no headline is false. (1) As (1) of Goal-Fit, found independently, with a repair that compiles. (2) The docstring of `PrimeList.program_words` spoke of every sum and product of the program. The product in the progress line is not in the theorem, and it overflowed. And its differences stop at 0, where the program's would go round or stop it, so no theorem can show such a fault, and `find_primes(4)` was one.
 Assumption: the same as Goal-Fit, refuted for the same two theorems and repaired.
 Changes: (1) as above, with this repair. (2) The docstring names the ten rules and both gaps, and section 4, R9, R16 and N1 say the same. Verification says why `check.py.txt` could not see the empty theorems.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Adversarial Spec Review (comparison/judge designs only)
 
@@ -320,8 +321,8 @@ Report: [round1.md](2027-01-01-prime-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | Verification, R14 and `check.py.txt` are at `cdca9c34`, where math#411 has repaired the three faults; the script now checks that they are gone; `PrimeList.percent` is deleted; section 4 and the docstring of `PrimeList.program_words` are corrected | unjudged | |
-| F1.2 | Fixed | section 3 and the docstring of `PrimeList.program_words` say that `hi - lo + 1` is not cut off, what it stands for, and that it is at most `seg + 1`; no statement changed | unjudged | |
-| F1.3 | Fixed | `nonempty.lean.txt` ends with a comparison in Lean of each of its theorems with the theorem of that name, and its header no longer names a generator; R14 asks for it | unjudged | |
+| F1.1 | Fixed | Verification, R14 and `check.py.txt` are at `cdca9c34`, where math#411 has repaired the three faults; the script now checks that they are gone; `PrimeList.percent` is deleted; section 4 and the docstring of `PrimeList.program_words` are corrected | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Fixed | section 3 and the docstring of `PrimeList.program_words` say that `hi - lo + 1` is not cut off, what it stands for, and that it is at most `seg + 1`; no statement changed | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.3 | Fixed | `nonempty.lean.txt` ends with a comparison in Lean of each of its theorems with the theorem of that name, and its header no longer names a generator; R14 asks for it | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

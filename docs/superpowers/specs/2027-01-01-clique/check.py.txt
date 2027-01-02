@@ -17,7 +17,7 @@ from pathlib import Path
 if len(sys.argv) < 2:
     sys.exit(__doc__)
 MATH = sys.argv[1]
-COMMIT = "aee201a123a9e3c6390d6d35734dbb5333beae79"
+COMMIT = "cdca9c34434609990c887033cf52bb052d0e8361"
 HERE = Path(__file__).resolve().parent
 START = time.time()
 counts = {}
@@ -136,30 +136,70 @@ def holds(adj, variant=""):
     return True
 
 
-def threads(adj, rng):
-    """One run with the work in a random order, each branch judged by the best set at that moment."""
-    n = len(adj)
-    best = Z(adj, list(range(n)))
-    tasks = [([], [], list(range(n)), None)]
-    work = []
-    for R, _, C, _ in tasks:
-        col = K(adj, 0, C)
-        work += [(R, col[:i], C, col[i]) for i in range(len(col))]
-    while work:
-        R, A, C, (v, c) = work.pop(rng.randrange(len(work)))
-        if len(R) + c <= len(best):
-            count("threads: branches refused")
+def threads(adj, rng, fault=""):
+    """One finished run with several threads. Reading the best set (the judgement) and offering are two steps, and any
+    number of other steps of other threads may lie between them. A judgement reads one of the last four best sizes.
+    Returns what came up (D), the judgements that refused, the offers in the order of the lock (O) and the best sets."""
+    root = ((), tuple(range(len(adj))))
+    D, refused, O, M = {root}, [], [], [Z(adj, list(root[1]))]
+    waiting = [(*root, i) for i in range(len(root[1]))]
+    admitted = []
+    colours = {root: K(adj, 0, list(root[1]))}
+    while waiting or admitted:
+        if waiting and (not admitted or rng.random() < .6):
+            R, C, i = waiting.pop(rng.randrange(len(waiting)))
+            v, c = colours[R, C][i]
+            j = rng.randrange(max(0, len(M) - 4), len(M))
+            if len(R) + c <= len(M[j]) + (1 if fault == "refused one too early" else 0):
+                refused.append((R, C, i, j))
+                if j < len(M) - 1:
+                    count("threads: refused against an older best set" + (", wrong variants" if fault else ""))
+            elif fault == "a lost branch" and rng.random() < .2:
+                pass
+            else:
+                admitted.append((R, C, i))
             continue
-        before = {u for u, _ in A}
-        child = [u for u in C if u in before and u in adj[v]]
-        if not child:
-            count("threads: offers")
-            if len(R) + 1 > len(best):
-                best = R + [v]
+        R, C, i = admitted.pop(rng.randrange(len(admitted)))
+        v, _ = colours[R, C][i]
+        before = {u for u, _ in colours[R, C][:i]}
+        child = tuple(u for u in C if u in before and u in adj[v])
+        if child:
+            node = (R + (v,), child)
+            D.add(node)
+            colours[node] = K(adj, 0, list(child))
+            waiting += [(*node, k) for k in range(len(child))]
         else:
-            col = K(adj, 0, child)
-            work += [(R + [v], col[:i], child, col[i]) for i in range(len(col))]
-    return best
+            x = list(R) + [v]
+            O.append(x)
+            least = {"no comparison under the lock": 0, "one smaller is taken too": len(M[-1]) - 1}.get(fault, len(M[-1]) + 1)
+            M.append(x if len(x) >= least else M[-1])
+            if len(x) <= len(M[-2]) and not fault:
+                count("threads: offers that came too late")
+    return D, refused, O, M
+
+
+def thread_conditions(adj, D, refused, O, M):
+    """hM, hD0, hD, hDb and hO of MaxClique.threads, for one run."""
+    root = ((), tuple(range(len(adj))))
+    best = [Z(adj, list(root[1]))]
+    for x in O:
+        best.append(x if len(x) > len(best[-1]) else best[-1])
+    if best != M or root not in D:
+        return False
+    came, ends, no = {root}, set(), {(R, C, i): j for R, C, i, j in refused}
+    for R, C in D:
+        col = K(adj, 0, list(C))
+        for i, (v, c) in enumerate(col):
+            before = {u for u, _ in col[:i]}
+            child = tuple(u for u in C if u in before and u in adj[v])
+            j = no.get((R, C, i))
+            looked = (R + (v,), child) in D if child else list(R) + [v] in O
+            if child:
+                came.add((R + (v,), child))
+            ends.add(R + (v,))
+            if not looked and (j is None or len(R) + c > len(M[j])):
+                return False
+    return D <= came and all(tuple(x) in ends for x in O)
 
 
 def random_adj(rng, n, density):
@@ -194,17 +234,64 @@ for adj in graphs:
     n = len(adj)
     assert K(adj, 0, list(range(n))) == ways["colour"](rows(adj), (1 << n) - 1)
     for _ in range(3):
-        b = threads(adj, rng)
-        assert is_clique(adj, b) and len(b) == brute(adj)
+        run = threads(adj, rng)
+        assert thread_conditions(adj, *run)
+        assert is_clique(adj, run[3][-1]) and len(run[3][-1]) == brute(adj)
         count("threaded runs")
     m = ways["core_first"](rows(adj))
     assert all(m[j] != m[l] for l in range(n) for j in range(l + 1, n))
 VARIANTS = ["class keeps joined vertices", "colours start one too low", "refuses one too early",
             "child keeps strangers", "drops the joined ones", "path not cut"]
+CAUGHT = {'class keeps joined vertices': 308,
+ 'colours start one too low': 373,
+ 'refuses one too early': 61,
+ 'child keeps strangers': 109,
+ 'drops the joined ones': 3,
+ 'path not cut': 6}
 for variant in VARIANTS:
     caught = sum(not holds(adj, variant) for adj in graphs if len(adj) <= 11)
-    assert caught, f"not caught: {variant}"
-    print(f"wrong variant caught on {caught} graphs: {variant}")
+    assert caught == CAUGHT[variant], (variant, caught)
+    print(f"wrong search caught on {caught} graphs: {variant}")
+EARLY = 361
+FAULTS = {'no comparison under the lock': (5, 108),
+ 'one smaller is taken too': (7, 93),
+ 'a lost branch': (87, 160),
+ 'refused one too early': (128, 228)}
+for fault in FAULTS:
+    wrong = broken = 0
+    for adj in graphs:
+        D, refused, O, M = threads(adj, rng, fault)
+        wrong += not is_clique(adj, M[-1]) or len(M[-1]) != brute(adj)
+        broken += not thread_conditions(adj, D, refused, O, M)
+    assert (wrong, broken) == FAULTS[fault], (fault, wrong, broken)
+    print(f"wrong threads: {fault}: {wrong} of {len(graphs)} runs end with a wrong set, {broken} break a condition")
+
+
+def grown(adj, x):
+    """MaxClique.grown: the last pass over a result that is not proven."""
+    E = list(x)
+    for v in range(len(adj)):
+        if v not in x and all(w in adj[v] for w in E):
+            E.append(v)
+    return E
+
+
+early_verdicts = 0
+for adj in graphs:
+    n, w = len(adj), brute(adj)
+    bound = max([c for _, c in K(adj, 0, list(range(n)))], default=0)
+    for _ in range(5):  # a clique as a stopped run may leave it: some members of a greedy one
+        x = [v for v in Z(adj, rng.sample(range(n), n)) if rng.random() < .6]
+        E = grown(adj, x)
+        assert is_clique(adj, E) and E[:len(x)] == x and all(any(u not in adj[v] for u in E) for v in range(n) if v not in E)
+        if len(E) == bound:
+            assert len(E) == w
+            count("last pass: reaches the limit")
+        count("last pass: grown" if len(E) > len(x) else "last pass: nothing fits")
+        early_verdicts += len(E) == bound - 1 and len(E) < w
+assert early_verdicts == EARLY
+print(f"wrong last pass caught {early_verdicts} times: proven already when one below the limit")
+
 
 # The real Rust core: numbering, first clique, colouring, final set, number of nodes and offers, and the
 # result when the time is over at the k-th look at the clock.
@@ -212,13 +299,13 @@ POLLS = range(1, 41)
 
 
 def stopped_at(h, k):
-    """Size and verdict of solve_serial when the k-th look at the clock says that the time is over."""
+    """The best set and the verdict of the search when the k-th look at the clock says that the time is over."""
     n = len(h)
     col = K(h, 0, list(range(n)))
     bound = col[-1][1] if col else 0
-    F, p, b = state = [(col, list(range(n)))], [], Z(h, list(range(n)))
-    if len(b) >= bound:
-        return len(b), True
+    state = [(col, list(range(n)))], [], Z(h, list(range(n)))
+    if len(state[2]) >= bound:
+        return state[2], True
     looks = 1
     while looks < k and state[0]:
         F, p, b = state
@@ -228,16 +315,26 @@ def stopped_at(h, k):
                 break
         state = S(h, state, {"nodes": 0, "offers": 0})
     F, p, b = state
-    over = bool(F)
-    count("stopped early, not proven" if over and len(b) != bound else
-          "stopped early, proven by the colours" if over else "ended before the time was over")
-    return len(b), not over or len(b) == bound
+    return b, not F or len(b) == bound
+
+
+def printed_at(adj, h, m, bound, k):
+    """What problem::solve returns then: the last pass is part of it."""
+    b, proven = stopped_at(h, k)
+    x = sorted(m[v] for v in b)
+    if proven:
+        count("one thread, stopped: proven by the search")
+        return x, True
+    E = sorted(grown(adj, x))
+    count("one thread, stopped: " + ("not grown, not proven" if len(E) == len(x) else
+                                     "grown, proven by the limit" if len(E) == bound else "grown, not proven"))
+    return E, len(E) == bound and len(E) > len(x)
 
 
 lines = (HERE / "rust-output.txt").read_text().splitlines()
 assert len(lines) == len(graphs)
 for adj, line in zip(graphs, lines):
-    m, seed, col, best, nodes, offers, printed, bound, proven, tsize, tproven, early = (
+    m, seed, col, best, nodes, offers, printed, bound, proven, threaded, early, races = (
         eval(x.replace("true", "True").replace("false", "False")) for x in line.split("|"))
     n = len(adj)
     assert m == ways["core_first"](rows(adj))
@@ -247,12 +344,16 @@ for adj, line in zip(graphs, lines):
     assert seed == Z(h, list(range(n))) and col == K(h, 0, list(range(n)))
     assert best == states[-1][2] and nodes == log["nodes"] and offers == log["offers"]
     assert printed == sorted(m[v] for v in best) and bound == (col[-1][1] if col else 0)
-    assert proven and tproven and tsize == len(best) == brute(adj)
-    assert early == [stopped_at(h, k) for k in POLLS]
-    for size, says in early:
-        assert size == len(best) or not says
-        if not says and size == bound - 1:
-            count("one below the limit, not proven")
+    w = brute(adj)
+    assert proven and len(best) == w and threaded[1] and len(threaded[0]) == w and is_clique(adj, threaded[0])
+    for k in POLLS:
+        _, x, says = [e for e in early if e[0] <= k][-1]
+        assert (x, says) == printed_at(adj, h, m, bound, k)
+        assert is_clique(adj, x) and (len(x) == w or not says)
+    for x, says in races:  # eight threads, stopped at some look at the clock
+        assert is_clique(adj, x) and len(x) <= bound and (len(x) == w or not says) and (len(x) < bound or says)
+        assert says or all(any(u not in adj[v] for u in x) for v in range(n) if v not in x)
+        count("eight threads, stopped: " + ("proven" if says else "not proven, and no vertex fits"))
     count("graphs compared with the Rust core")
 
 
@@ -357,15 +458,27 @@ for a, b in combinations(dice, 2):
     assert sum(g != 0 for g in gap) >= 2
     count("pairs of dice without a shared face")
 
-EXPECTED = {"graphs searched": 592, "threaded runs": 1776, "pairs of dice": 69904, "pairs of the 256 dice": 32640,
-            "points in exactly one cube": 400, "graphs compared with the Rust core": 592,
-            "pairs of 512 dice with nine spots": 130816, "points of nine dimensions in exactly one cube": 100,
-            "pairs of dice without a shared face": 32640}
-for name, k in EXPECTED.items():
-    assert counts.get(name) == k, (name, counts.get(name))
-for name in ["threads: branches refused", "threads: offers", "bound reached before the end", "stopped early, not proven",
-             "stopped early, proven by the colours", "ended before the time was over", "one below the limit, not proven"]:
-    assert counts.get(name), f"never happened: {name}"
+EXPECTED = {'bound reached before the end': 3087,
+ 'eight threads, stopped: not proven, and no vertex fits': 183,
+ 'eight threads, stopped: proven': 2777,
+ 'graphs compared with the Rust core': 592,
+ 'graphs searched': 592,
+ 'last pass: grown': 2107,
+ 'last pass: nothing fits': 853,
+ 'last pass: reaches the limit': 1911,
+ 'one thread, stopped: not grown, not proven': 290,
+ 'one thread, stopped: proven by the search': 23390,
+ 'pairs of 512 dice with nine spots': 130816,
+ 'pairs of dice': 69904,
+ 'pairs of dice without a shared face': 32640,
+ 'pairs of the 256 dice': 32640,
+ 'points in exactly one cube': 400,
+ 'points of nine dimensions in exactly one cube': 100,
+ 'threaded runs': 1776,
+ 'threads: offers that came too late': 611,
+ 'threads: refused against an older best set': 5166,
+ 'threads: refused against an older best set, wrong variants': 4469}
+assert counts == EXPECTED, sorted(set(counts.items()) ^ set(EXPECTED.items()))
 for name in sorted(counts):
     print(f"{counts[name]:>7} {name}")
 assert time.time() - START < 60

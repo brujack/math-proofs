@@ -56,13 +56,14 @@
       3  rho: later batches
    7494  rho: the real function
    1449  rho: walked back
-    643  steps: accepted
+    644  steps: accepted
      38  steps: accepted after parking
     293  steps: parked
      66  steps: perfect power
     448  steps: split
       1  the README's table for 8051
       1  the record of 761838257287 says bpsw
+      1  the same with small primes: their exponents are exact
    2255  the search for D
     863  the test of Pfactor.primes_pass: primes above 10^10
      40  the test of Pfactor.primes_pass: strong Lucas pseudoprimes above 10^10
@@ -73,5 +74,5 @@
      35  trial division: rest above 1
       1  two halves
     244  unfinished answers
-      8  wrong variants caught
+      9  wrong variants caught
 failures: 0

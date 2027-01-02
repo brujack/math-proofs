@@ -166,7 +166,7 @@ theorem met_first_loop :
     ¬ ∀ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
-    (c : ℕ) (A : List (ℕ × ℕ)) (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2)
+    (c : ℕ) (A : List (ℕ × ℕ)) (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2 ∧ f.1 < 100003 ^ 2)
     (hA' : (A.map Prod.fst).Nodup) (hc₀ : 0 < c)
     (hc : c = 1 ∨ (∀ f ∈ A, f.1 ≤ 100000) ∧ ∀ q, q.Prime → q ∣ c → 100000 < q)
     (N : ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
@@ -220,7 +220,7 @@ theorem met_settle_divide :
   have a := Pfactor.first_loop T R E hR hE 10011734565755239414602765980891 [] (by simp) (by simp) (by norm_num)
     (Or.inr ⟨by simp, hc⟩) 7 F W K h₀ hs 7 le_rfl
   have hF : ∀ f ∈ F 7, 1 < f.1 ∧ 1 ≤ f.2 := fun f hf =>
-    ⟨(a.2.2.1 f hf).2.elim (fun h => h.one_lt) fun h => lt_of_lt_of_le (by norm_num) h.1,
+    ⟨(a.2.2.1 f hf).2.elim (fun h => h.2.one_lt) fun h => lt_of_lt_of_le (by norm_num) h.1,
       (a.2.2.1 f hf).1⟩
   exact no R E hR hE (F 7) (K 7) hF
     (fun x hx => by have := (a.2.2.2.2 x hx).1; omega) G H hg₀ hg (F 7).length le_rfl
@@ -241,7 +241,7 @@ theorem met_settle_last :
   have a := Pfactor.first_loop T R E hR hE 10011734565755239414602765980891 [] (by simp) (by simp) (by norm_num)
     (Or.inr ⟨by simp, hc⟩) 7 F W K h₀ hs 7 le_rfl
   have hF : ∀ f ∈ F 7, 1 < f.1 ∧ 1 ≤ f.2 := fun f hf =>
-    ⟨(a.2.2.1 f hf).2.elim (fun h => h.one_lt) fun h => lt_of_lt_of_le (by norm_num) h.1,
+    ⟨(a.2.2.1 f hf).2.elim (fun h => h.2.one_lt) fun h => lt_of_lt_of_le (by norm_num) h.1,
       (a.2.2.1 f hf).1⟩
   have b := Pfactor.settle_divide R E hR hE (F 7) (K 7) hF
     (fun x hx => by have := (a.2.2.2.2 x hx).1; omega) G H hg₀ hg (F 7).length le_rfl
@@ -284,7 +284,7 @@ theorem met_factorize :
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
     (n c : ℕ) (A : List (ℕ × ℕ)) (hn : (A.map fun f ↦ f.1 ^ f.2).prod * c = n)
-    (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2) (hA' : (A.map Prod.fst).Pairwise (· < ·))
+    (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2 ∧ f.1 < 100003 ^ 2) (hA' : (A.map Prod.fst).Pairwise (· < ·))
     (hc : c = 1 ∨ (∀ f ∈ A, f.1 ≤ 100000) ∧ ∀ q, q.Prime → q ∣ c → 100000 < q)
     (N : ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
     (h₀ : F 0 = A ∧ W 0 = (if 1 < c then [c] else []) ∧ K 0 = [])
@@ -314,7 +314,7 @@ theorem met_factorize :
 
 theorem met_factorize_needs :
     ¬ ∀ x ∈ ([([(4, 1)], 1), ([(2, 0)], 1), ([(2, 1), (2, 1)], 1), ([], 15),
-      ([(100003, 1)], 100003)] : List (List (ℕ × ℕ) × ℕ)), False := by
+      ([(100003, 1)], 100003), ([(761838257287, 1)], 1)] : List (List (ℕ × ℕ) × ℕ)), False := by
   intro no
   exact no ([(4, 1)], 1) (by simp)
 
@@ -566,6 +566,41 @@ theorem applied_factorize : ∃ (T : ℕ → Prop) (Z : List ℕ), Z = [10009202
   refine ⟨T, Z, hZ', hT, a1, a5 ?_ (100003, 2) (by simp), a6 hT⟩
   simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
   norm_num
+
+/-- `Pfactor.factorize` and `Pfactor.composite_right` put together, by the external reviewer: `T` is the written-out test, which
+refuses 10002200057, and in a run that parks this number the two theorems say that it is not prime. -/
+theorem applied_composite (T : ℕ → Prop)
+    (hT : ∀ p, T p ↔ ((∀ r s, p - 1 = 2 ^ r * s → s % 2 = 1 →
+      2 ^ s % p = 1 ∨ ∃ t < r, 2 ^ (2 ^ t * s) % p = p - 1) ∧
+    ∃ i, 2 * i + 5 < p ∧ (∀ j < i, jacobiSym ((-1) ^ j * (2 * j + 5)) p = 1) ∧
+      jacobiSym ((-1) ^ i * (2 * i + 5)) p = -1 ∧
+      ∀ (Q : ℤ) (U V : ℕ → ℤ), Q = (1 - (-1) ^ i * (2 * i + 5)) / 4 → U 0 = 0 → U 1 = 1 →
+        (∀ k, U (k + 2) = U (k + 1) - Q * U k) → V 0 = 2 → V 1 = 1 →
+        (∀ k, V (k + 2) = V (k + 1) - Q * V k) → ∀ r s, p + 1 = 2 ^ r * s → s % 2 = 1 →
+          (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s))) :
+    ¬ T 10002200057 ∧ ∀ u ∈ [10002200057], ¬ u.Prime := by
+  obtain ⟨-, h1, h2, h3, h4⟩ := Pfactor.test_alone
+  have nT : ¬ T 10002200057 := fun h => by
+    rcases ((hT _).1 h).1 3 1250275007 h2 (by norm_num) with h | ⟨t, ht, h⟩
+    · exact h3 h
+    · exact h4 t ht h
+  have hq : ∀ q, q.Prime → q ∣ 10002200057 → 100000 < q := fun q hq hd => by
+    rw [h1] at hd
+    rcases hq.dvd_mul.1 hd with h | h
+    · rw [(Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h]; norm_num
+    · rw [(Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h]; norm_num
+  have nn : ¬ (10002200057 < 100003 ^ 2 ∨ T 10002200057) := fun h => h.elim (by norm_num) nT
+  obtain ⟨R, E, P, P', hR, hE, -⟩ := Pfactor.trial_exists
+  refine ⟨nT, ?_⟩
+  exact (Pfactor.factorize T R E hR hE 10002200057 10002200057 [] (by simp) (by simp) (by simp)
+    (Or.inr ⟨by simp, hq⟩) 1 (fun _ => []) (fun t => if t = 0 then [10002200057] else [])
+    (fun t => if t = 0 then [] else [10002200057]) (by simp)
+    (by intro t ht
+        obtain rfl : t = 0 := by omega
+        exact ⟨10002200057, [], rfl, Or.inr ⟨nn, rfl, Or.inr ⟨rfl, rfl⟩⟩⟩)
+    rfl (fun _ => []) (fun _ => [10002200057]) (by simp) (by simp)
+    0 (fun _ => []) (fun _ => [10002200057]) (by simp) (by simp) (by intro x hx; rw [List.mem_singleton.1 hx]; exact nn)
+    [] [10002200057] (by simp) (by simp)).2.2.2.2.2.1 (Pfactor.composite_right T hT)
 
 theorem applied_rho : ∃ (Y : ℕ → ℕ) (d : ℕ → ℕ → ℕ), Y 0 = 2 ∧
     (∀ i, Y (i + 1) = (Y i * Y i + 1) % (2 ^ 67 - 1)) ∧ 193707721 ∣ 2 ^ 67 - 1 ∧

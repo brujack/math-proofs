@@ -1,0 +1,166 @@
+import Pfactor.Basic
+import Mathlib.Tactic.NormNum.LegendreSymbol
+import Mathlib.Tactic.Primality
+import Mathlib.Tactic.LinearCombination
+
+/-!
+Every theorem of `Pfactor` that has conditions, applied to a case that meets all of them, so that no
+theorem is empty. The cases have the sizes of the programs: the primes up to 100000, the limit `100003 ^ 2`,
+Cole's number `2 ^ 67 - 1`. Run from the repo root, after the library is built:
+`cp docs/superpowers/specs/2027-01-01-pfactor/nonempty.lean.txt /tmp/nonempty.lean && lake env lean /tmp/nonempty.lean`
+-/
+
+namespace PfactorNonempty
+
+theorem trial_division : True := by
+  obtain ⟨R, E, D, D', hR, hE, hD₀, hD, hD₀', hD'⟩ := Pfactor.trial_exists
+  have c := Pfactor.trial_cole R E hR hE D hD₀ hD
+  have a1 := Pfactor.trial R E hR hE D hD₀ hD (2 ^ 67 - 1) (by norm_num) _ _ c
+  have a2 := Pfactor.trial_rust R E hR hE D D' hD₀ hD hD₀' hD' ((List.range 100001).filter Nat.Prime)
+    (fun p hp => (of_decide_eq_true (List.mem_filter.1 hp).2).one_lt) (2 ^ 67 - 1) (by norm_num)
+  have a3 := Pfactor.trial_360 R E hR hE D hD
+  have a4 := Pfactor.divide_out R E hR hE 100003 (100003 ^ 2) (by norm_num) (by norm_num)
+  have a5 := Pfactor.trial_step R E hR hE 99991 (99991 * 100003) (by norm_num) (by norm_num) (by
+    intro q hq h
+    rcases hq.dvd_mul.1 h with h | h
+    · rw [(Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h]
+    · rw [(Nat.prime_dvd_prime_iff_eq hq (by norm_num)).1 h]; norm_num)
+  have a6 := Pfactor.trial_from R E hR hE D hD₀ hD 100000 ((List.range 100001).filter Nat.Prime)
+    (fun p hp => by
+      obtain ⟨h1, h2⟩ := List.mem_filter.1 hp
+      exact ⟨of_decide_eq_true h2, by have := List.mem_range.1 h1; omega⟩)
+    (List.pairwise_lt_range.filter _) (2 ^ 67 - 1) (by norm_num) (fun q hq _ => by
+      by_cases h : q < 100001
+      · exact Or.inl (List.mem_filter.2 ⟨List.mem_range.2 h, decide_eq_true hq⟩)
+      · exact Or.inr (by omega))
+  have a7 := Pfactor.trial_join 2 360 45 1 [(2, 3)] [(3, 2), (5, 1)] (by norm_num) (by simp)
+    (by simp) (by norm_num) (by
+      intro q hq h
+      rcases hq.eq_two_or_odd with rfl | h'
+      · norm_num at h
+      · have := hq.two_le; omega) (by norm_num) (by simp) (by norm_num)
+  trivial
+
+theorem small_numbers : True := by
+  have a1 := Pfactor.small_factor (100003 ^ 2) (by norm_num) (by norm_num)
+  have a2 := Pfactor.next_prime 100003 (by norm_num) (by norm_num)
+  have a3 := Pfactor.last_prime 99991 (by norm_num) (by norm_num)
+  have hr : ∀ q, q.Prime → q ∣ 9998200087 → 100000 < q := by
+    have h : Nat.Prime 9998200087 := by
+      primality (cert := .witnesses [.lucas { root := 3, primeFactors := [2, 3, 7, 83, 149, 19249] },
+        .lucas { root := 7, primeFactors := [2, 3, 401] }])
+    intro q hq hd
+    rw [(Nat.prime_dvd_prime_iff_eq hq h).1 hd]; norm_num
+  have a4 := Pfactor.small_part 9998200087 (by norm_num) hr (by norm_num)
+  have a5 := Pfactor.power_found (100003 ^ 2) 100003 2 (by norm_num) Pfactor.small_part_sharp.1
+    le_rfl rfl
+  have a6 := Pfactor.exponent [(193707721, 1)] 761838257287 (by simp [Pfactor.cole.2.1]) (by simp)
+    (by norm_num) (by norm_num)
+  trivial
+
+theorem whole_runs : True := by
+  obtain ⟨T, R, E, F, W, K, G, H, B, C, O, U, hR, hE, hc, hT, h₀, hs, hN, hg₀, hg, hb₀, hb, hM, hO,
+    hU, -, -⟩ := Pfactor.run_cole
+  have a1 := Pfactor.factorize T R E hR hE (2 ^ 67 - 1) (2 ^ 67 - 1) [] (by simp) (by simp) (by simp)
+    (Or.inr ⟨by simp, hc⟩) 3 F W K h₀ hs hN G H hg₀ hg 0 B C hb₀ hb hM O U hO hU
+  obtain ⟨T, R, E, F, W, K, G, H, B, C, O, U, hR, hE, hc, hT, h₀, hs, hN, hg₀, hg, hb₀, hb, hM, hO,
+    hU, -, -⟩ := Pfactor.run_parked
+  have a2 := Pfactor.factorize T R E hR hE 10011734565755239414602765980891 10011734565755239414602765980891
+    [] (by simp) (by simp) (by simp)
+    (Or.inr ⟨by simp, hc⟩) 7 F W K h₀ hs hN G H hg₀ hg 1 B C hb₀ hb hM O U hO hU
+  have a3 := Pfactor.first_loop T R E hR hE 10011734565755239414602765980891 [] (by simp) (by simp) (by norm_num)
+    (Or.inr ⟨by simp, hc⟩) 7 F W K h₀ hs 7 le_rfl
+  have a4 := Pfactor.steps T R E hR hE 10011734565755239414602765980891 7 W h₀.2.1 (fun t ht => by
+    obtain ⟨v, rest, hv, h⟩ := hs t ht
+    refine ⟨v, rest, hv, ?_⟩
+    rcases h with ⟨a, -, b, -⟩ | ⟨a, -, ⟨x, y, x1, y1, xy, b, -⟩ | ⟨b, -⟩⟩
+    · exact Or.inl ⟨a, b⟩
+    · exact Or.inr ⟨a, Or.inl ⟨x, y, x1, y1, xy, b⟩⟩
+    · exact Or.inr ⟨a, Or.inr b⟩)
+  have hF : ∀ f ∈ F 7, 1 < f.1 ∧ 1 ≤ f.2 := fun f hf =>
+    ⟨(a3.2.2.1 f hf).2.elim (fun h => h.one_lt) fun h => lt_of_lt_of_le (by norm_num) h.1,
+      (a3.2.2.1 f hf).1⟩
+  have a5 := Pfactor.settle_divide R E hR hE (F 7) (K 7) hF
+    (fun x hx => by have := (a3.2.2.2.2 x hx).1; omega) G H hg₀ hg (F 7).length le_rfl
+  have hB : ((B 0).map Prod.fst).Nodup := by rw [hb₀.1, a5.2.1]; exact a3.2.1
+  have hC : ∀ x ∈ C 0, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ B 0, ¬ f.1 ∣ x := by
+    intro x hx
+    rw [hb₀.2] at hx
+    obtain ⟨h1, h2⟩ := List.mem_filter.1 hx
+    obtain ⟨h3, ⟨z, hz, hz'⟩, h4⟩ := a5.2.2.2 x h1
+    have h5 : x ≠ 1 := by simpa using h2
+    refine ⟨by omega, fun q hq h => (a3.2.2.2.2 z hz).2 q hq (h.trans hz'), fun f hf => ?_⟩
+    refine h4 f.1 ?_
+    rw [List.take_of_length_le (by simp), ← a5.2.1, ← hb₀.1]
+    exact List.mem_map.2 ⟨f, hf, rfl⟩
+  have a6 := Pfactor.settle_last T R E hR hE 1 B C hB hC hb 1 le_rfl
+  have hr : ∀ x ∈ [193707721, 761838257287], 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧
+      ∀ f ∈ ([] : List (ℕ × ℕ)), ¬ f.1 ∣ x := by
+    intro x hx
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+    rcases hx with rfl | rfl
+    · exact ⟨by norm_num, fun q hq h => by
+        rw [(Nat.prime_dvd_prime_iff_eq hq Pfactor.cole.2.1).1 h]; norm_num, by simp⟩
+    · exact ⟨by norm_num, fun q hq h => by
+        rw [(Nat.prime_dvd_prime_iff_eq hq Pfactor.cole.2.2.1).1 h]; norm_num, by simp⟩
+  have a7 := Pfactor.take T R E hR hE [] 193707721 [761838257287] (by simp) hr
+    (Or.inl (by norm_num))
+  trivial
+
+theorem the_test : True := by
+  have p1 := Pfactor.cole.2.2.1
+  have s1 : jacobiSym 5 761838257287 = -1 := by norm_num
+  have a1 := Pfactor.strong_two 761838257287 1 380919128643 p1 (by norm_num) (by norm_num)
+  have a2 := Pfactor.search 761838257287 p1 (by norm_num)
+  have a3 := Pfactor.search_three 761838257287 p1 (by norm_num) (by norm_num)
+  have a4 := Pfactor.search_one 193707721 Pfactor.cole.2.1 (by norm_num) (by norm_num)
+  have a5 := Pfactor.symbol_minus_one 761838257287 p1 5 (-1) (by norm_num) s1
+  obtain ⟨K, hK, hc, a, b, h1, h2, h3, h4, h5, h6⟩ := Pfactor.two_roots 761838257287 p1 (by norm_num) 5 (-1)
+    (by norm_num) s1
+  obtain ⟨U, V, u0, u1, u2, v0, v1, v2⟩ := Pfactor.lucas_exists (-1)
+  have a6 := Pfactor.lucas_formulas a b (-1) h1 h2 U V u0 u1 u2 v0 v1 v2 380919128644
+  have hs : (a - b) ^ 2 = ((5 : ℤ) : K) := by
+    have : (a - b) ^ 2 = (a + b) ^ 2 - 4 * (a * b) := by ring
+    rw [this, h1, h2]; push_cast; norm_num
+  have a7 := Pfactor.root_turns 761838257287 p1 (by norm_num) 5 s1 K (a - b) hs
+  have hz : ∀ z : ℤ, ¬ (761838257287 : ℤ) ∣ z → (z : K) ≠ 0 := fun z hz h =>
+    hz ((CharP.intCast_eq_zero_iff K 761838257287 z).1 h)
+  have a8 := Pfactor.halves 761838257287 p1 (by norm_num) K (a - b) (sub_ne_zero.2 h3) (by
+    rw [hs]
+    intro h
+    exact hz (5 - 1) (by norm_num) (by
+      push_cast at h ⊢; linear_combination h)) a7
+  have a9 := Pfactor.strong_lucas 761838257287 p1 (by norm_num) 5 (-1) (by norm_num) s1 U V u0 u1 u2 v0 v1 v2
+    3 95229782161 (by norm_num)
+  have b1 := Pfactor.primes_pass 761838257287 p1 (by norm_num)
+  have b2 := Pfactor.minus_one (-1 : ℚ) 1 (by norm_num)
+  trivial
+
+theorem rho : True := by
+  obtain ⟨Y, d, a, y0, hY, hd, h₀, ha, ha'⟩ := Pfactor.rho_exists (2 ^ 67 - 1) 1 2
+  obtain ⟨c1, c2, -⟩ := Pfactor.rho_cole Y y0 hY d hd a h₀ ha ha'
+  have a1 := Pfactor.rho (2 ^ 67 - 1) 1 (by norm_num) Y hY d hd a h₀ ha ha' 12 14 c1
+    (by rw [c2]; norm_num)
+  have a2 := Pfactor.rounds (2 ^ 67 - 1) d a h₀ ha ha' 12 1500
+  have a3 := Pfactor.gathered (2 ^ 67 - 1) (d 12) (a 12) (ha 12) 1500
+  have a4 := Pfactor.rho_walk (2 ^ 67 - 1) 1 Y hY 0 13786
+  have a5 := Pfactor.rho_collect (2 ^ 67 - 1) 1 Y hY d hd a ha 12 1400 100
+  have a6 := Pfactor.rho_meets (2 ^ 67 - 1) 1 193707721 (by norm_num) (by norm_num) Y hY 28 (by norm_num)
+  trivial
+
+theorem the_facts : True := by
+  obtain ⟨h1, h2, h3, h4, h5, -⟩ := Pfactor.facts_360
+  have a1 := Pfactor.facts _ h1 h2 360 h3 _ h4 h5
+  have a2 := Pfactor.divisors_step [1, 2, 4, 8] 8 3 2 (by norm_num) (by norm_num) (by decide) (by
+    intro d
+    constructor
+    · intro h
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+      rcases h with rfl | rfl | rfl | rfl <;> norm_num
+    · intro h
+      have h8 : d ∈ Nat.divisors 8 := by simp [h]
+      have e8 : Nat.divisors 8 = {1, 2, 4, 8} := by decide
+      simpa [e8] using h8)
+  trivial
+
+end PfactorNonempty

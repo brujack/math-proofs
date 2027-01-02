@@ -1,0 +1,40 @@
+// Reads graphs "n m" + m lines "u v" from stdin until end; prints what the real core computes for each.
+use clique::graph::Graph;
+use clique::search::{Clock, Incumbent, Stop, greedy_seed, prepare, run_serial, solve_serial, all_vertices};
+use clique::{bound::colour, parallel::{build_pool, solve}, check::is_clique};
+use std::io::Read;
+/// Says that the time is over from the k-th look on.
+#[derive(Debug)]
+struct Expires(usize, std::sync::atomic::AtomicUsize);
+impl Clock for Expires {
+    fn start(&self) {}
+    fn expired(&self) -> bool { self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 >= self.0 }
+}
+#[derive(Debug)]
+struct Never;
+impl Clock for Never { fn start(&self) {} fn expired(&self) -> bool { false } }
+fn main() {
+    let mut s = String::new();
+    std::io::stdin().read_to_string(&mut s).unwrap();
+    let mut it = s.split_ascii_whitespace().map(|x| x.parse::<usize>().unwrap());
+    while let Some(n) = it.next() {
+        let m = it.next().unwrap();
+        let mut g = Graph::new(n);
+        for _ in 0..m { let u = it.next().unwrap(); let v = it.next().unwrap(); g.add_edge(u, v); }
+        let p = prepare(&g, &|_| {});
+        let h = &p.relabelled.graph;
+        let inc = Incumbent::new(&greedy_seed(h));
+        let clock = Never;
+        let stop = Stop::new(&clock);
+        let nodes = run_serial(h, &all_vertices(h), &[], &inc, &stop, &|_| {});
+        let o = solve_serial(&g, &clock, &|_| {});
+        let t = solve(&g, 4, &clock, build_pool, &|_| {});
+        assert!(is_clique(&g, &t.set, t.size));
+        let early: Vec<(usize, bool)> = (1..=40).map(|k| {
+            let e = solve_serial(&g, &Expires(k, std::sync::atomic::AtomicUsize::new(0)), &|_| {});
+            (e.size, e.proven)
+        }).collect();
+        println!("{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{}|{}|{}|{}|{:?}", p.relabelled.map(), p.seed, colour(h, &all_vertices(h)),
+            inc.snapshot(), nodes, inc.offers(), o.set, o.bound, o.proven, t.size, t.proven, early);
+    }
+}

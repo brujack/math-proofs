@@ -1,0 +1,55 @@
+import Mathlib.Data.List.Basic
+import Mathlib.Data.Nat.Sqrt
+import Mathlib.Logic.Function.Basic
+
+/- The conditions of `TwinPrimes.program` as definitions that Lean can run. Written by a reviewer of the spec. `marks`, `page` and
+`output` have the right-hand sides of `hc₀` and `hc`, of `ha` to `hG`, and of `hE₀`, `hE`, `hW₀` and `hW`. `main'` runs them for 76
+limits and three page lengths, with the program's own `s`. Its output is `program-output.txt`, and `check.py.txt` compares that with
+the output of the compiled Rust program. -/
+
+def marks (s : ℕ) : ℕ → ℕ → Bool
+  | 0 => fun n => decide (n < 2)
+  | j + 1 =>
+    let c := marks s j
+    if (j + 2) * (j + 2) ≤ s ∧ c (j + 2) = false then
+      (List.range' ((j + 2) * (j + 2)) ((s - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+        (fun b n => Function.update b n true) c
+    else c
+
+def page (L s seg : ℕ) (P : List ℕ) (j : ℕ) : List ℕ :=
+  let a := s + 1 + s % 2 + j * seg
+  let hi := min (a + seg) (L + 1)
+  let n := (hi - a + 1) / 2
+  let f := fun p => if a % p = 0 then a else a + (p - a % p)
+  let g := fun p => if f p % 2 = 0 then f p + p else f p
+  let B : ℕ → ℕ := P.foldl (fun b p =>
+      if p = 2 then b
+      else if hi ≤ g p then b
+      else (List.range' ((g p - a) / 2) ((n - (g p - a) / 2 + p - 1) / p) p).foldl
+        (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0
+  ((List.range n).filter fun i => B (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => a + i * 2
+
+def output (L s seg : ℕ) (P : List ℕ) : ℕ → Option ℕ × (List (ℕ × ℕ) × ℕ)
+  | 0 => (P.getLast?, (P.zip P.tail).foldl
+      (fun t w => if w.2 - w.1 = 2 then (t.1 ++ [w], t.2 + 1) else t) ([], 0))
+  | j + 1 =>
+    let q := output L s seg P j
+    let E := q.1
+    let W := q.2
+    let G := page L s seg P j
+    (G.getLast?.or E, (G.zip G.tail).foldl
+      (fun t w => if w.2 - w.1 = 2 ∧ w.2 < L then (t.1 ++ [w], t.2 + 1) else t)
+      ((E.toList.zip G.head?.toList).foldl
+        (fun t w => if w.2 = w.1 + 2 ∧ w.2 < L then (t.1 ++ [w], t.2 + 1) else t) W))
+
+def main' : IO Unit := do
+  for L in List.range' 5 76 do
+    for seg in [2, 6, 16] do
+      let s := Nat.sqrt L + 1
+      let P := (List.range' 2 (s - 1)).filter fun n => marks s (Nat.sqrt s) n = false
+      let r := (output L s seg P ((L - s) / seg + 1)).2
+      IO.println s!"{L} {seg} {r.2} {String.join (r.1.map fun w => s!"{w.1} | {w.2};")}"
+
+set_option maxRecDepth 10000
+
+#eval main'

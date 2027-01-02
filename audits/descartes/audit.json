@@ -1,0 +1,63 @@
+{
+  "family": "descartes",
+  "repo": "https://github.com/brujack/math-proofs.git",
+  "sha": "d45736d45ee331c28ce16b60af2a8e9c381039b2",
+  "subdir": "descartes",
+  "module_prefix": "Descartes",
+  "toolchain": "leanprover/lean4:v4.36.0",
+  "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "mathlib_packages": 9,
+  "lean_options": {
+    "autoImplicit": false
+  },
+  "closure_roots": [
+    "Descartes"
+  ],
+  "expected_modules": 2,
+  "comparators": [
+    {
+      "name": "Descartes",
+      "config": "comparator.json",
+      "config_sha256": "6eec65b57d5708a9e0410869d92c06ad2e1473a9cbf7910a0e68e6680721d62b",
+      "challenge": "challenge/DescartesChallenge.lean",
+      "challenge_sha256": "7adc179e994fdad6ca5a867e0a6de3977687a28a84f008672c664143b3d31dd8",
+      "challenge_module": "DescartesChallenge",
+      "solution_module": "Descartes",
+      "theorem_names": [
+        "Descartes.rule",
+        "Descartes.rule_places",
+        "Descartes.other_circle",
+        "Descartes.walk",
+        "Descartes.whole",
+        "Descartes.counts"
+      ],
+      "targets": "audits/descartes/Descartes.targets.txt"
+    }
+  ],
+  "sanity": "audits/descartes/Sanity.lean",
+  "sanity_theorems": [
+    "side_by_side",
+    "one_inside",
+    "length_is",
+    "ring_touches",
+    "ring_reduced",
+    "rule_numbers",
+    "other_numbers",
+    "rule_unfold",
+    "rule_places_unfold",
+    "other_circle_unfold",
+    "walk_unfold",
+    "whole_unfold",
+    "counts_unfold",
+    "rule_applied",
+    "rule_places_applied",
+    "other_circle_applied",
+    "whole_applied",
+    "walk_can_run",
+    "walk_length",
+    "walk_numbers",
+    "walk_applied",
+    "counts_applied"
+  ],
+  "manifest": "lake-manifest.json"
+}

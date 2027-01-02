@@ -1,0 +1,23 @@
+progress line of a debug build at 2*10^17 of 10^18: Phase 2:  20%  (200,000,000,000,000,000 / 1,000,000,000,000,000,000 numbers sieved)  200000000000.0 M/s
+progress line of a release build at 2*10^17 of 10^18: Phase 2:  20%  (200,000,000,000,000,000 / 1,000,000,000,000,000,000 numbers sieved)  200000000000.0 M/s
+small_sieve: 700
+asking: 700
+asking = Python: 700
+page: 64603
+program: 13440
+needed: 8
+program_words: 1185
+words too short: 1185
+fits: 36
+root of 10^N: 18
+root near a square: 60000
+root one too high: 19686
+small_sieve = Rust: 700
+page = Rust: 8960
+program = Rust: 3748
+root = Rust: 18
+limit 4 works: 2
+progress shows 20%: 2
+variant caught: 10
+variant not noticed by the list: 1
+failures: 0

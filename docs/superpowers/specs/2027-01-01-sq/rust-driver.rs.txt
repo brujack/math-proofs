@@ -1,0 +1,14 @@
+// Calls the real lib.rs of sq-rs. Arguments: digit limits. Prints "d count bytes" and the lines of each.
+#[path = "lib.rs"]
+mod sq;
+use std::io::Write;
+fn main() {
+    let out = std::io::stdout();
+    let mut out = std::io::BufWriter::new(out.lock());
+    for a in std::env::args().skip(1) {
+        let mut buf: Vec<u8> = Vec::new();
+        let count = sq::generate_squares(a.parse().unwrap(), &mut buf).unwrap();
+        writeln!(out, "# {a} {count} {}", buf.len()).unwrap();
+        out.write_all(&buf).unwrap();
+    }
+}

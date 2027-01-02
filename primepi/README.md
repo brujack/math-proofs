@@ -50,7 +50,7 @@ The recursion is Legendre's. Write φ(z, b) for how many of the numbers 1 to z h
 
 - **Splitting.** The next prime p crosses out the numbers p · m, where m is at most z / p and has none of the earlier primes as a factor. There are φ(z / p, b) of them. So φ(z, b + 1) = φ(z, b) - φ(z / p, b), and taking all b primes in turn gives Legendre's recursion.
 - **From φ to π.** A number from 2 to x that is not a prime has a prime factor of at most the square root of x. So after those primes have crossed out, 1 and the larger primes are left.
-- **Settled questions.** The same reason works earlier. When z is below the square of the next prime, only 1 and primes are left up to z, and the sheet answers the question. Such a z has z · p at most x and z below p · p, so z · z · z is below x · x, and so the sheet, which ends at x divided by its rounded cube root, reaches it.
+- **Settled questions.** The same reason works earlier. When z is below the square of the next prime, and no prime crossed out so far is above z, only 1 and primes are left up to z, and the sheet answers the question. Such a z has z · p at most x and z below p · p, so z · z · z is below x · x, and so the sheet, which ends at x divided by its rounded cube root, reaches it.
 - **The counters.** The counter of v holds how many of 2 to v still stand when a prime leaves itself in. The prime p lowers it, for v from p · p on, by the counter of v / p minus the counter of p - 1. Large v are changed first, so each counter is read before this prime changes it.
 - **The leaves.** Split φ(x, c), where c is the number of primes up to y, one prime at a time, and stop as soon as the divisor is above y. Where all primes are used up, one division is left for each divisor up to y, with its Möbius sign. These are the ordinary leaves. Each question that was stopped early, a special leaf, has a divisor m · p with m at most y and m · p above y. So it is about at most x / y.
 - **Counting in one go.** For one prime p the divisors m go down, so the quotients x / (m · p) never fall. What was counted up to one quotient is a part of the next count, so the Python program goes on from there and counts each number once. The Rust program counts afresh each time.
@@ -76,9 +76,9 @@ Nothing is banned from the proofs. Mathlib has the function that counts primes a
 | 1 | The prime number i, counted from 0, is at most n exactly when i is below π(n) | `Primepi/Basic.lean:Primepi.index` |
 | 2 | φ(z, b + 1) = φ(z, b) - φ(z / p, b) | `Primepi/Basic.lean:Primepi.split` |
 | 3 | Legendre's recursion, with all its terms | `Primepi/Basic.lean:Primepi.unroll` |
-| 4 | Below the square of the next prime, counting primes gives φ | `Primepi/Basic.lean:Primepi.settled` |
+| 4 | Below the square of the next prime, counting primes gives φ, when the first b primes are not above z | `Primepi/Basic.lean:Primepi.settled` |
 | 5 | At that square it does not | `Primepi/Basic.lean:Primepi.settled_square` |
-| 6 | Below the next prime only 1 is left | `Primepi/Basic.lean:Primepi.only_one` |
+| 6 | Below the next prime only 1 is left, for z from 1 on | `Primepi/Basic.lean:Primepi.only_one` |
 | 7 | From φ to π, with the primes up to the square root | `Primepi/Basic.lean:Primepi.left` |
 | 8 | The recursion of `legendre`, with its early stop, gives φ | `Primepi/Basic.lean:Primepi.legendre_loop` |
 | 9 | Asked about 1 and the prime 2, it does not | `Primepi/Basic.lean:Primepi.legendre_loop_small` |
@@ -92,7 +92,7 @@ Nothing is banned from the proofs. Mathlib has the function that counts primes a
 | 17 | With a sheet that is too short it can give 3 primes up to 4 | `Primepi/Basic.lean:Primepi.meissel_short` |
 | 18 | The counters before the first prime | `Primepi/Basic.lean:Primepi.table_start` |
 | 19 | The counters when only primes stand | `Primepi/Basic.lean:Primepi.table_done` |
-| 20 | Two neighbouring counters are equal exactly when the larger number is not a prime | `Primepi/Basic.lean:Primepi.table_prime` |
+| 20 | Just before the turn of a number, its counter and the one before it are equal exactly when the number is not a prime | `Primepi/Basic.lean:Primepi.table_prime` |
 | 21 | The counters that a number does not change | `Primepi/Basic.lean:Primepi.table_keep` |
 | 22 | What a prime takes away from a counter | `Primepi/Basic.lean:Primepi.table_cross_out` |
 | 23 | Changing the counters of small v in place, the largest v first | `Primepi/Basic.lean:Primepi.table_small_pass` |
@@ -101,7 +101,7 @@ Nothing is banned from the proofs. Mathlib has the function that counts primes a
 | 26 | The run of `table` exists | `Primepi/Basic.lean:Primepi.table_run_exists` |
 | 27 | The whole method `table` | `Primepi/Basic.lean:Primepi.table` |
 | 28 | For x = 0 there are no counters | `Primepi/Basic.lean:Primepi.table_zero` |
-| 29 | None of the first b primes divides n exactly when the smallest prime factor of n is at least the next prime | `Primepi/Basic.lean:Primepi.standing` |
+| 29 | For n other than 1, none of the first b primes divides n exactly when the smallest prime factor of n is at least the next prime | `Primepi/Basic.lean:Primepi.standing` |
 | 30 | Splitting all open questions with one more prime | `Primepi/Basic.lean:Primepi.leaves_step` |
 | 31 | φ(x, c) is the sum of all leaves | `Primepi/Basic.lean:Primepi.leaves` |
 | 32 | The products of two large primes that one prime begins | `Primepi/Basic.lean:Primepi.pairs_of` |
@@ -140,7 +140,7 @@ The statements were written by Claude (Opus 5.6), which also proved them all onc
 
 ## Axioms
 
-The proofs use only `propext`, `Quot.sound` and `Classical.choice`; `make check-proofs` checks every constant. In `Primepi.counts` the kernel, the part of Lean that checks proofs, does five calculations itself (`decide +kernel`): the primes from 2 to 3, from 4 to 10, from 11 to 100, from 101 to 1,000 and from 1,001 to 10,000. This adds no axiom.
+The proofs use only `propext`, `Quot.sound` and `Classical.choice`; `make check-proofs` checks every constant. In `Primepi.counts` the kernel, the part of Lean that checks proofs, does five calculations itself (`decide +kernel`): the primes from 2 to 3, from 4 to 10, from 11 to 100, from 101 to 1,000 and from 101 to 10,000. This adds no axiom.
 
 ## Statement fidelity
 

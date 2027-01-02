@@ -90,4 +90,4 @@ After each project one row goes here. The harness is getting better if the later
 | `perfect-numbers`  | 24       | 24                  | 0                   | 0         | 1 false docstring, 1 missing headline | 0     |
 | `descartes`        | 32       | 32                  | 0                   | 0         | 1 false sentence, missing steps       | 0     |
 | `mertens`          | 67       | 67                  | 0                   | 0         | 1 missing headline, 1 missing counterexample, 1 unneeded condition, 2 docstrings | 0     |
-| `amicable`         | 45       | 45                  | 0                   | 0         | 1 too weak, 2 sentences               | 0     |
+| `amicable`         | 45       | 45                  | 0                   | 0         | 2 too weak, 2 sentences               | 0     |

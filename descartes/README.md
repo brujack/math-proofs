@@ -15,6 +15,8 @@ Lay circles in a ring so that they touch, and fill every gap with one more circl
 - **Whole numbers.** From a ring with whole bends, one of them negative, every circle that swaps reach has a whole bend, and the four at hand always touch.
 - **The table.** For the ring of bend -1 with 2, 2 and 3 in it there are 8 circles up to bend 10, 168 up to 100 and 3,328 up to 1,000.
 
+The rule is Descartes', from his letters to Elisabeth of Bohemia. Soddy found it again. Lagarias, Mallows and Wilks gave the same rule for the places. The tree of swaps, and the whole numbers in it, are in the paper of Graham, Lagarias, Mallows, Wilks and Yan.
+
 Seven things are not covered: that the circles fill the ring, that no two of them overlap, straight lines, how fast the count grows, the order in which the programs go, rounding, and the programs' code. The packing is here what swaps can reach from the first four circles.
 
 Every proof body came through the worker's `prove --apply` (ADR-0006); none was written by hand. See [Who proved it](#who-proved-it).
@@ -118,8 +120,6 @@ Each condition has a named counterexample: `Descartes.rule_flat`, `Descartes.rul
 `make build LIB=Descartes`, then `make check-proofs LIB=Descartes` and `make fidelity LIB=Descartes`.
 
 ## References
-
-The rule is Descartes', from his letters to Elisabeth of Bohemia. Soddy found it again. Lagarias, Mallows and Wilks gave the same rule for the places. The tree of swaps, and the whole numbers in it, are in the paper of Graham, Lagarias, Mallows, Wilks and Yan.
 
 - L. Shapiro (ed. and tr.), The Correspondence between Princess Elisabeth of Bohemia and René Descartes, University of Chicago Press, 2007, ISBN 978-0-226-20442-0. The letters of November 1643 have the rule, as an answer to Elisabeth's solution of the problem of three circles.
 - F. Soddy, The Kiss Precise, Nature 137, 1936 (https://doi.org/10.1038/1371021a0).

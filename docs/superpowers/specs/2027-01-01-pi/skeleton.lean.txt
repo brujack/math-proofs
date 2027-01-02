@@ -145,8 +145,8 @@ theorem PiDigits.rest (n : ℕ) :
       2 * |(chudnovskyTerm n : ℝ)| := by
   sorry
 
-/-- After `N` terms the sum lies between the last two partial sums: what is left has the sign of the
-first term left out, and is smaller than it. -/
+/-- After `N` terms the sum lies between this partial sum and the next one: what is left has the
+sign of the first term left out, and is smaller than it. -/
 theorem PiDigits.tail (N : ℕ) :
     0 < (-1) ^ N * (∑' k, (chudnovskyTerm k : ℝ) - ∑ k ∈ Finset.range N, (chudnovskyTerm k : ℝ)) ∧
       (-1) ^ N * (∑' k, (chudnovskyTerm k : ℝ) - ∑ k ∈ Finset.range N, (chudnovskyTerm k : ℝ)) <
@@ -243,10 +243,12 @@ theorem PiDigits.near : 314 / 100 < chudnovskySum⁻¹ ∧ chudnovskySum⁻¹ < 
 Python (with the library `gmpy2`) and Rust turn into text for `D` decimals is one over
 `chudnovskySum`, cut off after `D` decimals, or differs from that by 1 in the last place. It holds
 wherever the ranges are cut. `w`, the number of bits, must be large enough,
-`2 ^ 97 * 10 ^ D ≤ 2 ^ w`; `PiDigits.bits` shows that the programs' `w` is, for sizes up to
-4294967295 decimals. `chudnovskySum` is Mathlib's name for the sum of Chudnovsky's series with its
-constant in front. `D / 14 + 10` is the number of terms, and `e` is how many low bits of `q` and `t`
-are dropped: in Python as many as `q` has beyond `w`, in Rust as many as it has beyond `w + 64`. -/
+`2 ^ 97 * 10 ^ D ≤ 2 ^ w`. `PiDigits.bits` shows this up to 4,294,967,295 decimals for the `w` that
+the programs calculate, if their 64-bit product is at most 1 too low, which is tested and not
+proved. `chudnovskySum` is Mathlib's name for the sum of Chudnovsky's series with its constant in
+front. `D / 14 + 10` is the number of terms, and `e` is how many low bits of `q` and `t` are
+dropped: in Python as many as `q` has beyond `w`, in Rust as many as it has beyond `w + 64`. That
+the programs calculate this number was read in their code and tested; it is not proved. -/
 theorem PiDigits.value (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     (hR : ∀ a b p q t, R a b p q t →
       (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
@@ -260,12 +262,14 @@ theorem PiDigits.value (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
       ⌊chudnovskySum⁻¹ * 10 ^ D⌋| ≤ 1 := by
   sorry
 
-/-- **Only if Chudnovsky's formula holds**, which is the assumption `hF`: the whole number that
-Python (with the library `gmpy2`) and Rust turn into text for `D` decimals is `π` cut off after `D`
+/-- **If Chudnovsky's formula holds**, which is the assumption `hF`: the whole number that Python
+(with the library `gmpy2`) and Rust turn into text for `D` decimals is `π` cut off after `D`
 decimals, or differs from that by 1 in the last place. `w`, the number of bits, must be large
-enough, `2 ^ 97 * 10 ^ D ≤ 2 ^ w`; `PiDigits.bits` shows that the programs' `w` is, for sizes up to
-4294967295 decimals. The formula is a published theorem, but Mathlib only states it and has no
-proof. `PiDigits.thousand` does without the assumption, up to 1000 decimals. -/
+enough, `2 ^ 97 * 10 ^ D ≤ 2 ^ w`. `PiDigits.bits` shows this up to 4,294,967,295 decimals for the
+`w` that the programs calculate, if their 64-bit product is at most 1 too low, which is tested and
+not proved. The formula is a published theorem, but Mathlib only states it and has no proof.
+`PiDigits.thousand` does without the assumption, up to 1000 decimals. That the programs calculate
+this number was read in their code and tested; it is not proved. -/
 theorem PiDigits.program (hF : chudnovskySum = Real.pi⁻¹)
     (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     (hR : ∀ a b p q t, R a b p q t →
@@ -280,12 +284,14 @@ theorem PiDigits.program (hF : chudnovskySum = Real.pi⁻¹)
       ⌊Real.pi * 10 ^ D⌋| ≤ 1 := by
   sorry
 
-/-- **Only if Chudnovsky's formula holds**, which is the assumption `hF`: the whole number that
-Python (with the library `gmpy2`) and Rust turn into text for `D` decimals is exactly `π` cut off
-after `D` decimals, when what follows in `π` is from `1 / 10 ^ 28` to `1 - 1 / 10 ^ 28` of the last
-place. It is outside these bounds only when the next 28 digits of `π` are all 0 or all 9. `w`, the
-number of bits, must be large enough, `2 ^ 97 * 10 ^ D ≤ 2 ^ w`; `PiDigits.bits` shows that the
-programs' `w` is, for sizes up to 4294967295 decimals. -/
+/-- **If Chudnovsky's formula holds**, which is the assumption `hF`: the whole number that Python
+(with the library `gmpy2`) and Rust turn into text for `D` decimals is exactly `π` cut off after `D`
+decimals, when what follows in `π` is from `1 / 10 ^ 28` to `1 - 1 / 10 ^ 28` of the last place. It
+is outside these bounds only when the next 28 digits of `π` are all 0 or all 9. `w`, the number of
+bits, must be large enough, `2 ^ 97 * 10 ^ D ≤ 2 ^ w`. `PiDigits.bits` shows this up to
+4,294,967,295 decimals for the `w` that the programs calculate, if their 64-bit product is at most 1
+too low, which is tested and not proved. That the programs calculate this number was read in their
+code and tested; it is not proved. -/
 theorem PiDigits.exact (hF : chudnovskySum = Real.pi⁻¹)
     (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     (hR : ∀ a b p q t, R a b p q t →
@@ -443,8 +449,10 @@ theorem PiDigits.room_thousand (D : ℕ) (hD : D ≤ 1000) :
 /-- **Chudnovsky's formula is not assumed, and `D` is at most 1000**: the whole number that Python
 (with the library `gmpy2`) and Rust turn into text for `D` decimals is exactly `π` cut off after `D`
 decimals, wherever the ranges are cut. `w`, the number of bits, must be large enough,
-`2 ^ 97 * 10 ^ D ≤ 2 ^ w`; `PiDigits.bits` shows that the programs' `w` is, for sizes up to
-4294967295 decimals. Machin's formula, which Mathlib proves, takes the place of Chudnovsky's. -/
+`2 ^ 97 * 10 ^ D ≤ 2 ^ w`. `PiDigits.bits` shows this up to 4,294,967,295 decimals for the `w` that
+the programs calculate, if their 64-bit product is at most 1 too low, which is tested and not
+proved. Machin's formula, which Mathlib proves, takes the place of Chudnovsky's. That the programs
+calculate this number was read in their code and tested; it is not proved. -/
 theorem PiDigits.thousand (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     (hR : ∀ a b p q t, R a b p q t →
       (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
@@ -458,11 +466,12 @@ theorem PiDigits.thousand (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
       ⌊Real.pi * 10 ^ D⌋ := by
   sorry
 
-/-- The number of bits that both programs take, `w`, is large enough for every size up to 4294967295
-decimals, the largest that the Rust program takes. The fraction `7480317065143154 / 2 ^ 51` is the
-exact value of the constant 3.3219280948873626 in a computer's 64-bit number; both programs multiply
-by it, round down and add 100. One bit less, 99, is allowed here, because the product in 64 bits may
-itself be rounded down past a whole number. -/
+/-- A number of bits `w` is large enough for `D` decimals, up to 4,294,967,295, the most that the
+Rust program takes, when it is at least `D * 7480317065143154 / 2 ^ 51 + 99`. The fraction
+`7480317065143154 / 2 ^ 51` is the exact value of the constant 3.3219280948873626 in a computer's
+64-bit number. Both programs multiply `D` by it in 64 bits, round down and add 100. So their `w` is
+large enough, if their 64-bit product is at most 1 too low. That was tested, and it is not
+proved. -/
 theorem PiDigits.bits (D w : ℕ) (hD : D ≤ 4294967295)
     (hw : D * 7480317065143154 / 2 ^ 51 + 99 ≤ w) : 2 ^ 97 * 10 ^ D ≤ 2 ^ w := by
   sorry

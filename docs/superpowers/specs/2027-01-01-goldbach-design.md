@@ -1,7 +1,8 @@
 # goldbach: a program that lists all Goldbach pairs, and the guess that is false
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes", to the question "do you approve the `goldbach` spec as revised, accept how its review findings were handled, and want me to queue its proofs on the worker after `prime`?"
 - **Requested by:** the operator, 2027-01-01: "yes", to the design with the five headlines below
 
 ## Problem
@@ -280,21 +281,21 @@ Reviewed at commit: `f95e1d41442790146778e030ba601176700d120a` (44 statements)
 Finding: no headline is false. (1) The docstring of `Goldbach.sieve` said that `Goldbach.in_table` shows that no read is outside the list. `Goldbach.in_table` is arithmetic and speaks of no loop, and `Goldbach.sieve` could not see such a read: at the limits 3 to 8, 131 and 132 its conclusion holds also for a list that is one word short, where the real program would stop with an error. (2) The Problem section promises a proof about sieve and search together, but `Goldbach.whole_run`, the only theorem that assumes nothing about `Q`, was a side theorem, and the headline `Goldbach.finished_run` follows from `Goldbach.pairs` alone.
 Assumption: that the agreement with the real program on limits up to 2,000 carries over to the limits that people run.
 Changes: (1) solved by proof: the loops now give `none` when they read outside the list, and `Goldbach.sieve` says that `is_prime` has an answer, which needs the finished list for every limit from 3 on; (2) `Goldbach.whole_run` is a headline in place of `Goldbach.finished_run`, which is a side theorem now, and `Goldbach.no_gap` is deleted. For the assumption, `check.py.txt` compares the words at 10^5 and 10^6, the count at 10^5, and the number of primes at 10^7 and 10^8.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Ergonomics
 
 Finding: from the skeleton alone the reviewer proved ten theorems, among them `Goldbach.turn` (45 lines) and `Goldbach.pairs` (56 lines). (1) As (1) of Goal-Fit. (2) Section 2 did not say that a write outside the list does nothing and that `-` stops at 0, and did not explain `getD`, `modify`, `s.1` and `a.2.1`. (3) Two traps: `if_neg` is deprecated, and `Goldbach.loop_exists` does not cover the step 0.
 Assumption: that a full check stays under 300 seconds on a busier machine.
 Changes: (1) as above; (2) section 2 explains the signs, and `modify` is gone: each write now follows a read of the same word; (3) the head of the file and the docstrings of `Goldbach.loop_exists` and `Goldbach.sieve_run_exists` say so, and the docstring of `Goldbach.printed` names one more trap. For the assumption, the last theorem was measured again: 93 seconds. With the statements before this revision it took 124 seconds at a load of about 50 on 48 threads.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 ### Risk
 
 Finding: no statement is false, and no conditions contradict each other. (1) As (1) of Goal-Fit. (2) "The Rust program writes what it should", "The sieve of the Rust program is right" and "No number in the loops is too large for the Rust program" claimed more than N1 allows. (3) "It takes a limit, 10 to 10^8" was wrong: the program takes N from 1 to 8 and uses 10^N. (4) Hodges reports that Euler went on to 2,500 in April 1753, and the spec had only the 1,000.
 Assumption: that the worker closes `Goldbach.turn` and the later theorems within its attempts. The Ergonomics reviewer did, at the first try, with the statements as they were then.
 Changes: (1) as above; (2) the docstrings speak of loops that are written after the Rust program, that of `Goldbach.numbers_fit` says that it is arithmetic, and the project README has the caveats on reads outside the list and on sizes of numbers; (3) and (4) corrected in the Problem section and in the project README.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 The review of the sister spec `prime` found a side theorem whose conditions contradict each other. So `conditions.lean.txt` is new. It shows for each of the 31 theorems with conditions that they can hold together.
 
@@ -312,7 +313,7 @@ Report: [round1.md](2027-01-01-goldbach-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | the docstring of `Goldbach.whole_run` no longer concludes from its result that nothing was read or written outside the list, and says that this is a part of `Goldbach.sieve`; section 2 limits the sentence to the loops whose result a theorem uses and names the limits 3, 4 and 5; the docstrings of `Goldbach.sieve`, `Goldbach.file` and `Goldbach.pairs`, section 3, the Goal-Fit changes and the project README are as exact; no statement and no proof changes | unjudged | |
-| F1.2 | Fixed | the row of this spec in the plan index, `docs/superpowers/README.md`, is corrected | unjudged | |
+| F1.1 | Fixed | the docstring of `Goldbach.whole_run` no longer concludes from its result that nothing was read or written outside the list, and says that this is a part of `Goldbach.sieve`; section 2 limits the sentence to the loops whose result a theorem uses and names the limits 3, 4 and 5; the docstrings of `Goldbach.sieve`, `Goldbach.file` and `Goldbach.pairs`, section 3, the Goal-Fit changes and the project README are as exact; no statement and no proof changes | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Fixed | the row of this spec in the plan index, `docs/superpowers/README.md`, is corrected | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

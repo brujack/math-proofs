@@ -7,13 +7,16 @@ import Mathlib.Tactic.NormNum.Prime
 import Mathlib.Tactic.Positivity
 import Mathlib.Tactic.Push
 import Mathlib.Tactic.Ring
+import Lean.Elab.Command
 import PrimeList.Basic
 
 set_option linter.unusedVariables false
 
 /- For every theorem of skeleton.lean.txt that has a condition: its conditions, copied word for word, can hold
 together. Where the program's sizes play a part they are the real ones: the limit 10^18, blocks of 10^8, pages
-of 2^19, and U = 2^64. Made by nonempty.py.txt; compiled against the draft. -/
+of 2^19, and U = 2^64. The comparison at the end checks the copies: it takes every theorem of the library, puts `False` in
+the place of its conclusion, and compares the negation with the theorem of that name here. Run in the repo with
+the library built: `lake env lean <this file>`. -/
 
 theorem Nonempty.small_factor : ¬ ∀ (m : ℕ) (h1 : 1 < m) (hm : ¬ Nat.Prime m), False := by
   intro h
@@ -409,38 +412,26 @@ theorem Nonempty.below_10201 : ¬ ∀ (n : ℕ) (h1 : 1 < n) (hn : n < 10201), F
   intro h
   exact h 2 (by norm_num) (by norm_num)
 
-#print axioms Nonempty.small_factor
-#print axioms Nonempty.left
-#print axioms Nonempty.same_list
-#print axioms Nonempty.asking
-#print axioms Nonempty.inner
-#print axioms Nonempty.outer
-#print axioms Nonempty.small_sieve
-#print axioms Nonempty.begins
-#print axioms Nonempty.stride
-#print axioms Nonempty.byte
-#print axioms Nonempty.marks
-#print axioms Nonempty.crossed
-#print axioms Nonempty.read_off
-#print axioms Nonempty.page
-#print axioms Nonempty.pages
-#print axioms Nonempty.blocks
-#print axioms Nonempty.joined
-#print axioms Nonempty.program
-#print axioms Nonempty.pages_exists
-#print axioms Nonempty.blocks_exist
-#print axioms Nonempty.run_exists
-#print axioms Nonempty.needed
-#print axioms Nonempty.inner_words
-#print axioms Nonempty.outer_words
-#print axioms Nonempty.marks_words
-#print axioms Nonempty.page_words
-#print axioms Nonempty.no_page_words
-#print axioms Nonempty.pages_words
-#print axioms Nonempty.words_run_exists
-#print axioms Nonempty.program_words
-#print axioms Nonempty.root_exact
-#print axioms Nonempty.root
-#print axioms Nonempty.root_rounded
-#print axioms Nonempty.fits
-#print axioms Nonempty.below_10201
+open Lean Meta Elab Command in
+run_cmd liftTermElabM do
+  let env ← getEnv
+  let names := env.constants.fold (init := #[]) fun a n ci =>
+    if n.getPrefix == `PrimeList && ci.isThm && !n.isInternal then a.push n else a
+  let mut same : Nat := 0
+  let mut without : Nat := 0
+  for n in names do
+    let ci ← getConstInfo n
+    let m := n.replacePrefix `PrimeList `Nonempty
+    let wanted ← forallTelescope ci.type fun xs _ => do mkForallFVars xs (mkConst ``False)
+    let condition ← forallTelescope ci.type fun xs _ => xs.anyM fun x => do isProp (← inferType x)
+    match env.find? m with
+    | none =>
+      if condition && n != `PrimeList.counts then throwError "{m} is missing"
+      without := without + 1
+    | some c =>
+      unless condition do throwError "{n} has no condition"
+      unless ← withTransparency .reducible (isDefEq c.type (mkNot wanted)) do throwError "{m} differs"
+      for a in ← collectAxioms m do
+        unless [``propext, ``Classical.choice, ``Quot.sound].contains a do throwError "{m} uses {a}"
+      same := same + 1
+  logInfo m!"{names.size} theorems: {same} with conditions match, {without} have none"

@@ -571,14 +571,15 @@ theorem PrimeList.words_run_exists (L block seg s U : ℕ) (hseg₀ : 0 < seg) :
           (d + (min ((a + block) % U - 1) L - a + 1)) % U) else (o, t, d)) := by
   sorry
 
-/-- `PrimeList.program` with the sums and products of the machine. Each sum and each product in the ten rules,
-and the start of phase 2, is taken modulo the word size `U`, as an unsigned number of a release build is. If
-`L + block + seg + (s + 2) * (s + 2)` is below `U`, the three results are the same as with whole numbers: the
-primes up to `L`, their number, and the size of phase 2. By `PrimeList.fits` the program's own sizes meet this
-with 64 bits for every limit up to 10^18, and by `PrimeList.words_run_exists` there are such functions. Two
-things are left out. The progress line is not in the rules, and its product does overflow
-(`PrimeList.percent`). And differences are those of whole numbers, which stop at 0, where the machine would go
-round or stop with an error: the theorem does not show that this never happens. -/
+/-- `PrimeList.program` with the sums and products of the machine. In the ten rules the sums and products, and
+the start of phase 2, are taken modulo the word size `U`, as unsigned numbers of a release build are. One sum
+is not: `hi - lo + 1` in the rules of `C` and `G`. It stands for the program's `div_ceil(2)`, half of `hi -
+lo` rounded up, and is at most `seg + 1`. If `L + block + seg + (s + 2) * (s + 2)` is below `U`, the three
+results are the same as with whole numbers: the primes up to `L`, their number, and the size of phase 2. By
+`PrimeList.fits` the program's own sizes meet this with 64 bits for every limit up to 10^18, and by
+`PrimeList.words_run_exists` there are such functions. Two things are left out. The progress line is not in
+the rules. And differences are those of whole numbers, which stop at 0, where the machine would go round or
+stop with an error: the theorem does not show that this never happens. -/
 theorem PrimeList.program_words (L block seg s U : ℕ) (hb : block % 2 = 0) (hb₀ : 0 < block)
     (hseg : seg % 2 = 0) (hseg₀ : 0 < seg) (hs : 2 ≤ s) (hsL : s ≤ L)
     (hL : L < (s + 1) * (s + 1)) (hU : L + block + seg + (s + 2) * (s + 2) < U)
@@ -660,13 +661,6 @@ pages of 524,288, the condition of `PrimeList.program_words` holds for `U = 2 ^ 
 2. The root of `L` rounded down, plus 1, is at most 10^9 + 1, so a root that is one too high still fits. -/
 theorem PrimeList.fits (L s : ℕ) (hL : L ≤ 10 ^ 18) (hs : s ≤ 10 ^ 9 + 2) :
     L + 100000000 + 2 ^ 19 + (s + 2) * (s + 2) < 2 ^ 64 ∧ L.sqrt + 1 ≤ 10 ^ 9 + 1 := by
-  sorry
-
-/-- The progress line of the Rust program works out `100 * d`, divided by the size of phase 2, where `d` is how
-many numbers are done. Up to 10^17 this fits into 64 bits. From 184,467,440,737,095,517 on it does not,
-and the largest size that the program takes, 10^18, goes beyond that. -/
-theorem PrimeList.percent : (∀ d ≤ 10 ^ 17, d * 100 < 2 ^ 64) ∧
-    (∀ d, 2 ^ 64 ≤ d * 100 ↔ 184467440737095517 ≤ d) ∧ 184467440737095517 < 10 ^ 18 := by
   sorry
 
 /-- The primes up to 100. By `PrimeList.program` this is what a run with the limit 100 writes. -/

@@ -21,7 +21,7 @@ from pathlib import Path
 if not __debug__:
     sys.exit("run without -O")
 REPO = sys.argv[1] if len(sys.argv) > 1 else "/home/bruce/git-repos/personal/math"
-COMMIT = "e51070c383fe2ecb8a7c4ac1659b5c2af61504c6"
+COMMIT = "cdca9c34434609990c887033cf52bb052d0e8361"
 seen = Counter()
 
 
@@ -317,19 +317,15 @@ def check_rust(where):
     powers = [10**n for n in range(1, 19)]
     for L, got in zip(powers, rust(where, [f"root {L}" for L in powers]), strict=True):
         same("root = Rust", got, root(L), L)
-    # Two findings about the Rust code (see design.md).
-    r = ask(where, ["all 4 64 16"], "debug")
-    stopped = r.returncode != 0 and "subtract with overflow" in r.stderr
-    same("limit 4 stops a debug build", stopped, True, 4)
+    # Two faults that this work found in the Rust code, repaired at this commit.
     x = 2 * 10**17
-    line = rust(where, [f"percent {x} {10**18}"])[0]
-    shown = int(re.search(r"(\d+)%", line)[1])
-    print("progress line of a release build at 2*10^17 of 10^18:", line.strip())
-    same("percent wraps in release", shown, x * 100 % 2**64 // 10**18, x)
-    same("percent is wrong", shown != 20, True, x)
-    r = ask(where, [f"percent {x} {10**18}"], "debug")
-    stopped = r.returncode != 0 and "multiply with overflow" in r.stderr
-    same("percent stops a debug build", stopped, True, x)
+    for kind in ("debug", "release"):
+        r = ask(where, ["all 4 64 16", f"percent {x} {10**18}"], kind)
+        lines = r.stdout.splitlines()
+        same("limit 4 works", (r.returncode, ast.literal_eval(lines[0])), (0, ([2, 3], 2, 0)), kind)
+        line = ast.literal_eval(lines[1])
+        print(f"progress line of a {kind} build at 2*10^17 of 10^18:", line.strip())
+        same("progress shows 20%", int(re.search(r"(\d+)%", line)[1]), 20, kind)
 
 
 def check_variants():
@@ -354,8 +350,7 @@ LEAST = {
     "small_sieve": 700, "asking": 700, "asking = Python": 700, "page": 20000, "program": 9000,
     "needed": 8, "program_words": 1000, "words too short": 1000, "fits": 36, "root of 10^N": 18, "root near a square": 60000, "root one too high": 1000,
     "small_sieve = Rust": 700, "page = Rust": 8960, "program = Rust": 3700, "root = Rust": 18,
-    "limit 4 stops a debug build": 1, "percent wraps in release": 1, "percent is wrong": 1,
-    "percent stops a debug build": 1, "variant caught": 10, "variant not noticed by the list": 1,
+    "limit 4 works": 2, "progress shows 20%": 2, "variant caught": 10, "variant not noticed by the list": 1,
 }
 
 

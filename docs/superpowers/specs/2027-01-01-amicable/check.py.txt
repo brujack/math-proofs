@@ -1,6 +1,6 @@
 """Check the statements of skeleton.lean.txt against the real programs of the `math` repo.
 
-Run from any directory, standard library only, about 5 seconds:
+Run from any directory, standard library only, about 8 seconds:
     python3 check.py.txt <path of a math checkout>
 The Python program is read with `git show` at COMMIT. What the real Rust code printed is read from
 rust-output.txt beside this file; rust-run.sh.txt makes that file again.
@@ -48,7 +48,17 @@ EXPECTED = {
     "counterexamples of euler and thabit": 6,
     "silent: n from 2 to 20": 19,
     "first_sums": 16,
-    "wrong variants caught": 14,
+    "no_overflow": 1466,
+    "rounds_rust: remainders by 7, 256 and 2^32": 4398,
+    "table and python with L + 1 places": 306,
+    "rust with L + 1 places": 306,
+    "limits where a scan stops that reads b's entry first": 290,
+    "limits where a table of L places stops the program": 306,
+    "by_list_from with other starts": 2082,
+    "place": 106641,
+    "half": 2021,
+    "paganini: not from the rule": 66,
+    "wrong variants caught": 15,
 }
 seen = collections.Counter()
 
@@ -107,8 +117,12 @@ def plain(x, d):
     return x + d
 
 
-def bits32(x, d):
-    return (x + d) % 2**32
+def remainder(modulus):
+    """The addition of a table whose entries keep only the remainder by `modulus`."""
+    return lambda x, d: (x + d) % modulus
+
+
+bits32 = remainder(2**32)
 
 
 def W(L, add, d, m, t):
@@ -131,6 +145,40 @@ def listed(L, t, start, length, keep=None):
     """hP: the numbers from `start`, `length` of them, each with its entry, then the filter."""
     keep = keep or (lambda a, b: a < b and b <= L and t.get(b, 0) == a)
     return [(a, t.get(a, 0)) for a in range(start, start + length) if keep(a, t.get(a, 0))]
+
+
+class Places(list):
+    """A table with the places 0 to len - 1 and no other. Python would read place -1 from the end."""
+
+    def __getitem__(self, place):
+        if place < 0:
+            raise IndexError(place)
+        return super().__getitem__(place)
+
+    def __setitem__(self, place, value):
+        if place < 0:
+            raise IndexError(place)
+        super().__setitem__(place, value)
+
+
+def strict(L, add, start, size=None, keep=None):
+    """The headlines `table`, `python` and `rust`: a table of L + 1 places. An outside place is an error."""
+    t = Places([0] * (L + 1 if size is None else size))
+    for d in range(1, L // 2 + 1):
+        m = 2 * d
+        while m < L + 1:
+            t[m] = add(t[m], d)
+            m += d
+    keep = keep or (lambda a, b, t: a < b and b < L + 1 and t[b] == a)
+    return t, [(a, t[a]) for a in range(start, L + 1) if keep(a, t[a], t)]
+
+
+def stops(run):
+    try:
+        run()
+    except IndexError:
+        return True
+    return False
 
 
 def by_list(n, numbers=range(2, 101)):
@@ -161,7 +209,12 @@ def programs(prog, true):
     for L in LIMITS:
         every = tables(L, plain)
         if L <= 60 or L in (100, 150, 200, 250, 300):
+            wrapped = {m: tables(L, remainder(m)) for m in (7, 256, U32)}
             for k, t in enumerate(every):
+                check("no_overflow", all(x < U32 for x in t.values()), (L, k))
+                for m, w in wrapped.items():
+                    check("rounds_rust: remainders by 7, 256 and 2^32",
+                          all(w[k].get(n, 0) == t.get(n, 0) % m for n in range(L + 1)), (L, k, m))
                 for n in range(0, L + 1, 1 if L <= 30 else 7):
                     check("rounds: table after k walks",
                           t.get(n, 0) == sum(d for d in range(1, min(k, n - 1) + 1) if n % d == 0), (L, k, n))
@@ -175,6 +228,14 @@ def programs(prog, true):
         P = listed(L, t, 0, L + 1)
         check("python: P = Python's list = direct list", P == list(prog.find_amicable_pairs(L)) == pairs(L), L)
         check("rust: P = the same list", listed(L, t32, 2, minus(L, 1)) == pairs(L), L)
+        fin, fin_list = strict(L, plain, 0)
+        check("table and python with L + 1 places", fin == true[: L + 1] and fin_list == pairs(L), L)
+        fin, fin_list = strict(L, bits32, 2)
+        check("rust with L + 1 places", fin == true[: L + 1] and fin_list == pairs(L), L)
+        if stops(lambda: strict(L, plain, 0, keep=lambda a, b, t: a < b and t[b] == a and b <= L)):
+            check("limits where a scan stops that reads b's entry first", True)
+        if stops(lambda: strict(L, plain, 0, size=L)):
+            check("limits where a table of L places stops the program", True)
         if P:
             check("limits up to 1211 with a pair", True)
         if any(b == L for _, b in P):
@@ -194,7 +255,9 @@ def programs(prog, true):
     wrong("walk that stops before L", lambda L: right(L, tables(max(L - 1, 0), plain)[-1]))
     wrong("one walk less", lambda L: right(L, tables(L, plain, rounds=max(L // 2 - 1, 0))[-1]))
     wrong("walks up to the root only", lambda L: right(L, tables(L, plain, rounds=math.isqrt(L))[-1]))
-    wrong("8 bits", lambda L: right(L, tables(L, lambda x, d: (x + d) % 256)[-1]))
+    wrong("remainder by 255 for 8 bits", lambda L: all(
+        x == true[n] % 255 for n, x in tables(L, remainder(256))[-1].items()))
+    wrong("8 bits", lambda L: right(L, tables(L, remainder(256))[-1]))
     scans("b below a", keep=lambda L, t, a, b: b < a and t.get(b, 0) == a)
     scans("a = b allowed", keep=lambda L, t, a, b: a <= b <= L and t.get(b, 0) == a)
     scans("b = L refused", keep=lambda L, t, a, b: a < b < L and t.get(b, 0) == a)
@@ -249,6 +312,20 @@ def numbers(true):
         direct = 1 + sum(d if n // d == d else d + n // d for d in range(2, math.isqrt(n) + 1) if n % d == 0)
         sums[n] = by_list(n)
         check("root and by_list", sums[n] == direct == sigma(n) - n, n)
+    for n in range(2, 301):
+        for d in (1, 3, 5, 10):
+            for k in (0, 1, 7, 20):
+                if math.isqrt(n) < d + k:
+                    check("by_list_from with other starts", by_list(n, range(d, d + k)) == 1 + sum(
+                        e if n // e == e else e + n // e
+                        for e in range(d, math.isqrt(n) + 1) if n % e == 0), (n, d, k))
+    for L in range(41):
+        for n in range(51):
+            for d in range(1, 52):
+                check("place", (2 * d <= n <= L and minus(n, 2 * d) % d == 0) == (
+                    n <= L and 0 < n and d < n and n % d == 0), (d, n, L))
+                if n <= L and d < n and n % d == 0:
+                    check("half", d <= L // 2, (d, n, L))
     if by_list(1) == s(1):
         sys.exit("FAILED: root_one")
     for start, length in ((2, 2498), (2500, 2500), (5000, 2500), (7500, 2500)):
@@ -281,6 +358,8 @@ def numbers(true):
         for m in range(1, n):
             p, q, r = rule(m, n)
             check("euler: numbers of twos", p * q % 2 == 1 == r % 2, (m, n))
+            two = (2**n * (p * q), 2**n * r)
+            check("paganini: not from the rule", two not in ((1184, 1210), (1210, 1184)), (m, n))
             if prime(p) and prime(q) and prime(r):
                 check("euler: all three primes", pair(m, n), (m, n))
     for m, n in ((0, 1), (2, 1)):

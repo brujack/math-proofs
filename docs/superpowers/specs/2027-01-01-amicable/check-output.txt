@@ -24,5 +24,15 @@
      6  counterexamples of euler and thabit
     19  silent: n from 2 to 20
     16  first_sums
-    14  wrong variants caught
-all 79974 checks passed
+  1466  no_overflow
+  4398  rounds_rust: remainders by 7, 256 and 2^32
+   306  table and python with L + 1 places
+   306  rust with L + 1 places
+   290  limits where a scan stops that reads b's entry first
+   306  limits where a table of L places stops the program
+  2082  by_list_from with other starts
+106641  place
+  2021  half
+    66  paganini: not from the rule
+    15  wrong variants caught
+all 197857 checks passed

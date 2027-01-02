@@ -15,7 +15,9 @@ import Mathlib.Tactic.Zify
 /-!
 # Counting primes without listing them
 
-The four methods of two programs, `legendre`, `table`, `meissel` and `lmo`, each give the number of primes up to `x`.
+The four methods `legendre`, `table`, `meissel` and `lmo` each give the number of primes up to `x`. A Python program and a
+Rust program count with them. Where the order of the work matters, in `table` and in `lmo`, the theorems follow the Python
+program. The Rust program has the same formulas there but goes about them in another order, which is not covered.
 The other theorems are the steps to them, and small checks show that the runs exist and that the conditions are needed.
 -/
 
@@ -253,7 +255,8 @@ theorem Primepi.table_cross_out (N : ℕ → ℕ → ℕ)
     N p v + N (p - 1) (v / p) = N (p - 1) v + N (p - 1) (p - 1) := by
   sorry
 
-/-- One pass of `table` over the counters of the small values, from the largest down. They are
+/-- One pass of `table` over the counters of the small values, from the largest down, as the Python
+program makes it. They are
 changed in place, yet every counter reads `v / p` as it was before the pass. -/
 theorem Primepi.table_small_pass (p a m : ℕ) (hp : 2 ≤ p) (ha : 1 ≤ a) (below : ℤ)
     (small : ℕ → ℤ) (v : ℕ) :
@@ -262,7 +265,8 @@ theorem Primepi.table_small_pass (p a m : ℕ) (hp : 2 ≤ p) (ha : 1 ≤ a) (be
       if a ≤ v ∧ v < a + m then small v - (small (v / p) - below) else small v := by
   sorry
 
-/-- One pass of `table` over the counters of the large values `x / k`, from `k = 1` up. They are
+/-- One pass of `table` over the counters of the large values `x / k`, from `k = 1` up, as the Python
+program makes it. They are
 changed in place, yet every counter reads `k * p` as it was before the pass. -/
 theorem Primepi.table_large_pass (x r p a m : ℕ) (hp : 2 ≤ p) (ha : 1 ≤ a) (below : ℤ)
     (small large : ℕ → ℤ) (k : ℕ) :
@@ -316,7 +320,7 @@ theorem Primepi.table_run_exists (x : ℕ) :
               (S (p - 1)).2) := by
   sorry
 
-/-- `table` counts the primes. The program keeps two lists of counters and changes them in place:
+/-- `table` counts the primes. The Python program keeps two lists of counters and changes them in place:
 for each number `p` from 2 to the square root of `x`, when the counters for `p` and `p - 1` differ,
 the counters of the large values in rising order of `k`, and then those of the small values from
 the largest down to the square of `p`. In the end the counter of `x` itself is the number of primes
@@ -443,7 +447,7 @@ theorem Primepi.answer (φ : ℕ → ℕ → ℕ)
 /-- The special leaves of a prime whose square is at most the cut:
 every `m` with no square in it and no prime factor up to the prime. None of these leaves is 1,
 and so the number of those that are, which the program adds for every prime, is 0 here. `F` is the
-right answer to each leaf; how the program comes to it is the matter of `Primepi.running`. -/
+right answer to each leaf; how the Python program comes to it is the matter of `Primepi.running`. -/
 theorem Primepi.leaves_small (φ : ℕ → ℕ → ℕ)
     (hφ : ∀ z b, φ z b =
       ((Finset.Icc 1 z).filter fun n => ∀ i < b, ¬ Nat.nth Nat.Prime i ∣ n).card)
@@ -500,7 +504,7 @@ theorem Primepi.running_split (x y : ℕ)
     (b u v : ℕ) (huv : u ≤ v) : C b 1 u + C b (u + 1) v = C b 1 v := by
   sorry
 
-/-- The running count of `lmo`. `A b L` goes through a list `L` of leaves of the prime number `b`,
+/-- The running count of `lmo` in the Python program. `A b L` goes through a list `L` of leaves of the prime number `b`,
 each a quotient `u` with a sign. It keeps three numbers: the total, how many standing numbers it has
 seen, and where it goes on counting. A settled leaf is read from `T` and leaves the last two as they
 are. For any other leaf it counts from where it stopped up to `u`, and goes on from `u + 1`. When
@@ -521,7 +525,7 @@ theorem Primepi.running (x y : ℕ) (T : ℕ → ℤ)
   sorry
 
 /-- The order matters. Two leaves of the prime 2 about 6 and then 4 numbers, in falling order, each
-with the sign 1: the running count still has 6 when it comes to the second leaf, and takes away 12
+with the sign 1: the running count of the Python program still has 6 when it comes to the second leaf, and takes away 12
 in place of 10. -/
 theorem Primepi.running_falls (T : ℕ → ℤ) (C : ℕ → ℕ → ℕ → ℕ)
     (hC : ∀ b s u, C b s u = ((Finset.Icc s (min u (6 / 1))).filter fun n =>
@@ -537,7 +541,7 @@ theorem Primepi.running_falls (T : ℕ → ℤ) (C : ℕ → ℕ → ℕ → ℕ
           else (C 0 1 l.1 : ℤ))).sum = -10 := by
   sorry
 
-/-- The order of the program for a prime whose square is at most the cut: `m` goes down from the cut,
+/-- The order of the Python program for a prime whose square is at most the cut: `m` goes down from the cut,
 so the quotients never fall. -/
 theorem Primepi.small_rise (x y b : ℕ) :
     (((List.range' (y / Nat.nth Nat.Prime b + 1) (y - y / Nat.nth Nat.Prime b)).reverse.filter
@@ -546,7 +550,7 @@ theorem Primepi.small_rise (x y b : ℕ) :
       fun l l' => l.1 ≤ l'.1 := by
   sorry
 
-/-- The order of the program for a prime whose square is above the cut: it goes through a stretch of
+/-- The order of the Python program for a prime whose square is above the cut: it goes through a stretch of
 the list of primes from the largest down, so here too the quotients never fall. -/
 theorem Primepi.large_rise (x b k : ℕ) :
     ((List.range' (b + 1) (k - (b + 1))).reverse.map
@@ -554,7 +558,7 @@ theorem Primepi.large_rise (x b k : ℕ) :
       fun l l' => l.1 ≤ l'.1 := by
   sorry
 
-/-- So the program's loop for a prime whose square is at most the cut adds up the right answers. -/
+/-- So the Python program's loop for a prime whose square is at most the cut adds up the right answers. -/
 theorem Primepi.small_run (x y : ℕ) (T : ℕ → ℤ)
     (C : ℕ → ℕ → ℕ → ℕ)
     (hC : ∀ b s u, C b s u = ((Finset.Icc s (min u (x / y))).filter fun n =>
@@ -576,7 +580,7 @@ theorem Primepi.small_run (x y : ℕ) (T : ℕ → ℤ)
         -ArithmeticFunction.moebius m * F b (x / Nat.nth Nat.Prime b / m) := by
   sorry
 
-/-- And so does its loop for a prime whose square is above the cut. -/
+/-- And so does the Python program's loop for a prime whose square is above the cut. -/
 theorem Primepi.large_run (x y : ℕ) (T : ℕ → ℤ)
     (C : ℕ → ℕ → ℕ → ℕ)
     (hC : ∀ b s u, C b s u = ((Finset.Icc s (min u (x / y))).filter fun n =>
@@ -603,12 +607,14 @@ theorem Primepi.cut_fits (x c y : ℕ) (hc : c * c * c ≤ x) (hc' : x < (c + 1)
   sorry
 
 /-- `lmo` counts the primes, for every cut `y` of at most the square root of `x` for which three
-factors above `y` give more than `x`. The sum is the one that the program adds up. First come the
+factors above `y` give more than `x`. The sum is the one that the Python program adds up. First come the
 ordinary leaves, `x / n` for each `n` up to `y`, with the sign of the Möbius function. Then come
 the special leaves of each prime up to `y`, with those that are 1 counted at once. `A b L` is the loop
-of the program over the leaves `L` of the prime number `b`, each a quotient and a sign, in the
+of the Python program over the leaves `L` of the prime number `b`, each a quotient and a sign, in that
 program's order. It keeps the total, how many standing numbers it has seen, and where it goes on
-counting. `C b s u` is how many numbers from `s` to `u` still stand at the turn of that prime.
+counting. `C b s u` is how many numbers from `s` to `u` still stand at the turn of that prime, on a
+second list. That list ends at `x / y`, and only primes up to the fourth root of `x` cross out on it.
+That the crossing out of the program leaves just these numbers is assumed.
 Then the number of primes up to `y` is added, and 1 and the products of two primes above `y` are
 taken away. The sheet `T` holds the number of primes up to each number of at most `x / y`, and
 nothing is assumed about `T` beyond that. -/

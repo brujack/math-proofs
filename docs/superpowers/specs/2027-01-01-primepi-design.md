@@ -8,7 +8,7 @@
 
 The `math` repo's `primepi` project counts the primes up to x without writing down the numbers up to x. Its README begins with Ernst Meissel, whose count of 1885 was 56 too small, and with the remark that one cannot see from such a number that it is wrong. It asks how one knows that a count is right, and answers with comparisons: four methods, two languages, a plain sieve for small x, and the published list. It says itself: "This is no proof that our programs have no mistake."
 
-This project proves that the four methods give the right number for every x. That the code carries out these methods stays a matter of the tests.
+This project proves that the four methods give the right number for every x. Where the order of the work matters, in `table` and in `lmo`, it takes the order of the Python program; the Rust program goes another way there, and section 4 says how. That the code carries out these methods stays a matter of the tests.
 
 Checked against the pinned Mathlib (`fc4f59e5`), its Archive and its Counterexamples: no hit for "Meissel", and `primeCounting` occurs only in `Mathlib/NumberTheory/PrimeCounting.lean`, `Mathlib/NumberTheory/Chebyshev.lean` and `Mathlib/NumberTheory/LSeries/WeakPNT.lean`. The first has the definition and a bound, and none of them has a formula of Legendre or Meissel for the count, or a method to compute it. So nothing is banned, and the challenge has no converse.
 
@@ -26,9 +26,9 @@ What a method does is a condition of its theorem, in the form that the Python pr
 
 - **The recursion** of `legendre` and `meissel`. `D y b i` is what the loop of `_phi` takes away from `y` at the places `i` to `b - 1`. The first case is the end of the loop, the second its early stop, where all later terms are 1 and are taken away at once. In `meissel` there is a third case, the lookup.
 - **The sheet.** `T n` is the program's list `pi`, the number of primes up to `n`. The theorems assume it right up to the end that the program gives it, and assume nothing beyond.
-- **The counters** of `table`. `S p` is the pair of the lists `small` and `large` after the turn of the number `p`. Each pass is a fold over the same range in the same order as in the program, and changes one place at a time. Nothing is assumed about places outside the lists.
-- **The leaves** of `lmo`. `A b L` is what the loop of `_special_leaves_of` has after the list `L` of leaves, for the prime number `b`. A leaf is a quotient `u` and a sign. The loop keeps three numbers, as the program does: the total, `seen` and `start`. When `u` is below the square of the prime, it reads the sheet. Otherwise it counts the standing numbers from `start` to `u`, adds them to `seen`, and sets `start` to `u + 1`. The lists are in the program's order: `m` from the cut down, or the primes from the largest down.
-- **What stands.** `C b s u` is how many numbers from `s` to `u` stand at the turn of the prime number `b`, on a second list that ends at `x / y` and where only primes up to the fourth root of `x` ever cross out.
+- **The counters** of `table`. `S p` is the pair of the lists `small` and `large` after the turn of the number `p`. Each pass is a fold over the same range in the same order as in the Python program, and changes one place at a time. Nothing is assumed about places outside the lists.
+- **The leaves** of `lmo`. `A b L` is what the loop of `_special_leaves_of` has after the list `L` of leaves, for the prime number `b`. A leaf is a quotient `u` and a sign. The loop keeps three numbers, as the Python program does: the total, `seen` and `start`. When `u` is below the square of the prime, it reads the sheet. Otherwise it counts the standing numbers from `start` to `u`, adds them to `seen`, and sets `start` to `u + 1`. The lists are in the Python program's order: `m` from the cut down, or the primes from the largest down.
+- **What stands.** `C b s u` is how many numbers from `s` to `u` stand at the turn of the prime number `b`, on a second list that ends at `x / y` and where only primes up to the fourth root of `x` ever cross out. That the program's crossing out leaves just these is assumed.
 
 The differences are whole numbers that may be negative, as in Python.
 
@@ -105,15 +105,20 @@ In words:
 
 - **`Primepi.legendre`**: for every x from 1 on, the recursion with its early stop gives the number of primes up to x.
 - **`Primepi.meissel`**: so does Legendre's recursion when it looks settled answers up, although its sheet ends at x / c. The program takes the cube root of x, rounded down, for `c`. Any `c` from 1 on whose cube is at most x is enough, so a cube root that came out too low would do no harm here.
-- **`Primepi.table`**: for every x from 1 on, the counter of x ends at the number of primes up to x, with both lists changed in place.
-- **`Primepi.lmo`**: for every cut `y` from the cube root of x, rounded down, to its square root, the sum that the program adds up is the number of primes up to x. The sum has the ordinary leaves, the special leaves in the program's two kinds of loop, each with its running count and in its order, the leaves that are 1 and counted at once, and the products of two primes above the cut.
+- **`Primepi.table`**: for every x from 1 on, the counter of x ends at the number of primes up to x, with both lists changed in place, in the order of the Python program.
+- **`Primepi.lmo`**: for every cut `y` from the cube root of x, rounded down, to its square root, the sum that the Python program adds up is the number of primes up to x. The sum has the ordinary leaves, the special leaves in that program's two kinds of loop, each with its running count and in its order, the leaves that are 1 and counted at once, and the products of two primes above the cut.
 
 ### 4. What they do not say
 
 - **Meissel's formula of 1870.** `Primepi.meissel` is about the program's method of that name. The README of the `math` repo says of it: "the code for `meissel` is Legendre's formula with the lookup rule, not the form with P2". P2 is the number of products of two primes above a cut. What the method has from Meissel is the idea that a settled question needs no crossing out. A term P2 is in `Primepi.pairs` and `Primepi.lmo`, at the cut of `lmo`.
 - **That the sieved lists are filled rightly.** The sieved lists (the sheet, the primes, the Möbius signs, the smallest prime factors) are taken as what their names say. The two lists of `table` are another matter: `Primepi.table_cells` proves every entry of them after every step.
 - **How the second list of `lmo` is crossed out.** The running count over it is part of `Primepi.lmo`: where each count begins and ends, what is kept from leaf to leaf, and that the order of the leaves is a right one. But `C` says what stands at the turn of each prime, and that the program's crossing out leaves just that is not proved.
-- **How the Rust `lmo` is organised.** It reads the sheet in strips, keeps only odd numbers as bits, and joins what its threads find. A reader of the README's "one pass" might think that this is proved. It is not.
+- **How the Rust `lmo` is organised.** It adds up the same leaves, but not in the way that `Primepi.lmo` has:
+  - It goes through `m` upwards, where the Python program goes down.
+  - It answers each counted leaf afresh, from the counts of blocks of its strip and what stood before the strip. It has no `seen` and no `start`.
+  - It keeps a list of prime counts only up to y. Counts above y it takes from the strip, after all crossing out.
+
+  It also reads the sheet in strips, keeps only odd numbers as bits, and joins what its threads find. A reader of the README's "one pass" might think that this is proved. It is not.
 - **The order in Rust.** The theorem about `table` has the order of the Python program, one counter after the other. The Rust program changes blocks of counters at the same time.
 - **The cube root.** The programs start from a decimal guess and step down. That the guess is never too low is not proved. `Primepi.cut_fits` takes the true rounded cube root.
 - **Steps, sizes and time.** The number of steps that the programs print, the 64-bit and 128-bit numbers of the Rust program, memory and running time are not covered.
@@ -167,13 +172,13 @@ In `table` a prime leaves itself in. The numbers that p is the first to cross ou
 
 For `lmo`, look at all questions φ(x / n, b) with n up to y, each with the sign of the Möbius function. The next prime splits each in two. Where the new divisor is still at most y, the question goes on, and where it is above y, it becomes a special leaf. In the end there is one division for each n up to y, and all leaves. What is counted are 1, the primes above y and the products of two primes above y, because three such primes multiply to more than x.
 
-The loop over the leaves of one prime counts each standing number once. It may do so because the quotients never fall: m goes down, so x / (m · p) stays or goes up, and what was seen up to one quotient is a part of what the next one needs. With the leaves in the other order the program would be wrong: for x = 125 it would say 38 in place of 30.
+In the Python program the loop over the leaves of one prime counts each standing number once. It may do so because the quotients never fall: m goes down, so x / (m · p) stays or goes up, and what was seen up to one quotient is a part of what the next one needs. With the leaves in the other order the Python program would be wrong: for x = 125 it would say 38 in place of 30. The Rust program may take them in any order, because it counts afresh for each.
 
 ### 7. How the proofs are made
 
 Every proof body comes from the worker, with `worker_client.py prove primepi <theorem> --engine opus --apply`.
 
-1. PR1 starts with [skeleton.lean.txt](2027-01-01-primepi/skeleton.lean.txt) (sha256 `6ee3fa085a77756e5c3f120b7c56512ba1c0155665f05a5926656e674a74899a`) as `primepi/Primepi/Basic.lean`: the imports, all 49 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
+1. PR1 starts with [skeleton.lean.txt](2027-01-01-primepi/skeleton.lean.txt) (sha256 `83619d156b4a041f6e5d244eb548d68eb8993f6382520faf8201c7e28e5c98ed`) as `primepi/Primepi/Basic.lean`: the imports, all 49 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
 2. The theorems are proved in file order, where everything that a theorem needs is above it. Each gets up to three runs of `opus`, with at most four attempts a run.
 3. A theorem that is still open after three runs stops the campaign, with a report to the operator. Then helper statements go in above it, and each helper and the theorem get up to three runs again. The README names the helpers.
 
@@ -194,7 +199,7 @@ The draft has about 1,780 lines. These are its longest proofs, in lines of the b
 
 All others take 44 lines or less with their helpers; `Primepi.running` takes 28 and `Primepi.lmo` 29. The draft has thirteen helpers with 158 lines together, and several serve more than one theorem; a prover that works on one theorem at a time may find them again each time. The longest proof that the worker closed for `perfect-numbers` has 327 lines. `Primepi.leaves_step` is the likeliest to stay open, because it regroups three sums at once. Its draft proof has three equations inside that can become helper statements.
 
-Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-primepi/draft.lean.txt) (sha256 `0e7c1f1234af4d4ce6c51050627383159496ece72e5a51e4971ad308cb0c295f`). The worker is not sent them.
+Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-primepi/draft.lean.txt) (sha256 `810fc2253297743a37c77b5d88e5479277a87a04c04f3e6254be839c7f19e72a`). The worker is not sent them.
 
 `docs/superpowers/specs/2027-01-01-primepi/` keeps every run in the layout that `scripts/verify_prove_journal.py` reads, with that script's output.
 
@@ -226,7 +231,7 @@ Still to do: the same gates and `make test` on PR1, and the audit on two process
 - **R4.** `[PR1]` The library `Primepi` proves the four theorems `Primepi.legendre`, `Primepi.meissel`, `Primepi.table` and `Primepi.lmo`, with the statements copied verbatim from the challenge.
 - **R5.** `[PR1]` The library `Primepi` proves the nine counterexamples `Primepi.settled_square`, `Primepi.legendre_loop_small`, `Primepi.legendre_zero`, `Primepi.meissel_short`, `Primepi.table_zero`, `Primepi.running_falls`, `Primepi.lmo_low`, `Primepi.lmo_high` and `Primepi.lmo_zero` with the statements they have in `docs/superpowers/specs/2027-01-01-primepi/skeleton.lean.txt`.
 - **R6.** `[PR1]` The library `Primepi` proves `Primepi.index`, `Primepi.split`, `Primepi.unroll`, `Primepi.settled`, `Primepi.only_one`, `Primepi.left`, `Primepi.legendre_loop`, `Primepi.legendre_run_exists`, `Primepi.looked_up`, `Primepi.meissel_loop`, `Primepi.meissel_run_exists`, `Primepi.table_start`, `Primepi.table_done`, `Primepi.table_prime`, `Primepi.table_keep`, `Primepi.table_cross_out`, `Primepi.table_small_pass`, `Primepi.table_large_pass`, `Primepi.table_cells`, `Primepi.table_run_exists`, `Primepi.standing`, `Primepi.leaves_step`, `Primepi.leaves`, `Primepi.pairs_of`, `Primepi.pairs`, `Primepi.answer`, `Primepi.leaves_small`, `Primepi.leaves_large`, `Primepi.running_split`, `Primepi.running`, `Primepi.small_rise`, `Primepi.large_rise`, `Primepi.small_run`, `Primepi.large_run`, `Primepi.cut_fits` and `Primepi.counts` with the statements they have in `docs/superpowers/specs/2027-01-01-primepi/skeleton.lean.txt`.
-- **R7.** `[PR1]` `primepi/README.md` follows the project README standard, links the `math` repo's `primepi` project, credits Legendre for the recursion, Meissel for the idea that a settled question needs no crossing out, and Lagarias, Miller and Odlyzko for `lmo`, says that `Primepi.meissel` is Legendre's formula with the lookup rule and not Meissel's formula of 1870, says that the filling of the sieved lists (the sheet, the primes, the Möbius signs, the smallest prime factors), the crossing out on the second list of `lmo`, the strips, bits, threads and blocks of the Rust program, the first guess of the cube root, the number of steps, the running time, the number sizes, the estimate x / ln x and the program code are not covered, says that Mathlib has none of the four, and has a table that names for each headline the engine whose body it is, and its helper statements.
+- **R7.** `[PR1]` `primepi/README.md` follows the project README standard, links the `math` repo's `primepi` project, credits Legendre for the recursion, Meissel for the idea that a settled question needs no crossing out, and Lagarias, Miller and Odlyzko for `lmo`, says that `Primepi.meissel` is Legendre's formula with the lookup rule and not Meissel's formula of 1870, says that the filling of the sieved lists (the sheet, the primes, the Möbius signs, the smallest prime factors), the crossing out on the second list of `lmo`, the Rust program's own way through `lmo` (`m` upwards, a fresh count for each leaf, a list of prime counts only up to the cut, strips, bits and threads) and its blocks of counters in `table`, the first guess of the cube root, the number of steps, the running time, the number sizes, the estimate x / ln x and the program code are not covered, says that Mathlib has none of the four, and has a table that names for each headline the engine whose body it is, and its helper statements.
 - **R8.** `[PR1]` `primepi/CLAUDE.md` says that a proof body gets into the project only through `worker_client.py prove primepi <theorem> --engine opus --apply`.
 - **R9.** `[PR1]` The root README's `## Proofs` table lists `primepi`, `.github/workflows/primepi.yml` is the output of `scripts/render_project_files.py --write`, and the number of projects that `tests/test_check_project_readmes.py` expects for this repo is one higher than before PR1.
 - **R10.** `[PR1]` `docs/superpowers/specs/2027-01-01-primepi/` holds for every `prove` run on `primepi` the files `<theorem>-<n>.json`, `<theorem>-<n>.stderr` and `<theorem>-<n>.module.lean.txt` and a line in `runs.txt`, the runner as `run.sh.txt`, an `INDEX.txt`, and the output of `scripts/verify_prove_journal.py`, which exits 0. A command in the same directory shows that the library is `skeleton.lean.txt` with the logged proofs put in, and with nothing else but named helper statements.
@@ -235,7 +240,7 @@ Still to do: the same gates and `make test` on PR1, and the audit on two process
 - **R13.** `[PR2]` `audits/primepi/` holds the audit inputs of the family `primepi` and its `site.json`, which says who wrote the proofs and gives the credits of R7, and the root README's `## Audits` table lists it.
 - **V1.** `make test` passes on the PR1 head.
 - **V2.** The audit of `primepi` passes on `claude` and on workstation, and its page is on the audit site.
-- **N1.** No theorem claims that the sieved lists (the sheet, the primes, the Möbius signs, the smallest prime factors) are filled rightly, that the second list of `lmo` is crossed out rightly, how the Rust program divides its work, how many steps or how much time a count takes, or anything about the programs' code.
+- **N1.** No theorem claims that the sieved lists (the sheet, the primes, the Möbius signs, the smallest prime factors) are filled rightly, that the second list of `lmo` is crossed out rightly, that the Rust program's order of the leaves, its fresh counts, its shorter list of prime counts, its strips or its blocks are right, how many steps or how much time a count takes, or anything about the programs' code.
 - **N2.** No new axiom, and no change to a gate, to the worker, to `scripts/verify_prove_journal.py` or to the pinned Mathlib.
 
 ## Multi-Lens Review
@@ -266,3 +271,18 @@ Disposition:
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
+
+## External Review
+
+### Round 1 (reviewed at `0a48ca574d593f6eb39247acbe57fc35db8beb76`)
+
+Report: [round1.md](2027-01-01-primepi-design.external-review/round1.md)
+
+#### Author response
+
+| finding | disposition | evidence | reviewer verdict | operator (Step 9) |
+| ------- | ----------- | -------- | ---------------- | ----------------- |
+| F1.1 | Fixed | the docstrings, sections 2, 3, 4 and 6, R7 and N1 name the Python program for the order and the running count, and say what the Rust program does instead; no statement changed | unjudged | |
+| F1.2 | Fixed | the docstring of `Primepi.lmo` says what is assumed about `C` | unjudged | |
+
+Stopped: reviewer recommended stopping in round 1

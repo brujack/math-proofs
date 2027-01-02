@@ -94,9 +94,9 @@ theorem Pfactor.trial_join (p m r c : ℕ) (X A : List (ℕ × ℕ)) (hp : p.Pri
 /-- The main loop of `trial_divide` from any point on, by induction on the list. `ps` is what is left of
 the list of primes, in rising order, and `m` is what is left of the number. Every prime divisor of `m` is
 in `ps` or above `B`. Then the factors recorded from here on and the returned rest multiply to `m`, the
-recorded numbers are primes in rising order with exponents of at least 1, and the rest is 1, or it is at
-least the square of every prime in `ps`, every recorded prime is at most `B`, and every prime divisor of
-the rest is above `B`. -/
+recorded numbers are primes in rising order, not above `B * B`, with exponents of at least 1, and the rest
+is 1, or it is at least the square of every prime in `ps`, every recorded prime is at most `B`, and every
+prime divisor of the rest is above `B`. -/
 theorem Pfactor.trial_from (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
@@ -108,7 +108,7 @@ theorem Pfactor.trial_from (R E : ℕ → ℕ → ℕ)
     (B : ℕ) (ps : List ℕ) (hp : ∀ p ∈ ps, p.Prime ∧ p ≤ B) (hs : ps.Pairwise (· < ·))
     (m : ℕ) (hm : 0 < m) (hq : ∀ q, q.Prime → q ∣ m → q ∈ ps ∨ B < q) :
     ((P ps m).1.map fun f ↦ f.1 ^ f.2).prod * (P ps m).2 = m ∧
-    (∀ f ∈ (P ps m).1, f.1.Prime ∧ 1 ≤ f.2) ∧ ((P ps m).1.map Prod.fst).Pairwise (· < ·) ∧
+    (∀ f ∈ (P ps m).1, f.1.Prime ∧ 1 ≤ f.2 ∧ f.1 ≤ B * B) ∧ ((P ps m).1.map Prod.fst).Pairwise (· < ·) ∧
     ((P ps m).2 = 1 ∨ (∀ p ∈ ps, p * p ≤ (P ps m).2) ∧ (∀ f ∈ (P ps m).1, f.1 ≤ B) ∧
       ∀ q, q.Prime → q ∣ (P ps m).2 → B < q) := by
   sorry
@@ -139,11 +139,11 @@ theorem Pfactor.small_part_sharp :
 /-- **Trial division is right.** `P` is the loop of the Python function `trial_divide`, over the primes up
 to 100000 in rising order: divide `p` out, record it if it divided at all, and if what is left is below
 `p * p`, record that as a prime (if it is above 1) and stop with the rest 1. For every `n` above 0, the
-recorded powers times the returned rest `c` are `n`; the recorded numbers are primes, in rising order and
-without repetition, with exponents of at least 1; and `c` is 1, or it is above `99991 ^ 2`, all recorded
-primes are at most 100000 and every prime divisor of `c` is above 100000. That the sieves of the two
-programs give exactly the primes up to 100000 is not proved here. `Pfactor.trial_rust` says that the Rust
-loop gives the same. -/
+recorded powers times the returned rest `c` are `n`; the recorded numbers are primes below `100003 ^ 2`,
+in rising order and without repetition, with exponents of at least 1; and `c` is 1, or it is above
+`99991 ^ 2`, all recorded primes are at most 100000 and every prime divisor of `c` is above 100000. That
+the sieves of the two programs give exactly the primes up to 100000 is not proved here.
+`Pfactor.trial_rust` says that the Rust loop gives the same. -/
 theorem Pfactor.trial (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
@@ -155,7 +155,7 @@ theorem Pfactor.trial (R E : ℕ → ℕ → ℕ)
     (n : ℕ) (hn : 0 < n) (A : List (ℕ × ℕ)) (c : ℕ)
     (h : P ((List.range 100001).filter Nat.Prime) n = (A, c)) :
     (A.map fun f ↦ f.1 ^ f.2).prod * c = n ∧
-    (∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2) ∧ (A.map Prod.fst).Pairwise (· < ·) ∧
+    (∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2 ∧ f.1 < 100003 ^ 2) ∧ (A.map Prod.fst).Pairwise (· < ·) ∧
     (c = 1 ∨ 99991 ^ 2 < c ∧ (∀ f ∈ A, f.1 ≤ 100000) ∧
       ∀ q, q.Prime → q ∣ c → 100000 < q) := by
   sorry
@@ -240,12 +240,13 @@ theorem Pfactor.trial_360 (R E : ℕ → ℕ → ℕ)
     P ((List.range 100001).filter Nat.Prime) 360 = ([(2, 3), (3, 2), (5, 1)], 1) := by
   sorry
 
-/-- One prime part taken off. `F` is the list of factors so far, `v` the part that `classify` accepts and
-`X` the other parts in the list. All parts are above 1, have no prime divisor up to 100000, and no
+/-- One accepted part taken off. `F` is the list of factors so far, `v` the part that `classify` accepts
+and `X` the other parts in the list. All parts are above 1, have no prime divisor up to 100000, and no
 recorded number divides one. `v` is accepted when it is below `100003 ^ 2` or passes the test `T`. The
 step divides `v` out of every other part, drops the parts that became 1, and records `v` with 1 plus the
-number of divisions. Then the product of all is unchanged, no number is recorded twice, `v` is prime or is
-at least `100003 ^ 2` and passed `T`, and the parts that remain keep the three properties. -/
+number of divisions. Then the product of all is unchanged, no number is recorded twice, `v` is below
+`100003 ^ 2` and prime, or it is at least `100003 ^ 2` and passed `T`, and the parts that remain keep the
+three properties. -/
 theorem Pfactor.take (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
@@ -255,7 +256,7 @@ theorem Pfactor.take (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     ((F ++ [(v, 1 + (X.map (E v)).sum)]).map fun f ↦ f.1 ^ f.2).prod *
       ((X.map (R v)).filter (· ≠ 1)).prod = (F.map fun f ↦ f.1 ^ f.2).prod * (v * X.prod) ∧
     ((F ++ [(v, 1 + (X.map (E v)).sum)]).map Prod.fst).Nodup ∧
-    (v.Prime ∨ 100003 ^ 2 ≤ v ∧ T v) ∧
+    (v < 100003 ^ 2 ∧ v.Prime ∨ 100003 ^ 2 ≤ v ∧ T v) ∧
     ∀ y ∈ (X.map (R v)).filter (· ≠ 1), 1 < y ∧ (∀ q, q.Prime → q ∣ y → 100000 < q) ∧
       ∀ f ∈ F ++ [(v, 1 + (X.map (E v)).sum)], ¬ f.1 ∣ y := by
   sorry
@@ -265,13 +266,13 @@ from trial division. `F t` is the list of factors, `W t` the waiting parts with 
 programs keep them the other way round and take the last), and `K t` the parked parts. In each step the
 next part `v` is accepted and divided out of the others, or it is split into two numbers above 1, or it is
 parked. Then the product of everything is unchanged, no number is recorded twice, each recorded number has
-an exponent of at least 1 and is prime or is at least `100003 ^ 2`, passed `T` and has no prime divisor up
-to 100000; and all parts are above 1 and have no prime divisor up to 100000, and no recorded number
-divides a waiting part. -/
+an exponent of at least 1, and it is below `100003 ^ 2` and prime, or it is at least `100003 ^ 2`, passed
+`T` and has no prime divisor up to 100000; and all parts are above 1 and have no prime divisor up to
+100000, and no recorded number divides a waiting part. -/
 theorem Pfactor.first_loop (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
-    (c : ℕ) (A : List (ℕ × ℕ)) (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2)
+    (c : ℕ) (A : List (ℕ × ℕ)) (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2 ∧ f.1 < 100003 ^ 2)
     (hA' : (A.map Prod.fst).Nodup) (hc₀ : 0 < c)
     (hc : c = 1 ∨ (∀ f ∈ A, f.1 ≤ 100000) ∧ ∀ q, q.Prime → q ∣ c → 100000 < q)
     (N : ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
@@ -285,8 +286,8 @@ theorem Pfactor.first_loop (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     (t : ℕ) (ht : t ≤ N) :
     ((F t).map fun f ↦ f.1 ^ f.2).prod * ((W t).prod * (K t).prod) =
       (A.map fun f ↦ f.1 ^ f.2).prod * c ∧
-    ((F t).map Prod.fst).Nodup ∧ (∀ f ∈ F t, 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1 ∧ T f.1 ∧
-      ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
+    ((F t).map Prod.fst).Nodup ∧ (∀ f ∈ F t, 1 ≤ f.2 ∧ (f.1 < 100003 ^ 2 ∧ f.1.Prime ∨
+      100003 ^ 2 ≤ f.1 ∧ T f.1 ∧ ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
     (∀ x ∈ W t, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ F t, ¬ f.1 ∣ x) ∧
     ∀ x ∈ K t, 1 < x ∧ ∀ q, q.Prime → q ∣ x → 100000 < q := by
   sorry
@@ -329,8 +330,8 @@ theorem Pfactor.settle_divide (R E : ℕ → ℕ → ℕ)
 /-- The second half of `_settle`, after any number `t` of steps: as long as `classify` accepts a parked
 part, the first such part `v` is taken off and divided out of the other parked parts. `B t` is the list of
 factors and `C t` the list of parked parts. The product is unchanged, no number is recorded twice, each
-new number is prime or is at least `100003 ^ 2`, passed `T` and has no prime divisor up to 100000, and no
-recorded number divides a parked part. -/
+new number is below `100003 ^ 2` and prime, or it is at least `100003 ^ 2`, passed `T` and has no prime
+divisor up to 100000, and no recorded number divides a parked part. -/
 theorem Pfactor.settle_last (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
@@ -343,8 +344,8 @@ theorem Pfactor.settle_last (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     ((B t).map fun f ↦ f.1 ^ f.2).prod * (C t).prod =
       ((B 0).map fun f ↦ f.1 ^ f.2).prod * (C 0).prod ∧
     ((B t).map Prod.fst).Nodup ∧
-    (∀ f ∈ B t, f ∈ B 0 ∨ 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1 ∧ T f.1 ∧
-      ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
+    (∀ f ∈ B t, f ∈ B 0 ∨ 1 ≤ f.2 ∧ (f.1 < 100003 ^ 2 ∧ f.1.Prime ∨
+      100003 ^ 2 ≤ f.1 ∧ T f.1 ∧ ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
     ∀ x ∈ C t, 1 < x ∧ (∀ q, q.Prime → q ∣ x → 100000 < q) ∧ ∀ f ∈ B t, ¬ f.1 ∣ x := by
   sorry
 
@@ -375,18 +376,18 @@ the parked parts (`_settle` in Python, `settle` in Rust), until no parked part i
 list of factors sorted by the number, and `Z` the unfactored parts. `T` stands for the test that is used
 from `100003 ^ 2` on, in both programs the strong Baillie-PSW test; the theorem assumes nothing about it.
 Then: the powers in `O` times the parts in `Z` are `n`. The numbers in `O` rise, without repetition, with
-exponents of at least 1. Each of them is prime, or it is at least `100003 ^ 2`, passed `T` and has no
-prime divisor up to 100000. That the second kind is prime too is not proved. For each number in `O` up to
-100000 the exponent is exactly how often it divides `n`, whatever `T` accepts. If all numbers in `O` are
-prime, this holds for all of them, in an unfinished answer as well. If `T` passes every prime from
-`100003 ^ 2` on, no part in `Z` is prime; `Pfactor.composite_right` shows that the strong Baillie-PSW test
-does so. And each part in `Z` is at least `100003 ^ 2`, failed `T`, has no prime divisor up to 100000, and
-no number in `O` divides it. -/
+exponents of at least 1. Each of them is below `100003 ^ 2` and prime, or it is at least `100003 ^ 2`,
+passed `T` and has no prime divisor up to 100000. That the second kind is prime is not proved. For each
+number in `O` up to 100000 the exponent is exactly how often it divides `n`, whatever `T` accepts. If all
+numbers in `O` are prime, this holds for all of them, in an unfinished answer as well. If `T` passes every
+prime from `100003 ^ 2` on, no part in `Z` is prime; `Pfactor.composite_right` shows that the strong
+Baillie-PSW test does so. And each part in `Z` is at least `100003 ^ 2`, failed `T`, has no prime divisor
+up to 100000, and no number in `O` divides it. -/
 theorem Pfactor.factorize (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
     (n c : ℕ) (A : List (ℕ × ℕ)) (hn : (A.map fun f ↦ f.1 ^ f.2).prod * c = n)
-    (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2) (hA' : (A.map Prod.fst).Pairwise (· < ·))
+    (hA : ∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2 ∧ f.1 < 100003 ^ 2) (hA' : (A.map Prod.fst).Pairwise (· < ·))
     (hc : c = 1 ∨ (∀ f ∈ A, f.1 ≤ 100000) ∧ ∀ q, q.Prime → q ∣ c → 100000 < q)
     (N : ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
     (h₀ : F 0 = A ∧ W 0 = (if 1 < c then [c] else []) ∧ K 0 = [])
@@ -410,8 +411,8 @@ theorem Pfactor.factorize (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     (hZ : Z.Perm (C M)) :
     (O.map fun f ↦ f.1 ^ f.2).prod * Z.prod = n ∧
     (O.map Prod.fst).Pairwise (· < ·) ∧
-    (∀ f ∈ O, 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1 ∧ T f.1 ∧
-      ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
+    (∀ f ∈ O, 1 ≤ f.2 ∧ (f.1 < 100003 ^ 2 ∧ f.1.Prime ∨
+      100003 ^ 2 ≤ f.1 ∧ T f.1 ∧ ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
     (∀ f ∈ O, f.1 ≤ 100000 → f.2 = n.factorization f.1) ∧
     ((∀ f ∈ O, f.1.Prime) → ∀ f ∈ O, f.2 = n.factorization f.1) ∧
     ((∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) → ∀ u ∈ Z, ¬ u.Prime) ∧
@@ -449,14 +450,16 @@ theorem Pfactor.run_parked : ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) 
     O = [(100003, 2), (100019, 1), (1000003, 1)] ∧ Z = [10009202107] := by
   sorry
 
-/-- The conditions of `Pfactor.factorize` on the start are needed. Each of five starts breaks one of them:
+/-- The conditions of `Pfactor.factorize` on the start are needed. Each of six starts breaks one of them:
 4 recorded as a prime, the exponent 0, the prime 2 recorded twice, the rest 15, which has small prime
-divisors, and the prime 100003 recorded with a rest that it divides, which only a recorded number above
-100000 can do. For each there is a run that meets everything else, and its answer is wrong: a number comes
-twice, or has the exponent 0, or is neither prime nor at least `100003 ^ 2`. -/
+divisors, the prime 100003 recorded with a rest that it divides, which only a recorded number above 100000
+can do, and the prime 761838257287, which is not below `100003 ^ 2`, recorded at the start though the test
+`T` refuses it. For each there is a run that meets everything else, and its answer is wrong: a number
+comes twice, or has the exponent 0, or is neither a prime below `100003 ^ 2` nor a number from there on
+that passed `T`. -/
 theorem Pfactor.factorize_needs :
     ∀ x ∈ ([([(4, 1)], 1), ([(2, 0)], 1), ([(2, 1), (2, 1)], 1), ([], 15),
-      ([(100003, 1)], 100003)] : List (List (ℕ × ℕ) × ℕ)),
+      ([(100003, 1)], 100003), ([(761838257287, 1)], 1)] : List (List (ℕ × ℕ) × ℕ)),
     ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
       (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ)
       (N M : ℕ) (O : List (ℕ × ℕ)) (Z : List ℕ),
@@ -478,7 +481,8 @@ theorem Pfactor.factorize_needs :
       C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1)) ∧
     (∀ y ∈ C M, ¬ (y < 100003 ^ 2 ∨ T y)) ∧
     (O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ Z.Perm (C M) ∧
-    ¬ ((O.map Prod.fst).Pairwise (· < ·) ∧ ∀ f ∈ O, 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1)) := by
+    ¬ ((O.map Prod.fst).Pairwise (· < ·) ∧ ∀ f ∈ O, 1 ≤ f.2 ∧
+      (f.1 < 100003 ^ 2 ∧ f.1.Prime ∨ 100003 ^ 2 ≤ f.1 ∧ T f.1)) := by
   sorry
 
 /-- The search for a perfect power tries the exponents from 2 to `(bits - 1) / 16`, where `bits` is the

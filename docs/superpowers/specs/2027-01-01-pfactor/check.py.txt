@@ -235,7 +235,8 @@ def holds(n, O, U, T, known):
     rough = lambda x: all(q > 100000 for q in known if x % q == 0)
     ok = math.prod(p**e for p, e in O) * math.prod(U) == n
     ok &= all(a < b for a, b in zip(ps, ps[1:]))
-    ok &= all(e >= 1 and (prime(p) or (p >= L and T(p) and rough(p))) for p, e in O)
+    ok &= all(e >= 1 and (p < L and prime(p) or p >= L and T(p) and rough(p)) for p, e in O)
+    ok &= all(e == E(p, n) for p, e in O if p <= 100000)
     if all(prime(p) for p in ps):
         ok &= all(e == E(p, n) for p, e in O)
     if all(T(p) for p in known if p >= L):
@@ -256,7 +257,7 @@ for n in sample:
     check("trial division", ([(f.prime, f.exponent) for f in got], c) == (A, c2), n)
     check("trial division in Rust's order", D_rust(primes, n) == (A, c2), n)
     check("conclusion of Pfactor.trial", math.prod(p**e for p, e in A) * c == n
-          and [p for p, _ in A] == sorted({p for p, _ in A}) and all(e >= 1 and factor(p) == [p] for p, e in A)
+          and [p for p, _ in A] == sorted({p for p, _ in A}) and all(e >= 1 and p < L and factor(p) == [p] for p, e in A)
           and (c == 1 or (c > 99991**2 and all(c % p for p in primes) and all(p <= 100000 for p, _ in A))), n)
     count["trial division: rest above 1"] += c > 1
 caught("a list without 3", any(factor(p) != [p] for n in range(2, 100) for p, _ in D(primes, n, 3)[0]))
@@ -446,6 +447,12 @@ caught("a test that refuses a prime", any(u in (Q[0],) for u in run(four, lambda
 fooled = run(100003 * 100019, lambda v: True, sp)
 check("a test that accepts a composite: second kind", fooled[0] == [(100003 * 100019, 1)]
       and holds(100003 * 100019, *fooled[:2], lambda v: True, {100003, 100019}))
+fooled = run(360 * 100003 * 100019, lambda v: True, sp)
+check("the same with small primes: their exponents are exact", fooled[0] == [(2, 3), (3, 2), (5, 1), (100003 * 100019, 1)]
+      and holds(360 * 100003 * 100019, *fooled[:2], lambda v: True, {2, 3, 5, 100003, 100019}))
+wrong = [(2, 2), *fooled[0][1:]]
+caught("a wrong exponent of a small prime, in an answer with a composite number", not holds(
+    180 * 100003 * 100019 * 2, wrong, [], lambda v: True, {2, 3, 5, 100003, 100019}))
 m4 = 100003**2 * 100043
 sp5 = lambda v: (100003 * 100043, 100003) if v == m4 else None
 pre = run(m4, passes, sp5)
@@ -611,13 +618,14 @@ EXPECTED = {
     "rho: later batches": 3,
     "rho: the real function": 7494,
     "rho: walked back": 1449,
-    "steps: accepted": 643,
+    "steps: accepted": 644,
     "steps: accepted after parking": 38,
     "steps: parked": 293,
     "steps: perfect power": 66,
     "steps: split": 448,
     "the README's table for 8051": 1,
     "the record of 761838257287 says bpsw": 1,
+    "the same with small primes: their exponents are exact": 1,
     "the search for D": 2255,
     "the test of Pfactor.primes_pass: primes above 10^10": 863,
     "the test of Pfactor.primes_pass: strong Lucas pseudoprimes above 10^10": 40,
@@ -628,7 +636,7 @@ EXPECTED = {
     "trial division: rest above 1": 35,
     "two halves": 1,
     "unfinished answers": 244,
-    "wrong variants caught": 8,
+    "wrong variants caught": 9,
 }
 for k in sorted(set(EXPECTED) | set(count)):
     print(f"{count[k]:7d}  {k}")

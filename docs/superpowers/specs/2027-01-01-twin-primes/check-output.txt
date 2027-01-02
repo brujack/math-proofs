@@ -26,6 +26,8 @@
   short_root: 1 cases
   unfinished: 1 cases
   long_root: 1 cases
+  short_sieve: 1 cases
+  page length 0 refused: 1 cases
   odd_page: 1 cases
   wrong variants caught: 10 cases
   python is_prime: 1499 cases
@@ -33,7 +35,7 @@
   python ways: 1198 cases
   python sieve_and_scan: 1198 cases
   counts: 4 cases
-  sums: 2 cases
+  sums: 1 cases
   shape: 125 cases
   small_factor: 5085 cases
   sieve_marks: 116546 cases
@@ -55,19 +57,21 @@
   all_pages: 216 cases
   small_prime: 10201 cases
   prime_shape: 1252 cases
-  three_in_a_row: 1252 cases
   small_list: 680 cases
   hundred: 1 cases
-  shape_needs, shape_only: 1 cases
+  shape_needs: 1 cases
   page_border: 1 cases
   nicely: 1 cases
-  floating-point root: 45 cases
-  words: 45 cases
+  floating-point root: 44 cases
+  words: 132 cases
   root_close: 105000 cases
   rust small_sieve: 200 cases
   rust sieve_segment: 12375 cases
   rust find_twin_primes_sized: 3500 cases
+  rust root at 10^1 to 10^15: 15 cases
   rust large counts: 5 cases
+  rust does not end for page length 0: 1 cases
+  the conditions run in Lean: 228 cases
   rust source to change: 6 cases
   wrong Rust programs caught: 6 cases
 all checks passed

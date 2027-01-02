@@ -85,6 +85,20 @@ theorem TwinPrimes.sieve_short (c : ℕ → ℕ → Bool) (hc₀ : ∀ n, c 0 n 
     (List.range' 2 (4 - 1)).filter (fun n => c 0 n = false) = [2, 3, 4] := by
   sorry
 
+/-- The conditions of `TwinPrimes.small_sieve` can always be met: for every `s` there are lists of
+marks that follow the rules of the sieve, and a number of turns after which its loop has ended. With
+`L - 1` for `s` these are also the conditions of `TwinPrimes.sieve_and_scan`. -/
+theorem TwinPrimes.small_sieve_met (s : ℕ) :
+    ∃ (c : ℕ → ℕ → Bool) (K : ℕ),
+      (∀ n, c 0 n = decide (n < 2)) ∧
+      (∀ j, c (j + 1) =
+        if (j + 2) * (j + 2) ≤ s ∧ c j (j + 2) = false then
+          (List.range' ((j + 2) * (j + 2)) ((s - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+            (fun b n => Function.update b n true) (c j)
+        else c j) ∧
+      (s < (K + 2) * (K + 2)) := by
+  sorry
+
 /-- The test of one bit in the Rust function `sieve_segment`: `x` and the number with the single bit
 `k` have no bit in common just when bit `k` of `x` is not set. -/
 theorem TwinPrimes.read_bit (x k : ℕ) : x &&& 1 <<< k = 0 ↔ x.testBit k = false := by
@@ -247,6 +261,25 @@ theorem TwinPrimes.page_short
       [3, 5, 7, 9] := by
   sorry
 
+/-- The conditions of `TwinPrimes.page` can be met at the size of the largest run: the limit
+`10 ^ 15`, the small primes up to 31,622,777, and the first page, which starts at 31,622,779 and has
+`2 ^ 19` numbers. -/
+theorem TwinPrimes.page_met :
+    ∃ (P : List ℕ) (hi n : ℕ) (f g B : ℕ → ℕ),
+      31622779 % 2 = 1 ∧ 31622777 < 31622779 ∧
+      10 ^ 15 < (31622777 + 1) * (31622777 + 1) ∧
+      P = (List.range (31622777 + 1)).filter Nat.Prime ∧
+      (hi = min (31622779 + 2 ^ 19) (10 ^ 15 + 1)) ∧
+      (n = (hi - 31622779 + 1) / 2) ∧
+      (∀ p, f p = if 31622779 % p = 0 then 31622779 else 31622779 + (p - 31622779 % p)) ∧
+      (∀ p, g p = if f p % 2 = 0 then f p + p else f p) ∧
+      (B = P.foldl (fun b p =>
+          if p = 2 then b
+          else if hi ≤ g p then b
+          else (List.range' ((g p - 31622779) / 2) ((n - (g p - 31622779) / 2 + p - 1) / p) p).foldl
+            (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) := by
+  sorry
+
 /-- A loop that goes through a list of pairs, writes each pair that passes a test, and counts one
 for it. At the end it has written the pairs that pass, in order, after what was there, and the count
 has grown by their number. -/
@@ -284,6 +317,20 @@ theorem TwinPrimes.join (L : ℕ) (P : List ℕ) (hP : ∀ p ∈ P, p < L) (G : 
         ((A.zip A.tail).filter fun w => w.2 = w.1 + 2 ∧ w.2 < L).length) := by
   sorry
 
+/-- The rules of `TwinPrimes.join` for the carried number and the output can always be met, for
+every limit, every list of small primes and all pages. -/
+theorem TwinPrimes.join_met (L : ℕ) (P : List ℕ) (G : ℕ → List ℕ) :
+    ∃ (E : ℕ → Option ℕ) (W : ℕ → List (ℕ × ℕ) × ℕ),
+      (E 0 = P.getLast?) ∧
+      (∀ j, E (j + 1) = (G j).getLast?.or (E j)) ∧
+      (W 0 = (P.zip P.tail).foldl
+        (fun t w => if w.2 - w.1 = 2 then (t.1 ++ [w], t.2 + 1) else t) ([], 0)) ∧
+      (∀ j, W (j + 1) = ((G j).zip (G j).tail).foldl
+        (fun t w => if w.2 - w.1 = 2 ∧ w.2 < L then (t.1 ++ [w], t.2 + 1) else t)
+        (((E j).toList.zip (G j).head?.toList).foldl
+          (fun t w => if w.2 = w.1 + 2 ∧ w.2 < L then (t.1 ++ [w], t.2 + 1) else t) (W j))) := by
+  sorry
+
 /-- Among the primes from `u` to `u + m - 1`, in order, the neighbours that differ by 2 are just the
 pairs `p`, `p + 2` of primes there. So no twin pair is hidden by a prime between the two. -/
 theorem TwinPrimes.neighbours (L u m : ℕ) (l : List ℕ)
@@ -307,12 +354,13 @@ primes up to `s`. `c` is the list of marks of `small_sieve`, and `P` its result.
 `a j` and ends before `hi j`; `B j` are its bytes, and `G j` is its list. `E j` is the variable
 `last_prime`, and `W j` holds the pairs written and their count, both before page `j`. For each page
 the program first compares `last_prime` with the first number of the page, and then goes through the
-neighbours on the page. When `L` is below `(s + 1) * (s + 1)`, `s` is below `L`, and `seg` is even,
-then after the pages up to `L` the program has written every pair of primes `p`, `p + 2` with
-`p + 2` below `L`, each once and in rising order, and nothing else, and the count is their number.
-The program stops at the first `k` with `L < a k`; the statement holds for every such `k`. -/
+neighbours on the page. When `L` is below `(s + 1) * (s + 1)`, `s` is below `L`, and `seg` is an
+even number from 2 on, then after the pages up to `L` the program has written every pair of primes
+`p`, `p + 2` with `p + 2` below `L`, each once and in rising order, and nothing else, and the count
+is their number. The program stops at the first `k` with `L < a k`; the statement holds for every
+such `k`. -/
 theorem TwinPrimes.program (L s seg : ℕ) (hL : L < (s + 1) * (s + 1)) (hs : s < L)
-    (hseg : seg % 2 = 0)
+    (hseg : 0 < seg ∧ seg % 2 = 0)
     (c : ℕ → ℕ → Bool) (hc₀ : ∀ n, c 0 n = decide (n < 2))
     (hc : ∀ j, c (j + 1) =
       if (j + 2) * (j + 2) ≤ s ∧ c j (j + 2) = false then
@@ -347,6 +395,41 @@ theorem TwinPrimes.program (L s seg : ℕ) (hL : L < (s + 1) * (s + 1)) (hs : s 
         (fun p => (p, p + 2)) ∧
       (W k).2 = ((Finset.range L).filter fun p =>
         Nat.Prime p ∧ Nat.Prime (p + 2) ∧ p + 2 < L).card := by
+  sorry
+
+/-- The loop of the small sieve must have ended. For the limit 10 and `s = 4`, without any turn of
+that loop, 4 counts as a small prime. Then the program does not see 3 and 5 as a pair, and writes
+only 5 and 7. -/
+theorem TwinPrimes.short_sieve
+    (c : ℕ → ℕ → Bool) (hc₀ : ∀ n, c 0 n = decide (n < 2))
+    (_hc : ∀ j, c (j + 1) =
+      if (j + 2) * (j + 2) ≤ 4 ∧ c j (j + 2) = false then
+        (List.range' ((j + 2) * (j + 2)) ((4 - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+          (fun b n => Function.update b n true) (c j)
+      else c j)
+    (P : List ℕ) (hP : P = (List.range' 2 (4 - 1)).filter fun n => c 0 n = false)
+    (a hi n : ℕ → ℕ) (ha : ∀ j, a j = 4 + 1 + 4 % 2 + j * 2 ^ 19)
+    (hhi : ∀ j, hi j = min (a j + 2 ^ 19) (10 + 1)) (hn : ∀ j, n j = (hi j - a j + 1) / 2)
+    (f g B : ℕ → ℕ → ℕ)
+    (hf : ∀ j p, f j p = if a j % p = 0 then a j else a j + (p - a j % p))
+    (hg : ∀ j p, g j p = if f j p % 2 = 0 then f j p + p else f j p)
+    (hB : ∀ j, B j = P.foldl (fun b p =>
+        if p = 2 then b
+        else if hi j ≤ g j p then b
+        else (List.range' ((g j p - a j) / 2) ((n j - (g j p - a j) / 2 + p - 1) / p) p).foldl
+          (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0)
+    (G : ℕ → List ℕ)
+    (hG : ∀ j, G j = ((List.range (n j)).filter fun i =>
+      B j (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => a j + i * 2)
+    (E : ℕ → Option ℕ) (hE₀ : E 0 = P.getLast?) (_hE : ∀ j, E (j + 1) = (G j).getLast?.or (E j))
+    (W : ℕ → List (ℕ × ℕ) × ℕ)
+    (hW₀ : W 0 = (P.zip P.tail).foldl
+      (fun t w => if w.2 - w.1 = 2 then (t.1 ++ [w], t.2 + 1) else t) ([], 0))
+    (hW : ∀ j, W (j + 1) = ((G j).zip (G j).tail).foldl
+      (fun t w => if w.2 - w.1 = 2 ∧ w.2 < 10 then (t.1 ++ [w], t.2 + 1) else t)
+      (((E j).toList.zip (G j).head?.toList).foldl
+        (fun t w => if w.2 = w.1 + 2 ∧ w.2 < 10 then (t.1 ++ [w], t.2 + 1) else t) (W j))) :
+    10 < a 1 ∧ (W 1).1 = [(5, 7)] := by
   sorry
 
 /-- The small primes must go far enough. For the limit 10 and `s = 2` the Rust program, with its
@@ -392,6 +475,12 @@ theorem TwinPrimes.long_root (P : List ℕ) (hP : P = (List.range (13 + 1)).filt
       (([], 0) : List (ℕ × ℕ) × ℕ) = ([(3, 5), (5, 7), (11, 13)], 3) := by
   sorry
 
+/-- Why `TwinPrimes.program` asks for a page length above 0. With the length 0 and the limit 100
+every page would start at 13, and no page would start above the limit: the loop of the Rust program
+would never end. -/
+theorem TwinPrimes.zero_page (j : ℕ) : ¬ 100 < 11 + 1 + 11 % 2 + j * 0 := by
+  sorry
+
 /-- The page length must be even. For the limit 8 and pages of length 1, every second page starts at
 an even number, and the program misses the pair 5 and 7. -/
 theorem TwinPrimes.odd_page
@@ -435,11 +524,13 @@ theorem TwinPrimes.unfinished (P : List ℕ) (hP : P = (List.range (11 + 1)).fil
       (([], 0) : List (ℕ × ℕ) × ℕ) = ([(3, 5), (5, 7)], 2) := by
   sorry
 
-/-- The conditions of `TwinPrimes.program` on the lists can always be met: for every `L`, every `s`
-and every page length from 1 on there are lists, bytes and variables that follow them, and a first
-page that starts above `L`. -/
-theorem TwinPrimes.runs (L s seg : ℕ) (hseg : 0 < seg) :
-    ∃ (c : ℕ → ℕ → Bool) (K : ℕ) (P : List ℕ) (a hi n : ℕ → ℕ) (f g B : ℕ → ℕ → ℕ)
+/-- For every `L`, every `s`, every number `K` of turns of the small sieve and every page length
+from 1 on there are lists, bytes and variables that follow the rules of `TwinPrimes.program`, and
+the loop over the pages ends: `k` is the first page that starts above `L`. Hint: take the marks from
+`TwinPrimes.small_sieve_met` and the carried prime and the output from `TwinPrimes.join_met`. All
+the others are given outright by their rules, each from the ones before it. -/
+theorem TwinPrimes.runs (L s seg K : ℕ) (hseg : 0 < seg) :
+    ∃ (c : ℕ → ℕ → Bool) (P : List ℕ) (a hi n : ℕ → ℕ) (f g B : ℕ → ℕ → ℕ)
       (G : ℕ → List ℕ) (E : ℕ → Option ℕ) (W : ℕ → List (ℕ × ℕ) × ℕ) (k : ℕ),
       (∀ n, c 0 n = decide (n < 2)) ∧
       (∀ j, c (j + 1) =
@@ -447,7 +538,6 @@ theorem TwinPrimes.runs (L s seg : ℕ) (hseg : 0 < seg) :
           (List.range' ((j + 2) * (j + 2)) ((s - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
             (fun b n => Function.update b n true) (c j)
         else c j) ∧
-      (s < (K + 2) * (K + 2)) ∧
       (P = (List.range' 2 (s - 1)).filter fun n => c K n = false) ∧
       (∀ j, a j = s + 1 + s % 2 + j * seg) ∧
       (∀ j, hi j = min (a j + seg) (L + 1)) ∧
@@ -472,6 +562,44 @@ theorem TwinPrimes.runs (L s seg : ℕ) (hseg : 0 < seg) :
       L < a k ∧ ∀ j < k, a j ≤ L := by
   sorry
 
+/-- All conditions of `TwinPrimes.program` can be met together, at the size of the largest run: the
+limit `10 ^ 15`, small primes up to 31,622,777, and pages of `2 ^ 19` numbers. -/
+theorem TwinPrimes.program_met :
+    ∃ (c : ℕ → ℕ → Bool) (K : ℕ) (P : List ℕ) (a hi n : ℕ → ℕ) (f g B : ℕ → ℕ → ℕ)
+      (G : ℕ → List ℕ) (E : ℕ → Option ℕ) (W : ℕ → List (ℕ × ℕ) × ℕ) (k : ℕ),
+      10 ^ 15 < (31622777 + 1) * (31622777 + 1) ∧ 31622777 < 10 ^ 15 ∧
+      (0 < 2 ^ 19 ∧ 2 ^ 19 % 2 = 0) ∧
+      (∀ n, c 0 n = decide (n < 2)) ∧
+      (∀ j, c (j + 1) =
+        if (j + 2) * (j + 2) ≤ 31622777 ∧ c j (j + 2) = false then
+          (List.range' ((j + 2) * (j + 2)) ((31622777 - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+            (fun b n => Function.update b n true) (c j)
+        else c j) ∧
+      (31622777 < (K + 2) * (K + 2)) ∧
+      (P = (List.range' 2 (31622777 - 1)).filter fun n => c K n = false) ∧
+      (∀ j, a j = 31622777 + 1 + 31622777 % 2 + j * 2 ^ 19) ∧
+      (∀ j, hi j = min (a j + 2 ^ 19) (10 ^ 15 + 1)) ∧
+      (∀ j, n j = (hi j - a j + 1) / 2) ∧
+      (∀ j p, f j p = if a j % p = 0 then a j else a j + (p - a j % p)) ∧
+      (∀ j p, g j p = if f j p % 2 = 0 then f j p + p else f j p) ∧
+      (∀ j, B j = P.foldl (fun b p =>
+          if p = 2 then b
+          else if hi j ≤ g j p then b
+          else (List.range' ((g j p - a j) / 2) ((n j - (g j p - a j) / 2 + p - 1) / p) p).foldl
+            (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) ∧
+      (∀ j, G j = ((List.range (n j)).filter fun i =>
+        B j (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => a j + i * 2) ∧
+      (E 0 = P.getLast?) ∧
+      (∀ j, E (j + 1) = (G j).getLast?.or (E j)) ∧
+      (W 0 = (P.zip P.tail).foldl
+        (fun t w => if w.2 - w.1 = 2 then (t.1 ++ [w], t.2 + 1) else t) ([], 0)) ∧
+      (∀ j, W (j + 1) = ((G j).zip (G j).tail).foldl
+        (fun t w => if w.2 - w.1 = 2 ∧ w.2 < 10 ^ 15 then (t.1 ++ [w], t.2 + 1) else t)
+        (((E j).toList.zip (G j).head?.toList).foldl
+          (fun t w => if w.2 = w.1 + 2 ∧ w.2 < 10 ^ 15 then (t.1 ++ [w], t.2 + 1) else t) (W j))) ∧
+      10 ^ 15 < a k := by
+  sorry
+
 /-- The Rust program gives no pair at all for a limit below 5, without looking. That is right: there
 is a pair of primes `p`, `p + 2` with `p + 2` below `L` just when `L` is at least 6. -/
 theorem TwinPrimes.early (L : ℕ) :
@@ -494,11 +622,13 @@ theorem TwinPrimes.root_close (L : ℕ) (x : ℝ) (hx : |x - Real.sqrt L| ≤ 1)
   sorry
 
 /-- The numbers of the Rust program fit in 64 bits for every limit up to `10 ^ 15`, the largest that
-it accepts, with pages of `2 ^ 19` numbers. In order: the limit is below `2 ^ 53`, so that a
-floating-point number holds it exactly; the limit and 1; the start of the first page; the squares
-that `small_sieve` compares; its step to the next multiple; the step to the next page; the first odd
-multiple of `p` on a page; the step to the next mark; and the number of a mark, with 2 added. -/
-theorem TwinPrimes.words (L s lo p x n : ℕ) (hL : L ≤ 10 ^ 15) (hs : s = Nat.sqrt L + 1)
+it accepts, with pages of `2 ^ 19` numbers. This holds for the true root and also for one that is
+too low, or one too high, as `TwinPrimes.root_fits` allows. In order: the limit is below `2 ^ 53`,
+so that a floating-point number holds it exactly; the limit and 1; the start of the first page; the
+squares that `small_sieve` compares; its step to the next multiple; the step to the next page; the
+first odd multiple of `p` on a page; the step to the next mark; and the number of a mark, with 2
+added. -/
+theorem TwinPrimes.words (L s lo p x n : ℕ) (hL : L ≤ 10 ^ 15) (hs : s ≤ Nat.sqrt L + 2)
     (hlo : lo ≤ L) (hp : p ≤ s) (hx : x ≤ n) (hn : n ≤ 2 ^ 18) :
     L < 2 ^ 53 ∧ L + 1 < 2 ^ 64 ∧ s + 2 < 2 ^ 64 ∧ (s + 1) * (s + 1) < 2 ^ 64 ∧ s + p < 2 ^ 64 ∧
       lo + 2 ^ 19 < 2 ^ 64 ∧ lo + (p - lo % p) + p < 2 ^ 64 ∧ x + p < 2 ^ 64 ∧
@@ -523,8 +653,8 @@ theorem TwinPrimes.odd_trial (n : ℕ) (h3 : 3 ≤ n) (ho : n % 2 = 1) :
     (List.range' 3 ((Nat.sqrt n - 1) / 2) 2).all (fun d => n % d ≠ 0) = true ↔ Nat.Prime n := by
   sorry
 
-/-- Why `TwinPrimes.odd_trial` asks for an odd number from 3 on: the test also accepts 1 and 4,
-which are not prime. -/
+/-- Why `TwinPrimes.odd_trial` asks for an odd number from 3 on: the test also accepts, for example,
+1 and 4, which are not prime. -/
 theorem TwinPrimes.trial_limits :
     ((List.range' 3 ((Nat.sqrt 1 - 1) / 2) 2).all (fun d => 1 % d ≠ 0) = true ∧ ¬ Nat.Prime 1) ∧
       (List.range' 3 ((Nat.sqrt 4 - 1) / 2) 2).all (fun d => 4 % d ≠ 0) = true ∧
@@ -556,17 +686,6 @@ theorem TwinPrimes.shape_needs :
       Nat.Prime 7 ∧ ¬ Nat.Prime (7 + 2) ∧ ¬ ∃ k, 0 < k ∧ 7 = 6 * k - 1 ∧ 7 + 2 = 6 * k + 1 := by
   sorry
 
-/-- The form alone does not make a pair: for `k = 4` it gives the prime 23 and 25, which is not
-prime. -/
-theorem TwinPrimes.shape_only : Nat.Prime (6 * 4 - 1) ∧ ¬ Nat.Prime (6 * 4 + 1) := by
-  sorry
-
-/-- The README's question about 3, 5, 7: the numbers `p`, `p + 2` and `p + 4` are all prime only for
-`p = 3`, and there they are. -/
-theorem TwinPrimes.three_in_a_row (p : ℕ) :
-    Nat.Prime p ∧ Nat.Prime (p + 2) ∧ Nat.Prime (p + 4) ↔ p = 3 := by
-  sorry
-
 /-- The Python functions `every_odd` and `six_k`, the two ways of the README that divide. `t` is the
 test by division of `TwinPrimes.odd_trial`. The first way tests `p` and `p + 2` for every odd `p`
 from 3 on with `p + 2` below `L`. The second gives 3 when `L` is above 5, and then tests only
@@ -579,6 +698,12 @@ theorem TwinPrimes.division (L : ℕ) (t : ℕ → Bool)
       (if 5 < L then [3] else []) ++
           (List.range' 5 ((L - 2) / 6) 6).filter (fun p => t p && t (p + 2)) =
         (List.range L).filter (fun p => Nat.Prime p ∧ Nat.Prime (p + 2) ∧ p + 2 < L) := by
+  sorry
+
+/-- The condition of `TwinPrimes.division` can be met: there is such a test by division. -/
+theorem TwinPrimes.division_met :
+    ∃ t : ℕ → Bool,
+      ∀ n, t n = (List.range' 3 ((Nat.sqrt n - 1) / 2) 2).all fun d => n % d ≠ 0 := by
   sorry
 
 /-- The Python function `sieve_and_scan`, the third way of the README. `c` is its list of marks,
@@ -597,9 +722,11 @@ theorem TwinPrimes.sieve_and_scan (L : ℕ) (c : ℕ → ℕ → Bool) (hc₀ : 
   sorry
 
 /-- The pair at which Thomas Nicely caught the Pentium: 824,633,702,441 and 824,633,702,443 are
-primes, and 1 divided by the first, times a million million, begins with 1.212659629408. The prime
-factors of 824,633,702,440 are 2, 5, 72,923 and 282,707, those of 824,633,702,442 are 2, 3, 11, 467
-and 8,918,237, and 3 is a primitive root of both primes. -/
+primes, and 1 divided by the first, times a million million, begins with 1.212659629408. Hint:
+`norm_num` and `decide` alone are too slow for these primes. Use
+`Mathlib.Tactic.Primality.prime_of_lucasCheck` with `a := 3`, and with the prime factors and their
+powers in `factorization`: `[(2, 3), (5, 1), (72923, 1), (282707, 1)]` for the first prime and
+`[(2, 1), (3, 2), (11, 1), (467, 1), (8918237, 1)]` for the second. -/
 theorem TwinPrimes.nicely :
     Nat.Prime 824633702441 ∧ Nat.Prime (824633702441 + 2) ∧
       10 ^ 24 / 824633702441 = 1212659629408 := by
@@ -634,13 +761,6 @@ theorem TwinPrimes.counts :
     ∀ c ∈ [(10, 2), (100, 8), (1000, 35), (10000, 205)],
       ((List.range c.1).filter fun p =>
         Nat.Prime p ∧ Nat.Prime (p + 2) ∧ p + 2 < c.1).length = c.2 := by
-  sorry
-
-/-- The README's sum for the limit 1,000: the numbers `1 / p + 1 / (p + 2)` for the 35 pairs add up
-to 1.518032, rounded to six places. -/
-theorem TwinPrimes.sum_thousand :
-    |(((List.range 1000).filter fun p => Nat.Prime p ∧ Nat.Prime (p + 2) ∧ p + 2 < 1000).map
-      fun p => (1 / p + 1 / (p + 2) : ℚ)).sum * 10 ^ 6 - 1518032| < 1 / 2 := by
   sorry
 
 /-- The README's sum for the limit 10,000: the numbers `1 / p + 1 / (p + 2)` for the 205 pairs add

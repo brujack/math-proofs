@@ -1,0 +1,400 @@
+/- Evidence for the spec, not a part of the library. For each of the 37 theorems of `skeleton.lean.txt` that has
+conditions, `met_<name>` says that all its conditions hold together for some values, and proves it. Compiled against
+the library with the draft's proofs. Made from the skeleton by a script, so the conditions are those of the skeleton. -/
+
+module
+
+import TwinPrimes.Basic
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.NormNum.NatSqrt
+import Mathlib.Tactic.NormNum.Prime
+
+set_option linter.unusedVariables false
+
+theorem met_small_factor : ∃ (n s : ℕ),
+    (2 ≤ n) ∧
+    (¬ Nat.Prime n) ∧
+    (n < (s + 1) * (s + 1)) :=
+  ⟨9, 3, by norm_num, by norm_num, by norm_num⟩
+
+theorem met_multiples : ∃ (s i m : ℕ) (hi : 0 < i),
+    (i * i ≤ s) :=
+  ⟨31622777, 2, 4, by norm_num, by norm_num⟩
+
+theorem met_sieve_marks : ∃ (s : ℕ) (c : ℕ → ℕ → Bool) (j n : ℕ),
+    (∀ n, c 0 n = decide (n < 2)) ∧
+    (∀ j, c (j + 1) =
+      if (j + 2) * (j + 2) ≤ s ∧ c j (j + 2) = false then
+        (List.range' ((j + 2) * (j + 2)) ((s - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+          (fun b n => Function.update b n true) (c j)
+      else c j) ∧
+    (n ≤ s) :=
+  by
+  obtain ⟨c, K, h0, h1, h2⟩ := TwinPrimes.small_sieve_met 31622777
+  exact ⟨31622777, c, K, 7, h0, h1, by norm_num⟩
+
+theorem met_small_sieve : ∃ (s : ℕ) (c : ℕ → ℕ → Bool) (K : ℕ),
+    (∀ n, c 0 n = decide (n < 2)) ∧
+    (∀ j, c (j + 1) =
+      if (j + 2) * (j + 2) ≤ s ∧ c j (j + 2) = false then
+        (List.range' ((j + 2) * (j + 2)) ((s - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+          (fun b n => Function.update b n true) (c j)
+      else c j) ∧
+    (s < (K + 2) * (K + 2)) :=
+  by
+  obtain ⟨c, K, h0, h1, h2⟩ := TwinPrimes.small_sieve_met 31622777
+  exact ⟨31622777, c, K, h0, h1, h2⟩
+
+theorem met_sieve_short : ∃ (c : ℕ → ℕ → Bool),
+    (∀ n, c 0 n = decide (n < 2)) :=
+  ⟨fun _ n => decide (n < 2), fun _ => rfl⟩
+
+theorem met_byte_fits : ∃ (b i : ℕ),
+    (b < 256) :=
+  ⟨255, 3, by norm_num⟩
+
+theorem met_strides : ∃ (a n p i : ℕ),
+    (0 < p) :=
+  ⟨0, 2 ^ 18, 3, 9, by norm_num⟩
+
+theorem met_first_multiple : ∃ (lo p f g : ℕ),
+    (lo % 2 = 1) ∧
+    (p % 2 = 1) ∧
+    (f = if lo % p = 0 then lo else lo + (p - lo % p)) ∧
+    (g = if f % 2 = 0 then f + p else f) :=
+  ⟨31622779, 3, _, _, by norm_num, by norm_num, rfl, rfl⟩
+
+theorem met_odd_multiples : ∃ (lo p g i : ℕ),
+    (lo % 2 = 1) ∧
+    (p % 2 = 1) ∧
+    (lo ≤ g) ∧
+    (g < lo + 2 * p) ∧
+    (g % 2 = 1) ∧
+    (p ∣ g) :=
+  ⟨5, 3, 9, 2, by norm_num, by norm_num, by norm_num, by norm_num, by norm_num, by norm_num⟩
+
+theorem met_page_turn : ∃ (lo hi n p f g i : ℕ) (b : ℕ → ℕ),
+    (lo % 2 = 1) ∧
+    (p % 2 = 1) ∧
+    (n = (hi - lo + 1) / 2) ∧
+    (i < n) ∧
+    (f = if lo % p = 0 then lo else lo + (p - lo % p)) ∧
+    (g = if f % 2 = 0 then f + p else f) :=
+  ⟨5, 11, 3, 3, _, _, 0, fun _ => 0, by norm_num, by norm_num, by norm_num, by norm_num, rfl, rfl⟩
+
+theorem met_page_bits : ∃ (lo hi n i : ℕ) (P : List ℕ) (f g b : ℕ → ℕ),
+    (lo % 2 = 1) ∧
+    (∀ p ∈ P, p = 2 ∨ p % 2 = 1) ∧
+    (n = (hi - lo + 1) / 2) ∧
+    (i < n) ∧
+    (∀ p, f p = if lo % p = 0 then lo else lo + (p - lo % p)) ∧
+    (∀ p, g p = if f p % 2 = 0 then f p + p else f p) :=
+  ⟨5, 11, 3, 0, [2, 3], _, _, fun _ => 0, by norm_num, by decide, by norm_num, by norm_num, fun _ => rfl, fun _ => rfl⟩
+
+theorem met_odd_list : ∃ (lo m : ℕ),
+    (lo % 2 = 1) ∧
+    (3 ≤ lo) :=
+  ⟨31622779, 2 ^ 19, by norm_num, by norm_num⟩
+
+theorem met_page : ∃ (lo L seg s hi n : ℕ) (P : List ℕ) (f g B : ℕ → ℕ),
+    (lo % 2 = 1) ∧
+    (s < lo) ∧
+    (L < (s + 1) * (s + 1)) ∧
+    (P = (List.range (s + 1)).filter Nat.Prime) ∧
+    (hi = min (lo + seg) (L + 1)) ∧
+    (n = (hi - lo + 1) / 2) ∧
+    (∀ p, f p = if lo % p = 0 then lo else lo + (p - lo % p)) ∧
+    (∀ p, g p = if f p % 2 = 0 then f p + p else f p) ∧
+    (B = P.foldl (fun b p =>
+        if p = 2 then b
+        else if hi ≤ g p then b
+        else (List.range' ((g p - lo) / 2) ((n - (g p - lo) / 2 + p - 1) / p) p).foldl
+          (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) :=
+  by
+  obtain ⟨P, hi, n, f, g, B, h⟩ := TwinPrimes.page_met
+  exact ⟨31622779, 10 ^ 15, 2 ^ 19, 31622777, hi, n, P, f, g, B, h⟩
+
+theorem met_page_even : ∃ (P : List ℕ) (hi n : ℕ) (f g B : ℕ → ℕ),
+    (P = (List.range (2 + 1)).filter Nat.Prime) ∧
+    (hi = min (4 + 2 ^ 19) (8 + 1)) ∧
+    (n = (hi - 4 + 1) / 2) ∧
+    (∀ p, f p = if 4 % p = 0 then 4 else 4 + (p - 4 % p)) ∧
+    (∀ p, g p = if f p % 2 = 0 then f p + p else f p) ∧
+    (B = P.foldl (fun b p =>
+        if p = 2 then b
+        else if hi ≤ g p then b
+        else (List.range' ((g p - 4) / 2) ((n - (g p - 4) / 2 + p - 1) / p) p).foldl
+          (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) :=
+  ⟨_, _, _, _, _, _, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, rfl⟩
+
+theorem met_page_low : ∃ (P : List ℕ) (hi n : ℕ) (f g B : ℕ → ℕ),
+    (P = (List.range (3 + 1)).filter Nat.Prime) ∧
+    (hi = min (3 + 2 ^ 19) (8 + 1)) ∧
+    (n = (hi - 3 + 1) / 2) ∧
+    (∀ p, f p = if 3 % p = 0 then 3 else 3 + (p - 3 % p)) ∧
+    (∀ p, g p = if f p % 2 = 0 then f p + p else f p) ∧
+    (B = P.foldl (fun b p =>
+        if p = 2 then b
+        else if hi ≤ g p then b
+        else (List.range' ((g p - 3) / 2) ((n - (g p - 3) / 2 + p - 1) / p) p).foldl
+          (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) :=
+  ⟨_, _, _, _, _, _, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, rfl⟩
+
+theorem met_page_short : ∃ (P : List ℕ) (hi n : ℕ) (f g B : ℕ → ℕ),
+    (P = (List.range (2 + 1)).filter Nat.Prime) ∧
+    (hi = min (3 + 2 ^ 19) (10 + 1)) ∧
+    (n = (hi - 3 + 1) / 2) ∧
+    (∀ p, f p = if 3 % p = 0 then 3 else 3 + (p - 3 % p)) ∧
+    (∀ p, g p = if f p % 2 = 0 then f p + p else f p) ∧
+    (B = P.foldl (fun b p =>
+        if p = 2 then b
+        else if hi ≤ g p then b
+        else (List.range' ((g p - 3) / 2) ((n - (g p - 3) / 2 + p - 1) / p) p).foldl
+          (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) :=
+  ⟨_, _, _, _, _, _, rfl, rfl, rfl, fun _ => rfl, fun _ => rfl, rfl⟩
+
+theorem met_join : ∃ (L : ℕ) (P : List ℕ) (G : ℕ → List ℕ) (E : ℕ → Option ℕ) (W : ℕ → List (ℕ × ℕ) × ℕ) (A : List ℕ) (j : ℕ),
+    (∀ p ∈ P, p < L) ∧
+    (E 0 = P.getLast?) ∧
+    (∀ j, E (j + 1) = (G j).getLast?.or (E j)) ∧
+    (W 0 = (P.zip P.tail).foldl
+      (fun t w => if w.2 - w.1 = 2 then (t.1 ++ [w], t.2 + 1) else t) ([], 0)) ∧
+    (∀ j, W (j + 1) = ((G j).zip (G j).tail).foldl
+      (fun t w => if w.2 - w.1 = 2 ∧ w.2 < L then (t.1 ++ [w], t.2 + 1) else t)
+      (((E j).toList.zip (G j).head?.toList).foldl
+        (fun t w => if w.2 = w.1 + 2 ∧ w.2 < L then (t.1 ++ [w], t.2 + 1) else t) (W j))) ∧
+    (A = P ++ (List.range j).flatMap G) :=
+  by
+  obtain ⟨E, W, h0, h1, h2, h3⟩ := TwinPrimes.join_met 31 [2, 3, 5, 7] fun _ => [29, 31]
+  exact ⟨31, _, _, E, W, _, 2, by decide, h0, h1, h2, h3, rfl⟩
+
+theorem met_neighbours : ∃ (L u m : ℕ) (l : List ℕ),
+    (l = (List.range' u m).filter Nat.Prime) :=
+  ⟨10 ^ 15, 31622779, 2 ^ 19, _, rfl⟩
+
+theorem met_all_pages : ∃ (L a₀ seg : ℕ) (a : ℕ → ℕ) (G : ℕ → List ℕ) (j : ℕ),
+    (∀ j, a j = a₀ + j * seg) ∧
+    (∀ j, G j = (List.range' (a j) (min (a j + seg) (L + 1) - a j)).filter Nat.Prime) :=
+  ⟨10 ^ 15, 31622779, 2 ^ 19, _, _, 3, fun _ => rfl, fun _ => rfl⟩
+
+theorem met_program : ∃ (L s seg : ℕ) (c : ℕ → ℕ → Bool) (K : ℕ) (P : List ℕ) (a hi n : ℕ → ℕ) (f g B : ℕ → ℕ → ℕ) (G : ℕ → List ℕ) (E : ℕ → Option ℕ) (W : ℕ → List (ℕ × ℕ) × ℕ) (k : ℕ),
+    (L < (s + 1) * (s + 1)) ∧
+    (s < L) ∧
+    (0 < seg ∧ seg % 2 = 0) ∧
+    (∀ n, c 0 n = decide (n < 2)) ∧
+    (∀ j, c (j + 1) =
+      if (j + 2) * (j + 2) ≤ s ∧ c j (j + 2) = false then
+        (List.range' ((j + 2) * (j + 2)) ((s - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+          (fun b n => Function.update b n true) (c j)
+      else c j) ∧
+    (s < (K + 2) * (K + 2)) ∧
+    (P = (List.range' 2 (s - 1)).filter fun n => c K n = false) ∧
+    (∀ j, a j = s + 1 + s % 2 + j * seg) ∧
+    (∀ j, hi j = min (a j + seg) (L + 1)) ∧
+    (∀ j, n j = (hi j - a j + 1) / 2) ∧
+    (∀ j p, f j p = if a j % p = 0 then a j else a j + (p - a j % p)) ∧
+    (∀ j p, g j p = if f j p % 2 = 0 then f j p + p else f j p) ∧
+    (∀ j, B j = P.foldl (fun b p =>
+        if p = 2 then b
+        else if hi j ≤ g j p then b
+        else (List.range' ((g j p - a j) / 2) ((n j - (g j p - a j) / 2 + p - 1) / p) p).foldl
+          (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) ∧
+    (∀ j, G j = ((List.range (n j)).filter fun i =>
+      B j (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => a j + i * 2) ∧
+    (E 0 = P.getLast?) ∧
+    (∀ j, E (j + 1) = (G j).getLast?.or (E j)) ∧
+    (W 0 = (P.zip P.tail).foldl
+      (fun t w => if w.2 - w.1 = 2 then (t.1 ++ [w], t.2 + 1) else t) ([], 0)) ∧
+    (∀ j, W (j + 1) = ((G j).zip (G j).tail).foldl
+      (fun t w => if w.2 - w.1 = 2 ∧ w.2 < L then (t.1 ++ [w], t.2 + 1) else t)
+      (((E j).toList.zip (G j).head?.toList).foldl
+        (fun t w => if w.2 = w.1 + 2 ∧ w.2 < L then (t.1 ++ [w], t.2 + 1) else t) (W j))) ∧
+    (L < a k) :=
+  by
+  obtain ⟨c, K, P, a, hi, n, f, g, B, G, E, W, k, h1, h2, h3, h4, h5, h6, h7, h⟩ := TwinPrimes.program_met
+  exact ⟨10 ^ 15, 31622777, 2 ^ 19, c, K, P, a, hi, n, f, g, B, G, E, W, k, h1, h2, h3, h4, h5, h6, h7, h⟩
+
+theorem met_short_sieve : ∃ (c : ℕ → ℕ → Bool) (P : List ℕ) (a hi n : ℕ → ℕ) (f g B : ℕ → ℕ → ℕ) (G : ℕ → List ℕ) (E : ℕ → Option ℕ) (W : ℕ → List (ℕ × ℕ) × ℕ),
+    (∀ n, c 0 n = decide (n < 2)) ∧
+    (∀ j, c (j + 1) =
+      if (j + 2) * (j + 2) ≤ 4 ∧ c j (j + 2) = false then
+        (List.range' ((j + 2) * (j + 2)) ((4 - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+          (fun b n => Function.update b n true) (c j)
+      else c j) ∧
+    (P = (List.range' 2 (4 - 1)).filter fun n => c 0 n = false) ∧
+    (∀ j, a j = 4 + 1 + 4 % 2 + j * 2 ^ 19) ∧
+    (∀ j, hi j = min (a j + 2 ^ 19) (10 + 1)) ∧
+    (∀ j, n j = (hi j - a j + 1) / 2) ∧
+    (∀ j p, f j p = if a j % p = 0 then a j else a j + (p - a j % p)) ∧
+    (∀ j p, g j p = if f j p % 2 = 0 then f j p + p else f j p) ∧
+    (∀ j, B j = P.foldl (fun b p =>
+        if p = 2 then b
+        else if hi j ≤ g j p then b
+        else (List.range' ((g j p - a j) / 2) ((n j - (g j p - a j) / 2 + p - 1) / p) p).foldl
+          (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) ∧
+    (∀ j, G j = ((List.range (n j)).filter fun i =>
+      B j (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => a j + i * 2) ∧
+    (E 0 = P.getLast?) ∧
+    (∀ j, E (j + 1) = (G j).getLast?.or (E j)) ∧
+    (W 0 = (P.zip P.tail).foldl
+      (fun t w => if w.2 - w.1 = 2 then (t.1 ++ [w], t.2 + 1) else t) ([], 0)) ∧
+    (∀ j, W (j + 1) = ((G j).zip (G j).tail).foldl
+      (fun t w => if w.2 - w.1 = 2 ∧ w.2 < 10 then (t.1 ++ [w], t.2 + 1) else t)
+      (((E j).toList.zip (G j).head?.toList).foldl
+        (fun t w => if w.2 = w.1 + 2 ∧ w.2 < 10 then (t.1 ++ [w], t.2 + 1) else t) (W j))) :=
+  by
+  obtain ⟨c, P, a, hi, n, f, g, B, G, E, W, k, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, -⟩ :=
+    TwinPrimes.runs 10 4 (2 ^ 19) 0 (by norm_num)
+  exact ⟨c, P, a, hi, n, f, g, B, G, E, W, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14⟩
+
+theorem met_short_root : ∃ (c : ℕ → ℕ → Bool) (K : ℕ) (P : List ℕ) (a hi n : ℕ → ℕ) (f g B : ℕ → ℕ → ℕ) (G : ℕ → List ℕ) (E : ℕ → Option ℕ) (W : ℕ → List (ℕ × ℕ) × ℕ),
+    (∀ n, c 0 n = decide (n < 2)) ∧
+    (∀ j, c (j + 1) =
+      if (j + 2) * (j + 2) ≤ 2 ∧ c j (j + 2) = false then
+        (List.range' ((j + 2) * (j + 2)) ((2 - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+          (fun b n => Function.update b n true) (c j)
+      else c j) ∧
+    (2 < (K + 2) * (K + 2)) ∧
+    (P = (List.range' 2 (2 - 1)).filter fun n => c K n = false) ∧
+    (∀ j, a j = 2 + 1 + 2 % 2 + j * 2 ^ 19) ∧
+    (∀ j, hi j = min (a j + 2 ^ 19) (10 + 1)) ∧
+    (∀ j, n j = (hi j - a j + 1) / 2) ∧
+    (∀ j p, f j p = if a j % p = 0 then a j else a j + (p - a j % p)) ∧
+    (∀ j p, g j p = if f j p % 2 = 0 then f j p + p else f j p) ∧
+    (∀ j, B j = P.foldl (fun b p =>
+        if p = 2 then b
+        else if hi j ≤ g j p then b
+        else (List.range' ((g j p - a j) / 2) ((n j - (g j p - a j) / 2 + p - 1) / p) p).foldl
+          (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) ∧
+    (∀ j, G j = ((List.range (n j)).filter fun i =>
+      B j (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => a j + i * 2) ∧
+    (E 0 = P.getLast?) ∧
+    (∀ j, E (j + 1) = (G j).getLast?.or (E j)) ∧
+    (W 0 = (P.zip P.tail).foldl
+      (fun t w => if w.2 - w.1 = 2 then (t.1 ++ [w], t.2 + 1) else t) ([], 0)) ∧
+    (∀ j, W (j + 1) = ((G j).zip (G j).tail).foldl
+      (fun t w => if w.2 - w.1 = 2 ∧ w.2 < 10 then (t.1 ++ [w], t.2 + 1) else t)
+      (((E j).toList.zip (G j).head?.toList).foldl
+        (fun t w => if w.2 = w.1 + 2 ∧ w.2 < 10 then (t.1 ++ [w], t.2 + 1) else t) (W j))) :=
+  by
+  obtain ⟨c, K, h1, h2, h3⟩ := TwinPrimes.small_sieve_met 2
+  obtain ⟨c, P, a, hi, n, f, g, B, G, E, W, k, h1, h2, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, -⟩ :=
+    TwinPrimes.runs 10 2 (2 ^ 19) K (by norm_num)
+  exact ⟨c, K, P, a, hi, n, f, g, B, G, E, W, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15⟩
+
+theorem met_long_root : ∃ (P : List ℕ),
+    (P = (List.range (13 + 1)).filter Nat.Prime) :=
+  ⟨_, rfl⟩
+
+theorem met_odd_page : ∃ (c : ℕ → ℕ → Bool) (K : ℕ) (P : List ℕ) (a hi n : ℕ → ℕ) (f g B : ℕ → ℕ → ℕ) (G : ℕ → List ℕ) (E : ℕ → Option ℕ) (W : ℕ → List (ℕ × ℕ) × ℕ),
+    (∀ n, c 0 n = decide (n < 2)) ∧
+    (∀ j, c (j + 1) =
+      if (j + 2) * (j + 2) ≤ 3 ∧ c j (j + 2) = false then
+        (List.range' ((j + 2) * (j + 2)) ((3 - (j + 2) * (j + 2)) / (j + 2) + 1) (j + 2)).foldl
+          (fun b n => Function.update b n true) (c j)
+      else c j) ∧
+    (3 < (K + 2) * (K + 2)) ∧
+    (P = (List.range' 2 (3 - 1)).filter fun n => c K n = false) ∧
+    (∀ j, a j = 3 + 1 + 3 % 2 + j * 1) ∧
+    (∀ j, hi j = min (a j + 1) (8 + 1)) ∧
+    (∀ j, n j = (hi j - a j + 1) / 2) ∧
+    (∀ j p, f j p = if a j % p = 0 then a j else a j + (p - a j % p)) ∧
+    (∀ j p, g j p = if f j p % 2 = 0 then f j p + p else f j p) ∧
+    (∀ j, B j = P.foldl (fun b p =>
+        if p = 2 then b
+        else if hi j ≤ g j p then b
+        else (List.range' ((g j p - a j) / 2) ((n j - (g j p - a j) / 2 + p - 1) / p) p).foldl
+          (fun b i => Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) b) fun _ => 0) ∧
+    (∀ j, G j = ((List.range (n j)).filter fun i =>
+      B j (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => a j + i * 2) ∧
+    (E 0 = P.getLast?) ∧
+    (∀ j, E (j + 1) = (G j).getLast?.or (E j)) ∧
+    (W 0 = (P.zip P.tail).foldl
+      (fun t w => if w.2 - w.1 = 2 then (t.1 ++ [w], t.2 + 1) else t) ([], 0)) ∧
+    (∀ j, W (j + 1) = ((G j).zip (G j).tail).foldl
+      (fun t w => if w.2 - w.1 = 2 ∧ w.2 < 8 then (t.1 ++ [w], t.2 + 1) else t)
+      (((E j).toList.zip (G j).head?.toList).foldl
+        (fun t w => if w.2 = w.1 + 2 ∧ w.2 < 8 then (t.1 ++ [w], t.2 + 1) else t) (W j))) :=
+  by
+  obtain ⟨c, K, h1, h2, h3⟩ := TwinPrimes.small_sieve_met 3
+  obtain ⟨c, P, a, hi, n, f, g, B, G, E, W, k, h1, h2, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, -⟩ :=
+    TwinPrimes.runs 8 3 (1) K (by norm_num)
+  exact ⟨c, K, P, a, hi, n, f, g, B, G, E, W, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15⟩
+
+theorem met_unfinished : ∃ (P : List ℕ),
+    (P = (List.range (11 + 1)).filter Nat.Prime) :=
+  ⟨_, rfl⟩
+
+theorem met_runs : ∃ (L s seg K : ℕ),
+    (0 < seg) :=
+  ⟨10 ^ 15, 31622777, 2 ^ 19, 5622, by norm_num⟩
+
+theorem met_root_fits : ∃ (L r : ℕ),
+    (5 ≤ L) ∧
+    (Nat.sqrt L ≤ r + 1) ∧
+    (r ≤ Nat.sqrt L + 1) :=
+  ⟨10 ^ 15, 31622777, by norm_num, by norm_num, by norm_num⟩
+
+theorem met_root_close : ∃ (L : ℕ) (x : ℝ),
+    (|x - Real.sqrt L| ≤ 1) :=
+  ⟨4, 2.5, by rw [show ((4 : ℕ) : ℝ) = 2 ^ 2 by norm_num, Real.sqrt_sq (by norm_num)]; norm_num [abs_le]⟩
+
+theorem met_words : ∃ (L s lo p x n : ℕ),
+    (L ≤ 10 ^ 15) ∧
+    (s ≤ Nat.sqrt L + 2) ∧
+    (lo ≤ L) ∧
+    (p ≤ s) ∧
+    (x ≤ n) ∧
+    (n ≤ 2 ^ 18) :=
+  ⟨10 ^ 15, 31622778, 10 ^ 15, 31622778, 2 ^ 18, 2 ^ 18, by norm_num, by norm_num, by norm_num, by norm_num, by norm_num, by norm_num⟩
+
+theorem met_odd_trial : ∃ (n : ℕ),
+    (3 ≤ n) ∧
+    (n % 2 = 1) :=
+  ⟨31, by norm_num, by norm_num⟩
+
+theorem met_same_list : ∃ (l r : List ℕ),
+    (l.Pairwise (· < ·)) ∧
+    (r.Pairwise (· < ·)) ∧
+    (∀ p, p ∈ l ↔ p ∈ r) :=
+  ⟨[3, 5], [3, 5], by decide, by decide, fun _ => Iff.rfl⟩
+
+theorem met_prime_shape : ∃ (p : ℕ),
+    (Nat.Prime p) ∧
+    (3 < p) :=
+  ⟨31, by norm_num, by norm_num⟩
+
+theorem met_shape : ∃ (p : ℕ),
+    (Nat.Prime p) ∧
+    (Nat.Prime (p + 2)) ∧
+    (p ≠ 3) :=
+  ⟨29, by norm_num, by norm_num, by norm_num⟩
+
+theorem met_division : ∃ (L : ℕ) (t : ℕ → Bool),
+    (∀ n, t n = (List.range' 3 ((Nat.sqrt n - 1) / 2) 2).all fun d => n % d ≠ 0) :=
+  by
+  obtain ⟨t, h⟩ := TwinPrimes.division_met
+  exact ⟨10 ^ 15, t, h⟩
+
+theorem met_sieve_and_scan : ∃ (L : ℕ) (c : ℕ → ℕ → Bool) (K : ℕ),
+    (∀ n, c 0 n = decide (n < 2)) ∧
+    (∀ j, c (j + 1) =
+      if (j + 2) * (j + 2) ≤ L - 1 ∧ c j (j + 2) = false then
+        (List.range' ((j + 2) * (j + 2)) ((L - 1 - (j + 2) * (j + 2)) / (j + 2) + 1)
+          (j + 2)).foldl (fun b n => Function.update b n true) (c j)
+      else c j) ∧
+    (L - 1 < (K + 2) * (K + 2)) :=
+  by
+  obtain ⟨c, K, h0, h1, h2⟩ := TwinPrimes.small_sieve_met (10 ^ 15 - 1)
+  exact ⟨10 ^ 15, c, K, h0, h1, h2⟩
+
+theorem met_small_prime : ∃ (n : ℕ),
+    (n < 10201) :=
+  ⟨9973, by norm_num⟩
+
+theorem met_small_list : ∃ (L : ℕ) (t : ℕ → Bool),
+    (5 < L) ∧
+    (L ≤ 10201) ∧
+    (∀ n, t n = (decide (2 ≤ n) && [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53,
+      59, 61, 67, 71, 73, 79, 83, 89, 97].all fun q => n % q != 0 || n == q)) :=
+  ⟨10000, _, by norm_num, by norm_num, fun _ => rfl⟩

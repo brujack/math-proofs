@@ -34,7 +34,7 @@ The programs were read in the `math` repo at the commit `e51070c3`; the last com
 
 A loop with a step is written as `List.range' start count step`, the list of the numbers that it reaches. `TwinPrimes.multiples` and `TwinPrimes.strides` prove that these are the numbers which the loops of the program reach.
 
-`s` is ⌊√L⌋ + 1 in the program. The theorem holds for every `s` below `L` with `L < (s + 1) * (s + 1)`. The page length is 2^19 in the program, and the theorem holds for every even one.
+`s` is ⌊√L⌋ + 1 in the program. The theorem holds for every `s` below `L` with `L < (s + 1) * (s + 1)`. The page length is 2^19 in the program, and the theorem holds for every even one from 2 on. `hseg` asks for both. With the length 0 the loop over the pages would never end.
 
 There is no Python version of the program. The README has three small Python programs of its own, in `docs/superpowers/evidence/readme-ways/twin_primes.py`. In `TwinPrimes.division`, `t` is their function `is_prime`, and the two lists are those of `every_odd` and `six_k`. These give only the smaller prime of each pair, and so does the theorem.
 
@@ -67,7 +67,7 @@ theorem TwinPrimes.page (lo L seg s hi n : ℕ) (hlo : lo % 2 = 1) (hs : s < lo)
       (List.range' lo (hi - lo)).filter Nat.Prime
 
 theorem TwinPrimes.program (L s seg : ℕ) (hL : L < (s + 1) * (s + 1)) (hs : s < L)
-    (hseg : seg % 2 = 0)
+    (hseg : 0 < seg ∧ seg % 2 = 0)
     (c : ℕ → ℕ → Bool) (hc₀ : ∀ n, c 0 n = decide (n < 2))
     (hc : ∀ j, c (j + 1) =
       if (j + 2) * (j + 2) ≤ s ∧ c j (j + 2) = false then
@@ -118,8 +118,8 @@ theorem TwinPrimes.division (L : ℕ) (t : ℕ → Bool)
 In words:
 
 - **`TwinPrimes.small_sieve`**: when the outer loop has ended, the unmarked numbers from 2 to `s` are all primes up to `s`, in order.
-- **`TwinPrimes.page`**: the numbers of the clear marks of a page are all primes of the page, in order.
-- **`TwinPrimes.program`**: when the pages have gone past the limit, the program has written every pair of primes `p`, `p + 2` with `p + 2` below `L`, each once and in rising order, and nothing else. Its count is the number of these pairs.
+- **`TwinPrimes.page`**: take a page that starts at an odd number above `s`, the primes up to `s`, and a limit `L` below `(s + 1)²`. The numbers of the clear marks of the page are then all primes of the page, in order.
+- **`TwinPrimes.program`**: take a limit `L` below `(s + 1)²`, an `s` below `L`, and an even page length from 2 on. When the loop of the small sieve has ended and the pages have gone past the limit, the program has written every pair of primes `p`, `p + 2` with `p + 2` below `L`, each once and in rising order, and nothing else. Its count is the number of these pairs.
 - **`TwinPrimes.shape`**: every pair of twin primes but 3 and 5 is `6k - 1`, `6k + 1` for a whole number `k` from 1 on.
 - **`TwinPrimes.division`**: testing every odd number by division, and testing only the numbers `6k - 1` after 3, give the same list, and it has the smaller prime of every pair below `L`.
 
@@ -127,11 +127,11 @@ In words:
 
 - **Infinitely many.** See the Problem section. That the program finds pairs for one limit says nothing about the next.
 - **Sums and estimates.** Brun's theorem, that the sum of the reciprocals stays below a fixed number, is proved in the literature but is not in Mathlib. It would be a project of its own. The value of Brun's constant, the estimate of Hardy and Littlewood, and the theorems about primes at most 246 apart are not covered either.
-- **The larger rows of the README.** `TwinPrimes.counts` has the counts up to the limit 10,000, and `TwinPrimes.sum_thousand` and `TwinPrimes.sum_ten_thousand` the first two sums. For a larger limit `TwinPrimes.program` says that the count is right, and not what it is.
-- **The square root.** The Rust program takes it in floating-point arithmetic and rounds it down. `TwinPrimes.root_close` and `TwinPrimes.root_fits` say that this does no harm from the limit 5 on, as long as the floating-point number is at most 1 away from the true root. That it is so close is assumed. The standard for this arithmetic asks for the nearest number that it has, which is far closer; no theorem here is about that standard.
-- **The word sizes.** In `TwinPrimes.program` a number can have any size. `TwinPrimes.words` bounds the sums and products that the Rust program makes, for limits up to 10^15 and its own page length, and all are below 2^64. That its list is complete was read in the code, and is not proved. Section 5 says which line of the code belongs to which bound.
+- **The larger rows of the README.** `TwinPrimes.counts` has the counts up to the limit 10,000, and `TwinPrimes.sum_ten_thousand` the sum for 10,000. The sum for 1,000 has no theorem. For a larger limit `TwinPrimes.program` says that the count is right, and not what it is.
+- **The square root.** The Rust program takes it in floating-point arithmetic and rounds it down. `TwinPrimes.root_close` and `TwinPrimes.root_fits` say that this does no harm from the limit 5 on, as long as the floating-point number is at most 1 away from the true root. That it is so close is assumed. The program takes only the 15 limits 10^1 to 10^15, and for each of these the real Rust root, rounded down, is the true one (see Verification). The standard for this arithmetic asks for the nearest number that it has, which is far closer; no theorem here is about that standard.
+- **The word sizes.** In `TwinPrimes.program` a number can have any size. `TwinPrimes.words` bounds the sums and products that the Rust program makes, for limits up to 10^15 and its own page length, and all are below 2^64, also when the root is one too high. That its list is complete was read in the code, and is not proved. Section 5 says which line of the code belongs to which bound.
 - **Places outside a list.** In Lean a list of marks is a function with a value for every number. So the headlines alone would also fit a program that stops because a list is one place too short. `TwinPrimes.multiples`, `TwinPrimes.strides` and `TwinPrimes.places` show that the places which the program uses are places that its lists have.
-- **The early stop.** For a limit below 5 the Rust program returns 0 without any sieve. That is not a part of `TwinPrimes.program`. `TwinPrimes.early` shows that this is right: 6 is the first limit with a pair below it.
+- **The early stop.** For a limit below 5 the Rust program returns 0 without any sieve. That is not a part of `TwinPrimes.program`. `TwinPrimes.early` shows that there is no pair below such a limit, and that 6 is the first limit with a pair below it.
 - **A step that is not needed.** A theorem about the list at the end does not say that no step could be left out. Small primes up to ⌊√L⌋ would do, and the program goes one further.
 - **The output.** The text of a line, the files, the messages and the commas in the count are not covered.
 - **How much work it is.** The README's numbers of divisions and crossings-out, the times and the memory are not covered.
@@ -143,21 +143,34 @@ In words:
 
 | Condition | Without it | Theorem |
 | --------- | ---------- | ------- |
-| `hK` in `TwinPrimes.small_sieve` and in `TwinPrimes.program` | for `s = 4` and no turn, 4 is listed with 2 and 3 | `TwinPrimes.sieve_short` |
+| `hK` in `TwinPrimes.small_sieve` | for `s = 4` and no turn, 4 is listed with 2 and 3 | `TwinPrimes.sieve_short` |
 | `hlo` in `TwinPrimes.page` | a page from 4 on, for the limit 8, gives 4, 6 and 8 | `TwinPrimes.page_even` |
 | `hs` in `TwinPrimes.page` | a page from 3 on, with the small primes 2 and 3, loses 3 | `TwinPrimes.page_low` |
 | `hL` in `TwinPrimes.page` | with the small prime 2 alone and the limit 10, 9 stays | `TwinPrimes.page_short` |
+| `hK` in `TwinPrimes.program` | for the limit 10, `s = 4` and no turn, only 5 and 7 are written, and 3 and 5 are missed | `TwinPrimes.short_sieve` |
 | `hL` in `TwinPrimes.program` | with `s = 2` and the limit 10, 7 and 9 are written | `TwinPrimes.short_root` |
 | `hs` in `TwinPrimes.program` | with `s = 13` and the limit 12, 11 and 13 are written | `TwinPrimes.long_root` |
-| `hseg` in `TwinPrimes.program` | with pages of length 1 and the limit 8, 5 and 7 are missed | `TwinPrimes.odd_page` |
+| `hseg` in `TwinPrimes.program`, the even length | with pages of length 1 and the limit 8, 5 and 7 are missed | `TwinPrimes.odd_page` |
+| `hseg` in `TwinPrimes.program`, the length above 0 | with the length 0 and the limit 100 every page starts at 13, and `hk` can never hold | `TwinPrimes.zero_page` |
 | `hk` in `TwinPrimes.program` | before the first page for the limit 100, two of eight pairs are written | `TwinPrimes.unfinished` |
 | `hp`, `hq`, `h3` in `TwinPrimes.shape` | 9 and 11, 7 and 9, and 3 and 5 have not the form | `TwinPrimes.shape_needs` |
 
 `TwinPrimes.long_root` and `TwinPrimes.unfinished` are about the first pass over the small primes alone. In the first case the first page would start at 15, above the limit, and in the second no page has been sieved. `TwinPrimes.division` has no condition but `ht`.
 
-`TwinPrimes.trial_limits` is the counterexample for the step `TwinPrimes.odd_trial`: the test by division also accepts 1 and 4. The other conditions of the steps have no counterexample of their own, since no headline carries them: the sizes in `TwinPrimes.small_factor`, `TwinPrimes.multiples`, `TwinPrimes.sieve_marks`, `TwinPrimes.byte_fits`, `TwinPrimes.strides`, `TwinPrimes.page_turn`, `TwinPrimes.odd_list`, `TwinPrimes.prime_shape`, `TwinPrimes.small_prime`, `TwinPrimes.small_list`, `TwinPrimes.root_fits`, `TwinPrimes.root_close` and `TwinPrimes.words`, the odd numbers in the steps to `TwinPrimes.page`, that the small primes are below the limit in `TwinPrimes.join`, that both lists rise in `TwinPrimes.same_list`, and that a page has at least one number in `TwinPrimes.runs`.
+`TwinPrimes.trial_limits` is the counterexample for the step `TwinPrimes.odd_trial`: the test by division also accepts, for example, 1 and 4. The other conditions of the steps have no counterexample of their own, since no headline carries them: the sizes in `TwinPrimes.small_factor`, `TwinPrimes.multiples`, `TwinPrimes.sieve_marks`, `TwinPrimes.byte_fits`, `TwinPrimes.strides`, `TwinPrimes.page_turn`, `TwinPrimes.odd_list`, `TwinPrimes.prime_shape`, `TwinPrimes.small_prime`, `TwinPrimes.small_list`, `TwinPrimes.root_fits`, `TwinPrimes.root_close` and `TwinPrimes.words`, the odd numbers in the steps to `TwinPrimes.page`, that the small primes are below the limit in `TwinPrimes.join`, that both lists rise in `TwinPrimes.same_list`, and that a page has at least one number in `TwinPrimes.runs`.
 
-`TwinPrimes.runs` says that for every `L`, every `s` and every page length from 1 on there are lists and variables that meet the conditions of `TwinPrimes.program`, and a first page that starts above `L`. So `TwinPrimes.program`, `TwinPrimes.short_root` and `TwinPrimes.odd_page` are about something.
+A theorem whose conditions contradict each other is true and says nothing, and no gate of this repo sees that. So each headline whose conditions define something has a theorem which says that all its conditions hold together:
+
+| Headline | Its conditions hold together | For |
+| -------- | ---------------------------- | --- |
+| `TwinPrimes.small_sieve` | `TwinPrimes.small_sieve_met` | every `s` |
+| `TwinPrimes.page` | `TwinPrimes.page_met` | the limit 10^15, `s` = 31,622,777, and the first page, of 2^19 numbers |
+| `TwinPrimes.program` | `TwinPrimes.program_met` | the limit 10^15, `s` = 31,622,777, and pages of 2^19 numbers |
+| `TwinPrimes.division` | `TwinPrimes.division_met` | every limit, since the limit is in no condition |
+
+`TwinPrimes.shape` defines nothing, and the pairs of `TwinPrimes.hundred` other than 3 and 5 meet its conditions. A script compared the conditions of these four theorems with those of the headlines, word for word after the numbers are put in. `TwinPrimes.small_sieve_met` at `L - 1` has the conditions of `TwinPrimes.sieve_and_scan`, and `TwinPrimes.join_met` has the rules of `TwinPrimes.join`. `TwinPrimes.runs` has the rules of `TwinPrimes.program` for every `L`, `s`, number of turns `K` and page length from 1 on, and says that the pages end. So `TwinPrimes.short_sieve`, `TwinPrimes.short_root` and `TwinPrimes.odd_page` are about something too.
+
+[conditions.lean.txt](2027-01-01-twin-primes/conditions.lean.txt) proves the same for all 37 theorems that have a condition, each with the conditions of the skeleton. It is evidence and no part of the library.
 
 The bounds of `TwinPrimes.words`, in order, and the lines of `lib.rs` that they belong to:
 
@@ -180,10 +193,10 @@ The other side theorems are steps of the proof, or stand around a headline:
 - the small sieve: `TwinPrimes.small_factor`, `TwinPrimes.marks`, `TwinPrimes.multiples`, `TwinPrimes.sieve_marks`;
 - one page: `TwinPrimes.read_bit`, `TwinPrimes.set_bit`, `TwinPrimes.byte_fits`, `TwinPrimes.set_bits`, `TwinPrimes.strides`, `TwinPrimes.places`, `TwinPrimes.first_multiple`, `TwinPrimes.odd_multiples`, `TwinPrimes.page_turn`, `TwinPrimes.page_bits`, `TwinPrimes.odd_list`;
 - the whole program: `TwinPrimes.scan`, `TwinPrimes.windows`, `TwinPrimes.join`, `TwinPrimes.neighbours`, `TwinPrimes.all_pages`, and beside it `TwinPrimes.early`, `TwinPrimes.root_fits`, `TwinPrimes.root_close`, `TwinPrimes.words` and `TwinPrimes.page_border`, the README's trap;
-- the form and the division: `TwinPrimes.odd_trial`, `TwinPrimes.same_list`, `TwinPrimes.prime_shape`, and beside them `TwinPrimes.shape_only`, `TwinPrimes.three_in_a_row` and `TwinPrimes.sieve_and_scan`, which is the third Python program;
-- values of the README: `TwinPrimes.nicely`, `TwinPrimes.hundred`, `TwinPrimes.counts`, `TwinPrimes.sum_thousand`, `TwinPrimes.sum_ten_thousand`, with the steps `TwinPrimes.small_prime` and `TwinPrimes.small_list`.
+- the form and the division: `TwinPrimes.odd_trial`, `TwinPrimes.same_list`, `TwinPrimes.prime_shape`, and beside them `TwinPrimes.sieve_and_scan`, which is about the third Python program;
+- values of the README: `TwinPrimes.nicely`, `TwinPrimes.hundred`, `TwinPrimes.counts`, `TwinPrimes.sum_ten_thousand`, with the steps `TwinPrimes.small_prime` and `TwinPrimes.small_list`.
 
-No gate reads these forty-nine names: they are not in the challenge. PR1 compares the whole library with [skeleton.lean.txt](2027-01-01-twin-primes/skeleton.lean.txt) by a command and shows its output.
+No gate reads the fifty-three names of the side theorems: they are not in the challenge. PR1 compares the whole library with [skeleton.lean.txt](2027-01-01-twin-primes/skeleton.lean.txt) by a command and shows its output.
 
 ### 6. Why the methods are right
 
@@ -201,33 +214,32 @@ For the division, an odd number has only odd factors, so odd trial numbers are e
 
 Every proof body comes from the worker, with `worker_client.py prove twin-primes <theorem> --engine opus --apply`.
 
-1. PR1 starts with [skeleton.lean.txt](2027-01-01-twin-primes/skeleton.lean.txt) (sha256 `f348d2e86cbabafbb5f959b9ff2ddae564cdef89d130b13c91d8781d345aad3b`) as `twin-primes/TwinPrimes/Basic.lean`: the imports, all 54 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
+1. PR1 starts with [skeleton.lean.txt](2027-01-01-twin-primes/skeleton.lean.txt) (sha256 `84befaef0bc999c16df08742ba77ece4daea7233e7e076d435d63b5a17146b09`) as `twin-primes/TwinPrimes/Basic.lean`: the imports, all 58 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
 2. The theorems are proved in file order, where everything that a theorem needs is above it. Each gets up to three runs of `opus`, with at most four attempts a run.
 3. A theorem that is still open after three runs stops the campaign, with a report to the operator. Then helper statements go in above it, and each helper and the theorem get up to three runs again. The README names the helpers.
 
-The draft has about 1,260 lines. These are its longest proofs, in lines of the body, and with the unnamed helper that they use, statement included:
+The draft has about 1,380 lines. These are its longest proofs, in lines of the body; none of them uses an unnamed helper:
 
-| Theorem | Body | With helper |
-| ------- | ---- | ----------- |
-| `TwinPrimes.program` | 61 | 61 |
-| `TwinPrimes.sieve_marks` | 49 | 49 |
-| `TwinPrimes.neighbours` | 47 | 47 |
-| `TwinPrimes.division` | 42 | 42 |
-| `TwinPrimes.runs` | 37 | 40 |
-| `TwinPrimes.page` | 27 | 27 |
-| `TwinPrimes.small_sieve` | 25 | 25 |
-| `TwinPrimes.odd_page` | 25 | 25 |
-| `TwinPrimes.odd_trial` | 24 | 24 |
-| `TwinPrimes.sieve_and_scan` | 23 | 23 |
-| `TwinPrimes.odd_list` | 21 | 21 |
+| Theorem | Body |
+| ------- | ---- |
+| `TwinPrimes.program` | 61 |
+| `TwinPrimes.sieve_marks` | 49 |
+| `TwinPrimes.neighbours` | 47 |
+| `TwinPrimes.division` | 42 |
+| `TwinPrimes.page` | 27 |
+| `TwinPrimes.small_sieve` | 25 |
+| `TwinPrimes.odd_page` | 25 |
+| `TwinPrimes.odd_trial` | 24 |
+| `TwinPrimes.sieve_and_scan` | 23 |
+| `TwinPrimes.odd_list` | 21 |
 
-All others take 19 lines or less. The draft has one helper, which says that a recursion over the numbers from 0 on has a solution; only `TwinPrimes.runs` uses it.
+All others take 19 lines or less. The draft has one helper, which says that a recursion over the numbers from 0 on has a solution; `TwinPrimes.small_sieve_met` and `TwinPrimes.join_met` use it. `TwinPrimes.small_sieve_met` takes 6 lines of its own and 3 for the helper, and `TwinPrimes.join_met` 11 and 3.
 
-`TwinPrimes.neighbours` is the likeliest to stay open, because its induction needs the next two numbers and not only the next one. Then comes `TwinPrimes.program`, for its many conditions; its mathematics is all in the steps above it. `TwinPrimes.nicely` needs a certificate for two primes of twelve digits. The module `Mathlib.Tactic.Primality.Lucas` has the theorem for it and is imported, and the docstring gives the prime factors and the root.
+A reviewer who had only the skeleton proved twelve of its theorems, among them `TwinPrimes.neighbours` in 62 lines and `TwinPrimes.program` in 100. For `TwinPrimes.neighbours` an induction on `m`, one step at a time, is enough; the step looks at the first of the remaining primes. `TwinPrimes.program` is the likeliest to take more than one run, for its many conditions; its mathematics is all in the steps above it. `TwinPrimes.runs` took the reviewer five tries. Two parts of it are now theorems of their own above it, `TwinPrimes.small_sieve_met` and `TwinPrimes.join_met`, and its docstring says how to use them. For `TwinPrimes.nicely`, `norm_num` and `decide` alone fail. The theorem that works is `Mathlib.Tactic.Primality.prime_of_lucasCheck`, from an imported module. The worker's lookup points to `lucas_primality` instead, which the imports do not bring in. So the docstring names the right theorem and the two lists of prime factors, and with it the proof has 7 lines.
 
-The heavy calculations stand last in the file, from `TwinPrimes.nicely` on, because the worker repeats the kernel's work on everything above a theorem each time it checks an answer. The draft as a whole compiles in about 13 seconds on `claude`, and no single calculation took more than 3 seconds on one thread. `make check-proofs` on the draft, with its build, replay and syntax stages, took 72 seconds. The worker allows 300.
+The heavy calculations stand last in the file, from `TwinPrimes.nicely` on, because the worker repeats the kernel's work on everything above a theorem each time it checks an answer. The draft as a whole compiles in about 13 seconds on `claude`, and no single calculation took more than 3 seconds on one thread. `make check-proofs` on the draft, with its replay and syntax stages and the library already built, took 72 seconds. The worker allows 300.
 
-Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-twin-primes/draft.lean.txt) (sha256 `0ca34d27f502b489da1a85126a0ca266dbfe689d70728ccdce94c52b4efb52ad`). The worker is not sent them.
+Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-twin-primes/draft.lean.txt) (sha256 `0966759cd85c418119e56f0f85440ec322d6a359d547769292527884c7336654`). The worker is not sent them.
 
 `docs/superpowers/specs/2027-01-01-twin-primes/` keeps every run in the layout that `scripts/verify_prove_journal.py` reads, with that script's output. The runner of the campaign is a shell script, and the file with its text begins with `#!`. Such a file cannot go straight to master, so it comes with PR1. None of the files that come with this spec begins with `#!`.
 
@@ -240,15 +252,18 @@ Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the 
 
 Done already, with the `math` repo at the commit `e51070c3`:
 
-- [check.py.txt](2027-01-01-twin-primes/check.py.txt) reads the programs from a checkout of the `math` repo with `git show`. `python3 check.py.txt <math checkout> [<rustc>]` takes about 13 seconds and needs nothing but Python and `rustc`; [check-output.txt](2027-01-01-twin-primes/check-output.txt) is its output. It runs the conditions of the headlines as the skeleton has them, counts the cases of every kind, and fails when there are fewer than expected.
+- [check.py.txt](2027-01-01-twin-primes/check.py.txt) reads the programs from a checkout of the `math` repo with `git show`. `python3 check.py.txt <math checkout> [<rustc>]` takes about 15 seconds and needs nothing but Python and `rustc`; [check-output.txt](2027-01-01-twin-primes/check-output.txt) is its output. It runs the conditions of the headlines as the skeleton has them, counts the cases of every kind, and fails when a number is not exactly the expected one. With three page lengths in place of seven it fails.
   - **The whole program.** 17,325 cases of a limit below 500, an `s` that meets `hL` and `hs`, and one of seven page lengths: the list and the count are those of a direct search.
   - **The real Rust code.** `lib.rs` is compiled as it is, with overflow checks and a main program of the check's own. `small_sieve` was compared for 200 values of `s`, `sieve_segment` for 12,375 pages, and `find_twin_primes_sized` for the limits 0 to 499 with seven page lengths, 3,500 runs: each time it gives what the conditions of the theorem give. For five limits from 1,000 to 3,000,000 the count agrees too, with the real page length.
   - **The real Python code.** For every limit from 2 to 1,199, `every_odd`, `six_k` and `sieve_and_scan` give the lists of `TwinPrimes.division` and `TwinPrimes.sieve_and_scan`.
-  - **The side theorems.** There are cases for all of them but `TwinPrimes.runs`, which only says that a run exists, and `TwinPrimes.same_list`. `TwinPrimes.join` is checked with 4,000 random lists.
+  - **The side theorems.** There are cases for all of them but the six that only say that conditions can be met, `TwinPrimes.small_sieve_met`, `TwinPrimes.page_met`, `TwinPrimes.join_met`, `TwinPrimes.runs`, `TwinPrimes.program_met` and `TwinPrimes.division_met`, and `TwinPrimes.same_list`. `TwinPrimes.join` is checked with 4,000 random lists.
   - **Wrong programs.** Ten wrong variants of the conditions are caught, among them no carried prime, a page that starts at an even number, one page or one mark too few, and a wrong bit. So are six changes to the real `lib.rs`, among them `<` for `<=` in the loop of the small sieve and `<=` for `<` at the limit, each for at least 54 of 3,500 runs.
-  - **The square root.** For 45 limits up to 10^15 the floating-point root, rounded down, is the true one.
+  - **The square root.** For each of the 15 limits 10^1 to 10^15, which are all that the program accepts, the root that the real Rust expression gives, rounded down, is the true one. Python's root, of the same 64 bits, is the true one for 44 limits up to 10^15, these among them.
+  - **The page length 0.** The real Rust function, called with it, was stopped after a second without an end. The program itself never does that.
+  - **The conditions run in Lean.** A reviewer wrote the conditions of `TwinPrimes.program` as definitions that Lean can run, [program.lean.txt](2027-01-01-twin-primes/program.lean.txt). For 76 limits from 5 to 80 and three page lengths the 228 outputs, [program-output.txt](2027-01-01-twin-primes/program-output.txt), equal those of the compiled Rust code.
+- `conditions.lean.txt` compiles against the library with the draft's proofs, and uses no axiom beyond the usual three. In the other direction, `False` was tried as the conclusion of each of the 37 theorems with conditions, with the tactics `omega`, `simp_all` and `grind`; none of them could prove it.
 - In a scratch clone, the draft as the library and the five statements as the challenge pass `make fidelity`, `make build` and `make check-proofs`, and the project's texts pass `scripts/check_project_readmes.py`. No proof uses an axiom beyond `propext`, `Classical.choice` and `Quot.sound`.
-- The other kernels of the audit were run on the compiled draft, on `claude`. lean4lean (revision `23fd0341`) took 22 seconds for all 270 declarations; the audit's limit is 3,600 for a module. On an export of all 54 theorems with everything that they need, nanoda took 5 seconds and con-ron 13. Each accepted it.
+- The other kernels of the audit were run on the compiled draft, on `claude`. lean4lean (revision `23fd0341`) took 22 seconds for all 271 declarations; the audit's limit is 3,600 for a module. On an export of all 58 theorems with everything that they need, nanoda took 4 seconds and con-ron 11. Each accepted it.
 
 Found in `math`, and confirmed by the `math` session, which will correct both on its branch `fix/misleading-tests`:
 
@@ -265,14 +280,14 @@ Still to do: the same gates and `make test` on PR1, and the audit on two process
 - **R2.** `[PR1]` `twin-primes/challenge/TwinPrimesChallenge.lean` declares exactly the five theorems `TwinPrimes.small_sieve`, `TwinPrimes.page`, `TwinPrimes.program`, `TwinPrimes.shape` and `TwinPrimes.division` with the statements and the docstrings that they have in `docs/superpowers/specs/2027-01-01-twin-primes/skeleton.lean.txt`, and `twin-primes/comparator.json` lists those five in `theorem_names`.
 - **R3.** `[PR1]` `twin-primes/forbidden.json` is `{"forbidden": {}}`.
 - **R4.** `[PR1]` The library `TwinPrimes` proves the five theorems `TwinPrimes.small_sieve`, `TwinPrimes.page`, `TwinPrimes.program`, `TwinPrimes.shape` and `TwinPrimes.division`, with the statements copied verbatim from the challenge.
-- **R5.** `[PR1]` The library `TwinPrimes` proves the ten counterexamples `TwinPrimes.sieve_short`, `TwinPrimes.page_even`, `TwinPrimes.page_low`, `TwinPrimes.page_short`, `TwinPrimes.short_root`, `TwinPrimes.long_root`, `TwinPrimes.odd_page`, `TwinPrimes.unfinished`, `TwinPrimes.trial_limits` and `TwinPrimes.shape_needs` with the statements they have in `docs/superpowers/specs/2027-01-01-twin-primes/skeleton.lean.txt`.
-- **R6.** `[PR1]` The library `TwinPrimes` proves the fourteen theorems `TwinPrimes.runs`, `TwinPrimes.early`, `TwinPrimes.root_fits`, `TwinPrimes.root_close`, `TwinPrimes.words`, `TwinPrimes.page_border`, `TwinPrimes.shape_only`, `TwinPrimes.three_in_a_row`, `TwinPrimes.sieve_and_scan`, `TwinPrimes.nicely`, `TwinPrimes.hundred`, `TwinPrimes.counts`, `TwinPrimes.sum_thousand` and `TwinPrimes.sum_ten_thousand`, which stand around the headlines and give values of the README, with the statements they have in `docs/superpowers/specs/2027-01-01-twin-primes/skeleton.lean.txt`.
+- **R5.** `[PR1]` The library `TwinPrimes` proves the twelve counterexamples `TwinPrimes.sieve_short`, `TwinPrimes.page_even`, `TwinPrimes.page_low`, `TwinPrimes.page_short`, `TwinPrimes.short_sieve`, `TwinPrimes.short_root`, `TwinPrimes.long_root`, `TwinPrimes.zero_page`, `TwinPrimes.odd_page`, `TwinPrimes.unfinished`, `TwinPrimes.trial_limits` and `TwinPrimes.shape_needs` with the statements they have in `docs/superpowers/specs/2027-01-01-twin-primes/skeleton.lean.txt`.
+- **R6.** `[PR1]` The library `TwinPrimes` proves the six theorems `TwinPrimes.small_sieve_met`, `TwinPrimes.page_met`, `TwinPrimes.join_met`, `TwinPrimes.runs`, `TwinPrimes.program_met` and `TwinPrimes.division_met`, which say that conditions can hold together, and the ten theorems `TwinPrimes.early`, `TwinPrimes.root_fits`, `TwinPrimes.root_close`, `TwinPrimes.words`, `TwinPrimes.page_border`, `TwinPrimes.sieve_and_scan`, `TwinPrimes.nicely`, `TwinPrimes.hundred`, `TwinPrimes.counts` and `TwinPrimes.sum_ten_thousand`, which stand around the headlines and give values of the README, with the statements they have in `docs/superpowers/specs/2027-01-01-twin-primes/skeleton.lean.txt`.
 - **R7.** `[PR1]` The library `TwinPrimes` proves the twenty-five steps `TwinPrimes.small_factor`, `TwinPrimes.marks`, `TwinPrimes.multiples`, `TwinPrimes.sieve_marks`, `TwinPrimes.read_bit`, `TwinPrimes.set_bit`, `TwinPrimes.byte_fits`, `TwinPrimes.set_bits`, `TwinPrimes.strides`, `TwinPrimes.places`, `TwinPrimes.first_multiple`, `TwinPrimes.odd_multiples`, `TwinPrimes.page_turn`, `TwinPrimes.page_bits`, `TwinPrimes.odd_list`, `TwinPrimes.scan`, `TwinPrimes.windows`, `TwinPrimes.join`, `TwinPrimes.neighbours`, `TwinPrimes.all_pages`, `TwinPrimes.odd_trial`, `TwinPrimes.same_list`, `TwinPrimes.prime_shape`, `TwinPrimes.small_prime` and `TwinPrimes.small_list` with the statements they have in `docs/superpowers/specs/2027-01-01-twin-primes/skeleton.lean.txt`.
-- **R8.** `[PR1]` `twin-primes/README.md` follows the project README standard, links the `math` repo's `twin-primes` project, says that whether there are infinitely many twin primes is open, that it is neither proved nor assumed, and that nothing in the project bears on it, says that `TwinPrimes.small_sieve`, `TwinPrimes.page` and `TwinPrimes.program` are about the Rust program and `TwinPrimes.division` about two small Python programs, says that Brun's theorem, the estimates, the counts and sums above the limit 10,000, that the floating-point square root is at most 1 off, that the list of `TwinPrimes.words` is complete, the files, the running time, the memory and the program code are not covered, says that a list of marks is a function with a value for every number and which theorems show that the program uses only places that it has, names Thomas Nicely for the pair of `TwinPrimes.nicely`, says that Mathlib has none of the five, and has a table that names for each headline the engine whose body it is, and its helper statements.
+- **R8.** `[PR1]` `twin-primes/README.md` follows the project README standard, links the `math` repo's `twin-primes` project, says that whether there are infinitely many twin primes is open, that it is neither proved nor assumed, and that nothing in the project bears on it, says that `TwinPrimes.small_sieve`, `TwinPrimes.page` and `TwinPrimes.program` are about the Rust program and `TwinPrimes.division` about two small Python programs, says that Brun's theorem, the estimates, the counts and sums for limits above 10,000, the sum for the limit 1,000, that the floating-point square root is at most 1 off, that the list of `TwinPrimes.words` is complete, the files, the running time, the memory and the program code are not covered, says that a list of marks is a function with a value for every number and which theorems show that the program uses only places that it has, names Thomas Nicely for the pair of `TwinPrimes.nicely`, names the theorems which show that the conditions of a headline can hold together, says that Mathlib has none of the five, and has a table that names for each headline the engine whose body it is, and its helper statements.
 - **R9.** `[PR1]` `twin-primes/CLAUDE.md` says that a proof body gets into the project only through `worker_client.py prove twin-primes <theorem> --engine opus --apply`, and that no text of the project may claim or assume an answer to the question whether there are infinitely many twin primes.
 - **R10.** `[PR1]` The root README's `## Proofs` table lists `twin-primes`, `.github/workflows/twin-primes.yml` is the output of `scripts/render_project_files.py --write`, and the number of projects that `tests/test_check_project_readmes.py` expects for this repo is one higher than before PR1.
 - **R11.** `[PR1]` `docs/superpowers/specs/2027-01-01-twin-primes/` holds for every `prove` run on `twin-primes` the files `<theorem>-<n>.json`, `<theorem>-<n>.stderr` and `<theorem>-<n>.module.lean.txt` and a line in `runs.txt`, the runner as `run.sh.txt`, an `INDEX.txt`, and the output of `scripts/verify_prove_journal.py`, which exits 0. A command in the same directory shows that the library is `skeleton.lean.txt` with the logged proofs put in, and with nothing else but named helper statements. `run.sh.txt` begins with `#!`, so it reaches master with PR1 and not by a direct push.
-- **R12.** `[PR1]` `docs/superpowers/specs/2027-01-01-twin-primes/` holds `check.py.txt`, which reads the programs at commit `e51070c3` of the `math` repo and has the main program for the Rust code and the six changes to it inside, and `check-output.txt`, the output of `python3 check.py.txt <math checkout>`, which ends with `all checks passed`.
+- **R12.** `[PR1]` `docs/superpowers/specs/2027-01-01-twin-primes/` holds `check.py.txt`, which reads the programs at commit `e51070c3` of the `math` repo and has the main program for the Rust code and the six changes to it inside, and `check-output.txt`, the output of `python3 check.py.txt <math checkout>`, which ends with `all checks passed`; `program.lean.txt` with its output `program-output.txt`, which the script compares with the Rust code; and `conditions.lean.txt`, which compiles against the library and proves for each theorem with conditions that they can hold together.
 - **R13.** `[PR1]` `twin-primes/TwinPrimes/Basic.lean` and `twin-primes/challenge/TwinPrimesChallenge.lean` import modules under `Mathlib.` only and by name, never `Mathlib`, `Mathlib.Tactic` or anything of `Archive`, and a command in `docs/superpowers/specs/2027-01-01-twin-primes/` shows it and that the challenge's five entries equal those of `skeleton.lean.txt`.
 - **R14.** `[PR1]` The table in `docs/superpowers/plans/2026-12-31-better-proofs-roadmap.md` has a row for `twin-primes`.
 - **R15.** `[PR2]` `audits/twin-primes/` holds the audit inputs of the family `twin-primes` and its `site.json`, which says who wrote the proofs and that whether there are infinitely many twin primes is open and not touched, and the root README's `## Audits` table lists it.
@@ -280,3 +295,32 @@ Still to do: the same gates and `make test` on PR1, and the audit on two process
 - **V2.** The audit of `twin-primes` passes on `claude` and on workstation, and its page is on the audit site.
 - **N1.** No theorem claims or assumes that there are infinitely many twin primes or that there are not, and none claims anything about the sum of all reciprocals, how many pairs there are below a limit above 10,000, how close a floating-point square root is, that the list in `TwinPrimes.words` is complete, how many steps or how much time a run takes, or anything about the programs' code.
 - **N2.** No new axiom, and no change to a gate, to the worker, to `scripts/verify_prove_journal.py` or to the pinned Mathlib.
+
+## Multi-Lens Review
+
+Reviewed at commit: `3aa3960c` (54 statements)
+
+### Goal-Fit
+
+Finding: all five headlines match the programs, and none is false. (1) `TwinPrimes.words` asked for `s = Nat.sqrt L + 1`, so it did not cover a root that is one too high, which the spec allows. (2) `TwinPrimes.program` allowed the page length 0. Then `hk` can never hold, and the real function never ends. (3) `TwinPrimes.shape_only` and `TwinPrimes.three_in_a_row` are asides of the README that nothing uses, and `TwinPrimes.sum_thousand` adds nothing to `TwinPrimes.sum_ten_thousand`.
+Assumption: that the floating-point root is at most 1 off for every limit that the program accepts. These are only the 15 powers of ten from 10^1 to 10^15.
+Changes: (1) `TwinPrimes.words` asks for `s ≤ Nat.sqrt L + 2`, with the same nine bounds; (2) `hseg` asks for `0 < seg` too, `TwinPrimes.zero_page` shows why, and section 2 and the docstring say "from 2 on"; (3) all three are deleted. For the assumption, `check.py.txt` now takes the real Rust root at each of the 15 limits, and it is the true one.
+Disposition:
+### Ergonomics
+
+Finding: from the skeleton alone the reviewer proved twelve theorems, among them `TwinPrimes.neighbours` (62 lines) and `TwinPrimes.program` (100 lines). (1) For `TwinPrimes.nicely`, `norm_num` and `decide +kernel` fail, and the worker's lookup leads to `lucas_primality`, which is not in scope. (2) Section 7 said that `TwinPrimes.neighbours` needs the next two numbers; an induction by one step works. (3) `TwinPrimes.runs` took five tries. (4) The plain words for `TwinPrimes.page` and `TwinPrimes.program` left out conditions, and "also accepts 1 and 4" read like a full list.
+Assumption: that the worker finds the certificate theorem for `TwinPrimes.nicely`. Change (1) removes it.
+Changes: (1) the docstring names `Mathlib.Tactic.Primality.prime_of_lucasCheck` and both lists of prime factors; (2) section 7 is corrected; (3) `TwinPrimes.small_sieve_met` and `TwinPrimes.join_met` stand above `TwinPrimes.runs`, and its docstring has a hint; (4) section 3 has the conditions, and section 5 and the docstring of `TwinPrimes.trial_limits` say "for example".
+Disposition:
+### Risk
+
+Finding: no headline is false. The reviewer also ran the conditions of `TwinPrimes.program` in Lean against the compiled `lib.rs`, with 228 equal outputs. (1) As (1) of Goal-Fit. (2) `hK` in `TwinPrimes.program` had no counterexample of its own. (3) The least numbers of cases in `check.py.txt` were far below the real ones: with three page lengths in place of seven it still passed. And "45 limits" were 44.
+Assumption: the same as Goal-Fit.
+Changes: (1) as above; (2) `TwinPrimes.short_sieve` is new; (3) the script asks for the exact number of cases of every kind, the number is corrected, and the script has cases for the page length 0 and for the 228 outputs, which are kept as `program.lean.txt` and `program-output.txt`.
+Disposition:
+
+The review of the sister spec `prime` found a side theorem whose conditions contradict each other, which no gate had seen. So this spec now has `TwinPrimes.small_sieve_met`, `TwinPrimes.page_met`, `TwinPrimes.join_met`, `TwinPrimes.program_met` and `TwinPrimes.division_met`, and `conditions.lean.txt` for all theorems with conditions. None of the theorems here had such conditions.
+
+### Adversarial Spec Review (comparison/judge designs only)
+
+N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.

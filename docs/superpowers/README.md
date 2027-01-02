@@ -42,7 +42,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2026-12-31 | Known-bad proofs through the whole audit: seven specimens and a page "Can this audit fail?" | [spec](specs/2026-12-31-known-bad-audits-design.md) | Done: PR1 math-proofs#71, records math-proofs#76 to #79, PR2 math-proofs#81 |
 | 2027-01-01 | `factorial`: the prime swing formula, both sieves and the whole method | [spec](specs/2027-01-01-factorial-design.md) | Done: PR1 math-proofs#83, PR2 math-proofs#84, records math-proofs#85 |
 | 2027-01-01 | `perfect-numbers`: Euclid and Euler, the Lucas-Lehmer test and the whole method | [spec](specs/2027-01-01-perfect-numbers-design.md) | Done: PR1 math-proofs#86, PR2 math-proofs#87, records math-proofs#89 |
-| 2027-01-01 | `sq`: every square with at most D digits, three ways to one list, and the file | [spec](specs/2027-01-01-sq-design.md) | Draft, in review |
+| 2027-01-01 | `sq`: every square with at most D digits, three ways to one list, and the file | [spec](specs/2027-01-01-sq-design.md) | Draft, reviewed; waits for approval |
 | 2027-01-01 | `pi`: the digits of the two programs, with Chudnovsky's formula assumed in the open, and up to 1,000 decimals without it | [spec](specs/2027-01-01-pi-design.md) | Draft, in review |
 | 2027-01-01 | `triangle`: a triangle from three of its parts, the two answers of the ambiguous case, and the drawing | [spec](specs/2027-01-01-triangle-design.md) | Draft, in review |
 | 2027-01-01 | `amicable`: the sieve of divisor sums, the search that lists every pair once, and Euler's rule | [spec](specs/2027-01-01-amicable-design.md) | Approved; its proofs follow those of `primepi` |

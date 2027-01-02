@@ -1,0 +1,19 @@
+{
+  "challenge_module": "SqChallenge",
+  "solution_module": "Sq",
+  "theorem_names": [
+    "Sq.run",
+    "Sq.last_line",
+    "Sq.third_powers",
+    "Sq.three_ways",
+    "Sq.words",
+    "Sq.the_file",
+    "Sq.the_file_rust"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

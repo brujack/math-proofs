@@ -1,0 +1,95 @@
+import PiDigits
+import Mathlib.Tactic.NormNum
+
+/-! A theorem whose conditions contradict each other says nothing. If the conditions of a headline
+contradicted each other, then "the conditions are never all true" would be provable. Here that is
+refuted for each headline, by a run that meets them all. In each proof the headline itself also
+accepts that run (`_h`), so the conditions written here are its own.
+`PiDigits.program` and `PiDigits.exact` also assume Chudnovsky's formula, which Mathlib does not prove.
+For these two the formula stays a condition (`hF`): they are about something if it holds.
+Scratch file, not part of the library. -/
+
+set_option linter.unusedVariables false
+
+/-- The three rules by which the programs form their triples, the condition `hR` of the headlines. -/
+def Rules (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop) : Prop :=
+  ∀ a b p q t, R a b p q t →
+    (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
+    (1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+      q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a))) ∨
+    ∃ m p₁ q₁ t₁ p₂ q₂ t₂, m < b ∧ R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+      p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂
+
+/-- A run with Python's cuts, `(a + b) / 2`, for any number of terms. -/
+theorem run (N : ℕ) (hN : 1 ≤ N) : ∃ R, Rules R ∧ ∃ p q t, R 0 N p q t := by
+  obtain ⟨R, hR, h⟩ :=
+    PiDigits.split_exists (fun a b => (a + b) / 2) (fun a b h => by omega) N hN
+  refine ⟨R, fun a b p q t hr => ?_, h⟩
+  rcases hR a b p q t hr with h | h | ⟨m, p₁, q₁, t₁, p₂, q₂, t₂, -, h⟩
+  · exact Or.inl h
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr ⟨m, p₁, q₁, t₁, p₂, q₂, t₂, h⟩)
+
+/-- `PiDigits.split`, a run with 81 terms. -/
+theorem split_met : ¬ ∀ R, Rules R → ∀ p q t, R 0 81 p q t → False := by
+  intro H
+  obtain ⟨R, hR, p, q, t, h⟩ := run 81 (by norm_num)
+  have _h := PiDigits.split R hR 81 p q t h
+  exact H R hR p q t h
+
+/-- `PiDigits.tail` has no condition, so nothing can contradict it; here it is for 10 terms. -/
+theorem tail_met : ∃ N, N = 10 ∧ 0 < (-1) ^ N * (∑' k, (chudnovskyTerm k : ℝ) -
+    ∑ k ∈ Finset.range N, (chudnovskyTerm k : ℝ)) :=
+  ⟨10, rfl, (PiDigits.tail 10).1⟩
+
+/-- `PiDigits.value`, a run for 2,000 decimals with the programs' 6,743 bits and Python's `e`. -/
+theorem value_met : ¬ ∀ R, Rules R → ∀ (e : ℕ) (p q t : ℤ), R 0 (2000 / 14 + 10) p q t →
+    2 ^ 97 * 10 ^ 2000 ≤ 2 ^ 6743 → e ≤ Nat.size q.natAbs - 6743 → False := by
+  intro H
+  obtain ⟨R, hR, p, q, t, h⟩ := run (2000 / 14 + 10) (by norm_num)
+  have hw := PiDigits.bits 2000 6743 (by norm_num) (by norm_num)
+  have _h := PiDigits.value R hR 2000 6743 _ p q t h hw le_rfl
+  exact H R hR _ p q t h hw le_rfl
+
+/-- `PiDigits.program`, the same run, if Chudnovsky's formula holds. -/
+theorem program_met (hF : chudnovskySum = Real.pi⁻¹) :
+    ¬ ∀ R, Rules R → ∀ (e : ℕ) (p q t : ℤ), R 0 (2000 / 14 + 10) p q t →
+      2 ^ 97 * 10 ^ 2000 ≤ 2 ^ 6743 → e ≤ Nat.size q.natAbs - 6743 → False := by
+  intro H
+  obtain ⟨R, hR, p, q, t, h⟩ := run (2000 / 14 + 10) (by norm_num)
+  have hw := PiDigits.bits 2000 6743 (by norm_num) (by norm_num)
+  have _h := PiDigits.program hF R hR 2000 6743 _ p q t h hw le_rfl
+  exact H R hR _ p q t h hw le_rfl
+
+/-- `PiDigits.exact`, a run for 1,000 decimals with the programs' 3,421 bits, if Chudnovsky's formula
+holds. That what follows the last decimal is not too close to 0 or 1 is `PiDigits.room_thousand`. -/
+theorem exact_met (hF : chudnovskySum = Real.pi⁻¹) :
+    ¬ ∀ R, Rules R → ∀ (e : ℕ) (p q t : ℤ), R 0 (1000 / 14 + 10) p q t →
+      2 ^ 97 * 10 ^ 1000 ≤ 2 ^ 3421 → e ≤ Nat.size q.natAbs - 3421 →
+      1 / 10 ^ 28 ≤ Int.fract (Real.pi * 10 ^ 1000) →
+      Int.fract (Real.pi * 10 ^ 1000) ≤ 1 - 1 / 10 ^ 28 → False := by
+  intro H
+  obtain ⟨R, hR, p, q, t, h⟩ := run (1000 / 14 + 10) (by norm_num)
+  have hw := PiDigits.bits 1000 3421 (by norm_num) (by norm_num)
+  obtain ⟨r1, r2⟩ := PiDigits.room_thousand 1000 le_rfl
+  have h1 : (1 / 10 ^ 28 : ℝ) ≤ Int.fract (Real.pi * 10 ^ 1000) :=
+    le_trans (by norm_num) r1
+  have h2 : Int.fract (Real.pi * 10 ^ 1000) ≤ 1 - 1 / 10 ^ 28 := le_trans r2 (by norm_num)
+  have _h := PiDigits.exact hF R hR 1000 3421 _ p q t h hw le_rfl h1 h2
+  exact H R hR _ p q t h hw le_rfl h1 h2
+
+/-- `PiDigits.thousand`, the same run, without Chudnovsky's formula. -/
+theorem thousand_met : ¬ ∀ R, Rules R → ∀ (e : ℕ) (p q t : ℤ), R 0 (1000 / 14 + 10) p q t →
+    2 ^ 97 * 10 ^ 1000 ≤ 2 ^ 3421 → e ≤ Nat.size q.natAbs - 3421 → 1000 ≤ 1000 → False := by
+  intro H
+  obtain ⟨R, hR, p, q, t, h⟩ := run (1000 / 14 + 10) (by norm_num)
+  have hw := PiDigits.bits 1000 3421 (by norm_num) (by norm_num)
+  have _h := PiDigits.thousand R hR 1000 3421 _ p q t h hw le_rfl le_rfl
+  exact H R hR _ p q t h hw le_rfl le_rfl
+
+#print axioms split_met
+#print axioms tail_met
+#print axioms value_met
+#print axioms program_met
+#print axioms exact_met
+#print axioms thousand_met

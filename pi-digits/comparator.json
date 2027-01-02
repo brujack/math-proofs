@@ -1,0 +1,18 @@
+{
+  "challenge_module": "PiDigitsChallenge",
+  "solution_module": "PiDigits",
+  "theorem_names": [
+    "PiDigits.split",
+    "PiDigits.tail",
+    "PiDigits.value",
+    "PiDigits.program",
+    "PiDigits.exact",
+    "PiDigits.thousand"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

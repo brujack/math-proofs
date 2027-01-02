@@ -1,0 +1,97 @@
+PiDigits.merge 1 ok
+PiDigits.step 1 ok
+PiDigits.coefficient 1 ok
+PiDigits.split 1 ok
+PiDigits.split_needs_cut 1 ok
+PiDigits.split_exists 1 ok
+PiDigits.split_two 1 ok
+PiDigits.term_sign 1 ok
+PiDigits.shrink 1 ok
+PiDigits.term_bound 1 ok
+PiDigits.enough 1 ok
+PiDigits.summable 1 ok
+PiDigits.rest 1 ok
+PiDigits.tail 1 ok
+PiDigits.constant 1 ok
+PiDigits.sum_size 1 ok
+PiDigits.div_units 1 ok
+PiDigits.sqrt_units 1 ok
+PiDigits.drop_bits 1 ok
+PiDigits.fixed_point 1 ok
+PiDigits.cut_off 1 ok
+PiDigits.close 1 ok
+PiDigits.to_decimal 1 ok
+PiDigits.cut_one 1 ok
+PiDigits.cut_same 1 ok
+PiDigits.cut_needs_room 1 ok
+PiDigits.near 1 ok
+PiDigits.value 1 ok
+PiDigits.program 1 ok
+PiDigits.exact 1 ok
+PiDigits.needs_shift 1 ok
+PiDigits.needs_bits 1 ok
+PiDigits.arctan_pairs 1 ok
+PiDigits.round_down 1 ok
+PiDigits.machin 1 ok
+PiDigits.sum_units 1 ok
+PiDigits.pi_units 1 ok
+PiDigits.last_term 1 ok
+PiDigits.join_units 1 ok
+PiDigits.series_units 1 ok
+PiDigits.check_units 1 ok
+PiDigits.two_numbers 1 ok
+PiDigits.formula_thousand 1 ok
+PiDigits.room_thousand 1 ok
+PiDigits.thousand 1 ok
+PiDigits.bits 1 ok
+PiDigits.needs_terms 1 ok
+PiDigits.fifty 1 ok
+final PiDigits.merge ok engine=opus
+final PiDigits.step ok engine=opus
+final PiDigits.coefficient ok engine=opus
+final PiDigits.split ok engine=opus
+final PiDigits.split_needs_cut ok engine=opus
+final PiDigits.split_exists ok engine=opus
+final PiDigits.split_two ok engine=opus
+final PiDigits.term_sign ok engine=opus
+final PiDigits.shrink ok engine=opus
+final PiDigits.term_bound ok engine=opus
+final PiDigits.enough ok engine=opus
+final PiDigits.summable ok engine=opus
+final PiDigits.rest ok engine=opus
+final PiDigits.tail ok engine=opus
+final PiDigits.constant ok engine=opus
+final PiDigits.sum_size ok engine=opus
+final PiDigits.div_units ok engine=opus
+final PiDigits.sqrt_units ok engine=opus
+final PiDigits.drop_bits ok engine=opus
+final PiDigits.fixed_point ok engine=opus
+final PiDigits.cut_off ok engine=opus
+final PiDigits.close ok engine=opus
+final PiDigits.to_decimal ok engine=opus
+final PiDigits.cut_one ok engine=opus
+final PiDigits.cut_same ok engine=opus
+final PiDigits.cut_needs_room ok engine=opus
+final PiDigits.near ok engine=opus
+final PiDigits.value ok engine=opus
+final PiDigits.program ok engine=opus
+final PiDigits.exact ok engine=opus
+final PiDigits.needs_shift ok engine=opus
+final PiDigits.needs_bits ok engine=opus
+final PiDigits.arctan_pairs ok engine=opus
+final PiDigits.round_down ok engine=opus
+final PiDigits.machin ok engine=opus
+final PiDigits.sum_units ok engine=opus
+final PiDigits.pi_units ok engine=opus
+final PiDigits.last_term ok engine=opus
+final PiDigits.join_units ok engine=opus
+final PiDigits.series_units ok engine=opus
+final PiDigits.check_units ok engine=opus
+final PiDigits.two_numbers ok engine=opus
+final PiDigits.formula_thousand ok engine=opus
+final PiDigits.room_thousand ok engine=opus
+final PiDigits.thousand ok engine=opus
+final PiDigits.bits ok engine=opus
+final PiDigits.needs_terms ok engine=opus
+final PiDigits.fifty ok engine=opus
+completeness ok

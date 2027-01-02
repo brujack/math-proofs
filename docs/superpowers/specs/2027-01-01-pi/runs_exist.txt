@@ -1,0 +1,6 @@
+'split_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'tail_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'value_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'program_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'exact_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'thousand_met' depends on axioms: [propext, Classical.choice, Quot.sound]

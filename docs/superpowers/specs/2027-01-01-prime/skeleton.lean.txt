@@ -3,7 +3,6 @@ module
 public import Mathlib.Analysis.Real.Sqrt
 public import Mathlib.NumberTheory.PrimeCounting
 import Mathlib.Data.List.Sort
-import Mathlib.Data.Nat.Totient
 import Mathlib.Tactic.IntervalCases
 import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.NormNum.Prime
@@ -44,10 +43,11 @@ theorem PrimeList.same_list (a b : List ℕ) (ha : a.Pairwise (· < ·)) (hb : b
     (h : ∀ m, m ∈ a ↔ m ∈ b) : a = b := by
   sorry
 
-/-- A loop that runs while a test holds always has a result when each turn makes some whole number `size`
-smaller. `F a` is the state after the loop that starts at `a`. -/
-theorem PrimeList.loop_exists (σ : Type) (test : σ → Bool) (turn : σ → σ) (size : σ → ℕ)
-    (h : ∀ a, test a = true → size (turn a) < size a) :
+/-- For every test and every turn there is a function that meets the rule of the loop "while the test holds, do
+one turn": `F a` is the state after the loop that starts at `a`. This does not say that the loop ends. When it
+never ends, the rule only asks for the same value all along the way, and any value will do. So a theorem that
+finds the value from the rule alone also shows that the loop ends. -/
+theorem PrimeList.loop_exists (σ : Type) (test : σ → Bool) (turn : σ → σ) :
     ∃ F : σ → σ, ∀ a, F a = if test a = true then F (turn a) else a := by
   sorry
 
@@ -113,14 +113,6 @@ theorem PrimeList.begins (A D : ℕ → ℕ → ℕ)
     (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p)
     (lo p : ℕ) (hp : p % 2 = 1) :
     lo ≤ D lo p ∧ D lo p < lo + 2 * p ∧ D lo p % 2 = 1 ∧ p ∣ D lo p := by
-  sorry
-
-/-- The README's page from 101 to 200: there 7 begins at 105. And the example of the reference page, `prime 2`,
-whose page begins at 13: 3 and 5 begin at 15, 7 at 21 and 11 at 33. -/
-theorem PrimeList.begins_examples (A D : ℕ → ℕ → ℕ)
-    (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
-    (hD : ∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p) :
-    D 101 7 = 105 ∧ D 13 3 = 15 ∧ D 13 5 = 15 ∧ D 13 7 = 21 ∧ D 13 11 = 33 := by
   sorry
 
 /-- Theorem 2 of the README, for a page: bit `i` stands for the number `lo + 2 * i`, and the odd multiples of
@@ -245,16 +237,16 @@ theorem PrimeList.joined (s L : ℕ) (hs : 2 ≤ s) (hL : s ≤ L) :
   sorry
 
 /-- The whole Rust function `find_primes_sized` for the limit `L`, with its `sqrt_limit` as `s`. `M` and `O`
-are the two loops of `small_sieve`, and `P` is its list of the primes up to `s`. `A`, `D`, `W` and `C` are
-the crossing out on a page, as in `PrimeList.page`, `G lo e` is the list that `sieve_segment` returns, `S` the
-first numbers of the pages of a block, and `B` the loop over the blocks. The three results are the list of
-the numbers written, the running count, and how many numbers phase 2 has gone through. For every even page
-size and every even block size above 0, and for every `s` from 2 to `L` with `L` below
-`(s + 1) * (s + 1)`, the list is the list of the primes up to `L` in rising order, the count is the
-number of primes up to `L`, and the last result is how many numbers there are from the first odd one above
-`s` to `L`. The Rust program sieves the pages of a block at the same time; here `G` is a function of the page
-alone, and the results are joined in order, as in the program.
-For `L` below 2, where no `s` fits, the function gives an empty list at once. A page size of 0 has no such `S`. -/
+are the two loops of `small_sieve`, and `P` is its list of the primes up to `s`. `A`, `D`, `W` and `C` are the
+crossing out on a page, as in `PrimeList.page`, `G lo e` is the list that `sieve_segment` returns, `S` the
+first numbers of the pages of a block, and `B` the loop over the blocks. The three results are the list of the
+numbers written, the running count, and how many numbers phase 2 has gone through. For every even page size
+and every even block size above 0, and for every `s` from 2 to `L` with `L` below `(s + 1) * (s + 1)`, the
+list is the list of the primes up to `L` in rising order, the count is the number of primes up to `L`, and the
+last result is how many numbers there are from the first odd one above `s` to `L`. The Rust program sieves the
+pages of a block at the same time; here `G` is a function of the page alone, and the results are joined in
+order, as in the program. For `L` below 2, where no `s` fits, the function gives an empty list at once. A page
+size of 0 has no such `S`. -/
 theorem PrimeList.program (L block seg s : ℕ) (hb : block % 2 = 0) (hb₀ : 0 < block)
     (hseg : seg % 2 = 0) (hs : 2 ≤ s) (hsL : s ≤ L)
     (hL : L < (s + 1) * (s + 1))
@@ -291,8 +283,8 @@ theorem PrimeList.program (L block seg s : ℕ) (hb : block % 2 = 0) (hb₀ : 0 
         L + 1 - (s + 1 + s % 2)) := by
   sorry
 
-/-- There are such loops for the small sieve: the conditions of `PrimeList.small_sieve` can hold for every
-`n`. -/
+/-- There are such loops for the small sieve: for every `n` some `M` and `O` meet the two rules of
+`PrimeList.inner`, `PrimeList.outer` and `PrimeList.small_sieve`. -/
 theorem PrimeList.small_sieve_exists (n : ℕ) :
     ∃ (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool)) (O : (ℕ → Bool) → ℕ → (ℕ → Bool)),
       (∀ c i j, M c i j = if j ≤ n then M (Function.update c j true) i (j + i) else c) ∧
@@ -300,22 +292,39 @@ theorem PrimeList.small_sieve_exists (n : ℕ) :
         if i * i ≤ n then O (if c i = true then c else M c i (i * i)) (i + 1) else c) := by
   sorry
 
-/-- There is such a loop for the crossing out of one prime on a page: the condition of `PrimeList.marks` can
-hold. -/
+/-- There is such a loop for the crossing out of one prime on a page: some `W` meets the rule of
+`PrimeList.marks`, `PrimeList.crossed` and `PrimeList.page`. -/
 theorem PrimeList.marks_exists :
     ∃ W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ), ∀ b p n i, W b p n i = if i < n then
       W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b := by
   sorry
 
-/-- For every page size above 0 there are such lists of first numbers: the condition of `PrimeList.pages` on
-`S` can hold. -/
+/-- For every page size above 0 there are such lists of first numbers: some `S` meets the rule of
+`PrimeList.pages`. This is the one rule that is not a loop of the form of `PrimeList.loop_exists`. -/
 theorem PrimeList.pages_exists (seg : ℕ) (hseg₀ : 0 < seg) :
     ∃ S : ℕ → ℕ → List ℕ, ∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else [] := by
   sorry
 
-/-- There is such a run: for every limit `L`, every `s`, every page size above 0 and every block size above 0
-the conditions of `PrimeList.program` on the functions can hold together. All loops end. -/
-theorem PrimeList.run_exists (L block seg s : ℕ) (hb₀ : 0 < block) (hseg₀ : 0 < seg) :
+/-- There are such pages and blocks: for every `L`, `block` and `lo` and every even page size above 0, some
+`G`, `S` and `B` meet the rules of `PrimeList.pages`, for every end `e`, and of `PrimeList.blocks` together. -/
+theorem PrimeList.blocks_exist (L block seg lo : ℕ) (hseg : seg % 2 = 0) (hseg₀ : 0 < seg) :
+    ∃ (G S : ℕ → ℕ → List ℕ) (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ),
+      (∀ e a, lo ≤ a → a % 2 = 1 →
+        G a e = (List.range' a (min (a + seg) (e + 1) - a)).filter fun m => Nat.Prime m) ∧
+      (∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else []) ∧
+      (∀ a e, lo ≤ a → a % 2 = 1 → e ≤ L → (S a e).flatMap (fun b => G b e) =
+        (List.range' a (e + 1 - a)).filter fun m => Nat.Prime m) ∧
+      (∀ a o t d, B a (o, t, d) = if a ≤ L then
+        B (min (a + block - 1) L + 1) (o ++ (S a (min (a + block - 1) L)).flatMap
+            (fun b => G b (min (a + block - 1) L)),
+          t + ((S a (min (a + block - 1) L)).map fun b =>
+            (G b (min (a + block - 1) L)).length).sum,
+          d + (min (a + block - 1) L - a + 1)) else (o, t, d)) := by
+  sorry
+
+/-- There is such a run: for every `L`, `block` and `s` and every page size above 0, some functions meet all ten
+rules of `PrimeList.program` together. -/
+theorem PrimeList.run_exists (L block seg s : ℕ) (hseg₀ : 0 < seg) :
     ∃ (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool)) (O : (ℕ → Bool) → ℕ → (ℕ → Bool)) (P : List ℕ)
       (A D : ℕ → ℕ → ℕ) (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ)) (C : ℕ → ℕ → (ℕ → ℕ))
       (G S : ℕ → ℕ → List ℕ) (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ),
@@ -359,9 +368,48 @@ theorem PrimeList.no_block (G S : ℕ → ℕ → List ℕ) :
         d + (min (a + 0 - 1) 5 - a + 1)) else (o, t, d)) ∧ (B 3 ([2], 1, 0)).1 = [] := by
   sorry
 
+/-- There are functions for all sizes at once that meet the rules of `PrimeList.needed`. -/
+theorem PrimeList.needed_exists :
+    ∃ (M : ℕ → (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+      (O : ℕ → (ℕ → Bool) → ℕ → (ℕ → Bool))
+      (P : ℕ → List ℕ)
+      (A D : ℕ → ℕ → ℕ)
+      (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+      (C : ℕ → ℕ → ℕ → (ℕ → ℕ))
+      (G : ℕ → ℕ → ℕ → ℕ → List ℕ)
+      (S : ℕ → ℕ → ℕ → List ℕ)
+      (B : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
+      (R : ℕ → ℕ → ℕ → ℕ → List ℕ),
+      (∀ s c i j, M s c i j = if j ≤ s then M s (Function.update c j true) i (j + i) else c) ∧
+      (∀ s c i, O s c i =
+        if i * i ≤ s then O s (if c i = true then c else M s c i (i * i)) (i + 1) else c) ∧
+      (∀ s, P s = if s < 2 then []
+        else (List.range' 2 (s - 1)).filter fun i => !O s (fun k => decide (k < 2)) 2 i) ∧
+      (∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p)) ∧
+      (∀ lo p, D lo p = if A lo p % 2 = 0 then A lo p + p else A lo p) ∧
+      (∀ b p n i, W b p n i = if i < n then
+        W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n (i + p) else b) ∧
+      (∀ s lo hi, C s lo hi = (P s).foldl (fun b p => if p = 2 then b else
+        if hi ≤ D lo p then b else W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0) ∧
+      (∀ s seg lo e, G s seg lo e = if min (lo + seg) (e + 1) ≤ lo then []
+        else ((List.range ((min (lo + seg) (e + 1) - lo + 1) / 2)).filter fun i =>
+          C s lo (min (lo + seg) (e + 1)) (i / 8) &&& 1 <<< (i % 8) = 0).map fun i => lo + i * 2) ∧
+      (∀ seg a e, 0 < seg →
+        S seg a e = a :: if a + seg ≤ e then S seg (a + seg) e else []) ∧
+      (∀ L block seg s a o t d, B L block seg s a (o, t, d) = if a ≤ L then
+        B L block seg s (min (a + block - 1) L + 1)
+          (o ++ (S seg a (min (a + block - 1) L)).flatMap
+            (fun b => G s seg b (min (a + block - 1) L)),
+          t + ((S seg a (min (a + block - 1) L)).map fun b =>
+            (G s seg b (min (a + block - 1) L)).length).sum,
+          d + (min (a + block - 1) L - a + 1)) else (o, t, d)) ∧
+      (∀ L block seg s, R L block seg s = (if L ≤ s then (P s, (P s).length, 0)
+        else B L block seg s (s + 1 + s % 2) (P s, (P s).length, 0)).1) := by
+  sorry
+
 /-- The other conditions are needed. Here the functions of `PrimeList.program` are given for all sizes at
 once: `P s`, `C s`, `G s seg`, `S seg`, `B L block seg s`, and `R L block seg s` is the list that is written.
-By `PrimeList.run_exists` there are such functions.
+By `PrimeList.needed_exists` there are such functions.
 For a page: from the even number 4 on it gives 4; with 3 as a small prime the page that begins at 3 loses the 3;
 and with 2 as the only small prime it gives 9.
 For the program: `s = 2` is too small for the limit 9 and gives 9; `s = 3` is above the limit 2 and gives 3;
@@ -389,7 +437,7 @@ theorem PrimeList.needed (M : ℕ → (ℕ → Bool) → ℕ → ℕ → (ℕ �
     (S : ℕ → ℕ → ℕ → List ℕ) (hS : ∀ seg a e, 0 < seg →
       S seg a e = a :: if a + seg ≤ e then S seg (a + seg) e else [])
     (B : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
-    (hB : ∀ L block seg s a o t d, 0 < block → B L block seg s a (o, t, d) = if a ≤ L then
+    (hB : ∀ L block seg s a o t d, B L block seg s a (o, t, d) = if a ≤ L then
       B L block seg s (min (a + block - 1) L + 1)
         (o ++ (S seg a (min (a + block - 1) L)).flatMap
           (fun b => G s seg b (min (a + block - 1) L)),
@@ -437,9 +485,9 @@ theorem PrimeList.marks_words (U : ℕ) (W W' : (ℕ → ℕ) → ℕ → ℕ �
     (b : ℕ → ℕ) (p n i : ℕ) (hp : 0 < p) (hU : n + p < U) : W' b p n i = W b p n i := by
   sorry
 
-/-- The same for a whole page with the primes `P`, all of them at most `s`: if `e + seg + 2 * s + 1` is below `U`,
-a page that begins at `lo ≤ e` gives the same list with whole numbers and with numbers that are cut off at
-`U`. -/
+/-- The same for a whole page with the primes `P`, all of them at most `s`: if `e + seg + 2 * s + 1` is below
+`U`, a page that begins at `lo ≤ e` gives the same list with whole numbers and with numbers that are cut off
+at `U`. -/
 theorem PrimeList.page_words (s seg U : ℕ) (P : List ℕ) (hP : ∀ p ∈ P, 0 < p ∧ p ≤ s)
     (A A' D D' : ℕ → ℕ → ℕ)
     (hA : ∀ lo p, A lo p = if lo % p = 0 then lo else lo + (p - lo % p))
@@ -467,19 +515,70 @@ theorem PrimeList.page_words (s seg U : ℕ) (P : List ℕ) (hP : ∀ p ∈ P, 0
     (lo e : ℕ) (hlo : lo ≤ e) (hU : e + seg + 2 * s + 1 < U) : G' lo e = G lo e := by
   sorry
 
+/-- The rule of `S` with a sum that is cut off at `U` cannot be asked for everywhere, whatever the page size.
+For `e = U` the next number is always at most `e`, so the list would have to be longer than itself. That is
+why `PrimeList.pages_words` and `PrimeList.program_words` ask for it only where the program uses it. -/
+theorem PrimeList.no_page_words (seg U : ℕ) (hU : 0 < U) : ¬ ∃ S : ℕ → ℕ → List ℕ, ∀ a e,
+    S a e = a :: if (a + seg) % U ≤ e then S ((a + seg) % U) e else [] := by
+  sorry
+
 /-- The same for the first numbers of the pages of a block, if `e + seg` is below `U`. Every one of them is at
-most `e` when the block begins at `a ≤ e`. -/
+most `e` when the block begins at `a ≤ e`. The rule for the numbers that are cut off (`S'`) is asked for only
+where the program uses it: for `a ≤ e` and `e + seg < U`. `PrimeList.no_page_words` shows why. -/
 theorem PrimeList.pages_words (seg U : ℕ) (hseg₀ : 0 < seg) (S S' : ℕ → ℕ → List ℕ)
     (hS : ∀ a e, S a e = a :: if a + seg ≤ e then S (a + seg) e else [])
-    (hS' : ∀ a e, S' a e = a :: if (a + seg) % U ≤ e then S' ((a + seg) % U) e else [])
+    (hS' : ∀ a e, a ≤ e → e + seg < U →
+      S' a e = a :: if (a + seg) % U ≤ e then S' ((a + seg) % U) e else [])
     (a e : ℕ) (ha : a ≤ e) (hU : e + seg < U) : S' a e = S a e ∧ ∀ b ∈ S a e, b ≤ e := by
   sorry
 
-/-- `PrimeList.program` with the numbers of the machine. Every sum and product of the program is cut off at the
-word size `U`, as an unsigned number of a release build is. If `L + block + seg + (s + 2) * (s + 2)` is below
-`U`, the three results are the same as with whole numbers: the primes up to `L`, their number, and the size
-of phase 2. By `PrimeList.fits` the program's own sizes meet this with 64 bits for every limit up to
-10^18. -/
+/-- There is such a run with numbers of the machine: for every `L`, `block`, `s` and `U` and every page size
+above 0, some functions meet all ten rules of `PrimeList.program_words` together. So they do for the limit
+10^18, pages of 2^19 numbers, blocks of 10^8 and `U = 2^64`. -/
+theorem PrimeList.words_run_exists (L block seg s U : ℕ) (hseg₀ : 0 < seg) :
+    ∃ (M : (ℕ → Bool) → ℕ → ℕ → (ℕ → Bool))
+      (O : (ℕ → Bool) → ℕ → (ℕ → Bool))
+      (P : List ℕ)
+      (A D : ℕ → ℕ → ℕ)
+      (W : (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ))
+      (C : ℕ → ℕ → (ℕ → ℕ))
+      (G : ℕ → ℕ → List ℕ)
+      (S : ℕ → ℕ → List ℕ)
+      (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ),
+      (∀ c i j, M c i j = if j ≤ s then M (Function.update c j true) i ((j + i) % U) else c) ∧
+      (∀ c i, O c i = if i * i % U ≤ s then
+        O (if c i = true then c else M c i (i * i % U)) ((i + 1) % U) else c) ∧
+      (P = if s < 2 then []
+        else (List.range' 2 (s - 1)).filter fun i => !O (fun k => decide (k < 2)) 2 i) ∧
+      (∀ lo p, A lo p = if lo % p = 0 then lo else (lo + (p - lo % p)) % U) ∧
+      (∀ lo p, D lo p = if A lo p % 2 = 0 then (A lo p + p) % U else A lo p) ∧
+      (∀ b p n i, W b p n i = if i < n then
+        W (Function.update b (i / 8) (b (i / 8) ||| 1 <<< (i % 8))) p n ((i + p) % U) else b) ∧
+      (∀ lo hi, C lo hi = P.foldl (fun b p => if p = 2 then b else if hi ≤ D lo p then b else
+        W b p ((hi - lo + 1) / 2) ((D lo p - lo) / 2)) fun _ => 0) ∧
+      (∀ lo e, G lo e = if min ((lo + seg) % U) ((e + 1) % U) ≤ lo then []
+        else ((List.range ((min ((lo + seg) % U) ((e + 1) % U) - lo + 1) / 2)).filter fun i =>
+          C lo (min ((lo + seg) % U) ((e + 1) % U)) (i / 8) &&& 1 <<< (i % 8) = 0).map
+            fun i => (lo + i * 2) % U) ∧
+      (∀ a e, a ≤ e → e + seg < U →
+        S a e = a :: if (a + seg) % U ≤ e then S ((a + seg) % U) e else []) ∧
+      (∀ a o t d, B a (o, t, d) = if a ≤ L then
+        B ((min ((a + block) % U - 1) L + 1) % U)
+          (o ++ (S a (min ((a + block) % U - 1) L)).flatMap
+            (fun b => G b (min ((a + block) % U - 1) L)),
+          (t + ((S a (min ((a + block) % U - 1) L)).map fun b =>
+            (G b (min ((a + block) % U - 1) L)).length).sum) % U,
+          (d + (min ((a + block) % U - 1) L - a + 1)) % U) else (o, t, d)) := by
+  sorry
+
+/-- `PrimeList.program` with the sums and products of the machine. Each sum and each product in the ten rules,
+and the start of phase 2, is taken modulo the word size `U`, as an unsigned number of a release build is. If
+`L + block + seg + (s + 2) * (s + 2)` is below `U`, the three results are the same as with whole numbers: the
+primes up to `L`, their number, and the size of phase 2. By `PrimeList.fits` the program's own sizes meet this
+with 64 bits for every limit up to 10^18, and by `PrimeList.words_run_exists` there are such functions. Two
+things are left out. The progress line is not in the rules, and its product does overflow
+(`PrimeList.percent`). And differences are those of whole numbers, which stop at 0, where the machine would go
+round or stop with an error: the theorem does not show that this never happens. -/
 theorem PrimeList.program_words (L block seg s U : ℕ) (hb : block % 2 = 0) (hb₀ : 0 < block)
     (hseg : seg % 2 = 0) (hseg₀ : 0 < seg) (hs : 2 ≤ s) (hsL : s ≤ L)
     (hL : L < (s + 1) * (s + 1)) (hU : L + block + seg + (s + 2) * (s + 2) < U)
@@ -505,7 +604,8 @@ theorem PrimeList.program_words (L block seg s U : ℕ) (hb : block % 2 = 0) (hb
         C lo (min ((lo + seg) % U) ((e + 1) % U)) (i / 8) &&& 1 <<< (i % 8) = 0).map
           fun i => (lo + i * 2) % U)
     (S : ℕ → ℕ → List ℕ)
-    (hS : ∀ a e, S a e = a :: if (a + seg) % U ≤ e then S ((a + seg) % U) e else [])
+    (hS : ∀ a e, a ≤ e → e + seg < U →
+      S a e = a :: if (a + seg) % U ≤ e then S ((a + seg) % U) e else [])
     (B : ℕ → List ℕ × ℕ × ℕ → List ℕ × ℕ × ℕ)
     (hB : ∀ a o t d, B a (o, t, d) = if a ≤ L then
       B ((min ((a + block) % U - 1) L + 1) % U)
@@ -525,17 +625,17 @@ theorem PrimeList.root_exact (L : ℕ) (hL : 2 ≤ L) :
     2 ≤ L.sqrt + 1 ∧ L.sqrt + 1 ≤ L ∧ L < (L.sqrt + 1 + 1) * (L.sqrt + 1 + 1) := by
   sorry
 
-/-- The program takes the root with decimal numbers. Let `x` be any number that is less than 1 away from the
-root of `L`, for `L` from 4 on. Then `x` rounded down, plus 1, still meets the conditions. So a root that
-comes out one too low or one too high when rounded down does no harm. -/
+/-- The program takes the root with floating-point numbers. Let `x` be any number that is less than 1 away
+from the root of `L`, for `L` from 4 on. Then `x` rounded down, plus 1, still meets the conditions. So a root
+that comes out one too low or one too high when rounded down does no harm. -/
 theorem PrimeList.root (L : ℕ) (hL : 4 ≤ L) (x : ℝ) (hx : |x - √(L : ℝ)| < 1) :
     2 ≤ ⌊x⌋₊ + 1 ∧ ⌊x⌋₊ + 1 ≤ L ∧ L < (⌊x⌋₊ + 1 + 1) * (⌊x⌋₊ + 1 + 1) := by
   sorry
 
-/-- The decimal root is good enough. The program turns `L` into a 64-bit decimal number `c` and takes the root
-`x` of that. Each of the two steps is off by at most one part in 2^53: that is what the standard for such
-numbers promises, and here it is assumed. Then `x` is less than 1 away from the root of `L`, for every `L`
-from 1 on that fits into 64 bits. -/
+/-- The floating-point root is good enough. The program turns `L` into a 64-bit floating-point number `c` and
+takes the root `x` of that. Each of the two steps is off by at most one part in 2^53: that is what the
+standard for such numbers promises, and here it is assumed. Then `x` is less than 1 away from the root of `L`,
+for every `L` from 1 on that fits into 64 bits. -/
 theorem PrimeList.root_rounded (L : ℕ) (h1 : 1 ≤ L) (hL : L < 2 ^ 64) (c x : ℝ)
     (hc : |c - L| ≤ L / 2 ^ 53) (hx : |x - √c| ≤ √c / 2 ^ 53) : |x - √(L : ℝ)| < 1 := by
   sorry
@@ -547,16 +647,17 @@ theorem PrimeList.root_needed : |(2 : ℝ) - √2| < 1 ∧ ¬ ⌊(2 : ℝ)⌋₊
     |(1.99 : ℝ) - √9| < 1.011 ∧ ¬ 9 < (⌊(1.99 : ℝ)⌋₊ + 1 + 1) * (⌊(1.99 : ℝ)⌋₊ + 1 + 1) := by
   sorry
 
-/-- No box outside a row is touched. In the small sieve a turn of the outer loop looks at box `i`, which is at
-most `n` when `i * i` is; the inner loop writes only where `j ≤ n`. On a page with `n` bits there are
-`(n + 7) / 8` bytes, and every bit below `n` is in one of them. -/
+/-- Bounds on the places that the loops use. In the small sieve `i` is at most `n` when `i * i` is, and the
+inner loop writes only where `j ≤ n`. A bit below `n` is in one of the first `(n + 7) / 8` bytes, which is how
+many the program sets up for `n` bits. The rows of the other theorems have no end, so that the program's rows
+are long enough is not part of those theorems. -/
 theorem PrimeList.inside (n i : ℕ) :
     (i * i ≤ n → i ≤ n) ∧ (i < n → i / 8 < (n + 7) / 8) := by
   sorry
 
-/-- 64 bits are enough for the two sieves: for a limit `L` up to 10^18, blocks of 100,000,000 numbers and pages of
-524,288, the condition of `PrimeList.program_words` holds for `U = 2 ^ 64` and every `s` up to 10^9 + 2. The
-root of `L` rounded down, plus 1, is at most 10^9 + 1, so a root that is one too high still fits. -/
+/-- 64 bits are enough for the two sieves: for a limit `L` up to 10^18, blocks of 100,000,000 numbers and
+pages of 524,288, the condition of `PrimeList.program_words` holds for `U = 2 ^ 64` and every `s` up to 10^9 +
+2. The root of `L` rounded down, plus 1, is at most 10^9 + 1, so a root that is one too high still fits. -/
 theorem PrimeList.fits (L s : ℕ) (hL : L ≤ 10 ^ 18) (hs : s ≤ 10 ^ 9 + 2) :
     L + 100000000 + 2 ^ 19 + (s + 2) * (s + 2) < 2 ^ 64 ∧ L.sqrt + 1 ≤ 10 ^ 9 + 1 := by
   sorry
@@ -568,48 +669,17 @@ theorem PrimeList.percent : (∀ d ≤ 10 ^ 17, d * 100 < 2 ^ 64) ∧
     (∀ d, 2 ^ 64 ≤ d * 100 ↔ 184467440737095517 ≤ d) ∧ 184467440737095517 < 10 ^ 18 := by
   sorry
 
-/-- Kulik's sheet. Row `r` and column `c` of the table hold the number `r + m * c`, with `m = 10` in the
-README's small table and `m = 300` in Kulik's. If `p` has no factor in common with `m`, the sheet of `p`, which
-is `p` columns wide, has exactly one hole in every row. -/
-theorem PrimeList.sheet (m p r : ℕ) (hp : 0 < p) (h : Nat.Coprime p m) :
-    ∃! c, c < p ∧ p ∣ r + m * c := by
-  sorry
-
-/-- Sliding the sheet: `p` columns to the right the holes are over multiples of `p` again, and over nothing
-else. This is why the holes never miss. -/
-theorem PrimeList.slide (m p r c : ℕ) : p ∣ r + m * (c + p) ↔ p ∣ r + m * c := by
-  sorry
-
-/-- A `p` that shares a factor with `m` has no such sheet: with steps of 10, 5 has no hole
-in row 1. -/
-theorem PrimeList.sheet_five : ¬ ∃ c, 5 ∣ 1 + 10 * c := by
-  sorry
-
-/-- The sheet of 7 in the README: its holes are at 21, 63, 7 and 49, and after the slide at 91, 133, 77 and
-119. Of 300 numbers in a row, 80 are left when 2, 3 and 5 are taken out, and a page of 77 columns held
-23,100 numbers. -/
-theorem PrimeList.sheet_examples :
-    (∀ r ∈ [(1, 2), (3, 6), (7, 0), (9, 4)], 7 ∣ r.1 + 10 * r.2) ∧
-    [(1, 2), (3, 6), (7, 0), (9, 4)].map (fun r => r.1 + 10 * (r.2 + 7)) = [91, 133, 77, 119] ∧
-    ((List.range 300).filter fun n => n % 2 ≠ 0 ∧ n % 3 ≠ 0 ∧ n % 5 ≠ 0).length = 80 ∧
-    300 * 77 = 23100 := by
-  sorry
-
-/-- The README's first question: 221 is 13 * 17, so 13 is the first prime that divides it, and with 17 one
-could have stopped. -/
-theorem PrimeList.two_two_one :
-    221 = 13 * 17 ∧ (∀ p ∈ [2, 3, 5, 7, 11], ¬ p ∣ 221) ∧ 221 < 17 * 17 := by
-  sorry
-
 /-- The primes up to 100. By `PrimeList.program` this is what a run with the limit 100 writes. -/
 theorem PrimeList.hundred : ((List.range 101).filter fun m => Nat.Prime m) =
     [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89,
       97] := by
   sorry
 
-/-- 999,983 is the last prime below a million. -/
-theorem PrimeList.last_below_million :
-    Nat.Prime 999983 ∧ ∀ m, 999983 < m → m ≤ 1000000 → ¬ Nat.Prime m := by
+/-- A fast test for numbers from 2 to 10,200: such a number is prime exactly when no prime below 100 divides it
+but itself. -/
+theorem PrimeList.below_10201 (n : ℕ) (h1 : 1 < n) (hn : n < 10201) :
+    Nat.Prime n ↔ ∀ p ∈ [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71,
+      73, 79, 83, 89, 97], p ∣ n → p = n := by
   sorry
 
 /-- The first counts of the README: 4 primes up to 10, 25 up to 100, 168 up to 1,000 and 1,229 up to

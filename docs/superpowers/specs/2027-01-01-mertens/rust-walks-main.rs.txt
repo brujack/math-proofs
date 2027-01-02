@@ -1,0 +1,9 @@
+// Prints, for 10,500 walks, the last total and the places of the highest and the lowest ratio.
+#![allow(dead_code)]
+mod pieces;
+mod sieve;
+mod walk;
+
+fn main() {
+    walk::dump();
+}

@@ -1,0 +1,28 @@
+  3844  walk, one step at a time
+ 26877  rounds: table after k walks
+   306  table = Python's function = direct sums
+   306  table with 32 bits = the same
+   304  table_early
+   306  python: P = Python's list = direct list
+   306  rust: P = the same list
+    22  limits up to 1211 with a pair
+     2  limits equal to the larger number of a pair
+     3  python: larger limits
+    61  real Rust: whole table
+   311  real Rust: size, sum and largest entry
+   311  real Rust: list of pairs
+   231  real Rust: pairs up to 10^7 and 10^8 are amicable
+  9999  root and by_list
+  9998  parts: numbers a
+     5  parts: pairs found
+  2200  layers
+ 22801  same_sum
+   138  sum_one_prime
+  1518  sum_two_primes
+     4  euler: all three primes
+    66  euler: numbers of twos
+     6  counterexamples of euler and thabit
+    19  silent: n from 2 to 20
+    16  first_sums
+    14  wrong variants caught
+all 79974 checks passed

@@ -1,0 +1,16 @@
+# Runs the real Rust pair scan and sieve of the math repo. Usage, from a directory of your own:
+#   bash rust-run.sh.txt <path of a math checkout> <this directory> > rust-output.txt
+# The patch changes only main(): write_pairs and proper_divisor_sum_sieve stay as they are. Additions are
+# compiled with overflow checks, so a sum that left its 32 bits would stop the run. About 20 seconds.
+set -euo pipefail
+MATH=$1
+HERE=$(cd "$2" && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+git -C "$MATH" archive e51070c3 amicable/amicable-rs | tar x -C "$WORK"
+cd "$WORK"
+patch -p1 -s < "$HERE/rust-driver.patch.txt"
+cd amicable/amicable-rs
+export CARGO_TARGET_DIR="$WORK/target" CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
+cargo build --release --locked --quiet
+"$WORK/target/release/amicable" $(seq 0 300) 1183 1184 1209 1210 1211 10000 100000 1000000 10000000 100000000

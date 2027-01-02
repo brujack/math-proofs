@@ -1,0 +1,320 @@
+"""Check the statements of skeleton.lean.txt against the real programs of the `math` repo.
+
+Run from any directory, standard library only, about 5 seconds:
+    python3 check.py.txt <path of a math checkout>
+The Python program is read with `git show` at COMMIT. What the real Rust code printed is read from
+rust-output.txt beside this file; rust-run.sh.txt makes that file again.
+
+Every kind of case is counted. The script fails when a count is not the one in EXPECTED, so a loop
+that runs empty cannot pass.
+"""
+
+import collections
+import math
+import pathlib
+import subprocess
+import sys
+import types
+
+COMMIT = "e51070c3"
+HERE = pathlib.Path(__file__).resolve().parent
+U32 = 2**32
+FIVE = [(220, 284), (1184, 1210), (2620, 2924), (5020, 5564), (6232, 6368)]
+LIMITS = [*range(301), 1183, 1184, 1209, 1210, 1211]
+EXPECTED = {
+    "walk, one step at a time": 3844,
+    "rounds: table after k walks": 26877,
+    "table = Python's function = direct sums": 306,
+    "table with 32 bits = the same": 306,
+    "table_early": 304,
+    "python: P = Python's list = direct list": 306,
+    "rust: P = the same list": 306,
+    "limits up to 1211 with a pair": 22,
+    "limits equal to the larger number of a pair": 2,
+    "python: larger limits": 3,
+    "real Rust: whole table": 61,
+    "real Rust: size, sum and largest entry": 311,
+    "real Rust: list of pairs": 311,
+    "real Rust: pairs up to 10^7 and 10^8 are amicable": 231,
+    "root and by_list": 9999,
+    "parts: numbers a": 9998,
+    "parts: pairs found": 5,
+    "layers": 2200,
+    "same_sum": 22801,
+    "sum_one_prime": 138,
+    "sum_two_primes": 1518,
+    "euler: all three primes": 4,
+    "euler: numbers of twos": 66,
+    "counterexamples of euler and thabit": 6,
+    "silent: n from 2 to 20": 19,
+    "first_sums": 16,
+    "wrong variants caught": 14,
+}
+seen = collections.Counter()
+
+
+def check(kind, ok, what=""):
+    if not ok:
+        sys.exit(f"FAILED: {kind} {what}")
+    seen[kind] += 1
+
+
+def program(math_repo):
+    """The module amicable.py at COMMIT, with the save_file.py beside it."""
+    for name in ("save_file", "amicable"):
+        source = subprocess.run(
+            ["git", "-C", math_repo, "show", f"{COMMIT}:amicable/{name}.py"],
+            check=True, capture_output=True, text=True).stdout
+        module = types.ModuleType(name)
+        module.__file__ = f"{name}.py"
+        sys.modules[name] = module
+        exec(compile(source, f"{name}.py", "exec"), module.__dict__)
+    return sys.modules["amicable"]
+
+
+def s(n):
+    """The sum of the proper divisors, straight from the definition."""
+    return sum(d for d in range(1, n) if n % d == 0)
+
+
+def sigma(n):
+    """The sum of all divisors of n > 0, from the prime factors."""
+    total, p = 1, 2
+    while p * p <= n:
+        part = power = 1
+        while n % p == 0:
+            n //= p
+            power *= p
+            part += power
+        total *= part
+        p += 1
+    return total * (n + 1) if n > 1 else total
+
+
+def prime(n):
+    return n > 1 and all(n % d for d in range(2, math.isqrt(n) + 1))
+
+
+def minus(a, b):
+    """Subtraction of natural numbers as in Lean: never below 0."""
+    return max(a - b, 0)
+
+
+# The hypotheses of the headlines, as they stand in the skeleton.
+
+
+def plain(x, d):
+    return x + d
+
+
+def bits32(x, d):
+    return (x + d) % 2**32
+
+
+def W(L, add, d, m, t):
+    """hW: W d m t = if m <= L then W d (m + d) (update t m (add (t m) d)) else t."""
+    while m <= L:
+        t = t | {m: add(t.get(m, 0), d)}
+        m = m + d
+    return t
+
+
+def tables(L, add, first=2, rounds=None):
+    """h0 and hS: S 1 is 0 everywhere, S (d + 1) = W d (2 * d) (S d). Gives S 1, S 2, ..."""
+    result = [{}]
+    for d in range(1, (L // 2 if rounds is None else rounds) + 1):
+        result.append(W(L, add, d, first * d, result[-1]))
+    return result
+
+
+def listed(L, t, start, length, keep=None):
+    """hP: the numbers from `start`, `length` of them, each with its entry, then the filter."""
+    keep = keep or (lambda a, b: a < b and b <= L and t.get(b, 0) == a)
+    return [(a, t.get(a, 0)) for a in range(start, start + length) if keep(a, t.get(a, 0))]
+
+
+def by_list(n, numbers=range(2, 101)):
+    """The recursion of Amicable.by_list, from the left, with its early stop."""
+    total = 1
+    for d in numbers:
+        if n < d * d:
+            return total
+        if n % d == 0:
+            total += d if n // d == d else d + n // d
+    return total
+
+
+def programs(prog, true):
+    def pairs(L):
+        return [(a, true[a]) for a in range(L + 1) if a < true[a] <= L and true[true[a]] == a]
+
+    def right(L, t):
+        return all(t.get(n, 0) == true[n] for n in range(L + 1)) and all(n <= L for n in t)
+
+    for L in range(61):
+        for d in range(1, L // 2 + 2):
+            for m in (0, d, 2 * d, 2 * d + 1):
+                start = {n: 7 * n for n in range(L + 3)}
+                after = W(L, plain, d, m, start)
+                check("walk, one step at a time", all(after[x] == (
+                    start[x] + d if m <= x <= L and (x - m) % d == 0 else start[x]) for x in start), (L, d, m))
+    for L in LIMITS:
+        every = tables(L, plain)
+        if L <= 60 or L in (100, 150, 200, 250, 300):
+            for k, t in enumerate(every):
+                for n in range(0, L + 1, 1 if L <= 30 else 7):
+                    check("rounds: table after k walks",
+                          t.get(n, 0) == sum(d for d in range(1, min(k, n - 1) + 1) if n % d == 0), (L, k, n))
+        t, t32 = every[-1], tables(L, bits32)[-1]
+        real = prog.proper_divisor_sum_sieve(L)
+        check("table = Python's function = direct sums", right(L, t) and real == true[: L + 1], L)
+        check("table with 32 bits = the same", right(L, t32), L)
+        if L >= 2:
+            top = 2 * (L // 2)
+            check("table_early", every[L // 2 - 1].get(top, 0) + L // 2 == true[top], L)
+        P = listed(L, t, 0, L + 1)
+        check("python: P = Python's list = direct list", P == list(prog.find_amicable_pairs(L)) == pairs(L), L)
+        check("rust: P = the same list", listed(L, t32, 2, minus(L, 1)) == pairs(L), L)
+        if P:
+            check("limits up to 1211 with a pair", True)
+        if any(b == L for _, b in P):
+            check("limits equal to the larger number of a pair", True)
+
+    # Each of these is wrong on purpose. At least one limit must show it.
+    def wrong(name, good_at):
+        check("wrong variants caught", not all(good_at(L) for L in LIMITS), name)
+
+    def scans(name, start=0, keep=None):
+        wrong(name, lambda L: (lambda t: listed(
+            L, t, start, minus(L + 1, start), keep and (lambda a, b: keep(L, t, a, b))) == pairs(L))(tables(L, plain)[-1]))
+
+    wrong("walk from d", lambda L: right(L, tables(L, plain, first=1)[-1]))
+    wrong("walk from 3d", lambda L: right(L, tables(L, plain, first=3)[-1]))
+    wrong("walk past the end", lambda L: right(L, tables(L + 2, plain)[-1]))
+    wrong("walk that stops before L", lambda L: right(L, tables(max(L - 1, 0), plain)[-1]))
+    wrong("one walk less", lambda L: right(L, tables(L, plain, rounds=max(L // 2 - 1, 0))[-1]))
+    wrong("walks up to the root only", lambda L: right(L, tables(L, plain, rounds=math.isqrt(L))[-1]))
+    wrong("8 bits", lambda L: right(L, tables(L, lambda x, d: (x + d) % 256)[-1]))
+    scans("b below a", keep=lambda L, t, a, b: b < a and t.get(b, 0) == a)
+    scans("a = b allowed", keep=lambda L, t, a, b: a <= b <= L and t.get(b, 0) == a)
+    scans("b = L refused", keep=lambda L, t, a, b: a < b < L and t.get(b, 0) == a)
+    scans("no test of b's entry", keep=lambda L, t, a, b: a < b <= L)
+    scans("scan from 221", start=221)
+    wrong("pairs in falling order", lambda L: pairs(L)[::-1] == pairs(L))
+
+
+def large(prog):
+    """Larger limits: the real Python list, and what the real Rust code printed."""
+    table = prog.proper_divisor_sum_sieve(10**6)
+    python = list(prog.find_amicable_pairs(10**6))
+    for L, count in ((10**4, 5), (10**5, 13), (10**6, 40)):
+        check("python: larger limits", sum(b <= L for _, b in python) == count, L)
+    if list(prog.find_amicable_pairs(10**4)) != FIVE or len(set(python)) != 40:
+        sys.exit("FAILED: the five pairs")
+    lines = iter((HERE / "rust-output.txt").read_text().splitlines())
+    for line in lines:
+        words = line.split()
+        L, entries, largest, total = (int(words[i]) for i in (1, 3, 5, 7))
+        if L <= 60:
+            check("real Rust: whole table",
+                  next(lines) == "table [" + ", ".join(map(str, table[: L + 1])) + "]", L)
+        words = list(map(int, next(lines).split()[1:]))
+        found = list(zip(words[1::2], words[2::2], strict=True))
+        if L <= 10**6:
+            part = table[: L + 1]
+            check("real Rust: size, sum and largest entry",
+                  (entries, largest, total) == (L + 1, max(part), sum(n * x for n, x in enumerate(part))), L)
+        else:
+            check("real Rust: size, sum and largest entry", entries == L + 1 and largest < U32, L)
+        ok = words[0] == len(found) and found == sorted(set(found)) and all(b <= L for _, b in found)
+        check("real Rust: list of pairs", ok and [p for p in found if p[1] <= 10**6] == [
+            p for p in python if p[1] <= L], L)
+        if L == 10**7 and len(found) != 100:
+            sys.exit("FAILED: the README has 100 pairs up to 10^7")
+        if L == 10**8:
+            for a, b in found:
+                check("real Rust: pairs up to 10^7 and 10^8 are amicable",
+                      a < b and sigma(a) == a + b == sigma(b), (a, b))
+
+
+def rule(m, n):
+    k = 2 ** minus(n, m) + 1
+    return k * 2**m - 1, k * 2**n - 1, k**2 * 2 ** (m + n) - 1
+
+
+def numbers(true):
+    """The statements that are not about a table."""
+    sums = [0] * 10001
+    for n in range(2, 10001):
+        direct = 1 + sum(d if n // d == d else d + n // d for d in range(2, math.isqrt(n) + 1) if n % d == 0)
+        sums[n] = by_list(n)
+        check("root and by_list", sums[n] == direct == sigma(n) - n, n)
+    if by_list(1) == s(1):
+        sys.exit("FAILED: root_one")
+    for start, length in ((2, 2498), (2500, 2500), (5000, 2500), (7500, 2500)):
+        for a in range(start, start + length):
+            b = sums[a]
+            check("parts: numbers a", True)
+            if a < b <= 10**4 and sums[b] == a:
+                check("parts: pairs found", (a, b) in FIVE, (a, b))
+    for n in range(200):
+        for j in range(11):
+            check("layers", sum(n // d for d in range(1, 2**j)) <= j * n, (n, j))
+    both = [true[n] + n for n in range(151)]
+    for a in range(151):
+        for b in range(151):
+            check("same_sum", (true[a] == b and true[b] == a) == (both[a] == a + b == both[b]), (a, b))
+    odd = [p for p in range(3, 90) if prime(p)]
+    for n in range(6):
+        for p in odd:
+            check("sum_one_prime", sigma(2**n * p) == (2 ** (n + 1) - 1) * (p + 1), (n, p))
+            for q in odd:
+                if p < q:
+                    check("sum_two_primes", sigma(2**n * p * q) == (2 ** (n + 1) - 1) * (p + 1) * (q + 1), (n, p, q))
+
+    def pair(m, n):
+        p, q, r = rule(m, n)
+        a, b = 2**n * (p * q), 2**n * r
+        return a < b and sigma(a) - a == b and sigma(b) - b == a
+
+    for n in range(1, 13):
+        for m in range(1, n):
+            p, q, r = rule(m, n)
+            check("euler: numbers of twos", p * q % 2 == 1 == r % 2, (m, n))
+            if prime(p) and prime(q) and prime(r):
+                check("euler: all three primes", pair(m, n), (m, n))
+    for m, n in ((0, 1), (2, 1)):
+        check("counterexamples of euler and thabit", all(map(prime, rule(m, n))) and not pair(m, n), (m, n))
+    for which, (m, n) in enumerate(((4, 7), (1, 4), (2, 3))):
+        check("counterexamples of euler and thabit",
+              [prime(x) for x in rule(m, n)] == [i != which for i in range(3)] and not pair(m, n), (m, n))
+    a, b = 4312833832, 4346519768
+    check("counterexamples of euler and thabit", sigma(a) == a + b == sigma(b) and U32 <= a < b, "rust_limit")
+    for n in range(2, 21):
+        check("silent: n from 2 to 20", all(map(prime, rule(n - 1, n))) == (n in (2, 4, 7)), n)
+    first = [(1, 0), (2, 1), (3, 1), (4, 3), (5, 1), (6, 6), (7, 1), (8, 7), (9, 4), (10, 8), (11, 1),
+             (12, 16), (15, 9), (16, 15), (220, 284), (284, 220)]
+    for n, value in first:
+        check("first_sums", s(n) == value, n)
+    # The rule with one more two in it, and without the last - 1, gives no pair for n = 2.
+    check("wrong variants caught", sigma(8 * 5 * 11) - 8 * 5 * 11 != 8 * 71, "one more two")
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: python3 check.py.txt <path of a math checkout>")
+    true = [s(n) for n in range(1212)]
+    prog = program(sys.argv[1])
+    programs(prog, true)
+    large(prog)
+    numbers(true)
+    for kind in EXPECTED | seen:
+        print(f"{seen[kind]:6}  {kind}")
+    wrong = {k: (seen[k], EXPECTED.get(k)) for k in EXPECTED | seen if seen[k] != EXPECTED.get(k)}
+    if wrong:
+        sys.exit(f"FAILED: counts (found, expected): {wrong}")
+    print(f"all {sum(seen.values())} checks passed")
+
+
+if __name__ == "__main__":
+    main()

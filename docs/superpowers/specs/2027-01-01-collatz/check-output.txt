@@ -1,14 +1,24 @@
 ok   collatz_next is the step of the statements: 20000 cases
 ok   Collatz.table, and collatz_length leaves that list after every turn: 415 cases
-ok     entries compared: 99954 cases
+ok     places of the two lists compared: 99954 cases
+ok     entries of the table that are right: 65601 cases
+ok     numbers that had their turn and have an entry: 49977 cases
+ok     new entries: the stop plus the steps: 415 cases
 ok     steps walked in these runs: 968 cases
 ok   Collatz.records, and generate_records gives that result: record holders: 468 cases
 ok   Collatz.records_to_1000: the 20 pairs: 20 cases
 ok   the last record holder up to a million is 837799 with 524: 44 cases
 ok   Collatz.finishes, table and records for random steps: the run ends: 1676 cases
 ok     and the run does not end: 2324 cases
+ok     turns made before such a run is stuck, for Collatz.table with M below N: 2762 cases
+ok     entries of the table that are right: 13352 cases
+ok     numbers that had their turn and have an entry: 8791 cases
+ok     new entries: the stop plus the steps: 5225 cases
 ok   Collatz.rust_records and rust_finishes, small words: 400 cases
-ok     with a walk that leaves the small words: 312 cases
+ok     with a walk that takes the wide branch: 306 cases
+ok     entries of the Rust list that are right: 148730 cases
+ok     numbers that had their turn and have an entry: 114800 cases
+ok     new entries: the stop plus the steps: 8200 cases
 ok     left out, a walk reaches V: 600 cases
 ok     and the result or the list is then wrong: 363 cases
 ok   Collatz.rust_too_narrow: 1 cases
@@ -20,7 +30,8 @@ ok   wrong programs caught: 9 cases
      rustc 1.101.0 (4fe83d837 2026-12-22)
 ok   generate_records of lib.rs up to a million equals the Python result: 44 cases
 ok   chain_length of lib.rs, one walk on a fresh list: 305 cases
-ok     of these pass 2^64: 257 cases
+ok     of these come to 2^64 or more: 257 cases
+ok     of these take the wide branch: 257 cases
 ok   whole scans of lib.rs in 8 and 16 bits, list and returned length after every turn: 387 cases
-ok     turns for numbers whose walk leaves 8 bits: 173 cases
+ok     turns that take the wide branch: 61 cases
 failures: 0

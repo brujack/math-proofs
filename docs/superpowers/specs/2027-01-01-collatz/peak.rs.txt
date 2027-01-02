@@ -1,0 +1,22 @@
+// The highest point of all Collatz walks with a start from 2 to LIM, and that each falls below its start.
+// Written by a reviewer of the spec. One file, standard library only.
+//   rustc -O -o peak peak.rs && time ./peak 1000000000000        (44 threads)
+//
+// Each start n walks until it is below n. From there on it is the walk of a smaller start, which is counted
+// too, so the highest point of the pieces is the highest point of all walks.
+// First a sieve: n = b * 2^20 + r, and the first 20 combined steps (3c + 1 and its halving as one) depend on r
+// alone. Where they bring every n of a class r below its start, the class is not walked. Such a walk stays below
+// 3 * (3/2)^20 * n on the way, about 10^4 * n, so below 10^17 for n up to 10^12, far below the result.
+// The arithmetic is checked in 128 bits: an overflow would stop the program with an error.
+use std::sync::atomic::*;
+fn main(){ let lim:u64=std::env::args().nth(1).unwrap().parse().unwrap(); const K:u32=20; let m=1u64<<K;
+ let mut keep=vec![]; for r in 0..m { let (mut c,mut a)=(r,0u32); let mut drop=false;
+  for b in 1..=K { if c%2==1 {c=(3*c+1)/2;a+=1}else{c/=2}; if 3u128.pow(a)<(1u128<<b) && c<r {drop=true;break} } if !drop {keep.push(r)} }
+ eprintln!("kept {} of {}",keep.len(),m);
+ let next=AtomicU64::new(0); let blocks=lim/m+1;
+ let best=std::sync::Mutex::new((0u128,0u64)); let cnt=AtomicU64::new(0);
+ std::thread::scope(|s|{ for _ in 0..44 { s.spawn(||{ let mut bst=(0u128,0u64); let mut ct=0; loop{ let b=next.fetch_add(1,Ordering::Relaxed); if b>=blocks {break}
+  for &r in &keep { let n=b*m+r; if n<2||n>lim {continue} ct+=1; let mut c=n as u128; 
+   while c>=n as u128 { if c&1==1 {c=c.checked_mul(3).unwrap().checked_add(1).unwrap(); if c>bst.0 {bst=(c,n)}} c>>=c.trailing_zeros(); } } }
+  cnt.fetch_add(ct,Ordering::Relaxed); let mut g=best.lock().unwrap(); if bst.0>g.0 {*g=bst} }); } });
+ let g=*best.lock().unwrap(); println!("lim {} walked {} peak {:?} log2 {}",lim,cnt.into_inner(),g,(g.0 as f64).log2()); }

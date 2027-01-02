@@ -1,7 +1,8 @@
 # pfactor: two programs take a number apart into primes, and where "prime" is a proof
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-02, operator: "And approved", to the question "do you approve both the `pfactor` and `clique` specs as revised, accept how their review findings were handled, and want me to queue their proofs on the worker after `goldbach`?"
 - **Requested by:** the operator, 2027-01-01: "yes", to the design with the headlines `Pfactor.trial`, `Pfactor.factorize`, `Pfactor.primes_pass`, `Pfactor.rho`, `Pfactor.facts` and `Pfactor.cole`. `Pfactor.composite_right` came in after the review.
 
 **"Prime" is proved only below 100,003²; from there on, a printed number has passed the strong Baillie-PSW test and has no prime divisor up to 100,000.**
@@ -359,19 +360,19 @@ Reviewed at commit: `70006af59c594ff60faee49e6b2593f8474a9ed5` (67 statements)
 Finding: no theorem is false, and no conditions contradict each other. (1) The second question of the Problem, whether a composite part is really composite, was answered by no theorem: `T` in `Pfactor.factorize` and the test in `Pfactor.primes_pass` were never joined. (2) "Without a budget the search always ends" was said by no theorem, because `hs` in `Pfactor.rho` assumes the hit. (3) The docstring of `Pfactor.facts` spoke of the list under each answer, but both programs leave it out above 1000 divisors and for unfinished answers; and `--facts` prints its numbers also for an answer with a part that only passed the test. (4) The exponents of the primes up to 100,000 are exact for any `T`, and the spec did not say it. (5) `Pfactor.walk_8051`, `Pfactor.walk_1517`, `Pfactor.printed_numbers` and `Pfactor.fermat_examples` only repeat examples of the pages.
 Assumption: that GMP's `is_probably_prime(24)` computes the test in `Pfactor.primes_pass`.
 Changes: (1) `Pfactor.composite_right` is a new headline; (2) `Pfactor.rho_ends` is new, and the docstring of `Pfactor.rho` and section 3 name it; (3) the docstring, section 4, R8, R16 and N1 say it; (4) it is a part of `Pfactor.factorize`, with `Pfactor.small_exact` as the step to it; (5) all four are deleted, and `Pfactor.primes_short` with them, which nothing else used. For the assumption, `check.py.txt` compares the two on 2,466 numbers from 100,003² on, in the real crate. That is a test and no proof.
-Disposition:
+Disposition: Addressed (operator, 2027-01-02: "And approved", approving the spec as revised)
 ### Ergonomics
 
 Finding: from the skeleton alone the reviewer proved `Pfactor.rho_cole`, `Pfactor.run_parked`, `Pfactor.steps`, `Pfactor.search_one` and `Pfactor.factorize`. (1) As (2) of Goal-Fit. (2) `decide +kernel` as the whole body fails for `Pfactor.primes_short`, `Pfactor.primes_long`, `Pfactor.fermat_examples` and `Pfactor.test_alone`, but section 7 said that it closes the calculations. (3) The docstring of `Pfactor.primes_long` gave factors without roots, and not for every prime that is needed. (4) Section 2 did not say that `Q`, `U` and `V` can be negative, `U` and `D` each named two things, and the Jacobi symbol was not explained. (5) Deprecated names cost tries.
 Assumption: that the worker closes `Pfactor.primes_long` from its docstring.
 Changes: (1) as above; (2) section 7 says which theorem needs what, and `Pfactor.pow_bits` is a new step for `Pfactor.test_alone`; (3) the docstrings of `Pfactor.primes_long` and `Pfactor.cole` have the root and the factors for every prime, in the order that the tactic wants; (4) section 2 and the docstring of `Pfactor.primes_pass` explain them, the loop of trial division is now `P`, and the unfactored parts are `Z`; (5) the head of the skeleton, section 7 and the project's CLAUDE.md list the names.
-Disposition:
+Disposition: Addressed (operator, 2027-01-02: "And approved", approving the spec as revised)
 ### Risk
 
 Finding: no headline is false. (1) As (1) of Goal-Fit. (2) As (3) of Goal-Fit. (3) The condition in `Pfactor.factorize` that recorded numbers are at most 100,000 had no counterexample. (4) `check.py.txt` could pass without measuring: without gmpy2 it skipped that comparison, and it asked for no number of cases. Two of its wrong variants showed nothing: one was true for 1,296 primes with the right exponent too, and one compared two fixed numbers. The check of `Pfactor.trial` did not test primes and exponents. (5) "All numbers of both programs have unlimited size" was false, because Rust keeps an exponent in 32 bits.
 Assumption: that both libraries pass every prime from 100,003² on.
 Changes: (1) and (2) as above; (3) `Pfactor.factorize_needs` has a fifth start, 100,003 recorded with the rest 100,003, and section 5 a row for it; (4) the script asks for the exact number of cases of every kind and fails without gmpy2, both variants are repaired, and the conclusion of `Pfactor.trial` is checked in full; (5) section 4 and the README say it, and the docstrings say "the step" where only the rules are meant. For the assumption, both libraries pass all 863 primes of that size that the script tries. That is a test and no proof.
-Disposition:
+Disposition: Addressed (operator, 2027-01-02: "And approved", approving the spec as revised)
 
 `conditions.lean.txt` is new and replaces `nonempty.lean.txt`: as in `twin-primes`, Lean itself now compares the conditions of each case with those of its theorem.
 
@@ -389,12 +390,12 @@ Report: [round1.md](2027-01-01-pfactor-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | the Problem section has the reviewer's text: Mathlib has no Baillie-PSW test, no strong Lucas test and no rho, but another test named after Lucas, the Lucas-Lehmer test and Fermat pseudoprimes; the project README says the same | unjudged | |
-| F1.2 | Fixed | the better form: `Pfactor.trial` also concludes that every recorded number is below `100003 ^ 2`, and `Pfactor.factorize` asks for it and concludes "below `100003 ^ 2` and prime, or at least `100003 ^ 2`, passed `T` and without a prime divisor up to 100,000"; `Pfactor.trial_from`, `Pfactor.take`, `Pfactor.first_loop` and `Pfactor.settle_last` follow, `Pfactor.factorize_needs` has a sixth start for the new condition, and section 5 a row | unjudged | |
-| F1.3 | Fixed | the Problem section names the authors of the test and of rho, Pomerance's argument, and the earlier formal proofs with the questions, the date and the commits; two of them prove parts of this in other forms; R8 and N1 ask the README for it | unjudged | |
-| F1.4 | Fixed | `applied_composite` in `conditions.lean.txt` is the reviewer's theorem; section 5 and R12 name it | unjudged | |
-| F1.5 | Fixed | the docstring of `Pfactor.take` opens with "One accepted part taken off" | unjudged | |
-| F1.6 | Fixed | `holds` checks the exponents of the numbers up to 100,000, and a run with small primes beside a wrongly accepted number is new, with a wrong exponent as a wrong variant; the review section says "the conclusion of `Pfactor.trial`" | unjudged | |
-| F1.7 | Fixed | the page says "verified (13 June 2009)" for the limit 10^17, and for 2^64 that Gilchrist's "analysis (24 October 2009)" of an extension of Feitsma's list "found no" such number, that Greathouse verified it separately on 11 July 2011, and that he used the same list, so that no completely independent check has been made. The Problem section now says this. The page itself no longer opens (error 404 on 1 January 2027), and the Internet Archive refused the copy, so these words come from two excerpts of a search index; the article of Baillie, Fiori and Wagstaff, which was read, confirms the limit | unjudged | |
+| F1.1 | Fixed | the Problem section has the reviewer's text: Mathlib has no Baillie-PSW test, no strong Lucas test and no rho, but another test named after Lucas, the Lucas-Lehmer test and Fermat pseudoprimes; the project README says the same | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.2 | Fixed | the better form: `Pfactor.trial` also concludes that every recorded number is below `100003 ^ 2`, and `Pfactor.factorize` asks for it and concludes "below `100003 ^ 2` and prime, or at least `100003 ^ 2`, passed `T` and without a prime divisor up to 100,000"; `Pfactor.trial_from`, `Pfactor.take`, `Pfactor.first_loop` and `Pfactor.settle_last` follow, `Pfactor.factorize_needs` has a sixth start for the new condition, and section 5 a row | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.3 | Fixed | the Problem section names the authors of the test and of rho, Pomerance's argument, and the earlier formal proofs with the questions, the date and the commits; two of them prove parts of this in other forms; R8 and N1 ask the README for it | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.4 | Fixed | `applied_composite` in `conditions.lean.txt` is the reviewer's theorem; section 5 and R12 name it | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.5 | Fixed | the docstring of `Pfactor.take` opens with "One accepted part taken off" | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.6 | Fixed | `holds` checks the exponents of the numbers up to 100,000, and a run with small primes beside a wrongly accepted number is new, with a wrong exponent as a wrong variant; the review section says "the conclusion of `Pfactor.trial`" | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.7 | Fixed | the page says "verified (13 June 2009)" for the limit 10^17, and for 2^64 that Gilchrist's "analysis (24 October 2009)" of an extension of Feitsma's list "found no" such number, that Greathouse verified it separately on 11 July 2011, and that he used the same list, so that no completely independent check has been made. The Problem section now says this. The page itself no longer opens (error 404 on 1 January 2027), and the Internet Archive refused the copy, so these words come from two excerpts of a search index; the article of Baillie, Fiori and Wagstaff, which was read, confirms the limit | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

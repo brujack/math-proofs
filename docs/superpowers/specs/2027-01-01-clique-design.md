@@ -1,7 +1,8 @@
 # clique: the search for the largest clique, and why Keller's guess is false from dimension 8 on
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-02, operator: "And approved", to the question "do you approve both the `pfactor` and `clique` specs as revised, accept how their review findings were handled, and want me to queue their proofs on the worker after `goldbach`?"
 - **Requested by:** the operator, 2027-01-01: "Yes", to the question "Do you approve both designs, `clique` with Keller's conjecture as part of it, and `pfactor`, so that I can write their specs?"
 
 **Two kinds of theorem stand in this spec, and they must not be mixed up.**
@@ -423,19 +424,19 @@ Reviewed at commit: `1021f0c15982458685a426cece52e31c202ffecc` (65 statements)
 Finding: no statement is false. (1) The spec said that no proof in Lean's kernel for all dimensions from 8 on had been found, and its table had only an old branch of `FormalSAT/trestle`. Gallicchio, Codel, Avigad and Heule published a verification for all dimensions in 2026, and their repository has `conjectureIn_ge_8`. (2) Keller's cubes are closed, and the spec did not say how the half-open ones give them. (3) The step from dice to cubes, which holds in every dimension, was hidden as a side theorem.
 Assumption: that real runs with several threads meet `hD`, `hDb` and `hO`.
 Changes: (1) the Problem section, R9, R10, R16, N1, the docstring of `MaxClique.keller_false`, the project's README and its `CLAUDE.md` name their work first and for what it does; they say what is added here, what was read of their code, and how the paper was missed; the sentence about novelty is gone. (2) `MaxClique.closed_of_half` and `MaxClique.facet_iff`, both written by the reviewer, are side theorems, and the docstring of `MaxClique.keller_false` names them. (3) `MaxClique.tiling_of_dice` is a headline, and `MaxClique.keller_small` is a side theorem. For the assumption, `real-threads.py.txt` checks logged runs of the real program.
-Disposition:
+Disposition: Addressed (operator, 2027-01-02: "And approved", approving the spec as revised)
 ### Ergonomics
 
 Finding: from the skeleton alone the reviewer proved `MaxClique.node` in 112 lines at the first try, and seven more of the hard ones. (1) A proof by cases on small numbers wants `Mathlib.Tactic.IntervalCases`, and the worker cannot add an import. (2) `MaxClique.dice_halves` stood behind two calculations that it does not need. (3) Section 2 said "the last pair is refused" where the whole frame goes, and did not say when the path is cut. (4) The docstring of `MaxClique.node` left out that the clique has a member.
 Assumption: that a full check of the late theorems stays under 300 seconds on a busy machine.
 Changes: (1) the import is in the skeleton; (2) `MaxClique.dice_halves` stands above `MaxClique.two_and_three_spots`; (3) section 2 says both; (4) the docstring says "no clique with at least one member". For the assumption, section 8 gives the time of one check and says which theorems to run when the machine is quiet.
-Disposition:
+Disposition: Addressed (operator, 2027-01-02: "And approved", approving the spec as revised)
 ### Risk
 
 Finding: no headline is false, and none has conditions that contradict each other. (1) The binary calls `problem::solve`, which makes one more pass over a result that is not proven and may then call it proven. No theorem, no text and no test spoke of it. (2) The model of the threads judged and offered in one step, so it could not see a race: without the comparison under the lock all 1,776 runs still passed. `hDb` and `hO` had no counterexample. (3) The search for a proof of `False` did not notice a change of `<` to `≤` in `hS₃`, which makes the conditions contradict each other, and the spec claimed more for it than it showed. (4) The script did not pin how often each wrong variant is caught, and some counts had only to be above 0.
 Assumption: that every finished run of the thread pool meets `hD`, `hDb` and `hO`.
 Changes: (1) `MaxClique.grown` is new; sections 2 and 4, R9 and the docstring of `MaxClique.proven_optimal` name the pass, and the Rust driver goes through `problem::solve`, stopped runs included. (2) In the model, judging and offering are two steps, and a judgement may read an older best set; four wrong ways are caught; `MaxClique.lost_branch` and `MaxClique.stray_offer` are new; and logged runs of the real program are checked against the conditions. (3) `conditions.lean.txt` takes the place of the search, and sections 6 and Verification say what it shows. (4) Every count and every number of catches is pinned.
-Disposition:
+Disposition: Addressed (operator, 2027-01-02: "And approved", approving the spec as revised)
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
@@ -450,11 +451,11 @@ Report: [round1.md](2027-01-01-clique-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | the reviewer's theorem is the seventh headline, `MaxClique.stopped`: several threads, stopped by the clock, with the last pass; the docstring of `MaxClique.threads` says "run to its end, not stopped by the clock"; section 4 no longer says that no theorem covers this; `real-threads.py.txt` checks its conditions and claims on logged stopped runs | unjudged | |
-| F1.2 | Fixed | section 6 of the paper was read; the Problem section, R9, R16, the project README and its `CLAUDE.md` say what is proved in Lean for 2 to 5, that verified tools checked the SAT solver's proofs for 6 and 7, and that no kernel check of dimension 8 is called new | unjudged | |
-| F1.3 | Fixed | the docstring of `MaxClique.keller_line`, sections 4 and 6, N1, R9 and the README say "half-open intervals" | unjudged | |
-| F1.4 | Fixed | the reviewer's `MaxClique.closed_false` is a side theorem, and the docstring of `MaxClique.keller_false` names it | unjudged | |
-| F1.5 | Fixed | the opening says "when it runs to its end", and what holds when the clock stops the program | unjudged | |
-| F1.6 | Fixed | the Problem section names `Lean.ofReduceBool` for `conjectureIn_5` and for `conjectureIn_ge_8` | unjudged | |
+| F1.1 | Fixed | the reviewer's theorem is the seventh headline, `MaxClique.stopped`: several threads, stopped by the clock, with the last pass; the docstring of `MaxClique.threads` says "run to its end, not stopped by the clock"; section 4 no longer says that no theorem covers this; `real-threads.py.txt` checks its conditions and claims on logged stopped runs | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.2 | Fixed | section 6 of the paper was read; the Problem section, R9, R16, the project README and its `CLAUDE.md` say what is proved in Lean for 2 to 5, that verified tools checked the SAT solver's proofs for 6 and 7, and that no kernel check of dimension 8 is called new | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.3 | Fixed | the docstring of `MaxClique.keller_line`, sections 4 and 6, N1, R9 and the README say "half-open intervals" | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.4 | Fixed | the reviewer's `MaxClique.closed_false` is a side theorem, and the docstring of `MaxClique.keller_false` names it | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.5 | Fixed | the opening says "when it runs to its end", and what holds when the clock stops the program | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
+| F1.6 | Fixed | the Problem section names `Lean.ofReduceBool` for `conjectureIn_5` and for `conjectureIn_ge_8` | unjudged | accepted (2027-01-02: "And approved", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

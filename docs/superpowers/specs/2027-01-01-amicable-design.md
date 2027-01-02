@@ -1,7 +1,8 @@
 # amicable: two programs that find every pair of amicable numbers up to a limit
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes, pi is an interesting change", to the question "Do you approve all five: the amicable and collatz specs, the sq, triangle and pi designs, and my preparing an audit of the public Chudnovsky proof?"
 - **Requested by:** the operator, 2027-01-01: "Yes", to the question "Do you approve all four: the mertens and primepi specs, the collatz and amicable designs, and the worker's weekly limit going from $100 to $200?"
 
 ## Problem
@@ -231,22 +232,19 @@ Reviewed at commit: `a107b16a` (39 statements)
 Finding: no headline is false. (1) A program that stops on a bad index met the conditions of `Amicable.python` and `Amicable.rust`, because a table had a place for every number. A scan with the test `a < b and s[b] == a and b <= L`, or a table of `L` places, gives an `IndexError` at nearly every limit and still fitted. (2) Section 5 said that 10^8 is not the smallest bound that would do; it is not the largest.
 Assumption: none that is uncertain.
 Changes: (1) the table of `Amicable.table`, `Amicable.python`, `Amicable.rust`, `Amicable.printed` and `Amicable.rust_limit` has the type `Fin (L + 1) → ℕ`, so an outside place cannot be written and the order of the tests counts. The old theorems are the steps `Amicable.table_open`, `Amicable.python_open` and `Amicable.rust_open`; `Amicable.same_table`, `Amicable.same_list` and `Amicable.table_exists` are new, two of them after the reviewer's own proof. Sections 2 and 4, R6 to R8 and N1 follow, and `check.py.txt` runs both wrong programs. (2) Section 5 says largest, and gives the limit that the proof reaches.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Ergonomics
 
 Finding: from the skeleton alone the reviewer proved `Amicable.root` (55 lines, first try), `Amicable.by_list_from`, `Amicable.by_list`, the four parts, `Amicable.five` (33 lines) and `Amicable.printed`. (1) The four parts stood in the middle of the file, and the worker would repeat their kernel work in every check of every later theorem: 139 of the 300 seconds allowed. (2) "Every pair up to the limit" did not say which of the two numbers counts; by the smaller one there are 42 up to 10^6 and not 40.
 Assumption: that one full check stays under 300 seconds in the worker's sandbox on its own machine.
 Changes: (1) the parts, `Amicable.five` and `Amicable.printed` stand last, `Amicable.paganini` no longer uses `Amicable.five`, and section 7 gives the time of one check. (2) The Problem section, section 3, the docstrings and the project README say that both numbers are up to the limit.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Risk
 
 Finding: no headline is false. (1) R8 said that Thabit's rule above `n = 20` and the limit 10^N are not covered; `Amicable.thabit` holds for every `n` from 2 on, and the theorems hold for every limit. (2) As (2) of Goal-Fit. (3) `check.py.txt` never used the 32-bit sums: with plain addition in their place it still passed. (4) It was said to check the steps, and had no case for `Amicable.place`, `Amicable.half`, `Amicable.no_overflow`, `Amicable.rounds_rust`, `Amicable.by_list_from` with a start other than 2, and the second half of `Amicable.paganini`. (5) "No file has Thabit" was not true of all of Mathlib's repository.
 Assumption: that the worker can prove `Amicable.root`. The Ergonomics reviewer then did it from the skeleton at the first try.
 Changes: (1) section 4, R8 and the project README; (2) as above; (3) the script keeps remainders by 7 and 256 too, and catches a wrong one; (4) it has cases for all six; (5) the Problem section names the three directories and `docs/1000.yaml`.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
@@ -261,7 +259,7 @@ Report: [round1.md](2027-01-01-amicable-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Measured | `lean4lean -v Amicable.Basic` (revision 23fd0341, Linux x86-64, Threadripper 3960X) on the compiled draft: exit 0, `checked 185 declarations`, 60 s; recorded in Verification | unjudged | |
-| F1.2 | Declined to run | nothing to run: only the operator fills the `Disposition:` lines, when the spec is approved | unjudged | |
+| F1.1 | Measured | `lean4lean -v Amicable.Basic` (revision 23fd0341, Linux x86-64, Threadripper 3960X) on the compiled draft: exit 0, `checked 185 declarations`, 60 s; recorded in Verification | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Declined to run | nothing to run: only the operator fills the `Disposition:` lines, when the spec is approved | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

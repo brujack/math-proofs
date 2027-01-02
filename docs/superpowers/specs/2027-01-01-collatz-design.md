@@ -1,7 +1,8 @@
 # collatz: two programs that ask the numbers before them, and what a finished run says
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes, pi is an interesting change", to the question "Do you approve all five: the amicable and collatz specs, the sq, triangle and pi designs, and my preparing an audit of the public Chudnovsky proof?"
 - **Requested by:** the operator, 2027-01-01: "Yes", to the question "Do you approve all four: the mertens and primepi specs, the collatz and amicable designs, and the worker's weekly limit going from $100 to $200?"
 
 ## Problem
@@ -258,22 +259,19 @@ Reviewed at commit: `93840b70` (the first draft, with 37 statements)
 Finding: no headline is false. (1) `Collatz.table` spoke only of a run that finishes all `N` turns, and the prose said "after every turn". (2) The signed-off headlines did not say that the list of the Rust program is right; that followed only from `Collatz.rust_run` with `Collatz.table`, and the Problem section said "for both programs". (3) That `Collatz.table`, `Collatz.finishes` and `Collatz.records` hold for any step rule was in section 3 alone, and not in R7 or R14, so a reader of the README or of the audit page would not learn it. The reviewer also scanned all starts up to 10^12 for their highest point.
 Assumption: `hV`, that no walk of a start up to 10^12 reaches 2^128. The scan then confirmed it: the highest point is about 2^78.4, the number of Roosendaal's table.
 Changes: (1) `Collatz.table` is about the first `M` turns, with `M` at most `N`, after the reviewer's proof, and so is `Collatz.rust_run`; (2) `Collatz.rust_records` says it itself, in two lines more, the Problem section says what holds for which program, and section 4 says what is left for a Rust run that is not over; (3) section 3, R7, R14 and the project README. For `hV`, section 4 cites the table and says "published and computed, but not proved here", and R12 keeps the scan and its output.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Ergonomics
 
 Finding: the reviewer proved `Collatz.overflow_walk` (65 lines), `Collatz.records_to_1000` (19 lines, in four tries) and `Collatz.rust_records` (8 lines) from the skeleton alone. (1) The prose and the docstrings of `Collatz.rust_records`, `Collatz.rust_finishes`, `Collatz.overflow` and `Collatz.rust_run` left out `N + 1 < U`; with `N = 6` and `U = 7` they are false as written. (2) `Collatz.records_to_1000` had no stepping stone for its calculation, and one pass over 1,000 numbers meets the recursion limit of Lean's kernel. (3) Smaller: `Collatz.records_to_1000` did not say "of a finished run"; "with the real sizes" in section 5 shows one walk and no scan; `D` was the counter in `Collatz.count_on` and the Rust list elsewhere; the docstring of `Collatz.climbs` said that the README and the reference name all three highest points, and 2974984576 is in neither.
 Assumption: that the worker gets the calculation past the recursion limit.
 Changes: (1) the condition is in words in all four docstrings, in that of `Collatz.overflow_walk`, and in section 3; (2) `Collatz.count_one_way`, `Collatz.counts_end`, `Collatz.loop_to_250`, `Collatz.loop_to_500`, `Collatz.loop_to_750` and `Collatz.loop_to_1000` are new, each calculation closes with plain `decide +kernel`, and `Collatz.records_to_1000` follows in 15 lines. These and the other heavy calculations stand at the end of the file, and section 7 has the cost of a full check of the worker and its limit; (3) all four corrected, with `G` for the counter.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Risk
 
 Finding: no headline is false. (1) As (1) of Ergonomics. (2) The docstring of `Collatz.turn` left out that 1 has an entry, and without that the statement is false; the reviewer proved it in Lean for a list with an entry only for 2. (3) Two loops of `check.py.txt` could be emptied and it still ended with `failures: 0`: the third part of `Collatz.table`, and the comparison of the two lists, whose count was worked out and not counted. (4) Two numbers counted walks that leave the small words and not turns that take the way through the wide ones: 61 of 387 turns do, not 173, and 306 of 400 cases, not 312.
 Assumption: `hV`, as in Goal-Fit.
 Changes: (1) as above; (2) the docstring names it, and `Collatz.turn_without_one` is the counterexample; (3) the comparisons are counted inside the loops, and the check was run with four loops emptied, one at a time, and failed each time; (4) the check counts the turns that take the wide way, and the Verification section has the new numbers.
-Disposition:
-
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
@@ -288,9 +286,9 @@ Report: [round1.md](2027-01-01-collatz-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | `Collatz.table_too_short`, the reviewer's counterexample, is in the skeleton; section 5 and R5 name it | unjudged | |
-| F1.2 | Fixed | section 2 names the one place where a subtraction is cut off | unjudged | |
-| F1.3 | Fixed | R7 asks for both sentences | unjudged | |
-| F1.4 | Fixed | section 4 and Verification say what the README will say, and leave its check to PR1 | unjudged | |
+| F1.1 | Fixed | `Collatz.table_too_short`, the reviewer's counterexample, is in the skeleton; section 5 and R5 name it | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Fixed | section 2 names the one place where a subtraction is cut off | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.3 | Fixed | R7 asks for both sentences | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.4 | Fixed | section 4 and Verification say what the README will say, and leave its check to PR1 | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

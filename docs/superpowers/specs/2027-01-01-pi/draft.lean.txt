@@ -25,10 +25,10 @@ where Machin's formula takes its place. Small checks show that the conditions ar
 
 public section
 
-/-- Binary splitting in general. `P`, `Q` and `T` are any three rows of whole numbers, and `R a b p
-q t` says that a program formed the triple `(p, q, t)` for the range from `a` up to `b`. If every
-triple is that of a single index, or is merged from the triples of two adjacent ranges, then `p` and
-`q` are the products of the rows over the range, and `t` is the sum in which each `T k` is
+/-- Binary splitting in general. `P`, `Q` and `T` are any three rows of whole numbers, and
+`R a b p q t` says that a program formed the triple `(p, q, t)` for the range from `a` up to `b`. If
+every triple is that of a single index, or is merged from the triples of two adjacent ranges, then
+`p` and `q` are the products of the rows over the range, and `t` is the sum in which each `T k` is
 multiplied by the `P` before it and the `Q` after it. -/
 theorem PiDigits.merge (P Q T : ℕ → ℤ) (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     (hR : ∀ a b p q t, R a b p q t →
@@ -479,9 +479,9 @@ theorem PiDigits.constant :
   field_simp
   ring
 
-/-- The sum of the terms lies between 13591408 and 13591409. -/
+/-- The sum of the terms lies between 13591408 and a half and 13591409. -/
 theorem PiDigits.sum_size :
-    13591408 < ∑' k, (chudnovskyTerm k : ℝ) ∧ ∑' k, (chudnovskyTerm k : ℝ) < 13591409 := by
+    13591408 + 1 / 2 < ∑' k, (chudnovskyTerm k : ℝ) ∧ ∑' k, (chudnovskyTerm k : ℝ) < 13591409 := by
   have h0 : (chudnovskyTerm 0 : ℝ) = 13591409 := by
     simp [chudnovskyTerm, chudnovskyNum, chudnovskyDenom]
   have h1 : (10 ^ 15 * |chudnovskyTerm (0 + 1)| : ℝ) < 19 * |chudnovskyTerm 0| := by
@@ -713,7 +713,7 @@ theorem PiDigits.cut_off (D : ℕ) :
         gcongr
     _ < ε * (13591408 * 13591408) := by nlinarith
     _ ≤ ε * (S' * S) := by
-        have := h3.1.le
+        have : 13591408 ≤ S := by linarith [h3.1]
         gcongr
 
 /-- The number that both programs reach before they change to decimals, divided by `2 ^ w`, is
@@ -818,7 +818,7 @@ theorem PiDigits.cut_needs_room :
     rw [this, Int.floor_one]
     norm_num
 
-/-- One over `chudnovskySum` begins 3.14. This uses nothing about `π`. -/
+/-- One over `chudnovskySum` begins 3.14. This uses no fact about `π`. -/
 theorem PiDigits.near : 314 / 100 < chudnovskySum⁻¹ ∧ chudnovskySum⁻¹ < 315 / 100 := by
   have h1 := PiDigits.sum_size
   have h2 := PiDigits.constant
@@ -833,11 +833,13 @@ theorem PiDigits.near : 314 / 100 < chudnovskySum⁻¹ ∧ chudnovskySum⁻¹ < 
   rw [h3, lt_div_iff₀ (by linarith), div_lt_iff₀ (by linarith)]
   constructor <;> linarith
 
-/-- **Nothing is assumed, and nothing is said about `π`.** For every size `D`, whatever the cuts,
-the whole number that Python (with the library `gmpy2`) and Rust turn into text is one over
-`chudnovskySum`, cut off after `D` decimals, or differs from that by 1 in the last place.
-`chudnovskySum` is Mathlib's name for the sum of Chudnovsky's series with its constant in front. `D
-/ 14 + 10` is the number of terms, `w` the number of bits, and `e` how many low bits of `q` and `t`
+/-- **Chudnovsky's formula is not assumed, and nothing is said about `π`.** The whole number that
+Python (with the library `gmpy2`) and Rust turn into text for `D` decimals is one over
+`chudnovskySum`, cut off after `D` decimals, or differs from that by 1 in the last place. It holds
+wherever the ranges are cut. `w`, the number of bits, must be large enough,
+`2 ^ 97 * 10 ^ D ≤ 2 ^ w`; `PiDigits.bits` shows that the programs' `w` is, for sizes up to
+4294967295 decimals. `chudnovskySum` is Mathlib's name for the sum of Chudnovsky's series with its
+constant in front. `D / 14 + 10` is the number of terms, and `e` is how many low bits of `q` and `t`
 are dropped: in Python as many as `q` has beyond `w`, in Rust as many as it has beyond `w + 64`. -/
 theorem PiDigits.value (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     (hR : ∀ a b p q t, R a b p q t →
@@ -860,11 +862,12 @@ theorem PiDigits.value (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     _ = 1 / 10 ^ 28 := by rw [pow_add]; field_simp
     _ ≤ 1 := by norm_num
 
-/-- **Only if Chudnovsky's formula holds**, which is the assumption `hF`: for every size `D`,
-whatever the cuts, the whole number that Python and Rust turn into text is `π` cut off after `D`
-decimals, or differs from that by 1 in the last place. The formula is a published theorem, but
-Mathlib only states it and has no proof. `PiDigits.thousand` does without the assumption, up to 1000
-decimals. -/
+/-- **Only if Chudnovsky's formula holds**, which is the assumption `hF`: the whole number that
+Python (with the library `gmpy2`) and Rust turn into text for `D` decimals is `π` cut off after `D`
+decimals, or differs from that by 1 in the last place. `w`, the number of bits, must be large
+enough, `2 ^ 97 * 10 ^ D ≤ 2 ^ w`; `PiDigits.bits` shows that the programs' `w` is, for sizes up to
+4294967295 decimals. The formula is a published theorem, but Mathlib only states it and has no
+proof. `PiDigits.thousand` does without the assumption, up to 1000 decimals. -/
 theorem PiDigits.program (hF : chudnovskySum = Real.pi⁻¹)
     (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     (hR : ∀ a b p q t, R a b p q t →
@@ -880,10 +883,12 @@ theorem PiDigits.program (hF : chudnovskySum = Real.pi⁻¹)
   have h1 := PiDigits.value R hR D w e p q t h hw he
   rwa [hF, inv_inv] at h1
 
-/-- **Only if Chudnovsky's formula holds**, which is the assumption `hF`: the number is exactly `π`
-cut off after `D` decimals, when what follows in `π` is from `1 / 10 ^ 28` to `1 - 1 / 10 ^ 28` of
-the last place. It is outside these bounds only when the next 28 digits of `π` are all 0 or all
-9. -/
+/-- **Only if Chudnovsky's formula holds**, which is the assumption `hF`: the whole number that
+Python (with the library `gmpy2`) and Rust turn into text for `D` decimals is exactly `π` cut off
+after `D` decimals, when what follows in `π` is from `1 / 10 ^ 28` to `1 - 1 / 10 ^ 28` of the last
+place. It is outside these bounds only when the next 28 digits of `π` are all 0 or all 9. `w`, the
+number of bits, must be large enough, `2 ^ 97 * 10 ^ D ≤ 2 ^ w`; `PiDigits.bits` shows that the
+programs' `w` is, for sizes up to 4294967295 decimals. -/
 theorem PiDigits.exact (hF : chudnovskySum = Real.pi⁻¹)
     (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     (hR : ∀ a b p q t, R a b p q t →
@@ -1055,10 +1060,10 @@ theorem PiDigits.round_down (a b : ℕ → ℕ) (M n : ℕ) :
         Finset.sum_le_sum fun k _ => (h k).2
     _ = _ := by simp [Finset.sum_add_distrib]
 
-/-- `π` from Machin's formula in whole numbers, with nothing assumed: `M` is the unit, such as `10 ^
-1070`, and every division is rounded down. After `n` pairs of pieces for `1 / 5` and `m` pairs for
-`1 / 239`, the result is wrong by at most `16 n + 4 m` units for the rounding, and by the rest of
-the two series. -/
+/-- `π` from Machin's formula in whole numbers, without Chudnovsky's formula: `M` is the unit, such
+as `10 ^ 1070`, and every division is rounded down. After `n` pairs of pieces for `1 / 5` and `m`
+pairs for `1 / 239`, the result is wrong by at most `16 n + 4 m` units for the rounding, and by the
+rest of the two series. -/
 theorem PiDigits.machin (M n m : ℕ) :
     |Real.pi * M - (16 * (((∑ j ∈ Finset.range n, M / ((4 * j + 1) * 5 ^ (4 * j + 1)) : ℕ) : ℝ) -
         ((∑ j ∈ Finset.range n, M / ((4 * j + 3) * 5 ^ (4 * j + 3)) : ℕ) : ℝ)) -
@@ -1170,44 +1175,53 @@ theorem PiDigits.pi_units :
   simp only [Nat.cast_ofNat]
   ring
 
+/-- What is left out after 86 terms of the series is below one unit of `1 / 10 ^ 1100`. This is the
+last part of the bound in `PiDigits.sum_units` for 43 pairs. -/
+theorem PiDigits.last_term : 2 * |(chudnovskyTerm (2 * 43) : ℝ)| * (10 ^ 1100 : ℕ) ≤ 1 := by
+  have h := PiDigits.term_bound (2 * 43)
+  have n : (13591409 + 545140134 * (2 * 43 : ℕ)) * 10 ^ 1100 * 2 ≤ 151931373056000 ^ (2 * 43) := by
+    decide +kernel
+  have h' : |(chudnovskyTerm (2 * 43) : ℝ)| * (151931373056000 ^ (2 * 43) : ℕ) ≤
+      (13591409 + 545140134 * (2 * 43 : ℕ) : ℕ) := by exact_mod_cast h
+  have n' : ((13591409 + 545140134 * (2 * 43 : ℕ) : ℕ) : ℝ) * (10 ^ 1100 : ℕ) * 2 ≤
+      (151931373056000 ^ (2 * 43) : ℕ) := by exact_mod_cast n
+  have hV : 0 < 151931373056000 ^ (2 * 43) := by positivity
+  clear n h
+  generalize 151931373056000 ^ (2 * 43) = V at *
+  generalize 10 ^ 1100 = Z at *
+  have hV' : (0 : ℝ) < V := by exact_mod_cast hV
+  have hZ : (0 : ℝ) ≤ Z := Nat.cast_nonneg Z
+  refine le_of_mul_le_mul_right ?_ hV'
+  nlinarith
+
+/-- A bound as in `PiDigits.sum_units`, for the two sums `a` and `b` joined into the one whole
+number `a - b`. The numbers are letters here, so that no large number gets in the way;
+`PiDigits.series_units` puts them in. -/
+theorem PiDigits.join_units (S x : ℝ) (Z n a b : ℕ) (hab : b ≤ a)
+    (h : |S * Z - ((a : ℝ) - b)| ≤ n + x * Z) (hx : x * Z ≤ 1) :
+    |S * Z - ((a - b : ℕ) : ℝ)| ≤ n + 1 := by
+  rw [Nat.cast_sub hab]
+  linarith
+
 /-- The sum of the Chudnovsky terms in units of `1 / 10 ^ 1100`, to within 44 units:
-`PiDigits.sum_units` with 43 pairs of terms. -/
+`PiDigits.sum_units` with 43 pairs of terms, put into `PiDigits.join_units` with
+`PiDigits.last_term`. -/
 theorem PiDigits.series_units :
     |(∑' k, (chudnovskyTerm k : ℝ)) * 10 ^ 1100 -
       (((∑ j ∈ Finset.range 43, (6 * (2 * j)).factorial * (545140134 * (2 * j) + 13591409) *
         10 ^ 1100 / ((3 * (2 * j)).factorial * (2 * j).factorial ^ 3 * 640320 ^ (3 * (2 * j)))) -
       (∑ j ∈ Finset.range 43, (6 * (2 * j + 1)).factorial * (545140134 * (2 * j + 1) + 13591409) *
         10 ^ 1100 / ((3 * (2 * j + 1)).factorial * (2 * j + 1).factorial ^ 3 * 640320 ^ (3 * (2 * j + 1)))) : ℕ) : ℝ)| ≤ 44 := by
-  have h := PiDigits.sum_units (10 ^ 1100) 43
-  have hle : (∑ j ∈ Finset.range 43, (6 * (2 * j + 1)).factorial * (545140134 * (2 * j + 1) + 13591409) *
-        10 ^ 1100 / ((3 * (2 * j + 1)).factorial * (2 * j + 1).factorial ^ 3 * 640320 ^ (3 * (2 * j + 1)))) ≤
-      (∑ j ∈ Finset.range 43, (6 * (2 * j)).factorial * (545140134 * (2 * j) + 13591409) *
-        10 ^ 1100 / ((3 * (2 * j)).factorial * (2 * j).factorial ^ 3 * 640320 ^ (3 * (2 * j)))) := by
-    decide +kernel
-  rw [Nat.cast_sub hle]
-  have e : ((43 : ℕ) : ℝ) + 2 * |(chudnovskyTerm (2 * 43) : ℝ)| * ((10 ^ 1100 : ℕ) : ℝ) ≤ 44 := by
-    have h1 := (Rat.cast_lt (K := ℝ)).2 (PiDigits.enough 1064)
-    rw [show 1064 / 14 + 10 = 2 * 43 by norm_num] at h1
-    rw [Rat.cast_abs] at h1
-    have h2 : ((1 / 10 ^ (1064 + 117) : ℚ) : ℝ) * (10 ^ 1100 : ℝ) = 1 / 10 ^ 81 := by
-      rw [show 1064 + 117 = 1100 + 81 by norm_num, pow_add]
-      push_cast
-      field_simp
-    have h3 : |(chudnovskyTerm (2 * 43) : ℝ)| * (10 ^ 1100 : ℝ) ≤ 1 / 10 ^ 81 := by
-      rw [← h2]
-      gcongr
-    have h4 := h3.trans (by norm_num : (1 / 10 ^ 81 : ℝ) ≤ 1 / 2)
-    rw [Nat.cast_pow, Nat.cast_ofNat, Nat.cast_ofNat, mul_assoc]
-    generalize |(chudnovskyTerm (2 * 43) : ℝ)| * (10 ^ 1100 : ℝ) = u at h4 ⊢
-    linarith
-  have h' := h.trans e
-  rw [Nat.cast_pow, Nat.cast_ofNat] at h'
-  exact h'
+  have h := PiDigits.join_units _ _ (10 ^ 1100) 43 _ _ (by decide +kernel)
+    (PiDigits.sum_units (10 ^ 1100) 43) PiDigits.last_term
+  rw [Nat.cast_pow, Nat.cast_ofNat] at h
+  exact h.trans (by norm_num)
 
 /-- A calculation on the two numbers `L` of `PiDigits.pi_units` and `G` of `PiDigits.series_units`.
-None of the decimals 0 to 1000 in `L` is followed by almost only 0s or 9s, and `L * G` is `426880 *
-√10005` in the units of both, nearly; that is written with squares, so that all numbers are
-whole. -/
+None of the decimals 0 to 1000 in `L` is followed by almost only 0s or 9s, and `L * G` is
+`426880 * √10005` in the units of both, nearly; that is written with squares, so that all numbers
+are whole. The kernel can do all of it at once. Put the two values in with `rw`; `subst` runs into
+Lean's limit of recursion. -/
 theorem PiDigits.check_units (L G : ℕ)
     (hL : L = (16 * (∑ j ∈ Finset.range 390, 10 ^ 1070 / ((4 * j + 1) * 5 ^ (4 * j + 1))) +
         4 * (∑ j ∈ Finset.range 115, 10 ^ 1070 / ((4 * j + 3) * 239 ^ (4 * j + 3)))) -
@@ -1238,8 +1252,8 @@ theorem PiDigits.two_numbers : ∃ L G : ℕ,
   have h := PiDigits.check_units _ _ rfl rfl
   exact ⟨_, _, PiDigits.pi_units, PiDigits.series_units, h⟩
 
-/-- Nothing is assumed: one over `chudnovskySum` and `π` differ by less than `1 / 10 ^ 1060`. This
-is no proof of Chudnovsky's formula, which says that they are equal. -/
+/-- One over `chudnovskySum` and `π` differ by less than `1 / 10 ^ 1060`. Chudnovsky's formula,
+which says that they are equal, is not assumed here, and this is no proof of it. -/
 theorem PiDigits.formula_thousand : |chudnovskySum⁻¹ - Real.pi| < 1 / 10 ^ 1060 := by
   obtain ⟨L, G, hL, hG, -, h1, h2, h3, h4⟩ := PiDigits.two_numbers
   have hs := PiDigits.sum_size
@@ -1307,8 +1321,8 @@ theorem PiDigits.formula_thousand : |chudnovskySum⁻¹ - Real.pi| < 1 / 10 ^ 10
   rw [abs_lt]
   constructor <;> linarith
 
-/-- With nothing assumed: what follows any of the first 1000 decimals of `π` is not close to 0 or to
-1 of the last place. So none of those places is followed by 28 digits 0 or 28 digits 9. -/
+/-- What follows any of the first 1000 decimals of `π` is not close to 0 or to 1 of the last place.
+So none of those places is followed by 28 digits 0 or 28 digits 9. -/
 theorem PiDigits.room_thousand (D : ℕ) (hD : D ≤ 1000) :
     2 / 10 ^ 28 ≤ Int.fract (Real.pi * 10 ^ D) ∧
       Int.fract (Real.pi * 10 ^ D) ≤ 1 - 2 / 10 ^ 28 := by
@@ -1360,9 +1374,11 @@ theorem PiDigits.room_thousand (D : ℕ) (hD : D ≤ 1000) :
   rw [k5]
   constructor <;> linarith
 
-/-- **Nothing is assumed, for sizes up to 1000 decimals**: whatever the cuts, the whole number that
-Python and Rust turn into text is exactly `π` cut off after `D` decimals. Chudnovsky's formula is
-not assumed here. Machin's formula, which Mathlib proves, takes its place. -/
+/-- **Chudnovsky's formula is not assumed, and `D` is at most 1000**: the whole number that Python
+(with the library `gmpy2`) and Rust turn into text for `D` decimals is exactly `π` cut off after `D`
+decimals, wherever the ranges are cut. `w`, the number of bits, must be large enough,
+`2 ^ 97 * 10 ^ D ≤ 2 ^ w`; `PiDigits.bits` shows that the programs' `w` is, for sizes up to
+4294967295 decimals. Machin's formula, which Mathlib proves, takes the place of Chudnovsky's. -/
 theorem PiDigits.thousand (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
     (hR : ∀ a b p q t, R a b p q t →
       (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
@@ -1414,10 +1430,12 @@ theorem PiDigits.bits (D w : ℕ) (hD : D ≤ 4294967295)
     _ = 2 ^ w := by rw [← pow_add]; congr 1; omega
 
 /-- The number of terms matters. With one term in place of 11, and 160 bits, 15 decimals come out 59
-too small in the last place. -/
+too small in the last place. That is so for `π` and for one over `chudnovskySum`, which have the
+same 15 decimals. -/
 theorem PiDigits.needs_terms :
     426880 * (Nat.sqrt (10005 * 2 ^ (2 * 160)) : ℤ) * (1 / 2 ^ 0) / (13591409 / 2 ^ 0) * 10 ^ 15 /
-        2 ^ 160 + 59 = ⌊Real.pi * 10 ^ 15⌋ := by
+        2 ^ 160 + 59 = ⌊Real.pi * 10 ^ 15⌋ ∧
+      ⌊chudnovskySum⁻¹ * 10 ^ 15⌋ = ⌊Real.pi * 10 ^ 15⌋ := by
   have s : Nat.sqrt (10005 * 2 ^ (2 * 160)) =
       146186696707972389201330907358305713886820364224027 := by
     symm
@@ -1429,7 +1447,17 @@ theorem PiDigits.needs_terms :
     have h2 := Real.pi_lt_d20
     norm_num at h1 h2 ⊢
     constructor <;> linarith
-  rw [s, f]
+  have g : ⌊chudnovskySum⁻¹ * 10 ^ 15⌋ = 3141592653589793 := by
+    have h3 : (1 / 10 ^ 1060 : ℝ) ≤ 1 / 10 ^ 30 := by
+      apply one_div_le_one_div_of_le (by positivity)
+      exact pow_le_pow_right₀ (by norm_num) (by norm_num)
+    obtain ⟨h4, h5⟩ := abs_lt.1 (PiDigits.formula_thousand.trans_le h3)
+    rw [Int.floor_eq_iff]
+    have h1 := Real.pi_gt_d20
+    have h2 := Real.pi_lt_d20
+    norm_num at h1 h2 h4 h5 ⊢
+    constructor <;> linarith
+  rw [s, f, g]
   norm_num
 
 /-- The first 50 decimals of `π`, from Machin's formula. -/

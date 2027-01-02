@@ -261,7 +261,7 @@ for k in range(80):
     assert TERMS[k] == (-1) ** k * abs(TERMS[k])
     assert abs(S - sum(TERMS[:k])) <= 2 * abs(TERMS[k])
     count["step, coefficient, term_sign, rest"] += 1
-assert 13591408 < S < 13591409 and Fraction(314, 100) < X < Fraction(315, 100)
+assert 13591408 + Fraction(1, 2) < S < 13591409 and Fraction(314, 100) < X < Fraction(315, 100)
 # constant: 12 / 640320^(3/2) times 426880 * sqrt(10005) is 1, squared
 assert Fraction(144, 640320**3) * 426880**2 * 10005 == 1
 assert sum(TERMS[:2]) == Fraction(K * A - 5 * (A + B), K)
@@ -334,7 +334,7 @@ for z in (1, 10**9, 10**300):
         count["sum_units"] += 1
 BIG = 10**1100
 G = sum_units(BIG, 43)
-assert abs(S * BIG - G) <= 44
+assert abs(S * BIG - G) <= 44 and 2 * abs(TERMS[86]) * BIG <= 1  # last_term
 N2 = 426880**2 * 10005 * (UNIT * BIG) ** 2
 assert ((PI - 10**9) * (G + 44)) ** 2 < N2 < ((PI + 10**9) * (G - 44)) ** 2
 count["pi_units, series_units, check_units"] += 1
@@ -346,7 +346,7 @@ for d in range(1001):
 
 # --- small checks in the skeleton ---------------------------------------------------------------------------
 
-assert number(1, A, 160, 0, 15) + 59 == true_cut(15) == 3141592653589793
+assert number(1, A, 160, 0, 15) + 59 == true_cut(15) == math.floor(X * 10**15) == 3141592653589793
 q, t = parts(2)
 assert number(q, t, 0, 0, 2) == 300 and true_cut(2) == 314
 assert q >> q.bit_length() == 0 and number(q, t, 97, q.bit_length(), 0) == 0 and true_cut(0) == 3

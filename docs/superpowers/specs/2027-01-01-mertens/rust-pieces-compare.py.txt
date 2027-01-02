@@ -1,0 +1,68 @@
+"""Compare the three numbers of every piece, as the real fast.rs gives them, with Mertens.pieces.
+
+Usage: python3 rust-pieces-compare.py.txt <output of rust-pieces-main>
+Each line has x, u, w, the result, and for each piece the sum of the scores, I j and A j.
+"""
+import sys
+from math import isqrt
+
+
+def mu(n):
+    sign, p = 1, 2
+    while n > 1:
+        if n % p == 0:
+            n //= p
+            if n % p == 0:
+                return 0
+            sign = -sign
+        p += 1 if p * p <= n else max(1, n - p)
+    return sign
+
+
+MU = [0] + [mu(n) for n in range(1, 1_000_001)]
+M = [0]
+for score in MU[1:]:
+    M.append(M[-1] + score)
+
+
+def formulas(x, u, a, z):
+    """t (z j), I j and A j as the theorem writes them."""
+    last, inside, asked = x // (u + 1), 0, 0
+
+    def t(q):
+        return M[q] - M[a - 1] if q >= a else 0
+    if a <= isqrt(x):
+        for i in range(1, last + 1):
+            y = x // i
+            r = isqrt(y)
+            ks = range(y // (z + 1) + 1, min(y // a, r) + 1)
+            end = min(z, y // (r + 1))
+            inside += MU[i] * (sum(t(y // k) for k in ks)
+                               + sum((y // q - y // (q + 1)) * t(q) for q in range(a, end + 1)))
+            asked += MU[i] * (len(ks) + max(0, y // a - y // (end + 1)))
+    else:
+        top, below = x // a, x // (z + 1)
+        r = min(isqrt(top), last)
+        pairs = [(i, k) for i in range(1, r + 1) for k in range(below // i + 1, top // i + 1)]
+        pairs += [(i, k) for k in range(2, top // (r + 1) + 1)
+                  for i in range(max(below // k + 1, r + 1), min(top // k, last) + 1)]
+        inside = sum(MU[i] * t(x // (i * k)) for i, k in pairs)
+        asked = sum(MU[i] for i, _ in pairs)
+    return t(z), inside, asked
+
+
+count = by_pairs = 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    x, u, w, result, *pieces = line.split()
+    x, u, w = int(x), int(u), int(w)
+    if int(result) != M[x] or len(pieces) != (u - 1) // w + 1:
+        sys.exit(f"FAIL: {line}")
+    for j, piece in enumerate(pieces):
+        a = 1 + j * w
+        if formulas(x, u, a, min(a + w - 1, u)) != tuple(map(int, piece.split(","))):
+            sys.exit(f"FAIL: piece {j} of {line}")
+        count += 1
+        by_pairs += a > isqrt(x)
+if count != 87724:
+    sys.exit(f"FAIL: {count} pieces, expected 87724")
+print(f"{count} pieces equal, {by_pairs} of them by pairs, and every result is M(x)")

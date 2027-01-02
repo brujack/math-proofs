@@ -52,12 +52,11 @@ Division here is whole-number division, and `√` is the whole-number root, exce
 
 Main lemmas:
 
-- `ArithmeticFunction.coe_zeta_mul_moebius`: the scores of the divisors add up to 0, except for 1.
+- `ArithmeticFunction.moebius_mul_coe_zeta`: the scores of the divisors of a number add up to 0, except for 1.
 - `Nat.div_div_eq_div_mul`: dividing by `i` and then by `k` is dividing by `i·k`.
 - `Nat.minFac_sq_le_self`: the smallest prime factor `p` of a number that is not prime has `p²` at most the number.
 - `Nat.prod_primeFactors_of_squarefree`: a number that no square of a prime divides is the product of its primes.
-
-@@WHO@@ (these are the draft's; check them against the worker's proofs)
+- `Real.mul_self_sqrt`: the root of a number, times itself, is the number. With it the comparison in whole numbers becomes one of the ratios.
 
 ## The proof in Lean
 
@@ -135,31 +134,39 @@ Main lemmas:
 
 ### Who proved it
 
-Every body arrived through `worker_client.py prove mertens <theorem> --engine opus --apply`; the evidence for each run is in `docs/superpowers/specs/2027-01-01-mertens/`, indexed in its `INDEX.txt`. @@WHO@@ (helper statements)
+Every body arrived through `worker_client.py prove mertens <theorem> --engine opus --apply`; the evidence for each run is in `docs/superpowers/specs/2027-01-01-mertens/`, indexed in its `INDEX.txt`. There are no helper statements beyond those of the approved spec.
 
 | Headline | Help | Closed by | Engine |
 |---|---|---|---|
-| `Mertens.line` | @@WHO@@ | @@WHO@@ | @@WHO@@ |
-| `Mertens.fast` | @@WHO@@ | @@WHO@@ | @@WHO@@ |
-| `Mertens.sieve` | @@WHO@@ | @@WHO@@ | @@WHO@@ |
-| `Mertens.scores` | @@WHO@@ | @@WHO@@ | @@WHO@@ |
-| `Mertens.walk` | @@WHO@@ | @@WHO@@ | @@WHO@@ |
-| `Mertens.walk_pieces` | @@WHO@@ | @@WHO@@ | @@WHO@@ |
-| `Mertens.pieces` | @@WHO@@ | @@WHO@@ | @@WHO@@ |
+| `Mertens.line` | unaided | run 1, attempt 2 | `claude-opus-5-6` |
+| `Mertens.fast` | unaided | run 1, attempt 1 | `claude-opus-5-6` |
+| `Mertens.sieve` | unaided | run 1, attempt 1 | `claude-opus-5-6` |
+| `Mertens.scores` | unaided | run 1, attempt 1 | `claude-opus-5-6` |
+| `Mertens.walk` | unaided | run 1, attempt 1 | `claude-opus-5-6` |
+| `Mertens.walk_pieces` | unaided | run 1, attempt 1 | `claude-opus-5-6` |
+| `Mertens.pieces` | unaided | run 1, attempt 2 | `claude-opus-5-6` |
 
-@@WHO@@ (runs and attempts over all 67 theorems)
+`claude-opus-5-6`, through the worker's frontier engine, closed all 67 theorems, each in its first run, in 84 attempts. No other engine was used. The 60 side theorems were in the spec from the start, and many of them are steps that lead to a headline: "unaided" means that nothing was added to them.
 
 The statements were written by Claude (Opus 5.6), which also proved them all once before they were approved, to be sure that they are true. That draft is in the evidence directory. The worker's engine was sent this project's Lean files without the challenge, and `forbidden.json`, not the draft.
 
 ## Axioms
 
-The proofs use only `propext`, `Quot.sound` and `Classical.choice`; `make check-proofs` checks every constant.
+The proofs use only `propext`, `Quot.sound` and `Classical.choice`; `make check-proofs` checks every constant. No proof hands a calculation to the kernel alone with `decide +kernel`.
 
 ## Statement fidelity
 
-The seven headline statements live in `challenge/MertensChallenge.lean` and are signed off by the operator's review of the PR that adds them; `make fidelity LIB=Mertens` checks that the proofs match them. Mathlib has none of the seven. It comes close to the first: `ArithmeticFunction.sum_Ioc_mul_eq_sum_sum` turns a sum over divisors into a sum over quotients, and with `ArithmeticFunction.coe_zeta_mul_moebius` the line for y follows in a few steps. Both may be used, so `forbidden.json` bans nothing.
+The seven headline statements live in `challenge/MertensChallenge.lean` and are signed off by the operator's review of the PR that adds them; `make fidelity LIB=Mertens` checks that the proofs match them. Mathlib has none of the seven. It comes close to the first: `ArithmeticFunction.sum_Ioc_mul_eq_sum_sum` turns a sum over divisors into a sum over quotients, and with the sum of the scores over the divisors the line for y follows in a few steps. It may be used, so `forbidden.json` bans nothing. The proof of `Mertens.line` does not use it.
 
-The counterexamples for the conditions of the headlines are `Mertens.line_zero`, `Mertens.fast_below_root`, `Mertens.fast_all_sieved`, `Mertens.sieve_beyond`, `Mertens.scores_zero`, `Mertens.scores_short`, `Mertens.walk_from_zero`, `Mertens.walk_no_width`, `Mertens.walk_no_batch` and `Mertens.pieces_short_table`. For three conditions of `Mertens.pieces` there is no theorem about the whole sum: with `u = x` it adds nothing, as in `Mertens.fast_all_sieved`, and `Mertens.each_once_zero` and `Mertens.two_loops_beyond` show where the argument breaks when a piece has no length or the split of the loops is too large. That a walk has a last step not before its first has none either, because without it there is no place to return. The remaining conditions say what the program computes; `Mertens.sieve_exists` and `Mertens.walk_exists` show that there are such runs.
+The counterexamples for the conditions of the headlines are `Mertens.line_zero`, `Mertens.fast_below_root`, `Mertens.fast_all_sieved`, `Mertens.sieve_beyond`, `Mertens.scores_zero`, `Mertens.scores_short`, `Mertens.walk_from_zero`, `Mertens.walk_no_width`, `Mertens.walk_no_batch` and `Mertens.pieces_short_table`.
+
+These conditions of the headlines have no counterexample of their own:
+
+- In `Mertens.pieces`, that `u` is below `x`, that a piece has at least one number, and that the split `r j` of the two loops is at most the last `i`. All three are needed. Without them the formulas give 0 for M(1) = 1 (u = x = 1), 1 for M(2) = 0 (pieces of no length, u = 1), and -2 for M(6) = -1 (`r j` one above the last `i`, u = 3, pieces of one number). These are calculations, not theorems. `Mertens.fast_all_sieved`, `Mertens.each_once_zero` and `Mertens.two_loops_beyond` show where the argument breaks.
+- In the two walks, that the last number is not below the first. Without it there is no place to return.
+- In `Mertens.walk_pieces`, that a piece has at least one number. It follows from another condition: every piece has a highest total.
+
+The remaining conditions say what the program computes; `Mertens.sieve_exists` and `Mertens.walk_exists` show that there are such runs.
 
 ## Build and test
 

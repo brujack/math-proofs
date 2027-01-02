@@ -1,0 +1,34 @@
+mertens proving campaign: evidence index (spec 2027-01-01-mertens-design, R12)
+
+Mathlib rev: fc4f59e577feb1a4956671bc04ac18aaaf8cd842
+Worker rev: 9d7f4c275eec67ef563b990013e103420ffec77e for every run
+Engine: opus = claude-opus-5-6 through `claude -p` (the frontier engine), for every run
+Runner: run.sh.txt, one run of one theorem. campaign.sh.txt ran them in file order. None needed a
+second run or a helper statement.
+Per run: <theorem>-<n>.json (client stdout), .stderr, .module.lean.txt (the module sent), and one
+line in runs.txt. engines.txt names the engine of each run.
+Attempts: 84 for 67 theorems. 52 closed at the first attempt, 13 at the second, 2 at the third.
+skeleton.lean.txt: the statements as approved, every body open.
+draft.lean.txt: Claude's own proofs, made before the statements were approved. No engine was sent it.
+statements.py.txt: puts the proofs of the closed runs into skeleton.lean.txt and compares the
+result with the library.
+statements.txt: its output.
+inputs.sh.txt: the imports, and the challenge against the skeleton, docstrings included (R2, R13).
+inputs.txt: its output.
+verify.txt: output of scripts/verify_prove_journal.py.
+campaign.log.txt: when each run ended. The first one began at 2027-01-02T00:21:20Z.
+Cost: the worker's own count for the week (`frontier_spent_week` of its /health) was 46.39638 USD
+before the first run and 80.834788 USD after the last. That is the list price of the tokens.
+
+The checks of the statements against the programs:
+check.py.txt: the numeric checks, made before the proofs. It runs the real Python functions.
+check.txt: its output.
+rust.sh.txt: the commands that compile the real fast.rs, sieve.rs and walk.rs of the math repo at
+3f301890 and compare them with the formulas of the theorems. Run again from a fresh clone after the
+proofs.
+rust.txt: its output.
+rust-fast.patch.txt, rust-walk.patch.txt: what is added to fast.rs and walk.rs, one function each
+that prints. sieve.rs is not changed.
+rust-pieces.rs.txt: stands in for pieces.rs, with a loop in place of the threads.
+rust-pieces-main.rs.txt, rust-walks-main.rs.txt: the two programs that print.
+rust-pieces-compare.py.txt, rust-walks-compare.py.txt: the comparisons.

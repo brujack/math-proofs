@@ -1,0 +1,21 @@
+// Added to a copy of pi/pi-rs as examples/cmp.rs by rust-run.sh.txt. No file of the crate is changed.
+// It prints what the real functions bs, pi_from_qt (through compute_pi) and bs_leaf give.
+fn main() {
+    for a in 0u64..41 {
+        let r = pi::bs_leaf(a);
+        println!("leaf {a} {} {} {}", r.p, r.q, r.t);
+    }
+    for (a, b) in [(0u64, 1u64), (0, 2), (1, 2), (0, 7), (3, 11), (5, 6), (0, 60)] {
+        let r = pi::bs(a, b);
+        println!("bs {a} {b} {} {} {}", r.p, r.q, r.t);
+    }
+    // 8,000 decimals take 581 terms, so the cut with two threads (more than 512 terms) runs too.
+    for d in (0..=1000usize).chain([8_000, 20_000]) {
+        let text = pi::compute_pi(d);
+        let cut = text.len().saturating_sub(24);
+        println!("pi {d} {} {}", text.len(), &text[cut..]);
+    }
+    for d in [1usize, 50, 761, 762, 763, 1000] {
+        println!("full {d} {}", pi::compute_pi(d));
+    }
+}

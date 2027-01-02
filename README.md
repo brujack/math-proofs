@@ -31,6 +31,8 @@ Each project has its own page with the theorem, its statement in mathematics and
 | [euclid](euclid/README.md) | There are infinitely many primes | ![CI](https://github.com/brujack/math-proofs/actions/workflows/euclid.yml/badge.svg?event=pull_request) |
 | [factorial](factorial/README.md) | The prime swing method gives `n!`, from the sieve to the last multiplication | ![CI](https://github.com/brujack/math-proofs/actions/workflows/factorial.yml/badge.svg?event=pull_request) |
 | [fib](fib/README.md) | Fibonacci partial sums, coprime neighbours and the gcd identity | ![CI](https://github.com/brujack/math-proofs/actions/workflows/fib.yml/badge.svg?event=pull_request) |
+| [mertens](mertens/README.md) | The fast way to the sum of the scores of 1 to x, two sieves, and a walk that misses no record | ![CI](https://github.com/brujack/math-proofs/actions/workflows/mertens.yml/badge.svg?event=pull_request) |
+| [primepi](primepi/README.md) | Four ways to count the primes up to x, each in the form of the program | ![CI](https://github.com/brujack/math-proofs/actions/workflows/primepi.yml/badge.svg?event=pull_request) |
 | [perfect-numbers](perfect-numbers/README.md) | The methods of two programs and a library function list exactly the even perfect numbers up to any limit; up to 10^54 there are ten | ![CI](https://github.com/brujack/math-proofs/actions/workflows/perfect-numbers.yml/badge.svg?event=pull_request) |
 
 ## Audits
@@ -60,6 +62,7 @@ The audited code chooses no text in the published record ([ADR-0007](docs/adr/00
 | [e](https://brujack.github.io/math-proofs/e/) | [e](e/) at `d15d9029`: the error of the series for e, binary splitting, the digits, and that e is irrational | pass, 19 of 19 checks on two machines (2027-01-01) |
 | [factorial](https://brujack.github.io/math-proofs/factorial/) | [factorial](factorial/) at `99014f0e`: the prime swing method gives n!, with the sieves of two programs | pass, 19 of 19 checks on two machines (2027-01-01) |
 | [perfect-numbers](https://brujack.github.io/math-proofs/perfect-numbers/) | [perfect-numbers](perfect-numbers/) at `b431dde0`: the even perfect numbers, the Lucas-Lehmer test and the methods that list them | pass, 19 of 19 checks on two machines (2027-01-01) |
+| [descartes](https://brujack.github.io/math-proofs/descartes/) | [descartes](descartes/) at `d45736d4`: Descartes' rule for circles that touch, and a walk that meets each circle once | pass, 19 of 19 checks on two machines (2027-01-01) |
 | [openai-bsd](https://brujack.github.io/math-proofs/openai-bsd/) | [openai/math](https://github.com/openai/math) at `25d68c07`: weak Birch and Swinnerton-Dyer over ℚ and the elliptic Riemann hypothesis | pass, 18 of 18 checks, each on two processor models (2026-12-30) |
 
 Can the audit fail? The proofs in [math-proofs-known-bad](https://github.com/brujack/math-proofs-known-bad) are test specimens. Six are fake on purpose, claim Goldbach's conjecture, which nobody has proved, and must be refused, each by the checks that [`audits/known-bad.json`](audits/known-bad.json) names. The seventh is honest and must pass. The answer, with what each check refused and what this does not show, is on [Can this audit fail?](https://brujack.github.io/math-proofs/known-bad/)

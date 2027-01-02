@@ -1,0 +1,12 @@
+// Stands in for pieces.rs of the math repo: the same two sizes and the same piece_end, and the jobs
+// run one after the other instead of on the threads of rayon.
+pub(crate) const PIECE: u64 = 1 << 17;
+pub(crate) const BATCH: u64 = 256;
+
+pub(crate) fn piece_end(lo: u64, piece: u64, end: u64) -> u64 {
+    (lo + piece - 1).min(end)
+}
+
+pub(crate) fn in_parallel<J: Sync, R: Send>(jobs: &[J], run: impl Fn(&J) -> R + Sync) -> Vec<R> {
+    jobs.iter().map(&run).collect()
+}

@@ -1,0 +1,1082 @@
+module
+
+public import Mathlib.Algebra.BigOperators.Intervals
+public import Mathlib.Algebra.Order.BigOperators.Group.Finset
+public import Mathlib.Analysis.Real.Sqrt
+public import Mathlib.Data.Nat.Sqrt
+public import Mathlib.NumberTheory.ArithmeticFunction.Moebius
+import Mathlib.Data.Nat.Squarefree
+import Mathlib.NumberTheory.ArithmeticFunction.Misc
+import Mathlib.Tactic.FieldSimp
+import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum.Prime
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Push
+import Mathlib.Tactic.Ring
+
+/-!
+# The Mertens function
+
+The walk of the Möbius scores: the line for `y`, the fast way to M(x), the two sieves, the search for the
+places nearest to the fences, and the fast way in pieces. Small checks show that the statements mean what
+they claim and that their conditions are needed.
+-/
+
+public section
+
+/-- The scores of the divisors of `n` add up to 1 for `n = 1` and to 0 for every larger `n`. -/
+theorem Mertens.divisor_sum (n : ℕ) :
+    ∑ d ∈ n.divisors, ArithmeticFunction.moebius d = if n = 1 then 1 else 0 := by
+  rw [← ArithmeticFunction.coe_mul_zeta_apply, ArithmeticFunction.moebius_mul_coe_zeta,
+    ArithmeticFunction.one_apply]
+
+/-- Numbers that have the divisor sums 1, 0, 0, ... up to `N` are the scores up to `N`. So a written table
+of scores can be checked by adding alone. -/
+theorem Mertens.unique (N : ℕ) (f : ℕ → ℤ)
+    (h : ∀ n, 1 ≤ n → n ≤ N → ∑ d ∈ n.divisors, f d = if n = 1 then 1 else 0) (n : ℕ)
+    (h1 : 1 ≤ n) (hn : n ≤ N) : f n = ArithmeticFunction.moebius n := by
+  induction n using Nat.strong_induction_on with
+  | _ n ih =>
+    have hn0 : n ≠ 0 := Nat.one_le_iff_ne_zero.mp h1
+    have hnot : n ∉ n.properDivisors := by
+      intro hmem
+      exact lt_irrefl n (Nat.mem_properDivisors.mp hmem).2
+    have e1 := h n h1 hn
+    have e2 := Mertens.divisor_sum n
+    rw [← Nat.insert_self_properDivisors hn0, Finset.sum_insert hnot] at e1 e2
+    have e3 : ∑ d ∈ n.properDivisors, f d =
+        ∑ d ∈ n.properDivisors, ArithmeticFunction.moebius d := by
+      apply Finset.sum_congr rfl
+      intro d hd
+      have hd' := Nat.mem_properDivisors.mp hd
+      have hpos : 0 < d := Nat.pos_of_dvd_of_pos hd'.1 h1
+      exact ih d hd'.2 hpos (le_trans hd'.2.le hn)
+    rw [e3] at e1
+    exact add_right_cancel (e1.trans e2.symm)
+
+/-- The pairs `(i, k)` with `i * k` up to `N` are the pairs of a number `m` up to `N` and a divisor `i` of
+it. -/
+theorem Mertens.swap (N : ℕ) (f : ℕ → ℕ → ℤ) :
+    ∑ i ∈ Finset.Icc 1 N, ∑ k ∈ Finset.Icc 1 (N / i), f i (i * k) =
+      ∑ m ∈ Finset.Icc 1 N, ∑ i ∈ m.divisors, f i m := by
+  rw [Finset.sum_sigma', Finset.sum_sigma']
+  refine Finset.sum_nbij'
+    (fun p : Sigma (fun _ : ℕ => ℕ) => (⟨p.1 * p.2, p.1⟩ : Sigma (fun _ : ℕ => ℕ)))
+    (fun p : Sigma (fun _ : ℕ => ℕ) => (⟨p.2, p.1 / p.2⟩ : Sigma (fun _ : ℕ => ℕ)))
+    ?_ ?_ ?_ ?_ ?_
+  · rintro ⟨i, k⟩ h
+    simp only [Finset.mem_sigma, Finset.mem_Icc, Nat.mem_divisors] at h ⊢
+    obtain ⟨⟨hi, hiN⟩, hk, hkN⟩ := h
+    have h1 : i * k ≤ N :=
+      le_trans (Nat.mul_le_mul_left i hkN) (Nat.mul_div_le N i)
+    have h2 : 0 < i * k := Nat.mul_pos hi hk
+    exact ⟨⟨h2, h1⟩, Dvd.intro k rfl, h2.ne'⟩
+  · rintro ⟨m, i⟩ h
+    simp only [Finset.mem_sigma, Finset.mem_Icc, Nat.mem_divisors] at h ⊢
+    obtain ⟨⟨hm, hmN⟩, hd, h0⟩ := h
+    have hi : 0 < i := Nat.pos_of_dvd_of_pos hd hm
+    have hle : i ≤ m := Nat.le_of_dvd hm hd
+    exact ⟨⟨hi, hle.trans hmN⟩, Nat.div_pos hle hi, Nat.div_le_div_right hmN⟩
+  · rintro ⟨i, k⟩ h
+    simp only [Finset.mem_sigma, Finset.mem_Icc] at h
+    obtain ⟨⟨hi, hiN⟩, hk, hkN⟩ := h
+    have e : i * k / i = k := Nat.mul_div_cancel_left k hi
+    show (⟨i, i * k / i⟩ : Sigma (fun _ : ℕ => ℕ)) = ⟨i, k⟩
+    rw [e]
+  · rintro ⟨m, i⟩ h
+    simp only [Finset.mem_sigma, Finset.mem_Icc, Nat.mem_divisors] at h
+    obtain ⟨⟨hm, hmN⟩, hd, h0⟩ := h
+    have e : i * (m / i) = m := Nat.mul_div_cancel' hd
+    show (⟨i * (m / i), i⟩ : Sigma (fun _ : ℕ => ℕ)) = ⟨m, i⟩
+    rw [e]
+  · rintro ⟨i, k⟩ _
+    rfl
+
+/-- The line for `y`: the places of the walker after `y / 1`, `y / 2`, ..., `y / y` steps, each rounded
+down, add up to 1. -/
+theorem Mertens.line (y : ℕ) (hy : 1 ≤ y) :
+    ∑ k ∈ Finset.Icc 1 y, ∑ n ∈ Finset.Icc 1 (y / k), ArithmeticFunction.moebius n = 1 := by
+  have h := Mertens.swap y (fun i m => ArithmeticFunction.moebius (m / i))
+  have e1 : ∑ k ∈ Finset.Icc 1 y, ∑ n ∈ Finset.Icc 1 (y / k), ArithmeticFunction.moebius n =
+      ∑ i ∈ Finset.Icc 1 y, ∑ k ∈ Finset.Icc 1 (y / i),
+        ArithmeticFunction.moebius (i * k / i) := by
+    apply Finset.sum_congr rfl
+    intro i hi
+    apply Finset.sum_congr rfl
+    intro k _
+    have hi' : 0 < i := (Finset.mem_Icc.mp hi).1
+    rw [Nat.mul_div_cancel_left k hi']
+  have e2 : ∑ m ∈ Finset.Icc 1 y, ∑ i ∈ m.divisors, ArithmeticFunction.moebius (m / i) =
+      ∑ m ∈ Finset.Icc 1 y, (if m = 1 then (1 : ℤ) else 0) := by
+    apply Finset.sum_congr rfl
+    intro m _
+    exact (Nat.sum_div_divisors m (fun d => ArithmeticFunction.moebius d)).trans
+      (Mertens.divisor_sum m)
+  have e3 : ∑ m ∈ Finset.Icc 1 y, (if m = 1 then (1 : ℤ) else 0) =
+      (if (1 : ℕ) = 1 then (1 : ℤ) else 0) := by
+    apply Finset.sum_eq_single_of_mem 1 (Finset.mem_Icc.mpr ⟨le_rfl, hy⟩)
+    intro m _ hm
+    simp [hm]
+  have e4 : (if (1 : ℕ) = 1 then (1 : ℤ) else 0) = 1 := by simp
+  exact e1.trans (h.trans (e2.trans (e3.trans e4)))
+
+/-- The line needs `1 ≤ y`: for 0 there is nothing to add. -/
+theorem Mertens.line_zero :
+    ∑ k ∈ Finset.Icc 1 0, ∑ n ∈ Finset.Icc 1 (0 / k), ArithmeticFunction.moebius n ≠ 1 := by
+  rw [Finset.Icc_eq_empty (by decide : ¬ (1 : ℕ) ≤ 0), Finset.sum_empty]
+  exact zero_ne_one
+
+/-- Turning the lines around: for `u` below `x`, take the terms `F (x / i / k)` with `x / i / k` above `u`,
+for each `i` as often as its score says. Only `F x` is left. -/
+theorem Mertens.cancel (x u : ℕ) (hux : u < x) (F : ℕ → ℤ) :
+    ∑ i ∈ Finset.Icc 1 (x / (u + 1)), ArithmeticFunction.moebius i *
+      ∑ k ∈ Finset.Icc 1 (x / i / (u + 1)), F (x / i / k) = F x := by
+  have hN : 1 ≤ x / (u + 1) := Nat.div_pos hux (Nat.succ_pos u)
+  have h := Mertens.swap (x / (u + 1)) (fun i m => ArithmeticFunction.moebius i * F (x / m))
+  have e1 : ∑ i ∈ Finset.Icc 1 (x / (u + 1)), ArithmeticFunction.moebius i *
+      ∑ k ∈ Finset.Icc 1 (x / i / (u + 1)), F (x / i / k) =
+      ∑ i ∈ Finset.Icc 1 (x / (u + 1)), ∑ k ∈ Finset.Icc 1 (x / (u + 1) / i),
+        ArithmeticFunction.moebius i * F (x / (i * k)) := by
+    apply Finset.sum_congr rfl
+    intro i _
+    have hd : x / i / (u + 1) = x / (u + 1) / i := by
+      rw [Nat.div_div_eq_div_mul, Nat.div_div_eq_div_mul, Nat.mul_comm]
+    rw [hd, Finset.mul_sum]
+    apply Finset.sum_congr rfl
+    intro k _
+    rw [Nat.div_div_eq_div_mul]
+  have e2 : ∑ m ∈ Finset.Icc 1 (x / (u + 1)), ∑ i ∈ m.divisors,
+      ArithmeticFunction.moebius i * F (x / m) = F x := by
+    rw [Finset.sum_eq_single_of_mem 1 (Finset.mem_Icc.mpr ⟨le_rfl, hN⟩)]
+    · simp
+    · intro m _ hm
+      rw [← Finset.sum_mul, Mertens.divisor_sum]
+      simp [hm]
+  exact e1.trans (h.trans e2)
+
+/-- The number of `k` with `y / k = q` is `y / q - y / (q + 1)`. This is the weight that the programs use.
+-/
+theorem Mertens.same_quotient (y q : ℕ) (hq : 1 ≤ q) :
+    ((Finset.Icc 1 y).filter fun k => y / k = q).card = y / q - y / (q + 1) := by
+  have hq' : 0 < q := hq
+  have h : ((Finset.Icc 1 y).filter fun k => y / k = q) =
+      Finset.Ioc (y / (q + 1)) (y / q) := by
+    ext k
+    have hq1 : 0 < q + 1 := by omega
+    rw [Finset.mem_filter, Finset.mem_Icc, Finset.mem_Ioc,
+      Nat.div_lt_iff_lt_mul hq1, Nat.le_div_iff_mul_le hq']
+    constructor
+    · rintro ⟨⟨h1, _⟩, h3⟩
+      have hk : 0 < k := h1
+      have a : q ≤ y / k := h3.ge
+      have b : y / k < q + 1 := Nat.lt_succ_of_le h3.le
+      rw [Nat.le_div_iff_mul_le hk] at a
+      rw [Nat.div_lt_iff_lt_mul hk] at b
+      constructor
+      · rw [Nat.mul_comm k (q + 1)]
+        exact b
+      · rw [Nat.mul_comm k q]
+        exact a
+    · rintro ⟨h1, h2⟩
+      have hk : 0 < k := by
+        apply Nat.pos_of_ne_zero
+        intro h0
+        rw [h0, Nat.zero_mul] at h1
+        exact Nat.not_lt_zero _ h1
+      have hky : k ≤ y := by
+        calc k = k * 1 := (Nat.mul_one k).symm
+          _ ≤ k * q := Nat.mul_le_mul_left k hq
+          _ ≤ y := h2
+      have a : q ≤ y / k := by
+        rw [Nat.le_div_iff_mul_le hk, Nat.mul_comm q k]
+        exact h2
+      have b : y / k < q + 1 := by
+        rw [Nat.div_lt_iff_lt_mul hk, Nat.mul_comm (q + 1) k]
+        exact h1
+      exact ⟨⟨hk, hky⟩, Nat.le_antisymm (Nat.le_of_lt_succ b) a⟩
+  rw [h, Nat.card_Ioc]
+
+/-- A `k` is above the root of `y` exactly when its quotient is among those that the programs take by
+weight. So no term is taken twice and none is left out. -/
+theorem Mertens.root_split (y k : ℕ) (hk : 1 ≤ k) :
+    Nat.sqrt y < k ↔ y / k ≤ y / (Nat.sqrt y + 1) := by
+  have key : ∀ q s : ℕ, s * s ≤ y → q * (s + 1) ≤ y → y < (q + 1) * s → False := by
+    intro q s h1 h2 h4
+    have h5 : q < s := by
+      have h : q * (s + 1) < (q + 1) * s := lt_of_le_of_lt h2 h4
+      rw [Nat.mul_add, Nat.add_mul, Nat.mul_one, Nat.one_mul] at h
+      exact Nat.lt_of_add_lt_add_left h
+    have h6 : (q + 1) * s ≤ s * s := Nat.mul_le_mul_right s h5
+    exact absurd h4 (Nat.not_lt.mpr (h6.trans h1))
+  have hk' : 0 < k := hk
+  constructor
+  · intro h
+    exact Nat.div_le_div_left (Nat.succ_le_of_lt h) (Nat.succ_pos _)
+  · intro h
+    by_contra hn
+    have hks : k ≤ Nat.sqrt y := Nat.le_of_not_lt hn
+    have h3 : y < (y / (Nat.sqrt y + 1) + 1) * k :=
+      (Nat.div_lt_iff_lt_mul hk').mp (Nat.lt_succ_of_le h)
+    exact key (y / (Nat.sqrt y + 1)) (Nat.sqrt y) (Nat.sqrt_le y)
+      (Nat.div_mul_le_self _ _)
+      (lt_of_lt_of_le h3 (Nat.mul_le_mul_left _ hks))
+
+/-- The terms of the line for `y` whose quotient lies from `a` to `z`: some `k` one by one up to the root,
+and the others by their quotient, each with its weight. With any `F` in the place of M. -/
+theorem Mertens.one_piece (y a z : ℕ) (ha : 1 ≤ a) (F : ℕ → ℤ) :
+    ∑ k ∈ (Finset.Icc 1 y).filter (fun k => a ≤ y / k ∧ y / k ≤ z), F (y / k) =
+      ∑ k ∈ Finset.Icc (y / (z + 1) + 1) (min (y / a) (Nat.sqrt y)), F (y / k) +
+        ∑ q ∈ Finset.Icc a (min z (y / (Nat.sqrt y + 1))),
+          ((y / q - y / (q + 1) : ℕ) : ℤ) * F q := by
+  have hL : ∀ k, 1 ≤ k → (a ≤ y / k ↔ k ≤ y / a) := by
+    intro k hk
+    have hk' : 0 < k := hk
+    have ha' : 0 < a := ha
+    have h1 : a ≤ y / k ↔ a * k ≤ y := Nat.le_div_iff_mul_le hk'
+    have h2 : k ≤ y / a ↔ k * a ≤ y := Nat.le_div_iff_mul_le ha'
+    rw [Nat.mul_comm k a] at h2
+    exact h1.trans h2.symm
+  have hU : ∀ k, 1 ≤ k → (y / k ≤ z ↔ y / (z + 1) < k) := by
+    intro k hk
+    have hk' : 0 < k := hk
+    have hz' : 0 < z + 1 := Nat.succ_pos z
+    have h1 : y / k < z + 1 ↔ y < (z + 1) * k := Nat.div_lt_iff_lt_mul hk'
+    have h2 : y / (z + 1) < k ↔ y < k * (z + 1) := Nat.div_lt_iff_lt_mul hz'
+    rw [Nat.mul_comm k (z + 1)] at h2
+    exact ⟨fun h => h2.mpr (h1.mp (Nat.lt_succ_of_le h)),
+      fun h => Nat.le_of_lt_succ (h1.mpr (h2.mp h))⟩
+  have split := Finset.sum_filter_add_sum_filter_not
+    ((Finset.Icc 1 y).filter (fun k => a ≤ y / k ∧ y / k ≤ z))
+    (fun k => k ≤ Nat.sqrt y) (fun k => F (y / k))
+  have e1 : ∑ k ∈ ((Finset.Icc 1 y).filter (fun k => a ≤ y / k ∧ y / k ≤ z)).filter
+      (fun k => k ≤ Nat.sqrt y), F (y / k) =
+      ∑ k ∈ Finset.Icc (y / (z + 1) + 1) (min (y / a) (Nat.sqrt y)), F (y / k) := by
+    refine Finset.sum_congr ?_ (fun _ _ => rfl)
+    ext k
+    simp only [Finset.mem_filter, Finset.mem_Icc, le_min_iff]
+    constructor
+    · rintro ⟨⟨⟨h1, h2⟩, h3, h4⟩, h5⟩
+      exact ⟨Nat.succ_le_of_lt ((hU k h1).mp h4), (hL k h1).mp h3, h5⟩
+    · rintro ⟨h1, h2, h3⟩
+      have h1' : y / (z + 1) < k := h1
+      have hk : 1 ≤ k := Nat.succ_le_of_lt (Nat.lt_of_le_of_lt (Nat.zero_le _) h1')
+      exact ⟨⟨⟨hk, le_trans h3 (Nat.sqrt_le_self y)⟩, (hL k hk).mpr h2, (hU k hk).mpr h1'⟩, h3⟩
+  have e2 : ∑ k ∈ ((Finset.Icc 1 y).filter (fun k => a ≤ y / k ∧ y / k ≤ z)).filter
+      (fun k => ¬ k ≤ Nat.sqrt y), F (y / k) =
+      ∑ q ∈ Finset.Icc a (min z (y / (Nat.sqrt y + 1))),
+        ((y / q - y / (q + 1) : ℕ) : ℤ) * F q := by
+    have hmaps : ∀ k ∈ ((Finset.Icc 1 y).filter (fun k => a ≤ y / k ∧ y / k ≤ z)).filter
+        (fun k => ¬ k ≤ Nat.sqrt y),
+        y / k ∈ Finset.Icc a (min z (y / (Nat.sqrt y + 1))) := by
+      intro k hk
+      simp only [Finset.mem_filter, Finset.mem_Icc] at hk
+      obtain ⟨⟨⟨h1, h2⟩, h3, h4⟩, h5⟩ := hk
+      exact Finset.mem_Icc.mpr
+        ⟨h3, le_min h4 ((Mertens.root_split y k h1).mp (lt_of_not_ge h5))⟩
+    refine (Finset.sum_fiberwise_of_maps_to (g := fun k => y / k) hmaps
+      (fun k => F (y / k))).symm.trans ?_
+    refine Finset.sum_congr rfl ?_
+    intro q hq
+    have hq' := Finset.mem_Icc.mp hq
+    have hzq := le_min_iff.mp hq'.2
+    have hset : (((Finset.Icc 1 y).filter (fun k => a ≤ y / k ∧ y / k ≤ z)).filter
+        (fun k => ¬ k ≤ Nat.sqrt y)).filter (fun k => y / k = q) =
+        (Finset.Icc 1 y).filter (fun k => y / k = q) := by
+      ext k
+      simp only [Finset.mem_filter, Finset.mem_Icc]
+      constructor
+      · rintro ⟨⟨⟨h1, _⟩, _⟩, h6⟩
+        exact ⟨h1, h6⟩
+      · rintro ⟨h1, h6⟩
+        have h3 : a ≤ y / k := by
+          rw [h6]
+          exact hq'.1
+        have h4 : y / k ≤ z := by
+          rw [h6]
+          exact hzq.1
+        have h7 : y / k ≤ y / (Nat.sqrt y + 1) := by
+          rw [h6]
+          exact hzq.2
+        have h5 : Nat.sqrt y < k := (Mertens.root_split y k h1.1).mpr h7
+        exact ⟨⟨⟨h1, h3, h4⟩, not_le_of_gt h5⟩, h6⟩
+    have hc : ∑ k ∈ (Finset.Icc 1 y).filter (fun k => y / k = q), F (y / k) =
+        ((y / q - y / (q + 1) : ℕ) : ℤ) * F q := by
+      have h8 : ∑ k ∈ (Finset.Icc 1 y).filter (fun k => y / k = q), F (y / k) =
+          ∑ k ∈ (Finset.Icc 1 y).filter (fun k => y / k = q), F q := by
+        refine Finset.sum_congr rfl ?_
+        intro k hk
+        have h9 : y / k = q := (Finset.mem_filter.mp hk).2
+        rw [h9]
+      rw [h8, Finset.sum_const, nsmul_eq_mul,
+        Mertens.same_quotient y q (le_trans ha hq'.1)]
+    exact (Finset.sum_congr hset (fun _ _ => rfl)).trans hc
+  exact split.symm.trans (congrArg₂ (fun u v : ℤ => u + v) e1 e2)
+
+/-- The two sums of the Python function `_rest` are the terms with `y / k` up to `u`. For one line this
+needs only `y < (u + 1) * (u + 2)`, a little less than `u` being at least the root of `y`. -/
+theorem Mertens.small_terms (y u : ℕ) (hu : y < (u + 1) * (u + 2)) (F : ℕ → ℤ) :
+    ∑ k ∈ (Finset.Icc 1 y).filter (fun k => y / k ≤ u), F (y / k) =
+      ∑ k ∈ Finset.Icc (y / (u + 1) + 1) (Nat.sqrt y), F (y / k) +
+        ∑ q ∈ Finset.Icc 1 (y / (Nat.sqrt y + 1)), ((y / q - y / (q + 1) : ℕ) : ℤ) * F q := by
+  have h := Mertens.one_piece y 1 u le_rfl F
+  have e1 : min (y / 1) (Nat.sqrt y) = Nat.sqrt y := by
+    rw [Nat.div_one]
+    exact min_eq_right (Nat.sqrt_le_self y)
+  have key : y < (u + 1) * (Nat.sqrt y + 1) := by
+    rcases Nat.lt_or_ge u (Nat.sqrt y) with hs | hs
+    · have h1 : u + 2 ≤ Nat.sqrt y + 1 := by omega
+      exact lt_of_lt_of_le hu (Nat.mul_le_mul_left (u + 1) h1)
+    · have h1 : Nat.sqrt y + 1 ≤ u + 1 := by omega
+      have h2 : y < (Nat.sqrt y + 1) * (Nat.sqrt y + 1) := Nat.lt_succ_sqrt y
+      exact lt_of_lt_of_le h2 (Nat.mul_le_mul_right (Nat.sqrt y + 1) h1)
+  have e2 : y / (Nat.sqrt y + 1) ≤ u :=
+    Nat.le_of_lt_succ ((Nat.div_lt_iff_lt_mul (Nat.succ_pos _)).mpr key)
+  rw [e1, min_eq_right e2] at h
+  refine Eq.trans ?_ h
+  refine Finset.sum_congr ?_ (fun _ _ => rfl)
+  apply Finset.filter_congr
+  intro k hk
+  have hk' := Finset.mem_Icc.mp hk
+  exact ⟨fun h3 => ⟨Nat.div_pos hk'.2 hk'.1, h3⟩, fun h3 => h3.2⟩
+
+/-- 1 minus the small terms of the line for `y` is the sum of its large terms. -/
+theorem Mertens.large_terms (y u : ℕ) (hy : 1 ≤ y) :
+    1 - ∑ k ∈ (Finset.Icc 1 y).filter (fun k => y / k ≤ u),
+        ∑ n ∈ Finset.Icc 1 (y / k), ArithmeticFunction.moebius n =
+      ∑ k ∈ Finset.Icc 1 (y / (u + 1)),
+        ∑ n ∈ Finset.Icc 1 (y / k), ArithmeticFunction.moebius n := by
+  have split := Finset.sum_filter_add_sum_filter_not (Finset.Icc 1 y) (fun k => y / k ≤ u)
+    (fun k => ∑ n ∈ Finset.Icc 1 (y / k), ArithmeticFunction.moebius n)
+  have hset : (Finset.Icc 1 y).filter (fun k => ¬ y / k ≤ u) =
+      Finset.Icc 1 (y / (u + 1)) := by
+    have hu' : 0 < u + 1 := Nat.succ_pos u
+    ext k
+    simp only [Finset.mem_filter, Finset.mem_Icc]
+    constructor
+    · rintro ⟨⟨h1, _⟩, h3⟩
+      have hk : 0 < k := h1
+      have h4 : u + 1 ≤ y / k := Nat.succ_le_of_lt (lt_of_not_ge h3)
+      have h5 : (u + 1) * k ≤ y := (Nat.le_div_iff_mul_le hk).mp h4
+      have h6 : k * (u + 1) ≤ y := (Nat.mul_comm k (u + 1)).le.trans h5
+      exact ⟨h1, (Nat.le_div_iff_mul_le hu').mpr h6⟩
+    · rintro ⟨h1, h2⟩
+      have hk : 0 < k := h1
+      have h5 : k * (u + 1) ≤ y := (Nat.le_div_iff_mul_le hu').mp h2
+      have h6 : (u + 1) * k ≤ y := (Nat.mul_comm (u + 1) k).le.trans h5
+      have h4 : u + 1 ≤ y / k := (Nat.le_div_iff_mul_le hk).mpr h6
+      exact ⟨⟨h1, h2.trans (Nat.div_le_self _ _)⟩, not_le_of_gt (Nat.lt_of_succ_le h4)⟩
+  rw [hset] at split
+  have hl := Mertens.line y hy
+  exact sub_eq_of_eq_add' (hl.symm.trans split.symm)
+
+/-- The largest `i` of the fast way lies inside the table of scores exactly when `u` is at least the root of
+`x`. So the condition of `Mertens.fast` is the exact one for the program. -/
+theorem Mertens.table_enough (x u : ℕ) : x / (u + 1) ≤ u ↔ Nat.sqrt x ≤ u := by
+  have h1 : x / (u + 1) < u + 1 ↔ x < (u + 1) * (u + 1) :=
+    Nat.div_lt_iff_lt_mul (Nat.succ_pos u)
+  have h2 : Nat.sqrt x < u + 1 ↔ x < (u + 1) * (u + 1) := Nat.sqrt_lt
+  exact ⟨fun h => Nat.le_of_lt_succ (h2.mpr (h1.mp (Nat.lt_succ_of_le h))),
+    fun h => Nat.le_of_lt_succ (h1.mpr (h2.mp (Nat.lt_succ_of_le h)))⟩
+
+/-- The fast way before the small terms are grouped. This step holds for every `u` below `x`. -/
+theorem Mertens.cut (x u : ℕ) (hux : u < x) :
+    ∑ i ∈ Finset.Icc 1 (x / (u + 1)), ArithmeticFunction.moebius i *
+      (1 - ∑ k ∈ (Finset.Icc 1 (x / i)).filter (fun k => x / i / k ≤ u),
+        ∑ n ∈ Finset.Icc 1 (x / i / k), ArithmeticFunction.moebius n) =
+      ∑ n ∈ Finset.Icc 1 x, ArithmeticFunction.moebius n := by
+  refine Eq.trans ?_ (Mertens.cancel x u hux
+    (fun y => ∑ n ∈ Finset.Icc 1 y, ArithmeticFunction.moebius n))
+  refine Finset.sum_congr rfl ?_
+  intro i hi
+  have hi' := Finset.mem_Icc.mp hi
+  have h1 : 1 ≤ x / i := Nat.div_pos (hi'.2.trans (Nat.div_le_self _ _)) hi'.1
+  exact congrArg (fun v : ℤ => ArithmeticFunction.moebius i * v)
+    (Mertens.large_terms (x / i) u h1)
+
+/-- The fast way, as `mertens` in Python computes it. `s` is the table of scores and `T` the table of their
+running totals, both known only up to `u`. `S y` is 1, less `T (y / k)` for the `k` from `y / (u + 1) + 1`
+to the root of `y`, less `T q` by weight for the `q` from 1 to `y / (root + 1)`. Then the sum of `s i * S (x
+/ i)` over the `i` up to `x / (u + 1)` is M(x), for every `u` from the root of `x` up to `x - 1`. -/
+theorem Mertens.fast (x u : ℕ) (hu : Nat.sqrt x ≤ u) (hux : u < x) (s T S : ℕ → ℤ)
+    (hs : ∀ n, 1 ≤ n → n ≤ u → s n = ArithmeticFunction.moebius n)
+    (hT : ∀ q, q ≤ u → T q = ∑ n ∈ Finset.Icc 1 q, s n)
+    (hS : ∀ y, S y = 1 - ∑ k ∈ Finset.Icc (y / (u + 1) + 1) (Nat.sqrt y), T (y / k)
+      - ∑ q ∈ Finset.Icc 1 (y / (Nat.sqrt y + 1)), ((y / q - y / (q + 1) : ℕ) : ℤ) * T q) :
+    ∑ i ∈ Finset.Icc 1 (x / (u + 1)), s i * S (x / i) =
+      ∑ n ∈ Finset.Icc 1 x, ArithmeticFunction.moebius n := by
+  have hTM : ∀ q, q ≤ u → T q = ∑ n ∈ Finset.Icc 1 q, ArithmeticFunction.moebius n := by
+    intro q hq
+    rw [hT q hq]
+    refine Finset.sum_congr rfl ?_
+    intro n hn
+    have hn' := Finset.mem_Icc.mp hn
+    exact hs n hn'.1 (hn'.2.trans hq)
+  have hx1 : x < (u + 1) * (u + 1) := Nat.sqrt_lt.mp (Nat.lt_succ_of_le hu)
+  have hx2 : x < (u + 1) * (u + 2) :=
+    lt_of_lt_of_le hx1 (Nat.mul_le_mul_left (u + 1) (Nat.le_succ (u + 1)))
+  refine Eq.trans ?_ (Mertens.cut x u hux)
+  refine Finset.sum_congr rfl ?_
+  intro i hi
+  have hi' := Finset.mem_Icc.mp hi
+  have hiu : i ≤ u := hi'.2.trans ((Mertens.table_enough x u).mpr hu)
+  have hy : x / i < (u + 1) * (u + 2) := lt_of_le_of_lt (Nat.div_le_self x i) hx2
+  have h := Mertens.small_terms (x / i) u hy T
+  have hM : S (x / i) = 1 - ∑ k ∈ (Finset.Icc 1 (x / i)).filter (fun k => x / i / k ≤ u),
+      ∑ n ∈ Finset.Icc 1 (x / i / k), ArithmeticFunction.moebius n := by
+    have h3 : ∑ k ∈ (Finset.Icc 1 (x / i)).filter (fun k => x / i / k ≤ u), T (x / i / k) =
+        ∑ k ∈ (Finset.Icc 1 (x / i)).filter (fun k => x / i / k ≤ u),
+          ∑ n ∈ Finset.Icc 1 (x / i / k), ArithmeticFunction.moebius n := by
+      refine Finset.sum_congr rfl ?_
+      intro k hk
+      exact hTM _ (Finset.mem_filter.mp hk).2
+    rw [← h3, h, hS (x / i), sub_sub]
+  rw [hs i hi'.1 hiu, hM]
+
+/-- The score as the README gives it: 0 when the square of a prime divides `n`, and otherwise 1 for an even
+and -1 for an odd number of primes. -/
+theorem Mertens.score (n : ℕ) (hn : 1 ≤ n) :
+    ((∃ p, p.Prime ∧ p * p ∣ n) → ArithmeticFunction.moebius n = 0) ∧
+      ((¬ ∃ p, p.Prime ∧ p * p ∣ n) →
+        ArithmeticFunction.moebius n = (-1) ^ n.primeFactors.card) := by
+  have hn0 : n ≠ 0 := Nat.one_le_iff_ne_zero.mp hn
+  constructor
+  · rintro ⟨p, hp, hd⟩
+    apply ArithmeticFunction.moebius_eq_zero_of_not_squarefree
+    intro hs
+    exact hp.one_lt.ne' (Nat.isUnit_iff.mp (hs p hd))
+  · intro h
+    have hs : Squarefree n := by
+      intro d hd
+      by_contra hu
+      have hd1 : d ≠ 1 := fun e => hu (Nat.isUnit_iff.mpr e)
+      obtain ⟨p, hp, hpd⟩ := Nat.exists_prime_and_dvd hd1
+      exact h ⟨p, hp, (mul_dvd_mul hpd hpd).trans hd⟩
+    have hc : n.primeFactors.card = n.primeFactorsList.length :=
+      List.toFinset_card_of_nodup ((Nat.squarefree_iff_nodup_primeFactorsList hn0).mp hs)
+    rw [ArithmeticFunction.moebius_apply_of_squarefree hs,
+      ArithmeticFunction.cardFactors_apply, hc]
+
+/-- The score as a product over the primes of `n`: 0 for a prime whose square divides `n`, and -1 for every
+other. -/
+theorem Mertens.as_product (n : ℕ) (hn : 1 ≤ n) :
+    ArithmeticFunction.moebius n = ∏ p ∈ n.primeFactors, if p * p ∣ n then (0 : ℤ) else -1 := by
+  have hn0 : n ≠ 0 := Nat.one_le_iff_ne_zero.mp hn
+  by_cases h : ∃ p, p.Prime ∧ p * p ∣ n
+  · rw [(Mertens.score n hn).1 h]
+    obtain ⟨p, hp, hd⟩ := h
+    have hm : p ∈ n.primeFactors :=
+      Nat.mem_primeFactors.mpr ⟨hp, (dvd_mul_right p p).trans hd, hn0⟩
+    symm
+    refine Finset.prod_eq_zero hm ?_
+    simp [hd]
+  · rw [(Mertens.score n hn).2 h]
+    have e : (∏ p ∈ n.primeFactors, if p * p ∣ n then (0 : ℤ) else -1) =
+        ∏ p ∈ n.primeFactors, (-1 : ℤ) := by
+      refine Finset.prod_congr rfl ?_
+      intro p hp
+      have hnd : ¬ p * p ∣ n := fun hd => h ⟨p, Nat.prime_of_mem_primeFactors hp, hd⟩
+      simp [hnd]
+    rw [e, Finset.prod_const]
+
+/-- A number `m` up to the limit is a prime exactly when no smaller prime `p` up to the root of the limit
+has `p * p ≤ m` and divides `m`. -/
+theorem Mertens.unmarked (limit m : ℕ) (hm : 2 ≤ m) (hl : m ≤ limit) :
+    m.Prime ↔ ¬ ∃ p, p.Prime ∧ p < m ∧ p ≤ Nat.sqrt limit ∧ p * p ≤ m ∧ p ∣ m := by
+  constructor
+  · rintro h ⟨p, hp, hlt, _, _, hd⟩
+    rcases (Nat.dvd_prime h).mp hd with h1 | h1
+    · exact hp.one_lt.ne' h1
+    · exact hlt.ne h1
+  · intro h
+    by_contra hn
+    have hm1 : m ≠ 1 := by omega
+    have hm0 : 0 < m := by omega
+    have hp : (Nat.minFac m).Prime := Nat.minFac_prime hm1
+    have hsq : Nat.minFac m * Nat.minFac m ≤ m := by
+      have h2 := Nat.minFac_sq_le_self hm0 hn
+      rw [pow_two] at h2
+      exact h2
+    have h2 : 2 ≤ Nat.minFac m := hp.two_le
+    have h3 : 2 * Nat.minFac m ≤ Nat.minFac m * Nat.minFac m :=
+      Nat.mul_le_mul_right (Nat.minFac m) h2
+    have hlt : Nat.minFac m < m := by linarith
+    exact h ⟨Nat.minFac m, hp, hlt, Nat.le_sqrt.mpr (hsq.trans hl), hsq, Nat.minFac_dvd m⟩
+
+/-- What the marks of the sieve mean after `j` steps, that is after the numbers 2 to `j + 1`. -/
+theorem Mertens.marks (limit : ℕ) (c : ℕ → ℕ → Bool) (hc₀ : ∀ n, c 0 n = false)
+    (hc : ∀ j n, c (j + 1) n = if c j (j + 2) = false ∧ j + 2 ≤ Nat.sqrt limit ∧
+      (j + 2) * (j + 2) ≤ n ∧ j + 2 ∣ n then true else c j n) (j n : ℕ) :
+    c j n = true ↔ ∃ p, p.Prime ∧ p < j + 2 ∧ p ≤ Nat.sqrt limit ∧ p * p ≤ n ∧ p ∣ n := by
+  induction j generalizing n with
+  | zero =>
+    constructor
+    · intro h
+      exact absurd ((hc₀ n).symm.trans h) (by decide)
+    · rintro ⟨p, hp, hlt, _⟩
+      have h2 := hp.two_le
+      omega
+  | succ j ih =>
+    have hprime : j + 2 ≤ Nat.sqrt limit → (c j (j + 2) = false ↔ (j + 2).Prime) := by
+      intro hle
+      have hl : j + 2 ≤ limit := hle.trans (Nat.sqrt_le_self limit)
+      have h2 := Mertens.unmarked limit (j + 2) (by omega) hl
+      have h3 := ih (j + 2)
+      rw [h2, ← h3]
+      simp
+    rw [hc j n]
+    by_cases hcond : c j (j + 2) = false ∧ j + 2 ≤ Nat.sqrt limit ∧
+      (j + 2) * (j + 2) ≤ n ∧ j + 2 ∣ n
+    · rw [ite_eq_left hcond]
+      obtain ⟨h1, h2, h3, h4⟩ := hcond
+      exact ⟨fun _ => ⟨j + 2, (hprime h2).mp h1, by omega, h2, h3, h4⟩, fun _ => rfl⟩
+    · rw [ite_eq_right hcond, ih n]
+      constructor
+      · rintro ⟨p, hp, hlt, h⟩
+        exact ⟨p, hp, by omega, h⟩
+      · rintro ⟨p, hp, hlt, h2, h3, h4⟩
+        rcases Nat.lt_or_ge p (j + 2) with h | h
+        · exact ⟨p, hp, h, h2, h3, h4⟩
+        · have e : p = j + 2 := by omega
+          subst e
+          exact (hcond ⟨(hprime h2).mpr hp, h2, h3, h4⟩).elim
+
+/-- When the sieve comes to `j + 2`, it finds it unmarked exactly when it is a prime. -/
+theorem Mertens.marks_prime (limit : ℕ) (c : ℕ → ℕ → Bool) (hc₀ : ∀ n, c 0 n = false)
+    (hc : ∀ j n, c (j + 1) n = if c j (j + 2) = false ∧ j + 2 ≤ Nat.sqrt limit ∧
+      (j + 2) * (j + 2) ≤ n ∧ j + 2 ∣ n then true else c j n) (j : ℕ) (hj : j + 2 ≤ limit) :
+    c j (j + 2) = false ↔ (j + 2).Prime := by
+  have h2 := Mertens.unmarked limit (j + 2) (by omega) hj
+  have h3 := Mertens.marks limit c hc₀ hc j (j + 2)
+  have h4 : c j (j + 2) = false ↔ ¬ c j (j + 2) = true := by simp
+  exact h4.trans ((not_congr h3).trans h2.symm)
+
+/-- The entry of `n` after `j` steps: the product over the primes of `n` that have been visited, 0 for a
+prime whose square divides `n` and -1 for every other. -/
+theorem Mertens.sieve_step (limit : ℕ) (c : ℕ → ℕ → Bool) (s : ℕ → ℕ → ℤ)
+    (hc₀ : ∀ n, c 0 n = false) (hs₀ : ∀ n, s 0 n = if n = 0 then 0 else 1)
+    (hc : ∀ j n, c (j + 1) n = if c j (j + 2) = false ∧ j + 2 ≤ Nat.sqrt limit ∧
+      (j + 2) * (j + 2) ≤ n ∧ j + 2 ∣ n then true else c j n)
+    (hs : ∀ j n, s (j + 1) n = if c j (j + 2) = false ∧ j + 2 ∣ n then
+      (if j + 2 ≤ Nat.sqrt limit ∧ (j + 2) * (j + 2) ∣ n then 0 else -s j n) else s j n)
+    (j n : ℕ) (h1 : 1 ≤ n) (hn : n ≤ limit) :
+    s j n = ∏ p ∈ n.primeFactors.filter (fun p => p < j + 2),
+      if p * p ∣ n then (0 : ℤ) else -1 := by
+  have hn0 : n ≠ 0 := Nat.one_le_iff_ne_zero.mp h1
+  have ip : ∀ (P : Prop) (i : Decidable P) (a b : ℤ), P → @ite ℤ P i a b = a := by
+    intro P i a b h
+    simp [h]
+  have iN : ∀ (P : Prop) (i : Decidable P) (a b : ℤ), ¬ P → @ite ℤ P i a b = b := by
+    intro P i a b h
+    simp [h]
+  induction j with
+  | zero =>
+    have e : s 0 n = 1 := by
+      rw [hs₀ n]
+      exact iN _ _ _ _ hn0
+    rw [e]
+    symm
+    apply Finset.prod_eq_one
+    intro p hp
+    have hp' := Finset.mem_filter.mp hp
+    have h2 : 2 ≤ p := (Nat.prime_of_mem_primeFactors hp'.1).two_le
+    have h3 : p < 0 + 2 := hp'.2
+    exact absurd h3 (by omega)
+  | succ j ih =>
+    rw [hs j n]
+    by_cases hd : (j + 2).Prime ∧ j + 2 ∣ n
+    · obtain ⟨hp, hd⟩ := hd
+      have hle : j + 2 ≤ limit := (Nat.le_of_dvd h1 hd).trans hn
+      have hcf : c j (j + 2) = false :=
+        (Mertens.marks_prime limit c hc₀ hc j hle).mpr hp
+      have hset : n.primeFactors.filter (fun p => p < j + 1 + 2) =
+          insert (j + 2) (n.primeFactors.filter (fun p => p < j + 2)) := by
+        ext p
+        simp only [Finset.mem_filter, Finset.mem_insert]
+        constructor
+        · rintro ⟨h, h'⟩
+          rcases Nat.lt_or_ge p (j + 2) with h3 | h3
+          · exact Or.inr ⟨h, h3⟩
+          · exact Or.inl (by omega)
+        · rintro (h | ⟨h, h'⟩)
+          · subst h
+            exact ⟨Nat.mem_primeFactors.mpr ⟨hp, hd, hn0⟩, by omega⟩
+          · exact ⟨h, by omega⟩
+      have hnot : j + 2 ∉ n.primeFactors.filter (fun p => p < j + 2) := by
+        intro h
+        exact absurd (Finset.mem_filter.mp h).2 (lt_irrefl _)
+      rw [hset, Finset.prod_insert hnot, ← ih]
+      have hcond : c j (j + 2) = false ∧ j + 2 ∣ n := ⟨hcf, hd⟩
+      by_cases hq : (j + 2) * (j + 2) ∣ n
+      · have hr : j + 2 ≤ Nat.sqrt limit :=
+          Nat.le_sqrt.mpr ((Nat.le_of_dvd h1 hq).trans hn)
+        have hrq : j + 2 ≤ Nat.sqrt limit ∧ (j + 2) * (j + 2) ∣ n := ⟨hr, hq⟩
+        rw [ip _ _ _ _ hcond, ip _ _ _ _ hrq, ip _ _ _ _ hq, zero_mul]
+      · have hrq : ¬ (j + 2 ≤ Nat.sqrt limit ∧ (j + 2) * (j + 2) ∣ n) := fun h => hq h.2
+        rw [ip _ _ _ _ hcond, iN _ _ _ _ hrq, iN _ _ _ _ hq, neg_one_mul]
+    · have hcond : ¬ (c j (j + 2) = false ∧ j + 2 ∣ n) := by
+        rintro ⟨h, hd'⟩
+        have hle : j + 2 ≤ limit := (Nat.le_of_dvd h1 hd').trans hn
+        exact hd ⟨(Mertens.marks_prime limit c hc₀ hc j hle).mp h, hd'⟩
+      rw [iN _ _ _ _ hcond, ih]
+      refine Finset.prod_congr ?_ (fun _ _ => rfl)
+      ext p
+      simp only [Finset.mem_filter]
+      constructor
+      · rintro ⟨h, h'⟩
+        exact ⟨h, by omega⟩
+      · rintro ⟨h, h'⟩
+        have hne : p ≠ j + 2 := by
+          intro e
+          subst e
+          exact hd ⟨Nat.prime_of_mem_primeFactors h, Nat.dvd_of_mem_primeFactors h⟩
+        exact ⟨h, by omega⟩
+
+/-- The sieve, as `mobius` in Python does it. Step `j` takes the number `j + 2`. If it is not marked, the
+entry of each multiple changes its sign; and if it is at most the root of the limit, the multiples of its
+square become 0 and are marked from the square on. After the last step the entry of every `n` up to the
+limit is its score, and the entry of 0 is 0. -/
+theorem Mertens.sieve (limit : ℕ) (c : ℕ → ℕ → Bool) (s : ℕ → ℕ → ℤ)
+    (hc₀ : ∀ n, c 0 n = false) (hs₀ : ∀ n, s 0 n = if n = 0 then 0 else 1)
+    (hc : ∀ j n, c (j + 1) n = if c j (j + 2) = false ∧ j + 2 ≤ Nat.sqrt limit ∧
+      (j + 2) * (j + 2) ≤ n ∧ j + 2 ∣ n then true else c j n)
+    (hs : ∀ j n, s (j + 1) n = if c j (j + 2) = false ∧ j + 2 ∣ n then
+      (if j + 2 ≤ Nat.sqrt limit ∧ (j + 2) * (j + 2) ∣ n then 0 else -s j n) else s j n)
+    (n : ℕ) (hn : n ≤ limit) :
+    s (limit - 1) n = ArithmeticFunction.moebius n := by
+  rcases Nat.eq_zero_or_pos n with h0 | h1
+  · subst h0
+    have h : ∀ j, s j 0 = 0 := by
+      intro j
+      induction j with
+      | zero => simp [hs₀]
+      | succ j ih => simpa [ih] using hs j 0
+    simp [h]
+  · rw [Mertens.sieve_step limit c s hc₀ hs₀ hc hs (limit - 1) n h1 hn,
+      Mertens.as_product n h1]
+    refine Finset.prod_congr ?_ (fun _ _ => rfl)
+    apply Finset.filter_true_of_mem
+    intro p hp
+    have h2 : p ≤ n := Nat.le_of_mem_primeFactors hp
+    show p < limit - 1 + 2
+    omega
+
+/-- For every limit there is a run of the sieve, so `Mertens.sieve` is not an empty statement. -/
+theorem Mertens.sieve_exists (limit : ℕ) : ∃ (c : ℕ → ℕ → Bool) (s : ℕ → ℕ → ℤ),
+    (∀ n, c 0 n = false) ∧ (∀ n, s 0 n = if n = 0 then 0 else 1) ∧
+    (∀ j n, c (j + 1) n = if c j (j + 2) = false ∧ j + 2 ≤ Nat.sqrt limit ∧
+      (j + 2) * (j + 2) ≤ n ∧ j + 2 ∣ n then true else c j n) ∧
+    ∀ j n, s (j + 1) n = if c j (j + 2) = false ∧ j + 2 ∣ n then
+      (if j + 2 ≤ Nat.sqrt limit ∧ (j + 2) * (j + 2) ∣ n then 0 else -s j n) else s j n := by
+  have rec_ex : ∀ (α : Type) (a : α) (F : ℕ → α → α),
+      ∃ f : ℕ → α, f 0 = a ∧ ∀ j, f (j + 1) = F j (f j) := by
+    intro α a F
+    exact ⟨fun j => Nat.rec (motive := fun _ => α) a F j, rfl, fun _ => rfl⟩
+  obtain ⟨c, hc0, hc⟩ := rec_ex (ℕ → Bool) (fun _ => false)
+    (fun (j : ℕ) (f : ℕ → Bool) (n : ℕ) =>
+      if f (j + 2) = false ∧ j + 2 ≤ Nat.sqrt limit ∧
+        (j + 2) * (j + 2) ≤ n ∧ j + 2 ∣ n then true else f n)
+  obtain ⟨s, hs0, hs⟩ := rec_ex (ℕ → ℤ) (fun (n : ℕ) => if n = 0 then (0 : ℤ) else 1)
+    (fun (j : ℕ) (g : ℕ → ℤ) (n : ℕ) =>
+      if c j (j + 2) = false ∧ j + 2 ∣ n then
+        (if j + 2 ≤ Nat.sqrt limit ∧ (j + 2) * (j + 2) ∣ n then (0 : ℤ) else -g n)
+      else g n)
+  exact ⟨c, s, fun n => congrFun hc0 n, fun n => congrFun hs0 n,
+    fun j n => congrFun (hc j) n, fun j n => congrFun (hs j) n⟩
+
+/-- `Mertens.sieve` needs `n ≤ limit`: with limit 1 the entry of 2 is still 1, and its score is -1. -/
+theorem Mertens.sieve_beyond (s : ℕ → ℕ → ℤ)
+    (hs₀ : ∀ n, s 0 n = if n = 0 then 0 else 1) :
+    s (1 - 1) 2 ≠ ArithmeticFunction.moebius 2 := by
+  have h : s (1 - 1) 2 = 1 := by
+    have h2 := hs₀ 2
+    simpa using h2
+  rw [h, ArithmeticFunction.moebius_apply_prime Nat.prime_two]
+  norm_num
+
+/-- A number up to `hi` has at most one prime above the root of `hi`. -/
+theorem Mertens.one_large (hi n : ℕ) (h1 : 1 ≤ n) (hn : n ≤ hi) :
+    (n.primeFactors.filter fun p => Nat.sqrt hi < p).card ≤ 1 := by
+  refine Finset.card_le_one.mpr ?_
+  intro a ha b hb
+  have ha' := Finset.mem_filter.mp ha
+  have hb' := Finset.mem_filter.mp hb
+  by_contra hne
+  have hpa : a.Prime := Nat.prime_of_mem_primeFactors ha'.1
+  have hpb : b.Prime := Nat.prime_of_mem_primeFactors hb'.1
+  have hda : a ∣ n := Nat.dvd_of_mem_primeFactors ha'.1
+  have hdb : b ∣ n := Nat.dvd_of_mem_primeFactors hb'.1
+  have hco : Nat.Coprime a b := (Nat.coprime_primes hpa hpb).mpr hne
+  have hd : a * b ∣ n := Nat.Coprime.mul_dvd_of_dvd_of_dvd hco hda hdb
+  have hle : a * b ≤ hi := (Nat.le_of_dvd h1 hd).trans hn
+  have h2 : hi < (Nat.sqrt hi + 1) * (Nat.sqrt hi + 1) := Nat.lt_succ_sqrt hi
+  have h3 : (Nat.sqrt hi + 1) * (Nat.sqrt hi + 1) ≤ a * b :=
+    Nat.mul_le_mul (Nat.succ_le_of_lt ha'.2) (Nat.succ_le_of_lt hb'.2)
+  exact absurd (lt_of_lt_of_le h2 (h3.trans hle)) (lt_irrefl hi)
+
+/-- The sieve of a piece, as `scores_into` and `score` in Rust do it. `P` is the product for `n` over the
+primes up to the root of the last number `hi` of the piece: `-p` for a prime that divides `n`, and 0 when
+its square does. If the product without its sign is below `n`, one large prime is missing and the sign is
+turned. The result is the score. -/
+theorem Mertens.scores (hi n : ℕ) (h1 : 1 ≤ n) (hn : n ≤ hi) (P : ℤ)
+    (hP : P = ∏ p ∈ (Finset.Icc 1 (Nat.sqrt hi)).filter Nat.Prime,
+      if p * p ∣ n then (0 : ℤ) else if p ∣ n then -(p : ℤ) else 1) :
+    (if P.natAbs < n then -P.sign else P.sign) = ArithmeticFunction.moebius n := sorry
+
+/-- `Mertens.scores` needs `1 ≤ n`: for 0 in a piece that ends before 4 the product is empty, so the rule
+gives 1, and the score is 0. -/
+theorem Mertens.scores_zero :
+    (if (1 : ℤ).natAbs < 0 then -(1 : ℤ).sign else (1 : ℤ).sign) ≠ ArithmeticFunction.moebius 0 := by
+  sorry
+
+/-- `Mertens.scores` needs `n ≤ hi`: with the primes up to the root of 3 the rule gives -1 for 6, and its
+score is 1. -/
+theorem Mertens.scores_short : (∏ p ∈ (Finset.Icc 1 (Nat.sqrt 3)).filter Nat.Prime,
+      if p * p ∣ 6 then (0 : ℤ) else if p ∣ 6 then -(p : ℤ) else 1) = 1 ∧
+    (if (1 : ℤ).natAbs < 6 then -(1 : ℤ).sign else (1 : ℤ).sign) ≠ ArithmeticFunction.moebius 6 := by
+  sorry
+
+/-- Without its sign no product of the Rust sieve, at any step, is above `n`. So 64 bits are enough for `n`
+below 2 ^ 63. -/
+theorem Mertens.fits (n m : ℕ) (h1 : 1 ≤ n) :
+    (∏ p ∈ (Finset.Icc 1 m).filter Nat.Prime, if p ∣ n then -(p : ℤ) else 1).natAbs ≤ n := by
+  sorry
+
+/-- The cube root in Python. `t` is the exact cube root of `n`, and `root` is a whole number less than 1
+away from it, as a rounded float is that is off by less than a half. One step down when `root ^ 3` is above
+`n` gives the exact whole cube root. -/
+theorem Mertens.icbrt (n root : ℕ) (t : ℝ) (ht : t ^ 3 = n) (h : |(root : ℝ) - t| < 1) :
+    (root - if n < root ^ 3 then 1 else 0) ^ 3 ≤ n ∧
+      n < (root - (if n < root ^ 3 then 1 else 0) + 1) ^ 3 := by
+  sorry
+
+/-- `Mertens.icbrt` needs a distance below 1: from 1, which is exactly 1 away from the cube root 2 of 8, the
+rule gives 1. -/
+theorem Mertens.icbrt_far : ¬ 8 < (1 - (if 8 < 1 ^ 3 then 1 else 0) + 1) ^ 3 ∧
+    (2 : ℝ) ^ 3 = (8 : ℕ) ∧ |((1 : ℕ) : ℝ) - 2| = 1 := by
+  sorry
+
+/-- The cube root in Rust, which tries the bits 42 down to 0, is exact for every `n` below 2 ^ 129. -/
+theorem Mertens.icbrt_bits (n : ℕ) (hn : n < 2 ^ 129) (R : ℕ → ℕ) (h₀ : R 0 = 0)
+    (hR : ∀ j, j < 43 → R (j + 1) =
+      if (R j + 2 ^ (42 - j)) ^ 3 ≤ n then R j + 2 ^ (42 - j) else R j) :
+    R 43 ^ 3 ≤ n ∧ n < (R 43 + 1) ^ 3 := by
+  sorry
+
+/-- For `x` from 2 on, the whole cube root `u` of `x ^ 2` is at least the root of `x` and below `x`, as the
+fast way needs. -/
+theorem Mertens.sieve_limit (x u : ℕ) (hx : 2 ≤ x) (h1 : u ^ 3 ≤ x ^ 2) (h2 : x ^ 2 < (u + 1) ^ 3) :
+    Nat.sqrt x ≤ u ∧ u < x := by
+  sorry
+
+/-- `Mertens.sieve_limit` needs `2 ≤ x`: for 1 the limit is 1 itself. Both programs return M(1) before they
+come to this. -/
+theorem Mertens.sieve_limit_one : 1 ^ 3 ≤ 1 ^ 2 ∧ 1 ^ 2 < (1 + 1) ^ 3 ∧ ¬ 1 < 1 := by
+  sorry
+
+/-- The comparison of both programs, which uses whole numbers only, orders the ratios M(n) / root(n)
+exactly. -/
+theorem Mertens.compare (m n : ℕ) (hm : 1 ≤ m) (hn : 1 ≤ n) (a b : ℤ) :
+    b * |b| * m < a * |a| * n ↔ (b : ℝ) / √n < (a : ℝ) / √m := by
+  sorry
+
+/-- `Mertens.compare` needs steps from 1 on. -/
+theorem Mertens.compare_zero : ¬ ((1 : ℤ) * |1| * (0 : ℕ) < 1 * |1| * (1 : ℕ) ↔
+    ((1 : ℤ) : ℝ) / √(1 : ℕ) < ((1 : ℤ) : ℝ) / √(0 : ℕ)) := by
+  sorry
+
+/-- The rule of `may_be_higher`: no later `n` with a total that is no larger has a higher ratio than a
+record that is not below 0. -/
+theorem Mertens.skip (m n : ℕ) (hm : 1 ≤ m) (hmn : m ≤ n) (a b : ℤ) (hab : a ≤ b) (hb : 0 ≤ b) :
+    (a : ℝ) / √n ≤ (b : ℝ) / √m := by
+  sorry
+
+/-- `Mertens.skip` needs a record that is not below 0: the total -1 has a higher ratio at step 2 than at
+step 1. -/
+theorem Mertens.skip_below : (-1 : ℤ) * |-1| * (2 : ℕ) < -1 * |-1| * (1 : ℕ) := by
+  sorry
+
+/-- `Mertens.skip` needs the later step: the total 1 has a higher ratio at step 1 than at step 2. -/
+theorem Mertens.skip_earlier : (1 : ℤ) * |1| * (1 : ℕ) < 1 * |1| * (2 : ℕ) := by
+  sorry
+
+/-- The bound of `may_hold_higher` in Rust: no ratio in a piece is above the one of its highest total at the
+first number of the piece, or at the last number when that total is below 0. -/
+theorem Mertens.top_of_piece (t : ℕ → ℤ) (a z n : ℕ) (T : ℤ) (ha : 1 ≤ a) (han : a ≤ n) (hnz : n ≤ z)
+    (hT : t n ≤ T) : (t n : ℝ) / √n ≤ (T : ℝ) / √((if 0 ≤ T then a else z : ℕ) : ℝ) := by
+  sorry
+
+/-- One look at the numbers `a` to `a + len - 1` from the record `b`: the record stays when none of them is
+higher, and otherwise it becomes the first of the highest among them. -/
+theorem Mertens.scan (t : ℕ → ℤ) (b a len : ℕ) (hb : 1 ≤ b) (ha : 1 ≤ a) (r : ℕ)
+    (hr : r = (List.range' a len).foldl
+      (fun m n => if t m * |t m| * n < t n * |t n| * m then n else m) b) :
+    (r = b ∧ ∀ n, a ≤ n → n < a + len → (t n : ℝ) / √n ≤ (t b : ℝ) / √b) ∨
+      ((a ≤ r ∧ r < a + len) ∧ (t b : ℝ) / √b < (t r : ℝ) / √r ∧
+        (∀ n, a ≤ n → n < a + len → (t n : ℝ) / √n ≤ (t r : ℝ) / √r) ∧
+        ∀ n, a ≤ n → n < r → (t n : ℝ) / √n < (t r : ℝ) / √r) := by
+  sorry
+
+/-- The walk in blocks of `w` numbers, as in Python. `t n` is the total at step `n`. A block is looked at
+only when it holds a total above the one of the record, or when the record is below 0. At the end the record
+`m` is the first place from `lo` to `hi` where `t n / √n` is highest. -/
+theorem Mertens.walk (t : ℕ → ℤ) (lo hi w : ℕ) (hlo : 1 ≤ lo) (hlh : lo ≤ hi) (hw : 1 ≤ w) (b : ℕ → ℕ)
+    (hb₀ : b 0 = lo)
+    (hb : ∀ j, b (j + 1) =
+      if (∃ n ∈ Finset.Ico (lo + j * w) (min (lo + j * w + w) (hi + 1)), t (b j) < t n) ∨ t (b j) < 0 then
+        (List.range' (lo + j * w) (min (lo + j * w + w) (hi + 1) - (lo + j * w))).foldl
+          (fun m n => if t m * |t m| * n < t n * |t n| * m then n else m) (b j)
+      else b j)
+    (m : ℕ) (hm : m = b ((hi - lo) / w + 1)) :
+    (lo ≤ m ∧ m ≤ hi) ∧ (∀ n, lo ≤ n → n ≤ hi → (t n : ℝ) / √n ≤ (t m : ℝ) / √m) ∧
+      ∀ n, lo ≤ n → n < m → (t n : ℝ) / √n < (t m : ℝ) / √m := by
+  sorry
+
+/-- The same walk on the turned totals finds the first place of the lowest ratio, as the Python program uses
+it. -/
+theorem Mertens.walk_lowest (t : ℕ → ℤ) (lo hi w : ℕ) (hlo : 1 ≤ lo) (hlh : lo ≤ hi) (hw : 1 ≤ w)
+    (b : ℕ → ℕ) (hb₀ : b 0 = lo)
+    (hb : ∀ j, b (j + 1) =
+      if (∃ n ∈ Finset.Ico (lo + j * w) (min (lo + j * w + w) (hi + 1)), -t (b j) < -t n) ∨
+          -t (b j) < 0 then
+        (List.range' (lo + j * w) (min (lo + j * w + w) (hi + 1) - (lo + j * w))).foldl
+          (fun m n => if -t m * |-t m| * n < -t n * |-t n| * m then n else m) (b j)
+      else b j)
+    (m : ℕ) (hm : m = b ((hi - lo) / w + 1)) :
+    (lo ≤ m ∧ m ≤ hi) ∧ (∀ n, lo ≤ n → n ≤ hi → (t m : ℝ) / √m ≤ (t n : ℝ) / √n) ∧
+      ∀ n, lo ≤ n → n < m → (t m : ℝ) / √m < (t n : ℝ) / √n := by
+  sorry
+
+/-- The walk of the Rust program for one of its two ends. Piece `p` goes from `a p` to `z p`, and `T p` is
+its highest total. In batch `j`, which has `v` pieces, every piece is judged by the record `b j` from before
+the batch; it is looked at again when it may hold a higher ratio or when the other end asks for it. The
+results `q j p` are joined in order, and a tie keeps the earlier one. The last record is the first place of
+the highest ratio. -/
+theorem Mertens.walk_pieces (t : ℕ → ℤ) (lo hi w v : ℕ) (hlo : 1 ≤ lo) (hlh : lo ≤ hi) (hw : 1 ≤ w)
+    (hv : 1 ≤ v) (a z : ℕ → ℕ) (ha : ∀ p, a p = lo + p * w) (hz : ∀ p, z p = min (a p + w - 1) hi)
+    (T : ℕ → ℤ) (hT : ∀ p, a p ≤ hi → IsGreatest (t '' Set.Icc (a p) (z p)) (T p))
+    (other : ℕ → Bool) (b : ℕ → ℕ) (g : ℕ → ℕ → ℕ) (q : ℕ → ℕ → ℕ)
+    (hq : ∀ j p, q j p = (List.range' (a p) (z p + 1 - a p)).foldl
+      (fun m n => if t m * |t m| * n < t n * |t n| * m then n else m) (b j))
+    (hb₀ : b 0 = lo) (hg₀ : ∀ j, g j 0 = b j) (hb : ∀ j, b (j + 1) = g j v)
+    (hg : ∀ j i, g j (i + 1) =
+      if a (j * v + i) ≤ hi ∧ (t (b j) * |t (b j)| *
+          ((if 0 ≤ T (j * v + i) then a (j * v + i) else z (j * v + i) : ℕ) : ℤ) <
+          T (j * v + i) * |T (j * v + i)| * b j ∨ other (j * v + i) = true) then
+        (if t (g j i) * |t (g j i)| * q j (j * v + i) <
+            t (q j (j * v + i)) * |t (q j (j * v + i))| * g j i then q j (j * v + i) else g j i)
+      else g j i)
+    (m : ℕ) (hm : m = b ((hi - lo) / (w * v) + 1)) :
+    (lo ≤ m ∧ m ≤ hi) ∧ (∀ n, lo ≤ n → n ≤ hi → (t n : ℝ) / √n ≤ (t m : ℝ) / √m) ∧
+      ∀ n, lo ≤ n → n < m → (t n : ℝ) / √n < (t m : ℝ) / √m := by
+  sorry
+
+/-- The total before the walk and the scores from `lo` on add up to M(n). -/
+theorem Mertens.place (lo n : ℕ) (hlo : 1 ≤ lo) (hn : lo ≤ n + 1) :
+    ∑ i ∈ Finset.Icc 1 (lo - 1), ArithmeticFunction.moebius i +
+      ∑ i ∈ Finset.Icc lo n, ArithmeticFunction.moebius i =
+      ∑ i ∈ Finset.Icc 1 n, ArithmeticFunction.moebius i := by
+  sorry
+
+/-- The weights of the quotients `a` to `e` add up to `y / a - y / (e + 1)`, where a difference below 0
+counts as 0. So Rust can count them with one subtraction. -/
+theorem Mertens.weights (y a e : ℕ) (ha : 1 ≤ a) :
+    ∑ q ∈ Finset.Icc a e, ((y / q - y / (q + 1) : ℕ) : ℤ) = ((y / a - y / (e + 1) : ℕ) : ℤ) := by
+  sorry
+
+/-- For one `i`: the quotients `x / i / k` from `a` to `z` belong to the `k` from `x / (z + 1) / i + 1` to
+`x / a / i`. -/
+theorem Mertens.pairs_of_piece (x i a z : ℕ) (ha : 1 ≤ a) (F : ℕ → ℤ) :
+    ∑ k ∈ (Finset.Icc 1 (x / i)).filter (fun k => a ≤ x / i / k ∧ x / i / k ≤ z), F (x / i / k) =
+      ∑ k ∈ Finset.Icc (x / (z + 1) / i + 1) (x / a / i), F (x / (i * k)) := by
+  sorry
+
+/-- The two loops of `by_pairs` in Rust go through every pair once: each `i` up to `r` with its `k`, and
+then each `k` from 2 on with its `i` above `r`. -/
+theorem Mertens.two_loops (top below L r : ℕ) (hr : r ≤ L) (hL : L ≤ below) (F : ℕ → ℕ → ℤ) :
+    ∑ i ∈ Finset.Icc 1 L, ∑ k ∈ Finset.Icc (below / i + 1) (top / i), F i k =
+      ∑ i ∈ Finset.Icc 1 r, ∑ k ∈ Finset.Icc (below / i + 1) (top / i), F i k +
+        ∑ k ∈ Finset.Icc 2 (top / (r + 1)),
+          ∑ i ∈ Finset.Icc (max (below / k + 1) (r + 1)) (min (top / k) L), F i k := by
+  sorry
+
+/-- `Mertens.two_loops` needs `r ≤ L`: otherwise the first loop takes an `i` that is not asked for. -/
+theorem Mertens.two_loops_beyond :
+    ∑ i ∈ Finset.Icc 1 1, ∑ _k ∈ Finset.Icc (1 / i + 1) (2 / i), (1 : ℤ) ≠
+      ∑ i ∈ Finset.Icc 1 2, ∑ _k ∈ Finset.Icc (1 / i + 1) (2 / i), (1 : ℤ) +
+        ∑ k ∈ Finset.Icc 2 (2 / (2 + 1)),
+          ∑ _i ∈ Finset.Icc (max (1 / k + 1) (2 + 1)) (min (2 / k) 1), (1 : ℤ) := by
+  sorry
+
+/-- `Mertens.two_loops` needs `L ≤ below`: otherwise a pair with `k = 1` is missed. -/
+theorem Mertens.two_loops_one :
+    ∑ i ∈ Finset.Icc 1 1, ∑ _k ∈ Finset.Icc (0 / i + 1) (1 / i), (1 : ℤ) ≠
+      ∑ i ∈ Finset.Icc 1 0, ∑ _k ∈ Finset.Icc (0 / i + 1) (1 / i), (1 : ℤ) +
+        ∑ k ∈ Finset.Icc 2 (1 / (0 + 1)),
+          ∑ _i ∈ Finset.Icc (max (0 / k + 1) (0 + 1)) (min (1 / k) 1), (1 : ℤ) := by
+  sorry
+
+/-- Splitting the `i` over `T` tasks, each with every `T`-th one, leaves the sum as it is. -/
+theorem Mertens.tasks (T L : ℕ) (hT : 1 ≤ T) (F : ℕ → ℤ) :
+    ∑ t ∈ Finset.range T, ∑ i ∈ (Finset.Icc 1 L).filter (fun i => (i - 1) % T = t), F i =
+      ∑ i ∈ Finset.Icc 1 L, F i := by
+  sorry
+
+/-- Every `q` from 1 to `u` lies in exactly one piece. -/
+theorem Mertens.each_once (u w q : ℕ) (hw : 1 ≤ w) (h1 : 1 ≤ q) (hq : q ≤ u) :
+    ((Finset.range ((u - 1) / w + 1)).filter fun j =>
+      1 + j * w ≤ q ∧ q ≤ min (1 + j * w + w - 1) u).card = 1 := by
+  sorry
+
+/-- The start of piece `j`, added up from the pieces before it, is the sum of the scores before the piece.
+-/
+theorem Mertens.before (u w : ℕ) (hw : 1 ≤ w) (s : ℕ → ℤ) (B : ℕ → ℤ) (hB₀ : B 0 = 0)
+    (hB : ∀ j, B (j + 1) = B j + ∑ n ∈ Finset.Icc (1 + j * w) (min (1 + j * w + w - 1) u), s n) (j : ℕ) :
+    B j = ∑ n ∈ Finset.Icc 1 (min (j * w) u), s n := by
+  sorry
+
+/-- The fast way without a table, as in Rust. The scores `s` must be right up to `u`, where the pieces end,
+and up to `x / (u + 1)`, the largest `i`; the program sieves the two parts apart. Piece `j` goes from `a j`
+to `z j`, and `t j q` counts from 0 at its start. `I j` is what the piece adds with its own counts, and `A
+j` how often its start `B j` is missing. A piece that starts up to the root of `x` goes through every `i`; a
+later one goes through the pairs `(i, k)` in two loops, split at any `r j`. Joined as `I j + B j * A j`, the
+pieces give M(x), for every `u` below `x`. -/
+theorem Mertens.pieces (x u w : ℕ) (hux : u < x) (hw : 1 ≤ w) (s : ℕ → ℤ)
+    (hs : ∀ n, 1 ≤ n → n ≤ max u (x / (u + 1)) → s n = ArithmeticFunction.moebius n)
+    (a z : ℕ → ℕ) (ha : ∀ j, a j = 1 + j * w) (hz : ∀ j, z j = min (a j + w - 1) u)
+    (t : ℕ → ℕ → ℤ) (ht : ∀ j q, t j q = ∑ n ∈ Finset.Icc (a j) q, s n)
+    (B : ℕ → ℤ) (hB₀ : B 0 = 0) (hB : ∀ j, B (j + 1) = B j + t j (z j))
+    (r : ℕ → ℕ) (hr : ∀ j, r j ≤ x / (u + 1)) (I A : ℕ → ℤ)
+    (hI : ∀ j, a j ≤ Nat.sqrt x → I j = ∑ i ∈ Finset.Icc 1 (x / (u + 1)), s i *
+      (∑ k ∈ Finset.Icc (x / i / (z j + 1) + 1) (min (x / i / a j) (Nat.sqrt (x / i))), t j (x / i / k) +
+        ∑ q ∈ Finset.Icc (a j) (min (z j) (x / i / (Nat.sqrt (x / i) + 1))),
+          ((x / i / q - x / i / (q + 1) : ℕ) : ℤ) * t j q))
+    (hA : ∀ j, a j ≤ Nat.sqrt x → A j = ∑ i ∈ Finset.Icc 1 (x / (u + 1)), s i *
+      (∑ _k ∈ Finset.Icc (x / i / (z j + 1) + 1) (min (x / i / a j) (Nat.sqrt (x / i))), 1 +
+        ((x / i / a j - x / i / (min (z j) (x / i / (Nat.sqrt (x / i) + 1)) + 1) : ℕ) : ℤ)))
+    (hI' : ∀ j, Nat.sqrt x < a j → I j =
+      ∑ i ∈ Finset.Icc 1 (r j), ∑ k ∈ Finset.Icc (x / (z j + 1) / i + 1) (x / a j / i),
+          s i * t j (x / (i * k)) +
+        ∑ k ∈ Finset.Icc 2 (x / a j / (r j + 1)),
+          ∑ i ∈ Finset.Icc (max (x / (z j + 1) / k + 1) (r j + 1)) (min (x / a j / k) (x / (u + 1))),
+            s i * t j (x / (i * k)))
+    (hA' : ∀ j, Nat.sqrt x < a j → A j =
+      ∑ i ∈ Finset.Icc 1 (r j), ∑ _k ∈ Finset.Icc (x / (z j + 1) / i + 1) (x / a j / i), s i +
+        ∑ k ∈ Finset.Icc 2 (x / a j / (r j + 1)),
+          ∑ i ∈ Finset.Icc (max (x / (z j + 1) / k + 1) (r j + 1)) (min (x / a j / k) (x / (u + 1))),
+            s i) :
+    ∑ i ∈ Finset.Icc 1 (x / (u + 1)), s i -
+        ∑ j ∈ Finset.range ((u - 1) / w + 1), (I j + B j * A j) =
+      ∑ n ∈ Finset.Icc 1 x, ArithmeticFunction.moebius n := by
+  sorry
+
+/-- The whole Python program for `x` from 2 on: the limit `u` from the corrected cube root of `x * x`, the
+sieve up to `u`, the running totals and the sum of the `S`. The result is M(x). -/
+theorem Mertens.python (x root : ℕ) (hx : 2 ≤ x) (v : ℝ) (hv : v ^ 3 = ((x * x : ℕ) : ℝ))
+    (hroot : |(root : ℝ) - v| < 1) (u : ℕ) (hu : u = root - if x * x < root ^ 3 then 1 else 0)
+    (c : ℕ → ℕ → Bool) (s : ℕ → ℕ → ℤ)
+    (hc₀ : ∀ n, c 0 n = false) (hs₀ : ∀ n, s 0 n = if n = 0 then 0 else 1)
+    (hc : ∀ j n, c (j + 1) n = if c j (j + 2) = false ∧ j + 2 ≤ Nat.sqrt u ∧
+      (j + 2) * (j + 2) ≤ n ∧ j + 2 ∣ n then true else c j n)
+    (hs : ∀ j n, s (j + 1) n = if c j (j + 2) = false ∧ j + 2 ∣ n then
+      (if j + 2 ≤ Nat.sqrt u ∧ (j + 2) * (j + 2) ∣ n then 0 else -s j n) else s j n)
+    (T S : ℕ → ℤ) (hT : ∀ q, q ≤ u → T q = ∑ n ∈ Finset.Icc 1 q, s (u - 1) n)
+    (hS : ∀ y, S y = 1 - ∑ k ∈ Finset.Icc (y / (u + 1) + 1) (Nat.sqrt y), T (y / k)
+      - ∑ q ∈ Finset.Icc 1 (y / (Nat.sqrt y + 1)), ((y / q - y / (q + 1) : ℕ) : ℤ) * T q) :
+    ∑ i ∈ Finset.Icc 1 (x / (u + 1)), s (u - 1) i * S (x / i) =
+      ∑ n ∈ Finset.Icc 1 x, ArithmeticFunction.moebius n := by
+  sorry
+
+/-- The places of the walker after 1 to 10 steps, as in the README. So M(10) = -1. -/
+theorem Mertens.first_ten :
+    (List.range' 1 10).map (fun x => ∑ n ∈ Finset.Icc 1 x, ArithmeticFunction.moebius n) =
+      [1, 0, -1, -1, -2, -1, -2, -2, -2, -1] := by
+  sorry
+
+/-- What the README works out by hand: with a sieve up to 9 the short lines for 40, 20, 13 and 10 give -7,
+-4, -3 and -1. -/
+theorem Mertens.short_lines_for_forty :
+    [40, 20, 13, 10].map (fun y => 1 - ∑ k ∈ (Finset.Icc 1 y).filter (fun k => y / k ≤ 9),
+      ∑ n ∈ Finset.Icc 1 (y / k), ArithmeticFunction.moebius n) = [-7, -4, -3, -1] := by
+  sorry
+
+/-- M(40) = 0, as the README finds by hand. -/
+theorem Mertens.forty : ∑ n ∈ Finset.Icc 1 40, ArithmeticFunction.moebius n = 0 := by
+  sorry
+
+/-- M(100) = 1, as in the README's table. -/
+theorem Mertens.hundred : ∑ n ∈ Finset.Icc 1 100, ArithmeticFunction.moebius n = 1 := by
+  sorry
+
+/-- From step 2 to step 10 the walker is nearest to the lower fence at step 5, where he stands at -2, and at
+no other step so near. -/
+theorem Mertens.first_row :
+    (∀ n, 2 ≤ n → n ≤ 10 → n ≠ 5 →
+      ((-2 : ℤ) : ℝ) / √(5 : ℕ) < ((∑ i ∈ Finset.Icc 1 n, ArithmeticFunction.moebius i : ℤ) : ℝ) / √n) ∧
+    ∑ i ∈ Finset.Icc 1 5, ArithmeticFunction.moebius i = -2 := by
+  sorry
+
+/-- `Mertens.fast` needs `u` to be at least the root of `x`: with `x = 12`, whose root is 3, and `u = 2` the
+sum is wrong, even with tables that go on beyond `u`. -/
+theorem Mertens.fast_below_root :
+    Nat.sqrt 12 = 2 + 1 ∧ ∑ i ∈ Finset.Icc 1 (12 / (2 + 1)), ArithmeticFunction.moebius i *
+      (1 - ∑ k ∈ Finset.Icc (12 / i / (2 + 1) + 1) (Nat.sqrt (12 / i)),
+          ∑ n ∈ Finset.Icc 1 (12 / i / k), ArithmeticFunction.moebius n
+        - ∑ q ∈ Finset.Icc 1 (12 / i / (Nat.sqrt (12 / i) + 1)),
+          ((12 / i / q - 12 / i / (q + 1) : ℕ) : ℤ) *
+            ∑ n ∈ Finset.Icc 1 q, ArithmeticFunction.moebius n) ≠
+      ∑ n ∈ Finset.Icc 1 12, ArithmeticFunction.moebius n := by
+  sorry
+
+/-- `Mertens.pieces` needs right scores up to `x / (u + 1)` and not only up to `u`: with `x = 12` and `u =
+2` the one piece goes from 1 to 2, and a wrong score of 4 makes the sum wrong. -/
+theorem Mertens.pieces_short_table (s t : ℕ → ℤ)
+    (hs : ∀ n, s n = if n = 4 then 1 else ArithmeticFunction.moebius n)
+    (ht : ∀ q, t q = ∑ n ∈ Finset.Icc 1 q, s n) :
+    ∑ i ∈ Finset.Icc 1 (12 / (2 + 1)), s i - ∑ i ∈ Finset.Icc 1 (12 / (2 + 1)), s i *
+        (∑ k ∈ Finset.Icc (12 / i / (2 + 1) + 1) (min (12 / i / 1) (Nat.sqrt (12 / i))), t (12 / i / k) +
+          ∑ q ∈ Finset.Icc 1 (min 2 (12 / i / (Nat.sqrt (12 / i) + 1))),
+            ((12 / i / q - 12 / i / (q + 1) : ℕ) : ℤ) * t q) ≠
+      ∑ n ∈ Finset.Icc 1 12, ArithmeticFunction.moebius n := by
+  sorry
+
+/-- `Mertens.fast` needs `u < x`: with `u = x = 1` nothing is added, and M(1) = 1. -/
+theorem Mertens.fast_all_sieved (S : ℕ → ℤ) :
+    ∑ i ∈ Finset.Icc 1 (1 / (1 + 1)), ArithmeticFunction.moebius i * S (1 / i) ≠
+      ∑ n ∈ Finset.Icc 1 1, ArithmeticFunction.moebius n := by
+  sorry
+
+/-- The pieces need `1 ≤ w`: with pieces of no length the number 1 is in none. -/
+theorem Mertens.each_once_zero : ((Finset.range ((1 - 1) / 0 + 1)).filter fun j =>
+    1 + j * 0 ≤ 1 ∧ 1 ≤ min (1 + j * 0 + 0 - 1) 1).card = 0 := by
+  sorry
+
+/-- For all totals there is a run of the walk, so `Mertens.walk` is not an empty statement. -/
+theorem Mertens.walk_exists (t : ℕ → ℤ) (lo hi w : ℕ) : ∃ b : ℕ → ℕ, b 0 = lo ∧ ∀ j, b (j + 1) =
+      if (∃ n ∈ Finset.Ico (lo + j * w) (min (lo + j * w + w) (hi + 1)), t (b j) < t n) ∨ t (b j) < 0 then
+        (List.range' (lo + j * w) (min (lo + j * w + w) (hi + 1) - (lo + j * w))).foldl
+          (fun m n => if t m * |t m| * n < t n * |t n| * m then n else m) (b j)
+      else b j := by
+  sorry
+
+/-- `Mertens.walk` needs `1 ≤ lo`: from step 0 the comparison keeps 0 even when step 1 is higher. -/
+theorem Mertens.walk_from_zero :
+    (List.range' 0 2).foldl (fun m n => if (m : ℤ) * |(m : ℤ)| * n < (n : ℤ) * |(n : ℤ)| * m then n
+      else m) 0 = 0 ∧ ((0 : ℤ) : ℝ) / √(0 : ℕ) < ((1 : ℤ) : ℝ) / √(1 : ℕ) := by
+  sorry
+
+/-- `Mertens.walk` needs `1 ≤ w`: with blocks of no length the record never leaves `lo`. -/
+theorem Mertens.walk_no_width (t : ℕ → ℤ) (lo hi : ℕ) (b : ℕ → ℕ) (hb₀ : b 0 = lo)
+    (hb : ∀ j, b (j + 1) =
+      if (∃ n ∈ Finset.Ico (lo + j * 0) (min (lo + j * 0 + 0) (hi + 1)), t (b j) < t n) ∨ t (b j) < 0 then
+        (List.range' (lo + j * 0) (min (lo + j * 0 + 0) (hi + 1) - (lo + j * 0))).foldl
+          (fun m n => if t m * |t m| * n < t n * |t n| * m then n else m) (b j)
+      else b j) (j : ℕ) : b j = lo := by
+  sorry
+
+/-- `Mertens.walk_pieces` needs `1 ≤ v`: with no piece in a batch the record never changes. -/
+theorem Mertens.walk_no_batch (b : ℕ → ℕ) (g : ℕ → ℕ → ℕ) (hg₀ : ∀ j, g j 0 = b j)
+    (hb : ∀ j, b (j + 1) = g j 0) (j : ℕ) : b j = b 0 := by
+  sorry
+
+end

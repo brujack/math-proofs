@@ -1,0 +1,60 @@
+import Primepi
+import Mathlib.Tactic.NormNum
+
+/-! A theorem whose conditions contradict each other says nothing. Here each headline is applied to
+a run that the library says exists, so its conditions can hold together. Scratch file, not part of
+the library. -/
+
+/-- `Primepi.legendre`, for every `x` from 1 on. -/
+theorem legendre_met (x : ℕ) (hx : 1 ≤ x) : ∃ D : ℕ → ℕ → ℕ → ℤ,
+    (x : ℤ) - D x (Nat.primeCounting x.sqrt) 0 + Nat.primeCounting x.sqrt - 1 =
+      Nat.primeCounting x := by
+  obtain ⟨D, hD⟩ := Primepi.legendre_run_exists
+  exact ⟨D, Primepi.legendre x hx D hD⟩
+
+/-- `Primepi.meissel`, for every allowed `c`, with the sheet right everywhere. -/
+theorem meissel_met (x c : ℕ) (hc : 0 < c) (hx : c * c * c ≤ x) : ∃ D : ℕ → ℕ → ℕ → ℤ,
+    (x : ℤ) - D x (Nat.primeCounting x.sqrt) 0 + Nat.primeCounting x.sqrt - 1 =
+      Nat.primeCounting x := by
+  obtain ⟨D, hD⟩ := Primepi.meissel_run_exists (fun n => (Nat.primeCounting n : ℤ))
+  exact ⟨D, Primepi.meissel x c hc hx _ (fun _ _ => rfl) D hD⟩
+
+/-- Such a `c` exists: the program's, at x = 1000. -/
+theorem meissel_cube : 0 < 10 ∧ 10 * 10 * 10 ≤ 1000 := by norm_num
+
+/-- `Primepi.table`, for every `x` from 1 on. -/
+theorem table_met (x : ℕ) (hx : 1 ≤ x) : ∃ S : ℕ → (ℕ → ℤ) × (ℕ → ℤ),
+    (S x.sqrt).2 1 = Nat.primeCounting x := by
+  obtain ⟨S, hs, hl, hS⟩ := Primepi.table_run_exists x
+  exact ⟨S, Primepi.table x hx S hs hl hS⟩
+
+/-- The program's cut at x = 1000 is 20, and it is allowed. -/
+theorem cut_1000 : 1000 < (20 + 1) * (20 + 1) * (20 + 1) ∧ 20 * 20 ≤ 1000 := by
+  refine Primepi.cut_fits 1000 10 20 (by norm_num) (by norm_num) ?_
+  have : Nat.sqrt 1000 = 31 := (Nat.eq_sqrt.2 ⟨by norm_num, by norm_num⟩).symm
+  rw [this]; norm_num
+
+/-- `Primepi.lmo` at x = 1000 with that cut: `T`, `C` and `A` are defined outright, and every
+condition holds. -/
+theorem lmo_met : ∃ (T : ℕ → ℤ) (C : ℕ → ℕ → ℕ → ℕ) (A : ℕ → List (ℕ × ℤ) → ℤ × ℕ × ℕ),
+    (∀ n ≤ 1000 / 20, T n = Nat.primeCounting n) ∧
+    (∀ b s u, C b s u = ((Finset.Icc s (min u (1000 / 20))).filter fun n =>
+      ∀ i < min b (Nat.primeCounting (Nat.sqrt (Nat.sqrt 1000))), ¬ Nat.nth Nat.Prime i ∣ n).card) ∧
+    (∀ b L, A b L = L.foldl (fun t l =>
+      if l.1 < Nat.nth Nat.Prime b * Nat.nth Nat.Prime b then (t.1 - l.2 * (T l.1 - b + 1), t.2)
+      else (t.1 - l.2 * ((t.2.1 + C b t.2.2 l.1 : ℕ) : ℤ), t.2.1 + C b t.2.2 l.1, l.1 + 1))
+      (0, 0, 1)) :=
+  ⟨_, _, _, fun _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl⟩
+
+/-- The headline accepts what `lmo_met` provides, so these are its conditions, all of them. -/
+theorem lmo_applied : True := by
+  obtain ⟨T, C, A, hT, hC, hA⟩ := lmo_met
+  have _h := Primepi.lmo 1000 20 (by norm_num) cut_1000.1 cut_1000.2 T hT C hC A hA
+  trivial
+
+#print axioms legendre_met
+#print axioms meissel_met
+#print axioms table_met
+#print axioms cut_1000
+#print axioms lmo_met
+#print axioms lmo_applied

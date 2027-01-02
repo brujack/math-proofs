@@ -1,0 +1,374 @@
+"""Compare the statements of skeleton.lean with the real programs, on small inputs.
+
+Reads prime/prime-rs/src/lib.rs (Rust) and docs/superpowers/evidence/readme-ways/prime.py (the lesson's
+Python) from the `math` repo at a named commit, builds the Rust file in a temporary directory, and compares
+both with the functions M, O, P, A, D, W, C, G, S, B and T as the hypotheses of the headlines give them.
+Run: python3 check.py [path of the math repo]. Needs git, and cargo with rayon in its local cache.
+"""
+
+import ast
+import math
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import types
+from collections import Counter
+from pathlib import Path
+
+if not __debug__:
+    sys.exit("run without -O")
+REPO = sys.argv[1] if len(sys.argv) > 1 else "/home/bruce/git-repos/personal/math"
+COMMIT = "cdca9c34434609990c887033cf52bb052d0e8361"
+seen = Counter()
+
+
+def show(path):
+    return subprocess.run(["git", "-C", REPO, "show", f"{COMMIT}:{path}"], check=True,
+                          capture_output=True, text=True).stdout
+
+
+def same(kind, a, b, where):
+    seen[kind] += 1
+    if a != b:
+        sys.exit(f"FAIL {kind} at {where}: {str(a)[:200]} != {str(b)[:200]}")
+
+
+# The functions as the hypotheses have them. `v` names a deliberately wrong variant, or is "".
+# `U` is the word size of `PrimeList.program_words`: each sum and product is cut off there. With U = BIG
+# nothing here is ever cut off, and the functions are those of the headlines.
+
+BIG = 2**200
+turns = 0
+
+
+class Endless(Exception):
+    """A loop that went on for longer than any right run."""
+
+
+def turn():
+    global turns
+    turns += 1
+    if turns > 10**9:
+        raise Endless
+
+
+def run_M(c, i, j, n, U):
+    c = set(c)  # the boxes that are crossed out
+    while j <= n:
+        turn()
+        c.add(j)
+        j = (j + i) % U
+    return c
+
+
+def run_O(n, v="", U=BIG):
+    c, i = {0, 1}, 2
+    while (i * i % U < n) if v == "outer stops early" else (i * i % U <= n):
+        turn()
+        if i not in c:
+            c = run_M(c, i, i * i % U + (i if v == "inner starts late" else 0), n, U)
+        i = (i + 1) % U
+    return c
+
+
+def P(s, v="", U=BIG):
+    if s < 2:
+        return []
+    c = run_O(s, v, U)
+    return [i for i in range(2, 2 + (s - 1)) if i not in c]
+
+
+def D(lo, p, v="", U=BIG):
+    a = lo if lo % p == 0 else (lo + (p - lo % p)) % U
+    return (a + p) % U if a % 2 == 0 and v != "no odd step" else a
+
+
+def W(b, p, n, i, v="", U=BIG):
+    b = dict(b)  # bytes, 0 where nothing is stored
+    while (i <= n) if v == "one bit too far" else (i < n):
+        turn()
+        b[i // 8] = b.get(i // 8, 0) | (1 << (i % 8))
+        i = (i + (2 * p if v == "double stride" else p)) % U
+    return b
+
+
+def G(small, lo, e, seg, v="", U=BIG):
+    hi = min((lo + seg) % U, (e + 1) % U)
+    if hi <= lo:
+        return []
+    n = (hi - lo) // 2 if v == "half rounded down" else (hi - lo + 1) // 2
+    b = {}
+    for p in small:
+        if p == 2:
+            continue
+        d = D(lo, p, v, U)
+        if hi <= d:
+            continue
+        b = W(b, p, n, (d - lo) // 2, v, U)
+    return [(lo + i * 2) % U for i in range(n) if b.get(i // 8, 0) & (1 << (i % 8)) == 0]
+
+
+def S(a, e, seg, v="", U=BIG):
+    out = [a]
+    while ((a + seg) % U < e) if v == "last page lost" else ((a + seg) % U <= e):
+        turn()
+        a = (a + seg) % U
+        out.append(a)
+    return out
+
+
+def program(L, block, seg, s, v="", U=BIG):
+    small = P(s, v, U)
+    if L <= s:
+        return small, len(small), 0
+    a = s + 1 if v == "start at s + 1" else (s + 1 + s % 2) % U
+    o, t, d = list(small), len(small), 0
+    while a <= L:
+        turn()
+        e = min((a + block) % U - (0 if v == "block one too long" else 1), L)
+        for x in S(a, e, seg, v, U):
+            page = G(small, x, e, seg, v, U)
+            o += page
+            t = (t + len(page)) % U
+        d = (d + (e - a + 1)) % U
+        a = (e + (2 if v == "gap between blocks" else 1)) % U
+    return o, t, d
+
+
+def T(n, Q, v=""):
+    for p in Q:
+        if (n <= p * p) if v == "stop at the square" else (n < p * p):
+            return True
+        if n % p == 0:
+            return False
+    return True
+
+
+def asking(N, v=""):
+    out = []
+    for n in range(2, 2 + max(N - 1, 0)):
+        if T(n, out, v):
+            out.append(n)
+    return out
+
+
+# What the headlines say.
+
+
+def is_prime(m):
+    return m > 1 and all(m % d for d in range(2, math.isqrt(m) + 1))
+
+
+PRIMES = [m for m in range(6000) if is_prime(m)]
+
+
+def primes(lo, hi):
+    return [m for m in PRIMES if lo <= m < hi]
+
+
+def root(L):
+    return int(math.sqrt(L)) + 1  # as in Rust: (limit as f64).sqrt() as u64 + 1
+
+
+DRIVER = r"""
+use primecheck::*;
+use std::io::BufRead;
+fn main() {
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        let w: Vec<&str> = line.split(' ').collect();
+        let n: Vec<u64> = w[1..].iter().map(|x| x.parse().unwrap()).collect();
+        match w[0] {
+            "small" => println!("{:?}", small_sieve(n[0])),
+            "page" => println!("{:?}", sieve_segment(n[0], n[1], &small_sieve(n[2]), n[3])),
+            "all" => {
+                let mut out = Vec::new();
+                let (c, d) = find_primes_sized(n[0], &mut out, n[1], n[2]).unwrap();
+                let text = String::from_utf8(out).unwrap();
+                let v: Vec<u64> = text.lines().map(|l| l.parse().unwrap()).collect();
+                println!("({:?}, {}, {})", v, c, d);
+            }
+            "root" => println!("{}", (n[0] as f64).sqrt() as u64 + 1),
+            "percent" => println!("{:?}", format_phase2_progress(n[0], n[1], 1.0)),
+            _ => panic!(),
+        }
+    }
+}
+"""
+
+
+def build(where):
+    (where / "src").mkdir()
+    (where / "src/lib.rs").write_text(show("prime/prime-rs/src/lib.rs"))
+    (where / "src/main.rs").write_text(DRIVER)
+    (where / "Cargo.toml").write_text(
+        '[package]\nname = "primecheck"\nversion = "0.0.0"\nedition = "2024"\n'
+        '[dependencies]\nrayon = "1"\n[workspace]\n')
+    for extra in ([], ["--release"]):
+        subprocess.run(["cargo", "build", "--offline", "-q", *extra], cwd=where, check=True,
+                       env={**os.environ, "CARGO_TARGET_DIR": str(where / "target")})
+
+
+def ask(where, lines, kind="release"):
+    return subprocess.run([where / f"target/{kind}/primecheck"], input="\n".join(lines) + "\n",
+                          text=True, capture_output=True,
+                          env={**os.environ, "RAYON_NUM_THREADS": "2"})
+
+
+def rust(where, lines):
+    r = ask(where, lines)
+    if r.returncode:
+        sys.exit("FAIL: the Rust driver stopped: " + r.stderr[-300:])
+    out = [ast.literal_eval(x) for x in r.stdout.splitlines()]
+    assert len(out) == len(lines)
+    return out
+
+
+SIZES = [(64, 16), (8, 4), (2, 2), (100, 6), (16, 64), (4096, 512)]
+
+
+def check_headlines():
+    for n in range(0, 700):
+        same("small_sieve", P(n), primes(0, n + 1), n)
+    module = types.ModuleType("prime_ways")
+    source = "docs/superpowers/evidence/readme-ways/prime.py"
+    module.__file__ = str(Path(REPO) / source)
+    exec(compile(show(source), "prime.py", "exec"), module.__dict__)
+    for N in range(0, 700):
+        same("asking", asking(N), primes(0, N + 1), N)
+        same("asking = Python", asking(N), list(module.trial_division(N, [0, 0])), N)
+    for s in range(0, 24):
+        small = primes(0, s + 1)
+        for lo in range(s + 1, (s + 1) ** 2 + 3):
+            if lo % 2 == 0:
+                continue
+            for e in {lo - 1, lo, (s + 1) ** 2 - 1, random.randrange((s + 1) ** 2)}:
+                if e >= (s + 1) ** 2:
+                    continue
+                for seg in (0, 1, 2, 5, 16, 64, 1000):
+                    same("page", G(small, lo, e, seg), primes(lo, min(lo + seg, e + 1)),
+                         (s, lo, e, seg))
+    for L in range(2, 1100):
+        for block, seg in SIZES if L < 300 else SIZES[:2]:
+            want = (primes(0, L + 1), len(primes(0, L + 1)))
+            fits = [s for s in range(2, L + 1) if L < (s + 1) ** 2]
+            for s in {root(L), fits[0], fits[-1], random.choice(fits)}:
+                assert 2 <= s <= L < (s + 1) ** 2
+                same("program", program(L, block, seg, s),
+                     (*want, max(0, L + 1 - (s + 1 + s % 2))), (L, block, seg, s))
+
+
+def check_words():
+    """`program_words` at the smallest word size that its condition allows, and at smaller ones."""
+    global turns
+    for L in range(2, 200):
+        for block, seg in ((64, 16), (8, 4), (2, 2)):
+            for s in {root(L), L if L < 20 else root(L) + 1}:
+                assert 2 <= s <= L < (s + 1) ** 2
+                right = program(L, block, seg, s)
+                U = L + block + seg + (s + 2) ** 2 + 1
+                same("program_words", program(L, block, seg, s, U=U), right, (L, block, seg, s, U))
+                turns = 10**9 - 5000
+                try:
+                    wrong = program(L, block, seg, s, U=L + 1) != right
+                except (Endless, ZeroDivisionError):
+                    wrong = True
+                turns = 0
+                seen["words too short"] += wrong
+    for L in [10**n for n in range(1, 19)]:
+        for s in (root(L), root(L) + 1):
+            same("fits", L + 10**8 + 2**19 + (s + 2) ** 2 < 2**64 and s <= 10**9 + 2, True, L)
+
+
+def check_side():
+    for got, want in [
+        (G([2], 4, 5, 2), [4]), (G([2, 3], 3, 4, 2), []), (G([2], 9, 9, 2), [9]),
+        (program(9, 2, 2, 2)[0], [2, 3, 5, 7, 9]), (program(2, 2, 2, 3)[0], [2, 3]),
+        (program(2, 2, 2, 1)[0], []), (program(8, 3, 2, 2)[0], [2, 3, 5, 6, 8]),
+        (program(8, 4, 3, 2)[0], [2, 3, 5, 6, 7]),
+    ]:
+        same("needed", got, want, want)
+    for L in [10**n for n in range(1, 19)]:
+        same("root of 10^N", root(L), math.isqrt(L) + 1, L)
+    for _ in range(20000):
+        k = random.randrange(2, 2**32)
+        for L in (k * k - 1, k * k, k * k + 1):
+            r = int(math.sqrt(L))
+            seen["root one too high"] += r == math.isqrt(L) + 1
+            same("root near a square", L < 4 or (2 <= r + 1 <= L < (r + 2) ** 2), True, L)
+
+
+def check_rust(where):
+    build(where)
+    for n, got in enumerate(rust(where, [f"small {n}" for n in range(700)])):
+        same("small_sieve = Rust", got, P(n), n)
+    # Also where the conditions of the headlines fail.
+    cases = [(lo, e, s, seg) for s in range(0, 40, 3) for seg in (2, 16, 64, 600)
+             for lo in random.sample(range(1, 2000), 40) for e in (lo - 1, lo, lo + 30, 1999)]
+    for x, got in zip(cases, rust(where, ["page %d %d %d %d" % x for x in cases]), strict=True):
+        same("page = Rust", got, G(primes(0, x[2] + 1), x[0], x[1], x[3]), x)
+    cases = [(L, b, g) for L in range(2, 1100) for b, g in (SIZES if L < 300 else SIZES[:2])]
+    cases += [(L, 9, 4) for L in range(20, 200)] + [(L, 16, 5) for L in range(20, 200)]
+    for x, got in zip(cases, rust(where, ["all %d %d %d" % x for x in cases]), strict=True):
+        same("program = Rust", got, program(*x, root(x[0])), x)
+    powers = [10**n for n in range(1, 19)]
+    for L, got in zip(powers, rust(where, [f"root {L}" for L in powers]), strict=True):
+        same("root = Rust", got, root(L), L)
+    # Two faults that this work found in the Rust code, repaired at this commit.
+    x = 2 * 10**17
+    for kind in ("debug", "release"):
+        r = ask(where, ["all 4 64 16", f"percent {x} {10**18}"], kind)
+        lines = r.stdout.splitlines()
+        same("limit 4 works", (r.returncode, ast.literal_eval(lines[0])), (0, ([2, 3], 2, 0)), kind)
+        line = ast.literal_eval(lines[1])
+        print(f"progress line of a {kind} build at 2*10^17 of 10^18:", line.strip())
+        same("progress shows 20%", int(re.search(r"(\d+)%", line)[1]), 20, kind)
+
+
+def check_variants():
+    for v in ("outer stops early", "inner starts late"):
+        caught = any(P(n, v) != primes(0, n + 1) for n in range(200))
+        same("variant caught", caught, True, v)
+    v = "stop at the square"
+    same("variant caught", any(asking(N, v) != primes(0, N + 1) for N in range(200)), True, v)
+    for v in ("no odd step", "double stride", "half rounded down", "last page lost",
+              "start at s + 1", "block one too long", "gap between blocks"):
+        caught = any(program(L, b, g, root(L), v)[0] != primes(0, L + 1)
+                     for L in range(2, 300) for b, g in SIZES)
+        same("variant caught", caught, True, v)
+    # One bit too far stays outside the numbers that are read, so the list does not notice it.
+    v = "one bit too far"
+    caught = any(program(L, b, g, root(L), v)[0] != primes(0, L + 1)
+                     for L in range(2, 300) for b, g in SIZES)
+    same("variant not noticed by the list", caught, False, v)
+
+
+LEAST = {
+    "small_sieve": 700, "asking": 700, "asking = Python": 700, "page": 20000, "program": 9000,
+    "needed": 8, "program_words": 1000, "words too short": 1000, "fits": 36, "root of 10^N": 18, "root near a square": 60000, "root one too high": 1000,
+    "small_sieve = Rust": 700, "page = Rust": 8960, "program = Rust": 3700, "root = Rust": 18,
+    "limit 4 works": 2, "progress shows 20%": 2, "variant caught": 10, "variant not noticed by the list": 1,
+}
+
+
+def main():
+    random.seed(1)
+    check_headlines()
+    check_side()
+    check_words()
+    with tempfile.TemporaryDirectory() as d:
+        check_rust(Path(d))
+    check_variants()
+    for kind, n in LEAST.items():
+        print(f"{kind}: {seen[kind]}")
+        if seen[kind] < n:
+            sys.exit(f"FAIL: only {seen[kind]} cases of {kind}, expected {n}")
+    if set(LEAST) != set(seen):
+        sys.exit(f"FAIL: uncounted kinds {set(LEAST) ^ set(seen)}")
+    print("failures: 0")
+
+
+main()

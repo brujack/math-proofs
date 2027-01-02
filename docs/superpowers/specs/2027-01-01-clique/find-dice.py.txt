@@ -1,0 +1,90 @@
+"""Finds the 256 dice with eight spots of `MaxClique.first_half` and `second_half` with the SAT solver CaDiCaL.
+
+Usage: python3 find-dice.py.txt <path of cadical> <new file for the input of the solver>
+Writes the input, runs `cadical -q -t 60 <file>`, checks every two of the dice and prints their numbers, sorted.
+
+A die with eight spots has the number of its block `w` (one bit for each spot: colours 0 and 1, or 2 and 3) and eight
+further bits `b(w)`; the colour on the spot `i` is `2 * bit i of w + bit i of b(w)`. Of 256 dice that all go together
+exactly one is in each block, so the question is for `b`. To keep it small the script asks for a set that one reshuffling
+maps to itself: `b(P(w) ^ 116) = P(b(w)) ^ 13`, where `P` moves the bit `i` to the place `PLACES[i]`. This `P` and these two
+numbers came from random tries. Nothing rests on the solver or on this script: Lean checks every two of the dice."""
+import subprocess
+import sys
+
+N, PLACES, FLIP_W, FLIP_B = 8, [7, 6, 5, 2, 3, 4, 0, 1], 116, 13
+if len(sys.argv) != 3:
+    sys.exit(__doc__)
+
+
+def move(w):
+    return sum((w >> i & 1) << PLACES[i] for i in range(N))
+
+
+# Bits that the reshuffling forces to be equal or opposite share one variable.
+parent, sign = list(range(256 * N)), [0] * (256 * N)
+
+
+def find(x):
+    s = 0
+    while parent[x] != x:
+        s ^= sign[x]
+        x = parent[x]
+    return x, s
+
+
+for w in range(256):
+    w2 = move(w) ^ FLIP_W
+    for i in range(N):
+        (a, s), (b, t) = find(w * N + i), find(w2 * N + PLACES[i])
+        e = FLIP_B >> PLACES[i] & 1
+        if a == b:
+            assert s ^ t == e, "the reshuffling contradicts itself"
+        else:
+            parent[a], sign[a] = b, s ^ t ^ e
+roots = sorted({find(x)[0] for x in range(256 * N)})
+index = {r: j + 1 for j, r in enumerate(roots)}
+literal = [-index[r] if s else index[r] for r, s in map(find, range(256 * N))]
+variables, equal, rules, clauses = len(index), {}, [], set()
+
+
+def same(x, y):
+    """A literal that says: the bits x and y are equal. True or False when that is known."""
+    global variables
+    a, b = literal[x], literal[y]
+    if abs(a) == abs(b):
+        return a == b
+    key = (min(abs(a), abs(b)), max(abs(a), abs(b)))
+    if key not in equal:
+        variables += 1
+        v = equal[key] = variables
+        p, q = abs(a), abs(b)
+        rules.extend([(-v, -p, q), (-v, p, -q), (v, p, q), (v, -p, -q)])
+    return equal[key] if (a < 0) == (b < 0) else -equal[key]
+
+
+def add(clause):
+    if any(x is True for x in clause):
+        return
+    clause = tuple(sorted({x for x in clause if x is not False}))
+    assert clause, "no such set"
+    clauses.add(clause)
+
+
+for w in range(256):
+    for w2 in range(w):
+        places = [i for i in range(N) if (w ^ w2) >> i & 1]
+        add([same(w * N + i, w2 * N + i) for i in places])  # opposite colours on some spot
+        if len(places) == 1:  # the blocks differ on one spot only, so the colours must differ on another
+            add([not x if isinstance(x, bool) else -x for x in
+                 (same(w * N + j, w2 * N + j) for j in range(N) if j != places[0])])
+with open(sys.argv[2], "x") as out:
+    out.write(f"p cnf {variables} {len(clauses) + len(rules)}\n")
+    out.writelines(" ".join(map(str, c)) + " 0\n" for c in list(clauses) + rules)
+run = subprocess.run([sys.argv[1], "-q", "-t", "60", sys.argv[2]], capture_output=True, text=True)
+assert run.returncode == 10, f"no set found, return code {run.returncode}"
+true = {int(x) for line in run.stdout.splitlines() if line[0] == "v" for x in line.split()[1:]}
+dice = [[2 * (w >> i & 1) + (literal[w * N + i] in true) for i in range(N)] for w in range(256)]
+for n, x in enumerate(dice):
+    for y in dice[:n]:
+        assert any((a - b) % 4 == 2 for a, b in zip(x, y)) and sum(a != b for a, b in zip(x, y)) >= 2
+print(sorted(sum(d * 4**i for i, d in enumerate(x)) for x in dice))

@@ -1,0 +1,7 @@
+'run_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'last_line_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'third_powers_met' depends on axioms: [propext]
+'three_ways_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'words_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'the_file_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'the_file_rust_met' depends on axioms: [propext, Classical.choice, Quot.sound]

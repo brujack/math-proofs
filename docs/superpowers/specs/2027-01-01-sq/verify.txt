@@ -1,0 +1,87 @@
+Sq.text_length 1 ok
+Sq.text_length_zero 1 ok
+Sq.digit_test 1 ok
+Sq.root_below 1 ok
+Sq.even_root 1 ok
+Sq.root_between 1 ok
+Sq.small_roots 1 ok
+Sq.loops_exist 1 ok
+Sq.during 1 ok
+Sq.after 1 ok
+Sq.stops_at 1 ok
+Sq.in_order 1 ok
+Sq.members 1 ok
+Sq.run 1 ok
+Sq.zero_left_out 1 ok
+Sq.only_one_list 1 ok
+Sq.order_needed 1 ok
+Sq.last_line 1 ok
+Sq.last_line_needs_digits 1 ok
+Sq.one_round_short 1 ok
+Sq.wheels 1 ok
+Sq.third_powers 1 ok
+Sq.asking 1 ok
+Sq.three_ways 1 ok
+Sq.word_limit 1 ok
+Sq.products_fit 1 ok
+Sq.words 1 ok
+Sq.words_need_limit 1 ok
+Sq.digit_characters 1 ok
+Sq.text_digits 1 ok
+Sq.text_lines 1 ok
+Sq.digits_by_powers 1 ok
+Sq.how_many_above 1 ok
+Sq.digits_of_roots 1 ok
+Sq.digits_of_squares 1 ok
+Sq.digit_bytes 1 ok
+Sq.text_bytes 1 ok
+Sq.line_bytes 1 ok
+Sq.text_size 1 ok
+Sq.size_formula 1 ok
+Sq.size_unfinished 1 ok
+Sq.the_file 1 ok
+Sq.the_file_rust 1 ok
+final Sq.text_length ok engine=opus
+final Sq.text_length_zero ok engine=opus
+final Sq.digit_test ok engine=opus
+final Sq.root_below ok engine=opus
+final Sq.even_root ok engine=opus
+final Sq.root_between ok engine=opus
+final Sq.small_roots ok engine=opus
+final Sq.loops_exist ok engine=opus
+final Sq.during ok engine=opus
+final Sq.after ok engine=opus
+final Sq.stops_at ok engine=opus
+final Sq.in_order ok engine=opus
+final Sq.members ok engine=opus
+final Sq.run ok engine=opus
+final Sq.zero_left_out ok engine=opus
+final Sq.only_one_list ok engine=opus
+final Sq.order_needed ok engine=opus
+final Sq.last_line ok engine=opus
+final Sq.last_line_needs_digits ok engine=opus
+final Sq.one_round_short ok engine=opus
+final Sq.wheels ok engine=opus
+final Sq.third_powers ok engine=opus
+final Sq.asking ok engine=opus
+final Sq.three_ways ok engine=opus
+final Sq.word_limit ok engine=opus
+final Sq.products_fit ok engine=opus
+final Sq.words ok engine=opus
+final Sq.words_need_limit ok engine=opus
+final Sq.digit_characters ok engine=opus
+final Sq.text_digits ok engine=opus
+final Sq.text_lines ok engine=opus
+final Sq.digits_by_powers ok engine=opus
+final Sq.how_many_above ok engine=opus
+final Sq.digits_of_roots ok engine=opus
+final Sq.digits_of_squares ok engine=opus
+final Sq.digit_bytes ok engine=opus
+final Sq.text_bytes ok engine=opus
+final Sq.line_bytes ok engine=opus
+final Sq.text_size ok engine=opus
+final Sq.size_formula ok engine=opus
+final Sq.size_unfinished ok engine=opus
+final Sq.the_file ok engine=opus
+final Sq.the_file_rust ok engine=opus
+completeness ok

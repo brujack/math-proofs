@@ -1,0 +1,81 @@
+import Sq
+import Mathlib.Tactic.NormNum
+
+/-! A theorem whose conditions contradict each other says nothing. Here each headline is applied to
+a run that `Sq.loops_exist` gives, so its conditions can hold together. Scratch file, not part of
+the library. -/
+
+/-- A run of the Python loop for every digit limit, and a round at which it has stopped. -/
+theorem python_loop (d : ℕ) : ∃ s : ℕ → ℕ × List (ℕ × ℕ) × ℕ, s 0 = (1, [], 0) ∧
+    (∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ d then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t) ∧
+    ∃ T, ¬ (s T).1 * (s T).1 < 10 ^ d := by
+  obtain ⟨s, h0, hs⟩ := Sq.loops_exist (ℕ × List (ℕ × ℕ) × ℕ) (1, [], 0) (fun q =>
+    if q.1 * q.1 < 10 ^ d then (q.1 + 1, q.2.1 ++ [(q.1 * q.1, q.1)], q.2.2 + 1) else q)
+  obtain ⟨T, -, hT, -⟩ := Sq.run d s h0 hs
+  exact ⟨s, h0, hs, T, hT⟩
+
+/-- A run of the Rust loop for every digit limit. -/
+theorem rust_loop (d : ℕ) : ∃ u : ℕ → ℕ × List (ℕ × ℕ) × ℕ, u 0 = (1, [], 0) ∧
+    ∀ t, u (t + 1) =
+      if (u t).1 * (u t).1 < 2 ^ 64 ∧ (u t).1 * (u t).1 < 10 ^ d % 2 ^ 64 then
+        (((u t).1 + 1) % 2 ^ 64, (u t).2.1 ++ [((u t).1 * (u t).1, (u t).1)],
+          ((u t).2.2 + 1) % 2 ^ 64) else u t :=
+  Sq.loops_exist (ℕ × List (ℕ × ℕ) × ℕ) (1, [], 0) (fun q =>
+    if q.1 * q.1 < 2 ^ 64 ∧ q.1 * q.1 < 10 ^ d % 2 ^ 64 then
+      ((q.1 + 1) % 2 ^ 64, q.2.1 ++ [(q.1 * q.1, q.1)], (q.2.2 + 1) % 2 ^ 64) else q)
+
+/-- `Sq.run`, for every digit limit: the count at the end is the number of pairs. -/
+theorem run_met (d : ℕ) : ∃ (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (T : ℕ),
+    (s T).2.2 = (s T).2.1.length := by
+  obtain ⟨s, h0, hs, -⟩ := python_loop d
+  obtain ⟨T, -, -, -, -, h⟩ := Sq.run d s h0 hs
+  exact ⟨s, T, h⟩
+
+/-- `Sq.last_line`, for every even digit limit above 0. -/
+theorem last_line_met (m : ℕ) (hm : 0 < m) : ∃ (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (T : ℕ),
+    (s T).2.1.getLast? = some ((10 ^ m - 1) ^ 2, 10 ^ m - 1) := by
+  obtain ⟨s, h0, hs, T, hT⟩ := python_loop (2 * m)
+  exact ⟨s, T, (Sq.last_line m hm s h0 hs T hT).2.2⟩
+
+/-- `Sq.third_powers`, after every number of turns. -/
+theorem third_powers_met (n : ℕ) : ∃ w : ℕ → ℕ × ℕ × ℕ × ℕ, (w n).2.2.2 = n ^ 3 := by
+  obtain ⟨w, w0, hw⟩ := Sq.loops_exist (ℕ × ℕ × ℕ × ℕ) (6, 6, 1, 0) (fun w =>
+    (w.1, w.2.1 + w.1, w.2.2.1 + w.2.1, w.2.2.2 + w.2.2.1))
+  exact ⟨w, (Sq.third_powers w w0 hw n).1⟩
+
+/-- `Sq.three_ways`, for every digit limit: a stopped loop and the three wheels. -/
+theorem three_ways_met (d : ℕ) : ∃ (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (w : ℕ → ℕ × ℕ × ℕ) (T : ℕ),
+    (s T).2.1 = (List.range' 1 (Nat.sqrt (10 ^ d - 1))).map (fun n => ((w n).2.2, n)) := by
+  obtain ⟨s, h0, hs, T, hT⟩ := python_loop d
+  obtain ⟨w, w0, hw⟩ := Sq.loops_exist (ℕ × ℕ × ℕ) (2, 1, 0) (fun w =>
+    (w.1, w.2.1 + w.1, w.2.2 + w.2.1))
+  exact ⟨s, w, T, (Sq.three_ways d s h0 hs w w0 hw T hT).1⟩
+
+/-- `Sq.words`, for every digit limit up to 19, at every round. -/
+theorem words_met (d : ℕ) (hd : d ≤ 19) : ∃ s u : ℕ → ℕ × List (ℕ × ℕ) × ℕ, ∀ t, u t = s t := by
+  obtain ⟨s, h0, hs, -⟩ := python_loop d
+  obtain ⟨u, u0, hu⟩ := rust_loop d
+  exact ⟨s, u, Sq.words d hd s u h0 hs u0 hu⟩
+
+/-- `Sq.the_file`, with the text of a stopped loop. -/
+theorem the_file_met : ∃ x : String, x.utf8ByteSize = 1842635 := by
+  obtain ⟨s, h0, hs, T, hT⟩ := python_loop 10
+  exact ⟨_, (Sq.the_file s h0 hs T hT _ rfl).2.2⟩
+
+/-- `Sq.the_file_rust`, with the text of a stopped Rust loop. -/
+theorem the_file_rust_met : ∃ (u : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (T : ℕ), (u T).2.2 = 99999 := by
+  obtain ⟨s, h0, hs, T, hT⟩ := python_loop 10
+  obtain ⟨u, u0, hu⟩ := rust_loop 10
+  have e := Sq.words 10 (by norm_num) s u h0 hs u0 hu T
+  refine ⟨u, T, (Sq.the_file_rust u u0 hu T (fun h => hT ?_) _ rfl).1⟩
+  rw [← e]
+  exact lt_of_lt_of_le h.2 (Nat.mod_le _ _)
+
+#print axioms run_met
+#print axioms last_line_met
+#print axioms third_powers_met
+#print axioms three_ways_met
+#print axioms words_met
+#print axioms the_file_met
+#print axioms the_file_rust_met

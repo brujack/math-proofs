@@ -30,7 +30,7 @@ Not covered:
 
 The statements were written from the programs at commit `3f301890` of the `math` repo. Up to its commit `670bbcb7` the method has not changed in either program.
 
-Formal work on the Collatz walk itself exists elsewhere. Among it, the Lean project [`terras_density_one`](https://github.com/lechmazur/terras_density_one) proves Terras's theorem that almost every number, in the sense of density, comes below its start, and [`msharpe248/collatz`](https://github.com/msharpe248/collatz) proves, among other things, that no fixed number of steps is enough for every number to fall below its start. A web search on 2027-01-02, whose terms are in the evidence directory, showed none about programs that keep a list of lengths.
+Formal work on the Collatz walk itself exists elsewhere. Among it, the Lean project [`terras_density_one`](https://github.com/lechmazur/terras_density_one) proves Terras's theorem that almost every number comes below its start (among the numbers from 1 to n, the share of those that do gets as near to 1 as one likes when n grows), and [`msharpe248/collatz`](https://github.com/msharpe248/collatz) proves, among other things, that no fixed number of steps is enough for every number to fall below its start. A web search on 2027-01-02, whose terms are in the evidence directory, showed none about programs that keep a list of lengths.
 
 Every proof body came through the worker's `prove --apply` (ADR-0006); none was written by hand. See [Who proved it](#who-proved-it).
 
@@ -48,7 +48,7 @@ make fidelity LIB=Collatz
 - **The list.** An entry is the length plus 1, so that 0 can mean "not known yet". The loop writes only right entries and empties none. So a right list with an entry for 1 stays right, turn after turn.
 - **The end of a run.** If a number comes down to 1, its walk meets an entry at the latest there. If the run has ended, every number has an entry, and an entry is a length.
 - **The records.** The loop keeps the largest length so far. A length is above it exactly when it is above every earlier length.
-- **The Rust walk.** When `3n + 1` is too large, the program walks on in wide words until a number fits again. Each number passed on that piece is too large for the list, and so is the placeholder that stands for it. So the walk can have missed no entry, the path has the right length, and the loop writes the same list. In the other direction, the Rust walk never holds a number that is not on the walk, so when it stops, the plain walk stops too.
+- **The Rust walk.** When `3n + 1` is too large, the program walks on in wide words, numbers of 128 bits, until a number fits again into 64 bits. Each number passed on that piece is too large for the list, and so is the placeholder that stands for it. So the walk can have missed no entry, the path has the right length, and the loop writes the same list. In the other direction, the Rust walk never holds a number that is not on the walk, so when it stops, the plain walk stops too.
 
 ### What it rests on
 
@@ -64,6 +64,8 @@ Main lemmas:
 ## The proof in Lean
 
 ### From math to Lean
+
+In the table `N` is the limit, `U` the first number that is too large for the ordinary numbers of the Rust program, and `V` the first that is too large for its wide ones. In the program they are 2^64 and 2^128; the theorems hold for any `U` and `V` that meet the conditions named.
 
 | Step | Mathematics | Lean |
 |---|---|---|
@@ -149,7 +151,7 @@ A theorem whose conditions contradict each other would say nothing. These do not
 
 - `Collatz.finishes` has only a condition that says what the writing loop is. With `Collatz.home_to_1000` it gives a finished Python run up to 1,000, and that run meets the conditions of `Collatz.table`, `Collatz.records` and `Collatz.records_to_1000`.
 - `Collatz.rust_finishes` gives finished Rust runs for `Collatz.rust_records`. With `Collatz.rust_met` there is one up to 9 with words below 16 and wide words below 64, in which the walk of 9 leaves the small words.
-- With the real sizes, 2^64 and 2^128, `runs_exist.lean.txt` has a finished Rust run up to 30. No walk in it needs the 128 bits. The walk of 12,327,829,503 does, and for it the same file applies the side theorem `Collatz.overflow`, with the list of the largest limit, 10^12.
+- With the real sizes, 2^64 and 2^128, `runs_exist.lean.txt` has a finished Rust run up to 30. No walk in it needs the 128 bits. The walk of 12,327,829,503 does, and for it the same file applies the side theorem `Collatz.overflow`, with the limit 10^12 and the starting list, in which only 1 has an entry. In a real run up to that limit the list already has the entries of all smaller numbers when this one has its turn.
 
 The file `runs_exist.lean.txt` in the evidence directory applies each headline to such a run; `runs_exist.txt` is what Lean says to it. No gate runs that file.
 

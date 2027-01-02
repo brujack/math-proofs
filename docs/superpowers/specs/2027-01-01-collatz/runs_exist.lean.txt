@@ -1,0 +1,163 @@
+import Collatz
+import Mathlib.Tactic.NormNum
+
+/-! A theorem whose conditions contradict each other says nothing. If the conditions of a headline
+contradicted each other, then "the conditions are never all true" would be provable. Here that is
+refuted for each headline, by a run that meets them all. In each proof the headline itself also
+accepts that run (`_h`), so the conditions written here are its own. Scratch file, not part of the library. -/
+
+set_option linter.unusedVariables false
+
+/-- One step of the walk. -/
+def TT (n : ℕ) : ℕ := if n % 2 = 1 then 3 * n + 1 else n / 2
+
+/-- The walks of 1 to 30 stay at or below 9232. -/
+theorem small30 : ∀ n < 30, ∃ l < 112, TT^[l] (n + 1) = 1 ∧ ∀ k < l, TT^[k] (n + 1) ≤ 9232 := by
+  decide +kernel
+
+theorem low30 (n : ℕ) (hn : n < 30) (k : ℕ) : TT^[k] (n + 1) < 2 ^ 128 := by
+  obtain ⟨l, -, h1, h⟩ := small30 n hn
+  exact lt_of_le_of_lt (Collatz.highest TT (fun _ => rfl) (n + 1) l 9232 (by norm_num) h1 h k) (by norm_num)
+
+theorem home30 : ∀ n, 1 ≤ n → n ≤ 30 → ∃ k, TT^[k] n = 1 := fun n h1 hn =>
+  Collatz.home_to_1000 TT (fun _ => rfl) n h1 (by omega)
+
+/-- `Collatz.table`, the first 1,000 turns of a Python run up to 1,000. -/
+theorem table_met : ¬ ∀ (N M : ℕ) (hM : M ≤ N) (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (C : ℕ → ℕ → ℕ) (p : ℕ → ℕ)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (h₀ : ∀ m, C 0 m = if m = 1 then 1 else 0)
+    (hp : ∀ n < M, IsLeast {k | T^[k] (n + 1) ≤ N ∧ C n (T^[k] (n + 1)) ≠ 0} (p n))
+    (hC : ∀ n < M, C (n + 1) =
+      B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1))), (N = 1000 ∧ M = 1000 ∧ ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) → False := by
+  intro H
+  obtain ⟨C, p, h₀, hp, hC⟩ := (Collatz.finishes 1000 TT _ (fun _ _ _ => rfl)).2
+    (Collatz.home_to_1000 TT (fun _ => rfl))
+  have _h := Collatz.table 1000 1000 le_rfl TT _ C p (fun _ _ _ => rfl) h₀ hp hC
+  exact H 1000 1000 le_rfl TT _ C p (fun _ _ _ => rfl) h₀ hp hC ⟨rfl, rfl, fun _ => rfl⟩
+
+/-- `Collatz.finishes`, up to 1,000, where the other side of the "exactly when" holds too. -/
+theorem finishes_met : ¬ ∀ (N : ℕ) (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c), (N = 1000 ∧ (∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) ∧ ∀ n, 1 ≤ n → n ≤ N → ∃ k, T^[k] n = 1) → False := by
+  intro H
+  have _h := Collatz.finishes 1000 TT _ (fun _ _ _ => rfl)
+  exact H 1000 TT _ (fun _ _ _ => rfl) ⟨rfl, fun _ => rfl, Collatz.home_to_1000 TT (fun _ => rfl)⟩
+
+/-- `Collatz.records`, for a finished Python run up to 1,000. -/
+theorem records_met : ¬ ∀ (N : ℕ) (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (C : ℕ → ℕ → ℕ) (p : ℕ → ℕ)
+    (R : List (ℕ × ℕ))
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (h₀ : ∀ m, C 0 m = if m = 1 then 1 else 0)
+    (hp : ∀ n < N, IsLeast {k | T^[k] (n + 1) ≤ N ∧ C n (T^[k] (n + 1)) ≠ 0} (p n))
+    (hC : ∀ n < N, C (n + 1) =
+      B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1)))
+    (hR : R = ((List.range N).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < ((C (n + 1) (n + 1) - 1 : ℕ) : ℤ) then
+        (((C (n + 1) (n + 1) - 1 : ℕ) : ℤ), s.2 ++ [(n + 1, C (n + 1) (n + 1) - 1)]) else s) (-1, [])).2), (N = 1000 ∧ ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2) → False := by
+  intro H
+  obtain ⟨C, p, h₀, hp, hC⟩ := (Collatz.finishes 1000 TT _ (fun _ _ _ => rfl)).2
+    (Collatz.home_to_1000 TT (fun _ => rfl))
+  have _h := Collatz.records 1000 TT _ C p _ (fun _ _ _ => rfl) h₀ hp hC rfl
+  exact H 1000 TT _ C p _ (fun _ _ _ => rfl) h₀ hp hC rfl ⟨rfl, fun _ => rfl⟩
+
+/-- `Collatz.records_to_1000`, for the same run. -/
+theorem records_to_1000_met : ¬ ∀ (T : ℕ → ℕ) (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (C : ℕ → ℕ → ℕ)
+    (p : ℕ → ℕ) (R : List (ℕ × ℕ)) (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ 1000 then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (h₀ : ∀ m, C 0 m = if m = 1 then 1 else 0)
+    (hp : ∀ n < 1000, IsLeast {k | T^[k] (n + 1) ≤ 1000 ∧ C n (T^[k] (n + 1)) ≠ 0} (p n))
+    (hC : ∀ n < 1000, C (n + 1) =
+      B (C n) (C n (T^[p n] (n + 1))) ((List.range (p n)).map fun k => T^[k] (n + 1)))
+    (hR : R = ((List.range 1000).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < ((C (n + 1) (n + 1) - 1 : ℕ) : ℤ) then
+        (((C (n + 1) (n + 1) - 1 : ℕ) : ℤ), s.2 ++ [(n + 1, C (n + 1) (n + 1) - 1)]) else s) (-1, [])).2), (True) → False := by
+  intro H
+  obtain ⟨C, p, h₀, hp, hC⟩ := (Collatz.finishes 1000 TT _ (fun _ _ _ => rfl)).2
+    (Collatz.home_to_1000 TT (fun _ => rfl))
+  have _h := Collatz.records_to_1000 TT _ C p _ (fun _ => rfl) (fun _ _ _ => rfl) h₀ hp hC rfl
+  exact H TT _ C p _ (fun _ => rfl) (fun _ _ _ => rfl) h₀ hp hC rfl trivial
+
+/-- `Collatz.rust_records`, for a finished Rust run up to 30 with the real word sizes, 2 ^ 64 and 2 ^ 128. No walk up to 30 needs the wide words. -/
+theorem rust_records_met : ¬ ∀ (N U V : ℕ) (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ) (D : ℕ → ℕ → ℕ) (q : ℕ → ℕ) (R : List (ℕ × ℕ))
+    (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hW : ∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % V)
+    (hA : ∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < U})
+    (hS : ∀ s, S s =
+      if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+      else if 3 * s.1 + 1 < U then (3 * s.1 + 1, s.2 ++ [s.1])
+      else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (U - 1)))
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (hU : N + 1 < U) (hV : ∀ n < N, ∀ k, T^[k] (n + 1) < V)
+    (h₀ : ∀ m, D 0 m = if m = 1 then 1 else 0)
+    (hq : ∀ n < N, IsLeast {k | (S^[k] (n + 1, [])).1 ≤ N ∧ D n (S^[k] (n + 1, [])).1 ≠ 0} (q n))
+    (hD : ∀ n < N, D (n + 1) =
+      B (D n) (D n (S^[q n] (n + 1, [])).1) (S^[q n] (n + 1, [])).2)
+    (hR : R = ((List.range N).foldl (fun (s : ℤ × List (ℕ × ℕ)) n =>
+      if s.1 < ((D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1 : ℕ) : ℤ) then
+        (((D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1 : ℕ) : ℤ),
+          s.2 ++ [(n + 1, D n (S^[q n] (n + 1, [])).1 + (S^[q n] (n + 1, [])).2.length - 1)])
+      else s) (-1, [])).2), (N = 30 ∧ U = 2 ^ 64 ∧ V = 2 ^ 128) → False := by
+  intro H
+  let W : ℕ → ℕ := fun x => if x % 2 = 0 then x / 2 else (3 * x + 1) % 2 ^ 128
+  let A : ℕ → ℕ := fun x => sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < 2 ^ 64}
+  let S : ℕ × List ℕ → ℕ × List ℕ := fun s =>
+      if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+      else if 3 * s.1 + 1 < 2 ^ 64 then (3 * s.1 + 1, s.2 ++ [s.1])
+      else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (2 ^ 64 - 1))
+  let B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ := fun c b P => P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ 30 then Function.update c x.1 (b + x.2 + 1) else c) c
+  have hU : 30 + 1 < 2 ^ 64 := by norm_num
+  obtain ⟨D, q, h₀, hq, hD⟩ := (Collatz.rust_finishes 30 (2 ^ 64) (2 ^ 128) TT W A S B (fun _ => rfl)
+    (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (fun _ _ _ => rfl) hU low30).2 home30
+  have _h := Collatz.rust_records 30 (2 ^ 64) (2 ^ 128) TT W A S B D q _ (fun _ => rfl)
+    (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (fun _ _ _ => rfl) hU low30 h₀ hq hD rfl
+  exact H 30 (2 ^ 64) (2 ^ 128) TT W A S B D q _ (fun _ => rfl)
+    (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) (fun _ _ _ => rfl) hU low30 h₀ hq hD rfl ⟨rfl, rfl, rfl⟩
+
+/-- `Collatz.overflow`, (a side theorem) for one walk that does need them: with the list of the largest limit, 10 ^ 12, and the real word
+sizes, the walk of 12327829503 passes 2 ^ 64 and stops after 543 steps. -/
+theorem overflow_met : ¬ ∀ (N U V : ℕ) (T W A : ℕ → ℕ) (S : ℕ × List ℕ → ℕ × List ℕ)
+    (B : (ℕ → ℕ) → ℕ → List ℕ → ℕ → ℕ)
+    (hT : ∀ n, T n = if n % 2 = 1 then 3 * n + 1 else n / 2)
+    (hW : ∀ x, W x = if x % 2 = 0 then x / 2 else (3 * x + 1) % V)
+    (hA : ∀ x, A x = sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < U})
+    (hS : ∀ s, S s =
+      if s.1 % 2 = 0 then (s.1 / 2, s.2 ++ [s.1])
+      else if 3 * s.1 + 1 < U then (3 * s.1 + 1, s.2 ++ [s.1])
+      else (W^[A s.1] (3 * s.1 + 1), s.2 ++ [s.1] ++ List.replicate (A s.1) (U - 1)))
+    (hB : ∀ c b P, B c b P = P.reverse.zipIdx.foldl
+      (fun c x => if x.1 ≤ N then Function.update c x.1 (b + x.2 + 1) else c) c)
+    (hU : N + 1 < U) (c : ℕ → ℕ) (n p : ℕ)
+    (hp : IsLeast {k | T^[k] n ≤ N ∧ c (T^[k] n) ≠ 0} p) (hV : ∀ k ≤ p, T^[k] n < V), (N = 10 ^ 12 ∧ U = 2 ^ 64 ∧ V = 2 ^ 128 ∧ n = 12327829503 ∧ p = 543 ∧ ∃ k, 2 ^ 64 ≤ T^[k] n) → False := by
+  intro H
+  let W : ℕ → ℕ := fun x => if x % 2 = 0 then x / 2 else (3 * x + 1) % 2 ^ 128
+  let A : ℕ → ℕ := fun x => sInf {a | 0 < a ∧ W^[a] (3 * x + 1) < 2 ^ 64}
+  obtain ⟨h1, h2, h3, h4⟩ := Collatz.overflow_met TT (fun _ => rfl)
+  have hp : IsLeast {k | TT^[k] 12327829503 ≤ 10 ^ 12 ∧
+      (fun m => if m = 1 then 1 else 0) (TT^[k] 12327829503) ≠ 0} 543 := by
+    constructor
+    · have : TT^[543] 12327829503 = 1 := h3.1
+      refine ⟨?_, ?_⟩ <;> rw [this] <;> norm_num
+    · rintro k ⟨-, hk⟩
+      apply h3.2
+      by_contra hne
+      exact hk (ite_eq_right hne)
+  have _h := Collatz.overflow (10 ^ 12) (2 ^ 64) (2 ^ 128) TT W A _ _ (fun _ => rfl) (fun _ => rfl)
+    (fun _ => rfl) (fun _ => rfl) (fun _ _ _ => rfl) h4 (fun m => if m = 1 then 1 else 0) 12327829503 543 hp
+    (fun k _ => h2 k)
+  exact H (10 ^ 12) (2 ^ 64) (2 ^ 128) TT W A _ _ (fun _ => rfl) (fun _ => rfl) (fun _ => rfl)
+    (fun _ => rfl) (fun _ _ _ => rfl) h4 (fun m => if m = 1 then 1 else 0) 12327829503 543 hp
+    (fun k _ => h2 k) ⟨rfl, rfl, rfl, rfl, rfl, h1⟩
+
+#print axioms table_met
+#print axioms finishes_met
+#print axioms records_met
+#print axioms records_to_1000_met
+#print axioms rust_records_met
+#print axioms overflow_met

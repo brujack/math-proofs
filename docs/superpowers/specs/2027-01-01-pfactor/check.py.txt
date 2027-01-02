@@ -3,10 +3,11 @@
 python3 check.py.txt <math checkout>
 
 The Python program is read with `git show` at COMMIT and run with a small stand-in for gmpy2 (whole numbers of
-Python, and the strong Baillie-PSW test written as Pfactor.primes_pass states it). When the real gmpy2 is
-installed, the stand-in's test is compared with it. The Rust program is unpacked from the same commit into a
-temporary directory and built there, unchanged, with cargo and its local store. Every kind of case is counted;
-a count of 0 is a failure.
+Python, and the strong Baillie-PSW test written as Pfactor.primes_pass states it). That test is compared with the
+real gmpy2, with GMP's own test and with the Rust function `classify`. The Rust program is unpacked from the same
+commit into a temporary directory and built there, unchanged, with cargo and its local store, next to a small main
+program that this script holds. gmpy2 and cargo are required. Every kind of case is counted, and a kind with another
+number of cases than the expected one is a failure.
 """
 import collections
 import io
@@ -19,7 +20,7 @@ import tempfile
 import types
 
 REPO = sys.argv[1]
-COMMIT = "27163c3e2999e62cc9f2eba54001b93f680beb6f"
+COMMIT = "cdca9c34434609990c887033cf52bb052d0e8361"
 L = 100003**2
 count = collections.Counter()
 failures = []
@@ -255,7 +256,7 @@ for n in sample:
     check("trial division", ([(f.prime, f.exponent) for f in got], c) == (A, c2), n)
     check("trial division in Rust's order", D_rust(primes, n) == (A, c2), n)
     check("conclusion of Pfactor.trial", math.prod(p**e for p, e in A) * c == n
-          and [p for p, _ in A] == sorted({p for p, _ in A})
+          and [p for p, _ in A] == sorted({p for p, _ in A}) and all(e >= 1 and factor(p) == [p] for p, e in A)
           and (c == 1 or (c > 99991**2 and all(c % p for p in primes) and all(p <= 100000 for p, _ in A))), n)
     count["trial division: rest above 1"] += c > 1
 caught("a list without 3", any(factor(p) != [p] for n in range(2, 100) for p, _ in D(primes, n, 3)[0]))
@@ -279,11 +280,53 @@ for p in [p for p in small if 19 <= p < 500]:
 count["composites refused"] = sum(not passes(n) for n in range(3, 20000, 2) if factor(n) != [n])
 check("no composite below 20000 passes", count["composites refused"] == sum(factor(n) != [n] for n in range(3, 20000, 2)))
 check("two halves", strong_two(70079222401) and not strong_lucas(70079222401) and strong_lucas(5459) and not strong_two(5459))
-caught("plus 1 and minus 1 exchanged", any(
-    not (uv((1 - search(p)[1]) // 4, split2(p - 1)[1], p)[0] == 0) for p in small if p > 100))
+def lucas_exchanged(n):
+    """The strong Lucas test with n - 1 in place of n + 1."""
+    q = (1 - search(n)[1]) // 4
+    r, s = split2(n - 1)
+    return uv(q, s, n)[0] == 0 or any(uv(q, 2**t * s, n)[1] == 0 for t in range(r))
+
+
+refused = sum(not lucas_exchanged(p) for p in small if p >= 19)
+count["primes that the exchanged test refuses"] = refused
+caught("minus 1 in place of plus 1 in the Lucas test", refused > 0 and all(strong_lucas(p) for p in small if p >= 19))
+
+# products of two primes above 100000 that pass one half of the test
+top = 3_000_000
+sieve = bytearray([1]) * (top + 1)
+for n in range(2, math.isqrt(top) + 1):
+    if sieve[n]:
+        sieve[n * n :: n] = bytes(len(range(n * n, top + 1, n)))
+lucas_only, two_only, p = set(), set(), 100003
+while len(lucas_only) < 40 or len(two_only) < 60:
+    if sieve[p]:
+        for a, b in ((1, 1), (1, 2), (2, 1), (3, 1), (1, 3), (3, 2), (2, 3), (4, 1), (1, 4)):
+            q = (p + 1) * a // b + 1
+            if (p + 1) * a % b == 0 and 100000 < q < top and sieve[q] and p * q >= L and strong_lucas(p * q):
+                lucas_only.add(p * q)
+        for k in range(2, 8):
+            q = k * (p - 1) + 1
+            if q < top and sieve[q] and strong_two(p * q):
+                two_only.add(p * q)
+    p += 2
+check("no product passes both halves", not lucas_only & two_only and not any(map(passes, lucas_only | two_only)))
+rng = random.Random(2)
+# below 100003 * 100019 a number without a prime divisor up to 100000 is prime, but for 100003 ** 2
+proved = [n for n in range(L + 2, L + 20000, 2) if all(n % p for p in pf.small_primes())]
+PROBES = [(n, "primes", True) for n in proved] + [(2**k - 1, "primes", True) for k in (61, 89, 107, 127, 521, 607)]
+PROBES += [(n, "strong pseudoprimes to base 2", False) for n in sorted(two_only)]
+PROBES += [(n, "strong Lucas pseudoprimes", False) for n in sorted(lucas_only)]
+for n, kind, prime in PROBES:
+    check(f"the test of Pfactor.primes_pass: {kind} above 10^10", passes(n) == prime, n)
+for _ in range(1500):
+    n = rng.randrange(L, 10**24) | 1
+    PROBES.append((n, "odd numbers up to 10^24", passes(n)))
 if real is not None:
-    for n in list(range(19, 30000, 2)) + [rng.randrange(L, 10**24) | 1 for _ in range(1500)]:
-        check("the test against the real gmpy2", passes(n) == real.is_strong_bpsw_prp(n), n)
+    for n in range(19, 30000, 2):
+        check("gmpy2: odd numbers from 19 to 30,000", passes(n) == real.is_strong_bpsw_prp(n), n)
+    for n, kind, prime in PROBES:
+        check(f"gmpy2: {kind}", real.is_strong_bpsw_prp(n) == prime, n)
+        check(f"GMP in gmpy2, is_prime(n, 24): {kind}", real.is_prime(n, 24) == prime, n)
 
 
 # ---- 3. rho ----------------------------------------------------------------------------------------
@@ -337,6 +380,7 @@ P = [100003, 100019, 100043, 1000003]
 Q = [q for q in range(L, L + 200) if factor(q) == [q]][:2]
 pool = types.SimpleNamespace(workers=1)
 cases = []
+rng = random.Random(3)
 for _ in range(260):
     k = rng.randrange(0, 5)
     n = rng.choice([1, 2, 12, 99991, 360])
@@ -420,7 +464,9 @@ for n in list(range(1, 1500)) + [2**67 - 1, 735134400]:
     if n < 1500:
         div = [d for d in range(1, n + 1) if n % d == 0]
         check("facts", (tau, sigma, phi, sorted(S)) == (len(div), sum(div), sum(math.gcd(k, n) == 1 for k in range(1, n + 1)), div), n)
-caught("exponent instead of exponent + 1", math.prod(e for _, e in [(2, 3), (3, 2), (5, 1)]) != 24)
+wrong_tau = sum(math.prod(e for _, e in D(primes, n)[0]) != sum(n % d == 0 for d in range(1, n + 1)) for n in range(2, 400))
+count["numbers whose divisors a product of the exponents counts wrongly"] = wrong_tau
+caught("exponent instead of exponent + 1", wrong_tau > 0)
 
 # ---- 6. numbers of the two pages -----------------------------------------------------------------
 for text in ("193,707,721 × 761,838,257,287", "147,573,952,589,676,412,927", "96,853,861 divisions", "13,786 steps",
@@ -461,11 +507,37 @@ _, _, g, seen, _ = rho_model(8051, 1)
 check("Pfactor.rho_needs", g == 97 and [math.gcd(d, 8051) for _, _, d in seen][:2] == [1, 97])
 
 # ---- 9. the Rust program ---------------------------------------------------------------------------
+PROBE_RS = """use rug::Integer;
+use std::io::BufRead;
+
+fn main() {
+    for line in std::io::stdin().lock().lines() {
+        let n: Integer = line.unwrap().parse().unwrap();
+        let verdict = match pfactor::prime::classify(&n) {
+            Some(proof) => format!("{proof:?}"),
+            None => "None".to_string(),
+        };
+        println!("{:?} {}", n.is_probably_prime(24), verdict);
+    }
+}
+"""
 with tempfile.TemporaryDirectory() as tmp:
     tar = subprocess.run(["git", "-C", REPO, "archive", COMMIT, "pfactor/pfactor-rs"], capture_output=True, check=True)
     subprocess.run(["tar", "x", "-C", tmp], input=tar.stdout, check=True)
-    subprocess.run(["cargo", "build", "--release", "--offline", "--quiet", "--bin", "pfactor", "--target-dir",
-                    f"{tmp}/target"], cwd=f"{tmp}/pfactor/pfactor-rs", check=True)
+    with open(f"{tmp}/pfactor/pfactor-rs/examples/probe.rs", "w", encoding="utf-8") as out:
+        out.write(PROBE_RS)
+    subprocess.run(["cargo", "build", "--release", "--offline", "--quiet", "--bin", "pfactor", "--example", "probe",
+                    "--target-dir", f"{tmp}/target"], cwd=f"{tmp}/pfactor/pfactor-rs", check=True)
+    small_parts = [(n, "parts below the limit", True) for n in (100003, 9998200087)] + [(L, "the limit itself", False)]
+    asked = PROBES + small_parts
+    lines = subprocess.run([f"{tmp}/target/release/examples/probe"], input="".join(f"{n}\n" for n, _, _ in asked),
+                           capture_output=True, text=True, check=True).stdout.splitlines()
+    for (n, kind, prime), line in zip(asked, lines, strict=True):
+        gmp, verdict = line.split()
+        want = "None" if not prime else "TrialBound" if n < L else "Bpsw"
+        check(f"Rust: classify, {kind}", verdict == want, (n, line))
+        if n >= L:
+            check(f"Rust: is_probably_prime(24), {kind}", (gmp != "No") == prime, (n, line))
     nums = cases[:150] + list(range(1, 1201)) + [2**67 - 1, 2**64 - 1, 2**64 + 1, 100003**2, 100003**3 * 100019]
     for start in range(0, len(nums), 100):
         part = nums[start:start + 100]
@@ -480,14 +552,89 @@ with tempfile.TemporaryDirectory() as tmp:
     trace = subprocess.run([f"{tmp}/target/release/pfactor", "--trace", str(2**67 - 1)], capture_output=True, text=True)
     check("Rust: no line says that only the test accepted it", "761838257287" in trace.stdout and "PSW" not in trace.stdout)
 
-needed = ["trial division: rest above 1", "steps: accepted", "steps: split", "steps: parked", "steps: accepted after parking",
-          "steps: perfect power", "unfinished answers", "finished answers", "rho: walked back", "rho: failed with m",
-          "rho: later batches", "wrong variants caught"]
-for k in needed:
-    if not count[k]:
-        failures.append(("never happened", k))
-for k, v in sorted(count.items()):
-    print(f"{v:7d}  {k}")
-print("real gmpy2 compared:", real is not None)
-print("failures:", len(failures), failures[:8])
+EXPECTED = {
+    "13,786 steps are evaluations of f": 1,
+    "2^127 - 1: the answer says (prime)": 1,
+    "99991 is the last": 1,
+    "Cole": 1,
+    "GMP in gmpy2, is_prime(n, 24): odd numbers up to 10^24": 1500,
+    "GMP in gmpy2, is_prime(n, 24): primes": 863,
+    "GMP in gmpy2, is_prime(n, 24): strong Lucas pseudoprimes": 40,
+    "GMP in gmpy2, is_prime(n, 24): strong pseudoprimes to base 2": 63,
+    "Pfactor.power_found": 66,
+    "Pfactor.rho_cole": 1,
+    "Pfactor.rho_needs": 1,
+    "Pfactor.run_parked": 1,
+    "Pfactor.steps": 780,
+    "README text": 7,
+    "Rust: classify, odd numbers up to 10^24": 1500,
+    "Rust: classify, parts below the limit": 2,
+    "Rust: classify, primes": 863,
+    "Rust: classify, strong Lucas pseudoprimes": 40,
+    "Rust: classify, strong pseudoprimes to base 2": 63,
+    "Rust: classify, the limit itself": 1,
+    "Rust: is_probably_prime(24), odd numbers up to 10^24": 1500,
+    "Rust: is_probably_prime(24), primes": 863,
+    "Rust: is_probably_prime(24), strong Lucas pseudoprimes": 40,
+    "Rust: is_probably_prime(24), strong pseudoprimes to base 2": 63,
+    "Rust: is_probably_prime(24), the limit itself": 1,
+    "Rust: no line says that only the test accepted it": 1,
+    "U and V by their recursion": 88,
+    "a test that accepts a composite: second kind": 1,
+    "but no output line says so": 1,
+    "composites refused": 7738,
+    "conclusion of Pfactor.factorize": 780,
+    "conclusion of Pfactor.trial": 3157,
+    "evaluations for Cole's number": 13786,
+    "facts": 1499,
+    "finished answers": 536,
+    "gmpy2: odd numbers from 19 to 30,000": 14991,
+    "gmpy2: odd numbers up to 10^24": 1500,
+    "gmpy2: primes": 863,
+    "gmpy2: strong Lucas pseudoprimes": 40,
+    "gmpy2: strong pseudoprimes to base 2": 63,
+    "lines of the Rust program": 2710,
+    "list of divisors": 1501,
+    "list of primes": 1,
+    "no composite below 20000 passes": 1,
+    "no product passes both halves": 1,
+    "numbers whose divisors a product of the exponents counts wrongly": 398,
+    "parked first, settled later": 36,
+    "parked parts without a common step": 1,
+    "primes pass": 2255,
+    "primes that the exchanged test refuses": 2255,
+    "reference products": 4,
+    "reference text": 4,
+    "rho: conclusion": 7494,
+    "rho: failed with m": 1229,
+    "rho: large numbers": 4,
+    "rho: later batches": 3,
+    "rho: the real function": 7494,
+    "rho: walked back": 1449,
+    "steps: accepted": 643,
+    "steps: accepted after parking": 38,
+    "steps: parked": 293,
+    "steps: perfect power": 66,
+    "steps: split": 448,
+    "the README's table for 8051": 1,
+    "the record of 761838257287 says bpsw": 1,
+    "the search for D": 2255,
+    "the test of Pfactor.primes_pass: primes above 10^10": 863,
+    "the test of Pfactor.primes_pass: strong Lucas pseudoprimes above 10^10": 40,
+    "the test of Pfactor.primes_pass: strong pseudoprimes to base 2 above 10^10": 63,
+    "the whole program": 780,
+    "trial division": 3157,
+    "trial division in Rust's order": 3157,
+    "trial division: rest above 1": 35,
+    "two halves": 1,
+    "unfinished answers": 244,
+    "wrong variants caught": 8,
+}
+for k in sorted(set(EXPECTED) | set(count)):
+    print(f"{count[k]:7d}  {k}")
+    if count[k] != EXPECTED.get(k, 0):
+        failures.append(("wrong number of cases", k, count[k], "expected", EXPECTED.get(k, 0)))
+print("failures:", len(failures))
+for failure in failures[:20]:
+    print("FAIL", *failure)
 sys.exit(bool(failures))

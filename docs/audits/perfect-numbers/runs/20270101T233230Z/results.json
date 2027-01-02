@@ -1,0 +1,513 @@
+{
+ "results_version": 3,
+ "family": "perfect-numbers",
+ "repo": "https://github.com/brujack/math-proofs.git",
+ "sha": "b431dde00a444ba73656241065557fe98539d786",
+ "toolchain": "leanprover/lean4:v4.36.0",
+ "mathlib_rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+ "inputs": {
+  "scripts/audit_external.py": "3549418458f1ab8ee32c80e971fb400f361fb68d",
+  "scripts/audit_sources.py": "bc8db588021751b2716e53c6f6bb117b8902b3f9",
+  "scripts/audit_toolchain.py": "fdad79f7ee51e1194423c54091d9d048c1c10f60",
+  "scripts/audit_mathlib.py": "ffcd9ac550f9bece63e1030fe491fa0c0950c4bb",
+  "scripts/audit_jobs.py": "44ab46fe27f83ed151fc0d7a7b669523d78c0268",
+  "scripts/ExportCheck.lean": "f81f7bb9c016d9aefa7dfcd271901835a7d28d65",
+  "audits/perfect-numbers/audit.json": "5d20757f00f15fe571bbb18cbad2b19fe4728afc",
+  "audits/tools.json": "66811f5d286eff7c16ffb7372aa4ba6a70b2ec67",
+  "audits/perfect-numbers/Sanity.lean": "5f3fa90659991069fb39fa0857824ef8524322df",
+  "audits/perfect-numbers/PerfectNumbers.targets.txt": "0fea9f0a2a44bc9361332080da7a4b63bd79a7c4",
+  "audits/patches/lean4lean-v4.36.0.patch": "e1390b593ae0975db65623e0c0185cbdf4509864",
+  "audits/patches/lean4-readdir-sorted.patch": "806d610807e72104aef2d749edc7d9836992dab7"
+ },
+ "tree_clean": true,
+ "machine": {
+  "cpu_model": "AMD Ryzen Threadripper 3960X 24-Core Processor",
+  "threads": 48,
+  "usable_cpus": 48,
+  "mem_total_kb": 259339924
+ },
+ "tools": [
+  {
+   "name": "lean4lean",
+   "commit": "23fd0341e823a332ce5df21a1897c8afcbf34471",
+   "patch_sha256": "01c0225c4299c433db71144c25900b61c9dd338d137760e077193262eb74a759",
+   "binary_sha256": "086e780d18ea688c2b496b874f86129f01c3b01cd8632eb6c20a8740f6dd1fa5"
+  }
+ ],
+ "source_toolchains": {
+  "leanprover/lean4:v4.36.0": "ecec6cbc274ac6bcfcef8f537cccfc6135c65905a157e3c92877dad9a2f8c339"
+ },
+ "started": "2027-01-01T23:32:30Z",
+ "finished": "2027-01-01T23:51:43Z",
+ "checks": [
+  {
+   "id": "S0",
+   "name": "sandbox self-test",
+   "status": "pass",
+   "seconds": 0.5979064910206944,
+   "peak_rss_kb": 19952,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C1",
+   "name": "challenge pins and rules",
+   "status": "pass",
+   "seconds": 0.0001791140530258417,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C14",
+   "name": "independent statement source",
+   "status": "pass",
+   "seconds": 8.690054528415203e-06,
+   "peak_rss_kb": null,
+   "counts": {},
+   "log": null,
+   "detail": "no independent statement source",
+   "reason": "",
+   "kernels": null,
+   "sources": [],
+   "c10": null
+  },
+  {
+   "id": "C2",
+   "name": "pristine Mathlib",
+   "status": "pass",
+   "seconds": 10.227467569988221,
+   "peak_rss_kb": null,
+   "counts": {
+    "packages": 9
+   },
+   "log": null,
+   "detail": "",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C18",
+   "name": "Mathlib from source",
+   "status": "pass",
+   "seconds": 22.957993583986536,
+   "peak_rss_kb": null,
+   "counts": {
+    "files": 63945
+   },
+   "log": null,
+   "detail": "lean=source",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C3",
+   "name": "challenge build and export",
+   "status": "pass",
+   "seconds": 4.314042487065308,
+   "peak_rss_kb": 522936,
+   "counts": {
+    "PerfectNumbers.module_system_warnings": 5,
+    "PerfectNumbers.thm": 1311,
+    "PerfectNumbers.def": 1132,
+    "PerfectNumbers.inductive": 153,
+    "PerfectNumbers.opaque": 1,
+    "PerfectNumbers.quot": 4,
+    "PerfectNumbers.axiom": 4
+   },
+   "log": "logs/C3.log",
+   "detail": "PerfectNumbers: unattested",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C4",
+   "name": "sanity theorems",
+   "status": "pass",
+   "seconds": 1.778637714101933,
+   "peak_rss_kb": 211124,
+   "counts": {
+    "theorems": 14
+   },
+   "log": "logs/C4.log",
+   "detail": "sanity_sha256 ae530a484a91dcbe5b506a5bf75cfdca9d2c72fefb37e1c7402418b772ff4d12",
+   "reason": "",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C5",
+   "name": "solution build",
+   "status": "pass",
+   "seconds": 7.135311246034689,
+   "peak_rss_kb": 751308,
+   "counts": {
+    "modules": 2,
+    "files": 32
+   },
+   "log": null,
+   "detail": "C5: pass",
+   "reason": "C5: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C6",
+   "name": "source scan",
+   "status": "pass",
+   "seconds": 0.08551313495263457,
+   "peak_rss_kb": null,
+   "counts": {
+    "axiom": 0,
+    "sorry": 0,
+    "admit": 0,
+    "native_decide": 0,
+    "implemented_by": 0,
+    "extern": 0,
+    "ofReduceBool": 0,
+    "skipKernelTC": 0,
+    "run_cmd": 0,
+    "initialize": 0,
+    "IO.": 0,
+    "unsafe": 0,
+    "decide +kernel": 4
+   },
+   "log": null,
+   "detail": "C6: pass",
+   "reason": "C6: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C7",
+   "name": "axioms (corroboration)",
+   "status": "pass",
+   "seconds": 1.7241769949905574,
+   "peak_rss_kb": 290220,
+   "counts": {
+    "theorems": 6
+   },
+   "log": null,
+   "detail": "C7: pass",
+   "reason": "C7: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C9",
+   "name": "leanchecker --fresh",
+   "status": "pass",
+   "seconds": 463.27268055605236,
+   "peak_rss_kb": 1085312,
+   "counts": {
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C9: pass",
+   "reason": "C9: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C10",
+   "name": "lean4lean replay",
+   "status": "pass",
+   "seconds": 12.601617831038311,
+   "peak_rss_kb": 356416,
+   "counts": {
+    "workers": 18,
+    "modules": 2,
+    "replays": 2,
+    "dupskips": 0
+   },
+   "log": null,
+   "detail": "C10: pass",
+   "reason": "C10: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": {
+    "limit_gib": 8,
+    "peak_rss_kb": 356416,
+    "peak_module": "PerfectNumbers.Basic",
+    "longest_seconds": 12.58781043603085,
+    "longest_module": "PerfectNumbers.Basic",
+    "not_passed": [],
+    "away": [],
+    "own_limits": [],
+    "dupskips": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    },
+    "dupproofs": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    },
+    "empty_modules": {
+     "observed": [],
+     "missing": [],
+     "extra": []
+    }
+   }
+  },
+  {
+   "id": "C11",
+   "name": "solution export",
+   "status": "pass",
+   "seconds": 4.762545287958346,
+   "peak_rss_kb": 611936,
+   "counts": {
+    "PerfectNumbers.thm": 5239,
+    "PerfectNumbers.def": 2593,
+    "PerfectNumbers.inductive": 365,
+    "PerfectNumbers.opaque": 2,
+    "PerfectNumbers.quot": 4,
+    "PerfectNumbers.axiom": 3
+   },
+   "log": null,
+   "detail": "C11: pass",
+   "reason": "C11: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C19",
+   "name": "export faithfulness",
+   "status": "pass",
+   "seconds": 17.290432806010358,
+   "peak_rss_kb": 1123516,
+   "counts": {
+    "PerfectNumbers_challenge_n": 2954,
+    "PerfectNumbers_challenge_u": 0,
+    "PerfectNumbers_solution_n": 8993,
+    "PerfectNumbers_solution_u": 0,
+    "PerfectNumbers_statements_n": 2953,
+    "PerfectNumbers_statements_u": 1
+   },
+   "log": null,
+   "detail": "C19: pass",
+   "reason": "C19: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C12",
+   "name": "lake comparator",
+   "status": "pass",
+   "seconds": 28.376224131090567,
+   "peak_rss_kb": 539772,
+   "counts": {
+    "PerfectNumbers.accepted": 8202
+   },
+   "log": "logs/C12.log",
+   "detail": "C12: pass",
+   "reason": "C12: pass",
+   "kernels": [
+    {
+     "comparator": "PerfectNumbers",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "PerfectNumbers",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "PerfectNumbers",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "PerfectNumbers",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "PerfectNumbers",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C15",
+   "name": "source leanchecker --fresh",
+   "status": "pass",
+   "seconds": 458.5410537949065,
+   "peak_rss_kb": 1092884,
+   "counts": {
+    "modules": 1
+   },
+   "log": null,
+   "detail": "C15: pass",
+   "reason": "C15: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C16",
+   "name": "source export comparison",
+   "status": "pass",
+   "seconds": 5.448924113996327,
+   "peak_rss_kb": 609540,
+   "counts": {
+    "exports": 2
+   },
+   "log": null,
+   "detail": "C16: pass",
+   "reason": "C16: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C17",
+   "name": "source lake comparator",
+   "status": "pass",
+   "seconds": 28.870415691984817,
+   "peak_rss_kb": 526064,
+   "counts": {
+    "PerfectNumbers.accepted": 8202
+   },
+   "log": "logs/C17.log",
+   "detail": "C17: pass",
+   "reason": "C17: pass",
+   "kernels": [
+    {
+     "comparator": "PerfectNumbers",
+     "name": "Lean paranoid",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "PerfectNumbers",
+     "name": "con-leche",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "PerfectNumbers",
+     "name": "con-ron",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "PerfectNumbers",
+     "name": "nanoda",
+     "verdict": "accepts"
+    },
+    {
+     "comparator": "PerfectNumbers",
+     "name": "Lean default",
+     "verdict": "accepts"
+    }
+   ],
+   "sources": null,
+   "c10": null
+  },
+  {
+   "id": "C13",
+   "name": "end-of-run integrity",
+   "status": "pass",
+   "seconds": 9.850494826911017,
+   "peak_rss_kb": null,
+   "counts": {
+    "exports": 2,
+    "modules": 2
+   },
+   "log": null,
+   "detail": "C13: pass",
+   "reason": "C13: pass",
+   "kernels": null,
+   "sources": null,
+   "c10": null
+  }
+ ],
+ "comparators": [
+  {
+   "name": "PerfectNumbers",
+   "theorem_names": [
+    "PerfectNumbers.euclid_euler",
+    "PerfectNumbers.game",
+    "PerfectNumbers.ten",
+    "PerfectNumbers.rust",
+    "PerfectNumbers.python",
+    "PerfectNumbers.generator"
+   ],
+   "challenge_export": {
+    "sha256": "1dd11628b015bc1a2d9649771856c6c2f61ad26d5e024435aaa6294fde13e79b",
+    "reference": null,
+    "attestation": "unattested"
+   },
+   "solution_export": {
+    "sha256": "1abd312dd954a0605d4e1509e1daf50433d42b7496f31e2818c51f62bdf1f150",
+    "reference": null,
+    "attestation": "unattested"
+   }
+  }
+ ],
+ "sanity_theorems": [
+  "smaller_divisors",
+  "perfect_instances",
+  "size_is_the_length",
+  "prime_means",
+  "euclid_euler_unfold",
+  "game_unfold",
+  "game_instance",
+  "ten_unfold",
+  "rust_unfold",
+  "python_unfold",
+  "generator_unfold",
+  "rust_instance",
+  "python_instance",
+  "generator_instance"
+ ],
+ "away": {
+  "requested": [],
+  "planned": []
+ },
+ "dependencies": {
+  "sha256": "8159c1001b06a5a6b77abf2b480d904bbb56351248f9281d838e4a061c4bbff3",
+  "lines": 42939
+ },
+ "checkers": {
+  "lean4lean": "086e780d18ea688c2b496b874f86129f01c3b01cd8632eb6c20a8740f6dd1fa5",
+  "leanchecker": "2b2ff08805ace61c935b023f8114ac3f7f1d3bc79cb4e8c47ef7801a5af58798",
+  "source_leanchecker": "d69381dd33e608d03d44f3579550a8369ab3190acd5a2849be3e148940559b02"
+ },
+ "jobs": {},
+ "verdict": "pass",
+ "dupskips": {
+  "count": 0,
+  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "manifest": {
+  "sha256": "03bd76f1dcbe4dabcf653bf93c3664a9835514b6f0ad7fb4214b28b76c85edf3",
+  "lines": 32
+ }
+}

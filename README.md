@@ -31,6 +31,7 @@ Each project has its own page with the theorem, its statement in mathematics and
 | [factorial](factorial/README.md) | The prime swing method gives `n!`, from the sieve to the last multiplication | ![CI](https://github.com/brujack/math-proofs/actions/workflows/factorial.yml/badge.svg?event=pull_request) |
 | [fib](fib/README.md) | Fibonacci partial sums, coprime neighbours and the gcd identity | ![CI](https://github.com/brujack/math-proofs/actions/workflows/fib.yml/badge.svg?event=pull_request) |
 | [perfect-numbers](perfect-numbers/README.md) | The methods of two programs and a library function list exactly the even perfect numbers up to any limit; up to 10^54 there are ten | ![CI](https://github.com/brujack/math-proofs/actions/workflows/perfect-numbers.yml/badge.svg?event=pull_request) |
+| [sq](sq/README.md) | Every square with at most a given number of digits, and each character of the file that two programs write | ![CI](https://github.com/brujack/math-proofs/actions/workflows/sq.yml/badge.svg?event=pull_request) |
 
 ## Audits
 

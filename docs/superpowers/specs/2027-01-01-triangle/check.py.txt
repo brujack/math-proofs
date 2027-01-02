@@ -5,6 +5,7 @@ Use: python3 check.py.txt <math checkout>. It reads triangle.py with `git show` 
 import math, random, subprocess, sys, types
 COMMIT = "3f301890"
 MATH = sys.argv[1]
+if not __debug__: sys.exit("run without -O: every comparison is an assert")
 src = subprocess.run(["git", "-C", MATH, "show", COMMIT + ":triangle/triangle.py"],
                      capture_output=True, text=True, check=True).stdout
 P = types.ModuleType("triangle_under_test")
@@ -74,7 +75,7 @@ for _ in range(1500):
             tot = al[i] + al[j]
             sn = [0.0] * 3; sn[i] = math.sin(al[i]); sn[j] = math.sin(al[j]); sn[k] = math.sin(min(tot, pi - tot))
             o, th = [q for q in range(3) if q != side]
-            for l in (o, th): assert near(s[l], s[side] / sn[side] * sn[l])
+            for l in (o, th): assert near(s[l], s[side] / sn[side] * sn[l]); count("two angles, a side calculated")
             assert near(K, s[side] * s[o] * sn[th] / 2) and near(K, s[side] * s[th] * sn[o] / 2)
             t, = solve(**{S[side]: s[side], A[i]: al[i], A[j]: al[j]}); assert same(t); count("two angles")
             count("caught: area with the sine of the wrong angle", not near(K, s[side] * s[o] * sn[side] / 2))
@@ -87,7 +88,7 @@ for _ in range(1500):
             for t, (z, w) in zip(sols, L):
                 q = parts(t); h = s[j] * math.sin(al[i])
                 assert allnear([z, math.atan2(h, w), math.atan2(z * math.sin(al[i]), h * math.sin(al[i]) - w * math.cos(al[i])),
-                                s[j] * z * math.sin(al[i]) / 2], [q[0][k], q[1][j], q[1][k], q[2]])
+                                s[j] * z * math.sin(al[i]) / 2], [q[0][k], q[1][j], q[1][k], q[2]]); count("ambiguous, an entry compared")
             assert all(p[0] > q[0] for p, q in zip(L, L[1:]))
             count("caught: angle opposite y from the other root", not near(al[j], math.atan2(s[j] * math.sin(al[i]), -(s[k] - s[j] * math.cos(al[i])))))
             if len(L) == 2:
@@ -154,6 +155,7 @@ for x1 in range(-14, 15):
 # fits
 for _ in range(3000):
     s, al, K = some_triangle(); t, = solve(a=s[0], b=s[1], c=s[2]); w, h = random.randint(6, 70), random.randint(3, 25)
+    count("perimeter"); assert near(t.perimeter, sum(s))
     for X, Y in P._project(t, w, h): assert 2 <= X <= 2 * w - 3 and 4 <= Y <= 4 * h - 5; count("corners")
     rows = P.render(t, w, h); assert len(rows) == h and all(len(r) == w for r in rows)
     seen = sum(any(c in r for r in rows) for c in "ABC")
@@ -163,11 +165,11 @@ for _ in range(3000):
 
 # README examples
 t, = P.solve({"a": 3, "b": 4, "c": 5}).solutions
-assert allnear([t.A, t.B, t.C, t.area], [2 * math.atan(1 / 3), 2 * math.atan(1 / 2), pi / 2, 6], 1e-12)
-t, = P.solve({"A": 90, "B": 60, "c": 40}).solutions; assert near(t.b, 40 * math.sqrt(3), 1e-12)
+assert allnear([t.A, t.B, t.C, t.area], [2 * math.atan(1 / 3), 2 * math.atan(1 / 2), pi / 2, 6], 1e-12); count("README examples")
+t, = P.solve({"A": 90, "B": 60, "c": 40}).solutions; assert near(t.b, 40 * math.sqrt(3), 1e-12); count("README examples")
 t1, t2 = P.solve({"a": 6, "b": 8, "A": 30}).solutions
 assert near(t1.c, 4 * math.sqrt(3) + 2 * math.sqrt(5), 1e-12) and near(t2.c, 4 * math.sqrt(3) - 2 * math.sqrt(5), 1e-12)
-assert near(t1.area, 2 * t1.c) and near(t2.area, 2 * t2.c)
+assert near(t1.area, 2 * t1.c) and near(t2.area, 2 * t2.c); count("README examples", 2)
 for v in ({"a": 1, "b": 1, "c": 3}, {"a": 1, "b": 3, "A": 80}, {"a": 1, "b": 2, "A": 90}):
     try: P.solve(v); raise AssertionError(v)
     except P.NoTriangle: count("README refusals")
@@ -177,9 +179,11 @@ for v in ({"a": 3, "b": 4, "c": 5, "A": 200}, {"a": 3, "b": 4, "c": 5, "A": 100,
     except P.TriangleInputError: count("extra value rejected")
 
 EXPECTED = {
+    "README examples": 4,
     "README refusals": 3,
     "ambiguous, 1 found": 4498,
     "ambiguous, 2 found": 4391,
+    "ambiguous, an entry compared": 13280,
     "caught: angle opposite y from the other root": 8889,
     "caught: area with the sine of the wrong angle": 27000,
     "caught: error starts too high": 812,
@@ -196,6 +200,7 @@ EXPECTED = {
     "height missed without the tolerance": 399,
     "inside the tolerance": 2000,
     "lines": 841,
+    "perimeter": 3000,
     "scale": 500,
     "sides accepted": 10100,
     "sides refused": 9900,
@@ -206,6 +211,7 @@ EXPECTED = {
     "table, wide, 1": 6883,
     "three sides": 1500,
     "two angles": 27000,
+    "two angles, a side calculated": 54000,
     "two sides and the angle between": 9000,
 }
 bad = [k for k in sorted(set(N) | set(EXPECTED)) if N.get(k, 0) != EXPECTED.get(k, 0)]

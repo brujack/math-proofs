@@ -31,23 +31,22 @@ public section
 
 /-- For three corners that are not on one line, the area of the filled triangle in the plane is half of two
 sides times the sine of the angle between them. Here `i`, `j`, `k` are the three corners in any order, and the
-angle is the one at `k`. A hint for the proof: `InnerProductSpace.euclideanHausdorffMeasure_eq_volume` joins
-Mathlib's area of a triangle, `Affine.Triangle.volume_eq_mul_sin`, with the area as a measure. -/
+angle is the one at `k`. A hint for the proof: `Affine.Triangle.volume_eq_mul_sin` has this formula for
+Mathlib's own area of a triangle, and `Affine.Simplex.volume_eq_volume_real_closedInterior` with
+`Complex.finrank_real_complex` says that this is the area as a measure.
+`Affine.Simplex.convexHull_eq_closedInterior` joins the two ways to write the filled triangle. -/
 theorem Triangle.area (P : Fin 3 → ℂ) (hP : AffineIndependent ℝ P) (i j k : Fin 3)
     (hij : i ≠ j) (hjk : j ≠ k) (hki : k ≠ i) :
     MeasureTheory.volume.real (convexHull ℝ (Set.range P)) =
       1 / 2 * dist (P k) (P i) * dist (P j) (P k) * Real.sin (EuclideanGeometry.angle (P i) (P k) (P j)) := by
-  have h := Affine.Triangle.volume_eq_mul_sin (⟨P, hP⟩ : Affine.Triangle ℝ ℂ) hki.symm hij hjk.symm
-  rw [Affine.Simplex.volume_eq_euclideanHausdorffMeasure_real_closedInterior,
-    ← Affine.Simplex.convexHull_eq_closedInterior] at h
-  have h2 : (MeasureTheory.Measure.euclideanHausdorffMeasure 2 : MeasureTheory.Measure ℂ) =
-      MeasureTheory.volume := by
-    have := InnerProductSpace.euclideanHausdorffMeasure_eq_volume (V := ℂ)
-    rwa [Complex.finrank_real_complex] at this
-  rw [h2] at h
-  simp only at h
-  rw [h, dist_comm (P i) (P k), dist_comm (P k) (P j)]
-  ring
+  let t : Affine.Triangle ℝ ℂ := ⟨P, hP⟩
+  have h1 : t.volume = 1 / 2 * dist (P k) (P i) * dist (P j) (P k) *
+      Real.sin (EuclideanGeometry.angle (P i) (P k) (P j)) := by
+    have := t.volume_eq_mul_sin hki.symm hij hjk.symm
+    rw [this, dist_comm (P k) (P i), dist_comm (P j) (P k)]
+    norm_num [t]
+  have h2 := Affine.Simplex.volume_eq_volume_real_closedInterior Complex.finrank_real_complex t
+  rw [← h1, h2, ← t.convexHull_eq_closedInterior]
 
 /-- What the school says about every triangle: the sides are positive, the angles lie between 0 and π and sum to
 π, the law of cosines, the law of sines, and the area from two sides and the angle between them. The sum is the
@@ -217,9 +216,9 @@ theorem Triangle.opposite_angle (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ
   have e2 : s i * Real.sin (α k) = s k * Real.sin (α i) := r6.symm
   rw [e1, e2, Triangle.direction _ _ r1 p2 p3]
 
-/-- Kahan's form of the half-angle formula gives the angle `θ` opposite `r`, between the sides `p` and `q`. Here
-`p` and `q` are positive, `θ` lies between 0 and π, and `r` fits the law of cosines. This is Theorem 4 of the
-README, with the brackets of the function `_kahan_angle`. -/
+/-- Kahan's form of the half-angle formula gives the angle `θ` opposite the side `r`, between the sides `p` and
+`q`. Here `p` and `q` are positive, `θ` lies between 0 and π, and `r` fits the law of cosines. This is Theorem 4
+of the README, with the brackets of the function `_kahan_angle`. -/
 theorem Triangle.half_angle (p q r θ : ℝ) (hp : 0 < p) (hq : 0 < q)
     (h0 : 0 < θ) (hπ : θ < Real.pi) (h : r ^ 2 = p ^ 2 + q ^ 2 - 2 * p * q * Real.cos θ) :
     2 * Real.arctan √(((max p q - min p q) + r) * (min (min p q) r - (max p q - max (min p q) r)) /
@@ -758,9 +757,10 @@ theorem Triangle.ambiguous (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → 
 
 /-- The table of Theorem 8 in the README: how many triangles have the side `x` opposite the angle `θ`, and the
 other side `y`, for a positive `y` and a `θ` between 0 and π. Each triangle is counted once, by its sides,
-angles and area. An angle of π / 2 or more allows none when `x ≤ y` and one otherwise. A smaller angle allows
-one when `y ≤ x`; when `x` is shorter than `y` it allows none below the height `y sin θ`, one at the height and
-two above it. -/
+angles and area, and not by its place in the plane. A set without end would count as infinite, so 0 means that
+there is none. An angle of π / 2 or more allows none when `x ≤ y` and one otherwise. A smaller angle allows one
+when `y ≤ x`; when `x` is shorter than `y` it allows none below the height `y sin θ`, one at the height and two
+above it. -/
 theorem Triangle.how_many (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
     (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
       (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
@@ -768,7 +768,7 @@ theorem Triangle.how_many (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → P
       K = MeasureTheory.volume.real (convexHull ℝ (Set.range P)))
     (i j : Fin 3) (hij : i ≠ j) (x y θ : ℝ) (hy : 0 < y) (h0 : 0 < θ) (hπ : θ < Real.pi) :
     {q : (Fin 3 → ℝ) × (Fin 3 → ℝ) × ℝ |
-        T q.1 q.2.1 q.2.2 ∧ q.1 i = x ∧ q.1 j = y ∧ q.2.1 i = θ}.ncard =
+        T q.1 q.2.1 q.2.2 ∧ q.1 i = x ∧ q.1 j = y ∧ q.2.1 i = θ}.encard =
       if Real.pi / 2 ≤ θ then if x ≤ y then 0 else 1
       else if y ≤ x then 1
       else if x < y * Real.sin θ then 0
@@ -820,8 +820,8 @@ theorem Triangle.how_many (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → P
       simp [g, hki, hjk.symm]
     rw [h2] at h1
     exact h1.of_map _
-  rw [hset, Set.ncard_coe_finset, List.toFinset_card_of_nodup hnd, List.length_map, hL]
-  split_ifs with c1 c2 c3 c4 c5 c6 c7 c8 c9 <;> first | rfl | (exfalso; grind)
+  rw [hset, Set.encard_coe_eq_coe_finsetCard, List.toFinset_card_of_nodup hnd, List.length_map, hL]
+  split_ifs with c1 c2 c3 c4 c5 c6 c7 c8 c9 <;> first | (exfalso; grind) | norm_num
 
 /-- Kahan's form and the law of cosines give the same angle when nothing is rounded, for positive `p` and `q`
 and a side `r` between their difference and their sum. -/
@@ -908,10 +908,12 @@ theorem Triangle.closed_angles (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ 
   · rw [← this]; congr 1; ring
   · rw [← this]; congr 1; ring
 
-/-- What the program's tolerance does, for a positive `y` and an angle `θ` below π / 2. When `x` differs from
-the height `y sin θ` by at most `m`, the program answers with the third side `y cos θ` and a right angle
-opposite `y`. This is a true triangle for the given `y` and `θ`, whose side opposite `θ` differs from the given
-`x` by at most `m`. -/
+/-- What the program's tolerance does, for a positive `y`, an angle `θ` below π / 2 and a side `x` that is
+shorter than `y`. When `x` differs from the height `y sin θ` by at most the tolerance `m`, the program answers
+with the third side `y cos θ`, a right angle opposite `y`, and the area of these. The theorem says that there is
+such a triangle for the given `y` and `θ`. Its side opposite `θ` differs from `x` by at most `m`. (The theorem
+itself does not need that `x` is shorter than `y`. Where it is not, the program calculates the third side in
+another way.) -/
 theorem Triangle.near_tangent (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
     (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
       (∀ i j k, i ≠ j → j ≠ k → k ≠ i →
@@ -1360,7 +1362,7 @@ theorem Triangle.ambiguous_needed (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → �
         else if y ≤ x then 1
         else if x < y * Real.sin θ then 0
         else if x = y * Real.sin θ then 1
-        else 2) ≠ 0 ∧
+        else 2 : ℕ∞) ≠ 0 ∧
       ∀ s α K, T s α K → ¬ (s i = x ∧ s j = y ∧ α i = θ) := by
   have hpi := Real.pi_pos
   simp only [Prod.mk.injEq] at hp

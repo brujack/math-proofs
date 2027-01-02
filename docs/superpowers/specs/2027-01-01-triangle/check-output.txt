@@ -1,6 +1,8 @@
+README examples: 4
 README refusals: 3
 ambiguous, 1 found: 4498
 ambiguous, 2 found: 4391
+ambiguous, an entry compared: 13280
 caught: angle opposite y from the other root: 8889
 caught: area with the sine of the wrong angle: 27000
 caught: error starts too high: 812
@@ -17,6 +19,7 @@ height met: 399
 height missed without the tolerance: 399
 inside the tolerance: 2000
 lines: 841
+perimeter: 3000
 scale: 500
 sides accepted: 10100
 sides refused: 9900
@@ -27,5 +30,6 @@ table, wide, 0: 8100
 table, wide, 1: 6883
 three sides: 1500
 two angles: 27000
+two angles, a side calculated: 54000
 two sides and the angle between: 9000
 failures: 0

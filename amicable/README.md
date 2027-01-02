@@ -16,7 +16,7 @@ The proper divisors of a number are its divisors without the number itself. Two 
 
 A pair is up to a limit when both its numbers are. The tables in these theorems have the places 0 to the limit and no other, so a program that reads or writes outside its table would not fit them.
 
-These things are not covered: the counts 13, 40 and 100 for the limits 10^5, 10^6 and 10^7; the size of `usize`; the check that refuses a larger N; the count that the programs print, their files, their running time and their memory; whether the three numbers of Thabit's rule are ever again all primes above `n = 20`; and whether there are infinitely many pairs, which nobody knows. The theorems are about the method as the statements write it, not about the programs' code.
+These things are not covered: the counts 13, 40 and 100 for the limits 10^5, 10^6 and 10^7; that `usize`, the Rust type for the places of a table, is large enough; the check on the input N, where the limit is 10^N and Python takes N from 1 to 7 and Rust from 1 to 8; the count that the programs print, their files, their running time and their memory; whether the three numbers of Thabit's rule are ever again all primes above `n = 20`; and whether there are infinitely many pairs, which nobody knows. The theorems are about the method as the statements write it, not about the programs' code.
 
 The statements were written from the programs at commit `e51070c3` of the `math` repo. Up to its commit `aee201a1` the method has not changed in either program. This work found that the `math` README gave Euler's rule without saying that `m` must be at least 1; that was repaired in math#410.
 
@@ -36,7 +36,15 @@ make fidelity LIB=Amicable
 - **The list.** A pair with `a < b` is found when the reading comes to `a`, and only there, because the entry of `b` is not above `b`.
 - **32 bits.** All divisors of `n` together are at most the sum of `n / d` for every `d` up to `n`. The `d` from `2^i` to `2^(i+1) - 1` give at most `n` together. Up to 10^8 there are 27 such groups, so the sum is at most 27 · 10^8, and that is below 2^32.
 - **The five pairs.** Divisors come in pairs `d` and `n / d`, so divisors up to the square root are enough. For numbers up to 10,000 the root is at most 100. Lean's kernel tries every `a` from 2 to 9,999: it works out the sum `b`, and where `b` is above `a` and at most 10,000 also the sum of `b`.
-- **The rules.** Two numbers are amicable exactly when all divisors of the one and all divisors of the other both add up to the two numbers together. For `2^n · p · q` and `2^n · r` these sums are `(2^(n+1) - 1)(p + 1)(q + 1)` and `(2^(n+1) - 1)(r + 1)`. The rule chooses `p`, `q` and `r` so that the two are equal, and equal to the two numbers together.
+- **Euler's wider rule.** Take two whole numbers `m` and `n` with `0 < m < n`, and work out
+
+  - `p = (2^(n-m) + 1) · 2^m - 1`
+  - `q = (2^(n-m) + 1) · 2^n - 1`
+  - `r = (2^(n-m) + 1)² · 2^(m+n) - 1`
+
+  If `p`, `q` and `r` are all primes, then `2^n · p · q` and `2^n · r` are an amicable pair, and the first is the smaller one. Thabit's rule is the case `m = n - 1`, for `n` from 2 on: `p = 3 · 2^(n-1) - 1`, `q = 3 · 2^n - 1` and `r = 9 · 2^(2n-1) - 1`. For `n = 2` these are 5, 11 and 71, and the pair is 220 and 284.
+- **Why the rules work.** Two numbers are amicable exactly when all divisors of the one and all divisors of the other both add up to the two numbers together. When `p`, `q` and `r` are odd primes and `p` is not `q`, as in the rule, these sums are, for `2^n · p · q` and `2^n · r`, `(2^(n+1) - 1)(p + 1)(q + 1)` and `(2^(n+1) - 1)(r + 1)`. The rule chooses `p`, `q` and `r` so that the two are equal, and equal to the two numbers together.
+- **Paganini's pair.** In 1866 B. Nicolò I. Paganini reported the pair 1184 and 1210, which neither rule gives: 1184 is `2^5 · 37` and 1210 is `2 · 605`, while both numbers of a pair from the rule have the same power of 2.
 
 ### What it rests on
 
@@ -94,10 +102,10 @@ Nothing is banned from the proofs, because Mathlib has none of the five headline
 | 37 | For `0 < m < n`, `p · q` and `r` in Euler's rule are odd | `Amicable/Basic.lean:Amicable.same_twos` |
 | 38 | 1184 and 1210 are a pair, and Euler's rule does not give them for any `0 < m < n` | `Amicable/Basic.lean:Amicable.paganini` |
 | 39 | At the limit 4,346,519,768 the Rust list misses a pair | `Amicable/Basic.lean:Amicable.rust_limit` |
-| 40 | The pairs with the smaller number from 2 to 2,499 | `Amicable/Basic.lean:Amicable.first_part` |
-| 41 | The same from 2,500 to 4,999 | `Amicable/Basic.lean:Amicable.second_part` |
-| 42 | The same from 5,000 to 7,499 | `Amicable/Basic.lean:Amicable.third_part` |
-| 43 | The same from 7,500 to 9,999 | `Amicable/Basic.lean:Amicable.fourth_part` |
+| 40 | The pairs with the smaller number from 2 to 2,499 and the larger one at most 10,000 | `Amicable/Basic.lean:Amicable.first_part` |
+| 41 | The same with the smaller number from 2,500 to 4,999, the larger one at most 10,000 | `Amicable/Basic.lean:Amicable.second_part` |
+| 42 | The same with the smaller number from 5,000 to 7,499, the larger one at most 10,000 | `Amicable/Basic.lean:Amicable.third_part` |
+| 43 | The same with the smaller number from 7,500 to 9,999, the larger one at most 10,000 | `Amicable/Basic.lean:Amicable.fourth_part` |
 | 44 | There are exactly five pairs with both numbers up to 10,000 | `Amicable/Basic.lean:Amicable.five` |
 | 45 | The Python list for 10,000, in order | `Amicable/Basic.lean:Amicable.printed` |
 

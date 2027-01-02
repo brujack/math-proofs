@@ -25,14 +25,15 @@ Each project has its own page with the theorem, its statement in mathematics and
 
 | Project | Theorem | CI |
 |---|---|---|
+| [amicable](amicable/README.md) | A sieve for the sums of divisors, a search that lists every amicable pair once, and Euler's rule | ![CI](https://github.com/brujack/math-proofs/actions/workflows/amicable.yml/badge.svg?event=pull_request) |
 | [descartes](descartes/README.md) | Descartes' rule for four circles that touch, and a walk through a packing that meets each circle once | ![CI](https://github.com/brujack/math-proofs/actions/workflows/descartes.yml/badge.svg?event=pull_request) |
 | [e](e/README.md) | The digits of `e` that a program prints are right, and `e` is irrational | ![CI](https://github.com/brujack/math-proofs/actions/workflows/e.yml/badge.svg?event=pull_request) |
 | [euclid](euclid/README.md) | There are infinitely many primes | ![CI](https://github.com/brujack/math-proofs/actions/workflows/euclid.yml/badge.svg?event=pull_request) |
 | [factorial](factorial/README.md) | The prime swing method gives `n!`, from the sieve to the last multiplication | ![CI](https://github.com/brujack/math-proofs/actions/workflows/factorial.yml/badge.svg?event=pull_request) |
 | [fib](fib/README.md) | Fibonacci partial sums, coprime neighbours and the gcd identity | ![CI](https://github.com/brujack/math-proofs/actions/workflows/fib.yml/badge.svg?event=pull_request) |
 | [mertens](mertens/README.md) | The fast way to the sum of the scores of 1 to x, two sieves, and a walk that misses no record | ![CI](https://github.com/brujack/math-proofs/actions/workflows/mertens.yml/badge.svg?event=pull_request) |
-| [primepi](primepi/README.md) | Four ways to count the primes up to x, each in the form of the program | ![CI](https://github.com/brujack/math-proofs/actions/workflows/primepi.yml/badge.svg?event=pull_request) |
 | [perfect-numbers](perfect-numbers/README.md) | The methods of two programs and a library function list exactly the even perfect numbers up to any limit; up to 10^54 there are ten | ![CI](https://github.com/brujack/math-proofs/actions/workflows/perfect-numbers.yml/badge.svg?event=pull_request) |
+| [primepi](primepi/README.md) | Four ways to count the primes up to x, each in the form of the program | ![CI](https://github.com/brujack/math-proofs/actions/workflows/primepi.yml/badge.svg?event=pull_request) |
 
 ## Audits
 

@@ -1,0 +1,6 @@
+'table_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'python_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'rust_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'euler_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'five_met' depends on axioms: [propext, Classical.choice, Quot.sound]
+'rust_limit_met' depends on axioms: [propext, Classical.choice, Quot.sound]

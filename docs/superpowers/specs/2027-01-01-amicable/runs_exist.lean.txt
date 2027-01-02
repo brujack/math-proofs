@@ -1,0 +1,86 @@
+import Amicable
+import Mathlib.Tactic.NormNum
+
+/-! A theorem whose conditions contradict each other says nothing. If the conditions of a headline
+contradicted each other, then "the conditions are never all true" would be provable. Here that is
+refuted for each headline, by a run that meets them all. In each proof the headline itself also
+accepts that run (`_h`), so the conditions written here are its own. Scratch file, not part of the library. -/
+
+set_option linter.unusedVariables false
+
+/-- `Amicable.table`, at the limit 10,000, with the walk and the tables of `Amicable.table_exists`. -/
+theorem table_met : ¬ ∀ (L : ℕ) (W : ℕ → ℕ → (Fin (L + 1) → ℕ) → Fin (L + 1) → ℕ)
+    (S : ℕ → Fin (L + 1) → ℕ)
+    (hW : ∀ d m t, 1 ≤ d → W d m t = if h : m < L + 1 then
+      W d (m + d) (Function.update t ⟨m, h⟩ (t ⟨m, h⟩ + d)) else t)
+    (h₀ : S 1 = fun _ => 0)
+    (hS : ∀ d, 1 ≤ d → S (d + 1) = W d (2 * d) (S d)), (L = 10 ^ 4) → False := by
+  intro H
+  obtain ⟨W, S, hW, h₀, hS⟩ := Amicable.table_exists (10 ^ 4) (fun a d => a + d)
+  have _h := Amicable.table (10 ^ 4) W S hW h₀ hS
+  exact H (10 ^ 4) W S hW h₀ hS rfl
+
+/-- `Amicable.python`, at the limit 10,000. -/
+theorem python_met : ¬ ∀ (L : ℕ) (W : ℕ → ℕ → (Fin (L + 1) → ℕ) → Fin (L + 1) → ℕ)
+    (S : ℕ → Fin (L + 1) → ℕ) (P : List (ℕ × ℕ))
+    (hW : ∀ d m t, 1 ≤ d → W d m t = if h : m < L + 1 then
+      W d (m + d) (Function.update t ⟨m, h⟩ (t ⟨m, h⟩ + d)) else t)
+    (h₀ : S 1 = fun _ => 0)
+    (hS : ∀ d, 1 ≤ d → S (d + 1) = W d (2 * d) (S d))
+    (hP : P = ((List.finRange (L + 1)).map fun a => (a.val, S (L / 2 + 1) a)).filter
+      fun x => x.1 < x.2 ∧ ∃ h : x.2 < L + 1, S (L / 2 + 1) ⟨x.2, h⟩ = x.1), (L = 10 ^ 4) → False := by
+  intro H
+  obtain ⟨W, S, hW, h₀, hS⟩ := Amicable.table_exists (10 ^ 4) (fun a d => a + d)
+  have _h := Amicable.python (10 ^ 4) W S _ hW h₀ hS rfl
+  exact H (10 ^ 4) W S _ hW h₀ hS rfl rfl
+
+/-- `Amicable.rust`, at the largest limit that it allows, 10^8. -/
+theorem rust_met : ¬ ∀ (L : ℕ) (W : ℕ → ℕ → (Fin (L + 1) → ℕ) → Fin (L + 1) → ℕ)
+    (S : ℕ → Fin (L + 1) → ℕ) (P : List (ℕ × ℕ)) (hL : L ≤ 10 ^ 8)
+    (hW : ∀ d m t, 1 ≤ d → W d m t = if h : m < L + 1 then
+      W d (m + d) (Function.update t ⟨m, h⟩ ((t ⟨m, h⟩ + d) % 2 ^ 32)) else t)
+    (h₀ : S 1 = fun _ => 0)
+    (hS : ∀ d, 1 ≤ d → S (d + 1) = W d (2 * d) (S d))
+    (hP : P = (((List.finRange (L + 1)).drop 2).map fun a => (a.val, S (L / 2 + 1) a)).filter
+      fun x => x.2 > x.1 ∧ ∃ h : x.2 < L + 1, S (L / 2 + 1) ⟨x.2, h⟩ = x.1), (L = 10 ^ 8) → False := by
+  intro H
+  obtain ⟨W, S, hW, h₀, hS⟩ := Amicable.table_exists (10 ^ 8) (fun a d => (a + d) % 2 ^ 32)
+  have _h := Amicable.rust (10 ^ 8) W S _ le_rfl hW h₀ hS rfl
+  exact H (10 ^ 8) W S _ le_rfl hW h₀ hS rfl rfl
+
+/-- `Amicable.euler`, with `m = 1` and `n = 2`, which give the pair 220 and 284. -/
+theorem euler_met : ¬ ∀ (m n p q r : ℕ) (hm : 0 < m) (hmn : m < n)
+    (hp : p = (2 ^ (n - m) + 1) * 2 ^ m - 1) (hq : q = (2 ^ (n - m) + 1) * 2 ^ n - 1)
+    (hr : r = (2 ^ (n - m) + 1) ^ 2 * 2 ^ (m + n) - 1)
+    (pp : p.Prime) (pq : q.Prime) (pr : r.Prime), (2 ^ n * r = 284) → False := by
+  intro H
+  have _h := Amicable.euler 1 2 5 11 71 (by norm_num) (by norm_num) (by norm_num) (by norm_num)
+    (by norm_num) (by norm_num) (by norm_num) (by norm_num)
+  exact H 1 2 5 11 71 (by norm_num) (by norm_num) (by norm_num) (by norm_num) (by norm_num)
+    (by norm_num) (by norm_num) (by norm_num) (by norm_num)
+
+/-- `Amicable.five` has no condition. Its left side is true for 220 and 284. -/
+theorem five_met : ¬ ∀ (a b : ℕ), (a < b ∧ b ≤ 10 ^ 4 ∧ ∑ d ∈ a.properDivisors, d = b ∧ ∑ d ∈ b.properDivisors, d = a) → False := by
+  intro H
+  exact H 220 284 ((Amicable.five 220 284).2 (by simp))
+
+/-- `Amicable.rust_limit`, which shows that the bound in `Amicable.rust` is needed, is not empty either. -/
+theorem rust_limit_met : ¬ ∀ (W : ℕ → ℕ → (Fin (4346519768 + 1) → ℕ) → Fin (4346519768 + 1) → ℕ)
+    (S : ℕ → Fin (4346519768 + 1) → ℕ) (P : List (ℕ × ℕ))
+    (hW : ∀ d m t, 1 ≤ d → W d m t = if h : m < 4346519768 + 1 then
+      W d (m + d) (Function.update t ⟨m, h⟩ ((t ⟨m, h⟩ + d) % 2 ^ 32)) else t)
+    (h₀ : S 1 = fun _ => 0)
+    (hS : ∀ d, 1 ≤ d → S (d + 1) = W d (2 * d) (S d))
+    (hP : P = (((List.finRange (4346519768 + 1)).drop 2).map fun a => (a.val, S (4346519768 / 2 + 1) a)).filter
+      fun x => x.2 > x.1 ∧ ∃ h : x.2 < 4346519768 + 1, S (4346519768 / 2 + 1) ⟨x.2, h⟩ = x.1), (True) → False := by
+  intro H
+  obtain ⟨W, S, hW, h₀, hS⟩ := Amicable.table_exists 4346519768 (fun a d => (a + d) % 2 ^ 32)
+  have _h := Amicable.rust_limit W S _ hW h₀ hS rfl
+  exact H W S _ hW h₀ hS rfl trivial
+
+#print axioms table_met
+#print axioms python_met
+#print axioms rust_met
+#print axioms euler_met
+#print axioms five_met
+#print axioms rust_limit_met

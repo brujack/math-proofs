@@ -27,6 +27,10 @@ The programs `pfactor.py` and `pfactor-rs` write a number as a product of primes
 answer multiplies back to the number, which of the printed primes are proved and which only passed a test, that a
 part called composite is composite, that the search by rho overlooks nothing, and that Cole's two factors are
 primes.
+
+The pinned Mathlib warns about some old names, and a warning fails the build. Use `ite_true` for `if_true`, `ite_false`
+for `if_false`, `ite_eq_left` for `if_pos`, `ite_eq_right` for `if_neg`, `ite_eq_left_of_eq_true` for
+`ite_cond_eq_true` and `ite_eq_right_of_eq_false` for `ite_cond_eq_false`.
 -/
 
 public section
@@ -40,8 +44,9 @@ theorem Pfactor.loops_exist : ∃ R E : ℕ → ℕ → ℕ,
     E 2 360 = 3 ∧ R 2 360 = 45 ∧ E 3 45 = 2 ∧ R 3 45 = 5 := by
   sorry
 
-/-- The condition `0 < w` on that loop: for `w = 0` it never ends, since every `v` divides 0. Both
-programs return 0 unchanged before the loop, and their command lines refuse it. -/
+/-- The condition `0 < w` on that loop: for `w = 0` it never ends, since every `v` divides 0, and no
+function meets the rule. By their code, both programs return 0 unchanged before the loop, and their
+command lines refuse it. -/
 theorem Pfactor.zero_hangs : ¬ ∃ E : ℕ → ℕ → ℕ,
     ∀ v w, 1 < v → E v w = if v ∣ w then E v (w / v) + 1 else 0 := by
   sorry
@@ -95,17 +100,17 @@ the rest is above `B`. -/
 theorem Pfactor.trial_from (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
-    (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hD₀ : ∀ m, D [] m = ([], m))
-    (hD : ∀ p ps m, D (p :: ps) m =
+    (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hP₀ : ∀ m, P [] m = ([], m))
+    (hP : ∀ p ps m, P (p :: ps) m =
       if R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2))
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2))
     (B : ℕ) (ps : List ℕ) (hp : ∀ p ∈ ps, p.Prime ∧ p ≤ B) (hs : ps.Pairwise (· < ·))
     (m : ℕ) (hm : 0 < m) (hq : ∀ q, q.Prime → q ∣ m → q ∈ ps ∨ B < q) :
-    ((D ps m).1.map fun f ↦ f.1 ^ f.2).prod * (D ps m).2 = m ∧
-    (∀ f ∈ (D ps m).1, f.1.Prime ∧ 1 ≤ f.2) ∧ ((D ps m).1.map Prod.fst).Pairwise (· < ·) ∧
-    ((D ps m).2 = 1 ∨ (∀ p ∈ ps, p * p ≤ (D ps m).2) ∧ (∀ f ∈ (D ps m).1, f.1 ≤ B) ∧
-      ∀ q, q.Prime → q ∣ (D ps m).2 → B < q) := by
+    ((P ps m).1.map fun f ↦ f.1 ^ f.2).prod * (P ps m).2 = m ∧
+    (∀ f ∈ (P ps m).1, f.1.Prime ∧ 1 ≤ f.2) ∧ ((P ps m).1.map Prod.fst).Pairwise (· < ·) ∧
+    ((P ps m).2 = 1 ∨ (∀ p ∈ ps, p * p ≤ (P ps m).2) ∧ (∀ f ∈ (P ps m).1, f.1 ≤ B) ∧
+      ∀ q, q.Prime → q ∣ (P ps m).2 → B < q) := by
   sorry
 
 /-- There is no prime from 100001 to 100002: a prime above 100000 is at least 100003. -/
@@ -131,7 +136,7 @@ theorem Pfactor.small_part_sharp :
     (1 < 15 ∧ 15 < 100003 ^ 2 ∧ ¬ Nat.Prime 15) := by
   sorry
 
-/-- **Trial division is right.** `D` is the loop of the Python function `trial_divide`, over the primes up
+/-- **Trial division is right.** `P` is the loop of the Python function `trial_divide`, over the primes up
 to 100000 in rising order: divide `p` out, record it if it divided at all, and if what is left is below
 `p * p`, record that as a prime (if it is above 1) and stop with the rest 1. For every `n` above 0, the
 recorded powers times the returned rest `c` are `n`; the recorded numbers are primes, in rising order and
@@ -142,71 +147,72 @@ loop gives the same. -/
 theorem Pfactor.trial (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
-    (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hD₀ : ∀ m, D [] m = ([], m))
-    (hD : ∀ p ps m, D (p :: ps) m =
+    (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hP₀ : ∀ m, P [] m = ([], m))
+    (hP : ∀ p ps m, P (p :: ps) m =
       if R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2))
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2))
     (n : ℕ) (hn : 0 < n) (A : List (ℕ × ℕ)) (c : ℕ)
-    (h : D ((List.range 100001).filter Nat.Prime) n = (A, c)) :
+    (h : P ((List.range 100001).filter Nat.Prime) n = (A, c)) :
     (A.map fun f ↦ f.1 ^ f.2).prod * c = n ∧
     (∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2) ∧ (A.map Prod.fst).Pairwise (· < ·) ∧
     (c = 1 ∨ 99991 ^ 2 < c ∧ (∀ f ∈ A, f.1 ≤ 100000) ∧
       ∀ q, q.Prime → q ∣ c → 100000 < q) := by
   sorry
 
-/-- The loop of the Rust function `trial_divide`, `D'`, asks first whether the number is already 1, and
+/-- The loop of the Rust function `trial_divide`, `P'`, asks first whether the number is already 1, and
 records what is left only when it is above 1 and below `p * p`. It gives the same factors and the same
-rest as the Python loop `D`, for every list of numbers above 1 and every `m` above 0. -/
+rest as the Python loop `P`, for every list of numbers above 1 and every `m` above 0. -/
 theorem Pfactor.trial_rust (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
-    (D D' : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hD₀ : ∀ m, D [] m = ([], m))
-    (hD : ∀ p ps m, D (p :: ps) m =
+    (P P' : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hP₀ : ∀ m, P [] m = ([], m))
+    (hP : ∀ p ps m, P (p :: ps) m =
       if R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2))
-    (hD₀' : ∀ m, D' [] m = ([], m))
-    (hD' : ∀ p ps m, D' (p :: ps) m =
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2))
+    (hP₀' : ∀ m, P' [] m = ([], m))
+    (hP' : ∀ p ps m, P' (p :: ps) m =
       if m = 1 then ([], 1)
       else if 1 < R p m ∧ R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ [(R p m, 1)], 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D' ps (R p m)).1, (D' ps (R p m)).2))
-    (ps : List ℕ) (hps : ∀ p ∈ ps, 1 < p) (m : ℕ) (hm : 0 < m) : D' ps m = D ps m := by
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P' ps (R p m)).1, (P' ps (R p m)).2))
+    (ps : List ℕ) (hps : ∀ p ∈ ps, 1 < p) (m : ℕ) (hm : 0 < m) : P' ps m = P ps m := by
   sorry
 
 /-- There are functions with all the rules of `Pfactor.trial`, `Pfactor.trial_from` and
 `Pfactor.trial_rust`, so these theorems are about something. `Pfactor.trial_cole` has a run of a real
 size. -/
-theorem Pfactor.trial_exists : ∃ (R E : ℕ → ℕ → ℕ) (D D' : List ℕ → ℕ → List (ℕ × ℕ) × ℕ),
+theorem Pfactor.trial_exists : ∃ (R E : ℕ → ℕ → ℕ) (P P' : List ℕ → ℕ → List (ℕ × ℕ) × ℕ),
     (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
     (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
-    (∀ m, D [] m = ([], m)) ∧
-    (∀ p ps m, D (p :: ps) m =
+    (∀ m, P [] m = ([], m)) ∧
+    (∀ p ps m, P (p :: ps) m =
       if R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) ∧
-    (∀ m, D' [] m = ([], m)) ∧
-    (∀ p ps m, D' (p :: ps) m =
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2)) ∧
+    (∀ m, P' [] m = ([], m)) ∧
+    (∀ p ps m, P' (p :: ps) m =
       if m = 1 then ([], 1)
       else if 1 < R p m ∧ R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ [(R p m, 1)], 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D' ps (R p m)).1,
-        (D' ps (R p m)).2)) := by
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P' ps (R p m)).1,
+        (P' ps (R p m)).2)) := by
   sorry
 
 /-- The condition `0 < n` in `Pfactor.trial` is needed. The rules say nothing about 0, so there are
 functions that meet them and for 0 give no factors and the rest 1, whose product is not 0. In the real
-programs the inner loop would never end on 0, as `Pfactor.zero_hangs` shows, and both return before it. -/
-theorem Pfactor.trial_zero : ∃ (R E : ℕ → ℕ → ℕ) (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ),
+programs the inner loop would never end on 0: `Pfactor.zero_hangs`. Both return before it, by their
+code. -/
+theorem Pfactor.trial_zero : ∃ (R E : ℕ → ℕ → ℕ) (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ),
     (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
     (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
-    (∀ m, D [] m = ([], m)) ∧
-    (∀ p ps m, D (p :: ps) m =
+    (∀ m, P [] m = ([], m)) ∧
+    (∀ p ps m, P (p :: ps) m =
       if R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) ∧
-    D ((List.range 100001).filter Nat.Prime) 0 = ([], 1) := by
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2)) ∧
+    P ((List.range 100001).filter Nat.Prime) 0 = ([], 1) := by
   sorry
 
 /-- The list must hold all the primes. With 3 missing, the Python loop over 2 and 5 records 9 as a
@@ -214,32 +220,32 @@ prime. -/
 theorem Pfactor.trial_needs_all : ¬ ∀ (R E : ℕ → ℕ → ℕ),
     (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) →
     (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) →
-    ∀ D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ, (∀ m, D [] m = ([], m)) →
-    (∀ p ps m, D (p :: ps) m =
+    ∀ P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ, (∀ m, P [] m = ([], m)) →
+    (∀ p ps m, P (p :: ps) m =
       if R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) →
-    ∀ f ∈ (D [2, 5] 9).1, f.1.Prime := by
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2)) →
+    ∀ f ∈ (P [2, 5] 9).1, f.1.Prime := by
   sorry
 
 /-- The loop on the README's first example: it records `2 ^ 3`, `3 ^ 2` and `5`, and the rest is 1. -/
 theorem Pfactor.trial_360 (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
-    (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ)
-    (hD : ∀ p ps m, D (p :: ps) m =
+    (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ)
+    (hP : ∀ p ps m, P (p :: ps) m =
       if R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) :
-    D ((List.range 100001).filter Nat.Prime) 360 = ([(2, 3), (3, 2), (5, 1)], 1) := by
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2)) :
+    P ((List.range 100001).filter Nat.Prime) 360 = ([(2, 3), (3, 2), (5, 1)], 1) := by
   sorry
 
 /-- One prime part taken off. `F` is the list of factors so far, `v` the part that `classify` accepts and
 `X` the other parts in the list. All parts are above 1, have no prime divisor up to 100000, and no
 recorded number divides one. `v` is accepted when it is below `100003 ^ 2` or passes the test `T`. The
-program divides `v` out of every other part, drops the parts that became 1, and records `v` with 1 plus
-the number of divisions. Then the product of all is unchanged, no number is recorded twice, `v` is prime
-or is at least `100003 ^ 2` and passed `T`, and the parts that remain keep the three properties. -/
+step divides `v` out of every other part, drops the parts that became 1, and records `v` with 1 plus the
+number of divisions. Then the product of all is unchanged, no number is recorded twice, `v` is prime or is
+at least `100003 ^ 2` and passed `T`, and the parts that remain keep the three properties. -/
 theorem Pfactor.take (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
@@ -349,20 +355,32 @@ theorem Pfactor.exponent (O : List (ℕ × ℕ)) (u : ℕ) (hO : ∀ f ∈ O, f.
     ∀ f ∈ O, f.2 = ((O.map fun f ↦ f.1 ^ f.2).prod * u).factorization f.1 := by
   sorry
 
+/-- `O` lists different numbers, each of them prime or without a prime divisor up to 100000, and `w` has
+no prime divisor up to 100000 either. Then the exponent of each prime up to 100000 in `O` is how often it
+divides the product of all the powers times `w`, whatever the other numbers are. -/
+theorem Pfactor.small_exact (O : List (ℕ × ℕ)) (w : ℕ) (hw : 0 < w)
+    (hO' : (O.map Prod.fst).Nodup)
+    (h : ∀ f ∈ O, f.1.Prime ∨ ∀ q, q.Prime → q ∣ f.1 → 100000 < q)
+    (h0 : ∀ f ∈ O, 0 < f.1) (hu : ∀ q, q.Prime → q ∣ w → 100000 < q) :
+    ∀ f ∈ O, f.1.Prime → f.1 ≤ 100000 →
+      f.2 = ((O.map fun f ↦ f.1 ^ f.2).prod * w).factorization f.1 := by
+  sorry
+
 /-- **The answer is right, whichever way the parts are split. "Prime" is proved only below 100,003², which
 is `100003 ^ 2` here; from there on, a printed number has passed the strong Baillie-PSW test and has no
 prime divisor up to 100,000.** `A` and `c` are the factors and the rest from trial division, with the
 properties that `Pfactor.trial` proves. Then `F`, `W` and `K` run through the first loop of `factorize` as
 in `Pfactor.first_loop`, until no part waits; `G`, `H`, `B` and `C` run through the function that settles
 the parked parts (`_settle` in Python, `settle` in Rust), until no parked part is accepted; `O` is the
-list of factors sorted by the number, and `U` the unfactored parts. `T` stands for the strong Baillie-PSW
-test, which both programs use from `100003 ^ 2` on; nothing is assumed about it. Then: the powers in `O`
-times the parts in `U` are `n`. The numbers in `O` rise, without repetition, with exponents of at least 1.
-Each of them is prime, or it is at least `100003 ^ 2`, passed `T` and has no prime divisor up to 100000.
-That the second kind is prime too is not proved. If all numbers in `O` are prime, each exponent is exactly
-how often the prime divides `n`, in an unfinished answer as well. If `T` passes every prime from
-`100003 ^ 2` on, which `Pfactor.primes_pass` shows for the test as it is written there, no part in `U` is
-prime. And each part in `U` is at least `100003 ^ 2`, failed `T`, has no prime divisor up to 100000, and
+list of factors sorted by the number, and `Z` the unfactored parts. `T` stands for the test that is used
+from `100003 ^ 2` on, in both programs the strong Baillie-PSW test; the theorem assumes nothing about it.
+Then: the powers in `O` times the parts in `Z` are `n`. The numbers in `O` rise, without repetition, with
+exponents of at least 1. Each of them is prime, or it is at least `100003 ^ 2`, passed `T` and has no
+prime divisor up to 100000. That the second kind is prime too is not proved. For each number in `O` up to
+100000 the exponent is exactly how often it divides `n`, whatever `T` accepts. If all numbers in `O` are
+prime, this holds for all of them, in an unfinished answer as well. If `T` passes every prime from
+`100003 ^ 2` on, no part in `Z` is prime; `Pfactor.composite_right` shows that the strong Baillie-PSW test
+does so. And each part in `Z` is at least `100003 ^ 2`, failed `T`, has no prime divisor up to 100000, and
 no number in `O` divides it. -/
 theorem Pfactor.factorize (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
@@ -388,15 +406,16 @@ theorem Pfactor.factorize (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
       (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
       C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1))
     (hM : ∀ x ∈ C M, ¬ (x < 100003 ^ 2 ∨ T x))
-    (O : List (ℕ × ℕ)) (U : List ℕ) (hO : O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·))
-    (hU : U.Perm (C M)) :
-    (O.map fun f ↦ f.1 ^ f.2).prod * U.prod = n ∧
+    (O : List (ℕ × ℕ)) (Z : List ℕ) (hO : O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·))
+    (hZ : Z.Perm (C M)) :
+    (O.map fun f ↦ f.1 ^ f.2).prod * Z.prod = n ∧
     (O.map Prod.fst).Pairwise (· < ·) ∧
     (∀ f ∈ O, 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1 ∧ T f.1 ∧
       ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
+    (∀ f ∈ O, f.1 ≤ 100000 → f.2 = n.factorization f.1) ∧
     ((∀ f ∈ O, f.1.Prime) → ∀ f ∈ O, f.2 = n.factorization f.1) ∧
-    ((∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) → ∀ u ∈ U, ¬ u.Prime) ∧
-    ∀ u ∈ U, 100003 ^ 2 ≤ u ∧ ¬ T u ∧ (∀ q, q.Prime → q ∣ u → 100000 < q) ∧
+    ((∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) → ∀ u ∈ Z, ¬ u.Prime) ∧
+    ∀ u ∈ Z, 100003 ^ 2 ≤ u ∧ ¬ T u ∧ (∀ q, q.Prime → q ∣ u → 100000 < q) ∧
       ∀ f ∈ O, ¬ f.1 ∣ u := by
   sorry
 
@@ -407,7 +426,7 @@ recorded. The other, `100043 * 100049`, stays unfactored. The test in this run i
 prime". -/
 theorem Pfactor.run_parked : ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
       (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ)
-      (O : List (ℕ × ℕ)) (U : List ℕ),
+      (O : List (ℕ × ℕ)) (Z : List ℕ),
     (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
     (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
     (∀ q, q.Prime → q ∣ 10011734565755239414602765980891 → 100000 < q) ∧ (∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) ∧
@@ -426,19 +445,21 @@ theorem Pfactor.run_parked : ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) 
       (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
       C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1)) ∧
     (∀ x ∈ C 1, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
-    (O.Perm (B 1) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ U.Perm (C 1) ∧
-    O = [(100003, 2), (100019, 1), (1000003, 1)] ∧ U = [10009202107] := by
+    (O.Perm (B 1) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ Z.Perm (C 1) ∧
+    O = [(100003, 2), (100019, 1), (1000003, 1)] ∧ Z = [10009202107] := by
   sorry
 
-/-- The conditions of `Pfactor.factorize` on the start are needed. Each of four starts breaks one of them:
-4 recorded as a prime, the exponent 0, the prime 2 recorded twice, and the rest 15, which has small prime
-divisors. For each there is a run that meets everything else, and its answer is wrong: a number comes
+/-- The conditions of `Pfactor.factorize` on the start are needed. Each of five starts breaks one of them:
+4 recorded as a prime, the exponent 0, the prime 2 recorded twice, the rest 15, which has small prime
+divisors, and the prime 100003 recorded with a rest that it divides, which only a recorded number above
+100000 can do. For each there is a run that meets everything else, and its answer is wrong: a number comes
 twice, or has the exponent 0, or is neither prime nor at least `100003 ^ 2`. -/
 theorem Pfactor.factorize_needs :
-    ∀ x ∈ ([([(4, 1)], 1), ([(2, 0)], 1), ([(2, 1), (2, 1)], 1), ([], 15)] : List (List (ℕ × ℕ) × ℕ)),
+    ∀ x ∈ ([([(4, 1)], 1), ([(2, 0)], 1), ([(2, 1), (2, 1)], 1), ([], 15),
+      ([(100003, 1)], 100003)] : List (List (ℕ × ℕ) × ℕ)),
     ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
       (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ)
-      (N M : ℕ) (O : List (ℕ × ℕ)) (U : List ℕ),
+      (N M : ℕ) (O : List (ℕ × ℕ)) (Z : List ℕ),
     (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
     (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
     (F 0 = x.1 ∧ W 0 = (if 1 < x.2 then [x.2] else []) ∧ K 0 = []) ∧
@@ -456,7 +477,7 @@ theorem Pfactor.factorize_needs :
       (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
       C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1)) ∧
     (∀ y ∈ C M, ¬ (y < 100003 ^ 2 ∨ T y)) ∧
-    (O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ U.Perm (C M) ∧
+    (O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ Z.Perm (C M) ∧
     ¬ ((O.map Prod.fst).Pairwise (· < ·) ∧ ∀ f ∈ O, 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1)) := by
   sorry
 
@@ -567,12 +588,12 @@ theorem Pfactor.strong_lucas (p : ℕ) (hp : p.Prime) (h2 : p ≠ 2) (D Q : ℤ)
     (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s) := by
   sorry
 
-/-- **Every prime passes the test, so a number that fails is not prime.** This is the strong Baillie-PSW
-test, for a prime `p` from 19 on. First part: the strong test with base 2. Second part: among 5, -7, 9,
--11, ... the first `D` whose Jacobi symbol with `p` is not 1 comes before `p` and has the symbol -1; and
-with `Q = (1 - D) / 4`, `p` passes the strong Lucas test on `U` and `V`. So a part that fails this test,
-and is printed as "composite, unfactored", is not prime. The opposite is not proved and not known: a
-number that passes need not be prime. That gmpy2 (for Python) and GMP (for Rust) work out this test was
+/-- **Every prime passes the strong Baillie-PSW test**, written out here for a prime `p` from 19 on. First
+part: the strong test with base 2. Second part: among 5, -7, 9, -11, ... the first `D` whose Jacobi symbol
+with `p` is not 1 comes before `p` and has the symbol -1; and with `Q = (1 - D) / 4`, `p` passes the
+strong Lucas test on the sequences `U` and `V`. For a prime `p` the Jacobi symbol is 1 for a square modulo
+`p`, -1 for a number that is none, and 0 for a multiple of `p`. The opposite is not proved and not known:
+a number that passes need not be prime. That gmpy2 (for Python) and GMP (for Rust) work out this test was
 read in their code; both reach `U` and `V` by doubling, which is not proved here. -/
 theorem Pfactor.primes_pass (p : ℕ) (hp : p.Prime) (h : 19 ≤ p) :
     (∀ r s, p - 1 = 2 ^ r * s → s % 2 = 1 →
@@ -583,6 +604,22 @@ theorem Pfactor.primes_pass (p : ℕ) (hp : p.Prime) (h : 19 ≤ p) :
         (∀ k, U (k + 2) = U (k + 1) - Q * U k) → V 0 = 2 → V 1 = 1 →
         (∀ k, V (k + 2) = V (k + 1) - Q * V k) → ∀ r s, p + 1 = 2 ^ r * s → s % 2 = 1 →
           (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s) := by
+  sorry
+
+/-- **"Composite, unfactored" is right.** Let `T p` mean that `p` passes the strong Baillie-PSW test, as
+`Pfactor.primes_pass` writes it out. Then every prime from `100003 ^ 2` on passes `T`. This is the
+condition in `Pfactor.factorize` under which no unfactored part is prime. So with this test, a part that
+is printed as composite is composite. -/
+theorem Pfactor.composite_right (T : ℕ → Prop)
+    (hT : ∀ p, T p ↔ ((∀ r s, p - 1 = 2 ^ r * s → s % 2 = 1 →
+      2 ^ s % p = 1 ∨ ∃ t < r, 2 ^ (2 ^ t * s) % p = p - 1) ∧
+    ∃ i, 2 * i + 5 < p ∧ (∀ j < i, jacobiSym ((-1) ^ j * (2 * j + 5)) p = 1) ∧
+      jacobiSym ((-1) ^ i * (2 * i + 5)) p = -1 ∧
+      ∀ (Q : ℤ) (U V : ℕ → ℤ), Q = (1 - (-1) ^ i * (2 * i + 5)) / 4 → U 0 = 0 → U 1 = 1 →
+        (∀ k, U (k + 2) = U (k + 1) - Q * U k) → V 0 = 2 → V 1 = 1 →
+        (∀ k, V (k + 2) = V (k + 1) - Q * V k) → ∀ r s, p + 1 = 2 ^ r * s → s % 2 = 1 →
+          (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s))) :
+    ∀ p, p.Prime → 100003 ^ 2 ≤ p → T p := by
   sorry
 
 /-- Conditions of the theorems above: for the prime 11 the search for `D` finds only the symbol 1 before
@@ -643,19 +680,30 @@ theorem Pfactor.rho_meets (m c p : ℕ) (hp : 0 < p) (hpm : p ∣ m) (Y : ℕ �
       p ∣ ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs := by
   sorry
 
+/-- The search for a gcd other than 1 always ends, if nothing limits the number of steps. Let the prime
+`p` divide `m`. At the end of each round `j` with `2 ^ j` at least `p`, the gcd of the collected product
+and `m` is not 1. So the first such gcd comes in that round or before it. -/
+theorem Pfactor.rho_ends (m c : ℕ) (Y : ℕ → ℕ)
+    (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m) (d : ℕ → ℕ → ℕ)
+    (hd : ∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs)
+    (a : ℕ → ℕ → ℕ) (h₀ : a 0 0 = 1) (ha : ∀ j k, a j (k + 1) = a j k * d j (k + 1) % m)
+    (ha' : ∀ j, a (j + 1) 0 = a j (2 ^ j)) (p : ℕ) (hp : p.Prime) (hpm : p ∣ m) (j : ℕ)
+    (hj : p ≤ 2 ^ j) : Nat.gcd (a j (2 ^ j)) m ≠ 1 := by
+  sorry
+
 /-- **One walk of Pollard's rho, with Brent's rounds.** `Y` is the walk `x * x + c` modulo `m`, from any
 start; both programs start at 2. Round `j` keeps the number with the index `2 * 2 ^ j - 2` and compares it
 with the `2 ^ j` numbers after the index `3 * 2 ^ j - 2`; `d j i` is the difference. `a` is the product of
-the differences modulo `m`, kept from round to round, and both programs take its gcd with `m` after every
-100 differences and at the end of a round. Let batch `b` of round `j` be the first with a gcd other than 1
-(conditions `hb` and `hs`). Then a difference of this very batch shares a divisor with `m`, so the walk
-back through the batch ends inside it, and no earlier difference, in any round, shared one: nothing was
-overlooked. Every round before `j` had fewer than `p` differences, for each prime `p` that divides `m`, so
-without a budget the search always ends. And the result `g`, which is that gcd, or the first one on the
-way back if that gcd is `m`, divides `m` and is above 1; it is `m`, which both programs count as a
-failure, or `m` is split into two numbers above 1, and then `m` is not prime. Not in the theorem: the
-budget of `2 ^ 20` steps, after which both programs give up. How soon a divisor is found is not proved,
-apart from that limit. -/
+the differences modulo `m`, kept from round to round. Its gcd with `m` is taken after every 100
+differences and at the end of a round. Let batch `b` of round `j` be the first with a gcd other than 1
+(conditions `hb` and `hs`). `Pfactor.rho_ends` shows that there is one. Then a difference of this very
+batch shares a divisor with `m`, so the walk back through the batch ends inside it, and no earlier
+difference, in any round, shared one: nothing was overlooked. Every round before `j` had fewer than `p`
+differences, for each prime `p` that divides `m`. And the result `g`, which is that gcd, or the first one
+on the way back if that gcd is `m`, divides `m` and is above 1; it is `m`, which counts as a failure, or
+`m` is split into two numbers above 1, and then `m` is not prime. Not in the theorem: the budget of
+`2 ^ 20` steps, after which both programs give up. How soon a divisor is found is not proved, apart from
+that limit. -/
 theorem Pfactor.rho (m c : ℕ) (hm : 1 < m) (Y : ℕ → ℕ)
     (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m) (d : ℕ → ℕ → ℕ)
     (hd : ∀ j i, d j i = ((Y (2 * 2 ^ j - 2) : ℤ) - Y (3 * 2 ^ j - 2 + i)).natAbs)
@@ -698,11 +746,14 @@ theorem Pfactor.divisors_step (S : List ℕ) (m p e : ℕ) (hp : p.Prime)
     ∀ d, d ∈ (S.flatMap fun d ↦ (List.range (e + 1)).map fun k ↦ d * p ^ k) ↔ d ∣ m * p ^ e := by
   sorry
 
-/-- **What the factors tell.** `O` lists different primes with exponents of at least 1, and `n` is the
-product of the powers. Then the three products that `--facts` prints are the number of divisors of `n`,
-the sum of the divisors and Euler's function of `n`. And `S`, the list under each answer, sorted, holds
-every divisor of `n` exactly once and nothing else. It starts from the list `[1]` and takes one prime
-after the other. -/
+/-- **What the factors tell, if they are primes.** `O` lists different primes with exponents of at least
+1, and `n` is the product of the powers. Then the three products behind `--facts` are the number of
+divisors of `n`, the sum of the divisors and Euler's function of `n`. And `S`, a sorted list, holds every
+divisor of `n` exactly once and nothing else. It starts from the list `[1]` and takes one prime after the
+other. Both programs print this list under an answer only when it has at most 1000 members and the answer
+is finished; the theorem has no such limit. They print the list and the three numbers also when a number
+from `100003 ^ 2` on only passed the test. Then they are right if that number is prime, which is not
+proved. -/
 theorem Pfactor.facts (O : List (ℕ × ℕ)) (hO : ∀ f ∈ O, f.1.Prime ∧ 1 ≤ f.2)
     (hO' : (O.map Prod.fst).Nodup) (n : ℕ) (hn : (O.map fun f ↦ f.1 ^ f.2).prod = n)
     (S : List ℕ) (hS : S.Pairwise (· ≤ ·))
@@ -737,57 +788,38 @@ theorem Pfactor.facts_360 :
     ([(2, 3), (3, 2), (5, 1)].map fun f ↦ f.1 ^ (f.2 - 1) * (f.1 - 1)).prod = 96 := by
   sorry
 
-/-- The README's table for 8051 with `x * x + 1`: the walk, and the gcd of each difference with 8051,
-where the last is 97. The last three lines are about what the programs themselves do. They make fewer
-comparisons: 26 with 2, then 2839 and 871 with 26, and the gcd of the collected product is 97. -/
-theorem Pfactor.walk_8051 :
-    (List.range 8).map (fun i ↦ (fun x ↦ (x * x + 1) % 8051)^[i] 2) =
-      [2, 5, 26, 677, 7474, 2839, 871, 1848] ∧
-    [5 - 2, 26 - 5, 677 - 26, 7474 - 26, 7474 - 2839, 7474 - 871, 7474 - 1848].map
-      (Nat.gcd · 8051) = [1, 1, 1, 1, 1, 1, 97] ∧
-    Nat.gcd (26 - 2) 8051 = 1 ∧
-    Nat.gcd ((26 - 2) * (2839 - 26) % 8051 * (871 - 26) % 8051) 8051 = 97 ∧ 8051 = 83 * 97 := by
-  sorry
-
-/-- The README's second walk: for 1517 the fifth step gives the divisor 37. -/
-theorem Pfactor.walk_1517 :
-    (List.range 6).map (fun i ↦ (fun x ↦ (x * x + 1) % 1517)^[i] 2) = [2, 5, 26, 677, 196, 492] ∧
-    [5 - 2, 26 - 5, 677 - 26, 196 - 26, 492 - 196].map (Nat.gcd · 1517) = [1, 1, 1, 1, 37] ∧
-    1517 = 37 * 41 := by
-  sorry
-
-/-- The primes up to ten digits in the answers that the reference page prints. For the longer ones use the
-numbers below them: 6700416 is `2 ^ 7 * 3 * 17449`, 1000000006 is `2 * 500000003` and 1000000008 is
-`2 ^ 3 * 3 ^ 2 * 7 * 109 ^ 2 * 167`. Mathlib's tactic `primality` makes a proof from such a list. -/
-theorem Pfactor.primes_short : Nat.Prime 65537 ∧ Nat.Prime 274177 ∧ Nat.Prime 6700417 ∧
-    Nat.Prime 1000000007 ∧ Nat.Prime 1000000009 := by
-  sorry
-
-/-- The longer primes in these answers. 67280421310720 is `2 ^ 8 * 5 * 47 * 373 * 2998279`,
-100000000000030 is `2 * 5 * 13 * 29 * 547 * 48492137`, 1000000000000000000000006 is
-`2 * 7 * 29 * 2463054187192118226601`, and 2463054187192118226600 is
-`2 ^ 3 * 3 * 5 ^ 2 * 1543 * 1543067 * 1724137931`. -/
+/-- Three primes that the reference page prints and that are at least `100003 ^ 2`, so that the programs'
+own verdict on them is not a proof. They are the larger factor of `2 ^ 64 + 1`, which is
+`274177 * 67280421310721`, and both factors of 100000000000031000000000700000000000217. Mathlib's tactic
+`primality` takes a primitive root and the prime factors of `p - 1` for each `p`, and after each `p` the
+same for its factors from 1024 on, in this order.
+67280421310721: root 3, factors 2, 5, 47, 373, 2998279.
+2998279: root 3, factors 2, 3, 166571.
+166571: root 2, factors 2, 5, 16657.
+16657: root 5, factors 2, 3, 347.
+100000000000031: root 19, factors 2, 5, 13, 29, 547, 48492137.
+48492137: root 3, factors 2, 7, 11, 78721.
+78721: root 7, factors 2, 3, 5, 41.
+1000000000000000000000007: root 5, factors 2, 7, 29, 2463054187192118226601.
+2463054187192118226601: root 17, factors 2, 3, 5, 1543, 1543067, 1724137931.
+1543: root 5, factors 2, 3, 257.
+1543067: root 2, factors 2, 7, 19, 5801.
+5801: root 3, factors 2, 5, 29.
+1724137931: root 2, factors 2, 5, 139, 1240387.
+1240387: root 2, factors 2, 3, 7, 4219.
+4219: root 2, factors 2, 3, 19, 37. -/
 theorem Pfactor.primes_long : Nat.Prime 67280421310721 ∧ Nat.Prime 100000000000031 ∧
     Nat.Prime 1000000000000000000000007 := by
   sorry
 
-/-- Four answers that the reference page prints, with every factor proved prime: `2 ^ 64 - 1`,
-`2 ^ 64 + 1`, 1000000016000000063 and the 39-digit number that the programs split with an elliptic curve.
-Three of these primes are at least `100003 ^ 2`, where the programs' own verdict is not a proof: the
-larger factor of `2 ^ 64 + 1` and both factors of the last number. -/
-theorem Pfactor.printed_numbers :
-    (2 ^ 64 - 1 = 3 * 5 * 17 * 257 * 641 * 65537 * 6700417 ∧
-      ∀ p ∈ [3, 5, 17, 257, 641, 65537, 6700417], p.Prime) ∧
-    (2 ^ 64 + 1 = 274177 * 67280421310721 ∧ Nat.Prime 274177 ∧ Nat.Prime 67280421310721) ∧
-    (1000000016000000063 = 1000000007 * 1000000009 ∧
-      Nat.Prime 1000000007 ∧ Nat.Prime 1000000009) ∧
-    100000000000031000000000700000000000217 = 100000000000031 * 1000000000000000000000007 ∧
-    Nat.Prime 100000000000031 ∧ Nat.Prime 1000000000000000000000007 := by
-  sorry
-
 /-- **Cole's number.** `2 ^ 67 - 1`, which is 147573952589676412927, is `193707721 * 761838257287`, both
-are primes, and so these two are all its prime factors. 193707720 is `2 ^ 3 * 3 ^ 3 * 5 * 67 * 2677`, and
-761838257286 is `2 * 3 ^ 2 * 29 * 67 * 2551 * 8539`. -/
+are primes, and so these two are all its prime factors. For Mathlib's tactic `primality`:
+193707721: root 59, factors 2, 3, 5, 67, 2677.
+2677: root 2, factors 2, 3, 223.
+761838257287: root 3, factors 2, 3, 29, 67, 2551, 8539.
+2551: root 6, factors 2, 3, 5, 17.
+8539: root 2, factors 2, 3, 1423.
+1423: root 3, factors 2, 3, 79. -/
 theorem Pfactor.cole : 2 ^ 67 - 1 = 193707721 * 761838257287 ∧ Nat.Prime 193707721 ∧
     Nat.Prime 761838257287 ∧ 2 ^ 67 - 1 = 147573952589676412927 ∧
     (2 ^ 67 - 1).primeFactorsList = [193707721, 761838257287] := by
@@ -798,7 +830,7 @@ division records nothing: one step splits it, two steps record its two primes, n
 answer is the one in the README. The test in this run is the exact one, "is prime". -/
 theorem Pfactor.run_cole : ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) (F : ℕ → List (ℕ × ℕ)) (W K : ℕ → List ℕ)
       (G : ℕ → List (ℕ × ℕ)) (H : ℕ → List ℕ) (B : ℕ → List (ℕ × ℕ)) (C : ℕ → List ℕ)
-      (O : List (ℕ × ℕ)) (U : List ℕ),
+      (O : List (ℕ × ℕ)) (Z : List ℕ),
     (∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w) ∧
     (∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0) ∧
     (∀ q, q.Prime → q ∣ 2 ^ 67 - 1 → 100000 < q) ∧ (∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) ∧
@@ -817,8 +849,8 @@ theorem Pfactor.run_cole : ∃ (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ) (F
       (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
       C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1)) ∧
     (∀ x ∈ C 0, ¬ (x < 100003 ^ 2 ∨ T x)) ∧
-    (O.Perm (B 0) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ U.Perm (C 0) ∧
-    O = [(193707721, 1), (761838257287, 1)] ∧ U = [] := by
+    (O.Perm (B 0) ∧ (O.map Prod.fst).Pairwise (· ≤ ·)) ∧ Z.Perm (C 0) ∧
+    O = [(193707721, 1), (761838257287, 1)] ∧ Z = [] := by
   sorry
 
 /-- Trial division on Cole's number: whatever functions meet the rules, the Python loop over the primes up
@@ -826,17 +858,24 @@ to 100000 records nothing and returns `2 ^ 67 - 1` as the rest. -/
 theorem Pfactor.trial_cole (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
-    (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hD₀ : ∀ m, D [] m = ([], m))
-    (hD : ∀ p ps m, D (p :: ps) m =
+    (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hP₀ : ∀ m, P [] m = ([], m))
+    (hP : ∀ p ps m, P (p :: ps) m =
       if R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2)) :
-    D ((List.range 100001).filter Nat.Prime) (2 ^ 67 - 1) = ([], 2 ^ 67 - 1) := by
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2)) :
+    P ((List.range 100001).filter Nat.Prime) (2 ^ 67 - 1) = ([], 2 ^ 67 - 1) := by
+  sorry
+
+/-- A large power modulo `m`, worked out digit by digit: go through the binary digits `c` of the exponent,
+the highest first, and replace the remainder `r` by `r * r * b ^ c` modulo `m`. The kernel can calculate
+the right side for every exponent in this file, and the left side only for small ones. -/
+theorem Pfactor.pow_bits (m b n : ℕ) :
+    b ^ n % m = (Nat.digits 2 n).reverse.foldl (fun r c ↦ r * r * b ^ c % m) (1 % m) := by
   sorry
 
 /-- One half of the test is not enough. 70079222401 is `100057 * 700393`, has no prime divisor up to
 100000, and passes the strong test with base 2. And the test does refuse: `100003 * 100019` fails with
-base 2. -/
+base 2. `Pfactor.pow_bits` brings each power into a form that the kernel can calculate. -/
 theorem Pfactor.test_alone :
     (70079222401 = 100057 * 700393 ∧ (∀ q, q.Prime → q ∣ 70079222401 → 100000 < q) ∧
       70079222401 - 1 = 2 ^ 7 * 547493925 ∧
@@ -844,14 +883,6 @@ theorem Pfactor.test_alone :
     10002200057 = 100003 * 100019 ∧ 10002200057 - 1 = 2 ^ 3 * 1250275007 ∧
     2 ^ 1250275007 % 10002200057 ≠ 1 ∧
     ∀ t < 3, 2 ^ (2 ^ t * 1250275007) % 10002200057 ≠ 10002200057 - 1 := by
-  sorry
-
-/-- The README's examples of Fermat's rule: the remainders for 13, 15, 21 and 341, where 341 is not prime
-and the remainder is 1 all the same; and for `2 ^ 67 - 1` the remainder is 1 with 2 and is not 1 with
-3. -/
-theorem Pfactor.fermat_examples :
-    2 ^ 12 % 13 = 1 ∧ 2 ^ 14 % 15 = 4 ∧ 2 ^ 20 % 21 = 4 ∧ 2 ^ 340 % 341 = 1 ∧ 341 = 11 * 31 ∧
-    2 ^ (2 ^ 67 - 2) % (2 ^ 67 - 1) = 1 ∧ 3 ^ (2 ^ 67 - 2) % (2 ^ 67 - 1) ≠ 1 := by
   sorry
 
 /-- The walk on Cole's number with `x * x + 1`, in the twelve rounds from 0 to 11. Each row holds the

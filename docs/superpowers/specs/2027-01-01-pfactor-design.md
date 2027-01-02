@@ -2,7 +2,7 @@
 
 - **Date:** 2027-01-01
 - **Status:** Draft
-- **Requested by:** the operator, 2027-01-01: "yes", to the design with the six headlines `Pfactor.trial`, `Pfactor.factorize`, `Pfactor.primes_pass`, `Pfactor.rho`, `Pfactor.facts` and `Pfactor.cole`.
+- **Requested by:** the operator, 2027-01-01: "yes", to the design with the headlines `Pfactor.trial`, `Pfactor.factorize`, `Pfactor.primes_pass`, `Pfactor.rho`, `Pfactor.facts` and `Pfactor.cole`. `Pfactor.composite_right` came in after the review.
 
 **"Prime" is proved only below 100,003²; from there on, a printed number has passed the strong Baillie-PSW test and has no prime divisor up to 100,000.**
 
@@ -35,10 +35,10 @@ A project `pfactor`, library `Pfactor`, laid out like `descartes`. All imports a
 What a program does is a condition of its theorem. A loop is a function with a rule, or a row of states with a rule from one to the next.
 
 - **Dividing out.** `R v w` is what is left of `w` after dividing by `v` as often as it goes, and `E v w` is how often that was.
-- **Trial division.** `D ps m` is the pair that `trial_divide` returns when the primes `ps` are still to be tried and `m` is left: the recorded factors and the rest. `D` is the Python loop. `D'` in `Pfactor.trial_rust` is the Rust loop, which asks its questions in another order.
+- **Trial division.** `P ps m` is the pair that `trial_divide` returns when the primes `ps` are still to be tried and `m` is left: the recorded factors and the rest. `P` is the Python loop. `P'` in `Pfactor.trial_rust` is the Rust loop, which asks its questions in another order.
 - **The first loop of `factorize`.** `F t`, `W t` and `K t` are the recorded factors, the waiting parts and the parked parts after `t` steps. The next part stands first in `W t`; the programs keep it last. A step accepts the part, splits it into any two numbers above 1, or parks it. `T` is the test for parts from `100003 ^ 2` on. Any `T` is allowed.
-- **Settling the parked parts.** This is the function `_settle` in Python and `settle` in Rust. First each recorded number is divided out of all parked parts: `G i` and `H i` are the factors and the parts after `i` of them. Then the first parked part that is accepted is taken off, again and again: `B t` and `C t`. `O` and `U` are what is printed, sorted.
-- **The test.** `U` and `V` are the two Lucas sequences, given by their rule from one member to the next.
+- **Settling the parked parts.** This is the function `_settle` in Python and `settle` in Rust. First each recorded number is divided out of all parked parts: `G i` and `H i` are the factors and the parts after `i` of them. Then the first parked part that is accepted is taken off, again and again: `B t` and `C t`. `O` and `Z` are the printed factors and the unfactored parts, sorted.
+- **The test.** `jacobiSym D p` is the Jacobi symbol. For a prime `p` it is 1 when `D` leaves the remainder of a square modulo `p`, -1 when it does not, and 0 when `p` divides `D`. For other odd `p` it is a product of such symbols, and it can be worked out without knowing any factor. `U` and `V` are the two Lucas sequences, given by their rule from one member to the next. `D`, `Q` and the members of `U` and `V` are whole numbers that can be negative; `(p : ℤ) ∣ U s` says that `p` divides such a number.
 - **Rho.** `Y i` is the walk, `d j i` the difference number `i` of round `j`, and `a j k` the collected product after `k` differences of that round. Batch `b` ends after `100 * (b + 1)` differences, or at the end of the round.
 
 ### 3. The headline theorems
@@ -47,13 +47,13 @@ What a program does is a condition of its theorem. A loop is a function with a r
 theorem Pfactor.trial (R E : ℕ → ℕ → ℕ)
     (hR : ∀ v w, 1 < v → 0 < w → R v w = if v ∣ w then R v (w / v) else w)
     (hE : ∀ v w, 1 < v → 0 < w → E v w = if v ∣ w then E v (w / v) + 1 else 0)
-    (D : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hD₀ : ∀ m, D [] m = ([], m))
-    (hD : ∀ p ps m, D (p :: ps) m =
+    (P : List ℕ → ℕ → List (ℕ × ℕ) × ℕ) (hP₀ : ∀ m, P [] m = ([], m))
+    (hP : ∀ p ps m, P (p :: ps) m =
       if R p m < p * p then
         ((if 0 < E p m then [(p, E p m)] else []) ++ (if 1 < R p m then [(R p m, 1)] else []), 1)
-      else ((if 0 < E p m then [(p, E p m)] else []) ++ (D ps (R p m)).1, (D ps (R p m)).2))
+      else ((if 0 < E p m then [(p, E p m)] else []) ++ (P ps (R p m)).1, (P ps (R p m)).2))
     (n : ℕ) (hn : 0 < n) (A : List (ℕ × ℕ)) (c : ℕ)
-    (h : D ((List.range 100001).filter Nat.Prime) n = (A, c)) :
+    (h : P ((List.range 100001).filter Nat.Prime) n = (A, c)) :
     (A.map fun f ↦ f.1 ^ f.2).prod * c = n ∧
     (∀ f ∈ A, f.1.Prime ∧ 1 ≤ f.2) ∧ (A.map Prod.fst).Pairwise (· < ·) ∧
     (c = 1 ∨ 99991 ^ 2 < c ∧ (∀ f ∈ A, f.1 ≤ 100000) ∧
@@ -83,15 +83,16 @@ theorem Pfactor.factorize (T : ℕ → Prop) (R E : ℕ → ℕ → ℕ)
       (v < 100003 ^ 2 ∨ T v) ∧ B (t + 1) = B t ++ [(v, 1 + ((l ++ r).map (E v)).sum)] ∧
       C (t + 1) = ((l ++ r).map (R v)).filter (· ≠ 1))
     (hM : ∀ x ∈ C M, ¬ (x < 100003 ^ 2 ∨ T x))
-    (O : List (ℕ × ℕ)) (U : List ℕ) (hO : O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·))
-    (hU : U.Perm (C M)) :
-    (O.map fun f ↦ f.1 ^ f.2).prod * U.prod = n ∧
+    (O : List (ℕ × ℕ)) (Z : List ℕ) (hO : O.Perm (B M) ∧ (O.map Prod.fst).Pairwise (· ≤ ·))
+    (hZ : Z.Perm (C M)) :
+    (O.map fun f ↦ f.1 ^ f.2).prod * Z.prod = n ∧
     (O.map Prod.fst).Pairwise (· < ·) ∧
     (∀ f ∈ O, 1 ≤ f.2 ∧ (f.1.Prime ∨ 100003 ^ 2 ≤ f.1 ∧ T f.1 ∧
       ∀ q, q.Prime → q ∣ f.1 → 100000 < q)) ∧
+    (∀ f ∈ O, f.1 ≤ 100000 → f.2 = n.factorization f.1) ∧
     ((∀ f ∈ O, f.1.Prime) → ∀ f ∈ O, f.2 = n.factorization f.1) ∧
-    ((∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) → ∀ u ∈ U, ¬ u.Prime) ∧
-    ∀ u ∈ U, 100003 ^ 2 ≤ u ∧ ¬ T u ∧ (∀ q, q.Prime → q ∣ u → 100000 < q) ∧
+    ((∀ p, p.Prime → 100003 ^ 2 ≤ p → T p) → ∀ u ∈ Z, ¬ u.Prime) ∧
+    ∀ u ∈ Z, 100003 ^ 2 ≤ u ∧ ¬ T u ∧ (∀ q, q.Prime → q ∣ u → 100000 < q) ∧
       ∀ f ∈ O, ¬ f.1 ∣ u
 
 theorem Pfactor.primes_pass (p : ℕ) (hp : p.Prime) (h : 19 ≤ p) :
@@ -103,6 +104,17 @@ theorem Pfactor.primes_pass (p : ℕ) (hp : p.Prime) (h : 19 ≤ p) :
         (∀ k, U (k + 2) = U (k + 1) - Q * U k) → V 0 = 2 → V 1 = 1 →
         (∀ k, V (k + 2) = V (k + 1) - Q * V k) → ∀ r s, p + 1 = 2 ^ r * s → s % 2 = 1 →
           (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s)
+
+theorem Pfactor.composite_right (T : ℕ → Prop)
+    (hT : ∀ p, T p ↔ ((∀ r s, p - 1 = 2 ^ r * s → s % 2 = 1 →
+      2 ^ s % p = 1 ∨ ∃ t < r, 2 ^ (2 ^ t * s) % p = p - 1) ∧
+    ∃ i, 2 * i + 5 < p ∧ (∀ j < i, jacobiSym ((-1) ^ j * (2 * j + 5)) p = 1) ∧
+      jacobiSym ((-1) ^ i * (2 * i + 5)) p = -1 ∧
+      ∀ (Q : ℤ) (U V : ℕ → ℤ), Q = (1 - (-1) ^ i * (2 * i + 5)) / 4 → U 0 = 0 → U 1 = 1 →
+        (∀ k, U (k + 2) = U (k + 1) - Q * U k) → V 0 = 2 → V 1 = 1 →
+        (∀ k, V (k + 2) = V (k + 1) - Q * V k) → ∀ r s, p + 1 = 2 ^ r * s → s % 2 = 1 →
+          (p : ℤ) ∣ U s ∨ ∃ t < r, (p : ℤ) ∣ V (2 ^ t * s))) :
+    ∀ p, p.Prime → 100003 ^ 2 ≤ p → T p
 
 theorem Pfactor.rho (m c : ℕ) (hm : 1 < m) (Y : ℕ → ℕ)
     (hY : ∀ i, Y (i + 1) = (Y i * Y i + c) % m) (d : ℕ → ℕ → ℕ)
@@ -137,23 +149,24 @@ theorem Pfactor.cole : 2 ^ 67 - 1 = 193707721 * 761838257287 ∧ Nat.Prime 19370
 In words:
 
 - **`Pfactor.trial`**: for every number above 0, the Python function `trial_divide` records primes in rising order, each once, with exponents of at least 1. Their powers times the rest are the number. The rest is 1, or it is above 99,991² and has no prime divisor up to 100,000. `Pfactor.trial_rust` says that the Rust loop gives the same pair.
-- **`Pfactor.factorize`**: whichever way the parts are split and parked, the printed powers times the unfactored parts are the number, and the printed numbers rise, so none comes twice. Each printed number is prime, or it is at least 100,003², passed the test `T` and has no prime divisor up to 100,000. If all printed numbers are prime, every exponent is exact, in an unfinished answer as well. If `T` passes every prime, no unfactored part is prime. This holds for both programs.
-- **`Pfactor.primes_pass`**: every prime from 19 on passes the strong Baillie-PSW test, with the search for its number `D`. So a part that fails is not prime, and "composite" is right.
-- **`Pfactor.rho`**: in one walk, the first gcd other than 1 comes from a difference in that very batch, and no earlier difference shared a divisor with the number. So nothing was overlooked, and the walk back ends inside the batch. The result divides the number. It is the number itself, which counts as a failure, or a true split. Without a budget the search always ends, at the latest in the first round with at least `p` differences, for the smallest prime `p` that divides the number.
-- **`Pfactor.facts`**: for a list of different primes with exponents from 1 on, the three products behind `--facts` are the number of divisors, their sum and Euler's function, and the sorted list holds every divisor exactly once.
+- **`Pfactor.factorize`**: whichever way the parts are split and parked, the printed powers times the unfactored parts are the number, and the printed numbers rise, so none comes twice. Each printed number is prime, or it is at least 100,003², passed the test `T` and has no prime divisor up to 100,000. The exponent of each printed number up to 100,000 is exact, whatever `T` accepts. If all printed numbers are prime, every exponent is exact, in an unfinished answer as well. If `T` passes every prime from 100,003² on, no unfactored part is prime. Both programs follow these steps.
+- **`Pfactor.primes_pass`**: every prime from 19 on passes the strong Baillie-PSW test, with the search for its number `D`.
+- **`Pfactor.composite_right`**: with this test as `T`, the condition in `Pfactor.factorize` holds: every prime from 100,003² on passes. So a part that is printed as composite is composite.
+- **`Pfactor.rho`**: in one walk, the first gcd other than 1 comes from a difference in that very batch, and no earlier difference shared a divisor with the number. So nothing was overlooked, and the walk back ends inside the batch. The result divides the number. It is the number itself, which counts as a failure, or a true split. That there is such a gcd, when nothing limits the number of steps, is `Pfactor.rho_ends`: for a prime `p` that divides the number it comes at the latest in the first round with at least `p` differences.
+- **`Pfactor.facts`**: for a list of different primes with exponents from 1 on, the three products behind `--facts` are the number of divisors, their sum and Euler's function, and the sorted list of divisors holds every divisor exactly once.
 - **`Pfactor.cole`**: 2^67 − 1 is 193,707,721 · 761,838,257,287, both are primes, and they are all its prime factors. The programs accept the second one only because it passes the test. Here it is proved.
 
 ### 4. What they do not say
 
 - **That a printed number from 100,003² on is prime.** `Pfactor.factorize` says "prime, or passed the test". The docstring opens with that sentence. `Pfactor.test_alone` shows that half of the test is not enough: 100,057 · 700,393 has no prime divisor up to 100,000 and passes with base 2.
-- **That `T` is the test of `Pfactor.primes_pass`.** In `Pfactor.factorize` `T` is any test. `Pfactor.primes_pass` writes the steps of the strong Baillie-PSW test out. That a reader may put the two together is plain, but no theorem does it.
+- **That `--facts` and the list are right for every answer.** `Pfactor.facts` speaks of primes. Both programs print τ, σ, φ and the list of divisors also when a number from 100,003² on only passed the test. Then they are right only if that number is prime. The list is printed only when it has at most 1000 members, and for a finished answer; otherwise a note or the number of divisors stands there. For an unfinished answer `--facts` prints a note too.
 - **That the code carries out these steps.** This was read in `pfactor.py` and in `trial.rs`, `prime.rs`, `pipeline.rs` and `rho.rs`, and tested with `check.py.txt`. It is not proved.
-- **That the libraries work out this test.** Python calls gmpy2, and Rust calls GMP. This was read in the sources of gmpy2 2.3.2 and GMP 6.3.0, and the test as the theorem writes it agreed with the real gmpy2 on 16,491 numbers. Both reach `U` and `V` by doubling, which is not proved. Two corners differ: gmpy2 stops with an error when its search for `D` reaches 1,000,000, and GMP has a limit of its own, above which it answers "prime" without the Lucas part. No number is known to get there.
+- **That the libraries work out this test.** Python calls gmpy2, and Rust calls GMP. This was read in the sources of gmpy2 2.3.2 and GMP 6.3.0, and the test as the theorem writes it agreed with the real gmpy2 on 17,457 numbers, and with GMP's function and the Rust function `classify` on 2,466. That is a test and no proof. Both libraries reach `U` and `V` by doubling, which is not proved. Two corners differ: gmpy2 stops with an error when its search for `D` reaches 1,000,000, and GMP has a limit of its own, above which it answers "prime" without the Lucas part. No number is known to get there.
 - **Elliptic curves.** A curve's result `g` is a gcd with the part, and both programs use it only when it is above 1 and below the part. So a wrong curve cannot cause a wrong split. This was read in the code. That a curve finds anything, and its two stages, are not covered.
 - **How fast anything is found.** That a walk or a curve is lucky is not provable here. The budget of 2^20 steps is not in `Pfactor.rho`. Python takes the steps of a batch off the budget before it makes them, and Rust one at a time; both give up with no result.
 - **That an answer is complete.** An unfinished answer meets the theorem too.
 - **The sieve and the root.** That each program's own list holds exactly the primes up to 100,000 is not proved here, and neither is the integer root.
-- **The word size.** All numbers of both programs have unlimited size. The Rust program multiplies two primes up to 100,000, and that fits in 64 bits.
+- **The word size.** The numbers that are taken apart have unlimited size in both programs, and so have the exponents in Python. The Rust program keeps an exponent in 32 bits. The theorems have no such limit. An exponent above 4,294,967,295 needs a number of more than 500 megabytes. The Rust program also multiplies two primes up to 100,000, and that fits in 64 bits.
 - **The lines of `--gcd` and `--lcm`.** Both programs compare them with Euclid's algorithm at each run and refuse to print a line that differs.
 - **The class of `--facts`** ("abundant", "perfect", "deficient"), the tree, the trace, the text of the output, the worker processes, running time and memory.
 
@@ -168,7 +181,8 @@ The project README will have a list "Not covered" with these points.
 | `hA` in `Pfactor.factorize`, prime | with 4 recorded at the start, 4 is printed | `Pfactor.factorize_needs` |
 | `hA` in `Pfactor.factorize`, exponent | the exponent 0 is printed | `Pfactor.factorize_needs` |
 | `hA'` in `Pfactor.factorize` | the prime 2 is printed twice | `Pfactor.factorize_needs` |
-| `hc` in `Pfactor.factorize` | with the rest 15, 15 is accepted and printed | `Pfactor.factorize_needs` |
+| `hc` in `Pfactor.factorize`, no prime divisor up to 100,000 | with the rest 15, 15 is accepted and printed | `Pfactor.factorize_needs` |
+| `hc` in `Pfactor.factorize`, recorded numbers up to 100,000 | with 100,003 recorded and the rest 100,003, it is printed twice | `Pfactor.factorize_needs` |
 | `hp` in `Pfactor.primes_pass` | 100,003 · 100,019 fails with base 2 | `Pfactor.test_alone` |
 | `h` in `Pfactor.primes_pass` | for the prime 11 the search finds no `D` below 11 | `Pfactor.small_primes_differ` |
 | `hm` in `Pfactor.rho` | for `m = 0` a run has the gcd 24, which is no split | `Pfactor.rho_needs` |
@@ -177,9 +191,9 @@ The project README will have a list "Not covered" with these points.
 | `hO` in `Pfactor.facts`, prime and exponent | 4 taken for a prime: 2 divisors and not 3; 3 with the exponent 0: 2 and not 1 | `Pfactor.facts_needs` |
 | `hO'` in `Pfactor.facts` | 2 listed twice: 4 divisors and not 3 | `Pfactor.facts_needs` |
 
-`Pfactor.cole` has no condition. For `m = 1` every gcd is 1, so `hs` cannot hold and `Pfactor.rho` says nothing; the conditions for `m = 1` are not met by any run. The limit 19 in `Pfactor.primes_pass` is enough, and nobody claims that it is the smallest possible. `hn` in `Pfactor.factorize` and in `Pfactor.facts` only gives the product a name.
+`Pfactor.cole` has no condition, and the one of `Pfactor.composite_right` says what `T` is. For `m = 1` every gcd is 1, so `hs` cannot hold and `Pfactor.rho` says nothing; the conditions for `m = 1` are not met by any run. The limit 19 in `Pfactor.primes_pass` is enough, and nobody claims that it is the smallest possible. `hn` in `Pfactor.factorize` and in `Pfactor.facts` only gives the product a name.
 
-All other conditions of the headlines say what the program does: the rules of `R`, `E`, `D`, `Y`, `d` and `a`, the steps `h₀`, `hs`, `hg₀`, `hg`, `hb₀` and `hb` of the run, that its loops have come to their ends (`hN`, `hM`), and that the output is sorted (`hO`, `hU`, `hS`, `hS'`). They have no counterexample, because another rule would be another program. The first loop does come to its end: `Pfactor.steps`.
+All other conditions of the headlines say what the program does: the rules of `R`, `E`, `D`, `Y`, `d` and `a`, the steps `h₀`, `hs`, `hg₀`, `hg`, `hb₀` and `hb` of the run, that its loops have come to their ends (`hN`, `hM`), and that the output is sorted (`hO`, `hZ`, `hS`, `hS'`). They have no counterexample, because another rule would be another program. The first loop does come to its end: `Pfactor.steps`.
 
 **Such rules could contradict each other, and then a theorem would be true and say nothing.** No gate notices that. So for each of them a theorem with the same conditions shows that there is a case:
 
@@ -193,7 +207,7 @@ All other conditions of the headlines say what the program does: the rules of `R
 | `Pfactor.rho` and its steps | functions for every `m`, `c` and start; for 2^67 − 1 the run that finds 193,707,721 in batch 14 of round 12, after 13,786 steps | `Pfactor.rho_exists`, `Pfactor.rho_cole` |
 | `Pfactor.facts` | the list of 360 | `Pfactor.facts_360` |
 
-In the two whole runs the test is the exact one, "is prime", which passes every prime. [nonempty.lean.txt](2027-01-01-pfactor/nonempty.lean.txt) goes further: it applies each of the 41 theorems that have conditions to a case that meets all of them, with Cole's primes and the real limits. Lean accepts it. So from no theorem's conditions can `False` be proved, unless Lean itself is broken.
+In the two whole runs the test is the exact one, "is prime", which passes every prime. In [conditions.lean.txt](2027-01-01-pfactor/conditions.lean.txt) this is done for all 46 theorems that have conditions. `met_<name>` is the theorem with the conclusion `False`, denied, and proved with a case, most of them of the programs' sizes. At the end Lean itself compares each one with its theorem. With one condition changed it stops with an error. So no theorem is empty. `applied_factorize`, `applied_rho` and `applied_facts` apply three headlines to such cases and say what comes out.
 
 The side theorems' other counterexamples are `Pfactor.zero_hangs` for `0 < w` in the rules of `R` and `E`, `Pfactor.small_part_sharp` for both conditions of `Pfactor.small_part`, and `Pfactor.power_needs` for `hr` in `Pfactor.power_found`. The conditions of the other steps have none of their own, since no headline carries them.
 
@@ -211,38 +225,50 @@ The side theorems' other counterexamples are `Pfactor.zero_hangs` for `0 < w` in
 
 **The search for `D` ends.** Suppose that all of 5, −7, 9, −11, ... below `p` were squares modulo `p`. If `p` leaves 1 by 4, then −1 is a square, and every number from 1 to `p - 1` would be one. If `p` leaves 3 by 4, then `p - 10` makes 2 a non-square, and `p - 14` makes it a square.
 
+**"Composite" is right.** A prime passes the test, so what fails it is no prime.
+
 **Rho overlooks nothing.** A product shares no divisor with `m` when none of its factors does. So the gcd of the collected product is above 1 exactly when one of the differences shares a divisor.
+
+**Rho's search ends.** Modulo a prime `p` that divides `m`, the walk is in its circle after at most `p` steps, and the circle has at most `p` numbers. So in a round with at least `p` differences one of them is between two numbers that are equal modulo `p`.
 
 ### 7. How the proofs are made
 
 Every proof body comes from the worker, with `worker_client.py prove pfactor <theorem> --engine opus --apply`.
 
-1. PR1 starts with [skeleton.lean.txt](2027-01-01-pfactor/skeleton.lean.txt) (sha256 `83b2c369fe553b4945928b454458dfa7f7af88d8531de80fd9d96b9a0429ffda`) as `pfactor/Pfactor/Basic.lean`: the imports, all 67 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
+1. PR1 starts with [skeleton.lean.txt](2027-01-01-pfactor/skeleton.lean.txt) (sha256 `6b26a5e406265d388d75620f0e777cd288cb10564ef0f5ad352bacf5b88893f2`) as `pfactor/Pfactor/Basic.lean`: the imports, all 66 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
 2. The theorems are proved in file order, where everything that a theorem needs is above it. Each gets up to three runs of `opus`, with at most four attempts a run.
 3. A theorem that is still open after three runs stops the campaign, with a report to the operator. Then helper statements go in above it, and each helper and the theorem get up to three runs again. The README names the helpers.
 
-The draft has 2,289 lines and no helpers. These are its longest proofs, in lines of the body:
+The draft has 2,377 lines and no helpers. These are its longest proofs, in lines of the body:
 
 | Theorem | Lines |
 | ------- | ----- |
+| `Pfactor.factorize` | 78 |
 | `Pfactor.rho_cole` | 68 |
 | `Pfactor.steps` | 66 |
-| `Pfactor.factorize` | 64 |
 | `Pfactor.facts` | 62 |
 | `Pfactor.first_loop` | 60 |
 | `Pfactor.run_parked` | 60 |
 | `Pfactor.search_one` | 60 |
 | `Pfactor.trial_from` | 59 |
 | `Pfactor.settle_divide` | 58 |
+| `Pfactor.factorize_needs` | 55 |
 | `Pfactor.rho` | 54 |
 
-All others take 45 lines or less. Of the other headlines `Pfactor.trial` takes 19, `Pfactor.primes_pass` 8 and `Pfactor.cole` 15. Two proofs were split since the design. `Pfactor.trial_from` had 93 lines and has 59, with `Pfactor.trial_join` above it. `Pfactor.two_roots`, which needs a larger field, had 61 and has 25, with `Pfactor.symbol_minus_one`, `Pfactor.root_turns` and `Pfactor.halves` above it. The longest proof that the worker closed for `perfect-numbers` has 327 lines.
+All others take 45 lines or less. Of the other headlines `Pfactor.trial` takes 19, `Pfactor.primes_pass` 8, `Pfactor.composite_right` 1 and `Pfactor.cole` 15. Two proofs were split since the design. `Pfactor.trial_from` had 93 lines and has 59, with `Pfactor.trial_join` above it. `Pfactor.two_roots`, which needs a larger field, had 61 and has 25, with `Pfactor.symbol_minus_one`, `Pfactor.root_turns` and `Pfactor.halves` above it. The longest proof that the worker closed for `perfect-numbers` has 327 lines.
 
-The likeliest to stay open are `Pfactor.rho_cole`, which carries the numbers of thirteen rounds through the rules, `Pfactor.run_parked`, which has to write every state of a run down, and `Pfactor.steps`, which needs the right measure. Its docstring names the measure.
+The likeliest to stay open are `Pfactor.rho_cole`, which carries the numbers of thirteen rounds through the rules, `Pfactor.run_parked`, which has to write every state of a run down, and `Pfactor.steps`, which needs the right measure. Its docstring names the measure. One reviewer proved these three, `Pfactor.search_one` and `Pfactor.factorize` from the skeleton alone.
 
-The calculations stand at the end, from `Pfactor.primes_short` on. Plain `decide +kernel` closes them, without an option, and Mathlib's tactic `primality` proves the long primes from the factors in the docstrings. Lean takes 15 seconds for the draft on `claude`, and 10 without this last part. The worker checks the whole file in each attempt, in three stages with one limit of 300 seconds: build, replay and syntax. With every proof in place and the worker's own code and sandbox, one check of the last theorem took 75 seconds.
+The calculations stand at the end, from `Pfactor.primes_long` on. `Pfactor.cole_rounds` and `Pfactor.cole_last_round` are closed by `decide +kernel` alone, without an option. The others are not:
 
-Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-pfactor/draft.lean.txt) (sha256 `c4339d4eb48fc8c38c3bdec5d6fda2721842560b739c260af9051cf18ff49a76`). The worker is not sent them.
+- **`Pfactor.primes_long` and `Pfactor.cole`** need Mathlib's tactic `primality`, which takes a primitive root and the prime factors for each prime in turn. Both docstrings have the complete list, in the order that the tactic wants.
+- **`Pfactor.test_alone`** has powers with exponents above 500 million, which the kernel does not calculate as they stand. `Pfactor.pow_bits`, just above it, turns each into a short calculation on the binary digits of the exponent.
+
+The pinned Mathlib has given new names to some lemmas that proofs often use, and the old names give a warning, which fails the build: `if_true`, `if_false`, `if_pos`, `if_neg`, `ite_cond_eq_true` and `ite_cond_eq_false`. The head of the skeleton lists the new ones, so the engine sees them.
+
+Lean takes 13 seconds for the draft on `claude`, and 10 without this last part. The worker checks the whole file in each attempt, in three stages with one limit of 300 seconds: build, replay and syntax. With every proof in place and the worker's own code and sandbox, one check of the last theorem took 73 seconds.
+
+Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-pfactor/draft.lean.txt) (sha256 `b4710177822e0d4b2d135227828295dcebd614842c265a8fc746b4add17b49fe`). The worker is not sent them.
 
 `docs/superpowers/specs/2027-01-01-pfactor/` keeps every run in the layout that `scripts/verify_prove_journal.py` reads, with that script's output.
 
@@ -255,23 +281,25 @@ Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the 
 
 ## Verification
 
-Done already, with the `math` repo at its commit `27163c3e`:
+Done already, with the `math` repo at its commit `cdca9c34`:
 
-- [check.py.txt](2027-01-01-pfactor/check.py.txt) builds the functions of section 2 from the conditions of the headlines and compares them with the real programs. It takes the path of a `math` checkout, reads `pfactor.py` with `git show`, and builds the real Rust program, unchanged, in a temporary directory. It needs `cargo` with the crates in its local store. Python runs with a small stand-in for gmpy2, whose test is the one of `Pfactor.primes_pass`. It took 57 seconds inside `agent-box`, and [check-output.txt](2027-01-01-pfactor/check-output.txt) is its output, with `failures: 0`. It counts every kind of case and fails when one never happens.
-  - **Trial division.** The Python function agrees with the rules, and so does the Rust order, for 3,157 numbers, and the conclusion of `Pfactor.trial` holds.
+- [check.py.txt](2027-01-01-pfactor/check.py.txt) builds the functions of section 2 from the conditions of the headlines and compares them with the real programs. It takes the path of a `math` checkout, reads `pfactor.py` with `git show`, and builds the real Rust program, unchanged, in a temporary directory. It needs `cargo` with the crates in its local store, and gmpy2. The Python program runs with a small stand-in for gmpy2, whose test is the one of `Pfactor.primes_pass`. It took 57 seconds inside `agent-box`, and [check-output.txt](2027-01-01-pfactor/check-output.txt) is its output, with `failures: 0`. It asks for the exact number of cases of each of its 76 kinds. Run without gmpy2, it fails.
+  - **Trial division.** The Python function agrees with the rules, and so does the Rust order, for 3,157 numbers, and the conclusion of `Pfactor.trial` holds, primes and exponents included.
   - **The whole answer.** 816 runs of the Python function `factorize`, in which the script decides what is split and what is parked: finished and unfinished answers, perfect powers, and parked parts that are settled later. The conclusion of `Pfactor.factorize` holds in each. In one more run a test that accepts a composite number leads to the second kind of printed number.
-  - **The test.** All 2,255 primes from 19 to 20,000 pass, and no odd composite number below 20,000 does. It agrees with the real gmpy2 on 16,491 numbers up to 10^24.
+  - **The test.** All 2,255 primes from 19 to 20,000 pass, and no odd composite number below 20,000 does. The test of `Pfactor.primes_pass` gives the same answer as the real gmpy2 for 17,457 numbers. GMP's function that Rust calls, `is_probably_prime(24)`, and the Rust function `classify`, both called in the real crate, agree with it on 2,466 numbers from 100,003² on: 863 primes, 63 composite numbers that pass with base 2, 40 that pass the Lucas half, and 1,500 random odd numbers up to 10^24.
   - **Rho.** The Python function agrees for 7,494 pairs of `m` and `c` and for four large numbers, 1,449 walks back among them. For Cole's number it makes 13,786 steps.
   - **Facts.** The three numbers and the list for 1,499 numbers.
   - **Rust.** 2,710 output lines are the same as in Python.
-  - **Wrong programs.** Eight wrong variants are caught: a list without 3, the numbers before and after the prime exchanged in the Lucas test, another kept number in rho, divisions that are not counted, a prime that is not divided out of the other parts, a test that refuses a prime, no settling, and an exponent in place of the exponent plus 1.
-- In a scratch clone, the draft as the library and the six statements as the challenge pass `make fidelity`, `make build` and `make check-proofs`: 283 declarations, no axiom beyond `propext`, `Classical.choice` and `Quot.sound`. `scripts/check_project_readmes.py` passes there too. `inputs.sh.txt` finds 25 imports, all modules under Mathlib by name, and the six entries of the challenge equal to the skeleton. `nonempty.lean.txt` compiles there.
-- Four kernels read the compiled draft on `claude`. Lean's own takes it in `make check-proofs`. lean4lean (revision `23fd0341`), which the audit's check C10 uses, replayed the whole library in 16 seconds (283 declarations). On an export of all 67 theorems and everything under them, nanoda took 8 seconds and con-ron 15. All accept. The audit's limit is 3,600 seconds for a module.
+  - **Wrong programs.** Eight wrong variants are caught: a list without 3, `n - 1` in place of `n + 1` in the Lucas test, which refuses all 2,255 primes, another kept number in rho, divisions that are not counted, a prime that is not divided out of the other parts, a test that refuses a prime, no settling, and an exponent in place of the exponent plus 1, which counts the divisors wrongly for all 398 numbers from 2 to 399.
+- In a scratch clone, the draft as the library and the seven statements as the challenge pass `make fidelity`, `make build` and `make check-proofs`: 280 declarations, no axiom beyond `propext`, `Classical.choice` and `Quot.sound`. `scripts/check_project_readmes.py` passes there too. `inputs.sh.txt` finds 25 imports, all modules under Mathlib by name, and the seven entries of the challenge equal to the skeleton. `conditions.lean.txt` compiles there and reports 46 theorems with conditions, each matched, and 20 without. With one number in one condition changed it stops with an error.
+- Four kernels read the compiled draft on `claude`. Lean's own takes it in `make check-proofs`. lean4lean (revision `23fd0341`), which the audit's check C10 uses, replayed the whole library in 16 seconds (280 declarations). On an export of all 66 theorems and everything under them, nanoda took 9 seconds and con-ron 15. All accept. The audit's limit is 3,600 seconds for a module.
 
-Found in `math`, both on the reference page of `pfactor`, and confirmed by the session that works on that repo, which will correct them:
+Found in `math`, both on the reference page of `pfactor`, `REFERENCE.md`, and confirmed by the session that works on that repo:
 
 - **"The output labels it `bpsw` rather than proven."** It does not. Without `--trace` nothing is said, and 2^127 − 1 gets "(prime)". With `--trace` the words "Baillie–PSW" stand only beside a number that was never split. For 761,838,257,287, which only passed the test, the line is "found by Pollard rho (c = 1)".
 - **The printed primes of an unfinished answer are called "proven primes".** From 100,003² on they are not. The project's README says it rightly: "very strong evidence and not a proof".
+
+Both sentences still stand on `master` of `math` at `aee201a1`. `math#411`, which is the commit `cdca9c34`, corrected such sentences on the pages of other projects and did not change `REFERENCE.md` of `pfactor`. Of this project it changed only `pfactor-rs/install_deps.sh`, and the code is the same as at `27163c3e`, where it was read.
 
 Neither program gave a wrong result.
 
@@ -283,22 +311,51 @@ Still to do:
 ## Requirements
 
 - **R1.** `[PR1]` `lakefile.toml` declares a `[[lean_lib]]` named `Pfactor` with `srcDir = "pfactor"` and `globs = ["Pfactor.*"]`, named in `defaultTargets`, and a `[[lean_lib]]` named `PfactorChallenge` with `srcDir = "pfactor/challenge"`, not in `defaultTargets`.
-- **R2.** `[PR1]` `pfactor/challenge/PfactorChallenge.lean` declares exactly the six theorems `Pfactor.trial`, `Pfactor.factorize`, `Pfactor.primes_pass`, `Pfactor.rho`, `Pfactor.facts` and `Pfactor.cole` with the statements and the docstrings that they have in `docs/superpowers/specs/2027-01-01-pfactor/skeleton.lean.txt`, and `pfactor/comparator.json` lists those six in `theorem_names`.
+- **R2.** `[PR1]` `pfactor/challenge/PfactorChallenge.lean` declares exactly the seven theorems `Pfactor.trial`, `Pfactor.factorize`, `Pfactor.primes_pass`, `Pfactor.composite_right`, `Pfactor.rho`, `Pfactor.facts` and `Pfactor.cole` with the statements and the docstrings that they have in `docs/superpowers/specs/2027-01-01-pfactor/skeleton.lean.txt`, and `pfactor/comparator.json` lists those seven in `theorem_names`.
 - **R3.** `[PR1]` `pfactor/forbidden.json` is `{"forbidden": {}}`.
-- **R4.** `[PR1]` The library `Pfactor` proves the six theorems `Pfactor.trial`, `Pfactor.factorize`, `Pfactor.primes_pass`, `Pfactor.rho`, `Pfactor.facts` and `Pfactor.cole`, with the statements copied verbatim from the challenge.
+- **R4.** `[PR1]` The library `Pfactor` proves the seven theorems `Pfactor.trial`, `Pfactor.factorize`, `Pfactor.primes_pass`, `Pfactor.composite_right`, `Pfactor.rho`, `Pfactor.facts` and `Pfactor.cole`, with the statements copied verbatim from the challenge.
 - **R5.** `[PR1]` The library `Pfactor` proves the ten counterexamples `Pfactor.trial_zero`, `Pfactor.trial_needs_all`, `Pfactor.zero_hangs`, `Pfactor.small_part_sharp`, `Pfactor.factorize_needs`, `Pfactor.power_needs`, `Pfactor.small_primes_differ`, `Pfactor.test_alone`, `Pfactor.rho_needs` and `Pfactor.facts_needs` with the statements they have in `docs/superpowers/specs/2027-01-01-pfactor/skeleton.lean.txt`.
 - **R6.** `[PR1]` The library `Pfactor` proves the twelve theorems `Pfactor.loops_exist`, `Pfactor.trial_exists`, `Pfactor.trial_360`, `Pfactor.trial_cole`, `Pfactor.run_cole`, `Pfactor.run_parked`, `Pfactor.lucas_exists`, `Pfactor.rho_exists`, `Pfactor.cole_rounds`, `Pfactor.cole_last_round`, `Pfactor.rho_cole` and `Pfactor.facts_360`, which show that functions and runs with the conditions of the other theorems exist, with the statements they have in `docs/superpowers/specs/2027-01-01-pfactor/skeleton.lean.txt`.
-- **R7.** `[PR1]` The library `Pfactor` proves the thirty-nine theorems `Pfactor.divide_out`, `Pfactor.small_factor`, `Pfactor.trial_step`, `Pfactor.trial_join`, `Pfactor.trial_from`, `Pfactor.next_prime`, `Pfactor.last_prime`, `Pfactor.small_part`, `Pfactor.trial_rust`, `Pfactor.take`, `Pfactor.first_loop`, `Pfactor.steps`, `Pfactor.settle_divide`, `Pfactor.settle_last`, `Pfactor.exponent`, `Pfactor.power_found`, `Pfactor.minus_one`, `Pfactor.strong_two`, `Pfactor.search_three`, `Pfactor.search_one`, `Pfactor.search`, `Pfactor.lucas_formulas`, `Pfactor.symbol_minus_one`, `Pfactor.root_turns`, `Pfactor.halves`, `Pfactor.two_roots`, `Pfactor.strong_lucas`, `Pfactor.gathered`, `Pfactor.rounds`, `Pfactor.rho_walk`, `Pfactor.rho_collect`, `Pfactor.rho_meets`, `Pfactor.divisors_step`, `Pfactor.walk_8051`, `Pfactor.walk_1517`, `Pfactor.primes_short`, `Pfactor.primes_long`, `Pfactor.printed_numbers` and `Pfactor.fermat_examples` with the statements they have in `docs/superpowers/specs/2027-01-01-pfactor/skeleton.lean.txt`.
-- **R8.** `[PR1]` `pfactor/README.md` follows the project README standard, links the `math` repo's `pfactor` project, says before its first section that "prime" is proved only below 100,003² and that from there on a printed number has passed the strong Baillie-PSW test and has no prime divisor up to 100,000, reports with a link to Nicely's page that a computer search by others found no exception below 2^64 and that no theorem uses it, says that these are not covered: that the programs' code carries out the steps, that gmpy2 and GMP work out the test as the theorem writes it, elliptic curves, how fast a divisor is found, rho's budget of 2^20 steps, whether an answer is complete, the sieve up to 100,000, the integer root, the lines of `--gcd` and `--lcm`, the tree, the trace, the text of the output, the worker processes, running time and memory, says that Mathlib has none of the six headlines, and has a table that names for each headline the engine whose body it is, and its helper statements.
+- **R7.** `[PR1]` The library `Pfactor` proves the thirty-seven theorems `Pfactor.divide_out`, `Pfactor.small_factor`, `Pfactor.trial_step`, `Pfactor.trial_join`, `Pfactor.trial_from`, `Pfactor.next_prime`, `Pfactor.last_prime`, `Pfactor.small_part`, `Pfactor.trial_rust`, `Pfactor.take`, `Pfactor.first_loop`, `Pfactor.steps`, `Pfactor.settle_divide`, `Pfactor.settle_last`, `Pfactor.exponent`, `Pfactor.small_exact`, `Pfactor.power_found`, `Pfactor.minus_one`, `Pfactor.strong_two`, `Pfactor.search_three`, `Pfactor.search_one`, `Pfactor.search`, `Pfactor.lucas_formulas`, `Pfactor.symbol_minus_one`, `Pfactor.root_turns`, `Pfactor.halves`, `Pfactor.two_roots`, `Pfactor.strong_lucas`, `Pfactor.gathered`, `Pfactor.rounds`, `Pfactor.rho_walk`, `Pfactor.rho_collect`, `Pfactor.rho_meets`, `Pfactor.rho_ends`, `Pfactor.divisors_step`, `Pfactor.primes_long` and `Pfactor.pow_bits` with the statements they have in `docs/superpowers/specs/2027-01-01-pfactor/skeleton.lean.txt`.
+- **R8.** `[PR1]` `pfactor/README.md` follows the project README standard, links the `math` repo's `pfactor` project, says before its first section that "prime" is proved only below 100,003² and that from there on a printed number has passed the strong Baillie-PSW test and has no prime divisor up to 100,000, reports with a link to Nicely's page that a computer search by others found no exception below 2^64 and that no theorem uses it, says that the three numbers of `--facts` and the list of divisors are right only if the printed numbers from 100,003² on are prime, and that the list is printed only with at most 1000 members and for a finished answer, says that these are not covered: that the programs' code carries out the steps, that gmpy2 and GMP work out the test as the theorem writes it, elliptic curves, how fast a divisor is found, rho's budget of 2^20 steps, whether an answer is complete, the sieve up to 100,000, the integer root, the lines of `--gcd` and `--lcm`, the tree, the trace, the text of the output, the worker processes, the 32 bits of an exponent in Rust, running time and memory, says that Mathlib has none of the seven headlines, and has a table that names for each headline the engine whose body it is, and its helper statements.
 - **R9.** `[PR1]` `pfactor/CLAUDE.md` says that a proof body gets into the project only through `worker_client.py prove pfactor <theorem> --engine opus --apply`, and that "prime" is proved only below 100,003².
 - **R10.** `[PR1]` The root README's `## Proofs` table lists `pfactor`, `.github/workflows/pfactor.yml` is the output of `scripts/render_project_files.py --write`, and the number of projects that `tests/test_check_project_readmes.py` expects for this repo is one higher than before PR1.
 - **R11.** `[PR1]` `docs/superpowers/specs/2027-01-01-pfactor/` holds for every `prove` run on `pfactor` the files `<theorem>-<n>.json`, `<theorem>-<n>.stderr` and `<theorem>-<n>.module.lean.txt` and a line in `runs.txt`, the runner as `run.sh.txt`, an `INDEX.txt`, and the output of `scripts/verify_prove_journal.py`, which exits 0. A command in the same directory shows that the library is `skeleton.lean.txt` with the logged proofs put in, and with nothing else but named helper statements.
-- **R12.** `[PR1]` `docs/superpowers/specs/2027-01-01-pfactor/nonempty.lean.txt` applies every theorem of `Pfactor` that has conditions to a case that meets them, and `lake env lean` accepts it against the library of the PR1 head.
-- **R13.** `[PR1]` `pfactor/Pfactor/Basic.lean` and `pfactor/challenge/PfactorChallenge.lean` import modules under `Mathlib.` only and by name, never `Mathlib`, `Mathlib.Tactic` or anything of `Archive`, and `bash docs/superpowers/specs/2027-01-01-pfactor/inputs.sh.txt`, a script that PR1 adds, shows it and that the challenge's six entries equal those of `skeleton.lean.txt`.
-- **R14.** `[PR1]` `docs/superpowers/specs/2027-01-01-pfactor/` holds `check.py.txt`, which reads the programs at commit `27163c3e` of the `math` repo, and `check-output.txt`, the output of `python3 check.py.txt <math checkout>`, which ends with `failures: 0`.
+- **R12.** `[PR1]` `docs/superpowers/specs/2027-01-01-pfactor/conditions.lean.txt` has for every theorem of `Pfactor` with conditions a theorem `met_<name>`, which denies the same conditions with the conclusion `False`, and `lake env lean` accepts the file against the library of the PR1 head and reports 46 theorems with conditions, each matched, and 20 without, plus the named helper statements if there are any.
+- **R13.** `[PR1]` `pfactor/Pfactor/Basic.lean` and `pfactor/challenge/PfactorChallenge.lean` import modules under `Mathlib.` only and by name, never `Mathlib`, `Mathlib.Tactic` or anything of `Archive`, and `bash docs/superpowers/specs/2027-01-01-pfactor/inputs.sh.txt`, a script that PR1 adds, shows it and that the challenge's seven entries equal those of `skeleton.lean.txt`.
+- **R14.** `[PR1]` `docs/superpowers/specs/2027-01-01-pfactor/` holds `check.py.txt`, which reads the programs at commit `cdca9c34` of the `math` repo, and `check-output.txt`, the output of `python3 check.py.txt <math checkout>`, which ends with `failures: 0`.
 - **R15.** `[PR1]` The table in `docs/superpowers/plans/2026-12-31-better-proofs-roadmap.md` has a row for `pfactor`.
-- **R16.** `[PR2]` `audits/pfactor/` holds the audit inputs of the family `pfactor` and its `site.json`, which says in its opening lines that "prime" is proved only below 100,003² and that from there on a printed number has passed the strong Baillie-PSW test and has no prime divisor up to 100,000, says who wrote the proofs, and says that it is read and tested, not proved, that the programs' code carries out the steps and that gmpy2 and GMP work out the test. The root README's `## Audits` table lists the family.
+- **R16.** `[PR2]` `audits/pfactor/` holds the audit inputs of the family `pfactor` and its `site.json`, which says in its opening lines that "prime" is proved only below 100,003² and that from there on a printed number has passed the strong Baillie-PSW test and has no prime divisor up to 100,000, says who wrote the proofs, says that the three numbers of `--facts` and the list of divisors are right only if the printed numbers from 100,003² on are prime, and says that it is read and tested, not proved, that the programs' code carries out the steps and that gmpy2 and GMP work out the test. The root README's `## Audits` table lists the family.
 - **V1.** `make test` passes on the PR1 head.
 - **V2.** The audit of `pfactor` passes on `claude` and on workstation, and its page is on the audit site.
-- **N1.** No theorem, README, page or docstring claims that the programs' code is proved, that a number from 100,003² on is prime because it passed the test, that the search up to 2^64 was checked here, that a divisor is found, or anything about running time and memory.
+- **N1.** No theorem, README, page or docstring claims that the programs' code is proved, that a number from 100,003² on is prime because it passed the test, that the three numbers of `--facts` are right for such a number in any case, that the search up to 2^64 was checked here, that a divisor is found, or anything about running time and memory.
 - **N2.** No new axiom, and no change to a gate, to the worker, to `scripts/verify_prove_journal.py` or to the pinned Mathlib.
+
+## Multi-Lens Review
+
+Reviewed at commit: `70006af59c594ff60faee49e6b2593f8474a9ed5` (67 statements)
+
+### Goal-Fit
+
+Finding: no theorem is false, and no conditions contradict each other. (1) The second question of the Problem, whether a composite part is really composite, was answered by no theorem: `T` in `Pfactor.factorize` and the test in `Pfactor.primes_pass` were never joined. (2) "Without a budget the search always ends" was said by no theorem, because `hs` in `Pfactor.rho` assumes the hit. (3) The docstring of `Pfactor.facts` spoke of the list under each answer, but both programs leave it out above 1000 divisors and for unfinished answers; and `--facts` prints its numbers also for an answer with a part that only passed the test. (4) The exponents of the primes up to 100,000 are exact for any `T`, and the spec did not say it. (5) `Pfactor.walk_8051`, `Pfactor.walk_1517`, `Pfactor.printed_numbers` and `Pfactor.fermat_examples` only repeat examples of the pages.
+Assumption: that GMP's `is_probably_prime(24)` computes the test in `Pfactor.primes_pass`.
+Changes: (1) `Pfactor.composite_right` is a new headline; (2) `Pfactor.rho_ends` is new, and the docstring of `Pfactor.rho` and section 3 name it; (3) the docstring, section 4, R8, R16 and N1 say it; (4) it is a part of `Pfactor.factorize`, with `Pfactor.small_exact` as the step to it; (5) all four are deleted, and `Pfactor.primes_short` with them, which nothing else used. For the assumption, `check.py.txt` compares the two on 2,466 numbers from 100,003² on, in the real crate. That is a test and no proof.
+Disposition:
+### Ergonomics
+
+Finding: from the skeleton alone the reviewer proved `Pfactor.rho_cole`, `Pfactor.run_parked`, `Pfactor.steps`, `Pfactor.search_one` and `Pfactor.factorize`. (1) As (2) of Goal-Fit. (2) `decide +kernel` as the whole body fails for `Pfactor.primes_short`, `Pfactor.primes_long`, `Pfactor.fermat_examples` and `Pfactor.test_alone`, but section 7 said that it closes the calculations. (3) The docstring of `Pfactor.primes_long` gave factors without roots, and not for every prime that is needed. (4) Section 2 did not say that `Q`, `U` and `V` can be negative, `U` and `D` each named two things, and the Jacobi symbol was not explained. (5) Deprecated names cost tries.
+Assumption: that the worker closes `Pfactor.primes_long` from its docstring.
+Changes: (1) as above; (2) section 7 says which theorem needs what, and `Pfactor.pow_bits` is a new step for `Pfactor.test_alone`; (3) the docstrings of `Pfactor.primes_long` and `Pfactor.cole` have the root and the factors for every prime, in the order that the tactic wants; (4) section 2 and the docstring of `Pfactor.primes_pass` explain them, the loop of trial division is now `P`, and the unfactored parts are `Z`; (5) the head of the skeleton, section 7 and the project's CLAUDE.md list the names.
+Disposition:
+### Risk
+
+Finding: no headline is false. (1) As (1) of Goal-Fit. (2) As (3) of Goal-Fit. (3) The condition in `Pfactor.factorize` that recorded numbers are at most 100,000 had no counterexample. (4) `check.py.txt` could pass without measuring: without gmpy2 it skipped that comparison, and it asked for no number of cases. Two of its wrong variants showed nothing: one was true for 1,296 primes with the right exponent too, and one compared two fixed numbers. The check of `Pfactor.trial` did not test primes and exponents. (5) "All numbers of both programs have unlimited size" was false, because Rust keeps an exponent in 32 bits.
+Assumption: that both libraries pass every prime from 100,003² on.
+Changes: (1) and (2) as above; (3) `Pfactor.factorize_needs` has a fifth start, 100,003 recorded with the rest 100,003, and section 5 a row for it; (4) the script asks for the exact number of cases of every kind and fails without gmpy2, both variants are repaired, and the conclusion is checked in full; (5) section 4 and the README say it, and the docstrings say "the step" where only the rules are meant. For the assumption, both libraries pass all 863 primes of that size that the script tries. That is a test and no proof.
+Disposition:
+
+`conditions.lean.txt` is new and replaces `nonempty.lean.txt`: as in `twin-primes`, Lean itself now compares the conditions of each case with those of its theorem.
+
+### Adversarial Spec Review (comparison/judge designs only)
+
+N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.

@@ -2,12 +2,27 @@
       1  2^127 - 1: the answer says (prime)
       1  99991 is the last
       1  Cole
-     65  Pfactor.power_found
+   1500  GMP in gmpy2, is_prime(n, 24): odd numbers up to 10^24
+    863  GMP in gmpy2, is_prime(n, 24): primes
+     40  GMP in gmpy2, is_prime(n, 24): strong Lucas pseudoprimes
+     63  GMP in gmpy2, is_prime(n, 24): strong pseudoprimes to base 2
+     66  Pfactor.power_found
       1  Pfactor.rho_cole
       1  Pfactor.rho_needs
       1  Pfactor.run_parked
     780  Pfactor.steps
       7  README text
+   1500  Rust: classify, odd numbers up to 10^24
+      2  Rust: classify, parts below the limit
+    863  Rust: classify, primes
+     40  Rust: classify, strong Lucas pseudoprimes
+     63  Rust: classify, strong pseudoprimes to base 2
+      1  Rust: classify, the limit itself
+   1500  Rust: is_probably_prime(24), odd numbers up to 10^24
+    863  Rust: is_probably_prime(24), primes
+     40  Rust: is_probably_prime(24), strong Lucas pseudoprimes
+     63  Rust: is_probably_prime(24), strong pseudoprimes to base 2
+      1  Rust: is_probably_prime(24), the limit itself
       1  Rust: no line says that only the test accepted it
      88  U and V by their recursion
       1  a test that accepts a composite: second kind
@@ -18,13 +33,21 @@
   13786  evaluations for Cole's number
    1499  facts
     536  finished answers
+  14991  gmpy2: odd numbers from 19 to 30,000
+   1500  gmpy2: odd numbers up to 10^24
+    863  gmpy2: primes
+     40  gmpy2: strong Lucas pseudoprimes
+     63  gmpy2: strong pseudoprimes to base 2
    2710  lines of the Rust program
    1501  list of divisors
       1  list of primes
       1  no composite below 20000 passes
+      1  no product passes both halves
+    398  numbers whose divisors a product of the exponents counts wrongly
      36  parked first, settled later
       1  parked parts without a common step
    2255  primes pass
+   2255  primes that the exchanged test refuses
       4  reference products
       4  reference text
    7494  rho: conclusion
@@ -33,15 +56,17 @@
       3  rho: later batches
    7494  rho: the real function
    1449  rho: walked back
-    657  steps: accepted
+    643  steps: accepted
      38  steps: accepted after parking
-    289  steps: parked
-     65  steps: perfect power
-    455  steps: split
+    293  steps: parked
+     66  steps: perfect power
+    448  steps: split
       1  the README's table for 8051
       1  the record of 761838257287 says bpsw
    2255  the search for D
-  16491  the test against the real gmpy2
+    863  the test of Pfactor.primes_pass: primes above 10^10
+     40  the test of Pfactor.primes_pass: strong Lucas pseudoprimes above 10^10
+     63  the test of Pfactor.primes_pass: strong pseudoprimes to base 2 above 10^10
     780  the whole program
    3157  trial division
    3157  trial division in Rust's order
@@ -49,5 +74,4 @@
       1  two halves
     244  unfinished answers
       8  wrong variants caught
-real gmpy2 compared: True
-failures: 0 []
+failures: 0

@@ -33,6 +33,7 @@ Each project has its own page with the theorem, its statement in mathematics and
 | [fib](fib/README.md) | Fibonacci partial sums, coprime neighbours and the gcd identity | ![CI](https://github.com/brujack/math-proofs/actions/workflows/fib.yml/badge.svg?event=pull_request) |
 | [mertens](mertens/README.md) | The fast way to the sum of the scores of 1 to x, two sieves, and a walk that misses no record | ![CI](https://github.com/brujack/math-proofs/actions/workflows/mertens.yml/badge.svg?event=pull_request) |
 | [perfect-numbers](perfect-numbers/README.md) | The methods of two programs and a library function list exactly the even perfect numbers up to any limit; up to 10^54 there are ten | ![CI](https://github.com/brujack/math-proofs/actions/workflows/perfect-numbers.yml/badge.svg?event=pull_request) |
+| [primepi](primepi/README.md) | Four ways to count the primes up to x, each in the form of the program | ![CI](https://github.com/brujack/math-proofs/actions/workflows/primepi.yml/badge.svg?event=pull_request) |
 
 ## Audits
 

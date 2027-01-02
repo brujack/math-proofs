@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Gives each named theorem of primepi up to three runs of opus, in the given order (spec
+# 2027-01-01-primepi-design, section 7). Skips a theorem that has a closed run.
+# Usage: campaign.sh.txt <theorem>...
+# Stops at any exit of the client other than 0 (closed) and 1 (open), and at a theorem that is still
+# open after its third run: helpers go in before the next one, because later theorems may use it.
+set -u
+here=docs/superpowers/specs/2027-01-01-primepi
+touch "${here}/runs.txt" || exit 1
+for theorem in "$@"; do
+  while ! grep -q "^${theorem} [0-9]* rc=0$" "${here}/runs.txt"; do
+    if [ "$(grep -c "^${theorem} " "${here}/runs.txt")" -ge 3 ]; then
+      printf 'OPEN after three runs: %s\n' "${theorem}"
+      exit 1
+    fi
+    out=$(bash "${here}/run.sh.txt" "${theorem}")
+    printf '%s %s\n' "$(date -u +%FT%TZ)" "${out}"
+    case "${out}" in
+      *" rc=0 "* | *" rc=1 "*) ;;
+      *) printf 'STOP: not a result\n'; exit 1 ;;
+    esac
+  done
+done
+printf 'finished\n'

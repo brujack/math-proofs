@@ -198,6 +198,7 @@ Done already, with the `math` repo at the commit `e51070c3`; the last commit tha
 Found in `math`: the README's "Euler's wider rule" did not say that `m` must be at least 1. The case `m = 0`, `n = 1` in section 5 shows that it must. The `math` session corrects the sentence. No error was found in the programs.
 
 Still to do: the same gates and `make test` on PR1, and the audit on two processor models.
+- The audit's check C10 replays the library with lean4lean, which is slower at calculations than Lean's own kernel. On the compiled draft it took 60 seconds for all 185 declarations, 12 to 15 for the slowest parts; the audit's limit is 3,600 for a module.
 
 ## Requirements
 
@@ -249,3 +250,18 @@ Disposition:
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
+
+## External Review
+
+### Round 1 (reviewed at `f05c6e06171f243fe174fedf29b2586771520e9f`)
+
+Report: [round1.md](2027-01-01-amicable-design.external-review/round1.md)
+
+#### Author response
+
+| finding | disposition | evidence | reviewer verdict | operator (Step 9) |
+| ------- | ----------- | -------- | ---------------- | ----------------- |
+| F1.1 | Measured | `lean4lean -v Amicable.Basic` (revision 23fd0341, Linux x86-64, Threadripper 3960X) on the compiled draft: exit 0, `checked 185 declarations`, 60 s; recorded in Verification | unjudged | |
+| F1.2 | Declined to run | nothing to run: only the operator fills the `Disposition:` lines, when the spec is approved | unjudged | |
+
+Stopped: reviewer recommended stopping in round 1

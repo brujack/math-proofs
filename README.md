@@ -26,6 +26,7 @@ Each project has its own page with the theorem, its statement in mathematics and
 | Project | Theorem | CI |
 |---|---|---|
 | [amicable](amicable/README.md) | A sieve for the sums of divisors, a search that lists every amicable pair once, and Euler's rule | ![CI](https://github.com/brujack/math-proofs/actions/workflows/amicable.yml/badge.svg?event=pull_request) |
+| [collatz](collatz/README.md) | The list of Collatz lengths and its record holders, without the conjecture | ![CI](https://github.com/brujack/math-proofs/actions/workflows/collatz.yml/badge.svg?event=pull_request) |
 | [descartes](descartes/README.md) | Descartes' rule for four circles that touch, and a walk through a packing that meets each circle once | ![CI](https://github.com/brujack/math-proofs/actions/workflows/descartes.yml/badge.svg?event=pull_request) |
 | [e](e/README.md) | The digits of `e` that a program prints are right, and `e` is irrational | ![CI](https://github.com/brujack/math-proofs/actions/workflows/e.yml/badge.svg?event=pull_request) |
 | [euclid](euclid/README.md) | There are infinitely many primes | ![CI](https://github.com/brujack/math-proofs/actions/workflows/euclid.yml/badge.svg?event=pull_request) |

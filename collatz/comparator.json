@@ -1,0 +1,17 @@
+{
+  "challenge_module": "CollatzChallenge",
+  "solution_module": "Collatz",
+  "theorem_names": [
+    "Collatz.table",
+    "Collatz.finishes",
+    "Collatz.records",
+    "Collatz.rust_records",
+    "Collatz.records_to_1000"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

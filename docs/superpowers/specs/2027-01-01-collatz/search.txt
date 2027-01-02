@@ -1,0 +1,18 @@
+Search for earlier formal proofs about the Collatz walk, made on 2027-01-02 with a web search engine.
+
+Terms:
+- Collatz formalization Lean 4 Mathlib proof github Terras stopping time cycles 2025 2026
+- Collatz conjecture verification program formally verified Coq OR Isabelle OR Rocq OR Lean convergence check algorithm
+- Isabelle Archive of Formal Proofs Collatz 3x+1 formalization
+- formally verified Collatz steps memoization cache longest chain program proof Lean Coq Dafny Isabelle Project Euler 14
+
+Read, each with main as its only branch:
+- https://github.com/lechmazur/terras_density_one (Lean 4, last change 2026-07-05). Its page names the theorem
+  TerrasDensity.finiteStoppingTime_natDensity_one: the numbers whose walk comes below the start have density 1.
+- https://github.com/msharpe248/collatz (Lean 4, last change 2026-09-06). Its page names, among others,
+  no_uniform_descent_bound: for every number of steps B there are numbers, as large as one likes, that do not
+  fall below their start within B steps.
+
+What these projects prove is taken from their pages; their proofs were not checked here. The search also gave
+pages that claim a proof of the whole conjecture. None of them is used or judged here. No result was about a
+program that keeps a list of lengths, or about a list of record holders.

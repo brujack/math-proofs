@@ -45,7 +45,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2027-01-01 | `sq`: every square with at most D digits, three ways to one list, and the file | [spec](specs/2027-01-01-sq-design.md) | Approved; its proofs follow those of `collatz` |
 | 2027-01-01 | `pi`: the digits of the two programs, with Chudnovsky's formula assumed in the open, and up to 1,000 decimals without it | [spec](specs/2027-01-01-pi-design.md) | Approved; its proofs follow those of `triangle` |
 | 2027-01-01 | `triangle`: a triangle from three of its parts, the two answers of the ambiguous case, and the drawing | [spec](specs/2027-01-01-triangle-design.md) | Approved; its proofs follow those of `sq` |
-| 2027-01-01 | `twin-primes`: every pair of twin primes below a limit, once, by the sieve and across its pages | [spec](specs/2027-01-01-twin-primes-design.md) | Draft, in review |
+| 2027-01-01 | `twin-primes`: every pair of twin primes below a limit, once, by the sieve and across its pages | [spec](specs/2027-01-01-twin-primes-design.md) | Approved; its proofs follow those of `pi` |
 | 2027-01-01 | `prime`: every prime up to a limit, once and in order, by the sieve in pages | [spec](specs/2027-01-01-prime-design.md) | Draft, in review |
 | 2027-01-01 | `goldbach`: the search for two primes, its shortcut and its checkpoint, and the two stubborn numbers | [spec](specs/2027-01-01-goldbach-design.md) | Draft, in review |
 | 2027-01-01 | `amicable`: the sieve of divisor sums, the search that lists every pair once, and Euler's rule | [spec](specs/2027-01-01-amicable-design.md) | Approved; the worker is proving it |

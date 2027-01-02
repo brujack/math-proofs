@@ -1,7 +1,8 @@
 # twin-primes: a program that goes page by page and misses no pair
 
 - **Date:** 2027-01-01
-- **Status:** Draft
+- **Status:** Approved
+- **Approved:** 2027-01-01, operator: "Yes", to the question "Do you approve the `twin-primes` spec as revised, accept how its review findings were handled, and want me to queue its proofs on the worker after `pi`?"
 - **Requested by:** the operator, 2027-01-01: "yes", to the design with the small sieve, the sieve of one page, the whole program, the form 6k - 1, 6k + 1, and the two ways that divide.
 
 ## Problem
@@ -306,19 +307,19 @@ Reviewed at commit: `3aa3960c` (54 statements)
 Finding: all five headlines match the programs, and none is false. (1) `TwinPrimes.words` asked for `s = Nat.sqrt L + 1`, so it did not cover a root that is one too high, which the spec allows. (2) `TwinPrimes.program` allowed the page length 0. Then `hk` can never hold, and the real function never ends. (3) `TwinPrimes.shape_only` and `TwinPrimes.three_in_a_row` are asides of the README that nothing uses, and `TwinPrimes.sum_thousand` adds nothing to `TwinPrimes.sum_ten_thousand`.
 Assumption: that the floating-point root is at most 1 off for every limit that the program accepts. These are only the 15 powers of ten from 10^1 to 10^15.
 Changes: (1) `TwinPrimes.words` asks for `s ≤ Nat.sqrt L + 2`, with the same nine bounds; (2) `hseg` asks for `0 < seg` too, `TwinPrimes.zero_page` shows that the pages never end without it, and section 2 and the docstring say "from 2 on"; (3) all three are deleted. For the assumption, `check.py.txt` now takes the real Rust root at each of the 15 limits, and it is the true one.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Ergonomics
 
 Finding: from the skeleton alone the reviewer proved twelve theorems, among them `TwinPrimes.neighbours` (62 lines) and `TwinPrimes.program` (100 lines). (1) For `TwinPrimes.nicely`, `norm_num` and `decide +kernel` fail, and the worker's lookup leads to `lucas_primality`, which is not in scope. (2) Section 7 said that `TwinPrimes.neighbours` needs the next two numbers; an induction by one step works. (3) `TwinPrimes.runs` took five tries. (4) The plain words for `TwinPrimes.page` and `TwinPrimes.program` left out conditions, and "also accepts 1 and 4" read like a full list.
 Assumption: that the worker finds the certificate theorem for `TwinPrimes.nicely`. Change (1) removes it.
 Changes: (1) the docstring names `Mathlib.Tactic.Primality.prime_of_lucasCheck` and both lists of prime factors; (2) section 7 is corrected; (3) `TwinPrimes.small_sieve_met` and `TwinPrimes.join_met` stand above `TwinPrimes.runs`, and its docstring has a hint; (4) section 3 has the conditions, and section 5 and the docstring of `TwinPrimes.trial_limits` say "for example".
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 ### Risk
 
 Finding: no headline is false. The reviewer also ran the conditions of `TwinPrimes.program` in Lean against the compiled `lib.rs`, with 228 equal outputs. (1) As (1) of Goal-Fit. (2) `hK` in `TwinPrimes.program` had no counterexample of its own. (3) The least numbers of cases in `check.py.txt` were far below the real ones: with three page lengths in place of seven it still passed. And "45 limits" were 44.
 Assumption: the same as Goal-Fit.
 Changes: (1) as above; (2) `TwinPrimes.short_sieve` is new; (3) the script asks for the exact number of cases of every kind, the number is corrected, and the script has cases for the page length 0 and for the 228 outputs, which are kept as `program.lean.txt` and `program-output.txt`.
-Disposition:
+Disposition: Addressed (operator, 2027-01-01: "Yes", approving the spec as revised)
 
 The review of the sister spec `prime` found a side theorem whose conditions contradict each other, which no gate had seen. So this spec now has `TwinPrimes.small_sieve_met`, `TwinPrimes.page_met`, `TwinPrimes.join_met`, `TwinPrimes.program_met` and `TwinPrimes.division_met`, and `conditions.lean.txt` for all theorems with conditions. None of the theorems here had such conditions.
 
@@ -336,8 +337,8 @@ Report: [round1.md](2027-01-01-twin-primes-design.external-review/round1.md)
 
 | finding | disposition | evidence | reviewer verdict | operator (Step 9) |
 | ------- | ----------- | -------- | ---------------- | ----------------- |
-| F1.1 | Fixed | option (a), no headline changes: section 5, the docstring of `TwinPrimes.zero_page`, the skeleton's header and the project README say that `TwinPrimes.program` is also true without `0 < seg`, and that for the length 0 it would as a rule say nothing; R5, R6 and R8 no longer count `TwinPrimes.zero_page` as a counterexample | unjudged | |
-| F1.2 | Fixed | `conditions.lean.txt` has `applied_small_sieve`, `applied_page`, `applied_program` and `applied_division`, which apply the headlines to what the `_met` theorems give; R12 asks for them, and section 5 and the file's header no longer rest on a script | unjudged | |
-| F1.3 | Fixed | the conclusion of `TwinPrimes.short_root` begins with `10 < a 1` | unjudged | |
+| F1.1 | Fixed | option (a), no headline changes: section 5, the docstring of `TwinPrimes.zero_page`, the skeleton's header and the project README say that `TwinPrimes.program` is also true without `0 < seg`, and that for the length 0 it would as a rule say nothing; R5, R6 and R8 no longer count `TwinPrimes.zero_page` as a counterexample | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.2 | Fixed | `conditions.lean.txt` has `applied_small_sieve`, `applied_page`, `applied_program` and `applied_division`, which apply the headlines to what the `_met` theorems give; R12 asks for them, and section 5 and the file's header no longer rest on a script | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
+| F1.3 | Fixed | the conclusion of `TwinPrimes.short_root` begins with `10 < a 1` | unjudged | accepted (2027-01-01: "Yes", approving the spec as revised) |
 
 Stopped: reviewer recommended stopping in round 1

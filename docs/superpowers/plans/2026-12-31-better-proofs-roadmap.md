@@ -79,7 +79,8 @@ The Lean kernel, the three axioms, the citation ban, the comparison with the cha
 8. `amicable`: all 45 theorems are proved (2027-01-01), each in its first run: 55 attempts, 71 minutes from the first start to the last end, 16.32 USD at list price (the evidence `INDEX.txt` has the sources). The longest proof has 125 lines.
 9. `collatz`: all 45 theorems are proved (2027-01-02), each in its first run: 61 attempts, 65 minutes from the first start to the last end, 21.95 USD at list price (the evidence `INDEX.txt` has the sources). The longest proof has 272 lines.
 10. `sq`: all 43 theorems are proved (2027-01-02), each in its first run: 59 attempts, 45 minutes from the first start to the last end, 11.39 USD at list price (the evidence `INDEX.txt` has the sources). The longest proof has 41 lines.
-11. The hard ones come after all the classical ones (operator, 2027-01-01: "finish the classical ones off then proceed to the hard ones"): first the audit of a public Lean proof of Chudnovsky's formula, which `pi` has to assume (operator, 2027-01-01: "Yes"); then the transcendence of e, what the `zeta` program claims, and the 1985 disproof of the Mertens conjecture, each as a project of its own. Then new mathematics.
+11. `triangle`: all 38 theorems are proved (2027-01-02), each in its first run: 55 attempts, 73 minutes from the first start to the last end, 21.19 USD at list price (the evidence `INDEX.txt` has the sources). The longest proof has 158 lines.
+12. The hard ones come after all the classical ones (operator, 2027-01-01: "finish the classical ones off then proceed to the hard ones"): first the audit of a public Lean proof of Chudnovsky's formula, which `pi` has to assume (operator, 2027-01-01: "Yes"); then the transcendence of e, what the `zeta` program claims, and the 1985 disproof of the Mertens conjecture, each as a project of its own. Then new mathematics.
 
 ## How we know it works
 
@@ -97,3 +98,4 @@ After each project one row goes here. The harness is getting better if the later
 | `amicable`         | 45       | 45                  | 0                   | 0         | 2 too weak, 2 sentences               | 0     |
 | `collatz`          | 45       | 45                  | 0                   | 0         | 2 too weak, 5 docstrings without a condition | 0     |
 | `sq`               | 43       | 43                  | 0                   | 0         | 1 missing headline, 3 docstrings too wide | 0 |
+| `triangle`         | 38       | 38                  | 0                   | 0         | 1 too weak, 1 docstring without a condition | 0 |

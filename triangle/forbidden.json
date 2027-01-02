@@ -1,0 +1,1 @@
+{"forbidden": {"EuclideanGeometry.mul_sin_eq_sqrt_mul_sub_mul_sub_mul_sub": "Mathlib.Geometry.Euclidean.Volume.Triangle", "Affine.Triangle.volume_eq_sqrt_mul_sub_mul_sub_mul_sub": "Mathlib.Geometry.Euclidean.Volume.Triangle", "Affine.Triangle.volume_sq_eq_mul_sub_mul_sub_mul_sub": "Mathlib.Geometry.Euclidean.Volume.Triangle"}}

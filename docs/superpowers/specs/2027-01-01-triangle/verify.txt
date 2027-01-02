@@ -1,0 +1,77 @@
+Triangle.area 1 ok
+Triangle.laws 1 ok
+Triangle.drawn 1 ok
+Triangle.same 1 ok
+Triangle.direction 1 ok
+Triangle.opposite_angle 1 ok
+Triangle.half_angle 1 ok
+Triangle.inequality 1 ok
+Triangle.from_sides 1 ok
+Triangle.heron 1 ok
+Triangle.three_sides 1 ok
+Triangle.two_sides 1 ok
+Triangle.with_angles 1 ok
+Triangle.two_angles 1 ok
+Triangle.height 1 ok
+Triangle.roots 1 ok
+Triangle.third_side_wide 1 ok
+Triangle.third_side_sharp 1 ok
+Triangle.third_side 1 ok
+Triangle.ambiguous 1 ok
+Triangle.how_many 1 ok
+Triangle.school_rule 1 ok
+Triangle.scale 1 ok
+Triangle.angles_alone 1 ok
+Triangle.closed_angles 1 ok
+Triangle.near_tangent 1 ok
+Triangle.frame 1 ok
+Triangle.fits 1 ok
+Triangle.line_steps 1 ok
+Triangle.line_end 1 ok
+Triangle.line 1 ok
+Triangle.three_four_five 1 ok
+Triangle.river 1 ok
+Triangle.six_eight 1 ok
+Triangle.no_triangle 1 ok
+Triangle.two_sides_needed 1 ok
+Triangle.two_angles_needed 1 ok
+Triangle.ambiguous_needed 1 ok
+final Triangle.area ok engine=opus
+final Triangle.laws ok engine=opus
+final Triangle.drawn ok engine=opus
+final Triangle.same ok engine=opus
+final Triangle.direction ok engine=opus
+final Triangle.opposite_angle ok engine=opus
+final Triangle.half_angle ok engine=opus
+final Triangle.inequality ok engine=opus
+final Triangle.from_sides ok engine=opus
+final Triangle.heron ok engine=opus
+final Triangle.three_sides ok engine=opus
+final Triangle.two_sides ok engine=opus
+final Triangle.with_angles ok engine=opus
+final Triangle.two_angles ok engine=opus
+final Triangle.height ok engine=opus
+final Triangle.roots ok engine=opus
+final Triangle.third_side_wide ok engine=opus
+final Triangle.third_side_sharp ok engine=opus
+final Triangle.third_side ok engine=opus
+final Triangle.ambiguous ok engine=opus
+final Triangle.how_many ok engine=opus
+final Triangle.school_rule ok engine=opus
+final Triangle.scale ok engine=opus
+final Triangle.angles_alone ok engine=opus
+final Triangle.closed_angles ok engine=opus
+final Triangle.near_tangent ok engine=opus
+final Triangle.frame ok engine=opus
+final Triangle.fits ok engine=opus
+final Triangle.line_steps ok engine=opus
+final Triangle.line_end ok engine=opus
+final Triangle.line ok engine=opus
+final Triangle.three_four_five ok engine=opus
+final Triangle.river ok engine=opus
+final Triangle.six_eight ok engine=opus
+final Triangle.no_triangle ok engine=opus
+final Triangle.two_sides_needed ok engine=opus
+final Triangle.two_angles_needed ok engine=opus
+final Triangle.ambiguous_needed ok engine=opus
+completeness ok

@@ -1,0 +1,2 @@
+ok: 18 imports, all modules under Mathlib by name
+ok: 6 of 6 challenge entries equal the skeleton, docstrings included

@@ -1,0 +1,26 @@
+Search for earlier formal proofs about solving a triangle and about the two routines that the program
+takes from elsewhere, made on 2027-01-02 with a web search engine.
+
+Terms:
+- formal proof law of cosines law of sines triangle Isabelle AFP Mizar HOL Light Coq Lean Freek 100 theorems
+- formalized "ambiguous case" SSA triangle solving theorem prover Isabelle OR Coq OR Lean OR Mizar solution of triangles
+- formal verification area of a triangle floating-point Kahan formula Coq Flocq Boldo proof; Bresenham line algorithm formal proof
+- Boldo "How to Compute the Area of a Triangle: a Formal Revisit" ARITH 2013 DOI abstract
+- Bresenham line drawing algorithm verified proof Why3 OR Coq OR Isabelle OR Lean formal correctness
+- github Lean 4 triangle solver SSA "law of sines" "law of cosines" formalization 2024 2025 2026 two solutions theorem
+
+Cited in the README:
+- S. Boldo, How to Compute the Area of a Triangle: a Formal Revisit, 2013, https://doi.org/10.1109/ARITH.2013.29,
+  with the program and its bound at https://toccata.gitlabpages.inria.fr/toccata/gallery/Triangle.en.html
+  (Frama-C, Jessie, Why3 and Coq). For sides c <= b <= a <= b + c, with a at most 2^255 and a result above
+  2^-513, the error is at most (53/8 * 2^-53 + 29 * 2^-106) times the area.
+- J.-C. Filliatre, Bresenham line drawing algorithm, Why3,
+  https://toccata.gitlabpages.inria.fr/toccata/gallery/bresenham.en.html: each dot drawn is the nearest to the
+  line, for 0 <= y2 <= x2.
+- M. Eberl, Basic Geometric Properties of Triangles, 2015, https://www.isa-afp.org/entries/Triangle.html: the
+  laws of sines and cosines and the sum of the angles, after J. Harrison's proofs in HOL Light.
+
+What these prove is taken from their pages. The proofs were not checked here. The list of 100 theorems,
+https://www.cs.ru.nl/~freek/100/, names proofs of the law of cosines and of Heron's formula in HOL Light,
+Isabelle, Coq, Lean, Mizar and Metamath. No result was a formal proof of the case with two answers or of the
+accuracy of Kahan's formula for the angle.

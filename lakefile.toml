@@ -1,5 +1,5 @@
 name = "MathProofs"
-defaultTargets = ["Euclid", "Fib", "E", "Factorial", "PerfectNumbers", "Descartes", "Mertens", "Primepi", "Amicable", "Collatz", "Sq"]
+defaultTargets = ["Euclid", "Fib", "E", "Factorial", "PerfectNumbers", "Descartes", "Mertens", "Primepi", "Amicable", "Collatz", "Sq", "Triangle"]
 
 # Every implicit argument is declared: an auto-bound implicit can silently change
 # what a theorem statement means, and statement fidelity is this repo's main risk.
@@ -112,3 +112,12 @@ globs = ["Sq.*"]
 [[lean_lib]]
 name = "SqChallenge"
 srcDir = "sq/challenge"
+
+[[lean_lib]]
+name = "Triangle"
+srcDir = "triangle"
+globs = ["Triangle.*"]
+
+[[lean_lib]]
+name = "TriangleChallenge"
+srcDir = "triangle/challenge"

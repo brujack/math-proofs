@@ -10,13 +10,13 @@ Give the program of the `math` repo's `triangle` project three of the six sides 
 
 It does not use the formulas from school. For three sides it uses Kahan's, which are the same in exact numbers but lose fewer digits when a computer rounds. For the other cases it has rearranged formulas of the same kind. When the given angle is not between the two given sides, there can be no triangle, one or two, and a table in the README says which.
 
-That README proves the formulas in words. That the formulas in the code are the same ones, that they give every triangle that fits and no other, and that the table is complete, is left to tests. This project proves these three, and that the routine which draws an edge ends and stays on the line.
+That README proves the formulas in words. That the formulas in the code are the same ones, that they give every triangle that fits and no other, and that the table is complete, is left to tests. This project proves these three, and that the routine which draws an edge ends, with every dot at most half a dot from the line.
 
 **What stays unproved is accuracy, and accuracy is the reason why the program uses Kahan's formulas.** The theorems about triangles are about exact real numbers. They say that the formulas are right. They do not say that they are better than those from school, and they would not notice a change that only loses digits. That Kahan's formulas stay accurate is his result, and neither the `math` repo nor this project proves it.
 
 It is one of the projects of the [roadmap](../plans/2026-12-31-better-proofs-roadmap.md).
 
-Checked against the pinned Mathlib, its Archive and its Counterexamples: none has a headline. Mathlib has the laws of cosines and sines, the sum of the angles and the area as half a product, which the proofs are meant to use. It also has Heron's formula, which is the area part of `Triangle.three_sides` in another form.
+Checked against the pinned Mathlib, its Archive and its Counterexamples (searched for the words heron, kahan, bresenham, law_cos and ambiguous case): none has a headline. Mathlib has the laws of cosines and sines, the sum of the angles and the area as half a product, which the proofs are meant to use. It also has Heron's formula, which is the area part of `Triangle.three_sides` in another form.
 
 ## Design
 
@@ -220,7 +220,7 @@ The line: after `n` passes the loop has made `n` steps in the longer direction, 
 
 Every proof body comes from the worker, with `worker_client.py prove triangle <theorem> --engine opus --apply`.
 
-1. PR1 starts with [skeleton.lean.txt](2027-01-01-triangle/skeleton.lean.txt) (sha256 `d89423465312d7777ca3db8534b8613b359e80b04c394fde561a7dae2b485f9f`) as `triangle/Triangle/Basic.lean`: the imports, all 38 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
+1. PR1 starts with [skeleton.lean.txt](2027-01-01-triangle/skeleton.lean.txt) (sha256 `9b51c238dc84e63c602badc677fb580d6f26167ba52c0e4661d71eedcf3e572b`) as `triangle/Triangle/Basic.lean`: the imports, all 38 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
 2. The theorems are proved in file order, where everything that a theorem needs is above it. Each gets up to three runs of `opus`, with at most four attempts a run.
 3. A theorem that is still open after three runs stops the campaign, with a report to the operator. Then helper statements go in above it, and each helper and the theorem get up to three runs again. The README names the helpers.
 
@@ -248,7 +248,7 @@ A reviewer proved eleven theorems from the skeleton alone, without a helper, amo
 
 No proof has a heavy calculation in the kernel. The worker checks the whole file in each attempt, with a limit of 300 seconds. On `claude`, `make build` took 7 seconds for the library's two modules, and `make check-proofs` 96 seconds with everything it does.
 
-Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-triangle/draft.lean.txt) (sha256 `a7572f908e92c3a28862ced09a42c2ee59236d18a032363b232c0e727aea7740`). The worker is not sent them.
+Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-triangle/draft.lean.txt) (sha256 `3f2f95ad41050bf7c2106f7449a66d4192c55eaadc25c1d8e9eb9daf66298912`). The worker is not sent them.
 
 `docs/superpowers/specs/2027-01-01-triangle/` keeps every run in the layout that `scripts/verify_prove_journal.py` reads, with that script's output.
 
@@ -262,7 +262,7 @@ Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the 
 Done already, about the `math` repo's `triangle/` as of its commit `3f301890`, the last one that changes `triangle/` on `origin/master` at `e51070c3`:
 
 - [check.py.txt](2027-01-01-triangle/check.py.txt) compares the formulas of the statements with the real program. `python3 check.py.txt <math checkout>` takes about 4 seconds, and [check-output.txt](2027-01-01-triangle/check-output.txt) is its output, with `failures: 0`. It counts each comparison where it is made and fails when a count is not the expected one. All comparisons are asserts, so it refuses to run under `python3 -O`.
-  - **Triangles.** 1,500 random triangles are measured from their three points, without the formulas. The program, given three parts in every naming, gives the same triangle: 1,500 times from three sides, 9,000 times from two sides and the angle between them, 27,000 times from two angles and a side, and 8,889 times with the angle not between the sides, where it found two triangles in 4,391 of them. Each of the 13,280 entries of the lists is compared with the third side, the angles and the area that the program gives.
+  - **Triangles.** 1,500 random triangles are measured from their three points, without the formulas. The program, given three parts in every naming, gives the same triangle: 1,500 times from three sides, 9,000 times from two sides and the angle between them, 27,000 times from two angles and a side, and 8,889 times with the angle not between the sides (of 9,000: the check leaves out cases within 0.001 of a right angle, of `x = h` or of `x = y`, where rounding decides; separate runs cover most of them), where it found two triangles in 4,391 of them. Each of the 13,280 entries of the lists is compared with the third side, the angles and the area that the program gives.
   - **Refusals and the table.** For 20,000 random triples of sides the program refuses exactly where the test of `Triangle.three_sides` does, 9,900 times. For 20,000 random pairs of sides with an angle the program, the list and the table give the same number of triangles, and every row of the table with a free choice occurs.
   - **The height.** In 399 cases with 30 degrees and `x = y / 2` the program gives the one triangle with a right angle. Without the tolerance, rounded numbers miss it each time.
   - **The side theorems on the program.** 2,000 cases each of `Triangle.near_tangent` and `Triangle.closed_angles`, 500 of `Triangle.scale`, 3,000 drawings for `Triangle.frame` and `Triangle.fits`. The README's examples and the three refusals of the reference page come out as stated.
@@ -326,3 +326,20 @@ Disposition:
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
+
+## External Review
+
+### Round 1 (reviewed at `a1af18cfa0f90a276a113a1bdeaf8356bbb15874`)
+
+Report: [round1.md](2027-01-01-triangle-design.external-review/round1.md)
+
+#### Author response
+
+| finding | disposition | evidence | reviewer verdict | operator (Step 9) |
+| ------- | ----------- | -------- | ---------------- | ----------------- |
+| F1.1 | Fixed | the docstring of `Triangle.three_sides` speaks of the test and the formulas and names the refusals; only comments changed in skeleton and draft | unjudged | |
+| F1.2 | Fixed | the Problem section says "at most half a dot from the line" | unjudged | |
+| F1.3 | Fixed | section 1 names the words searched for | unjudged | |
+| F1.4 | Fixed | Verification says which cases the check leaves out | unjudged | |
+
+Stopped: reviewer recommended stopping in round 1

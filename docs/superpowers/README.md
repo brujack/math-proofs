@@ -44,7 +44,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2027-01-01 | `perfect-numbers`: Euclid and Euler, the Lucas-Lehmer test and the whole method | [spec](specs/2027-01-01-perfect-numbers-design.md) | Done: PR1 math-proofs#86, PR2 math-proofs#87, records math-proofs#89 |
 | 2027-01-01 | `sq`: every square with at most D digits, three ways to one list, and the file | [spec](specs/2027-01-01-sq-design.md) | Draft, reviewed; waits for approval |
 | 2027-01-01 | `pi`: the digits of the two programs, with Chudnovsky's formula assumed in the open, and up to 1,000 decimals without it | [spec](specs/2027-01-01-pi-design.md) | Draft, in review |
-| 2027-01-01 | `triangle`: a triangle from three of its parts, the two answers of the ambiguous case, and the drawing | [spec](specs/2027-01-01-triangle-design.md) | Draft, in review |
+| 2027-01-01 | `triangle`: a triangle from three of its parts, the two answers of the ambiguous case, and the drawing | [spec](specs/2027-01-01-triangle-design.md) | Draft, reviewed; waits for approval |
 | 2027-01-01 | `amicable`: the sieve of divisor sums, the search that lists every pair once, and Euler's rule | [spec](specs/2027-01-01-amicable-design.md) | Approved; its proofs follow those of `primepi` |
 | 2027-01-01 | `collatz`: the list of lengths, the record holders and the 128-bit detour, without the conjecture | [spec](specs/2027-01-01-collatz-design.md) | Approved; its proofs follow those of `amicable` |
 | 2027-01-01 | `mertens`: the sum of the scores of 1 to x, the fast way to it, two sieves and a walk that misses no record | [spec](specs/2027-01-01-mertens-design.md) | Approved; PR1 (the proofs) in progress |

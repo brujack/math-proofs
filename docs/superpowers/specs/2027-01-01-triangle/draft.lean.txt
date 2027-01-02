@@ -327,8 +327,9 @@ theorem Triangle.heron (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop
 
 /-- Three sides given. The numbers `s`, `α` and `K` are the sides, the angles and the area of a triangle exactly
 when the program's test does not refuse the sides, each angle is what the function `_kahan_angle` gives (here
-`F`), and `K` is what `_kahan_area` gives. So, when nothing is rounded, the program finds a triangle whenever
-there is one, and the right one. -/
+`F`), and `K` is what `_kahan_area` gives. So the test and the formulas give a triangle
+whenever there is one, and the right one. The program also refuses sides that are too large, too small or too
+far apart for its numbers; that is not part of this statement. -/
 theorem Triangle.three_sides (T : (Fin 3 → ℝ) → (Fin 3 → ℝ) → ℝ → Prop)
     (hT : ∀ s α K, T s α K ↔ ∃ P : Fin 3 → ℂ, AffineIndependent ℝ P ∧
       (∀ i j k, i ≠ j → j ≠ k → k ≠ i →

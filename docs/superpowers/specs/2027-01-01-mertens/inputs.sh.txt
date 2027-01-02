@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# The checks of mertens that no gate makes (spec 2027-01-01-mertens-design, R2 and R11).
+# Usage: bash inputs.sh.txt   (from the repo root). Exits 0 only when both checks pass.
+set -u
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+src=mertens/Mertens/Basic.lean
+challenge=mertens/challenge/MertensChallenge.lean
+imports=$(sed -nE 's/^(public )?(meta )?import (all )?//p' "${src}" "${challenge}") || exit 1
+bad=$(printf '%s\n' "${imports}" | grep -vE '^Mathlib\.'; printf '%s\n' "${imports}" | grep -xE 'Mathlib\.Tactic')
+if [ -n "${bad}" ]; then printf 'FAIL: import %s\n' "${bad}"; exit 1; fi
+printf 'ok: %s imports, all modules under Mathlib by name\n' "$(printf '%s\n' "${imports}" | wc -l)"
+python3 -I - "${here}/skeleton.lean.txt" "${challenge}" <<'PY' || exit 1
+import re, sys
+entry = re.compile(r"(?s)/-- (?:(?!-/).)*\s-/\ntheorem (\S+)(?:(?!\n/-- ).)*?(?= :=(?: by)?\n  sorry\n)")
+skeleton, challenge = ({m[1]: m[0] for m in entry.finditer(open(p, encoding="utf-8").read())} for p in sys.argv[1:3])
+if len(skeleton) != 67 or len(challenge) != 7:
+    sys.exit(f"FAIL: {len(skeleton)} entries in the skeleton and {len(challenge)} in the challenge, expected 67 and 7")
+for name, text in challenge.items():
+    if skeleton.get(name) != text:
+        sys.exit(f"FAIL: {name} differs between the challenge and the skeleton")
+print("ok: 7 of 7 challenge entries equal the skeleton, docstrings included")
+PY

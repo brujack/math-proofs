@@ -1,0 +1,19 @@
+{
+  "challenge_module": "MertensChallenge",
+  "solution_module": "Mertens",
+  "theorem_names": [
+    "Mertens.line",
+    "Mertens.fast",
+    "Mertens.sieve",
+    "Mertens.scores",
+    "Mertens.walk",
+    "Mertens.walk_pieces",
+    "Mertens.pieces"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

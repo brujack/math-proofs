@@ -389,3 +389,31 @@ theorem five_applied (h : type_of% @Amicable.five) (a b : ℕ) :
 theorem five_can_run : ∃ a b : ℕ, a < b ∧ b ≤ 10 ^ 4 ∧
     ∑ d ∈ a.properDivisors, d = b ∧ ∑ d ∈ b.properDivisors, d = a :=
   ⟨220, 284, by norm_num, by norm_num, by decide +kernel, by decide +kernel⟩
+
+#print axioms table_unfold
+#print axioms python_unfold
+#print axioms rust_unfold
+#print axioms euler_unfold
+#print axioms five_unfold
+#print axioms walk_is
+#print axioms tables_next
+#print axioms entry_next
+#print axioms entry_is
+#print axioms entry_half
+#print axioms listed_is
+#print axioms table_numbers
+#print axioms table_applied
+#print axioms table_can_run
+#print axioms python_numbers
+#print axioms python_applied
+#print axioms python_can_run
+#print axioms rust_numbers
+#print axioms rust_applied
+#print axioms rust_any
+#print axioms rust_can_run
+#print axioms euler_can_run
+#print axioms euler_applied
+#print axioms euler_numbers
+#print axioms five_numbers
+#print axioms five_applied
+#print axioms five_can_run

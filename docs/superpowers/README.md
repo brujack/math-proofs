@@ -47,7 +47,7 @@ Master status index for all specs and implementation plans in this directory.
 | 2027-01-01 | `triangle`: a triangle from three of its parts, the two answers of the ambiguous case, and the drawing | [spec](specs/2027-01-01-triangle-design.md) | Approved; its proofs follow those of `sq` |
 | 2027-01-01 | `twin-primes`: every pair of twin primes below a limit, once, by the sieve and across its pages | [spec](specs/2027-01-01-twin-primes-design.md) | Approved; its proofs follow those of `pi` |
 | 2027-01-01 | `prime`: every prime up to a limit, once and in order, by the sieve in pages | [spec](specs/2027-01-01-prime-design.md) | Approved; its proofs follow those of `twin-primes` |
-| 2027-01-01 | `goldbach`: the search for two primes, its shortcut and its checkpoint, and the two stubborn numbers | [spec](specs/2027-01-01-goldbach-design.md) | Draft, in review |
+| 2027-01-01 | `goldbach`: the sieve and the search that finds every way to write a number as two primes, and the two odd numbers that are not a prime plus twice a square | [spec](specs/2027-01-01-goldbach-design.md) | Draft, in review |
 | 2027-01-01 | `pfactor`: the factors multiply back to the number in rising order, and what "prime" means above the proved range | [spec](specs/2027-01-01-pfactor-design.md) | Draft, in review |
 | 2027-01-01 | `amicable`: the sieve of divisor sums, the search that lists every pair once, and Euler's rule | [spec](specs/2027-01-01-amicable-design.md) | Approved; the worker is proving it |
 | 2027-01-01 | `collatz`: the list of lengths, the record holders and the 128-bit detour, without the conjecture | [spec](specs/2027-01-01-collatz-design.md) | Approved; its proofs follow those of `amicable` |

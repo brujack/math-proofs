@@ -28,7 +28,7 @@ A project `goldbach`, library `Goldbach`, laid out like `perfect-numbers`. All i
 
 Each loop of the program is a function, and a condition says what it does: while the test of the loop holds, change the state and go on with the next number, otherwise stop. So the start, the step, the test and the order can be seen in the statement.
 
-A loop gives `some` result, or `none`. `none` stands for a run that stops with an error, because it read a word outside the list. In a `do` block, `let w ← x` takes the result of `x`, and when `x` has none, the whole has none. So a theorem that gives a result also says that no loop read or wrote outside the list.
+A loop gives `some` result, or `none`. `none` stands for a run that stops with an error, because it read a word outside the list. In a `do` block, `let w ← x` takes the result of `x`, and when `x` has none, the whole has none. So a theorem that gives a result also says that the loops whose result it uses did not read or write outside the list. In `Goldbach.sieve` these are the loops of the sieve, for every limit from 3 on, because the answer for 3 needs the finished list. Below 3 there are none. A run of the search uses the list only where it asks `Q`: with the limits 3, 4 and 5 it asks for no odd number, so there its result says nothing about the sieve.
 
 - **The list.** It is a list of words of 64 bits. The bit of the odd number n is bit number (n - 3) / 2, counted through all words, and 0 means that n is not crossed out. At first all words are 0. `((limit - 3) / 2 + 1 + 63) / 64` is the number of words, which the program gets with `div_ceil(64)`.
 - **Crossing out.** `M p m L` is the list `L` after the inner loop has crossed out m, m + 2p, m + 4p and so on up to the limit. `E p L` is `L` after the outer loop has gone on from p, in steps of 2, while p · p is at most the limit. It starts the inner loop at p · p, and only when p is not crossed out.
@@ -136,7 +136,7 @@ theorem Goldbach.second_to_10000 (n : ℕ) (ho : Odd n) (h3 : 3 ≤ n) (hn : n �
 
 In words:
 
-- **`Goldbach.sieve`**: for every limit, `is_prime` has an answer for every number up to the limit, and the answer is right. That it has one means that nothing was read or written outside the list.
+- **`Goldbach.sieve`**: for every limit, `is_prime` has an answer for every number up to the limit, and the answer is right. For the odd numbers from 3 on that means that the sieve and the look-up did not read or write outside the list.
 - **`Goldbach.pairs`**: when `Q` is right up to the limit, the run has a result. The line `n p q` is in it exactly when n is even and from 4 to the limit, p and q are primes, p is at most q, and p + q = n. The lines are in the order of n and then of p, each strictly after the one before, so none stands twice. The count is the number of lines.
 - **`Goldbach.whole_run`**: the same holds for sieve and search together, with nothing assumed about `Q`. This is the one for the whole program. So a finished run in which an even number from 4 to the limit is missing would disprove the conjecture, and one in which none is missing shows that the conjecture holds up to its limit.
 - **`Goldbach.first_to_10000`**: every even number from 4 to 10,000 is the sum of two primes.
@@ -192,7 +192,7 @@ For the calculations, a number below 101 · 101 that is not a prime has a prime 
 
 Every proof body comes from the worker, with `worker_client.py prove goldbach <theorem> --engine opus --apply`.
 
-1. PR1 starts with [skeleton.lean.txt](2027-01-01-goldbach/skeleton.lean.txt) (sha256 `521c129389e7ad6b6a9447f107cd7bc9993de299b7288ab89f18e0f97614ee9c`) as `goldbach/Goldbach/Basic.lean`: the imports, all 43 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
+1. PR1 starts with [skeleton.lean.txt](2027-01-01-goldbach/skeleton.lean.txt) (sha256 `1338afec88a37e47dc82eef862411c1a61b0e64a2a25ffd12be0c2843919300a`) as `goldbach/Goldbach/Basic.lean`: the imports, all 43 statements in order, their docstrings, and an open body for each. After the first run only helper statements are added.
 2. The theorems are proved in file order, where everything that a theorem needs is above it. Each gets up to three runs of `opus`, with at most four attempts a run.
 3. A theorem that is still open after three runs stops the campaign, with a report to the operator. Then helper statements go in above it, and each helper and the theorem get up to three runs again. The README names the helpers.
 
@@ -223,7 +223,7 @@ The worker checks the whole file in each attempt, and build, replay and syntax e
 
 Measured on `claude` with the worker's own code and sandbox, on the draft with the later theorems open, while other jobs ran (load 9 to 60 on 48 threads): one check took 41 seconds for `Goldbach.turn`, 65 for `Goldbach.second_to_10000` and 93 for `Goldbach.printed`, the last theorem. Of these 93, locating the target and candidate-pre took 16, build 21, replay 21, syntax 30 and the last stage, candidate, 6.
 
-Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-goldbach/draft.lean.txt) (sha256 `a5b09a3f12964062c9db9907b7a687a6c82b32379ae00138d3fbeb2a525e93aa`). The worker is not sent them.
+Complete proofs exist already, written by Claude (Opus 5.6) to be sure that the statements are true: [draft.lean.txt](2027-01-01-goldbach/draft.lean.txt) (sha256 `94a459c3f8872f89686dda02b9c791012bf7cc424209789c903a9959b4efe4a3`). The worker is not sent them.
 
 `docs/superpowers/specs/2027-01-01-goldbach/` keeps every run in the layout that `scripts/verify_prove_journal.py` reads, with that script's output.
 
@@ -279,7 +279,7 @@ Reviewed at commit: `f95e1d41442790146778e030ba601176700d120a` (44 statements)
 
 Finding: no headline is false. (1) The docstring of `Goldbach.sieve` said that `Goldbach.in_table` shows that no read is outside the list. `Goldbach.in_table` is arithmetic and speaks of no loop, and `Goldbach.sieve` could not see such a read: at the limits 3 to 8, 131 and 132 its conclusion holds also for a list that is one word short, where the real program would stop with an error. (2) The Problem section promises a proof about sieve and search together, but `Goldbach.whole_run`, the only theorem that assumes nothing about `Q`, was a side theorem, and the headline `Goldbach.finished_run` follows from `Goldbach.pairs` alone.
 Assumption: that the agreement with the real program on limits up to 2,000 carries over to the limits that people run.
-Changes: (1) solved by proof: the loops now give `none` when they read outside the list, and `Goldbach.sieve`, `Goldbach.pairs` and `Goldbach.whole_run` say that there is a result; (2) `Goldbach.whole_run` is a headline in place of `Goldbach.finished_run`, which is a side theorem now, and `Goldbach.no_gap` is deleted. For the assumption, `check.py.txt` compares the words at 10^5 and 10^6, the count at 10^5, and the number of primes at 10^7 and 10^8.
+Changes: (1) solved by proof: the loops now give `none` when they read outside the list, and `Goldbach.sieve` says that `is_prime` has an answer, which needs the finished list for every limit from 3 on; (2) `Goldbach.whole_run` is a headline in place of `Goldbach.finished_run`, which is a side theorem now, and `Goldbach.no_gap` is deleted. For the assumption, `check.py.txt` compares the words at 10^5 and 10^6, the count at 10^5, and the number of primes at 10^7 and 10^8.
 Disposition:
 
 ### Ergonomics
@@ -301,3 +301,18 @@ The review of the sister spec `prime` found a side theorem whose conditions cont
 ### Adversarial Spec Review (comparison/judge designs only)
 
 N/A: the spec has no comparison, evaluator or ambiguous acceptance criteria.
+
+## External Review
+
+### Round 1 (reviewed at `e79a6d78e6ec9a09584acffb25a18d2c8464f3f7`)
+
+Report: [round1.md](2027-01-01-goldbach-design.external-review/round1.md)
+
+#### Author response
+
+| finding | disposition | evidence | reviewer verdict | operator (Step 9) |
+| ------- | ----------- | -------- | ---------------- | ----------------- |
+| F1.1 | Fixed | the docstring of `Goldbach.whole_run` no longer concludes from its result that nothing was read or written outside the list, and says that this is a part of `Goldbach.sieve`; section 2 limits the sentence to the loops whose result a theorem uses and names the limits 3, 4 and 5; the docstrings of `Goldbach.sieve`, `Goldbach.file` and `Goldbach.pairs`, section 3, the Goal-Fit changes and the project README are as exact; no statement and no proof changes | unjudged | |
+| F1.2 | Fixed | the row of this spec in the plan index, `docs/superpowers/README.md`, is corrected | unjudged | |
+
+Stopped: reviewer recommended stopping in round 1

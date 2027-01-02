@@ -143,18 +143,19 @@ theorem Goldbach.sieve_loop (limit : ℕ)
   sorry
 
 /-- The sieve, with loops that are written after the Rust program: for every limit and every `n` up
-to the limit, `is_prime` has an answer, and it is yes exactly when `n` is a prime. That it has
-an answer says that neither the loops nor the look-up read or write a word outside the list. `M
-p m L` is the list `L` after the inner loop has crossed out `m`, `m + 2 * p`, `m + 4 * p` and
-so on, as far as the limit. `E p L` is `L` after the outer loop has gone on from `p` in steps
-of 2 as long as `p * p` is at most the limit; it starts the inner loop at `p * p`, and only
-when `p` itself is not crossed out. Reading a word outside the list gives `none`, and then the
-whole loop gives `none`, as the Rust program would stop with an error. `W` is the finished
-list: empty for a limit below 3, otherwise what the loop from 3 makes of a list of zeros. `Q`
-is `is_prime`: 0 and 1 are no primes, 2 is one, other even numbers are not, and for an odd
-number the bit is looked up. A list entry is a word of 64 bits. The bit of the odd number `n`
-is bit number `(n - 3) / 2 % 64` of word number `(n - 3) / 2 / 64`, and 0 means that `n` is not
-crossed out. -/
+to the limit, `is_prime` has an answer, and it is yes exactly when `n` is a prime. For a limit
+from 3 on it has an answer for 3, and for every other odd number up to the limit, and that says
+that neither the loops nor the look-up read or write a word outside the list. Below 3 there is
+no loop and no look-up. `M p m L` is the list `L` after the inner loop has crossed out `m`, `m
++ 2 * p`, `m + 4 * p` and so on, as far as the limit. `E p L` is `L` after the outer loop has
+gone on from `p` in steps of 2 as long as `p * p` is at most the limit; it starts the inner
+loop at `p * p`, and only when `p` itself is not crossed out. Reading a word outside the list
+gives `none`, and then the whole loop gives `none`, as the Rust program would stop with an
+error. `W` is the finished list: empty for a limit below 3, otherwise what the loop from 3
+makes of a list of zeros. `Q` is `is_prime`: 0 and 1 are no primes, 2 is one, other even
+numbers are not, and for an odd number the bit is looked up. A list entry is a word of 64 bits.
+The bit of the odd number `n` is bit number `(n - 3) / 2 % 64` of word number `(n - 3) / 2 /
+64`, and 0 means that `n` is not crossed out. -/
 theorem Goldbach.sieve (limit : ℕ)
     (M : ℕ → ℕ → List ℕ → Option (List ℕ))
     (hM : ∀ p m L, M p m L = if m ≤ limit then do
@@ -257,7 +258,8 @@ if there is one, and then the lines of the inner loop from 3. The count grows by
 these lines. `I n p s` is the state `s`, the lines written and the count, after the inner loop
 has tried `p`, `p + 2` and so on up to `n / 2`. `O n s` is the state after the outer loop has
 gone on from `n` in steps of 2 up to the limit, each time with the number 2 first and then the
-inner loop from 3. `O 4 ([], 0)` is the whole run. Where `Q` has no answer, the run has none. -/
+inner loop from 3. `O 4 ([], 0)` is the whole run. Where the run asks `Q` and gets no answer,
+it has no result. -/
 theorem Goldbach.file (limit : ℕ) (Q : ℕ → Option Bool) (q : ℕ → Bool)
     (hQ : ∀ n ≤ limit, Q n = some (q n))
     (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
@@ -298,7 +300,7 @@ after the one before, so no line stands twice. The count is the number of lines.
 the state `s`, the lines written and the count, after the inner loop has tried `p`, `p + 2` and
 so on up to `n / 2`. `O n s` is the state after the outer loop has gone on from `n` in steps of
 2 up to the limit, each time with the number 2 first and then the inner loop from 3. `O 4 ([],
-0)` is the whole run. Where `Q` has no answer, the run has none. -/
+0)` is the whole run. Where the run asks `Q` and gets no answer, it has no result. -/
 theorem Goldbach.pairs (limit : ℕ) (Q : ℕ → Option Bool)
     (hQ : ∀ n ≤ limit, Q n = some (decide n.Prime))
     (I : ℕ → ℕ → List (ℕ × ℕ × ℕ) × ℕ → Option (List (ℕ × ℕ × ℕ) × ℕ))
@@ -336,12 +338,12 @@ theorem Goldbach.pairs_run_exists (limit : ℕ) (Q : ℕ → Option Bool) :
   sorry
 
 /-- Sieve and search together, with loops that are written after the Rust program and with nothing
-assumed about the list. For every limit the run has a result `F`, so it never reads or writes
-outside the list. Its lines are exactly the Goldbach pairs of the even numbers from 4 to the
-limit, in the order of `n` and then of `p`, each once, and the count is the number of lines. So
-an even number from 4 to the limit without a line would disprove Goldbach's conjecture. Nothing
-here says that there is none. `M`, `E`, `W` and `Q` are those of `Goldbach.sieve`, and `I` and
-`O` those of `Goldbach.pairs`. -/
+assumed about the list. For every limit the run has a result `F`. That no loop reads or writes
+outside the list is a part of `Goldbach.sieve`. Its lines are exactly the Goldbach pairs of the
+even numbers from 4 to the limit, in the order of `n` and then of `p`, each once, and the count
+is the number of lines. So an even number from 4 to the limit without a line would disprove
+Goldbach's conjecture. Nothing here says that there is none. `M`, `E`, `W` and `Q` are those of
+`Goldbach.sieve`, and `I` and `O` those of `Goldbach.pairs`. -/
 theorem Goldbach.whole_run (limit : ℕ)
     (M : ℕ → ℕ → List ℕ → Option (List ℕ))
     (hM : ∀ p m L, M p m L = if m ≤ limit then do

@@ -1,0 +1,664 @@
+module
+
+public import Mathlib.Data.Nat.Digits.Lemmas
+public import Mathlib.Data.Nat.Sqrt
+public import Mathlib.Algebra.BigOperators.Intervals
+public import Mathlib.Data.List.Sort
+import Mathlib.Algebra.BigOperators.Group.Finset.Piecewise
+import Mathlib.Tactic.Ring
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.NormNum
+
+public section
+
+/-! ## What a digit limit means -/
+
+/-- The text of a whole number above 0 has as many characters as the number has decimal digits. -/
+theorem Sq.text_length (m : ℕ) (hm : 0 < m) :
+    (toString m).length = (Nat.digits 10 m).length := by
+  have h1 : (toString m).length = (Nat.toDigits 10 m).length := by
+    rw [← Nat.toList_repr]; rfl
+  have hd : 0 < (Nat.digits 10 m).length :=
+    List.length_pos_of_ne_nil (Nat.digits_ne_nil_iff_ne_zero.2 hm.ne')
+  have hp : 0 < (Nat.toDigits 10 m).length := Nat.length_toDigits_pos
+  rw [h1]
+  apply le_antisymm
+  · rw [Nat.length_toDigits_le_iff (by norm_num) hd, ← Nat.digits_length_le_iff (by norm_num)]
+  · rw [Nat.digits_length_le_iff (by norm_num), ← Nat.length_toDigits_le_iff (by norm_num) hp]
+
+/-- The condition `0 < m` of `Sq.text_length` is needed: the text of 0 has one character, and
+Mathlib's list of the digits of 0 is empty. -/
+theorem Sq.text_length_zero :
+    (toString 0).length = 1 ∧ (Nat.digits 10 0).length = 0 := by
+  constructor
+  · have h : (toString 0).toList = Nat.toDigits 10 0 := Nat.toList_repr
+    rw [← String.length_toList, h, Nat.toDigits_zero]
+    rfl
+  · simp
+
+/-- What the Python docstring says of its stopping test: for a whole number `m` above 0, the
+comparison `m < 10 ^ d` gives the same answer as `len(str(m)) <= d`. -/
+theorem Sq.digit_test (d m : ℕ) (hm : 0 < m) :
+    m < 10 ^ d ↔ (toString m).length ≤ d := by
+  rw [Sq.text_length m hm, Nat.digits_length_le_iff (by norm_num)]
+
+/-- A square `k * k` is below `10 ^ d` exactly when its root `k` is at most the whole-number
+square root of `10 ^ d - 1`. -/
+theorem Sq.root_below (d k : ℕ) : k * k < 10 ^ d ↔ k ≤ Nat.sqrt (10 ^ d - 1) := by
+  have : 0 < 10 ^ d := by positivity
+  rw [Nat.le_sqrt]
+  omega
+
+/-- The last root for an even digit limit `2 * m`: the whole-number square root of
+`10 ^ (2 * m) - 1` is `10 ^ m - 1`. -/
+theorem Sq.even_root (m : ℕ) : Nat.sqrt (10 ^ (2 * m) - 1) = 10 ^ m - 1 := by
+  obtain ⟨a, ha⟩ : ∃ a, 10 ^ m = a + 1 := ⟨10 ^ m - 1, by have : 0 < 10 ^ m := by positivity
+                                                          omega⟩
+  have h : 10 ^ (2 * m) = (a + 1) * (a + 1) := by rw [two_mul, pow_add, ha]
+  rw [h, ha]
+  symm
+  rw [Nat.add_sub_cancel, Nat.eq_sqrt]
+  have : (a + 1) * (a + 1) = a * a + 2 * a + 1 := by ring
+  omega
+
+/-- How to find a whole-number square root: when `a` lies between the square of `b` and the next
+square, it is `b`. -/
+theorem Sq.root_between (a b : ℕ) (h1 : b * b ≤ a) (h2 : a < (b + 1) * (b + 1)) :
+    Nat.sqrt a = b :=
+  (Nat.eq_sqrt.2 ⟨h1, h2⟩).symm
+
+/-- The last roots for the digit limits 1, 5, 7 and 10: 3, 316, 3162 and 99999. -/
+theorem Sq.small_roots :
+    Nat.sqrt (10 ^ 1 - 1) = 3 ∧ Nat.sqrt (10 ^ 5 - 1) = 316 ∧
+      Nat.sqrt (10 ^ 7 - 1) = 3162 ∧ Nat.sqrt (10 ^ 10 - 1) = 99999 := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> apply Sq.root_between <;> norm_num
+
+/-! ## The loop -/
+
+/-- Every loop of this file exists, whatever its state is: from any start and any rule for one round
+there is a function that gives the state after each round. So the conditions on the loops of both
+programs and on the wheels can hold. -/
+theorem Sq.loops_exist (α : Type) (a : α) (f : α → α) :
+    ∃ s : ℕ → α, s 0 = a ∧ ∀ t, s (t + 1) = f (s t) :=
+  ⟨fun t => Nat.rec a (fun _ q => f q) t, rfl, fun _ => rfl⟩
+
+/-- The loop before it stops. After `t` rounds, where `t` is at most the last root, the next root
+is `t + 1`, the pairs written are `(1, 1), (4, 2), ..., (t * t, t)` in this order, and the count
+is `t`. -/
+theorem Sq.during (d : ℕ) (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ d then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (t : ℕ) (ht : t ≤ Nat.sqrt (10 ^ d - 1)) :
+    s t = (t + 1, (List.range t).map (fun i => ((i + 1) * (i + 1), i + 1)), t) := by
+  induction t with
+  | zero => simpa using h0
+  | succ n ih =>
+    have h := ih (by omega)
+    rw [hs, h]
+    have : (n + 1) * (n + 1) < 10 ^ d := (Sq.root_below d (n + 1)).2 ht
+    simp [this, List.range_succ]
+
+/-- The loop after it stops. From round `Nat.sqrt (10 ^ d - 1)` on, the state no longer changes:
+the next root, all pairs in order, and the count. -/
+theorem Sq.after (d : ℕ) (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ d then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (t : ℕ) (ht : Nat.sqrt (10 ^ d - 1) ≤ t) :
+    s t = (Nat.sqrt (10 ^ d - 1) + 1, (List.range (Nat.sqrt (10 ^ d - 1))).map
+      (fun i => ((i + 1) * (i + 1), i + 1)), Nat.sqrt (10 ^ d - 1)) := by
+  induction t, ht using Nat.le_induction with
+  | base => exact Sq.during d s h0 hs _ le_rfl
+  | succ n _ ih =>
+    have : ¬ (Nat.sqrt (10 ^ d - 1) + 1) * (Nat.sqrt (10 ^ d - 1) + 1) < 10 ^ d := by
+      rw [Sq.root_below]; omega
+    rw [hs, ih]
+    simp only [this, ite_false]
+
+/-- The test `k * k < 10 ^ d` fails at round `t` exactly when `t` is at least the last root,
+`Nat.sqrt (10 ^ d - 1)`. So the loop runs that many rounds, and makes one test more. -/
+theorem Sq.stops_at (d : ℕ) (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ d then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (t : ℕ) : ¬ (s t).1 * (s t).1 < 10 ^ d ↔ Nat.sqrt (10 ^ d - 1) ≤ t := by
+  rcases le_total (Nat.sqrt (10 ^ d - 1)) t with h | h
+  · rw [Sq.after d s h0 hs t h, Sq.root_below]
+    simp only
+    omega
+  · rw [Sq.during d s h0 hs t h, Sq.root_below]
+    simp only
+    omega
+
+/-- The list `(1, 1), (4, 2), ..., (n * n, n)` is in increasing order of the squares. -/
+theorem Sq.in_order (n : ℕ) :
+    ((List.range n).map (fun i => ((i + 1) * (i + 1), i + 1))).Pairwise
+      (fun p q => p.1 < q.1) := by
+  rw [List.pairwise_map]
+  refine List.pairwise_lt_range.imp ?_
+  intro a b h
+  simp only
+  exact Nat.mul_self_lt_mul_self (by omega)
+
+/-- What is in the list `(1, 1), (4, 2), ...` up to the last root for the digit limit `d`: the pair
+`(m, r)` is there exactly when `m` is above 0, `r * r` is `m`, and `m` has at most `d` digits. -/
+theorem Sq.members (d m r : ℕ) :
+    (m, r) ∈ (List.range (Nat.sqrt (10 ^ d - 1))).map (fun i => ((i + 1) * (i + 1), i + 1)) ↔
+      0 < m ∧ r * r = m ∧ (Nat.digits 10 m).length ≤ d := by
+  rw [Nat.digits_length_le_iff (by norm_num)]
+  simp only [List.mem_map, List.mem_range, Prod.mk.injEq]
+  constructor
+  · rintro ⟨i, hi, rfl, rfl⟩
+    exact ⟨by positivity, rfl, (Sq.root_below d _).2 hi⟩
+  · rintro ⟨h, rfl, h2⟩
+    have hr : 0 < r := Nat.pos_of_mul_pos_left h
+    have := (Sq.root_below d r).1 h2
+    exact ⟨r - 1, by omega, by rw [Nat.sub_add_cancel hr], by omega⟩
+
+/-- HEADLINE. The loop of the Python program, for every digit limit `d`, with whole numbers of any
+size; Rust's loop too up to 19 digits, by `Sq.words`. The state is the next root `k`, the pairs
+written so far, and the count. It starts at `k = 1`. A round writes `(k * k, k)`, adds 1 to `k` and
+1 to the count, as long as `k * k < 10 ^ d`.
+
+The loop stops: there is a first round `T` at which the test fails. Then the pairs written are
+exactly the pairs `(m, r)` with `m` above 0, `r * r = m` and at most `d` decimal digits in `m`. They
+stand in increasing order, so none is there twice, and the count is the number of pairs. -/
+theorem Sq.run (d : ℕ) (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ d then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t) :
+    ∃ T, (∀ t < T, (s t).1 * (s t).1 < 10 ^ d) ∧ ¬ (s T).1 * (s T).1 < 10 ^ d ∧
+      (∀ m r, (m, r) ∈ (s T).2.1 ↔ 0 < m ∧ r * r = m ∧ (Nat.digits 10 m).length ≤ d) ∧
+      (s T).2.1.Pairwise (fun p q => p.1 < q.1) ∧ (s T).2.2 = (s T).2.1.length := by
+  refine ⟨Nat.sqrt (10 ^ d - 1), fun t ht => ?_, ?_, ?_⟩
+  · by_contra h
+    have := (Sq.stops_at d s h0 hs t).1 h
+    omega
+  · exact (Sq.stops_at d s h0 hs _).2 le_rfl
+  · rw [Sq.after d s h0 hs _ le_rfl]
+    exact ⟨Sq.members d, Sq.in_order _, by simp⟩
+
+/-- The condition `0 < m` in `Sq.run` is needed: 0 is a square with at most `d` digits in Mathlib's
+count, and the loop never writes it at any round. This is Python's loop; Rust's too up to 19 digits,
+by `Sq.words`. -/
+theorem Sq.zero_left_out (d : ℕ) (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ d then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t) :
+    0 * 0 = 0 ∧ (Nat.digits 10 0).length ≤ d ∧ ∀ t, (0, 0) ∉ (s t).2.1 := by
+  refine ⟨rfl, by simp, fun t => ?_⟩
+  rcases le_total (Nat.sqrt (10 ^ d - 1)) t with h | h
+  · rw [Sq.after d s h0 hs t h]; simp
+  · rw [Sq.during d s h0 hs t h]; simp
+
+/-- The description in `Sq.run` leaves no choice: two lists of pairs with the same members, both in
+increasing order of the first number, are the same list. -/
+theorem Sq.only_one_list (l l' : List (ℕ × ℕ)) (h : ∀ p, p ∈ l ↔ p ∈ l')
+    (hl : l.Pairwise (fun p q => p.1 < q.1)) (hl' : l'.Pairwise (fun p q => p.1 < q.1)) :
+    l = l' := by
+  have n1 : l.Nodup := hl.imp (fun h e => by rw [e] at h; exact lt_irrefl _ h)
+  have n2 : l'.Nodup := hl'.imp (fun h e => by rw [e] at h; exact lt_irrefl _ h)
+  refine ((List.perm_ext_iff_of_nodup n1 n2).2 h).eq_of_pairwise ?_ hl hl'
+  intro a b _ _ h1 h2
+  exact absurd h1 (lt_asymm h2)
+
+/-- In `Sq.only_one_list` both lists must be in increasing order. The list of the first two squares
+and the same list backwards have the same members, the first is in order, and they are not the same.
+-/
+theorem Sq.order_needed : (∀ p, p ∈ [(1, 1), (4, 2)] ↔ p ∈ [(4, 2), (1, 1)]) ∧
+    [(1, 1), (4, 2)].Pairwise (fun p q : ℕ × ℕ => p.1 < q.1) ∧
+      [((1 : ℕ), (1 : ℕ)), (4, 2)] ≠ [(4, 2), (1, 1)] := by
+  refine ⟨fun p => ?_, by simp, by simp⟩
+  simp [or_comm]
+
+/-- HEADLINE. Where the list ends, for an even digit limit `2 * m`. At every round at which the
+loop has stopped, the count is `10 ^ m - 1`, the first pair is `(1, 1)`, and the last pair is the
+square of `10 ^ m - 1` with its root. This is Python's loop; Rust's too up to 19 digits, by
+`Sq.words`. For ten digits, the only size that the command line of the programs allows, the
+count is 99999 and the last pair is `(9999800001, 99999)`. -/
+theorem Sq.last_line (m : ℕ) (hm : 0 < m) (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ)
+    (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ (2 * m) then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (t : ℕ) (ht : ¬ (s t).1 * (s t).1 < 10 ^ (2 * m)) :
+    (s t).2.2 = 10 ^ m - 1 ∧ (s t).2.1.head? = some (1, 1) ∧
+      (s t).2.1.getLast? = some ((10 ^ m - 1) ^ 2, 10 ^ m - 1) := by
+  rw [Sq.after _ s h0 hs t ((Sq.stops_at _ s h0 hs t).1 ht), Sq.even_root]
+  have h10 : 10 ≤ 10 ^ m := by
+    calc 10 = 10 ^ 1 := rfl
+      _ ≤ 10 ^ m := Nat.pow_le_pow_right (by norm_num) hm
+  obtain ⟨a, ha⟩ : ∃ a, 10 ^ m - 1 = a + 1 := ⟨10 ^ m - 2, by omega⟩
+  rw [ha]
+  refine ⟨rfl, ?_, ?_⟩
+  · simp [List.range_succ_eq_map]
+  · simp [List.range_succ, pow_two]
+
+/-- The condition `0 < m` in `Sq.last_line` is needed: with no digits allowed there is no first and
+no last pair, at any round. -/
+theorem Sq.last_line_needs_digits (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ (2 * 0) then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (t : ℕ) : (s t).2.1.head? = none ∧ (s t).2.1.getLast? = none := by
+  rw [Sq.after _ s h0 hs t (by simp)]
+  simp
+
+/-- The condition of `Sq.last_line`, `Sq.three_ways`, `Sq.the_file` and `Sq.the_file_rust` that the
+loop has stopped is needed; by `Sq.words` the Rust loop is in the same state. For ten digits, one
+round before the end, the test still succeeds, there are 99998 pairs and not 99999, and the last one
+is the square of 99998. -/
+theorem Sq.one_round_short (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ 10 then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t) :
+    (s 99998).1 * (s 99998).1 < 10 ^ 10 ∧ (s 99998).2.2 = 99998 ∧
+      (s 99998).2.1.length = 99998 ∧ (s 99998).2.1.getLast? = some (9999600004, 99998) := by
+  rw [Sq.during 10 s h0 hs 99998 (by rw [Sq.small_roots.2.2.2]; norm_num)]
+  refine ⟨by norm_num, rfl, by simp, ?_⟩
+  simp only [List.getLast?_map, List.getLast?_range]
+  norm_num
+
+/-! ## Squares from adding -/
+
+/-- Babbage's three wheels. They start at 2, 1 and 0. A turn adds the second wheel to the third, and
+then the first to the second. After `n` turns they show 2, `2 * n + 1` and `n * n`: two additions
+a turn give the squares. -/
+theorem Sq.wheels (w : ℕ → ℕ × ℕ × ℕ) (w0 : w 0 = (2, 1, 0))
+    (hw : ∀ n, w (n + 1) = ((w n).1, (w n).2.1 + (w n).1, (w n).2.2 + (w n).2.1)) (n : ℕ) :
+    w n = (2, 2 * n + 1, n * n) := by
+  induction n with
+  | zero => exact w0
+  | succ n ih =>
+    rw [hw, ih]
+    simp only [Prod.mk.injEq, true_and]
+    constructor <;> ring
+
+/-- HEADLINE. Four wheels give the third powers by adding alone. They start at 6, 6, 1 and 0. A turn
+adds the third wheel to the fourth, then the second to the third, then the first to the second.
+After `n` turns the fourth wheel shows `n ^ 3`; the third shows the gap to the next cube, and the
+second the gap between that gap and the one after it. -/
+theorem Sq.third_powers (w : ℕ → ℕ × ℕ × ℕ × ℕ) (w0 : w 0 = (6, 6, 1, 0))
+    (hw : ∀ n, w (n + 1) = ((w n).1, (w n).2.1 + (w n).1, (w n).2.2.1 + (w n).2.1,
+      (w n).2.2.2 + (w n).2.2.1)) (n : ℕ) :
+    (w n).2.2.2 = n ^ 3 ∧ (w n).2.2.1 = (n + 1) ^ 3 - n ^ 3 ∧
+      (w n).2.1 = ((n + 2) ^ 3 - (n + 1) ^ 3) - ((n + 1) ^ 3 - n ^ 3) ∧ (w n).1 = 6 := by
+  have key : w n = (6, 6 * n + 6, 3 * n ^ 2 + 3 * n + 1, n ^ 3) := by
+    induction n with
+    | zero => exact w0
+    | succ n ih =>
+      rw [hw, ih]
+      simp only [Prod.mk.injEq, true_and]
+      refine ⟨?_, ?_, ?_⟩ <;> ring
+  have h1 : (n + 1) ^ 3 = n ^ 3 + (3 * n ^ 2 + 3 * n + 1) := by ring
+  have h2 : (n + 2) ^ 3 = (n + 1) ^ 3 + ((3 * n ^ 2 + 3 * n + 1) + (6 * n + 6)) := by ring
+  rw [key]
+  simp only
+  refine ⟨trivial, ?_, ?_, trivial⟩ <;> omega
+
+/-- The slow way, which asks each number from 1 to `10 ^ d - 1` whether it is a square, gives the
+list `(1, 1), (4, 2), ...` up to the last root. -/
+theorem Sq.asking (d : ℕ) :
+    ((List.range' 1 (10 ^ d - 1)).filter (fun m => Nat.sqrt m * Nat.sqrt m = m)).map
+        (fun m => (m, Nat.sqrt m)) =
+      (List.range (Nat.sqrt (10 ^ d - 1))).map (fun i => ((i + 1) * (i + 1), i + 1)) := by
+  have hpos : 0 < 10 ^ d := by positivity
+  apply Sq.only_one_list
+  · rintro ⟨m, r⟩
+    rw [Sq.members, Nat.digits_length_le_iff (by norm_num)]
+    simp only [List.mem_map, List.mem_filter, List.mem_range'_1, decide_eq_true_eq,
+      Prod.mk.injEq]
+    constructor
+    · rintro ⟨a, ⟨⟨h1, h2⟩, h3⟩, rfl, rfl⟩
+      exact ⟨by omega, h3, by omega⟩
+    · rintro ⟨h1, rfl, h2⟩
+      exact ⟨r * r, ⟨⟨by omega, by omega⟩, by rw [Nat.sqrt_eq]⟩, rfl, Nat.sqrt_eq r⟩
+  · rw [List.pairwise_map]
+    exact (List.pairwise_lt_range' (s := 1) (n := 10 ^ d - 1)).filter _
+  · exact Sq.in_order _
+
+/-- HEADLINE. The three ways of the lesson write the same list, for every digit limit `d`. The
+first multiplies (`s`, as in `Sq.run`, at any round at which the loop has stopped); this is Python's
+loop, and Rust's too up to 19 digits, by `Sq.words`. Babbage's wheels (`w`) only add: the list is
+what the third wheel shows after turn 1, 2, 3 and so on, each with the number of the turn, up to the
+last root. The third way asks every number from 1 to `10 ^ d - 1` whether it is a square. -/
+theorem Sq.three_ways (d : ℕ) (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ d then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (w : ℕ → ℕ × ℕ × ℕ) (w0 : w 0 = (2, 1, 0))
+    (hw : ∀ n, w (n + 1) = ((w n).1, (w n).2.1 + (w n).1, (w n).2.2 + (w n).2.1))
+    (t : ℕ) (ht : ¬ (s t).1 * (s t).1 < 10 ^ d) :
+    (s t).2.1 = (List.range' 1 (Nat.sqrt (10 ^ d - 1))).map (fun n => ((w n).2.2, n)) ∧
+      (s t).2.1 = ((List.range' 1 (10 ^ d - 1)).filter (fun m => Nat.sqrt m * Nat.sqrt m = m)).map
+        (fun m => (m, Nat.sqrt m)) := by
+  rw [Sq.asking, Sq.after d s h0 hs t ((Sq.stops_at d s h0 hs t).1 ht)]
+  refine ⟨?_, rfl⟩
+  rw [List.range'_eq_map_range, List.map_map]
+  apply List.map_congr_left
+  intro i _
+  simp only [Function.comp, Sq.wheels w w0 hw, Prod.mk.injEq]
+  constructor <;> ring
+
+/-! ## The 64-bit numbers of the Rust program -/
+
+/-- Up to 19 digits the limit `10 ^ d` fits in a 64-bit word. At 20 digits it does not. -/
+theorem Sq.word_limit (d : ℕ) : 10 ^ d < 2 ^ 64 ↔ d ≤ 19 := by
+  constructor
+  · intro h
+    by_contra hd
+    have : 10 ^ 20 ≤ 10 ^ d := Nat.pow_le_pow_right (by norm_num) (by omega)
+    have h2 : 2 ^ 64 < 10 ^ 20 := by norm_num
+    omega
+  · intro h
+    have : 10 ^ d ≤ 10 ^ 19 := Nat.pow_le_pow_right (by norm_num) h
+    have h2 : 10 ^ 19 < 2 ^ 64 := by norm_num
+    omega
+
+/-- Up to 19 digits no product of the loop leaves a 64-bit word, the one that ends the loop
+included. So for these limits `checked_mul` in the Rust program never fails. -/
+theorem Sq.products_fit (d : ℕ) (hd : d ≤ 19) (k : ℕ) (hk : k ≤ Nat.sqrt (10 ^ d - 1) + 1) :
+    k * k < 2 ^ 64 := by
+  have h1 : 10 ^ d ≤ 10 ^ 19 := Nat.pow_le_pow_right (by norm_num) hd
+  have h2 : Nat.sqrt (10 ^ d - 1) ≤ Nat.sqrt (10 ^ 19) := Nat.sqrt_le_sqrt (by omega)
+  have h3 : Nat.sqrt (10 ^ 19) < 3162277661 := by rw [Nat.sqrt_lt]; norm_num
+  have h4 : k ≤ 3162277661 := by omega
+  calc k * k ≤ 3162277661 * 3162277661 := Nat.mul_le_mul h4 h4
+    _ < 2 ^ 64 := by norm_num
+
+/-- HEADLINE. The Rust program's loop with its 64-bit words. The limit is `10 ^ d` modulo `2 ^ 64`,
+as `pow` gives it in a release build (a build with overflow checks gives the same up to 19 digits).
+A round runs when `k * k` fits in a word (`checked_mul`) and is
+below the limit, and `k` and the count wrap around at `2 ^ 64`. For every digit limit up to 19 this
+run is, round by round, the run of `Sq.run` with whole numbers of any size: nothing is lost. -/
+theorem Sq.words (d : ℕ) (hd : d ≤ 19) (s u : ℕ → ℕ × List (ℕ × ℕ) × ℕ)
+    (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ d then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (u0 : u 0 = (1, [], 0))
+    (hu : ∀ t, u (t + 1) =
+      if (u t).1 * (u t).1 < 2 ^ 64 ∧ (u t).1 * (u t).1 < 10 ^ d % 2 ^ 64 then
+        (((u t).1 + 1) % 2 ^ 64, (u t).2.1 ++ [((u t).1 * (u t).1, (u t).1)],
+          ((u t).2.2 + 1) % 2 ^ 64) else u t) (t : ℕ) :
+    u t = s t := by
+  have hlim : 10 ^ d % 2 ^ 64 = 10 ^ d := Nat.mod_eq_of_lt ((Sq.word_limit d).2 hd)
+  have hsmall : Nat.sqrt (10 ^ d - 1) + 1 < 2 ^ 32 := by
+    have := Sq.products_fit d hd _ le_rfl
+    rw [show 2 ^ 64 = 2 ^ 32 * 2 ^ 32 by norm_num] at this
+    exact Nat.mul_self_lt_mul_self_iff.1 this
+  induction t with
+  | zero => rw [u0, h0]
+  | succ n ih =>
+    rw [hu, hs, ih, hlim]
+    rcases le_total (Nat.sqrt (10 ^ d - 1)) n with h | h
+    · have hn := (Sq.stops_at d s h0 hs n).2 h
+      simp only [hn, and_false, ite_false]
+    · rw [Sq.during d s h0 hs n h]
+      have hp := Sq.products_fit d hd (n + 1) (by omega)
+      simp only [hp, true_and]
+      rw [Nat.mod_eq_of_lt (show n + 1 + 1 < 2 ^ 64 by omega),
+        Nat.mod_eq_of_lt (show n + 1 < 2 ^ 64 by omega)]
+
+/-- The condition `d ≤ 19` in `Sq.words` is needed. With 20 digits the limit of the Rust loop wraps
+around to 7766279631452241920 in a release build. The square of 9999999999 has 20 digits. The loop
+with whole numbers of any size (`s`) writes it, and the Rust loop (`u`) never does. The command line
+accepts only the input N = 1, which means ten digits, so no user meets this. -/
+theorem Sq.words_need_limit (s u : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ 20 then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (u0 : u 0 = (1, [], 0))
+    (hu : ∀ t, u (t + 1) =
+      if (u t).1 * (u t).1 < 2 ^ 64 ∧ (u t).1 * (u t).1 < 10 ^ 20 % 2 ^ 64 then
+        (((u t).1 + 1) % 2 ^ 64, (u t).2.1 ++ [((u t).1 * (u t).1, (u t).1)],
+          ((u t).2.2 + 1) % 2 ^ 64) else u t) :
+    10 ^ 20 % 2 ^ 64 = 7766279631452241920 ∧
+      (∃ t, (9999999999 * 9999999999, 9999999999) ∈ (s t).2.1) ∧
+      ∀ t, (9999999999 * 9999999999, 9999999999) ∉ (u t).2.1 := by
+  refine ⟨by norm_num, ?_, fun t => ?_⟩
+  · obtain ⟨T, _, _, h, _⟩ := Sq.run 20 s h0 hs
+    exact ⟨T, (h _ _).2 ⟨by norm_num, rfl, by norm_num⟩⟩
+  have key : ∀ p ∈ (u t).2.1, p.1 < 2 ^ 64 := by
+    induction t with
+    | zero => rw [u0]; simp
+    | succ n ih =>
+      rw [hu]
+      split
+      · rename_i h
+        intro p hp
+        simp only [List.mem_append, List.mem_singleton] at hp
+        rcases hp with hp | rfl
+        · exact ih p hp
+        · exact h.1
+      · exact ih
+  intro h
+  have := key _ h
+  norm_num at this
+
+/-! ## The text of the file -/
+
+/-- The characters of a digit: 0 to 9 are written `0` to `9`. -/
+theorem Sq.digit_characters : (List.range 10).map Nat.digitChar =
+    ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] := by
+  simp [List.range_succ]
+
+/-- The text of a whole number above 0 is its decimal digits, the highest first. Mathlib's list of
+digits has the lowest first, so it is turned round. -/
+theorem Sq.text_digits (m : ℕ) (hm : 0 < m) :
+    (toString m).toList = (Nat.digits 10 m).reverse.map Nat.digitChar := by
+  have h : (toString m).toList = Nat.toDigits 10 m := Nat.toList_repr
+  rw [h]
+  clear h
+  induction m using Nat.strong_induction_on with
+  | _ m ih =>
+    rw [Nat.toDigits_eq_ite (by norm_num), Nat.digits_def' (by norm_num) hm]
+    split
+    · rename_i hlt
+      simp [Nat.mod_eq_of_lt hlt, Nat.div_eq_of_lt hlt]
+    · rw [ih (m / 10) (by omega) (by omega)]
+      simp
+
+/-- The characters of the file, for the roots 1 to `n`: line after line, the digits of the square, a
+space, a bar, a space, the digits of the root, and the end of the line. For a proof about 99999
+lines: rewrite with this theorem while `n` is still written as a square root, and put in the number
+after that. Lean must not unfold the list of 99999 numbers; it meets its recursion limit. -/
+theorem Sq.text_lines (n : ℕ) :
+    (((List.range n).map (fun i => ((i + 1) * (i + 1), i + 1))).foldl
+        (fun x p => x ++ (toString p.1 ++ " | " ++ toString p.2 ++ "\n")) "").toList =
+      (List.range' 1 n).flatMap (fun k => (Nat.digits 10 (k * k)).reverse.map Nat.digitChar ++
+        [' ', '|', ' '] ++ (Nat.digits 10 k).reverse.map Nat.digitChar ++ ['\n']) := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [List.range_succ, List.map_append, List.foldl_append, List.range'_concat,
+      List.flatMap_append, ← ih]
+    simp only [List.map_cons, List.map_nil, List.foldl_cons, List.foldl_nil, List.flatMap_cons,
+      List.flatMap_nil, String.toList_append, one_mul, Nat.add_comm 1 n,
+      Sq.text_digits _ (Nat.succ_pos n),
+      Sq.text_digits _ (Nat.mul_pos (Nat.succ_pos n) (Nat.succ_pos n))]
+    simp
+
+/-! ## The size of the file -/
+
+/-- The number of digits of `m` is the number of powers of ten, among 1, 10, 100 and so on below
+`10 ^ d`, that are at most `m`, when `m` itself is below `10 ^ d`. -/
+theorem Sq.digits_by_powers (d m : ℕ) (hm : m < 10 ^ d) :
+    (Nat.digits 10 m).length = ∑ j ∈ Finset.range d, if 10 ^ j ≤ m then 1 else 0 := by
+  have hL : (Nat.digits 10 m).length ≤ d := (Nat.digits_length_le_iff (by norm_num) m).2 hm
+  rw [← Finset.card_filter]
+  have : (Finset.range d).filter (fun j => 10 ^ j ≤ m) =
+      Finset.range (Nat.digits 10 m).length := by
+    ext j
+    have := Nat.lt_digits_length_iff (b := 10) (k := j) (by norm_num) m
+    simp only [Finset.mem_filter, Finset.mem_range]
+    omega
+  rw [this, Finset.card_range]
+
+/-- How many of the numbers 1 to `n` are above `a`: `n - a`, which is 0 when `a` is larger. -/
+theorem Sq.how_many_above (n a : ℕ) :
+    (∑ i ∈ Finset.range n, if a < i + 1 then 1 else 0) = n - a := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [Finset.sum_range_succ, ih]
+    split <;> omega
+
+/-- The digits of all the roots 1 to `n` together, when `n` has at most `d` digits. For each power
+of ten below `10 ^ d`, count the roots that reach it. -/
+theorem Sq.digits_of_roots (d n : ℕ) (hn : n < 10 ^ d) :
+    (∑ i ∈ Finset.range n, (Nat.digits 10 (i + 1)).length) =
+      ∑ j ∈ Finset.range d, (n - (10 ^ j - 1)) := by
+  have h : ∀ i ∈ Finset.range n, (Nat.digits 10 (i + 1)).length =
+      ∑ j ∈ Finset.range d, if 10 ^ j - 1 < i + 1 then 1 else 0 := by
+    intro i hi
+    rw [Finset.mem_range] at hi
+    rw [Sq.digits_by_powers d (i + 1) (by omega)]
+    refine Finset.sum_congr rfl fun j _ => ?_
+    have : 0 < 10 ^ j := by positivity
+    congr 1
+    exact propext (by omega)
+  rw [Finset.sum_congr rfl h, Finset.sum_comm]
+  exact Finset.sum_congr rfl fun j _ => Sq.how_many_above _ _
+
+/-- The digits of all the squares `1, 4, ..., n * n` together, when `n * n` has at most `d` digits.
+For each power of ten below `10 ^ d`, count the squares that reach it. -/
+theorem Sq.digits_of_squares (d n : ℕ) (hn : n * n < 10 ^ d) :
+    (∑ i ∈ Finset.range n, (Nat.digits 10 ((i + 1) * (i + 1))).length) =
+      ∑ j ∈ Finset.range d, (n - Nat.sqrt (10 ^ j - 1)) := by
+  have h : ∀ i ∈ Finset.range n, (Nat.digits 10 ((i + 1) * (i + 1))).length =
+      ∑ j ∈ Finset.range d, if Nat.sqrt (10 ^ j - 1) < i + 1 then 1 else 0 := by
+    intro i hi
+    rw [Finset.mem_range] at hi
+    have : (i + 1) * (i + 1) ≤ n * n := Nat.mul_self_le_mul_self hi
+    rw [Sq.digits_by_powers d _ (by omega)]
+    refine Finset.sum_congr rfl fun j _ => ?_
+    have := Sq.root_below j (i + 1)
+    congr 1
+    exact propext (by omega)
+  rw [Finset.sum_congr rfl h, Finset.sum_comm]
+  exact Finset.sum_congr rfl fun j _ => Sq.how_many_above _ _
+
+/-- A text made only of the characters 0 to 9 takes one byte for each character. -/
+theorem Sq.digit_bytes (l : List Char) (h : ∀ c ∈ l, c.isDigit) :
+    (String.ofList l).utf8ByteSize = l.length := by
+  induction l with
+  | nil => rfl
+  | cons c l ih =>
+    have hc : c.utf8Size = 1 := by
+      have := h c (by simp)
+      rw [Char.utf8Size_eq_one_iff]
+      simp only [Char.isDigit, Bool.and_eq_true, decide_eq_true_eq] at this
+      exact UInt32.le_trans this.2 (by decide)
+    have : String.ofList (c :: l) = String.singleton c ++ String.ofList l := by
+      apply String.toList_injective; simp
+    rw [this, String.utf8ByteSize_append, ih fun c hc => h c (by simp [hc])]
+    simp [hc, Nat.add_comm]
+
+/-- The text of a whole number above 0 takes one byte for each decimal digit. -/
+theorem Sq.text_bytes (m : ℕ) (hm : 0 < m) :
+    (toString m).utf8ByteSize = (Nat.digits 10 m).length := by
+  rw [← Sq.text_length m hm]
+  have h : toString m = String.ofList (Nat.toDigits 10 m) := Nat.repr_eq_ofList_toDigits
+  rw [h, Sq.digit_bytes _ fun c hc => Nat.isDigit_of_mem_toDigits (by norm_num) (by norm_num) hc]
+  simp
+
+/-- One line of the file, `m | r` and the end of the line, takes the digits of `m`, the digits of
+`r`, and four bytes more. -/
+theorem Sq.line_bytes (m r : ℕ) (hm : 0 < m) (hr : 0 < r) :
+    (toString m ++ " | " ++ toString r ++ "\n").utf8ByteSize =
+      (Nat.digits 10 m).length + (Nat.digits 10 r).length + 4 := by
+  rw [String.utf8ByteSize_append, String.utf8ByteSize_append, String.utf8ByteSize_append,
+    Sq.text_bytes m hm, Sq.text_bytes r hr]
+  have h1 : " | ".utf8ByteSize = 3 := by decide
+  have h2 : "\n".utf8ByteSize = 1 := by decide
+  omega
+
+/-- The size of the text made by writing the lines for the roots 1 to `n` one after the other. -/
+theorem Sq.text_size (n : ℕ) :
+    (((List.range n).map (fun i => ((i + 1) * (i + 1), i + 1))).foldl
+        (fun x p => x ++ (toString p.1 ++ " | " ++ toString p.2 ++ "\n")) "").utf8ByteSize =
+      ∑ i ∈ Finset.range n, ((Nat.digits 10 ((i + 1) * (i + 1))).length +
+        (Nat.digits 10 (i + 1)).length + 4) := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [List.range_succ, List.map_append, List.foldl_append, Finset.sum_range_succ, ← ih]
+    simp only [List.map_cons, List.map_nil, List.foldl_cons, List.foldl_nil]
+    rw [String.utf8ByteSize_append, Sq.line_bytes _ _ (by positivity) (by positivity)]
+
+/-- The size of the file in bytes for every digit limit `d`, where `n` is the last root: the digits
+of the squares, the digits of the roots, and four bytes a line. -/
+theorem Sq.size_formula (d : ℕ) (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ d then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (t : ℕ) (ht : ¬ (s t).1 * (s t).1 < 10 ^ d) (n : ℕ) (hn : n = Nat.sqrt (10 ^ d - 1)) :
+    ((s t).2.1.foldl
+        (fun x p => x ++ (toString p.1 ++ " | " ++ toString p.2 ++ "\n")) "").utf8ByteSize =
+      (∑ j ∈ Finset.range d, (n - Nat.sqrt (10 ^ j - 1))) +
+        (∑ j ∈ Finset.range d, (n - (10 ^ j - 1))) + 4 * n := by
+  rw [Sq.after d s h0 hs t ((Sq.stops_at d s h0 hs t).1 ht), ← hn, Sq.text_size]
+  have h1 : n * n < 10 ^ d := (Sq.root_below d n).2 hn.le
+  have h2 : n < 10 ^ d := lt_of_le_of_lt (Nat.le_mul_self n) h1
+  rw [Finset.sum_add_distrib, Finset.sum_add_distrib, Sq.digits_of_squares d n h1,
+    Sq.digits_of_roots d n h2]
+  simp [mul_comm]
+
+/-- The condition of `Sq.size_formula` that the loop has stopped is needed. For one digit, where the
+last root is 3, the text before the first round is empty, and the formula gives 18 bytes. -/
+theorem Sq.size_unfinished (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0)) :
+    (s 0).1 * (s 0).1 < 10 ^ 1 ∧ 3 = Nat.sqrt (10 ^ 1 - 1) ∧
+      ((s 0).2.1.foldl
+        (fun x p => x ++ (toString p.1 ++ " | " ++ toString p.2 ++ "\n")) "").utf8ByteSize = 0 ∧
+      (∑ j ∈ Finset.range 1, (3 - Nat.sqrt (10 ^ j - 1))) +
+        (∑ j ∈ Finset.range 1, (3 - (10 ^ j - 1))) + 4 * 3 = 18 := by
+  rw [h0]
+  exact ⟨by norm_num, Sq.small_roots.1.symm, rfl, by simp⟩
+
+/-- HEADLINE. The file of the Python program at ten digits, the limit that the input N = 1 stands
+for. `x` is the text that is made by writing the line `square | root` for each pair, one after the
+other. At every round at which the loop has stopped, the count is 99999. The characters of `x` are,
+for each root `k` from 1 to 99999 in order, the decimal digits of `k * k` with the highest first, a
+space, a bar, a space, the decimal digits of `k`, and the end of the line. And `x` is 1842635 bytes
+long. -/
+theorem Sq.the_file (s : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (h0 : s 0 = (1, [], 0))
+    (hs : ∀ t, s (t + 1) = if (s t).1 * (s t).1 < 10 ^ 10 then
+      ((s t).1 + 1, (s t).2.1 ++ [((s t).1 * (s t).1, (s t).1)], (s t).2.2 + 1) else s t)
+    (t : ℕ) (ht : ¬ (s t).1 * (s t).1 < 10 ^ 10) (x : String)
+    (hx : x = (s t).2.1.foldl
+      (fun x p => x ++ (toString p.1 ++ " | " ++ toString p.2 ++ "\n")) "") :
+    (s t).2.2 = 99999 ∧
+      x.toList = (List.range' 1 99999).flatMap (fun k =>
+        (Nat.digits 10 (k * k)).reverse.map Nat.digitChar ++ [' ', '|', ' '] ++
+          (Nat.digits 10 k).reverse.map Nat.digitChar ++ ['\n']) ∧
+      x.utf8ByteSize = 1842635 := by
+  have hr : Nat.sqrt (10 ^ 10 - 1) = 99999 := Sq.small_roots.2.2.2
+  have ha := Sq.after _ s h0 hs t ((Sq.stops_at _ s h0 hs t).1 ht)
+  refine ⟨by rw [ha, hr], by rw [hx, ha, Sq.text_lines, hr], ?_⟩
+  rw [hx, Sq.size_formula 10 s h0 hs t ht 99999 hr.symm]
+  simp only [Finset.sum_range_succ, Finset.sum_range_zero]
+  rw [Sq.root_between (10 ^ 0 - 1) 0 (by norm_num) (by norm_num),
+    Sq.root_between (10 ^ 1 - 1) 3 (by norm_num) (by norm_num),
+    Sq.root_between (10 ^ 2 - 1) 9 (by norm_num) (by norm_num),
+    Sq.root_between (10 ^ 3 - 1) 31 (by norm_num) (by norm_num),
+    Sq.root_between (10 ^ 4 - 1) 99 (by norm_num) (by norm_num),
+    Sq.root_between (10 ^ 5 - 1) 316 (by norm_num) (by norm_num),
+    Sq.root_between (10 ^ 6 - 1) 999 (by norm_num) (by norm_num),
+    Sq.root_between (10 ^ 7 - 1) 3162 (by norm_num) (by norm_num),
+    Sq.root_between (10 ^ 8 - 1) 9999 (by norm_num) (by norm_num),
+    Sq.root_between (10 ^ 9 - 1) 31622 (by norm_num) (by norm_num)]
+  norm_num
+
+/-- HEADLINE. The file of the Rust program at ten digits, the limit that the input N = 1 stands for.
+The loop is the one of `Sq.words`, with 64-bit words, and it has stopped when its own test fails:
+when `k * k` does not fit in a word or is not below the limit. The count, the characters and the
+length are those of `Sq.the_file`. -/
+theorem Sq.the_file_rust (u : ℕ → ℕ × List (ℕ × ℕ) × ℕ) (u0 : u 0 = (1, [], 0))
+    (hu : ∀ t, u (t + 1) =
+      if (u t).1 * (u t).1 < 2 ^ 64 ∧ (u t).1 * (u t).1 < 10 ^ 10 % 2 ^ 64 then
+        (((u t).1 + 1) % 2 ^ 64, (u t).2.1 ++ [((u t).1 * (u t).1, (u t).1)],
+          ((u t).2.2 + 1) % 2 ^ 64) else u t)
+    (t : ℕ) (ht : ¬ ((u t).1 * (u t).1 < 2 ^ 64 ∧ (u t).1 * (u t).1 < 10 ^ 10 % 2 ^ 64))
+    (x : String) (hx : x = (u t).2.1.foldl
+      (fun x p => x ++ (toString p.1 ++ " | " ++ toString p.2 ++ "\n")) "") :
+    (u t).2.2 = 99999 ∧
+      x.toList = (List.range' 1 99999).flatMap (fun k =>
+        (Nat.digits 10 (k * k)).reverse.map Nat.digitChar ++ [' ', '|', ' '] ++
+          (Nat.digits 10 k).reverse.map Nat.digitChar ++ ['\n']) ∧
+      x.utf8ByteSize = 1842635 := by
+  obtain ⟨s, h0, hs⟩ := Sq.loops_exist (ℕ × List (ℕ × ℕ) × ℕ) (1, [], 0)
+    (fun q => if q.1 * q.1 < 10 ^ 10 then
+      (q.1 + 1, q.2.1 ++ [(q.1 * q.1, q.1)], q.2.2 + 1) else q)
+  have e : ∀ t, u t = s t := Sq.words 10 (by norm_num) s u h0 hs u0 hu
+  rw [e] at hx ht ⊢
+  exact Sq.the_file s h0 hs t (fun h => ht ⟨h.trans (by norm_num), by simpa using h⟩) x hx

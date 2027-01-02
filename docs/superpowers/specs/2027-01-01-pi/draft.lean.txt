@@ -1,0 +1,1450 @@
+module
+
+public import Mathlib.Analysis.Real.Pi.Chudnovsky
+public import Mathlib.Data.Nat.Size
+public import Mathlib.Algebra.Order.Floor.Ring
+import Mathlib.Analysis.Real.Pi.Bounds
+import Mathlib.Analysis.SpecialFunctions.Complex.Arctan
+import Mathlib.Analysis.SpecificLimits.Normed
+import Mathlib.Tactic.FieldSimp
+import Mathlib.Tactic.GCongr
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.LinearCombination
+import Mathlib.Tactic.NormNum
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Ring
+
+/-!
+# The digits of `π`
+
+What the two programs for `π` calculate, step by step: the splitting of Chudnovsky's series, the
+error of stopping it, the last calculation in whole numbers and the cut after `D` decimals. That the
+series gives `π` at all is an assumption wherever it is used, except for sizes up to 1000 decimals,
+where Machin's formula takes its place. Small checks show that the conditions are needed.
+-/
+
+public section
+
+/-- Binary splitting in general. `P`, `Q` and `T` are any three rows of whole numbers, and `R a b p
+q t` says that a program formed the triple `(p, q, t)` for the range from `a` up to `b`. If every
+triple is that of a single index, or is merged from the triples of two adjacent ranges, then `p` and
+`q` are the products of the rows over the range, and `t` is the sum in which each `T k` is
+multiplied by the `P` before it and the `Q` after it. -/
+theorem PiDigits.merge (P Q T : ℕ → ℤ) (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
+    (hR : ∀ a b p q t, R a b p q t →
+      (b = a + 1 ∧ p = P a ∧ q = Q a ∧ t = T a) ∨
+        ∃ m p₁ q₁ t₁ p₂ q₂ t₂, m < b ∧ R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+          p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂)
+    (a b : ℕ) (p q t : ℤ) (h : R a b p q t) :
+    a < b ∧ p = ∏ k ∈ Finset.Ico a b, P k ∧ q = ∏ k ∈ Finset.Ico a b, Q k ∧
+      t = ∑ k ∈ Finset.Ico a b,
+        (∏ j ∈ Finset.Ico a k, P j) * T k * ∏ j ∈ Finset.Ico (k + 1) b, Q j := by
+  have main : ∀ b d a p q t, b - a ≤ d → R a b p q t → a < b ∧
+      p = ∏ k ∈ Finset.Ico a b, P k ∧ q = ∏ k ∈ Finset.Ico a b, Q k ∧
+      t = ∑ k ∈ Finset.Ico a b,
+        (∏ j ∈ Finset.Ico a k, P j) * T k * ∏ j ∈ Finset.Ico (k + 1) b, Q j := by
+    intro b
+    induction b using Nat.strong_induction_on with
+    | _ b ihb =>
+      intro d
+      induction d using Nat.strong_induction_on with
+      | _ d ihd =>
+        intro a p q t hd h
+        rcases hR a b p q t h with ⟨h1, h2, h3, h4⟩ | ⟨m, p₁, q₁, t₁, p₂, q₂, t₂, hmb, h₁, h₂, hp, hq, ht⟩
+        · subst h1 h2 h3 h4
+          simp
+        · obtain ⟨ham, hp₁, hq₁, ht₁⟩ := ihb m hmb (m - a) a p₁ q₁ t₁ le_rfl h₁
+          obtain ⟨hmb', hp₂, hq₂, ht₂⟩ := ihd (b - m) (by omega) m p₂ q₂ t₂ le_rfl h₂
+          refine ⟨by omega, ?_, ?_, ?_⟩
+          · rw [hp, hp₁, hp₂, Finset.prod_Ico_consecutive _ ham.le hmb.le]
+          · rw [hq, hq₁, hq₂, Finset.prod_Ico_consecutive _ ham.le hmb.le]
+          · rw [ht, ← Finset.sum_Ico_consecutive _ ham.le hmb.le, ht₁, ht₂, Finset.mul_sum,
+              Finset.mul_sum]
+            congr 1
+            · apply Finset.sum_congr rfl
+              intro k hk
+              rw [Finset.mem_Ico] at hk
+              rw [hq₂, ← Finset.prod_Ico_consecutive _ (show k + 1 ≤ m by omega) hmb.le]
+              ring
+            · apply Finset.sum_congr rfl
+              intro k hk
+              rw [Finset.mem_Ico] at hk
+              rw [hp₁, ← Finset.prod_Ico_consecutive _ ham.le hk.1]
+              ring
+  exact main b (b - a) a p q t le_rfl h
+
+/-- The step from one coefficient of the series to the next is the fraction that the programs write
+down for it: `(6k + 1)(2k + 1)(6k + 5)` over `(k + 1)³ * 10939058860032000`. In the programs `k + 1`
+is called `a`. -/
+theorem PiDigits.step (k : ℕ) :
+    ((6 * (k + 1)).factorial : ℚ) /
+        ((3 * (k + 1)).factorial * (k + 1).factorial ^ 3 * 640320 ^ (3 * (k + 1))) =
+      (6 * k).factorial / ((3 * k).factorial * k.factorial ^ 3 * 640320 ^ (3 * k)) *
+        (((6 * k + 1) * (2 * k + 1) * (6 * k + 5)) / ((k + 1) ^ 3 * 10939058860032000)) := by
+  have h6 : ((6 * (k + 1)).factorial : ℚ) = (6 * k + 6) * (6 * k + 5) * (6 * k + 4) * (6 * k + 3) *
+      (6 * k + 2) * (6 * k + 1) * (6 * k).factorial := by
+    rw [show 6 * (k + 1) = 6 * k + 5 + 1 by ring]
+    simp only [Nat.factorial_succ]
+    push_cast
+    ring
+  have h3 : ((3 * (k + 1)).factorial : ℚ) = (3 * k + 3) * (3 * k + 2) * (3 * k + 1) *
+      (3 * k).factorial := by
+    rw [show 3 * (k + 1) = 3 * k + 2 + 1 by ring]
+    simp only [Nat.factorial_succ]
+    push_cast
+    ring
+  have a1 : ((3 * k).factorial : ℚ) ≠ 0 := by exact_mod_cast Nat.factorial_ne_zero _
+  have a2 : (k.factorial : ℚ) ≠ 0 := by exact_mod_cast Nat.factorial_ne_zero _
+  have a3 : (k : ℚ) + 1 ≠ 0 := by positivity
+  have a4 : (3 * k : ℚ) + 2 ≠ 0 := by positivity
+  have a5 : (3 * k : ℚ) + 1 ≠ 0 := by positivity
+  have a6 : (3 * k : ℚ) + 3 ≠ 0 := by positivity
+  rw [h6, h3, Nat.factorial_succ, show 3 * (k + 1) = 3 * k + 3 by ring, pow_add]
+  push_cast
+  rw [div_mul_div_comm, div_eq_div_iff (by positivity) (by positivity)]
+  ring
+
+/-- The two rows of factors that the programs multiply up, index 0 apart, give the coefficient of
+the series. -/
+theorem PiDigits.coefficient (n : ℕ) :
+    (∏ k ∈ Finset.range n, (((6 * k + 1) * (2 * k + 1) * (6 * k + 5) : ℕ) : ℚ)) /
+        ∏ k ∈ Finset.range n, (((k + 1) ^ 3 * 10939058860032000 : ℕ) : ℚ) =
+      (6 * n).factorial / ((3 * n).factorial * n.factorial ^ 3 * 640320 ^ (3 * n)) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [PiDigits.step, ← ih, Finset.prod_range_succ, Finset.prod_range_succ, mul_div_mul_comm]
+    push_cast
+    ring
+
+/-- Binary splitting, as both programs do it, is right wherever the ranges are cut. `R a b p q t`
+says that a program formed the triple `(p, q, t)` for the range from `a` up to `b`. If every triple
+is that of index 0, or that of a single later index, or is merged from the triples of two adjacent
+ranges, then the triple for the first `N` terms has `q` above 0, and `t / q` is exactly the sum of
+the first `N` terms of Chudnovsky's series. Nothing is said about `π`. -/
+theorem PiDigits.split (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
+    (hR : ∀ a b p q t, R a b p q t →
+      (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
+      (1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+        q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a))) ∨
+      ∃ m p₁ q₁ t₁ p₂ q₂ t₂, m < b ∧ R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+        p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂)
+    (N : ℕ) (p q t : ℤ) (h : R 0 N p q t) :
+    0 < q ∧ (t : ℚ) / q = ∑ k ∈ Finset.range N, chudnovskyTerm k := by
+  let P : ℕ → ℤ := fun a => if a = 0 then 1 else (6 * a - 5) * (2 * a - 1) * (6 * a - 1)
+  let Q : ℕ → ℤ := fun a => if a = 0 then 1 else a ^ 3 * 10939058860032000
+  have hP : ∀ k : ℕ, P (k + 1) = (((6 * k + 1) * (2 * k + 1) * (6 * k + 5) : ℕ) : ℤ) := by
+    intro k
+    simp only [P, Nat.succ_ne_zero, ite_false]
+    push_cast
+    ring
+  have hQ : ∀ k : ℕ, Q (k + 1) = (((k + 1) ^ 3 * 10939058860032000 : ℕ) : ℤ) := by
+    intro k
+    simp only [Q, Nat.succ_ne_zero, ite_false]
+    push_cast
+    ring
+  have hQ0 : ∀ k, 0 < Q k := by
+    intro k
+    rcases k with _ | k
+    · simp [Q]
+    · rw [hQ]
+      positivity
+  obtain ⟨hN, -, hq, ht⟩ := PiDigits.merge P Q
+    (fun a => (-1) ^ a * (P a * (13591409 + 545140134 * a))) R (by
+      intro a b p q t h
+      rcases hR a b p q t h with ⟨rfl, h1, h2, h3, h4⟩ | ⟨h0, h1, h2, h3, h4⟩ | h
+      · left
+        simp [P, Q, h1, h2, h3, h4]
+      · left
+        have : a ≠ 0 := by omega
+        simp [P, Q, h1, h2, h3, h4, this]
+      · exact Or.inr h) 0 N p q t h
+  have hqpos : 0 < q := by
+    rw [hq]
+    exact Finset.prod_pos fun k _ => hQ0 k
+  refine ⟨hqpos, ?_⟩
+  have hq' : (q : ℚ) ≠ 0 := by exact_mod_cast hqpos.ne'
+  rw [div_eq_iff hq', ht, hq, Finset.range_eq_Ico, Finset.sum_mul]
+  push_cast
+  apply Finset.sum_congr rfl
+  intro k hk
+  rw [Finset.mem_Ico] at hk
+  have e1 : ∀ k : ℕ, (∏ j ∈ Finset.Ico 0 (k + 1), (P j : ℚ)) =
+      ∏ k ∈ Finset.range k, (((6 * k + 1) * (2 * k + 1) * (6 * k + 5) : ℕ) : ℚ) := by
+    intro k
+    rw [← Finset.range_eq_Ico, Finset.prod_range_succ']
+    simp only [hP]
+    simp [P]
+  have e2 : ∀ k : ℕ, (∏ j ∈ Finset.Ico 0 (k + 1), (Q j : ℚ)) =
+      ∏ k ∈ Finset.range k, (((k + 1) ^ 3 * 10939058860032000 : ℕ) : ℚ) := by
+    intro k
+    rw [← Finset.range_eq_Ico, Finset.prod_range_succ']
+    simp only [hQ]
+    simp [Q]
+  rw [← Finset.prod_Ico_consecutive (fun j => (Q j : ℚ)) (Nat.zero_le (k + 1))
+    (show k + 1 ≤ N by omega)]
+  have e3 : (∏ j ∈ Finset.Ico 0 k, (P j : ℚ)) * P k = ∏ j ∈ Finset.Ico 0 (k + 1), (P j : ℚ) := by
+    rw [← Finset.range_eq_Ico, ← Finset.range_eq_Ico, Finset.prod_range_succ]
+  have e4 := PiDigits.coefficient k
+  rw [← e1, ← e2] at e4
+  have e5 : (∏ j ∈ Finset.Ico 0 (k + 1), (Q j : ℚ)) ≠ 0 :=
+    Finset.prod_ne_zero_iff.2 fun j _ => by exact_mod_cast (hQ0 j).ne'
+  have e6 : chudnovskyTerm k * ∏ j ∈ Finset.Ico 0 (k + 1), (Q j : ℚ) =
+      (-1) ^ k * (545140134 * k + 13591409) * ∏ j ∈ Finset.Ico 0 (k + 1), (P j : ℚ) := by
+    rw [div_eq_iff e5] at e4
+    rw [e4, chudnovskyTerm, chudnovskyNum, chudnovskyDenom]
+    push_cast
+    ring
+  rw [← mul_assoc (chudnovskyTerm k), e6, ← e3]
+  ring
+/-- `PiDigits.split` is false when a cut may lie at the end of the range or after it: then a triple
+may be its own reason, and the row of zeros passes. -/
+theorem PiDigits.split_needs_cut :
+    ¬ ∀ R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop,
+      (∀ a b p q t, R a b p q t →
+        (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
+        (1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+          q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a))) ∨
+        ∃ m p₁ q₁ t₁ p₂ q₂ t₂, R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+          p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂) →
+      ∀ (N : ℕ) (p q t : ℤ), R 0 N p q t →
+        0 < q ∧ (t : ℚ) / q = ∑ k ∈ Finset.range N, chudnovskyTerm k := by
+  intro h
+  have := h (fun _ _ p q t => p = 0 ∧ q = 0 ∧ t = 0) (by
+    rintro a b p q t ⟨rfl, rfl, rfl⟩
+    exact Or.inr (Or.inr ⟨0, 0, 0, 0, 0, 0, 0, ⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩, by simp⟩)) 1 0 0 0
+    ⟨rfl, rfl, rfl⟩
+  exact absurd this.1 (lt_irrefl _)
+
+/-- The assumption of `PiDigits.split` can be met for every number of terms and every rule for the
+cuts. `c a b` is the place where the range from `a` up to `b` is cut; Rust takes `a + (b - a) / 2`,
+and Python takes `(a + b) / 2`. -/
+theorem PiDigits.split_exists (c : ℕ → ℕ → ℕ) (hc : ∀ a b, a + 1 < b → a < c a b ∧ c a b < b)
+    (N : ℕ) (hN : 1 ≤ N) :
+    ∃ R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop,
+      (∀ a b p q t, R a b p q t →
+        (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
+        (1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+          q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a))) ∨
+        ∃ m p₁ q₁ t₁ p₂ q₂ t₂, m = c a b ∧ m < b ∧ R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+          p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂) ∧
+      ∃ p q t, R 0 N p q t := by
+  have main : ∀ d a b : ℕ, b - a ≤ d → a < b → ∃ R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop,
+      (∀ a b p q t, R a b p q t →
+        (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
+        (1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+          q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a))) ∨
+        ∃ m p₁ q₁ t₁ p₂ q₂ t₂, m = c a b ∧ m < b ∧ R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+          p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂) ∧
+      ∃ p q t, R a b p q t := by
+    intro d
+    induction d with
+    | zero => intro a b h1 h2; omega
+    | succ d ih =>
+      intro a b hd hab
+      by_cases hb : b = a + 1
+      · subst hb
+        by_cases ha : a = 0
+        · subst ha
+          refine ⟨fun a b p q t => a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409, ?_,
+            1, 1, 13591409, by simp⟩
+          intro a b p q t h
+          exact Or.inl h
+        · refine ⟨fun a b p q t => 1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+            q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a)), ?_,
+            _, _, _, by omega, rfl, rfl, rfl, rfl⟩
+          intro a b p q t h
+          exact Or.inr (Or.inl h)
+      · obtain ⟨h1, h2⟩ := hc a b (by omega)
+        obtain ⟨R₁, hR₁, p₁, q₁, t₁, k₁⟩ := ih a (c a b) (by omega) h1
+        obtain ⟨R₂, hR₂, p₂, q₂, t₂, k₂⟩ := ih (c a b) b (by omega) h2
+        refine ⟨fun a' b' p q t => R₁ a' b' p q t ∨ R₂ a' b' p q t ∨ (a' = a ∧ b' = b ∧
+          p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂), ?_, p₁ * p₂, q₁ * q₂,
+          q₂ * t₁ + p₁ * t₂, by simp⟩
+        rintro a' b' p q t (h | h | ⟨rfl, rfl, h⟩)
+        · rcases hR₁ _ _ _ _ _ h with h | h | ⟨m, x1, x2, x3, x4, x5, x6, e1, e2, e3, e4, e5⟩
+          · exact Or.inl h
+          · exact Or.inr (Or.inl h)
+          · exact Or.inr (Or.inr ⟨m, x1, x2, x3, x4, x5, x6, e1, e2, Or.inl e3, Or.inl e4, e5⟩)
+        · rcases hR₂ _ _ _ _ _ h with h | h | ⟨m, x1, x2, x3, x4, x5, x6, e1, e2, e3, e4, e5⟩
+          · exact Or.inl h
+          · exact Or.inr (Or.inl h)
+          · exact Or.inr (Or.inr ⟨m, x1, x2, x3, x4, x5, x6, e1, e2, Or.inr (Or.inl e3),
+              Or.inr (Or.inl e4), e5⟩)
+        · exact Or.inr (Or.inr ⟨_, _, _, _, _, _, _, rfl, h2, Or.inl k₁, Or.inr (Or.inl k₂), h⟩)
+  exact main N 0 N (by omega) hN
+
+/-- The first two terms, by hand: `q` is 10939058860032000, and `t` is that many times 13591409 less
+`1 * 1 * 5` times 13591409 + 545140134. Both programs give this pair for two terms. -/
+theorem PiDigits.split_two :
+    ((10939058860032000 * 13591409 + 1 * (-1) ^ 1 * (1 * 1 * 5 * (13591409 + 545140134)) : ℤ) : ℚ) /
+      ((1 * (1 ^ 3 * 10939058860032000) : ℤ) : ℚ) = ∑ k ∈ Finset.range 2, chudnovskyTerm k := by
+  rw [Finset.sum_range_succ, Finset.sum_range_one]
+  norm_num [chudnovskyTerm, chudnovskyNum, chudnovskyDenom, Nat.factorial]
+
+/-- The size of a term of the series, with its sign written apart. -/
+theorem PiDigits.term_sign (k : ℕ) :
+    chudnovskyTerm k = (-1) ^ k * |chudnovskyTerm k| ∧
+      |chudnovskyTerm k| = (6 * k).factorial / ((3 * k).factorial * k.factorial ^ 3 *
+        640320 ^ (3 * k)) * (545140134 * k + 13591409) := by
+  have h : |chudnovskyTerm k| = (6 * k).factorial / ((3 * k).factorial * k.factorial ^ 3 *
+        640320 ^ (3 * k)) * (545140134 * k + 13591409) := by
+    rw [chudnovskyTerm, chudnovskyNum, chudnovskyDenom]
+    push_cast
+    rw [abs_div, abs_mul, abs_mul, abs_pow, abs_neg, abs_one, one_pow, one_mul,
+      abs_of_nonneg (by positivity), abs_of_nonneg (by positivity), abs_of_nonneg (by positivity)]
+    ring
+  refine ⟨?_, h⟩
+  rw [h, chudnovskyTerm, chudnovskyNum, chudnovskyDenom]
+  push_cast
+  ring
+
+/-- Each term is smaller than the one before it by a factor below `1.9 / 10 ^ 14`. -/
+theorem PiDigits.shrink (k : ℕ) :
+    10 ^ 15 * |chudnovskyTerm (k + 1)| < 19 * |chudnovskyTerm k| := by
+  rw [(PiDigits.term_sign (k + 1)).2, (PiDigits.term_sign k).2, PiDigits.step]
+  have hc : (0 : ℚ) < (6 * k).factorial / ((3 * k).factorial * k.factorial ^ 3 *
+    640320 ^ (3 * k)) := by positivity
+  generalize (6 * k).factorial / ((3 * k).factorial * k.factorial ^ 3 *
+    640320 ^ (3 * k) : ℚ) = c at hc ⊢
+  have key : 10 ^ 15 * (((6 * k + 1) * (2 * k + 1) * (6 * k + 5)) / ((k + 1) ^ 3 *
+      10939058860032000) * (545140134 * (k + 1) + 13591409)) <
+      (19 * (545140134 * k + 13591409) : ℚ) := by
+    rw [div_mul_eq_mul_div, mul_div_assoc', div_lt_iff₀ (by positivity), ← sub_pos]
+    ring_nf
+    positivity
+  push_cast
+  nlinarith
+
+/-- The size of term `N`: below `13591409 + 545140134 N` divided by `151931373056000 ^ N`, and equal
+to it for `N = 0`. So each term brings more than 14 digits. -/
+theorem PiDigits.term_bound (N : ℕ) :
+    |chudnovskyTerm N| * 151931373056000 ^ N ≤ 13591409 + 545140134 * N := by
+  have h : ∀ n : ℕ, ((6 * n).factorial : ℚ) / ((3 * n).factorial * n.factorial ^ 3 *
+      640320 ^ (3 * n)) * 151931373056000 ^ n ≤ 1 := by
+    intro n
+    induction n with
+    | zero => simp
+    | succ n ih =>
+      rw [PiDigits.step]
+      have h1 : (((6 * n + 1) * (2 * n + 1) * (6 * n + 5)) / ((n + 1) ^ 3 * 10939058860032000) *
+          151931373056000 : ℚ) ≤ 1 := by
+        rw [div_mul_eq_mul_div, div_le_iff₀ (by positivity), ← sub_nonneg]
+        ring_nf
+        positivity
+      calc _ = ((6 * n).factorial : ℚ) / ((3 * n).factorial * n.factorial ^ 3 *
+              640320 ^ (3 * n)) * 151931373056000 ^ n *
+              (((6 * n + 1) * (2 * n + 1) * (6 * n + 5)) / ((n + 1) ^ 3 * 10939058860032000) *
+              151931373056000) := by
+            rw [pow_succ]
+            ring
+        _ ≤ 1 * 1 := by gcongr
+        _ = 1 := one_mul 1
+  rw [(PiDigits.term_sign N).2]
+  nlinarith [h N, (by positivity : (0 : ℚ) ≤ 545140134 * N + 13591409)]
+
+/-- The number of terms that both programs take for `D` decimals, `D / 14 + 10`, is enough with more
+than 100 digits to spare. -/
+theorem PiDigits.enough (D : ℕ) : |chudnovskyTerm (D / 14 + 10)| < 1 / 10 ^ (D + 117) := by
+  have h1 : ∀ n : ℕ, (13591409 + 545140134 * n : ℚ) * 10 ^ (14 * n) ≤
+      1100000000 * 151931373056000 ^ n := by
+    intro n
+    have h2 : (13591409 + 545140134 * n : ℚ) ≤ 1100000000 * (3 / 2) ^ n := by
+      induction n with
+      | zero => norm_num
+      | succ n ih =>
+        have : (1 : ℚ) ≤ (3 / 2) ^ n := one_le_pow₀ (by norm_num)
+        rw [pow_succ]
+        push_cast
+        linarith
+    calc (13591409 + 545140134 * n : ℚ) * 10 ^ (14 * n)
+        ≤ 1100000000 * (3 / 2) ^ n * 10 ^ (14 * n) := by gcongr
+      _ = 1100000000 * (150000000000000) ^ n := by
+          rw [pow_mul, mul_assoc, ← mul_pow]
+          norm_num
+      _ ≤ 1100000000 * 151931373056000 ^ n := by gcongr; norm_num
+  have hN : D + 127 ≤ 14 * (D / 14 + 10) := by omega
+  generalize D / 14 + 10 = N at hN ⊢
+  have h3 := PiDigits.term_bound N
+  have h4 : |chudnovskyTerm N| * 10 ^ (14 * N) ≤ 1100000000 := by
+    have hR : (0 : ℚ) < 151931373056000 ^ N := by positivity
+    have : |chudnovskyTerm N| * 151931373056000 ^ N * 10 ^ (14 * N) ≤
+        1100000000 * 151931373056000 ^ N := (by gcongr : _ ≤ _).trans (h1 N)
+    nlinarith
+  have h5 : |chudnovskyTerm N| * 10 ^ (D + 127) ≤ 1100000000 :=
+    (by gcongr; norm_num : _ ≤ _).trans h4
+  rw [lt_div_iff₀ (by positivity)]
+  have h6 : |chudnovskyTerm N| * 10 ^ (D + 127) = |chudnovskyTerm N| * 10 ^ (D + 117) * 10 ^ 10 := by
+    rw [mul_assoc, ← pow_add]
+  rw [h6] at h5
+  norm_num at h5 ⊢
+  linarith
+
+/-- The series has a sum: its terms shrink fast enough. Without this, the sum in `PiDigits.tail`
+could be Lean's default value 0. -/
+theorem PiDigits.summable : Summable fun k => (chudnovskyTerm k : ℝ) := by
+  apply summable_of_ratio_norm_eventually_le (r := 1 / 2) (by norm_num)
+  refine Filter.Eventually.of_forall fun k => ?_
+  have h := PiDigits.shrink k
+  have h' : (10 ^ 15 * |chudnovskyTerm (k + 1)| : ℝ) < 19 * |chudnovskyTerm k| := by exact_mod_cast h
+  push_cast at h'
+  rw [Real.norm_eq_abs, Real.norm_eq_abs]
+  linarith [abs_nonneg (chudnovskyTerm (k + 1) : ℝ), abs_nonneg (chudnovskyTerm k : ℝ)]
+
+/-- What is left after `n` terms is at most twice the first term left out. -/
+theorem PiDigits.rest (n : ℕ) :
+    |∑' k, (chudnovskyTerm k : ℝ) - ∑ k ∈ Finset.range n, (chudnovskyTerm k : ℝ)| ≤
+      2 * |(chudnovskyTerm n : ℝ)| := by
+  have shr : ∀ k : ℕ, |(chudnovskyTerm (k + 1) : ℝ)| ≤ 1 / 4 * |(chudnovskyTerm k : ℝ)| := by
+    intro k
+    have h' : (10 ^ 15 * |chudnovskyTerm (k + 1)| : ℝ) < 19 * |chudnovskyTerm k| := by
+      exact_mod_cast PiDigits.shrink k
+    push_cast at h'
+    linarith [abs_nonneg (chudnovskyTerm (k + 1) : ℝ), abs_nonneg (chudnovskyTerm k : ℝ)]
+  rw [← PiDigits.summable.sum_add_tsum_nat_add n, add_sub_cancel_left, ← Real.norm_eq_abs]
+  have hg := (hasSum_geometric_of_lt_one (r := (1 / 4 : ℝ)) (by norm_num) (by norm_num)).mul_left
+    |(chudnovskyTerm n : ℝ)|
+  refine (tsum_of_norm_bounded hg ?_).trans ?_
+  · intro i
+    rw [Real.norm_eq_abs]
+    induction i with
+    | zero => simp
+    | succ i ih =>
+      have := shr (i + n)
+      rw [show i + 1 + n = i + n + 1 by ring, pow_succ]
+      linarith
+  · norm_num
+    linarith [abs_nonneg (chudnovskyTerm n : ℝ)]
+
+/-- After `N` terms the sum lies between the last two partial sums: what is left has the sign of the
+first term left out, and is smaller than it. -/
+theorem PiDigits.tail (N : ℕ) :
+    0 < (-1) ^ N * (∑' k, (chudnovskyTerm k : ℝ) - ∑ k ∈ Finset.range N, (chudnovskyTerm k : ℝ)) ∧
+      (-1) ^ N * (∑' k, (chudnovskyTerm k : ℝ) - ∑ k ∈ Finset.range N, (chudnovskyTerm k : ℝ)) <
+        |(chudnovskyTerm N : ℝ)| := by
+  have shr : ∀ k : ℕ, |(chudnovskyTerm (k + 1) : ℝ)| ≤ 1 / 4 * |(chudnovskyTerm k : ℝ)| := by
+    intro k
+    have h' : (10 ^ 15 * |chudnovskyTerm (k + 1)| : ℝ) < 19 * |chudnovskyTerm k| := by
+      exact_mod_cast PiDigits.shrink k
+    push_cast at h'
+    linarith [abs_nonneg (chudnovskyTerm (k + 1) : ℝ), abs_nonneg (chudnovskyTerm k : ℝ)]
+  have sgn : ∀ k : ℕ, (-1) ^ k * (chudnovskyTerm k : ℝ) = |(chudnovskyTerm k : ℝ)| := by
+    intro k
+    have h : (chudnovskyTerm k : ℝ) = (-1) ^ k * |(chudnovskyTerm k : ℝ)| := by
+      exact_mod_cast congrArg (fun x : ℚ => (x : ℝ)) (PiDigits.term_sign k).1
+    conv_lhs => rw [h]
+    rw [← mul_assoc, ← pow_add, ← two_mul, pow_mul]
+    norm_num
+  have pos : ∀ k : ℕ, 0 < |(chudnovskyTerm k : ℝ)| := by
+    intro k
+    have h' : (10 ^ 15 * |chudnovskyTerm (k + 1)| : ℝ) < 19 * |chudnovskyTerm k| := by
+      exact_mod_cast PiDigits.shrink k
+    push_cast at h'
+    linarith [abs_nonneg (chudnovskyTerm (k + 1) : ℝ)]
+  have low : ∀ n : ℕ, 0 < (-1) ^ n * (∑' k, (chudnovskyTerm k : ℝ) -
+      ∑ k ∈ Finset.range n, (chudnovskyTerm k : ℝ)) ∧ (-1) ^ n * (∑' k, (chudnovskyTerm k : ℝ) -
+      ∑ k ∈ Finset.range n, (chudnovskyTerm k : ℝ)) = |(chudnovskyTerm n : ℝ)| -
+      (-1) ^ (n + 1) * (∑' k, (chudnovskyTerm k : ℝ) -
+      ∑ k ∈ Finset.range (n + 1), (chudnovskyTerm k : ℝ)) := by
+    intro n
+    have e : (-1) ^ n * (∑' k, (chudnovskyTerm k : ℝ) -
+        ∑ k ∈ Finset.range n, (chudnovskyTerm k : ℝ)) = |(chudnovskyTerm n : ℝ)| -
+        (-1) ^ (n + 1) * (∑' k, (chudnovskyTerm k : ℝ) -
+        ∑ k ∈ Finset.range (n + 1), (chudnovskyTerm k : ℝ)) := by
+      rw [← sgn n, Finset.sum_range_succ, pow_succ]
+      ring
+    refine ⟨?_, e⟩
+    have h1 : |(-1) ^ (n + 1) * (∑' k, (chudnovskyTerm k : ℝ) -
+        ∑ k ∈ Finset.range (n + 1), (chudnovskyTerm k : ℝ))| ≤
+        2 * |(chudnovskyTerm (n + 1) : ℝ)| := by
+      rw [abs_mul, abs_pow, abs_neg, abs_one, one_pow, one_mul]
+      exact PiDigits.rest (n + 1)
+    rw [e]
+    linarith [le_abs_self ((-1) ^ (n + 1) * (∑' k, (chudnovskyTerm k : ℝ) -
+        ∑ k ∈ Finset.range (n + 1), (chudnovskyTerm k : ℝ))), shr n, pos n]
+  refine ⟨(low N).1, ?_⟩
+  rw [(low N).2]
+  linarith [(low (N + 1)).1]
+
+/-- The constant in front of the series: Mathlib's `chudnovskySum`, which stands for one over `π`,
+times `426880 * √10005` is the plain sum of the terms. -/
+theorem PiDigits.constant :
+    chudnovskySum * (426880 * √10005) = ∑' k, (chudnovskyTerm k : ℝ) := by
+  have h1 : (640320 : ℝ) ^ (3 / 2 : ℝ) = 640320 * (8 * √10005) := by
+    rw [show (3 / 2 : ℝ) = 1 + 1 / 2 by norm_num, Real.rpow_add (by norm_num), Real.rpow_one,
+      ← Real.sqrt_eq_rpow, show (640320 : ℝ) = 8 ^ 2 * 10005 by norm_num,
+      Real.sqrt_mul (by norm_num), Real.sqrt_sq (by norm_num)]
+  have h2 : √10005 ≠ 0 := (Real.sqrt_pos.2 (by norm_num)).ne'
+  rw [chudnovskySum, h1]
+  field_simp
+  ring
+
+/-- The sum of the terms lies between 13591408 and 13591409. -/
+theorem PiDigits.sum_size :
+    13591408 < ∑' k, (chudnovskyTerm k : ℝ) ∧ ∑' k, (chudnovskyTerm k : ℝ) < 13591409 := by
+  have h0 : (chudnovskyTerm 0 : ℝ) = 13591409 := by
+    simp [chudnovskyTerm, chudnovskyNum, chudnovskyDenom]
+  have h1 : (10 ^ 15 * |chudnovskyTerm (0 + 1)| : ℝ) < 19 * |chudnovskyTerm 0| := by
+    exact_mod_cast PiDigits.shrink 0
+  have t0 := PiDigits.tail 0
+  have t1 := PiDigits.tail 1
+  push_cast at h1
+  rw [h0, abs_of_pos (by norm_num : (0 : ℝ) < 13591409)] at h1
+  simp only [Finset.range_zero, Finset.sum_empty, pow_zero, one_mul, sub_zero, h0,
+    Finset.sum_range_one, pow_one] at t0 t1
+  rw [abs_of_pos (by norm_num : (0 : ℝ) < 13591409)] at t0
+  norm_num at h1
+  constructor <;> linarith [t0.2, t1.2]
+
+/-- Whole-number division rounds down: the result is the true quotient, or less than 1 below it.
+This holds for every `n`, and for every `d` from 0 on; a division by 0 gives 0 in both readings. -/
+theorem PiDigits.div_units (n d : ℤ) (hd : 0 ≤ d) :
+    (n : ℝ) / d - 1 < ((n / d : ℤ) : ℝ) ∧ ((n / d : ℤ) : ℝ) ≤ (n : ℝ) / d := by
+  rcases hd.lt_or_eq with h | h
+  · have h' : (0 : ℝ) < d := by exact_mod_cast h
+    have a1 : (n : ℝ) < (((n / d : ℤ) : ℝ) + 1) * d := by
+      exact_mod_cast Int.lt_ediv_add_one_mul_self n h
+    have a2 : ((n / d : ℤ) : ℝ) * d ≤ n := by exact_mod_cast Int.ediv_mul_le n h.ne'
+    rw [le_div_iff₀ h', sub_lt_iff_lt_add, div_lt_iff₀ h']
+    exact ⟨a1, a2⟩
+  · rw [← h]
+    simp
+
+/-- The square root in whole numbers: `⌊√(10005 * 2 ^ (2 w))⌋` is `√10005` in units of `1 / 2 ^ w`,
+or less than one unit below it. -/
+theorem PiDigits.sqrt_units (w : ℕ) :
+    (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℝ) ≤ √10005 * 2 ^ w ∧
+      √10005 * 2 ^ w < Nat.sqrt (10005 * 2 ^ (2 * w)) + 1 := by
+  have e1 : √10005 * 2 ^ w = √((10005 * 2 ^ (2 * w) : ℕ) : ℝ) := by
+    push_cast
+    rw [Real.sqrt_mul (by norm_num), mul_comm 2 w, pow_mul, Real.sqrt_sq (by positivity)]
+  rw [e1]
+  refine ⟨Real.nat_sqrt_le_real_sqrt, ?_⟩
+  rw [Real.sqrt_lt' (by positivity)]
+  exact_mod_cast Nat.lt_succ_sqrt' _
+
+/-- Dropping low bits. When `t` is at least 13591408 times `q`, and the same number `e` of low bits
+is dropped from both so that `q` keeps `g` bits or more, or loses none, then the fraction `q / t`
+changes by at most `2 / (13591408 * 2 ^ g)`. -/
+theorem PiDigits.drop_bits (q t : ℤ) (g e : ℕ) (hq : 0 < q) (ht : 13591408 * q ≤ t)
+    (he : e ≤ Nat.size q.natAbs - g) :
+    |((q / 2 ^ e : ℤ) : ℝ) / ((t / 2 ^ e : ℤ) : ℝ) - (q : ℝ) / t| ≤ 2 / (13591408 * 2 ^ g) := by
+  have hq' : (0 : ℝ) < q := by exact_mod_cast hq
+  have ht' : (13591408 * q : ℝ) ≤ t := by exact_mod_cast ht
+  have htpos : (0 : ℝ) < t := by linarith
+  rcases Nat.eq_zero_or_pos e with rfl | hepos
+  · simp
+    positivity
+  have h1 : 2 ^ (g + e - 1) ≤ q.natAbs := Nat.lt_size.1 (by omega)
+  have h2 : (2 ^ (g + e - 1) : ℝ) ≤ q := by
+    have : ((2 ^ (g + e - 1) : ℕ) : ℤ) ≤ q := by omega
+    exact_mod_cast this
+  have hE : (0 : ℝ) < 2 ^ e := by positivity
+  have hG : (1 : ℝ) ≤ 2 ^ g := one_le_pow₀ (by norm_num)
+  have h3 : (2 ^ g * 2 ^ e : ℝ) ≤ 2 * q := by
+    have : (2 ^ g * 2 ^ e : ℝ) = 2 * 2 ^ (g + e - 1) := by
+      rw [← pow_add, ← pow_succ']
+      congr 1
+      omega
+    linarith
+  have fl : ∀ x : ℤ, (x : ℝ) / 2 ^ e - 1 < ((x / 2 ^ e : ℤ) : ℝ) ∧
+      ((x / 2 ^ e : ℤ) : ℝ) ≤ (x : ℝ) / 2 ^ e := by
+    intro x
+    have h := PiDigits.div_units x (2 ^ e) (by positivity)
+    push_cast at h
+    exact h
+  obtain ⟨q1, q2⟩ := fl q
+  obtain ⟨t1, t2⟩ := fl t
+  have ha : (0 : ℝ) ≤ ((q / 2 ^ e : ℤ) : ℝ) := by
+    exact_mod_cast Int.ediv_nonneg hq.le (by positivity)
+  generalize ((q / 2 ^ e : ℤ) : ℝ) = a at q1 q2 ha ⊢
+  generalize ((t / 2 ^ e : ℤ) : ℝ) = b at t1 t2 ⊢
+  -- `z` and `y` are the exact quotients
+  have hz : (2 : ℝ) ^ g ≤ 2 * (q / 2 ^ e) := by
+    rw [mul_div_assoc', le_div_iff₀ hE]
+    exact h3
+  have hzy : 13591408 * ((q : ℝ) / 2 ^ e) ≤ t / 2 ^ e := by
+    rw [mul_div_assoc']
+    gcongr
+  have e1 : (q : ℝ) / t = (q / 2 ^ e) / (t / 2 ^ e) := by field_simp
+  rw [e1]
+  generalize (q : ℝ) / 2 ^ e = z at *
+  generalize (t : ℝ) / 2 ^ e = y at *
+  have hzp : 0 < z := by linarith
+  have hyp : 0 < y := by linarith
+  have hbz : z ≤ b := by linarith
+  have hbp : 0 < b := by linarith
+  have bound : 1 / y ≤ 2 / (13591408 * 2 ^ g) := by
+    rw [div_le_div_iff₀ hyp (by positivity)]
+    linarith
+  have up : a / b - z / y ≤ 1 / y := by
+    have : a / b ≤ (z + 1) / y := by
+      rw [div_le_div_iff₀ hbp hyp]
+      nlinarith
+    rw [add_div] at this
+    linarith
+  have down : z / y - a / b ≤ 1 / y := by
+    have : (z - 1) / y ≤ a / b := by
+      rw [div_le_div_iff₀ hyp hbp]
+      by_cases h : z - 1 ≤ 0
+      · nlinarith [mul_nonneg ha hyp.le, mul_nonneg (neg_nonneg.2 h) hbp.le]
+      · nlinarith
+    rw [sub_div] at this
+    linarith
+  rw [abs_le]
+  constructor <;> linarith
+
+/-- The last calculation of both programs, in whole numbers. It gives `426880 * √10005 * q / t` in
+units of `1 / 2 ^ w`, wrong by less than 1.07 units and a part that comes from the dropped bits.
+With `g = w`, as in Python, the whole error is below 7.4 units; with `g = w + 64`, as in Rust, it is
+below 1.1. -/
+theorem PiDigits.fixed_point (q t : ℤ) (w g e : ℕ) (hq : 0 < q) (ht : 13591408 * q ≤ t) (hg : 1 ≤ g)
+    (he : e ≤ Nat.size q.natAbs - g) :
+    |((426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) : ℤ) : ℝ) -
+        426880 * √10005 * ((q : ℝ) / t) * 2 ^ w| < 107 / 100 + 629 / 100 * 2 ^ w / 2 ^ g := by
+  have hd := PiDigits.drop_bits q t g e hq ht he
+  have hq' : (0 : ℝ) < q := by exact_mod_cast hq
+  have ht' : (13591408 * q : ℝ) ≤ t := by exact_mod_cast ht
+  have hG : (2 : ℝ) ≤ 2 ^ g := by
+    calc (2 : ℝ) = 2 ^ 1 := by norm_num
+      _ ≤ 2 ^ g := pow_le_pow_right₀ (by norm_num) hg
+  have hW : (0 : ℝ) < 2 ^ w := by positivity
+  -- the square root
+  have s1 := PiDigits.sqrt_units w
+  have r1 : √10005 < 100025 / 1000 := by
+    rw [Real.sqrt_lt' (by norm_num)]
+    norm_num
+  have r0 : 0 < √10005 := Real.sqrt_pos.2 (by norm_num)
+  -- the division
+  have hE : (0 : ℤ) < 2 ^ e := by positivity
+  have hA : (0 : ℝ) ≤ ((q / 2 ^ e : ℤ) : ℝ) := by exact_mod_cast Int.ediv_nonneg hq.le hE.le
+  have d1 : ((426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) : ℤ) : ℝ) ≤
+      426880 * Nat.sqrt (10005 * 2 ^ (2 * w)) * (((q / 2 ^ e : ℤ) : ℝ) / ((t / 2 ^ e : ℤ) : ℝ)) ∧
+      426880 * Nat.sqrt (10005 * 2 ^ (2 * w)) * (((q / 2 ^ e : ℤ) : ℝ) / ((t / 2 ^ e : ℤ) : ℝ)) - 1 <
+      ((426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) : ℤ) : ℝ) := by
+    have h := PiDigits.div_units (426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e))
+      (t / 2 ^ e) (Int.ediv_nonneg (by omega) hE.le)
+    rw [mul_div_assoc']
+    push_cast at h ⊢
+    exact ⟨h.2, h.1⟩
+  generalize ((426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) : ℤ) : ℝ)
+    = X at d1 ⊢
+  generalize (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℝ) = s at *
+  have hc0 : (0 : ℝ) ≤ ((q / 2 ^ e : ℤ) : ℝ) / ((t / 2 ^ e : ℤ) : ℝ) := by
+    apply div_nonneg hA
+    exact_mod_cast Int.ediv_nonneg (by omega : (0 : ℤ) ≤ t) hE.le
+  generalize ((q / 2 ^ e : ℤ) : ℝ) / ((t / 2 ^ e : ℤ) : ℝ) = c at *
+  have hr : (q : ℝ) / t ≤ 1 / 13591408 := by
+    rw [div_le_div_iff₀ (by linarith) (by norm_num)]
+    linarith
+  generalize (q : ℝ) / t = r at *
+  have hδ : 2 / (13591408 * 2 ^ g) = 2 / 13591408 * (1 / 2 ^ g : ℝ) := by field_simp
+  rw [hδ] at hd
+  have hi : (1 / 2 ^ g : ℝ) ≤ 1 / 2 := by
+    rw [div_le_div_iff₀ (by positivity) (by norm_num)]
+    linarith
+  have hi0 : (0 : ℝ) < 1 / 2 ^ g := by positivity
+  rw [show (629 / 100 * 2 ^ w / 2 ^ g : ℝ) = 629 / 100 * 2 ^ w * (1 / 2 ^ g) by ring]
+  generalize (1 / 2 ^ g : ℝ) = i at *
+  generalize (2 ^ w : ℝ) = W at *
+  rw [abs_le] at hd
+  have hc : c ≤ 2 / 13591408 := by linarith
+  -- three losses: the last division, the square root, the dropped bits
+  have k1 : √10005 * W * c - c ≤ s * c := by nlinarith
+  have k2 : s * c ≤ √10005 * W * c := by nlinarith
+  have k3 : |√10005 * W * (c - r)| ≤ 100025 / 1000 * W * (2 / 13591408 * i) := by
+    rw [abs_mul, abs_of_nonneg (by positivity)]
+    have : |c - r| ≤ 2 / 13591408 * i := abs_le.2 hd
+    gcongr
+  rw [abs_le] at k3
+  have hWi : 0 < W * i := by positivity
+  rw [abs_lt]
+  constructor <;> nlinarith
+/-- The sum of the first `D / 14 + 10` terms, put into `426880 * √10005 / sum`, gives one over
+`chudnovskySum` with more than 100 digits to spare. -/
+theorem PiDigits.cut_off (D : ℕ) :
+    13591408 < ∑ k ∈ Finset.range (D / 14 + 10), (chudnovskyTerm k : ℝ) ∧
+    |426880 * √10005 / (∑ k ∈ Finset.range (D / 14 + 10), (chudnovskyTerm k : ℝ)) -
+      chudnovskySum⁻¹| < 1 / 10 ^ (D + 117) := by
+  have h1 : |(chudnovskyTerm (D / 14 + 10) : ℝ)| < 1 / 10 ^ (D + 117) := by
+    have h := (Rat.cast_lt (K := ℝ)).2 (PiDigits.enough D)
+    push_cast at h
+    exact h
+  have h2 := PiDigits.rest (D / 14 + 10)
+  have h3 := PiDigits.sum_size
+  have h4 := PiDigits.constant
+  have h5 : (1 : ℝ) / 10 ^ (D + 117) ≤ 1 / 10 ^ 117 := by
+    apply one_div_le_one_div_of_le (by positivity)
+    exact pow_le_pow_right₀ (by norm_num) (by omega)
+  have h6 : (1 : ℝ) / 10 ^ 117 < 1 / 1000 := by norm_num
+  have h0 : (chudnovskyTerm 0 : ℝ) = 13591409 := by
+    simp [chudnovskyTerm, chudnovskyNum, chudnovskyDenom]
+  have h7 : (10 ^ 15 * |chudnovskyTerm (0 + 1)| : ℝ) < 19 * |chudnovskyTerm 0| := by
+    exact_mod_cast PiDigits.shrink 0
+  push_cast at h7
+  rw [h0, abs_of_pos (by norm_num : (0 : ℝ) < 13591409)] at h7
+  have h8 := (PiDigits.tail 1).2
+  rw [Finset.sum_range_one, h0, pow_one] at h8
+  have hr1 : √10005 < 101 := by
+    rw [Real.sqrt_lt' (by norm_num)]
+    norm_num
+  have hr0 : 0 < √10005 := Real.sqrt_pos.2 (by norm_num)
+  have h9 : chudnovskySum⁻¹ = 426880 * √10005 / ∑' k, (chudnovskyTerm k : ℝ) := by
+    rw [← h4, div_mul_cancel_right₀ (by positivity)]
+  rw [h9]
+  generalize (∑' k, (chudnovskyTerm k : ℝ)) = S at *
+  generalize (∑ k ∈ Finset.range (D / 14 + 10), (chudnovskyTerm k : ℝ)) = S' at *
+  generalize (|(chudnovskyTerm (D / 14 + 10) : ℝ)|) = u at *
+  generalize (1 / 10 ^ (D + 117) : ℝ) = ε at *
+  norm_num at h7 h8
+  have h10 := abs_le.1 h2
+  have hS' : 13591408 < S' := by linarith [h10.1, h10.2, h3.1]
+  refine ⟨hS', ?_⟩
+  have hSp : 0 < S := by linarith [h3.1]
+  have hSp' : 0 < S' := by linarith
+  have e1 : 426880 * √10005 / S' - 426880 * √10005 / S = 426880 * √10005 * (S - S') / (S' * S) := by
+    field_simp
+  rw [e1, abs_div, abs_mul, abs_of_pos (by positivity : 0 < 426880 * √10005),
+    abs_of_pos (by positivity : 0 < S' * S), div_lt_iff₀ (by positivity)]
+  have hu : 0 ≤ u := by linarith [abs_nonneg (S - S')]
+  have hε : 0 < ε := by linarith
+  calc 426880 * √10005 * |S - S'| ≤ 426880 * 101 * (2 * ε) := by
+        have : |S - S'| ≤ 2 * ε := by linarith
+        gcongr
+    _ < ε * (13591408 * 13591408) := by nlinarith
+    _ ≤ ε * (S' * S) := by
+        have := h3.1.le
+        gcongr
+
+/-- The number that both programs reach before they change to decimals, divided by `2 ^ w`, is
+closer to one over `chudnovskySum` than `1 / 10 ^ (D + 28)`. So there are 28 digits to spare after
+the `D` decimals. Here `w` is the number of bits in the calculation, and `e` is how many low bits of
+`q` and `t` the program drops. -/
+theorem PiDigits.close (D w e : ℕ) (q t : ℤ) (hq : 0 < q)
+    (ht : (t : ℚ) / q = ∑ k ∈ Finset.range (D / 14 + 10), chudnovskyTerm k)
+    (hw : 2 ^ 97 * 10 ^ D ≤ 2 ^ w) (he : e ≤ Nat.size q.natAbs - w) :
+    |((426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) : ℤ) : ℝ) / 2 ^ w -
+      chudnovskySum⁻¹| < 1 / 10 ^ (D + 28) := by
+  obtain ⟨h1, h2⟩ := PiDigits.cut_off D
+  have ht' : (t : ℝ) / q = ∑ k ∈ Finset.range (D / 14 + 10), (chudnovskyTerm k : ℝ) := by
+    exact_mod_cast congrArg (fun x : ℚ => (x : ℝ)) ht
+  rw [← ht'] at h1 h2
+  have hq' : (0 : ℝ) < q := by exact_mod_cast hq
+  rw [lt_div_iff₀ hq'] at h1
+  have hqt : 13591408 * q ≤ t := by exact_mod_cast h1.le
+  have hw' : (2 ^ 97 * 10 ^ D : ℝ) ≤ 2 ^ w := by exact_mod_cast hw
+  have hD : (1 : ℝ) ≤ 10 ^ D := one_le_pow₀ (by norm_num)
+  have hw1 : 1 ≤ w := by
+    by_contra h
+    have : w = 0 := by omega
+    subst this
+    norm_num at hw'
+    linarith
+  have h3 := PiDigits.fixed_point q t w w e hq hqt hw1 he
+  have hW : (0 : ℝ) < 2 ^ w := by positivity
+  rw [mul_div_assoc, div_self hW.ne', mul_one] at h3
+  have e1 : 426880 * √10005 / ((t : ℝ) / q) = 426880 * √10005 * ((q : ℝ) / t) := by
+    rw [div_div_eq_mul_div, mul_div_assoc]
+  rw [e1] at h2
+  generalize ((426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) : ℤ) : ℝ)
+    = X at *
+  generalize 426880 * √10005 * ((q : ℝ) / t) = y at *
+  have h4 : |X / 2 ^ w - y| < 74 / 10 / 2 ^ w := by
+    have : X / 2 ^ w - y = (X - y * 2 ^ w) / 2 ^ w := by field_simp
+    rw [this, abs_div, abs_of_pos hW]
+    gcongr
+    linarith
+  have h5 : (74 / 10 / 2 ^ w : ℝ) ≤ 1 / 2 / 10 ^ (D + 28) := by
+    rw [div_le_div_iff₀ hW (by positivity), pow_add]
+    norm_num at hw' ⊢
+    linarith
+  have h6 : (1 / 10 ^ (D + 117) : ℝ) ≤ 1 / 2 / 10 ^ (D + 28) := by
+    rw [show D + 117 = D + 28 + 89 by ring, pow_add _ (D + 28), div_le_div_iff₀ (by positivity)
+      (by positivity)]
+    have : (0 : ℝ) < 10 ^ (D + 28) := by positivity
+    nlinarith
+  have h7 : (1 / 10 ^ (D + 28) : ℝ) = 1 / 2 / 10 ^ (D + 28) + 1 / 2 / 10 ^ (D + 28) := by ring
+  rw [h7]
+  calc |X / 2 ^ w - chudnovskySum⁻¹| = |(X / 2 ^ w - y) + (y - chudnovskySum⁻¹)| := by ring_nf
+    _ ≤ |X / 2 ^ w - y| + |y - chudnovskySum⁻¹| := abs_add_le _ _
+    _ < _ := by linarith
+
+/-- The change to decimals: to multiply the whole number `X` by `10 ^ D` and shift it right by `w`
+bits is to cut off `X / 2 ^ w` after `D` decimals. -/
+theorem PiDigits.to_decimal (X : ℤ) (w D : ℕ) :
+    X * 10 ^ D / 2 ^ w = ⌊(X : ℝ) / 2 ^ w * 10 ^ D⌋ := by
+  symm
+  rw [Int.floor_eq_iff]
+  have h : (0 : ℤ) < 2 ^ w := by positivity
+  have hW : (0 : ℝ) < 2 ^ w := by positivity
+  have a1 := (Int.cast_lt (R := ℝ)).2 (Int.lt_ediv_add_one_mul_self (X * 10 ^ D) h)
+  have a2 := (Int.cast_le (R := ℝ)).2 (Int.ediv_mul_le (X * 10 ^ D) h.ne')
+  push_cast at a1 a2
+  rw [div_mul_eq_mul_div, le_div_iff₀ hW, div_lt_iff₀ hW]
+  exact ⟨a2, a1⟩
+
+/-- Two numbers that differ by less than 1 have whole parts that differ by 1 at most. -/
+theorem PiDigits.cut_one (y z : ℝ) (h : |y - z| < 1) : |⌊y⌋ - ⌊z⌋| ≤ 1 := by
+  obtain ⟨h1, h2⟩ := abs_lt.1 h
+  have a1 := Int.floor_le y
+  have a2 := Int.lt_floor_add_one y
+  have b1 := Int.floor_le z
+  have b2 := Int.lt_floor_add_one z
+  have c1 : (⌊y⌋ : ℝ) < ⌊z⌋ + 2 := by linarith
+  have c2 : (⌊z⌋ : ℝ) < ⌊y⌋ + 2 := by linarith
+  have d1 : ⌊y⌋ < ⌊z⌋ + 2 := by exact_mod_cast c1
+  have d2 : ⌊z⌋ < ⌊y⌋ + 2 := by exact_mod_cast c2
+  rw [abs_le]
+  omega
+
+/-- Two numbers closer than `δ` have the same whole part when the part of one of them after the
+point is neither below `δ` nor above `1 - δ`. -/
+theorem PiDigits.cut_same (y z δ : ℝ) (h : |y - z| < δ) (h1 : δ ≤ Int.fract z)
+    (h2 : Int.fract z ≤ 1 - δ) : ⌊y⌋ = ⌊z⌋ := by
+  obtain ⟨h3, h4⟩ := abs_lt.1 h
+  have := Int.floor_add_fract z
+  rw [Int.floor_eq_iff]
+  constructor <;> linarith
+
+/-- `PiDigits.cut_same` needs its condition: `4 / 5` and `1` are closer than `1 / 4`. -/
+theorem PiDigits.cut_needs_room :
+    |(4 / 5 : ℝ) - 1| < 1 / 4 ∧ ⌊(4 / 5 : ℝ)⌋ ≠ ⌊(1 : ℝ)⌋ := by
+  constructor
+  · rw [abs_lt]
+    constructor <;> norm_num
+  · have : ⌊(4 / 5 : ℝ)⌋ = 0 := by
+      rw [Int.floor_eq_iff]
+      norm_num
+    rw [this, Int.floor_one]
+    norm_num
+
+/-- One over `chudnovskySum` begins 3.14. This uses nothing about `π`. -/
+theorem PiDigits.near : 314 / 100 < chudnovskySum⁻¹ ∧ chudnovskySum⁻¹ < 315 / 100 := by
+  have h1 := PiDigits.sum_size
+  have h2 := PiDigits.constant
+  have r0 : 100 < √10005 := by
+    rw [Real.lt_sqrt (by norm_num)]
+    norm_num
+  have r1 : √10005 < 1001 / 10 := by
+    rw [Real.sqrt_lt' (by norm_num)]
+    norm_num
+  have h3 : chudnovskySum⁻¹ = 426880 * √10005 / ∑' k, (chudnovskyTerm k : ℝ) := by
+    rw [← h2, div_mul_cancel_right₀ (by positivity)]
+  rw [h3, lt_div_iff₀ (by linarith), div_lt_iff₀ (by linarith)]
+  constructor <;> linarith
+
+/-- **Nothing is assumed, and nothing is said about `π`.** For every size `D`, whatever the cuts,
+the whole number that Python (with the library `gmpy2`) and Rust turn into text is one over
+`chudnovskySum`, cut off after `D` decimals, or differs from that by 1 in the last place.
+`chudnovskySum` is Mathlib's name for the sum of Chudnovsky's series with its constant in front. `D
+/ 14 + 10` is the number of terms, `w` the number of bits, and `e` how many low bits of `q` and `t`
+are dropped: in Python as many as `q` has beyond `w`, in Rust as many as it has beyond `w + 64`. -/
+theorem PiDigits.value (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
+    (hR : ∀ a b p q t, R a b p q t →
+      (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
+      (1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+        q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a))) ∨
+      ∃ m p₁ q₁ t₁ p₂ q₂ t₂, m < b ∧ R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+        p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂)
+    (D w e : ℕ) (p q t : ℤ) (h : R 0 (D / 14 + 10) p q t)
+    (hw : 2 ^ 97 * 10 ^ D ≤ 2 ^ w) (he : e ≤ Nat.size q.natAbs - w) :
+    |426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) * 10 ^ D / 2 ^ w -
+      ⌊chudnovskySum⁻¹ * 10 ^ D⌋| ≤ 1 := by
+  obtain ⟨hq, ht⟩ := PiDigits.split R hR _ p q t h
+  have h1 := PiDigits.close D w e q t hq ht hw he
+  rw [PiDigits.to_decimal]
+  apply PiDigits.cut_one
+  have hD : (0 : ℝ) < 10 ^ D := by positivity
+  rw [← sub_mul, abs_mul, abs_of_pos hD]
+  calc _ < 1 / 10 ^ (D + 28) * (10 : ℝ) ^ D := by gcongr
+    _ = 1 / 10 ^ 28 := by rw [pow_add]; field_simp
+    _ ≤ 1 := by norm_num
+
+/-- **Only if Chudnovsky's formula holds**, which is the assumption `hF`: for every size `D`,
+whatever the cuts, the whole number that Python and Rust turn into text is `π` cut off after `D`
+decimals, or differs from that by 1 in the last place. The formula is a published theorem, but
+Mathlib only states it and has no proof. `PiDigits.thousand` does without the assumption, up to 1000
+decimals. -/
+theorem PiDigits.program (hF : chudnovskySum = Real.pi⁻¹)
+    (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
+    (hR : ∀ a b p q t, R a b p q t →
+      (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
+      (1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+        q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a))) ∨
+      ∃ m p₁ q₁ t₁ p₂ q₂ t₂, m < b ∧ R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+        p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂)
+    (D w e : ℕ) (p q t : ℤ) (h : R 0 (D / 14 + 10) p q t)
+    (hw : 2 ^ 97 * 10 ^ D ≤ 2 ^ w) (he : e ≤ Nat.size q.natAbs - w) :
+    |426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) * 10 ^ D / 2 ^ w -
+      ⌊Real.pi * 10 ^ D⌋| ≤ 1 := by
+  have h1 := PiDigits.value R hR D w e p q t h hw he
+  rwa [hF, inv_inv] at h1
+
+/-- **Only if Chudnovsky's formula holds**, which is the assumption `hF`: the number is exactly `π`
+cut off after `D` decimals, when what follows in `π` is from `1 / 10 ^ 28` to `1 - 1 / 10 ^ 28` of
+the last place. It is outside these bounds only when the next 28 digits of `π` are all 0 or all
+9. -/
+theorem PiDigits.exact (hF : chudnovskySum = Real.pi⁻¹)
+    (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
+    (hR : ∀ a b p q t, R a b p q t →
+      (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
+      (1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+        q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a))) ∨
+      ∃ m p₁ q₁ t₁ p₂ q₂ t₂, m < b ∧ R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+        p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂)
+    (D w e : ℕ) (p q t : ℤ) (h : R 0 (D / 14 + 10) p q t)
+    (hw : 2 ^ 97 * 10 ^ D ≤ 2 ^ w) (he : e ≤ Nat.size q.natAbs - w)
+    (h1 : 1 / 10 ^ 28 ≤ Int.fract (Real.pi * 10 ^ D))
+    (h2 : Int.fract (Real.pi * 10 ^ D) ≤ 1 - 1 / 10 ^ 28) :
+    426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) * 10 ^ D / 2 ^ w =
+      ⌊Real.pi * 10 ^ D⌋ := by
+  obtain ⟨hq, ht⟩ := PiDigits.split R hR _ p q t h
+  have h3 := PiDigits.close D w e q t hq ht hw he
+  rw [hF, inv_inv] at h3
+  rw [PiDigits.to_decimal]
+  refine PiDigits.cut_same _ _ _ ?_ h1 h2
+  have hD : (0 : ℝ) < 10 ^ D := by positivity
+  rw [← sub_mul, abs_mul, abs_of_pos hD]
+  calc _ < 1 / 10 ^ (D + 28) * (10 : ℝ) ^ D := by gcongr
+    _ = 1 / 10 ^ 28 := by rw [pow_add]; field_simp
+
+/-- The bound on `e` is needed. A program that drops all bits of `q` writes 0 for no decimals at
+all, whatever `q`, `t` and `w` are. One over `chudnovskySum` and `π` both give 3. -/
+theorem PiDigits.needs_shift (q t : ℤ) (w : ℕ) (hq : 0 ≤ q) :
+    426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ Nat.size q.natAbs) /
+        (t / 2 ^ Nat.size q.natAbs) * 10 ^ 0 / 2 ^ w = 0 ∧
+      ⌊chudnovskySum⁻¹ * 10 ^ 0⌋ = 3 ∧ ⌊Real.pi * 10 ^ 0⌋ = 3 := by
+  have h1 : q / 2 ^ Nat.size q.natAbs = 0 := by
+    apply Int.ediv_eq_zero_of_lt hq
+    have h3 : ((q.natAbs : ℕ) : ℤ) < ((2 ^ Nat.size q.natAbs : ℕ) : ℤ) := by
+      exact_mod_cast Nat.lt_size_self q.natAbs
+    push_cast at h3
+    rwa [abs_of_nonneg hq] at h3
+  refine ⟨?_, ?_, ?_⟩
+  · rw [h1]
+    norm_num
+  · rw [Int.floor_eq_iff]
+    have := PiDigits.near
+    norm_num
+    constructor <;> linarith [this.1, this.2]
+  · rw [Int.floor_eq_iff]
+    have h4 := Real.pi_gt_three
+    have h5 := Real.pi_lt_four
+    norm_num
+    constructor <;> linarith
+
+/-- The bound on `w` is needed. With no bits after the point, 2 decimals come out as 300 in place of
+314, whatever `q` and `t` the program has for its 10 terms. -/
+theorem PiDigits.needs_bits (q t : ℤ) (hq : 0 < q)
+    (ht : (t : ℚ) / q = ∑ k ∈ Finset.range (2 / 14 + 10), chudnovskyTerm k) :
+    426880 * (Nat.sqrt (10005 * 2 ^ (2 * 0)) : ℤ) * (q / 2 ^ 0) / (t / 2 ^ 0) * 10 ^ 2 / 2 ^ 0 =
+        300 ∧
+      ⌊chudnovskySum⁻¹ * 10 ^ 2⌋ = 314 ∧ ⌊Real.pi * 10 ^ 2⌋ = 314 := by
+  have hr := PiDigits.rest (2 / 14 + 10)
+  have he : |(chudnovskyTerm (2 / 14 + 10) : ℝ)| < 1 / 10 ^ (2 + 117) := by
+    have h := (Rat.cast_lt (K := ℝ)).2 (PiDigits.enough 2)
+    push_cast at h
+    exact h
+  have ht' : (t : ℝ) / q = ∑ k ∈ Finset.range (2 / 14 + 10), (chudnovskyTerm k : ℝ) := by
+    exact_mod_cast congrArg (fun x : ℚ => (x : ℝ)) ht
+  have hs := PiDigits.sum_size
+  rw [← ht'] at hr
+  have h3 := abs_le.1 hr
+  have h4 : (1 : ℝ) / 10 ^ (2 + 117) < 1 / 1000 := by norm_num
+  have hq' : (0 : ℝ) < q := by exact_mod_cast hq
+  have h5 : (13591407 : ℝ) < t / q := by linarith [h3.1, h3.2, hs.1]
+  have h6 : (t : ℝ) / q < 13591410 := by linarith [h3.1, h3.2, hs.2]
+  rw [lt_div_iff₀ hq'] at h5
+  rw [div_lt_iff₀ hq'] at h6
+  have h5' : 13591407 * q < t := by exact_mod_cast h5
+  have h6' : t < 13591410 * q := by exact_mod_cast h6
+  have s : Nat.sqrt (10005 * 2 ^ (2 * 0)) = 100 := by
+    symm
+    rw [Nat.eq_sqrt]
+    norm_num
+  refine ⟨?_, ?_, ?_⟩
+  · rw [s]
+    have : 426880 * ((100 : ℕ) : ℤ) * (q / 2 ^ 0) / (t / 2 ^ 0) = 3 := by
+      norm_num
+      rw [Int.ediv_eq_iff_of_pos (by omega)]
+      omega
+    rw [this]
+    norm_num
+  · rw [Int.floor_eq_iff]
+    have := PiDigits.near
+    norm_num
+    constructor <;> linarith [this.1, this.2]
+  · rw [Int.floor_eq_iff]
+    have h7 := Real.pi_gt_d4
+    have h8 := Real.pi_lt_d4
+    norm_num at h7 h8 ⊢
+    constructor <;> linarith
+
+/-- The series for an angle from its tangent `1 / x`, added in pairs: one piece with a plus and one
+with a minus. After `n` pairs it is wrong by at most `1 / x ^ (4 n)`. -/
+theorem PiDigits.arctan_pairs (x n : ℕ) (hx : 2 ≤ x) :
+    |Real.arctan (x : ℝ)⁻¹ - ∑ j ∈ Finset.range n, (1 / ((4 * j + 1) * (x : ℝ) ^ (4 * j + 1)) -
+      1 / ((4 * j + 3) * (x : ℝ) ^ (4 * j + 3)))| ≤ 1 / (x : ℝ) ^ (4 * n) := by
+  have hx' : (2 : ℝ) ≤ x := by exact_mod_cast hx
+  have hx0 : (0 : ℝ) < x := by linarith
+  set y : ℝ := (x : ℝ)⁻¹ with hy
+  have hy0 : 0 < y := by positivity
+  have hy1 : y ≤ 1 / 2 := by
+    rw [hy, inv_eq_one_div]
+    exact one_div_le_one_div_of_le (by norm_num) hx'
+  have hs := Real.hasSum_arctan (x := y) (by rw [Real.norm_eq_abs, abs_of_pos hy0]; linarith)
+  have pairs : ∑ j ∈ Finset.range n, (1 / ((4 * j + 1) * (x : ℝ) ^ (4 * j + 1)) -
+      1 / ((4 * j + 3) * (x : ℝ) ^ (4 * j + 3))) =
+      ∑ k ∈ Finset.range (2 * n), (-1) ^ k * y ^ (2 * k + 1) / ((2 * k + 1 : ℕ) : ℝ) := by
+    induction n with
+    | zero => simp
+    | succ n ih =>
+      rw [Finset.sum_range_succ, ih, show 2 * (n + 1) = 2 * n + 1 + 1 by ring, Finset.sum_range_succ,
+        Finset.sum_range_succ, pow_succ (-1 : ℝ) (2 * n), pow_mul (-1 : ℝ) 2 n, neg_one_sq, one_pow,
+        show 2 * (2 * n) + 1 = 4 * n + 1 by ring, show 2 * (2 * n + 1) + 1 = 4 * n + 3 by ring, hy,
+        inv_pow, inv_pow]
+      push_cast
+      field_simp
+      ring
+  rw [pairs, ← hs.tsum_eq, ← hs.summable.sum_add_tsum_nat_add (2 * n), add_sub_cancel_left,
+    ← Real.norm_eq_abs]
+  have hg := (hasSum_geometric_of_lt_one (r := (1 / 4 : ℝ)) (by norm_num) (by norm_num)).mul_left
+    (y ^ (4 * n) * (1 / 2))
+  refine (tsum_of_norm_bounded hg ?_).trans ?_
+  · intro i
+    rw [Real.norm_eq_abs, abs_div, abs_mul, abs_pow, abs_neg, abs_one, one_pow, one_mul,
+      abs_of_pos (by positivity), Nat.abs_cast]
+    have h1 : y ^ (2 * (i + 2 * n) + 1) = y ^ (4 * n) * (y * (y ^ 2) ^ i) := by ring
+    have h2 : (1 : ℝ) ≤ ((2 * (i + 2 * n) + 1 : ℕ) : ℝ) := by
+      exact_mod_cast Nat.succ_le_succ (Nat.zero_le _)
+    have h3 : y ^ 2 ≤ 1 / 4 := by nlinarith
+    calc y ^ (2 * (i + 2 * n) + 1) / ((2 * (i + 2 * n) + 1 : ℕ) : ℝ)
+        ≤ y ^ (2 * (i + 2 * n) + 1) := div_le_self (by positivity) h2
+      _ = y ^ (4 * n) * (y * (y ^ 2) ^ i) := h1
+      _ ≤ y ^ (4 * n) * (1 / 2 * (1 / 4) ^ i) := by gcongr
+      _ = _ := by ring
+  · have h4 : 0 < y ^ (4 * n) := by positivity
+    rw [show 1 / (x : ℝ) ^ (4 * n) = y ^ (4 * n) by rw [hy, inv_pow, one_div]]
+    norm_num
+    linarith
+
+/-- Rounding down: a sum of fractions `a k / b k`, each taken in whole units of `1 / M` and rounded
+down, is too small by less than one unit for each piece. -/
+theorem PiDigits.round_down (a b : ℕ → ℕ) (M n : ℕ) :
+    ((∑ k ∈ Finset.range n, a k * M / b k : ℕ) : ℝ) ≤
+        (∑ k ∈ Finset.range n, (a k : ℝ) / b k) * M ∧
+      (∑ k ∈ Finset.range n, (a k : ℝ) / b k) * M ≤
+        ((∑ k ∈ Finset.range n, a k * M / b k : ℕ) : ℝ) + n := by
+  rw [Finset.sum_mul, Nat.cast_sum]
+  have h : ∀ k, ((a k * M / b k : ℕ) : ℝ) ≤ (a k : ℝ) / b k * M ∧
+      (a k : ℝ) / b k * M ≤ ((a k * M / b k : ℕ) : ℝ) + 1 := by
+    intro k
+    have e : (a k : ℝ) / b k * M = ((a k * M : ℕ) : ℝ) / (b k : ℝ) := by
+      push_cast
+      ring
+    rw [e]
+    refine ⟨Nat.cast_div_le, ?_⟩
+    rcases Nat.eq_zero_or_pos (b k) with h0 | h0
+    · simp [h0]
+    · rw [div_le_iff₀ (by exact_mod_cast h0)]
+      have h1 : a k * M ≤ (a k * M / b k + 1) * b k := by
+        exact (Nat.lt_mul_div_succ _ h0).le.trans_eq (mul_comm _ _)
+      exact_mod_cast h1
+  refine ⟨Finset.sum_le_sum fun k _ => (h k).1, ?_⟩
+  calc _ ≤ ∑ k ∈ Finset.range n, (((a k * M / b k : ℕ) : ℝ) + 1) :=
+        Finset.sum_le_sum fun k _ => (h k).2
+    _ = _ := by simp [Finset.sum_add_distrib]
+
+/-- `π` from Machin's formula in whole numbers, with nothing assumed: `M` is the unit, such as `10 ^
+1070`, and every division is rounded down. After `n` pairs of pieces for `1 / 5` and `m` pairs for
+`1 / 239`, the result is wrong by at most `16 n + 4 m` units for the rounding, and by the rest of
+the two series. -/
+theorem PiDigits.machin (M n m : ℕ) :
+    |Real.pi * M - (16 * (((∑ j ∈ Finset.range n, M / ((4 * j + 1) * 5 ^ (4 * j + 1)) : ℕ) : ℝ) -
+        ((∑ j ∈ Finset.range n, M / ((4 * j + 3) * 5 ^ (4 * j + 3)) : ℕ) : ℝ)) -
+      4 * (((∑ j ∈ Finset.range m, M / ((4 * j + 1) * 239 ^ (4 * j + 1)) : ℕ) : ℝ) -
+        ((∑ j ∈ Finset.range m, M / ((4 * j + 3) * 239 ^ (4 * j + 3)) : ℕ) : ℝ)))| ≤
+      16 * (n + (M : ℝ) / 5 ^ (4 * n)) + 4 * (m + (M : ℝ) / 239 ^ (4 * m)) := by
+  have one : ∀ x n : ℕ, 2 ≤ x → |Real.arctan (x : ℝ)⁻¹ * M -
+      (((∑ j ∈ Finset.range n, M / ((4 * j + 1) * x ^ (4 * j + 1)) : ℕ) : ℝ) -
+        ((∑ j ∈ Finset.range n, M / ((4 * j + 3) * x ^ (4 * j + 3)) : ℕ) : ℝ))| ≤
+      n + (M : ℝ) / (x : ℝ) ^ (4 * n) := by
+    intro x n hx
+    have h1 := PiDigits.arctan_pairs x n hx
+    have h2 := PiDigits.round_down (fun _ => 1) (fun j => (4 * j + 1) * x ^ (4 * j + 1)) M n
+    have h3 := PiDigits.round_down (fun _ => 1) (fun j => (4 * j + 3) * x ^ (4 * j + 3)) M n
+    simp only [one_mul] at h2 h3
+    rw [Finset.sum_sub_distrib] at h1
+    push_cast at h1 h2 h3 ⊢
+    have hM : (0 : ℝ) ≤ M := Nat.cast_nonneg M
+    have h4 := mul_le_mul_of_nonneg_right h1 hM
+    rw [← abs_of_nonneg hM, ← abs_mul, abs_of_nonneg hM, one_div_mul_eq_div] at h4
+    obtain ⟨h5, h6⟩ := abs_le.1 h4
+    rw [abs_le]
+    constructor <;> linarith [h2.1, h2.2, h3.1, h3.2]
+  have h5 := abs_le.1 (one 5 n (by norm_num))
+  have h239 := abs_le.1 (one 239 m (by norm_num))
+  have hm := Real.four_mul_arctan_inv_5_sub_arctan_inv_239
+  have hpi : Real.pi * M = 16 * (Real.arctan (5 : ℝ)⁻¹ * M) - 4 * (Real.arctan (239 : ℝ)⁻¹ * M) := by
+    linear_combination (-4 * (M : ℝ)) * hm
+  push_cast at h5 h239 ⊢
+  rw [hpi, abs_le]
+  constructor <;> linarith [h5.1, h5.2, h239.1, h239.2]
+
+/-- The sum of the Chudnovsky terms in whole units of `1 / Z`, every division rounded down: after
+`n` pairs of terms it is wrong by at most `n` units and twice the first term left out. -/
+theorem PiDigits.sum_units (Z n : ℕ) :
+    |(∑' k, (chudnovskyTerm k : ℝ)) * Z -
+      (((∑ j ∈ Finset.range n, (6 * (2 * j)).factorial * (545140134 * (2 * j) + 13591409) * Z /
+          ((3 * (2 * j)).factorial * (2 * j).factorial ^ 3 * 640320 ^ (3 * (2 * j))) : ℕ) : ℝ) -
+        ((∑ j ∈ Finset.range n,
+          (6 * (2 * j + 1)).factorial * (545140134 * (2 * j + 1) + 13591409) * Z /
+            ((3 * (2 * j + 1)).factorial * (2 * j + 1).factorial ^ 3 *
+              640320 ^ (3 * (2 * j + 1))) : ℕ) : ℝ))| ≤
+      n + 2 * |(chudnovskyTerm (2 * n) : ℝ)| * Z := by
+  have h1 := PiDigits.rest (2 * n)
+  have h2 := PiDigits.round_down (fun j => (6 * (2 * j)).factorial * (545140134 * (2 * j) + 13591409))
+    (fun j => (3 * (2 * j)).factorial * (2 * j).factorial ^ 3 * 640320 ^ (3 * (2 * j))) Z n
+  have h3 := PiDigits.round_down
+    (fun j => (6 * (2 * j + 1)).factorial * (545140134 * (2 * j + 1) + 13591409))
+    (fun j => (3 * (2 * j + 1)).factorial * (2 * j + 1).factorial ^ 3 * 640320 ^ (3 * (2 * j + 1))) Z n
+  have pairs : ∑ k ∈ Finset.range (2 * n), (chudnovskyTerm k : ℝ) =
+      ∑ j ∈ Finset.range n, (((6 * (2 * j)).factorial * (545140134 * (2 * j) + 13591409) : ℕ) : ℝ) /
+        ((3 * (2 * j)).factorial * (2 * j).factorial ^ 3 * 640320 ^ (3 * (2 * j)) : ℕ) -
+      ∑ j ∈ Finset.range n,
+        (((6 * (2 * j + 1)).factorial * (545140134 * (2 * j + 1) + 13591409) : ℕ) : ℝ) /
+        ((3 * (2 * j + 1)).factorial * (2 * j + 1).factorial ^ 3 * 640320 ^ (3 * (2 * j + 1)) : ℕ) := by
+    rw [← Finset.sum_sub_distrib]
+    induction n with
+    | zero => simp
+    | succ n ih =>
+      rw [Finset.sum_range_succ, ← ih (PiDigits.rest _) (PiDigits.round_down _ _ _ _)
+        (PiDigits.round_down _ _ _ _), show 2 * (n + 1) = 2 * n + 1 + 1 by ring,
+        Finset.sum_range_succ, Finset.sum_range_succ]
+      simp only [chudnovskyTerm, chudnovskyNum, chudnovskyDenom]
+      rw [pow_succ (-1 : ℤ) (2 * n), pow_mul (-1 : ℤ) 2 n, neg_one_sq, one_pow]
+      push_cast
+      ring
+  rw [pairs] at h1
+  have hZ : (0 : ℝ) ≤ Z := Nat.cast_nonneg Z
+  have h4 := mul_le_mul_of_nonneg_right h1 hZ
+  rw [← abs_of_nonneg hZ, ← abs_mul, abs_of_nonneg hZ] at h4
+  obtain ⟨h5, h6⟩ := abs_le.1 h4
+  rw [abs_le]
+  constructor <;> linarith [h2.1, h2.2, h3.1, h3.2]
+
+/-- Lean's `π` in units of `1 / 10 ^ 1070`, to within 7000 units: `PiDigits.machin` with 390 pairs
+for `1 / 5` and 115 pairs for `1 / 239`. The number is written as what is added less what is taken
+away, so that it is a whole number from 0 on. -/
+theorem PiDigits.pi_units :
+    |Real.pi * 10 ^ 1070 -
+      (((16 * (∑ j ∈ Finset.range 390, 10 ^ 1070 / ((4 * j + 1) * 5 ^ (4 * j + 1))) +
+        4 * (∑ j ∈ Finset.range 115, 10 ^ 1070 / ((4 * j + 3) * 239 ^ (4 * j + 3)))) -
+      (16 * (∑ j ∈ Finset.range 390, 10 ^ 1070 / ((4 * j + 3) * 5 ^ (4 * j + 3))) +
+        4 * (∑ j ∈ Finset.range 115, 10 ^ 1070 / ((4 * j + 1) * 239 ^ (4 * j + 1)))) : ℕ) : ℝ)| ≤ 7000 := by
+  have h := PiDigits.machin (10 ^ 1070) 390 115
+  have hle : 16 * (∑ j ∈ Finset.range 390, 10 ^ 1070 / ((4 * j + 3) * 5 ^ (4 * j + 3))) +
+        4 * (∑ j ∈ Finset.range 115, 10 ^ 1070 / ((4 * j + 1) * 239 ^ (4 * j + 1))) ≤
+      16 * (∑ j ∈ Finset.range 390, 10 ^ 1070 / ((4 * j + 1) * 5 ^ (4 * j + 1))) +
+        4 * (∑ j ∈ Finset.range 115, 10 ^ 1070 / ((4 * j + 3) * 239 ^ (4 * j + 3))) := by
+    decide +kernel
+  rw [Nat.cast_sub hle]
+  have e : (16 * ((390 : ℕ) + ((10 ^ 1070 : ℕ) : ℝ) / 5 ^ (4 * 390)) + 4 * ((115 : ℕ) +
+      ((10 ^ 1070 : ℕ) : ℝ) / 239 ^ (4 * 115))) ≤ 7000 := by
+    have a1 : ((10 ^ 1070 : ℕ) : ℝ) / 5 ^ (4 * 390) ≤ 1 := by
+      rw [div_le_one (by positivity)]
+      exact_mod_cast (by decide +kernel : 10 ^ 1070 ≤ 5 ^ (4 * 390))
+    have a2 : ((10 ^ 1070 : ℕ) : ℝ) / 239 ^ (4 * 115) ≤ 1 := by
+      rw [div_le_one (by positivity)]
+      exact_mod_cast (by decide +kernel : 10 ^ 1070 ≤ 239 ^ (4 * 115))
+    generalize ((10 ^ 1070 : ℕ) : ℝ) / 5 ^ (4 * 390) = u at a1 ⊢
+    generalize ((10 ^ 1070 : ℕ) : ℝ) / 239 ^ (4 * 115) = v at a2 ⊢
+    push_cast
+    linarith
+  have h' := h.trans e
+  rw [Nat.cast_pow, Nat.cast_ofNat] at h'
+  rw [Nat.cast_add, Nat.cast_add, Nat.cast_mul, Nat.cast_mul, Nat.cast_mul, Nat.cast_mul]
+  refine le_of_eq_of_le ?_ h'
+  generalize (10 ^ 1070 : ℝ) = M
+  congr 1
+  simp only [Nat.cast_ofNat]
+  ring
+
+/-- The sum of the Chudnovsky terms in units of `1 / 10 ^ 1100`, to within 44 units:
+`PiDigits.sum_units` with 43 pairs of terms. -/
+theorem PiDigits.series_units :
+    |(∑' k, (chudnovskyTerm k : ℝ)) * 10 ^ 1100 -
+      (((∑ j ∈ Finset.range 43, (6 * (2 * j)).factorial * (545140134 * (2 * j) + 13591409) *
+        10 ^ 1100 / ((3 * (2 * j)).factorial * (2 * j).factorial ^ 3 * 640320 ^ (3 * (2 * j)))) -
+      (∑ j ∈ Finset.range 43, (6 * (2 * j + 1)).factorial * (545140134 * (2 * j + 1) + 13591409) *
+        10 ^ 1100 / ((3 * (2 * j + 1)).factorial * (2 * j + 1).factorial ^ 3 * 640320 ^ (3 * (2 * j + 1)))) : ℕ) : ℝ)| ≤ 44 := by
+  have h := PiDigits.sum_units (10 ^ 1100) 43
+  have hle : (∑ j ∈ Finset.range 43, (6 * (2 * j + 1)).factorial * (545140134 * (2 * j + 1) + 13591409) *
+        10 ^ 1100 / ((3 * (2 * j + 1)).factorial * (2 * j + 1).factorial ^ 3 * 640320 ^ (3 * (2 * j + 1)))) ≤
+      (∑ j ∈ Finset.range 43, (6 * (2 * j)).factorial * (545140134 * (2 * j) + 13591409) *
+        10 ^ 1100 / ((3 * (2 * j)).factorial * (2 * j).factorial ^ 3 * 640320 ^ (3 * (2 * j)))) := by
+    decide +kernel
+  rw [Nat.cast_sub hle]
+  have e : ((43 : ℕ) : ℝ) + 2 * |(chudnovskyTerm (2 * 43) : ℝ)| * ((10 ^ 1100 : ℕ) : ℝ) ≤ 44 := by
+    have h1 := (Rat.cast_lt (K := ℝ)).2 (PiDigits.enough 1064)
+    rw [show 1064 / 14 + 10 = 2 * 43 by norm_num] at h1
+    rw [Rat.cast_abs] at h1
+    have h2 : ((1 / 10 ^ (1064 + 117) : ℚ) : ℝ) * (10 ^ 1100 : ℝ) = 1 / 10 ^ 81 := by
+      rw [show 1064 + 117 = 1100 + 81 by norm_num, pow_add]
+      push_cast
+      field_simp
+    have h3 : |(chudnovskyTerm (2 * 43) : ℝ)| * (10 ^ 1100 : ℝ) ≤ 1 / 10 ^ 81 := by
+      rw [← h2]
+      gcongr
+    have h4 := h3.trans (by norm_num : (1 / 10 ^ 81 : ℝ) ≤ 1 / 2)
+    rw [Nat.cast_pow, Nat.cast_ofNat, Nat.cast_ofNat, mul_assoc]
+    generalize |(chudnovskyTerm (2 * 43) : ℝ)| * (10 ^ 1100 : ℝ) = u at h4 ⊢
+    linarith
+  have h' := h.trans e
+  rw [Nat.cast_pow, Nat.cast_ofNat] at h'
+  exact h'
+
+/-- A calculation on the two numbers `L` of `PiDigits.pi_units` and `G` of `PiDigits.series_units`.
+None of the decimals 0 to 1000 in `L` is followed by almost only 0s or 9s, and `L * G` is `426880 *
+√10005` in the units of both, nearly; that is written with squares, so that all numbers are
+whole. -/
+theorem PiDigits.check_units (L G : ℕ)
+    (hL : L = (16 * (∑ j ∈ Finset.range 390, 10 ^ 1070 / ((4 * j + 1) * 5 ^ (4 * j + 1))) +
+        4 * (∑ j ∈ Finset.range 115, 10 ^ 1070 / ((4 * j + 3) * 239 ^ (4 * j + 3)))) -
+      (16 * (∑ j ∈ Finset.range 390, 10 ^ 1070 / ((4 * j + 3) * 5 ^ (4 * j + 3))) +
+        4 * (∑ j ∈ Finset.range 115, 10 ^ 1070 / ((4 * j + 1) * 239 ^ (4 * j + 1)))))
+    (hG : G = (∑ j ∈ Finset.range 43, (6 * (2 * j)).factorial * (545140134 * (2 * j) + 13591409) *
+        10 ^ 1100 / ((3 * (2 * j)).factorial * (2 * j).factorial ^ 3 * 640320 ^ (3 * (2 * j)))) -
+      (∑ j ∈ Finset.range 43, (6 * (2 * j + 1)).factorial * (545140134 * (2 * j + 1) + 13591409) *
+        10 ^ 1100 / ((3 * (2 * j + 1)).factorial * (2 * j + 1).factorial ^ 3 * 640320 ^ (3 * (2 * j + 1))))) :
+    (∀ D < 1001, 7000 + 2 * 10 ^ (1042 - D) ≤ L % 10 ^ (1070 - D) ∧
+      L % 10 ^ (1070 - D) + 7000 + 2 * 10 ^ (1042 - D) ≤ 10 ^ (1070 - D)) ∧
+    ((L - 10 ^ 9) * (G + 44)) ^ 2 < 426880 ^ 2 * 10005 * (10 ^ 1070 * 10 ^ 1100) ^ 2 ∧
+    426880 ^ 2 * 10005 * (10 ^ 1070 * 10 ^ 1100) ^ 2 < ((L + 10 ^ 9) * (G - 44)) ^ 2 ∧
+    10 ^ 9 ≤ L ∧ 44 ≤ G := by
+  rw [hL, hG]
+  decide +kernel
+
+/-- The three theorems above in one: there are whole numbers `L` and `G` that stand for `π` and for
+the sum of the Chudnovsky terms, and that pass the calculation of `PiDigits.check_units`. -/
+theorem PiDigits.two_numbers : ∃ L G : ℕ,
+    |Real.pi * 10 ^ 1070 - L| ≤ 7000 ∧
+    |(∑' k, (chudnovskyTerm k : ℝ)) * 10 ^ 1100 - G| ≤ 44 ∧
+    (∀ D < 1001, 7000 + 2 * 10 ^ (1042 - D) ≤ L % 10 ^ (1070 - D) ∧
+      L % 10 ^ (1070 - D) + 7000 + 2 * 10 ^ (1042 - D) ≤ 10 ^ (1070 - D)) ∧
+    ((L - 10 ^ 9) * (G + 44)) ^ 2 < 426880 ^ 2 * 10005 * (10 ^ 1070 * 10 ^ 1100) ^ 2 ∧
+    426880 ^ 2 * 10005 * (10 ^ 1070 * 10 ^ 1100) ^ 2 < ((L + 10 ^ 9) * (G - 44)) ^ 2 ∧
+    10 ^ 9 ≤ L ∧ 44 ≤ G := by
+  have h := PiDigits.check_units _ _ rfl rfl
+  exact ⟨_, _, PiDigits.pi_units, PiDigits.series_units, h⟩
+
+/-- Nothing is assumed: one over `chudnovskySum` and `π` differ by less than `1 / 10 ^ 1060`. This
+is no proof of Chudnovsky's formula, which says that they are equal. -/
+theorem PiDigits.formula_thousand : |chudnovskySum⁻¹ - Real.pi| < 1 / 10 ^ 1060 := by
+  obtain ⟨L, G, hL, hG, -, h1, h2, h3, h4⟩ := PiDigits.two_numbers
+  have hs := PiDigits.sum_size
+  have hc := PiDigits.constant
+  have hx : chudnovskySum⁻¹ = 426880 * √10005 / ∑' k, (chudnovskyTerm k : ℝ) := by
+    rw [← hc, div_mul_cancel_right₀ (by positivity)]
+  have h1' := (Nat.cast_lt (α := ℝ)).2 h1
+  have h2' := (Nat.cast_lt (α := ℝ)).2 h2
+  rw [Nat.cast_pow, Nat.cast_mul, Nat.cast_sub h3] at h1'
+  rw [Nat.cast_pow (_ * _), Nat.cast_mul (_ + _), Nat.cast_sub h4] at h2'
+  simp only [Nat.cast_mul, Nat.cast_pow, Nat.cast_add, Nat.cast_ofNat] at h1' h2'
+  have h3' : (10 ^ 9 : ℝ) ≤ L := by exact_mod_cast h3
+  have h4' : (44 : ℝ) ≤ G := by exact_mod_cast h4
+  rw [hx]
+  have hd : (1 / 10 ^ 1060 : ℝ) * 10 ^ 1070 = 10 ^ 10 := by
+    rw [show 1070 = 1060 + 10 by norm_num, pow_add]
+    field_simp
+  have hM : (0 : ℝ) < 10 ^ 1070 := pow_pos (by norm_num) _
+  have hZ : (0 : ℝ) < 10 ^ 1100 := pow_pos (by norm_num) _
+  have hδ : (0 : ℝ) < 1 / 10 ^ 1060 := one_div_pos.2 (pow_pos (by norm_num) _)
+  have r0 : (0 : ℝ) ≤ √10005 := Real.sqrt_nonneg _
+  have r1 : √10005 ^ 2 = (10005 : ℝ) := Real.sq_sqrt (by norm_num)
+  generalize (∑' k, (chudnovskyTerm k : ℝ)) = S at *
+  generalize (1 / 10 ^ 1060 : ℝ) = δ at *
+  generalize (10 ^ 1070 : ℝ) = M at *
+  generalize (10 ^ 1100 : ℝ) = Z at *
+  generalize √10005 = r at *
+  generalize Real.pi = P at *
+  have hS : 0 < S := by linarith [hs.1]
+  have a1 : (L - 10 ^ 9 : ℝ) * (G + 44) < 426880 * r * (M * Z) := by
+    apply lt_of_pow_lt_pow_left₀ 2 (by positivity)
+    calc _ < _ := h1'
+      _ = _ := by rw [mul_pow (426880 * r), mul_pow 426880 r, r1]
+  have a2 : 426880 * r * (M * Z) < (L + 10 ^ 9 : ℝ) * (G - 44) := by
+    apply lt_of_pow_lt_pow_left₀ 2 (mul_nonneg (by positivity) (by linarith))
+    calc _ = _ := by rw [mul_pow (426880 * r), mul_pow 426880 r, r1]
+      _ < _ := h2'
+  obtain ⟨l1, l2⟩ := abs_le.1 hL
+  obtain ⟨g1, g2⟩ := abs_le.1 hG
+  have hSZ : 0 < S * Z := by positivity
+  have b1 : (P - δ) * S < 426880 * r := by
+    have : ((P - δ) * S) * (M * Z) < 426880 * r * (M * Z) := by
+      refine lt_of_le_of_lt ?_ a1
+      calc ((P - δ) * S) * (M * Z) = (P * M - δ * M) * (S * Z) := by ring
+        _ ≤ (L - 10 ^ 9) * (S * Z) := by
+            apply mul_le_mul_of_nonneg_right _ hSZ.le
+            rw [hd]
+            linarith
+        _ ≤ (L - 10 ^ 9) * (G + 44) := by
+            apply mul_le_mul_of_nonneg_left (by linarith) (by linarith)
+    exact lt_of_mul_lt_mul_right this (by positivity)
+  have b2 : 426880 * r < (P + δ) * S := by
+    have : 426880 * r * (M * Z) < ((P + δ) * S) * (M * Z) := by
+      refine lt_of_lt_of_le a2 ?_
+      calc (L + 10 ^ 9 : ℝ) * (G - 44) ≤ (L + 10 ^ 9) * (S * Z) := by
+            apply mul_le_mul_of_nonneg_left (by linarith) (by positivity)
+        _ ≤ (P * M + δ * M) * (S * Z) := by
+            apply mul_le_mul_of_nonneg_right _ hSZ.le
+            rw [hd]
+            linarith
+        _ = ((P + δ) * S) * (M * Z) := by ring
+    exact lt_of_mul_lt_mul_right this (by positivity)
+  rw [← lt_div_iff₀ hS] at b1
+  rw [← div_lt_iff₀ hS] at b2
+  rw [abs_lt]
+  constructor <;> linarith
+
+/-- With nothing assumed: what follows any of the first 1000 decimals of `π` is not close to 0 or to
+1 of the last place. So none of those places is followed by 28 digits 0 or 28 digits 9. -/
+theorem PiDigits.room_thousand (D : ℕ) (hD : D ≤ 1000) :
+    2 / 10 ^ 28 ≤ Int.fract (Real.pi * 10 ^ D) ∧
+      Int.fract (Real.pi * 10 ^ D) ≤ 1 - 2 / 10 ^ 28 := by
+  obtain ⟨L, G, hL, -, h, -⟩ := PiDigits.two_numbers
+  obtain ⟨h1, h2⟩ := h D (by omega)
+  have hP : (0 : ℝ) < 10 ^ (1070 - D) := pow_pos (by norm_num) _
+  have e1 : (10 : ℝ) ^ 1070 = 10 ^ D * 10 ^ (1070 - D) := by
+    rw [← pow_add]
+    congr 1
+    omega
+  have e2 : (10 : ℝ) ^ (1070 - D) = 10 ^ (1042 - D) * 10 ^ 28 := by
+    rw [← pow_add]
+    congr 1
+    omega
+  have e3 := Nat.div_add_mod L (10 ^ (1070 - D))
+  have e3' : (10 : ℝ) ^ (1070 - D) * ((L / 10 ^ (1070 - D) : ℕ) : ℝ) +
+      ((L % 10 ^ (1070 - D) : ℕ) : ℝ) = L := by exact_mod_cast e3
+  have h1' := (Nat.cast_le (α := ℝ)).2 h1
+  have h2' := (Nat.cast_le (α := ℝ)).2 h2
+  rw [Nat.cast_add, Nat.cast_mul, Nat.cast_pow] at h1'
+  rw [Nat.cast_add, Nat.cast_add, Nat.cast_mul, Nat.cast_pow, Nat.cast_pow] at h2'
+  simp only [Nat.cast_ofNat] at h1' h2'
+  have e4 : (2 / 10 ^ 28 : ℝ) * 10 ^ (1070 - D) = 2 * 10 ^ (1042 - D) := by
+    rw [e2]
+    field_simp
+  rw [e1, ← mul_assoc] at hL
+  obtain ⟨l1, l2⟩ := abs_le.1 hL
+  generalize ((L % 10 ^ (1070 - D) : ℕ) : ℝ) = r at *
+  generalize L / 10 ^ (1070 - D) = f at *
+  generalize Real.pi * 10 ^ D = y at *
+  generalize (10 : ℝ) ^ (1070 - D) = P at *
+  have k1 : (f + 2 / 10 ^ 28 : ℝ) ≤ y := by
+    apply le_of_mul_le_mul_right _ hP
+    rw [add_mul, e4]
+    linarith
+  have k2 : y ≤ (f + 1 - 2 / 10 ^ 28 : ℝ) := by
+    apply le_of_mul_le_mul_right _ hP
+    rw [sub_mul, e4, add_mul]
+    linarith
+  have k3 : (0 : ℝ) < 2 / 10 ^ 28 := by norm_num
+  have k4 : ⌊y⌋ = (f : ℤ) := by
+    rw [Int.floor_eq_iff]
+    push_cast
+    constructor <;> linarith
+  have k5 : Int.fract y = y - f := by
+    rw [Int.fract, k4]
+    push_cast
+    rfl
+  rw [k5]
+  constructor <;> linarith
+
+/-- **Nothing is assumed, for sizes up to 1000 decimals**: whatever the cuts, the whole number that
+Python and Rust turn into text is exactly `π` cut off after `D` decimals. Chudnovsky's formula is
+not assumed here. Machin's formula, which Mathlib proves, takes its place. -/
+theorem PiDigits.thousand (R : ℕ → ℕ → ℤ → ℤ → ℤ → Prop)
+    (hR : ∀ a b p q t, R a b p q t →
+      (a = 0 ∧ b = 1 ∧ p = 1 ∧ q = 1 ∧ t = 13591409) ∨
+      (1 ≤ a ∧ b = a + 1 ∧ p = (6 * a - 5) * (2 * a - 1) * (6 * a - 1) ∧
+        q = a ^ 3 * 10939058860032000 ∧ t = (-1) ^ a * (p * (13591409 + 545140134 * a))) ∨
+      ∃ m p₁ q₁ t₁ p₂ q₂ t₂, m < b ∧ R a m p₁ q₁ t₁ ∧ R m b p₂ q₂ t₂ ∧
+        p = p₁ * p₂ ∧ q = q₁ * q₂ ∧ t = q₂ * t₁ + p₁ * t₂)
+    (D w e : ℕ) (p q t : ℤ) (h : R 0 (D / 14 + 10) p q t)
+    (hw : 2 ^ 97 * 10 ^ D ≤ 2 ^ w) (he : e ≤ Nat.size q.natAbs - w) (hD : D ≤ 1000) :
+    426880 * (Nat.sqrt (10005 * 2 ^ (2 * w)) : ℤ) * (q / 2 ^ e) / (t / 2 ^ e) * 10 ^ D / 2 ^ w =
+      ⌊Real.pi * 10 ^ D⌋ := by
+  obtain ⟨hq, ht⟩ := PiDigits.split R hR _ p q t h
+  have h3 := PiDigits.close D w e q t hq ht hw he
+  have h4 := PiDigits.formula_thousand
+  obtain ⟨h1, h2⟩ := PiDigits.room_thousand D hD
+  rw [PiDigits.to_decimal]
+  refine PiDigits.cut_same _ _ _ ?_ h1 h2
+  have hT : (0 : ℝ) < 10 ^ D := by positivity
+  have h5 : (1 / 10 ^ 1060 : ℝ) ≤ 1 / 10 ^ (D + 28) := by
+    apply one_div_le_one_div_of_le (by positivity)
+    exact pow_le_pow_right₀ (by norm_num) (by omega)
+  rw [← sub_mul, abs_mul, abs_of_pos hT]
+  have h6 := (abs_sub_le _ _ _).trans_lt (add_lt_add h3 (h4.trans_le h5))
+  calc _ < (1 / 10 ^ (D + 28) + 1 / 10 ^ (D + 28)) * (10 : ℝ) ^ D := by gcongr
+    _ = 2 / 10 ^ 28 := by
+        rw [pow_add]
+        field_simp
+        norm_num
+
+/-- The number of bits that both programs take, `w`, is large enough for every size up to 4294967295
+decimals, the largest that the Rust program takes. The fraction `7480317065143154 / 2 ^ 51` is the
+exact value of the constant 3.3219280948873626 in a computer's 64-bit number; both programs multiply
+by it, round down and add 100. One bit less, 99, is allowed here, because the product in 64 bits may
+itself be rounded down past a whole number. -/
+theorem PiDigits.bits (D w : ℕ) (hD : D ≤ 4294967295)
+    (hw : D * 7480317065143154 / 2 ^ 51 + 99 ≤ w) : 2 ^ 97 * 10 ^ D ≤ 2 ^ w := by
+  have h1 : 10 ^ 97879 ≤ 2 ^ 325147 := by decide +kernel
+  have h2 : D * 325147 ≤ 97879 * (w - 97) := by
+    norm_num at hw
+    omega
+  have h3 : 10 ^ D ≤ 2 ^ (w - 97) := by
+    rw [← Nat.pow_le_pow_iff_left (show 97879 ≠ 0 by norm_num)]
+    calc (10 ^ D) ^ 97879 = (10 ^ 97879) ^ D := by rw [← pow_mul, ← pow_mul, mul_comm]
+      _ ≤ (2 ^ 325147) ^ D := Nat.pow_le_pow_left h1 D
+      _ = 2 ^ (D * 325147) := by rw [← pow_mul, mul_comm]
+      _ ≤ 2 ^ (97879 * (w - 97)) := Nat.pow_le_pow_right (by norm_num) h2
+      _ = (2 ^ (w - 97)) ^ 97879 := by rw [← pow_mul, mul_comm]
+  calc 2 ^ 97 * 10 ^ D ≤ 2 ^ 97 * 2 ^ (w - 97) := Nat.mul_le_mul_left _ h3
+    _ = 2 ^ w := by rw [← pow_add]; congr 1; omega
+
+/-- The number of terms matters. With one term in place of 11, and 160 bits, 15 decimals come out 59
+too small in the last place. -/
+theorem PiDigits.needs_terms :
+    426880 * (Nat.sqrt (10005 * 2 ^ (2 * 160)) : ℤ) * (1 / 2 ^ 0) / (13591409 / 2 ^ 0) * 10 ^ 15 /
+        2 ^ 160 + 59 = ⌊Real.pi * 10 ^ 15⌋ := by
+  have s : Nat.sqrt (10005 * 2 ^ (2 * 160)) =
+      146186696707972389201330907358305713886820364224027 := by
+    symm
+    rw [Nat.eq_sqrt]
+    decide +kernel
+  have f : ⌊Real.pi * 10 ^ 15⌋ = 3141592653589793 := by
+    rw [Int.floor_eq_iff]
+    have h1 := Real.pi_gt_d20
+    have h2 := Real.pi_lt_d20
+    norm_num at h1 h2 ⊢
+    constructor <;> linarith
+  rw [s, f]
+  norm_num
+
+/-- The first 50 decimals of `π`, from Machin's formula. -/
+theorem PiDigits.fifty :
+    ⌊Real.pi * 10 ^ 50⌋ = 314159265358979323846264338327950288419716939937510 := by
+  have h := PiDigits.machin (10 ^ 60) 25 8
+  rw [show ∑ j ∈ Finset.range 25, 10 ^ 60 / ((4 * j + 1) * 5 ^ (4 * j + 1)) =
+    200064056951981474679528161463482430866790157759549600162338 by decide +kernel] at h
+  rw [show ∑ j ∈ Finset.range 25, 10 ^ 60 / ((4 * j + 3) * 5 ^ (4 * j + 3)) =
+    2668497102100716309478396268692137419205053971697498644649 by decide +kernel] at h
+  rw [show ∑ j ∈ Finset.range 8, 10 ^ 60 / ((4 * j + 1) * 239 ^ (4 * j + 1)) =
+    4184100418666514155472500781376922164100175904922715476696 by decide +kernel] at h
+  rw [show ∑ j ∈ Finset.range 8, 10 ^ 60 / ((4 * j + 3) * 239 ^ (4 * j + 3)) =
+    24416591790290934285822091469423052110597290764649675 by decide +kernel] at h
+  rw [Int.floor_eq_iff]
+  obtain ⟨h1, h2⟩ := abs_le.1 h
+  norm_num at h1 h2 ⊢
+  constructor <;> linarith

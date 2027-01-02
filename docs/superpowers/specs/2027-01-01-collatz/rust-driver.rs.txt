@@ -1,0 +1,45 @@
+// The driver that check.py.txt compiles together with the real collatz-rs/src/lib.rs.
+// Commands on standard input, one a line; numbers in the word type of lib.rs, here `Word`.
+//   scan N      generate_records(N): one line "n length,n length,..."
+//   turns N     chain_length for 1..=N on one list: a line "returned list" after every turn
+//   walk L n    chain_length of n on a fresh list with limit L: "returned list"
+include!("lib.rs");
+
+fn show(length: u32, cache: &[u32]) {
+    let list: Vec<String> = cache.iter().map(|e| e.to_string()).collect();
+    println!("{length} {}", list.join(","));
+}
+
+fn fresh(limit: Word) -> Vec<u32> {
+    let mut cache = vec![0u32; limit as usize + 1];
+    cache[1] = 1;
+    cache
+}
+
+fn main() {
+    for line in io::stdin().lines() {
+        let line = line.unwrap();
+        let w: Vec<&str> = line.split(' ').collect();
+        let a: Word = w[1].parse().unwrap();
+        match w[0] {
+            "scan" => {
+                let records = generate_records(a, &mut io::sink()).unwrap();
+                let all: Vec<String> = records.iter().map(|(n, k)| format!("{n} {k}")).collect();
+                println!("{}", all.join(","));
+            }
+            "turns" => {
+                let mut cache = fresh(a);
+                for n in 1..=a {
+                    let length = chain_length(n, &mut cache, a);
+                    show(length, &cache);
+                }
+            }
+            "walk" => {
+                let mut cache = fresh(a);
+                let length = chain_length(w[2].parse().unwrap(), &mut cache, a);
+                show(length, &cache);
+            }
+            _ => panic!("unknown command"),
+        }
+    }
+}

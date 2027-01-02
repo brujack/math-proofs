@@ -1,0 +1,46 @@
+     300 leaves
+    2236 cuts
+      89 split
+     267 chunks as Python merges them
+      88 terms
+      80 tail
+    1050 enough
+  203004 bits
+       1 formula to 1060 places
+    1000 Python: number is pi cut off
+    1000 Python: bits dropped
+    1000 Rust: number is pi cut off
+    1000 Rust: bits dropped
+    1000 Python's own text
+      80 error of the fixed point
+    1001 room
+      41 Rust leaves
+       7 Rust triples
+    1003 Rust sizes
+       6 Rust full texts
+     400 merge
+      80 step, coefficient, term_sign, rest
+       5 single facts
+   20000 div_units, to_decimal
+    3856 cut_one
+     267 cut_same
+     300 sqrt_units
+    2258 drop_bits and fixed_point with bits dropped
+     742 drop_bits and fixed_point, e = 0
+      51 cut_off
+      48 arctan_pairs
+     500 round_down
+     200 machin
+     126 sum_units
+       1 pi_units, series_units, check_units
+    1001 check_units, decimals
+       4 small checks
+       5 wrong splittings caught
+     549 caught: D / 14 terms, 549 sizes
+    1000 caught: 3 bits for a decimal and no spare, 1000 sizes
+     980 caught: no spare bits, 980 sizes
+    1000 caught: 110 bits of q too many dropped, 1000 sizes
+    1000 caught: one too much in the last place, 1000 sizes
+       4 caught: rounded four places on, 4 sizes
+sizes where the 64-bit product is one below the exact one: 0 of 203004
+248630 checks, all agree

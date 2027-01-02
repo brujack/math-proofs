@@ -1,0 +1,683 @@
+limit 0 entries 1 largest 0 sum 0
+table [0]
+pairs 0 
+limit 1 entries 2 largest 0 sum 0
+table [0, 0]
+pairs 0 
+limit 2 entries 3 largest 1 sum 2
+table [0, 0, 1]
+pairs 0 
+limit 3 entries 4 largest 1 sum 5
+table [0, 0, 1, 1]
+pairs 0 
+limit 4 entries 5 largest 3 sum 17
+table [0, 0, 1, 1, 3]
+pairs 0 
+limit 5 entries 6 largest 3 sum 22
+table [0, 0, 1, 1, 3, 1]
+pairs 0 
+limit 6 entries 7 largest 6 sum 58
+table [0, 0, 1, 1, 3, 1, 6]
+pairs 0 
+limit 7 entries 8 largest 6 sum 65
+table [0, 0, 1, 1, 3, 1, 6, 1]
+pairs 0 
+limit 8 entries 9 largest 7 sum 121
+table [0, 0, 1, 1, 3, 1, 6, 1, 7]
+pairs 0 
+limit 9 entries 10 largest 7 sum 157
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4]
+pairs 0 
+limit 10 entries 11 largest 8 sum 237
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8]
+pairs 0 
+limit 11 entries 12 largest 8 sum 248
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1]
+pairs 0 
+limit 12 entries 13 largest 16 sum 440
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16]
+pairs 0 
+limit 13 entries 14 largest 16 sum 453
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1]
+pairs 0 
+limit 14 entries 15 largest 16 sum 593
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10]
+pairs 0 
+limit 15 entries 16 largest 16 sum 728
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9]
+pairs 0 
+limit 16 entries 17 largest 16 sum 968
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15]
+pairs 0 
+limit 17 entries 18 largest 16 sum 985
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1]
+pairs 0 
+limit 18 entries 19 largest 21 sum 1363
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21]
+pairs 0 
+limit 19 entries 20 largest 21 sum 1382
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1]
+pairs 0 
+limit 20 entries 21 largest 22 sum 1822
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22]
+pairs 0 
+limit 21 entries 22 largest 22 sum 2053
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11]
+pairs 0 
+limit 22 entries 23 largest 22 sum 2361
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14]
+pairs 0 
+limit 23 entries 24 largest 22 sum 2384
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1]
+pairs 0 
+limit 24 entries 25 largest 36 sum 3248
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36]
+pairs 0 
+limit 25 entries 26 largest 36 sum 3398
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6]
+pairs 0 
+limit 26 entries 27 largest 36 sum 3814
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16]
+pairs 0 
+limit 27 entries 28 largest 36 sum 4165
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13]
+pairs 0 
+limit 28 entries 29 largest 36 sum 4949
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28]
+pairs 0 
+limit 29 entries 30 largest 36 sum 4978
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1]
+pairs 0 
+limit 30 entries 31 largest 42 sum 6238
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42]
+pairs 0 
+limit 31 entries 32 largest 42 sum 6269
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1]
+pairs 0 
+limit 32 entries 33 largest 42 sum 7261
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31]
+pairs 0 
+limit 33 entries 34 largest 42 sum 7756
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15]
+pairs 0 
+limit 34 entries 35 largest 42 sum 8436
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20]
+pairs 0 
+limit 35 entries 36 largest 42 sum 8891
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13]
+pairs 0 
+limit 36 entries 37 largest 55 sum 10871
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55]
+pairs 0 
+limit 37 entries 38 largest 55 sum 10908
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1]
+pairs 0 
+limit 38 entries 39 largest 55 sum 11744
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22]
+pairs 0 
+limit 39 entries 40 largest 55 sum 12407
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17]
+pairs 0 
+limit 40 entries 41 largest 55 sum 14407
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50]
+pairs 0 
+limit 41 entries 42 largest 55 sum 14448
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1]
+pairs 0 
+limit 42 entries 43 largest 55 sum 16716
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54]
+pairs 0 
+limit 43 entries 44 largest 55 sum 16759
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1]
+pairs 0 
+limit 44 entries 45 largest 55 sum 18519
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40]
+pairs 0 
+limit 45 entries 46 largest 55 sum 20004
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33]
+pairs 0 
+limit 46 entries 47 largest 55 sum 21200
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26]
+pairs 0 
+limit 47 entries 48 largest 55 sum 21247
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1]
+pairs 0 
+limit 48 entries 49 largest 76 sum 24895
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76]
+pairs 0 
+limit 49 entries 50 largest 76 sum 25287
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8]
+pairs 0 
+limit 50 entries 51 largest 76 sum 27437
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43]
+pairs 0 
+limit 51 entries 52 largest 76 sum 28508
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21]
+pairs 0 
+limit 52 entries 53 largest 76 sum 30900
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21, 46]
+pairs 0 
+limit 53 entries 54 largest 76 sum 30953
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21, 46, 1]
+pairs 0 
+limit 54 entries 55 largest 76 sum 34517
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21, 46, 1, 66]
+pairs 0 
+limit 55 entries 56 largest 76 sum 35452
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21, 46, 1, 66, 17]
+pairs 0 
+limit 56 entries 57 largest 76 sum 39036
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21, 46, 1, 66, 17, 64]
+pairs 0 
+limit 57 entries 58 largest 76 sum 40347
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21, 46, 1, 66, 17, 64, 23]
+pairs 0 
+limit 58 entries 59 largest 76 sum 42203
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21, 46, 1, 66, 17, 64, 23, 32]
+pairs 0 
+limit 59 entries 60 largest 76 sum 42262
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21, 46, 1, 66, 17, 64, 23, 32, 1]
+pairs 0 
+limit 60 entries 61 largest 108 sum 48742
+table [0, 0, 1, 1, 3, 1, 6, 1, 7, 4, 8, 1, 16, 1, 10, 9, 15, 1, 21, 1, 22, 11, 14, 1, 36, 6, 16, 13, 28, 1, 42, 1, 31, 15, 20, 13, 55, 1, 22, 17, 50, 1, 54, 1, 40, 33, 26, 1, 76, 8, 43, 21, 46, 1, 66, 17, 64, 23, 32, 1, 108]
+pairs 0 
+limit 61 entries 62 largest 108 sum 48803
+pairs 0 
+limit 62 entries 63 largest 108 sum 50911
+pairs 0 
+limit 63 entries 64 largest 108 sum 53494
+pairs 0 
+limit 64 entries 65 largest 108 sum 57526
+pairs 0 
+limit 65 entries 66 largest 108 sum 58761
+pairs 0 
+limit 66 entries 67 largest 108 sum 63909
+pairs 0 
+limit 67 entries 68 largest 108 sum 63976
+pairs 0 
+limit 68 entries 69 largest 108 sum 67920
+pairs 0 
+limit 69 entries 70 largest 108 sum 69783
+pairs 0 
+limit 70 entries 71 largest 108 sum 74963
+pairs 0 
+limit 71 entries 72 largest 108 sum 75034
+pairs 0 
+limit 72 entries 73 largest 123 sum 83890
+pairs 0 
+limit 73 entries 74 largest 123 sum 83963
+pairs 0 
+limit 74 entries 75 largest 123 sum 86923
+pairs 0 
+limit 75 entries 76 largest 123 sum 90598
+pairs 0 
+limit 76 entries 77 largest 123 sum 95462
+pairs 0 
+limit 77 entries 78 largest 123 sum 96925
+pairs 0 
+limit 78 entries 79 largest 123 sum 103945
+pairs 0 
+limit 79 entries 80 largest 123 sum 104024
+pairs 0 
+limit 80 entries 81 largest 123 sum 112504
+pairs 0 
+limit 81 entries 82 largest 123 sum 115744
+pairs 0 
+limit 82 entries 83 largest 123 sum 119352
+pairs 0 
+limit 83 entries 84 largest 123 sum 119435
+pairs 0 
+limit 84 entries 85 largest 140 sum 131195
+pairs 0 
+limit 85 entries 86 largest 140 sum 133150
+pairs 0 
+limit 86 entries 87 largest 140 sum 137106
+pairs 0 
+limit 87 entries 88 largest 140 sum 139977
+pairs 0 
+limit 88 entries 89 largest 140 sum 148073
+pairs 0 
+limit 89 entries 90 largest 140 sum 148162
+pairs 0 
+limit 90 entries 91 largest 144 sum 161122
+pairs 0 
+limit 91 entries 92 largest 144 sum 163033
+pairs 0 
+limit 92 entries 93 largest 144 sum 170025
+pairs 0 
+limit 93 entries 94 largest 144 sum 173280
+pairs 0 
+limit 94 entries 95 largest 144 sum 177980
+pairs 0 
+limit 95 entries 96 largest 144 sum 180355
+pairs 0 
+limit 96 entries 97 largest 156 sum 195331
+pairs 0 
+limit 97 entries 98 largest 156 sum 195428
+pairs 0 
+limit 98 entries 99 largest 156 sum 202582
+pairs 0 
+limit 99 entries 100 largest 156 sum 208225
+pairs 0 
+limit 100 entries 101 largest 156 sum 219925
+pairs 0 
+limit 101 entries 102 largest 156 sum 220026
+pairs 0 
+limit 102 entries 103 largest 156 sum 231654
+pairs 0 
+limit 103 entries 104 largest 156 sum 231757
+pairs 0 
+limit 104 entries 105 largest 156 sum 242781
+pairs 0 
+limit 105 entries 106 largest 156 sum 251916
+pairs 0 
+limit 106 entries 107 largest 156 sum 257852
+pairs 0 
+limit 107 entries 108 largest 156 sum 257959
+pairs 0 
+limit 108 entries 109 largest 172 sum 276535
+pairs 0 
+limit 109 entries 110 largest 172 sum 276644
+pairs 0 
+limit 110 entries 111 largest 172 sum 288304
+pairs 0 
+limit 111 entries 112 largest 172 sum 292855
+pairs 0 
+limit 112 entries 113 largest 172 sum 308087
+pairs 0 
+limit 113 entries 114 largest 172 sum 308200
+pairs 0 
+limit 114 entries 115 largest 172 sum 322564
+pairs 0 
+limit 115 entries 116 largest 172 sum 325899
+pairs 0 
+limit 116 entries 117 largest 172 sum 336803
+pairs 0 
+limit 117 entries 118 largest 172 sum 344408
+pairs 0 
+limit 118 entries 119 largest 172 sum 351724
+pairs 0 
+limit 119 entries 120 largest 172 sum 354699
+pairs 0 
+limit 120 entries 121 largest 240 sum 383499
+pairs 0 
+limit 121 entries 122 largest 240 sum 384951
+pairs 0 
+limit 122 entries 123 largest 240 sum 392759
+pairs 0 
+limit 123 entries 124 largest 240 sum 398294
+pairs 0 
+limit 124 entries 125 largest 240 sum 410694
+pairs 0 
+limit 125 entries 126 largest 240 sum 414569
+pairs 0 
+limit 126 entries 127 largest 240 sum 438005
+pairs 0 
+limit 127 entries 128 largest 240 sum 438132
+pairs 0 
+limit 128 entries 129 largest 240 sum 454388
+pairs 0 
+limit 129 entries 130 largest 240 sum 460451
+pairs 0 
+limit 130 entries 131 largest 240 sum 476311
+pairs 0 
+limit 131 entries 132 largest 240 sum 476442
+pairs 0 
+limit 132 entries 133 largest 240 sum 503370
+pairs 0 
+limit 133 entries 134 largest 240 sum 506961
+pairs 0 
+limit 134 entries 135 largest 240 sum 516341
+pairs 0 
+limit 135 entries 136 largest 240 sum 530516
+pairs 0 
+limit 136 entries 137 largest 240 sum 548740
+pairs 0 
+limit 137 entries 138 largest 240 sum 548877
+pairs 0 
+limit 138 entries 139 largest 240 sum 569577
+pairs 0 
+limit 139 entries 140 largest 240 sum 569716
+pairs 0 
+limit 140 entries 141 largest 240 sum 597156
+pairs 0 
+limit 141 entries 142 largest 240 sum 604347
+pairs 0 
+limit 142 entries 143 largest 240 sum 614855
+pairs 0 
+limit 143 entries 144 largest 240 sum 618430
+pairs 0 
+limit 144 entries 145 largest 259 sum 655726
+pairs 0 
+limit 145 entries 146 largest 259 sum 660801
+pairs 0 
+limit 146 entries 147 largest 259 sum 671897
+pairs 0 
+limit 147 entries 148 largest 259 sum 683804
+pairs 0 
+limit 148 entries 149 largest 259 sum 701268
+pairs 0 
+limit 149 entries 150 largest 259 sum 701417
+pairs 0 
+limit 150 entries 151 largest 259 sum 734717
+pairs 0 
+limit 151 entries 152 largest 259 sum 734868
+pairs 0 
+limit 152 entries 153 largest 259 sum 757364
+pairs 0 
+limit 153 entries 154 largest 259 sum 769757
+pairs 0 
+limit 154 entries 155 largest 259 sum 790393
+pairs 0 
+limit 155 entries 156 largest 259 sum 796128
+pairs 0 
+limit 156 entries 157 largest 259 sum 832944
+pairs 0 
+limit 157 entries 158 largest 259 sum 833101
+pairs 0 
+limit 158 entries 159 largest 259 sum 846057
+pairs 0 
+limit 159 entries 160 largest 259 sum 855120
+pairs 0 
+limit 160 entries 161 largest 259 sum 890000
+pairs 0 
+limit 161 entries 162 largest 259 sum 894991
+pairs 0 
+limit 162 entries 163 largest 259 sum 927553
+pairs 0 
+limit 163 entries 164 largest 259 sum 927716
+pairs 0 
+limit 164 entries 165 largest 259 sum 949036
+pairs 0 
+limit 165 entries 166 largest 259 sum 969331
+pairs 0 
+limit 166 entries 167 largest 259 sum 983607
+pairs 0 
+limit 167 entries 168 largest 259 sum 983774
+pairs 0 
+limit 168 entries 169 largest 312 sum 1036190
+pairs 0 
+limit 169 entries 170 largest 312 sum 1038556
+pairs 0 
+limit 170 entries 171 largest 312 sum 1064736
+pairs 0 
+limit 171 entries 172 largest 312 sum 1079955
+pairs 0 
+limit 172 entries 173 largest 312 sum 1103347
+pairs 0 
+limit 173 entries 174 largest 312 sum 1103520
+pairs 0 
+limit 174 entries 175 largest 312 sum 1135884
+pairs 0 
+limit 175 entries 176 largest 312 sum 1148659
+pairs 0 
+limit 176 entries 177 largest 312 sum 1183155
+pairs 0 
+limit 177 entries 178 largest 312 sum 1194306
+pairs 0 
+limit 178 entries 179 largest 312 sum 1210682
+pairs 0 
+limit 179 entries 180 largest 312 sum 1210861
+pairs 0 
+limit 180 entries 181 largest 366 sum 1276741
+pairs 0 
+limit 181 entries 182 largest 366 sum 1276922
+pairs 0 
+limit 182 entries 183 largest 366 sum 1304950
+pairs 0 
+limit 183 entries 184 largest 366 sum 1316845
+pairs 0 
+limit 184 entries 185 largest 366 sum 1349229
+pairs 0 
+limit 185 entries 186 largest 366 sum 1357184
+pairs 0 
+limit 186 entries 187 largest 366 sum 1394012
+pairs 0 
+limit 187 entries 188 largest 366 sum 1399435
+pairs 0 
+limit 188 entries 189 largest 366 sum 1427259
+pairs 0 
+limit 189 entries 190 largest 366 sum 1452018
+pairs 0 
+limit 190 entries 191 largest 366 sum 1484318
+pairs 0 
+limit 191 entries 192 largest 366 sum 1484509
+pairs 0 
+limit 192 entries 193 largest 366 sum 1545181
+pairs 0 
+limit 193 entries 194 largest 366 sum 1545374
+pairs 0 
+limit 194 entries 195 largest 366 sum 1564774
+pairs 0 
+limit 195 entries 196 largest 366 sum 1592269
+pairs 0 
+limit 196 entries 197 largest 366 sum 1632057
+pairs 0 
+limit 197 entries 198 largest 366 sum 1632254
+pairs 0 
+limit 198 entries 199 largest 366 sum 1685714
+pairs 0 
+limit 199 entries 200 largest 366 sum 1685913
+pairs 0 
+limit 200 entries 201 largest 366 sum 1738913
+pairs 0 
+limit 201 entries 202 largest 366 sum 1753184
+pairs 0 
+limit 202 entries 203 largest 366 sum 1774192
+pairs 0 
+limit 203 entries 204 largest 366 sum 1781703
+pairs 0 
+limit 204 entries 205 largest 366 sum 1842903
+pairs 0 
+limit 205 entries 206 largest 366 sum 1852538
+pairs 0 
+limit 206 entries 207 largest 366 sum 1874374
+pairs 0 
+limit 207 entries 208 largest 366 sum 1896109
+pairs 0 
+limit 208 entries 209 largest 366 sum 1943117
+pairs 0 
+limit 209 entries 210 largest 366 sum 1949596
+pairs 0 
+limit 210 entries 211 largest 366 sum 2026456
+pairs 0 
+limit 211 entries 212 largest 366 sum 2026667
+pairs 0 
+limit 212 entries 213 largest 366 sum 2061859
+pairs 0 
+limit 213 entries 214 largest 366 sum 2077834
+pairs 0 
+limit 214 entries 215 largest 366 sum 2101374
+pairs 0 
+limit 215 entries 216 largest 366 sum 2111909
+pairs 0 
+limit 216 entries 217 largest 384 sum 2194853
+pairs 0 
+limit 217 entries 218 largest 384 sum 2203316
+pairs 0 
+limit 218 entries 219 largest 384 sum 2227732
+pairs 0 
+limit 219 entries 220 largest 384 sum 2244595
+pairs 0 
+limit 220 entries 221 largest 384 sum 2307075
+pairs 0 
+limit 221 entries 222 largest 384 sum 2313926
+pairs 0 
+limit 222 entries 223 largest 384 sum 2365874
+pairs 0 
+limit 223 entries 224 largest 384 sum 2366097
+pairs 0 
+limit 224 entries 225 largest 384 sum 2428817
+pairs 0 
+limit 225 entries 226 largest 384 sum 2468867
+pairs 0 
+limit 226 entries 227 largest 384 sum 2495083
+pairs 0 
+limit 227 entries 228 largest 384 sum 2495310
+pairs 0 
+limit 228 entries 229 largest 384 sum 2571006
+pairs 0 
+limit 229 entries 230 largest 384 sum 2571235
+pairs 0 
+limit 230 entries 231 largest 384 sum 2617695
+pairs 0 
+limit 231 entries 232 largest 384 sum 2653038
+pairs 0 
+limit 232 entries 233 largest 384 sum 2703614
+pairs 0 
+limit 233 entries 234 largest 384 sum 2703847
+pairs 0 
+limit 234 entries 235 largest 384 sum 2776855
+pairs 0 
+limit 235 entries 236 largest 384 sum 2789310
+pairs 0 
+limit 236 entries 237 largest 384 sum 2832734
+pairs 0 
+limit 237 entries 238 largest 384 sum 2852405
+pairs 0 
+limit 238 entries 239 largest 384 sum 2898577
+pairs 0 
+limit 239 entries 240 largest 384 sum 2898816
+pairs 0 
+limit 240 entries 241 largest 504 sum 3019776
+pairs 0 
+limit 241 entries 242 largest 504 sum 3020017
+pairs 0 
+limit 242 entries 243 largest 504 sum 3058011
+pairs 0 
+limit 243 entries 244 largest 504 sum 3087414
+pairs 0 
+limit 244 entries 245 largest 504 sum 3133774
+pairs 0 
+limit 245 entries 246 largest 504 sum 3157539
+pairs 0 
+limit 246 entries 247 largest 504 sum 3221007
+pairs 0 
+limit 247 entries 248 largest 504 sum 3229158
+pairs 0 
+limit 248 entries 249 largest 504 sum 3286694
+pairs 0 
+limit 249 entries 250 largest 504 sum 3308357
+pairs 0 
+limit 250 entries 251 largest 504 sum 3362857
+pairs 0 
+limit 251 entries 252 largest 504 sum 3363108
+pairs 0 
+limit 252 entries 253 largest 504 sum 3483060
+pairs 0 
+limit 253 entries 254 largest 504 sum 3491915
+pairs 0 
+limit 254 entries 255 largest 504 sum 3524935
+pairs 0 
+limit 255 entries 256 largest 504 sum 3570070
+pairs 0 
+limit 256 entries 257 largest 504 sum 3635350
+pairs 0 
+limit 257 entries 258 largest 504 sum 3635607
+pairs 0 
+limit 258 entries 259 largest 504 sum 3705267
+pairs 0 
+limit 259 entries 260 largest 504 sum 3716922
+pairs 0 
+limit 260 entries 261 largest 504 sum 3802202
+pairs 0 
+limit 261 entries 262 largest 504 sum 3835871
+pairs 0 
+limit 262 entries 263 largest 504 sum 3870979
+pairs 0 
+limit 263 entries 264 largest 504 sum 3871242
+pairs 0 
+limit 264 entries 265 largest 504 sum 3991626
+pairs 0 
+limit 265 entries 266 largest 504 sum 4007261
+pairs 0 
+limit 266 entries 267 largest 504 sum 4064185
+pairs 0 
+limit 267 entries 268 largest 504 sum 4089016
+pairs 0 
+limit 268 entries 269 largest 504 sum 4144760
+pairs 0 
+limit 269 entries 270 largest 504 sum 4145029
+pairs 0 
+limit 270 entries 271 largest 504 sum 4266529
+pairs 0 
+limit 271 entries 272 largest 504 sum 4266800
+pairs 0 
+limit 272 entries 273 largest 504 sum 4344592
+pairs 0 
+limit 273 entries 274 largest 504 sum 4392367
+pairs 0 
+limit 274 entries 275 largest 504 sum 4430727
+pairs 0 
+limit 275 entries 276 largest 504 sum 4457402
+pairs 0 
+limit 276 entries 277 largest 504 sum 4566698
+pairs 0 
+limit 277 entries 278 largest 504 sum 4566975
+pairs 0 
+limit 278 entries 279 largest 504 sum 4606451
+pairs 0 
+limit 279 entries 280 largest 504 sum 4644674
+pairs 0 
+limit 280 entries 281 largest 504 sum 4767874
+pairs 0 
+limit 281 entries 282 largest 504 sum 4768155
+pairs 0 
+limit 282 entries 283 largest 504 sum 4851063
+pairs 0 
+limit 283 entries 284 largest 504 sum 4851346
+pairs 0 
+limit 284 entries 285 largest 504 sum 4913826
+pairs 1 220 284
+limit 285 entries 286 largest 504 sum 4969401
+pairs 1 220 284
+limit 286 entries 287 largest 504 sum 5031749
+pairs 1 220 284
+limit 287 entries 288 largest 504 sum 5045812
+pairs 1 220 284
+limit 288 entries 289 largest 531 sum 5198740
+pairs 1 220 284
+limit 289 entries 290 largest 531 sum 5203942
+pairs 1 220 284
+limit 290 entries 291 largest 531 sum 5276442
+pairs 1 220 284
+limit 291 entries 292 largest 531 sum 5305833
+pairs 1 220 284
+limit 292 entries 293 largest 531 sum 5371825
+pairs 1 220 284
+limit 293 entries 294 largest 531 sum 5372118
+pairs 1 220 284
+limit 294 entries 295 largest 531 sum 5486778
+pairs 1 220 284
+limit 295 entries 296 largest 531 sum 5505953
+pairs 1 220 284
+limit 296 entries 297 largest 531 sum 5587057
+pairs 1 220 284
+limit 297 entries 298 largest 531 sum 5641408
+pairs 1 220 284
+limit 298 entries 299 largest 531 sum 5686704
+pairs 1 220 284
+limit 299 entries 300 largest 531 sum 5697767
+pairs 1 220 284
+limit 300 entries 301 largest 568 sum 5868167
+pairs 1 220 284
+limit 1183 entries 1184 largest 2520 sum 355609543
+pairs 1 220 284
+limit 1184 entries 1185 largest 2520 sum 357042183
+pairs 1 220 284
+limit 1209 entries 1210 largest 2644 sum 379785818
+pairs 1 220 284
+limit 1210 entries 1211 largest 2644 sum 381218458
+pairs 2 220 284 1184 1210
+limit 1211 entries 1212 largest 2644 sum 381437649
+pairs 2 220 284 1184 1210
+limit 10000 entries 10001 largest 25320 sum 215046138046
+pairs 5 220 284 1184 1210 2620 2924 5020 5564 6232 6368
+limit 100000 entries 100001 largest 304920 sum 214982572283448
+pairs 13 220 284 1184 1210 2620 2924 5020 5564 6232 6368 10744 10856 12285 14595 17296 18416 63020 76084 66928 66992 67095 71145 69615 87633 79750 88730
+limit 1000000 entries 1000001 largest 3392928 sum 214978857298298482
+pairs 40 220 284 1184 1210 2620 2924 5020 5564 6232 6368 10744 10856 12285 14595 17296 18416 63020 76084 66928 66992 67095 71145 69615 87633 79750 88730 100485 124155 122265 139815 122368 123152 141664 153176 142310 168730 171856 176336 176272 180848 185368 203432 196724 202444 280540 365084 308620 389924 319550 430402 356408 399592 437456 455344 469028 486178 503056 514736 522405 525915 600392 669688 609928 686072 624184 691256 635624 712216 643336 652664 667964 783556 726104 796696 802725 863835 879712 901424 898216 980984
+limit 10000000 entries 10000001 largest 35752992 sum 214978081806608768941
+pairs 100 220 284 1184 1210 2620 2924 5020 5564 6232 6368 10744 10856 12285 14595 17296 18416 63020 76084 66928 66992 67095 71145 69615 87633 79750 88730 100485 124155 122265 139815 122368 123152 141664 153176 142310 168730 171856 176336 176272 180848 185368 203432 196724 202444 280540 365084 308620 389924 319550 430402 356408 399592 437456 455344 469028 486178 503056 514736 522405 525915 600392 669688 609928 686072 624184 691256 635624 712216 643336 652664 667964 783556 726104 796696 802725 863835 879712 901424 898216 980984 947835 1125765 998104 1043096 1077890 1099390 1154450 1189150 1156870 1292570 1175265 1438983 1185376 1286744 1280565 1340235 1328470 1483850 1358595 1486845 1392368 1464592 1466150 1747930 1468324 1749212 1511930 1598470 1669910 2062570 1798875 1870245 2082464 2090656 2236570 2429030 2652728 2941672 2723792 2874064 2728726 3077354 2739704 2928136 2802416 2947216 2803580 3716164 3276856 3721544 3606850 3892670 3786904 4300136 3805264 4006736 4238984 4314616 4246130 4488910 4259750 4445050 4482765 5120595 4532710 6135962 4604776 5162744 5123090 5504110 5147032 5843048 5232010 5799542 5357625 5684679 5385310 5812130 5459176 5495264 5726072 6369928 5730615 6088905 5864660 7489324 6329416 6371384 6377175 6680025 6955216 7418864 6993610 7158710 7275532 7471508 7288930 8221598 7489112 7674088 7577350 8493050 7677248 7684672 7800544 7916696 7850512 8052488 8262136 8369864 8619765 9627915 9071685 9498555 9199496 9592504 9339704 9892936 9363584 9437056
+limit 100000000 entries 100000001 largest 388251360 sum 214978028578053512908968
+pairs 231 220 284 1184 1210 2620 2924 5020 5564 6232 6368 10744 10856 12285 14595 17296 18416 63020 76084 66928 66992 67095 71145 69615 87633 79750 88730 100485 124155 122265 139815 122368 123152 141664 153176 142310 168730 171856 176336 176272 180848 185368 203432 196724 202444 280540 365084 308620 389924 319550 430402 356408 399592 437456 455344 469028 486178 503056 514736 522405 525915 600392 669688 609928 686072 624184 691256 635624 712216 643336 652664 667964 783556 726104 796696 802725 863835 879712 901424 898216 980984 947835 1125765 998104 1043096 1077890 1099390 1154450 1189150 1156870 1292570 1175265 1438983 1185376 1286744 1280565 1340235 1328470 1483850 1358595 1486845 1392368 1464592 1466150 1747930 1468324 1749212 1511930 1598470 1669910 2062570 1798875 1870245 2082464 2090656 2236570 2429030 2652728 2941672 2723792 2874064 2728726 3077354 2739704 2928136 2802416 2947216 2803580 3716164 3276856 3721544 3606850 3892670 3786904 4300136 3805264 4006736 4238984 4314616 4246130 4488910 4259750 4445050 4482765 5120595 4532710 6135962 4604776 5162744 5123090 5504110 5147032 5843048 5232010 5799542 5357625 5684679 5385310 5812130 5459176 5495264 5726072 6369928 5730615 6088905 5864660 7489324 6329416 6371384 6377175 6680025 6955216 7418864 6993610 7158710 7275532 7471508 7288930 8221598 7489112 7674088 7577350 8493050 7677248 7684672 7800544 7916696 7850512 8052488 8262136 8369864 8619765 9627915 8666860 10638356 8754130 10893230 8826070 10043690 9071685 9498555 9199496 9592504 9206925 10791795 9339704 9892936 9363584 9437056 9478910 11049730 9491625 10950615 9660950 10025290 9773505 11791935 10254970 10273670 10533296 10949704 10572550 10854650 10596368 11199112 10634085 14084763 10992735 12070305 11173460 13212076 11252648 12101272 11498355 12024045 11545616 12247504 11693290 12361622 11905504 13337336 12397552 13136528 12707704 14236136 13671735 15877065 13813150 14310050 13921528 13985672 14311688 14718712 14426230 18087818 14443730 15882670 14654150 16817050 15002464 15334304 15363832 16517768 15938055 17308665 16137628 16150628 16871582 19325698 17041010 19150222 17257695 17578785 17754165 19985355 17844255 19895265 17908064 18017056 18056312 18166888 18194715 22240485 18655744 19154336 20014808 21457192 20022328 22823432 20308995 20955645 21448630 23030090 22227075 24644925 22249552 25325528 22508145 23111055 22608632 25775368 23358248 25233112 23389695 25132545 23628940 27428276 24472180 30395276 25596544 25640096 25966832 26529808 26090325 26138475 28118032 28128368 28608424 29603576 30724694 32174506 30830696 31652704 31536855 32148585 31818952 34860248 32205616 34352624 32642324 35095276 32685250 34538270 33501825 36136575 34256222 35997346 34364912 34380688 34765731 36939357 35115795 43266285 35361326 40117714 35373195 40105845 35390008 39259592 35472592 36415664 37363095 45663849 37784810 39944086 37848915 39202605 38400512 38938288 38637016 40678184 38663950 43362050 38783992 41654408 38807968 40912232 43096904 46715896 44139856 44916944 45263384 46137016 46237730 61319902 46271745 49125375 46521405 53011395 46555250 55880590 46991890 48471470 48639032 52967368 48641584 48852176 49215166 55349570 50997596 51737764 52695376 56208368 56055872 56598208 56512610 75866014 56924192 64562488 58580540 70507972 59497888 61953512 63560025 65003175 63717615 66011985 66595130 74824390 66854710 71946890 67729064 69439576 67738268 79732132 68891992 78437288 71015260 85458596 71241830 78057370 72958556 74733604 73032872 78469528 74055952 78166448 74386305 87354495 74769345 82824255 75171808 77237792 75226888 81265112 78088504 88110536 78447010 80960990 79324875 87133365 80422335 82977345 83135650 85603550 84591405 89590995 86158220 99188788 89477984 92143456 90437150 94372450 91996816 93259184 93837808 99899792 95629904 97580944 96304845 96747315 97041735 97945785

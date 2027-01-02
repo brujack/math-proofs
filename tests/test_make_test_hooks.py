@@ -208,8 +208,10 @@ class TestBatsPresent(TestHooksCase):
 class TestMakefileWiring(unittest.TestCase):
     def test_test_runs_hooks_after_lint_and_before_python(self):
         makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        # PY_SHARD is emptied: CI runs this test inside `make test-python PY_SHARD=...`,
+        # and an inherited shard would show the shard's recipe instead.
         result = subprocess.run(
-            ["make", "-C", str(REPO_ROOT), "-n", "test"],
+            ["make", "-C", str(REPO_ROOT), "-n", "test", "PY_SHARD="],
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -231,7 +233,7 @@ class TestMakefileWiring(unittest.TestCase):
             for marker in (
                 "lint-python:",
                 "test-hooks:",
-                "unittest discover",
+                "tests/run_parallel.py",
                 "bash scripts/fidelity.sh",
                 "--list-libs",
             )

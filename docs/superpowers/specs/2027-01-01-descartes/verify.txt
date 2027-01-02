@@ -1,0 +1,65 @@
+Descartes.product 1 ok
+Descartes.rule 1 ok
+Descartes.rule_places 1 ok
+Descartes.rule_flat 1 ok
+Descartes.rule_apart 1 ok
+Descartes.two_answers 1 ok
+Descartes.other_circle 1 ok
+Descartes.other_flat 1 ok
+Descartes.other_apart 1 ok
+Descartes.other_line 1 ok
+Descartes.neg_one 1 ok
+Descartes.every_ring 1 ok
+Descartes.back 1 ok
+Descartes.first_step 1 ok
+Descartes.two_paths 1 ok
+Descartes.independent 1 ok
+Descartes.words 1 ok
+Descartes.grow 1 ok
+Descartes.first_swaps 1 ok
+Descartes.carry 1 ok
+Descartes.list_all 1 ok
+Descartes.list_once 1 ok
+Descartes.walk 1 ok
+Descartes.run_exists 1 ok
+Descartes.ring_exists 1 ok
+Descartes.walk_apart 1 ok
+Descartes.walk_flat 1 ok
+Descartes.walk_unreduced 1 ok
+Descartes.first_ring 1 ok
+Descartes.whole 1 ok
+Descartes.whole_outside 1 ok
+Descartes.counts 1 ok
+final Descartes.product ok engine=opus
+final Descartes.rule ok engine=opus
+final Descartes.rule_places ok engine=opus
+final Descartes.rule_flat ok engine=opus
+final Descartes.rule_apart ok engine=opus
+final Descartes.two_answers ok engine=opus
+final Descartes.other_circle ok engine=opus
+final Descartes.other_flat ok engine=opus
+final Descartes.other_apart ok engine=opus
+final Descartes.other_line ok engine=opus
+final Descartes.neg_one ok engine=opus
+final Descartes.every_ring ok engine=opus
+final Descartes.back ok engine=opus
+final Descartes.first_step ok engine=opus
+final Descartes.two_paths ok engine=opus
+final Descartes.independent ok engine=opus
+final Descartes.words ok engine=opus
+final Descartes.grow ok engine=opus
+final Descartes.first_swaps ok engine=opus
+final Descartes.carry ok engine=opus
+final Descartes.list_all ok engine=opus
+final Descartes.list_once ok engine=opus
+final Descartes.walk ok engine=opus
+final Descartes.run_exists ok engine=opus
+final Descartes.ring_exists ok engine=opus
+final Descartes.walk_apart ok engine=opus
+final Descartes.walk_flat ok engine=opus
+final Descartes.walk_unreduced ok engine=opus
+final Descartes.first_ring ok engine=opus
+final Descartes.whole ok engine=opus
+final Descartes.whole_outside ok engine=opus
+final Descartes.counts ok engine=opus
+completeness ok

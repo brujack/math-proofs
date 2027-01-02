@@ -1,0 +1,4 @@
+$ rustc -O -o peak peak.rs && time nice -n 15 ./peak 1000000000000    # host claude, 48 threads
+kept 27330 of 1048576
+lim 1000000000000 walked 26063919036 peak (400558740821250122033728, 871673828443) log2 78.40636000775841
+nice -n 15 ./peak 1000000000000  3703.18s user 0.34s system 4389% cpu 1:24.37 total

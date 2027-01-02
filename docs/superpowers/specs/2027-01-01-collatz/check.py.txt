@@ -1,0 +1,403 @@
+"""Check the statements of skeleton.lean.txt against plain counting and against the real programs.
+
+    python3 check.py.txt <math checkout> [<rustc>]
+
+Reads the programs with `git show` at COMMIT, so the state of the checkout does not matter. Standard library
+only, under one minute. With a path to rustc it also compiles the real lib.rs, unchanged and once more with
+u8 for u64 and u16 for u128, together with rust-driver.rs.txt, and compares the two with the statements.
+Every comparison is counted where it is made, and a count that is not the expected one is a failure.
+"""
+import array, collections, pathlib, random, subprocess, sys, tempfile
+
+COMMIT = "3f301890fe219889831cf4f76289b813873e08ed"
+HERE = pathlib.Path(__file__).resolve().parent
+failures = 0
+made = collections.Counter()                    # comparisons, counted where they are made
+
+
+def same(kind, a, b):
+    made[kind] += 1
+    return a == b
+
+
+def total(name, kind, expected):
+    report("  " + name, True, made[kind], expected)
+    made[kind] = 0
+
+
+def report(name, ok, count, expected):
+    global failures
+    good = bool(ok) and count == expected
+    failures += not good
+    print(f"{'ok  ' if good else 'FAIL'} {name}: {count} cases" + ("" if count == expected else f", expected {expected}"))
+
+
+# ---- the hypotheses of the headlines, as the skeleton has them ----
+
+def T(n):                                       # hT
+    return 3 * n + 1 if n % 2 == 1 else n // 2
+
+
+def B(N, c, b, P):                              # hB: P.reverse.zipIdx.foldl
+    c = dict(c)
+    for i, v in enumerate(reversed(P)):
+        if v <= N:
+            c[v] = b + i + 1
+    return c
+
+
+def seed():                                     # h0: 0 is "no entry"
+    return {1: 1}
+
+
+def known(N, c, x):
+    return x <= N and c.get(x, 0) != 0
+
+
+def plain_run(N, step=T, fill=B, partial=False):
+    """h0, hp, hC. A walk that never meets an entry has no p n: then None, or with `partial` the turns before."""
+    C, p = [seed()], []
+    for n in range(N):
+        c, x, P, seen = C[n], n + 1, [], set()
+        while not known(N, c, x):
+            if x in seen:
+                return (C, p) if partial else None
+            seen.add(x)
+            P.append(x)
+            x = step(x)
+        p.append(len(P))
+        C.append(fill(N, c, c[x], P))
+    return C, p
+
+
+def wide_A(x, U, W):                            # hA: the least a > 0 with W^[a] (3x+1) < U, else 0
+    w, a, seen = 3 * x + 1, 0, set()
+    while True:
+        w, a = W(w), a + 1
+        if w < U:
+            return a
+        if w in seen:
+            return 0
+        seen.add(w)
+
+
+def rust_S(s, U, V, place=True):                # hW, hA, hS
+    def W(x):
+        return x // 2 if x % 2 == 0 else (3 * x + 1) % V
+    x, P = s
+    if x % 2 == 0:
+        return x // 2, P + [x]
+    if 3 * x + 1 < U:
+        return 3 * x + 1, P + [x]
+    a = wide_A(x, U, W)
+    w = 3 * x + 1
+    for _ in range(a):
+        w = W(w)
+    return w, P + [x] + ([U - 1] * a if place else [])
+
+
+def rust_turn(N, c, n, U, V, **kw):             # hq: the first time the loop may stop; None when never
+    """Returns the last state and how often the wide branch of S was taken."""
+    s, wide, seen = (n, []), 0, set()
+    while not known(N, c, s[0]):
+        if s[0] in seen:
+            return None
+        seen.add(s[0])
+        wide += s[0] % 2 == 1 and 3 * s[0] + 1 >= U
+        s = rust_S(s, U, V, **kw)
+    return s, wide
+
+
+def rust_run(N, U, V, **kw):
+    """h0, hq, hD. The lists, the lengths that the walks return, and how often each turn took the wide branch."""
+    D, back, wides = [seed()], [], []
+    for n in range(N):
+        t = rust_turn(N, D[n], n + 1, U, V, **kw)
+        if t is None:
+            return None
+        (x, P), wide = t
+        wides.append(wide)
+        back.append(D[n][x] + len(P) - 1)
+        D.append(B(N, D[n], D[n][x], P))
+    return D, back, wides
+
+
+def record_loop(lengths, test=lambda best, l: best < l):   # hR
+    best, out = -1, []
+    for n, l in enumerate(lengths):
+        if test(best, l):
+            best = l
+            out.append((n + 1, l))
+    return out
+
+
+# ---- what the conclusions say, counted without any of the above ----
+
+def length(n, step=T):                          # IsLeast {k | T^[k] n = 1}; None when 1 never comes
+    k, seen = 0, set()
+    while n != 1:
+        if n in seen:
+            return None
+        seen.add(n)
+        n, k = step(n), k + 1
+    return k
+
+
+def top(n):                                     # the largest number of the whole walk, circle 4, 2, 1 included
+    m = 4
+    while n != 1:
+        m, n = max(m, n), T(n)
+    return m
+
+
+def holders(N, step=T):
+    L = [length(n, step) for n in range(1, N + 1)]
+    return [(n + 1, L[n]) for n in range(N) if all(L[m] < L[n] for m in range(n))]
+
+
+def table_holds(N, C, p, step=T):
+    """The conclusion of Collatz.table for the M = len(p) turns made, each clause counted."""
+    M, ok = len(p), len(C) == len(p) + 1
+    for n in range(M + 1):
+        for m in range(N + 1):
+            if C[n].get(m, 0) != 0:
+                ok &= same("right entries", length(m, step), C[n][m] - 1)
+        for m in range(1, n + 1):
+            ok &= same("entries there", C[n].get(m, 0) != 0, True)
+    for n in range(M):
+        x = n + 1
+        for _ in range(p[n]):
+            x = step(x)
+        ok &= same("new entries", C[n + 1].get(n + 1, 0), C[n][x] + p[n])
+    return ok
+
+
+# ---- the real Python program ----
+
+def load(math):
+    tmp = pathlib.Path(tempfile.mkdtemp())
+    for f in ("collatz.py", "save_file.py", "collatz-rs/src/lib.rs"):
+        src = subprocess.run(["git", "-C", math, "show", f"{COMMIT}:collatz/{f}"], capture_output=True, check=True)
+        (tmp / pathlib.Path(f).name).write_bytes(src.stdout)
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(tmp))
+    import collatz
+    return tmp, collatz
+
+
+def python_program(prog):
+    steps = [n for n in range(1, 20001) if prog.collatz_next(n) == T(n)]
+    report("collatz_next is the step of the statements", True, len(steps), 20000)
+    turns = walked = 0
+    ok = True
+    for N in (1, 2, 5, 10, 97, 300):
+        C, p = plain_run(N)
+        ok &= table_holds(N, C, p)
+        cache = array.array("I", [0]) * (N + 1)
+        cache[1] = 1
+        for n in range(1, N + 1):
+            ok &= prog.collatz_length(n, cache) == C[n][n] - 1
+            for m in range(N + 1):
+                ok &= same("cells", cache[m], C[n].get(m, 0))
+            turns, walked = turns + 1, walked + p[n - 1]
+    report("Collatz.table, and collatz_length leaves that list after every turn", ok, turns, 415)
+    total("places of the two lists compared", "cells", 99954)
+    total("entries of the table that are right", "right entries", 65601)
+    total("numbers that had their turn and have an entry", "entries there", 49977)
+    total("new entries: the stop plus the steps", "new entries", 415)
+    report("  steps walked in these runs", ok, walked, 968)
+    ok, count = True, 0
+    for N in (*range(1, 60), 1000):
+        C, _ = plain_run(N)
+        R = record_loop([C[n + 1][n + 1] - 1 for n in range(N)])
+        ok &= R == holders(N) == list(prog.generate_records(N))
+        count += len(R)
+    report("Collatz.records, and generate_records gives that result: record holders", ok, count, 468)
+    report("Collatz.records_to_1000: the 20 pairs", R == [
+        (1, 0), (2, 1), (3, 7), (6, 8), (7, 16), (9, 19), (18, 20), (25, 23), (27, 111), (54, 112), (73, 115),
+        (97, 118), (129, 121), (171, 124), (231, 127), (313, 130), (327, 143), (649, 144), (703, 170),
+        (871, 178)], len(R), 20)
+    million = list(prog.generate_records(10**6))
+    report("the last record holder up to a million is 837799 with 524", million[-1] == (837799, 524), len(million), 44)
+    return million
+
+
+def any_step():
+    """Collatz.table, finishes and records are stated for any step: random steps, many of which never come to 1."""
+    rng = random.Random(1)
+    ends = open_ = part = 0
+    ok = True
+    for _ in range(4000):
+        N = rng.randrange(0, 7)
+        m = [rng.randrange(0, 10) for _ in range(10)]
+        step = m.__getitem__
+        run = plain_run(N, step)
+        home = all(length(n, step) is not None for n in range(1, N + 1))
+        ok &= (run is not None) == home
+        if run is None:
+            open_ += 1
+            some = plain_run(N, step, partial=True)
+            part += len(some[1])
+            ok &= len(some[1]) < N and table_holds(N, *some, step)
+            continue
+        ends += 1
+        ok &= table_holds(N, *run, step)
+        ok &= record_loop([run[0][n + 1][n + 1] - 1 for n in range(N)]) == holders(N, step)
+    report("Collatz.finishes, table and records for random steps: the run ends", ok, ends, 1676)
+    report("  and the run does not end", ok, open_, 2324)
+    report("  turns made before such a run is stuck, for Collatz.table with M below N", ok, part, 2762)
+    total("entries of the table that are right", "right entries", 13352)
+    total("numbers that had their turn and have an entry", "entries there", 8791)
+    total("new entries: the stop plus the steps", "new entries", 5225)
+
+
+def small_words():
+    """Collatz.rust_records and rust_finishes for many word sizes."""
+    good = wide = out = wrong = 0
+    ok = True
+    for N in range(1, 41):
+        tops = max(top(n) for n in range(1, N + 1))
+        for U in {N + 2, N + 3, 2 * N + 5, 64, 300}:
+            if not N + 1 < U:
+                continue
+            for V in (tops // 2, tops - 1, tops, tops + 1, 10**5):
+                run = rust_run(N, U, V)
+                R = run and record_loop(run[1])
+                right = R == holders(N) and run[0] == plain_run(N)[0]
+                if tops < V:
+                    ok &= right and table_holds(N, run[0], plain_run(N)[1])
+                    good += 1
+                    wide += any(run[2])
+                else:
+                    out += 1
+                    wrong += not right
+    report("Collatz.rust_records and rust_finishes, small words", ok, good, 400)
+    report("  with a walk that takes the wide branch", ok, wide, 306)
+    total("entries of the Rust list that are right", "right entries", 148730)
+    total("numbers that had their turn and have an entry", "entries there", 114800)
+    total("new entries: the stop plus the steps", "new entries", 8200)
+    report("  left out, a walk reaches V", True, out, 600)
+    report("  and the result or the list is then wrong", True, wrong, 363)
+
+
+def counterexamples():
+    _, back, _ = rust_run(3, 5, 12)
+    report("Collatz.rust_too_narrow", record_loop(back) == [(1, 0), (2, 1), (3, 5)] and length(3) == 7, 1, 1)
+    _, back, _ = rust_run(6, 7, 64)
+    report("Collatz.rust_list_too_long", record_loop(back) == [(1, 0), (2, 1), (3, 7)] and length(6) == 8, 1, 1)
+    report("Collatz.rust_met", max(top(n) for n in range(1, 10)) < 64 and top(9) >= 16, 1, 1)
+    values = [(27, 111, 9232), (837799, 524, 2974984576), (12327829503, 543, 20722398914405051728)]
+    report("Collatz.lengths and climbs", all((length(n), top(n)) == (k, m) for n, k, m in values), len(values), 3)
+    listed = [(1, 0), (2, 1), (4, 2), (8, 3), (16, 4), (5, 5), (10, 6), (3, 7), (6, 8), (12, 9), (24, 10), (7, 16),
+              (9, 19), (18, 20), (19, 20), (25, 23), (26, 10), (28, 18)]
+    report("the other lengths of Collatz.lengths", all(length(n) == k for n, k in listed), len(listed), 18)
+
+
+def wrong_programs():
+    """Each wrong program must differ from the statements."""
+    N = 50
+    right = plain_run(N)
+
+    def fill(f):
+        run = plain_run(N, fill=f)
+        return not table_holds(N, *run)          # the clauses counted here are thrown away below
+
+    def misses_start(N, c, b, P):
+        return B(N, c, b, P[1:]) if len(P) > 1 else B(N, c, b, P)
+
+    def once_wrong_order(N, c, b, P):
+        return B(N, c, b, P[::-1])
+
+    L = [length(n) for n in range(1, N + 1)]
+    caught = {
+        "the list is filled from the start of the path": fill(once_wrong_order),
+        "the loop begins with b and not b + 1": fill(lambda N, c, b, P: B(N, c, b - 1, P)),
+        "the start gets no entry": fill(misses_start),
+        "3n + 1 and the halving count as one step":
+            plain_run(N, lambda n: (3 * n + 1) // 2 if n % 2 else n // 2)[0] != right[0],
+        "a tie is a record": record_loop(L, lambda best, l: best <= l) != holders(N),
+        "only the largest length is kept, as the last": record_loop(L, lambda best, l: l == max(L)) != holders(N),
+        "no placeholders": record_loop(rust_run(N, 64, 10**5, place=False)[1]) != holders(N),
+        "placeholders U - 1 in the list": rust_run(N, N + 1, 10**5)[0] != right[0],
+        "the wide words are too narrow": (lambda r: r is None or r[0] != right[0])(rust_run(N, 64, 4096)),
+    }
+    for name, c in caught.items():
+        if not c:
+            print("     not caught:", name)
+    made.clear()
+    report("wrong programs caught", all(caught.values()), sum(caught.values()), 9)
+
+
+# ---- the real Rust program ----
+
+def build(rustc, tmp, name, word, lib):
+    d = tmp / name
+    d.mkdir()
+    (d / "lib.rs").write_text(lib)
+    driver = (HERE / "rust-driver.rs.txt").read_text()
+    (d / "main.rs").write_text(driver + f"\ntype Word = {word};\n")
+    subprocess.run([rustc, "--edition", "2024", "-O", "-A", "warnings", "-o", d / "main", d / "main.rs"], check=True)
+    def ask(*lines):
+        r = subprocess.run([d / "main"], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True)
+        return r.stdout.splitlines()
+    return ask
+
+
+def parse(line):
+    n, entries = line.split(" ")
+    return int(n), {m: e for m, e in enumerate(map(int, entries.split(","))) if e}
+
+
+def rust_program(rustc, tmp, million):
+    lib = (tmp / "lib.rs").read_text()
+    print("    ", subprocess.run([rustc, "--version"], capture_output=True, text=True, check=True).stdout.strip())
+    real = build(rustc, tmp, "real", "u64", lib)
+    text = ",".join(f"{n} {k}" for n, k in million)
+    report("generate_records of lib.rs up to a million equals the Python result", real(f"scan {10**6}") == [text],
+           len(million), 44)
+    # walks that pass 2^64, on a fresh list: Collatz.overflow with the real sizes
+    rng = random.Random(2)
+    starts = [12327829503, 23035537407, 319804831, 2**64 - 1, 2**64 - 2]
+    starts += [rng.randrange(2**60, 2**64) | 1 for _ in range(300)]
+    ok, above, wides = True, 0, 0
+    answers = real(*(f"walk 1000 {n}" for n in starts))
+    for n, line in zip(starts, answers, strict=True):
+        (x, P), wide = rust_turn(1000, seed(), n, 2**64, 2**128)
+        ok &= top(n) < 2**128
+        ok &= same("walks", parse(line), (length(n), B(1000, seed(), seed()[x], P)))
+        above += top(n) >= 2**64
+        wides += wide > 0
+    report("chain_length of lib.rs, one walk on a fresh list", ok, made["walks"], 305)
+    report("  of these come to 2^64 or more", ok, above, 257)
+    report("  of these take the wide branch", ok, wides, 257)
+    # whole scans that leave the words: the same source with u8 for u64 and u16 for u128
+    small = build(rustc, tmp, "small", "u8", lib.replace("u128", "u16").replace("u64", "u8"))
+    ok, turns, left = True, 0, 0
+    for N in (1, 2, 30, 100, 254):
+        D, back, wides = rust_run(N, 2**8, 2**16)
+        tops = [top(n) for n in range(1, N + 1)]
+        ok &= max(tops) < 2**16 and N + 1 < 2**8
+        answers = small(f"turns {N}")
+        ok &= [parse(a) for a in answers] == list(zip(back, D[1:], strict=True))
+        ok &= small(f"scan {N}") == [",".join(f"{n} {k}" for n, k in holders(N))]
+        turns += len(answers)
+        left += sum(w > 0 for w in wides)
+    report("whole scans of lib.rs in 8 and 16 bits, list and returned length after every turn", ok, turns, 387)
+    report("  turns that take the wide branch", ok, left, 61)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3):
+        sys.exit(__doc__)
+    folder, program = load(sys.argv[1])
+    last = python_program(program)
+    any_step()
+    small_words()
+    counterexamples()
+    wrong_programs()
+    if len(sys.argv) == 3:
+        rust_program(sys.argv[2], folder, last)
+    else:
+        print("no rustc given: the Rust program is not run")
+    print("failures:", failures)
+    sys.exit(failures != 0)

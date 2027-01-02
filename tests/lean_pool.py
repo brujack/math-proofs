@@ -22,7 +22,7 @@ BYTES_PER_WORKER = 2 * 1024**3
 MEMINFO = Path("/proc/meminfo")
 
 
-def _available_bytes(meminfo_path: Path) -> int | None:
+def available_bytes(meminfo_path: Path = MEMINFO) -> int | None:
     """MemAvailable in bytes, or None when the file or the field is unreadable."""
     try:
         text = meminfo_path.read_text(encoding="ascii")
@@ -61,6 +61,6 @@ def workers(
     if cap is not None:
         limit = min(limit, cap)
     limit = min(limit, max(1, usable_cpus() if cpus is None else cpus))
-    available = _available_bytes(meminfo_path)
+    available = available_bytes(meminfo_path)
     by_memory = 1 if available is None else available // BYTES_PER_WORKER
     return max(1, min(limit, by_memory))

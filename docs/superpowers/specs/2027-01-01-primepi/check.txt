@@ -1,0 +1,50 @@
+wrong variants:
+  legendre, stops at z = p already: wrong on 222 inputs, first (4,)
+  meissel, settled answer one too small: wrong on 395 inputs, first (4, 1)
+  meissel, sheet too short: wrong on 395 inputs, first (4, 1)
+  table, large cells from the far end: wrong on 392 inputs, first (8,)
+  table, small cells from the bottom: wrong on 255 inputs, first (88,)
+  table, from p and not from p * p: wrong on 370 inputs, first (30,)
+  lmo, one leaf lost at the border: wrong on 971 inputs, first (64, 4)
+  lmo, without the leaves that are 1: wrong on 500 inputs, first (1000, 20)
+  lmo, m may have the factor p: wrong on 1284 inputs, first (216, 6)
+  lmo, leaves in falling order: wrong on 1248 inputs, first (125, 5)
+  lmo, a number counted again: wrong on 1248 inputs, first (125, 5)
+  lmo, without the pairs: wrong on 1495 inputs, first (4, 1)
+  lmo, cut below the cube root: wrong on 915 inputs, first (8, 1)
+  lmo, cut above the square root: wrong on 40919 inputs, first (3, 3)
+the counterexamples of the side theorems:
+  meissel at 4 with a sheet of zeros: 3 and not 2
+  lmo at 8, cut 1: 5 and not 4
+  lmo at 3, cut 3: 3 and not 2
+  loop at 1 with one prime: 0 and not 1
+  two leaves in falling order: -12 and not -10
+  lmo at 125, in order, in falling order, counting again: 30 38 31
+cases:
+  legendre: 3000
+  icbrt: 3000
+  meissel for any c: 30989
+  program meissel: 3000
+  table: 3000
+  small cells: 3000
+  large cells: 3000
+  cut: 3000
+  lmo at the program's cut: 3000
+  lmo at any cut: 19364
+  the u never fall: 128844
+  running count: 128844
+  running count over two leaves or more: 35696
+  mobius: 429
+  least factors: 429
+  the program's leaves in its order: 429
+  special leaves: 429
+  leaves: 429
+  phi: 10803
+  wrong variant caught: 14
+  counterexamples: 1
+  falling leaves: 1
+  order at x =: 1
+  counts: 1
+  the min in cut changes nothing: 3048
+  u is below x / y: 3048
+failures: 0

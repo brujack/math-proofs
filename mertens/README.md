@@ -6,9 +6,9 @@ M(x) adds up a score of 1, 0 or -1 for every number from 1 to x. Here is proved,
 
 ## What it proves
 
-Every whole number from 1 on has a score: 0 when a prime is in it twice or more, otherwise 1 for an even and -1 for an odd number of primes. M(x) is the sum of the scores from 1 to x. One way of the programs finds M(x) for a large x from the scores up to a much smaller `u`. The other takes every number as a step of a walk: M(n) is the place of the walker after n steps. The `math` README puts a fence at √n and one at -√n on the two sides of the start, and the programs look for the places where the walker comes nearest to them, that is where `M(n)/√n` is highest and lowest. Seven things are proved:
+Every whole number from 1 on has a score: 0 when a prime is in it twice or more, otherwise 1 for an even and -1 for an odd number of primes. M(x) is the sum of the scores from 1 to x. One way of the programs finds M(x) for a large x from the scores up to a much smaller `u`. The other takes every number as a step of a walk: M(n) is the place of the walker after n steps. The `math` README puts a fence at √n and one at -√n on the two sides of the start, and the programs look for the places where the walker comes nearest to them, that is where `M(n)/√n` is highest and lowest. Some words for what follows: a *sieve* finds the scores of many numbers at once by going through the multiples of each prime, and it *marks* the numbers that are not prime. A *block* or a *piece* is a stretch of consecutive numbers that the program handles in one go, and a *batch* is a few pieces judged together. The *record* is the best place found so far. Seven things are proved:
 
-- for every y from 1 on, `M(⌊y/1⌋) + M(⌊y/2⌋) + … + M(⌊y/y⌋)` is 1; the README calls this the line for y;
+- for every y from 1 on, `M(⌊y/1⌋) + M(⌊y/2⌋) + … + M(⌊y/y⌋)` is 1; the `math` README calls this the line for y;
 - the sum that the Python program adds up is M(x), for every `u` from `⌊√x⌋` up to `x - 1`, and it needs no score or total beyond `u`;
 - the Python sieve, with its marks, sign changes and zeros, gives the score of every number up to its limit;
 - the Rust sieve, which multiplies primes and compares the product with the number, gives the scores too;
@@ -19,7 +19,7 @@ Every whole number from 1 on has a score: 0 when a prime is in it twice or more,
 Seven things are not covered:
 
 - How large M(x) can be. That the Mertens conjecture is false (Odlyzko and te Riele, 1985) is a theorem of another kind.
-- Python's floating-point cube root. That the rounded number is less than 1 off is a condition of `Mertens.icbrt`, not a theorem.
+- Python's floating-point cube root. That the rounded number is less than 1 off is a condition of `Mertens.icbrt` and of `Mertens.python`, not a theorem.
 - Overflow, except for the products of the Rust sieve.
 - The threads: that each job runs once.
 - The list of primes that the Rust program makes for itself.
@@ -105,7 +105,7 @@ Main lemmas:
 | 39 | The bound of the Rust program for a whole piece | `Mertens/Basic.lean:Mertens.top_of_piece` |
 | 40 | One look at a row of numbers finds the first highest | `Mertens/Basic.lean:Mertens.scan` |
 | 41 | The Python walk in blocks returns the first place of the highest ratio | `Mertens/Basic.lean:Mertens.walk` |
-| 42 | On the turned totals it returns the first place of the lowest | `Mertens/Basic.lean:Mertens.walk_lowest` |
+| 42 | On the totals with their signs changed it returns the first place of the lowest | `Mertens/Basic.lean:Mertens.walk_lowest` |
 | 43 | The Rust walk in batches returns the first place of the highest ratio | `Mertens/Basic.lean:Mertens.walk_pieces` |
 | 44 | The start and the scores from there on add up to `M(n)` | `Mertens/Basic.lean:Mertens.place` |
 | 45 | The weights of a row of quotients add up to one difference | `Mertens/Basic.lean:Mertens.weights` |
@@ -117,7 +117,7 @@ Main lemmas:
 | 51 | Each number up to `u` is in exactly one piece | `Mertens/Basic.lean:Mertens.each_once` |
 | 52 | The start of a piece is the sum of the scores before it | `Mertens/Basic.lean:Mertens.before` |
 | 53 | The Rust program's pieces, joined, give `M(x)` | `Mertens/Basic.lean:Mertens.pieces` |
-| 54 | The whole Python function `mertens`, for `x` from 2 on | `Mertens/Basic.lean:Mertens.python` |
+| 54 | The whole Python function `mertens`, for `x` from 2 on, when the rounded cube root is less than 1 off | `Mertens/Basic.lean:Mertens.python` |
 | 55 | The first ten places, so `M(10) = -1` | `Mertens/Basic.lean:Mertens.first_ten` |
 | 56 | The short lines for 40, 20, 13 and 10 | `Mertens/Basic.lean:Mertens.short_lines_for_forty` |
 | 57 | `M(40) = 0` | `Mertens/Basic.lean:Mertens.forty` |
